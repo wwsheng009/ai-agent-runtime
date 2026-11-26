@@ -2,6 +2,7 @@ package contextmgr
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -43,7 +44,8 @@ func TestBuildProjectMemoryStableAndRecallSplit(t *testing.T) {
 	manager.ProjectMemory = store
 
 	result := manager.Build(context.Background(), BuildInput{
-		TraceID:            "turn-1",
+		TraceID:            "trace-1",
+		TurnID:             "turn-1",
 		SessionID:          "session-1",
 		Goal:               "memory injection",
 		ActiveGoalGuidance: "Keep the stable prefix unchanged.",
@@ -73,6 +75,54 @@ func TestBuildProjectMemoryStableAndRecallSplit(t *testing.T) {
 	require.True(t, result.Metadata["memory_version"] == 2)
 	require.Contains(t, store.lastOptions.Query, "memory injection")
 	require.Contains(t, store.lastOptions.Query, "implement memory")
+	require.Equal(t, "turn-1", store.lastOptions.TurnID,
+		"project-memory recall trace must carry the durable turn id, not the provider trace id")
+	require.Equal(t, "turn-1", stable.Metadata.GetString(metaContextTurnID, ""))
+}
+
+func TestBuildProjectMemoryRecallTraceAndUsageShareDurableTurnID(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := memorystore.New(memorystore.Config{
+		Root: dir, Mode: "on", StorePath: filepath.Join(dir, "memory.db"),
+		InjectionMode: "hybrid", RecallTraceEnabled: true, RecallTraceSampleRate: 1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	note, err := store.Append(memorystore.AppendNoteOptions{
+		Text: "trace turn link durable identity", Kind: "fact",
+	})
+	require.NoError(t, err)
+
+	manager := NewManager(DefaultBudget(), nil)
+	manager.ProjectMemory = store
+	manager.Build(ctx, BuildInput{
+		TraceID: "trace-link", TurnID: "turn-link", SessionID: "session-link",
+		Goal: "trace turn link durable identity",
+		History: []types.Message{
+			*types.NewSystemMessage("system"),
+			*types.NewUserMessage("trace turn link durable identity"),
+		},
+		CountTokens: func(messages []types.Message) int { return len(messages) * 20 },
+	})
+
+	traces, err := store.ListRecallTraces(ctx, "session-link", 10)
+	require.NoError(t, err)
+	require.Len(t, traces, 1)
+	require.Equal(t, "turn-link", traces[0].TurnID)
+
+	_, err = store.RecordAnswerExposure(ctx, memorystore.AnswerExposureInput{
+		Answer: "ok", SessionID: "session-link", TurnID: "turn-link",
+		MessageID: "message-link", InjectedIDs: []string{note.ID},
+	})
+	require.NoError(t, err)
+	usage, err := store.ListUsage(ctx, memorystore.UsageFilter{
+		SessionID: "session-link", TurnID: "turn-link",
+	})
+	require.NoError(t, err)
+	require.Len(t, usage, 1)
+	require.Equal(t, note.ID, usage[0].MemoryID)
+	require.Equal(t, "turn-link", usage[0].TurnID)
 }
 
 func TestBuildProjectMemoryCorePrecedesSummaryAndKeepsCoreIDSeparate(t *testing.T) {

@@ -285,6 +285,103 @@ def _find_session_database(session_dir):
     return ""
 
 
+def _session_id_from_chat_dir(session_dir):
+    if not session_dir:
+        return ""
+    path = os.path.join(session_dir, "chat", "chat.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return ""
+    return str(data.get("session_id") or data.get("runtime_session_id") or "").strip()
+
+
+def _recall_usage_snapshot(db_path, session_id):
+    result = {
+        "available": False,
+        "session_id": session_id,
+        "trace_id": "",
+        "trace_turn_id": "",
+        "trace_injected": 0,
+        "selected_count": 0,
+        "usage_same_turn": 0,
+        "usage_total": 0,
+        "usage_by_kind": {},
+        "error_present": False,
+    }
+    if not session_id or not os.path.exists(db_path):
+        return result
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except Exception:
+        result["error_present"] = True
+        return result
+    try:
+        row = con.execute(
+            "select id, coalesce(turn_id,''), injected, selected_ids_json "
+            "from memory_recall_traces where session_id=? "
+            "order by created_at desc limit 1",
+            (session_id,),
+        ).fetchone()
+        if not row:
+            return result
+        result["trace_id"] = row[0] or ""
+        result["trace_turn_id"] = row[1] or ""
+        result["trace_injected"] = int(row[2] or 0)
+        try:
+            selected = json.loads(row[3] or "[]")
+            result["selected_count"] = len(selected) if isinstance(selected, list) else 0
+        except Exception:
+            result["selected_count"] = 0
+        result["usage_same_turn"] = int(
+            con.execute(
+                "select count(*) from memory_usage "
+                "where session_id=? and turn_id=? "
+                "and use_kind in ('injected_only','cited')",
+                (session_id, result["trace_turn_id"]),
+            ).fetchone()[0]
+        )
+        result["usage_total"] = int(
+            con.execute(
+                "select count(*) from memory_usage where session_id=?",
+                (session_id,),
+            ).fetchone()[0]
+        )
+        result["usage_by_kind"] = {
+            str(kind): int(count)
+            for kind, count in con.execute(
+                "select use_kind,count(*) from memory_usage "
+                "where session_id=? group by use_kind order by use_kind",
+                (session_id,),
+            ).fetchall()
+        }
+        result["available"] = True
+    except Exception:
+        result["error_present"] = True
+    finally:
+        con.close()
+    return result
+
+
+def wait_for_recall_usage(db_path, session_id, timeout):
+    deadline = time.monotonic() + timeout
+    result = _recall_usage_snapshot(db_path, session_id)
+    while time.monotonic() < deadline:
+        if (
+            result["available"]
+            and result["trace_injected"] == 1
+            and result["selected_count"] > 0
+            and result["trace_turn_id"]
+            and not result["trace_turn_id"].startswith("trace_")
+            and result["usage_same_turn"] > 0
+        ):
+            return result
+        time.sleep(0.5)
+        result = _recall_usage_snapshot(db_path, session_id)
+    return result
+
+
 def _canonical_capture_snapshot(session_dir):
     result = {
         "available": False,
@@ -624,6 +721,8 @@ def main():
     recall_marker_seen = True
     recall_values_seen = True
     injection_request_seen = True
+    recall_usage_ok = True
+    recall_usage = {}
     recall_session_dir = ""
     if not args.skip_recall:
         print("RECALL: starting second ConPTY session in the same workspace")
@@ -684,12 +783,27 @@ def main():
             )
         )
         recall_marker_seen = RECALL_MARKER in recall_screen
+        recall_session_id = _session_id_from_chat_dir(recall_session_dir)
+        recall_usage = wait_for_recall_usage(
+            db_path, recall_session_id, max(0.0, min(args.timeout, 30.0))
+        )
+        recall_usage_ok = bool(
+            recall_usage.get("available")
+            and recall_usage.get("trace_injected") == 1
+            and recall_usage.get("selected_count", 0) > 0
+            and recall_usage.get("trace_turn_id")
+            and not str(recall_usage.get("trace_turn_id")).startswith("trace_")
+            and recall_usage.get("usage_same_turn", 0) > 0
+            and recall_usage.get("usage_total", 0) > 0
+        )
         recall_evidence = {
             "session_found": bool(recall_session_dir),
+            "session_id": recall_session_id,
             "request_contains_injected_memory": injection_request_seen,
             "finalized": recall_finalized_seen,
             "clean_exit": recall_clean_exit,
             "marker_seen": recall_marker_seen,
+            "trace_usage_linked": recall_usage_ok,
             "final_values": {
                 "code": bool(re.search(r"CODE\s*=\s*MEMCONPTY-20261117", recall_screen)),
                 "branch": bool(
@@ -706,6 +820,12 @@ def main():
             encoding="utf-8",
         ) as fh:
             json.dump(recall_evidence, fh, ensure_ascii=False, indent=2)
+        with open(
+            os.path.join(out_dir, "recall-usage.json"),
+            "w",
+            encoding="utf-8",
+        ) as fh:
+            json.dump(recall_usage, fh, ensure_ascii=False, indent=2)
 
         snapshot = wait_for_capture_chain(
             db_path, session_dir, max(0.0, min(args.timeout, 60.0))
@@ -759,6 +879,10 @@ def main():
                     "provider request contained injected durable memory",
                     injection_request_seen,
                 ),
+                (
+                    "recall trace and memory_usage share durable turn id",
+                    recall_usage_ok,
+                ),
             ]
         )
     failed = [name for name, ok in checks if not ok]
@@ -771,6 +895,8 @@ def main():
     print("WINDOWS:", json.dumps(snapshot["windows"], ensure_ascii=False))
     print("SUMMARIES:", json.dumps(snapshot["summaries"], ensure_ascii=False))
     print("CAPTURE_CHAIN:", json.dumps(chain, ensure_ascii=False))
+    if not args.skip_recall:
+        print("RECALL_USAGE:", json.dumps(recall_usage, ensure_ascii=False))
     print("ARTIFACTS:", os.path.basename(out_dir))
     print(("RESULT: PASS" if not failed else "RESULT: FAIL") + f" failed={failed}")
     return 0 if not failed else 1

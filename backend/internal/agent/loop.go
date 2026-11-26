@@ -2569,6 +2569,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		contextBudget := resolveContextBuildPromptBudget(loop.llmRuntime, loop.agent, loop.config)
 		built := manager.Build(ctx, contextmgr.BuildInput{
 			TraceID:                  traceID,
+			TurnID:                   TurnIDFromContext(ctx),
 			WorkspaceID:              optionString(loop.agent.config.Options, "workspace_id"),
 			SessionID:                sessionID,
 			GoalID:                   toolctx.GoalID(ctx),

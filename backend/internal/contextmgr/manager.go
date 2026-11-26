@@ -131,6 +131,11 @@ type Budget struct {
 // BuildInput 描述一次上下文装配请求。
 type BuildInput struct {
 	TraceID      string
+	// TurnID is the durable chat-actor turn identity. TraceID is the
+	// per-provider-call diagnostic trace; memory recall/usage joins must use
+	// TurnID when the caller has one. Empty falls back to TraceID for legacy
+	// callers and tests.
+	TurnID       string
 	WorkspaceID  string
 	SessionID    string
 	GoalID       string
@@ -790,7 +795,7 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 	// reorder or split the conversation prefix used for provider prompt caching.
 	// On the first model call of a logical turn they are stamped as a frozen
 	// snapshot and later reused in place via prompt history.
-	turnID := strings.TrimSpace(input.TraceID)
+	turnID := buildTurnID(input)
 	appendDynamic := func(message types.Message) {
 		stampContextSnapshot(&message, turnID)
 		managed = append(managed, message)
@@ -2206,6 +2211,12 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// buildTurnID prefers the durable turn identity over the provider-call trace.
+// TraceID remains the fallback for older callers that do not carry TurnID.
+func buildTurnID(input BuildInput) string {
+	return firstNonEmpty(strings.TrimSpace(input.TurnID), strings.TrimSpace(input.TraceID))
 }
 
 func (m *Manager) emitEvent(eventType, traceID, sessionID string, payload map[string]interface{}) {

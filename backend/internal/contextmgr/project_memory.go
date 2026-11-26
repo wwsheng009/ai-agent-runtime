@@ -21,13 +21,14 @@ func (m *Manager) planProjectMemory(input BuildInput, budget Budget) projectMemo
 		return projectMemoryPlan{}
 	}
 	query := buildMemoryRecallQuery(input)
+	turnID := buildTurnID(input)
 	if selector, ok := m.ProjectMemory.(ProjectMemoryV2Store); ok && selector.V2InjectionEnabled() {
 		selection, err := selector.SelectForInjectV2(memorystore.InjectOptions{
 			Query:       query,
 			Limit:       budget.MaxProjectMemory,
 			TokenBudget: budget.ProjectMemoryTokens,
 			SessionID:   input.SessionID,
-			TurnID:      input.TraceID,
+			TurnID:      turnID,
 			Mode:        "on",
 		})
 		if err != nil {
@@ -39,7 +40,7 @@ func (m *Manager) planProjectMemory(input BuildInput, budget Budget) projectMemo
 				Limit:       budget.MaxProjectMemory,
 				TokenBudget: budget.ProjectMemoryTokens,
 				SessionID:   input.SessionID,
-				TurnID:      input.TraceID,
+				TurnID:      turnID,
 			})
 			if legacyErr == nil {
 				message, ids := buildProjectMemoryMessage(notes, budget.ProjectMemoryTokens)
@@ -63,7 +64,7 @@ func (m *Manager) planProjectMemory(input BuildInput, budget Budget) projectMemo
 		Limit:       budget.MaxProjectMemory,
 		TokenBudget: budget.ProjectMemoryTokens,
 		SessionID:   input.SessionID,
-		TurnID:      input.TraceID,
+		TurnID:      turnID,
 	})
 	if err != nil {
 		return projectMemoryPlan{Err: err}
