@@ -5,7 +5,7 @@
 > 2026-11-18 追加：统一执行核 `TurnDigestSink` 接线修复；真实 ConPTY 双会话 E2E PASS，覆盖 digest → phase1 → phase2 → 跨会话注入/召回（见 `14-runtime-gap-audit-and-fix-20261117.md`）。
 > 2026-11-22 历史审查：`15` §4 及当时结论是静态快照；后续代码已覆盖 FTS5/BM25、RRF、版本回滚、Temporal、Core、Dreaming/Patch、Trust/Feedback/Entity 等。`15` 的最新代码侧记录以 §12.7.8–§12.7.18 为准。
 > 2026-11-24 历史快照：`19-implementation-status-20261123.md` 与 `23` 记录当时副本/提交状态；不代表当前工作区。真实库仍未迁移/修复。
-> 2026-11-26 当前状态：schema v34；最新候选二进制 v12；durable capture、RRF、Dreaming request budget/provider usage、lazy workspace maintenance、scheduled consolidation 已落地。v12 已完成真实 provider ConPTY 双会话 PASS（`20261126-092625`）；v8–v11 未逐版本复跑。真实库运营与 60609 运行态仍未收敛（见 `25`）。
+> 2026-11-26 当前状态：schema v34；最新候选二进制 v13；durable capture、RRF、Dreaming request budget/provider usage、lazy workspace maintenance、scheduled consolidation、durable recall/usage identity 已落地。v13 已完成真实 provider ConPTY 双会话 PASS（`20261126-093542`），并验证 recall trace 与 `memory_usage` 共享 durable turn；v12 上一版也 PASS，v8–v11 未逐版本复跑。真实库已备份并完成 dry-run，但未 apply/repair；60609 仍是旧运行态（见 `25`、`26`）。
 > 基线：`ai-agent-runtime` `main@9abf08fb`，2026-10-22  
 > 目标：参考 Codex 的 memory 能力，为本项目设计可落地的跨会话 Agent 长期记忆系统。
 
@@ -92,7 +92,8 @@ receipt/materialization/capture worker 与真实 ConPTY E2E 已落地；以
 | [22-g2-scope-isolation-evidence-20261123.md](./22-g2-scope-isolation-evidence-20261123.md) | G2 scope 隔离证据：schema v24/v30、ScopeContext/grants/fail-closed visibility、读写路径与 API 接入、负向测试、project_key 审计与 Mode=off 证据 | G2 历史证据快照；代码级 project scope 收尾仍在当前未提交工作区；完整 multi-tenant same-project 不在 v1 |
 | [23-g0-dogfood-read-only-diagnosis-20261123.md](./23-g0-dogfood-read-only-diagnosis-20261123.md) | G0-5 真实 dogfood 库诊断与副本 recovery：schema、pending digest/job、replay 分类、deadline repair、job operator 分类与策略模拟 | 历史只读诊断/副本演练快照；真实库仍未 migrate/repair，当前运营状态见 `25` |
 | [24-project-memory-v1-closure-plan-20261123.md](./24-project-memory-v1-closure-plan-20261123.md) | 参考设计收敛为 Project Memory v1 的落地闭环计划：单一 vertical slice、P0–P3、五个 release gate、冻结范围与后续 RFC 边界 | **当前发布计划**；v1 尚未闭环；G4/G5/Core/扩展 scope 不进入 release gate，但当前工作区已有冻结/实验性代码 |
-| [25-current-memory-status-20261126.md](./25-current-memory-status-20261126.md) | 当前代码/验收状态总表：schema v34、代码能力、v12 真实验收与证据边界、真实库运行态与剩余缺口 | **当前状态**；替代 19 作为日常判断入口 |
+| [25-current-memory-status-20261126.md](./25-current-memory-status-20261126.md) | 当前代码/验收状态总表：schema v34、代码能力、v13 真实验收与证据边界、真实库运行态与剩余缺口 | **当前状态**；替代 19 作为日常判断入口 |
+| [26-g0-real-db-backup-dryrun-20261126.md](./26-g0-real-db-backup-dryrun-20261126.md) | 真实库一致备份、backlog/deadline/digest dry-run，以及 recall trace / `memory_usage` durable turn identity 修复与 v13 E2E 证据 | **当前 G0 运营证据**；仅备份和 dry-run，未 apply/repair |
 
 > `12/13` 是外部对照与落地细化；`13` v1.1 已回写 `03/04/05/06/09`。
 

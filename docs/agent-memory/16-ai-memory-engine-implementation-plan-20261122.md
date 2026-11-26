@@ -8,7 +8,7 @@
 >
 > 执行更新（2026-11-23）：G1-0 的 FTS5 阻断已通过 `ncruces/go-sqlite3/ext/fts5` + `sqlite3.AutoExtension` 解决；`memory_entries_fts`、BM25 搜索、HTTP/CLI/tool 统一路径、pinned/manual + FTS top-K 注入候选已落地。`win7compat` 仍保留 LIKE fallback。G1 剩余评测/性能证据，G0-5 backlog 尚未关闭。
 >
-> **2026-11-26 状态回填**：本文件的 G0–G5 checklist 保留为历史施工模板，未勾选项不等于当前未实现。当前工作区已落地 G3 versions/rollback/as-of、G3.5 Core/rebuild/budget/usage、G4 Episode/Patch/Dreaming/review/rollback、G5 entity/trust/feedback/RRF、schema v34、lazy workspace maintenance 与 scheduled consolidation；v12 已完成真实 provider ConPTY 双会话 PASS（`20261126-092625`）。发布门禁仍未关闭的是真实库运营、固定质量 corpus/cost/latency/CI 等。当前状态以 `25-current-memory-status-20261126.md` 为准。
+> **2026-11-26 状态回填**：本文件的 G0–G5 checklist 保留为历史施工模板，未勾选项不等于当前未实现。当前工作区已落地 G3 versions/rollback/as-of、G3.5 Core/rebuild/budget/usage、G4 Episode/Patch/Dreaming/review/rollback、G5 entity/trust/feedback/RRF、schema v34、lazy workspace maintenance、scheduled consolidation 与 durable recall/usage turn identity；v13 已完成真实 provider ConPTY 双会话 PASS（`20261126-093542`，25/25）。真实库已备份并完成 dry-run，但尚未 apply/repair；固定质量 corpus/cost/latency/CI 仍未关闭。当前状态以 `25-current-memory-status-20261126.md` 与 `26-g0-real-db-backup-dryrun-20261126.md` 为准。
 
 ## 0. 实施口径
 

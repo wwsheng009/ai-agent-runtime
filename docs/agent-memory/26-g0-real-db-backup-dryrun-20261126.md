@@ -1,0 +1,170 @@
+# G0 真实库备份、dry-run 与 recall/usage identity 修复（2026-11-26）
+
+> 定位：本轮真实 `.aicli/memory/memory.db` 的只读运营快照，以及 recall trace /
+> memory_usage 身份缺口在 v13 的修复证据。<br>
+> 结论边界：**已备份、已 dry-run；未对真实库 apply/repair/forced consolidation，
+> 未重启 60609。** 真实库仍在被活动实例写入，任何后续 apply 必须基于新快照重做。
+
+## 1. 真实库一致快照
+
+使用 SQLite backup API 创建一致副本：
+
+```text
+source: .aicli/memory/memory.db
+backup: backend/.tmp/g0-6-20261126/memory.db
+sha256: a8b35dc25d66d3c015ec4c8b354e741bdfe6200b87d2b738eee7674fba322862
+```
+
+副本校验：
+
+```text
+PRAGMA integrity_check = ok
+schema_migrations max(version) = 34
+```
+
+观测时间：2026-11-26 09:30 CST。真实库当时已在 schema v34，不再是旧文档中的
+v23；旧迁移/backlog 描述只代表历史快照。
+
+## 2. 快照计数
+
+```text
+entries total=648
+  active=612
+  candidate=36
+summary revision=6, status=active, freshness=fresh
+jobs total=238
+  cancelled=1
+  failed=136
+  pending=11
+  succeeded=90
+turn_digests total=220
+  done=69
+  pending=151
+turn_windows: done=2, processing=3
+pending digest sessions=35
+pending digest backlog batches=8
+```
+
+## 3. Job backlog dry-run
+
+在副本上运行 `Runtime.PreviewJobBacklog`，不修改 job：
+
+```text
+scanned=147
+by_class:
+  auth=19
+  deadline=68
+  invalid_json=46
+  ready=11
+  unknown=3
+retryable=114
+dead_letters=19
+by_kind:
+  phase1_extract=10
+  phase1_extract/v2=134
+  phase1_rollup=3
+by_status:
+  failed=136
+  pending=11
+```
+
+## 4. Deadline repair dry-run
+
+```text
+dry_run=true
+scanned=8
+eligible=8
+skipped=0
+updated=0
+```
+
+本轮未 apply deadline repair。
+
+## 5. Digest replay dry-run
+
+在副本上对 151 个 digest candidate 逐个执行 `ReplayDigestDryRun`：
+
+```text
+candidates=151
+already_queued=8
+missing_receipt=17
+not_orphaned=126
+eligible=0
+classification_errors=0
+```
+
+`not_orphaned=126` 不是“无 backlog”：这些 digest 对应 failed/pending job，
+必须走 operator retry/dead-letter，而不是 automatic replay。17 条 missing
+receipt 仍是 legacy extraction 候选，不能直接丢弃。
+
+## 6. recall trace / memory_usage identity 缺口
+
+### 6.1 根因
+
+真实库同时存在 recall trace 与 usage 行；问题不是 `RecordAnswerExposure` 没有执行，
+而是两条记录的 turn 身份不一致：
+
+```text
+memory_recall_traces.turn_id  -> trace_*
+memory_usage.turn_id          -> turn_*
+```
+
+代码路径中 `contextmgr.planProjectMemory` 把 `BuildInput.TraceID` 当作
+`InjectOptions.TurnID`，而 `BuildInput.TraceID` 是 provider 调用 trace，不是
+chat-actor 的 durable turn。修复为：
+
+- `contextmgr.BuildInput` 增加 `TurnID`；
+- agent loop 从 `TurnIDFromContext(ctx)` 传入；
+- project-memory selection、recall trace 与 context snapshot 优先使用 durable
+  `TurnID`，旧调用方继续 fallback 到 `TraceID`；
+- 新增真实 SQLite 测试，验证同一 `session_id + turn_id` 可连接 recall trace 与
+  `memory_usage`。
+
+### 6.2 v13 真实 ConPTY 证据
+
+```text
+binary:  backend/.tmp/aicli-memory-core-20261126-v13.exe
+sha256:  ba36b3c4e1cb9dcb3c0dd040838192662a24c6003dd3bc8dc01fad14328d492d
+result:  PASS failed=[]
+checks:  25/25 PASS
+artifact: output/memory-conpty/20261126-093542
+```
+
+第二会话关键值：
+
+```text
+session_id=session_20261126093605_6DQ5Fkaj
+trace_id=trace_4a9fa0d2-d44c-4af3-81ea-95fc55491826
+trace_turn_id=turn_a4d1105a-7a8d-4991-9d0a-b98214a2a862
+trace_injected=1
+selected_count=4
+usage_same_turn=4
+usage_total=4
+usage_by_kind={injected_only:4}
+```
+
+同一次 E2E 中两个会话的 digest、phase1/v2、rollup、phase2 均完成；capture
+chain `fully_linked=2`。这证明新写入的 recall trace 与 usage 共享 durable turn
+identity，且注入内容被真实模型正确召回。
+
+历史 trace 中已有的 `trace_*` turn_id 没有回填；它们不能与后续 durable turn
+直接连接。该 E2E 关闭的是新写入路径，不是历史 trace 的回填。
+
+## 7. 未执行与后续
+
+本轮未执行：
+
+- 真实库 apply / migration / repair / reset；
+- worker retry、dead-letter 或 digest replay；
+- forced consolidation；
+- 60609 重启或二进制替换；
+- 真实库的 read-path 注入验收。
+
+后续若继续，必须：
+
+1. 在真实库停止写入或重新做一致快照后，重新生成 dry-run；
+2. 先在副本上按 class 执行受控 retry/dead-letter、deadline repair；
+3. 对真实库 apply 使用维护 lease + `confirm=true`，并保留操作审计；
+4. 执行一次真实库 forced consolidation 后，再验证 summary revision、新会话
+   recall trace、`memory_usage` 和注入证据；
+5. 单独批准 60609 的运行态更新。
