@@ -49,6 +49,8 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
 | evaluation | 🟡 package only | `internal/memoryeval` 有 Recall@K/MRR/latency；未形成固定 corpus + API/CI 门禁 |
 | backlog / job operator | ✅ code-level | backlog classify、retry/dead-letter、deadline repair、replay-preview、backfill |
 | runtime-server 多 workspace | ✅ maintenance 生命周期 | registry、per-workspace runtime、lazy maintenance loop、config refresh 重启 |
+| compact memory refresh | ✅ 当前工作区 | MemoryRefresh barrier、revision-aware checkpoint invalidation、compactruntime 测试 |
+| manual consolidation focus | ✅ | `RunMemoryConsolidationForWorkspace(..., sessionID)` 走 forced focus session |
 | scheduled consolidation | ✅ | 周期维护使用 scheduled `Consolidator.Run`，manual 才 forced |
 | recall trace / memory_usage identity | ✅ | contextmgr 优先使用 durable `TurnID`；v14 E2E 验证同 session/turn 可连接 |
 | 真实库运营收敛 | 🟡 | 2026-11-26 已完成一致备份与 backlog/deadline/digest dry-run；未 apply/repair/forced consolidation |
@@ -118,6 +120,7 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
 |---|---|
 | 当前代码/验收状态 | 本文件 `25` |
 | 真实库备份与 dry-run | `26` |
+| 代码侧 gap 5–7 验证 | `27` |
 | 当前 runtime 修复细节 | `15 §12.7.8–§12.7.18` |
 | 目标架构/数据契约 | `03`、`04` |
 | 测试与证据 | `06`、`20/21/22/23`（仅作历史证据） |
