@@ -203,90 +203,7 @@ func runMaintenance(ctx context.Context, opts MaintenanceOptions) {
 		rt.RecordMaintenanceSkip("memory_mode_" + storeMode)
 		return
 	}
-	ownerID := strings.TrimSpace(opts.OwnerID)
-	if ownerID == "" {
-		ownerID = uuid.NewString()
-	}
-	ownerKind := strings.TrimSpace(opts.OwnerKind)
-	if ownerKind == "" {
-		ownerKind = defaultMaintenanceOwnerKind
-	}
-	leaseTTL := opts.OwnerLeaseTTL
-	if leaseTTL <= 0 {
-		leaseTTL = defaultMaintenanceLeaseTTL
-	}
-	retryInterval := opts.OwnerRetryInterval
-	if retryInterval <= 0 {
-		retryInterval = defaultMaintenanceLeaseRetry
-	}
-	report := func(stage string, err error) {
-		if err != nil && opts.OnError != nil {
-			opts.OnError(stage, err)
-		}
-		result := "ok"
-		if err != nil {
-			result = err.Error()
-		}
-		if opts.OnStage != nil {
-			opts.OnStage(stage, result)
-		}
-		rt.RecordMaintenanceStage(stage, result)
-	}
-	for ctx.Err() == nil {
-		lease, acquired, err := rt.Store.AcquireMaintenanceLease(ctx, ownerID, ownerKind, leaseTTL)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			report("maintenance_owner_acquire", err)
-			if !waitMaintenanceRetry(ctx, retryInterval) {
-				return
-			}
-			continue
-		}
-		if !acquired {
-			if !waitMaintenanceRetry(ctx, retryInterval) {
-				return
-			}
-			continue
-		}
-		ownedCtx, cancel := context.WithCancel(ctx)
-		leaseCtx := memorystore.WithMaintenanceLease(ownedCtx, lease)
-		heartbeatDone := make(chan struct{})
-		go func() {
-			defer close(heartbeatDone)
-			interval := leaseTTL / 3
-			if interval <= 0 {
-				interval = time.Second
-			}
-			ticker := time.NewTicker(interval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ownedCtx.Done():
-					return
-				case <-ticker.C:
-					if _, renewErr := rt.Store.RenewMaintenanceLease(ownedCtx, lease, leaseTTL); renewErr != nil {
-						report("maintenance_owner_renew", renewErr)
-						cancel()
-						return
-					}
-				}
-			}
-		}()
-		runMaintenanceOwned(leaseCtx, opts)
-		cancel()
-		<-heartbeatDone
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		if err := rt.Store.ReleaseMaintenanceLease(releaseCtx, lease); err != nil &&
-			!errors.Is(err, memorystore.ErrMaintenanceLeaseLost) {
-			report("maintenance_owner_release", err)
-		}
-		releaseCancel()
-		if ctx.Err() == nil && !waitMaintenanceRetry(ctx, retryInterval) {
-			return
-		}
-	}
+	runMaintenanceOwned(ctx, opts)
 }
 
 func waitMaintenanceRetry(ctx context.Context, interval time.Duration) bool {
@@ -319,19 +236,88 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 		}
 		rt.RecordMaintenanceStage(stage, result)
 	}
+	ownerID := strings.TrimSpace(opts.OwnerID)
+	if ownerID == "" {
+		ownerID = uuid.NewString()
+	}
+	ownerKind := strings.TrimSpace(opts.OwnerKind)
+	if ownerKind == "" {
+		ownerKind = defaultMaintenanceOwnerKind
+	}
+	leaseTTL := opts.OwnerLeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = defaultMaintenanceLeaseTTL
+	}
+	retryInterval := opts.OwnerRetryInterval
+	if retryInterval <= 0 {
+		retryInterval = defaultMaintenanceLeaseRetry
+	}
 	runStage := func(stage string, fn func(context.Context) error) bool {
-		if err := rt.Store.ValidateMaintenanceLeaseContext(ctx); err != nil {
-			report(stage+"_lease", err)
-			return false
+		var lease memorystore.MaintenanceLease
+		for {
+			acquiredLease, acquired, err := rt.Store.AcquireMaintenanceLease(
+				ctx, ownerID, ownerKind, leaseTTL,
+			)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false
+				}
+				report("maintenance_owner_acquire", err)
+				if !waitMaintenanceRetry(ctx, retryInterval) {
+					return false
+				}
+				continue
+			}
+			if !acquired {
+				if !waitMaintenanceRetry(ctx, retryInterval) {
+					return false
+				}
+				continue
+			}
+			lease = acquiredLease
+			break
 		}
-		stageCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+
+		ownedCtx, cancel := context.WithCancel(ctx)
+		leaseCtx := memorystore.WithMaintenanceLease(ownedCtx, lease)
+		heartbeatDone := make(chan struct{})
+		go func() {
+			defer close(heartbeatDone)
+			interval := leaseTTL / 3
+			if interval <= 0 {
+				interval = time.Second
+			}
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ownedCtx.Done():
+					return
+				case <-ticker.C:
+					if _, renewErr := rt.Store.RenewMaintenanceLease(ownedCtx, lease, leaseTTL); renewErr != nil {
+						report("maintenance_owner_renew", renewErr)
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+
+		stageCtx, stageCancel := context.WithTimeout(leaseCtx, 2*time.Minute)
 		err := executeMaintenanceStage(stageCtx, fn)
-		cancel()
+		stageCancel()
 		report(stage, err)
-		if err := rt.Store.ValidateMaintenanceLeaseContext(ctx); err != nil {
-			report(stage+"_lease", err)
-			return false
+		if leaseErr := rt.Store.ValidateMaintenanceLeaseContext(leaseCtx); leaseErr != nil {
+			report(stage+"_lease", leaseErr)
 		}
+		cancel()
+		<-heartbeatDone
+		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if releaseErr := rt.Store.ReleaseMaintenanceLease(releaseCtx, lease); releaseErr != nil &&
+			!errors.Is(releaseErr, memorystore.ErrMaintenanceLeaseLost) {
+			report("maintenance_owner_release", releaseErr)
+		}
+		releaseCancel()
 		return ctx.Err() == nil
 	}
 	if cfg.captureEnabled {

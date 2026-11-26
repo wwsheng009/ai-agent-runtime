@@ -599,7 +599,7 @@ func TestMaintenanceModeOffRecordsSkipAndDoesNotAcquireLease(t *testing.T) {
 	}
 }
 
-func TestMaintenanceOwnerRenewsAndReleasesLease(t *testing.T) {
+func TestMaintenanceReleasesLeaseWhileIdle(t *testing.T) {
 	store, err := memorystore.New(memorystore.Config{
 		Root: t.TempDir(), Mode: "on", ProjectKey: "maintenance-loop-test",
 		Retention: memorystore.RetentionPolicy{Enabled: true},
@@ -623,7 +623,7 @@ func TestMaintenanceOwnerRenewsAndReleasesLease(t *testing.T) {
 	})
 
 	competitor := "maintenance-contender"
-	var observedOwner bool
+	var acquiredWhileIdle bool
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
 		lease, acquired, acquireErr := store.AcquireMaintenanceLease(
 			context.Background(), competitor, "test", time.Second,
@@ -631,30 +631,18 @@ func TestMaintenanceOwnerRenewsAndReleasesLease(t *testing.T) {
 		if acquireErr != nil {
 			t.Fatalf("observe maintenance owner: %v", acquireErr)
 		}
-		if !acquired {
-			if lease.OwnerID != "maintenance-loop" {
-				t.Fatalf("active owner = %q, want maintenance-loop", lease.OwnerID)
+		if acquired {
+			if err := store.ReleaseMaintenanceLease(context.Background(), lease); err != nil {
+				t.Fatalf("release idle competitor lease: %v", err)
 			}
-			observedOwner = true
+			acquiredWhileIdle = true
 			break
-		}
-		if err := store.ReleaseMaintenanceLease(context.Background(), lease); err != nil {
-			t.Fatalf("release probe lease: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !observedOwner {
+	if !acquiredWhileIdle {
 		stop()
-		t.Fatal("maintenance loop did not acquire its owner lease")
-	}
-
-	time.Sleep(600 * time.Millisecond)
-	if _, acquired, err := store.AcquireMaintenanceLease(
-		context.Background(), competitor, "test", time.Second,
-	); err != nil {
-		t.Fatalf("check renewed lease: %v", err)
-	} else if acquired {
-		t.Fatal("maintenance owner lease expired instead of being renewed")
+		t.Fatal("maintenance loop must not hold the lease while idle")
 	}
 
 	stop()
