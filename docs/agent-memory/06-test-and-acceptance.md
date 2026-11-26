@@ -5,7 +5,7 @@
 > 本文件中的“暂定阈值”在 M0 基线完成后由 owner 校准。
 > 修订：2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 增加 stable/recall split、pinned 预算、summary invalidation/summary_rebuild、trigger both、injected_only exposure 验收。
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 测试已落地；已补 SQLite canonical store reopen、子进程 `os.Exit` 无清理、父进程 hard-kill 三类恢复 E2E；真实终端关闭与 shadow 证据包待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
-> 2026-11-26 证据校正：v13 已完成真实 provider ConPTY 双会话 PASS（`20261126-093542`，25/25），并验证 recall trace 与 `memory_usage` 共享 durable turn；v12 的 `20261126-092625` 保留为上一版证据，v8–v11 未逐版本复跑。当前代码与验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准。
+> 2026-11-26 证据校正：v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`，25/25），并验证 recall trace 与 `memory_usage` 共享 durable turn；v13 的 `20261126-093542` 是首轮修复证据，v12 的 `20261126-092625` 是上一版证据，v8–v11 未逐版本复跑。当前代码与验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准。
 
 ## 0. 2026-11-19 架构收敛验收基线
 
@@ -852,9 +852,9 @@ remaining 11 candidates: sensitivity=private (安全过滤)
 
 ### 9.2 2026-11-25 新二进制主链路 E2E
 
-> **证据边界（2026-11-26）**：v13 已完成真实 provider ConPTY 双会话 PASS（`20261126-093542`，25/25），覆盖首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话注入/模型召回，以及第二会话 recall trace 与 `memory_usage` 的 durable turn 连接；v12 结果保留为上一版证据，v8–v11 未逐版本复跑。
+> **证据边界（2026-11-26）**：v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`，25/25），覆盖首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话注入/模型召回，以及第二会话 recall trace 与 `memory_usage` 的 durable turn 连接；v13/v12 结果保留为上一版证据，v8–v11 未逐版本复跑。
 >
-> v13 产物中两个会话的 digest 均为 done，capture chain `fully_linked=2`；第二会话 `trace_turn_id=turn_a4d1105a...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`。历史真实库中的 `trace_*` turn_id 未回填，该 E2E 关闭的是新写入路径。
+> v14 产物中两个会话的 digest 均为 done，capture chain `fully_linked=2`；第二会话 `trace_turn_id=turn_3c37d3b5...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`。历史真实库中的 `trace_*` turn_id 未回填，该 E2E 关闭的是新写入路径。
 >
 > G4/G5 的代码级测试与 API 存在，不等于 Project Memory v1 release gate 通过。隔离/合成模型调用、包测试和单次 HTTP E2E 也不能替代固定质量语料、同 corpus HTTP/CLI/tool、真实库运营与跨端验收。v1 发布范围见 `24`，当前缺口见 `25`。
 
@@ -899,6 +899,9 @@ sha256=ba2af6ad5291d392fd80534db9133a548b63247a721652a4153b85140c3e5957
 
 backend/.tmp/aicli-memory-core-20261126-v13.exe
 sha256=ba36b3c4e1cb9dcb3c0dd040838192662a24c6003dd3bc8dc01fad14328d492d
+
+backend/.tmp/aicli-memory-core-20261126-v14.exe
+sha256=9de5e735bae63d8e82220fdffa14c9106ac8ef80a5e873f4e06a8c9c40d7e093
 ```
 
 ConPTY 真实 provider 双会话：
@@ -952,11 +955,22 @@ py -3 backend/scripts/memory-conpty-e2e.py \
 
 RESULT: PASS failed=[]
 ARTIFACTS: 20261126-093542
+
+# v14（含 active-turn context snapshot 的 durable turn 传递；2026-11-26 重跑）
+py -3 backend/scripts/memory-conpty-e2e.py \
+  --exe backend/.tmp/aicli-memory-core-20261126-v14.exe \
+  --provider magpie --model auto/deepseek-v4.1-flash-1017 \
+  --reasoning max --timeout 300
+
+RESULT: PASS failed=[]
+ARTIFACTS: 20261126-095152
 ```
 
 v12 历史产物关键值：schema v34；capture receipts materialized 2；首个 capture-backed digest/job/output receipt 全链路 `fully_linked=1`；capture-backed sources/entries 3；window summary 1；summary `active/fresh=1`；第二会话 provider request 含注入记忆，模型输出 CODE/BRANCH/DEPLOY 全部匹配。
 
-v13 产物关键值：capture receipts materialized 2；两个会话 digest/rollup 均为 done，phase1_extract/v2、phase1_rollup、phase2_consolidate 各 2 个 succeeded，chain `fully_linked=2`；第二会话 `trace_turn_id=turn_a4d1105a...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`，详见 `recall-usage.json`。
+v13 历史产物关键值：capture receipts materialized 2；两个会话 digest/rollup 均为 done，phase1_extract/v2、phase1_rollup、phase2_consolidate 各 2 个 succeeded，chain `fully_linked=2`；第二会话 `trace_turn_id=turn_a4d1105a...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`。
+
+v14 产物关键值：capture receipts materialized 2；两个会话 digest/rollup 均为 done，phase1_extract/v2、phase1_rollup、phase2_consolidate 各 2 个 succeeded，chain `fully_linked=2`；第二会话 `trace_turn_id=turn_3c37d3b5...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`，详见 `recall-usage.json`。
 
 隔离非交互主链路（独立 workspace/storePath）：
 

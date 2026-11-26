@@ -1,20 +1,20 @@
 # AI Memory 当前状态总表（2026-11-26）
 
 > 定位：当前代码与验收状态的**唯一汇总入口**。<br>
-> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、v13 真实 provider ConPTY E2E、真实库一致备份与 dry-run；真实 `.aicli/memory/memory.db` 未写入、未 repair，未重启 60609。<br>
+> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、v14 真实 provider ConPTY E2E、真实库一致备份与 dry-run；真实 `.aicli/memory/memory.db` 未写入、未 repair，未重启 60609。<br>
 > 历史文件：`02/08/14/17/19/20/21/22/23` 是当时快照；`15 §4`、`15 §12.1–§12.4` 也是早期审计快照。不得直接用它们判断当前代码。
 
 ## 1. 代码基线
 
 ```text
 仓库 HEAD:           docs/代码修复提交；代码基线 6949287a
-memory 改动:         大量未提交工作区代码变更（v13 构建基于该工作区）
+memory 改动:         大量未提交工作区代码变更（v14 构建基于该工作区）
 memory schema:       v34
-最新候选二进制:      backend/.tmp/aicli-memory-core-20261126-v13.exe
+最新候选二进制:      backend/.tmp/aicli-memory-core-20261126-v14.exe
 运行中 60609:       旧二进制，未重启
 真实 memory DB:      schema v34；已备份 + dry-run；未 apply/repair/写
-最近真实 ConPTY:     v13（20261126-093542，25/25 PASS）
-v12:                 20261126-092625 PASS；v8–v11 未逐版本复跑
+最近真实 ConPTY:     v14（20261126-095152，25/25 PASS）
+v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版本复跑
 ```
 
 > “当前最新程序”指当前工作区构建候选，不等同于正在运行的 60609 进程。
@@ -50,7 +50,7 @@ v12:                 20261126-092625 PASS；v8–v11 未逐版本复跑
 | backlog / job operator | ✅ code-level | backlog classify、retry/dead-letter、deadline repair、replay-preview、backfill |
 | runtime-server 多 workspace | ✅ maintenance 生命周期 | registry、per-workspace runtime、lazy maintenance loop、config refresh 重启 |
 | scheduled consolidation | ✅ | 周期维护使用 scheduled `Consolidator.Run`，manual 才 forced |
-| recall trace / memory_usage identity | ✅ | contextmgr 优先使用 durable `TurnID`；v13 E2E 验证同 session/turn 可连接 |
+| recall trace / memory_usage identity | ✅ | contextmgr 优先使用 durable `TurnID`；v14 E2E 验证同 session/turn 可连接 |
 | 真实库运营收敛 | 🟡 | 2026-11-26 已完成一致备份与 backlog/deadline/digest dry-run；未 apply/repair/forced consolidation |
 
 ---
@@ -65,7 +65,7 @@ v12:                 20261126-092625 PASS；v8–v11 未逐版本复跑
 - dry-run 分类：114 可 retry、19 需 dead-letter、151 个 digest candidate 中
   `eligible=0`；详见 `26`；
 - 真实库尚未 apply retry/dead-letter/deadline repair，也未执行 forced consolidation；
-- 快照 summary 为 revision 6、active/fresh，但尚未证明由当前 v13 代码重新生成；
+- 快照 summary 为 revision 6、active/fresh，但尚未证明由当前 v14 代码重新生成；
 - 60609 仍运行旧二进制；
 - 运行实例 trigger 仍为旧配置；
 - 真实库 read-path injection 未在 forced consolidation 后复验。
@@ -97,12 +97,12 @@ v12:                 20261126-092625 PASS；v8–v11 未逐版本复跑
 
 ### 证据边界
 
-- v13 已完成真实 provider ConPTY 双会话 PASS（`20261126-093542`，25/25）：首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话注入/召回；
-- v13 的产物中两个会话的 digest 均为 done，capture chain `fully_linked=2`；
-- 第二会话验证通过：`recall trace.turn_id=turn_a4d1105a...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`；
+- v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`，25/25）：首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话注入/召回；
+- v14 的产物中两个会话的 digest 均为 done，capture chain `fully_linked=2`；
+- 第二会话验证通过：`recall trace.turn_id=turn_3c37d3b5...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`；
 - 历史真实库中已有的 `trace_*` turn_id 未回填；该 E2E 关闭的是新写入路径；
 - 该 E2E 仍不替代固定质量 corpus、真实库 apply、forced consolidation 后 read-path 验收或 60609 运行态验收；
-- v12 的 `20261126-092625` PASS 仅保留为历史证据；v13 的真实 E2E 通过不等于 v1 release gate 通过。
+- v13/v12 的 PASS 保留为历史证据；v14 的真实 E2E 通过不等于 v1 release gate 通过。
 
 ---
 

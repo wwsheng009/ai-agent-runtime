@@ -1,7 +1,7 @@
 # G0 真实库备份、dry-run 与 recall/usage identity 修复（2026-11-26）
 
 > 定位：本轮真实 `.aicli/memory/memory.db` 的只读运营快照，以及 recall trace /
-> memory_usage 身份缺口在 v13 的修复证据。<br>
+> memory_usage 身份缺口在 v14 的修复证据。<br>
 > 结论边界：**已备份、已 dry-run；未对真实库 apply/repair/forced consolidation，
 > 未重启 60609。** 真实库仍在被活动实例写入，任何后续 apply 必须基于新快照重做。
 
@@ -117,25 +117,26 @@ chat-actor 的 durable turn。修复为：
 - agent loop 从 `TurnIDFromContext(ctx)` 传入；
 - project-memory selection、recall trace 与 context snapshot 优先使用 durable
   `TurnID`，旧调用方继续 fallback 到 `TraceID`；
+- prompt compaction 的 active-turn context snapshot 也使用 durable `TurnID`；
 - 新增真实 SQLite 测试，验证同一 `session_id + turn_id` 可连接 recall trace 与
   `memory_usage`。
 
-### 6.2 v13 真实 ConPTY 证据
+### 6.2 v14 真实 ConPTY 证据
 
 ```text
-binary:  backend/.tmp/aicli-memory-core-20261126-v13.exe
-sha256:  ba36b3c4e1cb9dcb3c0dd040838192662a24c6003dd3bc8dc01fad14328d492d
+binary:  backend/.tmp/aicli-memory-core-20261126-v14.exe
+sha256:  9de5e735bae63d8e82220fdffa14c9106ac8ef80a5e873f4e06a8c9c40d7e093
 result:  PASS failed=[]
 checks:  25/25 PASS
-artifact: output/memory-conpty/20261126-093542
+artifact: output/memory-conpty/20261126-095152
 ```
 
 第二会话关键值：
 
 ```text
-session_id=session_20261126093605_6DQ5Fkaj
-trace_id=trace_4a9fa0d2-d44c-4af3-81ea-95fc55491826
-trace_turn_id=turn_a4d1105a-7a8d-4991-9d0a-b98214a2a862
+session_id=session_20261126095214_bsZwoh0y
+trace_id=trace_20636d47-a7a3-491d-88d4-91da9b4f0bd8
+trace_turn_id=turn_3c37d3b5-bbe0-43fc-8ff9-286e74983587
 trace_injected=1
 selected_count=4
 usage_same_turn=4
@@ -146,6 +147,9 @@ usage_by_kind={injected_only:4}
 同一次 E2E 中两个会话的 digest、phase1/v2、rollup、phase2 均完成；capture
 chain `fully_linked=2`。这证明新写入的 recall trace 与 usage 共享 durable turn
 identity，且注入内容被真实模型正确召回。
+
+v13（`20261126-093542`，25/25）在同一断言下也已通过，保留为首轮修复证据；
+v14 是加入 active-turn context snapshot 修正后的最终重跑。
 
 历史 trace 中已有的 `trace_*` turn_id 没有回填；它们不能与后续 durable turn
 直接连接。该 E2E 关闭的是新写入路径，不是历史 trace 的回填。
