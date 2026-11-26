@@ -73,6 +73,8 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
   未产生任何写入；未执行 forced consolidation；
 - apply 后只读复核显示宿主继续推进 job 状态（failed 136→137、pending 12→11），
   真实库并非静止；后续 apply 必须使用新的维护窗口快照；
+- 程序重启后新 runtime 仍持有 lease（fencing token 29），并有 running
+  `phase1_extract/v2`；等待 lease 的受控 apply 在获得前被取消，operator audit=0；
 - 二次快照 summary 为 revision 7、active/fresh，但尚未证明由当前 v14 代码重新生成；
 - 60609 仍运行旧二进制；
 - 运行实例 trigger 仍为旧配置；

@@ -252,3 +252,38 @@ pending: 12  -> 11
 
 正确处理是等待维护窗口或停止写入后重新做快照，不应抢占/清除 lease，也不应
 为绕过 lease 重启 60609。当前真实库 apply 仍未完成。
+
+### 8.4 程序重启后的再次尝试
+
+程序重启后，新 runtime 立即取得新的 maintenance lease：
+
+```text
+owner_kind=runtime
+fencing_token=29
+```
+
+同时有一个 `phase1_extract/v2` job 从 02:55:30 持续 running，deadline 03:25；
+lease 继续按 heartbeat 续期。重新创建快照后，使用带
+`-apply -confirm -wait-lease 10m` 的受控工具等待 lease：
+
+```text
+backup: backend/.tmp/g0-6-20261126-applyready2/memory.db
+sha256: 60028f297baf0e4780a142846c4b92cf62e3fabecfcd7d66f803ecab4800bb20
+schema: 34
+jobs: 243
+digests: 224
+deadline eligible: 8
+```
+
+等待期间 lease 一直被 running extraction 持有；工具在获得 lease 前被取消，
+没有执行任何 operator 写入：
+
+```text
+memory_job_operator_audit reason like 'operator minimal apply%' = 0
+```
+
+真实库在等待期间仍由宿主推进：succeeded 93→94、done digest 71→72、pending
+digest 152。当前 lease 仍为 runtime/fencing 29。
+
+结论：重启本身不会释放 lease；只要 runtime 正在跑 extraction，真实库 apply
+仍必须 fail-closed。需要维护窗口、停止写入，或等待该 extraction 完成。
