@@ -5,7 +5,7 @@
 > 2026-11-18 追加：统一执行核 `TurnDigestSink` 接线修复；真实 ConPTY 双会话 E2E PASS，覆盖 digest → phase1 → phase2 → 跨会话注入/召回（见 `14-runtime-gap-audit-and-fix-20261117.md`）。
 > 2026-11-22 历史审查：`15` §4 及当时结论是静态快照；后续代码已覆盖 FTS5/BM25、RRF、版本回滚、Temporal、Core、Dreaming/Patch、Trust/Feedback/Entity 等。`15` 的最新代码侧记录以 §12.7.8–§12.7.18 为准。
 > 2026-11-24 历史快照：`19-implementation-status-20261123.md` 与 `23` 记录当时副本/提交状态；不代表当前工作区。真实库仍未迁移/修复。
-> 2026-11-26 当前状态：schema v34；最新候选二进制 v14；durable capture、RRF、Dreaming request budget/provider usage、lazy workspace maintenance、scheduled consolidation、durable recall/usage identity 已落地。v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`），并验证 recall trace 与 `memory_usage` 共享 durable turn；v13/v12 上一版也 PASS，v8–v11 未逐版本复跑。真实库已备份并完成 dry-run，但未 apply/repair；60609 仍是旧运行态（见 `25`、`26`）。
+> 2026-11-26 当前状态：schema v34；最新候选二进制 v15；durable capture、RRF、Dreaming request budget/provider usage、lazy workspace maintenance、scheduled consolidation、durable recall/usage identity、per-stage maintenance lease 已落地。v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`），并验证 recall trace 与 `memory_usage` 共享 durable turn；v15 修复 maintenance lease 生命周期但未重跑真实 E2E。真实库已备份并完成 dry-run，但未 apply/repair；60609 仍是旧运行态，旧 binary 仍永久持有 lease（见 `25`、`26`、`28`）。
 > 基线：`ai-agent-runtime` `main@9abf08fb`，2026-10-22  
 > 目标：参考 Codex 的 memory 能力，为本项目设计可落地的跨会话 Agent 长期记忆系统。
 
@@ -95,6 +95,7 @@ receipt/materialization/capture worker 与真实 ConPTY E2E 已落地；以
 | [25-current-memory-status-20261126.md](./25-current-memory-status-20261126.md) | 当前代码/验收状态总表：schema v34、代码能力、v14 真实验收与证据边界、真实库运行态与剩余缺口 | **当前状态**；替代 19 作为日常判断入口 |
 | [26-g0-real-db-backup-dryrun-20261126.md](./26-g0-real-db-backup-dryrun-20261126.md) | 真实库一致备份、backlog/deadline/digest dry-run、副本 apply 演练、真实库 lease 阻断，以及 recall trace / `memory_usage` durable turn identity 修复与 v14 E2E 证据 | **当前 G0 运营证据**；真实库 apply 仍未执行 |
 | [27-code-gap-verification-20261126.md](./27-code-gap-verification-20261126.md) | 当前工作区对 revision-aware compact refresh、lazy maintenance、manual consolidation focus session 的实现与测试验证 | **当前代码侧验证**；不把未提交改动宣称为 HEAD 能力 |
+| [28-maintenance-lease-lifecycle-fix-20261126.md](./28-maintenance-lease-lifecycle-fix-20261126.md) | maintenance lease 永久持有根因、per-stage 获取/释放修复、回归测试与 v15 候选 | **当前 lease 根因/修复**；旧 60609 仍持 lease，v15 未部署 |
 
 > `12/13` 是外部对照与落地细化；`13` v1.1 已回写 `03/04/05/06/09`。
 

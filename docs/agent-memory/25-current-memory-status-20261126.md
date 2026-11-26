@@ -1,20 +1,21 @@
 # AI Memory 当前状态总表（2026-11-26）
 
 > 定位：当前代码与验收状态的**唯一汇总入口**。<br>
-> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、v14 真实 provider ConPTY E2E、真实库一致备份与 dry-run；真实 `.aicli/memory/memory.db` 未写入、未 repair，未重启 60609。<br>
+> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、v14 真实 provider ConPTY E2E、v15 maintenance lease 修复、真实库一致备份与 dry-run；真实 `.aicli/memory/memory.db` 未写入、未 repair，未重启 60609。<br>
 > 历史文件：`02/08/14/17/19/20/21/22/23` 是当时快照；`15 §4`、`15 §12.1–§12.4` 也是早期审计快照。不得直接用它们判断当前代码。
 
 ## 1. 代码基线
 
 ```text
 仓库 HEAD:           docs/代码修复提交；代码基线 6949287a
-memory 改动:         大量未提交工作区代码变更（v14 构建基于该工作区）
+memory 改动:         大量未提交工作区代码变更（v15 构建基于该工作区）
 memory schema:       v34
-最新候选二进制:      backend/.tmp/aicli-memory-core-20261126-v14.exe
+最新候选二进制:      backend/.tmp/aicli-memory-core-20261126-v15.exe
 运行中 60609:       旧二进制，未重启
 真实 memory DB:      schema v34；已备份 + dry-run；未 apply/repair/写
 最近真实 ConPTY:     v14（20261126-095152，25/25 PASS）
 v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版本复跑
+v15:                 lease 生命周期修复；包测试/构建通过，未重跑真实 E2E
 ```
 
 > “当前最新程序”指当前工作区构建候选，不等同于正在运行的 60609 进程。
@@ -52,6 +53,7 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
 | compact memory refresh | ✅ 当前工作区 | MemoryRefresh barrier、revision-aware checkpoint invalidation、compactruntime 测试 |
 | manual consolidation focus | ✅ | `RunMemoryConsolidationForWorkspace(..., sessionID)` 走 forced focus session |
 | scheduled consolidation | ✅ | 周期维护使用 scheduled `Consolidator.Run`，manual 才 forced |
+| maintenance lease lifecycle | ✅ code (v15) | lease 改为 per-stage 获取/续期/释放；idle 时不持有；v15 未部署 |
 | recall trace / memory_usage identity | ✅ | contextmgr 优先使用 durable `TurnID`；v14 E2E 验证同 session/turn 可连接 |
 | 真实库运营收敛 | 🟡 | 2026-11-26 已完成一致备份与 backlog/deadline/digest dry-run；未 apply/repair/forced consolidation |
 
@@ -77,7 +79,11 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
   `phase1_extract/v2`；等待 lease 的受控 apply 在获得前被取消，operator audit=0；
 - extraction 结束后二次等待 3 分钟仍超时，lease 继续由 runtime/fencing 29 续期；
   未留下无人值守 apply 进程，真实库仍未写入；
-- 二次快照 summary 为 revision 7、active/fresh，但尚未证明由当前 v14 代码重新生成；
+- 根因已定位并修复：旧 `runMaintenance` 把 lease 包在持久 ticker loop 外，
+  进程启动即永久持有；v15 改为每个 stage 获取/释放，见 `28`；
+- 但运行中的 60609 仍是旧二进制，lease 仍由旧进程持有；真实 apply 要等 v15
+  或后续包含 `6f75dfc9` 的构建进入运行态；
+- 二次快照 summary 为 revision 7、active/fresh，但尚未证明由当前 v15 代码重新生成；
 - 60609 仍运行旧二进制；
 - 运行实例 trigger 仍为旧配置；
 - 真实库 read-path injection 未在 forced consolidation 后复验。
@@ -125,6 +131,7 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
 | 当前代码/验收状态 | 本文件 `25` |
 | 真实库备份与 dry-run | `26` |
 | 代码侧 gap 5–7 验证 | `27` |
+| maintenance lease 根因/修复 | `28` |
 | 当前 runtime 修复细节 | `15 §12.7.8–§12.7.18` |
 | 目标架构/数据契约 | `03`、`04` |
 | 测试与证据 | `06`、`20/21/22/23`（仅作历史证据） |

@@ -288,6 +288,9 @@ digest 152。当前 lease 仍为 runtime/fencing 29。
 结论：重启本身不会释放 lease；只要 runtime 正在跑 extraction，真实库 apply
 仍必须 fail-closed。需要维护窗口、停止写入，或等待该 extraction 完成。
 
+根因已在 `28-maintenance-lease-lifecycle-fix-20261126.md` 定位：旧维护循环把
+lease 包在持久 ticker loop 外，进程启动即永久持有；v15 改为 per-stage 获取/释放。
+
 extraction 结束后又做了一次新快照并重试 3 分钟：
 
 ```text
