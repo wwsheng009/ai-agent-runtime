@@ -287,3 +287,24 @@ digest 152。当前 lease 仍为 runtime/fencing 29。
 
 结论：重启本身不会释放 lease；只要 runtime 正在跑 extraction，真实库 apply
 仍必须 fail-closed。需要维护窗口、停止写入，或等待该 extraction 完成。
+
+extraction 结束后又做了一次新快照并重试 3 分钟：
+
+```text
+backup: backend/.tmp/g0-6-20261126-applyready3/memory.db
+sha256: 5797ecd71b3d36f4a72dbcc8a9a5c376d29e045c2350943013bc4181f7d84a1b
+schema: 34
+jobs: 243
+digests: 224
+```
+
+等待工具在 03:07:33 超时退出：
+
+```text
+maintenance lease not acquired before deadline; no writes
+operator audit rows = 0
+```
+
+真实库计数仍为 failed=137/pending=11/succeeded=94、done digest=72/
+pending=152；lease 仍是 runtime/fencing 29 并持续续期。没有留下无人值守的
+apply 进程。

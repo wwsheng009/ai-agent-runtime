@@ -75,6 +75,8 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
   真实库并非静止；后续 apply 必须使用新的维护窗口快照；
 - 程序重启后新 runtime 仍持有 lease（fencing token 29），并有 running
   `phase1_extract/v2`；等待 lease 的受控 apply 在获得前被取消，operator audit=0；
+- extraction 结束后二次等待 3 分钟仍超时，lease 继续由 runtime/fencing 29 续期；
+  未留下无人值守 apply 进程，真实库仍未写入；
 - 二次快照 summary 为 revision 7、active/fresh，但尚未证明由当前 v14 代码重新生成；
 - 60609 仍运行旧二进制；
 - 运行实例 trigger 仍为旧配置；
