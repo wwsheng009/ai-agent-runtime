@@ -325,6 +325,10 @@ score =
 | balanced | 5 | 600 |
 | extended | 8 | 900 |
 
+> 上表保留 legacy `contextmgr` profile 的兼容默认值；v2 memory injection 的
+> 默认预算已调整为 2000（见下方公式），不再由 balanced 的 600 截断 stable
+> summary。
+
 v2 仍沿用并按配置覆盖，但必须有总 prompt 约束：
 
 ```text
@@ -347,11 +351,27 @@ mandatory_prompt_tokens =
 - `summary` 模式：summary ≤ 80%，pinned/manual ≥ 20%；无 pinned 时 summary 用剩余预算；
 - `hybrid` 模式：summary ≤ 50%，pinned/manual ≥ 20%，query records ≤ 30%；
 - `notes` 模式：pinned/manual ≥ 20%，notes ≤ 80%；
+- stable summary 使用 summary/stable 预算，不占用 recall 的 `retrieved`
+  category；category budgets 只约束 recall/core 分类；
 - summary 与 pinned 必须去重：pinned 单独渲染，summary 不重复包含；
 - 超预算时按排序从低到高丢弃；单条超预算时截断正文，但保留 id/kind/tags/source 摘要；
 - 每个逻辑 turn 只注入一组 memory（stable + recall）；稳定 `project_memory`（summary + pinned）与末尾 `project_memory_recall`（query records）分离，保持 prompt cache 稳定；
 - 估算使用 `internal/tokenestimate`，并保留 10-15% 安全余量；
 - provider 返回 usage 时用于事后校准，不改变本轮已经形成的稳定前缀。
+
+默认 2000 的推导与未来约束：
+
+- hybrid 下 stable summary 的上限是 `tokenBudget × 50%`，所以必须满足
+  `tokenBudget ≥ 2 × summaryTokenBudget`；
+- 默认 `summaryTokenBudget=800`，取 `2000 = 2 × 800 + 400`；其中 800 保证
+  summary 能进入 hybrid 的 50% 上限，pinned 20% = 400、query recall 30% = 600，
+  余下约 200 留给 Core/吸收 token 估算误差；
+- `internal/tokenestimate` 的校准语料平均相对误差约 13%，文档要求保留
+  10-15% 安全余量；不能用线上单次 provider 计数替代这个边界；
+- 未来如果提高 `summaryTokenBudget`，应同步评估
+  `injection.tokenBudget`；但候选/配置值仍是上限，不因超过 cap 阻断启动。
+  读取时若 persisted summary 超过当前 cap，截断到可用 stable 预算（或排队
+  `summary_rebuild`），不能用 `category_budget` 把它变成零注入。
 
 ### 6.4 存储与增长预算
 
@@ -542,7 +562,7 @@ memory_cross_scope_denied_total
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `injection.mode` | `summary`（M3 后） | 迁移期可 `notes` |
-| `injection.tokenBudget` | 600 | balanced |
+| `injection.tokenBudget` | 2000 | v2 默认；约等于 `2 × summaryTokenBudget + 400` |
 | compact | 400 | 小上下文 |
 | extended | 900 | 大上下文 |
 | summaryTokenBudget | 800 | 生成上限 |

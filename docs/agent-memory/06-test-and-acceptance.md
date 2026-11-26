@@ -5,6 +5,7 @@
 > 本文件中的“暂定阈值”在 M0 基线完成后由 owner 校准。
 > 修订：2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 增加 stable/recall split、pinned 预算、summary invalidation/summary_rebuild、trigger both、injected_only exposure 验收。
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 测试已落地；已补 SQLite canonical store reopen、子进程 `os.Exit` 无清理、父进程 hard-kill 三类恢复 E2E；真实终端关闭与 shadow 证据包待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
+> 2026-11-26 证据校正：v7 是当前记录中最近一次真实 provider ConPTY 双会话通过；v8–v12 仅完成包测试、隔离 SQLite 测试与构建，未重跑真实 ConPTY E2E。当前代码与验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准。
 
 ## 0. 2026-11-19 架构收敛验收基线
 
@@ -609,6 +610,11 @@ TDD 过程记录：
 2. 测试改为同时核对 Codex 与 OpenAI reasoning 字段后，真实调用成功完成两次抽取和一次 L1 汇总。
 3. 最初的 magpie 摘要请求在 `max` reasoning 下（transport allowance 1100）连续返回 HTTP 502；将 summary transport allowance 提高到至少 2048（渲染仍受 `SummaryTokenBudget` 限制），并允许最多 2 次有界 502 重试后，隔离 worktree 的 `-race` 运行连续两次通过并产出 `compiler=llm_v1`。上游仍出现过偶发 502，因此不能证明 502 仅由 `max_tokens` 造成；当前可复现配置是 2048 allowance + bounded retry，且每个逻辑 stage 最终必须收到 HTTP 200。
 4. 新增 `TestSummaryModelMaxTokensLeavesReasoningHeadroom` 作为回归测试，防止后续把 reasoning 模型的输出预算压回 1200。
+5. 2026-11-25 大 transcript 抽取出现 `invalid extraction JSON: unexpected end of JSON input`。按“非 JSON 不落库、失败有界重试、禁止静默修补”的既有契约，将 extraction completion allowance 从 2048 提高到 8192；命中 `finish_reason=length` 时仅升额重试一次到 16384，仍截断则返回明确 truncation 错误。新增 `TestLLMExtractorRetriesLengthTruncationWithEscalatedBudget`、`TestLLMExtractorTreatsPersistentLengthAsExplicitTruncation`、`TestLLMExtractorDoesNotRetryOrRepairJSONWithoutLengthEvidence`，并保留 `TestLLMExtractorReadsLengthFromResponseMetadata` 覆盖 metadata 形态的 finish reason。
+6. 2026-11-25 变更后用隔离临时库重跑 `TestLiveModelMemoryPipeline`：PASS 13.36s，4/4 HTTP 200、0 重试；两次 extraction usage 1003/1053，L1 667，summary 1848；promoted=9、summary_tokens=516、injected_ids=9，重启后无额外模型请求。
+7. 2026-11-25 真实库暴露 stable summary 被 `category_budget` 丢弃：默认 `tokenBudget=600` 小于 `summaryTokenBudget=800`，且 summary 还占用 retrieved 分类的 240-token 硬上限。v2 默认预算改为 2000（`2 × 800 + 400`），stable summary 不再占用 retrieved category；超过当前 cap 的 persisted summary 改为截断到 stable 预算并记录 `SummaryTruncated/SummaryOriginalTokens`，不再以 `summary_budget`/`category_budget` 直接丢弃。新增 `TestSelectForInjectV2StableSummaryIsNotCappedByRetrievedCategory` 与 `TestSelectForInjectV2TruncatesOversizedSummaryInsteadOfDropping`；配置仍接受 summary 上限超过当前 cap，运行时负责适配，不阻断启动。
+8. 2026-11-25 对真实 `.aicli/memory/memory.db` 做只读 SQLite backup 后，用新 selection 逻辑验证：active summary `sum_7f571e98...` 的 799 tokens 被选中，`token_estimate=799`、`selected=12`、`dropped=0`；真实库未被修改。该证据证明 2000 上限和 stable summary 预算分离能让当前真实数据恢复注入。
+9. 2026-11-25 修复 `memory_usage` 缺失：exposure 原先只读取最终 step 的 `contextMemoryIDs`，但 project memory 通常在 step 1 注入，最终 step 被 active-turn replay 抑制后 ID 为空，导致 `injected=1` 却无 usage 行。改为 run-scoped 累计 injected/core IDs；新增 `TestContextMemoryIDsAccumulateAcrossSteps`。用新构建二进制在隔离 workspace 验证：answer=`amber-42`，trace selected=10、injected=1，`memory_usage` 写入 10 行（7 `injected_only` + 3 `cited`）。
 
 该证据证明一次合成数据链路在指定 magpie 模型上通过，不替代 Web/终端关闭 E2E、长周期 shadow 或质量统计验收。
 
@@ -796,3 +802,148 @@ TDD 过程记录：
 - 只看平均延迟，不看 SQLite 锁和 health 死锁；
 - 只看注入成功，不看删除后是否仍被注入；
 - 只看模型回答“看起来对”，不看引用和证据来源。
+
+### 9.1 2026-11-25 运行时闭环回归补充
+
+以下用例已加入对应包，作为 §15-GAP-RT 的回归门槛：
+
+```text
+memoryruntime:
+  TestConsolidationForceAfterSucceededSameInterval
+  TestManualAndSessionEndConsolidationDoNotNoop
+  TestConsolidationRetryAfterFailedSameInterval
+  TestConsolidationFailedExhaustedBecomesDeadLetter
+  TestCurrentSessionMemoryEntersSummaryAfterForcedConsolidation
+  TestBacklogClassificationAndControlledRecovery
+  TestClassifyBacklogJobDoesNotLeakRawError
+  TestBacklogRecoveryDryRunAndApply
+  TestMemoryAPIBacklogPreviewAndRecoveryRequiresConfirm
+  TestMemoryAPIManualConsolidationUsesSessionFocus
+  TestLLMExtractorAcceptsWrappedJSONObject
+  TestLLMExtractorRejectsUnrelatedJSONObject
+  TestLLMExtractorUsesJSONModeWhenProviderSupportsIt
+  TestSelectForInjectV2UsesCJKQueryTerms
+  TestRecallQueryTermsProtectEachSegment
+  TestLegacyBackfillPreviewAndApply
+  TestLegacyBackfillSkipsCaptureBackedSessions
+  TestParseMemoryBackfillOptions
+
+compactruntime/contextmgr:
+  TestMaybeCompactTriggersMemoryRefreshBarrier
+  TestMaybeCompactCheckpointInvalidatedByMemoryRevisionChange
+  TestSelectCompactionDurableContextDropsRevisionedProjectMemory
+  TestCompactMessagesDropsRevisionedProjectMemoryBody
+
+cmd/aicli/commands:
+  TestLocalWebMemoryStatusAndRecallTrace
+  TestLocalWebMemoryModeOffDoesNotExposeStore
+  TestParseMemoryBacklogOptions
+```
+
+隔离验证（真实库副本，不写真实库）：
+
+```text
+summary revision 3 -> 4
+promoted 173
+current session active 141 -> summary selected 7
+repeat forced consolidation status=skipped reason=already_succeeded
+remaining 11 candidates: sensitivity=private (安全过滤)
+```
+
+### 9.2 2026-11-25 新二进制主链路 E2E
+
+> **证据边界（2026-11-26）**：上列 v1–v7 有真实 provider ConPTY 双会话通过记录，最近一次为 v7（`20261125-224141`）。v8–v12 只经过 Go 包测试、隔离 SQLite 测试和构建，未重跑真实 provider ConPTY E2E；因此 v12 不能宣称“真实 E2E 已验证”。
+>
+> G4/G5 的代码级测试与 API 存在，不等于 Project Memory v1 release gate 通过。隔离/合成模型调用、包测试和单次 HTTP E2E 也不能替代固定质量语料、同 corpus HTTP/CLI/tool、真实库运营与跨端验收。v1 发布范围见 `24`，当前缺口见 `25`。
+
+候选二进制：
+
+```text
+backend/.tmp/aicli-memory-core-20261125.exe
+sha256=4a1a2c2fcda37850a82e7fd9629b0c250fa716e24036a541fb1e46f04e9bf4a1
+
+backend/.tmp/aicli-memory-core-20261125-v2.exe
+sha256=4019686283a3636ec518209d172b6225fcd00828cf093d8540329170915ef14e
+
+backend/.tmp/aicli-memory-core-20261125-v3.exe
+sha256=72a3ee406f7793d58b31a0d11ad6c33511017cf326d40ad3adbdf2df31cb0e3a
+
+backend/.tmp/aicli-memory-core-20261125-v4.exe
+sha256=67e2a52184753c87981f5e6a3a88d44efbaaa1622f2ed5e2a8cfd1b1d6763da6
+
+backend/.tmp/aicli-memory-core-20261125-v5.exe
+sha256=3196b51cbc0f172b2c7a93825b2c7aaed768a2e34c6a82a925a4b7e6bbfa9607
+
+backend/.tmp/aicli-memory-core-20261125-v6.exe
+sha256=ee2c460fdd7964c90dae4ad6db0f2e0c5db55b1e84d6093d952690a672cba5b1
+
+backend/.tmp/aicli-memory-core-20261125-v7.exe
+sha256=22569f15babeddfc2f98ea87fafdc8b4053a8dac05582ce784e9ac5782b05ae6
+
+backend/.tmp/aicli-memory-core-20261125-v8.exe
+sha256=f4e6acf2602e1b55b2a5c7e06aeb0975d321b437044faf18cb466ebb999f2812
+
+backend/.tmp/aicli-memory-core-20261125-v9.exe
+sha256=ac0381440378b9f21d68bc2dcdfe8e6e8b2759e59e18e764d7c4828ad150ed6e
+
+backend/.tmp/aicli-memory-core-20261125-v10.exe
+sha256=5733ba0f491f3c61f9c77e469f1971b41e06d156a18f881e8a6ad7c10d46ef46
+
+backend/.tmp/aicli-memory-core-20261125-v11.exe
+sha256=35592ea6ade1761ddb2a6815eed093b9ef12988711efa554e8277234fe6655a6
+
+backend/.tmp/aicli-memory-core-20261125-v12.exe
+sha256=ba2af6ad5291d392fd80534db9133a548b63247a721652a4153b85140c3e5957
+```
+
+ConPTY 真实 provider 双会话：
+
+```text
+py -3 backend/scripts/memory-conpty-e2e.py \
+  --exe backend/.tmp/aicli-memory-core-20261125.exe \
+  --provider magpie --model auto/deepseek-v4.1-flash-1017 \
+  --reasoning max --timeout 240
+
+RESULT: PASS failed=[]
+
+# v2（含 history backfill）重跑
+RESULT: PASS failed=[]
+ARTIFACTS: 20261125-212848
+
+# v3（含独立 L1 rollup recovery）重跑
+RESULT: PASS failed=[]
+ARTIFACTS: 20261125-213851
+
+# v4（含 due capture job 直接查询）重跑
+RESULT: PASS failed=[]
+ARTIFACTS: 20261125-220635
+
+# v5（含 dead-letter job/digest 原子收敛）重跑
+RESULT: PASS failed=[]
+ARTIFACTS: 20261125-222613
+
+# v6（含 bounded 历史 dead-letter convergence）重跑
+RESULT: PASS failed=[]
+ARTIFACTS: 20261125-223217
+
+# v7（含 lexical + entity RRF 融合）重跑
+RESULT: PASS failed=[]
+ARTIFACTS: 20261125-224141
+```
+
+隔离非交互主链路（独立 workspace/storePath）：
+
+```text
+capture receipts: materialized 2
+digests: done 2 / rollup done 2
+jobs: phase1_extract/v2 succeeded 2
+      phase1_rollup succeeded 2
+      phase2_consolidate succeeded 2
+entries: active 10
+summary: active/fresh revision 2
+recall trace: candidate_count=4 filtered=0 injected=1
+memory_usage: injected_only=4
+recall answer: CODE=MEM-CORE-20261125 / BRANCH=release/memory-core
+```
+
+该 E2E 使用临时 workspace；真实 `.aicli/memory/memory.db` 未被该验证写入。

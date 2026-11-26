@@ -1,5 +1,7 @@
 # Agent Memory 运行时缺口审查与修复记录
 
+> **历史快照声明（2026-11-26）**：本文件记录 2026-11-17 的运行时缺口与修复状态，不是当前代码/验收状态源。当前状态见 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md)。
+
 > 日期：2026-11-17  
 > 范围：Agent Memory v2 的生产宿主接线、Turn Digest Outbox、Phase 1/2、读取注入与诊断面。  
 > 结论：配置和 M1-M4 组件代码已存在，但实际运行数据表明 **Turn Digest 写路径没有形成有效闭环**，导致后续抽取、Consolidation、summary 和注入全部空转。

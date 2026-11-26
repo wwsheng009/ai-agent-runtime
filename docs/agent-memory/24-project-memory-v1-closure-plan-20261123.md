@@ -5,6 +5,7 @@
 > 现行契约：`03-target-architecture.md`、`04-data-model-and-api.md`、`06-test-and-acceptance.md`
 > 当前状态证据：`19-implementation-status-20261123.md`、`20/21/22-*-evidence-20261123.md`、`23-g0-dogfood-read-only-diagnosis-20261123.md`
 > 历史施工计划：`05-implementation-plan.md`、`16-ai-memory-engine-implementation-plan-20261122.md`
+> **2026-11-26 状态校正**：本文件仍是 v1 发布范围基线；但当前工作区已有 G4/G5/Core/Episode/Dreaming/Patch/Entity/Trust/RRF 的冻结/实验性代码与 API。以下“未实施”只表示当时状态，准确表述是“不在 v1 release gate”。当前代码状态见 `25-current-memory-status-20261126.md`。
 
 ## 0. 决策摘要
 
@@ -29,7 +30,7 @@
 ```
 
 4. v1 不包含 Dreaming/Patch、Episode、Entity/Relation、Semantic/Vector/RRF、跨项目 profile promotion、独立 Core Memory 事实层和完整运营平台。这些能力不进入当前 release gate。
-5. 当前代码已经有可运行的 Memory v2 主干，但**不能宣布整体闭环**：G0-5 真实恢复未执行，G1 三端同一 corpus 证据不足，G2 运营面与多 workspace 已补代码级证据但改动未提交、发布复现未完成，G4/G5 未实施。代码存在不等于发布门禁通过。
+5. 当前代码已经有可运行的 Memory v2 主干，但**不能宣布整体闭环**：G0-5 真实恢复未执行，G1 三端同一 corpus 证据不足，G2 运营面与多 workspace 已补代码级证据但改动未提交、发布复现未完成；G4/G5 已有冻结/实验性代码与 API，但不属于 v1 release gate。代码存在不等于发布门禁通过。
 6. 实施必须按 P0 → P1 → P2 → P3 单线推进。P3 通过即发布 v1，并停止当前实施线；后续能力另开 RFC，不并入 v1 主闭环。
 
 本文不把 `15/16` 的历史缺口清单继续扩展成新工作包。`15` 是 2026-11-22 的参考设计审查快照；FTS5、版本/回滚和 scope 基础已有后续提交，施工前应以 `19/21/22`、当前代码和实时测试为准。`16` 当前有未提交的 G2-4 增量，不能直接当作稳定发布证据。
@@ -537,7 +538,7 @@ v1 关闭后，不自动进入“继续实施”。下列能力分别作为独�
 | record versions / rollback | G3 代码级主体已有 | Gate 4 仍需与 correction/delete/rollback 的端到端组合证据 |
 | Core / summary | Core 部分实现、summary 部分实现 | 不纳入 v1 硬门禁；现有代码冻结，不再扩展 |
 | G0-5 dogfood | 2026-11-24 一致快照：副本 v23→v32 migration、123 digest 精确分类（already_queued 9 / missing_receipt 17 / not_orphaned 97 / eligible 0）、107 failed job operator 分类、8/8 deadline repair、operator 动作模拟和 dead-letter→digest close 恢复操作已完成；真实库未迁移/修复 | P3 仍需真实库 raw 备份与受控执行、17 条 legacy 提取、64 条 requeue 执行验证、新会话注入与 busy/lock/corruption 演练 |
-| G4/G5 | 未实施 | 冻结，不进入 v1 |
+| G4/G5 | 已有冻结/实验性代码与 API | 不进入 v1 release gate；质量/运营/rollout 未关 |
 | Live model E2E | `magpie` / `baidu-qianfan/deepseek-v4.1-flash` / `max` 的内存核心链路已在隔离 worktree 连续两次通过 `-race` 真实调用 | 这是 P2 的合成数据证据；HTTP/CLI/tool 同 corpus、dogfood 与 Gate 1–5 仍须完成 |
 | 当前工作区 | 并发改动多；`16` 有未提交增量 | 发布施工必须使用隔离 worktree/固定提交 |
 

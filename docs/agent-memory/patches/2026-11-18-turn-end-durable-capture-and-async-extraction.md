@@ -1,11 +1,13 @@
 # Turn-End 持久采集与异步记忆抽取方案
 
-> 状态：**方案提案（待评审，未实施）**<br>
+> 状态（2026-11-26 校正）：**已实施**。receipt/materialization/capture worker、turn-range extraction、恢复与 dead-letter 路径已进入当前代码，并已有真实 ConPTY E2E 证据；当前代码/验收状态见 [`25-current-memory-status-20261126.md`](../25-current-memory-status-20261126.md)。<br>
 > 日期：2026-11-18<br>
 > 范围：Agent Memory v2 写入触发、Turn Digest Outbox、Session 生命周期、维护任务所有权、恢复与验收<br>
 > 关系：本文件是 `03/04/05/06/13/14` 的变更提案。评审通过后，必须把结论回写到基线文档；不直接替代它们。
 >
-> 增量实施记录（不改变上述提案状态）：当前代码已补入 receipt-backed
+> **历史阅读规则**：下方正文以及后续追加段落中保留的“方案提案（待评审，未实施）”“不改变提案状态”等文字，都是 2026-11-18 提案时或追加时的历史记录，不再表示当前实现状态；不得用它们覆盖本页顶部校正。
+>
+> 历史增量实施记录：当前代码已补入 receipt-backed
 > turn capture、digest/job 同事务物化、generation-aware purge fence、
 > 原子 extraction output receipt、generation binding 缺失拒绝、通用 candidate
 > writer purge fence 和本轮新增的 `RecordTurnDigest` 写入 fence。当前 purge 对 generation-qualified

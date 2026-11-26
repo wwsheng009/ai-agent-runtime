@@ -7,6 +7,8 @@
 > 执行原则：**不再重复审计 `15` 已确认的缺口，不再以计划、分析或子任务状态替代代码和测试证据。** 每个工作包必须落到代码、迁移、测试或可复现的运维证据。
 >
 > 执行更新（2026-11-23）：G1-0 的 FTS5 阻断已通过 `ncruces/go-sqlite3/ext/fts5` + `sqlite3.AutoExtension` 解决；`memory_entries_fts`、BM25 搜索、HTTP/CLI/tool 统一路径、pinned/manual + FTS top-K 注入候选已落地。`win7compat` 仍保留 LIKE fallback。G1 剩余评测/性能证据，G0-5 backlog 尚未关闭。
+>
+> **2026-11-26 状态回填**：本文件的 G0–G5 checklist 保留为历史施工模板，未勾选项不等于当前未实现。当前工作区已落地 G3 versions/rollback/as-of、G3.5 Core/rebuild/budget/usage、G4 Episode/Patch/Dreaming/review/rollback、G5 entity/trust/feedback/RRF、schema v34、lazy workspace maintenance 与 scheduled consolidation。发布门禁仍未关闭的是真实库运营、v12 真实 E2E、固定质量 corpus/cost/latency/CI 等。当前状态以 `25-current-memory-status-20261126.md` 为准。
 
 ## 0. 实施口径
 
@@ -954,7 +956,7 @@ CREATE UNIQUE INDEX memory_core_one_active
 ```yaml
 memory:
   injection:
-    tokenBudget: 600            # 现有默认不变
+    tokenBudget: 2000           # v2 默认；2×summaryTokenBudget(800) + headroom
     budgets:
       core: 0.20
       task: 0.15
@@ -964,9 +966,12 @@ memory:
     extendedPreset: false
 ```
 
-- 默认仍使用现有 600 总预算；只有显式启用 extended preset 才使用 5k–12k 级预算；
+- v2 默认使用 2000 总预算，保证默认 800-token summary 进入 hybrid 50% 上限；
+  只有显式启用 extended preset 才使用 5k–12k 级预算；legacy context profile
+  的 400/600/900 保持兼容，不再作为 v2 summary 的硬上限；
 - 分类预算按比例分配，剩余预算可回流到 retrieved；
 - Core 始终优先于普通 retrieved；pinned/manual 语义保持；
+- stable summary 使用 stable/summary 预算，不占用 recall 的 retrieved 分类；
 - 预算不足时按固定顺序裁剪：reference → procedure → retrieved → task → core；
 - 所有裁剪写 recall trace/why-not。
 
@@ -985,7 +990,8 @@ memory:
 - 分类预算硬上限与裁剪顺序；
 - Core 不因 summary 失效而注入过期内容；
 - Project 权重测试：Coding Agent 场景 project/core 优先于无关全局偏好；
-- `mode=off`、默认 600 预算行为不变。
+- `mode=off` 行为不变；v2 默认预算为 2000，legacy 600 预算仅保留给 explicit
+  legacy context profile。
 
 退出条件：
 
@@ -1705,7 +1711,7 @@ memory:
 | Dreaming 自动批准 | 仅 low risk；medium/high 审核 | `dreaming.go` + patch 测试 |
 | 外部内容 trust | 默认 untrusted_external | `v2_trust.go` + poison 测试 |
 | vector | 默认关闭，optional | `EmbeddingProvider` + config |
-| 默认预算 | 保持 600；extended preset 显式启用 | `config/manager.go` + context 测试 |
+| 默认预算 | v2 默认 2000（2×summary + headroom）；legacy context profile 600 兼容；extended preset 显式启用 | `config/manager.go` + context 测试 |
 
 ## 16. 执行顺序清单
 
@@ -1853,6 +1859,7 @@ memory:
 - startup recovery、idle extraction 和独立的 periodic capture-extraction maintenance 均使用 bounded drain；
 - `memory.maintenance.captureExtraction.enabled/batchSize/interval` 配置及校验已接入，默认值为 enabled、50、5 分钟；
 - active session 不需要 `session_end`，但只有已冻结 receipt-backed turn/range 才能被消费；未冻结 transcript 不会被 recovery 读取。
+- extraction 的 completion allowance 为 8192，覆盖 structured JSON 与 reasoning hidden tokens；命中 `finish_reason=length` 时只做一次有界 16384 升额重试，仍截断则返回明确的 truncation 错误，不解析或修补不完整 JSON。
 
 `turn_threshold` 已有 bounded maintenance hook：它只统计 generation-scoped canonical capture receipt，校验当前 session generation 与 eligibility，再调用 receipt-backed extraction worker；不会从 live transcript 推断 turn，也不会读取未冻结范围。`turn_threshold_test.go` 覆盖阈值前不执行、冻结 receipt extraction、幂等重复运行和 generation mismatch；maintenance 测试覆盖 trigger gate。
 

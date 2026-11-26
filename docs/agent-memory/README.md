@@ -1,10 +1,11 @@
 # Agent Memory v2 文档索引
 
-> 状态：**方案基线 + M1/M2/M3/M4 core 已实施（含 Web why-not/pin/restore/reset）；M4 正式 E2E/证据包与 M5 shadow 运营待完成**
+> 状态：**方案基线存在，代码已明显领先于早期状态快照。当前代码/验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准；v1 发布范围以 `24` 为准。**
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 已实现；真实 E2E / shadow 待补（见 `patches/`）。
 > 2026-11-18 追加：统一执行核 `TurnDigestSink` 接线修复；真实 ConPTY 双会话 E2E PASS，覆盖 digest → phase1 → phase2 → 跨会话注入/召回（见 `14-runtime-gap-audit-and-fix-20261117.md`）。
-> 2026-11-22 追加：按 `references/AI_Agent_Memory_Engine_Design.md` v1.0 完成参考设计层缺口审查；结论是当前实现为项目级 Memory v2，尚未覆盖 FTS5/混合检索、Dreaming Patch、版本回滚、完整 scope、Temporal/Trust/评测等（见 `15-ai-memory-engine-design-gap-audit-20261122.md`）。
-> 2026-11-24 追加：G0-5 最新一致快照完成 v23→v32 副本迁移；digest 123（already_queued 9、missing_receipt 17、not_orphaned 97、eligible 0）；107 failed job 完成 operator 分类；8/8 deadline repair、operator 动作模拟与 dead-letter→digest close 恢复操作已补（见 `23` §8），真实库仍未迁移/修复。G3/G3.5 已提交；FTS5/统一检索与 G2 v1 project scope 代码级收尾已完成（见 `22`，未提交）。当前状态快照见 `19-implementation-status-20261123.md`。G0-5 真实验证、G1 质量证据与 P3 release gate 仍未整体关闭。
+> 2026-11-22 历史审查：`15` §4 及当时结论是静态快照；后续代码已覆盖 FTS5/BM25、RRF、版本回滚、Temporal、Core、Dreaming/Patch、Trust/Feedback/Entity 等。`15` 的最新代码侧记录以 §12.7.8–§12.7.18 为准。
+> 2026-11-24 历史快照：`19-implementation-status-20261123.md` 与 `23` 记录当时副本/提交状态；不代表当前工作区。真实库仍未迁移/修复。
+> 2026-11-26 当前状态：schema v34；最新候选二进制 v12；durable capture、RRF、Dreaming request budget/provider usage、lazy workspace maintenance、scheduled consolidation 已落地。v8–v12 未重跑真实 ConPTY E2E，真实库运营与 60609 运行态仍未收敛（见 `25`）。
 > 基线：`ai-agent-runtime` `main@9abf08fb`，2026-10-22  
 > 目标：参考 Codex 的 memory 能力，为本项目设计可落地的跨会话 Agent 长期记忆系统。
 
@@ -44,9 +45,11 @@ canonical chat turn commit
   candidate commit 收敛；
 - 测试全绿只证明验收边界，不自动证明历史数据已经迁移或架构已经完全收敛。
 
-对象职责表、数据字段和验收门禁分别以 `03`、`04`、`06` 为准；实现差距和
-尚未消除的历史迁移风险以 `08` 为准。`patches/2026-11-18-turn-end-durable-capture-and-async-extraction.md`
-仍是**方案提案，待评审；未实施**，不能把本文的收敛说明当作该提案的批准记录。
+对象职责表、数据字段和验收门禁分别以 `03`、`04`、`06` 为准；`08` 仅保留
+历史迁移风险与审查背景，当前状态以 `25` 为准。
+`patches/2026-11-18-turn-end-durable-capture-and-async-extraction.md` 已实施：
+receipt/materialization/capture worker 与真实 ConPTY E2E 已落地；以
+2026-11-19 收敛规则和当前代码为准，不能再把它描述为未评审提案。
 
 ## 1. 这套文档要解决什么
 
@@ -66,29 +69,30 @@ canonical chat turn commit
 | 文档 | 定位 | 当前状态 |
 | --- | --- | --- |
 | [01-codex-memory-analysis.md](./01-codex-memory-analysis.md) | Codex memory 机制的提炼与可借鉴边界 | 完成 |
-| [02-current-runtime-gap-analysis.md](./02-current-runtime-gap-analysis.md) | 当前 AAR 记忆相关能力、复用点与差距分析 | 完成 |
+| [02-current-runtime-gap-analysis.md](./02-current-runtime-gap-analysis.md) | 当时 AAR 记忆相关能力、复用点与差距分析 | **历史快照**；当前状态见 `25` |
 | [03-target-architecture.md](./03-target-architecture.md) | AAR Agent Memory v2 目标架构与读写链路 | 完成 |
 | [04-data-model-and-api.md](./04-data-model-and-api.md) | 数据模型、配置、HTTP API、CLI 与工具契约 | 完成 |
 | [05-implementation-plan.md](./05-implementation-plan.md) | 分阶段实施计划、M1 代码级施工说明、文件落点、提交与回滚策略 | 完成（M1/M2/M3/M4 core 与 Web 审计面已实施；M4 证据包与 M5 运营待执行） |
 | [06-test-and-acceptance.md](./06-test-and-acceptance.md) | 测试矩阵、阶段 DoD、指标与验收证据包 | 完成 |
 | [07-risks-operations-migration.md](./07-risks-operations-migration.md) | 风险、安全、迁移、运维与 M0 默认决策 | 完成 |
-| [08-completeness-review.md](./08-completeness-review.md) | 闭环审查、缺口修复记录、剩余决策与实施就绪度 | 完成 |
+| [08-completeness-review.md](./08-completeness-review.md) | 闭环审查、缺口修复记录、剩余决策与实施就绪度 | **历史快照**；当前状态见 `25` |
 | [09-memory-horizons-recall-and-budget.md](./09-memory-horizons-recall-and-budget.md) | 短期/长期/工作区/全局记忆、召回漏斗、Token 预算与可观测性 | 完成 |
 | [10-nuphus-deepseek-harness-memory-comparison.md](./10-nuphus-deepseek-harness-memory-comparison.md) | Nuphus / DeepSeek Harness / ai-memory 记忆能力对比与借鉴清单 | 完成 |
 | [11-fact-ledger-convergence-decision.md](./11-fact-ledger-convergence-decision.md) | Fact Ledger 收敛决策记录：过程产物/结论切分、实测证据、停止投入理由与重启条件 | **已执行**（本目录其余文档为方案基线） |
 | [12-hermes-agent-memory-system-analysis.md](./12-hermes-agent-memory-system-analysis.md) | Hermes Agent 记忆系统架构与实现分析：短期压缩、内置长期记忆、外部 Provider、会话检索与借鉴边界 | 完成（外部方案分析，Docs Only） |
 | [13-memory-injection-and-learning-update-plan.md](./13-memory-injection-and-learning-update-plan.md) | Agent Memory v2 读路径注入与写路径学习更新闭环方案：请求注入、缓存契约、抽取/Consolidation、freshness/usage/suppression；含闭环/效率/更新召回整体审查 | 方案 + 审查（v1.1 已回写 03/04/05/06/09；M1/M2/M3/M4 core 与 Web 审计面已实施，M4 证据包与 M5 运营待执行） |
-| [14-runtime-gap-audit-and-fix-20261117.md](./14-runtime-gap-audit-and-fix-20261117.md) | 运行时缺口审查：多 workspace DB 证据、Turn Digest 断点、host 生命周期/超时/恢复问题与本次修复记录 | 第三轮优化 + 统一执行核 TurnDigestSink 修复完成；真实 ConPTY 双会话 E2E PASS；崩溃后 stale-active digest 恢复仍待设计 |
-| [15-ai-memory-engine-design-gap-audit-20261122.md](./15-ai-memory-engine-design-gap-audit-20261122.md) | 按 `references/AI_Agent_Memory_Engine_Design.md` v1.0 审查当前 AI Memory 实现：功能覆盖、P0/P1/P2 缺口、MVP 验收对照、运行时积压证据与补齐路线图 | 完成（2026-11-22 静态审查 + 定向测试；运行时积压与 G0–G5 门禁待关闭） |
-| [16-ai-memory-engine-implementation-plan-20261122.md](./16-ai-memory-engine-implementation-plan-20261122.md) | 按 `15` 的 17 个缺口制定施工计划：G0–G5 工作包、schema/API/工具/CLI 文件落点、测试矩阵、迁移/回滚、证据与执行顺序 | 方案完成，待执行（G0 status 可观测性已有部分代码；FTS5 driver 能力为 G1 阻断门） |
-| [17-g35-core-memory-foundation-evidence-20261123.md](./17-g35-core-memory-foundation-evidence-20261123.md) | G3.5 Core Memory 基础切片：migration v22、候选来源资格、显式审核激活、归档与审计事件 | 部分实施；已提交；G3.5 仍未关闭 |
+| [14-runtime-gap-audit-and-fix-20261117.md](./14-runtime-gap-audit-and-fix-20261117.md) | 运行时缺口审查：多 workspace DB 证据、Turn Digest 断点、host 生命周期/超时/恢复问题与本次修复记录 | **历史修复记录**；当前状态见 `25` |
+| [15-ai-memory-engine-design-gap-audit-20261122.md](./15-ai-memory-engine-design-gap-audit-20261122.md) | 按 `references/AI_Agent_Memory_Engine_Design.md` v1.0 审查当前 AI Memory 实现：功能覆盖、P0/P1/P2 缺口、MVP 验收对照、运行时积压证据与补齐路线图 | 历史静态审查 + 持续实施记录；§4/§12.1–§12.4 为早期快照，当前代码侧修复以 §12.7.8–§12.7.18 为准 |
+| [16-ai-memory-engine-implementation-plan-20261122.md](./16-ai-memory-engine-implementation-plan-20261122.md) | 按 `15` 的 17 个缺口制定施工计划：G0–G5 工作包、schema/API/工具/CLI 文件落点、测试矩阵、迁移/回滚、证据与执行顺序 | 历史施工计划；G1–G5 部分已落地，checklist 未逐项回填，当前状态以 `25` 为准 |
+| [17-g35-core-memory-foundation-evidence-20261123.md](./17-g35-core-memory-foundation-evidence-20261123.md) | G3.5 Core Memory 基础切片：migration v22、候选来源资格、显式审核激活、归档与审计事件 | **历史证据快照**；后续 rebuild/预算/usage 已实现，当前见 `18`、`25` |
 | [18-g35-core-read-surface-evidence-20261123.md](./18-g35-core-read-surface-evidence-20261123.md) | G3.5 Core 读取/管理面：只读工具、HTTP/CLI、重建 job、selector 注入、分类预算最小切片与独立 usage ledger | 部分实施；已提交；G3.5 仍未关闭 |
-| [19-implementation-status-20261123.md](./19-implementation-status-20261123.md) | 2026-11-23 实施状态快照：G0–G5 门禁矩阵、提交状态、测试证据与文档一致性缺口 | **当前状态**（G2 v1 project scope 代码级收尾未提交；G3/G3.5 已关闭；G1 多值/三端接线已补，质量证据待补；G0-5/G4/G5 未关闭） |
-| [20-g3-record-versions-evidence-20261123.md](./20-g3-record-versions-evidence-20261123.md) | G3 记录版本、回滚与 as-of 查询证据：schema v20/v21、版本写入接入、rollback 语义、API/CLI/tool 与定向测试 | 代码级主体通过并已提交；G4 高风险 supersede 依赖未关闭；G2 v1 project scope 代码级收尾 |
-| [21-g1-fts-and-search-evidence-20261123.md](./21-g1-fts-and-search-evidence-20261123.md) | G1 FTS5 与统一检索证据：driver 注册、FTS 索引/同步/BM25、SearchRecords 三端统一、测试与退出条件对照 | FTS/统一检索已提交；多值与三端 same-corpus 接线已补（见 `24`）；注入性能与质量语料仍待补；G2 v1 project scope 代码级收尾 |
-| [22-g2-scope-isolation-evidence-20261123.md](./22-g2-scope-isolation-evidence-20261123.md) | G2 scope 隔离证据：schema v24/v30、ScopeContext/grants/fail-closed visibility、读写路径与 API 接入、负向测试、project_key 审计与 Mode=off 证据 | v1 project scope 代码级收尾（未提交）；jobs/summaries/turn/audit/export/import/purge、status、correction/suppression、source invalidation、versions/rollback、runtime-server 多 workspace、v29→v30 升级与 Mode=off 独立证据已补；发布需隔离复现；完整 multi-tenant same-project 留作后续 RFC |
-| [23-g0-dogfood-read-only-diagnosis-20261123.md](./23-g0-dogfood-read-only-diagnosis-20261123.md) | G0-5 真实 dogfood 库诊断与副本 recovery：schema、pending digest/job、replay 分类、deadline repair、job operator 分类与策略模拟 | 2026-11-24：副本 v23→v32；123 digest/107 failed job 分类；8/8 deadline repair；operator 动作与策略模拟通过；真实库未 migrate/repair，G0-5 未关闭 |
-| [24-project-memory-v1-closure-plan-20261123.md](./24-project-memory-v1-closure-plan-20261123.md) | 参考设计收敛为 Project Memory v1 的落地闭环计划：单一 vertical slice、P0–P3、五个 release gate、冻结范围与后续 RFC 边界 | **当前发布计划**；v1 尚未闭环，G4/G5/Core/扩展 scope 不进入当前实施 |
+| [19-implementation-status-20261123.md](./19-implementation-status-20261123.md) | 2026-11-23 实施状态快照：G0–G5 门禁矩阵、提交状态、测试证据与文档一致性缺口 | **历史快照**；其中 G4/G5“未实施”、G3/G3.5 状态已被后续代码覆盖，不代表当前工作区 |
+| [20-g3-record-versions-evidence-20261123.md](./20-g3-record-versions-evidence-20261123.md) | G3 记录版本、回滚与 as-of 查询证据：schema v20/v21、版本写入接入、rollback 语义、API/CLI/tool 与定向测试 | G3 历史证据快照；当前代码仍保留这些能力 |
+| [21-g1-fts-and-search-evidence-20261123.md](./21-g1-fts-and-search-evidence-20261123.md) | G1 FTS5 与统一检索证据：driver 注册、FTS 索引/同步/BM25、SearchRecords 三端统一、测试与退出条件对照 | G1 历史证据快照；后续已补 RRF 与更多多 workspace/质量测试，当前质量门禁见 `25` |
+| [22-g2-scope-isolation-evidence-20261123.md](./22-g2-scope-isolation-evidence-20261123.md) | G2 scope 隔离证据：schema v24/v30、ScopeContext/grants/fail-closed visibility、读写路径与 API 接入、负向测试、project_key 审计与 Mode=off 证据 | G2 历史证据快照；代码级 project scope 收尾仍在当前未提交工作区；完整 multi-tenant same-project 不在 v1 |
+| [23-g0-dogfood-read-only-diagnosis-20261123.md](./23-g0-dogfood-read-only-diagnosis-20261123.md) | G0-5 真实 dogfood 库诊断与副本 recovery：schema、pending digest/job、replay 分类、deadline repair、job operator 分类与策略模拟 | 历史只读诊断/副本演练快照；真实库仍未 migrate/repair，当前运营状态见 `25` |
+| [24-project-memory-v1-closure-plan-20261123.md](./24-project-memory-v1-closure-plan-20261123.md) | 参考设计收敛为 Project Memory v1 的落地闭环计划：单一 vertical slice、P0–P3、五个 release gate、冻结范围与后续 RFC 边界 | **当前发布计划**；v1 尚未闭环；G4/G5/Core/扩展 scope 不进入 release gate，但当前工作区已有冻结/实验性代码 |
+| [25-current-memory-status-20261126.md](./25-current-memory-status-20261126.md) | 当前代码/验收状态总表：schema v34、代码能力、v12 证据边界、真实库运行态与剩余缺口 | **当前状态**；替代 19 作为日常判断入口 |
 
 > `12/13` 是外部对照与落地细化；`13` v1.1 已回写 `03/04/05/06/09`。
 
@@ -99,7 +103,7 @@ schema / 触发 / 写路径的变更先以 patch proposal 记录；决策确认�
 | 提案 | 定位 | 当前状态 |
 | --- | --- | --- |
 | [patches/2026-11-11-turn-digest-runtime-outbox.md](./patches/2026-11-11-turn-digest-runtime-outbox.md) | Turn Digest 运行时 Outbox：turn-end 只写轻量 digest；receipt-backed 新回合由 capture worker 消费，无 receipt 历史由 session-end/idle/startup compatibility recovery 消费；Phase 1 不把 digest 当作第二份 transcript；含多 turn 分批/窗口化/L0→L1→L2 rollup/range invalidation | **Phase 1 core + 窗口化 + per-window stale + rollup + range invalidation 已实现；新回合路由以 2026-11-19 收敛规则为准** |
-| [patches/2026-11-18-turn-end-durable-capture-and-async-extraction.md](./patches/2026-11-18-turn-end-durable-capture-and-async-extraction.md) | 写路径修正提案：turn 终态 durable capture + immediate enqueue；turn-range extraction job；session liveness/orphaned recovery；maintenance owner；session TTL drain/dead-letter | **方案提案，待评审；未实施** |
+| [patches/2026-11-18-turn-end-durable-capture-and-async-extraction.md](./patches/2026-11-18-turn-end-durable-capture-and-async-extraction.md) | 写路径修正提案：turn 终态 durable capture + immediate enqueue；turn-range extraction job；session liveness/orphaned recovery；maintenance owner；session TTL drain/dead-letter | **已实施（代码与 ConPTY E2E 已落地）**；以 2026-11-19 收敛规则和当前代码为准 |
 
 ## 3. 核心结论
 
@@ -181,6 +185,8 @@ contextmgr 动态尾部注入 + memory_search / memory_read 工具
 > `04` 是 schema/API 事实源；`05` 负责实施范围；`09` 负责层级/召回/预算；`10` 只是外部对照，不直接改变基线。任何从 `10` 采纳的能力，必须回写到 `03/04/05/06`。
 >
 > **v1.1 只保留扩展点，不进入 M1-M5。** SessionEnd handoff、tiered brief、access-weighted retention、RRF/explain、cross-project profile 等能力，必须先补齐 `03/04` 的视图/存储契约和 `06/07` 的门禁，再另开迭代实现；不得在 v1 代码中隐式开启。
+>
+> **2026-11-26 当前工作区补充：** G4/G5、Core、Episode、Dreaming/Patch、Entity、Trust、RRF 等已有冻结/实验性代码与测试，但 v1 发布范围仍按 `24` 冻结；代码存在不代表 release gate 通过，详见 `25`。
 
 ### 3.5 术语
 

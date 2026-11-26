@@ -1,5 +1,7 @@
 # G2 Scope 隔离实现证据（2026-11-23）
 
+> **历史证据快照声明（2026-11-26）**：本文件保留 2026-11-23 的 scope 实现与测试证据，不是当前代码/验收状态源。当前状态见 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md)。
+
 ## 状态
 
 **G2 的 schema、ScopeContext/grant、主要读写路径与 API scope 绑定已提交并通过测试。**

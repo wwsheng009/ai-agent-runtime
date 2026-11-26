@@ -1,8 +1,10 @@
 # G3.5 Core Memory 基础切片证据（2026-11-23）
 
+> **2026-11-26 历史快照声明**：本文件只记录当时的基础切片。后续 `core_rebuild` job、maintenance scheduler、CLI/HTTP 触发、分类预算和 Core usage 已实现，见 `18` 与 `25`；本文件不再代表当前 Core 完成度。
+
 ## 状态
 
-**部分实施；不能据此关闭 G3.5。** 本切片只加入临时 SQLite 可验证的 Core candidate 存储、显式审核激活、归档和审计事件。它不是完整 Core rebuild、注入或分类预算实现。
+**当时的 G3.5 基础切片。** 本文件只加入临时 SQLite 可验证的 Core candidate 存储、显式审核激活、归档和审计事件；后续 Core rebuild/注入/分类预算/usage 已由 `18` 和当前代码补齐基础面。
 
 Core 切片本身的 SQLite 验证只使用 Go 测试的 `t.TempDir()`。本轮没有手工访问、迁移、备份或修改真实 `.aicli/memory/memory.db`。
 
@@ -56,16 +58,16 @@ PASS
 ok   github.com/wwsheng009/ai-agent-runtime/internal/memorystore 0.377s
 ```
 
-FTS5 probe 使用临时 DB。此环境仍不支持 FTS5；这不是 G1 通过证据，也不能用 LIKE fallback 代替 BM25。
+FTS5 probe 使用临时 DB。当时运行环境未探测到 FTS5；后续 driver 注册与 FTS 索引已落地，当前 FTS5 可用。该历史 probe 不是 G1 通过证据，也不能用 LIKE fallback 代替 BM25。
 
 更广范围的 `go test ./... -count=1` 已执行，但全仓仍有与本切片无关的失败项；失败项包括 `cmd/aicli/commands` 的 `TestLocalResumeAdmissionWiresRequiredBackgroundJobs`、`internal/sqliteutil` 的 `TestWriteTransactionsUseImmediateOptions`、`internal/lsp/baseline` 的 `TestIncrementalScanMatchesFullRescan` 和 `pkg/skillsapi` 的 `TestClient_AdminMutationUsesToken`，报错点不在本轮 Core/schema/证据文件。与本切片直接相关的 memorystore、memoryruntime、contextmgr、toolkit 组合测试仍通过；未因这些失败宣称全仓绿。
 
-## 明确未完成 / 门禁状态
+## 当时明确未完成 / 门禁状态
 
-- 未实现 `core_rebuild` job，也未从 active summary、pinned stable records、usage 记录自动生成候选。
-- 未接入 Core API、`memory_core_get` 工具、CLI、context builder 或 prompt stable prefix。
-- 未实现可配置的 core/task/retrieved/procedure/reference 分类预算、裁剪顺序、recall trace/why-not 或默认 600 总预算兼容门禁。
-- 当前 Core 仅支持 project scope；没有 tenant/owner/agent/user 隔离，不可视为 G2 已完成。
-- G3.5 退出清单（API/tool/CLI、自动候选 rebuild、分类预算、注入硬上限及去重/失效规则）仍未满足；G3.5 状态保持部分实施。
-- G1 仍 blocked（当前 driver 缺 FTS5）；G4 Episode/Dreaming、G5 entity/RRF/feedback/trust/eval 仍未由本切片实现。
-- 未对 dogfood 数据库执行 schema 迁移；schema v22 仅在自动迁移的临时测试库中验证。
+- 当时未实现 `core_rebuild` job，也未从 active summary、pinned stable records、usage 记录自动生成候选；后续 rebuild 已实现，见 `18`、`25`。
+- 当时未接入 Core API、`memory_core_get` 工具、CLI、context builder 或 prompt stable prefix；后续读取/管理面已落地，见 `18`、`25`。
+- 当时未实现可配置的 core/task/retrieved/procedure/reference 分类预算、裁剪顺序、recall trace/why-not 或默认 600 总预算兼容门禁；后续分类预算与 usage 已实现，独立 Core 预算校准仍有残留。
+- 当时 Core 仅支持 project scope，没有 tenant/owner/agent/user 隔离；当前 store/API 已有更广 scope 基础，但默认产品面仍是 project-only。
+- 当时 G3.5 退出清单（API/tool/CLI、自动候选 rebuild、分类预算、注入硬上限及去重/失效规则）未满足；后续大部分已实现，但独立 job 状态面等残留见 `25`。
+- 当时 G1 仍 blocked（driver 缺 FTS5）；后续 FTS5/BM25、Entity/RRF 等已实现，质量门禁仍未关闭。本切片本身未实现 G4/G5。
+- 当时未对 dogfood 数据库执行 schema 迁移；schema v22 仅在自动迁移的临时测试库中验证。

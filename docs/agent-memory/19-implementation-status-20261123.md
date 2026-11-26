@@ -1,5 +1,7 @@
 # AI Memory 实施状态快照（2026-11-23）
 
+> **历史快照声明（2026-11-26）**：本文件记录 2026-11-23/24 工作区状态，不是当前状态源。G4/G5“未实施”、G3/G3.5 状态、提交哈希和测试耗时均已被后续代码/测试覆盖；当前状态见 `25-current-memory-status-20261126.md`。
+
 ## 状态
 
 **项目级 Agent Memory v2 主干已可运行；参考设计 `AI_Agent_Memory_Engine_Design v1.0` 的 G0–G5 门禁未整体关闭。**
@@ -11,7 +13,7 @@
 - G3（记录版本、回滚、时间点查询）与 G3.5（Core Memory）已有代码和测试，并已提交到 `main`（`8513f579`/`a9c7a461`/`eb413e1f`）；
 - G0 代码闭环基本落地，**G0-5 已完成真实库只读诊断、最新一致快照分类与副本恢复演练**：副本 migration v23→v32 成功；digest candidates 123（already_queued 9、missing_receipt 17、not_orphaned 97、eligible 0）；107 failed job 分为 deadline 57、invalid/json 32、provider/model 7、other 1、legacy 10；8 条缺 deadline job 在副本上全部修复；dead-letter→digest close 恢复操作已补；真实库仍未 migrate/repair；
 - G1 检索基础已提交：FTS5 driver（`91972cb5`）、FTS 索引/同步/BM25/fallback（`8ddd48c1`）、统一 `SearchRecords`（`c8acdc30`）、有界注入候选（`22c4d03a`）、候选查询索引（`72b275ce`）、store-level 多值过滤（`0443f6ad`）与 `memory_search` 多值接线（`5d972874`）；2026-11-23 已补 HTTP/CLI 多值接线、FTS 路径多值过滤和三端同 corpus 测试（见 `24` G1 增量）；质量语料/性能/多 workspace 证据仍待补；
-- G2 scope 隔离已按 Project Memory v1 的 project scope 代码级收尾（未提交，见 `22`）；jobs/digests/summaries/export/import/purge/audit、status、correction/suppression、source invalidation、versions/rollback、runtime-server 多 workspace 与 `Mode=off` 独立证据已补；完整 multi-tenant same-project 仍属后续 RFC；G4/G5 未实施；
+- G2 scope 隔离已按 Project Memory v1 的 project scope 代码级收尾（未提交，见 `22`）；jobs/digests/summaries/export/import/purge/audit、status、correction/suppression、source invalidation、versions/rollback、runtime-server 多 workspace 与 `Mode=off` 独立证据已补；完整 multi-tenant same-project 仍属后续 RFC；G4/G5 当时未实施，当前工作区已有冻结/实验性代码与 API；
 - API/CLI 定向测试此前在宿主资源恢复后通过；2026-11-24 当前工作区重跑 `TestMemory` API（34.097s）、CLI（17.832s）、tool（9.560s）、memorystore（101.760s）、memoryruntime（88.291s）与 memoryassembly（3.585s）均通过；主工作区仍有并发改动，发布必须在隔离提交上复现。
 
 ---
@@ -40,8 +42,8 @@
 | G2 Scope 隔离 | ✅ v1 project scope 代码级收尾（未提交） | migration v24 scope 列/索引/backfill；v30 purge/capture tenant 身份；`v2_scope.go` ScopeContext/grants/fail-closed visibility；list/search/FTS/usage/versions/governance/API 接入；jobs/summaries/turn digest/window/audit/export/import/purge、status、correction/suppression、source invalidation、job operator/deadline、versions/as-of/rollback、core/core usage、metrics tenant 定向测试；`TestMemoryG2*` 五组负向测试；v29→v30 升级测试；两 workspace records/digest/job backlog 隔离测试；`Mode=off` runtime/HTTP/CLI 独立证据；证据见 `22` | 无 tenant 列内部表与完整 multi-tenant same-project 共存明确排除在 v1 外；发布关闭仍需隔离 worktree/固定提交复现 |
 | G3 版本/回滚/时间 | ✅ 代码级实现（已提交 `8513f579`） | migration v20 `memory_versions`（append-only trigger）、v21 purge guard；`v2_versions.go:243/303/514`：`ListRecordVersionsPage`、`ListRecordsAsOf`、`RollbackRecord`；HTTP `/memory/records/{id}/versions`、`/rollback`；CLI `/memory history|versions`、`/memory rollback`；`v2_versions_test.go` 覆盖回滚、并发 revision、temporal as-of、purge fence | 证据见 `20`；门禁仍受 G1 检索质量验收和 G4 高风险 supersede 依赖限制；G2 v1 project scope 已不再阻塞 |
 | G3.5 Core Memory + 预算 | 🟡 部分实施（已提交 `8513f579`/`a9c7a461`） | migration v22 `memory_core`（单 active partial index）、v23 `memory_core_usage`；`v2_core.go`；只读工具 `memory_core_get`；HTTP `/memory/core`、`/memory/cores`、`/memory/core/rebuild`、`/memory/core/usage`；CLI `/memory core`；selector Core 注入 + 分类预算最小切片 | 见 `18` §未完成：Core 与 summary/pinned 去重与失效、usage 的 session-generation purge、独立运行态状态面、task/procedure/reference prompt 分区、1k–2.5k Core 预算校准均未完成 |
-| G4 Episode + Dreaming | ❌ 未实施 | `memoryruntime/task_completion.go` 明确仅 future G4 boundary；`types.go:314/337` 同样是 hook；仅 `JobPriorityDreaming` 常量 | 无 Episode 表/持久化、无 Patch/Dreaming pipeline、无审核/应用/拒绝/回滚 |
-| G5 混合检索/Trust/评测 | ❌ 未实施 | 无 entity/alias/relation 表，无 RRF/rerank，无 trust level，无 Recall@K/MRR/成本/延迟评测 | G5-R/G5-T/G5-Q 全部未关闭 |
+| G4 Episode + Dreaming | 当时未实施；当前已有冻结/实验性代码 | 后续已补 Episode store/API、task completion bridge、Patch/Dreaming run/approve/reject/apply/rollback、shadow、source dedupe、budget/usage；仍不在 v1 release gate | 质量、运营、真实 rollout 未关；不能据此关闭 G4 |
+| G5 混合检索/Trust/评测 | 当时未实施；当前已有基础代码 | 后续已补 entity/alias、trust、feedback、lexical+entity RRF、`memoryeval`；仍需 vector/rerank、固定 corpus、Recall@K/MRR/cost/latency/CI | G5-R/G5-T/G5-Q 发布门禁仍未关闭 |
 
 ---
 
@@ -69,7 +71,7 @@
 | Memory v2 基础路径 | 🟡 技术路径存在 | `capture → extract → consolidate → summary → inject → usage/citation` 已有代码和临时 SQLite 定向测试；尚未证明真实 dogfood、真实 backlog 恢复以及跨会话注入 |
 | 记录生命周期 | 🟡 子流程可用 | record/search/version/rollback 的代码和部分 API/CLI/tool 测试存在，但不能替代全链路验收 |
 | 隔离与运营 | 🟡 v1 project scope 代码级闭环，发布未闭环 | G2 的 jobs、digests、summaries、export/import、purge、audit、versions/rollback、runtime-server 多 workspace 和 Mode=off 证据已补；改动未提交；完整 multi-tenant same-project 不在 v1 |
-| 完整设计能力 | ❌ 未完成 | G4 Episode/Dreaming 与 G5 混合检索/Trust/评测尚未实施 |
+| 完整设计能力 | ❌ 当时未完成 | 当时 G4 Episode/Dreaming 与 G5 混合检索/Trust/评测尚未实施；当前已有冻结/实验性代码，但质量、运营、评测与 rollout 仍未关闭 |
 
 阻断整体交付的不是某一个索引或接口，而是缺少一个固定的 vertical slice 发布门禁：同一 owner/workspace、同一 corpus，需要从写入或 capture 开始，经持久化、检索、注入、引用/usage、版本操作和失败恢复，最后由 HTTP/CLI/tool 以一致结果通过端到端测试。当前文档只有分阶段 G0–G5 状态，没有把这条完整逻辑作为单独的“通过/不通过”验收项。
 
@@ -194,7 +196,7 @@ FAIL（当前未提交的 internal/supervision 签名漂移导致编译失败，
 
 | 风险 | 影响 |
 |---|---|
-| G1 检索验收未完成 | `RecordSearchQuery`/`SearchRecords`、FTS5/BM25、CLI/HTTP/tool 单值统一入口、store-level 与 tool 多值过滤、win7compat 全量测试、1k/10k/100k 基准与实际 backend label 已存在；仍缺 HTTP/CLI 多值接线、三端同一 corpus 质量证据 |
+| G1 检索验收未完成 | `RecordSearchQuery`/`SearchRecords`、FTS5/BM25、CLI/HTTP/tool 单值统一入口、store-level 与 tool 多值过滤、win7compat 全量测试、1k/10k/100k 基准与实际 backend label 已存在；HTTP/CLI 多值接线与三端同一 corpus 测试随后已补，但固定质量 corpus、性能/成本基线与发布门禁仍未完成 |
 | FTS 索引是派生数据 | 迁移/重建/损坏恢复需依赖 store 的 ensure/rebuild 逻辑，不能当作事实源 |
 | G0-5 未执行 | 无法证明真实库 backlog 可恢复、自动记忆可注入 |
 | 宿主分页文件不足 | 大包集成测试偶发编译/链接失败；需分步、限并发验证 |
@@ -205,7 +207,7 @@ FAIL（当前未提交的 internal/supervision 签名漂移导致编译失败，
 ## 7. 建议执行顺序
 
 1. **已完成**：G3/G3.5 提交、Core citation、onboarding、证据文档与 API/CLI/tool 定向验证。
-2. **G1 收尾**：FTS 索引、driver、`SearchRecords`、有界注入候选、v25 查询索引、1k/10k/100k 基准、实际 backend label、store-level 多值过滤、tool 多值与 win7compat 验证已完成；下一步补 HTTP/CLI 多值接线与三端同一 corpus 证据。
+2. **G1 收尾**：FTS 索引、driver、`SearchRecords`、有界注入候选、v25 查询索引、1k/10k/100k 基准、实际 backend label、store-level/tool 多值与 win7compat 验证已完成；HTTP/CLI 多值接线与三端同一 corpus 测试随后已补；下一步是固定质量 corpus、Recall@K/MRR/precision、成本/延迟基线及 CI/API 门禁。
 3. **G2 代码级收尾（未提交）**：主要 scope 列/backfill/fail-closed 读写、运营面、多 workspace、project_key 审计分类、v30 升级和 Mode=off 独立证据已补；不再扩 G2。发布关闭需隔离复现；剩余工作转入 G0-5 真实库验证与 P3 release gate。
 4. **G0-5**：真实库只读诊断、最新快照、digest/job operator 分类、deadline repair 和副本策略模拟已完成（`23` §8）；下一步先做 raw db/wal/shm 备份，再在固定提交上受控迁移真实库、执行分类动作，并验证 17 条 legacy 与 64 条 requeue。
 5. **文档/工作区收尾**：提交本文件 `19` 与 `21` 的 follow-up，并将 supervision/team/agent 等并发改动分开处理；`16/20/22/README` 已在 `d11ee26c` 提交，v25 已在 `72b275ce` 提交。

@@ -5,6 +5,7 @@
 > 核心约束：不破坏现有 context 装配、prompt cache、工具权限和 SQLite 生命周期。
 > 修订：2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 回写 trigger both、stable/recall stage split、pinned 预算、summary invalidation、冲突优先级。
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 已实现；真实 E2E / shadow 待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
+> 2026-11-26 校正：durable capture receipt 链路已实现并通过真实 ConPTY E2E；最新代码/验收状态见 `25-current-memory-status-20261126.md`。
 
 ## 0. 2026-11-19 正常路径与兼容边界
 
@@ -62,7 +63,8 @@ job 只记录待执行工作，二者都不能被当作 transcript。`TurnWindow
 | RecoverPendingPhase1 | pre-receipt phase1 job recovery |
 
 本节优先于本文件中描述旧 outbox 触发方式的历史段落；旧机制只可按上述
-兼容边界解释。durable capture patch 仍保持“方案提案，待评审；未实施”。
+兼容边界解释。durable capture receipt/materialization/capture worker 已实现，
+对应提案不再是未实施方案；以当前代码与 `25` 为准。
 
 ## 1. 目标
 
@@ -535,7 +537,7 @@ v1 文本匹配使用关键词/FTS；无 FTS 时回退 LIKE + token overlap。
 | `hybrid` | summary ≤ 50%，pinned/manual ≥ 20%，query records ≤ 30% |
 | `notes` | pinned/manual ≥ 20%，notes ≤ 80%；无 pinned 时 notes 独占 |
 
-`pinned_budget = memory_budget × config.memory.injection.pinnedBudgetRatio`，pinned/manual 优先于 summary/records。如果 summary 已超预算：先截断/重编译，不允许记录再超额；如果单条记录超预算：截断正文并保留 id/source 摘要。summary 与 pinned 必须去重，pinned 单独渲染。
+`pinned_budget = memory_budget × config.memory.injection.pinnedBudgetRatio`，pinned/manual 优先于 summary/records。如果 summary 已超预算：先截断/重编译，不允许记录再超额；如果单条记录超预算：截断正文并保留 id/source 摘要。stable summary 使用 summary/stable 预算，不占用 recall 的 `retrieved` category；category budgets 只约束 recall/core 分类。summary 与 pinned 必须去重，pinned 单独渲染。
 
 `summary` 模式的 progressive disclosure 依赖只读 `memory_search`/`memory_read` 工具；工具关闭时仍可用，但 summary 必须自足，且应在状态面标注“无检索工具”。
 

@@ -5,6 +5,7 @@
 > 原则：先存储和读取门面，后自动写入；先 shadow，后 on；先项目级，后 user scope。
 > 修订：2026-11-10，补 §11 M1 代码级施工说明；2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 回写 stable/recall split、pinned 预算、summary invalidation/summary_rebuild、trigger both、exposure fallback。
 > 2026-11-11 追加：M2 Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 已实现；真实 E2E 待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
+> 2026-11-26 校正：durable capture 已实现并通过 ConPTY E2E；本文件的 M1–M4 状态与清单为历史计划，当前代码状态见 `25-current-memory-status-20261126.md`。
 
 ## 0. 2026-11-19 收敛后的实施顺序
 
@@ -33,8 +34,8 @@
   candidate commit、worker lease、stale validation、purge fence；
 - generation disabled 可以完成 materialization，但不得执行 LLM 或 fallback；
 - 不新增第三套 digest/window/receipt/phase 名称来“解决”历史兼容问题；
-- durable capture patch 仍为**方案提案，待评审；未实施**，本计划的实现状态
-  只描述当前代码已经存在的路由收敛，不表示该 patch 已获批准。
+- durable capture 已实现；本文件保留当时的分阶段施工口径，当前代码状态以
+  `03`/`04`/`25` 为准。
 
 ## 1. 实施总览
 
@@ -745,7 +746,7 @@ memory:
     enabled: true
     mode: notes
     maxItems: 5
-    tokenBudget: 600
+    tokenBudget: 2000  # v2 默认；2×summaryTokenBudget + headroom
     pinnedBudgetRatio: 0.20
     stageSplit: true
 ```
@@ -1025,7 +1026,7 @@ else:
 
 1. stable/recall 必须来自同一次 selection/plan；不能在后续 Build 中重新 query 后追加第二组。
 2. `project_memory_recall` 标记为 turn-local/transient，不进入 durable compact 保留清单；compact 后应由下一次 build 重新生成。
-3. `project_memory` 的 durable 语义保持现状；但 V2 stable 必须带 revision metadata，便于诊断旧 block。
+3. `project_memory` 的 durable 语义保持现状（每次 Build 从当前 store 重新注入）；compact 不把旧 revision 的 block 无条件钉在历史里，下一次 Build 按 revision 重新生成，V2 stable 必须带 revision metadata 便于诊断。
 4. 更新 `contextmgr/compact.go`、`compactruntime/local.go` 的 stage 列表和 `manager.go` 的 trim 分类；至少保证 `project_memory_recall` 会被视为 dynamic tail，不会被误归入 stable history。
 5. legacy 路径保持现有 header、预算、metadata 和 tests；`off` 的 prompt 顺序、hash、消息数必须与基线一致。
 6. V2 渲染必须明确 historical-data 提示，不能使用指令性模板；memory 内容不得进入 system prompt 或 tool schema。

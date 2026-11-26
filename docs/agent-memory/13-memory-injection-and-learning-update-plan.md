@@ -901,7 +901,7 @@ memory:
     enabled: true
     mode: summary              # summary | hybrid | notes；迁移期可用 notes
     maxItems: 5
-    tokenBudget: 600           # 总 memory block 预算
+    tokenBudget: 2000          # v2 总 memory block 预算；2×summaryTokenBudget + headroom
     pinnedBudgetRatio: 0.20    # pinned/manual 预留；已回写 04
     stageSplit: true           # stable project_memory + tail project_memory_recall
     allowUserScope: false

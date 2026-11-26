@@ -4,6 +4,7 @@
 > 约束：SQLite 事实源、Markdown 可重建、scope 默认 project、写入异步。
 > 修订：2026-11-11，实施回写 import/export、private/deleted 授权、recallTrace 配置、session mode 项目隔离、summary 稳定项去重与预算截断；2026-11-10，M1/M2 实施回写 `memory_session_modes`、active summary 唯一约束、summary watermark、migration runs、schema version 视图、generation 配置和 job/candidate 契约；2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 回写 trigger both、pinnedBudgetRatio/stageSplit、summary gate、summary_rebuild job、injected_only exposure。
 > 2026-11-11 追加：`memory_turn_digests`（migration v3/v4/v6）与 `generation.turnDigest` Phase 1 core + 窗口化读取 + L0→L1→L2 rollup 已实现；仍以 canonical transcript 为抽取 source。
+> 2026-11-26 校正：当前工作区 schema 为 v34；本文件保留 v1 契约，并在 §6.1/§7.2.1 补充当前代码已有的运营、G4/G5 与 frozen experimental surface。当前总状态见 `25-current-memory-status-20261126.md`。
 
 ## 0. 2026-11-19 收敛后的对象与交接契约
 
@@ -950,7 +951,7 @@ memory:
     enabled: true
     mode: notes          # summary | hybrid | notes（当前默认 notes）
     maxItems: 5
-    tokenBudget: 600
+    tokenBudget: 2000            # v2 默认；2×summaryTokenBudget + headroom
     pinnedBudgetRatio: 0.20  # pinned/manual 预留；summary/hybrid/notes 均生效
     stageSplit: true     # stable project_memory + tail project_memory_recall
     allowUserScope: false # 目标字段；当前仅 project scope
@@ -1022,8 +1023,15 @@ memory:
 | `retention.enabled/candidateDays/ephemeralDays/deletedDays/auditDays/maxRecords/classes` | 已实现；默认 `enabled=false` 防止升级隐式淘汰。candidate/active 超期标记 `expired`，tombstone 到期物理清理；events/usage 按 `auditDays` 清理；live suppression 不自动删除；`maxRecords` 只淘汰非 pinned/permanent/manual |
 | `redaction.enabled/dropOnSecret` | 已实现；默认 true/true。`dropOnSecret=false` 时先脱敏再保留；关闭 redaction 是显式信任边界选择 |
 | `sessionMode.*` | 仍为目标字段；当前 mode 由独立 `memory_session_modes` 表按 API/SQL 管理，无独立配置块 |
+| `maintenance.captureExtraction.enabled/interval/batchSize/jobTimeout` | 已实现；bounded capture extraction 周期调度与单 job provider 超时 |
+| `maintenance.jobDeadlineRepair.enabled/interval/batchSize` | 已实现，默认关闭；bounded 修复历史无 deadline 的非终态 job |
+| `dreaming.enabled/interval/limit/maxTokens/shadow/retentionDays/provider/model/reasoningEffort` | 已实现，默认关闭；只生成可审 patch，`maxTokens` 同时限制 provider 请求与落库 reflection |
+| `core.rebuild.enabled/interval/maxRecords/maxUsageRows/tokenBudget` | 已实现，默认关闭；周期只生成 Core candidate，不自动激活 |
+| `scope` 产品配置 | 仍只接受 `project`；store/API 已有 user/agent/session/task scope/grant 基础能力，但未作为 v1 默认产品面 |
 
 Schema v7 为 `memory_events` 和 `memory_usage` 增加 `project_key`，使审计/usage retention 在 tombstone 物理清理后仍可按项目隔离清理。迁移会从 entry/summary 回填旧行。
+
+当前工作区 schema 为 **v34**：v20/v21 记录版本与 rollback/purge guard，v22/v23 Core/Core usage，v24/v30 scope 与 tenant 身份，v31/v32/v33 Dreaming reflection/source registry，v34 Dreaming provider usage。G4/G5 表与 API 已有代码级 surface，但按 `24` 仍不属于 Project Memory v1 release gate。
 
 ## 7. HTTP API
 
@@ -1050,6 +1058,8 @@ Schema v7 为 `memory_events` 和 `memory_usage` 增加 `project_key`，使审�
 | `POST` | `/api/runtime/memory/records` | 用户显式新增 manual record |
 | `GET` | `/api/runtime/memory/records/{id}` | 详情、来源、revision、usage |
 | `GET` | `/api/runtime/memory/records/{id}/sources` | 管理端读取来源类型、信任标签、消息 ID 与有界脱敏证据 quote |
+| `GET` | `/api/runtime/memory/records/{id}/versions` | 记录不可变版本历史（有界分页） |
+| `POST` | `/api/runtime/memory/records/{id}/rollback` | 显式 target revision + expected revision 回滚，生成新 revision |
 | `GET` | `/api/runtime/memory/extraction-diagnostics?job_id=...&limit=...` | 管理端读取有界、脱敏的 ignored-candidate 原因；不包含 prompt/provider 原始错误 |
 | `POST` | `/api/runtime/memory/records/{id}/revalidate` | 显式回源校验，更新 freshness |
 | `GET` | `/api/runtime/memory/sessions/{id}/context` | 只读会话因果链/证据摘要 |
@@ -1074,10 +1084,43 @@ Schema v7 为 `memory_events` 和 `memory_usage` 增加 `project_key`，使审�
 | `POST` | `/api/runtime/memory/reset` | 显式全部重置（二次确认） |
 | `POST` | `/api/runtime/memory/turn-windows/purge` | 手动清理 L1 window（`confirm=true` + `session_id` 或 `all=true`；不删除 L2 memory） |
 
+### 7.2.1 当前工作区额外路由
+
+以下路由已在当前代码注册，但超出 `24` 的 v1 最小 release surface。除运营恢复接口外，G4/G5/Core 路由属于冻结/实验性能力，不能据此证明 v1 release gate 通过。
+
+| Method | Path | 说明 |
+|---|---|---|
+| `GET` | `/api/runtime/memory/jobs/summary` | 有界 job 聚合 |
+| `GET` | `/api/runtime/memory/jobs/backlog` | backlog 分类 dry-run |
+| `POST` | `/api/runtime/memory/jobs/backlog-recover` | 按 class retry/dead-letter；`apply=true` 需 `confirm=true` |
+| `POST` | `/api/runtime/memory/jobs/deadline-repair` | bounded deadline repair dry-run/apply |
+| `POST` | `/api/runtime/memory/jobs/{id}/retry` | 显式 job retry，生成 operator audit |
+| `POST` | `/api/runtime/memory/jobs/{id}/dead-letter` | 显式 dead-letter；linked digest 原子收敛 |
+| `POST` | `/api/runtime/memory/sessions/backfill` | 历史无 receipt session 显式回填；`apply=true` 需 `confirm=true` |
+| `GET` | `/api/runtime/memory/digests/replay-preview` | receipt-backed orphan digest replay 分类 |
+| `POST` | `/api/runtime/memory/digests/{id}/replay` | 受控 digest replay |
+| `POST` | `/api/runtime/memory/core/rebuild` | Core candidate 重建，不自动激活 |
+| `GET` | `/api/runtime/memory/core/usage` | Core usage 有界查询 |
+| `GET` | `/api/runtime/memory/episodes` | Episode 列表 |
+| `GET` | `/api/runtime/memory/episodes/{id}` | Episode 详情 |
+| `POST` | `/api/runtime/memory/episodes/{id}/promote` | Episode 显式晋升审核 |
+| `GET/POST` | `/api/runtime/memory/patches` | Patch 列表/创建 |
+| `GET` | `/api/runtime/memory/patches/{id}` | Patch 详情 |
+| `POST` | `/api/runtime/memory/patches/{id}/approve` | 审核通过 |
+| `POST` | `/api/runtime/memory/patches/{id}/reject` | 拒绝 |
+| `POST` | `/api/runtime/memory/patches/{id}/apply` | 应用并写版本/audit |
+| `POST` | `/api/runtime/memory/patches/{id}/rollback` | 回滚 patch |
+| `GET` | `/api/runtime/memory/dreams` | Dream run 列表 |
+| `POST` | `/api/runtime/memory/dreams/run` | 显式 Dreaming run（可 shadow/force） |
+| `GET` | `/api/runtime/memory/entities` | Entity 列表 |
+| `GET` | `/api/runtime/memory/records/{id}/entities` | 记录关联 entity |
+| `GET/POST` | `/api/runtime/memory/records/{id}/feedback` | feedback 读取/写入 |
+
 写操作要求：
 
 - 绑定 workspace_path，并由服务端 canonicalize；
-- 只允许当前 workspace 的 project scope；`scope=user` 返回 400，`memory.scope=project+user` 当前被配置校验拒绝；
+- 产品默认仍只启用 project scope；`memory.scope=project+user` 当前被配置校验拒绝；
+- store/API 已支持 `scope_kind=user` + `owner_id` 的隔离记录与负向测试；它属于基础能力，但不是 v1 默认注入/发布面；
 - 普通 v2 records 写（create/correct/patch）当前要求管理员、可信角色或本机访问；
 - `DELETE`、`restore`、`reset`、`consolidate` 和 session mode 修改必须经过管理员/本机授权路径，不能只靠 `workspace_path` 参数；
 - `records/{id}/revalidate` 与 `freshness/sweep` 必须经过管理员/本机授权；
@@ -1103,6 +1146,8 @@ Schema v7 为 `memory_events` 和 `memory_usage` 增加 `project_key`，使审�
 /memory list [n]
 /memory search <query>
 ```
+
+当前代码已扩展（v1 之外或运营面）：`/memory history|versions`、`/memory rollback`、`/memory revalidate`、`/memory jobs ...`、`/memory core ...`、`/memory patches`、`/memory patch ...`、`/memory dream run`、`/memory export`、`/memory mode`、`/memory session-mode`。v1 只承诺 `24 §4.2` 的最小命令集合。
 
 顶层 runtime preset（不写入 agent `config.yaml`，只增量更新 `runtime.yaml`）：
 

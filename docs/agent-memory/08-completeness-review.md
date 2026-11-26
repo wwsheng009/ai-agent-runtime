@@ -1,5 +1,7 @@
 # 方案完整性与闭环审查
 
+> **历史快照声明（2026-11-26）**：本文件记录当时的状态，不是当前代码/验收状态源。当前状态见 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md)。
+
 > 审查日期：2026-10-22  
 > 审查对象：`docs/agent-memory/` 全套方案  
 > 原始审查结论：**设计层面已基本形成闭环；审查当时代码尚未实施。** 当前实施状态见 §1.1 与 §6。
@@ -39,8 +41,8 @@ canonical turn commit
 
 这不是“所有历史数据已迁移”或“生产闭环已验收”：canonical SQLite 与 memory
 SQLite 仍是两个 store，交接是 at-least-once；output receipt、candidate commit
-和幂等重放必须继续由测试与运营证据证明。durable capture 提案文件仍保持
-**方案提案（待评审，未实施）**，不能把提案内容当成已批准的 schema migration。
+和幂等重放必须继续由测试与运营证据证明。durable capture 提案当时仍标注为
+“待评审、未实施”；该状态已被后续代码与 ConPTY E2E 覆盖，当前以 `25` 为准。
 
 ## 1. 审查结论先说
 
