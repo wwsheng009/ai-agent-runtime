@@ -240,5 +240,15 @@ fencing_token=28
 任何真实库写入；只读复核计数仍为 `failed=136/pending=12/dead_letter=0`，
 digest 仍为 `pending=152`，active entries 仍为 632。
 
+随后再次只读复核，宿主已继续推进 job 状态：
+
+```text
+failed:  136 -> 137
+pending: 12  -> 11
+```
+
+这证明真实库在申请 lease 前后都不是静止快照；上述计数不能作为后续真实 apply
+的基线，apply 前必须重新做一致快照。
+
 正确处理是等待维护窗口或停止写入后重新做快照，不应抢占/清除 lease，也不应
 为绕过 lease 重启 60609。当前真实库 apply 仍未完成。
