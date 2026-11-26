@@ -1,20 +1,20 @@
 # AI Memory 当前状态总表（2026-11-26）
 
 > 定位：当前代码与验收状态的**唯一汇总入口**。<br>
-> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、已有 ConPTY 证据文件；未写真实 `.aicli/memory/memory.db`，未重启 60609。<br>
+> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、v12 真实 provider ConPTY E2E；未写真实 `.aicli/memory/memory.db`，未重启 60609。<br>
 > 历史文件：`02/08/14/17/19/20/21/22/23` 是当时快照；`15 §4`、`15 §12.1–§12.4` 也是早期审计快照。不得直接用它们判断当前代码。
 
 ## 1. 代码基线
 
 ```text
-仓库 HEAD:           6949287a
-memory 改动:         大量未提交工作区变更
+仓库 HEAD:           docs 状态提交；代码基线 6949287a
+memory 改动:         大量未提交工作区代码变更
 memory schema:       v34
 最新候选二进制:      backend/.tmp/aicli-memory-core-20261125-v12.exe
 运行中 60609:       旧二进制，未重启
 真实 memory DB:      未迁移、未修复、未写
-最近真实 ConPTY:     v7（20261125-224141）
-v8–v12:              包测试/隔离测试/构建通过；未重跑真实 ConPTY E2E
+最近真实 ConPTY:     v12（20261126-092625，双会话 PASS）
+v8–v11:              未逐版本复跑；v12 为累计候选
 ```
 
 > “当前最新程序”指当前工作区构建候选，不等同于正在运行的 60609 进程。
@@ -92,9 +92,10 @@ v8–v12:              包测试/隔离测试/构建通过；未重跑真实 Con
 
 ### 证据边界
 
-- v8–v12 的改动主要经过 Go 包测试、隔离 SQLite 测试和构建；
-- 真实 provider ConPTY E2E 最新证据是 v7；
-- v12 尚不能宣称真实 provider E2E 已验证。
+- v12 已完成真实 provider ConPTY 双会话 PASS（`20261126-092625`）：首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话 provider request 注入记忆并由模型正确召回；
+- 该 E2E 不覆盖 `memory_usage` 曝光、第二会话 extraction/usage、固定质量 corpus、真实库运营或 60609 运行态；
+- 产物在第二会话退出后立即采集，仍有一个 `pending` digest；不能把它当作第二会话 extraction 已完成；
+- v12 的真实 E2E 通过不等于 v1 release gate 通过。
 
 ---
 

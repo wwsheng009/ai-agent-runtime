@@ -5,7 +5,7 @@
 > 本文件中的“暂定阈值”在 M0 基线完成后由 owner 校准。
 > 修订：2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 增加 stable/recall split、pinned 预算、summary invalidation/summary_rebuild、trigger both、injected_only exposure 验收。
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 测试已落地；已补 SQLite canonical store reopen、子进程 `os.Exit` 无清理、父进程 hard-kill 三类恢复 E2E；真实终端关闭与 shadow 证据包待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
-> 2026-11-26 证据校正：v7 是当前记录中最近一次真实 provider ConPTY 双会话通过；v8–v12 仅完成包测试、隔离 SQLite 测试与构建，未重跑真实 ConPTY E2E。当前代码与验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准。
+> 2026-11-26 证据校正：v12 已完成真实 provider ConPTY 双会话 PASS（`20261126-092625`）；v1–v7 保留历史记录，v8–v11 未逐版本复跑。当前代码与验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准。
 
 ## 0. 2026-11-19 架构收敛验收基线
 
@@ -852,7 +852,9 @@ remaining 11 candidates: sensitivity=private (安全过滤)
 
 ### 9.2 2026-11-25 新二进制主链路 E2E
 
-> **证据边界（2026-11-26）**：上列 v1–v7 有真实 provider ConPTY 双会话通过记录，最近一次为 v7（`20261125-224141`）。v8–v12 只经过 Go 包测试、隔离 SQLite 测试和构建，未重跑真实 provider ConPTY E2E；因此 v12 不能宣称“真实 E2E 已验证”。
+> **证据边界（2026-11-26）**：v12 已完成真实 provider ConPTY 双会话 PASS（`20261126-092625`），覆盖首会话 capture → digest → phase1/v2 → phase2 → summary，以及第二会话注入/模型召回；v8–v11 未逐版本复跑。该 PASS 不代表 `memory_usage` 曝光、第二会话 extraction、真实库运营、固定质量 corpus 或 60609 运行态已验收。
+>
+> 产物在第二会话退出后立即采集：snapshot 中 `digests done=1/pending=1`，第二会话的 extraction 仍为 pending；不能把它当作第二会话 extraction/usage 已完成。
 >
 > G4/G5 的代码级测试与 API 存在，不等于 Project Memory v1 release gate 通过。隔离/合成模型调用、包测试和单次 HTTP E2E 也不能替代固定质量语料、同 corpus HTTP/CLI/tool、真实库运营与跨端验收。v1 发布范围见 `24`，当前缺口见 `25`。
 
@@ -929,7 +931,18 @@ ARTIFACTS: 20261125-223217
 # v7（含 lexical + entity RRF 融合）重跑
 RESULT: PASS failed=[]
 ARTIFACTS: 20261125-224141
+
+# v12（累计候选；2026-11-26 重跑，含 lazy workspace maintenance/config refresh）
+py -3 backend/scripts/memory-conpty-e2e.py \
+  --exe backend/.tmp/aicli-memory-core-20261125-v12.exe \
+  --provider magpie --model auto/deepseek-v4.1-flash-1017 \
+  --reasoning max --timeout 300
+
+RESULT: PASS failed=[]
+ARTIFACTS: 20261126-092625
 ```
+
+v12 产物关键值：schema v34；capture receipts materialized 2；首个 capture-backed digest/job/output receipt 全链路 `fully_linked=1`；capture-backed sources/entries 3；window summary 1；summary `active/fresh=1`；第二会话 provider request 含注入记忆，模型输出 CODE/BRANCH/DEPLOY 全部匹配。
 
 隔离非交互主链路（独立 workspace/storePath）：
 
