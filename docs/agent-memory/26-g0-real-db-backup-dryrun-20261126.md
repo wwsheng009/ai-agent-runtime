@@ -176,3 +176,69 @@ v14 是加入 active-turn context snapshot 修正后的最终重跑。
 4. 执行一次真实库 forced consolidation 后，再验证 summary revision、新会话
    recall trace、`memory_usage` 和注入证据；
 5. 单独批准 60609 的运行态更新。
+
+## 8. 2026-11-26 二次快照、副本 apply 演练与真实库 lease 阻断
+
+### 8.1 二次一致快照
+
+真实库在 09:54:44 仍有活动写入，因此重新创建快照：
+
+```text
+source mtime: 2026-11-26 09:54:44 +0800
+backup:       backend/.tmp/g0-6-20261126-applyready/memory.db
+sha256:       5d276133a6735d38cf1c5199bbc28e9fe2b5f85cda57d337bfa6d230d26876ee
+integrity:    ok
+schema:       34
+```
+
+快照计数：
+
+```text
+entries: 648  active=632 candidate=16
+summary: revision 7
+jobs:    240  failed=136 pending=12 succeeded=91 cancelled=1
+digests: 221  done=69 pending=152
+```
+
+job backlog `scanned=148`，deadline repair `eligible=9`。
+
+### 8.2 副本 apply 演练
+
+在独立副本 `backend/.tmp/g0-6-20261126-rehearsal/memory.db` 上执行：
+
+```text
+deadline repair: applied=9
+retry invalid_json: applied=1 job_id=job_df847311-f7e1-44ae-ae99-6d5c9d97cce0
+dead-letter auth:   applied=1 job_id=job_4a0130b3-fed4-4545-b122-4d845a59f5d9
+```
+
+`DeadLetterJob` 按现有代码原子关闭了 linked digest；副本从
+`pending=152` 变为 `invalidated=1/pending=151`，job 从
+`failed=136/pending=12` 变为 `failed=134/pending=13/dead_letter=1`。
+deadline repair 后 `missing_deadline_jobs` 从 86 降到 75。summary revision 7
+不受影响。
+
+演练日志：`backend/.tmp/g0-6-20261126-rehearsal/rehearsal.txt`。
+
+### 8.3 真实库 apply 被活动 lease 阻断
+
+使用同一最小批次对真实库执行 `-apply -confirm` 时，工具在写入前获取维护
+lease 失败：
+
+```text
+acquired=false err=<nil>
+```
+
+真实库 lease 被运行中的 60609 持有并持续续期：
+
+```text
+owner_kind=runtime
+fencing_token=28
+```
+
+第二次观察（约 60 秒后）仍为同一 owner，heartbeat 继续前进。因此没有执行
+任何真实库写入；只读复核计数仍为 `failed=136/pending=12/dead_letter=0`，
+digest 仍为 `pending=152`，active entries 仍为 632。
+
+正确处理是等待维护窗口或停止写入后重新做快照，不应抢占/清除 lease，也不应
+为绕过 lease 重启 60609。当前真实库 apply 仍未完成。

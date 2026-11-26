@@ -60,12 +60,16 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
 ### G0 运营闭环
 
 - 真实库在 2026-11-26 快照时已是 schema v34；
-- 一致备份已生成：`backend/.tmp/g0-6-20261126/memory.db`，`integrity_check=ok`；
-- 快照仍有 151 个 pending digest、11 个 pending job、136 个 failed job；
-- dry-run 分类：114 可 retry、19 需 dead-letter、151 个 digest candidate 中
-  `eligible=0`；详见 `26`；
-- 真实库尚未 apply retry/dead-letter/deadline repair，也未执行 forced consolidation；
-- 快照 summary 为 revision 6、active/fresh，但尚未证明由当前 v14 代码重新生成；
+- 一致备份已生成：`backend/.tmp/g0-6-20261126/memory.db` 与二次快照
+  `backend/.tmp/g0-6-20261126-applyready/memory.db`，`integrity_check=ok`；
+- 二次快照仍有 152 个 pending digest、12 个 pending job、136 个 failed job；
+- 首轮 dry-run 分类：114 可 retry、19 需 dead-letter、151 个 digest candidate 中
+  `eligible=0`；二次快照 pending digest 增至 152，replay 分类待重跑；详见 `26`；
+- 副本 apply 演练已通过：deadline repair 9、1 个 invalid_json retry、1 个 auth
+  dead-letter（linked digest 原子 invalidated）；
+- 真实库 apply 尝试被 60609 的活动 maintenance lease 阻断（`acquired=false`），
+  未产生任何写入；未执行 forced consolidation；
+- 二次快照 summary 为 revision 7、active/fresh，但尚未证明由当前 v14 代码重新生成；
 - 60609 仍运行旧二进制；
 - 运行实例 trigger 仍为旧配置；
 - 真实库 read-path injection 未在 forced consolidation 后复验。
@@ -127,6 +131,7 @@ v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版
 
 - 本次状态汇总访问真实 memory DB 仅用于一致备份和只读/dry-run，未写入；
 - 真实库备份 SHA256：`a8b35dc25d66d3c015ec4c8b354e741bdfe6200b87d2b738eee7674fba322862`；
+- 二次快照 SHA256：`5d276133a6735d38cf1c5199bbc28e9fe2b5f85cda57d337bfa6d230d26876ee`；
 - 未执行真实库 migrate/repair/reset/retry/forced consolidation；
 - 未重启 60609；
 - 所有结论以当前工作区代码和隔离测试为准；

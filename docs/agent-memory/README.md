@@ -93,7 +93,7 @@ receipt/materialization/capture worker 与真实 ConPTY E2E 已落地；以
 | [23-g0-dogfood-read-only-diagnosis-20261123.md](./23-g0-dogfood-read-only-diagnosis-20261123.md) | G0-5 真实 dogfood 库诊断与副本 recovery：schema、pending digest/job、replay 分类、deadline repair、job operator 分类与策略模拟 | 历史只读诊断/副本演练快照；真实库仍未 migrate/repair，当前运营状态见 `25` |
 | [24-project-memory-v1-closure-plan-20261123.md](./24-project-memory-v1-closure-plan-20261123.md) | 参考设计收敛为 Project Memory v1 的落地闭环计划：单一 vertical slice、P0–P3、五个 release gate、冻结范围与后续 RFC 边界 | **当前发布计划**；v1 尚未闭环；G4/G5/Core/扩展 scope 不进入 release gate，但当前工作区已有冻结/实验性代码 |
 | [25-current-memory-status-20261126.md](./25-current-memory-status-20261126.md) | 当前代码/验收状态总表：schema v34、代码能力、v14 真实验收与证据边界、真实库运行态与剩余缺口 | **当前状态**；替代 19 作为日常判断入口 |
-| [26-g0-real-db-backup-dryrun-20261126.md](./26-g0-real-db-backup-dryrun-20261126.md) | 真实库一致备份、backlog/deadline/digest dry-run，以及 recall trace / `memory_usage` durable turn identity 修复与 v14 E2E 证据 | **当前 G0 运营证据**；仅备份和 dry-run，未 apply/repair |
+| [26-g0-real-db-backup-dryrun-20261126.md](./26-g0-real-db-backup-dryrun-20261126.md) | 真实库一致备份、backlog/deadline/digest dry-run、副本 apply 演练、真实库 lease 阻断，以及 recall trace / `memory_usage` durable turn identity 修复与 v14 E2E 证据 | **当前 G0 运营证据**；真实库 apply 仍未执行 |
 
 > `12/13` 是外部对照与落地细化；`13` v1.1 已回写 `03/04/05/06/09`。
 
