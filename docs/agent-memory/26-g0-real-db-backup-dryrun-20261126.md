@@ -109,6 +109,10 @@ memory_recall_traces.turn_id  -> trace_*
 memory_usage.turn_id          -> turn_*
 ```
 
+2026-11-26 快照中 `memory_usage` 已有 325 行（`cited=18`、`injected_only=307`），
+`memory_recall_traces` 有 619 行；但按最新 trace 的 `turn_id` 连接 usage 为 0。
+这进一步确认缺口在身份键，而不是曝光写入完全缺失。
+
 代码路径中 `contextmgr.planProjectMemory` 把 `BuildInput.TraceID` 当作
 `InjectOptions.TurnID`，而 `BuildInput.TraceID` 是 provider 调用 trace，不是
 chat-actor 的 durable turn。修复为：
