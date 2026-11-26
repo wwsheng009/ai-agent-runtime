@@ -535,7 +535,7 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 		// inside the explicit compaction epoch. Ordinary builds preserve even the
 		// metadata of every prior message byte-for-byte.
 		freezeConversationContextMessages(scopedHistory)
-		freezeActiveTurnContextMessages(scopedHistory, input.TraceID)
+		freezeActiveTurnContextMessages(scopedHistory, buildTurnID(input))
 		systemMessages, nonSystemMessages = splitMessages(scopedHistory)
 		recent = cloneMessages(nonSystemMessages)
 		// Only drop older hot history when the prompt is under real pressure.
