@@ -120,6 +120,55 @@ func TestTurnObligationsSettled_IgnoresUnreferencedLegacyRows(t *testing.T) {
 	}
 }
 
+func TestTurnSuspensionResultsRetryExhausted(t *testing.T) {
+	cases := []struct {
+		name   string
+		record *TurnSuspension
+		want   bool
+	}{
+		{
+			name: "nil record is never exhausted",
+		},
+		{
+			name: "non-result obligation is never exhausted",
+			record: &TurnSuspension{
+				ObligationIDs:     []string{TeamObligationID("team-1")},
+				ResultsRetryCount: MaxUnconsumedSettlementRetries,
+			},
+		},
+		{
+			name: "consumed results are never exhausted",
+			record: &TurnSuspension{
+				ObligationIDs:     []string{"batch-1"},
+				ResultsConsumed:   true,
+				ResultsRetryCount: MaxUnconsumedSettlementRetries,
+			},
+		},
+		{
+			name: "below the ceiling remains automatically recoverable",
+			record: &TurnSuspension{
+				ObligationIDs:     []string{AgentSessionObligationID("child-1")},
+				ResultsRetryCount: MaxUnconsumedSettlementRetries - 1,
+			},
+		},
+		{
+			name: "ceiling with unread child results requires explicit recovery",
+			record: &TurnSuspension{
+				ObligationIDs:     []string{"batch-1"},
+				ResultsRetryCount: MaxUnconsumedSettlementRetries,
+			},
+			want: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.record.ResultsRetryExhausted(); got != tc.want {
+				t.Fatalf("ResultsRetryExhausted = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // seedSettledBatch creates one batch row with the wanted status. CreateBatch
 // honours a caller-set status, so terminal fixtures need no transition dance.
 func seedSettledBatch(t *testing.T, store BatchStore, batchID string, status BatchStatus) {

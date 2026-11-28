@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
@@ -2414,6 +2416,71 @@ func TestGetSessionRuntimeStateReturnsActorStateWhenPresent(t *testing.T) {
 	assert.Equal(t, string(chat.SessionIdle), payload.State["status"])
 	assert.Equal(t, float64(17), payload.State["head_offset"])
 	assert.Equal(t, []interface{}{"job-1"}, payload.State["active_job_ids"])
+}
+
+func TestGetSessionRuntimeStateReturnsDurableParkedTurnSnapshot(t *testing.T) {
+	ctx := context.Background()
+	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
+	t.Cleanup(sessionManager.Stop)
+	session, err := sessionManager.Create(ctx, "runtime-parked-user")
+	require.NoError(t, err)
+
+	const (
+		turnID    = "turn-runtime-parked"
+		episodeID = "ep-runtime-parked"
+	)
+	parkedAt := time.Now().UTC().Truncate(time.Millisecond)
+	runtimeStore := chat.NewInMemoryRuntimeStore(64)
+	require.NoError(t, runtimeStore.SaveState(ctx, &chat.RuntimeState{
+		SessionID:          session.ID,
+		Status:             chat.SessionIdle,
+		TurnPhase:          chat.ParentTurnPhaseParked,
+		SuspendedTurnID:    turnID,
+		SuspendedEpisodeID: episodeID,
+		UpdatedAt:          parkedAt,
+	}))
+	batches, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
+		Path: filepath.Join(t.TempDir(), "batches.db"),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = batches.Close() })
+	require.NoError(t, batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		TurnID:            turnID,
+		EpisodeID:         episodeID,
+		SessionID:         session.ID,
+		RootScopeID:       session.ID,
+		ObligationIDs:     []string{"batch-1", subagentbatch.AgentSessionObligationID("child-1")},
+		ResumeQueue:       []string{"batch-1"},
+		ParkedAt:          parkedAt,
+		ResultsRetryCount: subagentbatch.MaxUnconsumedSettlementRetries,
+	}))
+
+	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	handler.SetSessionManager(sessionManager)
+	handler.sessionRuntimeStore = runtimeStore
+	handler.SetSubagentBatchStore(batches)
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/runtime/sessions/{id}/runtime", handler.GetSessionRuntimeState).Methods(http.MethodGet)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/runtime/sessions/"+session.ID+"/runtime?view=light", nil)
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+
+	var payload struct {
+		ParkedTurn map[string]interface{} `json:"parked_turn"`
+	}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&payload))
+	require.NotNil(t, payload.ParkedTurn)
+	assert.Equal(t, session.ID, payload.ParkedTurn["session_id"])
+	assert.Equal(t, turnID, payload.ParkedTurn["turn_id"])
+	assert.Equal(t, episodeID, payload.ParkedTurn["episode_id"])
+	assert.Equal(t, float64(2), payload.ParkedTurn["obligation_count"])
+	assert.Equal(t, float64(1), payload.ParkedTurn["resume_queue_count"])
+	assert.Equal(t, false, payload.ParkedTurn["results_consumed"])
+	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["results_retry_count"])
+	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["results_retry_limit"])
+	assert.Equal(t, true, payload.ParkedTurn["results_retry_exhausted"])
 }
 
 // 后台会话轮询可用 view=light 拉取轻量快照：state 经 CloneForInspection 投影，

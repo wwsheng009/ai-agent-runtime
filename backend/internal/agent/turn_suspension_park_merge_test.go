@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -13,6 +14,36 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
+
+// parkMergeFaultStore injects control-plane read failures while retaining the
+// real durable store for all other operations. ParkTurnSuspension is counted
+// so a test can prove that an unknown read never reaches the overwrite-based
+// suspension upsert.
+type parkMergeFaultStore struct {
+	subagentbatch.BatchStore
+	getSuspensionErr error
+	getBatchErr      error
+	parkCalls        int
+}
+
+func (s *parkMergeFaultStore) GetTurnSuspension(ctx context.Context, sessionID, turnID string) (*subagentbatch.TurnSuspension, bool, error) {
+	if s.getSuspensionErr != nil {
+		return nil, false, s.getSuspensionErr
+	}
+	return s.BatchStore.GetTurnSuspension(ctx, sessionID, turnID)
+}
+
+func (s *parkMergeFaultStore) GetBatch(ctx context.Context, batchID string) (*subagentbatch.SubagentBatch, error) {
+	if s.getBatchErr != nil {
+		return nil, s.getBatchErr
+	}
+	return s.BatchStore.GetBatch(ctx, batchID)
+}
+
+func (s *parkMergeFaultStore) ParkTurnSuspension(ctx context.Context, record *subagentbatch.TurnSuspension) error {
+	s.parkCalls++
+	return s.BatchStore.ParkTurnSuspension(ctx, record)
+}
 
 // parkMergeTeamResolver stubs the team control plane for the park-epoch
 // decision (TeamObligations resolver).
@@ -56,6 +87,7 @@ func newParkMergeHarness(t *testing.T) (context.Context, subagentbatch.BatchStor
 	ag.SetSubagentBatchCoordinator(&SubagentBatchCoordinator{store: store})
 	loop := NewReActLoop(ag, llm.NewLLMRuntime(nil), &LoopReActConfig{})
 	loop.turnID = "turn-merge"
+	loop.episodeID = "ep-merge"
 	return context.Background(), store, loop
 }
 
@@ -136,7 +168,7 @@ func TestParkBackgroundTurnStartsFreshEpochAfterSettle(t *testing.T) {
 		batch.Status = subagentbatch.BatchCompleted
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.(subagentbatch.TurnResultsConsumptionStore).MarkTurnResultsConsumed(ctx, "sess-1", "turn-merge"))
+	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-merge")
 	time.Sleep(5 * time.Millisecond)
 
 	b2 := seedParkBatch(t, store, "sess-1", "batch-2", "task-2", subagentbatch.BatchRunning)
@@ -180,7 +212,7 @@ func TestParkTeamObligationEpochAndMerge(t *testing.T) {
 		batch.Status = subagentbatch.BatchCompleted
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.(subagentbatch.TurnResultsConsumptionStore).MarkTurnResultsConsumed(ctx, "sess-1", "turn-merge"))
+	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-merge")
 	time.Sleep(5 * time.Millisecond)
 
 	loop.parkTeamObligation(ctx, "sess-1", "team-2")
@@ -245,4 +277,51 @@ func TestParkTeamObligationAnnouncesFreshEpochAfterSettle(t *testing.T) {
 	require.Len(t, events, 2, "新纪元必须重新播报挂起边")
 	require.Equal(t, "team-2", events[1].Payload["team_id"])
 	require.Equal(t, "turn-merge", events[1].Payload["turn_id"])
+}
+
+func TestParkBackgroundTurnDoesNotOverwriteOnSuspensionReadError(t *testing.T) {
+	ctx, store, loop := newParkMergeHarness(t)
+	b1 := seedParkBatch(t, store, "sess-1", "batch-1", "task-1", subagentbatch.BatchRunning)
+	loop.parkBackgroundTurn(ctx, b1, "sess-1")
+	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-merge")
+	before, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	b2 := seedParkBatch(t, store, "sess-1", "batch-2", "task-2", subagentbatch.BatchRunning)
+	fault := &parkMergeFaultStore{
+		BatchStore:       store,
+		getSuspensionErr: errors.New("suspension ledger unavailable"),
+	}
+	loop.agent.SetSubagentBatchCoordinator(&SubagentBatchCoordinator{store: fault})
+	loop.parkBackgroundTurn(ctx, b2, "sess-1")
+
+	require.Zero(t, fault.parkCalls, "a failed suspension read must not reach the overwrite upsert")
+	after, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, before, after, "the durable epoch, obligations, parked_at and result fence must remain intact")
+}
+
+func TestParkBackgroundTurnDoesNotStartFreshEpochOnResolverReadError(t *testing.T) {
+	ctx, store, loop := newParkMergeHarness(t)
+	b1 := seedParkBatch(t, store, "sess-1", "batch-1", "task-1", subagentbatch.BatchRunning)
+	loop.parkBackgroundTurn(ctx, b1, "sess-1")
+	before, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	b2 := seedParkBatch(t, store, "sess-1", "batch-2", "task-2", subagentbatch.BatchRunning)
+	fault := &parkMergeFaultStore{
+		BatchStore:  store,
+		getBatchErr: errors.New("batch resolver unavailable"),
+	}
+	loop.agent.SetSubagentBatchCoordinator(&SubagentBatchCoordinator{store: fault})
+	loop.parkBackgroundTurn(ctx, b2, "sess-1")
+
+	require.Zero(t, fault.parkCalls, "an unreadable settlement verdict must not create a fresh epoch")
+	after, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, before, after, "unknown terminal state must not hide the running obligation")
 }

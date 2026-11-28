@@ -81,6 +81,61 @@ func TestProjectLifecycleReplayDoesNotWakeAcknowledgedParent(t *testing.T) {
 	require.Empty(t, pending, "acknowledged idempotent replay must not schedule another parent turn")
 }
 
+func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T) {
+	store := newTestStore(t, "supervision-agent-completion-identity")
+	ctx := context.Background()
+	root := "root-child-identity"
+	parent := "parent-child-identity"
+	child := "child-reused"
+
+	first, err := ProjectAgentCompletionWithIdentity(
+		ctx, store, nil, root, parent, child, "completed", "session_end",
+		AgentCompletionIdentity{
+			ParentTurnID:    "turn-1",
+			ParentEpisodeID: "ep-1",
+			TerminalEventID: "run-1",
+		},
+	)
+	require.NoError(t, err)
+	second, err := ProjectAgentCompletionWithIdentity(
+		ctx, store, nil, root, parent, child, "completed", "session_end",
+		AgentCompletionIdentity{
+			ParentTurnID:    "turn-2",
+			ParentEpisodeID: "ep-2",
+			TerminalEventID: "run-2",
+		},
+	)
+	require.NoError(t, err)
+	require.NotEqual(t, first.NotificationID, second.NotificationID,
+		"a resumed child session's second completion must not collapse into the first row")
+	require.NotEqual(t, first.EventSeq, second.EventSeq)
+}
+
+func TestProjectAgentCompletionWakeCarriesParentIdentity(t *testing.T) {
+	store := newTestStore(t, "supervision-agent-completion-wake-identity")
+	wakes := NewWakeScheduler(store, WakeSchedulerConfig{})
+	ctx := context.Background()
+	_, err := ProjectAgentCompletionWithIdentity(
+		ctx, store, wakes, "root-child-wake", "parent-child-wake", "child-failed", "failed", "session_end",
+		AgentCompletionIdentity{
+			ParentTurnID:    "turn-child-wake",
+			ParentEpisodeID: "ep-child-wake",
+			TerminalEventID: "run-failed",
+		},
+	)
+	require.NoError(t, err)
+	pending, err := store.ListWakePending(ctx, WakeFilter{
+		RootScopeID:           "root-child-wake",
+		TargetParentSessionID: "parent-child-wake",
+		UnclaimedOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, "turn-child-wake", pending[0].ParentTurnID)
+	require.Equal(t, "ep-child-wake", pending[0].ParentEpisodeID)
+	require.Equal(t, "turn-child-wake", pending[0].TurnID)
+}
+
 func TestProjectAgentCompletionCarriesRequiredAdmissionPolicy(t *testing.T) {
 	store := newTestStore(t, "supervision-agent-completion-policy")
 	wakes := NewWakeScheduler(store, WakeSchedulerConfig{})

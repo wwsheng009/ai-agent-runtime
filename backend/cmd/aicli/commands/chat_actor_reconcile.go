@@ -9,7 +9,6 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
-	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
@@ -88,6 +87,12 @@ func (h *localChatRuntimeHost) buildLocalRegistryReconciler() *agentcontrol.Reco
 			// detection, because the durable rows listed below are the audited
 			// snapshot either way.
 			_ = registry.materializeLocalAgentRegistry(ctx)
+			// Completion delivery is a multi-stage protocol. If a child ended
+			// while the mailbox or supervision store was unavailable, the
+			// terminal event remains durable but the in-memory subscription has
+			// already gone away. Re-run the bounded terminal replay here so a
+			// later healthy reconciliation retries the missing stage.
+			_ = h.replayLocalChildCompletions(ctx, false)
 			return store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
 		},
 		Lookup: registry.localAgentSessionBindingLookup(),
@@ -291,18 +296,13 @@ func (h *localChatRuntimeHost) localRegistryReconcileSummary() string {
 	return "reconcile=not_run"
 }
 
-// sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈（真机 2026-10-10）：
-// 跟随 P2-9 对账节拍（默认 10m）扫描 durable 账本，把义务已全终态的挂起记录
-// 清掉——包括「终态 wake 与下一个 run 双双缺失」这类事件驱动层永远看不到的
-// 孤儿记录（成功批次完成后没有任何后续事件，会话会永久渲染
-// "Waiting for subagents" 且 turn_id 被无限复用）。
-//
-// 只清「可证明已结清」的记录（结清谓词沿用 run 边界同一条，仍欠运行中义务的
-// 记录保持不动）。清理前先排一笔结算 wake 并尝试投递：父会话可运行时会起一轮
-// 自然 turn 消费未读的批次汇报；即使投递失败也会继续清账并补发 turn.resumed，
-// 保证 UI 不再谎报等待态。
+// sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈：跟随 P2-9 对账节拍
+// 扫描 durable 账本，为全部义务终态的挂起 turn 补排/重试 wake。它绝不直接清账：
+// terminal 子任务、已排 wake、甚至 prompt 被 actor 接受，都不等于父模型已恢复并
+// 消费结果。只有父 run-end settlement 或显式 abandon 可以清除 suspension。
 func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
 	outcome := agentcontrol.TurnSweepOutcome{}
+	var sweepErr error
 	// 只探测显式装配的控制面：非 durable store 不可能持有挂起记录（Park 要求
 	// durable），所以这里不需要再按 IsDurable 过滤（测试夹具用的共享内存库同样
 	// 装载 durable 语义的账本）。
@@ -341,29 +341,34 @@ func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ ti
 		if rootScopeID == "" {
 			rootScopeID = strings.TrimSpace(record.SessionID)
 		}
-		_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
+		scheduled, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
 			sweepCtx,
 			h.SubagentBatches,
 			h.obligationResolvers(),
 			wakeScheduler,
+			record,
 			record.SessionID,
 			rootScopeID,
 		)
-		_ = h.wakeSupervisedParent(sweepCtx, record.SessionID, rootScopeID)
-		if record.HasChildResults() && !record.ResultsConsumed {
-			// Keep the record parked and let the scheduled wake ask the parent
-			// to consume the durable child results. Clearing here would recreate
-			// the exact lost-finalization window the gate exists to prevent.
-			continue
+		if scheduled {
+			outcome.WakesScheduled++
 		}
-		if err := h.SubagentBatches.ClearTurnSuspension(sweepCtx, record.SessionID, record.TurnID); err != nil {
+		if scheduleErr != nil {
 			outcome.Failed++
-			continue
+			sweepErr = errors.Join(sweepErr, scheduleErr)
 		}
-		outcome.Cleared++
-		h.publishParkedTurnSettledResume(sweepCtx, record)
+		// Even an already-consumed result marker is not proof that the resumed
+		// parent run reached its settlement boundary. Keep the suspension until
+		// settleParkedTurnOnRunEnd performs the identity-fenced clear.
+		outcome.Retained++
+		if wakeErr := h.wakeSupervisedParent(sweepCtx, record.SessionID, rootScopeID); wakeErr != nil &&
+			!errors.Is(wakeErr, supervision.ErrWakeParentBusy) &&
+			!errors.Is(wakeErr, supervision.ErrWakeRateLimited) {
+			outcome.Failed++
+			sweepErr = errors.Join(sweepErr, wakeErr)
+		}
 	}
-	return outcome, nil
+	return outcome, sweepErr
 }
 
 // reconcileParkedTurnSettlement closes the ordering window between dispatch
@@ -387,11 +392,12 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 	if rootScopeID == "" {
 		rootScopeID = parentSessionID
 	}
-	_, scheduleErr := supervision.ScheduleSettledTurnWakeWithResolvers(
+	_, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
 		ctx,
 		h.SubagentBatches,
 		h.obligationResolvers(),
 		h.Supervision.Wakes,
+		record,
 		parentSessionID,
 		rootScopeID,
 	)
@@ -403,44 +409,4 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 		wakeErr = nil
 	}
 	return errors.Join(scheduleErr, wakeErr)
-}
-
-// publishParkedTurnSettledResume 复刻 run 边界的非 wake 闭合事件：只依赖
-// turn.resumed 清理挂起横幅的消费者（Web SSE）在清扫路径上同样收敛。载荷字段
-// 与 settleParkedTurnOnRunEnd 保持一致，另加 sweep=true 便于审计区分来源。
-//
-// 落盘：runtime-events.jsonl 的写入判定（events.ProducerPersistedEvent）要求
-// payload 带 seq，因此这里与 agent completion 镜像同口径——先 EventStore
-// AppendEvent 取 seq 再发总线；AppendEvent 失败时保持实时发布（fail-open，
-// 实时消费者/横幅不受影响，只是审计缺一条），与其它宿主镜像的降级语义一致。
-func (h *localChatRuntimeHost) publishParkedTurnSettledResume(ctx context.Context, record *subagentbatch.TurnSuspension) {
-	if h == nil || record == nil {
-		return
-	}
-	event := runtimeevents.Event{
-		Type:      runtimeevents.EventTurnResumed,
-		AgentName: "reconcile",
-		SessionID: record.SessionID,
-		Timestamp: time.Now().UTC(),
-		Payload: map[string]interface{}{
-			"turn_id":                 record.TurnID,
-			"session_id":              record.SessionID,
-			"trigger":                 runtimeevents.TurnResumedTriggerSettled,
-			"resume_reason":           "obligations_settled",
-			"child_results_available": record.HasChildResults(),
-			"results_consumed":        record.ResultsConsumed,
-			"phase":                   "settled",
-			"settled":                 true,
-			"obligation_count":        len(record.ObligationIDs),
-			"sweep":                   true,
-		},
-	}
-	if h.EventStore != nil {
-		if seq, err := h.EventStore.AppendEvent(ctx, event); err == nil {
-			event.Payload["seq"] = seq
-		}
-	}
-	if h.EventBus != nil {
-		h.EventBus.Publish(event)
-	}
 }

@@ -215,16 +215,33 @@ func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context, 
 		// 历史，不重放——避免给正在运行的子代理补一条"已完成"。
 		if h.RuntimeStore != nil {
 			// 只读 UpdatedAt：标量投影足够，避免解码 70 KB 的工具面 JSON。
-			if state, stateErr := h.loadRuntimeStatus(ctx, childSessionID); stateErr == nil && state != nil {
-				if !state.UpdatedAt.IsZero() && !terminal.Timestamp.IsZero() && state.UpdatedAt.After(terminal.Timestamp) {
-					continue
-				}
+			state, stateErr := h.loadRuntimeStatus(ctx, childSessionID)
+			if stateErr != nil {
+				// A failed durable read cannot prove that this terminal event
+				// is still the current child run. Do not project or wake on
+				// ambiguous state; the terminal event remains the retry source.
+				continue
+			}
+			if state != nil && !state.UpdatedAt.IsZero() && !terminal.Timestamp.IsZero() && state.UpdatedAt.After(terminal.Timestamp) {
+				continue
 			}
 		}
-		if h.localChildCompletionAlreadyProjected(ctx, tail, parentSessionID, childSessionID, strings.TrimSpace(terminal.TraceID)) {
+		alreadyProjected, projectionReadErr := h.localChildCompletionAlreadyProjected(ctx, tail, parentSessionID, childSessionID, strings.TrimSpace(terminal.TraceID))
+		if projectionReadErr != nil {
+			// A parent transcript read failure is not evidence that the mirror
+			// is absent. Stop this candidate rather than append a duplicate
+			// display mirror after a partial completion projection.
 			continue
 		}
-		h.ActorRegistry.handleLocalChildTerminal(ctx, parentSessionID, session, terminal, localChildEventMetaFor(session), true)
+		if alreadyProjected {
+			continue
+		}
+		if !h.ActorRegistry.handleLocalChildTerminal(ctx, parentSessionID, session, terminal, localChildEventMetaFor(session), true) {
+			// The terminal event remains the recovery source. Do not count a
+			// partial projection as replayed and do not drain a wake until the
+			// completion mailbox/control projection has converged.
+			continue
+		}
 		replayed++
 		if drainWake {
 			if err := h.wakeSupervisedParent(ctx, parentSessionID, rootScopeID); err != nil {
@@ -258,10 +275,10 @@ func localChildLastTerminalEvent(ctx context.Context, tail localChildCompletionT
 // 完成投影的三个产物在同一处理器里写出，父侧 subagent.completed 镜像带
 // agent_id + source_event_trace_id，是最便宜且稳定的判据（避免重放重复追加镜像
 // 事件污染父会话 transcript）。
-func (h *localChatRuntimeHost) localChildCompletionAlreadyProjected(ctx context.Context, tail localChildCompletionTailEventStore, parentSessionID, childSessionID, traceID string) bool {
+func (h *localChatRuntimeHost) localChildCompletionAlreadyProjected(ctx context.Context, tail localChildCompletionTailEventStore, parentSessionID, childSessionID, traceID string) (bool, error) {
 	events, err := tail.ListEventsBefore(ctx, parentSessionID, math.MaxInt64, localChildCompletionMirrorScan)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
@@ -274,9 +291,9 @@ func (h *localChatRuntimeHost) localChildCompletionAlreadyProjected(ctx context.
 		if traceID != "" && !strings.EqualFold(localChildPayloadString(event.Payload, "source_event_trace_id"), traceID) {
 			continue
 		}
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 func localChildPayloadString(payload map[string]interface{}, key string) string {

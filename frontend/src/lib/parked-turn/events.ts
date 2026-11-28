@@ -9,11 +9,20 @@
 //     （投递失败不发）；载荷：`session_id` / `turn_id` / `trigger` /
 //     `pending_count` / `status` / `terminal` / `wake_ids` / `wake_reasons` /
 //     `summary`。
+//   * `turn.results_unconsumed`：自动 resume 预算耗尽，结果仍未被消费；
+//     载荷：`session_id` / `turn_id` / `results_retry_count` /
+//     `results_retry_limit` / `results_retry_exhausted`。
+//   * `session_interrupted`：用户 stop 会 cascade abandon parked turn；携带
+//     `abandoned_turn_id` 时结束对应挂起态（与 turn.resumed 同等清除边沿）。
 //
 // 收口纪律（对齐设计口径 §6.8）：
 //   * 状态按 `session_id` 隔离存放，呈现方按当前会话 select——会话切换不串台；
 //   * 只有 `turn.resumed` 清除挂起态；`agent.turn.finished` 只表示「本次 run
 //     结束」，**不得**据此清掉挂起表达；
+//   * `turn.results_unconsumed` 只能推进**已存在的同 turn 快照**，不能在缺少
+//     义务数时凭空造挂起条；
+//   * `session_interrupted` 只有在 `abandoned_turn_id` 与当前挂起 turn 精确
+//     匹配时才清除；没有该字段表示 cascade 失败或只是普通 run 中断，保留横幅；
 //   * `turn.resumed` 带 turn 身份时只清同一 turn（迟到的 resume 不误清新挂起）；
 //   * 事件缺 `session_id` 时宁可不建条目（无法归属的挂起态绝不挂到别家会话）；
 //   * 「迟到唤醒」（gap 3b）：父 turn 正常结束、从未 suspended 时，若干分钟后的
@@ -28,6 +37,14 @@ export type ParkedTurnSnapshot = {
   /** 本 turn 的义务数（batch 行 + 任务行）。 */
   obligationCount: number;
   resumeQueueCount: number;
+  /** 结果消费栅栏；缺省 = 旧后端未提供该字段。 */
+  resultsConsumed?: boolean;
+  /** 自动 resume 已消耗的重试次数；缺省 = 旧后端未提供。 */
+  resultsRetryCount?: number;
+  /** 自动 resume 重试上限；缺省 = 旧后端未提供。 */
+  resultsRetryLimit?: number;
+  /** true = 自动恢复已暂停，必须由用户/宿主显式处理。 */
+  resultsRetryExhausted?: boolean;
   parkedAt: string;
 };
 
@@ -156,6 +173,40 @@ function readBoolean(
   return false;
 }
 
+/** 可选布尔字段：缺失 / 非法保持 undefined，避免把旧后端伪造成确定状态。 */
+function readOptionalBoolean(
+  payload: Record<string, unknown> | undefined,
+  ...keys: string[]
+): boolean | undefined {
+  if (!payload) {
+    return undefined;
+  }
+  for (const key of keys) {
+    const value = payload[key];
+    if (typeof value === "boolean") {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/** 可选计数：0 是有效值，因此不能复用 readCount 的“缺失 = 0”口径。 */
+function readOptionalCount(
+  payload: Record<string, unknown> | undefined,
+  ...keys: string[]
+): number | undefined {
+  if (!payload) {
+    return undefined;
+  }
+  for (const key of keys) {
+    const value = payload[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return Math.floor(value);
+    }
+  }
+  return undefined;
+}
+
 /** 字符串数组字段：逐项 trim、剔除空项；缺失 / 非法回退空数组。 */
 function readStringArray(
   payload: Record<string, unknown> | undefined,
@@ -204,6 +255,25 @@ function sameResumedTurnNotice(
   );
 }
 
+/** 同一挂起快照判定：字段全部相同时重放事件不产生新引用。 */
+function sameParkedTurnSnapshot(
+  a: ParkedTurnSnapshot,
+  b: ParkedTurnSnapshot,
+): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.turnId === b.turnId &&
+    a.batchId === b.batchId &&
+    a.obligationCount === b.obligationCount &&
+    a.resumeQueueCount === b.resumeQueueCount &&
+    a.resultsConsumed === b.resultsConsumed &&
+    a.resultsRetryCount === b.resultsRetryCount &&
+    a.resultsRetryLimit === b.resultsRetryLimit &&
+    a.resultsRetryExhausted === b.resultsRetryExhausted &&
+    a.parkedAt === b.parkedAt
+  );
+}
+
 /**
  * 归属会话：载荷优先，回落事件信封的 `session_id`。
  *
@@ -246,34 +316,123 @@ export function applyParkedTurnEvent(
       "resume_queue_count",
       "resumeQueueCount",
     );
+    const resultsConsumed = readOptionalBoolean(
+      event.payload,
+      "results_consumed",
+      "resultsConsumed",
+    );
+    const resultsRetryCount = readOptionalCount(
+      event.payload,
+      "results_retry_count",
+      "resultsRetryCount",
+    );
+    const resultsRetryLimit = readOptionalCount(
+      event.payload,
+      "results_retry_limit",
+      "resultsRetryLimit",
+    );
+    const resultsRetryExhausted = readOptionalBoolean(
+      event.payload,
+      "results_retry_exhausted",
+      "resultsRetryExhausted",
+    );
     const current = state.bySession[sessionId];
     const previousNotice = state.lastResumeBySession[sessionId];
+    const snapshot: ParkedTurnSnapshot = {
+      sessionId,
+      turnId,
+      batchId: readString(event.payload, "batch_id", "batchId"),
+      obligationCount,
+      resumeQueueCount,
+      ...(resultsConsumed !== undefined ? { resultsConsumed } : {}),
+      ...(resultsRetryCount !== undefined ? { resultsRetryCount } : {}),
+      ...(resultsRetryLimit !== undefined ? { resultsRetryLimit } : {}),
+      ...(resultsRetryExhausted !== undefined ? { resultsRetryExhausted } : {}),
+      parkedAt:
+        readString(event.payload, "parked_at", "parkedAt") ||
+        event.timestamp ||
+        "",
+    };
     // 同一 turn 的重复投递（重连重放）且无待清通知：不产生新引用，避免无意义重渲染。
-    if (
-      current &&
-      !previousNotice &&
-      current.turnId === turnId &&
-      current.obligationCount === obligationCount &&
-      current.resumeQueueCount === resumeQueueCount
-    ) {
+    if (current && !previousNotice && sameParkedTurnSnapshot(current, snapshot)) {
       return state;
     }
     return {
       bySession: {
         ...state.bySession,
-        [sessionId]: {
-          sessionId,
-          turnId,
-          batchId: readString(event.payload, "batch_id", "batchId"),
-          obligationCount,
-          resumeQueueCount,
-          parkedAt:
-            readString(event.payload, "parked_at", "parkedAt") ||
-            event.timestamp ||
-            "",
-        },
+        [sessionId]: snapshot,
       },
       // 新一轮生命周期开始：旧「已恢复」通知不得继续挂着。
+      lastResumeBySession: omitSession(state.lastResumeBySession, sessionId),
+    };
+  }
+
+  if (type === "turn.results_unconsumed") {
+    const sessionId = parkedTurnSessionId(event);
+    if (!sessionId) {
+      return state;
+    }
+    const turnId = readString(event.payload, "turn_id", "turnId");
+    const current = state.bySession[sessionId];
+    // 事件不能凭空构造义务数：只在当前同一 turn 的挂起快照上推进状态。
+    if (!turnId || !current || current.turnId !== turnId) {
+      return state;
+    }
+    const resultsRetryCount =
+      readOptionalCount(
+        event.payload,
+        "results_retry_count",
+        "resultsRetryCount",
+      ) ?? current.resultsRetryCount;
+    const resultsRetryLimit =
+      readOptionalCount(
+        event.payload,
+        "results_retry_limit",
+        "resultsRetryLimit",
+      ) ?? current.resultsRetryLimit;
+    if (
+      current.resultsRetryExhausted === true &&
+      current.resultsRetryCount === resultsRetryCount &&
+      current.resultsRetryLimit === resultsRetryLimit
+    ) {
+      return state;
+    }
+    return {
+      ...state,
+      bySession: {
+        ...state.bySession,
+        [sessionId]: {
+          ...current,
+          resultsConsumed: false,
+          ...(resultsRetryCount !== undefined ? { resultsRetryCount } : {}),
+          ...(resultsRetryLimit !== undefined ? { resultsRetryLimit } : {}),
+          resultsRetryExhausted: true,
+        },
+      },
+    };
+  }
+
+  if (type === "session_interrupted") {
+    const sessionId = parkedTurnSessionId(event);
+    if (!sessionId) {
+      return state;
+    }
+    const current = state.bySession[sessionId];
+    if (!current) {
+      return state;
+    }
+    const abandonedTurnId = readString(
+      event.payload,
+      "abandoned_turn_id",
+      "abandonedTurnId",
+    );
+    if (!abandonedTurnId || abandonedTurnId !== current.turnId) {
+      // 只中断 run / abandon 失败时挂起记录仍在；不能凭 session 级事件误清。
+      return state;
+    }
+    return {
+      ...state,
+      bySession: omitSession(state.bySession, sessionId),
       lastResumeBySession: omitSession(state.lastResumeBySession, sessionId),
     };
   }

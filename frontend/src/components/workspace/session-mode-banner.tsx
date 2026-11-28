@@ -11,11 +11,12 @@
 // 用户随时区分「挂起等待」与「卡死」。为不与「模式」语义混淆，托管段独立成段、
 // 带自己的 testid（`session-parked-turn`），且模式快照缺失时也能单独显示。
 //
-// 契约：只消费页面既有的 `/plan` 快照与已归约的挂起快照（不新增取数），
-// 不承载任何裁决动作——裁决入口仍是 composer 上沿的 pending bar 与右侧计划面板，
-// 避免出现第二套 pending 判定（P1-7 的口径）。
+// 契约：只消费页面既有的 `/plan` 快照与已归约的挂起快照（不新增后台取数）。
+// 通常不承载裁决动作；唯一例外是 retry-exhausted 的显式“放弃该回合”，它复用
+// target-aware interrupt，不进入待审批/待提问的 pending 判定（P1-7 的口径）。
 
-import { HourglassIcon, RotateCcwIcon } from "lucide-react";
+import { AlertTriangleIcon, HourglassIcon, RotateCcwIcon } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +32,12 @@ type SessionModeBannerProps = {
   plan: RuntimeSessionPlanMode | null;
   planStatusLabel?: string;
   sessionId?: string;
+  /**
+   * Explicit recovery for a retry-exhausted parked turn. The callback must use
+   * the target-aware interrupt contract and return true only when the parked
+   * turn was actually abandoned.
+   */
+  onAbandonParkedTurn?: (turnId: string) => Promise<boolean>;
 };
 
 export function SessionModeBanner({
@@ -39,6 +46,7 @@ export function SessionModeBanner({
   plan,
   planStatusLabel,
   sessionId,
+  onAbandonParkedTurn,
 }: SessionModeBannerProps) {
   const { t } = useTranslation("workspace");
   const planActive = Boolean(plan?.active);
@@ -47,6 +55,13 @@ export function SessionModeBanner({
   const parkedTurnSnapshot = parkedTurn?.turn ?? null;
   const parkedTaskCounts = parkedTurn?.taskCounts ?? null;
   const resumedNotice = parkedTurn?.resumedNotice ?? null;
+  const resultsRetryExhausted =
+    parkedTurnSnapshot?.resultsRetryExhausted === true;
+  const [abandonAttempt, setAbandonAttempt] = useState<{
+    turnId: string;
+    pending: boolean;
+    failed: boolean;
+  } | null>(null);
 
   // 无会话 / 既无 plan 上下文也无挂起态：不占位。
   if (!sessionId || (!planActive && !parkedTurn)) {
@@ -78,6 +93,44 @@ export function SessionModeBanner({
       ? (t("composer.parkedTurn.resumed", { trigger: resumedNotice.trigger }) as string)
       : (t("composer.parkedTurn.resumedFallback") as string)
     : "";
+  const resultsRetryExhaustedLabel = resultsRetryExhausted
+    ? (t("composer.parkedTurn.resultsRetryExhausted", {
+        count:
+          parkedTurnSnapshot?.resultsRetryCount ??
+          parkedTurnSnapshot?.resultsRetryLimit ??
+          0,
+      }) as string)
+    : "";
+  const parkedTurnId = parkedTurnSnapshot?.turnId ?? "";
+  const canAbandonParkedTurn =
+    resultsRetryExhausted &&
+    Boolean(sessionId && parkedTurnId && onAbandonParkedTurn);
+  const abandonPending =
+    abandonAttempt?.turnId === parkedTurnId && abandonAttempt.pending;
+  const abandonFailed =
+    abandonAttempt?.turnId === parkedTurnId && abandonAttempt.failed;
+
+  const abandonParkedTurn = () => {
+    if (!canAbandonParkedTurn || abandonPending || !onAbandonParkedTurn) {
+      return;
+    }
+    setAbandonAttempt({ turnId: parkedTurnId, pending: true, failed: false });
+    void onAbandonParkedTurn(parkedTurnId)
+      .then((abandoned) => {
+        setAbandonAttempt({
+          turnId: parkedTurnId,
+          pending: false,
+          failed: !abandoned,
+        });
+      })
+      .catch(() => {
+        setAbandonAttempt({
+          turnId: parkedTurnId,
+          pending: false,
+          failed: true,
+        });
+      });
+  };
 
   return (
     <div
@@ -112,6 +165,38 @@ export function SessionModeBanner({
         >
           <HourglassIcon aria-hidden="true" className="size-3.5 shrink-0" />
           {parkedLabel}
+        </span>
+      ) : null}
+      {resultsRetryExhausted ? (
+        <span
+          className="inline-flex items-center gap-1 text-destructive"
+          data-testid="session-parked-results-unconsumed"
+          role="alert"
+        >
+          <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          {resultsRetryExhaustedLabel}
+        </span>
+      ) : null}
+      {canAbandonParkedTurn ? (
+        <button
+          className="app-text-10 tracking-[0.08em] text-destructive underline underline-offset-2 disabled:cursor-wait disabled:opacity-60"
+          data-testid="session-parked-abandon"
+          disabled={abandonPending}
+          onClick={abandonParkedTurn}
+          type="button"
+        >
+          {abandonPending
+            ? (t("composer.parkedTurn.abandonPending") as string)
+            : (t("composer.parkedTurn.abandonAction") as string)}
+        </button>
+      ) : null}
+      {abandonFailed ? (
+        <span
+          className="text-destructive"
+          data-testid="session-parked-abandon-error"
+          role="status"
+        >
+          {t("composer.parkedTurn.abandonFailed") as string}
         </span>
       ) : null}
       {resumedNotice ? (

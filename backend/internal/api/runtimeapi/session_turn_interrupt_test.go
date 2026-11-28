@@ -18,6 +18,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // decodeCommandPayload 反序列化 /runtime/commands 的 JSON 响应体。
@@ -168,6 +169,86 @@ func TestSubmitSessionRuntimeCommand_InterruptContract(t *testing.T) {
 	assert.Equal(t, string(activeTurnCancelReasonNoActiveTurn), payload["reason"])
 	assert.Equal(t, sessionTurnInterruptChannelSessionActor, payload["channel"])
 	assert.NotContains(t, payload, "turn_id", "无在途回合时不应回带回合身份")
+}
+
+// TestSubmitSessionRuntimeCommand_InterruptReportsParkedAbandon pins the
+// recovery half of a retry-exhausted parked turn: pressing stop has no active
+// run to cancel, but it does abandon the durable parked logical turn. The
+// response must not report no_active_turn; it carries the abandon identity and
+// cascaded batch ids so the client can explain what was stopped.
+func TestSubmitSessionRuntimeCommand_InterruptReportsParkedAbandon(t *testing.T) {
+	controller, sessionManager := newAPIAgentObligationFixture(t)
+	handler := controller.handler
+	ctx := context.Background()
+	session, err := sessionManager.Create(ctx, "user-interrupt-parked")
+	require.NoError(t, err)
+
+	const (
+		turnID    = "turn-parked-api"
+		episodeID = "ep-parked-api"
+		batchID   = "batch-parked-api"
+	)
+	now := time.Now().UTC()
+	_, err = handler.getSubagentBatchStore().CreateBatch(ctx, &subagentbatch.SubagentBatch{
+		BatchID:         batchID,
+		RootScopeID:     session.ID,
+		ParentSessionID: session.ID,
+		ParentTurnID:    turnID,
+		ExecutionMode:   subagentbatch.ExecutionModeBackground,
+		Status:          subagentbatch.BatchRunning,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Version:         1,
+	}, nil)
+	require.NoError(t, err)
+	require.NoError(t, handler.getSubagentBatchStore().ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		TurnID:        turnID,
+		EpisodeID:     episodeID,
+		SessionID:     session.ID,
+		RootScopeID:   session.ID,
+		ObligationIDs: []string{batchID},
+		ResumeQueue:   []string{batchID},
+		ParkedAt:      now,
+	}))
+	require.NoError(t, handler.sessionRuntimeStore.SaveState(ctx, &chat.RuntimeState{
+		SessionID:          session.ID,
+		Status:             chat.SessionIdle,
+		SuspendedTurnID:    turnID,
+		SuspendedEpisodeID: episodeID,
+		UpdatedAt:          now,
+	}))
+
+	// A stale stop must not abandon whichever parked turn happens to exist.
+	rec := postSessionRuntimeCommand(t, handler, session.ID,
+		`{"type":"interrupt","turn_id":"turn-stale"}`)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "does not match the current turn ("+turnID+")")
+	batch, err := handler.getSubagentBatchStore().GetBatch(ctx, batchID)
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	assert.Equal(t, subagentbatch.BatchRunning, batch.Status)
+	_, ok, err := handler.getSubagentBatchStore().GetTurnSuspension(ctx, session.ID, turnID)
+	require.NoError(t, err)
+	assert.True(t, ok, "a stale target must not clear the parked record")
+
+	rec = postSessionRuntimeCommand(t, handler, session.ID,
+		`{"type":"interrupt","turn_id":"`+turnID+`"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	payload := decodeCommandPayload(t, rec)
+	assert.Equal(t, false, payload["cancelled"], "a parked turn has no active run")
+	assert.Equal(t, string(activeTurnCancelReasonParkedTurnAbandoned), payload["reason"])
+	assert.Equal(t, sessionTurnInterruptChannelSessionActor, payload["channel"])
+	assert.Equal(t, turnID, payload["abandoned_turn_id"])
+	assert.Equal(t, []interface{}{batchID}, payload["abandoned_batch_ids"])
+	assert.NotContains(t, payload, "abandon_error")
+
+	batch, err = handler.getSubagentBatchStore().GetBatch(ctx, batchID)
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	assert.Equal(t, subagentbatch.BatchCanceled, batch.Status)
+	_, ok, err = handler.getSubagentBatchStore().GetTurnSuspension(ctx, session.ID, turnID)
+	require.NoError(t, err)
+	assert.False(t, ok, "interrupt must clear the abandoned parked record")
 }
 
 // TestAgentChatDetachedTurn_InterruptStopsServerRun 是建议 3 的核心集成证据：

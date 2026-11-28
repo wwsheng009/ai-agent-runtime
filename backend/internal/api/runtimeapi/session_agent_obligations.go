@@ -2,12 +2,16 @@ package runtimeapi
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 // apiAgentSessionObligationResolver judges the durable state of one lightweight
@@ -33,7 +37,10 @@ func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Cont
 		SubjectKind:     supervision.SubjectAgentSession,
 		SubjectID:       sessionID,
 		IncludeResolved: true,
-		Limit:           32,
+		// Read the full lifecycle history: a reused child session has multiple
+		// terminal rows plus running markers. The latest row is the authority;
+		// a small ascending LIMIT would return only the oldest and can settle a
+		// parent on a previous run.
 	})
 	if err != nil {
 		return false, false, err
@@ -43,12 +50,29 @@ func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Cont
 		// projection (a missing row is never evidence of completion).
 		return false, false, nil
 	}
-	for _, row := range rows {
-		if row.SupervisionState == supervision.SupervisionTerminated {
-			return true, true, nil
+	var latest *supervision.Notification
+	for index := range rows {
+		row := &rows[index]
+		if !apiAgentSessionCompletionLifecycleEvent(row.EventType) {
+			continue
+		}
+		if latest == nil || row.EventSeq > latest.EventSeq {
+			latest = row
 		}
 	}
-	return false, true, nil
+	if latest == nil {
+		return false, true, nil
+	}
+	return latest.SupervisionState == supervision.SupervisionTerminated, true, nil
+}
+
+func apiAgentSessionCompletionLifecycleEvent(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "agent_running", "agent_completed", "agent_failed", "agent_interrupted":
+		return true
+	default:
+		return false
+	}
 }
 
 // agentSessionObligationResolver returns the durable child-session reader for
@@ -106,6 +130,10 @@ func (c *sessionAgentController) apiTurnIDForSession(ctx context.Context, sessio
 // leaves the turn unparked — the child-completion wake still fires on the normal
 // projection path, and this helper never fails or delays the spawn.
 func (c *sessionAgentController) parkAgentChildObligation(ctx context.Context, parentSessionID, childSessionID string) {
+	c.parkAgentChildObligationWithRestart(ctx, parentSessionID, childSessionID, false)
+}
+
+func (c *sessionAgentController) parkAgentChildObligationWithRestart(ctx context.Context, parentSessionID, childSessionID string, restart bool) {
 	if c == nil || c.handler == nil {
 		return
 	}
@@ -132,40 +160,137 @@ func (c *sessionAgentController) parkAgentChildObligation(ctx context.Context, p
 	if turnID == "" {
 		return
 	}
-	record, _, err := store.GetTurnSuspension(ctx, parentSessionID, turnID)
-	if err != nil {
-		return
-	}
-	if record == nil {
-		record = &subagentbatch.TurnSuspension{TurnID: turnID, SessionID: parentSessionID}
-	}
-	if episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx)); episodeID != "" {
-		record.EpisodeID = episodeID
-	}
-	record.RootScopeID = firstNonEmptyString(strings.TrimSpace(record.RootScopeID), parentSessionID)
 	obligationID := subagentbatch.AgentSessionObligationID(childSessionID)
-	for _, existing := range record.ObligationIDs {
-		if existing == obligationID {
-			// A duplicate park request is also a recovery point: the child
-			// may have completed before the first completion projection saw
-			// the suspension row.
-			_ = c.handler.reconcileParkedTurnSettlement(ctx, record)
-			return
-		}
-	}
-	// A new result-producing obligation starts an unconsumed segment in the same
-	// park epoch: the parent has not seen this child's result yet.
-	record.ResultsConsumed = false
-	record.ObligationIDs = append(record.ObligationIDs, obligationID)
-	if record.ParkedAt.IsZero() {
-		record.ParkedAt = time.Now().UTC()
-	}
-	// A failed write keeps the turn unparked instead of failing the spawn.
-	if err := store.ParkTurnSuspension(ctx, record); err != nil {
+	record, _, _, err := subagentbatch.AppendTurnSuspensionObligation(
+		ctx,
+		store,
+		parentSessionID,
+		turnID,
+		strings.TrimSpace(agent.EpisodeIDFromContext(ctx)),
+		parentSessionID,
+		obligationID,
+		restart,
+	)
+	if err != nil || record == nil {
 		return
 	}
 	// Spawn/followup starts the child before this host-side park is persisted.
 	// Reconcile only after the durable write so a terminal child cannot leave
 	// the parent parked with no wake.
 	_ = c.handler.reconcileParkedTurnSettlement(ctx, record)
+}
+
+// bindAPIAgentChildParentTurn snapshots the caller's logical turn/episode onto
+// the target child session before a triggered follow-up/input run starts. The
+// completion projection then carries the exact parent identity instead of
+// reverse-looking it up from the child id (which becomes ambiguous after a
+// child session is resumed or reused).
+func (c *sessionAgentController) bindAPIAgentChildParentTurn(ctx context.Context, childSessionID string) {
+	if c == nil || c.handler == nil || c.handler.sessionManager == nil {
+		return
+	}
+	turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx))
+	episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx))
+	if turnID == "" && episodeID == "" {
+		return
+	}
+	childSessionID = strings.TrimSpace(childSessionID)
+	if childSessionID == "" {
+		return
+	}
+	childSession, err := c.handler.sessionManager.Get(ctx, childSessionID)
+	if err != nil || childSession == nil {
+		return
+	}
+	changed := false
+	if turnID != "" && apiSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID) != turnID {
+		childSession.SetContext(toolbroker.AgentSessionContextParentTurnID, turnID)
+		changed = true
+	}
+	if episodeID != "" && apiSessionContextString(childSession, toolbroker.AgentSessionContextParentEpisodeID) != episodeID {
+		childSession.SetContext(toolbroker.AgentSessionContextParentEpisodeID, episodeID)
+		changed = true
+	}
+	if changed {
+		_ = c.handler.sessionManager.Update(ctx, childSession)
+	}
+}
+
+// parkTriggeredChildObligation registers a triggered follow-up/input delivery
+// to an existing child session as a durable obligation of the caller's current
+// turn. This mirrors the CLI host's localActorRegistry.parkTriggeredChildObligation;
+// without it the API host could end a turn while the child it just re-triggered
+// is still running, and only the generic in-flight signal would be left.
+func (c *sessionAgentController) parkTriggeredChildObligation(ctx context.Context, callerSessionID, targetSessionID string) {
+	if c == nil || c.handler == nil {
+		return
+	}
+	callerSessionID = strings.TrimSpace(callerSessionID)
+	targetSessionID = strings.TrimSpace(targetSessionID)
+	if callerSessionID == "" || targetSessionID == "" || strings.EqualFold(callerSessionID, targetSessionID) {
+		return
+	}
+	store := c.handler.getAgentControlAgentStore()
+	if store == nil {
+		return
+	}
+	records, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
+		AgentID:       targetSessionID,
+		IncludeClosed: true,
+		Limit:         1,
+	})
+	if err != nil || len(records) == 0 {
+		return
+	}
+	record := records[0].Normalize()
+	if record.Depth <= 0 {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(record.ParentSessionID), callerSessionID) {
+		return
+	}
+	if record.IsTeamTeammate() {
+		return
+	}
+	c.markAPIAgentChildRunning(ctx, callerSessionID, targetSessionID)
+	c.parkAgentChildObligationWithRestart(ctx, callerSessionID, targetSessionID, true)
+}
+
+// markAPIAgentChildRunning writes a non-terminal lifecycle marker before a
+// triggered follow-up starts a new run on a reused child session. The
+// obligation resolver reads the latest lifecycle row, so without this marker
+// the previous run's terminal row could settle the parent too early.
+func (c *sessionAgentController) markAPIAgentChildRunning(ctx context.Context, parentSessionID, childSessionID string) {
+	if c == nil || c.handler == nil {
+		return
+	}
+	store := c.handler.getSupervisionStore()
+	if store == nil {
+		return
+	}
+	identity := supervision.AgentCompletionIdentity{
+		ParentTurnID:    strings.TrimSpace(agent.TurnIDFromContext(ctx)),
+		ParentEpisodeID: strings.TrimSpace(agent.EpisodeIDFromContext(ctx)),
+		TerminalEventID: fmt.Sprintf("trigger:%d", time.Now().UTC().UnixNano()),
+	}
+	_, _ = supervision.ProjectAgentSessionRunning(
+		ctx,
+		store,
+		strings.TrimSpace(parentSessionID),
+		strings.TrimSpace(parentSessionID),
+		strings.TrimSpace(childSessionID),
+		identity,
+	)
+}
+
+func apiSessionContextString(session *chat.Session, key string) string {
+	if session == nil {
+		return ""
+	}
+	value, ok := session.GetContext(key)
+	if !ok || value == nil {
+		return ""
+	}
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
 }

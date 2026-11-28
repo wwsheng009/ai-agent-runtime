@@ -9,6 +9,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func markResultsConsumedForTest(
+	t *testing.T,
+	store BatchStore,
+	sessionID, turnID string,
+) {
+	t.Helper()
+	ctx := context.Background()
+	record, ok, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, record)
+	matched, err := MarkTurnResultsConsumedForIdentity(
+		ctx,
+		store,
+		sessionID,
+		turnID,
+		record.EpisodeID,
+		record.ParkedAt,
+		record.SettlementEpoch,
+	)
+	require.NoError(t, err)
+	require.True(t, matched)
+}
+
 // TestSQLiteBatchStoreIsDurable pins the I9 capability probe (§6.13): only an
 // on-disk store may answer true, because the runtime parks turns there.
 func TestSQLiteBatchStoreIsDurable(t *testing.T) {
@@ -43,6 +67,391 @@ func TestSQLiteBatchStoreIsDurable(t *testing.T) {
 	if !fileStore.IsDurable() {
 		t.Fatal("a file-backed store must report durable")
 	}
+}
+
+// TestClearTurnSuspensionIfMatchFencesSettlementEpoch pins the race fixed by
+// the epoch fence: appending a new obligation keeps (episode, parked_at)
+// stable while advancing settlement_epoch. A settle observer that captured the
+// previous segment must not delete the newly appended obligation.
+func TestClearTurnSuspensionIfMatchFencesSettlementEpoch(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "clear-epoch.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		TurnID:        "turn-epoch-fence",
+		EpisodeID:     "ep-epoch-fence",
+		SessionID:     "sess-epoch-fence",
+		RootScopeID:   "sess-epoch-fence",
+		ObligationIDs: []string{"batch-1"},
+		ResumeQueue:   []string{"batch-1"},
+		ParkedAt:      now,
+	}))
+	stale, ok, err := store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, 0, stale.SettlementEpoch)
+
+	// Same park episode: parked_at stays stable, but the result segment advances.
+	appended, _, changed, err := AppendTurnSuspensionObligation(
+		ctx,
+		store,
+		"sess-epoch-fence",
+		"turn-epoch-fence",
+		"ep-epoch-fence",
+		"sess-epoch-fence",
+		"batch-2",
+		false,
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, 1, appended.SettlementEpoch)
+	require.True(t, appended.ParkedAt.Equal(now))
+
+	matched, err := ClearTurnSuspensionIfMatch(ctx, store, stale)
+	require.NoError(t, err)
+	require.False(t, matched, "a stale settlement segment must not clear the new obligation")
+	current, ok, err := store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, []string{"batch-1", "batch-2"}, current.ObligationIDs)
+	require.Equal(t, 1, current.SettlementEpoch)
+
+	fresh, ok, err := store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	matched, err = ClearTurnSuspensionIfMatch(ctx, store, fresh)
+	require.NoError(t, err)
+	require.True(t, matched)
+	_, ok, err = store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+// TestTurnSuspensionRetryEpochCAS pins the bounded retry mutation used when a
+// parked turn settled but the parent never consumed the child results: the bump
+// is identity-fenced, bounded, and stops after results are consumed.
+func TestTurnSuspensionRetryEpochCAS(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "batches.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	parkedAt := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		TurnID:        "turn-retry",
+		EpisodeID:     "ep-retry",
+		SessionID:     "sess-retry",
+		RootScopeID:   "sess-retry",
+		ObligationIDs: []string{AgentSessionObligationID("child-retry")},
+		ParkedAt:      parkedAt,
+	}))
+	retryStore, ok := store.(TurnSuspensionRetryStore)
+	require.True(t, ok, "durable store must implement TurnSuspensionRetryStore")
+	record, ok, err := store.GetTurnSuspension(ctx, "sess-retry", "turn-retry")
+	require.NoError(t, err)
+	require.True(t, ok)
+	initialVersion := record.Version
+
+	applied, err := retryStore.BumpUnconsumedSettlementRetry(ctx, "sess-retry", "turn-retry", "ep-retry", parkedAt, initialVersion, 2)
+	require.NoError(t, err)
+	require.True(t, applied)
+	record, ok, err = store.GetTurnSuspension(ctx, "sess-retry", "turn-retry")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, 1, record.SettlementEpoch)
+	require.Equal(t, 1, record.ResultsRetryCount)
+	versionAfterFirst := record.Version
+
+	// The same run-end snapshot must not spend a second retry.
+	applied, err = retryStore.BumpUnconsumedSettlementRetry(ctx, "sess-retry", "turn-retry", "ep-retry", parkedAt, initialVersion, 2)
+	require.NoError(t, err)
+	require.False(t, applied, "a stale version must be a benign CAS miss")
+
+	applied, err = retryStore.BumpUnconsumedSettlementRetry(ctx, "sess-retry", "turn-retry", "ep-retry", parkedAt, versionAfterFirst, 2)
+	require.NoError(t, err)
+	require.True(t, applied)
+	record, ok, err = store.GetTurnSuspension(ctx, "sess-retry", "turn-retry")
+	require.NoError(t, err)
+	require.True(t, ok)
+	versionAtCeiling := record.Version
+	applied, err = retryStore.BumpUnconsumedSettlementRetry(ctx, "sess-retry", "turn-retry", "ep-retry", parkedAt, versionAtCeiling, 2)
+	require.NoError(t, err)
+	require.False(t, applied, "the retry budget must be bounded")
+
+	// A stale episode/parkedAt snapshot must not mutate the current row.
+	applied, err = retryStore.BumpUnconsumedSettlementRetry(ctx, "sess-retry", "turn-retry", "ep-stale", parkedAt, versionAtCeiling, 2)
+	require.NoError(t, err)
+	require.False(t, applied)
+
+	markResultsConsumedForTest(t, store, "sess-retry", "turn-retry")
+	record, ok, err = store.GetTurnSuspension(ctx, "sess-retry", "turn-retry")
+	require.NoError(t, err)
+	require.True(t, ok)
+	applied, err = retryStore.BumpUnconsumedSettlementRetry(ctx, "sess-retry", "turn-retry", "ep-retry", parkedAt, record.Version, 2)
+	require.NoError(t, err)
+	require.False(t, applied, "consumed results must not be retried")
+}
+
+func TestTurnResultsConsumedIdentityFence(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "results-consumption.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	oldParkedAt := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		TurnID:        "turn-results-fence",
+		EpisodeID:     "episode-old",
+		SessionID:     "session-results-fence",
+		RootScopeID:   "session-results-fence",
+		ObligationIDs: []string{"batch-old"},
+		ParkedAt:      oldParkedAt,
+	}))
+	oldRecord, ok, err := store.GetTurnSuspension(ctx, "session-results-fence", "turn-results-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotEmpty(t, oldRecord.SettlementIdentity())
+
+	// Reusing the same turn id for a newer parked episode must not let a delayed
+	// receipt from the old episode close the new synthesis gate.
+	newParkedAt := oldParkedAt.Add(time.Second)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		TurnID:        "turn-results-fence",
+		EpisodeID:     "episode-new",
+		SessionID:     "session-results-fence",
+		RootScopeID:   "session-results-fence",
+		ObligationIDs: []string{"batch-new"},
+		ParkedAt:      newParkedAt,
+	}))
+	newRecord, ok, err := store.GetTurnSuspension(ctx, "session-results-fence", "turn-results-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.False(t, newRecord.ResultsConsumed)
+
+	matched, err := MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-old",
+		oldRecord.SettlementIdentity(),
+	)
+	require.NoError(t, err)
+	require.False(t, matched, "a stale episode receipt must be a benign CAS miss")
+	matched, err = MarkTurnResultsConsumedForIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-old",
+		oldParkedAt,
+		0,
+	)
+	require.NoError(t, err)
+	require.False(t, matched, "the old parked timestamp must not match the replacement row")
+
+	newIdentity := newRecord.SettlementIdentity()
+	require.NotEmpty(t, newIdentity)
+	matched, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-new",
+		oldRecord.SettlementIdentity(),
+	)
+	require.NoError(t, err)
+	require.False(t, matched, "the wrong settlement identity must not close the new gate")
+	matched, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-new",
+		newIdentity,
+	)
+	require.NoError(t, err)
+	require.True(t, matched)
+	matched, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-new",
+		newIdentity,
+	)
+	require.NoError(t, err)
+	require.True(t, matched, "the same exact receipt must be idempotent")
+	current, ok, err := store.GetTurnSuspension(ctx, "session-results-fence", "turn-results-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, current.ResultsConsumed)
+
+	// Advancing settlement_epoch creates another result segment inside the same
+	// episode. The prior segment's identity must be rejected as well.
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		TurnID:          "turn-results-fence",
+		EpisodeID:       "episode-new",
+		SessionID:       "session-results-fence",
+		RootScopeID:     "session-results-fence",
+		ObligationIDs:   []string{"batch-new"},
+		ParkedAt:        newParkedAt,
+		SettlementEpoch: 1,
+	}))
+	epochOne, ok, err := store.GetTurnSuspension(ctx, "session-results-fence", "turn-results-fence")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.False(t, epochOne.ResultsConsumed)
+	epochOneIdentity := epochOne.SettlementIdentity()
+	require.NotEmpty(t, epochOneIdentity)
+	matched, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-new",
+		newIdentity,
+	)
+	require.NoError(t, err)
+	require.False(t, matched, "the previous settlement epoch must not close the next segment")
+	matched, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-new",
+		epochOneIdentity,
+	)
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	_, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx,
+		store,
+		"session-results-fence",
+		"turn-results-fence",
+		"episode-new",
+		"",
+	)
+	require.Error(t, err, "durable result receipts require a settlement identity")
+}
+
+func TestTurnSuspensionObligationEpochHelpers(t *testing.T) {
+	record := &TurnSuspension{}
+	require.True(t, record.AppendObligation("child-a"))
+	require.Equal(t, 0, record.SettlementEpoch, "the first obligation starts at epoch zero")
+	require.False(t, record.AppendObligation("child-a"), "duplicate append is idempotent")
+	require.Equal(t, 0, record.SettlementEpoch)
+
+	record.ResultsConsumed = true
+	require.True(t, record.MarkObligationReengaged("child-a"))
+	require.Equal(t, 1, record.SettlementEpoch)
+	require.False(t, record.ResultsConsumed)
+	require.Equal(t, 0, record.ResultsRetryCount)
+
+	require.True(t, record.AppendObligation("child-b"))
+	require.Equal(t, 2, record.SettlementEpoch)
+}
+
+func TestTurnSuspensionVersionCAS(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "batches.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	create := &TurnSuspension{
+		TurnID:        "turn-version",
+		EpisodeID:     "ep-version",
+		SessionID:     "sess-version",
+		RootScopeID:   "sess-version",
+		ObligationIDs: []string{"batch-version"},
+		ParkedAt:      time.Now().UTC().Truncate(time.Millisecond),
+	}
+	applied, err := ParkTurnSuspensionVersioned(ctx, store, create)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.EqualValues(t, 1, create.Version)
+
+	stale, ok, err := store.GetTurnSuspension(ctx, "sess-version", "turn-version")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.EqualValues(t, 1, stale.Version)
+
+	// Another unconditional write advances the row version.
+	require.NoError(t, store.ParkTurnSuspension(ctx, stale))
+	current, ok, err := store.GetTurnSuspension(ctx, "sess-version", "turn-version")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.EqualValues(t, 2, current.Version)
+
+	// The stale snapshot must not overwrite the newer row.
+	stale.ObligationIDs = append(stale.ObligationIDs, "batch-stale")
+	applied, err = ParkTurnSuspensionVersioned(ctx, store, stale)
+	require.NoError(t, err)
+	require.False(t, applied, "stale version must fail closed")
+	afterConflict, ok, err := store.GetTurnSuspension(ctx, "sess-version", "turn-version")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotContains(t, afterConflict.ObligationIDs, "batch-stale")
+
+	// The fresh snapshot succeeds and advances the version again.
+	current.ObligationIDs = append(current.ObligationIDs, "batch-current")
+	applied, err = ParkTurnSuspensionVersioned(ctx, store, current)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.EqualValues(t, 3, current.Version)
+
+	// Zero-version insert must not replace an existing row.
+	insert := *current
+	insert.Version = 0
+	insert.ObligationIDs = []string{"batch-insert"}
+	applied, err = ParkTurnSuspensionVersioned(ctx, store, &insert)
+	require.NoError(t, err)
+	require.False(t, applied)
+}
+
+func TestAppendTurnSuspensionObligation(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "batches.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	record, firstPark, changed, err := AppendTurnSuspensionObligation(
+		ctx, store, "sess-append", "turn-append", "ep-append", "sess-append",
+		AgentSessionObligationID("child-append"), false,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, record)
+	require.True(t, firstPark)
+	require.True(t, changed)
+	require.EqualValues(t, 1, record.Version)
+
+	// Duplicate park without restart is idempotent and does not bump version.
+	record, firstPark, changed, err = AppendTurnSuspensionObligation(
+		ctx, store, "sess-append", "turn-append", "ep-append", "sess-append",
+		AgentSessionObligationID("child-append"), false,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, record)
+	require.False(t, firstPark)
+	require.False(t, changed)
+	require.EqualValues(t, 1, record.Version)
+	require.Equal(t, 0, record.SettlementEpoch)
+
+	// A triggered follow-up re-engages the same child and starts a new segment.
+	record, firstPark, changed, err = AppendTurnSuspensionObligation(
+		ctx, store, "sess-append", "turn-append", "ep-append", "sess-append",
+		AgentSessionObligationID("child-append"), true,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, record)
+	require.False(t, firstPark)
+	require.True(t, changed)
+	require.Equal(t, 1, record.SettlementEpoch)
+	require.EqualValues(t, 2, record.Version)
 }
 
 // TestSQLiteBatchStoreTurnSuspensionRoundTrip covers the §6.12 parked-state
@@ -105,23 +514,15 @@ func TestSQLiteBatchStoreTurnSuspensionRoundTrip(t *testing.T) {
 		t.Fatal("a newly parked record must start with results_consumed=false")
 	}
 
-	marker, okCast := store.(TurnResultsConsumptionStore)
-	if !okCast {
-		t.Fatalf("store type = %T, want TurnResultsConsumptionStore", store)
-	}
-	if err := marker.MarkTurnResultsConsumed(ctx, "sess-1", "turn-1"); err != nil {
-		t.Fatalf("MarkTurnResultsConsumed: %v", err)
-	}
+	markResultsConsumedForTest(t, store, "sess-1", "turn-1")
 	got, ok, err = store.GetTurnSuspension(ctx, "sess-1", "turn-1")
 	if err != nil || !ok {
 		t.Fatalf("GetTurnSuspension after consume = (%v, %v), want a record", ok, err)
 	}
 	if !got.ResultsConsumed {
-		t.Fatal("MarkTurnResultsConsumed must persist the durable gate")
+		t.Fatal("the identity-fenced receipt must persist the durable gate")
 	}
-	if err := marker.MarkTurnResultsConsumed(ctx, "sess-1", "turn-1"); err != nil {
-		t.Fatalf("MarkTurnResultsConsumed(idempotent): %v", err)
-	}
+	markResultsConsumedForTest(t, store, "sess-1", "turn-1")
 
 	// Re-parking the same turn (retry after a crash) overwrites, never duplicates.
 	if err := store.ParkTurnSuspension(ctx, record); err != nil {
@@ -134,9 +535,7 @@ func TestSQLiteBatchStoreTurnSuspensionRoundTrip(t *testing.T) {
 	if got.ResultsConsumed {
 		t.Fatal("a re-park carrying a new/unconsumed record must reset results_consumed")
 	}
-	if err := marker.MarkTurnResultsConsumed(ctx, "sess-1", "turn-1"); err != nil {
-		t.Fatalf("MarkTurnResultsConsumed before reopen: %v", err)
-	}
+	markResultsConsumedForTest(t, store, "sess-1", "turn-1")
 	sqliteStore, okCast := store.(*sqliteBatchStore)
 	if !okCast {
 		t.Fatalf("store type = %T, want *sqliteBatchStore", store)

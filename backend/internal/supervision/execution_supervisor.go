@@ -215,24 +215,40 @@ type ExecutionSupervisorStats struct {
 	LastPruneAt      time.Time
 	LastPruneRemoved int64
 	LastPruneError   string
+	// Notification retention rides the same GC tick. Only superseded resolved
+	// child-session rows are removed; the latest completion-family row stays.
+	NotificationPrunedTotal      int64
+	LastNotificationPruneRemoved int64
+	LastNotificationPruneError   string
+	// Wake delivery retention bounds supervision_wake_delivered. It rides the
+	// same opportunistic GC tick as notification retention.
+	WakeDeliveryPrunedTotal      int64
+	LastWakeDeliveryPruneRemoved int64
+	LastWakeDeliveryPruneError   string
 }
 
 // executionSupervisorState is the mutex-guarded counter block behind Stats.
 type executionSupervisorState struct {
-	loopRunning    bool
-	scans          int64
-	decisions      int64
-	enforced       int64
-	lastScanAt     time.Time
-	lastScanError  string
-	lastDecisions  []RunDecision
-	lastDispatchAt time.Time
-	delivered      int
-	failed         int
-	lastPruneAt    time.Time
-	prunedTotal    int64
-	lastPruned     int64
-	lastPruneError string
+	loopRunning                bool
+	scans                      int64
+	decisions                  int64
+	enforced                   int64
+	lastScanAt                 time.Time
+	lastScanError              string
+	lastDecisions              []RunDecision
+	lastDispatchAt             time.Time
+	delivered                  int
+	failed                     int
+	lastPruneAt                time.Time
+	prunedTotal                int64
+	lastPruned                 int64
+	lastPruneError             string
+	notificationPrunedTotal    int64
+	lastNotificationPruned     int64
+	lastNotificationPruneError string
+	wakeDeliveryPrunedTotal    int64
+	lastWakeDeliveryPruned     int64
+	lastWakeDeliveryPruneError string
 }
 
 // ExecutionSupervisor is the P3 child run watchdog: durable run records,
@@ -509,29 +525,35 @@ func (s *ExecutionSupervisor) Stats() ExecutionSupervisorStats {
 	decisions := make([]RunDecision, len(state.lastDecisions))
 	copy(decisions, state.lastDecisions)
 	return ExecutionSupervisorStats{
-		Enabled:               cfg.Enabled,
-		Mode:                  cfg.Mode,
-		ScanInterval:          cfg.ScanInterval,
-		ExecutionTimeout:      cfg.DefaultExecutionTimeout,
-		ProgressTimeout:       cfg.DefaultProgressTimeout,
-		ApprovalTimeout:       cfg.DefaultApprovalTimeout,
-		CancelGrace:           cfg.DefaultCancelGrace,
-		StoreOutageGrace:      cfg.StoreOutageGrace,
-		LoopRunning:           state.loopRunning,
-		Scans:                 state.scans,
-		Decisions:             state.decisions,
-		Enforced:              state.enforced,
-		LastScanAt:            state.lastScanAt,
-		LastScanError:         state.lastScanError,
-		LastScanDecisions:     decisions,
-		LastDispatchAt:        state.lastDispatchAt,
-		LastDispatchDelivered: state.delivered,
-		LastDispatchFailed:    state.failed,
-		Retention:             cfg.ExecutionRunRetention,
-		PrunedTotal:           state.prunedTotal,
-		LastPruneAt:           state.lastPruneAt,
-		LastPruneRemoved:      state.lastPruned,
-		LastPruneError:        state.lastPruneError,
+		Enabled:                      cfg.Enabled,
+		Mode:                         cfg.Mode,
+		ScanInterval:                 cfg.ScanInterval,
+		ExecutionTimeout:             cfg.DefaultExecutionTimeout,
+		ProgressTimeout:              cfg.DefaultProgressTimeout,
+		ApprovalTimeout:              cfg.DefaultApprovalTimeout,
+		CancelGrace:                  cfg.DefaultCancelGrace,
+		StoreOutageGrace:             cfg.StoreOutageGrace,
+		LoopRunning:                  state.loopRunning,
+		Scans:                        state.scans,
+		Decisions:                    state.decisions,
+		Enforced:                     state.enforced,
+		LastScanAt:                   state.lastScanAt,
+		LastScanError:                state.lastScanError,
+		LastScanDecisions:            decisions,
+		LastDispatchAt:               state.lastDispatchAt,
+		LastDispatchDelivered:        state.delivered,
+		LastDispatchFailed:           state.failed,
+		Retention:                    cfg.ExecutionRunRetention,
+		PrunedTotal:                  state.prunedTotal,
+		LastPruneAt:                  state.lastPruneAt,
+		LastPruneRemoved:             state.lastPruned,
+		LastPruneError:               state.lastPruneError,
+		NotificationPrunedTotal:      state.notificationPrunedTotal,
+		LastNotificationPruneRemoved: state.lastNotificationPruned,
+		LastNotificationPruneError:   state.lastNotificationPruneError,
+		WakeDeliveryPrunedTotal:      state.wakeDeliveryPrunedTotal,
+		LastWakeDeliveryPruneRemoved: state.lastWakeDeliveryPruned,
+		LastWakeDeliveryPruneError:   state.lastWakeDeliveryPruneError,
 	}
 }
 
@@ -597,6 +619,26 @@ func (s *ExecutionSupervisor) pruneRetention(ctx context.Context, now time.Time)
 		Limit:     cfg.ExecutionRunPruneLimit,
 	})
 	s.recordPrune(now, removed, err)
+	var notificationPruner NotificationPruner
+	if pruner, ok := s.StoreFull.(NotificationPruner); ok {
+		notificationPruner = pruner
+	} else if pruner, ok := s.Store.(NotificationPruner); ok {
+		notificationPruner = pruner
+	}
+	if notificationPruner != nil {
+		notificationRemoved, notificationErr := notificationPruner.PruneNotifications(
+			ctx,
+			now.Add(-DefaultNotificationRetention),
+		)
+		s.recordNotificationPrune(notificationRemoved, notificationErr)
+	}
+	if fullStore := s.StoreFull; fullStore != nil {
+		wakeDeliveryRemoved, wakeDeliveryErr := fullStore.PruneWakeDelivered(
+			ctx,
+			now.Add(-DefaultWakeDeliveryRetention),
+		)
+		s.recordWakeDeliveryPrune(wakeDeliveryRemoved, wakeDeliveryErr)
+	}
 }
 
 func (s *ExecutionSupervisor) pruneDue(now time.Time) bool {
@@ -620,6 +662,34 @@ func (s *ExecutionSupervisor) recordPrune(at time.Time, removed int64, err error
 	s.stats.lastPruneError = ""
 	if err != nil {
 		s.stats.lastPruneError = err.Error()
+	}
+}
+
+func (s *ExecutionSupervisor) recordNotificationPrune(removed int64, err error) {
+	if s == nil {
+		return
+	}
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	s.stats.lastNotificationPruned = removed
+	s.stats.notificationPrunedTotal += removed
+	s.stats.lastNotificationPruneError = ""
+	if err != nil {
+		s.stats.lastNotificationPruneError = err.Error()
+	}
+}
+
+func (s *ExecutionSupervisor) recordWakeDeliveryPrune(removed int64, err error) {
+	if s == nil {
+		return
+	}
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	s.stats.lastWakeDeliveryPruned = removed
+	s.stats.wakeDeliveryPrunedTotal += removed
+	s.stats.lastWakeDeliveryPruneError = ""
+	if err != nil {
+		s.stats.lastWakeDeliveryPruneError = err.Error()
 	}
 }
 

@@ -230,3 +230,44 @@ func TestExecutionSupervisor_ScanOncePrunesExpiredRuns(t *testing.T) {
 	require.False(t, gcRunExists(t, store, second.RunID))
 	require.EqualValues(t, 2, supervisor.Stats().PrunedTotal)
 }
+
+// The delivery ledger is the permanent replay fence, but it must not grow
+// forever. One GC tick reaps keys older than the operator-visible window while
+// retaining fresh fences and reporting the pass through Stats.
+func TestExecutionSupervisor_ScanOncePrunesExpiredWakeDeliveries(t *testing.T) {
+	ctx := context.Background()
+	now := gcNow
+	supervisor, store := newTestExecutionSupervisor(t, "sup-prune-wake-delivery", ExecutionSupervisorConfig{
+		Enabled: true,
+		Mode:    "observe",
+	}, nil, &fakeDispatcher{failFirst: map[string]bool{}})
+	supervisor.Now = func() time.Time { return now }
+
+	oldKey := "notify-old"
+	freshKey := "notify-fresh"
+	require.NoError(t, store.MarkWakeDelivered(ctx, WakeDelivered{
+		NotifyKey:   oldKey,
+		RootScopeID: "root-session",
+		DeliveredAt: now.Add(-DefaultWakeDeliveryRetention - time.Hour),
+	}))
+	require.NoError(t, store.MarkWakeDelivered(ctx, WakeDelivered{
+		NotifyKey:   freshKey,
+		RootScopeID: "root-session",
+		DeliveredAt: now.Add(-time.Hour),
+	}))
+
+	_, err := supervisor.ScanOnce(ctx)
+	require.NoError(t, err)
+
+	oldDelivered, err := store.IsWakeDelivered(ctx, oldKey)
+	require.NoError(t, err)
+	require.False(t, oldDelivered, "expired delivery fence must be pruned")
+	freshDelivered, err := store.IsWakeDelivered(ctx, freshKey)
+	require.NoError(t, err)
+	require.True(t, freshDelivered, "fresh delivery fence must stay")
+
+	stats := supervisor.Stats()
+	require.EqualValues(t, 1, stats.WakeDeliveryPrunedTotal)
+	require.EqualValues(t, 1, stats.LastWakeDeliveryPruneRemoved)
+	require.Empty(t, stats.LastWakeDeliveryPruneError)
+}

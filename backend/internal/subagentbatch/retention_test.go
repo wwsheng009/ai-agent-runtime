@@ -92,3 +92,58 @@ func TestPruneTerminalBatchesNoOpBoundaries(t *testing.T) {
 		t.Fatalf("empty store must be a no-op, got n=%d err=%v", n, err)
 	}
 }
+
+// TestPruneTerminalBatchesPinsSuspensionReferences makes retention subordinate
+// to the parked-turn ledger: deleting the terminal batch under a suspension
+// would turn a live obligation into "missing row" and keep the parent parked
+// forever. Once the suspension is cleared the batch becomes prunable again.
+func TestPruneTerminalBatchesPinsSuspensionReferences(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	pruner := store.(TerminalBatchPruner)
+	now := Now()
+	old := now.Add(-2 * time.Hour)
+	batchID := seedBatch(t, store, "scope-pin", BatchCompleted, &old)
+
+	if err := store.ParkTurnSuspension(ctx, &TurnSuspension{
+		TurnID:        "turn-pin",
+		EpisodeID:     "ep-pin",
+		SessionID:     "sess-pin",
+		RootScopeID:   "sess-pin",
+		ObligationIDs: []string{batchID},
+		ResumeQueue:   []string{batchID},
+		ParkedAt:      now,
+	}); err != nil {
+		t.Fatalf("ParkTurnSuspension: %v", err)
+	}
+	pinned, err := TurnSuspensionReferences(ctx, store, batchID)
+	if err != nil || !pinned {
+		t.Fatalf("TurnSuspensionReferences = (%v, %v), want pinned", pinned, err)
+	}
+
+	deleted, err := pruner.PruneTerminalBatches(ctx, now.Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatalf("PruneTerminalBatches(pinned): %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted = %d, want 0 for a suspension-referenced batch", deleted)
+	}
+	if batch, err := store.GetBatch(ctx, batchID); err != nil || batch == nil {
+		t.Fatalf("suspension-referenced batch must survive, got batch=%v err=%v", batch, err)
+	}
+
+	if err := store.ClearTurnSuspension(ctx, "sess-pin", "turn-pin"); err != nil {
+		t.Fatalf("ClearTurnSuspension: %v", err)
+	}
+	pinned, err = TurnSuspensionReferences(ctx, store, batchID)
+	if err != nil || pinned {
+		t.Fatalf("TurnSuspensionReferences after clear = (%v, %v), want unpinned", pinned, err)
+	}
+	deleted, err = pruner.PruneTerminalBatches(ctx, now.Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatalf("PruneTerminalBatches(unpinned): %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1 after the suspension cleared", deleted)
+	}
+}

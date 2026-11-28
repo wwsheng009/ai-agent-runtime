@@ -8,8 +8,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SessionInteractionDock } from "./session-interaction-dock";
+import type { ParkedTurnView } from "@/lib/parked-turn";
 import type { PendingInteraction } from "@/lib/pending-interaction";
 import type { RuntimeSessionPlanMode } from "@/lib/runtime-api";
+
+const { requestSessionTurnInterruptMock } = vi.hoisted(() => ({
+  requestSessionTurnInterruptMock: vi.fn(),
+}));
+
+vi.mock("@/api/runtime/session-turn-control", () => ({
+  requestSessionTurnInterrupt: requestSessionTurnInterruptMock,
+}));
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
   IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -32,6 +41,7 @@ describe("SessionInteractionDock", () => {
   let root: Root | null;
 
   beforeEach(() => {
+    requestSessionTurnInterruptMock.mockReset();
     (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -51,6 +61,7 @@ describe("SessionInteractionDock", () => {
   function renderDock(props: {
     interaction: PendingInteraction | null;
     onPlanDecision?: (decision: string) => void;
+    parkedTurn?: ParkedTurnView | null;
     plan: RuntimeSessionPlanMode;
     planStatusLabel?: string;
     sessionId?: string;
@@ -100,5 +111,94 @@ describe("SessionInteractionDock", () => {
       approve?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(onPlanDecision).toHaveBeenCalledWith("approve");
+  });
+
+  it("retry-exhausted 挂起态可用目标 turn 显式 abandon", async () => {
+    requestSessionTurnInterruptMock.mockResolvedValue({
+      ok: true,
+      cancelled: false,
+      reason: "parked_turn_abandoned",
+      channel: "session_actor",
+      abandoned_turn_id: "turn-1",
+    });
+    renderDock({
+      interaction: null,
+      parkedTurn: {
+        turn: {
+          sessionId: "session-1",
+          turnId: "turn-1",
+          batchId: "batch-1",
+          obligationCount: 1,
+          resumeQueueCount: 0,
+          parkedAt: "2026-11-27T08:00:00Z",
+          resultsConsumed: false,
+          resultsRetryCount: 3,
+          resultsRetryLimit: 3,
+          resultsRetryExhausted: true,
+        },
+        taskCounts: null,
+        resumedNotice: null,
+      },
+      plan: plan(),
+      sessionId: "session-1",
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="session-parked-abandon"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+      await Promise.resolve();
+    });
+
+    expect(requestSessionTurnInterruptMock).toHaveBeenCalledWith("session-1", "turn-1");
+    expect(container.querySelector('[data-testid="session-parked-abandon-error"]')).toBeNull();
+  });
+
+  it("active run 已取消但 parked cascade 失败：dock 不把动作谎报为成功", async () => {
+    requestSessionTurnInterruptMock.mockResolvedValue({
+      ok: true,
+      cancelled: true,
+      reason: "cancelled",
+      channel: "session_actor",
+      abandon_error: "child still busy",
+    });
+    renderDock({
+      interaction: null,
+      parkedTurn: {
+        turn: {
+          sessionId: "session-1",
+          turnId: "turn-1",
+          batchId: "batch-1",
+          obligationCount: 1,
+          resumeQueueCount: 0,
+          parkedAt: "2026-11-27T08:00:00Z",
+          resultsConsumed: false,
+          resultsRetryCount: 3,
+          resultsRetryLimit: 3,
+          resultsRetryExhausted: true,
+        },
+        taskCounts: null,
+        resumedNotice: null,
+      },
+      plan: plan(),
+      sessionId: "session-1",
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="session-parked-abandon"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+      await Promise.resolve();
+    });
+
+    expect(requestSessionTurnInterruptMock).toHaveBeenCalledWith("session-1", "turn-1");
+    expect(
+      container.querySelector('[data-testid="session-parked-abandon-error"]')
+        ?.textContent,
+    ).toContain("放弃失败");
   });
 });

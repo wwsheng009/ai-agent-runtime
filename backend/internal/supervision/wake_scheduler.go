@@ -459,17 +459,9 @@ func (s *WakeScheduler) ScheduleWake(ctx context.Context, req WakeRequest) (Wake
 	if strings.TrimSpace(req.WakeReason) == "" {
 		req.WakeReason = "critical_lifecycle"
 	}
-	dedupKey := strings.Join([]string{
-		strings.TrimSpace(req.RootScopeID),
-		strings.TrimSpace(req.TargetParentSessionID),
-		strings.TrimSpace(req.TargetParentTeamID),
-		strings.TrimSpace(req.WakeReason),
-	}, "|")
 	// The parked turn is carried as a hint only (plan C2-1). It is resolved
-	// here, at scheduling time, and deliberately kept out of the dedup key so
-	// coalescing still collapses repeated events for the same parent + reason
-	// into one wake (doc 6.5 rule 1); the delivery path re-derives the
-	// authoritative turn id from the obligation ledger (I3 保底).
+	// here, at scheduling time; the delivery path re-derives the authoritative
+	// turn id from the obligation ledger (I3 保底).
 	turnID := strings.TrimSpace(req.TurnID)
 	if turnID == "" {
 		turnID = strings.TrimSpace(req.ParentTurnID)
@@ -481,6 +473,30 @@ func (s *WakeScheduler) ScheduleWake(ctx context.Context, req WakeRequest) (Wake
 	if episodeID == "" && turnID != "" && s.episodeHint != nil {
 		episodeID = strings.TrimSpace(s.episodeHint(ctx, req.TargetParentSessionID, turnID))
 	}
+	// Lifecycle / progress wakes remain session-level coalescing (doc 6.5
+	// rule 1). Obligation-settlement wakes are turn/episode-level facts,
+	// however: coalescing two different parked turns into one row would route
+	// the wake to only one of them. Include the settlement identity for that
+	// reason so a re-park/retry creates a fresh deliverable row.
+	dedupParts := []string{
+		strings.TrimSpace(req.RootScopeID),
+		strings.TrimSpace(req.TargetParentSessionID),
+		strings.TrimSpace(req.TargetParentTeamID),
+		strings.TrimSpace(req.WakeReason),
+	}
+	if strings.EqualFold(strings.TrimSpace(req.WakeReason), WakeReasonObligationSettled) {
+		settlementIdentityKey := strings.TrimSpace(req.SettlementID)
+		if settlementIdentityKey == "" {
+			settlementIdentityKey = strings.TrimSpace(req.SettlementCohortID)
+		}
+		if settlementIdentityKey == "" {
+			settlementIdentityKey = turnID + "|" + episodeID
+		}
+		if settlementIdentityKey != "" && settlementIdentityKey != "|" {
+			dedupParts = append(dedupParts, settlementIdentityKey)
+		}
+	}
+	dedupKey := strings.Join(dedupParts, "|")
 	// The notification idempotency key is derived from the event identity
 	// (plan C2-4 #15 / B4). A replay of an event that was already delivered
 	// must not produce a second resume, so the check happens before the row is

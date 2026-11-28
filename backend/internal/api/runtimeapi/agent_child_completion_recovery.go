@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -9,7 +10,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
@@ -47,8 +47,8 @@ type apiChildCompletionTailEventStore interface {
 }
 
 // recoverAgentChildCompletions 是 API 宿主的 P0-A/P0-B 收敛入口。它在物化
-// （列表刷新 / 周期对账）时调用，对尚未收敛过的 root 做一次有界重建 + 补投影；
-// 后续重复调用是空操作。
+// （列表刷新 / 周期对账）时调用，订阅重建每进程一次；发现终态但投影某阶段
+// 失败时释放重试闸门，后续物化可按同一终态事件幂等补齐。
 func (h *Handler) recoverAgentChildCompletions(ctx context.Context, store agentcontrol.AgentRegistryStore) {
 	if h == nil || store == nil || h.sessionManager == nil || h.sessionManager.GetStorage() == nil {
 		return
@@ -123,8 +123,9 @@ func (h *Handler) releaseAgentChildCompletionRecovery(childSessionID string) {
 	h.childCompletionReplayMu.Unlock()
 }
 
-// recoverAgentChildCompletion 收敛一个子会话：重建完成订阅（P0-A）+ 把丢失的
-// 终态补投影一次（P0-B）。返回 false 表示子会话尚未落盘（调用方归还名额）。
+// recoverAgentChildCompletion 收敛一个子会话：重建完成订阅（P0-A）+ 把丢失或
+// 部分投影的终态补齐（P0-B）。返回 false 表示会话尚未落盘或任一必要阶段失败，
+// 调用方归还重试名额。终态事件本身是重放依据；通知存在不代表 mailbox/wake 已完成。
 func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *sessionAgentController, tail apiChildCompletionTailEventStore, record agentcontrol.AgentRecord) bool {
 	if h == nil || controller == nil || tail == nil || h.sessionManager == nil {
 		return true
@@ -141,29 +142,42 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if parentSessionID == "" {
 		return true
 	}
-	// P0-A：重建订阅（终态在会话结束/归档前都要能收到）。
-	if session.State != chat.StateClosed && session.State != chat.StateArchived {
-		controller.subscribeAgentCompletion(parentSessionID, session)
+	// P0-B：先检查终态。有当前终态时只补齐它，不再为同一已结束运行重建
+	// in-memory subscription；没有终态/只发现历史终态时才重建未来事件订阅。
+	terminal, ok, terminalErr := apiChildLastTerminalEvent(ctx, tail, childSessionID)
+	if terminalErr != nil {
+		// A failed durable read is not evidence that the child has no terminal
+		// event. Release the replay claim so a later materialization can retry.
+		return false
 	}
-	// P0-B：补投影。
-	terminal, ok := apiChildLastTerminalEvent(ctx, tail, childSessionID)
 	if !ok {
+		if session.State != chat.StateClosed && session.State != chat.StateArchived {
+			controller.subscribeAgentCompletion(parentSessionID, session)
+		}
 		return true
 	}
 	if !terminal.Timestamp.IsZero() && time.Since(terminal.Timestamp) > apiChildCompletionReplayWindow {
+		if session.State != chat.StateClosed && session.State != chat.StateArchived {
+			controller.subscribeAgentCompletion(parentSessionID, session)
+		}
 		return true
 	}
 	// 终态之后子会话又有新动作（例如已被 resume 并跑起新一轮）：该终态属于历史，
 	// 不重放——避免给正在运行的子代理补一条"已完成"。
 	if store := h.getSessionRuntimeStore(); store != nil {
-		if state, stateErr := store.LoadState(ctx, childSessionID); stateErr == nil && state != nil {
-			if !state.UpdatedAt.IsZero() && !terminal.Timestamp.IsZero() && state.UpdatedAt.After(terminal.Timestamp) {
-				return true
-			}
+		state, stateErr := store.LoadState(ctx, childSessionID)
+		if stateErr != nil {
+			// The state timestamp is the fence that distinguishes a terminal
+			// event from a later resumed run. If that durable read fails, replay
+			// could incorrectly report the old run as the current completion.
+			return false
 		}
-	}
-	if h.agentChildCompletionAlreadyProjected(ctx, childSessionID, terminal) {
-		return true
+		if state != nil && !state.UpdatedAt.IsZero() && !terminal.Timestamp.IsZero() && state.UpdatedAt.After(terminal.Timestamp) {
+			if session.State != chat.StateClosed && session.State != chat.StateArchived {
+				controller.subscribeAgentCompletion(parentSessionID, session)
+			}
+			return true
+		}
 	}
 	status := agentCompletionStatus(terminal)
 	eventType := strings.TrimSpace(terminal.Type)
@@ -171,7 +185,6 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 		eventType = chat.EventSessionEnd
 	}
 	// 通知 + run 终态收敛 + wake 排程/投递（projectAgentCompletion 内部完成）。
-	controller.projectAgentCompletion(ctx, parentSessionID, childSessionID, status, eventType)
 	payload := map[string]interface{}{
 		"agent_id":              childSessionID,
 		"session_id":            childSessionID,
@@ -192,52 +205,52 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 			childType = strings.TrimSpace(text)
 		}
 	}
-	_, _ = controller.deliverSubagentCompletionMailbox(ctx, parentSessionID, childSessionID, apiAgentSessionPath(session), childType, eventType, payload)
-	return true
-}
-
-// agentChildCompletionAlreadyProjected 判定该终态是否已经投影过：完成投影的
-// durable 证据是 supervision 通知（subject=child，事件类型属于完成族），重放
-// 只在"通知不存在或早于本次终态"时进行。
-func (h *Handler) agentChildCompletionAlreadyProjected(ctx context.Context, childSessionID string, terminal runtimeevents.Event) bool {
-	store := h.getSupervisionStore()
-	if store == nil {
+	// Completion must be durable before projection is allowed to wake the
+	// parent. A wake prompt is not a transaction boundary for the result row.
+	_, mailboxErr := controller.deliverSubagentCompletionMailbox(
+		ctx, parentSessionID, childSessionID, apiAgentSessionPath(session), childType, eventType, payload,
+	)
+	if mailboxErr != nil {
+		// Do not complete the supervised run or project the lifecycle wake until
+		// the parent result is durably present. The terminal event remains the
+		// replay source, so the next recovery pass can retry this phase.
 		return false
 	}
-	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{
-		SubjectKind:     supervision.SubjectAgentSession,
-		SubjectID:       childSessionID,
-		IncludeResolved: true,
-	})
-	if err != nil {
-		return false
-	}
-	for _, notification := range notifications {
-		switch strings.TrimSpace(notification.EventType) {
-		case "agent_completed", "agent_failed", "agent_interrupted":
-		default:
-			continue
-		}
-		if terminal.Timestamp.IsZero() || notification.CreatedAt.IsZero() || !notification.CreatedAt.Before(terminal.Timestamp) {
-			return true
+	var completionErr error
+	if registry := h.getAgentControlAgentStore(); registry != nil {
+		path := apiAgentSessionPath(session)
+		rootSessionID := apiAgentRootSessionID(session, parentSessionID)
+		if path != "" {
+			if _, closeErr := registry.CloseAgentControlAgentSubtree(ctx, rootSessionID, path, time.Now().UTC()); closeErr != nil {
+				payload["lifecycle_close_error"] = closeErr.Error()
+				completionErr = errors.Join(completionErr, closeErr)
+			}
 		}
 	}
-	return false
+	if runErr := controller.completeSupervisedRun(ctx, parentSessionID, childSessionID, status, eventType); runErr != nil {
+		completionErr = errors.Join(completionErr, runErr)
+	}
+	completionIdentity := apiAgentCompletionIdentity(session, terminal)
+	if projectErr := controller.projectAgentCompletion(ctx, parentSessionID, childSessionID, status, eventType, completionIdentity); projectErr != nil {
+		completionErr = errors.Join(completionErr, projectErr)
+	}
+	return completionErr == nil
 }
 
-// apiChildLastTerminalEvent 在子会话尾部事件里找最近一次终态。
-func apiChildLastTerminalEvent(ctx context.Context, tail apiChildCompletionTailEventStore, childSessionID string) (runtimeevents.Event, bool) {
+// apiChildLastTerminalEvent 在子会话尾部事件里找最近一次终态。读取失败与
+// "成功读取但没有终态" 必须分开，否则存储暂时不可用会被误当作已收敛。
+func apiChildLastTerminalEvent(ctx context.Context, tail apiChildCompletionTailEventStore, childSessionID string) (runtimeevents.Event, bool, error) {
 	events, err := tail.ListEventsBefore(ctx, childSessionID, math.MaxInt64, apiChildCompletionReplayScan)
 	if err != nil {
-		return runtimeevents.Event{}, false
+		return runtimeevents.Event{}, false, err
 	}
 	for index := len(events) - 1; index >= 0; index-- {
 		switch strings.TrimSpace(events[index].Type) {
 		case chat.EventSessionEnd, chat.EventSessionInterrupted:
-			return events[index], true
+			return events[index], true, nil
 		}
 	}
-	return runtimeevents.Event{}, false
+	return runtimeevents.Event{}, false, nil
 }
 
 // apiChildParentSessionID 解析子会话的父会话 id（spawn 时写入 context 并随

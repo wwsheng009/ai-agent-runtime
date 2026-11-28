@@ -2,6 +2,7 @@ package supervision
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -102,49 +103,100 @@ func ScheduleSettledTurnWakeWithResolvers(
 	if err != nil {
 		return false, err
 	}
+	legacyScheduled := false
 	for _, record := range records {
-		if record == nil {
-			continue
+		scheduled, scheduleErr := scheduleSettledTurnWakeRecord(
+			ctx, batches, resolvers, scheduler, record, parentSessionID, rootScopeID,
+		)
+		if scheduleErr != nil {
+			return false, scheduleErr
 		}
-		settled, err := subagentbatch.TurnObligationsAllTerminalWithResolvers(ctx, batches, record, resolvers)
-		if err != nil {
-			// One unreadable record must not hide a later settled one; the
-			// turn keeps its previous (parked) behavior.
-			continue
+		if scheduled && record != nil && strings.TrimSpace(record.EpisodeID) != "" {
+			return true, nil
 		}
-		if !settled {
-			continue
+		if scheduled {
+			// Legacy record without an episode can only become a durable
+			// notification (admission rejects automatic resume). Keep scanning
+			// so a valid parked record is not starved by it.
+			legacyScheduled = true
 		}
-		// The settlement identity is scoped to the park episode, not just the
-		// turn: a resumed episode may spawn new obligations and park the same
-		// turn again under the same turn id. Without the epoch, the delivered
-		// identity of the first episode suppresses the second settlement as an
-		// event replay (IsWakeDelivered) and no wake row is even persisted for
-		// the fallback sweep to drain. ParkedAt is refreshed on every (re-)park
-		// and stable within one episode, so same-episode replays stay
-		// idempotent while a new episode stays deliverable.
-		var parkEpoch int64
-		if !record.ParkedAt.IsZero() {
-			parkEpoch = record.ParkedAt.UTC().UnixNano()
-		}
-		settlementID := settlementIdentity(record, parkEpoch)
-		if _, err := scheduler.ScheduleWake(ctx, WakeRequest{
-			RootScopeID:           rootScopeID,
-			TargetParentSessionID: parentSessionID,
-			WakeReason:            WakeReasonObligationSettled,
-			TurnID:                record.TurnID,
-			ParentEpisodeID:       strings.TrimSpace(record.EpisodeID),
-			FinalizationPolicy:    string(subagentbatch.FinalizationPolicyRequired),
-			SettlementID:          settlementID,
-			SettlementCohortID:    settlementID,
-			EventKind:             WakeEventLifecycle,
-			EventSeq:              parkEpoch,
-		}); err != nil {
-			return false, err
-		}
-		return true, nil
 	}
-	return false, nil
+	return legacyScheduled, nil
+}
+
+// ScheduleSettledTurnWakeForRecord schedules one settlement wake for the exact
+// parked record the caller just observed. Unlike the session-wide scanner this
+// cannot pick a different (older/orphan) suspension row after a retry epoch was
+// advanced on the record at hand.
+func ScheduleSettledTurnWakeForRecord(
+	ctx context.Context,
+	batches subagentbatch.BatchStore,
+	resolvers subagentbatch.ObligationResolvers,
+	scheduler *WakeScheduler,
+	record *subagentbatch.TurnSuspension,
+	parentSessionID, rootScopeID string,
+) (bool, error) {
+	return scheduleSettledTurnWakeRecord(
+		ctx, batches, resolvers, scheduler, record, parentSessionID, rootScopeID,
+	)
+}
+
+func scheduleSettledTurnWakeRecord(
+	ctx context.Context,
+	batches subagentbatch.BatchStore,
+	resolvers subagentbatch.ObligationResolvers,
+	scheduler *WakeScheduler,
+	record *subagentbatch.TurnSuspension,
+	parentSessionID, rootScopeID string,
+) (bool, error) {
+	if batches == nil || scheduler == nil || record == nil {
+		return false, nil
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	rootScopeID = strings.TrimSpace(rootScopeID)
+	if parentSessionID == "" {
+		return false, nil
+	}
+	if rootScopeID == "" {
+		rootScopeID = parentSessionID
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A record without turn/park identity cannot target a wake at all. An empty
+	// episode is kept as a legacy notification-only wake (the scanner continues
+	// past it), matching the pre-identity compatibility contract.
+	if strings.TrimSpace(record.TurnID) == "" ||
+		record.ParkedAt.IsZero() {
+		return false, nil
+	}
+	settled, err := subagentbatch.TurnObligationsAllTerminalWithResolvers(ctx, batches, record, resolvers)
+	if err != nil || !settled {
+		return false, err
+	}
+	parkEpoch := record.ParkedAt.UTC().UnixNano()
+	settlementID := settlementIdentity(record, parkEpoch)
+	notifyKey := settlementNotifyKey(record, parkEpoch)
+	result, err := scheduler.ScheduleWake(ctx, WakeRequest{
+		RootScopeID:           rootScopeID,
+		TargetParentSessionID: parentSessionID,
+		WakeReason:            WakeReasonObligationSettled,
+		TurnID:                record.TurnID,
+		ParentEpisodeID:       strings.TrimSpace(record.EpisodeID),
+		FinalizationPolicy:    string(subagentbatch.FinalizationPolicyRequired),
+		SettlementID:          settlementID,
+		SettlementCohortID:    settlementID,
+		EventKind:             WakeEventLifecycle,
+		EventSeq:              parkEpoch,
+		NotifyKey:             notifyKey,
+	})
+	if err != nil {
+		return false, err
+	}
+	if result.Suppressed || strings.TrimSpace(result.WakeID) == "" {
+		return false, nil
+	}
+	return true, nil
 }
 
 // settlementIdentity is stable across replays of the same parked episode and
@@ -158,5 +210,27 @@ func settlementIdentity(record *subagentbatch.TurnSuspension, parkEpoch int64) s
 	if turnID == "" || episodeID == "" || parkEpoch <= 0 {
 		return ""
 	}
-	return turnID + ":" + episodeID + ":" + strconv.FormatInt(parkEpoch, 10)
+	identity := turnID + ":" + episodeID + ":" + strconv.FormatInt(parkEpoch, 10)
+	if record.SettlementEpoch > 0 {
+		identity += ":e" + strconv.Itoa(record.SettlementEpoch)
+	}
+	return identity
+}
+
+// settlementNotifyKey preserves the historical key for the first settlement of
+// a park episode and adds a suffix only for explicit retry epochs. Existing
+// delivered-ledger rows therefore keep suppressing true replays without also
+// suppressing a bounded results-consumption retry.
+func settlementNotifyKey(record *subagentbatch.TurnSuspension, parkEpoch int64) string {
+	if record == nil || parkEpoch <= 0 {
+		return ""
+	}
+	base := DeriveNotifyKey(strings.TrimSpace(record.TurnID), "", WakeEventLifecycle, parkEpoch)
+	if strings.TrimSpace(record.EpisodeID) == "" {
+		return base
+	}
+	if record.SettlementEpoch <= 0 {
+		return base
+	}
+	return fmt.Sprintf("%s-e%d", base, record.SettlementEpoch)
 }

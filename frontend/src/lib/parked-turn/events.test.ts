@@ -68,6 +68,24 @@ function resumed(
   };
 }
 
+function resultsUnconsumed(
+  sessionId: string,
+  options: { turnId?: string; retryCount?: number; retryLimit?: number } = {},
+): ParkedEvent {
+  return {
+    type: "turn.results_unconsumed",
+    session_id: sessionId,
+    payload: {
+      turn_id: options.turnId ?? "turn-1",
+      session_id: sessionId,
+      results_consumed: false,
+      results_retry_count: options.retryCount ?? 3,
+      results_retry_limit: options.retryLimit ?? 3,
+      results_retry_exhausted: true,
+    },
+  };
+}
+
 function fold(events: readonly ParkedEvent[]): ParkedTurnState {
   return events.reduce<ParkedTurnState>(
     (state, event) => applyParkedTurnEvent(state, event),
@@ -218,6 +236,64 @@ describe("applyParkedTurnEvent", () => {
     expect(stale).toBe(state);
     expect(selectParkedTurn(stale, "sess-1")?.turnId).toBe("turn-new");
     expect(selectResumedTurnNotice(stale, "sess-1")).toBeNull();
+  });
+
+  it("重试耗尽事件推进同一挂起快照，并保持身份与义务数不变", () => {
+    const state = fold([suspended("sess-1"), resultsUnconsumed("sess-1")]);
+
+    expect(selectParkedTurn(state, "sess-1")).toMatchObject({
+      turnId: "turn-1",
+      obligationCount: 3,
+      resultsConsumed: false,
+      resultsRetryCount: 3,
+      resultsRetryLimit: 3,
+      resultsRetryExhausted: true,
+    });
+  });
+
+  it("重试耗尽事件重复投递保持原引用；串 turn / 无挂起快照均忽略", () => {
+    const first = fold([suspended("sess-1"), resultsUnconsumed("sess-1")]);
+    expect(applyParkedTurnEvent(first, resultsUnconsumed("sess-1"))).toBe(first);
+
+    const stale = applyParkedTurnEvent(
+      first,
+      resultsUnconsumed("sess-1", { turnId: "turn-old" }),
+    );
+    expect(stale).toBe(first);
+    expect(
+      applyParkedTurnEvent(
+        emptyParkedTurnState(),
+        resultsUnconsumed("sess-1"),
+      ),
+    ).toEqual(emptyParkedTurnState());
+  });
+
+  it("turn.resumed 清除重试耗尽告警（挂起态整体结束）", () => {
+    const state = fold([
+      suspended("sess-1"),
+      resultsUnconsumed("sess-1"),
+      resumed("sess-1"),
+    ]);
+
+    expect(selectParkedTurn(state, "sess-1")).toBeNull();
+    expect(selectResumedTurnNotice(state, "sess-1")?.turnId).toBe("turn-1");
+  });
+
+  it("session_interrupted 仅在 abandoned_turn_id 精确匹配时清除挂起态", () => {
+    const parked = fold([suspended("sess-1")]);
+    const interrupted = (abandonedTurnId?: string): ParkedEvent => ({
+      type: "session_interrupted",
+      session_id: "sess-1",
+      payload: {
+        session_id: "sess-1",
+        reason: "interrupt",
+        ...(abandonedTurnId ? { abandoned_turn_id: abandonedTurnId } : {}),
+      },
+    });
+
+    expect(selectParkedTurn(applyParkedTurnEvent(parked, interrupted("turn-1")), "sess-1")).toBeNull();
+    expect(selectParkedTurn(applyParkedTurnEvent(parked, interrupted("turn-old")), "sess-1")?.turnId).toBe("turn-1");
+    expect(selectParkedTurn(applyParkedTurnEvent(parked, interrupted()), "sess-1")?.turnId).toBe("turn-1");
   });
 
   it("agent.turn.finished 不参与恢复通知的清除（只表示本次 run 结束）", () => {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
@@ -179,6 +180,64 @@ func TestFinalizationSequenceGateReadFailureIsAuditable(t *testing.T) {
 	require.False(t, gate.SequenceStable)
 	require.Contains(t, gate.SequenceError, "sequence unavailable")
 	require.Empty(t, gate.SuspendedTurnID)
+}
+
+func TestFinalizationSequenceGateSuspensionReadFailureIsUnknown(t *testing.T) {
+	h := newResumeEpisodeHarness(t)
+	h.actor.eventStore = nil
+	h.apiAgent.SetSubagentBatchCoordinator(agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+		Store: &suspensionReadErrorBatchStore{
+			BatchStore: h.batches,
+			err:        errors.New("suspension unavailable"),
+		},
+	}))
+
+	gate := h.actor.evaluateFinalizationSequenceGate(context.Background(), "turn-suspension-error", "ep_error")
+
+	require.True(t, gate.SuspensionUnknown)
+	require.Contains(t, gate.SuspensionError, "suspension unavailable")
+	require.False(t, gate.SequenceStable)
+	require.Empty(t, gate.SuspendedTurnID)
+	require.Empty(t, gate.SuspendedEpisodeID)
+}
+
+func TestFinalizationSuspensionReadFailurePreservesIdentityAndRetries(t *testing.T) {
+	h := newResumeEpisodeHarness(t)
+	ctx := context.Background()
+	readErr := errors.New("suspension ledger temporarily unavailable")
+	h.actor.prepareRun = func(context.Context, *Session, bool) error {
+		h.apiAgent.SetSubagentBatchCoordinator(agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+			Store: &suspensionReadErrorBatchStore{BatchStore: h.batches, err: readErr},
+		}))
+		return nil
+	}
+
+	result, err := h.actor.SubmitPrompt(ctx, "complete while the ledger is unreadable", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	state := h.actor.StateForInspection()
+	require.NotNil(t, state)
+	require.Equal(t, SessionStopped, state.Status)
+	require.Equal(t, result.TurnID, state.CurrentTurnID)
+	require.NotEmpty(t, state.CurrentEpisodeID)
+	require.Equal(t, ParentTurnPhaseFinalizing, state.TurnPhase)
+	require.Empty(t, state.FinalizedTurnID, "unknown suspension state is not permission to finalize")
+
+	// A later admission re-reads the durable ledger. Explicit absence allows
+	// finalization of the already-known identity; a read error would remain
+	// retryable and would not mint a new turn.
+	h.apiAgent.SetSubagentBatchCoordinator(agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+		Store: h.batches,
+	}))
+	nextTurnID, err := h.actor.nextTurnIDChecked(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, nextTurnID)
+	require.NotEqual(t, result.TurnID, nextTurnID)
+	state = h.actor.StateForInspection()
+	require.NotNil(t, state)
+	require.Equal(t, ParentTurnPhaseFinalized, state.TurnPhase)
+	require.Equal(t, result.TurnID, state.FinalizedTurnID)
+	require.Equal(t, result.EpisodeID, state.FinalizedEpisodeID)
 }
 
 func TestFinalizationSequenceGateSkipsUnsupportedStore(t *testing.T) {

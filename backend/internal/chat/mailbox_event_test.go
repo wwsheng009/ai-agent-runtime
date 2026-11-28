@@ -88,6 +88,44 @@ func TestDeliverMailboxEventFirstPersistsBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestDeliverMailboxEventFirstDurableRejectsMissingStoreAndNeverPublishes(t *testing.T) {
+	bus := runtimeevents.NewBusWithRetention(8)
+
+	_, err := DeliverMailboxEventFirstDurable(context.Background(), nil, bus, "session-1", team.MailMessage{
+		ID:        "mail-durable-missing-store",
+		FromAgent: "child",
+		ToAgent:   "session-1",
+		Kind:      "subagent.completed",
+		Body:      "terminal result",
+	})
+	if err == nil {
+		t.Fatal("expected strict durable delivery to reject a missing event store")
+	}
+	if recent := bus.Recent(8); len(recent) != 0 {
+		t.Fatalf("strict durable delivery published without a durable store: %#v", recent)
+	}
+}
+
+func TestDeliverMailboxEventFirstDurableDoesNotFallBackAfterStoreFailure(t *testing.T) {
+	bus := runtimeevents.NewBusWithRetention(8)
+	storeErr := errors.New("mailbox store unavailable")
+	store := failingMailboxEventStore{err: storeErr}
+
+	_, err := DeliverMailboxEventFirstDurable(context.Background(), store, bus, "session-1", team.MailMessage{
+		ID:        "mail-durable-store-failure",
+		FromAgent: "child",
+		ToAgent:   "session-1",
+		Kind:      "subagent.completed",
+		Body:      "terminal result",
+	})
+	if !errors.Is(err, storeErr) {
+		t.Fatalf("expected store error, got %v", err)
+	}
+	if recent := bus.Recent(8); len(recent) != 0 {
+		t.Fatalf("strict durable delivery published after store failure: %#v", recent)
+	}
+}
+
 func TestDeliverMailboxEventFirstDoesNotRepublishDuplicateDelivery(t *testing.T) {
 	store := NewInMemoryRuntimeStore(8)
 	bus := runtimeevents.NewBusWithRetention(8)

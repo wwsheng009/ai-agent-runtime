@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // EC-E7 / EC-C5：挂起 turn 的"放弃"执行器（设计 §6.12 / §6.5）。
@@ -73,8 +75,14 @@ func (a *SessionActor) AbandonSuspendedTurn(ctx context.Context, turnID, reason 
 		reason = "user interrupt"
 	}
 	result := &SuspendedTurnAbandonResult{TurnID: turnID}
-	record := a.parkedTurnRecord(ctx, turnID)
-	if record == nil {
+	record, ok, readErr := a.parkedTurnRecordState(ctx, turnID)
+	if readErr != nil {
+		// A read failure is not evidence that the parked record was cleared.
+		// Keep the cache and the durable obligation untouched so the next
+		// interrupt/reconcile attempt can retry after the control plane recovers.
+		return nil, fmt.Errorf("abandon parked turn %s: read suspension: %w", turnID, readErr)
+	}
+	if !ok || record == nil {
 		// 没有 durable 挂起记录：可能已被清（resume 收尾 / 上一次放弃），也可能
 		// 本会话未接线挂起控制面。两种情况都只需收敛派生缓存。
 		a.clearSuspendedTurnID(turnID)
@@ -126,8 +134,12 @@ func (a *SessionActor) AbandonSuspendedTurn(ctx context.Context, turnID, reason 
 		}
 		result.CanceledTeamIDs = append(result.CanceledTeamIDs, teamID)
 	}
-	if err := store.ClearTurnSuspension(ctx, a.id, turnID); err != nil {
+	cleared, err := subagentbatch.ClearTurnSuspensionIfMatch(ctx, store, record)
+	if err != nil {
 		return nil, fmt.Errorf("abandon parked turn %s: clear suspension: %w", turnID, err)
+	}
+	if !cleared {
+		return nil, fmt.Errorf("abandon parked turn %s: clear suspension: identity changed before cleanup", turnID)
 	}
 	result.Cleared = true
 	a.clearSuspendedTurnID(turnID)
@@ -142,15 +154,34 @@ func (a *SessionActor) AbandonSuspendedTurn(ctx context.Context, turnID, reason 
 // EC-E7 shape — a parked turn has no run at all, so `run` is nil there.
 // Returns the abandoned turn id (empty when there was nothing to abandon) plus a
 // degradation error that must stay visible without failing the interrupt itself.
-func (a *SessionActor) abandonSuspendedTurnOnInterrupt(ctx context.Context, run *sessionRunControl) (string, *SuspendedTurnAbandonResult, error) {
+func (a *SessionActor) abandonSuspendedTurnOnInterrupt(
+	ctx context.Context,
+	run *sessionRunControl,
+	targetTurnID string,
+) (string, *SuspendedTurnAbandonResult, error) {
 	if a == nil {
 		return "", nil, nil
 	}
+	targetTurnID = strings.TrimSpace(targetTurnID)
 	turnID := strings.TrimSpace(a.cachedSuspendedTurnID())
 	if turnID == "" {
-		turnID = strings.TrimSpace(a.durableSuspendedTurnID(ctx))
+		var err error
+		turnID, err = a.durableSuspendedTurnIDState(ctx)
+		if err != nil {
+			// Do not fall back to the interrupted run: when the runtime-state
+			// read failed there may still be a different parked turn whose
+			// identity is unknown to this actor.
+			return "", nil, fmt.Errorf("resolve parked turn for interrupt: %w", err)
+		}
+		turnID = strings.TrimSpace(turnID)
 	}
-	if turnID == "" && run != nil {
+	// A target-specific stop may only abandon the exact parked turn it names.
+	// It must never fall back to the interrupted run or to whichever parked
+	// record happens to exist for the session.
+	if targetTurnID != "" && turnID != targetTurnID {
+		return "", nil, nil
+	}
+	if targetTurnID == "" && turnID == "" && run != nil {
 		turnID = strings.TrimSpace(run.turnID)
 	}
 	if turnID == "" {

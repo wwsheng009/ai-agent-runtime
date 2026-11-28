@@ -58,6 +58,13 @@ type JobPruner interface {
 	PruneJobs(ctx context.Context, before time.Time) ([]Job, error)
 }
 
+// JobPruneGuardStore is the optional guard-aware prune capability. A guard
+// returning true pins the job (for example because a parked-turn obligation
+// still references it); false allows deletion.
+type JobPruneGuardStore interface {
+	PruneJobsExcept(ctx context.Context, before time.Time, guard func(Job) bool) ([]Job, error)
+}
+
 // EventWriter appends background job events.
 type EventWriter interface {
 	AppendEvent(ctx context.Context, jobID, eventType string, payload map[string]interface{}) error
@@ -845,6 +852,16 @@ func (s *SQLiteStore) ListJobs(ctx context.Context, filter JobFilter) ([]Job, er
 
 // PruneJobs deletes terminal jobs whose terminal timestamp is older than before.
 func (s *SQLiteStore) PruneJobs(ctx context.Context, before time.Time) ([]Job, error) {
+	return s.pruneJobs(ctx, before, nil)
+}
+
+// PruneJobsExcept is PruneJobs with a caller-supplied pin predicate. A job for
+// which guard returns true is retained even when it is otherwise expired.
+func (s *SQLiteStore) PruneJobsExcept(ctx context.Context, before time.Time, guard func(Job) bool) ([]Job, error) {
+	return s.pruneJobs(ctx, before, guard)
+}
+
+func (s *SQLiteStore) pruneJobs(ctx context.Context, before time.Time, guard func(Job) bool) ([]Job, error) {
 	if s == nil {
 		return nil, fmt.Errorf("background store is not initialized")
 	}
@@ -872,6 +889,9 @@ func (s *SQLiteStore) PruneJobs(ctx context.Context, before time.Time) ([]Job, e
 			reference = *job.FinishedAt
 		}
 		if !reference.IsZero() && reference.Before(before) {
+			if guard != nil && guard(job) {
+				continue
+			}
 			expired = append(expired, job)
 		}
 	}

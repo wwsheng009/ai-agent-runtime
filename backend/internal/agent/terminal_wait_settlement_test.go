@@ -101,7 +101,7 @@ func TestTerminalWaitResultsReleaseParkedTurn(t *testing.T) {
 			require.NoError(t, store.ParkTurnSuspension(ctx, record))
 			ag := NewAgentWithLLM(&Config{Name: "settle"}, nil, llm.NewLLMRuntime(nil))
 			ag.SetSubagentBatchCoordinator(NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store}))
-			loop := &ReActLoop{agent: ag, turnID: record.TurnID,
+			loop := &ReActLoop{agent: ag, turnID: record.TurnID, episodeID: record.EpisodeID,
 				config: &LoopReActConfig{AgentSessionObligations: resolverProbeAgentSessions{}}}
 
 			loop.settleParkedTurnOnRunEnd(ctx, record.SessionID, record.TurnID)

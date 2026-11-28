@@ -124,8 +124,7 @@ func TestSettleParkedTurnAnnouncesResumeClosure(t *testing.T) {
 		batch.Status = subagentbatch.BatchCompleted
 	})
 	require.NoError(t, err)
-	marker := store.(subagentbatch.TurnResultsConsumptionStore)
-	require.NoError(t, marker.MarkTurnResultsConsumed(ctx, "sess-1", "turn-settle-announce"))
+	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-settle-announce")
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-settle-announce")
 
 	mu.Lock()

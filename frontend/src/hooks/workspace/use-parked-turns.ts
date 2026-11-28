@@ -32,6 +32,13 @@ import type { RuntimeAgentRecord, SessionRuntimeEvent } from "@/types/runtime";
 export type UseParkedTurnsOptions = {
   /** 当前会话 id；空串表示未附着会话（select 恒为 null）。 */
   sessionId?: string;
+  /**
+   * Durable parked-turn snapshot from `/runtime`. It hydrates the banner after
+   * reload / on a background session that never delivered `turn.suspended` to
+   * this page. Live events always win; a snapshot is only used when the session
+   * has no current parked entry and no newer resume notice for the same turn.
+   */
+  initialParkedTurn?: ParkedTurnSnapshot | null;
 };
 
 export type UseParkedTurnsResult = {
@@ -50,6 +57,7 @@ export const RESUMED_TURN_NOTICE_TTL_MS = 10_000;
 
 export function useParkedTurns({
   sessionId = "",
+  initialParkedTurn = null,
 }: UseParkedTurnsOptions = {}): UseParkedTurnsResult {
   const [state, setState] = useState<ParkedTurnState>(emptyParkedTurnState);
 
@@ -66,6 +74,55 @@ export function useParkedTurns({
     () => selectResumedTurnNotice(state, sessionId),
     [sessionId, state],
   );
+
+  const parkedTurnId = initialParkedTurn?.turnId ?? "";
+  const parkedTurnParkedAt = initialParkedTurn?.parkedAt ?? "";
+  const parkedTurnObligationCount = initialParkedTurn?.obligationCount ?? 0;
+  const parkedTurnResumeQueueCount =
+    initialParkedTurn?.resumeQueueCount ?? 0;
+
+  useEffect(() => {
+    const normalizedSessionId = sessionId?.trim() ?? "";
+    if (!normalizedSessionId || !initialParkedTurn || !parkedTurnId) {
+      return;
+    }
+    setState((current) => {
+      if (current.bySession[normalizedSessionId]) {
+        // A live suspension/update is more recent than the snapshot.
+        return current;
+      }
+      const notice = current.lastResumeBySession[normalizedSessionId];
+      if (notice && notice.turnId === parkedTurnId) {
+        // A resume edge already cleared this turn; do not resurrect it from a
+        // stale snapshot response.
+        return current;
+      }
+      const hydrated: ParkedTurnSnapshot = {
+        ...initialParkedTurn,
+        sessionId: normalizedSessionId,
+        turnId: parkedTurnId,
+        obligationCount: parkedTurnObligationCount,
+        resumeQueueCount: parkedTurnResumeQueueCount,
+        parkedAt: parkedTurnParkedAt || initialParkedTurn.parkedAt || "",
+      };
+      const nextNotices = { ...current.lastResumeBySession };
+      delete nextNotices[normalizedSessionId];
+      return {
+        bySession: {
+          ...current.bySession,
+          [normalizedSessionId]: hydrated,
+        },
+        lastResumeBySession: nextNotices,
+      };
+    });
+  }, [
+    initialParkedTurn,
+    parkedTurnId,
+    parkedTurnObligationCount,
+    parkedTurnParkedAt,
+    parkedTurnResumeQueueCount,
+    sessionId,
+  ]);
 
   // 瞬时通知的自动消失：只有当前这条仍存活时才由归约器清除（引用比对，
   // 迟到的定时器不会误删新一轮通知）。

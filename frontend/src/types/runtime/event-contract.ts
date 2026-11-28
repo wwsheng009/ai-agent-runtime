@@ -141,6 +141,7 @@ export type RuntimeEventType =
   | "tool_receipt_recorded"
   | "tool_receipt_replayed"
   | "tool_started"
+  | "turn.results_unconsumed"
   | "turn.resumed"
   | "turn.suspended"
 ;
@@ -267,6 +268,7 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "tool_receipt_recorded": [],
   "tool_receipt_replayed": [],
   "tool_started": [],
+  "turn.results_unconsumed": ["session_store", "tail_only"],
   "turn.resumed": ["session_store", "tail_only"],
   "turn.suspended": ["session_store", "tail_only"],
 };
@@ -314,6 +316,7 @@ export const RUNTIME_EVENT_PERSISTED_TYPES: readonly RuntimeEventType[] = [
   "subagent.suspension.unavailable",
   "tool.completed",
   "tool.requested",
+  "turn.results_unconsumed",
   "turn.resumed",
   "turn.suspended",
 ];
@@ -352,6 +355,7 @@ export const RUNTIME_EVENT_TAIL_ONLY_TYPES: readonly RuntimeEventType[] = [
   "subagent.task.completed",
   "subagent.task.parked",
   "subagent.task.started",
+  "turn.results_unconsumed",
   "turn.resumed",
   "turn.suspended",
 ];

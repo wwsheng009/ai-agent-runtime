@@ -240,9 +240,9 @@ func TestSessionActorInterruptEventCarriesPartialProduct(t *testing.T) {
 	}
 	require.NoError(t, actor.loadState(ctx))
 
-	reply := make(chan error, 1)
+	reply := make(chan InterruptOutcome, 1)
 	actor.handleInterrupt(Interrupt{Reply: reply})
-	require.NoError(t, <-reply)
+	<-reply
 
 	events, err := runtimeStore.ListEvents(ctx, session.ID, 0, 0)
 	require.NoError(t, err)

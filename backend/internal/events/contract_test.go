@@ -189,6 +189,7 @@ func TestExternalEventFamilyConstantsAreRegistered(t *testing.T) {
 		// 方一致，避免只改注册表忘了 runtimeobserve 目录。
 		{events.EventTurnSuspended, events.ChannelSessionStore | events.ChannelTailOnly},
 		{events.EventTurnResumed, events.ChannelSessionStore | events.ChannelTailOnly},
+		{events.EventTurnResultsUnconsumed, events.ChannelSessionStore | events.ChannelTailOnly},
 	}
 	for _, tc := range cases {
 		if !events.IsRegisteredEventType(tc.eventType) {

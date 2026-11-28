@@ -6561,6 +6561,7 @@ func (h *Handler) getBackgroundManager(config *runtimecfg.RuntimeConfig) *backgr
 		OrphanReaperInterval:    bgCfg.OrphanReaperInterval,
 		RecoverPendingOnStart:   bgCfg.RecoverPendingOnStart,
 		EventHandler:            h.handleBackgroundEvent,
+		RetentionGuard:          h.backgroundRetentionGuard(),
 	})
 	h.backgroundManager = manager
 	h.backgroundConfigKey = key
@@ -6575,6 +6576,27 @@ func (h *Handler) getBackgroundManager(config *runtimecfg.RuntimeConfig) *backgr
 		}
 	}
 	return manager
+}
+
+// backgroundRetentionGuard pins a terminal job while a durable parked-turn
+// suspension still references its job: obligation. A read failure protects the
+// job, because deleting the only terminal evidence would leave the parent
+// unable to settle.
+func (h *Handler) backgroundRetentionGuard() func(context.Context, background.Job) bool {
+	if h == nil {
+		return nil
+	}
+	return func(ctx context.Context, job background.Job) bool {
+		batchStore := h.peekSubagentBatchStore()
+		if batchStore == nil {
+			return false
+		}
+		pinned, err := subagentbatch.TurnSuspensionReferences(ctx, batchStore, subagentbatch.BackgroundJobObligationID(job.ID))
+		if err != nil {
+			return true
+		}
+		return pinned
+	}
 }
 
 func (h *Handler) handleBackgroundEvent(event background.JobEvent) {

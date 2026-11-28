@@ -165,6 +165,46 @@ func TestAPIAgentSessionObligationSettlesAfterTerminalProjection(t *testing.T) {
 	require.False(t, settled, "without a resolver an agent_session obligation never settles")
 }
 
+// TestAPIAgentSessionObligationUsesLatestLifecycleRow covers child-session
+// reuse: a running marker written before a follow-up must supersede the prior
+// run's terminal row, and the next terminal event must supersede the marker.
+func TestAPIAgentSessionObligationUsesLatestLifecycleRow(t *testing.T) {
+	ctx := context.Background()
+	controller, sessionManager := newAPIAgentObligationFixture(t)
+	parent, err := sessionManager.Create(ctx, "user-api-agent-obligation-reuse")
+	require.NoError(t, err)
+	child, err := sessionManager.Create(ctx, "user-api-agent-obligation-reuse-child")
+	require.NoError(t, err)
+
+	record := &subagentbatch.TurnSuspension{
+		TurnID:        "turn-api-reuse",
+		SessionID:     parent.ID,
+		ObligationIDs: []string{subagentbatch.AgentSessionObligationID(child.ID)},
+	}
+	resolver := controller.handler.agentSessionObligationResolver()
+	require.NotNil(t, resolver)
+
+	controller.projectAgentCompletion(ctx, parent.ID, child.ID, "completed", "agent.completed",
+		supervision.AgentCompletionIdentity{ParentTurnID: "turn-1", ParentEpisodeID: "ep-1", TerminalEventID: "run-1"})
+	settled, err := subagentbatch.TurnObligationsSettledWith(ctx, controller.handler.getSubagentBatchStore(), record, resolver)
+	require.NoError(t, err)
+	require.True(t, settled)
+
+	_, err = supervision.ProjectAgentSessionRunning(ctx, controller.handler.getSupervisionStore(),
+		parent.ID, parent.ID, child.ID,
+		supervision.AgentCompletionIdentity{ParentTurnID: "turn-2", ParentEpisodeID: "ep-2", TerminalEventID: "run-2-start"})
+	require.NoError(t, err)
+	settled, err = subagentbatch.TurnObligationsSettledWith(ctx, controller.handler.getSubagentBatchStore(), record, resolver)
+	require.NoError(t, err)
+	require.False(t, settled, "the old terminal row must not settle a newly started child run")
+
+	controller.projectAgentCompletion(ctx, parent.ID, child.ID, "completed", "agent.completed",
+		supervision.AgentCompletionIdentity{ParentTurnID: "turn-2", ParentEpisodeID: "ep-2", TerminalEventID: "run-2"})
+	settled, err = subagentbatch.TurnObligationsSettledWith(ctx, controller.handler.getSubagentBatchStore(), record, resolver)
+	require.NoError(t, err)
+	require.True(t, settled, "the new terminal row must settle the run")
+}
+
 // TestAPIWaitLedgerIncludesAgentSessionObligation 钉住 wait 账本：挂起记录里的
 // agent_session: 义务在 API 宿主同样以 agent_session 行出现，非终态保持 pending
 // （I1 不给 finalize），子会话终态投影后转为 terminal/closed。

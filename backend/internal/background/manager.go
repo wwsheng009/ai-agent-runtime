@@ -42,6 +42,10 @@ type Config struct {
 	MaxInteractiveSessions int
 	Retention              time.Duration
 	CleanupInterval        time.Duration
+	// RetentionGuard lets the host veto deletion of one expired terminal job.
+	// It is used to pin jobs still referenced by a parked-turn obligation; a
+	// true result keeps the row for a later cleanup pass.
+	RetentionGuard func(ctx context.Context, job Job) bool
 	// InstanceID identifies this runtime process in the shared background
 	// store. Empty generates a fresh per-process id (2026-09-28).
 	InstanceID string
@@ -1328,7 +1332,22 @@ func (m *Manager) Cleanup(ctx context.Context) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	expired, err := pruner.PruneJobs(ctx, time.Now().UTC().Add(-m.config.Retention))
+	before := time.Now().UTC().Add(-m.config.Retention)
+	var expired []Job
+	var err error
+	if m.config.RetentionGuard != nil {
+		if guarded, ok := m.store.(JobPruneGuardStore); ok && guarded != nil {
+			expired, err = guarded.PruneJobsExcept(ctx, before, func(job Job) bool {
+				return m.config.RetentionGuard(ctx, job)
+			})
+		} else {
+			// A store without guard support falls back to the legacy prune;
+			// hosts that need pinning must use the durable SQLite store.
+			expired, err = pruner.PruneJobs(ctx, before)
+		}
+	} else {
+		expired, err = pruner.PruneJobs(ctx, before)
+	}
 	if err != nil {
 		return 0, err
 	}

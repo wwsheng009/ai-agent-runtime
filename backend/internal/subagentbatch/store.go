@@ -104,15 +104,79 @@ type BatchStore interface {
 	Close() error
 }
 
-// TurnResultsConsumptionStore is the optional durable mutation used by the
-// parent synthesis gate. It is deliberately separate from BatchStore so older
-// custom stores remain source-compatible: callers type-assert and degrade to
-// the previous settlement behavior when the capability is absent.
-type TurnResultsConsumptionStore interface {
-	// MarkTurnResultsConsumed records that the parent received the child-result
-	// payload for one parked turn. The write is idempotent and must not create
-	// a record when the turn is no longer parked.
-	MarkTurnResultsConsumed(ctx context.Context, sessionID, turnID string) error
+// TurnResultsConsumptionCASStore is the identity-fenced synthesis receipt
+// capability. Runtime paths that can race with a re-park must use this instead
+// of any turn-only mutation: the receipt only applies to the exact episode,
+// park timestamp and result segment observed by the caller.
+type TurnResultsConsumptionCASStore interface {
+	MarkTurnResultsConsumedIfMatch(
+		ctx context.Context,
+		sessionID, turnID, episodeID string,
+		parkedAt time.Time,
+		settlementEpoch int,
+	) (matched bool, err error)
+}
+
+// TurnSuspensionCASStore is the optional identity-fenced removal capability
+// for parked turns. It is intentionally separate from BatchStore so custom
+// stores can remain source-compatible while durable stores prevent an old
+// settlement/sweep from deleting a newer park episode for the same
+// (session_id, turn_id).
+type TurnSuspensionCASStore interface {
+	// ClearTurnSuspensionIfMatch removes the row only when its episode,
+	// parked-at and settlement-epoch identity still match. The epoch fence is
+	// required because appending a new obligation to the same park episode keeps
+	// episode/parked-at stable while advancing the result segment. matched=false
+	// is a benign compare-and-swap miss (the row was replaced, advanced, cleared,
+	// or never existed).
+	ClearTurnSuspensionIfMatch(
+		ctx context.Context,
+		sessionID, turnID, episodeID string,
+		parkedAt time.Time,
+		settlementEpoch int,
+	) (matched bool, err error)
+}
+
+// TurnSuspensionRetryStore is the optional atomic mutation used when a parked
+// turn settled but its child results were not consumed. The bump must be
+// identity-fenced and bounded so concurrent run-end observers cannot create an
+// unbounded retry loop or advance a newer park episode by mistake.
+type TurnSuspensionRetryStore interface {
+	// BumpUnconsumedSettlementRetry advances the settlement epoch and retry
+	// counter for one exact parked episode snapshot. expectedVersion fences the
+	// mutation so concurrent run-end observers holding the same snapshot cannot
+	// spend the bounded retry budget multiple times. It only applies while the
+	// record is still unconsumed and below maxRetries. applied=false is a benign
+	// CAS miss (stale version, already consumed, at the limit, or replaced).
+	BumpUnconsumedSettlementRetry(
+		ctx context.Context,
+		sessionID, turnID, episodeID string,
+		parkedAt time.Time,
+		expectedVersion int64,
+		maxRetries int,
+	) (applied bool, err error)
+}
+
+// TurnSuspensionVersionStore is the optional optimistic-concurrency park
+// mutation. record.Version is the version observed by the caller; the store
+// applies the write only when the durable row still has that version. A zero
+// expected version means "insert a new row".
+type TurnSuspensionVersionStore interface {
+	ParkTurnSuspensionIfMatch(ctx context.Context, record *TurnSuspension) (applied bool, err error)
+}
+
+// ParkTurnSuspensionVersioned applies a parked-turn write through the durable
+// CAS capability. Custom/test stores without CAS keep the legacy unconditional
+// write behavior. Callers treat applied=false as a benign conflict and retry /
+// project a degradation instead of assuming the write landed.
+func ParkTurnSuspensionVersioned(ctx context.Context, store BatchStore, record *TurnSuspension) (bool, error) {
+	if store == nil || record == nil {
+		return false, nil
+	}
+	if versioned, ok := store.(TurnSuspensionVersionStore); ok && versioned != nil {
+		return versioned.ParkTurnSuspensionIfMatch(ctx, record)
+	}
+	return true, store.ParkTurnSuspension(ctx, record)
 }
 
 // Clock is an injectable time source for deterministic tests.

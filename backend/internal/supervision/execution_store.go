@@ -141,6 +141,15 @@ const (
 	// a terminal obligation stays readable until turn finalization + 7 days.
 	// Operators override it through Config.ExecutionRunRetention.
 	DefaultExecutionRunRetention = 7 * 24 * time.Hour
+	// DefaultNotificationRetention bounds superseded child lifecycle rows.
+	// The latest completion-family row per child is always retained for the
+	// obligation resolver; only older resolved rows are eligible.
+	DefaultNotificationRetention = 30 * 24 * time.Hour
+	// DefaultWakeDeliveryRetention bounds the wake idempotency ledger. The
+	// window is intentionally the same as notification retention: once both
+	// the inbox row and its delivery fence are outside the operator-visible
+	// window, a replay is no longer distinguishable from a new event anyway.
+	DefaultWakeDeliveryRetention = 30 * 24 * time.Hour
 	// DefaultExecutionRunPruneLimit bounds one GC pass. GC is opportunistic (it
 	// rides the supervisor scan), so a small batch keeps the scan tick flat
 	// even on a huge ledger; the next pass removes the next batch.

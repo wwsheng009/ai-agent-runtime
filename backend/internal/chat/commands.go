@@ -156,10 +156,27 @@ type FailQuestion struct {
 	Reply      chan error
 }
 
+// InterruptOutcome separates the two things a user stop can terminate:
+// an active run and a durable parked turn that has no run of its own.
+type InterruptOutcome struct {
+	ActiveRunCancelled       bool
+	AbandonedTurnID          string
+	AbandonedBatchIDs        []string
+	AbandonedAgentSessionIDs []string
+	AbandonedTeamIDs         []string
+	AbandonError             string
+	// TurnMismatch reports that a caller-supplied turn_id matched neither the
+	// active run nor the parked turn. ObservedTurnID is the identity that was
+	// found instead (empty when the session had no turn at all).
+	TurnMismatch   bool
+	ObservedTurnID string
+}
+
 // Interrupt attempts to stop an active execution.
 type Interrupt struct {
-	Ctx   context.Context
-	Reply chan error
+	Ctx    context.Context
+	TurnID string
+	Reply  chan InterruptOutcome
 }
 
 // RewindResult carries the outcome of a checkpoint rewind.

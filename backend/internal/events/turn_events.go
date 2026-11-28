@@ -36,6 +36,13 @@ const (
 	// resume episode；载荷 phase=settled，见 settleParkedTurnOnRunEnd。
 	EventTurnResumed = "turn.resumed"
 
+	// EventTurnResultsUnconsumed：挂起 turn 的自动 resume 重试预算耗尽，仍有
+	// 子代理结果未被父回合消费。它是**一次性边沿**：只在计数首次到达上限时
+	// 发射，后续 run-end 不再重复。durable TurnSuspension 快照同时携带
+	// results_retry_count / results_retry_exhausted，因此刷新后的 UI 不依赖该
+	// 事件是否被本次页面见证。
+	EventTurnResultsUnconsumed = "turn.results_unconsumed"
+
 	// TurnResumedTriggerSettled 是 turn.resumed 的非 wake 闭合触发值：run 结束时
 	// 挂起记录的全部义务已终态，记录被结清——没有、也不会有 resume episode。
 	//

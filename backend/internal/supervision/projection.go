@@ -146,11 +146,32 @@ func lifecycleWakeEventKind(state SupervisionState) string {
 	}
 }
 
+// AgentCompletionIdentity binds one child terminal event to the logical parent
+// turn/episode that delegated the work. TerminalEventID distinguishes successive
+// terminal runs of the same reusable child session; without it the notification
+// idempotency key would collapse a later completion into a replay of the first.
+// All fields are optional so legacy hosts keep the previous behavior.
+type AgentCompletionIdentity struct {
+	ParentTurnID    string
+	ParentEpisodeID string
+	TerminalEventID string
+}
+
 // ProjectAgentCompletion translates a child terminal runtime event into the
 // durable parent lifecycle inbox. Successful completions are retained as
 // resolved lifecycle records so snapshot/digest cursors remain complete but
 // they never demand a supervision decision.
 func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string) (Notification, error) {
+	return ProjectAgentCompletionWithIdentity(ctx, store, wakes, rootScopeID, parentSessionID, childSessionID, status, sourceEventType, AgentCompletionIdentity{})
+}
+
+// ProjectAgentCompletionWithIdentity is the identity-aware form used by hosts
+// that persist the parent turn/episode on the child session and can name the
+// terminal event that produced this completion. A non-empty TerminalEventID
+// makes repeated child-session runs distinct; ParentTurnID/ParentEpisodeID let
+// admission route the wake directly instead of scanning all suspensions by
+// child id.
+func ProjectAgentCompletionWithIdentity(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity) (Notification, error) {
 	status = strings.ToLower(strings.TrimSpace(status))
 	sourceEventType = strings.TrimSpace(sourceEventType)
 	if sourceEventType == "" {
@@ -183,12 +204,16 @@ func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeSchedul
 	// state here. Best-effort: the lifecycle notification is still projected
 	// when the store does not persist runs or the run write fails.
 	finalizeErr := finalizeChildExecutionRuns(ctx, store, childSessionID, status, time.Now().UTC())
+	terminalVersion := lifecycleVersion(status)
+	if terminalID := strings.TrimSpace(identity.TerminalEventID); terminalID != "" {
+		terminalVersion = lifecycleVersion(status + "|" + terminalID)
+	}
 	notification, err := ProjectLifecycle(ctx, store, wakes, LifecycleProjection{
 		RootScopeID:           rootScopeID,
 		TargetParentSessionID: parentSessionID,
 		SubjectKind:           SubjectAgentSession,
 		SubjectID:             childSessionID,
-		SubjectVersion:        lifecycleVersion(status),
+		SubjectVersion:        terminalVersion,
 		EventType:             eventType,
 		Severity:              severity,
 		SupervisionState:      state,
@@ -196,6 +221,8 @@ func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeSchedul
 		RecommendedAction:     recommended,
 		ResolutionState:       resolution,
 		FinalizationPolicy:    "required",
+		TurnID:                strings.TrimSpace(identity.ParentTurnID),
+		EpisodeID:             strings.TrimSpace(identity.ParentEpisodeID),
 	})
 	if err != nil {
 		return notification, err
@@ -204,6 +231,47 @@ func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeSchedul
 		return notification, finalizeErr
 	}
 	return notification, nil
+}
+
+// ProjectAgentSessionRunning records a non-terminal lifecycle marker before a
+// triggered follow-up/input starts a new run on a reused child session. The
+// child-session obligation resolver reads the latest lifecycle row, so this
+// marker prevents the previous terminal row from settling the parent while the
+// new run is still pending. The marker is informational and never wakes a
+// parent on its own.
+func ProjectAgentSessionRunning(
+	ctx context.Context,
+	store Store,
+	rootScopeID, parentSessionID, childSessionID string,
+	identity AgentCompletionIdentity,
+) (Notification, error) {
+	if store == nil {
+		return Notification{}, fmt.Errorf("supervision store is required")
+	}
+	eventID := strings.TrimSpace(identity.TerminalEventID)
+	if eventID == "" {
+		eventID = uniqueSupervisionID("run-")
+	}
+	versionSeed := strings.Join([]string{
+		"running",
+		strings.TrimSpace(identity.ParentTurnID),
+		strings.TrimSpace(identity.ParentEpisodeID),
+		eventID,
+	}, "|")
+	return ProjectLifecycle(ctx, store, nil, LifecycleProjection{
+		RootScopeID:           rootScopeID,
+		TargetParentSessionID: parentSessionID,
+		SubjectKind:           SubjectAgentSession,
+		SubjectID:             childSessionID,
+		SubjectVersion:        lifecycleVersion(versionSeed),
+		EventType:             "agent_running",
+		Severity:              SeverityInfo,
+		SupervisionState:      SupervisionRunning,
+		Reason:                "child session run started",
+		ResolutionState:       ResolutionClosed,
+		TurnID:                strings.TrimSpace(identity.ParentTurnID),
+		EpisodeID:             strings.TrimSpace(identity.ParentEpisodeID),
+	})
 }
 
 // finalizeChildExecutionRuns closes the execution-run registrations a host

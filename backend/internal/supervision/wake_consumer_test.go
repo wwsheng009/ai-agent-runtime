@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 type failWakeLedgerStore struct {
@@ -174,9 +176,11 @@ func TestWakeConsumer_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	const (
-		parent = "parent-accepted-marker"
-		turnID = "turn-accepted-marker"
-		root   = "root-accepted-marker"
+		parent             = "parent-accepted-marker"
+		turnID             = "turn-accepted-marker"
+		episodeID          = "episode-accepted-marker"
+		settlementIdentity = "settlement-accepted-marker"
+		root               = "root-accepted-marker"
 	)
 	_, err := ProjectLifecycle(ctx, store, scheduler, LifecycleProjection{
 		RootScopeID:           root,
@@ -187,6 +191,10 @@ func TestWakeConsumer_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
 		Severity:              SeverityCritical,
 		SupervisionState:      SupervisionTerminated,
 		TurnID:                turnID,
+		EpisodeID:             episodeID,
+		FinalizationPolicy:    "required",
+		SettlementID:          settlementIdentity,
+		SettlementCohortID:    settlementIdentity,
 	})
 	require.NoError(t, err)
 
@@ -207,7 +215,10 @@ func TestWakeConsumer_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
 				TargetParentSessionID: parentSessionID,
 				TurnID:                turnID,
 				ParentTurnID:          turnID,
-				WakeReason:            ResultsConsumptionRetryWakeReason(turnID),
+				ParentEpisodeID:       episodeID,
+				SettlementID:          settlementIdentity,
+				SettlementCohortID:    settlementIdentity,
+				WakeReason:            ResultsConsumptionRetryWakeReason(turnID, episodeID, settlementIdentity),
 			})
 			return err
 		},
@@ -233,18 +244,34 @@ func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testin
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	const (
-		parent = "parent-marker-only"
-		turnID = "turn-marker-only"
-		root   = "root-marker-only"
+		parent             = "parent-marker-only"
+		turnID             = "turn-marker-only"
+		episodeID          = "episode-marker-only"
+		settlementIdentity = "settlement-marker-only"
+		root               = "root-marker-only"
 	)
 	retryWake, err := scheduler.ScheduleWake(ctx, WakeRequest{
 		RootScopeID:           root,
 		TargetParentSessionID: parent,
 		ParentTurnID:          turnID,
 		TurnID:                turnID,
-		WakeReason:            ResultsConsumptionRetryWakeReason(turnID),
+		ParentEpisodeID:       episodeID,
+		SettlementID:          settlementIdentity,
+		SettlementCohortID:    settlementIdentity,
+		WakeReason:            ResultsConsumptionRetryWakeReason(turnID, episodeID, settlementIdentity),
 	})
 	require.NoError(t, err)
+	scheduled, err := store.ListWakePending(ctx, WakeFilter{
+		RootScopeID:           root,
+		TargetParentSessionID: parent,
+		UnclaimedOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Len(t, scheduled, 1)
+	require.Equal(t, turnID, scheduled[0].ParentTurnID)
+	require.Equal(t, episodeID, scheduled[0].ParentEpisodeID)
+	require.Equal(t, settlementIdentity, scheduled[0].SettlementID)
+	require.Equal(t, settlementIdentity, scheduled[0].SettlementCohortID)
 
 	modelDeliveries := 0
 	repairs := 0
@@ -260,7 +287,10 @@ func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testin
 			modelDeliveries++
 			return nil
 		},
-		DeliverResultsConsumptionRetry: func(context.Context, string, string, string) error {
+		DeliverResultsConsumptionRetryIdentity: func(_ context.Context, _ string, _ string, gotTurnID, gotEpisodeID, gotSettlementIdentity string) error {
+			require.Equal(t, turnID, gotTurnID)
+			require.Equal(t, episodeID, gotEpisodeID)
+			require.Equal(t, settlementIdentity, gotSettlementIdentity)
 			repairs++
 			return repairErr
 		},
@@ -280,7 +310,10 @@ func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testin
 	require.Len(t, pending, 1, "a failed marker repair must keep its durable retry wake")
 	require.Equal(t, retryWake.WakeID, pending[0].WakeID)
 
-	consumer.DeliverResultsConsumptionRetry = func(context.Context, string, string, string) error {
+	consumer.DeliverResultsConsumptionRetryIdentity = func(_ context.Context, _ string, _ string, gotTurnID, gotEpisodeID, gotSettlementIdentity string) error {
+		require.Equal(t, turnID, gotTurnID)
+		require.Equal(t, episodeID, gotEpisodeID)
+		require.Equal(t, settlementIdentity, gotSettlementIdentity)
 		repairs++
 		return nil
 	}
@@ -306,20 +339,119 @@ func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testin
 	require.Equal(t, "marker_repaired", reason)
 }
 
+func TestWakeConsumer_MarkerOnlyRepairRejectsConflictingSettlementIdentity(t *testing.T) {
+	store := newTestStore(t, "wake-consumer-marker-conflict")
+	ctx := context.Background()
+	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
+	const (
+		parent    = "parent-marker-conflict"
+		turnID    = "turn-marker-conflict"
+		episodeID = "episode-marker-conflict"
+		root      = "root-marker-conflict"
+	)
+	retryWake, err := scheduler.ScheduleWake(ctx, WakeRequest{
+		RootScopeID:           root,
+		TargetParentSessionID: parent,
+		ParentTurnID:          turnID,
+		TurnID:                turnID,
+		ParentEpisodeID:       episodeID,
+		SettlementID:          "settlement-a",
+		SettlementCohortID:    "settlement-b",
+		WakeReason:            ResultsConsumptionRetryWakeReason(turnID, episodeID, "settlement-a"),
+	})
+	require.NoError(t, err)
+
+	repairs := 0
+	consumer := &WakeConsumer{
+		Wakes: scheduler,
+		DeliverResultsConsumptionRetryIdentity: func(context.Context, string, string, string, string, string) error {
+			repairs++
+			return nil
+		},
+	}
+	err = consumer.MaybeWakeParent(ctx, parent, "", root)
+	require.ErrorContains(t, err, "conflicting settlement identities")
+	require.Zero(t, repairs, "an ambiguous identity must not reach the marker callback")
+	pending, err := store.ListWakePending(ctx, WakeFilter{
+		RootScopeID:           root,
+		TargetParentSessionID: parent,
+		UnclaimedOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, retryWake.WakeID, pending[0].WakeID)
+}
+
+func TestAttachResumeSuspensionIdentityBackfillsLifecycleWake(t *testing.T) {
+	parkedAt := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	record := &subagentbatch.TurnSuspension{
+		TurnID:    "turn-lifecycle-only",
+		EpisodeID: "ep-lifecycle-only",
+		ParkedAt:  parkedAt,
+	}
+	resume := &ResumeContext{TurnID: record.TurnID}
+	consumer := &WakeConsumer{Admission: &ResumeAdmissionService{}}
+	consumer.attachResumeSuspensionIdentity(
+		resume,
+		[]WakePending{{WakeID: "wake-lifecycle-only"}},
+		map[string]ResumeAdmissionResult{
+			"wake-lifecycle-only": {Suspension: record},
+		},
+	)
+
+	require.Equal(t, record.EpisodeID, resume.EpisodeID)
+	require.Equal(t, record.SettlementIdentity(), resume.SettlementIdentity)
+	require.Equal(t, parkedAt, resume.ParkedAt)
+	require.Zero(t, resume.SettlementEpoch)
+}
+
+func TestAttachResumeSuspensionIdentityRejectsCoalescedEpisodes(t *testing.T) {
+	first := &subagentbatch.TurnSuspension{
+		TurnID:    "turn-coalesced",
+		EpisodeID: "ep-one",
+		ParkedAt:  time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC),
+	}
+	second := &subagentbatch.TurnSuspension{
+		TurnID:    "turn-coalesced",
+		EpisodeID: "ep-two",
+		ParkedAt:  time.Date(2026, 11, 27, 10, 1, 0, 0, time.UTC),
+	}
+	resume := &ResumeContext{TurnID: first.TurnID}
+	consumer := &WakeConsumer{Admission: &ResumeAdmissionService{}}
+	consumer.attachResumeSuspensionIdentity(
+		resume,
+		[]WakePending{{WakeID: "wake-one"}, {WakeID: "wake-two"}},
+		map[string]ResumeAdmissionResult{
+			"wake-one": {Suspension: first},
+			"wake-two": {Suspension: second},
+		},
+	)
+
+	require.Empty(t, resume.EpisodeID)
+	require.Empty(t, resume.SettlementIdentity)
+	require.True(t, resume.ParkedAt.IsZero())
+	require.Zero(t, resume.SettlementEpoch)
+}
+
 func TestWakeConsumer_AcceptedFenceRetriesMarkerRepairWithoutPrompt(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-accepted-fence-retry")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	const (
-		parent = "parent-accepted-fence"
-		turnID = "turn-accepted-fence"
-		root   = "root-accepted-fence"
+		parent             = "parent-accepted-fence"
+		turnID             = "turn-accepted-fence"
+		episodeID          = "episode-accepted-fence"
+		settlementIdentity = "settlement-accepted-fence"
+		root               = "root-accepted-fence"
 	)
 	require.NoError(t, store.InsertWakePending(ctx, WakePending{
 		WakeID:                "accepted-fence-wake",
 		RootScopeID:           root,
 		TargetParentSessionID: parent,
 		ParentTurnID:          turnID,
+		ParentEpisodeID:       episodeID,
+		SettlementID:          settlementIdentity,
+		SettlementCohortID:    settlementIdentity,
 		WakeReason:            "child.failed",
 		NotifyKey:             "accepted-fence-notify",
 		DeliveryState:         WakeDeliveryStateAccepted,
@@ -339,7 +471,10 @@ func TestWakeConsumer_AcceptedFenceRetriesMarkerRepairWithoutPrompt(t *testing.T
 			modelDeliveries++
 			return nil
 		},
-		DeliverResultsConsumptionRetry: func(context.Context, string, string, string) error {
+		DeliverResultsConsumptionRetryIdentity: func(_ context.Context, _ string, _ string, gotTurnID, gotEpisodeID, gotSettlementIdentity string) error {
+			require.Equal(t, turnID, gotTurnID)
+			require.Equal(t, episodeID, gotEpisodeID)
+			require.Equal(t, settlementIdentity, gotSettlementIdentity)
 			markerRepairs++
 			if markerRepairs == 1 {
 				return repairErr
@@ -403,7 +538,10 @@ func TestWakeConsumer_SubmittingFenceAfterRestartIsNotReplayedOrRepaired(t *test
 			modelDeliveries++
 			return nil
 		},
-		DeliverResultsConsumptionRetry: func(context.Context, string, string, string) error {
+		DeliverResultsConsumptionRetryIdentity: func(_ context.Context, _ string, _ string, gotTurnID, gotEpisodeID, gotSettlementIdentity string) error {
+			require.Equal(t, "turn-submitting-restart", gotTurnID)
+			require.Equal(t, "", gotEpisodeID)
+			require.Equal(t, "", gotSettlementIdentity)
 			markerRepairs++
 			return nil
 		},

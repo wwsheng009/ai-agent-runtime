@@ -62,6 +62,32 @@ describe("interruptSessionTurn（建议 3 cancel 契约）", () => {
     });
   });
 
+  it("保留 parked turn abandon 的真实结果（cancelled=false 不代表无动作）", async () => {
+    respondWith({
+      ok: true,
+      cancelled: false,
+      reason: "parked_turn_abandoned",
+      channel: "session_actor",
+      abandoned_turn_id: "turn-parked",
+      abandoned_batch_ids: ["batch-1"],
+      abandoned_agent_session_ids: ["child-1"],
+      abandoned_team_ids: ["team-1"],
+    });
+
+    const response = await interruptSessionTurn("session-1", {
+      turnId: "turn-parked",
+    });
+
+    expect(response).toMatchObject({
+      cancelled: false,
+      reason: "parked_turn_abandoned",
+      abandoned_turn_id: "turn-parked",
+      abandoned_batch_ids: ["batch-1"],
+      abandoned_agent_session_ids: ["child-1"],
+      abandoned_team_ids: ["team-1"],
+    });
+  });
+
   it("没有回合身份时省略 turn_id（后端语义 = 取消当前在途回合）", async () => {
     await interruptSessionTurn("session-1");
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({
@@ -86,13 +112,13 @@ describe("interruptSessionTurn（建议 3 cancel 契约）", () => {
 
   it("409 turn_mismatch 按错误抛出（调用方据此判断是否需要重发）", async () => {
     respondWith(
-      { error: "turn_id does not match the active turn (turn-10)" },
+      { error: "turn_id does not match the current turn (turn-10)" },
       409,
     );
 
     await expect(
       interruptSessionTurn("session-1", { turnId: "turn-9" }),
-    ).rejects.toThrow(/turn_id does not match the active turn/);
+    ).rejects.toThrow(/turn_id does not match the current turn/);
   });
 });
 
@@ -142,7 +168,7 @@ describe("requestSessionTurnInterrupt（停止按钮 best-effort）", () => {
   });
 
   it("409（回合已换代）不向调用方抛错，返回 null", async () => {
-    respondWith({ error: "turn_id does not match the active turn" }, 409);
+    respondWith({ error: "turn_id does not match the current turn" }, 409);
 
     await expect(
       requestSessionTurnInterrupt("session-1", "turn-9"),

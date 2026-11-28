@@ -1016,22 +1016,39 @@ func (a *SessionActor) FailQuestion(ctx context.Context, questionID string, caus
 
 // Interrupt cancels an active execution.
 func (a *SessionActor) Interrupt(ctx context.Context) error {
+	_, err := a.InterruptTurnWithOutcome(ctx, "")
+	return err
+}
+
+// InterruptWithOutcome cancels an active execution and reports whether a
+// durable parked turn was abandoned instead (or as well). A parked turn has no
+// run, so the public stop path must not equate "no active run" with "nothing
+// happened".
+func (a *SessionActor) InterruptWithOutcome(ctx context.Context) (InterruptOutcome, error) {
+	return a.InterruptTurnWithOutcome(ctx, "")
+}
+
+// InterruptTurnWithOutcome is the target-aware form of InterruptWithOutcome.
+// A non-empty turnID is checked inside the actor command loop against both the
+// active run and the durable parked turn. The actor performs no cancellation or
+// abandon when the target matches neither.
+func (a *SessionActor) InterruptTurnWithOutcome(ctx context.Context, turnID string) (InterruptOutcome, error) {
 	if a == nil {
-		return fmt.Errorf("session actor is nil")
+		return InterruptOutcome{}, fmt.Errorf("session actor is nil")
 	}
 	a.Start()
-	reply := make(chan error, 1)
-	cmd := Interrupt{Ctx: ctx, Reply: reply}
+	reply := make(chan InterruptOutcome, 1)
+	cmd := Interrupt{Ctx: ctx, TurnID: strings.TrimSpace(turnID), Reply: reply}
 	if err := a.send(ctx, cmd); err != nil {
-		return err
+		return InterruptOutcome{}, err
 	}
 	select {
-	case err := <-reply:
-		return err
+	case outcome := <-reply:
+		return outcome, nil
 	case <-a.done:
-		return ErrSessionActorStopped
+		return InterruptOutcome{}, ErrSessionActorStopped
 	case <-ctx.Done():
-		return ctx.Err()
+		return InterruptOutcome{}, ctx.Err()
 	}
 }
 
@@ -1553,11 +1570,21 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	}
 	a.noteRunTriggerOrigin(cmd.TriggerTurnAuto)
 	// 挂起态（§6.12）收到 steer/新输入 ⇒ 起"同一 turn 的新 episode"（AC-P2-7a）。
-	turnID := a.nextTurnID(ctx)
+	turnID, err := a.nextTurnIDChecked(ctx)
+	if err != nil {
+		acceptanceErr = err
+		reply <- SubmitResult{Err: err}
+		return
+	}
 	if cmd.TurnIDSelected != nil {
 		cmd.TurnIDSelected(turnID)
 	}
-	episodeID := a.episodeIDForTurn(ctx, turnID)
+	episodeID, err := a.episodeIDForTurnChecked(ctx, turnID)
+	if err != nil {
+		acceptanceErr = err
+		reply <- SubmitResult{Err: err}
+		return
+	}
 	run := a.claimSessionRun(turnID, nil, reply)
 	run.episodeID = episodeID
 	runCtx := withSessionRunControl(ctx, run)
@@ -1677,8 +1704,16 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 	}
 	a.noteRunTriggerOrigin(false)
 	// 挂起态（§6.12）的 continue/steer 同样落在"同一 turn 的新 episode"上（AC-P2-7a）。
-	turnID := a.nextTurnID(ctx)
-	episodeID := a.episodeIDForTurn(ctx, turnID)
+	turnID, err := a.nextTurnIDChecked(ctx)
+	if err != nil {
+		reply <- SubmitResult{Err: err}
+		return
+	}
+	episodeID, err := a.episodeIDForTurnChecked(ctx, turnID)
+	if err != nil {
+		reply <- SubmitResult{Err: err}
+		return
+	}
 	run := a.claimSessionRun(turnID, cmd.StripMetadataKeys, reply)
 	run.episodeID = episodeID
 	runCtx := withSessionRunControl(ctx, run)
@@ -2001,20 +2036,64 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	if cmd.Reply == nil {
 		return
 	}
+	ctx := cmd.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	targetTurnID := strings.TrimSpace(cmd.TurnID)
+	if targetTurnID != "" {
+		activeTurnID := strings.TrimSpace(a.activeRunTurnID())
+		parkedTurnID, parkedErr := a.suspendedTurnIDState(ctx)
+		parkedTurnID = strings.TrimSpace(parkedTurnID)
+		matchesActive := activeTurnID == targetTurnID
+		matchesParked := parkedTurnID == targetTurnID
+		if activeTurnID != "" && !matchesActive {
+			// A different run is in flight. Stopping a parked identity must not
+			// clobber that live run's state or cancel it accidentally.
+			cmd.Reply <- InterruptOutcome{
+				TurnMismatch:   true,
+				ObservedTurnID: activeTurnID,
+			}
+			return
+		}
+		if parkedErr != nil && !matchesActive && !matchesParked {
+			cmd.Reply <- InterruptOutcome{
+				AbandonError: fmt.Sprintf("resolve parked turn for interrupt: %v", parkedErr),
+			}
+			return
+		}
+		if !matchesActive && !matchesParked {
+			observed := activeTurnID
+			if observed == "" {
+				observed = parkedTurnID
+			}
+			cmd.Reply <- InterruptOutcome{
+				TurnMismatch:   observed != "",
+				ObservedTurnID: observed,
+			}
+			return
+		}
+	}
 	// Capture the parked decision before the state is cleared below. The run
 	// cancellation unblocks the waiter, but it does not resolve the durable
 	// parent notification; this snapshot is the only remaining record of which
 	// request was interrupted.
 	interruptedState := a.stateWithoutToolSurfaces()
-	run := a.interruptActiveSessionRun()
+	run := a.interruptActiveSessionRunForTurn(targetTurnID)
 	// EC-E7 / EC-C5：用户 ESC / interrupt 到达时，挂起 turn（§6.12）必须被放弃：
 	// 级联取消账本 + 清挂起记录。只取消 run 不够 —— 挂起态本身没有 run，记录会
 	// 跨中断存活，下一次提交继续复用旧 turn_id（EC-E1"turn 永不结束"）。
 	// 清理有界（不阻塞中断返回）：预算内没跑完的级联留在 durable 记录上，
 	// 下一次 ESC / 收尾重试（幂等），事件里以 abandon_error 可见。
 	abandonCtx, cancelAbandon := context.WithTimeout(context.Background(), interruptedTurnAbandonBudget)
-	abandonedTurnID, abandonResult, abandonErr := a.abandonSuspendedTurnOnInterrupt(abandonCtx, run)
+	abandonAttemptTurnID, abandonResult, abandonErr := a.abandonSuspendedTurnOnInterrupt(abandonCtx, run, targetTurnID)
 	cancelAbandon()
+	abandonedTurnID := ""
+	if abandonErr == nil && abandonResult != nil && abandonResult.Cleared {
+		// abandoned_turn_id is a success receipt used by UIs to clear the parked
+		// state. A failed cascade keeps the record and must not publish this field.
+		abandonedTurnID = strings.TrimSpace(abandonAttemptTurnID)
+	}
 	_ = a.updateStateConvergent(context.Background(), func(state *RuntimeState) error {
 		state.Status = SessionStopped
 		state.CurrentTurnID = ""
@@ -2029,26 +2108,36 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	payload := map[string]interface{}{
 		"reason": "interrupt",
 	}
+	outcome := InterruptOutcome{
+		ActiveRunCancelled: run != nil,
+		AbandonedTurnID:    strings.TrimSpace(abandonedTurnID),
+	}
 	if run != nil && strings.TrimSpace(run.turnID) != "" {
 		payload["turn_id"] = run.turnID
 	}
 	if abandonedTurnID != "" {
 		payload["abandoned_turn_id"] = abandonedTurnID
+	} else if attempted := strings.TrimSpace(abandonAttemptTurnID); attempted != "" {
+		payload["abandon_attempted_turn_id"] = attempted
 	}
 	if abandonResult != nil {
 		if len(abandonResult.CanceledBatchIDs) > 0 {
 			payload["abandoned_batch_ids"] = abandonResult.CanceledBatchIDs
+			outcome.AbandonedBatchIDs = append([]string(nil), abandonResult.CanceledBatchIDs...)
 		}
 		if len(abandonResult.CanceledAgentSessionIDs) > 0 {
 			payload["abandoned_agent_session_ids"] = abandonResult.CanceledAgentSessionIDs
+			outcome.AbandonedAgentSessionIDs = append([]string(nil), abandonResult.CanceledAgentSessionIDs...)
 		}
 		if len(abandonResult.CanceledTeamIDs) > 0 {
 			payload["abandoned_team_ids"] = abandonResult.CanceledTeamIDs
+			outcome.AbandonedTeamIDs = append([]string(nil), abandonResult.CanceledTeamIDs...)
 		}
 	}
 	if abandonErr != nil {
 		// 放弃失败必须可见（I9 降级），但不得把 interrupt 本身变成失败。
 		payload["abandon_error"] = abandonErr.Error()
+		outcome.AbandonError = abandonErr.Error()
 	}
 	// A4：中断型终态同样尽力带出已产出的部分产物（fail-open、有硬性时间上限，
 	// 见 enrichSessionInterruptedPayload）；存储不可用时行为与原先完全一致。
@@ -2076,7 +2165,7 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 		// cannot strand the public caller indefinitely.
 		a.retireInterruptedSessionRunAfter(run, interruptedRunReplyGrace)
 	}
-	cmd.Reply <- nil
+	cmd.Reply <- outcome
 }
 
 // publishInterruptedPendingResolution closes the durable approval/question
@@ -3765,7 +3854,34 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 	}
 	ctx = withSessionRunControl(ctx, run)
 	if strings.TrimSpace(run.episodeID) == "" {
-		run.episodeID = a.episodeIDForTurn(ctx, turnID)
+		episodeID, err := a.episodeIDForTurnChecked(ctx, turnID)
+		if err != nil {
+			// startSessionRun is also used by approval/batch recovery paths
+			// that have already moved the runtime state to RUNNING.  A durable
+			// suspension read failure must not mint a replacement episode, but
+			// it must not leave a RUNNING state behind after releasing the run
+			// either.  Keep the logical identity in FINALIZING so a later
+			// admission can retry the same turn once the control plane recovers.
+			startupErr := fmt.Errorf("resolve episode for turn %s: %w", turnID, err)
+			if a.sessionRunOwned(run) {
+				_ = a.updateStateConvergent(context.Background(), func(state *RuntimeState) error {
+					if strings.TrimSpace(state.CurrentTurnID) != strings.TrimSpace(turnID) {
+						return nil
+					}
+					state.Status = SessionStopped
+					state.CurrentTurnID = strings.TrimSpace(turnID)
+					state.CurrentEpisodeID = strings.TrimSpace(run.episodeID)
+					state.TurnPhase = ParentTurnPhaseFinalizing
+					state.CurrentRunMeta = nil
+					state.UpdatedAt = time.Now().UTC()
+					return nil
+				})
+			}
+			a.releaseSessionRun(run)
+			run.complete(SubmitResult{Err: startupErr})
+			return
+		}
+		run.episodeID = episodeID
 	}
 	if state := a.stateWithoutToolSurfaces(); state != nil &&
 		strings.TrimSpace(state.CurrentTurnID) == strings.TrimSpace(turnID) &&
@@ -4169,6 +4285,11 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				suspendedTurnID = sequenceGate.SuspendedTurnID
 				suspendedEpisodeID = sequenceGate.SuspendedEpisodeID
 				switch {
+				case sequenceGate.SuspensionUnknown:
+					// The suspension ledger is unreadable. Keep the logical turn
+					// open in FINALIZING; an unreadable ledger is not evidence of
+					// either a parked turn or a terminally empty obligation set.
+					turnPhase = ParentTurnPhaseFinalizing
 				case suspendedTurnID != "":
 					turnPhase = ParentTurnPhaseParked
 				case status == SessionStopped:
@@ -4203,12 +4324,27 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 						return nil
 					}
 					applied = true
-					state.Status = status
-					state.CurrentTurnID = ""
-					state.CurrentEpisodeID = ""
-					state.SuspendedTurnID = suspendedTurnID
-					state.SuspendedEpisodeID = suspendedEpisodeID
-					state.TurnPhase = turnPhase
+					if sequenceGate.SuspensionUnknown {
+						// A run no longer exists after this tail, but its logical
+						// identity must remain retryable until the durable ledger can
+						// be read. Do not clear CurrentTurnID or write a synthetic
+						// SuspendedTurnID here.
+						state.Status = SessionStopped
+						state.CurrentTurnID = turnID
+						if strings.TrimSpace(runEpisodeID) != "" {
+							state.CurrentEpisodeID = runEpisodeID
+						}
+						state.SuspendedTurnID = ""
+						state.SuspendedEpisodeID = ""
+						state.TurnPhase = ParentTurnPhaseFinalizing
+					} else {
+						state.Status = status
+						state.CurrentTurnID = ""
+						state.CurrentEpisodeID = ""
+						state.SuspendedTurnID = suspendedTurnID
+						state.SuspendedEpisodeID = suspendedEpisodeID
+						state.TurnPhase = turnPhase
+					}
 					if finalizedTurnID != "" {
 						state.FinalizedTurnID = finalizedTurnID
 						state.FinalizedEpisodeID = finalizedEpisodeID
@@ -4259,30 +4395,39 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					}
 				}
 			}
-			if publishTerminal && sequenceGate.SequenceAvailable &&
-				(!sequenceGate.SequenceStable || sequenceGate.SequenceAttempts > 1) {
+			if publishTerminal &&
+				((sequenceGate.SequenceAvailable &&
+					(!sequenceGate.SequenceStable || sequenceGate.SequenceAttempts > 1)) ||
+					sequenceGate.SuspensionUnknown) {
 				sequencePayload := map[string]interface{}{
-					"turn_id":         turnID,
-					"episode_id":      runEpisodeID,
-					"stable":          sequenceGate.SequenceStable,
-					"attempts":        sequenceGate.SequenceAttempts,
-					"sequence_before": sequenceGate.SequenceBefore,
-					"sequence_after":  sequenceGate.SequenceAfter,
+					"turn_id":            turnID,
+					"episode_id":         runEpisodeID,
+					"stable":             sequenceGate.SequenceStable,
+					"attempts":           sequenceGate.SequenceAttempts,
+					"sequence_before":    sequenceGate.SequenceBefore,
+					"sequence_after":     sequenceGate.SequenceAfter,
+					"suspension_unknown": sequenceGate.SuspensionUnknown,
 				}
 				if sequenceGate.SequenceError != "" {
 					sequencePayload["error"] = sequenceGate.SequenceError
+				}
+				if sequenceGate.SuspensionError != "" {
+					sequencePayload["suspension_error"] = sequenceGate.SuspensionError
 				}
 				a.publish(runtimeevents.Event{
 					Type:      EventParentTurnFinalizationSequenceRetry,
 					SessionID: a.id,
 					Payload:   sequencePayload,
 				})
-				if !sequenceGate.SequenceStable && suspendedTurnID == "" {
+				if sequenceGate.SuspensionUnknown {
+					logpkg.Warnf("parent turn finalization deferred: session=%s turn=%s episode=%s suspension_error=%s",
+						a.id, turnID, runEpisodeID, sequenceGate.SuspensionError)
+				} else if !sequenceGate.SequenceStable && suspendedTurnID == "" {
 					logpkg.Warnf("parent turn finalization sequence remained unstable: session=%s turn=%s episode=%s attempts=%d before=%d after=%d error=%s; no required suspension was materialized",
 						a.id, turnID, runEpisodeID, sequenceGate.SequenceAttempts, sequenceGate.SequenceBefore, sequenceGate.SequenceAfter, sequenceGate.SequenceError)
 				}
 			}
-			if publishTerminal && announcePhase {
+			if publishTerminal && announcePhase && turnPhase != ParentTurnPhaseFinalizing {
 				payload := map[string]interface{}{
 					"turn_id":    turnID,
 					"episode_id": runEpisodeID,
@@ -5626,7 +5771,11 @@ func (a *SessionActor) resumePendingBatchAfterCurrentResult(ctx context.Context,
 	if turnID == "" {
 		// 审批/问答恢复也是一次 resume：挂起态（§6.12）下必须落回同一 turn，
 		// 其余情况由 nextTurnID 新开 turn（与 submit/continue 同一口径，AC-P2-7a）。
-		turnID = a.nextTurnID(ctx)
+		selectedTurnID, err := a.nextTurnIDChecked(ctx)
+		if err != nil {
+			return err
+		}
+		turnID = selectedTurnID
 	}
 	run := a.claimSessionRun(turnID, nil, nil)
 	runCtx := withSessionRunControl(ctx, run)
@@ -6168,11 +6317,22 @@ func (a *SessionActor) abandonSessionRun(run *sessionRunControl, source string) 
 }
 
 func (a *SessionActor) interruptActiveSessionRun() *sessionRunControl {
+	return a.interruptActiveSessionRunForTurn("")
+}
+
+// interruptActiveSessionRunForTurn cancels the active run only when its turn
+// identity matches target. An empty target keeps the historical "cancel
+// whatever is active" behavior used by untargeted stop/ESC paths.
+func (a *SessionActor) interruptActiveSessionRunForTurn(target string) *sessionRunControl {
 	if a == nil {
 		return nil
 	}
+	target = strings.TrimSpace(target)
 	a.mu.Lock()
 	run := a.activeRun
+	if run != nil && target != "" && strings.TrimSpace(run.turnID) != target {
+		run = nil
+	}
 	var (
 		cancel      context.CancelFunc
 		cancelCause context.CancelCauseFunc
@@ -6193,6 +6353,15 @@ func (a *SessionActor) interruptActiveSessionRun() *sessionRunControl {
 		a.noteProgress("interrupt")
 	}
 	return run
+}
+
+func (a *SessionActor) activeRunTurnID() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return sessionRunTurnID(a.activeRun)
 }
 
 // MarkUserInterrupt 以「用户中断」语义同步取消当前活动 run：标记 run.interrupted

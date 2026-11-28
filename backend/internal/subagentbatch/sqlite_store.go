@@ -33,7 +33,8 @@ type sqliteBatchStore struct {
 }
 
 var _ BatchStore = (*sqliteBatchStore)(nil)
-var _ TurnResultsConsumptionStore = (*sqliteBatchStore)(nil)
+var _ TurnResultsConsumptionCASStore = (*sqliteBatchStore)(nil)
+var _ TurnSuspensionSettlementStore = (*sqliteBatchStore)(nil)
 
 var batchMigrations = []migrate.Migration{
 	{
@@ -162,6 +163,28 @@ CREATE INDEX IF NOT EXISTS idx_turn_suspensions_episode
 		UpSQL: `
 ALTER TABLE turn_suspensions ADD COLUMN results_consumed INTEGER NOT NULL DEFAULT 0;
 UPDATE turn_suspensions SET results_consumed = 1;
+`,
+	},
+	{
+		Version: 6,
+		Name:    "turn_suspension_settlement_retry_epoch",
+		// SettlementEpoch isolates one settlement notification from a later
+		// settlement of the same park episode or a bounded unconsumed-result
+		// retry. ResultsRetryCount caps the automatic re-wake budget.
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN settlement_epoch INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE turn_suspensions ADD COLUMN results_retry_count INTEGER NOT NULL DEFAULT 0;
+`,
+	},
+	{
+		Version: 7,
+		Name:    "turn_suspension_version",
+		// Optimistic concurrency token for cross-process park/merge writes.
+		// The in-process mutation lock still serializes normal host activity;
+		// this column lets a stale writer fail closed instead of overwriting a
+		// newer obligation set.
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
 `,
 	},
 }
@@ -577,6 +600,22 @@ func (s *sqliteBatchStore) PruneTerminalBatches(ctx context.Context, olderThan t
 		SELECT batch_id FROM subagent_batches
 		WHERE finished_at IS NOT NULL AND finished_at < ?
 		  AND status IN (`+strings.Join(placeholders, ",")+`)
+		  AND NOT EXISTS (
+			SELECT 1 FROM turn_suspensions ts
+			WHERE (
+				json_valid(ts.obligation_ids_json)
+				AND EXISTS (
+					SELECT 1 FROM json_each(ts.obligation_ids_json) obligation
+					WHERE obligation.value = subagent_batches.batch_id
+				)
+			) OR (
+				json_valid(ts.resume_queue_json)
+				AND EXISTS (
+					SELECT 1 FROM json_each(ts.resume_queue_json) queued
+					WHERE queued.value = subagent_batches.batch_id
+				)
+			)
+		  )
 		ORDER BY finished_at ASC
 		LIMIT ?`, args...)
 	if err != nil {

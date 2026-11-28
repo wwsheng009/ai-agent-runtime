@@ -141,6 +141,12 @@ type ResumeContext struct {
 	TurnID          string `json:"turn_id,omitempty"`
 	ParentSessionID string `json:"session_id,omitempty"`
 	RootScopeID     string `json:"root_scope_id,omitempty"`
+	EpisodeID       string `json:"episode_id,omitempty"`
+	// SettlementIdentity fences post-acceptance result receipts to the exact
+	// parked result segment that was projected into this resume prompt.
+	SettlementIdentity string    `json:"settlement_identity,omitempty"`
+	ParkedAt           time.Time `json:"parked_at,omitempty"`
+	SettlementEpoch    int       `json:"settlement_epoch,omitempty"`
 	// WakeReasons lists the wake reasons that claimed this resume (bounded,
 	// deduped). It only shapes the prompt wording — the join verdict itself
 	// always comes from the ledger projection.
@@ -208,6 +214,12 @@ type ResumeContextRequest struct {
 	// TurnID is the wake's turn hint; the resumed turn keeps this identity
 	// (I3: resume 复用同一 turn_id).
 	TurnID string
+	// ParentEpisodeID binds the projection to the logical parked episode. It is
+	// copied from the wake and never upgraded from the current suspension.
+	ParentEpisodeID string
+	// SettlementIdentity is the exact park/settlement segment carried by the
+	// wake. Empty means this wake is not allowed to close a synthesis gate.
+	SettlementIdentity string
 	// Digest is the claimed lifecycle digest (may be nil for a pure
 	// progress/deadline resume).
 	Digest *Digest
@@ -223,12 +235,14 @@ type ResumeContextRequest struct {
 func BuildResumeContext(ctx context.Context, source ObligationSource, progress ProgressSource, req ResumeContextRequest) *ResumeContext {
 	budget := req.Budget.withDefaults()
 	rc := &ResumeContext{
-		TurnID:          strings.TrimSpace(req.TurnID),
-		ParentSessionID: strings.TrimSpace(req.ParentSessionID),
-		RootScopeID:     strings.TrimSpace(req.RootScopeID),
-		PendingCount:    -1,
-		Status:          "unknown",
-		budget:          budget,
+		TurnID:             strings.TrimSpace(req.TurnID),
+		ParentSessionID:    strings.TrimSpace(req.ParentSessionID),
+		RootScopeID:        strings.TrimSpace(req.RootScopeID),
+		EpisodeID:          strings.TrimSpace(req.ParentEpisodeID),
+		SettlementIdentity: strings.TrimSpace(req.SettlementIdentity),
+		PendingCount:       -1,
+		Status:             "unknown",
+		budget:             budget,
 	}
 	rc.WakeReasons = normalizeResumeWakeReasons(req.WakeReasons)
 	if req.Digest != nil {

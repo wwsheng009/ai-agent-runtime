@@ -13,11 +13,10 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
-// TestSweepSettledParkedTurnsClearsOrphanAndResumes 是 CLI
-// TestSweepSettledParkedTurnsClearsOrphanAndResumes 的 API 侧对等：对账清扫必须
-// 清掉义务已全终态的孤儿挂起记录、保留运行中记录，并留下结算 wake（父会话不可
-// 运行时保持 durable）。
-func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
+// TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake is the API-side
+// recovery boundary: the sweep schedules a wake for a settled orphan but
+// retains its suspension until the parent run-end path confirms execution.
+func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 	handler, store := newAPISupervisionBudgetTestHandler(t, "api-parked-sweep")
 	batches := newAPISupervisionBatchStore(t)
 	handler.SetSubagentBatchStore(batches)
@@ -49,14 +48,14 @@ func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        "turn_orphan",
+		EpisodeID:     "ep_orphan",
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch_orphan"},
 		ResumeQueue:   []string{"batch_orphan"},
 		ParkedAt:      now,
 	}))
-	marker := batches.(subagentbatch.TurnResultsConsumptionStore)
-	require.NoError(t, marker.MarkTurnResultsConsumed(ctx, sessionID, "turn_orphan"))
+	markParkedResultsConsumedForTest(t, batches, sessionID, "turn_orphan")
 
 	_, err = batches.CreateBatch(ctx, &subagentbatch.SubagentBatch{
 		BatchID:         "batch_live",
@@ -83,12 +82,13 @@ func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, outcome.Supported)
 	require.Equal(t, 2, outcome.Scanned)
-	require.Equal(t, 1, outcome.Cleared)
+	require.Zero(t, outcome.Cleared)
+	require.Equal(t, 1, outcome.Retained)
 	require.Zero(t, outcome.Failed)
 
 	_, orphanOK, err := batches.GetTurnSuspension(ctx, sessionID, "turn_orphan")
 	require.NoError(t, err)
-	require.False(t, orphanOK, "a terminal orphan record must be swept")
+	require.True(t, orphanOK, "a terminal orphan record must remain until parent run-end")
 	_, liveOK, err := batches.GetTurnSuspension(ctx, sessionID, "turn_live")
 	require.NoError(t, err)
 	require.True(t, liveOK, "a still-running obligation keeps its record")
@@ -109,13 +109,7 @@ func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, resumed, 1, "the sweep must announce the settled closure exactly once")
-	require.Equal(t, "obligations_settled", resumed[0].Payload["resume_reason"])
-	require.Equal(t, true, resumed[0].Payload["child_results_available"])
-	require.Equal(t, true, resumed[0].Payload["results_consumed"])
-	require.Equal(t, true, resumed[0].Payload["sweep"])
-	require.True(t, runtimeevents.ProducerPersistedEvent(resumed[0]),
-		"the sweep closure event must carry a seq so it lands in the runtime-events audit")
+	require.Empty(t, resumed, "the sweep must not announce a resume before the parent run executes")
 }
 
 func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
@@ -171,4 +165,29 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 		}
 	}
 	require.True(t, settled, "the unconsumed record must leave a retry wake")
+}
+
+func markParkedResultsConsumedForTest(
+	t *testing.T,
+	store subagentbatch.BatchStore,
+	sessionID, turnID string,
+) {
+	t.Helper()
+	ctx := context.Background()
+	record, ok, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, record)
+	cas, ok := store.(subagentbatch.TurnResultsConsumptionCASStore)
+	require.True(t, ok)
+	matched, err := cas.MarkTurnResultsConsumedIfMatch(
+		ctx,
+		sessionID,
+		turnID,
+		record.EpisodeID,
+		record.ParkedAt,
+		record.SettlementEpoch,
+	)
+	require.NoError(t, err)
+	require.True(t, matched)
 }

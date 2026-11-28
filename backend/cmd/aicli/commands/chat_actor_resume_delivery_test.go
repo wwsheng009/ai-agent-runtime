@@ -19,8 +19,15 @@ type localMarkerFailureBatchStore struct {
 	err error
 }
 
-func (s localMarkerFailureBatchStore) MarkTurnResultsConsumed(context.Context, string, string) error {
-	return s.err
+func (s localMarkerFailureBatchStore) MarkTurnResultsConsumedIfMatch(
+	context.Context,
+	string,
+	string,
+	string,
+	time.Time,
+	int,
+) (bool, error) {
+	return false, s.err
 }
 
 // TestLocalHostWiresResumeDelivery 守护 G2 的宿主接线（缺口就是"能力在包内、
@@ -47,17 +54,32 @@ func TestLocalHostMarksTurnResultsConsumed(t *testing.T) {
 	const (
 		parentSessionID = "parent-results-consumed"
 		turnID          = "turn-results-consumed"
+		episodeID       = "episode-results-consumed"
 	)
+	parkedAt := time.Now().UTC().Truncate(time.Microsecond)
 	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        turnID,
+		EpisodeID:     episodeID,
 		SessionID:     parentSessionID,
 		RootScopeID:   parentSessionID,
 		ObligationIDs: []string{"batch-results-consumed"},
+		ParkedAt:      parkedAt,
 	}))
 
-	host.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID)
-
 	record, ok, err := host.SubagentBatches.GetTurnSuspension(ctx, parentSessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, record)
+	require.NotEmpty(t, record.SettlementIdentity())
+	require.NoError(t, host.markLocalTurnResultsConsumed(
+		ctx,
+		parentSessionID,
+		turnID,
+		episodeID,
+		record.SettlementIdentity(),
+	))
+
+	record, ok, err = host.SubagentBatches.GetTurnSuspension(ctx, parentSessionID, turnID)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.True(t, record.ResultsConsumed)
@@ -72,18 +94,32 @@ func TestLocalHostMarkerFailureIsReturnedWithoutClosingGate(t *testing.T) {
 	const (
 		parentSessionID = "parent-marker-failure"
 		turnID          = "turn-marker-failure"
+		episodeID       = "episode-marker-failure"
 	)
+	parkedAt := time.Now().UTC().Truncate(time.Microsecond)
 	require.NoError(t, baseStore.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        turnID,
+		EpisodeID:     episodeID,
 		SessionID:     parentSessionID,
 		RootScopeID:   parentSessionID,
 		ObligationIDs: []string{"batch-marker-failure"},
+		ParkedAt:      parkedAt,
 	}))
 
-	err := host.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID)
+	record, ok, err := baseStore.GetTurnSuspension(ctx, parentSessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, record)
+	err = host.markLocalTurnResultsConsumed(
+		ctx,
+		parentSessionID,
+		turnID,
+		episodeID,
+		record.SettlementIdentity(),
+	)
 	require.ErrorIs(t, err, markerErr)
 
-	record, ok, err := baseStore.GetTurnSuspension(ctx, parentSessionID, turnID)
+	record, ok, err = baseStore.GetTurnSuspension(ctx, parentSessionID, turnID)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.False(t, record.ResultsConsumed, "a failed marker write must keep the durable gate open")

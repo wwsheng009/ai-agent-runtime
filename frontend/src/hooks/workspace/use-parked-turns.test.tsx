@@ -70,12 +70,14 @@ function resumed(sessionId: string): SessionRuntimeEvent {
 
 function Harness({
   sessionId,
+  initialParkedTurn,
   onSnapshot,
 }: {
   sessionId?: string;
+  initialParkedTurn?: ParkedTurnSnapshot | null;
   onSnapshot: (snapshot: HookSnapshot) => void;
 }) {
-  const snapshot = useParkedTurns({ sessionId });
+  const snapshot = useParkedTurns({ sessionId, initialParkedTurn });
   onSnapshot(snapshot);
   return null;
 }
@@ -97,12 +99,16 @@ describe("useParkedTurns", () => {
     delete (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  function renderHook(sessionId: string | undefined) {
+  function renderHook(
+    sessionId: string | undefined,
+    initialParkedTurn: ParkedTurnSnapshot | null = null,
+  ) {
     let latest: HookSnapshot | null = null;
     act(() => {
       root.render(
         <Harness
           sessionId={sessionId}
+          initialParkedTurn={initialParkedTurn}
           onSnapshot={(snapshot) => {
             latest = snapshot;
           }}
@@ -128,6 +134,20 @@ describe("useParkedTurns", () => {
 
     expect(hook.current().parkedTurn?.obligationCount).toBe(5);
     expect(hook.current().parkedTurn?.sessionId).toBe("sess-1");
+  });
+
+  it("从 durable parked snapshot 水合（reload / 后台会话未见证事件）", () => {
+    const hook = renderHook("sess-hydrate", {
+      sessionId: "sess-hydrate",
+      turnId: "turn-hydrate",
+      batchId: "",
+      obligationCount: 4,
+      resumeQueueCount: 1,
+      parkedAt: "2026-11-27T08:00:00Z",
+    });
+
+    expect(hook.current().parkedTurn?.turnId).toBe("turn-hydrate");
+    expect(hook.current().parkedTurn?.obligationCount).toBe(4);
   });
 
   it("收到同一会话的 turn.resumed 后清除", () => {

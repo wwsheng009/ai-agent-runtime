@@ -20,6 +20,7 @@
 import type {
   RuntimeSessionActiveTurn,
   RuntimeSessionApproval,
+  RuntimeParkedTurnSnapshot,
   RuntimeSessionQuestion,
   RuntimeSessionSnapshot,
   RuntimeSessionState,
@@ -65,6 +66,32 @@ function pickNumber(record: RawRecord, ...keys: string[]): number {
     }
   }
   return 0;
+}
+
+function pickOptionalBoolean(
+  record: RawRecord,
+  ...keys: string[]
+): boolean | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "boolean") {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function pickOptionalNumber(
+  record: RawRecord,
+  ...keys: string[]
+): number | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return undefined;
 }
 
 function pickStringArray(record: RawRecord, ...keys: string[]): string[] {
@@ -202,6 +229,59 @@ export function normalizeSessionRuntimeActiveTurn(
   };
 }
 
+export function normalizeRuntimeParkedTurn(
+  raw: unknown,
+): RuntimeParkedTurnSnapshot | null {
+  const record = asRecord(raw);
+  if (!record) {
+    return null;
+  }
+  const sessionId = pickString(record, "session_id", "sessionId");
+  const turnId = pickString(record, "turn_id", "turnId");
+  if (!sessionId || !turnId) {
+    return null;
+  }
+  const resultsConsumed = pickOptionalBoolean(
+    record,
+    "results_consumed",
+    "resultsConsumed",
+  );
+  const resultsRetryCount = pickOptionalNumber(
+    record,
+    "results_retry_count",
+    "resultsRetryCount",
+  );
+  const resultsRetryLimit = pickOptionalNumber(
+    record,
+    "results_retry_limit",
+    "resultsRetryLimit",
+  );
+  const resultsRetryExhausted = pickOptionalBoolean(
+    record,
+    "results_retry_exhausted",
+    "resultsRetryExhausted",
+  );
+  return {
+    sessionId,
+    turnId,
+    ...(pickOptionalString(record, "episode_id", "episodeId")
+      ? { episodeId: pickString(record, "episode_id", "episodeId") }
+      : {}),
+    obligationCount: pickNumber(record, "obligation_count", "obligationCount"),
+    resumeQueueCount: pickNumber(record, "resume_queue_count", "resumeQueueCount"),
+    ...(resultsConsumed !== undefined ? { resultsConsumed } : {}),
+    ...(resultsRetryCount !== undefined ? { resultsRetryCount } : {}),
+    ...(resultsRetryLimit !== undefined ? { resultsRetryLimit } : {}),
+    ...(resultsRetryExhausted !== undefined ? { resultsRetryExhausted } : {}),
+    ...(pickOptionalString(record, "parked_at", "parkedAt")
+      ? { parkedAt: pickString(record, "parked_at", "parkedAt") }
+      : {}),
+    ...(pickOptionalString(record, "updated_at", "updatedAt")
+      ? { updatedAt: pickString(record, "updated_at", "updatedAt") }
+      : {}),
+  };
+}
+
 export function normalizeSessionRuntimeSnapshot(
   raw: unknown,
 ): RuntimeSessionSnapshot | null {
@@ -213,15 +293,19 @@ export function normalizeSessionRuntimeSnapshot(
   const activeTurn = normalizeSessionRuntimeActiveTurn(
     record.active_turn ?? record.activeTurn,
   );
+  const parkedTurn = normalizeRuntimeParkedTurn(
+    record.parked_turn ?? record.parkedTurn,
+  );
   // 既无 durable state 又无在途回合 = 显式空态（旧后端只有这一种形态）；
   // 只有 active_turn 的响应（web 会话 + 在途回合）是有效快照，刷新续传依赖它。
-  if (!state && !activeTurn) {
+  if (!state && !activeTurn && !parkedTurn) {
     return null;
   }
   const executionRoute =
     asRecord(record.execution_route) ?? asRecord(record.executionRoute);
   return {
     state,
+    ...(parkedTurn ? { parkedTurn } : {}),
     activeTurn,
     ...(executionRoute ? { executionRoute } : {}),
   };
@@ -247,6 +331,8 @@ export function isEmptySessionRuntimeSnapshot(raw: unknown): boolean {
     return false;
   }
   return (
+    normalizeRuntimeParkedTurn(record.parked_turn ?? record.parkedTurn) ===
+      null &&
     normalizeSessionRuntimeActiveTurn(
       record.active_turn ?? record.activeTurn,
     ) === null

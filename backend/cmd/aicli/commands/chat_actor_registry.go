@@ -823,6 +823,12 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 	if parentToolCallID := strings.TrimSpace(args.ParentToolCallID); parentToolCallID != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextParentToolCallID, parentToolCallID)
 	}
+	if turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx)); turnID != "" {
+		childSession.SetContext(toolbroker.AgentSessionContextParentTurnID, turnID)
+	}
+	if episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx)); episodeID != "" {
+		childSession.SetContext(toolbroker.AgentSessionContextParentEpisodeID, episodeID)
+	}
 	childSession.SetContext(toolbroker.AgentSessionContextRootSessionID, localAgentRootSessionID(parentSession, parentSessionID))
 	childSession.SetContext(toolbroker.AgentSessionContextPath, localAgentChildPath(parentSession, sessionID))
 	childSession.SetContext(toolbroker.AgentSessionContextDepth, childDepth)
@@ -1430,9 +1436,13 @@ func localChildEventMetaFor(childSession *runtimechat.Session) localChildEventMe
 // 一致。所有写入都设计为幂等——registry close 只动 active 行、completion 投影按
 // subject 版本 upsert、mailbox 以确定性 message id 去重——因此重放不会重复记账
 // （父侧 subagent.completed 镜像事件由调用方的"已投影"闸门保证不重复）。
-func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, parentSessionID string, childSession *runtimechat.Session, event runtimeevents.Event, meta localChildEventMeta, replay bool) {
+//
+// 返回值表示控制面是否已收敛到「completion mailbox 已持久化 + lifecycle
+// projection/wake 已完成或被 durable deferred」。mailbox 写入失败时必须停止，
+// 不能让后续 projection/wake 把一个尚未可读的结果标记成已完成。
+func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, parentSessionID string, childSession *runtimechat.Session, event runtimeevents.Event, meta localChildEventMeta, replay bool) bool {
 	if r == nil || r.Host == nil || childSession == nil {
-		return
+		return false
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -1440,7 +1450,7 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	parentSessionID = strings.TrimSpace(parentSessionID)
 	childSessionID := strings.TrimSpace(childSession.ID)
 	if parentSessionID == "" || childSessionID == "" {
-		return
+		return false
 	}
 	eventType := strings.TrimSpace(event.Type)
 	if eventType == "" {
@@ -1484,13 +1494,9 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 		}
 	}
 	usageanalytics.NormalizeSubagentCompletionPayload(payload, localAgentCompletionStatus(event))
-	if store := r.localAgentRegistryStore(); store != nil && childPath != "" {
-		rootSessionID := localAgentRootSessionID(childSession, parentSessionID)
-		if _, closeErr := store.CloseAgentControlAgentSubtree(ctx, rootSessionID, childPath, time.Now().UTC()); closeErr != nil {
-			payload["lifecycle_close_error"] = closeErr.Error()
-		}
-	}
-	r.projectLocalAgentCompletion(ctx, parentSessionID, childSessionID, localAgentCompletionStatus(event), eventType)
+	// The result mailbox is the first durable acceptance point. In particular,
+	// do not let a live actor fallback or a bus-only event make the parent
+	// runnable before the completion can be recovered after a restart.
 	// Keep worktree after completion so parent can apply/discard explicitly.
 	// subagent_close still cleans remaining worktrees.
 	annotateLocalSpawnWorktreeCompletion(ctx, r, childSession, payload)
@@ -1498,7 +1504,24 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	// batch 路径在分析侧同字段可查）。
 	copyLocalSpawnReceiptToPayload(childSession, payload)
 	completionMessage, mailboxErr := r.deliverSubagentCompletionMailbox(ctx, parentSessionID, childSessionID, childPath, childType, eventType, payload)
-	payload = toolbroker.AnnotateSubagentCompletionDisplayMirror(payload, completionMessage, mailboxErr)
+	if mailboxErr != nil {
+		logpkg.Warnf("local child completion mailbox persistence failed: parent=%s child=%s: %v", parentSessionID, childSessionID, mailboxErr)
+		return false
+	}
+	if store := r.localAgentRegistryStore(); store != nil && childPath != "" {
+		rootSessionID := localAgentRootSessionID(childSession, parentSessionID)
+		if _, closeErr := store.CloseAgentControlAgentSubtree(ctx, rootSessionID, childPath, time.Now().UTC()); closeErr != nil {
+			payload["lifecycle_close_error"] = closeErr.Error()
+		}
+	}
+	payload = toolbroker.AnnotateSubagentCompletionDisplayMirror(payload, completionMessage, nil)
+	// The registry close is only a lifecycle projection; the mailbox above is
+	// deliberately written first so a retry can always find the child result.
+	completionIdentity := localAgentCompletionIdentity(childSession, event)
+	if projectErr := r.projectLocalAgentCompletion(ctx, parentSessionID, childSessionID, localAgentCompletionStatus(event), eventType, completionIdentity); projectErr != nil {
+		logpkg.Warnf("local child completion supervision projection will be retried: parent=%s child=%s: %v", parentSessionID, childSessionID, projectErr)
+		return false
+	}
 	// 启动重放只收敛 durable 账本：用户 hook 是 live 副作用，重放不得二次触发。
 	if !replay {
 		r.dispatchLocalAgentHook(runtimehooks.EventSubagentStop, cloneRuntimeEventPayload(payload))
@@ -1519,26 +1542,42 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 			mirrored.Payload = map[string]interface{}{}
 		}
 		mirrored.Payload["seq"] = seq
+	} else {
+		// The mailbox and lifecycle projection are already durable, so a
+		// display-mirror append failure must not roll back the safe completion
+		// or cause a second wake attempt on replay.
+		logpkg.Warnf("local child completion display mirror append failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
 	}
 	r.Host.EventBus.Publish(mirrored)
+	return true
 }
 
 // projectLocalAgentCompletion mirrors the API host bridge. It never turns an
 // otherwise successful completion/mailbox delivery into a runtime failure.
-func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, parentSessionID, childSessionID, status, sourceEventType string) {
+func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, parentSessionID, childSessionID, status, sourceEventType string, identities ...supervision.AgentCompletionIdentity) error {
 	if r == nil || r.Host == nil || r.Host.Supervision == nil || r.Host.Supervision.Store == nil {
-		return
+		return nil
+	}
+	var identity supervision.AgentCompletionIdentity
+	if len(identities) > 0 {
+		identity = identities[0]
 	}
 	rootScopeID := strings.TrimSpace(parentSessionID)
 	if r.Host.SessionStore != nil {
 		if session, err := r.loadLocalAgentSessionMetadata(ctx, childSessionID); err == nil && session != nil {
 			rootScopeID = localAgentRootSessionID(session, parentSessionID)
+			if turnID := localSessionContextString(session, toolbroker.AgentSessionContextParentTurnID); turnID != "" {
+				identity.ParentTurnID = turnID
+			}
+			if episodeID := localSessionContextString(session, toolbroker.AgentSessionContextParentEpisodeID); episodeID != "" {
+				identity.ParentEpisodeID = episodeID
+			}
 		}
 	}
 	if rootScopeID == "" {
-		return
+		return nil
 	}
-	notification, projectErr := supervision.ProjectAgentCompletion(
+	notification, projectErr := supervision.ProjectAgentCompletionWithIdentity(
 		ctx,
 		r.Host.Supervision.Store,
 		r.Host.Supervision.Wakes,
@@ -1547,15 +1586,21 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 		childSessionID,
 		status,
 		sourceEventType,
+		identity,
 	)
-	if projectErr == nil && !supervision.LifecycleWakeScheduled(notification) {
+	if projectErr != nil {
+		return projectErr
+	}
+	var settlementErr error
+	if !supervision.LifecycleWakeScheduled(notification) &&
+		!(notification.Severity == supervision.SeverityCritical && !notification.ActionRequired()) {
 		// 成功（info/closed）终态不排生命周期 wake（projection 只在 critical +
 		// action_required 时排），而结算谓词只在 run 结束跑：没有这一笔，
 		// "全部义务成功"的挂起 turn 会永久停放，与 subagent_spawn 的
 		// "auto-resumes it on the child's terminal event" 契约相悖。
 		// 结清判定以 durable 账本为准（ListTurnSuspensions + settle 谓词），
 		// 不依赖派生缓存；排出的 wake 由下面的 wakeSupervisedParent 立即排空。
-		_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
+		_, settlementErr = supervision.ScheduleSettledTurnWakeWithResolvers(
 			ctx,
 			r.Host.SubagentBatches,
 			r.Host.obligationResolvers(),
@@ -1567,7 +1612,43 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 	// P2 closure: a critical completion must be able to start a parent turn
 	// without an explicit wait. If the parent is still busy the wake stays
 	// durable and the parent turn-end subscription drains it (doc 6.5).
-	_ = r.Host.wakeSupervisedParent(ctx, parentSessionID, rootScopeID)
+	wakeErr := r.Host.wakeSupervisedParent(ctx, parentSessionID, rootScopeID)
+	if stderrors.Is(wakeErr, supervision.ErrWakeParentBusy) ||
+		stderrors.Is(wakeErr, supervision.ErrWakeRateLimited) {
+		// Busy/rate-limited are durable deferrals, not a failed completion.
+		// The wake remains pending for the next runnable point/self-check.
+		wakeErr = nil
+	}
+	return stderrors.Join(settlementErr, wakeErr)
+}
+
+// localAgentCompletionIdentity binds a terminal child event to the parent
+// turn/episode snapshot stored on the child session and gives the notification
+// a per-terminal-event identity. A resumed child session that later terminates
+// again must not reuse the first completion's notification row / wake key.
+func localAgentCompletionIdentity(childSession *runtimechat.Session, event runtimeevents.Event) supervision.AgentCompletionIdentity {
+	return supervision.AgentCompletionIdentity{
+		ParentTurnID:    localSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID),
+		ParentEpisodeID: localSessionContextString(childSession, toolbroker.AgentSessionContextParentEpisodeID),
+		TerminalEventID: completionTerminalEventID(event),
+	}
+}
+
+func completionTerminalEventID(event runtimeevents.Event) string {
+	traceID := strings.TrimSpace(event.TraceID)
+	if traceID != "" && !event.Timestamp.IsZero() {
+		return "trace:" + traceID + "|at:" + event.Timestamp.UTC().Format(time.RFC3339Nano)
+	}
+	if traceID != "" {
+		// Trace id is stable across the live bus event and the durable replay;
+		// list/replay may additionally inject payload.seq, which the live event
+		// does not necessarily carry.
+		return "trace:" + traceID
+	}
+	if !event.Timestamp.IsZero() {
+		return "at:" + event.Timestamp.UTC().Format(time.RFC3339Nano)
+	}
+	return "type:" + strings.TrimSpace(event.Type)
 }
 
 // projectLocalAgentApproval mirrors the API host P0-2 bridge: a child
@@ -1697,7 +1778,7 @@ func (r *localActorRegistry) deliverSubagentCompletionMailbox(ctx context.Contex
 		return team.MailMessage{}, nil
 	}
 	message := toolbroker.BuildSubagentCompletionMailboxMessage(parentSessionID, childSessionID, childPath, childType, sourceEventType, payload)
-	err := runtimechat.DeliverMailboxEventFirst(ctx, r.Host.EventStore, r.Host.EventBus, r.deliverMailboxToActor, parentSessionID, message)
+	_, err := runtimechat.DeliverMailboxEventFirstDurable(ctx, r.Host.EventStore, r.Host.EventBus, parentSessionID, message)
 	return message, err
 }
 
@@ -2847,6 +2928,9 @@ func (r *localActorRegistry) deliverAgentMessage(ctx context.Context, fromSessio
 	if err := r.ensureSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
+	if trigger {
+		r.bindLocalChildParentTurn(ctx, sessionID)
+	}
 	delivered := false
 	triggered := false
 	queued := false
@@ -2990,7 +3074,56 @@ func (r *localActorRegistry) parkTriggeredChildObligation(ctx context.Context, c
 	if record.IsTeamTeammate() {
 		return
 	}
-	r.Host.parkLocalAgentChildObligation(ctx, callerSessionID, targetSessionID)
+	r.Host.markLocalAgentChildRunning(ctx, callerSessionID, targetSessionID)
+	r.Host.parkLocalAgentChildObligationWithRestart(ctx, callerSessionID, targetSessionID, true)
+}
+
+// bindLocalChildParentTurn snapshots the caller's logical turn/episode onto the
+// target child session before a triggered follow-up/input run starts. Completion
+// projection can then route the terminal notification back to the exact parked
+// episode instead of scanning every suspension by child id, and the terminal
+// notification identity stays unique across child-session reuse.
+func (r *localActorRegistry) bindLocalChildParentTurn(ctx context.Context, childSessionID string) {
+	if r == nil || r.Host == nil || r.Host.SessionStore == nil {
+		return
+	}
+	turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx))
+	episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx))
+	if turnID == "" && episodeID == "" {
+		return
+	}
+	childSessionID = strings.TrimSpace(childSessionID)
+	if childSessionID == "" {
+		return
+	}
+	session, err := r.loadLocalAgentSessionMetadata(ctx, childSessionID)
+	if err != nil || session == nil {
+		return
+	}
+	changed := false
+	if turnID != "" && strings.TrimSpace(localSessionContextString(session, toolbroker.AgentSessionContextParentTurnID)) != turnID {
+		session.SetContext(toolbroker.AgentSessionContextParentTurnID, turnID)
+		changed = true
+	}
+	if episodeID != "" && strings.TrimSpace(localSessionContextString(session, toolbroker.AgentSessionContextParentEpisodeID)) != episodeID {
+		session.SetContext(toolbroker.AgentSessionContextParentEpisodeID, episodeID)
+		changed = true
+	}
+	if changed {
+		_ = r.Host.SessionStore.Update(ctx, session)
+	}
+}
+
+func localSessionContextString(session *runtimechat.Session, key string) string {
+	if session == nil {
+		return ""
+	}
+	value, ok := session.GetContext(key)
+	if !ok || value == nil {
+		return ""
+	}
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
 }
 
 // deliverLocalAgentMailboxEventResult is deliverAgentMailboxEvent with the

@@ -23,7 +23,13 @@ const (
 	// SessionContextParentToolCallID 记录发起该子会话的父侧 tool_call_id
 	// （subagent_spawn 工具调用的 id）：subagent.progress 镜像据此回填
 	// parent_tool_call_id，前端/ACP 能把子代理进度挂到对应的 subagent_spawn 行上。
-	SessionContextParentToolCallID    = "agent_parent_tool_call_id"
+	SessionContextParentToolCallID = "agent_parent_tool_call_id"
+	// SessionContextParentTurnID / ParentEpisodeID bind the child session to the
+	// logical parent turn/episode that most recently delegated work to it. The
+	// completion projection uses the binding to route and de-duplicate the
+	// terminal notification without scanning every parked turn by child id.
+	SessionContextParentTurnID        = "agent_parent_turn_id"
+	SessionContextParentEpisodeID     = "agent_parent_episode_id"
 	SessionContextRootSessionID       = "agent_root_session_id"
 	SessionContextAgentType           = "agent_type"
 	SessionContextRequestedModel      = "agent_requested_model"

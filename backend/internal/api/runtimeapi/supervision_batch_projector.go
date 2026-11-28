@@ -169,11 +169,12 @@ func (h *Handler) reconcileParkedTurnSettlement(ctx context.Context, record *sub
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, scheduleErr := supervision.ScheduleSettledTurnWakeWithResolvers(
+	_, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
 		ctx,
 		h.getSubagentBatchStore(),
 		h.obligationResolvers(),
 		h.getSupervisionWakeScheduler(),
+		record,
 		parentSessionID,
 		rootScopeID,
 	)
@@ -263,42 +264,42 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 				// The durable prompt receipt proves that the terminal batch
 				// summaries/artifacts crossed the actor boundary. It does not
 				// mean the parent turn has finalized.
-				_, err := h.markTurnResultsConsumed(ctx, parentSessionID, resume.TurnID)
+				_, err := h.markTurnResultsConsumed(
+					ctx,
+					parentSessionID,
+					resume.TurnID,
+					resume.EpisodeID,
+					resume.SettlementIdentity,
+				)
 				return err
 			})
 		},
-		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, wakes []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
-			turnID := ""
-			episodeID := ""
-			if resume != nil {
-				turnID = strings.TrimSpace(resume.TurnID)
+		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, _ []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
+			if resume == nil ||
+				strings.TrimSpace(resume.TurnID) == "" ||
+				strings.TrimSpace(resume.EpisodeID) == "" ||
+				strings.TrimSpace(resume.SettlementIdentity) == "" ||
+				resume.ParkedAt.IsZero() ||
+				resume.SettlementEpoch < 0 {
+				return fmt.Errorf("cannot schedule results-consumption repair without complete suspension identity")
 			}
-			for _, wake := range wakes {
-				if turnID == "" {
-					turnID = strings.TrimSpace(wake.ParentTurnID)
-					if turnID == "" {
-						turnID = strings.TrimSpace(wake.TurnID)
-					}
-				}
-				if episodeID == "" {
-					episodeID = strings.TrimSpace(wake.ParentEpisodeID)
-				}
-			}
-			if turnID == "" {
-				return fmt.Errorf("cannot schedule results-consumption repair without turn identity")
-			}
+			turnID := strings.TrimSpace(resume.TurnID)
+			episodeID := strings.TrimSpace(resume.EpisodeID)
+			settlementIdentity := strings.TrimSpace(resume.SettlementIdentity)
 			_, err := scheduler.ScheduleWake(ctx, supervision.WakeRequest{
 				RootScopeID:           rootScopeID,
 				TargetParentSessionID: parentSessionID,
 				TurnID:                turnID,
 				ParentTurnID:          turnID,
 				ParentEpisodeID:       episodeID,
-				WakeReason:            supervision.ResultsConsumptionRetryWakeReason(turnID),
+				SettlementID:          settlementIdentity,
+				SettlementCohortID:    settlementIdentity,
+				WakeReason:            supervision.ResultsConsumptionRetryWakeReason(turnID, episodeID, settlementIdentity),
 			})
 			return err
 		},
-		DeliverResultsConsumptionRetry: func(ctx context.Context, parentSessionID, _ string, turnID string) error {
-			_, err := h.markTurnResultsConsumed(ctx, parentSessionID, turnID)
+		DeliverResultsConsumptionRetryIdentity: func(ctx context.Context, parentSessionID, _ string, turnID, episodeID, settlementIdentity string) error {
+			_, err := h.markTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity)
 			return err
 		},
 		// G3：挂起 → 恢复的对外闭环。投递成功后把 §6.8 的 turn.resumed 发到宿主
@@ -312,10 +313,13 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 }
 
 // markTurnResultsConsumed closes the durable synthesis gate for the API host.
-// In-memory/absent stores keep the legacy behavior. Durable stores must expose
-// the marker and both identities must be known; a failed write is returned so
-// the caller can preserve the durable retry path.
-func (h *Handler) markTurnResultsConsumed(ctx context.Context, parentSessionID, turnID string) (bool, error) {
+// Durable receipts must carry the exact episode/settlement identity captured by
+// the accepted resume. A missing identity is never upgraded from the current
+// parked row, because that would let an old receipt consume a newer episode.
+func (h *Handler) markTurnResultsConsumed(
+	ctx context.Context,
+	parentSessionID, turnID, episodeID, settlementIdentity string,
+) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
@@ -323,24 +327,30 @@ func (h *Handler) markTurnResultsConsumed(ctx context.Context, parentSessionID, 
 	if store == nil || !store.IsDurable() {
 		return false, nil
 	}
-	marker, ok := store.(subagentbatch.TurnResultsConsumptionStore)
-	if !ok || marker == nil {
-		return true, fmt.Errorf("durable batch store does not support turn result consumption receipts")
-	}
 	parentSessionID = strings.TrimSpace(parentSessionID)
 	turnID = strings.TrimSpace(turnID)
-	if parentSessionID == "" || turnID == "" {
-		return true, fmt.Errorf("cannot mark turn results consumed without session and turn identity")
+	episodeID = strings.TrimSpace(episodeID)
+	settlementIdentity = strings.TrimSpace(settlementIdentity)
+	if parentSessionID == "" || turnID == "" || episodeID == "" || settlementIdentity == "" {
+		return false, fmt.Errorf("cannot mark turn results consumed without session, turn, episode and settlement identity")
 	}
 	if ctx == nil || ctx.Err() != nil {
 		ctx = context.Background()
 	}
 	markCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := marker.MarkTurnResultsConsumed(markCtx, parentSessionID, turnID); err != nil {
-		return true, fmt.Errorf("mark turn results consumed (%s/%s): %w", parentSessionID, turnID, err)
+	matched, err := subagentbatch.MarkTurnResultsConsumedForSettlementIdentity(
+		markCtx,
+		store,
+		parentSessionID,
+		turnID,
+		episodeID,
+		settlementIdentity,
+	)
+	if err != nil {
+		return false, fmt.Errorf("mark turn results consumed (%s/%s): %w", parentSessionID, turnID, err)
 	}
-	return true, nil
+	return matched, nil
 }
 
 // submitSupervisionWakePrompt 是 API 宿主 wake/resume 的唯一提交通道：Deliver 与

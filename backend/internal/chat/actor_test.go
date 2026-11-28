@@ -158,7 +158,7 @@ func TestSessionActorStopContextTimesOutWhileCommandIsStuckInSaveState(t *testin
 	}
 	actor.Start()
 
-	reply := make(chan error, 1)
+	reply := make(chan InterruptOutcome, 1)
 	actor.cmdCh <- Interrupt{Ctx: context.Background(), Reply: reply}
 	select {
 	case <-store.started:
@@ -1301,9 +1301,9 @@ func TestSessionActorInterruptClearsBusyRuntimeState(t *testing.T) {
 	}
 	require.NoError(t, actor.loadState(ctx))
 
-	reply := make(chan error, 1)
+	reply := make(chan InterruptOutcome, 1)
 	actor.handleInterrupt(Interrupt{Reply: reply})
-	require.NoError(t, <-reply)
+	<-reply
 
 	state, err := runtimeStore.LoadState(ctx, sessionID)
 	require.NoError(t, err)

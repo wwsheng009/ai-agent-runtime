@@ -50,18 +50,29 @@ func (r localAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Co
 			SubjectKind:     supervision.SubjectAgentSession,
 			SubjectID:       sessionID,
 			IncludeResolved: true,
-			Limit:           32,
+			// Read the full lifecycle history: a reused child session has
+			// multiple terminal rows plus running markers. The latest row is
+			// the authority; a small ascending LIMIT would return only the
+			// oldest and can settle a parent on a previous run.
 		})
 		if err != nil {
 			return false, false, err
 		}
 		if len(rows) > 0 {
-			for _, row := range rows {
-				if row.SupervisionState == supervision.SupervisionTerminated {
-					return true, true, nil
+			var latest *supervision.Notification
+			for index := range rows {
+				row := &rows[index]
+				if !agentSessionCompletionLifecycleEvent(row.EventType) {
+					continue
+				}
+				if latest == nil || row.EventSeq > latest.EventSeq {
+					latest = row
 				}
 			}
-			return false, true, nil
+			if latest == nil {
+				return false, true, nil
+			}
+			return latest.SupervisionState == supervision.SupervisionTerminated, true, nil
 		}
 	}
 	// The lifecycle notification is the primary evidence, but it can be
@@ -88,6 +99,18 @@ func (r localAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Co
 	// No durable lifecycle row and no registry row: the child has not reached
 	// a terminal projection (a missing row is never evidence of completion).
 	return false, false, nil
+}
+
+// agentSessionCompletionLifecycleEvent limits the latest-row authority to the
+// completion/run markers this resolver owns. A later unrelated lifecycle row
+// (for example a stale stall advisory) must not keep a completed child pending.
+func agentSessionCompletionLifecycleEvent(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "agent_running", "agent_completed", "agent_failed", "agent_interrupted":
+		return true
+	default:
+		return false
+	}
 }
 
 // agentSessionObligationResolver returns the durable child-session reader for
@@ -117,6 +140,13 @@ func (h *localChatRuntimeHost) agentSessionObligationResolver() subagentbatch.Ag
 // bool return reports whether the obligation is durably recorded (used to give
 // the model the wait/finalize semantics only when they actually hold).
 func (h *localChatRuntimeHost) parkLocalAgentChildObligation(ctx context.Context, parentSessionID, childSessionID string) bool {
+	return h.parkLocalAgentChildObligationWithRestart(ctx, parentSessionID, childSessionID, false)
+}
+
+// parkLocalAgentChildObligationWithRestart is the triggered-followup variant:
+// reusing an existing child obligation is new work in the same park episode,
+// so the settlement epoch must advance even though the obligation id is stable.
+func (h *localChatRuntimeHost) parkLocalAgentChildObligationWithRestart(ctx context.Context, parentSessionID, childSessionID string, restart bool) bool {
 	if h == nil {
 		return false
 	}
@@ -143,40 +173,18 @@ func (h *localChatRuntimeHost) parkLocalAgentChildObligation(ctx context.Context
 	if turnID == "" {
 		return false
 	}
-	record, _, err := h.SubagentBatches.GetTurnSuspension(ctx, parentSessionID, turnID)
-	if err != nil {
-		return false
-	}
-	if record == nil {
-		record = &subagentbatch.TurnSuspension{TurnID: turnID, SessionID: parentSessionID}
-	}
-	if episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx)); episodeID != "" {
-		record.EpisodeID = episodeID
-	}
-	// 记录在本 turn 已有内容（批次派发先挂起）时，loop.parkBackgroundTurn 已经
-	// 播报过 turn.suspended；宿主侧只追加义务、不重复播报。空记录（理论上只可能
-	// 出现在手写/历史数据）仍按首次挂起播报。
-	firstPark := len(record.ObligationIDs) == 0 && len(record.ResumeQueue) == 0
-	record.RootScopeID = firstNonEmptyChatValue(record.RootScopeID, parentSessionID)
 	obligationID := subagentbatch.AgentSessionObligationID(childSessionID)
-	for _, existing := range record.ObligationIDs {
-		if existing == obligationID {
-			// The child may have reached terminal state before the first
-			// completion callback observed this suspension row. Even a
-			// duplicate park request must re-run the durable settlement check;
-			// otherwise the early return can preserve the lost-wake window.
-			_ = h.reconcileParkedTurnSettlement(ctx, record)
-			return true
-		}
-	}
-	// A new result-producing obligation starts an unconsumed segment in the same
-	// park epoch: the parent has not seen this child's result yet.
-	record.ResultsConsumed = false
-	record.ObligationIDs = append(record.ObligationIDs, obligationID)
-	if record.ParkedAt.IsZero() {
-		record.ParkedAt = time.Now().UTC()
-	}
-	if err := h.SubagentBatches.ParkTurnSuspension(ctx, record); err != nil {
+	record, firstPark, _, err := subagentbatch.AppendTurnSuspensionObligation(
+		ctx,
+		h.SubagentBatches,
+		parentSessionID,
+		turnID,
+		strings.TrimSpace(agent.EpisodeIDFromContext(ctx)),
+		parentSessionID,
+		obligationID,
+		restart,
+	)
+	if err != nil || record == nil {
 		return false
 	}
 	// Spawn/followup starts the child before this host-side park is persisted.
@@ -187,6 +195,29 @@ func (h *localChatRuntimeHost) parkLocalAgentChildObligation(ctx context.Context
 		h.announceLocalTurnSuspended(record)
 	}
 	return true
+}
+
+// markLocalAgentChildRunning writes a non-terminal lifecycle marker before a
+// triggered follow-up starts a new run on a reused child session. The
+// obligation resolver reads the latest lifecycle row, so without this marker
+// the previous run's terminal row could settle the parent too early.
+func (h *localChatRuntimeHost) markLocalAgentChildRunning(ctx context.Context, parentSessionID, childSessionID string) {
+	if h == nil || h.Supervision == nil || h.Supervision.Store == nil {
+		return
+	}
+	identity := supervision.AgentCompletionIdentity{
+		ParentTurnID:    strings.TrimSpace(agent.TurnIDFromContext(ctx)),
+		ParentEpisodeID: strings.TrimSpace(agent.EpisodeIDFromContext(ctx)),
+		TerminalEventID: fmt.Sprintf("trigger:%d", time.Now().UTC().UnixNano()),
+	}
+	_, _ = supervision.ProjectAgentSessionRunning(
+		ctx,
+		h.Supervision.Store,
+		strings.TrimSpace(parentSessionID),
+		strings.TrimSpace(parentSessionID),
+		strings.TrimSpace(childSessionID),
+		identity,
+	)
 }
 
 // localTurnIDForSession reads the durable turn identity of a session that is
@@ -208,39 +239,44 @@ func (h *localChatRuntimeHost) localTurnIDForSession(ctx context.Context, sessio
 
 // markLocalTurnResultsConsumed closes the durable synthesis gate once the
 // parent has a result-bearing resume prompt or a subagent_wait packet in its
-// current context. An absent or in-memory store remains a no-op for legacy
-// paths; a durable store without the marker capability, an unresolved identity,
-// or a real marker write error is returned so callers can preserve suspension.
-func (h *localChatRuntimeHost) markLocalTurnResultsConsumed(ctx context.Context, sessionID, turnID string) error {
+// current context. Durable receipts must carry the exact settlement identity
+// captured when the result was delivered; this helper never upgrades a
+// turn-only receipt by reading whichever episode happens to be parked now.
+func (h *localChatRuntimeHost) markLocalTurnResultsConsumed(
+	ctx context.Context,
+	sessionID, turnID, episodeID, settlementIdentity string,
+) error {
 	if h == nil || h.SubagentBatches == nil {
 		return nil
 	}
 	if !h.SubagentBatches.IsDurable() {
 		return nil
 	}
-	marker, ok := h.SubagentBatches.(subagentbatch.TurnResultsConsumptionStore)
-	if !ok || marker == nil {
-		return fmt.Errorf("durable batch store does not support turn result consumption receipts")
-	}
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return fmt.Errorf("cannot mark turn results consumed without session identity")
+	turnID = strings.TrimSpace(turnID)
+	episodeID = strings.TrimSpace(episodeID)
+	settlementIdentity = strings.TrimSpace(settlementIdentity)
+	if sessionID == "" || turnID == "" || episodeID == "" || settlementIdentity == "" {
+		return fmt.Errorf("cannot mark turn results consumed without session, turn, episode and settlement identity")
 	}
 	if ctx == nil || ctx.Err() != nil {
 		ctx = context.Background()
 	}
-	turnID = strings.TrimSpace(turnID)
-	if turnID == "" {
-		turnID = h.localTurnIDForSession(ctx, sessionID)
-	}
-	if turnID == "" {
-		return fmt.Errorf("cannot mark turn results consumed without turn identity")
-	}
 	markCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := marker.MarkTurnResultsConsumed(markCtx, sessionID, turnID); err != nil {
+	_, err := subagentbatch.MarkTurnResultsConsumedForSettlementIdentity(
+		markCtx,
+		h.SubagentBatches,
+		sessionID,
+		turnID,
+		episodeID,
+		settlementIdentity,
+	)
+	if err != nil {
 		return fmt.Errorf("mark turn results consumed (%s/%s): %w", sessionID, turnID, err)
 	}
+	// A stale receipt is a benign miss. In particular, a delayed retry for an
+	// older episode must not hold the newer park open or mutate it.
 	return nil
 }
 

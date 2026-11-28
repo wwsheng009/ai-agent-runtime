@@ -521,9 +521,11 @@ func runChatDebugSupervisionTurnState(ctx context.Context, session *ChatSession)
 				parkedAt = record.ParkedAt.UTC().Format(time.RFC3339)
 			}
 			lines = append(lines, fmt.Sprintf(
-				"  suspension turn=%s episode=%s obligations=%d resume_queue=%d parked_at=%s",
+				"  suspension turn=%s episode=%s obligations=%d resume_queue=%d retry=%d/%d exhausted=%t version=%d parked_at=%s",
 				strings.TrimSpace(record.TurnID), strings.TrimSpace(record.EpisodeID),
-				len(record.ObligationIDs), len(record.ResumeQueue), parkedAt,
+				len(record.ObligationIDs), len(record.ResumeQueue),
+				record.ResultsRetryCount, subagentbatch.MaxUnconsumedSettlementRetries,
+				record.ResultsRetryExhausted(), record.Version, parkedAt,
 			))
 			progress, progressErr := subagentbatch.CountObligationProgressWithResolvers(
 				ctx, host.SubagentBatches, record, host.obligationResolvers(),

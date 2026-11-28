@@ -442,6 +442,45 @@ func TestManagerPrunesExpiredTerminalJobsAndOwnedArtifacts(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr))
 }
 
+func TestManagerCleanupRetentionGuardPinsExpiredJob(t *testing.T) {
+	ctx := context.Background()
+	tempDir := t.TempDir()
+	storePath := filepath.Join(tempDir, "background-guard.db")
+	logDir := filepath.Join(tempDir, "logs-guard")
+	require.NoError(t, os.MkdirAll(logDir, 0o755))
+
+	manager := NewManager(Config{
+		StorePath:       storePath,
+		LogDir:          logDir,
+		Retention:       time.Hour,
+		CleanupInterval: time.Hour,
+		RetentionGuard: func(_ context.Context, job Job) bool {
+			return job.ID == "job-pinned"
+		},
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+
+	store, ok := manager.store.(*SQLiteStore)
+	require.True(t, ok)
+	finishedAt := time.Now().UTC().Add(-2 * time.Hour)
+	for _, id := range []string{"job-pinned", "job-free"} {
+		require.NoError(t, store.SaveJob(ctx, Job{
+			ID: id, SessionID: "session-guard-manager", Status: StatusCompleted,
+			CreatedAt: finishedAt.Add(-time.Minute), FinishedAt: &finishedAt,
+		}))
+	}
+
+	removed, err := manager.Cleanup(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, removed)
+	pinned, err := manager.GetJob(ctx, "job-pinned")
+	require.NoError(t, err)
+	require.NotNil(t, pinned, "retention guard must keep the pinned job")
+	_, freeErr := manager.GetJob(ctx, "job-free")
+	require.True(t, runtimeerrors.Is(freeErr, runtimeerrors.ErrJobNotFound),
+		"unguarded expired job must be pruned")
+}
+
 func TestManagerOrphansDeadRunningRerunJobWithoutRequeue(t *testing.T) {
 	ctx := context.Background()
 	tempDir := t.TempDir()

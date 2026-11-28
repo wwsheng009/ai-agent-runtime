@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -21,8 +22,8 @@ type synthesisMarkerFailStore struct {
 	err error
 }
 
-func (s synthesisMarkerFailStore) MarkTurnResultsConsumed(context.Context, string, string) error {
-	return s.err
+func (s synthesisMarkerFailStore) MarkTurnResultsConsumedIfMatch(context.Context, string, string, string, time.Time, int) (bool, error) {
+	return false, s.err
 }
 
 // Embedding the interface intentionally hides the concrete store's optional
@@ -81,6 +82,7 @@ func TestObserveChildWaitResultsMarksDurableResultsConsumed(t *testing.T) {
 
 	require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        "turn-synthesis",
+		EpisodeID:     "ep-synthesis",
 		SessionID:     "session-synthesis",
 		ObligationIDs: []string{"batch-synthesis"},
 	}))
@@ -88,7 +90,7 @@ func TestObserveChildWaitResultsMarksDurableResultsConsumed(t *testing.T) {
 	runtime := llm.NewLLMRuntime(nil)
 	ag := NewAgentWithLLM(&Config{Name: "synthesis-results"}, nil, runtime)
 	ag.SetSubagentBatchCoordinator(NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store}))
-	loop := &ReActLoop{agent: ag, turnID: "turn-synthesis"}
+	loop := &ReActLoop{agent: ag, turnID: "turn-synthesis", episodeID: "ep-synthesis"}
 
 	wait := toolbroker.AgentWaitResult{
 		Agents: []toolbroker.AgentStatusResult{{
@@ -129,13 +131,14 @@ func TestObserveChildWaitResultsMarkerFailureDoesNotReportConsumption(t *testing
 	store := synthesisMarkerFailStore{BatchStore: baseStore, err: errors.New("marker write failed")}
 	require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        "turn-marker-failure",
+		EpisodeID:     "ep-marker-failure",
 		SessionID:     "session-marker-failure",
 		ObligationIDs: []string{"batch-marker-failure"},
 	}))
 
 	ag := NewAgentWithLLM(&Config{Name: "synthesis-marker-failure"}, nil, llm.NewLLMRuntime(nil))
 	ag.SetSubagentBatchCoordinator(NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store}))
-	loop := &ReActLoop{agent: ag, turnID: "turn-marker-failure"}
+	loop := &ReActLoop{agent: ag, turnID: "turn-marker-failure", episodeID: "ep-marker-failure"}
 	bus := events.NewBus()
 	var received events.Event
 	var failed events.Event

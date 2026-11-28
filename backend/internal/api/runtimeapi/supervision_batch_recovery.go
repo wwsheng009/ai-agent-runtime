@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -312,13 +313,13 @@ func (h *Handler) EnableDurableSubagentBatches(dir string) (io.Closer, error) {
 }
 
 // sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈（与 CLI
-// chat_actor_reconcile.go 同口径）：跟随 P2-9 对账节拍扫描 durable 账本，把义务
-// 已全终态的挂起记录清掉——包括「终态 wake 与下一个 run 双缺」的孤儿记录，
-// runtime-server 的父会话否则会永久渲染挂起态。只清可证明结清的记录（谓词与
-// run 边界共用）；清理前先排结算 wake 并尝试投递（父会话可运行时消费未读批次
-// 汇报），投递失败也继续清账并补发 turn.resumed。
+// chat_actor_reconcile.go 同口径）：跟随 P2-9 对账节拍扫描 durable 账本，为义务
+// 已全终态的挂起 turn 补排/重试 wake。它绝不直接清账：终态子任务、已排 wake、
+// 甚至 prompt 被 actor 接受，都不等于父模型已恢复并消费结果。只有父 run-end
+// settlement 或显式 abandon 可以清除 suspension。
 func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
 	outcome := agentcontrol.TurnSweepOutcome{}
+	var sweepErr error
 	if h == nil {
 		return outcome, nil
 	}
@@ -357,69 +358,32 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 		if rootScopeID == "" {
 			rootScopeID = strings.TrimSpace(record.SessionID)
 		}
-		_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
+		scheduled, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
 			sweepCtx,
 			store,
 			h.obligationResolvers(),
 			h.getSupervisionWakeScheduler(),
+			record,
 			record.SessionID,
 			rootScopeID,
 		)
-		if err := h.drainSupervisedParentWake(sweepCtx, rootScopeID, record.SessionID); err != nil {
-			// 父忙/预算用尽是 durable 控制面的正常结果；清扫继续。
-			_ = err
+		if scheduled {
+			outcome.WakesScheduled++
 		}
-		if record.HasChildResults() && !record.ResultsConsumed {
-			// Keep the record parked and let the scheduled wake ask the parent
-			// to consume the durable child results. Clearing here would recreate
-			// the exact lost-finalization window the gate exists to prevent.
-			continue
-		}
-		if err := store.ClearTurnSuspension(sweepCtx, record.SessionID, record.TurnID); err != nil {
+		if scheduleErr != nil {
 			outcome.Failed++
-			continue
+			sweepErr = errors.Join(sweepErr, scheduleErr)
 		}
-		outcome.Cleared++
-		h.publishParkedTurnSettledResume(sweepCtx, record)
-	}
-	return outcome, nil
-}
-
-// publishParkedTurnSettledResume 与 CLI 宿主同名助手一致：复刻 run 边界的非
-// wake 闭合事件，让只依赖 turn.resumed 清理挂起态的消费者（Web SSE）在清扫路径
-// 同样收敛；载荷字段与 settleParkedTurnOnRunEnd 对齐，另加 sweep=true 便于审计。
-//
-// 落盘：与子代理完成镜像同口径（session_runtime_support.go 的 mirrored 路径）
-// ——先 session event store AppendEvent 取 seq 再发总线；AppendEvent 失败保持
-// 实时发布（fail-open，不阻断横幅清理由）。
-func (h *Handler) publishParkedTurnSettledResume(ctx context.Context, record *subagentbatch.TurnSuspension) {
-	if h == nil || record == nil {
-		return
-	}
-	event := runtimeevents.Event{
-		Type:      runtimeevents.EventTurnResumed,
-		AgentName: "reconcile",
-		SessionID: record.SessionID,
-		Timestamp: time.Now().UTC(),
-		Payload: map[string]interface{}{
-			"turn_id":                 record.TurnID,
-			"session_id":              record.SessionID,
-			"trigger":                 runtimeevents.TurnResumedTriggerSettled,
-			"resume_reason":           "obligations_settled",
-			"child_results_available": record.HasChildResults(),
-			"results_consumed":        record.ResultsConsumed,
-			"phase":                   "settled",
-			"settled":                 true,
-			"obligation_count":        len(record.ObligationIDs),
-			"sweep":                   true,
-		},
-	}
-	if store := h.getSessionEventStore(); store != nil {
-		if seq, err := store.AppendEvent(ctx, event); err == nil {
-			event.Payload["seq"] = seq
+		// Even an already-consumed result marker is not proof that the resumed
+		// parent run reached its settlement boundary. Keep the suspension until
+		// settleParkedTurnOnRunEnd performs the identity-fenced clear.
+		outcome.Retained++
+		if wakeErr := h.drainSupervisedParentWake(sweepCtx, rootScopeID, record.SessionID); wakeErr != nil &&
+			!errors.Is(wakeErr, supervision.ErrWakeParentBusy) &&
+			!errors.Is(wakeErr, supervision.ErrWakeRateLimited) {
+			outcome.Failed++
+			sweepErr = errors.Join(sweepErr, wakeErr)
 		}
 	}
-	if bus := h.getRuntimeEventBus(); bus != nil {
-		bus.Publish(event)
-	}
+	return outcome, sweepErr
 }

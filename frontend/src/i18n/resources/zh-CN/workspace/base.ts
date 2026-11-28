@@ -475,11 +475,19 @@ export const zhWorkspaceBase = {
     // §6.8 托管挂起（parked turn）：等待子 Agent / Team 义务终态期间的常驻状态表达。
     parkedTurn: {
       waiting: "托管中：等待 {{count}} 个义务",
+      // 口径说明：计数来自**子代理身份行目录**（active / waiting_* / closed|ended / stale），
+      // 不是 team_tasks 账本。因此这里必须说「子代理」，不能说「任务」——
+      // 否则当 team_tasks.running=0、ready=2 时会被读成「2 个任务运行中」（事实错误）。
       tasks:
-        "托管中：{{running}} 个任务运行中（{{completed}} 完成 / {{failed}} 异常）",
+        "托管中：{{running}} 个子代理在跑（{{completed}} 完成 / {{failed}} 异常）",
       // gap 3b 迟到唤醒：父 turn 早已正常结束、从未 suspended 时的瞬时恢复提示。
       resumed: "已由监督自动恢复（trigger={{trigger}}）",
       resumedFallback: "已由监督自动恢复",
+      resultsRetryExhausted:
+        "自动恢复已在 {{count}} 次重试后暂停：子代理结果尚未被消费",
+      abandonAction: "放弃该回合",
+      abandonPending: "正在放弃…",
+      abandonFailed: "放弃失败，请重试或保持挂起",
     },
     loadingModels: "正在加载模型",
     modelCatalogUnavailable: "模型目录不可用",

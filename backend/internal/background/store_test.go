@@ -278,3 +278,32 @@ func TestSQLiteStoreRuntimeInstancesAndJobOwnership(t *testing.T) {
 	require.Len(t, instances, 1)
 	require.Equal(t, "stopped", instances[0].State)
 }
+
+func TestSQLiteStorePruneJobsExceptRetainsGuardedJob(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "background.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	finishedAt := time.Now().UTC().Add(-2 * time.Hour)
+	for _, id := range []string{"job-pinned", "job-prunable"} {
+		require.NoError(t, store.SaveJob(ctx, Job{
+			ID: id, SessionID: "session-guard", Status: StatusCompleted,
+			CreatedAt: finishedAt.Add(-time.Minute), FinishedAt: &finishedAt,
+		}))
+	}
+
+	guarded, ok := interface{}(store).(JobPruneGuardStore)
+	require.True(t, ok, "durable background store must expose guard-aware pruning")
+	pruned, err := guarded.PruneJobsExcept(ctx, time.Now().UTC().Add(-time.Hour), func(job Job) bool {
+		return job.ID == "job-pinned"
+	})
+	require.NoError(t, err)
+	require.Len(t, pruned, 1)
+	require.Equal(t, "job-prunable", pruned[0].ID)
+	_, err = store.GetJob(ctx, "job-pinned")
+	require.NoError(t, err, "guarded terminal job must remain")
+	prunedJob, err := store.GetJob(ctx, "job-prunable")
+	require.NoError(t, err)
+	require.Nil(t, prunedJob, "unguarded expired job must be pruned")
+}

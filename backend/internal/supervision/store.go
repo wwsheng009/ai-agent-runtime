@@ -174,3 +174,12 @@ type Store interface {
 	// CloseTeamEdge marks a child edge terminal.
 	CloseTeamEdge(ctx context.Context, edgeID string, at time.Time) error
 }
+
+// NotificationPruner is the optional lifecycle-notification retention
+// capability. It must only remove age-expired, resolved rows that are already
+// superseded by a newer completion-family row for the same child session, so
+// the latest terminal/running evidence remains available to obligation
+// resolvers.
+type NotificationPruner interface {
+	PruneNotifications(ctx context.Context, before time.Time) (int64, error)
+}

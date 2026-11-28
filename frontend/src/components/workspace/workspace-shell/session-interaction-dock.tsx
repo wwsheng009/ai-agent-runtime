@@ -2,11 +2,13 @@
 //
 // 抽出来的原因有两个：main-section.tsx 已顶到 500 非空行上限，且「状态行 + 审批/提问/
 // 计划评审条」是同一宽度轴上的一个整体——放在一起才能保证两者不会各说各话
-// （状态行只读，裁决仍由下方的 pending bar 承担；权限模式与危险提示不在这里重复，
-// 见 composer 底部控件）。
+// （状态行通常只读；retry-exhausted 的显式 abandon 复用 target-aware interrupt。
+//  审批/提问裁决仍由下方的 pending bar 承担；权限模式与危险提示不在这里重复，
+//  见 composer 底部控件）。
 
 import { PendingInteractionBar } from "@/components/workspace/pending-interaction-bar";
 import { SessionModeBanner } from "@/components/workspace/session-mode-banner";
+import { requestSessionTurnInterrupt } from "@/api/runtime/session-turn-control";
 import type { ParkedTurnView } from "@/lib/parked-turn";
 import type { PendingInteraction } from "@/lib/pending-interaction";
 import type {
@@ -42,6 +44,17 @@ export function SessionInteractionDock({
   planStatusLabel,
   sessionId,
 }: SessionInteractionDockProps) {
+  const abandonParkedTurn = async (turnId: string): Promise<boolean> => {
+    if (!sessionId) {
+      return false;
+    }
+    const response = await requestSessionTurnInterrupt(sessionId, turnId);
+    return (
+      response?.reason === "parked_turn_abandoned" ||
+      (response?.reason === "cancelled" && !response.abandon_error)
+    );
+  };
+
   return (
     <div className="pointer-events-auto mx-auto w-full max-w-[var(--app-chat-content-width-composer)]">
       <SessionModeBanner
@@ -49,6 +62,7 @@ export function SessionInteractionDock({
         plan={plan}
         planStatusLabel={planStatusLabel}
         sessionId={sessionId}
+        onAbandonParkedTurn={sessionId ? abandonParkedTurn : undefined}
       />
       <div className="mx-auto w-full max-w-[var(--app-chat-content-width-dock)]">
         <PendingInteractionBar

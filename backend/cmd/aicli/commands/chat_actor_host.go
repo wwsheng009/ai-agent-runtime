@@ -985,17 +985,15 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 			return state.Summary().AcceptsResume()
 		},
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
-			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePrompt, "", false)
+			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePrompt, nil, false)
 		},
 		// C2-1（改动 #4）/ G2：wake 升级为 resume——投递的 prompt 携带同一 turn 的
 		// resume 上下文（turn_id + rollup + I1 终局判据 + 可用动作清单，见
 		// ResumePrompt），父会话不必回溯历史。resume 为 nil（账本/进度投影未接线）
 		// 时 AutoWakePromptFor 逐字节回落 AutoWakePrompt，接线不改变旧行为。
 		DeliverResume: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string, resume *supervision.ResumeContext) error {
-			resumeTurnID := ""
 			resultsReady := false
 			if resume != nil {
-				resumeTurnID = strings.TrimSpace(resume.TurnID)
 				// Batch result summaries/artifacts are inlined in the resume
 				// prompt. Once this prompt is accepted they are in the parent's
 				// current context, so the durable synthesis gate can be closed.
@@ -1005,40 +1003,34 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 				resultsReady = resume.Terminal && resume.PendingCount == 0 &&
 					resume.TotalCount > 0 && !resume.HasAgentSessionObligations()
 			}
-			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePromptFor(resume), resumeTurnID, resultsReady)
+			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePromptFor(resume), resume, resultsReady)
 		},
-		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, wakes []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
-			turnID := ""
-			episodeID := ""
-			if resume != nil {
-				turnID = strings.TrimSpace(resume.TurnID)
+		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, _ []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
+			if resume == nil ||
+				strings.TrimSpace(resume.TurnID) == "" ||
+				strings.TrimSpace(resume.EpisodeID) == "" ||
+				strings.TrimSpace(resume.SettlementIdentity) == "" ||
+				resume.ParkedAt.IsZero() ||
+				resume.SettlementEpoch < 0 {
+				return fmt.Errorf("cannot schedule results-consumption repair without complete suspension identity")
 			}
-			for _, wake := range wakes {
-				if turnID == "" {
-					turnID = strings.TrimSpace(wake.ParentTurnID)
-					if turnID == "" {
-						turnID = strings.TrimSpace(wake.TurnID)
-					}
-				}
-				if episodeID == "" {
-					episodeID = strings.TrimSpace(wake.ParentEpisodeID)
-				}
-			}
-			if turnID == "" {
-				return fmt.Errorf("cannot schedule results-consumption repair without turn identity")
-			}
+			turnID := strings.TrimSpace(resume.TurnID)
+			episodeID := strings.TrimSpace(resume.EpisodeID)
+			settlementIdentity := strings.TrimSpace(resume.SettlementIdentity)
 			_, err := h.Supervision.Wakes.ScheduleWake(ctx, supervision.WakeRequest{
 				RootScopeID:           rootScopeID,
 				TargetParentSessionID: parentSessionID,
 				TurnID:                turnID,
 				ParentTurnID:          turnID,
 				ParentEpisodeID:       episodeID,
-				WakeReason:            supervision.ResultsConsumptionRetryWakeReason(turnID),
+				SettlementID:          settlementIdentity,
+				SettlementCohortID:    settlementIdentity,
+				WakeReason:            supervision.ResultsConsumptionRetryWakeReason(turnID, episodeID, settlementIdentity),
 			})
 			return err
 		},
-		DeliverResultsConsumptionRetry: func(ctx context.Context, parentSessionID, _ string, turnID string) error {
-			return h.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID)
+		DeliverResultsConsumptionRetryIdentity: func(ctx context.Context, parentSessionID, _ string, turnID, episodeID, settlementIdentity string) error {
+			return h.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity)
 		},
 		// G3：挂起 → 恢复的对外闭环。投递成功后把 §6.8 的 turn.resumed 发到宿主
 		// 事件总线（A+D 契约：落盘 + 回合末尾巴帧），UI/审计据此结束"托管中"表达；
@@ -1076,7 +1068,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 // 携带 resume 上下文选择（AutoWakePrompt / ResumePrompt）。这里等待的只是
 // durable prompt receipt，而不是完整模型回合；这样 WakeConsumer 能区分
 // "actor 尚未接管，可安全重试" 与 "prompt 已接管，后续 marker 失败不可重投"。
-func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, parentSessionID, rootScopeID string, wakeIDs []string, prompt, resumeTurnID string, resultsReady bool) error {
+func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, parentSessionID, rootScopeID string, wakeIDs []string, prompt string, resume *supervision.ResumeContext, resultsReady bool) error {
 	if h == nil || h.ActorRegistry == nil {
 		return fmt.Errorf("actor registry is not ready")
 	}
@@ -1108,7 +1100,7 @@ func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, paren
 			return
 		}
 		defer releaseTurn()
-		accepted <- h.submitParentWakeTurn(runCtx, parentSessionID, prompt, resumeTurnID, resultsReady, cancel)
+		accepted <- h.submitParentWakeTurn(runCtx, parentSessionID, prompt, resume, resultsReady, cancel)
 	}()
 	return <-accepted
 }
@@ -1157,7 +1149,7 @@ func (h *localChatRuntimeHost) beginWakeTurnRun(prompt string) func() {
 // acceptance and parent-turn finalization remain separate milestones. The UI
 // epoch remains open until the eventual result channel completes, even though
 // this function returns at the prompt receipt boundary.
-func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentSessionID, prompt, resumeTurnID string, resultsReady bool, finishRun func()) error {
+func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentSessionID, prompt string, resume *supervision.ResumeContext, resultsReady bool, finishRun func()) error {
 	if finishRun == nil {
 		finishRun = func() {}
 	}
@@ -1173,7 +1165,16 @@ func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentS
 		&team.RunMeta{PermissionMode: "bypass_permissions"},
 		func() error {
 			if resultsReady {
-				return h.markLocalTurnResultsConsumed(ctx, parentSessionID, resumeTurnID)
+				if resume == nil {
+					return fmt.Errorf("result-bearing wake is missing resume identity")
+				}
+				return h.markLocalTurnResultsConsumed(
+					ctx,
+					parentSessionID,
+					resume.TurnID,
+					resume.EpisodeID,
+					resume.SettlementIdentity,
+				)
 			}
 			return nil
 		})
@@ -1480,7 +1481,11 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	backgroundEvents := &localBackgroundJobEventRelay{}
 	var backgroundManager *background.Manager
 	if toolManager != nil {
-		backgroundManager = buildLocalChatBackgroundManager(runtimeConfig, backgroundEvents.handle)
+		backgroundManager = buildLocalChatBackgroundManager(
+			runtimeConfig,
+			backgroundEvents.handle,
+			localBackgroundRetentionGuard(batchStore),
+		)
 	}
 	// shell 默认 job-first：注入唯一的 background manager。
 	if toolManager != nil && backgroundManager != nil {
@@ -3494,7 +3499,7 @@ func buildLocalChatRuntimeStores(session *ChatSession, runtimeConfig *runtimecfg
 
 // buildLocalChatBackgroundManager 构造后台任务管理器。onEvent 可为 nil（无
 // supervision 控制面的宿主）；非 nil 时调用方通常传延迟绑定的 relay。
-func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, onEvent func(background.JobEvent)) *background.Manager {
+func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, onEvent func(background.JobEvent), retentionGuards ...func(context.Context, background.Job) bool) *background.Manager {
 	if runtimeConfig == nil {
 		return nil
 	}
@@ -3502,6 +3507,10 @@ func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, on
 	// 这里不能重复安装：本函数会被单测直接调用，在会话路径上改写全局状态会让
 	// 同一进程里后续所有调用方看到不一致的 shell 方言。
 	cfg := runtimeConfig.Background
+	var retentionGuard func(context.Context, background.Job) bool
+	if len(retentionGuards) > 0 {
+		retentionGuard = retentionGuards[0]
+	}
 	return background.NewManager(background.Config{
 		MaxOutputBytes:          cfg.MaxOutputBytes,
 		DefaultTimeout:          cfg.DefaultTimeout,
@@ -3523,7 +3532,24 @@ func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, on
 		OrphanReaperInterval:    cfg.OrphanReaperInterval,
 		RecoverPendingOnStart:   cfg.RecoverPendingOnStart,
 		EventHandler:            onEvent,
+		RetentionGuard:          retentionGuard,
 	})
+}
+
+// localBackgroundRetentionGuard pins a terminal job while any durable
+// parked-turn suspension still references its job: obligation. A store read
+// failure protects the job (fail closed) rather than deleting terminal evidence.
+func localBackgroundRetentionGuard(batchStore subagentbatch.BatchStore) func(context.Context, background.Job) bool {
+	if batchStore == nil {
+		return nil
+	}
+	return func(ctx context.Context, job background.Job) bool {
+		pinned, err := subagentbatch.TurnSuspensionReferences(ctx, batchStore, subagentbatch.BackgroundJobObligationID(job.ID))
+		if err != nil {
+			return true
+		}
+		return pinned
+	}
 }
 
 func buildLocalChatAgentControlRegistryService(runtimeConfig *runtimecfg.RuntimeConfig) *agentcontrol.RegistryService {

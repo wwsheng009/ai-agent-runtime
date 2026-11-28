@@ -18,7 +18,9 @@ export type SessionTurnInterruptReason =
   | "cancelled"
   | "already_cancelled"
   | "no_active_turn"
-  | "not_cancelable";
+  | "not_cancelable"
+  | "parked_turn_abandoned"
+  | "parked_turn_abandon_failed";
 
 /** 被取消回合的身份（无在途回合时整组缺省，不伪造身份）。 */
 export type SessionTurnInterruptTurn = {
@@ -43,6 +45,16 @@ export type SessionTurnInterruptResponse = {
   turn?: SessionTurnInterruptTurn;
   /** 取消来源（用户主动停止 = `user_interrupt`）。 */
   cancel_source?: string;
+  /**
+   * Durable parked turn 被放弃时的身份。`cancelled=false` 不代表什么都没发生：
+   * parked turn 没有 run，真正的动作是 abandon。
+   */
+  abandoned_turn_id?: string;
+  abandoned_batch_ids?: string[];
+  abandoned_agent_session_ids?: string[];
+  abandoned_team_ids?: string[];
+  /** 放弃级联失败原因；interrupt 本身仍是 2xx。 */
+  abandon_error?: string;
 };
 
 export type InterruptSessionTurnOptions = {

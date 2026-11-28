@@ -209,6 +209,10 @@ var runtimeEventContracts = []Contract{
 	// 顺序在崩溃窗口里错乱。
 	{Type: EventTurnSuspended, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
 	{Type: EventTurnResumed, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
+	// Results-consumption retry exhaustion is another durable state-machine
+	// coordinate: it explains why an obligation-terminal turn is intentionally
+	// no longer auto-resuming and must be visible after reload.
+	{Type: EventTurnResultsUnconsumed, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
 	// parent.finalization.stable_sequence_retry is durable audit evidence for the
 	// finalization tail gate. The actor persists it directly; A+D keeps replay
 	// and late-mounted consumers on the same contract as the turn milestones.

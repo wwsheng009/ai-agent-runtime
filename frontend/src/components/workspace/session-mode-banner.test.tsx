@@ -6,7 +6,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SessionModeBanner } from "./session-mode-banner";
 import type { RuntimeSessionPlanMode } from "@/lib/runtime-api";
@@ -64,7 +64,7 @@ describe("SessionModeBanner", () => {
     return container.querySelector('[data-testid="session-mode-banner"]');
   }
 
-  function parked(): ParkedTurnView["turn"] {
+  function parked(): NonNullable<ParkedTurnView["turn"]> {
     return {
       sessionId: "session-1",
       turnId: "turn-1",
@@ -186,7 +186,9 @@ describe("SessionModeBanner", () => {
       sessionId: "session-1",
     });
 
-    expect(parkedText()).toContain("托管中：2 个任务运行中（1 完成 / 1 异常）");
+    // 计数口径是子代理身份行目录，不是 team_tasks 账本；不得说成「任务运行中」。
+    expect(parkedText()).toContain("托管中：2 个子代理在跑（1 完成 / 1 异常）");
+    expect(parkedText()).not.toContain("任务运行中");
   });
 
   it("托管挂起：投影为空（目录未加载）时降级为义务数，不编造计数", () => {
@@ -197,6 +199,113 @@ describe("SessionModeBanner", () => {
     });
 
     expect(parkedText()).toContain("托管中：等待 3 个义务");
+  });
+
+  it("托管挂起：重试耗尽时显示需要显式恢复的告警", () => {
+    renderBanner({
+      parkedTurn: {
+        turn: {
+          ...parked(),
+          resultsConsumed: false,
+          resultsRetryCount: 3,
+          resultsRetryLimit: 3,
+          resultsRetryExhausted: true,
+        },
+        taskCounts: null,
+        resumedNotice: null,
+      },
+      plan: plan(),
+      sessionId: "session-1",
+    });
+
+    const warning = container.querySelector(
+      '[data-testid="session-parked-results-unconsumed"]',
+    );
+    expect(warning?.getAttribute("role")).toBe("alert");
+    expect(warning?.textContent).toContain("自动恢复已在 3 次重试后暂停");
+    expect(warning?.textContent).toContain("子代理结果尚未被消费");
+    expect(
+      container.querySelector('[data-testid="session-parked-abandon"]'),
+    ).toBeNull();
+  });
+
+  it("重试耗尽且提供动作时：放弃按钮按目标 turn 执行并反馈 pending", async () => {
+    let resolveAbandon: ((abandoned: boolean) => void) | null = null;
+    const onAbandonParkedTurn = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAbandon = resolve;
+        }),
+    );
+    renderBanner({
+      parkedTurn: {
+        turn: {
+          ...parked(),
+          resultsConsumed: false,
+          resultsRetryCount: 3,
+          resultsRetryLimit: 3,
+          resultsRetryExhausted: true,
+        },
+        taskCounts: null,
+        resumedNotice: null,
+      },
+      plan: plan(),
+      sessionId: "session-1",
+      onAbandonParkedTurn,
+    });
+
+    const button = container.querySelector(
+      '[data-testid="session-parked-abandon"]',
+    ) as HTMLButtonElement | null;
+    expect(button?.textContent).toContain("放弃该回合");
+    await act(async () => {
+      button?.click();
+    });
+    expect(onAbandonParkedTurn).toHaveBeenCalledWith("turn-1");
+    expect(button?.disabled).toBe(true);
+    expect(button?.textContent).toContain("正在放弃…");
+
+    await act(async () => {
+      resolveAbandon?.(true);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="session-parked-abandon-error"]')).toBeNull();
+    expect(button?.disabled).toBe(false);
+  });
+
+  it("放弃动作返回 false 时显示可重试错误，不清空告警", async () => {
+    const onAbandonParkedTurn = vi.fn().mockResolvedValue(false);
+    renderBanner({
+      parkedTurn: {
+        turn: {
+          ...parked(),
+          resultsConsumed: false,
+          resultsRetryCount: 3,
+          resultsRetryLimit: 3,
+          resultsRetryExhausted: true,
+        },
+        taskCounts: null,
+        resumedNotice: null,
+      },
+      plan: plan(),
+      sessionId: "session-1",
+      onAbandonParkedTurn,
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          '[data-testid="session-parked-abandon"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+      await Promise.resolve();
+    });
+
+    expect(onAbandonParkedTurn).toHaveBeenCalledWith("turn-1");
+    expect(
+      container.querySelector('[data-testid="session-parked-abandon-error"]')
+        ?.textContent,
+    ).toContain("放弃失败");
   });
 
   it("托管挂起：模式快照缺失时仍单独显示（挂起表达不依赖 /plan）", () => {

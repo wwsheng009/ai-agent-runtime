@@ -895,11 +895,19 @@ func (s *ChatSession) finishInterruptCleanupUIAfter(outcome chatInterruptCleanup
 		return
 	}
 	if !outcome.stopped {
-		s.Interaction.RenderLocalSupplement(chatInterruptCleanupIncompleteNotice)
+		if outcome.abandonFailures > 0 && outcome.failedActors == 0 {
+			s.Interaction.RenderLocalSupplement(chatInterruptAbandonFailedNotice)
+		} else {
+			s.Interaction.RenderLocalSupplement(chatInterruptCleanupIncompleteNotice)
+		}
 		return
 	}
 	if s.Interaction.AgentStage() == chatAgentStageStopping {
 		s.Interaction.ClearAgentStage()
+	}
+	if outcome.abandonedActors > 0 {
+		s.Interaction.RenderLocalSupplement(fmt.Sprintf(
+			chatInterruptAbandonedNoticeFormat, outcome.abandonedActors))
 	}
 }
 

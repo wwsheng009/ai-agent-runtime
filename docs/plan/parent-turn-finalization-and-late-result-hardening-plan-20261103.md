@@ -2133,3 +2133,114 @@ TestJobTimeoutDuringLaunchIsTimedOut
 go test ./internal/background -run 'TestOpenTerminalPTYSurvivesCallerContextCancel|TestManagerPersistsTimeoutBudgetAndStructuredTimeoutOutcome|TestJobTimeoutDuringLaunchIsTimedOut' -count=3
 go test -p 1 ./internal/background -count=1
 ```
+
+### 11.16 Turn lifecycle hardening 增补（2026-11-27）
+
+本节记录 P0/P1/P2 tracked scope 之后新增的收敛，不改变原计划的阶段归属。
+
+#### 11.16.1 状态机与 CAS
+
+1. `TurnSuspension` 的 durable 身份扩展为：
+   - `EpisodeID`
+   - `SettlementEpoch`
+   - `ResultsRetryCount`
+   - `Version`
+2. park / append：
+   - 进程内 keyed mutation lock；
+   - `ParkTurnSuspensionIfMatch` version CAS；
+   - CAS 冲突时重读-合并-重试，禁止覆盖新 obligation。
+3. settle clear：
+   - 从 `episode + parked_at` 扩展为
+     `episode + parked_at + settlement_epoch`；
+   - 同一 episode 追加新 obligation 时 `parked_at` 不变、epoch 推进，
+     旧 settle 必须得到 benign CAS miss。
+4. retry bump：
+   - 使用 `expectedVersion` 栅栏；
+   - 同一 run-end snapshot 最多消耗一次 retry budget；
+   - 顺序 run-end 必须重新读取 version 后才能继续推进。
+5. results receipt：
+   - 仅接受精确 `episode + parked_at + settlement_epoch`；
+   - 删除 legacy turn-only `MarkTurnResultsConsumed` 接口。
+
+#### 11.16.2 单一 settlement transition
+
+新增 `TurnSuspensionSettlementStore.SettleTurnSuspension`：
+
+```text
+cleared
+retry_bumped
+retry_exhausted
+stale
+```
+
+loop 不再自行分叉 bump/clear；SQLite store 根据快照选择一个 transition。
+clear 使用 `settlement_epoch + version` 双栅栏，bump 使用 version 栅栏。
+
+#### 11.16.3 Retry exhaustion
+
+1. 自动 resume 预算仍为 3。
+2. 耗尽后 durable 保留，不继续无限调度。
+3. `/runtime` parked snapshot 增加：
+   - `results_consumed`
+   - `results_retry_count`
+   - `results_retry_limit`
+   - `results_retry_exhausted`
+4. 新增持久事件 `turn.results_unconsumed`。
+5. Web：
+   - retry-exhausted 告警；
+   - 显式“放弃该回合”动作。
+6. CLI：
+   - 动态状态行显示 `auto-resume paused (N/N) · Esc abandons`；
+   - `/debug supervision state` 显示 retry/epoch/version。
+
+#### 11.16.4 Stop / abandon
+
+1. `InterruptWithOutcome` / `InterruptTurnWithOutcome`：
+   - actor 命令环内匹配 active run 与 parked turn；
+   - stale `turn_id` 返回 mismatch，不 cancel/abandon 当前 turn。
+2. `abandoned_turn_id` 只表示成功清除后的回执。
+3. cascade 失败保留 suspension，并回传：
+   - `abandon_error`
+   - `abandon_attempted_turn_id`
+4. API reasons：
+   - `parked_turn_abandoned`
+   - `parked_turn_abandon_failed`
+5. Web 通过 `session_interrupted.abandoned_turn_id` 精确清挂起态。
+6. CLI 成功/失败都给出可见清理反馈。
+
+#### 11.16.5 并发与 retention
+
+1. Background job expiration 与 suspension reference 建立 retention pin。
+2. Child lifecycle notification retention 只清理已 resolved 且被新 event_seq
+   取代的旧行；最新行与 unresolved 行保留。
+3. Wake delivered ledger 30 天裁剪，纳入 supervisor GC。
+4. 新增并发压力测试：
+   - append distinct IDs：epoch/version 唯一且无丢更新；
+   - append same ID：只生效一次；
+   - retry bump 同快照：只生效一次；
+   - clear 与 append 真 goroutine 竞争：新 obligation 永不丢。
+
+#### 11.16.6 验收
+
+```text
+go test ./internal/background ./internal/subagentbatch ./internal/supervision \
+        ./internal/agent ./internal/chat ./cmd/aicli/commands -count=1
+ok
+
+go test ./internal/api/runtimeapi -skip 'TestTeamProduct' -count=1
+ok
+
+go test -race ./internal/subagentbatch \
+  -run 'TestSettleTurnSuspension|TestBumpUnconsumedSettlementRetryConcurrentBounded|TestClearTurnSuspensionIfMatchRacesAppend|TestAppendTurnSuspensionObligationConcurrent' \
+  -count=3
+ok
+
+frontend tsc + vitest
+7 files / 87 tests passed
+```
+
+#### 11.16.7 仍未完成
+
+1. 跨 batch/supervision store 的 transactional outbox；
+2. settlement outcome 集中 metrics；
+3. suspension mixed-policy 的完整生产场景接入。

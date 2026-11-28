@@ -24,8 +24,15 @@ type apiMarkerFailureBatchStore struct {
 	err error
 }
 
-func (s apiMarkerFailureBatchStore) MarkTurnResultsConsumed(context.Context, string, string) error {
-	return s.err
+func (s apiMarkerFailureBatchStore) MarkTurnResultsConsumedIfMatch(
+	context.Context,
+	string,
+	string,
+	string,
+	time.Time,
+	int,
+) (bool, error) {
+	return false, s.err
 }
 
 // TestAPIBatchLifecycleProjector_FailedBatchIsDurable 钉住 API 宿主对后台 batch
@@ -335,13 +342,15 @@ func TestAPIResumeMarkerFailureSchedulesMarkerOnlyRetry(t *testing.T) {
 		err:        errors.New("marker write failed"),
 	}
 	handler.SetSubagentBatchStore(store)
-	require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+	parked := &subagentbatch.TurnSuspension{
 		TurnID:        turnID,
+		EpisodeID:     "ep_marker_failure",
 		SessionID:     parentSession,
 		RootScopeID:   rootScope,
 		ObligationIDs: []string{"batch-marker-failure"},
 		ParkedAt:      time.Now().UTC(),
-	}))
+	}
+	require.NoError(t, store.ParkTurnSuspension(ctx, parked))
 	_, err = supervision.ProjectLifecycle(ctx, supervisionStore, handler.getSupervisionWakeScheduler(), supervision.LifecycleProjection{
 		RootScopeID:           rootScope,
 		TargetParentSessionID: parentSession,
@@ -367,13 +376,16 @@ func TestAPIResumeMarkerFailureSchedulesMarkerOnlyRetry(t *testing.T) {
 	consumer.Runnable = func(context.Context, string, string, string) bool { return true }
 	consumer.ResumeBuilder = func(_ context.Context, req supervision.ResumeContextRequest) *supervision.ResumeContext {
 		return &supervision.ResumeContext{
-			TurnID:          req.TurnID,
-			ParentSessionID: req.ParentSessionID,
-			RootScopeID:     req.RootScopeID,
-			TotalCount:      1,
-			PendingCount:    0,
-			Terminal:        true,
-			Text:            "terminal batch results are available",
+			TurnID:             req.TurnID,
+			ParentSessionID:    req.ParentSessionID,
+			RootScopeID:        req.RootScopeID,
+			EpisodeID:          parked.EpisodeID,
+			SettlementIdentity: parked.SettlementIdentity(),
+			ParkedAt:           parked.ParkedAt,
+			TotalCount:         1,
+			PendingCount:       0,
+			Terminal:           true,
+			Text:               "terminal batch results are available",
 		}
 	}
 
@@ -389,7 +401,10 @@ func TestAPIResumeMarkerFailureSchedulesMarkerOnlyRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pending, 1, "accepted prompt must not be resubmitted; only the marker repair remains pending")
 	require.True(t, supervision.IsResultsConsumptionRetryWake(pending[0].WakeReason))
-	require.Equal(t, supervision.ResultsConsumptionRetryWakeReason(turnID), pending[0].WakeReason)
+	require.Equal(t,
+		supervision.ResultsConsumptionRetryWakeReason(turnID, parked.EpisodeID, parked.SettlementIdentity()),
+		pending[0].WakeReason,
+	)
 	require.Equal(t, turnID, pending[0].ParentTurnID)
 	record, ok, err := baseBatchStore.GetTurnSuspension(ctx, parentSession, turnID)
 	require.NoError(t, err)

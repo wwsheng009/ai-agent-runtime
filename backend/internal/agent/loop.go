@@ -37,6 +37,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelrouting"
 	"github.com/wwsheng009/ai-agent-runtime/internal/observability"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerhealth"
@@ -4487,6 +4488,7 @@ type turnResultsConsumptionStatus string
 const (
 	turnResultsConsumptionNotApplicable turnResultsConsumptionStatus = "not_applicable"
 	turnResultsConsumptionMarked        turnResultsConsumptionStatus = "marked"
+	turnResultsConsumptionStale         turnResultsConsumptionStatus = "stale"
 	turnResultsConsumptionUnavailable   turnResultsConsumptionStatus = "unavailable"
 	turnResultsConsumptionFailed        turnResultsConsumptionStatus = "failed"
 )
@@ -4508,17 +4510,21 @@ func (loop *ReActLoop) markTurnResultsConsumed(ctx context.Context, sessionID st
 	if store == nil || !store.IsDurable() {
 		return turnResultsConsumptionNotApplicable, nil
 	}
-	marker, ok := store.(subagentbatch.TurnResultsConsumptionStore)
+	marker, ok := store.(subagentbatch.TurnResultsConsumptionCASStore)
 	if !ok || marker == nil {
-		return turnResultsConsumptionUnavailable, fmt.Errorf("durable batch store does not support turn result consumption receipts")
+		return turnResultsConsumptionUnavailable, fmt.Errorf("durable batch store does not support identity-fenced turn result consumption receipts")
 	}
 	turnID := strings.TrimSpace(loop.turnID)
 	if turnID == "" {
 		turnID = strings.TrimSpace(TurnIDFromContext(ctx))
 	}
+	episodeID := strings.TrimSpace(loop.episodeID)
+	if episodeID == "" {
+		episodeID = strings.TrimSpace(EpisodeIDFromContext(ctx))
+	}
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || turnID == "" {
-		return turnResultsConsumptionUnavailable, fmt.Errorf("cannot mark turn results consumed without session and turn identity")
+	if sessionID == "" || turnID == "" || episodeID == "" {
+		return turnResultsConsumptionUnavailable, fmt.Errorf("cannot mark turn results consumed without session, turn and episode identity")
 	}
 	baseCtx := ctx
 	if baseCtx == nil || baseCtx.Err() != nil {
@@ -4526,8 +4532,29 @@ func (loop *ReActLoop) markTurnResultsConsumed(ctx context.Context, sessionID st
 	}
 	markCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
 	defer cancel()
-	if err := marker.MarkTurnResultsConsumed(markCtx, sessionID, turnID); err != nil {
+	record, ok, err := store.GetTurnSuspension(markCtx, sessionID, turnID)
+	if err != nil {
+		return turnResultsConsumptionFailed, fmt.Errorf("read parked turn before marking results consumed (%s/%s): %w", sessionID, turnID, err)
+	}
+	if !ok || record == nil || strings.TrimSpace(record.EpisodeID) != episodeID || record.ParkedAt.IsZero() {
+		// A completion packet from a superseded/cleared park must not mutate a
+		// newer suspension that happens to reuse the same turn id.
+		return turnResultsConsumptionStale, nil
+	}
+	if record.ResultsConsumed {
+		// Duplicate delivery for the same exact snapshot is idempotent. Keep
+		// checking identity before this branch so a stale receipt cannot be
+		// mistaken for confirmation of a replacement suspension.
+		return turnResultsConsumptionMarked, nil
+	}
+	matched, err := marker.MarkTurnResultsConsumedIfMatch(
+		markCtx, sessionID, turnID, episodeID, record.ParkedAt, record.SettlementEpoch,
+	)
+	if err != nil {
 		return turnResultsConsumptionFailed, fmt.Errorf("mark turn results consumed (%s/%s): %w", sessionID, turnID, err)
+	}
+	if !matched {
+		return turnResultsConsumptionStale, nil
 	}
 	return turnResultsConsumptionMarked, nil
 }
@@ -8881,11 +8908,18 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 		return
 	}
 	obligations := []string{batch.BatchID}
-	if tasks, err := store.ListTasks(ctx, batch.BatchID); err == nil {
-		for _, task := range tasks {
-			if id := strings.TrimSpace(task.TaskID); id != "" {
-				obligations = append(obligations, id)
-			}
+	tasks, err := store.ListTasks(ctx, batch.BatchID)
+	if err != nil {
+		// A partial candidate is not safe to write: it could hide task
+		// obligations that are already present in a durable suspension row.
+		// Keep the existing row untouched and let the host's degradation /
+		// reconciliation path retry instead.
+		loop.agent.reportSuspensionDegraded(ctx, sessionID, "parked-state task read failed: "+err.Error())
+		return
+	}
+	for _, task := range tasks {
+		if id := strings.TrimSpace(task.TaskID); id != "" {
+			obligations = append(obligations, id)
 		}
 	}
 	record := &subagentbatch.TurnSuspension{
@@ -8902,20 +8936,12 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 		// record that the resume path could never match.
 		return
 	}
-	// §6.8 / 审计 G3：turn.suspended 是**纪元边沿**——每次开始一个新的 park 纪元
-	// （无记录，或上一纪元义务已全终态）播报一次；同一纪元内的追加派发（仍在运行
-	// 的批次之后又派发）与崩溃重试重挂只合并记录、不重复播报。这样每个 park 纪元
-	// 都有配对的挂起边，`agent.turn.finished`（本次 run 结束，不是托管 turn 结束）
-	// 不会出现"没有挂起边的 finished"，前端挂起横幅也能随新纪元重新建立。
-	// 读失败时不发：宁可少一次状态跃迁信号，也不能把"无法判定是否首次挂起"猜成
-	// 首次而重复播报。
-	existing, _, readErr := store.GetTurnSuspension(ctx, sessionID, record.TurnID)
-	freshEpoch := false
-	if readErr == nil {
-		record, freshEpoch = loop.joinParkedTurnRecord(ctx, store, existing, record)
-	}
-	if err := store.ParkTurnSuspension(ctx, record); err != nil {
+	record, freshEpoch, err := loop.persistParkedTurn(ctx, store, sessionID, batch.BatchID, record)
+	if err != nil {
 		loop.agent.reportSuspensionDegraded(ctx, sessionID, "parked-state write failed: "+err.Error())
+		return
+	}
+	if record == nil {
 		return
 	}
 	// The worker is intentionally started before this turn-owned suspension is
@@ -8926,7 +8952,8 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 	_ = loop.agent.projectTurnSuspension(ctx, record)
 	// 发射严格晚于 durable 写入成功：降级宿主与写失败路径都不会出现"已挂起"的假
 	// 信号（AC-C0-1d：两条降级路径均不出现 turn.suspended）。
-	if readErr != nil || !freshEpoch {
+	// §6.8 / 审计 G3：turn.suspended 是纪元边沿；同纪元追加/幂等重挂不再播报。
+	if !freshEpoch {
 		return
 	}
 	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
@@ -8958,14 +8985,20 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 // The returned bool reports whether the write starts a fresh park epoch: the
 // callers use it for the turn.suspended edge, so every episode announces its own
 // suspension (and a run-end agent.turn.finished always has a matching edge)
-// while same-episode merges and crash retries stay silent.
-func (loop *ReActLoop) joinParkedTurnRecord(ctx context.Context, store subagentbatch.BatchStore, existing, candidate *subagentbatch.TurnSuspension) (*subagentbatch.TurnSuspension, bool) {
+// while same-episode merges and crash retries stay silent. An error means the
+// existing row was not safely classifiable; callers must not write either
+// candidate or the returned existing pointer.
+func (loop *ReActLoop) joinParkedTurnRecord(ctx context.Context, store subagentbatch.BatchStore, existing, candidate *subagentbatch.TurnSuspension) (*subagentbatch.TurnSuspension, bool, error) {
 	if candidate == nil {
-		return existing, false
+		return existing, false, nil
 	}
 	if existing == nil {
-		return candidate, true
+		return candidate, true, nil
 	}
+	// The candidate's version is the expected version of the row being
+	// replaced. Keep it aligned with the record read under the mutation lock so
+	// the durable write can use optimistic concurrency.
+	candidate.Version = existing.Version
 	// The root scope is the wake-targeting identity: keep the durable one when
 	// the existing record carries it, whichever branch wins below.
 	if root := strings.TrimSpace(existing.RootScopeID); root != "" {
@@ -8974,17 +9007,98 @@ func (loop *ReActLoop) joinParkedTurnRecord(ctx context.Context, store subagentb
 	if episodeID := strings.TrimSpace(existing.EpisodeID); episodeID != "" {
 		candidate.EpisodeID = episodeID
 	}
-	freshEpoch := loop.parkedTurnObligationsSettled(ctx, store, existing)
-	if freshEpoch && (!existing.HasChildResults() || existing.ResultsConsumed) {
-		return candidate, true
+	freshEpoch, err := loop.parkedTurnObligationsSettled(ctx, store, existing)
+	if err != nil {
+		return existing, false, err
 	}
+	if freshEpoch && (!existing.HasChildResults() || existing.ResultsConsumed) {
+		candidate.SettlementEpoch = 0
+		candidate.ResultsRetryCount = 0
+		return candidate, true, nil
+	}
+	previousObligationCount := len(mergeParkedTurnIDs(nil, existing.ObligationIDs))
 	candidate.ObligationIDs = mergeParkedTurnIDs(existing.ObligationIDs, candidate.ObligationIDs)
 	candidate.ResumeQueue = mergeParkedTurnIDs(existing.ResumeQueue, candidate.ResumeQueue)
 	candidate.ObligationPolicies = mergeParkedTurnPolicies(existing.ObligationPolicies, candidate.ObligationPolicies)
+	candidate.SettlementEpoch = existing.SettlementEpoch
+	candidate.ResultsRetryCount = existing.ResultsRetryCount
+	if len(candidate.ObligationIDs) > previousObligationCount {
+		// New work in the same park episode starts a new settlement segment:
+		// reset the consumption retry budget and advance the wake identity so
+		// the previous delivered settlement cannot suppress this one.
+		candidate.SettlementEpoch++
+		candidate.ResultsRetryCount = 0
+	}
 	if !freshEpoch && !existing.ParkedAt.IsZero() {
 		candidate.ParkedAt = existing.ParkedAt
 	}
-	return candidate, freshEpoch
+	return candidate, freshEpoch, nil
+}
+
+// persistParkedTurn performs the read-merge-CAS loop for one loop-owned park.
+// It holds the process mutation lock for the whole sequence and retries a
+// cross-process version conflict by re-reading the latest row. skipObligationID
+// keeps idempotent re-parks from starting a new settlement epoch when the same
+// batch/team/job is already represented.
+func (loop *ReActLoop) persistParkedTurn(
+	ctx context.Context,
+	store subagentbatch.BatchStore,
+	sessionID string,
+	skipObligationID string,
+	base *subagentbatch.TurnSuspension,
+) (*subagentbatch.TurnSuspension, bool, error) {
+	if loop == nil || store == nil || base == nil {
+		return nil, false, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	turnID := strings.TrimSpace(base.TurnID)
+	if sessionID == "" || turnID == "" {
+		return nil, false, nil
+	}
+	skipObligationID = strings.TrimSpace(skipObligationID)
+	unlock := subagentbatch.LockTurnSuspensionMutation(sessionID, turnID)
+	defer unlock()
+
+	const attempts = 3
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		existing, _, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+		if err != nil {
+			return nil, false, err
+		}
+		if skipObligationID != "" && turnSuspensionHasID(existing, skipObligationID) {
+			return existing, false, nil
+		}
+		candidate := base.Clone()
+		candidate.Version = 0
+		record, freshEpoch, joinErr := loop.joinParkedTurnRecord(ctx, store, existing, candidate)
+		if joinErr != nil {
+			return nil, false, joinErr
+		}
+		applied, err := subagentbatch.ParkTurnSuspensionVersioned(ctx, store, record)
+		if err != nil {
+			return nil, false, err
+		}
+		if applied {
+			return record, freshEpoch, nil
+		}
+	}
+	return nil, false, fmt.Errorf("parked-state write conflict for %s/%s after %d attempts", sessionID, turnID, attempts)
+}
+
+func turnSuspensionHasID(record *subagentbatch.TurnSuspension, obligationID string) bool {
+	if record == nil {
+		return false
+	}
+	obligationID = strings.TrimSpace(obligationID)
+	for _, existing := range record.ObligationIDs {
+		if strings.TrimSpace(existing) == obligationID {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeParkedTurnPolicies keeps the first non-required declaration for an
@@ -9015,19 +9129,18 @@ func mergeParkedTurnPolicies(existing, added map[string]subagentbatch.Finalizati
 
 // parkedTurnObligationsSettled reports whether the existing record's obligations
 // all reached a terminal state, using the same strict verdict as the settlement
-// wake. An unreadable ledger deliberately answers "settled": starting a fresh
-// epoch can at worst deliver one redundant wake (recoverable, budget-bounded),
-// while keeping a stale epoch can suppress the real settlement and wedge the
-// session.
-func (loop *ReActLoop) parkedTurnObligationsSettled(ctx context.Context, store subagentbatch.BatchStore, record *subagentbatch.TurnSuspension) bool {
+// wake. An unreadable ledger is returned to the caller rather than treated as
+// settled: starting a fresh epoch on an unknown record can overwrite the only
+// durable wake identity and lose obligations/results.
+func (loop *ReActLoop) parkedTurnObligationsSettled(ctx context.Context, store subagentbatch.BatchStore, record *subagentbatch.TurnSuspension) (bool, error) {
 	if record == nil {
-		return true
+		return true, nil
 	}
 	settled, err := subagentbatch.TurnObligationsAllTerminalWithResolvers(ctx, store, record, loop.obligationResolvers())
 	if err != nil {
-		return true
+		return false, err
 	}
-	return settled
+	return settled, nil
 }
 
 // obligationResolvers is the single projection of the host-provided durable
@@ -9098,23 +9211,7 @@ func (loop *ReActLoop) parkTeamObligation(ctx context.Context, sessionID, teamID
 		// record that the resume path could never match.
 		return
 	}
-	existing, _, err := store.GetTurnSuspension(ctx, sessionID, turnID)
-	if err != nil {
-		return
-	}
 	obligationID := subagentbatch.TeamObligationID(teamID)
-	if existing != nil {
-		for _, id := range existing.ObligationIDs {
-			if id == obligationID {
-				// A duplicate park is also a recovery point. If the team
-				// reached terminal state before an earlier projection could
-				// observe the durable suspension, re-run the settlement check
-				// instead of preserving a missed wake.
-				_ = loop.agent.projectTurnSuspension(ctx, existing)
-				return
-			}
-		}
-	}
 	record := &subagentbatch.TurnSuspension{
 		TurnID:        turnID,
 		EpisodeID:     strings.TrimSpace(loop.episodeID),
@@ -9123,9 +9220,12 @@ func (loop *ReActLoop) parkTeamObligation(ctx context.Context, sessionID, teamID
 		ObligationIDs: []string{obligationID},
 		ParkedAt:      time.Now().UTC(),
 	}
-	record, freshEpoch := loop.joinParkedTurnRecord(ctx, store, existing, record)
-	if err := store.ParkTurnSuspension(ctx, record); err != nil {
+	record, freshEpoch, err := loop.persistParkedTurn(ctx, store, sessionID, obligationID, record)
+	if err != nil {
 		loop.agent.reportSuspensionDegraded(ctx, sessionID, "team parked-state write failed: "+err.Error())
+		return
+	}
+	if record == nil {
 		return
 	}
 	_ = loop.agent.projectTurnSuspension(ctx, record)
@@ -9261,22 +9361,7 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 	if turnID == "" {
 		return
 	}
-	existing, _, err := store.GetTurnSuspension(ctx, sessionID, turnID)
-	if err != nil {
-		return
-	}
 	obligationID := subagentbatch.BackgroundJobObligationID(jobID)
-	if existing != nil {
-		for _, id := range existing.ObligationIDs {
-			if id == obligationID {
-				// A duplicate park is also a recovery point. Reconcile the
-				// already durable row in case the job terminalized before the
-				// first projection attempt.
-				_ = loop.agent.projectTurnSuspension(ctx, existing)
-				return
-			}
-		}
-	}
 	record := &subagentbatch.TurnSuspension{
 		TurnID:        turnID,
 		EpisodeID:     strings.TrimSpace(loop.episodeID),
@@ -9285,9 +9370,12 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 		ObligationIDs: []string{obligationID},
 		ParkedAt:      time.Now().UTC(),
 	}
-	record, freshEpoch := loop.joinParkedTurnRecord(ctx, store, existing, record)
-	if err := store.ParkTurnSuspension(ctx, record); err != nil {
+	record, freshEpoch, err := loop.persistParkedTurn(ctx, store, sessionID, obligationID, record)
+	if err != nil {
 		loop.agent.reportSuspensionDegraded(ctx, sessionID, "background job parked-state write failed: "+err.Error())
+		return
+	}
+	if record == nil {
 		return
 	}
 	_ = loop.agent.projectTurnSuspension(ctx, record)
@@ -9389,35 +9477,138 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 		if err != nil || !settled {
 			continue
 		}
+		outcome, supported, settleErr := subagentbatch.SettleTurnSuspensionIfSupported(
+			settleCtx,
+			store,
+			record,
+			subagentbatch.MaxUnconsumedSettlementRetries,
+		)
+		if supported {
+			if settleErr != nil {
+				loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state settle failed: "+settleErr.Error())
+				continue
+			}
+			switch outcome {
+			case subagentbatch.TurnSettlementStale, subagentbatch.TurnSettlementRetryExhausted:
+				// A concurrent append/receipt or the intentional retry ceiling
+				// leaves the record untouched. A newer segment owns its own wake.
+				continue
+			case subagentbatch.TurnSettlementRetryBumped:
+				loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
+				continue
+			case subagentbatch.TurnSettlementCleared:
+				loop.emitParkedTurnSettled(sessionID, record)
+				continue
+			default:
+				loop.agent.reportSuspensionDegraded(settleCtx, sessionID,
+					"parked-state settle returned unknown outcome: "+string(outcome))
+				continue
+			}
+		}
 		// Child results are only safe to discard after the parent has actually
 		// received them. Keeping the record parked forces another resume episode
 		// (the wake/mailbox remains durable) instead of finalizing with an unread
 		// SynthesisPacket.
 		if record.HasChildResults() && !record.ResultsConsumed {
+			// A delivered settlement wake suppresses the same notify key forever.
+			// Advance the bounded retry epoch so an unconsumed terminal result can
+			// schedule a fresh resume instead of leaving the session parked
+			// indefinitely. The SQL CAS is identity-fenced and bounded; at the
+			// retry ceiling the turn stays parked for explicit user recovery.
+			if retryStore, ok := store.(subagentbatch.TurnSuspensionRetryStore); ok && retryStore != nil {
+				applied, retryErr := retryStore.BumpUnconsumedSettlementRetry(
+					settleCtx,
+					record.SessionID,
+					record.TurnID,
+					record.EpisodeID,
+					record.ParkedAt,
+					record.Version,
+					subagentbatch.MaxUnconsumedSettlementRetries,
+				)
+				if retryErr != nil {
+					loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state retry bump failed: "+retryErr.Error())
+				} else if applied {
+					loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
+				}
+			}
 			continue
 		}
-		if err := store.ClearTurnSuspension(settleCtx, sessionID, record.TurnID); err != nil {
+		cleared, err := subagentbatch.ClearTurnSuspensionIfMatch(settleCtx, store, record)
+		if err != nil {
 			loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state clear failed: "+err.Error())
 			continue
 		}
-		// §6.8 / G3 闭合半边：义务全部终态 ⇒ 挂起态在**同一 run 内**闭合（没有、也不
-		// 会有 resume episode）。结清若静默清记录，则只有 turn.suspended 会到达消费者，
-		// 而前端契约是"只有 turn.resumed 清除挂起态"，挂起横幅会永久卡住（2026-09-26
-		// 真机 E2E：后台批次在父 turn 结束前就完成 ⇒ 永不出现 resume episode）。
-		// 因此补发一次非 wake 的闭合事件：trigger=settled，身份字段与 wake 版一致。
-		loop.emitRuntimeEvent(events.EventTurnResumed, sessionID, "", map[string]interface{}{
-			"turn_id":                 record.TurnID,
-			"episode_id":              record.EpisodeID,
+		if !cleared {
+			loop.agent.reportSuspensionDegraded(settleCtx, sessionID,
+				"parked-state clear skipped: suspension identity changed before settlement")
+			continue
+		}
+		loop.emitParkedTurnSettled(sessionID, record)
+	}
+}
+
+func (loop *ReActLoop) projectParkedTurnRetryBump(
+	ctx context.Context,
+	sessionID string,
+	record *subagentbatch.TurnSuspension,
+) {
+	if loop == nil || loop.agent == nil || record == nil {
+		return
+	}
+	coordinator := loop.agent.GetSubagentBatchCoordinator()
+	if coordinator == nil {
+		return
+	}
+	store := coordinator.Store()
+	if store == nil {
+		return
+	}
+	refreshed, ok, err := store.GetTurnSuspension(ctx, record.SessionID, record.TurnID)
+	if err != nil || !ok || refreshed == nil {
+		return
+	}
+	if refreshed.ResultsRetryExhausted() {
+		logpkg.Warnf("parked turn results remain unconsumed after %d automatic resumes: session=%s turn=%s episode=%s obligations=%d",
+			refreshed.ResultsRetryCount, refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID, len(refreshed.ObligationIDs))
+		// The durable snapshot carries the same fields, but this edge tells a
+		// live UI immediately. It is emitted only on the transition to the
+		// ceiling; later settlements return RetryExhausted and stay silent.
+		loop.emitRuntimeEvent(events.EventTurnResultsUnconsumed, sessionID, "", map[string]interface{}{
 			"session_id":              sessionID,
-			"trigger":                 events.TurnResumedTriggerSettled,
-			"resume_reason":           "obligations_settled",
-			"child_results_available": turnSuspensionHasChildResults(record),
-			"results_consumed":        record.ResultsConsumed,
-			"phase":                   "settled",
-			"settled":                 true,
-			"obligation_count":        len(record.ObligationIDs),
+			"turn_id":                 refreshed.TurnID,
+			"episode_id":              refreshed.EpisodeID,
+			"settlement_id":           refreshed.SettlementIdentity(),
+			"obligation_count":        len(refreshed.ObligationIDs),
+			"results_consumed":        false,
+			"results_retry_count":     refreshed.ResultsRetryCount,
+			"results_retry_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
+			"results_retry_exhausted": true,
 		})
 	}
+	_ = loop.agent.projectTurnSuspension(ctx, refreshed)
+}
+
+func (loop *ReActLoop) emitParkedTurnSettled(sessionID string, record *subagentbatch.TurnSuspension) {
+	if loop == nil || record == nil {
+		return
+	}
+	// §6.8 / G3 闭合半边：义务全部终态 ⇒ 挂起态在**同一 run 内**闭合（没有、也不
+	// 会有 resume episode）。结清若静默清记录，则只有 turn.suspended 会到达消费者，
+	// 而前端契约是"只有 turn.resumed 清除挂起态"，挂起横幅会永久卡住（2026-09-26
+	// 真机 E2E：后台批次在父 turn 结束前就完成 ⇒ 永不出现 resume episode）。
+	// 因此补发一次非 wake 的闭合事件：trigger=settled，身份字段与 wake 版一致。
+	loop.emitRuntimeEvent(events.EventTurnResumed, sessionID, "", map[string]interface{}{
+		"turn_id":                 record.TurnID,
+		"episode_id":              record.EpisodeID,
+		"session_id":              sessionID,
+		"trigger":                 events.TurnResumedTriggerSettled,
+		"resume_reason":           "obligations_settled",
+		"child_results_available": turnSuspensionHasChildResults(record),
+		"results_consumed":        record.ResultsConsumed,
+		"phase":                   "settled",
+		"settled":                 true,
+		"obligation_count":        len(record.ObligationIDs),
+	})
 }
 
 func turnSuspensionHasChildResults(record *subagentbatch.TurnSuspension) bool {

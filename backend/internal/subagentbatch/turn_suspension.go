@@ -2,6 +2,7 @@ package subagentbatch
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,6 +82,38 @@ type TurnSuspension struct {
 	// Missing/false is the safe default for newly parked records. A new
 	// obligation in the same epoch resets it to false.
 	ResultsConsumed bool `json:"results_consumed,omitempty"`
+	// SettlementEpoch advances whenever the settled-wake identity must change:
+	// a new obligation was appended to the same park episode, or an automatic
+	// resume ended without consuming result-bearing obligations. It is folded
+	// into the settlement notify key so a wake that was already delivered cannot
+	// permanently suppress the next settlement of the same turn.
+	SettlementEpoch int `json:"settlement_epoch,omitempty"`
+	// ResultsRetryCount bounds automatic re-wakes for the same terminal
+	// obligation set whose results are still unconsumed. It prevents both a
+	// permanent parked turn and an unbounded auto-resume loop when the parent
+	// model repeatedly ends without calling subagent_wait.
+	ResultsRetryCount int `json:"results_retry_count,omitempty"`
+	// Version is the optimistic-concurrency token read from the durable row and
+	// carried into ParkTurnSuspensionVersioned. Zero means "expect no row".
+	Version int64 `json:"version,omitempty"`
+}
+
+// MaxUnconsumedSettlementRetries is the bounded automatic retry budget for a
+// parked turn whose obligations are terminal but whose child results have not
+// been consumed by the parent. A value of 3 leaves room for a transient model
+// miss while still stopping a wake loop.
+const MaxUnconsumedSettlementRetries = 3
+
+// ResultsRetryExhausted reports whether automatic resume has spent its bounded
+// budget while result-bearing child output is still unread. The record stays
+// parked on purpose: the next action is an explicit user/host decision, not
+// another silent wake. A record with no result-bearing obligation never enters
+// this state.
+func (t *TurnSuspension) ResultsRetryExhausted() bool {
+	if t == nil || !t.HasChildResults() || t.ResultsConsumed {
+		return false
+	}
+	return t.ResultsRetryCount >= MaxUnconsumedSettlementRetries
 }
 
 // Clone returns a deep copy so callers cannot mutate stored slices.
@@ -92,6 +125,9 @@ func (t *TurnSuspension) Clone() *TurnSuspension {
 	out.EpisodeID = strings.TrimSpace(t.EpisodeID)
 	out.ObligationIDs = append([]string(nil), t.ObligationIDs...)
 	out.ResumeQueue = append([]string(nil), t.ResumeQueue...)
+	out.SettlementEpoch = t.SettlementEpoch
+	out.ResultsRetryCount = t.ResultsRetryCount
+	out.Version = t.Version
 	if len(t.ObligationPolicies) > 0 {
 		out.ObligationPolicies = make(map[string]FinalizationPolicy, len(t.ObligationPolicies))
 		for id, policy := range t.ObligationPolicies {
@@ -99,6 +135,25 @@ func (t *TurnSuspension) Clone() *TurnSuspension {
 		}
 	}
 	return &out
+}
+
+// SettlementIdentity returns the stable identity of this exact parked result
+// segment. It changes on a new park episode and whenever SettlementEpoch
+// advances, allowing delayed result-consumption repairs to be rejected.
+func (t *TurnSuspension) SettlementIdentity() string {
+	if t == nil {
+		return ""
+	}
+	turnID := strings.TrimSpace(t.TurnID)
+	episodeID := strings.TrimSpace(t.EpisodeID)
+	if turnID == "" || episodeID == "" || t.ParkedAt.IsZero() {
+		return ""
+	}
+	identity := turnID + ":" + episodeID + ":" + strconv.FormatInt(t.ParkedAt.UTC().UnixNano(), 10)
+	if t.SettlementEpoch > 0 {
+		identity += ":e" + strconv.Itoa(t.SettlementEpoch)
+	}
+	return identity
 }
 
 // normalize trims identifiers and drops empty obligation/queue entries so the
@@ -116,6 +171,15 @@ func (t *TurnSuspension) normalize() {
 	}
 	t.ObligationIDs = normalizeIDList(t.ObligationIDs)
 	t.ResumeQueue = normalizeIDList(t.ResumeQueue)
+	if t.SettlementEpoch < 0 {
+		t.SettlementEpoch = 0
+	}
+	if t.ResultsRetryCount < 0 {
+		t.ResultsRetryCount = 0
+	}
+	if t.Version < 0 {
+		t.Version = 0
+	}
 	if len(t.ObligationPolicies) == 0 {
 		t.ObligationPolicies = nil
 		return
@@ -139,6 +203,64 @@ func (t *TurnSuspension) normalize() {
 		return
 	}
 	t.ObligationPolicies = policies
+}
+
+// AppendObligation adds one obligation to the parked record. It returns false
+// for an empty or already-present id. A genuinely new obligation starts an
+// unconsumed segment and advances the settlement epoch so the next terminal
+// settlement cannot be mistaken for the already-delivered previous one.
+func (t *TurnSuspension) AppendObligation(obligationID string) bool {
+	if t == nil {
+		return false
+	}
+	obligationID = strings.TrimSpace(obligationID)
+	if obligationID == "" {
+		return false
+	}
+	for _, existing := range t.ObligationIDs {
+		if strings.TrimSpace(existing) == obligationID {
+			return false
+		}
+	}
+	if len(normalizeIDList(t.ObligationIDs)) > 0 {
+		t.SettlementEpoch++
+	}
+	t.ObligationIDs = append(t.ObligationIDs, obligationID)
+	t.ResultsConsumed = false
+	t.ResultsRetryCount = 0
+	return true
+}
+
+// MarkObligationReengaged records that a triggered follow-up/input handed new
+// work to an already-listed child session. The obligation id is unchanged, but
+// the parent now owes a new result segment; advance the settlement epoch so the
+// prior delivered settlement cannot suppress the next completion.
+func (t *TurnSuspension) MarkObligationReengaged(obligationID string) bool {
+	if t == nil {
+		return false
+	}
+	obligationID = strings.TrimSpace(obligationID)
+	if obligationID == "" {
+		return false
+	}
+	found := false
+	for _, existing := range t.ObligationIDs {
+		if strings.TrimSpace(existing) == obligationID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		if len(normalizeIDList(t.ObligationIDs)) > 0 {
+			t.SettlementEpoch++
+		}
+		t.ObligationIDs = append(t.ObligationIDs, obligationID)
+	} else {
+		t.SettlementEpoch++
+	}
+	t.ResultsConsumed = false
+	t.ResultsRetryCount = 0
+	return true
 }
 
 // PolicyForObligation returns the declared policy for one obligation. Missing

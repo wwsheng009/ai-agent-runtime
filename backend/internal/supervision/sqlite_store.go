@@ -2071,6 +2071,42 @@ func (s *SQLiteSupervisionStore) PruneWakeDelivered(ctx context.Context, before 
 	return affected, nil
 }
 
+// PruneNotifications removes old resolved child-session completion-family rows
+// that have already been superseded by a newer running/terminal row for the
+// same child session. It deliberately keeps:
+//   - the latest completion-family row per child (obligation resolver authority);
+//   - every unresolved row (audit / operator action evidence);
+//   - all non-agent-session notifications (team/job/agent-run retention is
+//     governed by their own planes).
+func (s *SQLiteSupervisionStore) PruneNotifications(ctx context.Context, before time.Time) (int64, error) {
+	db, err := s.dbOrErr()
+	if err != nil {
+		return 0, err
+	}
+	result, err := db.ExecContext(ctx, `
+DELETE FROM supervision_lifecycle_notifications
+WHERE subject_kind = 'agent_session'
+  AND event_type IN ('agent_running', 'agent_completed', 'agent_failed', 'agent_interrupted')
+  AND resolution_state != 'unresolved'
+  AND updated_at < ?
+  AND EXISTS (
+    SELECT 1 FROM supervision_lifecycle_notifications newer
+    WHERE newer.root_scope_id = supervision_lifecycle_notifications.root_scope_id
+      AND newer.subject_kind = 'agent_session'
+      AND newer.subject_id = supervision_lifecycle_notifications.subject_id
+      AND newer.event_type IN ('agent_running', 'agent_completed', 'agent_failed', 'agent_interrupted')
+      AND newer.event_seq > supervision_lifecycle_notifications.event_seq
+  )`, formatSupervisionTime(before))
+	if err != nil {
+		return 0, fmt.Errorf("prune lifecycle notifications: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return affected, nil
+}
+
 // --- Team parent edges ---
 
 func (s *SQLiteSupervisionStore) UpsertTeamEdge(ctx context.Context, edge TeamEdge) (TeamEdge, error) {

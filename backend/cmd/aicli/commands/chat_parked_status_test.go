@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
@@ -55,6 +57,14 @@ func TestFormatChatParkedSubagentDetail(t *testing.T) {
 			activity: chatParkedSubagentActivity{Known: true},
 			want:     "",
 		},
+		{
+			name: "retry exhausted includes explicit abandon hint",
+			activity: chatParkedSubagentActivity{
+				Known: true, Done: 1, Total: 1,
+				RetryExhausted: true, RetryCount: 3, RetryLimit: 3,
+			},
+			want: "1 done · auto-resume paused (3/3) · Esc abandons",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,6 +96,26 @@ func TestBuildChatParkedSubagentActivityAgentSession(t *testing.T) {
 	if activity.LatestLabel != "child-active" || activity.LatestEvent != "cargo test --all" || !activity.LatestAt.Equal(now.Add(-5*time.Second)) {
 		t.Fatalf("latest = %+v, want child-active/cargo test --all/-5s", activity)
 	}
+}
+
+func TestCollectChatParkedSubagentActivityReportsRetryExhaustion(t *testing.T) {
+	ctx := context.Background()
+	host, _ := newLocalWaitLedgerHost(t, subagentbatch.BatchCompleted, "turn-retry-exhausted")
+	record, ok, err := host.SubagentBatches.GetTurnSuspension(ctx, localWaitLedgerTestSession, "turn-retry-exhausted")
+	require.NoError(t, err)
+	require.True(t, ok)
+	record.ResultsRetryCount = subagentbatch.MaxUnconsumedSettlementRetries
+	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, record))
+
+	session := &ChatSession{LocalRuntimeHost: host}
+	activity := collectChatParkedSubagentActivity(ctx, session, localWaitLedgerTestSession)
+
+	require.True(t, activity.RetryExhausted)
+	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, activity.RetryCount)
+	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, activity.RetryLimit)
+	detail := formatChatParkedSubagentDetail(activity, time.Now())
+	require.Contains(t, detail, "auto-resume paused")
+	require.Contains(t, detail, "Esc abandons")
 }
 
 func TestBuildChatParkedSubagentActivityBatchCountsOnce(t *testing.T) {

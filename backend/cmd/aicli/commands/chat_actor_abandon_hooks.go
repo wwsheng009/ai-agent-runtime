@@ -25,8 +25,12 @@ func (h *localChatRuntimeHost) cancelSuspendedTurnAgentSession(ctx context.Conte
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if h.interruptActorRun(ctx, sessionID) {
+	actorOutcome := h.interruptActorRun(ctx, sessionID)
+	if actorOutcome.stopped && actorOutcome.abandonError == "" {
 		return nil
+	}
+	if actorOutcome.abandonError != "" {
+		return fmt.Errorf("interrupt agent session %s: parked abandon failed: %s", sessionID, actorOutcome.abandonError)
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("interrupt agent session %s: %w", sessionID, err)

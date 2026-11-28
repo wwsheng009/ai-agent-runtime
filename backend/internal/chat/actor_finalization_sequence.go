@@ -22,6 +22,12 @@ const (
 type finalizationSequenceGate struct {
 	SuspendedTurnID    string
 	SuspendedEpisodeID string
+	// SuspensionUnknown is true when the durable suspension ledger could not
+	// be read (or a legacy identity could not be upgraded). Unknown is not
+	// equivalent to absent: the caller must keep the logical turn in
+	// FINALIZING and retry instead of finalizing or inventing a parked row.
+	SuspensionUnknown bool
+	SuspensionError   string
 
 	// SequenceAvailable is false when the configured event store does not
 	// expose EventSequenceStore. Legacy/custom stores keep the pre-gate
@@ -56,10 +62,24 @@ func (a *SessionActor) evaluateFinalizationSequenceGate(ctx context.Context, tur
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	readSuspension := func() bool {
+		suspendedTurnID, suspendedEpisodeID, err := a.syncSuspendedTurnStateChecked(ctx, turnID, fallbackEpisode)
+		if err != nil {
+			gate.SuspensionUnknown = true
+			gate.SuspensionError = err.Error()
+			gate.SuspendedTurnID = ""
+			gate.SuspendedEpisodeID = ""
+			gate.SequenceStable = false
+			return false
+		}
+		gate.SuspendedTurnID = suspendedTurnID
+		gate.SuspendedEpisodeID = suspendedEpisodeID
+		return true
+	}
 
 	reader, ok := a.eventSequenceStore()
 	if !ok {
-		gate.SuspendedTurnID, gate.SuspendedEpisodeID = a.syncSuspendedTurnState(ctx, turnID, fallbackEpisode)
+		readSuspension()
 		return gate
 	}
 
@@ -69,7 +89,7 @@ func (a *SessionActor) evaluateFinalizationSequenceGate(ctx context.Context, tur
 		gate.SequenceChecked = true
 		gate.SequenceStable = false
 		gate.SequenceError = err.Error()
-		gate.SuspendedTurnID, gate.SuspendedEpisodeID = a.syncSuspendedTurnState(ctx, turnID, fallbackEpisode)
+		readSuspension()
 		return gate
 	}
 	gate.SequenceChecked = true
@@ -78,7 +98,9 @@ func (a *SessionActor) evaluateFinalizationSequenceGate(ctx context.Context, tur
 
 	for attempt := 1; attempt <= finalizationSequenceAttempts; attempt++ {
 		gate.SequenceAttempts = attempt
-		gate.SuspendedTurnID, gate.SuspendedEpisodeID = a.syncSuspendedTurnState(ctx, turnID, fallbackEpisode)
+		if !readSuspension() {
+			return gate
+		}
 		if strings.TrimSpace(gate.SuspendedTurnID) != "" {
 			// The turn is parked regardless of sequence movement; the caller
 			// must not finalize it.
@@ -102,7 +124,7 @@ func (a *SessionActor) evaluateFinalizationSequenceGate(ctx context.Context, tur
 			// written (the batch ledger is a separate durable plane). Re-read
 			// obligations after the final sequence snapshot so a suspension that
 			// landed inside the quiet window still parks the turn.
-			gate.SuspendedTurnID, gate.SuspendedEpisodeID = a.syncSuspendedTurnState(ctx, turnID, fallbackEpisode)
+			readSuspension()
 			return gate
 		}
 		before = after
@@ -112,7 +134,7 @@ func (a *SessionActor) evaluateFinalizationSequenceGate(ctx context.Context, tur
 	// suspension ledger one last time: a new required obligation can materialize
 	// at the tail of the sequence and must still park the turn.
 	gate.SequenceStable = false
-	gate.SuspendedTurnID, gate.SuspendedEpisodeID = a.syncSuspendedTurnState(ctx, turnID, fallbackEpisode)
+	readSuspension()
 	return gate
 }
 

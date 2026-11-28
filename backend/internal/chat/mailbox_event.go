@@ -364,6 +364,18 @@ func DeliverMailboxEventFirst(ctx context.Context, eventStore EventStore, eventB
 	return err
 }
 
+// DeliverMailboxEventFirstDurable is the strict control-plane variant used by
+// terminal notifications. A child completion may wake a parked parent only
+// after its result is present in durable storage; a live actor fallback (or a
+// bus-only notification when the store is absent) is not an acceptance receipt
+// for that protocol.
+func DeliverMailboxEventFirstDurable(ctx context.Context, eventStore EventStore, eventBus runtimeevents.Publisher, sessionID string, message team.MailMessage) (MailboxDeliveryResult, error) {
+	if eventStore == nil {
+		return MailboxDeliveryResult{}, fmt.Errorf("durable mailbox event store is not configured")
+	}
+	return DeliverMailboxEventFirstResult(ctx, eventStore, eventBus, nil, sessionID, message)
+}
+
 // DeliverMailboxEventFirstResult is DeliverMailboxEventFirst with an explicit
 // idempotency result for recovery callers.
 func DeliverMailboxEventFirstResult(ctx context.Context, eventStore EventStore, eventBus runtimeevents.Publisher, fallback MailboxActorFallback, sessionID string, message team.MailMessage) (MailboxDeliveryResult, error) {

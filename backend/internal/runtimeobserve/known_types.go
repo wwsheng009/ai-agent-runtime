@@ -301,8 +301,9 @@ func buildKnownEventTypes() map[string]bool {
 	// parkBackgroundTurn 在 durable 挂起记录写入后发射；turn.resumed 由
 	// supervision.WakeConsumer 在宿主投递回调成功后经 Announce 转发。
 	add(
-		"turn.suspended", // events.EventTurnSuspended（agent/loop.go parkBackgroundTurn）
-		"turn.resumed",   // events.EventTurnResumed（supervision/wake_consumer.go → 宿主总线）
+		"turn.suspended",                            // events.EventTurnSuspended（agent/loop.go parkBackgroundTurn）
+		"turn.resumed",                              // events.EventTurnResumed（supervision/wake_consumer.go → 宿主总线）
+		"turn.results_unconsumed",                   // events.EventTurnResultsUnconsumed（agent/loop.go run-end retry ceiling）
 		"parent.finalization.stable_sequence_retry", // chat.EventParentTurnFinalizationSequenceRetry
 	)
 

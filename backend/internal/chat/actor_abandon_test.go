@@ -109,7 +109,12 @@ func TestInterruptAbandonsSuspendedTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 
-	require.NoError(t, h.actor.Interrupt(ctx))
+	outcome, err := h.actor.InterruptWithOutcome(ctx)
+	require.NoError(t, err)
+	require.False(t, outcome.ActiveRunCancelled, "a parked turn has no active run to cancel")
+	require.Equal(t, "turn_parked", outcome.AbandonedTurnID)
+	require.Contains(t, outcome.AbandonedBatchIDs, "batch-1")
+	require.Empty(t, outcome.AbandonError)
 
 	batch, err := h.batches.GetBatch(ctx, "batch-1")
 	require.NoError(t, err)
@@ -126,6 +131,75 @@ func TestInterruptAbandonsSuspendedTurn(t *testing.T) {
 	require.NotNil(t, state)
 	require.Empty(t, state.SuspendedTurnID)
 	require.Equal(t, SessionStopped, state.Status)
+}
+
+// TestInterruptRejectsMismatchedTargetWithoutSideEffects pins the stale-stop
+// guard: a caller that names an old turn must not abandon whichever parked turn
+// happens to exist now. The mismatch is returned to the host without state,
+// event, batch or suspension mutation.
+func TestInterruptRejectsMismatchedTargetWithoutSideEffects(t *testing.T) {
+	ctx := context.Background()
+	h := newResumeEpisodeHarness(t)
+	h.seedSuspendedTurn(t, "turn_parked")
+
+	created, err := h.batches.CreateBatch(ctx, &subagentbatch.SubagentBatch{
+		BatchID:         "batch-1",
+		ParentSessionID: h.session.ID,
+		ParentTurnID:    "turn_parked",
+		Status:          subagentbatch.BatchRunning,
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	outcome, err := h.actor.InterruptTurnWithOutcome(ctx, "turn_stale")
+	require.NoError(t, err)
+	require.True(t, outcome.TurnMismatch)
+	require.Equal(t, "turn_parked", outcome.ObservedTurnID)
+	require.False(t, outcome.ActiveRunCancelled)
+	require.Empty(t, outcome.AbandonedTurnID)
+
+	batch, err := h.batches.GetBatch(ctx, "batch-1")
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	require.Equal(t, subagentbatch.BatchRunning, batch.Status,
+		"a stale target must not cancel the current batch cohort")
+
+	_, ok, err := h.batches.GetTurnSuspension(ctx, h.session.ID, "turn_parked")
+	require.NoError(t, err)
+	require.True(t, ok, "a stale target must not clear the current parked record")
+
+	state, err := h.store.LoadState(ctx, h.session.ID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.Equal(t, "turn_parked", state.SuspendedTurnID)
+	require.Equal(t, SessionIdle, state.Status, "a rejected stop must not mark the session stopped")
+}
+
+func TestInterruptFailureKeepsAbandonedTurnIDEmpty(t *testing.T) {
+	ctx := context.Background()
+	h := newResumeEpisodeHarness(t)
+	h.seedSuspendedTurn(t, "turn_parked")
+	require.NoError(t, h.batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		TurnID:        "turn_parked",
+		SessionID:     h.session.ID,
+		ObligationIDs: []string{subagentbatch.AgentSessionObligationID("child-stuck")},
+	}))
+	h.actor.abandonHooks = SuspendedTurnAbandonHooks{
+		CancelAgentSession: func(context.Context, string, string) error {
+			return errors.New("child still busy")
+		},
+	}
+
+	outcome, err := h.actor.InterruptTurnWithOutcome(ctx, "turn_parked")
+	require.NoError(t, err)
+	require.False(t, outcome.ActiveRunCancelled)
+	require.Empty(t, outcome.AbandonedTurnID,
+		"abandoned_turn_id is a success receipt, not an attempt id")
+	require.Contains(t, outcome.AbandonError, "child still busy")
+
+	_, ok, readErr := h.batches.GetTurnSuspension(ctx, h.session.ID, "turn_parked")
+	require.NoError(t, readErr)
+	require.True(t, ok, "failed cascade must keep the parked record for retry")
 }
 
 // TestAbandonSuspendedTurnCascadesNonBatchObligations pins the Step-3 cascade:

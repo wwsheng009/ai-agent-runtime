@@ -1,6 +1,8 @@
 package supervision
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 )
@@ -11,12 +13,31 @@ import (
 const WakeReasonResultsConsumptionRetryPrefix = "turn_results_consumption_retry"
 
 // ResultsConsumptionRetryWakeReason builds a durable marker-only wake reason.
-func ResultsConsumptionRetryWakeReason(turnID string) string {
+// Optional episode/settlement identity makes separate park segments distinct
+// in the scheduler's coalescing key. The one-argument form is retained for
+// legacy callers and rows.
+func ResultsConsumptionRetryWakeReason(turnID string, identity ...string) string {
 	turnID = strings.TrimSpace(turnID)
 	if turnID == "" {
 		return WakeReasonResultsConsumptionRetryPrefix
 	}
-	return WakeReasonResultsConsumptionRetryPrefix + ":" + turnID
+	reason := WakeReasonResultsConsumptionRetryPrefix + ":" + turnID
+	episodeID := ""
+	settlementIdentity := ""
+	if len(identity) > 0 {
+		episodeID = strings.TrimSpace(identity[0])
+	}
+	if len(identity) > 1 {
+		settlementIdentity = strings.TrimSpace(identity[1])
+	}
+	if episodeID != "" {
+		reason += ":" + episodeID
+	}
+	if settlementIdentity != "" {
+		sum := sha256.Sum256([]byte(settlementIdentity))
+		reason += ":" + hex.EncodeToString(sum[:8])
+	}
+	return reason
 }
 
 // IsResultsConsumptionRetryWake reports whether reason names the marker-only

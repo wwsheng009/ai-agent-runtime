@@ -73,6 +73,29 @@ export type RuntimeSessionActiveTurn = {
   startedAt?: string;
 };
 
+/**
+ * Durable parked-turn snapshot returned with `/runtime` state. It is the
+ * restart/reload source of truth for the parked banner; `turn.suspended`
+ * remains the live delta that updates it.
+ */
+export type RuntimeParkedTurnSnapshot = {
+  sessionId: string;
+  turnId: string;
+  episodeId?: string;
+  obligationCount: number;
+  resumeQueueCount: number;
+  /** False while result-bearing obligations still owe the parent a packet. */
+  resultsConsumed?: boolean;
+  /** Bounded automatic-resume attempts already spent for this park episode. */
+  resultsRetryCount?: number;
+  /** Ceiling mirrored from the runtime; absent for older backends. */
+  resultsRetryLimit?: number;
+  /** True = automatic resume stopped; explicit recovery is required. */
+  resultsRetryExhausted?: boolean;
+  parkedAt?: string;
+  updatedAt?: string;
+};
+
 export type RuntimeSessionSnapshot = {
   /**
    * durable runtime state；`null` = 会话存在但从未进入 durable session actor
@@ -80,6 +103,8 @@ export type RuntimeSessionSnapshot = {
    * 依赖的在途回合信号，因此不能把「state 为空」等同于「整份快照为空」。
    */
   state: RuntimeSessionState | null;
+  /** Durable parked turn projection; null/absent = not parked. */
+  parkedTurn?: RuntimeParkedTurnSnapshot | null;
   /** P4-刷新续传：本会话此刻的在途回合，无则 null。 */
   activeTurn: RuntimeSessionActiveTurn | null;
   /** `attachSessionExecutionRoute` 的附加信息（原样透传，本批次未消费）。 */

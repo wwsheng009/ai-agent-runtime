@@ -14,11 +14,11 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
-// TestSweepSettledParkedTurnsClearsOrphanAndResumes 钉住第三层自愈（真机
-// 2026-10-10）：义务已全终态、但终态 wake 与下一个 run 双缺的孤儿挂起记录，必须
-// 在对账节拍里被清掉并补发 turn.resumed；仍欠运行中义务的记录保持不动；清理前
-// 先排一笔结算 wake 并投递给可运行的父会话。
-func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
+// TestSweepSettledParkedTurnsRetainsOrphanAndResumes verifies the third-layer
+// recovery boundary: a settled orphan gets a durable wake and a delivery
+// attempt, but the sweep itself does not clear the suspension or announce
+// turn.resumed. The parent run-end path owns that final transition.
+func TestSweepSettledParkedTurnsRetainsOrphanAndResumes(t *testing.T) {
 	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-parked-sweep")
 	ctx := context.Background()
 	attachSettledTurnWakeFixture(t, host, store, "parked-sweep-batches")
@@ -58,14 +58,14 @@ func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        "turn-orphan",
+		EpisodeID:     "ep-orphan",
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch-orphan", "task-1"},
 		ResumeQueue:   []string{"batch-orphan"},
 		ParkedAt:      now,
 	}))
-	marker := host.SubagentBatches.(subagentbatch.TurnResultsConsumptionStore)
-	require.NoError(t, marker.MarkTurnResultsConsumed(ctx, sessionID, "turn-orphan"))
+	markParkedResultsConsumedForTest(t, host.SubagentBatches, sessionID, "turn-orphan")
 
 	_, err = host.SubagentBatches.CreateBatch(ctx, &subagentbatch.SubagentBatch{
 		BatchID:         "batch-live",
@@ -110,12 +110,13 @@ func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, outcome.Supported, "durable batch store must report supported")
 	require.Equal(t, 2, outcome.Scanned)
-	require.Equal(t, 1, outcome.Cleared)
+	require.Zero(t, outcome.Cleared)
+	require.Equal(t, 1, outcome.Retained)
 	require.Zero(t, outcome.Failed)
 
 	_, orphanOK, err := host.SubagentBatches.GetTurnSuspension(ctx, sessionID, "turn-orphan")
 	require.NoError(t, err)
-	require.False(t, orphanOK, "a terminal orphan record must be swept")
+	require.True(t, orphanOK, "a terminal orphan record must remain until parent run-end")
 	_, liveOK, err := host.SubagentBatches.GetTurnSuspension(ctx, sessionID, "turn-live")
 	require.NoError(t, err)
 	require.True(t, liveOK, "a still-running obligation keeps its record")
@@ -127,15 +128,7 @@ func TestSweepSettledParkedTurnsClearsOrphanAndResumes(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, resumed, 1, "the sweep must announce the settled closure")
-	require.Equal(t, "turn-orphan", resumed[0].Payload["turn_id"])
-	require.Equal(t, runtimeevents.TurnResumedTriggerSettled, resumed[0].Payload["trigger"])
-	require.Equal(t, "obligations_settled", resumed[0].Payload["resume_reason"])
-	require.Equal(t, true, resumed[0].Payload["child_results_available"])
-	require.Equal(t, true, resumed[0].Payload["results_consumed"])
-	require.Equal(t, true, resumed[0].Payload["sweep"])
-	require.True(t, runtimeevents.ProducerPersistedEvent(resumed[0]),
-		"the sweep closure event must carry a seq so it lands in the runtime-events audit")
+	require.Empty(t, resumed, "the sweep must not announce a resume before the parent run executes")
 }
 
 func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
@@ -181,4 +174,28 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.False(t, record.ResultsConsumed)
+}
+
+func markParkedResultsConsumedForTest(
+	t *testing.T,
+	store subagentbatch.BatchStore,
+	sessionID, turnID string,
+) {
+	t.Helper()
+	ctx := context.Background()
+	record, ok, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, record)
+	matched, err := subagentbatch.MarkTurnResultsConsumedForIdentity(
+		ctx,
+		store,
+		sessionID,
+		turnID,
+		record.EpisodeID,
+		record.ParkedAt,
+		record.SettlementEpoch,
+	)
+	require.NoError(t, err)
+	require.True(t, matched)
 }

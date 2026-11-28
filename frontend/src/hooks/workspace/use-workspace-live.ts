@@ -22,6 +22,7 @@ import { normalizeSessionId } from "@/lib/session-id";
 import { type ThreadStoreUpdater } from "@/lib/thread-state/thread-store";
 import {
   type RuntimeSessionActiveTurn,
+  type RuntimeParkedTurnSnapshot,
   type SessionRuntimeEvent,
 } from "@/lib/runtime-api";
 import { matchesActiveTurn } from "@/lib/thread-state/deltas";
@@ -65,6 +66,8 @@ export type UseWorkspaceLiveOptions = {
   localResponding: boolean;
   /** `GET /runtime` 快照里的在途回合（刷新后重建回合身份的唯一来源）。 */
   sessionActiveTurn: RuntimeSessionActiveTurn | null;
+  /** `GET /runtime` 快照里的 durable parked turn（刷新后重建挂起横幅）。 */
+  sessionParkedTurn?: RuntimeParkedTurnSnapshot | null;
   /** 当前选中的会话 id（路由 / 线程）。空串 = 草稿会话。 */
   sessionId?: string;
   selectedThread: Thread | undefined;
@@ -135,6 +138,7 @@ export function useWorkspaceLive({
   refreshRuntimeState,
   selectedThread,
   sessionActiveTurn,
+  sessionParkedTurn = null,
   sessionId,
   setThreads,
   setThreadsLive,
@@ -172,11 +176,34 @@ export function useWorkspaceLive({
   // §6.8 托管挂起：本会话的 `turn.suspended` / `turn.resumed` 边沿投影。状态挂在
   // 事件入口的同一层（本 hook 持有前台会话的 onRuntimeEvent 投递），随会话切换
   // 按 session_id select；`agent.turn.finished` 不参与清除（见 lib/parked-turn）。
+  const hydratedParkedTurn = useMemo(
+    () =>
+      sessionParkedTurn
+        ? {
+            sessionId: sessionParkedTurn.sessionId,
+            turnId: sessionParkedTurn.turnId,
+            batchId: "",
+            obligationCount: sessionParkedTurn.obligationCount,
+            resumeQueueCount: sessionParkedTurn.resumeQueueCount,
+            parkedAt: sessionParkedTurn.parkedAt ?? "",
+          }
+        : null,
+    [
+      sessionParkedTurn?.obligationCount,
+      sessionParkedTurn?.parkedAt,
+      sessionParkedTurn?.resumeQueueCount,
+      sessionParkedTurn?.sessionId,
+      sessionParkedTurn?.turnId,
+    ],
+  );
   const {
     applyRuntimeEvent: applyParkedTurnEvent,
     parkedTurn: parkedTurnSnapshot,
     resumedNotice,
-  } = useParkedTurns({ sessionId });
+  } = useParkedTurns({
+    sessionId,
+    initialParkedTurn: hydratedParkedTurn,
+  });
   // 呈现面：挂起快照与迟到唤醒通知合并成一个 prop（任一存在即非 null），
   // 由 useParkedTurnView 打包任务投影后下传（见 lib/parked-turn/events.ts）。
   const parkedTurn = useMemo<ParkedTurnSurface | null>(

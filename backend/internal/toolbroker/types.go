@@ -1566,6 +1566,8 @@ const (
 	AgentSessionContextParentAgentID         = agentcontrol.SessionContextParentAgentID
 	AgentSessionContextParentWorkspacePath   = agentcontrol.SessionContextParentWorkspacePath
 	AgentSessionContextParentToolCallID      = agentcontrol.SessionContextParentToolCallID
+	AgentSessionContextParentTurnID          = agentcontrol.SessionContextParentTurnID
+	AgentSessionContextParentEpisodeID       = agentcontrol.SessionContextParentEpisodeID
 	AgentSessionContextRootSessionID         = agentcontrol.SessionContextRootSessionID
 	AgentSessionContextAgentType             = agentcontrol.SessionContextAgentType
 	AgentSessionContextRequestedModel        = agentcontrol.SessionContextRequestedModel

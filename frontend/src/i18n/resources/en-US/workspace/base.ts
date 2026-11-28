@@ -502,11 +502,18 @@ export const enWorkspaceBase = {
     // §6.8 hosted suspension (parked turn): persistent state while obligations settle.
     parkedTurn: {
       waiting: "Parked: waiting on {{count}} obligation(s)",
+      // Counts come from the sub-agent identity roster, not the team_tasks ledger;
+      // calling them "tasks" made ready-only teams read as "tasks running".
       tasks:
-        "Parked: {{running}} task(s) running ({{completed}} done / {{failed}} failed)",
+        "Parked: {{running}} sub-agent(s) running ({{completed}} done / {{failed}} failed)",
       // Gap 3b late wake: transient notice when a turn is auto-resumed after it already finished.
       resumed: "Auto-resumed by supervision (trigger={{trigger}})",
       resumedFallback: "Auto-resumed by supervision",
+      resultsRetryExhausted:
+        "Auto-resume paused after {{count}} retries: child results are still unread",
+      abandonAction: "Abandon this turn",
+      abandonPending: "Abandoning…",
+      abandonFailed: "Abandon failed; retry or keep this turn parked",
     },
     loadingModels: "loading models",
     modelCatalogUnavailable: "model catalog unavailable",

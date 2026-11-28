@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   getSessionRuntimeState,
   type RuntimeSessionActiveTurn,
+  type RuntimeParkedTurnSnapshot,
   type RuntimeSessionSnapshot,
   type RuntimeSessionState,
 } from "@/lib/runtime-api";
@@ -27,6 +28,8 @@ export type UseSessionRuntimeStateResult = {
    * 但在途回合仍会出现在这里——刷新后据此重新挂载回合身份，续传增量流。
    */
   activeTurn: RuntimeSessionActiveTurn | null;
+  /** Durable parked-turn projection, used to hydrate the banner after reload. */
+  parkedTurn: RuntimeParkedTurnSnapshot | null;
   /**
    * 拉取失败。以下两种「无 runtime state」不计入 error（都收敛为快照空态）：
    * 后端显式空快照（200 + `state: null`：会话存在、从未进入 durable actor）与
@@ -105,6 +108,7 @@ export function useSessionRuntimeState(
     snapshot,
     state: snapshot?.state ?? null,
     activeTurn: snapshot?.activeTurn ?? null,
+    parkedTurn: snapshot?.parkedTurn ?? null,
     error:
       failure && failure.sessionId === trimmedSessionId ? failure.error : null,
     refresh,

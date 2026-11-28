@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isEmptySessionRuntimeSnapshot,
   getSessionRuntimeState,
+  normalizeRuntimeParkedTurn,
   normalizeSessionRuntimeSnapshot,
   normalizeSessionRuntimeState,
 } from "@/api/runtime/session-runtime";
@@ -109,6 +110,47 @@ describe("normalizeSessionRuntimeSnapshot", () => {
     expect(isEmptySessionRuntimeSnapshot({ session_id: "sess-4" })).toBe(false);
     expect(isEmptySessionRuntimeSnapshot({})).toBe(false);
     expect(isEmptySessionRuntimeSnapshot(null)).toBe(false);
+  });
+
+  it("持久化 parked_turn 归一化并可独立于 state 构成有效快照", () => {
+    const parked = normalizeRuntimeParkedTurn({
+      session_id: "sess-parked",
+      turn_id: "turn-parked",
+      episode_id: "ep-parked",
+      obligation_count: 3,
+      resume_queue_count: 1,
+      results_consumed: false,
+      results_retry_count: 3,
+      results_retry_limit: 3,
+      results_retry_exhausted: true,
+      parked_at: "2026-11-27T08:00:00Z",
+      updated_at: "2026-11-27T08:00:01Z",
+    });
+    expect(parked).toMatchObject({
+      sessionId: "sess-parked",
+      turnId: "turn-parked",
+      episodeId: "ep-parked",
+      obligationCount: 3,
+      resumeQueueCount: 1,
+      resultsConsumed: false,
+      resultsRetryCount: 3,
+      resultsRetryLimit: 3,
+      resultsRetryExhausted: true,
+    });
+    expect(
+      normalizeSessionRuntimeSnapshot({
+        session_id: "sess-parked",
+        state: null,
+        parked_turn: parked,
+      })?.parkedTurn,
+    ).toEqual(parked);
+    expect(
+      isEmptySessionRuntimeSnapshot({
+        session_id: "sess-parked",
+        state: null,
+        parked_turn: parked,
+      }),
+    ).toBe(false);
   });
 });
 

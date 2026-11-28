@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -85,7 +86,15 @@ type WakeConsumer struct {
 	OnAcceptedDeliveryError func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakes []WakePending, resume *ResumeContext, cause error) error
 	// DeliverResultsConsumptionRetry handles the marker-only wake created by
 	// OnAcceptedDeliveryError. It must not submit a model prompt.
+	//
+	// Deprecated: durable marker-repair wakes require the identity-aware
+	// callback below and fail closed when their episode/settlement identity is
+	// incomplete. This field remains for source compatibility only.
 	DeliverResultsConsumptionRetry func(ctx context.Context, parentSessionID, rootScopeID, turnID string) error
+	// DeliverResultsConsumptionRetryIdentity is the identity-fenced form. Hosts
+	// must wire this for durable parked turns; a legacy turn-only callback is
+	// never used for marker repair.
+	DeliverResultsConsumptionRetryIdentity func(ctx context.Context, parentSessionID, rootScopeID, turnID, episodeID, settlementIdentity string) error
 	// Admission is the shared resume-admission service. When set, only wakes
 	// that resolve to ResumeSameParkedTurn (or the P0 legacy bridge) may start a
 	// model turn; late/detached settlements are consumed as durable
@@ -256,6 +265,7 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 	// authoritative identity is the ledger's ParentTurnID, which the builder
 	// prefers when it is present (I3 保底).
 	resume := c.buildResume(deliveryCtx, parentSessionID, rootScopeID, deliverable, digest)
+	c.attachResumeSuspensionIdentity(resume, deliverable, admissionResults)
 	// Close the replay window before crossing the host's acceptance boundary.
 	// A submitting row is intentionally ambiguous: recovery may repair it, but
 	// no later drain may submit the original prompt a second time.
@@ -471,8 +481,52 @@ func (c *WakeConsumer) deliverResultsConsumptionRetry(ctx context.Context, paren
 	if len(repairWakes) == 0 {
 		return releaseOtherErr
 	}
+	// A failed accepted-delivery marker creates both an accepted original wake
+	// (marker_repair_required) and an explicit marker-only retry wake. The
+	// accepted row may predate the snapshot identity fields, so inherit identity
+	// only from the retry wake for the same turn+episode in this claimed batch.
+	// If there is no unique exact identity, fail closed below.
+	retryIdentities := make(map[string]string)
+	retryIdentityConflicts := make(map[string]bool)
+	for _, wake := range repairWakes {
+		if !IsResultsConsumptionRetryWake(wake.WakeReason) {
+			continue
+		}
+		turnID := firstNonEmptyString(strings.TrimSpace(wake.ParentTurnID), strings.TrimSpace(wake.TurnID))
+		episodeID := strings.TrimSpace(wake.ParentEpisodeID)
+		identity, identityErr := wakeSettlementIdentity(wake)
+		if turnID == "" || episodeID == "" || identityErr != nil || identity == "" {
+			continue
+		}
+		key := strings.Join([]string{turnID, episodeID}, "|")
+		if prior := retryIdentities[key]; prior != "" && prior != identity {
+			retryIdentityConflicts[key] = true
+		} else {
+			retryIdentities[key] = identity
+		}
+	}
+	for index := range repairWakes {
+		wake := &repairWakes[index]
+		if IsResultsConsumptionRetryWake(wake.WakeReason) || !wake.MarkerRepairRequired {
+			continue
+		}
+		if _, identityErr := wakeSettlementIdentity(*wake); identityErr != nil {
+			continue
+		}
+		if strings.TrimSpace(wake.SettlementID) != "" || strings.TrimSpace(wake.SettlementCohortID) != "" {
+			continue
+		}
+		turnID := firstNonEmptyString(strings.TrimSpace(wake.ParentTurnID), strings.TrimSpace(wake.TurnID))
+		episodeID := strings.TrimSpace(wake.ParentEpisodeID)
+		key := strings.Join([]string{turnID, episodeID}, "|")
+		if identity := retryIdentities[key]; identity != "" && !retryIdentityConflicts[key] {
+			wake.SettlementID = identity
+			wake.SettlementCohortID = identity
+		}
+	}
 	groups := make(map[string][]WakePending)
-	var turnIDs []string
+	groupIdentities := make(map[string][3]string)
+	var groupKeys []string
 	for _, wake := range repairWakes {
 		turnID := firstNonEmptyString(strings.TrimSpace(wake.ParentTurnID), strings.TrimSpace(wake.TurnID))
 		// Accepted rows whose marker was already recorded only need the
@@ -487,13 +541,23 @@ func (c *WakeConsumer) deliverResultsConsumptionRetry(ctx context.Context, paren
 		if turnID == "" {
 			turnID = wake.WakeID
 		}
-		if _, exists := groups[turnID]; !exists {
-			turnIDs = append(turnIDs, turnID)
+		episodeID := strings.TrimSpace(wake.ParentEpisodeID)
+		settlementIdentity, identityErr := wakeSettlementIdentity(wake)
+		if identityErr != nil {
+			releaseErr := c.releaseForRetry(ctx, repairWakes)
+			return joinDeliveryErrors(identityErr, joinDeliveryErrors(releaseOtherErr, releaseErr))
 		}
-		groups[turnID] = append(groups[turnID], wake)
+		groupKey := strings.Join([]string{turnID, episodeID, settlementIdentity}, "|")
+		if _, exists := groups[groupKey]; !exists {
+			groupKeys = append(groupKeys, groupKey)
+			groupIdentities[groupKey] = [3]string{turnID, episodeID, settlementIdentity}
+		}
+		groups[groupKey] = append(groups[groupKey], wake)
 	}
-	for groupIndex, turnID := range turnIDs {
-		groupWakes := groups[turnID]
+	for groupIndex, groupKey := range groupKeys {
+		groupWakes := groups[groupKey]
+		identity := groupIdentities[groupKey]
+		turnID, episodeID, settlementIdentity := identity[0], identity[1], identity[2]
 		needsMarkerRepair := false
 		for _, wake := range groupWakes {
 			if IsResultsConsumptionRetryWake(wake.WakeReason) || wake.MarkerRepairRequired {
@@ -502,17 +566,25 @@ func (c *WakeConsumer) deliverResultsConsumptionRetry(ctx context.Context, paren
 			}
 		}
 		if needsMarkerRepair {
-			if c.DeliverResultsConsumptionRetry == nil {
-				releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, turnIDs[groupIndex:], groups)
+			if turnID == "" || episodeID == "" || settlementIdentity == "" {
+				releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, groupKeys[groupIndex:], groups)
+				return joinDeliveryErrors(
+					fmt.Errorf("results-consumption retry wake %s is missing complete suspension identity", groupWakes[0].WakeID),
+					joinDeliveryErrors(releaseOtherErr, releaseErr),
+				)
+			}
+			if c.DeliverResultsConsumptionRetryIdentity == nil {
+				releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, groupKeys[groupIndex:], groups)
 				return joinDeliveryErrors(fmt.Errorf("results-consumption retry handler is not configured"), joinDeliveryErrors(releaseOtherErr, releaseErr))
 			}
-			if err := c.DeliverResultsConsumptionRetry(ctx, parentSessionID, rootScopeID, turnID); err != nil {
-				releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, turnIDs[groupIndex:], groups)
+			err := c.DeliverResultsConsumptionRetryIdentity(ctx, parentSessionID, rootScopeID, turnID, episodeID, settlementIdentity)
+			if err != nil {
+				releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, groupKeys[groupIndex:], groups)
 				return joinDeliveryErrors(err, joinDeliveryErrors(releaseOtherErr, releaseErr))
 			}
 		}
 		if ctx.Err() != nil || wakeDeliveryLeaseLost(ctx) {
-			releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, turnIDs[groupIndex:], groups)
+			releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, groupKeys[groupIndex:], groups)
 			return joinDeliveryErrors(fmt.Errorf("wake delivery lease lost: %w", ErrWakeClaimFenceLost), joinDeliveryErrors(releaseOtherErr, releaseErr))
 		}
 		commitErr := c.Wakes.store.CommitWakeConsumptionOwned(
@@ -525,17 +597,26 @@ func (c *WakeConsumer) deliverResultsConsumptionRetry(ctx context.Context, paren
 			"marker_repaired",
 		)
 		if commitErr != nil {
-			releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, turnIDs[groupIndex:], groups)
+			releaseErr := c.releaseResultsConsumptionRetryGroups(ctx, groupKeys[groupIndex:], groups)
 			return joinDeliveryErrors(commitErr, joinDeliveryErrors(releaseOtherErr, releaseErr))
 		}
 	}
 	return releaseOtherErr
 }
 
-func (c *WakeConsumer) releaseResultsConsumptionRetryGroups(ctx context.Context, turnIDs []string, groups map[string][]WakePending) error {
+func wakeSettlementIdentity(wake WakePending) (string, error) {
+	settlementID := strings.TrimSpace(wake.SettlementID)
+	cohortID := strings.TrimSpace(wake.SettlementCohortID)
+	if settlementID != "" && cohortID != "" && settlementID != cohortID {
+		return "", fmt.Errorf("supervision: conflicting settlement identities on wake %s", strings.TrimSpace(wake.WakeID))
+	}
+	return firstNonEmptyString(cohortID, settlementID), nil
+}
+
+func (c *WakeConsumer) releaseResultsConsumptionRetryGroups(ctx context.Context, groupKeys []string, groups map[string][]WakePending) error {
 	var remaining []WakePending
-	for _, turnID := range turnIDs {
-		remaining = append(remaining, groups[turnID]...)
+	for _, groupKey := range groupKeys {
+		remaining = append(remaining, groups[groupKey]...)
 	}
 	return c.releaseForRetry(ctx, remaining)
 }
@@ -646,11 +727,13 @@ func (c *WakeConsumer) clock() time.Time {
 // swallow the wake.
 func (c *WakeConsumer) buildResume(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending, digest *Digest) *ResumeContext {
 	req := ResumeContextRequest{
-		ParentSessionID: parentSessionID,
-		RootScopeID:     rootScopeID,
-		TurnID:          claimedTurnID(claimed),
-		Digest:          digest,
-		WakeReasons:     claimedWakeReasons(claimed),
+		ParentSessionID:    parentSessionID,
+		RootScopeID:        rootScopeID,
+		TurnID:             claimedTurnID(claimed),
+		ParentEpisodeID:    claimedEpisodeID(claimed),
+		SettlementIdentity: claimedSettlementIdentity(claimed),
+		Digest:             digest,
+		WakeReasons:        claimedWakeReasons(claimed),
 	}
 	builder := c.ResumeBuilder
 	if builder == nil {
@@ -671,7 +754,99 @@ func (c *WakeConsumer) buildResume(ctx context.Context, parentSessionID, rootSco
 	if resume == nil || strings.TrimSpace(resume.Text) == "" {
 		return nil
 	}
+	// A custom builder may omit identity fields. Restore the authoritative
+	// wake-bound values without erasing values the builder derived from the
+	// durable suspension. Lifecycle wakes intentionally carry only turn_id, so
+	// an unconditional empty-value assignment would turn a valid parked resume
+	// into a notification-only one.
+	if value := strings.TrimSpace(req.ParentEpisodeID); value != "" {
+		resume.EpisodeID = value
+	}
+	if value := strings.TrimSpace(req.SettlementIdentity); value != "" {
+		resume.SettlementIdentity = value
+	}
 	return resume
+}
+
+// attachResumeSuspensionIdentity copies a CAS snapshot from the admission
+// decision into the resume context. The result-consumption receipt must refer
+// to the same park/settlement segment that admission validated, not whichever
+// suspension happens to exist when the asynchronous host callback runs.
+func (c *WakeConsumer) attachResumeSuspensionIdentity(
+	resume *ResumeContext,
+	claimed []WakePending,
+	admissionResults map[string]ResumeAdmissionResult,
+) {
+	if resume == nil || c == nil || c.Admission == nil {
+		return
+	}
+	var snapshot *subagentbatch.TurnSuspension
+	identity := ""
+	episodeID := ""
+	for _, wake := range claimed {
+		result, ok := admissionResults[wake.WakeID]
+		if !ok || result.Suspension == nil {
+			continue
+		}
+		record := result.Suspension
+		recordTurnID := strings.TrimSpace(record.TurnID)
+		resumeTurnID := strings.TrimSpace(resume.TurnID)
+		if recordTurnID == "" || resumeTurnID == "" || recordTurnID != resumeTurnID {
+			continue
+		}
+		recordEpisodeID := strings.TrimSpace(record.EpisodeID)
+		resumeEpisodeID := strings.TrimSpace(resume.EpisodeID)
+		if recordEpisodeID == "" {
+			continue
+		}
+		if resumeEpisodeID != "" && recordEpisodeID != resumeEpisodeID {
+			continue
+		}
+		if episodeID != "" && episodeID != recordEpisodeID {
+			// Coalesced wakes resolved to different park episodes. A single
+			// boolean receipt cannot acknowledge both segments.
+			resume.SettlementIdentity = ""
+			resume.ParkedAt = time.Time{}
+			resume.SettlementEpoch = 0
+			return
+		}
+		episodeID = recordEpisodeID
+		currentIdentity := record.SettlementIdentity()
+		if currentIdentity == "" {
+			continue
+		}
+		if identity != "" && identity != currentIdentity {
+			// Multiple settlement snapshots were coalesced. A single boolean
+			// receipt cannot safely acknowledge more than one segment.
+			resume.SettlementIdentity = ""
+			resume.ParkedAt = time.Time{}
+			resume.SettlementEpoch = 0
+			return
+		}
+		identity = currentIdentity
+		snapshot = record
+	}
+	if snapshot == nil || identity == "" {
+		return
+	}
+	// A lifecycle wake may target only turn_id. The admission snapshot is the
+	// durable row the gate actually validated, so it is allowed to fill the
+	// missing episode as well as the result-segment identity.
+	if strings.TrimSpace(resume.EpisodeID) == "" {
+		resume.EpisodeID = episodeID
+	}
+	wakeIdentity := strings.TrimSpace(resume.SettlementIdentity)
+	if wakeIdentity != "" && wakeIdentity != identity {
+		// The wake was scheduled for a prior result segment. It may remain a
+		// notification, but must not acknowledge the current segment.
+		resume.SettlementIdentity = ""
+		resume.ParkedAt = time.Time{}
+		resume.SettlementEpoch = 0
+		return
+	}
+	resume.SettlementIdentity = identity
+	resume.ParkedAt = snapshot.ParkedAt
+	resume.SettlementEpoch = snapshot.SettlementEpoch
 }
 
 // claimedWakeReasons lists the claimed wakes' reasons in claim order (trimmed,
@@ -740,6 +915,27 @@ func claimedTurnID(claimed []WakePending) string {
 		}
 	}
 	return ""
+}
+
+// claimedSettlementIdentity returns a value only when all claimed wakes that
+// carry one agree. A mixed batch is intentionally identity-less: coalescing
+// different settlement segments into one marker would be unsafe.
+func claimedSettlementIdentity(claimed []WakePending) string {
+	identity := ""
+	for _, w := range claimed {
+		value := firstNonEmptyString(strings.TrimSpace(w.SettlementCohortID), strings.TrimSpace(w.SettlementID))
+		if value == "" {
+			continue
+		}
+		if identity == "" {
+			identity = value
+			continue
+		}
+		if identity != value {
+			return ""
+		}
+	}
+	return identity
 }
 
 // claimedEpisodeID returns the logical episode carried by the claimed wake

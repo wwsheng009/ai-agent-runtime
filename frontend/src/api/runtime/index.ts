@@ -86,6 +86,7 @@ export {
   getSessionRuntimeState,
   normalizeSessionApproval,
   normalizeSessionQuestion,
+  normalizeRuntimeParkedTurn,
   normalizeSessionRuntimeSnapshot,
   normalizeSessionRuntimeState,
 } from "./session-runtime";

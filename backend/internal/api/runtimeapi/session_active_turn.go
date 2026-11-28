@@ -153,6 +153,11 @@ const (
 	activeTurnCancelReasonNoActiveTurn     activeTurnCancelReason = "no_active_turn"
 	activeTurnCancelReasonTurnMismatch     activeTurnCancelReason = "turn_mismatch"
 	activeTurnCancelReasonNotCancelable    activeTurnCancelReason = "not_cancelable"
+	// A parked turn has no run, so the registry path cannot report it as
+	// cancelled. The durable actor fallback distinguishes a successful abandon
+	// from "nothing happened" with these reasons.
+	activeTurnCancelReasonParkedTurnAbandoned     activeTurnCancelReason = "parked_turn_abandoned"
+	activeTurnCancelReasonParkedTurnAbandonFailed activeTurnCancelReason = "parked_turn_abandon_failed"
 )
 
 // activeTurnCancelResult 是 activeTurnRegistry.cancel 的结果。
@@ -163,6 +168,16 @@ type activeTurnCancelResult struct {
 	Cancelled bool
 	// Reason 见 activeTurnCancelReason*。
 	Reason activeTurnCancelReason
+	// AbandonedTurnID is set when the durable actor abandoned a parked logical
+	// turn (which may have had no active run).
+	AbandonedTurnID string
+	// Abandoned*IDs are the obligations cascaded by that abandon.
+	AbandonedBatchIDs        []string
+	AbandonedAgentSessionIDs []string
+	AbandonedTeamIDs         []string
+	// AbandonError is non-empty when the parked-turn cascade failed. It is
+	// visible without turning the interrupt itself into a failure.
+	AbandonError string
 }
 
 func newActiveTurnRegistry() *activeTurnRegistry {

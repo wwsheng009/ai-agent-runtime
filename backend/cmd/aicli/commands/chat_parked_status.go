@@ -49,6 +49,12 @@ type chatParkedSubagentActivity struct {
 	LatestLabel string
 	LatestEvent string
 	LatestAt    time.Time
+
+	// RetryExhausted means the durable settlement segment has spent its bounded
+	// automatic-resume budget while child results remain unread.
+	RetryExhausted bool
+	RetryCount     int
+	RetryLimit     int
 }
 
 // formatChatParkedSubagentDetail renders the activity as the detail suffix of
@@ -82,6 +88,14 @@ func formatChatParkedSubagentDetail(activity chatParkedSubagentActivity, now tim
 		}
 		parts = append(parts, item)
 	}
+	if activity.RetryExhausted {
+		limit := activity.RetryLimit
+		if limit <= 0 {
+			limit = subagentbatch.MaxUnconsumedSettlementRetries
+		}
+		parts = append(parts,
+			fmt.Sprintf("auto-resume paused (%d/%d) · Esc abandons", activity.RetryCount, limit))
+	}
 	return strings.Join(parts, " · ")
 }
 
@@ -96,6 +110,9 @@ func collectChatParkedSubagentActivity(ctx context.Context, session *ChatSession
 
 	var obligations []string
 	var batchIDs []string
+	var retryExhausted bool
+	var retryCount int
+	var retryLimit int
 	obligationsRead := false
 	hasRecord := false
 	if host.SubagentBatches != nil {
@@ -108,6 +125,9 @@ func collectChatParkedSubagentActivity(ctx context.Context, session *ChatSession
 				// park epoch is shown; historical records must not inflate counts.
 				obligations = records[0].RequiredObligationIDs()
 				batchIDs = records[0].ObligationBatchIDs()
+				retryExhausted = records[0].ResultsRetryExhausted()
+				retryCount = records[0].ResultsRetryCount
+				retryLimit = subagentbatch.MaxUnconsumedSettlementRetries
 			}
 		}
 	}
@@ -140,6 +160,9 @@ func collectChatParkedSubagentActivity(ctx context.Context, session *ChatSession
 	}
 
 	activity := buildChatParkedSubagentActivity(obligations, states, groups, latest)
+	activity.RetryExhausted = retryExhausted
+	activity.RetryCount = retryCount
+	activity.RetryLimit = retryLimit
 	switch {
 	case hasRecord:
 		activity.Known = true

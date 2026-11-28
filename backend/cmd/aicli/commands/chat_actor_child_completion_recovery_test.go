@@ -2,7 +2,9 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,68 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
+
+// localCompletionRetryEventStore injects a transient parent-event append
+// failure while deliberately exposing only the EventStore interface (not the
+// optional MailboxStore interface). Completion delivery therefore exercises
+// the strict EventStore-backed durable mailbox path.
+type localCompletionRetryEventStore struct {
+	inner          *runtimechat.InMemoryRuntimeStore
+	mu             sync.Mutex
+	appendFailures int
+}
+
+func (s *localCompletionRetryEventStore) AppendEvent(ctx context.Context, event runtimeevents.Event) (int64, error) {
+	s.mu.Lock()
+	if s.appendFailures > 0 {
+		s.appendFailures--
+		s.mu.Unlock()
+		return 0, errors.New("injected event-store outage")
+	}
+	s.mu.Unlock()
+	return s.inner.AppendEvent(ctx, event)
+}
+
+func (s *localCompletionRetryEventStore) ListEvents(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]runtimeevents.Event, error) {
+	return s.inner.ListEvents(ctx, sessionID, afterSeq, limit)
+}
+
+func (s *localCompletionRetryEventStore) ListEventsBefore(ctx context.Context, sessionID string, beforeSeq int64, limit int) ([]runtimeevents.Event, error) {
+	return s.inner.ListEventsBefore(ctx, sessionID, beforeSeq, limit)
+}
+
+type localCompletionRuntimeStateReadFailureStore struct {
+	*runtimechat.InMemoryRuntimeStore
+	loadErr error
+}
+
+func (s *localCompletionRuntimeStateReadFailureStore) LoadState(ctx context.Context, sessionID string) (*runtimechat.RuntimeState, error) {
+	if s != nil && s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	return s.InMemoryRuntimeStore.LoadState(ctx, sessionID)
+}
+
+type localCompletionTailReadFailureStore struct {
+	inner           *runtimechat.InMemoryRuntimeStore
+	parentSessionID string
+	failParentReads bool
+}
+
+func (s *localCompletionTailReadFailureStore) AppendEvent(ctx context.Context, event runtimeevents.Event) (int64, error) {
+	return s.inner.AppendEvent(ctx, event)
+}
+
+func (s *localCompletionTailReadFailureStore) ListEvents(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]runtimeevents.Event, error) {
+	return s.inner.ListEvents(ctx, sessionID, afterSeq, limit)
+}
+
+func (s *localCompletionTailReadFailureStore) ListEventsBefore(ctx context.Context, sessionID string, beforeSeq int64, limit int) ([]runtimeevents.Event, error) {
+	if s != nil && s.failParentReads && sessionID == s.parentSessionID {
+		return nil, errors.New("injected parent completion-mirror read failure")
+	}
+	return s.inner.ListEventsBefore(ctx, sessionID, beforeSeq, limit)
+}
 
 // 2026-09-30 现场（W6=session_20260930105807_4OT9C2lq）回归：
 // 宿主重启后，spawn 期登记的完成订阅随旧进程消失；被 resume 续跑的子代理结束时
@@ -120,6 +184,18 @@ func localChildCompletionMirrorCount(t *testing.T, runtimeStore *runtimechat.InM
 	return count
 }
 
+func listLocalCompletionNotifications(t *testing.T, store *supervision.SQLiteSupervisionStore, rootID, childID string) []supervision.Notification {
+	t.Helper()
+	notifications, err := store.ListNotifications(context.Background(), supervision.NotificationFilter{
+		RootScopeID:     rootID,
+		SubjectKind:     supervision.SubjectAgentSession,
+		SubjectID:       childID,
+		IncludeResolved: true,
+	})
+	require.NoError(t, err)
+	return notifications
+}
+
 // TestReplayLocalChildCompletionsProjectsMissedTerminal 钉住 P0-B：重启后补投影
 // 必须产生父侧完成镜像 + supervision 通知，且重复重放幂等（不重复追加镜像）。
 func TestReplayLocalChildCompletionsProjectsMissedTerminal(t *testing.T) {
@@ -142,6 +218,69 @@ func TestReplayLocalChildCompletionsProjectsMissedTerminal(t *testing.T) {
 
 	// 幂等：第二次重放不得重复投影（父侧镜像事件是"已投影"判据）。
 	require.Equal(t, 0, host.replayLocalChildCompletions(ctx, false))
+	require.Equal(t, 1, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
+}
+
+func TestReplayLocalChildCompletionsRetriesAfterMailboxPersistenceFailure(t *testing.T) {
+	host, runtimeStore, store := newLocalChildCompletionRecoveryFixture(t)
+	ctx := context.Background()
+	seedRecoveredChildTerminal(t, host, runtimeStore, time.Now().UTC().Add(-5*time.Minute), "trace-child-retry")
+	host.EventStore = &localCompletionRetryEventStore{
+		inner:          runtimeStore,
+		appendFailures: 1,
+	}
+
+	// A failed durable mailbox append must not produce a supervision
+	// notification, mirror, or wakeable completion.
+	require.Equal(t, 0, host.replayLocalChildCompletions(ctx, false))
+	require.Empty(t, listLocalCompletionNotifications(t, store, recoveryTestRoot, recoveryTestChild))
+	require.Equal(t, 0, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
+
+	// The durable terminal event is the retry source. Once the store recovers,
+	// the same projection converges exactly once.
+	require.Equal(t, 1, host.replayLocalChildCompletions(ctx, false))
+	require.NotEmpty(t, listLocalCompletionNotifications(t, store, recoveryTestRoot, recoveryTestChild))
+	require.Equal(t, 1, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
+}
+
+func TestReplayLocalChildCompletionsFailsClosedOnRuntimeStateReadError(t *testing.T) {
+	host, runtimeStore, store := newLocalChildCompletionRecoveryFixture(t)
+	ctx := context.Background()
+	seedRecoveredChildTerminal(t, host, runtimeStore, time.Now().UTC().Add(-5*time.Minute), "trace-child-state-read-error")
+	failingStore := &localCompletionRuntimeStateReadFailureStore{
+		InMemoryRuntimeStore: runtimeStore,
+		loadErr:              errors.New("injected runtime-state read failure"),
+	}
+	host.RuntimeStore = failingStore
+
+	require.Equal(t, 0, host.replayLocalChildCompletions(ctx, false))
+	require.Empty(t, listLocalCompletionNotifications(t, store, recoveryTestRoot, recoveryTestChild))
+	require.Equal(t, 0, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
+
+	failingStore.loadErr = nil
+	require.Equal(t, 1, host.replayLocalChildCompletions(ctx, false))
+	require.NotEmpty(t, listLocalCompletionNotifications(t, store, recoveryTestRoot, recoveryTestChild))
+	require.Equal(t, 1, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
+}
+
+func TestReplayLocalChildCompletionsFailsClosedOnParentMirrorReadError(t *testing.T) {
+	host, runtimeStore, store := newLocalChildCompletionRecoveryFixture(t)
+	ctx := context.Background()
+	seedRecoveredChildTerminal(t, host, runtimeStore, time.Now().UTC().Add(-5*time.Minute), "trace-child-mirror-read-error")
+	failingStore := &localCompletionTailReadFailureStore{
+		inner:           runtimeStore,
+		parentSessionID: recoveryTestRoot,
+		failParentReads: true,
+	}
+	host.EventStore = failingStore
+
+	require.Equal(t, 0, host.replayLocalChildCompletions(ctx, false))
+	require.Empty(t, listLocalCompletionNotifications(t, store, recoveryTestRoot, recoveryTestChild))
+	require.Equal(t, 0, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
+
+	failingStore.failParentReads = false
+	require.Equal(t, 1, host.replayLocalChildCompletions(ctx, false))
+	require.NotEmpty(t, listLocalCompletionNotifications(t, store, recoveryTestRoot, recoveryTestChild))
 	require.Equal(t, 1, localChildCompletionMirrorCount(t, runtimeStore, recoveryTestRoot))
 }
 
