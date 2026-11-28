@@ -149,8 +149,10 @@ describe("schedule form validation and local timing", () => {
       atTime: "2030-05-06T07:08",
       clockTime: "09:30",
     });
+    // P4：后端 parseLocalTime 只接受零填充的 HH:MM:SS，
+    // 因此提交前由 normalizeClockTime 把 09:30 补成 09:30:00。
     expect(request).toMatchObject({
-      daily: { time: "09:30" },
+      daily: { time: "09:30:00" },
     });
     expect(request).not.toHaveProperty("at");
   });

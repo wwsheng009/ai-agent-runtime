@@ -4,17 +4,21 @@ export class RuntimeApiError extends Error {
   readonly status: number;
   readonly payload: RuntimeErrorPayload | null;
   readonly retryAfterMs: number | null;
+  readonly requestId: string | null;
 
   constructor(
     status: number,
     payload: RuntimeErrorPayload | null,
     headers?: Headers | null,
   ) {
-    super(buildErrorMessage(status, payload));
+    const requestId =
+      readRuntimeRequestId(payload) || readString(headers?.get("X-Request-ID"));
+    super(buildErrorMessage(status, payload, requestId));
     this.name = "RuntimeApiError";
     this.status = status;
     this.payload = payload;
     this.retryAfterMs = parseRetryAfterMs(headers);
+    this.requestId = requestId || null;
   }
 }
 
@@ -31,10 +35,14 @@ function parseRetryAfterMs(headers?: Headers | null): number | null {
   }
   if (/^\d+(?:\.\d+)?$/.test(value)) {
     const seconds = Number(value);
-    return Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds * 1000)) : null;
+    return Number.isFinite(seconds)
+      ? Math.max(0, Math.ceil(seconds * 1000))
+      : null;
   }
   const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : null;
+  return Number.isFinite(timestamp)
+    ? Math.max(0, timestamp - Date.now())
+    : null;
 }
 
 /**
@@ -151,11 +159,16 @@ export function buildRuntimeUrlWithQuery(
 export function buildErrorMessage(
   status: number,
   payload: RuntimeErrorPayload | null,
+  responseRequestId?: string,
 ) {
-  const requestId = payload?.request_id?.trim();
+  const requestId =
+    readRuntimeRequestId(payload) || readString(responseRequestId);
   const { code, message } = readErrorEnvelope(payload);
   if (code === "SESSION_LEASE_CONFLICT") {
-    return appendRequestId(buildSessionLeaseConflictMessage(payload), requestId);
+    return appendRequestId(
+      buildSessionLeaseConflictMessage(payload),
+      requestId,
+    );
   }
   if (message) {
     return appendRequestId(message, requestId);
@@ -169,7 +182,10 @@ export function buildErrorMessage(
 function buildSessionLeaseConflictMessage(payload: RuntimeErrorPayload | null) {
   const lease = asRecord(payload?.context?.lease);
   if (!lease) {
-    return readErrorEnvelope(payload).message || "This session is currently active in another runtime.";
+    return (
+      readErrorEnvelope(payload).message ||
+      "This session is currently active in another runtime."
+    );
   }
 
   const ownerKind = readString(lease.owner_kind);
@@ -181,7 +197,8 @@ function buildSessionLeaseConflictMessage(payload: RuntimeErrorPayload | null) {
     pid !== null && pid > 0 ? `PID ${pid}` : "",
     hostname ? `host ${hostname}` : "",
   ].filter(Boolean);
-  const location = locationParts.length > 0 ? ` (${locationParts.join(", ")})` : "";
+  const location =
+    locationParts.length > 0 ? ` (${locationParts.join(", ")})` : "";
   const suggestedAction = readString(payload?.context?.suggested_action);
   const expiresAt = readString(lease.expires_at);
 
@@ -215,7 +232,9 @@ function sessionLeaseOwnerLabel(ownerKind: string, ownerId: string): string {
 }
 
 /** 占用方分类（短标题用）：CLI / web / runtime / other。 */
-export function getSessionLeaseConflictTitle(error: unknown): string | undefined {
+export function getSessionLeaseConflictTitle(
+  error: unknown,
+): string | undefined {
   if (!isRuntimeApiErrorCode(error, "SESSION_LEASE_CONFLICT")) {
     return undefined;
   }
@@ -246,6 +265,13 @@ function appendRequestId(message: string, requestId: string | undefined) {
   return requestId ? `${message} (request_id: ${requestId})` : message;
 }
 
+function readRuntimeRequestId(payload: RuntimeErrorPayload | null): string {
+  return (
+    readString(payload?.request_id) ||
+    readString(asRecord(payload?.error)?.request_id)
+  );
+}
+
 // 导出供同目录的子模块（connector-bindings 等）复用归一化助手；
 // 语义极窄（对象判定 / trim 字符串），导出不构成抽象负担。
 export function asRecord(value: unknown): Record<string, unknown> | null {
@@ -255,7 +281,7 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export function readString(value: unknown) {
-	return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function readNumber(value: unknown) {
@@ -345,7 +371,11 @@ async function performRuntimeJsonFetch<T>(
   const response = await fetch(input, effectiveInit);
   if (!response.ok) {
     const payload = await parseErrorPayload(response);
-    const error = new RuntimeApiError(response.status, payload, response.headers);
+    const error = new RuntimeApiError(
+      response.status,
+      payload,
+      response.headers,
+    );
     if (
       response.status === 401 &&
       readErrorEnvelope(payload).code === "API_UNAUTHORIZED" &&

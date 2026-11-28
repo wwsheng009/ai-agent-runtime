@@ -116,20 +116,31 @@ export function ScheduleRuleFields({
 
         {createForm.kind === "daily" || createForm.kind === "weekly" ? (
           <Field
-            error={errors.clockTime ? t("panels.schedule.validation.clock") : undefined}
+            error={
+              errors.clockTime
+                ? (t(`panels.schedule.validation.${errors.clockTime}` as never) as string)
+                : undefined
+            }
             errorId="schedule-field-error-clockTime"
+            help={t("panels.schedule.help.clockTime")}
+            helpLabel={t("panels.schedule.helpLabel", {
+              field: t("panels.schedule.timeLabel"),
+            })}
             label={t("panels.schedule.timeLabel")}
             required
           >
+            {/* 原生时间选择器：不需要用户记住 HH:MM:SS 拼写，也天然屏蔽
+                越界值（25:99 无法输入）。step=1 允许精确到秒。 */}
             <input
-              className={fieldClassName}
+              aria-label={t("panels.schedule.timeLabel")}
+              className={cn(fieldClassName, "tabular-nums")}
               data-testid="schedule-clock-time"
-              inputMode="numeric"
               onChange={(event) =>
                 patchForm({ clockTime: event.target.value })
               }
-              placeholder={t("panels.schedule.timePlaceholder")}
               required
+              step={1}
+              type="time"
               value={createForm.clockTime}
               {...fieldA11y("clockTime", errors)}
             />

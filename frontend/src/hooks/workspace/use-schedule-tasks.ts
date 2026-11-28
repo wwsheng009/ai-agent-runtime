@@ -17,6 +17,7 @@ import {
   fetchScheduleCatalog,
   pauseScheduleTask,
   resumeScheduleTask,
+  runScheduleTaskNow,
   updateScheduleTask,
 } from "@/api/runtime/schedule";
 import { RuntimeApiError } from "@/api/runtime/shared";
@@ -108,6 +109,9 @@ export function useScheduleTasks({
     id: string;
     action: ScheduleControlAction;
   } | null>(null);
+  // 立即执行：受理即返回，执行在后台进行，因此单独维护「正在执行」的任务 id，
+  // 与 pause/resume 的 controlling 互不覆盖（两个动作可能同时发生在不同任务上）。
+  const [runningNowId, setRunningNowId] = useState("");
   const requestIdRef = useRef(0);
   const sid = sessionId?.trim() ?? "";
 
@@ -340,6 +344,53 @@ export function useScheduleTasks({
     [sid, tasks],
   );
 
+  /**
+   * 立即执行一次：不改排期，只触发一次运行。
+   *
+   * 与 controlTask 的差异：后端回执是「已受理」而不是「已更新状态」，
+   * 因此不能校验 updated 字段；成功与否由 status 判定，业务拒绝
+   * （running/rejected）按错误码回传，由调用方本地化。
+   */
+  const runNowTask = useCallback(
+    async (id: string): Promise<ScheduleDeleteOutcome> => {
+      const targetId = id.trim();
+      if (!targetId) {
+        return { ok: false, code: "task_required", message: "" };
+      }
+      const target = tasks.find((task) => task.id === targetId);
+      const taskSession = resolveScheduleTaskSession(target, sid);
+      if (taskSession.requiresSession) {
+        return { ok: false, code: "session_required", message: "" };
+      }
+      setRunningNowId(targetId);
+      try {
+        const response = await runScheduleTaskNow(
+          taskSession.sessionId,
+          targetId,
+        );
+        if (response.status !== "started") {
+          return {
+            ok: false,
+            message: response.message ?? "",
+            code: response.code ?? "request_failed",
+          };
+        }
+        // 运行历史需要一点时间落库：先刷新一次，后续由 schedule_* 事件补齐。
+        setRefreshToken((token) => token + 1);
+        return { ok: true };
+      } catch (caught) {
+        return {
+          ok: false,
+          message: caught instanceof Error ? caught.message : String(caught),
+          code: scheduleApiErrorCode(caught) ?? "request_failed",
+        };
+      } finally {
+        setRunningNowId("");
+      }
+    },
+    [sid, tasks],
+  );
+
   return {
     tasks,
     loading,
@@ -352,6 +403,8 @@ export function useScheduleTasks({
     controlTask,
     controllingId: controlling?.id ?? "",
     controllingAction: controlling?.action ?? null,
+    runNowTask,
+    runningNowId,
     refresh,
     removeTask,
     saveTask,

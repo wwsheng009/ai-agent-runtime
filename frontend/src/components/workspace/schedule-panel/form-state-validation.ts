@@ -7,6 +7,29 @@ import type {
 } from "./form-state-types";
 
 const CLOCK_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
+/** 形如 25:99 / 09:70 的「格式像时间但数值越界」，需与格式错误区分提示。 */
+const CLOCK_SHAPE_PATTERN = /^\d{1,2}:\d{1,2}(?::\d{1,2})?$/;
+
+/**
+ * 把时间输入规范成后端要求的严格 `HH:MM:SS`。
+ *
+ * 后端 `parseLocalTime` 只接受零填充的 `HH:MM:SS`，而 `<input type="time">`
+ * 在不填秒时返回 `HH:MM`。这里补齐秒并把单位数补零，避免「前端校验通过、
+ * 后端 invalid_rule」的错位（P4）。
+ *
+ * 返回 null 表示无法规范成合法时间（越界或格式不可救）。
+ */
+export function normalizeClockTime(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const segments = trimmed.split(":");
+  if (segments.length < 2 || segments.length > 3) return null;
+  if (!segments.every((segment) => /^\d{1,2}$/.test(segment))) return null;
+  const [hour, minute, second = "0"] = segments;
+  const padded = [hour, minute, second].map((value) => value.padStart(2, "0"));
+  const candidate = padded.join(":");
+  return CLOCK_TIME_PATTERN.test(candidate) ? candidate : null;
+}
 
 /** 返回可直接绑定到输入控件的字段错误码；不负责本地化。 */
 export function validateCreateForm(form: CreateFormState): ScheduleFormErrors {
@@ -22,6 +45,14 @@ export function validateCreateForm(form: CreateFormState): ScheduleFormErrors {
   if (form.targetKind === "workspace" && !form.targetWorkspace.trim()) {
     errors.targetWorkspace = "required";
   }
+
+  // 时间字段分开报错：空值=必填，形状像时间但越界=超出范围，其它=格式错误。
+  const clockError = (): "required" | "clockRange" | "clock" | undefined => {
+    const trimmed = form.clockTime.trim();
+    if (!trimmed) return "required";
+    if (normalizeClockTime(trimmed)) return undefined;
+    return CLOCK_SHAPE_PATTERN.test(trimmed) ? "clockRange" : "clock";
+  };
 
   switch (form.kind) {
     case "after": {
@@ -39,15 +70,19 @@ export function validateCreateForm(form: CreateFormState): ScheduleFormErrors {
       if (!form.atTime || Number.isNaN(parsed.getTime())) errors.atTime = "required";
       break;
     }
-    case "daily":
-      if (!CLOCK_TIME_PATTERN.test(form.clockTime.trim())) errors.clockTime = "clock";
+    case "daily": {
+      const error = clockError();
+      if (error) errors.clockTime = error;
       if (!form.timeZone.trim()) errors.timeZone = "required";
       break;
-    case "weekly":
-      if (!CLOCK_TIME_PATTERN.test(form.clockTime.trim())) errors.clockTime = "clock";
+    }
+    case "weekly": {
+      const error = clockError();
+      if (error) errors.clockTime = error;
       if (!form.timeZone.trim()) errors.timeZone = "required";
       if (form.weekdays.length === 0) errors.weekdays = "required";
       break;
+    }
     case "cron":
       if (!form.cron.trim()) errors.cron = "required";
       if (!form.timeZone.trim()) errors.timeZone = "required";

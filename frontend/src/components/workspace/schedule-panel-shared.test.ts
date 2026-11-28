@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  formatScheduleClock,
   formatScheduleRelative,
   isLiveScheduleStatus,
   isPausedScheduleStatus,
@@ -88,7 +89,7 @@ describe("scheduleFrequencySummary", () => {
       scheduleFrequencySummary(
         task({ kind: "weekly", time: "09:00:00.000", weekdays: [1, 3] }),
       ),
-    ).toBe("09:00:00.000 (1,3)");
+    ).toBe("09:00:00 (1,3)");
     expect(scheduleFrequencySummary(task({ kind: "cron", expression: "*/15 * * * *" }))).toBe(
       "*/15 * * * *",
     );
@@ -144,5 +145,18 @@ describe("isScheduleRuntimeEvent", () => {
     expect(isScheduleRuntimeEvent("schedule.changed")).toBe(true);
     expect(isScheduleRuntimeEvent("session.created")).toBe(false);
     expect(isScheduleRuntimeEvent(undefined)).toBe(false);
+  });
+});
+
+describe("formatScheduleClock", () => {
+  it("裁掉零毫秒尾巴但保留非零小数", () => {
+    expect(formatScheduleClock("09:00:00.000")).toBe("09:00:00");
+    expect(formatScheduleClock("09:05:00")).toBe("09:05:00");
+    expect(formatScheduleClock("09:00")).toBe("09:00");
+    expect(formatScheduleClock("09:00:00.250")).toBe("09:00:00.25");
+    expect(formatScheduleClock("")).toBe("");
+    expect(formatScheduleClock(undefined)).toBe("");
+    // 非时间形态原样透出，避免把 cron/异常值吞掉。
+    expect(formatScheduleClock("*/15 * * * *")).toBe("*/15 * * * *");
   });
 });

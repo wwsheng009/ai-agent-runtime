@@ -39,6 +39,8 @@ export const enWorkspacePanelsSchedule: DeepStringShape<
   dialogHelpLabel: "dialog help",
   helpLabel: "About {{field}}",
   help: {
+    clockTime:
+      "Daily trigger time interpreted in the selected zone, precise to the second. 24-hour clock, e.g. 09:00:00.",
     timeZone:
       "Decides which time zone local time and cron are interpreted in. Pick the zone the work actually happens in, otherwise runs may fire early or late.",
     cron: 'Five fields: minute hour day month weekday. Supports * any, */n every n units, 1-5 ranges, and comma lists. For example "0 9 * * 1-5" means 09:00 on weekdays.',
@@ -116,6 +118,21 @@ export const enWorkspacePanelsSchedule: DeepStringShape<
   paused: "Task paused",
   resumed: "Task resumed",
   controlFailed: "Action failed: {{message}}",
+  runNow: "Run now",
+  runNowHint: "Run once now without changing the existing schedule",
+  runNowEnded: "This task has ended; enable it first to run again",
+  runNowFor: "Run \"{{title}}\" now",
+  runNowRunning: "Running…",
+  runNowStarted:
+    "Manual run started. The result lands in the run log; the schedule is unchanged.",
+  runNowFailed: "Manual run failed: {{message}}",
+  runNowErrorCode: {
+    schedule_invalid_state: "This task is already running. Wait for the current run to finish.",
+    headless_executor_unavailable:
+      "No executor is available in this process (the scheduler driver may not run on this node), so it cannot run now.",
+    schedule_not_found: "The task does not exist or does not belong to this session.",
+    session_required: "This task is bound to a session; open the original session first.",
+  },
   deleted: "Task deleted",
   deleteFailed: "Delete failed: {{message}}",
   kind: {
@@ -157,6 +174,8 @@ export const enWorkspacePanelsSchedule: DeepStringShape<
     required: "This field is required.",
     positive: "Enter a valid positive number.",
     clock: "Use a local time in HH:MM or HH:MM:SS format.",
+    clockRange:
+      "Time out of range: hours must be 00–23, minutes and seconds 00–59 (24:00 and leap seconds are not supported).",
     requiredWeekday: "Select at least one weekday.",
   },
   editIncomplete:

@@ -162,6 +162,7 @@ export function useWorkspacePageTurn() {
   const {
     state: sessionRuntimeState,
     activeTurn: sessionActiveTurn,
+    parkedTurn: sessionParkedTurn,
     refresh: refreshSessionRuntimeState,
   } = useSessionRuntimeState(selectedThread?.sessionId);
   // P1-7：审批 / 提问 / 计划评审统一生命周期（事件流归约 → 决定投递 → 结果回填）。
@@ -228,6 +229,7 @@ export function useWorkspacePageTurn() {
     refreshRuntimeState: refreshSessionRuntimeState,
     selectedThread,
     sessionActiveTurn,
+    sessionParkedTurn,
     sessionId: selectedThread?.sessionId,
     setThreads,
     setThreadsLive,

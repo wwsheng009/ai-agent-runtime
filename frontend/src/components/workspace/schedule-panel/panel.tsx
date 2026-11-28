@@ -30,18 +30,8 @@ import { SchedulePanelHeader } from "./panel-header";
 import { SchedulePanelNotices } from "./panel-notices";
 import { ScheduleTaskSections } from "./panel-task-sections";
 import { useSchedulePanelRunHistory } from "./use-panel-run-history";
-
-const scheduleInputErrorKeys: Record<string, string> = {
-  invalid_prompt: "panels.schedule.createErrorCode.invalid_prompt",
-  invalid_selector: "panels.schedule.createErrorCode.invalid_selector",
-  invalid_rule: "panels.schedule.createErrorCode.invalid_rule",
-  invalid_time_zone: "panels.schedule.createErrorCode.invalid_time_zone",
-  not_future: "panels.schedule.createErrorCode.not_future",
-  time_out_of_range: "panels.schedule.createErrorCode.time_out_of_range",
-  frequency_too_high: "panels.schedule.createErrorCode.frequency_too_high",
-  subagent_session: "panels.schedule.createErrorCode.subagent_session",
-  request_timeout: "panels.schedule.createErrorCode.request_timeout",
-};
+import { useRunNow } from "./use-run-now";
+import { scheduleInputErrorKeys } from "./schedule-error-keys";
 
 export type SchedulePanelProps = {
   sessionId: string;
@@ -99,6 +89,8 @@ export function SchedulePanel({
     loading,
     refresh,
     removeTask,
+    runNowTask,
+    runningNowId,
     saveTask,
     savingId,
     tasks,
@@ -312,6 +304,15 @@ export function SchedulePanel({
     [controlTask, outcomeMessage, t],
   );
 
+  /**
+   * 立即执行一次：成功只提示「已受理」，失败按稳定错误码本地化。
+   *
+   * 不能复用 control 的提示：执行是后台异步的，成功提示必须说明「排期不变、
+   * 结果去运行日志看」，否则用户会以为下次运行时间被改掉了。
+   * 具体实现见 ./use-run-now（含错误码白名单，避免裸 i18n key 泄漏）。
+   */
+  const runNow = useRunNow({ runNowTask, outcomeMessage, setNotice });
+
   const submitCreate = useCallback(async () => {
     if (!createForm) {
       return;
@@ -414,6 +415,8 @@ export function SchedulePanel({
     editingId: editingTask?.id ?? "",
     expandedRunId,
     remove,
+    runNow,
+    runningNowId,
     runsByTask,
     runsStatus,
     setConfirmingId,

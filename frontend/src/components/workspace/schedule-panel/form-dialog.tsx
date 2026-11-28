@@ -97,6 +97,33 @@ export function ScheduleFormDialog({
     lastErrorRef.current = error;
   }, [error]);
 
+  // 字段级校验失败时把视线带到第一个出错控件：原先只在顶部弹一条总错误，
+  // 长表单里出错字段可能在折叠区之外，用户看不到该改哪里（P3）。
+  // 直接复用各字段已注入的 aria-invalid，无需再维护一份 ref 注册表。
+  const fieldErrorSignature = Object.entries(fieldErrors)
+    .filter(([, value]) => Boolean(value))
+    .map(([key]) => key)
+    .join(",");
+  useEffect(() => {
+    if (!fieldErrorSignature) {
+      return;
+    }
+    const panel = panelRef.current;
+    if (!panel) {
+      return;
+    }
+    const invalid = panel.querySelector<HTMLElement>(
+      "[aria-invalid='true']",
+    );
+    if (!invalid) {
+      return;
+    }
+    // jsdom（单测环境）没有实现 scrollIntoView/focus 的可选参数语义，
+    // 这里按能力判断，避免测试环境抛错而掩盖真实断言。
+    invalid.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    invalid.focus?.({ preventScroll: true });
+  }, [fieldErrorSignature]);
+
   const patchForm = useCallback(
     (patch: Partial<CreateFormState>) => {
       onClearError();

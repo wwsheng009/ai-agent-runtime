@@ -13,7 +13,8 @@ describe("runtime shared helpers", () => {
   it("appends the request id to backend errors", () => {
     expect(
       buildErrorMessage(503, {
-        error: 'HTTP 503: {"error":{"message":"Service temporarily unavailable","type":"api_error"}}',
+        error:
+          'HTTP 503: {"error":{"message":"Service temporarily unavailable","type":"api_error"}}',
         request_id: "trace_123",
       }),
     ).toBe(
@@ -88,9 +89,15 @@ describe("runtime shared helpers", () => {
     });
     const otherError = new Error("unrelated");
 
-    expect(getSessionLeaseConflictTitle(cliError)).toBe("This session is in use by a CLI session");
-    expect(getSessionLeaseConflictTitle(webError)).toBe("This session is in use by the web app");
-    expect(getSessionLeaseConflictTitle(runtimeError)).toBe("This session is in use by the runtime");
+    expect(getSessionLeaseConflictTitle(cliError)).toBe(
+      "This session is in use by a CLI session",
+    );
+    expect(getSessionLeaseConflictTitle(webError)).toBe(
+      "This session is in use by the web app",
+    );
+    expect(getSessionLeaseConflictTitle(runtimeError)).toBe(
+      "This session is in use by the runtime",
+    );
     expect(getSessionLeaseConflictTitle(otherError)).toBeUndefined();
   });
 
@@ -107,14 +114,15 @@ describe("runtime shared helpers", () => {
 
   it("preserves Retry-After hints from failed responses", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ error: "try again later" }), {
-        status: 503,
-        headers: {
-          "Content-Type": "application/json",
-          "Retry-After": "2",
-        },
-      }),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "try again later" }), {
+          status: 503,
+          headers: {
+            "Content-Type": "application/json",
+            "Retry-After": "2",
+          },
+        }),
     ) as unknown as typeof fetch;
 
     try {
@@ -127,6 +135,47 @@ describe("runtime shared helpers", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it("uses the X-Request-ID response header when the error payload omits it", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "temporarily unavailable" }), {
+          status: 503,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Request-ID": "header-request-42",
+          },
+        }),
+    ) as unknown as typeof fetch;
+
+    try {
+      const error = await fetchRuntimeJson("/api/runtime/team-runs").catch(
+        (value: unknown) => value,
+      );
+
+      expect(error).toBeInstanceOf(RuntimeApiError);
+      expect((error as RuntimeApiError).requestId).toBe("header-request-42");
+      expect((error as Error).message).toContain(
+        "(request_id: header-request-42)",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("preserves a request id nested in the structured error envelope", () => {
+    const error = new RuntimeApiError(409, {
+      error: {
+        code: "TEAM_RUN_CONFLICT",
+        message: "run changed",
+        request_id: "nested-request-7",
+      },
+    });
+
+    expect(error.requestId).toBe("nested-request-7");
+    expect(error.message).toContain("(request_id: nested-request-7)");
   });
 
   it("parses HTTP-date Retry-After values and ignores elapsed delays", () => {
@@ -159,7 +208,10 @@ describe("runtime shared helpers", () => {
 describe("嵌套错误体归一化", () => {
   it("读取嵌套的 code/message，且不再抛 trim 类型错误", () => {
     const payload = {
-      error: { code: "repo_not_found", message: "scope is not inside a git repository" },
+      error: {
+        code: "repo_not_found",
+        message: "scope is not inside a git repository",
+      },
       request_id: "trace_nested",
     };
 
@@ -179,11 +231,15 @@ describe("嵌套错误体归一化", () => {
   });
 
   it("嵌套缺 message 时如实回退（不伪造文案），并兼容嵌套 error 字段", () => {
-    expect(readErrorEnvelope({ error: { code: "session_not_found" } })).toEqual({
-      code: "session_not_found",
-      message: "",
-    });
-    expect(readErrorEnvelope({ error: { error: "legacy nested message" } })).toEqual({
+    expect(readErrorEnvelope({ error: { code: "session_not_found" } })).toEqual(
+      {
+        code: "session_not_found",
+        message: "",
+      },
+    );
+    expect(
+      readErrorEnvelope({ error: { error: "legacy nested message" } }),
+    ).toEqual({
       code: "",
       message: "legacy nested message",
     });
@@ -193,11 +249,16 @@ describe("嵌套错误体归一化", () => {
   });
 
   it("扁平形状与既有 code 优先级保持兼容", () => {
-    expect(readErrorEnvelope({ error: "flat message", code: "flat_code" })).toEqual({
+    expect(
+      readErrorEnvelope({ error: "flat message", code: "flat_code" }),
+    ).toEqual({
       code: "flat_code",
       message: "flat message",
     });
-    expect(readErrorEnvelope({ error: 42 as unknown as string })).toEqual({ code: "", message: "" });
+    expect(readErrorEnvelope({ error: 42 as unknown as string })).toEqual({
+      code: "",
+      message: "",
+    });
     expect(readErrorEnvelope(null)).toEqual({ code: "", message: "" });
   });
 });
@@ -245,7 +306,10 @@ describe("fetchRuntimeJson 在途请求合并", () => {
 
     expect(mock).toHaveBeenCalledTimes(1);
     settle({ value: 1 });
-    await expect(Promise.all([first, second])).resolves.toEqual([{ value: 1 }, { value: 1 }]);
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { value: 1 },
+      { value: 1 },
+    ]);
   });
 
   it("不同 URL 不合并", async () => {
@@ -256,15 +320,22 @@ describe("fetchRuntimeJson 在途请求合并", () => {
 
     expect(mock).toHaveBeenCalledTimes(2);
     settle({ value: 2 });
-    await expect(Promise.all([first, second])).resolves.toEqual([{ value: 2 }, { value: 2 }]);
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { value: 2 },
+      { value: 2 },
+    ]);
   });
 
   it("调用方自带 signal 时不合并，保留各自的取消语义", async () => {
     const { mock, settle } = pendingFetch();
     const controller = new AbortController();
 
-    const first = fetchRuntimeJson("/api/runtime/logs", { signal: controller.signal });
-    const second = fetchRuntimeJson("/api/runtime/logs", { signal: controller.signal });
+    const first = fetchRuntimeJson("/api/runtime/logs", {
+      signal: controller.signal,
+    });
+    const second = fetchRuntimeJson("/api/runtime/logs", {
+      signal: controller.signal,
+    });
 
     expect(mock).toHaveBeenCalledTimes(2);
     settle({ ok: true });
@@ -291,16 +362,26 @@ describe("fetchRuntimeJson 在途请求合并", () => {
       return jsonResponse({ value: 4 });
     }) as unknown as typeof fetch;
 
-    await expect(fetchRuntimeJson("/api/runtime/agents")).rejects.toBeInstanceOf(RuntimeApiError);
-    await expect(fetchRuntimeJson("/api/runtime/agents")).resolves.toEqual({ value: 4 });
+    await expect(
+      fetchRuntimeJson("/api/runtime/agents"),
+    ).rejects.toBeInstanceOf(RuntimeApiError);
+    await expect(fetchRuntimeJson("/api/runtime/agents")).resolves.toEqual({
+      value: 4,
+    });
     expect(calls).toBe(2);
   });
 
   it("非 GET 请求不合并", async () => {
     const { mock, settle } = pendingFetch();
 
-    const first = fetchRuntimeJson("/api/runtime/agents", { method: "POST", body: "{}" });
-    const second = fetchRuntimeJson("/api/runtime/agents", { method: "POST", body: "{}" });
+    const first = fetchRuntimeJson("/api/runtime/agents", {
+      method: "POST",
+      body: "{}",
+    });
+    const second = fetchRuntimeJson("/api/runtime/agents", {
+      method: "POST",
+      body: "{}",
+    });
 
     expect(mock).toHaveBeenCalledTimes(2);
     settle({ ok: true });

@@ -325,6 +325,51 @@ export async function resumeScheduleTask(
   return controlScheduleTask("resume", sessionId, id);
 }
 
+/** 立即执行一次的受理回执（执行在后台进行，结果进运行历史）。 */
+export type RuntimeScheduleRunNowResponse = {
+  id: string;
+  status: "started" | "running" | "rejected" | string;
+  code?: string;
+  message?: string;
+  targetKind?: string;
+  startedAt?: string;
+};
+
+/**
+ * 立即执行一次（不改变排期）。
+ *
+ * 与 pause/resume 不同，这里**不能**复用 normalizeScheduleUpdateResponse：
+ * 回执是 `{ id, status: "started" }`，没有 `updated` 字段，强行归一化会把
+ * 「已受理」误判成失败。非 2xx 由 fetchRuntimeJson 抛 RuntimeApiError，
+ * 调用方按 payload.context.schedule_code 取稳定错误码。
+ */
+export async function runScheduleTaskNow(
+  sessionId: string,
+  id: string,
+): Promise<RuntimeScheduleRunNowResponse> {
+  const payload = await fetchRuntimeJson<unknown>(
+    `${SCHEDULE_PATH}/run-now`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ session_id: sessionId, id }),
+    },
+    RUNTIME_WRITE_TIMEOUT_MS,
+  );
+  const record = asRecord(payload) ?? {};
+  return {
+    id: pickString(record, "id", "ID"),
+    status: pickString(record, "status", "Status") || "started",
+    code: pickString(record, "code", "Code") || undefined,
+    message: pickString(record, "message", "Message") || undefined,
+    targetKind: pickString(record, "targetKind", "target_kind") || undefined,
+    startedAt: pickString(record, "startedAt", "started_at") || undefined,
+  };
+}
+
 export async function deleteScheduleTask(
   sessionId: string,
   id: string,

@@ -5,6 +5,7 @@ import type { RuntimeScheduleCreateRequest } from "@/types/runtime";
 import type { CreateFormState } from "./form-state-types";
 import {
   localDateTimeToRfc3339,
+  normalizeClockTime,
   validateCreateForm,
 } from "./form-state-validation";
 
@@ -74,16 +75,24 @@ export function createRequestFrom(
       return { ...base, at };
     }
     case "daily": {
+      const time = normalizeClockTime(form.clockTime);
+      if (!time) {
+        return null;
+      }
       return {
         ...base,
-        daily: { time: form.clockTime.trim(), time_zone: form.timeZone.trim() },
+        daily: { time, time_zone: form.timeZone.trim() },
       };
     }
     case "weekly": {
+      const time = normalizeClockTime(form.clockTime);
+      if (!time) {
+        return null;
+      }
       return {
         ...base,
         weekly: {
-          time: form.clockTime.trim(),
+          time,
           time_zone: form.timeZone.trim(),
           weekdays: [...form.weekdays].sort((a, b) => a - b),
         },

@@ -35,6 +35,8 @@ export const zhWorkspacePanelsSchedule = {
   dialogHelpLabel: "对话框说明",
   helpLabel: "{{field}} 说明",
   help: {
+    clockTime:
+      "按所选时区解释的每日触发时刻，可精确到秒。24 小时制，例如 09:00:00。",
     timeZone:
       "决定「本地时间」与 Cron 按哪个时区解释。国内任务选 Asia/Shanghai；跨时区协作请按目标所在时区选择，否则可能提前或延后执行。",
     cron: "5 段 Cron，依次为「分 时 日 月 周」。支持 * 任意、*/n 每 n 个单位、1-5 区间、逗号列举。例如「0 9 * * 1-5」表示工作日每天 09:00。",
@@ -112,6 +114,21 @@ export const zhWorkspacePanelsSchedule = {
   paused: "任务已暂停",
   resumed: "任务已恢复",
   controlFailed: "操作失败：{{message}}",
+  runNow: "立即执行",
+  runNowHint: "立即执行一次，不改变既有排期",
+  runNowEnded: "任务已结束，请先「启用」再执行",
+  runNowFor: "立即执行「{{title}}」",
+  runNowRunning: "执行中…",
+  runNowStarted:
+    "已开始立即执行。结果会写入运行日志，原排期不变。",
+  runNowFailed: "立即执行失败：{{message}}",
+  runNowErrorCode: {
+    schedule_invalid_state: "该任务已经在执行中，请等待本次执行结束。",
+    headless_executor_unavailable:
+      "当前进程没有可用的执行器（调度驱动可能未在本节点运行），无法立即执行。",
+    schedule_not_found: "任务不存在或不属于当前会话。",
+    session_required: "该任务绑定了会话，需要先打开原会话再操作。",
+  },
   deleted: "任务已删除",
   deleteFailed: "删除失败：{{message}}",
   kind: {
@@ -149,6 +166,8 @@ export const zhWorkspacePanelsSchedule = {
     required: "请填写此字段。",
     positive: "请输入有效的正数。",
     clock: "请输入 HH:MM 或 HH:MM:SS 格式的本地时间。",
+    clockRange:
+      "时间超出范围：小时需在 00–23、分钟与秒需在 00–59 之间（不支持 24:00 与闰秒）。",
     requiredWeekday: "请至少选择一个运行星期。",
   },
   editIncomplete: "请补全必填项（目标会话、名称、内容与时间规则）",

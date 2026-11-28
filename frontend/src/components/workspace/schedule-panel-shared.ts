@@ -108,6 +108,27 @@ function formatDuration(
 }
 
 /** 频次摘要（不含时区/日期细节；详细规则在详情里展示）。 */
+/**
+ * 把后端落库的 `HH:MM:SS(.mmm)?` 裁成给人看的时间串。
+ *
+ * SQLite 把 time 存成带毫秒的字符串，卡片上会直接显示 `09:00:00.000`——多出
+ * 的三位小数毫无信息量，还会让「每天 09:00」看起来像个时间戳（P7）。
+ * 毫秒非零时保留，避免伪造成整秒。
+ */
+export function formatScheduleClock(value: string | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+  const match = /^(\d{1,2}:\d{2}(?::\d{2})?)(?:\.(\d+))?$/.exec(raw);
+  if (!match) {
+    return raw;
+  }
+  const [, clock, fraction = ""] = match;
+  const trimmedFraction = fraction.replace(/0+$/, "");
+  return trimmedFraction ? `${clock}.${trimmedFraction}` : clock;
+}
+
 export function scheduleFrequencySummary(
   task: RuntimeScheduleTask,
   language = "zh-CN",
@@ -129,9 +150,9 @@ export function scheduleFrequencySummary(
     case "every":
       return formatDuration(task.everySeconds ?? 0, "every", language);
     case "daily":
-      return task.time ?? "";
+      return formatScheduleClock(task.time);
     case "weekly":
-      return `${task.time ?? ""} (${(task.weekdays ?? []).join(",")})`;
+      return `${formatScheduleClock(task.time)} (${(task.weekdays ?? []).join(",")})`;
     case "cron":
       return task.expression ?? "";
     default:

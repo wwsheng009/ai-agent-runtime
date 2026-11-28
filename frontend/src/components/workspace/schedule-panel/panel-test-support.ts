@@ -37,6 +37,8 @@ export function scheduleController(
     loading: false,
     refresh: vi.fn(),
     removeTask: vi.fn(),
+    runNowTask: vi.fn().mockResolvedValue({ ok: true }),
+    runningNowId: "",
     saveTask: vi.fn().mockResolvedValue({ ok: true }),
     savingId: "",
     tasks: [],

@@ -158,6 +158,11 @@ export function splitSessionAgents(agents: RuntimeAgentRecord[]): SessionAgentSp
  *
  * 边界：这是身份行目录的投影，不是 obligation 的权威计数——挂起文案里的
  * 义务数仍以 `turn.suspended` 的 `obligation_count` 为准。
+ *
+ * 也不是 `team_tasks` 账本的权威计数：`running` 计的是「子代理身份行仍活跃」，
+ * 与 `team_tasks.running`（真有 worker 在执行的 task）不是一回事。一个
+ * `ready=2 / running=0` 的 team 完全可能有 2 个活跃子代理身份行，所以呈现层
+ * 只能把它讲成「子代理在跑」，不能讲成「任务运行中」。
  */
 export function projectParkedTurnTaskCounts(
   agents: readonly RuntimeAgentRecord[],

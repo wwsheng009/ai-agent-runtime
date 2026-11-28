@@ -9,6 +9,7 @@ import {
   PencilIcon,
   PlayIcon,
   Trash2Icon,
+  ZapIcon,
 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
@@ -40,6 +41,9 @@ export type ScheduleTaskRowProps = {
   onOpenSession?: (sessionId: string) => void;
   onViewHistory?: (task: RuntimeScheduleTask) => void;
   remove: (task: RuntimeScheduleTask) => void;
+  /** 立即执行一次（不改变排期）。 */
+  runNow: (task: RuntimeScheduleTask) => void;
+  runningNowId: string;
   runsByTask: Record<string, RuntimeScheduleJobRun[]>;
   runsStatus: Record<string, "loading" | "error">;
   setConfirmingId: Dispatch<SetStateAction<string>>;
@@ -61,6 +65,8 @@ export function ScheduleTaskRow({
   onOpenSession,
   onViewHistory,
   remove,
+  runNow,
+  runningNowId,
   runsByTask,
   runsStatus,
   setConfirmingId,
@@ -78,6 +84,10 @@ export function ScheduleTaskRow({
   const deleting = deletingId === task.id;
   const pauseBusy = controlling && controllingAction === "pause";
   const resumeBusy = controlling && controllingAction === "resume";
+  const runNowBusy = runningNowId === task.id;
+  // 已结束（inactive）的任务不可立即执行：它的记录已是终态，执行结果无处归属，
+  // 也不该由一次手动触发把它从终态拉回来（如需继续请先「启用」）。
+  const canRunNow = task.status !== "inactive";
   const targetSessionId =
     (task.targetKind ?? "session") === "session"
       ? task.sessionId?.trim() || ""
@@ -248,6 +258,35 @@ export function ScheduleTaskRow({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2">
+        {/* 立即执行：与「暂停/恢复」并列的独立动作——它只触发一次运行，
+            不改变排期状态，因此不能塞进 pause/resume 的语义里。 */}
+        <Button
+          aria-label={t("panels.schedule.runNowFor", {
+            title: task.title || task.id,
+          })}
+          disabled={!canRunNow || runNowBusy || controlling}
+          onClick={() => runNow(task)}
+          size="sm"
+          title={
+            canRunNow
+              ? t("panels.schedule.runNowHint")
+              : t("panels.schedule.runNowEnded")
+          }
+          variant="ghost"
+        >
+          {runNowBusy ? (
+            <LoaderCircleIcon
+              aria-hidden="true"
+              className="size-3.5 animate-spin"
+            />
+          ) : (
+            <ZapIcon aria-hidden="true" className="size-3.5" />
+          )}
+          {runNowBusy
+            ? t("panels.schedule.runNowRunning")
+            : t("panels.schedule.runNow")}
+        </Button>
+
         {active ? (
           <Button
             disabled={controlling}
