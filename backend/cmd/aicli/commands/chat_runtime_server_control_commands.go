@@ -504,7 +504,11 @@ func executeRemoteMemoryCommand(session *ChatSession, command string) CommandRes
 		return commandTextResult(remoteJSONText(response))
 	case "consolidate":
 		var response map[string]interface{}
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, "/api/runtime/memory/consolidate", "", map[string]interface{}{}, &response); err != nil {
+		body := map[string]interface{}{}
+		if sessionID := runtimeServerSessionID(session); sessionID != "" {
+			body["session_id"] = sessionID
+		}
+		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, "/api/runtime/memory/consolidate", "", body, &response); err != nil {
 			return commandErrorResult(fmt.Errorf("server memory consolidate 失败: %w", err))
 		}
 		return commandTextResult(remoteJSONText(response))
@@ -552,11 +556,67 @@ func executeRemoteMemoryJobsCommand(
 ) CommandResult {
 	if len(args) == 0 {
 		return commandErrorResult(fmt.Errorf(
-			"用法: /memory jobs replay-preview [limit] | replay <digest-id> --yes [--reason <text>] | deadline-repair [limit] [--apply --yes]",
+			"用法: /memory jobs backlog [limit] [--class <class>] [--retry|--dead-letter] [--apply --yes] | replay-preview [limit] | replay <digest-id> --yes [--reason <text>] | deadline-repair [limit] [--apply --yes]",
 		))
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
 	switch sub {
+	case "backfill":
+		limit, apply, valid := parseMemoryBackfillOptions(strings.Join(args[1:], " "))
+		if !valid || (apply && !hasExactCommandFlag(strings.Join(args[1:], " "), "--yes")) {
+			return commandErrorResult(fmt.Errorf(
+				"用法: /memory jobs backfill [limit 1..500] [--apply --yes]",
+			))
+		}
+		body := map[string]interface{}{"limit": limit, "apply": apply, "confirm": apply}
+		var response map[string]interface{}
+		if _, err := caller.doRuntimeServerJSON(
+			context.Background(), session, http.MethodPost,
+			"/api/runtime/memory/sessions/backfill", "", body, &response,
+		); err != nil {
+			return commandErrorResult(fmt.Errorf("server memory legacy backfill 失败: %w", err))
+		}
+		return commandTextResult(remoteJSONText(response))
+	case "backlog", "backlog-recover", "backlog_recover":
+		options, valid := parseMemoryBacklogOptions(strings.Join(args[1:], " "))
+		if !valid || (options.apply && !hasExactCommandFlag(strings.Join(args[1:], " "), "--yes")) {
+			return commandErrorResult(fmt.Errorf(
+				"用法: /memory jobs backlog [limit 1..500] [--class <class>] [--retry|--dead-letter] [--apply --yes] [--reason <text>]",
+			))
+		}
+		if sub != "backlog" && options.mode == "" {
+			return commandErrorResult(fmt.Errorf("用法: /memory jobs backlog-recover requires --retry or --dead-letter"))
+		}
+		if options.mode == "" {
+			values := url.Values{}
+			values.Set("limit", strconv.Itoa(options.limit))
+			var response map[string]interface{}
+			if _, err := caller.doRuntimeServerJSON(
+				context.Background(), session, http.MethodGet,
+				"/api/runtime/memory/jobs/backlog", values.Encode(), nil, &response,
+			); err != nil {
+				return commandErrorResult(fmt.Errorf("读取 server memory backlog 失败: %w", err))
+			}
+			return commandTextResult(remoteJSONText(response))
+		}
+		body := map[string]interface{}{
+			"mode": string(options.mode), "limit": options.limit,
+			"apply": options.apply, "confirm": options.apply,
+		}
+		if options.class != "" {
+			body["class"] = string(options.class)
+		}
+		if options.reason != "" {
+			body["reason"] = options.reason
+		}
+		var response map[string]interface{}
+		if _, err := caller.doRuntimeServerJSON(
+			context.Background(), session, http.MethodPost,
+			"/api/runtime/memory/jobs/backlog-recover", "", body, &response,
+		); err != nil {
+			return commandErrorResult(fmt.Errorf("server memory backlog recovery 失败: %w", err))
+		}
+		return commandTextResult(remoteJSONText(response))
 	case "replay-preview", "replay_preview":
 		limit := 100
 		if len(args) > 1 {

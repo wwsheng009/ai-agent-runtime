@@ -2,6 +2,7 @@ package memorystore
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 )
@@ -86,53 +87,26 @@ func (s *Store) SearchRecords(ctx context.Context, query RecordSearchQuery) (Rec
 	if queryLimit > 200 {
 		queryLimit = 200
 	}
-	items := make([]RecordSearchHit, 0, len(page.Items))
+	lexicalHits := make([]RecordSearchHit, 0, len(page.Items))
 	for _, record := range page.Items {
-		items = append(items, RecordSearchHit{
-			Record:      record,
-			MatchSource: backend,
-			Score:       reciprocalRankScore(len(items) + 1),
+		lexicalHits = append(lexicalHits, RecordSearchHit{
+			Record: record, MatchSource: backend,
 		})
 	}
+	entityHits := make([]RecordSearchHit, 0)
 	if filter.Query != "" && filter.AsOf == nil {
 		entityIDs, entityErr := s.searchEntityLinkedRecordIDs(ctx, filter.Query, queryLimit)
 		if entityErr == nil && len(entityIDs) > 0 {
-			seen := make(map[string]struct{}, len(items))
-			for _, hit := range items {
-				seen[hit.Record.ID] = struct{}{}
-			}
-			addedEntity := false
 			for _, id := range entityIDs {
-				if _, ok := seen[id]; ok {
-					continue
-				}
 				record, getErr := s.GetRecord(ctx, id)
 				if getErr != nil || !recordMatchesSearchQuery(record, query, filter) {
 					continue
 				}
-				items = append(items, RecordSearchHit{
-					Record: record, MatchSource: "entity",
-					Score: reciprocalRankScore(len(items) + 1),
-				})
-				seen[id] = struct{}{}
-				addedEntity = true
-				if len(items) >= queryLimit {
-					break
-				}
-			}
-			if addedEntity {
-				backend = "hybrid"
-				if len(page.Items) == 0 {
-					backend = "entity"
-				}
-				for index := range items {
-					if items[index].MatchSource != "entity" {
-						items[index].MatchSource = backend
-					}
-				}
+				entityHits = append(entityHits, RecordSearchHit{Record: record, MatchSource: "entity"})
 			}
 		}
 	}
+	items, backend := fuseRecordSearchHits(lexicalHits, entityHits, backend, queryLimit)
 	return RecordSearchPage{
 		Items:      items,
 		NextCursor: page.NextCursor,
@@ -146,6 +120,120 @@ func reciprocalRankScore(rank int) float64 {
 		return 0
 	}
 	return 1 / (60 + float64(rank))
+}
+
+type fusedRecordSearchHit struct {
+	hit         RecordSearchHit
+	lexicalRank int
+	entityRank  int
+	score       float64
+}
+
+// fuseRecordSearchHits implements reciprocal rank fusion across the lexical
+// and entity channels. Entity-only results are no longer appended after a full
+// lexical page: both channel rankings contribute 1/(60+rank) and the fused top
+// K is selected deterministically.
+func fuseRecordSearchHits(
+	lexical, entity []RecordSearchHit, lexicalBackend string, limit int,
+) ([]RecordSearchHit, string) {
+	fused := make(map[string]*fusedRecordSearchHit, len(lexical)+len(entity))
+	lexicalIDs := make(map[string]struct{}, len(lexical))
+	entityAddsNew := false
+	for index, hit := range lexical {
+		id := strings.TrimSpace(hit.Record.ID)
+		if id == "" {
+			continue
+		}
+		if _, exists := fused[id]; exists {
+			continue
+		}
+		rank := index + 1
+		lexicalIDs[id] = struct{}{}
+		fused[id] = &fusedRecordSearchHit{
+			hit: RecordSearchHit{Record: hit.Record}, lexicalRank: rank,
+			score: reciprocalRankScore(rank),
+		}
+	}
+	for index, hit := range entity {
+		id := strings.TrimSpace(hit.Record.ID)
+		if id == "" {
+			continue
+		}
+		rank := index + 1
+		entry, exists := fused[id]
+		if !exists {
+			entry = &fusedRecordSearchHit{hit: RecordSearchHit{Record: hit.Record}}
+			fused[id] = entry
+		}
+		if entry.entityRank != 0 {
+			continue
+		}
+		entry.entityRank = rank
+		entry.score += reciprocalRankScore(rank)
+		if _, lexical := lexicalIDs[id]; !lexical {
+			entityAddsNew = true
+		}
+	}
+	if len(fused) == 0 {
+		return []RecordSearchHit{}, lexicalBackend
+	}
+	backend := lexicalBackend
+	if len(lexical) == 0 && len(entity) > 0 {
+		backend = "entity"
+	} else if entityAddsNew {
+		backend = "hybrid"
+	}
+	ordered := make([]*fusedRecordSearchHit, 0, len(fused))
+	for _, entry := range fused {
+		switch {
+		case entry.lexicalRank != 0 && backend == "hybrid":
+			entry.hit.MatchSource = "hybrid"
+		case entry.lexicalRank != 0:
+			entry.hit.MatchSource = lexicalBackend
+		case entry.entityRank != 0:
+			entry.hit.MatchSource = "entity"
+		default:
+			entry.hit.MatchSource = lexicalBackend
+		}
+		entry.hit.Score = entry.score
+		ordered = append(ordered, entry)
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].score != ordered[j].score {
+			return ordered[i].score > ordered[j].score
+		}
+		leftRank := ordered[i].lexicalRank
+		rightRank := ordered[j].lexicalRank
+		if leftRank == 0 {
+			leftRank = int(^uint(0) >> 1)
+		}
+		if rightRank == 0 {
+			rightRank = int(^uint(0) >> 1)
+		}
+		if leftRank != rightRank {
+			return leftRank < rightRank
+		}
+		leftEntityRank := ordered[i].entityRank
+		rightEntityRank := ordered[j].entityRank
+		if leftEntityRank == 0 {
+			leftEntityRank = int(^uint(0) >> 1)
+		}
+		if rightEntityRank == 0 {
+			rightEntityRank = int(^uint(0) >> 1)
+		}
+		if leftEntityRank != rightEntityRank {
+			return leftEntityRank < rightEntityRank
+		}
+		return ordered[i].hit.Record.ID < ordered[j].hit.Record.ID
+	})
+	if limit > 0 && len(ordered) > limit {
+		ordered = ordered[:limit]
+	}
+	items := make([]RecordSearchHit, 0, len(ordered))
+	for _, entry := range ordered {
+		items = append(items, entry.hit)
+	}
+	return items, backend
 }
 
 func recordMatchesSearchQuery(record Record, query RecordSearchQuery, filter RecordFilter) bool {

@@ -423,6 +423,56 @@ func (h *Handler) ResumeScheduleTask(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, result)
 }
 
+// RunNowScheduleTask triggers one immediate execution of a task without
+// touching its schedule: scheduledAt/status/delivery bookkeeping are untouched,
+// so the next scheduled occurrence still fires on its original target.
+//
+// The endpoint returns as soon as the run is accepted (status "started"): a job
+// body may take minutes (embedded turn timeout), far beyond the control-plane
+// write timeout. Results land in the task's job-run history.
+func (h *Handler) RunNowScheduleTask(w http.ResponseWriter, r *http.Request) {
+	service := h.getScheduleService()
+	if service == nil {
+		h.writeError(w, http.StatusServiceUnavailable, errors.New(errors.ErrConfigInvalid, "schedule service not configured"))
+		return
+	}
+	var request scheduleControlRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "invalid JSON body"))
+		return
+	}
+	if strings.TrimSpace(request.ID) == "" {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "id is required"))
+		return
+	}
+	result, err := service.RunNow(request.SessionID, request.ID)
+	if err != nil {
+		if input, ok := schedule.IsInputError(err); ok {
+			status := http.StatusBadRequest
+			if input.Code == schedule.CodeNotFound {
+				status = http.StatusNotFound
+			}
+			h.writeScheduleInputError(w, status, input)
+			return
+		}
+		h.writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// 拒绝/已在执行都是可解释的业务结果，用 409 区别于「已受理」（200）。
+	if result.Status != schedule.NowRunStarted {
+		status := http.StatusConflict
+		if result.Code == schedule.CodeNotFound || result.Code == schedule.CodeSessionRequired {
+			status = http.StatusNotFound
+		}
+		if result.Code == schedule.CodeHeadlessExecutorUnavailable {
+			status = http.StatusServiceUnavailable
+		}
+		h.writeScheduleInputError(w, status, &schedule.InputError{Code: result.Code, Message: result.Message})
+		return
+	}
+	h.writeJSON(w, http.StatusOK, result)
+}
+
 // DeleteScheduleTask hard-deletes one reminder within its original Session binding.
 func (h *Handler) DeleteScheduleTask(w http.ResponseWriter, r *http.Request) {
 	service := h.getScheduleService()

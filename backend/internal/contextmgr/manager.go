@@ -223,6 +223,9 @@ type Manager struct {
 	TeamContext   TeamContextBuilder
 	Workspace     WorkspaceContextBuilder
 	ProjectMemory ProjectMemoryStore
+	// MemoryRefresh is the optional post-compact barrier installed by a host.
+	// Nil keeps standalone context managers and tests side-effect free.
+	MemoryRefresh MemoryRefresher
 	Events        runtimeevents.Publisher
 	Agent         string
 	// Knowledge 是 W4 Planner（建议直接注入 *knowledge.Layer：它会补齐
@@ -781,6 +784,21 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 				"checkpoint_ids":  result.Metadata["checkpoint_ids"],
 				"compaction_mode": m.Strategy.CompactionMode,
 			})
+		}
+	}
+
+	// A prompt compaction is an explicit refresh boundary. Refresh before the
+	// project-memory stage below so this same build can use the new active
+	// summary; failures are recorded and never resurrect the old projection.
+	if _, compacted := result.Metadata["compacted_messages"]; compacted {
+		refresh, refreshErr := m.RefreshMemoryAfterCompaction(ctx, MemoryRefreshRequest{
+			SessionID: input.SessionID,
+			Phase:     "build",
+			Reason:    "compact_build",
+		})
+		result.Metadata["memory_refresh"] = refresh
+		if refreshErr != nil {
+			result.Metadata["memory_refresh_error"] = "memory_refresh_failed"
 		}
 	}
 

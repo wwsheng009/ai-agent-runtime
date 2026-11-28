@@ -1494,6 +1494,15 @@ FROM memory_patches p
 WHERE COALESCE(json_extract(p.proposed_metadata_json, '$.dreaming_source_hash'), '') <> '';
 `,
 		},
+		{
+			Version: 34,
+			Name:    "memory_v34_dream_provider_usage",
+			UpSQL: `
+ALTER TABLE memory_dream_runs ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memory_dream_runs ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memory_dream_runs ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
+`,
+		},
 	}
 }
 

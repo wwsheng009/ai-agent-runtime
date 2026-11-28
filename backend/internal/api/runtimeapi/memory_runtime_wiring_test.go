@@ -14,6 +14,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memoryassembly"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
@@ -401,6 +402,97 @@ func TestMemoryIdleSweepAttemptsEveryRegisteredWorkspace(t *testing.T) {
 	joined := strings.Join(result.Errors, " | ")
 	require.Contains(t, joined, memoryWorkspaceKey(workspaceA))
 	require.Contains(t, joined, memoryWorkspaceKey(workspaceB))
+}
+
+func TestMemoryScheduledConsolidationCoversRegisteredWorkspacesWithoutForcing(t *testing.T) {
+	workspaceA := canonicalMemoryWorkspacePath(t.TempDir())
+	workspaceB := canonicalMemoryWorkspacePath(t.TempDir())
+	handler, _ := newHarnessTestRouter(t)
+	runtimeA, storeA := newRegistryTestRuntime(t, workspaceA)
+	runtimeB, storeB := newRegistryTestRuntime(t, workspaceB)
+	handler.SetMemoryRuntime(runtimeA)
+	handler.memoryRuntimeMu.Lock()
+	handler.registerMemoryRuntimeLocked(runtimeB, false)
+	handler.memoryRuntimeMu.Unlock()
+	ctx := context.Background()
+
+	insertCandidate := func(store *memorystore.Store, session, hash, text string) {
+		t.Helper()
+		_, err := store.InsertCandidate(ctx, memorystore.Candidate{
+			SessionID: session, Kind: "fact", Text: text, Confidence: 0.95,
+			SourceHash: hash, SourceRevision: 1,
+		})
+		require.NoError(t, err)
+	}
+	insertCandidate(storeA, "scheduled-a1", "scheduled-a1", "workspace A first fact")
+	insertCandidate(storeB, "scheduled-b1", "scheduled-b1", "workspace B first fact")
+
+	first, err := handler.RunMemoryScheduledConsolidation(ctx)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, first.Promoted, 2)
+	for _, store := range []*memorystore.Store{storeA, storeB} {
+		active, err := store.ListRecords(ctx, memorystore.RecordFilter{Status: memorystore.StatusActive, Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, active.Items, 1)
+	}
+
+	insertCandidate(storeA, "scheduled-a2", "scheduled-a2", "workspace A second fact")
+	insertCandidate(storeB, "scheduled-b2", "scheduled-b2", "workspace B second fact")
+	second, err := handler.RunMemoryScheduledConsolidation(ctx)
+	require.NoError(t, err)
+	require.Zero(t, second.Promoted, "scheduled maintenance must keep the interval bucket")
+	for _, store := range []*memorystore.Store{storeA, storeB} {
+		candidate, err := store.ListRecords(ctx, memorystore.RecordFilter{
+			Status: memorystore.StatusCandidate, Limit: 10,
+		})
+		require.NoError(t, err)
+		require.Len(t, candidate.Items, 1)
+	}
+
+	forced, err := handler.RunMemoryConsolidation(ctx)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, forced.Promoted, 2, "explicit manual consolidation must still force a refresh")
+}
+
+func TestLazyWorkspaceMaintenanceStartsAfterLifecycleAndStopsOnClose(t *testing.T) {
+	workspaceA := canonicalMemoryWorkspacePath(t.TempDir())
+	workspaceB := canonicalMemoryWorkspacePath(t.TempDir())
+	handler, _ := newHarnessTestRouter(t)
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Workspace.Root = workspaceA
+	cfg.Memory.Mode = "on"
+	cfg.Memory.Retention.Enabled = true
+	handler.SetRuntimeConfig(cfg, "")
+	runtimeA, _ := newRegistryTestRuntime(t, workspaceA)
+	runtimeB, _ := newRegistryTestRuntime(t, workspaceB)
+	handler.SetMemoryRuntime(runtimeA)
+	handler.memoryRuntimeMu.Lock()
+	handler.registerMemoryRuntimeLocked(runtimeB, false)
+	handler.memoryRuntimeMu.Unlock()
+
+	started := make([]*memoryruntime.Runtime, 0, 1)
+	stops := 0
+	handler.memoryMaintenanceStarter = func(_ context.Context, opts memoryassembly.MaintenanceOptions) func() {
+		started = append(started, opts.Runtime)
+		return func() { stops++ }
+	}
+	lifecycleCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler.SetMemoryRuntimeLifecycleContext(lifecycleCtx)
+	require.Len(t, started, 1, "only the lazy workspace gets a handler-owned loop")
+	require.Same(t, runtimeB, started[0])
+
+	handler.SetRuntimeConfig(cfg, "")
+	require.Equal(t, 1, stops, "a config refresh must stop the old maintenance loop")
+	require.Len(t, started, 2, "a config refresh must restart lazy maintenance with the new snapshot")
+
+	handler.startLazyMemoryRuntimeMaintenance(runtimeB)
+	require.Len(t, started, 2, "a registered runtime must not start two loops")
+	handler.startLazyMemoryRuntimeMaintenance(runtimeA)
+	require.Len(t, started, 2, "the configured default runtime remains boot-owned")
+
+	require.NoError(t, handler.CloseMemoryRuntime())
+	require.Equal(t, 2, stops, "Close must stop lazy maintenance before stores close")
 }
 
 func TestMemoryRunResultAggregation(t *testing.T) {

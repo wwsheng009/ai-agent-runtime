@@ -22,6 +22,17 @@ type Consolidator struct {
 	WorkerID string
 }
 
+type ConsolidationRunOptions struct {
+	// Force bypasses the scheduled interval bucket. Forced runs are used by
+	// session-end, manual/compact, and other explicit refresh boundaries.
+	Force  bool
+	Reason string
+	// SessionID is the source session whose newly active records should be
+	// protected from global-summary token starvation. Empty keeps the
+	// historical project-global selection.
+	SessionID string
+}
+
 func NewConsolidator(store *memorystore.Store, cfg Config) *Consolidator {
 	return &Consolidator{Store: store, Config: cfg.normalized(), Clock: time.Now}
 }
@@ -34,6 +45,24 @@ func (c *Consolidator) now() time.Time {
 }
 
 func (c *Consolidator) Run(ctx context.Context) (ConsolidationResult, error) {
+	return c.run(ctx, ConsolidationRunOptions{})
+}
+
+// RunForced is the explicit refresh path. It is idempotent for an unchanged
+// candidate/summary watermark but is not blocked by the scheduled interval or
+// by an earlier successful scheduled job in the same UTC bucket.
+func (c *Consolidator) RunForced(ctx context.Context, reason string) (ConsolidationResult, error) {
+	return c.run(ctx, ConsolidationRunOptions{Force: true, Reason: reason})
+}
+
+// RunForcedForSession is RunForced with a focus session. The focus only
+// reserves a bounded number of summary bullets; it never changes canonical
+// record scope or bypasses confidence/safety filters.
+func (c *Consolidator) RunForcedForSession(ctx context.Context, reason, sessionID string) (ConsolidationResult, error) {
+	return c.run(ctx, ConsolidationRunOptions{Force: true, Reason: reason, SessionID: sessionID})
+}
+
+func (c *Consolidator) run(ctx context.Context, options ConsolidationRunOptions) (ConsolidationResult, error) {
 	var result ConsolidationResult
 	if c == nil || c.Store == nil {
 		return result, fmt.Errorf("memoryruntime: consolidator store is nil")
@@ -42,7 +71,7 @@ func (c *Consolidator) Run(ctx context.Context) (ConsolidationResult, error) {
 	if mode != "shadow" && mode != "on" || c.Config.ConsolidationDisabled {
 		return result, nil
 	}
-	phase2, err := c.runPhase2(ctx)
+	phase2, err := c.runPhase2(ctx, options)
 	if err != nil {
 		return result, err
 	}
@@ -63,7 +92,7 @@ func (c *Consolidator) Run(ctx context.Context) (ConsolidationResult, error) {
 	return result, nil
 }
 
-func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, error) {
+func (c *Consolidator) runPhase2(ctx context.Context, options ConsolidationRunOptions) (ConsolidationResult, error) {
 	var result ConsolidationResult
 	if c == nil || c.Store == nil {
 		return result, fmt.Errorf("memoryruntime: consolidator store is nil")
@@ -77,7 +106,22 @@ func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, erro
 	if interval <= 0 {
 		interval = 24 * time.Hour
 	}
-	jobKey := "project:" + c.Store.ProjectKey() + ":" + now.Truncate(interval).Format("200601021504")
+	state, err := c.Store.ConsolidationState(ctx)
+	if err != nil {
+		return result, err
+	}
+	if options.Force && state.CandidateCount == 0 &&
+		(state.ActiveCount == 0 || state.SummaryFreshness == string(memorystore.FreshnessFresh)) {
+		// A fresh summary already covers the active set, and there is no
+		// candidate waiting for promotion. Avoid manufacturing an idempotent
+		// job on every session-end/compact boundary.
+		result.Status = "skipped"
+		result.SkippedReason = "no_unconsolidated_inputs"
+		result.Watermark = state.Fingerprint()
+		result.Forced = options.Force
+		return result, nil
+	}
+	jobKey := consolidationJobKey(c.Store.ProjectKey(), now, interval, state, options)
 	job, err := c.Store.EnsureJob(ctx, memorystore.MemoryJob{
 		Kind: "phase2_consolidate", JobKey: jobKey, ProjectKey: c.Store.ProjectKey(),
 		MaxAttempts: c.Config.MaxAttempts, CreatedAt: now,
@@ -86,9 +130,38 @@ func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, erro
 	if err != nil {
 		return result, err
 	}
-	switch job.Status {
-	case memorystore.JobStatusSucceeded, memorystore.JobStatusRunning, memorystore.JobStatusFailed:
+	result.JobID = job.ID
+	result.JobKey = jobKey
+	result.Watermark = state.Fingerprint()
+	result.Forced = options.Force
+	result.Status = "pending"
+	skip := func(reason, status string) (ConsolidationResult, error) {
+		result.Status = status
+		result.SkippedReason = reason
 		return result, nil
+	}
+	switch job.Status {
+	case memorystore.JobStatusSucceeded:
+		return skip("already_succeeded", "skipped")
+	case memorystore.JobStatusRunning:
+		return skip("already_running", "skipped")
+	case memorystore.JobStatusFailed:
+		// FailJobForWorker keeps retryable attempts pending. A terminal failed
+		// row is either manually forced or has exhausted its bounded budget.
+		if job.Attempt >= job.MaxAttempts {
+			if err := c.Store.DeadLetterJob(ctx, job.ID, "consolidation attempts exhausted"); err != nil {
+				return result, err
+			}
+			result.Status = "dead_letter"
+			return result, nil
+		}
+		if err := c.Store.RequeueJob(ctx, job.ID, "forced consolidation retry"); err != nil {
+			return result, err
+		}
+	case memorystore.JobStatusDeadLetter:
+		return skip("dead_letter", "dead_letter")
+	case memorystore.JobStatusCancelled:
+		return skip("cancelled", "cancelled")
 	}
 	worker := strings.TrimSpace(c.WorkerID)
 	if worker == "" {
@@ -99,6 +172,10 @@ func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, erro
 		ProjectKey: c.Store.ProjectKey(), Limit: 1, Now: now, Lease: c.Config.Lease,
 	})
 	if err != nil || len(claimed) == 0 {
+		if err == nil {
+			result.Status = "skipped"
+			result.SkippedReason = "not_claimed"
+		}
 		return result, err
 	}
 	fail := func(err error) (ConsolidationResult, error) {
@@ -110,7 +187,11 @@ func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, erro
 	completeJob := func(watermark string) error {
 		commitCtx, cancel := memoryJobCommitContext(ctx)
 		defer cancel()
-		return c.Store.CompleteJobForWorker(commitCtx, claimed[0].ID, claimed[0].WorkerID, watermark)
+		completeErr := c.Store.CompleteJobForWorker(commitCtx, claimed[0].ID, claimed[0].WorkerID, watermark)
+		if completeErr == nil {
+			result.Status = "succeeded"
+		}
+		return completeErr
 	}
 
 	page, err := c.Store.ListRecords(ctx, memorystore.RecordFilter{
@@ -185,7 +266,7 @@ func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, erro
 		return result, nil
 	}
 	summaryRecords := summaryEligible(active)
-	input := c.prepareSummary(summaryRecords)
+	input := c.prepareSummaryForSession(summaryRecords, options.SessionID)
 	summary, err := c.reusableSummary(ctx, input)
 	if err != nil {
 		return fail(err)
@@ -230,6 +311,57 @@ func (c *Consolidator) runPhase2(ctx context.Context) (ConsolidationResult, erro
 	result.SummaryModel = summary.Model
 	result.TokenCount = summary.TokenEstimate
 	return result, nil
+}
+
+func consolidationJobKey(projectKey string, now time.Time, interval time.Duration, state memorystore.ConsolidationState, options ConsolidationRunOptions) string {
+	projectKey = strings.TrimSpace(projectKey)
+	if projectKey == "" {
+		projectKey = "project"
+	}
+	if !options.Force {
+		// Scheduled consolidation remains interval-gated by design. Forced
+		// refresh uses the content watermark below instead of this bucket.
+		return "project:" + projectKey + ":scheduled:" + now.Truncate(interval).Format("200601021504")
+	}
+	reason := sanitizeConsolidationKeyPart(options.Reason)
+	if reason == "" {
+		reason = "unspecified"
+	}
+	session := sanitizeConsolidationKeyPart(options.SessionID)
+	if session == "" {
+		session = "project_scope"
+	}
+	return "project:" + projectKey + ":forced:" + reason + ":" + session + ":" + state.Fingerprint()
+}
+
+func sanitizeConsolidationKeyPart(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	var builder strings.Builder
+	lastUnderscore := false
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			builder.WriteRune(r)
+			lastUnderscore = false
+		case r == '_' || r == '-' || r == '.':
+			if !lastUnderscore {
+				builder.WriteRune('_')
+				lastUnderscore = true
+			}
+		default:
+			if !lastUnderscore {
+				builder.WriteRune('_')
+				lastUnderscore = true
+			}
+		}
+		if builder.Len() >= 48 {
+			break
+		}
+	}
+	return strings.Trim(builder.String(), "_")
 }
 
 // RebuildStaleSummaries processes idempotent summary_rebuild jobs. A stale
@@ -409,6 +541,11 @@ func (c *Consolidator) buildPreparedSummary(ctx context.Context, input preparedP
 		metadata[summaryInputFingerprintKey] = input.fingerprint
 		metadata["summary_template_version"] = projectSummaryTemplateVersion
 	}
+	if input.focusSessionID != "" {
+		metadata["summary_focus_session"] = input.focusSessionID
+		metadata["summary_focus_available"] = input.focusAvailable
+		metadata["summary_focus_selected"] = input.focusSelected
+	}
 	if c.Config.Summarizer == nil || len(ids) == 0 {
 		return text, ids, tokens, "deterministic", metadata
 	}
@@ -519,6 +656,10 @@ func truncateSummaryToTokenBudget(text string, maxTokens int) string {
 }
 
 func deterministicSummary(records []memorystore.Record, tokenBudget int) (string, []string, int) {
+	return deterministicSummaryForSession(records, tokenBudget, "")
+}
+
+func deterministicSummaryForSession(records []memorystore.Record, tokenBudget int, focusSessionID string) (string, []string, int) {
 	if tokenBudget <= 0 {
 		tokenBudget = 800
 	}
@@ -577,17 +718,21 @@ func deterministicSummary(records []memorystore.Record, tokenBudget int) (string
 		header   bool
 	}
 	buckets := make([]*bucket, 0, len(headings))
+	bucketByKind := make(map[string]*bucket, len(headings))
 	for _, heading := range headings {
 		items := byKind[heading.kind]
 		if len(items) == 0 {
 			continue
 		}
-		buckets = append(buckets, &bucket{title: heading.title, items: items})
+		next := &bucket{title: heading.title, items: items}
+		buckets = append(buckets, next)
+		bucketByKind[heading.kind] = next
 	}
 	if len(buckets) == 0 {
 		return "", nil, 0
 	}
 	used := memorystore.EstimateTokens("v1\n")
+	selected := make(map[string]struct{}, len(eligible))
 	// First pass: every kind with a fitting bullet gets one, so a high-priority
 	// kind cannot starve the rest of the summary.
 	for _, bucket := range buckets {
@@ -602,20 +747,84 @@ func deterministicSummary(records []memorystore.Record, tokenBudget int) (string
 		}
 		bucket.header = true
 		bucket.selected = append(bucket.selected, bucket.items[0])
+		selected[bucket.items[0].ID] = struct{}{}
 		used += cost
 	}
+
+	// A session-end/compact refresh protects a small number of bullets from
+	// the focused session. Without this pass a large global active corpus can
+	// spend the entire summary budget on older high-confidence records and
+	// make the session's newly learned facts permanently invisible.
+	if focusSessionID = strings.TrimSpace(focusSessionID); focusSessionID != "" {
+		focus := make([]memorystore.Record, 0, 4)
+		for _, record := range eligible {
+			if strings.TrimSpace(record.SourceSessionID) == focusSessionID {
+				if _, ok := selected[record.ID]; !ok {
+					focus = append(focus, record)
+				}
+			}
+		}
+		sort.SliceStable(focus, func(i, j int) bool {
+			if focus[i].Confidence != focus[j].Confidence {
+				return focus[i].Confidence > focus[j].Confidence
+			}
+			if focus[i].UseCount != focus[j].UseCount {
+				return focus[i].UseCount > focus[j].UseCount
+			}
+			if !focus[i].LastUsedAt.Equal(focus[j].LastUsedAt) {
+				return focus[i].LastUsedAt.After(focus[j].LastUsedAt)
+			}
+			if !focus[i].UpdatedAt.Equal(focus[j].UpdatedAt) {
+				return focus[i].UpdatedAt.After(focus[j].UpdatedAt)
+			}
+			return focus[i].ID < focus[j].ID
+		})
+		const maxFocusBullets = 2
+		added := 0
+		for _, record := range focus {
+			if added >= maxFocusBullets {
+				break
+			}
+			bucket := bucketByKind[record.Kind]
+			if bucket == nil {
+				continue
+			}
+			line := "- " + summarizeRecord(record) + "\n"
+			cost := memorystore.EstimateTokens(line)
+			headerCost := 0
+			if !bucket.header {
+				headerCost = memorystore.EstimateTokens("## " + bucket.title + "\n")
+			}
+			if used+headerCost+cost > tokenBudget {
+				continue
+			}
+			if !bucket.header {
+				bucket.header = true
+				used += headerCost
+			}
+			bucket.selected = append(bucket.selected, record)
+			used += cost
+			selected[record.ID] = struct{}{}
+			added++
+		}
+	}
+
 	// Second pass: spend the remaining budget in priority order.
 	for _, bucket := range buckets {
 		if !bucket.header {
 			continue
 		}
 		for _, record := range bucket.items[1:] {
+			if _, already := selected[record.ID]; already {
+				continue
+			}
 			line := "- " + summarizeRecord(record) + "\n"
 			cost := memorystore.EstimateTokens(line)
 			if used+cost > tokenBudget {
 				break
 			}
 			bucket.selected = append(bucket.selected, record)
+			selected[record.ID] = struct{}{}
 			used += cost
 		}
 	}

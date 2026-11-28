@@ -365,7 +365,7 @@ func isDurablePromptStage(stage string) bool {
 	// stale 注入向量（Phase 6 硬门槛 stale_item_injected=0）。摘要只保留
 	// knowledgeCompactionTrace 生成的计数/版本痕迹。
 	switch strings.ToLower(strings.TrimSpace(stage)) {
-	case "active_goal", "todo_state", "team", "fact_ledger", "project_memory", "observation":
+	case "active_goal", "todo_state", "team", "fact_ledger", "observation":
 		return true
 	default:
 		return false
@@ -425,8 +425,6 @@ func durablePromptStageLabel(stage string) string {
 		return "team"
 	case "fact_ledger":
 		return "fact ledger"
-	case "project_memory":
-		return "project memory"
 	case "observation":
 		return "observations"
 	default:

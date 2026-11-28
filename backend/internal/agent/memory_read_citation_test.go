@@ -30,3 +30,23 @@ func TestCoreContextIDIsNotAddedToOrdinaryMemoryIDs(t *testing.T) {
 	require.Equal(t, []string{"core_reviewed"}, coreIDsFromContextMetadata(metadata))
 	require.Equal(t, []string{"mem_record", "mem_recall"}, memoryIDsFromContextMetadata(metadata))
 }
+
+func TestContextMemoryIDsAccumulateAcrossSteps(t *testing.T) {
+	loop := &ReActLoop{}
+	loop.resetContextMemoryIDs()
+	loop.recordContextMemoryIDs(
+		[]string{"mem_a", "mem_b"},
+		[]string{"core_a"},
+	)
+	loop.recordContextMemoryIDs(
+		[]string{"mem_b", "mem_c"},
+		[]string{"core_b"},
+	)
+
+	require.Equal(t, []string{"mem_a", "mem_b", "mem_c"}, loop.contextMemoryIDsSnapshot())
+	require.Equal(t, []string{"core_a", "core_b"}, loop.contextCoreIDsSnapshot())
+
+	loop.resetContextMemoryIDs()
+	require.Empty(t, loop.contextMemoryIDsSnapshot())
+	require.Empty(t, loop.contextCoreIDsSnapshot())
+}

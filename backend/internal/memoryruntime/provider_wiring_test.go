@@ -9,6 +9,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 type routingTestProvider struct {
@@ -23,12 +24,16 @@ func (p *routingTestProvider) Name() string {
 func (p *routingTestProvider) Call(_ context.Context, request *llm.LLMRequest) (*llm.LLMResponse, error) {
 	p.requests = append(p.requests, request)
 	content := "## Project decisions\n- Keep the configured memory provider."
+	var usage *types.TokenUsage
 	if request.Metadata["memory_extraction"] == true {
 		content = `{"records":[],"ignored":[]}`
 	} else if request.Metadata["memory_turn_window"] == true {
 		content = "Keep the configured memory provider."
+	} else if request.Metadata["memory_dreaming"] == true {
+		content = "## Reflection\n\nReuse the configured Dreaming provider."
+		usage = &types.TokenUsage{PromptTokens: 120, CompletionTokens: 20, TotalTokens: 140}
 	}
-	return &llm.LLMResponse{Model: request.Model, Content: content}, nil
+	return &llm.LLMResponse{Model: request.Model, Content: content, Usage: usage}, nil
 }
 
 func (*routingTestProvider) Stream(context.Context, *llm.LLMRequest) (<-chan llm.StreamChunk, error) {
@@ -143,4 +148,41 @@ func TestLLMMemoryStagesKeepAutomaticRoutingWhenProviderIsEmpty(t *testing.T) {
 	require.Len(t, provider.requests, 1)
 	require.Equal(t, provider.Name(), provider.requests[0].Provider)
 	require.Equal(t, "runtime-default-model", provider.requests[0].Model)
+}
+
+func TestLLMDreamAnalyzerAppliesConfiguredAndPerRunTokenBudget(t *testing.T) {
+	provider := &routingTestProvider{name: "dream-provider"}
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
+		DefaultProvider: provider.Name(), DefaultModel: "default-model", MaxRetries: 0,
+	})
+	require.NoError(t, runtime.RegisterProvider(provider.Name(), provider))
+	analyzer := &LLMDreamAnalyzer{
+		Runtime: runtime,
+		Config: Config{
+			DreamingProvider: "dream-provider", DreamingModel: "dream-model",
+			DreamingMaxTokens: 700,
+		},
+	}
+	episodes := []memorystore.Episode{
+		{ID: "episode-1", TaskID: "task-1", Problem: "first task", Outcome: memorystore.EpisodeOutcomeSuccess},
+		{ID: "episode-2", TaskID: "task-2", Problem: "second task", Outcome: memorystore.EpisodeOutcomeSuccess},
+	}
+	analysis, err := analyzer.AnalyzeDream(context.Background(), episodes)
+	require.NoError(t, err)
+	require.Len(t, provider.requests, 1)
+	require.Equal(t, 700, provider.requests[0].MaxTokens)
+	require.Equal(t, "dream-model", provider.requests[0].Model)
+	require.Equal(t, memorystore.DreamUsage{
+		PromptTokens: 120, CompletionTokens: 20, TotalTokens: 140,
+	}, analysis.Usage)
+
+	_, err = analyzer.AnalyzeDreamWithMaxTokens(context.Background(), episodes, 80)
+	require.NoError(t, err)
+	require.Len(t, provider.requests, 2)
+	require.Equal(t, 80, provider.requests[1].MaxTokens)
+
+	_, err = analyzer.AnalyzeDreamWithMaxTokens(context.Background(), episodes, 9000)
+	require.NoError(t, err)
+	require.Len(t, provider.requests, 3)
+	require.Equal(t, 4000, provider.requests[2].MaxTokens)
 }

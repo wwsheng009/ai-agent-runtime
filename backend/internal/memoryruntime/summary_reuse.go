@@ -26,21 +26,41 @@ const (
 // must describe the budgeted, deduplicated records actually sent to the model,
 // not the larger active-record scan.
 type preparedProjectSummary struct {
-	text        string
-	ids         []string
-	tokens      int
-	budget      int
-	records     []memorystore.Record
-	fingerprint string
+	text           string
+	ids            []string
+	tokens         int
+	budget         int
+	records        []memorystore.Record
+	fingerprint    string
+	focusSessionID string
+	focusAvailable int
+	focusSelected  int
 }
 
 func (c *Consolidator) prepareSummary(records []memorystore.Record) preparedProjectSummary {
+	return c.prepareSummaryForSession(records, "")
+}
+
+func (c *Consolidator) prepareSummaryForSession(records []memorystore.Record, focusSessionID string) preparedProjectSummary {
 	input := preparedProjectSummary{budget: c.Config.SummaryTokenBudget}
 	if input.budget <= 0 {
 		input.budget = 800
 	}
-	input.text, input.ids, input.tokens = deterministicSummary(records, input.budget)
+	input.focusSessionID = strings.TrimSpace(focusSessionID)
+	input.text, input.ids, input.tokens = deterministicSummaryForSession(records, input.budget, input.focusSessionID)
 	input.records = filterRecordsByIDs(records, input.ids)
+	if input.focusSessionID != "" {
+		for _, record := range records {
+			if strings.TrimSpace(record.SourceSessionID) == input.focusSessionID {
+				input.focusAvailable++
+			}
+		}
+		for _, record := range input.records {
+			if strings.TrimSpace(record.SourceSessionID) == input.focusSessionID {
+				input.focusSelected++
+			}
+		}
+	}
 	if len(input.records) > 0 {
 		input.fingerprint = c.summaryInputFingerprint(input)
 	}

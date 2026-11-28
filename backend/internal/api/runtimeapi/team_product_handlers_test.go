@@ -81,9 +81,12 @@ func TestTeamProductDefinitionAPIRequiresTrustedIdentityAndScopesResources(t *te
 	require.Equal(t, "unsupported", createPayload.Capabilities["run_route_preview"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["run_event_cursor"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["run_history"])
+	require.Equal(t, "supported", createPayload.Capabilities["definition_validate"])
+	require.Equal(t, "supported", createPayload.Capabilities["definition_publish"])
+	require.Equal(t, "supported", createPayload.Capabilities["definition_version_read"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["run_retry"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["run_replan"])
-	require.Equal(t, "unsupported", createPayload.Capabilities["worker_session_liveness"])
+	require.Equal(t, "supported", createPayload.Capabilities["worker_session_liveness"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["budget_hard_stop"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["event_stream"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["artifact_download"])
@@ -165,7 +168,7 @@ func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
 	require.Equal(t, "unsupported", firstPayload.Capabilities["run_cancel"])
 	require.Equal(t, "unsupported", firstPayload.Capabilities["run_retry"])
 	require.Equal(t, "unsupported", firstPayload.Capabilities["run_replan"])
-	require.Equal(t, "unsupported", firstPayload.Capabilities["worker_session_liveness"])
+	require.Equal(t, "supported", firstPayload.Capabilities["worker_session_liveness"])
 	require.Equal(t, "unsupported", firstPayload.Capabilities["budget_hard_stop"])
 	require.Equal(t, "unsupported", firstPayload.Capabilities["event_stream"])
 	require.Equal(t, "unsupported", firstPayload.Capabilities["artifact_download"])
@@ -196,6 +199,33 @@ func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
 	require.Contains(t, preflightRecorder.Body.String(), `"run_id":"`+firstPayload.Run.ID+`"`)
 	require.Contains(t, preflightRecorder.Body.String(), `"ready":false`)
 	require.Contains(t, preflightRecorder.Body.String(), `"route_preview_capability":"disabled"`)
+
+	blockedStartRequest := httptest.NewRequest(
+		http.MethodPost,
+		"/api/runtime/team-runs/"+firstPayload.Run.ID+"/start",
+		bytes.NewBufferString(`{"expected_version":1}`),
+	)
+	blockedStartRequest.Header.Set("X-API-Key", "alice")
+	blockedStartRequest.Header.Set("Idempotency-Key", "blocked-start-1")
+	blockedStartRequest.Header.Set("X-Request-ID", "request-blocked-start")
+	blockedStartRequest.Header.Set("Content-Type", "application/json")
+	blockedStartRecorder := httptest.NewRecorder()
+	router.ServeHTTP(blockedStartRecorder, blockedStartRequest)
+	require.Equal(t, http.StatusConflict, blockedStartRecorder.Code, blockedStartRecorder.Body.String())
+	var blockedStartPayload struct {
+		Error struct {
+			Category  string                  `json:"category"`
+			Findings  []team.PreflightFinding `json:"findings"`
+			RequestID string                  `json:"request_id"`
+		} `json:"error"`
+		RequestID string `json:"request_id"`
+	}
+	require.NoError(t, json.Unmarshal(blockedStartRecorder.Body.Bytes(), &blockedStartPayload))
+	require.Equal(t, "conflict", blockedStartPayload.Error.Category)
+	require.NotEmpty(t, blockedStartPayload.Error.Findings)
+	require.Equal(t, "request-blocked-start", blockedStartRecorder.Header().Get("X-Request-ID"))
+	require.Equal(t, "request-blocked-start", blockedStartPayload.Error.RequestID)
+	require.Equal(t, "request-blocked-start", blockedStartPayload.RequestID)
 
 	foreignWorkspacePreflight := httptest.NewRequest(http.MethodGet,
 		"/api/runtime/team-runs/"+firstPayload.Run.ID+"/preflight", nil)
@@ -334,7 +364,7 @@ func TestTeamProductRunStartAPIProjectsAndReplaysWithTrustedScope(t *testing.T) 
 	require.NoError(t, json.Unmarshal(preflightRecorder.Body.Bytes(), &preflightPayload))
 	require.True(t, preflightPayload.Readiness)
 	require.True(t, preflightPayload.Preflight.Ready)
-	require.Equal(t, "unsupported", preflightPayload.Capabilities["worker_session_liveness"])
+	require.Equal(t, "supported", preflightPayload.Capabilities["worker_session_liveness"])
 	require.Equal(t, "unsupported", preflightPayload.Capabilities["budget_hard_stop"])
 	require.Equal(t, "unsupported", preflightPayload.Capabilities["event_stream"])
 	require.Equal(t, "unsupported", preflightPayload.Capabilities["run_event_cursor"])
@@ -344,38 +374,185 @@ func TestTeamProductRunStartAPIProjectsAndReplaysWithTrustedScope(t *testing.T) 
 	require.Empty(t, preflightPayload.Run.LegacyTeamID)
 	require.Equal(t, team.PreflightRouteCapabilityDisabled, preflightPayload.Preflight.RoutePreviewCapability)
 
-	doStart := func(key, apiKey, body string) *httptest.ResponseRecorder {
+	doStart := func(key, apiKey, requestID, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/runtime/team-runs/"+draftPayload.Run.ID+"/start", bytes.NewBufferString(body))
 		request.Header.Set("X-API-Key", apiKey)
 		request.Header.Set("Idempotency-Key", key)
+		request.Header.Set("X-Request-ID", requestID)
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, request)
 		return recorder
 	}
 
-	startedRecorder := doStart("api-start-1", "alice", `{"expected_version":1}`)
+	startedRecorder := doStart("api-start-1", "alice", "request-api-start-1", `{"expected_version":1}`)
 	require.Equal(t, http.StatusOK, startedRecorder.Code, startedRecorder.Body.String())
 	var startedPayload struct {
-		Run          team.TeamRun      `json:"run"`
-		Capabilities map[string]string `json:"capabilities"`
+		Run          team.TeamRun                `json:"run"`
+		Capabilities map[string]string           `json:"capabilities"`
+		OperationID  string                      `json:"operation_id"`
+		Operation    teamRunOperationAPIResponse `json:"operation"`
 	}
 	require.NoError(t, json.Unmarshal(startedRecorder.Body.Bytes(), &startedPayload))
 	require.Equal(t, team.TeamRunStatusActive, startedPayload.Run.Status)
 	require.Equal(t, team.TeamRunPhaseRunning, startedPayload.Run.Phase)
 	require.NotEmpty(t, startedPayload.Run.LegacyTeamID)
 	require.Equal(t, "supported", startedPayload.Capabilities["run_start"])
+	require.NotEmpty(t, startedPayload.OperationID)
+	require.Equal(t, startedPayload.OperationID, startedPayload.Operation.ID)
+	require.Equal(t, team.TeamRunStartOperationKind, startedPayload.Operation.Kind)
+	require.Equal(t, team.TeamRunOperationStatusCompleted, startedPayload.Operation.Status)
+	require.Equal(t, startedPayload.Run.ID, startedPayload.Operation.RunID)
+	require.Equal(t, startedPayload.Run.EventSeq, startedPayload.Operation.EventSeq)
+	require.Equal(t, "request-api-start-1", startedPayload.Operation.RequestID)
 
-	replayRecorder := doStart("api-start-1", "alice", `{"expected_version":1}`)
+	replayRecorder := doStart("api-start-1", "alice", "request-api-start-replay", `{"expected_version":1}`)
 	require.Equal(t, http.StatusOK, replayRecorder.Code, replayRecorder.Body.String())
 	require.Contains(t, replayRecorder.Body.String(), startedPayload.Run.LegacyTeamID)
+	var replayPayload struct {
+		OperationID string                      `json:"operation_id"`
+		Operation   teamRunOperationAPIResponse `json:"operation"`
+		RequestID   string                      `json:"request_id"`
+	}
+	require.NoError(t, json.Unmarshal(replayRecorder.Body.Bytes(), &replayPayload))
+	require.Equal(t, startedPayload.OperationID, replayPayload.OperationID)
+	require.Equal(t, startedPayload.Operation.RequestID, replayPayload.Operation.RequestID)
+	require.Equal(t, "request-api-start-1", replayPayload.Operation.RequestID)
+	require.Equal(t, "request-api-start-replay", replayPayload.RequestID)
 
-	foreignRecorder := doStart("foreign-start", "bob", `{"expected_version":1}`)
+	foreignRecorder := doStart("foreign-start", "bob", "request-foreign-start", `{"expected_version":1}`)
 	require.Equal(t, http.StatusNotFound, foreignRecorder.Code)
 
-	conflictRecorder := doStart("different-start", "alice", `{"expected_version":2}`)
+	conflictRecorder := doStart("different-start", "alice", "request-different-start", `{"expected_version":2}`)
 	require.Equal(t, http.StatusConflict, conflictRecorder.Code, conflictRecorder.Body.String())
 	require.Contains(t, conflictRecorder.Body.String(), "TEAM_RUN_INVALID_TRANSITION")
+}
+
+func TestTeamProductPromptPreviewAPIIsSnapshotScopedAndReadOnly(t *testing.T) {
+	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team-run-prompt-preview.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	handler.SetTeamStore(store)
+	handler.SetScopeResolverConfig(ScopeResolverConfig{
+		Enabled: true,
+		APIKeyScopes: map[string]UsageScope{
+			"alice":                 {UserID: "alice", WorkspaceID: "workspace-a"},
+			"alice-other-workspace": {UserID: "alice", WorkspaceID: "workspace-b"},
+		},
+	})
+	router := mux.NewRouter()
+	handler.RegisterRoutes(router)
+
+	draftRequest := httptest.NewRequest(http.MethodPost, "/api/runtime/team-runs", bytes.NewBufferString(`{
+		"goal":"Review the immutable prompt",
+		"config":{
+			"instructions":"Use evidence from this snapshot only.",
+			"members":[{
+				"id":"member-reviewer",
+				"profile":"mutable-profile-name",
+				"session_id":"runtime-session-secret",
+				"state":"idle"
+			}],
+			"tasks":[{
+				"id":"task-review",
+				"title":"Review the prompt",
+				"goal":"Check the visible sections.",
+				"task_type":"verify",
+				"task_subject":"API preview",
+				"difficulty":"normal",
+				"difficulty_rationale":"The task is bounded.",
+				"verification":["go test ./internal/team"]
+			}],
+			"runtime_system_prompt":"system-prompt-secret-marker",
+			"api_key":"api-secret-marker"
+		}
+	}`))
+	draftRequest.Header.Set("X-API-Key", "alice")
+	draftRequest.Header.Set("Idempotency-Key", "preview-draft-1")
+	draftRequest.Header.Set("Content-Type", "application/json")
+	draftRecorder := httptest.NewRecorder()
+	router.ServeHTTP(draftRecorder, draftRequest)
+	require.Equal(t, http.StatusCreated, draftRecorder.Code, draftRecorder.Body.String())
+	var draftPayload struct {
+		Run          team.TeamRun      `json:"run"`
+		Capabilities map[string]string `json:"capabilities"`
+	}
+	require.NoError(t, json.Unmarshal(draftRecorder.Body.Bytes(), &draftPayload))
+	require.Equal(t, "supported", draftPayload.Capabilities["run_prompt_preview"])
+
+	before := draftPayload.Run
+	previewRequest := httptest.NewRequest(
+		http.MethodPost,
+		"/api/runtime/team-runs/"+before.ID+"/prompt-preview",
+		bytes.NewBufferString(`{"member_id":"member-reviewer","task_id":"task-review"}`),
+	)
+	previewRequest.Header.Set("X-API-Key", "alice")
+	previewRequest.Header.Set("X-Request-ID", "request-preview-1")
+	previewRequest.Header.Set("Content-Type", "application/json")
+	previewRecorder := httptest.NewRecorder()
+	router.ServeHTTP(previewRecorder, previewRequest)
+	require.Equal(t, http.StatusOK, previewRecorder.Code, previewRecorder.Body.String())
+
+	var previewPayload struct {
+		RunID           string                  `json:"run_id"`
+		Version         int64                   `json:"version"`
+		TaskID          string                  `json:"task_id"`
+		EffectivePrompt string                  `json:"effective_prompt"`
+		Manifest        team.TeamPromptManifest `json:"manifest"`
+		Capabilities    map[string]string       `json:"capabilities"`
+		RequestID       string                  `json:"request_id"`
+	}
+	require.NoError(t, json.Unmarshal(previewRecorder.Body.Bytes(), &previewPayload))
+	require.Equal(t, before.ID, previewPayload.RunID)
+	require.Equal(t, before.Version, previewPayload.Version)
+	require.Equal(t, "task-review", previewPayload.TaskID)
+	require.Equal(t, "request-preview-1", previewPayload.RequestID)
+	require.Equal(t, "supported", previewPayload.Capabilities["run_prompt_preview"])
+	require.Contains(t, previewPayload.EffectivePrompt, "Use evidence from this snapshot only.")
+	require.Contains(t, previewPayload.EffectivePrompt, "Task type: verify")
+	require.Len(t, previewPayload.Manifest.UnavailableSections, 1)
+	require.Equal(t, "profile_role", previewPayload.Manifest.UnavailableSections[0].Key)
+	require.NotContains(t, previewRecorder.Body.String(), "member-reviewer")
+	require.NotContains(t, previewRecorder.Body.String(), "mutable-profile-name")
+	require.NotContains(t, previewRecorder.Body.String(), "runtime-session-secret")
+	require.NotContains(t, previewRecorder.Body.String(), "system-prompt-secret-marker")
+	require.NotContains(t, previewRecorder.Body.String(), "api-secret-marker")
+
+	after, err := store.GetTeamRun(context.Background(), "alice", before.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	require.Equal(t, before.Status, after.Status)
+	require.Equal(t, before.Phase, after.Phase)
+	require.Equal(t, before.Version, after.Version)
+	require.Equal(t, before.EventSeq, after.EventSeq)
+	require.Equal(t, before.SnapshotChecksum, after.SnapshotChecksum)
+	require.Equal(t, before.Snapshot, after.Snapshot)
+
+	invalidRequest := httptest.NewRequest(
+		http.MethodPost,
+		"/api/runtime/team-runs/"+before.ID+"/prompt-preview",
+		bytes.NewBufferString(`{"member_id":"missing-member","task_id":"task-review"}`),
+	)
+	invalidRequest.Header.Set("X-API-Key", "alice")
+	invalidRequest.Header.Set("Content-Type", "application/json")
+	invalidRecorder := httptest.NewRecorder()
+	router.ServeHTTP(invalidRecorder, invalidRequest)
+	require.Equal(t, http.StatusBadRequest, invalidRecorder.Code, invalidRecorder.Body.String())
+	require.Contains(t, invalidRecorder.Body.String(), "TEAM_RUN_PROMPT_PREVIEW_INVALID")
+
+	foreignRequest := httptest.NewRequest(
+		http.MethodPost,
+		"/api/runtime/team-runs/"+before.ID+"/prompt-preview",
+		bytes.NewBufferString(`{"member_id":"member-reviewer","task_id":"task-review"}`),
+	)
+	foreignRequest.Header.Set("X-API-Key", "alice-other-workspace")
+	foreignRequest.Header.Set("Content-Type", "application/json")
+	foreignRecorder := httptest.NewRecorder()
+	router.ServeHTTP(foreignRecorder, foreignRequest)
+	require.Equal(t, http.StatusNotFound, foreignRecorder.Code, foreignRecorder.Body.String())
+	require.NotContains(t, foreignRecorder.Body.String(), before.ID)
 }
 
 func TestTeamProductRunStartCapabilityDowngradesWithoutStarter(t *testing.T) {

@@ -397,6 +397,9 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.NotEmpty(t, started.LegacyTeamID)
 	require.Greater(t, started.EventSeq, int64(0))
 	require.NotNil(t, started.StartedAt)
+	require.NotEmpty(t, started.StartOperationID)
+	require.Equal(t, "op_"+started.StartIdempotencyKeyHash, started.StartOperationID)
+	require.Equal(t, "start-request-1", started.StartOperationRequestID)
 
 	legacyTeam, err := store.GetTeam(ctx, started.LegacyTeamID)
 	require.NoError(t, err)
@@ -428,6 +431,17 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.Equal(t, TaskDependencyCreatedEvent, events[0].Type)
 	require.Equal(t, "team.run.started", events[1].Type)
 	require.Equal(t, started.EventSeq, events[1].Seq)
+	require.Equal(t, started.StartOperationID, events[1].Payload["operation_id"])
+	require.Equal(t, "start-request-1", events[1].Payload["request_id"])
+
+	// Simulate a pre-correlation-column row and verify replay recovers the
+	// original request ID from its durable Start event rather than the retry.
+	_, err = store.db.ExecContext(ctx, `
+		UPDATE team_runs
+		SET start_operation_id = '', start_operation_request_id = ''
+		WHERE id = ?
+	`, started.ID)
+	require.NoError(t, err)
 
 	replayed, err := store.StartTeamRun(ctx, TeamRunStartRequest{
 		OwnerID:         "owner-a",
@@ -441,6 +455,8 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.Equal(t, started.ID, replayed.ID)
 	require.Equal(t, started.Version, replayed.Version)
 	require.Equal(t, started.LegacyTeamID, replayed.LegacyTeamID)
+	require.Equal(t, started.StartOperationID, replayed.StartOperationID)
+	require.Equal(t, started.StartOperationRequestID, replayed.StartOperationRequestID)
 
 	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
@@ -464,6 +480,57 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 		IdempotencyKey:  "different-start-key",
 	})
 	require.ErrorIs(t, err, ErrTeamRunInvalidTransition)
+}
+
+func TestSQLiteTeamRunStartOperationSurvivesReopen(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "team-run-start-operation.db")
+	store, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
+	require.NoError(t, err)
+
+	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+		OwnerID:        "owner-a",
+		WorkspaceID:    "workspace-a",
+		Goal:           "persist the start operation",
+		Config:         json.RawMessage(`{"members":[{"id":"worker","session_id":"session-worker","state":"idle"}],"tasks":[{"id":"task-1","goal":"work","assignee":"worker"}]}`),
+		IdempotencyKey: "create-operation-run",
+	})
+	require.NoError(t, err)
+
+	started, err := store.StartTeamRun(ctx, TeamRunStartRequest{
+		OwnerID:         "owner-a",
+		WorkspaceID:     "workspace-a",
+		RunID:           run.ID,
+		ExpectedVersion: run.Version,
+		IdempotencyKey:  "start-operation-1",
+		RequestID:       "start-operation-request",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, started.StartOperationID)
+	require.NoError(t, store.Close())
+
+	reopened, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	persisted, err := reopened.GetTeamRun(ctx, "owner-a", run.ID)
+	require.NoError(t, err)
+	require.NotNil(t, persisted)
+	require.Equal(t, started.StartOperationID, persisted.StartOperationID)
+	require.Equal(t, "start-operation-request", persisted.StartOperationRequestID)
+
+	replayed, err := reopened.StartTeamRun(ctx, TeamRunStartRequest{
+		OwnerID:         "owner-a",
+		WorkspaceID:     "workspace-a",
+		RunID:           run.ID,
+		ExpectedVersion: run.Version,
+		IdempotencyKey:  "start-operation-1",
+		RequestID:       "replayed-request",
+	})
+	require.NoError(t, err)
+	require.Equal(t, started.StartOperationID, replayed.StartOperationID)
+	require.Equal(t, started.StartOperationRequestID, replayed.StartOperationRequestID)
+	require.Equal(t, started.EventSeq, replayed.EventSeq)
 }
 
 func TestSQLiteTeamRunStartRejectsPreflightBlockerWithoutProjection(t *testing.T) {

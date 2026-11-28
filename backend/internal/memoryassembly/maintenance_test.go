@@ -20,6 +20,31 @@ func (maintenanceDreamAnalyzer) AnalyzeDream(context.Context, []memorystore.Epis
 	}, nil
 }
 
+type maintenanceRollupSource struct {
+	session memoryruntime.SessionRef
+}
+
+func (s *maintenanceRollupSource) ListSessions(context.Context, string, int) ([]memoryruntime.SessionRef, error) {
+	return []memoryruntime.SessionRef{s.session}, nil
+}
+
+func (s *maintenanceRollupSource) ReadTranscript(
+	context.Context, memoryruntime.SessionRef, int,
+) (memoryruntime.Transcript, error) {
+	return memoryruntime.Transcript{}, nil
+}
+
+type maintenanceRollupSummarizer struct {
+	calls int
+}
+
+func (s *maintenanceRollupSummarizer) SummarizeWindow(
+	context.Context, memoryruntime.WindowSummaryInput,
+) (memoryruntime.WindowSummary, error) {
+	s.calls++
+	return memoryruntime.WindowSummary{Text: "Maintenance recovered L1 window summary"}, nil
+}
+
 func TestMaintenanceEnabledAndScheduleDerivation(t *testing.T) {
 	cfg := runtimecfg.DefaultRuntimeConfig()
 	cfg.Memory.Generation.Enabled = true
@@ -46,6 +71,177 @@ func TestMaintenanceEnabledAndScheduleDerivation(t *testing.T) {
 	}
 	if derived.coreRebuildEnabled {
 		t.Fatal("Core rebuild scheduler must remain opt-in by default")
+	}
+}
+
+func TestMaintenanceRollupRecoveryRequiresWindowSummary(t *testing.T) {
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Memory.Generation.Enabled = true
+	cfg.Memory.Generation.TurnDigest.Enabled = true
+	cfg.Memory.Generation.TurnDigest.WindowSummaryEnabled = false
+	rt := &memoryruntime.Runtime{}
+	options := MaintenanceOptions{Runtime: rt, Config: cfg}
+
+	if deriveMaintenanceSchedule(options).rollupRecoveryEnabled {
+		t.Fatal("rollup recovery must stay disabled when window summaries are disabled")
+	}
+	cfg.Memory.Generation.TurnDigest.WindowSummaryEnabled = true
+	rt.Config.TurnDigestWindowSummaryEnabled = true
+	if !deriveMaintenanceSchedule(options).rollupRecoveryEnabled {
+		t.Fatal("enabled window summaries must schedule independent rollup recovery")
+	}
+}
+
+func TestMaintenanceRunsRollupOnlyWorkWithoutPendingExtraction(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store, err := memorystore.New(memorystore.Config{
+		Root: t.TempDir(), Mode: "on", ProjectKey: "maintenance-rollup-only",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	source := &maintenanceRollupSource{session: memoryruntime.SessionRef{
+		ID: "rollup-only-session", SessionGeneration: 1, State: "closed",
+		LastActivityAt: now,
+	}}
+	rt := memoryruntime.New(store, source, nil, nil, memoryruntime.Config{
+		Mode: "on", ProjectKey: store.ProjectKey(),
+		TurnDigestEnabled: true, TurnDigestWindowSummaryEnabled: true,
+		TurnDigestWindowTurns: 1, TurnDigestMaxPendingPerSession: 20,
+	})
+	rt.Clock = func() time.Time { return now }
+	summarizer := &maintenanceRollupSummarizer{}
+	rt.WindowSummarizer = summarizer
+	_, err = store.RecordTurnDigest(ctx, memorystore.TurnDigest{
+		SessionID: source.session.ID, SessionGeneration: 1, TurnID: "rollup-only-turn",
+		MessageSeqEnd: 2, Outcome: "success", AssistantText: "durable completed turn",
+		Status: memorystore.TurnDigestDone, RollupStatus: memorystore.TurnDigestRollupPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config := runtimecfg.DefaultRuntimeConfig()
+	config.Memory.Generation.Enabled = true
+	config.Memory.Generation.Trigger = "session_end"
+	config.Memory.Generation.TurnDigest.Enabled = true
+	config.Memory.Generation.TurnDigest.WindowSummaryEnabled = true
+	config.Memory.Generation.TurnDigest.RecoveryOnStartup = false
+	config.Memory.Maintenance.CaptureExtraction.Enabled = false
+	config.Memory.Maintenance.JobDeadlineRepair.Enabled = false
+	config.Memory.Consolidation.Enabled = false
+	config.Memory.Retention.Enabled = false
+	config.Memory.Freshness.Enabled = false
+	config.Memory.Core.Rebuild.Enabled = false
+	config.Memory.Dreaming.Enabled = false
+	config.Memory.Injection.RecallTrace.RetentionDays = 0
+	config.Memory.Feedback.ExposureRetentionDays = 0
+
+	var stages []string
+	runMaintenanceOwned(ctx, MaintenanceOptions{
+		Runtime: rt, Config: config,
+		OnStage: func(stage, result string) {
+			stages = append(stages, stage+"="+result)
+			if stage == "rollup_recovery" {
+				cancel()
+			}
+		},
+	})
+
+	if summarizer.calls != 1 {
+		t.Fatalf("rollup summarizer calls = %d, want 1; stages=%v", summarizer.calls, stages)
+	}
+	assertCtx := context.Background()
+	ready, err := store.ListTurnDigestsForRollup(assertCtx, source.session.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ready) != 0 {
+		t.Fatalf("rollup-only digests remain pending: %+v; stages=%v", ready, stages)
+	}
+	windows, err := store.ListTurnWindows(assertCtx, source.session.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(windows) != 1 || windows[0].Status != memorystore.TurnWindowDone {
+		t.Fatalf("rollup windows = %+v, want one done window; stages=%v", windows, stages)
+	}
+}
+
+func TestMaintenanceConvergesHistoricalDeadLetterDigest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store, err := memorystore.New(memorystore.Config{
+		Root: t.TempDir(), Mode: "on", ProjectKey: "maintenance-dead-letter-convergence",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	job, err := store.EnsureJob(ctx, memorystore.MemoryJob{
+		Kind: "phase1_extract/v2", JobKey: "legacy-dead-letter-job",
+		Status:    memorystore.JobStatusDeadLetter,
+		SessionID: "legacy-dead-letter-session", SessionGeneration: 1,
+		CaptureReceiptID: "legacy-dead-letter-receipt",
+		SourceStartSeq:   1, SourceEndSeq: 2, SourceRevision: 1, SourceHash: "legacy-range",
+		LastError: "historical terminal failure", DeadLetterReason: "historical terminal failure",
+		CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := store.RecordTurnDigest(ctx, memorystore.TurnDigest{
+		SessionID: job.SessionID, SessionGeneration: job.SessionGeneration,
+		TurnID: "legacy-dead-letter-turn", CaptureReceiptID: job.CaptureReceiptID,
+		MessageSeqStart: 1, MessageSeqEnd: 2, SourceRevision: 1, RangeHash: job.SourceHash,
+		ProcessJobID: job.ID, Status: memorystore.TurnDigestPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := memoryruntime.New(store, nil, nil, nil, memoryruntime.Config{
+		Mode: "on", TurnDigestEnabled: true,
+	})
+
+	config := runtimecfg.DefaultRuntimeConfig()
+	config.Memory.Generation.Enabled = true
+	config.Memory.Generation.Trigger = "session_end"
+	config.Memory.Generation.TurnDigest.Enabled = true
+	config.Memory.Generation.TurnDigest.WindowSummaryEnabled = false
+	config.Memory.Generation.TurnDigest.RecoveryOnStartup = false
+	config.Memory.Maintenance.CaptureExtraction.Enabled = false
+	config.Memory.Maintenance.JobDeadlineRepair.Enabled = false
+	config.Memory.Consolidation.Enabled = false
+	config.Memory.Retention.Enabled = false
+	config.Memory.Freshness.Enabled = false
+	config.Memory.Core.Rebuild.Enabled = false
+	config.Memory.Dreaming.Enabled = false
+	config.Memory.Injection.RecallTrace.RetentionDays = 0
+	config.Memory.Feedback.ExposureRetentionDays = 0
+
+	var stages []string
+	runMaintenanceOwned(ctx, MaintenanceOptions{
+		Runtime: runtime, Config: config,
+		OnStage: func(stage, result string) {
+			stages = append(stages, stage+"="+result)
+			if stage == "dead_letter_digest_convergence" {
+				cancel()
+			}
+		},
+	})
+	assertCtx := context.Background()
+	closed, err := store.GetTurnDigestByCaptureReceipt(assertCtx, job.CaptureReceiptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.ID != digest.ID || closed.Status != memorystore.TurnDigestInvalidated ||
+		closed.RollupStatus != memorystore.TurnDigestRollupSkipped {
+		t.Fatalf("historical digest not converged: %+v; stages=%v", closed, stages)
 	}
 }
 

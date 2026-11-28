@@ -31,7 +31,26 @@ func (h *Handler) SetTeamStore(store team.Store) {
 	h.teamStoreMu.Lock()
 	h.teamStore = store
 	h.teamStoreMu.Unlock()
+	// Bootstrap-installed stores are adopted by refreshTeamStore without being
+	// re-opened, so liveness must be attached here as well; otherwise preflight
+	// silently loses session validation.
+	attachTeamRunSessionLiveness(store, h.teamRunSessionLiveness())
 	h.configureMailboxWriteThrough(h.getAgentControlMailboxStore())
+}
+
+// attachTeamRunSessionLiveness installs the session checker on stores that
+// support it, tolerating stores without the capability.
+func attachTeamRunSessionLiveness(store team.Store, checker team.TeamRunSessionLiveness) {
+	if checker == nil {
+		return
+	}
+	setter, ok := store.(interface {
+		SetTeamRunSessionLiveness(team.TeamRunSessionLiveness)
+	})
+	if !ok {
+		return
+	}
+	setter.SetTeamRunSessionLiveness(checker)
 }
 
 // SetTeamOrchestrator sets the Team orchestrator used by the handler.
@@ -1521,7 +1540,7 @@ func (h *Handler) UpsertTeammate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := store.UpsertTeammate(r.Context(), teammate)
 	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, err)
+		h.writeTeammateUpsertError(w, err)
 		return
 	}
 	updated, _ := store.GetTeammate(r.Context(), id)
@@ -1613,7 +1632,7 @@ func (h *Handler) UpdateTeammate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := store.UpsertTeammate(r.Context(), *current)
 	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, err)
+		h.writeTeammateUpsertError(w, err)
 		return
 	}
 	updated, _ := store.GetTeammate(r.Context(), id)
@@ -2268,10 +2287,12 @@ func (h *Handler) RenewAgentControlTaskLease(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if current, loadErr := store.GetTask(r.Context(), taskID); loadErr != nil {
+	current, loadErr := store.GetTask(r.Context(), taskID)
+	if loadErr != nil {
 		h.writeError(w, http.StatusInternalServerError, loadErr)
 		return
-	} else if current != nil {
+	}
+	if current != nil {
 		req.FencingToken = taskOutcomeFencingToken(r.Context(), req.FencingToken, current.TeamID, taskID)
 	}
 	registry := team.NewAgentControlTaskRegistry(store).WithClaims(h.getTeamClaimsManager())
@@ -2376,10 +2397,12 @@ func (h *Handler) UpdateAgentControlTaskTerminal(w http.ResponseWriter, r *http.
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "failed to parse request body"))
 		return
 	}
-	if current, loadErr := store.GetTask(r.Context(), taskID); loadErr != nil {
+	current, loadErr := store.GetTask(r.Context(), taskID)
+	if loadErr != nil {
 		h.writeError(w, http.StatusInternalServerError, loadErr)
 		return
-	} else if current != nil {
+	}
+	if current != nil {
 		req.FencingToken = taskOutcomeFencingToken(r.Context(), req.FencingToken, current.TeamID, taskID)
 	}
 	status, err := parseTaskStatus(req.Status)
@@ -2404,9 +2427,23 @@ func (h *Handler) UpdateAgentControlTaskTerminal(w http.ResponseWriter, r *http.
 			// Late result from a stale attempt: audit the rejection and refuse
 			// to mutate the task without failing the whole request path.
 			teamID := strings.TrimSpace(req.TeamID)
-			if teamID == "" {
-				if current, loadErr := store.GetTask(r.Context(), taskID); loadErr == nil && current != nil {
-					teamID = current.TeamID
+			if teamID == "" && current != nil {
+				teamID = current.TeamID
+			}
+			if current != nil && strings.TrimSpace(current.TeamID) != "" {
+				_, requestID := runtimeTraceIDForRequest(r)
+				if auditErr := team.RecordRejectedTaskOutcome(
+					r.Context(),
+					team.TaskOutcomeApplyServices{Store: store, Events: h.getTeamEvents()},
+					*current,
+					team.Task{},
+					team.TaskOutcomeContract{Status: team.TaskOutcomeStatus(status)},
+					req.TeammateID,
+					requestID,
+					"fencing_token_mismatch",
+				); auditErr != nil {
+					h.writeError(w, http.StatusInternalServerError, auditErr)
+					return
 				}
 			}
 			if teamID != "" {
@@ -2451,10 +2488,12 @@ func (h *Handler) BlockAgentControlTask(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "failed to parse request body"))
 		return
 	}
-	if current, loadErr := store.GetTask(r.Context(), taskID); loadErr != nil {
+	current, loadErr := store.GetTask(r.Context(), taskID)
+	if loadErr != nil {
 		h.writeError(w, http.StatusInternalServerError, loadErr)
 		return
-	} else if current != nil {
+	}
+	if current != nil {
 		req.FencingToken = taskOutcomeFencingToken(r.Context(), req.FencingToken, current.TeamID, taskID)
 	}
 	registry := team.NewAgentControlTaskRegistry(store).WithClaims(h.getTeamClaimsManager())
@@ -2467,6 +2506,23 @@ func (h *Handler) BlockAgentControlTask(w http.ResponseWriter, r *http.Request) 
 		FencingToken:    req.FencingToken,
 	})
 	if err != nil {
+		if stderrors.Is(err, agentcontrol.ErrTaskFencingMismatch) &&
+			current != nil && strings.TrimSpace(current.TeamID) != "" {
+			_, requestID := runtimeTraceIDForRequest(r)
+			if auditErr := team.RecordRejectedTaskOutcome(
+				r.Context(),
+				team.TaskOutcomeApplyServices{Store: store, Events: h.getTeamEvents()},
+				*current,
+				team.Task{},
+				team.TaskOutcomeContract{Status: team.TaskOutcomeBlocked},
+				req.TeammateID,
+				requestID,
+				"fencing_token_mismatch",
+			); auditErr != nil {
+				h.writeError(w, http.StatusInternalServerError, auditErr)
+				return
+			}
+		}
 		if h.writeTaskFencingConflict(w, err) {
 			return
 		}
@@ -2598,7 +2654,10 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		parentTaskID = &value
 	}
-	includeDeps := parseOptionalBool(r.URL.Query().Get("include_dependencies"))
+	// Dependencies default to included: tasks carry no dependency column of
+	// their own, so hiding them behind an opt-in made callers conclude their
+	// writes had been lost. Pass include_dependencies=false to opt out.
+	includeDeps := parseOptionalBoolDefault(r.URL.Query().Get("include_dependencies"), true)
 	includeDependents := parseOptionalBool(r.URL.Query().Get("include_dependents"))
 	tasks, err := store.ListTasks(r.Context(), team.TaskFilter{
 		TeamID:       teamID,
@@ -3538,8 +3597,10 @@ func decodeTaskOutcomeRequest(body io.Reader, defaultStatus team.TaskOutcomeStat
 
 	result := taskOutcomeRequest{
 		Outcome: team.TaskOutcomeContract{
-			Status:  defaultStatus,
-			Summary: strings.TrimSpace(req.Summary),
+			Status:    defaultStatus,
+			Summary:   strings.TrimSpace(req.Summary),
+			Blocker:   strings.TrimSpace(req.Blocker),
+			HandoffTo: strings.TrimSpace(req.HandoffTo),
 		},
 		TeammateID:   strings.TrimSpace(req.TeammateID),
 		ResultRef:    normalizeOptionalString(req.ResultRef),
@@ -3547,14 +3608,16 @@ func decodeTaskOutcomeRequest(body io.Reader, defaultStatus team.TaskOutcomeStat
 		NotifyLead:   req.NotifyLead,
 		AutoReplan:   req.AutoReplan,
 	}
-	outcome, structured, err := team.NormalizeTaskOutcomeContract(defaultStatus, team.TaskOutcomeContract{
+	rawOutcome := team.TaskOutcomeContract{
 		Status:    team.TaskOutcomeStatus(req.TaskStatus),
 		Summary:   strings.TrimSpace(req.Summary),
 		Blocker:   strings.TrimSpace(req.Blocker),
 		HandoffTo: strings.TrimSpace(req.HandoffTo),
-	})
+	}
+	outcome, structured, err := team.NormalizeTaskOutcomeContract(defaultStatus, rawOutcome)
 	if err != nil {
-		return taskOutcomeRequest{}, errors.New(errors.ErrValidationFailed, err.Error())
+		result.Outcome = rawOutcome
+		return result, errors.New(errors.ErrValidationFailed, err.Error())
 	}
 	result.Outcome = outcome
 	result.Structured = structured
@@ -3799,17 +3862,43 @@ func (h *Handler) handleTaskOutcome(w http.ResponseWriter, r *http.Request, opti
 		h.writeError(w, http.StatusNotFound, errors.New(errors.ErrValidationFailed, "task not found"))
 		return
 	}
+	recordRejected := func(outcome team.TaskOutcomeContract, reportedBy, reasonCode string) bool {
+		_, requestID := runtimeTraceIDForRequest(r)
+		if auditErr := team.RecordRejectedTaskOutcome(
+			r.Context(),
+			team.TaskOutcomeApplyServices{Store: store, Events: h.getTeamEvents()},
+			*current,
+			*current,
+			outcome,
+			reportedBy,
+			requestID,
+			reasonCode,
+		); auditErr != nil {
+			h.writeError(w, http.StatusInternalServerError, auditErr)
+			return false
+		}
+		return true
+	}
 	req, err := decodeTaskOutcomeRequest(r.Body, options.defaultStatus)
 	if err != nil {
+		if !recordRejected(req.Outcome, req.TeammateID, "invalid_contract") {
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	if options.requireStructured && (!req.Structured || req.Outcome.Status == "") {
+		if !recordRejected(req.Outcome, req.TeammateID, "missing_status") {
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "task_status is required"))
 		return
 	}
 	if len(options.allowed) > 0 {
 		if err := team.ValidateAllowedTaskOutcomeStatus(req.Outcome, options.allowed...); err != nil {
+			if !recordRejected(req.Outcome, req.TeammateID, "status_not_allowed") {
+				return
+			}
 			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
 			return
 		}
@@ -3819,6 +3908,7 @@ func (h *Handler) handleTaskOutcome(w http.ResponseWriter, r *http.Request, opti
 	if runMeta, ok := team.GetRunMeta(r.Context()); ok {
 		route = team.TaskExecutionRouteFromRunMeta(runMeta)
 	}
+	_, outcomeRequestID := runtimeTraceIDForRequest(r)
 
 	switch req.Outcome.Status {
 	case team.TaskOutcomeDone, team.TaskOutcomeFailed:
@@ -3838,6 +3928,7 @@ func (h *Handler) handleTaskOutcome(w http.ResponseWriter, r *http.Request, opti
 			ResultRef:     req.ResultRef,
 			Route:         route.Clone(),
 			DefaultStatus: req.Outcome.Status,
+			RequestID:     outcomeRequestID,
 		})
 		if err != nil {
 			if h.writeTaskFencingConflict(w, err) {
@@ -3929,6 +4020,7 @@ func (h *Handler) handleTaskOutcome(w http.ResponseWriter, r *http.Request, opti
 			Claims:  h.getTeamClaimsManager(),
 			Mailbox: team.NewMailboxService(store),
 			Planner: planner,
+			Events:  h.getTeamEvents(),
 		}, team.BlockedTaskOutcomeRequest{
 			Team:            *teamRecord,
 			Task:            *current,
@@ -3938,6 +4030,7 @@ func (h *Handler) handleTaskOutcome(w http.ResponseWriter, r *http.Request, opti
 			Route:           route.Clone(),
 			NotifyRecipient: req.NotifyLead,
 			AutoReplan:      req.AutoReplan,
+			RequestID:       outcomeRequestID,
 		})
 		if err != nil {
 			if h.writeTaskFencingConflict(w, err) {
@@ -5132,6 +5225,19 @@ func parseOptionalLimit(raw string) (int, error) {
 	return value, nil
 }
 
+// parseOptionalBoolDefault is parseOptionalBool with an explicit fallback for
+// query parameters whose default is "on". Unparseable values fall back too.
+func parseOptionalBoolDefault(raw string, fallback bool) bool {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
 func parseOptionalBool(raw string) bool {
 	if strings.TrimSpace(raw) == "" {
 		return false
@@ -5311,4 +5417,16 @@ func parseIDList(raw string) []string {
 		out = append(out, part)
 	}
 	return out
+}
+
+// writeTeammateUpsertError maps teammate persistence failures onto actionable
+// HTTP responses. A teammate id owned by another team is a conflict the caller
+// must resolve by choosing a different id, not a retryable server error.
+func (h *Handler) writeTeammateUpsertError(w http.ResponseWriter, err error) {
+	var conflict *team.TeammateConflictError
+	if stderrors.As(err, &conflict) {
+		h.writeError(w, http.StatusConflict, errors.New(errors.ErrValidationFailed, conflict.Error()))
+		return
+	}
+	h.writeError(w, http.StatusInternalServerError, err)
 }

@@ -1120,6 +1120,57 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 				return CommandResult{}, false, nil
 			}
 			jobVerb, jobArgs := splitFirstToken(rest)
+			if strings.EqualFold(jobVerb, "backlog") {
+				options, valid := parseMemoryBacklogOptions(jobArgs)
+				if !valid || (options.apply && !hasExactCommandFlag(jobArgs, "--yes")) {
+					return commandTextResult(
+						"用法: /memory jobs backlog [limit 1..500] [--class <class>] [--retry|--dead-letter] [--apply --yes] [--reason <text>]",
+					), true, nil
+				}
+				runtime := &memoryruntime.Runtime{Store: store}
+				if options.mode == "" {
+					report, reportErr := runtime.PreviewJobBacklog(context.Background(), options.limit)
+					if reportErr != nil {
+						return commandTextResult("错误: memory backlog 分类不可用（内部诊断已隐藏）"), true, nil
+					}
+					return CommandResult{
+						Blocks: []RenderBlock{{Document: buildChatMemoryBacklogDocument(report)}},
+						Action: CommandContinue,
+					}, true, nil
+				}
+				result, recoveryErr := runtime.RecoverJobBacklog(context.Background(), memoryruntime.BacklogRecoveryOptions{
+					Mode: options.mode, Class: options.class, Limit: options.limit,
+					Apply: options.apply, Reason: options.reason,
+				})
+				if recoveryErr != nil {
+					return commandTextResult("错误: memory backlog 恢复不可用（内部诊断已隐藏）"), true, nil
+				}
+				return CommandResult{
+					Blocks: []RenderBlock{{Document: buildChatMemoryBacklogRecoveryDocument(result)}},
+					Action: CommandContinue,
+				}, true, nil
+			}
+			if strings.EqualFold(jobVerb, "backfill") {
+				limit, apply, valid := parseMemoryBackfillOptions(jobArgs)
+				if !valid || (apply && !hasExactCommandFlag(jobArgs, "--yes")) {
+					return commandTextResult("用法: /memory jobs backfill [limit 1..500] [--apply --yes]"), true, nil
+				}
+				host := localChatRuntimeHostOf(session)
+				if host == nil || host.MemoryRuntime == nil || host.MemoryRuntime.Store == nil {
+					return commandTextResult("错误: legacy backfill 需要已绑定的 memory runtime"), true, nil
+				}
+				result, backfillErr := host.MemoryRuntime.BackfillLegacySessions(
+					context.Background(),
+					memoryruntime.LegacyBackfillOptions{Limit: limit, Apply: apply},
+				)
+				if backfillErr != nil {
+					return commandTextResult("错误: legacy backfill 不可用（内部诊断已隐藏）"), true, nil
+				}
+				return CommandResult{
+					Blocks: []RenderBlock{{Document: buildChatMemoryBackfillDocument(result)}},
+					Action: CommandContinue,
+				}, true, nil
+			}
 			if strings.EqualFold(jobVerb, "replay-preview") ||
 				strings.EqualFold(jobVerb, "replay_preview") {
 				limit := 100
@@ -1345,7 +1396,9 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 			if session.LocalRuntimeHost != nil && session.LocalRuntimeHost.Bootstrap != nil {
 				cfg = memoryruntime.WithLLMProjectSummarizer(cfg, session.LocalRuntimeHost.Bootstrap.LLMRuntime())
 			}
-			result, err := memoryruntime.NewConsolidator(store, cfg).Run(context.Background())
+			result, err := memoryruntime.NewConsolidator(store, cfg).RunForcedForSession(
+				context.Background(), "manual", chatSessionID(session),
+			)
 			if err != nil {
 				return CommandResult{}, false, nil
 			}
@@ -1541,6 +1594,158 @@ func parseMemoryJobOperatorOptions(options string) (string, bool) {
 		}
 	}
 	return reason, true
+}
+
+type chatMemoryBacklogOptions struct {
+	limit  int
+	mode   memoryruntime.BacklogRecoveryMode
+	class  memoryruntime.MemoryBacklogClass
+	apply  bool
+	reason string
+}
+
+func parseMemoryBacklogOptions(options string) (chatMemoryBacklogOptions, bool) {
+	result := chatMemoryBacklogOptions{limit: 100}
+	fields := strings.Fields(options)
+	seenLimit, seenApply, seenDryRun := false, false, false
+	for index := 0; index < len(fields); index++ {
+		token := fields[index]
+		switch {
+		case strings.EqualFold(token, "--yes"):
+			continue
+		case strings.EqualFold(token, "--retry"):
+			if result.mode != "" {
+				return chatMemoryBacklogOptions{}, false
+			}
+			result.mode = memoryruntime.BacklogRecoveryRetry
+		case strings.EqualFold(token, "--dead-letter"), strings.EqualFold(token, "--dead_letter"):
+			if result.mode != "" {
+				return chatMemoryBacklogOptions{}, false
+			}
+			result.mode = memoryruntime.BacklogRecoveryDeadLetter
+		case strings.EqualFold(token, "--class"):
+			if result.class != "" || index+1 >= len(fields) {
+				return chatMemoryBacklogOptions{}, false
+			}
+			index++
+			class := memoryruntime.MemoryBacklogClass(strings.ToLower(strings.TrimSpace(fields[index])))
+			if !validMemoryBacklogClass(class) {
+				return chatMemoryBacklogOptions{}, false
+			}
+			result.class = class
+		case strings.EqualFold(token, "--apply"):
+			if seenDryRun {
+				return chatMemoryBacklogOptions{}, false
+			}
+			result.apply = true
+			seenApply = true
+		case strings.EqualFold(token, "--dry-run"), strings.EqualFold(token, "--dry_run"):
+			if seenApply {
+				return chatMemoryBacklogOptions{}, false
+			}
+			seenDryRun = true
+			result.apply = false
+		case strings.EqualFold(token, "--reason"):
+			if index+1 >= len(fields) || result.reason != "" {
+				return chatMemoryBacklogOptions{}, false
+			}
+			index++
+			result.reason = fields[index]
+			if len(result.reason) > 256 {
+				return chatMemoryBacklogOptions{}, false
+			}
+		case strings.EqualFold(token, "--limit"):
+			if seenLimit || index+1 >= len(fields) {
+				return chatMemoryBacklogOptions{}, false
+			}
+			index++
+			n, err := strconv.Atoi(fields[index])
+			if err != nil || n <= 0 || n > 500 {
+				return chatMemoryBacklogOptions{}, false
+			}
+			result.limit = n
+			seenLimit = true
+		default:
+			if seenLimit {
+				return chatMemoryBacklogOptions{}, false
+			}
+			n, err := strconv.Atoi(token)
+			if err != nil || n <= 0 || n > 500 {
+				return chatMemoryBacklogOptions{}, false
+			}
+			result.limit = n
+			seenLimit = true
+		}
+	}
+	if result.mode == "" && (result.class != "" || result.apply || result.reason != "") {
+		return chatMemoryBacklogOptions{}, false
+	}
+	return result, true
+}
+
+func validMemoryBacklogClass(class memoryruntime.MemoryBacklogClass) bool {
+	switch class {
+	case memoryruntime.BacklogClassReady,
+		memoryruntime.BacklogClassDeadline,
+		memoryruntime.BacklogClassInvalidJSON,
+		memoryruntime.BacklogClassTruncated,
+		memoryruntime.BacklogClassIncomplete,
+		memoryruntime.BacklogClassAuth,
+		memoryruntime.BacklogClassSourceInvalid,
+		memoryruntime.BacklogClassRunning,
+		memoryruntime.BacklogClassDeadLetter,
+		memoryruntime.BacklogClassUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+func parseMemoryBackfillOptions(options string) (limit int, apply bool, valid bool) {
+	limit = 20
+	seenLimit, seenApply, seenDryRun := false, false, false
+	fields := strings.Fields(options)
+	for index := 0; index < len(fields); index++ {
+		token := fields[index]
+		switch {
+		case strings.EqualFold(token, "--yes"):
+			continue
+		case strings.EqualFold(token, "--apply"):
+			if seenDryRun {
+				return 0, false, false
+			}
+			apply = true
+			seenApply = true
+		case strings.EqualFold(token, "--dry-run"), strings.EqualFold(token, "--dry_run"):
+			if seenApply {
+				return 0, false, false
+			}
+			seenDryRun = true
+			apply = false
+		case strings.EqualFold(token, "--limit"):
+			if seenLimit || index+1 >= len(fields) {
+				return 0, false, false
+			}
+			index++
+			n, err := strconv.Atoi(fields[index])
+			if err != nil || n <= 0 || n > 500 {
+				return 0, false, false
+			}
+			limit = n
+			seenLimit = true
+		default:
+			if seenLimit {
+				return 0, false, false
+			}
+			n, err := strconv.Atoi(token)
+			if err != nil || n <= 0 || n > 500 {
+				return 0, false, false
+			}
+			limit = n
+			seenLimit = true
+		}
+	}
+	return limit, apply, true
 }
 
 func parseMemoryJobDeadlineRepairOptions(options string) (limit int, apply bool, reason string, valid bool) {

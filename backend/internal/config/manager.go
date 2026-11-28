@@ -140,6 +140,10 @@ type MemoryCaptureExtractionConfig struct {
 	Enabled   bool          `yaml:"enabled" json:"enabled"`
 	BatchSize int           `yaml:"batchSize" json:"batchSize"`
 	Interval  time.Duration `yaml:"interval" json:"interval"`
+	// JobTimeout bounds one provider-backed extraction job. It must leave
+	// enough headroom for the maintenance stage to persist failure/retry state
+	// and stop before the stage deadline.
+	JobTimeout time.Duration `yaml:"jobTimeout" json:"jobTimeout"`
 }
 
 // MemoryJobDeadlineRepairConfig opts into bounded automatic repair of
@@ -261,13 +265,23 @@ type MemoryInjectionBudgets struct {
 }
 
 const (
-	DefaultMemoryInjectionTokenBudget  = 600
+	// DefaultMemorySummaryTokenBudget is the generation budget for the stable
+	// project summary.
+	DefaultMemorySummaryTokenBudget = 800
+	// memoryInjectionHeadroomTokens is the slack left beyond the hybrid
+	// summary cap for pinned/manual, query recall, and estimator variance.
+	memoryInjectionHeadroomTokens = 400
+	// DefaultMemoryInjectionTokenBudget is derived from the default summary:
+	// hybrid reserves at most 50% for summary, so 2x summary is the hard floor;
+	// the extra headroom covers pinned/recall/core without letting the default
+	// summary be dropped before injection.
+	DefaultMemoryInjectionTokenBudget  = 2*DefaultMemorySummaryTokenBudget + memoryInjectionHeadroomTokens
 	ExtendedMemoryInjectionTokenBudget = 5000
 	MaxMemoryInjectionTokenBudget      = 12000
 )
 
-// EffectiveTokenBudget preserves the 600-token standard preset. Extended mode
-// opts into a larger floor while still honoring an explicitly larger budget.
+// EffectiveTokenBudget preserves the v2 standard preset. Extended mode opts
+// into a larger floor while still honoring an explicitly larger budget.
 func (c MemoryInjectionConfig) EffectiveTokenBudget() int {
 	budget := c.TokenBudget
 	if budget <= 0 {
@@ -1340,7 +1354,7 @@ func DefaultRuntimeConfig() *RuntimeConfig {
 			},
 			Consolidation: MemoryConsolidationConfig{
 				Enabled: true, MaxRecords: 256, MaxUnusedDays: 30,
-				SummaryTokenBudget: 800, IntervalHours: 24,
+				SummaryTokenBudget: DefaultMemorySummaryTokenBudget, IntervalHours: 24,
 			},
 			Core: MemoryCoreConfig{
 				Rebuild: MemoryCoreRebuildConfig{
@@ -1405,6 +1419,7 @@ func DefaultRuntimeConfig() *RuntimeConfig {
 			Maintenance: MemoryMaintenanceConfig{
 				CaptureExtraction: MemoryCaptureExtractionConfig{
 					Enabled: true, BatchSize: 50, Interval: 5 * time.Minute,
+					JobTimeout: 90 * time.Second,
 				},
 				JobDeadlineRepair: MemoryJobDeadlineRepairConfig{
 					Enabled: false, BatchSize: 100, Interval: 30 * time.Minute,
@@ -1856,6 +1871,9 @@ func ValidateMemoryConfig(config *MemoryConfig) error {
 	}
 	if capture.Interval < 0 {
 		return errors.New(errors.ErrValidationFailed, "memory.maintenance.captureExtraction.interval cannot be negative")
+	}
+	if capture.JobTimeout < 0 || capture.JobTimeout > 10*time.Minute {
+		return errors.New(errors.ErrValidationFailed, "memory.maintenance.captureExtraction.jobTimeout must be between 0 and 10m")
 	}
 	deadlineRepair := config.Maintenance.JobDeadlineRepair
 	if deadlineRepair.BatchSize < 0 || deadlineRepair.BatchSize > 500 {

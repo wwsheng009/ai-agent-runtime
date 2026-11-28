@@ -32,6 +32,58 @@ type blockingReceiptExtractor struct {
 	calls  int
 }
 
+type userIsolationCaptureSource struct {
+	*materializedCaptureSource
+	receipts         []chat.TurnCaptureReceipt
+	foreignSessionID string
+	deferredIDs      []string
+}
+
+func (s *userIsolationCaptureSource) ListTurnCaptureReceipts(_ context.Context, limit int) ([]chat.TurnCaptureReceipt, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	out := make([]chat.TurnCaptureReceipt, 0, len(s.receipts))
+	for _, receipt := range s.receipts {
+		if receipt.State != "captured" && receipt.State != "materializing" && receipt.State != "deferred" {
+			continue
+		}
+		out = append(out, receipt)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *userIsolationCaptureSource) ReadSessionIdentity(_ context.Context, sessionID string) (SessionIdentity, error) {
+	if sessionID == s.foreignSessionID {
+		return SessionIdentity{}, errSessionUserMismatch
+	}
+	for _, session := range s.fakeSource.sessions {
+		if session.ID == sessionID {
+			return SessionIdentity{Session: session}, nil
+		}
+	}
+	return SessionIdentity{}, fmt.Errorf("memoryruntime: session %s not found", sessionID)
+}
+
+func (s *userIsolationCaptureSource) DeferTurnCaptureReceipt(
+	_ context.Context, id, reason string, retryAt time.Time,
+) error {
+	for index := range s.receipts {
+		if s.receipts[index].ID != id {
+			continue
+		}
+		s.receipts[index].State = "deferred"
+		s.receipts[index].LastError = reason
+		s.receipts[index].RetryAt = retryAt
+		s.deferredIDs = append(s.deferredIDs, id)
+		return nil
+	}
+	return fmt.Errorf("memoryruntime: deferred receipt %s not found", id)
+}
+
 func (e *blockingReceiptExtractor) Extract(
 	ctx context.Context,
 	_ SessionRef,
@@ -244,6 +296,48 @@ func TestMaterializeTurnCaptureReceiptsSkipsReusedSessionGeneration(t *testing.T
 	require.NoError(t, err)
 	require.Empty(t, status.Jobs)
 	require.Empty(t, status.TurnDigests)
+}
+
+func TestForeignUserCaptureReceiptDoesNotBlockCurrentUserExtraction(t *testing.T) {
+	ctx := context.Background()
+	runtime, store, source, extractor, _ := newMaterializedCaptureRuntime(t, 0, false)
+	source.receipt.State = "captured"
+
+	foreign := source.receipt
+	foreign.ID = "capture-foreign-user"
+	foreign.SessionID = "foreign-session"
+	foreign.TurnID = "foreign-turn"
+	foreign.RangeHash = "foreign-range"
+	foreign.State = "deferred"
+	foreign.CreatedAt = foreign.CreatedAt.Add(-time.Minute)
+	foreign.RetryAt = time.Time{}
+
+	isolated := &userIsolationCaptureSource{
+		materializedCaptureSource: source,
+		receipts:                  []chat.TurnCaptureReceipt{foreign, source.receipt},
+		foreignSessionID:          foreign.SessionID,
+	}
+	runtime.Source = isolated
+
+	materialized, err := runtime.MaterializeTurnCaptureReceipts(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, materialized, "the current-user receipt must still materialize")
+	require.Equal(t, "materialized", source.receipt.State)
+	require.Equal(t, []string{foreign.ID}, isolated.deferredIDs)
+	require.Contains(t, isolated.receipts[0].LastError, "session_user_mismatch")
+	require.NotZero(t, isolated.receipts[0].RetryAt)
+
+	result, err := runtime.RunPendingTurnCaptureReceipts(ctx, TriggerStartup)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Processed, "foreign receipt must not block extraction: %+v", result)
+	require.Empty(t, result.Errors)
+	require.Equal(t, 1, extractor.calls)
+
+	status, err := store.Status(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, status.Jobs[string(memorystore.JobStatusSucceeded)])
+	require.Equal(t, 1, status.ByStatus[string(memorystore.StatusCandidate)])
+	require.Zero(t, status.TurnDigests[string(memorystore.TurnDigestPending)])
 }
 
 func TestRunPendingTurnCaptureReceiptsCommitsOneTurnAtomically(t *testing.T) {

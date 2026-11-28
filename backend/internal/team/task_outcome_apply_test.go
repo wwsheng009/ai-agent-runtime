@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -380,9 +381,10 @@ func TestApplyTerminalTaskOutcomeRequiresAttemptTokenForClaimedTask(t *testing.T
 	require.NotNil(t, claimedTask)
 	_, err = ApplyTerminalTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, TerminalTaskOutcomeRequest{
 		Task:          *claimedTask,
-		TeammateID:    "mate-1",
+		TeammateID:    "mate-spoofed",
 		DefaultStatus: TaskOutcomeDone,
 		Outcome:       TaskOutcomeContract{Summary: "unauthorized completion"},
+		RequestID:     "request-stale-terminal",
 	})
 	require.ErrorIs(t, err, agentcontrol.ErrTaskFencingMismatch)
 
@@ -391,6 +393,186 @@ func TestApplyTerminalTaskOutcomeRequiresAttemptTokenForClaimedTask(t *testing.T
 	require.NotNil(t, unchanged)
 	require.Equal(t, TaskStatusRunning, unchanged.Status)
 	require.Equal(t, record.FencingToken, unchanged.FencingToken)
+
+	rejected, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID, EventType: TaskOutcomeRejectedEvent})
+	require.NoError(t, err)
+	require.Len(t, rejected, 1)
+	assert.Equal(t, "task.outcome.rejected", rejected[0].Type)
+	assert.Equal(t, taskID, rejected[0].Payload["task_id"])
+	assert.Equal(t, float64(TaskOutcomeRejectedEventSchemaVersion), rejected[0].Payload["schema_version"])
+	assert.Equal(t, "fencing_token_mismatch", rejected[0].Payload["rejection_reason_code"])
+	assert.Equal(t, "rejected", rejected[0].Payload["apply_result"])
+	assert.Equal(t, "mate-1", rejected[0].Payload["assignee"])
+	assert.Equal(t, "mate-spoofed", rejected[0].Payload["reported_by_claim"])
+	assert.NotContains(t, rejected[0].Payload, "reported_by")
+	assert.Equal(t, "request-stale-terminal", rejected[0].Payload["request_id"])
+	assert.NotContains(t, rejected[0].Payload, "fencing_token")
+	assert.NotContains(t, rejected[0].Payload, "summary")
+}
+
+func TestApplyBlockedTaskOutcomePersistsRejectedFencingEvent(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+	assignee := "mate-1"
+	taskID, err := store.CreateTask(ctx, Task{
+		TeamID:   teamID,
+		Title:    "stale blocked outcome",
+		Status:   TaskStatusRunning,
+		Assignee: &assignee,
+	})
+	require.NoError(t, err)
+	task, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	teamRecord, err := store.GetTeam(ctx, teamID)
+	require.NoError(t, err)
+	require.NotNil(t, teamRecord)
+
+	_, err = ApplyBlockedTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, BlockedTaskOutcomeRequest{
+		Team:         *teamRecord,
+		Task:         *task,
+		TeammateID:   assignee,
+		FencingToken: "stale-attempt-token",
+		Outcome: TaskOutcomeContract{
+			Status:  TaskOutcomeBlocked,
+			Summary: "blocked by stale attempt",
+			Blocker: "stale attempt",
+		},
+		RequestID: "request-stale-blocked",
+	})
+	require.ErrorIs(t, err, agentcontrol.ErrTaskFencingMismatch)
+
+	unchanged, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, unchanged)
+	require.Equal(t, TaskStatusRunning, unchanged.Status)
+
+	rejected, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID, EventType: TaskOutcomeRejectedEvent})
+	require.NoError(t, err)
+	require.Len(t, rejected, 1)
+	assert.Equal(t, "task.outcome.rejected", rejected[0].Type)
+	assert.Equal(t, "blocked", rejected[0].Payload["outcome_status"])
+	assert.Equal(t, "fencing_token_mismatch", rejected[0].Payload["rejection_reason_code"])
+	assert.Equal(t, "request-stale-blocked", rejected[0].Payload["request_id"])
+	assert.NotContains(t, rejected[0].Payload, "fencing_token")
+}
+
+func TestRejectedTaskOutcomeEventSurvivesSQLiteReopen(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "team-outcome-rejection.db")
+	store, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
+	require.NoError(t, err)
+
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+	taskID, err := store.CreateTask(ctx, Task{
+		TeamID: teamID,
+		Title:  "persist rejected outcome",
+		Status: TaskStatusRunning,
+	})
+	require.NoError(t, err)
+	task, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+
+	_, err = ApplyTerminalTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, TerminalTaskOutcomeRequest{
+		Task:          *task,
+		FencingToken:  "stale-attempt-token",
+		DefaultStatus: TaskOutcomeDone,
+		Outcome:       TaskOutcomeContract{Summary: "must not be applied"},
+		RequestID:     "request-persisted-rejection",
+	})
+	require.ErrorIs(t, err, agentcontrol.ErrTaskFencingMismatch)
+	rejected, err := store.ListTeamEvents(ctx, TeamEventFilter{
+		TeamID:    teamID,
+		EventType: TaskOutcomeRejectedEvent,
+	})
+	require.NoError(t, err)
+	require.Len(t, rejected, 1)
+	rejectedSeq := rejected[0].Seq
+	require.NoError(t, store.Close())
+
+	reopened, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	unchanged, err := reopened.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, unchanged)
+	assert.Equal(t, TaskStatusRunning, unchanged.Status)
+
+	replayed, err := reopened.ListTeamEvents(ctx, TeamEventFilter{
+		TeamID:    teamID,
+		EventType: TaskOutcomeRejectedEvent,
+	})
+	require.NoError(t, err)
+	require.Len(t, replayed, 1)
+	assert.Equal(t, rejectedSeq, replayed[0].Seq)
+	assert.Equal(t, "request-persisted-rejection", replayed[0].Payload["request_id"])
+	assert.Equal(t, "fencing_token_mismatch", replayed[0].Payload["rejection_reason_code"])
+
+	nextSeq, err := reopened.AppendTeamEvent(ctx, TeamEvent{
+		TeamID:  teamID,
+		Type:    "team.test.sequence",
+		Payload: map[string]interface{}{"after_reopen": true},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, rejectedSeq+1, nextSeq)
+}
+
+func TestApplyTerminalTaskOutcomeDistinguishesIdempotentReplayFromTerminalConflict(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+	taskID, err := store.CreateTask(ctx, Task{
+		TeamID: teamID,
+		Title:  "terminal replay",
+		Status: TaskStatusDone,
+	})
+	require.NoError(t, err)
+	task, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+
+	_, err = ApplyTerminalTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, TerminalTaskOutcomeRequest{
+		Task:          *task,
+		DefaultStatus: TaskOutcomeDone,
+		Outcome:       TaskOutcomeContract{Summary: "same terminal state replay"},
+		RequestID:     "request-same-terminal-replay",
+	})
+	require.NoError(t, err)
+
+	rejected, err := store.ListTeamEvents(ctx, TeamEventFilter{
+		TeamID:    teamID,
+		EventType: TaskOutcomeRejectedEvent,
+	})
+	require.NoError(t, err)
+	require.Empty(t, rejected)
+
+	_, err = ApplyTerminalTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, TerminalTaskOutcomeRequest{
+		Task:          *task,
+		DefaultStatus: TaskOutcomeFailed,
+		Outcome:       TaskOutcomeContract{Summary: "conflicting terminal state"},
+		RequestID:     "request-conflicting-terminal",
+	})
+	require.Error(t, err)
+
+	current, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	assert.Equal(t, TaskStatusDone, current.Status)
+
+	rejected, err = store.ListTeamEvents(ctx, TeamEventFilter{
+		TeamID:    teamID,
+		EventType: TaskOutcomeRejectedEvent,
+	})
+	require.NoError(t, err)
+	require.Len(t, rejected, 1)
+	assert.Equal(t, "task_already_terminal", rejected[0].Payload["rejection_reason_code"])
+	assert.Equal(t, "request-conflicting-terminal", rejected[0].Payload["request_id"])
 }
 
 func TestApplyTerminalTaskOutcomePublishesRouteMetadata(t *testing.T) {

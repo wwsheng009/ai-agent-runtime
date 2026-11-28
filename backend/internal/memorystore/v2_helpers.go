@@ -286,6 +286,26 @@ func fitRecordToBudget(record Record, maxTokens int) (Record, bool) {
 	return record, true
 }
 
+// fitSummaryToBudget preserves the stable summary when the current injection
+// cap is smaller than the persisted summary. It is the read-path fallback
+// required by the design: an oversized summary is truncated (or later
+// recompiled), never converted into a silent zero-memory turn.
+func fitSummaryToBudget(summary Summary, maxTokens int) (Summary, bool) {
+	if maxTokens <= 0 {
+		return Summary{}, false
+	}
+	if EstimateTokens(summary.Text) <= maxTokens {
+		return summary, true
+	}
+	body := truncateTextToTokenBudget(summary.Text, maxTokens)
+	if strings.TrimSpace(body) == "" {
+		return Summary{}, false
+	}
+	summary.Text = body
+	summary.TokenEstimate = EstimateTokens(body)
+	return summary, true
+}
+
 func truncateTextToTokenBudget(text string, maxTokens int) string {
 	text = strings.TrimSpace(text)
 	if text == "" || maxTokens <= 0 {

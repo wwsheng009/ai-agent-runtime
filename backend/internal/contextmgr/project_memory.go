@@ -152,6 +152,10 @@ func buildStableMemoryMessage(selection memorystore.Selection) *types.Message {
 	message.Metadata["project_memory_count"] = memoryCount
 	if selection.Summary != nil {
 		message.Metadata["memory_revision"] = selection.Summary.Revision
+		if selection.SummaryTruncated {
+			message.Metadata["memory_summary_truncated"] = true
+			message.Metadata["memory_summary_original_tokens"] = selection.SummaryOriginalTokens
+		}
 		if len(selection.Summary.RecordIDs) > 0 {
 			message.Metadata["project_memory_ids"] = append([]string(nil), selection.Summary.RecordIDs...)
 		}

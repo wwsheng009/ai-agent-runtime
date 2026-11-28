@@ -28,6 +28,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memoryassembly"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/planmode"
@@ -2480,6 +2481,12 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	if host.MemoryRuntime != nil && host.MemoryRuntime.Store != nil {
 		if ctxMgr := apiAgent.GetContextManager(); ctxMgr != nil {
 			ctxMgr.ProjectMemory = host.MemoryRuntime.Store
+			// A compact is a bounded memory-refresh boundary: extract the
+			// current session's durable receipts, then force consolidation with
+			// a content watermark so the next build sees the new revision.
+			ctxMgr.MemoryRefresh = memoryassembly.CompactMemoryRefresher{
+				Runtime: host.MemoryRuntime,
+			}
 		}
 	}
 	apiAgent.SetBatchLifecycleProjector(localSubagentBatchLifecycleProjector(host))

@@ -98,6 +98,15 @@ type Service struct {
 	// mu 会自死锁（曾致测试挂死）。
 	notifyMu sync.RWMutex
 	mu       sync.Mutex
+
+	// nowMu 保护「立即执行」执行入口与日志回调的装配期写入（与 mu 无关：
+	// 手动执行不参与排期推进，不得占用管理写队列）。
+	nowMu     sync.RWMutex
+	nowRunner NowRunner
+	logf      func(format string, args ...any)
+	// manualRunMu/manualRuns 是「同一任务不并发手动执行」的进程内护栏。
+	manualRunMu sync.Mutex
+	manualRuns  map[string]bool
 }
 
 // NewService 构造管理服务。

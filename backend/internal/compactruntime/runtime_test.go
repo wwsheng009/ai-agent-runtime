@@ -14,6 +14,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/artifact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -41,6 +42,31 @@ type compactRemoteProvider struct {
 type compactRejectMaxTokensProvider struct {
 	*compactTestProvider
 	requests []*llm.LLMRequest
+}
+
+type compactMemoryRefreshRecorder struct {
+	calls   int
+	request contextmgr.MemoryRefreshRequest
+}
+
+type compactRevisionProjectMemory struct {
+	revision int64
+}
+
+func (p *compactRevisionProjectMemory) SelectForInject(memorystore.InjectOptions) ([]memorystore.Note, error) {
+	return nil, nil
+}
+
+func (p *compactRevisionProjectMemory) V2InjectionEnabled() bool { return true }
+
+func (p *compactRevisionProjectMemory) ActiveSummaryRevision(context.Context) (int64, error) {
+	return p.revision, nil
+}
+
+func (r *compactMemoryRefreshRecorder) RefreshAfterCompact(_ context.Context, request contextmgr.MemoryRefreshRequest) (contextmgr.MemoryRefreshResult, error) {
+	r.calls++
+	r.request = request
+	return contextmgr.MemoryRefreshResult{Status: "refreshed", SummaryID: "summary-refreshed", Revision: 7}, nil
 }
 
 func (p *compactTestProvider) Name() string { return p.name }
@@ -184,6 +210,49 @@ func TestMaybeCompactUsesModelSpecificLimit(t *testing.T) {
 	require.Equal(t, "Continue and summarize the root cause.", result.ReplacementHistory[2].Content)
 	require.Equal(t, "The latest logs point at a missing provider config.", result.ReplacementHistory[3].Content)
 	require.Equal(t, 2, result.CompactedMessages)
+}
+
+func TestMaybeCompactTriggersMemoryRefreshBarrier(t *testing.T) {
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
+		DefaultProvider: "provider-a",
+		DefaultModel:    "gpt-5",
+		MaxRetries:      0,
+	})
+	provider := &compactTestProvider{
+		name: "provider-a",
+		capabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"gpt-5": {
+				MaxContextTokens:      272000,
+				AutoCompactTokenLimit: 200,
+			},
+		},
+	}
+	require.NoError(t, runtime.RegisterProvider("provider-a", provider))
+	require.NoError(t, runtime.RegisterProviderAlias("gpt-5", "provider-a"))
+	refresher := &compactMemoryRefreshRecorder{}
+	manager := &contextmgr.Manager{MemoryRefresh: refresher}
+
+	compactor := New(runtime, manager)
+	result, _, err := compactor.MaybeCompact(context.Background(), Request{
+		SessionID:          "session-compact-refresh",
+		Provider:           "provider-a",
+		Model:              "gpt-5",
+		History:            compactTestHistory(),
+		KeepRecentMessages: 2,
+		Phase:              PhasePreTurn,
+		CountTokens: func(messages []types.Message) int {
+			return len(messages) * 60
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.NotNil(t, result.MemoryRefresh)
+	require.Equal(t, 1, refresher.calls)
+	require.Equal(t, "session-compact-refresh", refresher.request.SessionID)
+	require.Equal(t, PhasePreTurn, refresher.request.Phase)
+	require.Equal(t, "compact_pre_turn", refresher.request.Reason)
+	require.Equal(t, "refreshed", result.MemoryRefresh.Status)
+	require.Equal(t, int64(7), result.MemoryRefresh.Revision)
 }
 
 func TestMaybeCompactUsesModelSpecificCompactSettings(t *testing.T) {
@@ -826,6 +895,19 @@ func TestBuildDeterministicCompactSummaryRetainsContinuationCriticalContext(t *t
 	require.Contains(t, summary, "run the focused compact tests")
 }
 
+func TestSelectCompactionDurableContextDropsRevisionedProjectMemory(t *testing.T) {
+	goal := types.NewDeveloperMessage("Persistent goal: keep the current turn grounded.")
+	goal.Metadata["context_stage"] = "active_goal"
+	projectMemory := types.NewAssistantMessage("stale project memory revision 3 body")
+	projectMemory.Metadata["context_stage"] = "project_memory"
+	projectMemory.Metadata["memory_revision"] = int64(3)
+
+	retained := selectCompactionDurableContext([]types.Message{*projectMemory, *goal}, nil, 1000)
+	require.Len(t, retained, 1)
+	require.Equal(t, "active_goal", retained[0].Metadata.GetString("context_stage", ""))
+	require.NotContains(t, retained[0].Content, "stale project memory")
+}
+
 func TestLocalCompactionPromptRequiresContinuationReadyHandoff(t *testing.T) {
 	require.Contains(t, localCompactionPrompt, "Current goal / latest user objective")
 	require.Contains(t, localCompactionPrompt, "Constraints, preferences, and hard requirements")
@@ -1253,6 +1335,50 @@ func TestMaybeCompactReusesSummaryCheckpointWithoutSecondLLMCall(t *testing.T) {
 	require.NotNil(t, second)
 	require.Len(t, second.CheckpointIDs, 1)
 	require.Equal(t, 1, provider.streamCount)
+}
+
+func TestMaybeCompactCheckpointInvalidatedByMemoryRevisionChange(t *testing.T) {
+	store, err := artifact.NewStore(nil)
+	require.NoError(t, err)
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
+		DefaultProvider: "provider-a",
+		DefaultModel:    "gpt-5",
+		MaxRetries:      0,
+	})
+	provider := &compactTestProvider{
+		name: "provider-a",
+		capabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"gpt-5": {AutoCompactTokenLimit: 150},
+		},
+	}
+	require.NoError(t, runtime.RegisterProvider("provider-a", provider))
+	require.NoError(t, runtime.RegisterProviderAlias("gpt-5", "provider-a"))
+	projectMemory := &compactRevisionProjectMemory{revision: 3}
+	manager := &contextmgr.Manager{Ledger: store, ProjectMemory: projectMemory}
+	compactor := New(runtime, manager)
+	request := Request{
+		SessionID:          "session-compact-memory-revision",
+		Model:              "gpt-5",
+		History:            compactTestHistory(),
+		KeepRecentMessages: 2,
+		Phase:              PhasePreTurn,
+		CountTokens: func(messages []types.Message) int {
+			return len(messages) * 60
+		},
+	}
+
+	first, _, err := compactor.MaybeCompact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	require.Len(t, first.CheckpointIDs, 1)
+	require.Equal(t, 1, provider.streamCount)
+
+	projectMemory.revision = 4
+	second, _, err := compactor.MaybeCompact(context.Background(), request)
+	require.NoError(t, err)
+	require.NotNil(t, second)
+	require.NotEqual(t, first.CheckpointIDs[0], second.CheckpointIDs[0])
+	require.Equal(t, 2, provider.streamCount, "a new memory revision must invalidate the old summary checkpoint")
 }
 
 func TestMaybeCompactUsesRemoteAdapterWhenCapabilitySupportsIt(t *testing.T) {

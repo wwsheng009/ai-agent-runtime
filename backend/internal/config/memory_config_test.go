@@ -23,6 +23,7 @@ func TestMemoryConfigDefaultsOff(t *testing.T) {
 	require.True(t, cfg.Memory.Maintenance.CaptureExtraction.Enabled)
 	require.Equal(t, 50, cfg.Memory.Maintenance.CaptureExtraction.BatchSize)
 	require.Equal(t, 5*time.Minute, cfg.Memory.Maintenance.CaptureExtraction.Interval)
+	require.Equal(t, 90*time.Second, cfg.Memory.Maintenance.CaptureExtraction.JobTimeout)
 	require.False(t, cfg.Memory.Maintenance.JobDeadlineRepair.Enabled)
 	require.Equal(t, 100, cfg.Memory.Maintenance.JobDeadlineRepair.BatchSize)
 	require.Equal(t, 30*time.Minute, cfg.Memory.Maintenance.JobDeadlineRepair.Interval)
@@ -58,7 +59,10 @@ func TestMemoryConfigDefaultsOff(t *testing.T) {
 	require.Empty(t, cfg.Memory.Dreaming.ReasoningEffort)
 	require.True(t, cfg.Memory.Injection.Enabled)
 	require.Equal(t, "notes", cfg.Memory.Injection.Mode)
-	require.Equal(t, 600, cfg.Memory.Injection.EffectiveTokenBudget())
+	require.Equal(t, 2000, cfg.Memory.Injection.EffectiveTokenBudget())
+	require.GreaterOrEqual(t, cfg.Memory.Injection.EffectiveTokenBudget(),
+		cfg.Memory.Consolidation.SummaryTokenBudget,
+		"the default injection budget must fit the default summary without silently dropping it")
 	require.False(t, cfg.Memory.Injection.ExtendedPreset)
 	require.Equal(t, MemoryInjectionBudgets{
 		Core: 0.20, Task: 0.15, Retrieved: 0.40, Procedure: 0.15, Reference: 0.10,
@@ -183,6 +187,8 @@ func TestMemoryConfigValidation(t *testing.T) {
 		{"negative extraction batch", func(c *MemoryConfig) { c.Maintenance.CaptureExtraction.BatchSize = -1 }, false},
 		{"oversized extraction batch", func(c *MemoryConfig) { c.Maintenance.CaptureExtraction.BatchSize = 1001 }, false},
 		{"negative extraction interval", func(c *MemoryConfig) { c.Maintenance.CaptureExtraction.Interval = -time.Second }, false},
+		{"negative extraction job timeout", func(c *MemoryConfig) { c.Maintenance.CaptureExtraction.JobTimeout = -time.Second }, false},
+		{"oversized extraction job timeout", func(c *MemoryConfig) { c.Maintenance.CaptureExtraction.JobTimeout = 11 * time.Minute }, false},
 		{"negative job deadline repair batch", func(c *MemoryConfig) { c.Maintenance.JobDeadlineRepair.BatchSize = -1 }, false},
 		{"oversized job deadline repair batch", func(c *MemoryConfig) { c.Maintenance.JobDeadlineRepair.BatchSize = 501 }, false},
 		{"negative job deadline repair interval", func(c *MemoryConfig) { c.Maintenance.JobDeadlineRepair.Interval = -time.Second }, false},
@@ -206,6 +212,26 @@ func TestMemoryConfigValidation(t *testing.T) {
 		{"negative max items", func(c *MemoryConfig) { c.Injection.MaxItems = -1 }, false},
 		{"negative token budget", func(c *MemoryConfig) { c.Injection.TokenBudget = -1 }, false},
 		{"oversized token budget", func(c *MemoryConfig) { c.Injection.TokenBudget = MaxMemoryInjectionTokenBudget + 1 }, false},
+		{"summary larger than hybrid cap remains valid and is truncated at selection", func(c *MemoryConfig) {
+			c.Mode = "on"
+			c.Injection.Mode = "hybrid"
+			c.Injection.TokenBudget = 600
+		}, true},
+		{"summary fits hybrid injection cap", func(c *MemoryConfig) {
+			c.Mode = "on"
+			c.Injection.Mode = "hybrid"
+			c.Injection.TokenBudget = 1600
+		}, true},
+		{"summary larger than summary-mode cap remains valid and is truncated at selection", func(c *MemoryConfig) {
+			c.Mode = "on"
+			c.Injection.Mode = "summary"
+			c.Injection.TokenBudget = 900
+		}, true},
+		{"summary not injected in notes mode", func(c *MemoryConfig) {
+			c.Mode = "on"
+			c.Injection.Mode = "notes"
+			c.Injection.TokenBudget = 600
+		}, true},
 		{"negative category budget", func(c *MemoryConfig) { c.Injection.Budgets.Core = -0.1 }, false},
 		{"category budget above one", func(c *MemoryConfig) { c.Injection.Budgets.Core = 1.1 }, false},
 		{"category budgets sum above one", func(c *MemoryConfig) {

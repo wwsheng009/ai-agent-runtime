@@ -104,8 +104,9 @@ memory:
     enabled: true
     mode: notes          # notes | hybrid | summary
     maxItems: 5
-    tokenBudget: 600
-    extendedPreset: false # 显式开启后使用 5k 级预算；默认保持 600
+    # 2x summary (800) + headroom; keeps the default stable summary injectable.
+    tokenBudget: 2000
+    extendedPreset: false # 显式开启后使用 5k 级预算；默认保持 2000
     budgets:
       core: 0.20
       task: 0.15

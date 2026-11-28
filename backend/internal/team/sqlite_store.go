@@ -56,6 +56,9 @@ type SQLiteStore struct {
 	agentControlTaskSignalWatchMu     sync.Mutex
 	nextAgentControlTaskSignalWatchID int64
 	agentControlTaskSignalWatchers    map[int64]taskSignalWatcher
+
+	sessionLivenessMu sync.RWMutex
+	sessionLiveness   TeamRunSessionLiveness
 }
 
 var _ atomicTaskPlanStore = (*SQLiteStore)(nil)
@@ -212,6 +215,15 @@ func (s *SQLiteStore) ensure() error {
 		}
 		if err != nil {
 			s.openErr = fmt.Errorf("open team db: %w", err)
+			return
+		}
+		// Foreign-key enforcement is connection-local in SQLite. The Team store
+		// uses a single-connection pool, so enable it before migrations and keep
+		// profile-version ownership/restrict semantics consistent for both
+		// in-memory and file-backed stores.
+		if _, err := db.ExecContext(context.Background(), "PRAGMA foreign_keys = ON"); err != nil {
+			_ = db.Close()
+			s.openErr = fmt.Errorf("configure team db foreign keys: %w", err)
 			return
 		}
 		store := &SQLiteStore{db: db}
@@ -547,12 +559,29 @@ func (s *SQLiteStore) UpsertTeammate(ctx context.Context, teammate Teammate) (st
 	if err != nil {
 		return "", err
 	}
+	// Teammate rows are keyed by id alone, so an id owned by another team must
+	// fail loudly instead of being silently re-parented (which dropped the
+	// member from the original team with a 200 response).
+	var existingTeamID string
+	switch err := s.db.QueryRowContext(ctx, `SELECT team_id FROM teammates WHERE id = ?`, teammate.ID).Scan(&existingTeamID); {
+	case err == nil:
+		if existingTeamID != teammate.TeamID {
+			return "", &TeammateConflictError{
+				TeammateID:      teammate.ID,
+				ExistingTeamID:  existingTeamID,
+				RequestedTeamID: teammate.TeamID,
+			}
+		}
+	case err == sql.ErrNoRows:
+		// New teammate id: fall through to the insert.
+	default:
+		return "", fmt.Errorf("check teammate ownership: %w", err)
+	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO teammates (
 			id, team_id, name, profile, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			team_id = excluded.team_id,
 			name = excluded.name,
 			profile = excluded.profile,
 			session_id = excluded.session_id,
@@ -5605,6 +5634,250 @@ func (s *SQLiteStore) init(ctx context.Context) error {
 			UpSQL: `
 				ALTER TABLE team_runs ADD COLUMN start_idempotency_key_hash TEXT;
 				ALTER TABLE team_runs ADD COLUMN start_request_digest TEXT;
+			`,
+		},
+		{
+			Version: 28,
+			Name:    "team_run_start_operation",
+			UpSQL: `
+				ALTER TABLE team_runs ADD COLUMN start_operation_id TEXT NOT NULL DEFAULT '';
+			`,
+		},
+		{
+			Version: 29,
+			Name:    "team_run_start_operation_request_id",
+			UpSQL: `
+				ALTER TABLE team_runs ADD COLUMN start_operation_request_id TEXT NOT NULL DEFAULT '';
+			`,
+		},
+		{
+			Version: 30,
+			Name:    "team_profile_registry",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS team_profiles (
+					id TEXT PRIMARY KEY,
+					owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+					workspace_id TEXT NOT NULL CHECK (length(trim(workspace_id)) > 0),
+					profile_key TEXT NOT NULL CHECK (length(trim(profile_key)) > 0),
+					name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+					description TEXT NOT NULL DEFAULT '',
+					status TEXT NOT NULL CHECK (status IN ('draft', 'published', 'archived')),
+					latest_version INTEGER NOT NULL CHECK (latest_version > 0),
+					published_version INTEGER CHECK (
+						published_version IS NULL OR (published_version > 0 AND published_version <= latest_version)
+					),
+					archived_at TEXT,
+					created_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					UNIQUE(owner_id, workspace_id, profile_key)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_profiles_owner_workspace_status_updated
+				ON team_profiles(owner_id, workspace_id, status, updated_at DESC);
+
+				CREATE TABLE IF NOT EXISTS team_profile_versions (
+					id TEXT PRIMARY KEY,
+					profile_id TEXT NOT NULL REFERENCES team_profiles(id) ON DELETE RESTRICT,
+					version INTEGER NOT NULL CHECK (version > 0),
+					schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+					config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+					content_hash TEXT NOT NULL,
+					created_by TEXT NOT NULL,
+					created_at TEXT NOT NULL,
+					UNIQUE(profile_id, version)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_profile_versions_profile_version
+				ON team_profile_versions(profile_id, version DESC);
+
+				CREATE TRIGGER IF NOT EXISTS team_profile_versions_immutable_update
+				BEFORE UPDATE ON team_profile_versions
+				BEGIN
+					SELECT RAISE(ABORT, 'team profile versions are immutable');
+				END;
+				CREATE TRIGGER IF NOT EXISTS team_profile_versions_immutable_delete
+				BEFORE DELETE ON team_profile_versions
+				BEGIN
+					SELECT RAISE(ABORT, 'team profile versions are immutable');
+				END;
+			`,
+		},
+		{
+			Version: 31,
+			Name:    "team_definition_blueprint_versions",
+			UpSQL: `
+				ALTER TABLE team_definitions
+					ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'
+					CHECK (status IN ('draft', 'published', 'archived'));
+				ALTER TABLE team_definitions
+					ADD COLUMN published_version INTEGER CHECK (
+						published_version IS NULL OR published_version > 0
+					);
+				UPDATE team_definitions
+				SET status = 'archived'
+				WHERE archived_at IS NOT NULL;
+
+				CREATE TABLE IF NOT EXISTS team_definition_versions (
+					id TEXT PRIMARY KEY,
+					definition_id TEXT NOT NULL REFERENCES team_definitions(id) ON DELETE RESTRICT,
+					owner_id TEXT NOT NULL,
+					workspace_id TEXT NOT NULL,
+					version INTEGER NOT NULL CHECK (version > 0),
+					schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+					config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+					resolved_profiles_json TEXT NOT NULL CHECK (json_valid(resolved_profiles_json)),
+					content_hash TEXT NOT NULL,
+					created_by TEXT NOT NULL,
+					created_at TEXT NOT NULL,
+					UNIQUE(definition_id, version)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_definition_versions_scope_version
+				ON team_definition_versions(owner_id, workspace_id, definition_id, version DESC);
+
+				CREATE TRIGGER IF NOT EXISTS team_definition_versions_immutable_update
+				BEFORE UPDATE ON team_definition_versions
+				BEGIN
+					SELECT RAISE(ABORT, 'team definition versions are immutable');
+				END;
+				CREATE TRIGGER IF NOT EXISTS team_definition_versions_immutable_delete
+				BEFORE DELETE ON team_definition_versions
+				BEGIN
+					SELECT RAISE(ABORT, 'team definition versions are immutable');
+				END;
+			`,
+		},
+		{
+			Version: 32,
+			Name:    "team_workflow_registry",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS team_workflows (
+					id TEXT PRIMARY KEY,
+					owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+					workspace_id TEXT NOT NULL CHECK (length(trim(workspace_id)) > 0),
+					workflow_key TEXT NOT NULL CHECK (length(trim(workflow_key)) > 0),
+					name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+					description TEXT NOT NULL DEFAULT '',
+					status TEXT NOT NULL CHECK (status IN ('draft', 'published', 'archived')),
+					latest_version INTEGER NOT NULL CHECK (latest_version > 0),
+					published_version INTEGER CHECK (
+						published_version IS NULL OR (published_version > 0 AND published_version <= latest_version)
+					),
+					archived_at TEXT,
+					created_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					UNIQUE(owner_id, workspace_id, workflow_key)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_workflows_owner_workspace_status_updated
+				ON team_workflows(owner_id, workspace_id, status, updated_at DESC);
+
+				CREATE TABLE IF NOT EXISTS team_workflow_versions (
+					id TEXT PRIMARY KEY,
+					workflow_id TEXT NOT NULL REFERENCES team_workflows(id) ON DELETE RESTRICT,
+					version INTEGER NOT NULL CHECK (version > 0),
+					schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+					workflow_json TEXT NOT NULL CHECK (json_valid(workflow_json)),
+					content_hash TEXT NOT NULL,
+					created_by TEXT NOT NULL,
+					created_at TEXT NOT NULL,
+					UNIQUE(workflow_id, version)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_workflow_versions_workflow_version
+				ON team_workflow_versions(workflow_id, version DESC);
+
+				CREATE TRIGGER IF NOT EXISTS team_workflow_versions_immutable_update
+				BEFORE UPDATE ON team_workflow_versions
+				BEGIN
+					SELECT RAISE(ABORT, 'team workflow versions are immutable');
+				END;
+				CREATE TRIGGER IF NOT EXISTS team_workflow_versions_immutable_delete
+				BEFORE DELETE ON team_workflow_versions
+				BEGIN
+					SELECT RAISE(ABORT, 'team workflow versions are immutable');
+				END;
+			`,
+		},
+		{
+			Version: 33,
+			Name:    "team_definition_workflow_snapshots",
+			UpSQL: `
+				ALTER TABLE team_definition_versions
+					ADD COLUMN resolved_workflow_json TEXT NOT NULL DEFAULT 'null'
+					CHECK (json_valid(resolved_workflow_json));
+			`,
+		},
+		{
+			Version: 34,
+			Name:    "team_plan_registry",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS team_plans (
+					id TEXT PRIMARY KEY,
+					owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+					workspace_id TEXT NOT NULL CHECK (length(trim(workspace_id)) > 0),
+					blueprint_definition_id TEXT NOT NULL,
+					blueprint_version INTEGER NOT NULL CHECK (blueprint_version > 0),
+					goal TEXT NOT NULL CHECK (length(trim(goal)) > 0),
+					status TEXT NOT NULL CHECK (status = 'compiled'),
+					latest_revision INTEGER NOT NULL CHECK (latest_revision > 0),
+					created_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					UNIQUE(owner_id, workspace_id, id)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_plans_owner_workspace_updated
+				ON team_plans(owner_id, workspace_id, updated_at DESC, id ASC);
+
+				CREATE TABLE IF NOT EXISTS team_plan_revisions (
+					id TEXT PRIMARY KEY,
+					plan_id TEXT NOT NULL REFERENCES team_plans(id) ON DELETE RESTRICT,
+					revision INTEGER NOT NULL CHECK (revision > 0),
+					schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+					blueprint_definition_id TEXT NOT NULL,
+					blueprint_version INTEGER NOT NULL CHECK (blueprint_version > 0),
+					blueprint_revision_id TEXT NOT NULL,
+					blueprint_content_hash TEXT NOT NULL,
+					resolved_profiles_json TEXT NOT NULL CHECK (json_valid(resolved_profiles_json)),
+					resolved_workflow_json TEXT NOT NULL CHECK (json_valid(resolved_workflow_json)),
+					config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+					content_hash TEXT NOT NULL,
+					created_by TEXT NOT NULL,
+					created_at TEXT NOT NULL,
+					UNIQUE(plan_id, revision)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_plan_revisions_plan_revision
+				ON team_plan_revisions(plan_id, revision DESC);
+
+				CREATE TRIGGER IF NOT EXISTS team_plan_revisions_immutable_update
+				BEFORE UPDATE ON team_plan_revisions
+				BEGIN
+					SELECT RAISE(ABORT, 'team plan revisions are immutable');
+				END;
+				CREATE TRIGGER IF NOT EXISTS team_plan_revisions_immutable_delete
+				BEFORE DELETE ON team_plan_revisions
+				BEGIN
+					SELECT RAISE(ABORT, 'team plan revisions are immutable');
+				END;
+
+				CREATE TABLE IF NOT EXISTS team_plan_idempotency (
+					owner_id TEXT NOT NULL,
+					workspace_id TEXT NOT NULL,
+					idempotency_key TEXT NOT NULL CHECK (length(trim(idempotency_key)) > 0),
+					request_hash TEXT NOT NULL,
+					plan_id TEXT NOT NULL,
+					revision INTEGER NOT NULL CHECK (revision > 0),
+					created_at TEXT NOT NULL,
+					PRIMARY KEY(owner_id, workspace_id, idempotency_key),
+					FOREIGN KEY(owner_id, workspace_id, plan_id)
+						REFERENCES team_plans(owner_id, workspace_id, id) ON DELETE RESTRICT,
+					FOREIGN KEY(plan_id, revision)
+						REFERENCES team_plan_revisions(plan_id, revision) ON DELETE RESTRICT
+				);
+				CREATE TRIGGER IF NOT EXISTS team_plan_idempotency_immutable_update
+				BEFORE UPDATE ON team_plan_idempotency
+				BEGIN
+					SELECT RAISE(ABORT, 'team plan idempotency records are immutable');
+				END;
+				CREATE TRIGGER IF NOT EXISTS team_plan_idempotency_immutable_delete
+				BEFORE DELETE ON team_plan_idempotency
+				BEGIN
+					SELECT RAISE(ABORT, 'team plan idempotency records are immutable');
+				END;
 			`,
 		},
 	}

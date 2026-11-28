@@ -1,0 +1,318 @@
+package memoryruntime
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+)
+
+type MemoryBacklogClass string
+
+const (
+	BacklogClassReady         MemoryBacklogClass = "ready"
+	BacklogClassDeadline      MemoryBacklogClass = "deadline"
+	BacklogClassInvalidJSON   MemoryBacklogClass = "invalid_json"
+	BacklogClassTruncated     MemoryBacklogClass = "truncated"
+	BacklogClassIncomplete    MemoryBacklogClass = "incomplete_window"
+	BacklogClassAuth          MemoryBacklogClass = "auth"
+	BacklogClassSourceInvalid MemoryBacklogClass = "source_invalid"
+	BacklogClassRunning       MemoryBacklogClass = "running"
+	BacklogClassDeadLetter    MemoryBacklogClass = "dead_letter"
+	BacklogClassUnknown       MemoryBacklogClass = "unknown"
+)
+
+type MemoryBacklogItem struct {
+	JobID           string             `json:"job_id"`
+	Kind            string             `json:"kind"`
+	Status          string             `json:"status"`
+	Class           MemoryBacklogClass `json:"class"`
+	Attempt         int                `json:"attempt"`
+	MaxAttempts     int                `json:"max_attempts"`
+	SuggestedAction string             `json:"suggested_action"`
+	Retryable       bool               `json:"retryable"`
+	DeadLetter      bool               `json:"dead_letter"`
+}
+
+// MemoryBacklogReport is a bounded classification report. It deliberately
+// omits job keys, session identities, raw error text, and provider diagnostics.
+type MemoryBacklogReport struct {
+	Limit       int                 `json:"limit"`
+	Scanned     int                 `json:"scanned"`
+	ByClass     map[string]int      `json:"by_class"`
+	ByStatus    map[string]int      `json:"by_status"`
+	ByKind      map[string]int      `json:"by_kind"`
+	Retryable   int                 `json:"retryable"`
+	DeadLetters int                 `json:"dead_letters"`
+	Items       []MemoryBacklogItem `json:"items"`
+}
+
+type BacklogRecoveryMode string
+
+const (
+	BacklogRecoveryRetry      BacklogRecoveryMode = "retry"
+	BacklogRecoveryDeadLetter BacklogRecoveryMode = "dead_letter"
+)
+
+type BacklogRecoveryOptions struct {
+	Mode   BacklogRecoveryMode
+	Class  MemoryBacklogClass
+	Limit  int
+	Apply  bool
+	Reason string
+}
+
+type BacklogRecoveryResult struct {
+	Mode     BacklogRecoveryMode `json:"mode"`
+	Class    MemoryBacklogClass  `json:"class,omitempty"`
+	Limit    int                 `json:"limit"`
+	Apply    bool                `json:"apply"`
+	Scanned  int                 `json:"scanned"`
+	Eligible int                 `json:"eligible"`
+	Applied  int                 `json:"applied"`
+	Failed   int                 `json:"failed"`
+	ByClass  map[string]int      `json:"by_class"`
+	Items    []MemoryBacklogItem `json:"items"`
+}
+
+// PreviewJobBacklog classifies the failed/pending/dead-letter queue without
+// changing it. Recovery remains an explicit operator action.
+func (r *Runtime) PreviewJobBacklog(ctx context.Context, limit int) (MemoryBacklogReport, error) {
+	report := MemoryBacklogReport{
+		Limit:    limit,
+		ByClass:  map[string]int{},
+		ByStatus: map[string]int{},
+		ByKind:   map[string]int{},
+		Items:    []MemoryBacklogItem{},
+	}
+	if r == nil || r.Store == nil {
+		return report, nil
+	}
+	if report.Limit <= 0 {
+		report.Limit = 100
+	}
+	if report.Limit > 500 {
+		report.Limit = 500
+	}
+	for _, status := range []memorystore.JobStatus{
+		memorystore.JobStatusFailed,
+		memorystore.JobStatusPending,
+		memorystore.JobStatusDeadLetter,
+	} {
+		jobs, err := r.Store.ListJobDiagnostics(ctx, memorystore.JobDiagnosticFilter{
+			Status: string(status), Limit: report.Limit,
+		})
+		if err != nil {
+			return report, err
+		}
+		for _, job := range jobs {
+			if !backlogKind(job.Kind) {
+				continue
+			}
+			item := classifyBacklogJob(job)
+			report.Scanned++
+			report.ByClass[string(item.Class)]++
+			report.ByStatus[item.Status]++
+			report.ByKind[item.Kind]++
+			if item.Retryable {
+				report.Retryable++
+			}
+			if item.DeadLetter {
+				report.DeadLetters++
+			}
+			if len(report.Items) < 200 {
+				report.Items = append(report.Items, item)
+			}
+		}
+	}
+	sort.SliceStable(report.Items, func(i, j int) bool {
+		if report.Items[i].DeadLetter != report.Items[j].DeadLetter {
+			return report.Items[i].DeadLetter
+		}
+		if report.Items[i].Retryable != report.Items[j].Retryable {
+			return report.Items[i].Retryable
+		}
+		if report.Items[i].Kind != report.Items[j].Kind {
+			return report.Items[i].Kind < report.Items[j].Kind
+		}
+		return report.Items[i].JobID < report.Items[j].JobID
+	})
+	return report, nil
+}
+
+// RecoverJobBacklog applies a bounded, class-filtered recovery action. It never
+// returns raw provider/database errors; callers receive only eligible items and
+// applied/failed counts. Apply=false is the required dry-run.
+func (r *Runtime) RecoverJobBacklog(ctx context.Context, options BacklogRecoveryOptions) (BacklogRecoveryResult, error) {
+	result := BacklogRecoveryResult{
+		Mode:    options.Mode,
+		Class:   options.Class,
+		Limit:   options.Limit,
+		Apply:   options.Apply,
+		ByClass: map[string]int{},
+		Items:   []MemoryBacklogItem{},
+	}
+	if r == nil || r.Store == nil {
+		return result, nil
+	}
+	if result.Mode != BacklogRecoveryRetry && result.Mode != BacklogRecoveryDeadLetter {
+		return result, fmt.Errorf("memoryruntime: invalid backlog recovery mode %q", result.Mode)
+	}
+	if result.Limit <= 0 {
+		result.Limit = 100
+	}
+	if result.Limit > 500 {
+		result.Limit = 500
+	}
+	reason := strings.TrimSpace(options.Reason)
+	if reason == "" {
+		reason = "operator backlog recovery"
+	}
+	for _, status := range []memorystore.JobStatus{
+		memorystore.JobStatusFailed,
+		memorystore.JobStatusPending,
+		memorystore.JobStatusDeadLetter,
+	} {
+		jobs, err := r.Store.ListJobDiagnostics(ctx, memorystore.JobDiagnosticFilter{
+			Status: string(status), Limit: 500,
+		})
+		if err != nil {
+			return result, err
+		}
+		for _, job := range jobs {
+			if !backlogKind(job.Kind) {
+				continue
+			}
+			item := classifyBacklogJob(job)
+			result.Scanned++
+			if result.Class != "" && item.Class != result.Class {
+				continue
+			}
+			if !backlogRecoveryEligible(item, result.Mode) {
+				continue
+			}
+			result.Eligible++
+			result.ByClass[string(item.Class)]++
+			if len(result.Items) >= result.Limit {
+				continue
+			}
+			result.Items = append(result.Items, item)
+		}
+	}
+	if !result.Apply {
+		return result, nil
+	}
+	for _, item := range result.Items {
+		var err error
+		switch result.Mode {
+		case BacklogRecoveryRetry:
+			err = r.Store.RequeueJob(ctx, item.JobID, reason)
+		case BacklogRecoveryDeadLetter:
+			err = r.Store.DeadLetterJob(ctx, item.JobID, reason)
+		}
+		if err != nil {
+			result.Failed++
+			continue
+		}
+		result.Applied++
+	}
+	return result, nil
+}
+
+func backlogRecoveryEligible(item MemoryBacklogItem, mode BacklogRecoveryMode) bool {
+	if item.Status == string(memorystore.JobStatusDeadLetter) {
+		return false
+	}
+	switch mode {
+	case BacklogRecoveryRetry:
+		return item.Retryable
+	case BacklogRecoveryDeadLetter:
+		return item.DeadLetter
+	default:
+		return false
+	}
+}
+
+func backlogKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "phase1_extract", "phase1_extract/v2", "phase1_rollup", "phase2_consolidate", "summary_rebuild":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyBacklogJob(job memorystore.JobDiagnostic) MemoryBacklogItem {
+	item := MemoryBacklogItem{
+		JobID:       job.ID,
+		Kind:        job.Kind,
+		Status:      job.Status,
+		Attempt:     job.Attempt,
+		MaxAttempts: job.MaxAttempts,
+	}
+	if job.Status == string(memorystore.JobStatusDeadLetter) {
+		item.Class = BacklogClassDeadLetter
+		item.SuggestedAction = "inspect"
+		item.DeadLetter = true
+		return item
+	}
+	errorText := strings.ToLower(strings.TrimSpace(job.LastError))
+	switch {
+	case errorText == "" && job.Status == string(memorystore.JobStatusPending):
+		item.Class = BacklogClassReady
+		item.SuggestedAction = "run"
+	case errorText == "" && job.Status == string(memorystore.JobStatusRunning):
+		item.Class = BacklogClassRunning
+		item.SuggestedAction = "wait"
+	case strings.Contains(errorText, "job deadline exceeded"),
+		strings.Contains(errorText, "deadline exceeded"),
+		strings.Contains(errorText, "context deadline"):
+		item.Class = BacklogClassDeadline
+		item.SuggestedAction = "retry"
+		item.Retryable = true
+	case strings.Contains(errorText, "invalid extraction json"),
+		strings.Contains(errorText, "invalid_json"),
+		strings.Contains(errorText, "unexpected end of json"):
+		item.Class = BacklogClassInvalidJSON
+		item.SuggestedAction = "retry"
+		item.Retryable = true
+	case strings.Contains(errorText, "truncated"):
+		item.Class = BacklogClassTruncated
+		item.SuggestedAction = "retry"
+		item.Retryable = true
+	case strings.Contains(errorText, "incomplete window"),
+		strings.Contains(errorText, "incomplete transcript"):
+		item.Class = BacklogClassIncomplete
+		item.SuggestedAction = "retry"
+		item.Retryable = true
+	case strings.Contains(errorText, "unauthorized"),
+		strings.Contains(errorText, "forbidden"),
+		strings.Contains(errorText, "authentication"),
+		strings.Contains(errorText, "401"),
+		strings.Contains(errorText, "403"):
+		item.Class = BacklogClassAuth
+		item.SuggestedAction = "dead_letter"
+		item.DeadLetter = true
+	case strings.Contains(errorText, "source changed"),
+		strings.Contains(errorText, "generation mismatch"),
+		strings.Contains(errorText, "session purge"),
+		strings.Contains(errorText, "source missing"),
+		strings.Contains(errorText, "no such session"):
+		item.Class = BacklogClassSourceInvalid
+		item.SuggestedAction = "dead_letter"
+		item.DeadLetter = true
+	default:
+		item.Class = BacklogClassUnknown
+		item.SuggestedAction = "inspect"
+	}
+	return item
+}
+
+func (report MemoryBacklogReport) SummaryLine() string {
+	return fmt.Sprintf(
+		"memory backlog: scanned=%d retryable=%d dead_letters=%d limit=%d",
+		report.Scanned, report.Retryable, report.DeadLetters, report.Limit,
+	)
+}

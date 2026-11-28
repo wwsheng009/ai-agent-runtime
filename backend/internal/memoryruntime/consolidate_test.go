@@ -167,6 +167,237 @@ func TestConsolidatorSameHourJobIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestConsolidationForceAfterSucceededSameInterval(t *testing.T) {
+	ctx := context.Background()
+	c, store := newConsolidatorForTest(t)
+	if _, err := store.InsertCandidate(ctx, memorystore.Candidate{
+		SessionID: "s1", Kind: "workflow", Text: "Run tests before merging.",
+		Confidence: 0.9, SourceHash: "hash-force-a", SourceRevision: 1,
+	}); err != nil {
+		t.Fatalf("InsertCandidate A: %v", err)
+	}
+
+	scheduled, err := c.Run(ctx)
+	if err != nil {
+		t.Fatalf("scheduled Run: %v", err)
+	}
+	if scheduled.SummaryID == "" || scheduled.Revision != 1 || scheduled.Status != "succeeded" {
+		t.Fatalf("scheduled consolidation = %+v", scheduled)
+	}
+
+	sameBucket, err := c.Run(ctx)
+	if err != nil {
+		t.Fatalf("repeat scheduled Run: %v", err)
+	}
+	if sameBucket.Status != "skipped" || sameBucket.SkippedReason != "already_succeeded" {
+		t.Fatalf("repeat scheduled result = %+v, want already_succeeded", sameBucket)
+	}
+
+	if _, err := store.InsertCandidate(ctx, memorystore.Candidate{
+		SessionID: "s1", Kind: "decision", Text: "Use forced consolidation after compact.",
+		Confidence: 0.9, SourceHash: "hash-force-b", SourceRevision: 1,
+	}); err != nil {
+		t.Fatalf("InsertCandidate B: %v", err)
+	}
+
+	forced, err := c.RunForced(ctx, "session_end")
+	if err != nil {
+		t.Fatalf("forced Run: %v", err)
+	}
+	if !forced.Forced || forced.Status != "succeeded" || forced.SummaryID == "" {
+		t.Fatalf("forced consolidation = %+v", forced)
+	}
+	if forced.SummaryID == scheduled.SummaryID || forced.Revision != 2 {
+		t.Fatalf("forced consolidation did not create a new revision: first=%+v forced=%+v", scheduled, forced)
+	}
+	if forced.Promoted != 1 {
+		t.Fatalf("forced promoted = %d, want the new candidate only", forced.Promoted)
+	}
+
+	repeat, err := c.RunForced(ctx, "session_end")
+	if err != nil {
+		t.Fatalf("repeat forced Run: %v", err)
+	}
+	if repeat.Status != "skipped" || repeat.SkippedReason != "no_unconsolidated_inputs" {
+		t.Fatalf("repeat forced result = %+v, want no_unconsolidated_inputs", repeat)
+	}
+	summaries, err := store.ListSummaries(ctx, 10)
+	if err != nil || len(summaries) != 2 {
+		t.Fatalf("summaries = %+v, %v; want exactly 2 revisions", summaries, err)
+	}
+}
+
+func TestManualAndSessionEndConsolidationDoNotNoop(t *testing.T) {
+	ctx := context.Background()
+	c, store := newConsolidatorForTest(t)
+	insert := func(text, hash string) {
+		t.Helper()
+		if _, err := store.InsertCandidate(ctx, memorystore.Candidate{
+			SessionID: "s1", Kind: "decision", Text: text,
+			Confidence: 0.9, SourceHash: hash, SourceRevision: 1,
+		}); err != nil {
+			t.Fatalf("InsertCandidate(%s): %v", hash, err)
+		}
+	}
+	insert("Initial project rule.", "hash-initial")
+	if _, err := c.Run(ctx); err != nil {
+		t.Fatalf("scheduled Run: %v", err)
+	}
+
+	insert("Session-end refresh rule.", "hash-session-end")
+	sessionEnd, err := c.RunForced(ctx, "session_end")
+	if err != nil || sessionEnd.Status != "succeeded" || sessionEnd.Revision != 2 {
+		t.Fatalf("session-end forced consolidation = %+v, %v", sessionEnd, err)
+	}
+
+	insert("Manual refresh rule.", "hash-manual")
+	manual, err := c.RunForced(ctx, "manual")
+	if err != nil || manual.Status != "succeeded" || manual.Revision != 3 {
+		t.Fatalf("manual forced consolidation = %+v, %v", manual, err)
+	}
+	if manual.SummaryID == sessionEnd.SummaryID {
+		t.Fatalf("manual consolidation reused the session-end revision: %+v", manual)
+	}
+}
+
+func TestConsolidationRetryAfterFailedSameInterval(t *testing.T) {
+	ctx := context.Background()
+	c, store := newConsolidatorForTest(t)
+	if _, err := store.InsertCandidate(ctx, memorystore.Candidate{
+		SessionID: "s1", Kind: "decision", Text: "Retry a durable failed consolidation.",
+		Confidence: 0.9, SourceHash: "hash-retry", SourceRevision: 1,
+	}); err != nil {
+		t.Fatalf("InsertCandidate: %v", err)
+	}
+	state, err := store.ConsolidationState(ctx)
+	if err != nil {
+		t.Fatalf("ConsolidationState: %v", err)
+	}
+	jobKey := consolidationJobKey(store.ProjectKey(), c.now(), c.Config.ConsolidationInterval, state, ConsolidationRunOptions{
+		Force: true, Reason: "session_end",
+	})
+	job, err := store.EnsureJob(ctx, memorystore.MemoryJob{
+		Kind: "phase2_consolidate", JobKey: jobKey, ProjectKey: store.ProjectKey(),
+		Status: memorystore.JobStatusFailed, Attempt: 1, MaxAttempts: 3,
+		LastError: "transient consolidation failure", CreatedAt: c.now(),
+		DeadlineAt: c.now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("EnsureJob failed fixture: %v", err)
+	}
+
+	result, err := c.RunForced(ctx, "session_end")
+	if err != nil {
+		t.Fatalf("RunForced retry: %v", err)
+	}
+	if result.Status != "succeeded" || result.SummaryID == "" {
+		t.Fatalf("retry result = %+v", result)
+	}
+	reloaded, err := store.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if reloaded.Status != memorystore.JobStatusSucceeded || reloaded.Attempt != 2 {
+		t.Fatalf("retried job = %+v, want succeeded attempt 2", reloaded)
+	}
+}
+
+func TestConsolidationFailedExhaustedBecomesDeadLetter(t *testing.T) {
+	ctx := context.Background()
+	c, store := newConsolidatorForTest(t)
+	if _, err := store.InsertCandidate(ctx, memorystore.Candidate{
+		SessionID: "s1", Kind: "decision", Text: "Exhausted consolidation must be observable.",
+		Confidence: 0.9, SourceHash: "hash-exhausted", SourceRevision: 1,
+	}); err != nil {
+		t.Fatalf("InsertCandidate: %v", err)
+	}
+	state, err := store.ConsolidationState(ctx)
+	if err != nil {
+		t.Fatalf("ConsolidationState: %v", err)
+	}
+	jobKey := consolidationJobKey(store.ProjectKey(), c.now(), c.Config.ConsolidationInterval, state, ConsolidationRunOptions{
+		Force: true, Reason: "session_end",
+	})
+	job, err := store.EnsureJob(ctx, memorystore.MemoryJob{
+		Kind: "phase2_consolidate", JobKey: jobKey, ProjectKey: store.ProjectKey(),
+		Status: memorystore.JobStatusFailed, Attempt: 3, MaxAttempts: 3,
+		LastError: "consolidation failed", CreatedAt: c.now(),
+		DeadlineAt: c.now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("EnsureJob failed fixture: %v", err)
+	}
+
+	result, err := c.RunForced(ctx, "session_end")
+	if err != nil {
+		t.Fatalf("RunForced exhausted: %v", err)
+	}
+	if result.Status != "dead_letter" {
+		t.Fatalf("exhausted result = %+v, want dead_letter", result)
+	}
+	reloaded, err := store.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if reloaded.Status != memorystore.JobStatusDeadLetter {
+		t.Fatalf("exhausted job = %+v, want dead_letter", reloaded)
+	}
+}
+
+func TestCurrentSessionMemoryEntersSummaryAfterForcedConsolidation(t *testing.T) {
+	ctx := context.Background()
+	c, store := newConsolidatorForTest(t)
+	c.Config.SummaryTokenBudget = 120
+
+	old, err := store.InsertCandidate(ctx, memorystore.Candidate{
+		SessionID: "session-old", Kind: "decision", Text: "Old project decision with a long stable rationale.",
+		Confidence: 0.99, SourceHash: "hash-old-focus", SourceRevision: 1,
+	})
+	if err != nil {
+		t.Fatalf("InsertCandidate old: %v", err)
+	}
+	if _, err := store.PromoteCandidate(ctx, old.ID); err != nil {
+		t.Fatalf("PromoteCandidate old: %v", err)
+	}
+	current, err := store.InsertCandidate(ctx, memorystore.Candidate{
+		SessionID: "session-current", Kind: "decision", Text: "Current session learned a distinct durable decision.",
+		Confidence: 0.9, SourceHash: "hash-current-focus", SourceRevision: 1,
+	})
+	if err != nil {
+		t.Fatalf("InsertCandidate current: %v", err)
+	}
+	if _, err := store.PromoteCandidate(ctx, current.ID); err != nil {
+		t.Fatalf("PromoteCandidate current: %v", err)
+	}
+
+	result, err := c.RunForcedForSession(ctx, "compact", "session-current")
+	if err != nil {
+		t.Fatalf("RunForcedForSession: %v", err)
+	}
+	if result.SummaryID == "" {
+		t.Fatalf("forced summary missing: %+v", result)
+	}
+	summary, err := store.ActiveSummary(ctx)
+	if err != nil {
+		t.Fatalf("ActiveSummary: %v", err)
+	}
+	if summary == nil || !slicesContains(summary.RecordIDs, current.ID) {
+		t.Fatalf("current-session record missing from summary: summary=%+v current=%s", summary, current.ID)
+	}
+	if got := summary.Metadata["summary_focus_selected"]; got == nil {
+		t.Fatalf("summary focus diagnostics missing: %+v", summary.Metadata)
+	}
+}
+
+func slicesContains(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestConsolidatorRebuildsStaleSummaryIdempotently(t *testing.T) {
 	c, store := newConsolidatorForTest(t)
 	candidate, err := store.InsertCandidate(context.Background(), memorystore.Candidate{

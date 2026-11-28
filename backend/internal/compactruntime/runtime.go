@@ -85,6 +85,10 @@ type Result struct {
 	CheckpointIDs      []string
 	ReplacementHistory []types.Message
 	Reconciliation     *contextreconcile.Report
+	// MemoryRefresh records the bounded post-compact memory barrier. A
+	// degraded result means the replacement history is still valid but the
+	// project summary/recall may remain one revision behind.
+	MemoryRefresh *contextmgr.MemoryRefreshResult
 }
 
 // Status captures skip/failure context for observability.
@@ -210,6 +214,15 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	}
 	if result.Mode == "" {
 		result.Mode = limit.Mode
+	}
+	if r.contextManager != nil {
+		phase := normalizedPhase(req.Phase)
+		refresh, _ := r.contextManager.RefreshMemoryAfterCompaction(ctx, contextmgr.MemoryRefreshRequest{
+			SessionID: req.SessionID,
+			Phase:     phase,
+			Reason:    "compact_" + phase,
+		})
+		result.MemoryRefresh = &refresh
 	}
 	return result, status, err
 }

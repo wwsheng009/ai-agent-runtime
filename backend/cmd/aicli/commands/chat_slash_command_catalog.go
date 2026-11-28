@@ -654,7 +654,7 @@ func chatSlashCommandCatalog() []chatSlashCommandSpec {
 				{Token: "correct", Summary: "更正一条记忆"},
 				{Token: "forget", Summary: "遗忘一条记忆（需 --yes）"},
 				{Token: "export", Summary: "导出 JSONL（可带路径）"},
-				{Token: "jobs", Summary: "查看后台任务"},
+				{Token: "jobs", Summary: "查看后台任务（backlog / backlog-recover / backfill 支持分类、恢复与历史回填）"},
 				{Token: "consolidate", Summary: "运行 Consolidation"},
 				{Token: "purge-windows", Summary: "手动清理 L1 window（需 --yes + --session/--all）"},
 				{Token: "session-mode", Summary: "设置 single session 的 enabled/disabled/polluted"},
@@ -940,6 +940,8 @@ func chatTeamWorkflowHelpLines() []string {
 		"  team_task_spec/context/report/block、team_send、team_mailbox",
 		"                    需要 active Team；普通 subagent 不可使用这些 Team-only 工具",
 		"  终态与 summary readiness 分开：只有 summary_state=ready 才展示最终摘要；artifact 目前仅展示 opaque ref",
+		"  模式选择：普通 subagent 适合一次有边界的独立委派；Team 适合共享成员、依赖、协调和汇总；Fan-out 保持多个独立运行，不合并为一个 Team",
+		"  推荐：单点委派用 subagent，依赖式协作用 Team，独立方案比较用 Fan-out",
 	}
 }
 

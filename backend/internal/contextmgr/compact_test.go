@@ -84,3 +84,17 @@ func TestCompactMessagesKnowledgeTraceWithoutBody(t *testing.T) {
 	require.Contains(t, content, "mode=broad")
 	require.Contains(t, content, "version=wv1")
 }
+
+func TestCompactMessagesDropsRevisionedProjectMemoryBody(t *testing.T) {
+	projectMemory := types.NewAssistantMessage("stale project memory revision 3 body")
+	projectMemory.Metadata["context_stage"] = "project_memory"
+	projectMemory.Metadata["memory_revision"] = int64(3)
+
+	message := compactMessages([]types.Message{
+		*types.NewUserMessage("continue after compact"),
+		*projectMemory,
+	})
+	require.NotNil(t, message)
+	require.NotContains(t, message.Content, "stale project memory revision 3 body")
+	require.NotContains(t, message.Content, "Durable session context:")
+}

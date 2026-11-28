@@ -194,6 +194,48 @@ ORDER BY created_at ASC LIMIT ?
 	return out, rows.Err()
 }
 
+// ListTurnCaptureReceiptsForUser scopes the global pending outbox to the
+// canonical sessions owned by one user. A shared session store may contain
+// receipts from other users; those rows must not occupy this runtime's
+// materialization page or turn a foreign identity into a queue-wide failure.
+func (s *SQLiteSessionStorage) ListTurnCaptureReceiptsForUser(
+	ctx context.Context, userID string, limit int,
+) ([]TurnCaptureReceipt, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, fmt.Errorf("chat: capture receipt user is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT r.id, r.session_id, r.session_generation, r.turn_id, r.message_seq_start, r.message_seq_end,
+       r.canonical_revision, r.range_hash, r.trace_id, r.user_message_id,
+       r.assistant_message_id, r.outcome, r.steps, r.usage_json, r.state, r.created_at,
+       COALESCE(r.materialized_at, ''), COALESCE(r.last_error, ''), r.attempt_count,
+       COALESCE(r.retry_at, '')
+FROM session_turn_capture_receipts r
+JOIN sessions s ON s.id = r.session_id
+WHERE s.user_id = ?
+  AND r.state IN ('captured', 'materializing', 'deferred')
+  AND (r.retry_at IS NULL OR r.retry_at = '' OR r.retry_at <= ?)
+ORDER BY r.created_at ASC LIMIT ?
+`, userID, time.Now().UTC().Format(time.RFC3339Nano), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TurnCaptureReceipt, 0, limit)
+	for rows.Next() {
+		item, err := scanTurnCaptureReceipt(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteSessionStorage) ListTurnCaptureReceiptsForSession(ctx context.Context, sessionID string, limit int) ([]TurnCaptureReceipt, error) {
 	if limit <= 0 {
 		limit = 100
@@ -626,6 +668,41 @@ func (s *InMemoryStorage) ListTurnCaptureReceipts(ctx context.Context, limit int
 	defer s.mu.RUnlock()
 	out := make([]TurnCaptureReceipt, 0, limit)
 	for _, receipt := range s.receipts {
+		if receipt.State != "captured" && receipt.State != "materializing" && receipt.State != "deferred" {
+			continue
+		}
+		if !receipt.RetryAt.IsZero() && receipt.RetryAt.After(time.Now()) {
+			continue
+		}
+		out = append(out, receipt)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *InMemoryStorage) ListTurnCaptureReceiptsForUser(
+	ctx context.Context, userID string, limit int,
+) ([]TurnCaptureReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, fmt.Errorf("chat: capture receipt user is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]TurnCaptureReceipt, 0, limit)
+	for _, receipt := range s.receipts {
+		session := s.sessions[receipt.SessionID]
+		if session == nil || strings.TrimSpace(session.UserID) != userID {
+			continue
+		}
 		if receipt.State != "captured" && receipt.State != "materializing" && receipt.State != "deferred" {
 			continue
 		}

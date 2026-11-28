@@ -85,6 +85,14 @@ func (s *lazySessionStorage) ListTurnCaptureReceipts(ctx context.Context, limit 
 	return store.ListTurnCaptureReceipts(ctx, limit)
 }
 
+func (s *lazySessionStorage) ListTurnCaptureReceiptsForUser(ctx context.Context, userID string, limit int) ([]TurnCaptureReceipt, error) {
+	store, err := s.turnCaptureReceiptStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return store.ListTurnCaptureReceiptsForUser(ctx, userID, limit)
+}
+
 func (s *lazySessionStorage) ListTurnCaptureReceiptsForSession(ctx context.Context, sessionID string, limit int) ([]TurnCaptureReceipt, error) {
 	store, err := s.turnCaptureReceiptStore(ctx)
 	if err != nil {

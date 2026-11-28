@@ -307,20 +307,22 @@ type memoryWhyNotSelectedDTO struct {
 }
 
 type memoryWhyNotResponse struct {
-	WorkspacePath   string                      `json:"workspace_path"`
-	Mode            string                      `json:"mode"`
-	QueryPreview    string                      `json:"query_preview"`
-	QueryTruncated  bool                        `json:"query_truncated"`
-	SummaryRevision int64                       `json:"summary_revision,omitempty"`
-	CandidateCount  int                         `json:"candidate_count"`
-	FilteredCount   int                         `json:"filtered_count"`
-	Selected        []memoryWhyNotSelectedDTO   `json:"selected"`
-	Dropped         []memorystore.DroppedRecord `json:"dropped"`
-	TokenEstimate   int                         `json:"token_estimate"`
-	TokenBudget     int                         `json:"token_budget"`
-	CategoryBudget  map[string]int              `json:"category_budget,omitempty"`
-	CategoryUsed    map[string]int              `json:"category_used,omitempty"`
-	Injected        bool                        `json:"injected"`
+	WorkspacePath         string                      `json:"workspace_path"`
+	Mode                  string                      `json:"mode"`
+	QueryPreview          string                      `json:"query_preview"`
+	QueryTruncated        bool                        `json:"query_truncated"`
+	SummaryRevision       int64                       `json:"summary_revision,omitempty"`
+	CandidateCount        int                         `json:"candidate_count"`
+	FilteredCount         int                         `json:"filtered_count"`
+	Selected              []memoryWhyNotSelectedDTO   `json:"selected"`
+	Dropped               []memorystore.DroppedRecord `json:"dropped"`
+	TokenEstimate         int                         `json:"token_estimate"`
+	TokenBudget           int                         `json:"token_budget"`
+	CategoryBudget        map[string]int              `json:"category_budget,omitempty"`
+	CategoryUsed          map[string]int              `json:"category_used,omitempty"`
+	SummaryTruncated      bool                        `json:"summary_truncated,omitempty"`
+	SummaryOriginalTokens int                         `json:"summary_original_tokens,omitempty"`
+	Injected              bool                        `json:"injected"`
 }
 
 func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
@@ -678,7 +680,9 @@ func (h *Handler) GetMemoryWhyNot(w http.ResponseWriter, r *http.Request) {
 		CandidateCount: selection.CandidateCount, FilteredCount: selection.FilteredCount,
 		Selected: selected, Dropped: dropped, TokenEstimate: selection.TokenEstimate,
 		TokenBudget: budget, CategoryBudget: selection.CategoryBudget,
-		CategoryUsed: selection.CategoryUsed, Injected: len(selected) > 0,
+		CategoryUsed:     selection.CategoryUsed,
+		SummaryTruncated: selection.SummaryTruncated, SummaryOriginalTokens: selection.SummaryOriginalTokens,
+		Injected: len(selected) > 0,
 	})
 }
 
@@ -1521,6 +1525,192 @@ type memoryJobDeadlineRepairRequest struct {
 	Reason        string `json:"reason,omitempty"`
 }
 
+type memoryBacklogRecoverRequest struct {
+	WorkspacePath string `json:"workspace_path,omitempty"`
+	Mode          string `json:"mode"`
+	Class         string `json:"class,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+	Apply         bool   `json:"apply,omitempty"`
+	Confirm       bool   `json:"confirm,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+type memoryLegacyBackfillRequest struct {
+	WorkspacePath string `json:"workspace_path,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+	Apply         bool   `json:"apply,omitempty"`
+	Confirm       bool   `json:"confirm,omitempty"`
+}
+
+// BackfillMemorySessions runs an explicit, bounded legacy-session extraction.
+// dry-run is the default; apply requires confirm=true.
+func (h *Handler) BackfillMemorySessions(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeMemoryAdmin(r); err != nil {
+		h.writeError(w, http.StatusForbidden, err)
+		return
+	}
+	if !h.memoryV2Enabled() {
+		h.writeError(w, http.StatusConflict, errors.New(errors.ErrValidationFailed, "memory mode is off"))
+		return
+	}
+	var req memoryLegacyBackfillRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "invalid request"))
+		return
+	}
+	if req.Apply && !req.Confirm {
+		h.writeError(w, http.StatusBadRequest,
+			errors.New(errors.ErrValidationFailed, "apply requires confirm=true"))
+		return
+	}
+	workspace, err := h.resolveMemoryWorkspace(r, req.WorkspacePath)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
+		return
+	}
+	rt := h.MemoryRuntimeForWorkspace(workspace)
+	if rt == nil {
+		rt, err = h.EnableMemoryRuntimeForWorkspace(workspace)
+		if err != nil || rt == nil || rt.Store == nil {
+			h.writeError(w, http.StatusServiceUnavailable,
+				errors.New(errors.ErrValidationFailed, "memory runtime unavailable"))
+			return
+		}
+	}
+	result, err := rt.BackfillLegacySessions(r.Context(), memoryruntime.LegacyBackfillOptions{
+		Limit: req.Limit, Apply: req.Apply,
+	})
+	if err != nil {
+		h.writeError(w, http.StatusServiceUnavailable,
+			errors.New(errors.ErrValidationFailed, "legacy backfill unavailable"))
+		return
+	}
+	h.writeJSON(w, http.StatusOK, result)
+}
+
+// PreviewMemoryJobBacklog returns the class-driven failed/pending/dead-letter
+// report. It is read-only and never applies retries.
+func (h *Handler) PreviewMemoryJobBacklog(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeMemoryAdmin(r); err != nil {
+		h.writeError(w, http.StatusForbidden, err)
+		return
+	}
+	limit := parsePositiveIntQuery(r, "limit", 100)
+	if limit > 500 {
+		limit = 500
+	}
+	if !h.memoryV2Enabled() {
+		h.writeJSON(w, http.StatusOK, memoryruntime.MemoryBacklogReport{
+			Limit: limit, ByClass: map[string]int{}, ByStatus: map[string]int{},
+			ByKind: map[string]int{}, Items: []memoryruntime.MemoryBacklogItem{},
+		})
+		return
+	}
+	workspace, err := h.resolveMemoryWorkspace(r, "")
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
+		return
+	}
+	rt := h.MemoryRuntimeForWorkspace(workspace)
+	if rt == nil {
+		rt, err = h.EnableMemoryRuntimeForWorkspace(workspace)
+		if err != nil || rt == nil || rt.Store == nil {
+			h.writeError(w, http.StatusServiceUnavailable,
+				errors.New(errors.ErrValidationFailed, "memory runtime unavailable"))
+			return
+		}
+	}
+	report, err := rt.PreviewJobBacklog(r.Context(), limit)
+	if err != nil {
+		h.writeError(w, http.StatusServiceUnavailable,
+			errors.New(errors.ErrValidationFailed, "memory backlog unavailable"))
+		return
+	}
+	h.writeJSON(w, http.StatusOK, report)
+}
+
+// RecoverMemoryJobBacklog applies one bounded class-filtered recovery action.
+// apply=true requires an explicit confirm flag; without it the request is a
+// dry-run plan, matching the CLI surface.
+func (h *Handler) RecoverMemoryJobBacklog(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeMemoryAdmin(r); err != nil {
+		h.writeError(w, http.StatusForbidden, err)
+		return
+	}
+	if !h.memoryV2Enabled() {
+		h.writeError(w, http.StatusConflict, errors.New(errors.ErrValidationFailed, "memory mode is off"))
+		return
+	}
+	var req memoryBacklogRecoverRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "invalid request"))
+		return
+	}
+	mode := memoryruntime.BacklogRecoveryMode(strings.ToLower(strings.TrimSpace(req.Mode)))
+	if mode != memoryruntime.BacklogRecoveryRetry && mode != memoryruntime.BacklogRecoveryDeadLetter {
+		h.writeError(w, http.StatusBadRequest,
+			errors.New(errors.ErrValidationFailed, "mode must be retry or dead_letter"))
+		return
+	}
+	if req.Apply && !req.Confirm {
+		h.writeError(w, http.StatusBadRequest,
+			errors.New(errors.ErrValidationFailed, "apply requires confirm=true"))
+		return
+	}
+	class, valid := parseMemoryBacklogClass(req.Class)
+	if !valid {
+		h.writeError(w, http.StatusBadRequest,
+			errors.New(errors.ErrValidationFailed, "invalid backlog class"))
+		return
+	}
+	workspace, err := h.resolveMemoryWorkspace(r, req.WorkspacePath)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
+		return
+	}
+	rt := h.MemoryRuntimeForWorkspace(workspace)
+	if rt == nil {
+		rt, err = h.EnableMemoryRuntimeForWorkspace(workspace)
+		if err != nil || rt == nil || rt.Store == nil {
+			h.writeError(w, http.StatusServiceUnavailable,
+				errors.New(errors.ErrValidationFailed, "memory runtime unavailable"))
+			return
+		}
+	}
+	result, err := rt.RecoverJobBacklog(r.Context(), memoryruntime.BacklogRecoveryOptions{
+		Mode: mode, Class: class, Limit: req.Limit, Apply: req.Apply, Reason: req.Reason,
+	})
+	if err != nil {
+		h.writeError(w, http.StatusServiceUnavailable,
+			errors.New(errors.ErrValidationFailed, "memory backlog recovery unavailable"))
+		return
+	}
+	h.writeJSON(w, http.StatusOK, result)
+}
+
+func parseMemoryBacklogClass(raw string) (memoryruntime.MemoryBacklogClass, bool) {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return "", true
+	}
+	class := memoryruntime.MemoryBacklogClass(raw)
+	switch class {
+	case memoryruntime.BacklogClassReady,
+		memoryruntime.BacklogClassDeadline,
+		memoryruntime.BacklogClassInvalidJSON,
+		memoryruntime.BacklogClassTruncated,
+		memoryruntime.BacklogClassIncomplete,
+		memoryruntime.BacklogClassAuth,
+		memoryruntime.BacklogClassSourceInvalid,
+		memoryruntime.BacklogClassRunning,
+		memoryruntime.BacklogClassDeadLetter,
+		memoryruntime.BacklogClassUnknown:
+		return class, true
+	default:
+		return "", false
+	}
+}
+
 // RepairMemoryJobDeadlines first returns a bounded dry-run plan. Applying the
 // plan is explicit and takes the same project maintenance lease as the
 // periodic maintenance owner, so an operator cannot race a worker or another
@@ -1812,7 +2002,7 @@ func (h *Handler) ConsolidateMemory(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
 		return
 	}
-	result, err := h.RunMemoryConsolidationForWorkspace(r.Context(), workspace)
+	result, err := h.RunMemoryConsolidationForWorkspace(r.Context(), workspace, req.SessionID)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return

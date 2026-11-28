@@ -202,8 +202,15 @@ type ReActLoop struct {
 	// memoryReadMu guards memoryReadIDs, the run-scoped set of ids returned by
 	// successful memory_read calls. These ids join the per-answer citation
 	// allowlist even when the record was not injected into the prompt.
-	memoryReadMu                 sync.Mutex
-	memoryReadIDs                map[string]struct{}
+	memoryReadMu  sync.Mutex
+	memoryReadIDs map[string]struct{}
+	// memoryContextMu guards the memory ids that were injected at any step of
+	// this run. The final answer step may not rebuild the project-memory stage
+	// (active-turn replay suppression), so exposure/citation must use the
+	// run-scoped union rather than only the last step's context metadata.
+	memoryContextMu              sync.Mutex
+	memoryContextIDs             map[string]struct{}
+	memoryCoreContextIDs         map[string]struct{}
 	toolExecMemory               *toolexec.Memory
 	parallelToolCallsUnsupported atomic.Bool
 	reasoningEffortUnsupported   atomic.Bool
@@ -793,6 +800,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.turnID = TurnIDFromContext(ctx)
 	loop.episodeID = EpisodeIDFromContext(ctx)
 	loop.resetMemoryReadIDs()
+	loop.resetContextMemoryIDs()
 	// 结构化回执契约（P1-2'）：run-scoped 状态入口重置——同一 loop 的重试
 	// attempt 不得继承上一 attempt 已接受的回执。
 	loop.reportSchema = options.ReportSchema
@@ -2597,6 +2605,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		managedHistory = built.Messages
 		contextMemoryIDs = memoryIDsFromContextMetadata(built.Metadata)
 		contextCoreIDs = coreIDsFromContextMetadata(built.Metadata)
+		loop.recordContextMemoryIDs(contextMemoryIDs, contextCoreIDs)
 		promptPrefixRewritten = promptHistoryPrefixChanged(history, managedHistory)
 		action.Metadata = map[string]interface{}{
 			"context": built.Metadata,
@@ -3367,16 +3376,18 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// 成功即恢复：该指纹的连续失败计数清零，历史抖动不会累积成熔断。
 	if response != nil && strings.TrimSpace(response.Content) != "" {
 		readMemoryIDs := loop.memoryReadIDsSnapshot()
-		citationAllowedIDs := append(append([]string(nil), contextMemoryIDs...), readMemoryIDs...)
-		citationAllowedIDs = append(citationAllowedIDs, contextCoreIDs...)
+		injectedMemoryIDs := loop.contextMemoryIDsSnapshot()
+		injectedCoreIDs := loop.contextCoreIDsSnapshot()
+		citationAllowedIDs := append(append([]string(nil), injectedMemoryIDs...), readMemoryIDs...)
+		citationAllowedIDs = append(citationAllowedIDs, injectedCoreIDs...)
 		if len(response.ToolCalls) == 0 && projectMemoryStore != nil && projectMemoryStore.V2InjectionEnabled() &&
-			(len(contextMemoryIDs) > 0 || len(readMemoryIDs) > 0 || len(contextCoreIDs) > 0) &&
+			(len(injectedMemoryIDs) > 0 || len(readMemoryIDs) > 0 || len(injectedCoreIDs) > 0) &&
 			answerExposureEnabled(loop.agent.config.Options) {
 			exposure, exposureErr := projectMemoryStore.RecordAnswerExposure(ctx, memorystore.AnswerExposureInput{
 				Answer: response.Content, SessionID: sessionID,
 				TurnID: firstNonEmptyTrimmed(TurnIDFromContext(ctx), traceID), MessageID: llmRequestID,
-				InjectedIDs:       contextMemoryIDs,
-				CoreInjectedIDs:   contextCoreIDs,
+				InjectedIDs:       injectedMemoryIDs,
+				CoreInjectedIDs:   injectedCoreIDs,
 				ReadIDs:           readMemoryIDs,
 				ReadUsageRecorded: true,
 			})
@@ -3706,6 +3717,77 @@ func (loop *ReActLoop) memoryReadIDsSnapshot() []string {
 	}
 	ids := make([]string, 0, len(loop.memoryReadIDs))
 	for id := range loop.memoryReadIDs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (loop *ReActLoop) resetContextMemoryIDs() {
+	if loop == nil {
+		return
+	}
+	loop.memoryContextMu.Lock()
+	loop.memoryContextIDs = nil
+	loop.memoryCoreContextIDs = nil
+	loop.memoryContextMu.Unlock()
+}
+
+// recordContextMemoryIDs stores the projection from any step of the run.
+// Later steps can suppress the stable project-memory stage, so using only the
+// final step's context metadata would lose the ids that were actually shown.
+func (loop *ReActLoop) recordContextMemoryIDs(memoryIDs, coreIDs []string) {
+	if loop == nil {
+		return
+	}
+	loop.memoryContextMu.Lock()
+	defer loop.memoryContextMu.Unlock()
+	if len(memoryIDs) > 0 {
+		if loop.memoryContextIDs == nil {
+			loop.memoryContextIDs = make(map[string]struct{})
+		}
+		for _, id := range memoryIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				loop.memoryContextIDs[id] = struct{}{}
+			}
+		}
+	}
+	if len(coreIDs) > 0 {
+		if loop.memoryCoreContextIDs == nil {
+			loop.memoryCoreContextIDs = make(map[string]struct{})
+		}
+		for _, id := range coreIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				loop.memoryCoreContextIDs[id] = struct{}{}
+			}
+		}
+	}
+}
+
+func (loop *ReActLoop) contextMemoryIDsSnapshot() []string {
+	if loop == nil {
+		return nil
+	}
+	loop.memoryContextMu.Lock()
+	defer loop.memoryContextMu.Unlock()
+	return sortedStringSet(loop.memoryContextIDs)
+}
+
+func (loop *ReActLoop) contextCoreIDsSnapshot() []string {
+	if loop == nil {
+		return nil
+	}
+	loop.memoryContextMu.Lock()
+	defer loop.memoryContextMu.Unlock()
+	return sortedStringSet(loop.memoryCoreContextIDs)
+}
+
+func sortedStringSet(values map[string]struct{}) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(values))
+	for id := range values {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
@@ -7681,6 +7763,10 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		completedPayload["checkpoint_ids"] = append([]string(nil), result.CheckpointIDs...)
 		completedPayload["checkpoint_id"] = result.CheckpointIDs[len(result.CheckpointIDs)-1]
 	}
+	if result.MemoryRefresh != nil {
+		completedPayload["memory_refresh"] = result.MemoryRefresh
+		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
+	}
 	loop.emitRuntimeEvent("session_compact_completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
 	loop.clearContextLedger()
@@ -7837,6 +7923,10 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		if result.Usage.InputTotalTokens > 0 {
 			completedPayload["usage_input_total_tokens"] = result.Usage.InputTotalTokens
 		}
+	}
+	if result.MemoryRefresh != nil {
+		completedPayload["memory_refresh"] = result.MemoryRefresh
+		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
 	loop.emitRuntimeEvent(eventPrefix+".completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)

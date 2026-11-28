@@ -424,6 +424,13 @@ func (l *Leader) ensureDriving() {
 	// S2 修复：控制面创建/变更任务后唤醒本任期驱动（空闲期新任务即时可见）。
 	if l.opts.Service != nil {
 		l.opts.Service.SetDriverWaker(rt.RequestDrive)
+		// 手动「立即执行」只能由真正持有执行能力的运行时承接：具备
+		// HeadlessExecutor 的 Runtime 同时实现 NowRunner。仅 drain 的宿主
+		// 运行时不注册，接口如实回「当前进程不支持」而不是静默失败。
+		l.opts.Service.SetNowRunner(rt)
+		if l.opts.Logf != nil {
+			l.opts.Service.SetLogf(l.opts.Logf)
+		}
 	}
 	if runCtx == nil {
 		runCtx = context.Background()
@@ -443,8 +450,10 @@ func (l *Leader) stopDriving(reason string) {
 		return
 	}
 	if l.opts.Service != nil {
-		// 先清唤醒（避免对已停止的 Runtime 反复触发），再停止驱动。
+		// 先清唤醒（避免对已停止的 Runtime 反复触发），再停止驱动；同一任期
+		// 也不再承接手动执行（失任后执行能力随租约失效）。
 		l.opts.Service.SetDriverWaker(nil)
+		l.opts.Service.SetNowRunner(nil)
 	}
 	rt.Stop()
 	l.mu.Lock()

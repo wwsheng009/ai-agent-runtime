@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -34,6 +35,7 @@ func TestBuildFromRuntimeConfigWiresSharedMemoryRuntime(t *testing.T) {
 	cfg.Memory.Core.Rebuild = runtimecfg.MemoryCoreRebuildConfig{
 		MaxRecords: 24, MaxUsageRows: 120, TokenBudget: 900,
 	}
+	cfg.Memory.Maintenance.CaptureExtraction.JobTimeout = 42 * time.Second
 	manager := runtimechat.NewSessionManager(runtimechat.NewInMemoryStorage(), nil)
 	defer manager.Stop()
 	llmRuntime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "test-model"})
@@ -55,6 +57,7 @@ func TestBuildFromRuntimeConfigWiresSharedMemoryRuntime(t *testing.T) {
 	require.Equal(t, 24, rt.Config.CoreRebuildMaxRecords)
 	require.Equal(t, 120, rt.Config.CoreRebuildMaxUsageRows)
 	require.Equal(t, 900, rt.Config.CoreRebuildTokenBudget)
+	require.Equal(t, 42*time.Second, rt.Config.CaptureJobTimeout)
 	for i, kind := range []string{"task", "procedure", "reference"} {
 		candidate, err := rt.Store.InsertCandidate(context.Background(), memorystore.Candidate{
 			SessionID: "factory-budget-test", Kind: kind, Text: "candidate " + kind,
@@ -92,6 +95,7 @@ func TestBuildFromRuntimeConfigWiresMemoryStageProviders(t *testing.T) {
 	cfg.Memory.Dreaming.Provider = "dream-provider"
 	cfg.Memory.Dreaming.Model = "dream-model"
 	cfg.Memory.Dreaming.ReasoningEffort = "medium"
+	cfg.Memory.Dreaming.MaxTokens = 640
 
 	manager := runtimechat.NewSessionManager(runtimechat.NewInMemoryStorage(), nil)
 	defer manager.Stop()
@@ -134,6 +138,7 @@ func TestBuildFromRuntimeConfigWiresMemoryStageProviders(t *testing.T) {
 	require.Equal(t, "dream-provider", dreamAnalyzer.Config.DreamingProvider)
 	require.Equal(t, "dream-model", dreamAnalyzer.Config.DreamingModel)
 	require.Equal(t, "medium", dreamAnalyzer.Config.DreamingReasoningEffort)
+	require.Equal(t, 640, dreamAnalyzer.Config.DreamingMaxTokens)
 }
 
 func TestBuildFromRuntimeConfigConsolidationProviderFallsBackToExtraction(t *testing.T) {

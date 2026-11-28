@@ -39,7 +39,9 @@ const (
 	DefaultSearchLimit = 5
 	// DefaultInjectLimit is the default number of notes injected into context.
 	DefaultInjectLimit = 5
-	// DefaultTokenBudget approximates prompt tokens reserved for project memory.
+	// DefaultTokenBudget is the legacy balanced fallback used when no v2
+	// injection config is present. The v2 runtime supplies the larger
+	// MemoryInjectionConfig.EffectiveTokenBudget instead.
 	DefaultTokenBudget = 600
 )
 

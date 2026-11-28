@@ -62,6 +62,6 @@ func (h runtimeServerMemoryMaintenanceHost) RunConsolidation(ctx context.Context
 	if h.handler == nil {
 		return nil
 	}
-	_, err := h.handler.RunMemoryConsolidation(ctx)
+	_, err := h.handler.RunMemoryScheduledConsolidation(ctx)
 	return err
 }

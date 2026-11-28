@@ -188,7 +188,7 @@ func (s *Store) ListJobDiagnostics(ctx context.Context, f JobDiagnosticFilter) (
 		limit = 500
 	}
 	args = append(args, limit)
-	rows, err := db.QueryContext(ctx, `SELECT kind,id,job_key,COALESCE(session_id,''),status,priority,attempt,
+	rows, err := db.QueryContext(ctx, `SELECT kind,id,job_key,COALESCE(session_id,''),status,priority,attempt,max_attempts,
  COALESCE(created_at,''),COALESCE(available_at,''),COALESCE(lease_until,''),COALESCE(deadline_at,''),
  COALESCE(dead_letter_at,''),COALESCE(dead_letter_reason,''),COALESCE(last_error,'')
  FROM memory_jobs WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
@@ -199,7 +199,7 @@ func (s *Store) ListJobDiagnostics(ctx context.Context, f JobDiagnosticFilter) (
 	out := make([]JobDiagnostic, 0)
 	for rows.Next() {
 		var d JobDiagnostic
-		if err := rows.Scan(&d.Kind, &d.ID, &d.JobKey, &d.SessionID, &d.Status, &d.Priority, &d.Attempt,
+		if err := rows.Scan(&d.Kind, &d.ID, &d.JobKey, &d.SessionID, &d.Status, &d.Priority, &d.Attempt, &d.MaxAttempts,
 			&d.CreatedAt, &d.AvailableAt, &d.LeaseUntil, &d.TimeoutAt, &d.DeadLetterAt, &d.DeadLetterReason, &d.LastError); err != nil {
 			return nil, err
 		}
@@ -300,6 +300,19 @@ WHERE id=? AND tenant_id=? AND project_key=? AND status=? AND attempt=?
 		}
 		if err != nil {
 			return err
+		}
+		if action == "retry" && status == string(JobStatusDeadLetter) {
+			if _, err := s.reopenClosedDigestForJobTx(ctx, tx, id, reason, now); err != nil {
+				return err
+			}
+		}
+		if action == "dead_letter" {
+			// A receipt-backed extraction job and its digest are one convergence
+			// unit. Leaving the digest pending after an explicit dead-letter would
+			// keep a deterministic failure in every backlog and status view.
+			if _, err := s.closeDeadLetterDigestForJobTx(ctx, tx, id, reason, now); err != nil {
+				return err
+			}
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO memory_job_operator_audit(id,project_key,job_id,action,reason,previous_status,new_status,created_at) VALUES(?,?,?,?,?,?,?,?)`,
 			uuid.NewString(), s.cfg.ProjectKey, id, action, reason, status, next, now.Format(time.RFC3339Nano))

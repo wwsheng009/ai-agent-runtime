@@ -526,7 +526,9 @@ func buildLeadRunMeta(teamID, taskID string) *RunMeta {
 
 func buildSummaryFallback(teamID string, tasks []Task) string {
 	if len(tasks) == 0 {
-		return fmt.Sprintf("Team %s completed. No task summary available.", teamID)
+		// 不要在这里断言 "completed"：该分支也会用于 FAILED / 无任务的 Team，
+		// 断言成功状态会误导使用者。只陈述事实。
+		return fmt.Sprintf("Team %s finished, but no task summary is available (no tasks were recorded).", teamID)
 	}
 	lines := []string{fmt.Sprintf("Team %s summary:", teamID)}
 	for _, task := range tasks {

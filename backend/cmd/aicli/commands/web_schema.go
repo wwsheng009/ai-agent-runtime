@@ -93,6 +93,12 @@ const (
 	// 数据源与 `aicli knowledge status`、runtime-server 的
 	// GET /api/runtime/knowledge/status 同源同形（同一 knowledge.StatusReport）。
 	ChatWebAPIKnowledgePath = "/web/api/knowledge"
+	// ChatWebAPIMemoryPath 是本地 memory 观测面（只读）：
+	//   GET /web/api/memory[/status]  status + jobs + summary + backlog
+	//   GET /web/api/memory/backlog   只有失败/积压分类
+	//   GET /web/api/memory/recall    当前 session 的最近 recall traces
+	// 数据源与 /memory CLI 同源；mode=off 不打开/创建 v2 DB。
+	ChatWebAPIMemoryPath = "/web/api/memory"
 	// ChatWebAPIMCPsPath MCP 管理端点前缀（MCP 页签）：
 	//   GET/POST /web/api/mcps
 	//   POST     /web/api/mcps/reload

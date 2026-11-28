@@ -149,6 +149,24 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 			version INTEGER NOT NULL DEFAULT 1,
 			PRIMARY KEY (workflow, task_id)
 		);
+		CREATE TABLE team_definitions (
+			id TEXT PRIMARY KEY,
+			owner_id TEXT NOT NULL,
+			workspace_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			version INTEGER NOT NULL CHECK (version > 0),
+			config_json TEXT NOT NULL CHECK (json_valid(config_json)),
+			archived_at TEXT,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO team_definitions (
+			id, owner_id, workspace_id, name, description, version, config_json,
+			archived_at, created_at, updated_at
+		) VALUES
+			('legacy-active', 'owner-a', 'workspace-a', 'Active legacy', '', 2, '{}', NULL, '2026-06-21T00:00:00Z', '2026-06-21T00:00:00Z'),
+			('legacy-archived', 'owner-a', 'workspace-a', 'Archived legacy', '', 3, '{}', '2026-06-22T00:00:00Z', '2026-06-21T00:00:00Z', '2026-06-22T00:00:00Z');
 		INSERT INTO agent_control_task_records (
 			workflow, task_id, team_id, parent_task_id, assignee, session_id, agent_path,
 			title, summary, status, priority, created_at, updated_at, goal, inputs_json,
@@ -188,11 +206,37 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	require.True(t, sqliteColumnExists(t, store.db, "agent_control_task_records", "route_attempt"))
 	require.True(t, sqliteTableExists(t, store.db, "team_definitions"))
 	require.True(t, sqliteTableExists(t, store.db, "team_runs"))
+	require.True(t, sqliteTableExists(t, store.db, "team_profiles"))
+	require.True(t, sqliteTableExists(t, store.db, "team_profile_versions"))
+	require.True(t, sqliteTableExists(t, store.db, "team_workflows"))
+	require.True(t, sqliteTableExists(t, store.db, "team_workflow_versions"))
+	require.True(t, sqliteTableExists(t, store.db, "team_plans"))
+	require.True(t, sqliteTableExists(t, store.db, "team_plan_revisions"))
+	require.True(t, sqliteTableExists(t, store.db, "team_plan_idempotency"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_profiles", "published_version"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_idempotency_key_hash"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_request_digest"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_operation_id"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_operation_request_id"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_definitions", "status"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_definitions", "published_version"))
+	require.True(t, sqliteTableExists(t, store.db, "team_definition_versions"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_definition_versions", "resolved_workflow_json"))
 	var latestMigration int
 	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&latestMigration))
-	require.Equal(t, 27, latestMigration)
+	require.Equal(t, 34, latestMigration)
+	var activeStatus, archivedStatus string
+	var activePublishedVersion, archivedPublishedVersion sql.NullInt64
+	require.NoError(t, store.db.QueryRowContext(ctx, `
+		SELECT status, published_version FROM team_definitions WHERE id = 'legacy-active'
+	`).Scan(&activeStatus, &activePublishedVersion))
+	require.NoError(t, store.db.QueryRowContext(ctx, `
+		SELECT status, published_version FROM team_definitions WHERE id = 'legacy-archived'
+	`).Scan(&archivedStatus, &archivedPublishedVersion))
+	require.Equal(t, TeamDefinitionStatusDraft, activeStatus)
+	require.False(t, activePublishedVersion.Valid)
+	require.Equal(t, TeamDefinitionStatusArchived, archivedStatus)
+	require.False(t, archivedPublishedVersion.Valid)
 
 	legacy, err := store.GetTask(ctx, "legacy-task")
 	require.NoError(t, err)

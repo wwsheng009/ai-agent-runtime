@@ -86,6 +86,7 @@ type maintenanceSchedule struct {
 	lifecycleEnabled           bool
 	freshnessEnabled           bool
 	turnDigestEnabled          bool
+	rollupRecoveryEnabled      bool
 	turnThresholdEnabled       bool
 	captureEnabled             bool
 	startupRecovery            bool
@@ -128,6 +129,8 @@ func deriveMaintenanceSchedule(opts MaintenanceOptions) maintenanceSchedule {
 		result.freshnessInterval = 24 * time.Hour
 	}
 	result.turnDigestEnabled = generation.Enabled && generation.TurnDigest.Enabled
+	result.rollupRecoveryEnabled = result.turnDigestEnabled &&
+		rt.Config.TurnDigestWindowSummaryEnabled
 	captureExtraction := cfg.Memory.Maintenance.CaptureExtraction
 	result.turnThresholdEnabled = generation.Enabled && generation.TurnDigest.Enabled &&
 		captureExtraction.Enabled && trigger == string(memoryruntime.TriggerTurnThreshold)
@@ -345,7 +348,7 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 	}
 	if cfg.captureStartupWorker {
 		if !runStage("capture_extraction_recovery", func(stageCtx context.Context) error {
-			_, err := rt.RunPendingTurnCaptureReceiptsBounded(
+			_, err := rt.RunDueCaptureJobsBounded(
 				stageCtx, memoryruntime.TriggerStartup, cfg.captureExtractionBatchSize,
 			)
 			return err
@@ -359,6 +362,22 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 		// that has a canonical capture receipt.
 		if !runStage("legacy_phase1_recovery", func(stageCtx context.Context) error {
 			_, err := rt.RecoverPendingPhase1(stageCtx, memoryruntime.TriggerStartup)
+			return err
+		}) {
+			return
+		}
+	}
+	if cfg.rollupRecoveryEnabled {
+		if !runStage("rollup_recovery", func(stageCtx context.Context) error {
+			_, err := rt.RecoverPendingRollups(stageCtx, maintenanceRollupTrigger(cfg))
+			return err
+		}) {
+			return
+		}
+	}
+	if cfg.turnDigestEnabled {
+		if !runStage("dead_letter_digest_convergence", func(stageCtx context.Context) error {
+			_, err := rt.Store.ConvergeDeadLetterDigests(stageCtx, rt.Config.TurnDigestMaxDigestsPerRun)
 			return err
 		}) {
 			return
@@ -458,7 +477,7 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			}
 			if cfg.idleEnabled {
 				if !runStage("capture_extraction", func(stageCtx context.Context) error {
-					_, err := rt.RunPendingTurnCaptureReceiptsBounded(
+					_, err := rt.RunDueCaptureJobsBounded(
 						stageCtx, memoryruntime.TriggerIdle, cfg.captureExtractionBatchSize,
 					)
 					return err
@@ -476,7 +495,7 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			}
 			if cfg.periodicCaptureExtraction && !cfg.idleEnabled {
 				if !runStage("capture_extraction_maintenance", func(stageCtx context.Context) error {
-					_, err := rt.RunPendingTurnCaptureReceiptsBounded(
+					_, err := rt.RunDueCaptureJobsBounded(
 						stageCtx, memoryruntime.TriggerSessionEnd, cfg.captureExtractionBatchSize,
 					)
 					return err
@@ -484,7 +503,21 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 					return
 				}
 			}
+			if cfg.rollupRecoveryEnabled {
+				if !runStage("rollup_recovery", func(stageCtx context.Context) error {
+					_, err := rt.RecoverPendingRollups(stageCtx, maintenanceRollupTrigger(cfg))
+					return err
+				}) {
+					return
+				}
+			}
 			if cfg.turnDigestEnabled {
+				if !runStage("dead_letter_digest_convergence", func(stageCtx context.Context) error {
+					_, err := rt.Store.ConvergeDeadLetterDigests(stageCtx, rt.Config.TurnDigestMaxDigestsPerRun)
+					return err
+				}) {
+					return
+				}
 				if !runStage("turn_digest_retention", func(stageCtx context.Context) error {
 					_, err := rt.PruneTurnDigests(stageCtx)
 					return err
@@ -531,6 +564,13 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			}
 		}
 	}
+}
+
+func maintenanceRollupTrigger(cfg maintenanceSchedule) memoryruntime.Trigger {
+	if cfg.idleEnabled {
+		return memoryruntime.TriggerIdle
+	}
+	return memoryruntime.TriggerStartup
 }
 
 func executeMaintenanceStage(ctx context.Context, fn func(context.Context) error) (err error) {

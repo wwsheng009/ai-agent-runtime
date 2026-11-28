@@ -162,6 +162,91 @@ func TestSelectForInjectV2ExplicitZeroCategoryBudgetBlocksMatchingCandidate(t *t
 	require.LessOrEqual(t, selection.TokenEstimate, 200)
 }
 
+func TestSelectForInjectV2StableSummaryIsNotCappedByRetrievedCategory(t *testing.T) {
+	ctx := context.Background()
+	store, err := New(Config{
+		Root: t.TempDir(), Mode: "on", ProjectKey: "summary-stable-budget",
+		InjectionMode: "summary", PinnedBudgetRatio: 0.2,
+		CategoryBudgets: InjectionCategoryBudgets{
+			Core: 0.20, Task: 0.15, Retrieved: 0.40,
+			Procedure: 0.15, Reference: 0.10,
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+	source := seedActiveDerivedMemory(t, store, "stable summary source", "decision")
+	summaryText := strings.Repeat("stable summary evidence ", 30)
+	for EstimateTokens(summaryText) <= 160 {
+		summaryText += "stable summary evidence "
+	}
+	summaryCost := EstimateTokens(summaryText)
+	// 400 total gives retrieved a 160-token cap. The stable summary must use
+	// stable/summary budget, not the retrieved recall category.
+	require.Greater(t, summaryCost, 160)
+	require.LessOrEqual(t, summaryCost, 320)
+	require.NoError(t, store.createSummary(ctx, Summary{
+		Revision: 1, Text: summaryText,
+	}, []string{source.ID}))
+
+	selection, err := store.SelectForInjectV2(InjectOptions{
+		Limit: 5, TokenBudget: 400, SkipTrace: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, selection.Summary)
+	require.Equal(t, summaryText, selection.Summary.Text)
+	require.Zero(t, selection.CategoryUsed[InjectionCategoryRetrieved],
+		"stable summary must not consume the retrieved recall category")
+	require.Equal(t, summaryCost, selection.TokenEstimate)
+	for _, dropped := range selection.Dropped {
+		require.NotEqual(t, selection.Summary.ID, dropped.ID,
+			"stable summary must not be dropped by a category budget")
+	}
+}
+
+func TestSelectForInjectV2TruncatesOversizedSummaryInsteadOfDropping(t *testing.T) {
+	ctx := context.Background()
+	store, err := New(Config{
+		Root: t.TempDir(), Mode: "on", ProjectKey: "summary-truncation",
+		InjectionMode: "hybrid", PinnedBudgetRatio: 0.2,
+		CategoryBudgets: InjectionCategoryBudgets{
+			Core: 0.20, Task: 0.15, Retrieved: 0.40,
+			Procedure: 0.15, Reference: 0.10,
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+	source := seedActiveDerivedMemory(t, store, "stable summary source", "decision")
+	summaryText := strings.Repeat("stable summary evidence ", 30)
+	for EstimateTokens(summaryText) <= 100 {
+		summaryText += "stable summary evidence "
+	}
+	originalTokens := EstimateTokens(summaryText)
+	require.Greater(t, originalTokens, 100)
+	require.NoError(t, store.createSummary(ctx, Summary{
+		Revision: 1, Text: summaryText,
+	}, []string{source.ID}))
+
+	selection, err := store.SelectForInjectV2(InjectOptions{
+		Limit: 5, TokenBudget: 200, SkipTrace: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, selection.Summary, "oversized summary must be truncated, not dropped")
+	require.True(t, selection.SummaryTruncated)
+	require.Equal(t, originalTokens, selection.SummaryOriginalTokens)
+	require.Less(t, selection.Summary.TokenEstimate, originalTokens)
+	require.LessOrEqual(t, selection.Summary.TokenEstimate, 100,
+		"hybrid summary cap is 50% of the total injection budget")
+	require.LessOrEqual(t, selection.TokenEstimate, 200)
+	require.NotEqual(t, summaryText, selection.Summary.Text)
+	require.Contains(t, selection.Summary.Text, "…")
+	for _, dropped := range selection.Dropped {
+		require.NotEqual(t, selection.Summary.ID, dropped.ID,
+			"summary must not be reported as dropped after successful truncation")
+	}
+}
+
 func TestPrioritizeRecallCandidatesPreservesDeclaredPruningOrder(t *testing.T) {
 	records := []Record{
 		{Kind: "reference"},

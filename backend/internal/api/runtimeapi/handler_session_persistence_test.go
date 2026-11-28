@@ -213,6 +213,59 @@ func TestRuntimeStatusSnapshotIncludesSessionPersistence(t *testing.T) {
 	if _, ok := persistence["checkpoint_enabled"]; !ok {
 		t.Fatalf("expected checkpoint_enabled in persistence snapshot: %#v", persistence)
 	}
+	// 有显式持久化路径时不得被标成内存态。
+	if persistence["team_store_in_memory"] != false {
+		t.Fatalf("expected team store to be durable when defaultPersistence=file, got %#v", persistence["team_store_in_memory"])
+	}
+	if persistence["agent_control_store_in_memory"] != false {
+		t.Fatalf("expected agent control store to be durable, got %#v", persistence["agent_control_store_in_memory"])
+	}
+}
+
+func TestSessionPersistenceSnapshotFlagsInMemoryTeamStores(t *testing.T) {
+	// P0-4 回归：server 模式 + defaultPersistence=memory（默认）时 Team /
+	// AgentControl store 没有落盘路径，health 必须显式标出「内存态」，
+	// 而不是只留一个肉眼无法判断的空字符串。
+	root := t.TempDir()
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Sessions.Dir = filepath.Join(root, "sessions")
+	cfg.SessionRuntime.DefaultPersistence = "memory"
+	handler := NewHandler(nil, nil, nil)
+	handler.runtimeConfig = cfg
+	handler.runtimeConfigFile = filepath.Join(root, "runtime.yaml")
+
+	persistence := handler.sessionPersistenceSnapshot()
+
+	if persistence["team_store_path"] != "" {
+		t.Fatalf("expected empty team store path in memory mode, got %#v", persistence["team_store_path"])
+	}
+	if persistence["team_store_in_memory"] != true {
+		t.Fatalf("expected team_store_in_memory=true, got %#v", persistence["team_store_in_memory"])
+	}
+	if persistence["agent_control_store_in_memory"] != true {
+		t.Fatalf("expected agent_control_store_in_memory=true, got %#v", persistence["agent_control_store_in_memory"])
+	}
+}
+
+func TestSessionPersistenceSnapshotExplicitTeamPathClearsInMemoryFlag(t *testing.T) {
+	root := t.TempDir()
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Sessions.Dir = filepath.Join(root, "sessions")
+	cfg.SessionRuntime.DefaultPersistence = "memory"
+	cfg.Team.StorePath = filepath.Join(root, "data", "team_store.sqlite")
+	cfg.AgentControl.StorePath = filepath.Join(root, "data", "agent_control.sqlite")
+	handler := NewHandler(nil, nil, nil)
+	handler.runtimeConfig = cfg
+	handler.runtimeConfigFile = filepath.Join(root, "runtime.yaml")
+
+	persistence := handler.sessionPersistenceSnapshot()
+
+	if persistence["team_store_in_memory"] != false {
+		t.Fatalf("explicit team store path must clear the in-memory flag, got %#v", persistence["team_store_in_memory"])
+	}
+	if persistence["agent_control_store_in_memory"] != false {
+		t.Fatalf("explicit agent control path must clear the in-memory flag, got %#v", persistence["agent_control_store_in_memory"])
+	}
 }
 
 func TestRuntimeServerHandlerReadsSharedRuntimeEventsFromConfig(t *testing.T) {

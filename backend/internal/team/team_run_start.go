@@ -20,6 +20,7 @@ import (
 type teamRunStartConfig struct {
 	Strategy      string                  `json:"strategy,omitempty"`
 	LeadSessionID string                  `json:"lead_session_id,omitempty"`
+	Instructions  string                  `json:"instructions,omitempty"`
 	MaxTeammates  int                     `json:"max_teammates,omitempty"`
 	MaxWriters    int                     `json:"max_writers,omitempty"`
 	Members       []teamRunMemberSpec     `json:"members,omitempty"`
@@ -43,6 +44,7 @@ type teamRunTaskSpec struct {
 	ParentTaskID        string   `json:"parent_task_id,omitempty"`
 	Title               string   `json:"title,omitempty"`
 	Goal                string   `json:"goal,omitempty"`
+	Constraints         []string `json:"constraints,omitempty"`
 	Difficulty          string   `json:"difficulty,omitempty"`
 	DifficultyRationale string   `json:"difficulty_rationale,omitempty"`
 	TaskType            string   `json:"task_type,omitempty"`
@@ -51,6 +53,7 @@ type teamRunTaskSpec struct {
 	ReadPaths           []string `json:"read_paths,omitempty"`
 	WritePaths          []string `json:"write_paths,omitempty"`
 	Deliverables        []string `json:"deliverables,omitempty"`
+	Verification        []string `json:"verification,omitempty"`
 	Priority            int      `json:"priority,omitempty"`
 	Assignee            string   `json:"assignee,omitempty"`
 	Status              string   `json:"status,omitempty"`
@@ -83,6 +86,78 @@ func deterministicTeamRunID(runID string) string {
 func deterministicTeamRunProjectionID(prefix, runID, reference string, index int) string {
 	seed := fmt.Sprintf("team-run-projection\x00%s\x00%s\x00%d", strings.TrimSpace(runID), strings.TrimSpace(reference), index)
 	return prefix + digestTeamResource([]byte(seed))[:32]
+}
+
+// deterministicTeamRunStartOperationID derives a stable, non-secret
+// operation identifier from the owner/run-scoped idempotency digest. Start is
+// synchronous today, so the operation is completed before the store returns;
+// persisting this ID lets a replay recover the same completed action without
+// pretending that the Run itself is terminal.
+func deterministicTeamRunStartOperationID(startKeyHash string) string {
+	return "op_" + strings.TrimSpace(startKeyHash)
+}
+
+// recoverTeamRunStartOperationRequestIDTx repairs the additive correlation
+// column for a Run that was started before that column was introduced. The
+// durable Start event is the source of truth; a replay must never substitute
+// the current request ID for the original operation request ID.
+func recoverTeamRunStartOperationRequestIDTx(ctx context.Context, tx *sql.Tx, run *TeamRun) error {
+	if run == nil ||
+		strings.TrimSpace(run.StartOperationID) == "" ||
+		strings.TrimSpace(run.StartOperationRequestID) != "" ||
+		strings.TrimSpace(run.LegacyTeamID) == "" {
+		return nil
+	}
+
+	var eventsTableExists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM sqlite_master
+			WHERE type = 'table' AND name = 'team_events'
+		)
+	`).Scan(&eventsTableExists); err != nil {
+		return fmt.Errorf("check Team Run Start event table: %w", err)
+	}
+	if !eventsTableExists {
+		return nil
+	}
+
+	var payloadJSON string
+	err := tx.QueryRowContext(ctx, `
+		SELECT payload_json
+		FROM team_events
+		WHERE team_id = ? AND type = 'team.run.started'
+		ORDER BY seq DESC
+		LIMIT 1
+	`, run.LegacyTeamID).Scan(&payloadJSON)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return fmt.Errorf("load Team Run Start operation event: %w", err)
+	}
+
+	var payload struct {
+		OperationID string `json:"operation_id"`
+		RequestID   string `json:"request_id"`
+	}
+	if err := json.Unmarshal([]byte(payloadJSON), &payload); err != nil {
+		return fmt.Errorf("decode Team Run Start operation event: %w", err)
+	}
+	if strings.TrimSpace(payload.OperationID) != strings.TrimSpace(run.StartOperationID) ||
+		strings.TrimSpace(payload.RequestID) == "" {
+		return nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE team_runs
+		SET start_operation_request_id = ?
+		WHERE id = ? AND owner_id = ? AND workspace_id = ? AND start_operation_request_id = ''
+	`, strings.TrimSpace(payload.RequestID), run.ID, run.OwnerID, run.WorkspaceID); err != nil {
+		return fmt.Errorf("backfill Team Run Start operation request id: %w", err)
+	}
+	run.StartOperationRequestID = strings.TrimSpace(payload.RequestID)
+	return nil
 }
 
 func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now time.Time) (*teamRunProjection, error) {
@@ -522,6 +597,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 		return nil, fmt.Errorf("encode Team Run Start request digest: %w", err)
 	}
 	requestDigest := digestTeamResource(requestBytes)
+	operationID := deterministicTeamRunStartOperationID(startKeyHash)
 
 	var started *TeamRun
 	wakeEvents := make([]agentcontrol.WakeEvent, 0, 8)
@@ -543,6 +619,19 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			if current.StartRequestDigest != requestDigest {
 				return ErrTeamRunStartIdempotencyConflict
 			}
+			if strings.TrimSpace(current.StartOperationID) == "" {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE team_runs
+					SET start_operation_id = ?
+					WHERE id = ? AND owner_id = ? AND workspace_id = ?
+				`, operationID, current.ID, ownerID, workspaceID); err != nil {
+					return fmt.Errorf("backfill Team Run Start operation id: %w", err)
+				}
+				current.StartOperationID = operationID
+			}
+			if err := recoverTeamRunStartOperationRequestIDTx(ctx, tx, current); err != nil {
+				return err
+			}
 			started = current
 			return nil
 		}
@@ -561,6 +650,9 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 		if err != nil {
 			return err
 		}
+		// Verify bound sessions still exist before any write: otherwise Start
+		// consumes the draft and only then fails each task with SESSION_NOT_FOUND.
+		s.applySessionLivenessFindings(ctx, projection)
 		if blockers := teamRunProjectionBlockers(projection.Findings); len(blockers) > 0 {
 			return &TeamRunPreflightBlockedError{Findings: blockers}
 		}
@@ -653,6 +745,8 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			Payload: map[string]interface{}{
 				"run_id":           current.ID,
 				"legacy_team_id":   projection.Team.ID,
+				"operation_id":     operationID,
+				"request_id":       requestID,
 				"previous_version": current.Version,
 				"version":          current.Version + 1,
 				"status":           "active",
@@ -669,10 +763,12 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			UPDATE team_runs
 			SET legacy_team_id = ?, status = ?, phase = ?, compatibility_mode = ?, version = version + 1,
 				event_seq = ?, summary_state = ?, start_idempotency_key_hash = ?, start_request_digest = ?,
+				start_operation_id = ?, start_operation_request_id = ?,
 				started_at = ?
 			WHERE id = ? AND owner_id = ? AND workspace_id = ? AND version = ?
 			`, projection.Team.ID, "active", "running", TeamRunCompatibilityLegacyTeamView, startSeq,
-			TeamRunSummaryPending, startKeyHash, requestDigest, formatTime(projection.Team.UpdatedAt),
+			TeamRunSummaryPending, startKeyHash, requestDigest, operationID, requestID,
+			formatTime(projection.Team.UpdatedAt),
 			current.ID, ownerID, workspaceID, request.ExpectedVersion)
 		if err != nil {
 			return fmt.Errorf("update Team Run Start state: %w", err)
@@ -778,6 +874,9 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 		finalizeTeamRunPreflightReport(report)
 		return report, nil
 	}
+	// Report dead session bindings here so the UI can block Start instead of
+	// letting the operator discover them through a failed terminal Run.
+	s.applySessionLivenessFindings(ctx, projection)
 	for _, finding := range projection.Findings {
 		add(finding)
 	}

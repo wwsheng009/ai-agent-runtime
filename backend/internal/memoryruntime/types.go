@@ -69,6 +69,7 @@ type Config struct {
 	CitationEnabled           bool
 	ExposureSampling          float64
 	Lease                     time.Duration
+	CaptureJobTimeout         time.Duration
 	WorkerID                  string
 	ExtractionModel           string
 	ExtractionProvider        string
@@ -80,6 +81,7 @@ type Config struct {
 	DreamingModel                string
 	DreamingProvider             string
 	DreamingReasoningEffort      string
+	DreamingMaxTokens            int
 	WindowSummaryReasoningEffort string
 	Summarizer                   ProjectSummaryGenerator
 
@@ -171,6 +173,9 @@ func (c Config) normalized() Config {
 	if c.Lease <= 0 {
 		c.Lease = 5 * time.Minute
 	}
+	if c.CaptureJobTimeout <= 0 {
+		c.CaptureJobTimeout = 90 * time.Second
+	}
 	if c.MinIdle <= 0 {
 		c.MinIdle = 6 * time.Hour
 	}
@@ -212,6 +217,12 @@ func (c Config) normalized() Config {
 	}
 	if c.TurnDigestWindowRetentionDays <= 0 {
 		c.TurnDigestWindowRetentionDays = 30
+	}
+	if c.DreamingMaxTokens <= 0 {
+		c.DreamingMaxTokens = 800
+	}
+	if c.DreamingMaxTokens > 4000 {
+		c.DreamingMaxTokens = 4000
 	}
 	if c.FreshnessRevalidateBatchSize <= 0 {
 		c.FreshnessRevalidateBatchSize = 50
@@ -454,4 +465,12 @@ type ConsolidationResult struct {
 	Rebuilt       int
 	RebuildJobs   int
 	OpenQuestions int
+	// Status is succeeded, skipped, dead_letter, or pending for diagnostics.
+	// A skipped result always carries SkippedReason and the stable JobKey.
+	Status        string
+	SkippedReason string
+	JobID         string
+	JobKey        string
+	Watermark     string
+	Forced        bool
 }

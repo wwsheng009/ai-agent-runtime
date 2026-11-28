@@ -7,6 +7,21 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 )
 
+// RecoverPendingRollups drains L1-only work that extraction discovery cannot
+// see: digests already committed as done whose rollup status is still pending
+// or failed. This is the crash-recovery path for capture-backed sessions,
+// where extraction can complete after the receipt handoff but the process may
+// stop before the L1 window is created. Jobs and window watermarks keep the
+// operation idempotent; the trigger still applies the normal eligibility and
+// idle/terminal-session gates.
+func (r *Runtime) RecoverPendingRollups(ctx context.Context, trigger Trigger) (RunResult, error) {
+	result := RunResult{Trigger: trigger}
+	if err := r.recoverPendingRollups(ctx, trigger, "", nil, &result); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 func (r *Runtime) pendingDigestSessions(ctx context.Context, onlySession string, limit int) ([]memorystore.TurnDigestSession, error) {
 	onlySession = strings.TrimSpace(onlySession)
 	if onlySession == "" {

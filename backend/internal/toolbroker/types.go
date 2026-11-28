@@ -222,6 +222,56 @@ type SpawnTeamPreflightResult struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
+// ExecutorAvailability is the execution-side readiness probe a host supplies to
+// team_spawn. Durable=false means the team store has no shared backend and/or no
+// AgentControl registry exists, so no worker can register for or pick up the
+// spawned tasks.
+type ExecutorAvailability struct {
+	// Durable reports whether the Team store itself survives the process.
+	Durable bool `json:"durable"`
+	// RegistryAvailable reports whether an AgentControl registry store exists,
+	// i.e. whether any executor could be registered at all.
+	RegistryAvailable bool `json:"registry_available"`
+	// Reason is a short operator-facing explanation when the executor side is
+	// not usable; empty when everything is fine.
+	Reason string `json:"reason,omitempty"`
+}
+
+// Ready reports whether a spawned task could actually be dispatched.
+func (a ExecutorAvailability) Ready() bool {
+	return a.Durable && a.RegistryAvailable
+}
+
+// ReasonText returns the operator-facing explanation for an unusable executor
+// side, synthesising a specific one when the host supplied no reason. It is
+// empty when the executor side is usable, so callers can branch on emptiness.
+func (a ExecutorAvailability) ReasonText() string {
+	if a.Ready() {
+		return ""
+	}
+	if reason := strings.TrimSpace(a.Reason); reason != "" {
+		return reason
+	}
+	switch {
+	case !a.Durable && !a.RegistryAvailable:
+		return "team store is not durable (in-process memory) and no AgentControl registry store is configured, so no worker can pick up the created tasks"
+	case !a.Durable:
+		return "team store is not durable (in-process memory), so the created tasks cannot be observed or dispatched by another process"
+	default:
+		return "no AgentControl registry store is configured, so no worker can register for the created tasks"
+	}
+}
+
+// NextAction renders a caller-facing recovery hint for an unusable executor
+// side. fallsBack is used when the host supplied a specific reason.
+func (a ExecutorAvailability) NextAction(fallsBack string) string {
+	reason := a.ReasonText()
+	if reason == "" {
+		return fallsBack
+	}
+	return reason + "; configure an explicit team/agentControl storePath (or enable sessionRuntime.defaultPersistence=file) and restart the runtime host"
+}
+
 // SpawnTeamStartResult distinguishes an explicit auto-start request from the
 // host's lifecycle-sync trigger. A trigger is not proof that a worker session
 // is ready or has begun executing.

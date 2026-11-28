@@ -496,6 +496,90 @@ func buildChatMemoryJobsSummaryDocument(jobs []memorystore.MemoryJob, summary *m
 	return textLinesDocument(lines)
 }
 
+func buildChatMemoryBacklogDocument(report memoryruntime.MemoryBacklogReport) render.Document {
+	lines := []string{report.SummaryLine()}
+	appendBacklogCounts := func(label string, counts map[string]int) {
+		keys := make([]string, 0, len(counts))
+		for key := range counts {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			lines = append(lines, fmt.Sprintf("%s=%s count=%d", label, key, counts[key]))
+		}
+	}
+	appendBacklogCounts("class", report.ByClass)
+	appendBacklogCounts("status", report.ByStatus)
+	appendBacklogCounts("kind", report.ByKind)
+	if len(report.Items) == 0 {
+		lines = append(lines, "backlog items: （无）")
+		return textLinesDocument(lines)
+	}
+	lines = append(lines, "backlog items (bounded):")
+	for _, item := range report.Items {
+		lines = append(lines, fmt.Sprintf(
+			"%s kind=%s status=%s class=%s action=%s attempt=%d/%d retryable=%t dead_letter=%t",
+			item.JobID, item.Kind, item.Status, item.Class, item.SuggestedAction,
+			item.Attempt, item.MaxAttempts, item.Retryable, item.DeadLetter,
+		))
+	}
+	return textLinesDocument(lines)
+}
+
+func buildChatMemoryBacklogRecoveryDocument(result memoryruntime.BacklogRecoveryResult) render.Document {
+	mode := "dry-run"
+	if result.Apply {
+		mode = "apply"
+	}
+	classLabel := string(result.Class)
+	if classLabel == "" {
+		classLabel = "all"
+	}
+	lines := []string{fmt.Sprintf(
+		"memory backlog recovery (%s): mode=%s class=%s limit=%d scanned=%d eligible=%d applied=%d failed=%d",
+		mode, result.Mode, classLabel, result.Limit,
+		result.Scanned, result.Eligible, result.Applied, result.Failed,
+	)}
+	classKeys := make([]string, 0, len(result.ByClass))
+	for class := range result.ByClass {
+		classKeys = append(classKeys, class)
+	}
+	sort.Strings(classKeys)
+	for _, class := range classKeys {
+		lines = append(lines, fmt.Sprintf("class=%s count=%d", class, result.ByClass[class]))
+	}
+	if !result.Apply {
+		lines = append(lines, "dry-run: no jobs changed; re-run with --apply --yes after review")
+	}
+	for _, item := range result.Items {
+		lines = append(lines, fmt.Sprintf(
+			"%s kind=%s status=%s class=%s action=%s attempt=%d/%d",
+			item.JobID, item.Kind, item.Status, item.Class, item.SuggestedAction,
+			item.Attempt, item.MaxAttempts,
+		))
+	}
+	return textLinesDocument(lines)
+}
+
+func buildChatMemoryBackfillDocument(result memoryruntime.LegacyBackfillResult) render.Document {
+	mode := "dry-run"
+	if result.Apply {
+		mode = "apply"
+	}
+	lines := []string{fmt.Sprintf(
+		"legacy session backfill (%s): limit=%d examined=%d eligible=%d capture_backed=%d skipped=%d processed=%d candidates=%d failed=%d",
+		mode, result.Limit, result.Examined, result.Eligible, result.CaptureBacked,
+		result.Skipped, result.Processed, result.Candidates, result.Failed,
+	)}
+	if !result.Apply {
+		lines = append(lines, "dry-run: no historical session was extracted; re-run with --apply --yes")
+	}
+	for _, errText := range result.Errors {
+		lines = append(lines, "error: "+errText)
+	}
+	return textLinesDocument(lines)
+}
+
 func appendJobCountGroupLines(lines *[]string, dimension string, groups memorystore.JobCountGroups) {
 	keys := make([]string, 0, len(groups.Counts))
 	for key := range groups.Counts {

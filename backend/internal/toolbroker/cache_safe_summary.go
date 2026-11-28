@@ -39,6 +39,8 @@ func spawnTeamCacheSafeSummary(result SpawnTeamResult) string {
 		switch strings.TrimSpace(result.StartResult.Status) {
 		case "lifecycle_sync_requested":
 			parts = append(parts, "The host Team lifecycle sync was requested; worker readiness/execution has not been verified.")
+		case "blocked_no_executor":
+			parts = append(parts, "Background execution was requested but BLOCKED: the execution side is unavailable, so these tasks cannot be dispatched and will stay ready until a durable team/agentControl store is configured.")
 		case "unavailable":
 			parts = append(parts, "Background execution was requested but no Team lifecycle host was available.")
 		default:
@@ -46,6 +48,9 @@ func spawnTeamCacheSafeSummary(result SpawnTeamResult) string {
 		}
 	} else {
 		parts = append(parts, "Background execution was not requested.")
+	}
+	if next := strings.TrimSpace(result.StartResult.NextAction); next != "" {
+		parts = append(parts, "Next action: "+truncateCacheSafeSummary(next, 320)+".")
 	}
 	if result.Preflight.Status != "" {
 		parts = append(parts, fmt.Sprintf(
@@ -97,6 +102,13 @@ func waitTeamCacheSafeSummary(result WaitTeamResult) string {
 	// summary must carry the same pending/terminal view the structured payload
 	// returns, so a cached or compacted result cannot hide pending tasks.
 	if len(result.Obligations) > 0 {
+		// 口径统一（P0-3）：这里必须与 /api/runtime/health 的 team_tasks 分档同源，
+		// 否则同一批任务在 team_wait 里显示「2 pending」、在 health 里显示
+		// 「ready=2, pending=0」，读起来像两件事。先给出 ready/running 真值，
+		// 再补总量口径；ready 不等于「正在运行」。
+		if states := teamTaskStateBreakdown(result.Obligations); states != "" {
+			lines = append(lines, "Task states: "+states+".")
+		}
 		lines = append(lines, fmt.Sprintf(
 			"Task ledger: %d rows, %d pending, %d terminal.",
 			len(result.Obligations), result.PendingCount, result.TerminalCount,
@@ -129,6 +141,37 @@ func waitTeamCacheSafeSummary(result WaitTeamResult) string {
 		))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// teamTaskStateBreakdown renders the team-task ledger in the same buckets
+// /api/runtime/health exposes (ready / running / pending / blocked / done /
+// failed / cancelled). Only non-zero buckets are printed, so a ready-only team
+// reads as "ready=2" instead of being summarised as "running".
+//
+// It returns "" when no obligation carries a recognisable state, so callers do
+// not print an empty "Task states: ." line.
+func teamTaskStateBreakdown(obligations []AgentWaitObligation) string {
+	order := []string{"ready", "running", "pending", "blocked", "done", "failed", "cancelled"}
+	counts := make(map[string]int, len(order))
+	recognised := 0
+	for _, obligation := range obligations {
+		state := strings.ToLower(strings.TrimSpace(obligation.State))
+		if state == "" {
+			continue
+		}
+		counts[state]++
+		recognised++
+	}
+	if recognised == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(order))
+	for _, state := range order {
+		if counts[state] > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", state, counts[state]))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func sendTeamMessageCacheSafeSummary(result SendTeamMessageResult) string {

@@ -388,18 +388,23 @@ type Candidate struct {
 }
 
 type Selection struct {
-	Summary        *Summary
-	Core           *CoreMemory
-	Stable         []Record
-	Recall         []Record
-	Revision       int64
-	TokenEstimate  int
-	CategoryBudget map[string]int `json:"category_budget,omitempty"`
-	CategoryUsed   map[string]int `json:"category_used,omitempty"`
-	IDs            []string
-	Dropped        []DroppedRecord
-	CandidateCount int
-	FilteredCount  int
+	Summary *Summary
+	// SummaryTruncated reports that the stable summary was fitted into the
+	// current injection cap instead of being dropped. SummaryOriginalTokens is
+	// the pre-fit estimate.
+	SummaryTruncated      bool `json:"summary_truncated,omitempty"`
+	SummaryOriginalTokens int  `json:"summary_original_tokens,omitempty"`
+	Core                  *CoreMemory
+	Stable                []Record
+	Recall                []Record
+	Revision              int64
+	TokenEstimate         int
+	CategoryBudget        map[string]int `json:"category_budget,omitempty"`
+	CategoryUsed          map[string]int `json:"category_used,omitempty"`
+	IDs                   []string
+	Dropped               []DroppedRecord
+	CandidateCount        int
+	FilteredCount         int
 }
 
 type RecordFilter struct {
@@ -495,6 +500,7 @@ type JobDiagnostic struct {
 	Status           string `json:"status"`
 	Priority         int    `json:"priority"`
 	Attempt          int    `json:"attempt"`
+	MaxAttempts      int    `json:"max_attempts"`
 	CreatedAt        string `json:"created_at,omitempty"`
 	AvailableAt      string `json:"available_at,omitempty"`
 	LeaseUntil       string `json:"lease_until,omitempty"`

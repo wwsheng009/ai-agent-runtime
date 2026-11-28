@@ -142,6 +142,16 @@ type Broker struct {
 	TeamDispatcher       TeamMailboxDispatcher
 	TeamEvents           *team.TeamEventBus
 	TeamLifecycleChanged func()
+	// ExecutorProbe reports whether the execution side can actually dispatch a
+	// team task: durable=true means an AgentControl registry store exists that
+	// workers can be registered in and dispatched from. It is a provider, not a
+	// snapshot, so a late store attach/detach is observed on the next spawn.
+	//
+	// P0-2: without it, team_spawn happily returned created_team=true +
+	// auto_started=true while team_tasks stayed ready forever (no worker could
+	// ever pick them up), so callers had no way to tell "queued" from "dead".
+	// nil keeps the historical behaviour (no executor preflight).
+	ExecutorProbe func() ExecutorAvailability
 	// ExecutionSupervisor registers durable execution runs for spawned child
 	// sessions (P3). Optional: nil keeps spawn behavior unchanged.
 	ExecutionSupervisor *supervision.ExecutionSupervisor
@@ -1220,7 +1230,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"after_seq": map[string]interface{}{
 						"type":        "integer",
-						"description": "Only include persisted team events after this Team-local sequence. On continuation, pass the previous result's next_cursor; latest_seq is a high-water mark and may skip events if used here.",
+						"description": "Non-negative Team-local sequence; only include persisted team events after it. On continuation, pass the previous result's next_cursor; latest_seq is a high-water mark and may skip events if used here.",
 					},
 					"timeout_ms": map[string]interface{}{
 						"type":        "integer",
@@ -3544,11 +3554,25 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			Requested: autoStart,
 			Status:    "not_requested",
 		}
+		// P0-2：先问执行侧是否真的可用。历史上这里只看 b.TeamLifecycleChanged
+		// 是否非空，于是「有生命周期触发器」被当成「有执行者」：在
+		// agent_control store 缺失（sources.agents=not_configured）的进程里，
+		// team_spawn 仍返回 created_team=true / auto_started=true，
+		// 而任务永远停在 ready，调用方无从分辨。
+		executor := ExecutorAvailability{Durable: true, RegistryAvailable: true}
+		if b.ExecutorProbe != nil {
+			executor = b.ExecutorProbe()
+		}
+		executorReady := executor.Ready()
 		if autoStart {
-			if b.TeamLifecycleChanged == nil {
+			switch {
+			case !executorReady:
+				startResult.Status = "blocked_no_executor"
+				startResult.NextAction = executor.NextAction("team tasks were created but cannot be dispatched")
+			case b.TeamLifecycleChanged == nil:
 				startResult.Status = "unavailable"
 				startResult.NextAction = "execution was not triggered because this broker has no Team lifecycle host; configure the host before relying on background execution"
-			} else {
+			default:
 				b.notifyTeamLifecycleChanged()
 				autoStarted = true
 				startResult.Status = "lifecycle_sync_requested"
@@ -3558,6 +3582,15 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			Status:     "not_run",
 			Capability: "unsupported",
 			Reason:     "team_spawn uses the legacy Team compatibility path and does not evaluate an independent product Team Run preflight",
+		}
+		if !executorReady {
+			// 执行侧不可用时，把 preflight 从「没跑」升级为「跑了且失败」，
+			// 这是调用方能判别「排队中」与「根本没人执行」的唯一信号。
+			preflightResult = SpawnTeamPreflightResult{
+				Status:     "failed",
+				Capability: "executor_availability",
+				Reason:     executor.ReasonText(),
+			}
 		}
 		capabilities := map[string]string{
 			"team_wait":               "supported",
@@ -4596,6 +4629,9 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 	if b == nil || b.TeamStore == nil {
 		return WaitTeamResult{}, fmt.Errorf("team store is not configured")
 	}
+	if request.AfterSeq < 0 {
+		return WaitTeamResult{}, fmt.Errorf("after_seq must be a non-negative Team-local sequence")
+	}
 	// team_wait is a wait path like any other: its observation window is
 	// normalized against the same agents.minWaitTimeoutMs /
 	// agents.maxWaitTimeoutMs / waitTimeoutMode policy the session hosts apply to
@@ -4609,6 +4645,20 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 	teamID, err := b.resolveWaitTeamID(ctx, sessionID, request.TeamID)
 	if err != nil {
 		return WaitTeamResult{}, err
+	}
+	if sequenceStore, ok := b.TeamStore.(team.TeamEventSequenceStore); ok {
+		latestSeq, sequenceErr := sequenceStore.LastTeamEventSeq(ctx, teamID)
+		if sequenceErr != nil {
+			return WaitTeamResult{}, sequenceErr
+		}
+		if request.AfterSeq > latestSeq {
+			return WaitTeamResult{}, fmt.Errorf(
+				"TEAM_WAIT_CURSOR_RESYNC_REQUIRED: after_seq=%d is ahead of team %q latest_seq=%d; re-read the Team snapshot and restart event reading from after_seq=0",
+				request.AfterSeq,
+				teamID,
+				latestSeq,
+			)
+		}
 	}
 	b.notifyTeamLifecycleChanged()
 	if _, err := team.ReconcileTerminalTeamState(ctx, team.TerminalTeamServices{

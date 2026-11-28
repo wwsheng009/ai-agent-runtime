@@ -153,22 +153,25 @@ const (
 )
 
 type DreamRun struct {
-	ID             string         `json:"id"`
-	TenantID       string         `json:"tenant_id,omitempty"`
-	ProjectKey     string         `json:"project_key"`
-	Status         DreamRunStatus `json:"status"`
-	WindowStart    time.Time      `json:"window_start,omitempty"`
-	WindowEnd      time.Time      `json:"window_end,omitempty"`
-	InputCount     int            `json:"input_count"`
-	PatchCount     int            `json:"patch_count"`
-	TokenCost      int            `json:"token_cost"`
-	ReflectionText string         `json:"reflection_text,omitempty"`
-	Model          string         `json:"model,omitempty"`
-	Shadow         bool           `json:"shadow,omitempty"`
-	Error          string         `json:"error,omitempty"`
-	StartedAt      time.Time      `json:"started_at,omitempty"`
-	FinishedAt     time.Time      `json:"finished_at,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
+	ID               string         `json:"id"`
+	TenantID         string         `json:"tenant_id,omitempty"`
+	ProjectKey       string         `json:"project_key"`
+	Status           DreamRunStatus `json:"status"`
+	WindowStart      time.Time      `json:"window_start,omitempty"`
+	WindowEnd        time.Time      `json:"window_end,omitempty"`
+	InputCount       int            `json:"input_count"`
+	PatchCount       int            `json:"patch_count"`
+	TokenCost        int            `json:"token_cost"`
+	PromptTokens     int            `json:"prompt_tokens,omitempty"`
+	CompletionTokens int            `json:"completion_tokens,omitempty"`
+	TotalTokens      int            `json:"total_tokens,omitempty"`
+	ReflectionText   string         `json:"reflection_text,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	Shadow           bool           `json:"shadow,omitempty"`
+	Error            string         `json:"error,omitempty"`
+	StartedAt        time.Time      `json:"started_at,omitempty"`
+	FinishedAt       time.Time      `json:"finished_at,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
 }
 
 type DreamRunOptions struct {
@@ -180,13 +183,27 @@ type DreamRunOptions struct {
 	Force     bool
 }
 
+type DreamUsage struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+}
+
 // DreamAnalysis is one bounded, sanitized reflection produced from a set of
 // durable Episodes. The store still owns token truncation and patch creation.
 type DreamAnalysis struct {
 	Text  string
 	Model string
+	Usage DreamUsage
 }
 
 type DreamAnalyzer interface {
 	AnalyzeDream(context.Context, []Episode) (DreamAnalysis, error)
+}
+
+// DreamAnalyzerWithMaxTokens lets a model-backed analyzer apply the per-run
+// output budget to the provider request instead of generating an unbounded
+// reflection that is only truncated after the fact.
+type DreamAnalyzerWithMaxTokens interface {
+	AnalyzeDreamWithMaxTokens(context.Context, []Episode, int) (DreamAnalysis, error)
 }

@@ -620,6 +620,10 @@ func registerChatWebRoutes(mux *http.ServeMux) {
 	// last_job）；只读端点，mode=off 时返回 mode=off 的最小载荷而不是 404。
 	mux.HandleFunc(commands.ChatWebAPIKnowledgePath, commands.HandleChatWebAPIKnowledge)
 	mux.HandleFunc(commands.ChatWebAPIKnowledgePath+"/", commands.HandleChatWebAPIKnowledge)
+	// /web/api/memory[/status|/backlog|/recall] 本地 memory 只读观测面：
+	// status/jobs/summary/backlog/recall traces，mode=off 不打开 v2 DB。
+	mux.HandleFunc(commands.ChatWebAPIMemoryPath, commands.HandleChatWebAPIMemory)
+	mux.HandleFunc(commands.ChatWebAPIMemoryPath+"/", commands.HandleChatWebAPIMemory)
 	// /web/api/skills[/{name}] 当前会话的 skill catalog（与 TUI /skills 同源：
 	// session.FunctionCatalog 的 skill 描述符），供「技能」页签的列表与详情面板。
 	mux.HandleFunc(commands.ChatWebAPISkillsPath, commands.HandleChatWebAPISkills)

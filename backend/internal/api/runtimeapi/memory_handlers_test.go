@@ -1466,6 +1466,83 @@ func TestMemoryAPIJobOperatorsRequireAdminAndRedactReason(t *testing.T) {
 	require.Contains(t, listRec.Body.String(), "REDACTED")
 }
 
+func TestMemoryAPIBacklogPreviewAndRecoveryRequiresConfirm(t *testing.T) {
+	workspace := t.TempDir()
+	handler, router := newMemoryTestRouter(t, workspace)
+	rt, store := newRegistryTestRuntime(t, workspace)
+	handler.SetMemoryRuntime(rt)
+	job, err := store.EnsureJob(context.Background(), memorystore.MemoryJob{
+		Kind: "phase1_extract/v2", JobKey: "api-backlog-retry",
+		ProjectKey: store.ProjectKey(), Status: memorystore.JobStatusFailed,
+		Attempt: 1, MaxAttempts: 3,
+		LastError: "invalid extraction JSON: unexpected end of JSON input",
+	})
+	require.NoError(t, err)
+
+	previewReq := httptest.NewRequest(http.MethodGet, "/api/runtime/memory/jobs/backlog?limit=10", nil)
+	previewReq.Header.Set("X-Skills-Admin-Token", "memory-admin")
+	previewRec := httptest.NewRecorder()
+	router.ServeHTTP(previewRec, previewReq)
+	require.Equal(t, http.StatusOK, previewRec.Code, previewRec.Body.String())
+	var preview memoryruntime.MemoryBacklogReport
+	require.NoError(t, json.NewDecoder(previewRec.Body).Decode(&preview))
+	require.Equal(t, 1, preview.ByClass[string(memoryruntime.BacklogClassInvalidJSON)])
+
+	recoverBody := `{"mode":"retry","class":"invalid_json","limit":10,"apply":true}`
+	recoverReq := httptest.NewRequest(http.MethodPost, "/api/runtime/memory/jobs/backlog-recover", strings.NewReader(recoverBody))
+	recoverReq.Header.Set("Content-Type", "application/json")
+	recoverReq.Header.Set("X-Skills-Admin-Token", "memory-admin")
+	recoverRec := httptest.NewRecorder()
+	router.ServeHTTP(recoverRec, recoverReq)
+	require.Equal(t, http.StatusBadRequest, recoverRec.Code, recoverRec.Body.String())
+
+	recoverBody = `{"mode":"retry","class":"invalid_json","limit":10,"apply":true,"confirm":true}`
+	recoverReq = httptest.NewRequest(http.MethodPost, "/api/runtime/memory/jobs/backlog-recover", strings.NewReader(recoverBody))
+	recoverReq.Header.Set("Content-Type", "application/json")
+	recoverReq.Header.Set("X-Skills-Admin-Token", "memory-admin")
+	recoverRec = httptest.NewRecorder()
+	router.ServeHTTP(recoverRec, recoverReq)
+	require.Equal(t, http.StatusOK, recoverRec.Code, recoverRec.Body.String())
+	var recovered memoryruntime.BacklogRecoveryResult
+	require.NoError(t, json.NewDecoder(recoverRec.Body).Decode(&recovered))
+	require.Equal(t, 1, recovered.Applied)
+	reloaded, err := store.GetJob(context.Background(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, memorystore.JobStatusPending, reloaded.Status)
+}
+
+func TestMemoryAPIManualConsolidationUsesSessionFocus(t *testing.T) {
+	workspace := t.TempDir()
+	handler, router := newMemoryTestRouter(t, workspace)
+	rt, store := newRegistryTestRuntime(t, workspace)
+	handler.SetMemoryRuntime(rt)
+	_, err := store.InsertCandidate(context.Background(), memorystore.Candidate{
+		SessionID: "session_focus_test", Kind: "decision",
+		Text:       "Manual consolidation must protect the current session.",
+		Confidence: 0.9, SourceHash: "manual-focus-hash", SourceRevision: 1,
+	})
+	require.NoError(t, err)
+
+	body := `{"workspace_path":"` + filepath.ToSlash(workspace) + `","session_id":"session_focus_test"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/runtime/memory/consolidate", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	jobs, err := store.ListJobs(context.Background(), 20)
+	require.NoError(t, err)
+	foundFocusJob := false
+	for _, job := range jobs {
+		if job.Kind == "phase2_consolidate" && strings.Contains(job.JobKey, "session_focus_test") {
+			foundFocusJob = true
+			break
+		}
+	}
+	require.True(t, foundFocusJob, "manual consolidation job key must carry the focus session")
+}
+
 func TestMemoryAPIJobDeadlineRepairIsBoundedExplicitAndLeaseFenced(t *testing.T) {
 	workspace := t.TempDir()
 	_, router := newMemoryTestRouter(t, workspace)

@@ -18,6 +18,9 @@ type SessionEndPipelineOptions struct {
 	ExtractionTimeout    time.Duration
 	ConsolidationTimeout time.Duration
 	Consolidate          bool
+	// ConsolidationReason is recorded in the forced job key. It distinguishes
+	// session-end, compact, manual, and other explicit refresh boundaries.
+	ConsolidationReason string
 }
 
 type SessionEndPipelineResult struct {
@@ -32,6 +35,9 @@ func (o SessionEndPipelineOptions) normalized() SessionEndPipelineOptions {
 	}
 	if o.ConsolidationTimeout <= 0 {
 		o.ConsolidationTimeout = defaultSessionEndConsolidationTimeout
+	}
+	if o.ConsolidationReason == "" {
+		o.ConsolidationReason = "session_end"
 	}
 	return o
 }
@@ -64,7 +70,9 @@ func (r *Runtime) RunSessionEndPipeline(ctx context.Context, sessionID string, o
 	}
 
 	consolidationCtx, consolidationCancel := context.WithTimeout(ctx, options.ConsolidationTimeout)
-	consolidated, err := NewConsolidator(r.Store, r.Config).Run(consolidationCtx)
+	consolidated, err := NewConsolidator(r.Store, r.Config).RunForcedForSession(
+		consolidationCtx, options.ConsolidationReason, sessionID,
+	)
 	consolidationCancel()
 	result.Consolidation = consolidated
 	if err != nil {

@@ -23,6 +23,7 @@ const (
 	// 会为保留最近消息而带回被摘要覆盖的旧消息，仅凭数组顺序无法区分。
 	localReplacementTailKey        = "replacement_tail_message_id"
 	localSummaryTextKey            = "summary_text"
+	localSummaryMemoryRevisionKey  = "memory_revision"
 	localSummaryHeading            = "Compacted context from earlier turns:"
 	localRetainedRecentMaxTokens   = 20000
 	localCompactMaxRequestBytes    = 1024 * 1024
@@ -1120,7 +1121,7 @@ func selectCompactionDurableContext(messages []types.Message, counter TokenCount
 			latest[stage] = index
 		}
 	}
-	priorities := []string{"active_goal", "todo_state", "fact_ledger", "team", "project_memory", "observation"}
+	priorities := []string{"active_goal", "todo_state", "fact_ledger", "team", "observation"}
 	selectedIndexes := make(map[int]bool, len(latest))
 	selected := make([]types.Message, 0, len(latest))
 	for _, stage := range priorities {
@@ -1304,7 +1305,7 @@ func isDurableCompactStage(stage string) bool {
 	// 注入向量（Phase 6 硬门槛 stale_item_injected=0）。压缩摘要只保留
 	// contextmgr 侧生成的计数/版本痕迹（contextmgr/knowledgeCompactionTrace）。
 	switch strings.ToLower(strings.TrimSpace(stage)) {
-	case "active_goal", "todo_state", "team", "fact_ledger", "project_memory", "observation":
+	case "active_goal", "todo_state", "team", "fact_ledger", "observation":
 		return true
 	default:
 		return false
@@ -1321,8 +1322,6 @@ func durableCompactStageLabel(stage string) string {
 		return "team"
 	case "fact_ledger":
 		return "fact ledger"
-	case "project_memory":
-		return "project memory"
 	case "observation":
 		return "observations"
 	default:
@@ -1662,6 +1661,10 @@ func (a *LocalAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessio
 		return nil, ""
 	}
 	expectedHash := hashHistory(history)
+	currentMemoryRevision := int64(0)
+	if a != nil && a.contextManager != nil {
+		currentMemoryRevision = a.contextManager.ProjectMemoryRevision(ctx)
+	}
 	for _, checkpoint := range checkpoints {
 		if strings.TrimSpace(checkpoint.Reason) != localSummaryCheckpointReason {
 			continue
@@ -1672,6 +1675,12 @@ func (a *LocalAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessio
 		}
 		if checkpoint.HistoryHash != expectedHash {
 			continue
+		}
+		if currentMemoryRevision > 0 {
+			storedRevision, ok := intValue(checkpoint.Metadata, localSummaryMemoryRevisionKey)
+			if !ok || int64(storedRevision) != currentMemoryRevision {
+				continue
+			}
 		}
 		summaryText := strings.TrimSpace(summaryTextFromCheckpoint(checkpoint))
 		if summaryText == "" {
@@ -1700,6 +1709,11 @@ func (a *LocalAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, tas
 			localSegmentStartKey: 0,
 			localSegmentEndKey:   len(history),
 		},
+	}
+	if a != nil && a.contextManager != nil {
+		if revision := a.contextManager.ProjectMemoryRevision(ctx); revision > 0 {
+			checkpoint.Metadata[localSummaryMemoryRevisionKey] = revision
+		}
 	}
 	checkpointID, err := store.SaveCheckpoint(ctx, checkpoint)
 	if err != nil {

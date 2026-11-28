@@ -181,6 +181,14 @@ func (r *Runtime) materializeTurnCaptureReceipt(
 	}
 	session, err := r.findSession(ctx, receipt.SessionID)
 	if err != nil {
+		if errors.Is(err, errSessionUserMismatch) {
+			reason := "capture_session_user_mismatch"
+			r.recordDigestSkipped(reason)
+			if deferErr := r.deferCaptureReceipt(ctx, source, receipt, reason); deferErr != nil {
+				return false, fmt.Errorf("memoryruntime: defer foreign-user capture receipt %s: %w", receipt.ID, deferErr)
+			}
+			return false, fmt.Errorf("%w: session_user_mismatch", errCaptureReceiptIneligible)
+		}
 		return false, fmt.Errorf("memoryruntime: read current session generation for capture receipt %s: %w", receipt.ID, err)
 	}
 	if session.SessionGeneration <= 0 || session.SessionGeneration != receipt.SessionGeneration {

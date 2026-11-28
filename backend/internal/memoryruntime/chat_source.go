@@ -43,6 +43,9 @@ func (s *ChatSessionSource) ListTurnCaptureReceipts(ctx context.Context, limit i
 	if err != nil {
 		return nil, err
 	}
+	if userID := strings.TrimSpace(s.UserID); userID != "" {
+		return store.ListTurnCaptureReceiptsForUser(ctx, userID, limit)
+	}
 	return store.ListTurnCaptureReceipts(ctx, limit)
 }
 

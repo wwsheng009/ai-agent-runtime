@@ -219,3 +219,64 @@ func TestRecoveryDisabledSummaryReleasesAcknowledgedDigests(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, memorystore.TurnDigestRollupSkipped, digest.RollupStatus)
 }
+
+func TestRecoverPendingRollupsDrainsCaptureBackedL1WithoutExtraction(t *testing.T) {
+	ctx := context.Background()
+	rt, store, source, extractor, capture := newMaterializedCaptureRuntime(t, 0, true)
+	rt.Config.TurnDigestStoreText = true
+	rt.Config.TurnDigestWindowSummaryEnabled = true
+	rt.Config.TurnDigestWindowTurns = 1
+	source.fakeSource.sessions[0].State = "closed"
+
+	extracted, err := rt.RunPendingTurnCaptureReceipts(ctx, TriggerStartup)
+	require.NoError(t, err)
+	require.Equal(t, 1, extracted.Processed)
+	require.Equal(t, 1, extractor.calls)
+
+	digest, err := store.GetTurnDigestByTurn(ctx, capture.SessionID, capture.TurnID)
+	require.NoError(t, err)
+	require.Equal(t, memorystore.TurnDigestDone, digest.Status)
+	require.Equal(t, memorystore.TurnDigestRollupPending, digest.RollupStatus)
+	pending, err := store.ListPendingTurnDigestSessions(ctx, "", 20)
+	require.NoError(t, err)
+	require.Empty(t, pending, "extraction discovery must not be required to find L1-only work")
+	ready, err := store.ListTurnDigestsForRollup(ctx, capture.SessionID, 20)
+	require.NoError(t, err)
+	require.Len(t, ready, 1)
+
+	now, cfg := rt.now(), rt.Config
+	root, projectKey := filepath.Dir(store.DBPath()), store.ProjectKey()
+	require.NoError(t, store.Close())
+	store, err = memorystore.New(memorystore.Config{
+		Root: root, ProjectKey: projectKey, Mode: "on",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	rt = New(store, source, extractor, fakeModes{}, cfg)
+	rt.Clock = func() time.Time { return now }
+	summarizer := &fakeWindowSummarizer{result: WindowSummary{Text: "Recovered captured L1 summary"}}
+	rt.WindowSummarizer = summarizer
+	recovered, err := rt.RecoverPendingRollups(ctx, TriggerStartup)
+	require.NoError(t, err)
+	require.Empty(t, recovered.Errors)
+	require.Zero(t, recovered.Processed)
+	require.Equal(t, 1, recovered.RolledUp)
+	require.Equal(t, 1, extractor.calls, "L1 recovery must not re-extract the canonical turn")
+	require.Equal(t, 1, summarizer.calls)
+	require.Equal(t, "remember the decision", summarizer.inputs[0].Digests[0].UserText)
+
+	windows, err := store.ListTurnWindows(ctx, capture.SessionID, 20)
+	require.NoError(t, err)
+	require.Len(t, windows, 1)
+	require.Equal(t, memorystore.TurnWindowDone, windows[0].Status)
+	records, err := store.ListRecords(ctx, memorystore.RecordFilter{
+		Status: memorystore.StatusCandidate, Limit: 20,
+	})
+	require.NoError(t, err)
+	require.Len(t, records.Items, 2, "the original turn candidate and the L1 window candidate")
+
+	again, err := rt.RecoverPendingRollups(ctx, TriggerStartup)
+	require.NoError(t, err)
+	require.Zero(t, again.RolledUp)
+	require.Equal(t, 1, summarizer.calls)
+}

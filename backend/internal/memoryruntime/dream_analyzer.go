@@ -19,6 +19,18 @@ type LLMDreamAnalyzer struct {
 }
 
 func (a *LLMDreamAnalyzer) AnalyzeDream(ctx context.Context, episodes []memorystore.Episode) (memorystore.DreamAnalysis, error) {
+	return a.analyzeDream(ctx, episodes, 0)
+}
+
+func (a *LLMDreamAnalyzer) AnalyzeDreamWithMaxTokens(
+	ctx context.Context, episodes []memorystore.Episode, maxTokens int,
+) (memorystore.DreamAnalysis, error) {
+	return a.analyzeDream(ctx, episodes, maxTokens)
+}
+
+func (a *LLMDreamAnalyzer) analyzeDream(
+	ctx context.Context, episodes []memorystore.Episode, maxTokens int,
+) (memorystore.DreamAnalysis, error) {
 	if a == nil || a.Runtime == nil {
 		return memorystore.DreamAnalysis{}, fmt.Errorf("memoryruntime: Dreaming LLM runtime is nil")
 	}
@@ -42,7 +54,7 @@ Rules:
 			*types.NewSystemMessage(system),
 			*types.NewUserMessage(renderDreamPrompt(episodes)),
 		},
-		MaxTokens:   1024,
+		MaxTokens:   dreamRequestMaxTokens(maxTokens, a.Config.DreamingMaxTokens),
 		Temperature: 0,
 		ReasoningEffort: firstNonEmpty(
 			a.Config.DreamingReasoningEffort,
@@ -69,7 +81,31 @@ Rules:
 	if rule := DetectSecret(text); rule != "" {
 		return memorystore.DreamAnalysis{}, fmt.Errorf("memoryruntime: Dreaming response contains secret-shaped content (%s)", rule)
 	}
-	return memorystore.DreamAnalysis{Text: text, Model: response.Model}, nil
+	analysis := memorystore.DreamAnalysis{Text: text, Model: response.Model}
+	if response.Usage != nil {
+		analysis.Usage = memorystore.DreamUsage{
+			PromptTokens:     response.Usage.PromptTokens,
+			CompletionTokens: response.Usage.CompletionTokens,
+			TotalTokens:      response.Usage.TotalTokens,
+		}
+		if analysis.Usage.TotalTokens <= 0 {
+			analysis.Usage.TotalTokens = analysis.Usage.PromptTokens + analysis.Usage.CompletionTokens
+		}
+	}
+	return analysis, nil
+}
+
+func dreamRequestMaxTokens(runBudget, configured int) int {
+	if runBudget <= 0 {
+		runBudget = configured
+	}
+	if runBudget <= 0 {
+		runBudget = 800
+	}
+	if runBudget > 4000 {
+		return 4000
+	}
+	return runBudget
 }
 
 func renderDreamPrompt(episodes []memorystore.Episode) string {
@@ -108,3 +144,4 @@ func boundedDreamText(text string, limit int) string {
 }
 
 var _ memorystore.DreamAnalyzer = (*LLMDreamAnalyzer)(nil)
+var _ memorystore.DreamAnalyzerWithMaxTokens = (*LLMDreamAnalyzer)(nil)

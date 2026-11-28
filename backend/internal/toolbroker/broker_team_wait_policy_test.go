@@ -170,3 +170,23 @@ func TestBrokerExecuteWaitTeamReadsPolicyProviderPerCall(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "agents.maxWaitTimeoutMs=250")
 }
+
+func TestBrokerExecuteWaitTeamRejectsNegativeCursor(t *testing.T) {
+	broker, teamID := waitTeamPolicyBroker(t, nil)
+
+	_, _, err := executeWaitTeamPolicyCall(t, broker, teamID, map[string]interface{}{
+		"after_seq": int64(-1),
+	})
+	require.ErrorContains(t, err, "after_seq must be a non-negative Team-local sequence")
+}
+
+func TestBrokerExecuteWaitTeamRequestsResyncForFutureCursor(t *testing.T) {
+	broker, teamID := waitTeamPolicyBroker(t, nil)
+
+	_, _, err := executeWaitTeamPolicyCall(t, broker, teamID, map[string]interface{}{
+		"after_seq": int64(3),
+	})
+	require.ErrorContains(t, err, "TEAM_WAIT_CURSOR_RESYNC_REQUIRED")
+	require.ErrorContains(t, err, "latest_seq=2")
+	require.ErrorContains(t, err, "restart event reading from after_seq=0")
+}

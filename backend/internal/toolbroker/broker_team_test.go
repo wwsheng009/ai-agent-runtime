@@ -464,6 +464,38 @@ func TestWaitTeamCacheSafeSummarySeparatesSummaryStateAndCursor(t *testing.T) {
 	}
 }
 
+func TestWaitTeamCacheSafeSummaryReportsReadyTasksAsReady(t *testing.T) {
+	// P0-3 回归：ready-only team（有任务可派发但没有 worker 在跑）必须在摘要里
+	// 读作 ready=N，不能被折叠成 running，也不该只剩「N pending」这一种说法。
+	summary := waitTeamCacheSafeSummary(WaitTeamResult{
+		TeamID:        "team-ready-only",
+		Status:        string(team.TeamStatusActive),
+		TimedOut:      true,
+		PendingCount:  2,
+		TerminalCount: 0,
+		Obligations: []AgentWaitObligation{
+			{ObligationID: "task-1", SubjectKind: "team_task", State: string(team.TaskStatusReady)},
+			{ObligationID: "task-2", SubjectKind: "team_task", State: string(team.TaskStatusReady)},
+		},
+	})
+
+	assert.Contains(t, summary, "Task states: ready=2.")
+	assert.NotContains(t, summary, "running=")
+	assert.Contains(t, summary, "Task ledger: 2 rows, 2 pending, 0 terminal.")
+}
+
+func TestWaitTeamCacheSafeSummaryOmitsEmptyStateBreakdown(t *testing.T) {
+	summary := waitTeamCacheSafeSummary(WaitTeamResult{
+		TeamID:       "team-no-states",
+		Status:       string(team.TeamStatusActive),
+		PendingCount: 1,
+		Obligations:  []AgentWaitObligation{{ObligationID: "task-1"}},
+	})
+
+	assert.NotContains(t, summary, "Task states:")
+	assert.Contains(t, summary, "Task ledger: 1 rows, 1 pending, 0 terminal.")
+}
+
 func TestBrokerExecuteWaitTeamCursorIsScopedToRequestedTeam(t *testing.T) {
 	store := newTeamStore(t)
 	ctx := context.Background()

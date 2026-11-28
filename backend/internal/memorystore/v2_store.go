@@ -859,9 +859,6 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 			summary.TokenEstimate = EstimateTokens(summary.Text)
 			summaryCost := summary.TokenEstimate
 			summaryCap := budget - coreUsed - pinnedUsed
-			if categoryBudgetsEnabled && categoryRemaining(InjectionCategoryRetrieved) < summaryCap {
-				summaryCap = categoryRemaining(InjectionCategoryRetrieved)
-			}
 			if summaryCap < 0 {
 				summaryCap = 0
 			}
@@ -877,23 +874,25 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 					summaryCap = modeCap
 				}
 			}
+			originalSummaryTokens := summaryCost
+			if summaryCost > summaryCap {
+				if fitted, ok := fitSummaryToBudget(*summary, summaryCap); ok {
+					summary = &fitted
+					summaryCost = fitted.TokenEstimate
+					selection.SummaryTruncated = true
+					selection.SummaryOriginalTokens = originalSummaryTokens
+				}
+			}
 			if summaryCost <= summaryCap &&
 				summaryCost+coreUsed+pinnedUsed <= budget {
 				selection.Summary = summary
 				selection.Revision = summary.Revision
 				summaryUsed = summaryCost
-				if categoryBudgetsEnabled {
-					selection.CategoryUsed[InjectionCategoryRetrieved] += summaryCost
-				}
 				for _, id := range summary.RecordIDs {
 					stableIDs[id] = struct{}{}
 				}
 			} else {
 				dropped := DroppedRecord{ID: summary.ID, Reason: "summary_budget"}
-				if categoryBudgetsEnabled && summaryCost > categoryRemaining(InjectionCategoryRetrieved) {
-					dropped.Reason = "category_budget"
-					dropped.Category = InjectionCategoryRetrieved
-				}
 				selection.Dropped = append(selection.Dropped, dropped)
 			}
 		}
@@ -1295,18 +1294,12 @@ func (s *Store) loadInjectableCandidates(
 	retrievalScores := make(map[string]float64)
 	var recallItems []Record
 	if query := strings.TrimSpace(opts.Query); query != "" {
-		page, searchErr := s.SearchRecords(ctx, RecordSearchQuery{
-			Text: query, Status: StatusActive, Limit: maxInjectableRecallCandidates,
-		})
+		var searchErr error
+		recallItems, retrievalScores, searchErr = s.searchRecallCandidates(
+			ctx, query, maxInjectableRecallCandidates,
+		)
 		if searchErr != nil {
 			return nil, nil, searchErr
-		}
-		recallItems = make([]Record, 0, len(page.Items))
-		for _, hit := range page.Items {
-			recallItems = append(recallItems, hit.Record)
-			if hit.Score > retrievalScores[hit.Record.ID] {
-				retrievalScores[hit.Record.ID] = hit.Score
-			}
 		}
 	} else {
 		recall, listErr := s.ListRecords(ctx, RecordFilter{

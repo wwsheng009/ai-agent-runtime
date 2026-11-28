@@ -111,3 +111,48 @@ func TestChatSessionSourceReadsTranscriptWindow(t *testing.T) {
 		t.Fatal("window transcript hash is empty")
 	}
 }
+
+func TestChatSessionSourceScopesPendingCaptureReceiptsToRuntimeUser(t *testing.T) {
+	ctx := context.Background()
+	storage := chat.NewInMemoryStorage()
+	manager := chat.NewSessionManager(storage, nil)
+	defer manager.Stop()
+
+	commitReceipt := func(userID, turnID string) *chat.Session {
+		t.Helper()
+		session, err := manager.Create(ctx, userID)
+		if err != nil {
+			t.Fatalf("Create(%s): %v", userID, err)
+		}
+		message := types.NewUserMessage("capture for " + turnID)
+		message.Metadata.Set(types.MetadataKeyTurnID, turnID)
+		session.History = append(session.History, *message)
+		if _, err := storage.UpdateWithTurnCapture(ctx, session, chat.TurnCaptureReceipt{
+			SessionID: session.ID, TurnID: turnID,
+		}); err != nil {
+			t.Fatalf("UpdateWithTurnCapture(%s): %v", userID, err)
+		}
+		return session
+	}
+
+	userA := commitReceipt("user-a", "turn-a")
+	commitReceipt("user-b", "turn-b")
+
+	source := &ChatSessionSource{Manager: manager, UserID: "user-a"}
+	receipts, err := source.ListTurnCaptureReceipts(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListTurnCaptureReceipts: %v", err)
+	}
+	if len(receipts) != 1 || receipts[0].SessionID != userA.ID || receipts[0].TurnID != "turn-a" {
+		t.Fatalf("user-scoped receipts = %+v, want only user-a/turn-a", receipts)
+	}
+
+	globalSource := &ChatSessionSource{Manager: manager}
+	globalReceipts, err := globalSource.ListTurnCaptureReceipts(ctx, 10)
+	if err != nil {
+		t.Fatalf("global ListTurnCaptureReceipts: %v", err)
+	}
+	if len(globalReceipts) != 2 {
+		t.Fatalf("global receipts = %d, want 2", len(globalReceipts))
+	}
+}

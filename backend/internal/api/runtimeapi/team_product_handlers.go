@@ -30,12 +30,28 @@ type updateTeamDefinitionAPIRequest struct {
 type createTeamRunDraftAPIRequest struct {
 	DefinitionID              string          `json:"definition_id,omitempty"`
 	ExpectedDefinitionVersion int64           `json:"expected_definition_version,omitempty"`
+	PlanID                    string          `json:"plan_id,omitempty"`
+	PlanRevision              int64           `json:"plan_revision,omitempty"`
 	Goal                      string          `json:"goal"`
 	Config                    json.RawMessage `json:"config,omitempty"`
 }
 
 type startTeamRunAPIRequest struct {
 	ExpectedVersion int64 `json:"expected_version"`
+}
+
+type promptPreviewTeamRunAPIRequest struct {
+	MemberID string `json:"member_id"`
+	TaskID   string `json:"task_id"`
+}
+
+type teamRunOperationAPIResponse struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	RunID     string `json:"run_id"`
+	EventSeq  int64  `json:"event_seq"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // ListTeamDefinitions lists only Definitions owned by the verified caller in
@@ -230,6 +246,8 @@ func (h *Handler) CreateTeamRunDraft(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:               identity.WorkspaceID,
 		DefinitionID:              request.DefinitionID,
 		ExpectedDefinitionVersion: request.ExpectedDefinitionVersion,
+		PlanID:                    request.PlanID,
+		PlanRevision:              request.PlanRevision,
 		Goal:                      request.Goal,
 		Config:                    request.Config,
 		IdempotencyKey:            idempotencyKey,
@@ -285,13 +303,14 @@ func (h *Handler) StartTeamRun(w http.ResponseWriter, r *http.Request) {
 		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_NOT_FOUND", "Team Run not found", "not_found", false)
 		return
 	}
+	requestID := teamProductRequestID(w, r)
 	run, err := starter.StartTeamRun(r.Context(), team.TeamRunStartRequest{
 		OwnerID:         identity.OwnerID,
 		WorkspaceID:     identity.WorkspaceID,
 		RunID:           runID,
 		ExpectedVersion: request.ExpectedVersion,
 		IdempotencyKey:  idempotencyKey,
-		RequestID:       teamProductRequestID(w, r),
+		RequestID:       requestID,
 	})
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
@@ -300,11 +319,24 @@ func (h *Handler) StartTeamRun(w http.ResponseWriter, r *http.Request) {
 	if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 		lifecycle.SyncLoops()
 	}
-	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
+	response := map[string]interface{}{
 		"run":          run,
 		"capabilities": teamRunCapabilities(productStore),
-		"request_id":   teamProductRequestID(w, r),
-	})
+		"request_id":   requestID,
+	}
+	if run != nil && strings.TrimSpace(run.StartOperationID) != "" {
+		operation := teamRunOperationAPIResponse{
+			ID:        strings.TrimSpace(run.StartOperationID),
+			Kind:      team.TeamRunStartOperationKind,
+			Status:    team.TeamRunOperationStatusCompleted,
+			RunID:     run.ID,
+			EventSeq:  run.EventSeq,
+			RequestID: run.StartOperationRequestID,
+		}
+		response["operation_id"] = operation.ID
+		response["operation"] = operation
+	}
+	writeTeamProductJSON(w, http.StatusOK, response)
 }
 
 // GetTeamRun is owner/workspace scoped and deliberately returns a not-found
@@ -382,6 +414,60 @@ func (h *Handler) GetTeamRunPreflight(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// PreviewTeamRunPrompt reads one immutable Run snapshot and returns a
+// user-visible composition projection. It never resolves mutable Profiles,
+// runtime sessions, or system/runtime policy.
+func (h *Handler) PreviewTeamRunPrompt(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.requireTeamProductIdentity(w, r)
+	if !ok {
+		return
+	}
+	store, ok := h.teamProductStore(w, r)
+	if !ok {
+		return
+	}
+	var request promptPreviewTeamRunAPIRequest
+	if !decodeTeamProductJSON(w, r, &request) {
+		return
+	}
+	runID := strings.TrimSpace(mux.Vars(r)["id"])
+	run, err := store.GetTeamRun(r.Context(), identity.OwnerID, runID)
+	if err != nil {
+		writeTeamProductStoreError(w, r, err)
+		return
+	}
+	if run == nil || run.WorkspaceID != identity.WorkspaceID {
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_NOT_FOUND", "Team Run not found", "not_found", false)
+		return
+	}
+	preview, err := team.PreviewTeamRunPrompt(*run, request.MemberID, request.TaskID)
+	if err != nil {
+		writeTeamProductStoreError(w, r, err)
+		return
+	}
+	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
+		"run_id":           preview.RunID,
+		"version":          preview.Version,
+		"task_id":          preview.TaskID,
+		"effective_prompt": preview.Composition.EffectivePrompt,
+		"manifest":         preview.Composition.Manifest,
+		"capabilities":     teamRunCapabilities(store),
+		"request_id":       teamProductRequestID(w, r),
+	})
+}
+
+// teamRunSessionLivenessCapability reports whether the store actually validates
+// that snapshot teammates point at live runtime sessions. Preflight and Start
+// enforce this as soon as a checker is installed, so advertising "unsupported"
+// unconditionally would contradict the observed behavior.
+func teamRunSessionLivenessCapability(store team.TeamDefinitionRunStore) string {
+	reporter, ok := store.(team.TeamRunSessionLivenessReporter)
+	if !ok || !reporter.TeamRunSessionLivenessEnabled() {
+		return "unsupported"
+	}
+	return "supported"
+}
+
 func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 	runExecution := "unsupported"
 	if _, ok := store.(team.TeamRunStarter); ok {
@@ -391,12 +477,26 @@ func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]st
 	if _, ok := store.(team.TeamRunPreflighter); ok {
 		runPreflight = "supported"
 	}
+	runPromptPreview := "supported"
+	workerSessionLiveness := teamRunSessionLivenessCapability(store)
+	blueprintValidation := "unsupported"
+	blueprintPublish := "unsupported"
+	blueprintVersionRead := "unsupported"
+	if _, ok := store.(team.TeamDefinitionBlueprintStore); ok {
+		blueprintValidation = "supported"
+		blueprintPublish = "supported"
+		blueprintVersionRead = "supported"
+	}
 	return map[string]string{
 		"definition_read":         "supported",
 		"definition_update":       "supported",
+		"definition_validate":     blueprintValidation,
+		"definition_publish":      blueprintPublish,
+		"definition_version_read": blueprintVersionRead,
 		"run_draft_create":        "supported",
 		"run_execution":           runExecution,
 		"run_preflight":           runPreflight,
+		"run_prompt_preview":      runPromptPreview,
 		"run_route_preview":       "unsupported",
 		"run_event_cursor":        "unsupported",
 		"run_history":             "unsupported",
@@ -405,7 +505,7 @@ func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]st
 		"run_pause":               "unsupported",
 		"run_resume":              "unsupported",
 		"run_cancel":              "unsupported",
-		"worker_session_liveness": "unsupported",
+		"worker_session_liveness": workerSessionLiveness,
 		"budget_hard_stop":        "unsupported",
 		"event_stream":            "unsupported",
 		"artifact_download":       "unsupported",
@@ -423,11 +523,14 @@ func teamRunCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 	if _, ok := store.(team.TeamRunPreflighter); ok {
 		runPreflight = "supported"
 	}
+	runPromptPreview := "supported"
+	workerSessionLiveness := teamRunSessionLivenessCapability(store)
 	return map[string]string{
 		"run_draft_read":          "supported",
 		"run_draft_list":          "supported",
 		"run_draft_create":        "supported",
 		"run_preflight":           runPreflight,
+		"run_prompt_preview":      runPromptPreview,
 		"run_route_preview":       "unsupported",
 		"run_event_cursor":        "unsupported",
 		"run_history":             "unsupported",
@@ -437,7 +540,7 @@ func teamRunCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 		"run_pause":               "unsupported",
 		"run_resume":              "unsupported",
 		"run_cancel":              "unsupported",
-		"worker_session_liveness": "unsupported",
+		"worker_session_liveness": workerSessionLiveness,
 		"budget_hard_stop":        "unsupported",
 		"event_stream":            "unsupported",
 		"artifact_download":       "unsupported",
@@ -449,11 +552,59 @@ func teamRunCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 func (h *Handler) requireTeamProductIdentity(w http.ResponseWriter, r *http.Request) (teamProductIdentity, bool) {
 	identity, ok := h.resolveTeamProductIdentity(r)
 	if !ok {
-		writeTeamProductError(w, r, http.StatusUnauthorized, "TEAM_PRODUCT_UNAUTHENTICATED",
-			"verified user and workspace identity are required", "authorization", false)
+		if h.localSingleUserTeamIdentityAllowed(r) {
+			// Same unconfigured-local-install fallback as the legacy Team
+			// routes: a host with no API-key binding and no JWT secret cannot
+			// verify any identity, so demanding one would be a permanent
+			// lockout rather than a boundary.
+			return teamProductIdentity{
+				OwnerID:     localSingleUserTeamOwnerID,
+				WorkspaceID: localSingleUserTeamWorkspaceID,
+			}, true
+		}
+		writeTeamProductUnauthenticated(w, r)
 		return teamProductIdentity{}, false
 	}
 	return identity, true
+}
+
+// localSingleUserTeamIdentityAllowed reports whether this request may use the
+// implicit single-user loopback principal.
+func (h *Handler) localSingleUserTeamIdentityAllowed(r *http.Request) bool {
+	if h == nil || r == nil {
+		return false
+	}
+	return isDirectLoopbackRequest(r) && !teamIdentitySourceConfigured(h.getScopeResolverConfig())
+}
+
+// writeTeamProductUnauthenticated rejects the request with an actionable hint:
+// the previous bare "verified user and workspace identity are required" left
+// local users with no idea what to configure or how.
+func writeTeamProductUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	message := "verified user and workspace identity are required"
+	if hint := teamProductIdentityRemediationHint(r); hint != "" {
+		message += ": " + hint
+	}
+	writeTeamProductError(w, r, http.StatusUnauthorized, "TEAM_PRODUCT_UNAUTHENTICATED",
+		message, "authorization", false)
+}
+
+// teamProductIdentityRemediationHint explains how to obtain a verifiable
+// identity on a host that has an identity source configured but received no
+// usable credential.
+func teamProductIdentityRemediationHint(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if !isDirectLoopbackRequest(r) && !hasValidRuntimeAccessToken(r, "") {
+		// Non-loopback callers need the runtime access token before identity
+		// even becomes relevant.
+		return "remote access requires the runtime access token; " +
+			"configure a Team identity to use the product API"
+	}
+	return "configure a Team identity by binding an API key with " +
+		"PUT /api/runtime/auth/policy {\"api_key_scopes\":{\"<key>\":{\"user_id\":\"...\",\"workspace_id\":\"...\"}}} " +
+		"and send it as X-API-Key, or enable JWT claims with jwt_claims_enabled + jwt_secret and send a signed bearer token"
 }
 
 func (h *Handler) teamProductStore(w http.ResponseWriter, r *http.Request) (team.TeamDefinitionRunStore, bool) {
@@ -486,6 +637,135 @@ func decodeTeamProductJSON(w http.ResponseWriter, r *http.Request, target interf
 
 func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case stderrors.Is(err, team.ErrTeamBlueprintInvalid):
+		var validationErr *team.TeamBlueprintValidationError
+		if stderrors.As(err, &validationErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusBadRequest, "TEAM_DEFINITION_INVALID",
+				"Team Blueprint validation failed", "validation", validationErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_DEFINITION_INVALID",
+				"Team Blueprint validation failed", "validation", false)
+		}
+	case stderrors.Is(err, team.ErrTeamDefinitionProfileNotPublished):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusConflict, "TEAM_DEFINITION_PROFILE_VERSION_UNPUBLISHED",
+				"Team Definition references an unpublished Team Profile version", "conflict", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusConflict, "TEAM_DEFINITION_PROFILE_VERSION_UNPUBLISHED",
+				"Team Definition references an unpublished Team Profile version", "conflict", false)
+		}
+	case stderrors.Is(err, team.ErrTeamDefinitionProfileUnresolved):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusUnprocessableEntity, "TEAM_DEFINITION_PROFILE_UNRESOLVED",
+				"Team Definition Profile reference could not be resolved", "validation", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_DEFINITION_PROFILE_UNRESOLVED",
+				"Team Definition Profile reference could not be resolved", "validation", false)
+		}
+	case stderrors.Is(err, team.ErrTeamDefinitionWorkflowUnresolved):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusUnprocessableEntity, "TEAM_DEFINITION_WORKFLOW_UNRESOLVED",
+				"Team Definition Workflow reference could not be resolved", "validation", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_DEFINITION_WORKFLOW_UNRESOLVED",
+				"Team Definition Workflow reference could not be resolved", "validation", false)
+		}
+	case stderrors.Is(err, team.ErrTeamWorkflowNotPublished):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusConflict, "TEAM_DEFINITION_WORKFLOW_VERSION_UNPUBLISHED",
+				"Team Definition references an unpublished Team Workflow version", "conflict", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusConflict, "TEAM_WORKFLOW_NOT_PUBLISHED",
+				"Team Workflow version is not published", "conflict", false)
+		}
+	case stderrors.Is(err, team.ErrTeamDefinitionVersionNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_DEFINITION_VERSION_NOT_FOUND",
+			"Team Definition version not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamWorkflowInvalid):
+		var validationErr *team.TeamWorkflowValidationError
+		if stderrors.As(err, &validationErr) {
+			writeTeamWorkflowFindingsError(w, r, http.StatusBadRequest, "TEAM_WORKFLOW_INVALID",
+				"Team Workflow validation failed", "validation", validationErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_WORKFLOW_INVALID",
+				"Team Workflow validation failed", "validation", false)
+		}
+	case stderrors.Is(err, team.ErrTeamWorkflowNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_WORKFLOW_NOT_FOUND",
+			"Team Workflow not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamWorkflowVersionNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_WORKFLOW_VERSION_NOT_FOUND",
+			"Team Workflow version not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamWorkflowVersionConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_WORKFLOW_VERSION_CONFLICT",
+			"Team Workflow version conflict", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamWorkflowKeyConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_WORKFLOW_KEY_CONFLICT",
+			"Team Workflow key already exists in this workspace", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamWorkflowArchived):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_WORKFLOW_ARCHIVED",
+			"Team Workflow is archived", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamWorkflowUnresolved):
+		writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_WORKFLOW_UNRESOLVED",
+			"Team Workflow reference could not be resolved", "validation", false)
+	case stderrors.Is(err, team.ErrTeamPlanNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_PLAN_NOT_FOUND",
+			"Team Plan not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamPlanRevisionNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_PLAN_REVISION_NOT_FOUND",
+			"Team Plan revision not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamPlanBlueprintNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_PLAN_BLUEPRINT_NOT_FOUND",
+			"Team Plan Blueprint revision not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamPlanBlueprintArchived):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_PLAN_BLUEPRINT_ARCHIVED",
+			"Team Plan cannot be compiled from an archived Blueprint", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamPlanWorkflowUnresolved):
+		writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_PLAN_WORKFLOW_UNRESOLVED",
+			"Team Plan Workflow reference could not be resolved", "validation", false)
+	case stderrors.Is(err, team.ErrTeamPlanRoleUnavailable):
+		writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_PLAN_ROLE_UNAVAILABLE",
+			"Team Plan references a role that is not configured by the Blueprint", "validation", false)
+	case stderrors.Is(err, team.ErrTeamPlanVersionConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_PLAN_VERSION_CONFLICT",
+			"Team Plan revision conflict", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamPlanIdempotencyConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_PLAN_IDEMPOTENCY_CONFLICT",
+			"Idempotency-Key was already used with a different Plan request", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamRunPlanInvalid):
+		var validationErr *team.TeamRunPlanValidationError
+		if stderrors.As(err, &validationErr) {
+			writeTeamPlanFindingsError(w, r, http.StatusBadRequest, "TEAM_RUN_PLAN_INVALID",
+				"Team Run cannot be created from the supplied Plan binding", "validation", validationErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_PLAN_INVALID",
+				"Team Run cannot be created from the supplied Plan binding", "validation", false)
+		}
+	case stderrors.Is(err, team.ErrTeamPlanInvalid):
+		var validationErr *team.TeamPlanValidationError
+		if stderrors.As(err, &validationErr) {
+			writeTeamPlanFindingsError(w, r, http.StatusBadRequest, "TEAM_PLAN_INVALID",
+				"Team Plan validation failed", "validation", validationErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_PLAN_INVALID",
+				"Team Plan validation failed", "validation", false)
+		}
+	case stderrors.Is(err, team.ErrTeamProfileNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_PROFILE_NOT_FOUND", "Team Profile not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamProfileVersionNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_PROFILE_VERSION_NOT_FOUND", "Team Profile version not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamProfileVersionConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_PROFILE_VERSION_CONFLICT", "Team Profile version conflict", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamProfileArchived):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_PROFILE_ARCHIVED", "Team Profile is archived", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamProfileKeyConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_PROFILE_KEY_CONFLICT", "Team Profile key already exists in this workspace", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamProfileInvalid):
+		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_PROFILE_INVALID", err.Error(), "validation", false)
 	case stderrors.Is(err, team.ErrTeamDefinitionNotFound):
 		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_DEFINITION_NOT_FOUND", "Team Definition not found", "not_found", false)
 	case stderrors.Is(err, team.ErrTeamDefinitionVersionConflict):
@@ -496,6 +776,8 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamRunNotFound):
 		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_NOT_FOUND", "Team Run not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamRunNotDeletable):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_NOT_DELETABLE", err.Error(), "conflict", false)
 	case stderrors.Is(err, team.ErrTeamRunVersionConflict):
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_VERSION_CONFLICT", "Team Run version conflict", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamRunInvalidTransition):
@@ -504,6 +786,10 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_START_IDEMPOTENCY_CONFLICT", "Start Idempotency-Key was already used with a different request", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamRunSnapshotCorrupt):
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_SNAPSHOT_CORRUPT", "Team Run snapshot integrity check failed", "integrity", false)
+	case stderrors.Is(err, team.ErrTeamPromptPreviewInvalid):
+		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_PROMPT_PREVIEW_INVALID", "The selected member or task is not available in the immutable Run snapshot", "validation", false)
+	case stderrors.Is(err, team.ErrTeamPromptPreviewUnavailable):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_PROMPT_PREVIEW_UNAVAILABLE", "Prompt Preview cannot be composed from this Run snapshot", "unavailable", false)
 	case stderrors.Is(err, team.ErrTeamRunProjectionConflict):
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_PROJECTION_CONFLICT", "Team Run legacy projection conflicts with an existing Team", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamRunPreflightBlocked):
@@ -513,7 +799,7 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 				"error": map[string]interface{}{
 					"code":       "TEAM_RUN_PREFLIGHT_BLOCKED",
 					"message":    "Team Run preflight has blockers",
-					"category":   "preflight",
+					"category":   "conflict",
 					"retryable":  false,
 					"request_id": teamProductRequestID(w, r),
 					"findings":   blocked.Findings,
@@ -523,13 +809,67 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 				"findings":   blocked.Findings,
 			})
 		} else {
-			writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_PREFLIGHT_BLOCKED", "Team Run preflight has blockers", "preflight", false)
+			writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_PREFLIGHT_BLOCKED", "Team Run preflight has blockers", "conflict", false)
 		}
 	case stderrors.Is(err, team.ErrTeamResourceInvalid):
 		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_PRODUCT_INVALID", err.Error(), "validation", false)
 	default:
 		writeTeamProductError(w, r, http.StatusInternalServerError, "TEAM_PRODUCT_INTERNAL", "Team product resource operation failed", "internal", false)
 	}
+}
+
+func writeTeamBlueprintFindingsError(w http.ResponseWriter, r *http.Request, status int, code, message, category string, findings []team.TeamBlueprintFinding) {
+	requestID := teamProductRequestID(w, r)
+	payload := map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":       code,
+			"message":    message,
+			"category":   category,
+			"retryable":  false,
+			"request_id": requestID,
+			"findings":   findings,
+		},
+		"code":       code,
+		"request_id": requestID,
+		"findings":   findings,
+	}
+	writeTeamProductJSON(w, status, payload)
+}
+
+func writeTeamWorkflowFindingsError(w http.ResponseWriter, r *http.Request, status int, code, message, category string, findings []team.TeamWorkflowFinding) {
+	requestID := teamProductRequestID(w, r)
+	payload := map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":       code,
+			"message":    message,
+			"category":   category,
+			"retryable":  false,
+			"request_id": requestID,
+			"findings":   findings,
+		},
+		"code":       code,
+		"request_id": requestID,
+		"findings":   findings,
+	}
+	writeTeamProductJSON(w, status, payload)
+}
+
+func writeTeamPlanFindingsError(w http.ResponseWriter, r *http.Request, status int, code, message, category string, findings []team.TeamPlanFinding) {
+	requestID := teamProductRequestID(w, r)
+	payload := map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":       code,
+			"message":    message,
+			"category":   category,
+			"retryable":  false,
+			"request_id": requestID,
+			"findings":   findings,
+		},
+		"code":       code,
+		"request_id": requestID,
+		"findings":   findings,
+	}
+	writeTeamProductJSON(w, status, payload)
 }
 
 func writeTeamProductError(

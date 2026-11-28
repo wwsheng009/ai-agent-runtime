@@ -17,6 +17,11 @@ const (
 	TaskOutcomeBlocked TaskOutcomeStatus = "blocked"
 	TaskOutcomeFailed  TaskOutcomeStatus = "failed"
 	TaskOutcomeHandoff TaskOutcomeStatus = "handoff"
+
+	// TaskOutcomeRejectedEvent records a submitted outcome that Runtime refused
+	// to apply, such as a report from a stale task attempt.
+	TaskOutcomeRejectedEvent              = "task.outcome.rejected"
+	TaskOutcomeRejectedEventSchemaVersion = 1
 )
 
 // TaskOutcomeContract defines the structured teammate completion contract.

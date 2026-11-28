@@ -70,6 +70,7 @@ type SessionStorageTurnCaptureCommitter interface {
 // the memory database.
 type SessionStorageTurnCaptureReceiptStore interface {
 	ListTurnCaptureReceipts(context.Context, int) ([]TurnCaptureReceipt, error)
+	ListTurnCaptureReceiptsForUser(context.Context, string, int) ([]TurnCaptureReceipt, error)
 	ListTurnCaptureReceiptsForSession(context.Context, string, int) ([]TurnCaptureReceipt, error)
 	ListMaterializedTurnCaptureReceipts(context.Context, int) ([]TurnCaptureReceipt, error)
 	ListMaterializedTurnCaptureReceiptsPage(context.Context, *TurnCaptureReceipt, int) ([]TurnCaptureReceipt, error)

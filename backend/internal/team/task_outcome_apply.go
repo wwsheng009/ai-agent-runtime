@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type BlockedTaskOutcomeRequest struct {
 	NotifyRecipient *bool
 	AutoReplan      *bool
 	SkipStateUpdate bool
+	RequestID       string
 }
 
 // BlockedTaskOutcomeResult captures the side effects produced by a blocked or handoff outcome.
@@ -69,6 +71,7 @@ type TerminalTaskOutcomeRequest struct {
 	Error           string
 	ErrorType       string
 	ErrorMetadata   map[string]interface{}
+	RequestID       string
 }
 
 // TerminalTaskOutcomeResult captures side effects produced by a done or failed outcome.
@@ -100,6 +103,7 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 		!strings.EqualFold(strings.TrimSpace(current.TeamID), suppliedTeamID) {
 		return nil, fmt.Errorf("task does not belong to team: %s", taskID)
 	}
+	reportedTask := req.Task
 	// The supplied Task is a snapshot, and TeammateID is caller input. Use the
 	// persisted owner for attribution as well as for the registry transition.
 	req.Task = *current
@@ -110,10 +114,16 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 	}
 	normalized, structured, err := NormalizeTaskOutcomeContract(defaultStatus, req.Outcome)
 	if err != nil {
+		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "invalid_contract"); auditErr != nil {
+			return nil, auditErr
+		}
 		return nil, err
 	}
 	if structured {
 		if err := ValidateAllowedTaskOutcomeStatus(normalized, defaultStatus); err != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, "status_not_allowed"); auditErr != nil {
+				return nil, auditErr
+			}
 			return nil, err
 		}
 	}
@@ -147,6 +157,11 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 		// resolved by the caller) may authorize a claimed attempt.
 		FencingToken: strings.TrimSpace(req.FencingToken),
 	}); err != nil {
+		if reasonCode := taskOutcomeRejectionCode(err, *current, status); reasonCode != "" {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, reasonCode); auditErr != nil {
+				return nil, auditErr
+			}
+		}
 		return nil, err
 	}
 
@@ -324,6 +339,7 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 		!strings.EqualFold(strings.TrimSpace(current.TeamID), suppliedTeamID) {
 		return nil, fmt.Errorf("task does not belong to team: %s", taskID)
 	}
+	reportedTask := req.Task
 	// Do not let caller-provided task or teammate identities leak into mailbox
 	// attribution, replanning, or the task transition.
 	req.Task = *current
@@ -337,10 +353,16 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 	}
 	normalized, structured, err := NormalizeTaskOutcomeContract(TaskOutcomeBlocked, outcome)
 	if err != nil {
+		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, outcome, req.TeammateID, req.RequestID, "invalid_contract"); auditErr != nil {
+			return nil, auditErr
+		}
 		return nil, err
 	}
 	if structured {
 		if err := ValidateAllowedTaskOutcomeStatus(normalized, TaskOutcomeBlocked, TaskOutcomeHandoff); err != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, "status_not_allowed"); auditErr != nil {
+				return nil, auditErr
+			}
 			return nil, err
 		}
 	}
@@ -375,6 +397,11 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 		// read that snapshot without owning the active attempt.
 		FencingToken: strings.TrimSpace(req.FencingToken),
 	}); err != nil {
+		if reasonCode := taskOutcomeRejectionCode(err, *current, TaskStatusBlocked); reasonCode != "" {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, reasonCode); auditErr != nil {
+				return nil, auditErr
+			}
+		}
 		return nil, err
 	}
 
@@ -450,6 +477,80 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 		result.Task = fallback
 	}
 	return result, nil
+}
+
+func taskOutcomeRejectionCode(err error, current Task, desired TaskStatus) string {
+	switch {
+	case errors.Is(err, agentcontrol.ErrTaskFencingMismatch):
+		return "fencing_token_mismatch"
+	case errors.Is(err, agentcontrol.ErrTaskVersionConflict):
+		return "task_version_conflict"
+	case IsTerminalTaskStatus(current.Status) && current.Status != desired:
+		return "task_already_terminal"
+	default:
+		return ""
+	}
+}
+
+// RecordRejectedTaskOutcome persists an audit event for an outcome report that
+// was received but could not be applied. Rejection events are deliberately
+// separate from task lifecycle events: a rejected worker report must not make
+// the task look terminal or overwrite the last accepted outcome.
+func RecordRejectedTaskOutcome(
+	ctx context.Context,
+	services TaskOutcomeApplyServices,
+	current Task,
+	reported Task,
+	outcome TaskOutcomeContract,
+	reportedByClaim string,
+	requestID string,
+	reasonCode string,
+) error {
+	if services.Store == nil || strings.TrimSpace(current.ID) == "" || strings.TrimSpace(current.TeamID) == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now().UTC()
+	payload := map[string]interface{}{
+		"schema_version":        TaskOutcomeRejectedEventSchemaVersion,
+		"task_id":               strings.TrimSpace(current.ID),
+		"apply_result":          "rejected",
+		"rejection_reason_code": strings.TrimSpace(reasonCode),
+		"outcome_status":        strings.TrimSpace(string(outcome.Status)),
+		"current_task_version":  current.Version,
+		"current_attempt":       current.Attempt,
+		"reported_at":           now,
+	}
+	if reported.Version > 0 {
+		payload["reported_task_version"] = reported.Version
+		payload["reported_attempt"] = reported.Attempt
+	}
+	if assignee := taskAssigneeID(current); assignee != "" {
+		payload["assignee"] = assignee
+	}
+	if reportedByClaim = strings.TrimSpace(reportedByClaim); reportedByClaim != "" {
+		// The outcome request may contain caller-controlled teammate_id. Keep
+		// it as a claim, not as an authenticated actor attribution.
+		payload["reported_by_claim"] = reportedByClaim
+	}
+	if requestID = strings.TrimSpace(requestID); requestID != "" {
+		payload["request_id"] = requestID
+	}
+	event := TeamEvent{
+		Type:      TaskOutcomeRejectedEvent,
+		TeamID:    strings.TrimSpace(current.TeamID),
+		Payload:   payload,
+		Timestamp: now,
+	}
+	if _, err := services.Store.AppendTeamEvent(ctx, event); err != nil {
+		return fmt.Errorf("persist rejected task outcome audit: %w", err)
+	}
+	if services.Events != nil {
+		services.Events.Publish(event)
+	}
+	return nil
 }
 
 // BuildBlockedTaskOutcomeMailboxMessage creates a mailbox notification for

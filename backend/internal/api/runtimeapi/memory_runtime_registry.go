@@ -213,5 +213,6 @@ func (h *Handler) EnableMemoryRuntimeForWorkspace(workspace string) (*memoryrunt
 	h.memoryRuntimeMu.Lock()
 	h.registerMemoryRuntimeLocked(runtime, makeDefault)
 	h.memoryRuntimeMu.Unlock()
+	h.startLazyMemoryRuntimeMaintenance(runtime)
 	return runtime, nil
 }

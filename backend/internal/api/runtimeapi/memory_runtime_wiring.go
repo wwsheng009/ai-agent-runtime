@@ -116,6 +116,8 @@ func (h *Handler) SetMemoryRuntimeLifecycleContext(ctx context.Context) {
 	if previousCancel != nil {
 		previousCancel()
 	}
+	h.stopLazyMemoryRuntimeMaintenance()
+	h.startAllLazyMemoryRuntimeMaintenance()
 }
 
 func (h *Handler) MemoryRuntime() *memoryruntime.Runtime {
@@ -256,6 +258,7 @@ func (h *Handler) CloseMemoryRuntime() error {
 	if cancel != nil {
 		cancel()
 	}
+	h.stopLazyMemoryRuntimeMaintenance()
 	h.memorySessionEndWG.Wait()
 	var firstErr error
 	for runtime := range runtimes {
@@ -366,6 +369,17 @@ func (h *Handler) TriggerMemorySessionEnd(sessionID string) {
 }
 
 func (h *Handler) RunMemoryConsolidation(ctx context.Context) (memoryruntime.ConsolidationResult, error) {
+	return h.runMemoryConsolidation(ctx, true)
+}
+
+// RunMemoryScheduledConsolidation is the maintenance-loop entry point. Unlike
+// the explicit manual API it keeps the interval bucket and never turns a
+// 30-minute maintenance tick into a forced refresh for every workspace.
+func (h *Handler) RunMemoryScheduledConsolidation(ctx context.Context) (memoryruntime.ConsolidationResult, error) {
+	return h.runMemoryConsolidation(ctx, false)
+}
+
+func (h *Handler) runMemoryConsolidation(ctx context.Context, forced bool) (memoryruntime.ConsolidationResult, error) {
 	runtimes := h.memoryRuntimeSnapshot()
 	if len(runtimes) == 0 {
 		runtime, err := h.EnableMemoryRuntime()
@@ -395,7 +409,14 @@ func (h *Handler) RunMemoryConsolidation(ctx context.Context) (memoryruntime.Con
 		if runtime == nil || runtime.Store == nil {
 			continue
 		}
-		run, err := memoryruntime.NewConsolidator(runtime.Store, runtime.Config).Run(ctx)
+		consolidator := memoryruntime.NewConsolidator(runtime.Store, runtime.Config)
+		var run memoryruntime.ConsolidationResult
+		var err error
+		if forced {
+			run, err = consolidator.RunForced(ctx, "manual")
+		} else {
+			run, err = consolidator.Run(ctx)
+		}
 		mergeMemoryConsolidationResult(&result, run)
 		if run.SummaryID != "" {
 			summaryIDs[run.SummaryID] = struct{}{}
@@ -455,7 +476,7 @@ func mergeMemoryConsolidationResult(dst *memoryruntime.ConsolidationResult, src 
 	}
 }
 
-func (h *Handler) RunMemoryConsolidationForWorkspace(ctx context.Context, workspace string) (memoryruntime.ConsolidationResult, error) {
+func (h *Handler) RunMemoryConsolidationForWorkspace(ctx context.Context, workspace string, sessionID ...string) (memoryruntime.ConsolidationResult, error) {
 	store, err := h.openMemoryStore(workspace)
 	if err != nil {
 		return memoryruntime.ConsolidationResult{}, err
@@ -480,7 +501,14 @@ func (h *Handler) RunMemoryConsolidationForWorkspace(ctx context.Context, worksp
 	if h.llmRuntime != nil {
 		consolidator.Config = memoryruntime.WithLLMProjectSummarizer(consolidator.Config, h.llmRuntime)
 	}
-	return consolidator.Run(ctx)
+	session := ""
+	if len(sessionID) > 0 {
+		session = strings.TrimSpace(sessionID[0])
+	}
+	if session != "" {
+		return consolidator.RunForcedForSession(ctx, "manual", session)
+	}
+	return consolidator.RunForced(ctx, "manual")
 }
 
 func (h *Handler) RebuildMemorySummariesForWorkspace(ctx context.Context, workspace string) (memoryruntime.ConsolidationResult, error) {

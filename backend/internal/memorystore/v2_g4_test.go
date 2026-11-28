@@ -22,6 +22,22 @@ func (a *fakeDreamAnalyzer) AnalyzeDream(context.Context, []Episode) (DreamAnaly
 	return a.result, a.err
 }
 
+type budgetedDreamAnalyzer struct {
+	budgets []int
+	result  DreamAnalysis
+}
+
+func (a *budgetedDreamAnalyzer) AnalyzeDream(context.Context, []Episode) (DreamAnalysis, error) {
+	return DreamAnalysis{}, errors.New("unbudgeted analyzer path must not be used")
+}
+
+func (a *budgetedDreamAnalyzer) AnalyzeDreamWithMaxTokens(
+	_ context.Context, _ []Episode, maxTokens int,
+) (DreamAnalysis, error) {
+	a.budgets = append(a.budgets, maxTokens)
+	return a.result, nil
+}
+
 func TestTaskCompletionEpisodeIsDurableSourceBoundedAndIdempotent(t *testing.T) {
 	store := newScopedTestStore(t, "g4-episodes", "")
 	ctx := context.Background()
@@ -237,6 +253,37 @@ func TestDreamPipelineHonorsTokenBudget(t *testing.T) {
 	require.LessOrEqual(t, EstimateTokens(patches[0].ProposedContent), 80)
 }
 
+func TestDreamPipelinePassesRunTokenBudgetToAnalyzerRequest(t *testing.T) {
+	store := newScopedTestStore(t, "g4-dream-request-budget", "")
+	ctx := context.Background()
+	for _, taskID := range []string{"request-budget-a", "request-budget-b"} {
+		_, err := store.CreateEpisode(ctx, EpisodeInput{
+			TaskID: taskID, SessionID: "request-budget-session", Problem: "request budget problem",
+			Outcome: EpisodeOutcomeSuccess, SourceEventIDs: []string{"request-budget-event-" + taskID},
+			EndedAt: time.Now().UTC(),
+		})
+		require.NoError(t, err)
+	}
+	analyzer := &budgetedDreamAnalyzer{result: DreamAnalysis{
+		Text: "## Request budget\n\nReuse the verified workflow.", Model: "budgeted-model",
+		Usage: DreamUsage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120},
+	}}
+	run, err := store.RunDreamPipeline(ctx, DreamRunOptions{
+		Limit: 10, MaxTokens: 80, CreatedBy: "budgeted", Analyzer: analyzer,
+	})
+	require.NoError(t, err)
+	require.Equal(t, DreamRunSucceeded, run.Status)
+	require.Equal(t, []int{80}, analyzer.budgets)
+	require.Equal(t, 100, run.PromptTokens)
+	require.Equal(t, 20, run.CompletionTokens)
+	require.Equal(t, 120, run.TotalTokens)
+	patches, err := store.ListPatches(ctx, PatchFilter{Status: PatchStatusProposed, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, patches, 1)
+	require.Equal(t, "budgeted-model", patches[0].ProposedMetadata["dream_model"])
+	require.LessOrEqual(t, EstimateTokens(patches[0].ProposedContent), 80)
+}
+
 func TestDreamPipelineUsesBoundedAnalyzer(t *testing.T) {
 	store := newScopedTestStore(t, "g4-dream-analyzer", "")
 	ctx := context.Background()
@@ -306,6 +353,7 @@ func TestDreamPipelineShadowRecordsReflectionWithoutPatch(t *testing.T) {
 		Limit: 10, CreatedBy: "shadow", Shadow: true, MaxTokens: 120,
 		Analyzer: &fakeDreamAnalyzer{result: DreamAnalysis{
 			Text: "## Shadow reflection\n\nReuse the verified recovery path.", Model: "shadow-model",
+			Usage: DreamUsage{PromptTokens: 60, CompletionTokens: 10, TotalTokens: 70},
 		}},
 	})
 	require.NoError(t, err)
@@ -314,6 +362,9 @@ func TestDreamPipelineShadowRecordsReflectionWithoutPatch(t *testing.T) {
 	require.True(t, run.Shadow)
 	require.Contains(t, run.ReflectionText, "verified recovery path")
 	require.Equal(t, "shadow-model", run.Model)
+	require.Equal(t, 60, run.PromptTokens)
+	require.Equal(t, 10, run.CompletionTokens)
+	require.Equal(t, 70, run.TotalTokens)
 	patches, err := store.ListPatches(ctx, PatchFilter{Limit: 10})
 	require.NoError(t, err)
 	require.Empty(t, patches, "shadow mode must not enqueue review patches")

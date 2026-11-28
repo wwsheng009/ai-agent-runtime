@@ -2,12 +2,15 @@ package memoryruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 )
+
+var errSessionUserMismatch = errors.New("memoryruntime: session user mismatch")
 
 // SessionIdentity is trusted session metadata, never model-supplied digest
 // text. Hosts use it to enforce producer isolation before saving an outbox row.
@@ -47,7 +50,7 @@ func (s *ChatSessionSource) ReadSessionIdentity(ctx context.Context, sessionID s
 		return SessionIdentity{}, fmt.Errorf("memoryruntime: session identity is unavailable")
 	}
 	if userID := strings.TrimSpace(s.UserID); userID != "" && session.UserID != userID {
-		return SessionIdentity{}, fmt.Errorf("memoryruntime: session user mismatch")
+		return SessionIdentity{}, errSessionUserMismatch
 	}
 	return SessionIdentity{
 		Session:         s.toSessionRef(session),

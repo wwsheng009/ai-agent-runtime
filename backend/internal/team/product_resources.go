@@ -30,6 +30,17 @@ const (
 	TeamRunSummaryReady                = "ready"
 	TeamRunSummaryFailed               = "failed"
 
+	TeamDefinitionStatusDraft     = "draft"
+	TeamDefinitionStatusPublished = "published"
+	TeamDefinitionStatusArchived  = "archived"
+
+	// TeamRunStartOperationKind identifies the synchronous action that accepts
+	// a draft and creates its legacy Team projection. The operation is
+	// completed before StartTeamRun returns; it is not a claim that the Run
+	// itself has reached a terminal state.
+	TeamRunStartOperationKind       = "team_run.start"
+	TeamRunOperationStatusCompleted = "completed"
+
 	maxTeamDefinitionConfigBytes = 1 << 20
 	maxTeamRunSnapshotBytes      = 2 << 20
 	maxTeamResourceOwnerIDLength = 256
@@ -52,16 +63,18 @@ var (
 // TeamDefinition is reusable configuration intent. It is deliberately
 // separate from the legacy Team execution record.
 type TeamDefinition struct {
-	ID          string          `json:"id"`
-	OwnerID     string          `json:"owner_id"`
-	WorkspaceID string          `json:"workspace_id"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Version     int64           `json:"version"`
-	Config      json.RawMessage `json:"config"`
-	ArchivedAt  *time.Time      `json:"archived_at,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at"`
+	ID               string          `json:"id"`
+	OwnerID          string          `json:"owner_id"`
+	WorkspaceID      string          `json:"workspace_id"`
+	Name             string          `json:"name"`
+	Description      string          `json:"description,omitempty"`
+	Status           string          `json:"status"`
+	Version          int64           `json:"version"`
+	PublishedVersion int64           `json:"published_version,omitempty"`
+	Config           json.RawMessage `json:"config"`
+	ArchivedAt       *time.Time      `json:"archived_at,omitempty"`
+	CreatedAt        time.Time       `json:"created_at"`
+	UpdatedAt        time.Time       `json:"updated_at"`
 }
 
 // TeamRun is one draft or execution derived from an immutable configuration
@@ -72,6 +85,14 @@ type TeamRun struct {
 	WorkspaceID             string          `json:"workspace_id"`
 	DefinitionID            string          `json:"definition_id,omitempty"`
 	DefinitionVersion       *int64          `json:"definition_version,omitempty"`
+	PlanID                  string          `json:"plan_id,omitempty"`
+	PlanRevision            int64           `json:"plan_revision,omitempty"`
+	PlanRevisionID          string          `json:"plan_revision_id,omitempty"`
+	PlanContentHash         string          `json:"plan_content_hash,omitempty"`
+	BlueprintDefinitionID   string          `json:"blueprint_definition_id,omitempty"`
+	BlueprintVersion        int64           `json:"blueprint_version,omitempty"`
+	BlueprintRevisionID     string          `json:"blueprint_revision_id,omitempty"`
+	BlueprintContentHash    string          `json:"blueprint_content_hash,omitempty"`
 	LegacyTeamID            string          `json:"legacy_team_id,omitempty"`
 	Goal                    string          `json:"goal"`
 	Status                  string          `json:"status"`
@@ -91,6 +112,11 @@ type TeamRun struct {
 	TerminalAt              *time.Time      `json:"terminal_at,omitempty"`
 	StartIdempotencyKeyHash string          `json:"-"`
 	StartRequestDigest      string          `json:"-"`
+	// StartOperationID is persisted so a retry after a lost response can
+	// recover the same completed Start operation. It is exposed by the Start
+	// response envelope, not as mutable Run state.
+	StartOperationID        string `json:"-"`
+	StartOperationRequestID string `json:"-"`
 }
 
 // TeamDefinitionCreateRequest creates a reusable, owner-scoped definition.
@@ -113,13 +139,18 @@ type TeamDefinitionUpdateRequest struct {
 	Config          json.RawMessage
 }
 
-// TeamRunCreateRequest creates a draft from a Definition or an inline config.
+// TeamRunCreateRequest creates a draft from a Definition, an inline config, or
+// an immutable Team Plan revision. Plan drafts may use Config for runtime
+// member/session bindings and other execution preferences; tasks and
+// dependencies are always projected from the pinned Plan revision.
 // OwnerID is supplied by the trusted caller, never inferred from request JSON.
 type TeamRunCreateRequest struct {
 	OwnerID                   string
 	WorkspaceID               string
 	DefinitionID              string
 	ExpectedDefinitionVersion int64
+	PlanID                    string
+	PlanRevision              int64
 	Goal                      string
 	Config                    json.RawMessage
 	IdempotencyKey            string
@@ -230,15 +261,26 @@ func (e *TeamRunPreflightBlockedError) Unwrap() error {
 }
 
 type teamRunSnapshotEnvelope struct {
-	SchemaVersion     int             `json:"schema_version"`
-	OwnerID           string          `json:"owner_id"`
-	WorkspaceID       string          `json:"workspace_id"`
-	Goal              string          `json:"goal"`
-	DefinitionID      string          `json:"definition_id,omitempty"`
-	DefinitionVersion *int64          `json:"definition_version,omitempty"`
-	Config            json.RawMessage `json:"config"`
-	RequestID         string          `json:"request_id,omitempty"`
-	IdempotencyHash   string          `json:"idempotency_key_hash"`
+	SchemaVersion         int                                     `json:"schema_version"`
+	OwnerID               string                                  `json:"owner_id"`
+	WorkspaceID           string                                  `json:"workspace_id"`
+	Goal                  string                                  `json:"goal"`
+	DefinitionID          string                                  `json:"definition_id,omitempty"`
+	DefinitionVersion     *int64                                  `json:"definition_version,omitempty"`
+	PlanID                string                                  `json:"plan_id,omitempty"`
+	PlanRevision          int64                                   `json:"plan_revision,omitempty"`
+	PlanRevisionID        string                                  `json:"plan_revision_id,omitempty"`
+	PlanContentHash       string                                  `json:"plan_content_hash,omitempty"`
+	BlueprintDefinitionID string                                  `json:"blueprint_definition_id,omitempty"`
+	BlueprintVersion      int64                                   `json:"blueprint_version,omitempty"`
+	BlueprintRevisionID   string                                  `json:"blueprint_revision_id,omitempty"`
+	BlueprintContentHash  string                                  `json:"blueprint_content_hash,omitempty"`
+	PlanConfig            json.RawMessage                         `json:"plan_config,omitempty"`
+	ResolvedProfiles      []TeamBlueprintResolvedProfileReference `json:"resolved_profiles,omitempty"`
+	ResolvedWorkflow      *TeamWorkflowResolvedReference          `json:"resolved_workflow,omitempty"`
+	Config                json.RawMessage                         `json:"config"`
+	RequestID             string                                  `json:"request_id,omitempty"`
+	IdempotencyHash       string                                  `json:"idempotency_key_hash"`
 }
 
 func normalizeTeamResourceJSON(raw json.RawMessage, maxBytes int) (json.RawMessage, error) {

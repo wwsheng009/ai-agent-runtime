@@ -72,7 +72,7 @@ func (s *Store) RunDreamPipeline(ctx context.Context, opts DreamRunOptions) (Dre
 	}
 
 	if len(episodes) < 2 {
-		if err := s.finishDreamRun(ctx, db, run, DreamRunSucceeded, 0, 0, "", "", ""); err != nil {
+		if err := s.finishDreamRun(ctx, db, run, DreamRunSucceeded, 0, 0, DreamUsage{}, "", "", ""); err != nil {
 			return DreamRun{}, err
 		}
 		return s.GetDreamRun(ctx, run.ID)
@@ -80,8 +80,9 @@ func (s *Store) RunDreamPipeline(ctx context.Context, opts DreamRunOptions) (Dre
 	content := deterministicDreamReflection(episodes)
 	model := "deterministic"
 	analysisWarning := ""
+	analysisUsage := DreamUsage{}
 	if opts.Analyzer != nil {
-		analysis, analysisErr := opts.Analyzer.AnalyzeDream(ctx, episodes)
+		analysis, analysisErr := analyzeDreamWithBudget(ctx, opts.Analyzer, episodes, maxTokens)
 		if analysisErr != nil {
 			analysisWarning = "dream analyzer fallback: " + analysisErr.Error()
 		} else if strings.TrimSpace(analysis.Text) == "" {
@@ -91,12 +92,17 @@ func (s *Store) RunDreamPipeline(ctx context.Context, opts DreamRunOptions) (Dre
 		} else {
 			content = sanitized
 			model = firstNonEmpty(strings.TrimSpace(analysis.Model), "llm")
+			analysisUsage = analysis.Usage
+			if analysisUsage.TotalTokens <= 0 {
+				analysisUsage.TotalTokens = analysisUsage.PromptTokens + analysisUsage.CompletionTokens
+			}
 		}
 	}
 	content = truncateTextToTokenBudget(content, maxTokens)
 	tokenCost := EstimateTokens(content)
 	if opts.Shadow {
-		if err := s.finishDreamRun(ctx, db, run, DreamRunSucceeded, 0, tokenCost, analysisWarning, content, model); err != nil {
+		if err := s.finishDreamRun(ctx, db, run, DreamRunSucceeded, 0, tokenCost, analysisUsage,
+			analysisWarning, content, model); err != nil {
 			return DreamRun{}, err
 		}
 		return s.GetDreamRun(ctx, run.ID)
@@ -115,18 +121,31 @@ func (s *Store) RunDreamPipeline(ctx context.Context, opts DreamRunOptions) (Dre
 		RiskLevel: PatchRiskMedium, CreatedBy: createdBy,
 	})
 	if err != nil {
-		_ = s.finishDreamRun(ctx, db, run, DreamRunFailed, 0, 0, err.Error(), "", "")
+		_ = s.finishDreamRun(ctx, db, run, DreamRunFailed, 0, 0, DreamUsage{}, err.Error(), "", "")
 		return s.GetDreamRun(ctx, run.ID)
 	}
 	_ = patch
 	if err := insertDreamSource(ctx, db, scope, sourceHash, run.ID, patch.ID); err != nil {
-		_ = s.finishDreamRun(ctx, db, run, DreamRunFailed, 0, 0, err.Error(), "", "")
+		_ = s.finishDreamRun(ctx, db, run, DreamRunFailed, 0, 0, DreamUsage{}, err.Error(), "", "")
 		return s.GetDreamRun(ctx, run.ID)
 	}
-	if err := s.finishDreamRun(ctx, db, run, DreamRunSucceeded, 1, tokenCost, analysisWarning, content, model); err != nil {
+	if err := s.finishDreamRun(ctx, db, run, DreamRunSucceeded, 1, tokenCost, analysisUsage,
+		analysisWarning, content, model); err != nil {
 		return DreamRun{}, err
 	}
 	return s.GetDreamRun(ctx, run.ID)
+}
+
+func analyzeDreamWithBudget(
+	ctx context.Context, analyzer DreamAnalyzer, episodes []Episode, maxTokens int,
+) (DreamAnalysis, error) {
+	if analyzer == nil {
+		return DreamAnalysis{}, fmt.Errorf("memorystore: dream analyzer is nil")
+	}
+	if budgeted, ok := analyzer.(DreamAnalyzerWithMaxTokens); ok {
+		return budgeted.AnalyzeDreamWithMaxTokens(ctx, episodes, maxTokens)
+	}
+	return analyzer.AnalyzeDream(ctx, episodes)
 }
 
 // DreamSourceExists reports whether this evidence set already produced a
@@ -203,6 +222,7 @@ func (s *Store) GetDreamRun(ctx context.Context, id string) (DreamRun, error) {
 	row := db.QueryRowContext(ctx, `
 SELECT id, tenant_id, project_key, status, COALESCE(window_start, ''),
        COALESCE(window_end, ''), input_count, patch_count, token_cost,
+       prompt_tokens, completion_tokens, total_tokens,
        COALESCE(reflection_text, ''), COALESCE(model, ''), shadow, error,
        COALESCE(started_at, ''), COALESCE(finished_at, ''), created_at
 FROM memory_dream_runs
@@ -229,6 +249,7 @@ func (s *Store) ListDreamRuns(ctx context.Context, limit int) ([]DreamRun, error
 	rows, err := db.QueryContext(ctx, `
 SELECT id, tenant_id, project_key, status, COALESCE(window_start, ''),
        COALESCE(window_end, ''), input_count, patch_count, token_cost,
+       prompt_tokens, completion_tokens, total_tokens,
        COALESCE(reflection_text, ''), COALESCE(model, ''), shadow, error,
        COALESCE(started_at, ''), COALESCE(finished_at, ''), created_at
 FROM memory_dream_runs
@@ -296,15 +317,17 @@ INSERT INTO memory_dream_runs (
 
 func (s *Store) finishDreamRun(
 	ctx context.Context, db *sql.DB, run DreamRun, status DreamRunStatus,
-	patchCount, tokenCost int, errorText, reflectionText, model string,
+	patchCount, tokenCost int, usage DreamUsage, errorText, reflectionText, model string,
 ) error {
 	finishedAt := time.Now().UTC()
 	_, err := db.ExecContext(ctx, `
 UPDATE memory_dream_runs
 SET status = ?, input_count = ?, patch_count = ?, token_cost = ?,
+    prompt_tokens = ?, completion_tokens = ?, total_tokens = ?,
     reflection_text = ?, model = ?, error = ?, finished_at = ?
 WHERE id = ?
 `, string(status), run.InputCount, patchCount, tokenCost,
+		usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens,
 		sanitizePatchText(reflectionText), sanitizePatchText(model), sanitizePatchText(errorText),
 		finishedAt.Format(time.RFC3339Nano), run.ID)
 	return err
@@ -321,11 +344,14 @@ func scanDreamRun(row dreamRunScanner) (DreamRun, error) {
 		status, windowStart, windowEnd                        sql.NullString
 		errorText, reflectionText, model, startedAt, finished sql.NullString
 		createdAt                                             sql.NullString
-		inputCount, patchCount, tokens, shadow                int
+		inputCount, patchCount, tokens                        int
+		promptTokens, completionTokens, totalTokens           int
+		shadow                                                int
 	)
 	if err := row.Scan(
 		&id, &tenantID, &projectKey, &status, &windowStart, &windowEnd,
-		&inputCount, &patchCount, &tokens, &reflectionText, &model,
+		&inputCount, &patchCount, &tokens,
+		&promptTokens, &completionTokens, &totalTokens, &reflectionText, &model,
 		&shadow, &errorText, &startedAt, &finished, &createdAt,
 	); err != nil {
 		return DreamRun{}, err
@@ -334,8 +360,10 @@ func scanDreamRun(row dreamRunScanner) (DreamRun, error) {
 		ID: id.String, TenantID: tenantID.String, ProjectKey: projectKey.String,
 		Status: DreamRunStatus(status.String), WindowStart: parseTime(windowStart.String),
 		WindowEnd: parseTime(windowEnd.String), InputCount: inputCount,
-		PatchCount: patchCount, TokenCost: tokens, ReflectionText: reflectionText.String,
-		Model: model.String, Shadow: shadow != 0, Error: errorText.String,
+		PatchCount: patchCount, TokenCost: tokens,
+		PromptTokens: promptTokens, CompletionTokens: completionTokens, TotalTokens: totalTokens,
+		ReflectionText: reflectionText.String,
+		Model:          model.String, Shadow: shadow != 0, Error: errorText.String,
 		StartedAt: parseTime(startedAt.String), FinishedAt: parseTime(finished.String),
 		CreatedAt: parseTime(createdAt.String),
 	}

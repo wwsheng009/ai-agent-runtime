@@ -395,6 +395,17 @@ func TestBlockTaskHandlerRejectsInvalidStructuredOutcome(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "handoff_to is required")
+
+	events, err := store.ListTeamEvents(ctx, team.TeamEventFilter{
+		TeamID:    teamID,
+		EventType: team.TaskOutcomeRejectedEvent,
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, team.TaskOutcomeRejectedEvent, events[0].Type)
+	require.Equal(t, "invalid_contract", events[0].Payload["rejection_reason_code"])
+	require.Equal(t, "handoff", events[0].Payload["outcome_status"])
+	require.Equal(t, taskID, events[0].Payload["task_id"])
 }
 
 func TestReportTaskOutcomeHandlerSupportsStructuredFailedOutcome(t *testing.T) {
@@ -474,13 +485,29 @@ func TestReportTaskOutcomeHandlerRejectsMissingStructuredStatus(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/teams/"+teamID+"/tasks/"+taskID+"/outcome", strings.NewReader(`{"summary":"legacy body not allowed here"}`))
+	req := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/teams/"+teamID+"/tasks/"+taskID+"/outcome", strings.NewReader(`{"summary":"must not be persisted","teammate_id":"unverified-claim"}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", "req-missing-outcome-status")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "task_status is required")
+
+	events, err := store.ListTeamEvents(ctx, team.TeamEventFilter{
+		TeamID:    teamID,
+		EventType: team.TaskOutcomeRejectedEvent,
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, team.TaskOutcomeRejectedEvent, events[0].Type)
+	require.Equal(t, float64(team.TaskOutcomeRejectedEventSchemaVersion), events[0].Payload["schema_version"])
+	require.Equal(t, "missing_status", events[0].Payload["rejection_reason_code"])
+	require.Equal(t, taskID, events[0].Payload["task_id"])
+	require.Equal(t, "req-missing-outcome-status", events[0].Payload["request_id"])
+	require.Equal(t, "unverified-claim", events[0].Payload["reported_by_claim"])
+	require.NotContains(t, events[0].Payload, "reported_by")
+	require.NotContains(t, events[0].Payload, "summary")
 }
 
 func TestCreateTaskUsesAgentControlTaskCreateWriter(t *testing.T) {
@@ -1498,6 +1525,86 @@ func TestAgentControlTaskBlockHandlerUsesTaskRegistrySeam(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, mate)
 	require.Equal(t, team.TeammateStateBlocked, mate.State)
+}
+
+func TestAgentControlTaskOutcomeHandlersAuditRejectedStaleFencingToken(t *testing.T) {
+	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:team-agentcontrol-stale-outcome-audit?mode=memory&cache=shared")
+	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-stale-outcome"})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		taskID    string
+		path      string
+		body      string
+		outcome   string
+		requestID string
+	}{
+		{
+			name:      "terminal",
+			taskID:    "task-stale-terminal",
+			path:      "/terminal",
+			body:      `{"workflow":"spawn_team","team_id":"team-stale-outcome","status":"done","summary":"must not be applied","teammate_id":"untrusted-claim","fencing_token":"stale-token"}`,
+			outcome:   "done",
+			requestID: "req-stale-terminal",
+		},
+		{
+			name:      "blocked",
+			taskID:    "task-stale-blocked",
+			path:      "/block",
+			body:      `{"workflow":"spawn_team","summary":"must not be applied","teammate_id":"untrusted-claim","fencing_token":"stale-token"}`,
+			outcome:   "blocked",
+			requestID: "req-stale-blocked",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := store.CreateTask(ctx, team.Task{
+				ID:           tt.taskID,
+				TeamID:       teamID,
+				Title:        tt.name,
+				Status:       team.TaskStatusRunning,
+				FencingToken: "current-token",
+			})
+			require.NoError(t, err)
+
+			req := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/agent-control/tasks/"+tt.taskID+tt.path, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Request-ID", tt.requestID)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+			current, err := store.GetTask(ctx, tt.taskID)
+			require.NoError(t, err)
+			require.NotNil(t, current)
+			require.Equal(t, team.TaskStatusRunning, current.Status)
+			require.Equal(t, "current-token", current.FencingToken)
+
+			events, err := store.ListTeamEvents(ctx, team.TeamEventFilter{
+				TeamID:    teamID,
+				EventType: team.TaskOutcomeRejectedEvent,
+			})
+			require.NoError(t, err)
+			var rejected *team.TeamEventRecord
+			rejectedCount := 0
+			for i := range events {
+				if taskID, _ := events[i].Payload["task_id"].(string); taskID == tt.taskID {
+					rejected = &events[i]
+					rejectedCount++
+				}
+			}
+			require.Equal(t, 1, rejectedCount, "stale outcome should produce exactly one audit event")
+			require.NotNil(t, rejected)
+			require.Equal(t, "fencing_token_mismatch", rejected.Payload["rejection_reason_code"])
+			require.Equal(t, tt.outcome, rejected.Payload["outcome_status"])
+			require.Equal(t, tt.requestID, rejected.Payload["request_id"])
+			require.NotContains(t, rejected.Payload, "summary")
+			require.NotContains(t, rejected.Payload, "fencing_token")
+			require.NotContains(t, rejected.Payload, "reported_task_version")
+			require.NotContains(t, rejected.Payload, "reported_attempt")
+		})
+	}
 }
 
 func newTeamTaskOutcomeTestRouter(t *testing.T, dsn string) (context.Context, team.Store, *mux.Router) {

@@ -18,6 +18,10 @@ func TestChatSlashHelpIncludesTeamWorkflowContract(t *testing.T) {
 		"team_task_spec/context/report/block、team_send、team_mailbox",
 		"普通 subagent 不可使用这些 Team-only 工具",
 		"只有 summary_state=ready 才展示最终摘要",
+		"模式选择：普通 subagent 适合一次有边界的独立委派",
+		"Team 适合共享成员、依赖、协调和汇总",
+		"Fan-out 保持多个独立运行，不合并为一个 Team",
+		"推荐：单点委派用 subagent，依赖式协作用 Team，独立方案比较用 Fan-out",
 	} {
 		if !strings.Contains(help, marker) {
 			t.Fatalf("/help is missing Team workflow marker %q:\n%s", marker, help)

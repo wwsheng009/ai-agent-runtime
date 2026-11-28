@@ -123,6 +123,7 @@ var webDebugEndpoints = []struct {
 	{Method: "GET", Path: "/web/api/analysis", Note: "用量分析（/status|/tools|/subagents|/errors|/routing|/routing/events；/tools 额外返回 available_tools 会话可用工具面，供未使用工具对账）"},
 	{Method: "GET", Path: "/web/api/lsp", Note: "LSP 观测（/status|/overview|/events；池状态与 TUI /lsp status 同源，读数与事件在埋点落地前 available=false）"},
 	{Method: "GET", Path: "/web/api/knowledge", Note: "知识层状态（/status；与 `aicli knowledge status`、runtime-server GET /api/runtime/knowledge/status 同源同形，mode=off 时返回最小载荷而不是 404）"},
+	{Method: "GET", Path: "/web/api/memory", Note: "项目记忆观测（/status|/backlog|/recall；status/jobs/summary/backlog/当前 session recall trace，mode=off 不打开 v2 DB）"},
 	{Method: "GET", Path: "/web/api/cache", Note: "LLM 缓存分析（/overview|/requests|/messages/{id}/trace）"},
 }
 

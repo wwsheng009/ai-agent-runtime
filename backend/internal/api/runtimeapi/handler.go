@@ -44,6 +44,7 @@ import (
 	mcpcatalog "github.com/wwsheng009/ai-agent-runtime/internal/mcp/catalog"
 	mcpconfig "github.com/wwsheng009/ai-agent-runtime/internal/mcp/config"
 	mcpmanager "github.com/wwsheng009/ai-agent-runtime/internal/mcp/manager"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memoryassembly"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/model/entity"
 	"github.com/wwsheng009/ai-agent-runtime/internal/observability"
@@ -158,6 +159,11 @@ type Handler struct {
 	memorySessionEndCancel   context.CancelFunc
 	memorySessionEndClosing  bool
 	memorySessionEndWG       sync.WaitGroup
+	memoryMaintenanceMu      sync.Mutex
+	memoryMaintenanceStops   map[*memoryruntime.Runtime]func()
+	// memoryMaintenanceStarter is overridable by package tests. Production uses
+	// memoryassembly.StartMaintenance.
+	memoryMaintenanceStarter func(context.Context, memoryassembly.MaintenanceOptions) func()
 	// sessionViewers 统计 web SSE 订阅者（在场 host 源；docs/bots/10 §4）。
 	sessionViewers sessionViewers
 	// plansStore overrides the process-wide plan artifact store (tests/hosts).
@@ -961,6 +967,8 @@ func (h *Handler) SetRuntimeConfig(config *runtimecfg.RuntimeConfig, configFile 
 	_, _ = h.refreshTeamStore(config, h.runtimeConfigFile, "", "")
 	_, _ = h.refreshSessionRuntimeStore(config, h.runtimeConfigFile)
 	_, _ = h.refreshAgentControlRegistryService(config, h.runtimeConfigFile)
+	h.stopLazyMemoryRuntimeMaintenance()
+	h.startAllLazyMemoryRuntimeMaintenance()
 }
 
 // installSessionCloseHook emits a session-scoped SessionEnd hook when a
@@ -1199,6 +1207,8 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/schedule/update", h.UpdateScheduleTask).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/schedule/pause", h.PauseScheduleTask).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/schedule/resume", h.ResumeScheduleTask).Methods(http.MethodPost)
+	// 立即执行一次（不改变排期）：受理即返回，结果进 /schedule/runs 历史。
+	runtimeRouter.HandleFunc("/schedule/run-now", h.RunNowScheduleTask).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/schedule/delete", h.DeleteScheduleTask).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/background/terminals/clean", h.CleanBackgroundTerminals).Methods(http.MethodPost)
 	// 工作区持久化 MCP 配置：不依赖 session，workspace_path 统一通过 query
@@ -1379,6 +1389,9 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/memory/recall-traces", h.ListMemoryRecallTraces).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/memory/jobs", h.ListMemoryJobs).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/memory/jobs/summary", h.SummarizeMemoryJobs).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/memory/jobs/backlog", h.PreviewMemoryJobBacklog).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/memory/jobs/backlog-recover", h.RecoverMemoryJobBacklog).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/memory/sessions/backfill", h.BackfillMemorySessions).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/memory/extraction-diagnostics", h.ListMemoryExtractionDiagnostics).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/memory/jobs/deadline-repair", h.RepairMemoryJobDeadlines).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/memory/digests/replay-preview", h.PreviewMemoryDigestReplay).Methods(http.MethodGet)
@@ -1428,10 +1441,47 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/team-definitions", h.CreateTeamDefinition).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-definitions/{id}", h.GetTeamDefinition).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-definitions/{id}", h.UpdateTeamDefinition).Methods(http.MethodPatch)
+	runtimeRouter.HandleFunc("/team-definitions/{id}", h.DeleteTeamDefinition).Methods(http.MethodDelete)
+	runtimeRouter.HandleFunc("/team-definitions/{id}/validate", h.ValidateTeamDefinition).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-definitions/{id}/publish", h.PublishTeamDefinition).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-definitions/{id}/versions/{version}", h.GetTeamDefinitionVersion).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-profiles", h.ListTeamProfiles).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-profiles", h.CreateTeamProfile).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-profiles/builtins/{profile_key}/clone", h.CloneBuiltInTeamProfile).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-profiles/{id}", h.GetTeamProfile).Methods(http.MethodGet)
+	// PUT and POST /archive are the architecture-facing Profile Registry
+	// verbs. Keep PATCH/DELETE as additive aliases for clients that use the
+	// existing Team product CRUD convention; both paths share the same
+	// owner/workspace checks and store operations.
+	runtimeRouter.HandleFunc("/team-profiles/{id}", h.UpdateTeamProfile).Methods(http.MethodPut)
+	runtimeRouter.HandleFunc("/team-profiles/{id}", h.UpdateTeamProfile).Methods(http.MethodPatch)
+	runtimeRouter.HandleFunc("/team-profiles/{id}/archive", h.ArchiveTeamProfile).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-profiles/{id}", h.ArchiveTeamProfile).Methods(http.MethodDelete)
+	runtimeRouter.HandleFunc("/team-profiles/{id}/versions", h.ListTeamProfileVersions).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-profiles/{id}/versions/{version}", h.GetTeamProfileVersion).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-profiles/{id}/publish", h.PublishTeamProfile).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-profiles/{id}/clone", h.CloneTeamProfile).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-workflows", h.ListTeamWorkflows).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-workflows", h.CreateTeamWorkflow).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-workflows/{id}", h.GetTeamWorkflow).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-workflows/{id}", h.UpdateTeamWorkflow).Methods(http.MethodPut)
+	runtimeRouter.HandleFunc("/team-workflows/{id}", h.UpdateTeamWorkflow).Methods(http.MethodPatch)
+	runtimeRouter.HandleFunc("/team-workflows/{id}/versions", h.ListTeamWorkflowVersions).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-workflows/{id}/versions/{version}", h.GetTeamWorkflowVersion).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-workflows/{id}/publish", h.PublishTeamWorkflow).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-workflows/{id}/archive", h.ArchiveTeamWorkflow).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-workflows/{id}/clone", h.CloneTeamWorkflow).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-plans", h.ListTeamPlans).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-plans", h.CompileTeamPlan).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-plans/{id}", h.GetTeamPlan).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-plans/{id}/revisions", h.ListTeamPlanRevisions).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-plans/{id}/revisions/{revision}", h.GetTeamPlanRevision).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs", h.ListTeamRuns).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs", h.CreateTeamRunDraft).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}", h.GetTeamRun).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-runs/{id}", h.DeleteTeamRun).Methods(http.MethodDelete)
 	runtimeRouter.HandleFunc("/team-runs/{id}/preflight", h.GetTeamRunPreflight).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-runs/{id}/prompt-preview", h.PreviewTeamRunPrompt).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}/start", h.StartTeamRun).Methods(http.MethodPost)
 	teamRouter := runtimeRouter.PathPrefix("/teams/").Subrouter()
 	teamRouter.Use(h.legacyTeamAuthorizationMiddleware)
@@ -5112,8 +5162,41 @@ func (h *Handler) newAPIAgentWithRuntime(cfg *agent.Config, runtime *agentRuntim
 			apiAgent.SetToolCatalog(gateway.Catalog())
 		}
 	}
+	h.attachAPIAgentMemoryRefresh(apiAgent, cfg)
 
 	return apiAgent
+}
+
+// attachAPIAgentMemoryRefresh makes compact an explicit refresh boundary for
+// the same store that feeds project-memory injection. Hosts without a built
+// memory runtime keep the historical compact semantics.
+func (h *Handler) attachAPIAgentMemoryRefresh(apiAgent *agent.Agent, cfg *agent.Config) {
+	if h == nil || apiAgent == nil || cfg == nil {
+		return
+	}
+	workspace := ""
+	if raw, ok := cfg.Options["workspace_path"].(string); ok {
+		workspace = strings.TrimSpace(raw)
+	}
+	rt := h.MemoryRuntimeForWorkspace(workspace)
+	if rt == nil && h.memoryV2Enabled() {
+		// Do not silently drop the compact barrier when the runtime-server has
+		// memory enabled but no workspace runtime has been built yet. Build it
+		// lazily here; failures remain visible through the memory boot-error
+		// surface and leave the agent on the historical compact path.
+		rt, _ = h.EnableMemoryRuntimeForWorkspace(workspace)
+	}
+	if rt == nil || rt.Store == nil {
+		return
+	}
+	ctxMgr := apiAgent.GetContextManager()
+	if ctxMgr == nil {
+		return
+	}
+	if ctxMgr.ProjectMemory == nil {
+		ctxMgr.ProjectMemory = rt.Store
+	}
+	ctxMgr.MemoryRefresh = memoryassembly.CompactMemoryRefresher{Runtime: rt}
 }
 
 func (h *Handler) getRuntimeEventBus() *runtimeevents.Bus {
@@ -5491,6 +5574,9 @@ func (h *Handler) refreshTeamStore(config *runtimecfg.RuntimeConfig, configFile,
 		Path: strings.TrimSpace(storePath),
 		DSN:  storeDSN,
 	})
+	if err == nil {
+		store.SetTeamRunSessionLiveness(h.teamRunSessionLiveness())
+	}
 	if err != nil {
 		payload := map[string]interface{}{
 			"store_path": storePath,
@@ -6281,6 +6367,7 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 		broker.TeamStore = store
 		broker.TeamClaims = h.getTeamClaimsManager()
 		broker.TeamDispatcher = h
+		broker.ExecutorProbe = h.teamExecutorAvailability
 		broker.TeamLifecycleChanged = func() {
 			if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 				lifecycle.SyncLoops()
@@ -11362,7 +11449,96 @@ func (h *Handler) sessionPersistenceSnapshot() map[string]interface{} {
 	if h.runtimeConfig != nil {
 		result["checkpoint_enabled"] = h.runtimeConfig.Checkpoint.Enabled
 	}
+	// P0-4：Team / AgentControl store 退化成进程内存时，磁盘不落任何文件、重启即丢。
+	// 空路径（Path 与 DSN 都空）会走 sqlite_store.resolveLazyDSN 的
+	// `file:team-store-<uuid>?mode=memory&cache=shared`，health 里只有一个空的
+	// team_store_active，肉眼看不出来。这里给出可直接判断的布尔量，供 UI / 运维
+	// 显示「Team 存储：内存（重启丢失）」，不再靠人工对比空字符串。
+	result["team_store_in_memory"] = teamStoreRunsInMemory(paths.TeamStorePath, h.runtimeConfig)
+	result["agent_control_store_in_memory"] = agentControlStoreRunsInMemory(paths.AgentControlStorePath, h.runtimeConfig)
 	return result
+}
+
+// teamStoreRunsInMemory reports whether the Team store has no durable backend at
+// all: no resolved path, no explicit DSN, and no DSN on the config. An explicit
+// DSN always counts as durable-intent (it may be memory intentionally), so only
+// the fully-empty case is reported as in-memory.
+func teamStoreRunsInMemory(resolvedPath string, config *runtimecfg.RuntimeConfig) bool {
+	if strings.TrimSpace(resolvedPath) != "" {
+		return false
+	}
+	if config == nil {
+		return true
+	}
+	return strings.TrimSpace(config.Team.StoreDSN) == ""
+}
+
+// agentControlStoreRunsInMemory mirrors teamStoreRunsInMemory for the
+// AgentControl registry store, which additionally drives whether any executor
+// exists at all (an in-memory registry cannot be shared across processes).
+func agentControlStoreRunsInMemory(resolvedPath string, config *runtimecfg.RuntimeConfig) bool {
+	if strings.TrimSpace(resolvedPath) != "" {
+		return false
+	}
+	if config == nil {
+		return true
+	}
+	return strings.TrimSpace(config.AgentControl.StoreDSN) == ""
+}
+
+// teamExecutorAvailability reports whether the execution side can actually
+// dispatch team tasks in this process. team_spawn uses it (via
+// Broker.ExecutorProbe) to refuse reporting a false "auto_started" when the
+// Team store is process-local memory and/or no AgentControl registry store
+// exists — in that state no worker can ever pick up the created tasks, so
+// returning created_team=true without a failure signal is actively misleading.
+//
+// It is re-evaluated on every spawn instead of being cached, so attaching the
+// store at runtime (or a config reload) is reflected immediately.
+func (h *Handler) teamExecutorAvailability() toolbroker.ExecutorAvailability {
+	if h == nil {
+		return toolbroker.ExecutorAvailability{}
+	}
+	paths := sessionruntime.ResolvePaths(sessionruntime.ResolveOptions{
+		Config:     h.runtimeConfig,
+		ConfigFile: h.runtimeConfigFile,
+		Mode:       sessionruntime.ModeServer,
+	})
+	durable := !teamStoreRunsInMemory(paths.TeamStorePath, h.runtimeConfig)
+
+	h.agentControlMu.RLock()
+	registryStore := h.agentControlAgentStore
+	h.agentControlMu.RUnlock()
+	registryAvailable := registryStore != nil
+	if !registryAvailable {
+		registryAvailable = !agentControlStoreRunsInMemory(paths.AgentControlStorePath, h.runtimeConfig)
+	}
+
+	availability := toolbroker.ExecutorAvailability{
+		Durable:           durable,
+		RegistryAvailable: registryAvailable,
+	}
+	if !availability.Ready() {
+		availability.Reason = strings.TrimSpace(strings.Join([]string{
+			memoryStoreReason("team store", durable, paths.TeamStorePath, h.runtimeConfig),
+			memoryStoreReason("agentControl registry", registryAvailable, paths.AgentControlStorePath, h.runtimeConfig),
+		}, "; "))
+	}
+	return availability
+}
+
+// memoryStoreReason explains one unusable store in operator terms; it returns ""
+// when that store is fine so callers can join the results directly.
+func memoryStoreReason(label string, usable bool, resolvedPath string, config *runtimecfg.RuntimeConfig) string {
+	if usable {
+		return ""
+	}
+	where := strings.TrimSpace(resolvedPath)
+	if where == "" {
+		return label + " has no durable path (in-process memory; lost on restart)"
+	}
+	_ = config
+	return label + " is not open at " + where
 }
 
 // RuntimeStatusSnapshot 导出 runtime 状态快照
@@ -12374,6 +12550,9 @@ func (h *Handler) ReloadRuntimeTeams(w http.ResponseWriter, r *http.Request) {
 			Path: strings.TrimSpace(storePath),
 			DSN:  storeDSN,
 		})
+		if err == nil {
+			store.SetTeamRunSessionLiveness(h.teamRunSessionLiveness())
+		}
 		if err != nil {
 			h.publishRuntimeEvent("team.store.reload_failed", traceID, map[string]interface{}{
 				"store_path": storePath,

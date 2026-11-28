@@ -82,6 +82,12 @@ func TestLazySessionStorage_ExposesTurnCaptureContracts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, receipts, 1)
 	require.Equal(t, receipt.TurnID, receipts[0].TurnID)
+
+	userReceipts, err := store.(SessionStorageTurnCaptureReceiptStore).
+		ListTurnCaptureReceiptsForUser(context.Background(), "lazy-capture-user", 10)
+	require.NoError(t, err)
+	require.Len(t, userReceipts, 1)
+	require.Equal(t, receipt.TurnID, userReceipts[0].TurnID)
 }
 
 func TestOpenEagerPersistentSessionStorage_OpensImmediately(t *testing.T) {
