@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDispatchComparisonRows,
+  createEmptyTeamDetailsSegments,
   formatDispatchOutcomeLabel,
   getDispatchOutcomeNarrative,
   getTeamDetailsPollDelay,
+  hasStaleTeamDetailsSegments,
   isTerminalDispatchStatus,
   mergeTeamFinalSummary,
   mergeTeamEvents,
@@ -16,13 +18,70 @@ import {
   summarizeDispatchBatch,
   sortDispatchMonitor,
   shouldPollTeamDetails,
+  recordTeamDetailsSegment,
 } from "@/components/workspace/runtime-teams/shared";
 
 describe("runtime teams shared helpers", () => {
+  it("tracks each details segment independently and preserves last-known-good metadata", () => {
+    const empty = createEmptyTeamDetailsSegments();
+    const loaded = recordTeamDetailsSegment(
+      empty,
+      "tasks",
+      { ok: true, cursor: 12 },
+      "2026-11-22T10:00:00.000Z",
+    );
+    const failed = recordTeamDetailsSegment(
+      loaded,
+      "tasks",
+      { ok: false, error: "tasks unavailable" },
+      "2026-11-22T10:01:00.000Z",
+    );
+    const otherSegmentRecovered = recordTeamDetailsSegment(
+      failed,
+      "mailbox",
+      { ok: true },
+      "2026-11-22T10:02:00.000Z",
+    );
+
+    expect(failed.tasks).toEqual({
+      loadedAt: "2026-11-22T10:00:00.000Z",
+      cursor: 12,
+      error: "tasks unavailable",
+      isStale: true,
+    });
+    expect(otherSegmentRecovered.mailbox).toEqual({
+      loadedAt: "2026-11-22T10:02:00.000Z",
+      cursor: null,
+      error: null,
+      isStale: false,
+    });
+    expect(hasStaleTeamDetailsSegments(otherSegmentRecovered)).toBe(true);
+
+    const recovered = recordTeamDetailsSegment(
+      otherSegmentRecovered,
+      "tasks",
+      { ok: true, cursor: 14 },
+      "2026-11-22T10:03:00.000Z",
+    );
+    expect(recovered.tasks).toEqual({
+      loadedAt: "2026-11-22T10:03:00.000Z",
+      cursor: 14,
+      error: null,
+      isStale: false,
+    });
+    expect(hasStaleTeamDetailsSegments(recovered)).toBe(false);
+  });
+
   it("builds role-aware defaults for review/implement/verify fan-out", () => {
-    expect(resolveDispatchRolePlan("review_implement_verify", 0).key).toBe("review");
-    expect(resolveDispatchRolePlan("review_implement_verify", 1).key).toBe("implement");
-    expect(resolveDispatchRolePlan("review_implement_verify", 2).key).toBe("verify");
+    expect(resolveDispatchRolePlan("review_implement_verify", 0).key).toBe(
+      "review",
+    );
+    expect(resolveDispatchRolePlan("review_implement_verify", 1).key).toBe(
+      "implement",
+    );
+    expect(resolveDispatchRolePlan("review_implement_verify", 2).key).toBe(
+      "verify",
+    );
     expect(resolveDispatchRolePlan("mirror", 3)).toMatchObject({
       key: "mirror",
       label: "Mirror",
@@ -32,9 +91,7 @@ describe("runtime teams shared helpers", () => {
   it("normalizes task titles from explicit text or goal fallback", () => {
     expect(normalizeTaskTitle("  Ship it  ", "ignored")).toBe("Ship it");
     expect(normalizeTaskTitle("", "short goal")).toBe("short goal");
-    expect(
-      normalizeTaskTitle("", "a".repeat(80)),
-    ).toBe(`${"a".repeat(69)}...`);
+    expect(normalizeTaskTitle("", "a".repeat(80))).toBe(`${"a".repeat(69)}...`);
   });
 
   it("keeps the last known summary while preserving explicit summary state", () => {
@@ -51,7 +108,11 @@ describe("runtime teams shared helpers", () => {
     expect(
       mergeTeamFinalSummary(
         { finalSummary: "previous summary", summaryState: "ready" },
-        { team_id: "team-1", summary: "  still generating  ", summary_state: "pending" },
+        {
+          team_id: "team-1",
+          summary: "  still generating  ",
+          summary_state: "pending",
+        },
       ),
     ).toEqual({
       finalSummary: "still generating",
@@ -129,9 +190,9 @@ describe("runtime teams shared helpers", () => {
       },
     ];
 
-    expect(mergeTeamEvents(existing, incoming).map((event) => event.seq)).toEqual([
-      3, 2, 1,
-    ]);
+    expect(
+      mergeTeamEvents(existing, incoming).map((event) => event.seq),
+    ).toEqual([3, 2, 1]);
   });
 
   it("keeps the details monitor read-only and polls terminal summaries only briefly", () => {

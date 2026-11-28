@@ -69,6 +69,14 @@ export function RuntimeTeamMailboxSection({
       title={t("panels.teamsPanels.details.mailbox.title")}
       subtitle={t("panels.teamsPanels.details.mailbox.subtitle")}
       badge={<Badge>{details.mailbox.length}</Badge>}
+      footer={
+        details.mailbox.length > visibleMailbox.length
+          ? t("panels.teamsPanels.details.showMore", {
+              shown: visibleMailbox.length,
+              total: details.mailbox.length,
+            })
+          : undefined
+      }
       open={open}
       onToggle={onToggle}
     >

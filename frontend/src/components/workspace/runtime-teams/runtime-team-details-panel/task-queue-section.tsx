@@ -30,6 +30,14 @@ export function RuntimeTeamTaskQueueSection({
     <TeamDetailsSection
       title={t("panels.teamsPanels.details.taskQueue.title")}
       badge={<Badge>{details.tasks.length}</Badge>}
+      footer={
+        details.tasks.length > visibleTasks.length
+          ? t("panels.teamsPanels.details.showMore", {
+              shown: visibleTasks.length,
+              total: details.tasks.length,
+            })
+          : undefined
+      }
       open={open}
       onToggle={onToggle}
     >

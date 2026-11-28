@@ -3,20 +3,25 @@
 import { type Dispatch, type SetStateAction, useEffect, useRef } from "react";
 
 import {
-  getRuntimeTeamPreflight,
+  getRuntimeTeam,
   getRuntimeTeamFinalSummary,
+  getRuntimeTeamPreflight,
   getRuntimeTeamTaskGraph,
   listRuntimeTeamEvents,
   listRuntimeTeamMailbox,
   listRuntimeTeamPathClaims,
+  listRuntimeTeamSummaries,
   listRuntimeTeamTasks,
   listRuntimeTeamTeammates,
 } from "@/lib/runtime-api";
 
 import {
   createEmptyDetails,
+  describeTeamDetailsError,
+  hasStaleTeamDetailsSegments,
   mergeTeamFinalSummary,
   mergeTeamEvents,
+  recordTeamDetailsSegment,
   sortMailbox,
   sortPathClaims,
   sortTasks,
@@ -104,7 +109,9 @@ export function useTeamDetailsLoader({
     void (async () => {
       try {
         const [
+          teamResult,
           summaryResult,
+          finalSummaryResult,
           teammatesResult,
           tasksResult,
           graphResult,
@@ -113,62 +120,149 @@ export function useTeamDetailsLoader({
           pathClaimsResult,
           preflightResult,
         ] = await Promise.allSettled([
-            getRuntimeTeamFinalSummary(selectedTeamId, { signal: controller.signal }),
-            listRuntimeTeamTeammates(selectedTeamId, {
-              limit: 8,
-              signal: controller.signal,
-            }),
-            listRuntimeTeamTasks(selectedTeamId, {
-              includeDependencies: true,
-              includeDependents: true,
-              limit: 12,
-              signal: controller.signal,
-            }),
-            getRuntimeTeamTaskGraph(selectedTeamId, {
-              limit: 40,
-              signal: controller.signal,
-            }),
-            listRuntimeTeamEvents(selectedTeamId, {
-              after: eventCursor.current,
-              limit: 12,
-              signal: controller.signal,
-            }),
-            listRuntimeTeamMailbox(selectedTeamId, {
-              includeBroadcast: true,
-              limit: 10,
-              signal: controller.signal,
-            }),
-            listRuntimeTeamPathClaims(selectedTeamId, {
-              activeOnly: true,
-              limit: 10,
-              signal: controller.signal,
-            }),
-            getRuntimeTeamPreflight(selectedTeamId, { signal: controller.signal }),
-          ] as const);
+          getRuntimeTeam(selectedTeamId, {
+            signal: controller.signal,
+          }),
+          listRuntimeTeamSummaries({
+            teamIds: [selectedTeamId],
+            limit: 1,
+            light: true,
+            signal: controller.signal,
+          }),
+          getRuntimeTeamFinalSummary(selectedTeamId, {
+            signal: controller.signal,
+          }),
+          listRuntimeTeamTeammates(selectedTeamId, {
+            limit: 8,
+            signal: controller.signal,
+          }),
+          listRuntimeTeamTasks(selectedTeamId, {
+            includeDependencies: true,
+            includeDependents: true,
+            limit: 12,
+            signal: controller.signal,
+          }),
+          getRuntimeTeamTaskGraph(selectedTeamId, {
+            limit: 40,
+            signal: controller.signal,
+          }),
+          listRuntimeTeamEvents(selectedTeamId, {
+            after: eventCursor.current,
+            limit: 12,
+            signal: controller.signal,
+          }),
+          listRuntimeTeamMailbox(selectedTeamId, {
+            includeBroadcast: true,
+            limit: 10,
+            signal: controller.signal,
+          }),
+          listRuntimeTeamPathClaims(selectedTeamId, {
+            activeOnly: true,
+            limit: 10,
+            signal: controller.signal,
+          }),
+          getRuntimeTeamPreflight(selectedTeamId, {
+            signal: controller.signal,
+          }),
+        ] as const);
 
         if (cancelled || controller.signal.aborted) {
           return;
         }
 
         const partialFailures: string[] = [];
-        if (summaryResult.status === "rejected") partialFailures.push("final summary");
-        if (teammatesResult.status === "rejected") partialFailures.push("teammates");
+        if (teamResult.status === "rejected")
+          partialFailures.push("Team status");
+        if (summaryResult.status === "rejected")
+          partialFailures.push("summary");
+        if (finalSummaryResult.status === "rejected")
+          partialFailures.push("final summary");
+        if (teammatesResult.status === "rejected")
+          partialFailures.push("teammates");
         if (tasksResult.status === "rejected") partialFailures.push("tasks");
-        if (graphResult.status === "rejected") partialFailures.push("task graph");
+        if (graphResult.status === "rejected")
+          partialFailures.push("task graph");
         if (eventsResult.status === "rejected") partialFailures.push("events");
-        if (mailboxResult.status === "rejected") partialFailures.push("mailbox");
-        if (pathClaimsResult.status === "rejected") partialFailures.push("path claims");
-        if (preflightResult.status === "rejected") partialFailures.push("preflight");
+        if (mailboxResult.status === "rejected")
+          partialFailures.push("mailbox");
+        if (pathClaimsResult.status === "rejected")
+          partialFailures.push("path claims");
+        if (preflightResult.status === "rejected")
+          partialFailures.push("preflight");
+        const observedAt = new Date().toISOString();
 
         setDetails((current) => {
-          const nextDetails = { ...current, isStale: partialFailures.length > 0 };
+          let segments = current.segments;
+          const record = (
+            key: Parameters<typeof recordTeamDetailsSegment>[1],
+            result: PromiseSettledResult<unknown>,
+            label: string,
+            cursor?: number | null,
+          ) => {
+            segments = recordTeamDetailsSegment(
+              segments,
+              key,
+              result.status === "fulfilled"
+                ? { ok: true, cursor }
+                : {
+                    ok: false,
+                    error: describeTeamDetailsError(
+                      result.reason,
+                      `failed to load ${label}`,
+                    ),
+                  },
+              observedAt,
+            );
+          };
+
+          record("team", teamResult, "Team status");
+          record("summary", summaryResult, "summary");
+          record("finalSummary", finalSummaryResult, "final summary");
+          record("teammates", teammatesResult, "teammates");
+          record("tasks", tasksResult, "tasks");
+          record("graph", graphResult, "task graph");
+          record("mailbox", mailboxResult, "mailbox");
+          record("pathClaims", pathClaimsResult, "path claims");
+          record("preflight", preflightResult, "preflight");
+
           const summaryResponse =
-            summaryResult.status === "fulfilled" ? summaryResult.value : undefined;
+            finalSummaryResult.status === "fulfilled"
+              ? finalSummaryResult.value
+              : undefined;
           const summary = mergeTeamFinalSummary(current, summaryResponse);
+          let pageCursor = current.eventCursor;
+          if (eventsResult.status === "fulfilled") {
+            pageCursor =
+              eventsResult.value.next_cursor ??
+              eventsResult.value.events.reduce(
+                (cursor, event) => Math.max(cursor, event.seq),
+                pageCursor,
+              );
+          }
+          record("events", eventsResult, "events", pageCursor);
+
+          const nextDetails = {
+            ...current,
+            isStale: hasStaleTeamDetailsSegments(segments),
+            segments,
+          };
+          if (teamResult.status === "fulfilled") {
+            const teamStatus = teamResult.value.team.status?.trim();
+            if (teamStatus) {
+              nextDetails.liveTeamStatus = teamStatus;
+            }
+          }
+          if (summaryResult.status === "fulfilled") {
+            nextDetails.liveSummary = summaryResult.value.teams.find(
+              (summary) => summary.team_id === selectedTeamId,
+            );
+          }
           nextDetails.finalSummary = summary.finalSummary;
           nextDetails.summaryState = summary.summaryState;
           if (teammatesResult.status === "fulfilled") {
-            nextDetails.teammates = sortTeammates(teammatesResult.value.teammates);
+            nextDetails.teammates = sortTeammates(
+              teammatesResult.value.teammates,
+            );
           }
           if (tasksResult.status === "fulfilled") {
             nextDetails.tasks = sortTasks(tasksResult.value.tasks);
@@ -178,13 +272,10 @@ export function useTeamDetailsLoader({
           }
           if (eventsResult.status === "fulfilled") {
             const response = eventsResult.value;
-            nextDetails.events = mergeTeamEvents(current.events, response.events);
-            const pageCursor =
-              response.next_cursor ??
-              response.events.reduce(
-                (cursor, event) => Math.max(cursor, event.seq),
-                eventCursor.current,
-              );
+            nextDetails.events = mergeTeamEvents(
+              current.events,
+              response.events,
+            );
             eventCursor.current = Math.max(eventCursor.current, pageCursor);
             nextDetails.eventCursor = Math.max(current.eventCursor, pageCursor);
             nextDetails.latestEventSeq = Math.max(
@@ -196,7 +287,9 @@ export function useTeamDetailsLoader({
             nextDetails.mailbox = sortMailbox(mailboxResult.value.messages);
           }
           if (pathClaimsResult.status === "fulfilled") {
-            nextDetails.pathClaims = sortPathClaims(pathClaimsResult.value.claims);
+            nextDetails.pathClaims = sortPathClaims(
+              pathClaimsResult.value.claims,
+            );
           }
           if (preflightResult.status === "fulfilled") {
             nextDetails.preflight = preflightResult.value;
@@ -212,11 +305,36 @@ export function useTeamDetailsLoader({
         if (cancelled) {
           return;
         }
-        const message =
-          fetchError instanceof Error
-            ? fetchError.message
-            : "failed to load runtime team details";
-        setDetails((current) => ({ ...current, isStale: true }));
+        const message = describeTeamDetailsError(
+          fetchError,
+          "failed to load runtime team details",
+        );
+        setDetails((current) => {
+          let segments = current.segments;
+          const segmentKeys = [
+            "team",
+            "summary",
+            "finalSummary",
+            "teammates",
+            "tasks",
+            "graph",
+            "events",
+            "mailbox",
+            "pathClaims",
+            "preflight",
+          ] as const;
+          for (const key of segmentKeys) {
+            segments = recordTeamDetailsSegment(segments, key, {
+              ok: false,
+              error: message,
+            });
+          }
+          return {
+            ...current,
+            isStale: hasStaleTeamDetailsSegments(segments),
+            segments,
+          };
+        });
         setDetailsError(message);
       } finally {
         if (!cancelled) {

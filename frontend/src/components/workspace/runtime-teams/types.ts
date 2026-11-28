@@ -13,4 +13,46 @@ export type RuntimeTeamsProps = {
   teams: RuntimeTeamRecord[];
 };
 
-export type RuntimeTeamsView = "teams" | "runs" | "dispatch";
+export type RuntimeTeamsView =
+  | "teams"
+  | "runs"
+  | "dispatch"
+  | "profiles"
+  | "plans"
+  | "workflows";
+
+export function resolveRuntimeTeamsView(
+  requestedView: string | null,
+  hasRunDeepLink: boolean,
+  hasTeams: boolean,
+  isLoading = false,
+): RuntimeTeamsView {
+  if (
+    requestedView === "teams" ||
+    requestedView === "runs" ||
+    requestedView === "dispatch" ||
+    requestedView === "profiles" ||
+    requestedView === "plans" ||
+    requestedView === "workflows"
+  ) {
+    return requestedView;
+  }
+  if (hasRunDeepLink || (!hasTeams && !isLoading)) {
+    return "runs";
+  }
+  return "teams";
+}
+
+export function shouldPersistDefaultRuntimeTeamsView({
+  requestedView,
+  hasRunDeepLink,
+  hasTeams,
+  isLoading,
+}: {
+  requestedView: string | null;
+  hasRunDeepLink: boolean;
+  hasTeams: boolean;
+  isLoading: boolean;
+}): boolean {
+  return !hasTeams && !isLoading && requestedView === null && !hasRunDeepLink;
+}

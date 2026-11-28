@@ -14,6 +14,7 @@ import {
   listRuntimeTeamEvents,
   listRuntimeTeamRuns,
   listRuntimeTeams,
+  previewRuntimeTeamPrompt,
   startRuntimeTeamRun,
   updateRuntimeTeamDefinition,
 } from "@/api/runtime/teams";
@@ -39,6 +40,15 @@ describe("getRuntimeTeam", () => {
                   },
                   capabilities: { run_start: "supported" },
                   request_id: "request-start-1",
+                  operation_id: "op-start-1",
+                  operation: {
+                    id: "op-start-1",
+                    kind: "team_run.start",
+                    status: "completed",
+                    run_id: "run/one",
+                    event_seq: 3,
+                    request_id: "request-start-1",
+                  },
                 }
               : {
                   team: {
@@ -132,6 +142,30 @@ describe("getRuntimeTeam", () => {
     expect(calls[0].init?.signal).toBe(controller.signal);
   });
 
+  it("uses the snapshot-scoped prompt preview endpoint and sends only the selection", async () => {
+    const controller = new AbortController();
+
+    await previewRuntimeTeamPrompt(
+      "run/one",
+      { member_id: "member-1", task_id: "task-1" },
+      { signal: controller.signal },
+    );
+
+    expect(calls[0].url).toContain(
+      "/api/runtime/team-runs/run%2Fone/prompt-preview",
+    );
+    expect(calls[0].init?.method).toBe("POST");
+    expect(calls[0].init?.headers).toEqual({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      member_id: "member-1",
+      task_id: "task-1",
+    });
+    expect(calls[0].init?.signal).toBe(controller.signal);
+  });
+
   it("uses the registered readiness endpoint and forwards cancellation", async () => {
     const controller = new AbortController();
 
@@ -185,6 +219,30 @@ describe("getRuntimeTeam", () => {
       "Idempotency-Key": "create-draft-1",
     });
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      goal: "Review the change",
+      config: { roles: ["reviewer"] },
+    });
+  });
+
+  it("binds a Run draft to an immutable Team Plan revision when requested", async () => {
+    await createRuntimeTeamRunDraft(
+      {
+        plan_id: "plan/one",
+        plan_revision: 3,
+        goal: "Review the change",
+        config: { roles: ["reviewer"] },
+      },
+      { idempotencyKey: "create-draft-from-plan-1" },
+    );
+
+    expect(calls[0].init?.headers).toEqual({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "Idempotency-Key": "create-draft-from-plan-1",
+    });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      plan_id: "plan/one",
+      plan_revision: 3,
       goal: "Review the change",
       config: { roles: ["reviewer"] },
     });
@@ -248,6 +306,15 @@ describe("getRuntimeTeam", () => {
       },
       capabilities: { run_start: "supported" },
       request_id: "request-start-1",
+      operation_id: "op-start-1",
+      operation: {
+        id: "op-start-1",
+        kind: "team_run.start",
+        status: "completed",
+        run_id: "run/one",
+        event_seq: 3,
+        request_id: "request-start-1",
+      },
     });
   });
 

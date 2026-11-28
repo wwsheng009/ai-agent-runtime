@@ -56,6 +56,14 @@ export function RuntimeTeamPathClaimsSection({
       title={t("panels.teamsPanels.details.pathClaims.title")}
       subtitle={t("panels.teamsPanels.details.pathClaims.subtitle")}
       badge={<Badge>{details.pathClaims.length}</Badge>}
+      footer={
+        details.pathClaims.length > visiblePathClaims.length
+          ? t("panels.teamsPanels.details.showMore", {
+              shown: visiblePathClaims.length,
+              total: details.pathClaims.length,
+            })
+          : undefined
+      }
       open={open}
       onToggle={onToggle}
     >

@@ -33,6 +33,14 @@ export function RuntimeTeamRosterSection({
     <TeamDetailsSection
       title={t("panels.teamsPanels.details.roster.title")}
       badge={<Badge>{details.teammates.length}</Badge>}
+      footer={
+        details.teammates.length > visibleTeammates.length
+          ? t("panels.teamsPanels.details.showMore", {
+              shown: visibleTeammates.length,
+              total: details.teammates.length,
+            })
+          : undefined
+      }
       open={open}
       onToggle={onToggle}
     >

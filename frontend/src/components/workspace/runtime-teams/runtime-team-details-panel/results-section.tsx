@@ -36,6 +36,14 @@ export function RuntimeTeamResultsSection({
       title={t("panels.teamsPanels.details.results.title")}
       subtitle={t("panels.teamsPanels.details.results.subtitle")}
       badge={<Badge>{details.tasks.length}</Badge>}
+      footer={
+        details.tasks.length > visibleTasks.length
+          ? t("panels.teamsPanels.details.showMore", {
+              shown: visibleTasks.length,
+              total: details.tasks.length,
+            })
+          : undefined
+      }
       open={open}
       onToggle={onToggle}
     >

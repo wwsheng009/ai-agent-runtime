@@ -2,12 +2,23 @@ import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { CheckboxInput } from "@/components/ui/checkbox";
 import {
   createRuntimeTeamRunDraft,
   isRuntimeTeamProductCapabilitySupported,
   type RuntimeTeamProductCapabilities,
   type RuntimeTeamRun,
 } from "@/lib/runtime-api";
+import type {
+  RuntimeTeamPolicy,
+  RuntimeTeamPreferences,
+} from "@/types/runtime";
+
+import {
+  TeamStudioPlanBinding,
+  type TeamStudioPlanBindingSelection,
+  type TeamStudioPlanBindingStatus,
+} from "./team-studio-plan-binding";
 
 type StudioMember = {
   id: string;
@@ -120,6 +131,14 @@ const taskTypes = [
   "understand",
   "verify",
 ] as const;
+const executionModes = [
+  "dependency_aware_parallel",
+  "sequential",
+  "parallel",
+] as const;
+const planningDepths = ["light", "standard", "deep"] as const;
+const reasoningEfforts = ["low", "medium", "high", "max"] as const;
+const outputDetailLevels = ["concise", "normal", "detailed"] as const;
 
 function createIdempotencyKey(): string {
   const cryptoApi = globalThis.crypto;
@@ -162,8 +181,34 @@ export function TeamStudioPanel({
   const [tasks, setTasks] = useState<StudioTask[]>(defaultTasks);
   const [dependencies, setDependencies] =
     useState<StudioDependency[]>(defaultDependencies);
+  const [policySettings, setPolicySettings] = useState({
+    mailboxBroadcastAllowed: true,
+    requireEvidenceForCompletion: true,
+    reviewRequiredForCodeChanges: true,
+    testRequiredWhenApplicable: true,
+    maxRetries: "1",
+  });
+  const [preferenceSettings, setPreferenceSettings] = useState({
+    executionMode: "dependency_aware_parallel",
+    maxConcurrency: "4",
+    maxWriters: "2",
+    planningDepth: "standard",
+    reasoningEffort: "medium",
+    tokenBudget: "",
+    outputDetailLevel: "normal",
+  });
   const [error, setError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [planBinding, setPlanBinding] =
+    useState<TeamStudioPlanBindingSelection>({
+      planId: "",
+      planRevision: null,
+    });
+  const [planBindingStatus, setPlanBindingStatus] =
+    useState<TeamStudioPlanBindingStatus>({
+      loading: false,
+      error: null,
+    });
   const idempotencyKeysRef = useRef(new Map<string, string>());
   const requestControllerRef = useRef<AbortController | null>(null);
 
@@ -182,6 +227,52 @@ export function TeamStudioPanel({
   function validate(): string | null {
     if (!goal.trim()) {
       return t("panels.teamsPanels.studio.validation.goal");
+    }
+    if (planBindingStatus.loading) {
+      return t("panels.teamsPanels.studio.validation.planBindingLoading");
+    }
+    if (planBinding.planId) {
+      if (
+        planBindingStatus.error ||
+        !Number.isInteger(planBinding.planRevision) ||
+        (planBinding.planRevision ?? 0) <= 0
+      ) {
+        return (
+          planBindingStatus.error ??
+          t("panels.teamsPanels.studio.validation.planBindingRevision")
+        );
+      }
+    }
+    const maxRetries = Number(policySettings.maxRetries);
+    if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
+      return t("panels.teamsPanels.studio.validation.maxRetries");
+    }
+    const maxConcurrency = Number(preferenceSettings.maxConcurrency);
+    if (
+      !Number.isInteger(maxConcurrency) ||
+      maxConcurrency < 1 ||
+      maxConcurrency > 128
+    ) {
+      return t("panels.teamsPanels.studio.validation.maxConcurrency");
+    }
+    const maxWriters = Number(preferenceSettings.maxWriters);
+    if (
+      !Number.isInteger(maxWriters) ||
+      maxWriters < 1 ||
+      maxWriters > 128 ||
+      maxWriters > maxConcurrency
+    ) {
+      return t("panels.teamsPanels.studio.validation.maxWriters");
+    }
+    if (preferenceSettings.tokenBudget.trim()) {
+      const tokenBudget = Number(preferenceSettings.tokenBudget);
+      if (
+        !Number.isInteger(tokenBudget) ||
+        tokenBudget < 1 ||
+        tokenBudget > 1_000_000_000
+      ) {
+        return t("panels.teamsPanels.studio.validation.tokenBudget");
+      }
     }
     if (members.length === 0) {
       return t("panels.teamsPanels.studio.validation.members");
@@ -228,6 +319,13 @@ export function TeamStudioPanel({
       taskIDs.add(id);
     }
 
+    const dependentsByPrerequisite = new Map<string, string[]>();
+    const prerequisiteCountByTask = new Map<string, number>();
+    for (const taskID of taskIDs) {
+      dependentsByPrerequisite.set(taskID, []);
+      prerequisiteCountByTask.set(taskID, 0);
+    }
+
     for (const dependency of dependencies) {
       const taskID = dependency.task_id.trim();
       const dependsOnID = dependency.depends_on_id.trim();
@@ -245,6 +343,31 @@ export function TeamStudioPanel({
       if (!taskIDs.has(taskID) || !taskIDs.has(dependsOnID)) {
         return t("panels.teamsPanels.studio.validation.unknownDependency");
       }
+      dependentsByPrerequisite.get(dependsOnID)?.push(taskID);
+      prerequisiteCountByTask.set(
+        taskID,
+        (prerequisiteCountByTask.get(taskID) ?? 0) + 1,
+      );
+    }
+
+    const readyTaskIDs = Array.from(taskIDs).filter(
+      (taskID) => prerequisiteCountByTask.get(taskID) === 0,
+    );
+    let visitedTaskCount = 0;
+    for (let index = 0; index < readyTaskIDs.length; index += 1) {
+      const taskID = readyTaskIDs[index];
+      visitedTaskCount += 1;
+      for (const dependentID of dependentsByPrerequisite.get(taskID) ?? []) {
+        const remainingPrerequisites =
+          (prerequisiteCountByTask.get(dependentID) ?? 0) - 1;
+        prerequisiteCountByTask.set(dependentID, remainingPrerequisites);
+        if (remainingPrerequisites === 0) {
+          readyTaskIDs.push(dependentID);
+        }
+      }
+    }
+    if (visitedTaskCount !== taskIDs.size) {
+      return t("panels.teamsPanels.studio.validation.dependencyCycle");
     }
     return null;
   }
@@ -288,16 +411,57 @@ export function TeamStudioPanel({
         task_id: dependency.task_id.trim(),
         depends_on: dependency.depends_on_id.trim(),
       }))
-      .filter(
-        (dependency) => dependency.task_id && dependency.depends_on,
-      );
+      .filter((dependency) => dependency.task_id && dependency.depends_on);
+    const policy: RuntimeTeamPolicy = {
+      collaboration: {
+        mailbox_broadcast_allowed: policySettings.mailboxBroadcastAllowed,
+      },
+      quality: {
+        require_evidence_for_completion:
+          policySettings.requireEvidenceForCompletion,
+        review_required_for_code_changes:
+          policySettings.reviewRequiredForCodeChanges,
+        test_required_when_applicable:
+          policySettings.testRequiredWhenApplicable,
+      },
+      failure_handling: {
+        max_retries: Number(policySettings.maxRetries),
+      },
+    };
+    const preferences: RuntimeTeamPreferences = {
+      execution: {
+        mode: preferenceSettings.executionMode,
+        max_concurrency: Number(preferenceSettings.maxConcurrency),
+        max_writers: Number(preferenceSettings.maxWriters),
+      },
+      planning: {
+        planning_depth: preferenceSettings.planningDepth,
+      },
+      model: {
+        reasoning_effort: preferenceSettings.reasoningEffort,
+      },
+      budget: preferenceSettings.tokenBudget.trim()
+        ? { token_budget: Number(preferenceSettings.tokenBudget) }
+        : undefined,
+      output: {
+        detail_level: preferenceSettings.outputDetailLevel,
+      },
+    };
     const request = {
+      ...(planBinding.planId && planBinding.planRevision
+        ? {
+            plan_id: planBinding.planId,
+            plan_revision: planBinding.planRevision,
+          }
+        : {}),
       goal: goal.trim(),
       config: {
         strategy: "manual",
         members: normalizedMembers,
         tasks: normalizedTasks,
         dependencies: normalizedDependencies,
+        policy,
+        preferences,
       },
     };
     const fingerprint = JSON.stringify(request);
@@ -314,13 +478,10 @@ export function TeamStudioPanel({
     }
 
     try {
-      const response = await createRuntimeTeamRunDraft(
-        request,
-        {
-          idempotencyKey,
-          signal: controller.signal,
-        },
-      );
+      const response = await createRuntimeTeamRunDraft(request, {
+        idempotencyKey,
+        signal: controller.signal,
+      });
       if (
         controller.signal.aborted ||
         requestControllerRef.current !== controller
@@ -361,7 +522,10 @@ export function TeamStudioPanel({
           <div className="app-text-10 uppercase tracking-[0.16em] text-accent-teal">
             {t("panels.teamsPanels.studio.eyebrow")}
           </div>
-          <h3 id="team-studio-title" className="mt-1 text-base font-semibold text-foreground">
+          <h3
+            id="team-studio-title"
+            className="mt-1 text-base font-semibold text-foreground"
+          >
             {t("panels.teamsPanels.studio.title")}
           </h3>
           <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">
@@ -395,6 +559,12 @@ export function TeamStudioPanel({
             </label>
           </div>
 
+          <TeamStudioPlanBinding
+            disabled={isCreating}
+            onSelectionChange={setPlanBinding}
+            onStatusChange={setPlanBindingStatus}
+          />
+
           <div className="mt-4 grid gap-4 xl:grid-cols-2">
             <fieldset className="min-w-0 rounded-card border border-border bg-surface-softer p-3">
               <legend className="px-1 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
@@ -420,7 +590,9 @@ export function TeamStudioPanel({
                           type="button"
                           onClick={() =>
                             setMembers((current) =>
-                              current.filter((_, itemIndex) => itemIndex !== index),
+                              current.filter(
+                                (_, itemIndex) => itemIndex !== index,
+                              ),
                             )
                           }
                           className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border px-2 py-1 text-xs text-muted-foreground transition hover:border-accent-red/40 hover:text-accent-red"
@@ -459,6 +631,11 @@ export function TeamStudioPanel({
                           )
                         }
                       />
+                    </div>
+                    <div
+                      className="mt-2 grid min-w-0 grid-cols-2 gap-2"
+                      data-testid={`team-studio-member-role-profile-${index}`}
+                    >
                       <StudioInput
                         label={t("panels.teamsPanels.studio.role")}
                         value={member.role}
@@ -483,6 +660,8 @@ export function TeamStudioPanel({
                           )
                         }
                       />
+                    </div>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
                       <StudioInput
                         label={t("panels.teamsPanels.studio.capabilities")}
                         value={member.capabilities}
@@ -584,7 +763,9 @@ export function TeamStudioPanel({
                           type="button"
                           onClick={() =>
                             setTasks((current) =>
-                              current.filter((_, itemIndex) => itemIndex !== index),
+                              current.filter(
+                                (_, itemIndex) => itemIndex !== index,
+                              ),
                             )
                           }
                           className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border px-2 py-1 text-xs text-muted-foreground transition hover:border-accent-red/40 hover:text-accent-red"
@@ -801,7 +982,10 @@ export function TeamStudioPanel({
                   setTasks((current) => [
                     ...current,
                     {
-                      id: nextId("task", current.map((task) => task.id)),
+                      id: nextId(
+                        "task",
+                        current.map((task) => task.id),
+                      ),
                       title: "",
                       goal: "",
                       assignee: "",
@@ -896,6 +1080,180 @@ export function TeamStudioPanel({
             </button>
           </fieldset>
 
+          <div className="mt-4 grid gap-4 xl:grid-cols-2">
+            <fieldset className="min-w-0 rounded-card border border-accent-gold/30 bg-accent-gold/5 p-3">
+              <legend className="px-1 text-xs font-semibold uppercase tracking-[0.12em] text-foreground">
+                {t("panels.teamsPanels.studio.policyTitle")}
+              </legend>
+              <p className="mb-3 mt-1 text-xs leading-5 text-muted-foreground">
+                {t("panels.teamsPanels.studio.policyHint")}
+              </p>
+              <div className="space-y-2">
+                <StudioCheckbox
+                  checked={policySettings.mailboxBroadcastAllowed}
+                  label={t("panels.teamsPanels.studio.policyBroadcast")}
+                  onChange={(checked) =>
+                    setPolicySettings((current) => ({
+                      ...current,
+                      mailboxBroadcastAllowed: checked,
+                    }))
+                  }
+                />
+                <StudioCheckbox
+                  checked={policySettings.requireEvidenceForCompletion}
+                  label={t("panels.teamsPanels.studio.policyEvidence")}
+                  onChange={(checked) =>
+                    setPolicySettings((current) => ({
+                      ...current,
+                      requireEvidenceForCompletion: checked,
+                    }))
+                  }
+                />
+                <StudioCheckbox
+                  checked={policySettings.reviewRequiredForCodeChanges}
+                  label={t("panels.teamsPanels.studio.policyReview")}
+                  onChange={(checked) =>
+                    setPolicySettings((current) => ({
+                      ...current,
+                      reviewRequiredForCodeChanges: checked,
+                    }))
+                  }
+                />
+                <StudioCheckbox
+                  checked={policySettings.testRequiredWhenApplicable}
+                  label={t("panels.teamsPanels.studio.policyTest")}
+                  onChange={(checked) =>
+                    setPolicySettings((current) => ({
+                      ...current,
+                      testRequiredWhenApplicable: checked,
+                    }))
+                  }
+                />
+              </div>
+              <div className="mt-3 max-w-xs">
+                <StudioInput
+                  label={t("panels.teamsPanels.studio.policyMaxRetries")}
+                  type="number"
+                  value={policySettings.maxRetries}
+                  onChange={(value) =>
+                    setPolicySettings((current) => ({
+                      ...current,
+                      maxRetries: value,
+                    }))
+                  }
+                />
+              </div>
+            </fieldset>
+
+            <fieldset className="min-w-0 rounded-card border border-accent-teal/30 bg-accent-teal/5 p-3">
+              <legend className="px-1 text-xs font-semibold uppercase tracking-[0.12em] text-foreground">
+                {t("panels.teamsPanels.studio.preferencesTitle")}
+              </legend>
+              <p className="mb-3 mt-1 text-xs leading-5 text-muted-foreground">
+                {t("panels.teamsPanels.studio.preferencesHint")}
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <StudioSelect
+                  label={t("panels.teamsPanels.studio.executionMode")}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      executionMode: value,
+                    }))
+                  }
+                  options={executionModes.map((mode) => ({
+                    value: mode,
+                    label: t(
+                      `panels.teamsPanels.studio.executionModeOptions.${mode}`,
+                    ),
+                  }))}
+                  value={preferenceSettings.executionMode}
+                />
+                <StudioSelect
+                  label={t("panels.teamsPanels.studio.planningDepth")}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      planningDepth: value,
+                    }))
+                  }
+                  options={planningDepths.map((depth) => ({
+                    value: depth,
+                    label: t(
+                      `panels.teamsPanels.studio.planningDepthOptions.${depth}`,
+                    ),
+                  }))}
+                  value={preferenceSettings.planningDepth}
+                />
+                <StudioInput
+                  label={t("panels.teamsPanels.studio.maxConcurrency")}
+                  type="number"
+                  value={preferenceSettings.maxConcurrency}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      maxConcurrency: value,
+                    }))
+                  }
+                />
+                <StudioInput
+                  label={t("panels.teamsPanels.studio.maxWriters")}
+                  type="number"
+                  value={preferenceSettings.maxWriters}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      maxWriters: value,
+                    }))
+                  }
+                />
+                <StudioSelect
+                  label={t("panels.teamsPanels.studio.reasoningEffort")}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      reasoningEffort: value,
+                    }))
+                  }
+                  options={reasoningEfforts.map((effort) => ({
+                    value: effort,
+                    label: t(
+                      `panels.teamsPanels.studio.reasoningEffortOptions.${effort}`,
+                    ),
+                  }))}
+                  value={preferenceSettings.reasoningEffort}
+                />
+                <StudioInput
+                  label={t("panels.teamsPanels.studio.tokenBudget")}
+                  type="number"
+                  value={preferenceSettings.tokenBudget}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      tokenBudget: value,
+                    }))
+                  }
+                />
+                <StudioSelect
+                  label={t("panels.teamsPanels.studio.outputDetailLevel")}
+                  onChange={(value) =>
+                    setPreferenceSettings((current) => ({
+                      ...current,
+                      outputDetailLevel: value,
+                    }))
+                  }
+                  options={outputDetailLevels.map((level) => ({
+                    value: level,
+                    label: t(
+                      `panels.teamsPanels.studio.outputDetailOptions.${level}`,
+                    ),
+                  }))}
+                  value={preferenceSettings.outputDetailLevel}
+                />
+              </div>
+            </fieldset>
+          </div>
+
           <div className="mt-4 flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="max-w-3xl text-xs leading-5 text-muted-foreground">
               {t("panels.teamsPanels.studio.serverBoundary")}
@@ -954,6 +1312,57 @@ function StudioInput({
         onChange={(event) => onChange(event.target.value)}
         className="mt-1 block min-h-11 w-full rounded-control border border-border bg-surface-solid px-2.5 py-2 text-sm text-foreground outline-none focus:border-accent-teal/60"
       />
+    </label>
+  );
+}
+
+function StudioSelect({
+  label,
+  onChange,
+  options,
+  value,
+}: {
+  label: string;
+  onChange: (value: string) => void;
+  options: Array<{ label: string; value: string }>;
+  value: string;
+}) {
+  return (
+    <label className="block text-xs text-muted-foreground">
+      {label}
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="mt-1 block min-h-11 w-full rounded-control border border-border bg-surface-solid px-2.5 py-2 text-sm text-foreground outline-none focus:border-accent-teal/60"
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function StudioCheckbox({
+  checked,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control border border-border bg-surface-solid px-2.5 py-2 text-sm text-foreground">
+      <CheckboxInput
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        tone="gold"
+        shrink
+      />
+      <span>{label}</span>
     </label>
   );
 }

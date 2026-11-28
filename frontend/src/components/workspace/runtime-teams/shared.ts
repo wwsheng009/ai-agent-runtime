@@ -3,13 +3,17 @@
 
 export {
   createEmptyDetails,
+  createEmptyTeamDetailsSegments,
+  describeTeamDetailsError,
   getSummaryCount,
   getTeamDetailsPollDelay,
+  hasStaleTeamDetailsSegments,
   isTerminalTeamStatus,
   isClaimActive,
   mergeTeamFinalSummary,
   mergeTeamEvents,
   normalizeTaskTitle,
+  recordTeamDetailsSegment,
   parsePathLines,
   shouldPollTeamDetails,
   uniqueStrings,
@@ -58,5 +62,10 @@ export type {
   DispatchTeamReadiness,
   DispatchTemplateMode,
   MultiTeamDispatchResult,
+  TeamDetailsSegmentKey,
+  TeamDetailsSegmentState,
+  TeamDetailsSegments,
   TeamDetailsState,
 } from "@/components/workspace/runtime-teams/shared/types";
+
+export { TEAM_DETAILS_SEGMENT_KEYS } from "@/components/workspace/runtime-teams/shared/types";

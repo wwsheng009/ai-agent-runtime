@@ -1,8 +1,4 @@
-import {
-  useCallback,
-  type Dispatch,
-  type SetStateAction,
-} from "react";
+import { useCallback, type Dispatch, type SetStateAction } from "react";
 
 import {
   getRuntimeTeamTaskGraph,
@@ -12,7 +8,10 @@ import {
 } from "@/lib/runtime-api";
 
 import {
+  describeTeamDetailsError,
+  hasStaleTeamDetailsSegments,
   mergeTeamEvents,
+  recordTeamDetailsSegment,
   sortMailbox,
   sortTasks,
   type TeamDetailsState,
@@ -50,24 +49,57 @@ export function useTeamDetailsActions({
       const failures: string[] = [];
       if (mailboxResult.status === "rejected") failures.push("mailbox");
       if (eventsResult.status === "rejected") failures.push("events");
+      const observedAt = new Date().toISOString();
 
       setDetails((current) => {
         if (selectedTeamIdRef.current !== teamId) {
           return current;
         }
-        const next = { ...current, isStale: failures.length > 0 };
+        let segments = current.segments;
+        const record = (
+          key: Parameters<typeof recordTeamDetailsSegment>[1],
+          result: PromiseSettledResult<unknown>,
+          label: string,
+          cursor?: number | null,
+        ) => {
+          segments = recordTeamDetailsSegment(
+            segments,
+            key,
+            result.status === "fulfilled"
+              ? { ok: true, cursor }
+              : {
+                  ok: false,
+                  error: describeTeamDetailsError(
+                    result.reason,
+                    `failed to refresh ${label}`,
+                  ),
+                },
+            observedAt,
+          );
+        };
+        let pageCursor = current.eventCursor;
+        if (eventsResult.status === "fulfilled") {
+          pageCursor =
+            eventsResult.value.next_cursor ??
+            eventsResult.value.events.reduce(
+              (cursor, event) => Math.max(cursor, event.seq),
+              pageCursor,
+            );
+        }
+        record("mailbox", mailboxResult, "mailbox");
+        record("events", eventsResult, "events", pageCursor);
+
+        const next = {
+          ...current,
+          isStale: hasStaleTeamDetailsSegments(segments),
+          segments,
+        };
         if (mailboxResult.status === "fulfilled") {
           next.mailbox = sortMailbox(mailboxResult.value.messages);
         }
         if (eventsResult.status === "fulfilled") {
           const response = eventsResult.value;
           next.events = mergeTeamEvents(current.events, response.events);
-          const pageCursor =
-            response.next_cursor ??
-            response.events.reduce(
-              (cursor, event) => Math.max(cursor, event.seq),
-              current.eventCursor,
-            );
           next.eventCursor = Math.max(current.eventCursor, pageCursor);
           next.latestEventSeq = Math.max(
             current.latestEventSeq,
@@ -85,18 +117,20 @@ export function useTeamDetailsActions({
 
   const refreshSelectedTeamTasksAndEvents = useCallback(
     async (teamId: string) => {
-      const [tasksResult, graphResult, eventsResult] = await Promise.allSettled([
-        listRuntimeTeamTasks(teamId, {
-          includeDependencies: true,
-          includeDependents: true,
-          limit: 12,
-        }),
-        getRuntimeTeamTaskGraph(teamId, { limit: 40 }),
-        listRuntimeTeamEvents(teamId, {
-          afterSeq: details.eventCursor,
-          limit: 12,
-        }),
-      ]);
+      const [tasksResult, graphResult, eventsResult] = await Promise.allSettled(
+        [
+          listRuntimeTeamTasks(teamId, {
+            includeDependencies: true,
+            includeDependents: true,
+            limit: 12,
+          }),
+          getRuntimeTeamTaskGraph(teamId, { limit: 40 }),
+          listRuntimeTeamEvents(teamId, {
+            afterSeq: details.eventCursor,
+            limit: 12,
+          }),
+        ],
+      );
 
       if (selectedTeamIdRef.current !== teamId) {
         return;
@@ -105,12 +139,52 @@ export function useTeamDetailsActions({
       if (tasksResult.status === "rejected") failures.push("tasks");
       if (graphResult.status === "rejected") failures.push("task graph");
       if (eventsResult.status === "rejected") failures.push("events");
+      const observedAt = new Date().toISOString();
 
       setDetails((current) => {
         if (selectedTeamIdRef.current !== teamId) {
           return current;
         }
-        const next = { ...current, isStale: failures.length > 0 };
+        let segments = current.segments;
+        const record = (
+          key: Parameters<typeof recordTeamDetailsSegment>[1],
+          result: PromiseSettledResult<unknown>,
+          label: string,
+          cursor?: number | null,
+        ) => {
+          segments = recordTeamDetailsSegment(
+            segments,
+            key,
+            result.status === "fulfilled"
+              ? { ok: true, cursor }
+              : {
+                  ok: false,
+                  error: describeTeamDetailsError(
+                    result.reason,
+                    `failed to refresh ${label}`,
+                  ),
+                },
+            observedAt,
+          );
+        };
+        let pageCursor = current.eventCursor;
+        if (eventsResult.status === "fulfilled") {
+          pageCursor =
+            eventsResult.value.next_cursor ??
+            eventsResult.value.events.reduce(
+              (cursor, event) => Math.max(cursor, event.seq),
+              pageCursor,
+            );
+        }
+        record("tasks", tasksResult, "tasks");
+        record("graph", graphResult, "task graph");
+        record("events", eventsResult, "events", pageCursor);
+
+        const next = {
+          ...current,
+          isStale: hasStaleTeamDetailsSegments(segments),
+          segments,
+        };
         if (tasksResult.status === "fulfilled") {
           next.tasks = sortTasks(tasksResult.value.tasks);
         }
@@ -120,12 +194,6 @@ export function useTeamDetailsActions({
         if (eventsResult.status === "fulfilled") {
           const response = eventsResult.value;
           next.events = mergeTeamEvents(current.events, response.events);
-          const pageCursor =
-            response.next_cursor ??
-            response.events.reduce(
-              (cursor, event) => Math.max(cursor, event.seq),
-              current.eventCursor,
-            );
           next.eventCursor = Math.max(current.eventCursor, pageCursor);
           next.latestEventSeq = Math.max(
             current.latestEventSeq,
@@ -135,7 +203,9 @@ export function useTeamDetailsActions({
         return next;
       });
       if (failures.length > 0) {
-        setDetailsError(`partially refreshed team details: ${failures.join(", ")}`);
+        setDetailsError(
+          `partially refreshed team details: ${failures.join(", ")}`,
+        );
       }
     },
     [details.eventCursor, selectedTeamIdRef, setDetails, setDetailsError],

@@ -7,7 +7,12 @@ import {
   type RuntimeTeamSummaryEntry,
   type RuntimeTeamSummaryState,
 } from "@/lib/runtime-api";
-import { type TeamDetailsState } from "@/components/workspace/runtime-teams/shared/types";
+import {
+  TEAM_DETAILS_SEGMENT_KEYS,
+  type TeamDetailsSegmentKey,
+  type TeamDetailsSegments,
+  type TeamDetailsState,
+} from "@/components/workspace/runtime-teams/shared/types";
 
 export function getSummaryCount(
   summary: RuntimeTeamSummaryEntry | undefined,
@@ -35,8 +40,66 @@ export function createEmptyDetails(): TeamDetailsState {
     tasks: [],
     teammates: [],
     preflight: null,
+    segments: createEmptyTeamDetailsSegments(),
     isStale: false,
   };
+}
+
+export function createEmptyTeamDetailsSegments(): TeamDetailsSegments {
+  return TEAM_DETAILS_SEGMENT_KEYS.reduce((segments, key) => {
+    segments[key] = {
+      loadedAt: null,
+      cursor: null,
+      error: null,
+      isStale: false,
+    };
+    return segments;
+  }, {} as TeamDetailsSegments);
+}
+
+export function describeTeamDetailsError(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+  if (typeof error === "string" && error.trim()) {
+    return error.trim();
+  }
+  return fallback;
+}
+
+export function recordTeamDetailsSegment(
+  current: TeamDetailsSegments,
+  key: TeamDetailsSegmentKey,
+  result: {
+    ok: boolean;
+    error?: string;
+    cursor?: number | null;
+  },
+  loadedAt = new Date().toISOString(),
+): TeamDetailsSegments {
+  const previous = current[key];
+  return {
+    ...current,
+    [key]: result.ok
+      ? {
+          loadedAt,
+          cursor: result.cursor === undefined ? previous.cursor : result.cursor,
+          error: null,
+          isStale: false,
+        }
+      : {
+          loadedAt: previous.loadedAt,
+          cursor: previous.cursor,
+          error: result.error ?? "runtime team detail request failed",
+          isStale: true,
+        },
+  };
+}
+
+export function hasStaleTeamDetailsSegments(
+  segments: TeamDetailsSegments,
+): boolean {
+  return TEAM_DETAILS_SEGMENT_KEYS.some((key) => segments[key].isStale);
 }
 
 export function mergeTeamFinalSummary(
@@ -51,10 +114,11 @@ export function mergeTeamFinalSummary(
   }
   const finalSummary = response.summary?.trim() || "";
   const summaryState =
-    response.summary_state ??
-    (finalSummary ? "ready" : "unknown");
+    response.summary_state ?? (finalSummary ? "ready" : "unknown");
   const keepLastKnownGood =
-    !finalSummary && summaryState !== "ready" && summaryState !== "not_applicable";
+    !finalSummary &&
+    summaryState !== "ready" &&
+    summaryState !== "not_applicable";
   return {
     finalSummary:
       finalSummary || (keepLastKnownGood ? current.finalSummary : ""),
@@ -183,5 +247,7 @@ export function normalizeTaskTitle(title: string, goal: string) {
   if (!trimmedGoal) {
     return "";
   }
-  return trimmedGoal.length > 72 ? `${trimmedGoal.slice(0, 69)}...` : trimmedGoal;
+  return trimmedGoal.length > 72
+    ? `${trimmedGoal.slice(0, 69)}...`
+    : trimmedGoal;
 }

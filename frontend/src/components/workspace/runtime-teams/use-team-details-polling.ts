@@ -8,10 +8,13 @@ import {
   listRuntimeTeamTasks,
 } from "@/lib/runtime-api";
 import {
+  describeTeamDetailsError,
   getTeamDetailsPollDelay,
+  hasStaleTeamDetailsSegments,
   isTerminalTeamStatus,
   mergeTeamEvents,
   mergeTeamFinalSummary,
+  recordTeamDetailsSegment,
   shouldPollTeamDetails,
   sortTasks,
   type TeamDetailsState,
@@ -98,36 +101,37 @@ export function useTeamDetailsPolling({
       const afterSeq = cursor.current.seq;
       const requestController = new AbortController();
       activeRequestController = requestController;
-      const [teamResult, summaryResult, tasksResult, eventsResult, finalResult] =
-        await Promise.allSettled([
-          getRuntimeTeam(selectedTeamId, { signal: requestController.signal }),
-          listRuntimeTeamSummaries({
-            teamIds: [selectedTeamId],
-            limit: 1,
-            light: true,
-            signal: requestController.signal,
-          }),
-          listRuntimeTeamTasks(selectedTeamId, {
-            includeDependencies: true,
-            includeDependents: true,
-            limit: 12,
-            signal: requestController.signal,
-          }),
-          listRuntimeTeamEvents(selectedTeamId, {
-            afterSeq,
-            limit: 12,
-            signal: requestController.signal,
-          }),
-          getRuntimeTeamFinalSummary(selectedTeamId, {
-            signal: requestController.signal,
-          }),
-        ] as const);
+      const [
+        teamResult,
+        summaryResult,
+        tasksResult,
+        eventsResult,
+        finalResult,
+      ] = await Promise.allSettled([
+        getRuntimeTeam(selectedTeamId, { signal: requestController.signal }),
+        listRuntimeTeamSummaries({
+          teamIds: [selectedTeamId],
+          limit: 1,
+          light: true,
+          signal: requestController.signal,
+        }),
+        listRuntimeTeamTasks(selectedTeamId, {
+          includeDependencies: true,
+          includeDependents: true,
+          limit: 12,
+          signal: requestController.signal,
+        }),
+        listRuntimeTeamEvents(selectedTeamId, {
+          afterSeq,
+          limit: 12,
+          signal: requestController.signal,
+        }),
+        getRuntimeTeamFinalSummary(selectedTeamId, {
+          signal: requestController.signal,
+        }),
+      ] as const);
 
-      if (
-        cancelled ||
-        requestController.signal.aborted ||
-        isDocumentHidden()
-      ) {
+      if (cancelled || requestController.signal.aborted || isDocumentHidden()) {
         return;
       }
       activeRequestController = undefined;
@@ -168,27 +172,54 @@ export function useTeamDetailsPolling({
       } else {
         terminalPollCount = 0;
       }
-      consecutivePolls = failures.length > 0 || !receivedNewEvent
-        ? consecutivePolls + 1
-        : 0;
+      consecutivePolls =
+        failures.length > 0 || !receivedNewEvent ? consecutivePolls + 1 : 0;
 
+      const observedAt = new Date().toISOString();
       setDetails((current) => {
+        let segments = current.segments;
+        const record = (
+          key: Parameters<typeof recordTeamDetailsSegment>[1],
+          result: PromiseSettledResult<unknown>,
+          label: string,
+          cursor?: number | null,
+        ) => {
+          segments = recordTeamDetailsSegment(
+            segments,
+            key,
+            result.status === "fulfilled"
+              ? { ok: true, cursor }
+              : {
+                  ok: false,
+                  error: describeTeamDetailsError(
+                    result.reason,
+                    `failed to refresh ${label}`,
+                  ),
+                },
+            observedAt,
+          );
+        };
+        record("team", teamResult, "Team status");
+        record("summary", summaryResult, "task summary");
+        record("tasks", tasksResult, "tasks");
+        record("events", eventsResult, "events", nextCursor);
+        record("finalSummary", finalResult, "final summary");
+
         const next = {
           ...current,
-          // A successful observation makes the retained snapshot current
-          // again.  Failed sections remain last-known-good and are still
-          // represented by the refresh error; do not leave a sticky stale bit
-          // after the Runtime has recovered.
-          isStale: failures.length > 0 ? true : false,
+          // A successful observation only clears the sections represented by
+          // this request. Other retained sections may still be stale and must
+          // keep the global stale indicator until they recover independently.
+          isStale: hasStaleTeamDetailsSegments(segments),
+          segments,
         };
         if (runtimeStatus) {
           next.liveTeamStatus = runtimeStatus;
         }
-        if (
-          summaryResult.status === "fulfilled" &&
-          summaryResult.value.teams.length > 0
-        ) {
-          next.liveSummary = summaryResult.value.teams[0];
+        if (summaryResult.status === "fulfilled") {
+          next.liveSummary = summaryResult.value.teams.find(
+            (summary) => summary.team_id === selectedTeamId,
+          );
         }
         if (tasksResult.status === "fulfilled") {
           next.tasks = sortTasks(tasksResult.value.tasks);
@@ -218,9 +249,7 @@ export function useTeamDetailsPolling({
       }
 
       setDetailsError(
-        failures.length > 0
-          ? `failed to refresh ${failures.join(", ")}`
-          : null,
+        failures.length > 0 ? `failed to refresh ${failures.join(", ")}` : null,
       );
       schedule();
     };
@@ -248,10 +277,5 @@ export function useTeamDetailsPolling({
       }
       activeRequestController?.abort();
     };
-  }, [
-    isLoading,
-    selectedTeamId,
-    setDetails,
-    setDetailsError,
-  ]);
+  }, [isLoading, selectedTeamId, setDetails, setDetailsError]);
 }

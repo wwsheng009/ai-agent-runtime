@@ -29,13 +29,311 @@ export const enWorkspacePanelsTeamsPanels = {
     studioDraftUnknown:
       "This Runtime has not reported whether Team Studio draft editing is available. No draft capability is assumed; Run Start and other actions remain gated by their server capabilities.",
     dispatchView: "dispatch view",
+    navigationLabel: "Runtime Team views",
     teamsTab: "Teams",
     runsTab: "Runs",
     dispatchTab: "Dispatch",
+    profilesTab: "Profiles",
+    plansTab: "Plans",
+    workflowsTab: "Workflows",
     runsBadge: "{{count}} runs",
     activeRunsBadge: "{{count}} active runs",
     loading: "Loading runtime teams...",
     empty: "No runtime teams available.",
+  },
+  profiles: {
+    eyebrow: "Role catalog",
+    title: "Teammate Profiles",
+    description:
+      "Manage reusable role definitions separately from Team Runs and session Agent Profiles.",
+    newProfile: "New Profile",
+    refresh: "Refresh Profiles",
+    customTitle: "Workspace Profiles",
+    builtInTitle: "Built-in templates",
+    builtInDescription:
+      "Built-ins are immutable templates. Clone one to create a workspace-owned draft.",
+    builtInBadge: "built-in",
+    cloneBuiltIn: "Clone to workspace",
+    empty:
+      "No workspace Profiles yet. Create one or clone a built-in template.",
+    loading: "Loading Profiles…",
+    loadingDetails: "Loading Profile and immutable version history…",
+    loadFailed: "The Profile catalog could not be loaded.",
+    loadDetailsFailed: "The selected Profile could not be loaded.",
+    noSelection: "Select a Profile or create one",
+    noSelectionHint:
+      "Built-in templates are read-only. Clone a template before editing it.",
+    noProfileSelected: "Select a Profile before saving.",
+    versionsTitle: "Immutable version history",
+    versionsHint:
+      "Each saved revision is retained. Publishing marks a revision without mutating its content.",
+    inspectionHint:
+      "Select a version to inspect its immutable content and compare it with the previous revision without changing the editor.",
+    versionBadge: "version {{version}}",
+    publishedBadge: "published",
+    inspectVersion: "Inspect immutable Profile version {{version}}",
+    diffTitle: "Read-only revision comparison",
+    diffAgainst: "Changes from version {{version}}",
+    initialRevision:
+      "Initial revision; all configured fields are shown as added.",
+    loadingVersion: "Loading immutable revision…",
+    loadVersionFailed:
+      "This immutable revision could not be loaded. Try selecting it again.",
+    invalidVersionResponse:
+      "The Runtime returned a different Profile revision than requested.",
+    clearVersionInspection: "Close revision comparison",
+    closeDiff: "Close comparison",
+    versionCreated: "Saved {{date}}",
+    contentHash: "Content hash {{hash}}",
+    noChanges: "No field-level changes in this revision.",
+    before: "Previous value",
+    after: "This revision",
+    changeKinds: {
+      added: "added",
+      changed: "changed",
+      removed: "removed",
+    },
+    saveSucceeded: "Profile revision saved.",
+    saveFailed: "The Profile could not be saved.",
+    cloneSucceeded: "Profile cloned as a workspace draft.",
+    cloneFailed: "The Profile could not be cloned.",
+    publishSucceeded: "Profile version published.",
+    publishFailed: "The Profile version could not be published.",
+    archiveSucceeded: "Profile archived.",
+    archiveFailed: "The Profile could not be archived.",
+    editor: {
+      eyebrow: "Teammate Profile",
+      newTitle: "New Profile",
+      version: "version {{version}}",
+      unsaved: "unsaved changes",
+      description:
+        "Define a reusable professional role for Team composition. Published revisions remain immutable; edits create a new draft revision.",
+      immutability:
+        "Saving creates a new immutable revision. Tool policy can narrow the Runtime/Session tool set, but never grants additional authorization.",
+    },
+    actions: {
+      clone: "Clone",
+      cancel: "Cancel",
+      archive: "Archive",
+      publish: "Publish",
+      create: "Create Profile",
+      save: "Save Revision",
+    },
+    status: {
+      draft: "draft",
+      published: "published",
+      archived: "archived",
+    },
+    validation: {
+      profileKey:
+        "Profile key must be lowercase kebab-case (up to 64 characters), for example backend-engineer.",
+      name: "Profile name is required.",
+      toolOverlap:
+        "A tool cannot be present in both the allowlist and denylist.",
+      contextBudget:
+        "Context budget must be an integer between 1 and 1,000,000.",
+    },
+    sections: {
+      basics: "Basics",
+      basicsDescription:
+        "Stable identity and human-readable metadata for this reusable role.",
+      prompt: "Role prompt and expertise",
+      promptDescription:
+        "Describe what the role should do, what it knows, and how it makes decisions.",
+      behavior: "Output and working style",
+      behaviorDescription:
+        "Shape the role's working style and the contract expected from its responses.",
+      guardrails: "Review and tool guardrails",
+      guardrailsDescription:
+        "Set review expectations and restriction-only tool policy for this role.",
+      routing: "Skills, model, and context",
+      routingDescription:
+        "Declare preferences that the Runtime may resolve within its own authorization and availability boundaries.",
+    },
+    fields: {
+      profileKey: "Profile key",
+      profileKeyHint:
+        "Stable key used when composing a Team; it cannot change after creation.",
+      profileKeyPlaceholder: "backend-engineer",
+      name: "Name",
+      namePlaceholder: "Backend Engineer",
+      description: "Description",
+      rolePrompt: "Role prompt",
+      rolePromptPlaceholder:
+        "Explain the role's mission, boundaries, and expected reasoning.",
+      responsibilities: "Responsibilities",
+      expertise: "Expertise",
+      decisionPolicy: "Decision policy",
+      listHint: "One item per line; commas are also accepted.",
+      listPlaceholder: "Add one item per line",
+      approach: "Approach",
+      verbosity: "Verbosity",
+      autonomy: "Autonomy",
+      outputFormat: "Output format",
+      requiredSections: "Required output sections",
+      toolPolicyBoundary:
+        "Tool Policy is restriction-only: the Runtime and Session authorization remains the upper bound.",
+      selfReview: "Require self-review",
+      selfReviewHint:
+        "Ask the role to review its own work before reporting completion.",
+      evidence: "Require evidence",
+      evidenceHint:
+        "Ask the role to include concrete evidence for its conclusions.",
+      allowedTools: "Allowed tools",
+      allowedToolsPlaceholder: "read_file",
+      deniedTools: "Denied tools",
+      deniedToolsPlaceholder: "shell",
+      inheritTeamPolicy: "Inherit Team tool policy",
+      inheritTeamPolicyHint:
+        "Keep the Team-level restrictions in force in addition to this Profile.",
+      skillMode: "Skill resolution mode",
+      provider: "Preferred provider",
+      model: "Preferred model",
+      preferredSkills: "Preferred skills",
+      requiredSkills: "Required skills",
+      reasoningEffort: "Reasoning effort",
+      optionalPlaceholder: "Optional",
+      includeTaskContext: "Include task context",
+      includeTeamDigest: "Include Team digest",
+      includeDependencyOutcomes: "Include dependency outcomes",
+      contextBudget: "Maximum context budget",
+      contextBudgetHint:
+        "Optional positive integer; Runtime may apply a lower effective limit.",
+    },
+    formats: {
+      markdown: "Markdown",
+      json: "JSON",
+      text: "Plain text",
+    },
+    skillModes: {
+      auto: "Automatic",
+      preferred: "Preferred when available",
+      required: "Required",
+    },
+  },
+  plans: {
+    eyebrow: "Planning registry",
+    title: "Team Plans",
+    description:
+      "Inspect immutable Team Plan revisions, task dependencies, role assignments, and gates without changing Run execution.",
+    refresh: "Refresh Plans",
+    loadFailed: "The Team Plan catalog could not be loaded.",
+    loadDetailsFailed: "The selected Team Plan could not be loaded.",
+    catalogTitle: "Plan catalog",
+    loading: "Loading Team Plans…",
+    empty: "No Team Plans are available.",
+    latestRevision: "latest revision {{revision}}",
+    loadingDetails: "Loading Plan details and revisions…",
+    noSelection: "Select a Plan to inspect",
+    noSelectionHint:
+      "Choose a Plan to view its immutable revision metadata, task graph, assignments, and gates.",
+    detailEyebrow: "Immutable Team Plan",
+    planId: "Plan ID: {{id}}",
+    sourceBlueprint: "Source Blueprint",
+    latestRevisionLabel: "Latest revision",
+    createdAt: "Created",
+    updatedAt: "Updated",
+    immutableHint:
+      "Plan revisions are immutable snapshots. This view is read-only and does not change Run execution or the legacy Team engine.",
+    clearSelection: "Clear selection",
+    revisionsTitle: "Plan revisions",
+    revisionsHint:
+      "Select a revision to inspect the frozen task graph and planning inputs.",
+    inspectRevision: "Inspect immutable Plan revision {{revision}}",
+    revisionBadge: "revision {{revision}}",
+    loadingRevision: "Loading immutable revision…",
+    loadRevisionFailed:
+      "This immutable Plan revision could not be loaded. Try selecting it again.",
+    invalidRevisionResponse:
+      "The Runtime returned a different Team Plan revision than requested.",
+    revisionId: "Revision ID: {{id}}",
+    contentHash: "Content hash: {{hash}}",
+    sourceBlueprintRevision: "Source Blueprint revision",
+    createdBy: "Created by",
+    configSchema: "Config schema",
+    gateRuntimeUnsupported:
+      "Gate runtime is not supported by this Runtime; gates are shown as declared metadata only.",
+    taskGraphTitle: "Task graph",
+    taskGraphHint:
+      "Read-only task nodes show dependency edges, ownership, deliverables, acceptance conditions, and path claims.",
+    noTasks: "This Plan revision contains no task nodes.",
+    priority: "priority {{priority}}",
+    dependencies: "Dependencies",
+    deliverables: "Deliverables",
+    acceptance: "Acceptance",
+    paths: "Paths",
+    none: "None",
+    roleAssignmentsTitle: "Role assignments",
+    noAssignments: "No role assignments were returned.",
+    capacity: "capacity {{capacity}}",
+    gatesTitle: "Gates",
+    noGates: "No gates were declared in this revision.",
+    status: {
+      compiled: "compiled",
+    },
+  },
+  workflows: {
+    eyebrow: "Workflow registry",
+    title: "Team Workflows",
+    description:
+      "Inspect immutable Workflow versions, phases, task templates, dependencies, deliverables, and gate declarations without implying runtime gate execution.",
+    refresh: "Refresh Workflows",
+    loadFailed: "The Team Workflow catalog could not be loaded.",
+    loadDetailsFailed: "The selected Team Workflow could not be loaded.",
+    invalidDetailsResponse:
+      "The Runtime returned Workflow details that do not match the selected Workflow.",
+    invalidVersionsResponse:
+      "The Runtime returned Workflow versions that do not match the selected Workflow.",
+    invalidVersionResponse:
+      "The Runtime returned a different Team Workflow version than requested.",
+    catalogTitle: "Workflow catalog",
+    loading: "Loading Team Workflows…",
+    empty: "No Team Workflows are available.",
+    latestVersion: "latest version {{version}}",
+    loadingDetails: "Loading Workflow details and versions…",
+    noSelection: "Select a Workflow to inspect",
+    noSelectionHint:
+      "Choose a Workflow to view its immutable version metadata, phases, task templates, dependencies, deliverables, and gates.",
+    detailEyebrow: "Immutable Team Workflow",
+    workflowId: "Workflow ID: {{id}}",
+    workflowKey: "Workflow key",
+    latestVersionLabel: "Latest version",
+    publishedVersion: "Published version",
+    updatedAt: "Updated",
+    readOnlyHint:
+      "Workflow Registry content is read-only here. Phase and gate declarations are metadata; this surface does not execute Workflow gates or change Team Run behavior.",
+    clearSelection: "Clear selection",
+    versionsTitle: "Workflow versions",
+    versionsHint:
+      "Select a version to inspect its immutable phase and task-template configuration.",
+    inspectVersion: "Inspect immutable Workflow version {{version}}",
+    versionBadge: "version {{version}}",
+    publishedBadge: "published",
+    loadingVersion: "Loading immutable version…",
+    loadVersionFailed:
+      "This immutable Workflow version could not be loaded. Try selecting it again.",
+    versionId: "Version ID: {{id}}",
+    contentHash: "Content hash",
+    createdBy: "Created by",
+    createdAt: "Created",
+    configSchema: "Config schema",
+    maxFixCycles: "Maximum fix cycles",
+    maxDynamicTasks: "Maximum dynamic tasks",
+    phasesTitle: "Phases and task templates",
+    phasesHint:
+      "Read-only phases show task-template roles, goal templates, dependencies, deliverables, requiredness, and declared gates.",
+    noPhases: "This Workflow version contains no phases.",
+    dependencies: "Dependencies",
+    deliverables: "Deliverables",
+    gate: "Gate",
+    required: "required",
+    optional: "optional",
+    none: "None",
+    status: {
+      draft: "draft",
+      published: "published",
+      archived: "archived",
+    },
   },
   studio: {
     quickStartEyebrow: "Team Studio",
@@ -49,6 +347,28 @@ export const enWorkspacePanelsTeamsPanels = {
     title: "Configure a Team Run draft",
     description:
       "This editor writes one immutable Run snapshot. It does not provision worker sessions or claim paths; those facts are checked by server preflight.",
+    planBindingTitle: "Optional Plan binding",
+    planBindingHint:
+      "Bind this draft to a published Team Plan revision, or leave it standalone to use the legacy inline roster and task graph.",
+    planBindingPlan: "Published Plan",
+    planBindingStandalone: "Standalone draft (no Plan)",
+    planBindingPlanOption: "{{goal}} · {{id}} · latest revision {{revision}}",
+    planBindingRevision: "Immutable Plan revision",
+    planBindingRevisionPlaceholder: "Select a revision",
+    planBindingRevisionOption: "revision {{revision}} · {{hash}}…",
+    planBindingLoading: "Loading published Plans…",
+    planBindingLoadingRevisions: "Loading revisions…",
+    planBindingCatalogFailed: "The published Plan catalog could not be loaded.",
+    planBindingCatalogUnavailable:
+      "Published Plan binding is unavailable: {{error}}. You can still create a standalone draft.",
+    planBindingRevisionsFailed:
+      "The selected Plan revisions could not be loaded.",
+    planBindingInvalidRevisionResponse:
+      "The Runtime returned a Plan revision that does not match the selected Plan.",
+    planBindingNoRevisions:
+      "The selected Plan has no immutable revisions available.",
+    planBindingEmpty: "No published Plans are available; this draft will stay standalone.",
+    planBindingSelected: "Bound to Plan {{plan}}, revision {{revision}}.",
     goal: "Run goal",
     goalPlaceholder: "Describe the outcome this Team should produce",
     membersTitle: "Teammate roster",
@@ -64,7 +384,8 @@ export const enWorkspacePanelsTeamsPanels = {
     addTask: "Add task",
     removeTask: "Remove task {{count}}",
     dependenciesTitle: "Dependency edges",
-    dependenciesHint: "Each edge means the first task depends on the second task.",
+    dependenciesHint:
+      "Each edge means the first task depends on the second task.",
     addDependency: "Add dependency",
     removeDependency: "Remove dependency {{count}}",
     id: "ID",
@@ -116,6 +437,45 @@ export const enWorkspacePanelsTeamsPanels = {
     taskIdField: "Task ID",
     dependsOnField: "Depends on ID",
     remove: "Remove",
+    policyTitle: "Team policy",
+    policyHint:
+      "Hard constraints are enforced by Runtime. More specific preferences cannot weaken these requirements.",
+    policyBroadcast: "Allow mailbox broadcast",
+    policyEvidence: "Require evidence for completion",
+    policyReview: "Require review for code changes",
+    policyTest: "Require tests when applicable",
+    policyMaxRetries: "Maximum retries",
+    preferencesTitle: "Run preferences",
+    preferencesHint:
+      "Defaults for this draft can be adjusted safely by more specific Run or task settings.",
+    executionMode: "Execution mode",
+    executionModeOptions: {
+      dependency_aware_parallel: "Dependency-aware parallel",
+      sequential: "Sequential",
+      parallel: "Parallel",
+    },
+    planningDepth: "Planning depth",
+    planningDepthOptions: {
+      light: "Light",
+      standard: "Standard",
+      deep: "Deep",
+    },
+    maxConcurrency: "Maximum concurrency",
+    maxWriters: "Maximum writers",
+    reasoningEffort: "Reasoning effort",
+    reasoningEffortOptions: {
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      max: "Max",
+    },
+    tokenBudget: "Token budget (optional)",
+    outputDetailLevel: "Output detail",
+    outputDetailOptions: {
+      concise: "Concise",
+      normal: "Normal",
+      detailed: "Detailed",
+    },
     serverBoundary:
       "Create only persists the draft. Start stays disabled until the server returns a matching, blocker-free preflight report.",
     cancel: "Cancel",
@@ -134,11 +494,21 @@ export const enWorkspacePanelsTeamsPanels = {
       duplicateTask: "Task ID is duplicated: {{id}}.",
       taskGoal: "Task {{id}} needs a title or goal.",
       taskPriority: "Task {{id}} priority must be an integer.",
-      unknownAssignee:
-        "Task {{id}} references unknown teammate {{assignee}}.",
+      maxRetries: "Maximum retries must be an integer from 0 to 10.",
+      maxConcurrency: "Maximum concurrency must be an integer from 1 to 128.",
+      maxWriters:
+        "Maximum writers must be an integer from 1 to 128 and cannot exceed concurrency.",
+      tokenBudget: "Token budget must be an integer from 1 to 1,000,000,000.",
+      unknownAssignee: "Task {{id}} references unknown teammate {{assignee}}.",
       dependencyPair: "Complete both IDs for every dependency edge.",
       selfDependency: "Task {{id}} cannot depend on itself.",
       unknownDependency: "A dependency edge references an unknown task.",
+      dependencyCycle:
+        "Dependency edges contain a cycle. Remove an edge so the task graph can be ordered.",
+      planBindingLoading:
+        "Wait for the selected Plan revision to finish loading, or clear the Plan binding.",
+      planBindingRevision:
+        "Select an immutable Plan revision, or clear the Plan binding.",
     },
   },
   runs: {
@@ -157,7 +527,8 @@ export const enWorkspacePanelsTeamsPanels = {
       "Run {{id}} could not be loaded from Runtime: {{error}}",
     selectedRunUnavailable: "the selected Run could not be loaded",
     monitorEyebrow: "Independent Team Run monitor",
-    stale: "The latest Run read failed; showing last-known-good state: {{error}}",
+    stale:
+      "The latest Run read failed; showing last-known-good state: {{error}}",
     temporarilyUnavailable:
       "The Runtime is temporarily unavailable; showing the last-known-good Run state: {{error}}",
     refreshFailed: "failed to refresh this Team Run",
@@ -179,18 +550,65 @@ export const enWorkspacePanelsTeamsPanels = {
       "Preflight is unavailable in this Runtime, so Start stays disabled.",
     preflightUnavailable: "Preflight is unavailable: {{error}}",
     preflightError: "Preflight could not be loaded: {{error}}",
+    preflightLastKnownGood:
+      "The last successful preflight is shown for context only; Start remains disabled until the current preflight succeeds.",
     preflightStale:
       "The preflight result is for an older Run version. Refresh it before starting.",
     preflightReady: "Ready to start",
     preflightBlocked: "Start blocked",
     preflightCounts:
       "{{blockers}} blocker(s), {{warnings}} warning(s), {{infos}} info item(s)",
+    preflightShowDetails: "View {{count}} finding(s)",
+    preflightFirstBlocker: "First blocker: {{message}}",
+    preflightDetailsTitle: "Preflight findings",
+    preflightDetailsHint:
+      "Read-only snapshot checks. Route preview capability: {{capability}}.",
+    preflightDetailsClose: "Close preflight findings",
+    startBlockedByFindings:
+      "Start stays disabled while {{blockers}} preflight blocker(s) remain.",
+    startBlockedByPreflightError:
+      "Start stays disabled until the current preflight succeeds.",
     preflightBlockers: "Blockers",
     preflightWarnings: "Warnings",
     preflightInfos: "Info",
     preflightNoFindings: "No preflight findings were returned.",
     routePreviewDisabled:
       "Route preview capability: {{capability}}. Effective route preview is not enabled here.",
+    promptPreviewEyebrow: "Prompt composition",
+    promptPreviewTitle: "Read-only prompt preview",
+    promptPreviewBoundary:
+      "Preview composes only the immutable Run snapshot. It does not read mutable Profiles, legacy Team state, mailbox messages, files, or live Runtime policy.",
+    promptPreviewSnapshotOnly:
+      "The selection and result are checked against this Run version. Sensitive system instructions and authorization secrets are not displayed.",
+    promptPreviewUnsupported:
+      "Prompt preview is unavailable because this Runtime did not advertise run_prompt_preview.",
+    promptPreviewEmpty:
+      "No valid member and task selection can be derived from this Run snapshot. Nothing was requested from the server.",
+    promptPreviewOpen: "Preview effective prompt",
+    promptPreviewClose: "Close prompt preview",
+    promptPreviewMember: "Snapshot member",
+    promptPreviewTask: "Snapshot task",
+    promptPreviewSubmit: "Compose preview",
+    promptPreviewLoading: "Composing preview…",
+    promptPreviewError: "Prompt preview could not be loaded.",
+    promptPreviewErrorWithReason: "Prompt preview failed: {{error}}",
+    promptPreviewInvalidResponse:
+      "The Runtime returned a preview for a different Run version or task.",
+    promptPreviewReady: "Preview ready",
+    promptPreviewMeta:
+      "Run version {{version}} · task {{task}} · about {{tokens}} token(s)",
+    promptPreviewEffectivePrompt: "Effective prompt",
+    promptPreviewSections: "Safe section manifest",
+    promptPreviewIncluded: "included",
+    promptPreviewOmitted: "omitted",
+    promptPreviewTruncated: "truncated",
+    promptPreviewSectionMeta: "{{chars}} characters · about {{tokens}} token(s)",
+    promptPreviewUnavailable: "Unavailable sections",
+    promptPreviewUnavailableItem: "{{key}} — {{reason}}",
+    promptPreviewTruncation: "Budget notes",
+    promptPreviewProfileVersion: "Frozen Profile version: {{value}}",
+    promptPreviewYes: "yes",
+    promptPreviewNo: "no",
     findingTask: "task: {{id}}",
     findingTeammate: "teammate: {{id}}",
     refresh: "Refresh Run",
@@ -206,6 +624,17 @@ export const enWorkspacePanelsTeamsPanels = {
     startedAt: "Started",
     terminalAt: "Terminal",
     compatibility: "Compatibility",
+    planBindingTitle: "Pinned planning inputs",
+    planBindingBoundary:
+      "This Run is bound to an immutable Plan revision. The Blueprint reference, when present, identifies its source revision; later edits cannot change this snapshot.",
+    planId: "Plan ID",
+    planRevision: "Plan revision",
+    planRevisionId: "Plan revision ID",
+    planContentHash: "Plan content hash",
+    blueprintDefinitionId: "Blueprint definition ID",
+    blueprintVersion: "Blueprint version",
+    blueprintRevisionId: "Blueprint revision ID",
+    blueprintContentHash: "Blueprint content hash",
     summaryPending:
       "The final summary is not ready. Run status remains authoritative; an observation timeout does not change it.",
     summaryReady:
@@ -223,14 +652,53 @@ export const enWorkspacePanelsTeamsPanels = {
   },
   details: {
     statusUnknown: "unknown",
+    groups: {
+      overview: "Overview",
+      execution: "Execution",
+      executionHint: "Who is working, on what",
+      diagnostics: "Diagnostics",
+    },
+    verdict: {
+      failed: "{{count}} task(s) failed",
+      blocked: "{{count}} blocker(s) need attention",
+      running: "Running ({{count}} task(s) in progress)",
+      done: "All tasks finished ({{count}})",
+      unknown: "No run status yet",
+      taskBreakdown:
+        "Tasks {{total}} total · {{ready}} ready · {{running}} running · {{done}} done · {{failed}} failed",
+      preflightBreakdown:
+        "Preflight {{blockers}} blocker(s) · {{warnings}} warning(s)",
+      nextStepNewTeam:
+        "This Team is in a terminal state. Create a new Team to continue working.",
+      nextStepFixBlocker:
+        "Resolve the blocker above before the Team can schedule more work.",
+      nextStepWait: "No action needed. Wait for the run to progress.",
+    },
+    showMore: "Showing first {{shown}} of {{total}}",
+    collapsibleHint: "Expand",
     snapshot: {
       title: "Team snapshot",
       staleDetails:
         "Some Team details are stale. The last-known-good data is still shown.",
+      segmentErrors: {
+        title: "Some details could not be refreshed:",
+        labels: {
+          team: "Team status",
+          summary: "Task summary",
+          finalSummary: "Final summary",
+          teammates: "Teammates",
+          tasks: "Tasks",
+          graph: "Task graph",
+          events: "Events",
+          mailbox: "Mailbox",
+          pathClaims: "Path claims",
+          preflight: "Preflight",
+        },
+      },
       preflightBlocked: "Preflight reports {{count}} blocker(s).",
       compatibilityMode: "Runtime compatibility mode: {{mode}}.",
       controlledStartUnsupported:
-        "Controlled Team Start is not supported by this Runtime.",
+        "This Team is in legacy compatibility view and cannot be started in a controlled way; the Runtime's own run_start capability is unaffected. Create a new Run in the Runs view and start it there.",
       tasksTitle: "Tasks",
       ready: "Ready",
       running: "Running",

@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { RuntimeApiError } from "@/api/runtime/shared";
 import { Badge } from "@/components/ui/badge";
+import { PopoverPanel } from "@/components/ui/popover-panel";
 import {
   getRuntimeTeamRun,
   getRuntimeTeamRunPreflight,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
+import { RunPromptPreview } from "./runtime-team-prompt-preview";
 import { TeamStudioPanel } from "./team-studio/team-studio-panel";
 
 const terminalStatuses = new Set([
@@ -198,14 +200,22 @@ export function RuntimeTeamRunsView({
         if (controller.signal.aborted) {
           return;
         }
+        // URL 里携带的 team_run_id 可能来自其它视图或不存在的历史 Run：
+        // 这类"确实不存在"的情况静默丢弃选择，回退到列表首项，而不是报错。
+        if (
+          loadError instanceof RuntimeApiError &&
+          (loadError.status === 404 || loadError.status === 410)
+        ) {
+          setLinkedRunError(null);
+          selectRun("", true);
+          return;
+        }
         setLinkedRunError({
           runId: selectedRunId,
           message:
             loadError instanceof Error
               ? loadError.message
-              : tRef.current(
-                  "panels.teamsPanels.runs.selectedRunUnavailable",
-                ),
+              : tRef.current("panels.teamsPanels.runs.selectedRunUnavailable"),
         });
       })
       .finally(() => {
@@ -217,11 +227,7 @@ export function RuntimeTeamRunsView({
       });
 
     return () => controller.abort();
-  }, [
-    runFromList,
-    selectedRunId,
-    selectionRequestVersion,
-  ]);
+  }, [runFromList, selectRun, selectedRunId, selectionRequestVersion]);
   const canCreateDraft = isRuntimeTeamProductCapabilitySupported(
     capabilities,
     "run_draft_create",
@@ -266,131 +272,134 @@ export function RuntimeTeamRunsView({
         />
       ) : null}
       <div className="grid gap-3 xl:grid-cols-[19rem_minmax(0,1fr)]">
-      <aside className="rounded-panel-lg border border-border bg-surface-softer p-2.5">
-        <div className="mb-2.5 flex items-center justify-between gap-3 px-0.5">
-          <div>
-            <div className="app-text-10 uppercase tracking-[0.16em] text-muted-foreground">
-              {t("panels.teamsPanels.runs.title")}
+        <aside className="rounded-panel-lg border border-border bg-surface-softer p-2.5">
+          <div className="mb-2.5 flex items-center justify-between gap-3 px-0.5">
+            <div>
+              <div className="app-text-10 uppercase tracking-[0.16em] text-muted-foreground">
+                {t("panels.teamsPanels.runs.title")}
+              </div>
+              <div className="mt-0.5 text-sm font-semibold text-foreground">
+                {t("panels.teamsPanels.runs.selectRun")}
+              </div>
             </div>
-            <div className="mt-0.5 text-sm font-semibold text-foreground">
-              {t("panels.teamsPanels.runs.selectRun")}
+            <Badge>{runs.length}</Badge>
+          </div>
+
+          {error ? (
+            <div className="mb-2 rounded-card border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-xs leading-5 text-muted-foreground">
+              {t("panels.teamsPanels.runs.unavailable", { error })}
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-border px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
+              >
+                <RefreshCcwIcon size={13} aria-hidden="true" />
+                {t("panels.teamsPanels.runs.retry")}
+              </button>
             </div>
-          </div>
-          <Badge>{runs.length}</Badge>
-        </div>
+          ) : null}
 
-        {error ? (
-          <div className="mb-2 rounded-card border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-xs leading-5 text-muted-foreground">
-            {t("panels.teamsPanels.runs.unavailable", { error })}
-            <button
-              type="button"
-              onClick={onRetry}
-              className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-border px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
-            >
-              <RefreshCcwIcon size={13} aria-hidden="true" />
-              {t("panels.teamsPanels.runs.retry")}
-            </button>
-          </div>
-        ) : null}
-
-        {isLoading && runs.length === 0 ? (
-          <div className="rounded-card border border-dashed border-border px-3 py-3 text-sm leading-6 text-muted-foreground">
-            {t("panels.teamsPanels.runs.loading")}
-          </div>
-        ) : runs.length > 0 ? (
-          <div className="space-y-1.5 xl:max-h-[calc(100vh-18rem)] xl:overflow-y-auto xl:pr-1">
-            {runs.map((run) => {
-              const isActive = run.id === selectedRunId;
-              return (
-                <button
-                  key={run.id}
-                  type="button"
-                  onClick={() => selectRun(run.id)}
-                  aria-current={isActive ? "true" : undefined}
-                  className={cn(
-                    "w-full rounded-card border px-3 py-2.5 text-left transition",
-                    isActive
-                      ? "border-accent-teal/30 bg-accent-teal/10 shadow-[0_0_0_1px_rgba(143,208,198,0.12)]"
-                      : "border-border bg-surface-soft hover:border-border-strong hover:bg-surface-soft-hover",
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-foreground">
-                        {run.goal || t("panels.teamsPanels.runs.untitled")}
+          {isLoading && runs.length === 0 ? (
+            <div className="rounded-card border border-dashed border-border px-3 py-3 text-sm leading-6 text-muted-foreground">
+              {t("panels.teamsPanels.runs.loading")}
+            </div>
+          ) : runs.length > 0 ? (
+            <div className="space-y-1.5 xl:max-h-[calc(100vh-18rem)] xl:overflow-y-auto xl:pr-1">
+              {runs.map((run) => {
+                const isActive = run.id === selectedRunId;
+                return (
+                  <button
+                    key={run.id}
+                    type="button"
+                    onClick={() => selectRun(run.id)}
+                    aria-current={isActive ? "true" : undefined}
+                    className={cn(
+                      "w-full rounded-card border px-3 py-2.5 text-left transition",
+                      isActive
+                        ? "border-accent-teal/30 bg-accent-teal/10 shadow-[0_0_0_1px_rgba(143,208,198,0.12)]"
+                        : "border-border bg-surface-soft hover:border-border-strong hover:bg-surface-soft-hover",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-foreground">
+                          {run.goal || t("panels.teamsPanels.runs.untitled")}
+                        </div>
+                        <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
+                          {run.id}
+                        </div>
                       </div>
-                      <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
-                        {run.id}
-                      </div>
+                      <span className="shrink-0 app-text-11 uppercase tracking-[0.12em] text-muted-foreground">
+                        {run.status ||
+                          t("panels.teamsPanels.details.statusUnknown")}
+                      </span>
                     </div>
-                    <span className="shrink-0 app-text-11 uppercase tracking-[0.12em] text-muted-foreground">
-                      {run.status || t("panels.teamsPanels.details.statusUnknown")}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-1.5 app-text-11 uppercase tracking-[0.12em] text-muted-foreground">
-                    <span>{run.phase}</span>
-                    <span>{t("panels.teamsPanels.runs.summaryShort", { state: run.summary_state })}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : !isLoading ? (
-          <div className="rounded-card border border-dashed border-border px-3 py-3 text-sm leading-6 text-muted-foreground">
-            {t("panels.teamsPanels.runs.empty")}
-          </div>
-        ) : null}
-      </aside>
+                    <div className="mt-2 flex flex-wrap gap-1.5 app-text-11 uppercase tracking-[0.12em] text-muted-foreground">
+                      <span>{run.phase}</span>
+                      <span>
+                        {t("panels.teamsPanels.runs.summaryShort", {
+                          state: run.summary_state,
+                        })}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : !isLoading ? (
+            <div className="rounded-card border border-dashed border-border px-3 py-3 text-sm leading-6 text-muted-foreground">
+              {t("panels.teamsPanels.runs.empty")}
+            </div>
+          ) : null}
+        </aside>
 
-      <div className="min-w-0">
-        {selectedRun ? (
-          <RuntimeTeamRunMonitor
-            capabilities={capabilities}
-            onOpenLegacyTeam={onOpenLegacyTeam}
-            onRunUpdated={onRunUpdated}
-            run={selectedRun}
-          />
-        ) : selectedRunId &&
-          loadingRunId === selectedRunId ? (
-          <p
-            role="status"
-            aria-live="polite"
-            className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground"
-          >
-            {t("panels.teamsPanels.runs.loadingLinkedRun", {
-              id: selectedRunId,
-            })}
-          </p>
-        ) : selectedRunId &&
-          linkedRunError?.runId === selectedRunId ? (
-          <div
-            role="alert"
-            className="rounded-panel-lg border border-accent-gold/25 bg-accent-gold/8 px-5 py-5 text-sm leading-6 text-muted-foreground"
-          >
-            <p>
-              {t("panels.teamsPanels.runs.linkedRunUnavailable", {
+        <div className="min-w-0">
+          {selectedRun ? (
+            <RuntimeTeamRunMonitor
+              capabilities={capabilities}
+              onOpenLegacyTeam={onOpenLegacyTeam}
+              onRunUpdated={onRunUpdated}
+              run={selectedRun}
+            />
+          ) : selectedRunId && loadingRunId === selectedRunId ? (
+            <p
+              role="status"
+              aria-live="polite"
+              className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground"
+            >
+              {t("panels.teamsPanels.runs.loadingLinkedRun", {
                 id: selectedRunId,
-                error: linkedRunError.message,
               })}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectionRequestVersion((version) => version + 1);
-                onRetry();
-              }}
-              className="mt-3 min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
+          ) : selectedRunId && linkedRunError?.runId === selectedRunId ? (
+            <div
+              role="alert"
+              className="rounded-panel-lg border border-accent-gold/25 bg-accent-gold/8 px-5 py-5 text-sm leading-6 text-muted-foreground"
             >
-              {t("panels.teamsPanels.runs.retry")}
-            </button>
-          </div>
-        ) : (
-          <div className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground">
-            {t("panels.teamsPanels.runs.noSelection")}
-          </div>
-        )}
+              <p>
+                {t("panels.teamsPanels.runs.linkedRunUnavailable", {
+                  id: selectedRunId,
+                  error: linkedRunError.message,
+                })}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionRequestVersion((version) => version + 1);
+                  onRetry();
+                }}
+                className="mt-3 min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
+              >
+                {t("panels.teamsPanels.runs.retry")}
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground">
+              {t("panels.teamsPanels.runs.noSelection")}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
     </>
   );
 }
@@ -419,6 +428,8 @@ function RuntimeTeamRunMonitor({
     useState<RuntimeTeamRunPreflightReport | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
   const [isPreflightLoading, setIsPreflightLoading] = useState(false);
+  const [preflightDetailsAnchor, setPreflightDetailsAnchor] =
+    useState<HTMLElement | null>(null);
   const requestControllerRef = useRef<AbortController | null>(null);
   const preflightControllerRef = useRef<AbortController | null>(null);
   const terminalSummaryObservationRef = useRef({
@@ -440,83 +451,102 @@ function RuntimeTeamRunMonitor({
   tRef.current = t;
 
   useEffect(() => {
+    const previousRun = observedRunRef.current;
+    if (
+      previousRun.id === run.id &&
+      (run.version < previousRun.version ||
+        run.event_seq < previousRun.event_seq)
+    ) {
+      return;
+    }
+
+    const resetRunScopedState =
+      previousRun.id !== run.id ||
+      previousRun.version !== run.version ||
+      previousRun.status !== run.status;
     observedRunRef.current = run;
     setObservedRun(run);
-    setError(null);
-    setTemporarilyUnavailable(false);
-    setStartError(null);
-    setPreflight(null);
-    setPreflightError(null);
-  }, [run.id, run.version, run.status]);
-
-  const loadPreflight = useCallback(async (targetRun: RuntimeTeamRun = run) => {
-    const isDraft = targetRun.status.trim().toLowerCase() === "draft";
-    const supported = isRuntimeTeamProductCapabilitySupported(
-      capabilities,
-      "run_preflight",
-    );
-    if (
-      targetRun.id !== selectedRunIdRef.current ||
-      !isDraft ||
-      !supported
-    ) {
-      preflightControllerRef.current?.abort();
-      setIsPreflightLoading(false);
+    if (resetRunScopedState) {
+      setError(null);
+      setTemporarilyUnavailable(false);
+      setStartError(null);
       setPreflight(null);
       setPreflightError(null);
-      return null;
     }
+  }, [run]);
 
-    preflightControllerRef.current?.abort();
-    const controller = new AbortController();
-    preflightControllerRef.current = controller;
-    setIsPreflightLoading(true);
-    setPreflightError(null);
-    try {
-      const response = await getRuntimeTeamRunPreflight(targetRun.id, {
-        signal: controller.signal,
-      });
-      if (
-        controller.signal.aborted ||
-        preflightControllerRef.current !== controller ||
-        targetRun.id !== selectedRunIdRef.current
-      ) {
-        return response.preflight;
-      }
-      if (
-        response.preflight.run_id !== targetRun.id ||
-        response.preflight.version !== targetRun.version
-      ) {
-        setPreflight(null);
-        return null;
-      }
-      setPreflight(response.preflight);
-      setPreflightError(null);
-      return response.preflight;
-    } catch (loadError) {
-      if (
-        controller.signal.aborted ||
-        preflightControllerRef.current !== controller
-      ) {
-        return null;
-      }
-      setPreflight(null);
-      setPreflightError(
-        loadError instanceof Error
-          ? loadError.message
-          : tRef.current("panels.teamsPanels.runs.preflightUnavailable"),
+  const loadPreflight = useCallback(
+    async (targetRun: RuntimeTeamRun = observedRunRef.current) => {
+      const isDraft = targetRun.status.trim().toLowerCase() === "draft";
+      const supported = isRuntimeTeamProductCapabilitySupported(
+        capabilities,
+        "run_preflight",
       );
-      return null;
-    } finally {
-      if (
-        !controller.signal.aborted &&
-        preflightControllerRef.current === controller &&
-        targetRun.id === selectedRunIdRef.current
-      ) {
+      if (targetRun.id !== selectedRunIdRef.current || !isDraft || !supported) {
+        preflightControllerRef.current?.abort();
         setIsPreflightLoading(false);
+        setPreflight(null);
+        setPreflightError(null);
+        return null;
       }
-    }
-  }, [capabilities, run.id, run.status, run.version]);
+
+      preflightControllerRef.current?.abort();
+      const controller = new AbortController();
+      preflightControllerRef.current = controller;
+      setIsPreflightLoading(true);
+      setPreflightError(null);
+      try {
+        const response = await getRuntimeTeamRunPreflight(targetRun.id, {
+          signal: controller.signal,
+        });
+        if (
+          controller.signal.aborted ||
+          preflightControllerRef.current !== controller ||
+          targetRun.id !== selectedRunIdRef.current
+        ) {
+          return response.preflight;
+        }
+        if (
+          response.preflight.run_id !== targetRun.id ||
+          response.preflight.version !== targetRun.version
+        ) {
+          setPreflight(null);
+          return null;
+        }
+        setPreflight(response.preflight);
+        setPreflightError(null);
+        return response.preflight;
+      } catch (loadError) {
+        if (
+          controller.signal.aborted ||
+          preflightControllerRef.current !== controller
+        ) {
+          return null;
+        }
+        setPreflight((current) =>
+          current?.run_id === targetRun.id &&
+          current.version === targetRun.version
+            ? current
+            : null,
+        );
+        setPreflightError(
+          loadError instanceof Error
+            ? loadError.message
+            : tRef.current("panels.teamsPanels.runs.preflightUnavailable"),
+        );
+        return null;
+      } finally {
+        if (
+          !controller.signal.aborted &&
+          preflightControllerRef.current === controller &&
+          targetRun.id === selectedRunIdRef.current
+        ) {
+          setIsPreflightLoading(false);
+        }
+      }
+    },
+    [capabilities],
+  );
 
   useEffect(() => {
     void loadPreflight();
@@ -524,7 +554,7 @@ function RuntimeTeamRunMonitor({
       preflightControllerRef.current?.abort();
       preflightControllerRef.current = null;
     };
-  }, [loadPreflight]);
+  }, [loadPreflight, run.id, run.status, run.version]);
 
   const observeRun = useCallback(async () => {
     requestControllerRef.current?.abort();
@@ -600,8 +630,7 @@ function RuntimeTeamRunMonitor({
       setTemporarilyUnavailable(isTemporaryRunReadFailure(loadError));
       pollProgressRef.current.failureCount += 1;
       const backoffDelay = Math.min(
-        minRunPollDelayMs *
-          2 ** (pollProgressRef.current.failureCount - 1),
+        minRunPollDelayMs * 2 ** (pollProgressRef.current.failureCount - 1),
         maxTransientErrorPollDelayMs,
       );
       pollDelayRef.current =
@@ -652,12 +681,7 @@ function RuntimeTeamRunMonitor({
       } else if (!isTerminal(current)) {
         terminalSummaryObservationRef.current.count = 0;
       }
-      if (
-        shouldObserve(
-          current,
-          terminalSummaryObservationRef.current.count,
-        )
-      ) {
+      if (shouldObserve(current, terminalSummaryObservationRef.current.count)) {
         timer = window.setTimeout(observe, pollDelayRef.current);
       }
     };
@@ -684,12 +708,7 @@ function RuntimeTeamRunMonitor({
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    if (
-      shouldObserve(
-        run,
-        terminalSummaryObservationRef.current.count,
-      )
-    ) {
+    if (shouldObserve(run, terminalSummaryObservationRef.current.count)) {
       void observe();
     }
 
@@ -714,6 +733,7 @@ function RuntimeTeamRunMonitor({
     isRuntimeTeamProductCapabilitySupported(capabilities, "run_start") &&
     isRuntimeTeamProductCapabilitySupported(capabilities, "run_preflight") &&
     !isPreflightLoading &&
+    !preflightError &&
     preflight?.run_id === observedRun.id &&
     preflight.version === observedRun.version &&
     preflight.ready;
@@ -803,7 +823,8 @@ function RuntimeTeamRunMonitor({
           : observedRun.summary_state === "not_applicable"
             ? t("panels.teamsPanels.runs.summaryStates.not_applicable")
             : t("panels.teamsPanels.runs.summaryStates.unknown");
-  const statusLabel = observedRun.status || t("panels.teamsPanels.details.statusUnknown");
+  const statusLabel =
+    observedRun.status || t("panels.teamsPanels.details.statusUnknown");
 
   return (
     <section className="rounded-panel border border-border bg-surface-solid p-3">
@@ -826,6 +847,22 @@ function RuntimeTeamRunMonitor({
         </div>
       </div>
 
+      <RunActionBar
+        canStart={canStart}
+        capabilities={capabilities}
+        isDraftRun={isDraftRun}
+        isRefreshing={isRefreshing}
+        isStarting={isStarting}
+        legacyTeamId={observedRun.legacy_team_id}
+        onOpenLegacyTeam={onOpenLegacyTeam}
+        onRefresh={() => void observeRun()}
+        onStart={() => void handleStart()}
+        preflight={preflight}
+        preflightError={preflightError}
+        preflightIsSupported={preflightIsSupported}
+        workerSessionLiveness={capabilities.worker_session_liveness}
+      />
+
       {error ? (
         <div
           role="status"
@@ -839,26 +876,48 @@ function RuntimeTeamRunMonitor({
       ) : null}
       {startError ? (
         <div className="mt-3 rounded-card border border-accent-red/25 bg-accent-red/8 px-3 py-2 text-sm leading-6 text-muted-foreground">
-          {t("panels.teamsPanels.runs.startFailedWithReason", { error: startError })}
+          {t("panels.teamsPanels.runs.startFailedWithReason", {
+            error: startError,
+          })}
         </div>
       ) : null}
 
       <dl className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <RunFact label={t("panels.teamsPanels.runs.phase")} value={observedRun.phase} />
-        <RunFact label={t("panels.teamsPanels.runs.version")} value={String(observedRun.version)} />
+        <RunFact
+          label={t("panels.teamsPanels.runs.phase")}
+          value={observedRun.phase}
+        />
+        <RunFact
+          label={t("panels.teamsPanels.runs.version")}
+          value={String(observedRun.version)}
+        />
         <RunFact
           label={t("panels.teamsPanels.runs.compatibilityTeamEventSequence")}
           value={String(observedRun.event_seq)}
         />
-        <RunFact label={t("panels.teamsPanels.runs.summary")} value={summaryLabel} />
-        <RunFact label={t("panels.teamsPanels.runs.createdAt")} value={formatTimestamp(observedRun.created_at)} />
-        <RunFact label={t("panels.teamsPanels.runs.startedAt")} value={formatTimestamp(observedRun.started_at)} />
-        <RunFact label={t("panels.teamsPanels.runs.terminalAt")} value={formatTimestamp(observedRun.terminal_at)} />
+        <RunFact
+          label={t("panels.teamsPanels.runs.summary")}
+          value={summaryLabel}
+        />
+        <RunFact
+          label={t("panels.teamsPanels.runs.createdAt")}
+          value={formatTimestamp(observedRun.created_at)}
+        />
+        <RunFact
+          label={t("panels.teamsPanels.runs.startedAt")}
+          value={formatTimestamp(observedRun.started_at)}
+        />
+        <RunFact
+          label={t("panels.teamsPanels.runs.terminalAt")}
+          value={formatTimestamp(observedRun.terminal_at)}
+        />
         <RunFact
           label={t("panels.teamsPanels.runs.compatibility")}
           value={observedRun.compatibility_mode || "—"}
         />
       </dl>
+
+      <RunPlanBinding run={observedRun} />
 
       <div className="mt-4 rounded-card border border-border bg-surface-softer px-3 py-3 text-sm leading-6 text-muted-foreground">
         {observedRun.summary_state === "pending"
@@ -871,129 +930,166 @@ function RuntimeTeamRunMonitor({
       </div>
 
       {isDraftRun ? (
-        <section
-          aria-labelledby="team-run-preflight-title"
-          className="mt-4 rounded-card border border-border bg-surface-softer p-3"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h4
-                id="team-run-preflight-title"
-                className="text-sm font-semibold text-foreground"
-              >
-                {t("panels.teamsPanels.runs.preflightTitle")}
-              </h4>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                {t("panels.teamsPanels.runs.preflightBoundary")}
-              </p>
-            </div>
-            {preflightIsSupported ? (
-              <button
-                type="button"
-                onClick={() => void loadPreflight()}
-                disabled={isPreflightLoading}
-                className="min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground disabled:cursor-wait disabled:opacity-60"
-              >
-                {isPreflightLoading
-                  ? t("panels.teamsPanels.runs.preflightChecking")
-                  : t("panels.teamsPanels.runs.retryPreflight")}
-              </button>
-            ) : null}
-          </div>
-          {capabilities.worker_session_liveness === "unsupported" ? (
-            <p className="mt-3 rounded-control border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-sm leading-6 text-muted-foreground">
-              {t(
-                "panels.teamsPanels.runs.workerSessionLivenessUnsupported",
-              )}
-            </p>
-          ) : null}
-
-          {!preflightIsSupported ? (
-            <p className="mt-3 rounded-control border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-sm leading-6 text-muted-foreground">
-              {t("panels.teamsPanels.runs.preflightUnsupported")}
-            </p>
-          ) : isPreflightLoading && !preflight ? (
-            <p role="status" aria-live="polite" className="mt-3 text-sm leading-6 text-muted-foreground">
-              {t("panels.teamsPanels.runs.preflightLoading")}
-            </p>
-          ) : preflightError ? (
-            <div
-              role="alert"
-              className="mt-3 rounded-control border border-accent-red/25 bg-accent-red/8 px-3 py-2 text-sm leading-6 text-muted-foreground"
-            >
-              {t("panels.teamsPanels.runs.preflightError", {
-                error: preflightError,
-              })}
-            </div>
-          ) : preflight && preflight.version === observedRun.version ? (
-            <div className="mt-3 space-y-3">
-              <div
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
-                className="flex flex-wrap items-center gap-2 text-sm"
-              >
-                <Badge>
-                  {preflight.ready
-                    ? t("panels.teamsPanels.runs.preflightReady")
-                    : t("panels.teamsPanels.runs.preflightBlocked")}
-                </Badge>
-                <span className="text-muted-foreground">
-                  {t("panels.teamsPanels.runs.preflightCounts", {
-                    blockers: preflight.blocker_count,
-                    warnings: preflight.warning_count,
-                    infos: preflight.info_count,
-                  })}
-                </span>
-              </div>
-              {preflightBlockers.length > 0 ? (
-                <RunPreflightFindingGroup
-                  findings={preflightBlockers}
-                  title={t("panels.teamsPanels.runs.preflightBlockers")}
-                />
-              ) : null}
-              {preflightWarnings.length > 0 ? (
-                <RunPreflightFindingGroup
-                  findings={preflightWarnings}
-                  title={t("panels.teamsPanels.runs.preflightWarnings")}
-                />
-              ) : null}
-              {preflightInfos.length > 0 ? (
-                <RunPreflightFindingGroup
-                  findings={preflightInfos}
-                  title={t("panels.teamsPanels.runs.preflightInfos")}
-                />
-              ) : null}
-              {preflightFindings.length === 0 ? (
-                <p className="text-sm leading-6 text-muted-foreground">
-                  {t("panels.teamsPanels.runs.preflightNoFindings")}
-                </p>
-              ) : null}
-              <p className="text-xs leading-5 text-muted-foreground">
-                {t("panels.teamsPanels.runs.routePreviewDisabled", {
-                  capability: preflight.route_preview_capability,
-                })}
-              </p>
-            </div>
-          ) : isPreflightLoading ? (
-            <p role="status" aria-live="polite" className="mt-3 text-sm leading-6 text-muted-foreground">
-              {t("panels.teamsPanels.runs.preflightLoading")}
-            </p>
-          ) : (
-            <p role="status" className="mt-3 text-sm leading-6 text-muted-foreground">
-              {t("panels.teamsPanels.runs.preflightStale")}
-            </p>
-          )}
-        </section>
+        <RunPreflightSummary
+          anchor={preflightDetailsAnchor}
+          isPreflightLoading={isPreflightLoading}
+          observedRun={observedRun}
+          onCloseDetails={() => setPreflightDetailsAnchor(null)}
+          onRefreshPreflight={() => void loadPreflight()}
+          onShowDetails={setPreflightDetailsAnchor}
+          preflight={preflight}
+          preflightBlockers={preflightBlockers}
+          preflightError={preflightError}
+          preflightFindings={preflightFindings}
+          preflightInfos={preflightInfos}
+          preflightIsSupported={preflightIsSupported}
+          preflightWarnings={preflightWarnings}
+        />
       ) : null}
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        {isDraftRun &&
-        isRuntimeTeamProductCapabilitySupported(capabilities, "run_start") ? (
+      <RunPromptPreview
+        key={`${observedRun.id}:${observedRun.version}:${observedRun.snapshot_checksum}`}
+        capabilities={capabilities}
+        observedRun={observedRun}
+      />
+
+    </section>
+  );
+}
+
+function RunPlanBinding({ run }: { run: RuntimeTeamRun }) {
+  const { t } = useTranslation("workspace");
+  if (!run.plan_id) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-labelledby="team-run-plan-binding-title"
+      className="mt-4 rounded-card border border-border bg-surface-softer p-3"
+    >
+      <h4
+        id="team-run-plan-binding-title"
+        className="text-sm font-semibold text-foreground"
+      >
+        {t("panels.teamsPanels.runs.planBindingTitle")}
+      </h4>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">
+        {t("panels.teamsPanels.runs.planBindingBoundary")}
+      </p>
+      <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+        <RunFact
+          label={t("panels.teamsPanels.runs.planId")}
+          value={run.plan_id}
+        />
+        <RunFact
+          label={t("panels.teamsPanels.runs.planRevision")}
+          value={String(run.plan_revision ?? "—")}
+        />
+        {run.plan_revision_id ? (
+          <RunFact
+            label={t("panels.teamsPanels.runs.planRevisionId")}
+            value={run.plan_revision_id}
+          />
+        ) : null}
+        {run.plan_content_hash ? (
+          <RunFact
+            label={t("panels.teamsPanels.runs.planContentHash")}
+            value={run.plan_content_hash}
+          />
+        ) : null}
+        {run.blueprint_definition_id ? (
+          <RunFact
+            label={t("panels.teamsPanels.runs.blueprintDefinitionId")}
+            value={run.blueprint_definition_id}
+          />
+        ) : null}
+        {run.blueprint_version !== undefined ? (
+          <RunFact
+            label={t("panels.teamsPanels.runs.blueprintVersion")}
+            value={String(run.blueprint_version)}
+          />
+        ) : null}
+        {run.blueprint_revision_id ? (
+          <RunFact
+            label={t("panels.teamsPanels.runs.blueprintRevisionId")}
+            value={run.blueprint_revision_id}
+          />
+        ) : null}
+        {run.blueprint_content_hash ? (
+          <RunFact
+            label={t("panels.teamsPanels.runs.blueprintContentHash")}
+            value={run.blueprint_content_hash}
+          />
+        ) : null}
+      </dl>
+    </section>
+  );
+}
+
+type RunActionBarProps = {
+  canStart: boolean;
+  capabilities: RuntimeTeamProductCapabilities;
+  isDraftRun: boolean;
+  isRefreshing: boolean;
+  isStarting: boolean;
+  legacyTeamId: string | null | undefined;
+  onOpenLegacyTeam: (teamId: string) => void;
+  onRefresh: () => void;
+  onStart: () => void;
+  preflight: RuntimeTeamRunPreflightReport | null;
+  preflightError: string | null;
+  preflightIsSupported: boolean;
+  workerSessionLiveness: string | undefined;
+};
+
+// 动作栏上移到面板顶部：此前"启动"按钮位于预检明细与事实表之后，草稿 Run
+// 的预检一旦有多条发现，主操作就会被推到首屏之外。这里让「是否可启动」
+// 与「启动」始终与状态徽标同屏。
+function RunActionBar({
+  canStart,
+  capabilities,
+  isDraftRun,
+  isRefreshing,
+  isStarting,
+  legacyTeamId,
+  onOpenLegacyTeam,
+  onRefresh,
+  onStart,
+  preflight,
+  preflightError,
+  preflightIsSupported,
+  workerSessionLiveness,
+}: RunActionBarProps) {
+  const { t } = useTranslation("workspace");
+  const canAdvertiseStart = isRuntimeTeamProductCapabilitySupported(
+    capabilities,
+    "run_start",
+  );
+  const livenessUnknown = workerSessionLiveness === "unsupported";
+  const blockingReason = !isDraftRun
+    ? ""
+    : !canAdvertiseStart
+      ? t("panels.teamsPanels.runs.startUnsupported")
+      : !preflightIsSupported
+        ? t("panels.teamsPanels.runs.preflightUnsupported")
+        : preflightError
+          ? t("panels.teamsPanels.runs.startBlockedByPreflightError")
+          : preflight && !preflight.ready
+            ? t("panels.teamsPanels.runs.startBlockedByFindings", {
+                blockers: preflight.blocker_count,
+              })
+            : "";
+
+  return (
+    <div className="mt-3 flex flex-col gap-2 rounded-card border border-border bg-surface-softer px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        {isDraftRun && canAdvertiseStart ? (
           <button
             type="button"
-            onClick={() => void handleStart()}
+            onClick={onStart}
             disabled={isStarting || !canStart}
+            title={canStart ? undefined : blockingReason || undefined}
             className="min-h-11 rounded-control border border-accent-teal/35 bg-accent-teal/10 px-3 py-2 text-sm font-medium text-foreground transition hover:bg-accent-teal/20 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isStarting
@@ -1007,7 +1103,7 @@ function RuntimeTeamRunMonitor({
         ) : null}
         <button
           type="button"
-          onClick={() => void observeRun()}
+          onClick={onRefresh}
           disabled={isRefreshing}
           className="inline-flex min-h-11 items-center gap-1.5 rounded-control border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground disabled:cursor-wait disabled:opacity-60"
         >
@@ -1018,20 +1114,274 @@ function RuntimeTeamRunMonitor({
           />
           {t("panels.teamsPanels.runs.refresh")}
         </button>
-        {observedRun.legacy_team_id ? (
+        {legacyTeamId ? (
           <button
             type="button"
-            onClick={() => onOpenLegacyTeam(observedRun.legacy_team_id ?? "")}
+            onClick={() => onOpenLegacyTeam(legacyTeamId)}
             className="min-h-11 rounded-control border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground"
           >
             {t("panels.teamsPanels.runs.openLegacyTeam")}
           </button>
         ) : null}
       </div>
+      {blockingReason ? (
+        <p
+          role="status"
+          aria-live="polite"
+          className="text-xs leading-5 text-muted-foreground"
+        >
+          {blockingReason}
+        </p>
+      ) : null}
+      {livenessUnknown ? (
+        <p className="rounded-control border border-accent-gold/25 bg-accent-gold/8 px-2.5 py-1.5 text-xs leading-5 text-muted-foreground">
+          {t("panels.teamsPanels.runs.workerSessionLivenessUnsupported")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
-      <p className="mt-3 text-xs leading-5 text-muted-foreground/80">
-        {t("panels.teamsPanels.runs.readOnlyBoundary")}
-      </p>
+type RunPreflightSummaryProps = {
+  anchor: HTMLElement | null;
+  isPreflightLoading: boolean;
+  observedRun: RuntimeTeamRun;
+  onCloseDetails: () => void;
+  onRefreshPreflight: () => void;
+  onShowDetails: (anchor: HTMLElement) => void;
+  preflight: RuntimeTeamRunPreflightReport | null;
+  preflightBlockers: RuntimeTeamRunPreflightFinding[];
+  preflightError: string | null;
+  preflightFindings: RuntimeTeamRunPreflightFinding[];
+  preflightInfos: RuntimeTeamRunPreflightFinding[];
+  preflightIsSupported: boolean;
+  preflightWarnings: RuntimeTeamRunPreflightFinding[];
+};
+
+// 预检从"整块内联明细"改为"一行结论 + 详情弹层"：草稿 Run 的预检可能返回
+// 十几条发现，全部内联会把版本/时间等事实表推到很远。默认只显示结论和计数，
+// 逐条发现与修复建议放到锚定弹层里。
+function RunPreflightSummary({
+  anchor,
+  isPreflightLoading,
+  observedRun,
+  onCloseDetails,
+  onRefreshPreflight,
+  onShowDetails,
+  preflight,
+  preflightBlockers,
+  preflightError,
+  preflightFindings,
+  preflightInfos,
+  preflightIsSupported,
+  preflightWarnings,
+}: RunPreflightSummaryProps) {
+  const { t } = useTranslation("workspace");
+  const current =
+    preflight &&
+    preflight.run_id === observedRun.id &&
+    preflight.version === observedRun.version
+      ? preflight
+      : null;
+  const detailsOpen = anchor !== null;
+
+  return (
+    <section
+      aria-labelledby="team-run-preflight-title"
+      className="mt-4 rounded-card border border-border bg-surface-softer p-3"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4
+            id="team-run-preflight-title"
+            className="text-sm font-semibold text-foreground"
+          >
+            {t("panels.teamsPanels.runs.preflightTitle")}
+          </h4>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {t("panels.teamsPanels.runs.preflightBoundary")}
+          </p>
+        </div>
+        {preflightIsSupported ? (
+          <button
+            type="button"
+            onClick={onRefreshPreflight}
+            disabled={isPreflightLoading}
+            className="min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground disabled:cursor-wait disabled:opacity-60"
+          >
+            {isPreflightLoading
+              ? t("panels.teamsPanels.runs.preflightChecking")
+              : t("panels.teamsPanels.runs.retryPreflight")}
+          </button>
+        ) : null}
+      </div>
+
+      {!preflightIsSupported ? (
+        <p className="mt-3 rounded-control border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-sm leading-6 text-muted-foreground">
+          {t("panels.teamsPanels.runs.preflightUnsupported")}
+        </p>
+      ) : isPreflightLoading && !current ? (
+        <p
+          role="status"
+          aria-live="polite"
+          className="mt-3 text-sm leading-6 text-muted-foreground"
+        >
+          {t("panels.teamsPanels.runs.preflightLoading")}
+        </p>
+      ) : current ? (
+        <div className="mt-3 space-y-2">
+          {preflightError ? (
+            <div
+              role="alert"
+              className="rounded-control border border-accent-red/25 bg-accent-red/8 px-3 py-2 text-sm leading-6 text-muted-foreground"
+            >
+              {t("panels.teamsPanels.runs.preflightError", {
+                error: preflightError,
+              })}
+            </div>
+          ) : null}
+          {preflightError ? (
+            <p
+              role="status"
+              aria-live="polite"
+              className="rounded-control border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-sm leading-6 text-muted-foreground"
+            >
+              {t("panels.teamsPanels.runs.preflightLastKnownGood")}
+            </p>
+          ) : null}
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="flex flex-wrap items-center gap-2 text-sm"
+          >
+            <Badge>
+              {current.ready
+                ? t("panels.teamsPanels.runs.preflightReady")
+                : t("panels.teamsPanels.runs.preflightBlocked")}
+            </Badge>
+            <span className="text-muted-foreground">
+              {t("panels.teamsPanels.runs.preflightCounts", {
+                blockers: current.blocker_count,
+                warnings: current.warning_count,
+                infos: current.info_count,
+              })}
+            </span>
+            {preflightFindings.length > 0 ? (
+              <button
+                type="button"
+                onClick={(event) => onShowDetails(event.currentTarget)}
+                aria-haspopup="dialog"
+                aria-expanded={detailsOpen}
+                className="min-h-11 rounded-control border border-border px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
+              >
+                {t("panels.teamsPanels.runs.preflightShowDetails", {
+                  count: preflightFindings.length,
+                })}
+              </button>
+            ) : null}
+          </div>
+          {preflightFindings.length === 0 ? (
+            <p className="text-sm leading-6 text-muted-foreground">
+              {t("panels.teamsPanels.runs.preflightNoFindings")}
+            </p>
+          ) : preflightBlockers.length > 0 ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("panels.teamsPanels.runs.preflightFirstBlocker", {
+                message: preflightBlockers[0].message,
+              })}
+            </p>
+          ) : null}
+          <p className="text-xs leading-5 text-muted-foreground">
+            {t("panels.teamsPanels.runs.routePreviewDisabled", {
+              capability: current.route_preview_capability,
+            })}
+          </p>
+        </div>
+      ) : preflightError ? (
+        <div
+          role="alert"
+          className="mt-3 rounded-control border border-accent-red/25 bg-accent-red/8 px-3 py-2 text-sm leading-6 text-muted-foreground"
+        >
+          {t("panels.teamsPanels.runs.preflightError", {
+            error: preflightError,
+          })}
+        </div>
+      ) : isPreflightLoading ? (
+        <p
+          role="status"
+          aria-live="polite"
+          className="mt-3 text-sm leading-6 text-muted-foreground"
+        >
+          {t("panels.teamsPanels.runs.preflightLoading")}
+        </p>
+      ) : (
+        <p
+          role="status"
+          className="mt-3 text-sm leading-6 text-muted-foreground"
+        >
+          {t("panels.teamsPanels.runs.preflightStale")}
+        </p>
+      )}
+
+      <PopoverPanel
+        anchor={anchor}
+        labelledBy="team-run-preflight-details-title"
+        onClose={onCloseDetails}
+        open={detailsOpen}
+        side="bottom"
+        width={420}
+        maxHeight={460}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-border px-3.5 py-2.5">
+          <div>
+            <h5
+              id="team-run-preflight-details-title"
+              className="text-sm font-semibold text-foreground"
+            >
+              {t("panels.teamsPanels.runs.preflightDetailsTitle")}
+            </h5>
+            <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
+              {t("panels.teamsPanels.runs.preflightDetailsHint", {
+                capability: current?.route_preview_capability ?? "—",
+              })}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCloseDetails}
+            aria-label={t("panels.teamsPanels.runs.preflightDetailsClose")}
+            className="shrink-0 rounded-control border border-border px-2 py-1 text-xs text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
+          {preflightBlockers.length > 0 ? (
+            <RunPreflightFindingGroup
+              findings={preflightBlockers}
+              title={t("panels.teamsPanels.runs.preflightBlockers")}
+            />
+          ) : null}
+          {preflightWarnings.length > 0 ? (
+            <RunPreflightFindingGroup
+              findings={preflightWarnings}
+              title={t("panels.teamsPanels.runs.preflightWarnings")}
+            />
+          ) : null}
+          {preflightInfos.length > 0 ? (
+            <RunPreflightFindingGroup
+              findings={preflightInfos}
+              title={t("panels.teamsPanels.runs.preflightInfos")}
+            />
+          ) : null}
+          {preflightFindings.length === 0 ? (
+            <p className="text-sm leading-6 text-muted-foreground">
+              {t("panels.teamsPanels.runs.preflightNoFindings")}
+            </p>
+          ) : null}
+        </div>
+      </PopoverPanel>
     </section>
   );
 }

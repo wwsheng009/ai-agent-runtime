@@ -8,7 +8,10 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-import type { TeamDetailsState } from "@/components/workspace/runtime-teams/shared";
+import {
+  createEmptyTeamDetailsSegments,
+  type TeamDetailsState,
+} from "@/components/workspace/runtime-teams/shared";
 
 import { RuntimeTeamPreflightSection } from "./preflight-section";
 
@@ -48,6 +51,7 @@ describe("RuntimeTeamPreflightSection", () => {
           ],
         },
       },
+      segments: createEmptyTeamDetailsSegments(),
       isStale: false,
     };
 
@@ -112,6 +116,7 @@ describe("RuntimeTeamPreflightSection", () => {
           ],
         },
       },
+      segments: createEmptyTeamDetailsSegments(),
       isStale: false,
     };
 
@@ -131,9 +136,7 @@ describe("RuntimeTeamPreflightSection", () => {
     expect(markup).toContain("low");
     expect(markup).toContain("primary route unavailable");
     expect(markup).toContain("Using fallback route.");
-    expect(markup).toContain(
-      "workerSessionLivenessBoundary unsupported",
-    );
+    expect(markup).toContain("workerSessionLivenessBoundary unsupported");
     expect(markup).toContain(
       "panels.teamsPanels.details.preflight.routeCapability.resolved",
     );

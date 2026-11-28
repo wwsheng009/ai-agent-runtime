@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createRuntimeTeamRunDraft: vi.fn(),
+  listRuntimeTeamPlanRevisions: vi.fn(),
+  listRuntimeTeamPlans: vi.fn(),
 }));
 
 vi.mock("@/lib/runtime-api", () => ({
@@ -22,6 +24,8 @@ vi.mock("react-i18next", () => ({
 }));
 
 import type {
+  RuntimeTeamPlan,
+  RuntimeTeamPlanRevision,
   RuntimeTeamProductCapabilities,
   RuntimeTeamRun,
 } from "@/types/runtime";
@@ -44,6 +48,33 @@ const createdRun = {
   summary_state: "not_applicable",
   created_at: "2026-11-22T12:00:00Z",
 } satisfies RuntimeTeamRun;
+
+const publishedPlan = {
+  id: "plan-published-1",
+  owner_id: "owner-1",
+  workspace_id: "workspace-1",
+  blueprint_definition_id: "blueprint-1",
+  blueprint_version: 2,
+  goal: "Ship the published workflow",
+  status: "compiled",
+  latest_revision: 2,
+  created_at: "2026-11-22T12:00:00Z",
+  updated_at: "2026-11-22T12:00:00Z",
+} satisfies RuntimeTeamPlan;
+
+const publishedRevisionOne = {
+  id: "plan-revision-1",
+  plan_id: publishedPlan.id,
+  revision: 1,
+  content_hash: "hash-revision-one",
+} as RuntimeTeamPlanRevision;
+
+const publishedRevisionTwo = {
+  id: "plan-revision-2",
+  plan_id: publishedPlan.id,
+  revision: 2,
+  content_hash: "hash-revision-two",
+} as RuntimeTeamPlanRevision;
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
   IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -99,6 +130,26 @@ function setSelectValue(select: HTMLSelectElement, value: string): void {
   select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+function findLabeledCheckbox(
+  container: HTMLElement,
+  labelPart: string,
+): HTMLInputElement {
+  const label = Array.from(container.querySelectorAll("label")).find(
+    (candidate) => candidate.textContent?.includes(labelPart),
+  );
+  const checkbox = label?.querySelector('input[type="checkbox"]');
+  if (!(checkbox instanceof HTMLInputElement)) {
+    throw new Error(`checkbox with label ${labelPart} not found`);
+  }
+  return checkbox;
+}
+
+function setCheckboxValue(checkbox: HTMLInputElement, checked: boolean): void {
+  if (checkbox.checked !== checked) {
+    checkbox.click();
+  }
+}
+
 describe("TeamStudioPanel", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -109,6 +160,17 @@ describe("TeamStudioPanel", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     mocks.createRuntimeTeamRunDraft.mockReset();
+    mocks.listRuntimeTeamPlanRevisions.mockReset();
+    mocks.listRuntimeTeamPlans.mockReset();
+    mocks.listRuntimeTeamPlans.mockResolvedValue({
+      plans: [],
+      count: 0,
+    });
+    mocks.listRuntimeTeamPlanRevisions.mockResolvedValue({
+      plan_id: "",
+      revisions: [],
+      count: 0,
+    });
   });
 
   afterEach(() => {
@@ -155,11 +217,39 @@ describe("TeamStudioPanel", () => {
     );
     expect(
       Array.from(container.querySelectorAll("button")).some(
-        (button) =>
-          button.textContent === "panels.teamsPanels.studio.create",
+        (button) => button.textContent === "panels.teamsPanels.studio.create",
       ),
     ).toBe(false);
     expect(mocks.createRuntimeTeamRunDraft).not.toHaveBeenCalled();
+  });
+
+  it("keeps each member role and profile in the same two-column row", async () => {
+    render();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const roleInput = findLabeledInput(
+      container,
+      "panels.teamsPanels.studio.role",
+    );
+    const profileInput = findLabeledInput(
+      container,
+      "panels.teamsPanels.studio.profile",
+    );
+    const roleProfileRow = roleInput.closest(
+      '[data-testid^="team-studio-member-role-profile-"]',
+    );
+
+    expect(roleProfileRow).toBeInstanceOf(HTMLDivElement);
+    expect(
+      profileInput.closest('[data-testid^="team-studio-member-role-profile-"]'),
+    ).toBe(roleProfileRow);
+    expect(roleProfileRow?.className).toContain("grid-cols-2");
+    expect(roleProfileRow?.className).not.toContain("sm:grid-cols-2");
   });
 
   it("validates the goal and graph references before sending a request", async () => {
@@ -204,6 +294,47 @@ describe("TeamStudioPanel", () => {
     });
     expect(container.textContent).toContain(
       "panels.teamsPanels.studio.validation.unknownAssignee task-1 missing-member",
+    );
+    expect(mocks.createRuntimeTeamRunDraft).not.toHaveBeenCalled();
+  });
+
+  it("rejects dependency cycles before sending a request", async () => {
+    render();
+    const goalInput = container.querySelector("input");
+    expect(goalInput).toBeInstanceOf(HTMLInputElement);
+
+    const addDependencyButton = Array.from(
+      container.querySelectorAll("button"),
+    ).find(
+      (button) =>
+        button.textContent === "panels.teamsPanels.studio.addDependency",
+    );
+    expect(addDependencyButton).toBeInstanceOf(HTMLButtonElement);
+
+    await act(async () => {
+      setInputValue(goalInput as HTMLInputElement, "Reject cyclic graph");
+      (addDependencyButton as HTMLButtonElement).dispatchEvent(
+        new MouseEvent("click", { bubbles: true }),
+      );
+      await Promise.resolve();
+      setInputValue(
+        findLabeledInput(container, "panels.teamsPanels.studio.taskIdField", 1),
+        "task-1",
+      );
+      setInputValue(
+        findLabeledInput(
+          container,
+          "panels.teamsPanels.studio.dependsOnField",
+          1,
+        ),
+        "task-2",
+      );
+      createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.studio.validation.dependencyCycle",
     );
     expect(mocks.createRuntimeTeamRunDraft).not.toHaveBeenCalled();
   });
@@ -318,6 +449,25 @@ describe("TeamStudioPanel", () => {
           },
         ],
         dependencies: [{ task_id: "task-2", depends_on: "task-1" }],
+        policy: {
+          collaboration: { mailbox_broadcast_allowed: true },
+          quality: {
+            require_evidence_for_completion: true,
+            review_required_for_code_changes: true,
+            test_required_when_applicable: true,
+          },
+          failure_handling: { max_retries: 1 },
+        },
+        preferences: {
+          execution: {
+            mode: "dependency_aware_parallel",
+            max_concurrency: 4,
+            max_writers: 2,
+          },
+          planning: { planning_depth: "standard" },
+          model: { reasoning_effort: "medium" },
+          output: { detail_level: "normal" },
+        },
       },
     });
     expect(options).toEqual({
@@ -325,6 +475,142 @@ describe("TeamStudioPanel", () => {
       signal: expect.any(AbortSignal),
     });
     expect(onCreated).toHaveBeenCalledWith(createdRun);
+  });
+
+  it("adds only the selected immutable Plan binding to a draft request", async () => {
+    mocks.listRuntimeTeamPlans.mockResolvedValueOnce({
+      plans: [publishedPlan],
+      count: 1,
+    });
+    mocks.listRuntimeTeamPlanRevisions.mockResolvedValueOnce({
+      plan_id: publishedPlan.id,
+      revisions: [publishedRevisionTwo, publishedRevisionOne],
+      count: 2,
+    });
+    mocks.createRuntimeTeamRunDraft.mockResolvedValueOnce({ run: createdRun });
+    render();
+
+    const goalInput = container.querySelector("input");
+    expect(goalInput).toBeInstanceOf(HTMLInputElement);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      setInputValue(goalInput as HTMLInputElement, "Use a published Plan");
+      setSelectValue(
+        findLabeledSelect(
+          container,
+          "panels.teamsPanels.studio.planBindingPlan",
+        ),
+        publishedPlan.id,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const revisionSelect = findLabeledSelect(
+      container,
+      "panels.teamsPanels.studio.planBindingRevision",
+    );
+    expect(revisionSelect.value).toBe("2");
+
+    await act(async () => {
+      setSelectValue(revisionSelect, "1");
+      createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(mocks.createRuntimeTeamRunDraft).toHaveBeenCalledTimes(1);
+    const [request] = mocks.createRuntimeTeamRunDraft.mock.calls[0];
+    expect(request).toMatchObject({
+      plan_id: publishedPlan.id,
+      plan_revision: 1,
+      goal: "Use a published Plan",
+    });
+    expect(request).not.toHaveProperty("definition_id");
+    expect(request).not.toHaveProperty("expected_definition_version");
+  });
+
+  it("keeps policy constraints distinct from editable Run preferences", async () => {
+    mocks.createRuntimeTeamRunDraft.mockResolvedValueOnce({ run: createdRun });
+    render();
+    const goalInput = container.querySelector("input");
+    expect(goalInput).toBeInstanceOf(HTMLInputElement);
+
+    await act(async () => {
+      setInputValue(
+        goalInput as HTMLInputElement,
+        "Configure policy and defaults",
+      );
+      setCheckboxValue(
+        findLabeledCheckbox(
+          container,
+          "panels.teamsPanels.studio.policyReview",
+        ),
+        false,
+      );
+      setSelectValue(
+        findLabeledSelect(container, "panels.teamsPanels.studio.executionMode"),
+        "sequential",
+      );
+      setInputValue(
+        findLabeledInput(container, "panels.teamsPanels.studio.maxConcurrency"),
+        "6",
+      );
+      setInputValue(
+        findLabeledInput(container, "panels.teamsPanels.studio.maxWriters"),
+        "3",
+      );
+      setInputValue(
+        findLabeledInput(container, "panels.teamsPanels.studio.tokenBudget"),
+        "12000",
+      );
+      createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    const [request] = mocks.createRuntimeTeamRunDraft.mock.calls[0];
+    expect(request.config.policy.quality.review_required_for_code_changes).toBe(
+      false,
+    );
+    expect(request.config.preferences).toEqual({
+      execution: {
+        mode: "sequential",
+        max_concurrency: 6,
+        max_writers: 3,
+      },
+      planning: { planning_depth: "standard" },
+      model: { reasoning_effort: "medium" },
+      budget: { token_budget: 12000 },
+      output: { detail_level: "normal" },
+    });
+  });
+
+  it("rejects inconsistent writer and concurrency preferences before creating", async () => {
+    render();
+    const goalInput = container.querySelector("input");
+    expect(goalInput).toBeInstanceOf(HTMLInputElement);
+
+    await act(async () => {
+      setInputValue(goalInput as HTMLInputElement, "Invalid settings");
+      setInputValue(
+        findLabeledInput(container, "panels.teamsPanels.studio.maxConcurrency"),
+        "2",
+      );
+      setInputValue(
+        findLabeledInput(container, "panels.teamsPanels.studio.maxWriters"),
+        "3",
+      );
+      createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.studio.validation.maxWriters",
+    );
+    expect(mocks.createRuntimeTeamRunDraft).not.toHaveBeenCalled();
   });
 
   it("reuses the key for a retry and starts a fresh key after success", async () => {
@@ -342,15 +628,15 @@ describe("TeamStudioPanel", () => {
       createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await Promise.resolve();
     });
-    const firstKey = mocks.createRuntimeTeamRunDraft.mock.calls[0]?.[1]
-      .idempotencyKey;
+    const firstKey =
+      mocks.createRuntimeTeamRunDraft.mock.calls[0]?.[1].idempotencyKey;
 
     await act(async () => {
       createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await Promise.resolve();
     });
-    const retryKey = mocks.createRuntimeTeamRunDraft.mock.calls[1]?.[1]
-      .idempotencyKey;
+    const retryKey =
+      mocks.createRuntimeTeamRunDraft.mock.calls[1]?.[1].idempotencyKey;
 
     expect(retryKey).toBe(firstKey);
 
@@ -359,8 +645,8 @@ describe("TeamStudioPanel", () => {
       createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await Promise.resolve();
     });
-    const nextKey = mocks.createRuntimeTeamRunDraft.mock.calls[2]?.[1]
-      .idempotencyKey;
+    const nextKey =
+      mocks.createRuntimeTeamRunDraft.mock.calls[2]?.[1].idempotencyKey;
 
     expect(nextKey).not.toBe(firstKey);
 
@@ -369,8 +655,8 @@ describe("TeamStudioPanel", () => {
       createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await Promise.resolve();
     });
-    const afterSuccessKey = mocks.createRuntimeTeamRunDraft.mock.calls[3]?.[1]
-      .idempotencyKey;
+    const afterSuccessKey =
+      mocks.createRuntimeTeamRunDraft.mock.calls[3]?.[1].idempotencyKey;
 
     expect(afterSuccessKey).not.toBe(firstKey);
   });

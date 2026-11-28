@@ -8,7 +8,9 @@ import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
 import {
+  TEAM_DETAILS_SEGMENT_KEYS,
   getSummaryCount,
+  type TeamDetailsSegmentKey,
   type TeamDetailsState,
   truncateIdentifier,
 } from "@/components/workspace/runtime-teams/shared";
@@ -37,6 +39,36 @@ export function RuntimeTeamSnapshot({
   selectedTeam,
 }: RuntimeTeamSnapshotProps) {
   const { t } = useTranslation("workspace");
+  const segmentLabels: Record<TeamDetailsSegmentKey, string> = {
+    team: t("panels.teamsPanels.details.snapshot.segmentErrors.labels.team"),
+    summary: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.summary",
+    ),
+    finalSummary: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.finalSummary",
+    ),
+    teammates: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.teammates",
+    ),
+    tasks: t("panels.teamsPanels.details.snapshot.segmentErrors.labels.tasks"),
+    graph: t("panels.teamsPanels.details.snapshot.segmentErrors.labels.graph"),
+    events: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.events",
+    ),
+    mailbox: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.mailbox",
+    ),
+    pathClaims: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.pathClaims",
+    ),
+    preflight: t(
+      "panels.teamsPanels.details.snapshot.segmentErrors.labels.preflight",
+    ),
+  };
+  const segmentErrors = TEAM_DETAILS_SEGMENT_KEYS.flatMap((key) => {
+    const error = details.segments[key].error;
+    return error ? [{ error, key }] : [];
+  });
 
   return (
     <>
@@ -181,9 +213,27 @@ export function RuntimeTeamSnapshot({
         </div>
       </div>
 
-      {detailsError ? (
+      {detailsError && segmentErrors.length === 0 ? (
         <div className="mt-3 rounded-[0.75rem] border border-accent-gold/18 bg-accent-gold/8 px-3 py-2.5 text-sm leading-6 text-muted-foreground">
           {detailsError}
+        </div>
+      ) : null}
+      {segmentErrors.length > 0 ? (
+        <div
+          className="mt-3 rounded-[0.75rem] border border-accent-gold/18 bg-accent-gold/8 px-3 py-2.5 text-sm leading-6 text-muted-foreground"
+          role="status"
+        >
+          <div className="font-medium">
+            {t("panels.teamsPanels.details.snapshot.segmentErrors.title")}
+          </div>
+          <ul className="mt-1 list-inside list-disc">
+            {segmentErrors.map(({ error, key }) => (
+              <li key={key}>
+                <span className="font-medium">{segmentLabels[key]}:</span>{" "}
+                {error}
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
       {details.isStale ? (

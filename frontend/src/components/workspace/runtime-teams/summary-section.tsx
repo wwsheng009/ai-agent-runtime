@@ -1,6 +1,6 @@
 // 由 components/workspace/runtime-teams.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { RefreshCcwIcon } from "lucide-react";
+import { ChevronDownIcon, RefreshCcwIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -85,43 +85,49 @@ export function TeamsSummarySection({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveView("teams")}
-            className={cn(
-              "rounded-control border px-2.5 py-1.5 text-base uppercase tracking-[0.12em] transition",
-              activeView === "teams"
-                ? "border-accent-secondary-border bg-accent-secondary-soft text-accent-secondary"
-                : "border-border bg-surface-soft text-muted-foreground hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground",
-            )}
-          >
-            {t("panels.teamsPanels.summary.teamsTab")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView("runs")}
-            className={cn(
-              "rounded-control border px-2.5 py-1.5 text-base uppercase tracking-[0.12em] transition",
-              activeView === "runs"
-                ? "border-accent-teal/30 bg-accent-teal/10 text-accent-teal"
-                : "border-border bg-surface-soft text-muted-foreground hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground",
-            )}
-          >
-            {t("panels.teamsPanels.summary.runsTab")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView("dispatch")}
-            className={cn(
-              "rounded-control border px-2.5 py-1.5 text-base uppercase tracking-[0.12em] transition",
-              activeView === "dispatch"
-                ? "border-accent-primary-border bg-accent-primary-soft text-accent-primary"
-                : "border-border bg-surface-soft text-muted-foreground hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground",
-            )}
-          >
-            {t("panels.teamsPanels.summary.dispatchTab")}
-          </button>
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t("panels.teamsPanels.summary.navigationLabel")}
+        >
+          {(
+            [
+              ["teams", "panels.teamsPanels.summary.teamsTab"],
+              ["runs", "panels.teamsPanels.summary.runsTab"],
+              ["dispatch", "panels.teamsPanels.summary.dispatchTab"],
+              ["profiles", "panels.teamsPanels.summary.profilesTab"],
+              ["plans", "panels.teamsPanels.summary.plansTab"],
+              ["workflows", "panels.teamsPanels.summary.workflowsTab"],
+            ] as const
+          ).map(([view, labelKey]) => {
+            const isActive = activeView === view;
+            return (
+              <button
+                key={view}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => setActiveView(view)}
+                className={cn(
+                  "rounded-control border px-2.5 py-1.5 text-base uppercase tracking-[0.12em] transition",
+                  isActive && view === "teams"
+                    ? "border-accent-secondary-border bg-accent-secondary-soft text-accent-secondary"
+                    : isActive && view === "runs"
+                      ? "border-accent-teal/30 bg-accent-teal/10 text-accent-teal"
+                        : isActive && view === "dispatch"
+                          ? "border-accent-primary-border bg-accent-primary-soft text-accent-primary"
+                          : isActive && view === "profiles"
+                            ? "border-accent-gold/30 bg-accent-gold/10 text-accent-orange"
+                            : isActive && view === "plans"
+                              ? "border-accent-secondary-border bg-accent-secondary-soft text-accent-secondary"
+                              : isActive && view === "workflows"
+                                ? "border-accent-teal/30 bg-accent-teal/10 text-accent-teal"
+                              : "border-border bg-surface-soft text-muted-foreground hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground",
+                )}
+              >
+                {t(labelKey)}
+              </button>
+            );
+          })}
           {onRefresh ? (
             <button
               type="button"
@@ -144,19 +150,30 @@ export function TeamsSummarySection({
         </div>
       ) : null}
 
-      <div
-        className="mb-3 rounded-panel border border-border bg-surface-soft px-3.5 py-2.5 text-sm leading-6 text-muted-foreground"
-        role="note"
-      >
-        <p>{t("panels.teamsPanels.summary.modeBoundary")}</p>
-        <p className="mt-1 text-xs text-muted-foreground/80">
-          {studioDraftCapability === "supported"
-            ? t("panels.teamsPanels.summary.studioDraftSupported")
-            : studioDraftCapability === "unsupported"
-              ? t("panels.teamsPanels.summary.studioDraftUnsupported")
-              : t("panels.teamsPanels.summary.studioDraftUnknown")}
-        </p>
-      </div>
+      {/*
+        Boundary/disclaimer copy used to sit full-width on the first screen and
+        competed with the actual team content. It is reference material, so it
+        is collapsed by default instead of being deleted.
+      */}
+      <details className="group mb-3 rounded-panel border border-border bg-surface-soft px-3.5 py-2 text-sm leading-6 text-muted-foreground">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs text-muted-foreground/80 hover:text-foreground">
+          <ChevronDownIcon
+            size={13}
+            className="transition-transform duration-200 group-open:rotate-0 -rotate-90"
+          />
+          {t("panels.teamsPanels.details.collapsibleHint")}
+        </summary>
+        <div className="mt-2" role="note">
+          <p>{t("panels.teamsPanels.summary.modeBoundary")}</p>
+          <p className="mt-1 text-xs text-muted-foreground/80">
+            {studioDraftCapability === "supported"
+              ? t("panels.teamsPanels.summary.studioDraftSupported")
+              : studioDraftCapability === "unsupported"
+                ? t("panels.teamsPanels.summary.studioDraftUnsupported")
+                : t("panels.teamsPanels.summary.studioDraftUnknown")}
+          </p>
+        </div>
+      </details>
 
       {isLoading && teams.length === 0 ? (
         <div className="rounded-panel border border-white/8 bg-white/4 px-3.5 py-3.5 text-sm text-muted-foreground">

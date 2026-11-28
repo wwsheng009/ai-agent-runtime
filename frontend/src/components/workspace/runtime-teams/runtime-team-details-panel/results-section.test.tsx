@@ -8,7 +8,10 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-import type { TeamDetailsState } from "@/components/workspace/runtime-teams/shared";
+import {
+  createEmptyTeamDetailsSegments,
+  type TeamDetailsState,
+} from "@/components/workspace/runtime-teams/shared";
 
 import { RuntimeTeamResultsSection } from "./results-section";
 
@@ -35,6 +38,7 @@ describe("RuntimeTeamResultsSection", () => {
       tasks: [task],
       teammates: [],
       preflight: null,
+      segments: createEmptyTeamDetailsSegments(),
       isStale: false,
     };
 

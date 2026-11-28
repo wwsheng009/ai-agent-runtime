@@ -22,8 +22,16 @@ import {
 import { TeamsDirectoryView } from "./runtime-teams/directory-view";
 import { TeamsDispatchView } from "./runtime-teams/dispatch-view";
 import { RuntimeTeamRunsView } from "./runtime-teams/runtime-team-runs-view";
+import { TeamPlansPanel } from "./runtime-teams/team-plans-panel";
+import { TeamProfilesPanel } from "./runtime-teams/team-profiles-panel";
+import { TeamWorkflowsPanel } from "./runtime-teams/team-workflows-panel";
 import { TeamsSummarySection } from "./runtime-teams/summary-section";
-import { type RuntimeTeamsProps, type RuntimeTeamsView } from "./runtime-teams/types";
+import {
+  resolveRuntimeTeamsView,
+  shouldPersistDefaultRuntimeTeamsView,
+  type RuntimeTeamsProps,
+  type RuntimeTeamsView,
+} from "./runtime-teams/types";
 import { useTeamRuns } from "./runtime-teams/use-team-runs";
 import { useTeamDetailsActions } from "./runtime-teams/use-team-details-actions";
 import { useTeamDetailsLoader } from "./runtime-teams/use-team-details-loader";
@@ -42,16 +50,12 @@ export function RuntimeTeams({
   const { t } = useTranslation("workspace");
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedView = searchParams.get("team_view");
-  const activeView: RuntimeTeamsView =
-    requestedView === "teams" ||
-    requestedView === "runs" ||
-    requestedView === "dispatch"
-      ? requestedView
-      : searchParams.has("team_run_id")
-        ? "runs"
-        : teams.length === 0
-          ? "dispatch"
-          : "teams";
+  const activeView = resolveRuntimeTeamsView(
+    requestedView,
+    searchParams.has("team_run_id"),
+    teams.length > 0,
+    isLoading,
+  );
   const [selectedTeamId, setSelectedTeamId] = useState("");
   const [details, setDetails] = useState<TeamDetailsState>(createEmptyDetails);
   const [detailsError, setDetailsError] = useState<string | null>(null);
@@ -79,15 +83,13 @@ export function RuntimeTeams({
       return next;
     });
   }
-  const {
-    refreshMailboxAndEvents,
-    refreshSelectedTeamTasksAndEvents,
-  } = useTeamDetailsActions({
-    details,
-    selectedTeamIdRef,
-    setDetails,
-    setDetailsError,
-  });
+  const { refreshMailboxAndEvents, refreshSelectedTeamTasksAndEvents } =
+    useTeamDetailsActions({
+      details,
+      selectedTeamIdRef,
+      setDetails,
+      setDetailsError,
+    });
   const {
     capabilities: teamRunCapabilities,
     error: teamRunsError,
@@ -102,7 +104,9 @@ export function RuntimeTeams({
     [summaries],
   );
   const selectedTeam = teams.find((team) => team.id === selectedTeamId) ?? null;
-  const selectedSummary = selectedTeam ? summaryMap.get(selectedTeam.id) : undefined;
+  const selectedSummary = selectedTeam
+    ? summaryMap.get(selectedTeam.id)
+    : undefined;
 
   const activeRunCount = teamRuns.filter(
     (run) => run.status.trim().toLowerCase() === "active",
@@ -133,20 +137,23 @@ export function RuntimeTeams({
 
   useEffect(() => {
     if (
-      teams.length === 0 &&
-      !searchParams.has("team_view") &&
-      !searchParams.has("team_run_id")
+      shouldPersistDefaultRuntimeTeamsView({
+        requestedView: searchParams.get("team_view"),
+        hasRunDeepLink: searchParams.has("team_run_id"),
+        hasTeams: teams.length > 0,
+        isLoading,
+      })
     ) {
       setSearchParams(
         (current) => {
           const next = new URLSearchParams(current);
-          next.set("team_view", "dispatch");
+          next.set("team_view", "runs");
           return next;
         },
         { replace: true },
       );
     }
-  }, [searchParams, setSearchParams, teams.length]);
+  }, [isLoading, searchParams, setSearchParams, teams.length]);
 
   useTeamDetailsLoader({
     selectedTeamId,
@@ -211,7 +218,8 @@ export function RuntimeTeams({
     onDispatchTemplateModeChange: setDispatchTemplateMode,
     onProvisionStrategyDraftChange: setProvisionStrategyDraft,
     onProvisionTeamCountDraftChange: setProvisionTeamCountDraft,
-    onProvisionTeammateNamePrefixDraftChange: setProvisionTeammateNamePrefixDraft,
+    onProvisionTeammateNamePrefixDraftChange:
+      setProvisionTeammateNamePrefixDraft,
     onProvisionTeammateProfileDraftChange: setProvisionTeammateProfileDraft,
     onProvisionTeamsAndDispatch: handleProvisionTeamsAndDispatch,
     onProvisionUserPrefixDraftChange: setProvisionUserPrefixDraft,
@@ -266,7 +274,9 @@ export function RuntimeTeams({
       }
 
       if (response.dispatch_error?.trim()) {
-        setMailboxError(`mailbox saved, but dispatch failed: ${response.dispatch_error.trim()}`);
+        setMailboxError(
+          `mailbox saved, but dispatch failed: ${response.dispatch_error.trim()}`,
+        );
       } else if (refreshError) {
         setMailboxError(`mailbox saved, but ${refreshError}`);
       }
@@ -379,7 +389,13 @@ export function RuntimeTeams({
         teams={teams}
       />
 
-      {activeView === "dispatch" ? (
+      {activeView === "workflows" ? (
+        <TeamWorkflowsPanel />
+      ) : activeView === "plans" ? (
+        <TeamPlansPanel />
+      ) : activeView === "profiles" ? (
+        <TeamProfilesPanel />
+      ) : activeView === "dispatch" ? (
         <TeamsDispatchView
           dispatchMonitor={dispatchMonitor}
           dispatchMonitorCounts={dispatchMonitorCounts}
@@ -415,7 +431,9 @@ export function RuntimeTeams({
           setDispatchTemplateMode={setDispatchTemplateMode}
           setProvisionStrategyDraft={setProvisionStrategyDraft}
           setProvisionTeamCountDraft={setProvisionTeamCountDraft}
-          setProvisionTeammateNamePrefixDraft={setProvisionTeammateNamePrefixDraft}
+          setProvisionTeammateNamePrefixDraft={
+            setProvisionTeammateNamePrefixDraft
+          }
           setProvisionTeammateProfileDraft={setProvisionTeammateProfileDraft}
           setProvisionUserPrefixDraft={setProvisionUserPrefixDraft}
           setProvisionWorkspaceDraft={setProvisionWorkspaceDraft}
@@ -455,7 +473,11 @@ export function RuntimeTeams({
           mailboxTaskDraft={mailboxTaskDraft}
           mailboxToDraft={mailboxToDraft}
           readPathDraft={readPathDraft}
-          selectedSummary={details.liveSummary ?? selectedSummary}
+          selectedSummary={
+            details.segments.summary.loadedAt
+              ? details.liveSummary
+              : (details.liveSummary ?? selectedSummary)
+          }
           selectedTeam={selectedTeam}
           selectedTeamId={selectedTeamId}
           setMailboxBodyDraft={setMailboxBodyDraft}

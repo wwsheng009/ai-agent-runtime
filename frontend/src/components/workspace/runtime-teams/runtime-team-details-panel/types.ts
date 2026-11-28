@@ -60,12 +60,36 @@ export type TeamDetailsSectionId =
 
 export type TeamDetailsSectionState = Record<TeamDetailsSectionId, boolean>;
 
+export type TeamDetailsGroupId = "overview" | "execution" | "diagnostics";
+
+export type TeamDetailsGroupState = Record<TeamDetailsGroupId, boolean>;
+
 export type TeamDetailsSectionProps = {
   badge?: ReactNode;
   children: ReactNode;
+  /**
+   * Rendered under the section body so a truncated list can state how many
+   * rows are hidden instead of dropping them silently.
+   */
+  footer?: ReactNode;
   loading?: boolean;
   onToggle: () => void;
   open: boolean;
   subtitle?: string;
+  title: string;
+  /**
+   * Visual weight inside a group. `primary` sections are the ones a reader
+   * needs first (what ran, what failed); `secondary` sections are supporting
+   * evidence. Both keep identical toggle semantics and aria contracts.
+   */
+  tone?: "primary" | "secondary";
+};
+
+export type TeamDetailsGroupProps = {
+  badge?: ReactNode;
+  children: ReactNode;
+  hint?: string;
+  onToggle: () => void;
+  open: boolean;
   title: string;
 };

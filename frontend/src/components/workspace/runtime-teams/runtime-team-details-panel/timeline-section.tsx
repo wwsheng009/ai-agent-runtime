@@ -28,6 +28,14 @@ export function RuntimeTeamTimelineSection({
     <TeamDetailsSection
       title={t("panels.teamsPanels.details.timeline.title")}
       badge={<Badge>{details.events.length}</Badge>}
+      footer={
+        details.events.length > visibleEvents.length
+          ? t("panels.teamsPanels.details.showMore", {
+              shown: visibleEvents.length,
+              total: details.events.length,
+            })
+          : undefined
+      }
       open={open}
       onToggle={onToggle}
     >

@@ -99,6 +99,33 @@ export type MultiTeamDispatchResult = {
   teamId: string;
 };
 
+export const TEAM_DETAILS_SEGMENT_KEYS = [
+  "team",
+  "summary",
+  "finalSummary",
+  "teammates",
+  "tasks",
+  "graph",
+  "events",
+  "mailbox",
+  "pathClaims",
+  "preflight",
+] as const;
+
+export type TeamDetailsSegmentKey = (typeof TEAM_DETAILS_SEGMENT_KEYS)[number];
+
+export type TeamDetailsSegmentState = {
+  loadedAt: string | null;
+  cursor: number | null;
+  error: string | null;
+  isStale: boolean;
+};
+
+export type TeamDetailsSegments = Record<
+  TeamDetailsSegmentKey,
+  TeamDetailsSegmentState
+>;
+
 export type TeamDetailsState = {
   events: RuntimeTeamEventRecord[];
   eventCursor: number;
@@ -113,5 +140,6 @@ export type TeamDetailsState = {
   tasks: RuntimeTeamTask[];
   teammates: RuntimeTeammateRecord[];
   preflight: RuntimeTeamPreflightResponse | null;
+  segments: TeamDetailsSegments;
   isStale: boolean;
 };

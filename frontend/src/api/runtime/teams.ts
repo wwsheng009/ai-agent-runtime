@@ -38,17 +38,40 @@ import {
 } from "./shared";
 
 export {
+  archiveRuntimeTeamProfile,
+  cloneRuntimeBuiltInTeamProfile,
+  cloneRuntimeTeamProfile,
+  compileRuntimeTeamPlan,
+  createRuntimeTeamProfile,
   createRuntimeTeamDefinition,
   createRuntimeTeamRunDraft,
+  getRuntimeTeamProfile,
+  getRuntimeTeamProfileVersion,
   getRuntimeTeamDefinition,
   getRuntimeTeamRun,
   getRuntimeTeamRunPreflight,
+  getRuntimeTeamPlan,
+  getRuntimeTeamPlanRevision,
   isRuntimeTeamProductCapabilitySupported,
+  listRuntimeTeamPlans,
+  listRuntimeTeamPlanRevisions,
+  listRuntimeTeamProfileVersions,
+  listRuntimeTeamProfiles,
   listRuntimeTeamDefinitions,
   listRuntimeTeamRuns,
+  previewRuntimeTeamPrompt,
+  publishRuntimeTeamProfile,
   startRuntimeTeamRun,
+  updateRuntimeTeamProfile,
   updateRuntimeTeamDefinition,
 } from "./team-product";
+
+export {
+  getRuntimeTeamWorkflow,
+  getRuntimeTeamWorkflowVersion,
+  listRuntimeTeamWorkflowVersions,
+  listRuntimeTeamWorkflows,
+} from "./team-workflows";
 
 export async function createRuntimeTeam(
   request: RuntimeCreateTeamRequest,

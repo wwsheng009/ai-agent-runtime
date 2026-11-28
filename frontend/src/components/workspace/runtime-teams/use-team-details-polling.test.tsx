@@ -12,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/runtime-api", () => mocks);
 
-import { createEmptyDetails } from "@/components/workspace/runtime-teams/shared";
+import {
+  createEmptyDetails,
+  type TeamDetailsState,
+} from "@/components/workspace/runtime-teams/shared";
 import { useTeamDetailsPolling } from "@/components/workspace/runtime-teams/use-team-details-polling";
 import type { RuntimeTeamTask } from "@/types/runtime";
 
@@ -61,28 +64,54 @@ function Harness({
   initialStatus = "active",
   initialSummaryState = "unknown",
   initialCursor = 4,
+  initialMailboxStale = false,
+  initialLiveSummary = false,
 }: {
   initialStatus?: string;
-  initialSummaryState?: "pending" | "ready" | "failed" | "not_applicable" | "unknown";
+  initialSummaryState?:
+    "pending" | "ready" | "failed" | "not_applicable" | "unknown";
   initialCursor?: number;
+  initialMailboxStale?: boolean;
+  initialLiveSummary?: boolean;
 }) {
-  const [details, setDetails] = useState(() => ({
-    ...createEmptyDetails(),
-    events: [
-      {
-        seq: initialCursor,
-        type: "team.started",
-        team_id: "team-1",
-        timestamp: "2026-11-23T00:00:00Z",
+  const [details, setDetails] = useState<TeamDetailsState>(() => {
+    const empty = createEmptyDetails();
+    return {
+      ...empty,
+      events: [
+        {
+          seq: initialCursor,
+          type: "team.started",
+          team_id: "team-1",
+          timestamp: "2026-11-23T00:00:00Z",
+        },
+      ],
+      eventCursor: initialCursor,
+      latestEventSeq: initialCursor,
+      liveSummary: initialLiveSummary
+        ? {
+            team_id: "team-1",
+            tasks: { total: 1, counts: { running: 1 } },
+            teammates: { total: 0 },
+          }
+        : undefined,
+      finalSummary: "",
+      summaryState: initialSummaryState,
+      tasks: [existingTask],
+      segments: {
+        ...empty.segments,
+        mailbox: initialMailboxStale
+          ? {
+              loadedAt: "2026-11-22T23:59:00Z",
+              cursor: null,
+              error: "mailbox unavailable",
+              isStale: true,
+            }
+          : empty.segments.mailbox,
       },
-    ],
-    eventCursor: initialCursor,
-    latestEventSeq: initialCursor,
-    finalSummary: "",
-    summaryState: initialSummaryState,
-    tasks: [existingTask],
-    isStale: false,
-  }));
+      isStale: initialMailboxStale,
+    };
+  });
   const [error, setError] = useState<string | null>(null);
 
   useTeamDetailsPolling({
@@ -100,6 +129,10 @@ function Harness({
       data-error={error ?? ""}
       data-status={details.liveTeamStatus ?? ""}
       data-stale={String(details.isStale)}
+      data-task-stale={String(details.segments.tasks.isStale)}
+      data-task-error={details.segments.tasks.error ?? ""}
+      data-mailbox-stale={String(details.segments.mailbox.isStale)}
+      data-summary-task-count={details.liveSummary?.tasks.total ?? ""}
       data-task={details.tasks[0]?.id ?? ""}
       data-cursor={String(details.eventCursor)}
       data-event-sequences={details.events.map((event) => event.seq).join(",")}
@@ -123,9 +156,7 @@ describe("useTeamDetailsPolling", () => {
       .mockReset()
       .mockResolvedValue(makeSummary("pending"));
     mocks.listRuntimeTeamEvents.mockReset().mockResolvedValue(makeEvents(0, 4));
-    mocks.listRuntimeTeamSummaries
-      .mockReset()
-      .mockResolvedValue({ teams: [] });
+    mocks.listRuntimeTeamSummaries.mockReset().mockResolvedValue({ teams: [] });
     mocks.listRuntimeTeamTasks
       .mockReset()
       .mockResolvedValue({ tasks: [{ id: "task-refreshed", status: "done" }] });
@@ -162,10 +193,12 @@ describe("useTeamDetailsPolling", () => {
       expect.objectContaining({ afterSeq: 4, limit: 12 }),
     );
     expect(container.firstElementChild?.getAttribute("data-cursor")).toBe("6");
-    expect(container.firstElementChild?.getAttribute("data-event-sequences")).toBe(
-      "5,4",
+    expect(
+      container.firstElementChild?.getAttribute("data-event-sequences"),
+    ).toBe("5,4");
+    expect(container.firstElementChild?.getAttribute("data-status")).toBe(
+      "active",
     );
-    expect(container.firstElementChild?.getAttribute("data-status")).toBe("active");
   });
 
   it("retains last-known-good data on polling error and clears stale after recovery", async () => {
@@ -179,11 +212,21 @@ describe("useTeamDetailsPolling", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    expect(container.firstElementChild?.getAttribute("data-stale")).toBe("true");
+    expect(container.firstElementChild?.getAttribute("data-stale")).toBe(
+      "true",
+    );
+    expect(container.firstElementChild?.getAttribute("data-task-stale")).toBe(
+      "true",
+    );
+    expect(
+      container.firstElementChild?.getAttribute("data-task-error"),
+    ).toContain("temporarily unavailable");
     expect(container.firstElementChild?.getAttribute("data-task")).toBe(
       "task-existing",
     );
-    expect(container.firstElementChild?.getAttribute("data-status")).toBe("active");
+    expect(container.firstElementChild?.getAttribute("data-status")).toBe(
+      "active",
+    );
     expect(container.firstElementChild?.getAttribute("data-error")).toContain(
       "tasks",
     );
@@ -191,12 +234,55 @@ describe("useTeamDetailsPolling", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
-    expect(container.firstElementChild?.getAttribute("data-stale")).toBe("false");
+    expect(container.firstElementChild?.getAttribute("data-stale")).toBe(
+      "false",
+    );
+    expect(container.firstElementChild?.getAttribute("data-task-stale")).toBe(
+      "false",
+    );
+    expect(container.firstElementChild?.getAttribute("data-task-error")).toBe(
+      "",
+    );
     expect(container.firstElementChild?.getAttribute("data-task")).toBe(
       "task-recovered",
     );
     expect(container.firstElementChild?.getAttribute("data-error")).toBe("");
-    expect(container.firstElementChild?.getAttribute("data-status")).toBe("active");
+    expect(container.firstElementChild?.getAttribute("data-status")).toBe(
+      "active",
+    );
+  });
+
+  it("keeps an unrelated stale segment while another polling window recovers", async () => {
+    await render({ initialMailboxStale: true });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    expect(
+      container.firstElementChild?.getAttribute("data-mailbox-stale"),
+    ).toBe("true");
+    expect(container.firstElementChild?.getAttribute("data-task-stale")).toBe(
+      "false",
+    );
+    expect(container.firstElementChild?.getAttribute("data-stale")).toBe(
+      "true",
+    );
+  });
+
+  it("clears the retained task summary after a successful empty response", async () => {
+    await render({ initialLiveSummary: true });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    expect(
+      container.firstElementChild?.getAttribute("data-summary-task-count"),
+    ).toBe("");
+    expect(container.firstElementChild?.getAttribute("data-stale")).toBe(
+      "false",
+    );
   });
 
   it("stops terminal polling once Runtime reports summary ready", async () => {
@@ -211,9 +297,9 @@ describe("useTeamDetailsPolling", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
-    expect(container.firstElementChild?.getAttribute("data-summary-state")).toBe(
-      "ready",
-    );
+    expect(
+      container.firstElementChild?.getAttribute("data-summary-state"),
+    ).toBe("ready");
     const callsAfterReady = mocks.getRuntimeTeam.mock.calls.length;
 
     await act(async () => {

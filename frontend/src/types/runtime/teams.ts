@@ -4,6 +4,8 @@ import type {
 } from "./team-product";
 
 export * from "./team-product";
+export * from "./team-profiles";
+export * from "./team-workflows";
 
 export type RuntimeTeamRecord = {
   id: string;
