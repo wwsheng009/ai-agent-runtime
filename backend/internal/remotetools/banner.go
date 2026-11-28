@@ -41,10 +41,20 @@ func (s *Server) httpBannerLines(addr string) []string {
 	if profile == "" {
 		profile = string(ProfileAll)
 	}
+	configSource := strings.TrimSpace(s.cfg.ConfigSource)
+	if configSource == "" {
+		configSource = "built-in defaults (no config file)"
+	}
+	roots := "(workspace unavailable)"
+	if s.workspace != nil {
+		roots = strings.Join(s.workspace.AllowedRoots(), ", ")
+	}
 	lines := []string{
 		"aicli-remote-tools: HTTP MCP server ready",
 		"  endpoint : " + endpoint,
 		"  workspace: " + s.workspace.Root(),
+		"  roots    : " + roots,
+		"  config   : " + configSource,
 		fmt.Sprintf("  tools    : %d (%s)", len(names), preview),
 		fmt.Sprintf("  profile  : %s (readOnly=%t)", profile, s.cfg.ReadOnly),
 		"  auth     : " + auth,
@@ -55,6 +65,18 @@ func (s *Server) httpBannerLines(addr string) []string {
 	if s.cfg.Backend == BackendLocal && s.cfg.ShellExposed() {
 		lines = append(lines, "  shell    : "+shellLabel(s.cfg.ResolvedShell))
 	}
+	auditPath := strings.TrimSpace(s.cfg.Audit.Path)
+	if auditPath == "" {
+		auditPath = "disabled"
+	}
+	accessLog := strings.TrimSpace(s.cfg.HTTP.AccessLog)
+	if accessLog == "" {
+		accessLog = "disabled"
+	}
+	lines = append(lines,
+		"  audit    : "+auditPath,
+		"  access   : "+accessLog,
+	)
 	if s.cfg.Network.Enabled {
 		allowed := "any host"
 		if len(s.cfg.Network.AllowedHosts) > 0 {
@@ -68,6 +90,14 @@ func (s *Server) httpBannerLines(addr string) []string {
 			lines = append(lines, "  identity : "+s.cfg.Gateway.IdentityFile)
 		}
 	}
+	gateway := "disabled"
+	if s.gatewayStart != nil {
+		gateway = "configured"
+		if url := strings.TrimSpace(s.gatewayCfg.URL); url != "" {
+			gateway += " " + url
+		}
+	}
+	lines = append(lines, "  gateway  : "+gateway)
 	if auth == "none (loopback only)" {
 		lines = append(lines, "  warning  : no token configured; any local process can call this endpoint (use --http-token-file)")
 	}

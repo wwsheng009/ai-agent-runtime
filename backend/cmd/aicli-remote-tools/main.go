@@ -313,6 +313,7 @@ func loadConfig(flags *serveFlags) (*remotetools.Config, error) {
 			return nil, err
 		}
 		cfg = loaded
+		flags.configSource = "--config-b64"
 	} else if strings.TrimSpace(flags.configPath) != "" {
 		loaded, err := remotetools.LoadConfigFile(flags.configPath)
 		if err != nil {
@@ -512,6 +513,7 @@ func loadConfig(flags *serveFlags) (*remotetools.Config, error) {
 		cfg.Shell.AllowedCommands = append(cfg.Shell.AllowedCommands, "*")
 	}
 	cfg.Shell.DenyShellMetachars = flags.denyMetachars
+	cfg.ConfigSource = flags.configSource
 	return cfg, nil
 }
 

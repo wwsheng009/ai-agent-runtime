@@ -388,6 +388,9 @@ func (s *Server) RunHTTPWithListener(ctx context.Context, onListening func(addr 
 		// transport down (design invariant 4).
 		if err := s.gatewayStart(listener.Addr().String()); err != nil {
 			fmt.Fprintf(os.Stderr, "aicli-remote-tools: gateway mounts disabled: %v\n", err)
+			// The banner is printed after this point; clear the hook so it
+			// reports "disabled" instead of claiming a mount that never started.
+			s.gatewayStart = nil
 		}
 	}
 

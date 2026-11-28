@@ -425,6 +425,10 @@ type Config struct {
 	// Transport is the serving transport ("stdio" or "http"), stamped into audit
 	// records. It is set by the entrypoint, not by the config file.
 	Transport string `yaml:"-" json:"-"`
+	// ConfigSource records where this configuration came from (a YAML path,
+	// "--config-b64", or empty for built-in defaults). It is runtime state for
+	// startup diagnostics and must never be serialized or sent to clients.
+	ConfigSource string `yaml:"-" json:"-"`
 	// Backend selects where tools execute. Empty means local.
 	Backend Backend `yaml:"backend,omitempty" json:"backend,omitempty"`
 	// EnvD addresses the envd daemon when Backend is envd.

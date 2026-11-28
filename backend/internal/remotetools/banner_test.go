@@ -41,6 +41,12 @@ func TestHTTPBannerNamesTheEndpointAndCredentialSource(t *testing.T) {
 	if !strings.Contains(body, "workspace: "+dir) {
 		t.Fatalf("banner lacks the workspace:\n%s", body)
 	}
+	if !strings.Contains(body, "roots    : "+dir) {
+		t.Fatalf("banner lacks the effective roots:\n%s", body)
+	}
+	if !strings.Contains(body, "config   : built-in defaults (no config file)") {
+		t.Fatalf("banner lacks the config source:\n%s", body)
+	}
 }
 
 func TestHTTPBannerShowsTokenEnvLocation(t *testing.T) {
@@ -192,5 +198,36 @@ func TestHTTPBannerShellWarningRespectsReadOnly(t *testing.T) {
 	body := strings.Join(server.httpBannerLines("127.0.0.1:43210"), "\n")
 	if strings.Contains(body, "shell is visible but no allowlist") {
 		t.Fatalf("readOnly banner must not claim shell is visible:\n%s", body)
+	}
+}
+
+func TestHTTPBannerShowsExtraRootsConfigAndLogPaths(t *testing.T) {
+	dir := t.TempDir()
+	extra := t.TempDir()
+
+	cfg := DefaultConfig()
+	cfg.Workspace = dir
+	cfg.AllowedRoots = []string{extra}
+	cfg.ConfigSource = filepath.Join(dir, "remote-tools.yaml")
+	cfg.Audit.Path = filepath.Join(dir, "audit.ndjson")
+	cfg.HTTP.AccessLog = filepath.Join(dir, "access.ndjson")
+
+	server, err := NewServer(cfg, "banner-extra-roots")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	body := strings.Join(server.httpBannerLines("127.0.0.1:43210"), "\n")
+	for _, want := range []string{
+		"roots    : " + dir + ", " + extra,
+		"config   : " + cfg.ConfigSource,
+		"audit    : " + cfg.Audit.Path,
+		"access   : " + cfg.HTTP.AccessLog,
+		"gateway  : disabled",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("banner lacks %q:\n%s", want, body)
+		}
 	}
 }
