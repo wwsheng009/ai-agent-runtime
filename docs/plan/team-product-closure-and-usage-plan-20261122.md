@@ -520,7 +520,7 @@ Chat-originated Team 的 lead 应由当前 Chat session 绑定。用户不需要
 
 `team_spawn` 成功后，TUI 应立即展示结构化回执：Team/Run 标识（若 Run 概念已落地）、运行状态、成员 roster、session readiness、task graph、route preview/audit、blocker/warning 和下一步动作。`team_wait` 期间应显示正在等待 Team 更新、等待时长、最近事件和 cursor；timeout 应明确写成“观察窗口结束，Team 是否继续运行”，而不是“Team 失败”。terminal 后仍要单独展示 summary pending/ready。
 
-工具调用策略应固定为：先判定模式，再 spawn；Team 创建成功后沿用同一 Team 标识；沿用 `latest_seq`/`after_seq` 继续观察；task outcome 使用结构化 report/block/handoff；task failed/blocked 先展示原因再建议 retry/replan；retry 前提示额外调用和成本风险；不让 Team teammate 被普通 child wait 管理。
+工具调用策略应固定为：先判定模式，再 spawn；Team 创建成功后沿用同一 Team 标识；续读时沿用返回的 `next_cursor` 作为 `after_seq`（`latest_seq` 仅表示高水位，不能用作分页续读游标）；task outcome 使用结构化 report/block/handoff；task failed/blocked 先展示原因再建议 retry/replan；retry 前提示额外调用和成本风险；不让 Team teammate 被普通 child wait 管理。
 
 ### 6.2 在执行前诊断 Team route
 
@@ -665,7 +665,7 @@ auto_started
 - `terminal`：Team 是否已达到终态；
 - `summary_ready`：要求 summary 时，summary 是否可用；
 - `timed_out`：本次观察窗口是否结束；
-- `latest_seq`：本次返回的最新 Team event sequence；
+- `latest_seq`：Team event 的持久化高水位；续读应使用单独返回的 `next_cursor`，不能假设高水位等于事件页末尾；
 - `pending_count` / `terminal_count`：任务账本的当前概览；
 - `execution_continues` / `next_action`：timeout 后是否仍在执行以及下一步建议。
 
@@ -673,10 +673,10 @@ auto_started
 
 ```text
 Team 仍在执行；timeout 只结束了本次观察窗口，不是 Team 失败。
-继续处理独立工作或查看当前状态，之后从 latest_seq 继续 team_wait。
+继续处理独立工作或查看当前状态，之后使用 next_cursor 继续 team_wait；latest_seq 仅是高水位，不能代替分页游标。
 ```
 
-继续等待时应携带上一次返回的 `latest_seq`：
+继续等待时应携带上一次返回的 `next_cursor` 作为 `after_seq`。`latest_seq` 可能高于本次实际返回的事件页，不能作为续读游标：
 
 ```json
 {
@@ -733,7 +733,7 @@ subagent_events
 | --- | --- | --- |
 | Team 创建成功但 worker 不执行 | teammate 没有有效 session binding 或 session 未 ready | 查看 roster/session readiness，补齐或重新绑定 session 后再启动/重试 |
 | Team-only 工具不可见 | 当前上下文没有 active Team run | 先由 lead 调用 `team_spawn`，不要手工调用内部 Team 工具 |
-| `team_wait` timeout | 观察窗口耗尽，Team 仍在跑 | 使用 `latest_seq` 继续观察，不把 timeout 当失败 |
+| `team_wait` timeout | 观察窗口耗尽，Team 仍在跑 | 使用 `next_cursor` 作为 `after_seq` 继续观察，不把 timeout 当失败 |
 | terminal 但没有 summary | summary 仍在生成或 lead planner 未 settle | 按 `require_summary` 再等待或展示明确的 summary pending 状态 |
 | route 与预期不同 | Team 独立 routing、subagent fallback、difficulty floor 或健康门禁生效 | 运行 `aicli doctor subagent-route --scope team --workflow spawn_team ... --json`，检查 source/warnings/fallback |
 | task 被 blocked/无法 claim | 依赖未完成、writer 上限或 path claim 冲突 | 查看 task graph 和 path claims，解决依赖/冲突后 replan/retry |
@@ -1329,7 +1329,7 @@ Team Directory 与 Run History 应分开：Directory 管理 Team Definition/Temp
 1. 在 `aicli chat` 中明确要求创建多成员 Team，模型调用 `team_spawn`，返回并保留 `team_id`。
 2. Team 至少包含两个 teammate 和两个 task，其中一个 task 依赖另一个。
 3. `auto_start=true` 时，调用方随后使用 `team_wait`，不使用 `subagent_wait`。
-4. 人为缩短观察窗口后，返回 `timed_out=true` 时，UI/助手说明 Team 是否继续执行，且可以使用 `after_seq=latest_seq` 继续等待。
+4. 人为缩短观察窗口后，返回 `timed_out=true` 时，UI/助手说明 Team 是否继续执行，且可以使用返回的 `next_cursor` 作为 `after_seq` 继续等待；不能用 `latest_seq` 代替续读游标。
 5. Team terminal 后，能够区分 `terminal`、`summary_ready` 和 task-level outcome。
 6. `team_send`/`team_mailbox` 只能在 active Team context 使用，消息可追踪并显示 dispatch error（如果有）。
 7. `aicli doctor subagent-route --scope team --workflow spawn_team ... --json` 能输出 Team scope、routing source、effective route 和 fallback/warning。

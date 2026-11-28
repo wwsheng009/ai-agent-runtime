@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-agent-runtime.local/schemas/team-profile-v1.json",
+  "title": "Team Teammate Profile v1",
+  "description": "Reusable professional role configuration. It must not contain run-specific sessions, paths, credentials, or runtime system policy.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "profile_key", "name"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "profile_key": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 64
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "role_prompt": {
+      "type": "string",
+      "maxLength": 65536
+    },
+    "responsibilities": {
+      "$ref": "#/$defs/stringList"
+    },
+    "expertise": {
+      "$ref": "#/$defs/stringList"
+    },
+    "working_style": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approach": { "type": "string", "maxLength": 128 },
+        "verbosity": { "type": "string", "maxLength": 128 },
+        "autonomy": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "decision_policy": {
+      "$ref": "#/$defs/stringList"
+    },
+    "output_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required_sections": { "$ref": "#/$defs/stringList" },
+        "format": {
+          "type": "string",
+          "enum": ["markdown", "json", "text"]
+        }
+      }
+    },
+    "review_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "self_review_required": { "type": "boolean" },
+        "evidence_required": { "type": "boolean" }
+      }
+    },
+    "tool_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A restrictive policy only; runtime/session authorization remains the hard boundary.",
+      "properties": {
+        "allowlist": { "$ref": "#/$defs/stringList" },
+        "denylist": { "$ref": "#/$defs/stringList" },
+        "inherit_team_policy": { "type": "boolean" }
+      }
+    },
+    "skill_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["auto", "preferred", "required"],
+          "default": "auto"
+        },
+        "preferred": { "$ref": "#/$defs/stringList" },
+        "required": { "$ref": "#/$defs/stringList" }
+      }
+    },
+    "model_preference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": ["string", "null"], "maxLength": 128 },
+        "model": { "type": ["string", "null"], "maxLength": 256 },
+        "reasoning_effort": { "type": ["string", "null"], "maxLength": 32 }
+      }
+    },
+    "context_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include_task_context": { "type": "boolean" },
+        "include_team_digest": { "type": "boolean" },
+        "include_dependency_outcomes": { "type": "boolean" },
+        "max_context_budget": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 1000000
+        }
+      }
+    }
+  },
+  "$defs": {
+    "stringList": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "uniqueItems": true
+    }
+  }
+}

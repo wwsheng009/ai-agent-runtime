@@ -34,7 +34,7 @@ Main sections:
 - `multi-agents/` - multi-agent design, profile, team, and rollout plans
 - `bots/` - IM 通道接入专题（飞书/QQ/微信/Telegram）：需求分析、连接器核心方案、三宿主接入与前端 schema 配置、从 codex-server 的移植路线（入口见 `bots/README.md`）
 - `gateway-app/` - 网关全网页 App 专题：Tauri 2 WebView 容器、原生通知桥、ntfy 路由修复、跨端实施与运维（入口见 `gateway-app/README.md`）
-- `architecture/` - 沙箱与运行时架构专题：命令执行通道（envd）、FUSE 本地目录挂载（功能口径见 `architecture/fuse-local-mount.md`，实测证据见 `architecture/sandbox-local-folder-mount-mechanism.md`，基于 runtime-server 基座的动态目标挂载设计见 `architecture/fuse-dynamic-mount-design.md`）、envd 能力与自建（客户端 offset 扩展方案见 `architecture/envd-client-offset-extension.md`）
+- `architecture/` - 沙箱与运行时架构专题：命令执行通道（envd）、FUSE 本地目录挂载（功能口径见 `architecture/fuse-local-mount.md`，实测证据见 `architecture/sandbox-local-folder-mount-mechanism.md`，基于 runtime-server 基座的动态目标挂载设计见 `architecture/fuse-dynamic-mount-design.md`）、envd 能力与自建（客户端 offset 扩展方案见 `architecture/envd-client-offset-extension.md`）；Team 当前架构、实施状态及与普通 subagent 的边界见 `architecture/team-architecture.md`
 - `design/` - design baseline documents (checkpoint / restore-point design, planned architecture notes)
 - `working/` - point-in-time debugging notes and implementation snapshots
 - `performance/` - 性能专题：实测驱动的诊断与优化记录（现象口径、根因代码路径、改动前后同一口径的数字、以及被否决方案的留档），入口见 `performance/README.md`
@@ -61,5 +61,6 @@ Recommended starting points:
 - `aicli/tool_image_generate.md`
 - `skill_runtime/README.md`
 - `multi-agents/README.md`
+- `architecture/team-architecture.md`
 - `agent-memory/README.md`
 - `working/README.md`
