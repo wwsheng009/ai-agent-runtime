@@ -825,6 +825,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.agent.state.CurrentStep = 0
 
 	startTime := types.NewDuration()
+	totalToolCalls := 0
 	var observations []types.Observation
 	hadToolFailure := false
 	failureMessages := make([]string, 0, 4)
@@ -907,6 +908,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			result.Observations = observations
 		}
 		result.ToolErrorCount = toolErrorCount
+		result.ToolCalls = totalToolCalls
 		result.RecoveredToolErrorCount = recoveredToolErrorCount
 		result.UnrecoveredToolErrorCount = len(pendingFailures)
 		// 结构化回执契约（P1-2'）：一旦回执被接受即为终态交付物——覆盖文本
@@ -1107,7 +1109,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	lastDispositionOutcome := ""
 	lastDispositionErrorCode := ""
 	consecutiveExplorationSteps := 0
-	totalToolCalls := 0
 	// meta-only 上报的连续免计 step 额度（§5.4 R2）：run 内累计，遇到真实工具批次
 	// 归零。额度用尽后上报恢复消耗 step，保证循环收敛（见 mainAgentMetaOnlyStepCredit）。
 	metaOnlyFreeSteps := 0

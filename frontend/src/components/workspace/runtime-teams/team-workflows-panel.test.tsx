@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const workflowApi = vi.hoisted(() => ({
+  archiveRuntimeTeamWorkflow: vi.fn(),
   getRuntimeTeamWorkflow: vi.fn(),
   getRuntimeTeamWorkflowVersion: vi.fn(),
   listRuntimeTeamWorkflowVersions: vi.fn(),
@@ -121,11 +122,21 @@ describe("TeamWorkflowsPanel", () => {
     workflowApi.listRuntimeTeamWorkflows.mockResolvedValue({
       workflows: [workflow],
       count: 1,
+      capabilities: {
+        workflow_create: "supported",
+        workflow_archive: "supported",
+      },
     });
     workflowApi.getRuntimeTeamWorkflow.mockResolvedValue({
       workflow,
       version: versionTwo,
-      capabilities: { gate_runtime: "unsupported" },
+      capabilities: {
+        gate_runtime: "unsupported",
+        workflow_update: "supported",
+        workflow_publish: "supported",
+        workflow_archive: "supported",
+        workflow_clone: "supported",
+      },
     });
     workflowApi.listRuntimeTeamWorkflowVersions.mockResolvedValue({
       workflow_id: workflow.id,
@@ -136,6 +147,10 @@ describe("TeamWorkflowsPanel", () => {
       (_workflowId: string, version: number) =>
         Promise.resolve({ version: version === 1 ? versionOne : versionTwo }),
     );
+    workflowApi.archiveRuntimeTeamWorkflow.mockResolvedValue({
+      workflow_id: workflow.id,
+      archived: true,
+    });
   });
 
   afterEach(() => {
@@ -167,8 +182,7 @@ describe("TeamWorkflowsPanel", () => {
 
   it("shows loading and empty catalog states", async () => {
     let resolveList:
-      | ((response: { workflows: never[]; count: number }) => void)
-      | undefined;
+      ((response: { workflows: never[]; count: number }) => void) | undefined;
     workflowApi.listRuntimeTeamWorkflows.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -190,6 +204,16 @@ describe("TeamWorkflowsPanel", () => {
     expect(container.textContent).toContain(
       "panels.teamsPanels.workflows.empty",
     );
+    expect(container.textContent).not.toContain(
+      "panels.teamsPanels.workflows.editor.createAction",
+    );
+  });
+
+  it("shows create only when the catalog capability is explicitly supported", async () => {
+    await renderPanel();
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.workflows.editor.createAction",
+    );
   });
 
   it("loads the selected Workflow, latest version, phases and declared gates", async () => {
@@ -208,9 +232,7 @@ describe("TeamWorkflowsPanel", () => {
       workflow.id,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(
-      workflowApi.listRuntimeTeamWorkflowVersions,
-    ).toHaveBeenCalledWith(
+    expect(workflowApi.listRuntimeTeamWorkflowVersions).toHaveBeenCalledWith(
       workflow.id,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
@@ -248,6 +270,42 @@ describe("TeamWorkflowsPanel", () => {
     );
     expect(container.textContent).toContain("Initial task definition");
     expect(container.textContent).toContain("workflow-hash-1");
+  });
+
+  it("archives through the archive endpoint after confirmation", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await renderPanel();
+    await selectWorkflow();
+    workflowApi.listRuntimeTeamWorkflows.mockResolvedValue({
+      workflows: [],
+      count: 0,
+      capabilities: {
+        workflow_create: "supported",
+        workflow_archive: "supported",
+      },
+    });
+
+    const archiveButton = Array.from(container.querySelectorAll("button")).find(
+      (button) =>
+        button.textContent?.includes(
+          "panels.teamsPanels.workflows.editor.archiveAction",
+        ),
+    );
+    expect(archiveButton).toBeDefined();
+    await act(async () => {
+      archiveButton?.click();
+      await flushEffects();
+    });
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      "panels.teamsPanels.workflows.editor.archiveConfirm",
+    );
+    expect(workflowApi.archiveRuntimeTeamWorkflow).toHaveBeenCalledWith(
+      workflow.id,
+    );
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.workflows.noSelection",
+    );
   });
 
   it("reports a version response whose identity does not match", async () => {

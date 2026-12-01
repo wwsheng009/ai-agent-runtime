@@ -377,13 +377,58 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 	if err != nil {
 		return nil, err
 	}
+	teammatesByID := make(map[string]Teammate, len(teammates))
+	busySessions := make(map[string]struct{}, len(teammates))
+	for _, mate := range teammates {
+		teammatesByID[strings.TrimSpace(mate.ID)] = mate
+		sessionKey := strings.ToLower(strings.TrimSpace(mate.SessionID))
+		if sessionKey != "" && mate.State == TeammateStateBusy {
+			busySessions[sessionKey] = struct{}{}
+		}
+	}
+	// Prefer an idle alias that owns ready pinned work. Otherwise, choosing
+	// the first teammate for a shared session could strand tasks pinned to a
+	// later teammate indefinitely.
+	pinnedSessionAssignees := make(map[string]string)
+	for _, task := range readyTasks {
+		assignee := taskAssigneeID(task)
+		if assignee == "" {
+			continue
+		}
+		mate, ok := teammatesByID[assignee]
+		if !ok || mate.State != TeammateStateIdle {
+			continue
+		}
+		sessionKey := strings.ToLower(strings.TrimSpace(mate.SessionID))
+		if sessionKey == "" {
+			continue
+		}
+		if _, busy := busySessions[sessionKey]; busy {
+			continue
+		}
+		if _, exists := pinnedSessionAssignees[sessionKey]; !exists {
+			pinnedSessionAssignees[sessionKey] = assignee
+		}
+	}
 	idle := make([]Teammate, 0, len(teammates))
+	seenSessions := make(map[string]struct{}, len(teammates))
 	activeCount := 0
 	for _, mate := range teammates {
 		// A roster entry is not runnable merely because its persisted state is
 		// idle. Without a bound session the runner cannot execute the claim and
 		// would turn otherwise valid queued work into a failed attempt.
-		if mate.State == TeammateStateIdle && strings.TrimSpace(mate.SessionID) != "" {
+		sessionKey := strings.ToLower(strings.TrimSpace(mate.SessionID))
+		if mate.State == TeammateStateIdle && sessionKey != "" {
+			if _, busy := busySessions[sessionKey]; busy {
+				continue
+			}
+			if pinned, exists := pinnedSessionAssignees[sessionKey]; exists && pinned != strings.TrimSpace(mate.ID) {
+				continue
+			}
+			if _, duplicate := seenSessions[sessionKey]; duplicate {
+				continue
+			}
+			seenSessions[sessionKey] = struct{}{}
 			idle = append(idle, mate)
 			continue
 		}
@@ -632,6 +677,14 @@ func (o *Orchestrator) tick(ctx context.Context, teamID string) error {
 			return err
 		}
 	}
+	o.ensureRunnerBudget()
+	budgetExhausted, err := o.enforceBudgetBeforeScheduling(ctx, teamID)
+	if err != nil {
+		return err
+	}
+	if budgetExhausted {
+		return o.checkTerminalState(ctx, teamID)
+	}
 	dependencyFailures, err := ReconcileFailedTaskDependencies(ctx, o.Store, teamID)
 	if err != nil {
 		return err
@@ -654,10 +707,118 @@ func (o *Orchestrator) tick(ctx context.Context, teamID string) error {
 	return o.checkTerminalState(ctx, teamID)
 }
 
+func (o *Orchestrator) ensureRunnerBudget() {
+	if o == nil || o.Runner == nil || o.Runner.Budget != nil {
+		return
+	}
+	if budget, ok := o.Store.(TeamRunBudgetReader); ok {
+		o.Runner.Budget = budget
+	}
+}
+
+func (o *Orchestrator) enforceBudgetBeforeScheduling(ctx context.Context, teamID string) (bool, error) {
+	store, ok := o.Store.(TeamRunBudgetStore)
+	if !ok || store == nil {
+		return false, nil
+	}
+	status, err := store.GetTeamRunBudgetByTeamID(ctx, teamID)
+	if err != nil {
+		return false, err
+	}
+	if status == nil || !status.Configured || !status.Exhausted {
+		return false, nil
+	}
+	reason := firstNonEmptyString(status.ExhaustedReason, "budget_exhausted")
+	marked, err := store.MarkTeamRunBudgetExhausted(ctx, teamID, reason)
+	if err != nil {
+		return false, err
+	}
+	failed, err := store.FailUnstartedTasksForBudget(ctx, teamID, reason)
+	if err != nil {
+		return false, err
+	}
+	for _, task := range failed {
+		o.publish("task.failed", teamID, map[string]interface{}{
+			"task_id":        task.ID,
+			"assignee":       taskAssigneeID(task),
+			"summary":        task.Summary,
+			"failure_reason": "budget_exhausted",
+			"budget_reason":  reason,
+		})
+	}
+	if marked || len(failed) > 0 {
+		o.publish(TeamRunBudgetExhaustedEvent, teamID, budgetStatusPayload(status))
+	}
+	return true, nil
+}
+
+func (o *Orchestrator) recordTaskRunUsage(ctx context.Context, teamID string, assignment Assignment, result *TaskRunResult) {
+	store, ok := o.Store.(TeamRunBudgetStore)
+	if !ok || store == nil || result == nil {
+		return
+	}
+	tokens, toolCalls, elapsedMS := taskRunUsageTotals(result)
+	_, err := store.RecordTeamRunTaskUsage(ctx, teamID, TeamRunTaskUsageRecord{
+		TaskID:    assignment.Task.ID,
+		AgentID:   assignment.Teammate.ID,
+		Attempt:   assignment.Task.Attempt,
+		Tokens:    tokens,
+		ToolCalls: toolCalls,
+		ElapsedMS: elapsedMS,
+	})
+	if err != nil {
+		logger.Debug("team orchestrator: record budget usage failed",
+			logger.String("team_id", teamID),
+			logger.String("task_id", assignment.Task.ID),
+			logger.String("error", err.Error()),
+		)
+	}
+}
+
+func budgetStatusPayload(status *TeamRunBudgetStatus) map[string]interface{} {
+	if status == nil {
+		return map[string]interface{}{"status": "budget_exhausted"}
+	}
+	return map[string]interface{}{
+		"run_id":           status.RunID,
+		"legacy_team_id":   status.LegacyTeamID,
+		"configured":       status.Configured,
+		"limits":           status.Limits,
+		"used":             status.Used,
+		"remaining":        status.Remaining,
+		"exhausted":        status.Exhausted,
+		"exhausted_reason": status.ExhaustedReason,
+		"exhausted_at":     status.ExhaustedAt,
+	}
+}
+
+func taskRunUsageTotals(result *TaskRunResult) (int64, int64, int64) {
+	if result == nil {
+		return 0, 0, 0
+	}
+	var tokens int64
+	if result.Usage != nil {
+		tokens = int64(result.Usage.TotalTokens)
+		if tokens <= 0 {
+			tokens = int64(result.Usage.PromptTokens + result.Usage.CompletionTokens)
+		}
+	}
+	toolCalls := int64(result.ToolCalls)
+	if toolCalls < 0 {
+		toolCalls = 0
+	}
+	elapsedMS := result.Duration.Milliseconds()
+	if elapsedMS < 0 {
+		elapsedMS = 0
+	}
+	return tokens, toolCalls, elapsedMS
+}
+
 func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, assignment Assignment) {
 	if o == nil || o.Runner == nil {
 		return
 	}
+	o.ensureRunnerBudget()
 	runCtx := DetachedTaskExecutionContext(ctx)
 	team := o.loadTeam(runCtx, teamID)
 	o.publish("task.started", teamID, map[string]interface{}{
@@ -666,6 +827,7 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 	})
 	o.sendLeadProgress(runCtx, teamID, assignment, "progress", fmt.Sprintf("Started task: %s", summarizeTaskTitle(assignment.Task)), nil)
 	result, err := o.Runner.StartTask(runCtx, team, assignment.Teammate, assignment.Task)
+	o.recordTaskRunUsage(runCtx, teamID, assignment, result)
 	if result != nil && result.OutcomeApplied {
 		summary := strings.TrimSpace(firstNonEmptyString(result.Summary, summarizeRunSuccess(result), summarizeRunFailure(result, err)))
 		switch result.Outcome {
@@ -827,9 +989,9 @@ func (o *Orchestrator) BlockTask(ctx context.Context, team Team, assignment Assi
 		Mailbox: o.Mailbox,
 		Planner: o.LeadPlanner,
 	}, BlockedTaskOutcomeRequest{
-		Team:       team,
-		Task:       assignment.Task,
-		TeammateID: assignment.Teammate.ID,
+		Team:         team,
+		Task:         assignment.Task,
+		TeammateID:   assignment.Teammate.ID,
 		FencingToken: assignment.Task.FencingToken,
 		Outcome: TaskOutcomeContract{
 			Summary:   strings.TrimSpace(summary),

@@ -100,6 +100,8 @@ type TeamPlanTask struct {
 	TaskKey             string   `json:"task_key"`
 	PhaseKey            string   `json:"phase_key"`
 	PhaseName           string   `json:"phase_name"`
+	Kind                string   `json:"kind,omitempty"`
+	GateKey             string   `json:"gate_key,omitempty"`
 	Role                string   `json:"role"`
 	Assignee            string   `json:"assignee"`
 	Goal                string   `json:"goal"`
@@ -112,14 +114,17 @@ type TeamPlanTask struct {
 	WritePaths          []string `json:"write_paths,omitempty"`
 }
 
-// TeamPlanGate preserves the fixed Workflow gate contract as metadata. It is
-// not an expression evaluator and has no runtime behavior in this phase.
+// TeamPlanGate preserves the fixed Workflow gate contract and binds it to a
+// generated review task. Condition evaluation remains enum-based; there is no
+// arbitrary expression evaluator.
 type TeamPlanGate struct {
-	PhaseKey  string   `json:"phase_key"`
-	GateKey   string   `json:"gate_key"`
-	Condition string   `json:"condition"`
-	OnFail    string   `json:"on_fail"`
-	TaskIDs   []string `json:"task_ids,omitempty"`
+	PhaseKey     string   `json:"phase_key"`
+	GateKey      string   `json:"gate_key"`
+	Condition    string   `json:"condition"`
+	OnFail       string   `json:"on_fail"`
+	TaskIDs      []string `json:"task_ids,omitempty"`
+	ReviewerRole string   `json:"reviewer_role,omitempty"`
+	ReviewTaskID string   `json:"review_task_id,omitempty"`
 }
 
 type TeamPlanLimits struct {
@@ -328,8 +333,14 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 	taskCount := 0
 	tasks := make([]TeamPlanTask, 0)
 	gates := make([]TeamPlanGate, 0)
+	roleKeys := make([]string, 0, len(roles))
+	for role := range roles {
+		roleKeys = append(roleKeys, role)
+	}
+	sort.Strings(roleKeys)
 	for phaseIndex, phase := range workflow.Phases {
 		phaseTaskIDs := make([]string, 0, len(phase.TaskTemplates))
+		phaseTaskRoles := make(map[string]struct{}, len(phase.TaskTemplates))
 		for taskIndex, template := range phase.TaskTemplates {
 			taskCount++
 			path := fmt.Sprintf("workflow.phases[%d].task_templates[%d]", phaseIndex, taskIndex)
@@ -363,15 +374,60 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 				Required:     template.Required,
 				Priority:     len(workflow.Phases) - phaseIndex,
 			})
+			phaseTaskRoles[role] = struct{}{}
 			phaseTaskIDs = append(phaseTaskIDs, taskID)
 		}
 		if phase.Gate != nil {
+			reviewerRole, ok := selectGateReviewerRole(phase.Gate.ReviewerRole, roleKeys, roles, phaseTaskRoles)
+			if !ok {
+				return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
+					teamPlanFinding(
+						fmt.Sprintf("workflow.phases[%d].gate.reviewer_role", phaseIndex),
+						"reviewer_role_unavailable",
+						"gate reviewer must resolve to an enabled role that is not assigned work in the gated phase",
+					),
+				}}
+			}
+			reviewTaskKey := "review"
+			reviewTaskID := phase.PhaseKey + "." + reviewTaskKey
+			for suffix := 2; containsStringValue(phaseTaskIDs, reviewTaskID); suffix++ {
+				reviewTaskKey = fmt.Sprintf("review-%d", suffix)
+				reviewTaskID = phase.PhaseKey + "." + reviewTaskKey
+			}
+			taskCount++
+			if taskCount > blueprint.Limits.MaxTasks {
+				return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
+					teamPlanFinding("tasks", "task_limit_exceeded", "compiled tasks including review gates exceed the Blueprint max_tasks limit"),
+				}}
+			}
+			reviewGoal := fmt.Sprintf(
+				"Review the outputs of phase %q for gate %q and report review_verdict as approved, changes_requested, or blocked. Include actionable findings and evidence.",
+				phase.Name,
+				phase.Gate.GateKey,
+			)
+			tasks = append(tasks, TeamPlanTask{
+				ID:           reviewTaskID,
+				TaskKey:      reviewTaskKey,
+				PhaseKey:     phase.PhaseKey,
+				PhaseName:    phase.Name,
+				Kind:         "review_gate",
+				GateKey:      phase.Gate.GateKey,
+				Role:         reviewerRole,
+				Assignee:     roles[reviewerRole].MemberKey,
+				Goal:         reviewGoal,
+				DependsOn:    append([]string(nil), phaseTaskIDs...),
+				Deliverables: []string{"review_verdict", "review_findings"},
+				Required:     true,
+				Priority:     len(workflow.Phases) - phaseIndex,
+			})
 			gates = append(gates, TeamPlanGate{
-				PhaseKey:  phase.PhaseKey,
-				GateKey:   phase.Gate.GateKey,
-				Condition: phase.Gate.Condition,
-				OnFail:    phase.Gate.OnFail,
-				TaskIDs:   phaseTaskIDs,
+				PhaseKey:     phase.PhaseKey,
+				GateKey:      phase.Gate.GateKey,
+				Condition:    phase.Gate.Condition,
+				OnFail:       phase.Gate.OnFail,
+				TaskIDs:      phaseTaskIDs,
+				ReviewerRole: reviewerRole,
+				ReviewTaskID: reviewTaskID,
 			})
 		}
 	}
@@ -695,6 +751,8 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		task.TaskKey = strings.TrimSpace(task.TaskKey)
 		task.PhaseKey = strings.TrimSpace(task.PhaseKey)
 		task.PhaseName = strings.TrimSpace(task.PhaseName)
+		task.Kind = strings.TrimSpace(task.Kind)
+		task.GateKey = strings.TrimSpace(task.GateKey)
 		task.Role = strings.TrimSpace(task.Role)
 		task.Assignee = strings.TrimSpace(task.Assignee)
 		task.Goal = strings.TrimSpace(task.Goal)
@@ -712,6 +770,21 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		}
 		if task.PhaseName == "" || !validProfileText(task.PhaseName, 128) {
 			add(base+".phase_name", "invalid_phase_name", "is required and must be valid text")
+		}
+		switch task.Kind {
+		case "", "task":
+			if task.GateKey != "" {
+				add(base+".gate_key", "gate_key_not_allowed", "is only valid for review_gate tasks")
+			}
+		case "review_gate":
+			if task.GateKey == "" || !teamBlueprintKeyPattern.MatchString(task.GateKey) || len(task.GateKey) > 64 {
+				add(base+".gate_key", "invalid_gate_key", "review_gate tasks require a lowercase kebab-case gate_key")
+			}
+			if !containsStringValue(task.Deliverables, "review_verdict") {
+				add(base+".deliverables", "missing_review_verdict", "review_gate tasks must deliver review_verdict")
+			}
+		default:
+			add(base+".kind", "unsupported_task_kind", "must be task or review_gate")
 		}
 		if task.Role != "lead" && (!teamBlueprintKeyPattern.MatchString(task.Role) || len(task.Role) > 64) {
 			add(base+".role", "invalid_role", "must be lead or a lowercase kebab-case role slot key")
@@ -797,6 +870,8 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		gate.GateKey = strings.TrimSpace(gate.GateKey)
 		gate.Condition = strings.TrimSpace(gate.Condition)
 		gate.OnFail = strings.TrimSpace(gate.OnFail)
+		gate.ReviewerRole = strings.TrimSpace(gate.ReviewerRole)
+		gate.ReviewTaskID = strings.TrimSpace(gate.ReviewTaskID)
 		if !teamBlueprintKeyPattern.MatchString(gate.PhaseKey) || len(gate.PhaseKey) > 64 {
 			add(base+".phase_key", "invalid_phase_key", "must be a lowercase kebab-case key")
 		}
@@ -814,6 +889,48 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		}
 		if gate.OnFail != "bounded_fix_cycle" {
 			add(base+".on_fail", "unsupported_gate_action", "must be bounded_fix_cycle")
+		}
+		if gate.ReviewerRole != "" && gate.ReviewerRole != "lead" &&
+			(!teamBlueprintKeyPattern.MatchString(gate.ReviewerRole) || len(gate.ReviewerRole) > 64) {
+			add(base+".reviewer_role", "invalid_reviewer_role", "must be lead or a lowercase kebab-case role slot key")
+		}
+		if gate.ReviewerRole == "" {
+			add(base+".reviewer_role", "reviewer_role_required", "must bind the gate to an independent reviewer role")
+		} else if _, exists := assignmentRoles[gate.ReviewerRole]; !exists {
+			add(base+".reviewer_role", "reviewer_role_unavailable", "must resolve to a role assignment")
+		}
+		if gate.ReviewTaskID == "" {
+			add(base+".review_task_id", "review_task_required", "must reference the generated review_gate task")
+		} else {
+			reviewTaskIndex, exists := taskIDs[gate.ReviewTaskID]
+			if !exists {
+				add(base+".review_task_id", "unknown_review_task", "references a task that does not exist")
+			} else {
+				reviewTask := config.Tasks[reviewTaskIndex]
+				if reviewTask.Kind != "review_gate" {
+					add(base+".review_task_id", "review_task_kind_mismatch", "must reference a review_gate task")
+				}
+				if reviewTask.PhaseKey != gate.PhaseKey {
+					add(base+".review_task_id", "review_task_phase_mismatch", "must reference a task in the gate phase")
+				}
+				if reviewTask.GateKey != gate.GateKey {
+					add(base+".review_task_id", "review_task_gate_mismatch", "review task gate_key must match the gate")
+				}
+				if gate.ReviewerRole != "" && reviewTask.Role != gate.ReviewerRole {
+					add(base+".review_task_id", "reviewer_role_mismatch", "review task role must match the gate reviewer role")
+				}
+				for taskIndexInPlan, taskID := range gate.TaskIDs {
+					reviewedIndex, exists := taskIDs[taskID]
+					if !exists {
+						continue
+					}
+					reviewedTask := config.Tasks[reviewedIndex]
+					if reviewedTask.Assignee == reviewTask.Assignee || reviewedTask.Role == reviewTask.Role {
+						add(fmt.Sprintf("%s.task_ids[%d]", base, taskIndexInPlan), "reviewer_not_independent",
+							"gate reviewer must not be assigned to the reviewed task")
+					}
+				}
+			}
 		}
 		gate.TaskIDs = normalizePlanStringSlice(gate.TaskIDs)
 		validatePlanStringItems(gate.TaskIDs, base+".task_ids", maxTeamPlanTasks, maxTeamPlanTaskIDLength, add)
@@ -904,12 +1021,56 @@ func teamPlanDependencyCycle(tasks []TeamPlanTask) []string {
 	return nil
 }
 
+func containsStringValue(values []string, target string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func selectGateReviewerRole(
+	explicit string,
+	roleKeys []string,
+	roles map[string]TeamPlanRoleAssignment,
+	phaseTaskRoles map[string]struct{},
+) (string, bool) {
+	explicit = strings.TrimSpace(explicit)
+	eligible := func(role string) bool {
+		if role == "" {
+			return false
+		}
+		if _, exists := roles[role]; !exists {
+			return false
+		}
+		_, assigned := phaseTaskRoles[role]
+		return !assigned
+	}
+	if explicit != "" {
+		return explicit, eligible(explicit)
+	}
+	for _, preferred := range []string{"reviewer", "qa", "lead"} {
+		if eligible(preferred) {
+			return preferred, true
+		}
+	}
+	for _, role := range roleKeys {
+		if eligible(role) {
+			return role, true
+		}
+	}
+	return "", false
+}
+
 func validateResolvedPlanProfiles(profiles []TeamBlueprintResolvedProfileReference) []TeamPlanFinding {
 	findings := make([]TeamPlanFinding, 0)
 	if len(profiles) == 0 {
 		return []TeamPlanFinding{teamPlanFinding("resolved_profiles", "profiles_unresolved", "published Blueprint revision must contain resolved Profile snapshots")}
 	}
 	seenPaths := make(map[string]struct{}, len(profiles))
+	seenMemberKeys := make(map[string]struct{}, len(profiles))
+	memberKeyCount := 0
 	for index, profile := range profiles {
 		base := fmt.Sprintf("resolved_profiles[%d]", index)
 		if strings.TrimSpace(profile.Path) == "" {
@@ -919,6 +1080,16 @@ func validateResolvedPlanProfiles(profiles []TeamBlueprintResolvedProfileReferen
 			findings = append(findings, teamPlanFinding(base+".path", "duplicate_profile_path", "must be unique"))
 		}
 		seenPaths[profile.Path] = struct{}{}
+		if memberKey := strings.TrimSpace(profile.MemberKey); memberKey != "" {
+			memberKeyCount++
+			if !teamBlueprintKeyPattern.MatchString(memberKey) {
+				findings = append(findings, teamPlanFinding(base+".member_key", "invalid_profile_member_key", "must identify a stable Blueprint role-slot key"))
+			}
+			if _, exists := seenMemberKeys[memberKey]; exists {
+				findings = append(findings, teamPlanFinding(base+".member_key", "duplicate_profile_member_key", "must be unique within the resolved Profiles"))
+			}
+			seenMemberKeys[memberKey] = struct{}{}
+		}
 		if strings.TrimSpace(profile.ProfileKey) == "" || strings.TrimSpace(profile.ProfileID) == "" ||
 			strings.TrimSpace(profile.VersionID) == "" || profile.Version <= 0 ||
 			strings.TrimSpace(profile.ContentHash) == "" {
@@ -936,6 +1107,9 @@ func validateResolvedPlanProfiles(profiles []TeamBlueprintResolvedProfileReferen
 		if digestTeamResource(canonical) != profile.ContentHash {
 			findings = append(findings, teamPlanFinding(base+".content_hash", "profile_snapshot_hash_mismatch", "Profile content hash does not match its immutable configuration"))
 		}
+	}
+	if memberKeyCount > 0 && memberKeyCount != len(profiles) {
+		findings = append(findings, teamPlanFinding("resolved_profiles", "incomplete_profile_member_mapping", "must either omit all legacy member keys or identify every frozen Profile by a stable role-slot key"))
 	}
 	return findings
 }

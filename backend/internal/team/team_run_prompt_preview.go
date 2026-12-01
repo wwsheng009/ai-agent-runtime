@@ -51,6 +51,34 @@ func PreviewTeamRunPrompt(run TeamRun, memberID, taskID string) (*TeamRunPromptP
 	if !ok {
 		return nil, fmt.Errorf("%w: selected task is not in the Run snapshot", ErrTeamPromptPreviewInvalid)
 	}
+	if strings.TrimSpace(envelope.PlanID) != "" {
+		if assignee := strings.TrimSpace(task.Assignee); assignee != "" && assignee != memberID {
+			return nil, fmt.Errorf("%w: selected task is assigned to a different member", ErrTeamPromptPreviewInvalid)
+		}
+	}
+
+	composition, err := composeTeamRunPromptFromSnapshot(envelope, run.Version, memberID, task)
+	if err != nil {
+		return nil, err
+	}
+	return &TeamRunPromptPreview{
+		RunID:       run.ID,
+		Version:     run.Version,
+		TaskID:      task.ID,
+		Composition: *composition,
+	}, nil
+}
+
+func composeTeamRunPromptFromSnapshot(
+	envelope teamRunSnapshotEnvelope,
+	runVersion int64,
+	memberID string,
+	task TeamPromptTask,
+) (*TeamPromptComposition, error) {
+	var config teamRunStartConfig
+	if err := json.Unmarshal(envelope.Config, &config); err != nil {
+		return nil, fmt.Errorf("%w: snapshot config cannot be read", ErrTeamPromptPreviewUnavailable)
+	}
 
 	var policy *TeamPolicy
 	if rawPolicy := teamRunConfigSection(envelope.Config, "policy"); len(rawPolicy) > 0 {
@@ -69,32 +97,99 @@ func PreviewTeamRunPrompt(run TeamRun, memberID, taskID string) (*TeamRunPromptP
 		preferences = &decoded
 	}
 
+	profile, profileReference, err := frozenTeamRunProfileForMember(envelope, memberID)
+	if err != nil {
+		return nil, err
+	}
+	unavailableSections := make([]TeamPromptUnavailableSection, 0, 1)
+	if profile == nil {
+		reason := "teammate_profile_not_frozen_in_run_snapshot"
+		source := "team_run.snapshot.config.members[].profile"
+		if strings.TrimSpace(envelope.PlanID) != "" {
+			reason = "legacy_plan_profile_member_key_not_frozen_in_snapshot"
+			source = "team_run.snapshot.resolved_profiles"
+		}
+		unavailableSections = append(unavailableSections, TeamPromptUnavailableSection{
+			Key:    "profile_role",
+			Source: source,
+			Reason: reason,
+		})
+	}
+
+	profileVersion := int64(0)
+	if profileReference != nil {
+		profileVersion = profileReference.Version
+	}
 	composition, err := ComposeTeamPrompt(TeamPromptCompositionInput{
 		Goal:                   envelope.Goal,
 		TeamInstructions:       config.Instructions,
 		TeamInstructionsSource: "team_run.snapshot.config.instructions",
 		Policy:                 policy,
 		Preferences:            preferences,
+		Profile:                profile,
+		ProfileSource:          "team_run.snapshot.resolved_profiles.config",
+		ProfileVersion:         profileVersion,
+		ProfileVersionPinned:   profileReference != nil,
 		DefinitionVersion:      optionalTeamRunDefinitionVersion(envelope.DefinitionVersion),
-		RunVersion:             run.Version,
+		RunVersion:             runVersion,
 		Task:                   task,
-		UnavailableSections: []TeamPromptUnavailableSection{
-			{
-				Key:    "profile_role",
-				Source: "team_run.snapshot.config.members[].profile",
-				Reason: "teammate_profile_not_frozen_in_run_snapshot",
-			},
-		},
+		UnavailableSections:    unavailableSections,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: required user-visible prompt sections are incomplete", ErrTeamPromptPreviewUnavailable)
 	}
-	return &TeamRunPromptPreview{
-		RunID:       run.ID,
-		Version:     run.Version,
-		TaskID:      task.ID,
-		Composition: *composition,
-	}, nil
+	return composition, nil
+}
+
+func frozenTeamRunProfileForMember(
+	envelope teamRunSnapshotEnvelope,
+	memberID string,
+) (*TeammateProfile, *TeamBlueprintResolvedProfileReference, error) {
+	if strings.TrimSpace(envelope.PlanID) == "" {
+		return nil, nil, nil
+	}
+	var match *TeamBlueprintResolvedProfileReference
+	memberKeyCount := 0
+	for index := range envelope.ResolvedProfiles {
+		reference := &envelope.ResolvedProfiles[index]
+		memberKey := strings.TrimSpace(reference.MemberKey)
+		if memberKey == "" {
+			continue
+		}
+		memberKeyCount++
+		if memberKey != memberID {
+			continue
+		}
+		if match != nil {
+			return nil, nil, fmt.Errorf("%w: more than one frozen Profile maps to member %q", ErrTeamRunSnapshotCorrupt, memberID)
+		}
+		match = reference
+	}
+	if match == nil {
+		if memberKeyCount == 0 {
+			return nil, nil, nil
+		}
+		var planConfig TeamPlanConfig
+		if err := json.Unmarshal(envelope.PlanConfig, &planConfig); err != nil {
+			return nil, nil, fmt.Errorf("%w: pinned Plan config cannot be read", ErrTeamRunSnapshotCorrupt)
+		}
+		for _, assignment := range planConfig.RoleAssignments {
+			if strings.TrimSpace(assignment.MemberKey) == memberID {
+				return nil, nil, fmt.Errorf("%w: no frozen Profile maps to Plan member %q", ErrTeamRunSnapshotCorrupt, memberID)
+			}
+		}
+		return nil, nil, nil
+	}
+
+	canonical, err := NormalizeTeammateProfileJSON(match.Config)
+	if err != nil || digestTeamResource(canonical) != match.ContentHash {
+		return nil, nil, fmt.Errorf("%w: frozen Profile for member %q is invalid", ErrTeamRunSnapshotCorrupt, memberID)
+	}
+	var profile TeammateProfile
+	if err := json.Unmarshal(canonical, &profile); err != nil {
+		return nil, nil, fmt.Errorf("%w: frozen Profile for member %q cannot be decoded", ErrTeamRunSnapshotCorrupt, memberID)
+	}
+	return &profile, match, nil
 }
 
 func decodeTeamRunSnapshotForPromptPreview(run TeamRun) (teamRunSnapshotEnvelope, error) {
@@ -108,7 +203,7 @@ func decodeTeamRunSnapshotForPromptPreview(run TeamRun) (teamRunSnapshotEnvelope
 		return teamRunSnapshotEnvelope{}, fmt.Errorf("%w: snapshot envelope cannot be read", ErrTeamRunSnapshotCorrupt)
 	}
 	if envelope.SchemaVersion != run.SnapshotSchema ||
-		envelope.SchemaVersion != TeamRunSnapshotSchemaVersion ||
+		!isSupportedTeamRunSnapshotSchema(envelope.SchemaVersion) ||
 		envelope.OwnerID != run.OwnerID ||
 		envelope.WorkspaceID != run.WorkspaceID ||
 		envelope.Goal != run.Goal ||
@@ -185,6 +280,7 @@ func teamRunPromptTask(tasks []teamRunTaskSpec, dependencies []teamRunDependency
 		ID:                  id,
 		Title:               spec.Title,
 		Goal:                spec.Goal,
+		Assignee:            strings.TrimSpace(spec.Assignee),
 		TaskType:            spec.TaskType,
 		TaskSubject:         spec.TaskSubject,
 		Difficulty:          spec.Difficulty,

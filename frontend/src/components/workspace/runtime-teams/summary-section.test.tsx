@@ -35,7 +35,14 @@ describe("TeamsSummarySection capability copy", () => {
   function render(
     capabilities: Record<string, string>,
     setActiveView: (
-      view: "teams" | "runs" | "dispatch" | "profiles" | "plans" | "workflows",
+      view:
+        | "teams"
+        | "runs"
+        | "dispatch"
+        | "profiles"
+        | "plans"
+        | "workflows"
+        | "blueprints",
     ) => void = () => undefined,
   ) {
     act(() => {
@@ -99,9 +106,10 @@ describe("TeamsSummarySection capability copy", () => {
     const buttons = Array.from(
       navigation?.querySelectorAll("button") ?? [],
     );
-    expect(buttons).toHaveLength(6);
+    expect(buttons).toHaveLength(7);
     expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
       "true",
+      "false",
       "false",
       "false",
       "false",
@@ -152,5 +160,21 @@ describe("TeamsSummarySection capability copy", () => {
     act(() => workflowsButton?.click());
 
     expect(setActiveView).toHaveBeenCalledWith("workflows");
+  });
+
+  it("opens the Blueprints view from the workspace navigation", () => {
+    const setActiveView = vi.fn();
+    render({}, setActiveView);
+
+    const blueprintsButton = Array.from(
+      container.querySelectorAll("button"),
+    ).find((button) =>
+      button.textContent?.includes(
+        "panels.teamsPanels.summary.blueprintsTab",
+      ),
+    );
+    act(() => blueprintsButton?.click());
+
+    expect(setActiveView).toHaveBeenCalledWith("blueprints");
   });
 });

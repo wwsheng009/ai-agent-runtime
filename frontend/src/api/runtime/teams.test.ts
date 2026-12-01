@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  archiveRuntimeTeamDefinition,
   createRuntimeTeamDefinition,
   createRuntimeTeamRunDraft,
   getRuntimeTeamDefinition,
+  getRuntimeTeamDefinitionVersion,
   getRuntimeTeamRun,
   getRuntimeTeam,
   getRuntimeTeamPreflight,
@@ -15,8 +17,10 @@ import {
   listRuntimeTeamRuns,
   listRuntimeTeams,
   previewRuntimeTeamPrompt,
+  publishRuntimeTeamDefinition,
   startRuntimeTeamRun,
   updateRuntimeTeamDefinition,
+  validateRuntimeTeamDefinition,
 } from "@/api/runtime/teams";
 import * as runtimeTeamApi from "@/api/runtime/teams";
 
@@ -121,9 +125,7 @@ describe("getRuntimeTeam", () => {
   it("uses the registered preflight endpoint", async () => {
     await getRuntimeTeamPreflight("team/one");
 
-    expect(calls[0].url).toContain(
-      "/api/runtime/teams/team%2Fone/preflight",
-    );
+    expect(calls[0].url).toContain("/api/runtime/teams/team%2Fone/preflight");
   });
 
   it("uses the independent Team Run preflight endpoint and forwards cancellation", async () => {
@@ -171,9 +173,7 @@ describe("getRuntimeTeam", () => {
 
     await getRuntimeTeamReadiness("team/one", { signal: controller.signal });
 
-    expect(calls[0].url).toContain(
-      "/api/runtime/teams/team%2Fone/readiness",
-    );
+    expect(calls[0].url).toContain("/api/runtime/teams/team%2Fone/readiness");
     expect(calls[0].init?.signal).toBe(controller.signal);
   });
 
@@ -275,6 +275,46 @@ describe("getRuntimeTeam", () => {
     expect(calls[4].url).toContain("/api/runtime/team-runs/run%2Fone");
   });
 
+  it("uses the registered Definition validate, publish, version, and archive contracts", async () => {
+    const controller = new AbortController();
+    await validateRuntimeTeamDefinition(
+      "def/one",
+      { expected_version: 8 },
+      { signal: controller.signal },
+    );
+    await publishRuntimeTeamDefinition("def/one", { expected_version: 8 });
+    await getRuntimeTeamDefinitionVersion("def/one", 3, {
+      signal: controller.signal,
+    });
+    await archiveRuntimeTeamDefinition("def/one", {
+      signal: controller.signal,
+    });
+
+    expect(calls[0].url).toContain(
+      "/api/runtime/team-definitions/def%2Fone/validate",
+    );
+    expect(calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      expected_version: 8,
+    });
+    expect(calls[0].init?.signal).toBe(controller.signal);
+    expect(calls[1].url).toContain(
+      "/api/runtime/team-definitions/def%2Fone/publish",
+    );
+    expect(calls[1].init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({
+      expected_version: 8,
+    });
+    expect(calls[2].url).toContain(
+      "/api/runtime/team-definitions/def%2Fone/versions/3",
+    );
+    expect(calls[2].init?.method).toBeUndefined();
+    expect(calls[2].init?.signal).toBe(controller.signal);
+    expect(calls[3].url).toContain("/api/runtime/team-definitions/def%2Fone");
+    expect(calls[3].init?.method).toBe("DELETE");
+    expect(calls[3].init?.signal).toBe(controller.signal);
+  });
+
   it("starts a Run with an encoded id, expected version, idempotency key, and signal", async () => {
     const controller = new AbortController();
     const response = await startRuntimeTeamRun(
@@ -320,9 +360,13 @@ describe("getRuntimeTeam", () => {
 
   it("requires a non-empty idempotency key before sending a Start request", async () => {
     await expect(
-      startRuntimeTeamRun("run/one", { expected_version: 1 }, {
-        idempotencyKey: "  ",
-      }),
+      startRuntimeTeamRun(
+        "run/one",
+        { expected_version: 1 },
+        {
+          idempotencyKey: "  ",
+        },
+      ),
     ).rejects.toThrow("idempotencyKey is required");
     expect(calls).toHaveLength(0);
   });
@@ -334,7 +378,7 @@ describe("getRuntimeTeam", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("exposes Start only when its capability is supported", () => {
+  it("resolves server capabilities and exposes verified Run lifecycle clients", () => {
     const capabilities = {
       run_start: "supported",
       run_pause: "unsupported",
@@ -352,8 +396,15 @@ describe("getRuntimeTeam", () => {
       ),
     ).toBe(true);
     expect(runtimeTeamApi).toHaveProperty("startRuntimeTeamRun");
-    expect(runtimeTeamApi).not.toHaveProperty("pauseRuntimeTeamRun");
-    expect(runtimeTeamApi).not.toHaveProperty("resumeRuntimeTeamRun");
-    expect(runtimeTeamApi).not.toHaveProperty("cancelRuntimeTeamRun");
+    expect(runtimeTeamApi).toHaveProperty("pauseRuntimeTeamRun");
+    expect(runtimeTeamApi).toHaveProperty("resumeRuntimeTeamRun");
+    expect(runtimeTeamApi).toHaveProperty("cancelRuntimeTeamRun");
+    expect(runtimeTeamApi).toHaveProperty("retryRuntimeTeamRun");
+    expect(runtimeTeamApi).toHaveProperty("replanRuntimeTeamRun");
+    expect(runtimeTeamApi).toHaveProperty("listRuntimeTeamRunEvents");
+    expect(runtimeTeamApi).toHaveProperty("listRuntimeTeamRunGates");
+    expect(runtimeTeamApi).toHaveProperty("getRuntimeTeamRunBudget");
+    expect(runtimeTeamApi).toHaveProperty("listRuntimeTeamRunAttempts");
+    expect(runtimeTeamApi).toHaveProperty("streamRuntimeTeamEvents");
   });
 });

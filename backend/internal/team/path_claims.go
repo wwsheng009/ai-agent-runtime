@@ -57,10 +57,34 @@ func (m *PathClaimManager) CanClaim(ctx context.Context, teamID string, readPath
 	now := time.Now().UTC()
 	requestedReads := normalizePaths(m.root, readPaths)
 	requestedWrites := normalizePaths(m.root, writePaths)
-	conflicts := make([]Conflict, 0)
+	activeTasks := make(map[string]struct{})
+	hasExpiredClaim := false
 	for _, claim := range claims {
 		if claim.LeaseUntil.Before(now) {
-			continue
+			hasExpiredClaim = true
+			break
+		}
+	}
+	if hasExpiredClaim {
+		tasks, err := m.store.ListTasks(ctx, TaskFilter{
+			TeamID: teamID,
+			Status: []TaskStatus{TaskStatusRunning, TaskStatusReclaimPending},
+		})
+		if err != nil {
+			return false, nil, err
+		}
+		for _, task := range tasks {
+			if task.TeamID == teamID {
+				activeTasks[task.ID] = struct{}{}
+			}
+		}
+	}
+	conflicts := make([]Conflict, 0)
+	for _, claim := range claims {
+		if claim.LeaseUntil.Before(now) && claim.TeamID == teamID {
+			if _, active := activeTasks[claim.TaskID]; !active {
+				continue
+			}
 		}
 		existingPath := normalizePath(m.root, claim.Path)
 		if existingPath == "" {

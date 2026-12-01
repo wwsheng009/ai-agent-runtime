@@ -119,6 +119,28 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 		}
 		return nil, err
 	}
+	isReviewTask := strings.EqualFold(strings.TrimSpace(current.TaskType), "review_gate")
+	hasReviewFields := normalized.ReviewVerdict != "" || len(normalized.ReviewFindings) > 0 || len(normalized.ReviewEvidence) > 0
+	if isReviewTask {
+		switch {
+		case normalized.Status == TaskOutcomeFailed && hasReviewFields:
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "review_verdict_not_allowed_on_failure"); auditErr != nil {
+				return nil, auditErr
+			}
+			return nil, fmt.Errorf("review_gate task failure cannot include review fields")
+		case normalized.Status != TaskOutcomeFailed && normalized.ReviewVerdict == "":
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "missing_review_verdict"); auditErr != nil {
+				return nil, auditErr
+			}
+			return nil, fmt.Errorf("review_gate task outcome requires review_verdict")
+		}
+	}
+	if !isReviewTask && hasReviewFields {
+		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "review_fields_not_allowed"); auditErr != nil {
+			return nil, auditErr
+		}
+		return nil, fmt.Errorf("review fields are only allowed for review_gate tasks")
+	}
 	if structured {
 		if err := ValidateAllowedTaskOutcomeStatus(normalized, defaultStatus); err != nil {
 			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, "status_not_allowed"); auditErr != nil {
@@ -186,8 +208,52 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 		updatedTask.LeaseUntil = nil
 		result.Task = updatedTask
 	}
+	if resultRef != nil && strings.TrimSpace(*resultRef) != "" {
+		if binder, ok := services.Store.(TeamRunArtifactResultBinder); ok && binder != nil {
+			// Binding is additive lineage metadata. A malformed or opaque result_ref
+			// must not change an otherwise valid terminal task outcome.
+			_, _ = binder.BindTeamRunArtifactResult(ctx, result.Task.TeamID, taskID, *resultRef)
+		}
+	}
 	emitTerminalTaskOutcomeEvent(ctx, services, result, teammateID, req)
+	if isReviewTask {
+		if normalized.ReviewVerdict != "" {
+			if applier, ok := services.Store.(TeamReviewGateApplier); ok && applier != nil {
+				if err := applier.ApplyReviewGateOutcome(ctx, result.Task.TeamID, result.Task.ID, normalized); err != nil {
+					emitGateApplyFailureEvent(ctx, services, result.Task, err)
+				}
+			}
+		} else if normalized.Status == TaskOutcomeFailed {
+			if failer, ok := services.Store.(TeamReviewGateFailureApplier); ok && failer != nil {
+				reason := firstNonEmptyString(strings.TrimSpace(normalized.Summary), strings.TrimSpace(normalized.Blocker), strings.TrimSpace(req.Error))
+				if err := failer.FailReviewGate(ctx, result.Task.TeamID, result.Task.ID, reason); err != nil {
+					emitGateApplyFailureEvent(ctx, services, result.Task, err)
+				}
+			}
+		}
+	}
 	return result, nil
+}
+
+func emitGateApplyFailureEvent(ctx context.Context, services TaskOutcomeApplyServices, task Task, applyErr error) {
+	if services.Store == nil || strings.TrimSpace(task.TeamID) == "" {
+		return
+	}
+	event := TeamEvent{
+		Type:   "team.gate.apply_failed",
+		TeamID: task.TeamID,
+		Payload: map[string]interface{}{
+			"task_id": strings.TrimSpace(task.ID),
+			"error":   truncateLine(applyErr.Error(), 240),
+		},
+		Timestamp: time.Now().UTC(),
+	}
+	if _, err := services.Store.AppendTeamEvent(ctx, event); err != nil {
+		return
+	}
+	if services.Events != nil {
+		services.Events.Publish(event)
+	}
 }
 
 func emitTerminalTaskOutcomeEvent(ctx context.Context, services TaskOutcomeApplyServices, result *TerminalTaskOutcomeResult, teammateID string, req TerminalTaskOutcomeRequest) {

@@ -17,8 +17,8 @@ import (
 // the primary task substrate.
 type AgentControlTaskRegistry struct {
 	Store Store
-	// Claims is the optional ambient-team path claim lifecycle handle.
-	// When set, release/retry/terminal/renew also update path claims.
+	// Claims is the optional ambient-team path claim lifecycle handle for stores
+	// that do not integrate path-claim changes into their task lifecycle writes.
 	Claims *PathClaimManager
 }
 
@@ -111,11 +111,22 @@ func (r AgentControlTaskRegistry) releasePathClaims(ctx context.Context, taskID 
 	if r.Claims == nil {
 		return
 	}
+	// SQLite lifecycle mutations update task state and its team-scoped path
+	// claims in one transaction. A second delete by task_id alone would be
+	// outside that fence and could remove an unrelated claim with the same id.
+	if _, ok := r.Store.(*SQLiteStore); ok {
+		return
+	}
 	_ = r.Claims.Release(ctx, taskID)
 }
 
 func (r AgentControlTaskRegistry) renewPathClaims(ctx context.Context, taskID string, leaseUntil time.Time) {
 	if r.Claims == nil {
+		return
+	}
+	// SQLite renewals update the task lease and its team-scoped path claims in
+	// one transaction; do not follow them with an unfenced task_id-only update.
+	if _, ok := r.Store.(*SQLiteStore); ok {
 		return
 	}
 	_ = r.Claims.Renew(ctx, taskID, leaseUntil)
@@ -1238,6 +1249,15 @@ func (r AgentControlTaskRegistry) updateSQLiteTerminalTask(ctx context.Context, 
 				return nil
 			}
 			changed = true
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM team_path_claims
+				WHERE task_id = ? AND team_id = (
+					SELECT team_id FROM agent_control_task_records
+					WHERE workflow = ? AND task_id = ?
+				)
+			`, request.ID, agentcontrol.WorkflowSpawnTeam, request.ID); err != nil {
+				return fmt.Errorf("release terminal task path claims: %w", err)
+			}
 			if request.TeammateID != "" && !request.SkipStateUpdate {
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE teammates SET state = ?, updated_at = ?

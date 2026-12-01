@@ -21,6 +21,7 @@ type teamDefinitionRevisionEnvelope struct {
 type teamBlueprintProfileReferenceItem struct {
 	path        string
 	ref         TeamBlueprintProfileReference
+	memberKey   string
 	memberIndex int
 	isLead      bool
 }
@@ -38,7 +39,11 @@ func (s *SQLiteStore) ValidateTeamDefinition(ctx context.Context, request TeamDe
 	} else if skip {
 		return nil, ErrTeamDefinitionNotFound
 	}
-	definition, err := loadTeamDefinition(ctx, s.db, ownerID, definitionID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	definition, err := loadTeamDefinition(ctx, db, ownerID, definitionID)
 	if err != nil {
 		return nil, err
 	}
@@ -59,13 +64,13 @@ func (s *SQLiteStore) ValidateTeamDefinition(ctx context.Context, request TeamDe
 	if len(findings) > 0 {
 		return report, nil
 	}
-	warnings, err := teamBlueprintProfileValidationWarnings(ctx, s.db, ownerID, workspaceID, blueprint)
+	warnings, err := teamBlueprintProfileValidationWarnings(ctx, db, ownerID, workspaceID, blueprint)
 	if err != nil {
 		return nil, err
 	}
 	report.Findings = append(report.Findings, warnings...)
 	if blueprint.WorkflowRef != nil {
-		workflowWarnings, err := teamBlueprintWorkflowValidationWarnings(ctx, s.db, ownerID, workspaceID, blueprint)
+		workflowWarnings, err := teamBlueprintWorkflowValidationWarnings(ctx, db, ownerID, workspaceID, blueprint)
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +243,11 @@ func (s *SQLiteStore) GetTeamDefinitionVersion(ctx context.Context, ownerID, wor
 	} else if skip {
 		return nil, ErrTeamDefinitionVersionNotFound
 	}
-	return loadTeamDefinitionVersion(ctx, s.db, ownerID, workspaceID, definitionID, version)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamDefinitionVersion(ctx, db, ownerID, workspaceID, definitionID, version)
 }
 
 func validateTeamBlueprintRequest(request TeamDefinitionBlueprintRequest, requireVersion bool) (string, string, string, error) {
@@ -266,12 +275,14 @@ func validateTeamBlueprintRequest(request TeamDefinitionBlueprintRequest, requir
 func resolveTeamBlueprintProfilesTx(ctx context.Context, tx *sql.Tx, ownerID, workspaceID string, blueprint *TeamBlueprint) ([]TeamBlueprintResolvedProfileReference, error) {
 	refs := make([]teamBlueprintProfileReferenceItem, 0, len(blueprint.Members)+1)
 	refs = append(refs, teamBlueprintProfileReferenceItem{
-		path: "lead_profile_ref", ref: blueprint.LeadProfileRef, isLead: true,
+		path: "lead_profile_ref", ref: blueprint.LeadProfileRef, memberKey: "lead", isLead: true,
 	})
 	for index, member := range blueprint.Members {
 		refs = append(refs, teamBlueprintProfileReferenceItem{
-			path: fmt.Sprintf("members[%d].profile_ref", index),
-			ref:  member.ProfileRef, memberIndex: index,
+			path:        fmt.Sprintf("members[%d].profile_ref", index),
+			ref:         member.ProfileRef,
+			memberKey:   member.MemberKey,
+			memberIndex: index,
 		})
 	}
 
@@ -320,6 +331,7 @@ func resolveTeamBlueprintProfilesTx(ctx context.Context, tx *sql.Tx, ownerID, wo
 		}
 		resolved = append(resolved, TeamBlueprintResolvedProfileReference{
 			Path:        item.path,
+			MemberKey:   item.memberKey,
 			ProfileKey:  profile.ProfileKey,
 			ProfileID:   profile.ID,
 			VersionID:   profileVersion.ID,

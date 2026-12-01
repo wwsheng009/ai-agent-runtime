@@ -23,9 +23,9 @@ export const enWorkspacePanelsTeamsPanels = {
     modeBoundary:
       "An ordinary subagent is one child session; independent parallel work uses separate child runs. Team Studio puts multiple teammates and tasks in one Team, while Dispatch/Fan-out creates multiple independent Teams. Teams shows legacy Team records, while Runs shows independent snapshot-backed TeamRuns.",
     studioDraftSupported:
-      "Team Studio draft roster/task-graph editing is available because this Runtime advertises run_draft_create. Starting still requires the server's run_start capability and a blocker-free preflight; retry, pause/resume, cancel, history, and artifact download remain unavailable.",
+      "Team Studio draft roster/task-graph editing is available because this Runtime advertises run_draft_create. Starting still requires the server's run_start capability and a blocker-free preflight; lifecycle controls, the event timeline, attempts, budget meter, artifacts, and gates open only when their capabilities are advertised.",
     studioDraftUnsupported:
-      "Team Studio draft roster/task-graph editing is unavailable because this Runtime does not advertise run_draft_create. Run Start is exposed only when the server advertises it; retry, pause/resume, cancel, history, and artifact download remain unavailable.",
+      "Team Studio draft roster/task-graph editing is unavailable because this Runtime does not advertise run_draft_create. Run Start is exposed only when the server advertises it; lifecycle controls, the event timeline, attempts, budget meter, artifacts, and gates remain independently capability-gated.",
     studioDraftUnknown:
       "This Runtime has not reported whether Team Studio draft editing is available. No draft capability is assumed; Run Start and other actions remain gated by their server capabilities.",
     dispatchView: "dispatch view",
@@ -36,6 +36,7 @@ export const enWorkspacePanelsTeamsPanels = {
     profilesTab: "Profiles",
     plansTab: "Plans",
     workflowsTab: "Workflows",
+    blueprintsTab: "Blueprints",
     runsBadge: "{{count}} runs",
     activeRunsBadge: "{{count}} active runs",
     loading: "Loading runtime teams...",
@@ -329,6 +330,153 @@ export const enWorkspacePanelsTeamsPanels = {
     required: "required",
     optional: "optional",
     none: "None",
+    editor: {
+      eyebrow: "Workflow editor",
+      createTitle: "Create Team Workflow",
+      editTitle: "Edit Team Workflow draft",
+      cloneTitle: "Clone Team Workflow",
+      createDescription:
+        "Create a validated draft. Publishing is a separate, compare-and-swap operation.",
+      editDescription:
+        "Update the current draft. Each successful update appends an immutable version.",
+      cloneDescription:
+        "Choose new metadata for a draft copied from an immutable Workflow version.",
+      createAction: "Create Workflow",
+      editAction: "Edit draft",
+      cloneAction: "Clone Workflow",
+      archiveAction: "Archive",
+      saveAction: "Save draft",
+      publishAction: "Publish",
+      cancel: "Cancel",
+      working: "Working…",
+      createFailed: "The Team Workflow draft could not be created.",
+      updateFailed: "The Team Workflow draft could not be saved.",
+      publishFailed: "The Team Workflow could not be published.",
+      archiveFailed: "The Team Workflow could not be archived.",
+      archiveConfirm:
+        "Archive this Workflow? It will remain readable but cannot be edited or published.",
+      cloneFailed: "The Team Workflow could not be cloned.",
+      createUnsupported:
+        "Workflow creation is not supported by this Runtime; no local draft will be treated as persisted.",
+      updateUnsupported:
+        "Workflow draft updates are not supported by this Runtime.",
+      draftOnlyHint:
+        "Published and archived Workflows are immutable here. Clone this Workflow to create a new editable draft.",
+      reloadLatest: "Reload latest version",
+      metadataTitle: "Workflow metadata",
+      limitsTitle: "Execution limits",
+      phasesTitle: "Phases and task templates",
+      addPhase: "Add phase",
+      removePhase: "Remove phase",
+      addTask: "Add task template",
+      removeTask: "Remove task template",
+      phaseLabel: "Phase",
+      taskLabel: "Task template",
+      workflowKey: "Workflow key",
+      workflowKeyStable:
+        "The Workflow key is stable after creation and cannot be changed by an update.",
+      name: "Name",
+      description: "Description",
+      phaseKey: "Phase key",
+      phaseName: "Phase name",
+      taskKey: "Task key",
+      role: "Role slot",
+      goalTemplate: "Goal template",
+      deliverables: "Deliverables",
+      dependencies: "Dependencies",
+      dependencyPlaceholder: "One phase-key.task-key reference per line",
+      required: "Required task",
+      maxFixCycles: "Maximum fix cycles",
+      maxDynamicTasks: "Maximum dynamic tasks",
+      enableGate: "Declare a review gate for this phase",
+      gateKey: "Gate key",
+      gateCondition: "Gate condition",
+      reviewerRole: "Reviewer role",
+      gateFailurePolicy:
+        "On failure: bounded fix cycle (max fix cycles must be greater than zero).",
+      approved: "Review approved",
+      changesRequested: "Review changes requested",
+      blocked: "Review blocked",
+      cloneHint:
+        "Only metadata is editable during cloning. The selected immutable Workflow configuration is copied by the server.",
+      validation: {
+        dependency:
+          "Dependencies must reference existing tasks without cycles.",
+        duplicate: "This key or list value must be unique.",
+        gate: "Use a supported review gate condition and failure policy.",
+        key: "Use a lowercase kebab-case key.",
+        limit: "This limit is outside the supported range.",
+        phase_count: "Add between 1 and 32 phases.",
+        required: "This field is required.",
+        task_count: "The Workflow exceeds the supported task or list limit.",
+      },
+    },
+    status: {
+      draft: "draft",
+      published: "published",
+      archived: "archived",
+    },
+  },
+  blueprints: {
+    eyebrow: "Blueprint registry",
+    title: "Team Blueprints",
+    description:
+      "Create and validate Team Definition drafts. A Blueprint v1 config is stored in the Definition; publishing freezes its Profile and Workflow references.",
+    refresh: "Refresh Blueprints",
+    loadFailed: "The Team Definition catalog could not be loaded.",
+    loadDetailsFailed: "The selected Team Definition could not be loaded.",
+    invalidDetailsResponse:
+      "The Runtime returned a Team Definition that does not match the selection.",
+    loading: "Loading Team Definitions…",
+    catalogTitle: "Definition catalog",
+    empty: "No Team Definitions are available.",
+    latestVersion: "version {{version}}",
+    loadingDetails: "Loading Definition details…",
+    noSelection: "Select a Definition to inspect",
+    noSelectionHint:
+      "Choose a Definition to edit its Blueprint v1 config, validate its references, or publish a frozen revision.",
+    detailEyebrow: "Team Definition",
+    definitionId: "Definition ID: {{id}}",
+    version: "version {{version}}",
+    updatedAt: "Updated",
+    configTitle: "Blueprint configuration",
+    configHint:
+      "The Blueprint is persisted as Team Definition config. Publish only after server validation succeeds.",
+    findingsTitle: "Validation findings",
+    findingsEmpty: "The Runtime returned no validation findings.",
+    findingPath: "Path",
+    findingCode: "Code",
+    findingMessage: "Message",
+    findingSeverity: "Severity",
+    validationSucceeded: "The Definition passed server validation.",
+    validationFailed: "The Definition has validation findings.",
+    saveSucceeded: "Team Definition draft saved.",
+    saveFailed: "The Team Definition draft could not be saved.",
+    publishSucceeded: "Team Blueprint published as version {{version}}.",
+    publishFailed: "The Team Blueprint could not be published.",
+    archiveSucceeded: "Team Definition archived.",
+    archiveFailed: "The Team Definition could not be archived.",
+    createUnsupported:
+      "Creating Team Definitions is unavailable because this Runtime did not advertise definition_create.",
+    updateUnsupported:
+      "Definition updates are unavailable because this Runtime did not advertise definition_update.",
+    validateUnsupported:
+      "Server validation is unavailable because this Runtime did not advertise definition_validate. Publishing remains disabled.",
+    publishUnsupported:
+      "Publishing is unavailable because this Runtime did not advertise definition_publish.",
+    archiveUnsupported:
+      "Archiving is unavailable because this Runtime did not advertise definition_archive.",
+    versionConflict:
+      "The Definition changed on the server. Your action was not applied; reload the latest Definition before continuing.",
+    reloadLatest: "Reload latest Definition",
+    profileUnresolved:
+      "A referenced Profile could not be resolved. Check the selected Profile key and version, then validate again.",
+    profileNotPublished:
+      "A referenced Profile version is not published. Publish that Profile version before validating this Blueprint.",
+    workflowUnresolved:
+      "The referenced Workflow could not be resolved. Check the Workflow key and version, then validate again.",
+    archiveConfirm:
+      "Archive this Team Definition? It will remain readable but cannot be edited or published.",
     status: {
       draft: "draft",
       published: "published",
@@ -367,7 +515,8 @@ export const enWorkspacePanelsTeamsPanels = {
       "The Runtime returned a Plan revision that does not match the selected Plan.",
     planBindingNoRevisions:
       "The selected Plan has no immutable revisions available.",
-    planBindingEmpty: "No published Plans are available; this draft will stay standalone.",
+    planBindingEmpty:
+      "No published Plans are available; this draft will stay standalone.",
     planBindingSelected: "Bound to Plan {{plan}}, revision {{revision}}.",
     goal: "Run goal",
     goalPlaceholder: "Describe the outcome this Team should produce",
@@ -470,6 +619,8 @@ export const enWorkspacePanelsTeamsPanels = {
       max: "Max",
     },
     tokenBudget: "Token budget (optional)",
+    toolCallBudget: "Tool-call budget (optional)",
+    wallTimeBudget: "Wall-time budget (seconds, optional)",
     outputDetailLevel: "Output detail",
     outputDetailOptions: {
       concise: "Concise",
@@ -499,6 +650,10 @@ export const enWorkspacePanelsTeamsPanels = {
       maxWriters:
         "Maximum writers must be an integer from 1 to 128 and cannot exceed concurrency.",
       tokenBudget: "Token budget must be an integer from 1 to 1,000,000,000.",
+      toolCallBudget:
+        "Tool-call budget must be an integer from 1 to 1,000,000,000.",
+      wallTimeSeconds:
+        "Wall-time budget must be an integer from 1 to 1,000,000,000 seconds.",
       unknownAssignee: "Task {{id}} references unknown teammate {{assignee}}.",
       dependencyPair: "Complete both IDs for every dependency edge.",
       selfDependency: "Task {{id}} cannot depend on itself.",
@@ -572,8 +727,15 @@ export const enWorkspacePanelsTeamsPanels = {
     preflightWarnings: "Warnings",
     preflightInfos: "Info",
     preflightNoFindings: "No preflight findings were returned.",
-    routePreviewDisabled:
-      "Route preview capability: {{capability}}. Effective route preview is not enabled here.",
+    routePreviewCapability:
+      "Route preview capability: {{capability}}.",
+    routePreviews: "Route previews",
+    routePreviewTask: "task: {{id}}",
+    routePreviewTeammate: "teammate: {{id}}",
+    routePreviewSession: "session: {{id}}",
+    routePreviewFallback: "Fallback: {{reason}}",
+    routePreviewWarnings: "Warnings: {{warnings}}",
+    routePreviewError: "Route preview error: {{error}}",
     promptPreviewEyebrow: "Prompt composition",
     promptPreviewTitle: "Read-only prompt preview",
     promptPreviewBoundary:
@@ -602,7 +764,8 @@ export const enWorkspacePanelsTeamsPanels = {
     promptPreviewIncluded: "included",
     promptPreviewOmitted: "omitted",
     promptPreviewTruncated: "truncated",
-    promptPreviewSectionMeta: "{{chars}} characters · about {{tokens}} token(s)",
+    promptPreviewSectionMeta:
+      "{{chars}} characters · about {{tokens}} token(s)",
     promptPreviewUnavailable: "Unavailable sections",
     promptPreviewUnavailableItem: "{{key}} — {{reason}}",
     promptPreviewTruncation: "Budget notes",
@@ -614,7 +777,109 @@ export const enWorkspacePanelsTeamsPanels = {
     refresh: "Refresh Run",
     openLegacyTeam: "Open linked Team details",
     readOnlyBoundary:
-      "This monitor reads the independent Run resource. Task details, event timeline, and summary content remain in the linked legacy Team view when available. Pause, resume, cancel, retry, replan, history, and artifact download are not enabled here.",
+      "This monitor reads the independent Run resource. Lifecycle controls, the event timeline, attempt lineage, and gates are exposed only when the server advertises the matching capability; this surface never fabricates state or writes review verdicts.",
+    controlsEyebrow: "Lifecycle controls",
+    controlsTitle: "Run actions",
+    controlsBoundary:
+      "Actions are derived from the current state and server capability, and carry CAS plus idempotency keys. Retry and Replan create a new Draft attempt without mutating the old execution snapshot.",
+    controlsUnsupported:
+      "This Runtime did not advertise Team Run lifecycle controls. The client will not offer local pseudo-actions.",
+    controlsNoActions: "No lifecycle action applies to the current Run state.",
+    controlOperation: "{{kind}} · {{status}}",
+    controlActions: {
+      pause: "Pause",
+      resume: "Resume",
+      cancel: "Cancel",
+      retry: "Retry as Draft",
+      replan: "Replan as Draft",
+    },
+    controlPending: {
+      pause: "Pausing…",
+      resume: "Resuming…",
+      cancel: "Canceling…",
+      retry: "Creating retry Draft…",
+      replan: "Creating replan Draft…",
+    },
+    controlFailed: "Lifecycle action failed: {{error}}",
+    controlFailedUnknown: "unknown Runtime error",
+    controlVersionConflict:
+      "The Run version changed and this action was not applied. The latest state was requested; review it before retrying.",
+    timelineEyebrow: "Execution events",
+    timelineTitle: "Run event timeline",
+    timelineBoundary:
+      "Read-only projection of the Run's linked legacy Team events. SSE is preferred; cursor polling is the fallback when the stream or capability is unavailable. Events never mutate Run state.",
+    timelineUnsupported:
+      "The event timeline is unavailable because this Runtime did not advertise run_event_cursor.",
+    timelineError: "The event timeline could not be read: {{error}}",
+    timelineLoading: "Loading Run events…",
+    timelineEmpty: "No Run events are available.",
+    timelineSeq: "seq {{seq}}",
+    timelineRefresh: "Refresh events",
+    timelineConnection: {
+      streaming: "live stream",
+      polling: "polling",
+      reconnecting: "reconnecting",
+      loading: "connecting",
+      error: "read failed",
+      idle: "paused while hidden",
+      unsupported: "unavailable",
+    },
+    gatesEyebrow: "Review gates",
+    gatesTitle: "Review Gates",
+    gatesBoundary:
+      "Read-only durable Gate state, review verdicts, and findings. Verdicts can only be written by the structured outcome of the bound review task.",
+    gatesRefresh: "Refresh gates",
+    gatesUnsupported:
+      "Review Gate state is unavailable because this Runtime did not advertise gate_read.",
+    gatesRuntimeSupported:
+      "Gate runtime is advertised. Review verdicts come from review tasks and are never mutated by this panel.",
+    gatesRuntimeUnsupported:
+      "Gate runtime is not fully advertised. Existing projections may be declarations or waiting state; they do not prove the review loop is complete.",
+    gatesBoundedFixUnsupported:
+      "Bounded fix cycles are not advertised, so a closed changes_requested rework loop cannot be assumed.",
+    gatesError: "Gate state could not be read: {{error}}",
+    gatesInvalidResponse:
+      "The Runtime returned Gate state for a different Run.",
+    gatesLoadFailed: "Gate state could not be loaded",
+    gatesLoading: "Loading Gate state…",
+    gatesEmpty:
+      "This Run has no materialized gates. Gate rows are created after Start; a draft may have none.",
+    gateCondition: "Condition",
+    gateOnFail: "On fail",
+    gateReviewer: "Reviewer member",
+    gateReviewTask: "Review task",
+    gateFixCycle: "Fix cycle",
+    gateVersion: "Gate version",
+    gateFindings: "Findings ({{count}})",
+    gateNoFindings: "No findings were recorded for this Gate.",
+    gateStatus: {
+      pending: "pending",
+      waiting_review: "waiting review",
+      approved: "approved",
+      fix_required: "fix required",
+      failed: "failed",
+      unknown: "unknown",
+    },
+    attemptsEyebrow: "Attempt lineage",
+    attemptsTitle: "Run attempt chain",
+    attemptsBoundary:
+      "Read-only view of the retry/replan attempt chain, state, phase, and immutable execution snapshot references. It never switches or mutates the current Run.",
+    attemptsRefresh: "Refresh attempts",
+    attemptsUnsupported:
+      "Attempt history is unavailable because this Runtime did not advertise attempt_lineage.",
+    attemptsError: "Attempt history could not be read: {{error}}",
+    attemptsInvalidResponse:
+      "The Runtime returned attempt history for a different Run.",
+    attemptsLoadFailed: "Attempt history could not be loaded",
+    attemptsLoading: "Loading attempt history…",
+    attemptsEmpty: "No attempt history is available for this Run.",
+    attemptNumber: "attempt {{number}}",
+    attemptParent: "Source Run",
+    attemptPlanRevision: "Plan edit revision",
+    attemptSnapshot: "Execution snapshot hash",
+    attemptCreatedAt: "Created",
+    attemptStartedAt: "Started",
+    attemptTerminalAt: "Terminal",
     phase: "Phase",
     version: "Version",
     compatibilityTeamEventSequence:
@@ -635,6 +900,139 @@ export const enWorkspacePanelsTeamsPanels = {
     blueprintVersion: "Blueprint version",
     blueprintRevisionId: "Blueprint revision ID",
     blueprintContentHash: "Blueprint content hash",
+    planEyebrow: "Run-scoped Plan",
+    planTitle: "Plan and task graph",
+    planBoundary:
+      "Read-only display of an immutable Plan or a Run-scoped manual edit. A draft may save a new revision when run_plan_edit is advertised; Start freezes the execution snapshot so no later edit can change execution.",
+    planRefresh: "Refresh Plan",
+    planUnsupported:
+      "The Run-scoped Plan cannot be read because this Runtime did not advertise run_plan_read.",
+    planEditUnsupported:
+      "This Runtime did not advertise run_plan_edit, so the Plan is read-only.",
+    planFrozen:
+      "This Run has a frozen execution snapshot. Its Plan is read-only and cannot be edited.",
+    planError: "The Plan could not be read: {{error}}",
+    planBoundRevisionError:
+      "The bound Plan revision could not be loaded: {{error}}",
+    planBoundRevisionLoadFailed: "The bound Plan revision could not be loaded",
+    planBoundRevisionInvalid:
+      "The bound Plan revision does not match the Run reference.",
+    planLoading: "Loading the Run Plan…",
+    planEmpty:
+      "No Plan content is available. This Run may have no Plan binding and no manual plan edit yet.",
+    planInvalidResponse: "The Runtime returned a Plan for a different Run.",
+    planLoadFailed: "The Run Plan could not be loaded",
+    planEditBadge: "edit revision {{revision}}",
+    planBoundBadge: "bound Plan · read-only",
+    planOpenEditor: "Edit Plan JSON",
+    planCloseEditor: "Close editor",
+    planTaskCount: "Tasks",
+    planGateCount: "Gates",
+    planRoleCount: "Role assignments",
+    planFixLimit: "Max fix cycles",
+    planSource: "Source {{source}} · content hash {{hash}}",
+    planTasksTitle: "Task graph",
+    planTasksEmpty: "The Plan has no tasks.",
+    planReviewTask: "review_gate",
+    planTaskAssignment: "{{role}} · {{assignee}}",
+    planTaskDependencies: "Depends on: {{dependencies}}",
+    planTasksTruncated: "Showing the first {{shown}} of {{total}} task(s).",
+    planGatesTitle: "Plan Gates",
+    planGatesEmpty: "The Plan declares no gates.",
+    planEditorBoundary:
+      "Editing submits the complete canonical Plan JSON. The server revalidates schema, member/role coherence, dependencies, reviewer independence, and limits; client checks never replace the server verdict.",
+    planEditorLabel: "Run Plan JSON",
+    planSave: "Save Plan revision",
+    planSaving: "Saving Plan…",
+    planSaveFailed: "The Plan could not be saved: {{error}}",
+    planVersionConflict:
+      "The Run version changed and the Plan was not saved. The latest Run state was requested; reopen the editor to retry.",
+    planInvalidJson: "Enter a valid JSON object.",
+    budgetEyebrow: "Run budget",
+    budgetTitle: "Budget Hard-Stop",
+    budgetBoundary:
+      "Limits are read from the frozen effective settings. Remaining budget is checked before dispatch; exhaustion stops claims and fails unstarted tasks. Running tasks are bounded by the token/tool/wall window captured at their start.",
+    budgetRefresh: "Refresh budget",
+    budgetUnsupported:
+      "This Runtime did not advertise budget_hard_stop; no client-derived budget state is shown.",
+    budgetExhausted: "budget exhausted",
+    budgetHealthy: "budget active",
+    budgetInactive: "budget inactive",
+    budgetError: "Budget state could not be read: {{error}}",
+    budgetLoading: "Loading budget state…",
+    budgetInvalidResponse:
+      "The Runtime returned budget state for a different Run.",
+    budgetLoadFailed: "The Run budget could not be loaded",
+    budgetUnlimited:
+      "This Run has no token, tool-call, or wall-time limit configured.",
+    budgetNotActive:
+      "The budget is frozen and activated with the execution snapshot at Start.",
+    budgetExhaustedWithReason: "Budget exhausted: {{reason}}",
+    budgetTokens: "Tokens",
+    budgetToolCalls: "Tool calls",
+    budgetWallTime: "Wall time",
+    budgetUsage: "used {{used}} / limit {{limit}}",
+    budgetRemaining: "remaining {{remaining}}",
+    budgetUnlimitedValue: "unlimited",
+    budgetSeconds: "{{seconds}}s",
+    budgetReasons: {
+      token_budget: "token budget",
+      tool_call_budget: "tool-call budget",
+      wall_time: "wall-time budget",
+      unknown: "unknown budget reason",
+    },
+    artifactsEyebrow: "Run artifacts",
+    artifactsTitle: "Artifacts",
+    artifactsBoundary:
+      "Read-only artifact metadata for this Run with owner/workspace-checked downloads. Upload, delete, and prune controls appear only when artifact_retention is advertised; storage paths are never returned.",
+    artifactsUnsupported:
+      "This Runtime did not advertise artifact_download, so no client-derived artifacts or download controls are shown.",
+    artifactsRetentionUnsupported:
+      "This Runtime did not advertise artifact_retention. Existing metadata can be inspected, but upload, delete, and prune controls are hidden.",
+    artifactsRefresh: "Refresh artifacts",
+    artifactsPrune: "Prune expired",
+    artifactsPruning: "Pruning…",
+    artifactsPruneFailed: "Expired artifacts could not be pruned",
+    artifactsPruneResult: "Pruned {{count}} artifact(s), reclaiming {{bytes}}.",
+    artifactsFile: "File",
+    artifactsRetentionClass: "Retention",
+    artifactsRetentionStandard: "Standard",
+    artifactsRetentionEphemeral: "Ephemeral",
+    artifactsRetentionPermanent: "Permanent",
+    artifactsTaskId: "Task ID (optional)",
+    artifactsTaskIdPlaceholder: "Task in this Run",
+    artifactsUpload: "Upload artifact",
+    artifactsUploading: "Uploading…",
+    artifactsUploaded: "Artifact uploaded and registered.",
+    artifactsUploadReplayed:
+      "The idempotent upload replayed the existing artifact.",
+    artifactsUploadFailed: "The artifact could not be uploaded",
+    artifactsPolicy:
+      "Per-file {{maxFile}}; Run total {{maxRun}}; Standard retention {{standard}}; Ephemeral retention {{ephemeral}}.",
+    artifactsError: "Artifact operation failed: {{error}}",
+    artifactsInvalidResponse:
+      "The Runtime returned artifacts for a different Run.",
+    artifactsLoadFailed: "Artifacts could not be loaded",
+    artifactsLoading: "Loading artifacts…",
+    artifactsEmpty: "This Run has no available App Artifacts.",
+    artifactsExpired: "retention expired",
+    artifactsMediaType: "Media type",
+    artifactsTask: "Task",
+    artifactsCreatedAt: "Registered",
+    artifactsCreatedBy: "Registered by",
+    artifactsExpires: "Retained until",
+    artifactsNever: "Permanent",
+    artifactsHash: "SHA-256",
+    artifactsLineage: "Lineage: Run {{run}} · Task {{task}}",
+    artifactsDownload: "Download",
+    artifactsDownloading: "Downloading…",
+    artifactsDownloaded: "Downloading {{name}}.",
+    artifactsDownloadFailed: "The artifact could not be downloaded",
+    artifactsDelete: "Delete",
+    artifactsDeleting: "Deleting…",
+    artifactsDeleted:
+      "Artifact {{name}} was tombstoned and future downloads are denied.",
+    artifactsDeleteFailed: "The artifact could not be deleted",
     summaryPending:
       "The final summary is not ready. Run status remains authoritative; an observation timeout does not change it.",
     summaryReady:

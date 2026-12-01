@@ -1,7 +1,3 @@
-import {
-  PlusIcon,
-  RefreshCcwIcon,
-} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -17,7 +13,6 @@ import {
   publishRuntimeTeamProfile,
   updateRuntimeTeamProfile,
 } from "@/api/runtime/teams";
-import { Button } from "@/components/ui/button";
 import type {
   RuntimeBuiltInTeamProfile,
   RuntimeTeamProfile,
@@ -36,24 +31,14 @@ import {
   TeamProfilesCatalog,
   TeamProfilesEmptyState,
 } from "./team-profiles-panel-content";
+import { TeamProfilesPanelHeader } from "./team-profiles-panel-header";
+import { getErrorMessage, type ProfileDetails } from "./team-profiles-panel-utils";
 
 export type TeamProfilesPanelProps = {
   className?: string;
 };
 
 type EditorMode = "new" | "existing" | null;
-
-type ProfileDetails = {
-  profile: RuntimeTeamProfile;
-  version: RuntimeTeamProfileVersion;
-  versions: RuntimeTeamProfileVersion[];
-};
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.trim()
-    ? error.message
-    : fallback;
-}
 
 export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
   const { t } = useTranslation("workspace");
@@ -444,38 +429,12 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
 
   return (
     <section className={cn("space-y-3", className)}>
-      <div className="flex flex-col gap-3 rounded-panel-lg border border-border bg-surface-softer px-3.5 py-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div className="app-text-10 uppercase tracking-[0.16em] text-muted-foreground">
-            {t("panels.teamsPanels.profiles.eyebrow")}
-          </div>
-          <h2 className="mt-1 text-base font-semibold text-foreground">
-            {t("panels.teamsPanels.profiles.title")}
-          </h2>
-          <p className="mt-1 max-w-3xl text-xs leading-5 text-muted-foreground">
-            {t("panels.teamsPanels.profiles.description")}
-          </p>
-        </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
-          <Button disabled={isBusy} size="sm" variant="secondary" onClick={startNewProfile}>
-            <PlusIcon aria-hidden="true" size={14} />
-            {t("panels.teamsPanels.profiles.newProfile")}
-          </Button>
-          <Button
-            aria-label={t("panels.teamsPanels.profiles.refresh")}
-            disabled={isRefreshing || isBusy}
-            size="sm"
-            variant="ghost"
-            onClick={() => void refreshCatalog()}
-          >
-            <RefreshCcwIcon
-              aria-hidden="true"
-              className={cn(isRefreshing && "animate-spin")}
-              size={14}
-            />
-          </Button>
-        </div>
-      </div>
+      <TeamProfilesPanelHeader
+        isBusy={isBusy}
+        isRefreshing={isRefreshing}
+        onCreate={startNewProfile}
+        onRefresh={() => void refreshCatalog()}
+      />
 
       {statusMessage && !editorProps ? (
         <div

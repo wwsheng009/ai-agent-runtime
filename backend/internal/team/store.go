@@ -9,6 +9,18 @@ import (
 type StoreConfig struct {
 	Path string
 	DSN  string
+
+	// ArtifactRoot stores Team Run artifact content outside SQLite. When it is
+	// empty and Path is file-backed, the store derives a sibling directory so
+	// the default runtime layout remains self-contained.
+	ArtifactRoot string
+
+	// Artifact limits are byte/count/duration bounds, not targets. Zero values
+	// use the package defaults.
+	ArtifactMaxBytes           int64
+	ArtifactMaxRunBytes        int64
+	ArtifactStandardRetention  time.Duration
+	ArtifactEphemeralRetention time.Duration
 }
 
 // TaskDependencyReaderStore exposes full dependency edge records for stores

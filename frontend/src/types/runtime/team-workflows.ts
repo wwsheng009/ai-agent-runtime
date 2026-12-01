@@ -13,6 +13,7 @@ export type RuntimeTeamWorkflowGate = {
   gate_key: string;
   condition: string;
   on_fail: string;
+  reviewer_role?: string;
 };
 
 export type RuntimeTeamWorkflowPhase = {
@@ -100,4 +101,25 @@ export type RuntimeTeamWorkflowListQuery = {
   limit?: number;
   status?: string;
   signal?: AbortSignal;
+};
+
+export type RuntimeCreateTeamWorkflowRequest = {
+  config: RuntimeTeamWorkflowConfig;
+};
+
+export type RuntimeUpdateTeamWorkflowRequest = {
+  expected_version: number;
+  config: RuntimeTeamWorkflowConfig;
+};
+
+export type RuntimePublishTeamWorkflowRequest = {
+  expected_version: number;
+  version?: number;
+};
+
+export type RuntimeCloneTeamWorkflowRequest = {
+  workflow_key?: string;
+  name?: string;
+  description?: string;
+  source_version?: number;
 };

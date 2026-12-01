@@ -102,17 +102,17 @@ const (
 
 // Team describes a collaborating group of agents.
 type Team struct {
-	ID                        string          `json:"id"`
-	WorkspaceID               string          `json:"workspace_id"`
-	LeadSessionID             string          `json:"lead_session_id"`
-	Status                    TeamStatus      `json:"status"`
-	Strategy                  string          `json:"strategy"`
-	MaxTeammates              int             `json:"max_teammates"`
-	MaxWriters                int             `json:"max_writers"`
-	CreatedAt                 time.Time       `json:"created_at"`
-	UpdatedAt                 time.Time       `json:"updated_at"`
-	ExecutionPromptSnapshot   json.RawMessage `json:"-"`
-	ExecutionPromptChecksum   string          `json:"-"`
+	ID                      string          `json:"id"`
+	WorkspaceID             string          `json:"workspace_id"`
+	LeadSessionID           string          `json:"lead_session_id"`
+	Status                  TeamStatus      `json:"status"`
+	Strategy                string          `json:"strategy"`
+	MaxTeammates            int             `json:"max_teammates"`
+	MaxWriters              int             `json:"max_writers"`
+	CreatedAt               time.Time       `json:"created_at"`
+	UpdatedAt               time.Time       `json:"updated_at"`
+	ExecutionPromptSnapshot json.RawMessage `json:"-"`
+	ExecutionPromptChecksum string          `json:"-"`
 }
 
 // Teammate represents an individual agent session inside a team.

@@ -19,7 +19,8 @@ export type RuntimeTeamsView =
   | "dispatch"
   | "profiles"
   | "plans"
-  | "workflows";
+  | "workflows"
+  | "blueprints";
 
 export function resolveRuntimeTeamsView(
   requestedView: string | null,
@@ -33,7 +34,8 @@ export function resolveRuntimeTeamsView(
     requestedView === "dispatch" ||
     requestedView === "profiles" ||
     requestedView === "plans" ||
-    requestedView === "workflows"
+    requestedView === "workflows" ||
+    requestedView === "blueprints"
   ) {
     return requestedView;
   }

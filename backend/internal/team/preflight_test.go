@@ -89,6 +89,32 @@ func TestPreflightUnknownAssigneeBlocks(t *testing.T) {
 	})
 }
 
+func TestPreflightDuplicateRuntimeSessionBlocks(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-duplicate-session"})
+	require.NoError(t, err)
+	for _, mateID := range []string{"member-a", "member-b"} {
+		_, err = store.UpsertTeammate(ctx, Teammate{
+			ID: mateID, TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle,
+		})
+		require.NoError(t, err)
+	}
+	_, err = store.CreateTask(ctx, Task{
+		ID: "task-a", TeamID: teamID, Status: TaskStatusReady, Assignee: preflightString("member-a"),
+	})
+	require.NoError(t, err)
+
+	report, err := NewPreflightService(store).Build(ctx, teamID)
+	require.NoError(t, err)
+	require.False(t, report.Ready)
+	requirePreflightFinding(t, report, PreflightCodeTeammateDuplicateSession, func(f PreflightFinding) {
+		require.Equal(t, "member-b", f.TeammateID)
+		require.Equal(t, "member-a", f.RelatedTeammate)
+		require.NotEmpty(t, f.Remediation)
+	})
+}
+
 func TestPreflightDetectsSelfDependencyAndCycle(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

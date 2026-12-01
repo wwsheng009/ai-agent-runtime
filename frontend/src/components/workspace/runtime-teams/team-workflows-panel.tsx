@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
+  archiveRuntimeTeamWorkflow,
   getRuntimeTeamWorkflow,
   getRuntimeTeamWorkflowVersion,
   listRuntimeTeamWorkflowVersions,
@@ -10,6 +11,7 @@ import {
 } from "@/api/runtime/teams";
 import { Button } from "@/components/ui/button";
 import type {
+  RuntimeTeamProductCapabilities,
   RuntimeTeamWorkflow,
   RuntimeTeamWorkflowVersion,
 } from "@/types/runtime";
@@ -20,6 +22,7 @@ import {
   WorkflowDetailsView,
   type TeamWorkflowDetails,
 } from "./team-workflows-panel-content";
+import { TeamWorkflowEditorPanel } from "./team-workflow-editor-panel";
 
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim()
@@ -37,15 +40,23 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [selectedVersionDetails, setSelectedVersionDetails] =
     useState<RuntimeTeamWorkflowVersion | null>(null);
+  const [catalogCapabilities, setCatalogCapabilities] = useState<
+    RuntimeTeamProductCapabilities | undefined
+  >(undefined);
+  const [editorMode, setEditorMode] = useState<
+    "create" | "edit" | "clone" | null
+  >(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoadingDetails, setIsLoadingDetails] = useState(false);
   const [isLoadingVersion, setIsLoadingVersion] = useState(false);
+  const [isArchiving, setIsArchiving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
   const selectedWorkflowIdRef = useRef(selectedWorkflowId);
   const catalogSequence = useRef(0);
   const detailsSequence = useRef(0);
+  const [detailsReloadToken, setDetailsReloadToken] = useState(0);
   const versionSequence = useRef(0);
   const catalogController = useRef<AbortController | null>(null);
   const versionController = useRef<AbortController | null>(null);
@@ -63,14 +74,12 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
       const response = await listRuntimeTeamWorkflows({
         signal: controller.signal,
       });
-      if (
-        controller.signal.aborted ||
-        catalogSequence.current !== sequence
-      ) {
+      if (controller.signal.aborted || catalogSequence.current !== sequence) {
         return;
       }
       const nextWorkflows = response.workflows ?? [];
       setWorkflows(nextWorkflows);
+      setCatalogCapabilities(response.capabilities);
       if (
         selectedWorkflowIdRef.current &&
         !nextWorkflows.some(
@@ -138,10 +147,7 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
       }),
     ])
       .then(([workflowResponse, versionsResponse]) => {
-        if (
-          controller.signal.aborted ||
-          detailsSequence.current !== sequence
-        ) {
+        if (controller.signal.aborted || detailsSequence.current !== sequence) {
           return;
         }
         const workflow = workflowResponse.workflow;
@@ -168,7 +174,12 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
         }
         setDetails({
           capabilities:
-            workflowResponse.capabilities ?? versionsResponse.capabilities,
+            workflowResponse.capabilities || versionsResponse.capabilities
+              ? {
+                  ...versionsResponse.capabilities,
+                  ...workflowResponse.capabilities,
+                }
+              : undefined,
           workflow,
           version,
           versions,
@@ -177,7 +188,10 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
         setSelectedVersionDetails(version);
       })
       .catch((loadError) => {
-        if (!controller.signal.aborted && detailsSequence.current === sequence) {
+        if (
+          !controller.signal.aborted &&
+          detailsSequence.current === sequence
+        ) {
           setError(
             getErrorMessage(
               loadError,
@@ -200,7 +214,7 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
       versionSequence.current += 1;
       versionController.current?.abort();
     };
-  }, [selectedWorkflowId, t]);
+  }, [detailsReloadToken, selectedWorkflowId, t]);
 
   function selectWorkflow(workflowId: string) {
     if (workflowId === selectedWorkflowId) {
@@ -209,6 +223,7 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
     detailsSequence.current += 1;
     versionSequence.current += 1;
     versionController.current?.abort();
+    setEditorMode(null);
     setSelectedWorkflowId(workflowId);
     setDetails(null);
     setSelectedVersion(null);
@@ -227,7 +242,66 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
     setSelectedVersionDetails(null);
     setIsLoadingVersion(false);
     setVersionError(null);
+    setEditorMode(null);
     setError(null);
+  }
+
+  function beginCreate() {
+    detailsSequence.current += 1;
+    versionSequence.current += 1;
+    versionController.current?.abort();
+    setSelectedWorkflowId(null);
+    setDetails(null);
+    setSelectedVersion(null);
+    setSelectedVersionDetails(null);
+    setVersionError(null);
+    setError(null);
+    setEditorMode("create");
+  }
+
+  function handleEditorChanged(workflowId: string | null) {
+    setEditorMode(null);
+    setError(null);
+    setVersionError(null);
+    if (workflowId) {
+      setSelectedWorkflowId(workflowId);
+      setDetailsReloadToken((token) => token + 1);
+    }
+    void refreshCatalog();
+  }
+
+  async function archiveSelectedWorkflow() {
+    const workflow = workflows.find((entry) => entry.id === selectedWorkflowId);
+    if (
+      !workflow ||
+      workflow.status === "archived" ||
+      details?.capabilities?.workflow_archive !== "supported" ||
+      isArchiving
+    ) {
+      return;
+    }
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(t("panels.teamsPanels.workflows.editor.archiveConfirm"))
+    ) {
+      return;
+    }
+    setIsArchiving(true);
+    setError(null);
+    try {
+      await archiveRuntimeTeamWorkflow(workflow.id);
+      clearSelection();
+      await refreshCatalog();
+    } catch (archiveError) {
+      setError(
+        getErrorMessage(
+          archiveError,
+          t("panels.teamsPanels.workflows.editor.archiveFailed"),
+        ),
+      );
+    } finally {
+      setIsArchiving(false);
+    }
   }
 
   async function inspectVersion(versionNumber: number) {
@@ -260,10 +334,7 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
         versionNumber,
         { signal: controller.signal },
       );
-      if (
-        controller.signal.aborted ||
-        versionSequence.current !== sequence
-      ) {
+      if (controller.signal.aborted || versionSequence.current !== sequence) {
         return;
       }
       if (
@@ -294,6 +365,8 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
   const selectedWorkflow = workflows.find(
     (workflow) => workflow.id === selectedWorkflowId,
   );
+  const canCreateWorkflow =
+    catalogCapabilities?.workflow_create === "supported";
 
   return (
     <section className={cn("space-y-3", className)}>
@@ -326,6 +399,16 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
             {t("panels.teamsPanels.workflows.refresh")}
           </span>
         </Button>
+        {canCreateWorkflow ? (
+          <Button
+            className="min-h-11"
+            size="sm"
+            variant="secondary"
+            onClick={beginCreate}
+          >
+            {t("panels.teamsPanels.workflows.editor.createAction")}
+          </Button>
+        ) : null}
       </div>
 
       {error ? (
@@ -346,7 +429,16 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
           workflows={workflows}
         />
         <div className="min-w-0">
-          {isLoadingDetails ? (
+          {editorMode === "create" ? (
+            <TeamWorkflowEditorPanel
+              capabilities={catalogCapabilities}
+              mode="create"
+              onCancel={() => setEditorMode(null)}
+              onChanged={handleEditorChanged}
+              version={null}
+              workflow={null}
+            />
+          ) : isLoadingDetails ? (
             <div
               className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-4 text-sm text-muted-foreground"
               role="status"
@@ -358,11 +450,33 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
               />
               {t("panels.teamsPanels.workflows.loadingDetails")}
             </div>
+          ) : editorMode && details && selectedWorkflow ? (
+            <TeamWorkflowEditorPanel
+              capabilities={details.capabilities}
+              mode={editorMode}
+              onCancel={() => setEditorMode(null)}
+              onChanged={handleEditorChanged}
+              version={
+                editorMode === "clone"
+                  ? (selectedVersionDetails ?? details.version)
+                  : details.version
+              }
+              workflow={selectedWorkflow}
+            />
           ) : details && selectedWorkflow ? (
             <WorkflowDetailsView
+              canArchive={
+                details.capabilities?.workflow_archive === "supported"
+              }
+              canClone={details.capabilities?.workflow_clone === "supported"}
+              canEdit={details.capabilities?.workflow_update === "supported"}
               details={details}
+              isArchiving={isArchiving}
               isLoadingVersion={isLoadingVersion}
+              onArchive={() => void archiveSelectedWorkflow()}
               onClear={clearSelection}
+              onClone={() => setEditorMode("clone")}
+              onEdit={() => setEditorMode("edit")}
               onInspectVersion={(version) => void inspectVersion(version)}
               selectedVersion={selectedVersion}
               selectedVersionDetails={selectedVersionDetails}

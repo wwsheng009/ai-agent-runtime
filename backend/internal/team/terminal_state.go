@@ -188,6 +188,17 @@ func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, s
 			}
 
 			status := terminalStatusFromCounts(doneCount, failedCount, canceledCount, taskCount)
+			failedGates, err := countFailedTeamRunGatesTx(ctx, tx, teamID)
+			if err != nil {
+				return err
+			}
+			if failedGates > 0 {
+				if doneCount > 0 {
+					status = TeamStatusPartiallyCompleted
+				} else {
+					status = TeamStatusFailed
+				}
+			}
 
 			if currentStatus == status {
 				result.Terminal = true
@@ -351,8 +362,16 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 		}
 	}
 
+	budgetExhausted := false
+	if reader, ok := services.Store.(TeamRunBudgetReader); ok {
+		if budget, budgetErr := reader.GetTeamRunBudgetByTeamID(ctx, teamID); budgetErr == nil && budget != nil {
+			budgetExhausted = budget.Exhausted
+		}
+	}
 	var summaryResult *FinalSummaryResult
-	if services.Planner != nil {
+	if budgetExhausted {
+		summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackBudgetExhausted)
+	} else if services.Planner != nil {
 		generated, err := services.Planner.FinalSummaryDetailed(ctx, teamID)
 		if err != nil {
 			emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, nil, err)

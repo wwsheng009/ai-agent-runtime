@@ -235,6 +235,114 @@ func TestOrchestratorClaimReadyTasksHonorsMaxWriters(t *testing.T) {
 	require.Len(t, running, 1)
 }
 
+func TestOrchestratorSerializesTasksSharingRuntimeSession(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+
+	for _, mate := range []Teammate{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+	} {
+		_, err = store.UpsertTeammate(ctx, mate)
+		require.NoError(t, err)
+	}
+	mateB := "mate-b"
+	taskB, err := store.CreateTask(ctx, Task{
+		TeamID: teamID, Title: "pinned to mate-b", Status: TaskStatusReady, Assignee: &mateB,
+		WritePaths: []string{"workspace/file-b.txt"},
+	})
+	require.NoError(t, err)
+	mateA := "mate-a"
+	_, err = store.CreateTask(ctx, Task{
+		TeamID: teamID, Title: "pinned to mate-a", Status: TaskStatusReady, Assignee: &mateA,
+		WritePaths: []string{"workspace/file-a.txt"},
+	})
+	require.NoError(t, err)
+
+	orchestrator := NewOrchestrator(store, NewPathClaimManager(store, "workspace"), nil)
+	first, err := orchestrator.ClaimReadyTasks(ctx, teamID, 0)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	require.Equal(t, taskB, first[0].Task.ID)
+	require.Equal(t, "mate-b", first[0].Teammate.ID)
+
+	ready, err := store.ListTasks(ctx, TaskFilter{TeamID: teamID, Status: []TaskStatus{TaskStatusReady}})
+	require.NoError(t, err)
+	require.Len(t, ready, 1, "another alias of the active runtime session must remain queued")
+
+	require.NoError(t, orchestrator.CompleteTask(ctx, first[0], "done"))
+	second, err := orchestrator.ClaimReadyTasks(ctx, teamID, 0)
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	require.Equal(t, "mate-a", second[0].Teammate.ID)
+}
+
+func TestOrchestratorSerializesRuntimeSessionAcrossTeams(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamA, err := store.CreateTeam(ctx, Team{ID: "team-session-a"})
+	require.NoError(t, err)
+	teamB, err := store.CreateTeam(ctx, Team{ID: "team-session-b"})
+	require.NoError(t, err)
+	for _, mate := range []Teammate{
+		{ID: "mate-team-a", TeamID: teamA, SessionID: "session-shared", State: TeammateStateIdle},
+		{ID: "mate-team-b", TeamID: teamB, SessionID: "session-shared", State: TeammateStateIdle},
+	} {
+		_, err = store.UpsertTeammate(ctx, mate)
+		require.NoError(t, err)
+	}
+	taskA, err := store.CreateTask(ctx, Task{ID: "task-team-a", TeamID: teamA, Status: TaskStatusReady})
+	require.NoError(t, err)
+	taskB, err := store.CreateTask(ctx, Task{ID: "task-team-b", TeamID: teamB, Status: TaskStatusReady})
+	require.NoError(t, err)
+
+	orchestratorA := NewOrchestrator(store, nil, nil)
+	orchestratorB := NewOrchestrator(store, nil, nil)
+	first, err := orchestratorA.ClaimReadyTasks(ctx, teamA, 0)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	require.Equal(t, taskA, first[0].Task.ID)
+
+	blocked, err := orchestratorB.ClaimReadyTasks(ctx, teamB, 0)
+	require.NoError(t, err)
+	require.Empty(t, blocked, "a second Team must not claim a busy runtime session")
+	queued, err := store.GetTask(ctx, taskB)
+	require.NoError(t, err)
+	require.NotNil(t, queued)
+	require.Equal(t, TaskStatusReady, queued.Status)
+
+	require.NoError(t, orchestratorA.CompleteTask(ctx, first[0], "done"))
+	second, err := orchestratorB.ClaimReadyTasks(ctx, teamB, 0)
+	require.NoError(t, err)
+	require.Len(t, second, 1, "the waiting Team can claim the session after the prior task completes")
+	require.Equal(t, taskB, second[0].Task.ID)
+}
+
+func TestOrchestratorKeepsDistinctRuntimeSessionsParallel(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+	for _, mate := range []Teammate{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-b", State: TeammateStateIdle},
+	} {
+		_, err = store.UpsertTeammate(ctx, mate)
+		require.NoError(t, err)
+	}
+	_, err = store.CreateTask(ctx, Task{ID: "task-a", TeamID: teamID, Status: TaskStatusReady})
+	require.NoError(t, err)
+	_, err = store.CreateTask(ctx, Task{ID: "task-b", TeamID: teamID, Status: TaskStatusReady})
+	require.NoError(t, err)
+
+	assignments, err := NewOrchestrator(store, nil, nil).ClaimReadyTasks(ctx, teamID, 0)
+	require.NoError(t, err)
+	require.Len(t, assignments, 2)
+	require.NotEqual(t, assignments[0].Teammate.SessionID, assignments[1].Teammate.SessionID)
+}
+
 func TestOrchestratorExecuteAssignmentCompletesAfterCallerContextCanceled(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
@@ -441,18 +549,19 @@ func TestOrchestratorClaimReadyTasksWithClaimsCreatesPathClaim(t *testing.T) {
 }
 
 func TestOrchestratorRunStopsWhenTeamNotActive(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-
+	ctx := context.Background()
 	store := newTestStore(t)
 	teamID, err := store.CreateTeam(ctx, Team{
 		Status: TeamStatusDone,
 	})
 	require.NoError(t, err)
 
+	runCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
 	orchestrator := NewOrchestrator(store, nil, nil)
 	orchestrator.TickInterval = 10 * time.Millisecond
-	require.NoError(t, orchestrator.Run(ctx, teamID))
+	require.NoError(t, orchestrator.Run(runCtx, teamID))
 }
 
 func TestOrchestratorClaimReadyTasksDoesNotClaimForInactiveTeam(t *testing.T) {

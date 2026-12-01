@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +15,14 @@ import (
 // runner that briefly failed to renew (for example during a SQLite lock) win
 // its lease back instead of being immediately re-assigned.
 const DefaultReclaimGrace = 30 * time.Second
+
+type agentControlReclaimTransitionStore interface {
+	MarkTaskReclaimPendingWithFencing(ctx context.Context, id string, reclaimAt time.Time, summary, fencingToken string) error
+}
+
+type agentControlExpiredPendingReclaimer interface {
+	ReclaimExpiredPendingTaskWithFencing(ctx context.Context, id string, graceCutoff time.Time, expectedVersion int64, fencingToken string) error
+}
 
 // LeaseManager handles task lease renewal and reclamation.
 type LeaseManager struct {
@@ -88,33 +97,51 @@ func (m *LeaseManager) ReclaimExpiredTasks(ctx context.Context, teamID string, a
 		}
 		previousLease := task.LeaseUntil
 
+		if dryRun {
+			reclaimed = append(reclaimed, LeaseReclaim{
+				Task:               task,
+				PreviousAssignee:   previousAssignee,
+				PreviousLeaseUntil: previousLease,
+			})
+			continue
+		}
+		var transitionErr error
+		if reclaimStore, ok := m.Store.(agentControlReclaimTransitionStore); ok {
+			transitionErr = reclaimStore.MarkTaskReclaimPendingWithFencing(ctx, task.ID, now, "", task.FencingToken)
+		} else {
+			_, transitionErr = registry.UpdateAgentControlTaskStatus(ctx, agentcontrol.TaskStatusUpdateRequest{
+				ID:           task.ID,
+				Workflow:     agentcontrol.WorkflowSpawnTeam,
+				Status:       string(TaskStatusReclaimPending),
+				FencingToken: task.FencingToken,
+			})
+			if transitionErr == nil {
+				// Alternate stores do not expose the SQLite atomic transition.
+				// Preserve the historical two-step fallback so reclaim_pending
+				// carries the grace-window start time and its path claims are
+				// renewed alongside the task lease where supported.
+				_, transitionErr = registry.RenewAgentControlTaskLease(ctx, agentcontrol.TaskLeaseRenewRequest{
+					ID:           task.ID,
+					Workflow:     agentcontrol.WorkflowSpawnTeam,
+					LeaseUntil:   now,
+					FencingToken: task.FencingToken,
+				})
+			}
+		}
+		if transitionErr != nil {
+			if errors.Is(transitionErr, errTaskLeaseNotExpired) {
+				continue
+			}
+			return nil, transitionErr
+		}
 		reclaimed = append(reclaimed, LeaseReclaim{
 			Task:               task,
 			PreviousAssignee:   previousAssignee,
 			PreviousLeaseUntil: previousLease,
 		})
-		if dryRun {
-			continue
-		}
-		if _, err := registry.UpdateAgentControlTaskStatus(ctx, agentcontrol.TaskStatusUpdateRequest{
-			ID:           task.ID,
-			Workflow:     agentcontrol.WorkflowSpawnTeam,
-			Status:       string(TaskStatusReclaimPending),
-			FencingToken: task.FencingToken,
-		}); err != nil {
-			return nil, err
-		}
 		// The lease field now carries the reclaim_pending start time (in the
 		// asOf clock domain): the grace window is measured from here, so
 		// sweeps with a fixed asOf behave deterministically.
-		if _, err := registry.RenewAgentControlTaskLease(ctx, agentcontrol.TaskLeaseRenewRequest{
-			ID:           task.ID,
-			Workflow:     agentcontrol.WorkflowSpawnTeam,
-			LeaseUntil:   now,
-			FencingToken: task.FencingToken,
-		}); err != nil {
-			return nil, err
-		}
 		if m.Mailbox != nil {
 			body := fmt.Sprintf("Lease expired for task %s. Marked reclaim_pending; re-queued after the reclaim grace window.", summarizeTaskTitle(task))
 			_, _ = m.Mailbox.Send(ctx, MailMessage{
@@ -139,37 +166,50 @@ func (m *LeaseManager) ReclaimExpiredTasks(ctx context.Context, teamID string, a
 	if err != nil {
 		return nil, err
 	}
+	graceCutoff := now.Add(-m.reclaimGrace())
 	for _, task := range pending {
 		pendingSince := task.UpdatedAt
 		if task.LeaseUntil != nil {
 			pendingSince = *task.LeaseUntil
 		}
-		if pendingSince.IsZero() || now.Sub(pendingSince) < m.reclaimGrace() {
+		if pendingSince.IsZero() || pendingSince.After(graceCutoff) {
 			continue
 		}
 		previousAssignee := ""
 		if task.Assignee != nil {
 			previousAssignee = strings.TrimSpace(*task.Assignee)
 		}
+		if dryRun {
+			reclaimed = append(reclaimed, LeaseReclaim{
+				Task:             task,
+				PreviousAssignee: previousAssignee,
+			})
+			continue
+		}
+		var reclaimErr error
+		if reclaimer, ok := m.Store.(agentControlExpiredPendingReclaimer); ok {
+			reclaimErr = reclaimer.ReclaimExpiredPendingTaskWithFencing(
+				ctx, task.ID, graceCutoff, task.Version, task.FencingToken,
+			)
+		} else {
+			_, reclaimErr = registry.RetryAgentControlTask(ctx, agentcontrol.TaskRetryRequest{
+				ID:              task.ID,
+				Workflow:        agentcontrol.WorkflowSpawnTeam,
+				Status:          string(TaskStatusReady),
+				ExpectedVersion: task.Version,
+				FencingToken:    task.FencingToken,
+			})
+		}
+		if reclaimErr != nil {
+			if errors.Is(reclaimErr, errTaskLeaseNotExpired) {
+				continue
+			}
+			return nil, reclaimErr
+		}
 		reclaimed = append(reclaimed, LeaseReclaim{
 			Task:             task,
 			PreviousAssignee: previousAssignee,
 		})
-		if dryRun {
-			continue
-		}
-		if _, err := registry.RetryAgentControlTask(ctx, agentcontrol.TaskRetryRequest{
-			ID:              task.ID,
-			Workflow:        agentcontrol.WorkflowSpawnTeam,
-			Status:          string(TaskStatusReady),
-			ExpectedVersion: task.Version,
-			FencingToken:    task.FencingToken,
-		}); err != nil {
-			return nil, err
-		}
-		if previousAssignee != "" {
-			_ = m.Store.UpdateTeammateState(ctx, previousAssignee, TeammateStateIdle)
-		}
 		if m.Mailbox != nil {
 			body := fmt.Sprintf("Reclaim grace elapsed for task %s. Returned to the ready queue for re-assignment.", summarizeTaskTitle(task))
 			_, _ = m.Mailbox.Send(ctx, MailMessage{

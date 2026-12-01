@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,7 +225,10 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	require.True(t, sqliteColumnExists(t, store.db, "team_definition_versions", "resolved_workflow_json"))
 	var latestMigration int
 	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&latestMigration))
-	require.Equal(t, 34, latestMigration)
+	require.Equal(t, 39, latestMigration)
+	require.True(t, sqliteTableExists(t, store.db, "team_run_budget_state"))
+	require.True(t, sqliteTableExists(t, store.db, "team_run_usage"))
+	require.True(t, sqliteTableExists(t, store.db, "team_run_artifacts"))
 	var activeStatus, archivedStatus string
 	var activePublishedVersion, archivedPublishedVersion sql.NullInt64
 	require.NoError(t, store.db.QueryRowContext(ctx, `
@@ -503,6 +507,109 @@ func TestSQLiteStoreClaimTaskDoesNotRequireLegacyTaskMirror(t *testing.T) {
 	require.Len(t, records, 1)
 	assert.Equal(t, "planner-session", records[0].SessionID)
 	assert.Equal(t, agentcontrol.TeamTeammatePath(teamID, "planner", "Planner", "planner-session"), records[0].Path)
+}
+
+func TestSQLiteStoreClaimTaskKeepsSessionReservedDuringReclaimGrace(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamA, err := store.CreateTeam(ctx, Team{ID: "team-claim-session-a"})
+	require.NoError(t, err)
+	teamB, err := store.CreateTeam(ctx, Team{ID: "team-claim-session-b"})
+	require.NoError(t, err)
+	for _, mate := range []Teammate{
+		{ID: "mate-a", TeamID: teamA, SessionID: "session-shared", State: TeammateStateIdle},
+		{ID: "mate-b", TeamID: teamB, SessionID: "session-shared", State: TeammateStateIdle},
+	} {
+		_, err = store.UpsertTeammate(ctx, mate)
+		require.NoError(t, err)
+	}
+	taskA, err := store.CreateAgentControlTaskRecord(ctx, Task{
+		ID: "task-claim-session-a", TeamID: teamA, Status: TaskStatusReady,
+	})
+	require.NoError(t, err)
+	taskB, err := store.CreateAgentControlTaskRecord(ctx, Task{
+		ID: "task-claim-session-b", TeamID: teamB, Status: TaskStatusReady,
+	})
+	require.NoError(t, err)
+
+	claimed, err := store.ClaimTask(ctx, taskA, "mate-a", time.Now().UTC().Add(5*time.Minute), 0)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	active, err := store.GetTask(ctx, taskA)
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(
+		ctx, taskA, time.Now().UTC().Add(-time.Minute), active.FencingToken,
+	))
+	require.NoError(t, store.UpdateTaskStatusWithFencing(ctx, taskA, TaskStatusReclaimPending, "", active.FencingToken))
+
+	claimed, err = store.ClaimTask(ctx, taskB, "mate-b", time.Now().UTC().Add(5*time.Minute), 0)
+	require.NoError(t, err)
+	require.False(t, claimed, "a different Team cannot reuse the runtime session before reclaim grace expires")
+	queued, err := store.GetTask(ctx, taskB)
+	require.NoError(t, err)
+	require.NotNil(t, queued)
+	require.Equal(t, TaskStatusReady, queued.Status)
+}
+
+func TestSQLiteStoreConcurrentClaimsShareOneRuntimeSession(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{ID: "team-claim-session-concurrent"})
+	require.NoError(t, err)
+	for _, mate := range []Teammate{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+	} {
+		_, err = store.UpsertTeammate(ctx, mate)
+		require.NoError(t, err)
+	}
+	taskA, err := store.CreateAgentControlTaskRecord(ctx, Task{
+		ID: "task-claim-concurrent-a", TeamID: teamID, Status: TaskStatusReady,
+	})
+	require.NoError(t, err)
+	taskB, err := store.CreateAgentControlTaskRecord(ctx, Task{
+		ID: "task-claim-concurrent-b", TeamID: teamID, Status: TaskStatusReady,
+	})
+	require.NoError(t, err)
+
+	type claimResult struct {
+		claimed bool
+		err     error
+	}
+	start := make(chan struct{})
+	results := make(chan claimResult, 2)
+	var workers sync.WaitGroup
+	for _, candidate := range []struct {
+		taskID   string
+		assignee string
+	}{
+		{taskID: taskA, assignee: "mate-a"},
+		{taskID: taskB, assignee: "mate-b"},
+	} {
+		workers.Add(1)
+		go func(candidate struct {
+			taskID   string
+			assignee string
+		}) {
+			defer workers.Done()
+			<-start
+			claimed, claimErr := store.ClaimTask(ctx, candidate.taskID, candidate.assignee, time.Now().UTC().Add(5*time.Minute), 0)
+			results <- claimResult{claimed: claimed, err: claimErr}
+		}(candidate)
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+
+	claimedCount := 0
+	for result := range results {
+		require.NoError(t, result.err)
+		if result.claimed {
+			claimedCount++
+		}
+	}
+	require.Equal(t, 1, claimedCount, "one atomic claim must win for a shared runtime session")
 }
 
 func TestSQLiteStoreWithImmediateTxRollsBackOnError(t *testing.T) {
@@ -817,6 +924,79 @@ func TestSQLiteStoreMailboxProjectionStatus(t *testing.T) {
 	require.Equal(t, agentcontrol.MailboxProjectionModeTransactional, status.Mode)
 	require.True(t, status.Transactional)
 	require.Equal(t, "global_registry_attachable", status.Reason)
+}
+
+func TestPopulateTeamExecutionPromptSnapshotHandlesClosedStore(t *testing.T) {
+	store := newTestStore(t)
+	require.NoError(t, store.Close())
+
+	err := store.populateTeamExecutionPromptSnapshot(context.Background(), &Team{ID: "team-closed"})
+	require.ErrorContains(t, err, "team store is closed")
+}
+
+func TestSQLiteStoreReadAfterCloseBeforeFirstOpenReturnsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "never-opened-team.sqlite")
+	store, err := NewSQLiteStore(&StoreConfig{Path: path})
+	require.NoError(t, err)
+	require.False(t, store.Opened())
+	require.NoError(t, store.Close())
+
+	team, err := store.GetTeam(context.Background(), "team-missing")
+	require.ErrorContains(t, err, "team store is closed")
+	require.Nil(t, team)
+	run, err := store.GetTeamRun(context.Background(), "owner-a", "run-missing")
+	require.ErrorContains(t, err, "team store is closed")
+	require.Nil(t, run)
+	mate, err := store.GetTeammate(context.Background(), "mate-missing")
+	require.ErrorContains(t, err, "team store is closed")
+	require.Nil(t, mate)
+	task, err := store.GetTask(context.Background(), "task-missing")
+	require.ErrorContains(t, err, "team store is closed")
+	require.Nil(t, task)
+	require.False(t, store.Opened())
+	_, err = os.Stat(path)
+	require.True(t, os.IsNotExist(err), "reading a closed lazy store must not create its database")
+}
+
+func TestSQLiteStoreOperationsAreSafeWhileStoreCloses(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{ID: "team-close-race"})
+	require.NoError(t, err)
+	mateID, err := store.UpsertTeammate(ctx, Teammate{ID: "mate-close-race", TeamID: teamID})
+	require.NoError(t, err)
+
+	const readerCount = 12
+	start := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(readerCount)
+	for range readerCount {
+		go func() {
+			defer readers.Done()
+			<-start
+			for range 20 {
+				_, _ = store.GetTeam(ctx, teamID)
+				_, _ = store.GetTeammate(ctx, mateID)
+				_, _ = store.GetTask(ctx, "task-missing")
+				_, _ = store.GetTeamRun(ctx, "owner-a", "run-missing")
+				_, _ = store.ListTeamRuns(ctx, "owner-a", "workspace-a", 10)
+				_ = store.UpdateTeammateState(ctx, mateID, TeammateStateIdle)
+				_ = store.UpdateTeammateHeartbeat(ctx, mateID, time.Now().UTC())
+				_ = store.ReleasePathClaimsByTask(ctx, "task-missing")
+				_ = store.RenewPathClaimsByTask(ctx, "task-missing", time.Now().UTC().Add(time.Minute))
+				_, _ = store.DeleteExpiredPathClaims(ctx, teamID, time.Now().UTC())
+				_, _ = store.PreflightTeamRun(ctx, TeamRunPreflightRequest{
+					OwnerID:     "owner-a",
+					WorkspaceID: "workspace-a",
+					RunID:       "run-missing",
+				})
+			}
+		}()
+	}
+	close(start)
+	require.NoError(t, store.Close())
+	readers.Wait()
+	require.False(t, store.Opened())
 }
 
 func TestSQLiteStoreTaskSignalsPersistSequenceAndWake(t *testing.T) {

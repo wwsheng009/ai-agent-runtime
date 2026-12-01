@@ -303,6 +303,14 @@ func (h *Handler) StartTeamRun(w http.ResponseWriter, r *http.Request) {
 		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_NOT_FOUND", "Team Run not found", "not_found", false)
 		return
 	}
+	if artifactStore, ok := productStore.(team.TeamRunArtifactStore); ok && artifactStore != nil &&
+		artifactStore.TeamRunArtifactStorageEnabled() {
+		// Start performs the bounded retention sweep promised by the artifact
+		// lifecycle. A sweep failure must not block Run execution.
+		_, _ = artifactStore.SweepExpiredTeamRunArtifacts(
+			r.Context(), identity.OwnerID, identity.WorkspaceID, team.TeamRunArtifactDefaultPruneLimit,
+		)
+	}
 	requestID := teamProductRequestID(w, r)
 	run, err := starter.StartTeamRun(r.Context(), team.TeamRunStartRequest{
 		OwnerID:         identity.OwnerID,
@@ -440,6 +448,20 @@ func (h *Handler) PreviewTeamRunPrompt(w http.ResponseWriter, r *http.Request) {
 		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_NOT_FOUND", "Team Run not found", "not_found", false)
 		return
 	}
+	if strings.TrimSpace(run.ExecutionSnapshotID) != "" {
+		if editor, ok := store.(team.TeamRunPlanEditor); ok && editor != nil {
+			snapshot, snapshotErr := editor.GetTeamRunExecutionSnapshot(r.Context(), identity.OwnerID, identity.WorkspaceID, run.ID)
+			if snapshotErr != nil {
+				writeTeamProductStoreError(w, r, snapshotErr)
+				return
+			}
+			if snapshot != nil {
+				run.Snapshot = snapshot.Snapshot
+				run.SnapshotChecksum = snapshot.Checksum
+				run.SnapshotSchema = snapshot.SchemaVersion
+			}
+		}
+	}
 	preview, err := team.PreviewTeamRunPrompt(*run, request.MemberID, request.TaskID)
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
@@ -468,6 +490,14 @@ func teamRunSessionLivenessCapability(store team.TeamDefinitionRunStore) string 
 	return "supported"
 }
 
+func teamRunRoutePreviewCapability(store team.TeamDefinitionRunStore) string {
+	reporter, ok := store.(team.TeamRunRoutePreviewReporter)
+	if !ok || !reporter.TeamRunRoutePreviewEnabled() {
+		return "unsupported"
+	}
+	return "supported"
+}
+
 func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 	runExecution := "unsupported"
 	if _, ok := store.(team.TeamRunStarter); ok {
@@ -478,7 +508,43 @@ func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]st
 		runPreflight = "supported"
 	}
 	runPromptPreview := "supported"
+	runPlanRead := "unsupported"
+	runPlanEdit := "unsupported"
+	snapshotFreeze := "unsupported"
+	if _, ok := store.(team.TeamRunPlanEditor); ok {
+		runPlanRead = "supported"
+		runPlanEdit = "supported"
+		snapshotFreeze = "supported"
+	}
+	runPause, runResume, runCancel, runRetry, runReplan, attemptLineage := "unsupported", "unsupported", "unsupported", "unsupported", "unsupported", "unsupported"
+	if _, ok := store.(team.TeamRunController); ok {
+		runPause, runResume, runCancel = "supported", "supported", "supported"
+		runRetry, runReplan, attemptLineage = "supported", "supported", "supported"
+	}
+	runEventCursor, runHistory := "unsupported", "unsupported"
+	if reporter, ok := store.(team.TeamRunEventHistoryReporter); ok && reporter.TeamRunEventsEnabled() {
+		runEventCursor, runHistory = "supported", "supported"
+	}
+	gateRead, gateRuntime, reviewGate, boundedFixCycle := "unsupported", "unsupported", "unsupported", "unsupported"
+	if _, ok := store.(team.TeamRunGateReader); ok {
+		gateRead = "supported"
+		_, applies := store.(team.TeamReviewGateApplier)
+		_, fails := store.(team.TeamReviewGateFailureApplier)
+		if applies && fails {
+			gateRuntime, reviewGate, boundedFixCycle = "supported", "supported", "supported"
+		}
+	}
+	budgetHardStop := "unsupported"
+	if _, ok := store.(team.TeamRunBudgetStore); ok {
+		budgetHardStop = "supported"
+	}
+	artifactDownload, artifactRetention := teamRunArtifactCapabilities(store)
 	workerSessionLiveness := teamRunSessionLivenessCapability(store)
+	routePreview := teamRunRoutePreviewCapability(store)
+	definitionArchive := "unsupported"
+	if _, ok := store.(team.TeamDefinitionArchiver); ok {
+		definitionArchive = "supported"
+	}
 	blueprintValidation := "unsupported"
 	blueprintPublish := "unsupported"
 	blueprintVersionRead := "unsupported"
@@ -489,7 +555,9 @@ func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]st
 	}
 	return map[string]string{
 		"definition_read":         "supported",
+		"definition_create":       "supported",
 		"definition_update":       "supported",
+		"definition_archive":      definitionArchive,
 		"definition_validate":     blueprintValidation,
 		"definition_publish":      blueprintPublish,
 		"definition_version_read": blueprintVersionRead,
@@ -497,20 +565,27 @@ func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]st
 		"run_execution":           runExecution,
 		"run_preflight":           runPreflight,
 		"run_prompt_preview":      runPromptPreview,
-		"run_route_preview":       "unsupported",
-		"run_event_cursor":        "unsupported",
-		"run_history":             "unsupported",
-		"run_retry":               "unsupported",
-		"run_replan":              "unsupported",
-		"run_pause":               "unsupported",
-		"run_resume":              "unsupported",
-		"run_cancel":              "unsupported",
+		"run_plan_read":           runPlanRead,
+		"run_plan_edit":           runPlanEdit,
+		"snapshot_freeze":         snapshotFreeze,
+		"run_route_preview":       routePreview,
+		"run_event_cursor":        runEventCursor,
+		"run_history":             runHistory,
+		"run_retry":               runRetry,
+		"run_replan":              runReplan,
+		"run_pause":               runPause,
+		"run_resume":              runResume,
+		"run_cancel":              runCancel,
 		"worker_session_liveness": workerSessionLiveness,
-		"budget_hard_stop":        "unsupported",
-		"event_stream":            "unsupported",
-		"artifact_download":       "unsupported",
-		"artifact_retention":      "unsupported",
-		"attempt_lineage":         "unsupported",
+		"budget_hard_stop":        budgetHardStop,
+		"event_stream":            runEventCursor,
+		"artifact_download":       artifactDownload,
+		"artifact_retention":      artifactRetention,
+		"attempt_lineage":         attemptLineage,
+		"gate_read":               gateRead,
+		"gate_runtime":            gateRuntime,
+		"review_gate":             reviewGate,
+		"bounded_fix_cycle":       boundedFixCycle,
 	}
 }
 
@@ -524,29 +599,76 @@ func teamRunCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 		runPreflight = "supported"
 	}
 	runPromptPreview := "supported"
+	runPlanRead := "unsupported"
+	runPlanEdit := "unsupported"
+	snapshotFreeze := "unsupported"
+	if _, ok := store.(team.TeamRunPlanEditor); ok {
+		runPlanRead = "supported"
+		runPlanEdit = "supported"
+		snapshotFreeze = "supported"
+	}
+	runPause, runResume, runCancel, runRetry, runReplan, attemptLineage := "unsupported", "unsupported", "unsupported", "unsupported", "unsupported", "unsupported"
+	if _, ok := store.(team.TeamRunController); ok {
+		runPause, runResume, runCancel = "supported", "supported", "supported"
+		runRetry, runReplan, attemptLineage = "supported", "supported", "supported"
+	}
+	runEventCursor, runHistory := "unsupported", "unsupported"
+	if reporter, ok := store.(team.TeamRunEventHistoryReporter); ok && reporter.TeamRunEventsEnabled() {
+		runEventCursor, runHistory = "supported", "supported"
+	}
+	gateRead, gateRuntime, reviewGate, boundedFixCycle := "unsupported", "unsupported", "unsupported", "unsupported"
+	if _, ok := store.(team.TeamRunGateReader); ok {
+		gateRead = "supported"
+		_, applies := store.(team.TeamReviewGateApplier)
+		_, fails := store.(team.TeamReviewGateFailureApplier)
+		if applies && fails {
+			gateRuntime, reviewGate, boundedFixCycle = "supported", "supported", "supported"
+		}
+	}
+	budgetHardStop := "unsupported"
+	if _, ok := store.(team.TeamRunBudgetStore); ok {
+		budgetHardStop = "supported"
+	}
+	artifactDownload, artifactRetention := teamRunArtifactCapabilities(store)
 	workerSessionLiveness := teamRunSessionLivenessCapability(store)
+	routePreview := teamRunRoutePreviewCapability(store)
 	return map[string]string{
 		"run_draft_read":          "supported",
 		"run_draft_list":          "supported",
 		"run_draft_create":        "supported",
 		"run_preflight":           runPreflight,
 		"run_prompt_preview":      runPromptPreview,
-		"run_route_preview":       "unsupported",
-		"run_event_cursor":        "unsupported",
-		"run_history":             "unsupported",
+		"run_plan_read":           runPlanRead,
+		"run_plan_edit":           runPlanEdit,
+		"snapshot_freeze":         snapshotFreeze,
+		"run_route_preview":       routePreview,
+		"run_event_cursor":        runEventCursor,
+		"run_history":             runHistory,
 		"run_start":               runStart,
-		"run_retry":               "unsupported",
-		"run_replan":              "unsupported",
-		"run_pause":               "unsupported",
-		"run_resume":              "unsupported",
-		"run_cancel":              "unsupported",
+		"run_retry":               runRetry,
+		"run_replan":              runReplan,
+		"run_pause":               runPause,
+		"run_resume":              runResume,
+		"run_cancel":              runCancel,
 		"worker_session_liveness": workerSessionLiveness,
-		"budget_hard_stop":        "unsupported",
-		"event_stream":            "unsupported",
-		"artifact_download":       "unsupported",
-		"artifact_retention":      "unsupported",
-		"attempt_lineage":         "unsupported",
+		"budget_hard_stop":        budgetHardStop,
+		"event_stream":            runEventCursor,
+		"artifact_download":       artifactDownload,
+		"artifact_retention":      artifactRetention,
+		"attempt_lineage":         attemptLineage,
+		"gate_read":               gateRead,
+		"gate_runtime":            gateRuntime,
+		"review_gate":             reviewGate,
+		"bounded_fix_cycle":       boundedFixCycle,
 	}
+}
+
+func teamRunArtifactCapabilities(store team.TeamDefinitionRunStore) (download, retention string) {
+	artifactStore, ok := store.(team.TeamRunArtifactStore)
+	if !ok || artifactStore == nil || !artifactStore.TeamRunArtifactStorageEnabled() {
+		return "unsupported", "unsupported"
+	}
+	return "supported", "supported"
 }
 
 func (h *Handler) requireTeamProductIdentity(w http.ResponseWriter, r *http.Request) (teamProductIdentity, bool) {
@@ -615,7 +737,17 @@ func (h *Handler) teamProductStore(w http.ResponseWriter, r *http.Request) (team
 			"Team Definition/Run resources are unavailable", "unavailable", true)
 		return nil, false
 	}
+	h.configureTeamRunRoutePreview(store)
 	return productStore, true
+}
+
+func (h *Handler) configureTeamRunRoutePreview(store team.Store) {
+	if h == nil || store == nil {
+		return
+	}
+	if routePreviewStore, ok := store.(team.TeamRunRoutePreviewConfigurer); ok && routePreviewStore != nil {
+		routePreviewStore.SetTeamRunRouteResolver(h.newTeamTaskRouteResolver())
+	}
 }
 
 func decodeTeamProductJSON(w http.ResponseWriter, r *http.Request, target interface{}) bool {
@@ -774,6 +906,14 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_DEFINITION_ARCHIVED", "Team Definition is archived", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamRunIdempotencyConflict):
 		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamRunPlanIdempotencyConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_PLAN_IDEMPOTENCY_CONFLICT", "Plan Idempotency-Key was already used with a different request", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamRunOperationIdempotencyConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_OPERATION_IDEMPOTENCY_CONFLICT", "Lifecycle Idempotency-Key was already used with a different request", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamRunNotEditable):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_NOT_EDITABLE", "Only a draft Team Run can change its plan", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamRunExecutionSnapshotNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_EXECUTION_SNAPSHOT_NOT_FOUND", "Team Run execution snapshot not found", "not_found", false)
 	case stderrors.Is(err, team.ErrTeamRunNotFound):
 		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_NOT_FOUND", "Team Run not found", "not_found", false)
 	case stderrors.Is(err, team.ErrTeamRunNotDeletable):
@@ -811,6 +951,31 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 		} else {
 			writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_PREFLIGHT_BLOCKED", "Team Run preflight has blockers", "conflict", false)
 		}
+	case stderrors.Is(err, team.ErrTeamRunArtifactNotFound):
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_RUN_ARTIFACT_NOT_FOUND", "Team Run artifact not found", "not_found", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactDeleted):
+		writeTeamProductError(w, r, http.StatusGone, "TEAM_RUN_ARTIFACT_DELETED", "Team Run artifact has been deleted", "gone", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactExpired):
+		writeTeamProductError(w, r, http.StatusGone, "TEAM_RUN_ARTIFACT_EXPIRED", "Team Run artifact retention has expired", "gone", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactContentUnavailable):
+		writeTeamProductError(w, r, http.StatusGone, "TEAM_RUN_ARTIFACT_CONTENT_UNAVAILABLE", "Team Run artifact content is unavailable", "gone", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactTooLarge):
+		writeTeamProductError(w, r, http.StatusRequestEntityTooLarge, "TEAM_RUN_ARTIFACT_TOO_LARGE", err.Error(), "validation", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactQuotaExceeded):
+		writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_RUN_ARTIFACT_QUOTA_EXCEEDED", err.Error(), "validation", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactIdempotencyConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_ARTIFACT_IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with different artifact content or metadata", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactStorageUnavailable):
+		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_ARTIFACT_STORAGE_UNAVAILABLE", "Team Run artifact storage is unavailable", "unavailable", true)
+	case stderrors.Is(err, team.ErrTeamRunArtifactStorageKeyInvalid):
+		writeTeamProductError(w, r, http.StatusInternalServerError, "TEAM_RUN_ARTIFACT_INTEGRITY_FAILED", "Team Run artifact storage metadata is invalid", "integrity", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactIntegrityFailed):
+		writeTeamProductError(w, r, http.StatusGone, "TEAM_RUN_ARTIFACT_INTEGRITY_FAILED", "Team Run artifact content failed its integrity check", "integrity", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactInvalid):
+		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_ARTIFACT_INVALID", err.Error(), "validation", false)
+	case stderrors.Is(err, team.ErrTeamRunArtifactsPresent):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_RUN_ARTIFACTS_PRESENT",
+			"Delete active artifacts before deleting the Team Run draft", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamResourceInvalid):
 		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_PRODUCT_INVALID", err.Error(), "validation", false)
 	default:

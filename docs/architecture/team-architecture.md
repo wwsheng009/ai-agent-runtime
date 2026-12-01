@@ -7,12 +7,12 @@
 
 ## 0. 一句话结论
 
-当前 Team 已经不是“只有设计稿”的功能：Team 数据模型、SQLite 存储、orchestrator、supervisor、task graph、mailbox、path claim、lease/fencing、teammate runner、Team 专用工具和 Runtime API 都已存在，并完成过端到端执行验证。
+当前 Team 已经不是“只有设计稿”的功能：Team 数据模型、SQLite 存储、orchestrator、supervisor、task graph、mailbox、path claim、lease/fencing、teammate runner、Team 专用工具和 Runtime API 都已存在，并有历史端到端执行验证；本轮重点补充了 Plan-derived Run、Prompt composition 和 Store 竞态边界的代码核对。
 
 但 Team 的“产品完整度”仍低于“内核完整度”，两者之间还有明显差距：
 
 - **内核已可用**：可以创建 Team、绑定 teammate session、建立任务依赖、调度 task、回写结构化 outcome、生成终态与 final summary。
-- **产品层部分闭环**：Definition/Run、preflight、start、terminal projection、Run draft 删除和 Definition archive 已可用；pause/resume/cancel/retry/replan、独立 Run 事件流、artifact/attempt lineage 等仍未实现。
+- **产品层部分闭环**：Profile/Workflow registry、Blueprint publish、Plan revision、Run preflight/start、terminal projection、Run draft 删除、Definition archive、pause/resume/cancel/retry/replan、独立 Run 事件流、attempt lineage、Review Gate、Product Run budget hard-stop 和 Run artifact lifecycle 已有后端/API/client 实现；Run 页已接入 Plan JSON 编辑、lifecycle controls、事件时间线/SSE 降级、budget meter、artifact panel、gate panel 和 attempt 链；Workflow editor/facade 与 Blueprint editor 主路径也已接入并完成聚焦验证。剩余缺口主要在浏览器 E2E、字段级 Plan graph editor、Composer 和 Team Memory。
 - **默认本地部署有运行前提**：server 模式默认不落盘；没有显式 durable Team/AgentControl store 时，`team_spawn` 会返回 `blocked_no_executor`，而不是假装已经启动。这是有意的失败关闭，不是“Team 内核不可用”。
 - **Team 与普通 subagent 是两种不同产品模式**：前者是持久化协作单元，后者是父会话派发的有界 child session；两者不能被 `team_wait` / `subagent_wait` 或 teammate ID / child session ID 互相替代。
 
@@ -40,7 +40,11 @@ Team 体系里最容易混淆的是“Team”、“Team Run”、“legacy Team�
 
 | 对象 | 产品含义 | 当前持久化 | 当前权威来源 |
 | --- | --- | --- | --- |
-| `TeamDefinition` | 可复用的 Team 配置/模板；不等于一次执行 | `team_definitions` | 产品 API |
+| `TeamDefinition` | 可编辑的 Team Blueprint 定义记录；不等于一次执行 | `team_definitions` | 产品 API |
+| `TeamDefinitionVersion` | 已发布的不可变 Blueprint revision；发布时解析 Profile/Workflow | `team_definition_versions` | 发布 revision |
+| `TeamProfile` / `TeamProfileVersion` | 可复用的 teammate 角色/策略配置及其不可变版本 | `team_profiles` / `team_profile_versions` | Profile registry |
+| `TeamWorkflow` / `TeamWorkflowVersion` | 阶段、任务模板、gate 和 limits 的工作流配置及其不可变版本 | `team_workflows` / `team_workflow_versions` | Workflow registry |
+| `TeamPlan` / `TeamPlanRevision` | 从已发布 Blueprint 编译出的任务图及其不可变 revision | `team_plans` / `team_plan_revisions` | Plan registry；revision 是 Run 输入 |
 | `TeamRun` | 一次 Run 的不可变配置快照 + 生命周期投影 | `team_runs` | 产品 API；终态由 legacy Team 投影 |
 | `Team`（legacy Team） | 实际执行中的 Team 记录：状态、lead、并发上限 | `teams` | **当前执行真相** |
 | `Teammate` | Team 内的逻辑成员；`session_id` 是执行容器绑定 | `teammates` | Team store |
@@ -58,9 +62,10 @@ Team 体系里最容易混淆的是“Team”、“Team Run”、“legacy Team�
 
 ```text
 TeamDefinition
-    └─ TeamRun draft（不可变 snapshot）
+    └─ TeamRun draft（working snapshot + append-only plan edits）
             └─ StartTeamRun
-                    └─ 投影为 legacy Team + teammates + tasks
+                    └─ execution snapshot freeze
+                            └─ 投影为 legacy Team + teammates + tasks
                             └─ 现有 orchestrator / runner / AgentControl task graph 执行
                                     └─ 终态回写 TeamRun（projection）
 ```
@@ -71,6 +76,26 @@ TeamDefinition
 2. **`team_spawn` 的 `run_id` 是兼容别名**。`team_spawn` 返回的 `team_id` 和 `run_id` 当前相同，`compatibility_mode` 为 `legacy_team_view`；它不是独立的产品 Run 资源。
 
 产品 API 的 `team_runs` 读模型与 legacy Team 执行状态之间通过 `TeamRunLifecycleProjector` 同步终态；在迁移完成前，legacy Team 仍是执行权威。
+
+### 2.2 Blueprint、Profile、Plan 与 Run 的冻结边界
+
+这四类产品对象不是同一个层级，冻结发生在不同阶段：
+
+1. **Blueprint（`TeamDefinition`）** 是产品配置的 schema 来源。发布时，`TeamDefinitionVersion` 将成员的稳定 `MemberKey`、Profile 的已发布版本/配置/hash，以及可选 Workflow 的已发布版本/配置/hash 一起解析并冻结；之后 Profile 或 Workflow registry 的修改不会改变这个 published revision。
+2. **Plan** 从指定的 published Blueprint revision 编译出结构化任务图。`TeamPlanRevision` 保存 Blueprint revision 元数据、resolved Profiles、resolved Workflow、canonical Plan config 和 content hash；它不保存 runtime session，也不承担执行 lease/attempt。
+3. **Plan-derived Run** 创建时必须指定 `PlanID + PlanRevision`。Run 只读取该 immutable revision，并把 Plan-owned 的 tasks、dependencies、gates、role assignments 和 plan metadata 投影进 working snapshot；请求仍负责提供 runtime member/session binding 以及其他 runtime-owned 字段。
+4. **Draft plan edit** 通过 `GET/POST/PUT /team-runs/{id}/plan` 在 CAS + idempotency 下追加 `team_run_plan_edits`，只允许 draft；用户可绑定/编译 Plan 或提交经过验证的 `TeamPlanConfig`。
+5. **StartTeamRun** 在事务内把 working snapshot 冻结为不可变 `team_run_execution_snapshots`，再执行 preflight 和 runtime session 等外部状态检查，之后生成 legacy Team、Teammate 和 Task。稳定 `MemberKey` 是 frozen Profile 与 Run member 的连接点；如果旧 snapshot 没有可用的 MemberKey/Profile 映射，则保留 legacy/inline 兼容行为，并不会假装 Profile 已被冻结。
+
+因此，当前实现的关系是：
+
+```text
+Profile / Workflow
+    └─ published Blueprint revision（解析并冻结）
+            └─ compiled Plan revision（任务图 + 来源快照）
+                    └─ Plan-derived Run snapshot（再加 runtime bindings）
+                            └─ legacy Team projection / execution
+```
 
 ## 3. 总体架构
 
@@ -86,7 +111,8 @@ flowchart TB
   subgraph Control["控制面"]
     Auth["身份与 workspace 边界"]
     Preflight["preflight / readiness"]
-    Snapshot["TeamDefinition / TeamRun snapshot"]
+    Catalog["Profile / Workflow / Plan registries<br/>published revisions"]
+    Snapshot["Blueprint / Plan / TeamRun snapshots"]
     Supervisor["Team Supervisor<br/>scan / restart backoff / owner"]
     Lifecycle["Lifecycle service<br/>desired teams / stop / settle"]
   end
@@ -109,12 +135,13 @@ flowchart TB
 
   subgraph Persistence["持久化"]
     TeamStore["Team store<br/>teams / teammates / tasks / events"]
-    ProductStore["Team product tables<br/>definitions / runs"]
+    ProductStore["Team product tables<br/>profiles / workflows / definitions / plans / runs"]
     AgentRegistry["AgentControl identity registry"]
   end
 
   Tool --> TeamStore
   API --> Auth --> Preflight --> Snapshot --> TeamStore
+  Catalog --> Snapshot
   Web --> API
   TUI --> Tool
   Lifecycle --> Supervisor --> Orchestrator
@@ -156,6 +183,17 @@ Team 的入口不是单一入口，而是同一执行内核的多个 host：
 | Web `Runtime Teams` / `Team Studio` | 只读/操作 UI | 目录、详情、roster、任务、事件、mailbox、path claims、结果、预检、Run 监控 |
 | `aicli chat` | 本地 actor host | 在 CLI 进程内运行同一套 Team store/orchestrator/lifecycle |
 
+Runtime API 的产品资源端点当前实际按以下边界注册（`/api/runtime` 前缀省略）：
+
+| 资源 | 主要端点 | 语义 |
+| --- | --- | --- |
+| Definition / Blueprint | `/team-definitions`、`/{id}/validate`、`/{id}/publish`、`/{id}/versions/{version}` | Definition 是 Blueprint 配置入口；`publish` 生成不可变 Blueprint revision；DELETE 是 archive |
+| Profile | `/team-profiles`、`/{id}/versions`、`/{id}/publish`、`/{id}/archive`、`/{id}/clone` | Profile registry、版本发布、归档和克隆；DELETE 也走归档语义 |
+| Workflow | `/team-workflows`、`/{id}/versions`、`/{id}/publish`、`/{id}/archive`、`/{id}/clone` | Workflow registry 与不可变版本；被 Blueprint 发布时解析 |
+| Plan | `/team-plans`、`/{id}/revisions`、`/{id}/revisions/{revision}` | 从已发布 Blueprint 编译 Plan；revision 是 Run 的 immutable 输入 |
+| Product Run | `/team-runs`、`/{id}/plan`、`/{id}/preflight`、`/{id}/prompt-preview`、`/{id}/start`、`/{id}/pause|resume|cancel|retry|replan`、`/{id}/events[/stream]`、`/{id}/attempts` | 创建 draft、draft plan edit、只读预检、snapshot prompt preview、幂等 start/freeze、受控 lifecycle、event cursor/SSE、attempt lineage；只有 draft 可删除 |
+| Legacy Team | `/teams`、`/teams/{id}/*` | 现有执行控制面；其删除与 Product Run 删除是两套独立语义 |
+
 旧工具名 `spawn_team`、`wait_team` 等仍作为兼容拼写存在；当前规范名是 `team_spawn`、`team_wait`。
 
 ## 4. 执行链
@@ -183,9 +221,10 @@ Team 的入口不是单一入口，而是同一执行内核的多个 host：
 
 ```text
 POST /team-definitions
-  → POST /team-runs（形成不可变 snapshot，状态 draft）
+  → POST /team-runs（形成 working snapshot，状态 draft）
+  → GET/POST/PUT /team-runs/{id}/plan（可选 plan review/edit，CAS）
   → GET /team-runs/{id}/preflight（服务端权威 readiness）
-  → POST /team-runs/{id}/start（幂等 + expected_version）
+  → POST /team-runs/{id}/start（幂等 + expected_version + execution snapshot freeze）
   → 投影为 legacy Team / teammates / tasks
   → 现有 orchestrator 执行
   → terminal 事件回写 TeamRun（status/phase/summary_state）
@@ -194,9 +233,15 @@ POST /team-definitions
 当前实现包含：
 
 - Definition 的 owner/workspace 边界、版本冲突、归档。
-- Run snapshot 的 canonical JSON、checksum、版本、幂等键。
+- Working snapshot 的 canonical JSON、checksum、版本、幂等键；Draft plan edit 写入 append-only `team_run_plan_edits`。
+- Plan-derived Run 额外保存 `PlanID`、`PlanRevision`、`PlanRevisionID`、`PlanContentHash`、Blueprint revision metadata、`PlanConfig`、`ResolvedProfiles` 和 `ResolvedWorkflow`；这些字段与 executable task graph 一起由 snapshot checksum 保护。
+- Runtime config 不能覆盖 Plan-owned 的 `tasks`、`dependencies`、`gates`、`role_assignments`、`plan_config`、`plan_id`、`plan_revision`。Start/preview/执行会从 pinned Plan 重建并校验 executable task graph，而不是重新读取当前 mutable Plan/Profile/Workflow registry。
+- Draft 期间 effective Team/Profile/Run settings 写入 snapshot；concurrency/writers 投影到 legacy limits，retry cap 和 mailbox broadcast 已在 legacy control API 校验。
+- Start 时生成不可变 `team_run_execution_snapshots`；Start 后 plan edit 返回 `TEAM_RUN_NOT_EDITABLE`。
+- Pause/resume/cancel/retry/replan 使用 `team_run_operations`、CAS 和 idempotency；retry/replan 创建新的 Draft attempt，不修改旧 execution snapshot。
+- Product Run event cursor 读取 legacy Team events；新增 SSE stream 和 attempt lineage API。
 - Start 前重复执行 preflight，阻塞时返回 `TEAM_RUN_PREFLIGHT_BLOCKED`，不会消耗 Run。
-- session liveness：若 teammate 绑定的 session 已不存在，preflight/start 直接报 `teammate_session_missing`，避免先消耗 Run 再失败。
+- session liveness：在 product runtime wiring 为 store 安装 session existence checker 时，若 teammate 绑定的 session 已不存在，preflight/start 直接报 `teammate_session_missing`，避免先消耗 Run 再失败；未安装 checker 的兼容 store 不应宣称这一能力。
 - Start operation ID 的持久化与重放，便于丢响应后恢复同一操作。
 - 终态投影到 `team_runs`；summary state 独立于 terminal state。
 - Definition 的 DELETE 语义是 archive；Run 只有未启动的 draft 可以删除，非 draft 由 store 拒绝。
@@ -234,6 +279,8 @@ POST /team-definitions
 - 监听心跳/租约续期。
 - 将 session 输出解析为结构化 outcome；若 worker 已通过 `team_task_report` 回写，则直接恢复该结果，避免双写。
 
+对于拥有稳定 frozen Profile 映射的 Plan-derived Run，prompt 的主体来自 Run snapshot：`PreviewTeamRunPrompt` 与 `TeammateRunner.StartTask` 共用 `composeTeamRunPromptFromSnapshot` / `ComposeTeamPrompt`，因此预览和实际执行的 Team/Profile/Task composition 保持同源。实际执行只在 snapshot prompt 之后追加 mailbox digest、Team context、route 和 outcome 约束等 runtime 协作上下文；这些追加内容不能覆盖 snapshot 中的 task spec、read/write paths 或 frozen Profile。Legacy Team、inline Run，以及没有稳定 `MemberKey` 的旧 Plan snapshot 保留历史 fallback，不能把它们描述成同样的 frozen Profile 行为。
+
 ### 4.5 `team_wait`：观察窗口，不是执行超时
 
 `team_wait` 基于 Team 持久化事件游标和任务账本：
@@ -254,6 +301,14 @@ POST /team-definitions
 - 向 mailbox 和 runtime event bus 发布终态事件；
 - 通过 Team event replay 让 Web/TUI 的状态面板可见。
 
+删除语义需要区分三个资源：
+
+| 操作 | 当前行为 | 历史数据 |
+| --- | --- | --- |
+| `DELETE /team-definitions/{id}` | archive：写入 `archived_at` 并标记 `archived` | 保留 Definition 和 published revisions，保证历史 Run 引用仍可解析 |
+| `DELETE /team-runs/{id}` | 仅删除尚未启动且仍为 `draft` 的 Run；started/terminal Run 返回不可删除 | 保留已开始 Run 作为执行记录 |
+| `DELETE /teams/{id}` | legacy Team store 的独立删除/控制操作 | 不等同于 Product Run 删除；Product Run 的 projection/lifecycle 语义不由此端点替代 |
+
 ## 5. 持久化、并发与一致性
 
 ### 5.1 Store 与数据面
@@ -270,6 +325,8 @@ POST /team-definitions
 - 终态 summary 相关字段/事件。
 
 `AgentControlTaskRegistry` 是 Team task 与 AgentControl task graph 的适配层；当前 SQLite Team store 中的 `agent_control_task_records` 是任务主数据。AgentControl 的 agent identity registry 是另一条控制面，可由独立 store 承载。
+
+Store 生命周期也属于一致性边界：path-backed SQLite store 构造时可以不打开数据库；首次需要读取已有文件或执行写操作时才打开并迁移，memory/DSN-backed store 则在构造时打开。对一个尚不存在的 path-backed 文件，`ensureForRead()` 可以返回空结果而不创建文件；首次写入才创建并初始化。常规操作先取得稳定的 `dbHandle()`，因此不会直接和可变的 `SQLiteStore.db` 指针竞争；`Close()` 将 store 标记为 closed 并关闭 `*sql.DB`，之后的新操作失败。`database/sql` 允许 `Close()` 与已取得本地 handle 的操作并发，不会产生 store 指针数据竞争，但正在执行或尚未提交的操作仍可能因关闭而返回错误；这不等于 `Close()` 会取消或回滚业务意图。
 
 ### 5.2 durable store 是 Team 可执行性的前提
 
@@ -299,6 +356,8 @@ POST /team-definitions
 | Preflight | 任务、依赖、cycle、assignee、session、path claim、route 的服务端只读检查 |
 | Terminal reconciliation | 统一判定 done/failed/partial/canceled，并生成 summary |
 
+注意：上表的 `Preflight` 同时覆盖两种层次。legacy Team 的 `PreflightService` 与 Product Run 都可在 route resolver 可用时生成 route preview；Product Run 将冻结 Run snapshot 投影为 Team/task/member 输入，并由 Runtime API 注入现有 resolver，不修改 Run snapshot/status。该 resolver 仍读取当前 Runtime 路由配置、session defaults 和 provider catalog，因此结果是 preflight 时点的路由预览，不是 Start 时的 route reservation；配置变化后执行可能重新解析。Product Run 对“绑定 session 是否仍存在”的检查是另一项可选能力：只有 store 装有 session existence checker 时才执行，并由 capability 动态报告。
+
 ## 6. 实施状态
 
 ### 6.1 状态定义
@@ -310,11 +369,32 @@ POST /team-definitions
 | ⚠️ 条件可用 | 代码存在，但依赖显式配置、宿主重启或特定运行环境 |
 | ⛔ 未实现 | 当前在能力表中明确 `unsupported`，或没有可调用 surface |
 
-### 6.2 能力矩阵
+### 6.2 用户可见主线收敛矩阵
+
+> 本表是当前唯一的 Team 产品功能缺口收敛矩阵。历史 review、Wave
+> plan、GAP 编号和 Gate 只作为证据/来源引用，不再各自产生一条待办；
+> 同一用户可见能力只在本表保留一个归属。浏览器 E2E、发布门禁、生产运维
+> 和全量回归证据统一标为验证/运营项，不计入产品功能缺口数量。
+
+| 用户可见主线 | 状态 | 唯一未闭环行为 / 归并范围 |
+| --- | --- | --- |
+| Team Definition / Blueprint + Workflow 编辑、校验、发布 | 🟡 主路径已实现 | `team_blueprint*`、`team_workflow*` 与前端 editor/facade 已覆盖 CRUD、CAS、引用校验、publish/archive；旧 Blueprint editor 缺失登记、GAP-G（archive/delete）不再计数。没有 clone/compose 路由是明确 API 边界；浏览器 E2E 归证据项。 |
+| 确定性 Plan → Run draft → Plan edit → Preflight / Prompt Preview → Start freeze | ✅ 主路径已实现 | `team_plan*`、`team_run_plan*`、`team_run_start.go` 已接通 revision pinning、CAS、working/execution snapshot。JSON editor 不是字段级 graph editor，但不等于 Plan 功能缺失；`planner_compile` 仍不是 AI planner。 |
+| Run 执行、控制、事件与尝试链 | ✅ API/domain/client/UI 主路径已实现 | start、pause/resume/cancel/retry/replan、event cursor/SSE、attempt lineage、timeline 已接通；旧 GAP-F 与 GAP-9.x 中的 lifecycle/events/attempt unsupported 清单已过期；没有单独 `/history` 聚合端点不另计缺口。 |
+| Run 可执行性与并发正确性 | 🟡 条件能力；调度串行缺口已收敛 | Product Run `worker_session_liveness` 只有在可查询 SessionManager/storage 存在时才 supported；无依赖时明确 unsupported/unknown，读取错误 fail-closed。`run_route_preview` 已由 Runtime API 将冻结 snapshot projection 接入现有 resolver，返回逐 task route 明细且不修改 Run；resolver 未配置的兼容 store 仍 unsupported，且结果读取 preflight 时点的 Runtime routing config/session defaults/catalog，不保证配置变化后 Start 仍选同一路由。GAP-E 已由 orchestrator session-aware 选择与 SQLite 原子 claim guard 收敛：同 session 的任务在 `running` / `reclaim_pending` 期间保持串行，不同 session 仍可并行。 |
+| Review Gate、Budget、Artifact | 🟡 主路径已实现，边界待收敛 | Gate verdict/bounded rework、budget dispatch/runner 限制、artifact upload/download/prune 已有；reviewer 身份认证、并行预算短暂超调、后台 retention ticker/worker token 属边界扩展，不拆成多条重复功能缺口；E2E 归证据项。 |
+| AI Team Composer / Product AI planner | 🟡 仅契约切片；产品能力未实现 | `team_composer_contract.go` 已提供严格 proposal envelope、规范化/hash/finding 校验和 tool-free `ComposerSession` 边界；但 Composer adapter、proposal/compose HTTP surface、保存确认闭环与 Product planner 的 LLM 生成/审核仍不存在。legacy `LeadPlanner`、确定性 Plan compile 不算该能力。合并所有 Composer/planner/lead-mode 历史登记为一条。 |
+| Team-scoped Memory 消费 | ⛔ 未实现 | 现有 memory engine、project/session scope、Task `TeamID` 事件不等于 Team read/write/approval/revoke/retrieval → prompt injection；只登记这一条主线，不拆 Memory engine、UX、retrieval。 |
+| 浏览器 E2E、发布/生产运维、全量回归 | ⚪ 验证/运营缺口，不是产品功能 | E2E、Release Gate、默认 durable store、真实运行实例和 host lifecycle 收敛不计入产品功能缺口数量。 |
+
+### 6.2.1 能力与证据索引（不计数）
 
 | 能力 | 状态 | 当前证据/说明 |
 | --- | --- | --- |
-| Team 领域模型、Store、SQLite migrations | ✅ | `backend/internal/team/`；`go test ./internal/team` 通过 |
+| Team 领域模型、Store、SQLite migrations | ✅ | `backend/internal/team/`；本轮已通过 targeted team tests、race 子集和 `go vet ./internal/team`；未据此声称全仓库回归通过 |
+| Blueprint → Profile/Workflow → Plan revision → Run snapshot 冻结链 | ✅ | `team_blueprint*`、`team_plan*`、`team_run_plan*`；覆盖 pinned revision、MemberKey、content hash、Plan-owned 字段和 snapshot tamper rejection |
+| Prompt preview 与 Teammate 执行的 snapshot composition 一致性 | ✅ | `team_run_prompt_preview.go`、`team_run_execution_prompt.go`、`teammate_runner.go`；preview/execution 共用 composition，legacy/inline 保留 fallback |
+| SQLite lazy open、read-before-create 与 Close 竞态 | ✅ | `sqlite_store.go`；`ensureForRead`、`dbHandle`、`openOnce/openMu/closed`，并有 targeted race 验证 |
 | legacy Team/Teammate/Task HTTP 控制面 | ✅ | `backend/internal/api/runtimeapi/team_handlers.go` 注册 team/task/dependency/mailbox/path claim 路由 |
 | Orchestrator、ready/claim/依赖/回收 | ✅ | `orchestrator.go`、`lease.go`、`agent_task_registry.go` |
 | Team Supervisor、owner lease、重启退避 | ✅ | `internal/teamsupervisor`、`runtimehost/team_owner.go`、`runtimeapi/team_lifecycle.go` |
@@ -324,36 +404,77 @@ POST /team-definitions
 | Path claims、lease/fencing、reclaim | ✅ | `path_claims.go`、`lease.go`、`lease_fencing_test.go` |
 | Team 专用工具面 | ✅ | `team_spawn`、`team_wait`、`team_send`、`team_mailbox`、`team_task_spec`、`team_task_context`、`team_task_report`、`team_task_block` |
 | `team_spawn` 执行侧 preflight | ✅ | 当前工作树 `ExecutorProbe`；不可用返回 `blocked_no_executor` / `preflight.status=failed` |
-| Team Definition / Run draft / preflight / start | 🟡 | 主要路径可用；终态投影、删除、幂等和 session liveness 已接入；完整 Run 生命周期未闭环 |
-| 产品 Run 暂停/恢复/取消/重试/重规划 | ⛔ | `teamRunCapabilities` 自报 `run_pause/resume/cancel/retry/replan=unsupported` |
-| 独立 Run 事件流/历史 | ⛔ | `run_event_cursor`、`run_history`、`event_stream` 为 `unsupported`；legacy Team 事件可 polling |
-| Route preview（产品 Run） | ⛔ | `run_route_preview=unsupported`；legacy preflight 在注入 resolver 时可做 route preview |
-| Artifact download/retention、attempt lineage | ⛔ | 产品能力表明确 `unsupported`；task 有 `result_ref` 但未形成通用 artifact 生命周期 |
-| Budget hard stop | ⛔ | 字段/能力未闭环，产品能力表 `unsupported` |
-| Web Team UI | 🟡 | 目录、详情、roster、task queue、timeline、mailbox、path claims、summary、preflight、Run 监控和 Team Studio 已存在；浏览器的完整多成员/多阶段 E2E 仍需补证 |
+| Profile/Workflow registry、Blueprint publish、Plan revision、Run draft/plan edit/preflight/start freeze | ✅ | 主路径可用；终态投影、draft 删除、plan edit、execution snapshot freeze 和幂等已接入；Product Run 的 session existence 仅在 checker 已连接且存在可查询 SessionManager/storage 时声明 `worker_session_liveness=supported`，否则能力为 `unsupported`、检查保持 unknown 不阻断；legacy Team preflight 与该 Product Run 检查分层 |
+| 产品 Run 暂停/恢复/取消/重试/重规划 | ✅（API/domain/client/UI） | `team_run_operations` + `team_run_lifecycle_sqlite.go`；retry/replan 创建新 Draft attempt；前端 `team-run-controls.tsx` 按状态与 capability 展示 pause/resume/cancel/retry/replan，携带 CAS、幂等键、冲突刷新和 retry/replan 新 Draft 跳转；组件测试覆盖 capability 门控与错误 |
+| Run 事件流/历史 | 🟡（API/domain/client/UI） | event cursor、SSE stream、attempt lineage APIs；前端 `runtime-team-run-timeline.tsx` 使用游标读取，SSE 可用时优先流式追加，断线/能力缺失时回退轮询；没有独立 `/history` 聚合端点，`run_history` 当前与事件游标/attempt 读取同源 |
+| Review Gate / 结构化 verdict / bounded rework | 🟡（API/domain/client/UI） | migration 37 `team_run_gates`；`team_plan.go` 生成独立 `review_gate` task 并校验 reviewer 独立性；`task_outcome_contract.go` 接收 verdict/findings/evidence；`team_run_gate_sqlite.go` 实现 approved/blocked/changes_requested、review task 无 verdict 失败、fix 失败/依赖失败关闭 gate、fix/review cycle、max-fix 与 dynamic-task 上限；failed gate 会阻止全部 task done 被误报为 done；`GET /team-runs/{id}/gates`、前端 gate client/type 和只读 `runtime-team-run-gates-panel.tsx` 已接入；浏览器 E2E 和独立 reviewer 身份认证层仍未完成 |
+| Route preview（产品 Run） | 🟡 条件可用 | Runtime API 注入与 legacy Team 共用的 `TaskRouteResolver`；基于 Run snapshot projection 返回 capability、route/fallback/warning/error 明细，preflight 不改 Run snapshot/status。无 resolver 的兼容 store 仍 unsupported；这是时点预览，不会冻结/预留之后执行的路由。 |
+| Artifact download/retention | 🟡（后端/API/UI 主路径） | migration 39 `team_run_artifacts`；owner/workspace scoped upload/list/download/delete/prune；内容存 `<ArtifactRoot>/team-runs/<run_id>/<artifact_id>`，SHA-256/bytes/幂等 digest/retention tombstone 持久化；TaskOutcome `result_ref` 可绑定已登记 artifact；`GET /team-runs/{id}/artifacts`、download、DELETE、prune 和 Run UI artifact panel 已接入 | 内容根默认只从 file-backed Team store 派生，纯 memory/DSN-only 默认保持 `unsupported`；上传使用 owner/workspace 身份，未实现独立 worker upload token；retention 由 create/list/start/prune 的 bounded sweep 驱动，无后台 ticker；terminal Run 过期证据可清理，draft/active/paused Run 保留；浏览器 E2E 未执行 |
+| Attempt lineage | ✅（API/domain/UI） | retry/replan lineage + attempts API；task attempt 历史由 events 重建；前端 `runtime-team-run-attempts-panel.tsx` 展示 attempt 链、状态、phase、plan edit revision 和 execution snapshot 引用 |
+| Budget hard stop | 🟡（后端/API/UI 主路径） | migration 38 新增 `team_run_usage` / `team_run_budget_state`；token/tool/wall 上限来自冻结 effective settings；agent result → SessionResult → TaskRunResult 传播 usage/tool calls/duration；Orchestrator dispatch 前检查并失败未启动任务，Runner 注入剩余 token/tool/wall 与绝对 deadline；`GET /team-runs/{id}/budget` 和 `runtime-team-run-budget-panel.tsx` 展示 limits/used/remaining/exhausted；`team_run_budget_sqlite_test.go`、`team_run_budget_handlers_test.go`、Runner/agent/UI 测试覆盖 | 并行任务在耗尽前同时启动时，token/tool 聚合仍可能短暂超出上限；usage 仅在任务终态落账，不是逐 tool/token 的实时共享 meter；wall elapsed 当前从 Start 到 terminal/now 计算，包含 pause 时长；browser E2E 未执行 |
+| Web Team UI | 🟡 | 目录、详情、roster、task queue、timeline、mailbox、path claims、summary、preflight、Run 监控和 Team Studio 已存在；Run 监控已接入 route preview 明细、Plan JSON 编辑、lifecycle controls、事件时间线、budget meter、artifact panel、gate panel 和 attempt 链；Workflow editor/facade 主路径支持 create/update/publish/archive/clone，Blueprint editor 主路径支持 create/update/validate/publish/archive（没有 Blueprint clone/compose 路由）；两者均有 CAS、finding 定位和 capability 门控的聚焦覆盖；浏览器完整多成员/多阶段流程仍未验证。 |
 | 本地回环 Team 身份回退 | ✅ | 当前工作树 `team_authorization.go` + `team_authorization_local_identity_test.go`；远程仍 fail-closed |
 | 默认 server 配置直接运行 Team | ⚠️ | 仓库示例 `defaultPersistence: memory`；必须显式配置 durable Team/AgentControl 路径并重启宿主 |
-| 同一 session 并发执行多个 Team task | ⚠️ | 已知缺口 GAP-E；session actor 一次只能运行一个 turn，调度层尚未在 preflight 阶段统一告警/拆分 |
+| 同一 session 并发执行多个 Team task | ✅ | Orchestrator 按 session 去重选择，SQLite 普通与 path-claim 两条 claim 路径均在事务中阻止跨 teammate/跨 Team 重复 claim；`running` 和可续租的 `reclaim_pending` 都占用 session，不同 session 保持并行。Roster 中多个 teammate 绑定同一 session 仍由 preflight blocker 明确报出。 |
 | Chat 与 runtime-server 两套 host lifecycle 适配 | 🟡 | 核心 supervisor/orchestrator 共享，但 host adapter 与 desired-team/cleanup 逻辑仍有重复，需持续收敛 |
 
 ### 6.3 验证记录
 
-本轮在 `backend/` 下实际运行：
+本轮已执行的验证：
 
 | 命令 | 结果 |
 | --- | --- |
-| `go test ./internal/team -count=1` | ✅ ok（约 5.6s） |
-| `go test ./internal/toolbroker -run 'Team\|SpawnAgent\|Subagent' -count=1` | ✅ ok（约 2.1s） |
-| `go test ./internal/teamsupervisor ./internal/subagentbatch -count=1` | ✅ 两个包均 ok |
-| `go test ./internal/api/runtimeapi -run 'Team\|SessionAgent\|AgentControl' -count=1` | ⚠️ 3 个测试失败，均为“测试期待 `worker_session_liveness=unsupported`，实际已是 supported”；不是运行时代码崩溃 |
+| `go test ./internal/team -run 'TestTeamRunPlanFrozenProfileFeedsPreviewAndTeammateExecution|TestSQLiteStoreReadAfterCloseBeforeFirstOpenReturnsClosed|TestSQLiteStoreOperationsAreSafeWhileStoreCloses|TestPopulateTeamExecutionPromptSnapshotHandlesClosedStore' -count=1` | ✅ ok（约 0.36s） |
+| `go test -race ./internal/team -run 'TestSQLiteStore(ReadAfterCloseBeforeFirstOpenReturnsClosed|OperationsAreSafeWhileStoreCloses|PopulateTeamExecutionPromptSnapshotHandlesClosedStore)|TestTeamRunPlanFrozenProfileFeedsPreviewAndTeammateExecution' -count=1` | ✅ ok（约 2.55s） |
+| `go vet ./internal/team` | ✅ ok |
+| `go test ./internal/api/runtimeapi -count=1` | ✅ ok（约 312.9s） |
+| `go test ./internal/toolbroker -count=1` | ✅ ok（约 36.0s） |
+| `go test ./internal/team -count=1`（本轮新增 candidate/lifecycle/plan edit/effective settings） | ✅ ok（约 9.1s） |
+| `go test ./internal/api/runtimeapi -count=1`（本轮新增 plan/lifecycle/event/effective settings API） | ✅ ok（约 261.6s） |
+| `go test ./internal/team -run 'TestTeamRunGate|TestCompileTeamPlan|TestValidateTeamPlanJSON' -count=1` | ✅ ok（Review Gate state machine、review task compile、reviewer independence、limits） |
+| `go test ./internal/api/runtimeapi -run 'TestTeamRunGateAPI|TestTeamRunPlanAPI' -count=1` | ✅ ok（gate 只读 API、owner/workspace scope、capability） |
+| 本轮全量 `go test ./internal/api/runtimeapi -count=1` | ✅ 最终 ok（约 252.8s）；首次运行出现既有 `TestRecoverAgentChildCompletionsReplaysAndRebinds` 抖动，该测试单独重跑和随后全量重跑均通过，仍不能断言不存在 flaky test |
+| Frontend：本轮 targeted `team-run-plan` + `team-run-lifecycle`（含 gate client）共 9 个测试 | ✅ 通过；此前基线有 9 个 Team/API Vitest 文件、69 个测试通过 |
+| `go test ./internal/team ./internal/agent ./internal/chat -count=1`（budget usage / runner / terminal） | ✅ ok（约 10.2s / 20.5s / 36.2s） |
+| `go test ./internal/api/runtimeapi -count=1`（budget API + capability） | ✅ ok（约 251.0s） |
+| `go test ./internal/team -run 'TestTeamRun(PreflightBlocksMissingSession|StartRejectsMissingSession|PreflightAllowsLiveSession)' -count=1` | ✅ ok；覆盖 Product Run 缺失/存活 session 的 preflight 与 Start 边界 |
+| `go test -race ./internal/team -run 'TestTeamRun(PreflightBlocksMissingSession|StartRejectsMissingSession|PreflightAllowsLiveSession)' -count=1` | ✅ ok |
+| `go test ./internal/api/runtimeapi -run 'TeamProduct|TeamRun|SessionLiveness|Compatibility' -count=1` | ✅ ok；覆盖无 SessionManager/storage 时 capability 降级、可查询 storage 时 supported、读取错误 fail-closed |
+| `go vet ./internal/team ./internal/agent ./internal/chat ./internal/api/runtimeapi` | ✅ ok |
+| Frontend：`npm test -- --run src/api/runtime src/components/workspace/runtime-teams` | ✅ 62 个文件 / 565 个测试通过；新增 budget panel/client、Run controls、Plan JSON editor、timeline/SSE fallback、gate、attempt 测试 |
+| `node scripts/verify-frontend-i18n.ts` | ✅ i18n shape 校验通过（1150 个文件） |
+| `npx eslint <changed Team/Run files>` | ✅ 通过 |
+| `npm run build` | ✅ 通过；有 chunk-size / dynamic-import 警告 |
+| `go test ./internal/team -count=1`（Wave 6 artifact） | ✅ ok（约 9.9s）；覆盖 upload/download/idempotency/scope/size/quota/path containment/retention/tombstone/result_ref/reopen |
+| `go test ./internal/api/runtimeapi -count=1`（Wave 6 artifact） | ✅ ok（约 268.7s）；覆盖 artifact multipart API、download headers、scope、capability、DELETE/prune |
+| `go vet ./internal/team ./internal/api/runtimeapi`（Wave 6） | ✅ ok |
+| Frontend：`npm test -- --run src/api/runtime src/components/workspace/runtime-teams`（Wave 6） | ✅ 64 个文件 / 577 个测试通过；新增 artifact client + panel 测试 |
+| `node scripts/verify-frontend-i18n.ts`（Wave 6） | ✅ i18n shape 校验通过（1152 个文件） |
+| `npx eslint <changed artifact files>`（Wave 6） | ✅ 通过 |
+| `npm run build`（Wave 6） | ✅ 通过；保留既有 chunk-size / ineffective-dynamic-import 警告 |
+| `npm run verify:lines`（Wave 6 历史记录） | ❌ 当时仍有 9 个历史/既有 >500 非空行文件；新增 artifact panel/sections/utils/test 均低于 500 行。该结果已由后续 helper split/recheck 更新，不能作为当前工作树结果 |
 
-失败测试：
+此前 runtimeapi product preflight 中把“没有可路由任务”断言为
+`disabled` 的旧测试已同步到当前语义：没有可尝试的任务时为
+`not_requested`，resolver 明确禁用某个任务时才为 `disabled`。以上验证没有覆盖
+整个仓库，也没有重新执行浏览器完整 E2E，因此不能据此声称“全仓库/全链路全部通过”。
 
-- `TestTeamProductDefinitionAPIRequiresTrustedIdentityAndScopesResources`
-- `TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary`
-- `TestTeamProductRunStartAPIProjectsAndReplaysWithTrustedScope`
+当前工作树的后续复核结果（源码、测试与文档编辑均未覆盖整个仓库）：
 
-这是当前工作树中的**测试期望未同步**。产品能力从硬编码 `unsupported` 改为动态 `supported` 后，旧断言仍期望 `unsupported`。在声称“全量回归通过”之前，需要更新这些测试或明确保留 legacy 能力含义。
+| 命令 | 最近一次结果 |
+| --- | --- |
+| `go test ./internal/team ./internal/api/runtimeapi -count=1` | ✅ `internal/team`（12.767s）与 `internal/api/runtimeapi`（329.221s）均通过 |
+| `cd frontend && npm test -- --run src/api/runtime src/components/workspace/runtime-teams` | ✅ 74 个文件 / 605 个测试通过 |
+| `cd frontend && npx tsc -b --pretty false` | ✅ 通过 |
+| `cd frontend && npm run build` | ✅ 通过；保留既有 chunk-size / ineffective-dynamic-import 警告 |
+| `cd frontend && npm run lint:i18n` | ✅ 通过（scanned=1203，violations=0） |
+| `cd frontend && npm run verify:lines` | ✅ 通过（扫描 1772 个 `.ts/.tsx`，0 个超过 500 非空行） |
+| `cd frontend && npm run lint` | ✅ 退出码 0；ESLint 0 errors / 1 existing warning，后续 i18n、backup、max-lines、message-token 检查通过 |
+| `cd frontend && npm test -- --run src/components/workspace/runtime-teams/team-workflow-editor-state.test.ts src/components/workspace/runtime-teams/team-workflow-editor-panel.test.tsx` | ✅ 2 个文件 / 12 个测试通过（本轮 lint 修复后的回归） |
+| `git diff --check` | ✅ 通过；Git 仅提示一个现有 CRLF 文件将被规范化 |
+| `cd backend && go test ./internal/team -run 'Test(SQLiteStore(ClaimTaskKeepsSessionReservedDuringReclaimGrace|ConcurrentClaimsShareOneRuntimeSession|PathClaimsSerializeTasksSharingRuntimeSession|ClaimTaskWithPathClaims|ClaimTaskDoesNotRequireLegacyTaskMirror)|SQLiteOwnerFencedClaimChecksLeaseAtCommitBoundary|Orchestrator(Serializes|KeepsDistinct|ClaimReadyTasks)|PreflightDuplicateRuntimeSession)' -count=1` | ✅ ok；覆盖普通/path-claim 与 owner-fenced guard、并发 claim、reclaim grace、跨 Team 串行、不同 session 并行与 preflight |
+| `cd backend && go test -race ./internal/team -run 'Test(SQLiteStore(ClaimTaskKeepsSessionReservedDuringReclaimGrace|ConcurrentClaimsShareOneRuntimeSession|PathClaimsSerializeTasksSharingRuntimeSession)|Orchestrator(Serializes|KeepsDistinct))' -count=1` | ✅ ok；GAP-E targeted race 子集 |
+| `git diff --check -- backend/internal/team/orchestrator.go backend/internal/team/orchestrator_test.go backend/internal/team/preflight_test.go backend/internal/team/sqlite_store.go backend/internal/team/sqlite_store_test.go backend/internal/team/path_claims_test.go docs/architecture/team-architecture.md` | ✅ ok |
 
 此外，2026-11-26 的实测评审记录了以下端到端证据（本文未重新执行）：
 
@@ -363,18 +484,14 @@ POST /team-definitions
 - 同名 teammate 跨 Team 的静默迁移已改为 409 冲突（GAP-B 修复）。
 - Run draft 删除与 Definition archive 端点已补齐（GAP-G 修复）。
 
-### 6.4 当前主要缺口
+本轮未执行浏览器 E2E 或全仓库 Go 测试；frontend 全量 lint 已执行并以退出码 0
+完成，但仍有一个既有 hook dependency warning。
+此前记录的 `npm run verify:lines` 失败已被后续 session-agent helper split 和当前复核关闭；
+仍不能据此声称完成浏览器 E2E、全仓库 Go 测试或生产验证。
 
-| 优先级 | 缺口 | 影响 | 建议 |
-| --- | --- | --- | --- |
-| P0（运维） | server 默认无 durable Team/AgentControl store | `team_spawn` 能建记录但返回 `blocked_no_executor`，无法真正执行 | 显式配置独立 store path（避开 CLI 共享锁目录），重启宿主后核验 `team_store_in_memory=false`、`sources.agents.status=ok` |
-| P1 | 产品 Run 无事件流/cursor | 外部只能轮询 run 状态，无法观察 attempt/task 过程 | 复用 legacy Team event / AgentControl wake，先做 cursor polling，再考虑 SSE |
-| P1 | `run_pause/resume/cancel/retry/replan` 缺失 | 失败后只能新建 Run 或直接操作 legacy Team/task API | 先定义状态机与幂等动作契约，再开放 API/UI |
-| P1 | 同一 session 多 task（GAP-E） | 并发任务在 session 侧失败为 `session is busy (running)` | preflight 检测同一 session 被多个 active task 引用，给 warning 或强制串行 |
-| P1 | 两套 host lifecycle 适配 | Chat 与 Web/Server 的 desired-team、cleanup 语义可能漂移 | 抽出共享 lifecycle service，保留 host-specific hooks |
-| P2 | 产品 route preview、artifact、attempt lineage、budget hard stop | 产品能力表不完整，成本/产物不可追踪 | 逐项定义契约，不要只加 enum 或 UI 按钮 |
-| P2 | runtimeapi 测试期望滞后 | 3 个 Team 产品测试在当前工作树失败 | 同步断言到动态 capability，并在 CI 中覆盖 legacy vs product 能力边界 |
-| P2 | Web `?team_view` 深链、错误 envelope、状态术语 | 入口可达性和可分享性不足 | 产品化 UI 专项，不应由后端补文案兜底 |
+### 6.4 验证与运行边界（不计产品功能缺口）
+
+本节不再维护第二份缺口/优先级清单。浏览器 E2E、Release Gate、全量回归证据、默认 durable store 与生产部署属于验证或运行环境边界；它们不会增加 §6.2 的产品功能主线数量。GAP-E 的同 session 调度串行已在 §6.2 收敛；AI Team Composer/Product AI planner（已有纯契约切片，但运行时产品能力未闭环）与 Team-scoped Memory 仍是待实现的独立产品主线。
 
 ## 7. Team 与普通 subagent 的功能区别
 

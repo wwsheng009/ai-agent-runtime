@@ -66,7 +66,11 @@ func (s *SQLiteStore) GetTeamWorkflow(ctx context.Context, ownerID, workspaceID,
 	} else if skip {
 		return nil, nil
 	}
-	return loadTeamWorkflow(ctx, s.db, ownerID, workspaceID, workflowID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamWorkflow(ctx, db, ownerID, workspaceID, workflowID)
 }
 
 func (s *SQLiteStore) GetTeamWorkflowByKey(ctx context.Context, ownerID, workspaceID, workflowKey string) (*TeamWorkflow, error) {
@@ -90,7 +94,11 @@ func (s *SQLiteStore) GetTeamWorkflowByKey(ctx context.Context, ownerID, workspa
 	} else if skip {
 		return nil, nil
 	}
-	return loadTeamWorkflowByKey(ctx, s.db, ownerID, workspaceID, workflowKey)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamWorkflowByKey(ctx, db, ownerID, workspaceID, workflowKey)
 }
 
 func (s *SQLiteStore) ListTeamWorkflows(ctx context.Context, ownerID, workspaceID, status string, limit int) ([]TeamWorkflow, error) {
@@ -122,6 +130,10 @@ func (s *SQLiteStore) ListTeamWorkflows(ctx context.Context, ownerID, workspaceI
 	} else if skip {
 		return []TeamWorkflow{}, nil
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 	query := strings.Builder{}
 	query.WriteString(`
 		SELECT id, owner_id, workspace_id, workflow_key, name, description, status,
@@ -142,7 +154,7 @@ func (s *SQLiteStore) ListTeamWorkflows(ctx context.Context, ownerID, workspaceI
 		query.WriteString(" LIMIT ?")
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	rows, err := db.QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list Team Workflows: %w", err)
 	}
@@ -174,14 +186,18 @@ func (s *SQLiteStore) ListTeamWorkflowVersions(ctx context.Context, ownerID, wor
 	} else if skip {
 		return []TeamWorkflowVersion{}, nil
 	}
-	workflow, err := loadTeamWorkflow(ctx, s.db, ownerID, workspaceID, workflowID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	workflow, err := loadTeamWorkflow(ctx, db, ownerID, workspaceID, workflowID)
 	if err != nil {
 		return nil, err
 	}
 	if workflow == nil {
 		return nil, ErrTeamWorkflowNotFound
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		SELECT v.id, v.workflow_id, v.version, v.schema_version, v.workflow_json,
 			v.content_hash, v.created_by, v.created_at,
 			CASE WHEN w.published_version = v.version THEN 1 ELSE 0 END
@@ -224,14 +240,18 @@ func (s *SQLiteStore) GetTeamWorkflowVersion(ctx context.Context, ownerID, works
 	} else if skip {
 		return nil, ErrTeamWorkflowNotFound
 	}
-	workflow, err := loadTeamWorkflow(ctx, s.db, ownerID, workspaceID, workflowID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	workflow, err := loadTeamWorkflow(ctx, db, ownerID, workspaceID, workflowID)
 	if err != nil {
 		return nil, err
 	}
 	if workflow == nil {
 		return nil, ErrTeamWorkflowNotFound
 	}
-	return loadTeamWorkflowVersion(ctx, s.db, ownerID, workspaceID, workflowID, version)
+	return loadTeamWorkflowVersion(ctx, db, ownerID, workspaceID, workflowID, version)
 }
 
 func (s *SQLiteStore) UpdateTeamWorkflow(ctx context.Context, request TeamWorkflowUpdateRequest) (*TeamWorkflow, error) {

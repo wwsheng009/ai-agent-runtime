@@ -863,3 +863,54 @@ func TestSQLiteTeamRunStartConcurrentCallsCreateOneProjection(t *testing.T) {
 	}
 	require.Equal(t, 1, startEvents)
 }
+
+func TestSQLiteTeamRunPreflightUsesInstalledRouteResolver(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	store.SetTeamRunRouteResolver(preflightRouteResolverFunc(func(_ context.Context, request TaskRouteRequest) (*TaskRouteResolution, error) {
+		require.Equal(t, "worker-session", request.SessionID)
+		require.Equal(t, "work", request.Task.Title)
+		return &TaskRouteResolution{
+			Route: &TaskExecutionRoute{
+				Provider:        "preview-provider",
+				Model:           "preview-model",
+				ReasoningEffort: "medium",
+				Source:          "team-policy",
+			},
+		}, nil
+	}))
+	require.True(t, store.TeamRunRoutePreviewEnabled())
+
+	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+		OwnerID:     "owner-a",
+		WorkspaceID: "workspace-a",
+		Goal:        "preview the frozen task route",
+		Config: json.RawMessage(`{
+			"members":[{"id":"worker","session_id":"worker-session","state":"idle"}],
+			"tasks":[{"id":"task-1","title":"work","goal":"do work","assignee":"worker"}]
+		}`),
+		IdempotencyKey: "route-preview-draft",
+	})
+	require.NoError(t, err)
+
+	report, err := store.PreflightTeamRun(ctx, TeamRunPreflightRequest{
+		OwnerID:     "owner-a",
+		WorkspaceID: "workspace-a",
+		RunID:       run.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PreflightRouteCapabilityResolved, report.RoutePreviewCapability)
+	require.Len(t, report.RoutePreviews, 1)
+	require.NotNil(t, report.RoutePreviews[0].Route)
+	require.Equal(t, PreflightRouteCapabilityResolved, report.RoutePreviews[0].Capability)
+	require.Equal(t, "preview-provider", report.RoutePreviews[0].Route.Provider)
+	require.Equal(t, "preview-model", report.RoutePreviews[0].Route.Model)
+	require.Equal(t, "medium", report.RoutePreviews[0].Route.ReasoningEffort)
+	require.Equal(t, "team-policy", report.RoutePreviews[0].Route.Source)
+
+	persisted, err := store.GetTeamRun(ctx, "owner-a", run.ID)
+	require.NoError(t, err)
+	require.Equal(t, run.SnapshotChecksum, persisted.SnapshotChecksum)
+	require.Equal(t, TeamRunStatusDraft, persisted.Status)
+	require.Empty(t, persisted.LegacyTeamID)
+}

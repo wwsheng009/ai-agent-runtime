@@ -13,6 +13,8 @@ func TestReliabilityEvalTeamDependencyFailurePropagation(t *testing.T) {
 	store := newTestStore(t)
 	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
 	require.NoError(t, err)
+	foreignTeamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	require.NoError(t, err)
 	_, err = store.UpsertTeammate(ctx, Teammate{
 		ID: "mate-blocked", TeamID: teamID, State: TeammateStateBlocked,
 	})
@@ -34,6 +36,11 @@ func TestReliabilityEvalTeamDependencyFailurePropagation(t *testing.T) {
 	require.NoError(t, store.CreatePathClaims(ctx, []PathClaim{{
 		TeamID: teamID, TaskID: "task-grandchild", OwnerAgentID: assignee,
 		Path: "src/runtime.go", Mode: PathClaimWrite, LeaseUntil: time.Now().UTC().Add(time.Minute),
+	}}))
+	foreignLease := time.Now().UTC().Add(2 * time.Minute)
+	require.NoError(t, store.CreatePathClaims(ctx, []PathClaim{{
+		TeamID: foreignTeamID, TaskID: "task-grandchild", OwnerAgentID: "foreign-owner",
+		Path: "src/foreign-runtime.go", Mode: PathClaimWrite, LeaseUntil: foreignLease,
 	}}))
 
 	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
@@ -62,6 +69,10 @@ func TestReliabilityEvalTeamDependencyFailurePropagation(t *testing.T) {
 	claims, err := store.ListPathClaims(ctx, teamID)
 	require.NoError(t, err)
 	require.Empty(t, claims)
+	foreignClaims, err := store.ListPathClaims(ctx, foreignTeamID)
+	require.NoError(t, err)
+	require.Len(t, foreignClaims, 1)
+	require.WithinDuration(t, foreignLease, foreignClaims[0].LeaseUntil, time.Second)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{
 		TeamID: teamID, EventType: TaskDependencyFailedEvent,

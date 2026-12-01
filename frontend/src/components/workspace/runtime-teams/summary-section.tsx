@@ -98,6 +98,7 @@ export function TeamsSummarySection({
               ["profiles", "panels.teamsPanels.summary.profilesTab"],
               ["plans", "panels.teamsPanels.summary.plansTab"],
               ["workflows", "panels.teamsPanels.summary.workflowsTab"],
+              ["blueprints", "panels.teamsPanels.summary.blueprintsTab"],
             ] as const
           ).map(([view, labelKey]) => {
             const isActive = activeView === view;
@@ -121,6 +122,8 @@ export function TeamsSummarySection({
                               ? "border-accent-secondary-border bg-accent-secondary-soft text-accent-secondary"
                               : isActive && view === "workflows"
                                 ? "border-accent-teal/30 bg-accent-teal/10 text-accent-teal"
+                                : isActive && view === "blueprints"
+                                  ? "border-accent-primary-border bg-accent-primary-soft text-accent-primary"
                               : "border-border bg-surface-soft text-muted-foreground hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground",
                 )}
               >

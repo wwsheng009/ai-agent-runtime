@@ -2308,11 +2308,34 @@ async function handleRequest(req, res) {
     return;
   }
   if (path === "/api/runtime/teams" && req.method === "GET") {
-    writeJson(res, 200, { teams: [] });
+    writeJson(res, 200, {
+      teams: [],
+      count: 0,
+      limit: Number(url.searchParams.get("limit") ?? 6),
+    });
     return;
   }
-  if (path === "/api/runtime/teams/summary") {
-    writeJson(res, 200, { teams: [] });
+  if (path === "/api/runtime/teams/summary" && req.method === "GET") {
+    writeJson(res, 200, {
+      teams: [],
+      count: 0,
+      limit: Number(url.searchParams.get("limit") ?? 6),
+      light: url.searchParams.get("light") === "true",
+    });
+    return;
+  }
+  // Team Runs 的空目录仍返回完整列表契约。能力声明明确表示该 mock
+  // 只覆盖读取，不把未实现的 draft/create 或生命周期操作伪装成可用。
+  if (path === "/api/runtime/team-runs" && req.method === "GET") {
+    writeJson(res, 200, {
+      runs: [],
+      count: 0,
+      limit: Number(url.searchParams.get("limit") ?? 20),
+      capabilities: {
+        run_draft_list: "supported",
+        run_draft_create: "unsupported",
+      },
+    });
     return;
   }
   if (path === "/api/runtime/models") {

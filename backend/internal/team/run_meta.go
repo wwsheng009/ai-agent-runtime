@@ -1,6 +1,9 @@
 package team
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // TeamRunMeta contains team-specific execution context.
 type TeamRunMeta struct {
@@ -35,8 +38,13 @@ type RunMeta struct {
 	CompletionRequirement string `json:"completion_requirement,omitempty"`
 	// BudgetTokens is the per-run token budget. It overrides the durable session
 	// loop default for this run only; zero keeps the session/loop default.
-	BudgetTokens int          `json:"budget_tokens,omitempty"`
-	Team         *TeamRunMeta `json:"team,omitempty"`
+	BudgetTokens int `json:"budget_tokens,omitempty"`
+	// MaxToolCalls and MaxRunDuration are stricter per-run execution limits
+	// derived from the frozen Team Run budget. Zero keeps the session default.
+	MaxToolCalls   int           `json:"max_tool_calls,omitempty"`
+	MaxRunDuration time.Duration `json:"max_run_duration,omitempty"`
+	Deadline       *time.Time    `json:"deadline,omitempty"`
+	Team           *TeamRunMeta  `json:"team,omitempty"`
 }
 
 // Clone returns a defensive copy of TeamRunMeta.
@@ -59,8 +67,19 @@ func (m *RunMeta) Clone() *RunMeta {
 		PermissionMode:        m.PermissionMode,
 		CompletionRequirement: m.CompletionRequirement,
 		BudgetTokens:          m.BudgetTokens,
+		MaxToolCalls:          m.MaxToolCalls,
+		MaxRunDuration:        m.MaxRunDuration,
+		Deadline:              cloneRunMetaTime(m.Deadline),
 		Team:                  m.Team.Clone(),
 	}
+}
+
+func cloneRunMetaTime(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
 }
 
 // EffectiveCompletionRequirement returns the harness completion mode for a run.

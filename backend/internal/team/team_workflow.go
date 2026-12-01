@@ -89,9 +89,10 @@ type TeamWorkflowTaskTemplate struct {
 // evaluated as an expression; the validator accepts only the documented fixed
 // verdict predicates.
 type TeamWorkflowGate struct {
-	GateKey   string `json:"gate_key"`
-	Condition string `json:"condition"`
-	OnFail    string `json:"on_fail"`
+	GateKey      string `json:"gate_key"`
+	Condition    string `json:"condition"`
+	OnFail       string `json:"on_fail"`
+	ReviewerRole string `json:"reviewer_role,omitempty"`
 }
 
 type TeamWorkflowLimits struct {
@@ -324,6 +325,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 			gate.GateKey = strings.TrimSpace(gate.GateKey)
 			gate.Condition = strings.TrimSpace(gate.Condition)
 			gate.OnFail = strings.TrimSpace(gate.OnFail)
+			gate.ReviewerRole = strings.TrimSpace(gate.ReviewerRole)
 			if !teamBlueprintKeyPattern.MatchString(gate.GateKey) || len(gate.GateKey) > 64 {
 				add(base+".gate.gate_key", "invalid_gate_key", "must be a lowercase kebab-case key of at most 64 bytes")
 			} else if _, exists := gateKeys[gate.GateKey]; exists {
@@ -338,6 +340,10 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 			}
 			if gate.OnFail != "bounded_fix_cycle" {
 				add(base+".gate.on_fail", "unsupported_gate_action", "must be bounded_fix_cycle")
+			}
+			if gate.ReviewerRole != "" && gate.ReviewerRole != "lead" &&
+				(!teamBlueprintKeyPattern.MatchString(gate.ReviewerRole) || len(gate.ReviewerRole) > 64) {
+				add(base+".gate.reviewer_role", "invalid_reviewer_role", "must be lead or a lowercase kebab-case role slot key")
 			}
 		}
 	}

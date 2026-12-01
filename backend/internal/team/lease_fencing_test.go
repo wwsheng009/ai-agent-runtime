@@ -211,6 +211,155 @@ func TestRenewRejectsStaleFencingToken(t *testing.T) {
 	require.WithinDuration(t, renewed, *current.LeaseUntil, time.Second)
 }
 
+func TestReclaimPendingRenewalExtendsTaskAndPathClaimTogether(t *testing.T) {
+	ctx := context.Background()
+	store, teamID, taskID, first := setupFencedTask(t, true)
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(ctx, taskID, expired, first.FencingToken))
+
+	manager := NewLeaseManager(store, nil)
+	reclaimAt := time.Now().UTC()
+	_, err := manager.ReclaimExpiredTasks(ctx, teamID, reclaimAt, 0, false)
+	require.NoError(t, err)
+
+	current, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.Equal(t, TaskStatusReclaimPending, current.Status)
+	require.NotNil(t, current.LeaseUntil)
+	require.WithinDuration(t, reclaimAt, *current.LeaseUntil, time.Second)
+	claims, err := store.ListPathClaims(ctx, teamID)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	require.WithinDuration(t, *current.LeaseUntil, claims[0].LeaseUntil, time.Second)
+
+	renewedUntil := time.Now().UTC().Add(7 * time.Minute)
+	_, err = NewAgentControlTaskRegistry(store).RenewAgentControlTaskLease(ctx, agentcontrol.TaskLeaseRenewRequest{
+		ID:           taskID,
+		Workflow:     agentcontrol.WorkflowSpawnTeam,
+		LeaseUntil:   renewedUntil,
+		FencingToken: first.FencingToken,
+	})
+	require.NoError(t, err)
+
+	current, err = store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.NotNil(t, current.LeaseUntil)
+	require.WithinDuration(t, renewedUntil, *current.LeaseUntil, time.Second)
+	claims, err = store.ListPathClaims(ctx, teamID)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	require.WithinDuration(t, renewedUntil, claims[0].LeaseUntil, time.Second)
+}
+
+type renewBeforeReclaimListStore struct {
+	*SQLiteStore
+	taskID       string
+	fence        string
+	renewUntil   time.Time
+	listedStatus TaskStatus
+	renewed      bool
+}
+
+func (s *renewBeforeReclaimListStore) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
+	tasks, err := s.SQLiteStore.ListTasks(ctx, filter)
+	if err != nil || s.renewed {
+		return tasks, err
+	}
+	for _, status := range filter.Status {
+		if status != s.listedStatus {
+			continue
+		}
+		for _, task := range tasks {
+			if task.ID != s.taskID {
+				continue
+			}
+			if err := s.SQLiteStore.RenewTaskLeaseWithFencing(ctx, s.taskID, s.renewUntil, s.fence); err != nil {
+				return nil, err
+			}
+			s.renewed = true
+			break
+		}
+	}
+	return tasks, nil
+}
+
+func TestLeaseReclaimSweepTreatsConcurrentRenewalAsBenignMiss(t *testing.T) {
+	ctx := context.Background()
+	store, teamID, taskID, claim := setupFencedTask(t, false)
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(ctx, taskID, expired, claim.FencingToken))
+
+	renewedUntil := time.Now().UTC().Add(5 * time.Minute)
+	racingStore := &renewBeforeReclaimListStore{
+		SQLiteStore:  store,
+		taskID:       taskID,
+		fence:        claim.FencingToken,
+		renewUntil:   renewedUntil,
+		listedStatus: TaskStatusRunning,
+	}
+	manager := NewLeaseManager(racingStore, nil)
+	reclaimed, err := manager.ReclaimExpiredTasks(ctx, teamID, time.Now().UTC(), 0, false)
+	require.NoError(t, err, "a heartbeat that wins the reclaim CAS must not fail the sweep")
+	require.Empty(t, reclaimed)
+	require.True(t, racingStore.renewed)
+
+	current, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.Equal(t, TaskStatusRunning, current.Status)
+	require.NotNil(t, current.LeaseUntil)
+	require.WithinDuration(t, renewedUntil, *current.LeaseUntil, time.Second)
+	require.Equal(t, claim.FencingToken, current.FencingToken)
+}
+
+func TestLeaseGraceReclaimSweepHonorsRenewalAfterStaleRead(t *testing.T) {
+	ctx := context.Background()
+	store, teamID, taskID, claim := setupFencedTask(t, true)
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(ctx, taskID, expired, claim.FencingToken))
+
+	manager := NewLeaseManager(store, nil)
+	manager.ReclaimGrace = time.Minute
+	_, err := manager.ReclaimExpiredTasks(ctx, teamID, time.Now().UTC(), 0, false)
+	require.NoError(t, err)
+
+	pending, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.Equal(t, TaskStatusReclaimPending, pending.Status)
+	require.NotNil(t, pending.LeaseUntil)
+	graceExpiredAt := pending.LeaseUntil.Add(manager.ReclaimGrace + time.Second)
+	renewedUntil := time.Now().UTC().Add(5 * time.Minute)
+	racingStore := &renewBeforeReclaimListStore{
+		SQLiteStore:  store,
+		taskID:       taskID,
+		fence:        claim.FencingToken,
+		renewUntil:   renewedUntil,
+		listedStatus: TaskStatusReclaimPending,
+	}
+
+	reclaimed, err := NewLeaseManager(racingStore, nil).ReclaimExpiredTasks(
+		ctx, teamID, graceExpiredAt, 0, false,
+	)
+	require.NoError(t, err, "the grace-phase sweep must not reclaim a task renewed after its read")
+	require.Empty(t, reclaimed)
+	require.True(t, racingStore.renewed)
+
+	current, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	require.Equal(t, TaskStatusReclaimPending, current.Status)
+	require.NotNil(t, current.LeaseUntil)
+	require.WithinDuration(t, renewedUntil, *current.LeaseUntil, time.Second)
+	require.Equal(t, claim.FencingToken, current.FencingToken)
+	claims, err := store.ListPathClaims(ctx, teamID)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	require.WithinDuration(t, renewedUntil, claims[0].LeaseUntil, time.Second)
+}
+
 // TestTerminalStaleAttemptKeepsPathClaims verifies that rejecting a stale
 // terminal result also keeps path claims owned by the current attempt
 // (P4 item 4, acceptance: path claims are not released by stale attempts).
@@ -241,6 +390,115 @@ func TestTerminalStaleAttemptKeepsPathClaims(t *testing.T) {
 	require.Equal(t, len(claimsBefore), len(claimsAfter), "stale terminal result must not release path claims")
 	for _, claim := range claimsAfter {
 		require.Equal(t, *current.Assignee, claim.OwnerAgentID, "path claims must stay owned by the current attempt")
+	}
+}
+
+func TestSQLiteFencedLifecycleScopesPathClaimsByTaskTeam(t *testing.T) {
+	for _, action := range []string{"renew", "release", "retry", "block", "terminal"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := context.Background()
+			store := newTestStore(t)
+			teamA, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+			require.NoError(t, err)
+			teamB, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+			require.NoError(t, err)
+			_, err = store.UpsertTeammate(ctx, Teammate{
+				ID:        "scoped-mate",
+				TeamID:    teamA,
+				SessionID: "scoped-session",
+				State:     TeammateStateIdle,
+			})
+			require.NoError(t, err)
+
+			const taskID = "shared-path-task-id"
+			_, err = store.CreateTask(ctx, Task{
+				ID:         taskID,
+				TeamID:     teamA,
+				Title:      "scoped task",
+				Status:     TaskStatusReady,
+				WritePaths: []string{"team-a.txt"},
+			})
+			require.NoError(t, err)
+			foreignLease := time.Now().UTC().Add(2 * time.Minute)
+			require.NoError(t, store.CreatePathClaims(ctx, []PathClaim{{
+				TeamID:       teamB,
+				TaskID:       taskID,
+				OwnerAgentID: "foreign-owner",
+				Path:         "workspace/team-b.txt",
+				Mode:         PathClaimWrite,
+				LeaseUntil:   foreignLease,
+			}}))
+
+			task, err := store.GetTask(ctx, taskID)
+			require.NoError(t, err)
+			require.NotNil(t, task)
+			claimed, err := store.ClaimTaskWithPathClaims(
+				ctx, *task, "scoped-mate", time.Now().UTC().Add(5*time.Minute), "workspace",
+			)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			current, err := store.GetTask(ctx, taskID)
+			require.NoError(t, err)
+			require.NotNil(t, current)
+
+			registry := NewAgentControlTaskRegistry(store).WithClaims(NewPathClaimManager(store, "workspace"))
+			renewedUntil := time.Now().UTC().Add(9 * time.Minute)
+			switch action {
+			case "renew":
+				_, err = registry.RenewAgentControlTaskLease(ctx, agentcontrol.TaskLeaseRenewRequest{
+					ID:           taskID,
+					Workflow:     agentcontrol.WorkflowSpawnTeam,
+					LeaseUntil:   renewedUntil,
+					FencingToken: current.FencingToken,
+				})
+			case "release":
+				_, err = registry.ReleaseAgentControlTask(ctx, agentcontrol.TaskReleaseRequest{
+					ID:           taskID,
+					Workflow:     agentcontrol.WorkflowSpawnTeam,
+					Status:       string(TaskStatusReady),
+					FencingToken: current.FencingToken,
+				})
+			case "retry":
+				_, err = registry.RetryAgentControlTask(ctx, agentcontrol.TaskRetryRequest{
+					ID:           taskID,
+					Workflow:     agentcontrol.WorkflowSpawnTeam,
+					Status:       string(TaskStatusReady),
+					FencingToken: current.FencingToken,
+				})
+			case "block":
+				_, err = registry.BlockAgentControlTask(ctx, agentcontrol.TaskBlockRequest{
+					ID:           taskID,
+					Workflow:     agentcontrol.WorkflowSpawnTeam,
+					Summary:      "blocked",
+					FencingToken: current.FencingToken,
+				})
+			case "terminal":
+				_, err = registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
+					ID:           taskID,
+					Workflow:     agentcontrol.WorkflowSpawnTeam,
+					Status:       string(TaskStatusDone),
+					Summary:      "finished",
+					FencingToken: current.FencingToken,
+				})
+			}
+			require.NoError(t, err)
+
+			foreignClaims, err := store.ListPathClaims(ctx, teamB)
+			require.NoError(t, err)
+			require.Len(t, foreignClaims, 1,
+				"lifecycle mutations must not remove another team's claim sharing a task id")
+			require.WithinDuration(t, foreignLease, foreignClaims[0].LeaseUntil, time.Second,
+				"lifecycle mutations must not update another team's claim sharing a task id")
+
+			teamAClaims, err := store.ListPathClaims(ctx, teamA)
+			require.NoError(t, err)
+			if action == "renew" {
+				require.Len(t, teamAClaims, 1)
+				require.WithinDuration(t, renewedUntil, teamAClaims[0].LeaseUntil, time.Second)
+			} else {
+				require.Empty(t, teamAClaims)
+			}
+		})
 	}
 }
 

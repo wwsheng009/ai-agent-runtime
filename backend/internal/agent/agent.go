@@ -112,6 +112,7 @@ type Result struct {
 	Success      bool   `json:"success"`
 	Output       string `json:"output"`
 	Steps        int    `json:"steps"`
+	ToolCalls    int    `json:"tool_calls,omitempty"`
 	LimitReached bool   `json:"limit_reached,omitempty"`
 	// EpisodeID identifies the logical episode this run belongs to.
 	EpisodeID string `json:"episode_id,omitempty"`

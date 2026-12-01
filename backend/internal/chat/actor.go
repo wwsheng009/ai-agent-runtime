@@ -2781,7 +2781,24 @@ func cloneLoopConfigForRun(base *agent.LoopReActConfig, routeOverride *RunRouteO
 		}
 	}
 	if runMeta != nil && runMeta.BudgetTokens > 0 {
-		cfg.TurnBudgetTokens = runMeta.BudgetTokens
+		if hasBoundTeamTask(runMeta) {
+			cfg.TurnBudgetTokens = stricterRunLimit(cfg.TurnBudgetTokens, runMeta.BudgetTokens)
+		} else {
+			cfg.TurnBudgetTokens = runMeta.BudgetTokens
+		}
+	}
+	if runMeta != nil && runMeta.MaxToolCalls > 0 {
+		cfg.MaxToolCalls = stricterRunLimit(cfg.MaxToolCalls, runMeta.MaxToolCalls)
+	}
+	if runMeta != nil && runMeta.MaxRunDuration > 0 {
+		cfg.MaxRunDuration = stricterRunDuration(cfg.MaxRunDuration, runMeta.MaxRunDuration)
+	}
+	if runMeta != nil && runMeta.Deadline != nil && !runMeta.Deadline.IsZero() {
+		remaining := time.Until(*runMeta.Deadline)
+		if remaining <= 0 {
+			remaining = time.Millisecond
+		}
+		cfg.MaxRunDuration = stricterRunDuration(cfg.MaxRunDuration, remaining)
 	}
 	// complete_task is a Team task terminal protocol, not a reusable session
 	// default. A profile, persisted session, or lightweight subagent_spawn RunMeta
@@ -2797,6 +2814,26 @@ func cloneLoopConfigForRun(base *agent.LoopReActConfig, routeOverride *RunRouteO
 		}
 	}
 	return cfg
+}
+
+func stricterRunLimit(current, limit int) int {
+	if limit <= 0 {
+		return current
+	}
+	if current <= 0 || limit < current {
+		return limit
+	}
+	return current
+}
+
+func stricterRunDuration(current, limit time.Duration) time.Duration {
+	if limit <= 0 {
+		return current
+	}
+	if current <= 0 || limit < current {
+		return limit
+	}
+	return current
 }
 
 func hasBoundTeamTask(runMeta *team.RunMeta) bool {

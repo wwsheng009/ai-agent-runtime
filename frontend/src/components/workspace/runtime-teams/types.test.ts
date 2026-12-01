@@ -13,6 +13,7 @@ describe("resolveRuntimeTeamsView", () => {
     "profiles",
     "plans",
     "workflows",
+    "blueprints",
   ] as const)(
     "preserves an explicit %s view",
     (view) => {

@@ -102,6 +102,7 @@ func TestTeamWorkflowRegistryAPIIdentityScopeAndLifecycle(t *testing.T) {
 	require.Equal(t, team.TeamWorkflowStatusDraft, createdPayload.Workflow.Status)
 	require.Equal(t, int64(1), createdPayload.Workflow.LatestVersion)
 	require.Equal(t, int64(1), createdPayload.Version.Version)
+	require.Equal(t, "supported", createdPayload.Capabilities["workflow_create"])
 	require.Equal(t, "unsupported", createdPayload.Capabilities["planner_compile"])
 	require.Equal(t, "unsupported", createdPayload.Capabilities["gate_runtime"])
 	workflowID := createdPayload.Workflow.ID
@@ -120,12 +121,30 @@ func TestTeamWorkflowRegistryAPIIdentityScopeAndLifecycle(t *testing.T) {
 		"/api/runtime/team-workflows?owner_id=bob&workspace_id=workspace-b", "alice-workspace-a", "")
 	require.Equal(t, http.StatusOK, listAlice.Code, listAlice.Body.String())
 	var listAlicePayload struct {
-		Workflows []team.TeamWorkflow `json:"workflows"`
-		Count     int                 `json:"count"`
+		Workflows    []team.TeamWorkflow `json:"workflows"`
+		Count        int                 `json:"count"`
+		Capabilities map[string]string   `json:"capabilities"`
 	}
 	require.NoError(t, json.Unmarshal(listAlice.Body.Bytes(), &listAlicePayload))
 	require.Equal(t, 1, listAlicePayload.Count)
 	require.Equal(t, workflowID, listAlicePayload.Workflows[0].ID)
+	require.Equal(t, "supported", listAlicePayload.Capabilities["workflow_create"])
+	require.Equal(t, "supported", listAlicePayload.Capabilities["workflow_update"])
+	require.Equal(t, "supported", listAlicePayload.Capabilities["workflow_publish"])
+	require.Equal(t, "supported", listAlicePayload.Capabilities["workflow_archive"])
+	require.Equal(t, "supported", listAlicePayload.Capabilities["workflow_clone"])
+
+	details := doRequest(http.MethodGet, workflowPath, "alice-workspace-a", "")
+	require.Equal(t, http.StatusOK, details.Code, details.Body.String())
+	var detailsPayload struct {
+		Capabilities map[string]string `json:"capabilities"`
+	}
+	require.NoError(t, json.Unmarshal(details.Body.Bytes(), &detailsPayload))
+	require.Equal(t, "supported", detailsPayload.Capabilities["workflow_create"])
+	require.Equal(t, "supported", detailsPayload.Capabilities["workflow_update"])
+	require.Equal(t, "supported", detailsPayload.Capabilities["workflow_publish"])
+	require.Equal(t, "supported", detailsPayload.Capabilities["workflow_archive"])
+	require.Equal(t, "supported", detailsPayload.Capabilities["workflow_clone"])
 
 	foreignGet := doRequest(http.MethodGet, workflowPath, "alice-workspace-b", "")
 	require.Equal(t, http.StatusNotFound, foreignGet.Code, foreignGet.Body.String())

@@ -49,6 +49,48 @@ func TestSQLiteStoreDeleteExpiredPathClaims(t *testing.T) {
 	require.Equal(t, "task-active", claims[0].TaskID)
 }
 
+func TestSQLiteStoreExpiredActivePathClaimStillBlocksAnotherSession(t *testing.T) {
+	ctx := context.Background()
+	store, teamID, taskID, claim := setupFencedTask(t, true)
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(ctx, taskID, expired, claim.FencingToken))
+
+	deleted, err := store.DeleteExpiredPathClaims(ctx, teamID, time.Now().UTC())
+	require.NoError(t, err)
+	require.Zero(t, deleted, "an active task retains its path claim through reclaim grace")
+
+	otherTaskID, err := store.CreateTask(ctx, Task{
+		TeamID:     teamID,
+		Title:      "overlapping writer",
+		Status:     TaskStatusReady,
+		WritePaths: []string{"src/fenced.go"},
+	})
+	require.NoError(t, err)
+	otherTask, err := store.GetTask(ctx, otherTaskID)
+	require.NoError(t, err)
+	require.NotNil(t, otherTask)
+	claimed, err := store.ClaimTaskWithPathClaims(
+		ctx, *otherTask, "mate-b", time.Now().UTC().Add(5*time.Minute), "workspace",
+	)
+	require.NoError(t, err)
+	require.False(t, claimed, "an expired claim held by a running task still blocks overlapping writes")
+}
+
+func TestPathClaimManagerExpiredActiveClaimStillBlocksPreflight(t *testing.T) {
+	ctx := context.Background()
+	store, teamID, taskID, claim := setupFencedTask(t, true)
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(ctx, taskID, expired, claim.FencingToken))
+
+	ok, conflicts, err := NewPathClaimManager(store, "workspace").CanClaim(
+		ctx, teamID, nil, []string{"src/fenced.go"},
+	)
+	require.NoError(t, err)
+	require.False(t, ok, "preflight must retain an expired claim held by an active task")
+	require.NotEmpty(t, conflicts)
+	require.Equal(t, taskID, conflicts[0].ExistingTaskID)
+}
+
 func TestSQLiteStoreClaimTaskWithPathClaimsSuccess(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
@@ -95,6 +137,61 @@ func TestSQLiteStoreClaimTaskWithPathClaimsSuccess(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, mate)
 	require.Equal(t, TeammateStateBusy, mate.State)
+}
+
+func TestSQLiteStorePathClaimsSerializeTasksSharingRuntimeSession(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+	for _, mate := range []Teammate{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+	} {
+		_, err = store.UpsertTeammate(ctx, mate)
+		require.NoError(t, err)
+	}
+	taskA, err := store.CreateTask(ctx, Task{
+		TeamID: teamID, Title: "first task", Status: TaskStatusReady, WritePaths: []string{"src/a.txt"},
+	})
+	require.NoError(t, err)
+	taskB, err := store.CreateTask(ctx, Task{
+		TeamID: teamID, Title: "queued task", Status: TaskStatusReady, WritePaths: []string{"src/b.txt"},
+	})
+	require.NoError(t, err)
+	first, err := store.GetTask(ctx, taskA)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	second, err := store.GetTask(ctx, taskB)
+	require.NoError(t, err)
+	require.NotNil(t, second)
+
+	claimed, err := store.ClaimTaskWithPathClaims(ctx, *first, "mate-a", time.Now().UTC().Add(5*time.Minute), "workspace")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	active, err := store.GetTask(ctx, taskA)
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	require.NoError(t, store.RenewTaskLeaseWithFencing(
+		ctx, taskA, time.Now().UTC().Add(-time.Minute), active.FencingToken,
+	))
+	require.NoError(t, store.UpdateTaskStatusWithFencing(ctx, taskA, TaskStatusReclaimPending, "", active.FencingToken))
+	claimed, err = store.ClaimTaskWithPathClaims(ctx, *second, "mate-b", time.Now().UTC().Add(5*time.Minute), "workspace")
+	require.NoError(t, err)
+	require.False(t, claimed, "a session stays reserved during reclaim grace because its prior runner may renew")
+
+	queued, err := store.GetTask(ctx, taskB)
+	require.NoError(t, err)
+	require.NotNil(t, queued)
+	require.Equal(t, TaskStatusReady, queued.Status)
+	mate, err := store.GetTeammate(ctx, "mate-b")
+	require.NoError(t, err)
+	require.NotNil(t, mate)
+	require.Equal(t, TeammateStateIdle, mate.State)
+	claims, err := store.ListPathClaims(ctx, teamID)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	require.Equal(t, taskA, claims[0].TaskID)
 }
 
 func TestSQLiteStoreClaimTaskWithPathClaimsConflictLeavesTaskReady(t *testing.T) {

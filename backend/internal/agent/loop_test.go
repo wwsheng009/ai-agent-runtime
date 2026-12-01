@@ -1624,6 +1624,7 @@ func TestReActLoop_StopsBeforeExceedingToolCallBudget(t *testing.T) {
 	require.True(t, result.LimitReached)
 	require.Equal(t, "tool_calls", result.LimitReason)
 	require.Equal(t, 1, result.ToolCallLimit)
+	require.Equal(t, 0, result.ToolCalls)
 	require.Empty(t, result.Observations)
 }
 
@@ -1726,6 +1727,7 @@ func TestReActLoop_ObservesProlongedExplorationWithoutModelAdvisory(t *testing.T
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Equal(t, "已根据现有证据完成分析。", result.Output)
+	require.GreaterOrEqual(t, result.ToolCalls, 1)
 	require.Len(t, provider.requests, explorationStallNoticeThreshold+1)
 	require.Len(t, observedEvents, 1, "the one-shot observation event must survive the advisory removal")
 	require.Equal(t, explorationStallNoticeThreshold, observedEvents[0].Payload["consecutive_readonly_steps"])

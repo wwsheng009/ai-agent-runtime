@@ -186,6 +186,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 	if projection.Team.Strategy == "" {
 		projection.Team.Strategy = "manual"
 	}
+	ApplyTeamRunEffectiveSettingsLimits(&projection.Team, envelope.EffectiveSettings)
 	add := func(finding PreflightFinding) {
 		finding.TeamID = projection.Team.ID
 		projection.Findings = append(projection.Findings, finding)
@@ -642,12 +643,19 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			return fmt.Errorf("%w: expected %d, current %d", ErrTeamRunVersionConflict, request.ExpectedVersion, current.Version)
 		}
 
+		executionSnapshot, err := freezeTeamRunExecutionSnapshotTx(ctx, tx, current, ownerID, requestID)
+		if err != nil {
+			return err
+		}
 		var envelope teamRunSnapshotEnvelope
-		if err := json.Unmarshal(current.Snapshot, &envelope); err != nil {
+		if err := json.Unmarshal(executionSnapshot.Snapshot, &envelope); err != nil {
 			return fmt.Errorf("%w: decode snapshot for Start: %v", ErrTeamRunSnapshotCorrupt, err)
 		}
 		projection, err := buildTeamRunProjection(*current, envelope, time.Now().UTC())
 		if err != nil {
+			return err
+		}
+		if err := ensureTeamRunBudgetStateTx(ctx, tx, current.ID, projection.Team.ID, projection.Team.UpdatedAt); err != nil {
 			return err
 		}
 		// Verify bound sessions still exist before any write: otherwise Start
@@ -738,6 +746,9 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			_ = seq
 			wakeEvents = append(wakeEvents, wake)
 		}
+		if err := createTeamRunGatesTx(ctx, tx, *current, envelope, projection, projection.Team.UpdatedAt); err != nil {
+			return err
+		}
 
 		startSeq, wake, err := appendTeamRunEventTx(ctx, tx, TeamEvent{
 			Type:   "team.run.started",
@@ -764,10 +775,12 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			SET legacy_team_id = ?, status = ?, phase = ?, compatibility_mode = ?, version = version + 1,
 				event_seq = ?, summary_state = ?, start_idempotency_key_hash = ?, start_request_digest = ?,
 				start_operation_id = ?, start_operation_request_id = ?,
+				execution_snapshot_id = ?, execution_snapshot_checksum = ?,
 				started_at = ?
 			WHERE id = ? AND owner_id = ? AND workspace_id = ? AND version = ?
 			`, projection.Team.ID, "active", "running", TeamRunCompatibilityLegacyTeamView, startSeq,
 			TeamRunSummaryPending, startKeyHash, requestDigest, operationID, requestID,
+			executionSnapshot.SnapshotID, executionSnapshot.Checksum,
 			formatTime(projection.Team.UpdatedAt),
 			current.ID, ownerID, workspaceID, request.ExpectedVersion)
 		if err != nil {
@@ -815,7 +828,11 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 		return nil, ErrTeamRunNotFound
 	}
 
-	run, err := loadTeamRun(ctx, s.db, ownerID, runID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	run, err := loadTeamRun(ctx, db, ownerID, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -879,6 +896,26 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 	s.applySessionLivenessFindings(ctx, projection)
 	for _, finding := range projection.Findings {
 		add(finding)
+	}
+	if resolver := s.teamRunRouteResolver(); resolver != nil {
+		teammatesByID := make(map[string]Teammate, len(projection.Teammates))
+		for _, mate := range projection.Teammates {
+			teammatesByID[mate.ID] = mate
+		}
+		routePreviewService := PreflightService{RouteResolver: resolver}
+		report.RoutePreviews, report.RoutePreviewCapability =
+			routePreviewService.previewTaskRoutes(
+				ctx,
+				projection.Team,
+				projection.Tasks,
+				teammatesByID,
+				func(finding PreflightFinding) {
+					if strings.TrimSpace(finding.TeamID) == "" {
+						finding.TeamID = projection.Team.ID
+					}
+					add(finding)
+				},
+			)
 	}
 	finalizeTeamRunPreflightReport(report)
 	return report, nil

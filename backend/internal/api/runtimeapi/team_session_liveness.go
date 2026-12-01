@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
@@ -11,6 +12,17 @@ import (
 // session-liveness check used by preflight and Start.
 type sessionManagerLiveness struct {
 	handler *Handler
+}
+
+// SessionLivenessAvailable reports whether this adapter can perform a real
+// existence lookup. The adapter remains installed when the host has not wired
+// a SessionManager yet so that a later wiring change does not require
+// replacing every Team store; in that state SessionExists deliberately uses
+// the non-blocking unknown fallback.
+func (c sessionManagerLiveness) SessionLivenessAvailable() bool {
+	return c.handler != nil &&
+		c.handler.sessionManager != nil &&
+		c.handler.sessionManager.GetStorage() != nil
 }
 
 // SessionExists reports whether the session id still resolves to a stored
@@ -21,7 +33,7 @@ func (c sessionManagerLiveness) SessionExists(ctx context.Context, sessionID str
 	if sessionID == "" {
 		return false
 	}
-	if c.handler == nil || c.handler.sessionManager == nil {
+	if !c.SessionLivenessAvailable() {
 		return true
 	}
 	if ctx == nil {
@@ -31,11 +43,21 @@ func (c sessionManagerLiveness) SessionExists(ctx context.Context, sessionID str
 	if storage == nil {
 		return true
 	}
-	session, err := storage.Load(ctx, sessionID)
+	// Existence checks do not need the transcript. Prefer the metadata-only
+	// storage path where available, and keep preflight read-only by checking
+	// expiry in memory instead of asking SessionManager.GetMetadata to delete
+	// expired rows as a side effect.
+	var session *chat.Session
+	var err error
+	if reader, ok := storage.(chat.SessionStorageMetadataReader); ok {
+		session, err = reader.LoadMetadata(ctx, sessionID)
+	} else {
+		session, err = storage.Load(ctx, sessionID)
+	}
 	if err != nil {
 		return false
 	}
-	return session != nil
+	return session != nil && !session.IsExpired()
 }
 
 // teamRunSessionLiveness returns the checker to install on the Team store.

@@ -28,7 +28,11 @@ func (s *SQLiteStore) CompileTeamPlan(ctx context.Context, request TeamPlanCompi
 		return nil, nil, err
 	}
 
-	blueprintRevision, err := loadTeamDefinitionVersion(ctx, s.db, request.OwnerID, request.WorkspaceID, request.BlueprintID, request.BlueprintVersion)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, nil, err
+	}
+	blueprintRevision, err := loadTeamDefinitionVersion(ctx, db, request.OwnerID, request.WorkspaceID, request.BlueprintID, request.BlueprintVersion)
 	if err != nil {
 		if errors.Is(err, ErrTeamDefinitionVersionNotFound) {
 			return nil, nil, ErrTeamPlanBlueprintNotFound
@@ -362,7 +366,11 @@ func (s *SQLiteStore) GetTeamPlan(ctx context.Context, ownerID, workspaceID, pla
 	} else if skip {
 		return nil, ErrTeamPlanNotFound
 	}
-	plan, err := loadTeamPlan(ctx, s.db, ownerID, workspaceID, planID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	plan, err := loadTeamPlan(ctx, db, ownerID, workspaceID, planID)
 	if err != nil {
 		return nil, err
 	}
@@ -399,6 +407,10 @@ func (s *SQLiteStore) ListTeamPlans(ctx context.Context, ownerID, workspaceID, s
 	} else if skip {
 		return []TeamPlan{}, nil
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 	query := strings.Builder{}
 	query.WriteString(`
 		SELECT id, owner_id, workspace_id, blueprint_definition_id, blueprint_version,
@@ -416,7 +428,7 @@ func (s *SQLiteStore) ListTeamPlans(ctx context.Context, ownerID, workspaceID, s
 		query.WriteString(" LIMIT ?")
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	rows, err := db.QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list Team Plans: %w", err)
 	}
@@ -453,14 +465,18 @@ func (s *SQLiteStore) GetTeamPlanRevision(ctx context.Context, ownerID, workspac
 	} else if skip {
 		return nil, ErrTeamPlanRevisionNotFound
 	}
-	plan, err := loadTeamPlan(ctx, s.db, ownerID, workspaceID, planID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	plan, err := loadTeamPlan(ctx, db, ownerID, workspaceID, planID)
 	if err != nil {
 		return nil, err
 	}
 	if plan == nil {
 		return nil, ErrTeamPlanNotFound
 	}
-	result, err := loadTeamPlanRevision(ctx, s.db, ownerID, workspaceID, planID, revision)
+	result, err := loadTeamPlanRevision(ctx, db, ownerID, workspaceID, planID, revision)
 	if err != nil {
 		return nil, err
 	}
@@ -483,14 +499,18 @@ func (s *SQLiteStore) ListTeamPlanRevisions(ctx context.Context, ownerID, worksp
 	} else if skip {
 		return []TeamPlanRevision{}, nil
 	}
-	plan, err := loadTeamPlan(ctx, s.db, ownerID, workspaceID, planID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	plan, err := loadTeamPlan(ctx, db, ownerID, workspaceID, planID)
 	if err != nil {
 		return nil, err
 	}
 	if plan == nil {
 		return nil, ErrTeamPlanNotFound
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		SELECT r.id, r.plan_id, r.revision, r.schema_version,
 			r.blueprint_definition_id, r.blueprint_version, r.blueprint_revision_id,
 			r.blueprint_content_hash, r.resolved_profiles_json,

@@ -63,7 +63,11 @@ func (s *SQLiteStore) GetTeamProfile(ctx context.Context, ownerID, workspaceID, 
 	} else if skip {
 		return nil, nil
 	}
-	return loadTeamProfile(ctx, s.db, ownerID, workspaceID, profileID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamProfile(ctx, db, ownerID, workspaceID, profileID)
 }
 
 func (s *SQLiteStore) GetTeamProfileByKey(ctx context.Context, ownerID, workspaceID, profileKey string) (*TeamProfile, error) {
@@ -87,7 +91,11 @@ func (s *SQLiteStore) GetTeamProfileByKey(ctx context.Context, ownerID, workspac
 	} else if skip {
 		return nil, nil
 	}
-	return loadTeamProfileByKey(ctx, s.db, ownerID, workspaceID, profileKey)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamProfileByKey(ctx, db, ownerID, workspaceID, profileKey)
 }
 
 func (s *SQLiteStore) ListTeamProfiles(ctx context.Context, ownerID, workspaceID, status string, limit int) ([]TeamProfile, error) {
@@ -115,6 +123,10 @@ func (s *SQLiteStore) ListTeamProfiles(ctx context.Context, ownerID, workspaceID
 	} else if skip {
 		return []TeamProfile{}, nil
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 
 	query := strings.Builder{}
 	query.WriteString(`
@@ -136,7 +148,7 @@ func (s *SQLiteStore) ListTeamProfiles(ctx context.Context, ownerID, workspaceID
 		query.WriteString(" LIMIT ?")
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	rows, err := db.QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list Team Profiles: %w", err)
 	}
@@ -169,14 +181,18 @@ func (s *SQLiteStore) ListTeamProfileVersions(ctx context.Context, ownerID, work
 	} else if skip {
 		return []TeamProfileVersion{}, nil
 	}
-	profile, err := loadTeamProfile(ctx, s.db, ownerID, workspaceID, profileID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	profile, err := loadTeamProfile(ctx, db, ownerID, workspaceID, profileID)
 	if err != nil {
 		return nil, err
 	}
 	if profile == nil {
 		return nil, ErrTeamProfileNotFound
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		SELECT v.id, v.profile_id, v.version, v.schema_version, v.config_json,
 			v.content_hash, v.created_by, v.created_at,
 			CASE WHEN p.published_version = v.version THEN 1 ELSE 0 END
@@ -219,14 +235,18 @@ func (s *SQLiteStore) GetTeamProfileVersion(ctx context.Context, ownerID, worksp
 	} else if skip {
 		return nil, ErrTeamProfileNotFound
 	}
-	profile, err := loadTeamProfile(ctx, s.db, ownerID, workspaceID, profileID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	profile, err := loadTeamProfile(ctx, db, ownerID, workspaceID, profileID)
 	if err != nil {
 		return nil, err
 	}
 	if profile == nil {
 		return nil, ErrTeamProfileNotFound
 	}
-	return loadTeamProfileVersion(ctx, s.db, ownerID, workspaceID, profileID, version)
+	return loadTeamProfileVersion(ctx, db, ownerID, workspaceID, profileID, version)
 }
 
 func (s *SQLiteStore) UpdateTeamProfile(ctx context.Context, request TeamProfileUpdateRequest) (*TeamProfile, error) {

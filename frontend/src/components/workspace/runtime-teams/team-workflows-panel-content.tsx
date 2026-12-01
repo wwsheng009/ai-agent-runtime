@@ -117,17 +117,31 @@ export function WorkflowCatalog({
 }
 
 export function WorkflowDetailsView({
+  canArchive,
+  canClone,
+  canEdit,
   details,
+  isArchiving,
   isLoadingVersion,
+  onArchive,
   onClear,
+  onClone,
+  onEdit,
   onInspectVersion,
   selectedVersion,
   selectedVersionDetails,
   versionError,
 }: {
+  canArchive: boolean;
+  canClone: boolean;
+  canEdit: boolean;
   details: TeamWorkflowDetails;
+  isArchiving: boolean;
   isLoadingVersion: boolean;
+  onArchive: () => void;
   onClear: () => void;
+  onClone: () => void;
+  onEdit: () => void;
   onInspectVersion: (version: number) => void;
   selectedVersion: number | null;
   selectedVersionDetails: RuntimeTeamWorkflowVersion | null;
@@ -191,14 +205,42 @@ export function WorkflowDetailsView({
         >
           {t("panels.teamsPanels.workflows.readOnlyHint")}
         </p>
-        <Button
-          className="mt-3 min-h-11"
-          size="sm"
-          variant="ghost"
-          onClick={onClear}
-        >
-          {t("panels.teamsPanels.workflows.clearSelection")}
-        </Button>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {canEdit && details.workflow.status === "draft" ? (
+            <Button className="min-h-11" size="sm" onClick={onEdit}>
+              {t("panels.teamsPanels.workflows.editor.editAction")}
+            </Button>
+          ) : null}
+          {canClone ? (
+            <Button
+              className="min-h-11"
+              size="sm"
+              variant="secondary"
+              onClick={onClone}
+            >
+              {t("panels.teamsPanels.workflows.editor.cloneAction")}
+            </Button>
+          ) : null}
+          {canArchive && details.workflow.status !== "archived" ? (
+            <Button
+              className="min-h-11"
+              disabled={isArchiving}
+              size="sm"
+              variant="ghost"
+              onClick={onArchive}
+            >
+              {t("panels.teamsPanels.workflows.editor.archiveAction")}
+            </Button>
+          ) : null}
+          <Button
+            className="min-h-11"
+            size="sm"
+            variant="ghost"
+            onClick={onClear}
+          >
+            {t("panels.teamsPanels.workflows.clearSelection")}
+          </Button>
+        </div>
       </section>
 
       <section className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-3">

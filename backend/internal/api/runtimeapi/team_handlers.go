@@ -4332,6 +4332,18 @@ func (h *Handler) RetryTask(w http.ResponseWriter, r *http.Request) {
 		h.writeTaskFencingConflict(w, agentcontrol.ErrTaskVersionConflict)
 		return
 	}
+	effectiveSettings, settingsErr := h.teamRunEffectiveSettingsForLegacyTeam(r.Context(), teamID)
+	if settingsErr != nil {
+		h.writeError(w, http.StatusInternalServerError, settingsErr)
+		return
+	}
+	if limit, configured := teamPolicyRetryLimit(effectiveSettings); configured && current.RetryCount >= limit {
+		h.writeError(w, http.StatusConflict, errors.New(
+			errors.ErrValidationFailed,
+			fmt.Sprintf("task retry limit reached: retry_count=%d max_retries=%d", current.RetryCount, limit),
+		))
+		return
+	}
 	status, err := parseTaskStatus(req.Status)
 	if err != nil {
 		h.writeError(w, http.StatusBadRequest, err)
@@ -4403,6 +4415,20 @@ func (h *Handler) SendMailboxMessage(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Body) == "" {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "body is required"))
 		return
+	}
+	if strings.TrimSpace(req.ToAgent) == "*" {
+		effectiveSettings, settingsErr := h.teamRunEffectiveSettingsForLegacyTeam(r.Context(), teamID)
+		if settingsErr != nil {
+			h.writeError(w, http.StatusInternalServerError, settingsErr)
+			return
+		}
+		if allowed, configured := teamPolicyMailboxBroadcastAllowed(effectiveSettings); configured && !allowed {
+			h.writeError(w, http.StatusConflict, errors.New(
+				errors.ErrValidationFailed,
+				"mailbox broadcast is disabled by Team Policy",
+			))
+			return
+		}
 	}
 	var taskID *string
 	if strings.TrimSpace(req.TaskID) != "" {

@@ -53,7 +53,10 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 			if affected == 0 {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM team_path_claims WHERE task_id = ?`, failure.TaskID); err != nil {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM team_path_claims
+				WHERE task_id = ? AND team_id = ?
+			`, failure.TaskID, teamID); err != nil {
 				return fmt.Errorf("release dependency-blocked task claims: %w", err)
 			}
 			if failure.Assignee != "" {
@@ -74,6 +77,7 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 	if err != nil {
 		return nil, err
 	}
+	closeReviewGatesForDependencyFailures(ctx, s, teamID, applied)
 	for _, failure := range applied {
 		_ = s.appendTaskSignalForTask(ctx, failure.TaskID, TaskSignalTaskStatus, TaskStatusFailed)
 	}

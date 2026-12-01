@@ -162,6 +162,9 @@ func sessionResultFromActorRun(result *agent.Result, err error) *team.SessionRes
 		sessionResult.Error = result.Error
 		sessionResult.TraceID = result.TraceID
 		sessionResult.Steps = result.Steps
+		sessionResult.ToolCalls = result.ToolCalls
+		sessionResult.Usage = result.Usage.Clone()
+		sessionResult.Duration = result.Duration.GetDuration()
 		sessionResult.Observations = team.SessionObservationsFromRuntime(result.Observations)
 	}
 	if err != nil {

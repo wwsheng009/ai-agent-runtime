@@ -18,6 +18,7 @@ const (
 	FinalSummaryFallbackLeadSessionError      = "lead_session_error"
 	FinalSummaryFallbackLeadOutputEmpty       = "lead_output_empty"
 	FinalSummaryFallbackPlannerNotConfigured  = "planner_not_configured"
+	FinalSummaryFallbackBudgetExhausted       = "budget_exhausted"
 )
 
 // FinalSummaryResult captures the final summary together with whether the lead

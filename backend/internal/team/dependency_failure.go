@@ -81,7 +81,32 @@ func ReconcileFailedTaskDependencies(ctx context.Context, store Store, teamID st
 			return nil, err
 		}
 	}
+	closeReviewGatesForDependencyFailures(ctx, store, teamID, failures)
 	return failures, nil
+}
+
+func closeReviewGatesForDependencyFailures(ctx context.Context, store Store, teamID string, failures []DependencyFailure) {
+	failer, ok := store.(TeamReviewGateFailureApplier)
+	if !ok || failer == nil {
+		return
+	}
+	for _, failure := range failures {
+		task, err := store.GetTask(ctx, failure.TaskID)
+		if err != nil || task == nil || !strings.EqualFold(strings.TrimSpace(task.TaskType), "review_gate") {
+			continue
+		}
+		if err := failer.FailReviewGate(ctx, teamID, task.ID, failure.Summary); err != nil {
+			_, _ = store.AppendTeamEvent(ctx, TeamEvent{
+				Type:   "team.gate.apply_failed",
+				TeamID: teamID,
+				Payload: map[string]interface{}{
+					"task_id": task.ID,
+					"error":   truncateLine(err.Error(), 240),
+				},
+				Timestamp: time.Now().UTC(),
+			})
+		}
+	}
 }
 
 func resolveDependencyFailures(ctx context.Context, store Store, tasks []Task) ([]DependencyFailure, error) {

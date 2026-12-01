@@ -30,7 +30,71 @@ type TaskOutcomeContract struct {
 	Summary        string              `json:"summary,omitempty"`
 	Blocker        string              `json:"blocker,omitempty"`
 	HandoffTo      string              `json:"handoff_to,omitempty"`
+	ReviewVerdict  string              `json:"review_verdict,omitempty"`
+	ReviewFindings []TaskReviewFinding `json:"review_findings,omitempty"`
+	ReviewEvidence []string            `json:"review_evidence,omitempty"`
 	ResultContract *agentresult.Result `json:"result_contract,omitempty"`
+}
+
+type TaskReviewFinding struct {
+	Severity string `json:"severity,omitempty"`
+	Summary  string `json:"summary"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+}
+
+func normalizeTaskReviewEvidence(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, truncateLine(value, 1024))
+	}
+	return result
+}
+
+func normalizeTaskReviewFindings(values []TaskReviewFinding) ([]TaskReviewFinding, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if len(values) > 64 {
+		return nil, fmt.Errorf("review_findings must contain at most 64 entries")
+	}
+	result := make([]TaskReviewFinding, 0, len(values))
+	for index, finding := range values {
+		finding.Severity = strings.ToLower(strings.TrimSpace(finding.Severity))
+		finding.Summary = strings.TrimSpace(finding.Summary)
+		finding.File = strings.TrimSpace(finding.File)
+		if finding.Severity != "" {
+			switch finding.Severity {
+			case "critical", "high", "medium", "low", "info":
+			default:
+				return nil, fmt.Errorf("review_findings[%d].severity is unsupported", index)
+			}
+		}
+		if finding.Summary == "" || len(finding.Summary) > 4096 {
+			return nil, fmt.Errorf("review_findings[%d].summary is required and must be at most 4096 bytes", index)
+		}
+		finding.Summary = truncateLine(finding.Summary, 4096)
+		if finding.File != "" {
+			finding.File = truncateLine(finding.File, 1024)
+		}
+		if finding.Line < 0 {
+			return nil, fmt.Errorf("review_findings[%d].line cannot be negative", index)
+		}
+		result = append(result, finding)
+	}
+	return result, nil
 }
 
 // TaskOutcomeContractSchema returns the reusable JSON schema for teammate outcomes.
@@ -61,6 +125,19 @@ func TaskOutcomeContractSchemaFor(allowed ...TaskOutcomeStatus) map[string]inter
 				"type":        "string",
 				"description": "Required only when task_status=handoff.",
 			},
+			"review_verdict": map[string]interface{}{
+				"type":        "string",
+				"enum":        []string{"approved", "changes_requested", "blocked"},
+				"description": "Required for review_gate tasks only.",
+			},
+			"review_findings": map[string]interface{}{
+				"type":        "array",
+				"description": "Required actionable findings when review_verdict=changes_requested.",
+			},
+			"review_evidence": map[string]interface{}{
+				"type":        "array",
+				"description": "Evidence references supporting the review verdict.",
+			},
 			"fencing_token": map[string]interface{}{
 				"type":        "string",
 				"description": "Optional claim fencing token for the current task attempt.",
@@ -90,6 +167,17 @@ func TaskOutcomePromptLines(allowed ...TaskOutcomeStatus) []string {
 	}
 }
 
+// ReviewGateOutcomePromptLines adds the structured review verdict contract for
+// review_gate tasks. It is separate so ordinary task prompts do not advertise
+// review-only fields.
+func ReviewGateOutcomePromptLines() []string {
+	return []string{
+		"- This is a review_gate task. Complete the review and include a structured review_verdict: approved, changes_requested, or blocked.",
+		"- If review_verdict=changes_requested, include at least one actionable review_findings item with severity and summary.",
+		"- Do not report review fields on ordinary implementation tasks.",
+	}
+}
+
 // ParseTaskOutcomeContract extracts and validates the teammate outcome contract from output.
 func ParseTaskOutcomeContract(output string) (TaskOutcomeContract, error) {
 	jsonOutcome, jsonFound, jsonErr := parseTaskOutcomeContractJSON(output)
@@ -115,9 +203,29 @@ func ValidateTaskOutcomeContract(outcome TaskOutcomeContract) (TaskOutcomeContra
 	outcome.Summary = strings.TrimSpace(outcome.Summary)
 	outcome.Blocker = strings.TrimSpace(outcome.Blocker)
 	outcome.HandoffTo = strings.TrimSpace(outcome.HandoffTo)
+	outcome.ReviewVerdict = strings.ToLower(strings.TrimSpace(outcome.ReviewVerdict))
+	outcome.ReviewEvidence = normalizeTaskReviewEvidence(outcome.ReviewEvidence)
+	findings, err := normalizeTaskReviewFindings(outcome.ReviewFindings)
+	if err != nil {
+		return TaskOutcomeContract{}, err
+	}
+	outcome.ReviewFindings = findings
 
 	if !validTaskOutcomeStatus(outcome.Status) {
 		return TaskOutcomeContract{}, fmt.Errorf("task_status must be one of done, blocked, failed, handoff")
+	}
+	if outcome.ReviewVerdict != "" {
+		switch outcome.ReviewVerdict {
+		case "approved", "changes_requested", "blocked":
+		default:
+			return TaskOutcomeContract{}, fmt.Errorf("review_verdict must be approved, changes_requested, or blocked")
+		}
+	}
+	if outcome.ReviewVerdict == "changes_requested" && len(outcome.ReviewFindings) == 0 {
+		return TaskOutcomeContract{}, fmt.Errorf("review_findings is required when review_verdict=changes_requested")
+	}
+	if outcome.ReviewVerdict != "changes_requested" && len(outcome.ReviewFindings) > 0 {
+		return TaskOutcomeContract{}, fmt.Errorf("review_findings is only allowed when review_verdict=changes_requested")
 	}
 	if outcome.Summary == "" {
 		return TaskOutcomeContract{}, fmt.Errorf("summary is required")
@@ -160,8 +268,10 @@ func NormalizeTaskOutcomeContract(defaultStatus TaskOutcomeStatus, outcome TaskO
 	outcome.Summary = strings.TrimSpace(outcome.Summary)
 	outcome.Blocker = strings.TrimSpace(outcome.Blocker)
 	outcome.HandoffTo = strings.TrimSpace(outcome.HandoffTo)
+	outcome.ReviewVerdict = strings.ToLower(strings.TrimSpace(outcome.ReviewVerdict))
 
-	if outcome.Status == "" && outcome.Blocker == "" && outcome.HandoffTo == "" {
+	if outcome.Status == "" && outcome.Blocker == "" && outcome.HandoffTo == "" &&
+		outcome.ReviewVerdict == "" && len(outcome.ReviewFindings) == 0 && len(outcome.ReviewEvidence) == 0 {
 		outcome.Status = TaskOutcomeStatus(strings.ToLower(strings.TrimSpace(string(defaultStatus))))
 		outcome.ResultContract = ensureTaskOutcomeResultContract(outcome)
 		return outcome, false, nil

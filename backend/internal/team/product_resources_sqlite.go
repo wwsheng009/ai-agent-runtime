@@ -41,6 +41,10 @@ func (s *SQLiteStore) CreateTeamDefinition(ctx context.Context, request TeamDefi
 	if err := s.ensure(); err != nil {
 		return nil, err
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UTC()
 	definition := &TeamDefinition{
@@ -55,7 +59,7 @@ func (s *SQLiteStore) CreateTeamDefinition(ctx context.Context, request TeamDefi
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO team_definitions (
 			id, owner_id, workspace_id, name, description, status, version,
 			published_version, config_json, archived_at, created_at, updated_at
@@ -86,7 +90,11 @@ func (s *SQLiteStore) GetTeamDefinition(ctx context.Context, ownerID, definition
 	} else if skip {
 		return nil, nil
 	}
-	return loadTeamDefinition(ctx, s.db, ownerID, definitionID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamDefinition(ctx, db, ownerID, definitionID)
 }
 
 func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error) {
@@ -112,6 +120,10 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 	} else if skip {
 		return []TeamDefinition{}, nil
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 
 	query := `
 		SELECT id, owner_id, workspace_id, name, description, status, version,
@@ -125,7 +137,7 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list Team Definitions: %w", err)
 	}
@@ -168,9 +180,13 @@ func (s *SQLiteStore) UpdateTeamDefinition(ctx context.Context, request TeamDefi
 	if err := s.ensure(); err != nil {
 		return nil, err
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UTC()
-	result, err := s.db.ExecContext(ctx, `
+	result, err := db.ExecContext(ctx, `
 		UPDATE team_definitions
 		SET name = ?, description = ?, config_json = ?, status = ?, version = version + 1, updated_at = ?
 		WHERE id = ? AND owner_id = ? AND version = ? AND archived_at IS NULL
@@ -183,7 +199,7 @@ func (s *SQLiteStore) UpdateTeamDefinition(ctx context.Context, request TeamDefi
 		return nil, fmt.Errorf("count updated Team Definition rows: %w", err)
 	}
 	if affected == 0 {
-		current, err := loadTeamDefinition(ctx, s.db, ownerID, definitionID)
+		current, err := loadTeamDefinition(ctx, db, ownerID, definitionID)
 		if err != nil {
 			return nil, err
 		}
@@ -195,7 +211,7 @@ func (s *SQLiteStore) UpdateTeamDefinition(ctx context.Context, request TeamDefi
 		}
 		return nil, fmt.Errorf("%w: expected %d, current %d", ErrTeamDefinitionVersionConflict, request.ExpectedVersion, current.Version)
 	}
-	return loadTeamDefinition(ctx, s.db, ownerID, definitionID)
+	return loadTeamDefinition(ctx, db, ownerID, definitionID)
 }
 
 func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCreateRequest) (*TeamRun, error) {
@@ -312,6 +328,9 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		var definitionVersion *int64
 		var pinnedPlanRevision *TeamPlanRevision
 		var canonicalPlanConfig json.RawMessage
+		var resolvedProfiles []TeamBlueprintResolvedProfileReference
+		var blueprint *TeamBlueprint
+		var blueprintConfig json.RawMessage
 		if planID != "" {
 			plan, err := loadTeamPlanTx(ctx, tx, ownerID, workspaceID, planID)
 			if err != nil {
@@ -337,6 +356,25 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			if err != nil {
 				return err
 			}
+			resolvedProfiles = cloneTeamBlueprintResolvedProfiles(pinnedPlanRevision.ResolvedProfiles)
+			blueprintRevision, err := loadTeamDefinitionVersionTx(
+				ctx,
+				tx,
+				ownerID,
+				workspaceID,
+				pinnedPlanRevision.BlueprintDefinitionID,
+				pinnedPlanRevision.BlueprintVersion,
+			)
+			if err != nil {
+				return err
+			}
+			if blueprintRevision == nil {
+				return ErrTeamPlanBlueprintNotFound
+			}
+			blueprint, blueprintConfig, err = TeamBlueprintFromConfig(blueprintRevision.Config)
+			if err != nil {
+				return fmt.Errorf("decode pinned Blueprint for Run snapshot: %w", err)
+			}
 		} else if definitionID != "" {
 			definition, err := loadTeamDefinitionTx(ctx, tx, ownerID, definitionID)
 			if err != nil {
@@ -357,19 +395,35 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			config = definition.Config
 			version := definition.Version
 			definitionVersion = &version
+			blueprint, blueprintConfig, err = TeamBlueprintFromConfig(definition.Config)
+			if err != nil {
+				return fmt.Errorf("decode Team Definition Blueprint for Run snapshot: %w", err)
+			}
 		}
+		effectiveSettings, err := BuildTeamRunEffectiveSettings(TeamRunEffectiveSettingsInput{
+			Blueprint:        blueprint,
+			Config:           config,
+			ResolvedProfiles: resolvedProfiles,
+		})
+		if err != nil {
+			return fmt.Errorf("resolve effective Team settings for Run snapshot: %w", err)
+		}
+		effectiveSettingsHash := EffectiveTeamRunSettingsHash(effectiveSettings)
 
 		snapshotEnvelope := teamRunSnapshotEnvelope{
-			SchemaVersion:     TeamRunSnapshotSchemaVersion,
-			OwnerID:           ownerID,
-			WorkspaceID:       workspaceID,
-			Goal:              goal,
-			DefinitionID:      definitionID,
-			DefinitionVersion: definitionVersion,
-			PlanConfig:        canonicalPlanConfig,
-			Config:            config,
-			RequestID:         requestID,
-			IdempotencyHash:   keyHash,
+			SchemaVersion:         TeamRunSnapshotSchemaVersion,
+			OwnerID:               ownerID,
+			WorkspaceID:           workspaceID,
+			Goal:                  goal,
+			DefinitionID:          definitionID,
+			DefinitionVersion:     definitionVersion,
+			PlanConfig:            canonicalPlanConfig,
+			BlueprintConfig:       blueprintConfig,
+			EffectiveSettings:     effectiveSettings,
+			EffectiveSettingsHash: effectiveSettingsHash,
+			Config:                config,
+			RequestID:             requestID,
+			IdempotencyHash:       keyHash,
 		}
 		if pinnedPlanRevision != nil {
 			snapshotEnvelope.PlanID = pinnedPlanRevision.PlanID
@@ -432,7 +486,11 @@ func (s *SQLiteStore) GetTeamRun(ctx context.Context, ownerID, runID string) (*T
 	} else if skip {
 		return nil, nil
 	}
-	return loadTeamRun(ctx, s.db, ownerID, runID)
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	return loadTeamRun(ctx, db, ownerID, runID)
 }
 
 func (s *SQLiteStore) ListTeamRuns(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamRun, error) {
@@ -458,6 +516,10 @@ func (s *SQLiteStore) ListTeamRuns(ctx context.Context, ownerID, workspaceID str
 	} else if skip {
 		return []TeamRun{}, nil
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
 	query := `
 		SELECT id
 		FROM team_runs
@@ -469,7 +531,7 @@ func (s *SQLiteStore) ListTeamRuns(ctx context.Context, ownerID, workspaceID str
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list Team Runs: %w", err)
 	}
@@ -491,7 +553,7 @@ func (s *SQLiteStore) ListTeamRuns(ctx context.Context, ownerID, workspaceID str
 	}
 	runs := make([]TeamRun, 0, len(runIDs))
 	for _, id := range runIDs {
-		run, err := loadTeamRun(ctx, s.db, ownerID, id)
+		run, err := loadTeamRun(ctx, db, ownerID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -594,7 +656,10 @@ func loadTeamRun(ctx context.Context, db *sql.DB, ownerID, runID string) (*TeamR
 			event_seq, summary_state, idempotency_key_hash, request_digest,
 			COALESCE(request_id, ''), created_at, started_at, terminal_at,
 			COALESCE(start_idempotency_key_hash, ''), COALESCE(start_request_digest, ''),
-			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, '')
+			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, ''),
+			COALESCE(plan_edit_revision, 0), COALESCE(execution_snapshot_id, ''),
+			COALESCE(execution_snapshot_checksum, ''), COALESCE(retry_of_run_id, ''),
+			COALESCE(attempt_number, 1), COALESCE(last_operation_id, '')
 		FROM team_runs WHERE owner_id = ? AND id = ?
 	`, ownerID, runID))
 }
@@ -607,7 +672,10 @@ func loadTeamRunTx(ctx context.Context, tx *sql.Tx, ownerID, runID string) (*Tea
 			event_seq, summary_state, idempotency_key_hash, request_digest,
 			COALESCE(request_id, ''), created_at, started_at, terminal_at,
 			COALESCE(start_idempotency_key_hash, ''), COALESCE(start_request_digest, ''),
-			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, '')
+			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, ''),
+			COALESCE(plan_edit_revision, 0), COALESCE(execution_snapshot_id, ''),
+			COALESCE(execution_snapshot_checksum, ''), COALESCE(retry_of_run_id, ''),
+			COALESCE(attempt_number, 1), COALESCE(last_operation_id, '')
 		FROM team_runs WHERE owner_id = ? AND id = ?
 	`, ownerID, runID))
 }
@@ -638,6 +706,8 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		&run.EventSeq, &run.SummaryState, &run.IdempotencyKeyHash, &run.RequestDigest,
 		&run.RequestID, &createdAtRaw, &startedAtRaw, &terminalAtRaw,
 		&startKeyHash, &startRequestDigest, &startOperationID, &startOperationReq,
+		&run.PlanEditRevision, &run.ExecutionSnapshotID, &run.ExecutionSnapshotChecksum,
+		&run.RetryOfRunID, &run.AttemptNumber, &run.LastOperationID,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -673,7 +743,7 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		return nil, fmt.Errorf("%w: decode: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
 	if envelope.SchemaVersion != run.SnapshotSchema ||
-		envelope.SchemaVersion != TeamRunSnapshotSchemaVersion ||
+		!isSupportedTeamRunSnapshotSchema(envelope.SchemaVersion) ||
 		envelope.OwnerID != run.OwnerID ||
 		envelope.WorkspaceID != run.WorkspaceID ||
 		envelope.Goal != run.Goal ||

@@ -570,6 +570,47 @@ func TestCloneLoopConfigForRunAppliesPerRunBudgetOverride(t *testing.T) {
 	fromMeta := cloneLoopConfigForRun(nil, nil, &team.RunMeta{BudgetTokens: 900})
 	require.NotNil(t, fromMeta)
 	require.Equal(t, 900, fromMeta.TurnBudgetTokens)
+
+	teamBound := cloneLoopConfigForRun(&agent.LoopReActConfig{TurnBudgetTokens: 900}, nil, &team.RunMeta{
+		BudgetTokens: 1200,
+		Team:         &team.TeamRunMeta{TeamID: "team-1", CurrentTaskID: "task-1"},
+	})
+	require.Equal(t, 900, teamBound.TurnBudgetTokens, "Team budget cannot widen a stricter session token cap")
+}
+
+func TestCloneLoopConfigForRunAppliesStricterToolAndWallLimits(t *testing.T) {
+	base := &agent.LoopReActConfig{
+		MaxToolCalls:   20,
+		MaxRunDuration: 10 * time.Minute,
+	}
+	got := cloneLoopConfigForRun(base, nil, &team.RunMeta{
+		MaxToolCalls:   5,
+		MaxRunDuration: 2 * time.Minute,
+	})
+	require.NotNil(t, got)
+	require.Equal(t, 5, got.MaxToolCalls)
+	require.Equal(t, 2*time.Minute, got.MaxRunDuration)
+
+	looserRun := cloneLoopConfigForRun(base, nil, &team.RunMeta{
+		MaxToolCalls:   50,
+		MaxRunDuration: 30 * time.Minute,
+	})
+	require.Equal(t, 20, looserRun.MaxToolCalls)
+	require.Equal(t, 10*time.Minute, looserRun.MaxRunDuration)
+
+	fromMeta := cloneLoopConfigForRun(nil, nil, &team.RunMeta{
+		MaxToolCalls:   7,
+		MaxRunDuration: time.Minute,
+	})
+	require.NotNil(t, fromMeta)
+	require.Equal(t, 7, fromMeta.MaxToolCalls)
+	require.Equal(t, time.Minute, fromMeta.MaxRunDuration)
+
+	deadline := time.Now().Add(30 * time.Second)
+	withDeadline := cloneLoopConfigForRun(base, nil, &team.RunMeta{Deadline: &deadline})
+	require.NotNil(t, withDeadline)
+	require.Positive(t, withDeadline.MaxRunDuration)
+	require.LessOrEqual(t, withDeadline.MaxRunDuration, 30*time.Second)
 }
 
 func TestRunRouteOverrideCloneCarriesSkillRouteGate(t *testing.T) {

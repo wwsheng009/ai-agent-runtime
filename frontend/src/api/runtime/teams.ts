@@ -38,18 +38,26 @@ import {
 } from "./shared";
 
 export {
+  archiveRuntimeTeamDefinition,
   archiveRuntimeTeamProfile,
+  bindRuntimeTeamRunPlan,
+  cancelRuntimeTeamRun,
   cloneRuntimeBuiltInTeamProfile,
   cloneRuntimeTeamProfile,
   compileRuntimeTeamPlan,
   createRuntimeTeamProfile,
   createRuntimeTeamDefinition,
   createRuntimeTeamRunDraft,
+  deleteRuntimeTeamRunArtifact,
+  downloadRuntimeTeamRunArtifact,
   getRuntimeTeamProfile,
   getRuntimeTeamProfileVersion,
   getRuntimeTeamDefinition,
+  getRuntimeTeamDefinitionVersion,
   getRuntimeTeamRun,
+  getRuntimeTeamRunBudget,
   getRuntimeTeamRunPreflight,
+  getRuntimeTeamRunPlan,
   getRuntimeTeamPlan,
   getRuntimeTeamPlanRevision,
   isRuntimeTeamProductCapabilitySupported,
@@ -59,18 +67,38 @@ export {
   listRuntimeTeamProfiles,
   listRuntimeTeamDefinitions,
   listRuntimeTeamRuns,
+  listRuntimeTeamRunAttempts,
+  listRuntimeTeamRunArtifacts,
+  listRuntimeTeamRunEvents,
+  listRuntimeTeamRunGates,
+  pauseRuntimeTeamRun,
   previewRuntimeTeamPrompt,
+  pruneRuntimeTeamRunArtifacts,
   publishRuntimeTeamProfile,
+  publishRuntimeTeamDefinition,
+  replanRuntimeTeamRun,
+  resumeRuntimeTeamRun,
+  retryRuntimeTeamRun,
+  runtimeTeamRunEventStreamUrl,
   startRuntimeTeamRun,
+  streamRuntimeTeamEvents,
   updateRuntimeTeamProfile,
   updateRuntimeTeamDefinition,
+  updateRuntimeTeamRunPlan,
+  uploadRuntimeTeamRunArtifact,
+  validateRuntimeTeamDefinition,
 } from "./team-product";
 
 export {
+  archiveRuntimeTeamWorkflow,
+  cloneRuntimeTeamWorkflow,
+  createRuntimeTeamWorkflow,
   getRuntimeTeamWorkflow,
   getRuntimeTeamWorkflowVersion,
   listRuntimeTeamWorkflowVersions,
   listRuntimeTeamWorkflows,
+  publishRuntimeTeamWorkflow,
+  updateRuntimeTeamWorkflow,
 } from "./team-workflows";
 
 export async function createRuntimeTeam(
@@ -221,7 +249,9 @@ export async function upsertRuntimeTeammate(
   request: RuntimeUpsertTeammateRequest,
 ): Promise<RuntimeUpsertTeammateResponse> {
   return fetchRuntimeJson<RuntimeUpsertTeammateResponse>(
-    buildRuntimeUrl(`/api/runtime/teams/${encodeURIComponent(teamId)}/teammates`),
+    buildRuntimeUrl(
+      `/api/runtime/teams/${encodeURIComponent(teamId)}/teammates`,
+    ),
     {
       method: "POST",
       headers: {

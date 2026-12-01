@@ -365,6 +365,7 @@ func teamWorkflowCapabilities() map[string]string {
 	return map[string]string{
 		"workflow_read":         "supported",
 		"workflow_list":         "supported",
+		"workflow_create":       "supported",
 		"workflow_update":       "supported",
 		"workflow_publish":      "supported",
 		"workflow_archive":      "supported",

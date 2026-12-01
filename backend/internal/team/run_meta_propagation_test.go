@@ -98,9 +98,13 @@ func TestTeamRunMetaCloneCopiesRouteWarnings(t *testing.T) {
 }
 
 func TestRunMetaCloneCopiesBudgetAndSource(t *testing.T) {
+	deadline := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	original := &RunMeta{
 		Source:         "cli",
 		BudgetTokens:   4200,
+		MaxToolCalls:   12,
+		MaxRunDuration: 90 * time.Second,
+		Deadline:       &deadline,
 		PermissionMode: "plan",
 		Team:           &TeamRunMeta{TeamID: "team-1"},
 	}
@@ -108,6 +112,11 @@ func TestRunMetaCloneCopiesBudgetAndSource(t *testing.T) {
 	require.NotNil(t, clone)
 	require.Equal(t, "cli", clone.Source)
 	require.Equal(t, 4200, clone.BudgetTokens)
+	require.Equal(t, 12, clone.MaxToolCalls)
+	require.Equal(t, 90*time.Second, clone.MaxRunDuration)
+	require.NotNil(t, clone.Deadline)
+	require.Equal(t, deadline, *clone.Deadline)
+	require.NotSame(t, original.Deadline, clone.Deadline)
 	require.Equal(t, "plan", clone.PermissionMode)
 	require.NotSame(t, original.Team, clone.Team)
 }

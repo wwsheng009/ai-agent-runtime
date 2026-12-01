@@ -99,14 +99,20 @@ func TestCompileTeamPlanFromBlueprintIsDeterministicAndCanonical(t *testing.T) {
 	assert.Equal(t, first.Canonical, second.Canonical)
 	assert.Equal(t, first.ContentHash, second.ContentHash)
 	assert.Equal(t, "Deliver: Ship the feature", first.Config.Goal)
-	require.Len(t, first.Config.Tasks, 2)
+	require.Len(t, first.Config.Tasks, 3)
 	assert.Equal(t, "discovery.scope", first.Config.Tasks[0].ID)
 	assert.Equal(t, "Define the scope for Deliver: Ship the feature", first.Config.Tasks[0].Goal)
 	assert.Equal(t, []string{"discovery.scope"}, first.Config.Tasks[1].DependsOn)
 	assert.Equal(t, "implementation.build", first.Config.Tasks[1].ID)
+	assert.Equal(t, "implementation.review", first.Config.Tasks[2].ID)
+	assert.Equal(t, "review_gate", first.Config.Tasks[2].Kind)
+	assert.Equal(t, "implementation-review", first.Config.Tasks[2].GateKey)
+	assert.Equal(t, []string{"implementation.build"}, first.Config.Tasks[2].DependsOn)
 	require.Len(t, first.Config.Gates, 1)
 	assert.Equal(t, "implementation", first.Config.Gates[0].PhaseKey)
 	assert.Equal(t, []string{"implementation.build"}, first.Config.Gates[0].TaskIDs)
+	assert.Equal(t, "lead", first.Config.Gates[0].ReviewerRole)
+	assert.Equal(t, "implementation.review", first.Config.Gates[0].ReviewTaskID)
 
 	reordered := cloneTeamPlanConfig(first.Config)
 	reordered.Tasks[0], reordered.Tasks[1] = reordered.Tasks[1], reordered.Tasks[0]
@@ -144,6 +150,41 @@ func TestCompileTeamPlanRejectsUnresolvedWorkflowAndUnconfiguredRole(t *testing.
 	refreshTeamPlanTestBlueprintHash(t, &invalidRole)
 	_, err = CompileTeamPlanFromBlueprint(&invalidRole, "Ship it")
 	require.ErrorIs(t, err, ErrTeamPlanRoleUnavailable)
+}
+
+func TestCompileTeamPlanRejectsNonIndependentReviewerAndTaskLimit(t *testing.T) {
+	_, _, revision := newPublishedTeamPlanFixture(t)
+
+	nonIndependent := *revision
+	nonIndependent.ResolvedWorkflow = cloneTeamWorkflowResolvedReference(revision.ResolvedWorkflow)
+	workflow := *nonIndependent.ResolvedWorkflow
+	var config TeamWorkflowConfig
+	var err error
+	require.NoError(t, json.Unmarshal(workflow.Config, &config))
+	config.Phases[1].Gate.ReviewerRole = "backend"
+	workflow.Config, err = json.Marshal(config)
+	require.NoError(t, err)
+	canonicalWorkflow, _, findings := ValidateTeamWorkflowJSON(workflow.Config)
+	require.Empty(t, findings)
+	workflow.Config = canonicalWorkflow
+	workflow.ContentHash = digestTeamResource(canonicalWorkflow)
+	nonIndependent.ResolvedWorkflow = &workflow
+	refreshTeamPlanTestBlueprintHash(t, &nonIndependent)
+	_, err = CompileTeamPlanFromBlueprint(&nonIndependent, "Ship it")
+	var validationErr *TeamPlanValidationError
+	require.ErrorAs(t, err, &validationErr)
+	assert.Contains(t, teamPlanFindingCodes(validationErr.Findings), "reviewer_role_unavailable")
+
+	overLimit := *revision
+	var blueprintConfig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(overLimit.Config, &blueprintConfig))
+	blueprintConfig["limits"] = json.RawMessage(`{"max_teammates":2,"max_tasks":2,"max_replan_cycles":1}`)
+	overLimit.Config, err = json.Marshal(blueprintConfig)
+	require.NoError(t, err)
+	refreshTeamPlanTestBlueprintHash(t, &overLimit)
+	_, err = CompileTeamPlanFromBlueprint(&overLimit, "Ship it")
+	require.ErrorAs(t, err, &validationErr)
+	assert.Contains(t, teamPlanFindingCodes(validationErr.Findings), "task_limit_exceeded")
 }
 
 func TestValidateTeamPlanJSONRejectsUnknownFieldsDependenciesCyclesAndLimits(t *testing.T) {
@@ -198,6 +239,32 @@ func TestValidateTeamPlanJSONRejectsUnknownFieldsDependenciesCyclesAndLimits(t *
 	require.NoError(t, err)
 	_, _, findings = ValidateTeamPlanJSON(raw)
 	assert.Contains(t, teamPlanFindingCodes(findings), "role_slot_unavailable")
+
+	config = cloneTeamPlanConfig(compilation.Config)
+	config.Gates[0].ReviewerRole = ""
+	raw, err = json.Marshal(config)
+	require.NoError(t, err)
+	_, _, findings = ValidateTeamPlanJSON(raw)
+	assert.Contains(t, teamPlanFindingCodes(findings), "reviewer_role_required")
+
+	config = cloneTeamPlanConfig(compilation.Config)
+	config.Gates[0].ReviewTaskID = ""
+	raw, err = json.Marshal(config)
+	require.NoError(t, err)
+	_, _, findings = ValidateTeamPlanJSON(raw)
+	assert.Contains(t, teamPlanFindingCodes(findings), "review_task_required")
+
+	config = cloneTeamPlanConfig(compilation.Config)
+	for index := range config.Tasks {
+		if config.Tasks[index].Kind == "review_gate" {
+			config.Tasks[index].Assignee = "backend"
+			break
+		}
+	}
+	raw, err = json.Marshal(config)
+	require.NoError(t, err)
+	_, _, findings = ValidateTeamPlanJSON(raw)
+	assert.Contains(t, teamPlanFindingCodes(findings), "reviewer_not_independent")
 }
 
 func TestValidateTeamPlanJSONBoundsArrayExpansionAndFindings(t *testing.T) {

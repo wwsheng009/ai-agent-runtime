@@ -385,6 +385,16 @@ func appendTaskDispatchResultPayload(payload map[string]interface{}, result *Ses
 		if result.Steps > 0 {
 			payload["steps"] = result.Steps
 		}
+		if result.ToolCalls > 0 {
+			payload["tool_calls"] = result.ToolCalls
+		}
+		if result.Duration > 0 {
+			payload["elapsed_ms"] = result.Duration.Milliseconds()
+		}
+		if result.Usage != nil {
+			payload["token_usage"] = result.Usage
+			payload["total_tokens"] = result.Usage.TotalTokens
+		}
 		if result.Output != "" {
 			payload["output_chars"] = utf8.RuneCountInString(result.Output)
 		}

@@ -130,6 +130,9 @@ func TestTeamBlueprintAPIValidatePublishAndReadVersion(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(validate.Body.Bytes(), &validatePayload))
 	require.True(t, validatePayload.Validation.Valid)
+	require.Equal(t, "supported", validatePayload.Capabilities["definition_create"])
+	require.Equal(t, "supported", validatePayload.Capabilities["definition_update"])
+	require.Equal(t, "supported", validatePayload.Capabilities["definition_archive"])
 	require.Equal(t, "supported", validatePayload.Capabilities["definition_validate"])
 	require.Equal(t, "supported", validatePayload.Capabilities["definition_publish"])
 	require.Equal(t, "supported", validatePayload.Capabilities["definition_version_read"])

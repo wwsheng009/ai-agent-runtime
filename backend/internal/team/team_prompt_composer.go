@@ -23,6 +23,7 @@ type TeamPromptTask struct {
 	ID                  string   `json:"id"`
 	Title               string   `json:"title,omitempty"`
 	Goal                string   `json:"goal"`
+	Assignee            string   `json:"assignee,omitempty"`
 	TaskType            string   `json:"task_type,omitempty"`
 	TaskSubject         string   `json:"task_subject,omitempty"`
 	Difficulty          string   `json:"difficulty,omitempty"`
@@ -99,6 +100,7 @@ type TeamPromptManifest struct {
 	ToolPolicy           TeamPromptToolPolicyExplanation  `json:"tool_policy"`
 	SkillPolicy          TeamPromptSkillPolicyExplanation `json:"skill_policy"`
 	ProfileVersionPinned bool                             `json:"profile_version_pinned"`
+	ManifestHash         string                           `json:"manifest_hash,omitempty"`
 }
 
 type TeamPromptComposition struct {
@@ -186,20 +188,37 @@ func ComposeTeamPrompt(input TeamPromptCompositionInput) (*TeamPromptComposition
 		}
 	}
 
+	manifest := TeamPromptManifest{
+		ComposerVersion:      TeamPromptComposerVersion,
+		Sections:             manifestSections,
+		UnavailableSections:  append([]TeamPromptUnavailableSection(nil), input.UnavailableSections...),
+		TotalEstimatedTokens: estimateTeamPromptTokens(utf8.RuneCountInString(prompt)),
+		Truncation:           truncation,
+		ModelRoute:           explainTeamPromptModelRoute(input),
+		ToolPolicy:           explainTeamPromptToolPolicy(input.Profile),
+		SkillPolicy:          explainTeamPromptSkillPolicy(input.Profile),
+		ProfileVersionPinned: input.ProfileVersionPinned,
+	}
+	manifest.ManifestHash = teamPromptManifestHash(prompt, manifest)
 	return &TeamPromptComposition{
 		EffectivePrompt: prompt,
-		Manifest: TeamPromptManifest{
-			ComposerVersion:      TeamPromptComposerVersion,
-			Sections:             manifestSections,
-			UnavailableSections:  append([]TeamPromptUnavailableSection(nil), input.UnavailableSections...),
-			TotalEstimatedTokens: estimateTeamPromptTokens(utf8.RuneCountInString(prompt)),
-			Truncation:           truncation,
-			ModelRoute:           explainTeamPromptModelRoute(input),
-			ToolPolicy:           explainTeamPromptToolPolicy(input.Profile),
-			SkillPolicy:          explainTeamPromptSkillPolicy(input.Profile),
-			ProfileVersionPinned: input.ProfileVersionPinned,
-		},
+		Manifest:        manifest,
 	}, nil
+}
+
+func teamPromptManifestHash(effectivePrompt string, manifest TeamPromptManifest) string {
+	manifest.ManifestHash = ""
+	encoded, err := json.Marshal(struct {
+		EffectivePrompt string             `json:"effective_prompt"`
+		Manifest        TeamPromptManifest `json:"manifest"`
+	}{
+		EffectivePrompt: effectivePrompt,
+		Manifest:        manifest,
+	})
+	if err != nil {
+		return ""
+	}
+	return digestTeamResource(encoded)
 }
 
 func buildTeamPromptSections(input TeamPromptCompositionInput) ([]*teamPromptSection, error) {

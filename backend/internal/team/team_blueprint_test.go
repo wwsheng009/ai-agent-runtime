@@ -211,6 +211,8 @@ func TestSQLiteTeamBlueprintPublishPinsPublishedProfileRevisions(t *testing.T) {
 	assert.Equal(t, int64(1), published.PublishedVersion)
 	assert.True(t, revision.Published)
 	assert.Len(t, revision.ResolvedProfiles, 2)
+	assert.Equal(t, "lead", revision.ResolvedProfiles[0].MemberKey)
+	assert.Equal(t, "backend", revision.ResolvedProfiles[1].MemberKey)
 	assert.NotEmpty(t, revision.ResolvedProfiles[0].VersionID)
 	assert.NotEmpty(t, revision.ResolvedProfiles[0].ContentHash)
 

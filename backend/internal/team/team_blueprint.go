@@ -137,7 +137,12 @@ type TeamBlueprintValidationReport struct {
 // into the Blueprint revision. Runtime consumers can use this snapshot without
 // consulting mutable Profile registry metadata.
 type TeamBlueprintResolvedProfileReference struct {
-	Path        string          `json:"path"`
+	Path string `json:"path"`
+	// MemberKey is the stable Blueprint role-slot identity for this resolved
+	// Profile. Path remains useful for diagnostics, but MemberKey lets a Run
+	// map a frozen Profile to a runtime member without consulting the mutable
+	// Blueprint or Profile registries.
+	MemberKey   string          `json:"member_key,omitempty"`
 	ProfileKey  string          `json:"profile_key"`
 	ProfileID   string          `json:"profile_id"`
 	VersionID   string          `json:"version_id"`

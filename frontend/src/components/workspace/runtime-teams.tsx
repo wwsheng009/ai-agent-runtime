@@ -25,6 +25,7 @@ import { RuntimeTeamRunsView } from "./runtime-teams/runtime-team-runs-view";
 import { TeamPlansPanel } from "./runtime-teams/team-plans-panel";
 import { TeamProfilesPanel } from "./runtime-teams/team-profiles-panel";
 import { TeamWorkflowsPanel } from "./runtime-teams/team-workflows-panel";
+import { TeamBlueprintsPanel } from "./runtime-teams/team-blueprints-panel";
 import { TeamsSummarySection } from "./runtime-teams/summary-section";
 import {
   resolveRuntimeTeamsView,
@@ -389,7 +390,9 @@ export function RuntimeTeams({
         teams={teams}
       />
 
-      {activeView === "workflows" ? (
+      {activeView === "blueprints" ? (
+        <TeamBlueprintsPanel />
+      ) : activeView === "workflows" ? (
         <TeamWorkflowsPanel />
       ) : activeView === "plans" ? (
         <TeamPlansPanel />

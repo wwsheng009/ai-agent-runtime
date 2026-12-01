@@ -63,10 +63,7 @@ export {
   purgeMemoryTurnWindows,
   setMemorySessionMode,
 } from "./memory-governance";
-export {
-  listRuntimeLogs,
-  streamRuntimeLogs,
-} from "./logs";
+export { listRuntimeLogs, streamRuntimeLogs } from "./logs";
 export {
   getAnalyticsDimensions,
   getAnalyticsOverview,
@@ -226,17 +223,24 @@ export {
 } from "./workspace-directories";
 export {
   ackRuntimeTeamMailboxMessage,
+  archiveRuntimeTeamDefinition,
+  archiveRuntimeTeamWorkflow,
   archiveRuntimeTeamProfile,
   checkRuntimeTeamPathClaims,
   cloneRuntimeBuiltInTeamProfile,
   cloneRuntimeTeamProfile,
+  cloneRuntimeTeamWorkflow,
   compileRuntimeTeamPlan,
   createRuntimeTeamProfile,
   createRuntimeTeamDefinition,
+  createRuntimeTeamWorkflow,
   createRuntimeTeamRunDraft,
   createRuntimeTeam,
   createRuntimeTeamTask,
+  deleteRuntimeTeamRunArtifact,
+  downloadRuntimeTeamRunArtifact,
   getRuntimeTeamDefinition,
+  getRuntimeTeamDefinitionVersion,
   getRuntimeTeam,
   getRuntimeTeamFinalSummary,
   getRuntimeTeamPreflight,
@@ -244,6 +248,8 @@ export {
   getRuntimeTeamProfileVersion,
   getRuntimeTeamReadiness,
   getRuntimeTeamRun,
+  getRuntimeTeamRunBudget,
+  getRuntimeTeamRunPlan,
   getRuntimeTeamRunPreflight,
   getRuntimeTeamPlan,
   getRuntimeTeamPlanRevision,
@@ -262,27 +268,42 @@ export {
   listRuntimeTeamMailbox,
   listRuntimeTeamPathClaims,
   listRuntimeTeamRuns,
+  listRuntimeTeamRunAttempts,
+  listRuntimeTeamRunArtifacts,
+  listRuntimeTeamRunEvents,
+  listRuntimeTeamRunGates,
   listRuntimeTeamSummaries,
   listRuntimeTeamTasks,
   listRuntimeTeamTeammates,
   listRuntimeTeams,
+  pauseRuntimeTeamRun,
   previewRuntimeTeamPrompt,
+  pruneRuntimeTeamRunArtifacts,
   publishRuntimeTeamProfile,
+  publishRuntimeTeamDefinition,
+  publishRuntimeTeamWorkflow,
+  replanRuntimeTeamRun,
+  resumeRuntimeTeamRun,
+  retryRuntimeTeamRun,
   sendRuntimeTeamMailboxMessage,
   startRuntimeTeamRun,
+  streamRuntimeTeamEvents,
+  cancelRuntimeTeamRun,
+  bindRuntimeTeamRunPlan,
   updateRuntimeTeamProfile,
   updateRuntimeTeamDefinition,
+  updateRuntimeTeamWorkflow,
+  updateRuntimeTeamRunPlan,
+  uploadRuntimeTeamRunArtifact,
   upsertRuntimeTeammate,
+  validateRuntimeTeamDefinition,
 } from "./teams";
 export {
   getRuntimeBaseUrl,
   isRuntimeApiErrorCode,
   RuntimeApiError,
 } from "./shared";
-export {
-  streamAgentChat,
-  streamSessionRuntime,
-} from "./sse";
+export { streamAgentChat, streamSessionRuntime } from "./sse";
 export {
   describeRuntimeUploadFailure,
   isRuntimeUploadValidationError,

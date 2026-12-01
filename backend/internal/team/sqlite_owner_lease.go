@@ -158,12 +158,16 @@ func (s *SQLiteStore) RenewOrchestratorLease(ctx context.Context, teamID, ownerI
 	if err := s.ensure(); err != nil {
 		return false, err
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return false, err
+	}
 	if leaseTTL <= 0 {
 		leaseTTL = DefaultOrchestratorLeaseTTL
 	}
 	now := time.Now().UTC()
 	leaseUntil := now.Add(leaseTTL)
-	result, err := s.db.ExecContext(ctx, `
+	result, err := db.ExecContext(ctx, `
 		UPDATE orchestrator_owner_leases
 		SET lease_until = ?, heartbeat_at = ?, last_tick_at = ?, updated_at = ?
 		WHERE team_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
@@ -189,8 +193,12 @@ func (s *SQLiteStore) MarkOrchestratorTickSuccess(ctx context.Context, teamID, t
 	if err := s.ensure(); err != nil {
 		return err
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
-	result, err := s.db.ExecContext(ctx, `
+	result, err := db.ExecContext(ctx, `
 		UPDATE orchestrator_owner_leases
 		SET last_successful_tick_at = ?, updated_at = ?
 		WHERE team_id = ? AND fencing_token = ? AND lease_until >= ?
@@ -219,7 +227,11 @@ func (s *SQLiteStore) ReleaseOrchestratorLease(ctx context.Context, teamID, owne
 	if err := s.ensure(); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	db, err := s.dbHandle()
+	if err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `
 		DELETE FROM orchestrator_owner_leases
 		WHERE team_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, strings.TrimSpace(teamID), strings.TrimSpace(ownerID), strings.TrimSpace(token), formatTime(time.Now().UTC())); err != nil {
@@ -237,7 +249,11 @@ func (s *SQLiteStore) GetOrchestratorLease(ctx context.Context, teamID string) (
 	if err := s.ensure(); err != nil {
 		return nil, err
 	}
-	row := s.db.QueryRowContext(ctx, `
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	row := db.QueryRowContext(ctx, `
 		SELECT team_id, owner_id, owner_instance, lease_until, fencing_token, heartbeat_at,
 			last_tick_at, last_successful_tick_at, restart_count, last_error, created_at, updated_at
 		FROM orchestrator_owner_leases
@@ -252,7 +268,7 @@ func (s *SQLiteStore) GetOrchestratorLease(ctx context.Context, teamID string) (
 		createdText string
 		updatedText string
 	)
-	err := row.Scan(&record.TeamID, &record.OwnerID, &record.OwnerInstance, &leaseText, &record.FencingToken,
+	err = row.Scan(&record.TeamID, &record.OwnerID, &record.OwnerInstance, &leaseText, &record.FencingToken,
 		&heartbeat, &lastTick, &lastSuccess, &record.RestartCount, &record.LastError, &createdText, &updatedText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -282,8 +298,12 @@ func (s *SQLiteStore) ValidateOrchestratorOwner(ctx context.Context, teamID, own
 	if err := s.ensure(); err != nil {
 		return false, err
 	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return false, err
+	}
 	var one int
-	err := s.db.QueryRowContext(ctx, `
+	err = db.QueryRowContext(ctx, `
 		SELECT 1 FROM orchestrator_owner_leases
 		WHERE team_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, strings.TrimSpace(teamID), strings.TrimSpace(ownerID), strings.TrimSpace(token), formatTime(time.Now().UTC())).Scan(&one)

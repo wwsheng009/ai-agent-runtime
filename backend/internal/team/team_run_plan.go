@@ -204,6 +204,10 @@ func teamPlanConfigToRunConfig(planConfig TeamPlanConfig, runtimeConfig json.Raw
 			Priority:     planTask.Priority,
 			Assignee:     strings.TrimSpace(planTask.Assignee),
 		}
+		if strings.TrimSpace(planTask.Kind) == "review_gate" {
+			task.TaskType = "review_gate"
+			task.TaskSubject = strings.TrimSpace(planTask.GateKey)
+		}
 		if acceptance := strings.TrimSpace(planTask.AcceptanceCondition); acceptance != "" {
 			task.Constraints = []string{acceptance}
 		}
@@ -240,9 +244,31 @@ func teamPlanConfigToRunConfig(planConfig TeamPlanConfig, runtimeConfig json.Raw
 // snapshot without looking up the mutable Plan registry.
 func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
 	if strings.TrimSpace(envelope.PlanID) == "" {
+		if strings.EqualFold(strings.TrimSpace(envelope.PlanSource), TeamRunPlanEditSourceManual) &&
+			len(bytes.TrimSpace(envelope.PlanConfig)) > 0 {
+			canonicalPlanConfig, planConfig, findings := ValidateTeamPlanJSON(envelope.PlanConfig)
+			if len(findings) > 0 {
+				return fmt.Errorf("%w: invalid run-scoped manual Plan snapshot", ErrTeamRunSnapshotCorrupt)
+			}
+			runtimeConfig, runtimeErr := teamRunRuntimeConfigWithoutPlanFields(envelope.Config)
+			if runtimeErr != nil {
+				return fmt.Errorf("%w: manual Plan runtime config is invalid", ErrTeamRunSnapshotCorrupt)
+			}
+			if runtimeErr := validateTeamRunPlanAgainstRuntimeConfig(planConfig, runtimeConfig); runtimeErr != nil {
+				return fmt.Errorf("%w: manual Plan does not match runtime members: %v", ErrTeamRunSnapshotCorrupt, runtimeErr)
+			}
+			if err := validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig); err != nil {
+				return err
+			}
+			if !bytes.Equal(bytes.TrimSpace(envelope.PlanConfig), canonicalPlanConfig) {
+				return fmt.Errorf("%w: manual Plan config is not canonical", ErrTeamRunSnapshotCorrupt)
+			}
+			return nil
+		}
 		if envelope.PlanRevision != 0 ||
 			strings.TrimSpace(envelope.PlanRevisionID) != "" ||
 			strings.TrimSpace(envelope.PlanContentHash) != "" ||
+			strings.TrimSpace(envelope.PlanSource) != "" ||
 			strings.TrimSpace(envelope.BlueprintDefinitionID) != "" ||
 			envelope.BlueprintVersion != 0 ||
 			strings.TrimSpace(envelope.BlueprintRevisionID) != "" ||
@@ -274,6 +300,16 @@ func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
 		return fmt.Errorf("%w: invalid pinned Team Plan snapshot: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
 
+	if err := validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig); err != nil {
+		return err
+	}
+	if !bytes.Equal(bytes.TrimSpace(envelope.PlanConfig), canonicalPlanConfig) {
+		return fmt.Errorf("%w: Plan config is not canonical", ErrTeamRunSnapshotCorrupt)
+	}
+	return nil
+}
+
+func validateTeamRunExecutableConfigAgainstPlan(envelope teamRunSnapshotEnvelope, planConfig TeamPlanConfig) error {
 	// The Plan hash protects the canonical Plan-owned configuration, while the
 	// Run config also contains request-owned runtime bindings. Rebuild the
 	// executable projection from the pinned Plan and the non-Plan portion of
@@ -285,6 +321,11 @@ func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
 	}
 	delete(runConfig, "tasks")
 	delete(runConfig, "dependencies")
+	delete(runConfig, "gates")
+	delete(runConfig, "role_assignments")
+	delete(runConfig, "plan_config")
+	delete(runConfig, "plan_id")
+	delete(runConfig, "plan_revision")
 	runtimeConfig, err := json.Marshal(runConfig)
 	if err != nil {
 		return fmt.Errorf("%w: encode runtime bindings: %v", ErrTeamRunSnapshotCorrupt, err)
@@ -296,9 +337,6 @@ func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
 	actualConfig, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamDefinitionConfigBytes)
 	if err != nil || !bytes.Equal(actualConfig, expectedConfig) {
 		return fmt.Errorf("%w: executable config does not match the pinned Team Plan", ErrTeamRunSnapshotCorrupt)
-	}
-	if !bytes.Equal(bytes.TrimSpace(envelope.PlanConfig), canonicalPlanConfig) {
-		return fmt.Errorf("%w: Plan config is not canonical", ErrTeamRunSnapshotCorrupt)
 	}
 	return nil
 }
