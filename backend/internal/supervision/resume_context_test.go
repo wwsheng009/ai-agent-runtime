@@ -3,6 +3,7 @@ package supervision
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -367,6 +368,89 @@ func TestResumePromptAgentSessionDirectsParentToWait(t *testing.T) {
 	prompt := ResumePrompt(resume)
 	require.Contains(t, prompt, "agent_session 子代理结果未内联")
 	require.Contains(t, prompt, "subagent_wait")
+}
+
+func TestResumePromptIncludesOnlyCompleteAgentSessionResultPacket(t *testing.T) {
+	resume := &ResumeContext{
+		Terminal:     true,
+		PendingCount: 0,
+		TotalCount:   2,
+		Obligations: []ObligationRef{
+			{ID: "agent_session:child-a", Kind: "agent_session", State: ObligationStateCompleted, Terminal: true},
+			{ID: "agent_session:child-b", Kind: "agent_session", State: ObligationStateFailed, Terminal: true},
+		},
+		Text: "all terminal",
+	}
+	require.True(t, resume.AttachAgentSessionResults([]AgentSessionResumeResult{
+		{SessionID: "child-b", Status: "failed", Summary: "child B result"},
+		{SessionID: "child-a", Status: "idle", Summary: "child A result"},
+	}))
+	require.True(t, resume.HasCompleteAgentSessionResults())
+
+	prompt := ResumePrompt(resume)
+	require.Contains(t, prompt, "[AgentSessionResultPacket]")
+	require.Contains(t, prompt, `"session_id":"child-a"`)
+	require.Contains(t, prompt, `"summary":"child A result"`)
+	require.Contains(t, prompt, `"session_id":"child-b"`)
+	require.Contains(t, prompt, `"summary":"child B result"`)
+	require.NotContains(t, prompt, "请调用 subagent_wait 读取结果")
+
+	partial := &ResumeContext{
+		Terminal:     true,
+		PendingCount: 0,
+		TotalCount:   2,
+		Obligations:  resume.Obligations,
+		Text:         "all terminal",
+	}
+	require.False(t, partial.AttachAgentSessionResults([]AgentSessionResumeResult{
+		{SessionID: "child-a", Status: "idle", Summary: "child A result"},
+	}))
+	require.False(t, partial.HasCompleteAgentSessionResults())
+	require.Contains(t, ResumePrompt(partial), "请调用 subagent_wait 读取结果")
+
+	bounded := &ResumeContext{
+		Terminal:     true,
+		PendingCount: 0,
+		TotalCount:   8,
+		Text:         "all terminal",
+	}
+	boundedResults := make([]AgentSessionResumeResult, 0, bounded.TotalCount)
+	for i := 0; i < bounded.TotalCount; i++ {
+		sessionID := fmt.Sprintf("child-%02d", i)
+		bounded.Obligations = append(bounded.Obligations, ObligationRef{
+			ID: "agent_session:" + sessionID, Kind: "agent_session",
+			State: ObligationStateCompleted, Terminal: true,
+		})
+		boundedResults = append(boundedResults, AgentSessionResumeResult{
+			SessionID: sessionID, Status: "idle", Summary: strings.Repeat("x", maxAgentSessionResumeSummaryRunes),
+		})
+	}
+	require.True(t, bounded.AttachAgentSessionResults(boundedResults))
+	require.True(t, bounded.HasCompleteAgentSessionResults())
+	require.True(t, bounded.HasRenderableAgentSessionResults(),
+		"all eight results must fit using bounded per-child previews")
+	boundedPrompt := ResumePrompt(bounded)
+	for i := 0; i < bounded.TotalCount; i++ {
+		require.Contains(t, boundedPrompt, fmt.Sprintf(`"session_id":"child-%02d"`, i))
+	}
+	require.Contains(t, boundedPrompt, `"truncated":true`,
+		"parents must know when a per-child summary is only a preview")
+
+	longSessionID := strings.Repeat("x", maxAgentSessionResumePacketRunes+1)
+	oversized := &ResumeContext{
+		Terminal: true, PendingCount: 0, TotalCount: 1, Text: "all terminal",
+		Obligations: []ObligationRef{{
+			ID: "agent_session:" + longSessionID, Kind: "agent_session",
+			State: ObligationStateCompleted, Terminal: true,
+		}},
+	}
+	require.True(t, oversized.AttachAgentSessionResults([]AgentSessionResumeResult{{
+		SessionID: longSessionID, Status: "idle", Summary: "result",
+	}}))
+	require.True(t, oversized.HasCompleteAgentSessionResults())
+	require.False(t, oversized.HasRenderableAgentSessionResults(),
+		"if the full cohort envelope itself exceeds the budget, keep the result gate open")
+	require.Contains(t, ResumePrompt(oversized), "请调用 subagent_wait")
 }
 
 // TestWakeConsumer_DeliversResumeContext is the L1 closure of AC-P1-1a/1d: the

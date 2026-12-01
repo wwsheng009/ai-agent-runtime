@@ -993,18 +993,8 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 		// ResumePrompt），父会话不必回溯历史。resume 为 nil（账本/进度投影未接线）
 		// 时 AutoWakePromptFor 逐字节回落 AutoWakePrompt，接线不改变旧行为。
 		DeliverResume: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string, resume *supervision.ResumeContext) error {
-			resultsReady := false
-			if resume != nil {
-				// Batch result summaries/artifacts are inlined in the resume
-				// prompt. Once this prompt is accepted they are in the parent's
-				// current context, so the durable synthesis gate can be closed.
-				// agent_session results are not inlined; the prompt asks for
-				// subagent_wait and the loop marks the gate when that packet
-				// actually arrives.
-				resultsReady = resume.Terminal && resume.PendingCount == 0 &&
-					resume.TotalCount > 0 && !resume.HasAgentSessionObligations()
-			}
-			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePromptFor(resume), resume, resultsReady)
+			prompt, resultsReady := h.localSupervisionResumePrompt(ctx, parentSessionID, resume)
+			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, prompt, resume, resultsReady)
 		},
 		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, _ []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
 			if resume == nil ||

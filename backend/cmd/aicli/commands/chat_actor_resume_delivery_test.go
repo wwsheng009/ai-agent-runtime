@@ -12,6 +12,7 @@ import (
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
+	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 type localMarkerFailureBatchStore struct {
@@ -277,4 +278,88 @@ func TestLocalSupervisionSourcesParkedChildKeepsJoinOpen(t *testing.T) {
 	require.Contains(t, prompt, "暂时不能收尾")
 	require.NotContains(t, prompt, "请直接产出终局报告")
 	require.Contains(t, prompt, "agent_session:"+childID)
+}
+
+// TestTerminalAgentSessionResumeIncludesChildResult reproduces the parked-turn
+// loop: the terminal resume prompt must carry a result packet itself, because a
+// resumed model is not guaranteed to call subagent_wait before returning.
+func TestTerminalAgentSessionResumeIncludesChildResult(t *testing.T) {
+	ctx := context.Background()
+	host := newLocalSupervisionTestHost(t)
+	host.SubagentBatches = newDurableTestSubagentBatchStore(t)
+	host.SessionStore = runtimechat.NewInMemoryStorage()
+
+	const (
+		parentSessionID = "resume-terminal-agent-parent"
+		turnID          = "turn-terminal-agent"
+		episodeID       = "episode-terminal-agent"
+		childID         = "child-terminal-agent"
+		childOutput     = "child's verified result must reach the resumed parent"
+	)
+	child := runtimechat.NewSession("test")
+	child.ID = childID
+	child.AddMessage(runtimetypes.Message{Role: "assistant", Content: childOutput})
+	require.NoError(t, host.SessionStore.Save(ctx, child))
+
+	parkedAt := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		TurnID:        turnID,
+		EpisodeID:     episodeID,
+		SessionID:     parentSessionID,
+		RootScopeID:   parentSessionID,
+		ObligationIDs: []string{subagentbatch.AgentSessionObligationID(childID)},
+		ParkedAt:      parkedAt,
+	}))
+	_, err := supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, nil,
+		parentSessionID, parentSessionID, childID, "idle", "session_end")
+	require.NoError(t, err)
+
+	host.ActorRegistry = newLocalActorRegistry(host)
+	host.wireLocalSupervisionSources()
+	record, found, err := host.SubagentBatches.GetTurnSuspension(ctx, parentSessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	resume := host.Supervision.Wakes.BuildResumeContext(ctx, supervision.ResumeContextRequest{
+		ParentSessionID:    parentSessionID,
+		RootScopeID:        parentSessionID,
+		TurnID:             turnID,
+		ParentEpisodeID:    episodeID,
+		SettlementIdentity: record.SettlementIdentity(),
+	})
+	resume.ParkedAt = record.ParkedAt
+	resume.SettlementEpoch = record.SettlementEpoch
+	require.True(t, resume.Terminal)
+	require.Zero(t, resume.PendingCount)
+	require.True(t, resume.HasAgentSessionObligations())
+
+	prompt, resultsReady := host.localSupervisionResumePrompt(ctx, parentSessionID, resume)
+	require.True(t, resultsReady, "a terminal resume with an exact child result must be result-bearing")
+	require.Contains(t, prompt, childOutput,
+		"the recovery prompt must deliver the child result even when the parent model never calls subagent_wait")
+	require.Contains(t, prompt, "[AgentSessionResultPacket]")
+	require.NotContains(t, prompt, "请调用 subagent_wait 读取结果")
+
+	// A stale/expired result identity is never upgraded from the currently
+	// parked row, and must not be allowed to consume the result gate.
+	stale := *resume
+	stale.SettlementIdentity = "expired-settlement-identity"
+	stalePrompt, staleReady := host.localSupervisionResumePrompt(ctx, parentSessionID, &stale)
+	require.False(t, staleReady)
+	require.NotContains(t, stalePrompt, childOutput)
+	require.Contains(t, stalePrompt, "请调用 subagent_wait 读取结果")
+	require.NoError(t, host.markLocalTurnResultsConsumed(
+		ctx, parentSessionID, stale.TurnID, stale.EpisodeID, stale.SettlementIdentity,
+	))
+	record, found, err = host.SubagentBatches.GetTurnSuspension(ctx, parentSessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.False(t, record.ResultsConsumed, "a stale receipt must not close the current result gate")
+
+	require.NoError(t, host.markLocalTurnResultsConsumed(
+		ctx, parentSessionID, resume.TurnID, resume.EpisodeID, resume.SettlementIdentity,
+	))
+	record, found, err = host.SubagentBatches.GetTurnSuspension(ctx, parentSessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, record.ResultsConsumed, "the accepted result-bearing resume closes only its exact synthesis gate")
 }
