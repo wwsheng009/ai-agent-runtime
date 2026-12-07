@@ -308,16 +308,6 @@ func (h *Handler) runSupervisionProgressCheckForParent(
 	return true, nil
 }
 
-func (h *Handler) apiWaitFeedbackTracker() *supervision.WaitFeedbackTracker {
-	if h == nil {
-		return nil
-	}
-	h.waitFeedbackTrackerOnce.Do(func() {
-		h.waitFeedbackTracker = supervision.NewWaitFeedbackTracker()
-	})
-	return h.waitFeedbackTracker
-}
-
 // supervisionHasUnresolvedCritical reports whether the root scope still holds
 // an unresolved critical notification. It reuses the same store read the
 // preflight digest uses (ListNotifications) and adds no new access pattern; a

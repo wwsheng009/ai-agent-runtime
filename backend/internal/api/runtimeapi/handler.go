@@ -365,8 +365,6 @@ type Handler struct {
 	supervisionProgressCheckWG sync.WaitGroup
 	// Step 2/4：等待期兜底反馈的 in-memory 节奏器（与 CLI 宿主同构）。丢失
 	// 只重置节奏；durable 挂起记录仍是唯一事实来源。
-	waitFeedbackTrackerOnce sync.Once
-	waitFeedbackTracker     *supervision.WaitFeedbackTracker
 
 	// Step 4：等待期兜底反馈的独立默认环（与 progress_check_interval 解耦）。
 	// SetSupervisionConfig 是唯一启动点；默认开启，wake_fallback_interval 负值
