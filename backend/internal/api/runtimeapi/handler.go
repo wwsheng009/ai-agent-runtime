@@ -1557,7 +1557,6 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/supervision/notifications/{id}/defer", h.DeferSupervisionNotification).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/supervision/notifications/{id}/resolve", h.ResolveSupervisionNotification).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/supervision/notifications/{id}/control", h.ControlSupervisionNotification).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/supervision/wake", h.ScheduleSupervisionWake).Methods(http.MethodPost)
 	// 2026-09-22 手动核查（docs/plan/supervision-manual-audit-plan-20260922.md）：
 	// turn 结束自动核查关闭后，核查与投递只能显式发起——audit 只读聚合
 	// （digest + snapshot + pending wake + 预算），wake/drain 复用宿主唯一

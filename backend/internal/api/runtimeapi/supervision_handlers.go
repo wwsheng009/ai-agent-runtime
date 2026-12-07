@@ -845,36 +845,6 @@ func (h *Handler) ControlSupervisionNotification(w http.ResponseWriter, r *http.
 	})
 }
 
-// ScheduleSupervisionWake persists a durable parent-turn wake request
-// (doc 6.5 rule 3). Body: root_scope_id, target_parent_session_id,
-// target_parent_team_id, wake_reason, notification_seq.
-func (h *Handler) ScheduleSupervisionWake(w http.ResponseWriter, r *http.Request) {
-	if h.supervisionUnavailable(w) {
-		return
-	}
-	var req supervision.WakeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		h.writeError(w, http.StatusBadRequest, runtimeerrors.New(runtimeerrors.ErrValidationFailed, "failed to parse request body"))
-		return
-	}
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		// Ad-hoc schedulers built for a single wake request must announce the
-		// same reachable actions as the registered control plane (P2-12 方案 1).
-		scheduler = supervision.NewWakeScheduler(h.getSupervisionStore(), supervision.WakeSchedulerConfig{
-			HostCapabilities: h.supervisionHostCapabilities,
-		})
-	}
-	result, err := scheduler.ScheduleWake(r.Context(), req)
-	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	h.writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"wake": result,
-	})
-}
-
 // GetSupervisionAudit is the read-only manual audit endpoint
 // (2026-09-22 调整，docs/plan/supervision-manual-audit-plan-20260922.md)。
 //
