@@ -132,7 +132,7 @@ func TestProjectBackgroundJobTerminal_CompletedSchedulesWakeOnce(t *testing.T) {
 	require.Contains(t, notification.Reason, "job-1")
 	require.Contains(t, notification.Reason, "completed")
 
-	require.Len(t, pendingWakesFor(t, store, "sess-1", "sess-1"), 1)
+	require.Empty(t, pendingWakesFor(t, store, "sess-1", "sess-1"), "direct delivery replaced the wake row")
 
 	// A replay of the same terminal transition must not add a second inbox row,
 	// must not advance the notification seq, and must not add a wake.
@@ -144,7 +144,7 @@ func TestProjectBackgroundJobTerminal_CompletedSchedulesWakeOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, replayed, 1)
 	require.Equal(t, notification.EventSeq, replayed[0].EventSeq, "replay must keep the terminal epoch")
-	require.Len(t, pendingWakesFor(t, store, "sess-1", "sess-1"), 1)
+	require.Empty(t, pendingWakesFor(t, store, "sess-1", "sess-1"))
 }
 
 // TestProjectBackgroundJobTerminal_DigestCarriesTheJob proves the wake is
@@ -208,7 +208,7 @@ func TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery(t *testing.T) {
 // TestProjectBackgroundJobTerminal_FailureSeverityAndReason pins the failure
 // classification the auto-wake budget consumes.
 func TestProjectBackgroundJobTerminal_FailureSeverityAndReason(t *testing.T) {
-	handler, store, scheduler := newAPIWakeTestHandler(t, "api-bg-job-failure")
+	handler, store, _ := newAPIWakeTestHandler(t, "api-bg-job-failure")
 	ctx := context.Background()
 
 	handler.projectBackgroundJobTerminal(ctx, terminalJobEvent("job-2", "failed", "sess-2", map[string]interface{}{
@@ -227,13 +227,11 @@ func TestProjectBackgroundJobTerminal_FailureSeverityAndReason(t *testing.T) {
 	require.Contains(t, notifications[0].Reason, "error_code=TOOL_TIMEOUT")
 	require.Contains(t, notifications[0].Reason, "message: killed")
 
-	// The wake reason is the notification event type, which drives the budget
-	// class: background_job_failed must land outside the progress bucket.
+	// The event type still drives the budget class even though this path no
+	// longer persists a wake row.
 	require.Equal(t, supervision.WakeBudgetClassFailure, supervision.WakeBudgetClassOf(notifications[0].EventType))
 
-	pending := pendingWakesFor(t, store, "sess-2", "sess-2")
-	require.Len(t, pending, 1)
-	require.True(t, scheduler != nil)
+	require.Empty(t, pendingWakesFor(t, store, "sess-2", "sess-2"))
 }
 
 // TestBackgroundJobTerminalEventTypeWhitelist guards the high-frequency output
@@ -281,13 +279,13 @@ func TestHandleBackgroundEvent_ProjectsTerminalJobWire(t *testing.T) {
 	}))
 
 	require.Eventually(t, func() bool {
-		pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
+		notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{
 			RootScopeID:           "sess-4",
 			TargetParentSessionID: "sess-4",
-			UnclaimedOnly:         true,
 		})
-		return err == nil && len(pending) == 1
-	}, 5*time.Second, 10*time.Millisecond, "terminal job event must schedule exactly one wake")
+		return err == nil && len(notifications) == 1
+	}, 5*time.Second, 10*time.Millisecond, "terminal job event must project one durable notification")
+	require.Empty(t, pendingWakesFor(t, store, "sess-4", "sess-4"), "direct delivery replaced the wake row")
 
 	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{RootScopeID: "sess-4"})
 	require.NoError(t, err)
@@ -412,8 +410,7 @@ func TestProjectBackgroundJobMonitor_ProjectsItemAndProgressWake(t *testing.T) {
 	require.Contains(t, notifications[0].Reason, "command: go test ./...")
 	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-1", UnclaimedOnly: true})
 	require.NoError(t, err)
-	require.Len(t, pending, 1, "a check must schedule exactly one wake")
-	require.Equal(t, supervision.EventBackgroundJobMonitor, pending[0].WakeReason)
+	require.Empty(t, pending, "monitor delivery is direct; no wake row is persisted")
 }
 
 // releaseSessionTestSleeperCommand 造一个跨平台的长睡命令（Windows 的 pwsh 与

@@ -55,7 +55,7 @@ func TestLocalAgentApprovalBridgeProjectsDigestAndResolves(t *testing.T) {
 	require.Empty(t, digest.Items)
 }
 
-func TestLocalAgentApprovalWakeCarriesParentIdentity(t *testing.T) {
+func TestLocalAgentApprovalProjectsDurableNoticeWithoutWake(t *testing.T) {
 	host := newLocalSupervisionTestHost(t)
 	host.SessionStore = runtimechat.NewInMemoryStorage()
 	host.RuntimeStore = runtimechat.NewInMemoryRuntimeStore(8)
@@ -85,9 +85,14 @@ func TestLocalAgentApprovalWakeCarriesParentIdentity(t *testing.T) {
 		UnclaimedOnly:         true,
 	})
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	require.Equal(t, "turn-parent-approval", pending[0].ParentTurnID)
-	require.Equal(t, "ep-parent-approval", pending[0].ParentEpisodeID)
+	require.Empty(t, pending, "approval delivery no longer persists a wake row")
+	notifications, err := host.Supervision.Store.ListNotifications(ctx, supervision.NotificationFilter{
+		RootScopeID:           "parent-cli-approval-wake",
+		TargetParentSessionID: "parent-cli-approval-wake",
+	})
+	require.NoError(t, err)
+	require.Len(t, notifications, 1)
+	require.Equal(t, "child-cli-approval-wake-1", notifications[0].SubjectID)
 }
 
 // TestLocalAgentQuestionBridgeStaysDigestOnly verifies the CLI host does not

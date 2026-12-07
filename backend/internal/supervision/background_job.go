@@ -222,6 +222,9 @@ func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, 
 		if delivered {
 			return notification, nil
 		}
+		// A busy parent keeps the durable notification; the periodic scan
+		// retries it instead of creating a wake row.
+		return notification, nil
 	}
 	if _, err := wakes.ScheduleWake(ctx, req); err != nil {
 		return notification, fmt.Errorf("supervision: schedule background job wake: %w", err)

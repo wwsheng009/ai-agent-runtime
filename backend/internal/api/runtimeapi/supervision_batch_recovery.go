@@ -340,16 +340,9 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 	})
 	if err == nil {
 		if superStore := h.getSupervisionStore(); superStore != nil {
-			resumeHost := supervision.TurnResumeHost{
-				Batches:       store,
-				Resolvers:     h.obligationResolvers(),
-				PartialReport: h.deliverPartialReport,
-				InjectResume:  h.turnResumeInjector(),
-				Runnable:      h.turnResumeRunnable(),
-			}
 			_, _ = supervision.SweepCriticalNotifications(ctx, superStore, h.turnResumeRunnable(),
 				func(callCtx context.Context, notification supervision.Notification) (bool, error) {
-					return supervision.NudgeParentParked(callCtx, resumeHost, notification.TargetParentSessionID)
+					return h.deliverCriticalLifecycle(callCtx, notification, supervision.WakeRequest{})
 				}, 32)
 		}
 	}
