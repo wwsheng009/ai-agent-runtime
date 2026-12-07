@@ -368,6 +368,7 @@ else → status=parked, epoch=epoch+1, lease 清空
 - `ResumeInjector`：`Nudge` 可直接同 turn 注入（settlement 成功标记 submitted，partial 成功推进 watermark），注入失败保持 parked 且不回落 drain；宿主未接线时仍走 arm+drain；
 - CLI/API 宿主在 `DeliverResume` 可用时提供 `InjectResume`，结算/部分汇报优先走直接注入；测试/无 wake 宿主保持 nil，继续旧路径；
 - 生产宿主已移除 `WakeConsumer.Projection` 绑定：结算不再依赖 drain 时合并 transient settlement wake；
+- wait-feedback 调度器与 tracker 已整体删除（`internal/supervision/wait_feedback.go`、两侧调用与测试，净减约 680 行），仅保留历史常量 `WakeReasonWaitFeedback` 供旧行分类；
 - CLI/API 的 wait-feedback 调度已停用：进度只由 edge partial report 与 5 分钟 sweep 承担，不再产生 progress wake 行；
 - transient settlement wake 已整体删除：`BuildProjectionSettlementWakes`、`filterDeliveredSettlements`、`claimTransientDelivery`、`mergeTransientWakes` 与三个专属测试文件移除；结算统一走 `Nudge`（忙时只 arm，runnable 迁移直接注入，claim 去重，投递成功补发 turn.resumed）；
 - `settled_sweep.go` 循环改为逐条 `NudgeRecord`，删除“先判 settled 再分叉 partial”的重复逻辑；
