@@ -200,7 +200,6 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 		return h.supervisionWake
 	}
 	h.supervisionWake = &supervision.ResumeDispatcher{
-		Admission: h.newAPIResumeAdmission(),
 		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
 			batches := h.getSubagentBatchStore()
 			if batches == nil {

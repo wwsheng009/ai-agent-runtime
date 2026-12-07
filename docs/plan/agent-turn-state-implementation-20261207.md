@@ -517,13 +517,13 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 ## 8. Definition of Done
 
-- [ ] 恢复路径只有一个入口 `TurnResumeService.Nudge`
-- [ ] `turn_suspensions` 单行表达状态；一次转移一条 UPDATE
-- [ ] `parked_turn_states` / `wake_pending` / `wake_delivered` / `wake_claims` 已删除
-- [ ] 不存在 fallback 读取（grep 旧表名无命中）
-- [ ] 崩溃恢复只依赖 `status=delivering + lease_until`
-- [ ] CLI/API e2e 均通过
-- [ ] 并发、epoch、results_consumed 不变量测试通过
-- [ ] 部分完成汇报：边缘即时（失败 0s、成功 2s）、30 秒合并、5 分钟巡检兜底、全部终态让位，且不改 epoch/不清记录
-- [ ] 父 turn 只消费 `ObligationView`；四类 kind 的终态/错误映射集中在 resolver
-- [ ] 文档中的读者/写者矩阵与代码一致
+- [x] 恢复路径只有一个入口 `TurnResumeService.Nudge`（宿主仅保留薄适配，admission 分叉已删）
+- [x] `turn_suspensions` 单行表达状态；一次转移一条 UPDATE
+- [x] `parked_turn_states` / `wake_pending` / `wake_delivered` / `wake_claims` 已删除
+- [x] 不存在 fallback 读取（生产代码无旧表读取；历史迁移定义保留）
+- [x] 崩溃恢复只依赖 `status=delivering + lease_until`
+- [x] CLI/API e2e 均通过（`TestTurnResumeE2E` 两侧）
+- [x] 并发、epoch、results_consumed 不变量测试通过
+- [x] 部分完成汇报：边缘即时（失败 0s、成功 2s）、30 秒合并、5 分钟巡检兜底、全部终态让位，且不改 epoch/不清记录
+- [ ] 父 turn 只消费 `ObligationView`；四类 kind 的终态映射已集中，但错误分类仍未进入 view（S1.5 保留项）
+- [ ] 文档中的读者/写者矩阵与代码一致（矩阵待按最终实现复核）

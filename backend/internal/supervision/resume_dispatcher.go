@@ -98,11 +98,6 @@ type ResumeDispatcher struct {
 	// must wire this for durable parked turns; a legacy turn-only callback is
 	// never used for marker repair.
 	DeliverResultsConsumptionRetryIdentity func(ctx context.Context, parentSessionID, rootScopeID, turnID, episodeID, settlementIdentity string) error
-	// Admission is the shared resume-admission service. When set, only wakes
-	// that resolve to ResumeSameParkedTurn (or the P0 legacy bridge) may start a
-	// model turn; late/detached settlements are consumed as durable
-	// notifications without spending wake budget.
-	Admission *ResumeAdmissionService
 }
 
 // MaybeWakeParent is called at every parent runnable state-transition point.
