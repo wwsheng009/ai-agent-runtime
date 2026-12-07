@@ -47,7 +47,16 @@ type LifecycleProjection struct {
 // descendant provider and intentionally do not create inbox noise. Critical
 // transitions also create a durable wake request, so a busy parent cannot
 // lose the next-turn preflight.
+// LifecycleCriticalDelivery optionally delivers a critical lifecycle resume
+// directly. Returning delivered=true suppresses the durable wake row; a false
+// result keeps the legacy schedule path as the fallback.
+type LifecycleCriticalDelivery func(ctx context.Context, notification Notification, req WakeRequest) (bool, error)
+
 func ProjectLifecycle(ctx context.Context, store Store, wakes *WakeScheduler, event LifecycleProjection) (Notification, error) {
+	return ProjectLifecycleWithCriticalDelivery(ctx, store, wakes, event, nil)
+}
+
+func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, wakes *WakeScheduler, event LifecycleProjection, deliver LifecycleCriticalDelivery) (Notification, error) {
 	if store == nil {
 		return Notification{}, fmt.Errorf("supervision store is required")
 	}
@@ -105,7 +114,7 @@ func ProjectLifecycle(ctx context.Context, store Store, wakes *WakeScheduler, ev
 	// severity+resolution would otherwise wake the parent again on every
 	// restart even though the durable decision is already complete.
 	if wakes != nil && LifecycleWakeScheduled(notification) {
-		_, err := wakes.ScheduleWake(ctx, WakeRequest{
+		req := WakeRequest{
 			RootScopeID:           notification.RootScopeID,
 			TargetParentSessionID: notification.TargetParentSessionID,
 			TargetParentTeamID:    notification.TargetParentTeamID,
@@ -125,8 +134,17 @@ func ProjectLifecycle(ctx context.Context, store Store, wakes *WakeScheduler, ev
 			ObligationID: notification.SubjectID,
 			EventKind:    lifecycleWakeEventKind(notification.SupervisionState),
 			EventSeq:     notification.EventSeq,
-		})
-		if err != nil {
+		}
+		if deliver != nil {
+			delivered, deliverErr := deliver(ctx, notification, req)
+			if deliverErr != nil {
+				return notification, deliverErr
+			}
+			if delivered {
+				return notification, nil
+			}
+		}
+		if _, err := wakes.ScheduleWake(ctx, req); err != nil {
 			return notification, fmt.Errorf("supervision: schedule lifecycle wake: %w", err)
 		}
 	}
