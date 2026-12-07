@@ -714,8 +714,10 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 		// 成功时需补排结算 wake。提交后只 enqueue drain，避免阻塞终态发布者。
 		if !supervision.LifecycleWakeScheduled(notification) {
 			_, _ = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
-				Batches:   host.SubagentBatches,
-				Resolvers: host.obligationResolvers(),
+				Batches:       host.SubagentBatches,
+				Resolvers:     host.obligationResolvers(),
+				PartialReport: host.deliverPartialReport,
+				InjectResume:  host.turnResumeInjector(),
 			}, parentSessionID, rootScopeID)
 		}
 		if !drainWake {
@@ -4216,8 +4218,10 @@ func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, se
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, _ = supervision.ReconcileParkedSession(settleCtx, supervision.SettledSweepHost{
-		Batches:   h.SubagentBatches,
-		Resolvers: h.obligationResolvers(),
+		Batches:       h.SubagentBatches,
+		Resolvers:     h.obligationResolvers(),
+		PartialReport: h.deliverPartialReport,
+		InjectResume:  h.turnResumeInjector(),
 	}, parentSessionID, rootScopeID)
 	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }

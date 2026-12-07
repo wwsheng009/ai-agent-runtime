@@ -151,6 +151,7 @@ func (h *Handler) reconcileParkedTurnSettlement(ctx context.Context, record *sub
 		Resolvers:     h.obligationResolvers(),
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
+		InjectResume:  h.turnResumeInjector(),
 		// Converge the RuntimeState cache from the same durable record without
 		// blocking the spawn/terminal stack. The worker is stopped before the hub.
 		Observe: h.enqueueParkedStateRepair,

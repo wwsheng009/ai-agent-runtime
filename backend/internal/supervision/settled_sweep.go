@@ -41,6 +41,9 @@ type SettledSweepHost struct {
 	// PartialReportConfig configures the delta gate; its zero value uses the
 	// package defaults.
 	PartialReportConfig PartialReportConfig
+	// InjectResume optionally delivers Nudge decisions directly, without a
+	// durable wake row. Nil keeps the legacy arm+drain path.
+	InjectResume ResumeInjector
 }
 
 // reportPartial runs the partial-completion step for one non-settled record.

@@ -25,6 +25,7 @@ func (h SettledSweepHost) resumeHost() TurnResumeHost {
 		Drain:               h.Drain,
 		PartialReport:       h.PartialReport,
 		PartialReportConfig: h.PartialReportConfig,
+		InjectResume:        h.InjectResume,
 	}
 }
 

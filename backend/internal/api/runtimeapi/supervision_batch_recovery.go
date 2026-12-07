@@ -333,6 +333,7 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 		Resolvers:     h.obligationResolvers(),
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
+		InjectResume:  h.turnResumeInjector(),
 		// Keep the cache convergent with the durable row even when the sweep
 		// only schedules a wake; the worker never blocks this scan.
 		Observe: h.enqueueParkedStateRepair,
