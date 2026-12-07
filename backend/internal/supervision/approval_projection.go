@@ -161,7 +161,7 @@ func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, wakes 
 		return Notification{}, fmt.Errorf("supervision: persist approval projection: %w", err)
 	}
 	if wakes != nil && notice.Wake && severity == SeverityCritical && notification.ActionRequired() {
-		_, err := wakes.ScheduleWake(ctx, WakeRequest{
+		req := WakeRequest{
 			RootScopeID:           notification.RootScopeID,
 			TargetParentSessionID: notification.TargetParentSessionID,
 			TargetParentTeamID:    notification.TargetParentTeamID,
@@ -179,8 +179,17 @@ func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, wakes 
 			ObligationID: notification.SubjectID,
 			EventKind:    WakeEventApproval,
 			EventSeq:     notification.EventSeq,
-		})
-		if err != nil {
+		}
+		if deliver != nil {
+			delivered, deliverErr := deliver(ctx, notification, req)
+			if deliverErr != nil {
+				return notification, deliverErr
+			}
+			if delivered {
+				return notification, nil
+			}
+		}
+		if _, err := wakes.ScheduleWake(ctx, req); err != nil {
 			return notification, fmt.Errorf("supervision: schedule approval wake: %w", err)
 		}
 	}
