@@ -284,23 +284,12 @@ func (h *Handler) runSupervisionProgressCheckForParent(
 		// 抢在它前面消耗一次父 turn；critical 消除后巡查自动恢复。
 		return false, nil
 	}
-	class := supervision.WakeBudgetClassOf(apiSupervisionProgressCheckReason)
-	if !scheduler.AllowAutoWake(ctx, rootScopeID, class, now) {
-		// 预算耗尽：progress 巡查不是决策，直接跳过而不是留下一条后续会被投递的
-		// 陈旧 wake（critical lifecycle wake 仍按既有语义保持 durable）。
+	// Progress drafts a report turn directly instead of persisting a wake row.
+	if h.supervisionWake == nil || h.supervisionWake.Deliver == nil {
 		return false, nil
 	}
-	if _, err := scheduler.ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: parentSessionID,
-		WakeReason:            apiSupervisionProgressCheckReason,
-	}); err != nil {
-		return false, err
-	}
-	if err := h.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID); err != nil {
+	if err := h.supervisionWake.Deliver(ctx, parentSessionID, rootScopeID, nil, nil); err != nil {
 		if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
-			// 竞态（父会话在两次检查之间变忙）或预算判定后的边界情况：保持 durable
-			// 语义，等下一次 transition 重试。
 			return false, nil
 		}
 		return false, err

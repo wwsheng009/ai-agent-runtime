@@ -180,24 +180,14 @@ func (h *localChatRuntimeHost) runLocalSupervisionProgressCheckOnce(ctx context.
 		// 抢在它前面消耗一次父 turn；critical 消除后巡查自动恢复。
 		return false, nil
 	}
-	class := supervision.WakeBudgetClassOf(localSupervisionProgressCheckReason)
-	if !h.Supervision.Wakes.AllowAutoWake(ctx, parentSessionID, class, time.Now().UTC()) {
-		// 预算耗尽：progress 巡查不是决策，直接跳过而不是留下一条后续会被
-		// 投递的陈旧 wake（critical lifecycle wake 仍按既有语义保持 durable）。
+	// Progress drafts a report turn directly instead of persisting a wake row.
+	if h.supervisionWake == nil || h.supervisionWake.Deliver == nil {
 		return false, nil
 	}
-	if _, err := h.Supervision.Wakes.ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           parentSessionID,
-		TargetParentSessionID: parentSessionID,
-		WakeReason:            localSupervisionProgressCheckReason,
-	}); err != nil {
-		return false, err
-	}
-	err = h.requestSupervisedWakeDrainAndWait(ctx, parentSessionID, parentSessionID)
-	if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
-		return false, nil
-	}
-	if err != nil {
+	if err := h.supervisionWake.Deliver(ctx, parentSessionID, parentSessionID, nil, nil); err != nil {
+		if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil

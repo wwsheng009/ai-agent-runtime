@@ -2,7 +2,6 @@ package runtimeapi
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -266,73 +265,6 @@ func TestAPISupervisionProgressCheckDefersToUnresolvedCritical(t *testing.T) {
 // TestAPISupervisionProgressCheckSpendsOnlyProgressBudget 钉住 P0-2/ADR-2 的
 // API 侧 durable 分账：汇报 turn 只写 progress 类 claim 行，failure/other 的
 // 账本与判定完全不受影响。
-func TestAPISupervisionProgressCheckSpendsOnlyProgressBudget(t *testing.T) {
-	handler, deliveries := newAPIProgressCheckFixture(t, "api-progress-budget-split", subagentbatch.BatchRunning)
-	ctx := context.Background()
-
-	reported, err := handler.runSupervisionProgressCheckOnce(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, reported)
-	require.Equal(t, 1, *deliveries)
-
-	store := handler.getSupervisionStore()
-	now := time.Now().UTC()
-	progressClaims, err := store.CountWakeClaims(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassProgress, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.Equal(t, 1, progressClaims, "the report turn books one durable progress claim")
-	for _, class := range []supervision.WakeBudgetClass{supervision.WakeBudgetClassFailure, supervision.WakeBudgetClassOther} {
-		count, err := store.CountWakeClaims(ctx, apiProgressCheckParentSession, class, now.Add(-time.Hour))
-		require.NoError(t, err)
-		require.Zerof(t, count, "a progress turn must not book a %s claim", class)
-	}
-	scheduler := handler.getSupervisionWakeScheduler()
-	require.True(t, scheduler.AllowAutoWake(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassFailure, now))
-	require.True(t, scheduler.AllowAutoWake(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassOther, now))
-}
-
-// TestAPISupervisionProgressCheckSurvivesExhaustedCriticalBudget 是分账的反方向：
-// failure/other 的 durable 额度被整份花光时，progress 巡查仍按自己的额度注入，
-// 并且不追加 critical 类 claim。
-func TestAPISupervisionProgressCheckSurvivesExhaustedCriticalBudget(t *testing.T) {
-	handler, deliveries := newAPIProgressCheckFixture(t, "api-progress-exhausted-budget", subagentbatch.BatchRunning)
-	ctx := context.Background()
-	store, ok := handler.getSupervisionStore().(*supervision.SQLiteSupervisionStore)
-	require.True(t, ok, "the API budget fixture wires a durable SQLite ledger")
-	require.NotNil(t, store)
-
-	// 用光共享有界额度：failure/other 各 5 次（默认窗口上限）。
-	for i := 0; i < 5; i++ {
-		recordBudgetClaim(t, store, fmt.Sprintf("api-other-claim-%d", i), apiProgressCheckParentSession,
-			supervision.WakeBudgetClassOther, "critical_lifecycle")
-		recordBudgetClaim(t, store, fmt.Sprintf("api-failure-claim-%d", i), apiProgressCheckParentSession,
-			supervision.WakeBudgetClassFailure, supervision.WakeReasonExecutionFailed)
-	}
-	scheduler := handler.getSupervisionWakeScheduler()
-	now := time.Now().UTC()
-	require.False(t, scheduler.AllowAutoWake(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassOther, now),
-		"the fixture must exhaust the other class")
-	require.False(t, scheduler.AllowAutoWake(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassFailure, now),
-		"the fixture must exhaust the failure class")
-
-	reported, err := handler.runSupervisionProgressCheckOnce(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 1, reported, "an exhausted critical budget must not block the progress check")
-	require.Equal(t, 1, *deliveries)
-
-	progressClaims, err := store.CountWakeClaims(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassProgress, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.Equal(t, 1, progressClaims)
-	otherClaims, err := store.CountWakeClaims(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassOther, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.Equal(t, 5, otherClaims, "the progress turn must not add an other-class claim")
-	failureClaims, err := store.CountWakeClaims(ctx, apiProgressCheckParentSession, supervision.WakeBudgetClassFailure, now.Add(-time.Hour))
-	require.NoError(t, err)
-	require.Equal(t, 5, failureClaims, "the progress turn must not consume the failure budget")
-}
-
-// TestAPISupervisionProgressCheckClampsSubFloorInterval 钉住 P0-2 改动 3 的 API
-// 侧：配置 1s 仍开启巡查，但生效间隔被钳到 30s（并在 SetSupervisionConfig 的
-// 启动路径记 warning）；改回 0 必须回到"无 ticker、无 goroutine"。
 func TestAPISupervisionProgressCheckClampsSubFloorInterval(t *testing.T) {
 	handler, _ := newAPIProgressCheckFixture(t, "api-progress-clamp", subagentbatch.BatchRunning)
 
