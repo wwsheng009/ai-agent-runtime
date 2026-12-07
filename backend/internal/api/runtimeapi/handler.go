@@ -308,7 +308,7 @@ type Handler struct {
 	// 变了就重建）。巡查、batch 终态桥与 approval 事件都从它取 Runnable/Deliver
 	// 门，宿主与测试也据此覆盖投递实现（与 CLI 的 host.supervisionWake 同形）。
 	supervisionWakeMu sync.Mutex
-	supervisionWake   *supervision.WakeConsumer
+	supervisionWake   *supervision.ResumeDispatcher
 	// supervisionWakeDispatch* is the API host's lifecycle-owned admission
 	// dispatcher. EventBus callbacks only enqueue a durable wake edge; this
 	// worker is the sole path from an event edge to parent actor admission.

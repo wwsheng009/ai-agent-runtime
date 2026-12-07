@@ -95,17 +95,17 @@ func TestDigest_SetResumeGate_RendersNotice(t *testing.T) {
 	require.Contains(t, fallback.DiagnosticsTextOf(), "resume_gate: "+ResumeGateVisibility)
 }
 
-// TestWakeConsumer_RestrictedResumeDeliversWithNotice is the A6 core for the
+// TestResumeDispatcher_RestrictedResumeDeliversWithNotice is the A6 core for the
 // static gate: the resume must still start a turn, must consume the wake, and
 // must carry the restriction inside the delivered digest.
-func TestWakeConsumer_RestrictedResumeDeliversWithNotice(t *testing.T) {
+func TestResumeDispatcher_RestrictedResumeDeliversWithNotice(t *testing.T) {
 	store := newTestStore(t, "resume-gate-restricted")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, unlimitedWakeConfig())
 
 	var got *Digest
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		ResumeCapacity: NewResumePolicyGate(func(_ context.Context, req ResumeCapacityRequest) ResumePolicyView {

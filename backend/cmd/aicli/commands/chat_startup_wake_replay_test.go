@@ -19,7 +19,7 @@ import (
 // （wake consumer 的 runnable 门要求父会话不在 Busy）。
 func newStartupReplayTestHost(t *testing.T, name string, noInteractive bool) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
 	t.Helper()
-	host, store, deliveries := newWakeConsumerTestHostWithTurnEndCheck(t, name, supervision.WakeSchedulerConfig{}, false)
+	host, store, deliveries := newResumeDispatcherTestHostWithTurnEndCheck(t, name, supervision.WakeSchedulerConfig{}, false)
 	host.BaseSession.NoInteractive = noInteractive
 	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store, Wakes: host.supervisionWake.Wakes}
 	require.NoError(t, host.RuntimeStore.SaveState(context.Background(), &runtimechat.RuntimeState{

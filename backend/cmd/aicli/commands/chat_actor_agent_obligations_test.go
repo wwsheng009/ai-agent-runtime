@@ -487,7 +487,7 @@ func attachSettledTurnWakeFixture(t *testing.T, host *localChatRuntimeHost, stor
 // 时自己排一笔结算 wake —— 且只在最后一笔义务终态时排；排出的 wake 经
 // wakeSupervisedParent 立即投递，父会话恢复。
 func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-settled-turn-wake")
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-settled-turn-wake")
 	ctx := context.Background()
 
 	attachSettledTurnWakeFixture(t, host, store, "settled-turn-batches")
@@ -542,7 +542,7 @@ func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 // 规则：终态本身是 critical 时，生命周期投影已经排了 wake，结算路径不得为同一
 // turn 再排第二笔（否则一次终态会换出两次恢复）。
 func TestProjectLocalAgentCompletionDoesNotDoubleWakeCriticalSettledTurn(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-settled-turn-critical")
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-settled-turn-critical")
 	ctx := context.Background()
 
 	attachSettledTurnWakeFixture(t, host, store, "critical-turn-batches")
@@ -572,7 +572,7 @@ func TestProjectLocalAgentCompletionDoesNotDoubleWakeCriticalSettledTurn(t *test
 // instant; the park path must then re-check the durable ledger and create the
 // normal settlement wake instead of leaving the parent parked forever.
 func TestParkLocalAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-terminal-before-park")
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-terminal-before-park")
 	ctx := context.Background()
 	attachSettledTurnWakeFixture(t, host, store, "terminal-before-park-batches")
 
@@ -620,7 +620,7 @@ func TestParkLocalAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
 // "Waiting for subagents"）：info 终态也必须在 durable 账本全终态时补排一笔
 // 结算 wake，并经正常 drain 恢复父会话；父会话在跑时 wake 保持 durable。
 func TestLocalSubagentBatchProjectorSchedulesSettledWake(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-batch-settled-wake")
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-batch-settled-wake")
 	ctx := context.Background()
 	attachSettledTurnWakeFixture(t, host, store, "batch-settled-wake")
 

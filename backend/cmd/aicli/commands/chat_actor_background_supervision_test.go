@@ -138,7 +138,7 @@ func TestLocalBackgroundJobAfterFinalizedParentIsNotificationOnly(t *testing.T) 
 
 	host.projectLocalBackgroundJobTerminal(localBackgroundJobTestEvent(job.ID, "completed", sessionID, map[string]interface{}{"exit_code": 0}), sessionID)
 
-	consumer := &supervision.WakeConsumer{
+	consumer := &supervision.ResumeDispatcher{
 		Wakes:     host.Supervision.Wakes,
 		Admission: host.newLocalResumeAdmission(),
 		Runnable:  func(context.Context, string, string, string) bool { return true },

@@ -41,7 +41,7 @@ func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won)
 
-	consumer := &WakeConsumer{Admission: service}
+	consumer := &ResumeDispatcher{Admission: service}
 	claims := map[string]ResumeClaim{claim.ClaimKey: claim}
 	stop := consumer.startClaimRenewal(claims)
 	require.NotNil(t, stop)
@@ -90,7 +90,7 @@ func TestWakeClaimRenewalKeepsOrdinaryWakeLeaseWarm(t *testing.T) {
 	require.True(t, claimed)
 
 	wakes := []WakePending{{WakeID: "wake-lease-heartbeat", ClaimedBy: owner}}
-	consumer := &WakeConsumer{Wakes: scheduler}
+	consumer := &ResumeDispatcher{Wakes: scheduler}
 	deliveryCtx, stop := consumer.startWakeClaimRenewal(ctx, wakes)
 	t.Cleanup(stop)
 
@@ -122,7 +122,7 @@ func TestWakeClaimRenewalFailureCancelsDeliveryContext(t *testing.T) {
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{
 		WakeClaimStaleAfter: 30 * time.Millisecond,
 	})
-	consumer := &WakeConsumer{Wakes: scheduler}
+	consumer := &ResumeDispatcher{Wakes: scheduler}
 	wakes := []WakePending{{WakeID: "lost-wake", ClaimedBy: "lost-owner"}}
 	deliveryCtx, stop := consumer.startWakeClaimRenewal(ctx, wakes)
 	t.Cleanup(stop)
@@ -133,7 +133,7 @@ func TestWakeClaimRenewalFailureCancelsDeliveryContext(t *testing.T) {
 	stop()
 }
 
-func TestWakeConsumerRejectsLateDeliveryAfterWakeLeaseLoss(t *testing.T) {
+func TestResumeDispatcherRejectsLateDeliveryAfterWakeLeaseLoss(t *testing.T) {
 	ctx := context.Background()
 	base := newTestStore(t, "wake-lease-late-delivery")
 	store := wakeRenewalFailureStore{Store: base}
@@ -153,7 +153,7 @@ func TestWakeConsumerRejectsLateDeliveryAfterWakeLeaseLoss(t *testing.T) {
 
 	deliverStarted := make(chan struct{})
 	resultCh := make(chan error, 1)
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(deliveryCtx context.Context, _, _ string, _ *Digest, _ []string) error {

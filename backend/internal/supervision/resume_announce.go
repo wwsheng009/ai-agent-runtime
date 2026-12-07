@@ -64,7 +64,7 @@ func resumeTriggerRank(trigger string) int {
 	}
 }
 
-// ResumeAnnouncement 是一次已投递 resume 的可观测快照。它由 WakeConsumer 在宿主
+// ResumeAnnouncement 是一次已投递 resume 的可观测快照。它由 ResumeDispatcher 在宿主
 // 投递回调**成功返回**后构造并交给 Announce 钩子（投递失败 / 重新排队不发：UI
 // 不该显示一次从未发生的恢复）。
 type ResumeAnnouncement struct {

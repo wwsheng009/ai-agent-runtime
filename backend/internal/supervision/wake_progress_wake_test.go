@@ -38,7 +38,7 @@ type progressWakeProbe struct {
 // newProgressWakeHarness builds the production shape of P2-D: a scheduler with
 // the progress projection wired and a consumer that records deliveries instead
 // of starting a parent turn.
-func newProgressWakeHarness(t *testing.T, name string, maxAutoWake int) (*SQLiteSupervisionStore, *WakeScheduler, *WakeConsumer, *progressWakeProbe) {
+func newProgressWakeHarness(t *testing.T, name string, maxAutoWake int) (*SQLiteSupervisionStore, *WakeScheduler, *ResumeDispatcher, *progressWakeProbe) {
 	t.Helper()
 	store := newTestStore(t, name)
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{
@@ -47,7 +47,7 @@ func newProgressWakeHarness(t *testing.T, name string, maxAutoWake int) (*SQLite
 	})
 	scheduler.SetProgressSource(staticProgressSource{groups: []ProgressGroup{runningProgressGroup()}})
 	probe := &progressWakeProbe{}
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(_ context.Context, _, _ string, digest *Digest, _ []string) error {
@@ -59,13 +59,13 @@ func newProgressWakeHarness(t *testing.T, name string, maxAutoWake int) (*SQLite
 	return store, scheduler, consumer, probe
 }
 
-// TestWakeConsumer_ProgressOnlyWakeDeliversRollup pins P2-D: the progress check
+// TestResumeDispatcher_ProgressOnlyWakeDeliversRollup pins P2-D: the progress check
 // has no lifecycle notification, so the P0-B rollup is the only content its
 // digest can carry. That rollup must be enough to start the report turn, the
 // turn must spend exactly one progress-class claim (never the shared
 // failure/other budget, see P0-2/ADR-2), and the claimed wake must be resolved
 // so the next check can schedule a fresh one.
-func TestWakeConsumer_ProgressOnlyWakeDeliversRollup(t *testing.T) {
+func TestResumeDispatcher_ProgressOnlyWakeDeliversRollup(t *testing.T) {
 	store, scheduler, consumer, probe := newProgressWakeHarness(t, "wake-consumer-progress-only", 1)
 	ctx := context.Background()
 
@@ -99,11 +99,11 @@ func TestWakeConsumer_ProgressOnlyWakeDeliversRollup(t *testing.T) {
 	require.True(t, scheduler.AllowAutoWake(ctx, "root-session-1", WakeBudgetClassFailure, time.Now().UTC()))
 }
 
-// TestWakeConsumer_ProgressSource_StaleLifecycleWakeStaysSilent pins the other
+// TestResumeDispatcher_ProgressSource_StaleLifecycleWakeStaysSilent pins the other
 // half of the rule: wiring a progress source must not turn a lifecycle wake
 // whose notification disappeared while the parent was busy into a
 // progress-only parent turn, and such a drain must not spend budget either.
-func TestWakeConsumer_ProgressSource_StaleLifecycleWakeStaysSilent(t *testing.T) {
+func TestResumeDispatcher_ProgressSource_StaleLifecycleWakeStaysSilent(t *testing.T) {
 	store, scheduler, consumer, probe := newProgressWakeHarness(t, "wake-consumer-stale-lifecycle", 1)
 	ctx := context.Background()
 

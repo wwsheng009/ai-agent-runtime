@@ -453,10 +453,10 @@ func TestResumePromptIncludesOnlyCompleteAgentSessionResultPacket(t *testing.T) 
 	require.Contains(t, ResumePrompt(oversized), "请调用 subagent_wait")
 }
 
-// TestWakeConsumer_DeliversResumeContext is the L1 closure of AC-P1-1a/1d: the
+// TestResumeDispatcher_DeliversResumeContext is the L1 closure of AC-P1-1a/1d: the
 // delivery path prefers the resume payload, and the prompt handed to the parked
 // turn carries the rollup under the same turn id.
-func TestWakeConsumer_DeliversResumeContext(t *testing.T) {
+func TestResumeDispatcher_DeliversResumeContext(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-resume")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{
@@ -469,7 +469,7 @@ func TestWakeConsumer_DeliversResumeContext(t *testing.T) {
 	var mu sync.Mutex
 	var resumes []*ResumeContext
 	legacy := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *Digest, []string) error {
@@ -523,15 +523,15 @@ func TestWakeConsumer_DeliversResumeContext(t *testing.T) {
 	require.Equal(t, "turn-1", resume.TurnID)
 }
 
-// TestWakeConsumer_ResumeBuilderPanicKeepsWakeDurable verifies the panic
+// TestResumeDispatcher_ResumeBuilderPanicKeepsWakeDurable verifies the panic
 // containment around the projection: a buggy builder must not swallow the
 // parent's only auto-wake.
-func TestWakeConsumer_ResumeBuilderPanicKeepsWakeDurable(t *testing.T) {
+func TestResumeDispatcher_ResumeBuilderPanicKeepsWakeDurable(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-resume-panic")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		ResumeBuilder: func(context.Context, ResumeContextRequest) *ResumeContext {

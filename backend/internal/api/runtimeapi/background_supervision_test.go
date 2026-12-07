@@ -62,7 +62,7 @@ func TestBackgroundJobAfterFinalizedParentIsNotificationOnly(t *testing.T) {
 	handler.backgroundMu.Unlock()
 	handler.projectBackgroundJobTerminal(ctx, terminalJobEvent(job.ID, "completed", sessionID, map[string]interface{}{"exit_code": 0}), sessionID)
 
-	consumer := &supervision.WakeConsumer{
+	consumer := &supervision.ResumeDispatcher{
 		Wakes:     scheduler,
 		Admission: handler.newAPIResumeAdmission(),
 		Runnable:  func(context.Context, string, string, string) bool { return true },
@@ -186,7 +186,7 @@ func TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery(t *testing.T) {
 	handler, store, scheduler := newAPIWakeTestHandler(t, "api-bg-job-delivery")
 	ctx := context.Background()
 	delivered := 0
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {

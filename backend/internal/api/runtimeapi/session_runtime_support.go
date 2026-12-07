@@ -1488,17 +1488,17 @@ func (c *sessionAgentController) wakeSupervisedParent(ctx context.Context, rootS
 	return c.handler.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID)
 }
 
-// supervisionWakeConsumer delegates to the handler-level consumer
+// supervisionResumeDispatcher delegates to the handler-level consumer
 // (supervision_batch_projector.go): the auto-wake path, the turn-end self-check
 // and the batch terminal bridge must share one runnable gate and one delivery
 // path, otherwise a self-check turn could start while the parent is busy or
 // bypass the digest injection.
-func (c *sessionAgentController) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) *supervision.WakeConsumer {
+func (c *sessionAgentController) supervisionResumeDispatcher(scheduler *supervision.WakeScheduler) *supervision.ResumeDispatcher {
 	var handler *Handler
 	if c != nil {
 		handler = c.handler
 	}
-	return handler.supervisionWakeConsumer(scheduler)
+	return handler.supervisionResumeDispatcher(scheduler)
 }
 
 func (c *sessionAgentController) dispatchAgentHook(event runtimehooks.Event, payload map[string]interface{}) {

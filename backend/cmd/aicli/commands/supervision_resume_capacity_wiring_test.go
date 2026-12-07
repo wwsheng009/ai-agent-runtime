@@ -20,7 +20,7 @@ import (
 func TestLocalHostWiresSubagentCapacityResumeGate(t *testing.T) {
 	host := newLocalSupervisionTestHost(t)
 	host.ActorRegistry = newLocalActorRegistry(host)
-	host.wireLocalSupervisionWakeConsumer()
+	host.wireLocalSupervisionResumeDispatcher()
 	require.NotNil(t, host.supervisionWake, "控制面就绪时必须装配 wake consumer")
 
 	probe := host.supervisionWake.ResumeCapacity
@@ -67,7 +67,7 @@ func TestLocalHostWiresResumePolicyDepthGate(t *testing.T) {
 	host.ActorRegistry = newLocalActorRegistry(host)
 	host.SessionStore = runtimechat.NewInMemoryStorage()
 	host.RuntimeConfig = &runtimecfg.RuntimeConfig{Agents: runtimecfg.AgentsConfig{MaxDepth: 2}}
-	host.wireLocalSupervisionWakeConsumer()
+	host.wireLocalSupervisionResumeDispatcher()
 	require.NotNil(t, host.supervisionWake, "控制面就绪时必须装配 wake consumer")
 
 	probe := host.supervisionWake.ResumeCapacity

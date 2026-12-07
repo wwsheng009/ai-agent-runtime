@@ -95,7 +95,7 @@ func TestLocalSubagentBatchRecoveryLifecycleProjectorDefersWakeDelivery(t *testi
 	host.BaseSession = &ChatSession{}
 	ctx := context.Background()
 	deliveries := 0
-	host.supervisionWake = &supervision.WakeConsumer{
+	host.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes: host.Supervision.Wakes,
 		Runnable: func(context.Context, string, string, string) bool {
 			return true
@@ -145,7 +145,7 @@ func TestLocalSubagentBatchRecoveryLifecycleProjectorKeepsHeadlessWakeDelivery(t
 	host := newLocalSupervisionTestHost(t)
 	host.BaseSession = &ChatSession{NoInteractive: true}
 	deliveries := 0
-	host.supervisionWake = &supervision.WakeConsumer{
+	host.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes: host.Supervision.Wakes,
 		Runnable: func(context.Context, string, string, string) bool {
 			return true

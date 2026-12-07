@@ -46,7 +46,7 @@ func newManualAuditSession(t *testing.T, turnEndCheck bool) (*ChatSession, *loca
 	require.NotNil(t, host.Supervision.Wakes, "控制面必须装配 wake scheduler")
 	scheduler := host.Supervision.Wakes
 	deliveries := &manualAuditDeliveries{}
-	host.supervisionWake = &supervision.WakeConsumer{
+	host.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes: scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
 			return true

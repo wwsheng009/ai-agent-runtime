@@ -72,10 +72,10 @@ func TestResumeQueueState_QueueLine(t *testing.T) {
 	require.Empty(t, ResumeQueueState{Position: 0, Depth: 3}.QueueLine())
 }
 
-// TestWakeConsumer_CapacityDeniedKeepsWakeQueued is the A6 core: a denied
+// TestResumeDispatcher_CapacityDeniedKeepsWakeQueued is the A6 core: a denied
 // resume must not start a turn, must not drop the wake, and the very same wake
 // must still deliver once capacity frees up.
-func TestWakeConsumer_CapacityDeniedKeepsWakeQueued(t *testing.T) {
+func TestResumeDispatcher_CapacityDeniedKeepsWakeQueued(t *testing.T) {
 	store := newTestStore(t, "resume-capacity-defer")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, unlimitedWakeConfig())
@@ -83,7 +83,7 @@ func TestWakeConsumer_CapacityDeniedKeepsWakeQueued(t *testing.T) {
 	allowed := false
 	var seen []ResumeQueueState
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		ResumeCapacity: ResumeCapacityProbeFunc(func(ctx context.Context, req ResumeCapacityRequest) (ResumeCapacityVerdict, error) {
@@ -139,11 +139,11 @@ func TestWakeConsumer_CapacityDeniedKeepsWakeQueued(t *testing.T) {
 	require.Empty(t, queued, "a delivered wake is consumed, not queued again")
 }
 
-// TestWakeConsumer_QueueTimeoutEscalatesOnce verifies the bounded-FIFO
+// TestResumeDispatcher_QueueTimeoutEscalatesOnce verifies the bounded-FIFO
 // escalation (A6/EC-H9): a resume that waits past the policy timeout raises one
 // durable critical + action_required notification while the wake itself stays
 // queued for the next window.
-func TestWakeConsumer_QueueTimeoutEscalatesOnce(t *testing.T) {
+func TestResumeDispatcher_QueueTimeoutEscalatesOnce(t *testing.T) {
 	store := newTestStore(t, "resume-queue-timeout")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, unlimitedWakeConfig())
@@ -151,7 +151,7 @@ func TestWakeConsumer_QueueTimeoutEscalatesOnce(t *testing.T) {
 	scheduler.now = func() time.Time { return now }
 
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:       scheduler,
 		Runnable:    func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		ResumeQueue: ResumeQueuePolicy{Timeout: 5 * time.Minute},
@@ -215,16 +215,16 @@ func TestWakeConsumer_QueueTimeoutEscalatesOnce(t *testing.T) {
 	require.Len(t, queued, 1, "escalating must not consume the wake")
 }
 
-// TestWakeConsumer_CapacityProbeErrorFailsOpen pins the degradation rule: an
+// TestResumeDispatcher_CapacityProbeErrorFailsOpen pins the degradation rule: an
 // unreadable limiter must never wedge supervision, so a probe error keeps the
 // pre-A6 behavior (deliver).
-func TestWakeConsumer_CapacityProbeErrorFailsOpen(t *testing.T) {
+func TestResumeDispatcher_CapacityProbeErrorFailsOpen(t *testing.T) {
 	store := newTestStore(t, "resume-capacity-error")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, unlimitedWakeConfig())
 
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		ResumeCapacity: ResumeCapacityProbeFunc(func(ctx context.Context, req ResumeCapacityRequest) (ResumeCapacityVerdict, error) {

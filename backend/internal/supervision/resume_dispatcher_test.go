@@ -68,15 +68,15 @@ func (s *failWakeLedgerStore) attemptsFor(key string) int {
 	return s.attempts[key]
 }
 
-// TestWakeConsumer_DeliversOneParentTurnPerDrain verifies the happy path:
+// TestResumeDispatcher_DeliversOneParentTurnPerDrain verifies the happy path:
 // pending critical wakes drain into exactly one Deliver call and the claims
 // are resolved so later events for the same dedup key coalesce again
 // (doc 6.5 rules 1/5).
-func TestWakeConsumer_DeliversOneParentTurnPerDrain(t *testing.T) {
+func TestResumeDispatcher_DeliversOneParentTurnPerDrain(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-deliver")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 	}
@@ -126,16 +126,16 @@ func TestWakeConsumer_DeliversOneParentTurnPerDrain(t *testing.T) {
 	require.Nil(t, digest)
 }
 
-// TestWakeConsumer_ParentBusyKeepsWakeDurable verifies doc 6.5 rule 2: a
+// TestResumeDispatcher_ParentBusyKeepsWakeDurable verifies doc 6.5 rule 2: a
 // busy parent must not receive a second concurrent turn; the wake stays
 // durable until a later runnable transition.
-func TestWakeConsumer_ParentBusyKeepsWakeDurable(t *testing.T) {
+func TestResumeDispatcher_ParentBusyKeepsWakeDurable(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-busy")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 
 	runnable := true
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return runnable },
 	}
@@ -171,7 +171,7 @@ func TestWakeConsumer_ParentBusyKeepsWakeDurable(t *testing.T) {
 	require.Empty(t, claimed, "wake must be resolved after delivery")
 }
 
-func TestWakeConsumer_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
+func TestResumeDispatcher_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-accepted-marker")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
@@ -199,7 +199,7 @@ func TestWakeConsumer_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
 	require.NoError(t, err)
 
 	deliveries := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes: scheduler,
 		Runnable: func(context.Context, string, string, string) bool {
 			return true
@@ -239,7 +239,7 @@ func TestWakeConsumer_AcceptedDeliverySchedulesMarkerOnlyRetry(t *testing.T) {
 	require.Equal(t, turnID, pending[0].ParentTurnID)
 }
 
-func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testing.T) {
+func TestResumeDispatcher_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-marker-only")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
@@ -277,7 +277,7 @@ func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testin
 	repairs := 0
 	runnableChecks := 0
 	repairErr := errors.New("marker storage temporarily unavailable")
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes: scheduler,
 		Runnable: func(context.Context, string, string, string) bool {
 			runnableChecks++
@@ -339,7 +339,7 @@ func TestWakeConsumer_MarkerOnlyRepairBypassesRunnableAndModelDelivery(t *testin
 	require.Equal(t, "marker_repaired", reason)
 }
 
-func TestWakeConsumer_MarkerOnlyRepairRejectsConflictingSettlementIdentity(t *testing.T) {
+func TestResumeDispatcher_MarkerOnlyRepairRejectsConflictingSettlementIdentity(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-marker-conflict")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
@@ -362,7 +362,7 @@ func TestWakeConsumer_MarkerOnlyRepairRejectsConflictingSettlementIdentity(t *te
 	require.NoError(t, err)
 
 	repairs := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes: scheduler,
 		DeliverResultsConsumptionRetryIdentity: func(context.Context, string, string, string, string, string) error {
 			repairs++
@@ -390,7 +390,7 @@ func TestAttachResumeSuspensionIdentityBackfillsLifecycleWake(t *testing.T) {
 		ParkedAt:  parkedAt,
 	}
 	resume := &ResumeContext{TurnID: record.TurnID}
-	consumer := &WakeConsumer{Admission: &ResumeAdmissionService{}}
+	consumer := &ResumeDispatcher{Admission: &ResumeAdmissionService{}}
 	consumer.attachResumeSuspensionIdentity(
 		resume,
 		[]WakePending{{WakeID: "wake-lifecycle-only"}},
@@ -417,7 +417,7 @@ func TestAttachResumeSuspensionIdentityRejectsCoalescedEpisodes(t *testing.T) {
 		ParkedAt:  time.Date(2026, 11, 27, 10, 1, 0, 0, time.UTC),
 	}
 	resume := &ResumeContext{TurnID: first.TurnID}
-	consumer := &WakeConsumer{Admission: &ResumeAdmissionService{}}
+	consumer := &ResumeDispatcher{Admission: &ResumeAdmissionService{}}
 	consumer.attachResumeSuspensionIdentity(
 		resume,
 		[]WakePending{{WakeID: "wake-one"}, {WakeID: "wake-two"}},
@@ -433,7 +433,7 @@ func TestAttachResumeSuspensionIdentityRejectsCoalescedEpisodes(t *testing.T) {
 	require.Zero(t, resume.SettlementEpoch)
 }
 
-func TestWakeConsumer_AcceptedFenceRetriesMarkerRepairWithoutPrompt(t *testing.T) {
+func TestResumeDispatcher_AcceptedFenceRetriesMarkerRepairWithoutPrompt(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-accepted-fence-retry")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
@@ -462,7 +462,7 @@ func TestWakeConsumer_AcceptedFenceRetriesMarkerRepairWithoutPrompt(t *testing.T
 	modelDeliveries := 0
 	markerRepairs := 0
 	repairErr := errors.New("marker write failed")
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes: scheduler,
 		Runnable: func(context.Context, string, string, string) bool {
 			return false
@@ -507,7 +507,7 @@ func TestWakeConsumer_AcceptedFenceRetriesMarkerRepairWithoutPrompt(t *testing.T
 	require.True(t, mustDelivered(t, store, "accepted-fence-notify"))
 }
 
-func TestWakeConsumer_SubmittingFenceAfterRestartIsNotReplayedOrRepaired(t *testing.T) {
+func TestResumeDispatcher_SubmittingFenceAfterRestartIsNotReplayedOrRepaired(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-submitting-restart")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
@@ -529,7 +529,7 @@ func TestWakeConsumer_SubmittingFenceAfterRestartIsNotReplayedOrRepaired(t *test
 
 	modelDeliveries := 0
 	markerRepairs := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes: scheduler,
 		Runnable: func(context.Context, string, string, string) bool {
 			return true
@@ -562,7 +562,7 @@ func TestWakeConsumer_SubmittingFenceAfterRestartIsNotReplayedOrRepaired(t *test
 	require.True(t, pending[0].MarkerRepairRequired)
 }
 
-func TestWakeConsumer_AtomicDeliveryLedgerFailureRetriesWholeBatch(t *testing.T) {
+func TestResumeDispatcher_AtomicDeliveryLedgerFailureRetriesWholeBatch(t *testing.T) {
 	ctx := context.Background()
 	baseStore := newTestStore(t, "wake-consumer-partial-ledger")
 	ledgerErr := errors.New("injected ledger write failure")
@@ -595,7 +595,7 @@ func TestWakeConsumer_AtomicDeliveryLedgerFailureRetriesWholeBatch(t *testing.T)
 	keys := []string{pending[0].NotifyKey, pending[1].NotifyKey}
 
 	modelDeliveries := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes: scheduler,
 		Runnable: func(context.Context, string, string, string) bool {
 			return true
@@ -641,12 +641,12 @@ func TestWakeConsumer_AtomicDeliveryLedgerFailureRetriesWholeBatch(t *testing.T)
 	require.Empty(t, pending)
 }
 
-func TestWakeConsumer_AcknowledgedPendingWakeDoesNotStartParentTurn(t *testing.T) {
+func TestResumeDispatcher_AcknowledgedPendingWakeDoesNotStartParentTurn(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-acknowledged")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	delivered := false
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *Digest, []string) error {
@@ -677,15 +677,15 @@ func TestWakeConsumer_AcknowledgedPendingWakeDoesNotStartParentTurn(t *testing.T
 	require.Empty(t, pending, "the stale durable wake must still be resolved")
 }
 
-// TestWakeConsumer_DeliveryFailureReleasesClaims verifies that a failed
+// TestResumeDispatcher_DeliveryFailureReleasesClaims verifies that a failed
 // delivery does not wedge the dedup key: claims are released and the
 // notification stays durable in the inbox (preflight fallback, doc 6.5).
-func TestWakeConsumer_DeliveryFailureReleasesClaims(t *testing.T) {
+func TestResumeDispatcher_DeliveryFailureReleasesClaims(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-fail")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	var firstWakeIDs []string
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error {
@@ -737,14 +737,14 @@ func TestWakeConsumer_DeliveryFailureReleasesClaims(t *testing.T) {
 	require.Empty(t, pending, "a successful retry resolves the original wake")
 }
 
-// TestWakeConsumer_NoWakesNoDelivery verifies the consumer is a cheap no-op
+// TestResumeDispatcher_NoWakesNoDelivery verifies the consumer is a cheap no-op
 // at runnable transitions that have no pending wakes.
-func TestWakeConsumer_NoWakesNoDelivery(t *testing.T) {
+func TestResumeDispatcher_NoWakesNoDelivery(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-none")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	delivered := false
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error {
@@ -759,17 +759,17 @@ func TestWakeConsumer_NoWakesNoDelivery(t *testing.T) {
 	require.False(t, delivered)
 }
 
-// TestWakeConsumer_RateLimitKeepsWakeDurable verifies doc 6.5 rule 4: the
+// TestResumeDispatcher_RateLimitKeepsWakeDurable verifies doc 6.5 rule 4: the
 // auto-turn budget is enforced per root scope and a rate-limited wake stays
 // durable for the next window / natural turn.
-func TestWakeConsumer_RateLimitKeepsWakeDurable(t *testing.T) {
+func TestResumeDispatcher_RateLimitKeepsWakeDurable(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-ratelimit")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{
 		RateWindow:           time.Hour,
 		MaxAutoWakePerWindow: 1,
 	})
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error {

@@ -498,7 +498,7 @@ func (s *WakeScheduler) ScheduleWake(ctx context.Context, req WakeRequest) (Wake
 	}
 	if notifyKey != "" && !IsSettlementWakeReason(req.WakeReason) {
 		// Fail open on a read error: a store hiccup must not silence the
-		// parent. The delivery-time check (WakeConsumer) re-applies the same
+		// parent. The delivery-time check (ResumeDispatcher) re-applies the same
 		// idempotency rule before a turn is actually started. Settlement wakes
 		// are level-triggered and intentionally skip this ledger: a consumed
 		// settlement must remain re-derivable from the durable record. The
@@ -816,7 +816,7 @@ func (s *WakeScheduler) drainRunnable(ctx context.Context, parentSessionID, pare
 	// Only a digest that actually turns into a parent turn spends budget:
 	// claiming a stale wake whose notification was resolved while the parent
 	// was busy must not consume the next window, while a progress-only digest
-	// (which is delivered, see WakeConsumer) must, or the opt-in progress
+	// (which is delivered, see ResumeDispatcher) must, or the opt-in progress
 	// check would flood the parent with report turns once per tick.
 	if !markerOnlyDrain && digestDeliverable(claimed, digest) {
 		for class, count := range claimedByClass {
@@ -881,7 +881,7 @@ func (s *WakeScheduler) markConsumed(ctx context.Context, w WakePending, consump
 // busy must keep its "no content-free turn" guarantee even when the scope
 // happens to have an active batch rollup.
 //
-// Both the delivery guard (WakeConsumer) and the budget accounting
+// Both the delivery guard (ResumeDispatcher) and the budget accounting
 // (DrainRunnable) use this predicate so a turn that starts is always a turn
 // that spends budget, and a wake that is drained without a turn never does.
 func digestDeliverable(claimed []WakePending, digest *Digest) bool {

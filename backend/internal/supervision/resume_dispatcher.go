@@ -28,13 +28,13 @@ func AutoWakePromptFor(rc *ResumeContext) string {
 	return ResumePrompt(rc)
 }
 
-// WakeConsumer wires the durable wake scheduler into a host-provided parent
+// ResumeDispatcher wires the durable wake scheduler into a host-provided parent
 // turn delivery path. It is the concrete P2 closure for doc 6.5: there is no
 // resident polling goroutine; the consumer is invoked at runnable state
 // transition points (child completion projection, parent turn end) and, when
 // the parent is runnable and the auto-turn budget allows it, delivers the
 // aggregated lifecycle digest as one parent turn.
-type WakeConsumer struct {
+type ResumeDispatcher struct {
 	// Wakes is the durable wake scheduler; required.
 	Wakes *WakeScheduler
 	// Runnable decides whether the parent may start another turn right now
@@ -110,7 +110,7 @@ type WakeConsumer struct {
 // after a child completion projection and after the parent's own turn ends.
 // It is safe to call when no wake is pending and when the parent is busy;
 // both are no-ops that keep the durable wake row for a later runnable point.
-func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
+func (c *ResumeDispatcher) MaybeWakeParent(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
 	if c == nil || c.Wakes == nil {
 		return nil
 	}
@@ -420,7 +420,7 @@ func settlementResumeDeliverable(claimed []WakePending, resume *ResumeContext) b
 // Leaving an unknown row durable is intentional. It keeps the lifecycle
 // notification auditable and avoids both duplicate parent turns and silently
 // stranding a parked parent by deleting its only wake edge.
-func (c *WakeConsumer) recoverStaleSubmittingWakes(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
+func (c *ResumeDispatcher) recoverStaleSubmittingWakes(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
 	if c == nil || c.Admission == nil || c.Wakes == nil || c.Wakes.store == nil {
 		return nil
 	}
@@ -481,7 +481,7 @@ func staleWakeRow(wake WakePending, before time.Time) bool {
 	return !wake.CreatedAt.IsZero() && wake.CreatedAt.Before(before)
 }
 
-func (c *WakeConsumer) handleDeliveryError(
+func (c *ResumeDispatcher) handleDeliveryError(
 	ctx context.Context,
 	deliveryCtx context.Context,
 	parentSessionID, rootScopeID string,
@@ -575,7 +575,7 @@ func hasControlPlaneWake(wakes []WakePending) bool {
 	return false
 }
 
-func (c *WakeConsumer) markClaimsSubmitted(ctx context.Context, claims map[string]ResumeClaim, wakeIDs []string) error {
+func (c *ResumeDispatcher) markClaimsSubmitted(ctx context.Context, claims map[string]ResumeClaim, wakeIDs []string) error {
 	if c == nil || c.Admission == nil {
 		return nil
 	}
@@ -589,7 +589,7 @@ func (c *WakeConsumer) markClaimsSubmitted(ctx context.Context, claims map[strin
 	return firstErr
 }
 
-func (c *WakeConsumer) resolveWakeIDs(ctx context.Context, wakes []WakePending) error {
+func (c *ResumeDispatcher) resolveWakeIDs(ctx context.Context, wakes []WakePending) error {
 	if c == nil || c.Wakes == nil {
 		return nil
 	}
@@ -602,7 +602,7 @@ func (c *WakeConsumer) resolveWakeIDs(ctx context.Context, wakes []WakePending) 
 	return firstErr
 }
 
-func (c *WakeConsumer) deliverResultsConsumptionRetry(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending) error {
+func (c *ResumeDispatcher) deliverResultsConsumptionRetry(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending) error {
 	var repairWakes, otherWakes []WakePending
 	for _, wake := range claimed {
 		if IsResultsConsumptionRetryWake(wake.WakeReason) ||
@@ -748,7 +748,7 @@ func wakeSettlementIdentity(wake WakePending) (string, error) {
 	return firstNonEmptyString(cohortID, settlementID), nil
 }
 
-func (c *WakeConsumer) releaseResultsConsumptionRetryGroups(ctx context.Context, groupKeys []string, groups map[string][]WakePending) error {
+func (c *ResumeDispatcher) releaseResultsConsumptionRetryGroups(ctx context.Context, groupKeys []string, groups map[string][]WakePending) error {
 	var remaining []WakePending
 	for _, groupKey := range groupKeys {
 		remaining = append(remaining, groups[groupKey]...)
@@ -774,7 +774,7 @@ func wakeIDsOf(wakes []WakePending) []string {
 // the terms the host gate needs (A6). QueueDepth counts the wakes already
 // waiting unclaimed for the same parent: those are the rows this resume would
 // join when denied.
-func (c *WakeConsumer) resumeCapacityRequest(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string, claimed []WakePending) ResumeCapacityRequest {
+func (c *ResumeDispatcher) resumeCapacityRequest(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string, claimed []WakePending) ResumeCapacityRequest {
 	req := ResumeCapacityRequest{
 		RootScopeID:           rootScopeID,
 		TargetParentSessionID: parentSessionID,
@@ -800,7 +800,7 @@ func (c *WakeConsumer) resumeCapacityRequest(ctx context.Context, parentSessionI
 // dropped exactly like the delivery path does — keeping them queued would only
 // re-drain and re-drop them forever. When the bounded FIFO is exceeded the
 // stall escalates as one durable critical + action_required notification.
-func (c *WakeConsumer) deferResume(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string, claimed, deliverable []WakePending, verdict ResumeCapacityVerdict) error {
+func (c *ResumeDispatcher) deferResume(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string, claimed, deliverable []WakePending, verdict ResumeCapacityVerdict) error {
 	keep := make(map[string]bool, len(deliverable))
 	for _, w := range deliverable {
 		keep[w.WakeID] = true
@@ -853,7 +853,7 @@ func (c *WakeConsumer) deferResume(ctx context.Context, parentSessionID, parentT
 
 // clock reads the scheduler's injectable clock, falling back to wall time so a
 // hand-built consumer (tests, embedders) never panics on a nil clock.
-func (c *WakeConsumer) clock() time.Time {
+func (c *ResumeDispatcher) clock() time.Time {
 	if c != nil && c.Wakes != nil && c.Wakes.now != nil {
 		return c.Wakes.now().UTC()
 	}
@@ -864,7 +864,7 @@ func (c *WakeConsumer) clock() time.Time {
 // It is best-effort by construction: any missing projection yields nil (the
 // caller then keeps the legacy digest prompt) rather than an error that would
 // swallow the wake.
-func (c *WakeConsumer) buildResume(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending, digest *Digest) *ResumeContext {
+func (c *ResumeDispatcher) buildResume(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending, digest *Digest) *ResumeContext {
 	req := ResumeContextRequest{
 		ParentSessionID:    parentSessionID,
 		RootScopeID:        rootScopeID,
@@ -911,7 +911,7 @@ func (c *WakeConsumer) buildResume(ctx context.Context, parentSessionID, rootSco
 // decision into the resume context. The result-consumption receipt must refer
 // to the same park/settlement segment that admission validated, not whichever
 // suspension happens to exist when the asynchronous host callback runs.
-func (c *WakeConsumer) attachResumeSuspensionIdentity(
+func (c *ResumeDispatcher) attachResumeSuspensionIdentity(
 	resume *ResumeContext,
 	claimed []WakePending,
 	admissionResults map[string]ResumeAdmissionResult,
@@ -1005,7 +1005,7 @@ func claimedWakeReasons(claimed []WakePending) []string {
 // supervision package never knows how the host renders it; the trigger class
 // and the ledger verdict are what make it useful (UI: "托管挂起 → 恢复";
 // 审计: 这次恢复消费了哪些 wake、当时账本是否全终态).
-func (c *WakeConsumer) announceResume(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending, resume *ResumeContext) {
+func (c *ResumeDispatcher) announceResume(ctx context.Context, parentSessionID, rootScopeID string, claimed []WakePending, resume *ResumeContext) {
 	if c == nil || c.Announce == nil {
 		return
 	}
@@ -1089,7 +1089,7 @@ func claimedEpisodeID(claimed []WakePending) string {
 	return ""
 }
 
-func (c *WakeConsumer) release(ctx context.Context, wakes []WakePending) {
+func (c *ResumeDispatcher) release(ctx context.Context, wakes []WakePending) {
 	for _, wake := range persistedWakes(wakes) {
 		_ = c.Wakes.ResolveWakeOwned(ctx, wake)
 	}
@@ -1098,7 +1098,7 @@ func (c *WakeConsumer) release(ctx context.Context, wakes []WakePending) {
 // releaseForRetry drops the current claim without resolving the durable wake.
 // A failed delivery has no receipt, so a later runnable-point drain must be
 // able to retry the same wake instead of depending on a new lifecycle event.
-func (c *WakeConsumer) releaseForRetry(ctx context.Context, wakes []WakePending) error {
+func (c *ResumeDispatcher) releaseForRetry(ctx context.Context, wakes []WakePending) error {
 	var releaseErr error
 	for _, wake := range persistedWakes(wakes) {
 		id := strings.TrimSpace(wake.WakeID)
@@ -1116,6 +1116,6 @@ func (c *WakeConsumer) releaseForRetry(ctx context.Context, wakes []WakePending)
 // releasePending resolves the claimed rows that admission/coalescing left out
 // of the final delivery set. Notification evidence remains durable; only the
 // pending wake row is closed.
-func (c *WakeConsumer) releasePending(ctx context.Context, wakes []WakePending) {
+func (c *ResumeDispatcher) releasePending(ctx context.Context, wakes []WakePending) {
 	c.release(ctx, wakes)
 }

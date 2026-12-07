@@ -1007,7 +1007,7 @@ func (h *Handler) DrainSupervisionWakes(w http.ResponseWriter, r *http.Request) 
 		h.writeJSON(w, http.StatusOK, payload)
 		return
 	}
-	consumer := h.supervisionWakeConsumer(scheduler)
+	consumer := h.supervisionResumeDispatcher(scheduler)
 	if consumer == nil {
 		h.writeError(w, http.StatusServiceUnavailable, runtimeerrors.New(runtimeerrors.ErrConfigInvalid, "supervision wake consumer not configured"))
 		return

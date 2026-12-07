@@ -115,7 +115,7 @@ func newLocalChildCompletionRecoveryFixture(t *testing.T) (*localChatRuntimeHost
 		BaseSession: &ChatSession{
 			RuntimeSession: &runtimechat.Session{ID: recoveryTestRoot},
 		},
-		supervisionWake: &supervision.WakeConsumer{
+		supervisionWake: &supervision.ResumeDispatcher{
 			Wakes: scheduler,
 			Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
 				return true

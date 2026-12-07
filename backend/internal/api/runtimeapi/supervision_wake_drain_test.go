@@ -89,7 +89,7 @@ func TestAPIWakeDispatcherWaiterSharesQueuedAttempt(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var deliveries atomic.Int32
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(ctx context.Context, _, _ string, _ *supervision.Digest, _ []string) error {
@@ -164,7 +164,7 @@ func TestAPIWakeDispatcherShutdownCompletesQueuedWaiters(t *testing.T) {
 	require.NoError(t, err)
 
 	entered := make(chan struct{}, 1)
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(ctx context.Context, _, _ string, _ *supervision.Digest, _ []string) error {

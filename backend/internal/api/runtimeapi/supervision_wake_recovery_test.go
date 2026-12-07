@@ -36,7 +36,7 @@ func TestAPIWakeRecoverySweepTurnsDurableRowIntoEdge(t *testing.T) {
 
 	var deliveries int
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {

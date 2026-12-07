@@ -84,18 +84,18 @@ func TestFormatDigestText_ResumeQueueWaited(t *testing.T) {
 	require.NotContains(t, formatDigestText(&Digest{}), "resume_queue")
 }
 
-// TestWakeConsumer_DeferredResumeIsVisibleInDigest is the end-to-end A6
+// TestResumeDispatcher_DeferredResumeIsVisibleInDigest is the end-to-end A6
 // assertion: a resume denied by the capacity gate stays queued (never dropped)
 // and the parent's own digest shows the queue position; the line disappears
 // once the resume actually starts.
-func TestWakeConsumer_DeferredResumeIsVisibleInDigest(t *testing.T) {
+func TestResumeDispatcher_DeferredResumeIsVisibleInDigest(t *testing.T) {
 	store := newTestStore(t, "digest-deferred-resume")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, unlimitedWakeConfig())
 
 	allowed := false
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		ResumeCapacity: ResumeCapacityProbeFunc(func(ctx context.Context, req ResumeCapacityRequest) (ResumeCapacityVerdict, error) {

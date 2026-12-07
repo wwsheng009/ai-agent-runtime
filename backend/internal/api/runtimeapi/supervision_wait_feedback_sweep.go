@@ -160,7 +160,7 @@ func (h *Handler) runSupervisionWaitFeedbackSweepOnce(ctx context.Context) (int,
 	// The feedback sweep is also the API host's default-on maintenance tick.
 	// Recover abandoned claims (and let the admission service opportunistically
 	// prune terminal claim history) even when no parent is currently parked.
-	if consumer := h.cachedSupervisionWakeConsumer(); consumer != nil && consumer.Admission != nil {
+	if consumer := h.cachedSupervisionResumeDispatcher(); consumer != nil && consumer.Admission != nil {
 		_, _ = consumer.Admission.RecoverStaleClaims(ctx)
 	}
 	// 反馈 wake 的 digest 内容同样只能来自投影（rollup / 账本）；调度前必须保证
@@ -209,11 +209,11 @@ func (h *Handler) runSupervisionWaitFeedbackSweepOnce(ctx context.Context) (int,
 	return scheduled, firstErr
 }
 
-// cachedSupervisionWakeConsumer returns the host's already-built consumer
+// cachedSupervisionResumeDispatcher returns the host's already-built consumer
 // without constructing one. Maintenance must use the same admission instance
 // that owns the delivery path (and its prune throttle); a nil consumer simply
 // means this host has not wired supervision wakes yet.
-func (h *Handler) cachedSupervisionWakeConsumer() *supervision.WakeConsumer {
+func (h *Handler) cachedSupervisionResumeDispatcher() *supervision.ResumeDispatcher {
 	if h == nil {
 		return nil
 	}

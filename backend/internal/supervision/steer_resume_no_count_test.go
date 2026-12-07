@@ -48,7 +48,7 @@ func TestResumeEpisode_DoesNotTouchRunLedger(t *testing.T) {
 
 	scheduler := NewWakeScheduler(store, unlimitedWakeConfig())
 	delivered := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(_ context.Context, parentSessionID, rootScopeID string, _ *Digest, wakeIDs []string) error {

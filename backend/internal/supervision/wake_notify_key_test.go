@@ -104,7 +104,7 @@ func TestScheduleWakeSuppressesReplayedTerminalEvent(t *testing.T) {
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	deliveries := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error {
@@ -158,15 +158,15 @@ func TestScheduleWakeSuppressesReplayedTerminalEvent(t *testing.T) {
 	require.Equal(t, 1, deliveries, "the replay must not start a second resume")
 }
 
-// TestWakeConsumerDropsDeliveredWakeRow covers the delivery-time half of
+// TestResumeDispatcherDropsDeliveredWakeRow covers the delivery-time half of
 // AC-P1-4a: a wake row that survived a crash after the delivery was recorded
 // is dropped (and released) instead of starting a duplicate resume.
-func TestWakeConsumerDropsDeliveredWakeRow(t *testing.T) {
+func TestResumeDispatcherDropsDeliveredWakeRow(t *testing.T) {
 	store := newTestStore(t, "wake-notify-key-delivered-row")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	delivered := false
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error {
@@ -210,7 +210,7 @@ func TestScheduleWakeRetryReusesNotifyKey(t *testing.T) {
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	attempts := 0
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool { return true },
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error {

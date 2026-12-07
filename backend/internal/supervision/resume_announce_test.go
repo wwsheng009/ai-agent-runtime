@@ -37,18 +37,18 @@ func TestResumeTriggerForReasons(t *testing.T) {
 	}
 }
 
-// TestWakeConsumerAnnouncesResumeOnlyAfterDelivery 守护 G3 的投递侧契约：
+// TestResumeDispatcherAnnouncesResumeOnlyAfterDelivery 守护 G3 的投递侧契约：
 //   - 宿主投递失败（wake 仍留在 durable 队列）不得播报 turn.resumed——否则 UI
 //     会显示一次从未发生的恢复；
 //   - 投递成功后恰好播报一次，触发类型来自 wake 原因，账本判据来自同一 turn 的
 //     resume 上下文；
 //   - 未接线账本投影时诚实降级（pending=-1 / status=unknown），不假装全终态；
 //   - Announce 钩子 panic 不得影响投递结果（best-effort 观察者）。
-func TestWakeConsumerAnnouncesResumeOnlyAfterDelivery(t *testing.T) {
+func TestResumeDispatcherAnnouncesResumeOnlyAfterDelivery(t *testing.T) {
 	store := newTestStore(t, "wake-consumer-announce")
 	ctx := context.Background()
 	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-	consumer := &WakeConsumer{
+	consumer := &ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 	}

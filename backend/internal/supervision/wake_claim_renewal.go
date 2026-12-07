@@ -17,7 +17,7 @@ import (
 //
 // The returned stop function is idempotent and waits for the heartbeat
 // goroutine to exit. A no-op stop is returned when admission is unwired.
-func (c *WakeConsumer) startClaimRenewal(claims map[string]ResumeClaim) func() {
+func (c *ResumeDispatcher) startClaimRenewal(claims map[string]ResumeClaim) func() {
 	noop := func() {}
 	if c == nil || c.Admission == nil || len(claims) == 0 {
 		return noop
@@ -82,7 +82,7 @@ func (c *WakeConsumer) startClaimRenewal(claims map[string]ResumeClaim) func() {
 // assembly and host delivery are in flight. The scheduler gives one unique
 // owner to every drain; a stale worker therefore cannot renew or mutate a
 // successor's claim.
-func (c *WakeConsumer) startWakeClaimRenewal(parent context.Context, wakes []WakePending) (context.Context, func()) {
+func (c *ResumeDispatcher) startWakeClaimRenewal(parent context.Context, wakes []WakePending) (context.Context, func()) {
 	noop := func() {}
 	wakes = persistedWakes(wakes)
 	if c == nil || c.Wakes == nil || c.Wakes.store == nil || len(wakes) == 0 {

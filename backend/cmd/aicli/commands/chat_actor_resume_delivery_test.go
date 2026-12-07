@@ -38,7 +38,7 @@ func (s localMarkerFailureBatchStore) MarkTurnResultsConsumedIfMatch(
 func TestLocalHostWiresResumeDelivery(t *testing.T) {
 	host := newLocalSupervisionTestHost(t)
 	host.ActorRegistry = newLocalActorRegistry(host)
-	host.wireLocalSupervisionWakeConsumer()
+	host.wireLocalSupervisionResumeDispatcher()
 	require.NotNil(t, host.supervisionWake, "控制面就绪时必须装配 wake consumer")
 	require.NotNil(t, host.supervisionWake.DeliverResume,
 		"G2：宿主必须接 DeliverResume，否则 ResumePrompt 永远投不出去")

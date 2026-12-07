@@ -218,7 +218,7 @@ func (h *localChatRuntimeHost) localSupervisionHasUnresolvedCritical(ctx context
 }
 
 // localSupervisionProgressCheckSessionID 是巡检的作用域：本 host 的根会话
-// （与 bindSupervisionWakeConsumer、preflight digest 使用同一个 session id）。
+// （与 bindSupervisionResumeDispatcher、preflight digest 使用同一个 session id）。
 func (h *localChatRuntimeHost) localSupervisionProgressCheckSessionID() string {
 	if h == nil || h.BaseSession == nil || h.BaseSession.RuntimeSession == nil {
 		return ""

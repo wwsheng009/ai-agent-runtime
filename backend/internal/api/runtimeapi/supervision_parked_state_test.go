@@ -83,7 +83,7 @@ func TestAPIResumeAdmissionProjectsLateSuspensionOntoStaleRuntimeState(t *testin
 
 			var deliveries int
 			handler.supervisionWakeMu.Lock()
-			handler.supervisionWake = &supervision.WakeConsumer{
+			handler.supervisionWake = &supervision.ResumeDispatcher{
 				Wakes:     scheduler,
 				Admission: handler.newAPIResumeAdmission(),
 				Runnable:  func(context.Context, string, string, string) bool { return true },
@@ -189,7 +189,7 @@ func TestAPIRunnableFallsBackToDurableParkedSnapshot(t *testing.T) {
 	handler.sessionManager = nil
 
 	var deliveries int
-	consumer := handler.supervisionWakeConsumer(scheduler)
+	consumer := handler.supervisionResumeDispatcher(scheduler)
 	require.NotNil(t, consumer)
 	consumer.Deliver = nil
 	consumer.DeliverResume = func(context.Context, string, string, *supervision.Digest, []string, *supervision.ResumeContext) error {

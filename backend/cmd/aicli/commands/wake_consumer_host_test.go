@@ -14,31 +14,31 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
-// newWakeConsumerTestHost builds a minimal localChatRuntimeHost wired with a
+// newResumeDispatcherTestHost builds a minimal localChatRuntimeHost wired with a
 // durable supervision store and a wake consumer whose Deliver records calls.
-func newWakeConsumerTestHost(t *testing.T, name string) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
+func newResumeDispatcherTestHost(t *testing.T, name string) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
 	t.Helper()
-	return newWakeConsumerTestHostWithConfig(t, name, supervision.WakeSchedulerConfig{})
+	return newResumeDispatcherTestHostWithConfig(t, name, supervision.WakeSchedulerConfig{})
 }
 
-// newWakeConsumerTestHostWithConfig is the same harness with explicit wake
+// newResumeDispatcherTestHostWithConfig is the same harness with explicit wake
 // scheduler tuning. The turn-end self-check (plan P1-6 方案 4) needs a
 // one-unit class budget plus its own allowance to be observable.
-func newWakeConsumerTestHostWithConfig(t *testing.T, name string, schedulerConfig supervision.WakeSchedulerConfig) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
+func newResumeDispatcherTestHostWithConfig(t *testing.T, name string, schedulerConfig supervision.WakeSchedulerConfig) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
 	t.Helper()
 	// 2026-09-22 手动核查调整（docs/plan/supervision-manual-audit-plan-20260922.md）：
 	// turn 结束自动 drain 现在默认关闭，本夹具显式打开
 	// （supervision.turn_end_check=true）以覆盖灰度回退语义；默认关闭的对照见
 	// TestLocalHostTurnEndCheck_DefaultOffKeepsWakePending。
-	return newWakeConsumerTestHostWithTurnEndCheck(t, name, schedulerConfig, true)
+	return newResumeDispatcherTestHostWithTurnEndCheck(t, name, schedulerConfig, true)
 }
 
-// newWakeConsumerTestHostWithTurnEndCheck additionally controls the
+// newResumeDispatcherTestHostWithTurnEndCheck additionally controls the
 // supervision.turn_end_check fallback switch: true restores the historical
 // turn-end auto drain (2026-09-16 §6.5 规则 2), false keeps the manual audit
 // default where a pending wake stays durable until the next natural turn
 // preflight or an explicit /supervision wake --deliver.
-func newWakeConsumerTestHostWithTurnEndCheck(t *testing.T, name string, schedulerConfig supervision.WakeSchedulerConfig, turnEndCheck bool) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
+func newResumeDispatcherTestHostWithTurnEndCheck(t *testing.T, name string, schedulerConfig supervision.WakeSchedulerConfig, turnEndCheck bool) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
 	t.Helper()
 	store, err := supervision.NewSQLiteSupervisionStore(&supervision.StoreConfig{
 		DSN: "file:" + name + "?mode=memory&cache=shared",
@@ -58,7 +58,7 @@ func newWakeConsumerTestHostWithTurnEndCheck(t *testing.T, name string, schedule
 		},
 		RuntimeStore:      runtimechat.NewInMemoryRuntimeStore(16),
 		supervisionConfig: supervision.Config{TurnEndCheck: &turnEnd},
-		supervisionWake: &supervision.WakeConsumer{
+		supervisionWake: &supervision.ResumeDispatcher{
 			Wakes: scheduler,
 			Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
 				if host == nil || host.RuntimeStore == nil {
@@ -106,7 +106,7 @@ func newWakeConsumerTestHostWithTurnEndCheck(t *testing.T, name string, schedule
 		}, parentSessionID)
 		return nudged > 0, err
 	}
-	host.bindSupervisionWakeConsumer()
+	host.bindSupervisionResumeDispatcher()
 	t.Cleanup(host.Close)
 	return host, store, deliveries
 }
@@ -118,7 +118,7 @@ func newWakeConsumerTestHostWithTurnEndCheck(t *testing.T, name string, schedule
 // would never be woken when a child agent ends (真机 W6 现场：子代理结束而父会话
 // 永久 idle)。开关仍然约束 progress 类自检，opt-in 语义不变。
 func TestLocalHostTurnEndCheck_TerminalWakeDrainsWithoutOptIn(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHostWithTurnEndCheck(t, "aicli-turn-end-terminal", supervision.WakeSchedulerConfig{}, false)
+	host, store, deliveries := newResumeDispatcherTestHostWithTurnEndCheck(t, "aicli-turn-end-terminal", supervision.WakeSchedulerConfig{}, false)
 	ctx := context.Background()
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID: "root-session",
@@ -142,7 +142,7 @@ func TestLocalHostTurnEndCheck_TerminalWakeDrainsWithoutOptIn(t *testing.T) {
 // progress check keeps it durable when turn_end_check is off (the switch still
 // governs the progress self-check family).
 func TestLocalHostTurnEndCheck_ProgressOnlyWakeStaysPendingWithoutOptIn(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHostWithTurnEndCheck(t, "aicli-turn-end-progress", supervision.WakeSchedulerConfig{}, false)
+	host, store, deliveries := newResumeDispatcherTestHostWithTurnEndCheck(t, "aicli-turn-end-progress", supervision.WakeSchedulerConfig{}, false)
 	ctx := context.Background()
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID: "root-session",
@@ -250,11 +250,11 @@ func scheduleCriticalWake(t *testing.T, store *supervision.SQLiteSupervisionStor
 	require.NoError(t, err)
 }
 
-// TestLocalHostWakeConsumer_ParentTurnEndDrainsWake verifies the P2 closure
+// TestLocalHostResumeDispatcher_ParentTurnEndDrainsWake verifies the P2 closure
 // on the aicli host: wakes accumulated while the parent was busy are drained
 // and delivered as a parent turn as soon as the parent session ends a turn.
-func TestLocalHostWakeConsumer_ParentTurnEndDrainsWake(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-wake-sessionend")
+func TestLocalHostResumeDispatcher_ParentTurnEndDrainsWake(t *testing.T) {
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-wake-sessionend")
 	ctx := context.Background()
 
 	// Parent currently running (busy): completion-time drain must not fire.
@@ -291,11 +291,11 @@ func TestLocalHostWakeConsumer_ParentTurnEndDrainsWake(t *testing.T) {
 	require.Nil(t, digest)
 }
 
-// TestLocalHostWakeConsumer_CompletionTimeWakeWhenIdle verifies the aicli
+// TestLocalHostResumeDispatcher_CompletionTimeWakeWhenIdle verifies the aicli
 // completion projection point: an idle parent is woken immediately when a
 // critical child completion arrives (no explicit wait needed).
-func TestLocalHostWakeConsumer_CompletionTimeWakeWhenIdle(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-wake-completion")
+func TestLocalHostResumeDispatcher_CompletionTimeWakeWhenIdle(t *testing.T) {
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-wake-completion")
 	ctx := context.Background()
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID: "root-session",
@@ -309,10 +309,10 @@ func TestLocalHostWakeConsumer_CompletionTimeWakeWhenIdle(t *testing.T) {
 	require.Equal(t, 1, deliveries.count())
 }
 
-// TestLocalHostWakeConsumer_ParentSessionEndIgnoresOtherSessions verifies
+// TestLocalHostResumeDispatcher_ParentSessionEndIgnoresOtherSessions verifies
 // the turn-end subscription only reacts to the root parent session.
-func TestLocalHostWakeConsumer_ParentSessionEndIgnoresOtherSessions(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-wake-filter")
+func TestLocalHostResumeDispatcher_ParentSessionEndIgnoresOtherSessions(t *testing.T) {
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-wake-filter")
 	ctx := context.Background()
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID: "root-session",
@@ -340,15 +340,15 @@ func TestLocalHostWakeConsumer_ParentSessionEndIgnoresOtherSessions(t *testing.T
 	require.Equal(t, 1, deliveries.count())
 }
 
-// TestLocalHostWakeConsumer_WakeTurnAppliesRunEpochProtocol is the
+// TestLocalHostResumeDispatcher_WakeTurnAppliesRunEpochProtocol is the
 // regression test for the blank-parent-UI bug: the supervision wake turn
 // used to be submitted without BeginRun, so every runtime event it emitted
 // was captured with run epoch 0 and rejected by the epoch fence
 // (isRunEpochCurrent) — the parent UI stayed blank for the whole wake while
 // the debug log filled with "render suppressed ... closed run epoch". The
 // wake turn must join the run-epoch protocol like every other turn.
-func TestLocalHostWakeConsumer_WakeTurnAppliesRunEpochProtocol(t *testing.T) {
-	host, _, _ := newWakeConsumerTestHost(t, "aicli-wake-epoch")
+func TestLocalHostResumeDispatcher_WakeTurnAppliesRunEpochProtocol(t *testing.T) {
+	host, _, _ := newResumeDispatcherTestHost(t, "aicli-wake-epoch")
 	require.NotNil(t, host.BaseSession)
 
 	bridge := ensureChatRuntimeEventBridge(host.BaseSession)
@@ -371,15 +371,15 @@ func TestLocalHostWakeConsumer_WakeTurnAppliesRunEpochProtocol(t *testing.T) {
 	require.True(t, bridge.isRunEpochCurrent(1))
 }
 
-// TestLocalHostWakeConsumer_WakeTurnOwnsComposerStatus is the regression test
+// TestLocalHostResumeDispatcher_WakeTurnOwnsComposerStatus is the regression test
 // for the "Worked for 28m 41s but still running" report. The foreground
 // sendMessage releases the actor turn gate when its executor returns and only
 // then reaches its deferred CompleteWaiting, so a supervision auto-wake can
 // begin an internal run in between. The internal run owns the status line: the
 // late foreground completion must not freeze a "Worked for …" summary over
 // the wake turn, and the wake turn must keep the composer in a running state.
-func TestLocalHostWakeConsumer_WakeTurnOwnsComposerStatus(t *testing.T) {
-	host, _, _ := newWakeConsumerTestHost(t, "aicli-wake-composer-status")
+func TestLocalHostResumeDispatcher_WakeTurnOwnsComposerStatus(t *testing.T) {
+	host, _, _ := newResumeDispatcherTestHost(t, "aicli-wake-composer-status")
 	session := host.BaseSession
 	require.NotNil(t, session)
 	interaction := newTestChatInteractionCoordinator(t, session)
@@ -431,7 +431,7 @@ func projectCriticalWake(t *testing.T, store *supervision.SQLiteSupervisionStore
 // foreground SubmitPrompt caller; doing so closes the event/actor/gate cycle
 // and prevents the caller from ever releasing that gate.
 func TestLocalHostEventSessionEndDoesNotWaitForActorTurnGate(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-turn-end-gate-deadlock")
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-turn-end-gate-deadlock")
 	ctx := context.Background()
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID: "root-session",

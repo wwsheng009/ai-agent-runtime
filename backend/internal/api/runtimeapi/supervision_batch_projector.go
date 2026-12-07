@@ -177,14 +177,14 @@ func (h *Handler) drainSupervisedParentWakeForTeam(ctx context.Context, rootScop
 	if scheduler == nil {
 		return nil
 	}
-	consumer := h.supervisionWakeConsumer(scheduler)
+	consumer := h.supervisionResumeDispatcher(scheduler)
 	if consumer == nil {
 		return nil
 	}
 	return consumer.MaybeWakeParent(ctx, parentSessionID, parentTeamID, rootScopeID)
 }
 
-// supervisionWakeConsumer 是 API 宿主唯一的 wake consumer 构造点（batch 终态桥
+// supervisionResumeDispatcher 是 API 宿主唯一的 wake consumer 构造点（batch 终态桥
 // 与 sessionAgentController 都委托到它）。runnable 门（actor 存在且不忙）与投递
 // 路径（SubmitPromptAsync 入队，不阻塞整个父 turn）必须两处一致，否则 batch
 // 终态可能绕过父会话 admission 直接起 turn。
@@ -192,7 +192,7 @@ func (h *Handler) drainSupervisedParentWakeForTeam(ctx context.Context, rootScop
 // consumer 按 scheduler 指针缓存并复用（同 CLI 的 host.supervisionWake）：投递
 // 实现只有一份，宿主/测试可以覆盖 handler.supervisionWake 来断言投递次数；
 // scheduler 被替换时（Wakes 指针变了）自动重建，避免旧 consumer 继续用旧限流。
-func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) *supervision.WakeConsumer {
+func (h *Handler) supervisionResumeDispatcher(scheduler *supervision.WakeScheduler) *supervision.ResumeDispatcher {
 	if h == nil || scheduler == nil {
 		return nil
 	}
@@ -201,7 +201,7 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 	if h.supervisionWake != nil && h.supervisionWake.Wakes == scheduler {
 		return h.supervisionWake
 	}
-	h.supervisionWake = &supervision.WakeConsumer{
+	h.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:     scheduler,
 		Admission: h.newAPIResumeAdmission(),
 		// A6：与 CLI 宿主同口径——resume 先过同一套门控（MaxConcurrent /

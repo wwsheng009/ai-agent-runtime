@@ -112,7 +112,7 @@ func (h *Handler) requestPendingSupervisionWakeDrains(ctx context.Context) int {
 		parentSessionID := strings.TrimSpace(wake.TargetParentSessionID)
 		parentTeamID := strings.TrimSpace(wake.TargetParentTeamID)
 		if parentSessionID == "" {
-			// WakeConsumer admission is keyed by the parent session; a team-only
+			// ResumeDispatcher admission is keyed by the parent session; a team-only
 			// row has no actor to resume and stays visible in the inbox.
 			continue
 		}

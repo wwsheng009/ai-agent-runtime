@@ -19,7 +19,7 @@ import (
 // attempt, but the sweep itself does not clear the suspension or announce
 // turn.resumed. The parent run-end path owns that final transition.
 func TestSweepSettledParkedTurnsRetainsOrphanAndResumes(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-parked-sweep")
+	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-parked-sweep")
 	ctx := context.Background()
 	attachSettledTurnWakeFixture(t, host, store, "parked-sweep-batches")
 
@@ -133,7 +133,7 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndResumes(t *testing.T) {
 }
 
 func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
-	host, store, _ := newWakeConsumerTestHost(t, "aicli-parked-sweep-unconsumed")
+	host, store, _ := newResumeDispatcherTestHost(t, "aicli-parked-sweep-unconsumed")
 	ctx := context.Background()
 	attachSettledTurnWakeFixture(t, host, store, "parked-sweep-unconsumed-batches")
 

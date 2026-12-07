@@ -199,7 +199,7 @@ type localChatRuntimeHost struct {
 	// workspace registry; its store/ticker must not be closed by this host.
 	memoryMaintenanceShared bool
 	memoryTaskBridgeOnce    sync.Once
-	supervisionWake         *supervision.WakeConsumer
+	supervisionWake         *supervision.ResumeDispatcher
 	supervisionConfig       supervision.Config
 	// executionSupervisor / executionSupervisorStop 是 P0-4 的 CLI 本地
 	// child-run 看门狗：与 API 侧共用 supervision.ExecutionRunStore，惰性构建，
@@ -891,7 +891,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionExecutor() {
 		},
 	}
 	h.Supervision.SetActionExecutor(executor)
-	h.wireLocalSupervisionWakeConsumer()
+	h.wireLocalSupervisionResumeDispatcher()
 	// P0-A/P0-B（2026-09-30 现场）：子会话完成订阅是进程内存态，宿主重启后
 	// 必须重建；并把重启期间丢失的子会话终态补投影一次。与 batch 的启动重放
 	// 同款语义：交互式会话只补 durable 账本（mailbox + 通知），不自动 drain，
@@ -905,11 +905,11 @@ func (h *localChatRuntimeHost) wireLocalSupervisionExecutor() {
 // being dropped and the durable notification stays in the inbox (plan §6-F).
 const EventSupervisionWakeDeliveryFailed = "supervision.wake_delivery_failed"
 
-func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
+func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil || h.ActorRegistry == nil {
 		return
 	}
-	h.supervisionWake = &supervision.WakeConsumer{
+	h.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:     h.Supervision.Wakes,
 		Admission: h.newLocalResumeAdmission(),
 		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
@@ -1002,7 +1002,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 			h.publishLocalTurnResumed(announcement)
 		},
 	}
-	h.bindSupervisionWakeConsumer()
+	h.bindSupervisionResumeDispatcher()
 	// Recovery runs concurrently during host initialization and may have
 	// projected a critical terminal batch before the actor registry/wake
 	// consumer was ready. Drain any such durable wake once the consumer is
@@ -1027,7 +1027,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 // deliverSupervisionWake 是本地宿主的 wake/resume 投递通道：异步起一轮父 turn
 // （调用方是投影/事件回调，不得阻塞在一整轮父 turn 上），prompt 由调用方按是否
 // 携带 resume 上下文选择（AutoWakePrompt / ResumePrompt）。这里等待的只是
-// durable prompt receipt，而不是完整模型回合；这样 WakeConsumer 能区分
+// durable prompt receipt，而不是完整模型回合；这样 ResumeDispatcher 能区分
 // "actor 尚未接管，可安全重试" 与 "prompt 已接管，后续 marker 失败不可重投"。
 func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, parentSessionID, rootScopeID string, wakeIDs []string, prompt string, resume *supervision.ResumeContext, resultsReady bool) error {
 	if h == nil || h.ActorRegistry == nil {
@@ -1252,7 +1252,7 @@ func (h *localChatRuntimeHost) bindRuntimeEventPersistence() {
 	})
 }
 
-// bindSupervisionWakeConsumer subscribes the parent root session turn end so
+// bindSupervisionResumeDispatcher subscribes the parent root session turn end so
 // wakes accumulated while the parent was busy are drained as soon as the
 // parent becomes idle again (doc 6.5 rule 2 closure).
 //
@@ -1261,7 +1261,7 @@ func (h *localChatRuntimeHost) bindRuntimeEventPersistence() {
 // 函数不订阅 EventSessionEnd：turn 结束路径零回调，积压 wake 由下一次自然
 // turn 的 preflight digest 被动注入，或由用户显式执行 `/supervision audit`
 // （只读）/ `/supervision wake`（投递）。显式 true 才恢复历史自动闭合语义。
-func (h *localChatRuntimeHost) bindSupervisionWakeConsumer() {
+func (h *localChatRuntimeHost) bindSupervisionResumeDispatcher() {
 	if h == nil || h.supervisionWake == nil || h.EventBus == nil || h.BaseSession == nil || h.BaseSession.RuntimeSession == nil {
 		return
 	}

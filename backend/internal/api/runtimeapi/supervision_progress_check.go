@@ -367,7 +367,7 @@ func (h *Handler) supervisionProgressCheckParents(ctx context.Context) ([]apiPro
 }
 
 // supervisionProgressParentRunnable 与 wake consumer 的 Runnable 门同口径
-// （actor 存在且接受同一 turn 的 resume episode，见 supervisionWakeConsumer）：
+// （actor 存在且接受同一 turn 的 resume episode，见 supervisionResumeDispatcher）：
 // 挂起 turn（awaiting_obligations）允许注入进度汇报——汇报就是同一 turn 的新
 // episode（Q10：不允许并发新 turn，但不阻塞 resume/steer）；执行中 / 等待审批 /
 // 等待回答 / 回滚仍拒绝。两点差别都是巡查语境决定的：

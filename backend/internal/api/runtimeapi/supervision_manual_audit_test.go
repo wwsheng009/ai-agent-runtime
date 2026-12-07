@@ -191,7 +191,7 @@ func TestSupervisionWakeDrainEndpointDeliversWhenRunnable(t *testing.T) {
 
 	deliveries := 0
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    handler.getSupervisionWakeScheduler(),
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
@@ -239,7 +239,7 @@ func TestSupervisionTurnEndDrainOnAPISide(t *testing.T) {
 
 	var deliveries atomic.Int64
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {

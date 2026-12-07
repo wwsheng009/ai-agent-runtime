@@ -191,12 +191,12 @@ func TestResumePrompt_WaitFeedbackTriggerWording(t *testing.T) {
 	require.Contains(t, ResumePrompt(rc), "resume：子任务生命周期事件触发**同一 turn 续跑**")
 }
 
-// TestWakeConsumer_BuildResumeCarriesWakeReasons pins the consumer wiring: the
+// TestResumeDispatcher_BuildResumeCarriesWakeReasons pins the consumer wiring: the
 // claimed wakes' reasons must reach the resume builder, otherwise the prompt
 // falls back to the lifecycle trigger phrase.
-func TestWakeConsumer_BuildResumeCarriesWakeReasons(t *testing.T) {
+func TestResumeDispatcher_BuildResumeCarriesWakeReasons(t *testing.T) {
 	var got ResumeContextRequest
-	consumer := &WakeConsumer{ResumeBuilder: func(_ context.Context, req ResumeContextRequest) *ResumeContext {
+	consumer := &ResumeDispatcher{ResumeBuilder: func(_ context.Context, req ResumeContextRequest) *ResumeContext {
 		got = req
 		return &ResumeContext{Text: "resume text"}
 	}}

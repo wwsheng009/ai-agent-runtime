@@ -77,7 +77,7 @@ import "strings"
 //  11. 托管 turn 生命周期里程碑（internal/events/turn_events.go；方案 §6.8 / 审计
 //     缺口 G3）：turn.suspended / turn.resumed。发射点分别是 internal/agent/loop.go
 //     的 parkBackgroundTurn（durable 首次挂起）与 internal/supervision 的
-//     WakeConsumer.Announce（宿主投递 resume 成功后转发到事件总线）。
+//     ResumeDispatcher.Announce（宿主投递 resume 成功后转发到事件总线）。
 //
 // 匹配规则与 Projector 保持一致：TrimSpace 后精确匹配；仅大小写不同按未知处理，
 // 以保留异常语义（见 normalizeEventType）。
@@ -299,7 +299,7 @@ func buildKnownEventTypes() map[string]bool {
 	// 来源 11：托管 turn 生命周期里程碑（见文件头说明）。常量定义在
 	// internal/events/turn_events.go；turn.suspended 由 agent/loop.go 的
 	// parkBackgroundTurn 在 durable 挂起记录写入后发射；turn.resumed 由
-	// supervision.WakeConsumer 在宿主投递回调成功后经 Announce 转发。
+	// supervision.ResumeDispatcher 在宿主投递回调成功后经 Announce 转发。
 	add(
 		"turn.suspended",                            // events.EventTurnSuspended（agent/loop.go parkBackgroundTurn）
 		"turn.resumed",                              // events.EventTurnResumed（supervision/wake_consumer.go → 宿主总线）

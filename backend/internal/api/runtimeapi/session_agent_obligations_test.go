@@ -277,7 +277,7 @@ func TestAPIProjectAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	// false，让结算 wake 保持 durable、可观察；再翻成 true 走同一次排空。
 	var deliveries int
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return false },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
@@ -343,7 +343,7 @@ func TestAPIParkAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
 	handler.SetSupervisionWakeScheduler(scheduler)
 	deliveries := make(chan struct{}, 2)
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:     scheduler,
 		Admission: handler.newAPIResumeAdmission(),
 		Runnable: func(context.Context, string, string, string) bool {

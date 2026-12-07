@@ -21,7 +21,7 @@ func TestAPIHostWiresSubagentCapacityResumeGate(t *testing.T) {
 	scheduler := handler.getSupervisionWakeScheduler()
 	require.NotNil(t, scheduler)
 
-	consumer := handler.supervisionWakeConsumer(scheduler)
+	consumer := handler.supervisionResumeDispatcher(scheduler)
 	require.NotNil(t, consumer)
 	probe := consumer.ResumeCapacity
 	require.NotNil(t, probe, "A6：API 宿主必须注入 resume 容量门控，否则门控是死代码")
@@ -52,7 +52,7 @@ func TestAPIHostWiresSubagentCapacityResumeGate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, verdict.Allowed, "额度释放后同一条 wake 必须能重新投递")
 
-	require.Same(t, consumer, handler.supervisionWakeConsumer(scheduler),
+	require.Same(t, consumer, handler.supervisionResumeDispatcher(scheduler),
 		"scheduler 指针不变时必须复用同一 consumer（门控不重建）")
 }
 
@@ -71,7 +71,7 @@ func TestAPIHostWiresResumePolicyDepthGate(t *testing.T) {
 
 	scheduler := handler.getSupervisionWakeScheduler()
 	require.NotNil(t, scheduler)
-	consumer := handler.supervisionWakeConsumer(scheduler)
+	consumer := handler.supervisionResumeDispatcher(scheduler)
 	require.NotNil(t, consumer)
 	probe := consumer.ResumeCapacity
 	require.NotNil(t, probe, "A6：API 宿主必须注入 resume 门控（容量 + 静态策略）")

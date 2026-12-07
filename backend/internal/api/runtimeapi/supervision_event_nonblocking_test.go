@@ -31,7 +31,7 @@ func TestAPISessionEndEventReturnsWhileWakeDeliveryIsBlocked(t *testing.T) {
 	release := make(chan struct{})
 	delivered := make(chan struct{}, 1)
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {

@@ -95,7 +95,7 @@ func newAPIProgressCheckFixture(t *testing.T, storeName string, batchStatus suba
 	// admission，不是 agent 执行本身（与 CLI 夹具同做法）。
 	deliveries := 0
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.WakeConsumer{
+	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:    handler.getSupervisionWakeScheduler(),
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {

@@ -260,7 +260,7 @@ func TestAPIBatchLifecycleProjector_ResumesParkedTurnOnCriticalTerminal(t *testi
 
 	// 只替换"提示词落到会话上"的提交口（被测的是 admission 门与 prompt 选择，
 	// 不是 agent 执行）；Runnable / Deliver / DeliverResume 全部保留生产闭包。
-	consumer := handler.supervisionWakeConsumer(handler.getSupervisionWakeScheduler())
+	consumer := handler.supervisionResumeDispatcher(handler.getSupervisionWakeScheduler())
 	require.NotNil(t, consumer)
 	require.NotNil(t, consumer.DeliverResume,
 		"G2：API 宿主必须接 DeliverResume，否则 resume 上下文永远到不了父 turn 的 prompt")
@@ -390,7 +390,7 @@ func TestAPIResumeMarkerFailureSchedulesMarkerOnlyRetry(t *testing.T) {
 		deliveries++
 		return true, nil
 	}
-	consumer := handler.supervisionWakeConsumer(handler.getSupervisionWakeScheduler())
+	consumer := handler.supervisionResumeDispatcher(handler.getSupervisionWakeScheduler())
 	require.NotNil(t, consumer)
 	consumer.Admission = nil
 	consumer.Runnable = func(context.Context, string, string, string) bool { return true }
@@ -481,7 +481,7 @@ func TestAPIResumeWithoutAcceptanceReceiptKeepsWakeAndMarkerClosed(t *testing.T)
 	handler.getRuntimeEventBus().Subscribe(runtimeevents.EventTurnResumed, func(event runtimeevents.Event) {
 		resumed = append(resumed, event)
 	})
-	consumer := handler.supervisionWakeConsumer(handler.getSupervisionWakeScheduler())
+	consumer := handler.supervisionResumeDispatcher(handler.getSupervisionWakeScheduler())
 	require.NotNil(t, consumer)
 	consumer.Admission = nil
 	consumer.Runnable = func(context.Context, string, string, string) bool { return true }

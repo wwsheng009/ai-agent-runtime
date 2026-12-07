@@ -33,7 +33,7 @@ func drainTestWakes(scheduler *WakeScheduler) ([]WakePending, *Digest, error) {
 	return scheduler.DrainRunnable(context.Background(), wakeBudgetTestRoot, "", wakeBudgetTestRoot, nil)
 }
 
-// drainAndResolve mirrors the production WakeConsumer: after delivering the
+// drainAndResolve mirrors the production ResumeDispatcher: after delivering the
 // digest the claims are released so a later event for the same
 // root+parent+reason can be persisted again (the dedup key is unique while a
 // claimed row exists).

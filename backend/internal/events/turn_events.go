@@ -13,7 +13,7 @@ package events
 //     store / 进程内 store）永不发射——与 AC-C0-1d"降级路径不出现 turn.suspended"
 //     一致；同一 turn 派发多个批次也只发一次（边沿触发）。
 //  2. `turn.resumed`：宿主把 wake 真正投递成一次 resume episode 之后发射
-//     （internal/supervision 的 WakeConsumer.Announce，由 CLI/API 宿主接到各自
+//     （internal/supervision 的 ResumeDispatcher.Announce，由 CLI/API 宿主接到各自
 //     的事件总线上）。投递失败（wake 重新排队）不发——否则 UI 会显示一个从未
 //     发生的恢复。
 //
