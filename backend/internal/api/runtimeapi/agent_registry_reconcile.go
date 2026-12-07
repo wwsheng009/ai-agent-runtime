@@ -123,8 +123,8 @@ func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
 		Worktrees: h.reconcileAgentWorktrees,
 		// 第三层自愈：与 CLI 宿主同口径，把义务已全终态的孤儿挂起记录
 		// （终态 wake 与下一个 run 双缺）在对账节拍里清掉，见
-		// sweepSettledParkedTurns。
-		Sweep:    h.sweepSettledParkedTurns,
+		// sweepTurnResumes。
+		Sweep:    h.sweepTurnResumes,
 		Mode:     mode,
 		Interval: interval,
 	}

@@ -157,8 +157,8 @@ func (h *localChatRuntimeHost) buildLocalRegistryReconciler() *agentcontrol.Reco
 		// mode only reports; enforce reclaims the provable leaks.
 		Worktrees: registry.reconcileLocalWorktrees,
 		// 第三层自愈：把义务已全终态的孤儿挂起记录（终态 wake 与下一个 run
-		// 双缺）在对账节拍里清掉，见 sweepSettledParkedTurns。
-		Sweep:    h.sweepSettledParkedTurns,
+		// 双缺）在对账节拍里清掉，见 sweepTurnResumes。
+		Sweep:    h.sweepTurnResumes,
 		Mode:     mode,
 		Interval: interval,
 	}
@@ -318,7 +318,7 @@ func (h *localChatRuntimeHost) startLocalTurnResumeSweep() {
 				return
 			case now := <-ticker.C:
 				h.recoverExpiredTurnLeases(h.lifecycleCtx)
-				_, _ = h.sweepSettledParkedTurns(h.lifecycleCtx, now)
+				_, _ = h.sweepTurnResumes(h.lifecycleCtx, now)
 			}
 		}
 	}()
@@ -342,11 +342,11 @@ func (h *localChatRuntimeHost) recoverExpiredTurnLeases(ctx context.Context) {
 	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)
 }
 
-// sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈：跟随 P2-9 对账节拍
+// sweepTurnResumes 是 挂起回合的周期自愈：跟随 P2-9 对账节拍
 // 扫描 durable 账本，为全部义务终态的挂起 turn 补排/重试 wake。它绝不直接清账：
 // terminal 子任务、已排 wake、甚至 prompt 被 actor 接受，都不等于父模型已恢复并
 // 消费结果。只有父 run-end settlement 或显式 abandon 可以清除 suspension。
-func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
+func (h *localChatRuntimeHost) sweepTurnResumes(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
 	outcome := agentcontrol.TurnSweepOutcome{}
 	// 只探测显式装配的控制面：非 durable store 不可能持有挂起记录（Park 要求
 	// durable），所以这里不需要再按 IsDurable 过滤（测试夹具用的共享内存库同样

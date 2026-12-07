@@ -237,7 +237,7 @@ func (h *Handler) startSubagentBatchRecovery(store subagentbatch.BatchStore, res
 				return
 			case now := <-ticker.C:
 				h.recoverExpiredTurnLeases(ctx)
-				_, _ = h.sweepSettledParkedTurns(ctx, now)
+				_, _ = h.sweepTurnResumes(ctx, now)
 			}
 		}
 	}()
@@ -352,12 +352,12 @@ func (h *Handler) recoverExpiredTurnLeases(ctx context.Context) {
 	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)
 }
 
-// sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈（与 CLI
+// sweepTurnResumes 是 挂起回合的周期自愈（与 CLI
 // chat_actor_reconcile.go 同口径）：跟随 P2-9 对账节拍扫描 durable 账本，为义务
 // 已全终态的挂起 turn 补排/重试 wake。它绝不直接清账：终态子任务、已排 wake、
 // 甚至 prompt 被 actor 接受，都不等于父模型已恢复并消费结果。只有父 run-end
 // settlement 或显式 abandon 可以清除 suspension。
-func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
+func (h *Handler) sweepTurnResumes(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
 	outcome := agentcontrol.TurnSweepOutcome{}
 	if h == nil {
 		return outcome, nil

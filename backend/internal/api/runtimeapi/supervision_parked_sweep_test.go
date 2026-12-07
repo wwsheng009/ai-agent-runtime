@@ -75,7 +75,7 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 		ParkedAt:      now,
 	}))
 
-	outcome, err := handler.sweepSettledParkedTurns(ctx, now)
+	outcome, err := handler.sweepTurnResumes(ctx, now)
 	require.NoError(t, err)
 	require.True(t, outcome.Supported)
 	require.Equal(t, 2, outcome.Scanned)
@@ -136,7 +136,7 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 		ParkedAt:      now,
 	}))
 
-	outcome, err := handler.sweepSettledParkedTurns(ctx, now)
+	outcome, err := handler.sweepTurnResumes(ctx, now)
 	require.NoError(t, err)
 	require.Equal(t, 1, outcome.Scanned)
 	require.Zero(t, outcome.Cleared,

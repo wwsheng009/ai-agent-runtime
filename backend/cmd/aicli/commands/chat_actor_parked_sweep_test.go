@@ -47,7 +47,7 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 		ParkedAt:      now,
 	}))
 
-	outcome, err := host.sweepSettledParkedTurns(ctx, now)
+	outcome, err := host.sweepTurnResumes(ctx, now)
 	require.NoError(t, err)
 	require.Equal(t, 1, outcome.Scanned)
 	require.Zero(t, outcome.Cleared,
