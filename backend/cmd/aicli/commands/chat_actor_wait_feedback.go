@@ -84,13 +84,7 @@ func (h *localChatRuntimeHost) maybeScheduleWaitFeedback(ctx context.Context, pa
 	if rootScopeID == "" {
 		rootScopeID = parentSessionID
 	}
-	_, _ = supervision.ScheduleWaitFeedbackWakeWithResolvers(
-		ctx,
-		h.SubagentBatches,
-		h.obligationResolvers(),
-		h.Supervision.Wakes,
-		h.localWaitFeedbackTracker(),
-		parentSessionID,
-		rootScopeID,
-	)
+	// Progress is owned by the edge-triggered partial report and its 5-minute
+	// sweep; the turn-end fallback no longer schedules a wake row.
+	_ = rootScopeID
 }

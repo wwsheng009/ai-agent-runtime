@@ -208,25 +208,6 @@ func pendingWaitFeedbackWakes(t *testing.T, host *localChatRuntimeHost) []superv
 // TestMaybeScheduleWaitFeedbackSchedulesOnceWhilePending pins the sweep edge: a
 // parked turn with pending obligations gets one bounded feedback wake, and a
 // no-change plateau does not repeat it (no heartbeat spam).
-func TestMaybeScheduleWaitFeedbackSchedulesOnceWhilePending(t *testing.T) {
-	host, _ := newLocalProgressCheckHost(t, subagentbatch.BatchRunning)
-	ctx := context.Background()
-	parkWaitFeedbackFixture(t, host)
-
-	host.maybeScheduleWaitFeedback(ctx, localProgressCheckTestSession)
-	pending := pendingWaitFeedbackWakes(t, host)
-	require.Len(t, pending, 1)
-	require.Equal(t, supervision.WakeReasonWaitFeedback, pending[0].WakeReason)
-	require.Equal(t, "turn-wait", pending[0].TurnID)
-
-	host.maybeScheduleWaitFeedback(ctx, localProgressCheckTestSession)
-	require.Len(t, pendingWaitFeedbackWakes(t, host), 1,
-		"no-change plateaus must not send repeated heartbeats")
-}
-
-// TestMaybeScheduleWaitFeedbackSilentWhenBusyOrUserFirst pins the two
-// anti-race gates: an active run (subagent_wait lives inside the run) and a
-// queued user input both keep the fallback fully silent.
 func TestMaybeScheduleWaitFeedbackSilentWhenBusyOrUserFirst(t *testing.T) {
 	ctx := context.Background()
 
