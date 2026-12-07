@@ -427,13 +427,8 @@ func TestAPIResumeMarkerFailureSchedulesMarkerOnlyRetry(t *testing.T) {
 		UnclaimedOnly:         true,
 	})
 	require.NoError(t, err)
-	require.Len(t, pending, 1, "accepted prompt must not be resubmitted; only the marker repair remains pending")
-	require.True(t, supervision.IsResultsConsumptionRetryWake(pending[0].WakeReason))
-	require.Equal(t,
-		supervision.ResultsConsumptionRetryWakeReason(turnID, parked.EpisodeID, parked.SettlementIdentity()),
-		pending[0].WakeReason,
-	)
-	require.Equal(t, turnID, pending[0].ParentTurnID)
+	require.Len(t, pending, 1, "the accepted prompt stays on its original wake row")
+	require.False(t, supervision.IsResultsConsumptionRetryWake(pending[0].WakeReason), "results retries are inline, not scheduled")
 	record, ok, err := baseBatchStore.GetTurnSuspension(ctx, parentSession, turnID)
 	require.NoError(t, err)
 	require.True(t, ok)

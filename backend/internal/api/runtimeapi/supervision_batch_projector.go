@@ -288,17 +288,18 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 			turnID := strings.TrimSpace(resume.TurnID)
 			episodeID := strings.TrimSpace(resume.EpisodeID)
 			settlementIdentity := strings.TrimSpace(resume.SettlementIdentity)
-			_, err := scheduler.ScheduleWake(ctx, supervision.WakeRequest{
-				RootScopeID:           rootScopeID,
-				TargetParentSessionID: parentSessionID,
-				TurnID:                turnID,
-				ParentTurnID:          turnID,
-				ParentEpisodeID:       episodeID,
-				SettlementID:          settlementIdentity,
-				SettlementCohortID:    settlementIdentity,
-				WakeReason:            supervision.ResultsConsumptionRetryWakeReason(turnID, episodeID, settlementIdentity),
-			})
-			return err
+			// The prompt already crossed the actor boundary; retry the durable
+			// marker inline instead of scheduling a control-plane wake row.
+			var retryErr error
+			for attempt := 0; attempt < 3; attempt++ {
+				if _, retryErr = h.markTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity); retryErr == nil {
+					return nil
+				}
+				if attempt < 2 {
+					time.Sleep(150 * time.Millisecond)
+				}
+			}
+			return retryErr
 		},
 		DeliverResultsConsumptionRetryIdentity: func(ctx context.Context, parentSessionID, _ string, turnID, episodeID, settlementIdentity string) error {
 			_, err := h.markTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity)

@@ -978,17 +978,19 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 			turnID := strings.TrimSpace(resume.TurnID)
 			episodeID := strings.TrimSpace(resume.EpisodeID)
 			settlementIdentity := strings.TrimSpace(resume.SettlementIdentity)
-			_, err := h.Supervision.Wakes.ScheduleWake(ctx, supervision.WakeRequest{
-				RootScopeID:           rootScopeID,
-				TargetParentSessionID: parentSessionID,
-				TurnID:                turnID,
-				ParentTurnID:          turnID,
-				ParentEpisodeID:       episodeID,
-				SettlementID:          settlementIdentity,
-				SettlementCohortID:    settlementIdentity,
-				WakeReason:            supervision.ResultsConsumptionRetryWakeReason(turnID, episodeID, settlementIdentity),
-			})
-			return err
+			// The prompt already crossed the actor boundary, so retry the
+			// durable marker inline instead of scheduling a control-plane
+			// wake row. The parent run-end still finalizes results.
+			var retryErr error
+			for attempt := 0; attempt < 3; attempt++ {
+				if retryErr = h.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity); retryErr == nil {
+					return nil
+				}
+				if attempt < 2 {
+					time.Sleep(150 * time.Millisecond)
+				}
+			}
+			return retryErr
 		},
 		DeliverResultsConsumptionRetryIdentity: func(ctx context.Context, parentSessionID, _ string, turnID, episodeID, settlementIdentity string) error {
 			return h.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity)
