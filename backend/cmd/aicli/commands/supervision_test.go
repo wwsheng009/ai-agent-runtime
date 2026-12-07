@@ -121,24 +121,13 @@ func TestLocalSubagentBatchRecoveryLifecycleProjectorDefersWakeDelivery(t *testi
 	}))
 	require.Zero(t, deliveries, "startup recovery must not drain the wake")
 
-	pending, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           "parent-session",
-		TargetParentSessionID: "parent-session",
-		UnclaimedOnly:         true,
-	})
+	undelivered, err := host.Supervision.Store.(supervision.CriticalNotificationStore).ListUndeliveredCriticalNotifications(ctx, 10)
 	require.NoError(t, err)
-	require.Len(t, pending, 1, "startup recovery must leave a durable wake")
-
-	require.NoError(t, host.wakeSupervisedParent(ctx, "parent-session", "parent-session"))
-	require.Equal(t, 1, deliveries, "a later runnable transition must deliver the wake")
-
-	pending, err = host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           "parent-session",
-		TargetParentSessionID: "parent-session",
-		UnclaimedOnly:         true,
-	})
+	require.Len(t, undelivered, 1, "startup recovery must leave the durable notification for the scan")
+	delivered, err := host.deliverCriticalLifecycle(ctx, undelivered[0], supervision.WakeRequest{})
 	require.NoError(t, err)
-	require.Empty(t, pending)
+	require.True(t, delivered, "a later runnable transition must deliver the notice")
+	require.Equal(t, 1, deliveries)
 }
 
 func TestLocalSubagentBatchRecoveryLifecycleProjectorKeepsHeadlessWakeDelivery(t *testing.T) {

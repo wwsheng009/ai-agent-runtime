@@ -680,7 +680,7 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 		if convergeHint != "" {
 			reason += "; " + convergeHint
 		}
-		notification, err := supervision.ProjectLifecycle(ctx, host.Supervision.Store, host.Supervision.Wakes, supervision.LifecycleProjection{
+		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, host.Supervision.Store, host.Supervision.Wakes, supervision.LifecycleProjection{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: parentSessionID,
 			SubjectKind:           supervision.SubjectAgentRun,
@@ -695,6 +695,11 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 			ResolutionState:       resolution,
 			TurnID:                strings.TrimSpace(terminal.ParentTurnID),
 			FinalizationPolicy:    "required",
+		}, func(ctx context.Context, notification supervision.Notification, req supervision.WakeRequest) (bool, error) {
+			if host.BaseSession != nil && !host.BaseSession.NoInteractive {
+				return false, nil
+			}
+			return host.deliverCriticalLifecycle(ctx, notification, req)
 		})
 		if err != nil {
 			return err
@@ -912,6 +917,16 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 	h.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:     h.Supervision.Wakes,
 		Admission: h.newLocalResumeAdmission(),
+		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+			return supervision.NudgeParentParked(ctx, supervision.TurnResumeHost{
+				Batches:       h.SubagentBatches,
+				Resolvers:     h.obligationResolvers(),
+				RootScopeID:   rootScopeID,
+				PartialReport: h.deliverPartialReport,
+				InjectResume:  h.turnResumeInjector(),
+				Runnable:      h.turnResumeRunnable(),
+			}, parentSessionID)
+		},
 		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
 		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
 		// supervision.ResumeQueuePolicy；静态策略（深度越界）不可恢复，禁止

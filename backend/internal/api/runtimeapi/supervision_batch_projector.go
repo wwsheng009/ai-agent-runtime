@@ -204,6 +204,20 @@ func (h *Handler) supervisionResumeDispatcher(scheduler *supervision.WakeSchedul
 	h.supervisionWake = &supervision.ResumeDispatcher{
 		Wakes:     scheduler,
 		Admission: h.newAPIResumeAdmission(),
+		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+			batches := h.getSubagentBatchStore()
+			if batches == nil {
+				return false, nil
+			}
+			return supervision.NudgeParentParked(ctx, supervision.TurnResumeHost{
+				Batches:       batches,
+				Resolvers:     h.obligationResolvers(),
+				RootScopeID:   rootScopeID,
+				PartialReport: h.deliverPartialReport,
+				InjectResume:  h.turnResumeInjector(),
+				Runnable:      h.turnResumeRunnable(),
+			}, parentSessionID)
+		},
 		// A6：与 CLI 宿主同口径——resume 先过同一套门控（MaxConcurrent /
 		// MaxDepth）。瞬时容量（槽位占满）⇒ 排队 + 位次，不丢 wake；静态策略
 		//（深度越界）不可恢复，禁止排队，改为放行 + digest 的 resume_gate 行
