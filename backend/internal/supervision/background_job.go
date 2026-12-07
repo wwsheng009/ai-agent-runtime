@@ -125,6 +125,10 @@ type BackgroundJobTerminalInput struct {
 //   - ObligationID+EventKind+EventSeq feed DeriveNotifyKey, making a replayed
 //     wake a no-op via the delivery ledger.
 func ProjectBackgroundJobTerminal(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobTerminalInput) (Notification, error) {
+	return ProjectBackgroundJobTerminalWithDelivery(ctx, store, wakes, in, nil)
+}
+
+func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobTerminalInput, deliver LifecycleCriticalDelivery) (Notification, error) {
 	in.RootScopeID = strings.TrimSpace(in.RootScopeID)
 	in.TargetParentSessionID = strings.TrimSpace(in.TargetParentSessionID)
 	in.JobID = strings.TrimSpace(in.JobID)
@@ -196,7 +200,7 @@ func ProjectBackgroundJobTerminal(ctx context.Context, store Store, wakes *WakeS
 	}
 	// Schedule regardless of severity: a completed job is exactly the async
 	// evidence the model asked for, so it must not be dropped as inbox noise.
-	if _, err := wakes.ScheduleWake(ctx, WakeRequest{
+	req := WakeRequest{
 		RootScopeID:           notification.RootScopeID,
 		TargetParentSessionID: notification.TargetParentSessionID,
 		TurnID:                strings.TrimSpace(in.ParentTurnID),
@@ -209,7 +213,17 @@ func ProjectBackgroundJobTerminal(ctx context.Context, store Store, wakes *WakeS
 		ObligationID:          notification.SubjectID,
 		EventKind:             WakeEventTerminal,
 		EventSeq:              notification.EventSeq,
-	}); err != nil {
+	}
+	if deliver != nil {
+		delivered, deliverErr := deliver(ctx, notification, req)
+		if deliverErr != nil {
+			return notification, deliverErr
+		}
+		if delivered {
+			return notification, nil
+		}
+	}
+	if _, err := wakes.ScheduleWake(ctx, req); err != nil {
 		return notification, fmt.Errorf("supervision: schedule background job wake: %w", err)
 	}
 	return notification, nil

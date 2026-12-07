@@ -61,6 +61,10 @@ type BackgroundJobMonitorInput struct {
 //
 // Best-effort at the call sites: a supervision outage never changes the job.
 func ProjectBackgroundJobMonitor(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobMonitorInput) (Notification, error) {
+	return ProjectBackgroundJobMonitorWithDelivery(ctx, store, wakes, in, nil)
+}
+
+func ProjectBackgroundJobMonitorWithDelivery(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobMonitorInput, deliver LifecycleCriticalDelivery) (Notification, error) {
 	in.RootScopeID = strings.TrimSpace(in.RootScopeID)
 	in.TargetParentSessionID = strings.TrimSpace(in.TargetParentSessionID)
 	in.JobID = strings.TrimSpace(in.JobID)
@@ -96,7 +100,7 @@ func ProjectBackgroundJobMonitor(ctx context.Context, store Store, wakes *WakeSc
 	}
 	// Progress family: the same check epoch never wakes twice, while each new
 	// check (new epoch) may wake again under the bounded "other" budget class.
-	if _, err := wakes.ScheduleWake(ctx, WakeRequest{
+	req := WakeRequest{
 		RootScopeID:           notification.RootScopeID,
 		TargetParentSessionID: notification.TargetParentSessionID,
 		TurnID:                strings.TrimSpace(in.ParentTurnID),
@@ -109,7 +113,17 @@ func ProjectBackgroundJobMonitor(ctx context.Context, store Store, wakes *WakeSc
 		ObligationID:          notification.SubjectID,
 		EventKind:             WakeEventProgress,
 		EventSeq:              notification.EventSeq,
-	}); err != nil {
+	}
+	if deliver != nil {
+		delivered, deliverErr := deliver(ctx, notification, req)
+		if deliverErr != nil {
+			return notification, deliverErr
+		}
+		if delivered {
+			return notification, nil
+		}
+	}
+	if _, err := wakes.ScheduleWake(ctx, req); err != nil {
 		return notification, fmt.Errorf("supervision: schedule background job monitor wake: %w", err)
 	}
 	return notification, nil
