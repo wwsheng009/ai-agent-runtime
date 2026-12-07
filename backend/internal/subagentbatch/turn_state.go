@@ -312,7 +312,6 @@ UPDATE turn_suspensions
 SET status = ?, lease_owner = ?, lease_until = ?, attempt = attempt + 1,
 	version = version + 1, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND version = ? AND status = ?
-  AND results_consumed = 0
   AND (lease_until IS NULL OR lease_until < ?)`,
 		string(TurnStatusDelivering), owner, formatBatchTime(until), formatBatchTime(now),
 		sessionID, turnID, expectedVersion, string(TurnStatusParked), formatBatchTime(now))

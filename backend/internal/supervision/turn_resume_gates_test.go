@@ -111,3 +111,49 @@ func TestNudgeInjectedPartialHonorsCadence(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(2), atomic.LoadInt32(&injected), "failure delta must bypass MinGap")
 }
+
+// TestNudgeLeasesConsumedParkedTurn pins the results-consumed/lease boundary:
+// once the parent has received the child results the turn may still need one
+// resume to finish, so the settlement lease must not require
+// results_consumed=0.
+func TestNudgeLeasesConsumedParkedTurn(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPartialReportFixture(t, "consumed-lease")
+	sessionID, turnID := "sess-consumed-lease", "turn-consumed-lease"
+	for _, id := range []string{"batch-running", "batch-wait"} {
+		_, err := store.UpdateBatch(ctx, id, -1, func(b *subagentbatch.SubagentBatch) {
+			b.Status = subagentbatch.BatchCompleted
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		SessionID: sessionID, TurnID: turnID, EpisodeID: "ep-consumed-lease",
+		RootScopeID:   sessionID,
+		ObligationIDs: []string{"batch-done", "batch-running", "batch-wait"},
+		ParkedAt:      time.Now().UTC(),
+	}))
+	stateStore := store.(subagentbatch.TurnStateStore)
+	record, found, err := stateStore.GetTurn(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	consumed, err := stateStore.MarkResultsConsumed(ctx, sessionID, turnID, int64(record.Epoch), time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, consumed)
+
+	var injected int32
+	service := TurnResumeService{Host: TurnResumeHost{
+		Batches: store,
+		InjectResume: func(context.Context, ResumeDelivery) error {
+			atomic.AddInt32(&injected, 1)
+			return nil
+		},
+	}}
+	result, err := service.Nudge(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, result.Injected, "a consumed+ready parked turn must still be leased for its final resume")
+	require.Equal(t, int32(1), atomic.LoadInt32(&injected))
+	loaded, found, err := stateStore.GetTurn(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.TurnStatusRunning, loaded.Status)
+}
