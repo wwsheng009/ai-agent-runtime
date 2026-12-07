@@ -337,13 +337,20 @@ else → status=parked, epoch=epoch+1, lease 清空
 - 测试：watermark 去重、失败即时、成功合并、全终态让位、stale 记录不重放、CAS 失败不推进。
 - prompt 语义：`Partial` / `WakeReasonPartialReport` 触发“进度汇报，不是最终完成”，禁止输出最终报告；`BuildAgentSessionResumePrompt` 对 Partial 永不关闭 results 消费门。
 
-**待接线（S3/S3.5）**
+**接线（已完成 2026-12-07）**
 
-- 边缘触发：子任务终态投影后调用 `ReportParkedTurn`；
-- 兜底：5 分钟 settle sweep 对每个 parked turn 调一次 `ReportParkedTurn`；
-- `PartialReportSink` 接到 CLI/API 的 resume 注入，prompt 标记 `Partial=true / Terminal=false`；
-- TUI 展示 `reported 2m ago`。
+- `SettledSweepHost` 增加 `PartialReport` + `PartialReportConfig`；
+- 边缘：`ReconcileParkedTurn` 在非全终态时调用 `reportPartial`，CLI/API 的终态投影宿主均已挂 sink；
+- 兜底：`SweepSettledParkedTurns` 对每个非终态记录调用同一入口，5 分钟扫描同时补发丢失的边缘；
+- CLI sink：`deliverPartialReport` 构造 `Partial=true / Terminal=false` 的 `ResumeContext`，走现有 `DeliverResume`，不排结算 wake、不消费结果；
+- API sink：`Handler.deliverPartialReport` 同一语义；
+- 测试：边缘只报一次、sweep 尊重 watermark、失败绕过 min-gap、watermark 推进。
 
+**剩余（S3 收尾）**
+
+- 把 settlement 与 partial 两条触发统一到 `TurnResumeService.Nudge`；
+- TUI 展示 `reported 2m ago`；
+- 删除 `SweepSettledParkedTurns` 与 `ReconcileParkedTurn` 的分叉入口。
 ---
 ### S3：恢复路径切换（CLI）
 

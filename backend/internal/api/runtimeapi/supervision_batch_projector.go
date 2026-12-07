@@ -147,9 +147,10 @@ func (h *Handler) reconcileParkedTurnSettlement(ctx context.Context, record *sub
 		return nil
 	}
 	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{
-		Batches:   h.getSubagentBatchStore(),
-		Resolvers: h.obligationResolvers(),
-		Drain:     h.requestSupervisedWakeDrain,
+		Batches:       h.getSubagentBatchStore(),
+		Resolvers:     h.obligationResolvers(),
+		Drain:         h.requestSupervisedWakeDrain,
+		PartialReport: h.deliverPartialReport,
 		// Converge the RuntimeState cache from the same durable record without
 		// blocking the spawn/terminal stack. The worker is stopped before the hub.
 		Observe: h.enqueueParkedStateRepair,

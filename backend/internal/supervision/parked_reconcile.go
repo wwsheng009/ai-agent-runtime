@@ -50,6 +50,12 @@ func ReconcileParkedTurn(
 			return false, settleErr
 		}
 		if !settled {
+			// Edge path: a terminal child arrived while siblings are still
+			// running. Deliver one bounded progress report (or nothing when the
+			// gate says the delta was already reported).
+			if reportErr := host.reportPartial(ctx, record); reportErr != nil {
+				return false, reportErr
+			}
 			return false, nil
 		}
 		armed, armErr := projection.MarkTurnWakeReady(ctx, parentSessionID, record.TurnID)

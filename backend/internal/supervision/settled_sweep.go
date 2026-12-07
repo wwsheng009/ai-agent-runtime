@@ -35,6 +35,25 @@ type SettledSweepHost struct {
 	// Observe is an optional read-only projection hook (for example, repairing
 	// the host's parked-state cache). It must never settle or clear the record.
 	Observe func(*subagentbatch.TurnSuspension)
+	// PartialReport optionally delivers a progress-only resume when the turn is
+	// not fully terminal. A nil hook keeps the pre-partial behavior.
+	PartialReport func(ctx context.Context, report PartialReport) error
+	// PartialReportConfig configures the delta gate; its zero value uses the
+	// package defaults.
+	PartialReportConfig PartialReportConfig
+}
+
+// reportPartial runs the partial-completion step for one non-settled record.
+func (h SettledSweepHost) reportPartial(ctx context.Context, record *subagentbatch.TurnSuspension) error {
+	if h.PartialReport == nil || record == nil {
+		return nil
+	}
+	cfg := h.PartialReportConfig
+	if cfg.Debounce == 0 && cfg.MinGap == 0 && cfg.MaxPerEpoch == 0 && cfg.FallbackInterval == 0 {
+		cfg = DefaultPartialReportConfig()
+	}
+	_, err := ReportParkedTurn(ctx, h.Batches, record, h.Resolvers, time.Now().UTC(), cfg, h.PartialReport)
+	return err
 }
 
 // SweepSettledParkedTurns is the single third-layer self-heal loop: scan the
@@ -72,7 +91,16 @@ func SweepSettledParkedTurns(ctx context.Context, host SettledSweepHost) (Settle
 		settled, err := subagentbatch.TurnObligationsSettledWithResolvers(
 			sweepCtx, host.Batches, record, host.Resolvers,
 		)
-		if err != nil || !settled {
+		if err != nil {
+			outcome.Failed++
+			sweepErr = errors.Join(sweepErr, err)
+			continue
+		}
+		if !settled {
+			if reportErr := actionHost.reportPartial(sweepCtx, record); reportErr != nil {
+				outcome.Failed++
+				sweepErr = errors.Join(sweepErr, reportErr)
+			}
 			continue
 		}
 		scheduled, scheduleErr := ReconcileParkedTurn(sweepCtx, actionHost, record)

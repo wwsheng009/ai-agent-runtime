@@ -329,9 +329,10 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 		return outcome, nil
 	}
 	swept, err := supervision.SweepSettledParkedTurns(ctx, supervision.SettledSweepHost{
-		Batches:   store,
-		Resolvers: h.obligationResolvers(),
-		Drain:     h.requestSupervisedWakeDrain,
+		Batches:       store,
+		Resolvers:     h.obligationResolvers(),
+		Drain:         h.requestSupervisedWakeDrain,
+		PartialReport: h.deliverPartialReport,
 		// Keep the cache convergent with the durable row even when the sweep
 		// only schedules a wake; the worker never blocks this scan.
 		Observe: h.enqueueParkedStateRepair,

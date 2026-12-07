@@ -308,9 +308,10 @@ func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ ti
 		return outcome, nil
 	}
 	swept, err := supervision.SweepSettledParkedTurns(ctx, supervision.SettledSweepHost{
-		Batches:   h.SubagentBatches,
-		Resolvers: h.obligationResolvers(),
-		Drain:     h.requestSupervisedWakeDrain,
+		Batches:       h.SubagentBatches,
+		Resolvers:     h.obligationResolvers(),
+		Drain:         h.requestSupervisedWakeDrain,
+		PartialReport: h.deliverPartialReport,
 	})
 	return agentcontrol.TurnSweepOutcome{
 		Supported:      swept.Supported,
@@ -332,9 +333,10 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 		return nil
 	}
 	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{
-		Batches:   h.SubagentBatches,
-		Resolvers: h.obligationResolvers(),
-		Drain:     h.requestSupervisedWakeDrain,
+		Batches:       h.SubagentBatches,
+		Resolvers:     h.obligationResolvers(),
+		Drain:         h.requestSupervisedWakeDrain,
+		PartialReport: h.deliverPartialReport,
 	}, record)
 	return err
 }
