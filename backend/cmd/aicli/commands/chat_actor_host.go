@@ -901,7 +901,6 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 		return
 	}
 	h.supervisionWake = &supervision.ResumeDispatcher{
-		Admission: h.newLocalResumeAdmission(),
 		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
 			return supervision.NudgeParentParked(ctx, supervision.TurnResumeHost{
 				Batches:       h.SubagentBatches,
@@ -1062,8 +1061,7 @@ func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, paren
 			accepted <- err
 			return
 		}
-		defer releaseTurn()
-		accepted <- h.submitParentWakeTurn(runCtx, parentSessionID, prompt, resume, resultsReady, cancel)
+		accepted <- h.submitParentWakeTurn(runCtx, parentSessionID, prompt, resume, resultsReady, cancel, releaseTurn)
 	}()
 	return <-accepted
 }
@@ -1082,11 +1080,20 @@ func chatHostSessionInteractive(session *ChatSession) bool {
 // fence (chatRuntimeEventBridge.isRunEpochCurrent) as targeting a closed
 // run epoch — observed as a fully blank parent UI for the entire wake turn
 // while the log fills with "render suppressed reason=... closed run epoch".
-func (h *localChatRuntimeHost) beginWakeTurnRun(prompt string) func() {
+func (h *localChatRuntimeHost) beginWakeTurnRun(prompt string) (func(), bool) {
 	if h == nil {
-		return func() {}
+		return func() {}, false
 	}
 	if bridge := ensureChatRuntimeEventBridge(h.BaseSession); bridge != nil {
+		// A wake is an internal delivery attempt, not a second foreground run.
+		// Starting it while another run owns this bridge advances runEpoch and
+		// lets its EndRun close the foreground ownership, which causes the
+		// remaining assistant/tool events to fail the turn fence. The durable
+		// resume path will retry after the current run settles.
+		if bridge.RunActive() {
+			writeSessionDebugInfo(h.BaseSession, "[runtime-event] wake rejected: session already has an active run", false)
+			return func() {}, false
+		}
 		if strings.TrimSpace(prompt) == "" {
 			prompt = supervision.AutoWakePrompt
 		}
@@ -1101,9 +1108,9 @@ func (h *localChatRuntimeHost) beginWakeTurnRun(prompt string) func() {
 		return func() {
 			stopEscapeConsumer()
 			bridge.EndRun()
-		}
+		}, true
 	}
-	return func() {}
+	return func() {}, false
 }
 
 // submitParentWakeTurn delivers one supervision wake turn on the parent actor,
@@ -1112,18 +1119,27 @@ func (h *localChatRuntimeHost) beginWakeTurnRun(prompt string) func() {
 // acceptance and parent-turn finalization remain separate milestones. The UI
 // epoch remains open until the eventual result channel completes, even though
 // this function returns at the prompt receipt boundary.
-func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentSessionID, prompt string, resume *supervision.ResumeContext, resultsReady bool, finishRun func()) error {
+func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentSessionID, prompt string, resume *supervision.ResumeContext, resultsReady bool, finishRun func(), releaseTurn func()) error {
 	if finishRun == nil {
 		finishRun = func() {}
 	}
+	if releaseTurn == nil {
+		releaseTurn = func() {}
+	}
 	if h == nil || h.ActorRegistry == nil {
+		releaseTurn()
 		finishRun()
 		return fmt.Errorf("actor registry is not ready")
 	}
 	if strings.TrimSpace(prompt) == "" {
 		prompt = supervision.AutoWakePrompt
 	}
-	endRun := h.beginWakeTurnRun(prompt)
+	endRun, started := h.beginWakeTurnRun(prompt)
+	if !started {
+		releaseTurn()
+		finishRun()
+		return fmt.Errorf("wake rejected: session already has an active run")
+	}
 	resultCh, err := h.ActorRegistry.submitPromptWithReceipt(ctx, parentSessionID, prompt,
 		&team.RunMeta{PermissionMode: "bypass_permissions"},
 		func() error {
@@ -1152,6 +1168,7 @@ func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentS
 				once.Do(func() {
 					endRun()
 					finishRun()
+					releaseTurn()
 				})
 			}
 			select {
@@ -1164,6 +1181,7 @@ func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentS
 	} else {
 		endRun()
 		finishRun()
+		releaseTurn()
 	}
 	return err
 }
