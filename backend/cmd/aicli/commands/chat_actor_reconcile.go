@@ -315,6 +315,20 @@ func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ ti
 		InjectResume:  h.turnResumeInjector(),
 		Runnable:      h.turnResumeRunnable(),
 	})
+	if err == nil && h.Supervision != nil && h.Supervision.Store != nil {
+		resumeHost := supervision.TurnResumeHost{
+			Batches:       h.SubagentBatches,
+			Resolvers:     h.obligationResolvers(),
+			PartialReport: h.deliverPartialReport,
+			InjectResume:  h.turnResumeInjector(),
+			Runnable:      h.turnResumeRunnable(),
+		}
+		_, _ = supervision.SweepCriticalNotifications(ctx, h.Supervision.Store,
+			h.turnResumeRunnable(),
+			func(callCtx context.Context, notification supervision.Notification) (bool, error) {
+				return supervision.NudgeParentParked(callCtx, resumeHost, notification.TargetParentSessionID)
+			}, 32)
+	}
 	return agentcontrol.TurnSweepOutcome{
 		Supported:      swept.Supported,
 		Scanned:        swept.Scanned,

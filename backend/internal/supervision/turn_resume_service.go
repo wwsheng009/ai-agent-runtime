@@ -68,6 +68,39 @@ type TurnResumeService struct {
 	Host TurnResumeHost
 }
 
+// NudgeParentParked nudges every parked turn of a parent and reports whether any
+// resume was actually delivered (settlement injection or progress report). It is
+// the notification-retry entry: a busy parent leaves the notice undelivered for
+// the next scan.
+func NudgeParentParked(ctx context.Context, host TurnResumeHost, sessionID string) (bool, error) {
+	if host.Batches == nil {
+		return false, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false, nil
+	}
+	records, err := host.Batches.ListTurnSuspensions(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	service := TurnResumeService{Host: host}
+	delivered := false
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		result, nudgeErr := service.NudgeRecord(ctx, record)
+		if nudgeErr != nil {
+			return delivered, nudgeErr
+		}
+		if result.Injected || result.Partial {
+			delivered = true
+		}
+	}
+	return delivered, nil
+}
+
 // NudgeSession nudges every parked turn of one parent session. It is the
 // session-level entry shared by the terminal projector and the periodic sweep.
 func NudgeSession(ctx context.Context, host TurnResumeHost, sessionID string) (int, error) {
