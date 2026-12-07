@@ -204,10 +204,6 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 	// P0-B rollup instead of lifecycle items; see digestDeliverable. A
 	// settlement wake is the second: its content is the ledger resume context.
 
-	if c.DeliverResume == nil && hasTransientSettlementWakes(deliverable) &&
-		!settlementResumeDeliverable(deliverable, resume) {
-		resume = &ResumeContext{Text: "child obligations settled", Terminal: true, TotalCount: 1}
-	}
 	if !digestDeliverable(claimed, digest) && !settlementResumeDeliverable(deliverable, resume) {
 		c.releasePending(ctx, claimed)
 		return nil
@@ -284,9 +280,7 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 	storeWakeIDs := make([]string, 0, len(deliverable))
 	for _, w := range deliverable {
 		wakeIDs = append(wakeIDs, w.WakeID)
-		if !w.Transient {
-			storeWakeIDs = append(storeWakeIDs, w.WakeID)
-		}
+		storeWakeIDs = append(storeWakeIDs, w.WakeID)
 	}
 	// Assemble the resume context from the ledger (best-effort: a missing or
 	// failing projection degrades to the legacy digest prompt, never drops the
@@ -401,15 +395,6 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 // terminal; the resume context built from that ledger is its content. Requiring
 // digest items here released the wake without a turn whenever the child rows had
 // already been delivered to the parent, leaving the turn parked forever.
-
-func hasTransientSettlementWakes(wakes []WakePending) bool {
-	for _, w := range wakes {
-		if w.Transient && strings.EqualFold(strings.TrimSpace(w.WakeReason), WakeReasonObligationSettled) {
-			return true
-		}
-	}
-	return false
-}
 
 func settlementResumeDeliverable(claimed []WakePending, resume *ResumeContext) bool {
 	if resume == nil || !resume.Terminal || resume.TotalCount <= 0 {
@@ -772,13 +757,7 @@ func (c *WakeConsumer) releaseResultsConsumptionRetryGroups(ctx context.Context,
 }
 
 func persistedWakes(wakes []WakePending) []WakePending {
-	kept := make([]WakePending, 0, len(wakes))
-	for _, w := range wakes {
-		if !w.Transient {
-			kept = append(kept, w)
-		}
-	}
-	return kept
+	return wakes
 }
 
 func wakeIDsOf(wakes []WakePending) []string {

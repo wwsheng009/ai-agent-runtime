@@ -833,7 +833,7 @@ func (s *WakeScheduler) drainRunnable(ctx context.Context, parentSessionID, pare
 // The durable notification remains in the inbox; only the replay-suppression
 // ledger and the pending wake row are closed.
 func (s *WakeScheduler) markConsumed(ctx context.Context, w WakePending, consumption, reason string) error {
-	if s == nil || s.store == nil || w.Transient {
+	if s == nil || s.store == nil {
 		return nil
 	}
 	if owner := strings.TrimSpace(w.ClaimedBy); owner != "" {
