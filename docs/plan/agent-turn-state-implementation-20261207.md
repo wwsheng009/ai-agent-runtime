@@ -419,6 +419,7 @@ else → status=parked, epoch=epoch+1, lease 清空
 - supervisor/approval/job 投影新增 `WithDelivery` 变体，未命中挂起 turn 时保留 scheduler 回退；
 - transient settlement wake、wait-feedback 调度器、manual wake HTTP 端点、results-consumption retry wake 已删除；
 - progress check 改为直接草拟汇报 turn；
+- approval / background job / critical completion 的投影在宿主提供 delivery 时不再排 wake：忙父会话保留 durable 通知由扫描重试，空闲父会话直接投递通用 attention turn；
 - supervision schema v14：通知增加 `notified_at/notified_seq` 与 `SweepCriticalNotifications`，为无 wake 表的重试提供持久化依据。
 
 **剩余（阻塞删表）**
