@@ -99,6 +99,10 @@ func ApprovalSubjectVersion(requestID string) int64 {
 // notification for a child session. It is idempotent per request id: a
 // replayed event updates the existing row instead of creating inbox noise.
 func ProjectApprovalRequest(ctx context.Context, store Store, wakes *WakeScheduler, notice ApprovalNotice) (Notification, error) {
+	return ProjectApprovalRequestWithDelivery(ctx, store, wakes, notice, nil)
+}
+
+func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, wakes *WakeScheduler, notice ApprovalNotice, deliver LifecycleCriticalDelivery) (Notification, error) {
 	if store == nil {
 		return Notification{}, fmt.Errorf("supervision store is required")
 	}
