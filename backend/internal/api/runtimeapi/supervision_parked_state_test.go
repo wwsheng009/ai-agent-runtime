@@ -203,10 +203,13 @@ func TestAPIRunnableFallsBackToDurableParkedSnapshot(t *testing.T) {
 	_, err = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
 		Batches:   handler.getSubagentBatchStore(),
 		Resolvers: handler.obligationResolvers(),
+		InjectResume: func(context.Context, supervision.ResumeDelivery) error {
+			deliveries++
+			return nil
+		},
 	}, parent.ID, parent.ID)
 	require.NoError(t, err)
-	require.NoError(t, handler.requestSupervisedWakeDrainAndWait(ctx, parent.ID, parent.ID))
-	require.Equal(t, 1, deliveries)
+	require.Equal(t, 1, deliveries, "the durable snapshot must be injected exactly once")
 }
 
 // TestParkedStateRepairWorkerConvergesRuntimeCache pins the write side of the

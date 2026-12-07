@@ -969,9 +969,8 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 		return
 	}
 	h.supervisionWake = &supervision.WakeConsumer{
-		Wakes:      h.Supervision.Wakes,
-		Admission:  h.newLocalResumeAdmission(),
-		Projection: h.SubagentBatches,
+		Wakes:     h.Supervision.Wakes,
+		Admission: h.newLocalResumeAdmission(),
 		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
 		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
 		// supervision.ResumeQueuePolicy；静态策略（深度越界）不可恢复，禁止

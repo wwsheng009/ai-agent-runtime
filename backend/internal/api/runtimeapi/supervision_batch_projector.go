@@ -199,9 +199,8 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 		return h.supervisionWake
 	}
 	h.supervisionWake = &supervision.WakeConsumer{
-		Wakes:      scheduler,
-		Admission:  h.newAPIResumeAdmission(),
-		Projection: h.peekSubagentBatchStore(),
+		Wakes:     scheduler,
+		Admission: h.newAPIResumeAdmission(),
 		// A6：与 CLI 宿主同口径——resume 先过同一套门控（MaxConcurrent /
 		// MaxDepth）。瞬时容量（槽位占满）⇒ 排队 + 位次，不丢 wake；静态策略
 		//（深度越界）不可恢复，禁止排队，改为放行 + digest 的 resume_gate 行
