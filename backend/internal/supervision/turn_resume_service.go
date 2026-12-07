@@ -25,14 +25,32 @@ type TurnResumeHost struct {
 	PartialReport func(ctx context.Context, report PartialReport) error
 	// PartialReportConfig configures the partial delta gate.
 	PartialReportConfig PartialReportConfig
+	// InjectResume optionally delivers the same-turn resume directly, without
+	// a durable wake row. When set it replaces arm+drain for settlement and the
+	// PartialReport sink for progress reports.
+	InjectResume ResumeInjector
 }
+
+// ResumeDelivery is one direct same-turn delivery request.
+type ResumeDelivery struct {
+	Record  *subagentbatch.TurnSuspension
+	Views   []subagentbatch.ObligationView
+	Verdict subagentbatch.TurnJoinVerdict
+	Partial bool
+	Delta   []subagentbatch.ObligationView
+}
+
+// ResumeInjector delivers one resume into the parked parent turn. A nil error
+// means the host accepted it; the resume service then records the transition.
+type ResumeInjector func(ctx context.Context, delivery ResumeDelivery) error
 
 // NudgeResult reports what one Nudge actually did.
 type NudgeResult struct {
-	Found   bool
-	Settled bool
-	Partial bool
-	Armed   bool
+	Found    bool
+	Settled  bool
+	Partial  bool
+	Armed    bool
+	Injected bool
 }
 
 // TurnResumeService is the single resume entry point for a parked turn:
@@ -156,6 +174,32 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
 	if !verdict.AllTerminal(false) {
+		if s.Host.InjectResume != nil {
+			delta := subagentbatch.NewlyTerminalObligations(views, record.ReportedObligationIDs)
+			if len(delta) == 0 {
+				return result, nil
+			}
+			if err := s.Host.InjectResume(ctx, ResumeDelivery{
+				Record: record, Views: views, Verdict: verdict, Partial: true, Delta: delta,
+			}); err != nil {
+				return result, err
+			}
+			stateStore, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
+			if !ok {
+				return result, nil
+			}
+			ids := make([]string, 0, len(delta))
+			for _, view := range delta {
+				ids = append(ids, view.ID)
+			}
+			written, err := stateStore.MarkTurnReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, time.Now().UTC())
+			if err != nil {
+				return result, err
+			}
+			result.Partial = written
+			result.Injected = true
+			return result, nil
+		}
 		if s.Host.PartialReport == nil {
 			return result, nil
 		}
@@ -174,6 +218,21 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, nil
 	}
 
+	if s.Host.InjectResume != nil {
+		if err := s.Host.InjectResume(ctx, ResumeDelivery{
+			Record: record, Views: views, Verdict: verdict, Partial: false,
+		}); err != nil {
+			return result, err
+		}
+		result.Settled = true
+		result.Injected = true
+		if stateStore, ok := s.Host.Batches.(subagentbatch.TurnStateStore); ok {
+			if _, err := stateStore.MarkTurnDelivered(ctx, record.SessionID, record.TurnID); err != nil {
+				return result, err
+			}
+		}
+		return result, nil
+	}
 	stateStore, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
 	if !ok {
 		result.Settled = true
