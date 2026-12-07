@@ -12,7 +12,6 @@ import (
 type turnStateTestStore interface {
 	BatchStore
 	TurnStateStore
-	MarkTurnClaimed(ctx context.Context, sessionID, turnID, claimedBy string) (bool, error)
 	MarkTurnResultsConsumedIfMatch(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, Epoch int) (bool, error)
 	BumpUnconsumedSettlementRetry(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, expectedVersion int64, maxRetries int) (bool, error)
 }
@@ -43,33 +42,23 @@ func TestTurnStateProjectionTracksParkAndClear(t *testing.T) {
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, record))
 
-	state, found, err := store.GetTurnSuspension(ctx, "sess-1", "turn-1")
+	state, found, err := store.GetTurn(ctx, "sess-1", "turn-1")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusParked, state.Status)
 	require.Equal(t, "ep-1", state.EpisodeID)
 	require.Equal(t, "root-1", state.RootScopeID)
 	require.Equal(t, 2, state.Epoch)
-	require.True(t, state.NextAttemptAt.IsZero())
 
-	applied, err := store.UpdateTurnState(ctx, "sess-1", "turn-1", TurnStatusParked, now.Add(-time.Second))
+	parked, err := store.ListParkedTurns(ctx, 10)
 	require.NoError(t, err)
-	require.True(t, applied)
-	due, err := store.ListDueTurns(ctx, now, 10)
-	require.NoError(t, err)
-	require.Len(t, due, 1)
-	require.Equal(t, "turn-1", due[0].TurnID)
+	require.Len(t, parked, 1)
+	require.Equal(t, "turn-1", parked[0].TurnID)
 
-	applied, err = store.UpdateTurnState(ctx, "sess-1", "turn-1", TurnStatusParked, now.Add(time.Hour))
+	consumed, err := store.MarkResultsConsumed(ctx, "sess-1", "turn-1", 2, now)
 	require.NoError(t, err)
-	require.True(t, applied)
-	due, err = store.ListDueTurns(ctx, now, 10)
-	require.NoError(t, err)
-	require.Empty(t, due, "a future attempt is not due")
-
-	_, err = store.MarkTurnResultsConsumedIfMatch(ctx, "sess-1", "turn-1", "ep-1", now, 2)
-	require.NoError(t, err)
-	state, found, err = store.GetTurnSuspension(ctx, "sess-1", "turn-1")
+	require.True(t, consumed)
+	state, found, err = store.GetTurn(ctx, "sess-1", "turn-1")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusParked, state.Status, "consuming results does not complete the turn")
@@ -77,90 +66,61 @@ func TestTurnStateProjectionTracksParkAndClear(t *testing.T) {
 	require.True(t, state.CompletedAt.IsZero())
 
 	require.NoError(t, store.ClearTurnSuspension(ctx, "sess-1", "turn-1"))
-	_, found, err = store.GetTurnSuspension(ctx, "sess-1", "turn-1")
+	_, found, err = store.GetTurn(ctx, "sess-1", "turn-1")
 	require.NoError(t, err)
 	require.False(t, found, "clearing the suspension must clear the projection")
 }
 
-func TestMarkTurnWakeReadyIsCAS(t *testing.T) {
+func TestTurnStateLeaseLifecycle(t *testing.T) {
 	ctx := context.Background()
-	store := openTurnStateStore(t, "parked-state-ready.db")
+	store := openTurnStateStore(t, "parked-state-lease.db")
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	record := &TurnSuspension{
-		SessionID: "sess-ready", TurnID: "turn-ready", EpisodeID: "ep-ready",
-		RootScopeID: "root-ready", ObligationIDs: []string{"batch-ready"}, ParkedAt: now,
-	}
-	require.NoError(t, store.ParkTurnSuspension(ctx, record))
-
-	applied, err := store.MarkTurnWakeReady(ctx, "sess-ready", "turn-ready")
-	require.NoError(t, err)
-	require.True(t, applied)
-	state, found, err := store.GetTurnSuspension(ctx, "sess-ready", "turn-ready")
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID: "sess-lease", TurnID: "turn-lease", EpisodeID: "ep-lease",
+		RootScopeID: "sess-lease", ObligationIDs: []string{"batch-lease"}, ParkedAt: now,
+	}))
+	record, found, err := store.GetTurn(ctx, "sess-lease", "turn-lease")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, TurnStatusParked, state.Status)
-	due, err := store.ListDueTurns(ctx, now, 10)
-	require.NoError(t, err)
-	require.Len(t, due, 1)
 
-	applied, err = store.MarkTurnWakeReady(ctx, "sess-ready", "turn-ready")
+	leased, won, err := store.TryLeaseTurn(ctx, "sess-lease", "turn-lease",
+		"owner-1", record.Version, now, now.Add(TurnResumeLeaseWindow))
 	require.NoError(t, err)
-	require.True(t, applied, "parked is the armed state, so clearing it again is idempotent")
+	require.True(t, won)
+	require.Equal(t, TurnStatusDelivering, leased.Status)
+	require.Equal(t, "owner-1", leased.LeaseOwner)
 
-	_, err = store.MarkTurnResultsConsumedIfMatch(ctx, "sess-ready", "turn-ready", "ep-ready", now, 0)
+	// A second lease on the delivering row loses the CAS.
+	_, won, err = store.TryLeaseTurn(ctx, "sess-lease", "turn-lease",
+		"owner-2", leased.Version, now, now.Add(TurnResumeLeaseWindow))
 	require.NoError(t, err)
-	applied, err = store.MarkTurnWakeReady(ctx, "sess-ready", "turn-ready")
-	require.NoError(t, err)
-	require.False(t, applied, "a consumed turn must not be re-armed")
-}
+	require.False(t, won)
 
-func TestParkedTurnClaimTransitions(t *testing.T) {
-	ctx := context.Background()
-	store := openTurnStateStore(t, "parked-state-claim.db")
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	park := func(episode string) {
-		require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
-			SessionID: "sess-claim", TurnID: "turn-claim", EpisodeID: episode,
-			RootScopeID: "sess-claim", ObligationIDs: []string{"batch-claim"}, ParkedAt: now,
-		}))
-	}
-	park("ep-claim")
-
-	applied, err := store.MarkTurnWakeReady(ctx, "sess-claim", "turn-claim")
+	running, err := store.MarkTurnRunning(ctx, "sess-lease", "turn-lease", "owner-1", now)
 	require.NoError(t, err)
-	require.True(t, applied)
-	applied, err = store.MarkTurnClaimed(ctx, "sess-claim", "turn-claim", "claim-key-1")
-	require.NoError(t, err)
-	require.True(t, applied)
-	state, found, err := store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
+	require.True(t, running)
+	state, found, err := store.GetTurn(ctx, "sess-lease", "turn-lease")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, TurnStatusDelivering, state.Status)
-	require.Equal(t, "claim-key-1", state.LeaseOwner)
-
-	applied, err = store.MarkTurnSubmitted(ctx, "sess-claim", "turn-claim", "claim-key-1")
-	require.NoError(t, err)
-	require.True(t, applied)
-	state, _, err = store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
-	require.NoError(t, err)
 	require.Equal(t, TurnStatusRunning, state.Status)
+	require.Empty(t, state.LeaseOwner)
 	require.False(t, state.ResumedAt.IsZero())
 
-	applied, err = store.ReleaseTurnClaim(ctx, "sess-claim", "turn-claim", "claim-key-1")
+	// A released delivering row returns to parked.
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID: "sess-lease-2", TurnID: "turn-lease-2", EpisodeID: "ep-lease-2",
+		RootScopeID: "sess-lease-2", ObligationIDs: []string{"batch-lease-2"}, ParkedAt: now,
+	}))
+	record, _, err = store.GetTurn(ctx, "sess-lease-2", "turn-lease-2")
 	require.NoError(t, err)
-	require.True(t, applied, "releasing an already submitted claim is an idempotent no-op")
-	state, _, err = store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
+	_, won, err = store.TryLeaseTurn(ctx, "sess-lease-2", "turn-lease-2",
+		"owner-2", record.Version, now, now.Add(TurnResumeLeaseWindow))
 	require.NoError(t, err)
-	require.Equal(t, TurnStatusRunning, state.Status, "release must not reopen a submitted turn")
-
-	park("ep-claim-2")
-	applied, err = store.MarkTurnClaimed(ctx, "sess-claim", "turn-claim", "claim-key-2")
+	require.True(t, won)
+	released, err := store.ReleaseTurnLease(ctx, "sess-lease-2", "turn-lease-2", "owner-2", now)
 	require.NoError(t, err)
-	require.True(t, applied, "a fresh park is claimable directly")
-	applied, err = store.ReleaseTurnClaim(ctx, "sess-claim", "turn-claim", "claim-key-2")
-	require.NoError(t, err)
-	require.True(t, applied)
-	state, _, err = store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
+	require.True(t, released)
+	state, _, err = store.GetTurn(ctx, "sess-lease-2", "turn-lease-2")
 	require.NoError(t, err)
 	require.Equal(t, TurnStatusParked, state.Status)
 	require.Empty(t, state.LeaseOwner)
@@ -176,7 +136,7 @@ func TestTurnStateProjectionResetsOnRepark(t *testing.T) {
 		RootScopeID: "root-2", ObligationIDs: []string{"batch-2"}, ParkedAt: now,
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, record))
-	_, err := store.MarkTurnResultsConsumedIfMatch(ctx, "sess-2", "turn-2", "ep-old", now, 0)
+	_, err := store.MarkResultsConsumed(ctx, "sess-2", "turn-2", 0, now)
 	require.NoError(t, err)
 
 	next := &TurnSuspension{
@@ -185,12 +145,13 @@ func TestTurnStateProjectionResetsOnRepark(t *testing.T) {
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, next))
 
-	state, found, err := store.GetTurnSuspension(ctx, "sess-2", "turn-2")
+	state, found, err := store.GetTurn(ctx, "sess-2", "turn-2")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusParked, state.Status)
 	require.Equal(t, "ep-new", state.EpisodeID)
 	require.Equal(t, 0, state.Attempt)
+	require.False(t, state.ResultsConsumed, "a new park episode starts unconsumed")
 	require.True(t, state.CompletedAt.IsZero(), "a new park episode starts unconsumed")
 	require.True(t, state.NextAttemptAt.IsZero())
 }
@@ -205,7 +166,7 @@ func TestTurnStateProjectionAdvancesOnSettlementRetry(t *testing.T) {
 		RootScopeID: "root-3", ObligationIDs: []string{"batch-4"}, ParkedAt: now,
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, record))
-	stored, found, err := store.GetTurnSuspension(ctx, "sess-3", "turn-3")
+	stored, found, err := store.GetTurn(ctx, "sess-3", "turn-3")
 	require.NoError(t, err)
 	require.True(t, found)
 
@@ -215,7 +176,7 @@ func TestTurnStateProjectionAdvancesOnSettlementRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 
-	state, found, err := store.GetTurnSuspension(ctx, "sess-3", "turn-3")
+	state, found, err := store.GetTurn(ctx, "sess-3", "turn-3")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusParked, state.Status)

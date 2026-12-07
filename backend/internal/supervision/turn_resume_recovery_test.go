@@ -78,9 +78,12 @@ func TestRecoverExpiredReturnsStaleClaimToWakeReady(t *testing.T) {
 		ParkedAt:      now,
 	}))
 	stateStore := store.(subagentbatch.TurnStateStore)
-	_, err = stateStore.MarkTurnWakeReady(ctx, "sess-recover", "turn-recover")
+	record, found, err := stateStore.GetTurn(ctx, "sess-recover", "turn-recover")
 	require.NoError(t, err)
-	won, err := stateStore.ClaimTurnResume(ctx, "sess-recover", "turn-recover", "claim-dead", now.Add(-10*time.Minute))
+	require.True(t, found)
+	claimedAt := now.Add(-10 * time.Minute)
+	_, won, err := stateStore.TryLeaseTurn(ctx, "sess-recover", "turn-recover", "claim-dead",
+		record.Version, claimedAt, claimedAt.Add(subagentbatch.TurnResumeLeaseWindow))
 	require.NoError(t, err)
 	require.True(t, won)
 

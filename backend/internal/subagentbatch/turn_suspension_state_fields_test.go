@@ -33,12 +33,9 @@ func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	require.Zero(t, loaded.Attempt)
 	require.Empty(t, loaded.LeaseOwner)
 
-	armed, err := store.MarkTurnWakeReady(ctx, "sess-fields", "turn-fields")
-	require.NoError(t, err)
-	require.True(t, armed)
-
 	claimedAt := now.Add(time.Second)
-	won, err := store.ClaimTurnResume(ctx, "sess-fields", "turn-fields", "claim-a", claimedAt)
+	_, won, err := store.TryLeaseTurn(ctx, "sess-fields", "turn-fields", "claim-a",
+		loaded.Version, claimedAt, claimedAt.Add(TurnResumeLeaseWindow))
 	require.NoError(t, err)
 	require.True(t, won)
 
@@ -49,7 +46,7 @@ func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	require.Equal(t, "claim-a", loaded.LeaseOwner)
 	require.False(t, loaded.LeaseUntil.IsZero(), "claimed_at must round-trip")
 
-	submitted, err := store.MarkTurnSubmitted(ctx, "sess-fields", "turn-fields", "claim-a")
+	submitted, err := store.MarkTurnRunning(ctx, "sess-fields", "turn-fields", "claim-a", now.Add(time.Second))
 	require.NoError(t, err)
 	require.True(t, submitted)
 

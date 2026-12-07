@@ -653,7 +653,12 @@ func TestResumeAdmissionRecoversStaleProjectionClaim(t *testing.T) {
 	}))
 	projection, ok := batches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
-	won, err := projection.ClaimTurnResume(ctx, "sess-admit", "turn-admit", "recover-stale", now.Add(-10*time.Minute))
+	record, found, err := projection.GetTurn(ctx, "sess-admit", "turn-admit")
+	require.NoError(t, err)
+	require.True(t, found)
+	claimedAt := now.Add(-10 * time.Minute)
+	_, won, err := projection.TryLeaseTurn(ctx, "sess-admit", "turn-admit", "recover-stale",
+		record.Version, claimedAt, claimedAt.Add(time.Minute))
 	require.NoError(t, err)
 	require.True(t, won)
 

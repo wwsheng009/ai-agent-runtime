@@ -40,10 +40,14 @@ func TestSweepParkedTurnRecordsUsesProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 2, "the legacy scan still sees both suspensions")
 
-	rearmed, err := store.MarkTurnWakeReady(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
-	require.NoError(t, err)
-	require.False(t, rearmed, "a consumed turn must not be re-armed by the sweep path")
 	state, found, err := batches.GetTurnSuspension(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
+	require.NoError(t, err)
+	require.True(t, found)
+	_, leased, err := store.TryLeaseTurn(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a", "sweep-owner",
+		state.Version, now, now.Add(subagentbatch.TurnResumeLeaseWindow))
+	require.NoError(t, err)
+	require.False(t, leased, "a consumed turn must not be re-leased by the sweep path")
+	state, found, err = batches.GetTurnSuspension(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.TurnStatusParked, state.Status)

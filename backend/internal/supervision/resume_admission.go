@@ -264,14 +264,23 @@ func (s *ResumeAdmissionService) RecoverStaleClaimsDetailed(ctx context.Context)
 		return ResumeClaimRecoveryResult{}, nil
 	}
 	cutoff := s.clock().Add(-s.claimStaleAfter)
-	stale, err := projection.ListStaleTurnClaims(ctx, cutoff, 1000)
+	stale, err := projection.ListExpiredLeases(ctx, cutoff, 1000)
 	if err != nil {
 		return ResumeClaimRecoveryResult{}, err
 	}
 	result := ResumeClaimRecoveryResult{}
 	for _, row := range stale {
+		if row == nil || strings.TrimSpace(row.LeaseOwner) == "" {
+			continue
+		}
 		submitted := s.resumeStarted(ctx, row.SessionID, row.TurnID)
-		applied, markErr := projection.MarkTurnRecovered(ctx, row.SessionID, row.TurnID, submitted)
+		var applied bool
+		var markErr error
+		if submitted {
+			applied, markErr = projection.MarkTurnRunning(ctx, row.SessionID, row.TurnID, row.LeaseOwner, s.clock())
+		} else {
+			applied, markErr = projection.ReleaseTurnLease(ctx, row.SessionID, row.TurnID, row.LeaseOwner, s.clock())
+		}
 		if markErr != nil {
 			return result, markErr
 		}
@@ -603,8 +612,13 @@ func (s *ResumeAdmissionService) Claim(ctx context.Context, result ResumeAdmissi
 	if !ok {
 		return ResumeClaim{}, false, fmt.Errorf("resume admission requires a parked-turn projection")
 	}
-	won, err := projection.ClaimTurnResume(
-		ctx, claim.ParentSessionID, claim.ParentTurnID, claimKey, claim.ClaimedAt,
+	current, found, err := projection.GetTurn(ctx, claim.ParentSessionID, claim.ParentTurnID)
+	if err != nil || !found || current == nil {
+		return ResumeClaim{}, false, err
+	}
+	_, won, err := projection.TryLeaseTurn(
+		ctx, claim.ParentSessionID, claim.ParentTurnID, claimKey, current.Version,
+		claim.ClaimedAt, claim.ClaimedAt.Add(s.claimStaleAfter),
 	)
 	if err != nil || !won {
 		return ResumeClaim{}, false, err
@@ -630,7 +644,7 @@ func (s *ResumeAdmissionService) MarkSubmitted(ctx context.Context, claim Resume
 	if !ok {
 		return ErrResumeClaimFenceLost
 	}
-	won, err := projection.MarkTurnSubmitted(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
+	won, err := projection.MarkTurnRunning(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, s.clock())
 	if err != nil {
 		return err
 	}
@@ -684,7 +698,7 @@ func (s *ResumeAdmissionService) RenewClaim(ctx context.Context, claim ResumeCla
 		return ResumeClaim{}, false, nil
 	}
 	at := s.clock()
-	won, err := projection.RenewTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, at)
+	won, err := projection.RenewTurnLease(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, at.Add(s.claimStaleAfter))
 	if err != nil || !won {
 		return ResumeClaim{}, false, err
 	}
@@ -701,7 +715,7 @@ func (s *ResumeAdmissionService) Release(ctx context.Context, claim ResumeClaim)
 	if !ok {
 		return nil
 	}
-	won, err := projection.ReleaseTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
+	won, err := projection.ReleaseTurnLease(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, s.clock())
 	if err != nil {
 		return err
 	}

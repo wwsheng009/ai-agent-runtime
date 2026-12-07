@@ -27,10 +27,12 @@ func TestTurnSuspensionCarriesStatusLeaseFields(t *testing.T) {
 	require.Empty(t, loaded.LeaseOwner)
 	require.True(t, loaded.LeaseUntil.IsZero())
 
-	claimed, err := store.MarkTurnClaimed(ctx, "sess-status", "turn-status", "owner-lease")
+	leased, won, err := store.TryLeaseTurn(ctx, "sess-status", "turn-status", "owner-lease",
+		loaded.Version, now, now.Add(TurnResumeLeaseWindow))
 	require.NoError(t, err)
-	require.True(t, claimed)
-	loaded, found, err = store.GetTurnSuspension(ctx, "sess-status", "turn-status")
+	require.True(t, won)
+	loaded = leased
+	found = true
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusDelivering, loaded.Status)
@@ -40,10 +42,10 @@ func TestTurnSuspensionCarriesStatusLeaseFields(t *testing.T) {
 	require.Equal(t, 1, loaded.Attempt)
 	require.True(t, loaded.ResumedAt.IsZero())
 
-	submitted, err := store.MarkTurnSubmitted(ctx, "sess-status", "turn-status", "owner-lease")
+	submitted, err := store.MarkTurnRunning(ctx, "sess-status", "turn-status", "owner-lease", time.Now().UTC())
 	require.NoError(t, err)
 	require.True(t, submitted)
-	loaded, found, err = store.GetTurnSuspension(ctx, "sess-status", "turn-status")
+	loaded, found, err = store.GetTurn(ctx, "sess-status", "turn-status")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusRunning, loaded.Status)
@@ -66,11 +68,16 @@ func TestTurnStateLeaseExpiryRecovers(t *testing.T) {
 
 	// Claim in the past so the 30s lease is already expired.
 	claimedAt := now.Add(-time.Minute)
-	won, err := store.ClaimTurnResume(ctx, "sess-lease", "turn-lease", "owner-expired", claimedAt)
+	armed, found, err := store.GetTurn(ctx, "sess-lease", "turn-lease")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, err)
+	_, won, err := store.TryLeaseTurn(ctx, "sess-lease", "turn-lease", "owner-expired",
+		armed.Version, claimedAt, claimedAt.Add(TurnResumeLeaseWindow))
 	require.NoError(t, err)
 	require.True(t, won)
 
-	stale, err := store.ListStaleTurnClaims(ctx, now, 10)
+	stale, err := store.ListExpiredLeases(ctx, now, 10)
 	require.NoError(t, err)
 	require.Len(t, stale, 1)
 	require.Equal(t, "turn-lease", stale[0].TurnID)
@@ -78,18 +85,18 @@ func TestTurnStateLeaseExpiryRecovers(t *testing.T) {
 	require.Equal(t, "owner-expired", stale[0].LeaseOwner)
 	require.True(t, stale[0].LeaseUntil.Before(now))
 
-	released, err := store.ReleaseTurnClaim(ctx, "sess-lease", "turn-lease", "owner-expired")
+	released, err := store.ReleaseTurnLease(ctx, "sess-lease", "turn-lease", "owner-expired", now)
 	require.NoError(t, err)
 	require.True(t, released)
 
-	recovered, found, err := store.GetTurnSuspension(ctx, "sess-lease", "turn-lease")
+	recovered, found, err := store.GetTurn(ctx, "sess-lease", "turn-lease")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStatusParked, recovered.Status)
 	require.Empty(t, recovered.LeaseOwner)
 	require.True(t, recovered.LeaseUntil.IsZero())
 
-	stale, err = store.ListStaleTurnClaims(ctx, now, 10)
+	stale, err = store.ListExpiredLeases(ctx, now, 10)
 	require.NoError(t, err)
 	require.Empty(t, stale)
 }

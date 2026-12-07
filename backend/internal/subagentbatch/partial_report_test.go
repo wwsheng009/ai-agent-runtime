@@ -63,7 +63,7 @@ func TestPartialReportDueHonorsFailureGapAndBudget(t *testing.T) {
 	require.Equal(t, "no_delta", reason)
 }
 
-func TestMarkTurnReportDeliveredAdvancesWatermarkOnce(t *testing.T) {
+func TestMarkPartialReportDeliveredAdvancesWatermarkOnce(t *testing.T) {
 	ctx := context.Background()
 	store := openTurnStateStore(t, "partial-report.db")
 	now := time.Now().UTC()
@@ -77,7 +77,7 @@ func TestMarkTurnReportDeliveredAdvancesWatermarkOnce(t *testing.T) {
 		ParkedAt:      now.Add(-time.Minute),
 	}))
 
-	written, err := store.MarkTurnReportDelivered(ctx, "sess-report", "turn-report", 0, []string{"batch-a"}, now)
+	written, err := store.MarkPartialReportDelivered(ctx, "sess-report", "turn-report", 0, []string{"batch-a"}, now)
 	require.NoError(t, err)
 	require.True(t, written)
 
@@ -89,11 +89,11 @@ func TestMarkTurnReportDeliveredAdvancesWatermarkOnce(t *testing.T) {
 	require.False(t, loaded.LastReportAt.IsZero())
 
 	stale := loaded.Version - 1
-	written, err = store.MarkTurnReportDelivered(ctx, "sess-report", "turn-report", stale, []string{"batch-b"}, now)
+	written, err = store.MarkPartialReportDelivered(ctx, "sess-report", "turn-report", stale, []string{"batch-b"}, now)
 	require.NoError(t, err)
 	require.False(t, written, "stale version must not advance the watermark")
 
-	written, err = store.MarkTurnReportDelivered(ctx, "sess-report", "turn-report", loaded.Version, []string{"batch-b"}, now.Add(time.Second))
+	written, err = store.MarkPartialReportDelivered(ctx, "sess-report", "turn-report", loaded.Version, []string{"batch-b"}, now.Add(time.Second))
 	require.NoError(t, err)
 	require.True(t, written)
 

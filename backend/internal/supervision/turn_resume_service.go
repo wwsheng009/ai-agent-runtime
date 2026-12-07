@@ -153,9 +153,8 @@ func (s *TurnResumeService) Nudge(ctx context.Context, sessionID, turnID string)
 	return s.NudgeRecord(ctx, record)
 }
 
-// RecoverExpired converges claims whose holder died before submitting. A stale
-// claim returns to wake_ready and is immediately nudged; a claim that already
-// started is left to MarkTurnSubmitted. It never clears the suspension.
+// RecoverExpired releases expired leases and immediately nudges each turn so
+// the next run can re-lease it.
 func (s *TurnResumeService) RecoverExpired(ctx context.Context, before time.Time, limit int) (int, error) {
 	if s == nil || s.Host.Batches == nil {
 		return 0, nil
@@ -170,17 +169,20 @@ func (s *TurnResumeService) RecoverExpired(ctx context.Context, before time.Time
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := store.ListStaleTurnClaims(ctx, before, limit)
+	rows, err := store.ListExpiredLeases(ctx, before, limit)
 	if err != nil {
 		return 0, err
 	}
 	recovered := 0
 	for _, row := range rows {
-		applied, recoverErr := store.MarkTurnRecovered(ctx, row.SessionID, row.TurnID, false)
-		if recoverErr != nil {
-			return recovered, recoverErr
+		if row == nil || strings.TrimSpace(row.LeaseOwner) == "" {
+			continue
 		}
-		if !applied {
+		released, releaseErr := store.ReleaseTurnLease(ctx, row.SessionID, row.TurnID, row.LeaseOwner, time.Now().UTC())
+		if releaseErr != nil {
+			return recovered, releaseErr
+		}
+		if !released {
 			continue
 		}
 		recovered++
@@ -217,6 +219,11 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	if s.Host.Observe != nil {
 		s.Host.Observe(record)
 	}
+	// Only a parked turn may be leased; delivering/running/done rows already
+	// have an owner (or a prior delivery) and must not be nudged again.
+	if record.Status != "" && record.Status != subagentbatch.TurnStatusParked {
+		return result, nil
+	}
 	views, err := subagentbatch.JoinObligationViews(ctx, s.Host.Batches, record, s.Host.Resolvers)
 	if err != nil {
 		return result, err
@@ -241,7 +248,7 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 			for _, view := range delta {
 				ids = append(ids, view.ID)
 			}
-			written, err := stateStore.MarkTurnReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, time.Now().UTC())
+			written, err := stateStore.MarkPartialReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, time.Now().UTC())
 			if err != nil {
 				return result, err
 			}
@@ -271,55 +278,43 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		result.Settled = true
 		return result, nil
 	}
-	stateStore, _ := s.Host.Batches.(subagentbatch.TurnStateStore)
+	store, _ := s.Host.Batches.(subagentbatch.TurnStateStore)
+	now := time.Now().UTC()
 	parentRunnable := s.Host.Runnable == nil || s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "")
-	if s.Host.InjectResume != nil && parentRunnable {
-		owner := "inject:" + time.Now().UTC().Format(time.RFC3339Nano)
-		if stateStore != nil {
-			claimed, claimErr := stateStore.ClaimTurnResume(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC())
-			if claimErr != nil {
-				return result, claimErr
-			}
-			if !claimed {
-				return result, nil
-			}
-		}
-		if err := s.Host.InjectResume(ctx, ResumeDelivery{
-			Record: record, Views: views, Verdict: verdict, Partial: false,
-		}); err != nil {
-			if stateStore != nil {
-				_, _ = stateStore.ReleaseTurnClaim(ctx, record.SessionID, record.TurnID, owner)
-			}
-			return result, err
-		}
-		result.Settled = true
-		result.Injected = true
-		if stateStore != nil {
-			if _, err := stateStore.MarkTurnDelivered(ctx, record.SessionID, record.TurnID); err != nil {
-				return result, err
-			}
-		}
-		return result, nil
-	}
-	stateStore, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
-	if !ok {
+	if store == nil {
 		result.Settled = true
 		return result, nil
 	}
-	armed, armErr := stateStore.MarkTurnWakeReady(ctx, record.SessionID, record.TurnID)
-	if armErr != nil {
-		return result, armErr
+	// A busy parent leaves the turn parked; the next runnable transition nudges it.
+	if s.Host.InjectResume != nil && !parentRunnable {
+		return result, nil
 	}
 	result.Settled = true
-	result.Armed = armed
-	if !armed {
-		// A previous sweep already armed the row; draining still delivers it.
-		if current, found, getErr := s.Host.Batches.GetTurnSuspension(ctx, record.SessionID, record.TurnID); getErr == nil &&
-			found && current != nil && current.Status == subagentbatch.TurnStatusParked {
-			result.Armed = true
-		}
+	owner := "resume:" + now.Format(time.RFC3339Nano)
+	leased, won, leaseErr := store.TryLeaseTurn(
+		ctx, record.SessionID, record.TurnID, owner, record.Version,
+		now, now.Add(subagentbatch.TurnResumeLeaseWindow),
+	)
+	if leaseErr != nil {
+		return result, leaseErr
 	}
-	if result.Armed && s.Host.Drain != nil {
+	if !won {
+		return result, nil
+	}
+	result.Armed = true
+	if s.Host.InjectResume != nil {
+		if err := s.Host.InjectResume(ctx, ResumeDelivery{
+			Record: leased, Views: views, Verdict: verdict, Partial: false,
+		}); err != nil {
+			_, _ = store.ReleaseTurnLease(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC())
+			return result, err
+		}
+		result.Injected = true
+	}
+	if _, err := store.MarkTurnRunning(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC()); err != nil {
+		return result, err
+	}
+	if s.Host.InjectResume == nil && s.Host.Drain != nil {
 		rootScopeID := strings.TrimSpace(s.Host.RootScopeID)
 		if rootScopeID == "" {
 			rootScopeID = strings.TrimSpace(record.RootScopeID)
@@ -330,4 +325,42 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		s.Host.Drain(rootScopeID, record.SessionID)
 	}
 	return result, nil
+}
+
+// Complete applies the single terminal decision: done only when the join is
+// ready and the parent has consumed the results; otherwise advance the epoch
+// and return the turn to parked.
+func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID string, expectedEpoch int) (subagentbatch.TurnCompletion, error) {
+	var completion subagentbatch.TurnCompletion
+	if s == nil || s.Host.Batches == nil {
+		return completion, nil
+	}
+	store, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
+	if !ok {
+		return completion, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	turnID = strings.TrimSpace(turnID)
+	if sessionID == "" || turnID == "" {
+		return completion, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	record, found, err := store.GetTurn(ctx, sessionID, turnID)
+	if err != nil || !found || record == nil {
+		return completion, err
+	}
+	if record.Epoch != expectedEpoch {
+		return completion, nil
+	}
+	views, err := subagentbatch.JoinObligationViews(ctx, s.Host.Batches, record, s.Host.Resolvers)
+	if err != nil {
+		return completion, err
+	}
+	verdict := subagentbatch.VerdictFromObligationViews(views)
+	if verdict.AllTerminal(false) && record.ResultsConsumed {
+		return store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
+	}
+	return store.ReParkTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
 }

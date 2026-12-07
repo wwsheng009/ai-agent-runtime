@@ -95,7 +95,7 @@ func ReportParkedTurn(
 	for _, view := range delta {
 		ids = append(ids, view.ID)
 	}
-	written, err := stateStore.MarkTurnReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, now)
+	written, err := stateStore.MarkPartialReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, now)
 	if err != nil {
 		return false, err
 	}

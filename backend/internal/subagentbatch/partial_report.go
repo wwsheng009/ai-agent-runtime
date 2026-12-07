@@ -116,10 +116,10 @@ func PartialReportDeltaHash(delta []ObligationView) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// MarkTurnReportDelivered records one delivered partial report. The update is a
+// MarkPartialReportDelivered records one delivered partial report. The update is a
 // single version-CAS row write: merge the current watermark with deltaIDs,
 // increment report_seq, and bump version. A stale writer gets ok=false.
-func (s *sqliteBatchStore) MarkTurnReportDelivered(
+func (s *sqliteBatchStore) MarkPartialReportDelivered(
 	ctx context.Context,
 	sessionID, turnID string,
 	expectedVersion int64,

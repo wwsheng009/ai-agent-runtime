@@ -8,7 +8,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
-func TestNudgeArmsSettlementWhenAllTerminal(t *testing.T) {
+func TestNudgeMarksSettlementRunningWhenAllTerminal(t *testing.T) {
 	ctx := context.Background()
 	store, park := newPartialReportFixture(t, "nudge-settled")
 	for _, id := range []string{"batch-running", "batch-wait"} {
@@ -35,7 +35,7 @@ func TestNudgeArmsSettlementWhenAllTerminal(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStatusParked, loaded.Status)
+	require.Equal(t, subagentbatch.TurnStatusRunning, loaded.Status)
 }
 
 func TestNudgeReportsPartialWhenStillRunning(t *testing.T) {
