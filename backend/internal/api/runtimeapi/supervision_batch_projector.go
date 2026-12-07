@@ -118,13 +118,14 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 		// run 边界结清——没有这笔结算 wake，父会话即使空闲也不会再起 run，
 		// 永久停在 "Waiting for subagents"。谓词只在全部义务终态时排 wake。
 		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
+			_, _ = supervision.NudgeSession(ctx, supervision.TurnResumeHost{
 				Batches:       h.getSubagentBatchStore(),
 				Resolvers:     h.obligationResolvers(),
+				RootScopeID:   rootScopeID,
 				PartialReport: h.deliverPartialReport,
 				InjectResume:  h.turnResumeInjector(),
 				Runnable:      h.turnResumeRunnable(),
-			}, parentSessionID, rootScopeID)
+			}, parentSessionID)
 		}
 
 		// P1-C 方案 C：batch 终态投影之后按策略收敛已完成的子会话（默认 off
@@ -149,7 +150,7 @@ func (h *Handler) reconcileParkedTurnSettlement(ctx context.Context, record *sub
 	if h == nil || record == nil {
 		return nil
 	}
-	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{
+	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
 		Batches:       h.getSubagentBatchStore(),
 		Resolvers:     h.obligationResolvers(),
 		Drain:         h.requestSupervisedWakeDrain,
@@ -158,7 +159,8 @@ func (h *Handler) reconcileParkedTurnSettlement(ctx context.Context, record *sub
 		// Converge the RuntimeState cache from the same durable record without
 		// blocking the spawn/terminal stack. The worker is stopped before the hub.
 		Observe: h.enqueueParkedStateRepair,
-	}, record)
+	}}
+	_, err := service.Nudge(ctx, record.SessionID, record.TurnID)
 	return err
 }
 

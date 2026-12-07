@@ -13,7 +13,7 @@ func TestReconcileParkedTurnReportsPartialOnEdge(t *testing.T) {
 	ctx := context.Background()
 	store, park := newPartialReportFixture(t, "partial-edge")
 	var delivered []PartialReport
-	host := SettledSweepHost{
+	host := TurnResumeHost{
 		Batches: store,
 		PartialReport: func(_ context.Context, report PartialReport) error {
 			delivered = append(delivered, report)
@@ -21,9 +21,10 @@ func TestReconcileParkedTurnReportsPartialOnEdge(t *testing.T) {
 		},
 	}
 
-	scheduled, err := ReconcileParkedTurn(ctx, host, park)
+	service := TurnResumeService{Host: host}
+	result, err := service.NudgeRecord(ctx, park)
 	require.NoError(t, err)
-	require.Zero(t, scheduled, "a partial report never arms a settlement wake")
+	require.False(t, result.Armed, "a partial report never arms a settlement wake")
 	require.Len(t, delivered, 1)
 	require.Len(t, delivered[0].Delta, 1)
 	require.Equal(t, "batch-done", delivered[0].Delta[0].ID)
@@ -33,7 +34,7 @@ func TestReconcileParkedTurnReportsPartialOnEdge(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, 1, fresh.ReportSeq)
 
-	_, err = ReconcileParkedTurn(ctx, host, fresh)
+	_, err = service.NudgeRecord(ctx, fresh)
 	require.NoError(t, err)
 	require.Len(t, delivered, 1, "the same delta must not be reported twice")
 }
@@ -59,14 +60,15 @@ func TestSweepReportsFailureImmediatelyEvenWithinGap(t *testing.T) {
 	}))
 
 	delivered := 0
-	host := SettledSweepHost{
+	host := TurnResumeHost{
 		Batches: store,
 		PartialReport: func(context.Context, PartialReport) error {
 			delivered++
 			return nil
 		},
 	}
-	_, err = SweepSettledParkedTurns(ctx, host)
+	service := TurnResumeService{Host: host}
+	_, err = service.Sweep(ctx, 32)
 	require.NoError(t, err)
 	require.Equal(t, 1, delivered)
 }

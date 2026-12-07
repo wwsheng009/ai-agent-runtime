@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,6 +47,8 @@ const (
 	apiSubagentBatchRecoveryPassTimeout = 15 * time.Second
 	// apiSubagentBatchRecoveryLimit 单趟恢复最多处理的批次数。
 	apiSubagentBatchRecoveryLimit = 512
+	// apiTurnResumeSweepInterval 是 partial 兜底与过期 lease 恢复的周期。
+	apiTurnResumeSweepInterval = 5 * time.Minute
 )
 
 // apiSubagentBatchEmitter 是 API 宿主的 batch 展示镜像：与 CLI 同口径，事件挂到
@@ -223,6 +226,21 @@ func (h *Handler) startSubagentBatchRecovery(store subagentbatch.BatchStore, res
 		defer h.subagentBatchRecoveryWG.Done()
 		h.runSubagentBatchRecovery(ctx, store, restartGrace)
 	}()
+	h.subagentBatchRecoveryWG.Add(1)
+	go func() {
+		defer h.subagentBatchRecoveryWG.Done()
+		ticker := time.NewTicker(apiTurnResumeSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				h.recoverExpiredTurnLeases(ctx)
+				_, _ = h.sweepSettledParkedTurns(ctx, now)
+			}
+		}
+	}()
 }
 
 // StopSubagentBatchRecovery 取消恢复循环并等到 goroutine 真正退出。返回时保证
@@ -257,6 +275,7 @@ func (h *Handler) runSubagentBatchRecovery(ctx context.Context, store subagentba
 		}
 		passCtx, cancel := context.WithTimeout(ctx, apiSubagentBatchRecoveryPassTimeout)
 		_, _, _ = h.runAPISubagentBatchRecoveryOnce(passCtx, store, restartGrace, apiSubagentBatchRecoveryLimit)
+		h.recoverExpiredTurnLeases(passCtx)
 		cancel()
 		return ctx.Err() == nil
 	}
@@ -311,6 +330,28 @@ func (h *Handler) EnableDurableSubagentBatches(dir string) (io.Closer, error) {
 	return closer, nil
 }
 
+// recoverExpiredTurnLeases is the one-shot startup convergence for deliveries
+// that were injected before the previous process died. The periodic sweep also
+// runs it before Nudge/Sweep.
+func (h *Handler) recoverExpiredTurnLeases(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	store := h.peekSubagentBatchStore()
+	if store == nil {
+		return
+	}
+	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
+		Batches:       store,
+		Resolvers:     h.obligationResolvers(),
+		Drain:         h.requestSupervisedWakeDrain,
+		PartialReport: h.deliverPartialReport,
+		InjectResume:  h.turnResumeInjector(),
+		Observe:       h.enqueueParkedStateRepair,
+	}}
+	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)
+}
+
 // sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈（与 CLI
 // chat_actor_reconcile.go 同口径）：跟随 P2-9 对账节拍扫描 durable 账本，为义务
 // 已全终态的挂起 turn 补排/重试 wake。它绝不直接清账：终态子任务、已排 wake、
@@ -328,7 +369,7 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 	if store == nil {
 		return outcome, nil
 	}
-	swept, err := supervision.SweepSettledParkedTurns(ctx, supervision.SettledSweepHost{
+	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
 		Batches:       store,
 		Resolvers:     h.obligationResolvers(),
 		Drain:         h.requestSupervisedWakeDrain,
@@ -337,7 +378,13 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 		// Keep the cache convergent with the durable row even when the sweep
 		// only schedules a wake; the worker never blocks this scan.
 		Observe: h.enqueueParkedStateRepair,
-	})
+	}}
+	recovered, recoverErr := service.RecoverExpired(ctx, time.Now().UTC(), 256)
+	swept, err := service.Sweep(ctx, 256)
+	if recoverErr != nil {
+		err = errors.Join(err, recoverErr)
+	}
+	_ = recovered
 	if err == nil {
 		if superStore := h.getSupervisionStore(); superStore != nil {
 			_, _ = supervision.SweepCriticalNotifications(ctx, superStore, h.turnResumeRunnable(),

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -57,6 +58,8 @@ func (h *localChatRuntimeHost) startLocalRegistryReconcile() *agentcontrol.Recon
 			defer h.asyncWG.Done()
 			reconciler.RunLoop(ctx)
 		}()
+		h.recoverExpiredTurnLeases(h.lifecycleCtx)
+		h.startLocalTurnResumeSweep()
 	})
 	return h.registryReconciler
 }
@@ -295,6 +298,50 @@ func (h *localChatRuntimeHost) localRegistryReconcileSummary() string {
 	return "reconcile=not_run"
 }
 
+const localTurnResumeSweepInterval = 5 * time.Minute
+
+// startLocalTurnResumeSweep keeps the partial-report fallback and expired-lease
+// recovery on the documented 5-minute cadence, independent of the registry
+// reconcile interval.
+func (h *localChatRuntimeHost) startLocalTurnResumeSweep() {
+	if h == nil || h.lifecycleCtx == nil || h.lifecycleCtx.Err() != nil {
+		return
+	}
+	h.asyncWG.Add(1)
+	go func() {
+		defer h.asyncWG.Done()
+		ticker := time.NewTicker(localTurnResumeSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.lifecycleCtx.Done():
+				return
+			case now := <-ticker.C:
+				h.recoverExpiredTurnLeases(h.lifecycleCtx)
+				_, _ = h.sweepSettledParkedTurns(h.lifecycleCtx, now)
+			}
+		}
+	}()
+}
+
+// recoverExpiredTurnLeases converges deliveries whose injecting process died
+// before MarkTurnRunning. It is called once on startup and before every
+// periodic Nudge/Sweep pass.
+func (h *localChatRuntimeHost) recoverExpiredTurnLeases(ctx context.Context) {
+	if h == nil || h.SubagentBatches == nil {
+		return
+	}
+	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
+		Batches:       h.SubagentBatches,
+		Resolvers:     h.obligationResolvers(),
+		Drain:         h.requestSupervisedWakeDrain,
+		PartialReport: h.deliverPartialReport,
+		InjectResume:  h.turnResumeInjector(),
+		Runnable:      h.turnResumeRunnable(),
+	}}
+	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)
+}
+
 // sweepSettledParkedTurns 是 §6.12 挂起回合的第三层自愈：跟随 P2-9 对账节拍
 // 扫描 durable 账本，为全部义务终态的挂起 turn 补排/重试 wake。它绝不直接清账：
 // terminal 子任务、已排 wake、甚至 prompt 被 actor 接受，都不等于父模型已恢复并
@@ -307,14 +354,19 @@ func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ ti
 	if h == nil || h.SubagentBatches == nil {
 		return outcome, nil
 	}
-	swept, err := supervision.SweepSettledParkedTurns(ctx, supervision.SettledSweepHost{
+	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
 		Batches:       h.SubagentBatches,
 		Resolvers:     h.obligationResolvers(),
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
 		Runnable:      h.turnResumeRunnable(),
-	})
+	}}
+	_, recoverErr := service.RecoverExpired(ctx, time.Now().UTC(), 256)
+	swept, err := service.Sweep(ctx, 256)
+	if recoverErr != nil {
+		err = errors.Join(err, recoverErr)
+	}
 	if err == nil && h.Supervision != nil && h.Supervision.Store != nil {
 		_, _ = supervision.SweepCriticalNotifications(ctx, h.Supervision.Store,
 			h.turnResumeRunnable(),
@@ -341,13 +393,14 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 	if h == nil || record == nil || h.SubagentBatches == nil || h.Supervision == nil {
 		return nil
 	}
-	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{
+	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
 		Batches:       h.SubagentBatches,
 		Resolvers:     h.obligationResolvers(),
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
 		Runnable:      h.turnResumeRunnable(),
-	}, record)
+	}}
+	_, err := service.Nudge(ctx, record.SessionID, record.TurnID)
 	return err
 }

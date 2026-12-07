@@ -309,6 +309,64 @@ CREATE INDEX IF NOT EXISTS idx_turn_suspensions_status_lease
 	ON turn_suspensions(status, lease_until);
 `,
 	},
+	{
+		Version: 13,
+		Name:    "turn_suspension_drop_legacy_columns",
+		// The documented status/lease model is the sole authority after v12.
+		// Rebuild the table so the pre-documentation state-machine columns and
+		// the pre-v12 queue/retry columns stop existing physically as well.
+		UpSQL: `
+CREATE TABLE turn_suspensions_v13 (
+	session_id                    TEXT NOT NULL,
+	turn_id                       TEXT NOT NULL,
+	root_scope_id                 TEXT NOT NULL DEFAULT '',
+	obligation_ids_json           TEXT NOT NULL DEFAULT '[]',
+	parked_at                     TEXT NOT NULL,
+	decision_window_until         TEXT NULL,
+	updated_at                    TEXT NOT NULL,
+	episode_id                    TEXT NOT NULL DEFAULT '',
+	obligation_policies_json      TEXT NOT NULL DEFAULT '{}',
+	results_consumed              INTEGER NOT NULL DEFAULT 0,
+	report_seq                    INTEGER NOT NULL DEFAULT 0,
+	last_report_at                TEXT NULL,
+	reported_obligation_ids_json  TEXT NOT NULL DEFAULT '[]',
+	status                        TEXT NOT NULL DEFAULT 'parked',
+	epoch                         INTEGER NOT NULL DEFAULT 0,
+	lease_owner                   TEXT NOT NULL DEFAULT '',
+	lease_until                   TEXT NULL,
+	attempt                       INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at               TEXT NULL,
+	resumed_at                    TEXT NULL,
+	completed_at                  TEXT NULL,
+	version                       INTEGER NOT NULL DEFAULT 1,
+	PRIMARY KEY (session_id, turn_id)
+);
+INSERT INTO turn_suspensions_v13 (
+	session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
+	decision_window_until, updated_at, episode_id, obligation_policies_json,
+	results_consumed, report_seq, last_report_at, reported_obligation_ids_json,
+	status, epoch, lease_owner, lease_until, attempt, next_attempt_at,
+	resumed_at, completed_at, version
+)
+SELECT
+	session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
+	decision_window_until, updated_at, episode_id, obligation_policies_json,
+	results_consumed, report_seq, last_report_at, reported_obligation_ids_json,
+	status, epoch, lease_owner, lease_until, attempt, next_attempt_at,
+	resumed_at, completed_at, version
+FROM turn_suspensions;
+DROP TABLE turn_suspensions;
+ALTER TABLE turn_suspensions_v13 RENAME TO turn_suspensions;
+CREATE INDEX IF NOT EXISTS idx_turn_suspensions_root_scope
+	ON turn_suspensions(root_scope_id);
+CREATE INDEX IF NOT EXISTS idx_turn_suspensions_episode
+	ON turn_suspensions(session_id, episode_id);
+CREATE INDEX IF NOT EXISTS idx_turn_suspensions_status_lease
+	ON turn_suspensions(status, lease_until);
+CREATE INDEX IF NOT EXISTS idx_turn_suspensions_status_attempt
+	ON turn_suspensions(status, next_attempt_at);
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.

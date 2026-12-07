@@ -6,6 +6,7 @@
 - 原则：单写者、一行一次写、读者唯一、无 fallback、无默认关闭的开关
 - 验收：净删除 ≥ 3000 行、表数 −4、恢复路径不再引用 wake 表
 - 前置决策：**单写者成立**（同一 session 同一时刻只有一个进程写）
+- 实施完成记录（2026-12-07）：S0/S1/S2/S2.5/S3/S4/S5/S6 已落地；实际迁移为 subagentbatch **v12 加 status/lease 列**、**v13 重建 `turn_suspensions` 删旧列**，supervision **v15 删 wake 三表**；恢复入口收敛为 `TurnResumeService.Nudge/NudgeSession/Sweep/RecoverExpired/Complete`。
 
 ---
 
@@ -225,7 +226,7 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 ## 4. 分阶段实施
 
-### S0：冻结与契约测试（不改生产代码）
+### S0：冻结与契约测试（已完成 2026-12-07）
 
 **更新**
 
@@ -241,7 +242,15 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 - 无（本阶段只加测试）。
 
-**验收**：测试在旧实现上失败，作为迁移目标。
+**完成记录（2026-12-07）**
+
+- `internal/subagentbatch/turn_state_invariants_test.go` 已入库并汇总并发租约、未消费不 done、repark 旧 epoch 三个 store 不变量；同 epoch 单次注入由 supervision 的 `TestTurnResumeConcurrentNudge` 覆盖；
+- 迁移版本以实际落地为准：subagentbatch **v12 增加 status/epoch/lease 列**、**v13 重建表删除旧列**；supervision **v15 删除 wake 三表**；
+- 验收：
+  - [x] 并发 10 个 `TryLease` 只有一个成功；
+  - [x] `results_consumed=false` 不 `done`；
+  - [x] 同 epoch 重复 `Nudge` 只注入一次；
+  - [x] repark 后旧 epoch 注入失败。
 
 ---
 
@@ -296,7 +305,7 @@ else → status=parked, epoch=epoch+1, lease 清空
 - 现有 join/矩阵/并发测试全部保持绿。
 
 ---
-### S2：写路径切换（进行中 2026-12-07）
+### S2：写路径切换（已完成 2026-12-07）
 
 **已完成**
 
@@ -307,20 +316,20 @@ else → status=parked, epoch=epoch+1, lease 清空
 - 新增 `TestTurnSuspensionCarriesStateMachineFields`：park → wake_ready → claimed → submitted 的状态、claim key、时间戳全部经聚合记录 round-trip。
 - 四包 `go vet` 绿，单元/CLI/API 相关套件绿。
 
-**剩余（下一轮）**
+**收尾（已完成 2026-12-07）**
 
-- `ParkedTurnStateStore` 改名 `TurnStateStore`，方法名去掉 `Parked` 前缀；
-- park / consume / complete 调用点收敛到 `TurnStateStore`，删掉 `parked_turn_state.go` 文件壳；
-- `TurnSuspension` 删除 `ResumeQueue / SettlementEpoch / ResultsRetryCount`（依赖 S3/S3.5 清理后再删，避免中间态语义丢失）。
+- `ParkedTurnStateStore` 已改名 `TurnStateStore`，旧状态机方法已删除；
+- park / consume / complete 调用点收敛到文档接口 `GetTurn/ListParkedTurns/TryLeaseTurn/MarkTurnRunning/ReleaseTurnLease/CompleteTurn/MarkResultsConsumed/MarkPartialReportDelivered`；
+- `TurnSuspension` 已删除 `ResumeQueue / SettlementEpoch / ResultsRetryCount`；物理旧列由 migration v13 重建表删除。
 
 **验收（最终）**
 
 - 一次状态转移一条 `UPDATE turn_suspensions`；
 - 生产代码不存在 `GetParkedTurnState` / `ParkedTurnStateRecord`；
-- `turn_suspensions` 一行表达 parked/wake_ready/claimed/submitted/consumed/settled。
+- [x] `turn_suspensions` 一行表达 parked/delivering/running/done。
 
 ---
-### S2.5：部分完成汇报（核心已落地，宿主接线待 S3）
+### S2.5：部分完成汇报（已完成 2026-12-07）
 
 **已完成**
 
@@ -339,26 +348,28 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 **接线（已完成 2026-12-07）**
 
-- `SettledSweepHost` 增加 `PartialReport` + `PartialReportConfig`；
-- 边缘：`ReconcileParkedTurn` 在非全终态时调用 `reportPartial`，CLI/API 的终态投影宿主均已挂 sink；
-- 兜底：`SweepSettledParkedTurns` 对每个非终态记录调用同一入口，5 分钟扫描同时补发丢失的边缘；
+- 历史接线（PR-C 已收敛）：`SettledSweepHost` 增加 `PartialReport` + `PartialReportConfig`；
+- 边缘：`ReconcileParkedTurn` 在非全终态时调用 `reportPartial`；现由 `TurnResumeService.NudgeRecord` 承担；
+- 兜底：`SweepSettledParkedTurns` 对每个非终态记录调用同一入口；现由 `TurnResumeService.Sweep` 承担；
 - CLI sink：`deliverPartialReport` 构造 `Partial=true / Terminal=false` 的 `ResumeContext`，走现有 `DeliverResume`，不排结算 wake、不消费结果；
 - API sink：`Handler.deliverPartialReport` 同一语义；
 - 测试：边缘只报一次、sweep 尊重 watermark、失败绕过 min-gap、watermark 推进。
 
-**剩余（S3 收尾）**
+**收尾（已完成 2026-12-07）**
 
-- 把 settlement 与 partial 两条触发统一到 `TurnResumeService.Nudge`；
-- TUI 展示 `reported 2m ago`；
-- 删除 `SweepSettledParkedTurns` 与 `ReconcileParkedTurn` 的分叉入口。
+- settlement 与 partial 两条触发已统一到 `TurnResumeService.Nudge/NudgeRecord`；
+- 5 分钟兜底由 `TurnResumeService.Sweep` 承担，先 `RecoverExpired` 再逐条 `NudgeRecord`；
+- `SweepSettledParkedTurns` / `ReconcileParkedTurn` / `SettledSweepHost` 已删除；
+- TUI 的历史 `reported 2m ago` 展示保持既有行为，不在本轮改动范围。
+
 ---
-### S3：恢复路径切换（进行中 2026-12-07）
+### S3：恢复路径切换（已完成 2026-12-07）
 
 **已完成**
 
 - 新增 `supervision/turn_resume_service.go`：
   - `TurnResumeService.Nudge(session, turn)` / `NudgeRecord(record)`；
-  - 全部终态 → `MarkTurnWakeReady` + `Drain`；
+  - 全部终态 → `TryLeaseTurn`（30s lease）→ `InjectResume` → `MarkTurnRunning`；注入失败 `ReleaseTurnLease`；
   - 仍有运行 → `ReportParkedTurn` 部分汇报；
   - 行不存在 → no-op；
   - 返回 `NudgeResult{Found, Settled, Partial, Armed}`。
@@ -374,22 +385,22 @@ else → status=parked, epoch=epoch+1, lease 清空
 - `settled_sweep.go` 循环改为逐条 `NudgeRecord`，删除“先判 settled 再分叉 partial”的重复逻辑；
 - 测试：settled 只 arm+drain 一次、partial 只报一次、missing no-op；supervision/CLI/API 套件绿。
 
-**剩余**
+**收尾（已完成 2026-12-07）**
 
-- CLI/API 宿主直接调用 `Nudge`，不再经过 `ReconcileParkedSession` / `SweepSettledParkedTurns`；
-- 删除 `ReconcileParkedSession` / `SweepSettledParkedTurns` 两个分叉入口；
-- `actor_resume_episode.go` 实现 `ResumeInjector`（同 turn + epoch）；
-- 补 `RecoverExpired`（崩溃 lease 恢复）；
-- 随后删除 `settled_turn_wake.go`、CLI sweep/reconcile 逻辑与对应测试。
+- CLI/API 宿主已直接调用 `TurnResumeService.Nudge` / `NudgeSession`，不再经过 `ReconcileParkedSession` / `SweepSettledParkedTurns`；
+- 两个分叉入口及 `SettledSweepHost` 类型已删除；周期兜底改由 `TurnResumeService.Sweep` 承担；
+- `RecoverExpired` 已在 CLI/API 启动路径调用一次，并在 5 分钟周期先于 `Sweep` 运行；
+- 崩溃窗口由 `TestTurnResumeCrashWindow` 覆盖：过期 lease → Release → Nudge 再注入 → 恰好一次 running；
+- 只测试旧 sweep/reconcile 入口的测试已删除或改写，无 skip。
 
-**验收（最终）**
+**验收（最终，已达）**
 
-- 恢复路径不引用 `WakeConsumer / WakeScheduler / ReconcileParkedSession`；
-- 同一 turn 并发只注入一次；
-- 进程重启后过期 lease 能恢复。
+- [x] 恢复路径不引用 `WakeConsumer / WakeScheduler / ReconcileParkedSession / SweepSettledParkedTurns`；
+- [x] 同一 turn 并发只注入一次；
+- [x] 进程重启后过期 lease 能恢复。
 
 ---
-### S4：恢复路径切换（API）
+### S4：恢复路径切换（API，已完成 2026-12-07）
 
 **更新**
 
@@ -398,16 +409,16 @@ else → status=parked, epoch=epoch+1, lease 清空
 - `supervision_parked_state.go`：读聚合；
 - `supervision_admission.go` 删除，能力并入 `TurnResumeService`。
 
-**删除**
+**删除（已完成 2026-12-07）**
 
-- `supervision_wake_drain.go`
-- `supervision_batch_recovery.go` 中的 sweep 分支
-- API 侧 `SettledSweepHost` 相关代码
+- `supervision_wake_drain.go`；
+- `supervision_batch_recovery.go` 中直接调用旧 sweep 的分支（现统一 `TurnResumeService.Sweep`）；
+- API 侧 `SettledSweepHost` / `ReconcileParkedTurn` / `NudgeParkedSession` 引用。
 
-**验收**
+**验收（已达）**
 
-- API 与 CLI 共用同一个 `TurnResumeService` 接口；
-- API e2e：spawn → park → terminal → resume → done。
+- [x] API 与 CLI 共用同一个 `TurnResumeService` 接口；
+- [x] API e2e：spawn → park → terminal → resume → done（`TestTurnResumeE2E`）。
 
 ---
 

@@ -2,6 +2,7 @@ package supervision
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -363,4 +364,58 @@ func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID stri
 		return store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
 	}
 	return store.ReParkTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
+}
+
+// SweepOutcome reports one parked-turn maintenance pass.
+type SweepOutcome struct {
+	Supported      bool
+	Scanned        int
+	WakesScheduled int
+	Retained       int
+	Failed         int
+}
+
+// Sweep nudges every parked turn, which includes the partial-report fallback
+// branch in NudgeRecord. RecoverExpired must run before Sweep so expired
+// deliveries return to parked first.
+func (s *TurnResumeService) Sweep(ctx context.Context, limit int) (SweepOutcome, error) {
+	outcome := SweepOutcome{}
+	if s == nil || s.Host.Batches == nil {
+		return outcome, nil
+	}
+	store, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
+	if !ok {
+		return outcome, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		limit = 256
+	}
+	outcome.Supported = true
+	records, err := store.ListParkedTurns(ctx, limit)
+	if err != nil {
+		return outcome, err
+	}
+	var sweepErr error
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		outcome.Scanned++
+		result, nudgeErr := s.NudgeRecord(ctx, record)
+		if nudgeErr != nil {
+			outcome.Failed++
+			sweepErr = errors.Join(sweepErr, nudgeErr)
+			continue
+		}
+		if result.Armed {
+			outcome.WakesScheduled++
+		}
+		if result.Settled {
+			outcome.Retained++
+		}
+	}
+	return outcome, sweepErr
 }

@@ -701,13 +701,14 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 		// §6.12 成功批次缺边修复：ProjectLifecycle 只为未决 critical 排 wake，
 		// 成功时需补排结算 wake。提交后只 enqueue drain，避免阻塞终态发布者。
 		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
+			_, _ = supervision.NudgeSession(ctx, supervision.TurnResumeHost{
 				Batches:       host.SubagentBatches,
 				Resolvers:     host.obligationResolvers(),
+				RootScopeID:   rootScopeID,
 				PartialReport: host.deliverPartialReport,
 				InjectResume:  host.turnResumeInjector(),
 				Runnable:      host.turnResumeRunnable(),
-			}, parentSessionID, rootScopeID)
+			}, parentSessionID)
 		}
 		if !drainWake {
 			return nil
@@ -4091,13 +4092,14 @@ func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, se
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = supervision.NudgeParkedSession(settleCtx, supervision.SettledSweepHost{
+	_, _ = supervision.NudgeSession(settleCtx, supervision.TurnResumeHost{
 		Batches:       h.SubagentBatches,
 		Resolvers:     h.obligationResolvers(),
+		RootScopeID:   rootScopeID,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
 		Runnable:      h.turnResumeRunnable(),
-	}, parentSessionID, rootScopeID)
+	}, parentSessionID)
 	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 

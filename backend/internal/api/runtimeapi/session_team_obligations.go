@@ -109,10 +109,11 @@ func (h *Handler) maybeResumeTeamParkedTurn(ctx context.Context, event team.Team
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = supervision.NudgeParkedSession(settleCtx, supervision.SettledSweepHost{
-		Batches:   batches,
-		Resolvers: h.obligationResolvers(),
-	}, parentSessionID, rootScopeID)
+	_, _ = supervision.NudgeSession(settleCtx, supervision.TurnResumeHost{
+		Batches:     batches,
+		Resolvers:   h.obligationResolvers(),
+		RootScopeID: rootScopeID,
+	}, parentSessionID)
 	// Team lifecycle events may be published while a lead actor is still
 	// unwinding its terminal stack. Enqueue the durable edge; the independent
 	// wake dispatcher owns parent admission.
