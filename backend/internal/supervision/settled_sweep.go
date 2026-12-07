@@ -24,7 +24,6 @@ type SettledSweepOutcome struct {
 type SettledSweepHost struct {
 	Batches   subagentbatch.BatchStore
 	Resolvers subagentbatch.ObligationResolvers
-	Scheduler *WakeScheduler
 
 	// RootScopeID optionally overrides the record's own root scope. Nested
 	// leads park under their session id but supervise under the root session
