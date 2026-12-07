@@ -352,36 +352,35 @@ else → status=parked, epoch=epoch+1, lease 清空
 - TUI 展示 `reported 2m ago`；
 - 删除 `SweepSettledParkedTurns` 与 `ReconcileParkedTurn` 的分叉入口。
 ---
-### S3：恢复路径切换（CLI）
+### S3：恢复路径切换（进行中 2026-12-07）
 
-**更新**
+**已完成**
 
-- 新增 `supervision/turn_resume.go`；
-- `chat_actor_host.go`：子终态、park、启动恢复全部调 `Nudge` / `RecoverExpired`；
-- `actor_resume_episode.go` 实现 `ResumeInjector`（同 turn + epoch）。
+- 新增 `supervision/turn_resume_service.go`：
+  - `TurnResumeService.Nudge(session, turn)` / `NudgeRecord(record)`；
+  - 全部终态 → `MarkTurnWakeReady` + `Drain`；
+  - 仍有运行 → `ReportParkedTurn` 部分汇报；
+  - 行不存在 → no-op；
+  - 返回 `NudgeResult{Found, Settled, Partial, Armed}`。
+- `parked_reconcile.go` 的 `ReconcileParkedTurn` 改为 `NudgeRecord` 薄适配器；
+- `settled_sweep.go` 循环改为逐条 `NudgeRecord`，删除“先判 settled 再分叉 partial”的重复逻辑；
+- 测试：settled 只 arm+drain 一次、partial 只报一次、missing no-op；supervision/CLI/API 套件绿。
 
-**删除**
+**剩余**
 
-- `parked_reconcile.go`
-- `settled_sweep.go`
-- `settled_turn_wake.go`
-- `parked_turn_shadow.go`
-- CLI 侧 `chat_actor_reconcile.go` 的 sweep/reconcile 逻辑
-- `chat_actor_wake_dispatch.go` 的 wake 队列（保留一个直接 `Nudge` 的薄入口）
+- CLI/API 宿主直接调用 `Nudge`，不再经过 `ReconcileParkedSession` / `SweepSettledParkedTurns`；
+- 删除 `ReconcileParkedSession` / `SweepSettledParkedTurns` 两个分叉入口；
+- `actor_resume_episode.go` 实现 `ResumeInjector`（同 turn + epoch）；
+- 补 `RecoverExpired`（崩溃 lease 恢复）；
+- 随后删除 `settled_turn_wake.go`、CLI sweep/reconcile 逻辑与对应测试。
 
-**测试**
+**验收（最终）**
 
-- 删除 CLI wake/sweep 测试（约 6 个文件）；
-- 新增：崩溃 lease 恢复、并发 Nudge、repark epoch。
-
-**验收**
-
-- CLI 恢复路径不引用 `WakeConsumer/WakeScheduler/ReconcileParkedSession`；
-- 同一 turn 只注入一次（并发测试）；
+- 恢复路径不引用 `WakeConsumer / WakeScheduler / ReconcileParkedSession`；
+- 同一 turn 并发只注入一次；
 - 进程重启后过期 lease 能恢复。
 
 ---
-
 ### S4：恢复路径切换（API）
 
 **更新**

@@ -76,44 +76,32 @@ func SweepSettledParkedTurns(ctx context.Context, host SettledSweepHost) (Settle
 	if err != nil {
 		return outcome, err
 	}
-	// The observe hook runs for every record so a host can converge its cache
-	// even when nothing is settled; the action host must not observe twice.
-	actionHost := host
-	actionHost.Observe = nil
+	service := TurnResumeService{Host: TurnResumeHost{
+		Batches:             host.Batches,
+		Resolvers:           host.Resolvers,
+		RootScopeID:         host.RootScopeID,
+		Observe:             host.Observe,
+		Drain:               host.Drain,
+		PartialReport:       host.PartialReport,
+		PartialReportConfig: host.PartialReportConfig,
+	}}
 	for _, record := range records {
 		if record == nil {
 			continue
 		}
 		outcome.Scanned++
-		if host.Observe != nil {
-			host.Observe(record)
-		}
-		settled, err := subagentbatch.TurnObligationsSettledWithResolvers(
-			sweepCtx, host.Batches, record, host.Resolvers,
-		)
+		result, err := service.NudgeRecord(sweepCtx, record)
 		if err != nil {
 			outcome.Failed++
 			sweepErr = errors.Join(sweepErr, err)
 			continue
 		}
-		if !settled {
-			if reportErr := actionHost.reportPartial(sweepCtx, record); reportErr != nil {
-				outcome.Failed++
-				sweepErr = errors.Join(sweepErr, reportErr)
-			}
-			continue
-		}
-		scheduled, scheduleErr := ReconcileParkedTurn(sweepCtx, actionHost, record)
-		if scheduled {
+		if result.Armed {
 			outcome.WakesScheduled++
 		}
-		if scheduleErr != nil {
-			outcome.Failed++
-			sweepErr = errors.Join(sweepErr, scheduleErr)
+		if result.Settled {
+			outcome.Retained++
 		}
-		// Even an already-consumed result marker is not proof that the resumed
-		// parent run reached its settlement boundary.
-		outcome.Retained++
 	}
 	return outcome, sweepErr
 }
