@@ -363,6 +363,8 @@ else → status=parked, epoch=epoch+1, lease 清空
   - 行不存在 → no-op；
   - 返回 `NudgeResult{Found, Settled, Partial, Armed}`。
 - `parked_reconcile.go` 的 `ReconcileParkedTurn` 改为 `NudgeRecord` 薄适配器；
+- `NudgeSession` 提供 session 级入口，`ReconcileParkedSession` 复用它；
+- `RecoverExpired` 把过期 claim 收敛回 `wake_ready` 并立即 Nudge；
 - `settled_sweep.go` 循环改为逐条 `NudgeRecord`，删除“先判 settled 再分叉 partial”的重复逻辑；
 - 测试：settled 只 arm+drain 一次、partial 只报一次、missing no-op；supervision/CLI/API 套件绿。
 

@@ -15,6 +15,19 @@ import (
 //
 // The sweep and the post-park dispatch-before-park repair both call this, so the
 // ordering-window and periodic paths can never disagree.
+// resumeHost projects the sweep host onto the single Nudge host shape.
+func (h SettledSweepHost) resumeHost() TurnResumeHost {
+	return TurnResumeHost{
+		Batches:             h.Batches,
+		Resolvers:           h.Resolvers,
+		RootScopeID:         h.RootScopeID,
+		Observe:             h.Observe,
+		Drain:               h.Drain,
+		PartialReport:       h.PartialReport,
+		PartialReportConfig: h.PartialReportConfig,
+	}
+}
+
 func ReconcileParkedTurn(
 	ctx context.Context,
 	host SettledSweepHost,
@@ -23,15 +36,7 @@ func ReconcileParkedTurn(
 	if record == nil {
 		return false, nil
 	}
-	service := TurnResumeService{Host: TurnResumeHost{
-		Batches:             host.Batches,
-		Resolvers:           host.Resolvers,
-		RootScopeID:         host.RootScopeID,
-		Observe:             host.Observe,
-		Drain:               host.Drain,
-		PartialReport:       host.PartialReport,
-		PartialReportConfig: host.PartialReportConfig,
-	}}
+	service := TurnResumeService{Host: host.resumeHost()}
 	result, err := service.NudgeRecord(ctx, record)
 	return result.Armed, err
 }
@@ -55,23 +60,7 @@ func ReconcileParkedSession(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	records, err := host.Batches.ListTurnSuspensions(ctx, parentSessionID)
-	if err != nil {
-		return false, err
-	}
 	host.RootScopeID = strings.TrimSpace(rootScopeID)
-	scheduledAny := false
-	for _, record := range records {
-		if record == nil {
-			continue
-		}
-		scheduled, reconcileErr := ReconcileParkedTurn(ctx, host, record)
-		if reconcileErr != nil {
-			return scheduledAny, reconcileErr
-		}
-		if scheduled {
-			scheduledAny = true
-		}
-	}
-	return scheduledAny, nil
+	nudged, err := NudgeSession(ctx, host.resumeHost(), parentSessionID)
+	return nudged > 0, err
 }

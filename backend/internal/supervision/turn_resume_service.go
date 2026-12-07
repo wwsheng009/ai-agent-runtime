@@ -47,6 +47,37 @@ type TurnResumeService struct {
 	Host TurnResumeHost
 }
 
+// NudgeSession nudges every parked turn of one parent session. It is the
+// session-level entry shared by the terminal projector and the periodic sweep.
+func NudgeSession(ctx context.Context, host TurnResumeHost, sessionID string) (int, error) {
+	if host.Batches == nil {
+		return 0, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return 0, nil
+	}
+	records, err := host.Batches.ListTurnSuspensions(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	service := TurnResumeService{Host: host}
+	nudged := 0
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		result, nudgeErr := service.NudgeRecord(ctx, record)
+		if nudgeErr != nil {
+			return nudged, nudgeErr
+		}
+		if result.Armed {
+			nudged++
+		}
+	}
+	return nudged, nil
+}
+
 // Nudge loads the aggregate row and resumes it.
 func (s *TurnResumeService) Nudge(ctx context.Context, sessionID, turnID string) (NudgeResult, error) {
 	var result NudgeResult
@@ -66,6 +97,44 @@ func (s *TurnResumeService) Nudge(ctx context.Context, sessionID, turnID string)
 		return result, err
 	}
 	return s.NudgeRecord(ctx, record)
+}
+
+// RecoverExpired converges claims whose holder died before submitting. A stale
+// claim returns to wake_ready and is immediately nudged; a claim that already
+// started is left to MarkTurnSubmitted. It never clears the suspension.
+func (s *TurnResumeService) RecoverExpired(ctx context.Context, before time.Time, limit int) (int, error) {
+	if s == nil || s.Host.Batches == nil {
+		return 0, nil
+	}
+	store, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
+	if !ok {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := store.ListStaleTurnClaims(ctx, before, limit)
+	if err != nil {
+		return 0, err
+	}
+	recovered := 0
+	for _, row := range rows {
+		applied, recoverErr := store.MarkTurnRecovered(ctx, row.SessionID, row.TurnID, false)
+		if recoverErr != nil {
+			return recovered, recoverErr
+		}
+		if !applied {
+			continue
+		}
+		recovered++
+		if _, nudgeErr := s.Nudge(ctx, row.SessionID, row.TurnID); nudgeErr != nil {
+			return recovered, nudgeErr
+		}
+	}
+	return recovered, nil
 }
 
 // NudgeRecord resumes one already-loaded aggregate row.
