@@ -275,6 +275,40 @@ ALTER TABLE turn_suspensions ADD COLUMN last_report_at TEXT NULL;
 ALTER TABLE turn_suspensions ADD COLUMN reported_obligation_ids_json TEXT NOT NULL DEFAULT '[]';
 `,
 	},
+	{
+		Version: 12,
+		Name:    "turn_suspension_documented_status_lease_columns",
+		// The documented turn-state model adds an explicit status/lease surface
+		// beside the v9 state machine. This migration only adds and backfills
+		// the columns; existing readers and writers keep using the v9 columns
+		// until the store/service switch lands.
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN status TEXT NOT NULL DEFAULT 'parked';
+ALTER TABLE turn_suspensions ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE turn_suspensions ADD COLUMN lease_owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE turn_suspensions ADD COLUMN lease_until TEXT NULL;
+ALTER TABLE turn_suspensions ADD COLUMN resumed_at TEXT NULL;
+ALTER TABLE turn_suspensions ADD COLUMN completed_at TEXT NULL;
+UPDATE turn_suspensions SET
+	status = CASE lower(trim(state))
+		WHEN 'submitted' THEN 'running'
+		WHEN 'settled' THEN 'done'
+		WHEN 'consumed' THEN 'parked'
+		ELSE 'parked'
+	END,
+	epoch = COALESCE(settlement_epoch, 0),
+	lease_owner = COALESCE(claimed_by, ''),
+	lease_until = CASE
+		WHEN lower(trim(state)) = 'claimed'
+			AND claimed_at IS NOT NULL
+			AND trim(claimed_at) <> ''
+		THEN strftime('%Y-%m-%dT%H:%M:%fZ', claimed_at, '+5 minutes')
+		ELSE NULL
+	END;
+CREATE INDEX IF NOT EXISTS idx_turn_suspensions_status_lease
+	ON turn_suspensions(status, lease_until);
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.
