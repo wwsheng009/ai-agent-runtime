@@ -75,6 +75,7 @@ func (h *Handler) startSupervisionWakeDispatcher() bool {
 // lifecycle-owned dispatcher serializes attempts and coalesces duplicate edges,
 // so a busy parent cannot accumulate one actor-gate waiter per child event.
 func (h *Handler) requestSupervisedWakeDrain(rootScopeID, parentSessionID string) {
+	h.ensureSettlementNudge()
 	h.enqueueSupervisedWakeDrain(apiWakeDispatchRequest{
 		rootScopeID:     rootScopeID,
 		parentSessionID: parentSessionID,
@@ -150,6 +151,7 @@ func (h *Handler) requestSupervisedWakeDrainAndWaitForTeam(ctx context.Context, 
 	if strings.TrimSpace(parentSessionID) == "" && strings.TrimSpace(parentTeamID) == "" {
 		return nil
 	}
+	h.ensureSettlementNudge()
 	if h.getSupervisionWakeScheduler() == nil {
 		return nil
 	}

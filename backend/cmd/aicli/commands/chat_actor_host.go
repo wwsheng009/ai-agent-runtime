@@ -718,6 +718,7 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 				Resolvers:     host.obligationResolvers(),
 				PartialReport: host.deliverPartialReport,
 				InjectResume:  host.turnResumeInjector(),
+				Runnable:      host.turnResumeRunnable(),
 			}, parentSessionID, rootScopeID)
 		}
 		if !drainWake {
@@ -994,6 +995,25 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 			// 必须放行；否则重启后挂起 turn 的 wake 永远投不出去（假空闲的反面
 			// 是死锁）。AcceptsResume 就是这条口径。
 			return state.Summary().AcceptsResume()
+		},
+		NudgeSettlement: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+			if h == nil || h.SubagentBatches == nil || h.Supervision == nil || h.Supervision.Store == nil {
+				return false, nil
+			}
+			pending, pendingErr := h.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
+				TargetParentSessionID: parentSessionID, UnclaimedOnly: true,
+			})
+			if pendingErr != nil || len(pending) > 0 {
+				return false, pendingErr
+			}
+			nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
+				Batches:      h.SubagentBatches,
+				Resolvers:    h.obligationResolvers(),
+				RootScopeID:  rootScopeID,
+				InjectResume: h.turnResumeInjector(),
+				Runnable:     h.supervisionWake.Runnable,
+			}, parentSessionID)
+			return nudged > 0, err
 		},
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
 			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePrompt, nil, false)
@@ -4221,6 +4241,7 @@ func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, se
 		Resolvers:     h.obligationResolvers(),
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
+		Runnable:      h.turnResumeRunnable(),
 	}, parentSessionID, rootScopeID)
 	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }

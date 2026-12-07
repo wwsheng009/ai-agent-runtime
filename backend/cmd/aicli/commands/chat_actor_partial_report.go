@@ -18,6 +18,13 @@ func (h *localChatRuntimeHost) turnResumeInjector() supervision.ResumeInjector {
 	return h.injectTurnResume
 }
 
+func (h *localChatRuntimeHost) turnResumeRunnable() func(context.Context, string, string, string) bool {
+	if h == nil || h.supervisionWake == nil {
+		return nil
+	}
+	return h.supervisionWake.Runnable
+}
+
 // injectTurnResume delivers the Nudge decision directly, without a durable wake
 // row. Settlement injections carry Terminal=true; partial injections carry the
 // bounded delta and never close the results-consumption gate.
@@ -68,6 +75,11 @@ func (h *localChatRuntimeHost) buildTurnResumeContext(ctx context.Context, deliv
 	resume.ParentSessionID = record.SessionID
 	resume.RootScopeID = record.RootScopeID
 	resume.EpisodeID = record.EpisodeID
+	if identity := record.SettlementIdentity(); identity != "" {
+		resume.SettlementIdentity = identity
+	}
+	resume.ParkedAt = record.ParkedAt
+	resume.SettlementEpoch = record.SettlementEpoch
 	resume.Partial = delivery.Partial
 	resume.Terminal = !delivery.Partial && delivery.Verdict.AllTerminal(false)
 	resume.TotalCount = delivery.Verdict.Total

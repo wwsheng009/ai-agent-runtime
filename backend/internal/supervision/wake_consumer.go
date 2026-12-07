@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
@@ -52,6 +51,9 @@ type WakeConsumer struct {
 	// (notification stays durable in the inbox and preflight injects it on
 	// the next natural turn).
 	Deliver func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error
+	// NudgeSettlement delivers parked settlements directly at a runnable
+	// transition, replacing the transient settlement wake.
+	NudgeSettlement func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error)
 	// DeliverResume optionally receives the same-turn resume context next to
 	// the digest (plan C2-1: wake 升级为 resume). Hosts that can inject into
 	// the parked turn use it to resume with the same turn_id (I3); when nil,
@@ -62,12 +64,6 @@ type WakeConsumer struct {
 	// nil uses the wake scheduler's wired ledger + progress projections
 	// (WakeScheduler.BuildResumeContext).
 	ResumeBuilder func(ctx context.Context, req ResumeContextRequest) *ResumeContext
-	// Projection supplies parked-turn settlement rows for the drain. It is
-	// independent of Admission so a legacy host can still deliver settlements.
-	Projection subagentbatch.BatchStore
-	// settlementDelivered fences repeat drains in this process by settlement
-	// identity. Cross-process exactly-once remains the projection claim.
-	settlementDelivered sync.Map
 
 	// ResumeCapacity is the host-owned "resume = 起 turn" gate (plan C2-5 /
 	// A6). When it denies, the claimed wakes go back to the pending queue
@@ -131,6 +127,11 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 			return err
 		}
 	}
+	if c.NudgeSettlement != nil {
+		if _, nudgeErr := c.NudgeSettlement(ctx, parentSessionID, rootScopeID); nudgeErr != nil {
+			return nudgeErr
+		}
+	}
 	admissionResults := map[string]ResumeAdmissionResult{}
 	var claimed []WakePending
 	var digest *Digest
@@ -165,31 +166,6 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 			}
 		}
 		return err
-	}
-	if c.Projection != nil {
-		extra, extraErr := BuildProjectionSettlementWakes(ctx, c.Projection, rootScopeID)
-		if extraErr == nil {
-			extra = c.filterDeliveredSettlements(extra)
-			claimed = mergeTransientWakes(claimed, extra)
-		}
-		if len(extra) > 0 && digest == nil {
-			digest = &Digest{}
-		}
-		if c.Admission != nil {
-			for _, w := range claimed {
-				if !w.Transient {
-					continue
-				}
-				if _, ok := admissionResults[w.WakeID]; ok {
-					continue
-				}
-				result, admitErr := c.Admission.Evaluate(ctx, ResumeAdmissionInputFromWake(w))
-				if admitErr != nil {
-					continue
-				}
-				admissionResults[w.WakeID] = result
-			}
-		}
 	}
 	if len(claimed) == 0 {
 		return nil
@@ -264,11 +240,6 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 		for _, w := range deliverable {
 			result, ok := admissionResults[w.WakeID]
 			if !ok || result.Decision != ResumeSameParkedTurn {
-				if w.Transient {
-					if !c.claimTransientDelivery(ctx, w) {
-						continue
-					}
-				}
 				kept = append(kept, w)
 				continue
 			}
@@ -800,59 +771,6 @@ func (c *WakeConsumer) releaseResultsConsumptionRetryGroups(ctx context.Context,
 	return c.releaseForRetry(ctx, remaining)
 }
 
-func (c *WakeConsumer) filterDeliveredSettlements(wakes []WakePending) []WakePending {
-	kept := make([]WakePending, 0, len(wakes))
-	for _, w := range wakes {
-		key := strings.TrimSpace(w.NotifyKey)
-		if key != "" {
-			if _, loaded := c.settlementDelivered.LoadOrStore(key, struct{}{}); loaded {
-				continue
-			}
-		}
-		kept = append(kept, w)
-	}
-	return kept
-}
-
-// claimTransientDelivery serializes a projection wake even on hosts without an
-// admission service.
-func (c *WakeConsumer) claimTransientDelivery(ctx context.Context, w WakePending) bool {
-	projection, ok := c.Projection.(subagentbatch.TurnStateStore)
-	if !ok {
-		return true
-	}
-	won, err := projection.ClaimTurnResume(
-		ctx, w.TargetParentSessionID, w.ParentTurnID, "delivery:"+w.WakeID, time.Now().UTC(),
-	)
-	return err == nil && won
-}
-
-// mergeTransientWakes appends projection-synthesized wakes that do not already
-// have a persisted row for the same notify key.
-func mergeTransientWakes(claimed, extra []WakePending) []WakePending {
-	if len(extra) == 0 {
-		return claimed
-	}
-	seen := make(map[string]struct{}, len(claimed))
-	for _, w := range claimed {
-		if key := strings.TrimSpace(w.NotifyKey); key != "" {
-			seen[key] = struct{}{}
-		}
-	}
-	for _, w := range extra {
-		key := strings.TrimSpace(w.NotifyKey)
-		if key != "" {
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-		}
-		claimed = append(claimed, w)
-	}
-	return claimed
-}
-
-// persistedWakes drops transient wakes before any wake-row store operation.
 func persistedWakes(wakes []WakePending) []WakePending {
 	kept := make([]WakePending, 0, len(wakes))
 	for _, w := range wakes {

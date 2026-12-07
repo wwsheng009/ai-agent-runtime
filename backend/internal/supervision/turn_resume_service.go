@@ -29,6 +29,9 @@ type TurnResumeHost struct {
 	// a durable wake row. When set it replaces arm+drain for settlement and the
 	// PartialReport sink for progress reports.
 	InjectResume ResumeInjector
+	// Runnable gates direct settlement injection: a busy parent keeps the turn
+	// in wake_ready and the runnable transition nudges it. Nil means runnable.
+	Runnable func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool
 }
 
 // ResumeDelivery is one direct same-turn delivery request.
@@ -156,6 +159,19 @@ func (s *TurnResumeService) RecoverExpired(ctx context.Context, before time.Time
 }
 
 // NudgeRecord resumes one already-loaded aggregate row.
+func resumeRootScopeID(record *subagentbatch.TurnSuspension, override string) string {
+	if root := strings.TrimSpace(override); root != "" {
+		return root
+	}
+	if record == nil {
+		return ""
+	}
+	if root := strings.TrimSpace(record.RootScopeID); root != "" {
+		return root
+	}
+	return strings.TrimSpace(record.SessionID)
+}
+
 func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbatch.TurnSuspension) (NudgeResult, error) {
 	var result NudgeResult
 	if s == nil || record == nil || s.Host.Batches == nil {
@@ -174,7 +190,7 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
 	if !verdict.AllTerminal(false) {
-		if s.Host.InjectResume != nil {
+		if s.Host.InjectResume != nil && (s.Host.Runnable == nil || s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "")) {
 			delta := subagentbatch.NewlyTerminalObligations(views, record.ReportedObligationIDs)
 			if len(delta) == 0 {
 				return result, nil
@@ -218,15 +234,34 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, nil
 	}
 
-	if s.Host.InjectResume != nil {
+	if record.State == subagentbatch.TurnStateSubmitted {
+		result.Settled = true
+		return result, nil
+	}
+	stateStore, _ := s.Host.Batches.(subagentbatch.TurnStateStore)
+	parentRunnable := s.Host.Runnable == nil || s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "")
+	if s.Host.InjectResume != nil && parentRunnable {
+		owner := "inject:" + time.Now().UTC().Format(time.RFC3339Nano)
+		if stateStore != nil {
+			claimed, claimErr := stateStore.ClaimTurnResume(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC())
+			if claimErr != nil {
+				return result, claimErr
+			}
+			if !claimed {
+				return result, nil
+			}
+		}
 		if err := s.Host.InjectResume(ctx, ResumeDelivery{
 			Record: record, Views: views, Verdict: verdict, Partial: false,
 		}); err != nil {
+			if stateStore != nil {
+				_, _ = stateStore.ReleaseTurnClaim(ctx, record.SessionID, record.TurnID, owner)
+			}
 			return result, err
 		}
 		result.Settled = true
 		result.Injected = true
-		if stateStore, ok := s.Host.Batches.(subagentbatch.TurnStateStore); ok {
+		if stateStore != nil {
 			if _, err := stateStore.MarkTurnDelivered(ctx, record.SessionID, record.TurnID); err != nil {
 				return result, err
 			}

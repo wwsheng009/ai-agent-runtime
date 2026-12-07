@@ -1608,6 +1608,7 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 			Resolvers:     r.Host.obligationResolvers(),
 			PartialReport: r.Host.deliverPartialReport,
 			InjectResume:  r.Host.turnResumeInjector(),
+			Runnable:      r.Host.turnResumeRunnable(),
 		}, parentSessionID, rootScopeID)
 	}
 	// Child terminal callbacks may run inside EventBus.Publish on the child's

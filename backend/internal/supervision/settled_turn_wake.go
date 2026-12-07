@@ -1,8 +1,6 @@
 package supervision
 
 import (
-	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -44,83 +42,4 @@ func settlementIdentity(record *subagentbatch.TurnSuspension, parkEpoch int64) s
 		identity += ":e" + strconv.Itoa(record.SettlementEpoch)
 	}
 	return identity
-}
-
-// settlementNotifyKey preserves the historical key for the first settlement of
-// a park episode and adds a suffix only for explicit retry epochs. Existing
-// delivered-ledger rows therefore keep suppressing true replays without also
-// suppressing a bounded results-consumption retry.
-// BuildProjectionSettlementWakes materializes wake_ready projection rows as
-// transient wakes. They are never persisted: the consumer merges them into the
-// drain set so settlement no longer needs a wake_pending row.
-func BuildProjectionSettlementWakes(
-	ctx context.Context,
-	batches subagentbatch.BatchStore,
-	rootScopeID string,
-) ([]WakePending, error) {
-	projection, ok := batches.(subagentbatch.TurnStateStore)
-	if !ok {
-		return nil, nil
-	}
-	rows, err := projection.ListTurns(ctx, 0)
-	if err != nil {
-		return nil, err
-	}
-	rootScopeID = strings.TrimSpace(rootScopeID)
-	wakes := make([]WakePending, 0, len(rows))
-	for _, row := range rows {
-		if row.State != subagentbatch.TurnStateWakeReady &&
-			row.State != subagentbatch.TurnStateConsumed {
-			continue
-		}
-		record, found, getErr := batches.GetTurnSuspension(ctx, row.SessionID, row.TurnID)
-		if getErr != nil {
-			return nil, getErr
-		}
-		if !found || record == nil {
-			continue
-		}
-		parkEpoch := record.ParkedAt.UTC().UnixNano()
-		settlementID := settlementIdentity(record, parkEpoch)
-		notifyKey := settlementNotifyKey(record, parkEpoch)
-		if notifyKey == "" {
-			continue
-		}
-		scope := strings.TrimSpace(row.RootScopeID)
-		if scope == "" {
-			scope = rootScopeID
-		}
-		wakes = append(wakes, WakePending{
-			WakeID:                "projection:" + notifyKey,
-			Transient:             true,
-			RootScopeID:           scope,
-			TargetParentSessionID: row.SessionID,
-			ParentTurnID:          row.TurnID,
-			ParentEpisodeID:       row.EpisodeID,
-			TurnID:                row.TurnID,
-			FinalizationPolicy:    string(subagentbatch.FinalizationPolicyRequired),
-			SettlementID:          settlementID,
-			SettlementCohortID:    settlementID,
-			WakeReason:            WakeReasonObligationSettled,
-			EventKind:             WakeEventLifecycle,
-			EventSeq:              parkEpoch,
-			NotifyKey:             notifyKey,
-			CreatedAt:             record.ParkedAt,
-		})
-	}
-	return wakes, nil
-}
-
-func settlementNotifyKey(record *subagentbatch.TurnSuspension, parkEpoch int64) string {
-	if record == nil || parkEpoch <= 0 {
-		return ""
-	}
-	base := DeriveNotifyKey(strings.TrimSpace(record.TurnID), "", WakeEventLifecycle, parkEpoch)
-	if strings.TrimSpace(record.EpisodeID) == "" {
-		return base
-	}
-	if record.SettlementEpoch <= 0 {
-		return base
-	}
-	return fmt.Sprintf("%s-e%d", base, record.SettlementEpoch)
 }

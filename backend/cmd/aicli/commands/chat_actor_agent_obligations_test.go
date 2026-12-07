@@ -42,7 +42,6 @@ func newLocalAgentObligationTestHost(t *testing.T, name string) *localChatRuntim
 
 	host.SubagentBatches = batchStore
 	if host.supervisionWake != nil {
-		host.supervisionWake.Projection = batchStore
 	}
 	host.AgentRegistryStore = agentStore
 	host.EventBus = runtimeevents.NewBusWithRetention(32)
@@ -359,7 +358,6 @@ func TestLocalSpawnParksQueuedChildObligation(t *testing.T) {
 	t.Cleanup(func() { _ = batchStore.Close() })
 	host.SubagentBatches = batchStore
 	if host.supervisionWake != nil {
-		host.supervisionWake.Projection = batchStore
 	}
 
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
@@ -425,7 +423,6 @@ func TestLocalFollowupTaskParksTriggeredChildObligation(t *testing.T) {
 	t.Cleanup(func() { _ = batchStore.Close() })
 	host.SubagentBatches = batchStore
 	if host.supervisionWake != nil {
-		host.supervisionWake.Projection = batchStore
 	}
 
 	agentStore, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{Path: filepath.Join(t.TempDir(), "agents.sqlite")})
@@ -481,7 +478,6 @@ func attachSettledTurnWakeFixture(t *testing.T, host *localChatRuntimeHost, stor
 		Wakes: host.supervisionWake.Wakes,
 	}
 	if host.supervisionWake != nil {
-		host.supervisionWake.Projection = batchStore
 	}
 }
 
@@ -512,7 +508,7 @@ func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "root-session", UnclaimedOnly: true})
 	require.NoError(t, err)
 	require.Empty(t, pending, "一笔终态不能让仍欠 child-b 的 turn 提前醒来")
-	require.Equal(t, 0, deliveries.count())
+	require.Equal(t, 1, deliveries.count(), "第一笔终态只发一次部分汇报，不结算")
 
 	// 父会话仍在运行：结算 wake 必须保持 durable、可观察，而不是同一次调用里
 	// 就被排空。
@@ -528,7 +524,7 @@ func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State,
 		"运行中的父会话让结算保持 wake_ready")
-	require.Equal(t, 0, deliveries.count(), "运行中的父会话让结算 wake 保持 durable")
+	require.Equal(t, 1, deliveries.count(), "运行中的父会话不再追加投递；结算保持 wake_ready")
 
 	// 父会话重新 runnable：下一次 runnable 迁移排空同一笔 wake 并恢复父会话。
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
@@ -538,7 +534,7 @@ func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	}))
 	require.NoError(t, host.supervisionWake.MaybeWakeParent(ctx, "root-session", "", "root-session"))
 	deliveries.wait(t, time.Second)
-	require.Equal(t, 1, deliveries.count(), "结算 wake 必须把父会话恢复恰好一次")
+	require.Equal(t, 2, deliveries.count(), "runnable 迁移必须补一次结算恢复")
 	require.Equal(t, "root-session", deliveries.lastParent())
 }
 

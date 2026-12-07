@@ -233,6 +233,20 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 			}
 			return snapshot.Phase == supervision.ParentTurnParked
 		},
+		NudgeSettlement: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+			batches := h.getSubagentBatchStore()
+			if batches == nil {
+				return false, nil
+			}
+			nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
+				Batches:      batches,
+				Resolvers:    h.obligationResolvers(),
+				RootScopeID:  rootScopeID,
+				InjectResume: h.turnResumeInjector(),
+				Runnable:     h.supervisionWake.Runnable,
+			}, parentSessionID)
+			return nudged > 0, err
+		},
 		Deliver: func(ctx context.Context, parentSessionID, _ string, _ *supervision.Digest, _ []string) error {
 			return h.submitSupervisionWakePrompt(ctx, parentSessionID, supervision.AutoWakePrompt, nil)
 		},

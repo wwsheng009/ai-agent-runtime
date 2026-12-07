@@ -15,12 +15,69 @@ func (h *Handler) turnResumeInjector() supervision.ResumeInjector {
 	return h.injectTurnResume
 }
 
+func (h *Handler) ensureSettlementNudge() {
+	if h == nil || h.supervisionWake == nil || h.supervisionWake.NudgeSettlement != nil {
+		return
+	}
+	consumer := h.supervisionWake
+	consumer.NudgeSettlement = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+		batches := h.getSubagentBatchStore()
+		if batches == nil {
+			return false, nil
+		}
+		if store := h.getSupervisionStore(); store != nil {
+			pending, pendingErr := store.ListWakePending(ctx, supervision.WakeFilter{
+				TargetParentSessionID: parentSessionID, UnclaimedOnly: true,
+			})
+			if pendingErr != nil || len(pending) > 0 {
+				return false, pendingErr
+			}
+		}
+		inject := h.turnResumeInjector()
+		if inject == nil && consumer.Deliver != nil {
+			inject = func(callCtx context.Context, delivery supervision.ResumeDelivery) error {
+				return consumer.Deliver(callCtx, delivery.Record.SessionID, rootScopeID, nil, nil)
+			}
+		}
+		nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
+			Batches:      batches,
+			Resolvers:    h.obligationResolvers(),
+			RootScopeID:  rootScopeID,
+			InjectResume: inject,
+			Runnable:     consumer.Runnable,
+		}, parentSessionID)
+		return nudged > 0, err
+	}
+}
+
+func (h *Handler) turnResumeRunnable() func(context.Context, string, string, string) bool {
+	if h == nil || h.supervisionWake == nil {
+		return nil
+	}
+	return h.supervisionWake.Runnable
+}
+
 func (h *Handler) injectTurnResume(ctx context.Context, delivery supervision.ResumeDelivery) error {
 	if h == nil || h.supervisionWake == nil || h.supervisionWake.DeliverResume == nil || delivery.Record == nil {
 		return nil
 	}
 	resume := h.buildTurnResumeContext(ctx, delivery)
-	return h.supervisionWake.DeliverResume(ctx, delivery.Record.SessionID, apiRootScopeIDFor(delivery.Record), nil, nil, resume)
+	if err := h.supervisionWake.DeliverResume(ctx, delivery.Record.SessionID, apiRootScopeIDFor(delivery.Record), nil, nil, resume); err != nil {
+		return err
+	}
+	if !delivery.Partial {
+		h.publishTurnResumed(supervision.ResumeAnnouncement{
+			TurnID:          delivery.Record.TurnID,
+			EpisodeID:       delivery.Record.EpisodeID,
+			ParentSessionID: delivery.Record.SessionID,
+			RootScopeID:     apiRootScopeIDFor(delivery.Record),
+			Trigger:         supervision.ResumeTriggerTerminal,
+			Terminal:        resume.Terminal,
+			PendingCount:    resume.PendingCount,
+			Status:          resume.Status,
+		})
+	}
+	return nil
 }
 
 // deliverPartialReport turns one terminal delta into a progress-only same-turn
@@ -56,6 +113,11 @@ func (h *Handler) buildTurnResumeContext(ctx context.Context, delivery supervisi
 	resume.ParentSessionID = record.SessionID
 	resume.RootScopeID = record.RootScopeID
 	resume.EpisodeID = record.EpisodeID
+	if identity := record.SettlementIdentity(); identity != "" {
+		resume.SettlementIdentity = identity
+	}
+	resume.ParkedAt = record.ParkedAt
+	resume.SettlementEpoch = record.SettlementEpoch
 	resume.Partial = delivery.Partial
 	resume.Terminal = !delivery.Partial && delivery.Verdict.AllTerminal(false)
 	resume.TotalCount = delivery.Verdict.Total

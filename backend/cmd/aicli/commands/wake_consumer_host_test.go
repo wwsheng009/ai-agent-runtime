@@ -78,6 +78,34 @@ func newWakeConsumerTestHostWithTurnEndCheck(t *testing.T, name string, schedule
 	}
 	// 控制面（projector 与 turn-end 判定读 host.Supervision.Store/Wakes）。
 	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store, Wakes: scheduler}
+	// Settlement no longer travels as a transient wake: the runnable
+	// transition nudges the parked row and delivers through the injector.
+	host.supervisionWake.DeliverResume = func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string, resume *supervision.ResumeContext) error {
+		deliveries.record(parentSessionID, digest, wakeIDs)
+		return nil
+	}
+	host.supervisionWake.NudgeSettlement = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+		if host.SubagentBatches == nil {
+			return false, nil
+		}
+		pending, pendingErr := store.ListWakePending(ctx, supervision.WakeFilter{
+			TargetParentSessionID: parentSessionID, UnclaimedOnly: true,
+		})
+		if pendingErr != nil || len(pending) > 0 {
+			return false, pendingErr
+		}
+		nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
+			Batches:     host.SubagentBatches,
+			Resolvers:   host.obligationResolvers(),
+			RootScopeID: rootScopeID,
+			InjectResume: func(_ context.Context, delivery supervision.ResumeDelivery) error {
+				deliveries.record(delivery.Record.SessionID, nil, nil)
+				return nil
+			},
+			Runnable: host.supervisionWake.Runnable,
+		}, parentSessionID)
+		return nudged > 0, err
+	}
 	host.bindSupervisionWakeConsumer()
 	t.Cleanup(host.Close)
 	return host, store, deliveries

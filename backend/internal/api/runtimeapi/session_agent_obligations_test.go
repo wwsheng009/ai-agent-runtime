@@ -315,7 +315,6 @@ func TestAPIProjectAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	require.Equal(t, 0, deliveries, "父会话 runnable 之前结算 wake 必须保持 durable")
 
 	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake.Projection = handler.getSubagentBatchStore()
 	if handler.supervisionWake.Admission == nil {
 		handler.supervisionWake.Admission = handler.newAPIResumeAdmission()
 	}
@@ -345,9 +344,8 @@ func TestAPIParkAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
 	deliveries := make(chan struct{}, 2)
 	handler.supervisionWakeMu.Lock()
 	handler.supervisionWake = &supervision.WakeConsumer{
-		Wakes:      scheduler,
-		Admission:  handler.newAPIResumeAdmission(),
-		Projection: handler.getSubagentBatchStore(),
+		Wakes:     scheduler,
+		Admission: handler.newAPIResumeAdmission(),
 		Runnable: func(context.Context, string, string, string) bool {
 			return true
 		},

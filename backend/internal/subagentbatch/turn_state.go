@@ -269,9 +269,9 @@ func (s *sqliteBatchStore) MarkTurnDelivered(ctx context.Context, sessionID, tur
 	result, err := db.ExecContext(ctx, `
 UPDATE turn_suspensions
 SET state = ?, submitted_at = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
-WHERE session_id = ? AND turn_id = ? AND state IN (?, ?)`,
+WHERE session_id = ? AND turn_id = ? AND state IN (?, ?, ?)`,
 		string(TurnStateSubmitted), now, now, sessionID, turnID,
-		string(TurnStateParked), string(TurnStateWakeReady))
+		string(TurnStateParked), string(TurnStateWakeReady), string(TurnStateClaimed))
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: mark parked turn delivered: %w", err)
 	}

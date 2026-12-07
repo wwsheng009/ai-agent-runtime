@@ -44,6 +44,8 @@ type SettledSweepHost struct {
 	// InjectResume optionally delivers Nudge decisions directly, without a
 	// durable wake row. Nil keeps the legacy arm+drain path.
 	InjectResume ResumeInjector
+	// Runnable gates direct settlement injection while the parent is busy.
+	Runnable func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool
 }
 
 // reportPartial runs the partial-completion step for one non-settled record.
@@ -79,15 +81,7 @@ func SweepSettledParkedTurns(ctx context.Context, host SettledSweepHost) (Settle
 	if err != nil {
 		return outcome, err
 	}
-	service := TurnResumeService{Host: TurnResumeHost{
-		Batches:             host.Batches,
-		Resolvers:           host.Resolvers,
-		RootScopeID:         host.RootScopeID,
-		Observe:             host.Observe,
-		Drain:               host.Drain,
-		PartialReport:       host.PartialReport,
-		PartialReportConfig: host.PartialReportConfig,
-	}}
+	service := TurnResumeService{Host: host.resumeHost()}
 	for _, record := range records {
 		if record == nil {
 			continue

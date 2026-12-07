@@ -23,7 +23,7 @@ func TestReconcileParkedTurnReportsPartialOnEdge(t *testing.T) {
 
 	scheduled, err := ReconcileParkedTurn(ctx, host, park)
 	require.NoError(t, err)
-	require.False(t, scheduled, "a partial report never arms a settlement wake")
+	require.Zero(t, scheduled, "a partial report never arms a settlement wake")
 	require.Len(t, delivered, 1)
 	require.Len(t, delivered[0].Delta, 1)
 	require.Equal(t, "batch-done", delivered[0].Delta[0].ID)

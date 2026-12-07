@@ -313,6 +313,7 @@ func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ ti
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
+		Runnable:      h.turnResumeRunnable(),
 	})
 	return agentcontrol.TurnSweepOutcome{
 		Supported:      swept.Supported,
@@ -339,6 +340,7 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
+		Runnable:      h.turnResumeRunnable(),
 	}, record)
 	return err
 }

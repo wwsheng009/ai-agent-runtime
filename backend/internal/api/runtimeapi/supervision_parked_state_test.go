@@ -84,10 +84,9 @@ func TestAPIResumeAdmissionProjectsLateSuspensionOntoStaleRuntimeState(t *testin
 			var deliveries int
 			handler.supervisionWakeMu.Lock()
 			handler.supervisionWake = &supervision.WakeConsumer{
-				Wakes:      scheduler,
-				Admission:  handler.newAPIResumeAdmission(),
-				Projection: handler.getSubagentBatchStore(),
-				Runnable:   func(context.Context, string, string, string) bool { return true },
+				Wakes:     scheduler,
+				Admission: handler.newAPIResumeAdmission(),
+				Runnable:  func(context.Context, string, string, string) bool { return true },
 				DeliverResume: func(context.Context, string, string, *supervision.Digest, []string, *supervision.ResumeContext) error {
 					deliveries++
 					return nil
