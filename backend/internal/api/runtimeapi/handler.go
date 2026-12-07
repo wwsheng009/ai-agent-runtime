@@ -6509,11 +6509,12 @@ func (h *Handler) getExecutionSupervisor() *supervision.ExecutionSupervisor {
 	cfg := supervision.DefaultExecutionSupervisorConfig()
 	cfg.Enabled = true
 	supervisor := &supervision.ExecutionSupervisor{
-		Store:       runStore,
-		StoreFull:   store,
-		Wakes:       h.getSupervisionWakeScheduler(),
-		Config:      cfg,
-		Interrupter: toolbroker.AgentSessionRunInterrupter{Controller: &sessionAgentController{handler: h}},
+		Store:           runStore,
+		StoreFull:       store,
+		Wakes:           h.getSupervisionWakeScheduler(),
+		DeliverCritical: h.deliverCriticalLifecycle,
+		Config:          cfg,
+		Interrupter:     toolbroker.AgentSessionRunInterrupter{Controller: &sessionAgentController{handler: h}},
 	}
 	if eventStore := h.getSessionEventStore(); eventStore != nil {
 		mailboxStore := chat.SessionEventMailboxStore{Events: eventStore}

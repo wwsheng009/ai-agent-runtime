@@ -33,10 +33,11 @@ func (h *localChatRuntimeHost) getLocalExecutionSupervisor() *supervision.Execut
 			return
 		}
 		supervisor := &supervision.ExecutionSupervisor{
-			Store:     runStore,
-			StoreFull: h.Supervision.Store,
-			Wakes:     h.Supervision.Wakes,
-			Config:    localExecutionSupervisorConfig(h.supervisionConfig),
+			Store:           runStore,
+			StoreFull:       h.Supervision.Store,
+			Wakes:           h.Supervision.Wakes,
+			DeliverCritical: h.deliverCriticalLifecycle,
+			Config:          localExecutionSupervisorConfig(h.supervisionConfig),
 		}
 		if h.ActorRegistry != nil {
 			supervisor.Interrupter = toolbroker.AgentSessionRunInterrupter{Controller: h.ActorRegistry}
@@ -103,10 +104,11 @@ func (h *localChatRuntimeHost) newLocalExecutionSupervisor() *supervision.Execut
 		return nil
 	}
 	return &supervision.ExecutionSupervisor{
-		Store:     runStore,
-		StoreFull: h.Supervision.Store,
-		Wakes:     h.Supervision.Wakes,
-		Config:    localExecutionSupervisorConfig(h.supervisionConfig),
+		Store:           runStore,
+		StoreFull:       h.Supervision.Store,
+		Wakes:           h.Supervision.Wakes,
+		DeliverCritical: h.deliverCriticalLifecycle,
+		Config:          localExecutionSupervisorConfig(h.supervisionConfig),
 	}
 }
 
