@@ -8,36 +8,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
-// localWaitFeedbackTracker returns this host's in-memory wait-feedback cadence
-// tracker (delta floor + single silence escalation). Losing it on restart only
-// resets the cadence; the durable parked record stays the source of truth.
-func (h *localChatRuntimeHost) localWaitFeedbackTracker() *supervision.WaitFeedbackTracker {
-	if h == nil {
-		return nil
-	}
-	h.waitFeedbackTrackerOnce.Do(func() {
-		h.waitFeedbackTracker = supervision.NewWaitFeedbackTracker()
-	})
-	return h.waitFeedbackTracker
-}
-
-// maybeScheduleWaitFeedback is the §"等待期兜底反馈" sweep: when the parent is
-// parked on pending obligations and no lifecycle edge is in flight, hand the
-// model one bounded observation episode so a long silent wait never looks like
-// a hang. Gates (confirmed design 2026-10-04):
-//
-//   - user first: pending queued input / an active input drain pauses feedback;
-//   - active run or active wait window (subagent_wait/team_wait block inside the
-//     run): fully silent — the wait window itself is the feedback channel;
-//   - an already pending (undelivered) wake wins: lifecycle/approval edges are
-//     delivered first and must not race a duplicate feedback episode;
-//   - cadence: delta immediate (>= floor) + at most one long-silence
-//     escalation; no repeated no-change heartbeats;
-//   - fail-quiet: an unreadable runtime state / wake index skips the sweep.
-//
-// The scheduled wake goes through the normal MaybeWakeParent drain, so
-// runnable/budget gates and the durable single-flight semantics stay in one
-// place.
 func (h *localChatRuntimeHost) maybeScheduleWaitFeedback(ctx context.Context, parentSessionID string) {
 	if h == nil || h.SubagentBatches == nil || h.Supervision == nil || h.Supervision.Wakes == nil {
 		return
