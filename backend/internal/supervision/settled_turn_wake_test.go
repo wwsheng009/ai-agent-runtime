@@ -103,9 +103,9 @@ func TestReconcileParkedSessionWithTeams(t *testing.T) {
 		RootScopeID:   "parent-1",
 		ObligationIDs: []string{subagentbatch.TeamObligationID("team-2")},
 	}))
-	scheduled, err := ReconcileParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}, Scheduler: scheduler}, "parent-1", "parent-1")
+	scheduled, err := NudgeParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}, Scheduler: scheduler}, "parent-1", "parent-1")
 	require.NoError(t, err)
-	require.False(t, scheduled, "a running team must not settle the parked turn")
+	require.Zero(t, scheduled, "a running team must not settle the parked turn")
 	require.Zero(t, pendingWakes())
 
 	// A missing team row is not evidence of completion.
@@ -115,9 +115,9 @@ func TestReconcileParkedSessionWithTeams(t *testing.T) {
 		RootScopeID:   "parent-1",
 		ObligationIDs: []string{subagentbatch.TeamObligationID("team-missing")},
 	}))
-	scheduled, err = ReconcileParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}, Scheduler: scheduler}, "parent-1", "parent-1")
+	scheduled, err = NudgeParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}, Scheduler: scheduler}, "parent-1", "parent-1")
 	require.NoError(t, err)
-	require.False(t, scheduled, "a missing team row must not settle the parked turn")
+	require.Zero(t, scheduled, "a missing team row must not settle the parked turn")
 	require.Zero(t, pendingWakes())
 
 	// An unwired team resolver keeps the conservative behavior.
@@ -127,15 +127,15 @@ func TestReconcileParkedSessionWithTeams(t *testing.T) {
 		RootScopeID:   "parent-1",
 		ObligationIDs: []string{subagentbatch.TeamObligationID("team-1")},
 	}))
-	scheduled, err = ReconcileParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{}, Scheduler: scheduler}, "parent-1", "parent-1")
+	scheduled, err = NudgeParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{}, Scheduler: scheduler}, "parent-1", "parent-1")
 	require.NoError(t, err)
-	require.False(t, scheduled, "nil team resolver must never clear a team obligation")
+	require.Zero(t, scheduled, "nil team resolver must never clear a team obligation")
 	require.Zero(t, pendingWakes())
 
 	// Terminal team ⇒ exactly one durable settlement wake for the parked turn.
-	scheduled, err = ReconcileParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}, Scheduler: scheduler}, "parent-1", "parent-1")
+	scheduled, err = NudgeParkedSession(ctx, SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}, Scheduler: scheduler}, "parent-1", "parent-1")
 	require.NoError(t, err)
-	require.True(t, scheduled, "a terminal team must arm the resume")
+	require.Greater(t, scheduled, 0, "a terminal team must arm the resume")
 	require.Zero(t, pendingWakes(), "settlement is projection-queued")
 	state, found, err := batches.GetTurnSuspension(ctx, "parent-1", "turn-team")
 	require.NoError(t, err)

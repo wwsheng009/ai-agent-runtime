@@ -1359,7 +1359,7 @@ func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, par
 		// action_required 时排），而结算谓词只在 run 结束跑：没有这一笔，
 		// "全部义务成功"的挂起 turn 会永久停放，与 subagent_spawn 的
 		// "auto-resumes it on the child's terminal event" 契约相悖。
-		_, settlementErr = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+		_, settlementErr = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
 			Batches:   c.handler.getSubagentBatchStore(),
 			Resolvers: c.handler.obligationResolvers(),
 		}, parentSessionID, rootScopeID)

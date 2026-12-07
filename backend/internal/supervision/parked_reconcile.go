@@ -46,22 +46,21 @@ func ReconcileParkedTurn(
 // suspension for one parent session and reconciles each record. Terminal
 // projectors, the post-park repair, and the periodic sweep therefore share one
 // action; only the trigger differs.
-func ReconcileParkedSession(
+func NudgeParkedSession(
 	ctx context.Context,
 	host SettledSweepHost,
 	parentSessionID, rootScopeID string,
-) (bool, error) {
+) (int, error) {
 	if host.Batches == nil {
-		return false, nil
+		return 0, nil
 	}
 	parentSessionID = strings.TrimSpace(parentSessionID)
 	if parentSessionID == "" {
-		return false, nil
+		return 0, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	host.RootScopeID = strings.TrimSpace(rootScopeID)
-	nudged, err := NudgeSession(ctx, host.resumeHost(), parentSessionID)
-	return nudged > 0, err
+	return NudgeSession(ctx, host.resumeHost(), parentSessionID)
 }

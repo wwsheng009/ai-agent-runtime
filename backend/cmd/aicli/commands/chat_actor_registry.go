@@ -1603,7 +1603,7 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 		// "auto-resumes it on the child's terminal event" 契约相悖。
 		// 结清判定以 durable 账本为准（ListTurnSuspensions + settle 谓词），
 		// 不依赖派生缓存；排出的 wake 由下面的 wakeSupervisedParent 立即排空。
-		_, settlementErr = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+		_, settlementErr = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
 			Batches:       r.Host.SubagentBatches,
 			Resolvers:     r.Host.obligationResolvers(),
 			PartialReport: r.Host.deliverPartialReport,

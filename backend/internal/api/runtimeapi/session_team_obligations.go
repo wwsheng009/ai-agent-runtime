@@ -110,7 +110,7 @@ func (h *Handler) maybeResumeTeamParkedTurn(ctx context.Context, event team.Team
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = supervision.ReconcileParkedSession(settleCtx, supervision.SettledSweepHost{
+	_, _ = supervision.NudgeParkedSession(settleCtx, supervision.SettledSweepHost{
 		Batches:   batches,
 		Resolvers: h.obligationResolvers(),
 	}, parentSessionID, rootScopeID)

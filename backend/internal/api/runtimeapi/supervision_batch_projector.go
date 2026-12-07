@@ -118,7 +118,7 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 		// run 边界结清——没有这笔结算 wake，父会话即使空闲也不会再起 run，
 		// 永久停在 "Waiting for subagents"。谓词只在全部义务终态时排 wake。
 		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+			_, _ = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
 				Batches:   h.getSubagentBatchStore(),
 				Resolvers: h.obligationResolvers(),
 			}, parentSessionID, rootScopeID)

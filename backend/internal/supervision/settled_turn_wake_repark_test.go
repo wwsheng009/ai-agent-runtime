@@ -39,9 +39,9 @@ func TestProjectionSettlementWakePerParkEpisode(t *testing.T) {
 			ObligationIDs: []string{subagentbatch.TeamObligationID("team-1")},
 			ParkedAt:      parkedAt,
 		}))
-		scheduled, reconcileErr := ReconcileParkedSession(ctx, host, "parent-1", "parent-1")
+		scheduled, reconcileErr := NudgeParkedSession(ctx, host, "parent-1", "parent-1")
 		require.NoError(t, reconcileErr)
-		require.True(t, scheduled)
+		require.Greater(t, scheduled, 0)
 		wakes, buildErr := BuildProjectionSettlementWakes(ctx, batches, "parent-1")
 		require.NoError(t, buildErr)
 		return wakes
@@ -74,9 +74,9 @@ func TestProjectionSettlementWakePerParkEpisode(t *testing.T) {
 		"a later park episode must not reuse the delivered identity of an earlier one")
 
 	// Same-episode replays stay idempotent.
-	scheduled, err := ReconcileParkedSession(ctx, host, "parent-1", "parent-1")
+	scheduled, err := NudgeParkedSession(ctx, host, "parent-1", "parent-1")
 	require.NoError(t, err)
-	require.True(t, scheduled)
+	require.Greater(t, scheduled, 0)
 	wakes, err = BuildProjectionSettlementWakes(ctx, batches, "parent-1")
 	require.NoError(t, err)
 	require.Len(t, wakes, 1, "same-episode replays stay idempotent")

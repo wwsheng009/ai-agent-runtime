@@ -125,7 +125,7 @@ func TestReconcileParkedTurnProjectionQueueSkipsWakeRow(t *testing.T) {
 	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
 }
 
-func TestReconcileParkedSession(t *testing.T) {
+func TestNudgeParkedSession(t *testing.T) {
 	ctx := context.Background()
 	batches := newAdmissionBatchStore(t, "reconcile-session-batches")
 	now := time.Now().UTC()
@@ -156,11 +156,11 @@ func TestReconcileParkedSession(t *testing.T) {
 	seed("batch-other-running", "sess-other", "turn-other-running", subagentbatch.BatchRunning)
 
 	store := newTestStore(t, "reconcile-session-supervision")
-	scheduled, err := ReconcileParkedSession(ctx, SettledSweepHost{
+	scheduled, err := NudgeParkedSession(ctx, SettledSweepHost{
 		Batches: batches,
 	}, "sess-session", "root-scope")
 	require.NoError(t, err)
-	require.True(t, scheduled)
+	require.Greater(t, scheduled, 0)
 
 	projection, ok := batches.(subagentbatch.BatchStore)
 	require.True(t, ok)
@@ -177,11 +177,11 @@ func TestReconcileParkedSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending, "settlement is projection-queued, not a wake row")
 
-	scheduled, err = ReconcileParkedSession(ctx, SettledSweepHost{
+	scheduled, err = NudgeParkedSession(ctx, SettledSweepHost{
 		Batches: batches,
 	}, "sess-other", "root-scope")
 	require.NoError(t, err)
-	require.False(t, scheduled, "a session with no terminal record schedules nothing")
+	require.Zero(t, scheduled, "a session with no terminal record schedules nothing")
 }
 
 func TestReconcileParkedTurnIsIdempotent(t *testing.T) {

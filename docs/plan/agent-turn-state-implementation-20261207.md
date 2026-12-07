@@ -363,7 +363,7 @@ else → status=parked, epoch=epoch+1, lease 清空
   - 行不存在 → no-op；
   - 返回 `NudgeResult{Found, Settled, Partial, Armed}`。
 - `parked_reconcile.go` 的 `ReconcileParkedTurn` 改为 `NudgeRecord` 薄适配器；
-- `NudgeSession` 提供 session 级入口，`ReconcileParkedSession` 复用它；
+- `NudgeSession` 提供 session 级入口；`NudgeParkedSession` 取代 `ReconcileParkedSession`，返回实际 Nudge 数量；
 - `RecoverExpired` 把过期 claim 收敛回 `wake_ready` 并立即 Nudge；
 - `ResumeInjector`：`Nudge` 可直接同 turn 注入（settlement 成功标记 submitted，partial 成功推进 watermark），注入失败保持 parked 且不回落 drain；宿主未接线时仍走 arm+drain；
 - CLI/API 宿主在 `DeliverResume` 可用时提供 `InjectResume`，结算/部分汇报优先走直接注入；测试/无 wake 宿主保持 nil，继续旧路径；

@@ -40,9 +40,9 @@ func TestProjectionSettlementWakeRetryEpochYieldsFreshIdentity(t *testing.T) {
 
 	arm := func() []WakePending {
 		require.NoError(t, batches.ParkTurnSuspension(ctx, record))
-		scheduled, reconcileErr := ReconcileParkedSession(ctx, host, sessionID, sessionID)
+		scheduled, reconcileErr := NudgeParkedSession(ctx, host, sessionID, sessionID)
 		require.NoError(t, reconcileErr)
-		require.True(t, scheduled)
+		require.Greater(t, scheduled, 0)
 		wakes, buildErr := BuildProjectionSettlementWakes(ctx, batches, sessionID)
 		require.NoError(t, buildErr)
 		return wakes
@@ -98,12 +98,12 @@ func TestProjectionSettlementScannerKeepsLegacyAndValidRecords(t *testing.T) {
 		ParkedAt:      now.Add(-time.Minute),
 	}))
 
-	scheduled, err := ReconcileParkedSession(ctx, SettledSweepHost{
+	scheduled, err := NudgeParkedSession(ctx, SettledSweepHost{
 		Batches:   batches,
 		Resolvers: subagentbatch.ObligationResolvers{Teams: teams},
 	}, sessionID, sessionID)
 	require.NoError(t, err)
-	require.True(t, scheduled)
+	require.Greater(t, scheduled, 0)
 
 	wakes, err := BuildProjectionSettlementWakes(ctx, batches, sessionID)
 	require.NoError(t, err)

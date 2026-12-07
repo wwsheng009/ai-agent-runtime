@@ -100,7 +100,7 @@ func TestAPIResumeAdmissionProjectsLateSuspensionOntoStaleRuntimeState(t *testin
 			require.NoError(t, handler.getSessionRuntimeStore().SaveState(ctx, state))
 
 			seedAPILateParkedSuspension(t, controller, parent.ID, child.ID, "turn-late-park", "ep-late-park")
-			_, err = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+			_, err = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
 				Batches:   handler.getSubagentBatchStore(),
 				Resolvers: handler.obligationResolvers(),
 			}, parent.ID, parent.ID)
@@ -200,7 +200,7 @@ func TestAPIRunnableFallsBackToDurableParkedSnapshot(t *testing.T) {
 	require.True(t, consumer.Runnable(ctx, parent.ID, parent.ID, ""),
 		"a durable parked snapshot must remain runnable without an in-process actor")
 
-	_, err = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+	_, err = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
 		Batches:   handler.getSubagentBatchStore(),
 		Resolvers: handler.obligationResolvers(),
 	}, parent.ID, parent.ID)
