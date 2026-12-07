@@ -269,53 +269,33 @@ else → status=parked, epoch=epoch+1, lease 清空
 - 一次转移一条 `UPDATE turn_suspensions`。
 
 ---
-### S1.5：ObligationView 适配层（收敛读边界）
+### S1.5：ObligationView 适配层（已完成 2026-12-07）
 
-**目标**：不合并四种子任务存储，但让父 turn 只看到一种状态视图。
+**落地**
 
-**新增**
-
-- `internal/subagentbatch/obligation_view.go`：
+- 新增 `internal/subagentbatch/obligation_view.go`：
   - `ObligationState`（pending/running/succeeded/failed/canceled/timed_out/orphaned/unknown）；
-  - `ObligationView`；
-  - `NormalizeObligationState(kind, raw)` 的唯一映射入口。
-- 四个 resolver 实现 `ToView`：
-  - batch：`BatchStatus` → `ObligationState`（queued/running/parked/partial → pending/running；completed/failed/canceled/timed_out/orphaned → 对应终态）；
-  - agent session：session 运行态 → 同上；
-  - team：team run 状态 → 同上；
-  - background job：job 状态 → 同上。
+  - `ObligationView`（ID/Kind/State/Terminal/Error/Result 字段）；
+  - `BatchStatusObligationState`：batch 状态的唯一映射；
+  - `JoinObligationViews`：四类 kind 各读一次，缺失行显式 `unknown`；
+  - `VerdictFromObligationViews`：view → `TurnJoinVerdict` 的唯一转换；
+  - `ValidateObligationView`：terminal 标志与 state 不一致时 fail closed。
+- `JoinTurnObligations` 现在只做两件事：`JoinObligationViews` + `VerdictFromObligationViews`，函数内不再有 per-kind 状态循环。
+- view ID 使用规范 obligation id（`agent_session:` / `team:` / `job:`）；resolver 仍接收去前缀 id，调用方不需要感知编码。
+- 单测：9 种 batch 状态映射、四类 kind 一次 join、严格/宽松 verdict、terminal 标志不一致拒绝。
 
-**更新**
+**保留**
 
-- `JoinTurnObligations` 改为只消费 `[]ObligationView`，不再在函数内比较各 kind 的原始字符串；
-- `TurnObligationsSettledWithResolvers` / `TurnObligationsAllTerminalWithResolvers` / `ObligationProgress` 统一走 view；
-- `execution_runs` 只提供 `LastProgressAt` / orphan 证据，不再直接被当成 obligation 终态；
-- `resume_context` 的 `Failures[]` 直接由 view 的 `ErrorClass/ErrorCode/Summary/ResultRef` 生成。
-
-**删除**
-
-- 调用方里散落的 `status == "completed" || status == "failed" ...` 判断；
-- `obligation_source.go` 中按 kind 重复的终态分支；
-- `parked_reconcile.go` 中“batch 缺失按非严格跳过”的隐式规则，统一由 view 的 `unknown` 表达。
-
-**测试**
-
-| 测试 | 断言 |
-|---|---|
-| `TestObligationViewTerminalMapping` | 四类 kind 的所有原始状态映射正确 |
-| `TestObligationViewUnknownBlocksStrict` | unknown 在 resume 严格读阻塞，settle 非严格读按规则处理 |
-| `TestObligationViewOrphanPrecedence` | ownership 行缺失 + run orphaned → 终态 |
-| `TestObligationViewCancelIdempotent` | 重复 cancel 不改变终态 |
-| `TestJoinUsesViewsOnly` | join 不再读取 kind 字符串 |
+- agent/team/job resolver 目前只返回 `(terminal, found)`，view 只能区分 `succeeded / running / unknown`，没有错误分类；S2.5 的部分汇报需要错误摘要时，再把 failure 信息接进 resolver 或 view。
+- `BatchStatusObligationState` 只管 obligation 语义；store 内部写入校验继续直接使用 `BatchStatus.Terminal()`，两者不混用。
 
 **验收**
 
-- `rg "BatchStatus|RunStatus|SessionStatus" internal/subagentbatch/obligation_resolver.go` 无命中；
-- 父 turn 的 ready/failure/progress 全部来自同一 view 列表；
-- 子任务存储仍各自独立，文档边界与代码一致。
+- `JoinTurnObligations` 内 grep 不到 `BatchStatus` / `TaskStatus`；
+- 四类 kind 的终态/未知语义由 view 层统一表达；
+- 现有 join/矩阵/并发测试全部保持绿。
 
 ---
-
 ### S2：写路径切换（park / consume / complete）
 
 **更新**

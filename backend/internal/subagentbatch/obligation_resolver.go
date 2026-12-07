@@ -89,110 +89,21 @@ func (v TurnJoinVerdict) AllTerminal(strict bool) bool {
 	return true
 }
 
-// JoinTurnObligations is the one obligation join. It reads every kind once and
-// returns a verdict; callers choose the strict or non-strict reading. This is
-// the only place allowed to translate a TurnSuspension into terminality.
+// JoinTurnObligations is the one obligation join. It reads every kind once
+// through JoinObligationViews and returns the verdict; callers choose the
+// strict or non-strict reading. This is the only place allowed to translate a
+// TurnSuspension into terminality.
 func JoinTurnObligations(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
 	resolvers ObligationResolvers,
 ) (TurnJoinVerdict, error) {
-	var verdict TurnJoinVerdict
-	if record == nil {
-		return verdict, nil
+	views, err := JoinObligationViews(ctx, store, record, resolvers)
+	if err != nil {
+		return TurnJoinVerdict{}, err
 	}
-	batchIDs := record.ObligationBatchIDs()
-	agentSessionIDs := record.ObligationAgentSessionIDs()
-	teamIDs := record.ObligationTeamIDs()
-	jobIDs := record.ObligationBackgroundJobIDs()
-	verdict.Total = len(batchIDs) + len(agentSessionIDs) + len(teamIDs) + len(jobIDs)
-
-	for _, batchID := range batchIDs {
-		if store == nil {
-			verdict.MissingBatch++
-			continue
-		}
-		batch, err := store.GetBatch(ctx, batchID)
-		if err != nil {
-			return verdict, err
-		}
-		if batch == nil {
-			verdict.MissingBatch++
-			continue
-		}
-		verdict.Known++
-		if batch.Status.Terminal() {
-			verdict.Terminal++
-		} else {
-			verdict.Pending++
-		}
-	}
-
-	for _, sessionID := range agentSessionIDs {
-		if resolvers.AgentSessions == nil {
-			verdict.Unresolved++
-			continue
-		}
-		terminal, found, err := resolvers.AgentSessions.AgentSessionTerminal(ctx, sessionID)
-		if err != nil {
-			return verdict, err
-		}
-		if !found {
-			verdict.Unresolved++
-			continue
-		}
-		verdict.Known++
-		if terminal {
-			verdict.Terminal++
-		} else {
-			verdict.Pending++
-		}
-	}
-
-	for _, teamID := range teamIDs {
-		if resolvers.Teams == nil {
-			verdict.Unresolved++
-			continue
-		}
-		terminal, found, err := resolvers.Teams.TeamTerminal(ctx, teamID)
-		if err != nil {
-			return verdict, err
-		}
-		if !found {
-			verdict.Unresolved++
-			continue
-		}
-		verdict.Known++
-		if terminal {
-			verdict.Terminal++
-		} else {
-			verdict.Pending++
-		}
-	}
-
-	for _, jobID := range jobIDs {
-		if resolvers.BackgroundJobs == nil {
-			verdict.Unresolved++
-			continue
-		}
-		terminal, found, err := resolvers.BackgroundJobs.BackgroundJobTerminal(ctx, jobID)
-		if err != nil {
-			return verdict, err
-		}
-		if !found {
-			verdict.Unresolved++
-			continue
-		}
-		verdict.Known++
-		if terminal {
-			verdict.Terminal++
-		} else {
-			verdict.Pending++
-		}
-	}
-
-	return verdict, nil
+	return VerdictFromObligationViews(views), nil
 }
 
 // TurnObligationsSettledWith is the child-session-only form of
