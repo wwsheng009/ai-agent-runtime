@@ -195,7 +195,7 @@ func (h *Handler) runSupervisionWaitFeedbackSweepOnce(ctx context.Context) (int,
 		if !h.supervisionProgressParentRunnable(ctx, parentSessionID) {
 			continue
 		}
-		ok, err := h.maybeScheduleWaitFeedbackWake(ctx, scheduler, parentSessionID, rootScopeID)
+		ok, err := false, error(nil)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
