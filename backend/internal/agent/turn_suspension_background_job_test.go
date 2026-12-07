@@ -55,9 +55,12 @@ func TestParkBackgroundJobObligationAndSettle(t *testing.T) {
 	resolver.terminal["job-1"] = true
 	loop.config.BackgroundJobObligations = resolver
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-merge")
-	_, ok, err = store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
+	done, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
 	require.NoError(t, err)
-	require.False(t, ok, "a terminal job must let the run-end settle pass clear the record")
+	require.True(t, ok, "a terminal job leaves an auditable done row")
+	require.Equal(t, subagentbatch.TurnStatusDone, done.Status)
+	require.True(t, done.ResultsConsumed, "a job-only obligation has no child result to consume")
+	require.False(t, done.CompletedAt.IsZero())
 }
 
 func TestParkBackgroundJobObligationsFromResultsHonorsPolicyAndStatus(t *testing.T) {

@@ -49,11 +49,19 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok,
 		"a terminal child obligation must stay parked until its result packet was consumed")
+	unconsumed, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-parked")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, subagentbatch.TurnStatusParked, unconsumed.Status)
+	require.Equal(t, 1, unconsumed.Attempt, "run-end spends one bounded retry")
 	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-parked")
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-parked")
-	_, ok, err = store.GetTurnSuspension(ctx, "sess-1", "turn-parked")
+	settled, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-parked")
 	require.NoError(t, err)
-	require.False(t, ok, "consumed terminal obligations must clear the parked record")
+	require.True(t, ok, "a completed turn must keep its durable audit row")
+	require.Equal(t, subagentbatch.TurnStatusDone, settled.Status)
+	require.True(t, settled.ResultsConsumed)
+	require.False(t, settled.CompletedAt.IsZero(), "run-end completion records completed_at")
 
 	// The run ctx is routinely canceled on this path (ESC / deadline / step
 	// limit), so the clear must still land through the detached-context fallback.
@@ -63,9 +71,10 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	loop.settleParkedTurnOnRunEnd(canceledCtx, "sess-1", "turn-canceled-ctx")
-	_, ok, err = store.GetTurnSuspension(ctx, "sess-1", "turn-canceled-ctx")
+	canceled, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-canceled-ctx")
 	require.NoError(t, err)
-	require.False(t, ok, "a canceled run ctx must not block the settle clear")
+	require.True(t, ok, "a canceled run ctx must not block the done transition")
+	require.Equal(t, subagentbatch.TurnStatusDone, canceled.Status)
 
 	// Unresolvable state is a no-op: no record, no session id, no coordinator.
 	// 孤儿记录自愈：义务已全终态的历史挂起记录，在任意 run 边界一并结清；
@@ -77,12 +86,14 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	seedAgentSettleBatch(t, store, "batch-live", subagentbatch.BatchRunning)
 
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-live")
-	_, stale, err := store.GetTurnSuspension(ctx, "sess-1", "turn-stale")
+	staleRecord, stale, err := store.GetTurnSuspension(ctx, "sess-1", "turn-stale")
 	require.NoError(t, err)
-	require.False(t, stale, "a terminal orphan record must be swept at any run boundary")
-	_, live, err := store.GetTurnSuspension(ctx, "sess-1", "turn-live")
+	require.True(t, stale, "a terminal orphan record must still be auditable")
+	require.Equal(t, subagentbatch.TurnStatusDone, staleRecord.Status)
+	liveRecord, live, err := store.GetTurnSuspension(ctx, "sess-1", "turn-live")
 	require.NoError(t, err)
 	require.True(t, live, "a still-running obligation keeps its record")
+	require.Equal(t, subagentbatch.TurnStatusParked, liveRecord.Status)
 
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-unknown")
 	loop.settleParkedTurnOnRunEnd(ctx, "", "turn-parked")
@@ -152,7 +163,7 @@ func parkAgentSettleTurn(t *testing.T, store subagentbatch.BatchStore, turnID, b
 		EpisodeID:     "ep-settle",
 		SessionID:     "sess-1",
 		RootScopeID:   "sess-1",
-		ObligationIDs: []string{batchID, "task-1"},
+		ObligationIDs: []string{batchID},
 	}))
 }
 

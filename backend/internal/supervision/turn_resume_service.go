@@ -232,6 +232,9 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	if record.Status != "" && record.Status != subagentbatch.TurnStatusParked {
 		return result, nil
 	}
+	if record.ResultsRetryExhausted() {
+		return result, nil
+	}
 	views, err := subagentbatch.JoinObligationViews(ctx, s.Host.Batches, record, s.Host.Resolvers)
 	if err != nil {
 		return result, err
@@ -339,9 +342,11 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	return result, nil
 }
 
-// Complete applies the single terminal decision: done only when the join is
-// ready and the parent has consumed the results; otherwise advance the epoch
-// and return the turn to parked.
+// Complete applies the single terminal decision. A strict-ready turn is done
+// when it has no result-bearing obligation (trivially consumed) or its results
+// are consumed. An unconsumed result-bearing segment spends one bounded retry
+// and is reparked with epoch+1; at the ceiling it stays parked and Nudge/Sweep
+// deliberately skip it.
 func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID string, expectedEpoch int) (subagentbatch.TurnCompletion, error) {
 	var completion subagentbatch.TurnCompletion
 	if s == nil || s.Host.Batches == nil {
@@ -371,10 +376,51 @@ func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID stri
 		return completion, err
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
-	if verdict.AllTerminal(true) && record.ResultsConsumed {
-		return store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
+	ready := verdict.AllTerminal(true)
+	trivialResults := !record.HasChildResults()
+	if ready && (trivialResults || record.ResultsConsumed) {
+		// A turn whose obligations cannot produce child results has nothing to
+		// consume; persist that decision here instead of making callers guess.
+		if trivialResults && !record.ResultsConsumed {
+			if _, err := store.MarkResultsConsumed(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC()); err != nil {
+				return completion, err
+			}
+		}
+		completion, err = store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), true, time.Now().UTC())
+		return completion, err
 	}
-	return store.ReParkTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
+	// The durable retry budget is spent only for result-bearing obligations
+	// whose packet has not been consumed. It is bounded and never resets the
+	// attempt counter, so a missing consumer cannot loop forever.
+	if record.ResultsRetryExhausted() && record.Status == subagentbatch.TurnStatusParked {
+		completion.Status = record.Status
+		completion.ResultsConsumed = record.ResultsConsumed
+		completion.CompletedAt = record.CompletedAt
+		completion.Epoch = record.Epoch
+		completion.Attempt = record.Attempt
+		return completion, nil
+	}
+	retryBumped := false
+	if record.HasChildResults() && !record.ResultsConsumed && record.Attempt < subagentbatch.MaxUnconsumedSettlementRetries {
+		if retryStore, ok := s.Host.Batches.(subagentbatch.TurnSuspensionRetryStore); ok && retryStore != nil {
+			applied, retryErr := retryStore.BumpUnconsumedSettlementRetry(
+				ctx,
+				record.SessionID,
+				record.TurnID,
+				record.EpisodeID,
+				record.ParkedAt,
+				record.Version,
+				subagentbatch.MaxUnconsumedSettlementRetries,
+			)
+			if retryErr != nil {
+				return completion, retryErr
+			}
+			retryBumped = applied
+		}
+	}
+	completion, err = store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), false, time.Now().UTC())
+	completion.RetryBumped = retryBumped
+	return completion, err
 }
 
 // SweepOutcome reports one parked-turn maintenance pass.

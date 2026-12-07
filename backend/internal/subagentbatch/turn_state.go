@@ -53,8 +53,8 @@ type TurnStateStore interface {
 	MarkTurnRunning(ctx context.Context, sessionID, turnID, owner string, now time.Time) (bool, error)
 	// ReleaseTurnLease is delivering -> parked for the lease owner.
 	ReleaseTurnLease(ctx context.Context, sessionID, turnID, owner string, now time.Time) (bool, error)
-	// CompleteTurn is the single running -> done / parked+epoch+1 write.
-	CompleteTurn(ctx context.Context, sessionID, turnID string, expectedEpoch int64, now time.Time) (TurnCompletion, error)
+	// CompleteTurn is the single done / parked+epoch+1 write (explicit done bit).
+	CompleteTurn(ctx context.Context, sessionID, turnID string, expectedEpoch int64, done bool, now time.Time) (TurnCompletion, error)
 	AppendObligation(ctx context.Context, sessionID, turnID, obligationID string, policy FinalizationPolicy, expectedVersion int64) (bool, error)
 	MarkResultsConsumed(ctx context.Context, sessionID, turnID string, expectedEpoch int64, now time.Time) (bool, error)
 	MarkPartialReportDelivered(ctx context.Context, sessionID, turnID string, expectedVersion int64, deltaIDs []string, now time.Time) (bool, error)
@@ -63,9 +63,6 @@ type TurnStateStore interface {
 	ListTurns(ctx context.Context, limit int) ([]TurnStateView, error)
 	GetTurnClaim(ctx context.Context, claimKey string) (*TurnStateView, bool, error)
 	RenewTurnLease(ctx context.Context, sessionID, turnID, owner string, until time.Time) (bool, error)
-	// ReParkTurn is the epoch-advancing fallback used by Complete when the join
-	// is not both ready and results-consumed.
-	ReParkTurn(ctx context.Context, sessionID, turnID string, expectedEpoch int64, now time.Time) (TurnCompletion, error)
 }
 
 func (s *sqliteBatchStore) upsertTurnState(ctx context.Context, record *TurnSuspension, status TurnStatus) error {
@@ -224,11 +221,16 @@ func turnStateAffected(result sql.Result, transition string) (bool, error) {
 }
 
 // TurnCompletion is the outcome of one CompleteTurn transition.
+// TurnCompletion reports the durable result of one Complete decision.
+// RetryBumped is true only when this call spent one bounded unconsumed-result
+// retry; the loop uses it to project the retry (and the one exhaustion edge).
 type TurnCompletion struct {
 	Status          TurnStatus
 	ResultsConsumed bool
 	CompletedAt     time.Time
 	Epoch           int
+	Attempt         int
+	RetryBumped     bool
 }
 
 // GetTurn loads the aggregate row by identity.
@@ -387,13 +389,15 @@ WHERE session_id = ? AND turn_id = ? AND status = ? AND lease_owner = ?`,
 	return turnStateAffected(result, "released")
 }
 
-// CompleteTurn performs the running -> done or running -> parked+epoch+1 write.
-// Readiness is decided by the service's join before this call; this method is
-// the single durable transition and re-checks the expected epoch.
+// CompleteTurn performs the single running/delivering/parked -> done or
+// -> parked+epoch+1 write. The caller decides done from the strict join and
+// the consumed gate; this method re-checks only the expected epoch and never
+// infers completion from results_consumed.
 func (s *sqliteBatchStore) CompleteTurn(
 	ctx context.Context,
 	sessionID, turnID string,
 	expectedEpoch int64,
+	done bool,
 	now time.Time,
 ) (TurnCompletion, error) {
 	var completion TurnCompletion
@@ -406,17 +410,26 @@ func (s *sqliteBatchStore) CompleteTurn(
 	if err != nil {
 		return completion, err
 	}
-	result, err := db.ExecContext(ctx, `
+	status := string(TurnStatusParked)
+	completedAt := any(nil)
+	epochExpr := "epoch + 1"
+	if done {
+		status = string(TurnStatusDone)
+		completedAt = formatBatchTime(now)
+		epochExpr = "epoch"
+	}
+	result, err := db.ExecContext(ctx, fmt.Sprintf(`
 UPDATE turn_suspensions
-SET status = CASE WHEN results_consumed = 1 THEN ? ELSE ? END,
-	completed_at = CASE WHEN results_consumed = 1 THEN ? ELSE completed_at END,
-	epoch = CASE WHEN results_consumed = 1 THEN epoch ELSE epoch + 1 END,
+SET status = ?,
+	results_consumed = CASE WHEN ? THEN 1 ELSE results_consumed END,
+	completed_at = ?,
+	epoch = %s,
 	lease_owner = '', lease_until = NULL,
 	version = version + 1, updated_at = ?
-WHERE session_id = ? AND turn_id = ? AND epoch = ? AND status IN (?, ?)`,
-		string(TurnStatusDone), string(TurnStatusParked), formatBatchTime(now),
-		formatBatchTime(now), sessionID, turnID, expectedEpoch,
-		string(TurnStatusRunning), string(TurnStatusDelivering))
+WHERE session_id = ? AND turn_id = ? AND epoch = ? AND status IN (?, ?, ?)`, epochExpr),
+		status, done, completedAt, formatBatchTime(now),
+		sessionID, turnID, expectedEpoch,
+		string(TurnStatusRunning), string(TurnStatusDelivering), string(TurnStatusParked))
 	if err != nil {
 		return completion, fmt.Errorf("subagentbatch: complete turn: %w", err)
 	}
@@ -438,6 +451,7 @@ WHERE session_id = ? AND turn_id = ? AND epoch = ? AND status IN (?, ?)`,
 	completion.ResultsConsumed = record.ResultsConsumed
 	completion.CompletedAt = record.CompletedAt
 	completion.Epoch = record.Epoch
+	completion.Attempt = record.Attempt
 	return completion, nil
 }
 
@@ -467,49 +481,6 @@ func (s *sqliteBatchStore) AppendObligation(
 		return true, nil
 	}
 	return s.ParkTurnSuspensionIfMatch(ctx, record)
-}
-
-// ReParkTurn advances the epoch and returns the turn to parked.
-func (s *sqliteBatchStore) ReParkTurn(ctx context.Context, sessionID, turnID string, expectedEpoch int64, now time.Time) (TurnCompletion, error) {
-	var completion TurnCompletion
-	sessionID = strings.TrimSpace(sessionID)
-	turnID = strings.TrimSpace(turnID)
-	if s == nil || sessionID == "" || turnID == "" {
-		return completion, nil
-	}
-	db, err := s.dbc(ctx)
-	if err != nil {
-		return completion, err
-	}
-	result, err := db.ExecContext(ctx, `
-UPDATE turn_suspensions
-SET status = ?, epoch = epoch + 1, attempt = 0, results_consumed = 0,
-	lease_owner = '', lease_until = NULL,
-	version = version + 1, updated_at = ?
-WHERE session_id = ? AND turn_id = ? AND epoch = ?`,
-		string(TurnStatusParked), formatBatchTime(now), sessionID, turnID, expectedEpoch)
-	if err != nil {
-		return completion, fmt.Errorf("subagentbatch: repark turn: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return completion, fmt.Errorf("subagentbatch: inspect turn repark: %w", err)
-	}
-	if affected != 1 {
-		return completion, nil
-	}
-	record, found, err := s.GetTurnSuspension(ctx, sessionID, turnID)
-	if err != nil {
-		return completion, err
-	}
-	if !found || record == nil {
-		return completion, nil
-	}
-	completion.Status = record.Status
-	completion.ResultsConsumed = record.ResultsConsumed
-	completion.CompletedAt = record.CompletedAt
-	completion.Epoch = record.Epoch
-	return completion, nil
 }
 
 // MarkResultsConsumed sets the durable receipt for one epoch without changing status.

@@ -73,12 +73,12 @@ func TestTurnStateReparkEpoch(t *testing.T) {
 	_, err = store.MarkTurnRunning(ctx, "sess-epoch", "turn-epoch", "owner-old", now)
 	require.NoError(t, err)
 
-	reparked, err := store.CompleteTurn(ctx, "sess-epoch", "turn-epoch", 0, now)
+	reparked, err := store.CompleteTurn(ctx, "sess-epoch", "turn-epoch", 0, false, now)
 	require.NoError(t, err)
 	require.Equal(t, TurnStatusParked, reparked.Status)
 	require.Equal(t, 1, reparked.Epoch)
 
-	old, err := store.CompleteTurn(ctx, "sess-epoch", "turn-epoch", 0, now)
+	old, err := store.CompleteTurn(ctx, "sess-epoch", "turn-epoch", 0, false, now)
 	require.NoError(t, err)
 	require.Empty(t, old.Status, "an old epoch must not complete the new epoch")
 
@@ -95,7 +95,7 @@ func TestTurnStateReparkEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, consumed)
 
-	fresh, err := store.CompleteTurn(ctx, "sess-epoch", "turn-epoch", 1, now)
+	fresh, err := store.CompleteTurn(ctx, "sess-epoch", "turn-epoch", 1, true, now)
 	require.NoError(t, err)
 	require.Equal(t, TurnStatusDone, fresh.Status)
 	require.True(t, fresh.ResultsConsumed)
@@ -119,7 +119,7 @@ func TestTurnStateResultsNotConsumed(t *testing.T) {
 	_, err = store.MarkTurnRunning(ctx, "sess-results", "turn-results", "owner-results", now)
 	require.NoError(t, err)
 
-	completion, err := store.CompleteTurn(ctx, "sess-results", "turn-results", 0, now)
+	completion, err := store.CompleteTurn(ctx, "sess-results", "turn-results", 0, false, now)
 	require.NoError(t, err)
 	require.Equal(t, TurnStatusParked, completion.Status)
 	require.False(t, completion.ResultsConsumed)

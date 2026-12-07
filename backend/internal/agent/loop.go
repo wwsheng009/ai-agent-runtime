@@ -43,6 +43,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerhealth"
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
+	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/tokenestimate"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -9414,13 +9415,12 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 	})
 }
 
-// settleParkedTurnOnRunEnd is the clear half of the §6.12 parked-turn lifecycle:
-// once every obligation batch of the parked turn reached a terminal state, the
-// turn is over and the durable record must go — otherwise nextTurnID keeps
-// reusing the parked turn_id forever (EC-E1 "turn 永不结束"). Ownership stays
-// with the dispatcher (the chat actor deliberately never clears the record), so
-// the check runs at the run boundary, where this loop still knows both the
-// session and the turn id.
+// settleParkedTurnOnRunEnd is the completion half of the §6.12 parked-turn
+// lifecycle: once every obligation of the parked turn reached a terminal state,
+// TurnResumeService.Complete writes done (keeping the row for audit) or advances
+// and reparts an unconsumed result segment. Ownership stays with the dispatcher
+// (the chat actor never completes the record), so the check runs at the run
+// boundary, where this loop still knows both the session and the turn id.
 //
 // 结清范围是本会话的**全部**挂起记录：当前 turn 的记录先结清（常见路径），
 // 随后扫掉义务已全终态的历史孤儿记录。孤儿记录来自「最后一次唤醒丢失、成功
@@ -9428,9 +9428,9 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 // 账户一直渲染 "Waiting for subagents"（真机 2026-10-10：7 个批次全部成功，
 // 记录停滞 6 小时）。
 //
-// A failure here must never fail the run: this is a bookkeeping clear, so a read
-// error or an unsettled record simply keeps the record for the next turn
-// boundary, and only a failed clear is projected as an I9 degradation.
+// A failure here must never fail the run: this is a bookkeeping transition, so a
+// read error or an unsettled record simply keeps the record for the next turn
+// boundary, and only a failed transition is projected as an I9 degradation.
 func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, turnID string) {
 	if loop == nil || loop.agent == nil {
 		return
@@ -9480,73 +9480,29 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 		if err != nil || !settled {
 			continue
 		}
-		outcome, supported, settleErr := subagentbatch.SettleTurnSuspensionIfSupported(
-			settleCtx,
-			store,
-			record,
-			subagentbatch.MaxUnconsumedSettlementRetries,
-		)
-		if supported {
-			if settleErr != nil {
-				loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state settle failed: "+settleErr.Error())
-				continue
-			}
-			switch outcome {
-			case subagentbatch.TurnSettlementStale, subagentbatch.TurnSettlementRetryExhausted:
-				// A concurrent append/receipt or the intentional retry ceiling
-				// leaves the record untouched. A newer segment owns its own wake.
-				continue
-			case subagentbatch.TurnSettlementRetryBumped:
+		service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
+			Batches:   store,
+			Resolvers: resolvers,
+		}}
+		completion, settleErr := service.Complete(settleCtx, record.SessionID, record.TurnID, record.Epoch)
+		if settleErr != nil {
+			loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state settle failed: "+settleErr.Error())
+			continue
+		}
+		switch completion.Status {
+		case subagentbatch.TurnStatusDone:
+			loop.emitParkedTurnSettled(sessionID, record)
+		case subagentbatch.TurnStatusParked:
+			// An unconsumed result-bearing segment spends one bounded retry and
+			// leaves the row parked for another resume. A stale snapshot or the
+			// retry ceiling stays silent; only a spent retry is projected.
+			if completion.RetryBumped {
 				loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
-				continue
-			case subagentbatch.TurnSettlementCleared:
-				loop.emitParkedTurnSettled(sessionID, record)
-				continue
-			default:
-				loop.agent.reportSuspensionDegraded(settleCtx, sessionID,
-					"parked-state settle returned unknown outcome: "+string(outcome))
-				continue
 			}
-		}
-		// Child results are only safe to discard after the parent has actually
-		// received them. Keeping the record parked forces another resume episode
-		// (the wake/mailbox remains durable) instead of finalizing with an unread
-		// SynthesisPacket.
-		if record.HasChildResults() && !record.ResultsConsumed {
-			// A delivered settlement wake suppresses the same notify key forever.
-			// Advance the bounded retry epoch so an unconsumed terminal result can
-			// schedule a fresh resume instead of leaving the session parked
-			// indefinitely. The SQL CAS is identity-fenced and bounded; at the
-			// retry ceiling the turn stays parked for explicit user recovery.
-			if retryStore, ok := store.(subagentbatch.TurnSuspensionRetryStore); ok && retryStore != nil {
-				applied, retryErr := retryStore.BumpUnconsumedSettlementRetry(
-					settleCtx,
-					record.SessionID,
-					record.TurnID,
-					record.EpisodeID,
-					record.ParkedAt,
-					record.Version,
-					subagentbatch.MaxUnconsumedSettlementRetries,
-				)
-				if retryErr != nil {
-					loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state retry bump failed: "+retryErr.Error())
-				} else if applied {
-					loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
-				}
-			}
-			continue
-		}
-		cleared, err := subagentbatch.ClearTurnSuspensionIfMatch(settleCtx, store, record)
-		if err != nil {
-			loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state clear failed: "+err.Error())
-			continue
-		}
-		if !cleared {
+		default:
 			loop.agent.reportSuspensionDegraded(settleCtx, sessionID,
-				"parked-state clear skipped: suspension identity changed before settlement")
-			continue
+				"parked-state settle returned unknown status: "+string(completion.Status))
 		}
-		loop.emitParkedTurnSettled(sessionID, record)
 	}
 }
 
@@ -9640,7 +9596,10 @@ func (loop *ReActLoop) turnStillParked(ctx context.Context, sessionID, turnID st
 		// TurnParked=true and keeps the logical turn open.
 		return true
 	}
-	return ok && record != nil
+	if !ok || record == nil {
+		return false
+	}
+	return record.Status != subagentbatch.TurnStatusDone
 }
 
 // startBackgroundSubagentBatch persists a background batch and launches its

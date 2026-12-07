@@ -34,7 +34,6 @@ type sqliteBatchStore struct {
 
 var _ BatchStore = (*sqliteBatchStore)(nil)
 var _ TurnResultsConsumptionCASStore = (*sqliteBatchStore)(nil)
-var _ TurnSuspensionSettlementStore = (*sqliteBatchStore)(nil)
 
 var batchMigrations = []migrate.Migration{
 	{

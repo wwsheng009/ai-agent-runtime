@@ -139,9 +139,9 @@ func TestSettleParkedTurnAnnouncesResumeClosure(t *testing.T) {
 	require.Equal(t, true, event.Payload["child_results_available"])
 	require.Equal(t, true, event.Payload["results_consumed"])
 	require.Equal(t, true, event.Payload["settled"])
-	require.Equal(t, 2, event.Payload["obligation_count"])
+	require.Equal(t, 1, event.Payload["obligation_count"])
 
-	// 记录已清：再次调用不得重复播报，也不得把别家 turn 的结清算到这里。
+	// 记录已 done：再次调用不得重复播报，也不得把别家 turn 的结清算到这里。
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-settle-announce")
 	require.Len(t, resumed, 1)
 }

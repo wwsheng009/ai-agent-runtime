@@ -51,6 +51,8 @@ func TestNudgeStrictJoinBlocksMissingBatch(t *testing.T) {
 	require.NotEqual(t, subagentbatch.TurnStatusDone, completion.Status,
 		"a missing batch must not complete the turn")
 	require.Equal(t, subagentbatch.TurnStatusParked, completion.Status)
+	require.True(t, completion.ResultsConsumed,
+		"a repark must preserve the already-consumed receipt bit")
 }
 
 // TestNudgeInjectedPartialHonorsCadence pins the production inject path to the

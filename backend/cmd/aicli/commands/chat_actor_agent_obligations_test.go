@@ -526,7 +526,7 @@ func TestLocalSubagentBatchProjectorSchedulesSettledWake(t *testing.T) {
 		TurnID:        "turn-settled-batch",
 		SessionID:     "root-session",
 		RootScopeID:   "root-session",
-		ObligationIDs: []string{"batch-settled-ok", "task-1"},
+		ObligationIDs: []string{"batch-settled-ok"},
 		ParkedAt:      now,
 	}))
 

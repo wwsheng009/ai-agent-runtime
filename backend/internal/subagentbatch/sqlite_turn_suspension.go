@@ -291,8 +291,8 @@ SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	results_consumed, attempt, version,
 	status, lease_owner, lease_until, resumed_at, completed_at, next_attempt_at,
 	report_seq, last_report_at, reported_obligation_ids_json
-FROM turn_suspensions WHERE session_id = ?
-ORDER BY parked_at DESC, turn_id ASC`, sessionID)
+FROM turn_suspensions WHERE session_id = ? AND status <> ?
+ORDER BY parked_at DESC, turn_id ASC`, sessionID, string(TurnStatusDone))
 	if err != nil {
 		return nil, fmt.Errorf("subagentbatch: list turn suspensions: %w", err)
 	}
@@ -549,92 +549,6 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 // obligation set terminal; this method only ensures that the durable row still
 // represents that same snapshot before deciding between another bounded retry
 // and clearing the turn.
-func (s *sqliteBatchStore) SettleTurnSuspension(
-	ctx context.Context,
-	record *TurnSuspension,
-	maxRetries int,
-) (TurnSettlementOutcome, error) {
-	if record == nil {
-		return TurnSettlementStale, nil
-	}
-	sessionID := strings.TrimSpace(record.SessionID)
-	turnID := strings.TrimSpace(record.TurnID)
-	episodeID := strings.TrimSpace(record.EpisodeID)
-	if sessionID == "" || turnID == "" || record.ParkedAt.IsZero() ||
-		record.Version <= 0 || record.Epoch < 0 {
-		return TurnSettlementStale, nil
-	}
-	if maxRetries <= 0 {
-		maxRetries = MaxUnconsumedSettlementRetries
-	}
-	if record.HasChildResults() && !record.ResultsConsumed {
-		if record.Attempt >= maxRetries {
-			// Verify the snapshot is still current before reporting exhaustion;
-			// a newer segment may already have reset the budget.
-			db, err := s.dbc(ctx)
-			if err != nil {
-				return TurnSettlementStale, err
-			}
-			var one int
-			err = db.QueryRowContext(ctx, `
-SELECT 1 FROM turn_suspensions
-WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
-  AND version = ? AND results_consumed = 0 AND attempt >= ?`,
-				sessionID, turnID, episodeID, record.ParkedAt.UTC().Format(time.RFC3339Nano),
-				record.Version, maxRetries,
-			).Scan(&one)
-			if err == sql.ErrNoRows {
-				return TurnSettlementStale, nil
-			}
-			if err != nil {
-				return TurnSettlementStale, fmt.Errorf("subagentbatch: verify retry exhaustion: %w", err)
-			}
-			return TurnSettlementRetryExhausted, nil
-		}
-		applied, err := s.BumpUnconsumedSettlementRetry(
-			ctx,
-			sessionID,
-			turnID,
-			episodeID,
-			record.ParkedAt,
-			record.Version,
-			maxRetries,
-		)
-		if err != nil {
-			return TurnSettlementStale, err
-		}
-		if !applied {
-			return TurnSettlementStale, nil
-		}
-		return TurnSettlementRetryBumped, nil
-	}
-
-	db, err := s.dbc(ctx)
-	if err != nil {
-		return TurnSettlementStale, err
-	}
-	result, err := db.ExecContext(ctx, `
-DELETE FROM turn_suspensions
-WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
-  AND epoch = ? AND version = ?`,
-		sessionID, turnID, episodeID, record.ParkedAt.UTC().Format(time.RFC3339Nano),
-		record.Epoch, record.Version)
-	if err != nil {
-		return TurnSettlementStale, fmt.Errorf("subagentbatch: settle turn suspension clear: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return TurnSettlementStale, fmt.Errorf("subagentbatch: inspect settled turn clear: %w", err)
-	}
-	if affected == 1 {
-		if err := s.deleteTurnState(ctx, sessionID, turnID); err != nil {
-			return TurnSettlementStale, err
-		}
-		return TurnSettlementCleared, nil
-	}
-	return TurnSettlementStale, nil
-}
-
 // MarkTurnResultsConsumedIfMatch closes the synthesis gate only for the exact
 // suspension snapshot that delivered the result packet. In particular, a
 // delayed receipt from an older episode or settlement segment cannot mark a
