@@ -411,49 +411,30 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 ---
 
-### S5：删除旧机制与表
+### S5：删除 wake 核心（进行中 2026-12-07）
 
-**删除文件**
+**已完成**
 
-| 文件 | 原因 |
-|---|---|
-| `internal/supervision/wake_consumer.go` | 投递核心，被 `Nudge` 取代 |
-| `internal/supervision/wake_scheduler.go` | 队列/预算/租约，整体删除 |
-| `internal/supervision/wake_delivery.go` | delivery 状态 |
-| `internal/supervision/wake_claim_renewal.go` | wake 租约续期 |
-| `internal/supervision/wake_budget.go` | 预算表逻辑 |
-| `internal/supervision/wake_root_digest.go` | root digest 聚合，不再需要 |
-| `internal/supervision/resume_admission.go` | claim/recovery 入口 |
-| `internal/supervision/sqlite_resume_metrics.go` | 消费指标 |
-| `internal/supervision/resume_cohort.go` | 评估：若只服务 admission，删除 |
+- CLI/API 结算、部分汇报、critical 完成、batch 终态、approval、background job、execution supervisor 全部支持直接 Nudge/注入；
+- supervisor/approval/job 投影新增 `WithDelivery` 变体，未命中挂起 turn 时保留 scheduler 回退；
+- transient settlement wake、wait-feedback 调度器、manual wake HTTP 端点、results-consumption retry wake 已删除；
+- progress check 改为直接草拟汇报 turn；
+- supervision schema v14：通知增加 `notified_at/notified_seq` 与 `SweepCriticalNotifications`，为无 wake 表的重试提供持久化依据。
 
-**删除类型/接口**
+**剩余（阻塞删表）**
 
-- `WakePending`、`WakeRequest`、`WakeResult`、`WakeFilter`
-- `WakeDelivered`、`WakeClaim*`
-- `ResumeClaim`、`ResumeClaimState`、`ResumeAdmissionService`
-- `ParkedTurnState`、`ParkedTurnStateRecord`、`ParkedTurnStateStore`
+- 把 critical 通知扫描接入 CLI/API 周期（需按 parent 聚合挂起 turn）；
+- 删除四个投影回退分支中的 `ScheduleWake`；
+- 删除 `WakeConsumer`/`WakeScheduler` 与 `supervision_wake_pending / supervision_wake_claims / supervision_wake_delivered`；
+- 重写 wake 相关测试与 drain/audit 端点。
 
-**删除表**
+**验收（未达）**
 
-- `parked_turn_states`
-- `supervision_wake_pending`
-- `supervision_wake_delivered`
-- `supervision_wake_claims`
-
-**测试删除**
-
-- `wake_*_test.go`、`resume_admission_test.go`、`settled_*_test.go`、`parked_turn_*_test.go`
-- CLI/API 中只验证 wake 行/预算/claim 的测试
-
-**验收**
-
-- `rg -n "wake_pending|wake_delivered|ParkedTurnState|ResumeClaim|WakeConsumer|WakeScheduler" backend` 只命中迁移 SQL 与文档；
-- 四张表不存在；
-- 全量测试绿。
+- 生产代码不再引用 `WakeScheduler/WakeConsumer`；
+- 三张 wake 表已 DROP；
+- 相关测试与 vet 绿。
 
 ---
-
 ### S6：通知与指标收尾
 
 **更新**
