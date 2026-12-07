@@ -69,6 +69,13 @@ type TurnResumeService struct {
 	Host TurnResumeHost
 }
 
+func partialReportConfigOrDefault(cfg PartialReportConfig) PartialReportConfig {
+	if cfg.Debounce == 0 && cfg.MinGap == 0 && cfg.MaxPerEpoch == 0 && cfg.FallbackInterval == 0 {
+		return DefaultPartialReportConfig()
+	}
+	return cfg
+}
+
 // NudgeParentParked nudges every parked turn of a parent and reports whether any
 // resume was actually delivered (settlement injection or progress report). It is
 // the notification-retry entry: a busy parent leaves the notice undelivered for
@@ -230,10 +237,16 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, err
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
-	if !verdict.AllTerminal(false) {
+	if !verdict.AllTerminal(true) {
 		if s.Host.InjectResume != nil && (s.Host.Runnable == nil || s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "")) {
 			delta := subagentbatch.NewlyTerminalObligations(views, record.ReportedObligationIDs)
 			if len(delta) == 0 {
+				return result, nil
+			}
+			// The injected path is the production path, so it must apply the same
+			// documented cadence as the sink path: failures immediate, successful
+			// deltas debounced/coalesced, bounded per epoch.
+			if due, _ := subagentbatch.PartialReportDue(record, delta, time.Now().UTC(), partialReportConfigOrDefault(s.Host.PartialReportConfig)); !due {
 				return result, nil
 			}
 			if err := s.Host.InjectResume(ctx, ResumeDelivery{
@@ -260,10 +273,8 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		if s.Host.PartialReport == nil {
 			return result, nil
 		}
-		cfg := s.Host.PartialReportConfig
-		if cfg.Debounce == 0 && cfg.MinGap == 0 && cfg.MaxPerEpoch == 0 && cfg.FallbackInterval == 0 {
-			cfg = DefaultPartialReportConfig()
-		}
+		cfg := partialReportConfigOrDefault(s.Host.PartialReportConfig)
+
 		delivered, reportErr := ReportParkedTurn(
 			ctx, s.Host.Batches, record, s.Host.Resolvers,
 			time.Now().UTC(), cfg, s.Host.PartialReport,
@@ -360,7 +371,7 @@ func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID stri
 		return completion, err
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
-	if verdict.AllTerminal(false) && record.ResultsConsumed {
+	if verdict.AllTerminal(true) && record.ResultsConsumed {
 		return store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
 	}
 	return store.ReParkTurn(ctx, sessionID, turnID, int64(expectedEpoch), time.Now().UTC())
