@@ -542,34 +542,7 @@ func runChatDebugSupervisionTurnState(ctx context.Context, session *ChatSession)
 	}
 	if host.Supervision != nil && host.Supervision.Store != nil {
 		rootScopeID := host.localBackgroundJobRootScope(sessionID)
-		pending, pendingErr := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-			RootScopeID:           rootScopeID,
-			TargetParentSessionID: sessionID,
-			UnclaimedOnly:         true,
-			Limit:                 20,
-		})
-		if pendingErr != nil {
-			lines = append(lines, "  pending_wakes=unavailable error="+pendingErr.Error())
-		} else {
-			reasons := make([]string, 0, 3)
-			seenReasons := map[string]bool{}
-			for _, wake := range pending {
-				reason := strings.TrimSpace(wake.WakeReason)
-				if reason == "" || seenReasons[reason] {
-					continue
-				}
-				seenReasons[reason] = true
-				reasons = append(reasons, reason)
-				if len(reasons) == 3 {
-					break
-				}
-			}
-			line := fmt.Sprintf("  pending_wakes total=%d", len(pending))
-			if len(reasons) > 0 {
-				line += " reasons=" + strings.Join(reasons, ",")
-			}
-			lines = append(lines, line)
-		}
+
 		notifications, notificationErr := host.Supervision.Store.ListNotifications(ctx, supervision.NotificationFilter{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: sessionID,
@@ -588,44 +561,6 @@ func runChatDebugSupervisionTurnState(ctx context.Context, session *ChatSession)
 // for every root scope this session owns. The scheduler is optional: hosts
 // that only wire the supervision store simply skip the section instead of
 // failing the command.
-func chatDebugSupervisionWakeBudgetText(ctx context.Context, session *ChatSession, scopes []string) string {
-	scheduler := chatDebugSupervisionWakeScheduler(session)
-	if scheduler == nil {
-		return ""
-	}
-	classes := []supervision.WakeBudgetClass{
-		supervision.WakeBudgetClassApproval,
-		supervision.WakeBudgetClassFailure,
-		supervision.WakeBudgetClassOther,
-		supervision.WakeBudgetClassProgress,
-	}
-	lines := make([]string, 0, len(scopes))
-	window := time.Duration(0)
-	for _, scope := range scopes {
-		parts := make([]string, 0, len(classes))
-		for _, class := range classes {
-			state := scheduler.BudgetState(ctx, scope, class)
-			if state.Window > 0 {
-				window = state.Window
-			}
-			if state.Unlimited {
-				parts = append(parts, fmt.Sprintf("%s=unlimited(used=%d)", class, state.Used))
-				continue
-			}
-			parts = append(parts, fmt.Sprintf("%s=%d/%d", class, state.Used, state.Limit))
-		}
-		lines = append(lines, fmt.Sprintf("  %s: %s", scope, strings.Join(parts, " ")))
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	title := "wake 预算"
-	if window > 0 {
-		title += fmt.Sprintf("（窗口 %s）", window)
-	}
-	return "\n" + title + "：\n" + strings.Join(lines, "\n")
-}
-
 // chatDebugSupervisionTaskProgressText renders the M1 task-level progress
 // write-back counters (plan §7.3): before this line an operator could not tell
 // "the producer is silently disabled" from "the producer writes but every
@@ -929,4 +864,8 @@ func runChatDebugSupervisionControl(ctx context.Context, session *ChatSession, s
 	}
 	return fmt.Sprintf("control %s notification=%s target=%s action_id=%s status=%s cascade=%s（动作已落审计行，可用 list 复核）",
 		action, strings.TrimSpace(req.NotificationID), record.TargetID, record.ActionID, record.Status, cascade), nil
+}
+
+func chatDebugSupervisionWakeBudgetText(context.Context, *ChatSession, []string) string {
+	return ""
 }

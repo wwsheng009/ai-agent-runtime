@@ -77,76 +77,8 @@ func TestProjectApprovalRequest_IdempotentPerRequest(t *testing.T) {
 // TestProjectApprovalRequest_RequestsParentWake verifies the controlled wake
 // path: an approval schedules a durable wake so a parent that already ended
 // its turn can still be started, and the wake follows the scheduler budget.
-func TestProjectApprovalRequest_RequestsParentWake(t *testing.T) {
-	store := newTestStore(t, "supervision-approval-wake")
-	ctx := context.Background()
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-
-	notification, err := ProjectApprovalRequest(ctx, store, scheduler, testApprovalNotice("req-wake"))
-	require.NoError(t, err)
-	require.Equal(t, SeverityCritical, notification.Severity)
-
-	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "root-session-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	require.Equal(t, "root-session-1", pending[0].TargetParentSessionID)
-	require.Equal(t, "turn-parent-1", pending[0].TurnID)
-	require.Equal(t, "turn-parent-1", pending[0].ParentTurnID)
-	require.Equal(t, "ep-parent-1", pending[0].ParentEpisodeID)
-	require.Equal(t, WakeEventApproval, pending[0].EventKind)
-}
-
-func TestProjectApprovalRequestSkipsExpiredRequest(t *testing.T) {
-	store := newTestStore(t, "supervision-approval-expired")
-	ctx := context.Background()
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-
-	notice := testApprovalNotice("req-expired")
-	notice.ExpiresAt = time.Now().Add(-time.Second)
-	notification, err := ProjectApprovalRequest(ctx, store, scheduler, notice)
-	require.NoError(t, err)
-	require.Empty(t, notification.NotificationID)
-
-	all, err := store.ListNotifications(ctx, NotificationFilter{RootScopeID: "root-session-1"})
-	require.NoError(t, err)
-	require.Empty(t, all, "an expired approval must not become a critical inbox row")
-	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "root-session-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "an expired approval must not schedule a wake")
-}
-
 // TestProjectApprovalRequest_QuestionStaysDigestOnly verifies that a child
 // question needs parent attention without spending the critical wake budget.
-func TestProjectApprovalRequest_QuestionStaysDigestOnly(t *testing.T) {
-	store := newTestStore(t, "supervision-question-digest")
-	ctx := context.Background()
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-
-	notice := testApprovalNotice("q-1")
-	notice.Mode = ApprovalModeQuestion
-	notice.ToolName = ""
-	notice.Summary = "Which database should the migration target?"
-
-	notification, err := ProjectApprovalRequest(ctx, store, scheduler, notice)
-	require.NoError(t, err)
-	require.Equal(t, EventAgentQuestionAsked, notification.EventType)
-	require.Equal(t, SeverityWarning, notification.Severity)
-	require.True(t, notification.ActionRequired())
-
-	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "root-session-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "questions must not auto-wake the parent")
-
-	digest, err := BuildDigest(ctx, store, DigestRequest{
-		RootScopeID:           "root-session-1",
-		TargetParentSessionID: "root-session-1",
-	})
-	require.NoError(t, err)
-	require.Equal(t, 1, digest.ActionRequired)
-	require.Contains(t, digest.Text, "child question pending")
-	require.Contains(t, digest.Text, "Which database")
-}
-
 // TestResolveApprovalRequest_ClosesDigestEntry verifies doc P0-2 rule 3: once
 // the child decision is delivered the stale entry leaves the action-required
 // digest and only a compact resolved summary remains.

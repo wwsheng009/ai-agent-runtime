@@ -762,9 +762,6 @@ func (s *SQLiteSupervisionStore) PruneExecutionRuns(ctx context.Context, policy 
 		       OR candidate.decision_window_until = ''
 		       OR candidate.decision_window_until <= ?)
 		  AND NOT EXISTS (
-			SELECT 1 FROM supervision_wake_pending wake
-			WHERE wake.obligation_id = candidate.run_id)
-		  AND NOT EXISTS (
 			SELECT 1 FROM supervision_completion_outbox outbox
 			WHERE outbox.run_id = candidate.run_id AND outbox.delivered_at IS NULL)
 		  AND (candidate.turn_id = '' OR NOT EXISTS (

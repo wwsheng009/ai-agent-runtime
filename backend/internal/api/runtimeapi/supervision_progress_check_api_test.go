@@ -107,17 +107,6 @@ func newAPIProgressCheckFixture(t *testing.T, storeName string, batchStatus suba
 	return handler, &deliveries
 }
 
-func requireNoPendingAPIWake(t *testing.T, handler *Handler, parentSessionID, message string) {
-	t.Helper()
-	pending, err := handler.getSupervisionStore().ListWakePending(context.Background(), supervision.WakeFilter{
-		RootScopeID:           parentSessionID,
-		TargetParentSessionID: parentSessionID,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, message)
-}
-
 func TestAPISupervisionProgressCheckInjectsReportTurn(t *testing.T) {
 	handler, deliveries := newAPIProgressCheckFixture(t, "api-progress-turn", subagentbatch.BatchRunning)
 
@@ -151,31 +140,6 @@ func TestAPISupervisionProgressCheckSkipsBusyParent(t *testing.T) {
 	require.Zero(t, reported, "a busy parent owns the turn; the sweep must never interleave")
 	require.Zero(t, *deliveries)
 	requireNoPendingAPIWake(t, handler, apiProgressCheckParentSession, "a skipped sweep leaves no stale wake behind")
-}
-
-func TestAPISupervisionProgressCheckDefersToPendingWake(t *testing.T) {
-	handler, deliveries := newAPIProgressCheckFixture(t, "api-progress-pending", subagentbatch.BatchRunning)
-	ctx := context.Background()
-	_, err := handler.getSupervisionWakeScheduler().ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           apiProgressCheckParentSession,
-		TargetParentSessionID: apiProgressCheckParentSession,
-		WakeReason:            "critical_lifecycle",
-	})
-	require.NoError(t, err)
-
-	reported, err := handler.runSupervisionProgressCheckOnce(ctx)
-	require.NoError(t, err)
-	require.Zero(t, reported, "an already-pending lifecycle wake owns the next turn")
-	require.Zero(t, *deliveries)
-
-	pending, err := handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           apiProgressCheckParentSession,
-		TargetParentSessionID: apiProgressCheckParentSession,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Len(t, pending, 1, "the sweep must not stack a second wake on top of a pending one")
-	require.Equal(t, "critical_lifecycle", pending[0].WakeReason)
 }
 
 // TestAPISupervisionProgressCheckSkipsUnknownParent 钉住多会话宿主的 scope：batch 行

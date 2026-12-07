@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
@@ -260,141 +259,9 @@ func TestAPIWaitLedgerIncludesAgentSessionObligation(t *testing.T) {
 // 镜像：成功（info/closed）终态不排生命周期 wake，所以完成桥必须在 durable
 // 账本显示"挂起 turn 的每个义务都已知终态"时排一笔结算 wake；只结清一部分时
 // 必须保持停放（运行中的子会话没有生命周期行，不能当"已终态"跳过）。
-func TestAPIProjectAgentCompletionWakesSettledParkedTurn(t *testing.T) {
-	ctx := context.Background()
-	controller, sessionManager := newAPIAgentObligationFixture(t)
-	parent, err := sessionManager.Create(ctx, "user-api-settled-wake")
-	require.NoError(t, err)
-	childA, err := sessionManager.Create(ctx, "user-api-settled-wake-a")
-	require.NoError(t, err)
-	childB, err := sessionManager.Create(ctx, "user-api-settled-wake-b")
-	require.NoError(t, err)
-
-	handler := controller.handler
-	scheduler := supervision.NewWakeScheduler(handler.getSupervisionStore(), supervision.WakeSchedulerConfig{})
-	handler.SetSupervisionWakeScheduler(scheduler)
-	// 与既有 API wake 测试同做法：投递被计数而不是真起 turn。Runnable 先钉成
-	// false，让结算 wake 保持 durable、可观察；再翻成 true 走同一次排空。
-	var deliveries int
-	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:    scheduler,
-		Runnable: func(context.Context, string, string, string) bool { return false },
-		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
-			deliveries++
-			return nil
-		},
-	}
-	handler.supervisionWakeMu.Unlock()
-
-	parkCtx := agent.WithTurnID(ctx, "turn-api-settled")
-	controller.parkAgentChildObligation(parkCtx, parent.ID, childA.ID)
-	controller.parkAgentChildObligation(parkCtx, parent.ID, childB.ID)
-	record, ok, err := handler.getSubagentBatchStore().GetTurnSuspension(ctx, parent.ID, "turn-api-settled")
-	require.NoError(t, err)
-	require.True(t, ok, "queued spawn children must park the API turn")
-	require.Len(t, record.ObligationIDs, 2)
-
-	controller.projectAgentCompletion(ctx, parent.ID, childA.ID, "completed", "agent.completed")
-
-	pending, err := handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-		TargetParentSessionID: parent.ID, UnclaimedOnly: true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, "一笔终态不能让仍欠第二个子会话的 turn 提前醒来")
-
-	controller.projectAgentCompletion(ctx, parent.ID, childB.ID, "completed", "agent.completed")
-
-	projection, ok := handler.getSubagentBatchStore().(subagentbatch.BatchStore)
-	require.True(t, ok)
-	state, found, err := projection.GetTurnSuspension(ctx, parent.ID, "turn-api-settled")
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State,
-		"父会话 runnable 之前结算必须保持 wake_ready")
-	require.Equal(t, 0, deliveries, "父会话 runnable 之前结算 wake 必须保持 durable")
-
-	handler.supervisionWakeMu.Lock()
-	if handler.supervisionWake.Admission == nil {
-		handler.supervisionWake.Admission = handler.newAPIResumeAdmission()
-	}
-	handler.supervisionWake.Runnable = func(context.Context, string, string, string) bool { return true }
-	handler.supervisionWakeMu.Unlock()
-	require.NoError(t, controller.wakeSupervisedParent(ctx, parent.ID, parent.ID))
-	require.Equal(t, 1, deliveries, "下一次 runnable 迁移必须恰好投递一次结算恢复")
-}
-
 // TestAPIParkAgentChildObligationRepairsTerminalBeforePark pins the API
 // dispatch-before-park race. The queued child can publish its terminal
 // lifecycle row before the parent-side obligation write. Once the suspension
 // row is durable, the park path must re-run the strict settlement predicate and
 // use the ordinary wake consumer; it must not wait for a sweep or start a turn
 // outside the consumer.
-func TestAPIParkAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
-	ctx := context.Background()
-	controller, sessionManager := newAPIAgentObligationFixture(t)
-	parent, err := sessionManager.Create(ctx, "user-api-terminal-before-park")
-	require.NoError(t, err)
-	child, err := sessionManager.Create(ctx, "user-api-terminal-before-park-child")
-	require.NoError(t, err)
-
-	handler := controller.handler
-	scheduler := supervision.NewWakeScheduler(handler.getSupervisionStore(), supervision.WakeSchedulerConfig{})
-	handler.SetSupervisionWakeScheduler(scheduler)
-	deliveries := make(chan struct{}, 2)
-	handler.supervisionWakeMu.Lock()
-	handler.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:     scheduler,
-		Admission: handler.newAPIResumeAdmission(),
-		Runnable: func(context.Context, string, string, string) bool {
-			return true
-		},
-		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
-			deliveries <- struct{}{}
-			return nil
-		},
-	}
-	handler.supervisionWakeMu.Unlock()
-
-	require.NoError(t, handler.getSessionRuntimeStore().SaveState(ctx, &chat.RuntimeState{
-		SessionID:     parent.ID,
-		Status:        chat.SessionIdle,
-		CurrentTurnID: "turn-api-terminal-before-park",
-	}))
-
-	// Completion arrives before the parent has a suspension row, so there is
-	// deliberately no wake target yet.
-	controller.projectAgentCompletion(ctx, parent.ID, child.ID, "completed", "agent.completed")
-	pending, err := handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-		TargetParentSessionID: parent.ID,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending)
-
-	controller.parkAgentChildObligation(
-		agent.WithTurnID(ctx, "turn-api-terminal-before-park"),
-		parent.ID,
-		child.ID,
-	)
-
-	select {
-	case <-deliveries:
-	case <-time.After(5 * time.Second):
-		t.Fatal("post-park reconciliation did not dispatch through the normal wake consumer")
-	}
-	require.Eventually(t, func() bool {
-		pending, err := handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-			TargetParentSessionID: parent.ID,
-			UnclaimedOnly:         true,
-		})
-		return err == nil && len(pending) == 0
-	}, 5*time.Second, 10*time.Millisecond, "the repaired wake must be consumed exactly once")
-	require.Empty(t, deliveries, "post-park reconciliation must deliver only once")
-	pending, err = handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-		TargetParentSessionID: parent.ID,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, "the repaired wake must be consumed exactly once")
-}

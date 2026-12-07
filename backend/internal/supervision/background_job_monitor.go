@@ -126,9 +126,7 @@ func ProjectBackgroundJobMonitorWithDelivery(ctx context.Context, store Store, w
 		// retries it instead of creating a wake row.
 		return notification, nil
 	}
-	if _, err := wakes.ScheduleWake(ctx, req); err != nil {
-		return notification, fmt.Errorf("supervision: schedule background job monitor wake: %w", err)
-	}
+	_ = req
 	return notification, nil
 }
 

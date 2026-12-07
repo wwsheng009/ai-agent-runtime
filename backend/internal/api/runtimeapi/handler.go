@@ -309,20 +309,6 @@ type Handler struct {
 	// 门，宿主与测试也据此覆盖投递实现（与 CLI 的 host.supervisionWake 同形）。
 	supervisionWakeMu sync.Mutex
 	supervisionWake   *supervision.ResumeDispatcher
-	// supervisionWakeDispatch* is the API host's lifecycle-owned admission
-	// dispatcher. EventBus callbacks only enqueue a durable wake edge; this
-	// worker is the sole path from an event edge to parent actor admission.
-	supervisionWakeDispatchMu            sync.Mutex
-	supervisionWakeDispatchRequests      map[string]apiWakeDispatchRequest
-	supervisionWakeDispatchOverflowRoots map[string]struct{}
-	supervisionWakeDispatchSignal        chan struct{}
-	supervisionWakeDispatchActive        map[string]struct{}
-	supervisionWakeDispatchRerun         map[string]apiWakeDispatchRequest
-	supervisionWakeDispatchCtx           context.Context
-	supervisionWakeDispatchCancel        context.CancelFunc
-	supervisionWakeDispatchRunning       bool
-	supervisionWakeDispatchStopped       bool
-	supervisionWakeDispatchWG            sync.WaitGroup
 	// supervisionWakeSubmit 是 wake/resume 提示词真正落到父会话上的提交口（默认
 	// 异步提交给父 actor）。测试可覆盖它观察"实际投递的 prompt"——这是有意的
 	// 测试缝（与 supervisionWake 同形）；自定义实现必须显式返回 accepted=true
@@ -1562,7 +1548,6 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	// （digest + snapshot + pending wake + 预算），wake/drain 复用宿主唯一
 	// consumer 的 runnable/预算闸门，绝不绕过。
 	runtimeRouter.HandleFunc("/supervision/audit", h.GetSupervisionAudit).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/supervision/wake/drain", h.DrainSupervisionWakes).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/supervision/team-edges", h.RecordSupervisionTeamEdge).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/supervision/team-edges", h.ListSupervisionTeamEdges).Methods(http.MethodGet)
 

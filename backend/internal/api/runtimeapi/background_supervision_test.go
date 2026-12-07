@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
-	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
@@ -27,81 +26,6 @@ func terminalJobEvent(jobID, eventType, sessionID string, payload map[string]int
 		Payload:   payload,
 		CreatedAt: time.Now().UTC(),
 	}
-}
-
-func TestBackgroundJobAfterFinalizedParentIsNotificationOnly(t *testing.T) {
-	handler, store, scheduler := newAPIWakeTestHandler(t, "api-bg-finalized")
-	ctx := context.Background()
-	sessionID := "sess-finalized-job"
-
-	runtimeStore := runtimechat.NewInMemoryRuntimeStore(8)
-	require.NoError(t, runtimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID:          sessionID,
-		Status:             runtimechat.SessionIdle,
-		TurnPhase:          runtimechat.ParentTurnPhaseFinalized,
-		FinalizedTurnID:    "turn-finalized",
-		FinalizedEpisodeID: "ep-finalized",
-		UpdatedAt:          time.Now().UTC(),
-	}))
-	handler.sessionRuntimeStore = runtimeStore
-
-	manager := background.NewManager(background.Config{})
-	t.Cleanup(func() { require.NoError(t, manager.Close()) })
-	originCtx := background.WithJobOrigin(ctx, background.JobOrigin{
-		RootScopeID:        sessionID,
-		ParentSessionID:    sessionID,
-		ParentTurnID:       "turn-finalized",
-		ParentEpisodeID:    "ep-finalized",
-		FinalizationPolicy: string(background.JobPolicyDetached),
-	})
-	job, err := manager.SubmitShell(originCtx, sessionID, background.BackgroundTaskArgs{Command: "echo done"})
-	require.NoError(t, err)
-
-	handler.backgroundMu.Lock()
-	handler.backgroundManager = manager
-	handler.backgroundMu.Unlock()
-	handler.projectBackgroundJobTerminal(ctx, terminalJobEvent(job.ID, "completed", sessionID, map[string]interface{}{"exit_code": 0}), sessionID)
-
-	consumer := &supervision.ResumeDispatcher{
-		Wakes:     scheduler,
-		Admission: handler.newAPIResumeAdmission(),
-		Runnable:  func(context.Context, string, string, string) bool { return true },
-		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
-			t.Fatal("a detached job terminal after parent finalization must not start a model turn")
-			return nil
-		},
-		DeliverResume: func(context.Context, string, string, *supervision.Digest, []string, *supervision.ResumeContext) error {
-			t.Fatal("a detached job terminal after parent finalization must not resume a turn")
-			return nil
-		},
-	}
-	require.NoError(t, consumer.MaybeWakeParent(ctx, sessionID, "", sessionID))
-
-	items, err := store.ListNotifications(ctx, supervision.NotificationFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		SubjectKind:           supervision.SubjectJob,
-	})
-	require.NoError(t, err)
-	require.Len(t, items, 1, "late job evidence must stay durable")
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, "notification-only consumes the wake without starting a turn")
-}
-
-func pendingWakesFor(t *testing.T, store *supervision.SQLiteSupervisionStore, rootScope, sessionID string) []supervision.WakePending {
-	t.Helper()
-	pending, err := store.ListWakePending(context.Background(), supervision.WakeFilter{
-		RootScopeID:           rootScope,
-		TargetParentSessionID: sessionID,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	return pending
 }
 
 // TestProjectBackgroundJobTerminal_CompletedSchedulesWakeOnce covers the core
@@ -346,28 +270,6 @@ func newObservedBackgroundManager(t *testing.T, jobID string) *background.Manage
 // TestProjectBackgroundJobTerminal_ObservedJobSkipsTheWake pins the API host's
 // suppression wiring: the inbox item is recorded (with its command excerpt) but
 // no wake is scheduled for a terminal state the model already read.
-func TestProjectBackgroundJobTerminal_ObservedJobSkipsTheWake(t *testing.T) {
-	handler, store, _ := newAPIWakeTestHandler(t, "api-bg-job-observed")
-	ctx := context.Background()
-	manager := newObservedBackgroundManager(t, "job-observed")
-	handler.backgroundMu.Lock()
-	handler.backgroundManager = manager
-	handler.backgroundMu.Unlock()
-
-	handler.projectBackgroundJobTerminal(ctx, terminalJobEvent("job-observed", "completed", "sess-1", map[string]interface{}{
-		"status":    "completed",
-		"exit_code": 0,
-	}), "sess-1")
-
-	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{RootScopeID: "sess-1"})
-	require.NoError(t, err)
-	require.Len(t, notifications, 1)
-	require.Contains(t, notifications[0].Reason, "command: go test ./...")
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "an observed terminal state must not schedule a wake")
-}
-
 // monitorJobTestEvent 造一个 manager 的巡检到点事件。
 func monitorJobTestEvent(jobID, sessionID string, payload map[string]interface{}) background.JobEvent {
 	if payload == nil {
@@ -386,33 +288,6 @@ func monitorJobTestEvent(jobID, sessionID string, payload map[string]interface{}
 // TestProjectBackgroundJobMonitor_ProjectsItemAndProgressWake pins the API host's
 // monitor adapter: the durable item carries the job's current state plus the
 // command, and exactly one progress-class wake is scheduled for the session.
-func TestProjectBackgroundJobMonitor_ProjectsItemAndProgressWake(t *testing.T) {
-	handler, store, _ := newAPIWakeTestHandler(t, "api-bg-monitor")
-	ctx := context.Background()
-	manager := newObservedBackgroundManager(t, "job-monitor")
-	handler.backgroundMu.Lock()
-	handler.backgroundManager = manager
-	handler.backgroundMu.Unlock()
-
-	handler.projectBackgroundJobMonitor(ctx, monitorJobTestEvent("job-monitor", "sess-1", map[string]interface{}{
-		"status":         "running",
-		"elapsed_ms":     int64(92_000),
-		"check_after_ms": int64(90_000),
-	}), "sess-1")
-
-	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{RootScopeID: "sess-1"})
-	require.NoError(t, err)
-	require.Len(t, notifications, 1)
-	require.Equal(t, supervision.EventBackgroundJobMonitor, notifications[0].EventType)
-	require.Equal(t, supervision.SeverityInfo, notifications[0].Severity)
-	require.Equal(t, supervision.ResolutionUnresolved, notifications[0].ResolutionState)
-	require.Contains(t, notifications[0].Reason, "still running after 1m32s")
-	require.Contains(t, notifications[0].Reason, "command: go test ./...")
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "monitor delivery is direct; no wake row is persisted")
-}
-
 // releaseSessionTestSleeperCommand 造一个跨平台的长睡命令（Windows 的 pwsh 与
 // POSIX shell 都认）。
 func releaseSessionTestSleeperCommand() string {
@@ -424,49 +299,3 @@ func releaseSessionTestSleeperCommand() string {
 
 // TestReleaseSessionSupervisionObligations 覆盖会话关闭/删除的收口：待投递 wake
 // 作废、巡检计时器解除，且两条路径都 best-effort。
-func TestReleaseSessionSupervisionObligations(t *testing.T) {
-	handler, store, scheduler := newAPIWakeTestHandler(t, "api-bg-release")
-	ctx := context.Background()
-
-	// 一条待投递 wake：走生产同一条终态投影路径。
-	_, err := supervision.ProjectBackgroundJobTerminal(ctx, store, scheduler, supervision.BackgroundJobTerminalInput{
-		RootScopeID:           "sess-1",
-		TargetParentSessionID: "sess-1",
-		JobID:                 "job-terminal",
-		Status:                "completed",
-		Epoch:                 1,
-	})
-	require.NoError(t, err)
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Len(t, pending, 1)
-
-	// 一个挂在运行中 job 上的巡检。
-	manager := background.NewManager(background.Config{})
-	t.Cleanup(func() { require.NoError(t, manager.Close()) })
-	job, err := manager.SubmitShell(ctx, "sess-1", background.BackgroundTaskArgs{Command: releaseSessionTestSleeperCommand()})
-	require.NoError(t, err)
-	_, err = manager.ScheduleMonitor(job.ID, background.MonitorOptions{CheckAfter: 20 * time.Second})
-	require.NoError(t, err)
-	require.Equal(t, 1, manager.ActiveMonitorCount())
-	handler.backgroundMu.Lock()
-	handler.backgroundManager = manager
-	handler.backgroundMu.Unlock()
-
-	handler.releaseSessionSupervisionObligations(ctx, "sess-1")
-
-	pending, err = store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "a closed session must not keep a wake obligation")
-	require.Zero(t, manager.ActiveMonitorCount(), "a closed session must not keep monitor timers")
-
-	// 幂等 + 空输入安全：清理路径不能成为新的错误来源。
-	handler.releaseSessionSupervisionObligations(ctx, "sess-1")
-	handler.releaseSessionSupervisionObligations(ctx, "   ")
-	handler.releaseSessionSupervisionObligations(ctx, "sess-1")
-	var nilHandler *Handler
-	nilHandler.releaseSessionSupervisionObligations(ctx, "sess-1")
-	require.Zero(t, manager.ActiveMonitorCount())
-
-	_, _ = manager.CancelJob(ctx, job.ID)
-}

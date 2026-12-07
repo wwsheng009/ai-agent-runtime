@@ -2,7 +2,6 @@ package runtimeapi
 
 import (
 	"context"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -10,9 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
-	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
-	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
-	gatewayagent "github.com/wwsheng009/ai-agent-runtime/internal/gateway/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
@@ -39,59 +35,6 @@ func (s apiMarkerFailureBatchStore) MarkTurnResultsConsumedIfMatch(
 // 的生命周期通知，并留下未决 wake——即便父 actor 此刻不可运行（父忙/不存在），
 // 投影也不能报错或把 wake 丢掉，否则 runtime-server 的父/leader agent 永远等不到
 // "batch 结束"的汇报点。
-func TestAPIBatchLifecycleProjector_FailedBatchIsDurable(t *testing.T) {
-	handler, store := newAPISupervisionBudgetTestHandler(t, "api-batch-projector-failed")
-	ctx := context.Background()
-
-	err := handler.apiBatchLifecycleProjector()(ctx, agent.BatchTerminalLifecycle{
-		BatchID:         "batch_api_failed",
-		RootScopeID:     "sess_parent",
-		ParentSessionID: "sess_parent",
-		Status:          subagentbatch.BatchFailed,
-		EventType:       "subagent.batch.failed",
-		SubjectVersion:  3,
-		TaskCount:       3,
-		CompletedCount:  1,
-		FailedCount:     2,
-		Error:           "task task_2 failed",
-	})
-	require.NoError(t, err, "父不可运行是 durable 控制面的正常结果，投影本身不得报错")
-
-	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{
-		RootScopeID: "sess_parent",
-		SubjectID:   "batch_api_failed",
-	})
-	require.NoError(t, err)
-	require.Len(t, notifications, 1)
-	require.Equal(t, supervision.SeverityCritical, notifications[0].Severity)
-	require.Equal(t, supervision.ResolutionUnresolved, notifications[0].ResolutionState)
-	require.Equal(t, supervision.SubjectAgentRun, notifications[0].SubjectKind)
-	require.Contains(t, notifications[0].Reason, "batch_api_failed")
-	require.Contains(t, notifications[0].Reason, "task task_2 failed")
-
-	// 子代理终态失败在网关侧立刻可见（docs/gateway/08-notifications.md §3 的失败
-	// 行）：error 徽标 + 高优先通知，不必等父会话恢复后的回合结果。
-	require.Equal(t, gatewayagent.AttentionError, handler.testGatewayState("sess_parent").Attention)
-
-	wakes, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           "sess_parent",
-		TargetParentSessionID: "sess_parent",
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, wakes, "critical 终态的 wake 必须保持 durable 待投递")
-
-	// 真正的价值断言：父会话下一轮 preflight 的 digest 必须带上这条行，否则
-	// "投影成功"只等于写库，模型仍然看不到。
-	digest, err := supervision.BuildDigest(ctx, store, supervision.DigestRequest{
-		RootScopeID:           "sess_parent",
-		TargetParentSessionID: "sess_parent",
-	})
-	require.NoError(t, err)
-	require.Equal(t, 1, digest.ActionRequired)
-	require.Contains(t, digest.Text, "batch_api_failed")
-}
-
 // TestAPIBatchLifecycleProjector_CleanSuccessRecommendsClose 固定成功终态的口径：
 // info/closed，推荐动作为 close（模型面提示，row 本身只允许 inspect——plan §4.1.1），
 // 且不产生 critical 告警。
@@ -181,167 +124,6 @@ func agentBatchLifecycleProjectorIsNil(t *testing.T, apiAgent *agent.Agent) bool
 // "父不可运行"、把 wake 滞留成 durable 行（CLI 宿主早已用 AcceptsResume()）。
 // 修复前：drainSupervisedParentWake 返回 ErrWakeParentBusy → 投影按 durable 正常
 // 结果静默返回，投递次数为 0，父会话永远等不到"批次失败"的汇报点。
-func TestAPIBatchLifecycleProjector_ResumesParkedTurnOnCriticalTerminal(t *testing.T) {
-	handler, store := newAPISupervisionBudgetTestHandler(t, "api-batch-parked-resume")
-	ctx := context.Background()
-	const (
-		parentSession = "sess_parked"
-		parkedTurnID  = "turn_parked"
-		batchID       = "batch_api_parked"
-	)
-
-	// §6.12 挂起记录的唯一事实来源是 durable batch 控制面（actor 的 turnSuspended
-	// 回查它；缺了它 parked 状态会自愈成"未挂起"）。
-	batchStore, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
-		Path: filepath.Join(t.TempDir(), "api-batch-parked-resume.db"),
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = batchStore.Close() })
-	handler.SetSubagentBatchStore(batchStore)
-	now := time.Now().UTC()
-	created, err := handler.getSubagentBatchStore().CreateBatch(ctx, &subagentbatch.SubagentBatch{
-		BatchID:         batchID,
-		RootScopeID:     parentSession,
-		ParentSessionID: parentSession,
-		ParentTurnID:    parkedTurnID,
-		ExecutionMode:   subagentbatch.ExecutionModeBackground,
-		Status:          subagentbatch.BatchFailed,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		Version:         1,
-	}, nil)
-	require.NoError(t, err)
-	require.True(t, created)
-	require.NoError(t, handler.getSubagentBatchStore().ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
-		TurnID:        parkedTurnID,
-		EpisodeID:     "ep_api_parked",
-		SessionID:     parentSession,
-		RootScopeID:   parentSession,
-		ObligationIDs: []string{batchID},
-		ParkedAt:      now,
-	}))
-
-	// 真实 actor + 挂起态：Busy()==true（不接受并发新 turn）但
-	// AcceptsResume()==true（接受同一 turn 的 resume episode）。
-	runtimeStore := chat.NewInMemoryRuntimeStore(16)
-	require.NoError(t, runtimeStore.SaveState(ctx, &chat.RuntimeState{
-		SessionID:          parentSession,
-		Status:             chat.SessionIdle,
-		SuspendedTurnID:    parkedTurnID,
-		SuspendedEpisodeID: "ep_api_parked",
-		TurnPhase:          chat.ParentTurnPhaseParked,
-	}))
-	handler.sessionRuntimeStore = runtimeStore
-	apiAgent := handler.newAPIAgent(&agent.Config{Name: "api-parked-agent", Model: "test-model", MaxSteps: 3})
-	require.NotNil(t, apiAgent)
-	t.Cleanup(func() { _ = apiAgent.Close() })
-	actor, err := chat.NewSessionActor(parentSession, chat.SessionActorConfig{
-		Agent:      apiAgent,
-		StateStore: runtimeStore,
-		EventStore: runtimeStore,
-	})
-	require.NoError(t, err)
-	handler.sessionHub = chat.NewSessionHub(func(string) (*chat.SessionActor, error) { return actor, nil })
-	t.Cleanup(handler.sessionHub.StopAll)
-	_, err = handler.sessionHub.GetOrCreate(parentSession)
-	require.NoError(t, err)
-	require.NoError(t, actor.UpdateStateForTest(ctx, func(state *chat.RuntimeState) error {
-		state.Status = chat.SessionIdle
-		state.SuspendedTurnID = parkedTurnID
-		state.SuspendedEpisodeID = "ep_api_parked"
-		state.TurnPhase = chat.ParentTurnPhaseParked
-		return nil
-	}))
-	summary, ok := actor.StateSummary()
-	require.True(t, ok)
-	require.True(t, summary.Busy(), "precondition: 挂起 turn 不得接受并发新 turn")
-	require.True(t, summary.AcceptsResume(), "precondition: 挂起 turn 必须接受 resume episode")
-
-	// 只替换"提示词落到会话上"的提交口（被测的是 admission 门与 prompt 选择，
-	// 不是 agent 执行）；Runnable / Deliver / DeliverResume 全部保留生产闭包。
-	consumer := handler.supervisionResumeDispatcher(handler.getSupervisionWakeScheduler())
-	require.NotNil(t, consumer)
-	require.NotNil(t, consumer.DeliverResume,
-		"G2：API 宿主必须接 DeliverResume，否则 resume 上下文永远到不了父 turn 的 prompt")
-	prompts := make(chan string, 4)
-	handler.supervisionWakeSubmit = func(_ context.Context, _, prompt string) (bool, error) {
-		prompts <- prompt
-		return true, nil
-	}
-	// G3：投递成功的 resume 必须在宿主总线上播报一次 turn.resumed（挂起 → 恢复的
-	// 可观测闭环）；投递失败路径见 supervision 包的单测（不播报）。
-	resumed := make(chan runtimeevents.Event, 4)
-	handler.getRuntimeEventBus().Subscribe(runtimeevents.EventTurnResumed, func(event runtimeevents.Event) {
-		resumed <- event
-	})
-
-	err = handler.apiBatchLifecycleProjector()(ctx, agent.BatchTerminalLifecycle{
-		BatchID:         batchID,
-		RootScopeID:     parentSession,
-		ParentSessionID: parentSession,
-		Status:          subagentbatch.BatchFailed,
-		EventType:       "subagent.batch.failed",
-		SubjectVersion:  2,
-		TaskCount:       1,
-		FailedCount:     1,
-		Error:           "child failed",
-	})
-	require.NoError(t, err)
-	// Batch terminal projection runs on the child actor's lifecycle stack and
-	// must return after durably enqueueing the parent wake. Observe completion
-	// through the dispatch boundary instead of requiring that callback to block
-	// until parent admission finishes.
-	var prompt string
-	select {
-	case prompt = <-prompts:
-	case <-time.After(5 * time.Second):
-		t.Fatal("parked 父会话没有收到 critical 终态的同一 turn resume")
-	}
-	// G2 / AC-P3-1c：投递的 prompt 必须携带同一 turn 的账本判据与 rollup，
-	// 而不是只有"去看摘要"的 legacy 提示。
-	require.Contains(t, prompt, "[supervision] resume")
-	// The turn anchor is carried structurally; the prompt speaks business.
-	require.Contains(t, prompt, "请消费结果并继续主任务")
-	require.NotContains(t, prompt, "请直接产出终局报告")
-	require.NotContains(t, prompt, "可以直接收尾")
-	require.Contains(t, prompt, batchID)
-	var resumedEvent runtimeevents.Event
-	select {
-	case resumedEvent = <-resumed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("投递成功的 resume 没有播报 turn.resumed")
-	}
-	require.Equal(t, parentSession, resumedEvent.SessionID)
-	require.Equal(t, parkedTurnID, resumedEvent.Payload["turn_id"])
-	require.Equal(t, supervision.ResumeTriggerTerminal, resumedEvent.Payload["trigger"])
-	require.Equal(t, 0, resumedEvent.Payload["pending_count"])
-	require.Equal(t, "failed", resumedEvent.Payload["status"])
-	require.Equal(t, true, resumedEvent.Payload["terminal"])
-	require.Eventually(t, func() bool {
-		pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-			RootScopeID:           parentSession,
-			TargetParentSessionID: parentSession,
-			UnclaimedOnly:         true,
-		})
-		return err == nil && len(pending) == 0
-	}, 5*time.Second, 10*time.Millisecond, "投递成功后 wake 必须离开 pending（认领 + release）")
-	require.Len(t, prompts, 0, "一次终态 wake 不得重复提交父 turn")
-	require.Len(t, resumed, 0, "一次终态 wake 不得重复播报 turn.resumed")
-	settled, ok, err := handler.getSubagentBatchStore().GetTurnSuspension(ctx, parentSession, parkedTurnID)
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.True(t, settled.ResultsConsumed,
-		"the terminal resume prompt already contains the result summaries; the durable gate must close")
-
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           parentSession,
-		TargetParentSessionID: parentSession,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, "投递成功后 wake 必须离开 pending（认领 + release）")
-}
-
 // TestAPIBatchLifecycleProjector_CompletedBatchSchedulesSettledWake 是 CLI
 // localSubagentBatchLifecycleProjector 同名用例的 API 侧对等：成功/警告终态没有
 // lifecycle wake，投影器必须在 durable 账本全终态时补排一笔结算 wake，否则

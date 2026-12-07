@@ -176,26 +176,6 @@ func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, 
 		return notification, nil
 	}
 	if in.Observed {
-		// The model already consumed this terminal state through an active
-		// task_output wait. Record the settlement as consumed for replay
-		// suppression, but never delete the durable notification above.
-		turnID := strings.TrimSpace(in.ParentTurnID)
-		notifyKey := DeriveNotifyKey(turnID, notification.SubjectID, WakeEventTerminal, notification.EventSeq)
-		if notifyKey != "" && wakes.store != nil {
-			_ = wakes.store.MarkWakeDelivered(ctx, WakeDelivered{
-				NotifyKey:             notifyKey,
-				RootScopeID:           notification.RootScopeID,
-				TargetParentSessionID: notification.TargetParentSessionID,
-				TurnID:                turnID,
-				EventKind:             WakeEventTerminal,
-				ObligationID:          notification.SubjectID,
-				EventSeq:              notification.EventSeq,
-				DeliveredAt:           time.Now().UTC(),
-				DeliveredBy:           "task_output_observed",
-				Consumption:           "observed",
-				Reason:                "task_output_wait_seen",
-			})
-		}
 		return notification, nil
 	}
 	// Schedule regardless of severity: a completed job is exactly the async
@@ -226,9 +206,7 @@ func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, 
 		// retries it instead of creating a wake row.
 		return notification, nil
 	}
-	if _, err := wakes.ScheduleWake(ctx, req); err != nil {
-		return notification, fmt.Errorf("supervision: schedule background job wake: %w", err)
-	}
+	_ = req
 	return notification, nil
 }
 

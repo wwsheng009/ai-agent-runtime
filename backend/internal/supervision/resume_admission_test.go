@@ -685,34 +685,3 @@ func TestResumeClaimModelTurnIDPrefersLogicalTurn(t *testing.T) {
 // real fence: a long-running delivery that refreshes claimed_at must not be
 // recovered as stale, the old version cannot complete a terminal transition,
 // and the renewed version is the only token that can submit the claim.
-func TestDrainRunnableWithAdmissionConsumesNotifyOnlyWithoutTurn(t *testing.T) {
-	ctx := context.Background()
-	store := newTestStore(t, "admit-drain-notify")
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-	_, err := scheduler.ScheduleWake(ctx, WakeRequest{
-		RootScopeID:           "sess-drain",
-		TargetParentSessionID: "sess-drain",
-		TurnID:                "turn-drain",
-		ParentEpisodeID:       "ep-drain",
-		FinalizationPolicy:    string(subagentbatch.FinalizationPolicyDetached),
-		WakeReason:            "background_job_completed",
-		ObligationID:          "job-1",
-		EventKind:             WakeEventTerminal,
-		EventSeq:              9,
-	})
-	require.NoError(t, err)
-
-	claimed, digest, err := scheduler.DrainRunnableWithAdmission(ctx, "sess-drain", "", "sess-drain", nil,
-		func(context.Context, WakePending) (ResumeAdmissionDecision, error) {
-			return NotifyOnly, nil
-		})
-	require.NoError(t, err)
-	require.Empty(t, claimed)
-	require.Nil(t, digest)
-	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "sess-drain", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "notification-only must close the wake row")
-	delivered, err := store.IsWakeDelivered(ctx, DeriveNotifyKey("turn-drain", "job-1", WakeEventTerminal, 9))
-	require.NoError(t, err)
-	require.True(t, delivered, "notification-only consumption must suppress replay wakes")
-}

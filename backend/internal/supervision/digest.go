@@ -275,7 +275,6 @@ func BuildDigest(ctx context.Context, store Store, req DigestRequest) (*Digest, 
 	}
 	digest.Items = items
 	digest.Progress, digest.ProgressTruncated = buildDigestProgress(ctx, req, limit, now)
-	digest.ResumeQueue = buildResumeQueueSummary(ctx, store, req, now)
 	// Two renderings of the same facts. Text is what the parent model reads;
 	// DiagnosticsText keeps the control-plane spelling (sequence cursors,
 	// counters, notification ids, allowed-action vocabularies) for /debug and
@@ -706,22 +705,3 @@ func (d *Digest) SetResumeGate(reason, detail string) {
 // be reconciled across restarts. Best-effort by design: a store read failure
 // must not cost the parent its lifecycle digest, and an empty queue renders
 // nothing.
-func buildResumeQueueSummary(ctx context.Context, store Store, req DigestRequest, now time.Time) *ResumeQueueSummary {
-	if store == nil || strings.TrimSpace(req.TargetParentSessionID) == "" {
-		return nil
-	}
-	pending, err := store.ListWakePending(ctx, WakeFilter{
-		RootScopeID:           strings.TrimSpace(req.RootScopeID),
-		TargetParentSessionID: strings.TrimSpace(req.TargetParentSessionID),
-		TargetParentTeamID:    strings.TrimSpace(req.TargetParentTeamID),
-		UnclaimedOnly:         true,
-	})
-	if err != nil || len(pending) == 0 {
-		return nil
-	}
-	summary := &ResumeQueueSummary{Pending: len(pending), HeadPosition: 1}
-	if oldest := earliestWakeCreatedAt(pending); !oldest.IsZero() && now.After(oldest) {
-		summary.OldestWaitedSeconds = int64(now.Sub(oldest) / time.Second)
-	}
-	return summary
-}

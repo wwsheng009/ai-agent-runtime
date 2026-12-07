@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -301,66 +300,12 @@ func chatSupervisionAutoAuditEnabled(session *ChatSession) bool {
 // chatSupervisionPendingWakes lists unclaimed durable wakes for every root
 // scope this session owns. Missing rows are normal (nothing pending); a store
 // error is reported as a warning instead of failing the whole audit.
-func chatSupervisionPendingWakes(ctx context.Context, session *ChatSession, scopes []string, limit int) ([]supervision.WakePending, []string) {
-	store, err := chatDebugSupervisionStore(session)
-	if err != nil {
-		return nil, []string{err.Error()}
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	seen := make(map[string]bool, len(scopes))
-	rows := make([]supervision.WakePending, 0, len(scopes))
-	warnings := make([]string, 0, 1)
-	for _, scope := range scopes {
-		pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-			RootScopeID:   scope,
-			UnclaimedOnly: true,
-			Limit:         limit,
-		})
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("读取 root scope %s 的 pending wake 失败：%v", scope, err))
-			continue
-		}
-		for _, row := range pending {
-			if seen[row.WakeID] {
-				continue
-			}
-			seen[row.WakeID] = true
-			rows = append(rows, row)
-		}
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt.Before(rows[j].CreatedAt) })
-	return rows, warnings
+func chatSupervisionPendingWakes(context.Context, *ChatSession, []string, int) ([]supervision.WakePending, []string) {
+	return nil, nil
 }
-
-// chatSupervisionBudgetStates reads the four independent auto-wake budgets per
-// root scope (doc 6.5 rule 4). A host without a scheduler simply reports no
-// budget section.
-func chatSupervisionBudgetStates(ctx context.Context, session *ChatSession, scopes []string) []supervision.WakeBudgetState {
-	scheduler := chatDebugSupervisionWakeScheduler(session)
-	if scheduler == nil {
-		return nil
-	}
-	classes := []supervision.WakeBudgetClass{
-		supervision.WakeBudgetClassApproval,
-		supervision.WakeBudgetClassFailure,
-		supervision.WakeBudgetClassOther,
-		supervision.WakeBudgetClassProgress,
-	}
-	states := make([]supervision.WakeBudgetState, 0, len(scopes)*len(classes))
-	for _, scope := range scopes {
-		for _, class := range classes {
-			states = append(states, scheduler.BudgetState(ctx, scope, class))
-		}
-	}
-	return states
+func chatSupervisionBudgetStates(context.Context, *ChatSession, []string) []supervision.WakeBudgetState {
+	return nil
 }
-
-// chatSupervisionDeliverWake is the explicit manual delivery. It never claims a
-// wake when the parent is busy or the class budget is exhausted: the durable row
-// stays pending for the next natural turn preflight (2026-09-22 调整：手动核查
-// 不等于"绕过 runnable/预算闸门"）。
 func chatSupervisionDeliverWake(ctx context.Context, session *ChatSession, req chatSupervisionRequest) (string, error) {
 	if session == nil || session.LocalRuntimeHost == nil {
 		return "", fmt.Errorf("当前会话没有本地宿主，无法投递 durable wake")

@@ -262,24 +262,9 @@ type localChatRuntimeHost struct {
 	//（降级信号加 inflight| 前缀）。惰性创建：测试常以结构体字面量构造 host。
 	parkedTurnEdgeMu sync.Mutex
 	parkedTurnEdges  map[string]bool
-	// wakeDispatchMu / wakeDispatchRequests form the local supervision wake
-	// dispatcher. Lifecycle events only enqueue a durable-drain signal; the
-	// dispatcher is the only component allowed to call MaybeWakeParent. This
-	// prevents an EventBus publisher (which may still be inside actor
-	// finalization) from waiting on the foreground turn gate.
-	wakeDispatchMu            sync.Mutex
-	wakeDispatchRequests      map[string]localWakeDispatchRequest
-	wakeDispatchSignal        chan struct{}
-	wakeDispatchRunning       bool
-	wakeDispatchStopped       bool
-	wakeDispatchCtx           context.Context
-	wakeDispatchCancel        context.CancelFunc
-	wakeDispatchActive        map[string]struct{}
-	wakeDispatchRerun         map[string]localWakeDispatchRequest
-	wakeDispatchOverflowRoots map[string]struct{}
-	lifecycleCtx              context.Context
-	lifecycleCancel           context.CancelFunc
-	asyncWG                   sync.WaitGroup
+	lifecycleCtx     context.Context
+	lifecycleCancel  context.CancelFunc
+	asyncWG          sync.WaitGroup
 
 	// observeOnce / observeSvc 缓存本地 Runtime Observation Plane 服务：
 	// ensureLocalObserveService 惰性构建一次，host.Close() 时释放。
@@ -955,12 +940,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 			if h == nil || h.SubagentBatches == nil || h.Supervision == nil || h.Supervision.Store == nil {
 				return false, nil
 			}
-			pending, pendingErr := h.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-				TargetParentSessionID: parentSessionID, UnclaimedOnly: true,
-			})
-			if pendingErr != nil || len(pending) > 0 {
-				return false, pendingErr
-			}
+
 			nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
 				Batches:      h.SubagentBatches,
 				Resolvers:    h.obligationResolvers(),
@@ -1315,52 +1295,7 @@ func (h *localChatRuntimeHost) turnEndWakeDrainAllowed(ctx context.Context, root
 	if h == nil {
 		return false
 	}
-	if h.supervisionConfig.TurnEndCheckEnabled() {
-		return true
-	}
-	if h.Supervision == nil || h.Supervision.Store == nil {
-		return false
-	}
-	rootSessionID = strings.TrimSpace(rootSessionID)
-	if rootSessionID == "" {
-		return false
-	}
-	pending, err := h.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           rootSessionID,
-		TargetParentSessionID: rootSessionID,
-		Limit:                 localTurnEndWakeProbeLimit,
-	})
-	if err != nil {
-		return false
-	}
-	for _, wake := range pending {
-		deliveryState := strings.TrimSpace(wake.DeliveryState)
-		// Accepted prompt delivery is already in flight; only a marker-only
-		// repair remains actionable.
-		if strings.EqualFold(deliveryState, supervision.WakeDeliveryStateAccepted) && !wake.MarkerRepairRequired {
-			continue
-		}
-		if supervision.WakeBudgetClassOf(wake.WakeReason) != supervision.WakeBudgetClassProgress {
-			return true
-		}
-	}
-	// Projection-queued settlement has no wake_pending row; an armed or
-	// results-consumed parked turn is still a non-progress drain edge.
-	if projection, ok := h.SubagentBatches.(subagentbatch.TurnStateStore); ok {
-		rows, listErr := projection.ListTurns(ctx, localTurnEndWakeProbeLimit)
-		if listErr == nil {
-			for _, row := range rows {
-				if strings.TrimSpace(row.RootScopeID) != rootSessionID {
-					continue
-				}
-				if row.State == subagentbatch.TurnStateWakeReady ||
-					row.State == subagentbatch.TurnStateConsumed {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return h.supervisionConfig.TurnEndCheckEnabled()
 }
 
 // wakeSupervisedParent drains pending wakes for a parent and delivers one
@@ -3821,32 +3756,8 @@ func localSupervisionSubjectPresence(host *localChatRuntimeHost) supervision.Sub
 // no scope requested) keeps the preflight text byte-identical to the behavior
 // before the budget line existed. Repeated scopes collapse, matching the API
 // projection.
-func localWakeBudgetStates(ctx context.Context, host *localChatRuntimeHost, scopes ...string) []supervision.WakeBudgetState {
-	if host == nil || host.Supervision == nil || host.Supervision.Wakes == nil {
-		return nil
-	}
-	classes := []supervision.WakeBudgetClass{
-		supervision.WakeBudgetClassApproval,
-		supervision.WakeBudgetClassFailure,
-		supervision.WakeBudgetClassOther,
-		supervision.WakeBudgetClassProgress,
-	}
-	seen := make(map[string]bool, len(scopes))
-	states := make([]supervision.WakeBudgetState, 0, len(scopes)*len(classes))
-	for _, raw := range scopes {
-		scope := strings.TrimSpace(raw)
-		if scope == "" || seen[scope] {
-			continue
-		}
-		seen[scope] = true
-		for _, class := range classes {
-			states = append(states, host.Supervision.Wakes.BudgetState(ctx, scope, class))
-		}
-	}
-	if len(states) == 0 {
-		return nil
-	}
-	return states
+func localWakeBudgetStates(context.Context, *localChatRuntimeHost, ...string) []supervision.WakeBudgetState {
+	return nil
 }
 
 // injectLocalSupervisionPreflight is the CLI-equivalent parent/lead turn hook.
@@ -3910,9 +3821,7 @@ func injectLocalSupervisionPreflight(ctx context.Context, host *localChatRuntime
 	// so a deferred (rate-limited) wake is observable inside local CLI turns
 	// too. These two preflight paths are separate implementations, so the line
 	// is asserted in both packages against the same formatter.
-	if budgetLine := supervision.FormatWakeBudgetLine(localWakeBudgetStates(ctx, host, sessionID, targetTeamID)); budgetLine != "" {
-		text = strings.TrimSpace(text + "\n" + budgetLine)
-	}
+
 	return text + "\n\n" + prompt, nil
 }
 

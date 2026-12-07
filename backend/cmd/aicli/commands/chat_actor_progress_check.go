@@ -32,13 +32,8 @@ const localSupervisionProgressCheckReason = supervision.WakeReasonProgressCheck
 //
 // 只读、幂等，可在宿主启动与每次巡查前重复调用。
 func (h *localChatRuntimeHost) wireLocalSupervisionSources() {
-	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil || h.SubagentBatches == nil {
-		return
-	}
-	h.Supervision.Wakes.SetProgressSource(h.newLocalBatchProgressSource())
-	if source := supervision.NewBatchObligationSourceWithObligationResolvers(h.SubagentBatches, h.obligationResolvers()); source != nil {
-		h.Supervision.Wakes.SetObligationSource(source)
-	}
+	// Resume contexts are built from the parked suspension directly; no wake
+	// scheduler source wiring remains.
 }
 
 // newLocalBatchProgressSource 构造 CLI 的只读 batch 进度投影，并把 per-host
@@ -159,19 +154,6 @@ func (h *localChatRuntimeHost) runLocalSupervisionProgressCheckOnce(ctx context.
 		return false, nil
 	}
 	if !h.localSupervisionParentIdle(ctx, parentSessionID) {
-		return false, nil
-	}
-	pending, err := h.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           parentSessionID,
-		TargetParentSessionID: parentSessionID,
-		UnclaimedOnly:         true,
-	})
-	if err != nil {
-		return false, err
-	}
-	if len(pending) > 0 {
-		// 已有一条待投递 wake：下一次 runnable transition 会投递它，本轮
-		// 不再叠加第二个 turn（digest 里本来就含 progress 区块）。
 		return false, nil
 	}
 	if h.localSupervisionHasUnresolvedCritical(ctx, parentSessionID) {

@@ -147,9 +147,7 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, wake
 			// that is not ready yet must not persist a wake row.
 			return notification, nil
 		}
-		if _, err := wakes.ScheduleWake(ctx, req); err != nil {
-			return notification, fmt.Errorf("supervision: schedule lifecycle wake: %w", err)
-		}
+		_ = req
 	}
 	return notification, nil
 }

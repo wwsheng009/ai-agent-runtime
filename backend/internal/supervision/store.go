@@ -12,7 +12,7 @@ type StoreConfig struct {
 }
 
 // Store is the durable persistence contract for the supervision control
-// plane: lifecycle notifications, durable actions, wake pending rows and
+// plane: lifecycle notifications, durable actions and
 // Team parent edges. All stores must be safe for concurrent access.
 type Store interface {
 	Close() error
@@ -49,98 +49,6 @@ type Store interface {
 	ListActions(ctx context.Context, filter ActionFilter) ([]ActionRecord, error)
 	// UpdateActionStatus CAS-guards action state transitions.
 	UpdateActionStatus(ctx context.Context, a ActionRecord, expectedVersion int64) (bool, error)
-
-	// --- Wake pending (doc 6.5 rule 3) ---
-
-	InsertWakePending(ctx context.Context, w WakePending) error
-	ListWakePending(ctx context.Context, filter WakeFilter) ([]WakePending, error)
-	ClaimWakePending(ctx context.Context, wakeID, claimedBy string, at time.Time) (bool, error)
-	// RenewWakePending advances the lease timestamp only for the current
-	// owner. It may keep an ordinary delivery or an accepted control-plane
-	// marker-repair claim alive; submitting/accepted rows are never eligible for
-	// ordinary prompt replay.
-	RenewWakePending(ctx context.Context, wakeIDs []string, claimedBy string, at, validAfter time.Time) (int64, error)
-	// ReleaseStaleWakePending returns expired ordinary claims and accepted
-	// returns ordinary claims to the pending queue. Delivery-fenced rows are
-	// deliberately excluded and require control-plane recovery rather than
-	// prompt replay.
-	ReleaseStaleWakePending(ctx context.Context, claimedBefore time.Time) (int64, error)
-	// ReleaseStaleAcceptedWakePending exposes expired accepted claims to the
-	// marker-repair path without clearing their no-replay fence. It must never
-	// make an accepted row eligible for model prompt delivery.
-	ReleaseStaleAcceptedWakePending(ctx context.Context, claimedBefore time.Time) (int64, error)
-	// ReleaseWakePending returns a claimed-but-not-delivered wake to the
-	// pending queue (plan C2-5 / A6): a resume deferred by the capacity gate
-	// must stay durable and keep its FIFO position instead of being dropped.
-	// Only the claim owner may release; a concurrent drainer's claim is left
-	// untouched. Ordinary wakes return to pending; accepted wakes may be
-	// released for marker-repair retry while their no-replay fence remains.
-	// Submitting rows are never released by this method. Reports whether a row
-	// was actually made available to the pending/control-plane queue.
-	ReleaseWakePending(ctx context.Context, wakeID, claimedBy string) (bool, error)
-	// ReleaseWakePendingOwned is the fenced form used by live workers. The
-	// claim must still be newer than validAfter; an expired owner cannot
-	// unclaim a successor's wake.
-	ReleaseWakePendingOwned(ctx context.Context, wakeID, claimedBy string, validAfter time.Time) (bool, error)
-	ResolveWakePending(ctx context.Context, wakeID string) error
-	// ResolveWakePendingOwned deletes only a claim held by claimedBy. A late
-	// worker that lost or expired its lease cannot delete a wake.
-	ResolveWakePendingOwned(ctx context.Context, wakeID, claimedBy string, validAfter time.Time) (bool, error)
-	// MarkWakeDeliverySubmitting creates a durable no-replay fence before the
-	// host acceptance boundary. A crash while submitting is ambiguous and may
-	// only be handled by control-plane recovery.
-	MarkWakeDeliverySubmitting(ctx context.Context, wakeIDs []string, retryMarker bool) error
-	MarkWakeDeliverySubmittingOwned(ctx context.Context, wakeIDs []string, claimedBy string, retryMarker bool, validAfter time.Time) error
-	// MarkWakeDeliveryRejected removes only a submitting fence after the host
-	// has explicitly reported that no prompt was accepted.
-	MarkWakeDeliveryRejected(ctx context.Context, wakeIDs []string) error
-	MarkWakeDeliveryRejectedOwned(ctx context.Context, wakeIDs []string, claimedBy string, validAfter time.Time) error
-	// MarkWakeDeliveryAccepted records the receipt boundary and releases the
-	// wake rows for idempotent marker/ledger recovery.
-	MarkWakeDeliveryAccepted(ctx context.Context, wakeIDs []string, retryMarker bool) error
-	MarkWakeDeliveryAcceptedOwned(ctx context.Context, wakeIDs []string, claimedBy string, retryMarker bool, validAfter time.Time) error
-	// ReleaseStaleSubmittingWakePending makes ambiguous submission rows
-	// available for control-plane recovery without clearing their no-replay
-	// fence.
-	ReleaseStaleSubmittingWakePending(ctx context.Context, claimedBefore time.Time) (int64, error)
-	// ReopenStaleSubmittingWakePending is only valid after admission evidence
-	// proves that no prompt was accepted. It removes the no-replay fence and
-	// returns the wake to ordinary durable delivery.
-	ReopenStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error)
-	// AcceptStaleSubmittingWakePending is only valid after admission evidence
-	// proves that the prompt was accepted/submitted. It preserves the wake as
-	// an accepted marker-repair row until delivery accounting converges.
-	AcceptStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error)
-	// IsWakeDelivered reports whether a notify_key was already delivered
-	// (C2-4 #15 / B4). An empty key reports false: legacy wakes without an
-	// idempotency key keep the coalescing-only behavior.
-	IsWakeDelivered(ctx context.Context, notifyKey string) (bool, error)
-	// MarkWakeDelivered records a successful delivery. Recording the same key
-	// twice must not error (the first delivery wins).
-	MarkWakeDelivered(ctx context.Context, d WakeDelivered) error
-	// CommitWakeConsumptionOwned atomically records delivery-ledger entries and
-	// deletes the corresponding wake rows while the caller's lease is valid.
-	// This prevents a stale owner from suppressing a successor via the ledger.
-	CommitWakeConsumptionOwned(ctx context.Context, wakes []WakePending, claimedBy string, validAfter time.Time, consumedAt time.Time, consumption, reason string) error
-	// PruneWakeDelivered deletes delivery-ledger rows older than the cutoff
-	// and reports how many were removed (retention, plan C4-2). A no-op is
-	// acceptable for stores without retention pressure.
-	PruneWakeDelivered(ctx context.Context, before time.Time) (int64, error)
-
-	// --- Wake budget claims (doc 6.5 rule 4, plan P1-6) ---
-
-	// RecordWakeClaim appends one delivered auto-wake for budget accounting.
-	// ClaimID is the idempotency key: recording the same claim twice must
-	// not double count.
-	RecordWakeClaim(ctx context.Context, claim WakeClaim) error
-	// CountWakeClaims returns how many claims a root scope recorded for one
-	// budget class since the given instant (inclusive).
-	CountWakeClaims(ctx context.Context, rootScopeID string, class WakeBudgetClass, since time.Time) (int, error)
-	// PruneWakeClaims deletes claims older than the cutoff and reports how
-	// many rows were removed. Schedulers call it opportunistically after a
-	// durable claim write; a no-op implementation is acceptable for stores
-	// without retention pressure.
-	PruneWakeClaims(ctx context.Context, before time.Time) (int64, error)
 
 	// --- Team parent edges (doc 6.1/6.7) ---
 

@@ -486,135 +486,15 @@ func attachSettledTurnWakeFixture(t *testing.T, host *localChatRuntimeHost, stor
 // action_required 时排），所以完成桥必须在 durable 账本判定"该挂起 turn 已结清"
 // 时自己排一笔结算 wake —— 且只在最后一笔义务终态时排；排出的 wake 经
 // wakeSupervisedParent 立即投递，父会话恢复。
-func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
-	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-settled-turn-wake")
-	ctx := context.Background()
-
-	attachSettledTurnWakeFixture(t, host, store, "settled-turn-batches")
-
-	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID: "root-session",
-		Status:    runtimechat.SessionIdle,
-		UpdatedAt: time.Now().UTC(),
-	}))
-
-	parkCtx := agent.WithTurnID(ctx, "turn-settled")
-	require.True(t, host.parkLocalAgentChildObligation(parkCtx, "root-session", "child-a"))
-	require.True(t, host.parkLocalAgentChildObligation(parkCtx, "root-session", "child-b"))
-
-	registry := &localActorRegistry{Host: host}
-	registry.projectLocalAgentCompletion(ctx, "root-session", "child-a", "idle", "session_end")
-
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "root-session", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "一笔终态不能让仍欠 child-b 的 turn 提前醒来")
-	require.Equal(t, 1, deliveries.count(), "第一笔终态只发一次部分汇报，不结算")
-
-	// 父会话仍在运行：结算 wake 必须保持 durable、可观察，而不是同一次调用里
-	// 就被排空。
-	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID: "root-session",
-		Status:    runtimechat.SessionRunning,
-		UpdatedAt: time.Now().UTC(),
-	}))
-	registry.projectLocalAgentCompletion(ctx, "root-session", "child-b", "idle", "session_end")
-
-	state, found, err := host.SubagentBatches.GetTurnSuspension(ctx, "root-session", "turn-settled")
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State,
-		"运行中的父会话让结算保持 wake_ready")
-	require.Equal(t, 1, deliveries.count(), "运行中的父会话不再追加投递；结算保持 wake_ready")
-
-	// 父会话重新 runnable：下一次 runnable 迁移排空同一笔 wake 并恢复父会话。
-	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID: "root-session",
-		Status:    runtimechat.SessionIdle,
-		UpdatedAt: time.Now().UTC(),
-	}))
-	require.NoError(t, host.supervisionWake.MaybeWakeParent(ctx, "root-session", "", "root-session"))
-	deliveries.wait(t, time.Second)
-	require.Equal(t, 2, deliveries.count(), "runnable 迁移必须补一次结算恢复")
-	require.Equal(t, "root-session", deliveries.lastParent())
-}
-
 // TestProjectLocalAgentCompletionDoesNotDoubleWakeCriticalSettledTurn 钉住镜像
 // 规则：终态本身是 critical 时，生命周期投影已经排了 wake，结算路径不得为同一
 // turn 再排第二笔（否则一次终态会换出两次恢复）。
-func TestProjectLocalAgentCompletionDoesNotDoubleWakeCriticalSettledTurn(t *testing.T) {
-	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-settled-turn-critical")
-	ctx := context.Background()
-
-	attachSettledTurnWakeFixture(t, host, store, "critical-turn-batches")
-
-	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID: "root-session",
-		Status:    runtimechat.SessionIdle,
-		UpdatedAt: time.Now().UTC(),
-	}))
-	require.True(t, host.parkLocalAgentChildObligation(agent.WithTurnID(ctx, "turn-critical"), "root-session", "child-fail"))
-
-	registry := &localActorRegistry{Host: host}
-	registry.projectLocalAgentCompletion(ctx, "root-session", "child-fail", "failed", "session_end")
-
-	deliveries.wait(t, time.Second)
-	require.Equal(t, 1, deliveries.count(), "critical 终态只允许一次恢复")
-
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "root-session", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "结算 wake 不得重复 critical 生命周期 wake")
-}
-
 // TestParkLocalAgentChildObligationRepairsTerminalBeforePark pins the
 // dispatch-before-park race. A very fast child can publish its terminal
 // projection before the parent-side spawn/followup call persists the
 // suspension. The completion path correctly finds no suspension at that
 // instant; the park path must then re-check the durable ledger and create the
 // normal settlement wake instead of leaving the parent parked forever.
-func TestParkLocalAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
-	host, store, deliveries := newResumeDispatcherTestHost(t, "aicli-terminal-before-park")
-	ctx := context.Background()
-	attachSettledTurnWakeFixture(t, host, store, "terminal-before-park-batches")
-
-	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID: "root-session",
-		Status:    runtimechat.SessionIdle,
-		UpdatedAt: time.Now().UTC(),
-	}))
-
-	// The child has already completed, but no parent suspension exists yet.
-	_, err := supervision.ProjectAgentCompletion(
-		ctx,
-		store,
-		nil,
-		"root-session",
-		"root-session",
-		"child-race",
-		"idle",
-		"session_end",
-	)
-	require.NoError(t, err)
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:   "root-session",
-		UnclaimedOnly: true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, "completion before park has no wake target yet")
-
-	parkCtx := agent.WithTurnID(ctx, "turn-terminal-before-park")
-	require.True(t, host.parkLocalAgentChildObligation(parkCtx, "root-session", "child-race"))
-
-	deliveries.wait(t, time.Second)
-	require.Equal(t, 1, deliveries.count(), "the post-park reconciliation must resume the parent")
-	require.Equal(t, "root-session", deliveries.lastParent())
-	pending, err = store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:   "root-session",
-		UnclaimedOnly: true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, "the normal wake consumer must consume the repaired wake")
-}
-
 // TestLocalSubagentBatchProjectorSchedulesSettledWake 钉住成功批次的结算缺边
 // （真机 2026-10-10：批次全部成功 → 没有 lifecycle wake → 父会话数小时停在
 // "Waiting for subagents"）：info 终态也必须在 durable 账本全终态时补排一笔

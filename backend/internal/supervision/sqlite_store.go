@@ -167,367 +167,6 @@ func (s *SQLiteSupervisionStore) dbOrErr() (*sql.DB, error) {
 	return s.db, nil
 }
 
-func (s *SQLiteSupervisionStore) init(ctx context.Context) error {
-	if s == nil || s.db == nil {
-		return fmt.Errorf("supervision store is not initialized")
-	}
-	migrations := []migrate.Migration{
-		{
-			Version: 1,
-			Name:    "supervision_control_plane",
-			UpSQL: `
-				CREATE TABLE IF NOT EXISTS supervision_lifecycle_notifications (
-					notification_id TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL,
-					target_parent_session_id TEXT,
-					target_parent_team_id TEXT,
-					subject_kind TEXT NOT NULL,
-					subject_id TEXT NOT NULL,
-					subject_version INTEGER NOT NULL DEFAULT 0,
-					event_seq INTEGER NOT NULL DEFAULT 0,
-					event_type TEXT NOT NULL,
-					severity TEXT NOT NULL,
-					supervision_state TEXT NOT NULL,
-					reason TEXT NOT NULL DEFAULT '',
-					diagnostic_ref TEXT NOT NULL DEFAULT '',
-					recommended_action TEXT NOT NULL DEFAULT '',
-					allowed_actions_json TEXT NOT NULL DEFAULT '[]',
-					auto_action_id TEXT NOT NULL DEFAULT '',
-					delivery_state TEXT NOT NULL DEFAULT 'pending',
-					decision_state TEXT NOT NULL DEFAULT 'unacknowledged',
-					resolution_state TEXT NOT NULL DEFAULT 'unresolved',
-					defer_until TEXT,
-					delivered_at TEXT,
-					seen_at TEXT,
-					acknowledged_at TEXT,
-					resolved_at TEXT,
-					created_at TEXT NOT NULL,
-					updated_at TEXT NOT NULL,
-					version INTEGER NOT NULL DEFAULT 1,
-					UNIQUE(root_scope_id, subject_kind, subject_id, subject_version, event_type)
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_scope
-					ON supervision_lifecycle_notifications(root_scope_id, event_seq);
-				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_parent
-					ON supervision_lifecycle_notifications(target_parent_session_id, resolution_state, decision_state);
-				CREATE TABLE IF NOT EXISTS supervision_actions (
-					action_id TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL,
-					requested_by_kind TEXT NOT NULL,
-					requested_by_id TEXT NOT NULL,
-					target_kind TEXT NOT NULL,
-					target_id TEXT NOT NULL,
-					action TEXT NOT NULL,
-					cascade_mode TEXT NOT NULL DEFAULT 'none',
-					reason TEXT NOT NULL DEFAULT '',
-					expected_version INTEGER NOT NULL DEFAULT 0,
-					expected_fencing_token TEXT NOT NULL DEFAULT '',
-					status TEXT NOT NULL DEFAULT 'requested',
-					result TEXT NOT NULL DEFAULT '',
-					result_detail TEXT NOT NULL DEFAULT '',
-					created_at TEXT NOT NULL,
-					started_at TEXT,
-					finished_at TEXT,
-					version INTEGER NOT NULL DEFAULT 1
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_actions_scope
-					ON supervision_actions(root_scope_id, status);
-				CREATE INDEX IF NOT EXISTS idx_supervision_actions_target
-					ON supervision_actions(target_kind, target_id);
-				CREATE TABLE IF NOT EXISTS supervision_wake_pending (
-					wake_id TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL,
-					target_parent_session_id TEXT,
-					target_parent_team_id TEXT,
-					wake_reason TEXT NOT NULL DEFAULT '',
-					notification_seq INTEGER NOT NULL DEFAULT 0,
-					dedup_key TEXT NOT NULL,
-					created_at TEXT NOT NULL,
-					claimed_at TEXT,
-					claimed_by TEXT NOT NULL DEFAULT '',
-					UNIQUE(dedup_key)
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_wake_scope
-					ON supervision_wake_pending(root_scope_id, target_parent_session_id);
-				CREATE TABLE IF NOT EXISTS supervision_wake_claims (
-					claim_id TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL,
-					budget_class TEXT NOT NULL DEFAULT '',
-					wake_reason TEXT NOT NULL DEFAULT '',
-					target_parent_session_id TEXT,
-					claimed_at TEXT NOT NULL,
-					claimed_by TEXT NOT NULL DEFAULT ''
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_wake_claims_budget
-					ON supervision_wake_claims(root_scope_id, budget_class, claimed_at);
-				CREATE TABLE IF NOT EXISTS supervision_team_edges (
-					edge_id TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL,
-					root_team_id TEXT NOT NULL,
-					parent_team_id TEXT NOT NULL,
-					parent_kind TEXT NOT NULL DEFAULT '',
-					parent_id TEXT NOT NULL DEFAULT '',
-					child_team_id TEXT NOT NULL,
-					relation TEXT NOT NULL DEFAULT 'spawned',
-					created_by TEXT NOT NULL DEFAULT '',
-					created_at TEXT NOT NULL,
-					closed_at TEXT,
-					status TEXT NOT NULL DEFAULT 'active',
-					version INTEGER NOT NULL DEFAULT 1,
-					UNIQUE(parent_team_id, child_team_id)
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_team_edges_child
-					ON supervision_team_edges(child_team_id, status);
-				CREATE INDEX IF NOT EXISTS idx_supervision_team_edges_root
-					ON supervision_team_edges(root_team_id, status);
-			`,
-		},
-		{
-			Version: 2,
-			Name:    "execution_runs_and_completion_outbox",
-			UpSQL: `
-				CREATE TABLE IF NOT EXISTS supervision_execution_runs (
-					run_id TEXT PRIMARY KEY,
-					kind TEXT NOT NULL,
-					workflow TEXT NOT NULL DEFAULT '',
-					root_session_id TEXT NOT NULL DEFAULT '',
-					parent_session_id TEXT NOT NULL DEFAULT '',
-					parent_run_id TEXT NOT NULL DEFAULT '',
-					session_id TEXT NOT NULL DEFAULT '',
-					agent_id TEXT NOT NULL DEFAULT '',
-					attempt INTEGER NOT NULL DEFAULT 1,
-					status TEXT NOT NULL,
-					owner_id TEXT NOT NULL DEFAULT '',
-					owner_lease_until TEXT,
-					started_at TEXT,
-					last_heartbeat_at TEXT,
-					last_progress_at TEXT,
-					progress_seq INTEGER NOT NULL DEFAULT 0,
-					execution_deadline_at TEXT,
-					progress_deadline_at TEXT,
-					approval_deadline_at TEXT,
-					cancel_requested_at TEXT,
-					cancel_deadline_at TEXT,
-					cancel_source TEXT NOT NULL DEFAULT '',
-					finished_at TEXT,
-					max_attempts INTEGER NOT NULL DEFAULT 1,
-					fencing_token INTEGER NOT NULL DEFAULT 0,
-					result_ref TEXT NOT NULL DEFAULT '',
-					error_code TEXT NOT NULL DEFAULT '',
-					version INTEGER NOT NULL DEFAULT 1,
-					created_at TEXT NOT NULL,
-					updated_at TEXT NOT NULL
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_runs_active
-					ON supervision_execution_runs(status, execution_deadline_at);
-				CREATE INDEX IF NOT EXISTS idx_supervision_runs_session
-					ON supervision_execution_runs(session_id, created_at);
-				CREATE INDEX IF NOT EXISTS idx_supervision_runs_root
-					ON supervision_execution_runs(root_session_id, status);
-				CREATE TABLE IF NOT EXISTS supervision_completion_outbox (
-					outbox_id TEXT PRIMARY KEY,
-					run_id TEXT NOT NULL,
-					session_id TEXT NOT NULL DEFAULT '',
-					parent_session_id TEXT NOT NULL DEFAULT '',
-					root_session_id TEXT NOT NULL DEFAULT '',
-					status TEXT NOT NULL,
-					idempotency_key TEXT NOT NULL UNIQUE,
-					payload_json TEXT NOT NULL DEFAULT '{}',
-					attempts INTEGER NOT NULL DEFAULT 0,
-					last_error TEXT NOT NULL DEFAULT '',
-					delivered_at TEXT,
-					parent_mailbox_seq INTEGER NOT NULL DEFAULT 0,
-					created_at TEXT NOT NULL
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_outbox_pending
-					ON supervision_completion_outbox(delivered_at, created_at);
-			`,
-		},
-		{
-			// P0 / C1-3: ledger fields for turn-scoped join and extend_deadline.
-			// Additive with zero-value defaults so pre-existing rows read back as
-			// "not declared" instead of erroring, and the migration is applied
-			// exactly once through schema_migrations (AC-P0-3a).
-			Version: 3,
-			Name:    "execution_run_turn_and_extension_fields",
-			UpSQL: `
-				ALTER TABLE supervision_execution_runs ADD COLUMN turn_id TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_execution_runs ADD COLUMN declared_budget INTEGER NOT NULL DEFAULT 0;
-				ALTER TABLE supervision_execution_runs ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0;
-				ALTER TABLE supervision_execution_runs ADD COLUMN extended_total INTEGER NOT NULL DEFAULT 0;
-				ALTER TABLE supervision_execution_runs ADD COLUMN decision_window_until TEXT;
-				CREATE INDEX IF NOT EXISTS idx_supervision_runs_turn
-					ON supervision_execution_runs(turn_id, status);
-			`,
-		},
-		{
-			// P0 / C1-2: extend_deadline payload columns (doc 6.5). Additive with
-			// zero-value defaults so pre-existing action rows read back as "not an
-			// extension" instead of erroring, and the migration is applied exactly
-			// once through schema_migrations (same discipline as AC-P0-3a).
-			Version: 4,
-			Name:    "action_extend_deadline_payload",
-			UpSQL: `
-				ALTER TABLE supervision_actions ADD COLUMN extend_by_ms INTEGER NOT NULL DEFAULT 0;
-				ALTER TABLE supervision_actions ADD COLUMN new_deadline TEXT;
-				ALTER TABLE supervision_actions ADD COLUMN extend_which TEXT NOT NULL DEFAULT '';
-			`,
-		},
-		{
-			// P1 / C2-1: wake 升级为 resume。wake 行携带挂起 turn 的 id（提示
-			// 值；权威 turn_id 在投递时由 obligation 账本再校准），使一次唤醒
-			// 可以续跑同一 turn 而不是新开一轮（I3）。Additive + 零值默认，旧
-			// 行读回为空 ⇒ 保持 legacy "新 turn" 投递语义。
-			Version: 5,
-			Name:    "wake_pending_turn_id",
-			UpSQL: `
-				ALTER TABLE supervision_wake_pending ADD COLUMN turn_id TEXT NOT NULL DEFAULT '';
-			`,
-		},
-		{
-			// P1 / C2-4 (#15): notification idempotency key (B4 / doc 6.6).
-			// The wake row carries the structured identity of the event it
-			// delivers, and supervision_wake_delivered keeps the delivered keys
-			// so "same terminal state ⇒ one resume" outlives the pending row.
-			// Additive + zero-value defaults: legacy rows read back with an
-			// empty key and keep the coalescing-only behavior.
-			Version: 6,
-			Name:    "wake_notify_key_idempotency",
-			UpSQL: `
-				ALTER TABLE supervision_wake_pending ADD COLUMN notify_key TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN event_kind TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN obligation_id TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0;
-				CREATE TABLE IF NOT EXISTS supervision_wake_delivered (
-					notify_key TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL DEFAULT '',
-					target_parent_session_id TEXT,
-					target_parent_team_id TEXT,
-					wake_id TEXT NOT NULL DEFAULT '',
-					turn_id TEXT NOT NULL DEFAULT '',
-					event_kind TEXT NOT NULL DEFAULT '',
-					obligation_id TEXT NOT NULL DEFAULT '',
-					event_seq INTEGER NOT NULL DEFAULT 0,
-					delivered_at TEXT NOT NULL,
-					delivered_by TEXT NOT NULL DEFAULT ''
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_wake_delivered_scope
-					ON supervision_wake_delivered(root_scope_id, delivered_at);
-			`,
-		},
-		{
-			// P3 / C4-2 (§6.12): retention GC scans terminal rows by
-			// (status, finished_at). The existing active index is keyed on
-			// execution_deadline_at, so without this the prune pass would
-			// table-scan the whole ledger on every supervisor tick.
-			Version: 7,
-			Name:    "execution_runs_terminal_retention_index",
-			UpSQL: `
-				CREATE INDEX IF NOT EXISTS idx_supervision_runs_terminal
-					ON supervision_execution_runs(status, finished_at);
-			`,
-		},
-		{
-			// §4.2 运行中水位：把子 run 当前 turn 的预算水位（level/line/ratio）
-			// 落进执行账本，供监督面/操作者读到"tokens 84%"这类实时读数。Additive
-			// + 零值默认：旧行读回为空串/0，即"未上报"，行为与字节输出不变。
-			Version: 8,
-			Name:    "execution_run_budget_watermark",
-			UpSQL: `
-				ALTER TABLE supervision_execution_runs ADD COLUMN budget_level TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_execution_runs ADD COLUMN budget_line TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_execution_runs ADD COLUMN budget_ratio REAL NOT NULL DEFAULT 0;
-			`,
-		},
-		{
-			// P0 parent-turn hardening: a wake now carries the parent episode,
-			// finalization policy and durable settlement identity. Existing rows
-			// read back empty and remain non-resumable under the new admission
-			// path instead of silently resuming an unknown turn.
-			Version: 9,
-			Name:    "wake_parent_episode_policy_and_settlement",
-			UpSQL: `
-				ALTER TABLE supervision_wake_pending ADD COLUMN parent_turn_id TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN parent_episode_id TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN finalization_policy TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN settlement_id TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN settlement_cohort_id TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_delivered ADD COLUMN consumption TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_delivered ADD COLUMN reason TEXT NOT NULL DEFAULT '';
-			`,
-		},
-		{
-			// Exactly-once automatic resume: the claim key is derived from
-			// (parent session, turn, episode, settlement cohort). A claimed row
-			// is CAS-guarded through version; submitted rows are never retried
-			// as a second model turn.
-			Version: 10,
-			Name:    "resume_claims",
-			UpSQL: `
-				CREATE TABLE IF NOT EXISTS supervision_resume_claims (
-					claim_key TEXT PRIMARY KEY,
-					root_scope_id TEXT NOT NULL DEFAULT '',
-					parent_session_id TEXT NOT NULL DEFAULT '',
-					parent_turn_id TEXT NOT NULL DEFAULT '',
-					parent_episode_id TEXT NOT NULL DEFAULT '',
-					settlement_id TEXT NOT NULL DEFAULT '',
-					settlement_cohort_id TEXT NOT NULL DEFAULT '',
-					state TEXT NOT NULL DEFAULT 'claimed',
-					claimed_at TEXT NOT NULL,
-					submitted_at TEXT,
-					model_turn_id TEXT NOT NULL DEFAULT '',
-					delivery_attempt INTEGER NOT NULL DEFAULT 0,
-					version INTEGER NOT NULL DEFAULT 1
-				);
-				CREATE INDEX IF NOT EXISTS idx_supervision_resume_claims_settlement
-					ON supervision_resume_claims(parent_session_id, parent_turn_id, parent_episode_id, settlement_cohort_id);
-			`,
-		},
-		{
-			// Crash recovery must distinguish a resume that really started from
-			// one abandoned between `claimed` and model-turn submission. The
-			// outcome is additive; old rows read as "not recovered".
-			Version: 11,
-			Name:    "resume_claim_recovery_outcome",
-			UpSQL: `
-				ALTER TABLE supervision_resume_claims ADD COLUMN recovery_outcome TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_resume_claims ADD COLUMN recovered_at TEXT;
-			`,
-		},
-		{
-			// Prompt acceptance is a durable fence. Once the host has accepted a
-			// wake, recovery must never mistake an unclaimed row for permission to
-			// submit the original prompt again.
-			Version: 12,
-			Name:    "wake_delivery_acceptance_fence",
-			UpSQL: `
-				ALTER TABLE supervision_wake_pending ADD COLUMN delivery_state TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_wake_pending ADD COLUMN marker_repair_required INTEGER NOT NULL DEFAULT 0;
-			`,
-		},
-		{
-			// S8: resume claims live on parked_turn_states (claimed_by/claimed_at/
-			// submitted_at). The separate ledger is no longer written or read.
-			Version: 13,
-			Name:    "drop_resume_claims",
-			UpSQL:   `DROP TABLE IF EXISTS supervision_resume_claims;`,
-		},
-		{
-			// Direct delivery replaces durable wakes: the periodic scan retries a
-			// critical notification until its current event_seq was delivered once.
-			Version: 14,
-			Name:    "notification_delivery_tracking",
-			UpSQL: `
-				ALTER TABLE supervision_lifecycle_notifications ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
-				ALTER TABLE supervision_lifecycle_notifications ADD COLUMN notified_seq INTEGER NOT NULL DEFAULT 0;
-				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_delivery
-					ON supervision_lifecycle_notifications(severity, resolution_state, notified_seq);
-			`,
-		},
-	}
-	return migrate.Apply(ctx, s.db, migrations)
-}
-
 func ensureSupervisionStoreDirectory(path string) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -1361,608 +1000,32 @@ func scanAction(scanner actionScanner) (ActionRecord, error) {
 
 // --- Wake pending ---
 
-func (s *SQLiteSupervisionStore) InsertWakePending(ctx context.Context, w WakePending) error {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	w.WakeID = strings.TrimSpace(w.WakeID)
-	if w.WakeID == "" {
-		w.WakeID = uniqueSupervisionID("wake-")
-	}
-	if strings.TrimSpace(w.DedupKey) == "" {
-		w.DedupKey = strings.Join([]string{
-			strings.TrimSpace(w.RootScopeID),
-			strings.TrimSpace(w.TargetParentSessionID),
-			strings.TrimSpace(w.WakeReason),
-		}, "|")
-	}
-	w.CreatedAt = time.Now().UTC()
-	notifyKey := strings.TrimSpace(w.NotifyKey)
-	// Coalescing is keyed by dedup_key only. Targeting the conflict explicitly
-	// (instead of a blanket OR IGNORE) keeps a duplicate primary key loud: a
-	// dropped wake would silently starve the parent session.
-	//
-	// The delivery ledger guard (C2-4 #15) is the second, permanent gate: a
-	// non-empty notify_key that was already delivered never becomes a pending
-	// wake again, so a replayed terminal event cannot start a second resume
-	// (AC-P1-4a). The predicate is evaluated inside the insert so two
-	// processes cannot both win the race. Settlement wakes are the deliberate
-	// exception: they are level-triggered from the durable record, and the
-	// settlement claim (not this ledger) fences a duplicate parent turn.
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO supervision_wake_pending (
-			wake_id, root_scope_id, target_parent_session_id, target_parent_team_id,
-			parent_turn_id, parent_episode_id, finalization_policy, settlement_id, settlement_cohort_id,
-			wake_reason, notification_seq, turn_id, dedup_key, created_at, claimed_at, claimed_by,
-			notify_key, event_kind, obligation_id, event_seq, delivery_state, marker_repair_required
-		)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-		WHERE ? = '' OR ? = 'obligation_settled' OR NOT EXISTS (
-			SELECT 1 FROM supervision_wake_delivered WHERE notify_key = ?
-		)
-		ON CONFLICT(dedup_key) DO NOTHING
-	`,
-		w.WakeID,
-		w.RootScopeID,
-		nullSupervisionString(w.TargetParentSessionID),
-		nullSupervisionString(w.TargetParentTeamID),
-		strings.TrimSpace(w.ParentTurnID),
-		strings.TrimSpace(w.ParentEpisodeID),
-		strings.TrimSpace(w.FinalizationPolicy),
-		strings.TrimSpace(w.SettlementID),
-		strings.TrimSpace(w.SettlementCohortID),
-		w.WakeReason,
-		w.NotificationSeq,
-		strings.TrimSpace(w.TurnID),
-		w.DedupKey,
-		formatSupervisionTime(w.CreatedAt),
-		formatNullableSupervisionTime(w.ClaimedAt),
-		w.ClaimedBy,
-		notifyKey,
-		strings.TrimSpace(w.EventKind),
-		strings.TrimSpace(w.ObligationID),
-		w.EventSeq,
-		strings.TrimSpace(w.DeliveryState),
-		supervisionBoolToSQLiteInt(w.MarkerRepairRequired),
-		notifyKey,
-		w.WakeReason,
-		notifyKey,
-	)
-	if err != nil {
-		return fmt.Errorf("insert wake pending: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteSupervisionStore) ListWakePending(ctx context.Context, filter WakeFilter) ([]WakePending, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return nil, err
-	}
-	clauses := []string{"1=1"}
-	args := []interface{}{}
-	if v := strings.TrimSpace(filter.RootScopeID); v != "" {
-		clauses = append(clauses, "root_scope_id = ?")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(filter.TargetParentSessionID); v != "" {
-		clauses = append(clauses, "target_parent_session_id = ?")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(filter.TargetParentTeamID); v != "" {
-		clauses = append(clauses, "target_parent_team_id = ?")
-		args = append(args, v)
-	}
-	if filter.UnclaimedOnly {
-		clauses = append(clauses, "claimed_at IS NULL")
-	}
-	query := "SELECT wake_id, root_scope_id, target_parent_session_id, target_parent_team_id, parent_turn_id, parent_episode_id, finalization_policy, settlement_id, settlement_cohort_id, wake_reason, notification_seq, turn_id, dedup_key, created_at, claimed_at, claimed_by, notify_key, event_kind, obligation_id, event_seq, delivery_state, marker_repair_required FROM supervision_wake_pending WHERE " + strings.Join(clauses, " AND ") + " ORDER BY created_at ASC"
-	if filter.Limit > 0 {
-		query += " LIMIT " + fmt.Sprintf("%d", filter.Limit)
-	}
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list wake pending: %w", err)
-	}
-	defer rows.Close()
-	var records []WakePending
-	for rows.Next() {
-		var w WakePending
-		var createdAt, claimedAt sql.NullString
-		var targetParentSession, targetParentTeam sql.NullString
-		var markerRepairRequired int
-		if err := rows.Scan(&w.WakeID, &w.RootScopeID, &targetParentSession, &targetParentTeam,
-			&w.ParentTurnID, &w.ParentEpisodeID, &w.FinalizationPolicy, &w.SettlementID, &w.SettlementCohortID,
-			&w.WakeReason, &w.NotificationSeq, &w.TurnID, &w.DedupKey, &createdAt, &claimedAt,
-			&w.ClaimedBy, &w.NotifyKey, &w.EventKind, &w.ObligationID, &w.EventSeq,
-			&w.DeliveryState, &markerRepairRequired); err != nil {
-			return nil, err
-		}
-		w.TargetParentSessionID = targetParentSession.String
-		w.TargetParentTeamID = targetParentTeam.String
-		w.CreatedAt = parseSupervisionTime(createdAt)
-		w.ClaimedAt = parseNullableSupervisionTime(claimedAt)
-		w.MarkerRepairRequired = markerRepairRequired != 0
-		records = append(records, w)
-	}
-	return records, rows.Err()
-}
-
-func (s *SQLiteSupervisionStore) ClaimWakePending(ctx context.Context, wakeID, claimedBy string, at time.Time) (bool, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return false, err
-	}
-	wakeID = strings.TrimSpace(wakeID)
-	claimedBy = strings.TrimSpace(claimedBy)
-	if wakeID == "" || claimedBy == "" {
-		return false, nil
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET claimed_at = ?, claimed_by = ?
-			WHERE wake_id = ? AND claimed_at IS NULL
-			AND COALESCE(delivery_state, '') IN ('', 'accepted')
-	`, formatSupervisionTime(at), claimedBy, wakeID)
-	if err != nil {
-		return false, fmt.Errorf("claim wake pending: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return affected == 1, nil
-}
-
-func (s *SQLiteSupervisionStore) RenewWakePending(ctx context.Context, wakeIDs []string, claimedBy string, at, validAfter time.Time) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	claimedBy = strings.TrimSpace(claimedBy)
-	if claimedBy == "" || validAfter.IsZero() {
-		return 0, nil
-	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	ids := uniqueWakeIDs(wakeIDs)
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
-	args := make([]interface{}, 0, len(ids)+3)
-	args = append(args, formatSupervisionTime(at))
-	for _, id := range ids {
-		args = append(args, id)
-	}
-	args = append(args, claimedBy)
-	args = append(args, formatSupervisionTime(validAfter))
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET claimed_at = ?
-		WHERE wake_id IN (`+placeholders+`)
-			AND claimed_by = ?
-			AND claimed_at IS NOT NULL
-			AND claimed_at >= ?
-			AND COALESCE(delivery_state, '') IN ('', 'submitting', 'accepted')
-	`, args...)
-	if err != nil {
-		return 0, fmt.Errorf("renew wake pending: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return affected, nil
-}
-
-func (s *SQLiteSupervisionStore) ReleaseStaleWakePending(ctx context.Context, claimedBefore time.Time) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	if claimedBefore.IsZero() {
-		return 0, nil
-	}
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET claimed_at = NULL, claimed_by = ''
-		WHERE claimed_at IS NOT NULL
-			AND claimed_at < ?
-			AND COALESCE(delivery_state, '') = ''
-	`, formatSupervisionTime(claimedBefore))
-	if err != nil {
-		return 0, fmt.Errorf("release stale wake pending: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return affected, nil
-}
-
-func (s *SQLiteSupervisionStore) ReleaseStaleAcceptedWakePending(ctx context.Context, claimedBefore time.Time) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	if claimedBefore.IsZero() {
-		return 0, nil
-	}
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET claimed_at = NULL, claimed_by = ''
-		WHERE claimed_at IS NOT NULL
-			AND claimed_at < ?
-			AND delivery_state = 'accepted'
-	`, formatSupervisionTime(claimedBefore))
-	if err != nil {
-		return 0, fmt.Errorf("release stale accepted wakes: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return affected, nil
-}
-
 // ReleaseWakePending returns an ordinary claim to the pending queue without
 // deleting the row (plan C2-5 / A6 deferral). It also releases an accepted row
 // for control-plane marker-repair retry while preserving delivery_state. The
 // claimed_by guard keeps a concurrent drainer's claim intact: only the owner
 // can un-claim, so a late release can never affect a successor claim. A
 // submitting row remains fenced and is never released here.
-func (s *SQLiteSupervisionStore) ReleaseWakePending(ctx context.Context, wakeID, claimedBy string) (bool, error) {
-	return s.releaseWakePending(ctx, wakeID, claimedBy, time.Time{})
-}
-
-func (s *SQLiteSupervisionStore) ReleaseWakePendingOwned(ctx context.Context, wakeID, claimedBy string, validAfter time.Time) (bool, error) {
-	if validAfter.IsZero() {
-		return false, nil
-	}
-	return s.releaseWakePending(ctx, wakeID, claimedBy, validAfter)
-}
-
-func (s *SQLiteSupervisionStore) releaseWakePending(ctx context.Context, wakeID, claimedBy string, validAfter time.Time) (bool, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return false, err
-	}
-	wakeID = strings.TrimSpace(wakeID)
-	claimedBy = strings.TrimSpace(claimedBy)
-	if wakeID == "" || claimedBy == "" {
-		return false, nil
-	}
-	where := "wake_id = ? AND claimed_at IS NOT NULL AND claimed_by = ?"
-	args := []interface{}{wakeID, claimedBy}
-	if !validAfter.IsZero() {
-		where += " AND claimed_at >= ?"
-		args = append(args, formatSupervisionTime(validAfter))
-	}
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET claimed_at = NULL, claimed_by = ''
-		WHERE `+where+`
-			AND COALESCE(delivery_state, '') IN ('', 'accepted')
-	`, args...)
-	if err != nil {
-		return false, fmt.Errorf("release wake pending: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return affected == 1, nil
-}
-
-func (s *SQLiteSupervisionStore) ResolveWakePending(ctx context.Context, wakeID string) error {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM supervision_wake_pending WHERE wake_id = ?`, wakeID); err != nil {
-		return fmt.Errorf("resolve wake pending: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteSupervisionStore) ResolveWakePendingOwned(ctx context.Context, wakeID, claimedBy string, validAfter time.Time) (bool, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return false, err
-	}
-	wakeID = strings.TrimSpace(wakeID)
-	claimedBy = strings.TrimSpace(claimedBy)
-	if wakeID == "" || claimedBy == "" || validAfter.IsZero() {
-		return false, nil
-	}
-	result, err := db.ExecContext(ctx, `
-		DELETE FROM supervision_wake_pending
-		WHERE wake_id = ? AND claimed_by = ? AND claimed_at >= ?
-			AND COALESCE(delivery_state, '') IN ('', 'accepted')
-	`, wakeID, claimedBy, formatSupervisionTime(validAfter))
-	if err != nil {
-		return false, fmt.Errorf("resolve owned wake pending: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return affected == 1, nil
-}
-
 // MarkWakeDeliverySubmitting durably closes the replay window before crossing
 // the host acceptance boundary. On restart, a submitting row is ambiguous and
 // must follow control-plane recovery rather than another prompt submission.
-func (s *SQLiteSupervisionStore) MarkWakeDeliverySubmitting(ctx context.Context, wakeIDs []string, retryMarker bool) error {
-	return s.updateWakeDeliveryFence(ctx, wakeIDs, "", WakeDeliveryStateSubmitting, retryMarker, time.Time{})
-}
-
-func (s *SQLiteSupervisionStore) MarkWakeDeliverySubmittingOwned(ctx context.Context, wakeIDs []string, claimedBy string, retryMarker bool, validAfter time.Time) error {
-	if strings.TrimSpace(claimedBy) == "" {
-		return ErrWakeClaimFenceLost
-	}
-	return s.updateWakeDeliveryFence(ctx, wakeIDs, claimedBy, WakeDeliveryStateSubmitting, retryMarker, validAfter)
-}
-
 // MarkWakeDeliveryRejected clears a submitting fence only when the host
 // explicitly confirmed that it accepted no prompt. Accepted/ambiguous rows
 // cannot be made eligible for normal prompt delivery again.
-func (s *SQLiteSupervisionStore) MarkWakeDeliveryRejected(ctx context.Context, wakeIDs []string) error {
-	return s.markWakeDeliveryRejected(ctx, wakeIDs, "", time.Time{})
-}
-
-func (s *SQLiteSupervisionStore) MarkWakeDeliveryRejectedOwned(ctx context.Context, wakeIDs []string, claimedBy string, validAfter time.Time) error {
-	if strings.TrimSpace(claimedBy) == "" {
-		return ErrWakeClaimFenceLost
-	}
-	return s.markWakeDeliveryRejected(ctx, wakeIDs, claimedBy, validAfter)
-}
-
-func (s *SQLiteSupervisionStore) markWakeDeliveryRejected(ctx context.Context, wakeIDs []string, claimedBy string, validAfter time.Time) error {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(claimedBy) != "" && validAfter.IsZero() {
-		return ErrWakeClaimFenceLost
-	}
-	ids := uniqueWakeIDs(wakeIDs)
-	if len(ids) == 0 {
-		return nil
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
-	args := make([]interface{}, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, id)
-	}
-	where := "delivery_state = 'submitting' AND wake_id IN (" + placeholders + ")"
-	set := "delivery_state = '', marker_repair_required = 0"
-	if owner := strings.TrimSpace(claimedBy); owner != "" {
-		where += " AND claimed_by = ? AND claimed_at IS NOT NULL AND claimed_at >= ?"
-		args = append(args, owner, formatSupervisionTime(validAfter))
-	} else {
-		set += ", claimed_at = NULL, claimed_by = ''"
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin rejected wake delivery: %w", err)
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET `+set+`
-		WHERE `+where, args...)
-	if err != nil {
-		return fmt.Errorf("mark wake delivery rejected: %w", err)
-	}
-	if owner := strings.TrimSpace(claimedBy); owner != "" {
-		affected, rowsErr := result.RowsAffected()
-		if rowsErr != nil {
-			return rowsErr
-		}
-		if affected != int64(len(ids)) {
-			return ErrWakeClaimFenceLost
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit rejected wake delivery: %w", err)
-	}
-	return nil
-}
-
 // MarkWakeDeliveryAccepted records the host's durable prompt receipt. The
 // accepted state is monotonic: retries may add a marker-repair obligation, but
 // neither accepted nor submitting rows can return to normal prompt delivery.
-func (s *SQLiteSupervisionStore) MarkWakeDeliveryAccepted(ctx context.Context, wakeIDs []string, retryMarker bool) error {
-	return s.updateWakeDeliveryFence(ctx, wakeIDs, "", WakeDeliveryStateAccepted, retryMarker, time.Time{})
-}
-
-func (s *SQLiteSupervisionStore) MarkWakeDeliveryAcceptedOwned(ctx context.Context, wakeIDs []string, claimedBy string, retryMarker bool, validAfter time.Time) error {
-	if strings.TrimSpace(claimedBy) == "" {
-		return ErrWakeClaimFenceLost
-	}
-	return s.updateWakeDeliveryFence(ctx, wakeIDs, claimedBy, WakeDeliveryStateAccepted, retryMarker, validAfter)
-}
-
 // ReleaseStaleSubmittingWakePending clears stale claims without clearing the
 // submitting fence. The rows become visible to recovery, but never eligible
 // for another prompt submission.
-func (s *SQLiteSupervisionStore) ReleaseStaleSubmittingWakePending(ctx context.Context, claimedBefore time.Time) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET claimed_at = NULL, claimed_by = ''
-		WHERE delivery_state = 'submitting' AND claimed_at IS NOT NULL AND claimed_at < ?
-	`, formatSupervisionTime(claimedBefore))
-	if err != nil {
-		return 0, fmt.Errorf("release stale submitting wakes: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("count released stale submitting wakes: %w", err)
-	}
-	return affected, nil
-}
-
 // ReopenStaleSubmittingWakePending clears the no-replay fence only for rows
 // whose admission recovery proved that no prompt was accepted. The timestamp
 // predicate is a fencing guard: a worker that renewed the row after recovery
 // cannot be reopened by a stale recovery pass.
-func (s *SQLiteSupervisionStore) ReopenStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error) {
-	return s.transitionStaleSubmittingWakePending(ctx, wakeIDs, before, `
-		SET delivery_state = '', marker_repair_required = 0,
-		    claimed_at = NULL, claimed_by = ''
-	`)
-}
-
 // AcceptStaleSubmittingWakePending converts an ambiguous row to an accepted
 // marker-repair state only after admission recovery positively proves that its
 // model turn started. The wake remains durable until result-consumption and
 // delivery-ledger writes converge.
-func (s *SQLiteSupervisionStore) AcceptStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error) {
-	return s.transitionStaleSubmittingWakePending(ctx, wakeIDs, before, `
-		SET delivery_state = 'accepted', marker_repair_required = 1,
-		    claimed_at = NULL, claimed_by = ''
-	`)
-}
-
-func (s *SQLiteSupervisionStore) transitionStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time, setClause string) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	if before.IsZero() {
-		before = time.Now().UTC()
-	}
-	ids := uniqueWakeIDs(wakeIDs)
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
-	args := []interface{}{formatSupervisionTime(before)}
-	clauses := []string{
-		"delivery_state = 'submitting'",
-		"(claimed_at IS NULL OR claimed_at < ?)",
-		"wake_id IN (" + placeholders + ")",
-	}
-	for _, id := range ids {
-		args = append(args, id)
-	}
-	result, err := db.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		`+setClause+`
-		WHERE `+strings.Join(clauses, " AND "), args...)
-	if err != nil {
-		return 0, fmt.Errorf("transition stale submitting wakes: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("count transitioned stale submitting wakes: %w", err)
-	}
-	return affected, nil
-}
-
-func (s *SQLiteSupervisionStore) updateWakeDeliveryFence(ctx context.Context, wakeIDs []string, claimedBy, state string, retryMarker bool, validAfter time.Time) error {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(claimedBy) != "" && validAfter.IsZero() {
-		return ErrWakeClaimFenceLost
-	}
-	ids := uniqueWakeIDs(wakeIDs)
-	if len(ids) == 0 {
-		return nil
-	}
-
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
-	args := []interface{}{
-		WakeDeliveryStateAccepted,
-		state,
-		state,
-		supervisionBoolToSQLiteInt(retryMarker),
-		state,
-		strings.TrimSpace(claimedBy),
-		state,
-		strings.TrimSpace(claimedBy),
-	}
-	for _, id := range ids {
-		args = append(args, id)
-	}
-	where := "wake_id IN (" + placeholders + ")"
-	if owner := strings.TrimSpace(claimedBy); owner != "" {
-		where += " AND claimed_by = ?"
-		where += " AND claimed_at IS NOT NULL AND claimed_at >= ?"
-		if state != WakeDeliveryStateAccepted {
-			where += " AND COALESCE(delivery_state, '') = ''"
-		}
-		args = append(args, owner, formatSupervisionTime(validAfter))
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin wake delivery fence: %w", err)
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `
-		UPDATE supervision_wake_pending
-		SET delivery_state = CASE
-				WHEN delivery_state = ? AND ? = 'submitting' THEN delivery_state
-				ELSE ?
-			END,
-			marker_repair_required = CASE
-				WHEN marker_repair_required != 0 OR ? != 0 THEN 1
-				ELSE marker_repair_required
-			END,
-			claimed_at = CASE WHEN ? = 'accepted' AND ? = '' THEN NULL ELSE claimed_at END,
-			claimed_by = CASE WHEN ? = 'accepted' AND ? = '' THEN '' ELSE claimed_by END
-		WHERE `+where+`
-	`,
-		args...,
-	)
-	if err != nil {
-		return fmt.Errorf("update wake delivery fence: %w", err)
-	}
-	if owner := strings.TrimSpace(claimedBy); owner != "" {
-		affected, rowsErr := result.RowsAffected()
-		if rowsErr != nil {
-			return rowsErr
-		}
-		if affected != int64(len(ids)) {
-			return ErrWakeClaimFenceLost
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit wake delivery fence: %w", err)
-	}
-	return nil
-}
-
-func uniqueWakeIDs(wakeIDs []string) []string {
-	ids := make([]string, 0, len(wakeIDs))
-	seen := make(map[string]struct{}, len(wakeIDs))
-	for _, id := range wakeIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
-}
-
 func supervisionBoolToSQLiteInt(value bool) int {
 	if value {
 		return 1
@@ -1972,254 +1035,10 @@ func supervisionBoolToSQLiteInt(value bool) int {
 
 // --- Wake budget claims ---
 
-func (s *SQLiteSupervisionStore) RecordWakeClaim(ctx context.Context, claim WakeClaim) error {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	claim.ClaimID = strings.TrimSpace(claim.ClaimID)
-	if claim.ClaimID == "" {
-		claim.ClaimID = uniqueSupervisionID("wakeclaim-")
-	}
-	if claim.ClaimedAt.IsZero() {
-		claim.ClaimedAt = time.Now().UTC()
-	}
-	// Only a replayed claim id is an idempotent no-op; every other constraint
-	// violation must surface so the budget ledger cannot silently under-count.
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO supervision_wake_claims (
-			claim_id, root_scope_id, budget_class, wake_reason,
-			target_parent_session_id, claimed_at, claimed_by
-		) VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(claim_id) DO NOTHING
-	`,
-		claim.ClaimID,
-		strings.TrimSpace(claim.RootScopeID),
-		string(claim.BudgetClass),
-		claim.WakeReason,
-		nullSupervisionString(claim.TargetParentSessionID),
-		formatSupervisionTime(claim.ClaimedAt),
-		claim.ClaimedBy,
-	)
-	if err != nil {
-		return fmt.Errorf("record wake claim: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteSupervisionStore) CountWakeClaims(ctx context.Context, rootScopeID string, class WakeBudgetClass, since time.Time) (int, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	var count int
-	err = db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM supervision_wake_claims
-		WHERE root_scope_id = ? AND budget_class = ? AND claimed_at >= ?
-	`, strings.TrimSpace(rootScopeID), string(class), formatSupervisionTime(since)).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("count wake claims: %w", err)
-	}
-	return count, nil
-}
-
-func (s *SQLiteSupervisionStore) PruneWakeClaims(ctx context.Context, before time.Time) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	result, err := db.ExecContext(ctx, `DELETE FROM supervision_wake_claims WHERE claimed_at < ?`, formatSupervisionTime(before))
-	if err != nil {
-		return 0, fmt.Errorf("prune wake claims: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return affected, nil
-}
-
 // --- Wake delivery ledger (C2-4 #15 / B4) ---
-
-func (s *SQLiteSupervisionStore) IsWakeDelivered(ctx context.Context, notifyKey string) (bool, error) {
-	key := strings.TrimSpace(notifyKey)
-	if key == "" {
-		return false, nil
-	}
-	db, err := s.dbOrErr()
-	if err != nil {
-		return false, err
-	}
-	var one int
-	err = db.QueryRowContext(ctx, `SELECT 1 FROM supervision_wake_delivered WHERE notify_key = ?`, key).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("is wake delivered: %w", err)
-	}
-	return true, nil
-}
-
-func (s *SQLiteSupervisionStore) MarkWakeDelivered(ctx context.Context, d WakeDelivered) error {
-	key := strings.TrimSpace(d.NotifyKey)
-	if key == "" {
-		// Legacy wakes carry no idempotency key; they keep the coalescing-only
-		// behavior and are deliberately not recorded.
-		return nil
-	}
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	if d.DeliveredAt.IsZero() {
-		d.DeliveredAt = time.Now().UTC()
-	}
-	// The first delivery wins: a concurrent duplicate (or a replay) must not
-	// fail the caller, because the entire point of the ledger is that the
-	// second delivery is a no-op (AC-P1-4b).
-	if err := insertWakeDelivered(ctx, db, d); err != nil {
-		return fmt.Errorf("mark wake delivered: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteSupervisionStore) CommitWakeConsumptionOwned(
-	ctx context.Context,
-	wakes []WakePending,
-	claimedBy string,
-	validAfter, consumedAt time.Time,
-	consumption, reason string,
-) error {
-	owner := strings.TrimSpace(claimedBy)
-	if owner == "" || validAfter.IsZero() {
-		return ErrWakeClaimFenceLost
-	}
-	unique := make([]WakePending, 0, len(wakes))
-	seen := make(map[string]struct{}, len(wakes))
-	for _, wake := range wakes {
-		id := strings.TrimSpace(wake.WakeID)
-		if id == "" {
-			continue
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		wake.WakeID = id
-		unique = append(unique, wake)
-	}
-	if len(unique) == 0 {
-		return nil
-	}
-	if consumedAt.IsZero() {
-		consumedAt = time.Now().UTC()
-	}
-	db, err := s.dbOrErr()
-	if err != nil {
-		return err
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin owned wake consumption: %w", err)
-	}
-	defer tx.Rollback()
-	for _, wake := range unique {
-		if key := strings.TrimSpace(wake.NotifyKey); key != "" {
-			if err := insertWakeDelivered(ctx, tx, WakeDelivered{
-				NotifyKey:             key,
-				RootScopeID:           wake.RootScopeID,
-				TargetParentSessionID: wake.TargetParentSessionID,
-				TargetParentTeamID:    wake.TargetParentTeamID,
-				WakeID:                wake.WakeID,
-				TurnID:                wake.TurnID,
-				EventKind:             wake.EventKind,
-				ObligationID:          wake.ObligationID,
-				EventSeq:              wake.EventSeq,
-				DeliveredAt:           consumedAt,
-				DeliveredBy:           owner,
-				Consumption:           consumption,
-				Reason:                reason,
-			}); err != nil {
-				return fmt.Errorf("record owned wake consumption: %w", err)
-			}
-		}
-		result, err := tx.ExecContext(ctx, `
-			DELETE FROM supervision_wake_pending
-			WHERE wake_id = ? AND claimed_by = ? AND claimed_at >= ?
-				AND COALESCE(delivery_state, '') IN ('', 'accepted')
-		`, wake.WakeID, owner, formatSupervisionTime(validAfter))
-		if err != nil {
-			return fmt.Errorf("resolve owned wake consumption: %w", err)
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected != 1 {
-			return ErrWakeClaimFenceLost
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit owned wake consumption: %w", err)
-	}
-	return nil
-}
 
 type wakeDeliveryExecutor interface {
 	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
-}
-
-func insertWakeDelivered(ctx context.Context, exec wakeDeliveryExecutor, d WakeDelivered) error {
-	key := strings.TrimSpace(d.NotifyKey)
-	if key == "" {
-		return nil
-	}
-	if d.DeliveredAt.IsZero() {
-		d.DeliveredAt = time.Now().UTC()
-	}
-	_, err := exec.ExecContext(ctx, `
-		INSERT INTO supervision_wake_delivered (
-			notify_key, root_scope_id, target_parent_session_id, target_parent_team_id,
-			wake_id, turn_id, event_kind, obligation_id, event_seq, delivered_at, delivered_by,
-			consumption, reason
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(notify_key) DO NOTHING
-	`,
-		key,
-		strings.TrimSpace(d.RootScopeID),
-		nullSupervisionString(d.TargetParentSessionID),
-		nullSupervisionString(d.TargetParentTeamID),
-		d.WakeID,
-		strings.TrimSpace(d.TurnID),
-		strings.TrimSpace(d.EventKind),
-		strings.TrimSpace(d.ObligationID),
-		d.EventSeq,
-		formatSupervisionTime(d.DeliveredAt),
-		d.DeliveredBy,
-		strings.TrimSpace(d.Consumption),
-		strings.TrimSpace(d.Reason),
-	)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (s *SQLiteSupervisionStore) PruneWakeDelivered(ctx context.Context, before time.Time) (int64, error) {
-	db, err := s.dbOrErr()
-	if err != nil {
-		return 0, err
-	}
-	result, err := db.ExecContext(ctx, `DELETE FROM supervision_wake_delivered WHERE delivered_at < ?`, formatSupervisionTime(before))
-	if err != nil {
-		return 0, fmt.Errorf("prune wake delivered: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return affected, nil
 }
 
 // PruneNotifications removes old resolved child-session completion-family rows
@@ -2477,4 +1296,364 @@ func sanitizeID(value string) string {
 		result = result[:48]
 	}
 	return result
+}
+func (s *SQLiteSupervisionStore) init(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("supervision store is not initialized")
+	}
+	migrations := []migrate.Migration{
+		{
+			Version: 1,
+			Name:    "supervision_control_plane",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS supervision_lifecycle_notifications (
+					notification_id TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL,
+					target_parent_session_id TEXT,
+					target_parent_team_id TEXT,
+					subject_kind TEXT NOT NULL,
+					subject_id TEXT NOT NULL,
+					subject_version INTEGER NOT NULL DEFAULT 0,
+					event_seq INTEGER NOT NULL DEFAULT 0,
+					event_type TEXT NOT NULL,
+					severity TEXT NOT NULL,
+					supervision_state TEXT NOT NULL,
+					reason TEXT NOT NULL DEFAULT '',
+					diagnostic_ref TEXT NOT NULL DEFAULT '',
+					recommended_action TEXT NOT NULL DEFAULT '',
+					allowed_actions_json TEXT NOT NULL DEFAULT '[]',
+					auto_action_id TEXT NOT NULL DEFAULT '',
+					delivery_state TEXT NOT NULL DEFAULT 'pending',
+					decision_state TEXT NOT NULL DEFAULT 'unacknowledged',
+					resolution_state TEXT NOT NULL DEFAULT 'unresolved',
+					defer_until TEXT,
+					delivered_at TEXT,
+					seen_at TEXT,
+					acknowledged_at TEXT,
+					resolved_at TEXT,
+					created_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					version INTEGER NOT NULL DEFAULT 1,
+					UNIQUE(root_scope_id, subject_kind, subject_id, subject_version, event_type)
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_scope
+					ON supervision_lifecycle_notifications(root_scope_id, event_seq);
+				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_parent
+					ON supervision_lifecycle_notifications(target_parent_session_id, resolution_state, decision_state);
+				CREATE TABLE IF NOT EXISTS supervision_actions (
+					action_id TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL,
+					requested_by_kind TEXT NOT NULL,
+					requested_by_id TEXT NOT NULL,
+					target_kind TEXT NOT NULL,
+					target_id TEXT NOT NULL,
+					action TEXT NOT NULL,
+					cascade_mode TEXT NOT NULL DEFAULT 'none',
+					reason TEXT NOT NULL DEFAULT '',
+					expected_version INTEGER NOT NULL DEFAULT 0,
+					expected_fencing_token TEXT NOT NULL DEFAULT '',
+					status TEXT NOT NULL DEFAULT 'requested',
+					result TEXT NOT NULL DEFAULT '',
+					result_detail TEXT NOT NULL DEFAULT '',
+					created_at TEXT NOT NULL,
+					started_at TEXT,
+					finished_at TEXT,
+					version INTEGER NOT NULL DEFAULT 1
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_actions_scope
+					ON supervision_actions(root_scope_id, status);
+				CREATE INDEX IF NOT EXISTS idx_supervision_actions_target
+					ON supervision_actions(target_kind, target_id);
+				CREATE TABLE IF NOT EXISTS supervision_wake_pending (
+					wake_id TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL,
+					target_parent_session_id TEXT,
+					target_parent_team_id TEXT,
+					wake_reason TEXT NOT NULL DEFAULT '',
+					notification_seq INTEGER NOT NULL DEFAULT 0,
+					dedup_key TEXT NOT NULL,
+					created_at TEXT NOT NULL,
+					claimed_at TEXT,
+					claimed_by TEXT NOT NULL DEFAULT '',
+					UNIQUE(dedup_key)
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_wake_scope
+					ON supervision_wake_pending(root_scope_id, target_parent_session_id);
+				CREATE TABLE IF NOT EXISTS supervision_wake_claims (
+					claim_id TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL,
+					budget_class TEXT NOT NULL DEFAULT '',
+					wake_reason TEXT NOT NULL DEFAULT '',
+					target_parent_session_id TEXT,
+					claimed_at TEXT NOT NULL,
+					claimed_by TEXT NOT NULL DEFAULT ''
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_wake_claims_budget
+					ON supervision_wake_claims(root_scope_id, budget_class, claimed_at);
+				CREATE TABLE IF NOT EXISTS supervision_team_edges (
+					edge_id TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL,
+					root_team_id TEXT NOT NULL,
+					parent_team_id TEXT NOT NULL,
+					parent_kind TEXT NOT NULL DEFAULT '',
+					parent_id TEXT NOT NULL DEFAULT '',
+					child_team_id TEXT NOT NULL,
+					relation TEXT NOT NULL DEFAULT 'spawned',
+					created_by TEXT NOT NULL DEFAULT '',
+					created_at TEXT NOT NULL,
+					closed_at TEXT,
+					status TEXT NOT NULL DEFAULT 'active',
+					version INTEGER NOT NULL DEFAULT 1,
+					UNIQUE(parent_team_id, child_team_id)
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_team_edges_child
+					ON supervision_team_edges(child_team_id, status);
+				CREATE INDEX IF NOT EXISTS idx_supervision_team_edges_root
+					ON supervision_team_edges(root_team_id, status);
+			`,
+		},
+		{
+			Version: 2,
+			Name:    "execution_runs_and_completion_outbox",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS supervision_execution_runs (
+					run_id TEXT PRIMARY KEY,
+					kind TEXT NOT NULL,
+					workflow TEXT NOT NULL DEFAULT '',
+					root_session_id TEXT NOT NULL DEFAULT '',
+					parent_session_id TEXT NOT NULL DEFAULT '',
+					parent_run_id TEXT NOT NULL DEFAULT '',
+					session_id TEXT NOT NULL DEFAULT '',
+					agent_id TEXT NOT NULL DEFAULT '',
+					attempt INTEGER NOT NULL DEFAULT 1,
+					status TEXT NOT NULL,
+					owner_id TEXT NOT NULL DEFAULT '',
+					owner_lease_until TEXT,
+					started_at TEXT,
+					last_heartbeat_at TEXT,
+					last_progress_at TEXT,
+					progress_seq INTEGER NOT NULL DEFAULT 0,
+					execution_deadline_at TEXT,
+					progress_deadline_at TEXT,
+					approval_deadline_at TEXT,
+					cancel_requested_at TEXT,
+					cancel_deadline_at TEXT,
+					cancel_source TEXT NOT NULL DEFAULT '',
+					finished_at TEXT,
+					max_attempts INTEGER NOT NULL DEFAULT 1,
+					fencing_token INTEGER NOT NULL DEFAULT 0,
+					result_ref TEXT NOT NULL DEFAULT '',
+					error_code TEXT NOT NULL DEFAULT '',
+					version INTEGER NOT NULL DEFAULT 1,
+					created_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_runs_active
+					ON supervision_execution_runs(status, execution_deadline_at);
+				CREATE INDEX IF NOT EXISTS idx_supervision_runs_session
+					ON supervision_execution_runs(session_id, created_at);
+				CREATE INDEX IF NOT EXISTS idx_supervision_runs_root
+					ON supervision_execution_runs(root_session_id, status);
+				CREATE TABLE IF NOT EXISTS supervision_completion_outbox (
+					outbox_id TEXT PRIMARY KEY,
+					run_id TEXT NOT NULL,
+					session_id TEXT NOT NULL DEFAULT '',
+					parent_session_id TEXT NOT NULL DEFAULT '',
+					root_session_id TEXT NOT NULL DEFAULT '',
+					status TEXT NOT NULL,
+					idempotency_key TEXT NOT NULL UNIQUE,
+					payload_json TEXT NOT NULL DEFAULT '{}',
+					attempts INTEGER NOT NULL DEFAULT 0,
+					last_error TEXT NOT NULL DEFAULT '',
+					delivered_at TEXT,
+					parent_mailbox_seq INTEGER NOT NULL DEFAULT 0,
+					created_at TEXT NOT NULL
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_outbox_pending
+					ON supervision_completion_outbox(delivered_at, created_at);
+			`,
+		},
+		{
+			// P0 / C1-3: ledger fields for turn-scoped join and extend_deadline.
+			// Additive with zero-value defaults so pre-existing rows read back as
+			// "not declared" instead of erroring, and the migration is applied
+			// exactly once through schema_migrations (AC-P0-3a).
+			Version: 3,
+			Name:    "execution_run_turn_and_extension_fields",
+			UpSQL: `
+				ALTER TABLE supervision_execution_runs ADD COLUMN turn_id TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_execution_runs ADD COLUMN declared_budget INTEGER NOT NULL DEFAULT 0;
+				ALTER TABLE supervision_execution_runs ADD COLUMN extension_count INTEGER NOT NULL DEFAULT 0;
+				ALTER TABLE supervision_execution_runs ADD COLUMN extended_total INTEGER NOT NULL DEFAULT 0;
+				ALTER TABLE supervision_execution_runs ADD COLUMN decision_window_until TEXT;
+				CREATE INDEX IF NOT EXISTS idx_supervision_runs_turn
+					ON supervision_execution_runs(turn_id, status);
+			`,
+		},
+		{
+			// P0 / C1-2: extend_deadline payload columns (doc 6.5). Additive with
+			// zero-value defaults so pre-existing action rows read back as "not an
+			// extension" instead of erroring, and the migration is applied exactly
+			// once through schema_migrations (same discipline as AC-P0-3a).
+			Version: 4,
+			Name:    "action_extend_deadline_payload",
+			UpSQL: `
+				ALTER TABLE supervision_actions ADD COLUMN extend_by_ms INTEGER NOT NULL DEFAULT 0;
+				ALTER TABLE supervision_actions ADD COLUMN new_deadline TEXT;
+				ALTER TABLE supervision_actions ADD COLUMN extend_which TEXT NOT NULL DEFAULT '';
+			`,
+		},
+		{
+			// P1 / C2-1: wake 升级为 resume。wake 行携带挂起 turn 的 id（提示
+			// 值；权威 turn_id 在投递时由 obligation 账本再校准），使一次唤醒
+			// 可以续跑同一 turn 而不是新开一轮（I3）。Additive + 零值默认，旧
+			// 行读回为空 ⇒ 保持 legacy "新 turn" 投递语义。
+			Version: 5,
+			Name:    "wake_pending_turn_id",
+			UpSQL: `
+				ALTER TABLE supervision_wake_pending ADD COLUMN turn_id TEXT NOT NULL DEFAULT '';
+			`,
+		},
+		{
+			// P1 / C2-4 (#15): notification idempotency key (B4 / doc 6.6).
+			// The wake row carries the structured identity of the event it
+			// delivers, and supervision_wake_delivered keeps the delivered keys
+			// so "same terminal state ⇒ one resume" outlives the pending row.
+			// Additive + zero-value defaults: legacy rows read back with an
+			// empty key and keep the coalescing-only behavior.
+			Version: 6,
+			Name:    "wake_notify_key_idempotency",
+			UpSQL: `
+				ALTER TABLE supervision_wake_pending ADD COLUMN notify_key TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN event_kind TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN obligation_id TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0;
+				CREATE TABLE IF NOT EXISTS supervision_wake_delivered (
+					notify_key TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL DEFAULT '',
+					target_parent_session_id TEXT,
+					target_parent_team_id TEXT,
+					wake_id TEXT NOT NULL DEFAULT '',
+					turn_id TEXT NOT NULL DEFAULT '',
+					event_kind TEXT NOT NULL DEFAULT '',
+					obligation_id TEXT NOT NULL DEFAULT '',
+					event_seq INTEGER NOT NULL DEFAULT 0,
+					delivered_at TEXT NOT NULL,
+					delivered_by TEXT NOT NULL DEFAULT ''
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_wake_delivered_scope
+					ON supervision_wake_delivered(root_scope_id, delivered_at);
+			`,
+		},
+		{
+			// P3 / C4-2 (§6.12): retention GC scans terminal rows by
+			// (status, finished_at). The existing active index is keyed on
+			// execution_deadline_at, so without this the prune pass would
+			// table-scan the whole ledger on every supervisor tick.
+			Version: 7,
+			Name:    "execution_runs_terminal_retention_index",
+			UpSQL: `
+				CREATE INDEX IF NOT EXISTS idx_supervision_runs_terminal
+					ON supervision_execution_runs(status, finished_at);
+			`,
+		},
+		{
+			// §4.2 运行中水位：把子 run 当前 turn 的预算水位（level/line/ratio）
+			// 落进执行账本，供监督面/操作者读到"tokens 84%"这类实时读数。Additive
+			// + 零值默认：旧行读回为空串/0，即"未上报"，行为与字节输出不变。
+			Version: 8,
+			Name:    "execution_run_budget_watermark",
+			UpSQL: `
+				ALTER TABLE supervision_execution_runs ADD COLUMN budget_level TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_execution_runs ADD COLUMN budget_line TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_execution_runs ADD COLUMN budget_ratio REAL NOT NULL DEFAULT 0;
+			`,
+		},
+		{
+			// P0 parent-turn hardening: a wake now carries the parent episode,
+			// finalization policy and durable settlement identity. Existing rows
+			// read back empty and remain non-resumable under the new admission
+			// path instead of silently resuming an unknown turn.
+			Version: 9,
+			Name:    "wake_parent_episode_policy_and_settlement",
+			UpSQL: `
+				ALTER TABLE supervision_wake_pending ADD COLUMN parent_turn_id TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN parent_episode_id TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN finalization_policy TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN settlement_id TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN settlement_cohort_id TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_delivered ADD COLUMN consumption TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_delivered ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+			`,
+		},
+		{
+			// Exactly-once automatic resume: the claim key is derived from
+			// (parent session, turn, episode, settlement cohort). A claimed row
+			// is CAS-guarded through version; submitted rows are never retried
+			// as a second model turn.
+			Version: 10,
+			Name:    "resume_claims",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS supervision_resume_claims (
+					claim_key TEXT PRIMARY KEY,
+					root_scope_id TEXT NOT NULL DEFAULT '',
+					parent_session_id TEXT NOT NULL DEFAULT '',
+					parent_turn_id TEXT NOT NULL DEFAULT '',
+					parent_episode_id TEXT NOT NULL DEFAULT '',
+					settlement_id TEXT NOT NULL DEFAULT '',
+					settlement_cohort_id TEXT NOT NULL DEFAULT '',
+					state TEXT NOT NULL DEFAULT 'claimed',
+					claimed_at TEXT NOT NULL,
+					submitted_at TEXT,
+					model_turn_id TEXT NOT NULL DEFAULT '',
+					delivery_attempt INTEGER NOT NULL DEFAULT 0,
+					version INTEGER NOT NULL DEFAULT 1
+				);
+				CREATE INDEX IF NOT EXISTS idx_supervision_resume_claims_settlement
+					ON supervision_resume_claims(parent_session_id, parent_turn_id, parent_episode_id, settlement_cohort_id);
+			`,
+		},
+		{
+			// Crash recovery must distinguish a resume that really started from
+			// one abandoned between `claimed` and model-turn submission. The
+			// outcome is additive; old rows read as "not recovered".
+			Version: 11,
+			Name:    "resume_claim_recovery_outcome",
+			UpSQL: `
+				ALTER TABLE supervision_resume_claims ADD COLUMN recovery_outcome TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_resume_claims ADD COLUMN recovered_at TEXT;
+			`,
+		},
+		{
+			// Prompt acceptance is a durable fence. Once the host has accepted a
+			// wake, recovery must never mistake an unclaimed row for permission to
+			// submit the original prompt again.
+			Version: 12,
+			Name:    "wake_delivery_acceptance_fence",
+			UpSQL: `
+				ALTER TABLE supervision_wake_pending ADD COLUMN delivery_state TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_wake_pending ADD COLUMN marker_repair_required INTEGER NOT NULL DEFAULT 0;
+			`,
+		},
+		{
+			// S8: resume claims live on parked_turn_states (claimed_by/claimed_at/
+			// submitted_at). The separate ledger is no longer written or read.
+			Version: 13,
+			Name:    "drop_resume_claims",
+			UpSQL:   `DROP TABLE IF EXISTS supervision_resume_claims;`,
+		},
+		{
+			// Direct delivery replaces durable wakes: the periodic scan retries a
+			// critical notification until its current event_seq was delivered once.
+			Version: 14,
+			Name:    "notification_delivery_tracking",
+			UpSQL: `
+				ALTER TABLE supervision_lifecycle_notifications ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_lifecycle_notifications ADD COLUMN notified_seq INTEGER NOT NULL DEFAULT 0;
+				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_delivery
+					ON supervision_lifecycle_notifications(severity, resolution_state, notified_seq);
+			`,
+		},
+	}
+	return migrate.Apply(ctx, s.db, migrations)
 }

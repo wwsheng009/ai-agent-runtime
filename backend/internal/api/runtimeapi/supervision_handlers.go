@@ -142,37 +142,7 @@ func (h *Handler) apiTurnEndWakeDrainAllowed(ctx context.Context, rootScopeID, p
 	if h == nil {
 		return false
 	}
-	if h.supervisionTuning().TurnEndCheckEnabled() {
-		return true
-	}
-	store := h.getSupervisionStore()
-	if store == nil {
-		return false
-	}
-	rootScopeID = strings.TrimSpace(rootScopeID)
-	if rootScopeID == "" {
-		return false
-	}
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: parentSessionID,
-		Limit:                 apiTurnEndWakeProbeLimit,
-	})
-	if err != nil {
-		return false
-	}
-	for _, wake := range pending {
-		deliveryState := strings.TrimSpace(wake.DeliveryState)
-		// A submitted/accepted prompt is already in flight. Only a marker-only
-		// repair remains actionable; otherwise a second turn would duplicate it.
-		if strings.EqualFold(deliveryState, supervision.WakeDeliveryStateAccepted) && !wake.MarkerRepairRequired {
-			continue
-		}
-		if supervision.WakeBudgetClassOf(wake.WakeReason) != supervision.WakeBudgetClassProgress {
-			return true
-		}
-	}
-	return false
+	return h.supervisionTuning().TurnEndCheckEnabled()
 }
 
 // SetSupervisionDescendantProvider sets the runtime descendant provider
@@ -237,33 +207,8 @@ func (h *Handler) getSupervisionWakeScheduler() *supervision.WakeScheduler {
 // render the same ledger. Returning nil (scheduler not wired, or no non-empty
 // scope requested) keeps the field out of HTTP responses entirely: a host
 // without the wake ledger must not advertise a misleading 0/limit budget.
-func (h *Handler) supervisionWakeBudgetStates(ctx context.Context, scopes ...string) []supervision.WakeBudgetState {
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		return nil
-	}
-	classes := []supervision.WakeBudgetClass{
-		supervision.WakeBudgetClassApproval,
-		supervision.WakeBudgetClassFailure,
-		supervision.WakeBudgetClassOther,
-		supervision.WakeBudgetClassProgress,
-	}
-	seen := make(map[string]bool, len(scopes))
-	states := make([]supervision.WakeBudgetState, 0, len(scopes)*len(classes))
-	for _, raw := range scopes {
-		scope := strings.TrimSpace(raw)
-		if scope == "" || seen[scope] {
-			continue
-		}
-		seen[scope] = true
-		for _, class := range classes {
-			states = append(states, scheduler.BudgetState(ctx, scope, class))
-		}
-	}
-	if len(states) == 0 {
-		return nil
-	}
-	return states
+func (h *Handler) supervisionWakeBudgetStates(context.Context, ...string) []supervision.WakeBudgetState {
+	return nil
 }
 
 func (h *Handler) getSupervisionDescendantProvider() supervision.DescendantProvider {
@@ -422,9 +367,7 @@ func (h *Handler) injectSupervisionPreflight(ctx context.Context, sessionID, pro
 	// projects both its own session scope and the team scope, matching the HTTP
 	// snapshot projection; the helper collapses duplicates and returns nil when
 	// no scheduler is wired, keeping unwired hosts byte-identical.
-	if budgetLine := supervision.FormatWakeBudgetLine(h.supervisionWakeBudgetStates(ctx, sessionID, targetTeamID)); budgetLine != "" {
-		text = strings.TrimSpace(text + "\n" + budgetLine)
-	}
+
 	return text + "\n\n" + prompt, nil
 }
 
@@ -912,17 +855,7 @@ func (h *Handler) GetSupervisionAudit(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	pending, err := h.getSupervisionStore().ListWakePending(r.Context(), supervision.WakeFilter{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: targetParentSessionID,
-		TargetParentTeamID:    targetParentTeamID,
-		UnclaimedOnly:         true,
-		Limit:                 limit,
-	})
-	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, err)
-		return
-	}
+	pending := []supervision.WakePending{}
 	if pending == nil {
 		pending = []supervision.WakePending{}
 	}
@@ -954,107 +887,6 @@ func (h *Handler) GetSupervisionAudit(w http.ResponseWriter, r *http.Request) {
 //
 // Body: root_scope_id, target_parent_session_id, target_parent_team_id,
 // dry_run (只统计不投递), limit。
-func (h *Handler) DrainSupervisionWakes(w http.ResponseWriter, r *http.Request) {
-	if h.supervisionUnavailable(w) {
-		return
-	}
-	var req struct {
-		RootScopeID           string `json:"root_scope_id"`
-		TargetParentSessionID string `json:"target_parent_session_id"`
-		TargetParentTeamID    string `json:"target_parent_team_id"`
-		DryRun                bool   `json:"dry_run"`
-		Limit                 int    `json:"limit"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		h.writeError(w, http.StatusBadRequest, runtimeerrors.New(runtimeerrors.ErrValidationFailed, "failed to parse request body"))
-		return
-	}
-	rootScopeID := strings.TrimSpace(req.RootScopeID)
-	if rootScopeID == "" {
-		h.writeError(w, http.StatusBadRequest, runtimeerrors.New(runtimeerrors.ErrValidationFailed, "root_scope_id is required"))
-		return
-	}
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		h.writeError(w, http.StatusServiceUnavailable, runtimeerrors.New(runtimeerrors.ErrConfigInvalid, "supervision wake scheduler not configured"))
-		return
-	}
-	targetParentSessionID := strings.TrimSpace(req.TargetParentSessionID)
-	targetParentTeamID := strings.TrimSpace(req.TargetParentTeamID)
-	filter := supervision.WakeFilter{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: targetParentSessionID,
-		TargetParentTeamID:    targetParentTeamID,
-		UnclaimedOnly:         true,
-		Limit:                 req.Limit,
-	}
-	pending, err := h.getSupervisionStore().ListWakePending(r.Context(), filter)
-	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	payload := map[string]interface{}{
-		"root_scope_id":      rootScopeID,
-		"pending_wake_count": len(pending),
-		"pending_wakes":      pending,
-	}
-	if budget := h.supervisionWakeBudgetStates(r.Context(), rootScopeID); budget != nil {
-		payload["wake_budget"] = budget
-	}
-	if req.DryRun {
-		payload["dry_run"] = true
-		payload["reason"] = "dry_run"
-		h.writeJSON(w, http.StatusOK, payload)
-		return
-	}
-	consumer := h.supervisionResumeDispatcher(scheduler)
-	if consumer == nil {
-		h.writeError(w, http.StatusServiceUnavailable, runtimeerrors.New(runtimeerrors.ErrConfigInvalid, "supervision wake consumer not configured"))
-		return
-	}
-	// Manual HTTP delivery is outside an actor/EventBus callback, but it still
-	// uses the same lifecycle-owned dispatcher as automatic edges. The response
-	// reports this request's attempt without allowing the endpoint to bypass
-	// dispatcher serialization.
-	deliverErr := h.requestSupervisedWakeDrainAndWaitForTeam(
-		r.Context(), rootScopeID, targetParentSessionID, targetParentTeamID)
-	remaining, listErr := h.getSupervisionStore().ListWakePending(r.Context(), filter)
-	if listErr != nil {
-		h.writeError(w, http.StatusInternalServerError, listErr)
-		return
-	}
-	consumed := len(pending) - len(remaining)
-	payload["pending_remaining"] = len(remaining)
-	payload["consumed"] = consumed
-	status := http.StatusOK
-	reason := "delivered"
-	switch {
-	case deliverErr == nil:
-		switch {
-		case len(pending) == 0:
-			reason = "no_pending_wake"
-		case consumed == 0:
-			// 消费 0 行：digest 无投递内容（通知已被 ack/resolve）或并发 drainer
-			// 抢先 claim；wake 行按既有语义已被清理，不需要重试。
-			reason = "no_deliverable_content"
-		}
-	case isSupervisionSentinel(deliverErr, supervision.ErrWakeParentBusy):
-		status = http.StatusConflict
-		reason = "parent_busy"
-	case isSupervisionSentinel(deliverErr, supervision.ErrWakeRateLimited):
-		status = http.StatusTooManyRequests
-		reason = "wake_rate_limited"
-	default:
-		h.writeError(w, http.StatusInternalServerError, deliverErr)
-		return
-	}
-	if deliverErr != nil {
-		payload["delivery_error"] = deliverErr.Error()
-	}
-	payload["reason"] = reason
-	h.writeJSON(w, status, payload)
-}
-
 // RecordSupervisionTeamEdge records a durable parent Team -> child Team edge
 // (doc 6.7 rule 1). Body: root_team_id, parent_team_id, parent_kind,
 // parent_id, child_team_id, relation, created_by.

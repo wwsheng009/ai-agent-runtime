@@ -78,14 +78,8 @@ type apiProgressCheckParent struct {
 // 只读、幂等，可在巡查前 / 控制面装配点重复调用；store 未装配时不做任何接线
 // （peek 不触发懒加载，避免为一次接线凭空虚建 store）。
 func (h *Handler) wireSupervisionSources() {
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		return
-	}
-	if store := h.peekSubagentBatchStore(); store != nil {
-		scheduler.SetObligationSource(supervision.NewBatchObligationSourceWithObligationResolvers(store, h.obligationResolvers()))
-	}
-	scheduler.SetProgressSource(h.supervisionProgressSource())
+	// Sources are consumed directly by the resume injector; no wake scheduler
+	// state needs wiring anymore.
 }
 
 // syncSupervisionProgressCheck 让巡检循环跟随配置：ProgressCheckInterval > 0
@@ -264,19 +258,6 @@ func (h *Handler) runSupervisionProgressCheckForParent(
 		return false, err
 	} else if scheduled {
 		return true, nil
-	}
-	pending, err := h.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: parentSessionID,
-		UnclaimedOnly:         true,
-	})
-	if err != nil {
-		return false, err
-	}
-	if len(pending) > 0 {
-		// 已有一条待投递 wake：下一次 runnable transition 会投递它，本轮不再叠加
-		// 第二个 turn（digest 里本来就含 progress 区块）。
-		return false, nil
 	}
 	if h.supervisionHasUnresolvedCritical(ctx, rootScopeID) {
 		// P0-2 改动 2：scope 内仍有未决的 critical 通知时让位。critical 的投递

@@ -106,17 +106,6 @@ func newLocalProgressCheckHost(t *testing.T, batchStatus subagentbatch.BatchStat
 	return host, &deliveries
 }
 
-func requireNoPendingWake(t *testing.T, host *localChatRuntimeHost, message string) {
-	t.Helper()
-	pending, err := host.Supervision.Store.ListWakePending(context.Background(), supervision.WakeFilter{
-		RootScopeID:           localProgressCheckTestSession,
-		TargetParentSessionID: localProgressCheckTestSession,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending, message)
-}
-
 func TestLocalSupervisionProgressCheckInjectsReportTurn(t *testing.T) {
 	host, deliveries := newLocalProgressCheckHost(t, subagentbatch.BatchRunning)
 
@@ -150,31 +139,6 @@ func TestLocalSupervisionProgressCheckSkipsBusyParent(t *testing.T) {
 	require.False(t, reported, "a busy parent owns the turn; the sweep must never interleave")
 	require.Zero(t, *deliveries)
 	requireNoPendingWake(t, host, "a skipped sweep leaves no stale wake behind")
-}
-
-func TestLocalSupervisionProgressCheckDefersToPendingWake(t *testing.T) {
-	host, deliveries := newLocalProgressCheckHost(t, subagentbatch.BatchRunning)
-	ctx := context.Background()
-	_, err := host.Supervision.Wakes.ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           localProgressCheckTestSession,
-		TargetParentSessionID: localProgressCheckTestSession,
-		WakeReason:            "critical_lifecycle",
-	})
-	require.NoError(t, err)
-
-	reported, err := host.runLocalSupervisionProgressCheckOnce(ctx)
-	require.NoError(t, err)
-	require.False(t, reported, "an already-pending lifecycle wake owns the next turn")
-	require.Zero(t, *deliveries)
-
-	pending, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           localProgressCheckTestSession,
-		TargetParentSessionID: localProgressCheckTestSession,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Len(t, pending, 1, "the sweep must not stack a second wake on top of a pending one")
-	require.Equal(t, "critical_lifecycle", pending[0].WakeReason)
 }
 
 // TestLocalSupervisionProgressCheckLifecycleGatedByConfig 钉住 opt-in 开关的

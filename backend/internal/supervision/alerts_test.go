@@ -135,34 +135,6 @@ func TestEvaluateAlerts_RunStalledAndOrphan(t *testing.T) {
 	require.Equal(t, SeverityCritical, orphanAlert.Severity)
 }
 
-func TestEvaluateAlerts_WakePendingStale(t *testing.T) {
-	store := testExecutionRunStore(t, "alerts-wake")
-	ctx := context.Background()
-
-	err := store.InsertWakePending(ctx, WakePending{
-		WakeID:                "wake_1",
-		RootScopeID:           "root-session-1",
-		TargetParentSessionID: "root-session-1",
-		WakeReason:            "child stalled",
-		DedupKey:              "dedup:1",
-		CreatedAt:             time.Now().UTC().Add(-10 * time.Minute),
-	})
-	require.NoError(t, err)
-	time.Sleep(5 * time.Millisecond)
-
-	alerts, err := EvaluateAlerts(ctx, store, "", zeroAlertConfig())
-	require.NoError(t, err)
-	found := false
-	for _, a := range alerts {
-		if a.Code == AlertWakePendingStale {
-			found = true
-			require.Equal(t, SeverityWarning, a.Severity)
-			require.Contains(t, a.Message, "wake_pending row(s) unclaimed")
-		}
-	}
-	require.True(t, found, "expected wake pending stale alert, got %+v", alerts)
-}
-
 func TestEvaluateAlerts_CriticalFirstInOrder(t *testing.T) {
 	store := testExecutionRunStore(t, "alerts-order")
 	ctx := context.Background()

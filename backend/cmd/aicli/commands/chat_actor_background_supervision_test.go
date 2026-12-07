@@ -109,66 +109,6 @@ func TestLocalBackgroundJobRelay_SafeWithoutHostOrPlane(t *testing.T) {
 	}, 200*time.Millisecond, 20*time.Millisecond)
 }
 
-func TestLocalBackgroundJobAfterFinalizedParentIsNotificationOnly(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	ctx := context.Background()
-	sessionID := "sess-cli-finalized"
-	host.RuntimeStore = runtimechat.NewInMemoryRuntimeStore(8)
-	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID:          sessionID,
-		Status:             runtimechat.SessionIdle,
-		TurnPhase:          runtimechat.ParentTurnPhaseFinalized,
-		FinalizedTurnID:    "turn-cli-finalized",
-		FinalizedEpisodeID: "ep-cli-finalized",
-		UpdatedAt:          time.Now().UTC(),
-	}))
-
-	manager := background.NewManager(background.Config{})
-	t.Cleanup(func() { require.NoError(t, manager.Close()) })
-	host.Background = manager
-	originCtx := background.WithJobOrigin(ctx, background.JobOrigin{
-		RootScopeID:        sessionID,
-		ParentSessionID:    sessionID,
-		ParentTurnID:       "turn-cli-finalized",
-		ParentEpisodeID:    "ep-cli-finalized",
-		FinalizationPolicy: string(background.JobPolicyDetached),
-	})
-	job, err := manager.SubmitShell(originCtx, sessionID, background.BackgroundTaskArgs{Command: "echo cli"})
-	require.NoError(t, err)
-
-	host.projectLocalBackgroundJobTerminal(localBackgroundJobTestEvent(job.ID, "completed", sessionID, map[string]interface{}{"exit_code": 0}), sessionID)
-
-	consumer := &supervision.ResumeDispatcher{
-		Wakes:     host.Supervision.Wakes,
-		Admission: host.newLocalResumeAdmission(),
-		Runnable:  func(context.Context, string, string, string) bool { return true },
-		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
-			t.Fatal("a detached job terminal after parent finalization must not start a new CLI turn")
-			return nil
-		},
-		DeliverResume: func(context.Context, string, string, *supervision.Digest, []string, *supervision.ResumeContext) error {
-			t.Fatal("a detached job terminal after parent finalization must not resume a CLI turn")
-			return nil
-		},
-	}
-	require.NoError(t, consumer.MaybeWakeParent(ctx, sessionID, "", sessionID))
-
-	rows, err := host.Supervision.Store.ListNotifications(ctx, supervision.NotificationFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		SubjectKind:           supervision.SubjectJob,
-	})
-	require.NoError(t, err)
-	require.Len(t, rows, 1, "late CLI job evidence must stay durable")
-	pending, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending)
-}
-
 func TestLocalBackgroundJobHelpers(t *testing.T) {
 	host := newLocalSupervisionTestHost(t)
 	require.Equal(t, "sess-7", host.localBackgroundJobRootScope("sess-7"),
@@ -271,95 +211,11 @@ func newObservedLocalBackgroundManager(t *testing.T, jobID string) *background.M
 	return manager
 }
 
-func TestProjectLocalBackgroundJobTerminal_ObservedJobSkipsTheWake(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	ctx := context.Background()
-	host.Background = newObservedLocalBackgroundManager(t, "job-observed")
-
-	host.projectLocalBackgroundJobTerminal(
-		localBackgroundJobTestEvent("job-observed", "completed", "sess-cli-1", map[string]interface{}{"status": "completed"}),
-		"sess-cli-1",
-	)
-
-	rows, err := host.Supervision.Store.ListNotifications(ctx, supervision.NotificationFilter{RootScopeID: "sess-cli-1"})
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Contains(t, rows[0].Reason, "command: go test ./...")
-	pending, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-cli-1", UnclaimedOnly: true})
-	require.NoError(t, err)
-	require.Empty(t, pending, "an observed terminal state must not schedule a wake")
-}
-
 // TestResolveLocalChatSessionPendingWakes 覆盖退出路径清理：本会话的待投递 wake
 // 在关闭时作废，其他会话不受影响，重复调用/nil 安全。
-func TestResolveLocalChatSessionPendingWakes(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	session := &ChatSession{
-		LocalRuntimeHost: host,
-		RuntimeSession:   &runtimechat.Session{ID: "sess-close"},
-	}
-	ctx := context.Background()
-	scheduler := supervision.NewWakeScheduler(host.Supervision.Store, supervision.WakeSchedulerConfig{})
-	_, err := scheduler.ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           "sess-close",
-		TargetParentSessionID: "sess-close",
-		WakeReason:            "background_job_completed",
-	})
-	require.NoError(t, err)
-	_, err = scheduler.ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           "sess-other",
-		TargetParentSessionID: "sess-other",
-		WakeReason:            "child_failed",
-	})
-	require.NoError(t, err)
-
-	require.Equal(t, 1, resolveLocalChatSessionPendingWakes(session))
-
-	left, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-close"})
-	require.NoError(t, err)
-	require.Empty(t, left, "the closing session must leave no pending wake behind")
-	other, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "sess-other"})
-	require.NoError(t, err)
-	require.Len(t, other, 1, "another session's durable wake must survive")
-
-	require.Zero(t, resolveLocalChatSessionPendingWakes(session), "cleanup must be idempotent")
-	require.Zero(t, resolveLocalChatSessionPendingWakes(nil))
-	require.Zero(t, resolveLocalChatSessionPendingWakes(&ChatSession{}))
-}
-
 // TestLocalBackgroundJobRelay_ProjectsMonitorCheck 覆盖巡检到点的接线：manager 的
 // monitor_check 事件投影出一条 durable 进展记录 + 一条 progress 类唤醒（旧白名单
 // 只认终态，会把巡检事件整条丢掉）。
-func TestLocalBackgroundJobRelay_ProjectsMonitorCheck(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	relay := &localBackgroundJobEventRelay{}
-	relay.bind(host)
-	ctx := context.Background()
-	sessionID := "sess-cli-monitor"
-
-	relay.handle(localBackgroundJobTestEvent("job-cli-monitor", background.MonitorCheckEventType, sessionID, map[string]interface{}{
-		"status":         "running",
-		"elapsed_ms":     int64(92_000),
-		"check_after_ms": int64(90_000),
-	}))
-
-	require.Eventually(t, func() bool {
-		rows, err := host.Supervision.Store.ListNotifications(ctx, supervision.NotificationFilter{RootScopeID: sessionID})
-		return err == nil && len(rows) == 1
-	}, 5*time.Second, 10*time.Millisecond, "a monitor check must project exactly one durable item")
-
-	rows, err := host.Supervision.Store.ListNotifications(ctx, supervision.NotificationFilter{RootScopeID: sessionID})
-	require.NoError(t, err)
-	require.Equal(t, supervision.EventBackgroundJobMonitor, rows[0].EventType)
-	require.Contains(t, rows[0].Reason, "still running after 1m32s")
-	require.Equal(t, supervision.ResolutionUnresolved, rows[0].ResolutionState)
-
-	require.Eventually(t, func() bool {
-		pending, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: sessionID, UnclaimedOnly: true})
-		return err == nil && len(pending) == 1
-	}, 5*time.Second, 10*time.Millisecond, "a monitor check must schedule one progress wake")
-}
-
 // TestDisarmLocalChatSessionMonitors 覆盖会话关闭时的巡检清理。
 func TestDisarmLocalChatSessionMonitors(t *testing.T) {
 	sleeper := "sleep 20"

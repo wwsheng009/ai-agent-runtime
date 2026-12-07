@@ -23,10 +23,7 @@ func (c *ResumeDispatcher) buildResume(ctx context.Context, parentSessionID, roo
 	}
 	builder := c.ResumeBuilder
 	if builder == nil {
-		if c.Wakes == nil {
-			return nil
-		}
-		builder = c.Wakes.BuildResumeContext
+		return nil
 	}
 	var resume *ResumeContext
 	func() {

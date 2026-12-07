@@ -59,8 +59,8 @@ func (h *localChatRuntimeHost) deliverPartialReport(ctx context.Context, report 
 func (h *localChatRuntimeHost) buildTurnResumeContext(ctx context.Context, delivery supervision.ResumeDelivery) *supervision.ResumeContext {
 	record := delivery.Record
 	var resume *supervision.ResumeContext
-	if h.Supervision != nil && h.Supervision.Wakes != nil {
-		resume = h.Supervision.Wakes.BuildResumeContext(ctx, supervision.ResumeContextRequest{
+	if h.supervisionWake != nil && h.supervisionWake.ResumeBuilder != nil {
+		resume = h.supervisionWake.ResumeBuilder(ctx, supervision.ResumeContextRequest{
 			ParentSessionID: record.SessionID,
 			RootScopeID:     record.RootScopeID,
 			TurnID:          record.TurnID,

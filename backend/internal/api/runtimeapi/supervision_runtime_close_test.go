@@ -21,11 +21,6 @@ func TestCloseSupervisionRuntimeStopsProducersBeforeDispatcher(t *testing.T) {
 	handler.CloseSupervisionRuntime()
 	require.False(t, supervisor.Stats().LoopRunning, "the scan loop must stop before the dispatcher/store teardown")
 
-	handler.supervisionWakeDispatchMu.Lock()
-	stopped := handler.supervisionWakeDispatchStopped
-	handler.supervisionWakeDispatchMu.Unlock()
-	require.True(t, stopped, "the lifecycle-owned dispatcher must be stopped")
-
 	// Idempotent: no panic, no second wait on a reused WaitGroup.
 	handler.CloseSupervisionRuntime()
 }

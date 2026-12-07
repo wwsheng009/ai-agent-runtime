@@ -196,35 +196,6 @@ func EvaluateAlerts(ctx context.Context, store Store, rootScopeID string, cfg Al
 		}
 	}
 
-	// --- stale wake pending ---
-	wakeFilter := WakeFilter{RootScopeID: rootScopeID, UnclaimedOnly: true, Limit: cfg.MaxAlerts}
-	wakes, err := store.ListWakePending(ctx, wakeFilter)
-	if err != nil {
-		return nil, fmt.Errorf("list wake pending: %w", err)
-	}
-	wakeCount := 0
-	var oldestWake *WakePending
-	var wakeAge time.Duration
-	for i := range wakes {
-		w := wakes[i]
-		wakeCount++
-		age := now.Sub(w.CreatedAt)
-		if oldestWake == nil || w.CreatedAt.Before(oldestWake.CreatedAt) {
-			oldestWake = &w
-			wakeAge = age
-		}
-	}
-	if oldestWake != nil && wakeAge >= cfg.WakeStaleAge {
-		alerts = append(alerts, Alert{
-			Code:      AlertWakePendingStale,
-			Severity:  SeverityWarning,
-			SubjectID: oldestWake.TargetParentSessionID,
-			Message:   fmt.Sprintf("%d wake_pending row(s) unclaimed, oldest parent=%s reason=%s waiting %s", wakeCount, oldestWake.TargetParentSessionID, oldestWake.WakeReason, wakeAge.Round(time.Second)),
-			Age:       wakeAge,
-			Count:     wakeCount,
-		})
-	}
-
 	sort.Slice(alerts, func(i, j int) bool {
 		if alerts[i].Severity != alerts[j].Severity {
 			return severityRank(alerts[i].Severity) < severityRank(alerts[j].Severity)

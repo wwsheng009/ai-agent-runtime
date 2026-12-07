@@ -25,14 +25,7 @@ func (h *Handler) ensureSettlementNudge() {
 		if batches == nil {
 			return false, nil
 		}
-		if store := h.getSupervisionStore(); store != nil {
-			pending, pendingErr := store.ListWakePending(ctx, supervision.WakeFilter{
-				TargetParentSessionID: parentSessionID, UnclaimedOnly: true,
-			})
-			if pendingErr != nil || len(pending) > 0 {
-				return false, pendingErr
-			}
-		}
+
 		inject := h.turnResumeInjector()
 		if inject == nil && consumer.Deliver != nil {
 			inject = func(callCtx context.Context, delivery supervision.ResumeDelivery) error {
@@ -97,8 +90,8 @@ func (h *Handler) deliverPartialReport(ctx context.Context, report supervision.P
 func (h *Handler) buildTurnResumeContext(ctx context.Context, delivery supervision.ResumeDelivery) *supervision.ResumeContext {
 	record := delivery.Record
 	var resume *supervision.ResumeContext
-	if h.supervisionWake.Wakes != nil {
-		resume = h.supervisionWake.Wakes.BuildResumeContext(ctx, supervision.ResumeContextRequest{
+	if builder := h.supervisionWake.ResumeBuilder; builder != nil {
+		resume = builder(ctx, supervision.ResumeContextRequest{
 			ParentSessionID: record.SessionID,
 			RootScopeID:     record.RootScopeID,
 			TurnID:          record.TurnID,

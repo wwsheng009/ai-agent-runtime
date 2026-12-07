@@ -2,8 +2,6 @@ package supervision
 
 import (
 	"context"
-	"fmt"
-	"strings"
 )
 
 // ResolvePendingWakesForSession drops the pending wake obligations targeted at a
@@ -17,29 +15,7 @@ import (
 // Best-effort by design: callers on shutdown paths ignore the error, because a
 // supervision outage must never block the session from closing.
 func ResolvePendingWakesForSession(ctx context.Context, store Store, rootScopeID, sessionID string) (int, error) {
-	if store == nil {
-		return 0, nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return 0, nil
-	}
-	wakes, err := store.ListWakePending(ctx, WakeFilter{
-		RootScopeID:           strings.TrimSpace(rootScopeID),
-		TargetParentSessionID: sessionID,
-	})
-	if err != nil {
-		return 0, fmt.Errorf("supervision: list session wakes: %w", err)
-	}
-	resolved := 0
-	for _, wake := range wakes {
-		if strings.TrimSpace(wake.WakeID) == "" {
-			continue
-		}
-		if err := store.ResolveWakePending(ctx, wake.WakeID); err != nil {
-			return resolved, fmt.Errorf("supervision: resolve session wake: %w", err)
-		}
-		resolved++
-	}
-	return resolved, nil
+	// Durable wake rows were removed with the wake subsystem; the notification
+	// rows remain and are retried by the delivery scan.
+	return 0, nil
 }

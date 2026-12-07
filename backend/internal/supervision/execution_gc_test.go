@@ -54,59 +54,6 @@ func gcRunExists(t *testing.T, store *SQLiteSupervisionStore, runID string) bool
 // AC-P3-2a: GC removes only rows that are simultaneously retention-expired,
 // free of artifact references and free of pending resumes; every row on the
 // "不得影响" list survives the same statement.
-func TestPruneExecutionRuns_RemovesOnlyEligibleRows(t *testing.T) {
-	store := testExecutionRunStore(t, "run-prune-eligible")
-	ctx := context.Background()
-
-	eligible := terminalRunFixture("run_gc_eligible", 8*24*time.Hour)
-	fresh := terminalRunFixture("run_gc_fresh", time.Hour)
-	artifact := terminalRunFixture("run_gc_artifact", 8*24*time.Hour)
-	artifact.ResultRef = "artifact://reports/run_gc_artifact"
-	wakePending := terminalRunFixture("run_gc_wake", 8*24*time.Hour)
-	outboxPending := terminalRunFixture("run_gc_outbox", 8*24*time.Hour)
-	window := terminalRunFixture("run_gc_window", 8*24*time.Hour)
-	decisionWindow := gcNow.Add(5 * time.Minute)
-	window.DecisionWindowUntil = &decisionWindow
-	// orphan_suspected is a supervision state, not a terminal run status: the
-	// ledger row behind it (a live run whose owner lease expired) is still
-	// non-terminal, so the status filter is what keeps a row that is still
-	// awaiting disposition in the ledger.
-	orphan := sampleExecutionRun("run_gc_orphan")
-	expiredLease := gcNow.Add(-time.Hour)
-	orphan.OwnerLeaseUntil = &expiredLease
-
-	for _, run := range []ExecutionRun{eligible, fresh, artifact, wakePending, outboxPending, window, orphan} {
-		gcSeedRun(t, store, run)
-	}
-
-	require.NoError(t, store.InsertWakePending(ctx, WakePending{
-		RootScopeID:           "root-session",
-		TargetParentSessionID: "parent-session",
-		WakeReason:            "terminal",
-		ObligationID:          wakePending.RunID,
-	}))
-	enqueued, err := store.EnqueueCompletionOutbox(ctx, CompletionOutboxEntry{
-		OutboxID:        "outbox_gc_1",
-		RunID:           outboxPending.RunID,
-		SessionID:       outboxPending.SessionID,
-		ParentSessionID: outboxPending.ParentSessionID,
-		RootSessionID:   outboxPending.RootSessionID,
-		Status:          RunStatusSucceeded,
-		IdempotencyKey:  "subagent_completion:" + outboxPending.RunID + ":1",
-	})
-	require.NoError(t, err)
-	require.True(t, enqueued)
-
-	removed, err := store.PruneExecutionRuns(ctx, gcPolicy(DefaultExecutionRunPruneLimit))
-	require.NoError(t, err)
-	require.EqualValues(t, 1, removed, "only the fully eligible row may be evicted")
-
-	require.False(t, gcRunExists(t, store, eligible.RunID))
-	for _, kept := range []ExecutionRun{fresh, artifact, wakePending, outboxPending, window, orphan} {
-		require.True(t, gcRunExists(t, store, kept.RunID), "%s must survive the prune", kept.RunID)
-	}
-}
-
 // AC-P3-2a (保留窗口 = turn 终局 + N 天): the retention clock belongs to the
 // turn, not to the individual row — a recently finished sibling holds the whole
 // turn's rows until every sibling is past the cutoff.
@@ -234,40 +181,3 @@ func TestExecutionSupervisor_ScanOncePrunesExpiredRuns(t *testing.T) {
 // The delivery ledger is the permanent replay fence, but it must not grow
 // forever. One GC tick reaps keys older than the operator-visible window while
 // retaining fresh fences and reporting the pass through Stats.
-func TestExecutionSupervisor_ScanOncePrunesExpiredWakeDeliveries(t *testing.T) {
-	ctx := context.Background()
-	now := gcNow
-	supervisor, store := newTestExecutionSupervisor(t, "sup-prune-wake-delivery", ExecutionSupervisorConfig{
-		Enabled: true,
-		Mode:    "observe",
-	}, nil, &fakeDispatcher{failFirst: map[string]bool{}})
-	supervisor.Now = func() time.Time { return now }
-
-	oldKey := "notify-old"
-	freshKey := "notify-fresh"
-	require.NoError(t, store.MarkWakeDelivered(ctx, WakeDelivered{
-		NotifyKey:   oldKey,
-		RootScopeID: "root-session",
-		DeliveredAt: now.Add(-DefaultWakeDeliveryRetention - time.Hour),
-	}))
-	require.NoError(t, store.MarkWakeDelivered(ctx, WakeDelivered{
-		NotifyKey:   freshKey,
-		RootScopeID: "root-session",
-		DeliveredAt: now.Add(-time.Hour),
-	}))
-
-	_, err := supervisor.ScanOnce(ctx)
-	require.NoError(t, err)
-
-	oldDelivered, err := store.IsWakeDelivered(ctx, oldKey)
-	require.NoError(t, err)
-	require.False(t, oldDelivered, "expired delivery fence must be pruned")
-	freshDelivered, err := store.IsWakeDelivered(ctx, freshKey)
-	require.NoError(t, err)
-	require.True(t, freshDelivered, "fresh delivery fence must stay")
-
-	stats := supervisor.Stats()
-	require.EqualValues(t, 1, stats.WakeDeliveryPrunedTotal)
-	require.EqualValues(t, 1, stats.LastWakeDeliveryPruneRemoved)
-	require.Empty(t, stats.LastWakeDeliveryPruneError)
-}

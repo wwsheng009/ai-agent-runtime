@@ -38,79 +38,6 @@ func newResumeDispatcherTestHostWithConfig(t *testing.T, name string, schedulerC
 // turn-end auto drain (2026-09-16 §6.5 规则 2), false keeps the manual audit
 // default where a pending wake stays durable until the next natural turn
 // preflight or an explicit /supervision wake --deliver.
-func newResumeDispatcherTestHostWithTurnEndCheck(t *testing.T, name string, schedulerConfig supervision.WakeSchedulerConfig, turnEndCheck bool) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
-	t.Helper()
-	store, err := supervision.NewSQLiteSupervisionStore(&supervision.StoreConfig{
-		DSN: "file:" + name + "?mode=memory&cache=shared",
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-
-	scheduler := supervision.NewWakeScheduler(store, schedulerConfig)
-	deliveries := &syncWaitDeliveries{}
-	turnEnd := turnEndCheck
-
-	var host *localChatRuntimeHost
-	host = &localChatRuntimeHost{
-		EventBus: runtimeevents.NewBusWithRetention(16),
-		BaseSession: &ChatSession{
-			RuntimeSession: &runtimechat.Session{ID: "root-session"},
-		},
-		RuntimeStore:      runtimechat.NewInMemoryRuntimeStore(16),
-		supervisionConfig: supervision.Config{TurnEndCheck: &turnEnd},
-		supervisionWake: &supervision.ResumeDispatcher{
-			Wakes: scheduler,
-			Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
-				if host == nil || host.RuntimeStore == nil {
-					return false
-				}
-				state, err := host.RuntimeStore.LoadState(ctx, parentSessionID)
-				if err != nil || state == nil {
-					return false
-				}
-				return !state.Summary().Busy()
-			},
-			Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
-				deliveries.record(parentSessionID, digest, wakeIDs)
-				return nil
-			},
-		},
-	}
-	// 控制面（projector 与 turn-end 判定读 host.Supervision.Store/Wakes）。
-	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store, Wakes: scheduler}
-	// Settlement no longer travels as a transient wake: the runnable
-	// transition nudges the parked row and delivers through the injector.
-	host.supervisionWake.DeliverResume = func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string, resume *supervision.ResumeContext) error {
-		deliveries.record(parentSessionID, digest, wakeIDs)
-		return nil
-	}
-	host.supervisionWake.NudgeSettlement = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
-		if host.SubagentBatches == nil {
-			return false, nil
-		}
-		pending, pendingErr := store.ListWakePending(ctx, supervision.WakeFilter{
-			TargetParentSessionID: parentSessionID, UnclaimedOnly: true,
-		})
-		if pendingErr != nil || len(pending) > 0 {
-			return false, pendingErr
-		}
-		nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-			Batches:     host.SubagentBatches,
-			Resolvers:   host.obligationResolvers(),
-			RootScopeID: rootScopeID,
-			InjectResume: func(_ context.Context, delivery supervision.ResumeDelivery) error {
-				deliveries.record(delivery.Record.SessionID, nil, nil)
-				return nil
-			},
-			Runnable: host.supervisionWake.Runnable,
-		}, parentSessionID)
-		return nudged > 0, err
-	}
-	host.bindSupervisionResumeDispatcher()
-	t.Cleanup(host.Close)
-	return host, store, deliveries
-}
-
 // TestLocalHostTurnEndCheck_TerminalWakeDrainsWithoutOptIn pins the 2026-09-30
 // fix: with supervision.turn_end_check unset/false the turn-end consumer still
 // drains **non-progress** wakes (child terminal / approval / failure / settled
@@ -268,4 +195,71 @@ func TestLocalHostEventSessionEndDoesNotWaitForActorTurnGate(t *testing.T) {
 	}
 	deliveries.wait(t, 5*time.Second)
 	require.Equal(t, 1, deliveries.count())
+}
+func newResumeDispatcherTestHostWithTurnEndCheck(t *testing.T, name string, schedulerConfig supervision.WakeSchedulerConfig, turnEndCheck bool) (*localChatRuntimeHost, *supervision.SQLiteSupervisionStore, *syncWaitDeliveries) {
+	t.Helper()
+	store, err := supervision.NewSQLiteSupervisionStore(&supervision.StoreConfig{
+		DSN: "file:" + name + "?mode=memory&cache=shared",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	scheduler := supervision.NewWakeScheduler(store, schedulerConfig)
+	deliveries := &syncWaitDeliveries{}
+	turnEnd := turnEndCheck
+
+	var host *localChatRuntimeHost
+	host = &localChatRuntimeHost{
+		EventBus: runtimeevents.NewBusWithRetention(16),
+		BaseSession: &ChatSession{
+			RuntimeSession: &runtimechat.Session{ID: "root-session"},
+		},
+		RuntimeStore:      runtimechat.NewInMemoryRuntimeStore(16),
+		supervisionConfig: supervision.Config{TurnEndCheck: &turnEnd},
+		supervisionWake: &supervision.ResumeDispatcher{
+			Wakes: scheduler,
+			Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
+				if host == nil || host.RuntimeStore == nil {
+					return false
+				}
+				state, err := host.RuntimeStore.LoadState(ctx, parentSessionID)
+				if err != nil || state == nil {
+					return false
+				}
+				return !state.Summary().Busy()
+			},
+			Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
+				deliveries.record(parentSessionID, digest, wakeIDs)
+				return nil
+			},
+		},
+	}
+	// 控制面（projector 与 turn-end 判定读 host.Supervision.Store/Wakes）。
+	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store, Wakes: scheduler}
+	// Settlement no longer travels as a transient wake: the runnable
+	// transition nudges the parked row and delivers through the injector.
+	host.supervisionWake.DeliverResume = func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string, resume *supervision.ResumeContext) error {
+		deliveries.record(parentSessionID, digest, wakeIDs)
+		return nil
+	}
+	host.supervisionWake.NudgeSettlement = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+		if host.SubagentBatches == nil {
+			return false, nil
+		}
+
+		nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
+			Batches:     host.SubagentBatches,
+			Resolvers:   host.obligationResolvers(),
+			RootScopeID: rootScopeID,
+			InjectResume: func(_ context.Context, delivery supervision.ResumeDelivery) error {
+				deliveries.record(delivery.Record.SessionID, nil, nil)
+				return nil
+			},
+			Runnable: host.supervisionWake.Runnable,
+		}, parentSessionID)
+		return nudged > 0, err
+	}
+	host.bindSupervisionResumeDispatcher()
+	t.Cleanup(host.Close)
+	return host, store, deliveries
 }

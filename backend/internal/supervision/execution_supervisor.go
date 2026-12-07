@@ -633,13 +633,6 @@ func (s *ExecutionSupervisor) pruneRetention(ctx context.Context, now time.Time)
 		)
 		s.recordNotificationPrune(notificationRemoved, notificationErr)
 	}
-	if fullStore := s.StoreFull; fullStore != nil {
-		wakeDeliveryRemoved, wakeDeliveryErr := fullStore.PruneWakeDelivered(
-			ctx,
-			now.Add(-DefaultWakeDeliveryRetention),
-		)
-		s.recordWakeDeliveryPrune(wakeDeliveryRemoved, wakeDeliveryErr)
-	}
 }
 
 func (s *ExecutionSupervisor) pruneDue(now time.Time) bool {
