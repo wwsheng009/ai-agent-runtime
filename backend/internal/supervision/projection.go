@@ -143,6 +143,9 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, wake
 			if delivered {
 				return notification, nil
 			}
+			// The host retries through the durable notification scan; a delivery
+			// that is not ready yet must not persist a wake row.
+			return notification, nil
 		}
 		if _, err := wakes.ScheduleWake(ctx, req); err != nil {
 			return notification, fmt.Errorf("supervision: schedule lifecycle wake: %w", err)
