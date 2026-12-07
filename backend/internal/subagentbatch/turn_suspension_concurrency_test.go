@@ -32,7 +32,6 @@ func parkConcurrencyRecord(t *testing.T, store BatchStore, turnID string, obliga
 		SessionID:     "sess-" + turnID,
 		RootScopeID:   "sess-" + turnID,
 		ObligationIDs: obligations,
-		ResumeQueue:   append([]string(nil), obligations...),
 		ParkedAt:      now,
 	}))
 	record, ok, err := store.GetTurnSuspension(context.Background(), "sess-"+turnID, turnID)
@@ -84,7 +83,7 @@ func TestAppendTurnSuspensionObligationConcurrentDistinctIDs(t *testing.T) {
 		require.NoError(t, result.err)
 		require.True(t, result.changed)
 		require.NotNil(t, result.record)
-		epochs = append(epochs, result.record.SettlementEpoch)
+		epochs = append(epochs, result.record.Epoch)
 		versions = append(versions, result.record.Version)
 	}
 	sort.Ints(epochs)
@@ -102,7 +101,7 @@ func TestAppendTurnSuspensionObligationConcurrentDistinctIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Len(t, final.ObligationIDs, workers+1)
-	require.Equal(t, workers, final.SettlementEpoch)
+	require.Equal(t, workers, final.Epoch)
 	require.Equal(t, initial.Version+int64(workers), final.Version)
 	require.True(t, final.ParkedAt.Equal(initial.ParkedAt), "same-episode appends keep the park epoch")
 	seen := make(map[string]struct{}, len(final.ObligationIDs))
@@ -159,7 +158,7 @@ func TestAppendTurnSuspensionObligationConcurrentSameID(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []string{"batch-base", "batch-dup"}, final.ObligationIDs)
-	require.Equal(t, 1, final.SettlementEpoch)
+	require.Equal(t, 1, final.Epoch)
 	require.Equal(t, initial.Version+1, final.Version)
 }
 
@@ -222,8 +221,7 @@ func TestBumpUnconsumedSettlementRetryConcurrentBounded(t *testing.T) {
 		current, ok, err = store.GetTurnSuspension(ctx, "sess-turn-retry-bump", "turn-retry-bump")
 		require.NoError(t, err)
 		require.True(t, ok)
-		require.Equal(t, cycle, current.ResultsRetryCount)
-		require.Equal(t, cycle, current.SettlementEpoch)
+		require.Equal(t, cycle, current.Attempt)
 		require.Equal(t, initial.Version+int64(cycle), current.Version)
 	}
 	require.Zero(t, bumpWave(current.Version), "the bounded retry budget must not be overspent")
@@ -231,8 +229,7 @@ func TestBumpUnconsumedSettlementRetryConcurrentBounded(t *testing.T) {
 	final, ok, err := store.GetTurnSuspension(ctx, "sess-turn-retry-bump", "turn-retry-bump")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, maxRetries, final.ResultsRetryCount)
-	require.Equal(t, maxRetries, final.SettlementEpoch)
+	require.Equal(t, maxRetries, final.Attempt)
 	require.Equal(t, initial.Version+int64(maxRetries), final.Version)
 	require.False(t, final.ResultsConsumed)
 }

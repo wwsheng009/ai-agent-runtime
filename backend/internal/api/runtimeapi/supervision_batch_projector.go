@@ -291,7 +291,7 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 				strings.TrimSpace(resume.EpisodeID) == "" ||
 				strings.TrimSpace(resume.SettlementIdentity) == "" ||
 				resume.ParkedAt.IsZero() ||
-				resume.SettlementEpoch < 0 {
+				resume.Epoch < 0 {
 				return fmt.Errorf("cannot schedule results-consumption repair without complete suspension identity")
 			}
 			turnID := strings.TrimSpace(resume.TurnID)

@@ -122,7 +122,7 @@ func TestTurnStateColumnsMigrationBackfillsLegacyRows(t *testing.T) {
 	}
 	stamp := Now().UTC().Format(time.RFC3339Nano)
 	claimedAt := Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
-	insertLegacy := func(sessionID, turnID, state string, settlementEpoch int, claimedBy string, claimedAtValue interface{}, version int) {
+	insertLegacy := func(sessionID, turnID, state string, Epoch int, claimedBy string, claimedAtValue interface{}, version int) {
 		t.Helper()
 		if _, err := legacy.ExecContext(ctx, `
 			INSERT INTO turn_suspensions (
@@ -133,7 +133,7 @@ func TestTurnStateColumnsMigrationBackfillsLegacyRows(t *testing.T) {
 				submitted_at, consumed_at
 			) VALUES (?, ?, ?, '["batch-x"]', ?, '[]', ?, 'ep-x', '{}', 0, ?, 0, ?,
 				?, 0, NULL, ?, ?, NULL, NULL)`,
-			sessionID, turnID, sessionID, stamp, stamp, settlementEpoch, version,
+			sessionID, turnID, sessionID, stamp, stamp, Epoch, version,
 			state, claimedBy, claimedAtValue); err != nil {
 			t.Fatalf("insert legacy row %s: %v", turnID, err)
 		}

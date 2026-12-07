@@ -87,7 +87,6 @@ func TestGatewayAttentionParkedTurnKeepsWaiting(t *testing.T) {
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch-1"},
-		ResumeQueue:   []string{"batch-1"},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -76,8 +76,7 @@ func TestDurableParkAnnouncesTurnSuspendedOnce(t *testing.T) {
 	require.Equal(t, "sess-park-edge", event.SessionID)
 	require.Equal(t, "turn-park-edge", event.Payload["turn_id"], "载荷必须锚定挂起的 turn（I3）")
 	require.Equal(t, "batch_park_edge", event.Payload["batch_id"])
-	require.Equal(t, 2, event.Payload["obligation_count"], "batch 行 + 任务行都要计入 obligation")
-	require.Equal(t, 1, event.Payload["resume_queue_count"])
+	require.Equal(t, 1, event.Payload["obligation_count"], "only the batch id is a durable obligation")
 	require.NotEmpty(t, event.Payload["parked_at"])
 }
 

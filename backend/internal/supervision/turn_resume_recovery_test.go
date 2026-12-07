@@ -39,7 +39,6 @@ func TestNudgeSessionArmsEverySettledTurn(t *testing.T) {
 			EpisodeID:     "ep-" + spec.turnID,
 			RootScopeID:   "sess-nudge",
 			ObligationIDs: []string{spec.batchID},
-			ResumeQueue:   []string{spec.batchID},
 			ParkedAt:      now,
 		}))
 	}
@@ -76,7 +75,6 @@ func TestRecoverExpiredReturnsStaleClaimToWakeReady(t *testing.T) {
 		EpisodeID:     "ep-recover",
 		RootScopeID:   "sess-recover",
 		ObligationIDs: []string{"batch-recover"},
-		ResumeQueue:   []string{"batch-recover"},
 		ParkedAt:      now,
 	}))
 	stateStore := store.(subagentbatch.TurnStateStore)

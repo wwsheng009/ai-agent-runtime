@@ -154,7 +154,6 @@ func TestAPIBatchLifecycleProjector_CompletedBatchSchedulesSettledWake(t *testin
 		SessionID:     "sess_parent",
 		RootScopeID:   "sess_parent",
 		ObligationIDs: []string{"batch_api_settled", "task-1"},
-		ResumeQueue:   []string{"batch_api_settled"},
 		ParkedAt:      now,
 	}))
 

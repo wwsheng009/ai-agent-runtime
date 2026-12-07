@@ -13,7 +13,7 @@ type turnStateTestStore interface {
 	BatchStore
 	TurnStateStore
 	MarkTurnClaimed(ctx context.Context, sessionID, turnID, claimedBy string) (bool, error)
-	MarkTurnResultsConsumedIfMatch(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, settlementEpoch int) (bool, error)
+	MarkTurnResultsConsumedIfMatch(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, Epoch int) (bool, error)
 	BumpUnconsumedSettlementRetry(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, expectedVersion int64, maxRetries int) (bool, error)
 }
 
@@ -33,13 +33,13 @@ func TestTurnStateProjectionTracksParkAndClear(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
 	record := &TurnSuspension{
-		SessionID:       "sess-1",
-		TurnID:          "turn-1",
-		EpisodeID:       "ep-1",
-		RootScopeID:     "root-1",
-		ObligationIDs:   []string{"batch-1"},
-		ParkedAt:        now,
-		SettlementEpoch: 2,
+		SessionID:     "sess-1",
+		TurnID:        "turn-1",
+		EpisodeID:     "ep-1",
+		RootScopeID:   "root-1",
+		ObligationIDs: []string{"batch-1"},
+		ParkedAt:      now,
+		Epoch:         2,
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, record))
 
@@ -49,7 +49,7 @@ func TestTurnStateProjectionTracksParkAndClear(t *testing.T) {
 	require.Equal(t, TurnStateParked, state.State)
 	require.Equal(t, "ep-1", state.EpisodeID)
 	require.Equal(t, "root-1", state.RootScopeID)
-	require.Equal(t, 2, state.SettlementEpoch)
+	require.Equal(t, 2, state.Epoch)
 	require.True(t, state.NextAttemptAt.IsZero())
 
 	applied, err := store.UpdateTurnState(ctx, "sess-1", "turn-1", TurnStateWakeReady, now.Add(-time.Second))
@@ -218,6 +218,6 @@ func TestTurnStateProjectionAdvancesOnSettlementRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, TurnStateParked, state.State)
-	require.Equal(t, 1, state.SettlementEpoch)
+	require.Zero(t, state.Epoch, "an unconsumed retry spends attempt, not epoch")
 	require.Equal(t, 1, state.Attempt)
 }

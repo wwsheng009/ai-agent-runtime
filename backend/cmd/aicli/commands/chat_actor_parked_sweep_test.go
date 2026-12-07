@@ -44,7 +44,6 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch-unconsumed"},
-		ResumeQueue:   []string{"batch-unconsumed"},
 		ParkedAt:      now,
 	}))
 
@@ -78,7 +77,7 @@ func markParkedResultsConsumedForTest(
 		turnID,
 		record.EpisodeID,
 		record.ParkedAt,
-		record.SettlementEpoch,
+		record.Epoch,
 	)
 	require.NoError(t, err)
 	require.True(t, matched)

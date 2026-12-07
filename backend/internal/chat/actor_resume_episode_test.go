@@ -131,7 +131,6 @@ func (h *resumeEpisodeHarness) seedSuspendedTurn(t *testing.T, turnID string) *s
 		RootScopeID:   h.session.ID,
 		ObligationIDs: []string{"batch-1", "task-1"},
 		ParkedAt:      parkedAt,
-		ResumeQueue:   []string{"batch-1"},
 	}
 	require.NoError(t, h.batches.ParkTurnSuspension(ctx, record))
 	require.NoError(t, h.store.SaveState(ctx, &RuntimeState{
@@ -198,7 +197,7 @@ func TestSubmitPromptOnSuspendedTurnResumesSameTurnID(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, record.ObligationIDs, after.ObligationIDs, "steer 不得改写 obligation 账本")
-	require.Equal(t, record.ResumeQueue, after.ResumeQueue)
+	require.Equal(t, record.ObligationIDs, after.ObligationIDs)
 	require.Equal(t, record.ParkedAt.UTC(), after.ParkedAt.UTC(), "steer 不是重新挂起")
 }
 
@@ -266,7 +265,6 @@ func TestRunEndStampsSuspendedTurnIDForParkedTurn(t *testing.T) {
 			RootScopeID:   h.session.ID,
 			ObligationIDs: []string{"batch-2"},
 			ParkedAt:      time.Now().UTC(),
-			ResumeQueue:   []string{"batch-2"},
 		})
 	}
 

@@ -20,7 +20,6 @@ func newPartialReportFixture(t *testing.T, name string) (subagentbatch.BatchStor
 		EpisodeID:     "ep-partial",
 		RootScopeID:   "sess-partial",
 		ObligationIDs: []string{"batch-done", "batch-running", "batch-wait"},
-		ResumeQueue:   []string{"batch-done", "batch-running", "batch-wait"},
 		ParkedAt:      now.Add(-time.Minute),
 	}
 	for _, spec := range []struct {

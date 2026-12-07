@@ -137,8 +137,8 @@ func settlementIdentity(record *subagentbatch.TurnSuspension, parkEpoch int64) s
 		return ""
 	}
 	identity := turnID + ":" + episodeID + ":" + strconv.FormatInt(parkEpoch, 10)
-	if record.SettlementEpoch > 0 {
-		identity += ":e" + strconv.Itoa(record.SettlementEpoch)
+	if record.Epoch > 0 {
+		identity += ":e" + strconv.Itoa(record.Epoch)
 	}
 	return identity
 }

@@ -17,7 +17,7 @@ import (
 //
 // 宿主拥有额度策略（并发槽位、深度、可见性），supervision 只提供：
 //   - 一个非阻塞的探测接口（ResumeCapacityProbe）；
-//   - 一个可测试的排队判定（ResumeQueuePolicy + resumeQueueEscalation）；
+//   - 一个可测试的排队判定（ObligationIDsPolicy + ObligationIDsEscalation）；
 //   - 一条降级路径：释放 claim（保留 wake 行与 FIFO 位次）并按需升级通知。
 
 // ResumeGate* 是门控拒绝原因的词表（写入升级通知的 reason 字段）。
@@ -35,12 +35,12 @@ const (
 	ResumeGateQueueTimeout = "queue_timeout"
 )
 
-// 有界 FIFO 的默认边界（宿主可通过 ResumeQueuePolicy 覆盖）。
+// 有界 FIFO 的默认边界（宿主可通过 ObligationIDsPolicy 覆盖）。
 const (
-	// defaultResumeQueueTimeout：排队超过该时长仍未获得额度 ⇒ escalate。
-	defaultResumeQueueTimeout = 5 * time.Minute
-	// defaultResumeQueueMaxDepth：队列中待处理 wake 超过该数量 ⇒ escalate。
-	defaultResumeQueueMaxDepth = 8
+	// defaultObligationIDsTimeout：排队超过该时长仍未获得额度 ⇒ escalate。
+	defaultObligationIDsTimeout = 5 * time.Minute
+	// defaultObligationIDsMaxDepth：队列中待处理 wake 超过该数量 ⇒ escalate。
+	defaultObligationIDsMaxDepth = 8
 )
 
 // ResumeCapacityRequest describes the resume a claimed wake is about to start.
@@ -211,9 +211,9 @@ func CombineResumeProbes(probes ...ResumeCapacityProbe) ResumeCapacityProbe {
 	})
 }
 
-// ResumeQueuePolicy bounds the FIFO (A6 有界 FIFO). Zero values select the
+// ObligationIDsPolicy bounds the FIFO (A6 有界 FIFO). Zero values select the
 // package defaults, which keeps the zero-value consumer backward compatible.
-type ResumeQueuePolicy struct {
+type ObligationIDsPolicy struct {
 	// Timeout is how long a wake may wait queued before escalating.
 	Timeout time.Duration
 	// MaxDepth is the queue depth above which a deferral escalates instead of
@@ -222,25 +222,25 @@ type ResumeQueuePolicy struct {
 }
 
 // EffectiveTimeout returns the configured timeout or the package default.
-func (p ResumeQueuePolicy) EffectiveTimeout() time.Duration {
+func (p ObligationIDsPolicy) EffectiveTimeout() time.Duration {
 	if p.Timeout > 0 {
 		return p.Timeout
 	}
-	return defaultResumeQueueTimeout
+	return defaultObligationIDsTimeout
 }
 
 // EffectiveMaxDepth returns the configured depth bound or the package default.
-func (p ResumeQueuePolicy) EffectiveMaxDepth() int {
+func (p ObligationIDsPolicy) EffectiveMaxDepth() int {
 	if p.MaxDepth > 0 {
 		return p.MaxDepth
 	}
-	return defaultResumeQueueMaxDepth
+	return defaultObligationIDsMaxDepth
 }
 
-// ResumeQueueState is the durable description of one deferred resume. It is
+// ObligationIDsState is the durable description of one deferred resume. It is
 // what the host hook surfaces (排队位次) and what the escalation notification
 // records.
-type ResumeQueueState struct {
+type ObligationIDsState struct {
 	RootScopeID           string
 	TargetParentSessionID string
 	TargetParentTeamID    string
@@ -263,7 +263,7 @@ type ResumeQueueState struct {
 
 // QueueLine renders the queue-position line the digest shows the parent
 // (A6: digest 显示排队位次).
-func (s ResumeQueueState) QueueLine() string {
+func (s ObligationIDsState) QueueLine() string {
 	if s.Position <= 0 {
 		return ""
 	}
@@ -277,13 +277,13 @@ func (s ResumeQueueState) QueueLine() string {
 	return line
 }
 
-// ResumeQueueEscalation reports whether a deferred resume must escalate now
+// ObligationIDsEscalation reports whether a deferred resume must escalate now
 // (critical + action_required, EC-H9) and the machine-readable cause. It is a
 // pure function so the bounded-FIFO boundary is testable without a store.
 //
 // Depth wins over timeout: an over-deep queue escalates immediately, because
 // waiting longer cannot shrink a queue that is already past its bound.
-func ResumeQueueEscalation(state ResumeQueueState, policy ResumeQueuePolicy, now time.Time) (string, bool) {
+func ObligationIDsEscalation(state ObligationIDsState, policy ObligationIDsPolicy, now time.Time) (string, bool) {
 	if state.Depth > policy.EffectiveMaxDepth() {
 		return ResumeGateQueueDepth, true
 	}
@@ -296,12 +296,12 @@ func ResumeQueueEscalation(state ResumeQueueState, policy ResumeQueuePolicy, now
 	return "", false
 }
 
-// resumeQueueNotification builds the escalation notification for a deferred
+// ObligationIDsNotification builds the escalation notification for a deferred
 // resume. The identity (root scope + subject + subject_version + event_type) is
 // stable per parent session on purpose: repeated deferrals of the same stuck
 // queue coalesce into one durable critical row (UpsertNotification refreshes
 // it) instead of spamming the inbox once per drain.
-func resumeQueueNotification(state ResumeQueueState, cause string, now time.Time) Notification {
+func ObligationIDsNotification(state ObligationIDsState, cause string, now time.Time) Notification {
 	reason := strings.TrimSpace(state.GateDetail)
 	if reason == "" {
 		reason = strings.TrimSpace(cause)

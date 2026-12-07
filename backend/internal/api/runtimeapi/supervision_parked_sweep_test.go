@@ -51,7 +51,6 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch_orphan"},
-		ResumeQueue:   []string{"batch_orphan"},
 		ParkedAt:      now,
 	}))
 	markParkedResultsConsumedForTest(t, batches, sessionID, "turn_orphan")
@@ -73,7 +72,6 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch_live"},
-		ResumeQueue:   []string{"batch_live"},
 		ParkedAt:      now,
 	}))
 
@@ -135,7 +133,6 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 		SessionID:     sessionID,
 		RootScopeID:   sessionID,
 		ObligationIDs: []string{"batch_unconsumed"},
-		ResumeQueue:   []string{"batch_unconsumed"},
 		ParkedAt:      now,
 	}))
 
@@ -183,7 +180,7 @@ func markParkedResultsConsumedForTest(
 		turnID,
 		record.EpisodeID,
 		record.ParkedAt,
-		record.SettlementEpoch,
+		record.Epoch,
 	)
 	require.NoError(t, err)
 	require.True(t, matched)

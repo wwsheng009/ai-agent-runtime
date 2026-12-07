@@ -42,7 +42,7 @@ func matrixRecord(batchIDs []string, otherIDs ...string) *TurnSuspension {
 		ObligationIDs: ids,
 	}
 	if len(batchIDs) > 1 {
-		record.ResumeQueue = append([]string{}, batchIDs...)
+		record.ObligationIDs = append([]string{}, batchIDs...)
 	}
 	return record
 }

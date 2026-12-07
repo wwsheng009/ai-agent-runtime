@@ -147,7 +147,7 @@ type ResumeContext struct {
 	// parked result segment that was projected into this resume prompt.
 	SettlementIdentity string    `json:"settlement_identity,omitempty"`
 	ParkedAt           time.Time `json:"parked_at,omitempty"`
-	SettlementEpoch    int       `json:"settlement_epoch,omitempty"`
+	Epoch    int       `json:"epoch,omitempty"`
 	// WakeReasons lists the wake reasons that claimed this resume (bounded,
 	// deduped). It only shapes the prompt wording — the join verdict itself
 	// always comes from the ledger projection.

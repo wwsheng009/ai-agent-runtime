@@ -17,7 +17,7 @@ func cohortTestResume() *ResumeContext {
 		EpisodeID:          "ep-cohort",
 		SettlementIdentity: "sess-cohort|turn-cohort|ep-cohort|1",
 		ParkedAt:           parkedAt,
-		SettlementEpoch:    0,
+		Epoch:    0,
 		TotalCount:         2,
 		Terminal:           true,
 		Obligations: []ObligationRef{

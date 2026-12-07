@@ -57,7 +57,6 @@ func TestLocalTerminalWaitDeliversResults(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 				SessionID: localWaitLedgerTestSession, TurnID: "turn-results",
-				ObligationIDs: []string{batchID, subagentbatch.AgentSessionObligationID(child.ID)}, ResumeQueue: []string{batchID},
 			}))
 			if mode == "settles_during_wait" {
 				store := host.SubagentBatches

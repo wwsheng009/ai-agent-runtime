@@ -3226,6 +3226,16 @@ func (b *chatRuntimeEventBridge) handleQueuedEvent(queued chatRuntimeQueuedEvent
 	currentEpoch := b.runEpoch
 	b.renderMu.Unlock()
 	if queued.epoch != currentEpoch && !b.uiActorPostMustNotDrop(queued.event.Type) {
+		// session_start is the authoritative ownership handoff. It can be
+		// emitted just before BeginRun stamps the new epoch, so dropping it at
+		// the queue fence leaves a stale activeTurnID permanently installed and
+		// causes every later event of the new turn to be rejected. Handle this
+		// lifecycle edge directly; handleEvent will transfer ownership before
+		// rendering any subsequent turn data.
+		if queued.event.Type == runtimechat.EventSessionStart && b.isPrimarySessionEvent(queued.event) {
+			b.handleEvent(queued.event)
+			return
+		}
 		b.logLateRuntimeEvent(queued.event, "stale local run epoch")
 		return
 	}

@@ -207,7 +207,6 @@ func TestSubmitSessionRuntimeCommand_InterruptReportsParkedAbandon(t *testing.T)
 		SessionID:     session.ID,
 		RootScopeID:   session.ID,
 		ObligationIDs: []string{batchID},
-		ResumeQueue:   []string{batchID},
 		ParkedAt:      now,
 	}))
 	require.NoError(t, handler.sessionRuntimeStore.SaveState(ctx, &chat.RuntimeState{

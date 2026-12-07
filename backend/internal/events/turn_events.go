@@ -23,7 +23,7 @@ package events
 // 状态侧另见 RuntimeStateSummary.SuspendedTurnID（durable 派生，重启后一致）。
 const (
 	// EventTurnSuspended：托管 turn 进入挂起态。载荷（宿主事件总线）：
-	// turn_id、session_id、batch_id、obligation_count、parked_at、resume_queue_count。
+	// turn_id、session_id、batch_id、obligation_count、parked_at、epoch。
 	EventTurnSuspended = "turn.suspended"
 
 	// EventTurnResumed：宿主开始一次 resume episode。载荷（宿主事件总线）：
@@ -39,7 +39,7 @@ const (
 	// EventTurnResultsUnconsumed：挂起 turn 的自动 resume 重试预算耗尽，仍有
 	// 子代理结果未被父回合消费。它是**一次性边沿**：只在计数首次到达上限时
 	// 发射，后续 run-end 不再重复。durable TurnSuspension 快照同时携带
-	// results_retry_count / results_retry_exhausted，因此刷新后的 UI 不依赖该
+	// attempt / attempt_exhausted，因此刷新后的 UI 不依赖该
 	// 事件是否被本次页面见证。
 	EventTurnResultsUnconsumed = "turn.results_unconsumed"
 

@@ -72,7 +72,6 @@ func TestBuildExecFinalizationIncompletePreservesChildResults(t *testing.T) {
 		SessionID:     parentSessionID,
 		RootScopeID:   parentSessionID,
 		ObligationIDs: []string{batchID},
-		ResumeQueue:   []string{batchID},
 	}))
 
 	host := &localChatRuntimeHost{SubagentBatches: store}

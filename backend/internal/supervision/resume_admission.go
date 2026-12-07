@@ -442,10 +442,10 @@ func (s *ResumeAdmissionService) Evaluate(ctx context.Context, in ResumeAdmissio
 	for _, id := range required {
 		requiredSet[id] = true
 	}
-	requiredRecord.ResumeQueue = nil
-	for _, id := range record.ResumeQueue {
+	requiredRecord.ObligationIDs = nil
+	for _, id := range record.ObligationIDs {
 		if requiredSet[strings.TrimSpace(id)] {
-			requiredRecord.ResumeQueue = append(requiredRecord.ResumeQueue, id)
+			requiredRecord.ObligationIDs = append(requiredRecord.ObligationIDs, id)
 		}
 	}
 	settled, err := subagentbatch.TurnObligationsAllTerminalWithResolvers(ctx, s.suspensions, requiredRecord, subagentbatch.ObligationResolvers{

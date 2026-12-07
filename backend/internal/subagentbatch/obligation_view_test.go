@@ -39,9 +39,8 @@ func TestJoinObligationViewsCoversEveryKind(t *testing.T) {
 	seedJoinBatch(t, store, "batch-running", "sess-views", BatchRunning)
 
 	record := &TurnSuspension{
-		TurnID:      "turn-views",
-		SessionID:   "sess-views",
-		ResumeQueue: []string{"batch-done", "batch-running", "batch-missing"},
+		TurnID:    "turn-views",
+		SessionID: "sess-views",
 		ObligationIDs: []string{
 			"batch-done",
 			"batch-running",

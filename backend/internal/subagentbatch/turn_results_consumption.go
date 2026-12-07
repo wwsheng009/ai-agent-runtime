@@ -24,7 +24,7 @@ func MarkTurnResultsConsumedForIdentity(
 	store BatchStore,
 	sessionID, turnID, episodeID string,
 	parkedAt time.Time,
-	settlementEpoch int,
+	Epoch int,
 ) (bool, error) {
 	if store == nil || !store.IsDurable() {
 		return false, nil
@@ -36,7 +36,7 @@ func MarkTurnResultsConsumedForIdentity(
 	sessionID = strings.TrimSpace(sessionID)
 	turnID = strings.TrimSpace(turnID)
 	episodeID = strings.TrimSpace(episodeID)
-	if sessionID == "" || turnID == "" || episodeID == "" || parkedAt.IsZero() || settlementEpoch < 0 {
+	if sessionID == "" || turnID == "" || episodeID == "" || parkedAt.IsZero() || Epoch < 0 {
 		return false, fmt.Errorf("subagentbatch: turn result consumption identity is incomplete")
 	}
 	if ctx == nil {
@@ -49,7 +49,7 @@ func MarkTurnResultsConsumedForIdentity(
 	if !ok || record == nil ||
 		strings.TrimSpace(record.EpisodeID) != episodeID ||
 		!record.ParkedAt.Equal(parkedAt) ||
-		record.SettlementEpoch != settlementEpoch {
+		record.Epoch != Epoch {
 		return false, nil
 	}
 	if record.ResultsConsumed {
@@ -64,7 +64,7 @@ func MarkTurnResultsConsumedForIdentity(
 		turnID,
 		episodeID,
 		parkedAt,
-		settlementEpoch,
+		Epoch,
 	)
 }
 
@@ -112,6 +112,6 @@ func MarkTurnResultsConsumedForSettlementIdentity(
 		turnID,
 		episodeID,
 		record.ParkedAt,
-		record.SettlementEpoch,
+		record.Epoch,
 	)
 }

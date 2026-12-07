@@ -119,7 +119,6 @@ func TestSupervisionE2E_LongTaskDeclaredBudgetWithOneExtension(t *testing.T) {
 		ObligationIDs:       []string{batch.BatchID},
 		ParkedAt:            now,
 		DecisionWindowUntil: decisionWindow,
-		ResumeQueue:         []string{"wake:" + batch.BatchID},
 	}))
 
 	// 挂起期间的巡检：长任务的 progress 行对父 turn 可见（正常进度不是「什么
@@ -257,7 +256,7 @@ func TestSupervisionE2E_LongTaskDeclaredBudgetWithOneExtension(t *testing.T) {
 	require.True(t, ok, "the parked turn record must survive the whole episode")
 	require.Equal(t, turnID, parked.TurnID)
 	require.Equal(t, []string{batch.BatchID}, parked.ObligationIDs)
-	require.Len(t, parked.ResumeQueue, 1)
+	require.Len(t, parked.ObligationIDs, 1)
 
 	// 终局不是「被 runtime 强制取消」：CancelSource 全程为空。
 	finalRun, err := runStore.GetExecutionRun(ctx, "run-long-1")

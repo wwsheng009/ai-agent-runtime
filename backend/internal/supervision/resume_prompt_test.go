@@ -16,7 +16,7 @@ func promptTestResume(obligations []ObligationRef) *ResumeContext {
 		EpisodeID:          "ep-prompt",
 		SettlementIdentity: "turn-prompt:ep-prompt:1",
 		ParkedAt:           time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
-		SettlementEpoch:    0,
+		Epoch:    0,
 		TotalCount:         len(obligations),
 		Terminal:           true,
 		Obligations:        obligations,

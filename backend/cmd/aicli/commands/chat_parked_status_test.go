@@ -104,7 +104,7 @@ func TestCollectChatParkedSubagentActivityReportsRetryExhaustion(t *testing.T) {
 	record, ok, err := host.SubagentBatches.GetTurnSuspension(ctx, localWaitLedgerTestSession, "turn-retry-exhausted")
 	require.NoError(t, err)
 	require.True(t, ok)
-	record.ResultsRetryCount = subagentbatch.MaxUnconsumedSettlementRetries
+	record.Attempt = subagentbatch.MaxUnconsumedSettlementRetries
 	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, record))
 
 	session := &ChatSession{LocalRuntimeHost: host}

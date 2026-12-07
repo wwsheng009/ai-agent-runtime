@@ -108,13 +108,13 @@ func TestSettleParkedTurnOnRunEndBumpsUnconsumedSettlementRetry(t *testing.T) {
 		defer exhaustedMu.Unlock()
 		exhausted++
 		require.Equal(t, "turn-retry", event.Payload["turn_id"])
-		require.Equal(t, true, event.Payload["results_retry_exhausted"])
-		require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, event.Payload["results_retry_count"])
+		require.Equal(t, true, event.Payload["attempt_exhausted"])
+		require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, event.Payload["attempt"])
 	})
 	projected := 0
 	ag.SetTurnSuspensionProjector(func(_ context.Context, record *subagentbatch.TurnSuspension) error {
 		require.NotNil(t, record)
-		require.Greater(t, record.SettlementEpoch, 0)
+		require.Greater(t, record.Attempt, 0)
 		projected++
 		return nil
 	})
@@ -128,8 +128,7 @@ func TestSettleParkedTurnOnRunEndBumpsUnconsumedSettlementRetry(t *testing.T) {
 		record, ok, readErr := store.GetTurnSuspension(ctx, "sess-1", "turn-retry")
 		require.NoError(t, readErr)
 		require.True(t, ok)
-		require.Equal(t, attempt, record.ResultsRetryCount)
-		require.Equal(t, attempt, record.SettlementEpoch)
+		require.Equal(t, attempt, record.Attempt)
 	}
 	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, projected)
 
@@ -139,7 +138,7 @@ func TestSettleParkedTurnOnRunEndBumpsUnconsumedSettlementRetry(t *testing.T) {
 	record, ok, readErr := store.GetTurnSuspension(ctx, "sess-1", "turn-retry")
 	require.NoError(t, readErr)
 	require.True(t, ok)
-	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, record.ResultsRetryCount)
+	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, record.Attempt)
 	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, projected)
 	exhaustedMu.Lock()
 	require.Equal(t, 1, exhausted, "the exhaustion edge must be emitted exactly once")
@@ -154,7 +153,6 @@ func parkAgentSettleTurn(t *testing.T, store subagentbatch.BatchStore, turnID, b
 		SessionID:     "sess-1",
 		RootScopeID:   "sess-1",
 		ObligationIDs: []string{batchID, "task-1"},
-		ResumeQueue:   []string{batchID},
 	}))
 }
 
@@ -176,7 +174,7 @@ func markParkedResultsConsumedForTest(
 		turnID,
 		record.EpisodeID,
 		record.ParkedAt,
-		record.SettlementEpoch,
+		record.Epoch,
 	)
 	require.NoError(t, err)
 	require.True(t, matched, "the test receipt must target the exact parked snapshot")

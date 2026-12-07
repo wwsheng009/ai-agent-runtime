@@ -2631,8 +2631,8 @@ func (c *sessionAgentController) waitTargetObligations(ctx context.Context, args
 		return nil, nil, false
 	}
 	rows, err := subagentbatch.BuildWaitLedgerWithResolvers(ctx, store, &subagentbatch.TurnSuspension{
-		SessionID:   parentSessionID,
-		ResumeQueue: batchIDs,
+		SessionID:     parentSessionID,
+		ObligationIDs: batchIDs,
 	}, c.handler.obligationResolvers())
 	if err != nil || len(rows) == 0 {
 		return nil, nil, false

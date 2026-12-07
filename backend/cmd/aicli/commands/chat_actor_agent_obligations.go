@@ -292,11 +292,10 @@ func (h *localChatRuntimeHost) announceLocalTurnSuspended(record *subagentbatch.
 		return
 	}
 	payload := map[string]interface{}{
-		"turn_id":            record.TurnID,
-		"session_id":         record.SessionID,
-		"obligation_count":   len(record.ObligationIDs),
-		"resume_queue_count": len(record.ResumeQueue),
-		"parked_at":          record.ParkedAt.UTC().Format(time.RFC3339Nano),
+		"turn_id":          record.TurnID,
+		"session_id":       record.SessionID,
+		"obligation_count": len(record.ObligationIDs),
+		"parked_at":        record.ParkedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if sessionIDs := record.ObligationAgentSessionIDs(); len(sessionIDs) > 0 {
 		payload["agent_session_ids"] = sessionIDs

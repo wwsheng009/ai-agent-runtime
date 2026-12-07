@@ -113,7 +113,6 @@ func TestTurnObligationsSettledWithAgentSessions(t *testing.T) {
 					"batch-done",
 					AgentSessionObligationID("child-active"),
 				},
-				ResumeQueue: []string{"batch-done"},
 			},
 			resolver: resolver,
 			want:     false,
@@ -126,7 +125,6 @@ func TestTurnObligationsSettledWithAgentSessions(t *testing.T) {
 					"batch-done",
 					AgentSessionObligationID("child-closed"),
 				},
-				ResumeQueue: []string{"batch-done"},
 			},
 			resolver: resolver,
 			want:     true,
@@ -139,7 +137,6 @@ func TestTurnObligationsSettledWithAgentSessions(t *testing.T) {
 					"batch-running",
 					AgentSessionObligationID("child-closed"),
 				},
-				ResumeQueue: []string{"batch-running"},
 			},
 			resolver: resolver,
 			want:     false,
@@ -285,7 +282,6 @@ func TestBuildWaitLedgerWithAgentSessionRows(t *testing.T) {
 			AgentSessionObligationID("child-active"),
 			AgentSessionObligationID("child-missing"),
 		},
-		ResumeQueue: []string{"batch-running"},
 	}
 	resolver := stubAgentSessionResolver{"child-active": false}
 
@@ -436,7 +432,6 @@ func TestTurnObligationsSettledWithTeamResolvers(t *testing.T) {
 					AgentSessionObligationID("child-closed"),
 					TeamObligationID("team-done"),
 				},
-				ResumeQueue: []string{"batch-done"},
 			},
 			resolver: agent, teams: teams, want: true,
 		},
@@ -449,7 +444,6 @@ func TestTurnObligationsSettledWithTeamResolvers(t *testing.T) {
 					AgentSessionObligationID("child-closed"),
 					TeamObligationID("team-running"),
 				},
-				ResumeQueue: []string{"batch-done"},
 			},
 			resolver: agent, teams: teams, want: false,
 		},
@@ -461,7 +455,6 @@ func TestTurnObligationsSettledWithTeamResolvers(t *testing.T) {
 					"batch-running",
 					TeamObligationID("team-done"),
 				},
-				ResumeQueue: []string{"batch-running"},
 			},
 			resolver: agent, teams: teams, want: false,
 		},
@@ -539,7 +532,6 @@ func TestTurnObligationsAllTerminalWithTeamResolvers(t *testing.T) {
 					AgentSessionObligationID("child-closed"),
 					TeamObligationID("team-done"),
 				},
-				ResumeQueue: []string{"batch-done"},
 			},
 			resolver: agent, teams: teams, want: true,
 		},
@@ -584,7 +576,7 @@ func TestCountObligationProgressStrictness(t *testing.T) {
 		"batch-done", "batch-running",
 		AgentSessionObligationID("child-closed"), AgentSessionObligationID("child-running"),
 		TeamObligationID("team-done"), TeamObligationID("team-running"),
-	}, ResumeQueue: []string{"batch-done", "batch-running"}}
+	}}
 	progress, err := CountObligationProgress(ctx, store, record, agent, teams)
 	if err != nil {
 		t.Fatalf("CountObligationProgress: %v", err)

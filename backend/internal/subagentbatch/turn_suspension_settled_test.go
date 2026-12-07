@@ -29,27 +29,27 @@ func TestTurnObligationsSettled(t *testing.T) {
 	}{
 		{
 			name:   "terminal batch settles the turn",
-			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-done"}},
+			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-done"}},
 			want:   true,
 		},
 		{
 			name:   "running batch keeps the turn parked",
-			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-running"}},
+			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-running"}},
 			want:   false,
 		},
 		{
 			name:   "one running batch is enough to keep the turn parked",
-			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-done", "batch-running"}},
+			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-done", "batch-running"}},
 			want:   false,
 		},
 		{
 			name:   "unknown batch id is not evidence",
-			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-missing"}},
+			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-missing"}},
 			want:   false,
 		},
 		{
 			name:   "a resolved terminal batch settles even when another id is unknown",
-			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-done", "batch-missing"}},
+			record: &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-done", "batch-missing"}},
 			want:   true,
 		},
 		{
@@ -99,7 +99,7 @@ func TestTurnObligationsSettled_IgnoresUnreferencedLegacyRows(t *testing.T) {
 	seedSettledBatch(t, store, "batch-done", BatchCompleted)
 	seedSettledBatch(t, store, "batch-legacy", BatchRunning)
 
-	parked := &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-done"}}
+	parked := &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-done"}}
 	settled, err := TurnObligationsSettled(ctx, store, parked)
 	if err != nil {
 		t.Fatalf("TurnObligationsSettled: %v", err)
@@ -110,7 +110,7 @@ func TestTurnObligationsSettled_IgnoresUnreferencedLegacyRows(t *testing.T) {
 
 	// The same row, when the record does reference it, still gates the clear:
 	// the predicate keys on the record, never on the row's turn attribution.
-	referencing := &TurnSuspension{TurnID: "t1", SessionID: "s1", ResumeQueue: []string{"batch-legacy"}}
+	referencing := &TurnSuspension{TurnID: "t1", SessionID: "s1", ObligationIDs: []string{"batch-legacy"}}
 	settled, err = TurnObligationsSettled(ctx, store, referencing)
 	if err != nil {
 		t.Fatalf("TurnObligationsSettled: %v", err)
@@ -132,30 +132,30 @@ func TestTurnSuspensionResultsRetryExhausted(t *testing.T) {
 		{
 			name: "non-result obligation is never exhausted",
 			record: &TurnSuspension{
-				ObligationIDs:     []string{TeamObligationID("team-1")},
-				ResultsRetryCount: MaxUnconsumedSettlementRetries,
+				ObligationIDs: []string{TeamObligationID("team-1")},
+				Attempt:       MaxUnconsumedSettlementRetries,
 			},
 		},
 		{
 			name: "consumed results are never exhausted",
 			record: &TurnSuspension{
-				ObligationIDs:     []string{"batch-1"},
-				ResultsConsumed:   true,
-				ResultsRetryCount: MaxUnconsumedSettlementRetries,
+				ObligationIDs:   []string{"batch-1"},
+				ResultsConsumed: true,
+				Attempt:         MaxUnconsumedSettlementRetries,
 			},
 		},
 		{
 			name: "below the ceiling remains automatically recoverable",
 			record: &TurnSuspension{
-				ObligationIDs:     []string{AgentSessionObligationID("child-1")},
-				ResultsRetryCount: MaxUnconsumedSettlementRetries - 1,
+				ObligationIDs: []string{AgentSessionObligationID("child-1")},
+				Attempt:       MaxUnconsumedSettlementRetries - 1,
 			},
 		},
 		{
 			name: "ceiling with unread child results requires explicit recovery",
 			record: &TurnSuspension{
-				ObligationIDs:     []string{"batch-1"},
-				ResultsRetryCount: MaxUnconsumedSettlementRetries,
+				ObligationIDs: []string{"batch-1"},
+				Attempt:       MaxUnconsumedSettlementRetries,
 			},
 			want: true,
 		},

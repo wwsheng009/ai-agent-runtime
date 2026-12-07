@@ -52,7 +52,6 @@ func TestSweepReportsFailureImmediatelyEvenWithinGap(t *testing.T) {
 		EpisodeID:             "ep-partial",
 		RootScopeID:           "sess-partial",
 		ObligationIDs:         []string{"batch-done", "batch-running", "batch-wait"},
-		ResumeQueue:           []string{"batch-done", "batch-running", "batch-wait"},
 		ParkedAt:              time.Now().UTC().Add(-time.Minute),
 		LastReportAt:          time.Now().UTC().Add(-time.Second),
 		ReportSeq:             1,

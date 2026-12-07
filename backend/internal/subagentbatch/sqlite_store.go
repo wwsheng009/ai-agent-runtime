@@ -168,9 +168,9 @@ UPDATE turn_suspensions SET results_consumed = 1;
 	{
 		Version: 6,
 		Name:    "turn_suspension_settlement_retry_epoch",
-		// SettlementEpoch isolates one settlement notification from a later
+		// Epoch isolates one settlement notification from a later
 		// settlement of the same park episode or a bounded unconsumed-result
-		// retry. ResultsRetryCount caps the automatic re-wake budget.
+		// retry. Attempt caps the automatic re-wake budget.
 		UpSQL: `
 ALTER TABLE turn_suspensions ADD COLUMN settlement_epoch INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE turn_suspensions ADD COLUMN results_retry_count INTEGER NOT NULL DEFAULT 0;
@@ -729,12 +729,6 @@ func (s *sqliteBatchStore) PruneTerminalBatches(ctx context.Context, olderThan t
 				AND EXISTS (
 					SELECT 1 FROM json_each(ts.obligation_ids_json) obligation
 					WHERE obligation.value = subagent_batches.batch_id
-				)
-			) OR (
-				json_valid(ts.resume_queue_json)
-				AND EXISTS (
-					SELECT 1 FROM json_each(ts.resume_queue_json) queued
-					WHERE queued.value = subagent_batches.batch_id
 				)
 			)
 		  )

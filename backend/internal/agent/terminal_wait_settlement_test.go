@@ -40,7 +40,7 @@ func TestParkBackgroundTurnPreservesUnreadTerminalChild(t *testing.T) {
 			require.True(t, found)
 			require.True(t, current.ParkedAt.After(previous.ParkedAt))
 			require.False(t, current.ResultsConsumed, "the new batch has not delivered results yet")
-			want := []string{"batch-next", "task-next"}
+			want := []string{"batch-next"}
 			if !consumed {
 				want = append([]string{subagentbatch.AgentSessionObligationID("direct")}, want...)
 			}
@@ -96,7 +96,6 @@ func TestTerminalWaitResultsReleaseTurn(t *testing.T) {
 			record := &subagentbatch.TurnSuspension{
 				SessionID: "sess-1", TurnID: "turn-parked", EpisodeID: "episode",
 				ObligationIDs: []string{"batch-done", subagentbatch.AgentSessionObligationID("direct")},
-				ResumeQueue:   []string{"batch-done"},
 			}
 			require.NoError(t, store.ParkTurnSuspension(ctx, record))
 			ag := NewAgentWithLLM(&Config{Name: "settle"}, nil, llm.NewLLMRuntime(nil))

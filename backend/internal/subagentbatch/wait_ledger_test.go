@@ -78,9 +78,9 @@ func TestBuildWaitLedgerSurfacesTerminalAndMissingObligations(t *testing.T) {
 		TurnID:      "turn-2",
 		SessionID:   "parent-1",
 		RootScopeID: "root-1",
-		// ResumeQueue 是 dispatcher 写入的账本来源；两个 id 都在这里声明。
-		ResumeQueue: []string{"batch-ledger-done", "batch-ledger-gone"},
-		ParkedAt:    now,
+		// ObligationIDs 是 dispatcher 写入的账本来源；两个 id 都在这里声明。
+		ObligationIDs: []string{"batch-ledger-done", "batch-ledger-gone"},
+		ParkedAt:      now,
 	}
 	rows, err := BuildWaitLedger(ctx, store, record)
 	require.NoError(t, err)

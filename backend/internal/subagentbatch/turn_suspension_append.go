@@ -50,8 +50,7 @@ func AppendTurnSuspensionObligation(
 		if err != nil {
 			return nil, false, false, err
 		}
-		firstPark := !found || record == nil ||
-			(len(record.ObligationIDs) == 0 && len(record.ResumeQueue) == 0)
+		firstPark := !found || record == nil || len(record.ObligationIDs) == 0
 		changed := false
 		if !found || record == nil {
 			record = &TurnSuspension{

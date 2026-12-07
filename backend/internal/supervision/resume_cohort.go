@@ -20,7 +20,7 @@ func (rc *ResumeContext) SettlementIdentityComplete(parentSessionID string) bool
 		strings.TrimSpace(rc.EpisodeID) != "" &&
 		strings.TrimSpace(rc.SettlementIdentity) != "" &&
 		!rc.ParkedAt.IsZero() &&
-		rc.SettlementEpoch >= 0
+		rc.Epoch >= 0
 }
 
 // PromptCohortRepresented reports whether every resume obligation row is

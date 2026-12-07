@@ -31,7 +31,7 @@ func ClearTurnSuspensionIfMatch(ctx context.Context, store BatchStore, record *T
 			turnID,
 			episodeID,
 			record.ParkedAt,
-			record.SettlementEpoch,
+			record.Epoch,
 		)
 	}
 	return false, ErrTurnSuspensionCASUnavailable

@@ -77,7 +77,6 @@ func TestAbandonSuspendedTurnSkipsTerminalAndMissingObligations(t *testing.T) {
 		TurnID:        "turn_parked",
 		SessionID:     h.session.ID,
 		ObligationIDs: []string{"batch-1", "batch-2"},
-		ResumeQueue:   []string{"batch-1", "batch-2"},
 	}))
 
 	result, err := h.actor.AbandonSuspendedTurn(ctx, "turn_parked", "user interrupt")

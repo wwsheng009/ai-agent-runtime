@@ -81,7 +81,7 @@ func (c *ResumeDispatcher) attachResumeSuspensionIdentity(
 		if episodeID != "" && episodeID != recordEpisodeID {
 			resume.SettlementIdentity = ""
 			resume.ParkedAt = time.Time{}
-			resume.SettlementEpoch = 0
+			resume.Epoch = 0
 			return
 		}
 		episodeID = recordEpisodeID
@@ -92,7 +92,7 @@ func (c *ResumeDispatcher) attachResumeSuspensionIdentity(
 		if identity != "" && identity != currentIdentity {
 			resume.SettlementIdentity = ""
 			resume.ParkedAt = time.Time{}
-			resume.SettlementEpoch = 0
+			resume.Epoch = 0
 			return
 		}
 		identity = currentIdentity
@@ -108,12 +108,12 @@ func (c *ResumeDispatcher) attachResumeSuspensionIdentity(
 	if wakeIdentity != "" && wakeIdentity != identity {
 		resume.SettlementIdentity = ""
 		resume.ParkedAt = time.Time{}
-		resume.SettlementEpoch = 0
+		resume.Epoch = 0
 		return
 	}
 	resume.SettlementIdentity = identity
 	resume.ParkedAt = snapshot.ParkedAt
-	resume.SettlementEpoch = snapshot.SettlementEpoch
+	resume.Epoch = snapshot.Epoch
 }
 
 func claimedWakeReasons(claimed []WakePending) []string {

@@ -1648,7 +1648,7 @@ func HandleChatWebAPISessionsResume(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case result.queued():
 		session.wakeComposerRead()
-		writeWebAPIJSON(w, http.StatusOK, chatWebResumeQueuedPayload(status, targetID, takenOver))
+		writeWebAPIJSON(w, http.StatusOK, chatWebObligationIDsdPayload(status, targetID, takenOver))
 	case result.rejected():
 		reason := "input rejected by command gate"
 		if takenOver.OK {
@@ -1660,12 +1660,12 @@ func HandleChatWebAPISessionsResume(w http.ResponseWriter, r *http.Request) {
 			"reason": reason,
 		})
 	default:
-		writeWebAPIJSON(w, http.StatusOK, chatWebResumeQueuedPayload(status, targetID, takenOver))
+		writeWebAPIJSON(w, http.StatusOK, chatWebObligationIDsdPayload(status, targetID, takenOver))
 	}
 }
 
-// chatWebResumeQueuedPayload 是 resume 已入队（或已接管并入队）的响应体。
-func chatWebResumeQueuedPayload(status, targetID string, takenOver mesh.SessionTakeoverStatus) map[string]any {
+// chatWebObligationIDsdPayload 是 resume 已入队（或已接管并入队）的响应体。
+func chatWebObligationIDsdPayload(status, targetID string, takenOver mesh.SessionTakeoverStatus) map[string]any {
 	payload := map[string]any{
 		"status":     status,
 		"session_id": targetID,

@@ -587,15 +587,15 @@ func (h *Handler) runtimeParkedTurnPayloadFromRecord(state *chat.RuntimeState, r
 		return nil
 	}
 	payload := map[string]interface{}{
-		"session_id":              strings.TrimSpace(record.SessionID),
-		"turn_id":                 strings.TrimSpace(record.TurnID),
-		"episode_id":              strings.TrimSpace(record.EpisodeID),
-		"obligation_count":        len(record.ObligationIDs),
-		"resume_queue_count":      len(record.ResumeQueue),
-		"results_consumed":        record.ResultsConsumed,
-		"results_retry_count":     record.ResultsRetryCount,
-		"results_retry_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
-		"results_retry_exhausted": record.ResultsRetryExhausted(),
+		"session_id":        strings.TrimSpace(record.SessionID),
+		"turn_id":           strings.TrimSpace(record.TurnID),
+		"episode_id":        strings.TrimSpace(record.EpisodeID),
+		"obligation_count":  len(record.ObligationIDs),
+		"epoch":             record.Epoch,
+		"results_consumed":  record.ResultsConsumed,
+		"attempt":           record.Attempt,
+		"attempt_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
+		"attempt_exhausted": record.ResultsRetryExhausted(),
 	}
 	if payload["session_id"] == "" && state != nil {
 		payload["session_id"] = strings.TrimSpace(state.SessionID)

@@ -31,6 +31,37 @@ func ownershipTestPrimaryEvent(eventType, turnID string) runtimeevents.Event {
 	}
 }
 
+// TestChatRuntimeEventBridge_StaleEpochSessionStartStillTransfersOwnership
+// covers the publish/BeginRun race: session_start may have been queued under
+// the prior epoch, but it must still repair primary-turn ownership.
+func TestChatRuntimeEventBridge_StaleEpochSessionStartStillTransfersOwnership(t *testing.T) {
+	bridge := newChatRuntimeEventBridge(&ChatSession{RuntimeSession: &runtimechat.Session{ID: "session-ownership"}})
+	bridge.setPrimarySessionID("session-ownership")
+	bridge.renderMu.Lock()
+	bridge.runStarted = true
+	bridge.runActive = true
+	bridge.runEpoch = 2
+	bridge.activeTurnID = "turn-stale"
+	bridge.renderMu.Unlock()
+
+	bridge.handleQueuedEvent(chatRuntimeQueuedEvent{
+		event: ownershipTestSessionStart("turn-new"),
+		epoch: 1, // captured immediately before BeginRun advanced the epoch
+		size:  1,
+	})
+
+	bridge.renderMu.Lock()
+	got := bridge.activeTurnID
+	_, staleRetired := bridge.retiredTurnIDs["turn-stale"]
+	bridge.renderMu.Unlock()
+	if got != "turn-new" {
+		t.Fatalf("active turn after stale-epoch session_start = %q, want turn-new", got)
+	}
+	if !staleRetired {
+		t.Fatal("stale active turn must be retired after the ownership handoff")
+	}
+}
+
 // TestChatRuntimeEventBridge_StaleActiveTurnYieldsToNewSessionStart pins the
 // stale-activeTurnID deadlock: the new turn's session_start must take ownership
 // away from a run context that never closed, so the rest of that turn renders.

@@ -867,7 +867,7 @@ func TestDispatchSkipsJobCancelledInStore(t *testing.T) {
 	require.NotContains(t, eventTypes(events), "process_created")
 }
 
-func TestPauseAndResumeQueuedJob(t *testing.T) {
+func TestPauseAndObligationIDsdJob(t *testing.T) {
 	ctx := context.Background()
 	tempDir := t.TempDir()
 	manager := NewManager(Config{

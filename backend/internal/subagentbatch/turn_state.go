@@ -27,19 +27,19 @@ const (
 // times mean the transition has not happened for this park episode. Callers
 // that need the full aggregate use GetTurnSuspension instead.
 type TurnStateView struct {
-	SessionID       string
-	TurnID          string
-	EpisodeID       string
-	RootScopeID     string
-	SettlementEpoch int
-	State           TurnState
-	Attempt         int
-	NextAttemptAt   time.Time
-	ClaimedBy       string
-	ClaimedAt       time.Time
-	SubmittedAt     time.Time
-	ConsumedAt      time.Time
-	UpdatedAt       time.Time
+	SessionID     string
+	TurnID        string
+	EpisodeID     string
+	RootScopeID   string
+	Epoch         int
+	State         TurnState
+	Attempt       int
+	NextAttemptAt time.Time
+	ClaimedBy     string
+	ClaimedAt     time.Time
+	SubmittedAt   time.Time
+	ConsumedAt    time.Time
+	UpdatedAt     time.Time
 }
 
 // TurnStateStore is the parked-turn state-machine surface. Every method reads
@@ -86,13 +86,13 @@ func (s *sqliteBatchStore) upsertTurnState(ctx context.Context, record *TurnSusp
 	}
 	_, err = db.ExecContext(ctx, `
 UPDATE turn_suspensions SET
-	episode_id = ?, root_scope_id = ?, settlement_epoch = ?,
-	state = ?, attempt = 0, next_attempt_at = NULL,
+	episode_id = ?, root_scope_id = ?, epoch = ?,
+	state = ?, attempt = ?, next_attempt_at = NULL,
 	claimed_by = '', claimed_at = NULL, submitted_at = NULL, consumed_at = NULL,
 	updated_at = ?
 WHERE session_id = ? AND turn_id = ?
-`, record.EpisodeID, record.RootScopeID, record.SettlementEpoch,
-		string(state), formatBatchTime(Now()), sessionID, turnID)
+`, record.EpisodeID, record.RootScopeID, record.Epoch,
+		string(state), record.Attempt, formatBatchTime(Now()), sessionID, turnID)
 	if err != nil {
 		return fmt.Errorf("subagentbatch: project parked turn state: %w", err)
 	}
@@ -138,7 +138,6 @@ func (s *sqliteBatchStore) advanceParkedTurnSettlementState(ctx context.Context,
 	if _, err := db.ExecContext(ctx, `
 UPDATE turn_suspensions
 SET state = ?,
-	attempt = attempt + 1,
 	next_attempt_at = NULL,
 	claimed_by = '',
 	claimed_at = NULL,
@@ -189,7 +188,7 @@ func (s *sqliteBatchStore) ListDueTurns(ctx context.Context, now time.Time, limi
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
-SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
+SELECT session_id, turn_id, episode_id, root_scope_id, epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
 FROM turn_suspensions
@@ -229,7 +228,7 @@ func (s *sqliteBatchStore) ListTurns(ctx context.Context, limit int) ([]TurnStat
 		bound = limit
 	}
 	rows, err := db.QueryContext(ctx, `
-SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
+SELECT session_id, turn_id, episode_id, root_scope_id, epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
 FROM turn_suspensions
@@ -551,7 +550,7 @@ func (s *sqliteBatchStore) GetTurnClaim(ctx context.Context, claimKey string) (*
 		return nil, false, err
 	}
 	row := db.QueryRowContext(ctx, `
-SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
+SELECT session_id, turn_id, episode_id, root_scope_id, epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
 FROM turn_suspensions
@@ -580,7 +579,7 @@ func (s *sqliteBatchStore) ListStaleTurnClaims(ctx context.Context, before time.
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
-SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
+SELECT session_id, turn_id, episode_id, root_scope_id, epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
 FROM turn_suspensions
@@ -661,7 +660,7 @@ func scanTurnState(row turnStateScanner) (*TurnStateView, error) {
 	)
 	if err := row.Scan(
 		&record.SessionID, &record.TurnID, &record.EpisodeID, &record.RootScopeID,
-		&record.SettlementEpoch, &state, &record.Attempt, &nextAttempt,
+		&record.Epoch, &state, &record.Attempt, &nextAttempt,
 		&record.ClaimedBy, &claimedAt, &submittedAt, &consumedAt, &updatedAt,
 	); err != nil {
 		return nil, err

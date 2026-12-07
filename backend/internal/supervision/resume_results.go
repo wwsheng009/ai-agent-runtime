@@ -45,7 +45,7 @@ func MaterializeAgentSessionResumeResults(
 		strings.TrimSpace(record.EpisodeID) != strings.TrimSpace(resume.EpisodeID) ||
 		record.SettlementIdentity() != strings.TrimSpace(resume.SettlementIdentity) ||
 		!record.ParkedAt.Equal(resume.ParkedAt) ||
-		record.SettlementEpoch != resume.SettlementEpoch {
+		record.Epoch != resume.Epoch {
 		return nil, false
 	}
 	if rootScopeID := strings.TrimSpace(resume.RootScopeID); rootScopeID != "" &&

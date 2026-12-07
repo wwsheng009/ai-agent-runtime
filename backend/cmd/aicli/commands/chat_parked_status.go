@@ -126,7 +126,7 @@ func collectChatParkedSubagentActivity(ctx context.Context, session *ChatSession
 				obligations = records[0].RequiredObligationIDs()
 				batchIDs = records[0].ObligationBatchIDs()
 				retryExhausted = records[0].ResultsRetryExhausted()
-				retryCount = records[0].ResultsRetryCount
+				retryCount = records[0].Attempt
 				retryLimit = subagentbatch.MaxUnconsumedSettlementRetries
 			}
 		}

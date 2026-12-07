@@ -41,7 +41,7 @@ func TestRestartedActorResumesParkedTurnFromDurableLedger(t *testing.T) {
 	require.Equal(t, record.TurnID, reloaded.TurnID)
 	require.Equal(t, record.RootScopeID, reloaded.RootScopeID)
 	require.Equal(t, record.ObligationIDs, reloaded.ObligationIDs)
-	require.Equal(t, record.ResumeQueue, reloaded.ResumeQueue)
+	require.Equal(t, record.ObligationIDs, reloaded.ObligationIDs)
 	require.Equal(t, record.ParkedAt.UTC(), reloaded.ParkedAt.UTC())
 
 	// 重建 actor：接同一份 durable 状态与新的账本句柄（内存缓存全空）。
@@ -86,7 +86,7 @@ func TestRestartedActorResumesParkedTurnFromDurableLedger(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, record.ObligationIDs, after.ObligationIDs, "resume episode 不得改写 obligation 账本")
-	require.Equal(t, record.ResumeQueue, after.ResumeQueue)
+	require.Equal(t, record.ObligationIDs, after.ObligationIDs)
 	require.Equal(t, record.ParkedAt.UTC(), after.ParkedAt.UTC(), "resume episode 不是重新挂起")
 
 	state := restarted.StateForInspection()

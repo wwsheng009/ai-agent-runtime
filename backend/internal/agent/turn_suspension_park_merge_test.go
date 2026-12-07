@@ -115,7 +115,7 @@ func seedParkBatch(t *testing.T, store subagentbatch.BatchStore, sessionID, batc
 
 // TestParkBackgroundTurnMergesSameEpisodeDispatches pins the 2026-10-13 gap:
 // two background batches dispatched in one turn used to overwrite each other's
-// parked record. ResumeQueue is the authoritative batch list of the settle
+// parked record. ObligationIDs is the authoritative batch list of the settle
 // verdict (TurnSuspension.ObligationBatchIDs reads it first), so the overwrite
 // hid the earlier still-running batch from the settlement check (premature
 // resume) and then lost its terminal edge entirely.
@@ -128,17 +128,14 @@ func TestParkBackgroundTurnMergesSameEpisodeDispatches(t *testing.T) {
 	first, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, []string{"batch-1", "task-1"}, first.ObligationIDs)
-	require.Equal(t, []string{"batch-1"}, first.ResumeQueue)
+	require.Equal(t, []string{"batch-1"}, first.ObligationIDs)
 
 	loop.parkBackgroundTurn(ctx, b2, "sess-1")
 	merged, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, []string{"batch-1", "task-1", "batch-2", "task-2"}, merged.ObligationIDs,
+	require.Equal(t, []string{"batch-1", "batch-2"}, merged.ObligationIDs,
 		"a same-episode dispatch must not drop the earlier batch")
-	require.Equal(t, []string{"batch-1", "batch-2"}, merged.ResumeQueue,
-		"the settle verdict reads ResumeQueue, so every running batch must stay in it")
 	require.Equal(t, first.ParkedAt.UTC(), merged.ParkedAt.UTC(),
 		"the same park episode keeps its epoch: the settlement identity must stay stable")
 
@@ -148,7 +145,6 @@ func TestParkBackgroundTurnMergesSameEpisodeDispatches(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, merged.ObligationIDs, again.ObligationIDs)
-	require.Equal(t, merged.ResumeQueue, again.ResumeQueue)
 }
 
 // TestParkBackgroundTurnStartsFreshEpochAfterSettle pins the epoch rule that
@@ -176,9 +172,8 @@ func TestParkBackgroundTurnStartsFreshEpochAfterSettle(t *testing.T) {
 	fresh, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, []string{"batch-2", "task-2"}, fresh.ObligationIDs,
+	require.Equal(t, []string{"batch-2"}, fresh.ObligationIDs,
 		"a new episode carries only its own obligations")
-	require.Equal(t, []string{"batch-2"}, fresh.ResumeQueue)
 	require.True(t, fresh.ParkedAt.After(first.ParkedAt),
 		"a new episode must advance the park epoch so its settlement wake stays deliverable")
 }
@@ -203,7 +198,7 @@ func TestParkTeamObligationEpochAndMerge(t *testing.T) {
 	joined, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, []string{"batch-1", "task-1", subagentbatch.TeamObligationID("team-1")}, joined.ObligationIDs)
+	require.Equal(t, []string{"batch-1", subagentbatch.TeamObligationID("team-1")}, joined.ObligationIDs)
 	require.Equal(t, first.ParkedAt.UTC(), joined.ParkedAt.UTC(), "same episode keeps the epoch")
 
 	// The whole cohort settles and its results are consumed; the next dispatch
@@ -249,7 +244,7 @@ func TestDurableParkAnnouncesFreshEpochAfterSettle(t *testing.T) {
 	events := suspended()
 	require.Len(t, events, 2, "新纪元必须重新播报挂起边（agent.turn.finished 才有配对）")
 	require.Equal(t, "batch-2", events[1].Payload["batch_id"])
-	require.Equal(t, 4, events[1].Payload["obligation_count"],
+	require.Equal(t, 2, events[1].Payload["obligation_count"],
 		"the fresh epoch must retain the previous batch's unread results")
 	require.Equal(t, "turn-merge", events[1].Payload["turn_id"])
 	require.Equal(t, "sess-1", events[1].SessionID)

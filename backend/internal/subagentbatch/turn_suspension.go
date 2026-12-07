@@ -37,7 +37,7 @@ func NormalizeFinalizationPolicy(value FinalizationPolicy) FinalizationPolicy {
 // parent turn handed work to background obligations and parked itself instead
 // of blocking. The design names exactly these fields
 // {turn_id, session_id, obligation_ids, parked_at, decision_window_until,
-// resume_queue}; runtime-only bookkeeping (root scope for the wake plane) is
+// obligation_ids}; runtime-only bookkeeping (root scope for the wake plane) is
 // carried alongside so a restart can re-enter the same supervision scope.
 //
 // The record is only meaningful on a durable store: on an in-memory store it
@@ -57,18 +57,15 @@ type TurnSuspension struct {
 	// session id; kept explicit so a restart re-enters the same wake scope).
 	RootScopeID string
 	// ObligationIDs are the obligations dispatched before parking. Batch-backed
-	// obligations stay bare ids (matching ResumeQueue); child agent sessions
-	// dispatched by subagent_spawn carry the AgentSessionObligationPrefix so both
-	// kinds share one persisted representation and no schema migration.
+	// obligations stay bare ids; child agent sessions dispatched by
+	// subagent_spawn carry the AgentSessionObligationPrefix so both kinds share
+	// one persisted representation.
 	ObligationIDs []string
 	// ParkedAt is when the turn parked.
 	ParkedAt time.Time
 	// DecisionWindowUntil is the escalate-first decision deadline for the
 	// parked obligations; zero means "no window recorded".
 	DecisionWindowUntil time.Time
-	// ResumeQueue holds the wake keys that will drive the resume; ordering is
-	// the delivery order and duplicates are preserved.
-	ResumeQueue []string
 	// ObligationPolicies records a non-required policy per obligation. A
 	// missing entry means required, which keeps every existing dispatch path
 	// blocking finalization without a schema data migration.
@@ -78,29 +75,19 @@ type TurnSuspension struct {
 	// subagent_wait). Settlement must not clear a child-result obligation before
 	// this flag is true, otherwise a deadline/crash between child completion and
 	// synthesis could finalize the turn with the results unread.
-	//
-	// Missing/false is the safe default for newly parked records. A new
-	// obligation in the same epoch resets it to false.
 	ResultsConsumed bool `json:"results_consumed,omitempty"`
-	// SettlementEpoch advances whenever the settled-wake identity must change:
-	// a new obligation was appended to the same park episode, or an automatic
-	// resume ended without consuming result-bearing obligations. It is folded
-	// into the settlement notify key so a wake that was already delivered cannot
-	// permanently suppress the next settlement of the same turn.
-	SettlementEpoch int `json:"settlement_epoch,omitempty"`
-	// ResultsRetryCount bounds automatic re-wakes for the same terminal
-	// obligation set whose results are still unconsumed. It prevents both a
-	// permanent parked turn and an unbounded auto-resume loop when the parent
-	// model repeatedly ends without calling subagent_wait.
-	ResultsRetryCount int `json:"results_retry_count,omitempty"`
+	// Epoch identifies the current park segment. Reparking or appending new
+	// work starts a new epoch and invalidates resumes issued for the previous
+	// one.
+	Epoch int `json:"epoch,omitempty"`
+	// Attempt is the bounded delivery/retry counter for the current epoch.
+	Attempt int `json:"attempt,omitempty"`
 	// Version is the optimistic-concurrency token read from the durable row and
 	// carried into ParkTurnSuspensionVersioned. Zero means "expect no row".
 	Version int64 `json:"version,omitempty"`
 	// State is the durable parked-turn state machine value. It lives on this
 	// row (migration v9); readers must not keep a second projection.
 	State TurnState `json:"state,omitempty"`
-	// Attempt is the bounded delivery/recovery attempt counter.
-	Attempt int `json:"attempt,omitempty"`
 	// NextAttemptAt schedules a retry; zero means no scheduled attempt.
 	NextAttemptAt time.Time `json:"next_attempt_at,omitempty"`
 	// ClaimedBy is the current resume claim key.
@@ -136,7 +123,7 @@ func (t *TurnSuspension) ResultsRetryExhausted() bool {
 	if t == nil || !t.HasChildResults() || t.ResultsConsumed {
 		return false
 	}
-	return t.ResultsRetryCount >= MaxUnconsumedSettlementRetries
+	return t.Attempt >= MaxUnconsumedSettlementRetries
 }
 
 // Clone returns a deep copy so callers cannot mutate stored slices.
@@ -147,9 +134,9 @@ func (t *TurnSuspension) Clone() *TurnSuspension {
 	out := *t
 	out.EpisodeID = strings.TrimSpace(t.EpisodeID)
 	out.ObligationIDs = append([]string(nil), t.ObligationIDs...)
-	out.ResumeQueue = append([]string(nil), t.ResumeQueue...)
-	out.SettlementEpoch = t.SettlementEpoch
-	out.ResultsRetryCount = t.ResultsRetryCount
+	out.ObligationIDs = append([]string(nil), t.ObligationIDs...)
+	out.Epoch = t.Epoch
+	out.Attempt = t.Attempt
 	out.Version = t.Version
 	if len(t.ObligationPolicies) > 0 {
 		out.ObligationPolicies = make(map[string]FinalizationPolicy, len(t.ObligationPolicies))
@@ -161,7 +148,7 @@ func (t *TurnSuspension) Clone() *TurnSuspension {
 }
 
 // SettlementIdentity returns the stable identity of this exact parked result
-// segment. It changes on a new park episode and whenever SettlementEpoch
+// segment. It changes on a new park episode and whenever Epoch
 // advances, allowing delayed result-consumption repairs to be rejected.
 func (t *TurnSuspension) SettlementIdentity() string {
 	if t == nil {
@@ -173,8 +160,8 @@ func (t *TurnSuspension) SettlementIdentity() string {
 		return ""
 	}
 	identity := turnID + ":" + episodeID + ":" + strconv.FormatInt(t.ParkedAt.UTC().UnixNano(), 10)
-	if t.SettlementEpoch > 0 {
-		identity += ":e" + strconv.Itoa(t.SettlementEpoch)
+	if t.Epoch > 0 {
+		identity += ":e" + strconv.Itoa(t.Epoch)
 	}
 	return identity
 }
@@ -193,12 +180,12 @@ func (t *TurnSuspension) normalize() {
 		t.RootScopeID = t.SessionID
 	}
 	t.ObligationIDs = normalizeIDList(t.ObligationIDs)
-	t.ResumeQueue = normalizeIDList(t.ResumeQueue)
-	if t.SettlementEpoch < 0 {
-		t.SettlementEpoch = 0
+	t.ObligationIDs = normalizeIDList(t.ObligationIDs)
+	if t.Epoch < 0 {
+		t.Epoch = 0
 	}
-	if t.ResultsRetryCount < 0 {
-		t.ResultsRetryCount = 0
+	if t.Attempt < 0 {
+		t.Attempt = 0
 	}
 	if t.Version < 0 {
 		t.Version = 0
@@ -246,11 +233,11 @@ func (t *TurnSuspension) AppendObligation(obligationID string) bool {
 		}
 	}
 	if len(normalizeIDList(t.ObligationIDs)) > 0 {
-		t.SettlementEpoch++
+		t.Epoch++
 	}
 	t.ObligationIDs = append(t.ObligationIDs, obligationID)
 	t.ResultsConsumed = false
-	t.ResultsRetryCount = 0
+	t.Attempt = 0
 	return true
 }
 
@@ -275,14 +262,14 @@ func (t *TurnSuspension) MarkObligationReengaged(obligationID string) bool {
 	}
 	if !found {
 		if len(normalizeIDList(t.ObligationIDs)) > 0 {
-			t.SettlementEpoch++
+			t.Epoch++
 		}
 		t.ObligationIDs = append(t.ObligationIDs, obligationID)
 	} else {
-		t.SettlementEpoch++
+		t.Epoch++
 	}
 	t.ResultsConsumed = false
-	t.ResultsRetryCount = 0
+	t.Attempt = 0
 	return true
 }
 
@@ -528,7 +515,7 @@ func TurnObligationsSettled(ctx context.Context, store BatchStore, record *TurnS
 }
 
 // obligationBatchIDs returns the batch ids that gate this parked turn.
-// ResumeQueue carries the batch wake keys written by the dispatcher
+// ObligationIDs carries the batch wake keys written by the dispatcher
 // (parkBackgroundTurn writes exactly [batch_id]); ObligationIDs[0] is the same
 // batch id and only serves as a fallback for records written without a queue.
 // ObligationBatchIDs exposes the same list to the abandon executor (EC-E7 /
@@ -538,20 +525,21 @@ func (t *TurnSuspension) ObligationBatchIDs() []string {
 	if t == nil {
 		return nil
 	}
-	if ids := normalizeIDList(t.ResumeQueue); len(ids) > 0 {
-		return ids
-	}
 	obligations := normalizeIDList(t.ObligationIDs)
 	if len(obligations) == 0 {
 		return nil
 	}
+	batches := make([]string, 0, len(obligations))
 	for _, obligation := range obligations {
-		// Child-session / team-run obligations are not batches; the fallback
-		// exists for batch ids written without a resume queue.
+		// Child-session / team-run / background-job obligations are not
+		// batches; every bare id names a dispatched batch.
 		if IsAgentSessionObligation(obligation) || IsTeamObligation(obligation) || IsBackgroundJobObligation(obligation) {
 			continue
 		}
-		return []string{obligation}
+		batches = append(batches, obligation)
 	}
-	return nil
+	if len(batches) == 0 {
+		return nil
+	}
+	return batches
 }

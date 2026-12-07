@@ -70,13 +70,13 @@ type ResumeDispatcher struct {
 	// the pre-A6 behavior: a runnable parent always resumes. A probe error
 	// fails open (deliver): an unreadable limiter must never wedge supervision.
 	ResumeCapacity ResumeCapacityProbe
-	// ResumeQueue bounds the deferral FIFO (timeout + depth, A6 有界 FIFO).
+	// ObligationIDs bounds the deferral FIFO (timeout + depth, A6 有界 FIFO).
 	// The zero value uses the package defaults.
-	ResumeQueue ResumeQueuePolicy
+	ObligationIDs ObligationIDsPolicy
 	// OnResumeDeferred optionally observes a deferred resume so the host can
 	// surface the queue position in its digest/UI (A6: digest 显示排队位次).
 	// A nil hook is a no-op and panics are contained.
-	OnResumeDeferred func(ctx context.Context, state ResumeQueueState)
+	OnResumeDeferred func(ctx context.Context, state ObligationIDsState)
 	// Announce optionally publishes the §6.8 turn.resumed milestone after the
 	// host actually delivered the resume (G3: 挂起 → 恢复的可观测闭环). It is
 	// called only on the success path — a failed delivery keeps the wake durable

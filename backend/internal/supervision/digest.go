@@ -121,10 +121,10 @@ type Digest struct {
 	Progress []ProgressSummary `json:"progress,omitempty"`
 	// ProgressTruncated marks that the rollup itself was bounded (budget).
 	ProgressTruncated bool `json:"progress_truncated,omitempty"`
-	// ResumeQueue is the durable resume FIFO waiting for this parent (plan
+	// ObligationIDs is the durable resume FIFO waiting for this parent (plan
 	// C2-5 / A6: 撞容量门控 ⇒ 排队而非丢弃，digest 显示排队位次). Nil when
 	// nothing is queued, which keeps unwired hosts byte-identical.
-	ResumeQueue *ResumeQueueSummary `json:"resume_queue,omitempty"`
+	ObligationIDs *ObligationIDsSummary `json:"resume_queue,omitempty"`
 	// ResumeGate is the A6 static dispatch restriction carried by this resume
 	// (深度 / 可见性：本回合不得再派发). Nil for ordinary digests, which keeps
 	// unwired hosts byte-identical.
@@ -392,7 +392,7 @@ func formatDigestBriefText(digest *Digest) string {
 	// progress-only digest (P2-D wake). The shared header is also what
 	// `session_start.continuation` uses to distinguish a supervision wake from
 	// a user prompt, so omitting it here made those wakes look user-originated.
-	if len(digest.Items) > 0 || len(digest.Progress) > 0 || digest.ResumeQueue != nil || digest.ResumeGate != nil || digest.Truncated {
+	if len(digest.Items) > 0 || len(digest.Progress) > 0 || digest.ObligationIDs != nil || digest.ResumeGate != nil || digest.Truncated {
 		// The header is a shared contract: durable consumers must recognize this
 		// digest as host control-plane text, so it comes from one constant.
 		b.WriteString(types.SupervisionDigestPromptHeader + "\n")
@@ -420,7 +420,7 @@ func formatDigestBriefText(digest *Digest) string {
 	case resolved > 0:
 		fmt.Fprintf(&b, "%d 项子任务/作业已结束。\n", resolved)
 	}
-	if q := digest.ResumeQueue; q != nil && q.Pending > 0 {
+	if q := digest.ObligationIDs; q != nil && q.Pending > 0 {
 		fmt.Fprintf(&b, "另有 %d 条唤醒在排队（位次 %d），无需操作。\n", q.Pending, q.HeadPosition)
 	}
 	if gate := digest.ResumeGate; gate != nil {
@@ -587,7 +587,7 @@ func formatDigestText(digest *Digest) string {
 	if digest.Truncated {
 		fmt.Fprintf(&b, "truncated: true (use supervision_snapshot(after_seq=%d) for full details)\n", digest.NextSeq)
 	}
-	if q := digest.ResumeQueue; q != nil && q.Pending > 0 {
+	if q := digest.ObligationIDs; q != nil && q.Pending > 0 {
 		line := fmt.Sprintf("resume_queue: 排队中 %d 条，位次 %d/%d", q.Pending, q.HeadPosition, q.Pending)
 		if q.OldestWaitedSeconds > 0 {
 			line += fmt.Sprintf("，最早已等待 %s", (time.Duration(q.OldestWaitedSeconds) * time.Second).String())
@@ -657,10 +657,10 @@ func formatDigestText(digest *Digest) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// ResumeQueueSummary is the parent-facing view of the durable resume FIFO
+// ObligationIDsSummary is the parent-facing view of the durable resume FIFO
 // (plan C2-5 / A6). It answers "am I queued, and for how long" from the same
 // rows the resume dispatcher will claim.
-type ResumeQueueSummary struct {
+type ObligationIDsSummary struct {
 	// Pending is how many unclaimed wakes are waiting for this parent.
 	Pending int `json:"pending"`
 	// HeadPosition is the FIFO position of the next resume to be claimed. The
@@ -698,7 +698,7 @@ func (d *Digest) SetResumeGate(reason, detail string) {
 	d.Text = formatDigestBriefText(d)
 }
 
-// buildResumeQueueSummary projects the pending resume FIFO for the digest's
+// buildObligationIDsSummary projects the pending resume FIFO for the digest's
 // target parent. It is computed live from the unclaimed wake rows at build
 // time on purpose: the position can never go stale (a delivered resume leaves
 // the queue and the line disappears with it) and no extra durable state has to

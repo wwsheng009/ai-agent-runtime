@@ -25,7 +25,7 @@ func TestSweepParkedTurnRecordsUsesProjection(t *testing.T) {
 
 	store, ok := batches.(interface {
 		subagentbatch.TurnStateStore
-		MarkTurnResultsConsumedIfMatch(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, settlementEpoch int) (bool, error)
+		MarkTurnResultsConsumedIfMatch(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, Epoch int) (bool, error)
 	})
 	require.True(t, ok)
 	consumed, err := store.MarkTurnResultsConsumedIfMatch(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a", "ep-a", now, 0)

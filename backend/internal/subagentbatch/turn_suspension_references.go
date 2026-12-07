@@ -33,7 +33,7 @@ func TurnSuspensionReferences(ctx context.Context, store BatchStore, obligationI
 				return true, nil
 			}
 		}
-		for _, queued := range record.ResumeQueue {
+		for _, queued := range record.ObligationIDs {
 			if strings.TrimSpace(queued) == obligationID {
 				return true, nil
 			}

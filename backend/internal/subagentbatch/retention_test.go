@@ -111,7 +111,6 @@ func TestPruneTerminalBatchesPinsSuspensionReferences(t *testing.T) {
 		SessionID:     "sess-pin",
 		RootScopeID:   "sess-pin",
 		ObligationIDs: []string{batchID},
-		ResumeQueue:   []string{batchID},
 		ParkedAt:      now,
 	}); err != nil {
 		t.Fatalf("ParkTurnSuspension: %v", err)

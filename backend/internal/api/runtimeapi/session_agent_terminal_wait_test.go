@@ -42,7 +42,6 @@ func TestAPITerminalWaitDeliversResults(t *testing.T) {
 			}
 			require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 				SessionID: apiWaitLedgerTestSession, TurnID: "turn-results",
-				ObligationIDs: []string{batchID}, ResumeQueue: []string{batchID},
 			}))
 			if mode == "settles_during_wait" {
 				controller.handler.SetSubagentBatchStore(&apiTerminalWaitTransitionStore{BatchStore: store, afterRead: func() {

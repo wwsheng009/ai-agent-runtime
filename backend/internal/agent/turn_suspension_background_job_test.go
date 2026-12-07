@@ -43,7 +43,7 @@ func TestParkBackgroundJobObligationAndSettle(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []string{subagentbatch.BackgroundJobObligationID("job-1")}, record.ObligationIDs)
-	require.Empty(t, record.ResumeQueue, "job obligations must never be read as batch ids")
+	require.Empty(t, record.ObligationBatchIDs(), "job obligations must never be read as batch ids")
 	events := suspended()
 	require.Len(t, events, 1, "the same job replayed must not announce a second park edge")
 	require.Equal(t, "job-1", events[0].Payload["job_id"])

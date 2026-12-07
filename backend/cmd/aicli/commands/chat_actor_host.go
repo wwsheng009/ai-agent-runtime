@@ -913,7 +913,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 		},
 		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
 		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
-		// supervision.ResumeQueuePolicy；静态策略（深度越界）不可恢复，禁止
+		// supervision.ObligationIDsPolicy；静态策略（深度越界）不可恢复，禁止
 		// 排队，改为放行 + digest 的 resume_gate 行显式告知本回合不得再派发。
 		ResumeCapacity: supervision.CombineResumeProbes(
 			supervision.NewSubagentCapacityProbe(h.subagentCapacityView),
@@ -966,7 +966,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 				strings.TrimSpace(resume.EpisodeID) == "" ||
 				strings.TrimSpace(resume.SettlementIdentity) == "" ||
 				resume.ParkedAt.IsZero() ||
-				resume.SettlementEpoch < 0 {
+				resume.Epoch < 0 {
 				return fmt.Errorf("cannot schedule results-consumption repair without complete suspension identity")
 			}
 			turnID := strings.TrimSpace(resume.TurnID)

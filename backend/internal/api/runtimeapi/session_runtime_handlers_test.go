@@ -2435,14 +2435,13 @@ func TestGetSessionRuntimeStateReturnsDurableParkedTurnSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = batches.Close() })
 	require.NoError(t, batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
-		TurnID:            turnID,
-		EpisodeID:         episodeID,
-		SessionID:         session.ID,
-		RootScopeID:       session.ID,
-		ObligationIDs:     []string{"batch-1", subagentbatch.AgentSessionObligationID("child-1")},
-		ResumeQueue:       []string{"batch-1"},
-		ParkedAt:          parkedAt,
-		ResultsRetryCount: subagentbatch.MaxUnconsumedSettlementRetries,
+		TurnID:        turnID,
+		EpisodeID:     episodeID,
+		SessionID:     session.ID,
+		RootScopeID:   session.ID,
+		ObligationIDs: []string{"batch-1", subagentbatch.AgentSessionObligationID("child-1")},
+		ParkedAt:      parkedAt,
+		Attempt:       subagentbatch.MaxUnconsumedSettlementRetries,
 	}))
 
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
@@ -2466,11 +2465,11 @@ func TestGetSessionRuntimeStateReturnsDurableParkedTurnSnapshot(t *testing.T) {
 	assert.Equal(t, turnID, payload.ParkedTurn["turn_id"])
 	assert.Equal(t, episodeID, payload.ParkedTurn["episode_id"])
 	assert.Equal(t, float64(2), payload.ParkedTurn["obligation_count"])
-	assert.Equal(t, float64(1), payload.ParkedTurn["resume_queue_count"])
+	assert.Equal(t, float64(0), payload.ParkedTurn["epoch"])
 	assert.Equal(t, false, payload.ParkedTurn["results_consumed"])
-	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["results_retry_count"])
-	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["results_retry_limit"])
-	assert.Equal(t, true, payload.ParkedTurn["results_retry_exhausted"])
+	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["attempt"])
+	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["attempt_limit"])
+	assert.Equal(t, true, payload.ParkedTurn["attempt_exhausted"])
 }
 
 // 后台会话轮询可用 view=light 拉取轻量快照：state 经 CloneForInspection 投影，

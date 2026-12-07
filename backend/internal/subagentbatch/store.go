@@ -113,7 +113,7 @@ type TurnResultsConsumptionCASStore interface {
 		ctx context.Context,
 		sessionID, turnID, episodeID string,
 		parkedAt time.Time,
-		settlementEpoch int,
+		Epoch int,
 	) (matched bool, err error)
 }
 
@@ -133,7 +133,7 @@ type TurnSuspensionCASStore interface {
 		ctx context.Context,
 		sessionID, turnID, episodeID string,
 		parkedAt time.Time,
-		settlementEpoch int,
+		Epoch int,
 	) (matched bool, err error)
 }
 

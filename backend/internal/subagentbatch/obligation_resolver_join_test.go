@@ -48,7 +48,6 @@ func TestJoinTurnObligationsStrictVsSettle(t *testing.T) {
 			TurnID:        "turn-join",
 			SessionID:     "sess-join",
 			ObligationIDs: []string{"batch-ok", "batch-gone"},
-			ResumeQueue:   []string{"batch-ok", "batch-gone"},
 		}
 		verdict, err := JoinTurnObligations(ctx, store, record, ObligationResolvers{})
 		require.NoError(t, err)
@@ -89,7 +88,6 @@ func TestJoinTurnObligationsStrictVsSettle(t *testing.T) {
 			TurnID:        "turn-join",
 			SessionID:     "sess-join",
 			ObligationIDs: []string{"batch-ok", "batch-running"},
-			ResumeQueue:   []string{"batch-ok", "batch-running"},
 		}
 		verdict, err := JoinTurnObligations(ctx, store, record, ObligationResolvers{})
 		require.NoError(t, err)
@@ -105,7 +103,6 @@ func TestJoinTurnObligationsStrictVsSettle(t *testing.T) {
 			TurnID:        "turn-join",
 			SessionID:     "sess-join",
 			ObligationIDs: []string{"batch-ok", "batch-gone"},
-			ResumeQueue:   []string{"batch-ok", "batch-gone"},
 		}
 		progress, err := CountObligationProgressWithResolvers(ctx, store, record, ObligationResolvers{})
 		require.NoError(t, err)

@@ -20,8 +20,7 @@ func TestSettleTurnSuspensionBumpExhaustAndClear(t *testing.T) {
 	current, ok, err := store.GetTurnSuspension(ctx, "sess-turn-settle-retry", "turn-settle-retry")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, 1, current.ResultsRetryCount)
-	require.Equal(t, 1, current.SettlementEpoch)
+	require.Equal(t, 1, current.Attempt)
 	require.Equal(t, retryRecord.Version+1, current.Version)
 
 	outcome, err = settler.SettleTurnSuspension(ctx, current, 2)
@@ -30,7 +29,7 @@ func TestSettleTurnSuspensionBumpExhaustAndClear(t *testing.T) {
 	current, ok, err = store.GetTurnSuspension(ctx, "sess-turn-settle-retry", "turn-settle-retry")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, 2, current.ResultsRetryCount)
+	require.Equal(t, 2, current.Attempt)
 
 	outcome, err = settler.SettleTurnSuspension(ctx, current, 2)
 	require.NoError(t, err)
@@ -68,7 +67,7 @@ func TestSettleTurnSuspensionStaleSnapshotKeepsRow(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.Equal(t, retryStale.SettlementEpoch+1, appended.SettlementEpoch)
+	require.Equal(t, retryStale.Epoch+1, appended.Epoch)
 
 	outcome, err := settler.SettleTurnSuspension(ctx, retryStale, 2)
 	require.NoError(t, err)

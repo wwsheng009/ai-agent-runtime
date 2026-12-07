@@ -124,7 +124,6 @@ func TestFinalizationSequenceGateRevalidatesNewSuspension(t *testing.T) {
 			SessionID:     h.session.ID,
 			RootScopeID:   h.session.ID,
 			ObligationIDs: []string{"batch-late"},
-			ResumeQueue:   []string{"batch-late"},
 		}))
 	}
 	h.actor.eventStore = probe
@@ -156,7 +155,6 @@ func TestFinalizationSequenceGateRevalidatesSuspensionAfterStableSequence(t *tes
 			SessionID:     h.session.ID,
 			RootScopeID:   h.session.ID,
 			ObligationIDs: []string{"batch-quiet"},
-			ResumeQueue:   []string{"batch-quiet"},
 		}))
 	}
 	h.actor.eventStore = probe

@@ -27,7 +27,7 @@ func markResultsConsumedForTest(
 		turnID,
 		record.EpisodeID,
 		record.ParkedAt,
-		record.SettlementEpoch,
+		record.Epoch,
 	)
 	require.NoError(t, err)
 	require.True(t, matched)
@@ -69,11 +69,11 @@ func TestSQLiteBatchStoreIsDurable(t *testing.T) {
 	}
 }
 
-// TestClearTurnSuspensionIfMatchFencesSettlementEpoch pins the race fixed by
+// TestClearTurnSuspensionIfMatchFencesEpoch pins the race fixed by
 // the epoch fence: appending a new obligation keeps (episode, parked_at)
 // stable while advancing settlement_epoch. A settle observer that captured the
 // previous segment must not delete the newly appended obligation.
-func TestClearTurnSuspensionIfMatchFencesSettlementEpoch(t *testing.T) {
+func TestClearTurnSuspensionIfMatchFencesEpoch(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "clear-epoch.db")})
 	require.NoError(t, err)
@@ -86,13 +86,12 @@ func TestClearTurnSuspensionIfMatchFencesSettlementEpoch(t *testing.T) {
 		SessionID:     "sess-epoch-fence",
 		RootScopeID:   "sess-epoch-fence",
 		ObligationIDs: []string{"batch-1"},
-		ResumeQueue:   []string{"batch-1"},
 		ParkedAt:      now,
 	}))
 	stale, ok, err := store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, 0, stale.SettlementEpoch)
+	require.Equal(t, 0, stale.Epoch)
 
 	// Same park episode: parked_at stays stable, but the result segment advances.
 	appended, _, changed, err := AppendTurnSuspensionObligation(
@@ -107,7 +106,7 @@ func TestClearTurnSuspensionIfMatchFencesSettlementEpoch(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.Equal(t, 1, appended.SettlementEpoch)
+	require.Equal(t, 1, appended.Epoch)
 	require.True(t, appended.ParkedAt.Equal(now))
 
 	matched, err := ClearTurnSuspensionIfMatch(ctx, store, stale)
@@ -117,7 +116,7 @@ func TestClearTurnSuspensionIfMatchFencesSettlementEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []string{"batch-1", "batch-2"}, current.ObligationIDs)
-	require.Equal(t, 1, current.SettlementEpoch)
+	require.Equal(t, 1, current.Epoch)
 
 	fresh, ok, err := store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
 	require.NoError(t, err)
@@ -133,7 +132,7 @@ func TestClearTurnSuspensionIfMatchFencesSettlementEpoch(t *testing.T) {
 // TestTurnSuspensionRetryEpochCAS pins the bounded retry mutation used when a
 // parked turn settled but the parent never consumed the child results: the bump
 // is identity-fenced, bounded, and stops after results are consumed.
-func TestTurnSuspensionRetryEpochCAS(t *testing.T) {
+func TestTurnSuspensionRetryAttemptCAS(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "batches.db")})
 	require.NoError(t, err)
@@ -161,8 +160,8 @@ func TestTurnSuspensionRetryEpochCAS(t *testing.T) {
 	record, ok, err = store.GetTurnSuspension(ctx, "sess-retry", "turn-retry")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, 1, record.SettlementEpoch)
-	require.Equal(t, 1, record.ResultsRetryCount)
+	require.Zero(t, record.Epoch, "an unconsumed retry spends attempt, not epoch")
+	require.Equal(t, 1, record.Attempt)
 	versionAfterFirst := record.Version
 
 	// The same run-end snapshot must not spend a second retry.
@@ -293,13 +292,13 @@ func TestTurnResultsConsumedIdentityFence(t *testing.T) {
 	// Advancing settlement_epoch creates another result segment inside the same
 	// episode. The prior segment's identity must be rejected as well.
 	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
-		TurnID:          "turn-results-fence",
-		EpisodeID:       "episode-new",
-		SessionID:       "session-results-fence",
-		RootScopeID:     "session-results-fence",
-		ObligationIDs:   []string{"batch-new"},
-		ParkedAt:        newParkedAt,
-		SettlementEpoch: 1,
+		TurnID:        "turn-results-fence",
+		EpisodeID:     "episode-new",
+		SessionID:     "session-results-fence",
+		RootScopeID:   "session-results-fence",
+		ObligationIDs: []string{"batch-new"},
+		ParkedAt:      newParkedAt,
+		Epoch:         1,
 	}))
 	epochOne, ok, err := store.GetTurnSuspension(ctx, "session-results-fence", "turn-results-fence")
 	require.NoError(t, err)
@@ -342,18 +341,18 @@ func TestTurnResultsConsumedIdentityFence(t *testing.T) {
 func TestTurnSuspensionObligationEpochHelpers(t *testing.T) {
 	record := &TurnSuspension{}
 	require.True(t, record.AppendObligation("child-a"))
-	require.Equal(t, 0, record.SettlementEpoch, "the first obligation starts at epoch zero")
+	require.Equal(t, 0, record.Epoch, "the first obligation starts at epoch zero")
 	require.False(t, record.AppendObligation("child-a"), "duplicate append is idempotent")
-	require.Equal(t, 0, record.SettlementEpoch)
+	require.Equal(t, 0, record.Epoch)
 
 	record.ResultsConsumed = true
 	require.True(t, record.MarkObligationReengaged("child-a"))
-	require.Equal(t, 1, record.SettlementEpoch)
+	require.Equal(t, 1, record.Epoch)
 	require.False(t, record.ResultsConsumed)
-	require.Equal(t, 0, record.ResultsRetryCount)
+	require.Equal(t, 0, record.Attempt)
 
 	require.True(t, record.AppendObligation("child-b"))
-	require.Equal(t, 2, record.SettlementEpoch)
+	require.Equal(t, 2, record.Epoch)
 }
 
 func TestTurnSuspensionVersionCAS(t *testing.T) {
@@ -439,7 +438,7 @@ func TestAppendTurnSuspensionObligation(t *testing.T) {
 	require.False(t, firstPark)
 	require.False(t, changed)
 	require.EqualValues(t, 1, record.Version)
-	require.Equal(t, 0, record.SettlementEpoch)
+	require.Equal(t, 0, record.Epoch)
 
 	// A triggered follow-up re-engages the same child and starts a new segment.
 	record, firstPark, changed, err = AppendTurnSuspensionObligation(
@@ -450,7 +449,7 @@ func TestAppendTurnSuspensionObligation(t *testing.T) {
 	require.NotNil(t, record)
 	require.False(t, firstPark)
 	require.True(t, changed)
-	require.Equal(t, 1, record.SettlementEpoch)
+	require.Equal(t, 1, record.Epoch)
 	require.EqualValues(t, 2, record.Version)
 }
 
@@ -472,11 +471,10 @@ func TestSQLiteBatchStoreTurnSuspensionRoundTrip(t *testing.T) {
 		EpisodeID:           "ep-1",
 		SessionID:           "sess-1",
 		RootScopeID:         "sess-1",
-		ObligationIDs:       []string{"batch-1", "task-1", "task-2"},
-		ObligationPolicies:  map[string]FinalizationPolicy{"task-2": FinalizationPolicyDetached},
+		ObligationIDs:       []string{"batch-1", AgentSessionObligationID("child-1"), TeamObligationID("team-1")},
+		ObligationPolicies:  map[string]FinalizationPolicy{AgentSessionObligationID("child-1"): FinalizationPolicyDetached},
 		ParkedAt:            parkedAt,
 		DecisionWindowUntil: window,
-		ResumeQueue:         []string{"batch-1"},
 	}
 	if err := store.ParkTurnSuspension(ctx, record); err != nil {
 		t.Fatalf("ParkTurnSuspension: %v", err)
@@ -487,10 +485,10 @@ func TestSQLiteBatchStoreTurnSuspensionRoundTrip(t *testing.T) {
 		t.Fatalf("GetTurnSuspension = (%v, %v), want a record", ok, err)
 	}
 	if len(got.ObligationIDs) != 3 || got.ObligationIDs[0] != "batch-1" {
-		t.Fatalf("obligation ids = %v, want [batch-1 task-1 task-2]", got.ObligationIDs)
+		t.Fatalf("obligation ids = %v, want the parked set", got.ObligationIDs)
 	}
-	if len(got.ResumeQueue) != 1 || got.ResumeQueue[0] != "batch-1" {
-		t.Fatalf("resume queue = %v, want [batch-1]", got.ResumeQueue)
+	if batches := got.ObligationBatchIDs(); len(batches) != 1 || batches[0] != "batch-1" {
+		t.Fatalf("batch ids = %v, want [batch-1]", batches)
 	}
 	if got.RootScopeID != "sess-1" {
 		t.Fatalf("root scope = %q, want sess-1", got.RootScopeID)
@@ -498,10 +496,10 @@ func TestSQLiteBatchStoreTurnSuspensionRoundTrip(t *testing.T) {
 	if got.EpisodeID != "ep-1" {
 		t.Fatalf("episode = %q, want ep-1", got.EpisodeID)
 	}
-	if policy := got.PolicyForObligation("task-2"); policy != FinalizationPolicyDetached {
-		t.Fatalf("task-2 policy = %q, want detached", policy)
+	if policy := got.PolicyForObligation(AgentSessionObligationID("child-1")); policy != FinalizationPolicyDetached {
+		t.Fatalf("child-1 policy = %q, want detached", policy)
 	}
-	if policy := got.PolicyForObligation("task-1"); policy != FinalizationPolicyRequired {
+	if policy := got.PolicyForObligation("batch-1"); policy != FinalizationPolicyRequired {
 		t.Fatalf("undeclared policy must stay required, got %q", policy)
 	}
 	if !got.ParkedAt.Equal(parkedAt) {
@@ -563,7 +561,7 @@ func TestSQLiteBatchStoreTurnSuspensionRoundTrip(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("GetTurnSuspension after reopen = (%v, %v), want a record", ok, err)
 	}
-	if len(reread.ObligationIDs) != 3 || reread.ObligationIDs[2] != "task-2" {
+	if len(reread.ObligationIDs) != 3 || reread.ObligationIDs[2] != TeamObligationID("team-1") {
 		t.Fatalf("reopened obligation ids = %v, want the parked set", reread.ObligationIDs)
 	}
 	if !reread.ResultsConsumed {

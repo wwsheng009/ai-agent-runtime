@@ -79,7 +79,7 @@ func (h *localChatRuntimeHost) buildTurnResumeContext(ctx context.Context, deliv
 		resume.SettlementIdentity = identity
 	}
 	resume.ParkedAt = record.ParkedAt
-	resume.SettlementEpoch = record.SettlementEpoch
+	resume.Epoch = record.Epoch
 	resume.Partial = delivery.Partial
 	resume.Terminal = !delivery.Partial && delivery.Verdict.AllTerminal(false)
 	resume.TotalCount = delivery.Verdict.Total

@@ -4639,7 +4639,7 @@ func (loop *ReActLoop) markTurnResultsConsumed(ctx context.Context, sessionID st
 		return turnResultsConsumptionMarked, nil
 	}
 	matched, err := marker.MarkTurnResultsConsumedIfMatch(
-		markCtx, sessionID, turnID, episodeID, record.ParkedAt, record.SettlementEpoch,
+		markCtx, sessionID, turnID, episodeID, record.ParkedAt, record.Epoch,
 	)
 	if err != nil {
 		return turnResultsConsumptionFailed, fmt.Errorf("mark turn results consumed (%s/%s): %w", sessionID, turnID, err)
@@ -8955,20 +8955,6 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 		return
 	}
 	obligations := []string{batch.BatchID}
-	tasks, err := store.ListTasks(ctx, batch.BatchID)
-	if err != nil {
-		// A partial candidate is not safe to write: it could hide task
-		// obligations that are already present in a durable suspension row.
-		// Keep the existing row untouched and let the host's degradation /
-		// reconciliation path retry instead.
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "parked-state task read failed: "+err.Error())
-		return
-	}
-	for _, task := range tasks {
-		if id := strings.TrimSpace(task.TaskID); id != "" {
-			obligations = append(obligations, id)
-		}
-	}
 	record := &subagentbatch.TurnSuspension{
 		TurnID:        strings.TrimSpace(loop.turnID),
 		EpisodeID:     strings.TrimSpace(loop.episodeID),
@@ -8976,7 +8962,6 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 		RootScopeID:   sessionID,
 		ObligationIDs: obligations,
 		ParkedAt:      time.Now().UTC(),
-		ResumeQueue:   []string{batch.BatchID},
 	}
 	if record.TurnID == "" {
 		// A turn without an id cannot be resumed by anyone; do not write a
@@ -9004,10 +8989,9 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 		return
 	}
 	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
-		"batch_id":           batch.BatchID,
-		"obligation_count":   len(record.ObligationIDs),
-		"resume_queue_count": len(record.ResumeQueue),
-		"parked_at":          record.ParkedAt.Format(time.RFC3339Nano),
+		"batch_id":         batch.BatchID,
+		"obligation_count": len(record.ObligationIDs),
+		"parked_at":        record.ParkedAt.Format(time.RFC3339Nano),
 	})
 }
 
@@ -9016,7 +9000,7 @@ func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentba
 //
 // Same park episode — the existing record still owes at least one running
 // obligation — MERGES the candidate's obligations and resume-queue entries into
-// the existing epoch (ParkedAt kept). ResumeQueue is the authoritative batch
+// the existing epoch (ParkedAt kept). ObligationIDs is the authoritative batch
 // list of the settle verdict (TurnSuspension.ObligationBatchIDs reads it
 // first), so the previous overwrite behavior let a later dispatch hide an
 // earlier still-running batch from the settlement check (premature resume) and
@@ -9059,22 +9043,21 @@ func (loop *ReActLoop) joinParkedTurnRecord(ctx context.Context, store subagentb
 		return existing, false, err
 	}
 	if freshEpoch && (!existing.HasChildResults() || existing.ResultsConsumed) {
-		candidate.SettlementEpoch = 0
-		candidate.ResultsRetryCount = 0
+		candidate.Epoch = 0
+		candidate.Attempt = 0
 		return candidate, true, nil
 	}
 	previousObligationCount := len(mergeParkedTurnIDs(nil, existing.ObligationIDs))
 	candidate.ObligationIDs = mergeParkedTurnIDs(existing.ObligationIDs, candidate.ObligationIDs)
-	candidate.ResumeQueue = mergeParkedTurnIDs(existing.ResumeQueue, candidate.ResumeQueue)
 	candidate.ObligationPolicies = mergeParkedTurnPolicies(existing.ObligationPolicies, candidate.ObligationPolicies)
-	candidate.SettlementEpoch = existing.SettlementEpoch
-	candidate.ResultsRetryCount = existing.ResultsRetryCount
+	candidate.Epoch = existing.Epoch
+	candidate.Attempt = existing.Attempt
 	if len(candidate.ObligationIDs) > previousObligationCount {
 		// New work in the same park episode starts a new settlement segment:
 		// reset the consumption retry budget and advance the wake identity so
 		// the previous delivered settlement cannot suppress this one.
-		candidate.SettlementEpoch++
-		candidate.ResultsRetryCount = 0
+		candidate.Epoch++
+		candidate.Attempt = 0
 	}
 	if !freshEpoch && !existing.ParkedAt.IsZero() {
 		candidate.ParkedAt = existing.ParkedAt
@@ -9284,10 +9267,9 @@ func (loop *ReActLoop) parkTeamObligation(ctx context.Context, sessionID, teamID
 		return
 	}
 	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
-		"team_id":            teamID,
-		"obligation_count":   len(record.ObligationIDs),
-		"resume_queue_count": len(record.ResumeQueue),
-		"parked_at":          record.ParkedAt.Format(time.RFC3339Nano),
+		"team_id":          teamID,
+		"obligation_count": len(record.ObligationIDs),
+		"parked_at":        record.ParkedAt.Format(time.RFC3339Nano),
 	})
 }
 
@@ -9426,10 +9408,9 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 		return
 	}
 	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
-		"job_id":             jobID,
-		"obligation_count":   len(record.ObligationIDs),
-		"resume_queue_count": len(record.ResumeQueue),
-		"parked_at":          record.ParkedAt.Format(time.RFC3339Nano),
+		"job_id":           jobID,
+		"obligation_count": len(record.ObligationIDs),
+		"parked_at":        record.ParkedAt.Format(time.RFC3339Nano),
 	})
 }
 
@@ -9591,20 +9572,20 @@ func (loop *ReActLoop) projectParkedTurnRetryBump(
 	}
 	if refreshed.ResultsRetryExhausted() {
 		logpkg.Warnf("parked turn results remain unconsumed after %d automatic resumes: session=%s turn=%s episode=%s obligations=%d",
-			refreshed.ResultsRetryCount, refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID, len(refreshed.ObligationIDs))
+			refreshed.Attempt, refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID, len(refreshed.ObligationIDs))
 		// The durable snapshot carries the same fields, but this edge tells a
 		// live UI immediately. It is emitted only on the transition to the
 		// ceiling; later settlements return RetryExhausted and stay silent.
 		loop.emitRuntimeEvent(events.EventTurnResultsUnconsumed, sessionID, "", map[string]interface{}{
-			"session_id":              sessionID,
-			"turn_id":                 refreshed.TurnID,
-			"episode_id":              refreshed.EpisodeID,
-			"settlement_id":           refreshed.SettlementIdentity(),
-			"obligation_count":        len(refreshed.ObligationIDs),
-			"results_consumed":        false,
-			"results_retry_count":     refreshed.ResultsRetryCount,
-			"results_retry_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
-			"results_retry_exhausted": true,
+			"session_id":        sessionID,
+			"turn_id":           refreshed.TurnID,
+			"episode_id":        refreshed.EpisodeID,
+			"settlement_id":     refreshed.SettlementIdentity(),
+			"obligation_count":  len(refreshed.ObligationIDs),
+			"results_consumed":  false,
+			"attempt":           refreshed.Attempt,
+			"attempt_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
+			"attempt_exhausted": true,
 		})
 	}
 	_ = loop.agent.projectTurnSuspension(ctx, refreshed)
@@ -9692,7 +9673,7 @@ func (loop *ReActLoop) startBackgroundSubagentBatch(ctx context.Context, subtask
 		return nil, err
 	}
 	// §6.12 挂起态：可异步派发已由 dispatchSubagentsAsync 通过；落盘 turn_id /
-	// obligation_ids / parked_at / resume_queue，让重启后的 resume 路径有据可依。
+	// obligation_ids / parked_at / epoch，让重启后的 resume 路径有据可依。
 	// 非 durable 宿主由 backgroundDegradationReason 投影告警，parkBackgroundTurn
 	// 自身也要求 store.IsDurable()。
 	loop.parkBackgroundTurn(ctx, batch, sessionID)

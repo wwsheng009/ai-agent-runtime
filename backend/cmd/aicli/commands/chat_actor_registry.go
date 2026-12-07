@@ -3789,8 +3789,8 @@ func (r *localActorRegistry) localWaitTargetObligations(ctx context.Context, arg
 		return nil, nil, false
 	}
 	rows, err := subagentbatch.BuildWaitLedger(ctx, r.Host.SubagentBatches, &subagentbatch.TurnSuspension{
-		SessionID:   parentSessionID,
-		ResumeQueue: batchIDs,
+		SessionID:     parentSessionID,
+		ObligationIDs: batchIDs,
 	})
 	if err != nil || len(rows) == 0 {
 		return nil, nil, false
