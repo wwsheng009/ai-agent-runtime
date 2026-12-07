@@ -86,7 +86,7 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 			reason += ": " + strings.TrimSpace(terminal.Error)
 		}
 
-		notification, err := supervision.ProjectLifecycle(ctx, store, h.getSupervisionWakeScheduler(), supervision.LifecycleProjection{
+		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, store, h.getSupervisionWakeScheduler(), supervision.LifecycleProjection{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: parentSessionID,
 			SubjectKind:           supervision.SubjectAgentRun,
@@ -101,7 +101,7 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 			ResolutionState:       resolution,
 			TurnID:                strings.TrimSpace(terminal.ParentTurnID),
 			FinalizationPolicy:    "required",
-		})
+		}, h.deliverCriticalLifecycle)
 		if err != nil {
 			return err
 		}
@@ -119,8 +119,11 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 		// 永久停在 "Waiting for subagents"。谓词只在全部义务终态时排 wake。
 		if !supervision.LifecycleWakeScheduled(notification) {
 			_, _ = supervision.NudgeParkedSession(ctx, supervision.SettledSweepHost{
-				Batches:   h.getSubagentBatchStore(),
-				Resolvers: h.obligationResolvers(),
+				Batches:       h.getSubagentBatchStore(),
+				Resolvers:     h.obligationResolvers(),
+				PartialReport: h.deliverPartialReport,
+				InjectResume:  h.turnResumeInjector(),
+				Runnable:      h.turnResumeRunnable(),
 			}, parentSessionID, rootScopeID)
 		}
 

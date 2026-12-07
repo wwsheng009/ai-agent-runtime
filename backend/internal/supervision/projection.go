@@ -190,6 +190,12 @@ func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeSchedul
 // admission route the wake directly instead of scanning all suspensions by
 // child id.
 func ProjectAgentCompletionWithIdentity(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity) (Notification, error) {
+	return ProjectAgentCompletionWithIdentityAndDelivery(ctx, store, wakes, rootScopeID, parentSessionID, childSessionID, status, sourceEventType, identity, nil)
+}
+
+// ProjectAgentCompletionWithIdentityAndDelivery is the direct-delivery form of
+// ProjectAgentCompletionWithIdentity.
+func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity, deliver LifecycleCriticalDelivery) (Notification, error) {
 	status = strings.ToLower(strings.TrimSpace(status))
 	sourceEventType = strings.TrimSpace(sourceEventType)
 	if sourceEventType == "" {
@@ -226,7 +232,7 @@ func ProjectAgentCompletionWithIdentity(ctx context.Context, store Store, wakes 
 	if terminalID := strings.TrimSpace(identity.TerminalEventID); terminalID != "" {
 		terminalVersion = lifecycleVersion(status + "|" + terminalID)
 	}
-	notification, err := ProjectLifecycle(ctx, store, wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, store, wakes, LifecycleProjection{
 		RootScopeID:           rootScopeID,
 		TargetParentSessionID: parentSessionID,
 		SubjectKind:           SubjectAgentSession,
@@ -241,7 +247,7 @@ func ProjectAgentCompletionWithIdentity(ctx context.Context, store Store, wakes 
 		FinalizationPolicy:    "required",
 		TurnID:                strings.TrimSpace(identity.ParentTurnID),
 		EpisodeID:             strings.TrimSpace(identity.ParentEpisodeID),
-	})
+	}, deliver)
 	if err != nil {
 		return notification, err
 	}

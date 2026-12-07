@@ -1580,7 +1580,7 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 	if rootScopeID == "" {
 		return nil
 	}
-	notification, projectErr := supervision.ProjectAgentCompletionWithIdentity(
+	notification, projectErr := supervision.ProjectAgentCompletionWithIdentityAndDelivery(
 		ctx,
 		r.Host.Supervision.Store,
 		r.Host.Supervision.Wakes,
@@ -1590,6 +1590,7 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 		status,
 		sourceEventType,
 		identity,
+		r.Host.deliverCriticalLifecycle,
 	)
 	if projectErr != nil {
 		return projectErr

@@ -1335,7 +1335,7 @@ func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, par
 	if rootScopeID == "" {
 		return fmt.Errorf("child completion root scope is empty")
 	}
-	notification, projectErr := supervision.ProjectAgentCompletionWithIdentity(
+	notification, projectErr := supervision.ProjectAgentCompletionWithIdentityAndDelivery(
 		ctx,
 		store,
 		c.handler.getSupervisionWakeScheduler(),
@@ -1345,6 +1345,7 @@ func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, par
 		status,
 		sourceEventType,
 		identity,
+		c.handler.deliverCriticalLifecycle,
 	)
 	if projectErr != nil {
 		// A failed projection is not a wakeable completion. In particular, do
