@@ -7,6 +7,10 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
+// WakeReasonPartialReport marks a progress-only resume: the turn stays parked
+// and the parent must decide rather than finalize.
+const WakeReasonPartialReport = "partial_report"
+
 // PartialReport is one bounded progress delivery for a parked parent turn. It
 // is deliberately not a settlement: the turn stays parked and the settlement
 // path still owns completion.

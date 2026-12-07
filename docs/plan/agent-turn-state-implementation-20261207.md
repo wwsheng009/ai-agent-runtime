@@ -335,6 +335,7 @@ else → status=parked, epoch=epoch+1, lease 清空
   - `ReportParkedTurn`：重读聚合行 → join view → 全部终态让位结算 → delta/gate → sink → 推进 watermark；
   - 投递失败不推进 watermark，5 分钟巡检可重试同一 delta；
 - 测试：watermark 去重、失败即时、成功合并、全终态让位、stale 记录不重放、CAS 失败不推进。
+- prompt 语义：`Partial` / `WakeReasonPartialReport` 触发“进度汇报，不是最终完成”，禁止输出最终报告；`BuildAgentSessionResumePrompt` 对 Partial 永不关闭 results 消费门。
 
 **待接线（S3/S3.5）**
 

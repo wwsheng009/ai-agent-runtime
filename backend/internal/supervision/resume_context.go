@@ -164,6 +164,12 @@ type ResumeContext struct {
 	// turn's finalize forever.
 	StandaloneCount int  `json:"standalone_count,omitempty"`
 	Terminal        bool `json:"terminal,omitempty"`
+	// Partial marks a progress-only resume. It is never a settlement: the turn
+	// stays parked and the prompt must not invite a final report.
+	Partial bool `json:"partial,omitempty"`
+	// NewlyTerminal lists the bounded obligations reported by this partial
+	// resume. It is informational; the join verdict still comes from the ledger.
+	NewlyTerminal []ObligationRef `json:"newly_terminal,omitempty"`
 	// Rollup is the P0-B progress projection (bounded by MaxItems).
 	Rollup []ProgressSummary `json:"rollup,omitempty"`
 	// Obligations carries the terminal rollup rows with counts and failure
@@ -782,10 +788,32 @@ func truncateResumeText(text string, maxChars int) string {
 // §6.1 step 3: "以同一 turn_id 注入 resume 上下文（rollup digest + 可用动作
 // 清单）"). The rollup is inlined because a resumed turn must not have to
 // re-derive it from history (H4); the text is already budget-bounded.
+func renderNewlyTerminal(refs []ObligationRef) string {
+	const maxItems = 10
+	parts := make([]string, 0, maxItems)
+	for i, ref := range refs {
+		if i >= maxItems {
+			parts = append(parts, "…")
+			break
+		}
+		id := strings.TrimSpace(ref.ID)
+		if id == "" {
+			continue
+		}
+		if state := strings.TrimSpace(ref.State); state != "" {
+			id += " (" + state + ")"
+		}
+		parts = append(parts, id)
+	}
+	return strings.Join(parts, "、")
+}
+
 func ResumePrompt(rc *ResumeContext) string {
 	var b strings.Builder
 	trigger := "子任务生命周期事件触发"
-	if hasResumeWakeReason(rc, WakeReasonWaitFeedback) {
+	if rc != nil && (rc.Partial || hasResumeWakeReason(rc, WakeReasonPartialReport)) {
+		trigger = "部分子任务完成（进度汇报）触发"
+	} else if hasResumeWakeReason(rc, WakeReasonWaitFeedback) {
 		// 等待期兜底反馈不是子任务生命周期事件：用错触发词会让模型误判
 		// "有子任务完成了"（真机 2026-10-09，wait_feedback 唤醒被读成
 		// 生命周期收敛事件）。
@@ -797,7 +825,16 @@ func ResumePrompt(rc *ResumeContext) string {
 		resultPacket, resultPacketReady := rc.agentSessionResultPacket()
 		// The verdict itself is stated once, in rc.Text, in business terms. A
 		// second copy here only repeated control-plane vocabulary.
-		if rc.PendingCount == 0 {
+		if rc.Partial || hasResumeWakeReason(rc, WakeReasonPartialReport) {
+			b.WriteString("这是进度汇报，不是最终完成：不要输出最终报告，也不要声称主任务已完成。\n")
+			if newly := renderNewlyTerminal(rc.NewlyTerminal); newly != "" {
+				b.WriteString("本次新完成：" + newly + "。\n")
+			}
+			if rc.PendingCount > 0 {
+				b.WriteString("仍有子任务在运行。\n")
+			}
+			b.WriteString("请决定：继续等待、取消/关闭指定子任务，或基于已返回结果继续主任务。结束本轮即可保持挂起，不会结束整个 turn。\n")
+		} else if rc.PendingCount == 0 {
 			b.WriteString("子任务结束不代表主任务完成。请消费结果并继续主任务，按需审查、集成、修复、验证或派发后续工作；仅当主任务目标已完成时才输出最终报告。不要无意义地重复派发同一工作。\n")
 			if rc.HasAgentSessionObligations() {
 				if resultPacketReady {
