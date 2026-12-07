@@ -320,6 +320,7 @@ func (h *Handler) maybeScheduleWaitFeedbackWake(
 	scheduler *supervision.WakeScheduler,
 	parentSessionID, rootScopeID string,
 ) (bool, error) {
+	return false, nil
 	if h == nil || scheduler == nil {
 		return false, nil
 	}
