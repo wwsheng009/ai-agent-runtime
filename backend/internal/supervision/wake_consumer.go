@@ -817,11 +817,11 @@ func (c *WakeConsumer) filterDeliveredSettlements(wakes []WakePending) []WakePen
 // claimTransientDelivery serializes a projection wake even on hosts without an
 // admission service.
 func (c *WakeConsumer) claimTransientDelivery(ctx context.Context, w WakePending) bool {
-	projection, ok := c.Projection.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := c.Projection.(subagentbatch.TurnStateStore)
 	if !ok {
 		return true
 	}
-	won, err := projection.ClaimParkedTurnResume(
+	won, err := projection.ClaimTurnResume(
 		ctx, w.TargetParentSessionID, w.ParentTurnID, "delivery:"+w.WakeID, time.Now().UTC(),
 	)
 	return err == nil && won

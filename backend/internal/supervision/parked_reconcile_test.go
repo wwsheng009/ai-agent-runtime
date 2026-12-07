@@ -63,7 +63,7 @@ func TestReconcileParkedTurn(t *testing.T) {
 	state, found, err := projection.GetTurnSuspension(ctx, "sess-reconcile", "turn-reconcile-settled")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State)
+	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
 
 	drained = nil
 	observed = 0
@@ -75,7 +75,7 @@ func TestReconcileParkedTurn(t *testing.T) {
 	state, found, err = projection.GetTurnSuspension(ctx, "sess-reconcile-run", "turn-reconcile-running")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateParked, state.State, "a non-terminal turn stays parked")
+	require.Equal(t, subagentbatch.TurnStateParked, state.State, "a non-terminal turn stays parked")
 
 	scheduled, err = ReconcileParkedTurn(ctx, host, nil)
 	require.NoError(t, err)
@@ -122,7 +122,7 @@ func TestReconcileParkedTurnProjectionQueueSkipsWakeRow(t *testing.T) {
 	state, found, err := projection.GetTurnSuspension(ctx, "sess-proj-queue", "turn-proj-queue")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State)
+	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
 }
 
 func TestReconcileParkedSession(t *testing.T) {
@@ -167,12 +167,12 @@ func TestReconcileParkedSession(t *testing.T) {
 	settledState, found, err := projection.GetTurnSuspension(ctx, "sess-session", "turn-session-settled")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, settledState.State,
+	require.Equal(t, subagentbatch.TurnStateWakeReady, settledState.State,
 		"only the terminal record of this session may wake")
 	runningState, found, err := projection.GetTurnSuspension(ctx, "sess-session", "turn-session-running")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateParked, runningState.State)
+	require.Equal(t, subagentbatch.TurnStateParked, runningState.State)
 	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "root-scope"})
 	require.NoError(t, err)
 	require.Empty(t, pending, "settlement is projection-queued, not a wake row")
@@ -227,7 +227,7 @@ func TestReconcileParkedTurnIsIdempotent(t *testing.T) {
 	state, found, err := projection.GetTurnSuspension(ctx, "sess-idem", "turn-idem")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,
+	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State,
 		"repeated reconciles keep one armed projection")
 	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "sess-idem"})
 	require.NoError(t, err)

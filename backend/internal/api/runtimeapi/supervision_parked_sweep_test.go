@@ -98,9 +98,9 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Contains(t,
-		[]subagentbatch.ParkedTurnState{
-			subagentbatch.ParkedTurnStateWakeReady,
-			subagentbatch.ParkedTurnStateConsumed,
+		[]subagentbatch.TurnState{
+			subagentbatch.TurnStateWakeReady,
+			subagentbatch.TurnStateConsumed,
 		},
 		state.State,
 		"the sweep must leave the settlement armed")
@@ -156,9 +156,9 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Contains(t,
-		[]subagentbatch.ParkedTurnState{
-			subagentbatch.ParkedTurnStateWakeReady,
-			subagentbatch.ParkedTurnStateConsumed,
+		[]subagentbatch.TurnState{
+			subagentbatch.TurnStateWakeReady,
+			subagentbatch.TurnStateConsumed,
 		},
 		state.State,
 		"the unconsumed record must stay armed for retry")

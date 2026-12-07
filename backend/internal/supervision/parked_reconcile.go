@@ -40,7 +40,7 @@ func ReconcileParkedTurn(
 	if host.Observe != nil {
 		host.Observe(record)
 	}
-	projection, hasProjection := host.Batches.(subagentbatch.ParkedTurnStateStore)
+	projection, hasProjection := host.Batches.(subagentbatch.TurnStateStore)
 	var scheduled bool
 	if hasProjection {
 		settled, settleErr := subagentbatch.TurnObligationsAllTerminalWithResolvers(
@@ -52,7 +52,7 @@ func ReconcileParkedTurn(
 		if !settled {
 			return false, nil
 		}
-		armed, armErr := projection.MarkParkedTurnWakeReady(ctx, parentSessionID, record.TurnID)
+		armed, armErr := projection.MarkTurnWakeReady(ctx, parentSessionID, record.TurnID)
 		if armErr != nil {
 			return false, armErr
 		}
@@ -61,8 +61,8 @@ func ReconcileParkedTurn(
 			// A previous sweep already armed this row; the drain still needs to
 			// run so the consumer can synthesize and deliver it.
 			if current, found, getErr := host.Batches.GetTurnSuspension(ctx, parentSessionID, record.TurnID); getErr == nil &&
-				found && current != nil && (current.State == subagentbatch.ParkedTurnStateWakeReady ||
-				current.State == subagentbatch.ParkedTurnStateConsumed) {
+				found && current != nil && (current.State == subagentbatch.TurnStateWakeReady ||
+				current.State == subagentbatch.TurnStateConsumed) {
 				scheduled = true
 			}
 		}

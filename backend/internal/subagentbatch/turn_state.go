@@ -8,30 +8,31 @@ import (
 	"time"
 )
 
-// ParkedTurnState is the single-row state machine for one parked turn. Since
+// TurnState is the single-row state machine for one parked turn. Since
 // migration v9 the state columns live on turn_suspensions itself; the old
 // parked_turn_states projection table was dropped in v10. The methods below are
 // the state-machine surface over that row, not a second authority.
-type ParkedTurnState string
+type TurnState string
 
 const (
-	ParkedTurnStateParked    ParkedTurnState = "parked"
-	ParkedTurnStateWakeReady ParkedTurnState = "wake_ready"
-	ParkedTurnStateClaimed   ParkedTurnState = "claimed"
-	ParkedTurnStateSubmitted ParkedTurnState = "submitted"
-	ParkedTurnStateConsumed  ParkedTurnState = "consumed"
-	ParkedTurnStateSettled   ParkedTurnState = "settled"
+	TurnStateParked    TurnState = "parked"
+	TurnStateWakeReady TurnState = "wake_ready"
+	TurnStateClaimed   TurnState = "claimed"
+	TurnStateSubmitted TurnState = "submitted"
+	TurnStateConsumed  TurnState = "consumed"
+	TurnStateSettled   TurnState = "settled"
 )
 
-// ParkedTurnStateRecord is one durable projection row. Zero times mean the
-// transition has not happened for this park episode.
-type ParkedTurnStateRecord struct {
+// TurnStateView is the state-machine view of one turn_suspensions row. Zero
+// times mean the transition has not happened for this park episode. Callers
+// that need the full aggregate use GetTurnSuspension instead.
+type TurnStateView struct {
 	SessionID       string
 	TurnID          string
 	EpisodeID       string
 	RootScopeID     string
 	SettlementEpoch int
-	State           ParkedTurnState
+	State           TurnState
 	Attempt         int
 	NextAttemptAt   time.Time
 	ClaimedBy       string
@@ -41,34 +42,33 @@ type ParkedTurnStateRecord struct {
 	UpdatedAt       time.Time
 }
 
-// ParkedTurnStateStore is the parked-turn state-machine surface. Every method
-// reads or writes the turn_suspensions row; the interface stays separate from
-// BatchStore so fakes keep compiling until the resume path moves onto
-// TurnStateStore.
-type ParkedTurnStateStore interface {
-	ListDueParkedTurns(ctx context.Context, now time.Time, limit int) ([]ParkedTurnStateRecord, error)
-	UpdateParkedTurnState(ctx context.Context, sessionID, turnID string, state ParkedTurnState, nextAttemptAt time.Time) (bool, error)
-	// MarkParkedTurnWakeReady arms the projection only from "parked". A sweep
-	// that re-observes an already consumed/submitted turn must not move it back
-	// to a runnable state.
-	MarkParkedTurnWakeReady(ctx context.Context, sessionID, turnID string) (bool, error)
-	// ListParkedTurns returns the unsettled work set (parked + wake_ready).
+// TurnStateStore is the parked-turn state-machine surface. Every method reads
+// or writes the turn_suspensions row; the interface stays separate from
+// BatchStore so hosts can wire the state surface explicitly.
+type TurnStateStore interface {
+	ListDueTurns(ctx context.Context, now time.Time, limit int) ([]TurnStateView, error)
+	UpdateTurnState(ctx context.Context, sessionID, turnID string, state TurnState, nextAttemptAt time.Time) (bool, error)
+	// MarkTurnWakeReady arms the turn only from "parked". A sweep that
+	// re-observes an already consumed/submitted turn must not move it back to a
+	// runnable state.
+	MarkTurnWakeReady(ctx context.Context, sessionID, turnID string) (bool, error)
+	// ListTurns returns the unsettled work set (parked + wake_ready).
 	// Consumed/submitted rows are deliberately excluded: they are already
 	// resumed and must not be re-armed by the sweep.
-	ListParkedTurns(ctx context.Context, limit int) ([]ParkedTurnStateRecord, error)
-	ClaimParkedTurnResume(ctx context.Context, sessionID, turnID, claimKey string, claimedAt time.Time) (bool, error)
-	RenewParkedTurnClaim(ctx context.Context, sessionID, turnID, claimKey string, at time.Time) (bool, error)
-	MarkParkedTurnSubmitted(ctx context.Context, sessionID, turnID, claimKey string) (bool, error)
-	ReleaseParkedTurnClaim(ctx context.Context, sessionID, turnID, claimKey string) (bool, error)
-	GetParkedTurnClaim(ctx context.Context, claimKey string) (*ParkedTurnStateRecord, bool, error)
-	ListStaleParkedTurnClaims(ctx context.Context, before time.Time, limit int) ([]ParkedTurnStateRecord, error)
-	MarkParkedTurnRecovered(ctx context.Context, sessionID, turnID string, submitted bool) (bool, error)
-	// MarkParkedTurnDelivered closes a settlement wake that was delivered as a
+	ListTurns(ctx context.Context, limit int) ([]TurnStateView, error)
+	ClaimTurnResume(ctx context.Context, sessionID, turnID, claimKey string, claimedAt time.Time) (bool, error)
+	RenewTurnClaim(ctx context.Context, sessionID, turnID, claimKey string, at time.Time) (bool, error)
+	MarkTurnSubmitted(ctx context.Context, sessionID, turnID, claimKey string) (bool, error)
+	ReleaseTurnClaim(ctx context.Context, sessionID, turnID, claimKey string) (bool, error)
+	GetTurnClaim(ctx context.Context, claimKey string) (*TurnStateView, bool, error)
+	ListStaleTurnClaims(ctx context.Context, before time.Time, limit int) ([]TurnStateView, error)
+	MarkTurnRecovered(ctx context.Context, sessionID, turnID string, submitted bool) (bool, error)
+	// MarkTurnDelivered closes a settlement wake that was delivered as a
 	// notification (no resume claim), so the next drain does not repeat it.
-	MarkParkedTurnDelivered(ctx context.Context, sessionID, turnID string) (bool, error)
+	MarkTurnDelivered(ctx context.Context, sessionID, turnID string) (bool, error)
 }
 
-func (s *sqliteBatchStore) upsertParkedTurnState(ctx context.Context, record *TurnSuspension, state ParkedTurnState) error {
+func (s *sqliteBatchStore) upsertTurnState(ctx context.Context, record *TurnSuspension, state TurnState) error {
 	if s == nil || record == nil {
 		return nil
 	}
@@ -96,7 +96,7 @@ WHERE session_id = ? AND turn_id = ?
 	return nil
 }
 
-func (s *sqliteBatchStore) deleteParkedTurnState(ctx context.Context, sessionID, turnID string) error {
+func (s *sqliteBatchStore) deleteTurnState(ctx context.Context, sessionID, turnID string) error {
 	if s == nil {
 		return nil
 	}
@@ -143,7 +143,7 @@ SET state = ?,
 	consumed_at = NULL,
 	updated_at = ?
 WHERE session_id = ? AND turn_id = ?`,
-		string(ParkedTurnStateParked), formatBatchTime(Now()), sessionID, turnID); err != nil {
+		string(TurnStateParked), formatBatchTime(Now()), sessionID, turnID); err != nil {
 		return fmt.Errorf("subagentbatch: advance parked turn state: %w", err)
 	}
 	return nil
@@ -167,14 +167,14 @@ func (s *sqliteBatchStore) markParkedTurnConsumedState(ctx context.Context, sess
 UPDATE turn_suspensions
 SET state = ?, consumed_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ?`,
-		string(ParkedTurnStateConsumed), now, now, sessionID, turnID); err != nil {
+		string(TurnStateConsumed), now, now, sessionID, turnID); err != nil {
 		return fmt.Errorf("subagentbatch: mark parked turn consumed: %w", err)
 	}
 	return nil
 }
 
-// ListDueParkedTurns returns wake-ready rows whose next attempt is due.
-func (s *sqliteBatchStore) ListDueParkedTurns(ctx context.Context, now time.Time, limit int) ([]ParkedTurnStateRecord, error) {
+// ListDueTurns returns wake-ready rows whose next attempt is due.
+func (s *sqliteBatchStore) ListDueTurns(ctx context.Context, now time.Time, limit int) ([]TurnStateView, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -192,14 +192,14 @@ SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 FROM turn_suspensions
 WHERE state = ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 ORDER BY next_attempt_at ASC, updated_at ASC
-LIMIT ?`, string(ParkedTurnStateWakeReady), formatBatchTime(now), limit)
+LIMIT ?`, string(TurnStateWakeReady), formatBatchTime(now), limit)
 	if err != nil {
 		return nil, fmt.Errorf("subagentbatch: list due parked turns: %w", err)
 	}
 	defer rows.Close()
-	records := make([]ParkedTurnStateRecord, 0, limit)
+	records := make([]TurnStateView, 0, limit)
 	for rows.Next() {
-		record, scanErr := scanParkedTurnState(rows)
+		record, scanErr := scanTurnState(rows)
 		if scanErr != nil {
 			return nil, fmt.Errorf("subagentbatch: scan due parked turn: %w", scanErr)
 		}
@@ -208,12 +208,12 @@ LIMIT ?`, string(ParkedTurnStateWakeReady), formatBatchTime(now), limit)
 	return records, rows.Err()
 }
 
-// ListParkedTurns returns every non-settled projection row, oldest first. It
+// ListTurns returns every non-settled projection row, oldest first. It
 // deliberately includes consumed/submitted rows so the sweep sees the same work
-// set as the legacy store-wide scan; MarkParkedTurnWakeReady is the CAS that
+// set as the legacy store-wide scan; MarkTurnWakeReady is the CAS that
 // prevents an already resumed turn from being re-armed. A non-positive limit
 // means no limit.
-func (s *sqliteBatchStore) ListParkedTurns(ctx context.Context, limit int) ([]ParkedTurnStateRecord, error) {
+func (s *sqliteBatchStore) ListTurns(ctx context.Context, limit int) ([]TurnStateView, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -232,14 +232,14 @@ SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 FROM turn_suspensions
 WHERE state <> ?
 ORDER BY updated_at ASC
-LIMIT ?`, string(ParkedTurnStateSettled), bound)
+LIMIT ?`, string(TurnStateSettled), bound)
 	if err != nil {
 		return nil, fmt.Errorf("subagentbatch: list parked turns: %w", err)
 	}
 	defer rows.Close()
-	records := make([]ParkedTurnStateRecord, 0, 16)
+	records := make([]TurnStateView, 0, 16)
 	for rows.Next() {
-		record, scanErr := scanParkedTurnState(rows)
+		record, scanErr := scanTurnState(rows)
 		if scanErr != nil {
 			return nil, fmt.Errorf("subagentbatch: scan parked turn: %w", scanErr)
 		}
@@ -248,8 +248,8 @@ LIMIT ?`, string(ParkedTurnStateSettled), bound)
 	return records, rows.Err()
 }
 
-// MarkParkedTurnDelivered closes a notification-only settlement delivery.
-func (s *sqliteBatchStore) MarkParkedTurnDelivered(ctx context.Context, sessionID, turnID string) (bool, error) {
+// MarkTurnDelivered closes a notification-only settlement delivery.
+func (s *sqliteBatchStore) MarkTurnDelivered(ctx context.Context, sessionID, turnID string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
@@ -267,20 +267,20 @@ func (s *sqliteBatchStore) MarkParkedTurnDelivered(ctx context.Context, sessionI
 UPDATE turn_suspensions
 SET state = ?, submitted_at = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state IN (?, ?)`,
-		string(ParkedTurnStateSubmitted), now, now, sessionID, turnID,
-		string(ParkedTurnStateParked), string(ParkedTurnStateWakeReady))
+		string(TurnStateSubmitted), now, now, sessionID, turnID,
+		string(TurnStateParked), string(TurnStateWakeReady))
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: mark parked turn delivered: %w", err)
 	}
-	return parkedTurnStateAffected(result, "delivered")
+	return turnStateAffected(result, "delivered")
 }
 
-// UpdateParkedTurnState is the transition primitive used by the migration and
+// UpdateTurnState is the transition primitive used by the migration and
 // its tests. A zero nextAttemptAt means "no scheduled attempt".
-func (s *sqliteBatchStore) UpdateParkedTurnState(
+func (s *sqliteBatchStore) UpdateTurnState(
 	ctx context.Context,
 	sessionID, turnID string,
-	state ParkedTurnState,
+	state TurnState,
 	nextAttemptAt time.Time,
 ) (bool, error) {
 	if s == nil {
@@ -314,9 +314,9 @@ WHERE session_id = ? AND turn_id = ?`,
 	return affected == 1, nil
 }
 
-// MarkParkedTurnWakeReady transitions parked -> wake_ready. It is a compare-
+// MarkTurnWakeReady transitions parked -> wake_ready. It is a compare-
 // and-set on the projected state so an already resumed turn is never re-armed.
-func (s *sqliteBatchStore) MarkParkedTurnWakeReady(ctx context.Context, sessionID, turnID string) (bool, error) {
+func (s *sqliteBatchStore) MarkTurnWakeReady(ctx context.Context, sessionID, turnID string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
@@ -333,8 +333,8 @@ func (s *sqliteBatchStore) MarkParkedTurnWakeReady(ctx context.Context, sessionI
 UPDATE turn_suspensions
 SET state = ?, next_attempt_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ?`,
-		string(ParkedTurnStateWakeReady), formatBatchTime(Now()), sessionID, turnID,
-		string(ParkedTurnStateParked))
+		string(TurnStateWakeReady), formatBatchTime(Now()), sessionID, turnID,
+		string(TurnStateParked))
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: mark parked turn wake ready: %w", err)
 	}
@@ -345,8 +345,8 @@ WHERE session_id = ? AND turn_id = ? AND state = ?`,
 	return affected == 1, nil
 }
 
-// MarkParkedTurnClaimed transitions parked/wake_ready -> claimed.
-func (s *sqliteBatchStore) MarkParkedTurnClaimed(ctx context.Context, sessionID, turnID, claimedBy string) (bool, error) {
+// MarkTurnClaimed transitions parked/wake_ready -> claimed.
+func (s *sqliteBatchStore) MarkTurnClaimed(ctx context.Context, sessionID, turnID, claimedBy string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
@@ -364,17 +364,17 @@ func (s *sqliteBatchStore) MarkParkedTurnClaimed(ctx context.Context, sessionID,
 UPDATE turn_suspensions
 SET state = ?, claimed_by = ?, claimed_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state IN (?, ?)`,
-		string(ParkedTurnStateClaimed), strings.TrimSpace(claimedBy), now, now,
-		sessionID, turnID, string(ParkedTurnStateParked), string(ParkedTurnStateWakeReady))
+		string(TurnStateClaimed), strings.TrimSpace(claimedBy), now, now,
+		sessionID, turnID, string(TurnStateParked), string(TurnStateWakeReady))
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: mark parked turn claimed: %w", err)
 	}
-	return parkedTurnStateAffected(result, "claimed")
+	return turnStateAffected(result, "claimed")
 }
 
-// ClaimParkedTurnResume is the exactly-once claim CAS. claimed_by is the fence
+// ClaimTurnResume is the exactly-once claim CAS. claimed_by is the fence
 // token and attempt counts delivery attempts for this park episode.
-func (s *sqliteBatchStore) ClaimParkedTurnResume(
+func (s *sqliteBatchStore) ClaimTurnResume(
 	ctx context.Context,
 	sessionID, turnID, claimKey string,
 	claimedAt time.Time,
@@ -397,16 +397,16 @@ func (s *sqliteBatchStore) ClaimParkedTurnResume(
 UPDATE turn_suspensions
 SET state = ?, claimed_by = ?, claimed_at = ?, attempt = attempt + 1, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state IN (?, ?, ?)`,
-		string(ParkedTurnStateClaimed), claimKey, at, at, sessionID, turnID,
-		string(ParkedTurnStateParked), string(ParkedTurnStateWakeReady), string(ParkedTurnStateConsumed))
+		string(TurnStateClaimed), claimKey, at, at, sessionID, turnID,
+		string(TurnStateParked), string(TurnStateWakeReady), string(TurnStateConsumed))
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: claim parked turn resume: %w", err)
 	}
-	return parkedTurnStateAffected(result, "claimed")
+	return turnStateAffected(result, "claimed")
 }
 
-// RenewParkedTurnClaim extends the lease for the current claim holder.
-func (s *sqliteBatchStore) RenewParkedTurnClaim(
+// RenewTurnClaim extends the lease for the current claim holder.
+func (s *sqliteBatchStore) RenewTurnClaim(
 	ctx context.Context,
 	sessionID, turnID, claimKey string,
 	at time.Time,
@@ -430,15 +430,15 @@ UPDATE turn_suspensions
 SET claimed_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ? AND claimed_by = ?`,
 		renewedAt, renewedAt, sessionID, turnID,
-		string(ParkedTurnStateClaimed), claimKey)
+		string(TurnStateClaimed), claimKey)
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: renew parked turn claim: %w", err)
 	}
-	return parkedTurnStateAffected(result, "renewed")
+	return turnStateAffected(result, "renewed")
 }
 
-// MarkParkedTurnSubmitted transitions claimed -> submitted only for the holder.
-func (s *sqliteBatchStore) MarkParkedTurnSubmitted(ctx context.Context, sessionID, turnID, claimKey string) (bool, error) {
+// MarkTurnSubmitted transitions claimed -> submitted only for the holder.
+func (s *sqliteBatchStore) MarkTurnSubmitted(ctx context.Context, sessionID, turnID, claimKey string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
@@ -457,12 +457,12 @@ func (s *sqliteBatchStore) MarkParkedTurnSubmitted(ctx context.Context, sessionI
 UPDATE turn_suspensions
 SET state = ?, submitted_at = COALESCE(submitted_at, ?), updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND claimed_by = ? AND state IN (?, ?)`,
-		string(ParkedTurnStateSubmitted), now, now, sessionID, turnID, claimKey,
-		string(ParkedTurnStateClaimed), string(ParkedTurnStateSubmitted))
+		string(TurnStateSubmitted), now, now, sessionID, turnID, claimKey,
+		string(TurnStateClaimed), string(TurnStateSubmitted))
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: mark parked turn submitted: %w", err)
 	}
-	applied, affectedErr := parkedTurnStateAffected(result, "submitted")
+	applied, affectedErr := turnStateAffected(result, "submitted")
 	if affectedErr != nil || applied {
 		return applied, affectedErr
 	}
@@ -479,7 +479,7 @@ WHERE session_id = ? AND turn_id = ? AND claimed_by = ? AND state IN (?, ?)`,
 	return false, nil
 }
 
-func (s *sqliteBatchStore) probeParkedTurnClaim(ctx context.Context, sessionID, turnID string) (ParkedTurnState, string, bool, error) {
+func (s *sqliteBatchStore) probeParkedTurnClaim(ctx context.Context, sessionID, turnID string) (TurnState, string, bool, error) {
 	db, err := s.dbc(ctx)
 	if err != nil {
 		return "", "", false, err
@@ -494,11 +494,11 @@ SELECT state, claimed_by FROM turn_suspensions WHERE session_id = ? AND turn_id 
 	if err != nil {
 		return "", "", false, fmt.Errorf("subagentbatch: probe parked turn: %w", err)
 	}
-	return ParkedTurnState(state), owner, true, nil
+	return TurnState(state), owner, true, nil
 }
 
-// ReleaseParkedTurnClaim returns claimed -> wake_ready only for the holder.
-func (s *sqliteBatchStore) ReleaseParkedTurnClaim(ctx context.Context, sessionID, turnID, claimKey string) (bool, error) {
+// ReleaseTurnClaim returns claimed -> wake_ready only for the holder.
+func (s *sqliteBatchStore) ReleaseTurnClaim(ctx context.Context, sessionID, turnID, claimKey string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
@@ -516,12 +516,12 @@ func (s *sqliteBatchStore) ReleaseParkedTurnClaim(ctx context.Context, sessionID
 UPDATE turn_suspensions
 SET state = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ? AND claimed_by = ?`,
-		string(ParkedTurnStateWakeReady), formatBatchTime(Now()), sessionID, turnID,
-		string(ParkedTurnStateClaimed), claimKey)
+		string(TurnStateWakeReady), formatBatchTime(Now()), sessionID, turnID,
+		string(TurnStateClaimed), claimKey)
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: release parked turn claim: %w", err)
 	}
-	applied, affectedErr := parkedTurnStateAffected(result, "released")
+	applied, affectedErr := turnStateAffected(result, "released")
 	if affectedErr != nil || applied {
 		return applied, affectedErr
 	}
@@ -537,8 +537,8 @@ WHERE session_id = ? AND turn_id = ? AND state = ? AND claimed_by = ?`,
 	return false, nil
 }
 
-// GetParkedTurnClaim resolves the projection row currently holding one claim key.
-func (s *sqliteBatchStore) GetParkedTurnClaim(ctx context.Context, claimKey string) (*ParkedTurnStateRecord, bool, error) {
+// GetTurnClaim resolves the projection row currently holding one claim key.
+func (s *sqliteBatchStore) GetTurnClaim(ctx context.Context, claimKey string) (*TurnStateView, bool, error) {
 	claimKey = strings.TrimSpace(claimKey)
 	if s == nil || claimKey == "" {
 		return nil, false, nil
@@ -554,7 +554,7 @@ SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 FROM turn_suspensions
 WHERE claimed_by = ?
 LIMIT 1`, claimKey)
-	record, err := scanParkedTurnState(row)
+	record, err := scanTurnState(row)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -564,8 +564,8 @@ LIMIT 1`, claimKey)
 	return record, true, nil
 }
 
-// ListStaleParkedTurnClaims returns claims whose lease expired.
-func (s *sqliteBatchStore) ListStaleParkedTurnClaims(ctx context.Context, before time.Time, limit int) ([]ParkedTurnStateRecord, error) {
+// ListStaleTurnClaims returns claims whose lease expired.
+func (s *sqliteBatchStore) ListStaleTurnClaims(ctx context.Context, before time.Time, limit int) ([]TurnStateView, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -583,14 +583,14 @@ SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 FROM turn_suspensions
 WHERE state = ? AND claimed_at IS NOT NULL AND claimed_at < ?
 ORDER BY claimed_at ASC
-LIMIT ?`, string(ParkedTurnStateClaimed), formatBatchTime(before), limit)
+LIMIT ?`, string(TurnStateClaimed), formatBatchTime(before), limit)
 	if err != nil {
 		return nil, fmt.Errorf("subagentbatch: list stale parked claims: %w", err)
 	}
 	defer rows.Close()
-	records := make([]ParkedTurnStateRecord, 0, 16)
+	records := make([]TurnStateView, 0, 16)
 	for rows.Next() {
-		record, scanErr := scanParkedTurnState(rows)
+		record, scanErr := scanTurnState(rows)
 		if scanErr != nil {
 			return nil, fmt.Errorf("subagentbatch: scan stale parked claim: %w", scanErr)
 		}
@@ -599,9 +599,9 @@ LIMIT ?`, string(ParkedTurnStateClaimed), formatBatchTime(before), limit)
 	return records, rows.Err()
 }
 
-// MarkParkedTurnRecovered converges a stale claim: a resume that provably
+// MarkTurnRecovered converges a stale claim: a resume that provably
 // started becomes submitted; otherwise the turn returns to wake_ready.
-func (s *sqliteBatchStore) MarkParkedTurnRecovered(ctx context.Context, sessionID, turnID string, submitted bool) (bool, error) {
+func (s *sqliteBatchStore) MarkTurnRecovered(ctx context.Context, sessionID, turnID string, submitted bool) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
@@ -621,23 +621,23 @@ func (s *sqliteBatchStore) MarkParkedTurnRecovered(ctx context.Context, sessionI
 UPDATE turn_suspensions
 SET state = ?, submitted_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ?`,
-			string(ParkedTurnStateSubmitted), now, now, sessionID, turnID,
-			string(ParkedTurnStateClaimed))
+			string(TurnStateSubmitted), now, now, sessionID, turnID,
+			string(TurnStateClaimed))
 	} else {
 		result, err = db.ExecContext(ctx, `
 UPDATE turn_suspensions
 SET state = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ?`,
-			string(ParkedTurnStateWakeReady), now, sessionID, turnID,
-			string(ParkedTurnStateClaimed))
+			string(TurnStateWakeReady), now, sessionID, turnID,
+			string(TurnStateClaimed))
 	}
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: recover parked turn claim: %w", err)
 	}
-	return parkedTurnStateAffected(result, "recovered")
+	return turnStateAffected(result, "recovered")
 }
 
-func parkedTurnStateAffected(result sql.Result, transition string) (bool, error) {
+func turnStateAffected(result sql.Result, transition string) (bool, error) {
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: inspect parked turn %s: %w", transition, err)
@@ -645,13 +645,13 @@ func parkedTurnStateAffected(result sql.Result, transition string) (bool, error)
 	return affected == 1, nil
 }
 
-type parkedTurnStateScanner interface {
+type turnStateScanner interface {
 	Scan(dest ...interface{}) error
 }
 
-func scanParkedTurnState(row parkedTurnStateScanner) (*ParkedTurnStateRecord, error) {
+func scanTurnState(row turnStateScanner) (*TurnStateView, error) {
 	var (
-		record                              ParkedTurnStateRecord
+		record                              TurnStateView
 		state                               string
 		nextAttempt, claimedAt, submittedAt sql.NullString
 		consumedAt, updatedAt               sql.NullString
@@ -663,7 +663,7 @@ func scanParkedTurnState(row parkedTurnStateScanner) (*ParkedTurnStateRecord, er
 	); err != nil {
 		return nil, err
 	}
-	record.State = ParkedTurnState(state)
+	record.State = TurnState(state)
 	record.NextAttemptAt = timeFromPtr(parseNullableBatchTime(nextAttempt))
 	record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
 	record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))

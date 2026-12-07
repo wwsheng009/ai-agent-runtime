@@ -96,9 +96,9 @@ func TestLocalWakeFallbackRecoversStaleClaimsWithoutPendingWakes(t *testing.T) {
 		ObligationIDs: []string{"batch-fallback-stale"},
 		ParkedAt:      now.Add(-20 * time.Minute),
 	}))
-	projection, ok := host.SubagentBatches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := host.SubagentBatches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
-	won, err := projection.ClaimParkedTurnResume(
+	won, err := projection.ClaimTurnResume(
 		ctx, localProgressCheckTestSession, "turn-fallback-stale",
 		"fallback-stale-claim", now.Add(-10*time.Minute),
 	)
@@ -121,7 +121,7 @@ func TestLocalWakeFallbackRecoversStaleClaimsWithoutPendingWakes(t *testing.T) {
 	state, found, err := host.SubagentBatches.GetTurnSuspension(ctx, localProgressCheckTestSession, "turn-fallback-stale")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State,
+	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State,
 		"recovery must use durable turn evidence and never start a second model turn")
 }
 

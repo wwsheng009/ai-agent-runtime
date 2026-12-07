@@ -58,19 +58,19 @@ func BuildProjectionSettlementWakes(
 	batches subagentbatch.BatchStore,
 	rootScopeID string,
 ) ([]WakePending, error) {
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.TurnStateStore)
 	if !ok {
 		return nil, nil
 	}
-	rows, err := projection.ListParkedTurns(ctx, 0)
+	rows, err := projection.ListTurns(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
 	rootScopeID = strings.TrimSpace(rootScopeID)
 	wakes := make([]WakePending, 0, len(rows))
 	for _, row := range rows {
-		if row.State != subagentbatch.ParkedTurnStateWakeReady &&
-			row.State != subagentbatch.ParkedTurnStateConsumed {
+		if row.State != subagentbatch.TurnStateWakeReady &&
+			row.State != subagentbatch.TurnStateConsumed {
 			continue
 		}
 		record, found, getErr := batches.GetTurnSuspension(ctx, row.SessionID, row.TurnID)

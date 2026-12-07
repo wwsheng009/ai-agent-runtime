@@ -122,9 +122,9 @@ func TestAPIWaitFeedbackSweepRecoversStaleClaims(t *testing.T) {
 
 	parkAPIWaitFeedbackSuspension(t, handler, "turn-api-sweep-claim")
 	batches := handler.getSubagentBatchStore()
-	stateStore, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	stateStore, ok := batches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
-	won, err := stateStore.ClaimParkedTurnResume(
+	won, err := stateStore.ClaimTurnResume(
 		ctx, apiProgressCheckParentSession, "turn-api-sweep-claim",
 		"api-sweep-stale-claim", time.Now().UTC().Add(-10*time.Minute),
 	)
@@ -149,7 +149,7 @@ func TestAPIWaitFeedbackSweepRecoversStaleClaims(t *testing.T) {
 	state, found, err := batches.GetTurnSuspension(ctx, apiProgressCheckParentSession, "turn-api-sweep-claim")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
+	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State)
 }
 
 // TestAPIWaitFeedbackSweepDefersToPendingWake mirrors the pending-wake gate: a

@@ -18,7 +18,7 @@ func TestProjectionSettlementWakeRetryEpochYieldsFreshIdentity(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = batches.Close() })
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
 
 	teams := stubTeamObligationResolver{"team-retry": true}
@@ -53,10 +53,10 @@ func TestProjectionSettlementWakeRetryEpochYieldsFreshIdentity(t *testing.T) {
 	firstKey := first[0].NotifyKey
 	require.NotEmpty(t, firstKey)
 
-	won, err := projection.ClaimParkedTurnResume(ctx, sessionID, turnID, "claim-retry", parkedAt)
+	won, err := projection.ClaimTurnResume(ctx, sessionID, turnID, "claim-retry", parkedAt)
 	require.NoError(t, err)
 	require.True(t, won)
-	applied, err := projection.MarkParkedTurnSubmitted(ctx, sessionID, turnID, "claim-retry")
+	applied, err := projection.MarkTurnSubmitted(ctx, sessionID, turnID, "claim-retry")
 	require.NoError(t, err)
 	require.True(t, applied)
 

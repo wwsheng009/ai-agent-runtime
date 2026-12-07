@@ -59,9 +59,9 @@ func TestTurnSuspensionStateMigrationMovesProjectionOntoRow(t *testing.T) {
 
 	state, found, err := store.GetTurnSuspension(ctx, "sess-mig", "turn-mig")
 	if err != nil || !found || state == nil {
-		t.Fatalf("GetParkedTurnState = (%v, %v, %v), want a record", state, found, err)
+		t.Fatalf("GetTurnState = (%v, %v, %v), want a record", state, found, err)
 	}
-	if state.State != ParkedTurnStateWakeReady || state.Attempt != 2 || state.ClaimedBy != "owner-a" {
+	if state.State != TurnStateWakeReady || state.Attempt != 2 || state.ClaimedBy != "owner-a" {
 		t.Fatalf("migrated state = %+v, want wake_ready/attempt=2/owner-a", state)
 	}
 

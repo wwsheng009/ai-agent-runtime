@@ -83,7 +83,7 @@ func TestParkBackgroundTurnProjectsOnlyAfterDurableWrite(t *testing.T) {
 // Reproduce terminal batch + direct-child obligations, an already delivered
 // settlement wake, and results_consumed=0. A result-bearing wait must let the
 // next normal run-end settle without another child event or manual DB repair.
-func TestTerminalWaitResultsReleaseParkedTurn(t *testing.T) {
+func TestTerminalWaitResultsReleaseTurn(t *testing.T) {
 	for _, status := range []string{"succeeded", "failed_with_result", "skipped"} {
 		t.Run(status, func(t *testing.T) {
 			ctx := context.Background()

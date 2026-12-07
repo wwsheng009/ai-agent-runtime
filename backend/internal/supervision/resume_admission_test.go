@@ -651,9 +651,9 @@ func TestResumeAdmissionRecoversStaleProjectionClaim(t *testing.T) {
 		RootScopeID: "sess-admit", ObligationIDs: []string{"batch-admit"},
 		ParkedAt: now.Add(-20 * time.Minute),
 	}))
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
-	won, err := projection.ClaimParkedTurnResume(ctx, "sess-admit", "turn-admit", "recover-stale", now.Add(-10*time.Minute))
+	won, err := projection.ClaimTurnResume(ctx, "sess-admit", "turn-admit", "recover-stale", now.Add(-10*time.Minute))
 	require.NoError(t, err)
 	require.True(t, won)
 
@@ -672,7 +672,7 @@ func TestResumeAdmissionRecoversStaleProjectionClaim(t *testing.T) {
 	state, found, err := batches.GetTurnSuspension(ctx, "sess-admit", "turn-admit")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
+	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State)
 	require.False(t, state.SubmittedAt.IsZero())
 }
 

@@ -110,7 +110,7 @@ ON CONFLICT(session_id, turn_id) DO UPDATE SET
 	if err != nil {
 		return fmt.Errorf("subagentbatch: park turn suspension: %w", err)
 	}
-	return s.upsertParkedTurnState(ctx, record, ParkedTurnStateParked)
+	return s.upsertTurnState(ctx, record, TurnStateParked)
 }
 
 // ParkTurnSuspensionIfMatch applies the parked-turn write only when the durable
@@ -180,7 +180,7 @@ ON CONFLICT(session_id, turn_id) DO NOTHING
 			return false, nil
 		}
 		record.Version = 1
-		if err := s.upsertParkedTurnState(ctx, record, ParkedTurnStateParked); err != nil {
+		if err := s.upsertTurnState(ctx, record, TurnStateParked); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -208,7 +208,7 @@ WHERE session_id = ? AND turn_id = ? AND version = ?
 		return false, nil
 	}
 	record.Version = expectedVersion + 1
-	if err := s.upsertParkedTurnState(ctx, record, ParkedTurnStateParked); err != nil {
+	if err := s.upsertTurnState(ctx, record, TurnStateParked); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -268,9 +268,9 @@ FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID).
 	record.SettlementEpoch = settlementEpoch
 	record.ResultsRetryCount = resultsRetryCount
 	record.Version = version
-	record.State = ParkedTurnState(strings.TrimSpace(state))
+	record.State = TurnState(strings.TrimSpace(state))
 	if record.State == "" {
-		record.State = ParkedTurnStateParked
+		record.State = TurnStateParked
 	}
 	record.Attempt = attempt
 	record.ClaimedBy = claimedBy
@@ -343,9 +343,9 @@ ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 		record.SettlementEpoch = settlementEpoch
 		record.ResultsRetryCount = resultsRetryCount
 		record.Version = version
-		record.State = ParkedTurnState(strings.TrimSpace(state))
+		record.State = TurnState(strings.TrimSpace(state))
 		if record.State == "" {
-			record.State = ParkedTurnStateParked
+			record.State = TurnStateParked
 		}
 		record.Attempt = attempt
 		record.ClaimedBy = claimedBy
@@ -419,9 +419,9 @@ ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 		record.SettlementEpoch = settlementEpoch
 		record.ResultsRetryCount = resultsRetryCount
 		record.Version = version
-		record.State = ParkedTurnState(strings.TrimSpace(state))
+		record.State = TurnState(strings.TrimSpace(state))
 		if record.State == "" {
-			record.State = ParkedTurnStateParked
+			record.State = TurnStateParked
 		}
 		record.Attempt = attempt
 		record.ClaimedBy = claimedBy
@@ -457,7 +457,7 @@ func (s *sqliteBatchStore) ClearTurnSuspension(ctx context.Context, sessionID, t
 		`DELETE FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID); err != nil {
 		return fmt.Errorf("subagentbatch: clear turn suspension: %w", err)
 	}
-	return s.deleteParkedTurnState(ctx, sessionID, turnID)
+	return s.deleteTurnState(ctx, sessionID, turnID)
 }
 
 // ClearTurnSuspensionIfMatch removes a parked-turn row only when the durable
@@ -497,7 +497,7 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 	if affected != 1 {
 		return false, nil
 	}
-	if err := s.deleteParkedTurnState(ctx, sessionID, turnID); err != nil {
+	if err := s.deleteTurnState(ctx, sessionID, turnID); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -641,7 +641,7 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 		return TurnSettlementStale, fmt.Errorf("subagentbatch: inspect settled turn clear: %w", err)
 	}
 	if affected == 1 {
-		if err := s.deleteParkedTurnState(ctx, sessionID, turnID); err != nil {
+		if err := s.deleteTurnState(ctx, sessionID, turnID); err != nil {
 			return TurnSettlementStale, err
 		}
 		return TurnSettlementCleared, nil

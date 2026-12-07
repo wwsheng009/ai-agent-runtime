@@ -98,7 +98,7 @@ type TurnSuspension struct {
 	Version int64 `json:"version,omitempty"`
 	// State is the durable parked-turn state machine value. It lives on this
 	// row (migration v9); readers must not keep a second projection.
-	State ParkedTurnState `json:"state,omitempty"`
+	State TurnState `json:"state,omitempty"`
 	// Attempt is the bounded delivery/recovery attempt counter.
 	Attempt int `json:"attempt,omitempty"`
 	// NextAttemptAt schedules a retry; zero means no scheduled attempt.

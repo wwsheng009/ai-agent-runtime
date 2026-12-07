@@ -63,7 +63,7 @@ func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 	state, found, err := batches.GetTurnSuspension(ctx, "root-heartbeat", "turn-heartbeat")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
+	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State)
 }
 
 func TestWakeClaimRenewalKeepsOrdinaryWakeLeaseWarm(t *testing.T) {

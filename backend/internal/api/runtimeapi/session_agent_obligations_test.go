@@ -310,7 +310,7 @@ func TestAPIProjectAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	state, found, err := projection.GetTurnSuspension(ctx, parent.ID, "turn-api-settled")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,
+	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State,
 		"父会话 runnable 之前结算必须保持 wake_ready")
 	require.Equal(t, 0, deliveries, "父会话 runnable 之前结算 wake 必须保持 durable")
 

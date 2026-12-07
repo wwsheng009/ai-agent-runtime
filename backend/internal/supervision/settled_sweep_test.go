@@ -24,7 +24,7 @@ func TestSweepParkedTurnRecordsUsesProjection(t *testing.T) {
 	park("sess-proj-sweep-b", "turn-proj-sweep-b", "ep-b")
 
 	store, ok := batches.(interface {
-		subagentbatch.ParkedTurnStateStore
+		subagentbatch.TurnStateStore
 		MarkTurnResultsConsumedIfMatch(ctx context.Context, sessionID, turnID, episodeID string, parkedAt time.Time, settlementEpoch int) (bool, error)
 	})
 	require.True(t, ok)
@@ -40,13 +40,13 @@ func TestSweepParkedTurnRecordsUsesProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 2, "the legacy scan still sees both suspensions")
 
-	rearmed, err := store.MarkParkedTurnWakeReady(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
+	rearmed, err := store.MarkTurnWakeReady(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
 	require.NoError(t, err)
 	require.False(t, rearmed, "a consumed turn must not be re-armed by the sweep path")
 	state, found, err := batches.GetTurnSuspension(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateConsumed, state.State)
+	require.Equal(t, subagentbatch.TurnStateConsumed, state.State)
 }
 
 func TestSweepSettledParkedTurnsSchedulesOnlySettledRecords(t *testing.T) {
@@ -102,11 +102,11 @@ func TestSweepSettledParkedTurnsSchedulesOnlySettledRecords(t *testing.T) {
 	settledState, found, err := batches.GetTurnSuspension(ctx, "sess-settled-sweep", "turn-settled-sweep")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, settledState.State)
+	require.Equal(t, subagentbatch.TurnStateWakeReady, settledState.State)
 	runningState, found, err := batches.GetTurnSuspension(ctx, "sess-running-sweep", "turn-running-sweep")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateParked, runningState.State,
+	require.Equal(t, subagentbatch.TurnStateParked, runningState.State,
 		"a non-terminal record must not be woken")
 	for _, root := range []string{"sess-settled-sweep", "sess-running-sweep"} {
 		pending, listErr := store.ListWakePending(ctx, WakeFilter{RootScopeID: root})

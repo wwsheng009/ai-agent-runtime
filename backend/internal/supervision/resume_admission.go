@@ -264,14 +264,14 @@ func (s *ResumeAdmissionService) RecoverStaleClaimsDetailed(ctx context.Context)
 		return ResumeClaimRecoveryResult{}, nil
 	}
 	cutoff := s.clock().Add(-s.claimStaleAfter)
-	stale, err := projection.ListStaleParkedTurnClaims(ctx, cutoff, 1000)
+	stale, err := projection.ListStaleTurnClaims(ctx, cutoff, 1000)
 	if err != nil {
 		return ResumeClaimRecoveryResult{}, err
 	}
 	result := ResumeClaimRecoveryResult{}
 	for _, row := range stale {
 		submitted := s.resumeStarted(ctx, row.SessionID, row.TurnID)
-		applied, markErr := projection.MarkParkedTurnRecovered(ctx, row.SessionID, row.TurnID, submitted)
+		applied, markErr := projection.MarkTurnRecovered(ctx, row.SessionID, row.TurnID, submitted)
 		if markErr != nil {
 			return result, markErr
 		}
@@ -598,7 +598,7 @@ func (s *ResumeAdmissionService) Claim(ctx context.Context, result ResumeAdmissi
 	if !ok {
 		return ResumeClaim{}, false, fmt.Errorf("resume admission requires a parked-turn projection")
 	}
-	won, err := projection.ClaimParkedTurnResume(
+	won, err := projection.ClaimTurnResume(
 		ctx, claim.ParentSessionID, claim.ParentTurnID, claimKey, claim.ClaimedAt,
 	)
 	if err != nil || !won {
@@ -609,11 +609,11 @@ func (s *ResumeAdmissionService) Claim(ctx context.Context, result ResumeAdmissi
 	return claim, true, nil
 }
 
-func (s *ResumeAdmissionService) projection() (subagentbatch.ParkedTurnStateStore, bool) {
+func (s *ResumeAdmissionService) projection() (subagentbatch.TurnStateStore, bool) {
 	if s == nil || s.suspensions == nil {
 		return nil, false
 	}
-	projection, ok := s.suspensions.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := s.suspensions.(subagentbatch.TurnStateStore)
 	return projection, ok
 }
 
@@ -625,7 +625,7 @@ func (s *ResumeAdmissionService) MarkSubmitted(ctx context.Context, claim Resume
 	if !ok {
 		return ErrResumeClaimFenceLost
 	}
-	won, err := projection.MarkParkedTurnSubmitted(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
+	won, err := projection.MarkTurnSubmitted(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
 	if err != nil {
 		return err
 	}
@@ -679,7 +679,7 @@ func (s *ResumeAdmissionService) RenewClaim(ctx context.Context, claim ResumeCla
 		return ResumeClaim{}, false, nil
 	}
 	at := s.clock()
-	won, err := projection.RenewParkedTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, at)
+	won, err := projection.RenewTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, at)
 	if err != nil || !won {
 		return ResumeClaim{}, false, err
 	}
@@ -696,7 +696,7 @@ func (s *ResumeAdmissionService) Release(ctx context.Context, claim ResumeClaim)
 	if !ok {
 		return nil
 	}
-	won, err := projection.ReleaseParkedTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
+	won, err := projection.ReleaseTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
 	if err != nil {
 		return err
 	}
@@ -725,8 +725,8 @@ func (s *ResumeAdmissionService) turnAlreadyResumed(ctx context.Context, input R
 	if !record.SubmittedAt.IsZero() {
 		return true
 	}
-	return record.State == subagentbatch.ParkedTurnStateSubmitted ||
-		record.State == subagentbatch.ParkedTurnStateConsumed
+	return record.State == subagentbatch.TurnStateSubmitted ||
+		record.State == subagentbatch.TurnStateConsumed
 }
 
 func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) (*ResumeClaim, error) {
@@ -741,7 +741,7 @@ func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) 
 	if !ok {
 		return nil, nil
 	}
-	row, found, err := projection.GetParkedTurnClaim(ctx, claimKey)
+	row, found, err := projection.GetTurnClaim(ctx, claimKey)
 	if err != nil || !found || row == nil {
 		return nil, err
 	}

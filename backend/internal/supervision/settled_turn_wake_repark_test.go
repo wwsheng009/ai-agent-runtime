@@ -23,7 +23,7 @@ func TestProjectionSettlementWakePerParkEpisode(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = batches.Close() })
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
 
 	teams := stubTeamObligationResolver{"team-1": true}
@@ -54,10 +54,10 @@ func TestProjectionSettlementWakePerParkEpisode(t *testing.T) {
 	require.NotEmpty(t, firstKey)
 
 	// Simulate the first settlement being delivered and the parent resuming.
-	won, err := projection.ClaimParkedTurnResume(ctx, "parent-1", "turn-repark", "claim-a", episodeA)
+	won, err := projection.ClaimTurnResume(ctx, "parent-1", "turn-repark", "claim-a", episodeA)
 	require.NoError(t, err)
 	require.True(t, won)
-	applied, err := projection.MarkParkedTurnSubmitted(ctx, "parent-1", "turn-repark", "claim-a")
+	applied, err := projection.MarkTurnSubmitted(ctx, "parent-1", "turn-repark", "claim-a")
 	require.NoError(t, err)
 	require.True(t, applied)
 	wakes, err = BuildProjectionSettlementWakes(ctx, batches, "parent-1")

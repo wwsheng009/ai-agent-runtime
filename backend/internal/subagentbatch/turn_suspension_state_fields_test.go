@@ -13,7 +13,7 @@ import (
 // longer need a second projection lookup to know parked/claimed/submitted.
 func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	ctx := context.Background()
-	store := openParkedTurnStateStore(t, "suspension-state-fields.db")
+	store := openTurnStateStore(t, "suspension-state-fields.db")
 	now := time.Now().UTC()
 
 	record := &TurnSuspension{
@@ -29,33 +29,33 @@ func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, "sess-fields", "turn-fields")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, ParkedTurnStateParked, loaded.State)
+	require.Equal(t, TurnStateParked, loaded.State)
 	require.Zero(t, loaded.Attempt)
 	require.Empty(t, loaded.ClaimedBy)
 
-	armed, err := store.MarkParkedTurnWakeReady(ctx, "sess-fields", "turn-fields")
+	armed, err := store.MarkTurnWakeReady(ctx, "sess-fields", "turn-fields")
 	require.NoError(t, err)
 	require.True(t, armed)
 
 	claimedAt := now.Add(time.Second)
-	won, err := store.ClaimParkedTurnResume(ctx, "sess-fields", "turn-fields", "claim-a", claimedAt)
+	won, err := store.ClaimTurnResume(ctx, "sess-fields", "turn-fields", "claim-a", claimedAt)
 	require.NoError(t, err)
 	require.True(t, won)
 
 	loaded, found, err = store.GetTurnSuspension(ctx, "sess-fields", "turn-fields")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, ParkedTurnStateClaimed, loaded.State)
+	require.Equal(t, TurnStateClaimed, loaded.State)
 	require.Equal(t, "claim-a", loaded.ClaimedBy)
 	require.False(t, loaded.ClaimedAt.IsZero(), "claimed_at must round-trip")
 
-	submitted, err := store.MarkParkedTurnSubmitted(ctx, "sess-fields", "turn-fields", "claim-a")
+	submitted, err := store.MarkTurnSubmitted(ctx, "sess-fields", "turn-fields", "claim-a")
 	require.NoError(t, err)
 	require.True(t, submitted)
 
 	records, err := store.ListTurnSuspensions(ctx, "sess-fields")
 	require.NoError(t, err)
 	require.Len(t, records, 1)
-	require.Equal(t, ParkedTurnStateSubmitted, records[0].State)
+	require.Equal(t, TurnStateSubmitted, records[0].State)
 	require.False(t, records[0].SubmittedAt.IsZero(), "submitted_at must round-trip")
 }

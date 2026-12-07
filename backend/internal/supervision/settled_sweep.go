@@ -95,11 +95,11 @@ func SweepSettledParkedTurns(ctx context.Context, host SettledSweepHost) (Settle
 // durable obligation ledger. The legacy store-wide scan remains the fallback
 // for stores that do not implement the projection.
 func sweepParkedTurnRecords(ctx context.Context, batches subagentbatch.BatchStore) ([]*subagentbatch.TurnSuspension, error) {
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.TurnStateStore)
 	if !ok {
 		return batches.ListAllTurnSuspensions(ctx)
 	}
-	rows, err := projection.ListParkedTurns(ctx, 0)
+	rows, err := projection.ListTurns(ctx, 0)
 	if err != nil {
 		return nil, err
 	}

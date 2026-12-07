@@ -10,7 +10,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
-func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
+func TestResumeClaimProjectsTurnState(t *testing.T) {
 	ctx := context.Background()
 	raw, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
 		Path: filepath.Join(t.TempDir(), "parked-projection.db"),
@@ -46,7 +46,7 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 	state, found, err := raw.GetTurnSuspension(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateClaimed, state.State)
+	require.Equal(t, subagentbatch.TurnStateClaimed, state.State)
 	require.Equal(t, claim.ClaimKey, state.ClaimedBy)
 	require.False(t, state.ClaimedAt.IsZero())
 
@@ -54,7 +54,7 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 	state, found, err = raw.GetTurnSuspension(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
+	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State)
 	require.False(t, state.SubmittedAt.IsZero())
 
 	_, rewon, err := service.Claim(ctx, ResumeAdmissionResult{
@@ -72,7 +72,7 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 	state, found, err = raw.GetTurnSuspension(ctx, "sess-proj-release", "turn-proj-release")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State)
+	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
 	require.Empty(t, state.ClaimedBy)
 	require.True(t, state.ClaimedAt.IsZero())
 }

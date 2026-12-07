@@ -1368,15 +1368,15 @@ func (h *localChatRuntimeHost) turnEndWakeDrainAllowed(ctx context.Context, root
 	}
 	// Projection-queued settlement has no wake_pending row; an armed or
 	// results-consumed parked turn is still a non-progress drain edge.
-	if projection, ok := h.SubagentBatches.(subagentbatch.ParkedTurnStateStore); ok {
-		rows, listErr := projection.ListParkedTurns(ctx, localTurnEndWakeProbeLimit)
+	if projection, ok := h.SubagentBatches.(subagentbatch.TurnStateStore); ok {
+		rows, listErr := projection.ListTurns(ctx, localTurnEndWakeProbeLimit)
 		if listErr == nil {
 			for _, row := range rows {
 				if strings.TrimSpace(row.RootScopeID) != rootSessionID {
 					continue
 				}
-				if row.State == subagentbatch.ParkedTurnStateWakeReady ||
-					row.State == subagentbatch.ParkedTurnStateConsumed {
+				if row.State == subagentbatch.TurnStateWakeReady ||
+					row.State == subagentbatch.TurnStateConsumed {
 					return true
 				}
 			}

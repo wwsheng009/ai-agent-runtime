@@ -32,14 +32,14 @@ func TestBuildProjectionSettlementWakes(t *testing.T) {
 		TurnID: "turn-proj", EpisodeID: "ep-proj", SessionID: "sess-proj",
 		RootScopeID: "sess-proj", ObligationIDs: []string{"batch-proj"}, ParkedAt: now,
 	}))
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.TurnStateStore)
 	require.True(t, ok)
 
 	wakes, err := BuildProjectionSettlementWakes(ctx, batches, "sess-proj")
 	require.NoError(t, err)
 	require.Empty(t, wakes, "a parked row is not wake-ready yet")
 
-	applied, err := projection.MarkParkedTurnWakeReady(ctx, "sess-proj", "turn-proj")
+	applied, err := projection.MarkTurnWakeReady(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, applied)
 	wakes, err = BuildProjectionSettlementWakes(ctx, batches, "sess-proj")
@@ -51,10 +51,10 @@ func TestBuildProjectionSettlementWakes(t *testing.T) {
 	require.NotEmpty(t, wakes[0].NotifyKey)
 	require.NotEmpty(t, wakes[0].SettlementID)
 
-	won, err := projection.ClaimParkedTurnResume(ctx, "sess-proj", "turn-proj", "claim-proj", now)
+	won, err := projection.ClaimTurnResume(ctx, "sess-proj", "turn-proj", "claim-proj", now)
 	require.NoError(t, err)
 	require.True(t, won)
-	applied, err = projection.MarkParkedTurnSubmitted(ctx, "sess-proj", "turn-proj", "claim-proj")
+	applied, err = projection.MarkTurnSubmitted(ctx, "sess-proj", "turn-proj", "claim-proj")
 	require.NoError(t, err)
 	require.True(t, applied)
 	wakes, err = BuildProjectionSettlementWakes(ctx, batches, "sess-proj")
@@ -140,5 +140,5 @@ func TestReconcileParkedSessionWithTeams(t *testing.T) {
 	state, found, err := batches.GetTurnSuspension(ctx, "parent-1", "turn-team")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State)
+	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
 }
