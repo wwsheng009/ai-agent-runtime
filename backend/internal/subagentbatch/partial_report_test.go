@@ -30,7 +30,7 @@ func TestPartialReportDueHonorsFailureGapAndBudget(t *testing.T) {
 	success := []ObligationView{partialView("batch-a", ObligationSucceeded)}
 	failure := []ObligationView{partialView("batch-a", ObligationFailed)}
 
-	record := &TurnSuspension{State: TurnStateParked, ParkedAt: now.Add(-time.Minute)}
+	record := &TurnSuspension{Status: TurnStatusParked, ParkedAt: now.Add(-time.Minute)}
 	due, reason := PartialReportDue(record, failure, now, cfg)
 	require.True(t, due)
 	require.Equal(t, "failure_immediate", reason)
@@ -40,7 +40,7 @@ func TestPartialReportDueHonorsFailureGapAndBudget(t *testing.T) {
 	require.Equal(t, "first_report", reason)
 
 	reported := &TurnSuspension{
-		State:        TurnStateParked,
+		Status:       TurnStatusParked,
 		ParkedAt:     now.Add(-time.Minute),
 		LastReportAt: now.Add(-10 * time.Second),
 	}

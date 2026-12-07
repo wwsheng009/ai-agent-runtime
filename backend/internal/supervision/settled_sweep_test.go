@@ -46,5 +46,6 @@ func TestSweepParkedTurnRecordsUsesProjection(t *testing.T) {
 	state, found, err := batches.GetTurnSuspension(ctx, "sess-proj-sweep-a", "turn-proj-sweep-a")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateConsumed, state.State)
+	require.Equal(t, subagentbatch.TurnStatusParked, state.Status)
+	require.True(t, state.ResultsConsumed, "consuming results must leave a durable watermark")
 }

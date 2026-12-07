@@ -138,10 +138,10 @@ func TestTurnStateColumnsMigrationBackfillsLegacyRows(t *testing.T) {
 			t.Fatalf("insert legacy row %s: %v", turnID, err)
 		}
 	}
-	insertLegacy("sess-submitted", "turn-submitted", string(TurnStateSubmitted), 4, "owner-sub", nil, 3)
-	insertLegacy("sess-settled", "turn-settled", string(TurnStateSettled), 2, "", nil, 5)
-	insertLegacy("sess-claimed", "turn-claimed", string(TurnStateClaimed), 1, "owner-claim", claimedAt.Format(time.RFC3339Nano), 8)
-	insertLegacy("sess-consumed", "turn-consumed", string(TurnStateConsumed), 6, "", nil, 9)
+	insertLegacy("sess-submitted", "turn-submitted", "submitted", 4, "owner-sub", nil, 3)
+	insertLegacy("sess-settled", "turn-settled", "settled", 2, "", nil, 5)
+	insertLegacy("sess-claimed", "turn-claimed", "claimed", 1, "owner-claim", claimedAt.Format(time.RFC3339Nano), 8)
+	insertLegacy("sess-consumed", "turn-consumed", "consumed", 6, "", nil, 9)
 	if err := legacy.Close(); err != nil {
 		t.Fatalf("close legacy db: %v", err)
 	}

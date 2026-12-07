@@ -2465,6 +2465,7 @@ func TestGetSessionRuntimeStateReturnsDurableParkedTurnSnapshot(t *testing.T) {
 	assert.Equal(t, turnID, payload.ParkedTurn["turn_id"])
 	assert.Equal(t, episodeID, payload.ParkedTurn["episode_id"])
 	assert.Equal(t, float64(2), payload.ParkedTurn["obligation_count"])
+	assert.Equal(t, "parked", payload.ParkedTurn["status"])
 	assert.Equal(t, float64(0), payload.ParkedTurn["epoch"])
 	assert.Equal(t, false, payload.ParkedTurn["results_consumed"])
 	assert.Equal(t, float64(subagentbatch.MaxUnconsumedSettlementRetries), payload.ParkedTurn["attempt"])

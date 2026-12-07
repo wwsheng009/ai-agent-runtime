@@ -41,7 +41,7 @@ func materializeFixture(t *testing.T) (context.Context, subagentbatch.BatchStore
 		EpisodeID:          "ep-mat",
 		SettlementIdentity: stored.SettlementIdentity(),
 		ParkedAt:           stored.ParkedAt,
-		Epoch:    stored.Epoch,
+		Epoch:              stored.Epoch,
 		TotalCount:         2,
 		Terminal:           true,
 		Obligations: []ObligationRef{

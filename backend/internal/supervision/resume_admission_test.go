@@ -672,8 +672,8 @@ func TestResumeAdmissionRecoversStaleProjectionClaim(t *testing.T) {
 	state, found, err := batches.GetTurnSuspension(ctx, "sess-admit", "turn-admit")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State)
-	require.False(t, state.SubmittedAt.IsZero())
+	require.Equal(t, subagentbatch.TurnStatusRunning, state.Status)
+	require.False(t, state.ResumedAt.IsZero())
 }
 
 func TestResumeClaimModelTurnIDPrefersLogicalTurn(t *testing.T) {

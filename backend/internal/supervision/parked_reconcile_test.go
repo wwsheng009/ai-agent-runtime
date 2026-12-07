@@ -63,7 +63,7 @@ func TestReconcileParkedTurn(t *testing.T) {
 	state, found, err := projection.GetTurnSuspension(ctx, "sess-reconcile", "turn-reconcile-settled")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
+	require.Equal(t, subagentbatch.TurnStatusParked, state.Status)
 
 	drained = nil
 	observed = 0
@@ -75,7 +75,7 @@ func TestReconcileParkedTurn(t *testing.T) {
 	state, found, err = projection.GetTurnSuspension(ctx, "sess-reconcile-run", "turn-reconcile-running")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateParked, state.State, "a non-terminal turn stays parked")
+	require.Equal(t, subagentbatch.TurnStatusParked, state.Status, "a non-terminal turn stays parked")
 
 	scheduled, err = ReconcileParkedTurn(ctx, host, nil)
 	require.NoError(t, err)

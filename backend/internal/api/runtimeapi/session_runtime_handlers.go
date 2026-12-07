@@ -590,12 +590,25 @@ func (h *Handler) runtimeParkedTurnPayloadFromRecord(state *chat.RuntimeState, r
 		"session_id":        strings.TrimSpace(record.SessionID),
 		"turn_id":           strings.TrimSpace(record.TurnID),
 		"episode_id":        strings.TrimSpace(record.EpisodeID),
+		"status":            string(record.Status),
 		"obligation_count":  len(record.ObligationIDs),
 		"epoch":             record.Epoch,
-		"results_consumed":  record.ResultsConsumed,
 		"attempt":           record.Attempt,
 		"attempt_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
 		"attempt_exhausted": record.ResultsRetryExhausted(),
+		"results_consumed":  record.ResultsConsumed,
+	}
+	if owner := strings.TrimSpace(record.LeaseOwner); owner != "" {
+		payload["lease_owner"] = owner
+	}
+	if !record.LeaseUntil.IsZero() {
+		payload["lease_until"] = record.LeaseUntil.UTC().Format(time.RFC3339Nano)
+	}
+	if !record.ResumedAt.IsZero() {
+		payload["resumed_at"] = record.ResumedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !record.CompletedAt.IsZero() {
+		payload["completed_at"] = record.CompletedAt.UTC().Format(time.RFC3339Nano)
 	}
 	if payload["session_id"] == "" && state != nil {
 		payload["session_id"] = strings.TrimSpace(state.SessionID)

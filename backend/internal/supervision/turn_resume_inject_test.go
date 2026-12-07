@@ -39,7 +39,7 @@ func TestNudgeInjectsSettlementDirectly(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateSubmitted, loaded.State)
+	require.Equal(t, subagentbatch.TurnStatusRunning, loaded.Status)
 }
 
 func TestNudgeInjectsPartialAndAdvancesWatermark(t *testing.T) {
@@ -95,5 +95,5 @@ func TestNudgeInjectErrorLeavesTurnParked(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, loaded.State, "a failed injection must stay retryable")
+	require.Equal(t, subagentbatch.TurnStatusParked, loaded.Status, "a failed injection must stay retryable")
 }

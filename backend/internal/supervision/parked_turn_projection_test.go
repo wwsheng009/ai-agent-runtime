@@ -46,16 +46,16 @@ func TestResumeClaimProjectsTurnState(t *testing.T) {
 	state, found, err := raw.GetTurnSuspension(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateClaimed, state.State)
-	require.Equal(t, claim.ClaimKey, state.ClaimedBy)
-	require.False(t, state.ClaimedAt.IsZero())
+	require.Equal(t, subagentbatch.TurnStatusDelivering, state.Status)
+	require.Equal(t, claim.ClaimKey, state.LeaseOwner)
+	require.False(t, state.LeaseUntil.IsZero())
 
 	require.NoError(t, service.MarkSubmitted(ctx, claim, "model-turn-proj"))
 	state, found, err = raw.GetTurnSuspension(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateSubmitted, state.State)
-	require.False(t, state.SubmittedAt.IsZero())
+	require.Equal(t, subagentbatch.TurnStatusRunning, state.Status)
+	require.False(t, state.ResumedAt.IsZero())
 
 	_, rewon, err := service.Claim(ctx, ResumeAdmissionResult{
 		Decision: ResumeSameParkedTurn,
@@ -72,7 +72,7 @@ func TestResumeClaimProjectsTurnState(t *testing.T) {
 	state, found, err = raw.GetTurnSuspension(ctx, "sess-proj-release", "turn-proj-release")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State)
-	require.Empty(t, state.ClaimedBy)
-	require.True(t, state.ClaimedAt.IsZero())
+	require.Equal(t, subagentbatch.TurnStatusParked, state.Status)
+	require.Empty(t, state.LeaseOwner)
+	require.True(t, state.LeaseUntil.IsZero())
 }

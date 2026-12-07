@@ -174,11 +174,11 @@ func TestAPIBatchLifecycleProjector_CompletedBatchSchedulesSettledWake(t *testin
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Contains(t,
-		[]subagentbatch.TurnState{
-			subagentbatch.TurnStateWakeReady,
-			subagentbatch.TurnStateConsumed,
+		[]subagentbatch.TurnStatus{
+			subagentbatch.TurnStatusParked,
+			subagentbatch.TurnStatusRunning,
 		},
-		state.State,
+		state.Status,
 		"成功批次也必须留下可投递的结算投影")
 
 	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{

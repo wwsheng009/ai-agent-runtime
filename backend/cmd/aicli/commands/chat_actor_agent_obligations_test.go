@@ -545,7 +545,7 @@ func TestLocalSubagentBatchProjectorSchedulesSettledWake(t *testing.T) {
 	state, found, err := host.SubagentBatches.GetTurnSuspension(ctx, "root-session", "turn-settled-batch")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, state.State,
+	require.Equal(t, subagentbatch.TurnStatusParked, state.Status,
 		"成功批次也必须为已结清的挂起 turn 置 wake_ready")
 	require.Equal(t, 0, deliveries.count(), "父会话在跑：结算 wake 保持 durable")
 

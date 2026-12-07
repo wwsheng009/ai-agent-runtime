@@ -29,9 +29,9 @@ func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, "sess-fields", "turn-fields")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, TurnStateParked, loaded.State)
+	require.Equal(t, TurnStatusParked, loaded.Status)
 	require.Zero(t, loaded.Attempt)
-	require.Empty(t, loaded.ClaimedBy)
+	require.Empty(t, loaded.LeaseOwner)
 
 	armed, err := store.MarkTurnWakeReady(ctx, "sess-fields", "turn-fields")
 	require.NoError(t, err)
@@ -45,9 +45,9 @@ func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	loaded, found, err = store.GetTurnSuspension(ctx, "sess-fields", "turn-fields")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, TurnStateClaimed, loaded.State)
-	require.Equal(t, "claim-a", loaded.ClaimedBy)
-	require.False(t, loaded.ClaimedAt.IsZero(), "claimed_at must round-trip")
+	require.Equal(t, TurnStatusDelivering, loaded.Status)
+	require.Equal(t, "claim-a", loaded.LeaseOwner)
+	require.False(t, loaded.LeaseUntil.IsZero(), "claimed_at must round-trip")
 
 	submitted, err := store.MarkTurnSubmitted(ctx, "sess-fields", "turn-fields", "claim-a")
 	require.NoError(t, err)
@@ -56,6 +56,6 @@ func TestTurnSuspensionCarriesStateMachineFields(t *testing.T) {
 	records, err := store.ListTurnSuspensions(ctx, "sess-fields")
 	require.NoError(t, err)
 	require.Len(t, records, 1)
-	require.Equal(t, TurnStateSubmitted, records[0].State)
-	require.False(t, records[0].SubmittedAt.IsZero(), "submitted_at must round-trip")
+	require.Equal(t, TurnStatusRunning, records[0].Status)
+	require.False(t, records[0].ResumedAt.IsZero(), "submitted_at must round-trip")
 }

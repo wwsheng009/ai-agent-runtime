@@ -35,7 +35,7 @@ func TestNudgeArmsSettlementWhenAllTerminal(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, loaded.State)
+	require.Equal(t, subagentbatch.TurnStatusParked, loaded.Status)
 }
 
 func TestNudgeReportsPartialWhenStillRunning(t *testing.T) {

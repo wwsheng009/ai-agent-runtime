@@ -267,7 +267,7 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, nil
 	}
 
-	if record.State == subagentbatch.TurnStateSubmitted {
+	if record.Status == subagentbatch.TurnStatusRunning {
 		result.Settled = true
 		return result, nil
 	}
@@ -315,8 +315,7 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	if !armed {
 		// A previous sweep already armed the row; draining still delivers it.
 		if current, found, getErr := s.Host.Batches.GetTurnSuspension(ctx, record.SessionID, record.TurnID); getErr == nil &&
-			found && current != nil && (current.State == subagentbatch.TurnStateWakeReady ||
-			current.State == subagentbatch.TurnStateConsumed) {
+			found && current != nil && current.Status == subagentbatch.TurnStatusParked {
 			result.Armed = true
 		}
 	}

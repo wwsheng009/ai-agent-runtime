@@ -85,19 +85,18 @@ type TurnSuspension struct {
 	// Version is the optimistic-concurrency token read from the durable row and
 	// carried into ParkTurnSuspensionVersioned. Zero means "expect no row".
 	Version int64 `json:"version,omitempty"`
-	// State is the durable parked-turn state machine value. It lives on this
-	// row (migration v9); readers must not keep a second projection.
-	State TurnState `json:"state,omitempty"`
+	// Status is the durable status of this suspension.
+	Status TurnStatus `json:"status,omitempty"`
 	// NextAttemptAt schedules a retry; zero means no scheduled attempt.
 	NextAttemptAt time.Time `json:"next_attempt_at,omitempty"`
-	// ClaimedBy is the current resume claim key.
-	ClaimedBy string `json:"claimed_by,omitempty"`
-	// ClaimedAt is when the current claim was taken.
-	ClaimedAt time.Time `json:"claimed_at,omitempty"`
-	// SubmittedAt is when the resume was proven started.
-	SubmittedAt time.Time `json:"submitted_at,omitempty"`
-	// ConsumedAt is when the parent consumed the settled results.
-	ConsumedAt time.Time `json:"consumed_at,omitempty"`
+	// LeaseOwner holds the resume lease for a delivering status.
+	LeaseOwner string `json:"lease_owner,omitempty"`
+	// LeaseUntil is the deadline of the current delivery lease.
+	LeaseUntil time.Time `json:"lease_until,omitempty"`
+	// ResumedAt is when the resume was proven started.
+	ResumedAt time.Time `json:"resumed_at,omitempty"`
+	// CompletedAt is when the turn completed.
+	CompletedAt time.Time `json:"completed_at,omitempty"`
 	// ReportSeq counts delivered partial-completion reports for this park
 	// episode; it is part of the delivery dedup key.
 	ReportSeq int `json:"report_seq,omitempty"`
@@ -113,6 +112,9 @@ type TurnSuspension struct {
 // been consumed by the parent. A value of 3 leaves room for a transient model
 // miss while still stopping a wake loop.
 const MaxUnconsumedSettlementRetries = 3
+
+// TurnResumeLeaseWindow is the delivery lease granted to one resume claim.
+const TurnResumeLeaseWindow = 30 * time.Second
 
 // ResultsRetryExhausted reports whether automatic resume has spent its bounded
 // budget while result-bearing child output is still unread. The record stays

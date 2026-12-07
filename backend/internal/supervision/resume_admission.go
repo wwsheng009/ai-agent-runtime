@@ -475,6 +475,11 @@ func (s *ResumeAdmissionService) Evaluate(ctx context.Context, in ResumeAdmissio
 		return result, nil
 	}
 	result.ClaimKey = DeriveResumeClaimKey(in.ParentSessionID, in.ParentTurnID, in.ParentEpisodeID, in.SettlementCohortID, in.SettlementID)
+	if s.turnAlreadyResumed(ctx, in) {
+		result.Decision = NotifyOnly
+		result.Reason = "settlement_already_submitted"
+		return result, nil
+	}
 	claim, claimErr := s.getClaim(ctx, result.ClaimKey)
 	if claimErr != nil {
 		result.Decision = RetryAdmission
@@ -722,11 +727,10 @@ func (s *ResumeAdmissionService) turnAlreadyResumed(ctx context.Context, input R
 	if err != nil || !found || record == nil {
 		return false
 	}
-	if !record.SubmittedAt.IsZero() {
+	if !record.ResumedAt.IsZero() {
 		return true
 	}
-	return record.State == subagentbatch.TurnStateSubmitted ||
-		record.State == subagentbatch.TurnStateConsumed
+	return record.Status == subagentbatch.TurnStatusRunning
 }
 
 func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) (*ResumeClaim, error) {
@@ -746,7 +750,7 @@ func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) 
 		return nil, err
 	}
 	state := ResumeClaimStateClaimed
-	if !row.SubmittedAt.IsZero() {
+	if !row.ResumedAt.IsZero() {
 		state = ResumeClaimStateSubmitted
 	}
 	claim := &ResumeClaim{
@@ -756,12 +760,12 @@ func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) 
 		ParentTurnID:    row.TurnID,
 		ParentEpisodeID: row.EpisodeID,
 		State:           state,
-		ClaimedAt:       row.ClaimedAt,
+		ClaimedAt:       row.LeaseUntil,
 		DeliveryAttempt: row.Attempt,
 		Version:         1,
 	}
-	if !row.SubmittedAt.IsZero() {
-		submittedAt := row.SubmittedAt
+	if !row.ResumedAt.IsZero() {
+		submittedAt := row.ResumedAt
 		claim.SubmittedAt = &submittedAt
 	}
 	return claim, nil

@@ -92,7 +92,7 @@ func TestRecoverExpiredReturnsStaleClaimToWakeReady(t *testing.T) {
 	loaded, found, err := store.GetTurnSuspension(ctx, "sess-recover", "turn-recover")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStateWakeReady, loaded.State)
+	require.Equal(t, subagentbatch.TurnStatusParked, loaded.Status)
 
 	recovered, err = service.RecoverExpired(ctx, now.Add(-5*time.Minute), 10)
 	require.NoError(t, err)

@@ -530,17 +530,17 @@ func resumeAdmissionFromSuspensions(ctx context.Context, source TurnSuspensionMe
 			continue
 		}
 		attempts += row.Attempt
-		switch row.State {
-		case subagentbatch.TurnStateParked, subagentbatch.TurnStateWakeReady:
+		switch row.Status {
+		case subagentbatch.TurnStatusParked:
 			metrics.ParkedCount++
-		case subagentbatch.TurnStateClaimed, subagentbatch.TurnStateSubmitted:
+		case subagentbatch.TurnStatusDelivering, subagentbatch.TurnStatusRunning:
 			metrics.InFlightCount++
-			if row.State == subagentbatch.TurnStateClaimed {
+			if row.Status == subagentbatch.TurnStatusDelivering {
 				metrics.Claimed++
 			} else {
 				metrics.Submitted++
 			}
-			if !row.ClaimedAt.IsZero() && now.Sub(row.ClaimedAt) > TurnResumeLeaseWindow {
+			if !row.LeaseUntil.IsZero() && now.After(row.LeaseUntil) {
 				metrics.ExpiredLeaseCount++
 			}
 		}
