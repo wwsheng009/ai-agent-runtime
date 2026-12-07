@@ -140,7 +140,7 @@ func TestConvergeRunAlerts_LeavesForeignSubjectsAlone(t *testing.T) {
 
 	project := func(rootScope, runID, eventType string, resolution ResolutionState) Notification {
 		t.Helper()
-		n, err := ProjectLifecycle(ctx, store, nil, LifecycleProjection{
+		n, err := ProjectLifecycle(ctx, store, LifecycleProjection{
 			RootScopeID:           rootScope,
 			TargetParentSessionID: "parent-session",
 			SubjectKind:           SubjectAgentRun,
@@ -187,7 +187,7 @@ func TestConvergeRunAlerts_RetriesStaleVersion(t *testing.T) {
 	ctx := context.Background()
 	inner := testExecutionRunStore(t, "converge-cas")
 	now := time.Now().UTC()
-	alert, err := ProjectLifecycle(ctx, inner, nil, LifecycleProjection{
+	alert, err := ProjectLifecycle(ctx, inner, LifecycleProjection{
 		RootScopeID:           "root-session",
 		TargetParentSessionID: "parent-session",
 		SubjectKind:           SubjectAgentRun,
@@ -215,7 +215,7 @@ func TestConvergeRunAlerts_RetriesStaleVersion(t *testing.T) {
 func TestMarkDigestItemDelivered_ThrottlesRepeatWrites(t *testing.T) {
 	ctx := context.Background()
 	store := testExecutionRunStore(t, "delivery-throttle")
-	notification, err := ProjectLifecycle(ctx, store, nil, LifecycleProjection{
+	notification, err := ProjectLifecycle(ctx, store, LifecycleProjection{
 		RootScopeID:           "root-session",
 		TargetParentSessionID: "parent-session",
 		SubjectKind:           SubjectAgentSession,

@@ -48,7 +48,7 @@ func (h *Handler) projectBackgroundJobTerminal(parent context.Context, event bac
 	command, observed := h.backgroundJobDigestInfo(ctx, jobID)
 	origin := h.backgroundJobOrigin(ctx, jobID)
 	rootScopeID := h.backgroundJobRootScope(ctx, sessionID)
-	_, err := supervision.ProjectBackgroundJobTerminalWithDelivery(ctx, store, h.getSupervisionWakeScheduler(),
+	_, err := supervision.ProjectBackgroundJobTerminalWithDelivery(ctx, store,
 		supervision.BackgroundJobTerminalInputFromEvent(
 			event, sessionID, rootScopeID, command, observed, origin), h.deliverCriticalLifecycle)
 	if err != nil || observed {
@@ -90,7 +90,7 @@ func (h *Handler) projectBackgroundJobMonitor(parent context.Context, event back
 	command, _ := h.backgroundJobDigestInfo(ctx, jobID)
 	origin := h.backgroundJobOrigin(ctx, jobID)
 	rootScopeID := h.backgroundJobRootScope(ctx, sessionID)
-	_, err := supervision.ProjectBackgroundJobMonitorWithDelivery(ctx, store, h.getSupervisionWakeScheduler(),
+	_, err := supervision.ProjectBackgroundJobMonitorWithDelivery(ctx, store,
 		supervision.BackgroundJobMonitorInputFromEvent(event, sessionID, rootScopeID, command, origin), h.deliverCriticalLifecycle)
 	if err != nil {
 		return

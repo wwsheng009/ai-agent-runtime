@@ -98,7 +98,7 @@ func TestRemoteToolMetadataKindWins(t *testing.T) {
 		MCPName:        "prod",
 		ExecutionScope: "remote",
 		Metadata: map[string]interface{}{
-			"mcp_raw_tool_name":   "view",
+			"mcp_raw_tool_name":             "view",
 			runtimetype.ToolMetadataKindKey: runtimetype.ToolKindEdit,
 		},
 	}

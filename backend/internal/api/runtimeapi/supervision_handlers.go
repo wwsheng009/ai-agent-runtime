@@ -76,22 +76,6 @@ func (h *Handler) supervisionTuning() supervision.Config {
 	return cfg.WithDefaults()
 }
 
-// SetSupervisionWakeScheduler sets the wake scheduler.
-func (h *Handler) SetSupervisionWakeScheduler(scheduler *supervision.WakeScheduler) {
-	if h == nil {
-		return
-	}
-	h.supervisionStoreMu.Lock()
-	h.supervisionWakes = scheduler
-	h.supervisionStoreMu.Unlock()
-	if scheduler != nil {
-		// G2：scheduler 可能晚于 batch store 到达（runtime-server 是先 store 后
-		// scheduler），这里补一次接线，保证 resume 上下文有账本/进度投影。
-		h.wireSupervisionSources()
-		h.bindSupervisionTurnEndConsumer()
-	}
-}
-
 // bindSupervisionTurnEndConsumer subscribes parent session turn-end events
 // once so wakes accumulated while a parent was busy are drained as soon as
 // the parent becomes idle again (doc 6.5 rule 2 closure). It reacts to any
@@ -100,7 +84,7 @@ func (h *Handler) SetSupervisionWakeScheduler(scheduler *supervision.WakeSchedul
 //
 // 2026-09-22 调整（docs/plan/supervision-manual-audit-plan-20260922.md）：该
 // 自动核查默认关闭（supervision.turn_end_check，nil/false 等价）。开关在事件
-// 回调里判定而不是订阅时判定，因为 SetSupervisionWakeScheduler 先于
+// 回调里判定而不是订阅时判定，因为控制面装配先于
 // SetSupervisionConfig 调用（cmd/runtime-server/main.go），订阅时配置尚未到达。
 // 关闭时 turn 结束不产生任何 drain/self-check；积压 wake 由下一次自然 turn 的
 // preflight digest 被动注入，或经 POST /supervision/wake/drain 显式投递。
@@ -189,16 +173,6 @@ func (h *Handler) getSupervisionActionService() *supervision.ActionService {
 	service := h.supervisionActions
 	h.supervisionStoreMu.RUnlock()
 	return service
-}
-
-func (h *Handler) getSupervisionWakeScheduler() *supervision.WakeScheduler {
-	if h == nil {
-		return nil
-	}
-	h.supervisionStoreMu.RLock()
-	scheduler := h.supervisionWakes
-	h.supervisionStoreMu.RUnlock()
-	return scheduler
 }
 
 // supervisionWakeBudgetStates projects the auto-wake budget (plan P1-6) of the

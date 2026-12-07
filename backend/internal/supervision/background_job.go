@@ -124,11 +124,11 @@ type BackgroundJobTerminalInput struct {
 //     event_type, so a replayed event updates the same row and keeps its seq;
 //   - ObligationID+EventKind+EventSeq feed DeriveNotifyKey, making a replayed
 //     wake a no-op via the delivery ledger.
-func ProjectBackgroundJobTerminal(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobTerminalInput) (Notification, error) {
-	return ProjectBackgroundJobTerminalWithDelivery(ctx, store, wakes, in, nil)
+func ProjectBackgroundJobTerminal(ctx context.Context, store Store, in BackgroundJobTerminalInput) (Notification, error) {
+	return ProjectBackgroundJobTerminalWithDelivery(ctx, store, in, nil)
 }
 
-func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobTerminalInput, deliver LifecycleCriticalDelivery) (Notification, error) {
+func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, in BackgroundJobTerminalInput, deliver LifecycleCriticalDelivery) (Notification, error) {
 	in.RootScopeID = strings.TrimSpace(in.RootScopeID)
 	in.TargetParentSessionID = strings.TrimSpace(in.TargetParentSessionID)
 	in.JobID = strings.TrimSpace(in.JobID)
@@ -172,7 +172,7 @@ func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, 
 	if err != nil {
 		return Notification{}, fmt.Errorf("supervision: persist background job projection: %w", err)
 	}
-	if wakes == nil || strings.TrimSpace(notification.NotificationID) == "" {
+	if deliver == nil || strings.TrimSpace(notification.NotificationID) == "" {
 		return notification, nil
 	}
 	if in.Observed {
@@ -206,7 +206,6 @@ func ProjectBackgroundJobTerminalWithDelivery(ctx context.Context, store Store, 
 		// retries it instead of creating a wake row.
 		return notification, nil
 	}
-	_ = req
 	return notification, nil
 }
 

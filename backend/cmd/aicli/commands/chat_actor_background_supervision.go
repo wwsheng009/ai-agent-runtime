@@ -96,7 +96,7 @@ func (h *localChatRuntimeHost) projectLocalBackgroundJobTerminal(event backgroun
 		}
 	}
 	rootScopeID := h.localBackgroundJobRootScope(sessionID)
-	_, err := supervision.ProjectBackgroundJobTerminal(ctx, h.Supervision.Store, h.Supervision.Wakes,
+	_, err := supervision.ProjectBackgroundJobTerminal(ctx, h.Supervision.Store,
 		supervision.BackgroundJobTerminalInputFromEvent(
 			event, sessionID, rootScopeID, command, observed, origin))
 	if err != nil {
@@ -132,7 +132,7 @@ func (h *localChatRuntimeHost) projectLocalBackgroundJobMonitor(event background
 		}
 	}
 	rootScopeID := h.localBackgroundJobRootScope(sessionID)
-	_, err := supervision.ProjectBackgroundJobMonitor(ctx, h.Supervision.Store, h.Supervision.Wakes,
+	_, err := supervision.ProjectBackgroundJobMonitor(ctx, h.Supervision.Store,
 		supervision.BackgroundJobMonitorInputFromEvent(event, sessionID, rootScopeID, command, origin))
 	if err != nil {
 		// 投影失败不改变 job 状态；下一次 turn 的 preflight 仍能读到 job store。

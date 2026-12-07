@@ -105,7 +105,7 @@ func TestFormatBackgroundJobTerminalReason_RedactsCredentials(t *testing.T) {
 func TestProjectBackgroundJobTerminal_ZeroEpochStaysIdempotent(t *testing.T) {
 	store := newTestStore(t, "background-job-zero-epoch")
 	ctx := context.Background()
-	notification, err := ProjectBackgroundJobTerminal(ctx, store, nil, BackgroundJobTerminalInput{
+	notification, err := ProjectBackgroundJobTerminal(ctx, store, BackgroundJobTerminalInput{
 		RootScopeID:           "root-1",
 		TargetParentSessionID: "parent-1",
 		JobID:                 "job-1",

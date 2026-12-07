@@ -1516,7 +1516,6 @@ func (teammateSessionAllocatorStub) DispatchTeamMailboxMessage(ctx context.Conte
 	return nil
 }
 
-
 type teammateProjectorStub struct {
 	calls []teammateProjectorCall
 }

@@ -1475,7 +1475,6 @@ func newRuntimeServerApp(ctx context.Context, cfg *config.Config, configPath str
 	}
 	handler.SetSupervisionStore(supervisionPlane.Store)
 	handler.SetSupervisionActionService(supervisionPlane.Actions)
-	handler.SetSupervisionWakeScheduler(supervisionPlane.Wakes)
 	handler.SetSupervisionDescendantProvider(supervisionPlane.Provider)
 	// Same tuning knobs the CLI host reads (digest/snapshot budgets), so the
 	// two hosts cannot drift on injection size defaults (plan §9).

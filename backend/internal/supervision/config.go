@@ -44,9 +44,7 @@ type Config struct {
 	SnapshotMaxItems int `json:"snapshot_max_items,omitempty" yaml:"snapshot_max_items,omitempty"`
 	// ActionTTL 是 pending action 的存活时间；超时后由扫描标记 failed。
 	// 0 使用默认 24h。
-	ActionTTL time.Duration `json:"action_ttl,omitempty" yaml:"action_ttl,omitempty"`
-	// WakeRateWindow 与 WakeMaxAutoWake 传给 WakeScheduler（doc 6.5 规则 4）。
-	// 0 分别使用默认 1h 与 5。
+	ActionTTL       time.Duration `json:"action_ttl,omitempty" yaml:"action_ttl,omitempty"`
 	WakeRateWindow  time.Duration `json:"wake_rate_window,omitempty" yaml:"wake_rate_window,omitempty"`
 	WakeMaxAutoWake int           `json:"wake_max_auto_wake,omitempty" yaml:"wake_max_auto_wake,omitempty"`
 	// WakeMaxApprovalWake 是 approval 类别的独立窗口上限（P1-6 方案 1）。
@@ -386,16 +384,4 @@ func (c Config) AutoExtendHealthyEnabled() bool {
 		return true
 	}
 	return *c.AutoExtendHealthy
-}
-
-// WakeSchedulerConfig 导出给装配层使用的 wake 调参。
-func (c Config) WakeSchedulerConfig() WakeSchedulerConfig {
-	cfg := c.WithDefaults()
-	return WakeSchedulerConfig{
-		RateWindow:               cfg.WakeRateWindow,
-		MaxAutoWakePerWindow:     cfg.WakeMaxAutoWake,
-		MaxApprovalWakePerWindow: cfg.WakeMaxApprovalWake,
-		MaxProgressWakePerWindow: cfg.WakeMaxProgressWake,
-		BudgetMode:               WakeBudgetMode(cfg.WakeBudgetMode),
-	}
 }

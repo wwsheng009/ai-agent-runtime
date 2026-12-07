@@ -52,11 +52,11 @@ type LifecycleProjection struct {
 // result keeps the legacy schedule path as the fallback.
 type LifecycleCriticalDelivery func(ctx context.Context, notification Notification, req WakeRequest) (bool, error)
 
-func ProjectLifecycle(ctx context.Context, store Store, wakes *WakeScheduler, event LifecycleProjection) (Notification, error) {
-	return ProjectLifecycleWithCriticalDelivery(ctx, store, wakes, event, nil)
+func ProjectLifecycle(ctx context.Context, store Store, event LifecycleProjection) (Notification, error) {
+	return ProjectLifecycleWithCriticalDelivery(ctx, store, event, nil)
 }
 
-func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, wakes *WakeScheduler, event LifecycleProjection, deliver LifecycleCriticalDelivery) (Notification, error) {
+func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, event LifecycleProjection, deliver LifecycleCriticalDelivery) (Notification, error) {
 	if store == nil {
 		return Notification{}, fmt.Errorf("supervision store is required")
 	}
@@ -113,7 +113,7 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, wake
 	// acknowledgement/action in UpsertNotification; scheduling solely from
 	// severity+resolution would otherwise wake the parent again on every
 	// restart even though the durable decision is already complete.
-	if wakes != nil && LifecycleWakeScheduled(notification) {
+	if deliver != nil && LifecycleWakeScheduled(notification) {
 		req := WakeRequest{
 			RootScopeID:           notification.RootScopeID,
 			TargetParentSessionID: notification.TargetParentSessionID,
@@ -147,7 +147,6 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, wake
 			// that is not ready yet must not persist a wake row.
 			return notification, nil
 		}
-		_ = req
 	}
 	return notification, nil
 }
@@ -180,8 +179,8 @@ type AgentCompletionIdentity struct {
 // durable parent lifecycle inbox. Successful completions are retained as
 // resolved lifecycle records so snapshot/digest cursors remain complete but
 // they never demand a supervision decision.
-func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string) (Notification, error) {
-	return ProjectAgentCompletionWithIdentity(ctx, store, wakes, rootScopeID, parentSessionID, childSessionID, status, sourceEventType, AgentCompletionIdentity{})
+func ProjectAgentCompletion(ctx context.Context, store Store, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string) (Notification, error) {
+	return ProjectAgentCompletionWithIdentity(ctx, store, rootScopeID, parentSessionID, childSessionID, status, sourceEventType, AgentCompletionIdentity{})
 }
 
 // ProjectAgentCompletionWithIdentity is the identity-aware form used by hosts
@@ -190,13 +189,13 @@ func ProjectAgentCompletion(ctx context.Context, store Store, wakes *WakeSchedul
 // makes repeated child-session runs distinct; ParentTurnID/ParentEpisodeID let
 // admission route the wake directly instead of scanning all suspensions by
 // child id.
-func ProjectAgentCompletionWithIdentity(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity) (Notification, error) {
-	return ProjectAgentCompletionWithIdentityAndDelivery(ctx, store, wakes, rootScopeID, parentSessionID, childSessionID, status, sourceEventType, identity, nil)
+func ProjectAgentCompletionWithIdentity(ctx context.Context, store Store, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity) (Notification, error) {
+	return ProjectAgentCompletionWithIdentityAndDelivery(ctx, store, rootScopeID, parentSessionID, childSessionID, status, sourceEventType, identity, nil)
 }
 
 // ProjectAgentCompletionWithIdentityAndDelivery is the direct-delivery form of
 // ProjectAgentCompletionWithIdentity.
-func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store Store, wakes *WakeScheduler, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity, deliver LifecycleCriticalDelivery) (Notification, error) {
+func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store Store, rootScopeID, parentSessionID, childSessionID, status, sourceEventType string, identity AgentCompletionIdentity, deliver LifecycleCriticalDelivery) (Notification, error) {
 	status = strings.ToLower(strings.TrimSpace(status))
 	sourceEventType = strings.TrimSpace(sourceEventType)
 	if sourceEventType == "" {
@@ -233,7 +232,7 @@ func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store St
 	if terminalID := strings.TrimSpace(identity.TerminalEventID); terminalID != "" {
 		terminalVersion = lifecycleVersion(status + "|" + terminalID)
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, store, wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, store, LifecycleProjection{
 		RootScopeID:           rootScopeID,
 		TargetParentSessionID: parentSessionID,
 		SubjectKind:           SubjectAgentSession,
@@ -283,7 +282,7 @@ func ProjectAgentSessionRunning(
 		strings.TrimSpace(identity.ParentEpisodeID),
 		eventID,
 	}, "|")
-	return ProjectLifecycle(ctx, store, nil, LifecycleProjection{
+	return ProjectLifecycle(ctx, store, LifecycleProjection{
 		RootScopeID:           rootScopeID,
 		TargetParentSessionID: parentSessionID,
 		SubjectKind:           SubjectAgentSession,

@@ -180,6 +180,7 @@ func TestSyncImportedWeChatState(t *testing.T) {
 		t.Fatalf("fetch context tokens = %q err=%v", raw, err)
 	}
 }
+
 // TestWeChatSyncEligibleOnlyForOutboundCopies 锁定节点 token 同步的适用范围：
 // 只有「只出站副本」才需要从源节点同步 context_token；「网关自持」的 token 由
 // 本机轮询产出，若仍同步就会被节点（离线时为空的）旧值覆盖 —— 这正是「网关

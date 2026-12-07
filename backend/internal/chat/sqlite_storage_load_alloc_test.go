@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 	"github.com/stretchr/testify/require"
+	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 // TestLoadPromptMessagesRawBytesKeepsEachMessageDistinct 锁定 sql.RawBytes 的

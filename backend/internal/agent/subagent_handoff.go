@@ -201,7 +201,7 @@ func DecodeHandoff(raw map[string]interface{}, expectedStatus HandoffStatus, max
 }
 
 // decodeHandoffStringList 宽进严出地读取字符串数组：nil 空接口视为空数组
-//（JSON null / 缺省），非 []string 形态一律拒绝。
+// （JSON null / 缺省），非 []string 形态一律拒绝。
 func decodeHandoffStringList(value interface{}) ([]string, bool) {
 	if value == nil {
 		return []string{}, true

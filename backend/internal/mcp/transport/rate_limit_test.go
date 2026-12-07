@@ -26,10 +26,10 @@ func TestParseRetryAfterBoundedAndLenient(t *testing.T) {
 		{"0.25", 250 * time.Millisecond},
 		{"3", 3 * time.Second},
 		{"5", 5 * time.Second},
-		{"3600", maxRateLimitWait},   // clamped, not obeyed
-		{"-1", 0},                    // negative: no wait
-		{"0", 0},                     // zero: no wait
-		{"abc", 0},                   // malformed
+		{"3600", maxRateLimitWait},           // clamped, not obeyed
+		{"-1", 0},                            // negative: no wait
+		{"0", 0},                             // zero: no wait
+		{"abc", 0},                           // malformed
 		{"Wed, 21 Oct 2026 07:28:00 GMT", 0}, // HTTP-date: not guessed at
 	}
 	for _, tc := range cases {

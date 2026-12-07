@@ -1,6 +1,6 @@
 // 宿主身份（docs/bots/09 §7.5 节点身份，2026-10-14 P2 切片 A）：
 //
-// 	HostID   = "<kind>" 或 "<kind>:<instance>"——实例唯一（归属账本 owners 的
+//	HostID   = "<kind>" 或 "<kind>:<instance>"——实例唯一（归属账本 owners 的
 //	           Owner 值、P2 NodeID 亲和的判定键）。
 //	HostKind = 宿主种类（aicli | runtime-server | gateway）——与
 //	           policy.runtime_owner 的词表对齐（用户配置的是"哪种宿主可认领"，

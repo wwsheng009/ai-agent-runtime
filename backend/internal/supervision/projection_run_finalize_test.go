@@ -41,7 +41,7 @@ func TestProjectAgentCompletionFinalizesChildRun(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, created)
 
-			notification, err := ProjectAgentCompletion(ctx, store, nil, "root-1", "parent-1", run.SessionID, tc.childState, "session_end")
+			notification, err := ProjectAgentCompletion(ctx, store, "root-1", "parent-1", run.SessionID, tc.childState, "session_end")
 			require.NoError(t, err)
 			require.Equal(t, tc.wantEvent, notification.EventType)
 
@@ -70,7 +70,7 @@ func TestProjectAgentCompletionKeepsTerminalRun(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	_, err = ProjectAgentCompletion(ctx, store, nil, "root-1", "parent-1", run.SessionID, "idle", "session_end")
+	_, err = ProjectAgentCompletion(ctx, store, "root-1", "parent-1", run.SessionID, "idle", "session_end")
 	require.NoError(t, err)
 
 	got, err := store.GetExecutionRun(ctx, run.RunID)

@@ -175,8 +175,8 @@ func TestSelfModeStillSpawnsAndLocks(t *testing.T) {
 	// 没有这条，单实例改造可能把"只有 knowledge.lsp 打开"的配置弄坏。
 	recorder := &recordingDial{}
 	manager := NewManager(Options{
-		Root:           t.TempDir(),
-		Spec:           baselsp.ServerSpec{Name: "gopls", Command: "gopls", Extensions: []string{".go"}},
+		Root: t.TempDir(),
+		Spec: baselsp.ServerSpec{Name: "gopls", Command: "gopls", Extensions: []string{".go"}},
 		Dial: func(context.Context, baselsp.ServerSpec, string, baselsp.Logger) (*baselsp.DialResult, error) {
 			recorder.calls++
 			return newFakeServer(t).dial()(context.Background(), baselsp.ServerSpec{}, "", nil)

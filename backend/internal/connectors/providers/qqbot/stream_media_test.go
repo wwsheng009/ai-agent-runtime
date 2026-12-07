@@ -36,7 +36,7 @@ func TestStreamFinalParsesMediaFence(t *testing.T) {
 		t.Fatalf("start streaming: %v", err)
 	}
 	// 中间态：围栏未闭合，用户不应看到指令原文。
-	if err := session.Update(context.Background(), "回复正文\n```qq-attachments\nimage " + path); err != nil {
+	if err := session.Update(context.Background(), "回复正文\n```qq-attachments\nimage "+path); err != nil {
 		t.Fatal(err)
 	}
 	if err := session.Final(context.Background(), []connectors.OutboundMessage{{

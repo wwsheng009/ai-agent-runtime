@@ -338,7 +338,7 @@ func TestBackendErrorLoggedAndCounted(t *testing.T) {
 
 // TestBackendErrorNotifiesNonStreamingChat 覆盖非流式通道的后端错误回执：
 // wechat 等未实现 StreamingProvider 的通道此前只记日志、IM 侧完全静默
-//（2026-10-18 真机：BBC 抓取超时，用户收不到任何失败提示）。修复后
+// （2026-10-18 真机：BBC 抓取超时，用户收不到任何失败提示）。修复后
 // streamer==nil 时直接 provider.Send 一条失败文案。
 func TestBackendErrorNotifiesNonStreamingChat(t *testing.T) {
 	provider := &basicProvider{}

@@ -141,4 +141,3 @@ func readFakeFrame(reader *bufio.Reader) ([]byte, error) {
 	}
 	return buf, nil
 }
-

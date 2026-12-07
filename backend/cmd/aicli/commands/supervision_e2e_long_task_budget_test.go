@@ -134,7 +134,7 @@ func TestSupervisionE2E_LongTaskDeclaredBudgetWithOneExtension(t *testing.T) {
 
 	// watchdog 的 escalate-first 上报（§6.11 I8）：与生产 projectDecision 同一
 	// 投影入口，父会话因此拿到一条 critical/action_required 的通知行。
-	_, err = supervision.ProjectLifecycle(ctx, host.Supervision.Store, host.Supervision.Wakes, supervision.LifecycleProjection{
+	_, err = supervision.ProjectLifecycle(ctx, host.Supervision.Store, supervision.LifecycleProjection{
 		RootScopeID:           parent,
 		TargetParentSessionID: parent,
 		SubjectKind:           supervision.SubjectAgentRun,

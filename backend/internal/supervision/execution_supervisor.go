@@ -257,7 +257,6 @@ type executionSupervisorState struct {
 type ExecutionSupervisor struct {
 	Store           ExecutionRunStore
 	StoreFull       Store // lifecycle projection store (same SQLite store)
-	Wakes           *WakeScheduler
 	DeliverCritical LifecycleCriticalDelivery
 	Config          ExecutionSupervisorConfig
 	Interrupter     RunInterrupter
@@ -1261,7 +1260,7 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 	if s == nil || s.StoreFull == nil || run == nil {
 		return
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1397,7 +1396,7 @@ func (s *ExecutionSupervisor) forceTerminalRun(ctx context.Context, run *Executi
 // (critical + action-required) and hands the parent identity to the host's
 // WakeReady hook, so a scan-produced wake gets an immediate drain attempt.
 func (s *ExecutionSupervisor) notifyWakeScheduled(ctx context.Context, notification Notification) {
-	if s == nil || s.WakeReady == nil || s.Wakes == nil {
+	if s == nil || s.WakeReady == nil {
 		return
 	}
 	if !LifecycleWakeScheduled(notification) {
@@ -1437,7 +1436,7 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		state = SupervisionOrphaned
 		finalizationPolicy = "required"
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1486,7 +1485,7 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 	if errorCode != "" {
 		reason = "child run completed with error: " + errorCode
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1822,7 +1821,7 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 	reason := "deadline auto-extended (healthy: last progress " +
 		progressAge.Round(time.Second).String() + " ago; 已延长 ×" + strconv.Itoa(run.ExtensionCount) +
 		", +" + run.ExtendedTotal.String() + "): " + source
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,

@@ -96,7 +96,6 @@ func newAPIProgressCheckFixture(t *testing.T, storeName string, batchStatus suba
 	deliveries := 0
 	handler.supervisionWakeMu.Lock()
 	handler.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:    handler.getSupervisionWakeScheduler(),
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
 			deliveries++

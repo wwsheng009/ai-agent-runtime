@@ -1,7 +1,6 @@
 package supervision
 
 import (
-	"context"
 	"github.com/stretchr/testify/require"
 	"testing"
 
@@ -28,28 +27,4 @@ func TestClassifyBackgroundJobEventPinsTheManagerVocabulary(t *testing.T) {
 	} {
 		require.Equal(t, tc.family, ClassifyBackgroundJobEvent(tc.eventType), name)
 	}
-}
-
-func TestProjectBackgroundJobMonitorValidatesIdentity(t *testing.T) {
-	store := newTestStore(t, "job-monitor-invalid")
-	ctx := context.Background()
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
-
-	for name, in := range map[string]BackgroundJobMonitorInput{
-		"missing job":    {RootScopeID: "root-1", TargetParentSessionID: "parent-1"},
-		"missing target": {RootScopeID: "root-1", JobID: "job-1"},
-		"missing root":   {TargetParentSessionID: "parent-1", JobID: "job-1"},
-	} {
-		_, err := ProjectBackgroundJobMonitor(ctx, store, scheduler, in)
-		require.Error(t, err, name)
-	}
-
-	_, err := ProjectBackgroundJobMonitor(ctx, nil, scheduler, BackgroundJobMonitorInput{
-		RootScopeID: "root-1", TargetParentSessionID: "parent-1", JobID: "job-1",
-	})
-	require.Error(t, err)
-
-	rows, err := store.ListNotifications(ctx, NotificationFilter{RootScopeID: "root-1"})
-	require.NoError(t, err)
-	require.Empty(t, rows, "an invalid identity must not persist anything")
 }

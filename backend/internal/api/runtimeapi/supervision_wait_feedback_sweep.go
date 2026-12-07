@@ -63,7 +63,7 @@ func (h *Handler) syncSupervisionWaitFeedbackSweep() {
 	}
 	// 控制面还没接线时等下一次 SetSupervisionConfig（宿主总是最后调用它），
 	// 不留一个每 tick 空转的 goroutine；scheduler 缺失时 sweep 本身也无事可做。
-	if h.getSupervisionStore() == nil || h.getSupervisionWakeScheduler() == nil {
+	if h.getSupervisionStore() == nil {
 		return
 	}
 	h.startSupervisionWaitFeedbackSweep(interval)
@@ -150,8 +150,7 @@ func (h *Handler) runSupervisionWaitFeedbackSweepOnce(ctx context.Context) (int,
 	if h == nil {
 		return 0, nil
 	}
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil || h.getSupervisionStore() == nil {
+	if h.getSupervisionStore() == nil {
 		return 0, nil
 	}
 	if ctx == nil {

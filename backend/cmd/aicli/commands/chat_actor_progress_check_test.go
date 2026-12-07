@@ -96,7 +96,6 @@ func newLocalProgressCheckHost(t *testing.T, batchStatus subagentbatch.BatchStat
 
 	deliveries := 0
 	host.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:    host.Supervision.Wakes,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
 			deliveries++

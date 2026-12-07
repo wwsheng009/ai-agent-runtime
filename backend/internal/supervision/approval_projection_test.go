@@ -32,7 +32,7 @@ func TestProjectApprovalRequest_DigestCarriesRequestDetails(t *testing.T) {
 	store := newTestStore(t, "supervision-approval-digest")
 	ctx := context.Background()
 
-	notification, err := ProjectApprovalRequest(ctx, store, nil, testApprovalNotice("req-1"))
+	notification, err := ProjectApprovalRequest(ctx, store, testApprovalNotice("req-1"))
 	require.NoError(t, err)
 	require.Equal(t, SubjectAgentSession, notification.SubjectKind)
 	require.Equal(t, "child-1", notification.SubjectID)
@@ -59,13 +59,13 @@ func TestProjectApprovalRequest_IdempotentPerRequest(t *testing.T) {
 	store := newTestStore(t, "supervision-approval-dedup")
 	ctx := context.Background()
 
-	first, err := ProjectApprovalRequest(ctx, store, nil, testApprovalNotice("req-1"))
+	first, err := ProjectApprovalRequest(ctx, store, testApprovalNotice("req-1"))
 	require.NoError(t, err)
-	replayed, err := ProjectApprovalRequest(ctx, store, nil, testApprovalNotice("req-1"))
+	replayed, err := ProjectApprovalRequest(ctx, store, testApprovalNotice("req-1"))
 	require.NoError(t, err)
 	require.Equal(t, first.NotificationID, replayed.NotificationID)
 
-	second, err := ProjectApprovalRequest(ctx, store, nil, testApprovalNotice("req-2"))
+	second, err := ProjectApprovalRequest(ctx, store, testApprovalNotice("req-2"))
 	require.NoError(t, err)
 	require.NotEqual(t, first.NotificationID, second.NotificationID)
 
@@ -87,7 +87,7 @@ func TestResolveApprovalRequest_ClosesDigestEntry(t *testing.T) {
 	ctx := context.Background()
 
 	notice := testApprovalNotice("req-resolve")
-	_, err := ProjectApprovalRequest(ctx, store, nil, notice)
+	_, err := ProjectApprovalRequest(ctx, store, notice)
 	require.NoError(t, err)
 
 	resolved, err := ResolveApprovalRequest(ctx, store, notice, "allowed")

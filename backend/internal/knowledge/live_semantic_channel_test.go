@@ -9,7 +9,8 @@
 // `go test ./...` 不会碰它，避免再次把资源拖垮。
 //
 // 跑法：
-//   go test -tags=live_semantic ./internal/knowledge/ -run TestLiveSemantic -count=1 -v
+//
+//	go test -tags=live_semantic ./internal/knowledge/ -run TestLiveSemantic -count=1 -v
 //
 // 覆盖的真实链路（此前没有任何自动化覆盖）：
 //
@@ -243,17 +244,17 @@ func normalizeLivePath(path string) string {
 // identifierByteColumn 返回 (0-based 行, 标识符名) 的 UTF-8 字节列（canonical）。
 func identifierByteColumn(t *testing.T, path string, line int, name string) int {
 	t.Helper()
-raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-lines := strings.Split(string(raw), "\n")
+	lines := strings.Split(string(raw), "\n")
 	if line >= len(lines) {
 		t.Fatalf("行 %d 超出 %s 的行数 %d", line, path, len(lines))
 	}
-idx := strings.Index(lines[line], name)
+	idx := strings.Index(lines[line], name)
 	if idx < 0 {
-	t.Fatalf("%s 第 %d 行没有 %q: %q", path, line, name, lines[line])
+		t.Fatalf("%s 第 %d 行没有 %q: %q", path, line, name, lines[line])
 	}
 	return idx
 }

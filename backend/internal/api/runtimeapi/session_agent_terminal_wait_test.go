@@ -86,7 +86,7 @@ func TestAPITerminalWaitDeliversDirectResult(t *testing.T) {
 	require.NoError(t, err)
 	child.AddMessage(types.Message{Role: "assistant", Content: "direct child result"})
 	require.NoError(t, manager.Update(ctx, child))
-	_, err = supervision.ProjectAgentCompletion(ctx, controller.handler.getSupervisionStore(), nil,
+	_, err = supervision.ProjectAgentCompletion(ctx, controller.handler.getSupervisionStore(),
 		parent.ID, parent.ID, child.ID, "idle", "session_end")
 	require.NoError(t, err)
 	require.NoError(t, controller.handler.getSubagentBatchStore().ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{

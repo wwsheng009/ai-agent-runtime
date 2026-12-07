@@ -35,7 +35,6 @@ func (h *localChatRuntimeHost) getLocalExecutionSupervisor() *supervision.Execut
 		supervisor := &supervision.ExecutionSupervisor{
 			Store:           runStore,
 			StoreFull:       h.Supervision.Store,
-			Wakes:           h.Supervision.Wakes,
 			DeliverCritical: h.deliverCriticalLifecycle,
 			Config:          localExecutionSupervisorConfig(h.supervisionConfig),
 		}
@@ -106,7 +105,6 @@ func (h *localChatRuntimeHost) newLocalExecutionSupervisor() *supervision.Execut
 	return &supervision.ExecutionSupervisor{
 		Store:           runStore,
 		StoreFull:       h.Supervision.Store,
-		Wakes:           h.Supervision.Wakes,
 		DeliverCritical: h.deliverCriticalLifecycle,
 		Config:          localExecutionSupervisorConfig(h.supervisionConfig),
 	}

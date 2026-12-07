@@ -646,7 +646,7 @@ tools: ["echo_tool"]
 // 回归（2026-10-14 itsm 实例）：热加载接管的目录（启动后动态出现、经
 // WatchRoots 接管）必须参与 ApplySkillNameFilter 的重扫面；修复前按启动
 // 快照 m.skillDirs 重扫，每次过滤/热刷新都会把动态目录的技能静默清掉
-//（/skills reload 与热事件刷新都表现为"技能不生效"）。
+// （/skills reload 与热事件刷新都表现为"技能不生效"）。
 func TestManager_ApplySkillNameFilter_RescansAdoptedHotReloadRoots(t *testing.T) {
 	mcpManager := &bootstrapMCPManager{}
 	seedDir := t.TempDir()

@@ -1,6 +1,6 @@
 // runner_preference（D2，docs/bots/09 §2/§7.2 R3）的配置键与选举纯逻辑：
 // `connectors.runner_preference` 是 config.yaml connectors 节的**同级全局键**
-//（非 per-connector；per-connector `policy.runner_preference` 覆盖位在 §10.4
+// （非 per-connector；per-connector `policy.runner_preference` 覆盖位在 §10.4
 // 预留，本切片不实现）。值域：runtime-server（默认）| aicli | round-robin。
 //
 // 消费方是无绑定入站的 runner 选举（R3）：poller 在派发前用
@@ -48,7 +48,7 @@ func NormalizeRunnerPreference(value string) string {
 }
 
 // RunnerPreferenceStore 是宿主存储对全局 runner 选举偏好的**可选**能力接口
-//（不进 Store 主接口，避免破坏既有实现；storefile/storejson 已实现）。
+// （不进 Store 主接口，避免破坏既有实现；storefile/storejson 已实现）。
 // restapi 的 /connectors/runner-preference 端点经它读写；宿主存储未实现时
 // 端点返回 501（能力未装配，不伪装成功）。
 type RunnerPreferenceStore interface {

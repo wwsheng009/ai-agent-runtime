@@ -60,11 +60,11 @@ type BackgroundJobMonitorInput struct {
 // once it has read the output.
 //
 // Best-effort at the call sites: a supervision outage never changes the job.
-func ProjectBackgroundJobMonitor(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobMonitorInput) (Notification, error) {
-	return ProjectBackgroundJobMonitorWithDelivery(ctx, store, wakes, in, nil)
+func ProjectBackgroundJobMonitor(ctx context.Context, store Store, in BackgroundJobMonitorInput) (Notification, error) {
+	return ProjectBackgroundJobMonitorWithDelivery(ctx, store, in, nil)
 }
 
-func ProjectBackgroundJobMonitorWithDelivery(ctx context.Context, store Store, wakes *WakeScheduler, in BackgroundJobMonitorInput, deliver LifecycleCriticalDelivery) (Notification, error) {
+func ProjectBackgroundJobMonitorWithDelivery(ctx context.Context, store Store, in BackgroundJobMonitorInput, deliver LifecycleCriticalDelivery) (Notification, error) {
 	in.RootScopeID = strings.TrimSpace(in.RootScopeID)
 	in.TargetParentSessionID = strings.TrimSpace(in.TargetParentSessionID)
 	in.JobID = strings.TrimSpace(in.JobID)
@@ -95,7 +95,7 @@ func ProjectBackgroundJobMonitorWithDelivery(ctx context.Context, store Store, w
 	if err != nil {
 		return Notification{}, fmt.Errorf("supervision: persist background job monitor projection: %w", err)
 	}
-	if wakes == nil || strings.TrimSpace(notification.NotificationID) == "" {
+	if deliver == nil || strings.TrimSpace(notification.NotificationID) == "" {
 		return notification, nil
 	}
 	// Progress family: the same check epoch never wakes twice, while each new
@@ -126,7 +126,6 @@ func ProjectBackgroundJobMonitorWithDelivery(ctx context.Context, store Store, w
 		// retries it instead of creating a wake row.
 		return notification, nil
 	}
-	_ = req
 	return notification, nil
 }
 

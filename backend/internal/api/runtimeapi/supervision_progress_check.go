@@ -184,8 +184,7 @@ func (h *Handler) runSupervisionProgressCheckOnce(ctx context.Context) (int, err
 	if h == nil {
 		return 0, nil
 	}
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil || h.getSupervisionStore() == nil {
+	if h.getSupervisionStore() == nil {
 		return 0, nil
 	}
 	if ctx == nil {
@@ -212,7 +211,7 @@ func (h *Handler) runSupervisionProgressCheckOnce(ctx context.Context) (int, err
 	)
 	now := time.Now().UTC()
 	for _, parent := range parents {
-		ok, err := h.runSupervisionProgressCheckForParent(ctx, scheduler, parent, now)
+		ok, err := h.runSupervisionProgressCheckForParent(ctx, parent, now)
 		if err != nil {
 			// 单个父会话出错不影响其它父会话：一个持久化读失败不应该让整轮（乃至
 			// 整个循环，见 runSupervisionProgressCheck）停下来。
@@ -232,16 +231,15 @@ func (h *Handler) runSupervisionProgressCheckOnce(ctx context.Context) (int, err
 // runLocalSupervisionProgressCheckOnce 逐条一致：
 //
 //	父会话空闲（否则汇报 turn 会插进正在跑的 turn）→ 没有待投递 wake（否则与
-//	lifecycle wake 抢同一个 turn）→ 预算未耗尽（AllowAutoWake 只读判定，复用
+//	lifecycle wake 抢同一个 turn）→
 //	wake 限流）→ 调度并投递。
 func (h *Handler) runSupervisionProgressCheckForParent(
 	ctx context.Context,
-	scheduler *supervision.WakeScheduler,
 	parent apiProgressCheckParent,
 	now time.Time,
 ) (bool, error) {
 	parentSessionID := strings.TrimSpace(parent.ParentSessionID)
-	if h == nil || scheduler == nil || parentSessionID == "" {
+	if h == nil || parentSessionID == "" {
 		return false, nil
 	}
 	rootScopeID := strings.TrimSpace(parent.RootScopeID)

@@ -90,47 +90,6 @@ const (
 	recoveryTestChild = "session-child-recovery"
 )
 
-func newLocalChildCompletionRecoveryFixture(t *testing.T) (*localChatRuntimeHost, *runtimechat.InMemoryRuntimeStore, *supervision.SQLiteSupervisionStore) {
-	t.Helper()
-	store, err := supervision.NewSQLiteSupervisionStore(&supervision.StoreConfig{
-		DSN: "file:" + t.Name() + "?mode=memory&cache=shared",
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	scheduler := supervision.NewWakeScheduler(store, supervision.WakeSchedulerConfig{})
-
-	runtimeStore := runtimechat.NewInMemoryRuntimeStore(64)
-	registryStore, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{
-		Path: filepath.Join(t.TempDir(), "agents.sqlite"),
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = registryStore.Close() })
-
-	host := &localChatRuntimeHost{
-		EventBus:           runtimeevents.NewBusWithRetention(32),
-		EventStore:         runtimeStore,
-		RuntimeStore:       runtimeStore,
-		SessionStore:       runtimechat.NewInMemoryStorage(),
-		AgentRegistryStore: registryStore,
-		BaseSession: &ChatSession{
-			RuntimeSession: &runtimechat.Session{ID: recoveryTestRoot},
-		},
-		supervisionWake: &supervision.ResumeDispatcher{
-			Wakes: scheduler,
-			Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
-				return true
-			},
-			Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
-				return nil
-			},
-		},
-	}
-	host.ActorRegistry = newLocalActorRegistry(host)
-	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store, Wakes: scheduler}
-	t.Cleanup(host.Close)
-	return host, runtimeStore, store
-}
-
 // seedRecoveredChildTerminal 造出"重启前子代理已结束、但完成投影丢失"的现场：
 // 子会话 + 终态 runtime state + session_end 事件 + registry 子行（行状态按真机
 // 取 closed —— 重启 sweep 会把仍在跑的 child 行标死，行状态不能当存活判据）。
@@ -326,4 +285,43 @@ func TestRebindLocalChildCompletionSubscriptionsCatchesNextTerminal(t *testing.T
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, notifications)
+}
+
+func newLocalChildCompletionRecoveryFixture(t *testing.T) (*localChatRuntimeHost, *runtimechat.InMemoryRuntimeStore, *supervision.SQLiteSupervisionStore) {
+	t.Helper()
+	store, err := supervision.NewSQLiteSupervisionStore(&supervision.StoreConfig{
+		DSN: "file:" + t.Name() + "?mode=memory&cache=shared",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	runtimeStore := runtimechat.NewInMemoryRuntimeStore(64)
+	registryStore, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{
+		Path: filepath.Join(t.TempDir(), "agents.sqlite"),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = registryStore.Close() })
+
+	host := &localChatRuntimeHost{
+		EventBus:           runtimeevents.NewBusWithRetention(32),
+		EventStore:         runtimeStore,
+		RuntimeStore:       runtimeStore,
+		SessionStore:       runtimechat.NewInMemoryStorage(),
+		AgentRegistryStore: registryStore,
+		BaseSession: &ChatSession{
+			RuntimeSession: &runtimechat.Session{ID: recoveryTestRoot},
+		},
+		supervisionWake: &supervision.ResumeDispatcher{
+			Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
+				return true
+			},
+			Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
+				return nil
+			},
+		},
+	}
+	host.ActorRegistry = newLocalActorRegistry(host)
+	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store}
+	t.Cleanup(host.Close)
+	return host, runtimeStore, store
 }

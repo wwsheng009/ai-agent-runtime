@@ -961,7 +961,7 @@ func (s *ActionService) projectTakeover(ctx context.Context, run ExecutionRun, p
 	if trimmed := strings.TrimSpace(record.Reason); trimmed != "" {
 		reason += "; reason=" + trimmed
 	}
-	_, err := ProjectLifecycle(ctx, s.store, nil, LifecycleProjection{
+	_, err := ProjectLifecycle(ctx, s.store, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1078,7 +1078,7 @@ func (s *ActionService) projectExtension(ctx context.Context, run ExecutionRun, 
 	if trimmed := strings.TrimSpace(record.Reason); trimmed != "" {
 		reason += "; reason=" + trimmed
 	}
-	_, err := ProjectLifecycle(ctx, s.store, nil, LifecycleProjection{
+	_, err := ProjectLifecycle(ctx, s.store, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,

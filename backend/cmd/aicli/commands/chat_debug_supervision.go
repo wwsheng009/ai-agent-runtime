@@ -585,21 +585,8 @@ func chatDebugSupervisionTaskProgressText(session *ChatSession) string {
 		state, writes, windowSkipped, conflictsDropped, errs)
 }
 
-// chatDebugSupervisionWakeScheduler resolves the scheduler from either the
+// The wake scheduler was removed with the wake subsystem.
 // local control plane or the host's wake consumer, whichever is wired.
-func chatDebugSupervisionWakeScheduler(session *ChatSession) *supervision.WakeScheduler {
-	if session == nil || session.LocalRuntimeHost == nil {
-		return nil
-	}
-	if plane := session.LocalRuntimeHost.Supervision; plane != nil && plane.Wakes != nil {
-		return plane.Wakes
-	}
-	if consumer := session.LocalRuntimeHost.supervisionWake; consumer != nil {
-		return consumer.Wakes
-	}
-	return nil
-}
-
 func loadChatDebugSupervisionNotification(ctx context.Context, store supervision.Store, scopes []string, notificationID string) (*supervision.Notification, error) {
 	notificationID = strings.TrimSpace(notificationID)
 	if notificationID == "" {

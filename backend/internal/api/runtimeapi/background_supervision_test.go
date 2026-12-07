@@ -107,11 +107,10 @@ func TestProjectBackgroundJobTerminal_DigestCarriesTheJob(t *testing.T) {
 }
 
 func TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery(t *testing.T) {
-	handler, store, scheduler := newAPIWakeTestHandler(t, "api-bg-job-delivery")
+	handler, store, _ := newAPIWakeTestHandler(t, "api-bg-job-delivery")
 	ctx := context.Background()
 	delivered := 0
 	handler.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:    scheduler,
 		Runnable: func(context.Context, string, string, string) bool { return true },
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
 			delivered++

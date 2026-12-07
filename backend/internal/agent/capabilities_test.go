@@ -196,10 +196,10 @@ func TestSubagentRequestWantsDetection(t *testing.T) {
 		t.Fatalf("plain task must request nothing, got %+v", wants)
 	}
 	full := SubagentTask{
-		ID:           "t",
-		Goal:         "g",
-		Provider:     "p",
-		Model:        "m",
+		ID:              "t",
+		Goal:            "g",
+		Provider:        "p",
+		Model:           "m",
 		ReasoningEffort: "high",
 		ToolsWhitelist:  []string{"read"},
 		Context:         "fork",

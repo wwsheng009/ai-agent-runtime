@@ -74,40 +74,7 @@ type WakeRequest struct {
 	NotifyKey             string
 }
 
-type WakeResult struct {
-	WakeID     string `json:"wake_id,omitempty"`
-	DedupKey   string `json:"dedup_key,omitempty"`
-	Seq        int64  `json:"seq,omitempty"`
-	NotifyKey  string `json:"notify_key,omitempty"`
-	Suppressed bool   `json:"suppressed,omitempty"`
-	Coalesced  bool   `json:"coalesced,omitempty"`
-}
-
-type WakeSchedulerConfig struct {
-	WakeClaimStaleAfter      time.Duration
-	DebounceWindow           time.Duration
-	RateWindow               time.Duration
-	MaxAutoWakePerWindow     int
-	MaxApprovalWakePerWindow int
-	MaxProgressWakePerWindow int
-	BudgetMode               WakeBudgetMode
-	HostCapabilities         func() *HostCapabilities
-	Progress                 ProgressSource
-	TurnHint                 TurnHintFunc
-	EpisodeHint              func(ctx context.Context, parentSessionID, turnID string) string
-	Obligations              ObligationSource
-	ResumeBudget             ResumeBudget
-}
-
 type ParentRunnable func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool
-
-// WakeScheduler is a deprecated placeholder kept only so legacy signatures
-// compile while the wake subsystem is removed. It holds no state.
-type WakeScheduler struct{}
-
-func NewWakeScheduler(Store, WakeSchedulerConfig) *WakeScheduler { return &WakeScheduler{} }
-
-const WakeClaimOwner = "wake_scheduler"
 
 // WakeBudgetClass groups wake reasons for diagnostics and legacy configs.
 type WakeBudgetClass string

@@ -73,14 +73,15 @@ func newAPIAgentObligationFixture(t *testing.T) (*sessionAgentController, *chat.
 // 让判读器看到 found=true/terminal=false（而不是"没有行"的未知态）。
 func seedAPIAgentSessionRunningRow(t *testing.T, controller *sessionAgentController, rootScopeID, childSessionID string) {
 	t.Helper()
-	_, err := supervision.ProjectLifecycle(context.Background(), controller.handler.getSupervisionStore(), nil, supervision.LifecycleProjection{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: rootScopeID,
-		SubjectKind:           supervision.SubjectAgentSession,
-		SubjectID:             childSessionID,
-		EventType:             "agent.progress",
-		SupervisionState:      supervision.SupervisionRunning,
-	})
+	_, err := supervision.ProjectLifecycle(context.Background(), controller.handler.getSupervisionStore(),
+		supervision.LifecycleProjection{
+			RootScopeID:           rootScopeID,
+			TargetParentSessionID: rootScopeID,
+			SubjectKind:           supervision.SubjectAgentSession,
+			SubjectID:             childSessionID,
+			EventType:             "agent.progress",
+			SupervisionState:      supervision.SupervisionRunning,
+		})
 	require.NoError(t, err)
 }
 

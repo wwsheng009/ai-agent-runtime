@@ -20,13 +20,13 @@ func TestPruneNotificationsKeepsLatestCompletionAndUnresolvedRows(t *testing.T) 
 		ParentTurnID: "turn-a", ParentEpisodeID: "ep-a", TerminalEventID: "run-a-start",
 	})
 	require.NoError(t, err)
-	_, err = ProjectAgentCompletionWithIdentity(ctx, store, nil, root, parent, "child-a", "completed", "session_end", AgentCompletionIdentity{
+	_, err = ProjectAgentCompletionWithIdentity(ctx, store, root, parent, "child-a", "completed", "session_end", AgentCompletionIdentity{
 		ParentTurnID: "turn-a", ParentEpisodeID: "ep-a", TerminalEventID: "run-a-done",
 	})
 	require.NoError(t, err)
 
 	// child-b: unresolved failure row must never be pruned.
-	_, err = ProjectAgentCompletionWithIdentity(ctx, store, nil, root, parent, "child-b", "failed", "session_end", AgentCompletionIdentity{
+	_, err = ProjectAgentCompletionWithIdentity(ctx, store, root, parent, "child-b", "failed", "session_end", AgentCompletionIdentity{
 		ParentTurnID: "turn-b", ParentEpisodeID: "ep-b", TerminalEventID: "run-b-failed",
 	})
 	require.NoError(t, err)

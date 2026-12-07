@@ -10,7 +10,7 @@ import (
 func TestSweepCriticalNotificationsDeliversOnce(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t, "critical-notification-sweep")
-	_, err := ProjectLifecycle(ctx, store, nil, LifecycleProjection{
+	_, err := ProjectLifecycle(ctx, store, LifecycleProjection{
 		RootScopeID:           "root-sweep",
 		TargetParentSessionID: "parent-sweep",
 		SubjectKind:           SubjectAgentRun,
@@ -39,7 +39,7 @@ func TestSweepCriticalNotificationsDeliversOnce(t *testing.T) {
 func TestSweepCriticalNotificationsHonorsRunnable(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t, "critical-notification-runnable")
-	_, err := ProjectLifecycle(ctx, store, nil, LifecycleProjection{
+	_, err := ProjectLifecycle(ctx, store, LifecycleProjection{
 		RootScopeID:           "root-runnable",
 		TargetParentSessionID: "parent-runnable",
 		SubjectKind:           SubjectAgentRun,

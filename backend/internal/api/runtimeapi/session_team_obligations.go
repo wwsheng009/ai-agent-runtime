@@ -74,8 +74,7 @@ func (h *Handler) maybeResumeTeamParkedTurn(ctx context.Context, event team.Team
 		return
 	}
 	batches := h.getSubagentBatchStore()
-	scheduler := h.getSupervisionWakeScheduler()
-	if batches == nil || scheduler == nil {
+	if batches == nil {
 		return
 	}
 	store := h.getTeamStore()

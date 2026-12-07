@@ -24,7 +24,7 @@ func TestProjectLifecycleReplayDoesNotReopenResolvedDecision(t *testing.T) {
 		ResolutionState:       ResolutionUnresolved,
 	}
 
-	first, err := ProjectLifecycle(ctx, store, nil, event)
+	first, err := ProjectLifecycle(ctx, store, event)
 	require.NoError(t, err)
 	acknowledged, err := store.AcknowledgeNotification(ctx, first.NotificationID, time.Now().UTC(), first.Version)
 	require.NoError(t, err)
@@ -36,7 +36,7 @@ func TestProjectLifecycleReplayDoesNotReopenResolvedDecision(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resolved)
 
-	replayed, err := ProjectLifecycle(ctx, store, nil, event)
+	replayed, err := ProjectLifecycle(ctx, store, event)
 	require.NoError(t, err)
 	require.Equal(t, first.NotificationID, replayed.NotificationID)
 	require.Equal(t, DecisionAcknowledged, replayed.DecisionState)
@@ -51,7 +51,7 @@ func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T
 	child := "child-reused"
 
 	first, err := ProjectAgentCompletionWithIdentity(
-		ctx, store, nil, root, parent, child, "completed", "session_end",
+		ctx, store, root, parent, child, "completed", "session_end",
 		AgentCompletionIdentity{
 			ParentTurnID:    "turn-1",
 			ParentEpisodeID: "ep-1",
@@ -60,7 +60,7 @@ func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T
 	)
 	require.NoError(t, err)
 	second, err := ProjectAgentCompletionWithIdentity(
-		ctx, store, nil, root, parent, child, "completed", "session_end",
+		ctx, store, root, parent, child, "completed", "session_end",
 		AgentCompletionIdentity{
 			ParentTurnID:    "turn-2",
 			ParentEpisodeID: "ep-2",
@@ -72,4 +72,3 @@ func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T
 		"a resumed child session's second completion must not collapse into the first row")
 	require.NotEqual(t, first.EventSeq, second.EventSeq)
 }
-

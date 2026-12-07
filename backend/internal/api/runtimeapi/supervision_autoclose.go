@@ -101,7 +101,7 @@ func (h *Handler) apiConvergeTerminalBatchChildren(ctx context.Context, terminal
 		if childSessionID == "" || task.Status != subagentbatch.TaskSucceeded {
 			continue
 		}
-		notification, err := supervision.ProjectLifecycle(ctx, store, nil, supervision.LifecycleProjection{
+		notification, err := supervision.ProjectLifecycle(ctx, store, supervision.LifecycleProjection{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: parentSessionID,
 			SubjectKind:           supervision.SubjectAgentSession,

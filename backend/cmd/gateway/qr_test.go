@@ -31,8 +31,8 @@ func TestHandleQRCode(t *testing.T) {
 	}
 
 	for name, target := range map[string]string{
-		"empty":   "/api/qr",
-		"spaces":  "/api/qr?text=%20%20",
+		"empty":    "/api/qr",
+		"spaces":   "/api/qr?text=%20%20",
 		"too-long": "/api/qr?text=" + url.QueryEscape(strings.Repeat("a", qrTextLimit+1)),
 	} {
 		rec := httptest.NewRecorder()

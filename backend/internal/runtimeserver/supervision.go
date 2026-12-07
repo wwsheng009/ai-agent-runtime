@@ -54,8 +54,7 @@ type SupervisionControlPlane struct {
 	Store supervision.Store
 	// Actions 是统一控制动作入口（doc 6.6）。
 	Actions *supervision.ActionService
-	// Wakes 订阅 lifecycle inbox 的父 turn 唤醒调度（doc 6.5）。
-	Wakes *supervision.WakeScheduler
+
 	// Provider 聚合运行时 descendant 状态供 snapshot 使用（doc 6.2）。
 	Provider supervision.DescendantProvider
 	// Results 读取 scope 内有界的结果记录（batch task → mailbox completion
@@ -83,7 +82,7 @@ func (p *SupervisionControlPlane) Close() error {
 }
 
 // BuildSupervisionControlPlane 在 dataDir 下创建 durable SQLite 控制面并装配
-// ActionService / WakeScheduler / DescendantProvider。cfg 零值字段使用默认
+// ActionService / DescendantProvider。cfg 零值字段使用默认
 // 调参；hooks 允许 cmd 层接入真实运行时执行器与 descendant 投影。
 func BuildSupervisionControlPlane(dataDir string, cfg supervision.Config, hooks SupervisionRuntimeHooks) (*SupervisionControlPlane, error) {
 	store, err := openSupervisionStore(dataDir)
@@ -113,22 +112,6 @@ func BuildSupervisionControlPlane(dataDir string, cfg supervision.Config, hooks 
 	// wired executor must not invite the model to cancel/close something it can
 	// only record (P2-12 方案 1). Resolved lazily because the host may wire its
 	// executor after the control plane is constructed.
-	wakeConfig := cfg.WakeSchedulerConfig()
-	if hooks.SubagentBatchStore != nil {
-		wakeConfig.EpisodeHint = func(ctx context.Context, parentSessionID, turnID string) string {
-			record, ok, err := hooks.SubagentBatchStore.GetTurnSuspension(ctx, parentSessionID, turnID)
-			if err != nil || !ok || record == nil {
-				return ""
-			}
-			return strings.TrimSpace(record.EpisodeID)
-		}
-	}
-	wakeConfig.HostCapabilities = func() *supervision.HostCapabilities {
-		caps := supervision.FullHostCapabilities()
-		caps.ControlActions = actions.ExecutorReady()
-		return &caps
-	}
-	wakes := supervision.NewWakeScheduler(store, wakeConfig)
 	provider := &supervisionDescendantProvider{
 		store:       store,
 		agents:      hooks.AgentRegistry,
@@ -142,7 +125,6 @@ func BuildSupervisionControlPlane(dataDir string, cfg supervision.Config, hooks 
 	return &SupervisionControlPlane{
 		Store:    store,
 		Actions:  actions,
-		Wakes:    wakes,
 		Provider: resultProvider,
 		Results:  results,
 	}, nil

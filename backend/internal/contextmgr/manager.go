@@ -130,7 +130,7 @@ type Budget struct {
 
 // BuildInput 描述一次上下文装配请求。
 type BuildInput struct {
-	TraceID      string
+	TraceID string
 	// TurnID is the durable chat-actor turn identity. TraceID is the
 	// per-provider-call diagnostic trace; memory recall/usage joins must use
 	// TurnID when the caller has one. Empty falls back to TraceID for legacy

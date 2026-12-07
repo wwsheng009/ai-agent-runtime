@@ -41,15 +41,15 @@ func TestHostMatchesPolicy(t *testing.T) {
 		hostID, policyOwner string
 		want                bool
 	}{
-		{"aicli:node-1", "aicli", true},          // 实例化 HostID 命中存量裸词配置
-		{"aicli:node-1", "AICLI", true},          // 大小写不敏感
-		{"aicli", "aicli", true},                 // 裸 HostID（历史形态）
+		{"aicli:node-1", "aicli", true}, // 实例化 HostID 命中存量裸词配置
+		{"aicli:node-1", "AICLI", true}, // 大小写不敏感
+		{"aicli", "aicli", true},        // 裸 HostID（历史形态）
 		{"aicli:node-1", "runtime-server", false},
 		{"aicli:node-1", "gateway", false},
 		{"runtime-server", "runtime-server", true},
-		{"aicli:node-1", "auto", true},  // auto = 任何宿主
-		{"aicli:node-1", "", true},      // 空 = 任何宿主
-		{"aicli:node-1", "  ", true},    // 空白 = 任何宿主
+		{"aicli:node-1", "auto", true}, // auto = 任何宿主
+		{"aicli:node-1", "", true},     // 空 = 任何宿主
+		{"aicli:node-1", "  ", true},   // 空白 = 任何宿主
 		{"gateway:gw-1", "gateway", true},
 	}
 	for _, tc := range cases {

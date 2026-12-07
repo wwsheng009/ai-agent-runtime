@@ -305,4 +305,3 @@ func TestSemanticAdapterForRespectsGating(t *testing.T) {
 		t.Fatal("缓存未命中：同一 key 应返回同一适配器实例")
 	}
 }
-

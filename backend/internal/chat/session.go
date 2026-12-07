@@ -62,8 +62,8 @@ type SessionMetadata struct {
 
 // Session 用户会话
 type Session struct {
-	ID                    string          `json:"id" yaml:"id"`
-	UserID                string          `json:"userId" yaml:"userId"`
+	ID     string `json:"id" yaml:"id"`
+	UserID string `json:"userId" yaml:"userId"`
 	// SessionGeneration is the durable canonical incarnation token. It is
 	// intentionally not part of the public session payload: memory/runtime
 	// producers use it as an internal isolation fence.

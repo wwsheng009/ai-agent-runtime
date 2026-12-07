@@ -62,7 +62,7 @@ func (h *localChatRuntimeHost) newLocalBatchProgressSource() supervision.Progres
 // 引入该开关前完全一致。开启后循环挂在 host.lifecycleCtx 上，Close() 会连同
 // asyncWG 一起等待它退出，因此不存在进程退出后残留的巡检 goroutine。
 func (h *localChatRuntimeHost) startLocalSupervisionProgressCheck() {
-	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil || h.SubagentBatches == nil {
+	if h == nil || h.Supervision == nil || h.SubagentBatches == nil {
 		return
 	}
 	interval := h.supervisionConfig.WithDefaults().ProgressCheckInterval
@@ -132,10 +132,10 @@ func (h *localChatRuntimeHost) runLocalSupervisionProgressCheck(ctx context.Cont
 //
 // 依次要求：存在 active batch（否则没有"新进度"可汇报）→ 父会话空闲 →
 // 没有待投递 wake（避免与 lifecycle wake 抢同一个 turn）→ 预算未耗尽
-// （AllowAutoWake 只读判定，复用 wake 限流）→ 调度并投递。
+// → 调度并投递。
 func (h *localChatRuntimeHost) runLocalSupervisionProgressCheckOnce(ctx context.Context) (bool, error) {
 	if h == nil || h.Supervision == nil || h.Supervision.Store == nil ||
-		h.Supervision.Wakes == nil || h.SubagentBatches == nil {
+		h.SubagentBatches == nil {
 		return false, nil
 	}
 	if ctx == nil {

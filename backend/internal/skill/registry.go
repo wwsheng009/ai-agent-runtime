@@ -34,7 +34,7 @@ type ToolInfo struct {
 	// type: an SSH-launched stdio server is remote even though its MCP config
 	// says "stdio" (MCPConfig.ExecutionMode reports local_mcp for stdio).
 	ExecutionScope string
-	Enabled          bool
+	Enabled        bool
 }
 
 // ParallelSupport returns the explicit parallel support flag when it is

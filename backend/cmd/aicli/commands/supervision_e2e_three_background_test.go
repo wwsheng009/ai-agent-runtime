@@ -113,7 +113,7 @@ func TestSupervisionE2E_ThreeBackgroundChildrenOneCallAndProgressLine(t *testing
 	require.NoError(t, err)
 	require.True(t, finalized)
 
-	_, err = supervision.ProjectLifecycle(ctx, host.Supervision.Store, host.Supervision.Wakes, supervision.LifecycleProjection{
+	_, err = supervision.ProjectLifecycle(ctx, host.Supervision.Store, supervision.LifecycleProjection{
 		RootScopeID:           supervisionE2EParent,
 		TargetParentSessionID: supervisionE2EParent,
 		SubjectKind:           supervision.SubjectAgentSession,

@@ -114,9 +114,9 @@ type SessionStoragePreviewWriter interface {
 // MemoryRequired is fixed when the canonical deletion fence is first created;
 // MemoryAcknowledged records the memory-store side of the protocol.
 type SessionPurgeRecord struct {
-	SessionID          string
+	SessionID string
 	// SessionGeneration identifies the canonical session incarnation.
-	SessionGeneration  int64
+	SessionGeneration int64
 	// PurgeGeneration identifies this deletion attempt. Generation is retained
 	// as a compatibility alias for older callers and equals PurgeGeneration.
 	PurgeGeneration    int64

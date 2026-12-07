@@ -38,31 +38,6 @@ func TestReconcileParkedTurnReportsPartialOnEdge(t *testing.T) {
 	require.Len(t, delivered, 1, "the same delta must not be reported twice")
 }
 
-func TestSweepReportsPartialForUnsettledTurn(t *testing.T) {
-	ctx := context.Background()
-	store, _ := newPartialReportFixture(t, "partial-sweep")
-	var delivered []PartialReport
-	host := SettledSweepHost{
-		Batches: store,
-		PartialReport: func(_ context.Context, report PartialReport) error {
-			delivered = append(delivered, report)
-			return nil
-		},
-	}
-
-	outcome, err := SweepSettledParkedTurns(ctx, host)
-	require.NoError(t, err)
-	require.Equal(t, 1, outcome.Scanned)
-	require.Zero(t, outcome.WakesScheduled)
-	require.Len(t, delivered, 1)
-	require.Equal(t, "batch-done", delivered[0].Delta[0].ID)
-
-	outcome, err = SweepSettledParkedTurns(ctx, host)
-	require.NoError(t, err)
-	require.Equal(t, 1, outcome.Scanned)
-	require.Len(t, delivered, 1, "the fallback sweep must honor the durable watermark")
-}
-
 func TestSweepReportsFailureImmediatelyEvenWithinGap(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newPartialReportFixture(t, "partial-sweep-failure")

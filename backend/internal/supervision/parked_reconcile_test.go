@@ -83,4 +83,3 @@ func TestReconcileParkedTurn(t *testing.T) {
 	require.Equal(t, 1, observed)
 	require.Empty(t, drained)
 }
-

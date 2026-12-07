@@ -89,7 +89,7 @@ func TestSemanticAdapterForThreadsSharedClientSeam(t *testing.T) {
 	// 借用缝被真正传到了适配器：借不到进程时降级原因必须是"共享不可用"，
 	// 而不是悄悄自建一个 gopls（那正是要消除的第二个实例）。
 	borrowCalls := 0
-adapter := semanticAdapterFor(cfg, root, func(context.Context, string) *baselsp.Client {
+	adapter := semanticAdapterFor(cfg, root, func(context.Context, string) *baselsp.Client {
 		borrowCalls++
 		return nil
 	})

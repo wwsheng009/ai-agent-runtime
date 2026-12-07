@@ -1338,7 +1338,6 @@ func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, par
 	notification, projectErr := supervision.ProjectAgentCompletionWithIdentityAndDelivery(
 		ctx,
 		store,
-		c.handler.getSupervisionWakeScheduler(),
 		rootScopeID,
 		parentSessionID,
 		childSessionID,
@@ -1435,7 +1434,7 @@ func (c *sessionAgentController) projectAgentApproval(ctx context.Context, paren
 	if snapshot, err := c.handler.apiParentTurnSnapshot(ctx, parentSessionID); err == nil && snapshot != nil {
 		notice.ParentTurnID, notice.ParentEpisodeID = snapshot.WakeIdentity()
 	}
-	_, _ = supervision.ProjectApprovalRequestWithDelivery(ctx, store, c.handler.getSupervisionWakeScheduler(), notice, c.handler.deliverCriticalLifecycle)
+	_, _ = supervision.ProjectApprovalRequestWithDelivery(ctx, store, notice, c.handler.deliverCriticalLifecycle)
 	// The parent may already be idle: start one bounded turn now. Busy parents
 	// keep the durable wake for the next runnable transition, and every parent
 	// turn additionally sees the pending approval in its preflight digest.
@@ -1493,12 +1492,12 @@ func (c *sessionAgentController) wakeSupervisedParent(ctx context.Context, rootS
 // and the batch terminal bridge must share one runnable gate and one delivery
 // path, otherwise a self-check turn could start while the parent is busy or
 // bypass the digest injection.
-func (c *sessionAgentController) supervisionResumeDispatcher(scheduler *supervision.WakeScheduler) *supervision.ResumeDispatcher {
+func (c *sessionAgentController) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 	var handler *Handler
 	if c != nil {
 		handler = c.handler
 	}
-	return handler.supervisionResumeDispatcher(scheduler)
+	return handler.supervisionResumeDispatcher()
 }
 
 func (c *sessionAgentController) dispatchAgentHook(event runtimehooks.Event, payload map[string]interface{}) {

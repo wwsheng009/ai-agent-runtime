@@ -300,7 +300,6 @@ type Handler struct {
 	supervisionStoreMu            sync.RWMutex
 	supervisionStore              supervision.Store
 	supervisionActions            *supervision.ActionService
-	supervisionWakes              *supervision.WakeScheduler
 	supervisionDescendantProvider supervision.DescendantProvider
 	supervisionConfig             supervision.Config
 	supervisionWakeOnce           sync.Once
@@ -6495,7 +6494,6 @@ func (h *Handler) getExecutionSupervisor() *supervision.ExecutionSupervisor {
 	supervisor := &supervision.ExecutionSupervisor{
 		Store:           runStore,
 		StoreFull:       store,
-		Wakes:           h.getSupervisionWakeScheduler(),
 		DeliverCritical: h.deliverCriticalLifecycle,
 		Config:          cfg,
 		Interrupter:     toolbroker.AgentSessionRunInterrupter{Controller: &sessionAgentController{handler: h}},

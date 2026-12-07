@@ -98,11 +98,11 @@ func ApprovalSubjectVersion(requestID string) int64 {
 // ProjectApprovalRequest persists (or refreshes) the durable pending-approval
 // notification for a child session. It is idempotent per request id: a
 // replayed event updates the existing row instead of creating inbox noise.
-func ProjectApprovalRequest(ctx context.Context, store Store, wakes *WakeScheduler, notice ApprovalNotice) (Notification, error) {
-	return ProjectApprovalRequestWithDelivery(ctx, store, wakes, notice, nil)
+func ProjectApprovalRequest(ctx context.Context, store Store, notice ApprovalNotice) (Notification, error) {
+	return ProjectApprovalRequestWithDelivery(ctx, store, notice, nil)
 }
 
-func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, wakes *WakeScheduler, notice ApprovalNotice, deliver LifecycleCriticalDelivery) (Notification, error) {
+func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, notice ApprovalNotice, deliver LifecycleCriticalDelivery) (Notification, error) {
 	if store == nil {
 		return Notification{}, fmt.Errorf("supervision store is required")
 	}
@@ -160,7 +160,7 @@ func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, wakes 
 	if err != nil {
 		return Notification{}, fmt.Errorf("supervision: persist approval projection: %w", err)
 	}
-	if wakes != nil && notice.Wake && severity == SeverityCritical && notification.ActionRequired() {
+	if deliver != nil && notice.Wake && severity == SeverityCritical && notification.ActionRequired() {
 		req := WakeRequest{
 			RootScopeID:           notification.RootScopeID,
 			TargetParentSessionID: notification.TargetParentSessionID,
@@ -192,7 +192,6 @@ func ProjectApprovalRequestWithDelivery(ctx context.Context, store Store, wakes 
 			// retries it instead of creating a wake row.
 			return notification, nil
 		}
-		_ = req
 	}
 	return notification, nil
 }

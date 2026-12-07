@@ -26,11 +26,11 @@ import (
 
 // BindingView 是绑定的对外形状（含 connector 摘要，供 UI 直接渲染）。
 type BindingView struct {
-	ConnectorID string `json:"connector_id"`
-	Chat        string `json:"chat"`
-	SessionID   string `json:"session_id,omitempty"`
-	NodeID      string `json:"node_id,omitempty"`
-	UpdatedAt   string `json:"updated_at,omitempty"`
+	ConnectorID string                `json:"connector_id"`
+	Chat        string                `json:"chat"`
+	SessionID   string                `json:"session_id,omitempty"`
+	NodeID      string                `json:"node_id,omitempty"`
+	UpdatedAt   string                `json:"updated_at,omitempty"`
 	Connector   *BindingConnectorView `json:"connector,omitempty"`
 }
 

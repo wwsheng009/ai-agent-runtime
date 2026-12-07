@@ -1165,10 +1165,10 @@ func TestToolExecutionPolicy_AllowToolCall_DeclaredOutputRoleUsesWriteChecks(t *
 
 // 别名身份互通（2026-10-16）：read 是 view 的现役注册别名（同一工具身份），
 // 名单无论写哪个拼写都指同一个工具。本组测试钉死三向语义：
-//   1. allowlist 写 "read"（别名）⇒ 规范名 "view" 请求放行；
-//   2. allowlist 写 "view"（规范名）⇒ 别名 "read" 请求放行；
-//   3. deny 写任一拼写 ⇒ 同一工具的其它拼写同样被拒（别名 deny 不可被
-//      规范名调用绕过——修复前的字面匹配会漏掉这个方向）。
+//  1. allowlist 写 "read"（别名）⇒ 规范名 "view" 请求放行；
+//  2. allowlist 写 "view"（规范名）⇒ 别名 "read" 请求放行；
+//  3. deny 写任一拼写 ⇒ 同一工具的其它拼写同样被拒（别名 deny 不可被
+//     规范名调用绕过——修复前的字面匹配会漏掉这个方向）。
 func TestToolExecutionPolicy_AliasIdentitySharedAcrossAllowAndDeny(t *testing.T) {
 	// allowlist 写别名 read：view 请求放行（同一身份）。
 	byAlias := NewToolExecutionPolicy([]string{"read"}, false)

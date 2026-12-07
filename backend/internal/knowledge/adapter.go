@@ -178,7 +178,7 @@ type SemanticAdapter interface {
 //
 // 定义成独立接口而不是加进 SemanticAdapter，是为了让「只需要位置查询」的旧实现
 // 不必为不用的能力写方法；工具侧用类型断言探测，未实现即静默走索引通道
-//（Degrade-Not-Fail）。对应 LSP textDocument/documentSymbol。
+// （Degrade-Not-Fail）。对应 LSP textDocument/documentSymbol。
 type DocumentSymbolAdapter interface {
 	// DocumentSymbols 返回文件内定义的符号（无位置锚点要求）。
 	DocumentSymbols(ctx context.Context, file string) ([]SemanticSymbol, error)
@@ -198,7 +198,7 @@ type WorkspaceSymbolAdapter interface {
 // SemanticSymbol 是语义通道的符号条目（documentSymbol / workspace/symbol）。
 //
 // 位置与 SemanticLocation 同口径：canonical 0-based 行 + 行内 UTF-8 字节列
-//（ADR-0006 §4.1），Path 是 workspace 相对路径。
+// （ADR-0006 §4.1），Path 是 workspace 相对路径。
 type SemanticSymbol struct {
 	Name      string
 	Kind      SymbolKind

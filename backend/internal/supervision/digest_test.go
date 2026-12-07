@@ -194,7 +194,6 @@ func TestProjectAgentCompletion_FailedChildAppearsWithoutExplicitWait(t *testing
 	projected, err := ProjectAgentCompletion(
 		ctx,
 		store,
-		nil,
 		"parent-session",
 		"parent-session",
 		"child-session",
@@ -221,9 +220,9 @@ func TestProjectAgentCompletion_AllocatesRootScopedCursor(t *testing.T) {
 	store := testDigestStore(t, "supervision-project-agent-cursor")
 	ctx := context.Background()
 
-	first, err := ProjectAgentCompletion(ctx, store, nil, "parent-session", "parent-session", "child-one", "failed", "session_end")
+	first, err := ProjectAgentCompletion(ctx, store, "parent-session", "parent-session", "child-one", "failed", "session_end")
 	require.NoError(t, err)
-	second, err := ProjectAgentCompletion(ctx, store, nil, "parent-session", "parent-session", "child-two", "failed", "session_end")
+	second, err := ProjectAgentCompletion(ctx, store, "parent-session", "parent-session", "child-two", "failed", "session_end")
 	require.NoError(t, err)
 
 	require.Equal(t, int64(1), first.EventSeq)

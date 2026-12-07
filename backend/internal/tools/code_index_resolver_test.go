@@ -108,4 +108,3 @@ func TestCodeIndexResolverUsesContextWorkspace(t *testing.T) {
 		t.Fatalf("handle = %+v ok=%v, want ctx workspace resolution", handle, ok)
 	}
 }
-

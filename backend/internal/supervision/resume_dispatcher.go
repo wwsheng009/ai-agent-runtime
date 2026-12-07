@@ -33,7 +33,6 @@ func AutoWakePromptFor(rc *ResumeContext) string {
 // aggregated lifecycle digest as one parent turn.
 type ResumeDispatcher struct {
 	// Wakes is the durable wake scheduler; required.
-	Wakes *WakeScheduler
 	// Runnable decides whether the parent may start another turn right now
 	// (doc 6.5 rule 2: no concurrent second turn while running / waiting
 	// approval / waiting input / rewinding). When nil the parent is always
@@ -62,7 +61,7 @@ type ResumeDispatcher struct {
 	DeliverResume func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string, resume *ResumeContext) error
 	// ResumeBuilder optionally overrides how the resume context is assembled.
 	// nil uses the wake scheduler's wired ledger + progress projections
-	// (WakeScheduler.BuildResumeContext).
+	// (ResumeBuilder).
 	ResumeBuilder func(ctx context.Context, req ResumeContextRequest) *ResumeContext
 
 	// ResumeCapacity is the host-owned "resume = 起 turn" gate (plan C2-5 /

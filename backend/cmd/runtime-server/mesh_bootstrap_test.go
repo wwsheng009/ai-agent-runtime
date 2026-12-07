@@ -50,7 +50,7 @@ func TestRuntimeServerWorkspaceName(t *testing.T) {
 }
 
 // TestMeshHostCapabilitiesShape 锁定 runtime-server 节点的能力位词表
-//（docs/bots/09 §7.5：runner + poller + mesh 基线）。
+// （docs/bots/09 §7.5：runner + poller + mesh 基线）。
 func TestMeshHostCapabilitiesShape(t *testing.T) {
 	caps := []string{"mesh", "runner", "poller"}
 	if !mesh.HasCapability(caps, "runner") || !mesh.HasCapability(caps, "poller") {

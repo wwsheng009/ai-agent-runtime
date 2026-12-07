@@ -338,7 +338,7 @@ func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ ti
 // durable obligation ledger after the park repairs exactly that case, and the
 // normal wake consumer remains the only path that can start the parent.
 func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context, record *subagentbatch.TurnSuspension) error {
-	if h == nil || record == nil || h.SubagentBatches == nil || h.Supervision == nil || h.Supervision.Wakes == nil {
+	if h == nil || record == nil || h.SubagentBatches == nil || h.Supervision == nil {
 		return nil
 	}
 	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{

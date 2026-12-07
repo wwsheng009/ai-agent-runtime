@@ -52,7 +52,7 @@ func TestLocalTerminalWaitDeliversResults(t *testing.T) {
 			child.ID = "direct-child"
 			child.AddMessage(types.Message{Role: "assistant", Content: "direct child result"})
 			require.NoError(t, storage.Save(ctx, child))
-			_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, nil,
+			_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store,
 				localWaitLedgerTestSession, localWaitLedgerTestSession, child.ID, "idle", "session_end")
 			require.NoError(t, err)
 			require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{

@@ -21,12 +21,11 @@ func newTestSupervisionPlane(t *testing.T) *SupervisionControlPlane {
 }
 
 // TestBuildSupervisionControlPlane_Wiring verifies the assembled plane exposes
-// store, action service, wake scheduler and descendant provider.
+// store, action service and descendant provider.
 func TestBuildSupervisionControlPlane_Wiring(t *testing.T) {
 	plane := newTestSupervisionPlane(t)
 	require.NotNil(t, plane.Store)
 	require.NotNil(t, plane.Actions)
-	require.NotNil(t, plane.Wakes)
 	require.NotNil(t, plane.Provider)
 }
 

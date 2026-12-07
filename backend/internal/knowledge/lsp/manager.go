@@ -403,9 +403,9 @@ func (m *Manager) Ensure(ctx context.Context) error {
 func (m *Manager) ensureShared(ctx context.Context) error {
 	client := m.opts.SharedClient(ctx, m.LanguageServerName())
 	if client == nil {
-	err := fmt.Errorf("%w: host pool has no live %s process", ErrSharedClientUnavailable, m.LanguageServerName())
-	m.setReason(err.Error())
-	return err
+		err := fmt.Errorf("%w: host pool has no live %s process", ErrSharedClientUnavailable, m.LanguageServerName())
+		m.setReason(err.Error())
+		return err
 	}
 	select {
 	case <-client.Done():

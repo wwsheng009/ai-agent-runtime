@@ -48,4 +48,3 @@ func TestSweepParkedTurnRecordsUsesProjection(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, subagentbatch.TurnStateConsumed, state.State)
 }
-

@@ -86,7 +86,7 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 			reason += ": " + strings.TrimSpace(terminal.Error)
 		}
 
-		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, store, h.getSupervisionWakeScheduler(), supervision.LifecycleProjection{
+		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, store, supervision.LifecycleProjection{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: parentSessionID,
 			SubjectKind:           supervision.SubjectAgentRun,
@@ -173,11 +173,7 @@ func (h *Handler) drainSupervisedParentWakeForTeam(ctx context.Context, rootScop
 	if h == nil {
 		return nil
 	}
-	scheduler := h.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		return nil
-	}
-	consumer := h.supervisionResumeDispatcher(scheduler)
+	consumer := h.supervisionResumeDispatcher()
 	if consumer == nil {
 		return nil
 	}
@@ -192,17 +188,16 @@ func (h *Handler) drainSupervisedParentWakeForTeam(ctx context.Context, rootScop
 // consumer 按 scheduler 指针缓存并复用（同 CLI 的 host.supervisionWake）：投递
 // 实现只有一份，宿主/测试可以覆盖 handler.supervisionWake 来断言投递次数；
 // scheduler 被替换时（Wakes 指针变了）自动重建，避免旧 consumer 继续用旧限流。
-func (h *Handler) supervisionResumeDispatcher(scheduler *supervision.WakeScheduler) *supervision.ResumeDispatcher {
-	if h == nil || scheduler == nil {
+func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
+	if h == nil {
 		return nil
 	}
 	h.supervisionWakeMu.Lock()
 	defer h.supervisionWakeMu.Unlock()
-	if h.supervisionWake != nil && h.supervisionWake.Wakes == scheduler {
+	if h.supervisionWake != nil {
 		return h.supervisionWake
 	}
 	h.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:     scheduler,
 		Admission: h.newAPIResumeAdmission(),
 		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
 			batches := h.getSubagentBatchStore()

@@ -79,8 +79,8 @@ func DefaultIterateGoalProgressClassifier(prev, report Handoff) bool {
 
 // IterateGoalConfig 部署侧配置（宿主装配；模型不可见）。
 type IterateGoalConfig struct {
-	MaxRounds         int
-	MaxHandoffChars   int
+	MaxRounds          int
+	MaxHandoffChars    int
 	ProgressClassifier func(prev, report Handoff) bool
 	// MaxAttemptsPerTask 每轮子级对只读瞬时失败的有界重试上限（透传）。
 	MaxAttemptsPerTask int
@@ -261,7 +261,7 @@ const IterateGoalTimeoutSec = 0
 const IterateGoalToolName = "iterate_goal"
 
 // iterateGoalToolEnabledKey 是宿主启用 iterate_goal 的 Agent option 键
-//（G4 默认关 + 一键灰度）。懒初始化的 scheduler 让"有 scheduler"失去
+// （G4 默认关 + 一键灰度）。懒初始化的 scheduler 让"有 scheduler"失去
 // 判别力——预算敏感场景（长会话压缩轨迹）不应被额外工具 schema 推高，
 // 因此工具面只在宿主显式开启时暴露。
 const iterateGoalToolEnabledKey = "iterate_goal_enabled"

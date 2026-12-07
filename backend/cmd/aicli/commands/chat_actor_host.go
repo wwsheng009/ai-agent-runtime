@@ -665,7 +665,7 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 		if convergeHint != "" {
 			reason += "; " + convergeHint
 		}
-		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, host.Supervision.Store, host.Supervision.Wakes, supervision.LifecycleProjection{
+		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, host.Supervision.Store, supervision.LifecycleProjection{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: parentSessionID,
 			SubjectKind:           supervision.SubjectAgentRun,
@@ -796,7 +796,7 @@ func localConvergeTerminalBatchChildren(ctx context.Context, host *localChatRunt
 		if childSessionID == "" || task.Status != subagentbatch.TaskSucceeded {
 			continue
 		}
-		notification, err := supervision.ProjectLifecycle(ctx, host.Supervision.Store, nil, supervision.LifecycleProjection{
+		notification, err := supervision.ProjectLifecycle(ctx, host.Supervision.Store, supervision.LifecycleProjection{
 			RootScopeID:           rootScopeID,
 			TargetParentSessionID: parentSessionID,
 			SubjectKind:           supervision.SubjectAgentSession,
@@ -896,11 +896,10 @@ func (h *localChatRuntimeHost) wireLocalSupervisionExecutor() {
 const EventSupervisionWakeDeliveryFailed = "supervision.wake_delivery_failed"
 
 func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
-	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil || h.ActorRegistry == nil {
+	if h == nil || h.Supervision == nil || h.ActorRegistry == nil {
 		return
 	}
 	h.supervisionWake = &supervision.ResumeDispatcher{
-		Wakes:     h.Supervision.Wakes,
 		Admission: h.newLocalResumeAdmission(),
 		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
 			return supervision.NudgeParentParked(ctx, supervision.TurnResumeHost{
@@ -4078,7 +4077,7 @@ func (h *localChatRuntimeHost) dispatchTeamLifecycleEvent(event team.TeamEvent, 
 // (never on a guess) and drained through the normal wake path; the parked
 // record itself is cleared by the settle predicate, not here.
 func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, sessionID, eventType string) {
-	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil || h.SubagentBatches == nil {
+	if h == nil || h.Supervision == nil || h.SubagentBatches == nil {
 		return
 	}
 	switch strings.TrimSpace(eventType) {

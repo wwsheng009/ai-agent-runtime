@@ -79,14 +79,14 @@ func TestLocalAgentSessionObligationResolverReadsTerminalProjection(t *testing.T
 	require.False(t, found, "a child without a lifecycle projection is never terminal")
 
 	parent := host.BaseSession.RuntimeSession.ID
-	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, nil, parent, parent, "child-done", "idle", "session_end")
+	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-done", "idle", "session_end")
 	require.NoError(t, err)
 	terminal, found, err = resolver.AgentSessionTerminal(ctx, "child-done")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.True(t, terminal)
 
-	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, nil, parent, parent, "child-failed", "failed", "session_end")
+	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-failed", "failed", "session_end")
 	require.NoError(t, err)
 	terminal, found, err = resolver.AgentSessionTerminal(ctx, "child-failed")
 	require.NoError(t, err)
@@ -210,7 +210,7 @@ func TestLocalParkedChildObligationSettlesAfterTerminalProjection(t *testing.T) 
 	require.NoError(t, err)
 	require.False(t, settled, "a running child keeps the turn parked")
 
-	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, nil, parent, parent, "child-a", "idle", "session_end")
+	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-a", "idle", "session_end")
 	require.NoError(t, err)
 	settled, err = subagentbatch.TurnObligationsSettledWith(ctx, host.SubagentBatches, record, resolver)
 	require.NoError(t, err)
@@ -238,7 +238,7 @@ func TestLocalInFlightSignalFiresWithoutParkedRecord(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
-	_, err := supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, nil, parent, parent, "child-done", "idle", "session_end")
+	_, err := supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-done", "idle", "session_end")
 	require.NoError(t, err)
 
 	events := subscribeRuntimeEvents(t, host.EventBus, runtimeevents.EventSubagentSuspensionUnavailable)
@@ -462,7 +462,7 @@ func TestLocalFollowupTaskParksTriggeredChildObligation(t *testing.T) {
 
 // attachSettledTurnWakeFixture wires the durable batch store plus the
 // supervision control-plane view the completion bridge reads
-// (Supervision.Store / Supervision.Wakes). The wake-consumer fixture keeps its
+// (Supervision.Store). The wake-consumer fixture keeps its
 // store and scheduler local, so the tests that exercise the full bridge have to
 // expose them on the host.
 func attachSettledTurnWakeFixture(t *testing.T, host *localChatRuntimeHost, store *supervision.SQLiteSupervisionStore, name string) {
@@ -475,7 +475,6 @@ func attachSettledTurnWakeFixture(t *testing.T, host *localChatRuntimeHost, stor
 	host.SubagentBatches = batchStore
 	host.Supervision = &runtimeserver.SupervisionControlPlane{
 		Store: store,
-		Wakes: host.supervisionWake.Wakes,
 	}
 	if host.supervisionWake != nil {
 	}

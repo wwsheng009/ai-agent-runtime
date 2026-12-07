@@ -1583,7 +1583,6 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 	notification, projectErr := supervision.ProjectAgentCompletionWithIdentityAndDelivery(
 		ctx,
 		r.Host.Supervision.Store,
-		r.Host.Supervision.Wakes,
 		rootScopeID,
 		parentSessionID,
 		childSessionID,
@@ -1680,7 +1679,7 @@ func (r *localActorRegistry) projectLocalAgentApproval(ctx context.Context, pare
 	if snapshot, err := r.Host.localParentTurnSnapshot(ctx, parentSessionID); err == nil && snapshot != nil {
 		notice.ParentTurnID, notice.ParentEpisodeID = snapshot.WakeIdentity()
 	}
-	_, _ = supervision.ProjectApprovalRequestWithDelivery(ctx, r.Host.Supervision.Store, r.Host.Supervision.Wakes, notice, r.Host.deliverCriticalLifecycle)
+	_, _ = supervision.ProjectApprovalRequestWithDelivery(ctx, r.Host.Supervision.Store, notice, r.Host.deliverCriticalLifecycle)
 	r.Host.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 
