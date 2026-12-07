@@ -21,7 +21,6 @@ const (
 	AlertCriticalStale      AlertCode = "critical_notification_stale"
 	AlertRunProgressStalled AlertCode = "run_progress_stalled"
 	AlertRunOrphanSuspected AlertCode = "run_orphan_suspected"
-	AlertWakePendingStale   AlertCode = "wake_pending_stale"
 )
 
 // Alert is one evaluation output row. Alerts are derived read-only views over

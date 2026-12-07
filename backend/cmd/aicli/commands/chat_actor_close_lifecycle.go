@@ -35,7 +35,6 @@ func (r *localActorRegistry) stopLocalAgentForTerminalState(ctx context.Context,
 		r.retireLocalDurablePendingInteraction(ctx, sessionID)
 	}
 	disarmLocalChatSessionMonitorsForHost(r.Host, sessionID)
-	resolveLocalChatSessionPendingWakesForHost(r.Host, sessionID)
 }
 
 func (r *localActorRegistry) retireLocalDurablePendingInteraction(ctx context.Context, sessionID string) {

@@ -68,6 +68,9 @@ func (h *Handler) GetSupervisionMetrics(w http.ResponseWriter, r *http.Request) 
 		if source, ok := store.(supervision.OutputDrainMetricsSource); ok {
 			opts.OutputDrainSources.BatchTasks = source
 		}
+		if source, ok := store.(supervision.TurnSuspensionMetricsSource); ok {
+			opts.Suspensions = source
+		}
 	}
 	snapshot, err := supervision.CollectMetricsSnapshot(r.Context(), h.getSupervisionStore(), opts)
 	if err != nil {

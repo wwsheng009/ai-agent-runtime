@@ -7,7 +7,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
@@ -18,15 +17,6 @@ var (
 	ErrWakeRateLimited    = errors.New("supervision: auto wake rate limit reached; notification kept durable")
 	ErrWakeParentBusy     = errors.New("supervision: parent not runnable; wake kept pending")
 	ErrWakeClaimFenceLost = errors.New("supervision: wake claim fencing token is no longer current")
-)
-
-// WakeBudgetMode and the event-kind constants remain part of the durable
-// notification identity even though no wake row is persisted anymore.
-type WakeBudgetMode string
-
-const (
-	WakeBudgetModeMemory  WakeBudgetMode = "memory"
-	WakeBudgetModeDurable WakeBudgetMode = "durable"
 )
 
 const (
@@ -129,16 +119,6 @@ func wakeReasonContainsAny(reason string, needles ...string) bool {
 		}
 	}
 	return false
-}
-
-type WakeBudgetState struct {
-	RootScopeID string          `json:"root_scope_id,omitempty"`
-	BudgetClass WakeBudgetClass `json:"budget_class,omitempty"`
-	Limit       int             `json:"limit,omitempty"`
-	Used        int             `json:"used,omitempty"`
-	Window      time.Duration   `json:"window,omitempty"`
-	ResetAt     time.Time       `json:"reset_at,omitempty"`
-	Unlimited   bool            `json:"unlimited,omitempty"`
 }
 
 const WakeReasonObligationSettled = "obligation_settled"

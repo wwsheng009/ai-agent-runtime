@@ -29,7 +29,6 @@ func (h *Handler) CloseSupervisionRuntime() {
 		logSupervisionShutdownError("agent reconciler", h.stopAgentControlReconciler)
 		logSupervisionShutdownError("execution supervisor", h.stopExecutionSupervisor)
 		logSupervisionShutdownError("progress check", h.StopSupervisionProgressCheck)
-		logSupervisionShutdownError("wait feedback sweep", h.StopSupervisionWaitFeedbackSweep)
 		logSupervisionShutdownError("batch recovery", h.StopSubagentBatchRecovery)
 		logSupervisionShutdownError("parked state repair", h.stopParkedStateRepairWorker)
 		logSupervisionShutdownError("wake dispatcher", h.CloseSupervisionWakeDispatcher)

@@ -3749,16 +3749,6 @@ func localSupervisionSubjectPresence(host *localChatRuntimeHost) supervision.Sub
 	}
 }
 
-// localWakeBudgetStates projects the auto-wake ledger for the CLI preflight
-// line: one row per scope × class, in the class order the API host and the
-// `/debug supervision list` view already use. Returning nil (no scheduler, or
-// no scope requested) keeps the preflight text byte-identical to the behavior
-// before the budget line existed. Repeated scopes collapse, matching the API
-// projection.
-func localWakeBudgetStates(context.Context, *localChatRuntimeHost, ...string) []supervision.WakeBudgetState {
-	return nil
-}
-
 // injectLocalSupervisionPreflight is the CLI-equivalent parent/lead turn hook.
 // It deliberately marks a visible digest delivered+seen, never acknowledged.
 // Child worker turns are excluded: only the registered Team lead consumes a

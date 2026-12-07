@@ -127,7 +127,6 @@ func (h *Handler) releaseSessionSupervisionObligations(parent context.Context, s
 	}
 	ctx, cancel := context.WithTimeout(ctx, backgroundJobTerminalProjectionTimeout)
 	defer cancel()
-	_, _ = supervision.ResolvePendingWakesForSession(ctx, store, h.backgroundJobRootScope(ctx, sessionID), sessionID)
 }
 
 // backgroundJobRootScope resolves the budget/inbox root for the owning

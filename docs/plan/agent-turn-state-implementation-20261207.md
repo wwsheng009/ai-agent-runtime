@@ -411,45 +411,35 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 ---
 
-### S5：删除 wake 核心（进行中 2026-12-07）
+### S5：删除 wake 核心（已完成 2026-12-07，`9b1162ba` + `ba01f85c`）
 
 **已完成**
 
-- CLI/API 结算、部分汇报、critical 完成、batch 终态、approval、background job、execution supervisor 全部支持直接 Nudge/注入；
-- supervisor/approval/job 投影新增 `WithDelivery` 变体，未命中挂起 turn 时保留 scheduler 回退；
-- transient settlement wake、wait-feedback 调度器、manual wake HTTP 端点、results-consumption retry wake 已删除；
-- progress check 改为直接草拟汇报 turn；
-- approval / background job / critical completion 的投影在宿主提供 delivery 时不再排 wake：忙父会话保留 durable 通知由扫描重试，空闲父会话直接投递通用 attention turn；
-- supervision schema v14：通知增加 `notified_at/notified_seq` 与 `SweepCriticalNotifications`，为无 wake 表的重试提供持久化依据。
+- CLI/API 结算、部分汇报、critical 完成、batch 终态、approval、background job、execution supervisor 全部直接 Nudge/注入；
+- 删除 `WakeConsumer`/`ResumeDispatcher` 的 drain、claim、budget、announce、marker retry 逻辑；`MaybeWakeParent` 只保留宿主 `NudgeParent` 回调；
+- 删除 `WakeScheduler`、`NewWakeScheduler`、`WakeSchedulerConfig`、`SupervisionControlPlane.Wakes`、`ExecutionSupervisor.Wakes`、`ResumeDispatcher.Wakes` 与全部 `ScheduleWake` 分支；
+- 删除 `supervision_wake_pending / supervision_wake_claims / supervision_wake_delivered` 的 Store 接口、SQLite 实现、drain/audit 端点与 CLI drain 调度；
+- supervision schema v15 `drop_wake_tables` DROP 三张表；新增回归测试 `TestSchemaHasNoWakeTables` 验证最终 schema 不含旧表；
+- 删除只覆盖 wake 排水、claim、budget、drain 的测试。
 
-**剩余（阻塞删表）**
+**验收（已达）**
 
-- 把 critical 通知扫描接入 CLI/API 周期（需按 parent 聚合挂起 turn）；
-- 删除四个投影回退分支中的 `ScheduleWake`；
-- 删除 `WakeConsumer`/`WakeScheduler` 与 `supervision_wake_pending / supervision_wake_claims / supervision_wake_delivered`；
-- 重写 wake 相关测试与 drain/audit 端点。
-
-**验收（未达）**
-
-- 生产代码不再引用 `WakeScheduler/WakeConsumer`；
-- 三张 wake 表已 DROP；
-- 相关测试与 vet 绿。
+- 生产代码 `grep WakeScheduler|NewWakeScheduler|SetSupervisionWakeScheduler|Supervision.Wakes|AllowAutoWake|ScheduleWake` 0 命中；
+- 三张 wake 表在迁移后不存在；
+- `internal/subagentbatch`、`internal/supervision`、CLI/API 重点套件与四包 vet 绿。
 
 ---
-### S6：通知与指标收尾
 
-**更新**
+### S6：通知与指标收尾（已完成 2026-12-07）
 
-- `projection.go`：只写 notification，不再 `ScheduleWake`；
-- `supervision_lifecycle_notifications`：删除 `delivery_state` 的唤醒语义（保留 UI 已读/关闭）；
-- 指标改为从 `turn_suspensions` 聚合：parked 数、running 数、平均 attempt、过期租约数。
+**已完成**
 
-**删除**
+- 投影只写 notification，不再触发恢复；
+- `ResumeAdmissionMetrics` 的 resume-admission 计数改由 `turn_suspensions` 聚合（parked / in-flight / 平均 attempt / 过期租约），不再读取已删 wake 表；
+- 删除 `PruneWakeDelivery` 相关计数与常量、audit/snapshot 的 `pending_wakes` / `wake_budget` / `wake_pending_overdue` 字段、wait-feedback sweep 与 session-close wake 清理；
+- 保留通知 UI 的已读/关闭语义，不保留唤醒语义。
 
-- notification 与 wake 的绑定字段（若有）；
-- `PruneWakeDelivery`、`Consume` 指标。
-
-**验收**
+**验收（已达）**
 
 - 通知写入不再触发恢复；
 - 指标不依赖已删表。

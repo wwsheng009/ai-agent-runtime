@@ -10,10 +10,7 @@ func TestFilterSnapshotToSubjectIDsKeepsOnlyCurrentSubjects(t *testing.T) {
 	snapshot := &Snapshot{
 		SnapshotSeq: 9,
 		NextSeq:     10,
-		Summary: SnapshotSummary{
-			PendingWakes:       2,
-			WakePendingOverdue: 1,
-		},
+
 		Descendants: []SnapshotItem{
 			{
 				ID:                "batch_1",
@@ -44,8 +41,7 @@ func TestFilterSnapshotToSubjectIDsKeepsOnlyCurrentSubjects(t *testing.T) {
 	require.Equal(t, 1, filtered.Summary.Running)
 	require.Equal(t, 1, filtered.Summary.TerminalUnacknowledged)
 	require.Equal(t, 1, filtered.Summary.ActionRequired)
-	require.Equal(t, 2, filtered.Summary.PendingWakes)
-	require.Equal(t, 1, filtered.Summary.WakePendingOverdue)
+
 	require.Equal(t, int64(9), filtered.SnapshotSeq)
 	require.Equal(t, int64(10), filtered.NextSeq)
 }
@@ -53,11 +49,11 @@ func TestFilterSnapshotToSubjectIDsKeepsOnlyCurrentSubjects(t *testing.T) {
 func TestFilterSnapshotToSubjectIDsEmptySet(t *testing.T) {
 	snapshot := &Snapshot{
 		Descendants: []SnapshotItem{{ID: "batch_1", SupervisionState: SupervisionRunning}},
-		Summary:     SnapshotSummary{Running: 1, PendingWakes: 3},
+		Summary:     SnapshotSummary{Running: 1},
 	}
 	filtered := FilterSnapshotToSubjectIDs(snapshot, nil, 0)
 	require.NotNil(t, filtered)
 	require.Empty(t, filtered.Descendants)
 	require.Zero(t, filtered.Summary.Running)
-	require.Equal(t, 3, filtered.Summary.PendingWakes)
+
 }

@@ -220,11 +220,6 @@ type ExecutionSupervisorStats struct {
 	NotificationPrunedTotal      int64
 	LastNotificationPruneRemoved int64
 	LastNotificationPruneError   string
-	// Wake delivery retention bounds supervision_wake_delivered. It rides the
-	// same opportunistic GC tick as notification retention.
-	WakeDeliveryPrunedTotal      int64
-	LastWakeDeliveryPruneRemoved int64
-	LastWakeDeliveryPruneError   string
 }
 
 // executionSupervisorState is the mutex-guarded counter block behind Stats.
@@ -246,9 +241,6 @@ type executionSupervisorState struct {
 	notificationPrunedTotal    int64
 	lastNotificationPruned     int64
 	lastNotificationPruneError string
-	wakeDeliveryPrunedTotal    int64
-	lastWakeDeliveryPruned     int64
-	lastWakeDeliveryPruneError string
 }
 
 // ExecutionSupervisor is the P3 child run watchdog: durable run records,
@@ -265,7 +257,7 @@ type ExecutionSupervisor struct {
 	// right now (I8, design doc EC-A3). The decision window does not burn down
 	// while it returns false, bounded by the wall-clock cap
 	// (ProgressDeadlineAt + DecisionWindowMax). It is the same predicate the
-	// wake consumer uses (see ParentRunnable), so hosts hand both surfaces the
+	// resume dispatcher uses (see ParentRunnable), so hosts hand both surfaces the
 	// same closure; execution runs carry no team id, so the team argument is
 	// empty. Nil means "always runnable", which degrades to plain wall-clock
 	// measurement.
@@ -551,9 +543,6 @@ func (s *ExecutionSupervisor) Stats() ExecutionSupervisorStats {
 		NotificationPrunedTotal:      state.notificationPrunedTotal,
 		LastNotificationPruneRemoved: state.lastNotificationPruned,
 		LastNotificationPruneError:   state.lastNotificationPruneError,
-		WakeDeliveryPrunedTotal:      state.wakeDeliveryPrunedTotal,
-		LastWakeDeliveryPruneRemoved: state.lastWakeDeliveryPruned,
-		LastWakeDeliveryPruneError:   state.lastWakeDeliveryPruneError,
 	}
 }
 
@@ -669,20 +658,6 @@ func (s *ExecutionSupervisor) recordNotificationPrune(removed int64, err error) 
 	s.stats.lastNotificationPruneError = ""
 	if err != nil {
 		s.stats.lastNotificationPruneError = err.Error()
-	}
-}
-
-func (s *ExecutionSupervisor) recordWakeDeliveryPrune(removed int64, err error) {
-	if s == nil {
-		return
-	}
-	s.statsMu.Lock()
-	defer s.statsMu.Unlock()
-	s.stats.lastWakeDeliveryPruned = removed
-	s.stats.wakeDeliveryPrunedTotal += removed
-	s.stats.lastWakeDeliveryPruneError = ""
-	if err != nil {
-		s.stats.lastWakeDeliveryPruneError = err.Error()
 	}
 }
 

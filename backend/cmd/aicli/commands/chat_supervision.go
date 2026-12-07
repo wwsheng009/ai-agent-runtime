@@ -189,18 +189,16 @@ func handleChatSupervisionCommand(session *ChatSession, argument string) (string
 // object for the text and --json projections, so scripts and humans never see
 // divergent numbers.
 type chatSupervisionReport struct {
-	GeneratedAt      string                        `json:"generated_at"`
-	Subcommand       string                        `json:"subcommand"`
-	AutoAuditEnabled bool                          `json:"auto_audit_enabled"`
-	TurnEndCheck     bool                          `json:"turn_end_check"`
-	Scopes           []string                      `json:"scopes,omitempty"`
-	Digest           *supervision.Digest           `json:"digest,omitempty"`
-	Snapshot         *supervision.Snapshot         `json:"snapshot,omitempty"`
-	PendingWakes     []supervision.WakePending     `json:"pending_wakes,omitempty"`
-	PendingWakeCount int                           `json:"pending_wake_count"`
-	WakeBudget       []supervision.WakeBudgetState `json:"wake_budget,omitempty"`
-	Delivery         string                        `json:"delivery,omitempty"`
-	Warnings         []string                      `json:"warnings,omitempty"`
+	GeneratedAt      string                `json:"generated_at"`
+	Subcommand       string                `json:"subcommand"`
+	AutoAuditEnabled bool                  `json:"auto_audit_enabled"`
+	TurnEndCheck     bool                  `json:"turn_end_check"`
+	Scopes           []string              `json:"scopes,omitempty"`
+	Digest           *supervision.Digest   `json:"digest,omitempty"`
+	Snapshot         *supervision.Snapshot `json:"snapshot,omitempty"`
+
+	Delivery string   `json:"delivery,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func runChatSupervisionAudit(ctx context.Context, session *ChatSession, req chatSupervisionRequest, detailed bool) (string, error) {
@@ -270,11 +268,7 @@ func chatSupervisionBuildReport(ctx context.Context, session *ChatSession, req c
 		}
 		report.Snapshot = snapshot
 	}
-	wakes, warnings := chatSupervisionPendingWakes(ctx, session, report.Scopes, req.Limit)
-	report.PendingWakes = wakes
-	report.PendingWakeCount = len(wakes)
-	report.WakeBudget = chatSupervisionBudgetStates(ctx, session, report.Scopes)
-	report.Warnings = warnings
+
 	return report, nil
 }
 
@@ -297,15 +291,6 @@ func chatSupervisionAutoAuditEnabled(session *ChatSession) bool {
 	return session.LocalRuntimeHost.supervisionConfig.TurnEndCheckEnabled()
 }
 
-// chatSupervisionPendingWakes lists unclaimed durable wakes for every root
-// scope this session owns. Missing rows are normal (nothing pending); a store
-// error is reported as a warning instead of failing the whole audit.
-func chatSupervisionPendingWakes(context.Context, *ChatSession, []string, int) ([]supervision.WakePending, []string) {
-	return nil, nil
-}
-func chatSupervisionBudgetStates(context.Context, *ChatSession, []string) []supervision.WakeBudgetState {
-	return nil
-}
 func chatSupervisionDeliverWake(ctx context.Context, session *ChatSession, req chatSupervisionRequest) (string, error) {
 	if session == nil || session.LocalRuntimeHost == nil {
 		return "", fmt.Errorf("当前会话没有本地宿主，无法投递 durable wake")
@@ -375,10 +360,7 @@ func chatSupervisionReportText(report chatSupervisionReport, detailed bool) stri
 	if detailed {
 		lines = append(lines, chatSupervisionSnapshotText(report.Snapshot)...)
 	}
-	lines = append(lines, chatSupervisionPendingWakeText(report.PendingWakes)...)
-	if budget := chatSupervisionBudgetText(report.WakeBudget); budget != "" {
-		lines = append(lines, budget)
-	}
+
 	for _, warning := range report.Warnings {
 		lines = append(lines, "  警告："+warning)
 	}
@@ -394,10 +376,7 @@ func chatSupervisionWakeText(report chatSupervisionReport, deliverRequested bool
 	lines := []string{"supervision wake（手动投递）"}
 	lines = append(lines, fmt.Sprintf("  自动核查（turn 结束 drain + digest-only self-check）：%s", chatSupervisionAutoAuditStateText(report.AutoAuditEnabled)))
 	lines = append(lines, fmt.Sprintf("  根 scope：%s", strings.Join(report.Scopes, ", ")))
-	lines = append(lines, chatSupervisionPendingWakeText(report.PendingWakes)...)
-	if budget := chatSupervisionBudgetText(report.WakeBudget); budget != "" {
-		lines = append(lines, budget)
-	}
+
 	for _, warning := range report.Warnings {
 		lines = append(lines, "  警告："+warning)
 	}
@@ -499,52 +478,6 @@ func chatSupervisionSnapshotText(snapshot *supervision.Snapshot) []string {
 		lines = append(lines, line)
 	}
 	return lines
-}
-
-func chatSupervisionPendingWakeText(wakes []supervision.WakePending) []string {
-	lines := []string{fmt.Sprintf("  未领取 durable wake：%d", len(wakes))}
-	for _, wake := range wakes {
-		line := fmt.Sprintf("    - %s scope=%s parent=%s reason=%s seq=%d", wake.WakeID, wake.RootScopeID, chatSupervisionDash(wake.TargetParentSessionID), chatSupervisionDash(wake.WakeReason), wake.NotificationSeq)
-		if wake.TargetParentTeamID != "" {
-			line += " team=" + wake.TargetParentTeamID
-		}
-		if !wake.CreatedAt.IsZero() {
-			line += " created=" + wake.CreatedAt.UTC().Format(time.RFC3339)
-		}
-		lines = append(lines, line)
-	}
-	return lines
-}
-
-func chatSupervisionBudgetText(states []supervision.WakeBudgetState) string {
-	if len(states) == 0 {
-		return ""
-	}
-	window := time.Duration(0)
-	order := make([]string, 0, 2)
-	byScope := make(map[string][]string, 2)
-	for _, state := range states {
-		if state.Window > 0 {
-			window = state.Window
-		}
-		if _, ok := byScope[state.RootScopeID]; !ok {
-			order = append(order, state.RootScopeID)
-		}
-		if state.Unlimited {
-			byScope[state.RootScopeID] = append(byScope[state.RootScopeID], fmt.Sprintf("%s=unlimited(used=%d)", state.BudgetClass, state.Used))
-			continue
-		}
-		byScope[state.RootScopeID] = append(byScope[state.RootScopeID], fmt.Sprintf("%s=%d/%d", state.BudgetClass, state.Used, state.Limit))
-	}
-	title := "  wake 预算"
-	if window > 0 {
-		title += fmt.Sprintf("（窗口 %s）", window)
-	}
-	lines := []string{title + "："}
-	for _, scope := range order {
-		lines = append(lines, fmt.Sprintf("    %s: %s", scope, strings.Join(byScope[scope], " ")))
-	}
-	return strings.Join(lines, "\n")
 }
 
 func chatSupervisionDash(value string) string {

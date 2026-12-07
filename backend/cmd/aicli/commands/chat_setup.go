@@ -1294,7 +1294,6 @@ func finalizeChatSessionWithError(session *ChatSession, terminalErr error) {
 	// 会话关闭：本会话的待投递 wake 义务随之作废（证据仍在 notification/job store，
 	// 由 resume 后首个自然 turn 的 preflight digest 呈现），避免恢复后再补投一轮
 	// 过时 digest。
-	resolveLocalChatSessionPendingWakes(session)
 	// 同一时刻停掉本会话的巡检计时器：会话没了，迟到的 check 无处投递。
 	disarmLocalChatSessionMonitors(session)
 	// bridge 的 worker goroutine 与 EventBus 全量订阅随会话一起终止：它是本

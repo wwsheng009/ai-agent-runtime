@@ -1654,6 +1654,17 @@ func (s *SQLiteSupervisionStore) init(ctx context.Context) error {
 					ON supervision_lifecycle_notifications(severity, resolution_state, notified_seq);
 			`,
 		},
+		{
+			// S5: durable wakes are gone; direct delivery + the critical
+			// notification scan replace them.
+			Version: 15,
+			Name:    "drop_wake_tables",
+			UpSQL: `
+				DROP TABLE IF EXISTS supervision_wake_pending;
+				DROP TABLE IF EXISTS supervision_wake_claims;
+				DROP TABLE IF EXISTS supervision_wake_delivered;
+			`,
+		},
 	}
 	return migrate.Apply(ctx, s.db, migrations)
 }

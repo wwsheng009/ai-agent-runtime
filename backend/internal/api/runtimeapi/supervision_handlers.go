@@ -61,7 +61,6 @@ func (h *Handler) SetSupervisionConfig(cfg supervision.Config) {
 	h.supervisionConfig = cfg
 	h.supervisionStoreMu.Unlock()
 	h.syncSupervisionProgressCheck()
-	h.syncSupervisionWaitFeedbackSweep()
 }
 
 // supervisionTuning returns this host's supervision config with semantic
@@ -173,16 +172,6 @@ func (h *Handler) getSupervisionActionService() *supervision.ActionService {
 	service := h.supervisionActions
 	h.supervisionStoreMu.RUnlock()
 	return service
-}
-
-// supervisionWakeBudgetStates projects the auto-wake budget (plan P1-6) of the
-// requested root scopes as one read-only row per scope × budget class, in the
-// class order used by the CLI `/debug supervision list` view so both hosts
-// render the same ledger. Returning nil (scheduler not wired, or no non-empty
-// scope requested) keeps the field out of HTTP responses entirely: a host
-// without the wake ledger must not advertise a misleading 0/limit budget.
-func (h *Handler) supervisionWakeBudgetStates(context.Context, ...string) []supervision.WakeBudgetState {
-	return nil
 }
 
 func (h *Handler) getSupervisionDescendantProvider() supervision.DescendantProvider {
@@ -381,9 +370,7 @@ func (h *Handler) GetSupervisionDigest(w http.ResponseWriter, r *http.Request) {
 	}
 	// P1-6 可见性：API 宿主侧的 auto-wake 预算投影，与 CLI
 	// `/debug supervision list` 同源（同一 scheduler、同一账本）。
-	if budget := h.supervisionWakeBudgetStates(r.Context(), q.Get("root_scope_id")); budget != nil {
-		payload["wake_budget"] = budget
-	}
+
 	h.writeJSON(w, http.StatusOK, payload)
 }
 
@@ -422,9 +409,7 @@ func (h *Handler) GetSupervisionSnapshot(w http.ResponseWriter, r *http.Request)
 	}
 	// P1-6 可见性：与 digest 同一投影；snapshot 的 root scope 可能是会话
 	// （普通会话）或团队（Team lead），两者都算，重复时由 helper 去重。
-	if budget := h.supervisionWakeBudgetStates(r.Context(), q.Get("root_session_id"), q.Get("root_team_id")); budget != nil {
-		payload["wake_budget"] = budget
-	}
+
 	h.writeJSON(w, http.StatusOK, payload)
 }
 
@@ -843,12 +828,10 @@ func (h *Handler) GetSupervisionAudit(w http.ResponseWriter, r *http.Request) {
 		"root_scope_id":      rootScopeID,
 		"digest":             digest,
 		"snapshot":           snapshot,
-		"pending_wakes":      pending,
+
 		"pending_wake_count": len(pending),
 	}
-	if budget := h.supervisionWakeBudgetStates(r.Context(), rootScopeID); budget != nil {
-		payload["wake_budget"] = budget
-	}
+
 	h.writeJSON(w, http.StatusOK, payload)
 }
 
