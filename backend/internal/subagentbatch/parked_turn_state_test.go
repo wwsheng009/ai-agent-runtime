@@ -43,7 +43,7 @@ func TestParkedTurnStateProjectionTracksParkAndClear(t *testing.T) {
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, record))
 
-	state, found, err := store.GetParkedTurnState(ctx, "sess-1", "turn-1")
+	state, found, err := store.GetTurnSuspension(ctx, "sess-1", "turn-1")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, ParkedTurnStateParked, state.State)
@@ -69,14 +69,14 @@ func TestParkedTurnStateProjectionTracksParkAndClear(t *testing.T) {
 
 	_, err = store.MarkTurnResultsConsumedIfMatch(ctx, "sess-1", "turn-1", "ep-1", now, 2)
 	require.NoError(t, err)
-	state, found, err = store.GetParkedTurnState(ctx, "sess-1", "turn-1")
+	state, found, err = store.GetTurnSuspension(ctx, "sess-1", "turn-1")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, ParkedTurnStateConsumed, state.State)
 	require.False(t, state.ConsumedAt.IsZero())
 
 	require.NoError(t, store.ClearTurnSuspension(ctx, "sess-1", "turn-1"))
-	_, found, err = store.GetParkedTurnState(ctx, "sess-1", "turn-1")
+	_, found, err = store.GetTurnSuspension(ctx, "sess-1", "turn-1")
 	require.NoError(t, err)
 	require.False(t, found, "clearing the suspension must clear the projection")
 }
@@ -94,7 +94,7 @@ func TestMarkParkedTurnWakeReadyIsCAS(t *testing.T) {
 	applied, err := store.MarkParkedTurnWakeReady(ctx, "sess-ready", "turn-ready")
 	require.NoError(t, err)
 	require.True(t, applied)
-	state, found, err := store.GetParkedTurnState(ctx, "sess-ready", "turn-ready")
+	state, found, err := store.GetTurnSuspension(ctx, "sess-ready", "turn-ready")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, ParkedTurnStateWakeReady, state.State)
@@ -131,7 +131,7 @@ func TestParkedTurnClaimTransitions(t *testing.T) {
 	applied, err = store.MarkParkedTurnClaimed(ctx, "sess-claim", "turn-claim", "claim-key-1")
 	require.NoError(t, err)
 	require.True(t, applied)
-	state, found, err := store.GetParkedTurnState(ctx, "sess-claim", "turn-claim")
+	state, found, err := store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, ParkedTurnStateClaimed, state.State)
@@ -140,7 +140,7 @@ func TestParkedTurnClaimTransitions(t *testing.T) {
 	applied, err = store.MarkParkedTurnSubmitted(ctx, "sess-claim", "turn-claim", "claim-key-1")
 	require.NoError(t, err)
 	require.True(t, applied)
-	state, _, err = store.GetParkedTurnState(ctx, "sess-claim", "turn-claim")
+	state, _, err = store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
 	require.NoError(t, err)
 	require.Equal(t, ParkedTurnStateSubmitted, state.State)
 	require.False(t, state.SubmittedAt.IsZero())
@@ -148,7 +148,7 @@ func TestParkedTurnClaimTransitions(t *testing.T) {
 	applied, err = store.ReleaseParkedTurnClaim(ctx, "sess-claim", "turn-claim", "claim-key-1")
 	require.NoError(t, err)
 	require.True(t, applied, "releasing an already submitted claim is an idempotent no-op")
-	state, _, err = store.GetParkedTurnState(ctx, "sess-claim", "turn-claim")
+	state, _, err = store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
 	require.NoError(t, err)
 	require.Equal(t, ParkedTurnStateSubmitted, state.State, "release must not reopen a submitted turn")
 
@@ -159,7 +159,7 @@ func TestParkedTurnClaimTransitions(t *testing.T) {
 	applied, err = store.ReleaseParkedTurnClaim(ctx, "sess-claim", "turn-claim", "claim-key-2")
 	require.NoError(t, err)
 	require.True(t, applied)
-	state, _, err = store.GetParkedTurnState(ctx, "sess-claim", "turn-claim")
+	state, _, err = store.GetTurnSuspension(ctx, "sess-claim", "turn-claim")
 	require.NoError(t, err)
 	require.Equal(t, ParkedTurnStateWakeReady, state.State)
 	require.Empty(t, state.ClaimedBy)
@@ -184,7 +184,7 @@ func TestParkedTurnStateProjectionResetsOnRepark(t *testing.T) {
 	}
 	require.NoError(t, store.ParkTurnSuspension(ctx, next))
 
-	state, found, err := store.GetParkedTurnState(ctx, "sess-2", "turn-2")
+	state, found, err := store.GetTurnSuspension(ctx, "sess-2", "turn-2")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, ParkedTurnStateParked, state.State)
@@ -214,7 +214,7 @@ func TestParkedTurnStateProjectionAdvancesOnSettlementRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, applied)
 
-	state, found, err := store.GetParkedTurnState(ctx, "sess-3", "turn-3")
+	state, found, err := store.GetTurnSuspension(ctx, "sess-3", "turn-3")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, ParkedTurnStateParked, state.State)

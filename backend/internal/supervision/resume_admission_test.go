@@ -642,7 +642,6 @@ func TestResumeAdmissionAllowsNextParkedEpochInSameEpisode(t *testing.T) {
 	require.NotEqual(t, first.ClaimKey, second.ClaimKey)
 }
 
-
 func TestResumeAdmissionRecoversStaleProjectionClaim(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -670,7 +669,7 @@ func TestResumeAdmissionRecoversStaleProjectionClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Submitted)
 
-	state, found, err := projection.GetParkedTurnState(ctx, "sess-admit", "turn-admit")
+	state, found, err := batches.GetTurnSuspension(ctx, "sess-admit", "turn-admit")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)

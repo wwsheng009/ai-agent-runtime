@@ -46,7 +46,6 @@ type ParkedTurnStateRecord struct {
 // BatchStore so fakes keep compiling until the resume path moves onto
 // TurnStateStore.
 type ParkedTurnStateStore interface {
-	GetParkedTurnState(ctx context.Context, sessionID, turnID string) (*ParkedTurnStateRecord, bool, error)
 	ListDueParkedTurns(ctx context.Context, now time.Time, limit int) ([]ParkedTurnStateRecord, error)
 	UpdateParkedTurnState(ctx context.Context, sessionID, turnID string, state ParkedTurnState, nextAttemptAt time.Time) (bool, error)
 	// MarkParkedTurnWakeReady arms the projection only from "parked". A sweep
@@ -172,33 +171,6 @@ WHERE session_id = ? AND turn_id = ?`,
 		return fmt.Errorf("subagentbatch: mark parked turn consumed: %w", err)
 	}
 	return nil
-}
-
-// GetParkedTurnState returns the projection row for one turn.
-func (s *sqliteBatchStore) GetParkedTurnState(ctx context.Context, sessionID, turnID string) (*ParkedTurnStateRecord, bool, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	turnID = strings.TrimSpace(turnID)
-	if sessionID == "" || turnID == "" {
-		return nil, false, nil
-	}
-	db, err := s.dbc(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	row := db.QueryRowContext(ctx, `
-SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
-	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
-	consumed_at, updated_at
-FROM turn_suspensions
-WHERE session_id = ? AND turn_id = ?`, sessionID, turnID)
-	record, err := scanParkedTurnState(row)
-	if err == sql.ErrNoRows {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("subagentbatch: read parked turn state: %w", err)
-	}
-	return record, true, nil
 }
 
 // ListDueParkedTurns returns wake-ready rows whose next attempt is due.

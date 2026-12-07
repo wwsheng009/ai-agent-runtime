@@ -296,29 +296,30 @@ else → status=parked, epoch=epoch+1, lease 清空
 - 现有 join/矩阵/并发测试全部保持绿。
 
 ---
-### S2：写路径切换（park / consume / complete）
+### S2：写路径切换（进行中 2026-12-07）
 
-**更新**
+**已完成**
 
-- `agent/loop.go` park 分支：一次写 `status=parked, obligations, epoch++`；
-- `agent/loop.go` 结果消费：`MarkResultsConsumed`；
-- turn 结束：`TurnResumeService.Complete`；
-- `chat/actor_resume_episode.go`：resume 启动后 `MarkRunning`，结束 `Complete`。
+- `TurnSuspension` 吸收 `State / Attempt / NextAttemptAt / ClaimedBy / ClaimedAt / SubmittedAt / ConsumedAt`；
+  `GetTurnSuspension`、`ListTurnSuspensions`、`ListAllTurnSuspensions` 直接读出这些列，读路径不再依赖第二套投影记录。
+- 删除 `GetParkedTurnState`（接口 + 实现）；`parked_reconcile`、`resume_admission`、CLI/API 测试改用聚合 getter。
+- 删除 `parked_turn_shadow.go` 与其测试：不再做“旧调度 vs 投影”的双读比较，权威只有一行。
+- 新增 `TestTurnSuspensionCarriesStateMachineFields`：park → wake_ready → claimed → submitted 的状态、claim key、时间戳全部经聚合记录 round-trip。
+- 四包 `go vet` 绿，单元/CLI/API 相关套件绿。
 
-**删除**
+**剩余（下一轮）**
 
-- `turn_suspension_append.go` 中的 `ResumeQueue` 维护；
-- `turn_suspension_settle.go` 中基于 `settlement_epoch` 的分支；
-- `agent/loop.go` 中「dirty projection / pending wake」判断。
+- `ParkedTurnStateStore` 改名 `TurnStateStore`，方法名去掉 `Parked` 前缀；
+- park / consume / complete 调用点收敛到 `TurnStateStore`，删掉 `parked_turn_state.go` 文件壳；
+- `TurnSuspension` 删除 `ResumeQueue / SettlementEpoch / ResultsRetryCount`（依赖 S3/S3.5 清理后再删，避免中间态语义丢失）。
 
-**验收**
+**验收（最终）**
 
-- e2e：spawn → park → child terminal → resume → done；
-- `results_consumed=false` 时 turn 保持 `parked`；
-- 无 wake 行产生（`ListWakePending` 恒空）。
+- 一次状态转移一条 `UPDATE turn_suspensions`；
+- 生产代码不存在 `GetParkedTurnState` / `ParkedTurnStateRecord`；
+- `turn_suspensions` 一行表达 parked/wake_ready/claimed/submitted/consumed/settled。
 
 ---
-
 ### S2.5：部分完成汇报（增量驱动）
 
 **目标**：parked 期间部分子任务终态时，让模型看到结果并决策，不等到全部终态。

@@ -92,9 +92,9 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, liveOK, "a still-running obligation keeps its record")
 
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.BatchStore)
 	require.True(t, ok)
-	state, found, err := projection.GetParkedTurnState(ctx, sessionID, "turn_orphan")
+	state, found, err := projection.GetTurnSuspension(ctx, sessionID, "turn_orphan")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Contains(t,
@@ -150,9 +150,9 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, record.ResultsConsumed)
 
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	projection, ok := batches.(subagentbatch.BatchStore)
 	require.True(t, ok)
-	state, found, err := projection.GetParkedTurnState(ctx, sessionID, "turn_unconsumed")
+	state, found, err := projection.GetTurnSuspension(ctx, sessionID, "turn_unconsumed")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Contains(t,

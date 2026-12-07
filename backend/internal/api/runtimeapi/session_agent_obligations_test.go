@@ -305,9 +305,9 @@ func TestAPIProjectAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 
 	controller.projectAgentCompletion(ctx, parent.ID, childB.ID, "completed", "agent.completed")
 
-	projection, ok := handler.getSubagentBatchStore().(subagentbatch.ParkedTurnStateStore)
+	projection, ok := handler.getSubagentBatchStore().(subagentbatch.BatchStore)
 	require.True(t, ok)
-	state, found, err := projection.GetParkedTurnState(ctx, parent.ID, "turn-api-settled")
+	state, found, err := projection.GetTurnSuspension(ctx, parent.ID, "turn-api-settled")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,

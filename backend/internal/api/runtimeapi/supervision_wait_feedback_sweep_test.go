@@ -122,9 +122,9 @@ func TestAPIWaitFeedbackSweepRecoversStaleClaims(t *testing.T) {
 
 	parkAPIWaitFeedbackSuspension(t, handler, "turn-api-sweep-claim")
 	batches := handler.getSubagentBatchStore()
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	stateStore, ok := batches.(subagentbatch.ParkedTurnStateStore)
 	require.True(t, ok)
-	won, err := projection.ClaimParkedTurnResume(
+	won, err := stateStore.ClaimParkedTurnResume(
 		ctx, apiProgressCheckParentSession, "turn-api-sweep-claim",
 		"api-sweep-stale-claim", time.Now().UTC().Add(-10*time.Minute),
 	)
@@ -146,7 +146,7 @@ func TestAPIWaitFeedbackSweepRecoversStaleClaims(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, scheduled, "claim maintenance alone must not schedule a feedback wake")
 
-	state, found, err := projection.GetParkedTurnState(ctx, apiProgressCheckParentSession, "turn-api-sweep-claim")
+	state, found, err := batches.GetTurnSuspension(ctx, apiProgressCheckParentSession, "turn-api-sweep-claim")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)

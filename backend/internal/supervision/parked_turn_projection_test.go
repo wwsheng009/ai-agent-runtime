@@ -17,8 +17,6 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = raw.Close() })
-	projection, ok := raw.(subagentbatch.ParkedTurnStateStore)
-	require.True(t, ok)
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	park := func(sessionID, turnID, episodeID, batchID string) {
@@ -45,7 +43,7 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 	}
 
 	claim := claimFor("sess-proj", "turn-proj", "ep-proj")
-	state, found, err := projection.GetParkedTurnState(ctx, "sess-proj", "turn-proj")
+	state, found, err := raw.GetTurnSuspension(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateClaimed, state.State)
@@ -53,7 +51,7 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 	require.False(t, state.ClaimedAt.IsZero())
 
 	require.NoError(t, service.MarkSubmitted(ctx, claim, "model-turn-proj"))
-	state, found, err = projection.GetParkedTurnState(ctx, "sess-proj", "turn-proj")
+	state, found, err = raw.GetTurnSuspension(ctx, "sess-proj", "turn-proj")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
@@ -71,7 +69,7 @@ func TestResumeClaimProjectsParkedTurnState(t *testing.T) {
 
 	released := claimFor("sess-proj-release", "turn-proj-release", "ep-proj-release")
 	require.NoError(t, service.Release(ctx, released))
-	state, found, err = projection.GetParkedTurnState(ctx, "sess-proj-release", "turn-proj-release")
+	state, found, err = raw.GetTurnSuspension(ctx, "sess-proj-release", "turn-proj-release")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State)

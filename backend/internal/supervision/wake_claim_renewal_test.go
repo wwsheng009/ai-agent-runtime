@@ -23,8 +23,6 @@ func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 		SessionID: "root-heartbeat", RootScopeID: "root-heartbeat",
 		ObligationIDs: []string{"batch-heartbeat"}, ParkedAt: now.Add(-time.Hour),
 	}))
-	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
-	require.True(t, ok)
 
 	var clockNanos atomic.Int64
 	clockNanos.Store(now.UnixNano())
@@ -52,7 +50,7 @@ func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 	renewedAt := now.Add(time.Minute)
 	clockNanos.Store(renewedAt.UnixNano())
 	require.Eventually(t, func() bool {
-		state, found, readErr := projection.GetParkedTurnState(ctx, "root-heartbeat", "turn-heartbeat")
+		state, found, readErr := batches.GetTurnSuspension(ctx, "root-heartbeat", "turn-heartbeat")
 		return readErr == nil && found && !state.ClaimedAt.Before(renewedAt)
 	}, 2*time.Second, 5*time.Millisecond, "the claimed row must receive a heartbeat update")
 
@@ -62,7 +60,7 @@ func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 	require.True(t, ok)
 	require.Greater(t, current.Version, claim.Version, "the heartbeat must advance the local token")
 	require.NoError(t, service.MarkSubmitted(ctx, current, "turn-heartbeat-model"))
-	state, found, err := projection.GetParkedTurnState(ctx, "root-heartbeat", "turn-heartbeat")
+	state, found, err := batches.GetTurnSuspension(ctx, "root-heartbeat", "turn-heartbeat")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)

@@ -60,16 +60,11 @@ func ReconcileParkedTurn(
 		if !scheduled {
 			// A previous sweep already armed this row; the drain still needs to
 			// run so the consumer can synthesize and deliver it.
-			if state, found, getErr := projection.GetParkedTurnState(ctx, parentSessionID, record.TurnID); getErr == nil &&
-				found && (state.State == subagentbatch.ParkedTurnStateWakeReady ||
-				state.State == subagentbatch.ParkedTurnStateConsumed) {
+			if current, found, getErr := host.Batches.GetTurnSuspension(ctx, parentSessionID, record.TurnID); getErr == nil &&
+				found && current != nil && (current.State == subagentbatch.ParkedTurnStateWakeReady ||
+				current.State == subagentbatch.ParkedTurnStateConsumed) {
 				scheduled = true
 			}
-		}
-	}
-	if hasProjection {
-		if state, found, getErr := projection.GetParkedTurnState(ctx, parentSessionID, record.TurnID); getErr == nil {
-			observeParkedTurnShadow(parentSessionID, record.TurnID, scheduled, state, found)
 		}
 	}
 	// A non-terminal record (or a record without turn/park identity) schedules

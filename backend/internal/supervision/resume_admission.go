@@ -576,7 +576,7 @@ func (s *ResumeAdmissionService) Claim(ctx context.Context, result ResumeAdmissi
 	// S8 fence: the projection is written on submit/release/consume and is
 	// consulted before the legacy claim row. Once the turn is submitted or its
 	// results consumed, no replayed wake may claim it again.
-	if s.projectionAlreadyResumed(ctx, result.Input) {
+	if s.turnAlreadyResumed(ctx, result.Input) {
 		return ResumeClaim{}, false, nil
 	}
 	claimKey := strings.TrimSpace(result.ClaimKey)
@@ -706,15 +706,11 @@ func (s *ResumeAdmissionService) Release(ctx context.Context, claim ResumeClaim)
 	return nil
 }
 
-// projectionAlreadyResumed reports whether the S8 projection proves this turn
-// was already submitted or consumed. A missing projection or store stays
-// permissive so legacy/in-memory paths keep their current behavior.
-func (s *ResumeAdmissionService) projectionAlreadyResumed(ctx context.Context, input ResumeAdmissionInput) bool {
+// turnAlreadyResumed reports whether the suspension row proves this turn was
+// already submitted or consumed. A missing store stays permissive so
+// in-memory paths keep their current behavior.
+func (s *ResumeAdmissionService) turnAlreadyResumed(ctx context.Context, input ResumeAdmissionInput) bool {
 	if s == nil || s.suspensions == nil {
-		return false
-	}
-	projection, ok := s.suspensions.(subagentbatch.ParkedTurnStateStore)
-	if !ok {
 		return false
 	}
 	sessionID := strings.TrimSpace(input.ParentSessionID)
@@ -722,15 +718,15 @@ func (s *ResumeAdmissionService) projectionAlreadyResumed(ctx context.Context, i
 	if sessionID == "" || turnID == "" {
 		return false
 	}
-	state, found, err := projection.GetParkedTurnState(ctx, sessionID, turnID)
-	if err != nil || !found || state == nil {
+	record, found, err := s.suspensions.GetTurnSuspension(ctx, sessionID, turnID)
+	if err != nil || !found || record == nil {
 		return false
 	}
-	if !state.SubmittedAt.IsZero() {
+	if !record.SubmittedAt.IsZero() {
 		return true
 	}
-	return state.State == subagentbatch.ParkedTurnStateSubmitted ||
-		state.State == subagentbatch.ParkedTurnStateConsumed
+	return record.State == subagentbatch.ParkedTurnStateSubmitted ||
+		record.State == subagentbatch.ParkedTurnStateConsumed
 }
 
 func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) (*ResumeClaim, error) {

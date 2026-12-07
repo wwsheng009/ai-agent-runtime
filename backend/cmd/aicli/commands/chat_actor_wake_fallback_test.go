@@ -118,7 +118,7 @@ func TestLocalWakeFallbackRecoversStaleClaimsWithoutPendingWakes(t *testing.T) {
 	require.False(t, attempted, "claim maintenance alone must not start a turn")
 	require.Zero(t, *deliveries)
 
-	state, found, err := projection.GetParkedTurnState(ctx, localProgressCheckTestSession, "turn-fallback-stale")
+	state, found, err := host.SubagentBatches.GetTurnSuspension(ctx, localProgressCheckTestSession, "turn-fallback-stale")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State,

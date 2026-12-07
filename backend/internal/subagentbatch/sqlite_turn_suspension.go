@@ -237,15 +237,24 @@ func (s *sqliteBatchStore) GetTurnSuspension(ctx context.Context, sessionID, tur
 		settlementEpoch   int
 		resultsRetryCount int
 		version           int64
+		state             string
+		attempt           int
+		claimedBy         string
+		nextAttempt       sql.NullString
+		claimedAt         sql.NullString
+		submittedAt       sql.NullString
+		consumedAt        sql.NullString
 	)
 	err = db.QueryRowContext(ctx, `
 SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, resume_queue_json, episode_id, obligation_policies_json,
-	results_consumed, settlement_epoch, results_retry_count, version
+	results_consumed, settlement_epoch, results_retry_count, version,
+	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at
 FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID).
 		Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &resumeQueue, &record.EpisodeID, &policies, &resultsConsumed,
-			&settlementEpoch, &resultsRetryCount, &version)
+			&settlementEpoch, &resultsRetryCount, &version,
+			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, false, nil
@@ -259,6 +268,16 @@ FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID).
 	record.SettlementEpoch = settlementEpoch
 	record.ResultsRetryCount = resultsRetryCount
 	record.Version = version
+	record.State = ParkedTurnState(strings.TrimSpace(state))
+	if record.State == "" {
+		record.State = ParkedTurnStateParked
+	}
+	record.Attempt = attempt
+	record.ClaimedBy = claimedBy
+	record.NextAttemptAt = timeFromPtr(parseNullableBatchTime(nextAttempt))
+	record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
+	record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))
+	record.ConsumedAt = timeFromPtr(parseNullableBatchTime(consumedAt))
 	record.ParkedAt = parseBatchTime(parkedAt.String)
 	if until := parseNullableBatchTime(decisionUntil); until != nil {
 		record.DecisionWindowUntil = *until
@@ -282,7 +301,8 @@ func (s *sqliteBatchStore) ListTurnSuspensions(ctx context.Context, sessionID st
 	rows, err := db.QueryContext(ctx, `
 SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, resume_queue_json, episode_id, obligation_policies_json,
-	results_consumed, settlement_epoch, results_retry_count, version
+	results_consumed, settlement_epoch, results_retry_count, version,
+	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at
 FROM turn_suspensions WHERE session_id = ?
 ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 	if err != nil {
@@ -302,10 +322,18 @@ ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 			settlementEpoch   int
 			resultsRetryCount int
 			version           int64
+			state             string
+			attempt           int
+			claimedBy         string
+			nextAttempt       sql.NullString
+			claimedAt         sql.NullString
+			submittedAt       sql.NullString
+			consumedAt        sql.NullString
 		)
 		if err := rows.Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &resumeQueue, &record.EpisodeID, &policies, &resultsConsumed,
-			&settlementEpoch, &resultsRetryCount, &version); err != nil {
+			&settlementEpoch, &resultsRetryCount, &version,
+			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt); err != nil {
 			return nil, fmt.Errorf("subagentbatch: read turn suspension row: %w", err)
 		}
 		record.ObligationIDs = decodeJSONIDList(obligations)
@@ -315,6 +343,16 @@ ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 		record.SettlementEpoch = settlementEpoch
 		record.ResultsRetryCount = resultsRetryCount
 		record.Version = version
+		record.State = ParkedTurnState(strings.TrimSpace(state))
+		if record.State == "" {
+			record.State = ParkedTurnStateParked
+		}
+		record.Attempt = attempt
+		record.ClaimedBy = claimedBy
+		record.NextAttemptAt = timeFromPtr(parseNullableBatchTime(nextAttempt))
+		record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
+		record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))
+		record.ConsumedAt = timeFromPtr(parseNullableBatchTime(consumedAt))
 		record.ParkedAt = parseBatchTime(parkedAt.String)
 		if until := parseNullableBatchTime(decisionUntil); until != nil {
 			record.DecisionWindowUntil = *until
@@ -339,7 +377,8 @@ func (s *sqliteBatchStore) ListAllTurnSuspensions(ctx context.Context) ([]*TurnS
 	rows, err := db.QueryContext(ctx, `
 SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, resume_queue_json, episode_id, obligation_policies_json,
-	results_consumed, settlement_epoch, results_retry_count, version
+	results_consumed, settlement_epoch, results_retry_count, version,
+	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at
 FROM turn_suspensions
 ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 	if err != nil {
@@ -359,10 +398,18 @@ ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 			settlementEpoch   int
 			resultsRetryCount int
 			version           int64
+			state             string
+			attempt           int
+			claimedBy         string
+			nextAttempt       sql.NullString
+			claimedAt         sql.NullString
+			submittedAt       sql.NullString
+			consumedAt        sql.NullString
 		)
 		if err := rows.Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &resumeQueue, &record.EpisodeID, &policies, &resultsConsumed,
-			&settlementEpoch, &resultsRetryCount, &version); err != nil {
+			&settlementEpoch, &resultsRetryCount, &version,
+			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt); err != nil {
 			return nil, fmt.Errorf("subagentbatch: read all turn suspension row: %w", err)
 		}
 		record.ObligationIDs = decodeJSONIDList(obligations)
@@ -372,6 +419,16 @@ ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 		record.SettlementEpoch = settlementEpoch
 		record.ResultsRetryCount = resultsRetryCount
 		record.Version = version
+		record.State = ParkedTurnState(strings.TrimSpace(state))
+		if record.State == "" {
+			record.State = ParkedTurnStateParked
+		}
+		record.Attempt = attempt
+		record.ClaimedBy = claimedBy
+		record.NextAttemptAt = timeFromPtr(parseNullableBatchTime(nextAttempt))
+		record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
+		record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))
+		record.ConsumedAt = timeFromPtr(parseNullableBatchTime(consumedAt))
 		record.ParkedAt = parseBatchTime(parkedAt.String)
 		if until := parseNullableBatchTime(decisionUntil); until != nil {
 			record.DecisionWindowUntil = *until

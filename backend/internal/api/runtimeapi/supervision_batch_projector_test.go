@@ -568,9 +568,9 @@ func TestAPIBatchLifecycleProjector_CompletedBatchSchedulesSettledWake(t *testin
 		CompletedCount:  1,
 	}))
 
-	projection, ok := handler.getSubagentBatchStore().(subagentbatch.ParkedTurnStateStore)
+	projection, ok := handler.getSubagentBatchStore().(subagentbatch.BatchStore)
 	require.True(t, ok)
-	state, found, err := projection.GetParkedTurnState(ctx, "sess_parent", "turn_api_settled")
+	state, found, err := projection.GetTurnSuspension(ctx, "sess_parent", "turn_api_settled")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Contains(t,

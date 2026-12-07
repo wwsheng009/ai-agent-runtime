@@ -96,6 +96,21 @@ type TurnSuspension struct {
 	// Version is the optimistic-concurrency token read from the durable row and
 	// carried into ParkTurnSuspensionVersioned. Zero means "expect no row".
 	Version int64 `json:"version,omitempty"`
+	// State is the durable parked-turn state machine value. It lives on this
+	// row (migration v9); readers must not keep a second projection.
+	State ParkedTurnState `json:"state,omitempty"`
+	// Attempt is the bounded delivery/recovery attempt counter.
+	Attempt int `json:"attempt,omitempty"`
+	// NextAttemptAt schedules a retry; zero means no scheduled attempt.
+	NextAttemptAt time.Time `json:"next_attempt_at,omitempty"`
+	// ClaimedBy is the current resume claim key.
+	ClaimedBy string `json:"claimed_by,omitempty"`
+	// ClaimedAt is when the current claim was taken.
+	ClaimedAt time.Time `json:"claimed_at,omitempty"`
+	// SubmittedAt is when the resume was proven started.
+	SubmittedAt time.Time `json:"submitted_at,omitempty"`
+	// ConsumedAt is when the parent consumed the settled results.
+	ConsumedAt time.Time `json:"consumed_at,omitempty"`
 }
 
 // MaxUnconsumedSettlementRetries is the bounded automatic retry budget for a

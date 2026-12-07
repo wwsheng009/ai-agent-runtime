@@ -523,9 +523,7 @@ func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	}))
 	registry.projectLocalAgentCompletion(ctx, "root-session", "child-b", "idle", "session_end")
 
-	projection, ok := host.SubagentBatches.(subagentbatch.ParkedTurnStateStore)
-	require.True(t, ok)
-	state, found, err := projection.GetParkedTurnState(ctx, "root-session", "turn-settled")
+	state, found, err := host.SubagentBatches.GetTurnSuspension(ctx, "root-session", "turn-settled")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,
@@ -670,9 +668,7 @@ func TestLocalSubagentBatchProjectorSchedulesSettledWake(t *testing.T) {
 		CompletedCount:  1,
 	}))
 
-	projection, ok := host.SubagentBatches.(subagentbatch.ParkedTurnStateStore)
-	require.True(t, ok)
-	state, found, err := projection.GetParkedTurnState(ctx, "root-session", "turn-settled-batch")
+	state, found, err := host.SubagentBatches.GetTurnSuspension(ctx, "root-session", "turn-settled-batch")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,

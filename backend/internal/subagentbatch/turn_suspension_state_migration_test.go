@@ -57,11 +57,7 @@ func TestTurnSuspensionStateMigrationMovesProjectionOntoRow(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	stateStore, ok := store.(ParkedTurnStateStore)
-	if !ok {
-		t.Fatal("store does not expose the parked-turn state surface")
-	}
-	state, found, err := stateStore.GetParkedTurnState(ctx, "sess-mig", "turn-mig")
+	state, found, err := store.GetTurnSuspension(ctx, "sess-mig", "turn-mig")
 	if err != nil || !found || state == nil {
 		t.Fatalf("GetParkedTurnState = (%v, %v, %v), want a record", state, found, err)
 	}
