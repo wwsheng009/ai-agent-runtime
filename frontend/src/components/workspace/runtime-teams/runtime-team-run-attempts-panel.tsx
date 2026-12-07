@@ -12,6 +12,8 @@ import {
 } from "@/lib/runtime-api";
 import { formatRelativeTimestamp } from "@/lib/utils";
 
+import { useRuntimeTeamStatusLabels } from "./use-runtime-team-status-labels";
+
 type RuntimeTeamRunAttemptsPanelProps = {
   capabilities: RuntimeTeamProductCapabilities;
   run: RuntimeTeamRun;
@@ -22,6 +24,7 @@ export function RuntimeTeamRunAttemptsPanel({
   run,
 }: RuntimeTeamRunAttemptsPanelProps) {
   const { t } = useTranslation("workspace");
+  const { labelStatus, labelPhase } = useRuntimeTeamStatusLabels();
   const supported = isRuntimeTeamProductCapabilitySupported(
     capabilities,
     "attempt_lineage",
@@ -189,8 +192,8 @@ export function RuntimeTeamRunAttemptsPanel({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge>{attempt.status}</Badge>
-                  <Badge>{attempt.phase}</Badge>
+                  <Badge>{labelStatus(attempt.status)}</Badge>
+                  <Badge>{labelPhase(attempt.phase)}</Badge>
                 </div>
               </div>
               <dl className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">

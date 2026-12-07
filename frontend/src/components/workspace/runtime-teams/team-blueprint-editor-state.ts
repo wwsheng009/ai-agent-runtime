@@ -29,6 +29,7 @@ export type TeamBlueprintMember = {
   member_key: string;
   display_name: string;
   profile_ref: TeamBlueprintProfileReference;
+  binding_id?: string;
   capacity: number;
   task_assignment_mode: string;
   enabled: boolean;
@@ -134,6 +135,7 @@ export function createTeamBlueprintMemberDraft(): TeamBlueprintMember {
       profile_key: "",
       version: 0,
     },
+    binding_id: "",
     capacity: 1,
     task_assignment_mode: "pinned-or-role-match",
     enabled: true,
@@ -197,18 +199,95 @@ function normalizeMember(
           version: source.version,
         } as Partial<TeamBlueprintProfileReference> & Record<string, unknown>),
     ),
+    binding_id: asString(source.binding_id),
     capacity: asNumber(source.capacity, 0),
     task_assignment_mode: asString(source.task_assignment_mode),
     enabled: Boolean(source.enabled),
   };
 }
 
+/** Derive a kebab-case key from a human readable name (legacy definitions only). */
+function legacyKeyFromName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}
+
+export function isLegacyTeamBlueprintConfig(raw: Record<string, unknown> | null | undefined): boolean {
+  if (!raw) return false;
+  if (raw.schema_version !== undefined || raw.blueprint_key !== undefined) {
+    return false;
+  }
+  const members: unknown = raw.members;
+  if (!Array.isArray(members) || members.length === 0) {
+    return false;
+  }
+  return members.some(
+    (member) =>
+      Boolean(member) &&
+      typeof member === "object" &&
+      "role" in (member as Record<string, unknown>),
+  );
+}
+
+/**
+ * Map a pre-1.0 definition config onto the v1 editor draft so legacy definitions
+ * stay editable instead of opening a blank form that would overwrite data.
+ */
+function legacyConfigToDraft(
+  raw: Record<string, unknown>,
+  fallbackName?: string,
+): Partial<TeamBlueprintConfig> {
+  const name = asString(raw.name) || asString(fallbackName);
+  const legacyMembers = Array.isArray(raw.members) ? raw.members : [];
+  const tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  const firstTask = tasks[0] as Record<string, unknown> | undefined;
+  return {
+    schema_version: teamBlueprintSchemaVersion,
+    blueprint_key: asString(raw.blueprint_key) || legacyKeyFromName(name),
+    name,
+    description: asString(raw.description),
+    goal_template:
+      asString(raw.goal_template) ||
+      asString(firstTask?.goal) ||
+      asString(firstTask?.title),
+    members: legacyMembers
+      .filter(
+        (member): member is Record<string, unknown> =>
+          Boolean(member) && typeof member === "object",
+      )
+      .map((member) => {
+        const role = asString(member.role) || asString(member.id);
+        return {
+          member_key: legacyKeyFromName(asString(member.id) || role) || "member",
+          display_name: role,
+          profile_ref: { profile_key: "", version: 0 },
+          capacity: 1,
+          task_assignment_mode: "pinned-or-role-match",
+          enabled: true,
+        } satisfies TeamBlueprintMember;
+      }),
+    limits: {
+      max_teammates: asNumber(raw.max_teammates, legacyMembers.length || 1),
+      max_tasks: asNumber(raw.max_tasks, 100),
+      max_replan_cycles: asNumber(raw.max_replan_cycles, 0),
+    },
+  } as Partial<TeamBlueprintConfig>;
+}
+
 export function createTeamBlueprintDraft(
   source?: Partial<TeamBlueprintConfig> | null,
+  options?: { fallbackName?: string },
 ): TeamBlueprintConfig {
   const raw = source as
     (Partial<TeamBlueprintConfig> & Record<string, unknown>) | null | undefined;
-  const sourceMembers: unknown = raw?.members;
+  const migrated = isLegacyTeamBlueprintConfig(raw)
+    ? legacyConfigToDraft(raw as Record<string, unknown>, options?.fallbackName)
+    : raw;
+  const sourceMembers: unknown = migrated?.members;
   const members = Array.isArray(sourceMembers)
     ? sourceMembers
         .filter(
@@ -221,7 +300,7 @@ export function createTeamBlueprintDraft(
           ),
         )
     : [];
-  const workflow = raw?.workflow_ref;
+  const workflow = migrated?.workflow_ref;
   const workflowRef =
     workflow && typeof workflow === "object"
       ? {
@@ -233,13 +312,13 @@ export function createTeamBlueprintDraft(
       : undefined;
 
   const draft: TeamBlueprintConfig = {
-    schema_version: asNumber(raw?.schema_version, teamBlueprintSchemaVersion),
-    blueprint_key: asString(raw?.blueprint_key),
-    name: asString(raw?.name),
-    description: asString(raw?.description),
-    goal_template: asString(raw?.goal_template),
+    schema_version: asNumber(migrated?.schema_version, teamBlueprintSchemaVersion),
+    blueprint_key: asString(migrated?.blueprint_key),
+    name: asString(migrated?.name),
+    description: asString(migrated?.description),
+    goal_template: asString(migrated?.goal_template),
     lead_profile_ref: normalizeProfileReference(
-      (raw?.lead_profile_ref as
+      (migrated?.lead_profile_ref as
         | (Partial<TeamBlueprintProfileReference> & Record<string, unknown>)
         | null
         | undefined) ?? undefined,
@@ -247,15 +326,15 @@ export function createTeamBlueprintDraft(
     members,
     limits: {
       max_teammates: asNumber(
-        (raw?.limits as Record<string, unknown> | undefined)?.max_teammates,
+        (migrated?.limits as Record<string, unknown> | undefined)?.max_teammates,
         1,
       ),
       max_tasks: asNumber(
-        (raw?.limits as Record<string, unknown> | undefined)?.max_tasks,
+        (migrated?.limits as Record<string, unknown> | undefined)?.max_tasks,
         100,
       ),
       max_replan_cycles: asNumber(
-        (raw?.limits as Record<string, unknown> | undefined)?.max_replan_cycles,
+        (migrated?.limits as Record<string, unknown> | undefined)?.max_replan_cycles,
         0,
       ),
     },
@@ -272,7 +351,7 @@ export function createTeamBlueprintDraft(
     "tool_policy",
     "output_contract",
   ] as const) {
-    const value = cloneJsonValue(raw?.[field]);
+    const value = cloneJsonValue(migrated?.[field]);
     if (value !== undefined) {
       draft[field] = value;
     }

@@ -15,10 +15,10 @@ import (
 // 所以漏掉了下面这个 bug）。
 //
 // 背景（2026-10-16，P1 实测）：broker 广播的是**规范名**（subagent_spawn /
-// team_spawn / subagent_list …），而 P1 前 policy 的 essential 名单用
-// normalizeToolName 先折向**旧拼写**（spawn_agent / spawn_team / list_agents …）
+// team_run_create / subagent_list …），而 P1 前 policy 的 essential 名单用
+// normalizeToolName 先折向**旧拼写**（spawn_agent / list_agents …）
 // 再匹配，方向相反 → 规范名在 essential 表里全部落空 → 窄 allowlist 下
-// subagent_spawn / team_spawn / subagent_spawn_batch 的定义会被
+// subagent_spawn / team_run_create / subagent_spawn_batch 的定义会被
 // filterPolicyBlockedToolDefinitions **静默摘掉**，宿主以为接好了，模型却看不到
 // 委派入口，而 prompt 仍在教它委派。P1 把名单收进 toolregistry 后此 bug 消失；
 // 本测试在 P1 前对 subagent_spawn 是红的。
@@ -64,7 +64,7 @@ func TestAdvertisedEssentialsDeclaredConsistently(t *testing.T) {
 
 	// 委派入口单独再钉一次，避免将来有人把 GroupOrchestration 的 Essential
 	// 标记顺手删掉而其余断言仍然全绿。
-	for _, name := range []string{ToolSubagentSpawn, ToolTeamSpawn} {
+	for _, name := range []string{ToolSubagentSpawn} {
 		require.False(t, narrow.AllowsDefinition(name),
 			"%s: 窄 allowlist 下委派入口必须被裁掉", name)
 		require.True(t, wildcard.AllowsDefinition(name),

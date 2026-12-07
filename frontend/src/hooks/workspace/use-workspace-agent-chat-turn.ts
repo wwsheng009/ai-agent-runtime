@@ -134,23 +134,24 @@ export function useWorkspaceAgentChatTurn({
     clearAttachments: composerAttachments.clearAttachments,
     deltaCoordinator,
     onSessionTouched,
-      prepareTurn: (prompt, thread) =>
-        prepareAgentChatTurn({
-          deltaCoordinator,
-          prompt,
-          selectedModel,
-          selectedProvider,
-          selectedReasoningEffort,
-          selectedThread: thread,
-          settings,
-          trajectoryStore,
-          trajectoryStorePool,
-          userId,
-          workspacePath,
-          permissionMode: pendingPermissionMode,
-          permissionModeConfirm: pendingPermissionModeConfirm,
-          profile: pendingProfileRef,
-        }),
+    prepareTurn: (prompt, thread, teamRef) =>
+      prepareAgentChatTurn({
+        deltaCoordinator,
+        prompt,
+        selectedModel,
+        selectedProvider,
+        selectedReasoningEffort,
+        selectedThread: thread,
+        settings,
+        trajectoryStore,
+        trajectoryStorePool,
+        userId,
+        workspacePath,
+        permissionMode: pendingPermissionMode,
+        permissionModeConfirm: pendingPermissionModeConfirm,
+        profile: pendingProfileRef,
+        teamRef,
+      }),
     selectedThread,
     selectedTurnKey,
     setDraft,
@@ -175,7 +176,7 @@ export function useWorkspaceAgentChatTurn({
     }
     const images = normalizeRuntimePromptImages(options?.images);
     if (images.length > 0) {
-      return imageSubmit.start(prompt, images);
+      return imageSubmit.start(prompt, images, options?.teamRef);
     }
 
     const {
@@ -208,6 +209,7 @@ export function useWorkspaceAgentChatTurn({
       permissionModeConfirm:
         options?.permissionModeConfirm ?? pendingPermissionModeConfirm,
       profile: options?.profile ?? pendingProfileRef,
+      teamRef: options?.teamRef,
     });
     turnRegistry.beginTurn({
       key: turnKey,

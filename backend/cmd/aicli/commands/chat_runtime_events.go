@@ -37,7 +37,9 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/shellrisk"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -8774,6 +8776,11 @@ func (b *chatRuntimeEventBridge) autoApprovalGrantKey(sessionID string, approval
 	if approval == nil {
 		return ""
 	}
+	if toolregistry.Canonical(approval.ToolName) == toolbroker.ToolTeamRunStart {
+		// A real Team Run start is always one-shot; never admit it to the
+		// command/session remembered-approval reuse mechanism.
+		return ""
+	}
 	family := approvalGrantFamily(strings.TrimSpace(approval.ToolName), approval.ArgsJSON)
 	if family == "" {
 		return ""
@@ -9806,11 +9813,33 @@ func (b *chatRuntimeEventBridge) resolveApproval(ctx context.Context, sessionID,
 	if b.approveTool != nil {
 		return b.approveTool(ctx, sessionID, requestID, allow, feedback, rememberScope)
 	}
+	// A recovered local actor may replay an approved tool after the original
+	// chat turn's request context is gone. Rebind only the CLI's fixed local
+	// product principal; runtime-server approvals derive identity from the
+	// authenticated approval request in their host adapter.
+	if b.session != nil && b.session.LocalRuntimeHost != nil {
+		ctx = team.WithProductIdentity(ctx, team.ProductIdentity{
+			OwnerID:     localChatTeamOwnerID,
+			WorkspaceID: localChatTeamWorkspaceID,
+		})
+	}
 	actor, err := b.lookupActor(sessionID)
 	if err != nil {
 		return err
 	}
-	return actor.ApproveToolWithDecision(ctx, requestID, runtimechat.ApproveToolDecision{
+	approvalCtx := ctx
+	if allow {
+		pending := actor.PendingApproval()
+		if pending != nil &&
+			strings.TrimSpace(pending.ID) == strings.TrimSpace(requestID) &&
+			toolregistry.Canonical(pending.ToolName) == toolbroker.ToolTeamRunStart {
+			// The local CLI is the durable approval actor for this fixed
+			// single-user host. Bind the marker to this exact pending request;
+			// the broker consumes it atomically for one execution only.
+			approvalCtx = team.WithTeamRunStartApproval(approvalCtx)
+		}
+	}
+	return actor.ApproveToolWithDecision(approvalCtx, requestID, runtimechat.ApproveToolDecision{
 		Allow:         allow,
 		Feedback:      feedback,
 		RememberScope: rememberScope,
@@ -11815,7 +11844,7 @@ func chatLLMRequestToolAvailabilityHint(payload map[string]interface{}) string {
 		extraCount = len(preview) - 4
 		preview = preview[:4]
 	}
-	line := fmt.Sprintf("[tools] %d team-run tool(s) require team_spawn first", len(names))
+	line := fmt.Sprintf("[tools] %d team-run tool(s) require team_run_create + team_run_start first", len(names))
 	if len(preview) > 0 {
 		line += ": " + strings.Join(preview, ", ")
 		if extraCount > 0 {

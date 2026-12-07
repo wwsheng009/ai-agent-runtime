@@ -12,6 +12,7 @@ import { createSessionTurnRegistry } from "@/hooks/workspace/agent-chat-turn/ses
 import { createTurnRuntimeState } from "@/hooks/workspace/agent-chat-turn/turn-state";
 import { type AgentChatTurnBootstrap } from "@/hooks/workspace/agent-chat-turn/turn-bootstrap";
 import { createThread } from "@/lib/thread-state/test-fixtures";
+import type { RuntimeTeamReference } from "@/types/runtime";
 
 import {
   useComposerImageSubmit,
@@ -158,6 +159,32 @@ describe("useComposerImageSubmit", () => {
     });
     // 本地回合身份已收尾（不再 busy）。
     expect(controller?.notice?.tone).toBe("success");
+  });
+
+  it("passes the selected Team Blueprint identity through image submission", async () => {
+    submitMock.mockResolvedValue({
+      pending: false,
+      attachedImages: 1,
+      imageNotes: [],
+      result: { output: "team reply" },
+    });
+    const teamRef = {
+      definition_id: "definition-review",
+      blueprint_key: "review-team",
+      version: 3,
+    } satisfies RuntimeTeamReference;
+    const submit = renderSubmit();
+
+    act(() => {
+      submit.start("review the screenshot", ["/srv/uploads/shot.png"], teamRef);
+    });
+    await flush();
+
+    expect(submitMock).toHaveBeenCalledWith("s-1", "review the screenshot", {
+      images: ["/srv/uploads/shot.png"],
+      teamRef,
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("rolls back the optimistic messages and keeps attachments when the session is busy", async () => {

@@ -3,8 +3,6 @@
 import { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 
-import { type RuntimeTeamRecord, type RuntimeTeamSummaryEntry } from "@/lib/runtime-api";
-
 const RuntimeTeamsDialog = lazy(() =>
   import("@/components/workspace/runtime-teams-dialog").then((module) => ({
     default: module.RuntimeTeamsDialog,
@@ -18,8 +16,7 @@ type WorkspaceSidebarRuntimeTeamsSurfaceProps = {
   onClose: () => void;
   onRefresh?: () => void;
   open: boolean;
-  summaries: RuntimeTeamSummaryEntry[];
-  teams: RuntimeTeamRecord[];
+  sourceSessionId?: string;
 };
 
 export function WorkspaceSidebarRuntimeTeamsSurface({
@@ -29,25 +26,21 @@ export function WorkspaceSidebarRuntimeTeamsSurface({
   onClose,
   onRefresh,
   open,
-  summaries,
-  teams,
+  sourceSessionId,
 }: WorkspaceSidebarRuntimeTeamsSurfaceProps) {
-  return (
-    open ? (
-      <Suspense fallback={<RuntimeTeamsDialogFallback />}>
-        <RuntimeTeamsDialog
-          error={error}
-          isLoading={isLoading}
-          isRefreshing={isRefreshing}
-          onClose={onClose}
-          onRefresh={onRefresh}
-          open={open}
-          summaries={summaries}
-          teams={teams}
-        />
-      </Suspense>
-    ) : null
-  );
+  return open ? (
+    <Suspense fallback={<RuntimeTeamsDialogFallback />}>
+      <RuntimeTeamsDialog
+        error={error}
+        isLoading={isLoading}
+        isRefreshing={isRefreshing}
+        onClose={onClose}
+        onRefresh={onRefresh}
+        open={open}
+        sourceSessionId={sourceSessionId}
+      />
+    </Suspense>
+  ) : null;
 }
 
 function RuntimeTeamsDialogFallback() {

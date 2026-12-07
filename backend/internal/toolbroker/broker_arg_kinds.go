@@ -22,7 +22,7 @@ import "fmt"
 //   - supervision_snapshot include_resolved: "true" dropped resolved rows.
 //   - team_task_report/team_task_block notify_lead/auto_replan: "true"
 //     silently skipped the lead notification or the replan.
-//   - team_spawn allow_existing/auto_start, team_wait require_summary: "false"
+//   - team_wait require_summary: "false"
 //     fell back to the pointer default instead of the requested value.
 //   - the identifier keys: a numeric id was dropped, and subagent_wait /
 //     subagent_events then silently switched to mailbox-only mode on the
@@ -35,8 +35,7 @@ import "fmt"
 //
 // Keys whose kind is already validated by a dedicated tool validator
 // (subagent_spawn via spawnAgentFieldKinds, subagent_input via
-// validateAgentMessageToolArgTypes, team_spawn task/teammate entries via
-// validateSpawnTeamTaskTypes) are not repeated here.
+// validateAgentMessageToolArgTypes) are not repeated here.
 //
 // Object- and list-valued keys are covered too, because dropping them is just
 // as silent: `startup_acceptance` as a string launched the job with no
@@ -164,16 +163,29 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"id":         toolArgFieldString,
 		"session_id": toolArgFieldString,
 	},
-	// team_spawn is intentionally absent: validateSpawnTeamArgTypes already
-	// checks every documented top-level key (including allow_existing,
-	// auto_start, team_id, workspace_id, lead_session_id, strategy, status),
-	// and the tasks[]/teammates[] entries have their own validators.
 	ToolTeamWait: {
 		"require_summary": toolArgFieldBool,
 		"team_id":         toolArgFieldString,
 		"after_seq":       toolArgFieldNumber,
 		"limit":           toolArgFieldNumber,
 		"timeout_ms":      toolArgFieldNumber,
+	},
+	ToolTeamRunCreate: {
+		"blueprint_key": toolArgFieldString,
+		"definition_id": toolArgFieldString,
+		"dry_run":       toolArgFieldBool,
+		"goal":          toolArgFieldString,
+		"plan_id":       toolArgFieldString,
+		"plan_revision": toolArgFieldNumber,
+		"version":       toolArgFieldNumber,
+	},
+	ToolTeamRunStart: {
+		"expected_version": toolArgFieldNumber,
+		"run_id":           toolArgFieldString,
+	},
+	ToolTeamRunStatus: {
+		"after_seq": toolArgFieldNumber,
+		"run_id":    toolArgFieldString,
 	},
 	ToolTeamSend: {
 		"body":     toolArgFieldString,
@@ -225,6 +237,33 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"task_status":   toolArgFieldString,
 		"team_id":       toolArgFieldString,
 	},
+	ToolTeamProfileList:           {"limit": toolArgFieldNumber, "status": toolArgFieldString},
+	ToolTeamProfileRead:           {"profile_id": toolArgFieldString},
+	ToolTeamProfileCreate:         {"config": toolArgFieldObject},
+	ToolTeamProfileUpdate:         {"config": toolArgFieldObject, "expected_version": toolArgFieldNumber, "profile_id": toolArgFieldString},
+	ToolTeamProfilePublish:        {"expected_version": toolArgFieldNumber, "profile_id": toolArgFieldString, "version": toolArgFieldNumber},
+	ToolTeamWorkflowList:          {"limit": toolArgFieldNumber, "status": toolArgFieldString},
+	ToolTeamWorkflowRead:          {"workflow_id": toolArgFieldString},
+	ToolTeamWorkflowCreate:        {"config": toolArgFieldObject},
+	ToolTeamWorkflowUpdate:        {"config": toolArgFieldObject, "expected_version": toolArgFieldNumber, "workflow_id": toolArgFieldString},
+	ToolTeamWorkflowPublish:       {"expected_version": toolArgFieldNumber, "version": toolArgFieldNumber, "workflow_id": toolArgFieldString},
+	ToolTeamDefinitionList:        {"limit": toolArgFieldNumber},
+	ToolTeamDefinitionRead:        {"definition_id": toolArgFieldString},
+	ToolTeamDefinitionCreate:      {"config": toolArgFieldObject, "description": toolArgFieldString, "name": toolArgFieldString},
+	ToolTeamDefinitionUpdate:      {"config": toolArgFieldObject, "definition_id": toolArgFieldString, "description": toolArgFieldString, "expected_version": toolArgFieldNumber, "name": toolArgFieldString},
+	ToolTeamDefinitionValidate:    {"definition_id": toolArgFieldString, "expected_version": toolArgFieldNumber},
+	ToolTeamDefinitionPublish:     {"definition_id": toolArgFieldString, "expected_version": toolArgFieldNumber},
+	ToolTeamDefinitionReadVersion: {"definition_id": toolArgFieldString, "version": toolArgFieldNumber},
+	ToolTeamPlanList:              {"limit": toolArgFieldNumber, "status": toolArgFieldString},
+	ToolTeamPlanCompile: {
+		"blueprint_key":     toolArgFieldString,
+		"blueprint_version": toolArgFieldNumber,
+		"definition_id":     toolArgFieldString,
+		"expected_revision": toolArgFieldNumber,
+		"goal":              toolArgFieldString,
+		"plan_id":           toolArgFieldString,
+	},
+	ToolTeamPlanRead: {"plan_id": toolArgFieldString},
 	ToolSupervisionSnapshot: {
 		"include_resolved": toolArgFieldBool,
 		"after_seq":        toolArgFieldNumber,

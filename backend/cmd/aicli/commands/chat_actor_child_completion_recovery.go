@@ -244,11 +244,7 @@ func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context, 
 		}
 		replayed++
 		if drainWake {
-			if err := h.wakeSupervisedParent(ctx, parentSessionID, rootScopeID); err != nil {
-				// busy / 预算耗尽都是 durable 控制面的正常结果：wake 保持 pending，
-				// 由下一次 turn-end（P0-C）或自然 turn 的 preflight 排空。
-				continue
-			}
+			h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 		}
 	}
 	return replayed

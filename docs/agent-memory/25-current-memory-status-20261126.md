@@ -1,21 +1,25 @@
-# AI Memory 当前状态总表（2026-11-26）
+# AI Memory 当前状态总表（2026-11-30 P2.5 复验）
 
 > 定位：当前代码与验收状态的**唯一汇总入口**。<br>
-> 依据：当前工作区代码、schema v34、隔离 SQLite/Go 测试、v14 真实 provider ConPTY E2E、v15 maintenance lease 修复、真实库一致备份与 dry-run；真实 `.aicli/memory/memory.db` 未写入、未 repair，未重启 60609。<br>
+> 计划口径：当前唯一实施计划见 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md)；本文件只维护状态与证据，不定义实施顺序。<br>
+> 优先级：主记忆功能闭环优先（`29` §2.4）；历史 backlog、生产实例替换和扩展治理不得阻塞 fresh workspace 主闭环验收。<br>
+> 当前执行状态：`29` §5.4 P2.5 已于 2026-11-30 在 fresh workspace 上 `DONE-EVIDENCED`；本次未读写真实 `.aicli/memory/memory.db`、未重启 60609。P3 涉及真实库/运行实例的操作仍须遵守原有批准与隔离要求，不因 P2.5 通过而自动执行。<br>
+> 依据：当前工作区代码、schema v34、定向 Go 测试、v16 真实 provider ConPTY 双会话 E2E、同一 fresh workspace DB 的隔离生命周期/安全/备份验证；完整路径、命令和结果见 [`evidence/v1-20261130-p25.md`](./evidence/v1-20261130-p25.md)。<br>
 > 历史文件：`02/08/14/17/19/20/21/22/23` 是当时快照；`15 §4`、`15 §12.1–§12.4` 也是早期审计快照。不得直接用它们判断当前代码。
 
 ## 1. 代码基线
 
 ```text
-仓库 HEAD:           docs/代码修复提交；代码基线 6949287a
-memory 改动:         大量未提交工作区代码变更（v15 构建基于该工作区）
+仓库 HEAD:           e34eeddf（2026-11-29 文档修订时）
+memory 改动:         大量未提交工作区代码变更（与 team/frontend 改动混合，发布前需隔离）
+代码基线引用:        6949287a（2026-11-26 快照引用；当前 HEAD 已前进）
 memory schema:       v34
-最新候选二进制:      backend/.tmp/aicli-memory-core-20261126-v15.exe
+最新候选二进制:      backend/.tmp/aicli-memory-core-20261128-v16.exe
 运行中 60609:       旧二进制，未重启
 真实 memory DB:      schema v34；已备份 + dry-run；未 apply/repair/写
-最近真实 ConPTY:     v14（20261126-095152，25/25 PASS）
+最近真实 ConPTY:     v16（20261130-100949，25/25 PASS；P2.5 evidence）
 v13/v12:             20261126-093542 / 20261126-092625 PASS；v8–v11 未逐版本复跑
-v15:                 lease 生命周期修复；包测试/构建通过，未重跑真实 E2E
+v16:                 fresh workspace 双会话真实 provider E2E 通过；未部署到 60609
 ```
 
 > “当前最新程序”指当前工作区构建候选，不等同于正在运行的 60609 进程。
@@ -115,12 +119,13 @@ v15:                 lease 生命周期修复；包测试/构建通过，未重�
 
 ### 证据边界
 
-- v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`，25/25）：首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话注入/召回；
-- v14 的产物中两个会话的 digest 均为 done，capture chain `fully_linked=2`；
-- 第二会话验证通过：`recall trace.turn_id=turn_3c37d3b5...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`；
-- 历史真实库中已有的 `trace_*` turn_id 未回填；该 E2E 关闭的是新写入路径；
-- 该 E2E 仍不替代固定质量 corpus、真实库 apply、forced consolidation 后 read-path 验收或 60609 运行态验收；
-- v13/v12 的 PASS 保留为历史证据；v14 的真实 E2E 通过不等于 v1 release gate 通过。
+- v16 已完成真实 provider ConPTY 双会话 PASS（`20261130-100949`，25/25）：首会话 capture → digest → phase1/v2 → phase2 → summary，第二会话注入/召回；
+- v16 第二会话验证通过：`trace_injected=1`、`selected_count=4`、`usage_same_turn=4`、`usage_by_kind={cited:1,injected_only:3}`，trace 与 usage 共享 durable turn；
+- v16 的同一 fresh workspace DB 通过隔离 verifier（44/44）：correct/forget/rollback、幂等、job retry/lease takeover、store restart recovery、project scope、secret/private/tombstone、citation allowlist、复制 DB SHA256/sidecar SHA256、`PRAGMA integrity_check=ok`；
+- P2.5 已按 `29` §5.4 标记 `DONE-EVIDENCED`；证据与命令见 [`evidence/v1-20261130-p25.md`](./evidence/v1-20261130-p25.md)；
+- 历史真实库中已有的 `trace_*` turn_id 未回填；本次证据关闭的是 fresh workspace 新写入路径；
+- P2.5 不替代固定质量 corpus、真实库 apply、forced consolidation 后 read-path 验收或 60609 运行态验收；这些属于 P3/正式发布边界；
+- v14/v13/v12 的 PASS 保留为历史证据；本次 P2.5 通过也不等于 v1 release gate 或完整 Memory Engine 通过。
 
 ---
 
@@ -135,10 +140,10 @@ v15:                 lease 生命周期修复；包测试/构建通过，未重�
 | 当前 runtime 修复细节 | `15 §12.7.8–§12.7.18` |
 | 目标架构/数据契约 | `03`、`04` |
 | 测试与证据 | `06`、`20/21/22/23`（仅作历史证据） |
-| v1 发布范围 | `24` |
+| v1 发布范围/当前实施顺序 | `29`（范围来源可参考 `24` 历史稿） |
 | 历史审查 | `02/08/14/17/19`、`15 §4/§12.1–§12.4` |
 
-`24` 的 v1 范围仍是发布决策：G4/G5、独立 Core、扩展 scope 不进入 v1 release gate。
+`29` 的 v1 范围仍是发布决策：G4/G5、独立 Core、扩展 scope 不进入 v1 release gate。
 但“未进入 v1”不等于“代码未实现”；当前工作区已有 G4/G5 冻结/实验性代码与 API。
 
 ---
@@ -152,3 +157,7 @@ v15:                 lease 生命周期修复；包测试/构建通过，未重�
 - 未重启 60609；
 - 所有结论以当前工作区代码和隔离测试为准；
 - 当前工作区有大量未提交改动，HEAD 与 memory 工作区不一致；发布必须在隔离提交上复现。
+- 2026-11-29 文档修订时定向包测试通过：
+  - `go test ./internal/memoryeval ./internal/memorystore -count=1`：PASS（0.852s / 54.340s）；
+  - `go test ./internal/memoryruntime ./internal/memoryassembly ./internal/contextmgr ./internal/memoryeval -count=1`：PASS（62.764s / 3.441s / 1.710s / 1.224s）；
+  - 这些只是当前工作区包测试，不替代 v15 真实 E2E、真实库 apply/repair、forced consolidation 后 read-path 或五道 Release Gate 证据。

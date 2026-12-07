@@ -36,6 +36,11 @@ type ToolDescriptor struct {
 	Metadata    map[string]interface{}
 }
 
+type projectedMCPTool struct {
+	info *mcpregistry.ToolInfo
+	name string
+}
+
 // Manager unifies toolkit tools and MCP tools.
 type Manager struct {
 	toolkit       *toolkit.Registry
@@ -52,9 +57,6 @@ type Manager struct {
 	// lspObserver 是池事件的 host 转发槽：可后置注入（会话 runtime host 建立
 	// 晚于工具管理器构造），桥在构造期即持有 hub，注入后立即生效。
 	lspObserver *lspObserverHub
-	// remoteNameCollisions records remote tools refused by the name-collision
-	// guard (see validateRemoteToolNameCollision). Keyed by server\x00tool.
-	remoteNameCollisions map[string]RemoteNameCollision
 }
 
 const toolkitMCPName = "toolkit"
@@ -69,77 +71,6 @@ var localToolkitPriorityTools = func() map[string]struct{} {
 	}
 	return set
 }()
-
-// remoteNameCollisionMu guards remoteNameCollisions.
-var remoteNameCollisionMu sync.Mutex
-
-// RemoteNameCollision describes a remote MCP tool that was refused because its
-// name is already owned by the local toolkit.
-type RemoteNameCollision struct {
-	// MCPName is the offending server.
-	MCPName string
-	// ToolName is the raw tool name it tried to publish.
-	ToolName string
-	// Reason is the user-facing explanation.
-	Reason string
-}
-
-// validateRemoteToolNameCollision rejects a remote tool whose name shadows a local
-// builtin.
-//
-// Why this is a hard error instead of a silent precedence rule:
-//
-// ListTools and executeWithMeta disagree about ownership for the same name. The
-// listing path consults shouldPreferLocalToolkit(mcpName, name), which returns
-// false for every non-read tool, so a remote `write` CLAIMS the name and is shown
-// with mcp_name set. The execution path consults
-// shouldPreferLocalToolkitTool(name), which calls the same helper with mcpName
-// hard-coded to "toolkit" — that always matches, so the LOCAL implementation
-// runs.
-//
-// The model therefore sees "write (remote)" and mutates the local filesystem
-// without any error. For the read family (ls/glob/grep/view) the remote tool is
-// simply unreachable. Neither outcome is acceptable, and neither is discoverable
-// from the tool list alone, so the collision is refused at load time with an
-// actionable message instead.
-//
-// Local/scoped servers are exempt: an MCP server that is meant to be local has
-// legitimate reasons to mirror a builtin name, and it is not the hazard this
-// guard exists for.
-func (m *Manager) validateRemoteToolNameCollision(info *mcpregistry.ToolInfo) error {
-	if m == nil || info == nil || info.Tool == nil {
-		return nil
-	}
-	// A manager without a local toolkit has nothing to collide with.
-	if m.toolkit == nil {
-		return nil
-	}
-	rawName := strings.TrimSpace(info.Tool.Name)
-	if rawName == "" {
-		return nil
-	}
-	return m.validateRemoteToolNameCollisionWithScope(info, m.isRemoteScopedServer(info.MCPName))
-}
-
-// validateRemoteToolNameCollisionWithScope is the cacheable half of the
-// collision guard. ListTools calls it once per server while resolving the scope,
-// then reuses that answer for every tool published by the same server.
-func (m *Manager) validateRemoteToolNameCollisionWithScope(info *mcpregistry.ToolInfo, remote bool) error {
-	if m == nil || info == nil || info.Tool == nil || m.toolkit == nil || !remote {
-		return nil
-	}
-	rawName := strings.TrimSpace(info.Tool.Name)
-	if rawName == "" {
-		return nil
-	}
-	if _, collides := m.toolkit.Get(canonicalManagedToolName(rawName)); !collides {
-		return nil
-	}
-	return fmt.Errorf(
-		"remote MCP server %q publishes tool %q, which collides with the local builtin of the same name; "+
-			"give the remote tools a prefix (remote.toolPrefix) so the two surfaces stay distinguishable",
-		info.MCPName, rawName)
-}
 
 // isRemoteScopedServer reports whether the server declared executionScope=remote.
 //
@@ -169,50 +100,6 @@ func (m *Manager) isRemoteScopedServer(mcpName string) (remote bool) {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(string(status.ExecutionScope)), "remote")
-}
-
-// recordRemoteNameCollision remembers a refused tool so the host can surface it.
-//
-// A refused tool is not listed, which means the operator would otherwise see a
-// shorter tool list with no explanation. Keeping the record makes the reason
-// queryable (mcp list / doctor) instead of invisible.
-func (m *Manager) recordRemoteNameCollision(info *mcpregistry.ToolInfo, err error) {
-	if m == nil || info == nil || info.Tool == nil || err == nil {
-		return
-	}
-	remoteNameCollisionMu.Lock()
-	defer remoteNameCollisionMu.Unlock()
-	if m.remoteNameCollisions == nil {
-		m.remoteNameCollisions = map[string]RemoteNameCollision{}
-	}
-	key := info.MCPName + "\x00" + info.Tool.Name
-	m.remoteNameCollisions[key] = RemoteNameCollision{
-		MCPName:  info.MCPName,
-		ToolName: info.Tool.Name,
-		Reason:   err.Error(),
-	}
-}
-
-// RemoteNameCollisions returns the tools refused by the collision guard.
-//
-// Sorted by server then tool so the output is stable for tests and diagnostics.
-func (m *Manager) RemoteNameCollisions() []RemoteNameCollision {
-	if m == nil {
-		return nil
-	}
-	remoteNameCollisionMu.Lock()
-	defer remoteNameCollisionMu.Unlock()
-	result := make([]RemoteNameCollision, 0, len(m.remoteNameCollisions))
-	for _, collision := range m.remoteNameCollisions {
-		result = append(result, collision)
-	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].MCPName != result[j].MCPName {
-			return result[i].MCPName < result[j].MCPName
-		}
-		return result[i].ToolName < result[j].ToolName
-	})
-	return result
 }
 
 // NewDefaultManager registers the built-in toolkit tools and merges MCP tools.
@@ -254,12 +141,8 @@ func NewDefaultManagerWithRuntimeConfig(mcp manager.Manager, config *runtimecfg.
 // --remote). Two properties make it safer than simply hiding the local tools with
 // an allowlist:
 //
-//   - there is no local toolkit at all, so a remote tool can never shadow a local
-//     one. tools.Manager visits MCP tools first and only the read family
-//     (ls/glob/grep/view) is locally protected; an unprefixed remote `write`
-//     silently claims the name, and the model then mutates the remote machine
-//     believing it wrote locally. With toolkit == nil that failure mode cannot
-//     exist.
+//   - there is no local toolkit at all, so remote tools cannot accidentally
+//     dispatch to local implementations or access a local filesystem.
 //   - the surface is exactly what the target advertises, so no local path, no
 //     local sandbox and no local LSP pool can be reached by accident.
 //
@@ -286,7 +169,13 @@ func (m *Manager) MCPAvailable() bool {
 	return m != nil && m.mcp != nil
 }
 
-// ListTools returns the unified tool list, preferring MCP tools on name conflict.
+// ListTools returns the unified tool list.
+//
+// Every remote MCP tool is projected into the client-owned namespace before the
+// local toolkit is appended. Its name is derived from the MCP server identity and
+// raw tool name, so no server-side toolPrefix is needed for uniqueness. The
+// projection is also the execution lookup key and retains the original
+// server/tool identity for routing.
 func (m *Manager) ListTools() []ToolDescriptor {
 	// ADR-0004 §4.1：每次列出工具前按最新陈旧度重新评估并切换分组；
 	// 会话内动态生效（无需重启会话）。
@@ -297,41 +186,9 @@ func (m *Manager) ListTools() []ToolDescriptor {
 	toolsList := make([]ToolDescriptor, 0)
 
 	if m.mcp != nil {
-		mcpTools := m.mcp.ListTools()
-		callableNames := mcpregistry.CallableToolNames(mcpTools)
-		var remoteScopedServers map[string]bool
-		for index, info := range mcpTools {
-			if info == nil || !info.Enabled || info.Tool == nil {
-				continue
-			}
-			if m.shouldPreferLocalToolkit(info.MCPName, info.Tool.Name) {
-				continue
-			}
-			// A remote server must not publish a tool under a name the local
-			// toolkit already owns. See validateRemoteToolNameCollision for why
-			// this is a hard error rather than a silent tie-break.
-			// The scope is server-level, so resolve it once per server per list
-			// pass. Repeating GetMCPStatus for each tool turns this guard into an
-			// O(tools) status-query fan-out.
-			var remote bool
-			serverName := strings.TrimSpace(info.MCPName)
-			rawToolName := strings.TrimSpace(info.Tool.Name)
-			if m.toolkit != nil && serverName != "" && rawToolName != "" {
-				if remoteScopedServers == nil {
-					remoteScopedServers = make(map[string]bool)
-				}
-				cached, resolved := remoteScopedServers[serverName]
-				if !resolved {
-					cached = m.isRemoteScopedServer(serverName)
-					remoteScopedServers[serverName] = cached
-				}
-				remote = cached
-			}
-			if err := m.validateRemoteToolNameCollisionWithScope(info, remote); err != nil {
-				m.recordRemoteNameCollision(info, err)
-				continue
-			}
-			callableName := callableNames[index]
+		for _, projected := range m.projectedMCPTools() {
+			info := projected.info
+			callableName := projected.name
 			if _, exists := seen[callableName]; exists {
 				continue
 			}
@@ -388,6 +245,139 @@ func (m *Manager) ListTools() []ToolDescriptor {
 	})
 
 	return toolsList
+}
+
+func (m *Manager) projectedMCPTools() []projectedMCPTool {
+	if m == nil || m.mcp == nil {
+		return nil
+	}
+	mcpTools := m.mcp.ListTools()
+	callableNames := mcpregistry.CallableToolNames(mcpTools)
+	projected := make([]projectedMCPTool, 0, len(mcpTools))
+	used := make(map[string]struct{}, len(mcpTools))
+	remoteScopedServers := make(map[string]bool)
+	resolvedServers := make(map[string]struct{})
+
+	for index, info := range mcpTools {
+		if info == nil || !info.Enabled || info.Tool == nil {
+			continue
+		}
+		serverName := strings.TrimSpace(info.MCPName)
+		rawToolName := strings.TrimSpace(info.Tool.Name)
+		remote := false
+		if serverName != "" && rawToolName != "" {
+			if _, resolved := resolvedServers[serverName]; !resolved {
+				remoteScopedServers[serverName] = m.isRemoteScopedServer(serverName)
+				resolvedServers[serverName] = struct{}{}
+			}
+			remote = remoteScopedServers[serverName]
+		}
+		if !remote && m.shouldPreferLocalToolkit(serverName, rawToolName) {
+			continue
+		}
+
+		callableName := ""
+		if index < len(callableNames) {
+			callableName = strings.TrimSpace(callableNames[index])
+		}
+		if remote {
+			callableName = m.projectRemoteCallableName(info, used)
+		}
+		if callableName == "" {
+			continue
+		}
+		if _, exists := used[callableName]; exists {
+			continue
+		}
+		used[callableName] = struct{}{}
+		projected = append(projected, projectedMCPTool{info: info, name: callableName})
+	}
+	return projected
+}
+
+// projectRemoteCallableName assigns every remote tool a client-owned,
+// server-qualified name. This makes names stable even when multiple servers
+// happen to use the same server-side tool prefix (or no prefix at all).
+// The canonical identity is resolved back to the original ToolInfo by
+// findMCPTool; calls still use the raw server/tool identity.
+func (m *Manager) projectRemoteCallableName(info *mcpregistry.ToolInfo, used map[string]struct{}) string {
+	if info == nil || info.Tool == nil {
+		return ""
+	}
+	rawName := strings.TrimSpace(info.Tool.Name)
+	if rawName == "" {
+		return ""
+	}
+	candidate := mcpregistry.CanonicalToolName(info.MCPName, rawName)
+	if !m.clientNameOwnedByLocalTool(candidate) {
+		if _, exists := used[candidate]; !exists {
+			return candidate
+		}
+	}
+
+	// Canonical names are normally sufficient. If a local extension has claimed
+	// one of those names, keep the actual server/tool identity in a deterministic
+	// client-only alias. It is mapped back to info by findMCPTool before calling
+	// the MCP server, so the alias never needs server-side support.
+	for salt := 1; ; salt++ {
+		aliasServer := fmt.Sprintf("%s#client%d", info.MCPName, salt)
+		candidate = mcpregistry.CanonicalToolName(aliasServer, rawName)
+		if m.clientNameOwnedByLocalTool(candidate) {
+			continue
+		}
+		if _, exists := used[candidate]; exists {
+			continue
+		}
+		return candidate
+	}
+}
+
+func (m *Manager) clientNameOwnedByLocalTool(name string) bool {
+	if m == nil {
+		return false
+	}
+	if m.toolkit != nil {
+		if _, exists := m.toolkit.Get(canonicalManagedToolName(strings.TrimSpace(name))); exists {
+			return true
+		}
+	}
+	if meta := m.metaToolDescriptor(); meta != nil {
+		return strings.TrimSpace(meta.Name) == canonicalManagedToolName(strings.TrimSpace(name))
+	}
+	return false
+}
+
+func (m *Manager) findMCPTool(name string) (*mcpregistry.ToolInfo, error) {
+	if m == nil || m.mcp == nil {
+		return nil, fmt.Errorf("MCP manager is not configured")
+	}
+	name = strings.TrimSpace(name)
+	projectedTools := m.projectedMCPTools()
+	for _, projected := range projectedTools {
+		if projected.name == name {
+			return projected.info, nil
+		}
+	}
+	// A raw local name remains a distinct callable entry even when multiple
+	// remote tools publish that same raw spelling. Do not report the remote
+	// candidates as ambiguous for a name the unified surface assigned locally.
+	if m.toolkit != nil {
+		if _, exists := m.toolkit.Get(canonicalManagedToolName(name)); exists {
+			return nil, fmt.Errorf("tool '%s' is not exposed under this MCP name", name)
+		}
+	}
+	var candidates []string
+	for _, projected := range projectedTools {
+		if projected.info != nil && projected.info.Tool != nil &&
+			strings.TrimSpace(projected.info.Tool.Name) == name {
+			candidates = append(candidates, projected.name)
+		}
+	}
+	if len(candidates) > 1 {
+		sort.Strings(candidates)
+		return nil, &mcpregistry.AmbiguousToolError{Name: name, Candidates: candidates}
+	}
+	return nil, fmt.Errorf("tool '%s' not found", name)
 }
 
 // Execute runs a tool by name, preferring MCP tools over toolkit tools.
@@ -554,16 +544,13 @@ func (m *Manager) executeWithMeta(ctx context.Context, name string, args map[str
 	if m.codeGate != nil && m.codeGate.isCodeTool(lookupName) && !m.codeGate.toolVisible(lookupName) {
 		return "", nil, fmt.Errorf("tool '%s' is not available: code index snapshot is out of policy (ADR-0004)", name)
 	}
-	// Read-family tools are served locally unconditionally. This is the ONLY
-	// case that may short-circuit before the MCP lookup, and it is exactly the
-	// case ListTools never lets a remote server claim.
+	// Read-family tools are served locally unconditionally when the caller uses
+	// their local spelling. Remote collisions are exposed under their qualified
+	// client names, so those names do not enter this short-circuit.
 	//
-	// The previous code called shouldPreferLocalToolkitTool here, which evaluates
-	// shouldPreferLocalToolkit with mcpName hard-coded to "toolkit". For any
-	// non-read tool that made this branch always win, while ListTools (which knows
-	// the real mcpName) let the MCP entry claim the name. The model then saw
-	// "write (remote)" and mutated the local disk. Routing every other name
-	// through the MCP lookup below makes execution agree with the listing.
+	// A qualified remote name is not a local toolkit name, so routing every
+	// non-local spelling through the MCP projection keeps execution aligned with
+	// the listing.
 	if m.toolkit != nil && m.shouldForceLocalToolkitTool(lookupName) {
 		if tool, ok := m.toolkit.Get(lookupName); ok {
 			return executeLocalToolkitTool(ctx, tool, lookupName, args)
@@ -571,7 +558,7 @@ func (m *Manager) executeWithMeta(ctx context.Context, name string, args map[str
 	}
 
 	if m.mcp != nil {
-		info, findErr := m.mcp.FindTool(name)
+		info, findErr := m.findMCPTool(name)
 		if findErr != nil && mcpregistry.IsAmbiguousToolError(findErr) {
 			return "", nil, findErr
 		}
@@ -644,18 +631,16 @@ func (m *Manager) resolveToolSource(name string) string {
 		return toolresult.SourceMeta
 	}
 	lookupName := canonicalManagedToolName(name)
-	// Keep this in lockstep with executeWithMeta: only the read family is served
-	// locally ahead of MCP. Asking shouldPreferLocalToolkit with a hard-coded
-	// "toolkit" server name here would report SourceToolkit for a call that
-	// executeWithMeta actually routed to the MCP server, mislabelling the audit
-	// record for every shadowed non-read tool.
+	// Keep this in lockstep with executeWithMeta: a remote name colliding with a
+	// local tool is visible under its qualified projection, while the original
+	// local spelling continues to resolve to the toolkit.
 	if m.toolkit != nil && m.shouldForceLocalToolkitTool(lookupName) {
 		if _, ok := m.toolkit.Get(lookupName); ok {
 			return toolresult.SourceToolkit
 		}
 	}
 	if m.mcp != nil {
-		info, err := m.mcp.FindTool(name)
+		info, err := m.findMCPTool(name)
 		if err == nil && info != nil {
 			if m.shouldPreferLocalToolkit(info.MCPName, lookupName) {
 				return toolresult.SourceToolkit

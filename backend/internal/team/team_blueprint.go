@@ -63,6 +63,7 @@ type TeamBlueprintMember struct {
 	MemberKey          string                        `json:"member_key"`
 	DisplayName        string                        `json:"display_name"`
 	ProfileRef         TeamBlueprintProfileReference `json:"profile_ref"`
+	BindingID          string                        `json:"binding_id,omitempty"`
 	Capacity           int                           `json:"capacity"`
 	TaskAssignmentMode string                        `json:"task_assignment_mode,omitempty"`
 	Enabled            bool                          `json:"enabled"`
@@ -253,6 +254,7 @@ func ValidateTeamBlueprint(raw json.RawMessage) (json.RawMessage, TeamBlueprint,
 		basePath := fmt.Sprintf("members[%d]", index)
 		member.MemberKey = strings.TrimSpace(member.MemberKey)
 		member.DisplayName = strings.TrimSpace(member.DisplayName)
+		member.BindingID = strings.TrimSpace(member.BindingID)
 		member.TaskAssignmentMode = strings.TrimSpace(member.TaskAssignmentMode)
 		if member.MemberKey == "" || len(member.MemberKey) > 64 || !teamBlueprintKeyPattern.MatchString(member.MemberKey) {
 			add(basePath+".member_key", "invalid_member_key", "must be a lowercase kebab-case key of at most 64 bytes")
@@ -265,6 +267,9 @@ func ValidateTeamBlueprint(raw json.RawMessage) (json.RawMessage, TeamBlueprint,
 			add(basePath+".display_name", "invalid_display_name", "is required and must be valid text of at most 128 characters")
 		}
 		validateBlueprintProfileReference(basePath+".profile_ref", &member.ProfileRef, add)
+		if len(member.BindingID) > maxTeamResourceKeyLength {
+			add(basePath+".binding_id", "invalid_binding_id", fmt.Sprintf("must be at most %d bytes", maxTeamResourceKeyLength))
+		}
 		if member.Capacity < 0 || member.Capacity > maxTeamBlueprintMembers || (member.Enabled && member.Capacity == 0) {
 			add(basePath+".capacity", "invalid_capacity", "enabled slots require capacity between 1 and 128; disabled slots may use 0")
 		}

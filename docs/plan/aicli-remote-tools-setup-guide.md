@@ -80,7 +80,7 @@ aicli-remote-tools doctor (0.1.0)
 ```yaml
 workspace: /srv/app          # 相对路径的锚点，同时也是默认 jail 根
 profile: readonly            # 先只读跑通，再逐步放开
-toolPrefix: remote_srv       # 工具名会变成 remote_srv__view 等
+toolPrefix: remote_srv       # 可选的服务端原始名称前缀；客户端会再次按 server 限定
 targetName: srv              # 审计与描述里显示的名字
 descriptionStyle: explicit   # 建议开：描述里带 [remote:srv]，模型不会误认成本地文件
 ```
@@ -126,8 +126,8 @@ HTTP 服务端配置：
 http:
   listen: 127.0.0.1:18765    # 默认只绑 loopback
   path: /mcp
-  tokenEnv: AICLI_REMOTE_TOKEN
-  # 非 loopback 时 tokenEnv 必填，否则拒绝启动
+  tokenFile: /etc/aicli/mcp.token  # 推荐：文件优先于 tokenEnv，Unix 权限需 0600
+  # 或用 tokenEnv: AICLI_REMOTE_TOKEN；非 loopback 必须提供至少 32 字节 token
 ```
 
 审计与作业（可选，但强烈建议）：
@@ -156,6 +156,19 @@ export AICLI_REMOTE_TOKEN="$(head -c 32 /dev/urandom | base64)"
 # 确认工具面
 /opt/aicli/bin/aicli-remote-tools tools --config /etc/aicli/remote.yaml
 ```
+
+临时交互式试跑无需提前生成 token，也不依赖 Python/OpenSSL：
+
+```bash
+aicli-remote-tools serve --http --workspace /srv/app \
+  --http-listen 127.0.0.1:18765 --generate-token
+# 启动后复制 stderr 回显的值到客户端：
+aicli chat --remote http://127.0.0.1:18765 --remote-token "粘贴回显的 token"
+```
+
+`--generate-token` 每次启动都会生成并回显新 token，只在当前进程有效；
+`--remote-token` 可能出现在 shell 历史和进程列表。长期部署请使用 `tokenFile`
+（推荐）或 `tokenEnv`，不要把自动回显模式放进 systemd 等持久服务。
 
 `tools` 的输出就是你将要看到的工具名，抄下来对照本机的 `mcp list`。
 
@@ -278,10 +291,12 @@ go run ./backend/scripts/permission_layers.go .
 #   逐工具打印 ALLOW/DENY，一眼看出哪层拦的
 
 # 4. 真调一次
+# `mcp test` 直接使用服务端发布的原始 tool name（这里仍带可选 prefix）。
 aicli mcp test srv remote_srv__ls '{"path":"."}'
 
 # 5. 在会话里用
-aicli chat --allow-tool "remote_srv__*" --prompt "列出 /srv/app 下的文件"
+# 会话工具面使用客户端按 server 限定的名称。
+aicli chat --allow-tool "mcp__srv__*" --prompt "列出 /srv/app 下的文件"
 ```
 
 `mcp test` 的真实输出（实测：读到 WSL 上的真实文件）：
@@ -294,7 +309,8 @@ $ aicli mcp test wsl remote_wsl__view '{"file_path":"a.txt"}'
 1: hello
 ```
 
-注意 `mcp test` 用的是**工具名**（`remote_wsl__view`），不是裸名 `view`。
+注意 `mcp test` 用的是服务端发布的**原始工具名**（`remote_wsl__view`），不是裸名
+`view`；会话中的模型工具名则是类似 `mcp__wsl__remote_wsl__view` 的客户端名称。
 
 ---
 
@@ -377,8 +393,11 @@ remoteTargets:
     policy: {allowRead: true}          # 生产只读
 ```
 
-结果：`remote_dev__shell` 可用，`remote_prod__write` 被拒。
-`toolPrefix` 必须唯一，否则工具名冲突。
+结果：客户端工具面使用类似 `mcp__dev__remote_dev__shell`、
+`mcp__prod__remote_prod__write` 的
+server-qualified 名称。`toolPrefix` 只是服务端侧可读命名，不要求配置或跨
+server 唯一；客户端会在合并工具清单后按 MCP server 身份限定原始 tool name，
+即使两个目标暴露完全相同的名称也不会互相覆盖。
 
 ---
 

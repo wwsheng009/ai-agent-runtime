@@ -58,6 +58,53 @@ export type RuntimeTeamDefinitionVersion = {
   published: boolean;
 };
 
+export type RuntimeTeamMemberBinding = {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  profile_key: string;
+  display_name?: string;
+  capacity: number;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type RuntimeTeamMemberBindingsResponse = {
+  bindings: RuntimeTeamMemberBinding[];
+  count: number;
+  limit?: number;
+  capabilities?: Record<string, string>;
+  request_id?: string;
+};
+
+export type RuntimeTeamMemberBindingResponse = {
+  binding: RuntimeTeamMemberBinding;
+  capabilities?: Record<string, string>;
+  request_id?: string;
+};
+
+export type RuntimeDeleteTeamMemberBindingResponse = {
+  binding_id: string;
+  deleted: boolean;
+  capabilities?: Record<string, string>;
+  request_id?: string;
+};
+
+export type RuntimeCreateTeamMemberBindingRequest = {
+  user_id: string;
+  profile_key: string;
+  display_name?: string;
+  capacity: number;
+  enabled?: boolean;
+};
+
+export type RuntimeUpdateTeamMemberBindingRequest =
+  RuntimeCreateTeamMemberBindingRequest & {
+    expected_version: number;
+  };
+
 export type RuntimeTeamDefinitionValidationResponse = {
   validation: RuntimeTeamBlueprintValidationReport;
   capabilities?: RuntimeTeamDefinitionCapabilities;

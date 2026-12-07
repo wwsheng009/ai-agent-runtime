@@ -330,7 +330,7 @@ func RenderMultiAgentCollaborationGuidance() string {
 		"- " + agentguidance.WaitEscalationRule,
 		"- Before spawning, check subagent_list for the slots in use; when the thread limit is reached, reuse an existing child, close an idle one, or finish the work locally instead of retrying the same subagent_spawn unchanged.",
 		"- A child that is waiting_approval or waiting_input needs your decision: use subagent_approve, subagent_input, or subagent_followup instead of waiting on it again.",
-		"- Close children you no longer need with subagent_close so their slots are freed; team_spawn teammates follow the separate team_wait lifecycle.",
+		"- Close children you no longer need with subagent_close so their slots are freed; Team Run teammates follow the separate team_wait lifecycle.",
 		"- Business supervision flow: spawn (wait or background) -> inspect with subagent_status, one call returning the whole N-row ledger (pending_count/terminal_count/terminal_delta plus per-row action_required/allowed_actions; add include_digest=true to fold the lifecycle digest with the notification rows), instead of polling subagent_wait repeatedly (subagent_inspect_task is the byte-bounded deep look at one subject; such inspections are exempt from the anti-polling advisory) -> report the parent-turn digest (critical_unresolved/action_required rows plus the batch progress block) -> converge finished children with subagent_close once the batch reaches terminal (use subagent_control close only while the row is still unresolved, since a closed row accepts inspect alone).",
 	}
 	return strings.Join(lines, "\n")

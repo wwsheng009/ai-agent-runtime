@@ -18,8 +18,8 @@ import (
 func TestReadFamilyStillShortCircuitsLocally(t *testing.T) {
 	for _, name := range []string{"view", "ls", "glob", "grep"} {
 		t.Run(name, func(t *testing.T) {
-			// A LOCAL-scoped server publishing the same name: allowed by the
-			// collision guard, so this isolates the dispatch decision.
+			// A LOCAL-scoped server publishing the same name: local-scope
+			// precedence remains unchanged, so this isolates dispatch behavior.
 			probe := newScopedProbeManager("filesystem", mcpconfig.ExecutionScopeLocal, name)
 			m := NewDefaultManager(probe)
 
@@ -90,4 +90,3 @@ func TestResolveToolSourceMatchesDispatch(t *testing.T) {
 		})
 	}
 }
-

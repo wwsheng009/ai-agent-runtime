@@ -13,10 +13,14 @@ import { artifactReferenceGroup } from "@/lib/composer-references";
 export function useComposerReferenceGroups(
   fileGroup: ComposerReferenceGroup | null,
   artifacts: readonly Artifact[],
+  teamGroup: ComposerReferenceGroup | null = null,
 ): ComposerReferenceGroup[] {
   const { t } = useTranslation("workspace");
   return useMemo(() => {
     const groups: ComposerReferenceGroup[] = [];
+    if (teamGroup) {
+      groups.push(teamGroup);
+    }
     if (fileGroup) {
       groups.push(fileGroup);
     }
@@ -25,5 +29,5 @@ export function useComposerReferenceGroups(
       groups.push(files);
     }
     return groups;
-  }, [artifacts, fileGroup, t]);
+  }, [artifacts, fileGroup, t, teamGroup]);
 }

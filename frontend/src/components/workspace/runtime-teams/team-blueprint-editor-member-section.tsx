@@ -1,3 +1,6 @@
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
 import { CheckboxInput } from "@/components/ui/checkbox";
 import { Select, type SelectOption } from "@/components/ui/select";
 
@@ -17,12 +20,16 @@ import {
   describedBy,
   getFindingMessage,
 } from "./team-blueprint-editor-field-utils";
+import { TeamMemberBindingQuickCreateDialog } from "./team-member-binding-quick-create-dialog";
 
 export function TeamBlueprintMemberSection({
   members,
   disabled,
   findings,
   profileOptions,
+  memberBindings,
+  onCreateProfile,
+  onCreateMemberBinding,
   onChange,
   translate,
 }: {
@@ -30,9 +37,24 @@ export function TeamBlueprintMemberSection({
   disabled: boolean;
   findings: readonly TeamBlueprintValidationFinding[];
   profileOptions?: readonly TeamBlueprintReferenceOption[];
+  memberBindings?: readonly {
+    id: string;
+    profile_key: string;
+    user_id: string;
+    display_name?: string;
+    capacity: number;
+    enabled: boolean;
+  }[];
+  onCreateProfile?: () => void;
+  onCreateMemberBinding?: () => void | Promise<void>;
   onChange: (members: TeamBlueprintMember[]) => void;
   translate: TeamBlueprintTranslate;
 }) {
+  const [bindingTarget, setBindingTarget] = useState<{
+    index: number;
+    profileKey: string;
+    minimumCapacity: number;
+  } | null>(null);
   const assignmentOptions: SelectOption[] = [
     {
       value: "",
@@ -72,6 +94,7 @@ export function TeamBlueprintMemberSection({
         member_key: "",
         display_name: "",
         profile_ref: { profile_key: "", version: 0 },
+        binding_id: "",
         capacity: 1,
         task_assignment_mode: "pinned-or-role-match",
         enabled: true,
@@ -139,6 +162,18 @@ export function TeamBlueprintMemberSection({
             value={member.display_name}
           />
           <ReferenceKeyField
+            createAction={
+              onCreateProfile
+                ? {
+                    disabled,
+                    label: translate(
+                      "panels.teamsPanels.quickCreate.profile.trigger",
+                      "+ New role",
+                    ),
+                    onClick: onCreateProfile,
+                  }
+                : undefined
+            }
             disabled={disabled}
             error={getFindingMessage(findings, `${prefix}.profile_ref.profile_key`)}
             id={fieldId("profile-key")}
@@ -161,6 +196,81 @@ export function TeamBlueprintMemberSection({
               });
             }}
           />
+          <Field
+            description={translate(
+              "panels.teamsPanels.blueprints.fields.memberBindingHint",
+              "Optional: attribute this role to a workspace user. The Run still uses a fresh isolated Session.",
+            )}
+            error={getFindingMessage(findings, `${prefix}.binding_id`)}
+            id={fieldId("binding-id")}
+            label={translate(
+              "panels.teamsPanels.blueprints.fields.memberBinding",
+              "Assigned workspace member",
+            )}
+          >
+            <div className="space-y-2">
+              <Select
+                ariaDescribedBy={describedBy(
+                  fieldId("binding-id"),
+                  translate(
+                    "panels.teamsPanels.blueprints.fields.memberBindingHint",
+                    "Optional: attribute this role to a workspace user. The Run still uses a fresh isolated Session.",
+                  ),
+                  getFindingMessage(findings, `${prefix}.binding_id`),
+                )}
+                ariaInvalid={Boolean(getFindingMessage(findings, `${prefix}.binding_id`))}
+                ariaLabel={translate(
+                  "panels.teamsPanels.blueprints.fields.memberBinding",
+                  "Assigned workspace member",
+                )}
+                className="w-full"
+                disabled={disabled}
+                id={fieldId("binding-id")}
+                options={[
+                  {
+                    value: "",
+                    label: translate(
+                      "panels.teamsPanels.blueprints.fields.unassignedMember",
+                      "Unassigned (system-created Session)",
+                    ),
+                  },
+                  ...(memberBindings ?? [])
+                    .filter(
+                      (binding) =>
+                        binding.profile_key === member.profile_ref.profile_key &&
+                        binding.enabled &&
+                        binding.capacity >= member.capacity,
+                    )
+                    .map((binding) => ({
+                      value: binding.id,
+                      label: `${binding.display_name || binding.user_id} · ${binding.user_id}`,
+                    })),
+                ]}
+                value={member.binding_id ?? ""}
+                onChange={(bindingID) => updateMember(index, { binding_id: bindingID })}
+              />
+              {onCreateMemberBinding && member.profile_ref.profile_key ? (
+                <Button
+                  disabled={disabled}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                  onClick={() =>
+                    setBindingTarget({
+                      index,
+                      profileKey: member.profile_ref.profile_key,
+                      minimumCapacity: Math.max(1, member.capacity),
+                    })
+                  }
+                >
+                  {translate(
+                    "panels.teamsPanels.memberBindings.createForRole",
+                    "+ Bind a workspace member",
+                  )}
+                </Button>
+              ) : null}
+            </div>
+          </Field>
           <TextField
             disabled={disabled}
             description={translate(
@@ -281,6 +391,18 @@ export function TeamBlueprintMemberSection({
           </p>
         ) : null}
       </div>
+      {bindingTarget ? (
+        <TeamMemberBindingQuickCreateDialog
+          profileKey={bindingTarget.profileKey}
+          minimumCapacity={bindingTarget.minimumCapacity}
+          onClose={() => setBindingTarget(null)}
+          onCreated={(bindingId) => {
+            updateMember(bindingTarget.index, { binding_id: bindingId });
+            setBindingTarget(null);
+            void onCreateMemberBinding?.();
+          }}
+        />
+      ) : null}
     </TeamBlueprintSection>
   );
 }

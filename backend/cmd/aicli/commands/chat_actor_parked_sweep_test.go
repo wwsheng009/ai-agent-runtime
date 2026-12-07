@@ -123,6 +123,7 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndResumes(t *testing.T) {
 
 	pendingWakes, pendingErr := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: sessionID, UnclaimedOnly: true})
 	t.Logf("after sweep: deliveries=%d pending_wakes=%d err=%v", deliveries.count(), len(pendingWakes), pendingErr)
+
 	deliveries.wait(t, 3*time.Second)
 	require.Equal(t, 1, deliveries.count(), "the sweep must wake the runnable parent exactly once")
 

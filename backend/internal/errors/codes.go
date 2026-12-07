@@ -47,7 +47,7 @@ const (
 	// dialect, Unix-only pipeline on Windows, etc.). Generic — not tool-name bound.
 	ErrToolShellCompat ErrorCode = "TOOL_SHELL_COMPAT"
 	// ErrAgentSpawnDepthLimit marks subagent_spawn failures caused by MaxDepth.
-	// Not retryable: continue locally or use team_spawn / an existing agent.
+	// Not retryable: continue locally or use a Team Run / an existing agent.
 	ErrAgentSpawnDepthLimit ErrorCode = "SPAWN_DEPTH_LIMIT"
 	// ErrAgentNestedDelegation marks a child attempting to create another
 	// execution node without an explicit inherited delegation opt-in.

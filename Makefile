@@ -1,4 +1,5 @@
 .PHONY: build test lint tidy clean aicli aicli-console aicli-mesh aicli-remote-tools install-aicli uninstall-aicli package-server contract contract-check
+.PHONY: arch-check arch-baseline arch-report debt-ratio
 
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
@@ -95,3 +96,38 @@ frontend-dev:
 
 frontend-build:
 	cd $(FRONTEND_DIR) && pnpm build
+
+# ---- 架构不变量门禁 ----
+# 规则与理由见 docs/plan/supervision-architecture-convergence-plan-20261206.md 第 5.1 节。
+# 采用“棘轮”模型：既有债务记入 arch_baseline.json，任何让债务**增加**的改动立即失败，
+# 因此 Phase 0 可以零风险合入，而后续每个 Phase 都能用同一门禁证明“这次真的变简单了”。
+
+# 8 条断言（A1–A8），严格模式。CI 必过。
+# 严格模式下“债务增加”即失败；本地裸跑 go test 为宽松模式（只告警），
+# 以免被他人未提交的在途改动阻断。
+arch-check:
+	cd $(BACKEND_DIR) && go test ./internal/architecture -run TestArchitectureInvariants -count=1 -v \
+		-args -arch-strict
+
+# 输出完整债务清单到 docs/plan/supervision-debt-register.generated.md（勿手改）。
+arch-report:
+	cd $(BACKEND_DIR) && go test ./internal/architecture -run TestArchitectureInvariants -count=1 \
+		-args -arch-report
+
+# 重建债务基线。只在**确实删除了债务**的 PR 里执行，并人工 review 基线差异。
+# 基线只允许单调下降；如果它变大，说明这次改动退化了架构。
+# 建议在干净工作区执行（或对 HEAD 快照执行：ARCH_ROOT=<snapshot>/backend）。
+arch-baseline:
+	cd $(BACKEND_DIR) && go test ./internal/architecture -run TestArchitectureInvariants -count=1 \
+		-args -arch-update
+
+# 净删率门禁（收敛文档第 2.2 节）：deletions/insertions 必须 >= MIN_RATIO。
+# 全项目终局要求 1.0；单 Phase 见文档表格。
+# 用法: make debt-ratio            # 默认 BASE=origin/main, MIN_RATIO=0.6
+#       make debt-ratio MIN_RATIO=1.0
+#       make debt-ratio PATH=backend/internal/subagentbatch MIN_RATIO=1.0
+BASE      ?= origin/main
+MIN_RATIO ?= 0.6
+PATH      ?= backend
+debt-ratio:
+	pwsh scripts/debt-ratio.ps1 -Base "$(BASE)" -MinRatio "$(MIN_RATIO)" -Path "$(PATH)"

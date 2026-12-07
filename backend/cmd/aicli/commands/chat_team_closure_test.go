@@ -11,7 +11,8 @@ func TestChatSlashHelpIncludesTeamWorkflowContract(t *testing.T) {
 	help := strings.Join(buildChatSlashHelpLines(), "\n")
 	for _, marker := range []string{
 		"Team 协作工具（由对话中的模型调用）:",
-		"team_spawn",
+		"team_run_create",
+		"team_run_start",
 		"team_wait",
 		"next_cursor",
 		"timeout 只结束观察窗口，不把 Team 标为失败",

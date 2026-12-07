@@ -185,12 +185,16 @@ func ApplyTeamRunEffectiveSettingsLimits(teamRecord *Team, settings *TeamRunEffe
 		return
 	}
 	execution := settings.Team.Preferences.Execution
-	teamRecord.MaxTeammates = stricterPositiveLimit(teamRecord.MaxTeammates, intPointerValue(execution.MaxConcurrency))
+	teamRecord.MaxConcurrency = stricterPositiveLimit(teamRecord.MaxConcurrency, intPointerValue(execution.MaxConcurrency))
 	teamRecord.MaxWriters = stricterPositiveLimit(teamRecord.MaxWriters, intPointerValue(execution.MaxWriters))
-	if teamRecord.MaxTeammates > 0 && teamRecord.MaxWriters > teamRecord.MaxTeammates {
+	concurrencyBound := teamRecord.MaxConcurrency
+	if concurrencyBound <= 0 {
+		concurrencyBound = teamRecord.MaxTeammates
+	}
+	if concurrencyBound > 0 && teamRecord.MaxWriters > concurrencyBound {
 		// Writer concurrency cannot exceed total teammate concurrency. Clamp
 		// instead of rejecting otherwise valid legacy limits.
-		teamRecord.MaxWriters = teamRecord.MaxTeammates
+		teamRecord.MaxWriters = concurrencyBound
 	}
 }
 

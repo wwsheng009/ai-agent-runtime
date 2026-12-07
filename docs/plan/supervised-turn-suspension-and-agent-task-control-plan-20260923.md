@@ -1,5 +1,7 @@
 # 托管 Turn 挂起与主 Agent 任务巡检/管理实施方案
 
+> **状态与恢复部分已被取代（2026-12-07）**：以 [agent-turn-state-architecture-20261207.md](agent-turn-state-architecture-20261207.md) 与 [agent-turn-state-implementation-20261207.md](agent-turn-state-implementation-20261207.md) 为准。本文保留为历史设计记录；其中的 wake/claim/投影机制不再作为实施依据。
+
 更新时间：2026-09-23
 状态：proposed（仅方案，未修改任何代码）
 实施进度：见执行方案 `docs/plan/supervised-turn-suspension-and-agent-task-control-implementation-plan-20260923.md` §13 实施注记（P0-前置–P3 已全部实施并验收闭环；本文件为冻结的设计稿 v5，不随实施过程更新）

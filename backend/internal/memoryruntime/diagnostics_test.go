@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,32 @@ func TestMemoryHTTPErrorClass(t *testing.T) {
 			require.Equal(t, tc.class, memoryHTTPErrorClass(tc.status))
 		})
 	}
+}
+
+func TestSafeErrorDetailKeepsStageClassificationAndRedacts(t *testing.T) {
+	const secret = "INVALID_API_KEY sk-live-1234567890"
+	err := newMemoryStageError(
+		"extraction",
+		"configured-provider",
+		"resolved-provider",
+		"configured-model",
+		"resolved-model",
+		diagnosticHTTPError{status: 401, body: secret},
+	)
+
+	detail := SafeErrorDetail(err)
+	require.Contains(t, detail, "stage=extraction")
+	require.Contains(t, detail, "resolved_provider=resolved-provider")
+	require.Contains(t, detail, "error_class=authentication")
+	require.Contains(t, detail, "http_status=401")
+	require.NotContains(t, detail, "INVALID_API_KEY")
+	require.NotContains(t, detail, "sk-live-1234567890")
+}
+
+func TestSafeErrorDetailBoundsLongErrors(t *testing.T) {
+	detail := SafeErrorDetail(errors.New(strings.Repeat("x", 500)))
+	require.LessOrEqual(t, len([]rune(detail)), 240)
+	require.True(t, strings.HasSuffix(detail, "..."))
 }
 
 func TestSafeMemoryErrorPreservesCancellationChain(t *testing.T) {

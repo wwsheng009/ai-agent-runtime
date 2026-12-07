@@ -189,6 +189,15 @@ func prepareAICLIActorRuntimeContext(ctx context.Context, session *ChatSession) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The local CLI has one fixed product principal. Keep the same
+	// request-scoped identity contract as runtime-server so team_run_* tools
+	// cannot accept owner/workspace values from the model.
+	if session != nil && session.LocalRuntimeHost != nil {
+		ctx = team.WithProductIdentity(ctx, team.ProductIdentity{
+			OwnerID:     localChatTeamOwnerID,
+			WorkspaceID: localChatTeamWorkspaceID,
+		})
+	}
 	return generatedImageToolContext(ctx, session)
 }
 
@@ -291,6 +300,9 @@ func (e *aicliActorChatExecutor) Execute(ctx context.Context, session *ChatSessi
 	// P1 常驻 catalog（§4.5/§5 P1 行 1）：session-scope 抽象指令置于 turn 消息
 	// 首位；没有 pin/mention 时也单独生效。loop 的 composeInitialHistory 会按
 	// scope 把它重定位到 leading 稳定前缀，落盘前剥离（prompt-only）。
+	if directory := buildLocalAvailableTeamsTurnMessage(ctx, session); directory != nil {
+		turnMessages = append(turnMessages, *directory)
+	}
 	if resident := buildResidentSkillCatalogMessage(session); resident != nil {
 		turnMessages = append(turnMessages, *resident)
 	}

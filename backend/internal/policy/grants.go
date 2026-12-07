@@ -20,6 +20,7 @@ const (
 	// 5b/5c).
 	StageShellBreaker   = "shell_breaker"
 	StageSensitiveWrite = "sensitive_write"
+	StageTeamRunStart   = "team_run_start"
 	// StageExternalDir marks the external-directory gate (§4.5): a path outside
 	// the workspace / admitted roots is admitted before the call runs.
 	StageExternalDir  = "external_dir"

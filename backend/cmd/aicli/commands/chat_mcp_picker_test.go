@@ -48,6 +48,50 @@ func TestExecuteStructuredMCPCommandDegradesWithoutSurface(t *testing.T) {
 	}
 }
 
+func TestChatMCPRemoteFlagActionsDoNotPersist(t *testing.T) {
+	actions := chatMCPRemoteFlagActions("127-0-0-1", true)
+	if len(actions) != 3 {
+		t.Fatalf("remote action count = %d, want 3", len(actions))
+	}
+	if actions[0].Command != "/mcp status 127-0-0-1" {
+		t.Fatalf("status action = %q", actions[0].Command)
+	}
+	if actions[1].Command != "/mcp disable 127-0-0-1 --session" {
+		t.Fatalf("session toggle action = %q", actions[1].Command)
+	}
+	if actions[2].Command != "" || actions[2].Label != chatMCPPickerCancelLabel {
+		t.Fatalf("cancel action = %+v", actions[2])
+	}
+	for _, action := range actions {
+		if strings.HasPrefix(action.Command, "/mcp remove") ||
+			(strings.HasPrefix(action.Command, "/mcp enable") && !strings.Contains(action.Command, "--session")) ||
+			(strings.HasPrefix(action.Command, "/mcp disable") && !strings.Contains(action.Command, "--session")) {
+			t.Fatalf("remote flag picker must not persist mutations: %+v", action)
+		}
+	}
+}
+
+func TestChatMCPPickerItemsIncludesSessionRemoteFlagTarget(t *testing.T) {
+	isolateProcessMCPManager(t)
+	target, err := buildRemoteFlagTargetWithToken("http://127.0.0.1:18765", "session-token")
+	if err != nil {
+		t.Fatalf("build remote flag target: %v", err)
+	}
+	MCPManagerInstance = &statusProbeManager{serverName: target.ServerName, connected: true}
+	session := &ChatSession{RemoteFlagTarget: target}
+
+	items, err := chatMCPPickerItemsWithSession(newFakeChatMCPService(), session)
+	if err != nil {
+		t.Fatalf("list picker items: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("picker items = %d, want one session-only remote target: %+v", len(items), items)
+	}
+	if items[0].Config.Name != target.ServerName || items[0].Status == nil || !items[0].Status.Connected {
+		t.Fatalf("session remote picker item = %+v", items[0])
+	}
+}
+
 // 动作集合必须覆盖状态/启停/移除/热重载，且全部落在既有 /mcp 子命令上（非 OAuth server）。
 func TestChatMCPPickerActionsMapToExistingSubcommands(t *testing.T) {
 	enabled := chatMCPPickerActions("context7", true, chatMCPPickerAuthState{})

@@ -84,6 +84,7 @@ func (c *WakeConsumer) startClaimRenewal(claims map[string]ResumeClaim) func() {
 // successor's claim.
 func (c *WakeConsumer) startWakeClaimRenewal(parent context.Context, wakes []WakePending) (context.Context, func()) {
 	noop := func() {}
+	wakes = persistedWakes(wakes)
 	if c == nil || c.Wakes == nil || c.Wakes.store == nil || len(wakes) == 0 {
 		return parent, noop
 	}

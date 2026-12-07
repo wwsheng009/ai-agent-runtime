@@ -8,6 +8,8 @@ import type {
   RuntimeTeamRunPromptPreviewRequest,
   RuntimeTeamRunPromptPreviewResponse,
   RuntimeTeamRunResponse,
+  RuntimeTeamRunTasksResponse,
+  RuntimeTeamRunTeammatesResponse,
   RuntimeTeamRunsResponse,
 } from "@/types/runtime";
 
@@ -24,6 +26,7 @@ export async function listRuntimeTeamRuns(
   return fetchRuntimeJson<RuntimeTeamRunsResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/team-runs", {
       limit: query.limit,
+      source_session_id: query.sourceSessionId?.trim(),
     }),
     {
       headers: { Accept: "application/json" },
@@ -87,6 +90,44 @@ export async function getRuntimeTeamRunPreflight(
     {
       headers: { Accept: "application/json" },
       signal: options.signal,
+    },
+  );
+}
+
+export async function listRuntimeTeamRunTasks(
+  runId: string,
+  query: {
+    limit?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<RuntimeTeamRunTasksResponse> {
+  return fetchRuntimeJson<RuntimeTeamRunTasksResponse>(
+    buildRuntimeUrlWithQuery(
+      `/api/runtime/team-runs/${encodeURIComponent(runId)}/tasks`,
+      { limit: query.limit },
+    ),
+    {
+      headers: { Accept: "application/json" },
+      signal: query.signal,
+    },
+  );
+}
+
+export async function listRuntimeTeamRunTeammates(
+  runId: string,
+  query: {
+    limit?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<RuntimeTeamRunTeammatesResponse> {
+  return fetchRuntimeJson<RuntimeTeamRunTeammatesResponse>(
+    buildRuntimeUrlWithQuery(
+      `/api/runtime/team-runs/${encodeURIComponent(runId)}/teammates`,
+      { limit: query.limit },
+    ),
+    {
+      headers: { Accept: "application/json" },
+      signal: query.signal,
     },
   );
 }

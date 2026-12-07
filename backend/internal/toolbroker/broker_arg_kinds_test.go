@@ -145,7 +145,7 @@ func TestBrokerToolArgKindsStayWithinDeclaredToolKeys(t *testing.T) {
 			}
 		}
 	}
-	for _, tool := range []string{ToolSubagentSpawn, ToolTeamSpawn, ToolSubagentInput} {
+	for _, tool := range []string{ToolSubagentSpawn, ToolSubagentInput} {
 		if _, ok := brokerToolArgKinds[tool]; ok {
 			t.Fatalf("%s kinds must stay in its dedicated validator", tool)
 		}

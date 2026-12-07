@@ -33,34 +33,6 @@ func localWakeFallbackInterval(cfg supervision.Config) time.Duration {
 	}
 }
 
-// requestSupervisedWakeDrain attempts one asynchronous parent drain. It is the
-// ExecutionSupervisor.WakeReady hook body: scans may produce wakes while the
-// parent sits idle, so the scheduling edge itself must try a delivery
-// (Runnable / budget gates stay inside MaybeWakeParent and keep the wake
-// durable when they deny).
-func (h *localChatRuntimeHost) requestSupervisedWakeDrain(rootScopeID, parentSessionID string) {
-	if h == nil {
-		return
-	}
-	parentSessionID = strings.TrimSpace(parentSessionID)
-	if parentSessionID == "" {
-		return
-	}
-	rootScopeID = strings.TrimSpace(rootScopeID)
-	if rootScopeID == "" {
-		rootScopeID = parentSessionID
-	}
-	baseCtx := context.Background()
-	if h.lifecycleCtx != nil {
-		baseCtx = h.lifecycleCtx
-	}
-	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
-	go func() {
-		defer cancel()
-		_ = h.wakeSupervisedParent(ctx, parentSessionID, rootScopeID)
-	}()
-}
-
 // startLocalSupervisionWakeFallback starts the default-on bounded sweep that
 // delivers durable wakes to an idle parent. The sweep is deliberately cheap:
 // it probes for unclaimed wakes targeting this host's parent session and only
@@ -102,14 +74,29 @@ func (h *localChatRuntimeHost) stopLocalSupervisionWakeFallback() {
 	h.wakeFallbackStop()
 }
 
+// localSettledParkedSweepInterval bounds how often the default-on wake fallback
+// tick re-scans the parked-turn ledger. The agent-control reconciler also runs
+// this sweep, but only every 10 minutes and only when a durable registry store
+// is configured; a parked parent must not depend on that.
+const localSettledParkedSweepInterval = 5 * time.Minute
+
 func (h *localChatRuntimeHost) runLocalSupervisionWakeFallbackLoop(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	lastSettledSweep := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			// The settlement sweep runs before the pending-wake probe so a wake
+			// scheduled by this tick can be drained by the same tick.
+			if now := time.Now().UTC(); lastSettledSweep.IsZero() || now.Sub(lastSettledSweep) >= localSettledParkedSweepInterval {
+				lastSettledSweep = now
+				if _, err := h.sweepSettledParkedTurns(ctx, now); err != nil {
+					logpkg.Warnf("supervision: settled parked-turn sweep failed: %v", err)
+				}
+			}
 			// Best-effort: one failed read skips this tick, never the loop.
 			if _, err := h.runLocalSupervisionWakeFallbackOnce(ctx); err != nil {
 				logpkg.Warnf("supervision: wake fallback sweep failed: %v", err)
@@ -149,17 +136,33 @@ func (h *localChatRuntimeHost) runLocalSupervisionWakeFallbackOnce(ctx context.C
 	// 新排出的 wake 就能被投递。活跃 run、活动等待窗口、排队用户输入与已有
 	// 未投递 wake 都会让这一步静默（见 chat_actor_wait_feedback.go）。
 	h.maybeScheduleWaitFeedback(ctx, parentSessionID)
-	// Bounded probe: any unclaimed wake aimed at this parent (session scope or
-	// team-lead scope) is enough to justify a drain attempt.
+	// Bounded probe: any still-actionable wake aimed at this parent (session
+	// scope or team-lead scope) is enough to justify a drain attempt. Include
+	// `submitting` rows: only a submitting row leaks the edge this fallback is
+	// meant to recover, so filtering to claimed_at IS NULL would hide exactly
+	// the crash window the consumer's stale-submitting recovery repairs.
 	pending, err := h.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
 		TargetParentSessionID: parentSessionID,
-		UnclaimedOnly:         true,
-		Limit:                 1,
+		Limit:                 16,
 	})
 	if err != nil {
 		return false, err
 	}
-	if len(pending) == 0 {
+	targets := make(map[string]string, len(pending))
+	for _, wake := range pending {
+		deliveryState := strings.TrimSpace(wake.DeliveryState)
+		if strings.EqualFold(deliveryState, supervision.WakeDeliveryStateAccepted) && !wake.MarkerRepairRequired {
+			continue
+		}
+		scope := strings.TrimSpace(wake.RootScopeID)
+		if scope == "" {
+			scope = parentSessionID
+		}
+		if _, exists := targets[scope]; !exists {
+			targets[scope] = strings.TrimSpace(wake.TargetParentTeamID)
+		}
+	}
+	if len(targets) == 0 {
 		return false, nil
 	}
 	attempted := false
@@ -167,12 +170,19 @@ func (h *localChatRuntimeHost) runLocalSupervisionWakeFallbackOnce(ctx context.C
 		if strings.TrimSpace(scope) == "" {
 			continue
 		}
-		err := h.wakeSupervisedParent(ctx, parentSessionID, scope)
+		teamID, ok := targets[scope]
+		if !ok {
+			continue
+		}
+		err := h.requestSupervisedWakeDrainAndWaitForTeam(ctx, scope, parentSessionID, teamID)
 		switch {
 		case err == nil:
 			attempted = true
 		case errors.Is(err, supervision.ErrWakeParentBusy), errors.Is(err, supervision.ErrWakeRateLimited):
-			// Durable by design: the wake stays pending for the next sweep.
+			// Durable by design: a busy parent or exhausted budget keeps the
+			// wake pending for the next runnable transition.
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			// Host shutdown/caller cancellation is not a projection failure.
 		default:
 			logpkg.Warnf("supervision: wake fallback drain failed (parent=%s scope=%s): %v", parentSessionID, scope, err)
 		}

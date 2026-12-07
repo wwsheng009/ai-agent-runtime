@@ -261,9 +261,16 @@ func (s *SQLiteStore) createTeamRunAttempt(ctx context.Context, request TeamRunA
 		if childGoal == "" {
 			childGoal = source.Goal
 		}
+		sourceSessionID := strings.TrimSpace(source.SourceSessionID)
+		requestedBy := strings.TrimSpace(source.RequestedBy)
+		if requestedBy == "" {
+			requestedBy = ownerID
+		}
 		envelope.RequestID = requestID
 		envelope.IdempotencyHash = idempotencyHash
 		envelope.Goal = childGoal
+		envelope.SourceSessionID = sourceSessionID
+		envelope.RequestedBy = requestedBy
 		childSnapshot, err := json.Marshal(envelope)
 		if err != nil {
 			return fmt.Errorf("encode child Team Run snapshot: %w", err)
@@ -274,13 +281,15 @@ func (s *SQLiteStore) createTeamRunAttempt(ctx context.Context, request TeamRunA
 		operation.CompletedAt = &now
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO team_runs (
-				id, owner_id, workspace_id, definition_id, definition_version, legacy_team_id,
+				id, owner_id, workspace_id, source_session_id, requested_by,
+				definition_id, definition_version, legacy_team_id,
 				goal, status, phase, compatibility_mode, snapshot_schema_version,
 				config_snapshot_json, snapshot_checksum, version, event_seq, summary_state,
 				idempotency_key_hash, request_digest, request_id, created_at, started_at, terminal_at,
 				retry_of_run_id, attempt_number, last_operation_id
-			) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
-		`, childID, ownerID, workspaceID, nullString(source.DefinitionID), nullInt64(source.DefinitionVersion),
+			) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+		`, childID, ownerID, workspaceID, nullString(sourceSessionID), requestedBy,
+			nullString(source.DefinitionID), nullInt64(source.DefinitionVersion),
 			childGoal, TeamRunStatusDraft, TeamRunPhaseDraft, TeamRunCompatibilityNone,
 			envelope.SchemaVersion, string(childSnapshot), digestTeamResource(childSnapshot),
 			TeamRunSummaryNotApplicable, idempotencyHash, requestDigest, nullString(requestID),

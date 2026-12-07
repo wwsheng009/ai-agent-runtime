@@ -9,6 +9,7 @@ import { ComposerCommandResultNoticeBar } from "@/components/workspace/composer-
 import { ComposerMenu } from "@/components/workspace/composer-menu";
 import { ComposerModelPanel } from "@/components/workspace/composer-model-panel";
 import { ComposerStatusRow } from "@/components/workspace/composer-status-row";
+import { ComposerSelectedTeamReference } from "@/components/workspace/composer-selected-team-reference";
 import { ComposerSurfaceProvider } from "@/components/workspace/composer-surface-context";
 import { useComposerSurface } from "@/components/workspace/composer-surface-store";
 import { ComposerTrailingActions } from "@/components/workspace/composer-trailing-actions";
@@ -71,6 +72,8 @@ function MessageComposerSurface({
   onDraftChange,
   onStop,
   onSubmit,
+  selectedTeam = null,
+  onTeamSelect,
 }: MessageComposerProps) {
   const { t } = useTranslation("workspace");
   // P1-1：输入菜单也纳入统一浮层仲裁（同一时刻只允许一个 expanded）。
@@ -126,6 +129,7 @@ function MessageComposerSurface({
     attachLabel: t("composer.attachments.attach"),
     workspaceSelection,
     onWorkspaceSelect,
+    onTeamSelect: (team) => onTeamSelect?.(team),
     onValueChange: onDraftChange,
     onAttachRequest: () => fileInputRef.current?.click(),
     ...(onMenuStateChange ? { onMenuStateChange } : {}),
@@ -259,6 +263,16 @@ function MessageComposerSurface({
             dismissLabel={t("composer.commands.dismiss")}
             notice={commandResultNotice}
             onDismiss={onDismissCommandResult}
+          />
+        ) : null}
+        {selectedTeam ? (
+          <ComposerSelectedTeamReference
+            clearLabel={t("composer.references.clearTeam")}
+            label={t("composer.references.selectedTeam", {
+              key: selectedTeam.blueprint_key,
+            })}
+            team={selectedTeam}
+            onClear={() => onTeamSelect?.(null)}
           />
         ) : null}
         {menu.notice ? (
@@ -486,14 +500,12 @@ function MessageComposerSurface({
         </div>
       </div>
       {menu.open ? (
-        <>
-          <div
-            aria-hidden="true"
-            data-composer-menu-scrim
-            onMouseDown={menu.close}
-            className="pointer-events-auto fixed inset-0 z-30 [background:var(--composer-menu-scrim)]"
-          />
-        </>
+        <div
+          aria-hidden="true"
+          data-composer-menu-scrim
+          onMouseDown={menu.close}
+          className="pointer-events-auto fixed inset-0 z-30 [background:var(--composer-menu-scrim)]"
+        />
       ) : null}
       <ComposerDropInvitation visible={attachments.isDragOver} />
     </div>

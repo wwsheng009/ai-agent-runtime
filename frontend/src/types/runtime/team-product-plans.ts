@@ -136,6 +136,7 @@ export type RuntimeTeamPlanRevisionResponse = {
 
 export type RuntimeTeamProductListQuery = {
   limit?: number;
+  sourceSessionId?: string;
   signal?: AbortSignal;
 };
 

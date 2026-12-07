@@ -14,6 +14,9 @@ export const enWorkspacePanelsTeamsDispatch = {
   },
   dispatchView: {
     fallbackLabel: "dispatch view",
+    legacyNotice:
+      "This is the legacy dispatching path (sending a task straight to active teams); use it for ad-hoc inserts. To reuse templates and plans with a traceable record, switch to Runs.",
+    legacySwitchToRuns: "Switch to Runs →",
   },
   dispatchConsole: {
     title: "Multi-team next task",

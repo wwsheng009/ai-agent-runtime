@@ -475,6 +475,7 @@ type StatusReport struct {
 	OldestPendingDigestAgeSeconds int64                     `json:"oldest_pending_digest_age_seconds,omitempty"`
 	PendingDigestSessions         int                       `json:"pending_digest_sessions,omitempty"`
 	PendingDigestBacklogBatches   int                       `json:"pending_digest_backlog_batches,omitempty"`
+	RollupPendingDigests          int                       `json:"rollup_pending_digests,omitempty"`
 	RecoveredDigestSessions       int64                     `json:"recovered_digest_sessions,omitempty"`
 	Fallback                      bool                      `json:"fallback"`
 	FallbackReason                string                    `json:"fallback_reason,omitempty"`
@@ -489,6 +490,7 @@ type StatusReport struct {
 	DeadLetterJobs             int             `json:"dead_letter_jobs,omitempty"`
 	MissingDeadlineJobs        int             `json:"missing_deadline_jobs,omitempty"`
 	LastExtractionAt           string          `json:"last_extraction_at,omitempty"`
+	ExtractionJobsTotal        int             `json:"extraction_jobs_total,omitempty"`
 	ExtractionJobs             []JobDiagnostic `json:"extraction_jobs,omitempty"`
 }
 

@@ -5,18 +5,14 @@ import (
 	"time"
 )
 
-// Execution run kinds (doc 5.3). P3 covers agent_run; team kinds are reserved
-// for P4/P5 but the model already carries the shared fields.
+// Execution run kinds (doc 5.3). P3 covers agent_run.
 const (
-	RunKindAgentRun        = "agent_run"
-	RunKindTeamLoop        = "team_loop"
-	RunKindTeamTaskAttempt = "team_task_attempt"
+	RunKindAgentRun = "agent_run"
 )
 
 // Execution run workflows.
 const (
 	RunWorkflowSpawnAgent = "spawn_agent"
-	RunWorkflowSpawnTeam  = "spawn_team"
 )
 
 // Execution run statuses (doc 5.3 / 7.3 watchdog state machine).
@@ -45,10 +41,6 @@ const (
 	RunStatusRejected  = "rejected"
 	RunStatusAbandoned = "abandoned"
 )
-
-// SupervisionPolicy is the default child run policy reported with the
-// spawn result (doc 7.1).
-const SupervisionPolicyDefault = "interrupt_then_fail"
 
 // runTerminalStatuses lists statuses that no longer accept progress or
 // deadline transitions. Terminal writes are idempotent (doc 5.3 rule 5).

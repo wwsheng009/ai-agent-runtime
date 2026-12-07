@@ -396,7 +396,7 @@ func (t *TurnSuspension) ObligationAgentSessionIDs() []string {
 }
 
 // TeamObligationPrefix marks an obligation backed by a durable team run
-// (team_spawn with auto_start) instead of a subagent batch or a child session.
+// (team_run_start) instead of a subagent batch or a child session.
 // It follows the same single-string representation as
 // AgentSessionObligationPrefix: one persisted form (obligation_ids_json), no
 // schema migration, and readers that only understand batches must skip

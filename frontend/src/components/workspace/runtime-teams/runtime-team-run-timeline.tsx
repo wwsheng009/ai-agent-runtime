@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   describeEventPayload,
   prettyEventType,
-} from "@/components/workspace/runtime-teams/shared";
+} from "./runtime-team-run-format";
 import { formatRelativeTimestamp } from "@/lib/utils";
 import {
   isRuntimeTeamProductCapabilitySupported,

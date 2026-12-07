@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { useRuntimeSessionsData } from "@/hooks/workspace/use-runtime-sessions-data";
-import { useRuntimeTeamsData } from "@/hooks/workspace/use-runtime-teams-data";
+import { useRuntimeTeamRunsData } from "@/hooks/workspace/use-runtime-team-runs-data";
 import { useRuntimeWorkspaceDirectories } from "@/hooks/workspace/use-runtime-workspace-directories";
 import {
   NEW_THREAD_ID,
@@ -36,13 +36,12 @@ export function useWorkspacePageSessionContext() {
   }
 
   const {
-    refreshRuntimeTeams: handleRefreshRuntimeTeams,
-    runtimeTeamSummaries,
-    runtimeTeams,
-    runtimeTeamsError,
-    runtimeTeamsLoading,
-    runtimeTeamsRefreshing,
-  } = useRuntimeTeamsData();
+    refreshRuntimeRuns: handleRefreshRuntimeRuns,
+    runtimeRuns,
+    runtimeRunsError,
+    runtimeRunsLoading,
+    runtimeRunsRefreshing,
+  } = useRuntimeTeamRunsData();
   const {
     refreshRuntimeSessions: handleRefreshRuntimeSessions,
     runtimeSessions,
@@ -131,12 +130,11 @@ export function useWorkspacePageSessionContext() {
     routeSessionId,
     runtimeDeltaCoordinator,
     handleResetRuntimeClientIdentity,
-    handleRefreshRuntimeTeams,
-    runtimeTeamSummaries,
-    runtimeTeams,
-    runtimeTeamsError,
-    runtimeTeamsLoading,
-    runtimeTeamsRefreshing,
+    handleRefreshRuntimeRuns,
+    runtimeRuns,
+    runtimeRunsError,
+    runtimeRunsLoading,
+    runtimeRunsRefreshing,
     handleRefreshRuntimeSessions,
     runtimeSessions,
     runtimeSessionsError,

@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   getRuntimeTeamRunPreflight: vi.fn(),
   listRuntimeTeamRunAttempts: vi.fn(),
   listRuntimeTeamRunEvents: vi.fn(),
+  listRuntimeTeamRunTasks: vi.fn(),
+  listRuntimeTeamRunTeammates: vi.fn(),
   listRuntimeTeamRunGates: vi.fn(),
   previewRuntimeTeamPrompt: vi.fn(),
   startRuntimeTeamRun: vi.fn(),
@@ -33,8 +35,13 @@ vi.mock("@/lib/runtime-api", () => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, values?: Record<string, unknown>) =>
-      values ? `${key} ${Object.values(values).join(" ")}` : key,
+    t: (key: string, values?: Record<string, unknown> | string) =>
+      // 第二个参数为字符串时等价 i18next 的 defaultValue：找不到 key 就回退该文案。
+      typeof values === "string"
+        ? values
+        : values
+          ? `${key} ${Object.values(values).join(" ")}`
+          : key,
   }),
 }));
 

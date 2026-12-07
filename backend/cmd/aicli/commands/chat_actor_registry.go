@@ -113,20 +113,27 @@ func (r *localActorRegistry) submitPrompt(ctx context.Context, sessionID, prompt
 	} else {
 		result, err = actor.SubmitPrompt(ctx, prompt, runMeta)
 	}
-	if err != nil {
-		return nil, err
-	}
-	if result == nil {
+	if result == nil && err == nil {
 		return nil, fmt.Errorf("session result is nil")
 	}
-	return &team.SessionResult{
+	if result == nil {
+		return nil, err
+	}
+	sessionResult := &team.SessionResult{
 		Success:      result.Success,
 		Output:       result.Output,
 		Error:        result.Error,
 		TraceID:      result.TraceID,
 		Steps:        result.Steps,
+		ToolCalls:    result.ToolCalls,
+		Usage:        result.Usage.Clone(),
+		Duration:     result.Duration.GetDuration(),
 		Observations: team.SessionObservationsFromRuntime(result.Observations),
-	}, nil
+	}
+	if err != nil {
+		return sessionResult, err
+	}
+	return sessionResult, nil
 }
 
 // submitPromptWithReceipt is the supervision variant of submitPrompt: it runs
@@ -222,10 +229,6 @@ func (r *localActorRegistry) DispatchTeamMailboxMessage(ctx context.Context, mes
 		}
 	}
 	return nil
-}
-
-func (r *localActorRegistry) EnsureTeammateSessionIDs(teamID string, specs []toolbroker.SpawnTeammateSpec) []toolbroker.SpawnTeammateSpec {
-	return ensureTeammateSessionIDs(teamID, specs)
 }
 
 func (r *localActorRegistry) SyncTeamTeammateAgent(ctx context.Context, previous *team.Teammate, mate team.Teammate) error {
@@ -1600,26 +1603,16 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 		// "auto-resumes it on the child's terminal event" 契约相悖。
 		// 结清判定以 durable 账本为准（ListTurnSuspensions + settle 谓词），
 		// 不依赖派生缓存；排出的 wake 由下面的 wakeSupervisedParent 立即排空。
-		_, settlementErr = supervision.ScheduleSettledTurnWakeWithResolvers(
-			ctx,
-			r.Host.SubagentBatches,
-			r.Host.obligationResolvers(),
-			r.Host.Supervision.Wakes,
-			parentSessionID,
-			rootScopeID,
-		)
+		_, settlementErr = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+			Batches:   r.Host.SubagentBatches,
+			Resolvers: r.Host.obligationResolvers(),
+		}, parentSessionID, rootScopeID)
 	}
-	// P2 closure: a critical completion must be able to start a parent turn
-	// without an explicit wait. If the parent is still busy the wake stays
-	// durable and the parent turn-end subscription drains it (doc 6.5).
-	wakeErr := r.Host.wakeSupervisedParent(ctx, parentSessionID, rootScopeID)
-	if stderrors.Is(wakeErr, supervision.ErrWakeParentBusy) ||
-		stderrors.Is(wakeErr, supervision.ErrWakeRateLimited) {
-		// Busy/rate-limited are durable deferrals, not a failed completion.
-		// The wake remains pending for the next runnable point/self-check.
-		wakeErr = nil
-	}
-	return stderrors.Join(settlementErr, wakeErr)
+	// Child terminal callbacks may run inside EventBus.Publish on the child's
+	// actor stack. Enqueue only; the independent dispatcher performs parent
+	// admission/delivery after this lifecycle event has fully unwound.
+	r.Host.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
+	return settlementErr
 }
 
 // localAgentCompletionIdentity binds a terminal child event to the parent
@@ -1684,7 +1677,7 @@ func (r *localActorRegistry) projectLocalAgentApproval(ctx context.Context, pare
 		notice.ParentTurnID, notice.ParentEpisodeID = snapshot.WakeIdentity()
 	}
 	_, _ = supervision.ProjectApprovalRequest(ctx, r.Host.Supervision.Store, r.Host.Supervision.Wakes, notice)
-	_ = r.Host.wakeSupervisedParent(ctx, parentSessionID, rootScopeID)
+	r.Host.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 
 // resolveLocalAgentApproval closes the inbox entry once the child received
@@ -4942,7 +4935,7 @@ func (r *localActorRegistry) enforceLocalAgentSpawnLimits(ctx context.Context, p
 		parentDepth := childDepth - 1
 		return runtimeerrors.Newf(
 			runtimeerrors.ErrAgentSpawnDepthLimit,
-			"agent spawn depth limit reached before child creation: parent_session_id=%q parent_depth=%d requested_child_depth=%d max_depth=%d; next_action=complete_locally_or_use_team_spawn — continue the work in the current agent, reuse an existing child, or use team_spawn; do not retry the same subagent_spawn",
+			"agent spawn depth limit reached before child creation: parent_session_id=%q parent_depth=%d requested_child_depth=%d max_depth=%d; next_action=complete_locally_or_use_team_run — continue the work in the current agent, reuse an existing child, or create a Team Run; do not retry the same subagent_spawn",
 			strings.TrimSpace(parentSessionID), parentDepth, childDepth, limits.MaxDepth,
 		)
 	}
@@ -5753,34 +5746,6 @@ func (r *localActorRegistry) resolveMailboxSessionTargets(ctx context.Context, m
 	}
 	sort.Strings(resolved)
 	return resolved, nil
-}
-
-func ensureTeammateSessionIDs(teamID string, specs []toolbroker.SpawnTeammateSpec) []toolbroker.SpawnTeammateSpec {
-	if len(specs) == 0 {
-		return nil
-	}
-	resolved := make([]toolbroker.SpawnTeammateSpec, len(specs))
-	copy(resolved, specs)
-	seen := make(map[string]int, len(specs))
-	for i := range resolved {
-		if strings.EqualFold(strings.TrimSpace(resolved[i].SessionID), "current") {
-			resolved[i].SessionID = ""
-		}
-		if strings.TrimSpace(resolved[i].SessionID) != "" {
-			continue
-		}
-		base := normalizeLocalSessionSegment(firstNonEmptyChatValue(resolved[i].ID, resolved[i].Name))
-		if base == "" {
-			base = fmt.Sprintf("mate_%02d", i+1)
-		}
-		candidate := fmt.Sprintf("%s__%s", strings.TrimSpace(teamID), base)
-		seen[candidate]++
-		if seen[candidate] > 1 {
-			candidate = fmt.Sprintf("%s_%d", candidate, seen[candidate])
-		}
-		resolved[i].SessionID = candidate
-	}
-	return resolved
 }
 
 var localSessionSegmentPattern = regexp.MustCompile(`[^a-z0-9]+`)

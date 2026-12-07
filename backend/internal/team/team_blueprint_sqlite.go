@@ -76,6 +76,11 @@ func (s *SQLiteStore) ValidateTeamDefinition(ctx context.Context, request TeamDe
 		}
 		report.Findings = append(report.Findings, workflowWarnings...)
 	}
+	bindingWarnings, err := teamBlueprintMemberBindingValidationWarnings(ctx, db, workspaceID, blueprint)
+	if err != nil {
+		return nil, err
+	}
+	report.Findings = append(report.Findings, bindingWarnings...)
 	// Draft validation intentionally treats unresolved or unpublished external
 	// references as warnings. Publish performs the same resolution transactionally
 	// and turns those warnings into blockers.
@@ -141,6 +146,9 @@ func (s *SQLiteStore) PublishTeamDefinition(ctx context.Context, request TeamDef
 		}
 		resolvedProfiles, err := resolveTeamBlueprintProfilesTx(ctx, tx, ownerID, workspaceID, &blueprint)
 		if err != nil {
+			return err
+		}
+		if err := resolveTeamBlueprintMemberBindingsTx(ctx, tx, workspaceID, &blueprint); err != nil {
 			return err
 		}
 		var resolvedWorkflow *TeamWorkflowResolvedReference
@@ -355,6 +363,93 @@ func teamDefinitionProfileReferenceError(cause error, path, code, message string
 	}
 }
 
+func resolveTeamBlueprintMemberBindingsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	workspaceID string,
+	blueprint *TeamBlueprint,
+) error {
+	_, err := loadTeamBlueprintMemberBindingsTx(ctx, tx, workspaceID, blueprint)
+	return err
+}
+
+func loadTeamBlueprintMemberBindingsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	workspaceID string,
+	blueprint *TeamBlueprint,
+) ([]TeamRunResolvedMemberBinding, error) {
+	if blueprint == nil {
+		return nil, nil
+	}
+	resolved := make([]TeamRunResolvedMemberBinding, 0)
+	for index := range blueprint.Members {
+		member := &blueprint.Members[index]
+		bindingID := strings.TrimSpace(member.BindingID)
+		if bindingID == "" {
+			continue
+		}
+		path := fmt.Sprintf("members[%d].binding_id", index)
+		binding, err := loadTeamMemberBindingTx(ctx, tx, workspaceID, bindingID)
+		if err != nil {
+			return nil, err
+		}
+		if binding == nil {
+			return nil, teamDefinitionMemberBindingError(
+				ErrTeamMemberBindingNotFound,
+				path,
+				"member_binding_unresolved",
+				"Member binding is not available in the requested workspace scope",
+			)
+		}
+		if !binding.Enabled {
+			return nil, teamDefinitionMemberBindingError(
+				ErrTeamMemberBindingDisabled,
+				path,
+				"member_binding_disabled",
+				"Member binding must be enabled before the Blueprint can be published",
+			)
+		}
+		if binding.ProfileKey != strings.TrimSpace(member.ProfileRef.ProfileKey) {
+			return nil, teamDefinitionMemberBindingError(
+				ErrTeamMemberBindingProfileMismatch,
+				path,
+				"member_binding_profile_mismatch",
+				"Member binding Profile does not match the role slot Profile",
+			)
+		}
+		if binding.Capacity < member.Capacity {
+			return nil, teamDefinitionMemberBindingError(
+				ErrTeamMemberBindingProfileMismatch,
+				path,
+				"member_binding_capacity_insufficient",
+				"Member binding capacity is lower than the role slot capacity",
+			)
+		}
+		resolved = append(resolved, TeamRunResolvedMemberBinding{
+			BindingID:   binding.ID,
+			MemberKey:   member.MemberKey,
+			UserID:      binding.UserID,
+			ProfileKey:  binding.ProfileKey,
+			DisplayName: binding.DisplayName,
+			Capacity:    binding.Capacity,
+		})
+	}
+	return resolved, nil
+}
+
+func teamDefinitionMemberBindingError(cause error, path, code, message string) error {
+	return &TeamDefinitionReferenceError{
+		Cause: cause,
+		Findings: []TeamBlueprintFinding{{
+			Path:     path,
+			Code:     code,
+			Message:  message,
+			Severity: "error",
+		}},
+	}
+}
+
 func teamBlueprintProfileValidationWarnings(ctx context.Context, db *sql.DB, ownerID, workspaceID string, blueprint TeamBlueprint) ([]TeamBlueprintFinding, error) {
 	refs := make([]teamBlueprintProfileReferenceItem, 0, len(blueprint.Members)+1)
 	refs = append(refs, teamBlueprintProfileReferenceItem{
@@ -392,6 +487,58 @@ func teamBlueprintProfileValidationWarnings(ctx context.Context, db *sql.DB, own
 			findings = append(findings, TeamBlueprintFinding{
 				Path: item.path + ".version", Code: "profile_version_unpublished",
 				Message:  "Draft may retain this reference, but publish requires the Profile's published version",
+				Severity: "warning",
+			})
+		}
+	}
+	return findings, nil
+}
+
+func teamBlueprintMemberBindingValidationWarnings(
+	ctx context.Context,
+	db *sql.DB,
+	workspaceID string,
+	blueprint TeamBlueprint,
+) ([]TeamBlueprintFinding, error) {
+	findings := make([]TeamBlueprintFinding, 0)
+	for index, member := range blueprint.Members {
+		bindingID := strings.TrimSpace(member.BindingID)
+		if bindingID == "" {
+			continue
+		}
+		path := fmt.Sprintf("members[%d].binding_id", index)
+		binding, err := loadTeamMemberBinding(ctx, db, workspaceID, bindingID)
+		if err != nil {
+			return nil, err
+		}
+		if binding == nil {
+			findings = append(findings, TeamBlueprintFinding{
+				Path: path, Code: "member_binding_unresolved",
+				Message:  "Member binding is not currently resolvable in this workspace scope",
+				Severity: "warning",
+			})
+			continue
+		}
+		if !binding.Enabled {
+			findings = append(findings, TeamBlueprintFinding{
+				Path: path, Code: "member_binding_disabled",
+				Message:  "Member binding is disabled and publish will be blocked",
+				Severity: "warning",
+			})
+			continue
+		}
+		if binding.ProfileKey != strings.TrimSpace(member.ProfileRef.ProfileKey) {
+			findings = append(findings, TeamBlueprintFinding{
+				Path: path, Code: "member_binding_profile_mismatch",
+				Message:  "Member binding Profile does not match the role slot Profile",
+				Severity: "warning",
+			})
+			continue
+		}
+		if binding.Capacity < member.Capacity {
+			findings = append(findings, TeamBlueprintFinding{
+				Path: path, Code: "member_binding_capacity_insufficient",
+				Message:  "Member binding capacity is lower than the role slot capacity",
 				Severity: "warning",
 			})
 		}

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
@@ -84,6 +83,50 @@ func (s *ParentTurnSnapshot) WakeIdentity() (turnID, episodeID string) {
 	}
 }
 
+// AdoptSuspension projects the durable §6.12 parked-turn record onto this
+// runtime-state snapshot. The suspension ledger is the source of truth; the
+// RuntimeState fields are a cache written at run finalization. A suspension can
+// land after that cache was finalized (the dispatch-before-park race), so every
+// admission/read path must be able to recover Parked from the ledger instead of
+// treating the stale cache as authoritative.
+//
+// A busy runtime state always wins: an actually executing/approval-blocked turn
+// must not be reclassified as parked by a late record. An existing different
+// suspension also wins, so an older record cannot steal a newer parked turn.
+// The FinalizedTurnID marker is intentionally left intact; admission treats an
+// explicit matching suspension as stronger evidence than an older finalization
+// marker.
+func (s *ParentTurnSnapshot) AdoptSuspension(record *subagentbatch.TurnSuspension) bool {
+	if s == nil || record == nil {
+		return false
+	}
+	turnID := strings.TrimSpace(record.TurnID)
+	if turnID == "" || isBusyRuntimeStatus(s.Status) {
+		return false
+	}
+	currentTurnID := strings.TrimSpace(s.CurrentTurnID)
+	suspendedTurnID := strings.TrimSpace(s.SuspendedTurnID)
+	finalizedTurnID := strings.TrimSpace(s.FinalizedTurnID)
+	if suspendedTurnID != "" && suspendedTurnID != turnID {
+		return false
+	}
+	if suspendedTurnID == "" && currentTurnID != "" && currentTurnID != turnID && finalizedTurnID != turnID {
+		return false
+	}
+	if currentTurnID == turnID {
+		// The parked turn has no executing run: keep the identity in the
+		// suspended fields only, matching the actor's finalization contract.
+		s.CurrentTurnID = ""
+		s.CurrentEpisodeID = ""
+	}
+	s.SuspendedTurnID = turnID
+	if episodeID := strings.TrimSpace(record.EpisodeID); episodeID != "" {
+		s.SuspendedEpisodeID = episodeID
+	}
+	s.Phase = ParentTurnParked
+	return true
+}
+
 // ParentTurnStateResolver reads the parent session's durable turn snapshot.
 // Returning an error keeps the wake durable (RetryAdmission); it never falls
 // back to "idle means resumable".
@@ -154,24 +197,10 @@ type ResumeAdmissionConfig struct {
 	AgentSessions  subagentbatch.AgentSessionObligationResolver
 	Teams          subagentbatch.TeamObligationResolver
 	BackgroundJobs subagentbatch.BackgroundJobObligationResolver
-	Claims         Store
 	Now            func() time.Time
 	// ClaimStaleAfter bounds how long a `claimed` settlement may remain
 	// unresolved before recovery converges it to submitted. Zero uses 5m.
 	ClaimStaleAfter time.Duration
-	// ClaimRetention bounds terminal claim history. Zero uses 7 days.
-	ClaimRetention time.Duration
-	// ClaimPruneInterval throttles opportunistic pruning from recovery drains.
-	// Zero uses 1 hour.
-	ClaimPruneInterval time.Duration
-}
-
-// ResumeClaimRecoveryStore is the evidence-aware recovery extension. It is
-// optional so lightweight Store fakes keep compiling; SQLiteSupervisionStore
-// implements it. The core Store still owns the CAS transitions.
-type ResumeClaimRecoveryStore interface {
-	ListStaleResumeClaims(ctx context.Context, claimedBefore time.Time, limit int) ([]ResumeClaim, error)
-	MarkResumeRecovered(ctx context.Context, claimKey, modelTurnID string, outcome ResumeClaimRecoveryOutcome, at time.Time, expectedVersion int64) (bool, error)
 }
 
 // ResumeClaimRecoveryResult is the evidence-aware recovery breakdown. Pending
@@ -190,21 +219,13 @@ func (r ResumeClaimRecoveryResult) Converged() int {
 
 // ResumeAdmissionService is the single decision point for automatic resumes.
 type ResumeAdmissionService struct {
-	suspensions        subagentbatch.BatchStore
-	parentStates       ParentTurnStateResolver
-	agentSessions      subagentbatch.AgentSessionObligationResolver
-	teams              subagentbatch.TeamObligationResolver
-	backgroundJobs     subagentbatch.BackgroundJobObligationResolver
-	claims             Store
-	now                func() time.Time
-	claimStaleAfter    time.Duration
-	claimRetention     time.Duration
-	claimPruneInterval time.Duration
-	pruneMu            sync.Mutex
-	lastPrune          time.Time
-
-	localMu     sync.Mutex
-	localClaims map[string]ResumeClaim
+	suspensions     subagentbatch.BatchStore
+	parentStates    ParentTurnStateResolver
+	agentSessions   subagentbatch.AgentSessionObligationResolver
+	teams           subagentbatch.TeamObligationResolver
+	backgroundJobs  subagentbatch.BackgroundJobObligationResolver
+	now             func() time.Time
+	claimStaleAfter time.Duration
 }
 
 func NewResumeAdmissionService(cfg ResumeAdmissionConfig) *ResumeAdmissionService {
@@ -216,117 +237,78 @@ func NewResumeAdmissionService(cfg ResumeAdmissionConfig) *ResumeAdmissionServic
 	if staleAfter <= 0 {
 		staleAfter = 5 * time.Minute
 	}
-	retention := cfg.ClaimRetention
-	if retention <= 0 {
-		retention = 7 * 24 * time.Hour
-	}
-	pruneInterval := cfg.ClaimPruneInterval
-	if pruneInterval <= 0 {
-		pruneInterval = time.Hour
-	}
 	return &ResumeAdmissionService{
-		suspensions:        cfg.Suspensions,
-		parentStates:       cfg.ParentStates,
-		agentSessions:      cfg.AgentSessions,
-		teams:              cfg.Teams,
-		backgroundJobs:     cfg.BackgroundJobs,
-		claims:             cfg.Claims,
-		now:                now,
-		claimStaleAfter:    staleAfter,
-		claimRetention:     retention,
-		claimPruneInterval: pruneInterval,
-		localClaims:        map[string]ResumeClaim{},
+		suspensions:     cfg.Suspensions,
+		parentStates:    cfg.ParentStates,
+		agentSessions:   cfg.AgentSessions,
+		teams:           cfg.Teams,
+		backgroundJobs:  cfg.BackgroundJobs,
+		now:             now,
+		claimStaleAfter: staleAfter,
 	}
 }
 
 // RecoverStaleClaims converges claims stuck in `claimed` past the configured
-// lease. With a parent-state resolver and an evidence-aware store it proves
-// whether the resume started; otherwise it falls back to the legacy
-// duplicate-safe bulk recovery.
+// lease.
 func (s *ResumeAdmissionService) RecoverStaleClaims(ctx context.Context) (int64, error) {
 	result, err := s.RecoverStaleClaimsDetailed(ctx)
 	return int64(result.Converged()), err
 }
 
-// RecoverStaleClaimsDetailed is the observability/test entry point for the
-// evidence-aware recovery matrix.
+// RecoverStaleClaimsDetailed reaps stale projection claims. A turn whose parent
+// snapshot proves the resume started becomes submitted; every other stale claim
+// returns to wake_ready so the next sweep can retry it.
 func (s *ResumeAdmissionService) RecoverStaleClaimsDetailed(ctx context.Context) (ResumeClaimRecoveryResult, error) {
-	if s == nil || s.claims == nil {
+	projection, ok := s.projection()
+	if !ok {
 		return ResumeClaimRecoveryResult{}, nil
 	}
 	cutoff := s.clock().Add(-s.claimStaleAfter)
-
-	recoveryStore, ok := s.claims.(ResumeClaimRecoveryStore)
-	if !ok || s.parentStates == nil {
-		recovered, err := s.claims.RecoverStaleResumeClaims(ctx, cutoff)
-		if err != nil {
-			return ResumeClaimRecoveryResult{}, err
-		}
-		s.maybePruneClaims(ctx)
-		return ResumeClaimRecoveryResult{Unknown: int(recovered)}, nil
-	}
-
-	stale, err := recoveryStore.ListStaleResumeClaims(ctx, cutoff, 1000)
+	stale, err := projection.ListStaleParkedTurnClaims(ctx, cutoff, 1000)
 	if err != nil {
 		return ResumeClaimRecoveryResult{}, err
 	}
 	result := ResumeClaimRecoveryResult{}
-	now := s.clock()
-	for _, claim := range stale {
-		outcome, modelTurnID := s.classifyResumeClaimEvidence(ctx, claim)
-		if outcome == ResumeClaimRecoveryPending && claim.RecoveryOutcome == ResumeClaimRecoveryPending {
-			// The uncertainty marker is already durable. Re-evaluate on every
-			// scan so new evidence can converge the row, but do not churn its
-			// version/updated_at while the verdict is unchanged.
-			result.Pending++
-			continue
-		}
-		applied, markErr := recoveryStore.MarkResumeRecovered(ctx, claim.ClaimKey, modelTurnID, outcome, now, claim.Version)
+	for _, row := range stale {
+		submitted := s.resumeStarted(ctx, row.SessionID, row.TurnID)
+		applied, markErr := projection.MarkParkedTurnRecovered(ctx, row.SessionID, row.TurnID, submitted)
 		if markErr != nil {
 			return result, markErr
 		}
 		if !applied {
-			// The holder renewed/transitioned the row after our read. Leave it
-			// alone; the next scan will re-evaluate if it becomes stale again.
 			continue
 		}
-		switch outcome {
-		case ResumeClaimRecoverySubmitted:
+		if submitted {
 			result.Submitted++
-		case ResumeClaimRecoveryUnsubmitted:
+		} else {
 			result.Unsubmitted++
-		case ResumeClaimRecoveryPending:
-			result.Pending++
-		default:
-			result.Unknown++
 		}
 	}
-	s.maybePruneClaims(ctx)
 	return result, nil
+}
+
+func (s *ResumeAdmissionService) resumeStarted(ctx context.Context, sessionID, turnID string) bool {
+	if s == nil || s.parentStates == nil {
+		return false
+	}
+	snapshot, err := s.parentStates.ResolveParentTurn(ctx, sessionID)
+	if err != nil || snapshot == nil {
+		return false
+	}
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
+		return false
+	}
+	return strings.TrimSpace(snapshot.CurrentTurnID) == turnID ||
+		strings.TrimSpace(snapshot.FinalizedTurnID) == turnID
 }
 
 // PruneClaims removes terminal claim history older than the retention window.
 // It is safe to call from host maintenance; claimed rows are never removed.
-func (s *ResumeAdmissionService) PruneClaims(ctx context.Context) (int64, error) {
-	if s == nil || s.claims == nil {
-		return 0, nil
-	}
-	return s.claims.PruneResumeClaims(ctx, s.clock().Add(-s.claimRetention))
-}
-
-func (s *ResumeAdmissionService) maybePruneClaims(ctx context.Context) {
-	if s == nil || s.claims == nil {
-		return
-	}
-	now := s.clock()
-	s.pruneMu.Lock()
-	if !s.lastPrune.IsZero() && now.Sub(s.lastPrune) < s.claimPruneInterval {
-		s.pruneMu.Unlock()
-		return
-	}
-	s.lastPrune = now
-	s.pruneMu.Unlock()
-	_, _ = s.PruneClaims(ctx)
+// PruneClaims is a no-op: settled parked-turn rows are deleted with the turn,
+// so there is no separate terminal claim history to retain.
+func (s *ResumeAdmissionService) PruneClaims(context.Context) (int64, error) {
+	return 0, nil
 }
 
 // Evaluate applies the admission matrix without consuming the claim. Claim is a
@@ -378,6 +360,13 @@ func (s *ResumeAdmissionService) Evaluate(ctx context.Context, in ResumeAdmissio
 		result.Reason = "parent_turn_busy"
 		return result, nil
 	}
+	// Phase is the host adapter's reconciled view. Hosts that can recover a
+	// late suspension from the ledger project Phase=Parked before calling
+	// admission (see ParentTurnSnapshot.AdoptSuspension); a snapshot that still
+	// says finalized/canceled is an explicit "do not resurrect" decision. This
+	// check intentionally precedes the suspension-store wiring check so a
+	// finalized parent consumes the late wake as notification-only even on a
+	// partial host.
 	if phase := normalizeParentTurnState(snapshot.Phase); phase == ParentTurnFinalized || phase == ParentTurnCanceled {
 		result.Reason = "parent_turn_" + string(phase)
 		return result, nil
@@ -432,7 +421,8 @@ func (s *ResumeAdmissionService) Evaluate(ctx context.Context, in ResumeAdmissio
 		result.Reason = "episode_mismatch"
 		return result, nil
 	}
-	if finalized := strings.TrimSpace(snapshot.FinalizedTurnID); finalized != "" && finalized == in.ParentTurnID {
+	if finalized := strings.TrimSpace(snapshot.FinalizedTurnID); finalized != "" && finalized == in.ParentTurnID &&
+		strings.TrimSpace(snapshot.SuspendedTurnID) != in.ParentTurnID {
 		finalizedEpisode := strings.TrimSpace(snapshot.FinalizedEpisodeID)
 		if finalizedEpisode == "" || in.ParentEpisodeID == "" || finalizedEpisode == in.ParentEpisodeID {
 			result.Reason = "parent_turn_finalized"
@@ -583,6 +573,12 @@ func (s *ResumeAdmissionService) Claim(ctx context.Context, result ResumeAdmissi
 	if result.Decision != ResumeSameParkedTurn {
 		return ResumeClaim{}, false, nil
 	}
+	// S8 fence: the projection is written on submit/release/consume and is
+	// consulted before the legacy claim row. Once the turn is submitted or its
+	// results consumed, no replayed wake may claim it again.
+	if s.projectionAlreadyResumed(ctx, result.Input) {
+		return ResumeClaim{}, false, nil
+	}
 	claimKey := strings.TrimSpace(result.ClaimKey)
 	if claimKey == "" {
 		claimKey = DeriveResumeClaimKey(result.Input.ParentSessionID, result.Input.ParentTurnID, result.Input.ParentEpisodeID, result.Input.SettlementCohortID, result.Input.SettlementID)
@@ -598,59 +594,44 @@ func (s *ResumeAdmissionService) Claim(ctx context.Context, result ResumeAdmissi
 		State:              ResumeClaimStateClaimed,
 		ClaimedAt:          s.clock(),
 	}
-	if s != nil && s.claims != nil {
-		return s.claims.ClaimResume(ctx, claim)
+	projection, ok := s.projection()
+	if !ok {
+		return ResumeClaim{}, false, fmt.Errorf("resume admission requires a parked-turn projection")
 	}
-	if s == nil {
-		return ResumeClaim{}, false, fmt.Errorf("resume admission service is nil")
-	}
-	s.localMu.Lock()
-	defer s.localMu.Unlock()
-	if existing, ok := s.localClaims[claimKey]; ok {
-		if existing.State == ResumeClaimStateReleased {
-			existing.State = ResumeClaimStateClaimed
-			existing.ClaimedAt = claim.ClaimedAt
-			existing.SubmittedAt = nil
-			existing.ModelTurnID = ""
-			existing.DeliveryAttempt++
-			existing.Version++
-			s.localClaims[claimKey] = existing
-			return existing, true, nil
-		}
-		return existing, false, nil
+	won, err := projection.ClaimParkedTurnResume(
+		ctx, claim.ParentSessionID, claim.ParentTurnID, claimKey, claim.ClaimedAt,
+	)
+	if err != nil || !won {
+		return ResumeClaim{}, false, err
 	}
 	claim.Version = 1
 	claim.DeliveryAttempt = 1
-	s.localClaims[claimKey] = claim
 	return claim, true, nil
 }
 
-func (s *ResumeAdmissionService) MarkSubmitted(ctx context.Context, claim ResumeClaim, modelTurnID string) error {
+func (s *ResumeAdmissionService) projection() (subagentbatch.ParkedTurnStateStore, bool) {
+	if s == nil || s.suspensions == nil {
+		return nil, false
+	}
+	projection, ok := s.suspensions.(subagentbatch.ParkedTurnStateStore)
+	return projection, ok
+}
+
+func (s *ResumeAdmissionService) MarkSubmitted(ctx context.Context, claim ResumeClaim, _ string) error {
 	if s == nil {
 		return nil
 	}
-	at := s.clock()
-	if s.claims != nil {
-		won, err := s.claims.MarkResumeSubmitted(ctx, claim.ClaimKey, modelTurnID, at, claim.Version)
-		if err != nil {
-			return err
-		}
-		if !won {
-			return ErrResumeClaimFenceLost
-		}
-		return nil
-	}
-	s.localMu.Lock()
-	defer s.localMu.Unlock()
-	stored := s.localClaims[claim.ClaimKey]
-	if stored.State != ResumeClaimStateClaimed || stored.Version != claim.Version {
+	projection, ok := s.projection()
+	if !ok {
 		return ErrResumeClaimFenceLost
 	}
-	stored.State = ResumeClaimStateSubmitted
-	stored.SubmittedAt = &at
-	stored.ModelTurnID = strings.TrimSpace(modelTurnID)
-	stored.Version++
-	s.localClaims[claim.ClaimKey] = stored
+	won, err := projection.MarkParkedTurnSubmitted(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
+	if err != nil {
+		return err
+	}
+	if !won {
+		return ErrResumeClaimFenceLost
+	}
 	return nil
 }
 
@@ -693,46 +674,63 @@ func (s *ResumeAdmissionService) RenewClaim(ctx context.Context, claim ResumeCla
 	if s == nil {
 		return ResumeClaim{}, false, nil
 	}
-	at := s.clock()
-	if s.claims != nil {
-		return s.claims.RenewResumeClaim(ctx, claim.ClaimKey, at, claim.Version)
-	}
-	s.localMu.Lock()
-	defer s.localMu.Unlock()
-	stored, ok := s.localClaims[claim.ClaimKey]
-	if !ok || stored.State != ResumeClaimStateClaimed || stored.Version != claim.Version {
+	projection, ok := s.projection()
+	if !ok {
 		return ResumeClaim{}, false, nil
 	}
-	stored.ClaimedAt = at
-	stored.Version++
-	s.localClaims[claim.ClaimKey] = stored
-	return stored, true, nil
+	at := s.clock()
+	won, err := projection.RenewParkedTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey, at)
+	if err != nil || !won {
+		return ResumeClaim{}, false, err
+	}
+	claim.ClaimedAt = at
+	claim.Version++
+	return claim, true, nil
 }
 
 func (s *ResumeAdmissionService) Release(ctx context.Context, claim ResumeClaim) error {
 	if s == nil {
 		return nil
 	}
-	if s.claims != nil {
-		won, err := s.claims.ReleaseResumeClaim(ctx, claim.ClaimKey, claim.Version)
-		if err != nil {
-			return err
-		}
-		if !won {
-			return ErrResumeClaimFenceLost
-		}
+	projection, ok := s.projection()
+	if !ok {
 		return nil
 	}
-	s.localMu.Lock()
-	defer s.localMu.Unlock()
-	stored := s.localClaims[claim.ClaimKey]
-	if stored.State != ResumeClaimStateClaimed || stored.Version != claim.Version {
+	won, err := projection.ReleaseParkedTurnClaim(ctx, claim.ParentSessionID, claim.ParentTurnID, claim.ClaimKey)
+	if err != nil {
+		return err
+	}
+	if !won {
 		return ErrResumeClaimFenceLost
 	}
-	stored.State = ResumeClaimStateReleased
-	stored.Version++
-	s.localClaims[claim.ClaimKey] = stored
 	return nil
+}
+
+// projectionAlreadyResumed reports whether the S8 projection proves this turn
+// was already submitted or consumed. A missing projection or store stays
+// permissive so legacy/in-memory paths keep their current behavior.
+func (s *ResumeAdmissionService) projectionAlreadyResumed(ctx context.Context, input ResumeAdmissionInput) bool {
+	if s == nil || s.suspensions == nil {
+		return false
+	}
+	projection, ok := s.suspensions.(subagentbatch.ParkedTurnStateStore)
+	if !ok {
+		return false
+	}
+	sessionID := strings.TrimSpace(input.ParentSessionID)
+	turnID := strings.TrimSpace(input.ParentTurnID)
+	if sessionID == "" || turnID == "" {
+		return false
+	}
+	state, found, err := projection.GetParkedTurnState(ctx, sessionID, turnID)
+	if err != nil || !found || state == nil {
+		return false
+	}
+	if !state.SubmittedAt.IsZero() {
+		return true
+	}
+	return state.State == subagentbatch.ParkedTurnStateSubmitted ||
+		state.State == subagentbatch.ParkedTurnStateConsumed
 }
 
 func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) (*ResumeClaim, error) {
@@ -740,23 +738,44 @@ func (s *ResumeAdmissionService) getClaim(ctx context.Context, claimKey string) 
 	if claimKey == "" {
 		return nil, nil
 	}
-	if s != nil && s.claims != nil {
-		claim, err := s.claims.GetResumeClaim(ctx, claimKey)
-		if err != nil {
-			return nil, err
-		}
-		return claim, nil
-	}
 	if s == nil {
 		return nil, nil
 	}
-	s.localMu.Lock()
-	defer s.localMu.Unlock()
-	claim, ok := s.localClaims[claimKey]
+	projection, ok := s.projection()
 	if !ok {
 		return nil, nil
 	}
-	return &claim, nil
+	row, found, err := projection.GetParkedTurnClaim(ctx, claimKey)
+	if err != nil || !found || row == nil {
+		return nil, err
+	}
+	state := ResumeClaimStateClaimed
+	if !row.SubmittedAt.IsZero() {
+		state = ResumeClaimStateSubmitted
+	}
+	claim := &ResumeClaim{
+		ClaimKey:        claimKey,
+		RootScopeID:     row.RootScopeID,
+		ParentSessionID: row.SessionID,
+		ParentTurnID:    row.TurnID,
+		ParentEpisodeID: row.EpisodeID,
+		State:           state,
+		ClaimedAt:       row.ClaimedAt,
+		DeliveryAttempt: row.Attempt,
+		Version:         1,
+	}
+	if !row.SubmittedAt.IsZero() {
+		submittedAt := row.SubmittedAt
+		claim.SubmittedAt = &submittedAt
+	}
+	return claim, nil
+}
+
+// LookupClaim returns a snapshot of the durable settlement claim for recovery
+// code that reconciles a wake's pre-acceptance fence. A missing claim is not
+// evidence either way and must remain ambiguous.
+func (s *ResumeAdmissionService) LookupClaim(ctx context.Context, claimKey string) (*ResumeClaim, error) {
+	return s.getClaim(ctx, claimKey)
 }
 
 func (s *ResumeAdmissionService) clock() time.Time {
@@ -1030,73 +1049,4 @@ func isTerminalAdmissionWake(in ResumeAdmissionInput) bool {
 		return true
 	}
 	return false
-}
-
-// classifyResumeClaimEvidence decides a stale claim from durable parent-turn
-// evidence:
-//
-//   - current turn/episode matches -> the resume started;
-//   - finalized turn/episode matches -> the resume started and completed;
-//   - the suspension was re-parked after the claim -> the resume started and
-//     parked again;
-//   - the original suspension is unchanged -> no model turn started, safe to
-//     release for retry;
-//   - anything else -> keep the claim pending instead of guessing.
-//
-// The last rule is the important safety property: an unreadable or incomplete
-// snapshot must never turn into either a duplicate model turn or a silently
-// dropped resume.
-func (s *ResumeAdmissionService) classifyResumeClaimEvidence(ctx context.Context, claim ResumeClaim) (ResumeClaimRecoveryOutcome, string) {
-	if s == nil || s.parentStates == nil || strings.TrimSpace(claim.ParentSessionID) == "" || strings.TrimSpace(claim.ParentTurnID) == "" {
-		return ResumeClaimRecoveryPending, ""
-	}
-	snapshot, err := s.parentStates.ResolveParentTurn(ctx, claim.ParentSessionID)
-	if err != nil || snapshot == nil {
-		return ResumeClaimRecoveryPending, ""
-	}
-
-	if resumeClaimIdentityMatches(claim, snapshot.CurrentTurnID, snapshot.CurrentEpisodeID) {
-		return ResumeClaimRecoverySubmitted, strings.TrimSpace(snapshot.CurrentTurnID)
-	}
-	if resumeClaimIdentityMatches(claim, snapshot.FinalizedTurnID, snapshot.FinalizedEpisodeID) {
-		return ResumeClaimRecoverySubmitted, strings.TrimSpace(snapshot.FinalizedTurnID)
-	}
-
-	// The suspension ledger is a separate durable plane from RuntimeState.
-	// A matching row whose ParkedAt is still at/before the claim is the
-	// original park, not proof that a resumed episode ran. A later ParkedAt is
-	// positive evidence that the resume started and parked again.
-	if s.suspensions != nil {
-		record, ok, recordErr := s.suspensions.GetTurnSuspension(ctx, claim.ParentSessionID, claim.ParentTurnID)
-		if recordErr != nil {
-			return ResumeClaimRecoveryPending, ""
-		}
-		if ok && record != nil {
-			if !resumeClaimIdentityMatches(claim, record.TurnID, record.EpisodeID) {
-				return ResumeClaimRecoveryPending, ""
-			}
-			if !claim.ClaimedAt.IsZero() && record.ParkedAt.After(claim.ClaimedAt) {
-				return ResumeClaimRecoverySubmitted, strings.TrimSpace(record.TurnID)
-			}
-			return ResumeClaimRecoveryUnsubmitted, ""
-		}
-	}
-
-	// A parked snapshot without a readable suspension row cannot distinguish
-	// "never resumed" from "resumed, then the ledger was cleared". Keep the
-	// claim visible for the next scan rather than releasing it.
-	return ResumeClaimRecoveryPending, ""
-}
-
-func resumeClaimIdentityMatches(claim ResumeClaim, turnID, episodeID string) bool {
-	claimTurnID := strings.TrimSpace(claim.ParentTurnID)
-	if claimTurnID == "" || claimTurnID != strings.TrimSpace(turnID) {
-		return false
-	}
-	claimEpisodeID := strings.TrimSpace(claim.ParentEpisodeID)
-	episodeID = strings.TrimSpace(episodeID)
-	if claimEpisodeID == "" || episodeID == "" {
-		return true
-	}
-	return claimEpisodeID == episodeID
 }

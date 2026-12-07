@@ -34,13 +34,13 @@ func (m *panickyStatusManager) ListTools() []*mcpregistry.ToolInfo {
 	return infos
 }
 
-// TestCollisionGuardSurvivesManagerPanic locks the nil-embedded-interface fix.
+// TestRemoteProjectionSurvivesManagerPanic locks the nil-embedded-interface fix.
 //
-// The collision guard calls GetMCPStatus while listing tools. A manager that
+// The remote projection calls GetMCPStatus while listing tools. A manager that
 // embeds a nil interface (common for partial wrappers and test doubles) panics
 // there rather than returning an error. Before the recover, that panic propagated
-// out of ListTools and killed the session — a diagnostic guard must never do that.
-func TestCollisionGuardSurvivesManagerPanic(t *testing.T) {
+// out of ListTools and killed the session — client-side naming must never do that.
+func TestRemoteProjectionSurvivesManagerPanic(t *testing.T) {
 	probe := &panickyStatusManager{tools: []string{"write"}}
 	m := NewDefaultManager(probe)
 
@@ -48,8 +48,7 @@ func TestCollisionGuardSurvivesManagerPanic(t *testing.T) {
 		_ = m.ListTools()
 	}, "a panicking GetMCPStatus must not take down the tool listing")
 
-	// Unknown scope is treated as "not remote", so the guard stays out of the way
-	// and the entry is listed normally.
+	// Unknown scope is treated as "not remote", so the projection stays out of
+	// the way and the entry is listed normally.
 	require.Contains(t, listingNames(m), "write")
-	require.Empty(t, m.RemoteNameCollisions())
 }

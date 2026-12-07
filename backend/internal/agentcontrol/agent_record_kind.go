@@ -12,7 +12,7 @@ import "strings"
 // 一小部分行。下面的方法把「结构身份」与「角色」彻底分开，让调用点只依赖不带
 // 歧义的字段。
 
-// IsTeamTeammate reports whether this identity row is a team_spawn teammate.
+// IsTeamTeammate reports whether this identity row is a Team Run teammate.
 //
 // 不要用 `AgentType == AgentTypeTeamTeammate` 判身份：team 身份行的 AgentType
 // 写进去的是 `firstNonEmptyString(mate.Profile, AgentTypeTeamTeammate)`

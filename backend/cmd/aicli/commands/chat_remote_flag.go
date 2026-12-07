@@ -27,22 +27,14 @@ import (
 //     mcp.yaml already provides, so other MCP tools stay reachable. Isolation is a
 //     different feature and a different flag.
 //
-//  3. The user supplies only the endpoint. Tool prefix, transport type, execution
-//     scope and the capability grant are all derived from the spec, so there is no
-//     second configuration file to keep in sync.
+//  3. The user supplies only the endpoint. Transport type and execution scope are
+//     derived from the spec, while the callable tool namespace is assigned by the
+//     client after discovery. There is no server-side prefix to keep in sync.
 type remoteFlagTarget struct {
 	// ServerName is the mcpServers key for this session only.
 	ServerName string
 	// Config is the synthesized MCP entry.
 	Config mcpconfig.MCPConfig
-	// Prefix is the FALLBACK tool-name prefix, derived from the host.
-	//
-	// The effective prefix comes from the target's own `toolPrefix` (carried in
-	// Config.Args for ssh-stdio and resolved server-side for HTTP). This value only
-	// applies when the remote server was started without one, and it exists so that
-	// even that case cannot collide with a local builtin — which the collision
-	// guard would refuse.
-	Prefix string
 	// Depth is the requested capability ladder (readonly|standard|ops).
 	Depth remotetargets.SpecDepth
 	// Warnings are the expansion's non-fatal notices.
@@ -90,10 +82,42 @@ func buildRemoteFlagTarget(spec string) (*remoteFlagTarget, error) {
 	return &remoteFlagTarget{
 		ServerName: serverName,
 		Config:     expanded.Servers[serverName],
-		Prefix:     "remote_" + serverName,
 		Depth:      parsed.Depth,
 		Warnings:   append([]string(nil), expanded.Warnings...),
 	}, nil
+}
+
+// buildRemoteFlagTargetWithToken applies a one-shot Bearer override to an HTTP
+// target. The value stays in the in-memory MCP config and never enters the
+// persistent mcp.yaml / remote-targets.yaml chain.
+func buildRemoteFlagTargetWithToken(spec, token string) (*remoteFlagTarget, error) {
+	target, err := buildRemoteFlagTarget(spec)
+	if err != nil {
+		return nil, err
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return target, nil
+	}
+	if target == nil {
+		return nil, fmt.Errorf("--remote-token requires --remote")
+	}
+	if target.Config.Type != "streamable" {
+		return nil, fmt.Errorf("--remote-token is only supported for HTTP(S) --remote targets")
+	}
+	if strings.ContainsAny(token, "\r\n") {
+		return nil, fmt.Errorf("--remote-token must not contain CR or LF characters")
+	}
+	// MCP config headers run through explicit ${VAR} interpolation. Escape
+	// matching text so a literal token is never interpreted as an env reference.
+	token = strings.ReplaceAll(token, "${", "$${")
+	headers := make(map[string]string, len(target.Config.Headers)+1)
+	for key, value := range target.Config.Headers {
+		headers[key] = value
+	}
+	headers["Authorization"] = "Bearer " + token
+	target.Config.Headers = headers
+	return target, nil
 }
 
 // applyRemoteFlagTarget merges the synthesized server into a config snapshot.
@@ -315,12 +339,11 @@ func applySelectionToConfig(cfg *mcpconfig.Config, selection runtimeprofileinput
 // Printed to stderr rather than stdout so it never corrupts --output json, and
 // kept short because this is a routine notice, not a warning.
 //
-// It deliberately does NOT print a tool prefix. The prefix is decided by the
-// TARGET's own config (`toolPrefix`), which the local side cannot know before the
-// handshake; the synthesized `remote_<host>` value is only a fallback used when
-// the remote server has none. Printing the local guess was actively misleading —
-// a live run showed "remote_127-0-0-1__" while the tools really appeared as
-// "remote_wsl__".
+// It deliberately does NOT print a tool prefix. The target may expose its own
+// prefix, while the client may qualify names after the handshake based on the
+// complete merged server inventory. Printing a local guess before discovery was
+// actively misleading because the target-side prefix and the server identity
+// used by the client are not knowable from the endpoint alone.
 func emitRemoteFlagNotice(target *remoteFlagTarget, added, replaced bool) {
 	if target == nil {
 		return
@@ -330,7 +353,7 @@ func emitRemoteFlagNotice(target *remoteFlagTarget, added, replaced bool) {
 		verb = "replaced a same-named entry in"
 	}
 	aicliDiagf(
-		"remote: %s server %q (transport=%s, requested profile=%s); tool names come from the target's own toolPrefix\n",
+		"remote: %s server %q (transport=%s, requested profile=%s); tool names are qualified client-side after discovery\n",
 		verb, target.ServerName, target.Config.Type, target.Depth)
 	// Expansion warnings are part of the truthful notice: an http target cannot be
 	// narrowed by `#depth`, and saying nothing would leave the flag looking like it

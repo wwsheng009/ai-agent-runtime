@@ -3,29 +3,17 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { resetMockState } from "./support";
 
-// Team 浏览器 E2E 使用构建后的 dist 与本地 mock server。
-// 这些用例验证真实页面入口、URL view 选择、Team/Run 空目录和关闭行为；
-// 不代表真实后端持久化、worker liveness 或 live Runtime 执行。
+// Team browser E2E follows the current unified product surface:
+// definition/configuration stages -> plans -> runs. It deliberately does not
+// assert the removed legacy Team directory, dispatch console, or team_view=teams
+// screen.
 
-async function openRuntimeTeams(page: Page, query = "team_view=teams") {
-  // `base: "./"` is intentional for mounted deployments, but a direct document
-  // load at /workspace/chats/new makes Vite preview look for JS under
-  // /workspace/chats/assets. Enter through the one-segment SPA route first.
+async function openRuntimeTeams(page: Page) {
   await page.goto("/workspace");
   await page.locator("textarea.app-chat-input").waitFor({
     state: "visible",
     timeout: 30_000,
   });
-  // Apply the requested deep-link query after the SPA has booted so the
-  // BrowserRouter can consume it without reloading the nested document.
-  await page.evaluate((search) => {
-    const next = new URL(window.location.href);
-    for (const [key, value] of new URLSearchParams(search)) {
-      next.searchParams.set(key, value);
-    }
-    window.history.pushState(null, "", next);
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  }, query);
 
   const runtimeSection = page.getByRole("button", {
     name: "Runtime overview",
@@ -36,63 +24,22 @@ async function openRuntimeTeams(page: Page, query = "team_view=teams") {
   await page
     .getByRole("button", { name: "Open runtime team details" })
     .click();
+
+  const navigation = page.getByRole("group", {
+    name: "runtime team views",
+  });
+  await expect(navigation).toBeVisible({ timeout: 30_000 });
   await expect(
-    page.getByRole("heading", { name: "Team details" }),
+    page.getByRole("heading", { name: "Team details", exact: true }),
   ).toBeVisible({ timeout: 30_000 });
+  return navigation;
 }
 
 test.beforeEach(async ({ page }) => {
   await resetMockState(page.request);
 });
 
-test("opens Team details and renders the legacy Team empty state", async ({
-  page,
-}) => {
-  const teamsResponsePromise = page.waitForResponse((response) => {
-    const url = new URL(response.url());
-    return (
-      response.request().method() === "GET" &&
-      url.pathname === "/api/runtime/teams"
-    );
-  });
-  const summaryResponsePromise = page.waitForResponse((response) => {
-    const url = new URL(response.url());
-    return (
-      response.request().method() === "GET" &&
-      url.pathname === "/api/runtime/teams/summary"
-    );
-  });
-
-  await openRuntimeTeams(page);
-
-  const [teamsResponse, summaryResponse] = await Promise.all([
-    teamsResponsePromise,
-    summaryResponsePromise,
-  ]);
-  expect(teamsResponse.status()).toBe(200);
-  expect(summaryResponse.status()).toBe(200);
-  await expect(teamsResponse.json()).resolves.toMatchObject({
-    teams: [],
-    count: 0,
-  });
-  await expect(summaryResponse.json()).resolves.toMatchObject({
-    teams: [],
-    count: 0,
-  });
-
-  await expect(
-    page.getByText(
-      "No teams available. Switch to `Dispatch` to provision runnable teams.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByText("No team selected", { exact: true }),
-  ).toBeVisible();
-  await expect(page).toHaveURL(/team_view=teams/);
-});
-
-test("navigates from Teams to Runs and renders the API-backed empty Run directory", async ({
+test("opens the current Runs surface and renders the API-backed empty directory", async ({
   page,
 }) => {
   const teamRunsResponsePromise = page.waitForResponse((response) => {
@@ -103,7 +50,7 @@ test("navigates from Teams to Runs and renders the API-backed empty Run director
     );
   });
 
-  await openRuntimeTeams(page);
+  const navigation = await openRuntimeTeams(page);
   const teamRunsResponse = await teamRunsResponsePromise;
   expect(teamRunsResponse.status()).toBe(200);
   await expect(teamRunsResponse.json()).resolves.toMatchObject({
@@ -115,95 +62,118 @@ test("navigates from Teams to Runs and renders the API-backed empty Run director
     },
   });
 
-  const navigation = page.getByRole("group", {
-    name: "Runtime Team views",
-  });
-  await expect(
-    navigation.getByRole("button", { name: "Teams", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-
-  await navigation.getByRole("button", { name: "Runs", exact: true }).click();
-  await expect(page).toHaveURL(/team_view=runs/);
-  await expect(
-    page.getByText("Team Run directory", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("No independent Team Runs are available.", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Team Studio is disabled because this Runtime did not advertise run_draft_create.", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    navigation.getByRole("button", { name: "Runs", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-});
-
-test("honors the Runs deep link and can return to Teams", async ({ page }) => {
-  await openRuntimeTeams(page, "team_view=runs");
-
-  const navigation = page.getByRole("group", {
-    name: "Runtime Team views",
-  });
   await expect(
     navigation.getByRole("button", { name: "Runs", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(
-    page.getByText("No independent Team Runs are available.", { exact: true }),
+    page.getByText("Run directory", { exact: true }),
   ).toBeVisible();
-
-  await navigation.getByRole("button", { name: "Teams", exact: true }).click();
-  await expect(page).toHaveURL(/team_view=teams/);
   await expect(
-    page.getByText(
-      "No teams available. Switch to `Dispatch` to provision runnable teams.",
-      { exact: true },
-    ),
+    page.getByText("No independent runs are available.", { exact: true }),
   ).toBeVisible();
 });
 
-test("opens Profiles and validates a new Profile before any write request", async ({
+test("opens from a Runs deep link and clears it when the dialog closes", async ({
   page,
 }) => {
-  await openRuntimeTeams(page);
+  await page.goto("/workspace");
+  await page.locator("textarea.app-chat-input").waitFor({
+    state: "visible",
+    timeout: 30_000,
+  });
+  await page.evaluate(() => {
+    const next = new URL(window.location.href);
+    next.searchParams.set("team_view", "runs");
+    window.history.pushState(null, "", next);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
 
   const navigation = page.getByRole("group", {
-    name: "Runtime Team views",
+    name: "runtime team views",
   });
-  await navigation.getByRole("button", { name: "Profiles", exact: true }).click();
-  await expect(page).toHaveURL(/team_view=profiles/);
   await expect(
-    page.getByRole("heading", { name: "Teammate Profiles", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "Team details", exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(navigation).toBeVisible({ timeout: 30_000 });
   await expect(
-    page.getByText(
-      "No workspace Profiles yet. Create one or clone a built-in template.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: "New Profile", exact: true }).click();
+    navigation.getByRole("button", { name: "Runs", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(
-    page.getByRole("heading", { name: "New Profile", exact: true }),
+    page.getByText("Run directory", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Create Profile", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "Profile key must be lowercase kebab-case (up to 64 characters), for example backend-engineer.",
-  );
-});
-
-test("closes Team details through its accessible close button", async ({
-  page,
-}) => {
-  await openRuntimeTeams(page);
 
   await page
     .getByRole("button", { name: "Close runtime team details" })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Team details" }),
+    page.getByRole("heading", { name: "Team details", exact: true }),
   ).toHaveCount(0);
+  await expect(page).not.toHaveURL(/team_view=/);
+});
+
+test("navigates through the definition, plan, and run stages", async ({
+  page,
+}) => {
+  const navigation = await openRuntimeTeams(page);
+
+  await navigation
+    .getByRole("button", { name: /Define capabilities/ })
+    .click();
+  await expect(
+    navigation.getByRole("button", { name: "Team templates", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("heading", { name: "Team templates", exact: true }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/team_view=blueprints/);
+
+  await navigation
+    .getByRole("button", { name: /Generate a plan/ })
+    .click();
+  await expect(
+    navigation.getByRole("button", { name: "Execution plans", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("heading", { name: "Execution plans", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("No execution plans are available.", { exact: true }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/team_view=plans/);
+
+  await navigation.getByRole("button", { name: /Create and run/ }).click();
+  await expect(
+    navigation.getByRole("button", { name: "Runs", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/team_view=runs/);
+  await expect(
+    page.getByText("Run directory", { exact: true }),
+  ).toBeVisible();
+});
+
+test("opens the Team templates view and closes the unified Team dialog", async ({
+  page,
+}) => {
+  const navigation = await openRuntimeTeams(page);
+
+  await navigation
+    .getByRole("button", { name: /Define capabilities/ })
+    .click();
+  await navigation
+    .getByRole("button", { name: "Team templates", exact: true })
+    .click();
+  await expect(page).toHaveURL(/team_view=blueprints/);
+  await expect(
+    page.getByRole("heading", { name: "Team templates", exact: true }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "Close runtime team details" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Team details", exact: true }),
+  ).toHaveCount(0);
+  await expect(page).not.toHaveURL(/team_view=/);
   await expect(
     page.getByRole("button", { name: "Open runtime team details" }),
   ).toBeVisible();

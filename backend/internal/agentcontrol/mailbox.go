@@ -34,9 +34,6 @@ const (
 	// MailboxProjectionModeWriteThrough means local/global writes are separate
 	// and can be repaired by projection reconcile.
 	MailboxProjectionModeWriteThrough = "write_through"
-	// MailboxProjectionModeReconcileOnly means projection is populated only by
-	// explicit materialization/reconcile jobs.
-	MailboxProjectionModeReconcileOnly = "reconcile_only"
 )
 
 // MailboxRecordFilter describes reads from a generic AgentControl mailbox

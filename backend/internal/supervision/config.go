@@ -57,15 +57,10 @@ type Config struct {
 	// "memory"（默认）为进程内计数；"durable" 把每次投递记为 supervision
 	// store 的 claim 行，多进程共享数据库时预算一致且重启不清零。
 	WakeBudgetMode string `json:"wake_budget_mode,omitempty" yaml:"wake_budget_mode,omitempty"`
-	// WakeSelfCheckPerWindow 是父 turn 结束自检的窗口配额（P1-6 方案 4）：
-	// 当某类预算已耗尽、wake 只被延后时，父回合结束仍可再起一个只消费
-	// mailbox/digest 的父 turn，避免父会话在子 agent 仍异常时静默空闲。
-	// 0（默认）关闭该行为，保持历史语义；正数即该 scope 每窗口的自检次数上限。
-	WakeSelfCheckPerWindow int `json:"wake_self_check_per_window,omitempty" yaml:"wake_self_check_per_window,omitempty"`
 	// TurnEndCheck 是「父会话 turn 结束后自动做一次技术核查」的开关
 	// （docs/plan/supervision-manual-audit-plan-20260922.md）。
-	// nil（未配置）与显式 false 都表示关闭：turn 结束后不再 drain durable wake、
-	// 不再触发 digest-only self-check，父会话完全交还用户；积压事件由下一次自然
+	// nil（未配置）与显式 false 都表示关闭：turn 结束后不再 drain durable wake，
+	// 父会话完全交还用户；积压事件由下一次自然
 	// turn 的 preflight digest 被动注入，或由用户显式执行
 	// `/supervision audit`（只读核查）/ `/supervision wake`（显式投递）处理。
 	// 显式 true 恢复 2026-09-16 方案 doc 6.5 规则 2 的 turn-end 闭合语义，用于
@@ -241,11 +236,6 @@ func (c Config) WithDefaults() Config {
 	if strings.EqualFold(strings.TrimSpace(c.WakeBudgetMode), string(WakeBudgetModeDurable)) {
 		d.WakeBudgetMode = string(WakeBudgetModeDurable)
 	}
-	// WakeSelfCheckPerWindow 是显式 opt-in 的窗口配额（默认 0 = 关闭）：此前漏在
-	// 合并链之外，用户按文档设置它会被 WithDefaults 静默丢弃、看起来「配了没生效」。
-	if c.WakeSelfCheckPerWindow > 0 {
-		d.WakeSelfCheckPerWindow = c.WakeSelfCheckPerWindow
-	}
 	// ProgressCheckInterval 没有默认值：它是显式 opt-in，0 必须保持 0。
 	if c.ProgressCheckInterval > 0 {
 		d.ProgressCheckInterval = c.ProgressCheckInterval
@@ -362,8 +352,8 @@ func (c Config) SuspensionAllowed() bool {
 	return *c.SuspensionEnabled
 }
 
-// TurnEndCheckEnabled reports whether the turn-end automatic technical check
-// (drain + optional digest-only self-check) is enabled. Unset means disabled:
+// TurnEndCheckEnabled reports whether the turn-end automatic wake drain is
+// enabled. Unset means disabled:
 // the manual audit plan (2026-09-22) makes the check opt-in so a parent turn
 // end never starts a supervision turn on its own. Only an explicit true
 // restores the 2026-09-16 §6.5 rule 2 closure for gray rollback.
@@ -407,6 +397,5 @@ func (c Config) WakeSchedulerConfig() WakeSchedulerConfig {
 		MaxApprovalWakePerWindow: cfg.WakeMaxApprovalWake,
 		MaxProgressWakePerWindow: cfg.WakeMaxProgressWake,
 		BudgetMode:               WakeBudgetMode(cfg.WakeBudgetMode),
-		SelfCheckPerWindow:       cfg.WakeSelfCheckPerWindow,
 	}
 }

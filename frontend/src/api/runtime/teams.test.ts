@@ -7,15 +7,10 @@ import {
   getRuntimeTeamDefinition,
   getRuntimeTeamDefinitionVersion,
   getRuntimeTeamRun,
-  getRuntimeTeam,
-  getRuntimeTeamPreflight,
-  getRuntimeTeamReadiness,
   getRuntimeTeamRunPreflight,
   isRuntimeTeamProductCapabilitySupported,
   listRuntimeTeamDefinitions,
-  listRuntimeTeamEvents,
   listRuntimeTeamRuns,
-  listRuntimeTeams,
   previewRuntimeTeamPrompt,
   publishRuntimeTeamDefinition,
   startRuntimeTeamRun,
@@ -24,7 +19,7 @@ import {
 } from "@/api/runtime/teams";
 import * as runtimeTeamApi from "@/api/runtime/teams";
 
-describe("getRuntimeTeam", () => {
+describe("team run api", () => {
   const originalFetch = globalThis.fetch;
   let calls: Array<{ url: string; init?: RequestInit }> = [];
 
@@ -75,59 +70,6 @@ describe("getRuntimeTeam", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("uses the detail endpoint, encodes the id, and preserves the response shape", async () => {
-    const controller = new AbortController();
-    const response = await getRuntimeTeam("team/one?view=detail", {
-      signal: controller.signal,
-    });
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url).toContain(
-      "/api/runtime/teams/team%2Fone%3Fview%3Ddetail",
-    );
-    expect(calls[0].init?.method).toBeUndefined();
-    expect(calls[0].init?.headers).toEqual({
-      Accept: "application/json",
-    });
-    expect(calls[0].init?.signal).toBe(controller.signal);
-    expect(response).toEqual({
-      team: {
-        id: "team/one",
-        workspace_id: "workspace-1",
-        status: "active",
-      },
-    });
-  });
-
-  it("forwards cancellation for the team directory request", async () => {
-    const controller = new AbortController();
-
-    await listRuntimeTeams({
-      limit: 12,
-      teamIds: ["team-1", "team-2"],
-      signal: controller.signal,
-    });
-
-    expect(calls[0].url).toContain(
-      "/api/runtime/teams?limit=12&team_ids=team-1%2Cteam-2",
-    );
-    expect(calls[0].init?.signal).toBe(controller.signal);
-  });
-
-  it("serializes the Team-local cursor through the events facade", async () => {
-    await listRuntimeTeamEvents("team-1", { afterSeq: 7, limit: 10 });
-
-    expect(calls[0].url).toContain(
-      "/api/runtime/teams/team-1/events?after=7&limit=10",
-    );
-  });
-
-  it("uses the registered preflight endpoint", async () => {
-    await getRuntimeTeamPreflight("team/one");
-
-    expect(calls[0].url).toContain("/api/runtime/teams/team%2Fone/preflight");
-  });
-
   it("uses the independent Team Run preflight endpoint and forwards cancellation", async () => {
     const controller = new AbortController();
 
@@ -168,15 +110,6 @@ describe("getRuntimeTeam", () => {
     expect(calls[0].init?.signal).toBe(controller.signal);
   });
 
-  it("uses the registered readiness endpoint and forwards cancellation", async () => {
-    const controller = new AbortController();
-
-    await getRuntimeTeamReadiness("team/one", { signal: controller.signal });
-
-    expect(calls[0].url).toContain("/api/runtime/teams/team%2Fone/readiness");
-    expect(calls[0].init?.signal).toBe(controller.signal);
-  });
-
   it("strips caller-supplied ownership fields from Definition requests", async () => {
     const request = {
       name: "Review team",
@@ -200,12 +133,14 @@ describe("getRuntimeTeam", () => {
     });
   });
 
-  it("sends an idempotency key for Run draft creation and omits owner/workspace", async () => {
+  it("sends an idempotency key and omits caller-supplied ownership/attribution", async () => {
     const request = {
       goal: "Review the change",
       config: { roles: ["reviewer"] },
       owner_id: "forged-owner",
       workspace_id: "forged-workspace",
+      source_session_id: "forged-session",
+      requested_by: "forged-requester",
     } as Parameters<typeof createRuntimeTeamRunDraft>[0];
 
     await createRuntimeTeamRunDraft(request, {
@@ -258,7 +193,10 @@ describe("getRuntimeTeam", () => {
       description: "updated",
       config: { roles: ["reviewer", "tester"] },
     });
-    await listRuntimeTeamRuns({ limit: 10 });
+    await listRuntimeTeamRuns({
+      limit: 10,
+      sourceSessionId: "session/current",
+    });
     await getRuntimeTeamRun("run/one");
 
     expect(calls[0].url).toContain("/api/runtime/team-definitions?limit=20");
@@ -271,8 +209,17 @@ describe("getRuntimeTeam", () => {
       description: "updated",
       config: { roles: ["reviewer", "tester"] },
     });
-    expect(calls[3].url).toContain("/api/runtime/team-runs?limit=10");
+    expect(calls[3].url).toContain(
+      "/api/runtime/team-runs?limit=10&source_session_id=session%2Fcurrent",
+    );
     expect(calls[4].url).toContain("/api/runtime/team-runs/run%2Fone");
+  });
+
+  it("omits the source-session filter when no chat session is selected", async () => {
+    await listRuntimeTeamRuns({ limit: 10, sourceSessionId: "  " });
+
+    expect(calls[0].url).toContain("/api/runtime/team-runs?limit=10");
+    expect(calls[0].url).not.toContain("source_session_id");
   });
 
   it("uses the registered Definition validate, publish, version, and archive contracts", async () => {

@@ -3,6 +3,11 @@
 结论：**可行，而且比 `--remote <url>` 更通用**。已在真实 WSL 环境跑通端到端链路，并
 发现一个必须修的独占漏洞（已修）。
 
+> **状态更新（2026-12-03）**：§10 描述的是客户端碰撞命名修复前的中间方案。当前 aicli
+> 会在合并远程 MCP 工具时为每个工具按 server identity 生成客户端限定名，原始工具名与本地工具、
+> 或来自不同 server 的相同工具名均可并存。服务端 `toolPrefix` 仍可用于可读命名，
+> 但不要求配置，也不要求不同 server 之间唯一；下文把它列为碰撞修复手段的内容已过时。
+
 ---
 
 ## 1. 两种抽象的差别
@@ -25,30 +30,25 @@ server 条目，再走同一套独占逻辑。两条路径只有入口不同，�
 
 ## 2. 为什么独占比 allowlist 收窄更安全
 
-当前 `tools.Manager.ListTools` 的装配顺序是 **MCP 先、本地后**，只有
-`ls/glob/grep/view` 这四个读取类工具受 `shouldPreferLocalToolkit` 保护。
+当前 `tools.Manager.ListTools` 会先读取 MCP 工具，再把远程工具统一投影为
+`mcp__<server>__<raw_tool>`，最后加入本地 toolkit。远程工具的服务端
+`toolPrefix` 只保留为兼容的可读提示，不参与客户端唯一性判断。
 
-由此产生一个静默故障模式：
-
-```
-远程 server 的 toolPrefix 忘记配 → 它暴露 write
-tools.Manager 先遍历 MCP → write 被远程占用
-本地 write 因 seen[] 已被占用 → 被丢弃
-模型调用 write 以为在改本地 → 实际改了远程机器
-全程无报错
-```
-
-已用测试钉死这个行为（`internal/tools/remote_tool_name_collision_test.go`）：
+因此即使远程 server 没有配置 prefix，或者多个 server 发布完全相同的 raw
+tool name，工具面仍然是确定且可调用的：
 
 ```
-TestLocalPriorityToolsCoversOnlyReadFamily        保护集只有 4 个读工具
-TestUnprefixedRemoteWriteClaimsTheName            未加前缀的远程 write 抢占成功
-TestPrefixedRemoteWriteCoexists                   加前缀后两者共存
-TestUnprefixedRemoteReadIsInvisible               未加前缀的远程 view 直接消失
+本地 write                         → write
+server=wsl 的远程 write            → mcp__wsl__write
+server=prod 的远程 write           → mcp__prod__write
 ```
 
-**allowlist 收窄救不了这个场景**：allowlist 只决定"能不能调用"，不改变"这个名字指向谁"。
-只有**结构上不存在本地工具**，这个故障模式才彻底消失。
+客户端展示名只用于模型调用；执行前会从投影表取回原始 MCP server/tool
+identity，所以调用仍然路由到正确的远端。
+
+相关测试（`internal/tools/remote_name_collision_guard_test.go` 与
+`remote_tool_name_collision_test.go`）覆盖本地/远程同名、多个远程 server
+同名、已有 server-side prefix、以及远程-only 模式。
 
 ---
 
@@ -442,21 +442,25 @@ catalog。审计确认：只要把它们**列进 denylist**，`DeniesTool` 就�
 
 ### 9.6 一个容易踩的坑
 
-`tools.denylist` 里写 `job_start` 会同时禁掉**远程**的 `remote_wsl__job_start` 吗？
+`tools.denylist` 里写 `job_start` 会同时禁掉**远程**的
+`mcp__wsl__job_start` 吗？
 
 **不会**。deny 走 `deniedToolsReject` → `listNameMatches` / `MatchPattern`，
-都是对**完整工具名**匹配；`job_start` 与 `remote_wsl__job_start` 是两个不同的名字。
+都是对**完整工具名**匹配；`job_start` 与 `mcp__wsl__job_start` 是两个不同的名字。
 
-实测已验证（第 2 组断言：`remote_wsl__job_start` 仍然 ALLOW）。
+实测已验证（第 2 组断言：`mcp__wsl__job_start` 仍然 ALLOW）。
 
-反过来说，这也意味着**想让远程工具与本地工具同名是不可能的** ——
-`toolPrefix` 必须配，否则远程 `write` 会抢占本地 `write` 的名字（见第 2 节）。
+远程工具与本地工具可以拥有相同的 raw name，因为客户端会分别暴露
+`write` 和 `mcp__wsl__write`；不需要给每个 server 配唯一的 `toolPrefix`。
 
 ---
 
-## 10. 已落地的防护：同名远程工具在加载期拒绝
+## 10. 历史方案：同名远程工具在加载期拒绝（已被客户端命名空间取代）
 
-第 2 节描述的静默覆盖问题，已经用一条加载期校验堵住。
+> 本节记录曾讨论过的中间实现。当前实现**不再拒绝**同名远程工具，也不要求通过
+> `toolPrefix` 修复冲突；请以本文件状态更新和 §2 的客户端 server-qualified 命名说明为准。
+
+当时考虑用加载期校验处理第 2 节描述的静默覆盖问题。
 
 ### 10.1 校验位置与理由
 
@@ -496,56 +500,47 @@ MCP 工具名（来自 `info.Tool.Name`）、本地 toolkit 是否同名（`m.to
 ### 10.3 错误信息
 
 ```
-remote MCP server "wsl" publishes tool "write", which collides with the local
-builtin of the same name; give the remote tools a prefix (remote.toolPrefix)
-so the two surfaces stay distinguishable
+historical intermediate behavior: remote MCP server "wsl" published tool "write"
+and the loader refused the collision; the old suggestion was to configure
+remote.toolPrefix
 ```
 
-要点是**给出修复动作**（配 `toolPrefix`），而不是只说"冲突了"。
+这段只保留作迁移背景。当前修复动作不是配置 prefix，而是使用
+`mcp__wsl__write` 这样的客户端限定名。
 
 ### 10.4 冲突记录为什么必须留
 
-被拒绝的工具不会出现在工具列表里。如果只 `continue` 不记录，运维看到的是
-"工具少了一个"，没有任何线索。
-
-因此拒绝的同时写入 `remoteNameCollisions`，并提供
-`func (m *Manager) RemoteNameCollisions() []RemoteNameCollision`，
-按 server、tool 排序，供 `mcp list` / `doctor` 等诊断面读取。
+历史实现曾记录被拒绝的工具。当前实现不拒绝远程同名工具，因此不会把
+`remoteNameCollisions` 当作名称唯一性的来源；诊断面应以 MCP server/tool
+identity 和客户端投影名为准。
 
 ### 10.5 测试覆盖
 
-`internal/tools/remote_name_collision_guard_test.go`：
+当前回归测试位于 `internal/tools/remote_name_collision_guard_test.go` 和
+`remote_tool_name_collision_test.go`：
 
 | 用例 | 断言 |
 |---|---|
-| `TestRemoteToolNameCollisionIsRefused` | 远程 `write` 被拒；列表里只剩本地那条（无 `mcp_name`）；记录含修复提示 |
+| `TestRemoteScopedMCPToolCollisionIsQualifiedClientSide` | 本地 `write/view` 与远程工具同时存在，远程名称按 server 限定且可执行 |
+| `TestRemoteToolsWithSameServerPrefixRemainDistinctAcrossMergedManagers` | 不同 server 的相同 raw/prefix 工具均保留并按 server 区分 |
+| `TestMergedManagerRoutesDuplicateRawToolByServerIdentity` | 合并 manager 中重复 raw name 仍路由到所选 server |
 | `TestLocalMCPMayShadowLocalTool` | `executionScope: local` 的 server 仍可同名 |
-| `TestRemoteToolWithPrefixIsAccepted` | 带前缀的远程工具正常出现，本地工具也在 |
-| `TestRemoteToolNameWithoutLocalPeerIsAccepted` | 远程独有名字（无本地同名）照常放行 |
-| `TestCollisionCoversEveryLocalName` | 遍历本地 toolkit 的每个名字，逐一验证 |
-| `TestRemoteOnlyManagerSkipsCollisionGuard` | 独占模式下校验是 no-op |
+| `TestRemoteToolWithPrefixIsAccepted` | 已有服务端 prefix 也会被客户端再次限定 |
+| `TestRemoteOnlyManagerKeepsServerQualifiedNames` | 独占模式仍保留 server identity |
 
-`TestCollisionCoversEveryLocalName` 特意区分了两种正确结果：
+`TestCollisionCoversEveryLocalName` 仍保留了本地优先级边界的回归覆盖：
 
 - **读族**（`ls`/`glob`/`grep`/`view` 及别名）在校验之前就被
-  `shouldPreferLocalToolkit` 排除了 —— 它们不会记录冲突，因为远程工具
-  从未变成"可达但危险"，而是直接不可达。
-- **其余工具**必须产生冲突记录。
+  `shouldPreferLocalToolkit` 保护本地原名；远程工具使用客户端限定名。
+- **其余工具**同样保留远程入口，不再因 raw name 冲突而丢失。
 
-把这两种情况混为一谈会掩盖真实缺口，所以测试里显式分开断言。
+把本地原名保护和远程 server-qualified 投影混为一谈会掩盖真实缺口，所以测试里显式分开断言。
 
 ### 10.6 这条校验没有解决的问题
 
-它阻止的是"**新增**的冲突配置"。以下仍然是开放项：
-
-1. **已有的 `executionScope: remote` 且未配前缀的部署**，升级后会直接少一批工具。
-   这是预期行为（宁可拒绝也不静默写错机器），但需要在 release note 里写明。
-2. **`executeWithMeta` 与 `ListTools` 的判定不一致本身没改**
-   （`shouldPreferLocalToolkitTool` 仍把 mcpName 硬编码为 `"toolkit"`）。
-   校验让这个不一致无法被触发，但代码层面的陷阱还在。
-3. **本地 MCP 与内置同名的分裂行为**在校验豁免的本地 server 上仍然存在。
-
-第 2、3 条建议后续单独修：让两条路径共用同一份"名字归属"判定。
+这条历史校验已删除。当前实现的剩余约束是：server identity 必须在合并后的
+MCP inventory 中可解析，调用时仍通过原始 server/tool identity 路由；服务端
+`toolPrefix` 不承担唯一性责任。
 
 ---
 
@@ -736,12 +731,13 @@ hello-from-remote
 
 ```
 本地：aicli_exec, append_write, apply_patch, ..., view, write, shell
-远程：remote_wsl__append_write, remote_wsl__apply_patch, remote_wsl__edit,
-      remote_wsl__glob, remote_wsl__grep, remote_wsl__ls, remote_wsl__view,
-      remote_wsl__write
+远程：mcp__127-0-0-1__remote_wsl__append_write,
+      mcp__127-0-0-1__remote_wsl__apply_patch, ...,
+      mcp__127-0-0-1__remote_wsl__view, mcp__127-0-0-1__remote_wsl__write
 ```
 
-没有 `--mcp-only` 那种"只留一个 server"的行为。
+这里服务端原始名称仍带 `remote_wsl`；TUI/Agent 工具面会再按实际 MCP server key
+`127-0-0-1` 限定。没有 `--mcp-only` 那种"只留一个 server"的行为。
 
 ### 12.5 能力档位
 
@@ -759,18 +755,14 @@ hello-from-remote
 error: policy:remote target "127-0-0-1" does not allow write-like tool: remote_wsl__write
 ```
 
-### 12.6 一个实测暴露的提示错误
+这里展示的是旧版 server raw name；当前客户端工具面会使用类似
+`mcp__127-0-0-1__remote_wsl__write` 的限定名。
 
-第一次运行时提示打印的是本地推导的前缀：
+### 12.6 工具名提示
 
-```
-remote: added server "127-0-0-1" (... tool prefix remote_127-0-0-1__)
-```
-
-但实际工具名是 `remote_wsl__*` —— 因为**前缀由目标服务端自己的 `toolPrefix` 决定**，
-本地在握手前无从得知。已改为不打印猜测值，只说明"工具名来自目标侧的 toolPrefix"。
-
-> 这类"提示信息说谎"比不提示更糟：运维会按提示去找 `remote_127-0-0-1__*`，然后找不到。
+启动提示不会再猜测 server-side `toolPrefix`。当前 TUI `/tools` 按 discovery 后的
+完整 inventory 显示客户端限定名；命令行 `aicli mcp tools/test` 则仍针对具体
+server 使用它发布的原始工具名。
 
 ### 12.7 `remoteTargets` 的定位调整
 
@@ -788,13 +780,15 @@ remote: added server "127-0-0-1" (... tool prefix remote_127-0-0-1__)
 
 ### 12.8 测试
 
-`cmd/aicli/commands/chat_remote_flag_test.go`，9 组：
+`cmd/aicli/commands/chat_remote_flag_test.go` 覆盖：
 
 | 用例 | 断言 |
 |---|---|
 | `TestBuildRemoteFlagTargetIsOptional` | 空值 → nil，调用方无需特判 |
-| `TestBuildRemoteFlagTargetDerivesEverything` | 一个 URL 推导出 server 名/前缀/transport/scope/trust/grant |
+| `TestBuildRemoteFlagTargetDerivesEverything` | 一个 URL 推导出 server 名/transport/scope/trust/grant，不生成 server prefix |
 | `TestBuildRemoteFlagTargetDepthLadder` | 四档能力映射（防误加 shell） |
+| `TestBuildRemoteFlagTargetWithTokenOverridesAuthorization` | `--remote-token` 只覆盖本次内存配置的 Authorization |
+| `TestChatRemoteTokenFlagIsAvailable` | CLI flag 可传 token |
 | `TestBuildRemoteFlagTargetAcceptsSSH` | ssh:// 生成 stdio 命令 |
 | `TestBuildRemoteFlagTargetRejectsBadSpec` | 5 种非法输入在启动期失败 |
 | `TestApplyRemoteFlagTargetIsAdditive` | **已有 server 必须存活**（不独占） |

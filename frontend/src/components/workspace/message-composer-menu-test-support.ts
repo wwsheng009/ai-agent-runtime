@@ -13,6 +13,7 @@ import {
   type ComposerTestProps,
 } from "@/components/workspace/message-composer-test-support";
 import { type ComposerReferenceGroup } from "@/lib/composer-menu";
+import type { RuntimeAvailableTeam } from "@/types/runtime";
 
 export { COMMANDS, REFERENCE_GROUPS };
 
@@ -30,6 +31,29 @@ export const SKILL_GROUPS: readonly ComposerReferenceGroup[] = [
       { id: "docx", label: "docx", insertText: "docx", description: "docs" },
     ],
     emptyText: "未找到匹配技能",
+  },
+];
+
+export const TEAM_GROUPS: readonly ComposerReferenceGroup[] = [
+  {
+    id: "team-directory",
+    label: "团队",
+    items: [
+      {
+        id: "definition-review",
+        label: "审查团队",
+        insertText: "review-team",
+        description: "检查回归风险",
+        team: {
+          definition_id: "definition-review",
+          blueprint_key: "review-team",
+          version: 3,
+          name: "审查团队",
+          capability: "检查回归风险",
+          requires_approval: true,
+        } satisfies RuntimeAvailableTeam,
+      },
+    ],
   },
 ];
 

@@ -755,40 +755,6 @@ func TestLocalActorRegistry_DispatchBlockedHandoffMailboxPersistsAgentControlRow
 	}
 }
 
-func TestLocalActorRegistry_AllocatesMissingTeammateSessionIDs(t *testing.T) {
-	resolved := ensureTeammateSessionIDs("team-1", []toolbroker.SpawnTeammateSpec{
-		{Name: "writer"},
-		{ID: "reviewer"},
-		{Name: "writer"},
-	})
-
-	if len(resolved) != 3 {
-		t.Fatalf("unexpected teammate count: %d", len(resolved))
-	}
-	if resolved[0].SessionID == "" || resolved[1].SessionID == "" || resolved[2].SessionID == "" {
-		t.Fatalf("expected missing session ids to be filled: %+v", resolved)
-	}
-	if resolved[1].SessionID != "team-1__reviewer" {
-		t.Fatalf("expected deterministic session id, got %q", resolved[1].SessionID)
-	}
-	if resolved[0].SessionID == resolved[2].SessionID {
-		t.Fatalf("expected duplicate teammate names to get unique session ids: %+v", resolved)
-	}
-}
-
-func TestLocalActorRegistry_RewritesCurrentTeammateSessionPlaceholder(t *testing.T) {
-	resolved := ensureTeammateSessionIDs("team-1", []toolbroker.SpawnTeammateSpec{
-		{ID: "writer", SessionID: "current"},
-	})
-
-	if len(resolved) != 1 {
-		t.Fatalf("unexpected teammate count: %d", len(resolved))
-	}
-	if resolved[0].SessionID != "team-1__writer" {
-		t.Fatalf("expected current placeholder to be replaced, got %+v", resolved[0])
-	}
-}
-
 func buildRouteOverrideTestRegistry(t *testing.T) (*localActorRegistry, *capturingLocalChatProvider, *capturingLocalChatProvider) {
 	t.Helper()
 

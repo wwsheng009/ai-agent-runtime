@@ -148,7 +148,10 @@ func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
 		return recorder
 	}
 
-	first := doRunDraft("draft-key-1", `{"goal":"Review the patch","config":{"mode":"guided"}}`)
+	first := doRunDraft("draft-key-1", `{
+		"goal":"Review the patch",
+		"config":{"mode":"guided"}
+	}`)
 	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
 	var firstPayload struct {
 		Run          team.TeamRun      `json:"run"`
@@ -157,6 +160,8 @@ func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &firstPayload))
 	require.Equal(t, "alice", firstPayload.Run.OwnerID)
 	require.Equal(t, "workspace-a", firstPayload.Run.WorkspaceID)
+	require.Empty(t, firstPayload.Run.SourceSessionID, "HTTP bodies cannot choose the source session")
+	require.Equal(t, "alice", firstPayload.Run.RequestedBy, "requester comes from trusted identity")
 	require.Equal(t, team.TeamRunStatusDraft, firstPayload.Run.Status)
 	require.Equal(t, "supported", firstPayload.Capabilities["run_draft_create"])
 	require.Equal(t, "supported", firstPayload.Capabilities["run_start"])
@@ -174,6 +179,23 @@ func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
 	require.Equal(t, "supported", firstPayload.Capabilities["artifact_download"])
 	require.Equal(t, "supported", firstPayload.Capabilities["artifact_retention"])
 	require.Equal(t, "supported", firstPayload.Capabilities["attempt_lineage"])
+
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "source session",
+			body: `{"goal":"Attempt to forge attribution","source_session_id":"attacker-session"}`,
+		},
+		{
+			name: "requester",
+			body: `{"goal":"Attempt to forge attribution","requested_by":"attacker"}`,
+		},
+	} {
+		forgedAttribution := doRunDraft("draft-forged-"+strings.ReplaceAll(test.name, " ", "-"), test.body)
+		require.Equal(t, http.StatusBadRequest, forgedAttribution.Code, "%s: %s", test.name, forgedAttribution.Body.String())
+	}
 
 	replayed := doRunDraft("draft-key-1", `{"goal":"Review the patch","config":{"mode":"guided"}}`)
 	require.Equal(t, http.StatusCreated, replayed.Code, replayed.Body.String())
@@ -253,6 +275,80 @@ func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
 	otherWorkspaceRecorder := httptest.NewRecorder()
 	router.ServeHTTP(otherWorkspaceRecorder, otherWorkspaceRequest)
 	require.Equal(t, http.StatusUnauthorized, otherWorkspaceRecorder.Code)
+}
+
+func TestTeamRunDirectoryFiltersSourceSessionWithinTrustedWorkspace(t *testing.T) {
+	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team-run-source-filter.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	createRun := func(ownerID, workspaceID, sourceSessionID, key string) *team.TeamRun {
+		t.Helper()
+		run, createErr := store.CreateTeamRunDraft(context.Background(), team.TeamRunCreateRequest{
+			OwnerID:         ownerID,
+			WorkspaceID:     workspaceID,
+			SourceSessionID: sourceSessionID,
+			RequestedBy:     ownerID,
+			Goal:            "session-linked run",
+			Config:          json.RawMessage(`{"mode":"guided"}`),
+			IdempotencyKey:  key,
+		})
+		require.NoError(t, createErr)
+		return run
+	}
+
+	aliceRun := createRun("alice", "workspace-a", "session-a", "alice-session-a")
+	createRun("alice", "workspace-a", "session-b", "alice-session-b")
+	createRun("alice", "workspace-b", "session-a", "alice-other-workspace")
+	createRun("bob", "workspace-a", "session-a", "bob-session-a")
+
+	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	handler.SetTeamStore(store)
+	handler.SetScopeResolverConfig(ScopeResolverConfig{
+		Enabled: true,
+		APIKeyScopes: map[string]UsageScope{
+			"alice":                 {UserID: "alice", WorkspaceID: "workspace-a"},
+			"alice-other-workspace": {UserID: "alice", WorkspaceID: "workspace-b"},
+			"bob":                   {UserID: "bob", WorkspaceID: "workspace-a"},
+		},
+	})
+	router := mux.NewRouter()
+	handler.RegisterRoutes(router)
+
+	doList := func(apiKey, sourceSessionID string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet,
+			"/api/runtime/team-runs?source_session_id="+sourceSessionID, nil)
+		request.Header.Set("X-API-Key", apiKey)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	filtered := doList("alice", "session-a")
+	require.Equal(t, http.StatusOK, filtered.Code, filtered.Body.String())
+	var filteredPayload struct {
+		Runs  []team.TeamRun `json:"runs"`
+		Count int            `json:"count"`
+	}
+	require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &filteredPayload))
+	require.Equal(t, 1, filteredPayload.Count)
+	require.Len(t, filteredPayload.Runs, 1)
+	require.Equal(t, aliceRun.ID, filteredPayload.Runs[0].ID)
+	require.Equal(t, "session-a", filteredPayload.Runs[0].SourceSessionID)
+	require.Equal(t, "alice", filteredPayload.Runs[0].RequestedBy)
+
+	foreignOwner := doList("bob", "session-a")
+	require.Equal(t, http.StatusOK, foreignOwner.Code, foreignOwner.Body.String())
+	require.NoError(t, json.Unmarshal(foreignOwner.Body.Bytes(), &filteredPayload))
+	require.Len(t, filteredPayload.Runs, 1)
+	require.Equal(t, "bob", filteredPayload.Runs[0].RequestedBy)
+
+	foreignWorkspace := doList("alice-other-workspace", "session-a")
+	require.Equal(t, http.StatusOK, foreignWorkspace.Code, foreignWorkspace.Body.String())
+	require.NoError(t, json.Unmarshal(foreignWorkspace.Body.Bytes(), &filteredPayload))
+	require.Len(t, filteredPayload.Runs, 1)
+	require.Equal(t, "workspace-b", filteredPayload.Runs[0].WorkspaceID)
 }
 
 func TestEveryRegisteredTeamProductResourceRouteRequiresTrustedIdentity(t *testing.T) {

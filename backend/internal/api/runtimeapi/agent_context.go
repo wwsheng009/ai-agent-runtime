@@ -24,9 +24,15 @@ const agentContextToolPolicyKey = "tool_guidance_policy"
 
 func buildAgentContextMessages(contextValues map[string]interface{}, workspaceCtx *workspace.WorkspaceContext) []types.Message {
 	guidanceFacts := agentContextToolGuidanceFacts(contextValues)
-	messages := make([]types.Message, 0, 4)
+	messages := make([]types.Message, 0, 5)
 	if environment := buildAgentEnvironmentContextMessage(contextValues); environment != nil {
 		messages = append(messages, *environment)
+	}
+	if directory := availableTeamsPromptMessage(contextValues); directory != "" {
+		messages = append(messages, *types.NewSystemMessage(directory))
+	}
+	if selectedTeam := selectedTeamPromptMessage(contextValues); selectedTeam != "" {
+		messages = append(messages, *types.NewSystemMessage(selectedTeam))
 	}
 	if guidance := buildAgentShellGuidanceMessage(contextValues, guidanceFacts); guidance != nil {
 		messages = append(messages, *guidance)
@@ -365,7 +371,8 @@ func buildAgentContextSummary(contextValues map[string]interface{}) string {
 	}
 
 	for key, value := range contextValues {
-		if key == "context_pack" || key == "workspace_path" || key == "permissions" {
+		if key == "context_pack" || key == "workspace_path" || key == "permissions" ||
+			key == agentContextAvailableTeamsKey || key == agentContextSelectedTeamKey {
 			continue
 		}
 		// Frozen environment prompt fragments are for request assembly only.

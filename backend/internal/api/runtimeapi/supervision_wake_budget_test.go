@@ -31,6 +31,7 @@ func newAPISupervisionBudgetTestHandler(t *testing.T, name string) (*Handler, *s
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
 	handler.SetSupervisionStore(store)
 	handler.SetSupervisionWakeScheduler(scheduler)
+	t.Cleanup(handler.CloseSupervisionRuntime)
 	return handler, store
 }
 

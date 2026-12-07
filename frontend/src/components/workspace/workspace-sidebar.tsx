@@ -20,6 +20,7 @@ import { WorkspaceSidebarRuntimeTeamsSurface } from "@/components/workspace/work
 import { useSidebarEffects } from "@/components/workspace/workspace-sidebar/use-sidebar-effects";
 import { useSidebarMobileFocusTrap } from "@/components/workspace/workspace-sidebar/use-sidebar-mobile-focus-trap";
 import { useSidebarSessionRename } from "@/components/workspace/workspace-sidebar/use-sidebar-session-rename";
+import { useRuntimeTeamsDeepLink } from "@/components/workspace/workspace-sidebar/use-runtime-teams-deeplink";
 import { SessionAttentionBar } from "@/components/workspace/workspace-sidebar/session-attention-bar";
 import { collectAttentionSessionIds } from "@/components/workspace/workspace-sidebar/session-attention";
 import { splitRuntimeSessionsByVisibility } from "@/components/workspace/workspace-sidebar/session-row-status";
@@ -36,11 +37,10 @@ export function WorkspaceSidebar({
   mobileOpen = false,
   onCloseMobile,
   onOpenSettings,
-  runtimeTeams,
-  runtimeTeamsError,
-  runtimeTeamsLoading,
-  runtimeTeamsRefreshing,
-  runtimeTeamSummaries,
+  runtimeRuns,
+  runtimeRunsError,
+  runtimeRunsLoading,
+  runtimeRunsRefreshing,
   runtimeSessionsError,
   runtimeSessions,
   runtimeSessionsLoading,
@@ -48,7 +48,7 @@ export function WorkspaceSidebar({
   runtimeSessionsSummary,
   runtimeSessionUsers,
   selectedRuntimeSessionUserId,
-  onRefreshRuntimeTeams,
+  onRefreshRuntimeRuns,
   onRefreshRuntimeSessions,
   workspaceDirectories,
   workspaceDirectoriesError,
@@ -76,6 +76,8 @@ export function WorkspaceSidebar({
   const asideRef = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [runtimeTeamsDialogOpen, setRuntimeTeamsDialogOpen] = useState(false);
+  // 深链恢复：URL 带 team_view / team_run_id 时自动打开团队详情。
+  useRuntimeTeamsDeepLink(runtimeTeamsDialogOpen, setRuntimeTeamsDialogOpen);
   /** P2-1A：服务端会话元数据检索弹层（与本地标题过滤并存）。 */
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
   const [openSections, setOpenSections] = useState<SidebarSectionState>({
@@ -89,6 +91,8 @@ export function WorkspaceSidebar({
   /** P1-9：归档会话默认隐藏，可一键展开/收起（本次会话内有效）。 */
   const [showArchivedSessions, setShowArchivedSessions] = useState(false);
   const deferredQuery = useDeferredValue(query.trim().toLowerCase());
+  const selectedThreadSessionId =
+    threads.find((thread) => thread.id === selectedThreadId)?.sessionId ?? "";
   const filteredThreads = deferredQuery
     ? threads.filter((thread) => {
         const haystack = [
@@ -286,9 +290,7 @@ export function WorkspaceSidebar({
         aria-label={t("sidebar.navigation")}
         className={cn(
           "fixed inset-y-0 left-0 z-50 flex h-full w-[min(20rem,calc(100vw-3rem))] min-h-0 flex-col overflow-hidden border-r border-border [background:var(--workspace-sidebar-bg)] shadow-[0_18px_48px_rgba(0,0,0,0.35)] transition-[transform,visibility] duration-200 xl:visible xl:static xl:z-auto xl:w-auto xl:translate-x-0 xl:shadow-none",
-          mobileOpen
-            ? "visible translate-x-0"
-            : "invisible -translate-x-full",
+          mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full",
         )}
       >
         <div
@@ -297,12 +299,12 @@ export function WorkspaceSidebar({
             collapsed && "xl:hidden",
           )}
         >
-        <WorkspaceSidebarHeader
+          <WorkspaceSidebarHeader
             onCollapsedChange={onCollapsedChange}
             isCompact={isCompact}
             onCloseMobile={onCloseMobile}
             onOpenSettings={onOpenSettings}
-            onRefreshRuntimeTeams={onRefreshRuntimeTeams}
+            onRefreshRuntimeRuns={onRefreshRuntimeRuns}
             onSelectThread={onSelectThread}
             query={query}
             selectedThreadId={selectedThreadId}
@@ -311,190 +313,189 @@ export function WorkspaceSidebar({
             t={t}
           />
 
-      {attentionSessionIds.length > 0 ? (
-        <div
-          className={cn(
-            "border-b border-border",
-            isCompact ? "px-2.5 py-2" : "px-3 py-2",
-          )}
-        >
-          <SessionAttentionBar
-            onOpenSession={
-              attentionTargetThreadId
-                ? () => onSelectThread(attentionTargetThreadId)
-                : undefined
-            }
-            sessionIds={attentionSessionIds}
-          />
-        </div>
-      ) : null}
+          {attentionSessionIds.length > 0 ? (
+            <div
+              className={cn(
+                "border-b border-border",
+                isCompact ? "px-2.5 py-2" : "px-3 py-2",
+              )}
+            >
+              <SessionAttentionBar
+                onOpenSession={
+                  attentionTargetThreadId
+                    ? () => onSelectThread(attentionTargetThreadId)
+                    : undefined
+                }
+                sessionIds={attentionSessionIds}
+              />
+            </div>
+          ) : null}
 
-      <div
-        className={cn(
-          "min-h-0 flex-1 overflow-y-auto",
-          isCompact ? "p-2.5" : "p-3",
-        )}
-      >
-        <div className={cn(isCompact ? "space-y-3.5" : "space-y-4")}>
-          <WorkspaceSidebarChatsSection
-              chatThreads={chatThreads}
-              deferredQuery={deferredQuery}
-              onSelectThread={onSelectThread}
-              openSections={openSections}
-              selectedThreadId={selectedThreadId}
-              showChatsSection={showChatsSection}
-              t={t}
-              toggleSection={toggleSection}
-            />
-          {/* Phase 2（合并方案 §3.2）：原「工作目录」与「会话」两段在此合并为单段。 */}
-          <WorkspaceSidebarDirectoriesSection
-              canMoveSessionToGroup={canMoveSessionToGroup}
-              cancelDirectoryRename={cancelDirectoryRename}
-              cancelSessionRename={cancelSessionRename}
-              commitDirectoryRename={commitDirectoryRename}
-              creatingSessionKey={creatingSessionKey}
-              deferredQuery={deferredQuery}
-              handleCreateSessionInDirectory={handleCreateSessionInDirectory}
-              handleRenameSession={handleRenameSession}
-              hiddenArchivedCount={sessionVisibility.hiddenArchivedCount}
-              mergedDirectoryGroups={mergedDirectoryGroups}
-              onArchiveSession={onArchiveRuntimeSession}
-              onDeleteSession={onDeleteRuntimeSession}
-              onForkSession={onForkRuntimeSession}
-              onMoveSessionToGroup={(sessionId, groupKey) => {
-                void moveSessionToGroup(sessionId, groupKey);
-              }}
-              onOpenSessionSearch={() => setSessionSearchOpen(true)}
-              onRefreshSessionStats={sessionStats.refresh}
-              onReorderSessions={commitSessionOrder}
-              onRegisterAndCreateSession={handleRegisterAndCreateSession}
-              onRequestManageDirectories={() => setDirectoryManageOpen(true)}
-              onRestoreSession={onRestoreRuntimeSession}
-              onRefreshWorkspaceDirectories={onRefreshWorkspaceDirectories}
-              onSelectSessionGroupingMode={setSessionGroupingMode}
-              onSelectSessionOrderMode={setSessionOrderMode}
-              onSelectThread={onSelectThread}
-              onStopSession={onStopRuntimeSession}
-              onToggleArchivedSessions={() =>
-                setShowArchivedSessions((current) => !current)
-              }
-              openSections={openSections}
-              openSessionDirectories={openSessionDirectories}
-              renamingDirectoryId={renamingDirectoryId}
-              renamingSessionKey={renamingSessionKey}
-              registeringDirectoryPath={registeringDirectoryPath}
-              selectedThreadId={selectedThreadId}
-              sessionActivity={sessionActivity}
-              sessionSearchScopeCount={runtimeSessions.length}
-              sessionDirectoryGroups={orderedSessionDirectoryGroups}
-              sessionGroupingMode={sessionGroupingMode}
-              sessionMoveError={sessionMoveError}
-              sessionOrderMode={sessionOrderMode}
-              sessionStats={sessionStats.stats}
-              sessionStatsError={sessionStats.error}
-              sessionStatsStatus={sessionStats.status}
-              sessionStatsUnavailable={sessionStats.unavailable}
-              sessionThreadById={sessionThreadById}
-              sessionThreads={sessionThreads}
-              setDirectoryAddOpen={setDirectoryAddOpen}
-              setDirectoryDeleteTarget={setDirectoryDeleteTarget}
-              setSidebarActionError={setSidebarActionError}
-              showArchivedSessions={showArchivedSessions}
-              showWorkspaceSection={showWorkspaceSection}
-              sidebarActionError={sidebarActionError}
-              startDirectoryRename={startDirectoryRename}
-              startSessionRename={startSessionRename}
-              t={t}
-              toggleSection={toggleSection}
-              toggleSessionDirectory={toggleSessionDirectory}
-              workspaceDirectories={workspaceDirectories}
-              workspaceDirectoriesError={workspaceDirectoriesError}
-              workspaceDirectoriesLoading={workspaceDirectoriesLoading}
-              workspaceDirectoriesRefreshing={workspaceDirectoriesRefreshing}
-              runtimeSessionsRefreshing={runtimeSessionsRefreshing}
-              onRefreshRuntimeSessions={onRefreshRuntimeSessions}
-            />
-          <WorkspaceSidebarRuntimeSection
-              onCloseMobile={onCloseMobile}
-              openSections={openSections}
-              selectedSessionId={selectedThreadId}
-              runtimeSessionsError={runtimeSessionsError}
-              runtimeSessionsLoading={runtimeSessionsLoading}
-              runtimeSessionsRefreshing={runtimeSessionsRefreshing}
-              runtimeSessionsSummary={runtimeSessionsSummary}
-              runtimeTeams={runtimeTeams}
-              setRuntimeTeamsDialogOpen={setRuntimeTeamsDialogOpen}
-              t={t}
-              threads={threads}
-              toggleSection={toggleSection}
-            />
+          <div
+            className={cn(
+              "min-h-0 flex-1 overflow-y-auto",
+              isCompact ? "p-2.5" : "p-3",
+            )}
+          >
+            <div className={cn(isCompact ? "space-y-3.5" : "space-y-4")}>
+              <WorkspaceSidebarChatsSection
+                chatThreads={chatThreads}
+                deferredQuery={deferredQuery}
+                onSelectThread={onSelectThread}
+                openSections={openSections}
+                selectedThreadId={selectedThreadId}
+                showChatsSection={showChatsSection}
+                t={t}
+                toggleSection={toggleSection}
+              />
+              {/* Phase 2（合并方案 §3.2）：原「工作目录」与「会话」两段在此合并为单段。 */}
+              <WorkspaceSidebarDirectoriesSection
+                canMoveSessionToGroup={canMoveSessionToGroup}
+                cancelDirectoryRename={cancelDirectoryRename}
+                cancelSessionRename={cancelSessionRename}
+                commitDirectoryRename={commitDirectoryRename}
+                creatingSessionKey={creatingSessionKey}
+                deferredQuery={deferredQuery}
+                handleCreateSessionInDirectory={handleCreateSessionInDirectory}
+                handleRenameSession={handleRenameSession}
+                hiddenArchivedCount={sessionVisibility.hiddenArchivedCount}
+                mergedDirectoryGroups={mergedDirectoryGroups}
+                onArchiveSession={onArchiveRuntimeSession}
+                onDeleteSession={onDeleteRuntimeSession}
+                onForkSession={onForkRuntimeSession}
+                onMoveSessionToGroup={(sessionId, groupKey) => {
+                  void moveSessionToGroup(sessionId, groupKey);
+                }}
+                onOpenSessionSearch={() => setSessionSearchOpen(true)}
+                onRefreshSessionStats={sessionStats.refresh}
+                onReorderSessions={commitSessionOrder}
+                onRegisterAndCreateSession={handleRegisterAndCreateSession}
+                onRequestManageDirectories={() => setDirectoryManageOpen(true)}
+                onRestoreSession={onRestoreRuntimeSession}
+                onRefreshWorkspaceDirectories={onRefreshWorkspaceDirectories}
+                onSelectSessionGroupingMode={setSessionGroupingMode}
+                onSelectSessionOrderMode={setSessionOrderMode}
+                onSelectThread={onSelectThread}
+                onStopSession={onStopRuntimeSession}
+                onToggleArchivedSessions={() =>
+                  setShowArchivedSessions((current) => !current)
+                }
+                openSections={openSections}
+                openSessionDirectories={openSessionDirectories}
+                renamingDirectoryId={renamingDirectoryId}
+                renamingSessionKey={renamingSessionKey}
+                registeringDirectoryPath={registeringDirectoryPath}
+                selectedThreadId={selectedThreadId}
+                sessionActivity={sessionActivity}
+                sessionSearchScopeCount={runtimeSessions.length}
+                sessionDirectoryGroups={orderedSessionDirectoryGroups}
+                sessionGroupingMode={sessionGroupingMode}
+                sessionMoveError={sessionMoveError}
+                sessionOrderMode={sessionOrderMode}
+                sessionStats={sessionStats.stats}
+                sessionStatsError={sessionStats.error}
+                sessionStatsStatus={sessionStats.status}
+                sessionStatsUnavailable={sessionStats.unavailable}
+                sessionThreadById={sessionThreadById}
+                sessionThreads={sessionThreads}
+                setDirectoryAddOpen={setDirectoryAddOpen}
+                setDirectoryDeleteTarget={setDirectoryDeleteTarget}
+                setSidebarActionError={setSidebarActionError}
+                showArchivedSessions={showArchivedSessions}
+                showWorkspaceSection={showWorkspaceSection}
+                sidebarActionError={sidebarActionError}
+                startDirectoryRename={startDirectoryRename}
+                startSessionRename={startSessionRename}
+                t={t}
+                toggleSection={toggleSection}
+                toggleSessionDirectory={toggleSessionDirectory}
+                workspaceDirectories={workspaceDirectories}
+                workspaceDirectoriesError={workspaceDirectoriesError}
+                workspaceDirectoriesLoading={workspaceDirectoriesLoading}
+                workspaceDirectoriesRefreshing={workspaceDirectoriesRefreshing}
+                runtimeSessionsRefreshing={runtimeSessionsRefreshing}
+                onRefreshRuntimeSessions={onRefreshRuntimeSessions}
+              />
+              <WorkspaceSidebarRuntimeSection
+                onCloseMobile={onCloseMobile}
+                openSections={openSections}
+                selectedSessionId={selectedThreadId}
+                runtimeSessionsError={runtimeSessionsError}
+                runtimeSessionsLoading={runtimeSessionsLoading}
+                runtimeSessionsRefreshing={runtimeSessionsRefreshing}
+                runtimeSessionsSummary={runtimeSessionsSummary}
+                runtimeRuns={runtimeRuns}
+                setRuntimeTeamsDialogOpen={setRuntimeTeamsDialogOpen}
+                t={t}
+                threads={threads}
+                toggleSection={toggleSection}
+              />
+            </div>
+          </div>
         </div>
-      </div>
-        </div>
-      {collapsed ? (
-        <WorkspaceSidebarCollapsedRail
-          onCollapsedChange={onCollapsedChange}
-          onOpenSessionSearch={() => setSessionSearchOpen(true)}
-          onOpenSettings={onOpenSettings}
-          onSelectSection={selectSectionFromRail}
-          onSelectThread={onSelectThread}
-          selectedThreadId={selectedThreadId}
-          t={t}
+        {collapsed ? (
+          <WorkspaceSidebarCollapsedRail
+            onCollapsedChange={onCollapsedChange}
+            onOpenSessionSearch={() => setSessionSearchOpen(true)}
+            onOpenSettings={onOpenSettings}
+            onSelectSection={selectSectionFromRail}
+            onSelectThread={onSelectThread}
+            selectedThreadId={selectedThreadId}
+            t={t}
+          />
+        ) : null}
+        {runtimeTeamsDialogOpen ? (
+          <WorkspaceSidebarRuntimeTeamsSurface
+            error={runtimeRunsError}
+            isLoading={runtimeRunsLoading}
+            isRefreshing={runtimeRunsRefreshing}
+            onClose={() => setRuntimeTeamsDialogOpen(false)}
+            onRefresh={onRefreshRuntimeRuns}
+            open={runtimeTeamsDialogOpen}
+            sourceSessionId={selectedThreadSessionId}
+          />
+        ) : null}
+        <WorkspaceDirectoryAddDialog
+          open={directoryAddOpen}
+          onClose={() => setDirectoryAddOpen(false)}
+          onAdd={onAddWorkspaceDirectory}
         />
-      ) : null}
-      {runtimeTeamsDialogOpen ? (
-      <WorkspaceSidebarRuntimeTeamsSurface
-          error={runtimeTeamsError}
-          isLoading={runtimeTeamsLoading}
-          isRefreshing={runtimeTeamsRefreshing}
-          onClose={() => setRuntimeTeamsDialogOpen(false)}
-          onRefresh={onRefreshRuntimeTeams}
-          open={runtimeTeamsDialogOpen}
-          summaries={runtimeTeamSummaries}
-          teams={runtimeTeams}
+        <WorkspaceDirectoryDeleteDialog
+          open={Boolean(directoryDeleteTarget)}
+          directory={directoryDeleteTarget}
+          sessionCount={directoryDeleteTarget?.sessionCount ?? 0}
+          onClose={() => setDirectoryDeleteTarget(null)}
+          onConfirm={onRemoveWorkspaceDirectory}
         />
-      ) : null}
-      <WorkspaceDirectoryAddDialog
-        open={directoryAddOpen}
-        onClose={() => setDirectoryAddOpen(false)}
-        onAdd={onAddWorkspaceDirectory}
-      />
-      <WorkspaceDirectoryDeleteDialog
-        open={Boolean(directoryDeleteTarget)}
-        directory={directoryDeleteTarget}
-        sessionCount={directoryDeleteTarget?.sessionCount ?? 0}
-        onClose={() => setDirectoryDeleteTarget(null)}
-        onConfirm={onRemoveWorkspaceDirectory}
-      />
-      {/* Phase 2（合并方案 §3.5-D）：平铺模式没有组头，目录注册表管理由本弹层承载。 */}
-      <WorkspaceDirectoryManageDialog
-        open={directoryManageOpen}
-        onClose={() => setDirectoryManageOpen(false)}
-        directories={workspaceDirectories}
-        sessionCounts={directorySessionCounts}
-        unregisteredDirectories={unregisteredDirectories}
-        onRegisterDirectory={registerDirectoryFromManager}
-        onRegisterAndCreateSession={registerAndCreateSession}
-        onRequestAdd={() => {
-          setDirectoryManageOpen(false);
-          setDirectoryAddOpen(true);
-        }}
-        onCreateSession={handleCreateSessionFromManager}
-        onRenameDirectory={renameDirectoryById}
-        onRequestRemove={handleRequestRemoveDirectory}
-      />
-      <SessionSearchDialog
-        defaultUserId={selectedRuntimeSessionUserId}
-        // 打开状态变化即重挂载：每次打开都是全新的筛选与结果（不展示过期检索）。
-        key={sessionSearchOpen ? "open" : "closed"}
-        onClose={() => setSessionSearchOpen(false)}
-        onSelectSession={(sessionId) => {
-          setSessionSearchOpen(false);
-          onSelectThread(sessionId);
-        }}
-        open={sessionSearchOpen}
-        users={runtimeSessionUsers}
-      />
+        {/* Phase 2（合并方案 §3.5-D）：平铺模式没有组头，目录注册表管理由本弹层承载。 */}
+        <WorkspaceDirectoryManageDialog
+          open={directoryManageOpen}
+          onClose={() => setDirectoryManageOpen(false)}
+          directories={workspaceDirectories}
+          sessionCounts={directorySessionCounts}
+          unregisteredDirectories={unregisteredDirectories}
+          onRegisterDirectory={registerDirectoryFromManager}
+          onRegisterAndCreateSession={registerAndCreateSession}
+          onRequestAdd={() => {
+            setDirectoryManageOpen(false);
+            setDirectoryAddOpen(true);
+          }}
+          onCreateSession={handleCreateSessionFromManager}
+          onRenameDirectory={renameDirectoryById}
+          onRequestRemove={handleRequestRemoveDirectory}
+        />
+        <SessionSearchDialog
+          defaultUserId={selectedRuntimeSessionUserId}
+          // 打开状态变化即重挂载：每次打开都是全新的筛选与结果（不展示过期检索）。
+          key={sessionSearchOpen ? "open" : "closed"}
+          onClose={() => setSessionSearchOpen(false)}
+          onSelectSession={(sessionId) => {
+            setSessionSearchOpen(false);
+            onSelectThread(sessionId);
+          }}
+          open={sessionSearchOpen}
+          users={runtimeSessionUsers}
+        />
       </aside>
     </>
   );

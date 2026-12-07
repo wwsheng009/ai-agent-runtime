@@ -276,8 +276,9 @@ func ParseSpec(raw string) (*Spec, error) {
 
 // TokenEnv returns the environment variable the bearer token is read from.
 //
-// It is a constant rather than a spec field because a token must never travel on
-// a command line: it would land in the shell history and in the process list.
+// It is a constant rather than a spec field so the compact remote spec never
+// embeds a credential in shell history or the process list. The chat CLI has a
+// separate, explicit one-shot --remote-token override for workflows that need it.
 func (s *Spec) TokenEnv() string { return "AICLI_REMOTE_TOKEN" }
 
 // TargetName is the display name used in descriptions and audit records.
@@ -302,10 +303,10 @@ func (s *Spec) TargetName() string {
 // Expand turns a spec into the same Expanded shape the YAML declaration produces,
 // so the downstream MCP config merge works unchanged.
 //
-// The generated target uses a tool prefix derived from the host name. That prefix
-// is not cosmetic: tools.Manager visits MCP tools before local ones and only the
-// read family (ls/glob/grep/view) is locally protected, so an unprefixed remote
-// `write` would shadow the local one.
+// The generated target deliberately does not invent a server-side tool prefix.
+// The client-side tools.Manager owns the callable namespace and qualifies remote
+// names against local tools and other MCP servers after discovery, so an
+// unprefixed remote `write` remains callable without any server configuration.
 //
 // `#depth` becomes the target's PROFILE, which is the one place it can honestly
 // mean something:
@@ -323,13 +324,11 @@ func (s *Spec) Expand() (*Expanded, error) {
 		return nil, fmt.Errorf("remote spec is nil")
 	}
 	name := s.TargetName()
-	prefix := "remote_" + name
 
 	target := Target{
 		Transport: s.Transport,
 		Remote: RemoteConfig{
 			Workspace:        s.Workspace,
-			ToolPrefix:       prefix,
 			DescriptionStyle: "explicit",
 		},
 	}
@@ -340,6 +339,12 @@ func (s *Spec) Expand() (*Expanded, error) {
 	switch s.Transport {
 	case TransportHTTP:
 		listen := s.listenAddress()
+		if parsed, err := url.Parse(s.URL); err == nil && strings.EqualFold(parsed.Scheme, "https") {
+			// `httpURL` preserves an absolute endpoint, so carry the scheme into
+			// the target rather than reducing https:// to host:port and silently
+			// downgrading the resulting MCP connection to HTTP.
+			listen = "https://" + listen
+		}
 		target.Remote.Listen = listen
 		target.Remote.TokenEnv = s.TokenEnv()
 	case TransportSSHStdio:

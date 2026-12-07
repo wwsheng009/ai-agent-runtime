@@ -22,10 +22,9 @@ import type {
 } from "@/types/runtime";
 import { cn } from "@/lib/utils";
 
-import {
-  TeamProfileEditor,
-  type TeamProfileEditorProps,
-} from "./team-profile-editor";
+import { TeamProfileDetailSummary } from "./team-profile-detail-summary";
+import type { TeamProfileEditorProps } from "./team-profile-editor";
+import { TeamProfilesEditorDialog } from "./team-profiles-editor-dialog";
 import {
   TeamProfileVersionHistory,
   TeamProfilesCatalog,
@@ -92,7 +91,7 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
   }, [refreshCatalog]);
 
   useEffect(() => {
-    if (editorMode !== "existing" || !selectedProfileId) {
+    if (!selectedProfileId) {
       setDetails(null);
       setIsLoadingDetails(false);
       return;
@@ -137,7 +136,7 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
       });
 
     return () => controller.abort();
-  }, [editorMode, selectedProfileId, t]);
+  }, [selectedProfileId, t]);
 
   useEffect(
     () => () => {
@@ -221,7 +220,22 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
     clearVersionInspection();
     setSelectedProfileId(profileId);
     setDetails(null);
+    // 选中只做「看」；进入编辑是用户显式的第二步（openEditor）。
+    setEditorMode(null);
+    setError(null);
+    setStatusMessage(null);
+  }
+
+  function openEditor() {
+    if (!details) return;
+    clearVersionInspection();
+    setError(null);
+    setStatusMessage(null);
     setEditorMode("existing");
+  }
+
+  function closeEditor() {
+    setEditorMode(null);
     setError(null);
     setStatusMessage(null);
   }
@@ -236,13 +250,16 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
     setStatusMessage(null);
   }
 
-  function applyProfileResponse(response: {
-    profile: RuntimeTeamProfile;
-    version: RuntimeTeamProfileVersion;
-  }) {
+  function applyProfileResponse(
+    response: {
+      profile: RuntimeTeamProfile;
+      version: RuntimeTeamProfileVersion;
+    },
+    options?: { closeEditor?: boolean },
+  ) {
     clearVersionInspection();
     setSelectedProfileId(response.profile.id);
-    setEditorMode("existing");
+    setEditorMode(options?.closeEditor ? null : "existing");
     setDetails((current) => {
       const previousVersions =
         current?.profile.id === response.profile.id ? current.versions : [];
@@ -289,7 +306,7 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
       if (!response) {
         throw new Error(t("panels.teamsPanels.profiles.noProfileSelected"));
       }
-      applyProfileResponse(response);
+      applyProfileResponse(response, { closeEditor: editorMode === "new" });
       setStatusMessage(t("panels.teamsPanels.profiles.saveSucceeded"));
       await refreshCatalog();
     } catch (saveError) {
@@ -467,14 +484,13 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
             <div className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-4 text-sm text-muted-foreground">
               {t("panels.teamsPanels.profiles.loadingDetails")}
             </div>
-          ) : editorProps ? (
-            <TeamProfileEditor
-              key={
-                editorMode === "new"
-                  ? "new"
-                  : (details?.profile.id ?? selectedProfileId ?? "profile")
-              }
-              {...editorProps}
+          ) : details ? (
+            <TeamProfileDetailSummary
+              canEdit={!isBusy}
+              details={details}
+              isBusy={isBusy}
+              translate={(key) => String(t(key as never))}
+              onEdit={openEditor}
             />
           ) : (
             <TeamProfilesEmptyState />
@@ -482,7 +498,7 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
         </div>
       </div>
 
-      {details && editorMode === "existing" ? (
+      {details && !isLoadingDetails ? (
         <TeamProfileVersionHistory
           details={details}
           isLoadingVersion={isLoadingVersion}
@@ -491,6 +507,15 @@ export function TeamProfilesPanel({ className }: TeamProfilesPanelProps) {
           selectedVersion={selectedVersion}
           selectedVersionDetails={selectedVersionDetails}
           versionError={versionError}
+        />
+      ) : null}
+
+      {editorProps ? (
+        <TeamProfilesEditorDialog
+          editorProps={editorProps}
+          isNew={editorMode === "new"}
+          profileKey={details?.profile.id ?? selectedProfileId ?? "profile"}
+          onClose={closeEditor}
         />
       ) : null}
     </section>

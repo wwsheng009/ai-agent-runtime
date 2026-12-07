@@ -16,7 +16,7 @@ type WorkspaceSidebarSectionProps = Pick<
   | "onDeleteRuntimeSession"
   | "onForkRuntimeSession"
   | "onMoveRuntimeSession"
-  | "onRefreshRuntimeTeams"
+  | "onRefreshRuntimeRuns"
   | "onRefreshRuntimeSessions"
   | "onRemoveWorkspaceDirectory"
   | "onRenameRuntimeSession"
@@ -31,11 +31,10 @@ type WorkspaceSidebarSectionProps = Pick<
   | "runtimeSessionsLoading"
   | "runtimeSessionsRefreshing"
   | "runtimeSessionsSummary"
-  | "runtimeTeamSummaries"
-  | "runtimeTeams"
-  | "runtimeTeamsError"
-  | "runtimeTeamsLoading"
-  | "runtimeTeamsRefreshing"
+  | "runtimeRuns"
+  | "runtimeRunsError"
+  | "runtimeRunsLoading"
+  | "runtimeRunsRefreshing"
   | "selectedRuntimeSessionUserId"
   | "selectedThread"
   | "threads"
@@ -60,7 +59,7 @@ export function WorkspaceSidebarSection({
   onDeleteRuntimeSession,
   onForkRuntimeSession,
   onMoveRuntimeSession,
-  onRefreshRuntimeTeams,
+  onRefreshRuntimeRuns,
   onRefreshRuntimeSessions,
   onRemoveWorkspaceDirectory,
   onRenameRuntimeSession,
@@ -75,11 +74,10 @@ export function WorkspaceSidebarSection({
   runtimeSessionsLoading,
   runtimeSessionsRefreshing,
   runtimeSessionsSummary,
-  runtimeTeamSummaries,
-  runtimeTeams,
-  runtimeTeamsError,
-  runtimeTeamsLoading,
-  runtimeTeamsRefreshing,
+  runtimeRuns,
+  runtimeRunsError,
+  runtimeRunsLoading,
+  runtimeRunsRefreshing,
   selectedRuntimeSessionUserId,
   selectedThread,
   threads,
@@ -105,11 +103,10 @@ export function WorkspaceSidebarSection({
         setMobileSidebarOpen(false);
         openSettings("workspace");
       }}
-      runtimeTeams={runtimeTeams}
-      runtimeTeamsError={runtimeTeamsError}
-      runtimeTeamsLoading={runtimeTeamsLoading}
-      runtimeTeamsRefreshing={runtimeTeamsRefreshing}
-      runtimeTeamSummaries={runtimeTeamSummaries}
+      runtimeRuns={runtimeRuns}
+      runtimeRunsError={runtimeRunsError}
+      runtimeRunsLoading={runtimeRunsLoading}
+      runtimeRunsRefreshing={runtimeRunsRefreshing}
       runtimeSessionsError={runtimeSessionsError}
       runtimeSessions={runtimeSessions}
       runtimeSessionsLoading={runtimeSessionsLoading}
@@ -117,7 +114,7 @@ export function WorkspaceSidebarSection({
       runtimeSessionsSummary={runtimeSessionsSummary}
       runtimeSessionUsers={runtimeSessionUsers}
       selectedRuntimeSessionUserId={selectedRuntimeSessionUserId}
-      onRefreshRuntimeTeams={onRefreshRuntimeTeams}
+      onRefreshRuntimeRuns={onRefreshRuntimeRuns}
       onRefreshRuntimeSessions={onRefreshRuntimeSessions}
       workspaceDirectories={workspaceDirectories}
       workspaceDirectoriesError={workspaceDirectoriesError}

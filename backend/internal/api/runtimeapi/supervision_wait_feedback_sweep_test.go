@@ -120,15 +120,14 @@ func TestAPIWaitFeedbackSweepRecoversStaleClaims(t *testing.T) {
 	handler.supervisionWakeMu.Unlock()
 	require.NotNil(t, handler.supervisionWake.Admission)
 
-	claim, won, err := handler.getSupervisionStore().ClaimResume(ctx, supervision.ResumeClaim{
-		ClaimKey:        "api-sweep-stale-claim",
-		RootScopeID:     apiProgressCheckParentSession,
-		ParentSessionID: apiProgressCheckParentSession,
-		ParentTurnID:    "turn-api-sweep-claim",
-		ParentEpisodeID: "ep-api-sweep-claim",
-		SettlementID:    "settlement-api-sweep-claim",
-		ClaimedAt:       time.Now().UTC().Add(-10 * time.Minute),
-	})
+	parkAPIWaitFeedbackSuspension(t, handler, "turn-api-sweep-claim")
+	batches := handler.getSubagentBatchStore()
+	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	won, err := projection.ClaimParkedTurnResume(
+		ctx, apiProgressCheckParentSession, "turn-api-sweep-claim",
+		"api-sweep-stale-claim", time.Now().UTC().Add(-10*time.Minute),
+	)
 	require.NoError(t, err)
 	require.True(t, won)
 
@@ -147,12 +146,10 @@ func TestAPIWaitFeedbackSweepRecoversStaleClaims(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, scheduled, "claim maintenance alone must not schedule a feedback wake")
 
-	stored, err := handler.getSupervisionStore().GetResumeClaim(ctx, claim.ClaimKey)
+	state, found, err := projection.GetParkedTurnState(ctx, apiProgressCheckParentSession, "turn-api-sweep-claim")
 	require.NoError(t, err)
-	require.NotNil(t, stored)
-	require.Equal(t, supervision.ResumeClaimStateSubmitted, stored.State)
-	require.Equal(t, "turn-api-sweep-claim", stored.ModelTurnID)
-	require.Equal(t, supervision.ResumeClaimRecoverySubmitted, stored.RecoveryOutcome)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
 }
 
 // TestAPIWaitFeedbackSweepDefersToPendingWake mirrors the pending-wake gate: a

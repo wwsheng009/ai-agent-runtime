@@ -1,5 +1,7 @@
 import type {
   RuntimeCreateTeamDefinitionRequest,
+  RuntimeCreateTeamMemberBindingRequest,
+  RuntimeDeleteTeamMemberBindingResponse,
   RuntimePublishTeamDefinitionRequest,
   RuntimeTeamDefinitionArchiveResponse,
   RuntimeTeamDefinitionPublishResponse,
@@ -7,8 +9,11 @@ import type {
   RuntimeTeamDefinitionValidationResponse,
   RuntimeTeamDefinitionVersionResponse,
   RuntimeTeamDefinitionsResponse,
+  RuntimeTeamMemberBindingResponse,
+  RuntimeTeamMemberBindingsResponse,
   RuntimeTeamProductListQuery,
   RuntimeUpdateTeamDefinitionRequest,
+  RuntimeUpdateTeamMemberBindingRequest,
   RuntimeValidateTeamDefinitionRequest,
 } from "@/types/runtime";
 
@@ -34,6 +39,87 @@ export async function listRuntimeTeamDefinitions(
     {
       headers: { Accept: "application/json" },
       signal: query.signal,
+    },
+  );
+}
+
+export async function listRuntimeTeamMemberBindings(
+  query: RuntimeTeamProductListQuery & { profile_key?: string } = {},
+): Promise<RuntimeTeamMemberBindingsResponse> {
+  return fetchRuntimeJson<RuntimeTeamMemberBindingsResponse>(
+    buildRuntimeUrlWithQuery("/api/runtime/team-member-bindings", {
+      limit: query.limit,
+      profile_key: query.profile_key,
+    }),
+    {
+      headers: { Accept: "application/json" },
+      signal: query.signal,
+    },
+  );
+}
+
+export async function createRuntimeTeamMemberBinding(
+  request: RuntimeCreateTeamMemberBindingRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<RuntimeTeamMemberBindingResponse> {
+  return fetchRuntimeJson<RuntimeTeamMemberBindingResponse>(
+    buildRuntimeUrl("/api/runtime/team-member-bindings"),
+    {
+      method: "POST",
+      headers: jsonMutationHeaders,
+      body: JSON.stringify(request),
+      signal: options.signal,
+    },
+  );
+}
+
+export async function updateRuntimeTeamMemberBinding(
+  bindingId: string,
+  request: RuntimeUpdateTeamMemberBindingRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<RuntimeTeamMemberBindingResponse> {
+  return fetchRuntimeJson<RuntimeTeamMemberBindingResponse>(
+    buildRuntimeUrl(
+      `/api/runtime/team-member-bindings/${encodeURIComponent(bindingId)}`,
+    ),
+    {
+      method: "PATCH",
+      headers: jsonMutationHeaders,
+      body: JSON.stringify(request),
+      signal: options.signal,
+    },
+  );
+}
+
+export async function getRuntimeTeamMemberBinding(
+  bindingId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<RuntimeTeamMemberBindingResponse> {
+  return fetchRuntimeJson<RuntimeTeamMemberBindingResponse>(
+    buildRuntimeUrl(
+      `/api/runtime/team-member-bindings/${encodeURIComponent(bindingId)}`,
+    ),
+    {
+      headers: { Accept: "application/json" },
+      signal: options.signal,
+    },
+  );
+}
+
+export async function deleteRuntimeTeamMemberBinding(
+  bindingId: string,
+  expectedVersion: number,
+  options: { signal?: AbortSignal } = {},
+): Promise<RuntimeDeleteTeamMemberBindingResponse> {
+  return fetchRuntimeJson<RuntimeDeleteTeamMemberBindingResponse>(
+    buildRuntimeUrlWithQuery(
+      `/api/runtime/team-member-bindings/${encodeURIComponent(bindingId)}`,
+      { expected_version: expectedVersion },
+    ),
+    {
+      method: "DELETE",
+      headers: jsonMutationHeaders,
+      signal: options.signal,
     },
   );
 }

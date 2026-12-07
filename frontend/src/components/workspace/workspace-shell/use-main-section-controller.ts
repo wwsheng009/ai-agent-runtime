@@ -4,6 +4,7 @@
 // 后台任务、子代理目录、文件预览与 `/` 命令面的接线，仅搬迁不改语义。
 
 import { useCallback, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { agentDisplayName } from "@/components/workspace/session-agents-panel-shared";
 import { type SubagentSessionTarget } from "@/components/workspace/trajectory/subagent-session-target";
@@ -20,8 +21,10 @@ import { useRuntimeProfileCatalog } from "@/hooks/workspace/composer/use-runtime
 import { useSessionAgents } from "@/hooks/use-session-agents";
 import { useParkedTurnView } from "@/hooks/workspace/use-parked-turns";
 import { imageSubmitNoticeBanner } from "@/hooks/workspace/agent-chat-turn/image-prompt-turn";
+import { useComposerTeamDirectory } from "@/hooks/workspace/composer/use-composer-team-directory";
 
 import { type WorkspaceMainSectionProps } from "./main-section-props";
+import type { RuntimeAvailableTeam } from "@/types/runtime";
 
 export function useWorkspaceMainSectionController(
   props: WorkspaceMainSectionProps,
@@ -46,6 +49,7 @@ export function useWorkspaceMainSectionController(
     workspaceDirectoriesError,
     workspaceDirectoriesLoading,
   } = props;
+  const location = useLocation();
 
   // P0：`@` 引用候选 = 工作区文件（fs/roots 解析作用域 + fs/list 首屏小批量）+ 线程交付物兜底。
   // 菜单查询串只在 useComposerMenu 内部持有，这里通过 onMenuStateChange 回调同步出来。
@@ -68,6 +72,32 @@ export function useWorkspaceMainSectionController(
     },
     [],
   );
+  const [selectedTeamSelection, setSelectedTeamSelection] = useState<{
+    selectionKey: string;
+    team: RuntimeAvailableTeam;
+  } | null>(null);
+  // Draft threads share the sentinel id "new"; scope their choice to the
+  // router history entry so a later new-chat navigation cannot revive it.
+  const teamSelectionKey = isNewThread
+    ? `draft:${location.key}`
+    : `thread:${selectedThread.id}`;
+  const selectedTeam =
+    selectedTeamSelection?.selectionKey === teamSelectionKey
+      ? selectedTeamSelection.team
+      : null;
+  const setSelectedTeam = useCallback(
+    (team: RuntimeAvailableTeam | null) => {
+      setSelectedTeamSelection(
+        team ? { selectionKey: teamSelectionKey, team } : null,
+      );
+    },
+    [teamSelectionKey],
+  );
+  const teamDirectory = useComposerTeamDirectory(
+    composerMenuState.open &&
+      (composerMenuState.mode === "references" ||
+        composerMenuState.mode === "all"),
+  );
   const fileReferences = useComposerFileReferences({
     sessionId: selectedThread.sessionId,
     query: composerMenuState.query,
@@ -85,6 +115,7 @@ export function useWorkspaceMainSectionController(
   const composerReferenceGroups = useComposerReferenceGroups(
     fileReferences.group,
     selectedThread.artifacts,
+    teamDirectory.group,
   );
   // 文本类 skill 的 `$` 提及候选（与 `/skill` 弹窗同源的运行时技能目录）。
   const composerSkillGroups = useComposerSkillGroups(
@@ -152,13 +183,30 @@ export function useWorkspaceMainSectionController(
   // P2-1A：工具行文件路径的运行时预览（fs/read-file，只读）；未命中关联产物时兜底。
   const filePreview = useFilePreview({ sessionId: selectedThread.sessionId });
 
+  const handleSubmit = useCallback(
+    (options?: Parameters<typeof onSubmit>[0]) => {
+      if (!selectedTeam) {
+        return onSubmit(options);
+      }
+      return onSubmit({
+        ...(options ?? {}),
+        teamRef: {
+          definition_id: selectedTeam.definition_id,
+          blueprint_key: selectedTeam.blueprint_key,
+          version: selectedTeam.version,
+        },
+      });
+    },
+    [onSubmit, selectedTeam],
+  );
+
   // P2-7：composer `/` 命令面（清单 / `/model` 候选与弹窗 / 执行器 / 回执文案）；`/export`、
   // `/rename`、`/model` 复用轨迹导出、侧栏重命名与常驻座位选择器的同一实现，`/feedback`
   // 写本地日志（log-only）。目录未就绪时菜单无候选、弹窗如实显示空/失败态，不伪造模型名。
   // P2：`/skill` 回合化（构造器已抽到 composer-skill-turn.ts，行数门禁）。
   const handleRunSkillTurn = useMemo(
-    () => createComposerSkillTurnRunner(onSubmit),
-    [onSubmit],
+    () => createComposerSkillTurnRunner(handleSubmit),
+    [handleSubmit],
   );
 
   // Batch 12：`/profile` 运行时目录（宿主数据源，一次拉取）+ 切换动作（单一处理器：
@@ -187,7 +235,6 @@ export function useWorkspaceMainSectionController(
   const dismissComposerNotice = imageSubmitFeedback?.notice
     ? imageSubmitFeedback.dismissNotice
     : composerCommandSurface.onDismissCommandResult;
-
   // P2-1B：中部视图页签（对话 / 技能 / 轨迹）；技能与轨迹页签不承载输入框，只有对话面保留 composer。
   const skillsSurfaceVisible = !isNewThread && viewMode === "skills";
   const chatSurfaceVisible =
@@ -207,6 +254,7 @@ export function useWorkspaceMainSectionController(
     dismissComposerNotice,
     filePreview,
     handleComposerMenuStateChange,
+    handleSubmit,
     handleProfileSwitch,
     jobs,
     jobsPanelOpen,
@@ -218,6 +266,8 @@ export function useWorkspaceMainSectionController(
     setAgentsPanelOpen,
     setJobsPanelOpen,
     skillsSurfaceVisible,
+    selectedTeam,
+    setSelectedTeam,
     workspaceSelection,
   };
 }

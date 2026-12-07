@@ -14,8 +14,8 @@ func TestRemoteOnlyManagerExposesOnlyRemoteTools(t *testing.T) {
 	m := NewRemoteOnlyManager(newShadowManager("wsl", "remote_wsl__view"))
 
 	names := listingNames(m)
-	require.Equal(t, []string{"remote_wsl__view"}, names,
-		"only the remote tool may appear; no local view/write/shell/ls")
+	require.Equal(t, []string{"mcp__wsl__remote_wsl__view"}, names,
+		"only the remote tool may appear, under the client-owned server namespace")
 }
 
 // TestRemoteOnlyManagerHasNoLocalFallback proves the local-file hazard is gone by
@@ -25,7 +25,7 @@ func TestRemoteOnlyManagerHasNoLocalFallback(t *testing.T) {
 	m := NewRemoteOnlyManager(newShadowManager("wsl", "write"))
 
 	names := listingNames(m)
-	require.Equal(t, []string{"write"}, names)
+	require.Equal(t, []string{"mcp__wsl__write"}, names)
 
 	desc := m.ListTools()[0]
 	require.Equal(t, "wsl", desc.Metadata["mcp_name"],

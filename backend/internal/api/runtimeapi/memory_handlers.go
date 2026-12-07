@@ -58,6 +58,7 @@ type memoryStatusResponse struct {
 	OldestPendingDigestAgeSeconds int64                       `json:"oldest_pending_digest_age_seconds,omitempty"`
 	PendingDigestSessions         int                         `json:"pending_digest_sessions,omitempty"`
 	PendingDigestBacklogBatches   int                         `json:"pending_digest_backlog_batches,omitempty"`
+	RollupPendingDigests          int                         `json:"rollup_pending_digests,omitempty"`
 	RecoveredDigestSessions       int64                       `json:"recovered_digest_sessions,omitempty"`
 	Fallback                      bool                        `json:"fallback"`
 	FallbackReason                string                      `json:"fallback_reason,omitempty"`
@@ -69,6 +70,7 @@ type memoryStatusResponse struct {
 	DeadLetterJobs                int                         `json:"dead_letter_jobs,omitempty"`
 	MissingDeadlineJobs           int                         `json:"missing_deadline_jobs,omitempty"`
 	LastExtractionAt              string                      `json:"last_extraction_at,omitempty"`
+	ExtractionJobsTotal           int                         `json:"extraction_jobs_total,omitempty"`
 	LastMaintenanceAt             string                      `json:"last_maintenance_at,omitempty"`
 	LastSkipReason                string                      `json:"last_skip_reason,omitempty"`
 	LastMaintenanceStage          string                      `json:"last_maintenance_stage,omitempty"`
@@ -354,6 +356,7 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		OldestPendingDigestAgeSeconds: report.OldestPendingDigestAgeSeconds,
 		PendingDigestSessions:         report.PendingDigestSessions,
 		PendingDigestBacklogBatches:   report.PendingDigestBacklogBatches,
+		RollupPendingDigests:          report.RollupPendingDigests,
 		RecoveredDigestSessions:       report.RecoveredDigestSessions,
 		SearchBackend:                 report.SearchBackend,
 		ExtractionJobCounts:           report.ExtractionJobCounts,
@@ -363,6 +366,7 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		DeadLetterJobs:                report.DeadLetterJobs,
 		MissingDeadlineJobs:           report.MissingDeadlineJobs,
 		LastExtractionAt:              report.LastExtractionAt,
+		ExtractionJobsTotal:           report.ExtractionJobsTotal,
 		ExtractionJobs:                report.ExtractionJobs,
 		Fallback:                      report.Fallback, FallbackReason: report.FallbackReason,
 	}

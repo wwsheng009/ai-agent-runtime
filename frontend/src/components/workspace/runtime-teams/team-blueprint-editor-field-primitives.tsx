@@ -194,6 +194,7 @@ export function JsonField({
 }
 
 export function ReferenceKeyField({
+  createAction,
   disabled,
   error,
   id,
@@ -204,6 +205,12 @@ export function ReferenceKeyField({
   unknownLabel,
   value,
 }: {
+  /** 下拉下方的「+ 新建」入口：缺失时表示该引用不支持就地新建。 */
+  createAction?: {
+    disabled?: boolean;
+    label: string;
+    onClick: () => void;
+  };
   disabled: boolean;
   error?: string;
   id: string;
@@ -257,6 +264,16 @@ export function ReferenceKeyField({
         value={value}
         onChange={onChange}
       />
+      {createAction ? (
+        <button
+          className="mt-1.5 inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-xs text-muted-foreground transition hover:bg-surface-soft hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+          disabled={disabled || createAction.disabled}
+          type="button"
+          onClick={createAction.onClick}
+        >
+          {createAction.label}
+        </button>
+      ) : null}
     </Field>
   );
 }

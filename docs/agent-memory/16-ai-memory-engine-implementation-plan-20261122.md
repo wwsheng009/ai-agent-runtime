@@ -2,13 +2,14 @@
 
 > 依据：[15-ai-memory-engine-design-gap-audit-20261122.md](./15-ai-memory-engine-design-gap-audit-20261122.md)（以下简称 `15`）与 [AI_Agent_Memory_Engine_Design.md](./references/AI_Agent_Memory_Engine_Design.md) v1.0。
 >
-> 定位：`15` 是缺口规格和验收口径；本文件是施工计划，只回答“按什么顺序改、改哪些文件、每步如何测试、何时可以关闭门禁”。
+> 定位：`15` 是历史缺口规格和验收口径；本文件曾是该缺口的施工计划，只回答“按什么顺序改、改哪些文件、每步如何测试、何时可以关闭门禁”。2026-11-29 起转为历史技术细节，当前计划以 `29` 为准。
 >
 > 执行原则：**不再重复审计 `15` 已确认的缺口，不再以计划、分析或子任务状态替代代码和测试证据。** 每个工作包必须落到代码、迁移、测试或可复现的运维证据。
 >
 > 执行更新（2026-11-23）：G1-0 的 FTS5 阻断已通过 `ncruces/go-sqlite3/ext/fts5` + `sqlite3.AutoExtension` 解决；`memory_entries_fts`、BM25 搜索、HTTP/CLI/tool 统一路径、pinned/manual + FTS top-K 注入候选已落地。`win7compat` 仍保留 LIKE fallback。G1 剩余评测/性能证据，G0-5 backlog 尚未关闭。
 >
 > **2026-11-26 状态回填**：本文件的 G0–G5 checklist 保留为历史施工模板，未勾选项不等于当前未实现。当前工作区已落地 G3 versions/rollback/as-of、G3.5 Core/rebuild/budget/usage、G4 Episode/Patch/Dreaming/review/rollback、G5 entity/trust/feedback/RRF、schema v34、lazy workspace maintenance、scheduled consolidation 与 durable recall/usage turn identity；v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`，25/25）。真实库已备份并完成 dry-run，但尚未 apply/repair；固定质量 corpus/cost/latency/CI 仍未关闭。当前状态以 `25-current-memory-status-20261126.md` 与 `26-g0-real-db-backup-dryrun-20261126.md` 为准。
+> **2026-11-29 文档治理**：本文件转为**历史缺口施工模板与技术细节**，不再定义当前计划、顺序或门禁。当前唯一实施计划见 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md)；缺口登记已收敛到 `29` §4，当前状态仍以 `25` 为准。
 
 ## 0. 实施口径
 

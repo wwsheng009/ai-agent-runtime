@@ -7,6 +7,7 @@ import {
   menu,
   press,
   renderComposer,
+  TEAM_GROUPS,
   textarea,
   typeText,
 } from "./message-composer-menu-test-support";
@@ -126,6 +127,65 @@ describe("MessageComposer trigger menu", () => {
     ).not.toBeNull();
     press("Escape");
     expect(menu()).toBeNull();
+  });
+
+  it("selects a published team reference without leaving an ambiguous @ token", () => {
+    const onTeamSelect = vi.fn();
+    renderComposer({
+      onTeamSelect,
+      referenceGroups: TEAM_GROUPS,
+    });
+    typeText("@审");
+
+    press("Enter");
+
+    expect(onTeamSelect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        definition_id: "definition-review",
+        blueprint_key: "review-team",
+        version: 3,
+      }),
+    );
+    expect(textarea().value).toBe("");
+  });
+
+  it("removes a team token in the middle of text without doubling spaces", () => {
+    const onTeamSelect = vi.fn();
+    renderComposer({
+      onTeamSelect,
+      referenceGroups: TEAM_GROUPS,
+    });
+    const input = textarea();
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+    act(() => {
+      setter?.call(input, "before @审 after");
+      input.setSelectionRange(9, 9);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    press("Enter");
+
+    expect(onTeamSelect).toHaveBeenCalledTimes(1);
+    expect(textarea().value).toBe("before after");
+  });
+
+  it("shows the selected team and exposes a clear action", () => {
+    const onTeamSelect = vi.fn();
+    const selectedTeam = TEAM_GROUPS[0].items[0].team!;
+    renderComposer({ onTeamSelect, selectedTeam });
+
+    const reference = container.querySelector(
+      "[data-composer-team-reference]",
+    );
+    expect(reference?.textContent).toContain("review-team");
+    act(() => {
+      (reference?.querySelector("button") as HTMLButtonElement).click();
+    });
+
+    expect(onTeamSelect).toHaveBeenCalledWith(null);
   });
 
   it("selects a workspace from + without changing the draft and closes the menu", () => {

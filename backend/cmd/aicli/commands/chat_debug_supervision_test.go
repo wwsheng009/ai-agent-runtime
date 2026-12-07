@@ -197,22 +197,10 @@ func TestChatDebugSupervisionListShowsWakeBudget(t *testing.T) {
 func TestChatDebugSupervisionMetricsShowsResumeAdmission(t *testing.T) {
 	host := newLocalSupervisionTestHost(t)
 	session := newChatDebugSupervisionSession(host, "parent-session")
-	ctx := context.Background()
-
-	_, won, err := host.Supervision.Store.ClaimResume(ctx, supervision.ResumeClaim{
-		ClaimKey:        "debug-metrics-claim",
-		RootScopeID:     "parent-session",
-		ParentSessionID: "parent-session",
-		ParentTurnID:    "turn-debug-metrics",
-		ParentEpisodeID: "ep-debug-metrics",
-		SettlementID:    "settlement-debug-metrics",
-	})
-	require.NoError(t, err)
-	require.True(t, won)
 
 	text, err := handleChatDebugSupervisionCommand(session, "supervision metrics")
 	require.NoError(t, err)
-	require.Contains(t, text, "resume_admission claimed=1")
+	require.Contains(t, text, "resume_admission claimed=0")
 	require.Contains(t, text, "submitted=0 recovered=0")
 	require.Contains(t, text, "cancel total=0")
 	require.Contains(t, text, "report_latency")

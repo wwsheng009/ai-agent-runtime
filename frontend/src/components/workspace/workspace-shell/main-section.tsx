@@ -68,7 +68,6 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
     onSelectBacktrackNavigationMessage,
     onSelectWorkspaceDirectory,
     onStopResponding,
-    onSubmit,
     onToggleRightRail,
     openSettings,
     pendingInteraction,
@@ -118,6 +117,7 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
     dismissComposerNotice,
     filePreview,
     handleComposerMenuStateChange,
+    handleSubmit,
     handleProfileSwitch,
     jobs,
     jobsPanelOpen,
@@ -128,6 +128,8 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
     setAgentTranscriptTarget,
     setAgentsPanelOpen,
     setJobsPanelOpen,
+    selectedTeam,
+    setSelectedTeam,
     skillsSurfaceVisible,
     workspaceSelection,
   } = useWorkspaceMainSectionController(props);
@@ -401,7 +403,9 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
                     onDismissCommandResult={dismissComposerNotice}
                     onDraftChange={onDraftChange}
                     onStop={onStopResponding}
-                    onSubmit={onSubmit}
+                    onSubmit={handleSubmit}
+                    onTeamSelect={setSelectedTeam}
+                    selectedTeam={selectedTeam}
                   />
                 </div>
               </>

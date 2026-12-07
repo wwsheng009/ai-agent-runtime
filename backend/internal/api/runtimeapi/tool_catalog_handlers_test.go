@@ -109,11 +109,14 @@ func TestListBuiltinToolCatalog_AliasesRideWithCanonical(t *testing.T) {
 	require.True(t, ok, "注册表必须有 grep")
 	require.Empty(t, grep.Aliases, "rg 是 shell 命令；grep 不应再声明该别名")
 
-	// essential 是控制面语义（取代 policy 的硬编码名单），必须如实投影。
-	teamSpawn, ok := byName["team_spawn"]
-	require.True(t, ok, "注册表必须有 team_spawn")
-	require.True(t, teamSpawn.Essential, "控制面工具必须标 essential")
-	require.True(t, teamSpawn.Delegation)
+	// Team Run 是唯一的产品入口；它必须出现在编排面，且不能被当作
+	// subagent 委派工具，否则 max-depth 子会话会失去这个唯一的团队入口。
+	teamRunCreate, ok := byName["team_run_create"]
+	require.True(t, ok, "注册表必须有 team_run_create")
+	require.Equal(t, "orchestration", teamRunCreate.Group)
+	require.False(t, teamRunCreate.Delegation)
+	_, ok = byName["team_spawn"]
+	require.False(t, ok, "team_spawn 必须从注册表删除")
 }
 
 // TestListBuiltinToolCatalog_GroupCountsComeFromSameEntries 钉住分组账本同源：

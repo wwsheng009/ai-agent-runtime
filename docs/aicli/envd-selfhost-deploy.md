@@ -251,7 +251,7 @@ remoteTargets:
       binary: C:\tools\aicli-remote-tools.exe
       workspace: /home/n9e
       profile: ops
-      toolPrefix: remote_10-0-0-9
+      # toolPrefix: remote_10-0-0-9  # 可选，仅影响服务端原始工具名
       tokenEnv: AICLI_ENVD_TOKEN
       callTimeout: 30m
       shell:
@@ -269,7 +269,9 @@ remoteTargets:
         caFile: C:\tools\envd-ca.crt
 ```
 
-- 工具名前缀：`<toolPrefix或remote_<host>>__<tool>`，例如 `remote_10-0-0-9__view`。
+- 服务端可选工具名前缀：`<toolPrefix>__<tool>`；aicli 客户端会把发现到的
+  远程工具投影为 `mcp__<server>__<raw_tool>`，因此不需要按 host 自动生成或
+  配置唯一的 `toolPrefix`。
 - 每个工具调用的默认上限是 **10 分钟**；长任务用 `?call_timeout=30m` 或 `remote.callTimeout` 覆盖。
 - `write` 单次内容硬上限 **1 MiB**（argv 限制）；更大文件请分片或走 `shell`。
 - `SendInput` / `SendSignal` / `UpdatePty` 是 unary RPC，HTTP/1.1 也可用；TLS 只用于加密与 HTTP/2。

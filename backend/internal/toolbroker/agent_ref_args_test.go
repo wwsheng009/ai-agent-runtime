@@ -161,39 +161,3 @@ func TestBroker_Execute_SpawnAgentGeneratesIDForNullID(t *testing.T) {
 // placeholder team ids fail closed, while the optional/generated per-entity ids
 // (teammate id, teammate session_id, task id) are dropped so the runtime creates
 // real ones instead of entities named "<nil>".
-func TestBroker_Execute_SpawnTeamNormalizesPlaceholderIDs(t *testing.T) {
-	store := newTeamStore(t)
-	broker := &Broker{TeamStore: store}
-
-	if _, _, err := broker.Execute(context.Background(), "parent-session", ToolTeamSpawn, map[string]interface{}{
-		"team_id": "<nil>",
-		"tasks":   []interface{}{map[string]interface{}{"goal": "do the work"}},
-	}); err == nil || !strings.Contains(err.Error(), "placeholder") {
-		t.Fatalf("a placeholder team_id must fail closed, got %v", err)
-	}
-
-	raw, _, err := broker.Execute(context.Background(), "parent-session", ToolTeamSpawn, map[string]interface{}{
-		"auto_start": false,
-		"teammates": []interface{}{
-			map[string]interface{}{"id": "<nil>", "session_id": "null", "name": "planner"},
-		},
-		"tasks": []interface{}{
-			map[string]interface{}{"id": " <nil> ", "title": "draft plan", "goal": "create task plan"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("optional placeholder ids must be dropped, not fail the call: %v", err)
-	}
-	result, ok := raw.(SpawnTeamResult)
-	if !ok {
-		t.Fatalf("unexpected team_spawn result: %#v", raw)
-	}
-	if len(result.TeammateIDs) != 1 || len(result.TaskIDs) != 1 {
-		t.Fatalf("expected one teammate and one task, got %#v", result)
-	}
-	for _, id := range append(append([]string(nil), result.TeammateIDs...), result.TaskIDs...) {
-		if strings.TrimSpace(id) == "" || isRenderedPlaceholderReference(id) {
-			t.Fatalf("placeholder ids must be regenerated, got %q", id)
-		}
-	}
-}

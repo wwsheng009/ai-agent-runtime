@@ -312,7 +312,7 @@ func chatSlashCommandCatalog() []chatSlashCommandSpec {
 		{
 			Name:        "/timeline",
 			Usage:       "/timeline [team|active] [limit] [filter=<text>]",
-			Summary:     "显示指定或 active team 协作事件；Team 对话工作流：先用 team_spawn 创建，再用 team_wait 按 next_cursor 续接观察；team_task_*、team_send、team_mailbox 仅在 active Team 中可用",
+			Summary:     "显示指定或 active Team Run 协作事件；对话工作流：先 team_run_create 建草稿、team_run_start 启动，再用 team_wait 按 next_cursor 续接观察；team_task_*、team_send、team_mailbox 仅在 active Team 中可用",
 			Group:       string(chatSlashCommandGroupSession),
 			AcceptsArgs: true,
 			Args: []chatSlashCommandArgSpec{
@@ -935,7 +935,9 @@ func chatTeamWorkflowHelpLines() []string {
 	return []string{
 		"",
 		"Team 协作工具（由对话中的模型调用）:",
-		"  team_spawn       创建/复用 Team；auto_start 只表示请求生命周期同步，不等于 worker 已 ready",
+		"  team_run_create  创建惰性 Run 草稿并返回预检结论，不启动执行",
+		"  team_run_start   在用户明确同意后启动 Run；返回 receipt 与可观察的 team_id",
+		"  team_run_status  读取 Run 投影（任务/事件），无需打开面板",
 		"  team_wait        观察持久化事件；下一次继续传回 next_cursor；timeout 只结束观察窗口，不把 Team 标为失败",
 		"  team_task_spec/context/report/block、team_send、team_mailbox",
 		"                    需要 active Team；普通 subagent 不可使用这些 Team-only 工具",

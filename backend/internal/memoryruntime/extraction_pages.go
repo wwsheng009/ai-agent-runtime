@@ -100,7 +100,8 @@ func (r *Runtime) runExtractionPages(ctx context.Context, trigger Trigger, sessi
 func (r *Runtime) runExtractionPage(ctx context.Context, trigger Trigger, session SessionRef, source, page Transcript, sourceWindow, key string, index int) (RunResult, error) {
 	result := RunResult{Trigger: trigger}
 	job, err := r.Store.EnsureJob(ctx, memorystore.MemoryJob{
-		Kind: "phase1_extract", JobKey: key, ProjectKey: r.Config.ProjectKey, MaxAttempts: r.Config.MaxAttempts,
+		Kind: "phase1_extract", JobKey: key, ProjectKey: r.Config.ProjectKey,
+		SessionID: strings.TrimSpace(session.ID), MaxAttempts: r.Config.MaxAttempts,
 	})
 	if err != nil {
 		return result, err

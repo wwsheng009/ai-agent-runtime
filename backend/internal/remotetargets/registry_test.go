@@ -226,6 +226,35 @@ func TestExpandMultiplexesTargets(t *testing.T) {
 	}
 }
 
+func TestExpandAllowsRepeatedToolPrefixAcrossTargets(t *testing.T) {
+	file := remotetargets.File{RemoteTargets: map[string]remotetargets.Target{
+		"dev": {
+			Transport: remotetargets.TransportSSHStdio,
+			SSH:       remotetargets.SSHConfig{Host: "dev.internal"},
+			Remote: remotetargets.RemoteConfig{
+				Workspace:  "/srv/dev",
+				ToolPrefix: "shared",
+			},
+		},
+		"prod": {
+			Transport: remotetargets.TransportSSHStdio,
+			SSH:       remotetargets.SSHConfig{Host: "prod.internal"},
+			Remote: remotetargets.RemoteConfig{
+				Workspace:  "/srv/prod",
+				ToolPrefix: "shared",
+			},
+		},
+	}}
+
+	expanded, err := remotetargets.Expand(file)
+	if err != nil {
+		t.Fatalf("shared optional toolPrefix must not prevent target expansion: %v", err)
+	}
+	if len(expanded.Servers) != 2 {
+		t.Fatalf("expected both targets, got %d", len(expanded.Servers))
+	}
+}
+
 // TestApplyToConfigRefusesOverwrite locks the "never shadow" rule.
 func TestApplyToConfigRefusesOverwrite(t *testing.T) {
 	expanded, err := remotetargets.Expand(remotetargets.File{

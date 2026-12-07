@@ -7,6 +7,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -30,6 +31,7 @@ type agentChatRequest struct {
 	TenantID                   string                       `json:"tenant_id,omitempty"`
 	ProjectID                  string                       `json:"project_id,omitempty"`
 	WorkspacePath              string                       `json:"workspace_path,omitempty"`
+	TeamRef                    *team.TeamReference          `json:"team_ref,omitempty"`
 	MaxSteps                   int                          `json:"max_steps,omitempty"`
 	BudgetTokens               int                          `json:"budget_tokens,omitempty"`
 	DisableTools               bool                         `json:"disable_tools,omitempty"`

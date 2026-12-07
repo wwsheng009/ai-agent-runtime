@@ -21,7 +21,6 @@ export const draftRun: RuntimeTeamRun = {
   goal: "Review the change",
   status: "draft",
   phase: "draft",
-  compatibility_mode: "none",
   snapshot_schema_version: 1,
   config_snapshot: {
     roles: ["reviewer"],
@@ -143,7 +142,6 @@ export function Harness({
         }}
         error={null}
         isLoading={false}
-        onOpenLegacyTeam={() => undefined}
         onRetry={() => undefined}
         onRunUpdated={(run) =>
           setRuns((current) => {
@@ -179,6 +177,12 @@ type RuntimeTeamRunsMocks = {
   getRuntimeTeamRunBudget: { mockReset: () => unknown };
   listRuntimeTeamRunAttempts: { mockReset: () => unknown };
   listRuntimeTeamRunEvents: { mockReset: () => unknown };
+  listRuntimeTeamRunTasks: {
+    mockReset: () => { mockResolvedValue: (value: unknown) => unknown };
+  };
+  listRuntimeTeamRunTeammates: {
+    mockReset: () => { mockResolvedValue: (value: unknown) => unknown };
+  };
   listRuntimeTeamRunGates: { mockReset: () => unknown };
   previewRuntimeTeamPrompt: { mockReset: () => unknown };
   startRuntimeTeamRun: {
@@ -207,6 +211,22 @@ export function setupRuntimeTeamRunsTest(mocks: RuntimeTeamRunsMocks) {
   mocks.getRuntimeTeamRunBudget.mockReset();
   mocks.listRuntimeTeamRunAttempts.mockReset();
   mocks.listRuntimeTeamRunEvents.mockReset();
+  mocks.listRuntimeTeamRunTasks.mockReset().mockResolvedValue({
+    run_id: draftRun.id,
+    legacy_team_id: "",
+    tasks: [],
+    count: 0,
+    limit: 50,
+    capabilities: { run_tasks_read: "supported" },
+  });
+  mocks.listRuntimeTeamRunTeammates.mockReset().mockResolvedValue({
+    run_id: draftRun.id,
+    legacy_team_id: "",
+    teammates: [],
+    count: 0,
+    limit: 50,
+    capabilities: { run_teammates_read: "supported" },
+  });
   mocks.listRuntimeTeamRunGates.mockReset();
   mocks.previewRuntimeTeamPrompt.mockReset();
   mocks.startRuntimeTeamRun.mockReset().mockResolvedValue({

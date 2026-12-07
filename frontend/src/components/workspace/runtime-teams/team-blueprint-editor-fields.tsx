@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { TeamBlueprintMemberSection } from "./team-blueprint-editor-member-section";
+import { TeamDisclosure } from "./team-disclosure";
 import type {
   TeamBlueprintConfig,
   TeamBlueprintConfigJsonField,
@@ -42,9 +43,13 @@ export function TeamBlueprintEditorFields({
   jsonDrafts,
   jsonErrors,
   profileOptions,
+  memberBindings,
   workflowOptions,
   onChange,
   onJsonChange,
+  onCreateProfile,
+  onCreateMemberBinding,
+  onCreateWorkflow,
   translate,
 }: {
   config: TeamBlueprintConfig;
@@ -53,9 +58,22 @@ export function TeamBlueprintEditorFields({
   jsonDrafts: Record<TeamBlueprintConfigJsonField, string>;
   jsonErrors: Partial<Record<TeamBlueprintConfigJsonField, string>>;
   profileOptions?: readonly TeamBlueprintReferenceOption[];
+  memberBindings?: readonly {
+    id: string;
+    profile_key: string;
+    user_id: string;
+    display_name?: string;
+    capacity: number;
+    enabled: boolean;
+  }[];
   workflowOptions?: readonly TeamBlueprintReferenceOption[];
   onChange: (config: TeamBlueprintConfig) => void;
   onJsonChange: (field: TeamBlueprintConfigJsonField, value: string) => void;
+  /** 下拉旁的「+ 新建角色」入口；缺失时不显示。 */
+  onCreateProfile?: () => void;
+  onCreateMemberBinding?: () => void | Promise<void>;
+  /** 下拉旁的「+ 新建协作流程」入口；缺失时不显示。 */
+  onCreateWorkflow?: () => void;
   translate: TeamBlueprintTranslate;
 }) {
   const updateConfig = (patch: Partial<TeamBlueprintConfig>) =>
@@ -143,6 +161,18 @@ export function TeamBlueprintEditorFields({
     ),
     <div className="grid gap-3 md:grid-cols-2">
       <ReferenceKeyField
+        createAction={
+          onCreateProfile
+            ? {
+                disabled,
+                label: translate(
+                  "panels.teamsPanels.quickCreate.profile.trigger",
+                  "+ New role",
+                ),
+                onClick: onCreateProfile,
+              }
+            : undefined
+        }
         disabled={disabled}
         error={getFindingMessage(findings, "lead_profile_ref.profile_key")}
         id="team-blueprint-lead-profile-key"
@@ -198,7 +228,10 @@ export function TeamBlueprintEditorFields({
       members={config.members}
       disabled={disabled}
       findings={findings}
+      memberBindings={memberBindings}
       profileOptions={profileOptions}
+      onCreateProfile={onCreateProfile}
+      onCreateMemberBinding={onCreateMemberBinding}
       onChange={(members) => updateConfig({ members })}
       translate={translate}
     />
@@ -212,6 +245,18 @@ export function TeamBlueprintEditorFields({
     ),
     <div className="grid gap-3 md:grid-cols-2">
       <ReferenceKeyField
+        createAction={
+          onCreateWorkflow
+            ? {
+                disabled,
+                label: translate(
+                  "panels.teamsPanels.quickCreate.workflow.trigger",
+                  "+ New collaboration flow",
+                ),
+                onClick: onCreateWorkflow,
+              }
+            : undefined
+        }
         disabled={disabled}
         error={getFindingMessage(findings, "workflow_ref.workflow_key")}
         id="team-blueprint-workflow-key"
@@ -334,27 +379,42 @@ export function TeamBlueprintEditorFields({
       ),
     },
   ];
-  const settings = section(
-    translate("panels.teamsPanels.blueprints.sections.settings", "Policies and output settings"),
-    translate(
-      "panels.teamsPanels.blueprints.sections.settingsDescription",
-      "Optional structured settings remain intact when left unchanged; edit JSON only when needed.",
-    ),
-    <div className="grid gap-3 xl:grid-cols-2">
-      {jsonFields.map(({ field, label }) => (
-        <JsonField
-          key={field}
-          disabled={disabled}
-          error={jsonErrors[field] ?? getFindingMessage(findings, field)}
-          id={`team-blueprint-${field.replaceAll("_", "-")}`}
-          label={label}
-          onChange={(value) => onJsonChange(field, value)}
-          rawValue={jsonDrafts[field]}
-          translate={translate}
-        />
-      ))}
-    </div>,
-    "team-blueprint-settings",
+  // UX 改造 P0-4：5 个原始 JSON 框默认收进折叠区。第一屏只保留身份、成员、
+  // 流程与上限；策略类字段属于专家配置，默认隐藏，展开后仍保留原 textarea
+  // 作为「逃生舱」。
+  const settings = (
+    <TeamDisclosure
+      hint={translate(
+        "panels.teamsPanels.blueprints.sections.settingsHint",
+        "Optional, usually no change needed",
+      )}
+      id="team-blueprint-settings"
+      summary={translate(
+        "panels.teamsPanels.blueprints.sections.settings",
+        "Advanced policy settings",
+      )}
+    >
+      <p className="mb-3 text-xs leading-5 text-muted-foreground">
+        {translate(
+          "panels.teamsPanels.blueprints.sections.settingsDescription",
+          "Leave these untouched unless you need expert-level control; unchanged values are kept as-is.",
+        )}
+      </p>
+      <div className="grid gap-3 xl:grid-cols-2">
+        {jsonFields.map(({ field, label }) => (
+          <JsonField
+            key={field}
+            disabled={disabled}
+            error={jsonErrors[field] ?? getFindingMessage(findings, field)}
+            id={`team-blueprint-${field.replaceAll("_", "-")}`}
+            label={label}
+            onChange={(value) => onJsonChange(field, value)}
+            rawValue={jsonDrafts[field]}
+            translate={translate}
+          />
+        ))}
+      </div>
+    </TeamDisclosure>
   );
 
   return (

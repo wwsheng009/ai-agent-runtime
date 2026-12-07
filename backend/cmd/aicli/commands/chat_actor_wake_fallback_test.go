@@ -89,15 +89,19 @@ func TestLocalWakeFallbackRecoversStaleClaimsWithoutPendingWakes(t *testing.T) {
 	host.supervisionWake.Admission = host.newLocalResumeAdmission()
 	require.NotNil(t, host.supervisionWake.Admission)
 
-	claim, won, err := host.Supervision.Store.ClaimResume(ctx, supervision.ResumeClaim{
-		ClaimKey:        "fallback-stale-claim",
-		RootScopeID:     localProgressCheckTestSession,
-		ParentSessionID: localProgressCheckTestSession,
-		ParentTurnID:    "turn-fallback-stale",
-		ParentEpisodeID: "ep-fallback-stale",
-		SettlementID:    "settlement-fallback-stale",
-		ClaimedAt:       time.Now().UTC().Add(-10 * time.Minute),
-	})
+	now := time.Now().UTC()
+	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		TurnID: "turn-fallback-stale", EpisodeID: "ep-fallback-stale",
+		SessionID: localProgressCheckTestSession, RootScopeID: localProgressCheckTestSession,
+		ObligationIDs: []string{"batch-fallback-stale"},
+		ParkedAt:      now.Add(-20 * time.Minute),
+	}))
+	projection, ok := host.SubagentBatches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	won, err := projection.ClaimParkedTurnResume(
+		ctx, localProgressCheckTestSession, "turn-fallback-stale",
+		"fallback-stale-claim", now.Add(-10*time.Minute),
+	)
 	require.NoError(t, err)
 	require.True(t, won)
 
@@ -114,13 +118,11 @@ func TestLocalWakeFallbackRecoversStaleClaimsWithoutPendingWakes(t *testing.T) {
 	require.False(t, attempted, "claim maintenance alone must not start a turn")
 	require.Zero(t, *deliveries)
 
-	stored, err := host.Supervision.Store.GetResumeClaim(ctx, claim.ClaimKey)
+	state, found, err := projection.GetParkedTurnState(ctx, localProgressCheckTestSession, "turn-fallback-stale")
 	require.NoError(t, err)
-	require.NotNil(t, stored)
-	require.Equal(t, supervision.ResumeClaimStateSubmitted, stored.State)
-	require.Equal(t, "turn-fallback-stale", stored.ModelTurnID,
-		"recovery must use durable turn evidence and never claim a second model turn")
-	require.Equal(t, supervision.ResumeClaimRecoverySubmitted, stored.RecoveryOutcome)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State,
+		"recovery must use durable turn evidence and never start a second model turn")
 }
 
 // TestLocalWakeFallbackIntervalResolution pins the config contract: unset

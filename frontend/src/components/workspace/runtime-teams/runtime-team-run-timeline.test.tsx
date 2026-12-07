@@ -45,7 +45,6 @@ const run: RuntimeTeamRun = {
   goal: "Timeline",
   status: "active",
   phase: "running",
-  compatibility_mode: "none",
   snapshot_schema_version: 1,
   config_snapshot: {},
   snapshot_checksum: "snapshot-checksum",

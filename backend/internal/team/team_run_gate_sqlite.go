@@ -526,7 +526,8 @@ func loadGateRunContextTx(ctx context.Context, tx *sql.Tx, runID string) (*TeamR
 
 func loadTeamRunByIDTx(ctx context.Context, tx *sql.Tx, runID string) (*TeamRun, error) {
 	return scanTeamRun(tx.QueryRowContext(ctx, `
-		SELECT id, owner_id, workspace_id, COALESCE(definition_id, ''), definition_version,
+		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
+			COALESCE(definition_id, ''), definition_version,
 			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,

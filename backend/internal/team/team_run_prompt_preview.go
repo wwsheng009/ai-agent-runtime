@@ -206,6 +206,8 @@ func decodeTeamRunSnapshotForPromptPreview(run TeamRun) (teamRunSnapshotEnvelope
 		!isSupportedTeamRunSnapshotSchema(envelope.SchemaVersion) ||
 		envelope.OwnerID != run.OwnerID ||
 		envelope.WorkspaceID != run.WorkspaceID ||
+		envelope.SourceSessionID != run.SourceSessionID ||
+		envelope.RequestedBy != run.RequestedBy ||
 		envelope.Goal != run.Goal ||
 		envelope.DefinitionID != run.DefinitionID ||
 		!sameOptionalInt64(envelope.DefinitionVersion, run.DefinitionVersion) ||

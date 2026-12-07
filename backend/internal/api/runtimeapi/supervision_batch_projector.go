@@ -2,7 +2,6 @@ package runtimeapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -119,31 +118,20 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 		// run 边界结清——没有这笔结算 wake，父会话即使空闲也不会再起 run，
 		// 永久停在 "Waiting for subagents"。谓词只在全部义务终态时排 wake。
 		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
-				ctx,
-				h.getSubagentBatchStore(),
-				h.obligationResolvers(),
-				h.getSupervisionWakeScheduler(),
-				parentSessionID,
-				rootScopeID,
-			)
+			_, _ = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+				Batches:   h.getSubagentBatchStore(),
+				Resolvers: h.obligationResolvers(),
+			}, parentSessionID, rootScopeID)
 		}
 
 		// P1-C 方案 C：batch 终态投影之后按策略收敛已完成的子会话（默认 off
 		// 时该调用不产生任何投影/动作）。
 		h.apiConvergeTerminalBatchChildren(ctx, terminal)
 
-		// 与 CLI 一致：ProjectLifecycle 只为未决 critical 建 wake；这里再 drain
-		// 一次，让 info/warning（以及已存在的 pending wake）在父会话空闲时立刻起
-		// 一轮汇报，而不是等到下个自然 turn 的 turn-end self-check。
-		if err := h.drainSupervisedParentWake(ctx, rootScopeID, parentSessionID); err != nil {
-			// 父忙/预算用尽是 durable 控制面的正常结果：wake 保持 pending，下个
-			// 自然 turn 的 preflight 仍会注入，不能算投影失败。
-			if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
-				return nil
-			}
-			return err
-		}
+		// This projector can run on a child actor's terminal stack. Persist the
+		// lifecycle edge first, then enqueue parent admission outside the
+		// publisher; busy/budget deferrals remain durable.
+		h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 		return nil
 	}
 }
@@ -158,40 +146,25 @@ func (h *Handler) reconcileParkedTurnSettlement(ctx context.Context, record *sub
 	if h == nil || record == nil {
 		return nil
 	}
-	parentSessionID := strings.TrimSpace(record.SessionID)
-	if parentSessionID == "" {
-		return nil
-	}
-	rootScopeID := strings.TrimSpace(record.RootScopeID)
-	if rootScopeID == "" {
-		rootScopeID = parentSessionID
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	_, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
-		ctx,
-		h.getSubagentBatchStore(),
-		h.obligationResolvers(),
-		h.getSupervisionWakeScheduler(),
-		record,
-		parentSessionID,
-		rootScopeID,
-	)
-	wakeErr := h.drainSupervisedParentWake(ctx, rootScopeID, parentSessionID)
-	if errors.Is(wakeErr, supervision.ErrWakeParentBusy) || errors.Is(wakeErr, supervision.ErrWakeRateLimited) {
-		wakeErr = nil
-	}
-	if scheduleErr != nil {
-		return scheduleErr
-	}
-	return wakeErr
+	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{
+		Batches:   h.getSubagentBatchStore(),
+		Resolvers: h.obligationResolvers(),
+		Drain:     h.requestSupervisedWakeDrain,
+		// Converge the RuntimeState cache from the same durable record without
+		// blocking the spawn/terminal stack. The worker is stopped before the hub.
+		Observe: h.enqueueParkedStateRepair,
+	}, record)
+	return err
 }
 
 // drainSupervisedParentWake 是 API 宿主的 wake 投递入口：与控制器
 // sessionAgentController.wakeSupervisedParent 共用同一个 consumer 实现，避免
 // batch 终态与 approval 事件走两套 admission 语义。
 func (h *Handler) drainSupervisedParentWake(ctx context.Context, rootScopeID, parentSessionID string) error {
+	return h.drainSupervisedParentWakeForTeam(ctx, rootScopeID, parentSessionID, "")
+}
+
+func (h *Handler) drainSupervisedParentWakeForTeam(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) error {
 	if h == nil {
 		return nil
 	}
@@ -203,7 +176,7 @@ func (h *Handler) drainSupervisedParentWake(ctx context.Context, rootScopeID, pa
 	if consumer == nil {
 		return nil
 	}
-	return consumer.MaybeWakeParent(ctx, parentSessionID, "", rootScopeID)
+	return consumer.MaybeWakeParent(ctx, parentSessionID, parentTeamID, rootScopeID)
 }
 
 // supervisionWakeConsumer 是 API 宿主唯一的 wake consumer 构造点（batch 终态桥
@@ -224,8 +197,9 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 		return h.supervisionWake
 	}
 	h.supervisionWake = &supervision.WakeConsumer{
-		Wakes:     scheduler,
-		Admission: h.newAPIResumeAdmission(),
+		Wakes:      scheduler,
+		Admission:  h.newAPIResumeAdmission(),
+		Projection: h.peekSubagentBatchStore(),
 		// A6：与 CLI 宿主同口径——resume 先过同一套门控（MaxConcurrent /
 		// MaxDepth）。瞬时容量（槽位占满）⇒ 排队 + 位次，不丢 wake；静态策略
 		//（深度越界）不可恢复，禁止排队，改为放行 + digest 的 resume_gate 行
@@ -240,13 +214,23 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 		// 口：若沿用 Busy()，parked 父会话会被判成"不可运行"，critical 终态 wake
 		// 只能滞留在 durable 队列里等下一次自然输入（CLI 宿主同口径用
 		// AcceptsResume()，见 chat_actor_host.go 的父会话可运行判定）。
-		Runnable: func(_ context.Context, _, parentSessionID, _ string) bool {
+		Runnable: func(ctx context.Context, _, parentSessionID, _ string) bool {
 			actor := h.apiSessionActor(parentSessionID)
-			if actor == nil {
+			if actor != nil {
+				if state, ok := actor.StateSummary(); ok && state.AcceptsResume() {
+					return true
+				}
+			}
+			// The actor's in-memory summary is a cache. A late suspension can be
+			// durable after the run exposed finalized/idle state, and an evicted
+			// actor may not have been rebuilt yet. The durable snapshot is the
+			// authority; AdoptSuspension still refuses while the durable status
+			// is genuinely busy.
+			snapshot, err := h.apiParentTurnSnapshot(ctx, parentSessionID)
+			if err != nil || snapshot == nil {
 				return false
 			}
-			state, ok := actor.StateSummary()
-			return ok && state.AcceptsResume()
+			return snapshot.Phase == supervision.ParentTurnParked
 		},
 		Deliver: func(ctx context.Context, parentSessionID, _ string, _ *supervision.Digest, _ []string) error {
 			return h.submitSupervisionWakePrompt(ctx, parentSessionID, supervision.AutoWakePrompt, nil)
@@ -256,9 +240,9 @@ func (h *Handler) supervisionWakeConsumer(scheduler *supervision.WakeScheduler) 
 		// 可用动作清单，见 ResumePrompt）。resume 为 nil（投影未接线）时
 		// AutoWakePromptFor 逐字节回落 AutoWakePrompt，接线本身不改变旧行为。
 		DeliverResume: func(ctx context.Context, parentSessionID, _ string, _ *supervision.Digest, _ []string, resume *supervision.ResumeContext) error {
-			return h.submitSupervisionWakePrompt(ctx, parentSessionID, supervision.AutoWakePromptFor(resume), func() error {
-				if resume == nil || !resume.Terminal || resume.PendingCount != 0 ||
-					resume.TotalCount <= 0 || resume.HasAgentSessionObligations() {
+			prompt, resultsReady := h.apiSupervisionResumePrompt(ctx, parentSessionID, resume)
+			return h.submitSupervisionWakePrompt(ctx, parentSessionID, prompt, func() error {
+				if resume == nil || !resultsReady {
 					return nil
 				}
 				// The durable prompt receipt proves that the terminal batch

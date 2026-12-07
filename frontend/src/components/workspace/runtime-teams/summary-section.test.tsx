@@ -36,9 +36,7 @@ describe("TeamsSummarySection capability copy", () => {
     capabilities: Record<string, string>,
     setActiveView: (
       view:
-        | "teams"
         | "runs"
-        | "dispatch"
         | "profiles"
         | "plans"
         | "workflows"
@@ -48,16 +46,12 @@ describe("TeamsSummarySection capability copy", () => {
     act(() => {
       root.render(
         createElement(TeamsSummarySection, {
-          activeTeamCount: 0,
           activeRunCount: 0,
-          activeView: "teams",
+          activeView: "runs",
           capabilities,
           error: null,
-          isLoading: false,
           runCount: 0,
-          selectedTeam: null,
           setActiveView,
-          teams: [],
         }),
       );
     });
@@ -96,85 +90,18 @@ describe("TeamsSummarySection capability copy", () => {
     );
   });
 
-  it("exposes the active view to assistive technology", () => {
+  it("renders the staged navigation in the summary bar", () => {
     render({ run_draft_create: "supported" });
 
     const navigation = container.querySelector(
       '[aria-label="panels.teamsPanels.summary.navigationLabel"]',
     );
     expect(navigation).not.toBeNull();
-    const buttons = Array.from(
-      navigation?.querySelectorAll("button") ?? [],
+    const stageButtons = Array.from(
+      navigation?.querySelectorAll("button[aria-pressed]") ?? [],
+    ).filter((button) =>
+      button.textContent?.includes("panels.teamsPanels.summary.stages."),
     );
-    expect(buttons).toHaveLength(7);
-    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
-      "true",
-      "false",
-      "false",
-      "false",
-      "false",
-      "false",
-      "false",
-    ]);
-  });
-
-  it("opens the Profiles view from the workspace navigation", () => {
-    const setActiveView = vi.fn();
-    render({}, setActiveView);
-
-    const profilesButton = Array.from(
-      container.querySelectorAll("button"),
-    ).find((button) =>
-      button.textContent?.includes("panels.teamsPanels.summary.profilesTab"),
-    );
-    act(() => profilesButton?.click());
-
-    expect(setActiveView).toHaveBeenCalledWith("profiles");
-  });
-
-  it("opens the Plans view from the workspace navigation", () => {
-    const setActiveView = vi.fn();
-    render({}, setActiveView);
-
-    const plansButton = Array.from(
-      container.querySelectorAll("button"),
-    ).find((button) =>
-      button.textContent?.includes("panels.teamsPanels.summary.plansTab"),
-    );
-    act(() => plansButton?.click());
-
-    expect(setActiveView).toHaveBeenCalledWith("plans");
-  });
-
-  it("opens the Workflows view from the workspace navigation", () => {
-    const setActiveView = vi.fn();
-    render({}, setActiveView);
-
-    const workflowsButton = Array.from(
-      container.querySelectorAll("button"),
-    ).find((button) =>
-      button.textContent?.includes(
-        "panels.teamsPanels.summary.workflowsTab",
-      ),
-    );
-    act(() => workflowsButton?.click());
-
-    expect(setActiveView).toHaveBeenCalledWith("workflows");
-  });
-
-  it("opens the Blueprints view from the workspace navigation", () => {
-    const setActiveView = vi.fn();
-    render({}, setActiveView);
-
-    const blueprintsButton = Array.from(
-      container.querySelectorAll("button"),
-    ).find((button) =>
-      button.textContent?.includes(
-        "panels.teamsPanels.summary.blueprintsTab",
-      ),
-    );
-    act(() => blueprintsButton?.click());
-
-    expect(setActiveView).toHaveBeenCalledWith("blueprints");
+    expect(stageButtons).toHaveLength(3);
   });
 });

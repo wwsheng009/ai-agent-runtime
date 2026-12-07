@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   getRuntimeTeamRunPreflight: vi.fn(),
   listRuntimeTeamRunAttempts: vi.fn(),
   listRuntimeTeamRunEvents: vi.fn(),
+  listRuntimeTeamRunTasks: vi.fn(),
+  listRuntimeTeamRunTeammates: vi.fn(),
   listRuntimeTeamRunGates: vi.fn(),
   previewRuntimeTeamPrompt: vi.fn(),
   startRuntimeTeamRun: vi.fn(),
@@ -67,7 +69,6 @@ describe("RuntimeTeamRunsView", () => {
               }}
               error={null}
               isLoading={false}
-              onOpenLegacyTeam={() => undefined}
               onRetry={() => undefined}
               onRunUpdated={() => undefined}
               runs={[activeRun]}
@@ -136,7 +137,6 @@ describe("RuntimeTeamRunsView", () => {
               }}
               error={null}
               isLoading={false}
-              onOpenLegacyTeam={() => undefined}
               onRetry={() => undefined}
               onRunUpdated={() => undefined}
               runs={[activeRun]}

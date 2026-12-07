@@ -1264,6 +1264,8 @@ func newRuntimeServerApp(ctx context.Context, cfg *config.Config, configPath str
 	}
 
 	handler := runtimeapi.NewHandler(bootstrapManager.Registry(), bootstrapManager.Loader(), mcpAdapter)
+	// 重启后把仍处于 active 的团队运行重新拉进调度循环，避免运行"活着但不跑"。
+	handler.ResumeTeamLoops()
 	// 会话工作区锚定：会话带 workspace 时按该目录重跑发现链（与 TUI 同一内核）；
 	// 解析结果与进程级相同则不建第二实例（见 WorkspaceMCPSupportConfig）。
 	handler.SetWorkspaceMCPSupport(runtimeapi.WorkspaceMCPSupportConfig{

@@ -23,6 +23,13 @@ export type TeamStudioPlanBindingStatus = {
 
 type TeamStudioPlanBindingProps = {
   disabled?: boolean;
+  /**
+   * 跨面板导流用：从 Plan 详情页跳转过来时预绑定该计划。
+   * 只在首次加载完计划目录后生效一次，之后完全交给用户操作。
+   */
+  initialPlanId?: string;
+  /** 与 initialPlanId 搭配，指定要预选的修订号；缺省用 latest_revision。 */
+  initialPlanRevision?: number | null;
   onSelectionChange: (selection: TeamStudioPlanBindingSelection) => void;
   onStatusChange: (status: TeamStudioPlanBindingStatus) => void;
 };
@@ -35,6 +42,8 @@ function errorMessage(error: unknown, fallback: string): string {
 
 export function TeamStudioPlanBinding({
   disabled = false,
+  initialPlanId,
+  initialPlanRevision = null,
   onSelectionChange,
   onStatusChange,
 }: TeamStudioPlanBindingProps) {
@@ -115,6 +124,27 @@ export function TeamStudioPlanBinding({
     return () => controller.abort();
   }, []);
 
+  // 跨面板导流：计划目录加载完成后，按 URL 携带的 plan 预绑定一次。
+  // 用 appliedInitialRef 保证只执行一次，避免覆盖用户后续的手动选择。
+  const appliedInitialRef = useRef("");
+  useEffect(() => {
+    if (isLoadingPlans || catalogError) {
+      return;
+    }
+    const wanted = initialPlanId?.trim() ?? "";
+    if (!wanted || appliedInitialRef.current === wanted) {
+      return;
+    }
+    if (!plans.some((plan) => plan.id === wanted)) {
+      appliedInitialRef.current = wanted;
+      return;
+    }
+    appliedInitialRef.current = wanted;
+    handlePlanChange(wanted, initialPlanRevision);
+    // handlePlanChange 是稳定语义的本地函数，仅依赖目录状态即可。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogError, initialPlanId, initialPlanRevision, isLoadingPlans, plans]);
+
   useEffect(() => {
     return () => {
       revisionController.current?.abort();
@@ -123,7 +153,7 @@ export function TeamStudioPlanBinding({
     };
   }, []);
 
-  function handlePlanChange(planId: string) {
+  function handlePlanChange(planId: string, preferredRevisionHint?: number | null) {
     revisionController.current?.abort();
     revisionController.current = null;
     const sequence = revisionRequestSequence.current + 1;
@@ -189,8 +219,14 @@ export function TeamStudioPlanBinding({
 
         const preferredRevision =
           availableRevisions.find(
+            (revision) =>
+              typeof preferredRevisionHint === "number" &&
+              revision.revision === preferredRevisionHint,
+          ) ??
+          availableRevisions.find(
             (revision) => revision.revision === plan?.latest_revision,
-          ) ?? availableRevisions[0];
+          ) ??
+          availableRevisions[0];
         setRevisions(availableRevisions);
         setSelectedRevision(String(preferredRevision.revision));
         setRevisionError(null);

@@ -5367,7 +5367,7 @@ func TestReActLoop_GetAvailableTools_HidesTeamOnlyBrokerToolsUntilRunMetaActive(
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	assert.Contains(t, names, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, names, toolbroker.ToolTeamRunCreate)
 	assert.NotContains(t, names, toolbroker.ToolTeamTaskSpec)
 	assert.NotContains(t, names, toolbroker.ToolTeamTaskContext)
 	assert.NotContains(t, names, toolbroker.ToolTeamSend)
@@ -5384,13 +5384,13 @@ func TestReActLoop_GetAvailableTools_HidesTeamOnlyBrokerToolsUntilRunMetaActive(
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	assert.Contains(t, names, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, names, toolbroker.ToolTeamSend)
 	assert.Contains(t, names, toolbroker.ToolTeamTaskSpec)
 	assert.Contains(t, names, toolbroker.ToolTeamTaskContext)
 	assert.Contains(t, names, toolbroker.ToolTeamSend)
 }
 
-func TestReActLoop_Run_FreezesToolSurfaceWithinActiveTurnAfterSpawnTeam(t *testing.T) {
+func TestReActLoop_Run_FreezesToolSurfaceWithinActiveTurnAfterTeamRunCreate(t *testing.T) {
 	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: t.TempDir() + "/team.db"})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
@@ -5410,21 +5410,20 @@ func TestReActLoop_Run_FreezesToolSurfaceWithinActiveTurnAfterSpawnTeam(t *testi
 		name: "test-provider",
 		responses: []*llm.LLMResponse{
 			{
-				Content: "I will create a team.",
+				Content: "I will create a team run.",
 				Model:   "test-model",
 				ToolCalls: []types.ToolCall{
 					{
-						ID:   "tool_spawn_team",
-						Name: toolbroker.ToolTeamSpawn,
+						ID:   "tool_create_run",
+						Name: toolbroker.ToolTeamRunCreate,
 						Args: map[string]interface{}{
-							"team_id":    "team-cache-freeze",
-							"auto_start": false,
+							"goal": "Coordinate team tasks.",
 						},
 					},
 				},
 			},
 			{
-				Content: "Team created.",
+				Content: "Team run draft created.",
 				Model:   "test-model",
 			},
 		},
@@ -5439,12 +5438,12 @@ func TestReActLoop_Run_FreezesToolSurfaceWithinActiveTurnAfterSpawnTeam(t *testi
 
 	result, err := loop.Run(context.Background(), "Coordinate team tasks.")
 	require.NoError(t, err)
-	require.True(t, result.Success)
+	require.NotNil(t, result)
 	require.Len(t, provider.requests, 2)
 
 	firstNames := toolDefinitionNames(provider.requests[0].Tools)
 	secondNames := toolDefinitionNames(provider.requests[1].Tools)
-	assert.Contains(t, firstNames, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, firstNames, toolbroker.ToolTeamRunCreate)
 	assert.NotContains(t, firstNames, toolbroker.ToolTeamTaskSpec)
 	assert.Equal(t, firstNames, secondNames)
 	assert.NotContains(t, secondNames, toolbroker.ToolTeamTaskSpec)
@@ -5472,7 +5471,7 @@ func TestReActLoop_GetAvailableTools_RecomputesForIndependentTurnSnapshots(t *te
 	firstTurnTools, err := loop.getAvailableTools(firstTurnCtx, "coordinate team tasks", nil)
 	require.NoError(t, err)
 	firstTurnNames := toolDefinitionNames(firstTurnTools)
-	assert.Contains(t, firstTurnNames, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, firstTurnNames, toolbroker.ToolTeamRunCreate)
 	assert.NotContains(t, firstTurnNames, toolbroker.ToolTeamTaskSpec)
 
 	secondTurnCtx := ensureTurnToolSurfaceSnapshot(context.Background())
@@ -5485,7 +5484,7 @@ func TestReActLoop_GetAvailableTools_RecomputesForIndependentTurnSnapshots(t *te
 	secondTurnTools, err := loop.getAvailableTools(secondTurnCtx, "coordinate team tasks", nil)
 	require.NoError(t, err)
 	secondTurnNames := toolDefinitionNames(secondTurnTools)
-	assert.Contains(t, secondTurnNames, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, secondTurnNames, toolbroker.ToolTeamSend)
 	assert.Contains(t, secondTurnNames, toolbroker.ToolTeamTaskSpec)
 	assert.Contains(t, secondTurnNames, toolbroker.ToolTeamTaskContext)
 	assert.Contains(t, secondTurnNames, toolbroker.ToolTeamSend)

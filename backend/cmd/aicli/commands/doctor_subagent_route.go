@@ -105,14 +105,14 @@ func newDoctorSubagentRouteCommand(getCfg func() *config.Config) *cobra.Command 
 	cmd := &cobra.Command{
 		Use:   "subagent-route",
 		Short: "预览子 Agent / Team 难度路由结果，不调用模型",
-		Long: `预览 spawn_agent / spawn_team 的难度路由结果，不实际调用模型。
+		Long: `预览 spawn_agent / Team Run 的难度路由结果，不实际调用模型。
 
 用于确认 difficulty、provider/model override、read-only 与 team 上下文如何落到路由决策。
 角色 / agent 定义见 docs/aicli/agents.md；排错见 docs/aicli/faq.md。
 
 示例：
   aicli doctor subagent-route --difficulty hard --goal "review auth changes"
-  aicli doctor subagent-route --scope team --workflow spawn_team --task-id t1 --difficulty expert --json`,
+  aicli doctor subagent-route --scope team --workflow team --task-id t1 --difficulty expert --json`,
 		Run: func(cmd *cobra.Command, args []string) {
 			outputOptions, err := resolveStructuredOutputOptions(cmd, "text", "text", "json")
 			if err != nil {
@@ -127,11 +127,11 @@ func newDoctorSubagentRouteCommand(getCfg func() *config.Config) *cobra.Command 
 		},
 	}
 	cmd.Flags().StringVar(&opts.Scope, "scope", "auto", "路由范围 auto|subagent|team；auto 根据 workflow 选择")
-	cmd.Flags().StringVar(&opts.Workflow, "workflow", "", "workflow hint，例如 spawn_agent 或 spawn_team")
-	cmd.Flags().StringVar(&opts.TeamID, "team-id", "", "spawn_team team id，仅用于 dry-run 上下文")
-	cmd.Flags().StringVar(&opts.Teammate, "teammate", "", "spawn_team teammate id/profile hint，仅用于 dry-run 上下文")
-	cmd.Flags().StringVar(&opts.TaskID, "task", "", "spawn_team task id，仅用于 dry-run 上下文")
-	cmd.Flags().StringVar(&opts.TaskID, "task-id", "", "spawn_team task id，仅用于 dry-run 上下文")
+	cmd.Flags().StringVar(&opts.Workflow, "workflow", "", "workflow hint，例如 spawn_agent 或 team")
+	cmd.Flags().StringVar(&opts.TeamID, "team-id", "", "Team Run team id，仅用于 dry-run 上下文")
+	cmd.Flags().StringVar(&opts.Teammate, "teammate", "", "Team Run teammate id/profile hint，仅用于 dry-run 上下文")
+	cmd.Flags().StringVar(&opts.TaskID, "task", "", "Team Run task id，仅用于 dry-run 上下文")
+	cmd.Flags().StringVar(&opts.TaskID, "task-id", "", "Team Run task id，仅用于 dry-run 上下文")
 	cmd.Flags().StringVar(&opts.Role, "role", "", "子任务 role，例如 researcher、writer、verifier")
 	cmd.Flags().StringVar(&opts.Goal, "goal", "", "子任务 goal，用于难度缺失时的启发式推断")
 	cmd.Flags().StringVar(&opts.Difficulty, "difficulty", "", "子任务难度 easy|normal|hard|expert 或别名")
@@ -142,7 +142,7 @@ func newDoctorSubagentRouteCommand(getCfg func() *config.Config) *cobra.Command 
 	cmd.Flags().IntVar(&opts.BudgetTokens, "budget-tokens", 0, "子任务 token 预算")
 	cmd.Flags().DurationVar(&opts.Timeout, "timeout", 0, "子任务 timeout，例如 300s")
 	cmd.Flags().BoolVar(&opts.ReadOnly, "read-only", true, "按只读子任务预览")
-	cmd.Flags().StringArrayVar(&opts.WritePaths, "write-path", nil, "spawn_team 写路径 hint，可重复")
+	cmd.Flags().StringArrayVar(&opts.WritePaths, "write-path", nil, "Team Run 写路径 hint，可重复")
 	cmd.Flags().StringVar(&opts.ParentProvider, "parent-provider", "", "parent provider，留空使用默认 provider")
 	cmd.Flags().StringVar(&opts.ParentModel, "parent-model", "", "parent model，留空使用 parent provider 默认模型")
 	cmd.Flags().StringVar(&opts.ParentReasoningEffort, "parent-reasoning-effort", "", "parent reasoning_effort fallback")

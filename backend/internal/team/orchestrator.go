@@ -440,16 +440,23 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		return nil, nil
 	}
 
-	maxTeammates := teamRecord.MaxTeammates
+	maxConcurrency := teamRecord.MaxConcurrency
+	if maxConcurrency <= 0 {
+		// Legacy rows written before max_concurrency existed only carried the
+		// shared teammate/concurrency bound.
+		maxConcurrency = teamRecord.MaxTeammates
+	}
 	maxWriters := teamRecord.MaxWriters
-	if maxTeammates > 0 {
-		available := maxTeammates - activeCount
+	// maxConcurrency caps how many teammates may work at the same time; it must not
+	// decide which roster entries are eligible. Truncating the idle list by roster
+	// order dropped teammates that own a ready pinned task and stranded that task.
+	claimSlots := -1
+	if maxConcurrency > 0 {
+		available := maxConcurrency - activeCount
 		if available <= 0 {
 			return nil, nil
 		}
-		if available < len(idle) {
-			idle = idle[:available]
-		}
+		claimSlots = available
 	}
 
 	writerSlots := -1
@@ -598,6 +605,9 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		if limit > 0 && len(assignments) >= limit {
 			break
 		}
+		if claimSlots >= 0 && len(assignments) >= claimSlots {
+			break
+		}
 		assignee := strings.TrimSpace(*task.Assignee)
 		if assignee == "" {
 			continue
@@ -647,6 +657,9 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 	}
 	for _, assignment := range proposed {
 		if limit > 0 && len(assignments) >= limit {
+			break
+		}
+		if claimSlots >= 0 && len(assignments) >= claimSlots {
 			break
 		}
 		if assignedTeammates[assignment.Teammate.ID] {

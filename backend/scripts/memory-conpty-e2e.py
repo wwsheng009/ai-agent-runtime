@@ -20,6 +20,7 @@ Usage:
 import argparse
 import atexit
 import glob
+import hashlib
 import json
 import os
 import re
@@ -49,6 +50,8 @@ RECALL_PROMPT = (
     "CODE=<项目代号>\n"
     "BRANCH=<发布分支>\n"
     "DEPLOY=<部署命令>\n"
+    "回答末尾必须附一个隐藏引用块，引用一条确实用于回答且出现在本轮注入记忆中的 id，"
+    "格式为：<agent-memory-citation><entry id=\"有效记忆ID\" /></agent-memory-citation>。\n"
     "最后一行输出：" + RECALL_MARKER
 )
 
@@ -308,6 +311,7 @@ def _recall_usage_snapshot(db_path, session_id):
         "usage_same_turn": 0,
         "usage_total": 0,
         "usage_by_kind": {},
+        "cited_usage": 0,
         "error_present": False,
     }
     if not session_id or not os.path.exists(db_path):
@@ -356,6 +360,7 @@ def _recall_usage_snapshot(db_path, session_id):
                 (session_id,),
             ).fetchall()
         }
+        result["cited_usage"] = result["usage_by_kind"].get("cited", 0)
         result["available"] = True
     except Exception:
         result["error_present"] = True
@@ -375,6 +380,7 @@ def wait_for_recall_usage(db_path, session_id, timeout):
             and result["trace_turn_id"]
             and not result["trace_turn_id"].startswith("trace_")
             and result["usage_same_turn"] > 0
+            and result["cited_usage"] > 0
         ):
             return result
         time.sleep(0.5)
@@ -637,10 +643,24 @@ def main():
         action="store_true",
         help="Only run the first session (digest/extraction), skip cross-session recall.",
     )
+    ap.add_argument(
+        "--keep-workspace",
+        action="store_true",
+        help="Keep the isolated workspace/session/log directories for follow-up verification.",
+    )
+    ap.add_argument(
+        "--debug-screen",
+        action="store_true",
+        help="Write redacted terminal screen captures into the evidence directory.",
+    )
     args = ap.parse_args()
     if not args.exe or not os.path.isfile(args.exe):
         print("[FAIL] provide --exe pointing to a freshly built executable")
         return 2
+    run_started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    exe_path = os.path.realpath(args.exe)
+    with open(exe_path, "rb") as exe_file:
+        exe_sha256 = hashlib.sha256(exe_file.read()).hexdigest()
 
     out_dir = os.path.join(
         r"E:\projects\ai\ai-agent-runtime\output\memory-conpty",
@@ -652,9 +672,17 @@ def main():
     log_dir = tempfile.mkdtemp(prefix="aicli-memory-conpty-logs-")
     # Session/log artifacts may contain prompts, model output, or provider
     # request bodies. They are only needed while this run is executing.
-    atexit.register(shutil.rmtree, workspace, ignore_errors=True)
-    atexit.register(shutil.rmtree, session_dir, ignore_errors=True)
-    atexit.register(shutil.rmtree, log_dir, ignore_errors=True)
+    if not args.keep_workspace:
+        atexit.register(shutil.rmtree, workspace, ignore_errors=True)
+        atexit.register(shutil.rmtree, session_dir, ignore_errors=True)
+        atexit.register(shutil.rmtree, log_dir, ignore_errors=True)
+    else:
+        with open(os.path.join(out_dir, "workspace-path.txt"), "w", encoding="utf-8") as fh:
+            fh.write(workspace + "\n")
+        with open(os.path.join(out_dir, "session-dir-path.txt"), "w", encoding="utf-8") as fh:
+            fh.write(session_dir + "\n")
+        with open(os.path.join(out_dir, "log-dir-path.txt"), "w", encoding="utf-8") as fh:
+            fh.write(log_dir + "\n")
     os.makedirs(os.path.join(workspace, ".aicli"), exist_ok=True)
     runtime_config = """memory:
   mode: on
@@ -710,6 +738,9 @@ def main():
         clean_exit = False
 
     screen = rec.text()
+    if args.debug_screen:
+        with open(os.path.join(out_dir, "first-screen.txt"), "w", encoding="utf-8") as fh:
+            fh.write(screen)
     marker_seen = MARKER in screen
     db_path = os.path.join(workspace, ".aicli", "memory", "memory.db")
     snapshot = wait_for_capture_chain(
@@ -755,6 +786,9 @@ def main():
             recall_clean_exit = False
 
         recall_screen = recall_rec.text()
+        if args.debug_screen:
+            with open(os.path.join(out_dir, "recall-screen.txt"), "w", encoding="utf-8") as fh:
+                fh.write(recall_screen)
 
         recall_session_dir = find_session_dir(log_dir, RECALL_PROMPT)
         if not recall_session_dir:
@@ -795,6 +829,7 @@ def main():
             and not str(recall_usage.get("trace_turn_id")).startswith("trace_")
             and recall_usage.get("usage_same_turn", 0) > 0
             and recall_usage.get("usage_total", 0) > 0
+            and recall_usage.get("cited_usage", 0) > 0
         )
         recall_evidence = {
             "session_found": bool(recall_session_dir),
@@ -804,6 +839,7 @@ def main():
             "clean_exit": recall_clean_exit,
             "marker_seen": recall_marker_seen,
             "trace_usage_linked": recall_usage_ok,
+            "cited_usage": recall_usage.get("cited_usage", 0),
             "final_values": {
                 "code": bool(re.search(r"CODE\s*=\s*MEMCONPTY-20261117", recall_screen)),
                 "branch": bool(
@@ -880,7 +916,7 @@ def main():
                     injection_request_seen,
                 ),
                 (
-                    "recall trace and memory_usage share durable turn id",
+                    "recall trace and cited memory_usage share durable turn id",
                     recall_usage_ok,
                 ),
             ]
@@ -898,7 +934,30 @@ def main():
     if not args.skip_recall:
         print("RECALL_USAGE:", json.dumps(recall_usage, ensure_ascii=False))
     print("ARTIFACTS:", os.path.basename(out_dir))
+    if args.keep_workspace:
+        print("WORKSPACE:", workspace)
+        print("SESSION_DIR:", session_dir)
+        print("LOG_DIR:", log_dir)
     print(("RESULT: PASS" if not failed else "RESULT: FAIL") + f" failed={failed}")
+    run_manifest = {
+        "started_at": run_started,
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "result": "PASS" if not failed else "FAIL",
+        "provider": args.provider,
+        "model": args.model,
+        "reasoning": args.reasoning,
+        "candidate_executable": exe_path,
+        "candidate_executable_sha256": exe_sha256,
+        "workspace": workspace,
+        "session_dir": session_dir,
+        "log_dir": log_dir,
+        "checks": [
+            {"name": name, "passed": bool(ok)} for name, ok in checks
+        ],
+        "failed_checks": failed,
+    }
+    with open(os.path.join(out_dir, "run-manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump(run_manifest, fh, ensure_ascii=False, indent=2)
     return 0 if not failed else 1
 
 

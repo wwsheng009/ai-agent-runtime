@@ -4,10 +4,10 @@
 #           "目标机 serve --http" 常驻实例。与手册 §3.2 / §9.1 / §9.2 配合阅读。
 #
 # 与"纯 HTTP"实例相比，本示例只多了三件事：
-#   1) http.tokenEnv   —— 启用 Bearer Token（非回环监听强制要求，fail-closed）
+#   1) http.tokenFile / http.tokenEnv —— Bearer Token（非回环监听强制要求，fail-closed）
 #   2) http.tlsCert     —— 自签 / CA 签的服务器证书（与 tlsKey 成对）
 #   3) http.tlsKey      —— 私钥
-# token 只从环境变量读取，不写进本文件；证书/私钥路径按实际位置替换。
+# token 值不写进本文件；tokenFile 优先于 tokenEnv。证书/私钥路径按实际位置替换。
 #
 # 前置：生成自签证书（测试用，SAN 必须覆盖你要连的地址）
 #   openssl req -x509 -newkey rsa:2048 -nodes \
@@ -17,9 +17,14 @@
 #   # Windows：把 server.crt 加入本机信任根，避免客户端跳过校验
 #   #   certutil -addstore -f Root server.crt
 #
-# 启动（token 只从环境变量读取）：
+# 持久 token 启动（推荐）：
 #   export AICLI_REMOTE_TOKEN="$(openssl rand -hex 32)"
 #   aicli-remote-tools serve --http --config remote-https-token.yaml
+#
+# 临时试跑也可以完全使用 Go 内置生成器（无需 Python/OpenSSL 生成 token）：
+#   aicli-remote-tools serve --http --config remote-https-token.yaml --generate-token
+#   # 绑定成功后 stderr 会回显 token；本机用：
+#   aicli chat --remote https://127.0.0.1:18765 --remote-token "粘贴回显的 token"
 #
 # 默认监听 127.0.0.1:18765/mcp。本机连接（固定用 127.0.0.1，勿用 localhost）：
 #   aicli chat --remote https://127.0.0.1:18765
@@ -35,6 +40,7 @@ http:
   listen: "127.0.0.1:18765"
   path: /mcp
   tokenEnv: AICLI_REMOTE_TOKEN # 非回环监听必须配置 token（fail-closed）
+  # tokenFile: /etc/aicli/mcp.token # 与 tokenEnv 二选一；文件优先
   tlsCert: /etc/aicli/server.crt
   tlsKey: /etc/aicli/server.key
   accessLog: /var/log/aicli/remote-access.ndjson

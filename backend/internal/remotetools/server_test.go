@@ -3,6 +3,9 @@ package remotetools_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -262,6 +265,75 @@ func TestHTTPAuthFailsClosed(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "requires") && !strings.Contains(err.Error(), "token") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestHTTPAuthAcceptsInMemoryTokenOverride(t *testing.T) {
+	root := newTestWorkspace(t)
+	cfg := newTestConfig(t, root)
+	cfg.HTTP.Listen = "0.0.0.0:0"
+	cfg.HTTP.TokenValue = strings.Repeat("a", 32)
+	cfg.HTTP.TokenFile = filepath.Join(t.TempDir(), "missing-token")
+	cfg.HTTP.TokenEnv = "AICLI_REMOTE_TOKEN_MUST_NOT_BE_READ"
+	server, err := remotetools.NewServer(cfg, "dev")
+	if err != nil {
+		t.Fatalf("NewServer with in-memory token: %v", err)
+	}
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addrCh := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.RunHTTPWithListener(ctx, func(addr string) { addrCh <- addr })
+	}()
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("http server did not bind with an in-memory token")
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("listener address %q: %v", addr, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		token  string
+		status int
+	}{
+		{name: "missing", status: http.StatusUnauthorized},
+		{name: "wrong", token: strings.Repeat("x", 32), status: http.StatusUnauthorized},
+		{name: "generated", token: strings.Repeat("a", 32), status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/metrics", nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("request metrics: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.status)
+			}
+		})
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunHTTPWithListener: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("http server did not shut down")
 	}
 }
 

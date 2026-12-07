@@ -24,6 +24,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolsurface"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -42,9 +43,35 @@ type sessionRuntimeSubmitOutcome struct {
 	err    error
 }
 
+// teamRunStartApprovalReplayContext carries a one-shot approval marker only
+// when an explicit host approval matches the actor's currently pending
+// team_run_start request. Model-driven subagent_approve calls do not pass
+// through this helper and therefore cannot manufacture the marker.
+func teamRunStartApprovalReplayContext(
+	ctx context.Context,
+	actor *chat.SessionActor,
+	requestID string,
+	allow bool,
+) context.Context {
+	if !allow || actor == nil {
+		return ctx
+	}
+	pending := actor.PendingApproval()
+	if pending == nil ||
+		strings.TrimSpace(pending.ID) != strings.TrimSpace(requestID) ||
+		toolregistry.Canonical(pending.ToolName) != toolbroker.ToolTeamRunStart {
+		return ctx
+	}
+	return team.WithTeamRunStartApproval(ctx)
+}
+
 type sessionRuntimeCommandRequest struct {
 	Type   string `json:"type"`
 	Prompt string `json:"prompt,omitempty"`
+	// TeamRef is a per-command published Team Blueprint selection. The handler
+	// validates it against the trusted owner/workspace before binding it to the
+	// actor run context; model/UI supplied identity fields are never trusted.
+	TeamRef *team.TeamReference `json:"team_ref,omitempty"`
 	// Images 是本次 prompt 携带的图片附件路径（来自 POST /api/runtime/uploads）。
 	// 只有落在附件目录内的路径会被接受，见 resolveRuntimeUploadImages。
 	Images []string `json:"images,omitempty"`
@@ -464,7 +491,10 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 	// 避免前端 fetchRuntimeJson 10s 超时显示 "signal timed out"。
 	queryCtx, queryCancel := sessionStoreQueryContext(r)
 	defer queryCancel()
-	state, err := store.LoadState(queryCtx, sessionID)
+	// A status poll is also a recovery boundary: an expired lease must not keep
+	// a crashed "running" state visible forever. LoadRuntimeStateForInspection
+	// only mutates the row when an observed lease proves the run is stale.
+	state, err := chat.LoadRuntimeStateForInspection(queryCtx, store, sessionID)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
@@ -492,18 +522,32 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 			h.writeError(w, http.StatusNotFound, errors.New(errors.ErrValidationFailed, "session runtime state not found"))
 			return
 		}
-		h.writeJSON(w, http.StatusOK, h.attachSessionExecutionRoute(r.Context(), sessionID, map[string]interface{}{
+		projectedState, parkedRecord, _ := h.projectAPIRuntimeState(queryCtx, sessionID, nil)
+		payload := map[string]interface{}{
 			"session_id":  sessionID,
-			"state":       nil,
+			"state":       projectedState,
 			"active_turn": h.activeTurnSnapshotPayload(sessionID),
 			"authority":   h.sessionAuthoritySnapshot(queryCtx, sessionID),
-		}))
+		}
+		if parkedRecord != nil {
+			if parkedTurn := h.runtimeParkedTurnPayloadFromRecord(projectedState, parkedRecord); parkedTurn != nil {
+				payload["parked_turn"] = parkedTurn
+			}
+		}
+		h.writeJSON(w, http.StatusOK, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
 		return
 	}
 
 	projectedState := state
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("view")), "light") {
 		projectedState = state.CloneForInspection()
+	}
+	projectedState, parkedRecord, parkedErr := h.projectAPIRuntimeState(queryCtx, sessionID, projectedState)
+	if parkedErr != nil {
+		// A broken suspension ledger must not turn status polling into a 5xx;
+		// the digest/preflight path already surfaces the unreadable control
+		// plane, and the next poll retries.
+		logger.Warnf("session runtime: parked-turn projection failed for %s: %v", sessionID, parkedErr)
 	}
 	// §4.13 pre_generate：读路径一看到 pending 审批就后台预生成解释
 	// （非阻塞、按会话去重；off/on_demand 模式下是空操作）。
@@ -513,7 +557,7 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 		"active_turn": h.activeTurnSnapshotPayload(sessionID),
 		"authority":   h.sessionAuthoritySnapshot(queryCtx, sessionID),
 	}
-	if parkedTurn := h.runtimeParkedTurnPayload(queryCtx, sessionID, state); parkedTurn != nil {
+	if parkedTurn := h.runtimeParkedTurnPayloadFromRecord(projectedState, parkedRecord); parkedTurn != nil {
 		payload["parked_turn"] = parkedTurn
 	}
 	h.writeJSON(w, http.StatusOK, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
@@ -524,24 +568,26 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 // banner after a reload; without it the banner depends solely on live
 // turn.suspended events and disappears when the page did not witness the edge.
 func (h *Handler) runtimeParkedTurnPayload(ctx context.Context, sessionID string, state *chat.RuntimeState) map[string]interface{} {
-	if h == nil || state == nil {
+	if h == nil {
 		return nil
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	turnID := strings.TrimSpace(state.SuspendedTurnID)
-	if sessionID == "" || turnID == "" {
+	if sessionID == "" {
 		return nil
 	}
-	store := h.peekSubagentBatchStore()
-	if store == nil {
+	record, err := h.apiParentTurnRecord(ctx, sessionID, state)
+	if err != nil || record == nil {
 		return nil
 	}
-	record, ok, err := store.GetTurnSuspension(ctx, sessionID, turnID)
-	if err != nil || !ok || record == nil {
+	return h.runtimeParkedTurnPayloadFromRecord(state, record)
+}
+
+func (h *Handler) runtimeParkedTurnPayloadFromRecord(state *chat.RuntimeState, record *subagentbatch.TurnSuspension) map[string]interface{} {
+	if record == nil {
 		return nil
 	}
 	payload := map[string]interface{}{
-		"session_id":              sessionID,
+		"session_id":              strings.TrimSpace(record.SessionID),
 		"turn_id":                 strings.TrimSpace(record.TurnID),
 		"episode_id":              strings.TrimSpace(record.EpisodeID),
 		"obligation_count":        len(record.ObligationIDs),
@@ -551,10 +597,13 @@ func (h *Handler) runtimeParkedTurnPayload(ctx context.Context, sessionID string
 		"results_retry_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
 		"results_retry_exhausted": record.ResultsRetryExhausted(),
 	}
+	if payload["session_id"] == "" && state != nil {
+		payload["session_id"] = strings.TrimSpace(state.SessionID)
+	}
 	if !record.ParkedAt.IsZero() {
 		payload["parked_at"] = record.ParkedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if !state.UpdatedAt.IsZero() {
+	if state != nil && !state.UpdatedAt.IsZero() {
 		payload["updated_at"] = state.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return payload
@@ -1016,6 +1065,12 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "failed to parse request body"))
 		return
 	}
+	validatedTeamRef, teamRefErr := h.validateTeamReferenceForAgentChat(r, req.TeamRef)
+	if teamRefErr != nil {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
+			"team_ref must identify a published Team Blueprint in the authenticated workspace"))
+		return
+	}
 
 	commandType := strings.ToLower(strings.TrimSpace(req.Type))
 	if commandType == "" {
@@ -1142,10 +1197,27 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 				"images rejected: "+strings.Join(imageNotes, "; ")))
 			return
 		}
-		result, state, err, completed := submitSessionPrompt(actor, r.Context(), prompt, req.RunMeta,
+		submitCtx := r.Context()
+		if identity, ok := h.trustedTeamIdentityForAgentChat(r); ok {
+			submitCtx = team.WithProductIdentity(submitCtx, identity)
+		}
+		if validatedTeamRef != nil {
+			submitCtx = team.WithTeamReference(submitCtx, *validatedTeamRef)
+		}
+		var turnSystemMessages []runtimetypes.Message
+		if validatedTeamRef != nil {
+			turnSystemMessages = append(
+				turnSystemMessages,
+				*runtimetypes.NewSystemMessage(
+					selectedTeamPromptMessageForReference(*validatedTeamRef),
+				),
+			)
+		}
+		result, state, err, completed := submitSessionPrompt(actor, submitCtx, prompt, req.RunMeta,
 			chat.SubmitPromptOption{
-				ImagePaths:       images,
-				ImageArtifactDir: RuntimeUploadRootDir(),
+				ImagePaths:         images,
+				ImageArtifactDir:   RuntimeUploadRootDir(),
+				TurnSystemMessages: turnSystemMessages,
 			})
 		if err != nil {
 			if h.writeSessionLeaseConflict(w, err) {
@@ -1231,7 +1303,15 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 			h.writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		if err := actor.ApproveToolWithDecision(r.Context(), requestID, decision); err != nil {
+		approvalCtx := r.Context()
+		// A recovered approved-tool replay runs on this request, not the
+		// original chat request. Re-derive the authenticated product identity
+		// from the approval request; never recover it from persisted chat state.
+		if identity, ok := h.trustedTeamIdentityForAgentChat(r); ok {
+			approvalCtx = team.WithProductIdentity(approvalCtx, identity)
+		}
+		approvalCtx = teamRunStartApprovalReplayContext(approvalCtx, actor, requestID, *req.Allow)
+		if err := actor.ApproveToolWithDecision(approvalCtx, requestID, decision); err != nil {
 			h.writeError(w, http.StatusInternalServerError, err)
 			return
 		}

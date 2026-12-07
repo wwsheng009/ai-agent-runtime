@@ -139,10 +139,13 @@ func NewServer(cfg *Config, serverName string) (*Server, error) {
 		_ = audit.Close()
 		return nil, err
 	}
-	token, err := ResolveSecret("http.tokenFile", cfg.HTTP.TokenEnv, cfg.HTTP.TokenFile)
-	if err != nil {
-		_ = audit.Close()
-		return nil, err
+	token := strings.TrimSpace(cfg.HTTP.TokenValue)
+	if token == "" {
+		token, err = ResolveSecret("http.tokenFile", cfg.HTTP.TokenEnv, cfg.HTTP.TokenFile)
+		if err != nil {
+			_ = audit.Close()
+			return nil, err
+		}
 	}
 	principal := principalFor(cfg, token)
 	metrics := NewMetrics()
@@ -459,13 +462,22 @@ func (s *Server) validateHTTPAuth() error {
 	if isLoopbackHost(host) {
 		return nil
 	}
+	source := strings.TrimSpace(s.cfg.HTTP.TokenEnv)
+	if strings.TrimSpace(s.cfg.HTTP.TokenValue) != "" {
+		source = "in-memory token"
+	} else if strings.TrimSpace(s.cfg.HTTP.TokenFile) != "" {
+		source = "token file " + strings.TrimSpace(s.cfg.HTTP.TokenFile)
+	}
+	if source == "" {
+		source = "HTTP token"
+	}
 	if strings.TrimSpace(s.token) == "" {
 		return fmt.Errorf(
-			"refusing to listen on non-loopback %q without a token: set %s or bind 127.0.0.1",
-			s.cfg.HTTP.Listen, s.cfg.HTTP.TokenEnv)
+			"refusing to listen on non-loopback %q without a token: configure %s or bind 127.0.0.1",
+			s.cfg.HTTP.Listen, source)
 	}
 	if len(s.token) < 32 {
-		return fmt.Errorf("token from %s is shorter than 32 bytes; use a long random value", s.cfg.HTTP.TokenEnv)
+		return fmt.Errorf("token from %s is shorter than 32 bytes; use a long random value", source)
 	}
 	return nil
 }

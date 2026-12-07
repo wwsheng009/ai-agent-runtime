@@ -182,15 +182,33 @@ func controlPlaneToolCapabilities(normalizedToolName string) ([]Capability, bool
 		return []Capability{CapReadOnly}, true
 	case "subagent_spawn_batch":
 		// agent 侧注册的批量委派入口（agent.SpawnSubagentsToolName，旧拼写
-		// spawn_subagents 由 toolregistry.Normalize 归一到本名），与 subagent_spawn /
-		// team_spawn 是同一授权族，必须同级登记。它此前既没有 taxonomy 行、也不在
+		// spawn_subagents 由 toolregistry.Normalize 归一到本名），与 subagent_spawn
+		// 是同一授权族，必须同级登记。它此前既没有 taxonomy 行、也不在
 		// 本表，解析落到名字启发式只得到 read_only ⇒
 		// `disabled_capabilities: [agent_management]` 关得住两个兄弟入口，却关不住
 		// 它。这正是本函数头注释里 subagent_ack_lifecycle 那类"表外漏项 = 门控失效"。
 		return []Capability{CapReadOnly, CapAgentManagement}, true
-	case "subagent_spawn", "subagent_send", "subagent_followup", "subagent_input", "subagent_close", "subagent_resume", "subagent_approve", "team_spawn", "team_send":
+	case "subagent_spawn", "subagent_send", "subagent_followup", "subagent_input", "subagent_close", "subagent_resume", "subagent_approve", "team_send":
 		return []Capability{CapReadOnly, CapAgentManagement}, true
 	case "subagent_list", "subagent_wait", "subagent_events", "team_wait", "team_mailbox", "team_task_spec", "team_task_context", "team_task_report", "team_task_block":
+		return []Capability{CapReadOnly}, true
+	case "team_run_create", "team_run_start":
+		// Team Run creation/start mutates the durable orchestration control
+		// plane. Start has an additional hard, one-shot user-approval gate in
+		// Engine.Evaluate; this capability still lets profile policy disable
+		// the whole operation family with agent_management.
+		return []Capability{CapReadOnly, CapAgentManagement}, true
+	case "team_run_status":
+		return []Capability{CapReadOnly}, true
+	case "team_create_profile", "team_update_profile", "team_publish_profile",
+		"team_create_workflow", "team_update_workflow", "team_publish_workflow",
+		"team_create_definition", "team_update_definition", "team_publish_definition",
+		"team_compile_plan":
+		return []Capability{CapReadOnly, CapAgentManagement}, true
+	case "team_list_profiles", "team_read_profile",
+		"team_list_workflows", "team_read_workflow",
+		"team_list_definitions", "team_read_definition", "team_validate_definition", "team_read_definition_version",
+		"team_list_plans", "team_read_plan":
 		return []Capability{CapReadOnly}, true
 	case "supervision_snapshot", "supervision_descendants", "read_agent_result", "subagent_status", "subagent_inspect_task":
 		// Observation-only supervision reads: no durable write, so read_only is

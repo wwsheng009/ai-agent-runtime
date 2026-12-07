@@ -223,20 +223,20 @@ func TestRestoreAmbientTeamBinding_ClearsMissingTeamAndStaleTask(t *testing.T) {
 	}
 }
 
-func TestInferAmbientTeamBinding_FromSpawnTeamToolResult(t *testing.T) {
+func TestInferAmbientTeamBinding_FromTeamRunStartToolResult(t *testing.T) {
 	runtimeSession := runtimechat.NewSession("tester")
 	runtimeSession.ReplaceHistory([]runtimetypes.Message{
 		{
 			Role: "assistant",
 			ToolCalls: []runtimetypes.ToolCall{
-				{ID: "call-1", Name: toolbroker.ToolTeamSpawn},
+				{ID: "call-1", Name: toolbroker.ToolTeamRunStart},
 			},
 			Metadata: runtimetypes.NewMetadata(),
 		},
 		{
 			Role:       "tool",
 			ToolCallID: "call-1",
-			Content:    `{"team_id":"team-99","created_team":true}`,
+			Content:    `{"team_id":"team-99","status":"running"}`,
 			Metadata:   runtimetypes.NewMetadata(),
 		},
 	})
@@ -252,25 +252,24 @@ func TestInferAmbientTeamBinding_FromSpawnTeamToolResult(t *testing.T) {
 	}
 }
 
-func TestInferAmbientTeamBinding_FromSpawnTeamToolMetadata(t *testing.T) {
+func TestInferAmbientTeamBinding_FromTeamRunStartToolMetadata(t *testing.T) {
 	runtimeSession := runtimechat.NewSession("tester")
 	messageMeta := runtimetypes.NewMetadata()
 	messageMeta["tool_metadata"] = map[string]interface{}{
 		"team_id": "team-42",
-		"task_id": "task-42",
 	}
 	runtimeSession.ReplaceHistory([]runtimetypes.Message{
 		{
 			Role: "assistant",
 			ToolCalls: []runtimetypes.ToolCall{
-				{ID: "call-1", Name: toolbroker.ToolTeamSpawn},
+				{ID: "call-1", Name: toolbroker.ToolTeamRunStart},
 			},
 			Metadata: runtimetypes.NewMetadata(),
 		},
 		{
 			Role:       "tool",
 			ToolCallID: "call-1",
-			Content:    "Parsed JSON object with 2 keys.\nKeys: team_id, task_id",
+			Content:    "Parsed JSON object with 1 key.\nKeys: team_id",
 			Metadata:   messageMeta,
 		},
 	})
@@ -281,7 +280,7 @@ func TestInferAmbientTeamBinding_FromSpawnTeamToolMetadata(t *testing.T) {
 	if session.ActiveTeam == nil {
 		t.Fatal("expected inferred active team")
 	}
-	if session.ActiveTeam.TeamID != "team-42" || session.ActiveTeam.TaskID != "task-42" || session.ActiveTeam.AgentID != "lead" {
+	if session.ActiveTeam.TeamID != "team-42" || session.ActiveTeam.AgentID != "lead" {
 		t.Fatalf("unexpected inferred binding: %+v", session.ActiveTeam)
 	}
 }

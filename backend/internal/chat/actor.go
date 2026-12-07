@@ -753,6 +753,37 @@ func (a *SessionActor) ContinueAsync(ctx context.Context, runMeta *team.RunMeta,
 	return a.send(ctx, cmd)
 }
 
+// ReconcileParkedTurn repairs the in-memory/durable RuntimeState cache from a
+// durable suspension record. The command loop serializes the repair with prompt
+// admission; a run that still owns the session is never reclassified.
+func (a *SessionActor) ReconcileParkedTurn(ctx context.Context, turnID, episodeID string) error {
+	if a == nil {
+		return fmt.Errorf("session actor is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.Start()
+	reply := make(chan error, 1)
+	cmd := ReconcileParkedTurn{
+		Ctx:       ctx,
+		TurnID:    strings.TrimSpace(turnID),
+		EpisodeID: strings.TrimSpace(episodeID),
+		Reply:     reply,
+	}
+	if err := a.send(ctx, cmd); err != nil {
+		return err
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-a.done:
+		return ErrSessionActorStopped
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // SubmitPromptAsync submits a prompt without waiting for the final result.
 func (a *SessionActor) SubmitPromptAsync(ctx context.Context, prompt string, runMeta *team.RunMeta, opts ...SubmitPromptOption) error {
 	return a.submitPromptAsync(ctx, ctx, nil, prompt, runMeta, opts...)
@@ -1521,6 +1552,8 @@ func (a *SessionActor) handle(cmd Command) {
 		a.handleSubmitPrompt(payload)
 	case ContinueSession:
 		a.handleContinueSession(payload)
+	case ReconcileParkedTurn:
+		a.handleReconcileParkedTurn(payload)
 	case ApproveTool:
 		a.handleApproveTool(payload)
 	case RetirePendingInteraction:
@@ -1745,6 +1778,70 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 		return
 	}
 	a.startSessionRun(runCtx, session, "", true, turnID, cmd.RunMeta, runRouteOverrideFromRunMeta(cmd.RunMeta), nil, reply, false, run)
+}
+
+func (a *SessionActor) handleReconcileParkedTurn(cmd ReconcileParkedTurn) {
+	reply := cmd.Reply
+	if reply == nil {
+		return
+	}
+	turnID := strings.TrimSpace(cmd.TurnID)
+	if turnID == "" {
+		reply <- nil
+		return
+	}
+	ctx := cmd.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Hold run lifecycle ownership across the liveness check and state write so
+	// a new prompt cannot claim the session in between. Finalization is allowed:
+	// it reads the same durable ledger and will converge to the same parked
+	// identity.
+	a.runLifecycleMu.Lock()
+	defer a.runLifecycleMu.Unlock()
+	a.mu.RLock()
+	active := a.activeRun
+	a.mu.RUnlock()
+	if active != nil && !active.abandoned.Load() && !active.finalizing.Load() {
+		reply <- nil
+		return
+	}
+	err := a.updateStateConvergent(ctx, func(state *RuntimeState) error {
+		if state == nil {
+			return nil
+		}
+		// A pending interaction is an active decision surface; never erase it
+		// from a maintenance repair.
+		if state.PendingApproval != nil || state.PendingQuestion != nil || state.PendingTool != nil {
+			return nil
+		}
+		currentTurnID := strings.TrimSpace(state.CurrentTurnID)
+		suspendedTurnID := strings.TrimSpace(state.SuspendedTurnID)
+		finalizedTurnID := strings.TrimSpace(state.FinalizedTurnID)
+		if suspendedTurnID != "" && suspendedTurnID != turnID {
+			return nil
+		}
+		if suspendedTurnID == "" && currentTurnID != "" && currentTurnID != turnID && finalizedTurnID != turnID {
+			return nil
+		}
+		if currentTurnID == turnID {
+			state.CurrentTurnID = ""
+			state.CurrentEpisodeID = ""
+		}
+		if state.Status != SessionStopped {
+			state.Status = SessionIdle
+		}
+		state.SuspendedTurnID = turnID
+		if episodeID := strings.TrimSpace(cmd.EpisodeID); episodeID != "" {
+			state.SuspendedEpisodeID = episodeID
+		}
+		state.TurnPhase = ParentTurnPhaseParked
+		state.CurrentRunMeta = nil
+		state.UpdatedAt = time.Now().UTC()
+		return nil
+	})
+	reply <- err
 }
 
 func (a *SessionActor) handleApproveTool(cmd ApproveTool) {

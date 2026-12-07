@@ -301,7 +301,7 @@ func ApplyChildDepthPolicy(apiAgent *agent.Agent, depth, maxDepth int) {
 	if toolPolicy.DeniedTools == nil {
 		toolPolicy.DeniedTools = map[string]bool{}
 	}
-	for _, toolName := range toolregistry.CallableNames("subagent_spawn", agent.SpawnSubagentsToolName, "team_spawn") {
+	for _, toolName := range toolregistry.CallableNames("subagent_spawn", agent.SpawnSubagentsToolName, "team_run_create", "team_run_start") {
 		toolPolicy.DeniedTools[toolName] = true
 	}
 	apiAgent.SetToolExecutionPolicy(toolPolicy)

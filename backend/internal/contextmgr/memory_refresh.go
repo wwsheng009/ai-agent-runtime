@@ -29,6 +29,9 @@ type MemoryRefreshResult struct {
 	ConsolidationPromoted  int    `json:"consolidation_promoted,omitempty"`
 	Degraded               bool   `json:"degraded,omitempty"`
 	Error                  string `json:"error,omitempty"`
+	// ErrorDetail carries the bounded, redacted cause behind Error. Error stays
+	// a stable classification token for consumers that branch on failure kind.
+	ErrorDetail string `json:"error_detail,omitempty"`
 }
 
 // MemoryRefresher is the host-owned bridge from compaction to the memory
@@ -100,6 +103,9 @@ func (m *Manager) RefreshMemoryAfterCompaction(ctx context.Context, request Memo
 	}
 	if result.Error != "" {
 		payload["error"] = fmt.Sprintf("%v", result.Error)
+	}
+	if detail := strings.TrimSpace(result.ErrorDetail); detail != "" {
+		payload["error_detail"] = detail
 	}
 	m.emitEvent("context.project_memory.refresh", "", request.SessionID, payload)
 	return result, err

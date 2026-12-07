@@ -15,11 +15,16 @@ import (
 //
 // 典型用途（ACP × MCP）：primary = 会话级 manager（客户端下发的 server），
 // secondary = 进程级 manager（本地配置链）。按 §5-D4 的裁定，同名 server/工具
-// 一律客户端优先；secondary 中与 primary 规范名冲突的条目会被丢弃，
-// 保证 tools.Manager 看到的是一份无重复的工具清单。
+// 一律客户端优先；两个不同 server 的同名工具仍都保留，由上层工具面投影成
+// server-qualified 名称。否则在这里先按 raw name 去重会让工具无法被客户端区分。
 type mergedManager struct {
 	primary   Manager
 	secondary Manager
+}
+
+type mergedToolIdentity struct {
+	server string
+	tool   string
 }
 
 // NewMergedManager 组合两个 Manager；任一为 nil 时退化为另一个。
@@ -101,7 +106,8 @@ func (m *mergedManager) Stop() error {
 	return errors.Join(errs...)
 }
 
-// ListTools 返回合并后的工具清单：primary 优先，secondary 丢弃同名冲突项。
+// ListTools 返回合并后的工具清单：同一 server 的同名工具 primary 优先；不同
+// server 的同名工具都保留，交由调用层使用 server-qualified 名称消歧。
 func (m *mergedManager) ListTools() []*registry.ToolInfo {
 	if m.primary == nil {
 		return m.secondary.ListTools()
@@ -110,20 +116,30 @@ func (m *mergedManager) ListTools() []*registry.ToolInfo {
 		return m.primary.ListTools()
 	}
 	primaryTools := m.primary.ListTools()
-	taken := make(map[string]struct{})
-	for _, name := range registry.CallableToolNames(primaryTools) {
-		taken[name] = struct{}{}
+	taken := make(map[mergedToolIdentity]struct{}, len(primaryTools))
+	for _, info := range primaryTools {
+		if info == nil || info.Tool == nil || !info.Enabled || info.UserDisabled ||
+			strings.TrimSpace(info.MCPName) == "" || strings.TrimSpace(info.Tool.Name) == "" {
+			continue
+		}
+		taken[mergedToolIdentity{
+			server: strings.TrimSpace(info.MCPName),
+			tool:   strings.TrimSpace(info.Tool.Name),
+		}] = struct{}{}
 	}
 	secondaryTools := m.secondary.ListTools()
-	secondaryNames := registry.CallableToolNames(secondaryTools)
 	merged := make([]*registry.ToolInfo, 0, len(primaryTools)+len(secondaryTools))
 	merged = append(merged, primaryTools...)
-	for index, info := range secondaryTools {
-		if index < len(secondaryNames) {
-			if _, exists := taken[secondaryNames[index]]; exists {
+	for _, info := range secondaryTools {
+		if info != nil && info.Tool != nil && strings.TrimSpace(info.MCPName) != "" && strings.TrimSpace(info.Tool.Name) != "" {
+			identity := mergedToolIdentity{
+				server: strings.TrimSpace(info.MCPName),
+				tool:   strings.TrimSpace(info.Tool.Name),
+			}
+			if _, exists := taken[identity]; exists {
 				continue
 			}
-			taken[secondaryNames[index]] = struct{}{}
+			taken[identity] = struct{}{}
 		}
 		merged = append(merged, info)
 	}
@@ -402,11 +418,27 @@ func ownsTool(mgr Manager, mcpName, toolName string) bool {
 	if mgr == nil {
 		return false
 	}
-	info, err := mgr.FindTool(toolName)
-	if err != nil || info == nil {
+	mcpName = strings.TrimSpace(mcpName)
+	toolName = strings.TrimSpace(toolName)
+	if mcpName == "" || toolName == "" {
 		return false
 	}
-	return info.MCPName == mcpName
+	// FindTool intentionally treats a raw name shared by two servers as
+	// ambiguous. That is correct for an unqualified caller, but it cannot be
+	// used for routing here: CallTool already carries the selected server
+	// identity. Inspect the inventory within that server instead, so duplicate
+	// raw names in a merged manager still reach the requested owner.
+	for _, info := range mgr.ListTools() {
+		if info == nil || info.Tool == nil || !info.Enabled || info.UserDisabled ||
+			strings.TrimSpace(info.MCPName) != mcpName {
+			continue
+		}
+		rawName := strings.TrimSpace(info.Tool.Name)
+		if rawName == toolName || registry.CanonicalToolName(mcpName, rawName) == toolName {
+			return true
+		}
+	}
+	return false
 }
 
 func ownsMCP(mgr Manager, mcpName string) bool {

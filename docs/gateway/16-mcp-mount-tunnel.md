@@ -35,7 +35,7 @@ export AICLI_MOUNT_PROD="amt_9f3c…"
 aicli chat                                     # 会话自动加载该挂载
 ```
 
-> ⚠️ 短语法 `aicli chat --remote https://gw.example.com/m/k7f3qz2a` **当前不能**用于挂载：`Spec.listenAddress()` 只取 `host[:port]`（scheme 与 path 全丢，端口缺省 18765），会展开成 `http://gw.example.com:18765/mcp`。让短语法支持挂载是 P1 的一行级改动（见 §10 第 12 条与 §12）。
+> ⚠️ 短语法 `aicli chat --remote https://gw.example.com/m/k7f3qz2a` **当前不能**用于挂载：短语语法会保留 `https` scheme，但仍只取 `host[:port]`，忽略挂载 path，端口缺省 18765，因此会展开成 `https://gw.example.com:18765/mcp`。让短语语法支持挂载 path 仍是 P1（见 §10 第 12 条与 §12）。
 
 ---
 
@@ -87,7 +87,7 @@ aicli chat                                     # 会话自动加载该挂载
 | MCP Go SDK v1.4.0 默认开启 DNS-rebinding 保护：**本地地址为回环且 `Host` 非回环 → 403** | go-sdk `mcp/streamable.go: ServeHTTP`（`DisableLocalhostProtection`） | 隧道转发时 Go client 用 target URL 生成 `Host`（= `127.0.0.1:port`）→ **天然通过**；设计里必须写明"禁止把公网 Host 透传进本机"这条隐式契约 |
 | 本地 MCP 走 Stateful（稳定 `Mcp-Session-Id`） | `remotetools/server.go: StreamableHTTPOptions` | `shell` / `job_*` 需要跨请求的稳定 owner；stateless 会在客户端不回传 session 时让每个请求生成随机 session id（G5）。挂载第三方 stateful MCP 的会话亲和仍天然成立（一挂载一节点） |
 | 客户端已能把"基址"展开成 `/mcp` 并注入 Bearer 头 | `internal/remotetargets/registry.go: httpURL`、`case TransportHTTP`（`token_env`） | `remote-targets.yaml` 的 `remote.listen` **今天即可**填挂载基址（`httpURL` 保留 scheme+path 再补 `/mcp`），`token_env` 让多挂载各持一把令牌 |
-| 短语法 `--remote` 的 http 形态只保留 `host[:port]` | `internal/remotetargets/spec.go: listenAddress`（`https://svc.internal` → `svc.internal:18765`）、`TokenEnv()` 固定 `AICLI_REMOTE_TOKEN` | `--remote https://gw/m/{slug}` **会丢 scheme 与挂载路径** → 要么走 `remote-targets.yaml`，要么按 §10 第 12 条给短语法补 path/scheme/`?token_env=` |
+| 短语法 `--remote` 的 http 形态只保留 `host[:port]` | `internal/remotetargets/spec.go: listenAddress` + `Expand`（HTTPS scheme 会保留，path 仍忽略）、`TokenEnv()` 固定 `AICLI_REMOTE_TOKEN` | `--remote https://gw/m/{slug}` **会丢挂载路径** → 要么走 `remote-targets.yaml`，要么按 §10 第 12 条给短语语法补 path/`?token_env=` |
 | 非回环 `listen` 且未配 `token_env` 会被拒 | `registry.go: case TransportHTTP` + `isLoopbackListen`（fail-closed） | 与挂载"强制令牌"天然一致：客户端不配令牌就连不上，不需要新增校验 |
 | gateway 已有可复用的凭据设施：设备令牌（`agw_`，只存 SHA-256，可撤销、文件持久化）、限流/惩罚封禁、审计、指标 | `internal/gateway/device/device.go`、`internal/gateway/ratelimit`、`internal/gateway/audit`、`cmd/gateway/main.go: limited/metrics` | 挂载令牌按**同构**实现（`amt_`），不发明新凭据体系 |
 
@@ -691,7 +691,7 @@ gateway:
 export AICLI_MOUNT_PROD="amt_9f3c…"
 aicli chat
 
-# 1b) 短语法（P1 起可用，依赖 §10 第 12 条修复）
+# 1b) 短语语法（普通 HTTPS 端点可用；挂载 path 仍依赖 §10 第 12 条）
 export AICLI_REMOTE_TOKEN="amt_9f3c…"          # 短语法当前固定读这个变量
 aicli chat --remote https://gw.example.com/m/k7f3qz2a
 

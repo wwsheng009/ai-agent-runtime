@@ -320,6 +320,10 @@ type HTTPConfig struct {
 	// takes precedence over TokenEnv and is the recommended shape for a
 	// long-lived daemon (no shell profile, no exported environment).
 	TokenFile string `yaml:"tokenFile,omitempty" json:"tokenFile,omitempty"`
+	// TokenValue is an in-memory override used by an explicit CLI flow such as
+	// `serve --generate-token`. It is never decoded from or encoded into config
+	// files, and takes precedence over TokenFile/TokenEnv for this process.
+	TokenValue string `yaml:"-" json:"-"`
 	// TLSCert / TLSKey enable HTTPS when both are set.
 	TLSCert string `yaml:"tlsCert" json:"tlsCert"`
 	TLSKey  string `yaml:"tlsKey" json:"tlsKey"`
@@ -408,8 +412,9 @@ type Config struct {
 	AllowedRoots []string `yaml:"allowedRoots" json:"allowedRoots"`
 	// Profile selects the tool family.
 	Profile Profile `yaml:"profile" json:"profile"`
-	// ToolPrefix is prepended to every exposed tool name so a remote tool can
-	// never collide with a local builtin (review G4).
+	// ToolPrefix is optionally prepended to every exposed tool name for a
+	// server-readable namespace. Clients still qualify collisions by MCP server
+	// identity, so this prefix is not required to be globally unique.
 	ToolPrefix string `yaml:"toolPrefix" json:"toolPrefix"`
 	// Tools is the explicit tool allowlist used by ProfileCustom, and an extra
 	// narrowing filter for every other profile.
@@ -757,6 +762,7 @@ func (c *Config) Normalize() error {
 	if c.HTTP.TokenEnv == "" {
 		c.HTTP.TokenEnv = "AICLI_REMOTE_TOKEN"
 	}
+	c.HTTP.TokenValue = strings.TrimSpace(c.HTTP.TokenValue)
 	c.HTTP.TokenFile = strings.TrimSpace(c.HTTP.TokenFile)
 	if (strings.TrimSpace(c.HTTP.TLSCert) == "") != (strings.TrimSpace(c.HTTP.TLSKey) == "") {
 		return fmt.Errorf("tlsCert and tlsKey must be set together")

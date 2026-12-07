@@ -229,6 +229,11 @@ function ComposerMenuOption({
                 }
               : item.action.kind === "skill"
                 ? { "data-composer-skill-option": item.action.name }
+                : item.action.kind === "team"
+                  ? {
+                      "data-composer-team-option":
+                        item.action.team.blueprint_key,
+                    }
                 : { "data-composer-reference-option": item.action.text };
   // `$` 技能行：名称优先完整展示（必要时按字符折行，绝不省略号截断），
   // 描述降为次级信息并限宽截断，避免长描述把技能名挤没。

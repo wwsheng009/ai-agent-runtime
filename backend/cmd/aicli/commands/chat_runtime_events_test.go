@@ -5797,6 +5797,23 @@ func TestChatRuntimeEvents_WriteToolsAreNotApprovalReusable(t *testing.T) {
 	}
 }
 
+func TestChatRuntimeEvents_TeamRunStartIsNeverApprovalReusable(t *testing.T) {
+	bridge := newChatRuntimeEventBridge(&ChatSession{
+		ApprovalReuseMode: chatApprovalReuseSessionReadOnlyShell,
+	})
+	bridge.BeginRun()
+
+	for _, toolName := range []string{"team_run_start", "team-run-start", "TeamRunStart"} {
+		key := bridge.autoApprovalGrantKey("session-1", &runtimechat.ApprovalRequest{
+			ToolName: toolName,
+			ArgsJSON: []byte(`{"run_id":"trun_123","expected_version":1}`),
+		})
+		if key != "" {
+			t.Fatalf("expected team_run_start to remain one-shot, got reusable key %q for %q", key, toolName)
+		}
+	}
+}
+
 func TestChatRuntimeEvents_FutureNetworkToolAutoCovered(t *testing.T) {
 	// A hypothetical future tool "web_fetch" containing "fetch" should be
 	// automatically covered by the capability-based family derivation without

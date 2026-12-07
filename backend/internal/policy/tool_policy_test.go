@@ -570,10 +570,10 @@ func TestToolExecutionPolicy_DeriveChild_PreservesSandboxAndIntersectsAllowlist(
 }
 
 func TestToolExecutionPolicy_BlockDelegationOverridesRuntimeEssentialBypass(t *testing.T) {
-	policy := NewToolExecutionPolicy([]string{"view", "spawn_agent", "spawn_subagents", "spawn_team"}, true)
+	policy := NewToolExecutionPolicy([]string{"view", "spawn_agent", "spawn_subagents"}, true)
 	policy.BlockDelegation = true
 
-	for _, name := range []string{"spawn_agent", "spawn_subagents", "spawn_team"} {
+	for _, name := range []string{"spawn_agent", "spawn_subagents"} {
 		if err := policy.AllowTool(name); err == nil {
 			t.Fatalf("expected inherited delegation boundary to block %q", name)
 		} else if !strings.Contains(err.Error(), "nested delegation is disabled") {

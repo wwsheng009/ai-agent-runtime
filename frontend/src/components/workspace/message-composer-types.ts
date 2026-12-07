@@ -13,6 +13,7 @@ import {
   type ComposerReferenceGroup,
   type ComposerWorkspaceSelection,
 } from "@/lib/composer-menu";
+import type { RuntimeAvailableTeam } from "@/types/runtime";
 
 export type MessageComposerProps = {
   /** P1-4 子片 2：附件草稿轨（数据与上传状态由 owner hook 持有）。 */
@@ -60,6 +61,9 @@ export type MessageComposerProps = {
   runtimeModelsLoading: boolean;
   /** P1-4 子片 3：`@` 引用候选分组（文件/会话/子代理）。 */
   referenceGroups?: readonly ComposerReferenceGroup[];
+  /** 显式选择的 @team；显示可见引用并由提交回调透传为 team_ref。 */
+  selectedTeam?: RuntimeAvailableTeam | null;
+  onTeamSelect?: (team: RuntimeAvailableTeam | null) => void;
   /** 文本类 skill 的 `$` 提及候选分组（运行时技能目录）。 */
   skillGroups?: readonly ComposerReferenceGroup[];
   /** 新会话可选工作区；选择不进入草稿。 */

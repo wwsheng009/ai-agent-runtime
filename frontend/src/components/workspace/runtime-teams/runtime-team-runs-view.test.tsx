@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   getRuntimeTeamRunPreflight: vi.fn(),
   listRuntimeTeamRunAttempts: vi.fn(),
   listRuntimeTeamRunEvents: vi.fn(),
+  listRuntimeTeamRunTasks: vi.fn(),
+  listRuntimeTeamRunTeammates: vi.fn(),
   listRuntimeTeamRunGates: vi.fn(),
   previewRuntimeTeamPrompt: vi.fn(),
   startRuntimeTeamRun: vi.fn(),
@@ -125,5 +127,38 @@ describe("RuntimeTeamRunsView", () => {
         '[aria-labelledby="team-run-plan-binding-title"]',
       ),
     ).toBeNull();
+  });
+
+  it("auto-opens the wizard from a Plan link and clears the link on cancel", async () => {
+    await render(
+      "unsupported",
+      "supported",
+      "/workspace?team_view=runs&team_plan_id=plan-1&team_plan_revision=2",
+      "unsupported",
+      draftRun,
+      { run_draft_create: "supported" },
+    );
+
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.studio.wizard.title",
+    );
+    expect(
+      container.querySelector(
+        'ol[aria-label="panels.teamsPanels.studio.wizard.stepperLabel"]',
+      ),
+    ).not.toBeNull();
+    expect(container.textContent).toContain("team_plan_id=plan-1");
+
+    const closeButton = container.querySelector(
+      'button[aria-label="panels.teamsPanels.formDialog.close"]',
+    );
+    expect(closeButton).not.toBeNull();
+    await act(async () => {
+      closeButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain("team_plan_id=plan-1");
+    expect(container.textContent).not.toContain("team_plan_revision=2");
   });
 });

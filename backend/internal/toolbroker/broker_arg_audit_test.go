@@ -16,7 +16,7 @@ func TestBrokerToolArgKeys_CoversEveryBrokerTool(t *testing.T) {
 		ToolJobOutput, ToolSubagentSpawn, ToolSubagentList, ToolSubagentSend, ToolSubagentFollowup,
 		ToolSubagentInput, ToolSubagentApprove, ToolSubagentWait, ToolSubagentEvents,
 		ToolSubagentClose, ToolSubagentResume, ToolSubagentApplyWorktree, ToolSubagentDiscardWorktree,
-		ToolTeamSpawn, ToolTeamWait, ToolTeamSend, ToolTeamMailbox,
+		ToolTeamWait, ToolTeamSend, ToolTeamMailbox,
 		ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock,
 		ToolSupervisionSnapshot, ToolSupervisionDescendants, ToolReadAgentResult,
 		ToolAckLifecycle, ToolControlDescendant,

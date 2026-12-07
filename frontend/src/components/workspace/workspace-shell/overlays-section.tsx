@@ -31,7 +31,7 @@ type WorkspaceOverlaysSectionProps = Pick<
   | "runtimeModelsError"
   | "runtimeModelsLoading"
   | "runtimeSessionsSummary"
-  | "runtimeTeams"
+  | "runtimeRuns"
   | "selectedArtifact"
   | "selectedModel"
   | "selectedProvider"
@@ -60,7 +60,7 @@ export function WorkspaceOverlaysSection({
   runtimeModelsError,
   runtimeModelsLoading,
   runtimeSessionsSummary,
-  runtimeTeams,
+  runtimeRuns,
   selectedArtifact,
   selectedModel,
   selectedProvider,
@@ -96,7 +96,7 @@ export function WorkspaceOverlaysSection({
             runtimeModelsLoading={runtimeModelsLoading}
             runtimeSessionsSummary={runtimeSessionsSummary}
             runtimeClient={runtimeClient}
-            runtimeTeams={runtimeTeams}
+            runtimeRuns={runtimeRuns}
             onResetRuntimeClientIdentity={onResetRuntimeClientIdentity}
             selectedModel={selectedModel}
             selectedProvider={selectedProvider}

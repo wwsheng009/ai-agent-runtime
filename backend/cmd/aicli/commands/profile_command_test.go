@@ -307,7 +307,7 @@ func TestRenderedReviewTemplateDeniesDelegationTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show review: %v", err)
 	}
-	delegationTools := []string{"subagent_spawn", "subagent_spawn_batch", "team_spawn"}
+	delegationTools := []string{"subagent_spawn", "subagent_spawn_batch", "team_run_create", "team_run_start"}
 	for _, name := range delegationTools {
 		found := false
 		for _, declared := range shown.ToolPolicy.Denylist {

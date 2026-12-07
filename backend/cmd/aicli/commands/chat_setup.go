@@ -141,7 +141,7 @@ func buildChatSession(cfg *config.Config, opts *chatCommandOptions, profileState
 
 	// Resolve `--remote` before the session is built so a malformed spec fails the
 	// command instead of starting a session with no remote tools and no explanation.
-	remoteTarget, err := buildRemoteFlagTarget(opts.RemoteFlag)
+	remoteTarget, err := buildRemoteFlagTargetWithToken(opts.RemoteFlag, opts.RemoteToken)
 	if err != nil {
 		return nil, nil, err
 	}

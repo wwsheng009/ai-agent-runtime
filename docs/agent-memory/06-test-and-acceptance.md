@@ -6,6 +6,7 @@
 > 修订：2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 增加 stable/recall split、pinned 预算、summary invalidation/summary_rebuild、trigger both、injected_only exposure 验收。
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 测试已落地；已补 SQLite canonical store reopen、子进程 `os.Exit` 无清理、父进程 hard-kill 三类恢复 E2E；真实终端关闭与 shadow 证据包待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
 > 2026-11-26 证据校正：v14 已完成真实 provider ConPTY 双会话 PASS（`20261126-095152`，25/25），并验证 recall trace 与 `memory_usage` 共享 durable turn；v13 的 `20261126-093542` 是首轮修复证据，v12 的 `20261126-092625` 是上一版证据，v8–v11 未逐版本复跑。当前代码与验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准。
+> 2026-11-29 文档治理：本文件继续作为**测试方法与验收矩阵**，但当前执行顺序、发布门禁和 evidence 模板以 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md) 为准。不得用本文件中的历史阶段状态替代 `25/29`。
 
 ## 0. 2026-11-19 架构收敛验收基线
 
@@ -856,7 +857,7 @@ remaining 11 candidates: sensitivity=private (安全过滤)
 >
 > v14 产物中两个会话的 digest 均为 done，capture chain `fully_linked=2`；第二会话 `trace_turn_id=turn_3c37d3b5...`、`usage_same_turn=4`、`usage_by_kind={injected_only:4}`。历史真实库中的 `trace_*` turn_id 未回填，该 E2E 关闭的是新写入路径。
 >
-> G4/G5 的代码级测试与 API 存在，不等于 Project Memory v1 release gate 通过。隔离/合成模型调用、包测试和单次 HTTP E2E 也不能替代固定质量语料、同 corpus HTTP/CLI/tool、真实库运营与跨端验收。v1 发布范围见 `24`，当前缺口见 `25`。
+> G4/G5 的代码级测试与 API 存在，不等于 Project Memory v1 release gate 通过。隔离/合成模型调用、包测试和单次 HTTP E2E 也不能替代固定质量语料、同 corpus HTTP/CLI/tool、真实库运营与跨端验收。v1 发布范围与当前执行顺序见 `29`，当前缺口见 `25`。
 
 候选二进制：
 

@@ -125,8 +125,9 @@ func TestAgentAdapterStampsMCPGovernanceAndFSOwner(t *testing.T) {
 
 	list := adapter.ListTools()
 	var found bool
+	callableName := mcpregistry.CanonicalToolName("remote-dev", "remote_dev__view")
 	for _, info := range list {
-		if info.Name != "remote_dev__view" {
+		if info.Name != callableName {
 			continue
 		}
 		found = true
@@ -147,7 +148,7 @@ func TestAgentAdapterStampsMCPGovernanceAndFSOwner(t *testing.T) {
 func TestAgentAdapterFindToolStampsFSOwner(t *testing.T) {
 	adapter := newAdapterWithFakeMCP(t, "remote-dev", "remote_dev__view")
 
-	info, err := adapter.FindTool("remote_dev__view")
+	info, err := adapter.FindTool(mcpregistry.CanonicalToolName("remote-dev", "remote_dev__view"))
 	require.NoError(t, err)
 	require.Equal(t, "remote", info.ExecutionScope)
 	require.Equal(t, "trusted_remote", info.MCPTrustLevel)

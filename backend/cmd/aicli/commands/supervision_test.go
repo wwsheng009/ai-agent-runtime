@@ -32,6 +32,10 @@ func newLocalSupervisionTestHost(t *testing.T) *localChatRuntimeHost {
 		_ = plane.Close()
 		_ = teamStore.Close()
 	})
+	// Some tests exercise the local wake dispatcher without constructing the
+	// full production host. Stop it before the stores are closed so a queued
+	// asynchronous drain cannot race the fixture cleanup.
+	t.Cleanup(host.Close)
 	return host
 }
 

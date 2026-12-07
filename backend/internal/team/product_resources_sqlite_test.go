@@ -187,6 +187,52 @@ func TestSQLiteTeamRunIdempotencyKeyIsScopedToOwner(t *testing.T) {
 	assert.Equal(t, ownerBRun.ID, replayed.ID)
 }
 
+func TestSQLiteTeamRunSourceAttributionPersistsAndFiltersBySession(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	create := func(idempotencyKey, sourceSessionID, requestedBy string) *TeamRun {
+		t.Helper()
+		run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+			OwnerID:         "owner-a",
+			WorkspaceID:     "workspace-a",
+			SourceSessionID: sourceSessionID,
+			RequestedBy:     requestedBy,
+			Goal:            "trace this run",
+			Config:          json.RawMessage(`{"mode":"guided"}`),
+			IdempotencyKey:  idempotencyKey,
+		})
+		require.NoError(t, err)
+		return run
+	}
+
+	sessionRun := create("source-session-a", "session-a", "owner-a")
+	create("source-session-b", "session-b", "owner-a")
+	ownerDefaultRun := create("source-session-empty", "", "")
+	assert.Equal(t, "owner-a", ownerDefaultRun.RequestedBy)
+
+	filtered, err := store.ListTeamRunsBySourceSession(ctx, "owner-a", "workspace-a", "session-a", 20)
+	require.NoError(t, err)
+	require.Len(t, filtered, 1)
+	assert.Equal(t, sessionRun.ID, filtered[0].ID)
+	assert.Equal(t, "session-a", filtered[0].SourceSessionID)
+	assert.Equal(t, "owner-a", filtered[0].RequestedBy)
+
+	foreignOwner, err := store.ListTeamRunsBySourceSession(ctx, "owner-b", "workspace-a", "session-a", 20)
+	require.NoError(t, err)
+	assert.Empty(t, foreignOwner)
+
+	persisted, err := store.GetTeamRun(ctx, "owner-a", sessionRun.ID)
+	require.NoError(t, err)
+	require.NotNil(t, persisted)
+	assert.Equal(t, "session-a", persisted.SourceSessionID)
+	assert.Equal(t, "owner-a", persisted.RequestedBy)
+	var envelope teamRunSnapshotEnvelope
+	require.NoError(t, json.Unmarshal(persisted.Snapshot, &envelope))
+	assert.Equal(t, "session-a", envelope.SourceSessionID)
+	assert.Equal(t, "owner-a", envelope.RequestedBy)
+}
+
 func TestSQLiteTeamRunConcurrentDraftReplayCreatesSingleRun(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
@@ -392,7 +438,7 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.NotNil(t, started)
 	require.Equal(t, TeamRunStatusActive, started.Status)
 	require.Equal(t, TeamRunPhaseRunning, started.Phase)
-	require.Equal(t, TeamRunCompatibilityLegacyTeamView, started.CompatibilityMode)
+	require.Equal(t, TeamRunCompatibilityNone, started.CompatibilityMode)
 	require.Equal(t, int64(2), started.Version)
 	require.NotEmpty(t, started.LegacyTeamID)
 	require.Greater(t, started.EventSeq, int64(0))

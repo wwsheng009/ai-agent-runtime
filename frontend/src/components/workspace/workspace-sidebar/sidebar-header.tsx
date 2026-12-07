@@ -16,7 +16,7 @@ type WorkspaceSidebarHeaderProps = {
   onCollapsedChange?: (collapsed: boolean) => void;
   onCloseMobile?: () => void;
   onOpenSettings?: () => void;
-  onRefreshRuntimeTeams?: () => void;
+  onRefreshRuntimeRuns?: () => void;
   onSelectThread: (threadId: string) => void;
   query: string;
   selectedThreadId: string;
@@ -30,7 +30,7 @@ export function WorkspaceSidebarHeader({
   onCollapsedChange,
   onCloseMobile,
   onOpenSettings,
-  onRefreshRuntimeTeams,
+  onRefreshRuntimeRuns,
   onSelectThread,
   query,
   selectedThreadId,
@@ -86,8 +86,8 @@ export function WorkspaceSidebarHeader({
           <Button
             variant="ghost"
             size="icon"
-            onClick={onRefreshRuntimeTeams}
-            disabled={!onRefreshRuntimeTeams}
+            onClick={onRefreshRuntimeRuns}
+            disabled={!onRefreshRuntimeRuns}
             aria-label={t("sidebar.refreshRuntimeTeams")}
             title={t("sidebar.refreshRuntimeTeams")}
           >

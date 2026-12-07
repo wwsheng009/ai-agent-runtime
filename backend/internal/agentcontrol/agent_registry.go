@@ -11,7 +11,7 @@ const (
 	AgentTypeRoot = "root"
 	// AgentTypeChild identifies a lightweight subagent_spawn child.
 	AgentTypeChild = "child"
-	// AgentTypeTeamTeammate identifies a team_spawn teammate session.
+	// AgentTypeTeamTeammate identifies a Team Run teammate session.
 	AgentTypeTeamTeammate = "team_teammate"
 
 	// AgentStatusActive is the default open identity state.

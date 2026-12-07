@@ -1,11 +1,12 @@
 # Agent Memory v2 实施计划
 
-> 状态：实施计划（M1/M2/M3/M4 core 已实施，默认自动触发为 idle + session_end；含无手工 seed 的自动链路 E2E、import、CLI revalidate/mode、Web job/recall trace 与 why-not/pin/restore/reset；M4 正式 E2E/证据包待补；M5 指标查询已实施，真实项目 shadow 评估/上线待执行）
+> 状态：**历史实施计划**（M1/M2/M3/M4 core 已实施；当前执行顺序以 `29` 为准。M4 正式 E2E/证据包待补；M5 指标查询已实施，真实项目 shadow 评估/上线待执行）
 > 目标：按可验证、可回滚、`off` 行为不变的方式，把现有 memorystore 升级为跨会话记忆系统。  
 > 原则：先存储和读取门面，后自动写入；先 shadow，后 on；先项目级，后 user scope。
 > 修订：2026-11-10，补 §11 M1 代码级施工说明；2026-11-09，按 `13-memory-injection-and-learning-update-plan.md` v1.1 回写 stable/recall split、pinned 预算、summary invalidation/summary_rebuild、trigger both、exposure fallback。
 > 2026-11-11 追加：M2 Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 已实现；真实 E2E 待补（见 `patches/2026-11-11-turn-digest-runtime-outbox.md`）。
 > 2026-11-26 校正：durable capture 已实现并通过 ConPTY E2E；本文件的 M1–M4 状态与清单为历史计划，当前代码状态见 `25-current-memory-status-20261126.md`。
+> 2026-11-29 文档治理：本文件转为**历史 M1–M5 实施记录**，不再定义当前执行顺序；当前唯一实施计划见 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md)，当前状态见 `25`。
 
 ## 0. 2026-11-19 收敛后的实施顺序
 

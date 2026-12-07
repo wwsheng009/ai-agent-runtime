@@ -302,7 +302,7 @@ aicli-remote-tools serve
 | `--gateway-self-name` | `self` | 改公网 slug 时用 `--gateway-self-slug` |
 | `--profile` | `all` | 默认暴露全部工具；最小权限用 `readonly` |
 
-自动初始化的三个安全约定：**已有 config 不覆盖**、**已有 token 永不轮换**（避免让所有客户端失效）、生成的配置里**不落任何秘密**（令牌只存在于 0600 文件）。
+自动初始化的三个安全约定：**已有 config 不覆盖**、**已有 token 永不轮换**（避免让所有客户端失效）、生成的配置里**不落任何秘密**（默认令牌只存在于 0600 文件）。显式使用 `--generate-token` 时，令牌仅保存在当前进程内并回显，不写入文件。
 
 **多实例：默认自动，按需指定**：
 
@@ -321,6 +321,18 @@ aicli-remote-tools.exe serve --instance frontend --workspace E:\...\frontend
 - 每个**并发** `serve` 进程必须用不同 instance；共享 identity 会让两个进程在每次 REGISTER 时互相把对方的挂载标成 stale。
 - 本地监听默认 `127.0.0.1:0`；若 config 写死了 `18765`，第二个实例加 `--http-listen 127.0.0.1:0`。本地 `mcp.token` 默认共享；要隔离用 `--http-token-file`。
 - **迁移注意**：现有默认实例（mount name=`self`）会在第一次启动时通过 `legacy-workspace` 继承旧 identity，URL 不变；如果该标记已被别的 machine/workspace 占用，才会改用 auto hash。想给老实例换标签但保留 URL：`--instance <id> --gateway-identity-file <原 mount-id> --gateway-self-name self`（控制台节点名可另用 `--gateway-name <id>`）；只复制 `mount-id` 但让 `selfName` 变成 `<id>` 仍会换 URL。
+
+**临时 token 闭环（无需 Python/OpenSSL）**：如果只是临时启动一个 HTTP
+服务，可追加 `--generate-token`。监听成功后程序会在 stderr 回显一次随机
+token，并在当前进程内使用，不会写入 `mcp.token`；本机直接执行：
+
+```powershell
+aicli-remote-tools serve --generate-token --http --workspace D:\work
+aicli chat --remote http://127.0.0.1:18765 --remote-token "粘贴回显的 token"
+```
+
+`--remote-token` 只作用于当前 chat 会话，且可能出现在命令行历史/进程列表；
+长期运行的 gateway 节点仍应使用 `tokenFile`（推荐）或 `tokenEnv`。
 
 **本机实测（Windows，`serve` 无任何参数）**：
 

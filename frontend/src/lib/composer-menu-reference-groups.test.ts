@@ -72,6 +72,42 @@ describe("composer reference groups（工作区文件数据源扩展）", () => 
     expect(snapshot.empty).toBe(true);
   });
 
+  it("团队引用可按 blueprint key、能力描述和成员检索词匹配", () => {
+    const team = {
+      definition_id: "definition-review",
+      blueprint_key: "review-team",
+      version: 3,
+      name: "Review team",
+      capability: "Assess regression risk",
+      requires_approval: true,
+    };
+    const group: ComposerReferenceGroup = {
+      id: "team-directory",
+      label: "Teams",
+      items: [
+        {
+          id: team.definition_id,
+          label: team.name,
+          insertText: team.blueprint_key,
+          description: team.capability,
+          keywords: "quality-auditor release-check",
+          team,
+        },
+      ],
+    };
+
+    for (const query of ["review-team", "regression risk", "quality-auditor"]) {
+      const snapshot = buildComposerMenu(leafSource(group, query));
+      expect(snapshot.items.map((item) => item.label), query).toEqual([
+        "Review team",
+      ]);
+      expect(snapshot.items[0].action).toMatchObject({
+        kind: "team",
+        team,
+      });
+    }
+  });
+
   it("loading 的空组进入 launcher 并携带状态文案", () => {
     const snapshot = buildComposerMenu(
       source({

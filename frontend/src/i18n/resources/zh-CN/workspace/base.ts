@@ -658,6 +658,12 @@ export const zhWorkspaceBase = {
       skillsLoading: "正在加载技能目录…",
       skillsEmpty: "未找到匹配技能，可继续输入缩小范围",
       skillsError: "技能目录不可用",
+      teams: "团队",
+      teamsLoading: "正在加载已发布团队…",
+      teamsEmpty: "未找到匹配的已发布团队",
+      teamsError: "团队目录不可用",
+      selectedTeam: "使用团队：{{key}}",
+      clearTeam: "清除已选团队",
     },
   },
 } as const;

@@ -28,10 +28,15 @@ import {
   type RuntimeDeltaCoordinator,
   upsertArtifact,
 } from "@/lib/workspace-thread-state";
+import type { RuntimeTeamReference } from "@/types/runtime";
 
 export type UseComposerImageSubmitOptions = {
   /** 回合脚手架工厂（由宿主注入 `prepareAgentChatTurn` 的实参；会话由本 hook 校验后传入）。 */
-  prepareTurn: (prompt: string, thread: Thread) => AgentChatTurnBootstrap;
+  prepareTurn: (
+    prompt: string,
+    thread: Thread,
+    teamRef?: RuntimeTeamReference,
+  ) => AgentChatTurnBootstrap;
   selectedThread: Thread | undefined;
   selectedTurnKey: string;
   setDraft: (value: string) => void;
@@ -47,7 +52,11 @@ export type ComposerImageSubmitController = {
   notice: ComposerImageSubmitNotice | null;
   dismissNotice: () => void;
   /** 返回 false = 未启动（无会话 / 会话忙 / 无图）。 */
-  start: (prompt: string, images: readonly string[]) => boolean;
+  start: (
+    prompt: string,
+    images: readonly string[],
+    teamRef?: RuntimeTeamReference,
+  ) => boolean;
 };
 
 export function useComposerImageSubmit({
@@ -69,7 +78,11 @@ export function useComposerImageSubmit({
   }, []);
 
   const start = useCallback(
-    (prompt: string, images: readonly string[]): boolean => {
+    (
+      prompt: string,
+      images: readonly string[],
+      teamRef?: RuntimeTeamReference,
+    ): boolean => {
       const normalized = normalizeRuntimePromptImages(images);
       if (!selectedThread || normalized.length === 0) {
         return false;
@@ -87,7 +100,7 @@ export function useComposerImageSubmit({
       if (turnRegistry.isBusy(selectedTurnKey)) {
         return false;
       }
-      const prepared = prepareTurn(prompt, selectedThread);
+      const prepared = prepareTurn(prompt, selectedThread, teamRef);
       turnRegistry.beginTurn({
         key: prepared.turnKey,
         threadId: prepared.threadId,
@@ -135,6 +148,7 @@ export function useComposerImageSubmit({
         sessionId,
         prompt,
         images: normalized,
+        teamRef,
         threadId: prepared.threadId,
         turnId: prepared.turnId,
         assistantMessageId: prepared.assistantMessageId,

@@ -2,8 +2,9 @@
 #
 # 这个 profile 解决两类问题：
 #
-#   1. 工具名冲突：远程工具若与本地内置同名，模型的 write/view 可能落到错误的机器。
-#      这里把冲突的本地工具全部 deny，只留远端那一侧。
+#   1. 工具面意图：aicli 会把远程工具投影为 mcp__<server>__<raw_tool>，
+#      因此不会覆盖本地 write/view。这里仍把本地工具全部 deny，只留远端
+#      那一侧，确保本 profile 的操作不会落到本机。
 #   2. MCP 面收窄：mcp.use_servers 只保留一个 server，其余 server 在建连前就被过滤
 #      （不连接、不注册工具），所以第二次配置的云 MCP 不会混进来。
 #
@@ -24,8 +25,8 @@ mcp:
     - wsl
 
 tools:
-  # 只保留远端独有能力（读/写/命令都由 remote 侧提供，且带 toolPrefix）。
-  # 因此本地同名的这些工具必须 deny，否则模型可能操作本机。
+  # 只保留远端能力（远程工具名称由客户端按 server 身份限定，不依赖
+  # toolPrefix）。本地同名工具仍显式 deny，因为本 profile 的意图是只操作远端。
   denylist:
     # 本地读取（与远端 view/list_dir/glob/grep 同名）
     - view

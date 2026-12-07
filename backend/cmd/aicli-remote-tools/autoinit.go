@@ -28,7 +28,7 @@ func applyAutoInit(cfg *remotetools.Config, flags *serveFlags) {
 		cfg.Gateway.UseAICLIConfig = &disabled
 	}
 
-	if !flags.noAutoInit {
+	if !flags.noAutoInit && !flags.generateToken {
 		ensureAutoToken(cfg)
 	}
 
@@ -94,4 +94,19 @@ func ensureAutoToken(cfg *remotetools.Config) {
 		state = "created"
 	}
 	fmt.Fprintf(os.Stderr, "aicli-remote-tools: token file %s: %s\n", path, state)
+}
+
+// generateHTTPToken creates an ephemeral per-process token for an explicit
+// `serve --generate-token` invocation. It uses crypto/rand through the shared
+// remote-tools helper and intentionally does not write the secret to disk.
+func generateHTTPToken(cfg *remotetools.Config) (string, error) {
+	if cfg == nil {
+		return "", fmt.Errorf("config is nil")
+	}
+	token, err := remotetools.GenerateToken()
+	if err != nil {
+		return "", err
+	}
+	cfg.HTTP.TokenValue = token
+	return token, nil
 }

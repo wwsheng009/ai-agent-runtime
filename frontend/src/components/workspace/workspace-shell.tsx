@@ -35,11 +35,10 @@ import {
 
 export function WorkspaceShell({
   threads,
-  runtimeTeams,
-  runtimeTeamsError,
-  runtimeTeamsLoading,
-  runtimeTeamsRefreshing,
-  runtimeTeamSummaries,
+  runtimeRuns,
+  runtimeRunsError,
+  runtimeRunsLoading,
+  runtimeRunsRefreshing,
   runtimeSessionsError,
   runtimeSessions,
   runtimeSessionsLoading,
@@ -100,7 +99,7 @@ export function WorkspaceShell({
   onReasoningEffortChange,
   onSelectArtifact,
   onSelectThread,
-  onRefreshRuntimeTeams,
+  onRefreshRuntimeRuns,
   onRefreshRuntimeSessions,
   onResetRuntimeClientIdentity,
   onStopResponding,
@@ -212,7 +211,7 @@ export function WorkspaceShell({
     },
   );
 
-  const liveTeamCount = runtimeTeams.filter(
+  const liveTeamCount = runtimeRuns.filter(
     (team) => (team.status || "").trim().toLowerCase() === "active",
   ).length;
 
@@ -287,7 +286,7 @@ export function WorkspaceShell({
           onCollapsedChange={setSidebarCollapsed}
           onAddWorkspaceDirectory={onAddWorkspaceDirectory}
           onCreateSessionInDirectory={onCreateSessionInDirectory}
-          onRefreshRuntimeTeams={onRefreshRuntimeTeams}
+          onRefreshRuntimeRuns={onRefreshRuntimeRuns}
           onRefreshRuntimeSessions={onRefreshRuntimeSessions}
           onArchiveRuntimeSession={onArchiveRuntimeSession}
           onDeleteRuntimeSession={onDeleteRuntimeSession}
@@ -306,11 +305,10 @@ export function WorkspaceShell({
           runtimeSessionsLoading={runtimeSessionsLoading}
           runtimeSessionsRefreshing={runtimeSessionsRefreshing}
           runtimeSessionsSummary={runtimeSessionsSummary}
-          runtimeTeamSummaries={runtimeTeamSummaries}
-          runtimeTeams={runtimeTeams}
-          runtimeTeamsError={runtimeTeamsError}
-          runtimeTeamsLoading={runtimeTeamsLoading}
-          runtimeTeamsRefreshing={runtimeTeamsRefreshing}
+          runtimeRuns={runtimeRuns}
+          runtimeRunsError={runtimeRunsError}
+          runtimeRunsLoading={runtimeRunsLoading}
+          runtimeRunsRefreshing={runtimeRunsRefreshing}
           selectedRuntimeSessionUserId={selectedRuntimeSessionUserId}
           selectedThread={selectedThread}
           sessionActivity={sessionActivity}
@@ -468,7 +466,7 @@ export function WorkspaceShell({
         runtimeModelsError={runtimeModelsError}
         runtimeModelsLoading={runtimeModelsLoading}
         runtimeSessionsSummary={runtimeSessionsSummary}
-        runtimeTeams={runtimeTeams}
+        runtimeRuns={runtimeRuns}
         selectedArtifact={selectedArtifact}
         selectedModel={selectedModel}
         selectedProvider={selectedProvider}

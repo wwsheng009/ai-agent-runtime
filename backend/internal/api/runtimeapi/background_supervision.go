@@ -54,9 +54,12 @@ func (h *Handler) projectBackgroundJobTerminal(parent context.Context, event bac
 	if err != nil || observed {
 		return
 	}
-	// Same one-shot delivery attempt as the CLI host. Busy/rate-limited
-	// parents keep the durable wake for the next runnable transition.
-	_ = h.drainSupervisedParentWake(ctx, rootScopeID, sessionID)
+	// The background manager invokes this adapter outside an actor/EventBus
+	// terminal stack, so it may wait for this one bounded dispatcher attempt.
+	// It still routes through the same dispatcher; it never calls the actor
+	// admission path directly. EventBus/child-terminal callbacks use the
+	// non-blocking requestSupervisedWakeDrain variant.
+	_ = h.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, sessionID)
 }
 
 // projectBackgroundJobMonitor is the API host adapter for a scheduled job check:
@@ -92,7 +95,7 @@ func (h *Handler) projectBackgroundJobMonitor(parent context.Context, event back
 	if err != nil {
 		return
 	}
-	_ = h.drainSupervisedParentWake(ctx, rootScopeID, sessionID)
+	h.requestSupervisedWakeDrain(rootScopeID, sessionID)
 }
 
 // releaseSessionSupervisionObligations 在会话关闭/删除时收口监督面：作废本会话的

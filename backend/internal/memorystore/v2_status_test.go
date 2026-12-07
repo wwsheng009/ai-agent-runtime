@@ -2,6 +2,7 @@ package memorystore
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -181,5 +182,124 @@ func TestStoreStatusOffKeepsLegacyFallbackWithoutCreatingDB(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "memory.db")); !os.IsNotExist(err) {
 		t.Fatalf("Mode=off Status created v2 DB, stat err=%v", err)
+	}
+}
+
+func TestExtractionJobSessionIDFallsBackToJobKey(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+		jobKey    string
+		want      string
+	}{
+		{
+			name: "explicit session wins", sessionID: "explicit",
+			jobKey: "project:pk:session:fallback:generation:1", want: "explicit",
+		},
+		{
+			name: "legacy session key", sessionID: "",
+			jobKey: "session:legacy-session:hash-a", want: "legacy-session",
+		},
+		{
+			name: "v2 job key fallback", sessionID: "",
+			jobKey: "project:pk:session:v2-session:generation:1:turn:turn-a", want: "v2-session",
+		},
+		{
+			name: "non extraction key", sessionID: "",
+			jobKey: "project:pk:202611170000", want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractionJobSessionID(tc.sessionID, tc.jobKey); got != tc.want {
+				t.Fatalf("extractionJobSessionID(%q, %q) = %q, want %q",
+					tc.sessionID, tc.jobKey, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStatusAttributesLegacyExtractionSessionFromJobKey(t *testing.T) {
+	ctx := context.Background()
+	store, err := New(Config{Root: t.TempDir(), Mode: "on"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	now := time.Now().UTC()
+	const pendingKey = "session:legacy-session:hash-a"
+	if _, err := store.EnsureJob(ctx, MemoryJob{
+		Kind: "phase1_extract", JobKey: pendingKey,
+		Status: JobStatusPending, CreatedAt: now.Add(-time.Hour),
+		AvailableAt: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("EnsureJob(pending): %v", err)
+	}
+
+	// Newer terminal rows must not push the unresolved legacy job out of the
+	// bounded diagnostics list.
+	for index := 0; index < 21; index++ {
+		if _, err := store.EnsureJob(ctx, MemoryJob{
+			Kind: "phase1_extract", JobKey: fmt.Sprintf("history-%02d", index),
+			Status: JobStatusSucceeded, CreatedAt: now.Add(time.Duration(index) * time.Second),
+		}); err != nil {
+			t.Fatalf("EnsureJob(history-%02d): %v", index, err)
+		}
+	}
+
+	status, err := store.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.PendingExtractionJobs != 1 || status.PendingExtractionSessions != 1 {
+		t.Fatalf("pending extraction = jobs:%d sessions:%d, want 1/1",
+			status.PendingExtractionJobs, status.PendingExtractionSessions)
+	}
+	if status.ExtractionJobsTotal != 22 {
+		t.Fatalf("ExtractionJobsTotal = %d, want 22", status.ExtractionJobsTotal)
+	}
+	if len(status.ExtractionJobs) != 20 {
+		t.Fatalf("ExtractionJobs len = %d, want 20", len(status.ExtractionJobs))
+	}
+	if status.ExtractionJobs[0].JobKey != pendingKey {
+		t.Fatalf("first diagnostic = %q, want pending job %q",
+			status.ExtractionJobs[0].JobKey, pendingKey)
+	}
+	if status.ExtractionJobs[0].SessionID != "legacy-session" {
+		t.Fatalf("legacy session attribution = %q, want legacy-session",
+			status.ExtractionJobs[0].SessionID)
+	}
+}
+
+func TestStatusCountsDoneDigestsAwaitingRollup(t *testing.T) {
+	ctx := context.Background()
+	store, err := New(Config{Root: t.TempDir(), Mode: "on"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	digest, err := store.RecordTurnDigest(ctx, TurnDigest{
+		ProjectKey: store.ProjectKey(), SessionID: "rollup-pending-session",
+		SessionGeneration: 1, TurnID: "rollup-pending-turn",
+		Status: TurnDigestPending, Outcome: "success",
+		UserMessageID: "m1", AssistantMessageID: "m2", MessageSeqEnd: 2,
+	})
+	if err != nil {
+		t.Fatalf("RecordTurnDigest: %v", err)
+	}
+	if _, err := store.MarkTurnDigestsProcessed(ctx, digest.SessionID, digest.DigestSeq, ""); err != nil {
+		t.Fatalf("MarkTurnDigestsProcessed: %v", err)
+	}
+
+	status, err := store.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.TurnDigests[string(TurnDigestDone)] != 1 {
+		t.Fatalf("done digests = %d, want 1", status.TurnDigests[string(TurnDigestDone)])
+	}
+	if status.RollupPendingDigests != 1 {
+		t.Fatalf("RollupPendingDigests = %d, want 1", status.RollupPendingDigests)
 	}
 }

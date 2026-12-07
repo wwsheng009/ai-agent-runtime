@@ -364,6 +364,59 @@ func TestSQLiteStore_WakePending_ClaimFenceSurvivesExpiryAndRecovery(t *testing.
 	require.True(t, resolved)
 }
 
+func TestSQLiteStore_StaleSubmittingWakeRequiresAdmissionEvidence(t *testing.T) {
+	store := newTestStore(t, "supervision-wake-stale-submitting")
+	ctx := context.Background()
+	createdAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
+	before := time.Now().UTC().Add(-5 * time.Minute)
+	for _, id := range []string{"wake-stale-unsubmitted", "wake-stale-submitted", "wake-stale-unknown"} {
+		require.NoError(t, store.InsertWakePending(ctx, WakePending{
+			WakeID:                id,
+			RootScopeID:           "root-stale-submitting",
+			TargetParentSessionID: "parent-stale-submitting",
+			ParentTurnID:          "turn-stale-submitting",
+			ParentEpisodeID:       "episode-stale-submitting",
+			SettlementID:          "settlement-" + id,
+			WakeReason:            "child.failed",
+			DedupKey:              "root-stale-submitting|" + id,
+			CreatedAt:             createdAt,
+		}))
+		claimed, err := store.ClaimWakePending(ctx, id, "owner-stale", createdAt)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.NoError(t, store.MarkWakeDeliverySubmittingOwned(
+			ctx,
+			[]string{id},
+			"owner-stale",
+			false,
+			createdAt.Add(-time.Minute),
+		))
+	}
+
+	released, err := store.ReleaseStaleSubmittingWakePending(ctx, before)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, released)
+
+	reopened, err := store.ReopenStaleSubmittingWakePending(ctx, []string{"wake-stale-unsubmitted"}, before)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, reopened, "only evidence-proven unsubmitted work may become retryable")
+	accepted, err := store.AcceptStaleSubmittingWakePending(ctx, []string{"wake-stale-submitted"}, before)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, accepted, "accepted work must remain as marker-repair work")
+
+	pending, err := store.ListWakePending(ctx, WakeFilter{RootScopeID: "root-stale-submitting"})
+	require.NoError(t, err)
+	require.Len(t, pending, 3, "unknown submission evidence must never silently delete the only durable wake edge")
+	byID := make(map[string]WakePending, len(pending))
+	for _, wake := range pending {
+		byID[wake.WakeID] = wake
+	}
+	require.Empty(t, byID["wake-stale-unsubmitted"].DeliveryState)
+	require.Equal(t, WakeDeliveryStateAccepted, byID["wake-stale-submitted"].DeliveryState)
+	require.True(t, byID["wake-stale-submitted"].MarkerRepairRequired)
+	require.Equal(t, WakeDeliveryStateSubmitting, byID["wake-stale-unknown"].DeliveryState)
+}
+
 func TestSQLiteStore_CommitWakeConsumptionOwnedRollsBackLedgerOnFenceLoss(t *testing.T) {
 	store := newTestStore(t, "supervision-wake-consumption-rollback")
 	ctx := context.Background()

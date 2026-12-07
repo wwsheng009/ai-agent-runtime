@@ -79,6 +79,7 @@ func newWakeConsumerTestHostWithTurnEndCheck(t *testing.T, name string, schedule
 	// 控制面（projector 与 turn-end 判定读 host.Supervision.Store/Wakes）。
 	host.Supervision = &runtimeserver.SupervisionControlPlane{Store: store, Wakes: scheduler}
 	host.bindSupervisionWakeConsumer()
+	t.Cleanup(host.Close)
 	return host, store, deliveries
 }
 
@@ -167,13 +168,29 @@ func (d *syncWaitDeliveries) record(parentSessionID string, digest *supervision.
 
 func (d *syncWaitDeliveries) wait(t *testing.T, timeout time.Duration) {
 	t.Helper()
-	d.mu.Lock()
-	ch := d.ch
-	d.mu.Unlock()
-	select {
-	case <-ch:
-	case <-time.After(timeout):
-		t.Fatalf("timed out waiting for wake delivery")
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		d.mu.Lock()
+		ch := d.ch
+		d.mu.Unlock()
+		if ch != nil {
+			select {
+			case <-ch:
+				return
+			case <-ticker.C:
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for wake delivery")
+			}
+			continue
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for wake delivery")
+		}
 	}
 }
 
@@ -381,49 +398,61 @@ func projectCriticalWake(t *testing.T, store *supervision.SQLiteSupervisionStore
 	require.NoError(t, err)
 }
 
-// TestLocalHostTurnEndSelfCheck_DeliversDeferredWake verifies plan P1-6 方案 4
-// on the aicli host: when the class budget defers a wake, the parent turn end
-// still starts one bounded digest-only turn, and the allowance stops a second
-// one inside the same window.
-func TestLocalHostTurnEndSelfCheck_DeliversDeferredWake(t *testing.T) {
-	host, store, deliveries := newWakeConsumerTestHostWithConfig(t, "aicli-self-check", supervision.WakeSchedulerConfig{
-		RateWindow:           time.Hour,
-		MaxAutoWakePerWindow: 1,
-		SelfCheckPerWindow:   1,
-	})
+// EventSessionEnd is published before SessionActor.run.complete. A lifecycle
+// subscriber must therefore never wait for the actor-turn gate owned by the
+// foreground SubmitPrompt caller; doing so closes the event/actor/gate cycle
+// and prevents the caller from ever releasing that gate.
+func TestLocalHostEventSessionEndDoesNotWaitForActorTurnGate(t *testing.T) {
+	host, store, deliveries := newWakeConsumerTestHost(t, "aicli-turn-end-gate-deadlock")
 	ctx := context.Background()
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID: "root-session",
 		Status:    runtimechat.SessionIdle,
 		UpdatedAt: time.Now().UTC(),
 	}))
+	deliverStarted := make(chan struct{})
+	host.supervisionWake.Deliver = func(ctx context.Context, parentSessionID, _ string, digest *supervision.Digest, wakeIDs []string) error {
+		close(deliverStarted)
+		release, err := host.acquireActorTurnGate(ctx, parentSessionID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		deliveries.record(parentSessionID, digest, wakeIDs)
+		return nil
+	}
+	scheduleCriticalWake(t, store, host.supervisionWake.Wakes)
 
-	// The first critical event spends the whole bounded class budget.
-	projectCriticalWake(t, store, host.supervisionWake.Wakes, "child-1")
-	require.NoError(t, host.wakeSupervisedParent(ctx, "root-session", "root-session"))
+	releaseGate, err := host.acquireActorTurnGate(ctx, "root-session")
+	require.NoError(t, err)
+	published := make(chan struct{})
+	go func() {
+		host.EventBus.Publish(runtimeevents.Event{
+			Type:      runtimechat.EventSessionEnd,
+			SessionID: "root-session",
+			Payload:   map[string]interface{}{"success": true},
+		})
+		close(published)
+	}()
+
+	select {
+	case <-published:
+		// The publication path must be independent of the turn-admission gate.
+	case <-time.After(100 * time.Millisecond):
+		releaseGate()
+		select {
+		case <-published:
+		case <-time.After(5 * time.Second):
+			t.Fatal("event publication remained blocked even after releasing the actor gate")
+		}
+		t.Fatal("EventSessionEnd waited for the actor-turn gate")
+	}
+	releaseGate()
+	select {
+	case <-deliverStarted:
+	case <-time.After(time.Second):
+		t.Fatal("wake dispatcher never reached the delivery callback")
+	}
 	deliveries.wait(t, 5*time.Second)
 	require.Equal(t, 1, deliveries.count())
-
-	// The second event is deferred: the natural drain keeps it durable.
-	projectCriticalWake(t, store, host.supervisionWake.Wakes, "child-2")
-	require.ErrorIs(t, host.wakeSupervisedParent(ctx, "root-session", "root-session"), supervision.ErrWakeRateLimited)
-	require.Equal(t, 1, deliveries.count())
-
-	// The parent turn ends: the self-check starts one digest-only turn.
-	host.EventBus.Publish(runtimeevents.Event{
-		Type:      runtimechat.EventSessionEnd,
-		SessionID: "root-session",
-		Payload:   map[string]interface{}{"success": true},
-	})
-	deliveries.wait(t, 5*time.Second)
-	require.Equal(t, 2, deliveries.count(), "the deferred wake must get one self-check turn")
-
-	// A second turn end in the same window must not start another one.
-	host.EventBus.Publish(runtimeevents.Event{
-		Type:      runtimechat.EventSessionEnd,
-		SessionID: "root-session",
-		Payload:   map[string]interface{}{"success": true},
-	})
-	time.Sleep(200 * time.Millisecond)
-	require.Equal(t, 2, deliveries.count(), "the self-check allowance is per window")
 }

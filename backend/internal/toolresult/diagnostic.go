@@ -2211,7 +2211,7 @@ func nextActionForToolError(code string, message string) string {
 	case runtimeerrors.ErrWritePrecondition, runtimeerrors.ErrToolStaleContext:
 		return "Re-read the target file with view/grep, rebuild the edit/patch from the latest content, and do not retry the same stale context unchanged."
 	case runtimeerrors.ErrAgentSpawnDepthLimit:
-		return "complete_locally_or_use_team_spawn: this agent cannot spawn another child (max depth). Continue the work in the current agent, reuse an existing child, or use team_spawn for multi-worker orchestration. Do not retry the same subagent_spawn."
+		return "complete_locally_or_use_team_run: this agent cannot spawn another child (max depth). Continue the work in the current agent, reuse an existing child, or create a Team Run with team_run_create/team_run_start for multi-worker orchestration. Do not retry the same subagent_spawn."
 	case runtimeerrors.ErrAgentAlreadyExists:
 		return "The requested child id already exists. Reuse the existing child with subagent_input/subagent_followup, close it if replacement is intended, or spawn with a different id. Do not retry the same subagent_spawn unchanged."
 	case runtimeerrors.ErrAgentBusy:

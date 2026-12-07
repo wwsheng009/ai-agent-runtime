@@ -28,3 +28,4 @@ export * from "./cache";
 export * from "./profiles";
 export * from "./connectors";
 export * from "./access";
+export * from "./team-directory";

@@ -2,7 +2,6 @@ package runtimeapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -202,7 +201,7 @@ func (h *Handler) StartSubagentBatchRecovery() {
 // 重复调用是 no-op；StopSubagentBatchRecovery 可取消尚未运行的第二趟。宿主在
 // 关闭前应调用 Stop（测试同理），否则会留下一个等待宽限期的 goroutine。
 func (h *Handler) startSubagentBatchRecovery(store subagentbatch.BatchStore, restartGrace time.Duration) {
-	if h == nil || store == nil {
+	if h == nil || store == nil || h.supervisionRuntimeClosed.Load() {
 		return
 	}
 	if restartGrace < 0 {
@@ -319,7 +318,6 @@ func (h *Handler) EnableDurableSubagentBatches(dir string) (io.Closer, error) {
 // settlement 或显式 abandon 可以清除 suspension。
 func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
 	outcome := agentcontrol.TurnSweepOutcome{}
-	var sweepErr error
 	if h == nil {
 		return outcome, nil
 	}
@@ -330,60 +328,19 @@ func (h *Handler) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (age
 	if store == nil {
 		return outcome, nil
 	}
-	outcome.Supported = true
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	records, err := store.ListAllTurnSuspensions(sweepCtx)
-	if err != nil {
-		return outcome, err
-	}
-	for _, record := range records {
-		if record == nil {
-			continue
-		}
-		outcome.Scanned++
-		settled, err := subagentbatch.TurnObligationsSettledWithResolvers(
-			sweepCtx,
-			store,
-			record,
-			h.obligationResolvers(),
-		)
-		if err != nil || !settled {
-			continue
-		}
-		rootScopeID := strings.TrimSpace(record.RootScopeID)
-		if rootScopeID == "" {
-			rootScopeID = strings.TrimSpace(record.SessionID)
-		}
-		scheduled, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
-			sweepCtx,
-			store,
-			h.obligationResolvers(),
-			h.getSupervisionWakeScheduler(),
-			record,
-			record.SessionID,
-			rootScopeID,
-		)
-		if scheduled {
-			outcome.WakesScheduled++
-		}
-		if scheduleErr != nil {
-			outcome.Failed++
-			sweepErr = errors.Join(sweepErr, scheduleErr)
-		}
-		// Even an already-consumed result marker is not proof that the resumed
-		// parent run reached its settlement boundary. Keep the suspension until
-		// settleParkedTurnOnRunEnd performs the identity-fenced clear.
-		outcome.Retained++
-		if wakeErr := h.drainSupervisedParentWake(sweepCtx, rootScopeID, record.SessionID); wakeErr != nil &&
-			!errors.Is(wakeErr, supervision.ErrWakeParentBusy) &&
-			!errors.Is(wakeErr, supervision.ErrWakeRateLimited) {
-			outcome.Failed++
-			sweepErr = errors.Join(sweepErr, wakeErr)
-		}
-	}
-	return outcome, sweepErr
+	swept, err := supervision.SweepSettledParkedTurns(ctx, supervision.SettledSweepHost{
+		Batches:   store,
+		Resolvers: h.obligationResolvers(),
+		Drain:     h.requestSupervisedWakeDrain,
+		// Keep the cache convergent with the durable row even when the sweep
+		// only schedules a wake; the worker never blocks this scan.
+		Observe: h.enqueueParkedStateRepair,
+	})
+	return agentcontrol.TurnSweepOutcome{
+		Supported:      swept.Supported,
+		Scanned:        swept.Scanned,
+		WakesScheduled: swept.WakesScheduled,
+		Retained:       swept.Retained,
+		Failed:         swept.Failed,
+	}, err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
@@ -61,6 +62,13 @@ type WakeConsumer struct {
 	// nil uses the wake scheduler's wired ledger + progress projections
 	// (WakeScheduler.BuildResumeContext).
 	ResumeBuilder func(ctx context.Context, req ResumeContextRequest) *ResumeContext
+	// Projection supplies parked-turn settlement rows for the drain. It is
+	// independent of Admission so a legacy host can still deliver settlements.
+	Projection subagentbatch.BatchStore
+	// settlementDelivered fences repeat drains in this process by settlement
+	// identity. Cross-process exactly-once remains the projection claim.
+	settlementDelivered sync.Map
+
 	// ResumeCapacity is the host-owned "resume = 起 turn" gate (plan C2-5 /
 	// A6). When it denies, the claimed wakes go back to the pending queue
 	// (durable, FIFO position preserved) instead of starting a turn. nil keeps
@@ -119,6 +127,9 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 		// Converge claims abandoned between `claimed` and `submitted` before a
 		// new drain evaluates them. Recovery never retries the model turn.
 		_, _ = c.Admission.RecoverStaleClaims(ctx)
+		if err := c.recoverStaleSubmittingWakes(ctx, parentSessionID, parentTeamID, rootScopeID); err != nil {
+			return err
+		}
 	}
 	admissionResults := map[string]ResumeAdmissionResult{}
 	var claimed []WakePending
@@ -155,9 +166,35 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 		}
 		return err
 	}
+	if c.Projection != nil {
+		extra, extraErr := BuildProjectionSettlementWakes(ctx, c.Projection, rootScopeID)
+		if extraErr == nil {
+			extra = c.filterDeliveredSettlements(extra)
+			claimed = mergeTransientWakes(claimed, extra)
+		}
+		if len(extra) > 0 && digest == nil {
+			digest = &Digest{}
+		}
+		if c.Admission != nil {
+			for _, w := range claimed {
+				if !w.Transient {
+					continue
+				}
+				if _, ok := admissionResults[w.WakeID]; ok {
+					continue
+				}
+				result, admitErr := c.Admission.Evaluate(ctx, ResumeAdmissionInputFromWake(w))
+				if admitErr != nil {
+					continue
+				}
+				admissionResults[w.WakeID] = result
+			}
+		}
+	}
 	if len(claimed) == 0 {
 		return nil
 	}
+
 	deliveryCtx, stopWakeClaimRenewal := c.startWakeClaimRenewal(ctx, claimed)
 	defer stopWakeClaimRenewal()
 	// Marker-only repair must run before digest delivery checks. It does not
@@ -168,22 +205,34 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 	if digest == nil {
 		return nil
 	}
-	// The underlying notification may have been acknowledged, actioned, or
-	// resolved while the parent was busy. DrainRunnable still claims that
-	// stale durable wake so it can be cleaned up, but a digest without
-	// deliverable content must not launch a content-free supervision turn.
-	// A progress wake (P2-D) is the one family whose digest content is the
-	// P0-B rollup instead of lifecycle items; see digestDeliverable.
-	if !digestDeliverable(claimed, digest) {
-		c.releasePending(ctx, claimed)
-		return nil
-	}
 	// Delivery-time idempotency (C2-4 #15 / B4): a wake whose notify key was
 	// already delivered — a replayed terminal event, or a row persisted right
 	// before a crash — must not start a second resume (AC-P1-4a). The dropped
 	// rows are still released below so their coalescing slot frees up.
 	deliverable := c.Wakes.FilterDeliveredWakes(ctx, claimed)
 	if len(deliverable) == 0 {
+		c.releasePending(ctx, claimed)
+		return nil
+	}
+	// Build the same-turn resume from the wakes that will actually be delivered.
+	// The obligation ledger, not the lifecycle digest, is the authority for a
+	// settlement wake: a cohort whose rows were already delivered to the parent
+	// yields an empty digest (repeatInjectionSuppressed), but the parked turn
+	// still has to resume.
+	resume := c.buildResume(deliveryCtx, parentSessionID, rootScopeID, deliverable, digest)
+	// The underlying notification may have been acknowledged, actioned, or
+	// resolved while the parent was busy. DrainRunnable still claims that
+	// stale durable wake so it can be cleaned up, but a digest without
+	// deliverable content must not launch a content-free supervision turn.
+	// A progress wake (P2-D) is the one family whose digest content is the
+	// P0-B rollup instead of lifecycle items; see digestDeliverable. A
+	// settlement wake is the second: its content is the ledger resume context.
+
+	if c.DeliverResume == nil && hasTransientSettlementWakes(deliverable) &&
+		!settlementResumeDeliverable(deliverable, resume) {
+		resume = &ResumeContext{Text: "child obligations settled", Terminal: true, TotalCount: 1}
+	}
+	if !digestDeliverable(claimed, digest) && !settlementResumeDeliverable(deliverable, resume) {
 		c.releasePending(ctx, claimed)
 		return nil
 	}
@@ -215,6 +264,11 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 		for _, w := range deliverable {
 			result, ok := admissionResults[w.WakeID]
 			if !ok || result.Decision != ResumeSameParkedTurn {
+				if w.Transient {
+					if !c.claimTransientDelivery(ctx, w) {
+						continue
+					}
+				}
 				kept = append(kept, w)
 				continue
 			}
@@ -256,15 +310,18 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 	stopClaimRenewal := c.startClaimRenewal(claims)
 	defer stopClaimRenewal()
 	wakeIDs := make([]string, 0, len(deliverable))
+	storeWakeIDs := make([]string, 0, len(deliverable))
 	for _, w := range deliverable {
 		wakeIDs = append(wakeIDs, w.WakeID)
+		if !w.Transient {
+			storeWakeIDs = append(storeWakeIDs, w.WakeID)
+		}
 	}
 	// Assemble the resume context from the ledger (best-effort: a missing or
 	// failing projection degrades to the legacy digest prompt, never drops the
 	// wake). The claimed wake's TurnID is only the scheduling-time hint; the
 	// authoritative identity is the ledger's ParentTurnID, which the builder
 	// prefers when it is present (I3 保底).
-	resume := c.buildResume(deliveryCtx, parentSessionID, rootScopeID, deliverable, digest)
 	c.attachResumeSuspensionIdentity(resume, deliverable, admissionResults)
 	// Close the replay window before crossing the host's acceptance boundary.
 	// A submitting row is intentionally ambiguous: recovery may repair it, but
@@ -285,8 +342,10 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 		resolveErr := c.resolveWakeIDs(ctx, deliverable)
 		return joinDeliveryErrors(releaseErr, resolveErr)
 	}
-	if err := c.Wakes.store.MarkWakeDeliverySubmittingOwned(deliveryCtx, wakeIDs, wakeOwner, false, c.Wakes.wakeClaimValidAfter()); err != nil {
-		return joinDeliveryErrors(err, c.releaseForRetry(ctx, deliverable))
+	if len(storeWakeIDs) > 0 {
+		if err := c.Wakes.store.MarkWakeDeliverySubmittingOwned(deliveryCtx, storeWakeIDs, wakeOwner, false, c.Wakes.wakeClaimValidAfter()); err != nil {
+			return joinDeliveryErrors(err, c.releaseForRetry(ctx, deliverable))
+		}
 	}
 	delivered := false
 	if c.DeliverResume != nil {
@@ -317,33 +376,45 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 	if ctx.Err() != nil || wakeDeliveryLeaseLost(deliveryCtx) {
 		return fmt.Errorf("wake delivery lease lost: %w", ErrWakeClaimFenceLost)
 	}
-	acceptedErr := c.Wakes.store.MarkWakeDeliveryAcceptedOwned(ctx, wakeIDs, wakeOwner, false, c.Wakes.wakeClaimValidAfter())
-	if acceptedErr != nil {
-		return acceptedErr
+	if len(storeWakeIDs) > 0 {
+		acceptedErr := c.Wakes.store.MarkWakeDeliveryAcceptedOwned(ctx, storeWakeIDs, wakeOwner, false, c.Wakes.wakeClaimValidAfter())
+		if acceptedErr != nil {
+			return acceptedErr
+		}
 	}
 	// §6.8 / 审计 G3：announce only after the current wake owner persisted the
 	// acceptance receipt. A stale delivery result cannot publish a late resume.
 	if delivered {
 		c.announceResume(ctx, parentSessionID, rootScopeID, deliverable, resume)
 	}
+	// A settlement wake can be delivered from an empty digest. DrainRunnable
+	// could not account for that turn, so record it here to keep the invariant
+	// "a started turn spends budget".
+	if delivered && !digestDeliverable(claimed, digest) {
+		c.Wakes.NoteDeliveredTurn(ctx, rootScopeID, parentSessionID, claimedWakeReasons(deliverable), c.clock())
+	}
 	var submittedErr error
 	if delivered && c.Admission != nil {
 		submittedErr = c.markClaimsSubmitted(ctx, claims, wakeIDs)
+
 	}
 	// The delivery ledger and wake resolution share one owned transaction. A
 	// stale worker must not leave a ledger row behind after its delete CAS loses
 	// the lease, because that would suppress the successor's wake.
 	var consumptionErr error
+	persisted := persistedWakes(deliverable)
 	if submittedErr == nil {
-		consumptionErr = c.Wakes.store.CommitWakeConsumptionOwned(
-			ctx,
-			deliverable,
-			wakeOwner,
-			c.Wakes.wakeClaimValidAfter(),
-			c.clock(),
-			"model_turn",
-			"",
-		)
+		if len(persisted) > 0 {
+			consumptionErr = c.Wakes.store.CommitWakeConsumptionOwned(
+				ctx,
+				persisted,
+				wakeOwner,
+				c.Wakes.wakeClaimValidAfter(),
+				c.clock(),
+				"model_turn",
+				"",
+			)
+		}
 		if consumptionErr != nil {
 			consumptionErr = joinDeliveryErrors(consumptionErr, c.releaseForRetry(ctx, deliverable))
 		}
@@ -351,6 +422,107 @@ func (c *WakeConsumer) MaybeWakeParent(ctx context.Context, parentSessionID, par
 		consumptionErr = c.releaseForRetry(ctx, deliverable)
 	}
 	return joinDeliveryErrors(submittedErr, consumptionErr)
+}
+
+// settlementResumeDeliverable reports whether a settlement wake may start the
+// same-turn resume even when the lifecycle digest has no items. A settlement
+// wake is scheduled only after the durable ledger proves every obligation
+// terminal; the resume context built from that ledger is its content. Requiring
+// digest items here released the wake without a turn whenever the child rows had
+// already been delivered to the parent, leaving the turn parked forever.
+
+func hasTransientSettlementWakes(wakes []WakePending) bool {
+	for _, w := range wakes {
+		if w.Transient && strings.EqualFold(strings.TrimSpace(w.WakeReason), WakeReasonObligationSettled) {
+			return true
+		}
+	}
+	return false
+}
+
+func settlementResumeDeliverable(claimed []WakePending, resume *ResumeContext) bool {
+	if resume == nil || !resume.Terminal || resume.TotalCount <= 0 {
+		return false
+	}
+	for _, wake := range claimed {
+		if strings.EqualFold(strings.TrimSpace(wake.WakeReason), WakeReasonObligationSettled) {
+			return true
+		}
+	}
+	return false
+}
+
+// recoverStaleSubmittingWakes closes the crash window between the durable
+// "submitting" fence and the host acceptance receipt. The wake row cannot be
+// blindly replayed: the actor may already have accepted the prompt. Resume
+// admission has stronger parent-state evidence, so it is the authority here:
+//
+//   - recovered_unsubmitted / released => reopen the original wake;
+//   - recovered_submitted / submitted => retain an accepted marker-repair row;
+//   - recovery_pending / missing claim => leave the fenced row visible.
+//
+// Leaving an unknown row durable is intentional. It keeps the lifecycle
+// notification auditable and avoids both duplicate parent turns and silently
+// stranding a parked parent by deleting its only wake edge.
+func (c *WakeConsumer) recoverStaleSubmittingWakes(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
+	if c == nil || c.Admission == nil || c.Wakes == nil || c.Wakes.store == nil {
+		return nil
+	}
+	pending, err := c.Wakes.store.ListWakePending(ctx, WakeFilter{
+		RootScopeID:           rootScopeID,
+		TargetParentSessionID: parentSessionID,
+		TargetParentTeamID:    parentTeamID,
+	})
+	if err != nil {
+		return err
+	}
+	now := c.Wakes.now().UTC()
+	staleAfter := c.Wakes.claimStaleAfter
+	if staleAfter <= 0 {
+		staleAfter = defaultWakeClaimStaleAfter
+	}
+	before := now.Add(-staleAfter)
+	for _, wake := range pending {
+		if strings.TrimSpace(wake.DeliveryState) != WakeDeliveryStateSubmitting || !staleWakeRow(wake, before) {
+			continue
+		}
+		input := ResumeAdmissionInputFromWake(wake)
+		claimKey := DeriveResumeClaimKey(
+			input.ParentSessionID,
+			input.ParentTurnID,
+			input.ParentEpisodeID,
+			input.SettlementCohortID,
+			input.SettlementID,
+		)
+		if claimKey == "" {
+			continue
+		}
+		claim, claimErr := c.Admission.LookupClaim(ctx, claimKey)
+		if claimErr != nil {
+			return claimErr
+		}
+		if claim == nil {
+			continue
+		}
+		switch claim.State {
+		case ResumeClaimStateReleased:
+			if _, reopenErr := c.Wakes.store.ReopenStaleSubmittingWakePending(ctx, []string{wake.WakeID}, before); reopenErr != nil {
+				return reopenErr
+			}
+		case ResumeClaimStateSubmitted:
+			if _, acceptErr := c.Wakes.store.AcceptStaleSubmittingWakePending(ctx, []string{wake.WakeID}, before); acceptErr != nil {
+				return acceptErr
+			}
+		}
+	}
+	return nil
+}
+
+func staleWakeRow(wake WakePending, before time.Time) bool {
+	if wake.ClaimedAt != nil {
+		return wake.ClaimedAt.Before(before)
+	}
+	return !wake.CreatedAt.IsZero() && wake.CreatedAt.Before(before)
 }
 
 func (c *WakeConsumer) handleDeliveryError(
@@ -376,6 +548,7 @@ func (c *WakeConsumer) handleDeliveryError(
 		return fmt.Errorf("wake delivery lease lost: %w", ErrWakeClaimFenceLost)
 	}
 	accepted, wasAccepted := AcceptedDelivery(deliveryErr)
+	storeIDs := wakeIDsOf(persistedWakes(deliverable))
 	if !wasAccepted {
 		var claimErr error
 		for _, held := range claims {
@@ -384,13 +557,19 @@ func (c *WakeConsumer) handleDeliveryError(
 			}
 		}
 		wakeOwner := wakeClaimOwner(deliverable)
-		rejectErr := c.Wakes.store.MarkWakeDeliveryRejectedOwned(ctx, wakeIDs, wakeOwner, c.Wakes.wakeClaimValidAfter())
+		var rejectErr error
+		if len(storeIDs) > 0 {
+			rejectErr = c.Wakes.store.MarkWakeDeliveryRejectedOwned(ctx, storeIDs, wakeOwner, c.Wakes.wakeClaimValidAfter())
+		}
 		releaseErr := c.releaseForRetry(ctx, deliverable)
 		return joinDeliveryErrors(deliveryErr, joinDeliveryErrors(claimErr, joinDeliveryErrors(rejectErr, releaseErr)))
 	}
 
 	wakeOwner := wakeClaimOwner(deliverable)
-	acceptedFenceErr := c.Wakes.store.MarkWakeDeliveryAcceptedOwned(ctx, wakeIDs, wakeOwner, accepted.RetryMarker, c.Wakes.wakeClaimValidAfter())
+	var acceptedFenceErr error
+	if len(storeIDs) > 0 {
+		acceptedFenceErr = c.Wakes.store.MarkWakeDeliveryAcceptedOwned(ctx, storeIDs, wakeOwner, accepted.RetryMarker, c.Wakes.wakeClaimValidAfter())
+	}
 	if acceptedFenceErr != nil {
 		return joinDeliveryErrors(accepted, acceptedFenceErr)
 	}
@@ -459,7 +638,7 @@ func (c *WakeConsumer) resolveWakeIDs(ctx context.Context, wakes []WakePending) 
 		return nil
 	}
 	var firstErr error
-	for _, wake := range wakes {
+	for _, wake := range persistedWakes(wakes) {
 		if err := c.Wakes.ResolveWakeOwned(ctx, wake); err != nil {
 			firstErr = joinDeliveryErrors(firstErr, fmt.Errorf("resolve wake %s: %w", wake.WakeID, err))
 		}
@@ -619,6 +798,69 @@ func (c *WakeConsumer) releaseResultsConsumptionRetryGroups(ctx context.Context,
 		remaining = append(remaining, groups[groupKey]...)
 	}
 	return c.releaseForRetry(ctx, remaining)
+}
+
+func (c *WakeConsumer) filterDeliveredSettlements(wakes []WakePending) []WakePending {
+	kept := make([]WakePending, 0, len(wakes))
+	for _, w := range wakes {
+		key := strings.TrimSpace(w.NotifyKey)
+		if key != "" {
+			if _, loaded := c.settlementDelivered.LoadOrStore(key, struct{}{}); loaded {
+				continue
+			}
+		}
+		kept = append(kept, w)
+	}
+	return kept
+}
+
+// claimTransientDelivery serializes a projection wake even on hosts without an
+// admission service.
+func (c *WakeConsumer) claimTransientDelivery(ctx context.Context, w WakePending) bool {
+	projection, ok := c.Projection.(subagentbatch.ParkedTurnStateStore)
+	if !ok {
+		return true
+	}
+	won, err := projection.ClaimParkedTurnResume(
+		ctx, w.TargetParentSessionID, w.ParentTurnID, "delivery:"+w.WakeID, time.Now().UTC(),
+	)
+	return err == nil && won
+}
+
+// mergeTransientWakes appends projection-synthesized wakes that do not already
+// have a persisted row for the same notify key.
+func mergeTransientWakes(claimed, extra []WakePending) []WakePending {
+	if len(extra) == 0 {
+		return claimed
+	}
+	seen := make(map[string]struct{}, len(claimed))
+	for _, w := range claimed {
+		if key := strings.TrimSpace(w.NotifyKey); key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+	for _, w := range extra {
+		key := strings.TrimSpace(w.NotifyKey)
+		if key != "" {
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		claimed = append(claimed, w)
+	}
+	return claimed
+}
+
+// persistedWakes drops transient wakes before any wake-row store operation.
+func persistedWakes(wakes []WakePending) []WakePending {
+	kept := make([]WakePending, 0, len(wakes))
+	for _, w := range wakes {
+		if !w.Transient {
+			kept = append(kept, w)
+		}
+	}
+	return kept
 }
 
 func wakeIDsOf(wakes []WakePending) []string {
@@ -951,7 +1193,7 @@ func claimedEpisodeID(claimed []WakePending) string {
 }
 
 func (c *WakeConsumer) release(ctx context.Context, wakes []WakePending) {
-	for _, wake := range wakes {
+	for _, wake := range persistedWakes(wakes) {
 		_ = c.Wakes.ResolveWakeOwned(ctx, wake)
 	}
 }
@@ -961,7 +1203,7 @@ func (c *WakeConsumer) release(ctx context.Context, wakes []WakePending) {
 // able to retry the same wake instead of depending on a new lifecycle event.
 func (c *WakeConsumer) releaseForRetry(ctx context.Context, wakes []WakePending) error {
 	var releaseErr error
-	for _, wake := range wakes {
+	for _, wake := range persistedWakes(wakes) {
 		id := strings.TrimSpace(wake.WakeID)
 		if err := c.Wakes.ReleaseWake(ctx, id, wake.ClaimedBy); err != nil {
 			if releaseErr == nil {

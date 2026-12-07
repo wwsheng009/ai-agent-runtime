@@ -82,6 +82,16 @@ func TestParseSpecHTTPSchemes(t *testing.T) {
 	}
 }
 
+func TestSpecExpandPreservesHTTPS(t *testing.T) {
+	spec, err := ParseSpec("https://svc.internal#standard")
+	require.NoError(t, err)
+	expanded, err := spec.Expand()
+	require.NoError(t, err)
+	server := expanded.Servers["svc-internal"]
+	require.Equal(t, "https://svc.internal:18765/mcp", server.URL)
+	require.Equal(t, "Bearer ${AICLI_REMOTE_TOKEN}", server.Headers["Authorization"])
+}
+
 // TestParseSpecSSH covers the ssh:// form, including the port and workspace path.
 func TestParseSpecSSH(t *testing.T) {
 	spec, err := ParseSpec("ssh://ops@10.0.0.9:2222/srv/app#standard")
@@ -129,13 +139,12 @@ func TestParseSpecRejects(t *testing.T) {
 	}
 }
 
-// TestSpecExpandProducesPrefixedTools is the safety-critical assertion.
+// TestSpecExpandDoesNotRequireServerPrefix is the safety-critical assertion.
 //
-// tools.Manager visits MCP tools before local ones and locally protects only
-// ls/glob/grep/view. An unprefixed remote `write` would therefore shadow the
-// local one and silently mutate the wrong machine. Every spec must generate a
-// prefix.
-func TestSpecExpandProducesPrefixedTools(t *testing.T) {
+// The remote server may publish its raw tool names. The aicli client qualifies
+// them after MCP discovery, so every --remote spec must work without inventing
+// or requiring a server-side prefix.
+func TestSpecExpandDoesNotRequireServerPrefix(t *testing.T) {
 	spec, err := ParseSpec("http://10.0.0.9:18765#ops")
 	require.NoError(t, err)
 
@@ -148,6 +157,20 @@ func TestSpecExpandProducesPrefixedTools(t *testing.T) {
 		require.Equal(t, "remote", string(server.ExecutionScope))
 		require.Equal(t, "trusted_remote", string(server.TrustLevel))
 	}
+}
+
+func TestSpecExpandSSHDoesNotInventServerPrefix(t *testing.T) {
+	spec, err := ParseSpec("ssh://ops@10.0.0.9/srv/app#ops")
+	require.NoError(t, err)
+
+	expanded, err := spec.Expand()
+	require.NoError(t, err)
+	server := expanded.Servers["10-0-0-9"]
+	require.NotNil(t, server)
+
+	payload := decodeRemoteConfigPayload(t, server.Args)
+	require.NotContains(t, payload, "toolPrefix",
+		"the SSH launch must not require a server-side prefix")
 }
 
 // TestSpecDepthBecomesProfileAndIsHonestAboutHTTP locks what `#depth` actually

@@ -215,6 +215,20 @@ export function applyComposerTriggerInsertion(
   return { value: `${before}${text}${after}`, caret: before.length + text.length };
 }
 
+/** Remove a selected trigger token without leaving duplicate boundary spaces. */
+export function removeComposerTriggerInsertion(
+  value: string,
+  trigger: ComposerTrigger,
+): { value: string; caret: number } {
+  const before = value.slice(0, trigger.start);
+  const after = value.slice(trigger.end);
+  const normalizedAfter = after.replace(/^\s+/, "");
+  return {
+    value: `${before}${normalizedAfter}`,
+    caret: before.length,
+  };
+}
+
 /**
  * 技能提及补全文本：`$name`。
  * 选中插入时由 `applyComposerSkillMentionInsertion` 追加分隔空格。

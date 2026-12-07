@@ -139,6 +139,9 @@ Transport and HTTP:
   --http-path <path>              MCP endpoint path (default /mcp)
   --http-token-env <name>         Env var holding the bearer token
   --http-token-file <file>        Read the bearer token from a 0600 file
+  --generate-token                Generate a per-process bearer token and print it
+                                  after the HTTP listener starts (no Python/OpenSSL;
+                                  token is not written to disk)
   --http-access-log <file>        NDJSON request log (includes 401s)
   --tls-cert <file> --tls-key <file>
 
@@ -174,6 +177,14 @@ First-run behaviour:
   shared Git Bash-first candidate chain works without editing it.
   --no-auto-init                  Skip creating the default config/token
   --no-gateway                    Ignore aicli's gateway config (stay local)
+
+Token shortcut:
+  aicli-remote-tools serve --generate-token --http --http-listen 127.0.0.1:18765
+  # copy the printed token to the client:
+  aicli chat --remote http://127.0.0.1:18765 --remote-token <printed-token>
+  --remote-token is session-only; prefer AICLI_REMOTE_TOKEN for scripts and
+  long-lived configuration because command-line arguments can be exposed. For a
+  remote host, use an SSH tunnel or configure TLS before binding a network address.
 
 Examples:
   cd D:\work

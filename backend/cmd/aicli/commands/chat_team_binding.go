@@ -305,9 +305,8 @@ func inferAmbientTeamBinding(session *ChatSession, runtimeSession *runtimechat.S
 			}
 		}
 		switch toolName {
-		case toolbroker.ToolTeamSpawn:
+		case toolbroker.ToolTeamRunStart:
 			teamID := firstNonEmptyChatValue(payloadStringValue(payload["team_id"]))
-			taskID := firstNonEmptyChatValue(payloadStringValue(payload["task_id"]))
 			if teamID == "" {
 				continue
 			}
@@ -316,9 +315,6 @@ func inferAmbientTeamBinding(session *ChatSession, runtimeSession *runtimechat.S
 			}
 			session.ActiveTeam.TeamID = teamID
 			session.ActiveTeam.AgentID = "lead"
-			if taskID != "" {
-				session.ActiveTeam.TaskID = taskID
-			}
 			if session.ActiveTeam.PermissionMode == "" {
 				session.ActiveTeam.PermissionMode = session.PermissionMode
 			}

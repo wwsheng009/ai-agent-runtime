@@ -259,7 +259,8 @@ func (s *SQLiteStore) FailUnstartedTasksForBudget(ctx context.Context, legacyTea
 
 func loadTeamRunByLegacyTeamID(ctx context.Context, queryer teamRunBudgetQueryer, legacyTeamID string) (*TeamRun, error) {
 	return scanTeamRun(queryer.QueryRowContext(ctx, `
-		SELECT id, owner_id, workspace_id, COALESCE(definition_id, ''), definition_version,
+		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
+			COALESCE(definition_id, ''), definition_version,
 			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,

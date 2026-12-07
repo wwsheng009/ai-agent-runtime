@@ -55,8 +55,8 @@
 3. **动词/名词分工**（可读性规则）：
    - **动作/变更**用动词：`<domain>_<verb>`（如 `job_start`、`job_cancel`）。
    - **纯读取**可用名词：`<domain>_<object>`（如 `job_output`、`team_mailbox`、`subagent_status`）。
-   - **带对象的动作**：`<domain>_<verb>_<object>`（如 `subagent_apply_worktree`、`team_task_report`）。
-4. **动词取封闭集合**（优先）：`start, read, list, search, create/spawn, update, delete, cancel, wait, send, input, monitor, control, close, resume, approve, apply, discard, report, block, inspect, ack`。
+   - **带对象的动作**：`<domain>_<verb>_<object>`（如 `subagent_apply_worktree`、`team_task_report`、`team_publish_definition`）。
+4. **动词取封闭集合**（优先）：`start, read, list, search, create/spawn, update, delete, cancel, wait, send, input, monitor, control, close, resume, approve, apply, discard, report, block, inspect, ack, publish, validate, compile`。
 5. **一名一能**：一个能力只有一个广告名（项目既有原则，见 `supervision_tools.go:129-137`）。
 6. **核心工具不前缀**：高频通用工具（`view`/`grep`/`glob`/`ls`/`shell`/`edit`/`write`/…/`todos`/`ask_user_question`）保持无域前缀——它们是"原语"，加前缀反而损害模型既有偏好；**除核心原语外，一律域前缀**。
 7. **描述自证域**：每条描述**首句必须出现域关键词**，并显式写出边界（"not X"）。
@@ -104,6 +104,13 @@
 | `read_task_context` | `team_task_context` | `read_task_context` |
 | `report_task_outcome` | `team_task_report` | `report_task_outcome` |
 | `block_current_task` | `team_task_block` | `block_current_task` |
+
+Team product authoring tools use the same `<domain>_<verb>_<object>` order:
+`team_list_profiles`, `team_read_profile`, `team_create_profile`,
+`team_update_profile`, `team_publish_profile`; the corresponding
+`team_*_workflow`, `team_*_definition`, and `team_*_plan` tools follow the same
+verb-first form. Earlier object-first spellings remain callable aliases only;
+they are not advertised.
 
 ### 4.4 子代理 → `subagent_*`
 

@@ -41,6 +41,9 @@ func newLocalAgentObligationTestHost(t *testing.T, name string) *localChatRuntim
 	t.Cleanup(func() { _ = agentStore.Close() })
 
 	host.SubagentBatches = batchStore
+	if host.supervisionWake != nil {
+		host.supervisionWake.Projection = batchStore
+	}
 	host.AgentRegistryStore = agentStore
 	host.EventBus = runtimeevents.NewBusWithRetention(32)
 	host.RuntimeStore = runtimechat.NewInMemoryRuntimeStore(16)
@@ -355,6 +358,9 @@ func TestLocalSpawnParksQueuedChildObligation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = batchStore.Close() })
 	host.SubagentBatches = batchStore
+	if host.supervisionWake != nil {
+		host.supervisionWake.Projection = batchStore
+	}
 
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID:     rootSession.ID,
@@ -418,6 +424,9 @@ func TestLocalFollowupTaskParksTriggeredChildObligation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = batchStore.Close() })
 	host.SubagentBatches = batchStore
+	if host.supervisionWake != nil {
+		host.supervisionWake.Projection = batchStore
+	}
 
 	agentStore, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{Path: filepath.Join(t.TempDir(), "agents.sqlite")})
 	require.NoError(t, err)
@@ -471,6 +480,9 @@ func attachSettledTurnWakeFixture(t *testing.T, host *localChatRuntimeHost, stor
 		Store: store,
 		Wakes: host.supervisionWake.Wakes,
 	}
+	if host.supervisionWake != nil {
+		host.supervisionWake.Projection = batchStore
+	}
 }
 
 // TestProjectLocalAgentCompletionWakesSettledParkedTurn 钉住"全部成功"缺边：
@@ -511,11 +523,13 @@ func TestProjectLocalAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 	}))
 	registry.projectLocalAgentCompletion(ctx, "root-session", "child-b", "idle", "session_end")
 
-	pending, err = store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "root-session", UnclaimedOnly: true})
+	projection, ok := host.SubagentBatches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	state, found, err := projection.GetParkedTurnState(ctx, "root-session", "turn-settled")
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	require.Equal(t, supervision.WakeReasonObligationSettled, pending[0].WakeReason)
-	require.Equal(t, "turn-settled", pending[0].TurnID)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,
+		"运行中的父会话让结算保持 wake_ready")
 	require.Equal(t, 0, deliveries.count(), "运行中的父会话让结算 wake 保持 durable")
 
 	// 父会话重新 runnable：下一次 runnable 迁移排空同一笔 wake 并恢复父会话。
@@ -656,11 +670,13 @@ func TestLocalSubagentBatchProjectorSchedulesSettledWake(t *testing.T) {
 		CompletedCount:  1,
 	}))
 
-	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{RootScopeID: "root-session", UnclaimedOnly: true})
+	projection, ok := host.SubagentBatches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	state, found, err := projection.GetParkedTurnState(ctx, "root-session", "turn-settled-batch")
 	require.NoError(t, err)
-	require.Len(t, pending, 1, "成功批次也必须为已结清的挂起 turn 排一笔结算 wake")
-	require.Equal(t, supervision.WakeReasonObligationSettled, pending[0].WakeReason)
-	require.Equal(t, "turn-settled-batch", pending[0].TurnID)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,
+		"成功批次也必须为已结清的挂起 turn 置 wake_ready")
 	require.Equal(t, 0, deliveries.count(), "父会话在跑：结算 wake 保持 durable")
 
 	require.NoError(t, host.RuntimeStore.SaveState(ctx, &runtimechat.RuntimeState{

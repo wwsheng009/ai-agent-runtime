@@ -12,8 +12,7 @@ import { type RuntimeSessionsSummary } from "@/hooks/workspace/use-runtime-sessi
 import {
   type RuntimeSessionRecord,
   type RuntimeSessionUserSummary,
-  type RuntimeTeamRecord,
-  type RuntimeTeamSummaryEntry,
+  type RuntimeTeamRun,
   type RuntimeWorkspaceDirectory,
 } from "@/lib/runtime-api";
 
@@ -42,11 +41,10 @@ export type WorkspaceSidebarProps = {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onOpenSettings?: () => void;
-  runtimeTeams: RuntimeTeamRecord[];
-  runtimeTeamsError: string | null;
-  runtimeTeamsLoading: boolean;
-  runtimeTeamsRefreshing?: boolean;
-  runtimeTeamSummaries: RuntimeTeamSummaryEntry[];
+  runtimeRuns: RuntimeTeamRun[];
+  runtimeRunsError: string | null;
+  runtimeRunsLoading: boolean;
+  runtimeRunsRefreshing?: boolean;
   runtimeSessionsError: string | null;
   runtimeSessions: RuntimeSessionRecord[];
   runtimeSessionsLoading: boolean;
@@ -54,7 +52,7 @@ export type WorkspaceSidebarProps = {
   runtimeSessionsSummary: RuntimeSessionsSummary;
   runtimeSessionUsers: RuntimeSessionUserSummary[];
   selectedRuntimeSessionUserId: string;
-  onRefreshRuntimeTeams?: () => void;
+  onRefreshRuntimeRuns?: () => void;
   onRefreshRuntimeSessions?: () => void;
   workspaceDirectories: RuntimeWorkspaceDirectory[];
   workspaceDirectoriesError: string | null;

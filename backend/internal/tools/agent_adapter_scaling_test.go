@@ -68,7 +68,7 @@ func (m *scalingMCPManager) GetMCPStatus(name string) (*config.MCPStatus, error)
 // TestAgentAdapterListToolsDoesNotAddPerToolMCPStatusQuery pins the hot-path
 // invariant behind the 45 GB ListTools allocation cluster in production pprof:
 // one MCP server must not be status-queried once per tool by either the
-// collision guard or the adapter.
+// client-side name projection or the adapter.
 func TestAgentAdapterListToolsDoesNotAddPerToolMCPStatusQuery(t *testing.T) {
 	const toolCount = 48
 	fake := newScalingMCPManager(toolCount)
@@ -89,7 +89,7 @@ func TestAgentAdapterListToolsDoesNotAddPerToolMCPStatusQuery(t *testing.T) {
 	for name, count := range remoteTools {
 		require.Equal(t, 1, count, "tool %s must not be duplicated", name)
 	}
-	// One status resolution is allowed for the collision guard's server-scope
+	// One status resolution is allowed for the client projection's server-scope
 	// cache and one for the adapter's governance projection. Anything more is the
 	// old per-tool fan-out.
 	require.LessOrEqual(t, fake.statusCalls, 2, "one MCP server must cost at most two status calls per list")

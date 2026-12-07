@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { APP_SETTINGS_STORAGE_KEY, SettingsProvider } from "@/core/settings";
 import { RUNTIME_CLIENT_STORAGE_KEY } from "@/lib/runtime-client";
+import type { RuntimeTeamRun } from "@/lib/runtime-api";
 
 import { AboutSettingsPage } from "./about-settings-page";
 
@@ -36,10 +37,10 @@ describe("AboutSettingsPage", () => {
                 recoverableCount: 2,
                 totalCount: 3,
               }}
-              runtimeTeams={[
+              runtimeRuns={[
                 { id: "team-1", status: "active" },
                 { id: "team-2", status: "idle" },
-              ]}
+              ] as unknown as RuntimeTeamRun[]}
               selectedModel="gpt-5.4"
               selectedProvider="openai"
             />

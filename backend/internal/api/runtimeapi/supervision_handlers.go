@@ -118,31 +118,10 @@ func (h *Handler) bindSupervisionTurnEndConsumer() {
 			if sessionID == "" {
 				return
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if h.sessionManager == nil {
-				return
-			}
-			session, err := h.sessionManager.Get(ctx, sessionID)
-			if err != nil || session == nil {
-				return
-			}
-			rootScopeID := apiAgentRootSessionID(session, sessionID)
-			// 2026-09-30 现场修正（与 CLI 宿主同构）：子代理终态类 wake 不再受
-			// supervision.turn_end_check 约束——没有自然 turn 时，父会话只能靠
-			// 这条 drain 才醒得来；开关仍只约束 progress 类自检。
-			if !h.apiTurnEndWakeDrainAllowed(ctx, rootScopeID) {
-				return
-			}
-			controller := &sessionAgentController{handler: h}
-			err = controller.wakeSupervisedParent(ctx, rootScopeID, sessionID)
-			if errors.Is(err, supervision.ErrWakeRateLimited) {
-				// P1-6 方案 4: the class budget deferred the wake, so the
-				// parent would go idle with an undelivered digest. Give it one
-				// bounded digest-only turn (opt-in via
-				// supervision.wake_self_check_per_window).
-				_ = controller.selfCheckSupervisedParent(ctx, rootScopeID, sessionID)
-			}
+			// EventBus callbacks run on the actor's terminal stack. Enqueue
+			// only; the independent dispatcher performs admission/self-check
+			// after the publisher has fully unwound.
+			h.requestSupervisionTurnEndWakeDrain("", sessionID)
 		})
 	})
 }
@@ -159,7 +138,7 @@ const apiTurnEndWakeProbeLimit = 16
 // 与 CLI 宿主 chat_actor_host.go 的 turnEndWakeDrainAllowed 同口径：把"子代理结束
 // 必须能唤醒父会话"从 opt-in 开关里解耦出来，同时保留开关对进度自检的约束与
 // wake 预算（MaxAutoWakePerWindow）的限流。
-func (h *Handler) apiTurnEndWakeDrainAllowed(ctx context.Context, rootScopeID string) bool {
+func (h *Handler) apiTurnEndWakeDrainAllowed(ctx context.Context, rootScopeID, parentSessionID string) bool {
 	if h == nil {
 		return false
 	}
@@ -175,14 +154,20 @@ func (h *Handler) apiTurnEndWakeDrainAllowed(ctx context.Context, rootScopeID st
 		return false
 	}
 	pending, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:   rootScopeID,
-		UnclaimedOnly: true,
-		Limit:         apiTurnEndWakeProbeLimit,
+		RootScopeID:           rootScopeID,
+		TargetParentSessionID: parentSessionID,
+		Limit:                 apiTurnEndWakeProbeLimit,
 	})
 	if err != nil {
 		return false
 	}
 	for _, wake := range pending {
+		deliveryState := strings.TrimSpace(wake.DeliveryState)
+		// A submitted/accepted prompt is already in flight. Only a marker-only
+		// repair remains actionable; otherwise a second turn would duplicate it.
+		if strings.EqualFold(deliveryState, supervision.WakeDeliveryStateAccepted) && !wake.MarkerRepairRequired {
+			continue
+		}
 		if supervision.WakeBudgetClassOf(wake.WakeReason) != supervision.WakeBudgetClassProgress {
 			return true
 		}
@@ -1057,7 +1042,12 @@ func (h *Handler) DrainSupervisionWakes(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, http.StatusServiceUnavailable, runtimeerrors.New(runtimeerrors.ErrConfigInvalid, "supervision wake consumer not configured"))
 		return
 	}
-	deliverErr := consumer.MaybeWakeParent(r.Context(), targetParentSessionID, targetParentTeamID, rootScopeID)
+	// Manual HTTP delivery is outside an actor/EventBus callback, but it still
+	// uses the same lifecycle-owned dispatcher as automatic edges. The response
+	// reports this request's attempt without allowing the endpoint to bypass
+	// dispatcher serialization.
+	deliverErr := h.requestSupervisedWakeDrainAndWaitForTeam(
+		r.Context(), rootScopeID, targetParentSessionID, targetParentTeamID)
 	remaining, listErr := h.getSupervisionStore().ListWakePending(r.Context(), filter)
 	if listErr != nil {
 		h.writeError(w, http.StatusInternalServerError, listErr)

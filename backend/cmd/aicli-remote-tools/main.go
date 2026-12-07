@@ -121,15 +121,16 @@ type serveFlags struct {
 	allowAll         bool
 	denyMetachars    bool
 
-	stdio     bool
-	http      bool
-	listen    string
-	httpPath  string
-	tokenEnv  string
-	tokenFile string
-	tlsCert   string
-	tlsKey    string
-	accessLog string
+	stdio         bool
+	http          bool
+	listen        string
+	httpPath      string
+	tokenEnv      string
+	tokenFile     string
+	generateToken bool
+	tlsCert       string
+	tlsKey        string
+	accessLog     string
 
 	noAutoInit bool
 	noGateway  bool
@@ -281,6 +282,9 @@ func newFlagSet(name string, flags *serveFlags) *flag.FlagSet {
 	fs.StringVar(&flags.httpPath, "http-path", "", "HTTP endpoint path")
 	fs.StringVar(&flags.tokenEnv, "http-token-env", "", "env var holding the bearer token")
 	fs.StringVar(&flags.tokenFile, "http-token-file", "", "0600 file holding the bearer token (preferred over --http-token-env)")
+	if name == "serve" {
+		fs.BoolVar(&flags.generateToken, "generate-token", false, "generate an ephemeral bearer token and print it after the HTTP listener starts")
+	}
 	fs.StringVar(&flags.tlsCert, "tls-cert", "", "TLS certificate file")
 	fs.StringVar(&flags.tlsKey, "tls-key", "", "TLS private key file")
 	fs.StringVar(&flags.accessLog, "http-access-log", "", "NDJSON HTTP access log path")
@@ -531,6 +535,10 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "aicli-remote-tools: --stdio and --http are mutually exclusive")
 		return 2
 	}
+	if flags.generateToken && flags.stdio {
+		fmt.Fprintln(os.Stderr, "aicli-remote-tools: --generate-token is only available with the HTTP transport")
+		return 2
+	}
 	if !flags.stdio && !flags.http {
 		// Config-first flow: `init` writes an HTTP daemon config, and a bare
 		// `serve` should not need a second flag. SSH stdio stays explicit.
@@ -559,18 +567,28 @@ func runServe(args []string) int {
 		cfg.Transport = "stdio"
 	} else {
 		cfg.Transport = "http"
+	}
+	generatedToken := ""
+	if flags.generateToken {
+		generatedToken, err = generateHTTPToken(cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "aicli-remote-tools: generate token: %v\n", err)
+			return 1
+		}
+	}
+	if !flags.stdio {
 		// A bare `serve` sets itself up on first run: default token, config
 		// file, and (when present) the gateway connection aicli already knows.
 		applyAutoInit(cfg, flags)
 	}
-	return remoteServe(cfg, flags.stdio)
+	return remoteServe(cfg, flags.stdio, generatedToken)
 }
 
 // remoteServe is the single MCP transport loop for the remote server. Both
 // transports share workspace jail, schema, error codes and audit; only process
 // lifecycle differs. Keeping it here (rather than a second copy in toolctl)
 // means a transport fix lands once for every remote surface.
-func remoteServe(cfg *remotetools.Config, stdio bool) int {
+func remoteServe(cfg *remotetools.Config, stdio bool, generatedToken string) int {
 	server, err := remotetools.NewServer(cfg, serverNameFor(cfg))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "aicli-remote-tools: %v\n", err)
@@ -602,7 +620,11 @@ func remoteServe(cfg *remotetools.Config, stdio bool) int {
 	if err := server.EnableGateway(ctx, cfg.Gateway); err != nil {
 		fmt.Fprintf(os.Stderr, "aicli-remote-tools: gateway disabled: %v\n", err)
 	}
-	if err := server.RunHTTP(ctx); err != nil {
+	if err := server.RunHTTPWithListener(ctx, func(string) {
+		if generatedToken != "" {
+			fmt.Fprintf(os.Stderr, "aicli-remote-tools: bearer token (copy to the client; shown because --generate-token was set): %s\n", generatedToken)
+		}
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "aicli-remote-tools: http server failed: %v\n", err)
 		return 1
 	}
@@ -816,7 +838,17 @@ func buildDoctorReport(cfg *remotetools.Config) doctorReport {
 		}
 	}
 
-	token := strings.TrimSpace(os.Getenv(cfg.HTTP.TokenEnv))
+	token := strings.TrimSpace(cfg.HTTP.TokenValue)
+	if token == "" {
+		if strings.TrimSpace(cfg.HTTP.TokenFile) != "" {
+			// NewServer performs the authoritative fail-closed validation. The
+			// doctor report only needs the effective length here; avoid turning
+			// a file read error into a second, differently worded problem.
+			token, _ = remotetools.ResolveSecret("http.tokenFile", cfg.HTTP.TokenEnv, cfg.HTTP.TokenFile)
+		} else {
+			token = strings.TrimSpace(os.Getenv(cfg.HTTP.TokenEnv))
+		}
+	}
 	report.HTTPTokenSet = token != ""
 	report.HTTPTokenLength = len(token)
 	host := cfg.HTTP.Listen
@@ -826,12 +858,18 @@ func buildDoctorReport(cfg *remotetools.Config) doctorReport {
 	loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
 	report.HTTPNeedsToken = !loopback
 	if !loopback {
+		tokenSource := cfg.HTTP.TokenEnv
+		if strings.TrimSpace(cfg.HTTP.TokenValue) != "" {
+			tokenSource = "in-memory token"
+		} else if strings.TrimSpace(cfg.HTTP.TokenFile) != "" {
+			tokenSource = "token file " + strings.TrimSpace(cfg.HTTP.TokenFile)
+		}
 		if !report.HTTPTokenSet {
 			report.Problems = append(report.Problems,
-				fmt.Sprintf("non-loopback listener %q requires %s", cfg.HTTP.Listen, cfg.HTTP.TokenEnv))
+				fmt.Sprintf("non-loopback listener %q requires a token from %s", cfg.HTTP.Listen, tokenSource))
 		} else if len(token) < 32 {
 			report.Problems = append(report.Problems,
-				fmt.Sprintf("token from %s is shorter than 32 bytes", cfg.HTTP.TokenEnv))
+				fmt.Sprintf("token from %s is shorter than 32 bytes", tokenSource))
 		}
 	}
 	if cfg.ShellExposed() &&

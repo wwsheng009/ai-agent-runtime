@@ -1063,7 +1063,7 @@ func TestChatSlashArgumentCompletionAgentsRoutingWorkflow(t *testing.T) {
 	if !controller.state.Active || !controller.state.Context.InArguments {
 		t.Fatalf("expected routing workflow value popup to be active, got %#v", controller.state)
 	}
-	for _, command := range []string{"spawn_team", "spawn_agent"} {
+	for _, command := range []string{"team", "spawn_agent"} {
 		if !containsSlashCandidate(controller.state.Candidates, command) {
 			t.Fatalf("expected /agents routing test --workflow candidates to include %q, got %#v", command, controller.state.Candidates)
 		}

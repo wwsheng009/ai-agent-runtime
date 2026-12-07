@@ -1533,7 +1533,7 @@ func TestBuildLocalChatToolPolicy_AllowsBrokerTeamTools(t *testing.T) {
 		t.Fatal("expected allowlist policy")
 	}
 
-	for _, name := range []string{"bash", "edit", agent.SpawnSubagentsToolName, toolbroker.ToolTeamSpawn, toolbroker.ToolTeamTaskSpec} {
+	for _, name := range []string{"bash", "edit", agent.SpawnSubagentsToolName, toolbroker.ToolTeamRunCreate, toolbroker.ToolTeamTaskSpec} {
 		if !policy.AllowedTools[name] {
 			t.Fatalf("expected %q to be allowed, got %#v", name, policy.AllowedTools)
 		}
@@ -1966,15 +1966,14 @@ func TestComposeLocalChatSystemPrompt_IncludesWorkspaceGuidance(t *testing.T) {
 		`Interpret "当前目录", ".", and relative paths as relative to the current workspace root unless the user explicitly says otherwise.`,
 		"If the user asks to inspect or search the current workspace, do that directly instead of asking which current directory they mean.",
 		"When planning file or directory work, only use paths that you directly confirmed from tool output in the current workspace. Do not invent sibling directories or extrapolate missing paths from naming patterns.",
-		"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, team_task_report, and team_task_block require an active team run. Ordinary subagent_spawn children only support completion_requirement=none; use team_spawn or a Team assignment when a structured complete_task outcome is required.",
+		"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, team_task_report, and team_task_block require an active Team Run. Ordinary subagent_spawn children only support completion_requirement=none; use team_run_create + team_run_start or a Team assignment when a structured complete_task outcome is required.",
 		`When calling team tools, leave teammate session_id unset unless you truly need a fixed explicit session. Never use session_id="current" for teammates.`,
-		"When calling team_spawn from the current chat, do not set lead_session_id unless the user explicitly asked for a different lead session. The current session will be used automatically.",
-		"When team_spawn returns auto_start=true, inspect start_result.status and capabilities",
-		"lifecycle_sync_requested means only that the host Team lifecycle sync was requested, not that a worker is ready or executing",
-		"Do not claim work is underway unless persisted Runtime state/events confirm it.",
-		"When lifecycle_sync_requested is returned, use team_wait with the returned team_id",
+		"team_run_create only creates an inert draft and returns preflight findings; it does not start work.",
+		"team_run_start requires explicit user approval and starts the Run from that draft.",
+		"After team_run_start returns, inspect the receipt status and use team_wait with the returned team_id",
 		"continue with its next_cursor, and distinguish Team terminal state from summary readiness.",
-		"If start_result is unavailable, report that execution was not triggered",
+		"Do not claim work is underway unless persisted Runtime state/events confirm it.",
+		"Do not use subagent_wait or subagent_events for Team Run teammates; those tools are only for subagent_spawn children.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected system prompt to contain %q, got %q", want, got)

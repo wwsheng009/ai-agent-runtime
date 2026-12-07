@@ -11,7 +11,7 @@ import { type TFunction } from "i18next";
 
 import { summarizeSidebarSessions } from "@/components/workspace/workspace-sidebar-shared";
 import { type RuntimeSessionsSummary } from "@/hooks/workspace/use-runtime-sessions-data";
-import { type RuntimeTeamRecord } from "@/lib/runtime-api";
+import { type RuntimeTeamRun } from "@/lib/runtime-api";
 import { WorkspaceBotPanel } from "./bot-panel";
 
 import { SidebarSection } from "./section-shell";
@@ -30,7 +30,7 @@ type WorkspaceSidebarRuntimeSectionProps = {
   runtimeSessionsLoading: boolean;
   runtimeSessionsRefreshing?: boolean;
   runtimeSessionsSummary: RuntimeSessionsSummary;
-  runtimeTeams: RuntimeTeamRecord[];
+  runtimeRuns: RuntimeTeamRun[];
   setRuntimeTeamsDialogOpen: Dispatch<SetStateAction<boolean>>;
   t: TFunction<"workspace">;
   threads: SidebarThread[];
@@ -45,7 +45,7 @@ export function WorkspaceSidebarRuntimeSection({
   runtimeSessionsLoading,
   runtimeSessionsRefreshing,
   runtimeSessionsSummary,
-  runtimeTeams,
+  runtimeRuns,
   setRuntimeTeamsDialogOpen,
   t,
   threads,
@@ -55,8 +55,8 @@ export function WorkspaceSidebarRuntimeSection({
     () => summarizeSidebarSessions(threads),
     [threads],
   );
-  const liveTeamCount = runtimeTeams.filter(
-    (team) => (team.status || "").trim().toLowerCase() === "active",
+  const liveRunCount = runtimeRuns.filter(
+    (run) => (run.status || "").trim().toLowerCase() === "active",
   ).length;
   const hasRuntimeStats =
     runtimeSessionsSummary.totalCount > 0 ||
@@ -72,8 +72,8 @@ export function WorkspaceSidebarRuntimeSection({
         iconClassName="text-accent-secondary"
         title={t("sidebar.sections.runtime")}
         count={
-          liveTeamCount > 0 ? (
-            <Badge>{t("sidebar.active", { count: liveTeamCount })}</Badge>
+          liveRunCount > 0 ? (
+            <Badge>{t("sidebar.active", { count: liveRunCount })}</Badge>
           ) : runtimeSessionsSummary.totalCount > 0 ? (
             <Badge>
               {t("sidebar.runtimeStats.sessions", {
@@ -124,18 +124,18 @@ export function WorkspaceSidebarRuntimeSection({
           </div>
         ) : null}
 
-        {runtimeTeams.length > 0 ? (
+        {runtimeRuns.length > 0 ? (
           <div className="mt-3 space-y-1.5">
-            {runtimeTeams.slice(0, 4).map((team) => (
+            {runtimeRuns.slice(0, 4).map((run) => (
               <div
-                key={team.id}
+                key={run.id}
                 className="flex items-center justify-between rounded-[0.75rem] border border-border bg-surface-solid px-2.5 py-2"
               >
                 <div className="truncate app-text-13 text-foreground">
-                  {team.id}
+                  {run.goal || run.id}
                 </div>
                 <span className="app-text-10 uppercase tracking-[0.14em] text-muted-foreground">
-                  {team.status || t("sidebar.unknown")}
+                  {run.status || t("sidebar.unknown")}
                 </span>
               </div>
             ))}

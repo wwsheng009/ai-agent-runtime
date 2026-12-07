@@ -177,9 +177,9 @@ func TestParallelToolBatchPlan_RejectsBrokerTools(t *testing.T) {
 		calls []types.ToolCall
 	}{
 		{
-			name: "team_spawn_with_read_only_tool",
+			name: "team_run_create_with_read_only_tool",
 			calls: []types.ToolCall{
-				{ID: "call-1", Name: toolbroker.ToolTeamSpawn, Args: map[string]interface{}{}},
+				{ID: "call-1", Name: toolbroker.ToolTeamRunCreate, Args: map[string]interface{}{}},
 				{ID: "call-2", Name: "read_a", Args: map[string]interface{}{}},
 			},
 		},

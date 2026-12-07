@@ -71,7 +71,7 @@ type apiProgressCheckParent struct {
 //     rollup / 失败清单（§16.4）；没有它，DeliverResume 只能拿到 pending=-1、
 //     status=unknown 的降级上下文。
 //     2026-10-09 修复：投影必须同时覆盖 §6.12 挂起记录里的 agent_session:/
-//     team: 义务（subagent_spawn / team_spawn 的轻量义务不在 batch 表里），否则
+//     team: 义务（subagent_spawn / Team Run 的轻量义务不在 batch 表里），否则
 //     pending_count 恒为 0，子代理运行中的 turn 会被判成 can_finalize=true。
 //     终态判定复用与 settle/wait 完全相同的 resolver（未接线时保持非终态）。
 //
@@ -123,7 +123,7 @@ func (h *Handler) syncSupervisionProgressCheck() {
 
 // startSupervisionProgressCheck 启动巡检循环；已在运行时是 no-op。
 func (h *Handler) startSupervisionProgressCheck(interval time.Duration) {
-	if h == nil || interval <= 0 {
+	if h == nil || interval <= 0 || h.supervisionRuntimeClosed.Load() {
 		return
 	}
 	h.supervisionProgressCheckMu.Lock()
@@ -208,6 +208,9 @@ func (h *Handler) runSupervisionProgressCheckOnce(ctx context.Context) (int, err
 	// progress wake 没有生命周期行可依赖，所以必须在调度前保证 scheduler 能看到
 	// rollup；接线幂等，重复调用只是重新指向同一个只读投影。
 	h.wireSupervisionSources()
+	// Same durable reconciliation as the default-on feedback tick. It only
+	// enqueues edges, so a busy parent cannot block this bounded scan.
+	h.requestPendingSupervisionWakeDrains(ctx)
 
 	var (
 		delivered int
@@ -294,7 +297,7 @@ func (h *Handler) runSupervisionProgressCheckForParent(
 	}); err != nil {
 		return false, err
 	}
-	if err := h.drainSupervisedParentWake(ctx, rootScopeID, parentSessionID); err != nil {
+	if err := h.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID); err != nil {
 		if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
 			// 竞态（父会话在两次检查之间变忙）或预算判定后的边界情况：保持 durable
 			// 语义，等下一次 transition 重试。
@@ -356,7 +359,7 @@ func (h *Handler) maybeScheduleWaitFeedbackWake(
 	if err != nil || !scheduled {
 		return false, err
 	}
-	if err := h.drainSupervisedParentWake(ctx, rootScopeID, parentSessionID); err != nil {
+	if err := h.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID); err != nil {
 		if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
 			// 竞态或预算边界：保持 durable 语义，等下一次 transition 重试。
 			return false, nil

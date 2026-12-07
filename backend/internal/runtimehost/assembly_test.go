@@ -139,7 +139,7 @@ func TestApplyChildAgentdefToolPolicySharesNarrowingRules(t *testing.T) {
 	binding := &agentdef.Binding{
 		AgentID:        "reviewer",
 		ToolAllowlist:  []string{"view", "shell"},
-		ToolDenylist:   []string{"team_spawn"},
+		ToolDenylist:   []string{"team_run_create", "team_run_start"},
 		ReadOnly:       &readOnly,
 		PermissionMode: runtimepolicy.ModePlan,
 	}
@@ -147,7 +147,7 @@ func TestApplyChildAgentdefToolPolicySharesNarrowingRules(t *testing.T) {
 		t.Fatalf("ApplyChildAgentdefToolPolicy: %v", err)
 	}
 	child := apiAgent.GetToolExecutionPolicy()
-	if child == nil || !child.ReadOnly || !child.DeniedTools["team_spawn"] {
+	if child == nil || !child.ReadOnly || !child.DeniedTools["team_run_create"] || !child.DeniedTools["team_run_start"] {
 		t.Fatalf("agentdef narrowing not applied: %+v", child)
 	}
 	if err := child.AllowCapabilities([]runtimepolicy.Capability{runtimepolicy.CapExecShell}); err != nil {

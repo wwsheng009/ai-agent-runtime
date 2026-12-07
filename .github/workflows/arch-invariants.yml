@@ -1,0 +1,118 @@
+name: Architecture invariants
+
+# 目的：把 docs/plan/supervision-architecture-convergence-plan-20261206.md 第 5.1 节
+# 的 A1–A8 变成不可绕过的 CI 门禁。
+#
+# 棘轮（ratchet）模型：
+#   1. 既有债务记入 backend/internal/architecture/arch_baseline.json；
+#   2. 任何让债务**增加**的改动立即失败（严格模式 -arch-strict）；
+#   3. 删除债务后，必须在同一个提交里重建基线（make arch-baseline），基线只允许下降。
+#
+# 这解决的是本仓库四个月 26:1 增删比（+39,740 / -1,500）的根因：
+# 每次故障都被"正确地"用新增一条路径修好，但从未删掉一条旧路径。
+# 门禁的作用不是让人少写代码，而是**让只加不减变成不可提交**。
+#
+# 只在监督控制面相关路径变化时运行，避免干扰无关 PR。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/internal/supervision/**'
+      - 'backend/internal/subagentbatch/**'
+      - 'backend/internal/team/**'
+      - 'backend/internal/agentcontrol/**'
+      - 'backend/internal/agent/**'
+      - 'backend/internal/agentresult/**'
+      - 'backend/internal/agentstatus/**'
+      - 'backend/internal/events/**'
+      - 'backend/internal/architecture/**'
+      - 'docs/plan/supervision-*'
+      - 'Makefile'
+      - 'scripts/debt-ratio.ps1'
+  pull_request:
+    paths:
+      - 'backend/internal/supervision/**'
+      - 'backend/internal/subagentbatch/**'
+      - 'backend/internal/team/**'
+      - 'backend/internal/agentcontrol/**'
+      - 'backend/internal/agent/**'
+      - 'backend/internal/agentresult/**'
+      - 'backend/internal/agentstatus/**'
+      - 'backend/internal/events/**'
+      - 'backend/internal/architecture/**'
+      - 'docs/plan/supervision-*'
+      - 'Makefile'
+      - 'scripts/debt-ratio.ps1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: '0'
+  GOPROXY: https://proxy.golang.org,direct
+
+jobs:
+  invariants:
+    name: A1–A8 ratchet gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
+
+      # 严格模式：债务增加 = 构建失败。CI 的检出总是干净的，
+      # 因此这里的判定是确定的（不受并发工作区影响）。
+      - name: Architecture invariants (strict)
+        shell: bash
+        run: |
+          # GitHub 的 bash 默认带 -e，go test 失败会直接终止脚本，
+          # 从而跳过下面的注解输出。先关掉 -e 再取 PIPESTATUS。
+          set +e
+          cd backend
+          go test ./internal/architecture -run TestArchitectureInvariants -count=1 -v -args -arch-strict 2>&1 | tee /tmp/arch.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            # 把失败要点变成注解，避免只能翻日志
+            n=0
+            while IFS= read -r line; do
+              n=$((n+1)); [ "$n" -gt 10 ] && break
+              msg=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r//g')
+              echo "::error title=architecture invariant $n::$msg"
+            done < <(grep -E '^\s+\[A[0-9]|新增:' /tmp/arch.log | head -n 10)
+            exit 1
+          fi
+          echo "::notice title=architecture invariants::A1–A8 全部通过"
+
+      # 债务登记必须与代码同步：否则 reviewer 在 diff 里看不到债务变化。
+      # 与仓库既有契约生成物（make contract）遵循同一约定：生成物不得手改。
+      - name: Debt register is in sync
+        shell: bash
+        run: |
+          cd backend
+          go test ./internal/architecture -run TestArchitectureInvariants -count=1 -args -arch-report
+          if ! git diff --quiet -- ../docs/plan/supervision-debt-register.generated.md; then
+            echo "::error title=debt register stale::docs/plan/supervision-debt-register.generated.md 与代码不同步。请在本机执行 make arch-report 并提交生成物。"
+            git --no-pager diff --stat -- ../docs/plan/supervision-debt-register.generated.md
+            exit 1
+          fi
+          echo "::notice title=debt register::已与代码同步"
+
+      # 净删率是 Phase 级约束（文档 2.2），不是每个 PR 的硬门禁，
+      # 因此这里只做观测与提示；Phase 验收时由人按 make debt-ratio 判定。
+      - name: Debt ratio (informational)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $base = "${{ github.event.pull_request.base.sha }}"
+          if ([string]::IsNullOrWhiteSpace($base)) { $base = "HEAD~1" }
+          ./scripts/debt-ratio.ps1 -Base $base -MinRatio 0.6 -Path backend

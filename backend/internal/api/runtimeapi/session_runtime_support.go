@@ -1359,25 +1359,16 @@ func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, par
 		// action_required 时排），而结算谓词只在 run 结束跑：没有这一笔，
 		// "全部义务成功"的挂起 turn 会永久停放，与 subagent_spawn 的
 		// "auto-resumes it on the child's terminal event" 契约相悖。
-		_, settlementErr = supervision.ScheduleSettledTurnWakeWithResolvers(
-			ctx,
-			c.handler.getSubagentBatchStore(),
-			c.handler.obligationResolvers(),
-			c.handler.getSupervisionWakeScheduler(),
-			parentSessionID,
-			rootScopeID,
-		)
+		_, settlementErr = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+			Batches:   c.handler.getSubagentBatchStore(),
+			Resolvers: c.handler.obligationResolvers(),
+		}, parentSessionID, rootScopeID)
 	}
-	// P2 closure: a critical completion must be able to start a parent turn
-	// without an explicit wait. When the parent is still busy the wake stays
-	// durable and the next runnable transition drains it (doc 6.5).
-	wakeErr := c.wakeSupervisedParent(ctx, rootScopeID, parentSessionID)
-	if stderrors.Is(wakeErr, supervision.ErrWakeParentBusy) {
-		// Busy is an expected durable deferral; the wake remains pending and
-		// the next runnable transition owns delivery.
-		wakeErr = nil
-	}
-	return stderrors.Join(settlementErr, wakeErr)
+	// Child terminal callbacks run synchronously on the child's EventBus stack.
+	// Persist the edge above, then enqueue only; actor admission and prompt
+	// receipt are owned by the handler's independent serialized dispatcher.
+	c.handler.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
+	return settlementErr
 }
 
 // apiAgentCompletionIdentity binds a terminal child event to the parent
@@ -1447,7 +1438,9 @@ func (c *sessionAgentController) projectAgentApproval(ctx context.Context, paren
 	// The parent may already be idle: start one bounded turn now. Busy parents
 	// keep the durable wake for the next runnable transition, and every parent
 	// turn additionally sees the pending approval in its preflight digest.
-	_ = c.wakeSupervisedParent(ctx, rootScopeID, parentSessionID)
+	// Approval events are published from the child event callback. Enqueue the
+	// durable edge instead of entering parent actor admission on that stack.
+	c.handler.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 
 // resolveAgentApproval closes the inbox entry once the child received its
@@ -1491,11 +1484,7 @@ func (c *sessionAgentController) wakeSupervisedParent(ctx context.Context, rootS
 	if c == nil || c.handler == nil {
 		return nil
 	}
-	scheduler := c.handler.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		return nil
-	}
-	return c.supervisionWakeConsumer(scheduler).MaybeWakeParent(ctx, parentSessionID, "", rootScopeID)
+	return c.handler.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID)
 }
 
 // supervisionWakeConsumer delegates to the handler-level consumer
@@ -1509,24 +1498,6 @@ func (c *sessionAgentController) supervisionWakeConsumer(scheduler *supervision.
 		handler = c.handler
 	}
 	return handler.supervisionWakeConsumer(scheduler)
-}
-
-// selfCheckSupervisedParent is the turn-end self-check (plan P1-6 方案 4). It
-// is called only after the auto-wake path reported ErrWakeRateLimited: the
-// class budget deferred the wake, so without the self-check the parent goes
-// idle with an undelivered digest until the next natural turn. The scheduler
-// owns the per-window allowance, so a self-check turn that ends again cannot
-// recurse, and the default (0) disables the whole path.
-func (c *sessionAgentController) selfCheckSupervisedParent(ctx context.Context, rootScopeID, parentSessionID string) error {
-	if c == nil || c.handler == nil {
-		return nil
-	}
-	scheduler := c.handler.getSupervisionWakeScheduler()
-	if scheduler == nil {
-		return nil
-	}
-	_, err := c.supervisionWakeConsumer(scheduler).MaybeSelfCheckParent(ctx, parentSessionID, "", rootScopeID)
-	return err
 }
 
 func (c *sessionAgentController) dispatchAgentHook(event runtimehooks.Event, payload map[string]interface{}) {
@@ -4107,7 +4078,7 @@ func (c *sessionAgentController) enforceSpawnLimits(ctx context.Context, parentS
 	if limits.MaxDepth > 0 && childDepth > limits.MaxDepth {
 		return runtimeerrors.Newf(
 			runtimeerrors.ErrAgentSpawnDepthLimit,
-			"agent spawn depth limit reached: max_depth=%d requested_depth=%d; next_action=complete_locally_or_use_team_spawn — continue the work in the current agent, reuse an existing child, or use team_spawn; do not retry the same subagent_spawn",
+			"agent spawn depth limit reached: max_depth=%d requested_depth=%d; next_action=complete_locally_or_use_team_run — continue the work in the current agent, reuse an existing child, or create a Team Run with team_run_create/team_run_start; do not retry the same subagent_spawn",
 			limits.MaxDepth, childDepth,
 		)
 	}
@@ -4800,6 +4771,10 @@ func (h *Handler) CloseSessionHub() {
 	if h == nil {
 		return
 	}
+	// Stop every supervision producer before the dispatcher/store/hub teardown.
+	// The dispatcher is the only component allowed to enter parent actor
+	// admission; producers must no longer enqueue after it is stopped.
+	h.CloseSupervisionRuntime()
 	// Team supervisor loops can still dispatch child runs while the HTTP host is
 	// shutting down. Stop them before the session hub so no new actor is started
 	// through a team tick after the hub is closed.

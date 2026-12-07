@@ -12,6 +12,10 @@ import { Button } from "@/components/ui/button";
 
 import { TeamBlueprintEditorFields, type TeamBlueprintTranslate } from "./team-blueprint-editor-fields";
 import {
+  blueprintFindingMessage,
+  blueprintSeverityLabel,
+} from "./team-blueprint-finding-labels";
+import {
   createTeamBlueprintDraft,
   normalizeTeamBlueprintConfig,
   type TeamBlueprintCapabilities,
@@ -54,7 +58,18 @@ export type TeamBlueprintEditorProps = {
   validationFindings?: readonly TeamBlueprintValidationFinding[];
   validation?: TeamBlueprintValidationReport | null;
   profileOptions?: readonly TeamBlueprintReferenceOption[];
+  memberBindings?: readonly {
+    id: string;
+    profile_key: string;
+    user_id: string;
+    display_name?: string;
+    capacity: number;
+    enabled: boolean;
+  }[];
+  onCreateMemberBinding?: () => void | Promise<void>;
   workflowOptions?: readonly TeamBlueprintReferenceOption[];
+  onCreateProfile?: () => void;
+  onCreateWorkflow?: () => void;
   publishReady?: boolean;
   version: TeamBlueprintVersion | number | null;
   /** Parent owns create/update API calls and expected_version compare-and-swap. */
@@ -113,7 +128,11 @@ export function TeamBlueprintEditor({
   validationFindings,
   validation,
   profileOptions,
+  memberBindings,
+  onCreateMemberBinding,
   workflowOptions,
+  onCreateProfile,
+  onCreateWorkflow,
   publishReady = true,
   version,
   onChange,
@@ -369,7 +388,7 @@ export function TeamBlueprintEditor({
                       : "normal-case"
                   }
                 >
-                  {finding.severity}
+                  {blueprintSeverityLabel(finding.severity, translate)}
                 </Badge>
                 <a
                   className="font-mono text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -378,7 +397,7 @@ export function TeamBlueprintEditor({
                   {finding.path}
                 </a>
                 <code className="font-mono">{finding.code}</code>
-                <span className="min-w-0 flex-1">{finding.message}</span>
+                <span className="min-w-0 flex-1">{blueprintFindingMessage(finding, translate)}</span>
               </li>
             ))}
           </ul>
@@ -406,8 +425,12 @@ export function TeamBlueprintEditor({
           setSaveAnnouncement(null);
           onChange(next);
         }}
+        onCreateProfile={onCreateProfile}
+        onCreateWorkflow={onCreateWorkflow}
         onJsonChange={handleJsonChange}
         profileOptions={profileOptions}
+        memberBindings={memberBindings}
+        onCreateMemberBinding={onCreateMemberBinding}
         translate={translate}
         workflowOptions={workflowOptions}
       />

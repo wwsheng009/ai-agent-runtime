@@ -8,13 +8,30 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
-const activeTeamRunRequirementText = "Requires an active team run. If no team run exists yet, call team_spawn first and only use this tool after team_spawn succeeds."
+const activeTeamRunRequirementText = "Requires an active Team Run. If no Run exists yet, call team_run_create and then team_run_start first, and only use this tool after the Run starts."
 
 // RequiresActiveTeamRun reports whether a broker tool depends on an existing
 // active team run rather than creating one.
 func RequiresActiveTeamRun(name string) bool {
 	switch normalizeToolName(name) {
 	case ToolTeamSend, ToolTeamMailbox, ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock:
+		return true
+	default:
+		return false
+	}
+}
+
+// RequiresNoActiveTeamRun reports whether a tool creates or manages a product
+// Team Run and therefore must not be callable from a teammate's active run.
+func RequiresNoActiveTeamRun(name string) bool {
+	switch normalizeToolName(name) {
+	case ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus:
+		return true
+	case ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
+		ToolTeamWorkflowList, ToolTeamWorkflowRead, ToolTeamWorkflowCreate, ToolTeamWorkflowUpdate, ToolTeamWorkflowPublish,
+		ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
+		ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
+		ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead:
 		return true
 	default:
 		return false
@@ -47,12 +64,14 @@ func metadataRequiresActiveTeamRun(existing map[string]interface{}) map[string]i
 // ctx; ordinary subagent_spawn children never receive Team outcome tools.
 func (b *Broker) DefinitionsForContext(ctx context.Context) []types.ToolDefinition {
 	defs := b.Definitions()
-	if len(defs) == 0 || hasActiveTeamRun(ctx) {
+	if len(defs) == 0 {
 		return defs
 	}
+	active := hasActiveTeamRun(ctx)
 	filtered := make([]types.ToolDefinition, 0, len(defs))
 	for _, def := range defs {
-		if RequiresActiveTeamRun(def.Name) {
+		if (RequiresActiveTeamRun(def.Name) && !active) ||
+			(RequiresNoActiveTeamRun(def.Name) && active) {
 			continue
 		}
 		filtered = append(filtered, def)

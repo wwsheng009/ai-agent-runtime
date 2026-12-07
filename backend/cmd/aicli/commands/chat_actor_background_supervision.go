@@ -108,8 +108,9 @@ func (h *localChatRuntimeHost) projectLocalBackgroundJobTerminal(event backgroun
 		// 仍由 turn 边界 / preflight 负责。
 		return
 	}
-	// busy/rate-limited 都是既有 durable 语义，不作为错误上报。
-	_ = h.wakeSupervisedParent(ctx, sessionID, rootScopeID)
+	// The job event is a lifecycle edge; durable projection is complete before
+	// the independent wake dispatcher attempts parent admission.
+	h.requestSupervisedWakeDrain(rootScopeID, sessionID)
 }
 
 // projectLocalBackgroundJobMonitor 处理巡检到点（task_monitor）：把 job 当前状态
@@ -138,7 +139,7 @@ func (h *localChatRuntimeHost) projectLocalBackgroundJobMonitor(event background
 		logpkg.Warnf("background job monitor projection failed: job=%s session=%s: %v", event.JobID, sessionID, err)
 		return
 	}
-	_ = h.wakeSupervisedParent(ctx, sessionID, rootScopeID)
+	h.requestSupervisedWakeDrain(rootScopeID, sessionID)
 }
 
 // localBackgroundJobPayloadDuration 把 manager 事件里的毫秒字段读成 duration。

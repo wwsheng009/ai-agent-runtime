@@ -204,11 +204,6 @@ type WakeSchedulerConfig struct {
 	// BudgetMode selects the budget ledger (see WakeBudgetMode). The empty
 	// value means WakeBudgetModeMemory.
 	BudgetMode WakeBudgetMode
-	// SelfCheckPerWindow is the turn-end self-check allowance (plan P1-6
-	// 方案 4): how many digest-only parent turns a root scope may start per
-	// rate window when its wake was deferred by an exhausted class budget.
-	// 0 (the default) disables the self-check.
-	SelfCheckPerWindow int
 	// HostCapabilities optionally reports which action channels this process
 	// can actually execute, so the wake digest (which becomes a parent turn's
 	// prompt) only announces reachable actions (P2-12 方案 1). It is a function
@@ -246,14 +241,11 @@ type WakeScheduler struct {
 
 	rateMu sync.Mutex
 	claims map[string][]time.Time // rootScopeID|budgetClass -> claim timestamps
-	// selfChecks maps rootScopeID -> turn-end self-check timestamps.
-	selfChecks map[string][]time.Time
 
 	rateWindow      time.Duration
 	maxAutoWake     int // 0 => unlimited (failure / other classes)
 	maxApprovalWake int // 0 => unlimited (approval class)
 	maxProgressWake int // 0 => unlimited (progress class)
-	maxSelfCheck    int // 0 => self-check disabled
 	claimStaleAfter time.Duration
 	budgetMode      WakeBudgetMode
 	now             func() time.Time
@@ -316,12 +308,10 @@ func NewWakeScheduler(store Store, config WakeSchedulerConfig) *WakeScheduler {
 	return &WakeScheduler{
 		store:            store,
 		claims:           map[string][]time.Time{},
-		selfChecks:       map[string][]time.Time{},
 		rateWindow:       rateWindow,
 		maxAutoWake:      maxAutoWake,
 		maxApprovalWake:  maxApprovalWake,
 		maxProgressWake:  maxProgressWake,
-		maxSelfCheck:     config.SelfCheckPerWindow,
 		claimStaleAfter:  claimStaleAfter,
 		budgetMode:       budgetMode,
 		now:              timeNow,
@@ -506,10 +496,13 @@ func (s *WakeScheduler) ScheduleWake(ctx context.Context, req WakeRequest) (Wake
 	if notifyKey == "" {
 		notifyKey = DeriveNotifyKey(turnID, req.ObligationID, req.EventKind, req.EventSeq)
 	}
-	if notifyKey != "" {
+	if notifyKey != "" && !IsSettlementWakeReason(req.WakeReason) {
 		// Fail open on a read error: a store hiccup must not silence the
 		// parent. The delivery-time check (WakeConsumer) re-applies the same
-		// idempotency rule before a turn is actually started.
+		// idempotency rule before a turn is actually started. Settlement wakes
+		// are level-triggered and intentionally skip this ledger: a consumed
+		// settlement must remain re-derivable from the durable record. The
+		// store insert carries the same exception.
 		if delivered, err := s.store.IsWakeDelivered(ctx, notifyKey); err == nil && delivered {
 			return WakeResult{
 				DedupKey:   dedupKey,
@@ -619,7 +612,7 @@ func (s *WakeScheduler) drainRunnable(ctx context.Context, parentSessionID, pare
 		return nil, nil, fmt.Errorf("recover stale accepted wake claims: %w", err)
 	}
 	if _, err := s.store.ReleaseStaleSubmittingWakePending(ctx, staleBefore); err != nil {
-		return nil, nil, fmt.Errorf("expose stale submitting wakes for recovery: %w", err)
+		return nil, nil, fmt.Errorf("release stale submitting wakes: %w", err)
 	}
 	pending, err := s.store.ListWakePending(ctx, WakeFilter{
 		RootScopeID:           rootScopeID,
@@ -840,7 +833,7 @@ func (s *WakeScheduler) drainRunnable(ctx context.Context, parentSessionID, pare
 // The durable notification remains in the inbox; only the replay-suppression
 // ledger and the pending wake row are closed.
 func (s *WakeScheduler) markConsumed(ctx context.Context, w WakePending, consumption, reason string) error {
-	if s == nil || s.store == nil {
+	if s == nil || s.store == nil || w.Transient {
 		return nil
 	}
 	if owner := strings.TrimSpace(w.ClaimedBy); owner != "" {
@@ -1051,6 +1044,13 @@ func (s *WakeScheduler) FilterDeliveredWakes(ctx context.Context, wakes []WakePe
 	}
 	kept := make([]WakePending, 0, len(wakes))
 	for _, w := range wakes {
+		// Settlement wakes are level-triggered: the durable record is the
+		// idempotency authority, and the claim fences a duplicate turn. A
+		// delivered key must not tombstone the next derivation.
+		if IsSettlementWakeReason(w.WakeReason) {
+			kept = append(kept, w)
+			continue
+		}
 		key := strings.TrimSpace(w.NotifyKey)
 		if key == "" {
 			kept = append(kept, w)
@@ -1196,6 +1196,30 @@ func (s *WakeScheduler) memoryUsage(rootScopeID string, class WakeBudgetClass, w
 	}
 	s.claims[key] = recent
 	return len(recent)
+}
+
+// NoteDeliveredTurn records one auto-wake turn that started outside
+// DrainRunnable's digest accounting. The settlement path can deliver from an
+// empty digest (its content is the ledger resume context), so without this the
+// started turn would not consume its budget class. Classes are deduplicated so
+// coalesced wakes of the same family spend one unit, matching DrainRunnable.
+func (s *WakeScheduler) NoteDeliveredTurn(ctx context.Context, rootScopeID, parentSessionID string, reasons []string, now time.Time) {
+	if s == nil {
+		return
+	}
+	seen := make(map[WakeBudgetClass]struct{}, len(reasons))
+	for _, reason := range reasons {
+		reason = strings.TrimSpace(reason)
+		if reason == "" || IsResultsConsumptionRetryWake(reason) {
+			continue
+		}
+		class := WakeBudgetClassOf(reason)
+		if _, dup := seen[class]; dup {
+			continue
+		}
+		seen[class] = struct{}{}
+		s.recordClaim(ctx, rootScopeID, parentSessionID, class, reason, now)
+	}
 }
 
 // recordClaim books one delivered auto turn against the class budget. The

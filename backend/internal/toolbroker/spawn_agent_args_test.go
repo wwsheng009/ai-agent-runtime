@@ -8,7 +8,7 @@ import (
 
 // TestBroker_Execute_SpawnAgentResolvesMessageAliases guards the regression that
 // produced child sessions with an empty initial prompt: the parent sent `goal`
-// (the subagent_spawn_batch/spawn_team spelling) and subagent_spawn ignored the key, so
+// (the subagent_spawn_batch spelling) and subagent_spawn ignored the key, so
 // the child session had no task in context and reported "no task visible here".
 func TestBroker_Execute_SpawnAgentResolvesMessageAliases(t *testing.T) {
 	for _, alias := range []string{"goal", "task", "prompt"} {
@@ -110,21 +110,4 @@ func TestBroker_Definitions_SpawnAgentDocumentsTaskPrompt(t *testing.T) {
 		return
 	}
 	t.Fatal("subagent_spawn definition not found")
-}
-
-// TestPrepareSpawnTaskSpecs_RequiresTaskGoal covers the same silent-drop class
-// one level deeper: a team_spawn task built with subagent_spawn's `message` key has
-// no goal, and the teammate would receive no assignment.
-func TestPrepareSpawnTaskSpecs_RequiresTaskGoal(t *testing.T) {
-	broker := &Broker{}
-
-	if _, err := broker.prepareSpawnTaskSpecs([]SpawnTaskSpec{{ID: "t1"}}); err == nil || !strings.Contains(err.Error(), "goal") {
-		t.Fatalf("expected missing-goal error, got %v", err)
-	}
-	if _, err := broker.prepareSpawnTaskSpecs([]SpawnTaskSpec{{ID: "t1", Title: "title only"}}); err != nil {
-		t.Fatalf("a title-only task stays valid: %v", err)
-	}
-	if _, err := broker.prepareSpawnTaskSpecs([]SpawnTaskSpec{{ID: "t1", Goal: "do the work"}}); err != nil {
-		t.Fatalf("a goal task stays valid: %v", err)
-	}
 }

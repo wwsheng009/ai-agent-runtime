@@ -21,6 +21,7 @@ import {
   profileKeyPattern,
 } from "./team-profile-editor-state";
 import { TeamProfileEditorSections } from "./team-profile-editor-sections";
+import { TeamProfileAdvancedSections } from "./team-profile-editor-sections-advanced";
 
 type ValidationField =
   | "context_budget"
@@ -74,6 +75,15 @@ export function TeamProfileEditor({
   const localErrorSummaryRef = useRef<HTMLDivElement | null>(null);
   const isNew = profile === null;
   const isArchived = profile?.status === "archived";
+  const validationErrors = {
+    context_budget:
+      validationField === "context_budget" ? localError ?? undefined : undefined,
+    name: validationField === "name" ? localError ?? undefined : undefined,
+    profile_key:
+      validationField === "profile_key" ? localError ?? undefined : undefined,
+    tool_policy:
+      validationField === "tool_policy" ? localError ?? undefined : undefined,
+  };
   const isDisabled = isArchived || isBusy;
   const versionConfig = version?.config;
 
@@ -245,22 +255,24 @@ export function TeamProfileEditor({
         </div>
       ) : null}
 
-      <TeamProfileEditorSections
-        draft={draft}
-        isDisabled={isDisabled}
-        isNew={isNew}
-        setValue={setValue}
-        t={translate}
-        validationErrors={{
-          context_budget:
-            validationField === "context_budget" ? localError ?? undefined : undefined,
-          name: validationField === "name" ? localError ?? undefined : undefined,
-          profile_key:
-            validationField === "profile_key" ? localError ?? undefined : undefined,
-          tool_policy:
-            validationField === "tool_policy" ? localError ?? undefined : undefined,
-        }}
-      />
+      <div className="space-y-3">
+        <TeamProfileEditorSections
+          draft={draft}
+          isDisabled={isDisabled}
+          isNew={isNew}
+          setValue={setValue}
+          t={translate}
+          validationErrors={validationErrors}
+        />
+        <TeamProfileAdvancedSections
+          draft={draft}
+          isDisabled={isDisabled}
+          isNew={isNew}
+          setValue={setValue}
+          t={translate}
+          validationErrors={validationErrors}
+        />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-panel-lg border border-border bg-surface-softer px-3.5 py-3">
         <div className="text-xs leading-5 text-muted-foreground">

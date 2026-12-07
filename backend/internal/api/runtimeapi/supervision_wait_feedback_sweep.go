@@ -71,7 +71,7 @@ func (h *Handler) syncSupervisionWaitFeedbackSweep() {
 
 // startSupervisionWaitFeedbackSweep starts the loop; already running is a no-op.
 func (h *Handler) startSupervisionWaitFeedbackSweep(interval time.Duration) {
-	if h == nil || interval <= 0 {
+	if h == nil || interval <= 0 || h.supervisionRuntimeClosed.Load() {
 		return
 	}
 	h.supervisionWaitFeedbackMu.Lock()
@@ -111,12 +111,19 @@ func (h *Handler) StopSupervisionWaitFeedbackSweep() {
 
 // runSupervisionWaitFeedbackSweepLoop is the loop body: one bounded sweep per
 // tick, best-effort (a failed tick never stops the loop).
+// apiSettledParkedSweepInterval bounds how often the default-on maintenance
+// tick re-scans the parked-turn ledger. The agent-control reconciler also runs
+// this sweep, but only every 10 minutes and only when a durable agent store is
+// configured; a parent parked on a settled cohort must not depend on that.
+const apiSettledParkedSweepInterval = 5 * time.Minute
+
 func (h *Handler) runSupervisionWaitFeedbackSweepLoop(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		return
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	lastSettledSweep := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -124,6 +131,12 @@ func (h *Handler) runSupervisionWaitFeedbackSweepLoop(ctx context.Context, inter
 		case <-ticker.C:
 			if _, err := h.runSupervisionWaitFeedbackSweepOnce(ctx); err != nil {
 				logger.Warnf("supervision: wait feedback sweep failed: %v", err)
+			}
+			if now := time.Now().UTC(); lastSettledSweep.IsZero() || now.Sub(lastSettledSweep) >= apiSettledParkedSweepInterval {
+				lastSettledSweep = now
+				if _, err := h.sweepSettledParkedTurns(ctx, now); err != nil {
+					logger.Warnf("supervision: settled parked-turn sweep failed: %v", err)
+				}
 			}
 		}
 	}
@@ -155,6 +168,11 @@ func (h *Handler) runSupervisionWaitFeedbackSweepOnce(ctx context.Context) (int,
 	// 同一理由——progress wake 没有 lifecycle 行可依赖），scheduler 晚于 batch
 	// store 装配时这里也能补上。
 	h.wireSupervisionSources()
+	// Durable-wake reconciliation is part of the same default-on maintenance
+	// tick. An edge can be lost by a restart or a transient delivery failure;
+	// the wake table remains the source of truth and must produce new edges
+	// without waiting for a natural turn.
+	h.requestPendingSupervisionWakeDrains(ctx)
 	parents, err := h.supervisionProgressCheckParents(ctx)
 	if err != nil {
 		return 0, err

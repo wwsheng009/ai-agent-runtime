@@ -276,6 +276,7 @@ func (h *Handler) ConnectorDecideApproval(ctx context.Context, sessionID, reques
 	if err != nil {
 		return outcome, err
 	}
+	ctx = teamRunStartApprovalReplayContext(ctx, actor, outcome.RequestID, allow)
 	if err := actor.ApproveToolWithDecision(ctx, outcome.RequestID, runtimechat.ApproveToolDecision{Allow: allow}); err != nil {
 		return outcome, err
 	}

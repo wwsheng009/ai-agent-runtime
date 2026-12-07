@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -94,7 +95,8 @@ type RemoteConfig struct {
 	// transports the already-running server owns its policy and this block is
 	// reported as ignored.
 	Shell *remotetools.ShellConfig `yaml:"shell,omitempty" json:"shell,omitempty"`
-	// ToolPrefix is prepended to every tool name.
+	// ToolPrefix is an optional server-side display prefix. It is not required
+	// to be unique: the aicli client qualifies remote tools after discovery.
 	ToolPrefix string `yaml:"toolPrefix" json:"toolPrefix"`
 	// Listen is the daemon address for the http transports.
 	Listen string `yaml:"listen,omitempty" json:"listen,omitempty"`
@@ -258,11 +260,10 @@ func expandOne(serverName string, target Target) (mcpconfig.MCPConfig, []string,
 		return mcpconfig.MCPConfig{}, nil, fmt.Errorf("remote.workspace is required")
 	}
 	prefix := strings.TrimSpace(target.Remote.ToolPrefix)
-	if prefix == "" {
-		prefix = "remote_" + serverName
-	}
-	if err := validateToolPrefix(prefix); err != nil {
-		return mcpconfig.MCPConfig{}, nil, err
+	if prefix != "" {
+		if err := validateToolPrefix(prefix); err != nil {
+			return mcpconfig.MCPConfig{}, nil, err
+		}
 	}
 
 	cfg := mcpconfig.MCPConfig{
@@ -301,10 +302,12 @@ func expandOne(serverName string, target Target) (mcpconfig.MCPConfig, []string,
 		// containing spaces or quotes never enters a shell grammar (review B4).
 		remoteConfig := map[string]interface{}{
 			"workspace":        workspace,
-			"toolPrefix":       prefix,
 			"targetName":       serverName,
 			"profile":          orDefault(target.Remote.Profile, "all"),
 			"descriptionStyle": orDefault(target.Remote.DescriptionStyle, "explicit"),
+		}
+		if prefix != "" {
+			remoteConfig["toolPrefix"] = prefix
 		}
 		if len(target.Remote.AllowedRoots) > 0 {
 			remoteConfig["allowedRoots"] = target.Remote.AllowedRoots
@@ -434,8 +437,10 @@ func expandOne(serverName string, target Target) (mcpconfig.MCPConfig, []string,
 			"--addr", addr,
 			"--user", strings.TrimSpace(target.SSH.User),
 			"--workspace", workspace,
-			"--tool-prefix", prefix,
 			"--profile", orDefault(target.Remote.Profile, "all"),
+		}
+		if prefix != "" {
+			args = append(args, "--tool-prefix", prefix)
 		}
 		if len(target.Remote.AllowedRoots) > 0 {
 			roots := make([]string, 0, len(target.Remote.AllowedRoots))
@@ -571,6 +576,9 @@ func httpURL(address string) string {
 
 // isLoopbackListen reports whether the listen address is loopback-only.
 func isLoopbackListen(address string) bool {
+	if parsed, err := url.Parse(strings.TrimSpace(address)); err == nil && parsed.Host != "" {
+		address = parsed.Host
+	}
 	host := address
 	if idx := strings.LastIndex(address, ":"); idx > 0 {
 		host = address[:idx]

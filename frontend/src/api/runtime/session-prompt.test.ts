@@ -11,6 +11,7 @@ import {
   submitRuntimeSessionPrompt,
 } from "@/api/runtime/session-prompt";
 import { RuntimeApiError } from "@/api/runtime/shared";
+import type { RuntimeTeamReference } from "@/types/runtime";
 
 type FetchCall = { url: string; init?: RequestInit };
 
@@ -84,6 +85,25 @@ describe("submitRuntimeSessionPrompt", () => {
     expect(result.attachedImages).toBeNull();
     expect(result.imageNotes).toEqual([]);
     expect(result.pending).toBe(false);
+  });
+
+  it("带已选择的 Team Blueprint 时透传稳定 identity", async () => {
+    installFetch(jsonResponse({ result: "team reply" }));
+    const teamRef = {
+      definition_id: "definition-review",
+      blueprint_key: "review-team",
+      version: 3,
+    } satisfies RuntimeTeamReference;
+
+    await submitRuntimeSessionPrompt("s-1", "review this", {
+      teamRef,
+    });
+
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      type: "submit_prompt",
+      prompt: "review this",
+      team_ref: teamRef,
+    });
   });
 
   it("202 pending 如实回传（会话忙，本轮未执行）", async () => {

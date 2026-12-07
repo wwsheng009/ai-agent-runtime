@@ -8,8 +8,6 @@ import {
   getRuntimeTeamDefinition,
   getRuntimeTeamDefinitionVersion,
   listRuntimeTeamDefinitions,
-  listRuntimeTeamProfiles,
-  listRuntimeTeamWorkflows,
   publishRuntimeTeamDefinition,
   updateRuntimeTeamDefinition,
   validateRuntimeTeamDefinition,
@@ -24,23 +22,32 @@ import type {
 } from "@/types/runtime";
 import { cn } from "@/lib/utils";
 
-import { TeamBlueprintEditor } from "./team-blueprint-editor";
 import {
   createTeamBlueprintDraft,
+  isLegacyTeamBlueprintConfig,
   type TeamBlueprintConfig,
-  type TeamBlueprintReferenceOption,
   type TeamBlueprintValidationReport,
 } from "./team-blueprint-editor-state";
 import { TeamBlueprintsCatalog } from "./team-blueprints-catalog";
-import { TeamBlueprintDetailHeader } from "./team-blueprints-detail-header";
+import { TeamBlueprintEditorDialogs } from "./team-blueprints-editor-dialogs";
+import { TeamBlueprintDetailSummary } from "./team-blueprints-detail-summary";
+import { TeamBlueprintsPublishNextStep } from "./team-blueprints-publish-next-step";
 import {
-  buildTeamBlueprintProfileOptions,
-  buildTeamBlueprintWorkflowOptions,
-  getTeamBlueprintErrorMessage,
+  localizeTeamBlueprintError,
   teamDefinitionConflictCode,
 } from "./team-blueprints-panel-utils";
+import { useTeamBlueprintQuickCreate } from "./use-team-blueprint-quick-create";
+import { useTeamBlueprintReferenceOptions } from "./use-team-blueprint-reference-options";
 
 type EditorMode = "create" | "edit" | null;
+
+/** Load a definition config as an editable draft, keeping legacy mapping consistent. */
+function draftFromDefinition(definition: RuntimeTeamDefinition): TeamBlueprintConfig {
+  return createTeamBlueprintDraft(
+    definition.config as Partial<TeamBlueprintConfig>,
+    { fallbackName: definition.name },
+  );
+}
 
 export function TeamBlueprintsPanel({ className }: { className?: string }) {
   const { t } = useTranslation("workspace");
@@ -52,9 +59,6 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
   const [config, setConfig] = useState<TeamBlueprintConfig>(() => createTeamBlueprintDraft());
   const [validation, setValidation] = useState<TeamBlueprintValidationReport | null>(null);
   const [capabilities, setCapabilities] = useState<RuntimeTeamDefinitionCapabilities>({});
-  const [profileOptions, setProfileOptions] = useState<TeamBlueprintReferenceOption[] | undefined>();
-  const [workflowOptions, setWorkflowOptions] = useState<TeamBlueprintReferenceOption[] | undefined>();
-  const [referenceError, setReferenceError] = useState<string | null>(null);
   const [mode, setMode] = useState<EditorMode>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -63,6 +67,8 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [isStale, setIsStale] = useState(false);
+  /** 发布成功后的「下一步」上下文：只在当前模板上展示编译入口。 */
+  const [publishedNext, setPublishedNext] = useState<{ id: string; version: number } | null>(null);
   const catalogController = useRef<AbortController | null>(null);
   const detailsController = useRef<AbortController | null>(null);
   const sequence = useRef(0);
@@ -89,7 +95,7 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
       }
     } catch (loadError) {
       if (!controller.signal.aborted && sequence.current === current) {
-        setError(getTeamBlueprintErrorMessage(loadError, translate("panels.teamsPanels.blueprints.loadFailed")));
+        setError(localizeTeamBlueprintError(loadError, translate("panels.teamsPanels.blueprints.loadFailed"), translate));
       }
     } finally {
       if (!controller.signal.aborted && sequence.current === current) {
@@ -99,38 +105,24 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
     }
   }, [translate]);
 
-  useEffect(() => {
-    void refreshCatalog();
-    const controller = new AbortController();
-    void Promise.all([
-      listRuntimeTeamProfiles({ signal: controller.signal }),
-      listRuntimeTeamWorkflows({ signal: controller.signal }),
-    ]).then(([profilesResponse, workflowsResponse]) => {
-      if (controller.signal.aborted) return;
-      setProfileOptions(buildTeamBlueprintProfileOptions(
-        profilesResponse.profiles ?? [],
-        (profilesResponse.built_in_profiles ?? []).map((profile) => ({
-          version: profile.version,
-          config: { profile_key: profile.config.profile_key, name: profile.config.name },
-        })),
-      ));
-      setWorkflowOptions(buildTeamBlueprintWorkflowOptions(workflowsResponse.workflows ?? []));
-      setReferenceError(null);
-    }).catch((referenceLoadError) => {
-      if (!controller.signal.aborted) {
-        setReferenceError(getTeamBlueprintErrorMessage(referenceLoadError, translate("panels.teamsPanels.blueprints.referenceCatalogFailed")));
-      }
-    });
-    return () => {
-      controller.abort();
-      catalogController.current?.abort();
-      detailsController.current?.abort();
-      sequence.current += 1;
-    };
-  }, [refreshCatalog, translate]);
+  const { loadReferences, memberBindings, profileOptions, referenceError, workflowOptions } =
+    useTeamBlueprintReferenceOptions(translate);
+  const quickCreate = useTeamBlueprintQuickCreate({
+    config,
+    loadReferences: () => loadReferences(),
+    onConfigChange: (next) => {
+      setConfig(next);
+      setValidation(null);
+      setStatus(null);
+    },
+  });
 
   useEffect(() => {
-    if (!selectedId || mode !== "edit") return;
+    void refreshCatalog();
+  }, [refreshCatalog]);
+
+  useEffect(() => {
+    if (!selectedId) return;
     detailsController.current?.abort();
     const controller = new AbortController();
     detailsController.current = controller;
@@ -145,7 +137,9 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         throw new Error(translate("panels.teamsPanels.blueprints.invalidDetailsResponse"));
       }
       setDefinition(response.definition);
-      setConfig(createTeamBlueprintDraft(response.definition.config as Partial<TeamBlueprintConfig>));
+      setConfig(
+        draftFromDefinition(response.definition),
+      );
       setCapabilities((current) => ({ ...current, ...(response.capabilities ?? {}) }));
       if (response.definition.published_version && response.capabilities?.definition_version_read === "supported") {
         try {
@@ -160,19 +154,19 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
           }
         } catch (versionError) {
           if (!controller.signal.aborted) {
-            setError(getTeamBlueprintErrorMessage(versionError, translate("panels.teamsPanels.blueprints.loadVersionFailed")));
+            setError(localizeTeamBlueprintError(versionError, translate("panels.teamsPanels.blueprints.loadVersionFailed"), translate));
           }
         }
       }
     }).catch((loadError) => {
       if (!controller.signal.aborted && selectedIdRef.current === selectedId) {
-        setError(getTeamBlueprintErrorMessage(loadError, translate("panels.teamsPanels.blueprints.loadDetailsFailed")));
+        setError(localizeTeamBlueprintError(loadError, translate("panels.teamsPanels.blueprints.loadDetailsFailed"), translate));
       }
     }).finally(() => {
       if (!controller.signal.aborted && selectedIdRef.current === selectedId) setIsLoadingDetails(false);
     });
     return () => controller.abort();
-  }, [mode, selectedId, translate]);
+  }, [selectedId, translate]);
 
 
   function beginCreate() {
@@ -188,8 +182,10 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
     setMode("create");
   }
 
+  // 列表只负责「选中并展示只读概览」；进入编辑态是用户显式的第二步动作。
   function selectDefinition(id: string) {
-    if (id === selectedId && mode === "edit") return;
+    if (id === selectedId) return;
+    detailsController.current?.abort();
     setSelectedId(id);
     setDefinition(null);
     setRevision(null);
@@ -197,7 +193,22 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
     setError(null);
     setStatus(null);
     setIsStale(false);
+    setMode(null);
+  }
+
+  function openEditor() {
+    if (!definition) return;
+    setError(null);
+    setStatus(null);
+    setValidation(null);
+    setConfig(draftFromDefinition(definition));
     setMode("edit");
+  }
+
+  function closeEditor() {
+    setMode(null);
+    setError(null);
+    setStatus(null);
   }
 
   function cancelEditor() {
@@ -222,13 +233,15 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         throw new Error(translate("panels.teamsPanels.blueprints.invalidDetailsResponse"));
       }
       setDefinition(response.definition);
-      setConfig(createTeamBlueprintDraft(response.definition.config as Partial<TeamBlueprintConfig>));
+      setConfig(
+        draftFromDefinition(response.definition),
+      );
       setValidation(null);
       setIsStale(false);
       setStatus(translate("panels.teamsPanels.blueprints.reloaded"));
       setCapabilities((current) => ({ ...current, ...(response.capabilities ?? {}) }));
     } catch (reloadError) {
-      setError(getTeamBlueprintErrorMessage(reloadError, translate("panels.teamsPanels.blueprints.loadDetailsFailed")));
+      setError(localizeTeamBlueprintError(reloadError, translate("panels.teamsPanels.blueprints.loadDetailsFailed"), translate));
     } finally {
       setIsBusy(false);
     }
@@ -259,15 +272,18 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
       if (!response) throw new Error(translate("panels.teamsPanels.blueprints.noSelection"));
       setDefinition(response.definition);
       setSelectedId(response.definition.id);
-      setConfig(createTeamBlueprintDraft(response.definition.config as Partial<TeamBlueprintConfig>));
+      setConfig(
+        draftFromDefinition(response.definition),
+      );
       setValidation(null);
       setRevision(null);
       setCapabilities((current) => ({ ...current, ...(response.capabilities ?? {}) }));
-      setMode("edit");
+      // 新建成功后回到只读概览（弹层关闭），编辑保存后保持在弹层内继续操作。
+      setMode(mode === "create" ? null : "edit");
       setStatus(translate("panels.teamsPanels.blueprints.saveSucceeded"));
       await refreshCatalog();
     } catch (saveError) {
-      setError(getTeamBlueprintErrorMessage(saveError, translate("panels.teamsPanels.blueprints.saveFailed")));
+      setError(localizeTeamBlueprintError(saveError, translate("panels.teamsPanels.blueprints.saveFailed"), translate));
       setIsStale(isRuntimeApiErrorCode(saveError, teamDefinitionConflictCode));
     } finally {
       setIsBusy(false);
@@ -291,7 +307,7 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
           : "panels.teamsPanels.blueprints.validationFailed",
       ));
     } catch (validationError) {
-      setError(getTeamBlueprintErrorMessage(validationError, translate("panels.teamsPanels.blueprints.validateFailed")));
+      setError(localizeTeamBlueprintError(validationError, translate("panels.teamsPanels.blueprints.validateFailed"), translate));
       setIsStale(isRuntimeApiErrorCode(validationError, teamDefinitionConflictCode));
     } finally {
       setIsBusy(false);
@@ -313,7 +329,9 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         expected_version: definition.version,
       });
       setDefinition(response.definition);
-      setConfig(createTeamBlueprintDraft(response.definition.config as Partial<TeamBlueprintConfig>));
+      setConfig(
+        draftFromDefinition(response.definition),
+      );
       setRevision(response.revision);
       setValidation(null);
       setCapabilities((current) => ({ ...current, ...(response.capabilities ?? {}) }));
@@ -321,9 +339,10 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         "{{version}}",
         String(response.version),
       ));
+      setPublishedNext({ id: response.definition.id, version: response.version });
       await refreshCatalog();
     } catch (publishError) {
-      setError(getTeamBlueprintErrorMessage(publishError, translate("panels.teamsPanels.blueprints.publishFailed")));
+      setError(localizeTeamBlueprintError(publishError, translate("panels.teamsPanels.blueprints.publishFailed"), translate));
       setIsStale(isRuntimeApiErrorCode(publishError, teamDefinitionConflictCode));
     } finally {
       setIsBusy(false);
@@ -343,13 +362,14 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
       setStatus(translate("panels.teamsPanels.blueprints.archiveSucceeded"));
       await refreshCatalog();
     } catch (archiveError) {
-      setError(getTeamBlueprintErrorMessage(archiveError, translate("panels.teamsPanels.blueprints.archiveFailed")));
+      setError(localizeTeamBlueprintError(archiveError, translate("panels.teamsPanels.blueprints.archiveFailed"), translate));
     } finally {
       setIsBusy(false);
     }
   }
 
   const canCreate = capabilities.definition_create === "supported";
+  const canEdit = capabilities.definition_update === "supported";
   const editorMode = mode === "create"
     ? "create"
     : definition?.status === "draft"
@@ -399,7 +419,7 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         </div>
       </header>
 
-      {error && (mode === null || (!definition && !isLoadingDetails)) ? (
+      {error && !definition ? (
         <div className="rounded-card border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-sm leading-6 text-muted-foreground" role="alert">
           {error}
         </div>
@@ -408,6 +428,12 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         <p className="rounded-card border border-border bg-surface-softer px-3 py-2 text-xs leading-5 text-muted-foreground" role="status">
           {referenceError}
         </p>
+      ) : null}
+      {publishedNext && definition && publishedNext.id === definition.id ? (
+        <TeamBlueprintsPublishNextStep
+          definitionId={publishedNext.id}
+          version={publishedNext.version}
+        />
       ) : null}
 
       <div className="grid gap-3 xl:grid-cols-[minmax(16rem,0.75fr)_minmax(0,1.7fr)]">
@@ -421,72 +447,25 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
         />
 
         <div className="min-w-0 space-y-3">
-          {mode === "create" ? (
-            <TeamBlueprintEditor
-              capabilities={capabilities}
-              config={config}
-              definition={null}
-              error={error}
-              mode="create"
-              busy={isBusy}
-              status={status}
-              validationFindings={[]}
-              version={null}
-              profileOptions={profileOptions}
-              workflowOptions={workflowOptions}
-              onChange={(next) => {
-                setConfig(next);
-                setValidation(null);
-                setStatus(null);
-              }}
-              onSave={(next) => void handleSave(next)}
-              onValidate={() => void handleValidate()}
-              onPublish={() => void handlePublish()}
-              onArchive={() => void handleArchive()}
-              onCancel={cancelEditor}
-            />
-          ) : mode === "edit" && isLoadingDetails ? (
+          {selectedId && isLoadingDetails ? (
             <p className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-3 text-sm text-muted-foreground" role="status">
               {translate("panels.teamsPanels.blueprints.loadingDetails")}
             </p>
-          ) : mode === "edit" && definition ? (
-            <>
-              <TeamBlueprintDetailHeader
-                definition={definition}
-                error={error}
-                isBusy={isBusy}
-                isStale={isStale}
-                revision={revision}
-                translate={translate}
-                onReloadLatest={() => void reloadLatest()}
-              />
-              <TeamBlueprintEditor
-                capabilities={capabilities}
-                config={config}
-                definition={definition}
-                error={null}
-                mode={editorMode}
-                busy={isBusy}
-                status={status}
-                validation={validation}
-                validationFindings={validation?.findings ?? []}
-                version={revision ?? definition.version}
-                profileOptions={profileOptions}
-                workflowOptions={workflowOptions}
-                publishReady={publishReady}
-                onChange={(next) => {
-                  setConfig(next);
-                  setValidation(null);
-                  setStatus(null);
-                }}
-                onSave={(next) => void handleSave(next)}
-                onValidate={() => void handleValidate()}
-                onPublish={() => void handlePublish()}
-                onArchive={() => void handleArchive()}
-                onCancel={cancelEditor}
-              />
-            </>
-          ) : mode === "edit" ? (
+          ) : definition ? (
+            <TeamBlueprintDetailSummary
+              canEdit={canEdit}
+              config={config}
+              definition={definition}
+              error={error}
+              isBusy={isBusy}
+              isLegacy={isLegacyTeamBlueprintConfig(definition.config)}
+              isStale={isStale}
+              revision={revision}
+              translate={translate}
+              onEdit={openEditor}
+              onReloadLatest={() => void reloadLatest()}
+            />
+          ) : selectedId ? (
             <div className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-3 text-sm text-muted-foreground">
               {error ?? translate("panels.teamsPanels.blueprints.loadDetailsFailed")}
             </div>
@@ -502,6 +481,39 @@ export function TeamBlueprintsPanel({ className }: { className?: string }) {
           )}
         </div>
       </div>
+
+      <TeamBlueprintEditorDialogs
+        capabilities={capabilities}
+        config={config}
+        definition={definition}
+        editorMode={editorMode}
+        error={error}
+        isBusy={isBusy}
+        mode={mode}
+        profileOptions={profileOptions}
+        memberBindings={memberBindings}
+        onCreateMemberBinding={() => loadReferences()}
+        publishReady={publishReady}
+        revision={revision}
+        status={status}
+        translate={translate}
+        validation={validation}
+        workflowOptions={workflowOptions}
+        onArchive={() => void handleArchive()}
+        onChange={(next) => {
+          setConfig(next);
+          setValidation(null);
+          setStatus(null);
+        }}
+        onCreateClose={cancelEditor}
+        onCreateProfile={() => quickCreate.open("profile")}
+        onCreateWorkflow={() => quickCreate.open("workflow")}
+        onEditClose={closeEditor}
+        onPublish={() => void handlePublish()}
+        onSave={(next) => void handleSave(next)}
+        onValidate={() => void handleValidate()}
+      />
+      {quickCreate.dialog}
     </section>
   );
 }

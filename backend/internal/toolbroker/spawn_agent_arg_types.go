@@ -13,7 +13,7 @@ import (
 // outright (spawnAgentToolArgKeys) instead of being dropped. The decode path
 // still read every known key with a direct type assertion, which folded a
 // mismatched JSON kind into the zero value *silently* - the same class of bug
-// that team_spawn had:
+// that team_run_create had:
 //
 //   - `read_only: "true"` / `fork_context: "false"` were ignored, so a child
 //     that the caller asked to sandbox ran with the parent's write surface.

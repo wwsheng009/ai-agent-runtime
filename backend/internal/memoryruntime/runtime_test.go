@@ -189,6 +189,22 @@ func TestRuntimeWritesCandidatesAndSkipsSecretSourceLess(t *testing.T) {
 	if sources[0].SourceType != "transcript_message" {
 		t.Fatalf("unexpected source type: %+v", sources[0])
 	}
+	jobs, err := store.ListJobs(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListJobs: %v", err)
+	}
+	foundLegacyJob := false
+	for _, job := range jobs {
+		if job.Kind == "phase1_extract" && strings.HasPrefix(job.JobKey, "session:s1:") {
+			foundLegacyJob = true
+			if job.SessionID != "s1" {
+				t.Fatalf("legacy extraction job session_id = %q, want s1", job.SessionID)
+			}
+		}
+	}
+	if !foundLegacyJob {
+		t.Fatalf("legacy extraction job not found in %+v", jobs)
+	}
 }
 
 func TestRuntimePersistsEvidenceAndIgnoredDiagnostics(t *testing.T) {

@@ -22,7 +22,8 @@ tools:
   denylist:
     - subagent_spawn
     - subagent_spawn_batch
-    - team_spawn
+    - team_run_create
+    - team_run_start
   read_only: true
 
 # 无 MCP：排除全部服务器（连接前过滤：不连接、不注册工具）。

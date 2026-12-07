@@ -95,8 +95,8 @@ func TestFixedDefectsStayPinned(t *testing.T) {
 
 	require.Equal(t, []Capability{CapReadOnly, CapAgentManagement},
 		resolver.Resolve(EvalRequest{ToolName: "spawn_subagents"}),
-		"agent 侧批量委派入口必须与 subagent_spawn / team_spawn 同级授权，否则 agent_management 门控关不住它")
-	for _, sibling := range []string{"subagent_spawn", "team_spawn"} {
+		"agent 侧批量委派入口必须与 subagent_spawn / team_run_create 同级授权，否则 agent_management 门控关不住它")
+	for _, sibling := range []string{"subagent_spawn", "team_run_create"} {
 		require.Equal(t, []Capability{CapReadOnly, CapAgentManagement},
 			resolver.Resolve(EvalRequest{ToolName: sibling}),
 			"%s 是 subagent_spawn_batch 的对照兄弟，三者必须同级", sibling)

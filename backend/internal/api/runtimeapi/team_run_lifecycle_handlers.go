@@ -148,7 +148,7 @@ func (h *Handler) createTeamRunAttempt(w http.ResponseWriter, r *http.Request, k
 		return
 	}
 	attempt := team.TeamRunAttemptRequest{
-		OwnerID: identity.OwnerID, WorkspaceID: identity.WorkspaceID, RunID: mux.Vars(r)["id"],
+		OwnerID: identity.OwnerID, WorkspaceID: identity.WorkspaceID, RequestedBy: identity.OwnerID, RunID: mux.Vars(r)["id"],
 		ExpectedVersion: request.ExpectedVersion, IdempotencyKey: idempotencyKey,
 		RequestID: teamProductRequestID(w, r), Reason: request.Reason, Goal: request.Goal,
 	}

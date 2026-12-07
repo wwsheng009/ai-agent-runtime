@@ -125,6 +125,17 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 			name TEXT NOT NULL,
 			applied_at TEXT NOT NULL
 		);
+		CREATE TABLE teams (
+			id TEXT PRIMARY KEY,
+			workspace_id TEXT,
+			lead_session_id TEXT,
+			status TEXT NOT NULL,
+			strategy TEXT,
+			max_teammates INTEGER NOT NULL DEFAULT 0,
+			max_writers INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
 		CREATE TABLE agent_control_task_records (
 			workflow TEXT NOT NULL,
 			task_id TEXT NOT NULL,
@@ -219,13 +230,17 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_request_digest"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_operation_id"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_operation_request_id"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "source_session_id"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "requested_by"))
+	require.True(t, sqliteColumnExists(t, store.db, "teams", "max_concurrency"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_definitions", "status"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_definitions", "published_version"))
 	require.True(t, sqliteTableExists(t, store.db, "team_definition_versions"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_definition_versions", "resolved_workflow_json"))
+	require.True(t, sqliteTableExists(t, store.db, "team_member_bindings"))
 	var latestMigration int
 	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&latestMigration))
-	require.Equal(t, 39, latestMigration)
+	require.Equal(t, 42, latestMigration)
 	require.True(t, sqliteTableExists(t, store.db, "team_run_budget_state"))
 	require.True(t, sqliteTableExists(t, store.db, "team_run_usage"))
 	require.True(t, sqliteTableExists(t, store.db, "team_run_artifacts"))

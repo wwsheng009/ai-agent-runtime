@@ -1133,7 +1133,10 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 		return nil, fmt.Errorf("task status is required")
 	}
 	status := TaskStatus(request.Status)
-	if !isAgentControlTerminalTaskStatus(status) {
+	// 唯一的终态判定：IsTerminalTaskStatus（team/types.go）同时接受 done /
+	// failed / cancelled。此前的私有谓词只认 done / failed，导致 cancelled
+	// 既进不来（被这里拒绝）又不能改（下面按终态处理），任务永久卡死。
+	if !IsTerminalTaskStatus(status) {
 		return nil, fmt.Errorf("unsupported terminal task status: %s", request.Status)
 	}
 	resultRef := normalizeOptionalTaskResultRef(request.ResultRef)
@@ -1907,24 +1910,6 @@ func isAgentControlWritableTaskStatus(status TaskStatus) bool {
 		TaskStatusDone,
 		TaskStatusFailed,
 		TaskStatusCancelled:
-		return true
-	default:
-		return false
-	}
-}
-
-func isAgentControlTerminalTaskStatus(status TaskStatus) bool {
-	switch status {
-	case TaskStatusDone, TaskStatusFailed:
-		return true
-	default:
-		return false
-	}
-}
-
-func isAgentControlClosedTaskStatus(status TaskStatus) bool {
-	switch status {
-	case TaskStatusDone, TaskStatusFailed, TaskStatusCancelled:
 		return true
 	default:
 		return false

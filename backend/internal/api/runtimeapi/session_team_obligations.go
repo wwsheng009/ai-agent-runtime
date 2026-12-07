@@ -11,7 +11,7 @@ import (
 )
 
 // apiTeamObligationResolver is the API host's durable reader for team runs
-// parked as `team:` obligations (team_spawn with auto_start). It mirrors the
+// parked as `team:` obligations (team_run_start). It mirrors the
 // CLI host's localTeamObligationResolver: a team may only settle a parked turn
 // once the team store reports a terminal state; a missing durable row is never
 // evidence of completion.
@@ -110,14 +110,12 @@ func (h *Handler) maybeResumeTeamParkedTurn(ctx context.Context, event team.Team
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
-		settleCtx,
-		batches,
-		h.obligationResolvers(),
-		scheduler,
-		parentSessionID,
-		rootScopeID,
-	)
-	controller := &sessionAgentController{handler: h}
-	_ = controller.wakeSupervisedParent(settleCtx, rootScopeID, parentSessionID)
+	_, _ = supervision.ReconcileParkedSession(settleCtx, supervision.SettledSweepHost{
+		Batches:   batches,
+		Resolvers: h.obligationResolvers(),
+	}, parentSessionID, rootScopeID)
+	// Team lifecycle events may be published while a lead actor is still
+	// unwinding its terminal stack. Enqueue the durable edge; the independent
+	// wake dispatcher owns parent admission.
+	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }

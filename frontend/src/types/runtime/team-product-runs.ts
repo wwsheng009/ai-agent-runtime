@@ -3,12 +3,18 @@ import type {
   RuntimeTeamRunCapabilities,
   RuntimeTeamSummaryState,
 } from "./team-product-core";
-import type { RuntimeTeamRoutePreview } from "./teams";
+import type {
+  RuntimeTeamRoutePreview,
+  RuntimeTeamTask,
+  RuntimeTeammateRecord,
+} from "./teams";
 
 export type RuntimeTeamRun = {
   id: string;
   owner_id: string;
   workspace_id: string;
+  source_session_id?: string;
+  requested_by?: string;
   definition_id?: string;
   definition_version?: number;
   plan_id?: string;
@@ -26,7 +32,6 @@ export type RuntimeTeamRun = {
   goal: string;
   status: string;
   phase: string;
-  compatibility_mode: string;
   snapshot_schema_version: number;
   config_snapshot: RuntimeTeamProductConfig;
   snapshot_checksum: string;
@@ -206,6 +211,36 @@ export type RuntimeTeamRunsResponse = {
   runs: RuntimeTeamRun[];
   count: number;
   limit?: number;
+  source_session_id?: string;
+  capabilities?: RuntimeTeamRunCapabilities;
+  request_id?: string;
+};
+
+export type RuntimeTeamRunTasksResponse = {
+  run_id: string;
+  legacy_team_id?: string;
+  tasks: RuntimeTeamTask[];
+  count: number;
+  limit?: number;
+  status?: string[];
+  assignee?: string | null;
+  parent_task_id?: string | null;
+  task_ids?: string[];
+  include_dependencies?: boolean;
+  include_dependents?: boolean;
+  dependencies?: Record<string, string[]>;
+  dependents?: Record<string, string[]>;
+  capabilities?: RuntimeTeamRunCapabilities;
+  request_id?: string;
+};
+
+export type RuntimeTeamRunTeammatesResponse = {
+  run_id: string;
+  legacy_team_id?: string;
+  teammates: RuntimeTeammateRecord[];
+  count: number;
+  limit?: number;
+  state?: string | null;
   capabilities?: RuntimeTeamRunCapabilities;
   request_id?: string;
 };

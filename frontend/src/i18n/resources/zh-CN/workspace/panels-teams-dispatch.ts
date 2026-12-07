@@ -12,6 +12,9 @@ export const zhWorkspacePanelsTeamsDispatch = {
   },
   dispatchView: {
     fallbackLabel: "派发视图",
+    legacyNotice:
+      "这是旧版派单路径（直接对活跃团队派任务），适合临时插单；要复用模板、计划并留下可追踪记录，请改用「运行」。",
+    legacySwitchToRuns: "改用「运行」→",
   },
   dispatchConsole: {
     title: "多团队下一任务",

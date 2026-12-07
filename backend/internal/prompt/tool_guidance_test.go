@@ -83,7 +83,7 @@ func TestDelegationAndMultiAgentGuidanceGateOnSpawnTools(t *testing.T) {
 			// 规范名，导致「无 spawn 工具」模拟不完整而误报有 guidance。
 			"subagent_spawn_batch": true,
 			"spawn_subagents":      true, "subagent_spawn": true, "spawn_agent": true,
-			"spawn_team": true, "team_spawn": true,
+			"team_run_create": true, "team_run_start": true, "team_run_status": true,
 			"subagent_wait": true, "wait_agent": true, "team_wait": true, "wait_team": true,
 		},
 	}

@@ -286,14 +286,16 @@ type Handler struct {
 	// profileAutoRoute 是 FR-11 的提示词路由表（`profiles.auto`；零值 = 内置默认）。
 	profileAutoRoute profilesys.AutoRouteConfig
 
-	teamStoreMu               sync.RWMutex
-	teamStoreConfigKey        string
-	teamStore                 team.Store
-	teamOrchestrator          *team.Orchestrator
-	teamClaimsManager         *team.PathClaimManager
-	teamLifecycle             *handlerTeamLifecycleService
-	teamOrchestratorOwnerOnce sync.Once
-	teamOrchestratorOwnerID   string
+	teamStoreMu                 sync.RWMutex
+	teamStoreConfigKey          string
+	teamStore                   team.Store
+	teamOrchestrator            *team.Orchestrator
+	teamClaimsManager           *team.PathClaimManager
+	teamLifecycle               *handlerTeamLifecycleService
+	teamMemberBindingMu         sync.RWMutex
+	teamMemberBindingAuthorizer TeamMemberBindingTargetAuthorizer
+	teamOrchestratorOwnerOnce   sync.Once
+	teamOrchestratorOwnerID     string
 
 	supervisionStoreMu            sync.RWMutex
 	supervisionStore              supervision.Store
@@ -307,15 +309,40 @@ type Handler struct {
 	// 门，宿主与测试也据此覆盖投递实现（与 CLI 的 host.supervisionWake 同形）。
 	supervisionWakeMu sync.Mutex
 	supervisionWake   *supervision.WakeConsumer
+	// supervisionWakeDispatch* is the API host's lifecycle-owned admission
+	// dispatcher. EventBus callbacks only enqueue a durable wake edge; this
+	// worker is the sole path from an event edge to parent actor admission.
+	supervisionWakeDispatchMu            sync.Mutex
+	supervisionWakeDispatchRequests      map[string]apiWakeDispatchRequest
+	supervisionWakeDispatchOverflowRoots map[string]struct{}
+	supervisionWakeDispatchSignal        chan struct{}
+	supervisionWakeDispatchActive        map[string]struct{}
+	supervisionWakeDispatchRerun         map[string]apiWakeDispatchRequest
+	supervisionWakeDispatchCtx           context.Context
+	supervisionWakeDispatchCancel        context.CancelFunc
+	supervisionWakeDispatchRunning       bool
+	supervisionWakeDispatchStopped       bool
+	supervisionWakeDispatchWG            sync.WaitGroup
 	// supervisionWakeSubmit 是 wake/resume 提示词真正落到父会话上的提交口（默认
 	// 异步提交给父 actor）。测试可覆盖它观察"实际投递的 prompt"——这是有意的
 	// 测试缝（与 supervisionWake 同形）；自定义实现必须显式返回 accepted=true
 	// 才代表 durable receipt。生产路径保持 nil，并直接使用 actor receipt。
 	supervisionWakeSubmit func(ctx context.Context, parentSessionID, prompt string) (accepted bool, err error)
 
+	// parkedStateRepair* serializes background repairs of the RuntimeState
+	// parked cache from the durable suspension ledger. It never runs on an
+	// EventBus/request stack; the worker is stopped before the session hub.
+	parkedStateRepairMu      sync.Mutex
+	parkedStateRepairOnce    sync.Once
+	parkedStateRepairCh      chan *subagentbatch.TurnSuspension
+	parkedStateRepairCancel  context.CancelFunc
+	parkedStateRepairWG      sync.WaitGroup
+	parkedStateRepairStopped bool
+
 	executionSupervisorMu   sync.RWMutex
 	executionSupervisor     *supervision.ExecutionSupervisor
 	executionSupervisorStop context.CancelFunc
+	executionSupervisorWG   sync.WaitGroup
 
 	// P0-B/P2-D：宿主级 durable batch 控制面（见 supervision_batch_store.go）。
 	// API 宿主此前让每个 agent 各自惰性创建一次性内存 store，progress 投影因此
@@ -361,6 +388,10 @@ type Handler struct {
 	subagentBatchRecoveryMu   sync.Mutex
 	subagentBatchRecoveryStop context.CancelFunc
 	subagentBatchRecoveryWG   sync.WaitGroup
+	// supervisionRuntimeCloseOnce makes the lifecycle-owned producer stop
+	// sequence idempotent across host shutdown and test cleanups.
+	supervisionRuntimeCloseOnce sync.Once
+	supervisionRuntimeClosed    atomic.Bool
 
 	agentControlMu               sync.RWMutex
 	agentControlRegistryService  *agentcontrol.RegistryService
@@ -378,6 +409,7 @@ type Handler struct {
 	agentControlReconciler      *agentcontrol.Reconciler
 	agentControlReconcilerStore agentcontrol.AgentRegistryStore
 	agentControlReconcilerStop  context.CancelFunc
+	agentControlReconcilerDone  chan struct{}
 
 	// 投影物化是一次 O(sessions) 的全量扫描，spawn 门控、列表刷新与周期对账
 	// 都会触发；单飞锁保证同一时刻只有一次扫描 + 写入在进行（见
@@ -824,6 +856,10 @@ func (h *Handler) SetSessionManager(manager *chat.SessionManager) {
 	h.installSessionCloseHook(h.runtimeConfig)
 	if manager != nil {
 		wireSessionMemoryPurgeCoordinator(manager, h.MemoryRuntime())
+	}
+	if store := h.getTeamStore(); store != nil {
+		attachTeamRunSessionLiveness(store, h.teamRunSessionLiveness())
+		attachTeamRunSessionProvisioner(store, h.teamRunSessionProvisioner())
 	}
 }
 
@@ -1435,8 +1471,7 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/agent-control/tasks/{task_id}/dependencies", h.ListAgentControlTaskDependencies).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/agent-control/tasks/{task_id}/dependencies", h.CreateAgentControlTaskDependency).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/agent-definitions", h.AgentDefinitions).Methods(http.MethodGet)
-	runtimeRouter.Handle("/teams", h.legacyTeamAuthorizationMiddleware(http.HandlerFunc(h.ListTeams))).Methods(http.MethodGet)
-	runtimeRouter.Handle("/teams", h.legacyTeamAuthorizationMiddleware(http.HandlerFunc(h.CreateTeam))).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-directory", h.ListTeamDirectory).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-definitions", h.ListTeamDefinitions).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-definitions", h.CreateTeamDefinition).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-definitions/{id}", h.GetTeamDefinition).Methods(http.MethodGet)
@@ -1445,6 +1480,12 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/team-definitions/{id}/validate", h.ValidateTeamDefinition).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-definitions/{id}/publish", h.PublishTeamDefinition).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-definitions/{id}/versions/{version}", h.GetTeamDefinitionVersion).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-member-bindings", h.ListTeamMemberBindings).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-member-bindings", h.CreateTeamMemberBinding).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.GetTeamMemberBinding).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.UpdateTeamMemberBinding).Methods(http.MethodPatch)
+	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.UpdateTeamMemberBinding).Methods(http.MethodPut)
+	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.DeleteTeamMemberBinding).Methods(http.MethodDelete)
 	runtimeRouter.HandleFunc("/team-profiles", h.ListTeamProfiles).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-profiles", h.CreateTeamProfile).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-profiles/builtins/{profile_key}/clone", h.CloneBuiltInTeamProfile).Methods(http.MethodPost)
@@ -1481,6 +1522,8 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/team-runs/{id}", h.GetTeamRun).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}", h.DeleteTeamRun).Methods(http.MethodDelete)
 	runtimeRouter.HandleFunc("/team-runs/{id}/preflight", h.GetTeamRunPreflight).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-runs/{id}/tasks", h.ListTeamRunTasks).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-runs/{id}/teammates", h.ListTeamRunTeammates).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.GetTeamRunPlan).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.BindTeamRunPlan).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.UpdateTeamRunPlan).Methods(http.MethodPut)
@@ -1501,49 +1544,6 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/team-runs/{id}/attempts", h.ListTeamRunAttempts).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/events", h.ListTeamRunEvents).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/events/stream", h.StreamTeamRunEvents).Methods(http.MethodGet)
-	teamRouter := runtimeRouter.PathPrefix("/teams/").Subrouter()
-	teamRouter.Use(h.legacyTeamAuthorizationMiddleware)
-	teamRouter.HandleFunc("/summary", h.ListTeamSummaries).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}", h.GetTeam).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}", h.UpdateTeam).Methods(http.MethodPatch)
-	teamRouter.HandleFunc("/{id}", h.DeleteTeam).Methods(http.MethodDelete)
-	teamRouter.HandleFunc("/{id}/events", h.ListTeamEvents).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/preflight", h.GetTeamPreflight).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/readiness", h.GetTeamReadiness).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/summary", h.GetTeamSummary).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/summary/final", h.GetTeamFinalSummary).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/teammates", h.ListTeammates).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/teammates", h.UpsertTeammate).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/teammates/{teammate_id}", h.UpdateTeammate).Methods(http.MethodPatch)
-	teamRouter.HandleFunc("/{id}/teammates/{teammate_id}/heartbeat", h.UpdateTeammateHeartbeat).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks", h.ListTasks).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/plan", h.PlanTeamTasks).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/graph", h.GetTaskGraph).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/tasks", h.CreateTask).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}", h.GetTask).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}", h.UpdateTask).Methods(http.MethodPatch)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/dependencies", h.ListTaskDependencies).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/dependencies", h.AddTaskDependency).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/dependents", h.ListTaskDependents).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/replan", h.ReplanTask).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/lease", h.RenewTaskLease).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/release", h.ReleaseTaskLease).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/retry", h.RetryTask).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/{task_id}/outcome", h.withRouteHeaders(h.ReportTaskOutcome, routeHeaderOptions{
-		canonicalResolver: requestPath,
-		mode:              "canonical",
-	})).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/ready", h.MarkReadyTasks).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/claim", h.ClaimReadyTasks).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/tasks/reclaim", h.ReclaimExpiredTasks).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/mailbox", h.ListMailbox).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/mailbox", h.SendMailboxMessage).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/mailbox/{message_id}/ack", h.AckMailboxMessage).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/path-claims", h.ListPathClaims).Methods(http.MethodGet)
-	teamRouter.HandleFunc("/{id}/path-claims/check", h.CheckPathClaims).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/path-claims/prune", h.PrunePathClaims).Methods(http.MethodPost)
-	teamRouter.HandleFunc("/{id}/teammates/sweep", h.SweepTeammates).Methods(http.MethodPost)
-
 	// Supervision control plane (P2: doc 6.2-6.9)
 	runtimeRouter.HandleFunc("/supervision/digest", h.GetSupervisionDigest).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/supervision/snapshot", h.GetSupervisionSnapshot).Methods(http.MethodGet)
@@ -2157,6 +2157,12 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			"messages is required"))
 		return
 	}
+	validatedTeamRef, teamRefErr := h.validateTeamReferenceForAgentChat(r, req.TeamRef)
+	if teamRefErr != nil {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
+			"team_ref must identify a published Team Blueprint in the authenticated workspace"))
+		return
+	}
 	initialPermissionMode, initializePermissionMode, permissionModeErr := initialAgentChatPermissionMode(&req)
 	if permissionModeErr != nil {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, permissionModeErr.Error()))
@@ -2193,6 +2199,16 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if requestID != "" {
 		ctx = logger.WithRequestID(ctx, requestID)
+	}
+	// Team product tools must use the same verified owner/workspace boundary as
+	// the Team Definition/Run HTTP APIs. Bind it to this request context before
+	// either the durable actor or stateless loop is selected; it is never read
+	// from model arguments, query parameters, or persisted chat metadata.
+	if identity, ok := h.trustedTeamIdentityForAgentChat(r); ok {
+		ctx = team.WithProductIdentity(ctx, identity)
+	}
+	if validatedTeamRef != nil {
+		ctx = team.WithTeamReference(ctx, *validatedTeamRef)
 	}
 	// The workspace consumes assistant deltas from the session runtime stream.
 	// Carry a client-provided turn identity through the agent context so a
@@ -2423,6 +2439,12 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	// for multi-turn request assembly. Do not re-probe every agent chat turn.
 	envSnap := ensureSessionEnvironmentSnapshot(session, workspacePath, sessionShellRuntime)
 	applyEnvironmentSnapshotToAgentContext(agentContext, envSnap)
+	if availableTeams, ok := h.availableTeamDirectoryForAgentChat(ctx, r); ok {
+		agentContext[agentContextAvailableTeamsKey] = availableTeams
+	}
+	if validatedTeamRef != nil {
+		agentContext[agentContextSelectedTeamKey] = *validatedTeamRef
+	}
 	if grantedPermissions := h.resolveGrantedSkillPermissions(r); len(grantedPermissions) > 0 {
 		agentContext["permissions"] = grantedPermissions
 	}
@@ -5594,6 +5616,7 @@ func (h *Handler) refreshTeamStore(config *runtimecfg.RuntimeConfig, configFile,
 	})
 	if err == nil {
 		store.SetTeamRunSessionLiveness(h.teamRunSessionLiveness())
+		store.SetTeamRunSessionProvisioner(h.teamRunSessionProvisioner())
 	}
 	if err != nil {
 		payload := map[string]interface{}{
@@ -6385,7 +6408,6 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 		broker.TeamStore = store
 		broker.TeamClaims = h.getTeamClaimsManager()
 		broker.TeamDispatcher = h
-		broker.ExecutorProbe = h.teamExecutorAvailability
 		broker.TeamLifecycleChanged = func() {
 			if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 				lifecycle.SyncLoops()
@@ -6467,11 +6489,17 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 // mailbox. It returns nil when the supervision store is not configured, in
 // which case broker spawns keep working without run supervision.
 func (h *Handler) getExecutionSupervisor() *supervision.ExecutionSupervisor {
-	if h == nil {
+	if h == nil || h.supervisionRuntimeClosed.Load() {
 		return nil
 	}
 	h.executionSupervisorMu.Lock()
 	defer h.executionSupervisorMu.Unlock()
+	// Re-check under the same lock used by stopExecutionSupervisor. A lazy
+	// caller can pass the fast pre-lock check while shutdown is already in
+	// progress; without this fence it can Add/start after Wait has returned.
+	if h.supervisionRuntimeClosed.Load() {
+		return nil
+	}
 	if h.executionSupervisor != nil {
 		return h.executionSupervisor
 	}
@@ -6515,7 +6543,11 @@ func (h *Handler) getExecutionSupervisor() *supervision.ExecutionSupervisor {
 	h.executionSupervisor = supervisor
 	ctx, cancel := context.WithCancel(context.Background())
 	h.executionSupervisorStop = cancel
-	go supervisor.RunLoop(ctx)
+	h.executionSupervisorWG.Add(1)
+	go func() {
+		defer h.executionSupervisorWG.Done()
+		supervisor.RunLoop(ctx)
+	}()
 	return supervisor
 }
 
@@ -11502,61 +11534,6 @@ func agentControlStoreRunsInMemory(resolvedPath string, config *runtimecfg.Runti
 		return true
 	}
 	return strings.TrimSpace(config.AgentControl.StoreDSN) == ""
-}
-
-// teamExecutorAvailability reports whether the execution side can actually
-// dispatch team tasks in this process. team_spawn uses it (via
-// Broker.ExecutorProbe) to refuse reporting a false "auto_started" when the
-// Team store is process-local memory and/or no AgentControl registry store
-// exists — in that state no worker can ever pick up the created tasks, so
-// returning created_team=true without a failure signal is actively misleading.
-//
-// It is re-evaluated on every spawn instead of being cached, so attaching the
-// store at runtime (or a config reload) is reflected immediately.
-func (h *Handler) teamExecutorAvailability() toolbroker.ExecutorAvailability {
-	if h == nil {
-		return toolbroker.ExecutorAvailability{}
-	}
-	paths := sessionruntime.ResolvePaths(sessionruntime.ResolveOptions{
-		Config:     h.runtimeConfig,
-		ConfigFile: h.runtimeConfigFile,
-		Mode:       sessionruntime.ModeServer,
-	})
-	durable := !teamStoreRunsInMemory(paths.TeamStorePath, h.runtimeConfig)
-
-	h.agentControlMu.RLock()
-	registryStore := h.agentControlAgentStore
-	h.agentControlMu.RUnlock()
-	registryAvailable := registryStore != nil
-	if !registryAvailable {
-		registryAvailable = !agentControlStoreRunsInMemory(paths.AgentControlStorePath, h.runtimeConfig)
-	}
-
-	availability := toolbroker.ExecutorAvailability{
-		Durable:           durable,
-		RegistryAvailable: registryAvailable,
-	}
-	if !availability.Ready() {
-		availability.Reason = strings.TrimSpace(strings.Join([]string{
-			memoryStoreReason("team store", durable, paths.TeamStorePath, h.runtimeConfig),
-			memoryStoreReason("agentControl registry", registryAvailable, paths.AgentControlStorePath, h.runtimeConfig),
-		}, "; "))
-	}
-	return availability
-}
-
-// memoryStoreReason explains one unusable store in operator terms; it returns ""
-// when that store is fine so callers can join the results directly.
-func memoryStoreReason(label string, usable bool, resolvedPath string, config *runtimecfg.RuntimeConfig) string {
-	if usable {
-		return ""
-	}
-	where := strings.TrimSpace(resolvedPath)
-	if where == "" {
-		return label + " has no durable path (in-process memory; lost on restart)"
-	}
-	_ = config
-	return label + " is not open at " + where
 }
 
 // RuntimeStatusSnapshot 导出 runtime 状态快照

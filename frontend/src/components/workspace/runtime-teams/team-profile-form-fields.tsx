@@ -1,3 +1,4 @@
+import { ChevronDownIcon } from "lucide-react";
 import { type ReactNode, useId } from "react";
 
 import { CheckboxInput } from "@/components/ui/checkbox";
@@ -291,17 +292,60 @@ export function TeamProfileToggleField({
 
 export function TeamProfileSection({
   children,
+  collapsible = false,
+  defaultOpen = false,
   description,
+  hint,
   title,
 }: {
   children: ReactNode;
+  /** 渐进披露：把「专家才需要」的分组默认收起（UX 改造 Phase 2）。 */
+  collapsible?: boolean;
+  defaultOpen?: boolean;
   description?: string;
+  hint?: string;
   title: string;
 }) {
+  if (collapsible) {
+    return (
+      <details
+        className="group rounded-panel-lg border border-border bg-surface-softer px-3.5 py-2.5 sm:px-4"
+        {...(defaultOpen ? { open: true } : {})}
+      >
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <ChevronDownIcon
+            aria-hidden="true"
+            className="-rotate-90 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-0"
+            size={14}
+          />
+          <span className="min-w-0 break-words">{title}</span>
+          {hint ? (
+            <span className="ml-1 shrink-0 text-[11px] font-normal text-muted-foreground">
+              {hint}
+            </span>
+          ) : null}
+        </summary>
+        {description ? (
+          <p className="mt-2 text-xs leading-5 text-muted-foreground">
+            {description}
+          </p>
+        ) : null}
+        <div className="mt-3">{children}</div>
+      </details>
+    );
+  }
+
   return (
     <section className="rounded-panel-lg border border-border bg-surface-softer p-3.5 sm:p-4">
       <div className="mb-3">
-        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+        <h3 className="text-sm font-semibold text-foreground">
+          {title}
+          {hint ? (
+            <span className="ml-2 text-[11px] font-normal text-muted-foreground">
+              {hint}
+            </span>
+          ) : null}
+        </h3>
         {description ? (
           <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
         ) : null}

@@ -54,7 +54,7 @@ var (
 	fileEditingGuidanceTools = toolregistry.CallableNames("apply_patch", "edit", "write", "append_write", "multiedit")
 	parallelGuidanceTools    = toolregistry.CallableNames("view", "grep", "glob", "list_dir", "shell", "aicli_exec")
 	delegationGuidanceTools  = toolregistry.CallableNames("subagent_spawn_batch", "subagent_spawn")
-	multiAgentGuidanceTools  = toolregistry.CallableNames("subagent_spawn_batch", "subagent_spawn", "team_spawn", "subagent_wait", "team_wait")
+	multiAgentGuidanceTools  = toolregistry.CallableNames("subagent_spawn_batch", "subagent_spawn", "team_run_create", "team_run_start", "team_wait")
 	todosGuidanceTools       = toolregistry.CallableNames("todos")
 )
 

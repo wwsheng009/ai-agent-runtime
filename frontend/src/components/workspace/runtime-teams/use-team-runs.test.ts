@@ -5,6 +5,7 @@ import type { RuntimeTeamRun } from "@/lib/runtime-api";
 import {
   mergeRuntimeTeamRunList,
   mergeRuntimeTeamRunSnapshot,
+  mergeRuntimeTeamRunUpdate,
 } from "./use-team-runs";
 
 const currentRun: RuntimeTeamRun = {
@@ -14,7 +15,6 @@ const currentRun: RuntimeTeamRun = {
   goal: "current",
   status: "active",
   phase: "running",
-  compatibility_mode: "legacy_team_view",
   snapshot_schema_version: 1,
   config_snapshot: {},
   snapshot_checksum: "checksum",
@@ -66,5 +66,31 @@ describe("mergeRuntimeTeamRunSnapshot", () => {
 
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(cached);
+  });
+});
+
+describe("mergeRuntimeTeamRunUpdate", () => {
+  it("keeps updates out of a source-session-filtered list when attribution differs", () => {
+    const current = [currentRun];
+    const unrelatedRun = {
+      ...currentRun,
+      id: "run-unattributed",
+      source_session_id: undefined,
+    };
+
+    expect(
+      mergeRuntimeTeamRunUpdate(current, unrelatedRun, "session-current"),
+    ).toEqual(current);
+  });
+
+  it("keeps updates whose trusted attribution matches the active source filter", () => {
+    const attributedRun = {
+      ...currentRun,
+      source_session_id: "session-current",
+    };
+
+    expect(
+      mergeRuntimeTeamRunUpdate([], attributedRun, "session-current"),
+    ).toEqual([attributedRun]);
   });
 });

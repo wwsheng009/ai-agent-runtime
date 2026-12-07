@@ -263,12 +263,11 @@ func TestExpandSpecEnvDRequiresAbsoluteWorkspace(t *testing.T) {
 	}
 }
 
-// TestEnvDTargetNameUsesHost pins the name the tool prefix derives from.
+// TestEnvDTargetNameUsesHost pins the MCP server identity used by the client.
 //
-// The registry builds "remote_<name>" and the bridge appends "__<tool>". Before
-// this was fixed, an envd spec fell through TargetName's URL branch, produced the
-// literal name "remote", and real tool calls arrived as "remote_remote__view"
-// (observed in a live run on 2026-10-28) — neither readable nor unique per host.
+// The client, rather than the envd bridge, owns the callable namespace. An envd
+// target therefore needs no generated --tool-prefix; the host-derived server
+// name is enough for client-side qualification.
 func TestEnvDTargetNameUsesHost(t *testing.T) {
 	spec, err := ParseSpec("envd://user@10.0.0.9:49983/srv/app")
 	if err != nil {
@@ -285,8 +284,8 @@ func TestEnvDTargetNameUsesHost(t *testing.T) {
 		if name != "10-0-0-9" {
 			t.Errorf("server name = %q, want the host-derived name", name)
 		}
-		if !strings.Contains(strings.Join(cfg.Args, " "), "--tool-prefix remote_10-0-0-9") {
-			t.Errorf("args = %q, want --tool-prefix remote_10-0-0-9", cfg.Args)
+		if strings.Contains(strings.Join(cfg.Args, " "), "--tool-prefix") {
+			t.Errorf("args = %q, did not expect an implicit --tool-prefix", cfg.Args)
 		}
 	}
 }

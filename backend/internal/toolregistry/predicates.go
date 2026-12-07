@@ -91,8 +91,6 @@ func Normalize(name string) string {
 	case "supervisiondescendants":
 		return "supervision_descendants"
 	// Team 家族（命名契约 B2）
-	case "spawnteam", "spawn_team":
-		return "team_spawn"
 	case "waitteam", "wait_team":
 		return "team_wait"
 	case "sendteammessage", "send_team_message":
@@ -107,6 +105,46 @@ func Normalize(name string) string {
 		return "team_task_report"
 	case "blockcurrenttask", "block_current_task":
 		return "team_task_block"
+	case "team_profile_list":
+		return "team_list_profiles"
+	case "team_profile_read":
+		return "team_read_profile"
+	case "team_profile_create":
+		return "team_create_profile"
+	case "team_profile_update":
+		return "team_update_profile"
+	case "team_profile_publish":
+		return "team_publish_profile"
+	case "team_workflow_list":
+		return "team_list_workflows"
+	case "team_workflow_read":
+		return "team_read_workflow"
+	case "team_workflow_create":
+		return "team_create_workflow"
+	case "team_workflow_update":
+		return "team_update_workflow"
+	case "team_workflow_publish":
+		return "team_publish_workflow"
+	case "team_definition_list":
+		return "team_list_definitions"
+	case "team_definition_read":
+		return "team_read_definition"
+	case "team_definition_create":
+		return "team_create_definition"
+	case "team_definition_update":
+		return "team_update_definition"
+	case "team_definition_validate":
+		return "team_validate_definition"
+	case "team_definition_publish":
+		return "team_publish_definition"
+	case "team_definition_read_version":
+		return "team_read_definition_version"
+	case "team_plan_list":
+		return "team_list_plans"
+	case "team_plan_compile":
+		return "team_compile_plan"
+	case "team_plan_read":
+		return "team_read_plan"
 	default:
 		return name
 	}

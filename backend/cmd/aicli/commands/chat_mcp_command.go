@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -152,7 +153,8 @@ func chatMCPListText(service chatMCPService) string {
 	return chatMCPListTextWithSession(service, nil)
 }
 
-// chatMCPListTextWithSession 渲染 MCP 列表；session 非 nil 时附加会话级覆盖标注。
+// chatMCPListTextWithSession 渲染 MCP 列表；session 非 nil 时合并 --remote
+// 临时目标，并附加会话级覆盖标注。
 func chatMCPListTextWithSession(service chatMCPService, session *ChatSession) string {
 	if service == nil {
 		return "错误: MCP 管理服务不可用"
@@ -163,6 +165,7 @@ func chatMCPListTextWithSession(service chatMCPService, session *ChatSession) st
 	if err != nil {
 		return "错误: 读取 MCP 列表失败: " + err.Error()
 	}
+	items = appendSessionRemoteFlagItem(items, session)
 	configPath := strings.TrimSpace(service.ConfigPath())
 	if len(items) == 0 {
 		text := "当前没有配置 MCP Server"
@@ -183,11 +186,64 @@ func chatMCPListTextWithSession(service chatMCPService, session *ChatSession) st
 	}
 	for _, item := range items {
 		lines = append(lines, chatMCPItemLines(item)...)
-		if label := sessionMCPStateLabel(session, item.Config.Name); label != "" {
+		if label := chatMCPStateLabel(session, item.Config.Name); label != "" {
 			lines = append(lines, "    "+label)
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// appendSessionRemoteFlagItem adds the --remote endpoint to the chat-local
+// management view. The admin service's persisted config is intentionally unaware
+// of this in-memory-only entry, even though MCPManagerInstance is serving it.
+func appendSessionRemoteFlagItem(items []mcpadmin.Item, session *ChatSession) []mcpadmin.Item {
+	if session == nil || session.RemoteFlagTarget == nil {
+		return items
+	}
+	target := session.RemoteFlagTarget
+	cfg := target.Config
+	status := &config.MCPStatus{
+		Name:          cfg.Name,
+		Type:          cfg.Type,
+		TrustLevel:    cfg.ResolvedTrustLevel(),
+		ExecutionMode: cfg.ExecutionMode(),
+		Enabled:       cfg.IsEnabled(),
+	}
+	if manager := MCPManagerInstance; manager != nil {
+		if runtimeStatus, err := manager.GetMCPStatus(cfg.Name); err == nil && runtimeStatus != nil {
+			copiedStatus := *runtimeStatus
+			status = &copiedStatus
+		}
+	}
+	// This target came from the CLI, not a config layer; never display stale
+	// origin metadata from a same-named persisted entry that it replaced.
+	status.ConfigSource = ""
+	status.ConfigPath = ""
+	status.ShadowedSources = nil
+	item := mcpadmin.Item{Config: cfg, Status: status}
+
+	for index := range items {
+		if strings.EqualFold(strings.TrimSpace(items[index].Config.Name), strings.TrimSpace(cfg.Name)) {
+			items[index] = item
+			return items
+		}
+	}
+	items = append(items, item)
+	sort.Slice(items, func(i, j int) bool {
+		return strings.ToLower(items[i].Config.Name) < strings.ToLower(items[j].Config.Name)
+	})
+	return items
+}
+
+func chatMCPStateLabel(session *ChatSession, name string) string {
+	if label := sessionMCPStateLabel(session, name); label != "" {
+		return label
+	}
+	if session != nil && session.RemoteFlagTarget != nil &&
+		strings.EqualFold(strings.TrimSpace(session.RemoteFlagTarget.ServerName), strings.TrimSpace(name)) {
+		return "本会话: --remote 临时连接（未写入配置）"
+	}
+	return ""
 }
 
 func chatMCPItemLines(item mcpadmin.Item) []string {
@@ -259,16 +315,26 @@ func chatMCPStatusText(service chatMCPService, name string) string {
 	return chatMCPStatusTextWithSession(service, name, nil)
 }
 
-// chatMCPStatusTextWithSession 渲染单个 MCP 状态；session 非 nil 时附加会话覆盖。
+// chatMCPStatusTextWithSession 渲染单个 MCP 状态；session 内的 --remote
+// 临时目标从内存配置读取，其它 server 仍从管理服务读取。
 func chatMCPStatusTextWithSession(service chatMCPService, name string, session *ChatSession) string {
 	if service == nil {
 		return "错误: MCP 管理服务不可用"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chatMCPCommandTimeout)
 	defer cancel()
-	cfg, err := service.Get(ctx, name)
-	if err != nil {
-		return fmt.Sprintf("错误: 读取 MCP %q 失败: %v", name, err)
+	var (
+		cfg *config.MCPConfig
+		err error
+	)
+	if target := chatSessionRemoteFlagTargetForName(session, name); target != nil {
+		copy := target.Config
+		cfg = &copy
+	} else {
+		cfg, err = service.Get(ctx, name)
+		if err != nil {
+			return fmt.Sprintf("错误: 读取 MCP %q 失败: %v", name, err)
+		}
 	}
 	if cfg == nil {
 		return fmt.Sprintf("错误: 未找到 MCP %q", name)
@@ -299,28 +365,58 @@ func chatMCPStatusTextWithSession(service chatMCPService, name string, session *
 		appendField("环境变量", fmt.Sprintf("%d 项", len(cfg.Env)))
 	}
 
-	if items, err := service.List(ctx); err == nil {
-		for _, item := range items {
-			if !strings.EqualFold(strings.TrimSpace(item.Config.Name), strings.TrimSpace(cfg.Name)) || item.Status == nil {
-				continue
+	if chatSessionRemoteFlagTargetForName(session, cfg.Name) == nil {
+		if items, err := service.List(ctx); err == nil {
+			for _, item := range items {
+				if !strings.EqualFold(strings.TrimSpace(item.Config.Name), strings.TrimSpace(cfg.Name)) || item.Status == nil {
+					continue
+				}
+				status := "未连接"
+				if item.Status.Connected {
+					status = "已连接"
+				}
+				status += fmt.Sprintf("（%d tools）", item.Status.ToolCount)
+				appendField("运行状态", status)
+				if !item.Status.LastConnect.IsZero() {
+					appendField("最近连接", item.Status.LastConnect.Format(time.RFC3339))
+				}
+				appendField("最近错误", strings.TrimSpace(item.Status.LastError))
+				break
 			}
-			status := "未连接"
-			if item.Status.Connected {
-				status = "已连接"
-			}
-			status += fmt.Sprintf("（%d tools）", item.Status.ToolCount)
-			appendField("运行状态", status)
-			if !item.Status.LastConnect.IsZero() {
-				appendField("最近连接", item.Status.LastConnect.Format(time.RFC3339))
-			}
-			appendField("最近错误", strings.TrimSpace(item.Status.LastError))
-			break
 		}
 	}
-	if label := sessionMCPStateLabel(session, cfg.Name); label != "" {
+	if target := chatSessionRemoteFlagTargetForName(session, cfg.Name); target != nil {
+		status := "未连接"
+		if manager := MCPManagerInstance; manager != nil {
+			if runtimeStatus, err := manager.GetMCPStatus(cfg.Name); err == nil && runtimeStatus != nil {
+				status = "未连接"
+				if runtimeStatus.Connected {
+					status = "已连接"
+				}
+				status += fmt.Sprintf("（%d tools）", runtimeStatus.ToolCount)
+				appendField("最近错误", strings.TrimSpace(runtimeStatus.LastError))
+			}
+		}
+		appendField("运行状态", status)
+		appendField("会话来源", "--remote 临时连接（未写入配置）")
+	} else if label := chatMCPStateLabel(session, cfg.Name); label != "" {
 		appendField("会话覆盖", label)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func chatSessionRemoteFlagTargetForName(session *ChatSession, name string) *remoteFlagTarget {
+	target := sessionRemoteFlagTarget(session)
+	if target == nil {
+		return nil
+	}
+	if !strings.EqualFold(
+		strings.TrimSpace(target.ServerName),
+		strings.TrimSpace(name),
+	) {
+		return nil
+	}
+	return target
 }
 
 type chatMCPAddOptions struct {

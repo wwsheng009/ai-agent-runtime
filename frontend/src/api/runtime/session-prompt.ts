@@ -16,6 +16,7 @@
 import { RuntimeApiError, buildRuntimeUrl, fetchRuntimeJson } from "./shared";
 
 import type { RuntimeSessionPromptResult } from "@/types/runtime";
+import type { RuntimeTeamReference } from "@/types/runtime";
 
 /** 会话运行时命令端点（与 `session-turn-control` / `profiles/session-switch` 同路径）。 */
 export function sessionRuntimeCommandsPath(sessionId: string): string {
@@ -81,6 +82,8 @@ export function normalizeRuntimePromptImages(
 export type RuntimeSessionPromptOptions = {
   /** 已上传成功的服务端路径（来自 `POST /api/runtime/uploads`）。 */
   images?: readonly string[];
+  /** 本回合显式选择的已发布 Team Blueprint；服务端重新按可信身份校验。 */
+  teamRef?: RuntimeTeamReference;
   signal?: AbortSignal;
 };
 
@@ -113,6 +116,15 @@ export async function submitRuntimeSessionPrompt(
       body: JSON.stringify({
         type: "submit_prompt",
         prompt: normalizedPrompt,
+        ...(options.teamRef
+          ? {
+              team_ref: {
+                definition_id: options.teamRef.definition_id,
+                blueprint_key: options.teamRef.blueprint_key,
+                version: options.teamRef.version,
+              },
+            }
+          : {}),
         // 无图时不发送该字段：响应因此不含 attached_images / image_notes。
         ...(images.length > 0 ? { images } : {}),
       }),

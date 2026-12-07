@@ -869,7 +869,7 @@ func (s *SubagentScheduler) RunChildren(ctx context.Context, options SubagentRun
 	if options.Depth > maxDepth {
 		err := runtimeerrors.Newf(
 			runtimeerrors.ErrAgentSpawnDepthLimit,
-			"subagent spawn depth limit reached before child creation: requested_depth=%d effective_max_depth=%d (base=%d, expert+1 extension); next_action=complete_locally_or_use_spawn_team — continue the work in the current agent instead of retrying the same spawn",
+			"subagent spawn depth limit reached before child creation: requested_depth=%d effective_max_depth=%d (base=%d, expert+1 extension); next_action=complete_locally_or_use_team_run — continue the work in the current agent instead of retrying the same spawn",
 			options.Depth, maxDepth, s.config.MaxDepth,
 		)
 		s.emitSubagentDenied(options, "", "max_depth", err.Error(), map[string]interface{}{

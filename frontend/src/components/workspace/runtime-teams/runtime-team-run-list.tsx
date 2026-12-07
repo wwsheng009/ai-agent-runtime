@@ -1,27 +1,36 @@
-import { RefreshCcwIcon } from "lucide-react";
+import { PlusIcon, RefreshCcwIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { RuntimeTeamRun } from "@/lib/runtime-api";
 import { useTranslation } from "react-i18next";
 
+import { useRuntimeTeamStatusLabels } from "./use-runtime-team-status-labels";
+
 type RuntimeTeamRunListProps = {
   error: string | null;
   isLoading: boolean;
+  /** 空状态里的下一步动作；未提供时不渲染，保持纯展示。 */
+  onCreateRun?: () => void;
   onRetry: () => void;
   onSelectRun: (runId: string) => void;
   runs: RuntimeTeamRun[];
+  sourceSessionId?: string;
   selectedRunId: string;
 };
 
 export function RuntimeTeamRunList({
   error,
   isLoading,
+  onCreateRun,
   onRetry,
   onSelectRun,
   runs,
+  sourceSessionId,
   selectedRunId,
 }: RuntimeTeamRunListProps) {
   const { t } = useTranslation("workspace");
+  const { labelStatus, labelPhase, labelSummary } =
+    useRuntimeTeamStatusLabels();
 
   return (
     <aside className="rounded-panel-lg border border-border bg-surface-softer p-2.5">
@@ -33,6 +42,11 @@ export function RuntimeTeamRunList({
           <div className="mt-0.5 text-sm font-semibold text-foreground">
             {t("panels.teamsPanels.runs.selectRun")}
           </div>
+          {sourceSessionId?.trim() ? (
+            <div className="mt-1 text-xs text-muted-foreground">
+              {t("panels.teamsPanels.runs.currentSession")}
+            </div>
+          ) : null}
         </div>
         <Badge>{runs.length}</Badge>
       </div>
@@ -82,14 +96,14 @@ export function RuntimeTeamRunList({
                     </div>
                   </div>
                   <span className="shrink-0 app-text-11 uppercase tracking-[0.12em] text-muted-foreground">
-                    {run.status || t("panels.teamsPanels.details.statusUnknown")}
+                    {labelStatus(run.status)}
                   </span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5 app-text-11 uppercase tracking-[0.12em] text-muted-foreground">
-                  <span>{run.phase}</span>
+                  <span>{labelPhase(run.phase)}</span>
                   <span>
                     {t("panels.teamsPanels.runs.summaryShort", {
-                      state: run.summary_state,
+                      state: labelSummary(run.summary_state),
                     })}
                   </span>
                 </div>
@@ -99,7 +113,17 @@ export function RuntimeTeamRunList({
         </div>
       ) : !isLoading ? (
         <div className="rounded-card border border-dashed border-border px-3 py-3 text-sm leading-6 text-muted-foreground">
-          {t("panels.teamsPanels.runs.empty")}
+          <p>{t("panels.teamsPanels.runs.empty")}</p>
+          {onCreateRun ? (
+            <button
+              className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-accent-teal/35 bg-accent-teal/10 px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent-teal/20"
+              type="button"
+              onClick={onCreateRun}
+            >
+              <PlusIcon aria-hidden="true" size={13} />
+              {t("panels.teamsPanels.runs.emptyAction")}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </aside>

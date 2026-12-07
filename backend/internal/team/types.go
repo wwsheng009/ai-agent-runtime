@@ -108,6 +108,7 @@ type Team struct {
 	Status                  TeamStatus      `json:"status"`
 	Strategy                string          `json:"strategy"`
 	MaxTeammates            int             `json:"max_teammates"`
+	MaxConcurrency          int             `json:"max_concurrency"`
 	MaxWriters              int             `json:"max_writers"`
 	CreatedAt               time.Time       `json:"created_at"`
 	UpdatedAt               time.Time       `json:"updated_at"`

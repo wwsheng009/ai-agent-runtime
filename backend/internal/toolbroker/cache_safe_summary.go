@@ -21,65 +21,6 @@ func attachCacheSafeSummary(meta map[string]interface{}, summary string) map[str
 	return meta
 }
 
-func spawnTeamCacheSafeSummary(result SpawnTeamResult) string {
-	action := "Created"
-	if !result.CreatedTeam {
-		action = "Reused"
-	}
-	teamID := firstNonEmptyString(strings.TrimSpace(result.TeamID), "team")
-	runID := firstNonEmptyString(strings.TrimSpace(result.RunID), teamID)
-	parts := []string{
-		fmt.Sprintf(
-			"%s Team %s (compatibility Run ID %s, mode=%s) with %d teammates and %d tasks.",
-			action, teamID, runID, firstNonEmptyString(strings.TrimSpace(result.CompatibilityMode), "unknown"),
-			result.TeammateCount, result.TaskCount,
-		),
-	}
-	if result.StartResult.Requested {
-		switch strings.TrimSpace(result.StartResult.Status) {
-		case "lifecycle_sync_requested":
-			parts = append(parts, "The host Team lifecycle sync was requested; worker readiness/execution has not been verified.")
-		case "blocked_no_executor":
-			parts = append(parts, "Background execution was requested but BLOCKED: the execution side is unavailable, so these tasks cannot be dispatched and will stay ready until a durable team/agentControl store is configured.")
-		case "unavailable":
-			parts = append(parts, "Background execution was requested but no Team lifecycle host was available.")
-		default:
-			parts = append(parts, "Background execution was requested but not triggered.")
-		}
-	} else {
-		parts = append(parts, "Background execution was not requested.")
-	}
-	if next := strings.TrimSpace(result.StartResult.NextAction); next != "" {
-		parts = append(parts, "Next action: "+truncateCacheSafeSummary(next, 320)+".")
-	}
-	if result.Preflight.Status != "" {
-		parts = append(parts, fmt.Sprintf(
-			"Preflight status=%s (capability=%s).",
-			result.Preflight.Status, firstNonEmptyString(strings.TrimSpace(result.Preflight.Capability), "unknown"),
-		))
-		if reason := truncateCacheSafeSummary(result.Preflight.Reason, 220); reason != "" {
-			parts = append(parts, "Preflight note: "+reason)
-		}
-	}
-	if len(result.Capabilities) > 0 {
-		eventCursor := firstNonEmptyString(result.Capabilities["team_event_cursor"], "unknown")
-		parts = append(parts, fmt.Sprintf(
-			"Independent product Run=%s; Run history=%s; Team event cursor=%s.",
-			firstNonEmptyString(result.Capabilities["product_run_resource"], "unknown"),
-			firstNonEmptyString(result.Capabilities["independent_run_history"], "unknown"),
-			eventCursor,
-		))
-		if eventCursor == "supported" {
-			parts = append(parts, fmt.Sprintf("Continue observing with team_wait(team_id=%s, after_seq=%d).", teamID, result.EventSeq))
-		} else {
-			parts = append(parts, fmt.Sprintf("Team event cursor is unavailable; restart observation with team_wait(team_id=%s).", teamID))
-		}
-	} else {
-		parts = append(parts, fmt.Sprintf("Team event cursor is unavailable; restart observation with team_wait(team_id=%s).", teamID))
-	}
-	return strings.Join(parts, " ")
-}
-
 func waitTeamCacheSafeSummary(result WaitTeamResult) string {
 	lines := []string{
 		fmt.Sprintf("Team %s status=%s.", firstNonEmptyString(strings.TrimSpace(result.TeamID), "team"), firstNonEmptyString(strings.TrimSpace(result.Status), "unknown")),

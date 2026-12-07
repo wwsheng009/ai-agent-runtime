@@ -140,7 +140,7 @@ func ChildPath(parent ContextGetter, parentSessionID, childSessionID string, par
 	return strings.TrimRight(parentPath, "/") + "/" + SanitizePathSegment(childSessionID)
 }
 
-// TeamTeammatePath returns the AgentRegistry projection path for a team_spawn
+// TeamTeammatePath returns the AgentRegistry projection path for a Team Run
 // teammate session.
 func TeamTeammatePath(teamID, teammateID, teammateName, sessionID string) string {
 	return "/root/teams/" + SanitizePathSegment(teamID) + "/" + SanitizePathSegment(firstNonEmpty(teammateID, teammateName, sessionID))

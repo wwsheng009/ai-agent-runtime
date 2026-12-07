@@ -25,7 +25,10 @@ import {
   buildTurnJsonArtifact,
   type RuntimeDeltaCoordinator,
 } from "@/lib/workspace-thread-state";
-import type { AgentChatRequest } from "@/types/runtime";
+import type {
+  AgentChatRequest,
+  RuntimeTeamReference,
+} from "@/types/runtime";
 
 /**
  * 提交回合的可选覆盖：`/skill` 用 prompt 覆盖草稿并声明本轮 expose_skills；
@@ -42,6 +45,8 @@ export type AgentChatSubmitOptions = {
   permissionMode?: string;
   /** 首轮初始化 bypass_permissions 时的显式确认。 */
   permissionModeConfirm?: boolean;
+  /** Explicit published Blueprint selection; not persisted into thread history. */
+  teamRef?: RuntimeTeamReference;
 };
 
 export type AgentChatTurnBootstrapInput = {
@@ -66,6 +71,7 @@ export type AgentChatTurnBootstrapInput = {
   permissionMode?: string;
   /** 新线程首轮 bypass_permissions 的显式确认。 */
   permissionModeConfirm?: boolean;
+  teamRef?: RuntimeTeamReference;
 };
 
 export type AgentChatTurnBootstrap = {
@@ -127,6 +133,15 @@ export function prepareAgentChatTurn(
     ...(selectedThread.id === NEW_THREAD_ID &&
     input.permissionModeConfirm === true
       ? { permission_mode_confirm: true }
+      : {}),
+    ...(input.teamRef
+      ? {
+          team_ref: {
+            definition_id: input.teamRef.definition_id,
+            blueprint_key: input.teamRef.blueprint_key,
+            version: input.teamRef.version,
+          },
+        }
       : {}),
     session_id: threadSnapshot.sessionId,
     turn_id: turnId,

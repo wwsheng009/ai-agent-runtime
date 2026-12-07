@@ -183,44 +183,22 @@ func TestLocalChatRuntimeHost_MirrorsTeamSummaryIntoBaseSession(t *testing.T) {
 	}
 	defer teamStore.Close()
 
-	provider := &autoStartLocalOrchestrationProvider{teammateDelay: 50 * time.Millisecond}
-	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{
-		DefaultProvider: "test-provider",
-		DefaultModel:    "test-model",
-	})
-	if err := llmRuntime.RegisterProvider("test-provider", provider); err != nil {
-		t.Fatalf("RegisterProvider: %v", err)
+	runtimeStore := runtimechat.NewInMemoryRuntimeStore(16)
+	host := &localChatRuntimeHost{
+		RuntimeStore: runtimeStore,
+		EventStore:   runtimeStore,
+		SessionStore: manager.GetStorage(),
+		TeamStore:    teamStore,
 	}
-	if err := llmRuntime.RegisterProviderAlias("test-model", "test-provider"); err != nil {
-		t.Fatalf("RegisterProviderAlias: %v", err)
-	}
-
-	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
 	session := &ChatSession{
-		ProviderName:     "test-provider",
-		PermissionMode:   runtimepolicy.ModeDefault,
-		Model:            "test-model",
-		SessionManager:   manager,
-		RuntimeSession:   runtimeSession,
-		SessionUserID:    userID,
-		SessionDir:       dir,
-		LocalRuntimeHost: host,
-		ChatExecutor:     newAICLIActorChatExecutor(),
-		NoInteractive:    true,
-		RequestTimeout:   10 * time.Second,
+		SessionManager: manager,
+		RuntimeSession: runtimeSession,
+		SessionUserID:  userID,
+		SessionDir:     dir,
 	}
 	host.BaseSession = session
 
-	_, err = session.ChatExecutor.Execute(context.Background(), session, "Create an auto-start team and let the planner finish the task")
-	if err != nil {
-		t.Fatalf("Execute failed: %v", err)
-	}
-
-	waitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := host.waitForTeamTerminal(waitCtx, "team-auto"); err != nil {
-		t.Fatalf("waitForTeamTerminal: %v", err)
-	}
+	host.mirrorTeamSummaryToBaseSession("team-auto", "auto lead summary")
 
 	reloaded, err := manager.Get(context.Background(), runtimeSession.ID)
 	if err != nil {
@@ -1023,7 +1001,7 @@ func TestApplyLocalChildReadOnlyPolicyOverridesBypassPermissions(t *testing.T) {
 	}
 	// Control-plane tools must remain usable under read-only children so
 	// investigation/coordination work is not bricked by capability scope.
-	for _, toolName := range []string{"view", "spawn_agent", "spawn_team", "ask_user_question", "enter_plan_mode"} {
+	for _, toolName := range []string{"view", "spawn_agent", "team_run_create", "ask_user_question", "enter_plan_mode"} {
 		if err := policy.AllowTool(toolName); err != nil {
 			t.Fatalf("expected read-only child policy to allow %s: %v", toolName, err)
 		}
@@ -1063,7 +1041,7 @@ func TestApplyLocalChildDepthPolicyHidesUnavailableSpawnTools(t *testing.T) {
 	policy := apiAgent.GetToolExecutionPolicy()
 	// 拒绝集必须覆盖规范名与现役别名的全部拼写（CallableNames 展开），
 	// 否则深限子会话仍能通过别名发起委派。
-	for _, toolName := range []string{"subagent_spawn", "spawn_agent", "spawn_subagents", "team_spawn", "spawn_team"} {
+	for _, toolName := range []string{"subagent_spawn", "spawn_agent", "spawn_subagents"} {
 		if err := policy.AllowTool(toolName); err == nil {
 			t.Fatalf("expected max-depth policy to hide %s", toolName)
 		}
@@ -2701,7 +2679,7 @@ func TestLocalActorRegistry_SpawnRejectsCompleteTaskCompletionRequirement(t *tes
 		Message:               "inspect",
 		CompletionRequirement: "complete_task",
 	})
-	if err == nil || !strings.Contains(err.Error(), "use team_spawn") {
+	if err == nil || !strings.Contains(err.Error(), "team_run_create/team_run_start") {
 		t.Fatalf("expected actionable complete_task rejection, got %v", err)
 	}
 	if _, getErr := manager.Get(context.Background(), "reject-complete-child"); getErr == nil {

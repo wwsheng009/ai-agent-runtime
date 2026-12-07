@@ -83,8 +83,9 @@ func TestApplyTeamRunEffectiveSettingsLimitsOnlyTightensLegacyLimits(t *testing.
 	}
 	teamRecord := &Team{MaxTeammates: 8, MaxWriters: 6}
 	ApplyTeamRunEffectiveSettingsLimits(teamRecord, settings)
-	assert.Equal(t, 3, teamRecord.MaxTeammates)
-	assert.Equal(t, 3, teamRecord.MaxWriters, "writer limit is clamped to teammate concurrency")
+	assert.Equal(t, 8, teamRecord.MaxTeammates, "roster capacity must not be rewritten by concurrency")
+	assert.Equal(t, 3, teamRecord.MaxConcurrency)
+	assert.Equal(t, 3, teamRecord.MaxWriters, "writer limit is clamped to max_concurrency")
 }
 
 func TestTeamBlueprintFromConfigIgnoresLegacyConfigAndRejectsInvalidBlueprint(t *testing.T) {

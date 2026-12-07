@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -74,17 +72,39 @@ const (
 	// Team family (naming contract B2, tool-surface-inventory §4.3): team_* is
 	// the canonical wire spelling; the mixed spawn_team/wait_team/read_task_*
 	// spellings stay callable through normalizeToolName as aliases.
-	ToolTeamSpawn              = "team_spawn"
-	ToolTeamWait               = "team_wait"
-	ToolTeamSend               = "team_send"
-	ToolTeamMailbox            = "team_mailbox"
-	ToolTeamTaskSpec           = "team_task_spec"
-	ToolTeamTaskContext        = "team_task_context"
-	ToolTeamTaskReport         = "team_task_report"
-	ToolTeamTaskBlock          = "team_task_block"
-	ToolSupervisionSnapshot    = "supervision_snapshot"
-	ToolSupervisionDescendants = "supervision_descendants"
-	ToolReadAgentResult        = "read_agent_result"
+	ToolTeamWait                  = "team_wait"
+	ToolTeamRunCreate             = "team_run_create"
+	ToolTeamRunStart              = "team_run_start"
+	ToolTeamRunStatus             = "team_run_status"
+	ToolTeamSend                  = "team_send"
+	ToolTeamMailbox               = "team_mailbox"
+	ToolTeamTaskSpec              = "team_task_spec"
+	ToolTeamTaskContext           = "team_task_context"
+	ToolTeamTaskReport            = "team_task_report"
+	ToolTeamTaskBlock             = "team_task_block"
+	ToolTeamProfileList           = "team_list_profiles"
+	ToolTeamProfileRead           = "team_read_profile"
+	ToolTeamProfileCreate         = "team_create_profile"
+	ToolTeamProfileUpdate         = "team_update_profile"
+	ToolTeamProfilePublish        = "team_publish_profile"
+	ToolTeamWorkflowList          = "team_list_workflows"
+	ToolTeamWorkflowRead          = "team_read_workflow"
+	ToolTeamWorkflowCreate        = "team_create_workflow"
+	ToolTeamWorkflowUpdate        = "team_update_workflow"
+	ToolTeamWorkflowPublish       = "team_publish_workflow"
+	ToolTeamDefinitionList        = "team_list_definitions"
+	ToolTeamDefinitionRead        = "team_read_definition"
+	ToolTeamDefinitionCreate      = "team_create_definition"
+	ToolTeamDefinitionUpdate      = "team_update_definition"
+	ToolTeamDefinitionValidate    = "team_validate_definition"
+	ToolTeamDefinitionPublish     = "team_publish_definition"
+	ToolTeamDefinitionReadVersion = "team_read_definition_version"
+	ToolTeamPlanList              = "team_list_plans"
+	ToolTeamPlanCompile           = "team_compile_plan"
+	ToolTeamPlanRead              = "team_read_plan"
+	ToolSupervisionSnapshot       = "supervision_snapshot"
+	ToolSupervisionDescendants    = "supervision_descendants"
+	ToolReadAgentResult           = "read_agent_result"
 	// Control verbs renamed into the subagent_* family: the wire name now says
 	// what the verb does. The legacy spellings stay callable (normalizeToolName
 	// maps them onto these constants) so existing prompts, hosts and pointers
@@ -142,16 +162,6 @@ type Broker struct {
 	TeamDispatcher       TeamMailboxDispatcher
 	TeamEvents           *team.TeamEventBus
 	TeamLifecycleChanged func()
-	// ExecutorProbe reports whether the execution side can actually dispatch a
-	// team task: durable=true means an AgentControl registry store exists that
-	// workers can be registered in and dispatched from. It is a provider, not a
-	// snapshot, so a late store attach/detach is observed on the next spawn.
-	//
-	// P0-2: without it, team_spawn happily returned created_team=true +
-	// auto_started=true while team_tasks stayed ready forever (no worker could
-	// ever pick them up), so callers had no way to tell "queued" from "dead".
-	// nil keeps the historical behaviour (no executor preflight).
-	ExecutorProbe func() ExecutorAvailability
 	// ExecutionSupervisor registers durable execution runs for spawned child
 	// sessions (P3). Optional: nil keeps spawn behavior unchanged.
 	ExecutionSupervisor *supervision.ExecutionSupervisor
@@ -263,8 +273,13 @@ var brokerToolCanonicalNames = []string{
 	ToolSubagentSpawn, ToolSubagentList, ToolSubagentSend, ToolSubagentFollowup, ToolSubagentInput, ToolSubagentApprove,
 	ToolSubagentWait, ToolSubagentEvents, ToolSubagentClose, ToolSubagentResume,
 	ToolSubagentApplyWorktree, ToolSubagentDiscardWorktree, ToolSubagentStatus, ToolSubagentInspectTask,
-	ToolTeamSpawn, ToolTeamWait, ToolTeamSend, ToolTeamMailbox,
+	ToolTeamWait, ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus, ToolTeamSend, ToolTeamMailbox,
 	ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock,
+	ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
+	ToolTeamWorkflowList, ToolTeamWorkflowRead, ToolTeamWorkflowCreate, ToolTeamWorkflowUpdate, ToolTeamWorkflowPublish,
+	ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
+	ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
+	ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead,
 	ToolSupervisionSnapshot, ToolSupervisionDescendants, ToolReadAgentResult,
 	ToolAckLifecycle, ToolControlDescendant,
 }
@@ -678,6 +693,10 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 		},
 	)
+	if b != nil && b.TeamStore != nil {
+		definitions = append(definitions, teamProductToolDefinitions(b.TeamStore)...)
+		definitions = append(definitions, teamRunToolDefinitions(b.TeamStore)...)
+	}
 	if b == nil || b.TeamStore == nil {
 		if b == nil || b.AgentSessions == nil {
 			return withBrokerSourceDefinitions(definitions)
@@ -685,14 +704,14 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 		return withBrokerSourceDefinitions(append(definitions,
 			types.ToolDefinition{
 				Name:        ToolSubagentSpawn,
-				Description: "Create a child session for bounded, independent work that can run in parallel and whose result is needed. Required: message — the child's initial task prompt (aliases: goal, task). A call without a task prompt is rejected instead of creating an empty child session. Unsupported arguments (for example tools_whitelist) are rejected. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no timeout_sec, use subagent_close/subagent_cancel to converge. Avoid delegation when the parent can finish the same work with fewer calls. Depth limit errors are not retryable: complete locally, reuse an existing child, or use team_spawn. This is separate from team_spawn teammates.",
+				Description: "Create a child session for bounded, independent work that can run in parallel and whose result is needed. Required: message — the child's initial task prompt (aliases: goal, task). A call without a task prompt is rejected instead of creating an empty child session. Unsupported arguments (for example tools_whitelist) are rejected. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no timeout_sec, use subagent_close/subagent_cancel to converge. Avoid delegation when the parent can finish the same work with fewer calls. Depth limit errors are not retryable: complete locally, reuse an existing child, or use team_run_create/team_run_start. This is separate from Team Run teammates.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
 						"id":                   map[string]interface{}{"type": "string", "description": "Optional explicit child session id."},
 						"session_id":           map[string]interface{}{"type": "string", "description": "Alias for id."},
 						"message":              map[string]interface{}{"type": "string", "description": "Required: the child's initial task prompt. a subagent_spawn call without a task prompt (or its alias goal/task) is rejected instead of creating an empty child session that has no task in context."},
-						"goal":                 map[string]interface{}{"type": "string", "description": "Alias for message (subagent_spawn_batch/team_spawn name the same concept goal). Prefer message."},
+						"goal":                 map[string]interface{}{"type": "string", "description": "Alias for message (subagent_spawn_batch/team run name the same concept goal). Prefer message."},
 						"task":                 map[string]interface{}{"type": "string", "description": "Alias for message. Prefer message."},
 						"prompt":               map[string]interface{}{"type": "string", "description": "Alias for message."},
 						"agent_type":           map[string]interface{}{"type": "string", "description": "Optional portable agent definition (builtin/user/project) whose defaults (read_only, permission_mode, model, provider) fill fields the call left empty; explicit args win. Also accepted as an orchestration role hint for the child agent."},
@@ -712,7 +731,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 						"reasoning_effort":       map[string]interface{}{"type": "string", "description": "Optional reasoning effort hint for the child session."},
 						"thinking_effort":        map[string]interface{}{"type": "string", "description": "Compatibility alias for reasoning_effort."},
 						"permission_mode":        map[string]interface{}{"type": "string", "enum": []string{"default", "accept_edits", "plan", "bypass_permissions", "dont_ask"}, "description": "Optional permission mode for the child agent run. Omit it to inherit the parent session's mode, subject to agent-definition defaults and read_only's conservative plan fallback. Implicit read_only children inherit a bypass_permissions parent while their static write boundary stays enforced. Explicit plan and the plan agent's default are preserved; plan may still require external-directory admission. The parent session mode is the ceiling for the session tree: plan and dont_ask cannot be widened, and bypass_permissions pins approval-asking default/accept_edits children. Other requests wider than the parent mode are blocked by default and pinned back to the parent mode, reported in route_warnings plus a next_action. Set AICLI_AGENTS_ALLOW_PERMISSION_ESCALATION=1 to explicitly allow children to request a wider mode for trusted bounded subtasks. Use bypass_permissions only when the child task is trusted and bounded; otherwise default may wait for approval. Use dont_ask for unattended/CI children that must fail closed (deny instead of prompting)."},
-						"completion_requirement": map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Optional child completion contract. Ordinary subagent_spawn sessions only support none; use team_spawn for complete_task Team workers."},
+						"completion_requirement": map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Optional child completion contract. Ordinary subagent_spawn sessions only support none; use team_run_create/team_run_start for complete_task Team workers."},
 						"completionRequirement":  map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Compatibility alias for completion_requirement. Ordinary children only support none."},
 						"isolation":              map[string]interface{}{"type": "string", "enum": []string{"none", "worktree"}, "description": "Optional workspace isolation for the child. worktree creates a dedicated git worktree under .aicli/agent-worktrees; fails closed with no main-tree fallback."},
 						"read_only":              map[string]interface{}{"type": "boolean", "description": runtimepolicy.ReadOnlyChildOptionDescription + spawnAgentReadOnlyPermissionDescription},
@@ -727,7 +746,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentList,
-				Description: "List subagent_spawn child sessions plus durable subagent_spawn_batch batch-task rows for the current root session (the calling session's main-agent tree; the scope is host-derived and cannot be changed by the caller). Running batch tasks are always listed; terminal tasks require include_closed=true. This is separate from team_spawn task progress.",
+				Description: "List subagent_spawn child sessions plus durable subagent_spawn_batch batch-task rows for the current root session (the calling session's main-agent tree; the scope is host-derived and cannot be changed by the caller). Running batch tasks are always listed; terminal tasks require include_closed=true. This is separate from Team Run task progress.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -738,7 +757,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentSend,
-				Description: "Deliver a plain message to a subagent_spawn child session mailbox without starting a new turn (idle or busy); the child reads it on its next natural turn. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed instead of silently dropping the message. This does not address team_spawn teammates.",
+				Description: "Deliver a plain message to a subagent_spawn child session mailbox without starting a new turn (idle or busy); the child reads it on its next natural turn. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed instead of silently dropping the message. This does not address Team Run teammates.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -766,7 +785,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentInput,
-				Description: "Send input to an existing subagent_spawn child session. interrupt=true stops the active run (bounded wait) before submitting the prompt. interrupt=false behaves like subagent_followup: an idle child starts a turn immediately, a busy child gets a queued mailbox delivery with trigger_turn=true (queued=true) that starts a turn when the current run ends. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed. This does not address team_spawn teammates.",
+				Description: "Send input to an existing subagent_spawn child session. interrupt=true stops the active run (bounded wait) before submitting the prompt. interrupt=false behaves like subagent_followup: an idle child starts a turn immediately, a busy child gets a queued mailbox delivery with trigger_turn=true (queued=true) that starts a turn when the current run ends. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed. This does not address Team Run teammates.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -795,7 +814,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentWait,
-				Description: "Wait for subagent_spawn progress or, without ids, for a parent mailbox event. Pass peek=true for one immediate non-blocking snapshot (no wait window, no active-wait budget); omit peek when you intend to block. Batch results include every current snapshot and each ready agent's output once. Consume ready outputs directly. If timed_out, follow next_action and do not immediately repeat the same wait while independent work remains. waiting_approval requires approval handling. obligations[] covers both batch tasks and lightweight child sessions (agent_session rows): a non-terminal row keeps the result pending (never a finalize verdict) and terminal rows join the baseline. Do not use this for team_spawn teammate ids. " + agentguidance.WaitDisciplineText(),
+				Description: "Wait for subagent_spawn progress or, without ids, for a parent mailbox event. Pass peek=true for one immediate non-blocking snapshot (no wait window, no active-wait budget); omit peek when you intend to block. Batch results include every current snapshot and each ready agent's output once. Consume ready outputs directly. If timed_out, follow next_action and do not immediately repeat the same wait while independent work remains. waiting_approval requires approval handling. obligations[] covers both batch tasks and lightweight child sessions (agent_session rows): a non-terminal row keeps the result pending (never a finalize verdict) and terminal rows join the baseline. Do not use this for Team Run teammate ids. " + agentguidance.WaitDisciplineText(),
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -811,7 +830,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentEvents,
-				Description: "Read collaboration events. With id, reads recent runtime events for a subagent_spawn child session and optionally waits for new events. If the child is waiting_approval, inspect the returned approval_requested event/status instead of polling repeatedly. When count=0 or timed_out, follow next_action and do not immediately re-call with the same id/after_seq; prefer subagent_wait for readiness. Results report latest_seq/has_more/unread_count: when has_more=true, consume the returned events first and only then re-call with after_seq=latest_seq. A repeated read with the same after_seq on a window that did not move returns unchanged=true plus repeat_count — treat it as \"no new events\" and do not re-read that window. Pass view=tool_progress for a token-cheap progress window (tool events plus terminal/approval events; filtered reports how many were dropped). Without id, reads the current parent session mailbox/collab events after after_seq. Do not use this for team_spawn teammate ids such as member-1.",
+				Description: "Read collaboration events. With id, reads recent runtime events for a subagent_spawn child session and optionally waits for new events. If the child is waiting_approval, inspect the returned approval_requested event/status instead of polling repeatedly. When count=0 or timed_out, follow next_action and do not immediately re-call with the same id/after_seq; prefer subagent_wait for readiness. Results report latest_seq/has_more/unread_count: when has_more=true, consume the returned events first and only then re-call with after_seq=latest_seq. A repeated read with the same after_seq on a window that did not move returns unchanged=true plus repeat_count — treat it as \"no new events\" and do not re-read that window. Pass view=tool_progress for a token-cheap progress window (tool events plus terminal/approval events; filtered reports how many were dropped). Without id, reads the current parent session mailbox/collab events after after_seq. Do not use this for Team Run teammate ids such as member-1.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -878,14 +897,14 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 		definitions = append(definitions,
 			types.ToolDefinition{
 				Name:        ToolSubagentSpawn,
-				Description: "Create a child session for bounded, independent work that can run in parallel and whose result is needed. Required: message — the child's initial task prompt (aliases: goal, task). A call without a task prompt is rejected instead of creating an empty child session. Unsupported arguments (for example tools_whitelist) are rejected. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no timeout_sec, use subagent_close/subagent_cancel to converge. Avoid delegation when the parent can finish the same work with fewer calls. Depth limit errors are not retryable: complete locally, reuse an existing child, or use team_spawn. This is separate from team_spawn teammates.",
+				Description: "Create a child session for bounded, independent work that can run in parallel and whose result is needed. Required: message — the child's initial task prompt (aliases: goal, task). A call without a task prompt is rejected instead of creating an empty child session. Unsupported arguments (for example tools_whitelist) are rejected. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no timeout_sec, use subagent_close/subagent_cancel to converge. Avoid delegation when the parent can finish the same work with fewer calls. Depth limit errors are not retryable: complete locally, reuse an existing child, or use team_run_create/team_run_start. This is separate from Team Run teammates.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
 						"id":                   map[string]interface{}{"type": "string", "description": "Optional explicit child session id."},
 						"session_id":           map[string]interface{}{"type": "string", "description": "Alias for id."},
 						"message":              map[string]interface{}{"type": "string", "description": "Required: the child's initial task prompt. a subagent_spawn call without a task prompt (or its alias goal/task) is rejected instead of creating an empty child session that has no task in context."},
-						"goal":                 map[string]interface{}{"type": "string", "description": "Alias for message (subagent_spawn_batch/team_spawn name the same concept goal). Prefer message."},
+						"goal":                 map[string]interface{}{"type": "string", "description": "Alias for message (subagent_spawn_batch/team run name the same concept goal). Prefer message."},
 						"task":                 map[string]interface{}{"type": "string", "description": "Alias for message. Prefer message."},
 						"prompt":               map[string]interface{}{"type": "string", "description": "Alias for message."},
 						"agent_type":           map[string]interface{}{"type": "string", "description": "Optional portable agent definition (builtin/user/project) whose defaults (read_only, permission_mode, model, provider) fill fields the call left empty; explicit args win. Also accepted as an orchestration role hint for the child agent."},
@@ -905,7 +924,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 						"reasoning_effort":       map[string]interface{}{"type": "string", "description": "Optional reasoning effort hint for the child session."},
 						"thinking_effort":        map[string]interface{}{"type": "string", "description": "Compatibility alias for reasoning_effort."},
 						"permission_mode":        map[string]interface{}{"type": "string", "enum": []string{"default", "accept_edits", "plan", "bypass_permissions", "dont_ask"}, "description": "Optional permission mode for the child agent run. Omit it to inherit the parent session's mode, subject to agent-definition defaults and read_only's conservative plan fallback. Implicit read_only children inherit a bypass_permissions parent while their static write boundary stays enforced. Explicit plan and the plan agent's default are preserved; plan may still require external-directory admission. The parent session mode is the ceiling for the session tree: plan and dont_ask cannot be widened, and bypass_permissions pins approval-asking default/accept_edits children. Other requests wider than the parent mode are blocked by default and pinned back to the parent mode, reported in route_warnings plus a next_action. Set AICLI_AGENTS_ALLOW_PERMISSION_ESCALATION=1 to explicitly allow children to request a wider mode for trusted bounded subtasks. Use bypass_permissions only when the child task is trusted and bounded; otherwise default may wait for approval. Use dont_ask for unattended/CI children that must fail closed (deny instead of prompting)."},
-						"completion_requirement": map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Optional child completion contract. Ordinary subagent_spawn sessions only support none; use team_spawn for complete_task Team workers."},
+						"completion_requirement": map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Optional child completion contract. Ordinary subagent_spawn sessions only support none; use team_run_create/team_run_start for complete_task Team workers."},
 						"completionRequirement":  map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Compatibility alias for completion_requirement. Ordinary children only support none."},
 						"isolation":              map[string]interface{}{"type": "string", "enum": []string{"none", "worktree"}, "description": "Optional workspace isolation for the child. worktree creates a dedicated git worktree under .aicli/agent-worktrees; fails closed with no main-tree fallback."},
 						"read_only":              map[string]interface{}{"type": "boolean", "description": runtimepolicy.ReadOnlyChildOptionDescription + spawnAgentReadOnlyPermissionDescription},
@@ -920,7 +939,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentList,
-				Description: "List subagent_spawn child sessions plus durable subagent_spawn_batch batch-task rows for the current root session (the calling session's main-agent tree; the scope is host-derived and cannot be changed by the caller). Running batch tasks are always listed; terminal tasks require include_closed=true. This is separate from team_spawn task progress.",
+				Description: "List subagent_spawn child sessions plus durable subagent_spawn_batch batch-task rows for the current root session (the calling session's main-agent tree; the scope is host-derived and cannot be changed by the caller). Running batch tasks are always listed; terminal tasks require include_closed=true. This is separate from Team Run task progress.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -931,7 +950,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentSend,
-				Description: "Deliver a plain message to a subagent_spawn child session mailbox without starting a new turn (idle or busy); the child reads it on its next natural turn. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed instead of silently dropping the message. This does not address team_spawn teammates.",
+				Description: "Deliver a plain message to a subagent_spawn child session mailbox without starting a new turn (idle or busy); the child reads it on its next natural turn. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed instead of silently dropping the message. This does not address Team Run teammates.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -959,7 +978,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentInput,
-				Description: "Send input to an existing subagent_spawn child session. interrupt=true stops the active run (bounded wait) before submitting the prompt. interrupt=false behaves like subagent_followup: an idle child starts a turn immediately, a busy child gets a queued mailbox delivery with trigger_turn=true (queued=true) that starts a turn when the current run ends. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed. This does not address team_spawn teammates.",
+				Description: "Send input to an existing subagent_spawn child session. interrupt=true stops the active run (bounded wait) before submitting the prompt. interrupt=false behaves like subagent_followup: an idle child starts a turn immediately, a busy child gets a queued mailbox delivery with trigger_turn=true (queued=true) that starts a turn when the current run ends. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed. This does not address Team Run teammates.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -988,7 +1007,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentWait,
-				Description: "Wait for subagent_spawn children to become idle, blocked, failed, or waiting_approval. Pass peek=true for one immediate non-blocking snapshot (no wait window, no active-wait budget); omit peek when you intend to block. Batch results include every current snapshot and each ready output once. Consume ready outputs directly. If timed_out, follow next_action and do not immediately repeat the same wait while independent work remains. obligations[] covers both batch tasks and lightweight child sessions (agent_session rows): a non-terminal row keeps the result pending (never a finalize verdict) and terminal rows join the baseline. Use team_wait for team_spawn teammates. " + agentguidance.WaitDisciplineText(),
+				Description: "Wait for subagent_spawn children to become idle, blocked, failed, or waiting_approval. Pass peek=true for one immediate non-blocking snapshot (no wait window, no active-wait budget); omit peek when you intend to block. Batch results include every current snapshot and each ready output once. Consume ready outputs directly. If timed_out, follow next_action and do not immediately repeat the same wait while independent work remains. obligations[] covers both batch tasks and lightweight child sessions (agent_session rows): a non-terminal row keeps the result pending (never a finalize verdict) and terminal rows join the baseline. Use team_wait for Team Run teammates. " + agentguidance.WaitDisciplineText(),
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -1003,7 +1022,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 			types.ToolDefinition{
 				Name:        ToolSubagentEvents,
-				Description: "Read collaboration events. With id, reads recent runtime events for a subagent_spawn child session and optionally waits for new events. If the child is waiting_approval, inspect the returned approval_requested event/status instead of polling repeatedly. When count=0 or timed_out, follow next_action and do not immediately re-call with the same id/after_seq; prefer subagent_wait for readiness. Results report latest_seq/has_more/unread_count: when has_more=true, consume the returned events first and only then re-call with after_seq=latest_seq. A repeated read with the same after_seq on a window that did not move returns unchanged=true plus repeat_count — treat it as \"no new events\" and do not re-read that window. Pass view=tool_progress for a token-cheap progress window (tool events plus terminal/approval events; filtered reports how many were dropped). Without id, reads the current parent session mailbox/collab events after after_seq. Do not use this for team_spawn teammate ids such as member-1; call team_wait with the team_spawn team_id for team lifecycle events.",
+				Description: "Read collaboration events. With id, reads recent runtime events for a subagent_spawn child session and optionally waits for new events. If the child is waiting_approval, inspect the returned approval_requested event/status instead of polling repeatedly. When count=0 or timed_out, follow next_action and do not immediately re-call with the same id/after_seq; prefer subagent_wait for readiness. Results report latest_seq/has_more/unread_count: when has_more=true, consume the returned events first and only then re-call with after_seq=latest_seq. A repeated read with the same after_seq on a window that did not move returns unchanged=true plus repeat_count — treat it as \"no new events\" and do not re-read that window. Pass view=tool_progress for a token-cheap progress window (tool events plus terminal/approval events; filtered reports how many were dropped). Without id, reads the current parent session mailbox/collab events after after_seq. Do not use this for Team Run teammate ids such as member-1; call team_wait with the team run team_id for team lifecycle events.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -1075,158 +1094,14 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 	blockOutcomeProperties, _ := blockOutcomeSchema["properties"].(map[string]interface{})
 	definitions = append(definitions,
 		types.ToolDefinition{
-			Name:        ToolTeamSpawn,
-			Description: "Create or reuse a legacy Team with optional teammates and tasks. Use when the user asks to spin up a team or delegate work to multiple agents. If auto_start is true, this requests host Team lifecycle synchronization; it does not prove that workers are ready or executing. Check start_result.status and capabilities in the receipt, and use team_wait to observe persisted state when lifecycle synchronization was requested.",
-			Parameters: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"team_id": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional explicit team id. If provided and exists, defaults to reuse unless allow_existing is false.",
-					},
-					"workspace_id": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional workspace id for the team.",
-					},
-					"lead_session_id": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional lead session id for the team.",
-					},
-					"strategy": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional scheduling strategy label.",
-					},
-					"status": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional team status: active, paused, done, failed, partially_completed, canceled. Defaults to active.",
-					},
-					"max_teammates": map[string]interface{}{
-						"type":        "integer",
-						"description": "Optional maximum concurrent teammates.",
-					},
-					"max_writers": map[string]interface{}{
-						"type":        "integer",
-						"description": "Optional maximum concurrent writers (tasks with write paths).",
-					},
-					"allow_existing": map[string]interface{}{
-						"type":        "boolean",
-						"description": "Whether to reuse an existing team_id if present. Defaults to true.",
-					},
-					"auto_start": map[string]interface{}{
-						"type":        "boolean",
-						"description": "Whether to request host synchronization of the legacy Team lifecycle. Defaults to true. A lifecycle_sync_requested status is not proof that a worker is ready or executing; unavailable means no lifecycle trigger was issued. Check the structured start_result.",
-					},
-					"teammates": map[string]interface{}{
-						"type": "array",
-						"items": map[string]interface{}{
-							"type": "object",
-							"properties": map[string]interface{}{
-								"id": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional teammate id (stable).",
-								},
-								"name": map[string]interface{}{
-									"type":        "string",
-									"description": "Human-friendly teammate name.",
-								},
-								"profile": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional profile id to use for this teammate.",
-								},
-								"session_id": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional session id; needed for active execution.",
-								},
-								"state": map[string]interface{}{
-									"type":        "string",
-									"description": "Initial state: idle, busy, blocked, offline. Defaults to idle.",
-								},
-								"capabilities": map[string]interface{}{
-									"type":  "array",
-									"items": map[string]interface{}{"type": "string"},
-								},
-							},
-						},
-					},
-					"tasks": map[string]interface{}{
-						"type": "array",
-						"items": map[string]interface{}{
-							"type": "object",
-							"properties": map[string]interface{}{
-								"id": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional stable task id.",
-								},
-								"title": map[string]interface{}{
-									"type":        "string",
-									"description": "Task title.",
-								},
-								"goal": map[string]interface{}{
-									"type":        "string",
-									"description": "Task goal or objective.",
-								},
-								"difficulty": map[string]interface{}{
-									"type":        "string",
-									"enum":        []string{"easy", "normal", "hard", "expert"},
-									"description": "Optional local routing/audit metadata. When routing is enabled, difficulty may affect this teammate task's provider/model/reasoning through local policy; task payloads cannot directly set provider, model, permission mode, or tool policy.",
-								},
-								"difficulty_rationale": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional short rationale for the selected task difficulty.",
-								},
-								"task_type": map[string]interface{}{
-									"type":        "string",
-									"enum":        modelrouting.TaskTypes(),
-									"description": "Optional closed-enum task category for local routing (replaces the routing role axis). The runtime floors difficulty by category and records it in the route audit.",
-								},
-								"task_subject": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional one-line description of what this task touches. Audit-only: never used for routing maps.",
-								},
-								"inputs": map[string]interface{}{
-									"type":  "array",
-									"items": map[string]interface{}{"type": "string"},
-								},
-								"read_paths": map[string]interface{}{
-									"type":  "array",
-									"items": map[string]interface{}{"type": "string"},
-								},
-								"write_paths": map[string]interface{}{
-									"type":  "array",
-									"items": map[string]interface{}{"type": "string"},
-								},
-								"deliverables": map[string]interface{}{
-									"type":  "array",
-									"items": map[string]interface{}{"type": "string"},
-								},
-								"priority": map[string]interface{}{
-									"type":        "integer",
-									"description": "Optional priority (higher is more important).",
-								},
-								"assignee": map[string]interface{}{
-									"type":        "string",
-									"description": "Optional teammate id to assign.",
-								},
-								"depends_on": map[string]interface{}{
-									"type":        "array",
-									"items":       map[string]interface{}{"type": "string"},
-									"description": "Optional list of task ids this task depends on.",
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		types.ToolDefinition{
 			Name:        ToolTeamWait,
-			Description: "Wait for a team_spawn run for one bounded observation window and return recent persisted team lifecycle events. For continuation, pass the returned next_cursor back as after_seq; latest_seq is only the durable Team high-water mark and may be beyond the returned event page, so never use latest_seq as the continuation cursor. A timeout only ends this observation and never marks the Team failed. Team terminal state and summary state are independent: show a final summary only when summary_state=ready; report pending/failed separately, and do not offer summary retry unless a supported action is exposed. Use this after team_spawn auto_start=true instead of subagent_wait/subagent_events; those are only for subagent_spawn child sessions. " + agentguidance.WaitDisciplineText(),
+			Description: "Wait for a Team Run for one bounded observation window and return recent persisted team lifecycle events. For continuation, pass the returned next_cursor back as after_seq; latest_seq is only the durable Team high-water mark and may be beyond the returned event page, so never use latest_seq as the continuation cursor. A timeout only ends this observation and never marks the Team failed. Team terminal state and summary state are independent: show a final summary only when summary_state=ready; report pending/failed separately, and do not offer summary retry unless a supported action is exposed. Use this after team_run_start instead of subagent_wait/subagent_events; those are only for subagent_spawn child sessions. " + agentguidance.WaitDisciplineText(),
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"team_id": map[string]interface{}{
 						"type":        "string",
-						"description": "Team id returned by team_spawn. If omitted, defaults to the current active team run when one is bound in context.",
+						"description": "Team id returned by team_run_start. If omitted, defaults to the current active team run when one is bound in context.",
 					},
 					"after_seq": map[string]interface{}{
 						"type":        "integer",
@@ -1571,6 +1446,15 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		return nil, nil, err
 	}
 	switch normalizeToolName(toolName) {
+	case ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus:
+		return b.executeTeamRunTool(ctx, sessionID, toolName, args, toolCallID)
+	case ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
+		ToolTeamWorkflowList, ToolTeamWorkflowRead, ToolTeamWorkflowCreate, ToolTeamWorkflowUpdate, ToolTeamWorkflowPublish,
+		ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
+		ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
+		ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead:
+		return b.executeTeamProductTool(ctx, sessionID, toolName, args, toolCallID)
+
 	case ToolAskUserQuestion:
 		if b.UserInput == nil {
 			return nil, nil, fmt.Errorf("user input handler is not configured")
@@ -3149,505 +3033,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"worktree_path": valueOrEmptyWorktreePath(result),
 		}, agentWorktreeCacheSafeSummary(aliasedResult)), nil
 
-	case ToolTeamSpawn:
-		if b.TeamStore == nil {
-			return nil, nil, fmt.Errorf("team store is not configured")
-		}
-		request := SpawnTeamArgs{}
-		if err := validateSpawnTeamArgTypes(args); err != nil {
-			return nil, nil, err
-		}
-		if value, ok := args["team_id"].(string); ok {
-			request.TeamID = strings.TrimSpace(value)
-			if err := rejectRenderedPlaceholderID(ToolTeamSpawn, "team_id", request.TeamID); err != nil {
-				return nil, nil, err
-			}
-		}
-		if value, ok := args["workspace_id"].(string); ok {
-			request.WorkspaceID = strings.TrimSpace(value)
-		}
-		if value, ok := args["lead_session_id"].(string); ok {
-			request.LeadSessionID = strings.TrimSpace(value)
-		}
-		if isCurrentPlaceholder(request.LeadSessionID) {
-			request.LeadSessionID = strings.TrimSpace(sessionID)
-		}
-		if currentSessionID := strings.TrimSpace(sessionID); currentSessionID != "" {
-			// For chat-originated team_spawn calls, keep the lead bound to the
-			// current session. This prevents the model from inventing a detached
-			// lead_session_id that would break ambient team state and prompt gating.
-			request.LeadSessionID = currentSessionID
-		}
-		if value, ok := args["workspace_id"].(string); ok {
-			request.WorkspaceID = strings.TrimSpace(value)
-			if isOptionalIdentityPlaceholder(request.WorkspaceID) {
-				request.WorkspaceID = ""
-			}
-		}
-		if value, ok := args["strategy"].(string); ok {
-			request.Strategy = strings.TrimSpace(value)
-		}
-		if value, ok := args["status"].(string); ok {
-			request.Status = strings.TrimSpace(value)
-		}
-		// Numeric reads go through toolArgInt64 so every JSON spelling reaches
-		// the request; the previous float64/int assertions dropped json.Number
-		// and Go-native int64/uint values that validateSpawnTeamArgTypes accepts.
-		if value, ok, err := toolArgInt64(ToolTeamSpawn, args, "max_teammates"); err != nil {
-			return nil, nil, err
-		} else if ok {
-			request.MaxTeammates = int(value)
-		}
-		if value, ok, err := toolArgInt64(ToolTeamSpawn, args, "max_writers"); err != nil {
-			return nil, nil, err
-		} else if ok {
-			request.MaxWriters = int(value)
-		}
-		if value, ok := args["allow_existing"].(bool); ok {
-			request.AllowExisting = &value
-		}
-		if value, ok := args["auto_start"].(bool); ok {
-			request.AutoStart = &value
-		}
-		if raw, ok := args["teammates"]; ok {
-			entries, err := coerceObjectArray(raw, "teammates")
-			if err != nil {
-				return nil, nil, err
-			}
-			for index, entry := range entries {
-				if err := validateSpawnTeamTeammateTypes(index, entry); err != nil {
-					return nil, nil, err
-				}
-				spec := SpawnTeammateSpec{}
-				if value, ok := entry["id"].(string); ok {
-					spec.ID = strings.TrimSpace(value)
-					if isOptionalIdentityPlaceholder(spec.ID) {
-						spec.ID = ""
-					}
-				}
-				if value, ok := entry["name"].(string); ok {
-					spec.Name = strings.TrimSpace(value)
-				}
-				if value, ok := entry["profile"].(string); ok {
-					spec.Profile = strings.TrimSpace(value)
-				}
-				if value, ok := entry["session_id"].(string); ok {
-					spec.SessionID = strings.TrimSpace(value)
-					if isOptionalIdentityPlaceholder(spec.SessionID) {
-						spec.SessionID = ""
-					}
-				}
-				if value, ok := entry["state"].(string); ok {
-					spec.State = strings.TrimSpace(value)
-				}
-				if caps := coerceStringSlice(entry["capabilities"]); len(caps) > 0 {
-					spec.Capabilities = caps
-				}
-				request.Teammates = append(request.Teammates, spec)
-			}
-		}
-		if raw, ok := args["tasks"]; ok {
-			entries, err := coerceObjectArray(raw, "tasks")
-			if err != nil {
-				return nil, nil, err
-			}
-			for index, entry := range entries {
-				if err := validateSpawnTeamTaskTypes(index, entry); err != nil {
-					return nil, nil, err
-				}
-				spec := SpawnTaskSpec{}
-				if value, ok := entry["id"].(string); ok {
-					spec.ID = strings.TrimSpace(value)
-					if isOptionalIdentityPlaceholder(spec.ID) {
-						spec.ID = ""
-					}
-				}
-				if value, ok := entry["title"].(string); ok {
-					spec.Title = strings.TrimSpace(value)
-				}
-				if value, ok := entry["goal"].(string); ok {
-					spec.Goal = strings.TrimSpace(value)
-				}
-				if value, ok := entry["difficulty"].(string); ok {
-					difficulty, ok := team.NormalizeTaskDifficulty(value)
-					if !ok {
-						return nil, nil, fmt.Errorf("invalid task difficulty: %s", strings.TrimSpace(value))
-					}
-					spec.Difficulty = difficulty
-				}
-				if value, ok := entry["difficulty_rationale"].(string); ok {
-					spec.DifficultyRationale = strings.TrimSpace(value)
-				}
-				if value, ok := entry["task_type"].(string); ok {
-					spec.TaskType = strings.TrimSpace(value)
-				}
-				if value, ok := entry["task_subject"].(string); ok {
-					spec.TaskSubject = strings.TrimSpace(value)
-				}
-				spec.Inputs = coerceStringSlice(entry["inputs"])
-				spec.ReadPaths = coerceStringSlice(entry["read_paths"])
-				spec.WritePaths = coerceStringSlice(entry["write_paths"])
-				spec.Deliverables = coerceStringSlice(entry["deliverables"])
-				if value, ok, err := toolArgInt64("team_spawn tasks[]", entry, "priority"); err != nil {
-					return nil, nil, err
-				} else if ok {
-					spec.Priority = int(value)
-				}
-				if value, ok := entry["assignee"].(string); ok {
-					spec.Assignee = strings.TrimSpace(value)
-				}
-				spec.DependsOn = coerceStringSlice(entry["depends_on"])
-				request.Tasks = append(request.Tasks, spec)
-			}
-		}
-		preparedTaskSpecs, err := b.prepareSpawnTaskSpecs(request.Tasks)
-		if err != nil {
-			return nil, nil, err
-		}
-		request.Tasks = preparedTaskSpecs
-
-		allowExisting := true
-		if request.AllowExisting != nil {
-			allowExisting = *request.AllowExisting
-		}
-		autoStart := true
-		if request.AutoStart != nil {
-			autoStart = *request.AutoStart
-		}
-
-		var createdTeam bool
-		var teamID string
-		if strings.TrimSpace(request.TeamID) != "" {
-			teamID = strings.TrimSpace(request.TeamID)
-			existing, err := b.TeamStore.GetTeam(ctx, teamID)
-			if err != nil {
-				return nil, nil, err
-			}
-			if existing != nil {
-				if !allowExisting {
-					return nil, nil, fmt.Errorf("team_id already exists")
-				}
-				if team.IsTerminalTeamStatus(existing.Status) ||
-					(strings.TrimSpace(existing.LeadSessionID) != "" &&
-						strings.TrimSpace(request.LeadSessionID) != "" &&
-						!strings.EqualFold(strings.TrimSpace(existing.LeadSessionID), strings.TrimSpace(request.LeadSessionID))) {
-					teamID = b.nextAvailableTeamID(ctx, teamID)
-					status, err := parseTeamStatus(request.Status)
-					if err != nil {
-						return nil, nil, err
-					}
-					teamRecord := team.Team{
-						ID:            teamID,
-						WorkspaceID:   request.WorkspaceID,
-						LeadSessionID: request.LeadSessionID,
-						Status:        status,
-						Strategy:      request.Strategy,
-						MaxTeammates:  request.MaxTeammates,
-						MaxWriters:    request.MaxWriters,
-					}
-					createdID, err := b.TeamStore.CreateTeam(ctx, teamRecord)
-					if err != nil {
-						return nil, nil, err
-					}
-					teamID = createdID
-					createdTeam = true
-				}
-			} else {
-				status, err := parseTeamStatus(request.Status)
-				if err != nil {
-					return nil, nil, err
-				}
-				teamRecord := team.Team{
-					ID:            teamID,
-					WorkspaceID:   request.WorkspaceID,
-					LeadSessionID: request.LeadSessionID,
-					Status:        status,
-					Strategy:      request.Strategy,
-					MaxTeammates:  request.MaxTeammates,
-					MaxWriters:    request.MaxWriters,
-				}
-				createdID, err := b.TeamStore.CreateTeam(ctx, teamRecord)
-				if err != nil {
-					return nil, nil, err
-				}
-				teamID = createdID
-				createdTeam = true
-			}
-		} else {
-			status, err := parseTeamStatus(request.Status)
-			if err != nil {
-				return nil, nil, err
-			}
-			teamRecord := team.Team{
-				WorkspaceID:   request.WorkspaceID,
-				LeadSessionID: request.LeadSessionID,
-				Status:        status,
-				Strategy:      request.Strategy,
-				MaxTeammates:  request.MaxTeammates,
-				MaxWriters:    request.MaxWriters,
-			}
-			createdID, err := b.TeamStore.CreateTeam(ctx, teamRecord)
-			if err != nil {
-				return nil, nil, err
-			}
-			teamID = createdID
-			createdTeam = true
-		}
-
-		request.Teammates, err = b.ensureAutoStartTeammates(ctx, teamID, request, autoStart)
-		if err != nil {
-			return nil, nil, err
-		}
-		teammateIDs := make([]string, 0, len(request.Teammates))
-		if allocator, ok := b.TeamDispatcher.(interface {
-			EnsureTeammateSessionIDs(teamID string, specs []SpawnTeammateSpec) []SpawnTeammateSpec
-		}); ok {
-			request.Teammates = allocator.EnsureTeammateSessionIDs(teamID, request.Teammates)
-		}
-		var teammateProjector TeamTeammateAgentProjector
-		if projector, ok := b.TeamDispatcher.(TeamTeammateAgentProjector); ok {
-			teammateProjector = projector
-		}
-		for _, spec := range request.Teammates {
-			state, err := parseTeammateState(spec.State)
-			if err != nil {
-				return nil, nil, err
-			}
-			teammate := team.Teammate{
-				ID:           strings.TrimSpace(spec.ID),
-				TeamID:       teamID,
-				Name:         strings.TrimSpace(spec.Name),
-				Profile:      strings.TrimSpace(spec.Profile),
-				SessionID:    strings.TrimSpace(spec.SessionID),
-				State:        state,
-				Capabilities: append([]string(nil), spec.Capabilities...),
-			}
-			var previous *team.Teammate
-			if teammateProjector != nil && strings.TrimSpace(teammate.ID) != "" {
-				previous, err = b.TeamStore.GetTeammate(ctx, teammate.ID)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-			id, err := b.TeamStore.UpsertTeammate(ctx, teammate)
-			if err != nil {
-				return nil, nil, err
-			}
-			if teammateProjector != nil {
-				updated, err := b.TeamStore.GetTeammate(ctx, id)
-				if err != nil {
-					return nil, nil, err
-				}
-				if updated == nil {
-					teammate.ID = id
-					updated = &teammate
-				}
-				if err := teammateProjector.SyncTeamTeammateAgent(ctx, previous, *updated); err != nil {
-					return nil, nil, err
-				}
-			}
-			teammateIDs = append(teammateIDs, id)
-		}
-
-		taskIDs := make([]string, 0, len(request.Tasks))
-		taskIndex := make(map[string]string, len(request.Tasks))
-		resolvedTaskSpecs := make([]SpawnTaskSpec, len(request.Tasks))
-		copy(resolvedTaskSpecs, request.Tasks)
-		resolvedTaskIDs := make(map[string]string, len(resolvedTaskSpecs))
-		for index := range resolvedTaskSpecs {
-			specID := strings.TrimSpace(resolvedTaskSpecs[index].ID)
-			if specID == "" {
-				continue
-			}
-			if existingTask, err := b.TeamStore.GetTask(ctx, specID); err == nil && existingTask != nil {
-				if strings.TrimSpace(existingTask.TeamID) == strings.TrimSpace(teamID) && (existingTask.Status == team.TaskStatusPending || existingTask.Status == team.TaskStatusReady || existingTask.Status == team.TaskStatusRunning || existingTask.Status == team.TaskStatusBlocked) {
-					resolvedTaskIDs[specID] = specID
-					continue
-				}
-				resolvedTaskSpecs[index].ID = b.nextAvailableTaskID(ctx, specID)
-			} else if err != nil {
-				return nil, nil, err
-			}
-			resolvedTaskIDs[specID] = strings.TrimSpace(resolvedTaskSpecs[index].ID)
-		}
-		taskRegistry := team.NewAgentControlTaskRegistry(b.TeamStore)
-		for _, spec := range resolvedTaskSpecs {
-			taskID := strings.TrimSpace(spec.ID)
-			if taskID != "" {
-				if existingTask, err := b.TeamStore.GetTask(ctx, taskID); err == nil && existingTask != nil && strings.TrimSpace(existingTask.TeamID) == strings.TrimSpace(teamID) {
-					taskIDs = append(taskIDs, existingTask.ID)
-					if strings.TrimSpace(spec.ID) != "" {
-						taskIndex[strings.TrimSpace(spec.ID)] = existingTask.ID
-					}
-					continue
-				} else if err != nil {
-					return nil, nil, err
-				}
-			}
-			created, err := taskRegistry.CreateAgentControlTask(ctx, agentcontrol.TaskCreateRequest{
-				ID:                  taskID,
-				Workflow:            agentcontrol.WorkflowSpawnTeam,
-				TeamID:              teamID,
-				Title:               strings.TrimSpace(spec.Title),
-				Goal:                strings.TrimSpace(spec.Goal),
-				Difficulty:          strings.TrimSpace(spec.Difficulty),
-				DifficultyRationale: strings.TrimSpace(spec.DifficultyRationale),
-				TaskType:            strings.TrimSpace(spec.TaskType),
-				TaskSubject:         strings.TrimSpace(spec.TaskSubject),
-				Priority:            spec.Priority,
-				Assignee:            strings.TrimSpace(spec.Assignee),
-				Inputs:              append([]string(nil), spec.Inputs...),
-				ReadPaths:           append([]string(nil), spec.ReadPaths...),
-				WritePaths:          append([]string(nil), spec.WritePaths...),
-				Deliverables:        append([]string(nil), spec.Deliverables...),
-			})
-			if err != nil {
-				return nil, nil, err
-			}
-			if created == nil || strings.TrimSpace(created.ID) == "" {
-				return nil, nil, fmt.Errorf("task creation did not return a task id")
-			}
-			createdID := strings.TrimSpace(created.ID)
-			taskIDs = append(taskIDs, createdID)
-			if strings.TrimSpace(spec.ID) != "" {
-				taskIndex[strings.TrimSpace(spec.ID)] = createdID
-			}
-		}
-
-		for _, spec := range resolvedTaskSpecs {
-			if len(spec.DependsOn) == 0 {
-				continue
-			}
-			if strings.TrimSpace(spec.ID) == "" {
-				return nil, nil, fmt.Errorf("task depends_on requires explicit task id")
-			}
-			dependencyWriter := team.NewAgentControlTaskRegistry(b.TeamStore)
-			taskID := taskIndex[strings.TrimSpace(spec.ID)]
-			if taskID == "" {
-				return nil, nil, fmt.Errorf("task id %s was not created", strings.TrimSpace(spec.ID))
-			}
-			for _, dep := range spec.DependsOn {
-				dep = strings.TrimSpace(dep)
-				if dep == "" {
-					continue
-				}
-				if mapped, ok := resolvedTaskIDs[dep]; ok && mapped != "" {
-					dep = mapped
-				}
-				depID := taskIndex[dep]
-				if depID == "" {
-					return nil, nil, fmt.Errorf("dependency %s not found", dep)
-				}
-				if err := dependencyWriter.CreateAgentControlTaskDependency(ctx, agentcontrol.TaskDependencyCreateRequest{
-					Workflow:    agentcontrol.WorkflowSpawnTeam,
-					TeamID:      teamID,
-					TaskID:      taskID,
-					DependsOnID: depID,
-				}); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-
-		autoStarted := false
-		startResult := SpawnTeamStartResult{
-			Requested: autoStart,
-			Status:    "not_requested",
-		}
-		// P0-2：先问执行侧是否真的可用。历史上这里只看 b.TeamLifecycleChanged
-		// 是否非空，于是「有生命周期触发器」被当成「有执行者」：在
-		// agent_control store 缺失（sources.agents=not_configured）的进程里，
-		// team_spawn 仍返回 created_team=true / auto_started=true，
-		// 而任务永远停在 ready，调用方无从分辨。
-		executor := ExecutorAvailability{Durable: true, RegistryAvailable: true}
-		if b.ExecutorProbe != nil {
-			executor = b.ExecutorProbe()
-		}
-		executorReady := executor.Ready()
-		if autoStart {
-			switch {
-			case !executorReady:
-				startResult.Status = "blocked_no_executor"
-				startResult.NextAction = executor.NextAction("team tasks were created but cannot be dispatched")
-			case b.TeamLifecycleChanged == nil:
-				startResult.Status = "unavailable"
-				startResult.NextAction = "execution was not triggered because this broker has no Team lifecycle host; configure the host before relying on background execution"
-			default:
-				b.notifyTeamLifecycleChanged()
-				autoStarted = true
-				startResult.Status = "lifecycle_sync_requested"
-			}
-		}
-		preflightResult := SpawnTeamPreflightResult{
-			Status:     "not_run",
-			Capability: "unsupported",
-			Reason:     "team_spawn uses the legacy Team compatibility path and does not evaluate an independent product Team Run preflight",
-		}
-		if !executorReady {
-			// 执行侧不可用时，把 preflight 从「没跑」升级为「跑了且失败」，
-			// 这是调用方能判别「排队中」与「根本没人执行」的唯一信号。
-			preflightResult = SpawnTeamPreflightResult{
-				Status:     "failed",
-				Capability: "executor_availability",
-				Reason:     executor.ReasonText(),
-			}
-		}
-		capabilities := map[string]string{
-			"team_wait":               "supported",
-			"team_event_cursor":       "unsupported",
-			"team_lifecycle_sync":     "unsupported",
-			"product_run_resource":    "unsupported",
-			"product_run_preflight":   "unsupported",
-			"independent_run_history": "unsupported",
-		}
-		if b.TeamLifecycleChanged != nil {
-			capabilities["team_lifecycle_sync"] = "supported"
-		}
-		rawMeta := map[string]interface{}{
-			"operation":            ToolTeamSpawn,
-			"team_id":              teamID,
-			"run_id":               teamID,
-			"compatibility_mode":   "legacy_team_view",
-			"created_team":         createdTeam,
-			"auto_start_requested": autoStart,
-			"auto_started":         autoStarted,
-			"start_result":         startResult,
-			"preflight":            preflightResult,
-			"capabilities":         capabilities,
-		}
-		if len(taskIDs) == 1 {
-			rawMeta["task_id"] = taskIDs[0]
-		}
-		result := SpawnTeamResult{
-			Operation:          ToolTeamSpawn,
-			TeamID:             teamID,
-			RunID:              teamID,
-			CompatibilityMode:  "legacy_team_view",
-			Capabilities:       capabilities,
-			Preflight:          preflightResult,
-			StartResult:        startResult,
-			CreatedTeam:        createdTeam,
-			AutoStartRequested: autoStart,
-			AutoStarted:        autoStarted,
-			TeammateIDs:        teammateIDs,
-			TaskIDs:            taskIDs,
-			TeammateCount:      len(teammateIDs),
-			TaskCount:          len(taskIDs),
-		}
-		if sequenceStore, ok := b.TeamStore.(team.TeamEventSequenceStore); ok {
-			if eventSeq, err := sequenceStore.LastTeamEventSeq(ctx, teamID); err == nil {
-				result.EventSeq = eventSeq
-				result.Capabilities["team_event_cursor"] = "supported"
-				rawMeta["event_seq"] = eventSeq
-			} else {
-				// Keep the distinction between stores without the cursor contract
-				// and stores whose cursor read failed for this invocation.
-				result.Capabilities["team_event_cursor"] = "unavailable"
-			}
-			rawMeta["capabilities"] = result.Capabilities
-		}
-		return result, attachCacheSafeSummary(rawMeta, spawnTeamCacheSafeSummary(result)), nil
-
 	case ToolTeamWait:
 		request := WaitTeamArgs{}
 		if value, ok := args["team_id"].(string); ok {
@@ -4061,18 +3446,6 @@ func (b *Broker) nextAvailableTaskID(ctx context.Context, base string) string {
 	}
 }
 
-func isCurrentPlaceholder(value string) bool {
-	return strings.EqualFold(strings.TrimSpace(value), "current")
-}
-
-// isOptionalIdentityPlaceholder reports whether an optional identity argument
-// carries no usable value: the "current" keyword and the placeholder text a
-// model copies out of an empty tool result both mean "omit this id and let the
-// runtime generate or resolve it".
-func isOptionalIdentityPlaceholder(value string) bool {
-	return isCurrentPlaceholder(value) || isRenderedPlaceholderReference(value)
-}
-
 func (b *Broker) workspaceRoot() string {
 	if b == nil || b.TeamClaims == nil {
 		return ""
@@ -4080,65 +3453,8 @@ func (b *Broker) workspaceRoot() string {
 	return b.TeamClaims.Root()
 }
 
-func (b *Broker) ensureAutoStartTeammates(ctx context.Context, teamID string, request SpawnTeamArgs, autoStart bool) ([]SpawnTeammateSpec, error) {
-	specs := append([]SpawnTeammateSpec(nil), request.Teammates...)
-	if !autoStart || len(request.Tasks) == 0 || len(specs) > 0 {
-		return specs, nil
-	}
-	if b == nil || b.TeamStore == nil {
-		return specs, nil
-	}
-	existing, err := b.TeamStore.ListTeammates(ctx, strings.TrimSpace(teamID))
-	if err != nil {
-		return nil, err
-	}
-	if len(existing) > 0 {
-		return specs, nil
-	}
-	return synthesizeAutoStartTeammates(request.Tasks, request.MaxTeammates), nil
-}
-
-func synthesizeAutoStartTeammates(tasks []SpawnTaskSpec, maxTeammates int) []SpawnTeammateSpec {
-	seen := make(map[string]struct{}, len(tasks))
-	specs := make([]SpawnTeammateSpec, 0, len(tasks))
-	for _, task := range tasks {
-		assignee := strings.TrimSpace(task.Assignee)
-		if assignee == "" {
-			continue
-		}
-		key := strings.ToLower(assignee)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		specs = append(specs, SpawnTeammateSpec{
-			ID:   assignee,
-			Name: assignee,
-		})
-	}
-	if len(specs) > 0 {
-		return specs
-	}
-
-	count := len(tasks)
-	if maxTeammates > 0 && count > maxTeammates {
-		count = maxTeammates
-	}
-	if count <= 0 {
-		return nil
-	}
-	specs = make([]SpawnTeammateSpec, 0, count)
-	for index := 0; index < count; index++ {
-		specs = append(specs, SpawnTeammateSpec{
-			ID:   fmt.Sprintf("mate-%d", index+1),
-			Name: fmt.Sprintf("Teammate %d", index+1),
-		})
-	}
-	return specs
-}
-
 // spawnAgentMessageAliasKeys are the alternative keys callers use for the
-// subagent_spawn task prompt. subagent_spawn_batch and team_spawn name the same concept
+// subagent_spawn task prompt. subagent_spawn_batch and team run name the same concept
 // `goal`, so prompts written for those tools routinely send it to subagent_spawn;
 // silently ignoring it created a child session with an empty prompt, and the
 // child then correctly reported that no task was visible in its context.
@@ -4226,123 +3542,6 @@ func normalizeSpawnAgentToolArgs(args map[string]interface{}) (message string, a
 	return message, alias, nil
 }
 
-func (b *Broker) prepareSpawnTaskSpecs(specs []SpawnTaskSpec) ([]SpawnTaskSpec, error) {
-	if len(specs) == 0 {
-		return nil, nil
-	}
-	root := strings.TrimSpace(b.workspaceRoot())
-	resolved := make([]SpawnTaskSpec, len(specs))
-	copy(resolved, specs)
-	seenIDs := make(map[string]struct{}, len(resolved))
-	for _, spec := range resolved {
-		id := strings.TrimSpace(spec.ID)
-		if id == "" {
-			continue
-		}
-		if _, ok := seenIDs[id]; ok {
-			return nil, fmt.Errorf("duplicate team_spawn task id %q", id)
-		}
-		seenIDs[id] = struct{}{}
-	}
-	for index := range resolved {
-		if strings.TrimSpace(resolved[index].Goal) != "" || strings.TrimSpace(resolved[index].Title) != "" {
-			continue
-		}
-		return nil, fmt.Errorf("team_spawn task %d is missing goal: every task needs goal (or title) so the teammate receives its assignment; note that subagent_spawn uses message, while team_spawn tasks declare the assignment as goal", index+1)
-	}
-	if root == "" {
-		return resolved, nil
-	}
-	for index := range resolved {
-		normalizedReads, err := b.normalizeSpawnPaths(root, resolved[index], resolved[index].ReadPaths, true)
-		if err != nil {
-			return nil, err
-		}
-		normalizedWrites, err := b.normalizeSpawnPaths(root, resolved[index], resolved[index].WritePaths, false)
-		if err != nil {
-			return nil, err
-		}
-		resolved[index].ReadPaths = normalizedReads
-		resolved[index].WritePaths = normalizedWrites
-	}
-	return resolved, nil
-}
-
-func (b *Broker) normalizeSpawnPaths(root string, spec SpawnTaskSpec, paths []string, mustExist bool) ([]string, error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	normalized := make([]string, 0, len(paths))
-	for _, rawPath := range paths {
-		relativePath, absolutePath, err := resolveSpawnTaskPath(root, rawPath)
-		if err != nil {
-			return nil, fmt.Errorf("task %s path %q invalid: %w", spawnTaskLabel(spec), rawPath, err)
-		}
-		if mustExist {
-			info, statErr := os.Stat(absolutePath)
-			if statErr != nil {
-				return nil, fmt.Errorf("task %s read_path %q not found under workspace root %s", spawnTaskLabel(spec), rawPath, root)
-			}
-			if !info.IsDir() && strings.HasSuffix(normalizeSpawnPathSeparators(strings.TrimSpace(rawPath)), "/") {
-				return nil, fmt.Errorf("task %s read_path %q expected directory under workspace root %s", spawnTaskLabel(spec), rawPath, root)
-			}
-		}
-		normalized = append(normalized, relativePath)
-	}
-	return normalized, nil
-}
-
-// normalizeSpawnPathSeparators accepts Windows-style separators on every host:
-// spawn specs routinely carry `.\docs\aicli` even when the runtime runs on
-// Linux, where literal backslashes would be treated as file-name characters and
-// every such read_path would fail as "not found".
-func normalizeSpawnPathSeparators(path string) string {
-	if !strings.Contains(path, `\`) {
-		return path
-	}
-	return strings.ReplaceAll(path, `\`, "/")
-}
-
-func resolveSpawnTaskPath(root string, rawPath string) (string, string, error) {
-	root = strings.TrimSpace(root)
-	rawPath = normalizeSpawnPathSeparators(strings.TrimSpace(rawPath))
-	if rawPath == "" {
-		return "", "", fmt.Errorf("path is empty")
-	}
-	if root == "" {
-		return filepath.ToSlash(filepath.Clean(rawPath)), filepath.Clean(rawPath), nil
-	}
-
-	absolutePath := rawPath
-	if !filepath.IsAbs(absolutePath) {
-		absolutePath = filepath.Join(root, rawPath)
-	}
-	absolutePath = filepath.Clean(absolutePath)
-	root = filepath.Clean(root)
-
-	relativePath, err := filepath.Rel(root, absolutePath)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve relative path: %w", err)
-	}
-	if relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("path escapes workspace root")
-	}
-	return filepath.ToSlash(filepath.Clean(relativePath)), absolutePath, nil
-}
-
-func spawnTaskLabel(spec SpawnTaskSpec) string {
-	if title := strings.TrimSpace(spec.Title); title != "" {
-		return title
-	}
-	if id := strings.TrimSpace(spec.ID); id != "" {
-		return id
-	}
-	if goal := strings.TrimSpace(spec.Goal); goal != "" {
-		return goal
-	}
-	return "unnamed task"
-}
-
 // classifyWriteStdinError maps the background package's interactive sentinels
 // onto an actionable content result instead of a hard tool failure
 // (2026-10-11).
@@ -4371,7 +3570,7 @@ func classifyWriteStdinError(err error) (code, nextAction string, actionable boo
 // 本函数此前是第二份逐字复制的 switch（~100 行），任何一次改名都要在两处同步，
 // 正是"多入口"要消灭的形态；现在只做转发。
 //
-// 旧拼写（task_output / spawn_agent / spawn_team / enter_plan_mode …）仍然
+// 旧拼写（task_output / spawn_agent / wait_team / enter_plan_mode …）仍然
 // 可调用，但它们**只存在于这一张表里**，不再作为独立名字出现在常量、
 // taxonomy、能力表或测试清单中。
 func normalizeToolName(name string) string {
@@ -4548,7 +3747,7 @@ func coerceObjectArray(value interface{}, field string) ([]map[string]interface{
 func (b *Broker) resolveTeamScope(ctx context.Context, sessionID, explicitTeamID string) (teamID string, agentID string, taskID string, err error) {
 	runMeta, ok := team.GetRunMeta(ctx)
 	if !ok || runMeta == nil || runMeta.Team == nil || strings.TrimSpace(runMeta.Team.TeamID) == "" {
-		return "", "", "", fmt.Errorf("team tools require an active team run; call team_spawn first from the lead chat or continue within an active team task")
+		return "", "", "", fmt.Errorf("team tools require an active team run; create and start a Team Run first (team_run_create/team_run_start) from the lead chat or continue within an active team task")
 	}
 	teamID = strings.TrimSpace(explicitTeamID)
 	runTeamID := strings.TrimSpace(runMeta.Team.TeamID)
@@ -5034,7 +4233,7 @@ func normalizeSpawnAgentCompletionRequirement(raw string) (string, error) {
 	case string(agentdef.CompletionNone):
 		return string(agentdef.CompletionNone), nil
 	case string(agentdef.CompletionCompleteTask), "complete-task", "completetask":
-		return "", runtimeerrors.Newf(runtimeerrors.ErrValidationFailed, "subagent_spawn completion_requirement %q is not supported: ordinary child sessions have no Team task identity; use team_spawn or a Team assignment for complete_task workers", trimmed)
+		return "", runtimeerrors.Newf(runtimeerrors.ErrValidationFailed, "subagent_spawn completion_requirement %q is not supported: ordinary child sessions have no Team task identity; use team_run_create/team_run_start or a Team assignment for complete_task workers", trimmed)
 	default:
 		return "", runtimeerrors.Newf(runtimeerrors.ErrValidationFailed, "invalid subagent_spawn completion_requirement %q: ordinary child sessions only support none", trimmed)
 	}
@@ -5377,7 +4576,7 @@ func (b *Broker) rejectTeamTeammateAgentRefs(ctx context.Context, parentSessionI
 		if teammate == nil {
 			continue
 		}
-		return fmt.Errorf("%s is a subagent_spawn child-session tool, but %q is a team_spawn teammate id in team %q; use subagent_spawn child session ids/paths with this tool, or call team_wait with team_id %q for team_spawn progress", toolName, ref, strings.TrimSpace(teammate.TeamID), strings.TrimSpace(teammate.TeamID))
+		return fmt.Errorf("%s is a subagent_spawn child-session tool, but %q is a Team Run teammate id in team %q; use subagent_spawn child session ids/paths with this tool, or call team_wait with team_id %q for Team Run progress", toolName, ref, strings.TrimSpace(teammate.TeamID), strings.TrimSpace(teammate.TeamID))
 	}
 	return nil
 }

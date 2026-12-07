@@ -34,7 +34,7 @@ const (
 // nil when no durable store is configured, in which case there is nothing to
 // audit against and the guest keeps working without periodic convergence.
 func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
-	if h == nil {
+	if h == nil || h.supervisionRuntimeClosed.Load() {
 		return nil
 	}
 	store := h.getAgentControlAgentStore()
@@ -48,6 +48,7 @@ func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
 		h.agentControlReconcilerStop()
 		h.agentControlReconcilerStop = nil
 	}
+	h.agentControlReconcilerDone = nil
 	h.agentControlReconciler = nil
 	h.agentControlReconcilerStore = nil
 	if store == nil {
@@ -128,11 +129,39 @@ func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
 		Interval: interval,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	h.agentControlReconciler = reconciler
 	h.agentControlReconcilerStore = store
 	h.agentControlReconcilerStop = cancel
-	go reconciler.RunLoop(ctx)
+	h.agentControlReconcilerDone = done
+	go func() {
+		defer close(done)
+		reconciler.RunLoop(ctx)
+	}()
 	return reconciler
+}
+
+// stopAgentControlReconciler cancels and waits for the periodic reconcile
+// loop. Shutdown must use this before the agent/batch/supervision stores are
+// closed: the sweep can enqueue durable wake edges and read all three stores.
+func (h *Handler) stopAgentControlReconciler() {
+	if h == nil {
+		return
+	}
+	h.agentControlReconcileMu.Lock()
+	cancel := h.agentControlReconcilerStop
+	done := h.agentControlReconcilerDone
+	h.agentControlReconcilerStop = nil
+	h.agentControlReconcilerDone = nil
+	h.agentControlReconciler = nil
+	h.agentControlReconcilerStore = nil
+	h.agentControlReconcileMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 // reclaimAgentControlAgentQuota is the API-side half of the periodic reclaim

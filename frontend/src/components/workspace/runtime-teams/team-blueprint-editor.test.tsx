@@ -12,6 +12,7 @@ import { TeamBlueprintEditor } from "./team-blueprint-editor";
 import type { TeamBlueprintEditorProps } from "./team-blueprint-editor";
 import {
   createTeamBlueprintDraft,
+  isLegacyTeamBlueprintConfig,
   normalizeTeamBlueprintConfig,
   type TeamBlueprintConfig,
 } from "./team-blueprint-editor-state";
@@ -110,6 +111,37 @@ describe("Team Blueprint editor state", () => {
     expect(validConfig.policy).toEqual({
       quality: { test_required_when_applicable: true },
     });
+  });
+
+  it("maps a legacy pre-v1 config onto an editable v1 draft instead of a blank form", () => {
+    const legacy = {
+      max_teammates: 3,
+      members: [
+        { id: "w1", role: "writer", session_id: "session_x", state: "idle" },
+        { id: "w2", role: "reviewer", session_id: "session_y", state: "idle" },
+      ],
+      tasks: [{ id: "t1", title: "Write file", goal: "Create the report file." }],
+    };
+
+    expect(isLegacyTeamBlueprintConfig(legacy)).toBe(true);
+
+    const draft = createTeamBlueprintDraft(
+      legacy as unknown as Partial<TeamBlueprintConfig>,
+      { fallbackName: "dispatch-def" },
+    );
+    expect(draft.schema_version).toBe(1);
+    expect(draft.name).toBe("dispatch-def");
+    expect(draft.blueprint_key).toBe("dispatch-def");
+    expect(draft.goal_template).toBe("Create the report file.");
+    expect(draft.members.map((member) => member.display_name)).toStrictEqual([
+      "writer",
+      "reviewer",
+    ]);
+    expect(draft.members.every((member) => member.enabled)).toBe(true);
+    expect(draft.limits.max_teammates).toBe(3);
+
+    // A v1 config must not be treated as legacy.
+    expect(isLegacyTeamBlueprintConfig(validConfig)).toBe(false);
   });
 
   it("normalizes editable text without changing the contract or unpinned versions", () => {
@@ -222,9 +254,11 @@ describe("Team Blueprint editor state", () => {
 describe("TeamBlueprintEditor", () => {
   let container: HTMLDivElement;
   let root: Root;
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 
   beforeEach(() => {
     (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -232,6 +266,7 @@ describe("TeamBlueprintEditor", () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     container.remove();
     document.body.innerHTML = "";
     delete (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT;
@@ -278,6 +313,70 @@ describe("TeamBlueprintEditor", () => {
     );
   });
 
+  it("offers only compatible bindings and opens quick-create with the slot capacity", () => {
+    const props = editorProps({
+      memberBindings: [
+        {
+          id: "binding-compatible",
+          profile_key: "backend-engineer",
+          user_id: "engineer-1",
+          display_name: "Engineer 1",
+          capacity: 2,
+          enabled: true,
+        },
+        {
+          id: "binding-small",
+          profile_key: "backend-engineer",
+          user_id: "engineer-2",
+          capacity: 1,
+          enabled: true,
+        },
+        {
+          id: "binding-other-profile",
+          profile_key: "designer",
+          user_id: "designer-1",
+          capacity: 4,
+          enabled: true,
+        },
+      ],
+      onCreateMemberBinding: vi.fn(),
+    });
+    renderEditor(props);
+
+    const bindingSelect = container.querySelector<HTMLButtonElement>(
+      "#team-blueprint-member-0-binding-id",
+    );
+    expect(bindingSelect).not.toBeNull();
+    act(() => bindingSelect?.click());
+    expect(
+      Array.from(document.querySelectorAll('[role="option"]')).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual([
+      "panels.teamsPanels.blueprints.fields.unassignedMember",
+      "Engineer 1 · engineer-1",
+    ]);
+
+    const createButton = Array.from(container.querySelectorAll("button")).find(
+      (button) =>
+        button.textContent?.includes(
+          "panels.teamsPanels.memberBindings.createForRole",
+        ),
+    );
+    expect(createButton).toBeDefined();
+    act(() => createButton?.click());
+
+    const quickCreateDialog = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="panels.teamsPanels.memberBindings.dialogTitle"]',
+    );
+    expect(quickCreateDialog).not.toBeNull();
+    expect(
+      quickCreateDialog?.querySelector<HTMLInputElement>(
+        "#team-member-binding-capacity",
+      )?.value,
+    ).toBe("2");
+  });
+
   it("surfaces server findings with path, code, message, severity, and a field link", () => {
     renderEditor(
       editorProps({
@@ -288,12 +387,27 @@ describe("TeamBlueprintEditor", () => {
             message: "Referenced Profile version is not published",
             severity: "warning",
           },
+          {
+            path: "members[1].profile_ref.profile_key",
+            code: "unmapped_server_code",
+            message: "Unmapped server message",
+            severity: "error",
+          },
         ],
       }),
     );
-    expect(container.textContent).toContain("profile_version_unpublished");
-    expect(container.textContent).toContain("Referenced Profile version is not published");
-    expect(container.textContent).toContain("warning");
+    // 已知 code 走本地化文案，未映射的 code 保留服务端原文（不静默丢信息）。
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.blueprints.validation.finding.profile_version_unpublished",
+    );
+    expect(container.textContent).toContain("Unmapped server message");
+    // severity 徽标不再直出英文枚举值。
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.blueprints.validation.severityWarning",
+    );
+    expect(container.textContent).toContain(
+      "panels.teamsPanels.blueprints.validation.severityError",
+    );
     expect(
       container.querySelector('a[href="#team-blueprint-member-0-profile-version"]'),
     ).not.toBeNull();

@@ -12,12 +12,11 @@ export function WorkspacePage() {
   const {
     runtimeClient,
     handleResetRuntimeClientIdentity,
-    handleRefreshRuntimeTeams,
-    runtimeTeamSummaries,
-    runtimeTeams,
-    runtimeTeamsError,
-    runtimeTeamsLoading,
-    runtimeTeamsRefreshing,
+    handleRefreshRuntimeRuns,
+    runtimeRuns,
+    runtimeRunsError,
+    runtimeRunsLoading,
+    runtimeRunsRefreshing,
     handleRefreshRuntimeSessions,
     runtimeSessions,
     runtimeSessionsError,
@@ -133,11 +132,10 @@ export function WorkspacePage() {
   const shell = (
     <WorkspaceShell
       threads={threads}
-      runtimeTeams={runtimeTeams}
-      runtimeTeamsError={runtimeTeamsError}
-      runtimeTeamsLoading={runtimeTeamsLoading}
-      runtimeTeamsRefreshing={runtimeTeamsRefreshing}
-      runtimeTeamSummaries={runtimeTeamSummaries}
+      runtimeRuns={runtimeRuns}
+      runtimeRunsError={runtimeRunsError}
+      runtimeRunsLoading={runtimeRunsLoading}
+      runtimeRunsRefreshing={runtimeRunsRefreshing}
       runtimeSessionsError={runtimeSessionsError}
       runtimeSessions={runtimeSessions}
       runtimeSessionsLoading={runtimeSessionsLoading}
@@ -199,7 +197,7 @@ export function WorkspacePage() {
       onReasoningEffortChange={setReasoningEffort}
       onSelectArtifact={handleSelectArtifact}
       onSelectThread={handleSelectThreadWithTrajectoryReset}
-      onRefreshRuntimeTeams={handleRefreshRuntimeTeams}
+      onRefreshRuntimeRuns={handleRefreshRuntimeRuns}
       onRefreshRuntimeSessions={handleRefreshRuntimeSessions}
       onResetRuntimeClientIdentity={handleResetRuntimeClientIdentity}
       onStopResponding={handleStopResponding}

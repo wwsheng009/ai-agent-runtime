@@ -695,6 +695,12 @@ export const enWorkspaceBase = {
       skillsLoading: "Loading skill catalog…",
       skillsEmpty: "No skills match; keep typing to narrow down",
       skillsError: "Skill catalog unavailable",
+      teams: "Teams",
+      teamsLoading: "Loading published teams…",
+      teamsEmpty: "No published teams match",
+      teamsError: "Team directory unavailable",
+      selectedTeam: "Using team: {{key}}",
+      clearTeam: "Clear selected team",
     },
   },
 } satisfies DeepStringShape<typeof zhWorkspaceBase>;

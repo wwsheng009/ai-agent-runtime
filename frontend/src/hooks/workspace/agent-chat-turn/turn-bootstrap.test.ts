@@ -11,6 +11,7 @@ import type { Thread } from "@/data/mock";
 import { prepareAgentChatTurn } from "@/hooks/workspace/agent-chat-turn/turn-bootstrap";
 import type { TrajectoryStore } from "@/hooks/workspace/use-trajectory-snapshot";
 import { NEW_THREAD_ID } from "@/hooks/workspace/use-workspace-thread-selection";
+import type { RuntimeTeamReference } from "@/types/runtime";
 
 function makeThread(): Thread {
   return {
@@ -38,6 +39,7 @@ function prepare(
     permissionMode?: string;
     permissionModeConfirm?: boolean;
     workspacePath?: string;
+    teamRef?: RuntimeTeamReference;
   } = {},
 ) {
   return prepareAgentChatTurn({
@@ -53,6 +55,7 @@ function prepare(
     profile: overrides.profile,
     permissionMode: overrides.permissionMode,
     permissionModeConfirm: overrides.permissionModeConfirm,
+    teamRef: overrides.teamRef,
   });
 }
 
@@ -124,6 +127,18 @@ describe("prepareAgentChatTurn / expose_skills 映射", () => {
     expect("profile" in requestPayload).toBe(false);
     expect("permission_mode" in requestPayload).toBe(false);
     expect("permission_mode_confirm" in requestPayload).toBe(false);
+  });
+
+  it("透传已选择的已发布 Team Blueprint identity", () => {
+    const teamRef = {
+      definition_id: "definition-review",
+      blueprint_key: "review-team",
+      version: 3,
+    } satisfies RuntimeTeamReference;
+    const { requestPayload } = prepare(undefined, { teamRef });
+
+    expect(requestPayload.team_ref).toEqual(teamRef);
+    expect(JSON.parse(JSON.stringify(requestPayload)).team_ref).toEqual(teamRef);
   });
 
   it("新会话首轮使用选中的工作区路径，已有会话不接受工作区覆盖", () => {

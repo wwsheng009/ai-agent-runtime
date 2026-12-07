@@ -382,7 +382,10 @@ func chatSupervisionDeliverWake(ctx context.Context, session *ChatSession, req c
 			// team scope：父会话仍是本会话（team lead），团队只作为 root scope。
 			teamID = scope
 		}
-		err := consumer.MaybeWakeParent(ctx, parentSessionID, teamID, scope)
+		// Manual delivery is a non-event caller, but it still goes through the
+		// lifecycle-owned dispatcher so it cannot overlap an event-path attempt
+		// for the same parent and so team scopes keep their target identity.
+		err := session.LocalRuntimeHost.requestSupervisedWakeDrainAndWaitForTeam(ctx, scope, parentSessionID, teamID)
 		switch {
 		case err == nil:
 			delivered = append(delivered, scope)

@@ -40,6 +40,16 @@ func ResultsConsumptionRetryWakeReason(turnID string, identity ...string) string
 	return reason
 }
 
+// IsSettlementWakeReason reports whether a wake is derived from durable
+// obligation state rather than a one-shot event. Settlement wakes are
+// level-triggered: re-deriving one after a consumption is the recovery path, so
+// the delivered-notify-key ledger must not tombstone them. Duplicate turns are
+// prevented by the settlement claim (settlement_already_submitted), not by the
+// key.
+func IsSettlementWakeReason(reason string) bool {
+	return strings.EqualFold(strings.TrimSpace(reason), WakeReasonObligationSettled)
+}
+
 // IsResultsConsumptionRetryWake reports whether reason names the marker-only
 // repair path.
 func IsResultsConsumptionRetryWake(reason string) bool {

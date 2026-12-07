@@ -1,6 +1,7 @@
 import {
   ArchiveIcon,
   LoaderCircleIcon,
+  PlusIcon,
   RefreshCcwIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,8 +16,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RuntimeTeamPlan, RuntimeTeamPlanRevision } from "@/types/runtime";
+import { subscribeRuntimeTeamPlansChanged } from "@/lib/runtime-team-plans-sync";
 import { cn } from "@/lib/utils";
 
+import { TeamPlanCompileDialog } from "./team-plan-compile-dialog";
 import {
   PlanDetailsView,
   type TeamPlanDetails,
@@ -45,7 +48,14 @@ function planStatusLabel(
   return status;
 }
 
-export function TeamPlansPanel({ className }: { className?: string }) {
+export function TeamPlansPanel({
+  className,
+  onCreateRunFromPlan,
+}: {
+  className?: string;
+  /** 跨面板导流：交给上层跳转到「运行」并预绑定该计划。 */
+  onCreateRunFromPlan?: (planId: string, revision: number | null) => void;
+}) {
   const { t } = useTranslation("workspace");
   const [plans, setPlans] = useState<RuntimeTeamPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
@@ -59,6 +69,7 @@ export function TeamPlansPanel({ className }: { className?: string }) {
   const [isLoadingRevision, setIsLoadingRevision] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revisionError, setRevisionError] = useState<string | null>(null);
+  const [isCompileOpen, setIsCompileOpen] = useState(false);
   const selectedPlanIdRef = useRef<string | null>(null);
   const catalogSequence = useRef(0);
   const detailsSequence = useRef(0);
@@ -103,6 +114,13 @@ export function TeamPlansPanel({ className }: { className?: string }) {
   useEffect(() => {
     void refreshCatalog();
   }, [refreshCatalog]);
+
+  // 从模板面板编译出来的计划不会经过本面板的 onCompiled，
+  // 需要靠广播事件补一次目录刷新。
+  useEffect(
+    () => subscribeRuntimeTeamPlansChanged(() => void refreshCatalog()),
+    [refreshCatalog],
+  );
 
   useEffect(
     () => () => {
@@ -268,24 +286,46 @@ export function TeamPlansPanel({ className }: { className?: string }) {
             {t("panels.teamsPanels.plans.description")}
           </p>
         </div>
-        <Button
-          aria-label={t("panels.teamsPanels.plans.refresh")}
-          className="min-h-11 min-w-11"
-          disabled={isRefreshing}
-          size="sm"
-          variant="ghost"
-          onClick={() => void refreshCatalog()}
-        >
-          <RefreshCcwIcon
-            aria-hidden="true"
-            className={cn(isRefreshing && "animate-spin")}
-            size={14}
-          />
-          <span className="sr-only sm:not-sr-only">
-            {t("panels.teamsPanels.plans.refresh")}
-          </span>
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            className="min-h-11"
+            size="sm"
+            variant="ghost"
+            onClick={() => setIsCompileOpen(true)}
+          >
+            <PlusIcon aria-hidden="true" size={14} />
+            {t("panels.teamsPanels.plans.compileOpen")}
+          </Button>
+          <Button
+            aria-label={t("panels.teamsPanels.plans.refresh")}
+            className="min-h-11 min-w-11"
+            disabled={isRefreshing}
+            size="sm"
+            variant="ghost"
+            onClick={() => void refreshCatalog()}
+          >
+            <RefreshCcwIcon
+              aria-hidden="true"
+              className={cn(isRefreshing && "animate-spin")}
+              size={14}
+            />
+            <span className="sr-only sm:not-sr-only">
+              {t("panels.teamsPanels.plans.refresh")}
+            </span>
+          </Button>
+        </div>
       </div>
+
+      {isCompileOpen ? (
+        <TeamPlanCompileDialog
+          onClose={() => setIsCompileOpen(false)}
+          onCompiled={(planId) => {
+            setIsCompileOpen(false);
+            setSelectedPlanId(planId);
+            void refreshCatalog();
+          }}
+        />
+      ) : null}
 
       {error ? (
         <div
@@ -309,9 +349,17 @@ export function TeamPlansPanel({ className }: { className?: string }) {
               {t("panels.teamsPanels.plans.loading")}
             </p>
           ) : plans.length === 0 && !error ? (
-            <p className="rounded-card border border-dashed border-border px-3 py-3 text-xs leading-5 text-muted-foreground">
-              {t("panels.teamsPanels.plans.empty")}
-            </p>
+            <div className="rounded-card border border-dashed border-border px-3 py-3 text-xs leading-5 text-muted-foreground">
+              <p>{t("panels.teamsPanels.plans.empty")}</p>
+              <button
+                className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-control border border-accent-teal/35 bg-accent-teal/10 px-2.5 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent-teal/20"
+                type="button"
+                onClick={() => setIsCompileOpen(true)}
+              >
+                <PlusIcon aria-hidden="true" size={13} />
+                {t("panels.teamsPanels.plans.emptyAction")}
+              </button>
+            </div>
           ) : (
             <div className="space-y-1.5">
               {plans.map((plan) => (
@@ -375,6 +423,12 @@ export function TeamPlansPanel({ className }: { className?: string }) {
               graph={graph}
               isLoadingRevision={isLoadingRevision}
               onClear={clearSelection}
+              onCreateRun={
+                onCreateRunFromPlan
+                  ? (plan, revision) =>
+                      onCreateRunFromPlan(plan.id, revision)
+                  : undefined
+              }
               onInspectRevision={(revision) => void inspectRevision(revision)}
               revisionError={revisionError}
               selectedRevision={selectedRevision}

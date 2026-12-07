@@ -10,14 +10,13 @@ import (
 
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
 // TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake is the API-side
 // recovery boundary: the sweep schedules a wake for a settled orphan but
 // retains its suspension until the parent run-end path confirms execution.
 func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
-	handler, store := newAPISupervisionBudgetTestHandler(t, "api-parked-sweep")
+	handler, _ := newAPISupervisionBudgetTestHandler(t, "api-parked-sweep")
 	batches := newAPISupervisionBatchStore(t)
 	handler.SetSubagentBatchStore(batches)
 	ctx := context.Background()
@@ -93,19 +92,18 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, liveOK, "a still-running obligation keeps its record")
 
-	wakes, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		UnclaimedOnly:         true,
-	})
+	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	state, found, err := projection.GetParkedTurnState(ctx, sessionID, "turn_orphan")
 	require.NoError(t, err)
-	settled := false
-	for _, wake := range wakes {
-		if wake.WakeReason == supervision.WakeReasonObligationSettled {
-			settled = true
-		}
-	}
-	require.True(t, settled, "the sweep must leave a durable settlement wake")
+	require.True(t, found)
+	require.Contains(t,
+		[]subagentbatch.ParkedTurnState{
+			subagentbatch.ParkedTurnStateWakeReady,
+			subagentbatch.ParkedTurnStateConsumed,
+		},
+		state.State,
+		"the sweep must leave the settlement armed")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -113,7 +111,7 @@ func TestSweepSettledParkedTurnsRetainsOrphanAndSchedulesWake(t *testing.T) {
 }
 
 func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
-	handler, store := newAPISupervisionBudgetTestHandler(t, "api-parked-sweep-unconsumed")
+	handler, _ := newAPISupervisionBudgetTestHandler(t, "api-parked-sweep-unconsumed")
 	batches := newAPISupervisionBatchStore(t)
 	handler.SetSubagentBatchStore(batches)
 	ctx := context.Background()
@@ -152,19 +150,18 @@ func TestSweepSettledParkedTurnsKeepsUnconsumedChildResults(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, record.ResultsConsumed)
 
-	wakes, err := store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		UnclaimedOnly:         true,
-	})
+	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	state, found, err := projection.GetParkedTurnState(ctx, sessionID, "turn_unconsumed")
 	require.NoError(t, err)
-	settled := false
-	for _, wake := range wakes {
-		if wake.WakeReason == supervision.WakeReasonObligationSettled {
-			settled = true
-		}
-	}
-	require.True(t, settled, "the unconsumed record must leave a retry wake")
+	require.True(t, found)
+	require.Contains(t,
+		[]subagentbatch.ParkedTurnState{
+			subagentbatch.ParkedTurnStateWakeReady,
+			subagentbatch.ParkedTurnStateConsumed,
+		},
+		state.State,
+		"the unconsumed record must stay armed for retry")
 }
 
 func markParkedResultsConsumedForTest(

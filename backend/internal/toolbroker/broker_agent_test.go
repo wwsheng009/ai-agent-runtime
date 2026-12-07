@@ -488,7 +488,7 @@ func TestBroker_Execute_SpawnAgentRejectsCompleteTaskCompletionRequirement(t *te
 				"message": "finish with outcome",
 				key:       "Complete-Task",
 			})
-			if err == nil || !strings.Contains(err.Error(), "use team_spawn") {
+			if err == nil || !strings.Contains(err.Error(), "use team_run_create/team_run_start") {
 				t.Fatalf("expected actionable complete_task rejection, got %v", err)
 			}
 			if controller.lastParent != "" {
@@ -860,7 +860,7 @@ func TestNormalizeOrdinarySpawnAgentArgsRejectsCompleteTask(t *testing.T) {
 		Message:               "inspect",
 		CompletionRequirement: "complete_task",
 	})
-	if err == nil || !strings.Contains(err.Error(), "use team_spawn") {
+	if err == nil || !strings.Contains(err.Error(), "use team_run_create/team_run_start") {
 		t.Fatalf("expected complete_task rejection, got %v", err)
 	}
 	got, err := NormalizeOrdinarySpawnAgentArgs(SpawnAgentArgs{
@@ -901,7 +901,7 @@ func TestNormalizeOrdinarySpawnAgentArgsRejectsCompleteTaskAgentdef(t *testing.T
 		Message:   "inspect",
 		AgentType: "worker-complete",
 	})
-	if err == nil || !strings.Contains(err.Error(), "use team_spawn") {
+	if err == nil || !strings.Contains(err.Error(), "use team_run_create/team_run_start") {
 		t.Fatalf("expected agentdef complete_task rejection, got %v", err)
 	}
 }
@@ -1424,7 +1424,7 @@ func TestBroker_Execute_AgentToolsRejectTeamTeammateIDs(t *testing.T) {
 	_, _, err = broker.Execute(ctx, "parent-session", ToolSubagentWait, map[string]interface{}{
 		"id": "member-1",
 	})
-	if err == nil || !strings.Contains(err.Error(), "team_spawn teammate id") {
+	if err == nil || !strings.Contains(err.Error(), "Team Run teammate id") {
 		t.Fatalf("expected subagent_wait teammate id error, got %v", err)
 	}
 	if controller.lastWait.ID != "" {
@@ -1434,7 +1434,7 @@ func TestBroker_Execute_AgentToolsRejectTeamTeammateIDs(t *testing.T) {
 	_, _, err = broker.Execute(ctx, "parent-session", ToolSubagentEvents, map[string]interface{}{
 		"id": "member-1",
 	})
-	if err == nil || !strings.Contains(err.Error(), "team_spawn teammate id") {
+	if err == nil || !strings.Contains(err.Error(), "Team Run teammate id") {
 		t.Fatalf("expected subagent_events teammate id error, got %v", err)
 	}
 	if controller.lastRead.ID != "" {
@@ -1446,7 +1446,7 @@ func TestBroker_Execute_AgentToolsRejectTeamTeammateIDs(t *testing.T) {
 		"request_id": "approval-1",
 		"allow":      true,
 	})
-	if err == nil || !strings.Contains(err.Error(), "team_spawn teammate id") {
+	if err == nil || !strings.Contains(err.Error(), "Team Run teammate id") {
 		t.Fatalf("expected subagent_approve teammate id error, got %v", err)
 	}
 	if controller.lastApprove.ID != "" {
@@ -1456,7 +1456,7 @@ func TestBroker_Execute_AgentToolsRejectTeamTeammateIDs(t *testing.T) {
 	_, _, err = broker.Execute(ctx, "parent-session", ToolSubagentApplyWorktree, map[string]interface{}{
 		"id": "member-1",
 	})
-	if err == nil || !strings.Contains(err.Error(), "team_spawn teammate id") {
+	if err == nil || !strings.Contains(err.Error(), "Team Run teammate id") {
 		t.Fatalf("expected subagent_apply_worktree teammate id error, got %v", err)
 	}
 	if controller.lastApply.ID != "" || controller.lastApply.SessionID != "" {
@@ -1466,7 +1466,7 @@ func TestBroker_Execute_AgentToolsRejectTeamTeammateIDs(t *testing.T) {
 	_, _, err = broker.Execute(ctx, "parent-session", ToolSubagentDiscardWorktree, map[string]interface{}{
 		"id": "member-1",
 	})
-	if err == nil || !strings.Contains(err.Error(), "team_spawn teammate id") {
+	if err == nil || !strings.Contains(err.Error(), "Team Run teammate id") {
 		t.Fatalf("expected subagent_discard_worktree teammate id error, got %v", err)
 	}
 	if controller.lastDiscard.ID != "" || controller.lastDiscard.SessionID != "" {

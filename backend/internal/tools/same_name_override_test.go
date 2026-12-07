@@ -36,7 +36,7 @@ func (m *shadowProbeManager) serverName() string {
 	return m.mcpName
 }
 
-func (m *shadowProbeManager) LoadConfig(string) error    { return nil }
+func (m *shadowProbeManager) LoadConfig(string) error     { return nil }
 func (m *shadowProbeManager) Start(context.Context) error { return nil }
 func (m *shadowProbeManager) Stop() error                 { return nil }
 func (m *shadowProbeManager) SetMCPEnabled(string, bool) error {
@@ -105,9 +105,9 @@ func (m *shadowProbeManager) CallTool(_ context.Context, _ string, toolName stri
 // that the MCP server owns is dispatched to that server — matching what the
 // listing said.
 //
-// Note: with a REMOTE-scoped server such a name is now refused at load time by
-// validateRemoteToolNameCollision, so this test uses a local-scoped server to
-// exercise the dispatch path itself.
+// Remote-scoped collisions are covered separately by the client-side
+// qualification tests; this test uses a local-scoped server to exercise the
+// existing same-name dispatch path itself.
 func TestSameNameSurfaceAndExecutionAgree(t *testing.T) {
 	for _, name := range []string{"write", "shell"} {
 		t.Run(name, func(t *testing.T) {

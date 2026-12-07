@@ -7,12 +7,16 @@ import {
 } from "@/lib/runtime-api";
 
 import { RunPromptPreview } from "./runtime-team-prompt-preview";
+import { RuntimeTeamRunLineage } from "./runtime-team-run-lineage";
 import { RuntimeTeamRunAttemptsPanel } from "./runtime-team-run-attempts-panel";
 import { RuntimeTeamRunArtifactsPanel } from "./runtime-team-run-artifacts-panel";
 import { RuntimeTeamRunBudgetPanel } from "./runtime-team-run-budget-panel";
+import { RuntimeTeamRunExecutionPanel } from "./runtime-team-run-execution-panel";
 import { RuntimeTeamRunGatesPanel } from "./runtime-team-run-gates-panel";
 import { RuntimeTeamRunPlanPanel } from "./runtime-team-run-plan-panel";
 import { RuntimeTeamRunTimeline } from "./runtime-team-run-timeline";
+import { TeamDisclosure } from "./team-disclosure";
+import { useRuntimeTeamStatusLabels } from "./use-runtime-team-status-labels";
 import { TeamRunControls } from "./team-run-controls";
 import {
   RunActionBar,
@@ -25,20 +29,33 @@ import { useRuntimeTeamRunMonitor } from "./use-runtime-team-run-monitor";
 
 type RuntimeTeamRunMonitorProps = {
   capabilities: RuntimeTeamProductCapabilities;
-  onOpenLegacyTeam: (teamId: string) => void;
   onRunUpdated: (run: RuntimeTeamRun) => void;
   onSelectRun: (runId: string) => void;
   run: RuntimeTeamRun;
 };
 
+/**
+ * 运行是否需要用户立刻关注（失败/取消/总结失败）。
+ * 只用于决定默认展开哪些诊断面板，不改变任何状态判定。
+ */
+function runNeedsAttention(run: RuntimeTeamRun): boolean {
+  const status = run.status.trim().toLowerCase();
+  return (
+    status === "failed" ||
+    status === "canceled" ||
+    status === "cancelled" ||
+    run.summary_state === "failed"
+  );
+}
+
 export function RuntimeTeamRunMonitor({
   capabilities,
-  onOpenLegacyTeam,
   onRunUpdated,
   onSelectRun,
   run,
 }: RuntimeTeamRunMonitorProps) {
   const { t } = useTranslation("workspace");
+  const { labelPhase } = useRuntimeTeamStatusLabels();
   const {
     applyRunUpdate,
     canStart,
@@ -68,6 +85,7 @@ export function RuntimeTeamRunMonitor({
 
   return (
     <section className="rounded-panel border border-border bg-surface-solid p-3">
+      <RuntimeTeamRunLineage run={observedRun} />
       <div className="flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <div className="app-text-10 uppercase tracking-[0.16em] text-muted-foreground">
@@ -82,10 +100,27 @@ export function RuntimeTeamRunMonitor({
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge>{statusLabel}</Badge>
-          <Badge>{observedRun.phase}</Badge>
+          <Badge>{labelPhase(observedRun.phase)}</Badge>
           <Badge>{summaryLabel}</Badge>
         </div>
       </div>
+
+      {runNeedsAttention(observedRun) ? (
+        <div
+          role="alert"
+          className="mt-3 rounded-card border border-accent-red/25 bg-accent-red/8 px-3 py-2 text-sm leading-6 text-muted-foreground"
+        >
+          <p className="font-medium text-foreground">
+            {t("panels.teamsPanels.runs.attentionTitle", {
+              status: statusLabel,
+              phase: labelPhase(observedRun.phase),
+            })}
+          </p>
+          <p className="mt-1 text-xs leading-5">
+            {t("panels.teamsPanels.runs.attentionHint")}
+          </p>
+        </div>
+      ) : null}
 
       <RunActionBar
         canStart={canStart}
@@ -93,8 +128,6 @@ export function RuntimeTeamRunMonitor({
         isDraftRun={isDraftRun}
         isRefreshing={isRefreshing}
         isStarting={isStarting}
-        legacyTeamId={observedRun.legacy_team_id}
-        onOpenLegacyTeam={onOpenLegacyTeam}
         onRefresh={() => void observeRun()}
         onStart={() => void handleStart()}
         preflight={preflight}
@@ -133,7 +166,7 @@ export function RuntimeTeamRunMonitor({
       <dl className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <RunFact
           label={t("panels.teamsPanels.runs.phase")}
-          value={observedRun.phase}
+          value={labelPhase(observedRun.phase)}
         />
         <RunFact
           label={t("panels.teamsPanels.runs.version")}
@@ -159,13 +192,14 @@ export function RuntimeTeamRunMonitor({
           label={t("panels.teamsPanels.runs.terminalAt")}
           value={formatTimestamp(observedRun.terminal_at)}
         />
-        <RunFact
-          label={t("panels.teamsPanels.runs.compatibility")}
-          value={observedRun.compatibility_mode || "—"}
-        />
       </dl>
 
       <RunPlanBinding run={observedRun} />
+
+      <RuntimeTeamRunExecutionPanel
+        capabilities={capabilities}
+        run={observedRun}
+      />
 
       <RuntimeTeamRunPlanPanel
         capabilities={capabilities}
@@ -174,17 +208,48 @@ export function RuntimeTeamRunMonitor({
         run={observedRun}
       />
 
-      <RuntimeTeamRunBudgetPanel
-        capabilities={capabilities}
-        run={observedRun}
-      />
+      <div className="mt-4 space-y-2">
+        <TeamDisclosure summary={t("panels.teamsPanels.runs.budgetTitle")}>
+          <RuntimeTeamRunBudgetPanel
+            capabilities={capabilities}
+            run={observedRun}
+          />
+        </TeamDisclosure>
 
-      <RuntimeTeamRunArtifactsPanel
-        capabilities={capabilities}
-        run={observedRun}
-      />
+        <TeamDisclosure
+          defaultOpen={runNeedsAttention(observedRun)}
+          summary={t("panels.teamsPanels.runs.gatesTitle")}
+        >
+          <RuntimeTeamRunGatesPanel
+            capabilities={capabilities}
+            run={observedRun}
+          />
+        </TeamDisclosure>
 
-      <RuntimeTeamRunGatesPanel capabilities={capabilities} run={observedRun} />
+        <TeamDisclosure
+          defaultOpen={runNeedsAttention(observedRun)}
+          summary={t("panels.teamsPanels.runs.artifactsTitle")}
+        >
+          <RuntimeTeamRunArtifactsPanel
+            capabilities={capabilities}
+            run={observedRun}
+          />
+        </TeamDisclosure>
+
+        <TeamDisclosure summary={t("panels.teamsPanels.runs.attemptsTitle")}>
+          <RuntimeTeamRunAttemptsPanel
+            capabilities={capabilities}
+            run={observedRun}
+          />
+        </TeamDisclosure>
+
+        <TeamDisclosure summary={t("panels.teamsPanels.runs.timelineTitle")}>
+          <RuntimeTeamRunTimeline
+            capabilities={capabilities}
+            run={observedRun}
+          />
+        </TeamDisclosure>
+      </div>
 
       <div className="mt-4 rounded-card border border-border bg-surface-softer px-3 py-3 text-sm leading-6 text-muted-foreground">
         {observedRun.summary_state === "pending"

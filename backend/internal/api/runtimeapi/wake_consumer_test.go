@@ -33,6 +33,10 @@ func newAPIWakeTestHandlerWithConfig(t *testing.T, name string, schedulerConfig 
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
 	handler.SetSupervisionStore(store)
 	handler.SetSupervisionWakeScheduler(scheduler)
+	// The dispatcher is lifecycle-owned and may still be draining when the
+	// fixture's durable store cleanup runs. Stop it first so async admission
+	// cannot race a closed SQLite handle.
+	t.Cleanup(handler.CloseSupervisionRuntime)
 	return handler, store, scheduler
 }
 

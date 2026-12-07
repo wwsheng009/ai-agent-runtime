@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"time"
@@ -302,73 +301,24 @@ func (h *localChatRuntimeHost) localRegistryReconcileSummary() string {
 // 消费结果。只有父 run-end settlement 或显式 abandon 可以清除 suspension。
 func (h *localChatRuntimeHost) sweepSettledParkedTurns(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
 	outcome := agentcontrol.TurnSweepOutcome{}
-	var sweepErr error
 	// 只探测显式装配的控制面：非 durable store 不可能持有挂起记录（Park 要求
 	// durable），所以这里不需要再按 IsDurable 过滤（测试夹具用的共享内存库同样
 	// 装载 durable 语义的账本）。
 	if h == nil || h.SubagentBatches == nil {
 		return outcome, nil
 	}
-	outcome.Supported = true
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	sweepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	records, err := h.SubagentBatches.ListAllTurnSuspensions(sweepCtx)
-	if err != nil {
-		return outcome, err
-	}
-	var wakeScheduler *supervision.WakeScheduler
-	if h.Supervision != nil {
-		wakeScheduler = h.Supervision.Wakes
-	}
-	for _, record := range records {
-		if record == nil {
-			continue
-		}
-		outcome.Scanned++
-		settled, err := subagentbatch.TurnObligationsSettledWithResolvers(
-			sweepCtx,
-			h.SubagentBatches,
-			record,
-			h.obligationResolvers(),
-		)
-		if err != nil || !settled {
-			continue
-		}
-		rootScopeID := strings.TrimSpace(record.RootScopeID)
-		if rootScopeID == "" {
-			rootScopeID = strings.TrimSpace(record.SessionID)
-		}
-		scheduled, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
-			sweepCtx,
-			h.SubagentBatches,
-			h.obligationResolvers(),
-			wakeScheduler,
-			record,
-			record.SessionID,
-			rootScopeID,
-		)
-		if scheduled {
-			outcome.WakesScheduled++
-		}
-		if scheduleErr != nil {
-			outcome.Failed++
-			sweepErr = errors.Join(sweepErr, scheduleErr)
-		}
-		// Even an already-consumed result marker is not proof that the resumed
-		// parent run reached its settlement boundary. Keep the suspension until
-		// settleParkedTurnOnRunEnd performs the identity-fenced clear.
-		outcome.Retained++
-		if wakeErr := h.wakeSupervisedParent(sweepCtx, record.SessionID, rootScopeID); wakeErr != nil &&
-			!errors.Is(wakeErr, supervision.ErrWakeParentBusy) &&
-			!errors.Is(wakeErr, supervision.ErrWakeRateLimited) {
-			outcome.Failed++
-			sweepErr = errors.Join(sweepErr, wakeErr)
-		}
-	}
-	return outcome, sweepErr
+	swept, err := supervision.SweepSettledParkedTurns(ctx, supervision.SettledSweepHost{
+		Batches:   h.SubagentBatches,
+		Resolvers: h.obligationResolvers(),
+		Drain:     h.requestSupervisedWakeDrain,
+	})
+	return agentcontrol.TurnSweepOutcome{
+		Supported:      swept.Supported,
+		Scanned:        swept.Scanned,
+		WakesScheduled: swept.WakesScheduled,
+		Retained:       swept.Retained,
+		Failed:         swept.Failed,
+	}, err
 }
 
 // reconcileParkedTurnSettlement closes the ordering window between dispatch
@@ -381,32 +331,10 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 	if h == nil || record == nil || h.SubagentBatches == nil || h.Supervision == nil || h.Supervision.Wakes == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	parentSessionID := strings.TrimSpace(record.SessionID)
-	if parentSessionID == "" {
-		return nil
-	}
-	rootScopeID := strings.TrimSpace(record.RootScopeID)
-	if rootScopeID == "" {
-		rootScopeID = parentSessionID
-	}
-	_, scheduleErr := supervision.ScheduleSettledTurnWakeForRecord(
-		ctx,
-		h.SubagentBatches,
-		h.obligationResolvers(),
-		h.Supervision.Wakes,
-		record,
-		parentSessionID,
-		rootScopeID,
-	)
-	wakeErr := h.wakeSupervisedParent(ctx, parentSessionID, rootScopeID)
-	// A parent that is still running, or a temporarily exhausted wake budget,
-	// deliberately keeps the durable wake pending. Neither outcome means the
-	// park reconciliation failed.
-	if errors.Is(wakeErr, supervision.ErrWakeParentBusy) || errors.Is(wakeErr, supervision.ErrWakeRateLimited) {
-		wakeErr = nil
-	}
-	return errors.Join(scheduleErr, wakeErr)
+	_, err := supervision.ReconcileParkedTurn(ctx, supervision.SettledSweepHost{
+		Batches:   h.SubagentBatches,
+		Resolvers: h.obligationResolvers(),
+		Drain:     h.requestSupervisedWakeDrain,
+	}, record)
+	return err
 }

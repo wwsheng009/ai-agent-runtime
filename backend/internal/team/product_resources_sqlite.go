@@ -153,6 +153,63 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 	return definitions, rows.Err()
 }
 
+func (s *SQLiteStore) ListPublishedTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error) {
+	ownerID, err := validateTeamResourceOwner(ownerID)
+	if err != nil {
+		return nil, err
+	}
+	workspaceID, err = validateTeamResourceWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if limit < 0 {
+		return nil, fmt.Errorf("%w: limit cannot be negative", ErrTeamResourceInvalid)
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if s == nil {
+		return nil, fmt.Errorf("team store is not initialized")
+	}
+	if skip, err := s.ensureForRead(); err != nil {
+		return nil, err
+	} else if skip {
+		return []TeamDefinition{}, nil
+	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+
+	query := `
+		SELECT id, owner_id, workspace_id, name, description, status, version,
+			published_version, config_json, archived_at, created_at, updated_at
+		FROM team_definitions
+		WHERE owner_id = ? AND workspace_id = ? AND status = ? AND published_version IS NOT NULL
+			AND archived_at IS NULL
+		ORDER BY updated_at DESC, id ASC
+	`
+	args := []interface{}{ownerID, workspaceID, TeamDefinitionStatusPublished}
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list published Team Definitions: %w", err)
+	}
+	defer rows.Close()
+	definitions := make([]TeamDefinition, 0)
+	for rows.Next() {
+		definition, err := scanTeamDefinition(rows)
+		if err != nil {
+			return nil, err
+		}
+		definitions = append(definitions, definition)
+	}
+	return definitions, rows.Err()
+}
+
 func (s *SQLiteStore) UpdateTeamDefinition(ctx context.Context, request TeamDefinitionUpdateRequest) (*TeamDefinition, error) {
 	ownerID, err := validateTeamResourceOwner(request.OwnerID)
 	if err != nil {
@@ -235,6 +292,17 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 	if len(requestID) > maxTeamResourceKeyLength {
 		return nil, fmt.Errorf("%w: request_id must be at most %d bytes", ErrTeamResourceInvalid, maxTeamResourceKeyLength)
 	}
+	sourceSessionID := strings.TrimSpace(request.SourceSessionID)
+	if len(sourceSessionID) > maxTeamResourceKeyLength {
+		return nil, fmt.Errorf("%w: source_session_id must be at most %d bytes", ErrTeamResourceInvalid, maxTeamResourceKeyLength)
+	}
+	requestedBy := strings.TrimSpace(request.RequestedBy)
+	if requestedBy == "" {
+		requestedBy = ownerID
+	}
+	if len(requestedBy) > maxTeamResourceOwnerIDLength {
+		return nil, fmt.Errorf("%w: requested_by must be at most %d bytes", ErrTeamResourceInvalid, maxTeamResourceOwnerIDLength)
+	}
 	definitionID := strings.TrimSpace(request.DefinitionID)
 	planID := strings.TrimSpace(request.PlanID)
 	if planID != "" && len(planID) > maxTeamResourceKeyLength {
@@ -287,6 +355,8 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		Action            string          `json:"action"`
 		OwnerID           string          `json:"owner_id"`
 		WorkspaceID       string          `json:"workspace_id"`
+		SourceSessionID   string          `json:"source_session_id,omitempty"`
+		RequestedBy       string          `json:"requested_by"`
 		DefinitionID      string          `json:"definition_id,omitempty"`
 		DefinitionVersion int64           `json:"definition_version,omitempty"`
 		PlanID            string          `json:"plan_id,omitempty"`
@@ -297,6 +367,8 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		Action:            "create_team_run_draft",
 		OwnerID:           ownerID,
 		WorkspaceID:       workspaceID,
+		SourceSessionID:   sourceSessionID,
+		RequestedBy:       requestedBy,
 		DefinitionID:      definitionID,
 		DefinitionVersion: request.ExpectedDefinitionVersion,
 		PlanID:            planID,
@@ -331,6 +403,7 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		var resolvedProfiles []TeamBlueprintResolvedProfileReference
 		var blueprint *TeamBlueprint
 		var blueprintConfig json.RawMessage
+		var resolvedMemberBindings []TeamRunResolvedMemberBinding
 		if planID != "" {
 			plan, err := loadTeamPlanTx(ctx, tx, ownerID, workspaceID, planID)
 			if err != nil {
@@ -375,6 +448,10 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			if err != nil {
 				return fmt.Errorf("decode pinned Blueprint for Run snapshot: %w", err)
 			}
+			resolvedMemberBindings, err = loadTeamBlueprintMemberBindingsTx(ctx, tx, workspaceID, blueprint)
+			if err != nil {
+				return err
+			}
 		} else if definitionID != "" {
 			definition, err := loadTeamDefinitionTx(ctx, tx, ownerID, definitionID)
 			if err != nil {
@@ -399,6 +476,14 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			if err != nil {
 				return fmt.Errorf("decode Team Definition Blueprint for Run snapshot: %w", err)
 			}
+			resolvedMemberBindings, err = loadTeamBlueprintMemberBindingsTx(ctx, tx, workspaceID, blueprint)
+			if err != nil {
+				return err
+			}
+		}
+		config, err = seedTeamRunLeadSession(config, sourceSessionID)
+		if err != nil {
+			return err
 		}
 		effectiveSettings, err := BuildTeamRunEffectiveSettings(TeamRunEffectiveSettingsInput{
 			Blueprint:        blueprint,
@@ -411,19 +496,22 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		effectiveSettingsHash := EffectiveTeamRunSettingsHash(effectiveSettings)
 
 		snapshotEnvelope := teamRunSnapshotEnvelope{
-			SchemaVersion:         TeamRunSnapshotSchemaVersion,
-			OwnerID:               ownerID,
-			WorkspaceID:           workspaceID,
-			Goal:                  goal,
-			DefinitionID:          definitionID,
-			DefinitionVersion:     definitionVersion,
-			PlanConfig:            canonicalPlanConfig,
-			BlueprintConfig:       blueprintConfig,
-			EffectiveSettings:     effectiveSettings,
-			EffectiveSettingsHash: effectiveSettingsHash,
-			Config:                config,
-			RequestID:             requestID,
-			IdempotencyHash:       keyHash,
+			SchemaVersion:          TeamRunSnapshotSchemaVersion,
+			OwnerID:                ownerID,
+			WorkspaceID:            workspaceID,
+			SourceSessionID:        sourceSessionID,
+			RequestedBy:            requestedBy,
+			Goal:                   goal,
+			DefinitionID:           definitionID,
+			DefinitionVersion:      definitionVersion,
+			PlanConfig:             canonicalPlanConfig,
+			ResolvedMemberBindings: resolvedMemberBindings,
+			BlueprintConfig:        blueprintConfig,
+			EffectiveSettings:      effectiveSettings,
+			EffectiveSettingsHash:  effectiveSettingsHash,
+			Config:                 config,
+			RequestID:              requestID,
+			IdempotencyHash:        keyHash,
 		}
 		if pinnedPlanRevision != nil {
 			snapshotEnvelope.PlanID = pinnedPlanRevision.PlanID
@@ -448,12 +536,14 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		runID := "trun_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO team_runs (
-				id, owner_id, workspace_id, definition_id, definition_version, legacy_team_id,
+				id, owner_id, workspace_id, source_session_id, requested_by,
+				definition_id, definition_version, legacy_team_id,
 				goal, status, phase, compatibility_mode, snapshot_schema_version,
 				config_snapshot_json, snapshot_checksum, version, event_seq, summary_state,
 				idempotency_key_hash, request_digest, request_id, created_at, started_at, terminal_at
-			) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL)
-		`, runID, ownerID, workspaceID, nullString(definitionID), nullInt64(definitionVersion),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL)
+		`, runID, ownerID, workspaceID, nullString(sourceSessionID), requestedBy,
+			nullString(definitionID), nullInt64(definitionVersion),
 			goal, TeamRunStatusDraft, TeamRunPhaseDraft, TeamRunCompatibilityNone,
 			TeamRunSnapshotSchemaVersion, string(snapshot), digestTeamResource(snapshot),
 			TeamRunSummaryNotApplicable, keyHash, requestDigest, nullString(requestID), formatTime(now))
@@ -494,6 +584,26 @@ func (s *SQLiteStore) GetTeamRun(ctx context.Context, ownerID, runID string) (*T
 }
 
 func (s *SQLiteStore) ListTeamRuns(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamRun, error) {
+	return s.listTeamRuns(ctx, ownerID, workspaceID, "", limit)
+}
+
+func (s *SQLiteStore) ListTeamRunsBySourceSession(
+	ctx context.Context,
+	ownerID, workspaceID, sourceSessionID string,
+	limit int,
+) ([]TeamRun, error) {
+	sourceSessionID = strings.TrimSpace(sourceSessionID)
+	if sourceSessionID == "" || len(sourceSessionID) > maxTeamResourceKeyLength {
+		return nil, fmt.Errorf("%w: source_session_id is required and must be at most %d bytes", ErrTeamResourceInvalid, maxTeamResourceKeyLength)
+	}
+	return s.listTeamRuns(ctx, ownerID, workspaceID, sourceSessionID, limit)
+}
+
+func (s *SQLiteStore) listTeamRuns(
+	ctx context.Context,
+	ownerID, workspaceID, sourceSessionID string,
+	limit int,
+) ([]TeamRun, error) {
 	ownerID, err := validateTeamResourceOwner(ownerID)
 	if err != nil {
 		return nil, err
@@ -524,9 +634,13 @@ func (s *SQLiteStore) ListTeamRuns(ctx context.Context, ownerID, workspaceID str
 		SELECT id
 		FROM team_runs
 		WHERE owner_id = ? AND workspace_id = ?
-		ORDER BY created_at DESC, id ASC
 	`
 	args := []interface{}{ownerID, workspaceID}
+	if sourceSessionID != "" {
+		query += " AND source_session_id = ?"
+		args = append(args, sourceSessionID)
+	}
+	query += " ORDER BY created_at DESC, id ASC"
 	if limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, limit)
@@ -650,7 +764,8 @@ func loadTeamRunByIdempotencyTx(ctx context.Context, tx *sql.Tx, ownerID, keyHas
 
 func loadTeamRun(ctx context.Context, db *sql.DB, ownerID, runID string) (*TeamRun, error) {
 	return scanTeamRun(db.QueryRowContext(ctx, `
-		SELECT id, owner_id, workspace_id, COALESCE(definition_id, ''), definition_version,
+		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
+			COALESCE(definition_id, ''), definition_version,
 			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,
@@ -666,7 +781,8 @@ func loadTeamRun(ctx context.Context, db *sql.DB, ownerID, runID string) (*TeamR
 
 func loadTeamRunTx(ctx context.Context, tx *sql.Tx, ownerID, runID string) (*TeamRun, error) {
 	return scanTeamRun(tx.QueryRowContext(ctx, `
-		SELECT id, owner_id, workspace_id, COALESCE(definition_id, ''), definition_version,
+		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
+			COALESCE(definition_id, ''), definition_version,
 			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,
@@ -687,6 +803,8 @@ type teamRunRowScanner interface {
 func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 	var (
 		run                TeamRun
+		sourceSessionID    string
+		requestedBy        string
 		definitionID       sql.NullString
 		definitionVersion  sql.NullInt64
 		legacyTeamID       sql.NullString
@@ -700,7 +818,8 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		startOperationReq  string
 	)
 	err := row.Scan(
-		&run.ID, &run.OwnerID, &run.WorkspaceID, &definitionID, &definitionVersion,
+		&run.ID, &run.OwnerID, &run.WorkspaceID, &sourceSessionID, &requestedBy,
+		&definitionID, &definitionVersion,
 		&legacyTeamID, &run.Goal, &run.Status, &run.Phase, &run.CompatibilityMode,
 		&run.SnapshotSchema, &snapshot, &run.SnapshotChecksum, &run.Version,
 		&run.EventSeq, &run.SummaryState, &run.IdempotencyKeyHash, &run.RequestDigest,
@@ -716,6 +835,8 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		return nil, fmt.Errorf("scan Team Run: %w", err)
 	}
 	run.DefinitionID = definitionID.String
+	run.SourceSessionID = sourceSessionID
+	run.RequestedBy = requestedBy
 	if definitionVersion.Valid {
 		version := definitionVersion.Int64
 		run.DefinitionVersion = &version
@@ -746,6 +867,8 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		!isSupportedTeamRunSnapshotSchema(envelope.SchemaVersion) ||
 		envelope.OwnerID != run.OwnerID ||
 		envelope.WorkspaceID != run.WorkspaceID ||
+		envelope.SourceSessionID != run.SourceSessionID ||
+		envelope.RequestedBy != run.RequestedBy ||
 		envelope.Goal != run.Goal ||
 		envelope.DefinitionID != run.DefinitionID ||
 		!sameOptionalInt64(envelope.DefinitionVersion, run.DefinitionVersion) ||

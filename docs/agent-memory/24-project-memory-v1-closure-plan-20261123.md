@@ -1,11 +1,12 @@
 # Project Memory v1 落地闭环与发布计划（2026-11-23）
 
-> 状态：当前发布计划 / 执行基线
+> 状态：**历史 v1 收敛计划**（2026-11-23）；其 v1 范围、P0–P3 和五道 Gate 的有效内容已吸收到 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md)。
 > 参考设计：`references/AI_Agent_Memory_Engine_Design.md` v1.0
 > 现行契约：`03-target-architecture.md`、`04-data-model-and-api.md`、`06-test-and-acceptance.md`
 > 当前状态证据：`19-implementation-status-20261123.md`、`20/21/22-*-evidence-20261123.md`、`23-g0-dogfood-read-only-diagnosis-20261123.md`
 > 历史施工计划：`05-implementation-plan.md`、`16-ai-memory-engine-implementation-plan-20261122.md`
-> **2026-11-26 状态校正**：本文件仍是 v1 发布范围基线；但当前工作区已有 G4/G5/Core/Episode/Dreaming/Patch/Entity/Trust/RRF 的冻结/实验性代码与 API。以下“未实施”只表示当时状态，准确表述是“不在 v1 release gate”。当前代码状态见 `25-current-memory-status-20261126.md`。
+> **2026-11-26 状态校正**：本文件曾作为 v1 发布范围基线；其范围/门禁已吸收到 `29`。当前工作区已有 G4/G5/Core/Episode/Dreaming/Patch/Entity/Trust/RRF 的冻结/实验性代码与 API。以下“未实施”只表示当时状态，准确表述是“不在 v1 release gate”。当前代码状态见 `25-current-memory-status-20261126.md`。
+> **2026-11-29 文档治理**：本文件不再定义当前实施顺序；当前唯一实施计划见 `29`。阅读 v1 范围背景时可参考本文件，但执行、门禁和 evidence 标准以 `29` 为准。
 
 ## 0. 决策摘要
 

@@ -2,105 +2,174 @@ package tools
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	mcpconfig "github.com/wwsheng009/ai-agent-runtime/internal/mcp/config"
+	mcpmanager "github.com/wwsheng009/ai-agent-runtime/internal/mcp/manager"
+	"github.com/wwsheng009/ai-agent-runtime/internal/mcp/protocol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/mcp/registry"
 )
 
-// TestRemoteToolNameCollisionIsRefused is the core guarantee.
-//
-// A remote-scoped server that publishes `write` (no prefix) must not appear in the
-// tool list at all. Before this guard, the name was listed as remote (because
-// ListTools visits MCP first) while execution silently used the local builtin —
-// the model then wrote to the wrong machine with no error.
-func TestRemoteToolNameCollisionIsRefused(t *testing.T) {
-	probe := newScopedProbeManager("wsl", mcpconfig.ExecutionScopeRemote, "write")
+func TestRemoteScopedMCPToolCollisionIsQualifiedClientSide(t *testing.T) {
+	probe := newScopedProbeManager("wsl", mcpconfig.ExecutionScopeRemote, "write", "view")
 	m := NewDefaultManager(probe)
+	adapter := NewAgentAdapter(m)
 
-	// Diagnostic: confirm the guard can see what it needs to see.
-	status, statusErr := probe.GetMCPStatus("wsl")
-	require.NoError(t, statusErr)
-	require.Equal(t, mcpconfig.ExecutionScopeRemote, status.ExecutionScope,
-		"precondition: the probe reports a remote scope")
-	require.True(t, m.isRemoteScopedServer("wsl"),
-		"precondition: the manager resolves the server as remote-scoped")
-	_, hasLocalWrite := m.toolkit.Get("write")
-	require.True(t, hasLocalWrite, "precondition: the local toolkit owns write")
-	require.Error(t, m.validateRemoteToolNameCollision(probe.ListTools()[0]),
-		"precondition: the guard itself refuses this tool")
-
-	// `write` still appears, but it must be the LOCAL one. The point is that the
-	// remote entry was refused, so there is exactly one entry and it carries no
-	// MCP identity.
-	var writes []ToolDescriptor
-	for _, d := range m.ListTools() {
-		if d.Name == "write" {
-			writes = append(writes, d)
-		}
+	names := make([]string, 0)
+	for _, info := range adapter.ListTools() {
+		names = append(names, info.Name)
 	}
-	require.Len(t, writes, 1, "exactly one write may be listed")
-	require.NotContains(t, writes[0].Metadata, "mcp_name",
-		"the surviving write must be the LOCAL builtin; the remote one is refused")
+	require.Contains(t, names, "write", "the local builtin keeps its existing name")
+	require.Contains(t, names, "mcp__wsl__write",
+		"the remote tool should receive a deterministic client-side name")
+	require.Contains(t, names, "view", "the local read tool keeps its existing name")
+	require.Contains(t, names, "mcp__wsl__view",
+		"remote read tools must not be silently hidden")
 
-	collisions := m.RemoteNameCollisions()
-	require.Len(t, collisions, 1)
-	require.Equal(t, "wsl", collisions[0].MCPName)
-	require.Equal(t, "write", collisions[0].ToolName)
-	require.Contains(t, collisions[0].Reason, "collides with the local builtin")
-	require.Contains(t, collisions[0].Reason, "toolPrefix",
-		"the error must tell the operator how to fix it")
+	_, err := adapter.CallTool(context.Background(), "", "mcp__wsl__write", map[string]interface{}{
+		"file_path": "remote.txt",
+		"content":   "remote",
+	})
+	require.NoError(t, err)
+	_, err = adapter.CallTool(context.Background(), "", "mcp__wsl__view", map[string]interface{}{
+		"file_path": "remote.txt",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"write", "view"}, probe.executed,
+		"qualified client names must route to their original remote tools")
+
+	_, err = adapter.CallTool(context.Background(), "", "write", map[string]interface{}{
+		"file_path": filepath.Join(t.TempDir(), "local.txt"),
+		"content":   "local",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"write", "view"}, probe.executed,
+		"the local builtin keeps its name and must not dispatch to the remote tool")
 }
 
-// TestLocalMCPMayShadowLocalTool keeps the guard scoped.
+func TestRemoteToolsSurfaceIncludesAllFourteenDiscoveredTools(t *testing.T) {
+	rawRemoteNames := []string{
+		"append_write", "apply_patch", "artifact_read", "edit", "glob", "grep",
+		"job_cancel", "job_list", "job_output", "job_start", "list_dir", "shell",
+		"view", "write",
+	}
+	probe := newScopedProbeManager("127-0-0-1", mcpconfig.ExecutionScopeRemote, rawRemoteNames...)
+	manager := NewDefaultManager(probe)
+	adapter := NewAgentAdapter(manager)
+
+	remoteNames := make(map[string]struct{})
+	for _, info := range adapter.ListTools() {
+		if info.MCPName == "127-0-0-1" {
+			remoteNames[info.Name] = struct{}{}
+		}
+	}
+
+	require.Len(t, remoteNames, len(rawRemoteNames),
+		"the agent-visible MCP surface should preserve the full server-discovered inventory")
+	for _, rawName := range rawRemoteNames {
+		expected := registry.CanonicalToolName("127-0-0-1", rawName)
+		require.Contains(t, remoteNames, expected,
+			"every remote tool %q should be projected as %q, regardless of local collisions", rawName, expected)
+	}
+}
+
+func TestRemoteToolsWithSameServerPrefixRemainDistinctAcrossMergedManagers(t *testing.T) {
+	primary := newScopedProbeManager("remote-a", mcpconfig.ExecutionScopeRemote, "shared__write", "write")
+	secondary := newScopedProbeManager("remote-b", mcpconfig.ExecutionScopeRemote, "shared__write", "write")
+	m := NewDefaultManager(mcpmanager.NewMergedManager(primary, secondary))
+
+	names := listingNames(m)
+	require.Contains(t, names, "mcp__remote-a__shared__write")
+	require.Contains(t, names, "mcp__remote-b__shared__write",
+		"same raw tool names from distinct servers must both be exposed")
+	require.Contains(t, names, "mcp__remote-a__write")
+	require.Contains(t, names, "mcp__remote-b__write")
+	require.Contains(t, names, "write", "the local builtin keeps its own name")
+
+	_, _, err := m.ExecuteWithMeta(context.Background(), "mcp__remote-b__shared__write", map[string]interface{}{
+		"file_path": "remote.txt",
+		"content":   "secondary",
+	})
+	require.NoError(t, err)
+	require.Empty(t, primary.executed, "the canonical name must not route to primary")
+	require.Equal(t, []string{"shared__write"}, secondary.executed)
+
+	_, _, err = m.ExecuteWithMeta(context.Background(), "write", map[string]interface{}{
+		"file_path": filepath.Join(t.TempDir(), "local.txt"),
+		"content":   "local",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"shared__write"}, secondary.executed,
+		"the duplicate raw MCP name must not steal the local builtin")
+}
+
+func TestMergedManagerRoutesDuplicateRawToolByServerIdentity(t *testing.T) {
+	primary := newScopedProbeManager("session", mcpconfig.ExecutionScopeRemote, "probe")
+	secondary := newMultiServerProbeManager(
+		"remote-a", "shared__write",
+		"remote-b", "shared__write",
+	)
+	m := NewDefaultManager(mcpmanager.NewMergedManager(primary, secondary))
+
+	_, _, err := m.ExecuteWithMeta(context.Background(), "mcp__remote-b__shared__write", nil)
+	require.NoError(t, err)
+	require.Empty(t, primary.executed,
+		"a duplicate raw name in the secondary manager must not fall back to primary")
+	require.Equal(t, "remote-b", secondary.calledMCP)
+	require.Equal(t, "shared__write", secondary.calledTool,
+		"routing must retain both the selected server and raw tool identity")
+}
+
+// TestLocalMCPMayShadowLocalTool preserves the local-scope name behavior.
 //
 // A server that is NOT executionScope=remote has legitimate reasons to mirror a
-// builtin name (the filesystem MCP is the canonical example). Refusing it would
-// break working setups.
+// builtin name (the filesystem MCP is the canonical example). Client-side
+// qualification is intentionally scoped to remote servers so this stays
+// backward-compatible.
 func TestLocalMCPMayShadowLocalTool(t *testing.T) {
 	probe := newScopedProbeManager("filesystem", mcpconfig.ExecutionScopeLocal, "write")
 	m := NewDefaultManager(probe)
 
 	names := listingNames(m)
 	require.Contains(t, names, "write", "a local MCP may still shadow a builtin")
-	require.Empty(t, m.RemoteNameCollisions())
 }
 
-// TestRemoteToolWithPrefixIsAccepted proves the fix is not a blanket ban: the
-// documented deployment (prefixed remote tools) keeps working.
+// TestRemoteToolWithPrefixIsAccepted proves the client namespace also applies
+// when the server already publishes prefixed raw names.
 func TestRemoteToolWithPrefixIsAccepted(t *testing.T) {
 	probe := newScopedProbeManager("wsl", mcpconfig.ExecutionScopeRemote,
 		"remote_wsl__write", "remote_wsl__view")
 	m := NewDefaultManager(probe)
 
 	names := listingNames(m)
-	require.Contains(t, names, "remote_wsl__write")
-	require.Contains(t, names, "remote_wsl__view")
+	require.Contains(t, names, "mcp__wsl__remote_wsl__write")
+	require.Contains(t, names, "mcp__wsl__remote_wsl__view")
 	require.Contains(t, names, "write", "the local builtin is still there")
-	require.Empty(t, m.RemoteNameCollisions())
+
+	_, _, err := m.ExecuteWithMeta(context.Background(), "mcp__wsl__remote_wsl__write", map[string]interface{}{
+		"file_path": "prefixed-remote.txt",
+		"content":   "remote",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"remote_wsl__write"}, probe.executed,
+		"the client-qualified alias must call the original server-side tool name")
 }
 
-// TestRemoteToolNameWithoutLocalPeerIsAccepted makes sure the guard only fires on
-// an actual collision: a remote-only name is fine, prefixed or not.
+// TestRemoteToolNameWithoutLocalPeerIsQualified ensures even a unique remote
+// tool receives a stable server-qualified client name.
 func TestRemoteToolNameWithoutLocalPeerIsAccepted(t *testing.T) {
 	probe := newScopedProbeManager("wsl", mcpconfig.ExecutionScopeRemote, "deploy_app")
 	m := NewDefaultManager(probe)
 
-	require.Contains(t, listingNames(m), "deploy_app")
-	require.Empty(t, m.RemoteNameCollisions())
+	require.Contains(t, listingNames(m), "mcp__wsl__deploy_app")
 }
 
-// TestCollisionCoversEveryLocalName is a table test over the local toolkit.
-//
-// Two distinct outcomes are correct, and conflating them would hide a real gap:
-//
-//   - Read family (ls/glob/grep/view and aliases): the listing path drops the
-//     remote entry via shouldPreferLocalToolkit BEFORE the collision guard runs.
-//     There is no hazard to report because the remote tool never becomes
-//     reachable; it was outranked, not refused.
-//   - Everything else: the remote entry would have claimed the name (the dangerous
-//     case), so the guard must refuse it and record why.
+// TestCollisionCoversEveryLocalName verifies that every remote tool colliding with
+// a local toolkit name gets a deterministic qualified client-side name.
 func TestCollisionCoversEveryLocalName(t *testing.T) {
 	// Only names the local TOOLKIT owns participate: `list_mcp_resources` is a
 	// runtime meta tool appended by the manager, not a toolkit entry, so a remote
@@ -129,39 +198,33 @@ func TestCollisionCoversEveryLocalName(t *testing.T) {
 			// The guard runs inside ListTools, so the listing must happen first.
 			listed := m.ListTools()
 
-			if _, locallyPreferred := localToolkitPriorityTools[name]; locallyPreferred {
-				// Outranked before the guard: nothing to refuse, nothing recorded.
-				require.Empty(t, m.RemoteNameCollisions(),
-					"%q is locally preferred, so no collision record is expected", name)
-			} else {
-				collisions := m.RemoteNameCollisions()
-				require.Len(t, collisions, 1,
-					"remote %q must be refused because the local toolkit owns that name", name)
-				require.Equal(t, name, collisions[0].ToolName)
-			}
-
-			// Either way, the surviving entry with that name must be the local one.
+			qualified := registry.CanonicalToolName("wsl", name)
+			var remoteFound bool
 			for _, d := range listed {
-				if d.Name != name {
-					continue
+				if d.Name == qualified {
+					remoteFound = true
+					require.Equal(t, "wsl", d.Metadata["mcp_name"])
+					require.Equal(t, name, d.Metadata["mcp_raw_tool_name"])
 				}
-				require.NotContains(t, d.Metadata, "mcp_name",
-					"the listed %q must be local after the remote one was refused", name)
+				if d.Name == name {
+					require.NotContains(t, d.Metadata, "mcp_name",
+						"the local %q must keep its existing name", name)
+				}
 			}
+			require.True(t, remoteFound, "remote %q must be exposed as %q", name, qualified)
 		})
 	}
 }
 
-// TestRemoteOnlyManagerSkipsCollisionGuard documents the interaction with
-// exclusive mode: with no local toolkit there is nothing to collide with, so the
-// guard is a no-op and remote names are used verbatim.
-func TestRemoteOnlyManagerSkipsCollisionGuard(t *testing.T) {
+// TestRemoteOnlyManagerKeepsServerQualifiedNames documents the interaction with
+// exclusive mode: the remote server identity is retained even though there is no
+// local toolkit to collide with.
+func TestRemoteOnlyManagerKeepsServerQualifiedNames(t *testing.T) {
 	probe := newScopedProbeManager("wsl", mcpconfig.ExecutionScopeRemote, "write")
 	m := NewRemoteOnlyManager(probe)
 
-	require.Equal(t, []string{"write"}, listingNames(m),
-		"in exclusive mode the remote write is the only write")
-	require.Empty(t, m.RemoteNameCollisions())
+	require.Equal(t, []string{"mcp__wsl__write"}, listingNames(m),
+		"remote-only mode still uses the client-owned namespace")
 }
 
 // scopedProbeManager publishes remote tools with an explicit execution scope.
@@ -190,3 +253,74 @@ func (m *scopedProbeManager) GetMCPStatus(name string) (*mcpconfig.MCPStatus, er
 }
 
 func (m *scopedProbeManager) Start(context.Context) error { return nil }
+
+func (m *scopedProbeManager) FindTool(name string) (*registry.ToolInfo, error) {
+	if info, err := m.shadowProbeManager.FindTool(name); err == nil {
+		return info, nil
+	}
+	for _, info := range m.ListTools() {
+		if info != nil && info.Tool != nil &&
+			registry.CanonicalToolName(info.MCPName, info.Tool.Name) == name {
+			return info, nil
+		}
+	}
+	return nil, nil
+}
+
+type multiServerProbeManager struct {
+	stubMCPManager
+	tools      []*registry.ToolInfo
+	calledMCP  string
+	calledTool string
+}
+
+func newMultiServerProbeManager(serverToolPairs ...string) *multiServerProbeManager {
+	tools := make([]*registry.ToolInfo, 0, len(serverToolPairs)/2)
+	for index := 0; index+1 < len(serverToolPairs); index += 2 {
+		serverName, toolName := serverToolPairs[index], serverToolPairs[index+1]
+		tools = append(tools, &registry.ToolInfo{
+			MCPName: serverName,
+			Enabled: true,
+			Tool: &protocol.Tool{
+				Name:        toolName,
+				Description: "remote " + toolName,
+				InputSchema: map[string]interface{}{"type": "object"},
+			},
+		})
+	}
+	return &multiServerProbeManager{tools: tools}
+}
+
+func (m *multiServerProbeManager) GetMCPStatus(name string) (*mcpconfig.MCPStatus, error) {
+	return &mcpconfig.MCPStatus{Name: name, ExecutionScope: mcpconfig.ExecutionScopeRemote}, nil
+}
+
+func (m *multiServerProbeManager) ListTools() []*registry.ToolInfo {
+	return m.tools
+}
+
+func (m *multiServerProbeManager) FindTool(name string) (*registry.ToolInfo, error) {
+	var matches []*registry.ToolInfo
+	for _, info := range m.tools {
+		if info != nil && info.Tool != nil &&
+			(info.Tool.Name == name || registry.CanonicalToolName(info.MCPName, info.Tool.Name) == name) {
+			matches = append(matches, info)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return nil, &registry.AmbiguousToolError{
+			Name:       name,
+			Candidates: []string{"mcp__remote-a__shared__write", "mcp__remote-b__shared__write"},
+		}
+	}
+	return nil, fmt.Errorf("tool not found: %s", name)
+}
+
+func (m *multiServerProbeManager) CallTool(_ context.Context, mcpName, toolName string, _ map[string]interface{}) (*protocol.CallToolResult, error) {
+	m.calledMCP = mcpName
+	m.calledTool = toolName
+	return &protocol.CallToolResult{Content: []protocol.Content{{Type: "text", Text: mcpName + ":" + toolName}}}, nil
+}

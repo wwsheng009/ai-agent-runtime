@@ -110,7 +110,7 @@ ON CONFLICT(session_id, turn_id) DO UPDATE SET
 	if err != nil {
 		return fmt.Errorf("subagentbatch: park turn suspension: %w", err)
 	}
-	return nil
+	return s.upsertParkedTurnState(ctx, record, ParkedTurnStateParked)
 }
 
 // ParkTurnSuspensionIfMatch applies the parked-turn write only when the durable
@@ -180,6 +180,9 @@ ON CONFLICT(session_id, turn_id) DO NOTHING
 			return false, nil
 		}
 		record.Version = 1
+		if err := s.upsertParkedTurnState(ctx, record, ParkedTurnStateParked); err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 
@@ -205,6 +208,9 @@ WHERE session_id = ? AND turn_id = ? AND version = ?
 		return false, nil
 	}
 	record.Version = expectedVersion + 1
+	if err := s.upsertParkedTurnState(ctx, record, ParkedTurnStateParked); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -394,7 +400,7 @@ func (s *sqliteBatchStore) ClearTurnSuspension(ctx context.Context, sessionID, t
 		`DELETE FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID); err != nil {
 		return fmt.Errorf("subagentbatch: clear turn suspension: %w", err)
 	}
-	return nil
+	return s.deleteParkedTurnState(ctx, sessionID, turnID)
 }
 
 // ClearTurnSuspensionIfMatch removes a parked-turn row only when the durable
@@ -431,7 +437,13 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: inspect turn suspension clear: %w", err)
 	}
-	return affected == 1, nil
+	if affected != 1 {
+		return false, nil
+	}
+	if err := s.deleteParkedTurnState(ctx, sessionID, turnID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // BumpUnconsumedSettlementRetry advances the settlement epoch for one exact
@@ -480,7 +492,13 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: inspect settlement retry bump: %w", err)
 	}
-	return affected == 1, nil
+	if affected != 1 {
+		return false, nil
+	}
+	if err := s.advanceParkedTurnSettlementState(ctx, sessionID, turnID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SettleTurnSuspension performs the snapshot-fenced bump-or-clear transition
@@ -566,6 +584,9 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 		return TurnSettlementStale, fmt.Errorf("subagentbatch: inspect settled turn clear: %w", err)
 	}
 	if affected == 1 {
+		if err := s.deleteParkedTurnState(ctx, sessionID, turnID); err != nil {
+			return TurnSettlementStale, err
+		}
 		return TurnSettlementCleared, nil
 	}
 	return TurnSettlementStale, nil
@@ -605,7 +626,13 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: inspect results-consumption receipt: %w", err)
 	}
-	return affected == 1, nil
+	if affected != 1 {
+		return false, nil
+	}
+	if err := s.markParkedTurnConsumedState(ctx, sessionID, turnID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // jsonIDList keeps the persisted payload a JSON array even for nil input, so a

@@ -19,7 +19,7 @@ import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
 import { useAppSettings } from "@/core/settings";
 import { type RuntimeSessionsSummary } from "@/hooks/workspace/use-runtime-sessions-data";
 import { type RuntimeClientIdentity } from "@/lib/runtime-client";
-import { type RuntimeTeamRecord } from "@/lib/runtime-api";
+import { type RuntimeTeamRun } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 
@@ -53,7 +53,7 @@ type SettingsDialogProps = {
   runtimeModelsLoading: boolean;
   runtimeClient: RuntimeClientIdentity;
   runtimeSessionsSummary: RuntimeSessionsSummary;
-  runtimeTeams: RuntimeTeamRecord[];
+  runtimeRuns: RuntimeTeamRun[];
   onResetRuntimeClientIdentity: () => void;
   selectedModel: string;
   selectedProvider: string;
@@ -77,7 +77,7 @@ export function SettingsDialog({
   runtimeModelsLoading,
   runtimeClient,
   runtimeSessionsSummary,
-  runtimeTeams,
+  runtimeRuns,
   onResetRuntimeClientIdentity,
   selectedModel,
   selectedProvider,
@@ -270,7 +270,7 @@ export function SettingsDialog({
                 providerOptions={providerOptions}
                 runtimeClient={runtimeClient}
                 runtimeSessionsSummary={runtimeSessionsSummary}
-                runtimeTeams={runtimeTeams}
+                runtimeRuns={runtimeRuns}
                 onResetRuntimeClientIdentity={onResetRuntimeClientIdentity}
                 selectedModel={selectedModel}
                 selectedProvider={selectedProvider}

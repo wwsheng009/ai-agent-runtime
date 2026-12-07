@@ -105,6 +105,16 @@ type ContinueSession struct {
 	Reply                chan SubmitResult
 }
 
+// ReconcileParkedTurn repairs the RuntimeState cache from the durable §6.12
+// suspension ledger. It is a maintenance command: the command loop serializes
+// it with prompt admission, and the handler refuses to reclassify a live run.
+type ReconcileParkedTurn struct {
+	Ctx       context.Context
+	TurnID    string
+	EpisodeID string
+	Reply     chan error
+}
+
 // ContinueOption customizes ContinueSession without changing the visible
 // conversation history contract.
 type ContinueOption struct {
@@ -237,6 +247,7 @@ type SubscribeEvents struct {
 
 func (SubmitPrompt) isCommand()             {}
 func (ContinueSession) isCommand()          {}
+func (ReconcileParkedTurn) isCommand()      {}
 func (ApproveTool) isCommand()              {}
 func (RetirePendingInteraction) isCommand() {}
 func (AnswerQuestion) isCommand()           {}

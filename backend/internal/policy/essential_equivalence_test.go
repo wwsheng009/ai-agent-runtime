@@ -124,7 +124,7 @@ var legacyP1EssentialSpellings = []string{
 	"plan_enter", "plan_exit", "plan_review",
 	"todos", "get_goal", "read_goal", "update_goal",
 	"background_task", "job_start", "task_output", "job_output", "job_list", "job_search",
-	"spawn_agent", "spawn_subagents", "spawn_team",
+	"spawn_agent", "spawn_subagents",
 	"list_agents", "wait_agent", "read_agent_events",
 	"send_message", "send_input", "followup_task",
 	"close_agent", "resume_agent",
@@ -147,7 +147,7 @@ func legacyP1Essential(toolName string) bool {
 		"plan_enter", "plan_exit", "plan_review",
 		"todos", "get_goal", "read_goal", "update_goal",
 		"background_task", "job_start", "task_output", "job_output", "job_list", "job_search",
-		"spawn_agent", "spawn_subagents", "spawn_team",
+		"spawn_agent", "spawn_subagents",
 		"list_agents", "wait_agent", "read_agent_events",
 		"send_message", "send_input", "followup_task",
 		"close_agent", "resume_agent",
@@ -177,7 +177,7 @@ func essentialAuditCorpus() []string {
 	// 旧表的独有拼写（Normalize-only case，非 Entry.Alias）。
 	names = append(names,
 		"background_task", "task_output", "task_kill", "task_monitor", "task_control",
-		"write_stdin", "task_input", "spawn_team", "ack_lifecycle", "control_descendant",
+		"write_stdin", "task_input", "ack_lifecycle", "control_descendant",
 		"subagent_inspect", "agent_status", "inspecttask", "agentresult",
 	)
 	// 负对照：非必需内置工具、外部来源名、空名与不存在的名字。

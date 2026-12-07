@@ -424,15 +424,19 @@ func TestChatMemoryStatusReportsRuntimePresence(t *testing.T) {
 
 	doc, ok := buildChatMemoryStatusDocument(store, chatMemoryRuntimeStatus{
 		Ready: true, Trigger: "both", Generation: true, TurnDigest: true,
+		Provider: "mdkj", Model: "gpt-6.1-terra",
 		Digest: memoryruntime.DigestStats{Written: 2, Skipped: 1, LastSkipReason: "workspace_mismatch"},
 	})
 	if !ok {
 		t.Fatal("status document not ready")
 	}
 	rendered := ui.RenderDocumentPlain(doc)
-	if !strings.Contains(rendered, "runtime=ready") ||
+	if !strings.Contains(rendered, "storage=v2 db=") ||
+		!strings.Contains(rendered, "active_notes=") ||
+		!strings.Contains(rendered, "runtime=ready") ||
 		!strings.Contains(rendered, "trigger=both") ||
 		!strings.Contains(rendered, "digest=true") ||
+		!strings.Contains(rendered, "extraction_provider=mdkj extraction_model=gpt-6.1-terra") ||
 		!strings.Contains(rendered, "digest_runtime: written=2 skipped=1 failed=0") ||
 		!strings.Contains(rendered, "last_skip=workspace_mismatch") ||
 		!strings.Contains(rendered, "search_backend=") ||
@@ -488,6 +492,27 @@ func TestStructuredMemoryStatusAndJobsOmitRawDiagnostics(t *testing.T) {
 	}
 	if job.ID == "" {
 		t.Fatal("test job ID is empty")
+	}
+}
+
+func TestChatMemoryJobDocumentsIncludeTimestamps(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	created := time.Date(2026, 11, 29, 5, 6, 7, 0, time.UTC)
+	updated := created.Add(2 * time.Minute)
+	jobs := []memorystore.MemoryJob{{
+		ID: "job_timestamp", Kind: "phase1_extract/v2",
+		Status: memorystore.JobStatusPending, Attempt: 1, MaxAttempts: 3,
+		CreatedAt: created, UpdatedAt: updated,
+	}}
+	wantCreated := "created=" + created.Local().Format(time.RFC3339)
+	wantUpdated := "updated=" + updated.Local().Format(time.RFC3339)
+	for name, rendered := range map[string]string{
+		"jobs":    ui.RenderDocumentPlain(buildChatMemoryJobsDocument(jobs)),
+		"summary": ui.RenderDocumentPlain(buildChatMemoryJobsSummaryDocument(jobs, nil)),
+	} {
+		if !strings.Contains(rendered, wantCreated) || !strings.Contains(rendered, wantUpdated) {
+			t.Fatalf("%s document missing timestamps:\n%s", name, rendered)
+		}
 	}
 }
 

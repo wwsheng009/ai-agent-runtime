@@ -203,6 +203,16 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 	memberSpecs := make([]teamRunMemberSpec, 0, len(config.Members)+len(config.Teammates))
 	memberSpecs = append(memberSpecs, config.Members...)
 	memberSpecs = append(memberSpecs, config.Teammates...)
+	if teamRunNeedsLeadTeammate(memberSpecs, config) {
+		memberSpecs = append(memberSpecs, teamRunMemberSpec{
+			ID:        "lead",
+			Name:      "Lead",
+			Role:      "lead",
+			Profile:   teamRunLeadProfileKey(envelope),
+			SessionID: strings.TrimSpace(config.LeadSessionID),
+			State:     string(TeammateStateIdle),
+		})
+	}
 	if len(memberSpecs) == 0 {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
@@ -539,6 +549,42 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 	return projection, nil
 }
 
+// teamRunNeedsLeadTeammate reports whether the Run assigns work to the lead
+// role without an explicit lead member. The lead session lives in
+// lead_session_id, but task assignees still need a projected teammate.
+func teamRunNeedsLeadTeammate(memberSpecs []teamRunMemberSpec, config teamRunStartConfig) bool {
+	if strings.TrimSpace(config.LeadSessionID) == "" {
+		return false
+	}
+	for _, spec := range memberSpecs {
+		if strings.EqualFold(strings.TrimSpace(spec.ID), "lead") {
+			return false
+		}
+	}
+	for _, task := range config.Tasks {
+		if strings.EqualFold(strings.TrimSpace(task.Assignee), "lead") {
+			return true
+		}
+	}
+	return false
+}
+
+func teamRunLeadProfileKey(envelope teamRunSnapshotEnvelope) string {
+	for _, profile := range envelope.ResolvedProfiles {
+		if strings.EqualFold(strings.TrimSpace(profile.MemberKey), "lead") {
+			if key := strings.TrimSpace(profile.ProfileKey); key != "" {
+				return key
+			}
+		}
+	}
+	if blueprint, err := blueprintFromSnapshot(envelope.BlueprintConfig); err == nil && blueprint != nil {
+		if key := strings.TrimSpace(blueprint.LeadProfileRef.ProfileKey); key != "" {
+			return key
+		}
+	}
+	return "lead"
+}
+
 func projectionTaskByRawID(tasks []Task, id string) *Task {
 	for index := range tasks {
 		if tasks[index].ID == id {
@@ -549,6 +595,17 @@ func projectionTaskByRawID(tasks []Task, id string) *Task {
 }
 
 func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequest) (*TeamRun, error) {
+	if s != nil {
+		s.teamRunSessionBindMu.Lock()
+		defer s.teamRunSessionBindMu.Unlock()
+	}
+	requestedVersion := request.ExpectedVersion
+	preparedVersion, prepareErr := s.prepareTeamRunSessionBindings(ctx, request)
+	if prepareErr != nil {
+		return nil, prepareErr
+	}
+	request.ExpectedVersion = preparedVersion
+
 	ownerID, err := validateTeamResourceOwner(request.OwnerID)
 	if err != nil {
 		return nil, err
@@ -591,7 +648,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 		OwnerID:         ownerID,
 		WorkspaceID:     workspaceID,
 		RunID:           runID,
-		ExpectedVersion: request.ExpectedVersion,
+		ExpectedVersion: requestedVersion,
 	}
 	requestBytes, err := json.Marshal(requestBody)
 	if err != nil {
@@ -674,19 +731,19 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			}
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE teams
-				SET workspace_id = ?, lead_session_id = ?, status = ?, strategy = ?, max_teammates = ?, max_writers = ?, updated_at = ?
+				SET workspace_id = ?, lead_session_id = ?, status = ?, strategy = ?, max_teammates = ?, max_concurrency = ?, max_writers = ?, updated_at = ?
 				WHERE id = ?
 			`, projection.Team.WorkspaceID, projection.Team.LeadSessionID, string(TeamStatusActive), projection.Team.Strategy,
-				projection.Team.MaxTeammates, projection.Team.MaxWriters, formatTime(projection.Team.UpdatedAt), projection.Team.ID); err != nil {
+				projection.Team.MaxTeammates, projection.Team.MaxConcurrency, projection.Team.MaxWriters, formatTime(projection.Team.UpdatedAt), projection.Team.ID); err != nil {
 				return fmt.Errorf("activate existing legacy Team projection: %w", err)
 			}
 		case sql.ErrNoRows:
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO teams (
-					id, workspace_id, lead_session_id, status, strategy, max_teammates, max_writers, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+					id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`, projection.Team.ID, projection.Team.WorkspaceID, projection.Team.LeadSessionID, string(TeamStatusActive),
-				projection.Team.Strategy, projection.Team.MaxTeammates, projection.Team.MaxWriters,
+				projection.Team.Strategy, projection.Team.MaxTeammates, projection.Team.MaxConcurrency, projection.Team.MaxWriters,
 				formatTime(projection.Team.CreatedAt), formatTime(projection.Team.UpdatedAt)); err != nil {
 				return fmt.Errorf("insert legacy Team projection: %w", err)
 			}
@@ -778,7 +835,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 				execution_snapshot_id = ?, execution_snapshot_checksum = ?,
 				started_at = ?
 			WHERE id = ? AND owner_id = ? AND workspace_id = ? AND version = ?
-			`, projection.Team.ID, "active", "running", TeamRunCompatibilityLegacyTeamView, startSeq,
+			`, projection.Team.ID, "active", "running", TeamRunCompatibilityNone, startSeq,
 			TeamRunSummaryPending, startKeyHash, requestDigest, operationID, requestID,
 			executionSnapshot.SnapshotID, executionSnapshot.Checksum,
 			formatTime(projection.Team.UpdatedAt),

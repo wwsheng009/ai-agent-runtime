@@ -18,8 +18,7 @@ func TestWakeBudgetYAMLBinding(t *testing.T) {
 		"wake_max_auto_wake: 9\n" +
 		"wake_max_approval_wake: 2\n" +
 		"wake_max_progress_wake: 3\n" +
-		"wake_budget_mode: durable\n" +
-		"wake_self_check_per_window: 1\n"
+		"wake_budget_mode: durable\n"
 	var cfg Config
 	require.NoError(t, yaml.Unmarshal([]byte(yamlDoc), &cfg))
 
@@ -29,7 +28,6 @@ func TestWakeBudgetYAMLBinding(t *testing.T) {
 	assert.Equal(t, 2, scheduler.MaxApprovalWakePerWindow)
 	assert.Equal(t, 3, scheduler.MaxProgressWakePerWindow)
 	assert.Equal(t, WakeBudgetModeDurable, scheduler.BudgetMode)
-	assert.Equal(t, 1, scheduler.SelfCheckPerWindow)
 
 	// 未配置时沿用默认：1h / 5（负数仍是「不设硬上限」的既有逃生口）。
 	var untouched Config
@@ -37,11 +35,6 @@ func TestWakeBudgetYAMLBinding(t *testing.T) {
 	assert.Equal(t, time.Hour, defaults.RateWindow)
 	assert.Equal(t, 5, defaults.MaxAutoWakePerWindow)
 	assert.Equal(t, WakeBudgetModeMemory, defaults.BudgetMode)
-	assert.Zero(t, defaults.SelfCheckPerWindow, "父回合自检默认关闭，0 必须保持 0")
-
-	// 0/负数都不打开自检（默认关闭是历史语义，只有正数才是显式配额）。
-	assert.Zero(t, Config{WakeSelfCheckPerWindow: 0}.WithDefaults().WakeSelfCheckPerWindow)
-	assert.Zero(t, Config{WakeSelfCheckPerWindow: -1}.WithDefaults().WakeSelfCheckPerWindow)
 }
 
 // TestApprovalTerminalGuardDefaultsEnabled pins the gray-release switch

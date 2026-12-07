@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -95,6 +96,7 @@ func TestSQLiteTeamRunRetryAndReplanCreateAttemptLineage(t *testing.T) {
 		ExpectedVersion: failed.Version,
 		IdempotencyKey:  "retry-failed-run",
 		Reason:          "transient_failure",
+		RequestedBy:     "attacker-supplied-requester",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, retry)
@@ -103,6 +105,33 @@ func TestSQLiteTeamRunRetryAndReplanCreateAttemptLineage(t *testing.T) {
 	assert.Equal(t, failed.ID, retry.RetryOfRunID)
 	assert.Equal(t, failed.AttemptNumber+1, retry.AttemptNumber)
 	assert.Equal(t, retry.ID, retryOp.ResultRunID)
+	assert.Equal(t, failed.SourceSessionID, retry.SourceSessionID)
+	assert.Equal(t, failed.RequestedBy, retry.RequestedBy)
+	var retryEnvelope teamRunSnapshotEnvelope
+	require.NoError(t, json.Unmarshal(retry.Snapshot, &retryEnvelope))
+	assert.Equal(t, failed.SourceSessionID, retryEnvelope.SourceSessionID)
+	assert.Equal(t, failed.RequestedBy, retryEnvelope.RequestedBy)
+
+	replan, replanOp, err := store.ReplanTeamRun(ctx, TeamRunAttemptRequest{
+		OwnerID:         failed.OwnerID,
+		WorkspaceID:     failed.WorkspaceID,
+		RunID:           failed.ID,
+		ExpectedVersion: failed.Version,
+		IdempotencyKey:  "replan-failed-run",
+		Reason:          "updated_plan",
+		RequestedBy:     "attacker-supplied-requester",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, replan)
+	require.NotNil(t, replanOp)
+	assert.Equal(t, failed.ID, replan.RetryOfRunID)
+	assert.Equal(t, replan.ID, replanOp.ResultRunID)
+	assert.Equal(t, failed.SourceSessionID, replan.SourceSessionID)
+	assert.Equal(t, failed.RequestedBy, replan.RequestedBy)
+	var replanEnvelope teamRunSnapshotEnvelope
+	require.NoError(t, json.Unmarshal(replan.Snapshot, &replanEnvelope))
+	assert.Equal(t, failed.SourceSessionID, replanEnvelope.SourceSessionID)
+	assert.Equal(t, failed.RequestedBy, replanEnvelope.RequestedBy)
 
 	replay, replayOp, err := store.RetryTeamRun(ctx, TeamRunAttemptRequest{
 		OwnerID:         failed.OwnerID,
@@ -128,8 +157,14 @@ func TestSQLiteTeamRunRetryAndReplanCreateAttemptLineage(t *testing.T) {
 
 	attempts, err := store.ListTeamRunAttempts(ctx, failed.OwnerID, failed.WorkspaceID, retry.ID)
 	require.NoError(t, err)
-	require.Len(t, attempts, 2)
-	assert.Equal(t, failed.ID, attempts[0].RunID)
-	assert.Equal(t, retry.ID, attempts[1].RunID)
-	assert.Equal(t, 2, attempts[1].AttemptNumber)
+	require.Len(t, attempts, 3)
+	byID := make(map[string]TeamRunAttempt, len(attempts))
+	for _, attempt := range attempts {
+		byID[attempt.RunID] = attempt
+	}
+	require.Contains(t, byID, failed.ID)
+	require.Contains(t, byID, retry.ID)
+	require.Contains(t, byID, replan.ID)
+	assert.Equal(t, 2, byID[retry.ID].AttemptNumber)
+	assert.Equal(t, 2, byID[replan.ID].AttemptNumber)
 }

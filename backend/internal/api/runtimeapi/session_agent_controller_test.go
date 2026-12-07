@@ -209,7 +209,7 @@ func TestSessionAgentControllerSpawnRejectsCompleteTaskCompletionRequirement(t *
 		CompletionRequirement: "complete_task",
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "use team_spawn")
+	assert.Contains(t, err.Error(), "team_run_create/team_run_start")
 
 	_, getErr := sessionManager.Get(ctx, "api-reject-complete-child")
 	require.Error(t, getErr)

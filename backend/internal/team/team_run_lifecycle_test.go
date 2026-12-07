@@ -14,9 +14,11 @@ func newStartedTeamRunForLifecycleTest(t *testing.T, store *SQLiteStore) *TeamRu
 	t.Helper()
 	ctx := context.Background()
 	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:     "owner-lifecycle",
-		WorkspaceID: "workspace-lifecycle",
-		Goal:        "project the authoritative terminal Team state",
+		OwnerID:         "owner-lifecycle",
+		WorkspaceID:     "workspace-lifecycle",
+		SourceSessionID: "session-lifecycle",
+		RequestedBy:     "requester-lifecycle",
+		Goal:            "project the authoritative terminal Team state",
 		Config: json.RawMessage(`{
 			"members":[
 				{"id":"worker","role":"builder","session_id":"session-worker","state":"idle"}

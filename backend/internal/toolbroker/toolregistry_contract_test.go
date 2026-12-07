@@ -84,7 +84,7 @@ func TestRegistryKnowsEveryBrokerCanonical(t *testing.T) {
 func TestRegistryLegacyAliasesAreNotCanonical(t *testing.T) {
 	legacy := []string{
 		"background_task", "task_output", "task_kill", "task_monitor", "task_control", "write_stdin", "task_input",
-		"spawn_team", "wait_team", "send_team_message", "read_mailbox_digest",
+		"wait_team", "send_team_message", "read_mailbox_digest",
 		"read_task_spec", "read_task_context", "report_task_outcome", "block_current_task",
 		"spawn_agent", "list_agents", "send_message", "followup_task", "send_input",
 		"resolve_agent_approval", "wait_agent", "read_agent_events", "close_agent", "resume_agent",

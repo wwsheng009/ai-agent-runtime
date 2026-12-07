@@ -151,6 +151,18 @@ describe("TeamProfilesPanel", () => {
     });
   }
 
+  async function openEditor() {
+    const editButton = Array.from(container.querySelectorAll("button")).find(
+      (button) =>
+        button.textContent?.includes("panels.teamsPanels.profiles.actions.edit"),
+    );
+    expect(editButton).toBeDefined();
+    await act(async () => {
+      editButton?.click();
+      await flushEffects();
+    });
+  }
+
   it("shows workspace Profiles and built-in templates, and clones built-ins", async () => {
     await renderPanel();
     expect(profileApi.listRuntimeTeamProfiles).toHaveBeenCalledTimes(1);
@@ -184,6 +196,7 @@ describe("TeamProfilesPanel", () => {
       profileButton?.click();
       await flushEffects();
     });
+    await openEditor();
 
     const publishButton = Array.from(container.querySelectorAll("button")).find(
       (button) =>
@@ -280,6 +293,7 @@ describe("TeamProfilesPanel", () => {
       "panels.teamsPanels.profiles.changeKinds.changed",
     );
     expect(container.textContent).toContain("hash-2");
+    await openEditor();
     expect(container.querySelector("#team-profile-key")).toHaveProperty(
       "value",
       "backend-engineer",
@@ -357,6 +371,7 @@ describe("TeamProfilesPanel", () => {
     });
 
     expect(container.textContent).toContain("Frontend Engineer");
+    await openEditor();
     expect(container.querySelector("#team-profile-key")).toHaveProperty(
       "value",
       "frontend-engineer",
@@ -443,6 +458,7 @@ describe("TeamProfilesPanel", () => {
       profileButton?.click();
       await flushEffects();
     });
+    await openEditor();
 
     const publishButton = Array.from(container.querySelectorAll("button")).find(
       (button) =>

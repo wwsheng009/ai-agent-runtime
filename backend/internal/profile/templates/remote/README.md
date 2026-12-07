@@ -8,8 +8,10 @@
 
 远程工具模式下有两个容易出事的地方：
 
-1. **同名冲突**：远程 server 若暴露 `write` 而本地也有 `write`，模型以为在改远端、
-   实际落在本机。这个 profile 把冲突的本地工具全部 deny。
+1. **工具面意图**：aicli 会把远程工具投影为
+   `mcp__<server>__<raw_tool>`，所以远程 server 暴露 `write` 时不会覆盖本地
+   `write`。这个 profile 仍把本地工具全部 deny，是为了让该 profile 的工具面只
+   操作远端，而不是为了替服务端解决命名冲突。
 2. **多 server 混入**：`mcp.yaml` 里通常还配着其他 server。`mcp.use_servers`
    只保留一个，其余在建连前就被过滤（不连接、不注册工具）。
 

@@ -64,6 +64,9 @@ func newAPIAgentObligationFixture(t *testing.T) (*sessionAgentController, *chat.
 	t.Cleanup(sessionManager.Stop)
 	t.Cleanup(func() { handler.getSessionHub().StopAll() })
 	t.Cleanup(provider.releaseCall)
+	// The park reconciliation path enqueues through the handler-owned
+	// dispatcher. It must stop before the hub and durable stores are torn down.
+	t.Cleanup(handler.CloseSupervisionRuntime)
 	return &sessionAgentController{handler: handler}, sessionManager
 }
 
@@ -302,16 +305,20 @@ func TestAPIProjectAgentCompletionWakesSettledParkedTurn(t *testing.T) {
 
 	controller.projectAgentCompletion(ctx, parent.ID, childB.ID, "completed", "agent.completed")
 
-	pending, err = handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
-		TargetParentSessionID: parent.ID, UnclaimedOnly: true,
-	})
+	projection, ok := handler.getSubagentBatchStore().(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+	state, found, err := projection.GetParkedTurnState(ctx, parent.ID, "turn-api-settled")
 	require.NoError(t, err)
-	require.Len(t, pending, 1)
-	require.Equal(t, supervision.WakeReasonObligationSettled, pending[0].WakeReason)
-	require.Equal(t, "turn-api-settled", pending[0].TurnID)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ParkedTurnStateWakeReady, state.State,
+		"父会话 runnable 之前结算必须保持 wake_ready")
 	require.Equal(t, 0, deliveries, "父会话 runnable 之前结算 wake 必须保持 durable")
 
 	handler.supervisionWakeMu.Lock()
+	handler.supervisionWake.Projection = handler.getSubagentBatchStore()
+	if handler.supervisionWake.Admission == nil {
+		handler.supervisionWake.Admission = handler.newAPIResumeAdmission()
+	}
 	handler.supervisionWake.Runnable = func(context.Context, string, string, string) bool { return true }
 	handler.supervisionWakeMu.Unlock()
 	require.NoError(t, controller.wakeSupervisedParent(ctx, parent.ID, parent.ID))
@@ -335,15 +342,17 @@ func TestAPIParkAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
 	handler := controller.handler
 	scheduler := supervision.NewWakeScheduler(handler.getSupervisionStore(), supervision.WakeSchedulerConfig{})
 	handler.SetSupervisionWakeScheduler(scheduler)
-	deliveries := 0
+	deliveries := make(chan struct{}, 2)
 	handler.supervisionWakeMu.Lock()
 	handler.supervisionWake = &supervision.WakeConsumer{
-		Wakes: scheduler,
+		Wakes:      scheduler,
+		Admission:  handler.newAPIResumeAdmission(),
+		Projection: handler.getSubagentBatchStore(),
 		Runnable: func(context.Context, string, string, string) bool {
 			return true
 		},
 		Deliver: func(context.Context, string, string, *supervision.Digest, []string) error {
-			deliveries++
+			deliveries <- struct{}{}
 			return nil
 		},
 	}
@@ -371,7 +380,19 @@ func TestAPIParkAgentChildObligationRepairsTerminalBeforePark(t *testing.T) {
 		child.ID,
 	)
 
-	require.Equal(t, 1, deliveries, "post-park reconciliation must use the normal wake consumer")
+	select {
+	case <-deliveries:
+	case <-time.After(5 * time.Second):
+		t.Fatal("post-park reconciliation did not dispatch through the normal wake consumer")
+	}
+	require.Eventually(t, func() bool {
+		pending, err := handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
+			TargetParentSessionID: parent.ID,
+			UnclaimedOnly:         true,
+		})
+		return err == nil && len(pending) == 0
+	}, 5*time.Second, 10*time.Millisecond, "the repaired wake must be consumed exactly once")
+	require.Empty(t, deliveries, "post-park reconciliation must deliver only once")
 	pending, err = handler.getSupervisionStore().ListWakePending(ctx, supervision.WakeFilter{
 		TargetParentSessionID: parent.ID,
 		UnclaimedOnly:         true,

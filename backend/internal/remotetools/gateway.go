@@ -618,11 +618,20 @@ func BuildMountRegistrationWithMetadata(cfg *Config, identity, localAddr string,
 		// not a path, so it never re-reads a rotated file mid-stream.
 		tokenValue := ""
 		if authType != "none" {
-			resolved, err := ResolveSecret("mount "+name+" token", tokenEnv, tokenFile)
-			if err != nil {
-				return err
+			// An explicit `serve --generate-token` credential is the token
+			// protecting this process's own HTTP endpoint. Reuse it for the
+			// self-mount so the gateway path has the same authentication
+			// contract as the direct listener. Extra mounts keep their own
+			// tokenEnv/tokenFile credentials.
+			if self && strings.TrimSpace(cfg.HTTP.TokenValue) != "" {
+				tokenValue = strings.TrimSpace(cfg.HTTP.TokenValue)
+			} else {
+				resolved, err := ResolveSecret("mount "+name+" token", tokenEnv, tokenFile)
+				if err != nil {
+					return err
+				}
+				tokenValue = resolved
 			}
-			tokenValue = resolved
 		}
 		labels := &wire.MountLabels{
 			Profile:    string(cfg.Profile),

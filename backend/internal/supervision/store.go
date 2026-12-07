@@ -103,6 +103,14 @@ type Store interface {
 	// available for control-plane recovery without clearing their no-replay
 	// fence.
 	ReleaseStaleSubmittingWakePending(ctx context.Context, claimedBefore time.Time) (int64, error)
+	// ReopenStaleSubmittingWakePending is only valid after admission evidence
+	// proves that no prompt was accepted. It removes the no-replay fence and
+	// returns the wake to ordinary durable delivery.
+	ReopenStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error)
+	// AcceptStaleSubmittingWakePending is only valid after admission evidence
+	// proves that the prompt was accepted/submitted. It preserves the wake as
+	// an accepted marker-repair row until delivery accounting converges.
+	AcceptStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error)
 	// IsWakeDelivered reports whether a notify_key was already delivered
 	// (C2-4 #15 / B4). An empty key reports false: legacy wakes without an
 	// idempotency key keep the coalescing-only behavior.
@@ -118,34 +126,6 @@ type Store interface {
 	// and reports how many were removed (retention, plan C4-2). A no-op is
 	// acceptable for stores without retention pressure.
 	PruneWakeDelivered(ctx context.Context, before time.Time) (int64, error)
-
-	// --- Resume claims (exactly-once automatic resume) ---
-
-	// ClaimResume inserts the claim when absent and reports whether this caller
-	// won it. A replay of an already-submitted claim returns claimed=false.
-	ClaimResume(ctx context.Context, claim ResumeClaim) (ResumeClaim, bool, error)
-	// GetResumeClaim returns (nil, nil) when the claim does not exist.
-	GetResumeClaim(ctx context.Context, claimKey string) (*ResumeClaim, error)
-	// MarkResumeSubmitted CAS-transitions claimed -> submitted.
-	MarkResumeSubmitted(ctx context.Context, claimKey, modelTurnID string, at time.Time, expectedVersion int64) (bool, error)
-	// RenewResumeClaim refreshes the lease timestamp of a live `claimed` row and
-	// advances its fencing version. The returned claim carries the only token
-	// that may perform the next state transition; an old holder can no longer
-	// submit or release after a successful renewal. A row already
-	// submitted/released reports false.
-	RenewResumeClaim(ctx context.Context, claimKey string, at time.Time, expectedVersion int64) (ResumeClaim, bool, error)
-	// ReleaseResumeClaim CAS-transitions claimed -> released. A released claim
-	// may be reclaimed by a later settlement attempt.
-	ReleaseResumeClaim(ctx context.Context, claimKey string, expectedVersion int64) (bool, error)
-	// RecoverStaleResumeClaims is the legacy bulk fallback for hosts without a
-	// parent-state evidence resolver. It converges claims left in `claimed`
-	// past the cutoff to `submitted` with an unknown/recovered model-turn id:
-	// never start a second model turn for the same claim.
-	RecoverStaleResumeClaims(ctx context.Context, claimedBefore time.Time) (int64, error)
-	// PruneResumeClaims removes terminal claims older than the cutoff. A claim
-	// still in `claimed` is never pruned: it may be the only evidence preventing
-	// a duplicate model turn.
-	PruneResumeClaims(ctx context.Context, before time.Time) (int64, error)
 
 	// --- Wake budget claims (doc 6.5 rule 4, plan P1-6) ---
 

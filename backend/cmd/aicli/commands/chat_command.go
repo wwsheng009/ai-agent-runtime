@@ -132,6 +132,7 @@ func registerChatFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSlice("allow-tool", nil, "允许指定工具（可重复；写入权限规则 allow，并参与工具 allowlist）")
 	cmd.Flags().StringSlice("deny-tool", nil, "拒绝指定工具（可重复；硬拒绝，优先于项目 allow 规则）")
 	cmd.Flags().String("remote", "", "直接连接一个远程工具服务，无需本地 mcp.yaml：http://host:port[#readonly|standard|ops]、ssh://user@host[/workspace][#depth] 或 envd://user@host[:port]/abs/workspace[?binary=<bridge>&ca_file=<pem>&allow_command=<cmd>][#depth]（envd 由本机 aicli-remote-tools 的 envd 后端接入，workspace 必须为绝对路径；shell/pty_start 默认 fail-closed，需 allow_command 或 remote.shell；与已有 MCP 服务器共存）")
+	cmd.Flags().String("remote-token", "", "远程 HTTP(S) Bearer token（只用于本次 --remote；命令行参数可能出现在 shell 历史/进程列表，优先使用 AICLI_REMOTE_TOKEN）")
 	cmd.Flags().Bool("trust", false, "信任当前工作区并允许项目级 plugins/hooks/MCP（写入 durable store；需 AICLI_FOLDER_TRUST=1）")
 	cmd.Flags().StringSlice("add-dir", nil, "预先准入工作区外的目录（可重复指定；等价于会话内 /add-dir，§4.5 外部目录门）")
 	cmd.Flags().String("approval-reuse", "session_readonly_shell", "本地 actor/team 审批复用策略（off|session_readonly_shell|team_readonly_shell）")

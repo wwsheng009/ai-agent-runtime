@@ -507,7 +507,7 @@ func printChatAgentRoutingUsage() {
 }
 
 func chatAgentRoutingUsageText() string {
-	return "用法: /agents routing test --role <role> --difficulty <easy|normal|hard|expert> [--scope auto|subagent|team] [--workflow spawn_team] [--team-id <id>] [--teammate <id>] [--task <id>] [--write-path <path>] [--goal <text>] [--provider <name>] [--model <model>] [--reasoning-effort <value>] [--read-only=true]"
+	return "用法: /agents routing test --role <role> --difficulty <easy|normal|hard|expert> [--scope auto|subagent|team] [--workflow team] [--team-id <id>] [--teammate <id>] [--task <id>] [--write-path <path>] [--goal <text>] [--provider <name>] [--model <model>] [--reasoning-effort <value>] [--read-only=true]"
 }
 
 func sendChatAgentMessageCommand(session *ChatSession, argument string, trigger bool) error {

@@ -17,7 +17,6 @@ export const createdRun = {
   goal: "Review the change",
   status: "draft",
   phase: "draft",
-  compatibility_mode: "none",
   snapshot_schema_version: 1,
   config_snapshot: {},
   snapshot_checksum: "checksum",

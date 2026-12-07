@@ -13,30 +13,46 @@ import {
 import { RuntimeTeamRunList } from "./runtime-team-run-list";
 import { RuntimeTeamRunMonitor } from "./runtime-team-run-monitor";
 import { TeamStudioPanel } from "./team-studio/team-studio-panel";
+import {
+  TeamWizardPanel,
+  type TeamWizardSeed,
+} from "./team-wizard/team-wizard-panel";
 
 type RuntimeTeamRunsViewProps = {
   capabilities: RuntimeTeamProductCapabilities;
   error: string | null;
   isLoading: boolean;
-  onOpenLegacyTeam: (teamId: string) => void;
   onRetry: () => void;
   onRunUpdated: (run: RuntimeTeamRun) => void;
   runs: RuntimeTeamRun[];
+  sourceSessionId?: string;
 };
 
 export function RuntimeTeamRunsView({
   capabilities,
   error,
   isLoading,
-  onOpenLegacyTeam,
   onRetry,
   onRunUpdated,
   runs,
+  sourceSessionId,
 }: RuntimeTeamRunsViewProps) {
   const { t } = useTranslation("workspace");
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedRunId = searchParams.get("team_run_id") ?? "";
-  const [studioOpen, setStudioOpen] = useState(false);
+  // 跨面板导流：执行计划详情页「用此计划新建运行 →」会带这两个参数跳过来。
+  const linkPlanId = (searchParams.get("team_plan_id") ?? "").trim();
+  const linkPlanRevisionNumber = Number(
+    searchParams.get("team_plan_revision") ?? "",
+  );
+  const linkPlanRevision =
+    Number.isInteger(linkPlanRevisionNumber) && linkPlanRevisionNumber > 0
+      ? linkPlanRevisionNumber
+      : null;
+  const [createMode, setCreateMode] = useState<"closed" | "wizard" | "studio">(
+    "closed",
+  );
+  const [studioSeed, setStudioSeed] = useState<TeamWizardSeed | null>(null);
   const [linkedRun, setLinkedRun] = useState<RuntimeTeamRun | null>(null);
   const [loadingRunId, setLoadingRunId] = useState("");
   const [linkedRunError, setLinkedRunError] = useState<{
@@ -134,10 +150,48 @@ export function RuntimeTeamRunsView({
     "run_draft_create",
   );
 
+  // 带 team_plan_id 进来时自动展开向导，让「计划 → 运行」一步到位。
+  useEffect(() => {
+    if (!linkPlanId || !canCreateDraft) {
+      return;
+    }
+    setCreateMode("wizard");
+  }, [canCreateDraft, linkPlanId]);
+
+  function clearPlanLink() {
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("team_plan_id");
+        next.delete("team_plan_revision");
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
   function handleStudioCreated(run: RuntimeTeamRun) {
     onRunUpdated(run);
     selectRun(run.id);
-    setStudioOpen(false);
+    setCreateMode("closed");
+    setStudioSeed(null);
+    if (linkPlanId) {
+      clearPlanLink();
+    }
+  }
+
+  function handleStudioCancel() {
+    setCreateMode("closed");
+    setStudioSeed(null);
+    if (linkPlanId) {
+      clearPlanLink();
+    }
+  }
+
+  // 向导里的「高级模式」：带着已填好的目标与名单打开完整表单，不丢上下文。
+  function handleWizardAdvanced(seed: TeamWizardSeed) {
+    setStudioSeed(seed);
+    setCreateMode("studio");
   }
 
   return (
@@ -154,21 +208,47 @@ export function RuntimeTeamRunsView({
           </p>
         </div>
         {canCreateDraft ? (
-          <button
-            type="button"
-            onClick={() => setStudioOpen((open) => !open)}
-            className="min-h-11 shrink-0 rounded-control border border-accent-teal/35 bg-accent-teal/10 px-3 py-2 text-sm font-medium text-foreground transition hover:bg-accent-teal/20"
-          >
-            {studioOpen
-              ? t("panels.teamsPanels.studio.close")
-              : t("panels.teamsPanels.studio.open")}
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCreateMode("wizard")}
+              className="min-h-11 rounded-control border border-accent-teal/35 bg-accent-teal/10 px-3 py-2 text-sm font-medium text-foreground transition hover:bg-accent-teal/20"
+            >
+              {t("panels.teamsPanels.studio.wizard.open")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStudioSeed(null);
+                setCreateMode("studio");
+              }}
+              className="min-h-11 rounded-control border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground"
+            >
+              {t("panels.teamsPanels.studio.wizard.advancedEntry")}
+            </button>
+          </div>
         ) : null}
       </div>
-      {studioOpen ? (
+      {createMode === "wizard" ? (
+        <TeamWizardPanel
+          capabilities={capabilities}
+          initialPlanId={linkPlanId || undefined}
+          initialPlanRevision={linkPlanRevision}
+          onAdvanced={handleWizardAdvanced}
+          onCancel={handleStudioCancel}
+          onCreated={handleStudioCreated}
+        />
+      ) : null}
+      {createMode === "studio" ? (
         <TeamStudioPanel
           capabilities={capabilities}
-          onCancel={() => setStudioOpen(false)}
+          initialDependencies={studioSeed?.dependencies}
+          initialGoal={studioSeed?.goal}
+          initialMembers={studioSeed?.members}
+          initialPlanId={linkPlanId || undefined}
+          initialPlanRevision={linkPlanRevision}
+          initialTasks={studioSeed?.tasks}
+          onCancel={handleStudioCancel}
           onCreated={handleStudioCreated}
         />
       ) : null}
@@ -176,9 +256,13 @@ export function RuntimeTeamRunsView({
         <RuntimeTeamRunList
           error={error}
           isLoading={isLoading}
+          onCreateRun={
+            canCreateDraft ? () => setCreateMode("wizard") : undefined
+          }
           onRetry={onRetry}
           onSelectRun={selectRun}
           runs={runs}
+          sourceSessionId={sourceSessionId}
           selectedRunId={selectedRunId}
         />
 
@@ -186,7 +270,6 @@ export function RuntimeTeamRunsView({
           {selectedRun ? (
             <RuntimeTeamRunMonitor
               capabilities={capabilities}
-              onOpenLegacyTeam={onOpenLegacyTeam}
               onRunUpdated={onRunUpdated}
               onSelectRun={selectRun}
               run={selectedRun}

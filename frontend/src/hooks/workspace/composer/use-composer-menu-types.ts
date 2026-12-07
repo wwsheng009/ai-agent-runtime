@@ -13,6 +13,7 @@ import type {
   ComposerReferenceGroup,
   ComposerWorkspaceSelection,
 } from "@/lib/composer-menu";
+import type { RuntimeAvailableTeam } from "@/types/runtime";
 
 export type ComposerMenuNotice =
   | { kind: "unknown-command"; name: string }
@@ -32,6 +33,7 @@ export type UseComposerMenuOptions = {
   /** 新会话工作区选择；选择动作不写入草稿。 */
   workspaceSelection?: ComposerWorkspaceSelection;
   onWorkspaceSelect?: (directoryId: string | null) => void;
+  onTeamSelect?: (team: RuntimeAvailableTeam) => void;
   onValueChange: (next: string, caret: number) => void;
   onAttachRequest: () => void;
   /**

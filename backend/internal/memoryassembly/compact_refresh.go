@@ -3,6 +3,7 @@ package memoryassembly
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -78,6 +79,7 @@ func (r CompactMemoryRefresher) RefreshAfterCompact(ctx context.Context, request
 	default:
 		result.Status = "noop"
 	}
+	result.ErrorDetail = memoryRefreshFailureDetail(extractionErr, consolidationErr, extraction)
 	err := errors.Join(extractionErr, consolidationErr)
 	if err != nil {
 		switch {
@@ -90,4 +92,31 @@ func (r CompactMemoryRefresher) RefreshAfterCompact(ctx context.Context, request
 		}
 	}
 	return result, err
+}
+
+// memoryRefreshFailureDetail keeps the event/result useful when extraction
+// fails for a provider or durable-work reason. Error remains the stable
+// classification token; ErrorDetail is the bounded, redacted cause shown by
+// the event renderer.
+func memoryRefreshFailureDetail(
+	extractionErr, consolidationErr error,
+	extraction memoryruntime.RunResult,
+) string {
+	parts := make([]string, 0, 2)
+	if extractionErr != nil {
+		if detail := strings.TrimSpace(memoryruntime.SafeErrorDetail(extractionErr)); detail != "" {
+			parts = append(parts, "extraction: "+detail)
+		}
+	} else if extraction.Failed > 0 || extraction.RollupFailed > 0 {
+		parts = append(parts, fmt.Sprintf(
+			"extraction: failed=%d rollup_failed=%d",
+			extraction.Failed, extraction.RollupFailed,
+		))
+	}
+	if consolidationErr != nil {
+		if detail := strings.TrimSpace(memoryruntime.SafeErrorDetail(consolidationErr)); detail != "" {
+			parts = append(parts, "consolidation: "+detail)
+		}
+	}
+	return strings.Join(parts, "; ")
 }

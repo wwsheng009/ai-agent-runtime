@@ -15,23 +15,21 @@ const (
 	// envelope persisted for a product Team Run. Older supported schema versions
 	// remain readable so adding audit projections never invalidates existing
 	// Runs.
-	TeamRunSnapshotSchemaVersion     = 2
+	TeamRunSnapshotSchemaVersion     = 3
 	TeamRunMinSupportedSchemaVersion = 1
 
 	TeamRunStatusDraft = "draft"
 	TeamRunPhaseDraft  = "draft"
 
 	TeamRunStatusActive  = "active"
-	TeamRunPhaseStarting = "starting"
 	TeamRunPhaseRunning  = "running"
 	TeamRunPhaseTerminal = "terminal"
 
-	TeamRunCompatibilityNone           = "none"
-	TeamRunCompatibilityLegacyTeamView = "legacy_team_view"
-	TeamRunSummaryNotApplicable        = "not_applicable"
-	TeamRunSummaryPending              = "pending"
-	TeamRunSummaryReady                = "ready"
-	TeamRunSummaryFailed               = "failed"
+	TeamRunCompatibilityNone    = "none"
+	TeamRunSummaryNotApplicable = "not_applicable"
+	TeamRunSummaryPending       = "pending"
+	TeamRunSummaryReady         = "ready"
+	TeamRunSummaryFailed        = "failed"
 
 	TeamDefinitionStatusDraft     = "draft"
 	TeamDefinitionStatusPublished = "published"
@@ -69,6 +67,7 @@ var (
 	ErrTeamRunNotEditable                  = errors.New("team run is not editable")
 	ErrTeamRunExecutionSnapshotNotFound    = errors.New("team run execution snapshot not found")
 	ErrTeamRunOperationIdempotencyConflict = errors.New("team run operation idempotency key conflicts with another request")
+	ErrTeamRunResourceBindingConflict      = errors.New("team run session binding conflicts with an existing binding")
 )
 
 // TeamDefinition is reusable configuration intent. It is deliberately
@@ -91,44 +90,49 @@ type TeamDefinition struct {
 // TeamRun is one draft or execution derived from an immutable configuration
 // snapshot. Snapshot is returned only to the owner-scoped store caller.
 type TeamRun struct {
-	ID                        string          `json:"id"`
-	OwnerID                   string          `json:"owner_id"`
-	WorkspaceID               string          `json:"workspace_id"`
-	DefinitionID              string          `json:"definition_id,omitempty"`
-	DefinitionVersion         *int64          `json:"definition_version,omitempty"`
-	PlanID                    string          `json:"plan_id,omitempty"`
-	PlanRevision              int64           `json:"plan_revision,omitempty"`
-	PlanRevisionID            string          `json:"plan_revision_id,omitempty"`
-	PlanContentHash           string          `json:"plan_content_hash,omitempty"`
-	BlueprintDefinitionID     string          `json:"blueprint_definition_id,omitempty"`
-	BlueprintVersion          int64           `json:"blueprint_version,omitempty"`
-	BlueprintRevisionID       string          `json:"blueprint_revision_id,omitempty"`
-	BlueprintContentHash      string          `json:"blueprint_content_hash,omitempty"`
-	PlanEditRevision          int64           `json:"plan_edit_revision,omitempty"`
-	ExecutionSnapshotID       string          `json:"execution_snapshot_id,omitempty"`
-	ExecutionSnapshotChecksum string          `json:"execution_snapshot_checksum,omitempty"`
-	RetryOfRunID              string          `json:"retry_of_run_id,omitempty"`
-	AttemptNumber             int             `json:"attempt_number"`
-	LastOperationID           string          `json:"last_operation_id,omitempty"`
-	LegacyTeamID              string          `json:"legacy_team_id,omitempty"`
-	Goal                      string          `json:"goal"`
-	Status                    string          `json:"status"`
-	Phase                     string          `json:"phase"`
-	CompatibilityMode         string          `json:"compatibility_mode"`
-	SnapshotSchema            int             `json:"snapshot_schema_version"`
-	Snapshot                  json.RawMessage `json:"config_snapshot"`
-	SnapshotChecksum          string          `json:"snapshot_checksum"`
-	Version                   int64           `json:"version"`
-	EventSeq                  int64           `json:"event_seq"`
-	SummaryState              string          `json:"summary_state"`
-	IdempotencyKeyHash        string          `json:"-"`
-	RequestDigest             string          `json:"-"`
-	RequestID                 string          `json:"request_id,omitempty"`
-	CreatedAt                 time.Time       `json:"created_at"`
-	StartedAt                 *time.Time      `json:"started_at,omitempty"`
-	TerminalAt                *time.Time      `json:"terminal_at,omitempty"`
-	StartIdempotencyKeyHash   string          `json:"-"`
-	StartRequestDigest        string          `json:"-"`
+	ID                        string `json:"id"`
+	OwnerID                   string `json:"owner_id"`
+	WorkspaceID               string `json:"workspace_id"`
+	SourceSessionID           string `json:"source_session_id,omitempty"`
+	RequestedBy               string `json:"requested_by,omitempty"`
+	DefinitionID              string `json:"definition_id,omitempty"`
+	DefinitionVersion         *int64 `json:"definition_version,omitempty"`
+	PlanID                    string `json:"plan_id,omitempty"`
+	PlanRevision              int64  `json:"plan_revision,omitempty"`
+	PlanRevisionID            string `json:"plan_revision_id,omitempty"`
+	PlanContentHash           string `json:"plan_content_hash,omitempty"`
+	BlueprintDefinitionID     string `json:"blueprint_definition_id,omitempty"`
+	BlueprintVersion          int64  `json:"blueprint_version,omitempty"`
+	BlueprintRevisionID       string `json:"blueprint_revision_id,omitempty"`
+	BlueprintContentHash      string `json:"blueprint_content_hash,omitempty"`
+	PlanEditRevision          int64  `json:"plan_edit_revision,omitempty"`
+	ExecutionSnapshotID       string `json:"execution_snapshot_id,omitempty"`
+	ExecutionSnapshotChecksum string `json:"execution_snapshot_checksum,omitempty"`
+	RetryOfRunID              string `json:"retry_of_run_id,omitempty"`
+	AttemptNumber             int    `json:"attempt_number"`
+	LastOperationID           string `json:"last_operation_id,omitempty"`
+	LegacyTeamID              string `json:"legacy_team_id,omitempty"`
+	Goal                      string `json:"goal"`
+	Status                    string `json:"status"`
+	Phase                     string `json:"phase"`
+	// CompatibilityMode is legacy storage bookkeeping only. New Runs always
+	// persist "none"; old rows keep their historical value internally but the
+	// field is never exposed through the product API.
+	CompatibilityMode       string          `json:"-"`
+	SnapshotSchema          int             `json:"snapshot_schema_version"`
+	Snapshot                json.RawMessage `json:"config_snapshot"`
+	SnapshotChecksum        string          `json:"snapshot_checksum"`
+	Version                 int64           `json:"version"`
+	EventSeq                int64           `json:"event_seq"`
+	SummaryState            string          `json:"summary_state"`
+	IdempotencyKeyHash      string          `json:"-"`
+	RequestDigest           string          `json:"-"`
+	RequestID               string          `json:"request_id,omitempty"`
+	CreatedAt               time.Time       `json:"created_at"`
+	StartedAt               *time.Time      `json:"started_at,omitempty"`
+	TerminalAt              *time.Time      `json:"terminal_at,omitempty"`
+	StartIdempotencyKeyHash string          `json:"-"`
+	StartRequestDigest      string          `json:"-"`
 	// StartOperationID is persisted so a retry after a lost response can
 	// recover the same completed Start operation. It is exposed by the Start
 	// response envelope, not as mutable Run state.
@@ -214,8 +218,11 @@ type TeamRunLifecycleRequest struct {
 }
 
 type TeamRunAttemptRequest struct {
-	OwnerID         string
-	WorkspaceID     string
+	OwnerID     string
+	WorkspaceID string
+	// RequestedBy identifies the trusted caller of the attempt operation. It
+	// does not replace the source Run's attribution on the child attempt.
+	RequestedBy     string
 	RunID           string
 	ExpectedVersion int64
 	IdempotencyKey  string
@@ -281,6 +288,8 @@ type TeamDefinitionUpdateRequest struct {
 type TeamRunCreateRequest struct {
 	OwnerID                   string
 	WorkspaceID               string
+	SourceSessionID           string
+	RequestedBy               string
 	DefinitionID              string
 	ExpectedDefinitionVersion int64
 	PlanID                    string
@@ -304,12 +313,165 @@ type TeamDefinitionRunStore interface {
 	ListTeamRuns(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamRun, error)
 }
 
+// TeamRunProjectionReader exposes the execution projection of a started Run
+// through Run-scoped reads. The legacy Team/Task/Teammate tables remain the
+// execution source of truth, but callers never need to learn the projection's
+// legacy_team_id to inspect it.
+type TeamRunProjectionReader interface {
+	ListTeamRunTasks(
+		ctx context.Context,
+		ownerID, workspaceID, runID string,
+		filter TaskFilter,
+	) ([]Task, string, error)
+	ListTeamRunTeammates(
+		ctx context.Context,
+		ownerID, workspaceID, runID string,
+	) ([]Teammate, string, error)
+}
+
+// TeamRunSourceListStore is an optional, owner/workspace-scoped read surface
+// for the chat "runs started in this session" view. It is separate from the
+// broad list contract so legacy/in-memory stores can remain source-compatible
+// and callers can explicitly report the capability when filtering is absent.
+type TeamRunSourceListStore interface {
+	ListTeamRunsBySourceSession(
+		ctx context.Context,
+		ownerID, workspaceID, sourceSessionID string,
+		limit int,
+	) ([]TeamRun, error)
+}
+
+// TeamDefinitionDirectoryStore is the bounded, published-only read surface for
+// model-visible workspace team catalogs. It is separate from the management
+// list so draft Definitions are never advertised as runnable teams.
+type TeamDefinitionDirectoryStore interface {
+	ListPublishedTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error)
+}
+
 // TeamRunStarter is the additive execution contract for turning an immutable
 // Team Run snapshot into a real legacy Team runtime. It is intentionally
 // separate from TeamDefinitionRunStore so callers that only provide the
 // definition/draft surface do not accidentally claim to support execution.
 type TeamRunStarter interface {
 	StartTeamRun(ctx context.Context, request TeamRunStartRequest) (*TeamRun, error)
+}
+
+// TeamRunSessionProvisionRequest describes one runtime member slot that needs
+// a worker Session. The Team store owns the slot path and the snapshot CAS;
+// the host supplies the Session creator so the Team package does not depend on
+// the chat storage implementation.
+type TeamRunSessionProvisionRequest struct {
+	OwnerID     string
+	WorkspaceID string
+	RunID       string
+	SlotPath    string
+	MemberKey   string
+	DisplayName string
+	Role        string
+	Profile     string
+	// UserID is resolved from the trusted workspace RoleBinding snapshot. It
+	// must never be supplied by the model or copied from runtime config.
+	UserID    string
+	RequestID string
+}
+
+// TeamRunSessionProvisioner creates a fresh runtime Session for a Team Run
+// member slot. Implementations must use the trusted OwnerID supplied here for
+// attribution; request JSON never supplies a user identity.
+type TeamRunSessionProvisioner interface {
+	ProvisionTeamRunSession(context.Context, TeamRunSessionProvisionRequest) (string, error)
+}
+
+// TeamRunSessionProvisionResult distinguishes a newly-created Session from an
+// idempotently reused one. Only newly-created Sessions may be released when a
+// concurrent binding CAS loses the race.
+type TeamRunSessionProvisionResult struct {
+	SessionID string
+	Created   bool
+}
+
+// TeamRunSessionLifecycle is the optional provision/cleanup contract used by
+// hosts that can both create and delete worker Sessions. Stores use it to
+// compensate for a failed snapshot binding without deleting a Session that
+// another host already bound.
+type TeamRunSessionLifecycle interface {
+	ProvisionTeamRunSessionWithResult(context.Context, TeamRunSessionProvisionRequest) (TeamRunSessionProvisionResult, error)
+	ReleaseTeamRunSession(context.Context, string) error
+}
+
+// TeamRunSessionProvisionerFunc adapts a function to
+// TeamRunSessionProvisioner. It is useful for the API and local CLI hosts,
+// which share the Team store but own different SessionManager instances.
+type TeamRunSessionProvisionerFunc func(context.Context, TeamRunSessionProvisionRequest) (string, error)
+
+func (f TeamRunSessionProvisionerFunc) ProvisionTeamRunSession(
+	ctx context.Context,
+	request TeamRunSessionProvisionRequest,
+) (string, error) {
+	if f == nil {
+		return "", errors.New("Team Run session provisioner is not configured")
+	}
+	return f(ctx, request)
+}
+
+// TeamRunSessionProvisionerConfigurer is implemented by stores that can bind
+// host-created Sessions into a draft Run snapshot before Start.
+type TeamRunSessionProvisionerConfigurer interface {
+	SetTeamRunSessionProvisioner(TeamRunSessionProvisioner)
+}
+
+type TeamRunSessionSlot struct {
+	Path        string `json:"path"`
+	MemberKey   string `json:"member_key"`
+	DisplayName string `json:"display_name,omitempty"`
+	Role        string `json:"role,omitempty"`
+	Profile     string `json:"profile,omitempty"`
+	UserID      string `json:"user_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+}
+
+// TeamRunResolvedMemberBinding is an immutable Run-snapshot projection of a
+// workspace RoleBinding. The binding may be edited later, but this Run keeps
+// the user attribution selected when the draft was created.
+type TeamRunResolvedMemberBinding struct {
+	BindingID   string `json:"binding_id"`
+	MemberKey   string `json:"member_key"`
+	UserID      string `json:"user_id"`
+	ProfileKey  string `json:"profile_key"`
+	DisplayName string `json:"display_name,omitempty"`
+	Capacity    int    `json:"capacity"`
+}
+
+type TeamRunSessionBindingPlan struct {
+	Run   *TeamRun             `json:"run"`
+	Slots []TeamRunSessionSlot `json:"slots"`
+}
+
+type TeamRunSessionBinding struct {
+	SlotPath    string
+	SessionID   string
+	MemberKey   string
+	DisplayName string
+	Role        string
+	Profile     string
+	UserID      string
+}
+
+type TeamRunSessionBindingRequest struct {
+	OwnerID          string
+	WorkspaceID      string
+	RunID            string
+	ExpectedVersion  int64
+	SnapshotChecksum string
+	Bindings         []TeamRunSessionBinding
+}
+
+// TeamRunSessionBindingStore exposes the narrow CAS surface used by a runtime
+// host to materialize missing member Sessions. It deliberately does not expose
+// the private snapshot envelope or permit arbitrary config replacement.
+type TeamRunSessionBindingStore interface {
+	GetTeamRunSessionBindingPlan(context.Context, string, string, string) (*TeamRunSessionBindingPlan, error)
+	BindTeamRunSessions(context.Context, TeamRunSessionBindingRequest) (*TeamRun, error)
 }
 
 type TeamRunPlanEditor interface {
@@ -432,30 +594,33 @@ func (e *TeamRunPreflightBlockedError) Unwrap() error {
 }
 
 type teamRunSnapshotEnvelope struct {
-	SchemaVersion         int                                     `json:"schema_version"`
-	OwnerID               string                                  `json:"owner_id"`
-	WorkspaceID           string                                  `json:"workspace_id"`
-	Goal                  string                                  `json:"goal"`
-	DefinitionID          string                                  `json:"definition_id,omitempty"`
-	DefinitionVersion     *int64                                  `json:"definition_version,omitempty"`
-	PlanID                string                                  `json:"plan_id,omitempty"`
-	PlanRevision          int64                                   `json:"plan_revision,omitempty"`
-	PlanRevisionID        string                                  `json:"plan_revision_id,omitempty"`
-	PlanContentHash       string                                  `json:"plan_content_hash,omitempty"`
-	PlanSource            string                                  `json:"plan_source,omitempty"`
-	BlueprintDefinitionID string                                  `json:"blueprint_definition_id,omitempty"`
-	BlueprintVersion      int64                                   `json:"blueprint_version,omitempty"`
-	BlueprintRevisionID   string                                  `json:"blueprint_revision_id,omitempty"`
-	BlueprintContentHash  string                                  `json:"blueprint_content_hash,omitempty"`
-	PlanConfig            json.RawMessage                         `json:"plan_config,omitempty"`
-	ResolvedProfiles      []TeamBlueprintResolvedProfileReference `json:"resolved_profiles,omitempty"`
-	ResolvedWorkflow      *TeamWorkflowResolvedReference          `json:"resolved_workflow,omitempty"`
-	BlueprintConfig       json.RawMessage                         `json:"blueprint_config,omitempty"`
-	EffectiveSettings     *TeamRunEffectiveSettings               `json:"effective_settings,omitempty"`
-	EffectiveSettingsHash string                                  `json:"effective_settings_hash,omitempty"`
-	Config                json.RawMessage                         `json:"config"`
-	RequestID             string                                  `json:"request_id,omitempty"`
-	IdempotencyHash       string                                  `json:"idempotency_key_hash"`
+	SchemaVersion          int                                     `json:"schema_version"`
+	OwnerID                string                                  `json:"owner_id"`
+	WorkspaceID            string                                  `json:"workspace_id"`
+	SourceSessionID        string                                  `json:"source_session_id,omitempty"`
+	RequestedBy            string                                  `json:"requested_by,omitempty"`
+	Goal                   string                                  `json:"goal"`
+	DefinitionID           string                                  `json:"definition_id,omitempty"`
+	DefinitionVersion      *int64                                  `json:"definition_version,omitempty"`
+	PlanID                 string                                  `json:"plan_id,omitempty"`
+	PlanRevision           int64                                   `json:"plan_revision,omitempty"`
+	PlanRevisionID         string                                  `json:"plan_revision_id,omitempty"`
+	PlanContentHash        string                                  `json:"plan_content_hash,omitempty"`
+	PlanSource             string                                  `json:"plan_source,omitempty"`
+	BlueprintDefinitionID  string                                  `json:"blueprint_definition_id,omitempty"`
+	BlueprintVersion       int64                                   `json:"blueprint_version,omitempty"`
+	BlueprintRevisionID    string                                  `json:"blueprint_revision_id,omitempty"`
+	BlueprintContentHash   string                                  `json:"blueprint_content_hash,omitempty"`
+	PlanConfig             json.RawMessage                         `json:"plan_config,omitempty"`
+	ResolvedProfiles       []TeamBlueprintResolvedProfileReference `json:"resolved_profiles,omitempty"`
+	ResolvedWorkflow       *TeamWorkflowResolvedReference          `json:"resolved_workflow,omitempty"`
+	ResolvedMemberBindings []TeamRunResolvedMemberBinding          `json:"resolved_member_bindings,omitempty"`
+	BlueprintConfig        json.RawMessage                         `json:"blueprint_config,omitempty"`
+	EffectiveSettings      *TeamRunEffectiveSettings               `json:"effective_settings,omitempty"`
+	EffectiveSettingsHash  string                                  `json:"effective_settings_hash,omitempty"`
+	Config                 json.RawMessage                         `json:"config"`
+	RequestID              string                                  `json:"request_id,omitempty"`
+	IdempotencyHash        string                                  `json:"idempotency_key_hash"`
 }
 
 func isSupportedTeamRunSnapshotSchema(version int) bool {

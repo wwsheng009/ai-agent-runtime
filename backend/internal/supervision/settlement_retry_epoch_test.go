@@ -11,23 +11,23 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
-func TestSettlementWakeRetryEpochBypassesDeliveredLedger(t *testing.T) {
+func TestProjectionSettlementWakeRetryEpochYieldsFreshIdentity(t *testing.T) {
 	ctx := context.Background()
-	store := newTestStore(t, "settlement-retry-epoch")
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	batches, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
 		Path: filepath.Join(t.TempDir(), "batches.db"),
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = batches.Close() })
+	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
 
 	teams := stubTeamObligationResolver{"team-retry": true}
-	parkedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	const (
 		sessionID = "parent-retry"
 		turnID    = "turn-retry"
 		episodeID = "ep-retry"
 	)
+	parkedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	record := &subagentbatch.TurnSuspension{
 		TurnID:        turnID,
 		EpisodeID:     episodeID,
@@ -36,46 +36,44 @@ func TestSettlementWakeRetryEpochBypassesDeliveredLedger(t *testing.T) {
 		ObligationIDs: []string{subagentbatch.TeamObligationID("team-retry")},
 		ParkedAt:      parkedAt,
 	}
-	require.NoError(t, batches.ParkTurnSuspension(ctx, record))
+	host := SettledSweepHost{Batches: batches, Resolvers: subagentbatch.ObligationResolvers{Teams: teams}}
 
-	scheduled, err := ScheduleSettledTurnWakeWithTeams(ctx, batches, nil, teams, scheduler, sessionID, sessionID)
-	require.NoError(t, err)
-	require.True(t, scheduled)
-	first := pendingSettlementWakes(t, store, sessionID)
+	arm := func() []WakePending {
+		require.NoError(t, batches.ParkTurnSuspension(ctx, record))
+		scheduled, reconcileErr := ReconcileParkedSession(ctx, host, sessionID, sessionID)
+		require.NoError(t, reconcileErr)
+		require.True(t, scheduled)
+		wakes, buildErr := BuildProjectionSettlementWakes(ctx, batches, sessionID)
+		require.NoError(t, buildErr)
+		return wakes
+	}
+
+	first := arm()
 	require.Len(t, first, 1)
 	firstKey := first[0].NotifyKey
 	require.NotEmpty(t, firstKey)
-	require.NoError(t, store.MarkWakeDelivered(ctx, WakeDelivered{
-		NotifyKey:             firstKey,
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		WakeID:                first[0].WakeID,
-		TurnID:                turnID,
-		EventKind:             WakeEventLifecycle,
-	}))
-	require.NoError(t, store.ResolveWakePending(ctx, first[0].WakeID))
-	require.Empty(t, pendingSettlementWakes(t, store, sessionID))
+
+	won, err := projection.ClaimParkedTurnResume(ctx, sessionID, turnID, "claim-retry", parkedAt)
+	require.NoError(t, err)
+	require.True(t, won)
+	applied, err := projection.MarkParkedTurnSubmitted(ctx, sessionID, turnID, "claim-retry")
+	require.NoError(t, err)
+	require.True(t, applied)
 
 	// The bounded unconsumed-result retry advances the settlement epoch while
 	// keeping the same turn/episode/parked-at pair.
 	record.SettlementEpoch = 1
-	require.NoError(t, batches.ParkTurnSuspension(ctx, record))
-	scheduled, err = ScheduleSettledTurnWakeWithTeams(ctx, batches, nil, teams, scheduler, sessionID, sessionID)
-	require.NoError(t, err)
-	require.True(t, scheduled)
-	second := pendingSettlementWakes(t, store, sessionID)
+	second := arm()
 	require.Len(t, second, 1)
 	require.NotEqual(t, firstKey, second[0].NotifyKey,
-		"a retry epoch must not be suppressed by the first settlement's delivered key")
+		"a retry epoch must derive a fresh settlement identity")
 }
 
-// TestSettlementWakeScannerDoesNotStarveValidRecord covers the legacy-row
-// ordering hazard: an empty-episode record (notification-only in admission)
-// must not consume the single scan result before a valid parked record.
-func TestSettlementWakeScannerDoesNotStarveValidRecord(t *testing.T) {
+// TestProjectionSettlementScannerKeepsLegacyAndValidRecords covers the legacy
+// empty-episode record: both rows must arm independently, so one cannot starve
+// the other.
+func TestProjectionSettlementScannerKeepsLegacyAndValidRecords(t *testing.T) {
 	ctx := context.Background()
-	store := newTestStore(t, "settlement-legacy-starve")
-	scheduler := NewWakeScheduler(store, WakeSchedulerConfig{})
 	batches, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
 		Path: filepath.Join(t.TempDir(), "batches.db"),
 	})
@@ -84,7 +82,6 @@ func TestSettlementWakeScannerDoesNotStarveValidRecord(t *testing.T) {
 	teams := stubTeamObligationResolver{"team-legacy": true, "team-valid": true}
 	const sessionID = "parent-legacy"
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	// Legacy row is newer, so it is visited first.
 	require.NoError(t, batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 		TurnID:        "turn-legacy",
 		SessionID:     sessionID,
@@ -101,10 +98,15 @@ func TestSettlementWakeScannerDoesNotStarveValidRecord(t *testing.T) {
 		ParkedAt:      now.Add(-time.Minute),
 	}))
 
-	scheduled, err := ScheduleSettledTurnWakeWithTeams(ctx, batches, nil, teams, scheduler, sessionID, sessionID)
+	scheduled, err := ReconcileParkedSession(ctx, SettledSweepHost{
+		Batches:   batches,
+		Resolvers: subagentbatch.ObligationResolvers{Teams: teams},
+	}, sessionID, sessionID)
 	require.NoError(t, err)
 	require.True(t, scheduled)
-	wakes := pendingSettlementWakes(t, store, sessionID)
+
+	wakes, err := BuildProjectionSettlementWakes(ctx, batches, sessionID)
+	require.NoError(t, err)
 	require.Len(t, wakes, 2, "legacy notification and valid resumable wake must both remain")
 	seenValid := false
 	for _, wake := range wakes {
@@ -113,22 +115,4 @@ func TestSettlementWakeScannerDoesNotStarveValidRecord(t *testing.T) {
 		}
 	}
 	require.True(t, seenValid, "a valid parked record must not be starved by a legacy row")
-}
-
-func pendingSettlementWakes(t *testing.T, store Store, sessionID string) []WakePending {
-	t.Helper()
-	wakes, err := store.ListWakePending(context.Background(), WakeFilter{
-		RootScopeID:           sessionID,
-		TargetParentSessionID: sessionID,
-		UnclaimedOnly:         true,
-		Limit:                 16,
-	})
-	require.NoError(t, err)
-	out := make([]WakePending, 0, len(wakes))
-	for _, wake := range wakes {
-		if wake.WakeReason == WakeReasonObligationSettled {
-			out = append(out, wake)
-		}
-	}
-	return out
 }

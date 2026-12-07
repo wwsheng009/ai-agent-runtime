@@ -505,6 +505,13 @@ func (s *SQLiteSupervisionStore) init(ctx context.Context) error {
 				ALTER TABLE supervision_wake_pending ADD COLUMN marker_repair_required INTEGER NOT NULL DEFAULT 0;
 			`,
 		},
+		{
+			// S8: resume claims live on parked_turn_states (claimed_by/claimed_at/
+			// submitted_at). The separate ledger is no longer written or read.
+			Version: 13,
+			Name:    "drop_resume_claims",
+			UpSQL:   `DROP TABLE IF EXISTS supervision_resume_claims;`,
+		},
 	}
 	return migrate.Apply(ctx, s.db, migrations)
 }
@@ -1297,7 +1304,9 @@ func (s *SQLiteSupervisionStore) InsertWakePending(ctx context.Context, w WakePe
 	// non-empty notify_key that was already delivered never becomes a pending
 	// wake again, so a replayed terminal event cannot start a second resume
 	// (AC-P1-4a). The predicate is evaluated inside the insert so two
-	// processes cannot both win the race.
+	// processes cannot both win the race. Settlement wakes are the deliberate
+	// exception: they are level-triggered from the durable record, and the
+	// settlement claim (not this ledger) fences a duplicate parent turn.
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO supervision_wake_pending (
 			wake_id, root_scope_id, target_parent_session_id, target_parent_team_id,
@@ -1306,7 +1315,7 @@ func (s *SQLiteSupervisionStore) InsertWakePending(ctx context.Context, w WakePe
 			notify_key, event_kind, obligation_id, event_seq, delivery_state, marker_repair_required
 		)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-		WHERE ? = '' OR NOT EXISTS (
+		WHERE ? = '' OR ? = 'obligation_settled' OR NOT EXISTS (
 			SELECT 1 FROM supervision_wake_delivered WHERE notify_key = ?
 		)
 		ON CONFLICT(dedup_key) DO NOTHING
@@ -1334,6 +1343,7 @@ func (s *SQLiteSupervisionStore) InsertWakePending(ctx context.Context, w WakePe
 		strings.TrimSpace(w.DeliveryState),
 		supervisionBoolToSQLiteInt(w.MarkerRepairRequired),
 		notifyKey,
+		w.WakeReason,
 		notifyKey,
 	)
 	if err != nil {
@@ -1716,6 +1726,64 @@ func (s *SQLiteSupervisionStore) ReleaseStaleSubmittingWakePending(ctx context.C
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("count released stale submitting wakes: %w", err)
+	}
+	return affected, nil
+}
+
+// ReopenStaleSubmittingWakePending clears the no-replay fence only for rows
+// whose admission recovery proved that no prompt was accepted. The timestamp
+// predicate is a fencing guard: a worker that renewed the row after recovery
+// cannot be reopened by a stale recovery pass.
+func (s *SQLiteSupervisionStore) ReopenStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error) {
+	return s.transitionStaleSubmittingWakePending(ctx, wakeIDs, before, `
+		SET delivery_state = '', marker_repair_required = 0,
+		    claimed_at = NULL, claimed_by = ''
+	`)
+}
+
+// AcceptStaleSubmittingWakePending converts an ambiguous row to an accepted
+// marker-repair state only after admission recovery positively proves that its
+// model turn started. The wake remains durable until result-consumption and
+// delivery-ledger writes converge.
+func (s *SQLiteSupervisionStore) AcceptStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time) (int64, error) {
+	return s.transitionStaleSubmittingWakePending(ctx, wakeIDs, before, `
+		SET delivery_state = 'accepted', marker_repair_required = 1,
+		    claimed_at = NULL, claimed_by = ''
+	`)
+}
+
+func (s *SQLiteSupervisionStore) transitionStaleSubmittingWakePending(ctx context.Context, wakeIDs []string, before time.Time, setClause string) (int64, error) {
+	db, err := s.dbOrErr()
+	if err != nil {
+		return 0, err
+	}
+	if before.IsZero() {
+		before = time.Now().UTC()
+	}
+	ids := uniqueWakeIDs(wakeIDs)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
+	args := []interface{}{formatSupervisionTime(before)}
+	clauses := []string{
+		"delivery_state = 'submitting'",
+		"(claimed_at IS NULL OR claimed_at < ?)",
+		"wake_id IN (" + placeholders + ")",
+	}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	result, err := db.ExecContext(ctx, `
+		UPDATE supervision_wake_pending
+		`+setClause+`
+		WHERE `+strings.Join(clauses, " AND "), args...)
+	if err != nil {
+		return 0, fmt.Errorf("transition stale submitting wakes: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count transitioned stale submitting wakes: %w", err)
 	}
 	return affected, nil
 }

@@ -264,9 +264,24 @@ type localChatRuntimeHost struct {
 	//（降级信号加 inflight| 前缀）。惰性创建：测试常以结构体字面量构造 host。
 	parkedTurnEdgeMu sync.Mutex
 	parkedTurnEdges  map[string]bool
-	lifecycleCtx     context.Context
-	lifecycleCancel  context.CancelFunc
-	asyncWG          sync.WaitGroup
+	// wakeDispatchMu / wakeDispatchRequests form the local supervision wake
+	// dispatcher. Lifecycle events only enqueue a durable-drain signal; the
+	// dispatcher is the only component allowed to call MaybeWakeParent. This
+	// prevents an EventBus publisher (which may still be inside actor
+	// finalization) from waiting on the foreground turn gate.
+	wakeDispatchMu            sync.Mutex
+	wakeDispatchRequests      map[string]localWakeDispatchRequest
+	wakeDispatchSignal        chan struct{}
+	wakeDispatchRunning       bool
+	wakeDispatchStopped       bool
+	wakeDispatchCtx           context.Context
+	wakeDispatchCancel        context.CancelFunc
+	wakeDispatchActive        map[string]struct{}
+	wakeDispatchRerun         map[string]localWakeDispatchRequest
+	wakeDispatchOverflowRoots map[string]struct{}
+	lifecycleCtx              context.Context
+	lifecycleCancel           context.CancelFunc
+	asyncWG                   sync.WaitGroup
 
 	// observeOnce / observeSvc 缓存本地 Runtime Observation Plane 服务：
 	// ensureLocalObserveService 惰性构建一次，host.Close() 时释放。
@@ -371,6 +386,7 @@ func (h *localChatRuntimeHost) Close() {
 		if h.lifecycleCancel != nil {
 			h.lifecycleCancel()
 		}
+		h.stopLocalSupervisionWakeDispatcher()
 		h.waitForWarmup()
 		h.asyncWG.Wait()
 		if waitForSubagentOps && subagentIdle != nil {
@@ -552,7 +568,7 @@ func localSubagentParentHistory(host *localChatRuntimeHost) func(ctx context.Con
 // host-neutral record into a durable lifecycle notification and then offers
 // the wake consumer a runnable transition point.
 func localSubagentBatchLifecycleProjector(host *localChatRuntimeHost) agent.BatchLifecycleProjector {
-	return localSubagentBatchLifecycleProjectorWithWakeDrain(host, true)
+	return localSubagentBatchLifecycleProjectorWithWakeDrainMode(host, true, false)
 }
 
 // localSubagentBatchRecoveryLifecycleProjector persists and schedules durable
@@ -561,7 +577,7 @@ func localSubagentBatchLifecycleProjector(host *localChatRuntimeHost) agent.Batc
 // the first composer; headless recovery keeps its immediate-delivery behavior.
 func localSubagentBatchRecoveryLifecycleProjector(host *localChatRuntimeHost) agent.BatchLifecycleProjector {
 	drainWake := host == nil || !chatHostSessionInteractive(host.BaseSession)
-	return localSubagentBatchLifecycleProjectorWithWakeDrain(host, drainWake)
+	return localSubagentBatchLifecycleProjectorWithWakeDrainMode(host, drainWake, drainWake)
 }
 
 // localSubagentBatchStartupReplay 是启动期唯一的终态重放入口（实时装配路径与后台
@@ -598,6 +614,10 @@ func localSubagentBatchStartupReplay(ctx context.Context, host *localChatRuntime
 }
 
 func localSubagentBatchLifecycleProjectorWithWakeDrain(host *localChatRuntimeHost, drainWake bool) agent.BatchLifecycleProjector {
+	return localSubagentBatchLifecycleProjectorWithWakeDrainMode(host, drainWake, false)
+}
+
+func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntimeHost, drainWake, waitForDrain bool) agent.BatchLifecycleProjector {
 	return func(ctx context.Context, terminal agent.BatchTerminalLifecycle) error {
 		if host == nil || host.Supervision == nil || host.Supervision.Store == nil {
 			return fmt.Errorf("local supervision control plane is not configured")
@@ -690,40 +710,28 @@ func localSubagentBatchLifecycleProjectorWithWakeDrain(host *localChatRuntimeHos
 		// P1-C 方案 C：batch 终态投影之后按策略收敛已完成的子会话（默认 off
 		// 时该调用不产生任何写入）。
 		localConvergeTerminalBatchChildren(ctx, host, terminal)
-		// §6.12 成功批次缺边修复（真机 2026-10-10：批次全部成功、父会话数小时
-		// 停在 "Waiting for subagents"）：ProjectLifecycle 只为未决 critical 排
-		// wake，info/warning（含全部成功）拿不到生命周期 wake；而结清谓词只在
-		// run 边界跑、成功批次自己又不会再起下一个 run，于是 durable 挂起记录
-		// 永远清不掉、横幅永久卡住、turn_id 被永久复用。与子会话完成桥
-		// projectLocalAgentCompletion 同口径：没有 lifecycle wake 时补排一笔
-		// 结算 wake（谓词要求全部义务已终态才会排），下面的 drain 把它投递成
-		// 一次真实父 turn，run 结束时 settle 清账并补发 turn.resumed。
+		// §6.12 成功批次缺边修复：ProjectLifecycle 只为未决 critical 排 wake，
+		// 成功时需补排结算 wake。提交后只 enqueue drain，避免阻塞终态发布者。
 		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
-				ctx,
-				host.SubagentBatches,
-				host.obligationResolvers(),
-				host.Supervision.Wakes,
-				parentSessionID,
-				rootScopeID,
-			)
+			_, _ = supervision.ReconcileParkedSession(ctx, supervision.SettledSweepHost{
+				Batches:   host.SubagentBatches,
+				Resolvers: host.obligationResolvers(),
+			}, parentSessionID, rootScopeID)
 		}
 		if !drainWake {
 			return nil
 		}
-		// ProjectLifecycle schedules a wake for unresolved critical states. This
-		// call also drains any existing wake after a successful informational or
-		// warning projection, without creating a second wake row.
-		if err := host.wakeSupervisedParent(ctx, parentSessionID, rootScopeID); err != nil {
-			// A busy parent or an exhausted auto-wake budget is an expected
-			// durable-control-plane outcome: the wake remains pending for the
-			// next turn-end/runnable transition and must not be reported as a
-			// failed lifecycle projection.
+		if waitForDrain {
+			err := host.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID)
 			if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
 				return nil
 			}
 			return err
 		}
+		// A batch terminal callback can run on the actor's model-finalization
+		// stack. Only enqueue here; the independent dispatcher owns all actor
+		// admission/wake delivery work.
+		host.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 		return nil
 	}
 }
@@ -959,8 +967,9 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 		return
 	}
 	h.supervisionWake = &supervision.WakeConsumer{
-		Wakes:     h.Supervision.Wakes,
-		Admission: h.newLocalResumeAdmission(),
+		Wakes:      h.Supervision.Wakes,
+		Admission:  h.newLocalResumeAdmission(),
+		Projection: h.SubagentBatches,
 		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
 		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
 		// supervision.ResumeQueuePolicy；静态策略（深度越界）不可恢复，禁止
@@ -1047,9 +1056,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 	if !chatHostSessionInteractive(h.BaseSession) && h.BaseSession != nil && h.BaseSession.RuntimeSession != nil {
 		rootSessionID := strings.TrimSpace(h.BaseSession.RuntimeSession.ID)
 		if rootSessionID != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = h.wakeSupervisedParent(ctx, rootSessionID, rootSessionID)
+			h.requestSupervisedWakeDrain(rootSessionID, rootSessionID)
 		}
 	}
 }
@@ -1079,11 +1086,18 @@ func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, paren
 		// questions cannot park the actor in SessionWaitingApproval /
 		// SessionWaitingInput with no UI responder attached to this
 		// background turn.
-		baseCtx := context.Background()
-		if h.lifecycleCtx != nil {
-			baseCtx = h.lifecycleCtx
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
 		}
 		runCtx, cancel := context.WithTimeout(baseCtx, 30*time.Minute)
+		if h.lifecycleCtx != nil {
+			// The dispatcher attempt context is the admission deadline. The
+			// host lifecycle is an independent shutdown source; either one
+			// must release a gate waiter and terminate the internal run.
+			stopLifecycle := context.AfterFunc(h.lifecycleCtx, cancel)
+			defer func() { _ = stopLifecycle() }()
+		}
 		releaseTurn, err := h.acquireActorTurnGate(runCtx, parentSessionID)
 		if err != nil {
 			cancel()
@@ -1288,34 +1302,24 @@ func (h *localChatRuntimeHost) bindSupervisionWakeConsumer() {
 	if h == nil || h.supervisionWake == nil || h.EventBus == nil || h.BaseSession == nil || h.BaseSession.RuntimeSession == nil {
 		return
 	}
+
 	rootSessionID := strings.TrimSpace(h.BaseSession.RuntimeSession.ID)
 	if rootSessionID == "" {
 		return
 	}
-	h.EventBus.SubscribeCancelable(runtimechat.EventSessionEnd, func(event runtimeevents.Event) {
-		if !strings.EqualFold(strings.TrimSpace(event.SessionID), rootSessionID) {
+	unsubscribe := h.EventBus.SubscribeCancelable(runtimechat.EventSessionEnd, func(event runtimeevents.Event) {
+		if event.Type != runtimechat.EventSessionEnd ||
+			!strings.EqualFold(strings.TrimSpace(event.SessionID), rootSessionID) {
 			return
 		}
-		if event.Type != runtimechat.EventSessionEnd {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		// 2026-09-30 现场修正：子代理终态类 wake 不再受 supervision.turn_end_check
-		// 约束。交互式会话没有"自然 turn"时，父会话只能靠这条 drain 才醒得来
-		//（W6 结束而父会话永久 idle 的直接缺口）；开关仍然只约束 progress 类
-		// 自检，opt-in 语义不变。
-		if !h.turnEndWakeDrainAllowed(ctx, rootSessionID) {
-			return
-		}
-		if err := h.wakeSupervisedParent(ctx, rootSessionID, rootSessionID); errors.Is(err, supervision.ErrWakeRateLimited) {
-			// P1-6 方案 4: the class budget deferred the wake; give the parent
-			// one bounded digest-only turn instead of leaving it idle with an
-			// undelivered digest (opt-in via
-			// supervision.wake_self_check_per_window).
-			_ = h.selfCheckSupervisedParent(ctx, rootSessionID, rootSessionID)
-		}
+		// EventBus handlers execute on the actor's terminal stack. They may only
+		// enqueue a durable-drain edge; querying wake policy or waiting for actor
+		// admission here recreates the event -> gate -> run.complete deadlock.
+		h.requestTurnEndWakeDrain(rootSessionID, rootSessionID)
 	})
+	if unsubscribe != nil {
+		h.cleanupFns = append(h.cleanupFns, unsubscribe)
+	}
 }
 
 // localTurnEndWakeProbeLimit 限制 turn-end 判定时的 pending wake 读取条数：只要
@@ -1346,15 +1350,36 @@ func (h *localChatRuntimeHost) turnEndWakeDrainAllowed(ctx context.Context, root
 	pending, err := h.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
 		RootScopeID:           rootSessionID,
 		TargetParentSessionID: rootSessionID,
-		UnclaimedOnly:         true,
 		Limit:                 localTurnEndWakeProbeLimit,
 	})
 	if err != nil {
 		return false
 	}
 	for _, wake := range pending {
+		deliveryState := strings.TrimSpace(wake.DeliveryState)
+		// Accepted prompt delivery is already in flight; only a marker-only
+		// repair remains actionable.
+		if strings.EqualFold(deliveryState, supervision.WakeDeliveryStateAccepted) && !wake.MarkerRepairRequired {
+			continue
+		}
 		if supervision.WakeBudgetClassOf(wake.WakeReason) != supervision.WakeBudgetClassProgress {
 			return true
+		}
+	}
+	// Projection-queued settlement has no wake_pending row; an armed or
+	// results-consumed parked turn is still a non-progress drain edge.
+	if projection, ok := h.SubagentBatches.(subagentbatch.ParkedTurnStateStore); ok {
+		rows, listErr := projection.ListParkedTurns(ctx, localTurnEndWakeProbeLimit)
+		if listErr == nil {
+			for _, row := range rows {
+				if strings.TrimSpace(row.RootScopeID) != rootSessionID {
+					continue
+				}
+				if row.State == subagentbatch.ParkedTurnStateWakeReady ||
+					row.State == subagentbatch.ParkedTurnStateConsumed {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -1364,23 +1389,14 @@ func (h *localChatRuntimeHost) turnEndWakeDrainAllowed(ctx context.Context, root
 // parent turn when the parent is runnable. It is a no-op when the durable
 // control plane is not configured.
 func (h *localChatRuntimeHost) wakeSupervisedParent(ctx context.Context, parentSessionID, rootScopeID string) error {
-	if h == nil || h.supervisionWake == nil {
-		return nil
-	}
-	return h.supervisionWake.MaybeWakeParent(ctx, parentSessionID, "", rootScopeID)
+	return h.wakeSupervisedParentForTeam(ctx, parentSessionID, "", rootScopeID)
 }
 
-// selfCheckSupervisedParent is the CLI turn-end self-check (plan P1-6 方案 4).
-// It runs only after the auto-wake path was deferred by an exhausted class
-// budget and shares the scheduler-owned per-window allowance, so it can start
-// at most one extra digest-only parent turn per scope and window. Disabled by
-// default (allowance 0).
-func (h *localChatRuntimeHost) selfCheckSupervisedParent(ctx context.Context, parentSessionID, rootScopeID string) error {
+func (h *localChatRuntimeHost) wakeSupervisedParentForTeam(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
 	if h == nil || h.supervisionWake == nil {
 		return nil
 	}
-	_, err := h.supervisionWake.MaybeSelfCheckParent(ctx, parentSessionID, "", rootScopeID)
-	return err
+	return h.supervisionWake.MaybeWakeParent(ctx, parentSessionID, parentTeamID, rootScopeID)
 }
 
 func (h *localChatRuntimeHost) waitForWarmup() {
@@ -1547,6 +1563,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		ledgerDSN:          strings.TrimSpace(cfg.Database.DSN),
 		ledgerEnabled:      cfg.SkillsRuntime != nil && cfg.SkillsRuntime.UsageLedgerEnabled,
 	}
+	attachLocalTeamRunSessionProvisioner(host.TeamStore, session.SessionManager)
 	if err := host.initializeMemoryRuntime(session); err != nil {
 		logpkg.Warnf("initialize chat memory runtime failed: %v", err)
 	}
@@ -1986,7 +2003,7 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 	// run 收尾的 settle 必须能判读子会话终态——接宿主自己的 durable 判读器
 	// （supervision 通知面；未接线时保持 batch-only 语义，已有挂起不受影响）。
 	loopConfig.AgentSessionObligations = h.agentSessionObligationResolver()
-	// §6.12 扩展：team_spawn 的 team: 义务同样需要 run 收尾时的 durable 判读器
+	// §6.12 扩展：Team Run 的 team: 义务同样需要 run 收尾时的 durable 判读器
 	// （team store 终态 + 无 live loop）；未接线时 team 义务保持保守不清账。
 	loopConfig.TeamObligations = h.teamObligationResolver()
 	// job_start(finalization_policy=required) 的 job: 义务同源：run 收尾结清
@@ -2512,7 +2529,6 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	if host.SubagentBatches != nil {
 		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
 			Store:               host.SubagentBatches,
-			Scheduler:           scheduler,
 			Emitter:             localSubagentBatchEmitter(host),
 			TerminalSink:        localSubagentBatchTerminalSink(host),
 			LifecycleProjector:  localSubagentBatchLifecycleProjector(host),
@@ -2575,7 +2591,6 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		},
 	)
 	runtimehost.ApplyAgentServices(apiAgent, runtimehost.AgentServiceSpec{
-		Scheduler:        scheduler,
 		BatchCoordinator: batchCoordinator,
 		SkillRegistry:    host.Bootstrap.Registry(),
 		EmbeddingRouter:  host.Bootstrap.EmbeddingRouter(),
@@ -2897,14 +2912,14 @@ func buildLocalChatSystemPrompt(session *ChatSession, workspaceRoot string) stri
 			"Interpret \"当前目录\", \".\", and relative paths as relative to the current workspace root unless the user explicitly says otherwise.",
 			"If the user asks to inspect or search the current workspace, do that directly instead of asking which current directory they mean.",
 			"When planning file or directory work, only use paths that you directly confirmed from tool output in the current workspace. Do not invent sibling directories or extrapolate missing paths from naming patterns.",
-			"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, team_task_report, and team_task_block require an active team run. Ordinary subagent_spawn children only support completion_requirement=none; use team_spawn or a Team assignment when a structured complete_task outcome is required.",
+			"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, team_task_report, and team_task_block require an active Team Run. Ordinary subagent_spawn children only support completion_requirement=none; use team_run_create + team_run_start or a Team assignment when a structured complete_task outcome is required.",
 			"When calling team tools, leave teammate session_id unset unless you truly need a fixed explicit session. Never use session_id=\"current\" for teammates.",
 			"For simple single-command checks such as `git status`, inspect them directly in the parent session; do not spawn a child agent unless the user explicitly asks for subagents or the task benefits from parallel delegation.",
 			"When the user explicitly requests a trusted bounded child agent task that must run local tools, pass subagent_spawn permission_mode=\"bypass_permissions\" only if the task is safe and scoped; otherwise keep the default approval behavior and expect the child may wait for approval.",
 			"If a subagent_spawn child reaches waiting_approval, inspect pending_approval_id or the approval_requested event and call subagent_approve with allow=true or allow=false; do not repeatedly wait, poll, rerun the same tool in the parent, or start a fallback agent for that approval.",
-			"When calling team_spawn from the current chat, do not set lead_session_id unless the user explicitly asked for a different lead session. The current session will be used automatically.",
-			"When team_spawn returns auto_start=true, inspect start_result.status and capabilities: lifecycle_sync_requested means only that the host Team lifecycle sync was requested, not that a worker is ready or executing; unavailable means no lifecycle trigger was issued. Do not claim work is underway unless persisted Runtime state/events confirm it.",
-			"When lifecycle_sync_requested is returned, use team_wait with the returned team_id to observe persisted state/events; continue with its next_cursor, and distinguish Team terminal state from summary readiness. If start_result is unavailable, report that execution was not triggered and follow its next_action instead of waiting as if work were running. Do not use subagent_wait or subagent_events for team_spawn teammates; those tools are only for subagent_spawn children.",
+			"team_run_create only creates an inert draft and returns preflight findings; it does not start work. team_run_start requires explicit user approval and starts the Run from that draft.",
+			"After team_run_start returns, inspect the receipt status and use team_wait with the returned team_id to observe persisted state/events; continue with its next_cursor, and distinguish Team terminal state from summary readiness. Do not claim work is underway unless persisted Runtime state/events confirm it.",
+			"Do not use subagent_wait or subagent_events for Team Run teammates; those tools are only for subagent_spawn children.",
 		)
 	}
 	return strings.Join(lines, "\n\n")
@@ -4200,15 +4215,11 @@ func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, se
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = supervision.ScheduleSettledTurnWakeWithResolvers(
-		settleCtx,
-		h.SubagentBatches,
-		h.obligationResolvers(),
-		h.Supervision.Wakes,
-		parentSessionID,
-		rootScopeID,
-	)
-	_ = h.wakeSupervisedParent(settleCtx, parentSessionID, rootScopeID)
+	_, _ = supervision.ReconcileParkedSession(settleCtx, supervision.SettledSweepHost{
+		Batches:   h.SubagentBatches,
+		Resolvers: h.obligationResolvers(),
+	}, parentSessionID, rootScopeID)
+	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 
 func (h *localChatRuntimeHost) deliverTeamLifecycleMailbox(ctx context.Context, sessionID string, event team.TeamEvent) {

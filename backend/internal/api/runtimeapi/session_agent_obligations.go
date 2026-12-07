@@ -114,7 +114,17 @@ func (c *sessionAgentController) apiTurnIDForSession(ctx context.Context, sessio
 	if turnID := strings.TrimSpace(state.CurrentTurnID); turnID != "" {
 		return turnID
 	}
-	return strings.TrimSpace(state.SuspendedTurnID)
+	if turnID := strings.TrimSpace(state.SuspendedTurnID); turnID != "" {
+		return turnID
+	}
+	// The runtime state is a cache; a suspension row that landed after the
+	// finalization write is still the authoritative logical turn for a new
+	// obligation. Without this fallback the child is left unparked and the
+	// settlement wake has no owner.
+	if record, err := c.handler.latestAPITurnSuspension(ctx, sessionID); err == nil && record != nil {
+		return strings.TrimSpace(record.TurnID)
+	}
+	return ""
 }
 
 // parkAgentChildObligation records that the current parent turn handed work to

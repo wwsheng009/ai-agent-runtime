@@ -2,7 +2,6 @@ package runtimeapi
 
 import (
 	"context"
-	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
@@ -20,7 +19,6 @@ func (h *Handler) newAPIResumeAdmission() *supervision.ResumeAdmissionService {
 		AgentSessions:  h.agentSessionObligationResolver(),
 		Teams:          h.teamObligationResolver(),
 		BackgroundJobs: h.backgroundJobObligationResolver(),
-		Claims:         h.getSupervisionStore(),
 	})
 }
 
@@ -33,31 +31,22 @@ func (h *Handler) apiParentTurnSnapshot(ctx context.Context, sessionID string) (
 	if err != nil {
 		return nil, err
 	}
-	if state == nil {
+	snapshot := apiParentTurnSnapshotFromState(sessionID, state)
+	if apiRuntimeStateBusy(state) {
+		return snapshot, nil
+	}
+	record, resolveErr := h.apiParentTurnRecord(ctx, sessionID, state)
+	if resolveErr != nil {
+		// An unreadable suspension ledger is retryable, never "not parked".
+		return nil, resolveErr
+	}
+	if state == nil && record == nil {
+		// Keep the historical "unknown session state is retryable" contract.
+		// A synthetic idle snapshot here would consume a wake as notification-only.
 		return nil, nil
 	}
-	phase := supervision.ParentTurnState(strings.TrimSpace(string(state.TurnPhase)))
-	if phase == "" {
-		switch {
-		case strings.TrimSpace(state.SuspendedTurnID) != "":
-			phase = supervision.ParentTurnParked
-		case strings.TrimSpace(state.FinalizedTurnID) != "":
-			phase = supervision.ParentTurnFinalized
-		case strings.TrimSpace(state.CurrentTurnID) != "":
-			phase = supervision.ParentTurnRunning
-		default:
-			phase = supervision.ParentTurnUnknown
-		}
+	if record != nil {
+		snapshot.AdoptSuspension(record)
 	}
-	return &supervision.ParentTurnSnapshot{
-		SessionID:          state.SessionID,
-		Status:             string(state.Status),
-		CurrentTurnID:      state.CurrentTurnID,
-		CurrentEpisodeID:   state.CurrentEpisodeID,
-		SuspendedTurnID:    state.SuspendedTurnID,
-		SuspendedEpisodeID: state.SuspendedEpisodeID,
-		FinalizedTurnID:    state.FinalizedTurnID,
-		FinalizedEpisodeID: state.FinalizedEpisodeID,
-		Phase:              phase,
-	}, nil
+	return snapshot, nil
 }

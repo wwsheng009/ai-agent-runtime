@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -26,6 +27,8 @@ type chatMemoryRuntimeStatus struct {
 	Trigger    string
 	Generation bool
 	TurnDigest bool
+	Provider   string
+	Model      string
 	Digest     memoryruntime.DigestStats
 }
 
@@ -35,11 +38,21 @@ func chatMemoryRuntimeStatusForSession(session *ChatSession) chatMemoryRuntimeSt
 		return chatMemoryRuntimeStatus{}
 	}
 	generation := host.RuntimeConfig.Memory.Generation
+	provider := strings.TrimSpace(host.MemoryRuntime.Config.ExtractionProvider)
+	model := strings.TrimSpace(host.MemoryRuntime.Config.ExtractionModel)
+	if provider == "" {
+		provider = "auto"
+	}
+	if model == "" {
+		model = "auto"
+	}
 	return chatMemoryRuntimeStatus{
 		Ready:      true,
 		Trigger:    generation.Trigger,
 		Generation: generation.Enabled,
 		TurnDigest: generation.TurnDigest.Enabled,
+		Provider:   provider,
+		Model:      model,
 		Digest:     host.MemoryRuntime.DigestStats(),
 	}
 }
@@ -56,20 +69,23 @@ func buildChatMemoryStatusDocument(store *memorystore.Store, runtimeStatus chatM
 		return render.Document{}, false
 	}
 	all, _ := store.List(0)
-	lines := []string{
-		"项目记忆 root=" + store.Root(),
-		"notes=" + store.Path() + " total=" + strconv.Itoa(len(all)),
-	}
-	if store.Mode() != "off" {
-		lines = append(lines, "db="+store.DBPath()+" mode="+store.Mode())
+	lines := []string{"项目记忆 root=" + store.Root()}
+	if store.Mode() == "off" {
+		lines = append(lines, "notes="+store.Path()+" total="+strconv.Itoa(len(all)))
+	} else {
+		lines = append(lines, fmt.Sprintf(
+			"storage=v2 db=%s mode=%s active_notes=%d",
+			store.DBPath(), store.Mode(), len(all),
+		))
 		if runtimeStatus.Ready {
 			lines = append(lines, fmt.Sprintf(
-				"runtime=ready trigger=%s generation=%t digest=%t",
+				"runtime=ready trigger=%s generation=%t digest=%t extraction_provider=%s extraction_model=%s",
 				runtimeStatus.Trigger, runtimeStatus.Generation, runtimeStatus.TurnDigest,
+				valueOr(runtimeStatus.Provider, "auto"), valueOr(runtimeStatus.Model, "auto"),
 			))
 			stats := runtimeStatus.Digest
 			line := fmt.Sprintf(
-				"digest_runtime: written=%d skipped=%d failed=%d",
+				"digest_runtime: written=%d skipped=%d failed=%d window=process",
 				stats.Written, stats.Skipped, stats.Failed,
 			)
 			if stats.LastSkipReason != "" {
@@ -77,6 +93,9 @@ func buildChatMemoryStatusDocument(store *memorystore.Store, runtimeStatus chatM
 			}
 			if stats.LastError != "" {
 				line += " last_error=present"
+				if detail := memoryStatusErrorSummary(stats.LastError); detail != "" {
+					line += " " + detail
+				}
 			}
 			if !stats.LastWrittenAt.IsZero() {
 				line += " last_write=" + stats.LastWrittenAt.Format(time.RFC3339)
@@ -120,12 +139,14 @@ func memoryStoreStatusLines(report memorystore.StatusReport) []string {
 			report.Total, report.ManualCount, report.ByStatus["active"], report.ByStatus["candidate"],
 			report.ByStatus["superseded"], report.ByFreshness["stale"]),
 		fmt.Sprintf("search_backend=%s fallback=%t", valueOr(report.SearchBackend, "unknown"), report.Fallback),
-		fmt.Sprintf("turn_digests: pending=%d done=%d deferred=%d failed=%d pending_sessions=%d backlog_batches=%d oldest_age_seconds=%d",
-			report.TurnDigests["pending"], report.TurnDigests["done"], report.TurnDigests["deferred"],
-			report.TurnDigests["failed"], report.PendingDigestSessions,
+		fmt.Sprintf("turn_digests: pending=%d processing=%d done=%d deferred=%d failed=%d skipped=%d invalidated=%d pending_sessions=%d backlog_batches=%d oldest_age_seconds=%d",
+			report.TurnDigests["pending"], report.TurnDigests["processing"], report.TurnDigests["done"],
+			report.TurnDigests["deferred"], report.TurnDigests["failed"], report.TurnDigests["skipped"],
+			report.TurnDigests["invalidated"], report.PendingDigestSessions,
 			report.PendingDigestBacklogBatches, report.OldestPendingDigestAgeSeconds),
-		fmt.Sprintf("turn_windows: pending=%d done=%d failed=%d invalidated=%d",
-			report.TurnWindows["pending"], report.TurnWindows["done"],
+		fmt.Sprintf("turn_digest_rollup: pending=%d", report.RollupPendingDigests),
+		fmt.Sprintf("turn_windows: pending=%d processing=%d done=%d failed=%d invalidated=%d",
+			report.TurnWindows["pending"], report.TurnWindows["processing"], report.TurnWindows["done"],
 			report.TurnWindows["failed"], report.TurnWindows["invalidated"]),
 		fmt.Sprintf("extraction_backlog: pending_jobs=%d pending_sessions=%d oldest_age_seconds=%d dead_letter=%d last_extraction_at=%s",
 			report.PendingExtractionJobs, report.PendingExtractionSessions,
@@ -143,8 +164,14 @@ func memoryStoreStatusLines(report memorystore.StatusReport) []string {
 	for _, kind := range kinds {
 		counts := report.JobsByKind[kind]
 		lines = append(lines, fmt.Sprintf(
-			"jobs_by_kind: kind=%s pending=%d running=%d succeeded=%d failed=%d dead_letter=%d",
-			kind, counts["pending"], counts["running"], counts["succeeded"], counts["failed"], counts["dead_letter"],
+			"jobs_by_kind: kind=%s pending=%d running=%d succeeded=%d failed=%d dead_letter=%d cancelled=%d",
+			kind, counts["pending"], counts["running"], counts["succeeded"], counts["failed"],
+			counts["dead_letter"], counts["cancelled"],
+		))
+	}
+	if len(report.ExtractionJobs) > 0 || report.ExtractionJobsTotal > 0 {
+		lines = append(lines, fmt.Sprintf(
+			"extraction_jobs: shown=%d total=%d", len(report.ExtractionJobs), report.ExtractionJobsTotal,
 		))
 	}
 	for _, job := range report.ExtractionJobs {
@@ -173,6 +200,9 @@ func memoryStoreStatusLines(report memorystore.StatusReport) []string {
 		}
 		if job.LastError != "" {
 			line += " last_error=present"
+			if detail := memoryStatusErrorSummary(job.LastError); detail != "" {
+				line += " " + detail
+			}
 		}
 		lines = append(lines, line)
 	}
@@ -184,6 +214,56 @@ func valueOr(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// memoryStatusErrorSummary keeps /memory status actionable for the local
+// operator. Structured class/status tokens are printed when safe; otherwise
+// the error gets a bounded, redacted preview.
+func memoryStatusErrorSummary(lastError string) string {
+	text := strings.TrimSpace(lastError)
+	if text == "" {
+		return ""
+	}
+	class := memoryStatusErrorField(text, "error_class")
+	httpStatus := memoryStatusErrorField(text, "http_status")
+	if !memoryStatusErrorClassSafe(class) {
+		class = ""
+	}
+	if parsed, err := strconv.Atoi(httpStatus); err != nil || parsed < 100 || parsed > 599 {
+		httpStatus = ""
+	}
+	parts := make([]string, 0, 2)
+	if class != "" {
+		parts = append(parts, "last_error_class="+class)
+	}
+	if httpStatus != "" {
+		parts = append(parts, "last_error_http_status="+httpStatus)
+	}
+	if len(parts) == 0 {
+		if detail := memoryruntime.SafeErrorDetail(errors.New(text)); detail != "" {
+			parts = append(parts, "last_error_detail="+detail)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func memoryStatusErrorField(text, key string) string {
+	prefix := key + "="
+	for _, field := range strings.Fields(text) {
+		if strings.HasPrefix(field, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(field, prefix))
+		}
+	}
+	return ""
+}
+
+func memoryStatusErrorClassSafe(class string) bool {
+	switch class {
+	case "authentication", "rate_or_timeout", "upstream", "request", "http", "provider_failure":
+		return true
+	default:
+		return false
+	}
 }
 
 // buildChatMemoryAddDocument renders the /memory add confirmation, mirroring
@@ -455,14 +535,24 @@ func buildChatMemoryJobsDocument(jobs []memorystore.MemoryJob) render.Document {
 	}
 	lines := make([]string, 0, len(jobs))
 	for _, job := range jobs {
-		line := fmt.Sprintf("%s kind=%s status=%s attempt=%d/%d",
-			job.ID, job.Kind, job.Status, job.Attempt, job.MaxAttempts)
-		if strings.TrimSpace(job.LastError) != "" {
-			line += " err=present"
-		}
-		lines = append(lines, line)
+		lines = append(lines, buildChatMemoryJobLine(job))
 	}
 	return textLinesDocument(lines)
+}
+
+func buildChatMemoryJobLine(job memorystore.MemoryJob) string {
+	line := fmt.Sprintf("%s kind=%s status=%s attempt=%d/%d",
+		job.ID, job.Kind, job.Status, job.Attempt, job.MaxAttempts)
+	if !job.CreatedAt.IsZero() {
+		line += " created=" + job.CreatedAt.Local().Format(time.RFC3339)
+	}
+	if !job.UpdatedAt.IsZero() {
+		line += " updated=" + job.UpdatedAt.Local().Format(time.RFC3339)
+	}
+	if strings.TrimSpace(job.LastError) != "" {
+		line += " err=present"
+	}
+	return line
 }
 
 func buildChatMemoryJobsSummaryDocument(jobs []memorystore.MemoryJob, summary *memorystore.JobOperatorSummary) render.Document {
@@ -486,12 +576,7 @@ func buildChatMemoryJobsSummaryDocument(jobs []memorystore.MemoryJob, summary *m
 	}
 	lines = append(lines, "recent memory jobs:")
 	for _, job := range jobs {
-		line := fmt.Sprintf("%s kind=%s status=%s attempt=%d/%d",
-			job.ID, job.Kind, job.Status, job.Attempt, job.MaxAttempts)
-		if strings.TrimSpace(job.LastError) != "" {
-			line += " err=present"
-		}
-		lines = append(lines, line)
+		lines = append(lines, buildChatMemoryJobLine(job))
 	}
 	return textLinesDocument(lines)
 }

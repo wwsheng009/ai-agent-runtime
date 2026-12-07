@@ -11,6 +11,10 @@ import {
   type RuntimeTeamRunPreflightReport,
 } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
+import {
+  type PreflightTranslate,
+  preflightFindingText,
+} from "./preflight-findings-text";
 import { RunPreflightFindingGroup } from "./runtime-team-run-preflight-findings";
 import { RunRoutePreviewList } from "./runtime-team-run-route-preview";
 
@@ -90,8 +94,6 @@ export type RunActionBarProps = {
   isDraftRun: boolean;
   isRefreshing: boolean;
   isStarting: boolean;
-  legacyTeamId: string | null | undefined;
-  onOpenLegacyTeam: (teamId: string) => void;
   onRefresh: () => void;
   onStart: () => void;
   preflight: RuntimeTeamRunPreflightReport | null;
@@ -109,8 +111,6 @@ export function RunActionBar({
   isDraftRun,
   isRefreshing,
   isStarting,
-  legacyTeamId,
-  onOpenLegacyTeam,
   onRefresh,
   onStart,
   preflight,
@@ -171,15 +171,6 @@ export function RunActionBar({
           />
           {t("panels.teamsPanels.runs.refresh")}
         </button>
-        {legacyTeamId ? (
-          <button
-            type="button"
-            onClick={() => onOpenLegacyTeam(legacyTeamId)}
-            className="min-h-11 rounded-control border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground"
-          >
-            {t("panels.teamsPanels.runs.openLegacyTeam")}
-          </button>
-        ) : null}
       </div>
       {blockingReason ? (
         <p
@@ -234,6 +225,8 @@ export function RunPreflightSummary({
   preflightWarnings,
 }: RunPreflightSummaryProps) {
   const { t } = useTranslation("workspace");
+  // 首个阻塞项的文案同样按 code 本地化，避免中文界面里露出英文原文。
+  const translate = t as unknown as PreflightTranslate;
   const current =
     preflight &&
     preflight.run_id === observedRun.id &&
@@ -345,7 +338,8 @@ export function RunPreflightSummary({
           ) : preflightBlockers.length > 0 ? (
             <p className="text-xs leading-5 text-muted-foreground">
               {t("panels.teamsPanels.runs.preflightFirstBlocker", {
-                message: preflightBlockers[0].message,
+                message: preflightFindingText(translate, preflightBlockers[0])
+                  .message,
               })}
             </p>
           ) : null}

@@ -252,7 +252,7 @@ func (r *Runtime) RunSession(ctx context.Context, trigger Trigger, sessionID str
 	jobKey := "session:" + strings.TrimSpace(session.ID) + ":" + transcript.Hash
 	job, err := r.Store.EnsureJob(ctx, memorystore.MemoryJob{
 		Kind: "phase1_extract", JobKey: jobKey, ProjectKey: r.Config.ProjectKey,
-		MaxAttempts: r.Config.MaxAttempts,
+		SessionID: strings.TrimSpace(session.ID), MaxAttempts: r.Config.MaxAttempts,
 	})
 	if err != nil {
 		return result, err

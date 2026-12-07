@@ -48,7 +48,19 @@ export function mergeRuntimeTeamRunList(
   });
 }
 
-export function useTeamRuns() {
+export function mergeRuntimeTeamRunUpdate(
+  current: RuntimeTeamRun[],
+  updatedRun: RuntimeTeamRun,
+  sourceSessionId = "",
+): RuntimeTeamRun[] {
+  const source = sourceSessionId.trim();
+  if (source && updatedRun.source_session_id?.trim() !== source) {
+    return current.filter((run) => run.id !== updatedRun.id);
+  }
+  return mergeRuntimeTeamRunSnapshot(current, updatedRun);
+}
+
+export function useTeamRuns(sourceSessionId = "") {
   const [runs, setRuns] = useState<RuntimeTeamRun[]>([]);
   const [capabilities, setCapabilities] =
     useState<RuntimeTeamProductCapabilities>({});
@@ -65,9 +77,13 @@ export function useTeamRuns() {
     try {
       const response = await listRuntimeTeamRuns({
         limit: 20,
+        sourceSessionId: sourceSessionId.trim() || undefined,
         signal: controller.signal,
       });
-      if (controller.signal.aborted || requestControllerRef.current !== controller) {
+      if (
+        controller.signal.aborted ||
+        requestControllerRef.current !== controller
+      ) {
         return;
       }
       setRuns((current) => mergeRuntimeTeamRunList(current, response.runs));
@@ -92,7 +108,7 @@ export function useTeamRuns() {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [sourceSessionId]);
 
   useEffect(() => {
     void refresh();
@@ -102,9 +118,14 @@ export function useTeamRuns() {
     };
   }, [refresh]);
 
-  const updateRun = useCallback((updatedRun: RuntimeTeamRun) => {
-    setRuns((current) => mergeRuntimeTeamRunSnapshot(current, updatedRun));
-  }, []);
+  const updateRun = useCallback(
+    (updatedRun: RuntimeTeamRun) => {
+      setRuns((current) =>
+        mergeRuntimeTeamRunUpdate(current, updatedRun, sourceSessionId),
+      );
+    },
+    [sourceSessionId],
+  );
 
   return { capabilities, error, isLoading, refresh, runs, updateRun };
 }

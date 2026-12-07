@@ -1,6 +1,7 @@
 package team
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -27,6 +28,12 @@ type TeamEventFilter struct {
 	EventType string
 	Since     *time.Time
 	Until     *time.Time
+}
+
+// LatestTeamSummaryReader provides a bounded lookup for the newest persisted
+// summary event without scanning a Team's full event history.
+type LatestTeamSummaryReader interface {
+	GetLatestTeamSummary(ctx context.Context, teamID string) (*TeamEventRecord, error)
 }
 
 // TeamEventHandler consumes a TeamEvent.

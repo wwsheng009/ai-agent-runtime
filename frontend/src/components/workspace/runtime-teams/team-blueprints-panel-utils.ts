@@ -3,6 +3,8 @@ import type {
   RuntimeTeamWorkflow,
 } from "@/types/runtime";
 
+import { RuntimeApiError, readErrorEnvelope } from "@/api/runtime/shared";
+
 import type { TeamBlueprintReferenceOption } from "./team-blueprint-editor-state";
 
 export const teamDefinitionConflictCode = "TEAM_DEFINITION_VERSION_CONFLICT";
@@ -14,6 +16,34 @@ export function getTeamBlueprintErrorMessage(
   return error instanceof Error && error.message.trim()
     ? error.message
     : fallback;
+}
+
+// 发布/校验失败的错误码直接决定用户下一步该做什么（发布角色、发布流程、重载版本…），
+// 因此先把已知错误码翻成可执行的中文提示，未知错误码再回退到服务端原始消息。
+const blueprintErrorKeys: Record<string, string> = {
+  TEAM_DEFINITION_PROFILE_UNRESOLVED: "panels.teamsPanels.blueprints.profileUnresolved",
+  TEAM_DEFINITION_PROFILE_VERSION_UNPUBLISHED:
+    "panels.teamsPanels.blueprints.profileNotPublished",
+  TEAM_DEFINITION_WORKFLOW_UNRESOLVED: "panels.teamsPanels.blueprints.workflowUnresolved",
+  TEAM_DEFINITION_WORKFLOW_VERSION_UNPUBLISHED:
+    "panels.teamsPanels.blueprints.workflowNotPublished",
+  TEAM_DEFINITION_VERSION_CONFLICT: "panels.teamsPanels.blueprints.versionConflict",
+};
+
+export function localizeTeamBlueprintError(
+  error: unknown,
+  fallback: string,
+  translate: (key: string) => string,
+): string {
+  if (error instanceof RuntimeApiError) {
+    const { code } = readErrorEnvelope(error.payload);
+    const key = code ? blueprintErrorKeys[code] : undefined;
+    if (key) {
+      const localized = translate(key);
+      if (localized && localized !== key) return localized;
+    }
+  }
+  return getTeamBlueprintErrorMessage(error, fallback);
 }
 
 export function buildTeamBlueprintProfileOptions(

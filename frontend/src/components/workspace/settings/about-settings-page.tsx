@@ -18,7 +18,7 @@ import {
   RUNTIME_CLIENT_STORAGE_KEY,
   type RuntimeClientIdentity,
 } from "@/lib/runtime-client";
-import { type RuntimeTeamRecord } from "@/lib/runtime-api";
+import { type RuntimeTeamRun } from "@/lib/runtime-api";
 
 import { SettingsInfoCard } from "./settings-info-card";
 import { SettingsSection } from "./settings-section";
@@ -28,7 +28,7 @@ type AboutSettingsPageProps = {
   providerOptions: string[];
   runtimeClient: RuntimeClientIdentity;
   runtimeSessionsSummary: RuntimeSessionsSummary;
-  runtimeTeams: RuntimeTeamRecord[];
+  runtimeRuns: RuntimeTeamRun[];
   selectedModel: string;
   selectedProvider: string;
 };
@@ -43,15 +43,15 @@ export function AboutSettingsPage({
   providerOptions,
   runtimeClient,
   runtimeSessionsSummary,
-  runtimeTeams,
+  runtimeRuns,
   selectedModel,
   selectedProvider,
 }: AboutSettingsPageProps) {
   const { t } = useTranslation("settings");
   const { resolvedLocale } = useAppSettings();
   const location = useLocation();
-  const liveTeamCount = runtimeTeams.filter(
-    (team) => (team.status || "").trim().toLowerCase() === "active",
+  const liveTeamCount = runtimeRuns.filter(
+    (run) => (run.status || "").trim().toLowerCase() === "active",
   ).length;
   const apiBaseLabel = resolveApiBaseLabel(t("about.apiBaseFallback"));
 
@@ -161,7 +161,7 @@ export function AboutSettingsPage({
             icon={<RouteIcon aria-hidden="true" size={16} className="text-accent-secondary" />}
             label={t("about.activeTeams")}
             value={`${liveTeamCount}`}
-            detail={t("about.activeTeamsSummary", { count: runtimeTeams.length })}
+            detail={t("about.activeTeamsSummary", { count: runtimeRuns.length })}
           />
         </div>
       </SettingsSection>

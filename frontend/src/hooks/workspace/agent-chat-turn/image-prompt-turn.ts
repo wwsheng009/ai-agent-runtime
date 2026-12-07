@@ -20,6 +20,7 @@ import {
 } from "@/api/runtime/session-prompt";
 import { type ChatMessage, type Thread } from "@/data/mock";
 import { updateThreadMessage } from "@/lib/workspace-thread-state";
+import type { RuntimeTeamReference } from "@/types/runtime";
 
 /** composer 通知条数据（宿主本地化：`messageKey` + 插值）。 */
 export type ComposerImageSubmitNotice = {
@@ -51,6 +52,7 @@ export type ImagePromptTurnInput = {
   sessionId: string;
   prompt: string;
   images: readonly string[];
+  teamRef?: RuntimeTeamReference;
   threadId: string;
   turnId: string;
   assistantMessageId: string;
@@ -133,6 +135,7 @@ export function startImagePromptTurn(input: ImagePromptTurnInput): void {
     try {
       const response = await submitRuntimeSessionPrompt(input.sessionId, input.prompt, {
         images: input.images,
+        teamRef: input.teamRef,
         signal: input.controller.signal,
       });
       if (input.controller.signal.aborted) {

@@ -1,13 +1,10 @@
 import { XIcon } from "lucide-react";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import {
-  type RuntimeTeamRecord,
-  type RuntimeTeamSummaryEntry,
-} from "@/lib/runtime-api";
+import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
 
 const RuntimeTeams = lazy(() =>
   import("@/components/workspace/runtime-teams").then((module) => ({
@@ -22,8 +19,7 @@ type RuntimeTeamsDialogProps = {
   onClose: () => void;
   onRefresh?: () => void;
   open: boolean;
-  summaries: RuntimeTeamSummaryEntry[];
-  teams: RuntimeTeamRecord[];
+  sourceSessionId?: string;
 };
 
 export function RuntimeTeamsDialog({
@@ -33,41 +29,14 @@ export function RuntimeTeamsDialog({
   onClose,
   onRefresh,
   open,
-  summaries,
-  teams,
+  sourceSessionId,
 }: RuntimeTeamsDialogProps) {
   const { t } = useTranslation("workspace");
 
-  useEffect(() => {
-    if (!open || typeof document === "undefined") {
-      return;
-    }
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose, open]);
+  // 复用统一弹层生命周期：滚动锁 + 只在最上层响应 Esc。
+  // 之前这里内联了一份无条件 onClose 的 Esc 监听，会导致
+  // 在“团队详情 → 编辑 Blueprint”双层弹层里一次 Esc 把整叠都关掉。
+  useDialogLifecycle(open, onClose);
 
   if (!open) {
     return null;
@@ -115,8 +84,7 @@ export function RuntimeTeamsDialog({
               isRefreshing={isRefreshing}
               onRefresh={onRefresh}
               showHeader={false}
-              summaries={summaries}
-              teams={teams}
+              sourceSessionId={sourceSessionId}
             />
           </Suspense>
         </div>

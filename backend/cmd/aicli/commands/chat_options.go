@@ -57,6 +57,9 @@ type chatCommandOptions struct {
 	CLIDenyTools  []string
 	// RemoteFlag is the raw `--remote <spec>` value.
 	RemoteFlag string
+	// RemoteToken is an in-memory bearer override for the session-scoped
+	// --remote target. It is never written to MCP config files.
+	RemoteToken string
 	// AllowedDirs is CLI --add-dir: pre-admitted external directories (§4.5).
 	AllowedDirs []string
 	// TrustGrant is CLI --trust: durable grant of the current workspace before decide.
@@ -204,6 +207,11 @@ func parseChatCommandOptions(cmd *cobra.Command, cfg *config.Config) (*chatComma
 	cliAllowTools, _ := cmd.Flags().GetStringSlice("allow-tool")
 	cliDenyTools, _ := cmd.Flags().GetStringSlice("deny-tool")
 	remoteFlag, _ := cmd.Flags().GetString("remote")
+	remoteToken, _ := cmd.Flags().GetString("remote-token")
+	remoteToken = strings.TrimSpace(remoteToken)
+	if remoteToken != "" && strings.TrimSpace(remoteFlag) == "" {
+		return nil, fmt.Errorf("--remote-token requires --remote")
+	}
 	addDirFlags, _ := cmd.Flags().GetStringSlice("add-dir")
 	allowedDirs, err := applyChatAddDirFlagArgs(addDirFlags)
 	if err != nil {
@@ -321,6 +329,7 @@ func parseChatCommandOptions(cmd *cobra.Command, cfg *config.Config) (*chatComma
 		CLIAllowTools:          append([]string(nil), cliAllowTools...),
 		CLIDenyTools:           append([]string(nil), cliDenyTools...),
 		RemoteFlag:             strings.TrimSpace(remoteFlag),
+		RemoteToken:            remoteToken,
 		AllowedDirs:            allowedDirs,
 		TrustGrant:             trustGrant,
 		ApprovalReuseMode:      approvalReuseMode,

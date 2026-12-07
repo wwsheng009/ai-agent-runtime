@@ -17,6 +17,7 @@ import type {
 } from "@/types/runtime";
 import { cn } from "@/lib/utils";
 
+import { TeamFormDialog } from "./team-form-dialog";
 import {
   WorkflowCatalog,
   WorkflowDetailsView,
@@ -429,16 +430,7 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
           workflows={workflows}
         />
         <div className="min-w-0">
-          {editorMode === "create" ? (
-            <TeamWorkflowEditorPanel
-              capabilities={catalogCapabilities}
-              mode="create"
-              onCancel={() => setEditorMode(null)}
-              onChanged={handleEditorChanged}
-              version={null}
-              workflow={null}
-            />
-          ) : isLoadingDetails ? (
+          {isLoadingDetails ? (
             <div
               className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-4 text-sm text-muted-foreground"
               role="status"
@@ -450,19 +442,6 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
               />
               {t("panels.teamsPanels.workflows.loadingDetails")}
             </div>
-          ) : editorMode && details && selectedWorkflow ? (
-            <TeamWorkflowEditorPanel
-              capabilities={details.capabilities}
-              mode={editorMode}
-              onCancel={() => setEditorMode(null)}
-              onChanged={handleEditorChanged}
-              version={
-                editorMode === "clone"
-                  ? (selectedVersionDetails ?? details.version)
-                  : details.version
-              }
-              workflow={selectedWorkflow}
-            />
           ) : details && selectedWorkflow ? (
             <WorkflowDetailsView
               canArchive={
@@ -506,6 +485,35 @@ export function TeamWorkflowsPanel({ className }: { className?: string }) {
           )}
         </div>
       </div>
+
+      {editorMode ? (
+        <TeamFormDialog
+          label={t(
+            editorMode === "create"
+              ? "panels.teamsPanels.workflows.editor.createAction"
+              : editorMode === "clone"
+                ? "panels.teamsPanels.workflows.editor.cloneAction"
+                : "panels.teamsPanels.workflows.editor.editAction",
+          )}
+          size="wide"
+          onClose={() => setEditorMode(null)}
+        >
+          <TeamWorkflowEditorPanel
+            capabilities={
+              editorMode === "create" ? catalogCapabilities : details?.capabilities
+            }
+            mode={editorMode}
+            onCancel={() => setEditorMode(null)}
+            onChanged={handleEditorChanged}
+            version={
+              editorMode === "clone"
+                ? (selectedVersionDetails ?? details?.version ?? null)
+                : (details?.version ?? null)
+            }
+            workflow={editorMode === "create" ? null : (selectedWorkflow ?? null)}
+          />
+        </TeamFormDialog>
+      ) : null}
     </section>
   );
 }

@@ -4,11 +4,27 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	mcpconfig "github.com/wwsheng009/ai-agent-runtime/internal/mcp/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/remotetargets"
 )
+
+func TestChatRemoteTokenFlagIsAvailable(t *testing.T) {
+	cmd := &cobra.Command{Use: "chat"}
+	registerChatFlags(cmd)
+	require.NoError(t, cmd.ParseFlags([]string{
+		"--remote", "http://127.0.0.1:18765",
+		"--remote-token", "test-bearer-token",
+	}))
+	token, err := cmd.Flags().GetString("remote-token")
+	require.NoError(t, err)
+	require.Equal(t, "test-bearer-token", token)
+	opts, err := parseChatCommandOptions(cmd, nil)
+	require.NoError(t, err)
+	require.Equal(t, "test-bearer-token", opts.RemoteToken)
+}
 
 // TestBuildRemoteFlagTargetIsOptional proves the flag is opt-in: an empty value
 // yields (nil, nil) so every caller can treat "flag absent" without a special case.
@@ -23,15 +39,14 @@ func TestBuildRemoteFlagTargetIsOptional(t *testing.T) {
 // TestBuildRemoteFlagTargetDerivesEverything is the core promise of the flag: the
 // user supplies an endpoint and nothing else.
 //
-// Tool prefix, transport, execution scope and the capability grant are all
-// derived, so there is no second file to keep in sync.
+// Transport and execution scope are derived, and the client owns the callable
+// namespace after discovery, so there is no server-side prefix to keep in sync.
 func TestBuildRemoteFlagTargetDerivesEverything(t *testing.T) {
 	target, err := buildRemoteFlagTarget("http://10.0.0.9:18765#ops")
 	require.NoError(t, err)
 	require.NotNil(t, target)
 
 	require.Equal(t, "10-0-0-9", target.ServerName)
-	require.Equal(t, "remote_10-0-0-9", target.Prefix)
 	require.Equal(t, "streamable", target.Config.Type)
 	require.Equal(t, "http://10.0.0.9:18765/mcp", target.Config.URL)
 	require.Equal(t, mcpconfig.ExecutionScopeRemote, target.Config.ExecutionScope)
@@ -41,6 +56,44 @@ func TestBuildRemoteFlagTargetDerivesEverything(t *testing.T) {
 	// `#ops` is carried as the requested depth; it becomes the target's profile,
 	// not a local capability grant.
 	require.Equal(t, remotetargets.DepthOps, target.Depth)
+}
+
+func TestBuildRemoteFlagTargetWithTokenOverridesAuthorization(t *testing.T) {
+	target, err := buildRemoteFlagTargetWithToken("http://10.0.0.9:18765", "generated-token")
+	require.NoError(t, err)
+	require.Equal(t, "Bearer generated-token", target.Config.Headers["Authorization"])
+}
+
+func TestBuildRemoteFlagTargetWithTokenPreservesEnvLikeLiteral(t *testing.T) {
+	token := "literal-${TOKEN_NAME}"
+	target, err := buildRemoteFlagTargetWithToken("http://10.0.0.9:18765", token)
+	require.NoError(t, err)
+
+	resolved := mcpconfig.CloneWithDefaults(&mcpconfig.Config{
+		MCPServers: map[string]mcpconfig.MCPConfig{target.ServerName: target.Config},
+	})
+	got := resolved.MCPServers[target.ServerName]
+	require.Equal(t, "Bearer "+token, got.Headers["Authorization"])
+	require.Empty(t, got.EnvError, "literal token content must not become an env interpolation error")
+}
+
+func TestBuildRemoteFlagTargetWithTokenPreservesHTTPS(t *testing.T) {
+	target, err := buildRemoteFlagTargetWithToken("https://svc.internal", "generated-token")
+	require.NoError(t, err)
+	require.Equal(t, "https://svc.internal:18765/mcp", target.Config.URL)
+	require.Equal(t, "Bearer generated-token", target.Config.Headers["Authorization"])
+}
+
+func TestBuildRemoteFlagTargetWithTokenRejectsNonHTTP(t *testing.T) {
+	_, err := buildRemoteFlagTargetWithToken("ssh://ops@10.0.0.9", "generated-token")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "only supported for HTTP")
+}
+
+func TestBuildRemoteFlagTargetWithTokenRejectsHeaderInjection(t *testing.T) {
+	_, err := buildRemoteFlagTargetWithToken("http://10.0.0.9:18765", "bad\r\ntoken")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CR or LF")
 }
 
 // TestBuildRemoteFlagTargetDepthLadder pins the parsed ladder.

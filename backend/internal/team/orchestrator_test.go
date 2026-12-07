@@ -508,6 +508,46 @@ func TestOrchestratorClaimReadyTasksRespectsPinnedAssignee(t *testing.T) {
 	require.Equal(t, assignee, assignments[0].Teammate.ID)
 }
 
+// A concurrency cap must limit how many teammates work at once, not which
+// roster entries may claim. Pinning a ready task to a teammate that is not the
+// first idle entry used to strand that task forever.
+func TestOrchestratorClaimReadyTasksClaimsPinnedTaskBeyondRosterCapacity(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	teamID, err := store.CreateTeam(ctx, Team{MaxTeammates: 1, MaxWriters: 1})
+	require.NoError(t, err)
+
+	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-first", TeamID: teamID, SessionID: "session-mate-first", State: TeammateStateIdle})
+	require.NoError(t, err)
+	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-second", TeamID: teamID, SessionID: "session-mate-second", State: TeammateStateIdle})
+	require.NoError(t, err)
+
+	assignee := "mate-second"
+	secondTaskID, err := store.CreateTask(ctx, Task{
+		TeamID:   teamID,
+		Title:    "pinned to second teammate",
+		Status:   TaskStatusReady,
+		Assignee: &assignee,
+	})
+	require.NoError(t, err)
+
+	orchestrator := NewOrchestrator(store, nil, nil)
+	assignments, err := orchestrator.ClaimReadyTasks(ctx, teamID, 0)
+	require.NoError(t, err)
+	require.Len(t, assignments, 1)
+	require.Equal(t, secondTaskID, assignments[0].Task.ID)
+	require.Equal(t, assignee, assignments[0].Teammate.ID)
+
+	// The concurrency cap still applies: one teammate is busy, so the other
+	// ready task cannot start in the same window.
+	_, err = store.CreateTask(ctx, Task{TeamID: teamID, Title: "queued", Status: TaskStatusReady})
+	require.NoError(t, err)
+	more, err := orchestrator.ClaimReadyTasks(ctx, teamID, 0)
+	require.NoError(t, err)
+	require.Empty(t, more)
+}
+
 func TestOrchestratorClaimReadyTasksWithClaimsCreatesPathClaim(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

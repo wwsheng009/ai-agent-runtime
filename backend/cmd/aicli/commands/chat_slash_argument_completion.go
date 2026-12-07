@@ -409,7 +409,7 @@ func completeAgentsRoutingSlashArgs(session *ChatSession, ctx slashArgumentConte
 			}, valueQuery)
 		case "workflow":
 			return matchSlashArgumentCandidates([]chatSlashCompletionCandidate{
-				{Command: "spawn_team", Summary: "预览 spawn_team task route", Group: string(chatSlashCommandGroupSession)},
+				{Command: "team", Summary: "预览 Team Run 路由", Group: string(chatSlashCommandGroupSession)},
 				{Command: "spawn_agent", Summary: "预览 spawn_agent/subagent route", Group: string(chatSlashCommandGroupSession)},
 			}, valueQuery)
 		case "difficulty":
@@ -424,10 +424,10 @@ func completeAgentsRoutingSlashArgs(session *ChatSession, ctx slashArgumentConte
 		return matchSlashArgumentCandidates([]chatSlashCompletionCandidate{
 			{Command: "--scope", Summary: "路由范围 auto|subagent|team", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
 			{Command: "--workflow", Summary: "workflow hint", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
-			{Command: "--team-id", Summary: "spawn_team team id", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
-			{Command: "--teammate", Summary: "spawn_team teammate hint", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
-			{Command: "--task", Summary: "spawn_team task id", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
-			{Command: "--task-id", Summary: "spawn_team task id", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
+			{Command: "--team-id", Summary: "Team Run team id", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
+			{Command: "--teammate", Summary: "Team Run teammate hint", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
+			{Command: "--task", Summary: "Team Run task id", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
+			{Command: "--task-id", Summary: "Team Run task id", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
 			{Command: "--role", Summary: "子任务 role", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
 			{Command: "--difficulty", Summary: "子任务难度", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
 			{Command: "--goal", Summary: "子任务目标", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
@@ -436,7 +436,7 @@ func completeAgentsRoutingSlashArgs(session *ChatSession, ctx slashArgumentConte
 			{Command: "--reasoning-effort", Summary: "显式 reasoning_effort", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
 			{Command: "--read-only=true", Summary: "按只读任务预览", Group: string(chatSlashCommandGroupSession)},
 			{Command: "--read-only=false", Summary: "按可写任务预览", Group: string(chatSlashCommandGroupSession)},
-			{Command: "--write-path", Summary: "spawn_team 写路径 hint", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
+			{Command: "--write-path", Summary: "Team Run 写路径 hint", Group: string(chatSlashCommandGroupSession), AcceptsArgs: true},
 			{Command: "--write", Summary: "按可写任务预览", Group: string(chatSlashCommandGroupSession)},
 		}, query)
 	}

@@ -4329,15 +4329,14 @@ func TestSessionActorAnswerQuestionResumesWithFrozenToolSurfaceWithinSameTurn(t 
 		name: "test-question-frozen-tools-model",
 		responses: []*llm.LLMResponse{
 			{
-				Content: "I will create a team and ask a question.",
+				Content: "I will create a team run and ask a question.",
 				Model:   "test-question-frozen-tools-model",
 				ToolCalls: []types.ToolCall{
 					{
-						ID:   "tool_spawn_team",
-						Name: toolbroker.ToolTeamSpawn,
+						ID:   "tool_create_run",
+						Name: toolbroker.ToolTeamRunCreate,
 						Args: map[string]interface{}{
-							"team_id":    "team-frozen-tools",
-							"auto_start": false,
+							"goal": "Frozen tool surface check.",
 						},
 					},
 					{
@@ -4405,7 +4404,7 @@ func TestSessionActorAnswerQuestionResumesWithFrozenToolSurfaceWithinSameTurn(t 
 	require.NotNil(t, state)
 	assert.True(t, state.FrozenTurnToolsSet)
 	frozenNames := toolDefinitionNames(state.FrozenTurnTools)
-	assert.Contains(t, frozenNames, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, frozenNames, toolbroker.ToolTeamRunCreate)
 	assert.NotContains(t, frozenNames, toolbroker.ToolTeamTaskSpec)
 	assert.NotContains(t, frozenNames, toolbroker.ToolTeamTaskContext)
 	assert.NotContains(t, frozenNames, toolbroker.ToolTeamSend)
@@ -4449,7 +4448,7 @@ func TestSessionActorAnswerQuestionResumesWithFrozenToolSurfaceWithinSameTurn(t 
 	firstNames := toolDefinitionNames(provider.requests[0].Tools)
 	secondNames := toolDefinitionNames(provider.requests[1].Tools)
 	assert.Equal(t, firstNames, secondNames)
-	assert.Contains(t, secondNames, toolbroker.ToolTeamSpawn)
+	assert.Contains(t, secondNames, toolbroker.ToolTeamRunCreate)
 	assert.NotContains(t, secondNames, toolbroker.ToolTeamTaskSpec)
 	assert.NotContains(t, secondNames, toolbroker.ToolTeamTaskContext)
 	assert.NotContains(t, secondNames, toolbroker.ToolTeamSend)

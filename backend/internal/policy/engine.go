@@ -58,6 +58,11 @@ type EvalRequest struct {
 	Metadata     map[string]interface{}
 }
 
+const (
+	TeamRunStartToolName       = "team_run_start"
+	TeamRunStartApprovalReason = "team_run_start_requires_explicit_user_approval"
+)
+
 // HookDispatcher dispatches hook events for permission checks.
 type HookDispatcher interface {
 	Dispatch(ctx context.Context, event hooks.Event, payload map[string]interface{}) (hooks.Decision, error)
@@ -359,7 +364,9 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (Decision, error
 	// disappear from the safety pipeline. The legacy switch restores the old
 	// (unsafe) ordering for one release.
 	var safetyDecision *Decision
-	if !e.legacySafetyOrder() {
+	if normalizeToolName(req.ToolName) == TeamRunStartToolName {
+		safetyDecision = teamRunStartApprovalDecision(mode)
+	} else if !e.legacySafetyOrder() {
 		safetyDecision = e.hardSafetyDecision(ctx, req, mode)
 	}
 
@@ -607,6 +614,21 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (Decision, error
 	}
 	decision = applyRequestHookMetadata(decision, req.Metadata)
 	return e.resolveAsk(ctx, decision, req)
+}
+
+func teamRunStartApprovalDecision(mode Mode) *Decision {
+	decisionType := DecisionAsk
+	reason := TeamRunStartApprovalReason
+	if mode == ModePlan || mode == ModeDontAsk {
+		decisionType = DecisionDeny
+		reason = "team_run_start_not_available_in_" + string(mode)
+	}
+	decision := withStage(Decision{
+		Type:    decisionType,
+		Reason:  reason,
+		HardAsk: decisionType == DecisionAsk,
+	}, StageTeamRunStart, reason)
+	return &decision
 }
 
 // legacySafetyOrder reports whether the compatibility ordering is enabled.
@@ -1226,8 +1248,9 @@ func (e *Engine) resolveAsk(ctx context.Context, decision Decision, req EvalRequ
 }
 
 // grantRememberForbidden reports decisions whose approval must stay one-shot
-// (§4.8): hard asks (root/home breaker, plan enter), the sensitive-write gate,
-// and external-directory admissions (which have their own session memory).
+// (§4.8): hard asks (root/home breaker, plan enter, Team Run start), the
+// sensitive-write gate, and external-directory admissions (which have their
+// own session memory).
 func grantRememberForbidden(decision Decision) bool {
 	if decision.HardAsk {
 		return true
@@ -1236,7 +1259,7 @@ func grantRememberForbidden(decision Decision) bool {
 		return true
 	}
 	switch decision.Stage {
-	case StageShellBreaker, StageSensitiveWrite, StageExternalDir:
+	case StageShellBreaker, StageSensitiveWrite, StageExternalDir, StageTeamRunStart:
 		return true
 	default:
 		return false

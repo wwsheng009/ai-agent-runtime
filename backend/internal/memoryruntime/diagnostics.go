@@ -130,6 +130,17 @@ func safeMemoryErrorText(err error) string {
 	return safeMemoryErrorDetail(err)
 }
 
+// SafeErrorDetail returns a bounded, redacted, single-line diagnostic suitable
+// for display in a runtime event. Stage errors keep their provider/model/status
+// classification and never expose the provider response body.
+func SafeErrorDetail(err error) string {
+	detail := strings.Join(strings.Fields(safeMemoryErrorText(err)), " ")
+	if runes := []rune(detail); len(runes) > 240 {
+		detail = string(runes[:237]) + "..."
+	}
+	return detail
+}
+
 func memoryHTTPStatus(err error) int {
 	var statusErr memoryHTTPStatusCoder
 	if errors.As(err, &statusErr) && statusErr != nil {

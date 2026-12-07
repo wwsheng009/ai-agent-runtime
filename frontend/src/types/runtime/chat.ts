@@ -15,6 +15,8 @@ export type AgentChatRequest = {
   turn_id?: string;
   user_id?: string;
   workspace_path?: string;
+  /** Explicit published Blueprint selected in the composer for this turn only. */
+  team_ref?: import("./team-directory").RuntimeTeamReference;
   provider?: string;
   model?: string;
   reasoning_effort?: string;

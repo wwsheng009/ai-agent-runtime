@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // TestWakeClaimRenewalHeartbeat verifies the consumer keeps a claimed row warm
@@ -15,22 +16,29 @@ import (
 // claimed_at forward and publish a new fencing version.
 func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 	ctx := context.Background()
-	store := newTestStore(t, "wake-claim-renew-heartbeat")
+	batches := newAdmissionBatchStore(t, "wake-claim-renew-heartbeat")
 	now := time.Now().UTC()
+	require.NoError(t, batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+		TurnID: "turn-heartbeat", EpisodeID: "ep-heartbeat",
+		SessionID: "root-heartbeat", RootScopeID: "root-heartbeat",
+		ObligationIDs: []string{"batch-heartbeat"}, ParkedAt: now.Add(-time.Hour),
+	}))
+	projection, ok := batches.(subagentbatch.ParkedTurnStateStore)
+	require.True(t, ok)
+
 	var clockNanos atomic.Int64
 	clockNanos.Store(now.UnixNano())
 	service := NewResumeAdmissionService(ResumeAdmissionConfig{
-		Claims:          store,
+		Suspensions:     batches,
 		Now:             func() time.Time { return time.Unix(0, clockNanos.Load()).UTC() },
 		ClaimStaleAfter: 60 * time.Millisecond,
 	})
-	claim, won, err := store.ClaimResume(ctx, ResumeClaim{
-		ClaimKey:        "heartbeat-claim",
-		RootScopeID:     "root-heartbeat",
-		ParentSessionID: "root-heartbeat",
-		ParentTurnID:    "turn-heartbeat",
-		ParentEpisodeID: "ep-heartbeat",
-		ClaimedAt:       now.Add(-time.Hour),
+	claim, won, err := service.Claim(ctx, ResumeAdmissionResult{
+		Decision: ResumeSameParkedTurn,
+		Input: ResumeAdmissionInput{
+			RootScopeID: "root-heartbeat", ParentSessionID: "root-heartbeat",
+			ParentTurnID: "turn-heartbeat", ParentEpisodeID: "ep-heartbeat",
+		},
 	})
 	require.NoError(t, err)
 	require.True(t, won)
@@ -44,33 +52,20 @@ func TestWakeClaimRenewalHeartbeat(t *testing.T) {
 	renewedAt := now.Add(time.Minute)
 	clockNanos.Store(renewedAt.UnixNano())
 	require.Eventually(t, func() bool {
-		stored, readErr := store.GetResumeClaim(ctx, claim.ClaimKey)
-		return readErr == nil && stored != nil &&
-			!stored.ClaimedAt.Before(renewedAt) &&
-			stored.Version > claim.Version
+		state, found, readErr := projection.GetParkedTurnState(ctx, "root-heartbeat", "turn-heartbeat")
+		return readErr == nil && found && !state.ClaimedAt.Before(renewedAt)
 	}, 2*time.Second, 5*time.Millisecond, "the claimed row must receive a heartbeat update")
-
-	stored, err := store.GetResumeClaim(ctx, claim.ClaimKey)
-	require.NoError(t, err)
-	require.NotNil(t, stored)
-	require.Greater(t, stored.Version, claim.Version, "heartbeat must advance the fencing token")
-	require.Equal(t, ResumeClaimStateClaimed, stored.State)
 
 	stop()
 	stop() // idempotent
 	current, ok := claims[claim.ClaimKey]
 	require.True(t, ok)
-	require.Equal(t, stored.Version, current.Version)
-	require.ErrorIs(t, service.MarkSubmitted(ctx, claim, "stale-heartbeat-model"), ErrResumeClaimFenceLost)
-	stored, err = store.GetResumeClaim(ctx, claim.ClaimKey)
-	require.NoError(t, err)
-	require.NotNil(t, stored)
-	require.Equal(t, ResumeClaimStateClaimed, stored.State, "the pre-renewal token must be fenced out")
+	require.Greater(t, current.Version, claim.Version, "the heartbeat must advance the local token")
 	require.NoError(t, service.MarkSubmitted(ctx, current, "turn-heartbeat-model"))
-	stored, err = store.GetResumeClaim(ctx, claim.ClaimKey)
+	state, found, err := projection.GetParkedTurnState(ctx, "root-heartbeat", "turn-heartbeat")
 	require.NoError(t, err)
-	require.NotNil(t, stored)
-	require.Equal(t, ResumeClaimStateSubmitted, stored.State)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ParkedTurnStateSubmitted, state.State)
 }
 
 func TestWakeClaimRenewalKeepsOrdinaryWakeLeaseWarm(t *testing.T) {

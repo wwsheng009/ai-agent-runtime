@@ -1566,6 +1566,11 @@ WHERE tenant_id = ? AND project_key = ? AND status = 'active' AND pinned = 1
 		}
 		_ = rows.Close()
 	}
+	for _, kind := range []string{"phase1_extract", "phase1_extract/v2"} {
+		for _, count := range report.JobsByKind[kind] {
+			report.ExtractionJobsTotal += count
+		}
+	}
 	_ = db.QueryRowContext(ctx, `
 SELECT COUNT(1) FROM memory_jobs
 WHERE tenant_id = ? AND project_key = ?
@@ -1614,6 +1619,13 @@ WHERE tenant_id = ? AND project_key = ? AND status = 'pending'
 			report.OldestPendingDigestAgeSeconds = int64(age.Seconds())
 		}
 	}
+	_ = db.QueryRowContext(ctx, `
+SELECT COUNT(1) FROM memory_turn_digests
+WHERE tenant_id = ? AND project_key = ?
+  AND status = ? AND rollup_status = ?
+	`, s.tenantID(), s.cfg.ProjectKey,
+		string(TurnDigestDone), string(TurnDigestRollupPending),
+	).Scan(&report.RollupPendingDigests)
 	if recovered, metricErr := s.RuntimeMetric(ctx, MetricRecoveredDigestSessions); metricErr == nil {
 		report.RecoveredDigestSessions = recovered
 	}
@@ -1624,7 +1636,7 @@ WHERE tenant_id = ? AND project_key = ? AND status = 'pending'
 	now := time.Now().UTC()
 	var pendingExtractionSessions map[string]struct{}
 	rows, err = db.QueryContext(ctx, `
-SELECT status, COALESCE(session_id, ''), COALESCE(created_at, ''),
+SELECT status, COALESCE(session_id, ''), COALESCE(job_key, ''), COALESCE(created_at, ''),
        COALESCE(retry_at, ''), COALESCE(dead_letter_at, ''),
        COALESCE(finished_at, '')
 FROM memory_jobs
@@ -1632,8 +1644,8 @@ WHERE tenant_id = ? AND project_key = ? AND (kind = 'phase1_extract' OR kind = '
 `, s.tenantID(), s.cfg.ProjectKey)
 	if err == nil {
 		for rows.Next() {
-			var status, sessionID, createdAt, retryAt, deadLetterAt, finishedAt string
-			if scanErr := rows.Scan(&status, &sessionID, &createdAt, &retryAt,
+			var status, sessionID, jobKey, createdAt, retryAt, deadLetterAt, finishedAt string
+			if scanErr := rows.Scan(&status, &sessionID, &jobKey, &createdAt, &retryAt,
 				&deadLetterAt, &finishedAt); scanErr != nil {
 				continue
 			}
@@ -1648,7 +1660,7 @@ WHERE tenant_id = ? AND project_key = ? AND (kind = 'phase1_extract' OR kind = '
 				if retryAt != "" && !parseTime(retryAt).IsZero() && parseTime(retryAt).After(now) {
 					report.ExtractionJobCounts["retry"]++
 				}
-				if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+				if sessionID = extractionJobSessionID(sessionID, jobKey); sessionID != "" {
 					// A map is unnecessary for the common case, but using a
 					// temporary set prevents a session with multiple pending
 					// ranges from inflating the session count.
@@ -1687,7 +1699,16 @@ SELECT kind, id, job_key, COALESCE(session_id, ''), status, priority, attempt,
        COALESCE(last_error, '')
 FROM memory_jobs
 WHERE tenant_id = ? AND project_key = ? AND (kind = 'phase1_extract' OR kind = 'phase1_extract/v2')
-ORDER BY created_at DESC LIMIT 20
+ORDER BY CASE
+           WHEN status = 'pending' THEN 0
+           WHEN status = 'running' THEN 1
+           WHEN status = 'failed' THEN 2
+           WHEN status = 'dead_letter' THEN 3
+           ELSE 4
+         END,
+         CASE WHEN status IN ('pending', 'running') THEN created_at END ASC,
+         created_at DESC
+LIMIT 20
 `, s.tenantID(), s.cfg.ProjectKey)
 	if err == nil {
 		defer rows.Close()
@@ -1697,6 +1718,7 @@ ORDER BY created_at DESC LIMIT 20
 				&job.Status, &job.Priority, &job.Attempt, &job.CreatedAt,
 				&job.AvailableAt, &job.LeaseUntil, &job.TimeoutAt,
 				&job.DeadLetterAt, &job.DeadLetterReason, &job.LastError); scanErr == nil {
+				job.SessionID = extractionJobSessionID(job.SessionID, job.JobKey)
 				report.ExtractionJobs = append(report.ExtractionJobs, job)
 			}
 		}
@@ -1831,4 +1853,28 @@ INSERT INTO memory_recall_traces (
 		traceScope.TenantID, traceScope.OwnerID, traceScope.AgentID, traceScope.TaskID,
 		string(traceKind), traceKey)
 	return err
+}
+
+// extractionJobSessionID resolves the session identity for legacy rows that
+// predate the explicit session_id column. New rows should always carry
+// session_id; job_key remains a compatibility fallback for historical work.
+func extractionJobSessionID(sessionID, jobKey string) string {
+	if id := strings.TrimSpace(sessionID); id != "" {
+		return id
+	}
+	key := strings.TrimSpace(jobKey)
+	if strings.HasPrefix(key, "session:") {
+		rest := strings.TrimPrefix(key, "session:")
+		if index := strings.IndexByte(rest, ':'); index > 0 {
+			return strings.TrimSpace(rest[:index])
+		}
+	}
+	const marker = ":session:"
+	if index := strings.Index(key, marker); index >= 0 {
+		rest := key[index+len(marker):]
+		if end := strings.IndexByte(rest, ':'); end > 0 {
+			return strings.TrimSpace(rest[:end])
+		}
+	}
+	return ""
 }

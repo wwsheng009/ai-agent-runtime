@@ -17,8 +17,7 @@ import {
   type RuntimeSessionRecord,
   type RuntimeSessionUserSummary,
   type RuntimeModelsResponse,
-  type RuntimeTeamRecord,
-  type RuntimeTeamSummaryEntry,
+  type RuntimeTeamRun,
   type RuntimeWorkspaceDirectory,
 } from "@/lib/runtime-api";
 import { type RuntimeSkillCatalog } from "@/types/runtime";
@@ -45,11 +44,10 @@ export type TrajectoryEarlierEntry = {
 
 export type WorkspaceShellProps = {
   threads: Thread[];
-  runtimeTeams: RuntimeTeamRecord[];
-  runtimeTeamsError: string | null;
-  runtimeTeamsLoading: boolean;
-  runtimeTeamsRefreshing?: boolean;
-  runtimeTeamSummaries: RuntimeTeamSummaryEntry[];
+  runtimeRuns: RuntimeTeamRun[];
+  runtimeRunsError: string | null;
+  runtimeRunsLoading: boolean;
+  runtimeRunsRefreshing?: boolean;
   runtimeSessionsError: string | null;
   runtimeSessions: RuntimeSessionRecord[];
   runtimeSessionsLoading: boolean;
@@ -152,7 +150,7 @@ export type WorkspaceShellProps = {
   onReasoningEffortChange: (value: string) => void;
   onSelectArtifact: (artifactId: string) => void;
   onSelectThread: (threadId: string) => void;
-  onRefreshRuntimeTeams?: () => void;
+  onRefreshRuntimeRuns?: () => void;
   onRefreshRuntimeSessions?: () => void;
   onResetRuntimeClientIdentity: () => void;
   onStopResponding: () => void;

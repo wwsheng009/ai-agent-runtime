@@ -33,6 +33,7 @@ export function PlanDetailsView({
   graph,
   isLoadingRevision,
   onClear,
+  onCreateRun,
   onInspectRevision,
   revisionError,
   selectedRevision,
@@ -41,6 +42,8 @@ export function PlanDetailsView({
   graph: RuntimeTeamPlanRevision | null;
   isLoadingRevision: boolean;
   onClear: () => void;
+  /** 跨面板导流：用当前计划（含当前修订）新建一次运行。 */
+  onCreateRun?: (plan: RuntimeTeamPlan, revision: number | null) => void;
   onInspectRevision: (revision: number) => void;
   revisionError: string | null;
   selectedRevision: number | null;
@@ -88,14 +91,26 @@ export function PlanDetailsView({
         <p className="mt-3 rounded-card border border-accent-primary-border/50 bg-accent-primary-soft/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
           {t("panels.teamsPanels.plans.immutableHint")}
         </p>
-        <Button
-          className="mt-3 min-h-11"
-          size="sm"
-          variant="ghost"
-          onClick={onClear}
-        >
-          {t("panels.teamsPanels.plans.clearSelection")}
-        </Button>
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {onCreateRun && details.plan.status === "compiled" ? (
+            <Button
+              className="min-h-11"
+              size="sm"
+              variant="primary"
+              onClick={() => onCreateRun(details.plan, selectedRevision)}
+            >
+              {t("panels.teamsPanels.plans.createRunFromPlan")}
+            </Button>
+          ) : null}
+          <Button
+            className="min-h-11"
+            size="sm"
+            variant="ghost"
+            onClick={onClear}
+          >
+            {t("panels.teamsPanels.plans.clearSelection")}
+          </Button>
+        </div>
       </div>
 
       <div className="rounded-panel-lg border border-border bg-surface-softer px-3.5 py-3">

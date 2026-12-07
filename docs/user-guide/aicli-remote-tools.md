@@ -5,7 +5,9 @@
 > - 本机：`backend/cmd/aicli`（`aicli chat --remote`）
 >
 > 作用：让本机 Agent 像使用本地工具一样，读写另一台主机上的文件、执行命令。
-> 远程工具统一带前缀（如 `remote_srv__view`），不会和本地工具重名。
+> 服务端可以选择可读的 `toolPrefix`，但不要求配置或跨 server 唯一；aicli
+> 在客户端按 MCP server 身份把远程工具投影为
+> `mcp__<server>__<raw_tool>`，因此不会和本地工具或其他远程 server 重名。
 >
 > 默认不启用；`--remote` 是**会话级加法**，与已有 MCP 服务器共存，不独占工具面。
 
@@ -35,8 +37,8 @@
 本机（运行 aicli chat）                         目标机（被操作）
 ┌──────────────────────┐                     ┌──────────────────────────┐
 │ aicli + Agent        │   MCP (Streamable)  │ aicli-remote-tools       │
-│  remote_srv__view  ──┼────────────────────►│  workspace jail          │
-│  remote_srv__shell   │   HTTP 或 SSH stdio │  command policy          │
+│  mcp__server__view ──┼────────────────────►│  workspace jail          │
+│  mcp__server__shell  │   HTTP 或 SSH stdio │  command policy          │
 └──────────────────────┘                     │  audit / jobs / artifacts│
                                              └──────────────────────────┘
 ```
@@ -127,7 +129,7 @@ aicli-remote-tools policy -h
 # /etc/aicli/remote.yaml
 workspace: /srv/app        # 必填：相对路径锚点 + 默认 jail 根 + 默认 cwd
 profile: all               # 默认暴露全部工具；需要最小权限时改 readonly
-toolPrefix: remote_srv     # 工具名：remote_srv__view / remote_srv__write / ...
+# toolPrefix: remote_srv    # 可选：仅影响服务端发布的原始工具名
 targetName: srv            # 描述与审计里显示的名字
 descriptionStyle: explicit # 描述里带 [remote:srv]，模型不会误认成本地文件
 ```
@@ -148,7 +150,7 @@ Windows 上第 4 项通常是：
 C:\Users\<用户名>\.aicli\remote-tools\config.yaml
 ```
 
-注意：项目级路径按**启动时的当前工作目录**计算，`--workspace` 不参与配置文件查找。首次运行 `serve` 会自动生成用户级配置；`aicli-remote-tools init` 默认写到同一位置，也可用 `--config` 指定。token 是独立文件，通常是 `~/.aicli/remote-tools/mcp.token`，不要写进 YAML。
+注意：项目级路径按**启动时的当前工作目录**计算，`--workspace` 不参与配置文件查找。首次运行 `serve` 会自动生成用户级配置；`aicli-remote-tools init` 默认写到同一位置，也可用 `--config` 指定。持久 token 是独立文件，通常是 `~/.aicli/remote-tools/mcp.token`，不要写进 YAML；临时流程可用 `serve --generate-token`，它只在进程内生效。
 
 ### 3.2 HTTP 常驻服务
 
@@ -170,7 +172,21 @@ aicli-remote-tools serve --http \
 ```
 
 - **非回环监听必须配置 token**，否则启动失败（fail-closed）。
-- token 只从环境变量读取，不接受命令行参数，也不会写进日志。
+- token 可从 `tokenFile`/`--http-token-file` 或环境变量读取；文件优先于环境变量。
+- 若不想预先生成 token，可使用内置的 `--generate-token`（不依赖 Python/OpenSSL）：
+
+  ```bash
+  aicli-remote-tools serve --http \
+    --workspace /srv/app \
+    --http-listen 127.0.0.1:18765 \
+    --generate-token
+  ```
+
+  服务绑定成功后会在 stderr 回显一次随机 token，并在内存中使用它；token
+  **不会写入文件**，进程重启后会重新生成。复制该值给本机的
+  `aicli chat --remote ... --remote-token <token>`（远程连接时先建立 SSH 本地转发）。
+  `--generate-token` 会覆盖本进程的 `tokenFile` / `tokenEnv` 值，但不修改文件或配置。
+  如果希望重启后保持不变，请改用 `--http-token-file` 或 `--http-token-env`。
 - HTTPS：同时提供 `--tls-cert` 与 `--tls-key`；mTLS 另见 `http.clientCAFile` / `http.requireClientCert`。
 
 ### 3.3 systemd 示例
@@ -231,7 +247,21 @@ export AICLI_REMOTE_TOKEN="<与目标机相同的 token>"
 aicli chat --remote http://127.0.0.1:18765
 ```
 
-HTTPS 直接把 scheme 换成 `https://`。
+也可以只对当前会话直接指定 token（适合配合 `serve --generate-token` 的一次性
+token；不会写入 `mcp.yaml`）：
+
+```bash
+aicli chat --remote http://127.0.0.1:18765 \
+  --remote-token "粘贴服务启动时回显的 token"
+```
+
+`--remote-token` 只对 HTTP/HTTPS 生效，并覆盖本次会话从
+`AICLI_REMOTE_TOKEN` 读取的值。由于命令行参数可能出现在 shell 历史或进程列表，
+脚本和长期配置仍推荐使用环境变量或 `.env` 文件。
+
+HTTPS 直接把 scheme 换成 `https://` 即可，短语法会保留 HTTPS（默认仍使用
+`/mcp` 路径）。如果需要网关挂载路径或自定义 MCP path，请使用
+`.aicli/mcp.yaml` / `remote-targets.yaml` 的完整配置方式。
 
 ### 4.2 SSH 直连
 
@@ -275,7 +305,9 @@ aicli chat --remote 'ssh://ops@target:2222/srv/app?identity=~/.ssh/id_ed25519&bi
 
 ### 4.4 token 放在哪里
 
-**HTTP / HTTPS 传输**下，客户端从**本机环境变量** `AICLI_REMOTE_TOKEN` 读取，并作为 `Authorization: Bearer ...` 发送。SSH stdio 由 SSH 自身认证，不需要 Bearer token。
+**HTTP / HTTPS 传输**下，客户端默认从**本机环境变量** `AICLI_REMOTE_TOKEN` 读取，
+并作为 `Authorization: Bearer ...` 发送；本次命令也可用
+`--remote-token <value>` 覆盖。SSH stdio 由 SSH 自身认证，不需要 Bearer token。
 
 `aicli` 启动时会自动加载 `.env`（首个存在的文件生效，且不覆盖已存在的进程环境变量）：
 
@@ -308,7 +340,7 @@ chmod 600 ~/.aicli/.env
 启动时会打印一行提示，例如：
 
 ```
-remote: added server "127-0-0-1" (transport=streamable, requested profile=ops); tool names come from the target's own toolPrefix
+remote: added server "127-0-0-1" (transport=streamable, requested profile=ops); tool-name collisions are qualified client-side after discovery
 ```
 
 若目标连接失败，会明确报错，而不是静默降级为空工具面。
@@ -377,7 +409,7 @@ remote: added server "127-0-0-1" (transport=streamable, requested profile=ops); 
 - 可选工具默认不暴露；需要通过 `optionalTools.enabled`（或 `tools:`）显式开启，且仍受 profile/network 门控，见 §5.4。
 - **例外：结果契约依赖会被自动补入**。`tools:["shell"]` 会自动带上 `job_output`，见 §5.5；`tools:[]`（空列表）仍然是空面，不会被补成有工具。
 
-### 5.2 工具名前缀
+### 5.2 工具命名与前缀
 
 目标机：
 
@@ -385,7 +417,7 @@ remote: added server "127-0-0-1" (transport=streamable, requested profile=ops); 
 toolPrefix: remote_srv
 ```
 
-模型看到的名字：
+MCP 服务端（以及直接调用服务端的诊断命令）可能看到的原始名字：
 
 ```
 remote_srv__view
@@ -393,9 +425,20 @@ remote_srv__write
 remote_srv__shell
 ```
 
-- 前缀必须是 `[A-Za-z0-9_-]+`，长度 ≤ 24。
-- 通过 `--remote` 建立 SSH 目标时，客户端会把 `remote_<host>`（点号转横线，例如 `10.0.0.9` → `remote_10-0-0-9`）作为 toolPrefix 传入；HTTP 目标以服务端自身配置为准。
-- 前缀保证远程工具不会遮蔽本地同名工具（`view`/`list_dir`/`glob`/`grep` 尤其重要）。
+- 如果配置 `toolPrefix`，它必须是 `[A-Za-z0-9_-]+`，长度 ≤ 24；省略则使用
+  服务端发布的原始工具名。
+- `toolPrefix` 是服务端侧的可读命名提示，不是客户端唯一性约束；可以省略，
+  也可以在多个 server 上使用相同值。
+- `--remote` 不会猜测或注入服务端前缀。aicli TUI/Agent 工具面在发现并合并
+  工具后统一使用 `mcp__<server>__<raw_tool>`，例如：
+
+  ```
+  mcp__127-0-0-1__view
+  mcp__wsl__write
+  ```
+
+  这个客户端名称只负责模型调用；执行时仍按原始 MCP server 和原始 tool name
+  路由到远端。
 
 ### 5.3 查看实际暴露面
 
@@ -546,10 +589,11 @@ allowedRoots:
 效果：
 
 ```bash
-remote_srv__shell {"command":"pwd"}
+# 以下假定本机 mcp.yaml 的 server key 为 wsl，且服务端没有设置 toolPrefix
+mcp__wsl__shell {"command":"pwd"}
 # /srv/app/src
 
-remote_srv__view {"file_path":"../README.md"}
+mcp__wsl__view {"file_path":"../README.md"}
 # 允许：/srv/app/README.md
 ```
 
@@ -583,9 +627,9 @@ remote_srv__view {"file_path":"../README.md"}
 实测（目标机 workspace = `/home/user/ws`）：
 
 ```
-remote_srv__view  /etc/hostname           → PATH_DENIED
-remote_srv__shell {"workdir":"/etc"}      → PATH_DENIED
-remote_srv__shell {"command":"cat /etc/hostname"} → 成功
+mcp__wsl__view  /etc/hostname           → PATH_DENIED
+mcp__wsl__shell {"workdir":"/etc"}      → PATH_DENIED
+mcp__wsl__shell {"command":"cat /etc/hostname"} → 成功
 ```
 
 原因是 `shell` 真正执行的是启动时解析出的 shell（Unix 通常 `sh -c "<command>"`；Windows 按 `git-bash → msys-bash → busybox → pwsh → powershell → cmd` 自动探测），进程以服务账号身份运行，拥有该账号的全部文件权限。`denyShellMetachars` 开启时只拦截 `; && || |`、反引号、`$(`、`>`、`<` 和换行，不拦截路径参数；该项**默认关闭**，因此管道等组合默认可用，需要收紧时请显式设为 `true`。
@@ -919,10 +963,10 @@ aicli chat --remote ... --yolo          # = bypass_permissions
 
 关键点：
 
-- 这里的"写类/执行类"由**工具自身属性**判定，与工具名前缀无关；`remote_srv__write` 和本地 `write` 走同一套判定。
+- 这里的"写类/执行类"由**工具自身属性**判定，与工具名前缀无关；例如 `mcp__wsl__write` 和本地 `write` 走同一套判定。
 - `plan` 模式下远程写工具与 `shell` 都会被拒绝，不会因为"它是远程的"而绕过。
 - `accept_edits` 只放宽文件编辑，不会自动执行命令。
-- `--deny-tool 'remote_srv__shell'` 可以硬拒绝某个远程工具（优先于 allow 规则）。
+- `--deny-tool 'mcp__wsl__shell'` 可以硬拒绝某个远程工具（假设 server key 为 `wsl`；优先于 allow 规则）。
 
 ### 8.2 目标侧策略是第二道、独立的边界
 
@@ -957,15 +1001,19 @@ remote tools are governed by the session permission mode like local ones ...
 
 | 侧 | 配置 |
 |----|------|
-| 目标机 | 环境变量（默认 `AICLI_REMOTE_TOKEN`），由 `http.tokenEnv` 指定变量名 |
-| 本机 | 同名环境变量；`--remote` 自动加 `Authorization: Bearer ...` |
+| 目标机 | `http.tokenFile`（推荐）或环境变量（默认 `AICLI_REMOTE_TOKEN`，由 `http.tokenEnv` 指定变量名） |
+| 本机 | 同名环境变量；`--remote` 自动加 `Authorization: Bearer ...`；也可用本次会话的 `--remote-token` 覆盖 |
 
 - 回环监听（`127.0.0.1` / `::1` / `localhost`）可以不带 token。
 - 非回环监听必须配置 token，否则启动失败。
 - 客户端若拿不到 token，请求会得到 `401 Unauthorized`；不会静默降级。
+- `serve --generate-token` 生成 32 字节随机 token（64 个十六进制字符），绑定成功
+  后回显一次并仅保存在当前进程内；它不会覆盖已有 token 文件或配置。由于回显内容
+  可能进入终端滚屏或服务日志，生产环境应优先使用 `tokenFile`。
 - 生产环境请用 `chmod 600` 保护 `.env` / `remote.env`，并在 systemd 中用 `EnvironmentFile=` 注入，而不是写在 unit 的 `ExecStart` 里。
-- **轮换 = 重启**：服务在启动时读取一次 `http.tokenEnv` 指向的变量，之后不再重读。
-  换 token 的次序是：更新目标机 env 文件 → 重启目标服务 → 更新本机同名变量。
+- **轮换 = 重启**：服务在启动时读取一次 `http.tokenFile` 或 `http.tokenEnv`，之后不再重读；
+  `--generate-token` 则每次启动都生成新值。换持久 token 的次序是：更新目标机
+  token 文件/env → 重启目标服务 → 更新本机同名变量或 `--remote-token`。
   重启后旧 token 立即失效（不保留双活窗口），因此本机与目标机必须同步更新，
   否则下一次调用直接 `401`。
   比较使用 `crypto/subtle.ConstantTimeCompare`；audit/access 日志只记
@@ -1164,7 +1212,7 @@ remoteTargets:
 | MCP 服务标识从 `itsm` 变成 `itsm_2` | 同名 MCP server 被重复注册，客户端自动加了后缀 | 删除旧的 `itsm` 条目，只保留一个；需要固定身份时用 `--target-name` / `--instance` / `--gateway-self-slug` |
 | 连 `localhost` 报 connection refused，但 `127.0.0.1` 能通 | Windows 上 `localhost` 常优先解析到 IPv6 `::1`，而服务只监听 IPv4 `127.0.0.1` | 固定用 `127.0.0.1`，不要写 `localhost`（详见 [§9.2](#92-tls--mtls)） |
 | `connection refused` | 目标服务未启动 / 端口写错 / SSH 转发未建立 | `doctor` 看监听地址；`ss -ltnp`；重建转发 |
-| `remote: added server ...` 后无远程工具 | 服务端 profile 未包含目标工具 / prefix 冲突 | `tools` 子命令确认工具面；检查 `toolPrefix` |
+| `remote: added server ...` 后无远程工具 | 服务端 profile 未包含目标工具 / 会话策略裁剪 | `tools` 子命令确认服务端工具面；在 TUI 中查看 `/tools` 的客户端投影 |
 | 启动直接失败：`workspace ... is not accessible` | 路径不存在或不是目录 | 修正 `workspace`；注意相对路径按启动 CWD 解析 |
 | `PATH_DENIED` | 路径越出 `workspace`/`allowedRoots`，或符号链接逃逸 | 改路径，或把根加入 `allowedRoots` |
 | `COMMAND_DENIED: not in the allowlist` | 目标侧 allowlist 未包含该命令 | 加入 `shell.allowedCommands` 并重启 |

@@ -213,15 +213,17 @@ export function buildReferenceLeafGroup(
   };
   // 服务端已过滤/排序：原样截断，禁止客户端二次 rankMatch 与重排。
   if (group.serverFiltered === true) {
-    const items = group.items
-      .slice(0, COMPOSER_MENU_MAX_ITEMS_PER_GROUP)
+    const visibleItems = group.items.slice(0, COMPOSER_MENU_MAX_ITEMS_PER_GROUP);
+    const items = visibleItems
       .map((reference) => ({
         id: `reference:${group.id}:${reference.id}`,
         groupId: group.id,
         label: reference.label,
         description: reference.description,
         level: "leaf" as const,
-        action: { kind: "reference" as const, text: reference.insertText },
+        action: reference.team
+          ? { kind: "team" as const, team: reference.team }
+          : { kind: "reference" as const, text: reference.insertText },
       }));
     if (
       items.length === 0 &&
@@ -231,7 +233,15 @@ export function buildReferenceLeafGroup(
     ) {
       return null;
     }
-    return { id: group.id, label: group.label, items, ...messages };
+    return {
+      id: group.id,
+      label: group.label,
+      items,
+      ...messages,
+      hasMore:
+        group.hasMore === true ||
+        group.items.length > visibleItems.length,
+    };
   }
 
   const ranked = group.items
@@ -242,11 +252,13 @@ export function buildReferenceLeafGroup(
         label: reference.label,
         description: reference.description,
         level: "leaf" as const,
-        action: { kind: "reference" as const, text: reference.insertText },
+        action: reference.team
+          ? { kind: "team" as const, team: reference.team }
+          : { kind: "reference" as const, text: reference.insertText },
       },
       rank: rankMatch(
         reference.label,
-        `${reference.id} ${reference.insertText}`,
+        `${reference.id} ${reference.insertText} ${reference.description ?? ""} ${reference.keywords ?? ""}`,
         query,
       ),
     }))
@@ -262,11 +274,14 @@ export function buildReferenceLeafGroup(
   ) {
     return null;
   }
+  const sorted = sortByRank(ranked);
+  const visible = sorted.slice(0, COMPOSER_MENU_MAX_ITEMS_PER_GROUP);
   return {
     id: group.id,
     label: group.label,
-    items: sortByRank(ranked).slice(0, COMPOSER_MENU_MAX_ITEMS_PER_GROUP),
+    items: visible,
     ...messages,
+    hasMore: group.hasMore === true || sorted.length > visible.length,
   };
 }
 

@@ -206,17 +206,32 @@ func (h *Handler) ListTeamRuns(w http.ResponseWriter, r *http.Request) {
 		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_PRODUCT_INVALID", "invalid limit", "validation", false)
 		return
 	}
-	runs, err := store.ListTeamRuns(r.Context(), identity.OwnerID, identity.WorkspaceID, limit)
+	sourceSessionID := strings.TrimSpace(r.URL.Query().Get("source_session_id"))
+	var runs []team.TeamRun
+	if sourceSessionID != "" {
+		sourceLister, ok := store.(team.TeamRunSourceListStore)
+		if !ok || sourceLister == nil {
+			writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_SOURCE_FILTER_UNAVAILABLE",
+				"Filtering Team Runs by source session is unavailable for this runtime store", "unavailable", true)
+			return
+		}
+		runs, err = sourceLister.ListTeamRunsBySourceSession(
+			r.Context(), identity.OwnerID, identity.WorkspaceID, sourceSessionID, limit,
+		)
+	} else {
+		runs, err = store.ListTeamRuns(r.Context(), identity.OwnerID, identity.WorkspaceID, limit)
+	}
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"runs":         runs,
-		"count":        len(runs),
-		"limit":        limit,
-		"capabilities": teamRunCapabilities(store),
-		"request_id":   teamProductRequestID(w, r),
+		"runs":              runs,
+		"count":             len(runs),
+		"limit":             limit,
+		"source_session_id": sourceSessionID,
+		"capabilities":      teamRunCapabilities(store),
+		"request_id":        teamProductRequestID(w, r),
 	})
 }
 
@@ -244,6 +259,7 @@ func (h *Handler) CreateTeamRunDraft(w http.ResponseWriter, r *http.Request) {
 	run, err := store.CreateTeamRunDraft(r.Context(), team.TeamRunCreateRequest{
 		OwnerID:                   identity.OwnerID,
 		WorkspaceID:               identity.WorkspaceID,
+		RequestedBy:               identity.OwnerID,
 		DefinitionID:              request.DefinitionID,
 		ExpectedDefinitionVersion: request.ExpectedDefinitionVersion,
 		PlanID:                    request.PlanID,
@@ -498,6 +514,13 @@ func teamRunRoutePreviewCapability(store team.TeamDefinitionRunStore) string {
 	return "supported"
 }
 
+func teamRunProjectionReadCapability(store team.TeamDefinitionRunStore) string {
+	if _, ok := store.(team.TeamRunProjectionReader); ok {
+		return "supported"
+	}
+	return "unsupported"
+}
+
 func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 	runExecution := "unsupported"
 	if _, ok := store.(team.TeamRunStarter); ok {
@@ -565,6 +588,8 @@ func teamDefinitionCapabilities(store team.TeamDefinitionRunStore) map[string]st
 		"run_execution":           runExecution,
 		"run_preflight":           runPreflight,
 		"run_prompt_preview":      runPromptPreview,
+		"run_tasks_read":          teamRunProjectionReadCapability(store),
+		"run_teammates_read":      teamRunProjectionReadCapability(store),
 		"run_plan_read":           runPlanRead,
 		"run_plan_edit":           runPlanEdit,
 		"snapshot_freeze":         snapshotFreeze,
@@ -638,6 +663,8 @@ func teamRunCapabilities(store team.TeamDefinitionRunStore) map[string]string {
 		"run_draft_create":        "supported",
 		"run_preflight":           runPreflight,
 		"run_prompt_preview":      runPromptPreview,
+		"run_tasks_read":          teamRunProjectionReadCapability(store),
+		"run_teammates_read":      teamRunProjectionReadCapability(store),
 		"run_plan_read":           runPlanRead,
 		"run_plan_edit":           runPlanEdit,
 		"snapshot_freeze":         snapshotFreeze,
@@ -805,6 +832,39 @@ func writeTeamProductStoreError(w http.ResponseWriter, r *http.Request, err erro
 			writeTeamProductError(w, r, http.StatusUnprocessableEntity, "TEAM_DEFINITION_WORKFLOW_UNRESOLVED",
 				"Team Definition Workflow reference could not be resolved", "validation", false)
 		}
+	case stderrors.Is(err, team.ErrTeamMemberBindingNotFound):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusUnprocessableEntity, "TEAM_MEMBER_BINDING_NOT_FOUND",
+				"Team member binding could not be resolved", "validation", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusNotFound, "TEAM_MEMBER_BINDING_NOT_FOUND",
+				"Team member binding not found", "not_found", false)
+		}
+	case stderrors.Is(err, team.ErrTeamMemberBindingDisabled):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusConflict, "TEAM_MEMBER_BINDING_DISABLED",
+				"Team member binding is disabled", "conflict", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusConflict, "TEAM_MEMBER_BINDING_DISABLED",
+				"Team member binding is disabled", "conflict", false)
+		}
+	case stderrors.Is(err, team.ErrTeamMemberBindingProfileMismatch):
+		var referenceErr *team.TeamDefinitionReferenceError
+		if stderrors.As(err, &referenceErr) {
+			writeTeamBlueprintFindingsError(w, r, http.StatusConflict, "TEAM_MEMBER_BINDING_PROFILE_MISMATCH",
+				"Team member binding does not match the role slot", "conflict", referenceErr.Findings)
+		} else {
+			writeTeamProductError(w, r, http.StatusConflict, "TEAM_MEMBER_BINDING_PROFILE_MISMATCH",
+				"Team member binding does not match the role slot", "conflict", false)
+		}
+	case stderrors.Is(err, team.ErrTeamMemberBindingConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_MEMBER_BINDING_CONFLICT",
+			"That workspace user is already bound to this Profile", "conflict", false)
+	case stderrors.Is(err, team.ErrTeamMemberBindingVersionConflict):
+		writeTeamProductError(w, r, http.StatusConflict, "TEAM_MEMBER_BINDING_VERSION_CONFLICT",
+			"Team member binding version conflict", "conflict", false)
 	case stderrors.Is(err, team.ErrTeamWorkflowNotPublished):
 		var referenceErr *team.TeamDefinitionReferenceError
 		if stderrors.As(err, &referenceErr) {

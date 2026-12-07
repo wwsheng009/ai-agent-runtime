@@ -796,7 +796,62 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 	// 避免整条调用被丢弃。
 	input = append(input, pendingCalls...)
 
-	return input
+	return deduplicateExactCodexToolTrace(input)
+}
+
+// deduplicateExactCodexToolTrace removes byte-equivalent replay copies of a
+// Responses tool call or result. Session history can contain the same completed
+// tool exchange more than once after a resumed/duplicated turn; replaying those
+// entries violates Responses' session-wide call_id uniqueness even though the
+// duplicate carries no new information. Conflicting entries are intentionally
+// retained so ValidateCodexToolCallTrace still rejects ambiguous histories
+// rather than silently choosing which call or result to trust.
+func deduplicateExactCodexToolTrace(input []map[string]interface{}) []map[string]interface{} {
+	if len(input) < 2 {
+		return input
+	}
+
+	seenCalls := make(map[string]string)
+	seenOutputs := make(map[string]string)
+	filtered := make([]map[string]interface{}, 0, len(input))
+	changed := false
+	for _, item := range input {
+		itemType := strings.ToLower(strings.TrimSpace(asCodexString(item["type"])))
+		var seen map[string]string
+		switch itemType {
+		case "function_call", "custom_tool_call":
+			seen = seenCalls
+		case "function_call_output", "custom_tool_call_output":
+			seen = seenOutputs
+		default:
+			filtered = append(filtered, item)
+			continue
+		}
+
+		callID := strings.TrimSpace(asCodexString(item["call_id"]))
+		if callID == "" {
+			filtered = append(filtered, item)
+			continue
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			filtered = append(filtered, item)
+			continue
+		}
+		signature := string(encoded)
+		if previous, exists := seen[callID]; exists && previous == signature {
+			changed = true
+			continue
+		}
+		if _, exists := seen[callID]; !exists {
+			seen[callID] = signature
+		}
+		filtered = append(filtered, item)
+	}
+	if !changed {
+		return input
+	}
+	return filtered
 }
 
 // findPendingCodexCall 返回 pendingCalls 中第一个 call_id 与 target 匹配的

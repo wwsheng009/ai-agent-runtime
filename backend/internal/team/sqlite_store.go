@@ -62,8 +62,11 @@ type SQLiteStore struct {
 	nextAgentControlTaskSignalWatchID int64
 	agentControlTaskSignalWatchers    map[int64]taskSignalWatcher
 
-	sessionLivenessMu sync.RWMutex
-	sessionLiveness   TeamRunSessionLiveness
+	sessionLivenessMu    sync.RWMutex
+	sessionLiveness      TeamRunSessionLiveness
+	sessionProvisionMu   sync.RWMutex
+	sessionProvision     TeamRunSessionProvisioner
+	teamRunSessionBindMu sync.Mutex
 
 	routePreviewMu sync.RWMutex
 	routeResolver  TaskRouteResolver
@@ -402,9 +405,9 @@ func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error)
 	}
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO teams (
-			id, workspace_id, lead_session_id, status, strategy, max_teammates, max_writers, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, team.ID, team.WorkspaceID, team.LeadSessionID, string(team.Status), team.Strategy, team.MaxTeammates, team.MaxWriters, formatTime(team.CreatedAt), formatTime(team.UpdatedAt))
+			id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, team.ID, team.WorkspaceID, team.LeadSessionID, string(team.Status), team.Strategy, team.MaxTeammates, team.MaxConcurrency, team.MaxWriters, formatTime(team.CreatedAt), formatTime(team.UpdatedAt))
 	if err != nil {
 		return "", fmt.Errorf("insert team: %w", err)
 	}
@@ -426,7 +429,7 @@ func (s *SQLiteStore) GetTeam(ctx context.Context, id string) (*Team, error) {
 		return nil, err
 	}
 	row := db.QueryRowContext(ctx, `
-		SELECT id, workspace_id, lead_session_id, status, strategy, max_teammates, max_writers, created_at, updated_at
+		SELECT id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
 		FROM teams
 		WHERE id = ?
 	`, id)
@@ -436,7 +439,7 @@ func (s *SQLiteStore) GetTeam(ctx context.Context, id string) (*Team, error) {
 		createdAtRaw string
 		updatedAtRaw string
 	)
-	if err := row.Scan(&team.ID, &team.WorkspaceID, &team.LeadSessionID, &status, &team.Strategy, &team.MaxTeammates, &team.MaxWriters, &createdAtRaw, &updatedAtRaw); err != nil {
+	if err := row.Scan(&team.ID, &team.WorkspaceID, &team.LeadSessionID, &status, &team.Strategy, &team.MaxTeammates, &team.MaxConcurrency, &team.MaxWriters, &createdAtRaw, &updatedAtRaw); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -498,7 +501,7 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 	}
 	query := strings.Builder{}
 	query.WriteString(`
-		SELECT id, workspace_id, lead_session_id, status, strategy, max_teammates, max_writers, created_at, updated_at
+		SELECT id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
 		FROM teams
 	`)
 	clauses := make([]string, 0)
@@ -538,7 +541,7 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 			createdAtRaw string
 			updatedAtRaw string
 		)
-		if err := rows.Scan(&team.ID, &team.WorkspaceID, &team.LeadSessionID, &status, &team.Strategy, &team.MaxTeammates, &team.MaxWriters, &createdAtRaw, &updatedAtRaw); err != nil {
+		if err := rows.Scan(&team.ID, &team.WorkspaceID, &team.LeadSessionID, &status, &team.Strategy, &team.MaxTeammates, &team.MaxConcurrency, &team.MaxWriters, &createdAtRaw, &updatedAtRaw); err != nil {
 			return nil, fmt.Errorf("scan team: %w", err)
 		}
 		team.Status = TeamStatus(status)
@@ -567,9 +570,9 @@ func (s *SQLiteStore) UpdateTeam(ctx context.Context, team Team) error {
 	team.UpdatedAt = time.Now().UTC()
 	_, err = db.ExecContext(ctx, `
 		UPDATE teams
-		SET workspace_id = ?, lead_session_id = ?, status = ?, strategy = ?, max_teammates = ?, max_writers = ?, updated_at = ?
+		SET workspace_id = ?, lead_session_id = ?, status = ?, strategy = ?, max_teammates = ?, max_concurrency = ?, max_writers = ?, updated_at = ?
 		WHERE id = ?
-	`, team.WorkspaceID, team.LeadSessionID, string(team.Status), team.Strategy, team.MaxTeammates, team.MaxWriters, formatTime(team.UpdatedAt), team.ID)
+	`, team.WorkspaceID, team.LeadSessionID, string(team.Status), team.Strategy, team.MaxTeammates, team.MaxConcurrency, team.MaxWriters, formatTime(team.UpdatedAt), team.ID)
 	if err != nil {
 		return fmt.Errorf("update team: %w", err)
 	}
@@ -5393,6 +5396,55 @@ func (s *SQLiteStore) ListTeamEvents(ctx context.Context, filter TeamEventFilter
 	return events, nil
 }
 
+// GetLatestTeamSummary returns the newest persisted team.summary* event for a
+// Team with a single bounded query.
+func (s *SQLiteStore) GetLatestTeamSummary(ctx context.Context, teamID string) (*TeamEventRecord, error) {
+	if s == nil {
+		return nil, fmt.Errorf("team store is not initialized")
+	}
+	teamID = strings.TrimSpace(teamID)
+	if teamID == "" {
+		return nil, fmt.Errorf("team id is required")
+	}
+	if skip, err := s.ensureForRead(); err != nil {
+		return nil, err
+	} else if skip {
+		return nil, nil
+	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return nil, err
+	}
+	var (
+		seq        int64
+		eventType  string
+		payloadRaw string
+		createdRaw string
+	)
+	err = db.QueryRowContext(ctx, `
+		SELECT seq, type, payload_json, created_at
+		FROM team_events
+		WHERE team_id = ? AND type LIKE 'team.summary%'
+		ORDER BY seq DESC
+		LIMIT 1
+	`, teamID).Scan(&seq, &eventType, &payloadRaw, &createdRaw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get latest team summary: %w", err)
+	}
+	return &TeamEventRecord{
+		Seq: seq,
+		TeamEvent: TeamEvent{
+			Type:      eventType,
+			TeamID:    teamID,
+			Payload:   decodeMetadata(payloadRaw),
+			Timestamp: parseTime(createdRaw),
+		},
+	}, nil
+}
+
 // LastTeamEventSeq returns the current durable team event high-water mark.
 func (s *SQLiteStore) LastTeamEventSeq(ctx context.Context, teamID string) (int64, error) {
 	if s == nil {
@@ -6536,6 +6588,44 @@ func (s *SQLiteStore) init(ctx context.Context) error {
 				ON team_run_artifacts(run_id, task_id);
 			`,
 		},
+		{
+			Version: 40,
+			Name:    "team_member_bindings",
+			UpSQL: `
+				CREATE TABLE IF NOT EXISTS team_member_bindings (
+					id TEXT PRIMARY KEY,
+					workspace_id TEXT NOT NULL CHECK (length(trim(workspace_id)) > 0),
+					user_id TEXT NOT NULL CHECK (length(trim(user_id)) > 0),
+					profile_key TEXT NOT NULL CHECK (length(trim(profile_key)) > 0),
+					display_name TEXT NOT NULL,
+					capacity INTEGER NOT NULL CHECK (capacity > 0 AND capacity <= 128),
+					enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+					version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+					created_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					UNIQUE(workspace_id, user_id, profile_key)
+				);
+				CREATE INDEX IF NOT EXISTS idx_team_member_bindings_workspace_profile
+				ON team_member_bindings(workspace_id, profile_key, enabled, display_name);
+			`,
+		},
+		{
+			Version: 41,
+			Name:    "team_run_source_attribution",
+			UpSQL: `
+				ALTER TABLE team_runs ADD COLUMN source_session_id TEXT;
+				ALTER TABLE team_runs ADD COLUMN requested_by TEXT NOT NULL DEFAULT '';
+				CREATE INDEX IF NOT EXISTS idx_team_runs_workspace_source_session_created
+				ON team_runs(owner_id, workspace_id, source_session_id, created_at DESC);
+			`,
+		},
+		{
+			Version: 42,
+			Name:    "team_max_concurrency",
+			UpSQL: `
+				ALTER TABLE teams ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 0;
+			`,
+		},
 	}
 	return migrate.Apply(ctx, s.db, migrations)
 }
@@ -6566,13 +6656,6 @@ func ensureTeamStoreDirectory(path string) error {
 		return fmt.Errorf("create team store directory: %w", err)
 	}
 	return nil
-}
-
-// resolveDSN keeps the historical helper for callers/tests that only need a DSN.
-// Directory creation is deferred until ensure() for path-backed stores.
-func resolveDSN(cfg *StoreConfig) (string, error) {
-	dsn, _, err := resolveLazyDSN(cfg)
-	return dsn, err
 }
 
 func ensureSQLiteDSNOptions(dsn string) string {

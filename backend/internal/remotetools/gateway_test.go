@@ -117,6 +117,25 @@ func TestBuildMountRegistrationResolvesSelfAndExtras(t *testing.T) {
 	}
 }
 
+func TestBuildMountRegistrationUsesGeneratedSelfToken(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Workspace = t.TempDir()
+	cfg.HTTP.TokenValue = strings.Repeat("b", 32)
+	cfg.HTTP.TokenFile = filepath.Join(t.TempDir(), "missing-token")
+	cfg.Gateway = GatewayConfig{
+		URL:      "wss://gw.example.com",
+		SelfName: "self",
+	}
+
+	registration, err := BuildMountRegistration(cfg, "identity-generated", "127.0.0.1:18765")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if len(registration.Forwards) != 1 || registration.Forwards[0].TokenValue != cfg.HTTP.TokenValue {
+		t.Fatalf("self forward token = %+v, want generated in-memory token", registration.Forwards)
+	}
+}
+
 func TestBuildMountRegistrationCarriesDisplayMetadata(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Profile = ProfileAll

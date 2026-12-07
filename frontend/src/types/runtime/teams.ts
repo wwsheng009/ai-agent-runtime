@@ -14,6 +14,7 @@ export type RuntimeTeamRecord = {
   status?: string;
   strategy?: string;
   max_teammates?: number;
+  max_concurrency?: number;
   max_writers?: number;
   created_at?: string;
   updated_at?: string;
@@ -22,7 +23,6 @@ export type RuntimeTeamRecord = {
 export type RuntimeTeamResponse = {
   team: RuntimeTeamRecord;
   team_id?: string;
-  compatibility_mode?: "legacy_team_view" | "none" | string;
   team_version?: number | null;
   version_supported?: boolean;
   team_status?: string;
@@ -42,7 +42,6 @@ export type RuntimeTeamsResponse = {
   team_ids?: string[];
   workspace_id?: string;
   status?: string;
-  compatibility_mode?: "legacy_team_view" | "none" | string;
   team_version?: number | null;
   version_supported?: boolean;
   cursor_scope?: "team_local" | string;
@@ -139,7 +138,6 @@ export type RuntimeTeamPreflightResponse = {
   team_id: string;
   preflight: RuntimeTeamPreflightReport;
   readiness: boolean;
-  compatibility_mode?: "legacy_team_view" | "none" | string;
   team_version?: number | null;
   version_supported?: boolean;
   team_status?: string;

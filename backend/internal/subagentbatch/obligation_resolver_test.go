@@ -168,7 +168,7 @@ func TestTurnObligationsSettledWithAgentSessions(t *testing.T) {
 // uses: unlike the settle predicate, an id without a durable row blocks the
 // verdict — a running subagent_spawn child has no lifecycle row yet, so a skipped
 // id here would resume the parent while its cohort is still working.
-func TestTurnObligationsAllTerminal(t *testing.T) {
+func TestTurnObligationsAllTerminalResolvers(t *testing.T) {
 	ctx := context.Background()
 	store := newAgentSessionTestStore(t)
 	seedSettledBatch(t, store, "batch-done", BatchCompleted)
@@ -256,12 +256,14 @@ func TestTurnObligationsAllTerminal(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := TurnObligationsAllTerminal(ctx, store, tc.record, tc.resolver)
+			got, err := TurnObligationsAllTerminalWithResolvers(ctx, store, tc.record, ObligationResolvers{
+				AgentSessions: tc.resolver,
+			})
 			if err != nil {
-				t.Fatalf("TurnObligationsAllTerminal: %v", err)
+				t.Fatalf("TurnObligationsAllTerminalWithResolvers: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("TurnObligationsAllTerminal = %v, want %v", got, tc.want)
+				t.Fatalf("TurnObligationsAllTerminalWithResolvers = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -371,7 +373,7 @@ func TestTeamObligationEncoding(t *testing.T) {
 // TestTurnObligationsSettledWithTeams pins the team half of the settle
 // predicate: a parked turn on one team run may only clear once the team row is
 // durable and terminal; a missing row or unwired resolver keeps it parked.
-func TestTurnObligationsSettledWithTeams(t *testing.T) {
+func TestTurnObligationsSettledWithTeamResolvers(t *testing.T) {
 	ctx := context.Background()
 	store := newAgentSessionTestStore(t)
 	seedSettledBatch(t, store, "batch-done", BatchCompleted)
@@ -466,12 +468,15 @@ func TestTurnObligationsSettledWithTeams(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := TurnObligationsSettledWithTeams(ctx, store, tc.record, tc.resolver, tc.teams)
+			got, err := TurnObligationsSettledWithResolvers(ctx, store, tc.record, ObligationResolvers{
+				AgentSessions: tc.resolver,
+				Teams:         tc.teams,
+			})
 			if err != nil {
-				t.Fatalf("TurnObligationsSettledWithTeams: %v", err)
+				t.Fatalf("TurnObligationsSettledWithResolvers: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("TurnObligationsSettledWithTeams = %v, want %v", got, tc.want)
+				t.Fatalf("TurnObligationsSettledWithResolvers = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -486,7 +491,7 @@ func TestTurnObligationsSettledWithTeams(t *testing.T) {
 
 // TestTurnObligationsAllTerminalWithTeams pins the strict sibling used by the
 // settlement wake: a missing or non-terminal team row always blocks the resume.
-func TestTurnObligationsAllTerminalWithTeams(t *testing.T) {
+func TestTurnObligationsAllTerminalWithTeamResolvers(t *testing.T) {
 	ctx := context.Background()
 	store := newAgentSessionTestStore(t)
 	seedSettledBatch(t, store, "batch-done", BatchCompleted)
@@ -549,12 +554,15 @@ func TestTurnObligationsAllTerminalWithTeams(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := TurnObligationsAllTerminalWithTeams(ctx, store, tc.record, tc.resolver, tc.teams)
+			got, err := TurnObligationsAllTerminalWithResolvers(ctx, store, tc.record, ObligationResolvers{
+				AgentSessions: tc.resolver,
+				Teams:         tc.teams,
+			})
 			if err != nil {
-				t.Fatalf("TurnObligationsAllTerminalWithTeams: %v", err)
+				t.Fatalf("TurnObligationsAllTerminalWithResolvers: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("TurnObligationsAllTerminalWithTeams = %v, want %v", got, tc.want)
+				t.Fatalf("TurnObligationsAllTerminalWithResolvers = %v, want %v", got, tc.want)
 			}
 		})
 	}

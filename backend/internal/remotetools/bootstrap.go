@@ -63,19 +63,31 @@ func EnsureTokenFile(path string) (bool, error) {
 	} else if !os.IsNotExist(err) {
 		return false, fmt.Errorf("inspect token file %s: %w", path, err)
 	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return false, fmt.Errorf("generate token: %w", err)
+	token, err := GenerateToken()
+	if err != nil {
+		return false, err
 	}
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return false, fmt.Errorf("create token dir: %w", err)
 		}
 	}
-	if err := os.WriteFile(path, []byte(hex.EncodeToString(raw)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
 		return false, fmt.Errorf("write token file %s: %w", path, err)
 	}
 	return true, nil
+}
+
+// GenerateToken returns a cryptographically-random bearer token suitable for
+// one aicli-remote-tools HTTP server instance. It deliberately lives in the
+// remote-tools package so the CLI does not need Python, OpenSSL, or another
+// external generator.
+func GenerateToken() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generate token: %w", err)
+	}
+	return hex.EncodeToString(raw), nil
 }
 
 // defaultConfigDocument is the minimal auto-init config. Workspace is omitted

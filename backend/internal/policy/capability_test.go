@@ -38,6 +38,20 @@ func TestDefaultCapabilityResolverSeparatesAgentManagementFromObservation(t *tes
 	for _, toolName := range []string{"list_agents", "wait_agent", "read_agent_events"} {
 		assert.Equal(t, []Capability{CapReadOnly}, resolver.Resolve(EvalRequest{ToolName: toolName}))
 	}
+	for _, toolName := range []string{
+		"team_create_profile", "team_update_profile", "team_publish_profile",
+		"team_create_workflow", "team_update_workflow", "team_publish_workflow",
+		"team_create_definition", "team_update_definition", "team_publish_definition", "team_compile_plan",
+	} {
+		assert.Equal(t, []Capability{CapReadOnly, CapAgentManagement}, resolver.Resolve(EvalRequest{ToolName: toolName}))
+	}
+	for _, toolName := range []string{
+		"team_list_profiles", "team_read_profile", "team_list_workflows", "team_read_workflow",
+		"team_list_definitions", "team_read_definition", "team_validate_definition", "team_read_definition_version",
+		"team_list_plans", "team_read_plan",
+	} {
+		assert.Equal(t, []Capability{CapReadOnly}, resolver.Resolve(EvalRequest{ToolName: toolName}))
+	}
 }
 
 func TestReadOnlyChildCapabilitiesAllowsControlPlaneNotMutations(t *testing.T) {

@@ -115,6 +115,29 @@ func TestChatMCPListTextEmptyAndError(t *testing.T) {
 	}
 }
 
+func TestChatMCPListIncludesSessionRemoteFlagTarget(t *testing.T) {
+	isolateProcessMCPManager(t)
+	service := newFakeChatMCPService()
+	target, err := buildRemoteFlagTargetWithToken("http://127.0.0.1:18765", "session-token")
+	if err != nil {
+		t.Fatalf("build remote flag target: %v", err)
+	}
+	MCPManagerInstance = &statusProbeManager{serverName: target.ServerName, connected: true}
+	session := &ChatSession{RemoteFlagTarget: target}
+
+	text := chatMCPCommandTextWithSessionService(session, "/mcp list", service, nil)
+	for _, want := range []string{
+		target.ServerName,
+		"http://127.0.0.1:18765/mcp",
+		"本会话: --remote 临时连接（未写入配置）",
+		"已连接",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("MCP list missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestChatMCPStatusText(t *testing.T) {
 	service := newFakeChatMCPService()
 	service.configs["chrome-mcp"] = &config.MCPConfig{
@@ -144,6 +167,29 @@ func TestChatMCPStatusText(t *testing.T) {
 	}
 	if text := chatMCPCommandTextWithService("/mcp status", service, nil); !strings.Contains(text, "用法: /mcp status <name>") {
 		t.Fatalf("missing status usage: %s", text)
+	}
+}
+
+func TestChatMCPStatusIncludesSessionRemoteFlagTarget(t *testing.T) {
+	isolateProcessMCPManager(t)
+	service := newFakeChatMCPService()
+	target, err := buildRemoteFlagTargetWithToken("http://127.0.0.1:18765", "session-token")
+	if err != nil {
+		t.Fatalf("build remote flag target: %v", err)
+	}
+	MCPManagerInstance = &statusProbeManager{serverName: target.ServerName, connected: true}
+	session := &ChatSession{RemoteFlagTarget: target}
+
+	text := chatMCPCommandTextWithSessionService(session, "/mcp status "+target.ServerName, service, nil)
+	for _, want := range []string{
+		target.ServerName,
+		"地址: http://127.0.0.1:18765/mcp",
+		"会话来源: --remote 临时连接（未写入配置）",
+		"运行状态: 已连接",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("MCP status missing %q:\n%s", want, text)
+		}
 	}
 }
 

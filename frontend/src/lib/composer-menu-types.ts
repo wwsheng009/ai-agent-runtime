@@ -4,6 +4,7 @@ import type {
   ComposerCommand,
   ComposerCommandOption,
 } from "@/lib/composer-commands";
+import type { RuntimeAvailableTeam } from "@/types/runtime";
 
 /** `commands` = `/` 触发；`references` = `@` 触发；`skills` = `$` 触发；`all` = `+` 按钮（同源菜单）。 */
 export type ComposerMenuMode = "commands" | "references" | "skills" | "all";
@@ -19,6 +20,8 @@ export type ComposerMenuItemAction =
   /** 命令专属候选：`name` 回查命令，`value` 作为参数派发。 */
   | { kind: "command-option"; name: string; value: string }
   | { kind: "reference"; text: string }
+  /** Published Team Blueprint selected through the `@team` directory. */
+  | { kind: "team"; team: RuntimeAvailableTeam }
   /** `$` 技能提及：在触发 token 处补全为 `$name `。 */
   | { kind: "skill"; name: string }
   /** 工作区选择由宿主持有状态；不写入 composer 草稿。 */
@@ -48,7 +51,7 @@ export type ComposerMenuGroup = {
   items: ComposerMenuItem[];
   /** 引用组的数据源状态（异步 loader 的 loading / error 表达）。 */
   status?: ComposerReferenceStatus;
-  /** true = 还有下一页（服务端语义；仅展示"继续输入缩小范围"提示）。 */
+  /** true = 当前显示的候选有更多结果；提示用户继续输入以缩小范围。 */
   hasMore?: boolean;
   /** true = 服务端因深度/扫描量/预算截断，结果可能不完备。 */
   truncated?: boolean;
@@ -78,6 +81,8 @@ export type ComposerReferenceItem = {
   description?: string;
   /** 附加检索词（不展示；如技能分类），仅参与本地过滤命中。 */
   keywords?: string;
+  /** Present only for the published Team directory reference group. */
+  team?: RuntimeAvailableTeam;
 };
 
 export type ComposerReferenceStatus = "loading" | "ready" | "error";
@@ -97,7 +102,7 @@ export type ComposerReferenceGroup = {
    * （模糊命中不是子串，二次过滤会误杀）。
    */
   serverFiltered?: boolean;
-  /** 服务端提示：还有下一页 / 结果被截断（渲染页脚用）。 */
+  /** 还有更多候选 / 结果被截断（服务端或本地列表上限，渲染页脚用）。 */
   hasMore?: boolean;
   truncated?: boolean;
   /** 状态行文案（已本地化；loading/error 时渲染）。 */

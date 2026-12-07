@@ -79,7 +79,7 @@ func TestCanonicalResolvesAliasesAndReplacedNames(t *testing.T) {
 		"job_input":      "job_input",
 		"subagent_spawn": "subagent_spawn",
 		"subagent_wait":  "subagent_wait",
-		"team_spawn":     "team_spawn",
+		"team_run_create": "team_run_create",
 		"team_mailbox":   "team_mailbox",
 		"plan_enter":     "plan_enter",
 		// 旧拼写只作兼容别名，一律归一到契约规范名（不再是规范名本身）。
@@ -90,7 +90,6 @@ func TestCanonicalResolvesAliasesAndReplacedNames(t *testing.T) {
 		"list_agents":         "subagent_list",
 		"wait_agent":          "subagent_wait",
 		"send_message":        "subagent_send",
-		"spawn_team":          "team_spawn",
 		"wait_team":           "team_wait",
 		"report_task_outcome": "team_task_report",
 		"enter_plan_mode":     "plan_enter",
@@ -240,8 +239,8 @@ func TestCallableNames(t *testing.T) {
 
 	// 多名字合并去重，保留首次出现顺序。
 	// 批量委派入口：规范名在前，旧拼写 spawn_subagents 作为现役别名随后展开。
-	require.Equal(t, []string{"subagent_spawn", "spawn_agent", "subagent_spawn_batch", "spawn_subagents", "team_spawn", "spawn_team"},
-		CallableNames("subagent_spawn", "subagent_spawn_batch", "team_spawn"))
+	require.Equal(t, []string{"subagent_spawn", "spawn_agent", "subagent_spawn_batch", "spawn_subagents", "team_run_create"},
+		CallableNames("subagent_spawn", "subagent_spawn_batch", "team_run_create"))
 	require.Equal(t, []string{"grep"}, CallableNames("grep"))
 	require.Equal(t, []string{"rg"}, CallableNames("rg"), "rg must not expand to grep")
 

@@ -41,14 +41,13 @@ var brokerToolArgKeys = map[string][]string{
 	ToolSubagentResume:          {"id", "session_id"},
 	ToolSubagentApplyWorktree:   {"force", "id", "keep", "paths", "session_id"},
 	ToolSubagentDiscardWorktree: {"id", "session_id"},
-	ToolTeamSpawn: {
-		"allow_existing", "auto_start", "lead_session_id", "max_teammates", "max_writers",
-		"status", "strategy", "tasks", "team_id", "teammates", "workspace_id",
-	},
-	ToolTeamWait:     {"after_seq", "limit", "require_summary", "team_id", "timeout_ms"},
-	ToolTeamSend:     {"body", "kind", "metadata", "task_id", "team_id", "to_agent"},
-	ToolTeamMailbox:  {"agent_id", "limit", "mark_read", "team_id"},
-	ToolTeamTaskSpec: {"task_id", "team_id"},
+	ToolTeamWait:                {"after_seq", "limit", "require_summary", "team_id", "timeout_ms"},
+	ToolTeamRunCreate:           {"blueprint_key", "definition_id", "dry_run", "goal", "plan_id", "plan_revision", "version"},
+	ToolTeamRunStart:            {"expected_version", "run_id"},
+	ToolTeamRunStatus:           {"after_seq", "run_id"},
+	ToolTeamSend:                {"body", "kind", "metadata", "task_id", "team_id", "to_agent"},
+	ToolTeamMailbox:             {"agent_id", "limit", "mark_read", "team_id"},
+	ToolTeamTaskSpec:            {"task_id", "team_id"},
 	ToolTeamTaskContext: {
 		"context_budget", "include_dependencies", "include_mailbox",
 		"mailbox_limit", "mark_read", "task_id", "team_id",
@@ -61,17 +60,37 @@ var brokerToolArgKeys = map[string][]string{
 		"auto_replan", "blocker", "handoff_to", "notify_lead",
 		"fencing_token", "summary", "task_id", "task_status", "team_id",
 	},
-	ToolSupervisionSnapshot:    {"after_seq", "include_resolved", "limit"},
-	ToolSupervisionDescendants: {"after_seq", "batch_id", "health", "include_results", "include_terminal", "limit", "mode", "scope"},
-	ToolSubagentStatus:         {"after_seq", "batch_id", "health", "include_digest", "include_resolved", "include_results", "include_terminal", "limit", "mode", "scope"},
-	ToolSubagentInspectTask:    {"agent", "child_session_id", "id", "include_status", "limit", "max_chars", "offset", "sections", "session_id", "target", "task_id"},
-	ToolReadAgentResult:        {"id", "limit", "max_chars", "offset", "sections", "task_id"},
-	ToolAckLifecycle:           {"notification_id", "decision", "note", "reason", "state", "until", "expected_version"},
-	ToolControlDescendant:      {"notification_id", "action", "reason", "cascade", "expected_version", "extend_by_ms", "new_deadline", "extend_which"},
-	ToolScheduleCreate:         {"after_seconds", "at", "cron", "daily", "every_seconds", "prompt", "title", "weekly"},
-	ToolScheduleList:           {},
-	ToolScheduleUpdate:         {"at", "cron", "daily", "every_seconds", "id", "prompt", "title", "weekly"},
-	ToolScheduleDelete:         {"id"},
+	ToolTeamProfileList:           {"limit", "status"},
+	ToolTeamProfileRead:           {"profile_id"},
+	ToolTeamProfileCreate:         {"config"},
+	ToolTeamProfileUpdate:         {"config", "expected_version", "profile_id"},
+	ToolTeamProfilePublish:        {"expected_version", "profile_id", "version"},
+	ToolTeamWorkflowList:          {"limit", "status"},
+	ToolTeamWorkflowRead:          {"workflow_id"},
+	ToolTeamWorkflowCreate:        {"config"},
+	ToolTeamWorkflowUpdate:        {"config", "expected_version", "workflow_id"},
+	ToolTeamWorkflowPublish:       {"expected_version", "version", "workflow_id"},
+	ToolTeamDefinitionList:        {"limit"},
+	ToolTeamDefinitionRead:        {"definition_id"},
+	ToolTeamDefinitionCreate:      {"config", "description", "name"},
+	ToolTeamDefinitionUpdate:      {"config", "definition_id", "description", "expected_version", "name"},
+	ToolTeamDefinitionValidate:    {"definition_id", "expected_version"},
+	ToolTeamDefinitionPublish:     {"definition_id", "expected_version"},
+	ToolTeamDefinitionReadVersion: {"definition_id", "version"},
+	ToolTeamPlanList:              {"limit", "status"},
+	ToolTeamPlanCompile:           {"blueprint_key", "blueprint_version", "definition_id", "expected_revision", "goal", "plan_id"},
+	ToolTeamPlanRead:              {"plan_id"},
+	ToolSupervisionSnapshot:       {"after_seq", "include_resolved", "limit"},
+	ToolSupervisionDescendants:    {"after_seq", "batch_id", "health", "include_results", "include_terminal", "limit", "mode", "scope"},
+	ToolSubagentStatus:            {"after_seq", "batch_id", "health", "include_digest", "include_resolved", "include_results", "include_terminal", "limit", "mode", "scope"},
+	ToolSubagentInspectTask:       {"agent", "child_session_id", "id", "include_status", "limit", "max_chars", "offset", "sections", "session_id", "target", "task_id"},
+	ToolReadAgentResult:           {"id", "limit", "max_chars", "offset", "sections", "task_id"},
+	ToolAckLifecycle:              {"notification_id", "decision", "note", "reason", "state", "until", "expected_version"},
+	ToolControlDescendant:         {"notification_id", "action", "reason", "cascade", "expected_version", "extend_by_ms", "new_deadline", "extend_which"},
+	ToolScheduleCreate:            {"after_seconds", "at", "cron", "daily", "every_seconds", "prompt", "title", "weekly"},
+	ToolScheduleList:              {},
+	ToolScheduleUpdate:            {"at", "cron", "daily", "every_seconds", "id", "prompt", "title", "weekly"},
+	ToolScheduleDelete:            {"id"},
 }
 
 // brokerIgnoredArgHint explains what to use instead of a key the addressed tool
@@ -87,7 +106,7 @@ func brokerIgnoredArgHint(toolName, key string) string {
 		"task_type", "task_subject", "isolation",
 		"fork_context", "fork_turns", "completion_requirement", "provider", "model",
 		"reasoning_effort", "thinking_effort":
-		return "delegation options are accepted by subagent_spawn, subagent_spawn_batch and team_spawn"
+		return "delegation options are accepted by subagent_spawn and subagent_spawn_batch"
 	case "shell":
 		return "shell is accepted by subagent_spawn and subagent_spawn_batch task entries"
 	case "job_id", "job_ref":
@@ -95,7 +114,7 @@ func brokerIgnoredArgHint(toolName, key string) string {
 	case "task_id", "task_status":
 		return "task-scoped tools are team_task_spec, team_task_context, team_task_report, team_task_block and team_send"
 	case "team_id", "to_agent":
-		return "team-scoped tools are team_spawn, team_wait, team_send, team_mailbox, team_task_spec and team_task_context"
+		return "team-scoped tools are team_run_create, team_run_start, team_wait, team_send, team_mailbox, team_task_spec and team_task_context"
 	case "notification_id":
 		return "supervision notifications belong to subagent_status(include_digest=true), subagent_ack_lifecycle and subagent_control"
 	case "agent_id":

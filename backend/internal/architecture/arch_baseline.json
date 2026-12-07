@@ -1,0 +1,83 @@
+{
+  "note": "架构债务棘轮基线。只允许单调下降：删除债务后执行 make arch-baseline 收紧。生成规则见 docs/plan/supervision-architecture-convergence-plan-20261206.md 第 5.1 节。",
+  "rules": {
+    "A1": {
+      "title": "同一状态类型只能有一个终态谓词",
+      "policy": "ratchet",
+      "total": 0,
+      "by_file": {}
+    },
+    "A2": {
+      "title": "义务身份不得用字符串前缀分派",
+      "policy": "ratchet",
+      "total": 22,
+      "by_file": {
+        "internal/subagentbatch/turn_suspension.go": 22
+      }
+    },
+    "A3": {
+      "title": "跨包状态比较必须收敛到 phaseFrom* 适配器",
+      "policy": "ratchet",
+      "total": 82,
+      "by_file": {
+        "internal/agent/loop.go": 2,
+        "internal/agent/result_contract.go": 1,
+        "internal/agent/subagent_batch_coordinator.go": 61,
+        "internal/supervision/obligation_source.go": 18
+      }
+    },
+    "A4": {
+      "title": "健康/停滞判定必须单源",
+      "policy": "ratchet",
+      "total": 8,
+      "by_file": {
+        "internal/supervision/alerts.go": 1,
+        "internal/supervision/execution_supervisor.go": 4,
+        "internal/supervision/metrics_readout.go": 3
+      }
+    },
+    "A5": {
+      "title": "状态列写入必须走唯一转移函数",
+      "policy": "ratchet",
+      "total": 10,
+      "by_file": {
+        "internal/supervision/execution_store.go": 2,
+        "internal/supervision/sqlite_resume_claim.go": 5,
+        "internal/supervision/sqlite_store.go": 3
+      }
+    },
+    "A6": {
+      "title": "禁止新增兼容开关（三态 *bool）",
+      "policy": "freeze:6",
+      "total": 6,
+      "by_file": {
+        "internal/supervision/config.go": 6
+      }
+    },
+    "A7": {
+      "title": "依赖方向：控制面不得反向依赖存储与宿主",
+      "policy": "ratchet",
+      "total": 6,
+      "by_file": {
+        "internal/supervision/batch_progress.go": 1,
+        "internal/supervision/obligation_source.go": 1,
+        "internal/supervision/resume_admission.go": 1,
+        "internal/supervision/settled_turn_wake.go": 1,
+        "internal/supervision/wait_feedback.go": 1,
+        "internal/supervision/wake_consumer.go": 1
+      }
+    },
+    "A8": {
+      "title": "不得存在无引用的未导出函数",
+      "policy": "ratchet",
+      "total": 0,
+      "by_file": {}
+    },
+    "A9": {
+      "title": "无类型字符串常量必须逐批收敛",
+      "policy": "ratchet",
+      "total": 463,
+      "by_file": {}
+    }
+  }
+}

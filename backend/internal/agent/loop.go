@@ -163,7 +163,7 @@ type LoopReActConfig struct {
 	// never clear on a guess).
 	AgentSessionObligations subagentbatch.AgentSessionObligationResolver `yaml:"-"`
 	// TeamObligations resolves team runs parked as `team:` obligations
-	// (team_spawn with auto_start). nil keeps the batch+child-only settle
+	// (team_run_start). nil keeps the batch+child-only settle
 	// predicate; hosts that park team runs must wire their durable team-store
 	// reader so the parked turn can clear once every listed team reached a
 	// terminal control-plane state. A record carrying team obligations never
@@ -3990,6 +3990,14 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 					tc.Args = patched
 					result.Call.Args = patched
 				}
+				if decision.Type == runtimepolicy.DecisionAllow &&
+					decision.Stage == runtimepolicy.StageAsk &&
+					toolregistry.Canonical(tc.Name) == toolbroker.ToolTeamRunStart {
+					// The marker is ephemeral and is installed only after the
+					// permission engine reports an interactive approval. The
+					// broker itself never gets to manufacture this evidence.
+					callCtx = team.WithTeamRunStartApproval(callCtx)
+				}
 			}
 
 			preflightInfo := loop.lookupToolInfoForPreflight(callCtx, tc.Name, nil)
@@ -5929,11 +5937,15 @@ func promoteTeamRunContext(ctx context.Context, results []toolExecutionResult) c
 	return promoted
 }
 
+// promoteTeamRunContextFromResult binds the ambient team context after a
+// team_run_start call, so follow-up team_wait / team_send calls address the
+// Run's internal projection without the model copying internal Team ids.
 func promoteTeamRunContextFromResult(ctx context.Context, result toolExecutionResult) context.Context {
-	if strings.TrimSpace(result.Error) != "" || !strings.EqualFold(strings.TrimSpace(result.Call.Name), toolbroker.ToolTeamSpawn) {
+	if strings.TrimSpace(result.Error) != "" ||
+		!strings.EqualFold(strings.TrimSpace(result.Call.Name), toolbroker.ToolTeamRunStart) {
 		return ctx
 	}
-	teamID, taskID := spawnTeamContextIDs(result)
+	teamID := teamRunContextTeamID(result)
 	if teamID == "" {
 		return ctx
 	}
@@ -5951,74 +5963,18 @@ func promoteTeamRunContextFromResult(ctx context.Context, result toolExecutionRe
 	if strings.TrimSpace(meta.Team.AgentID) == "" {
 		meta.Team.AgentID = "lead"
 	}
-	if taskID != "" {
-		meta.Team.CurrentTaskID = taskID
-	}
 	return team.WithRunMeta(ctx, meta)
 }
 
-func spawnTeamContextIDs(result toolExecutionResult) (teamID string, taskID string) {
-	switch output := result.Output.(type) {
-	case toolbroker.SpawnTeamResult:
-		teamID = strings.TrimSpace(output.TeamID)
-		if len(output.TaskIDs) == 1 {
-			taskID = strings.TrimSpace(output.TaskIDs[0])
-		}
-	case *toolbroker.SpawnTeamResult:
-		if output != nil {
-			teamID = strings.TrimSpace(output.TeamID)
-			if len(output.TaskIDs) == 1 {
-				taskID = strings.TrimSpace(output.TaskIDs[0])
-			}
-		}
-	}
-
+func teamRunContextTeamID(result toolExecutionResult) string {
 	if result.Envelope != nil {
-		if teamID == "" {
-			if rawMeta, ok := result.Envelope.Metadata["tool_metadata"].(map[string]interface{}); ok {
-				teamID = strings.TrimSpace(stringValue(rawMeta["team_id"]))
-				if taskID == "" {
-					taskID = strings.TrimSpace(stringValue(rawMeta["task_id"]))
-				}
+		if rawMeta, ok := result.Envelope.Metadata["tool_metadata"].(map[string]interface{}); ok {
+			if teamID := strings.TrimSpace(stringValue(rawMeta["team_id"])); teamID != "" {
+				return teamID
 			}
 		}
 	}
-
-	if teamID == "" {
-		teamID = strings.TrimSpace(stringValue(result.Call.Args["team_id"]))
-	}
-	if taskID == "" {
-		taskID = firstSpawnTaskID(result.Call.Args)
-	}
-	return teamID, taskID
-}
-
-func firstSpawnTaskID(args map[string]interface{}) string {
-	if len(args) == 0 {
-		return ""
-	}
-	rawTasks, ok := args["tasks"]
-	if !ok {
-		return ""
-	}
-	switch tasks := rawTasks.(type) {
-	case []interface{}:
-		if len(tasks) != 1 {
-			return ""
-		}
-		entry, ok := tasks[0].(map[string]interface{})
-		if !ok {
-			return ""
-		}
-		return strings.TrimSpace(stringValue(entry["id"]))
-	case []map[string]interface{}:
-		if len(tasks) != 1 {
-			return ""
-		}
-		return strings.TrimSpace(stringValue(tasks[0]["id"]))
-	default:
-		return ""
-	}
+	return strings.TrimSpace(stringValue(result.Call.Args["team_id"]))
 }
 
 func normalizeToolParameters(schema map[string]interface{}) map[string]interface{} {
@@ -9271,7 +9227,7 @@ func mergeParkedTurnIDs(existing, added []string) []string {
 	return merged
 }
 
-// parkTeamObligation records a team run dispatched by team_spawn as a
+// parkTeamObligation records a Team Run started by team_run_start as a
 // `team:` obligation on the current turn (§6.12), mirroring parkBackgroundTurn
 // for subagent batches. The team dispatcher (broker) starts the run as part of
 // the spawn tool call, so the loop — which owns the turn identity and the
@@ -9336,19 +9292,15 @@ func (loop *ReActLoop) parkTeamObligation(ctx context.Context, sessionID, teamID
 }
 
 // parkTeamObligationsFromResults parks one team: obligation for every
-// successful team_spawn call in this step whose run was actually started
-// (auto_start defaults to true, matching the broker). Failures and
-// auto_start=false spawns never park: there is no dispatched work to join.
+// successful team_run_start call in this step. Failures never park: there is
+// no dispatched work to join.
 func (loop *ReActLoop) parkTeamObligationsFromResults(ctx context.Context, sessionID string, results []toolExecutionResult) {
 	for _, result := range results {
 		if strings.TrimSpace(result.Error) != "" ||
-			!strings.EqualFold(strings.TrimSpace(result.Call.Name), toolbroker.ToolTeamSpawn) {
+			!strings.EqualFold(strings.TrimSpace(result.Call.Name), toolbroker.ToolTeamRunStart) {
 			continue
 		}
-		if !toolCallAutoStartDefaultTrue(result.Call) {
-			continue
-		}
-		teamID, _ := spawnTeamContextIDs(result)
+		teamID := teamRunContextTeamID(result)
 		if teamID == "" {
 			continue
 		}
@@ -9479,27 +9431,6 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 		"resume_queue_count": len(record.ResumeQueue),
 		"parked_at":          record.ParkedAt.Format(time.RFC3339Nano),
 	})
-}
-
-// toolCallAutoStartDefaultTrue resolves the team_spawn auto_start argument
-// with the broker's default (true). Value kinds are normalized like the
-// broker's lenient boolean coercion, so "false" cannot be mistaken for start.
-func toolCallAutoStartDefaultTrue(call types.ToolCall) bool {
-	if call.Args == nil {
-		return true
-	}
-	switch value := call.Args["auto_start"].(type) {
-	case bool:
-		return value
-	case string:
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "false", "0", "no", "off":
-			return false
-		case "true", "1", "yes", "on":
-			return true
-		}
-	}
-	return true
 }
 
 // settleParkedTurnOnRunEnd is the clear half of the §6.12 parked-turn lifecycle:

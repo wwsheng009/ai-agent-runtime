@@ -117,3 +117,67 @@ func TestTeamRunPreflightAllowsLiveSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, TeamRunStatusActive, started.Status)
 }
+
+// A published Blueprint is a role template, not a set of pre-created runtime
+// sessions. Start must materialize the missing worker binding before running
+// the same preflight that protects the draft from being consumed on failure.
+func TestTeamRunStartMaterializesMissingMemberSession(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	provisionCalls := 0
+	store.SetTeamRunSessionProvisioner(TeamRunSessionProvisionerFunc(
+		func(_ context.Context, request TeamRunSessionProvisionRequest) (string, error) {
+			provisionCalls++
+			return "session-" + request.MemberKey, nil
+		},
+	))
+	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+		OwnerID:     "owner-a",
+		WorkspaceID: "workspace-a",
+		Goal:        "materialize a worker",
+		Config: json.RawMessage(`{
+			"members":[{"id":"worker","role":"reviewer","state":"idle"}],
+			"tasks":[{"id":"task-1","title":"Review","goal":"review the change","assignee":"worker"}]
+		}`),
+		IdempotencyKey: "materialize-worker",
+	})
+	require.NoError(t, err)
+
+	started, err := store.StartTeamRun(ctx, TeamRunStartRequest{
+		OwnerID:         "owner-a",
+		WorkspaceID:     "workspace-a",
+		RunID:           run.ID,
+		ExpectedVersion: run.Version,
+		IdempotencyKey:  "start-materialize-worker",
+		RequestID:       "start-materialize-worker-request",
+	})
+	require.NoError(t, err)
+	require.Equal(t, TeamRunStatusActive, started.Status)
+
+	reloaded, err := store.GetTeamRun(ctx, "owner-a", run.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), reloaded.Version, "binding must advance the draft version before Start")
+	var envelope teamRunSnapshotEnvelope
+	require.NoError(t, json.Unmarshal(reloaded.Snapshot, &envelope))
+	var config struct {
+		Members []struct {
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+		} `json:"members"`
+	}
+	require.NoError(t, json.Unmarshal(envelope.Config, &config))
+	require.Len(t, config.Members, 1)
+	assert.Equal(t, "session-worker", config.Members[0].SessionID)
+
+	replayed, err := store.StartTeamRun(ctx, TeamRunStartRequest{
+		OwnerID:         "owner-a",
+		WorkspaceID:     "workspace-a",
+		RunID:           run.ID,
+		ExpectedVersion: run.Version,
+		IdempotencyKey:  "start-materialize-worker",
+		RequestID:       "start-materialize-worker-request",
+	})
+	require.NoError(t, err)
+	require.Equal(t, started.ID, replayed.ID)
+	assert.Equal(t, 1, provisionCalls, "replay must reuse the persisted session bindings")
+}

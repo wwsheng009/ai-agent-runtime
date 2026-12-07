@@ -27,6 +27,7 @@ import {
   composerReferenceText,
   composerSkillMentionText,
   detectComposerTrigger,
+  removeComposerTriggerInsertion,
 } from "@/lib/composer-trigger";
 import { isSkillMentionCaretEcho } from "@/lib/composer-skill-mentions";
 
@@ -42,7 +43,6 @@ import type {
   ComposerMenuState,
   UseComposerMenuOptions,
 } from "./use-composer-menu-types";
-
 export type {
   ComposerMenuController,
   ComposerMenuNotice,
@@ -65,6 +65,7 @@ export function useComposerMenu({
   attachLabel,
   workspaceSelection,
   onWorkspaceSelect,
+  onTeamSelect,
   onValueChange,
   onAttachRequest,
   onMenuStateChange,
@@ -340,6 +341,24 @@ export function useComposerMenu({
         }
         return;
       }
+      if (item.action.kind === "team") {
+        onTeamSelect?.(item.action.team);
+        if (state.trigger) {
+          const next = removeComposerTriggerInsertion(value, state.trigger);
+          onValueChange(next.value, next.caret);
+          setState((previous) => ({
+            ...previous,
+            manual: false,
+            trigger: null,
+            dismissedKey: state.trigger?.key ?? null,
+            level: { kind: "root" },
+            activeId: null,
+          }));
+        } else {
+          close();
+        }
+        return;
+      }
       // `$` 技能提及：补全为 `$name ` 并关闭菜单（多提及 = 重复触发各自补全）。
       if (item.action.kind === "skill") {
         completeWithSkill(item.action.name);
@@ -390,10 +409,13 @@ export function useComposerMenu({
       dispatchCommand,
       insertAtCaret,
       onAttachRequest,
+      onValueChange,
       onWorkspaceSelect,
+      onTeamSelect,
       registry,
       snapshot.items,
       state.trigger,
+      value,
     ],
   );
 

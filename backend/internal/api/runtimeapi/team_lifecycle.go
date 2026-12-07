@@ -126,6 +126,21 @@ func (s *handlerTeamLifecycleService) SyncLoops() {
 	_ = s.supervisor.Reconcile(context.Background())
 }
 
+// ResumeTeamLoops kicks the team supervisor once during process startup so Team
+// Runs that were still active before a restart keep executing. Without this,
+// loops only start when an unrelated API call happens to reach SyncLoops, and an
+// interrupted run silently stays active but idle until someone pauses/resumes it.
+func (h *Handler) ResumeTeamLoops() {
+	if h == nil {
+		return
+	}
+	go func() {
+		if lifecycle := h.teamLifecycleService(); lifecycle != nil {
+			lifecycle.SyncLoops()
+		}
+	}()
+}
+
 func (s *handlerTeamLifecycleService) publishSupervisorEvent(event teamsupervisor.Event) {
 	if s == nil || s.handler == nil {
 		return

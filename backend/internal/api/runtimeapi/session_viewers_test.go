@@ -42,6 +42,7 @@ func TestGatewaySessionsCarryViewing(t *testing.T) {
 		t.Fatal("移除订阅者后不得再报 Viewing")
 	}
 }
+
 // —— R1：sessionViewers 作为 notify.Presence 权威（docs/bots/12 §4 R1）——
 
 // TestSessionPresenceSatisfiesKernelContract 锁定 R1 契约：SessionPresence()

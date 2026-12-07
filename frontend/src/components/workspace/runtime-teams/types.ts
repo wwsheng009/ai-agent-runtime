@@ -1,6 +1,4 @@
-// 由 components/workspace/runtime-teams.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
-
-import { type RuntimeTeamRecord, type RuntimeTeamSummaryEntry } from "@/lib/runtime-api";
+// Team 面板的视图与入口类型。对外只有一个运行视图，定义类视图保留为配置入口。
 
 export type RuntimeTeamsProps = {
   className?: string;
@@ -9,29 +7,16 @@ export type RuntimeTeamsProps = {
   isRefreshing?: boolean;
   onRefresh?: () => void;
   showHeader?: boolean;
-  summaries: RuntimeTeamSummaryEntry[];
-  teams: RuntimeTeamRecord[];
+  sourceSessionId?: string;
 };
 
 export type RuntimeTeamsView =
-  | "teams"
-  | "runs"
-  | "dispatch"
-  | "profiles"
-  | "plans"
-  | "workflows"
-  | "blueprints";
+  "runs" | "profiles" | "plans" | "workflows" | "blueprints";
 
 export function resolveRuntimeTeamsView(
   requestedView: string | null,
-  hasRunDeepLink: boolean,
-  hasTeams: boolean,
-  isLoading = false,
 ): RuntimeTeamsView {
   if (
-    requestedView === "teams" ||
-    requestedView === "runs" ||
-    requestedView === "dispatch" ||
     requestedView === "profiles" ||
     requestedView === "plans" ||
     requestedView === "workflows" ||
@@ -39,22 +24,16 @@ export function resolveRuntimeTeamsView(
   ) {
     return requestedView;
   }
-  if (hasRunDeepLink || (!hasTeams && !isLoading)) {
-    return "runs";
-  }
-  return "teams";
+  // 旧链接里的 teams / dispatch 视图参数一律归一为运行视图。
+  return "runs";
 }
 
-export function shouldPersistDefaultRuntimeTeamsView({
-  requestedView,
-  hasRunDeepLink,
-  hasTeams,
-  isLoading,
-}: {
-  requestedView: string | null;
-  hasRunDeepLink: boolean;
-  hasTeams: boolean;
-  isLoading: boolean;
-}): boolean {
-  return !hasTeams && !isLoading && requestedView === null && !hasRunDeepLink;
+export function shouldPersistDefaultRuntimeTeamsView(
+  requestedView: string | null,
+): boolean {
+  return (
+    requestedView === null ||
+    requestedView === "teams" ||
+    requestedView === "dispatch"
+  );
 }

@@ -187,6 +187,42 @@ ALTER TABLE turn_suspensions ADD COLUMN results_retry_count INTEGER NOT NULL DEF
 ALTER TABLE turn_suspensions ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
 `,
 	},
+	{
+		Version: 8,
+		Name:    "parked_turn_state_machine",
+		// S8 target state: one row per parked turn. The legacy suspension and
+		// supervision wake/claim tables stay authoritative during the migration;
+		// this projection is dual-written first, compared under shadow reads,
+		// and only then promoted.
+		UpSQL: `
+CREATE TABLE IF NOT EXISTS parked_turn_states (
+	session_id        TEXT NOT NULL,
+	turn_id           TEXT NOT NULL,
+	episode_id        TEXT NOT NULL DEFAULT '',
+	root_scope_id     TEXT NOT NULL DEFAULT '',
+	settlement_epoch  INTEGER NOT NULL DEFAULT 0,
+	state             TEXT NOT NULL,
+	attempt           INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at   TEXT NULL,
+	claimed_by        TEXT NOT NULL DEFAULT '',
+	claimed_at        TEXT NULL,
+	submitted_at      TEXT NULL,
+	consumed_at       TEXT NULL,
+	updated_at        TEXT NOT NULL,
+	PRIMARY KEY (session_id, turn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_parked_turn_states_due
+	ON parked_turn_states(state, next_attempt_at);
+INSERT OR IGNORE INTO parked_turn_states (
+	session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
+	state, attempt, updated_at
+)
+SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
+	CASE WHEN results_consumed = 1 THEN 'consumed' ELSE 'parked' END,
+	results_retry_count, updated_at
+FROM turn_suspensions;
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.

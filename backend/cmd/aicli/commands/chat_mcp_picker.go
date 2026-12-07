@@ -67,13 +67,13 @@ func openChatMCPPickerWithService(session *ChatSession, service chatMCPService) 
 		return
 	}
 	for {
-		items, err := chatMCPPickerItems(service)
+		items, err := chatMCPPickerItemsWithSession(service, session)
 		if err != nil {
 			_ = renderChatCommandResult(session, commandErrorResult(err), false)
 			return
 		}
 		if len(items) == 0 {
-			_ = renderChatCommandResult(session, commandTextResult(chatMCPListText(service)), false)
+			_ = renderChatCommandResult(session, commandTextResult(chatMCPListTextWithSession(service, session)), false)
 			return
 		}
 
@@ -90,7 +90,12 @@ func openChatMCPPickerWithService(session *ChatSession, service chatMCPService) 
 
 		selected := items[picked.Index]
 		name := strings.TrimSpace(selected.Config.Name)
-		actions := chatMCPPickerActions(name, selected.Config.IsEnabled(), chatMCPPickerAuthStateOf(selected))
+		var actions []mcpPickerAction
+		if chatSessionRemoteFlagTargetForName(session, name) != nil {
+			actions = chatMCPRemoteFlagActions(name, selected.Config.IsEnabled())
+		} else {
+			actions = chatMCPPickerActions(name, selected.Config.IsEnabled(), chatMCPPickerAuthStateOf(selected))
+		}
 
 		actionPicked, err := selectChatMCPPickerList(session, "MCP: "+name,
 			"Enter 执行 · Esc 返回", buildChatMCPPickerActionItems(actions))
@@ -129,12 +134,17 @@ func openChatMCPPickerWithService(session *ChatSession, service chatMCPService) 
 
 // chatMCPPickerItems 读取一次 MCP 列表（与 /mcp list 同源）。
 func chatMCPPickerItems(service chatMCPService) ([]mcpadmin.Item, error) {
+	return chatMCPPickerItemsWithSession(service, nil)
+}
+
+func chatMCPPickerItemsWithSession(service chatMCPService, session *ChatSession) ([]mcpadmin.Item, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), chatMCPCommandTimeout)
 	defer cancel()
 	items, err := service.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("读取 MCP 列表失败: %w", err)
 	}
+	items = appendSessionRemoteFlagItem(items, session)
 	return items, nil
 }
 
@@ -244,6 +254,23 @@ func chatMCPPickerActions(name string, enabled bool, authState chatMCPPickerAuth
 		mcpPickerAction{Label: chatMCPPickerCancelLabel, Command: "", ReopenAt: -1},
 	)
 	return actions
+}
+
+// A --remote target exists only in this chat session, so its picker must not
+// offer persistent enable/disable/remove actions that operate on mcp.yaml.
+func chatMCPRemoteFlagActions(name string, enabled bool) []mcpPickerAction {
+	name = strings.TrimSpace(name)
+	toggleLabel := "仅本会话停用"
+	toggleSub := "disable"
+	if !enabled {
+		toggleLabel = "仅本会话启用"
+		toggleSub = "enable"
+	}
+	return []mcpPickerAction{
+		{Label: chatMCPPickerActionStatus, Command: "/mcp status " + name, ReopenAt: 0},
+		{Label: toggleLabel, Command: "/mcp " + toggleSub + " " + name + " --session", ReopenAt: 0},
+		{Label: chatMCPPickerCancelLabel, Command: "", ReopenAt: -1},
+	}
 }
 
 // confirmChatMCPPickerAction 是破坏性动作的二次确认（同一套全屏列表交互）。

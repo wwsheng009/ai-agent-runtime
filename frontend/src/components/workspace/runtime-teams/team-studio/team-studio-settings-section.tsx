@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
+import { TeamDisclosure } from "../team-disclosure";
 import {
   StudioCheckbox,
   StudioInput,
@@ -29,8 +30,16 @@ export function TeamStudioSettingsSection({
   setPreferenceSettings,
 }: Props) {
   const { t } = useTranslation("workspace");
+  // UX 改造 P1-1：14 个设置字段全部收进「高级设置」折叠区。第一屏只保留
+  // 「不填就不能跑」的目标、成员与任务；预算/并发/推理档等由默认值兜底。
   return (
-    <div className="mt-4 grid gap-4 xl:grid-cols-2">
+    <TeamDisclosure
+      className="mt-4"
+      hint={t("panels.teamsPanels.studio.settingsAdvancedHint")}
+      id="team-studio-advanced-settings"
+      summary={t("panels.teamsPanels.studio.settingsAdvancedTitle")}
+    >
+      <div className="grid gap-4 xl:grid-cols-2">
       <fieldset className="min-w-0 rounded-card border border-accent-gold/30 bg-accent-gold/5 p-3">
         <legend className="px-1 text-xs font-semibold uppercase tracking-[0.12em] text-foreground">
           {t("panels.teamsPanels.studio.policyTitle")}
@@ -224,6 +233,7 @@ export function TeamStudioSettingsSection({
           />
         </div>
       </fieldset>
-    </div>
+      </div>
+    </TeamDisclosure>
   );
 }
