@@ -255,12 +255,13 @@ type executionSupervisorState struct {
 // deadline tracking, observe/enforce decision scan, interrupt + cancel grace,
 // and the terminal completion outbox (doc 5.2 Durable Execution Supervisor).
 type ExecutionSupervisor struct {
-	Store       ExecutionRunStore
-	StoreFull   Store // lifecycle projection store (same SQLite store)
-	Wakes       *WakeScheduler
-	Config      ExecutionSupervisorConfig
-	Interrupter RunInterrupter
-	Dispatcher  CompletionDispatcher
+	Store           ExecutionRunStore
+	StoreFull       Store // lifecycle projection store (same SQLite store)
+	Wakes           *WakeScheduler
+	DeliverCritical LifecycleCriticalDelivery
+	Config          ExecutionSupervisorConfig
+	Interrupter     RunInterrupter
+	Dispatcher      CompletionDispatcher
 	// ParentRunnable reports whether the parent that owns a run can be woken
 	// right now (I8, design doc EC-A3). The decision window does not burn down
 	// while it returns false, bounded by the wall-clock cap
@@ -1267,7 +1268,7 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 	if s == nil || s.StoreFull == nil || run == nil {
 		return
 	}
-	notification, err := ProjectLifecycle(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1279,7 +1280,7 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 		RecommendedAction:     "inspect run and decide cancel/retry",
 		TurnID:                strings.TrimSpace(run.TurnID),
 		FinalizationPolicy:    "required",
-	})
+	}, s.DeliverCritical)
 	if err == nil {
 		s.notifyWakeScheduled(ctx, notification)
 	}
@@ -1443,7 +1444,7 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		state = SupervisionOrphaned
 		finalizationPolicy = "required"
 	}
-	notification, err := ProjectLifecycle(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1455,7 +1456,7 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		RecommendedAction:     "inspect run and decide cancel/retry",
 		TurnID:                strings.TrimSpace(run.TurnID),
 		FinalizationPolicy:    finalizationPolicy,
-	})
+	}, s.DeliverCritical)
 	if err == nil {
 		s.notifyWakeScheduled(ctx, notification)
 	}
@@ -1492,7 +1493,7 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 	if errorCode != "" {
 		reason = "child run completed with error: " + errorCode
 	}
-	notification, err := ProjectLifecycle(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1503,7 +1504,7 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 		Reason:                reason,
 		TurnID:                strings.TrimSpace(run.TurnID),
 		FinalizationPolicy:    "required",
-	})
+	}, s.DeliverCritical)
 	if err == nil {
 		s.notifyWakeScheduled(ctx, notification)
 	}
@@ -1828,7 +1829,7 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 	reason := "deadline auto-extended (healthy: last progress " +
 		progressAge.Round(time.Second).String() + " ago; 已延长 ×" + strconv.Itoa(run.ExtensionCount) +
 		", +" + run.ExtendedTotal.String() + "): " + source
-	notification, err := ProjectLifecycle(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, s.Wakes, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1839,7 +1840,7 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 		SupervisionState:      SupervisionRunning,
 		Reason:                reason,
 		RecommendedAction:     string(ActionInspect),
-	})
+	}, s.DeliverCritical)
 	if err == nil {
 		s.notifyWakeScheduled(ctx, notification)
 	}
