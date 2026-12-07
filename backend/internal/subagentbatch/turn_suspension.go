@@ -111,6 +111,14 @@ type TurnSuspension struct {
 	SubmittedAt time.Time `json:"submitted_at,omitempty"`
 	// ConsumedAt is when the parent consumed the settled results.
 	ConsumedAt time.Time `json:"consumed_at,omitempty"`
+	// ReportSeq counts delivered partial-completion reports for this park
+	// episode; it is part of the delivery dedup key.
+	ReportSeq int `json:"report_seq,omitempty"`
+	// LastReportAt is when the last partial report was delivered.
+	LastReportAt time.Time `json:"last_report_at,omitempty"`
+	// ReportedObligationIDs is the durable watermark of terminal obligations
+	// already reported, so an edge and the fallback sweep never repeat one.
+	ReportedObligationIDs []string `json:"reported_obligation_ids,omitempty"`
 }
 
 // MaxUnconsumedSettlementRetries is the bounded automatic retry budget for a

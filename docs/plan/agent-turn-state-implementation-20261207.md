@@ -320,76 +320,30 @@ else → status=parked, epoch=epoch+1, lease 清空
 - `turn_suspensions` 一行表达 parked/wake_ready/claimed/submitted/consumed/settled。
 
 ---
-### S2.5：部分完成汇报（增量驱动）
+### S2.5：部分完成汇报（核心已落地，宿主接线待 S3）
 
-**目标**：parked 期间部分子任务终态时，让模型看到结果并决策，不等到全部终态。
+**已完成**
 
-**新增**
-
+- migration v11：`turn_suspensions` 增加 `report_seq / last_report_at / reported_obligation_ids_json`；
+- `TurnSuspension` 与三个读取入口（Get/List/ListAll）round-trip 这三个字段；
+- `subagentbatch/partial_report.go`：
+  - `NewlyTerminalObligations`：终态集合减去已汇报 watermark；
+  - `PartialReportDue`：无 delta 不发、失败立即、成功 30s 合并、每 epoch 上限 5 次；
+  - `PartialReportDeltaHash`：稳定 delta 指纹；
+  - `MarkTurnReportDelivered`：单行 version-CAS 推进 watermark；
 - `supervision/partial_report.go`：
-  - `BuildPartialReportContext(record, verdict, delta)`；
-  - `PartialReportGate`：parked + idle + delta 非空 + 无高优先级 wake + 间隔/次数；
-  - 默认参数 `PartialReportDebounce=2s`、`PartialReportMinGap=30s`、`PartialReportMaxPerEpoch=5`、`PartialReportFallbackInterval=5m`；
-  - 失败类终态绕过 debounce 与 min gap。
-- `TurnResumeService.ReportPartial(ctx, sessionID, turnID)`：
-  ```
-  t := GetTurn（status=parked）
-  v := Derive(t)
-  if v.AllTerminal → 交给 Nudge（结算），return
-  delta := TerminalDelta(t, v); if empty → return
-  if !gate(t, delta) → return
-  ctx := BuildPartialReportContext(t, v, delta)   // Terminal=false, Partial=true
-  if injector.InjectResume(...) == nil:
-      MarkPartialReportDelivered(t.version, delta, now)  // 一次 CAS
-  ```
-- 触发点：
-  - 子任务终态投影（CLI/API）：失败/超时/孤儿/取消立即 `ReportPartial`；成功终态走 debounce 合并；
-  - 5 分钟 settle 扫描：补一次 delta 检查（防投影丢失）；
-  - 启动恢复：不补发旧 delta（`reported_obligation_ids` 已持久化）。
+  - `ReportParkedTurn`：重读聚合行 → join view → 全部终态让位结算 → delta/gate → sink → 推进 watermark；
+  - 投递失败不推进 watermark，5 分钟巡检可重试同一 delta；
+- 测试：watermark 去重、失败即时、成功合并、全终态让位、stale 记录不重放、CAS 失败不推进。
 
-**语义**
+**待接线（S3/S3.5）**
 
-- 不改 `status/epoch`，不清记录，不置 `results_consumed`；
-- 父 turn 结束仍 re-park 同 epoch；
-- 全部终态后 partial 让位，只发结算 resume；
-- 无新 delta 不发；同一 delta 不重复发。
-
-**更新**
-
-- `resume_context.go` 增加 `Partial bool`、`NewlyTerminal []ObligationRef`；
-- `resume_prompt.go` 部分汇报模板：明确「不是最终完成」，列出可行动作（继续等、cancel/close、用部分结果继续）；
-- `chat_parked_status.go`：状态行加 `reported 2m ago`，让人看到汇报节拍；
-- `agent/loop.go`：partial 投递不改 `ResultsRetryCount`，不触发 settlement。
-
-**删除/替代**
-
-- `wait_feedback` 的「still waiting」在有 delta 时不再发；只保留「长时间无 delta」的一次性提示；
-- 不再需要为部分完成单独建表或 wake 类型：复用同一 wake 通道，reason=`partial_report`。
-
-**测试**
-
-| 测试 | 断言 |
-|---|---|
-| `TestPartialReportDeltaGate` | 无新 delta 不发；同一 delta 不重复 |
-| `TestPartialReportEdgeLatency` | 首个成功终态 2 秒内汇报 |
-| `TestPartialReportCoalesce` | 30 秒内的多个成功终态合并为一次 |
-| `TestPartialReportFailureImmediate` | 失败终态绕过 debounce 与 min gap |
-| `TestPartialReportFallbackRepairsLostEdge` | 删除边缘投影后，5 分钟巡检补发同一 delta |
-| `TestPartialReportEdgeAndSweepDedup` | 边缘已汇报的 delta，巡检不重复 |
-| `TestPartialReportSuppressedBySettlement` | 全部终态时只发结算 |
-| `TestPartialReportReparkSameEpoch` | 汇报后父结束，epoch 不变，不重置预算 |
-| `TestPartialReportWatermarkSurvivesRestart` | 重启后同一 delta 不重复 |
-| `TestPartialReportPromptNotFinal` | `Terminal=false`、`Partial=true`、prompt 含「不是最终完成」 |
-
-**验收**
-
-- 3 个子任务：第 1 个完成 → 2 秒内一次部分汇报；第 2 个完成（与第 1 个间隔 <30 秒）→ 合并；第 3 个完成 → 只发结算 resume；
-- 第 1 个失败 → 0 延迟汇报，父可 cancel 其余；
-- 边缘事件被丢弃时 → 5 分钟巡检按 watermark 补发，且不重复已汇报项；
-- 模型在部分汇报后结束 turn → 仍 parked 同 epoch，下个 delta 再汇报。
+- 边缘触发：子任务终态投影后调用 `ReportParkedTurn`；
+- 兜底：5 分钟 settle sweep 对每个 parked turn 调一次 `ReportParkedTurn`；
+- `PartialReportSink` 接到 CLI/API 的 resume 注入，prompt 标记 `Partial=true / Terminal=false`；
+- TUI 展示 `reported 2m ago`。
 
 ---
-
 ### S3：恢复路径切换（CLI）
 
 **更新**

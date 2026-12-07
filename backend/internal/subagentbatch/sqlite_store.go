@@ -263,6 +263,18 @@ CREATE INDEX IF NOT EXISTS idx_turn_suspensions_due
 DROP TABLE IF EXISTS parked_turn_states;
 `,
 	},
+	{
+		Version: 11,
+		Name:    "turn_suspension_partial_report_watermark",
+		// Partial-completion reports need a durable watermark so the same
+		// terminal delta is never delivered twice and an edge-lost report can be
+		// repaired by the periodic sweep.
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN report_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE turn_suspensions ADD COLUMN last_report_at TEXT NULL;
+ALTER TABLE turn_suspensions ADD COLUMN reported_obligation_ids_json TEXT NOT NULL DEFAULT '[]';
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.

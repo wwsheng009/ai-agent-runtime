@@ -244,17 +244,22 @@ func (s *sqliteBatchStore) GetTurnSuspension(ctx context.Context, sessionID, tur
 		claimedAt         sql.NullString
 		submittedAt       sql.NullString
 		consumedAt        sql.NullString
+		reportSeq         int
+		lastReport        sql.NullString
+		reportedRaw       string
 	)
 	err = db.QueryRowContext(ctx, `
 SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, resume_queue_json, episode_id, obligation_policies_json,
 	results_consumed, settlement_epoch, results_retry_count, version,
-	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at
+	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at,
+	report_seq, last_report_at, reported_obligation_ids_json
 FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID).
 		Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &resumeQueue, &record.EpisodeID, &policies, &resultsConsumed,
 			&settlementEpoch, &resultsRetryCount, &version,
-			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt)
+			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt,
+			&reportSeq, &lastReport, &reportedRaw)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, false, nil
@@ -278,6 +283,9 @@ FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID).
 	record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
 	record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))
 	record.ConsumedAt = timeFromPtr(parseNullableBatchTime(consumedAt))
+	record.ReportSeq = reportSeq
+	record.LastReportAt = timeFromPtr(parseNullableBatchTime(lastReport))
+	record.ReportedObligationIDs = decodeJSONIDList(reportedRaw)
 	record.ParkedAt = parseBatchTime(parkedAt.String)
 	if until := parseNullableBatchTime(decisionUntil); until != nil {
 		record.DecisionWindowUntil = *until
@@ -302,7 +310,8 @@ func (s *sqliteBatchStore) ListTurnSuspensions(ctx context.Context, sessionID st
 SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, resume_queue_json, episode_id, obligation_policies_json,
 	results_consumed, settlement_epoch, results_retry_count, version,
-	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at
+	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at,
+	report_seq, last_report_at, reported_obligation_ids_json
 FROM turn_suspensions WHERE session_id = ?
 ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 	if err != nil {
@@ -329,11 +338,15 @@ ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 			claimedAt         sql.NullString
 			submittedAt       sql.NullString
 			consumedAt        sql.NullString
+			reportSeq         int
+			lastReport        sql.NullString
+			reportedRaw       string
 		)
 		if err := rows.Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &resumeQueue, &record.EpisodeID, &policies, &resultsConsumed,
 			&settlementEpoch, &resultsRetryCount, &version,
-			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt); err != nil {
+			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt,
+			&reportSeq, &lastReport, &reportedRaw); err != nil {
 			return nil, fmt.Errorf("subagentbatch: read turn suspension row: %w", err)
 		}
 		record.ObligationIDs = decodeJSONIDList(obligations)
@@ -353,6 +366,9 @@ ORDER BY parked_at DESC, turn_id ASC`, sessionID)
 		record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
 		record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))
 		record.ConsumedAt = timeFromPtr(parseNullableBatchTime(consumedAt))
+		record.ReportSeq = reportSeq
+		record.LastReportAt = timeFromPtr(parseNullableBatchTime(lastReport))
+		record.ReportedObligationIDs = decodeJSONIDList(reportedRaw)
 		record.ParkedAt = parseBatchTime(parkedAt.String)
 		if until := parseNullableBatchTime(decisionUntil); until != nil {
 			record.DecisionWindowUntil = *until
@@ -378,7 +394,8 @@ func (s *sqliteBatchStore) ListAllTurnSuspensions(ctx context.Context) ([]*TurnS
 SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, resume_queue_json, episode_id, obligation_policies_json,
 	results_consumed, settlement_epoch, results_retry_count, version,
-	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at
+	state, attempt, claimed_by, next_attempt_at, claimed_at, submitted_at, consumed_at,
+	report_seq, last_report_at, reported_obligation_ids_json
 FROM turn_suspensions
 ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 	if err != nil {
@@ -405,11 +422,15 @@ ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 			claimedAt         sql.NullString
 			submittedAt       sql.NullString
 			consumedAt        sql.NullString
+			reportSeq         int
+			lastReport        sql.NullString
+			reportedRaw       string
 		)
 		if err := rows.Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &resumeQueue, &record.EpisodeID, &policies, &resultsConsumed,
 			&settlementEpoch, &resultsRetryCount, &version,
-			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt); err != nil {
+			&state, &attempt, &claimedBy, &nextAttempt, &claimedAt, &submittedAt, &consumedAt,
+			&reportSeq, &lastReport, &reportedRaw); err != nil {
 			return nil, fmt.Errorf("subagentbatch: read all turn suspension row: %w", err)
 		}
 		record.ObligationIDs = decodeJSONIDList(obligations)
@@ -429,6 +450,9 @@ ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 		record.ClaimedAt = timeFromPtr(parseNullableBatchTime(claimedAt))
 		record.SubmittedAt = timeFromPtr(parseNullableBatchTime(submittedAt))
 		record.ConsumedAt = timeFromPtr(parseNullableBatchTime(consumedAt))
+		record.ReportSeq = reportSeq
+		record.LastReportAt = timeFromPtr(parseNullableBatchTime(lastReport))
+		record.ReportedObligationIDs = decodeJSONIDList(reportedRaw)
 		record.ParkedAt = parseBatchTime(parkedAt.String)
 		if until := parseNullableBatchTime(decisionUntil); until != nil {
 			record.DecisionWindowUntil = *until

@@ -66,6 +66,9 @@ type TurnStateStore interface {
 	// MarkTurnDelivered closes a settlement wake that was delivered as a
 	// notification (no resume claim), so the next drain does not repeat it.
 	MarkTurnDelivered(ctx context.Context, sessionID, turnID string) (bool, error)
+	// MarkTurnReportDelivered records one partial-completion report. It is a
+	// single version-CAS write over the same aggregate row.
+	MarkTurnReportDelivered(ctx context.Context, sessionID, turnID string, expectedVersion int64, deltaIDs []string, now time.Time) (bool, error)
 }
 
 func (s *sqliteBatchStore) upsertTurnState(ctx context.Context, record *TurnSuspension, state TurnState) error {
