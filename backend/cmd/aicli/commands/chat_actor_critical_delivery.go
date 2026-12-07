@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
@@ -23,6 +24,11 @@ func (h *localChatRuntimeHost) deliverCriticalLifecycle(ctx context.Context, not
 	result, err := service.Nudge(ctx, notification.TargetParentSessionID, req.TurnID)
 	if err != nil {
 		return false, err
+	}
+	if result.Injected && h.Supervision != nil {
+		if store, ok := h.Supervision.Store.(supervision.CriticalNotificationStore); ok {
+			_, _ = store.MarkNotificationNotified(ctx, notification.NotificationID, notification.EventSeq, time.Now().UTC())
+		}
 	}
 	return result.Injected, nil
 }
