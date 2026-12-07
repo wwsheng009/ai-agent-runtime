@@ -512,6 +512,18 @@ func (s *SQLiteSupervisionStore) init(ctx context.Context) error {
 			Name:    "drop_resume_claims",
 			UpSQL:   `DROP TABLE IF EXISTS supervision_resume_claims;`,
 		},
+		{
+			// Direct delivery replaces durable wakes: the periodic scan retries a
+			// critical notification until its current event_seq was delivered once.
+			Version: 14,
+			Name:    "notification_delivery_tracking",
+			UpSQL: `
+				ALTER TABLE supervision_lifecycle_notifications ADD COLUMN notified_at TEXT NOT NULL DEFAULT '';
+				ALTER TABLE supervision_lifecycle_notifications ADD COLUMN notified_seq INTEGER NOT NULL DEFAULT 0;
+				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_delivery
+					ON supervision_lifecycle_notifications(severity, resolution_state, notified_seq);
+			`,
+		},
 	}
 	return migrate.Apply(ctx, s.db, migrations)
 }
@@ -843,6 +855,77 @@ func notificationIDFor(n Notification) string {
 	return fmt.Sprintf("n-%s-%x", sanitizeID(n.SubjectID), sum)
 }
 
+// ListUndeliveredCriticalNotifications returns unresolved critical notices whose
+// current event sequence has not been delivered to the parent yet.
+func (s *SQLiteSupervisionStore) ListUndeliveredCriticalNotifications(ctx context.Context, limit int) ([]Notification, error) {
+	if s == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	db := s.db
+	if db == nil {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, `
+SELECT notification_id FROM supervision_lifecycle_notifications
+WHERE severity = ? AND resolution_state = ? AND notified_seq < event_seq
+ORDER BY event_seq ASC LIMIT ?`,
+		string(SeverityCritical), string(ResolutionUnresolved), limit)
+	if err != nil {
+		return nil, fmt.Errorf("supervision: list undelivered critical notifications: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0, limit)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	notifications := make([]Notification, 0, len(ids))
+	for _, id := range ids {
+		n, err := s.GetNotification(ctx, id)
+		if err != nil {
+			return notifications, err
+		}
+		if n != nil {
+			notifications = append(notifications, *n)
+		}
+	}
+	return notifications, nil
+}
+
+// MarkNotificationNotified records that the current event_seq was delivered at
+// least once. It is a CAS: a newer event for the same notification stays due.
+func (s *SQLiteSupervisionStore) MarkNotificationNotified(ctx context.Context, notificationID string, eventSeq int64, at time.Time) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	notificationID = strings.TrimSpace(notificationID)
+	if notificationID == "" {
+		return false, nil
+	}
+	db := s.db
+	if db == nil {
+		return false, nil
+	}
+	result, err := db.ExecContext(ctx, `
+UPDATE supervision_lifecycle_notifications
+SET notified_at = ?, notified_seq = ?
+WHERE notification_id = ? AND notified_seq < ?`,
+		formatSupervisionTime(at.UTC()), eventSeq, notificationID, eventSeq)
+	if err != nil {
+		return false, fmt.Errorf("supervision: mark notification notified: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
 func (s *SQLiteSupervisionStore) GetNotification(ctx context.Context, notificationID string) (*Notification, error) {
 	db, err := s.dbOrErr()
 	if err != nil {
