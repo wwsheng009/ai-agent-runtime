@@ -905,64 +905,6 @@ func (h *localChatRuntimeHost) wireLocalSupervisionExecutor() {
 // being dropped and the durable notification stays in the inbox (plan §6-F).
 const EventSupervisionWakeDeliveryFailed = "supervision.wake_delivery_failed"
 
-// requeueSupervisionWake records a failed auto-wake delivery and puts a fresh
-// durable wake back into the scheduler (plan §6-F).
-//
-// The WakeConsumer resolves the claimed wake rows as soon as the asynchronous
-// Deliver callback returns, so a submission failure that only got logged would
-// silently consume the parent's only auto-wake: the notification survives in
-// the inbox, but an idle parent would never be woken for it. Re-scheduling
-// keeps the retry path alive — the next runnable transition claims the fresh
-// row, and the existing class budget still bounds how often one broken
-// delivery path may retry.
-func (h *localChatRuntimeHost) requeueSupervisionWake(parentSessionID, rootScopeID string, wakeIDs []string, cause error) {
-	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil {
-		return
-	}
-	parentSessionID = strings.TrimSpace(parentSessionID)
-	rootScopeID = strings.TrimSpace(rootScopeID)
-	if parentSessionID == "" || rootScopeID == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	// "critical_lifecycle" lands in the bounded `other` class: a repeatedly
-	// failing delivery cannot spin, because an exhausted class budget defers
-	// the wake instead of dropping it (wake_budget.go WakeBudgetClassOf).
-	_, requeueErr := h.Supervision.Wakes.ScheduleWake(ctx, supervision.WakeRequest{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: parentSessionID,
-		WakeReason:            "critical_lifecycle",
-	})
-	if h.EventBus == nil {
-		return
-	}
-	detail := ""
-	if cause != nil {
-		detail = cause.Error()
-	}
-	requeueDetail := ""
-	if requeueErr != nil {
-		requeueDetail = requeueErr.Error()
-	}
-	h.EventBus.Publish(runtimeevents.Event{
-		Type:      EventSupervisionWakeDeliveryFailed,
-		SessionID: parentSessionID,
-		Payload: map[string]interface{}{
-			"parent_session_id": parentSessionID,
-			"root_scope_id":     rootScopeID,
-			"wake_ids":          strings.Join(wakeIDs, ","),
-			"delivery_error":    detail,
-			"requeue_error":     requeueDetail,
-		},
-	})
-}
-
-// wireLocalSupervisionWakeConsumer installs the wake consumer that turns
-// durable critical-lifecycle wakes into real parent turns (doc 6.5). The
-// consumer is invoked only at runnable state-transition points; the parent
-// runnable check prevents a second concurrent turn while the parent is
-// running / waiting approval / waiting input / rewinding.
 func (h *localChatRuntimeHost) wireLocalSupervisionWakeConsumer() {
 	if h == nil || h.Supervision == nil || h.Supervision.Wakes == nil || h.ActorRegistry == nil {
 		return

@@ -2,15 +2,12 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
-	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimeserver "github.com/wwsheng009/ai-agent-runtime/internal/runtimeserver"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
@@ -412,54 +409,3 @@ func TestLocalActorRegistry_SubmitPromptInjectsPreflight(t *testing.T) {
 // TestRequeueSupervisionWakeKeepsRetryPath 覆盖 plan §6-F：CLI 的投递是异步的，
 // 唤醒行在 Deliver 返回时就被 resolve；因此提交失败若只被记录，父会话唯一的
 // auto-wake 就被静默消费。requeue 必须留下一条新的 durable wake 并发布可观测事件。
-func TestRequeueSupervisionWakeKeepsRetryPath(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	host.EventBus = runtimeevents.NewBusWithRetention(8)
-	var mu sync.Mutex
-	var events []runtimeevents.Event
-	host.EventBus.Subscribe(EventSupervisionWakeDeliveryFailed, func(event runtimeevents.Event) {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-	})
-
-	host.requeueSupervisionWake("parent-session", "parent-session", []string{"wake-1"}, errors.New("actor registry is not ready"))
-
-	ctx := context.Background()
-	pending, err := host.Supervision.Store.ListWakePending(ctx, supervision.WakeFilter{
-		RootScopeID:           "parent-session",
-		TargetParentSessionID: "parent-session",
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Len(t, pending, 1, "a failed delivery must leave a durable wake behind")
-	require.Equal(t, "critical_lifecycle", pending[0].WakeReason)
-
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, events, 1)
-	require.Equal(t, "parent-session", events[0].Payload["parent_session_id"])
-	require.Equal(t, "parent-session", events[0].Payload["root_scope_id"])
-	require.Equal(t, "wake-1", events[0].Payload["wake_ids"])
-	require.Equal(t, "actor registry is not ready", events[0].Payload["delivery_error"])
-}
-
-// TestRequeueSupervisionWakeIgnoresIncompleteScope 固定空 scope 的保护：没有
-// root scope 时不能伪造 wake（ScheduleWake 会拒绝，等于最坏情况的静默失败）。
-func TestRequeueSupervisionWakeIgnoresIncompleteScope(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	host.EventBus = runtimeevents.NewBusWithRetention(8)
-	delivered := 0
-	host.EventBus.Subscribe(EventSupervisionWakeDeliveryFailed, func(runtimeevents.Event) { delivered++ })
-
-	host.requeueSupervisionWake("parent-session", "", nil, errors.New("boom"))
-
-	pending, err := host.Supervision.Store.ListWakePending(context.Background(), supervision.WakeFilter{
-		RootScopeID:           "parent-session",
-		TargetParentSessionID: "parent-session",
-		UnclaimedOnly:         true,
-	})
-	require.NoError(t, err)
-	require.Empty(t, pending)
-	require.Zero(t, delivered)
-}
