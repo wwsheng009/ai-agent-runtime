@@ -357,49 +357,31 @@ WHERE status='delivering' AND lease_until < now
 
 **没有第二张表参与恢复决策。**
 
-### 5.1 会话级租约
+### 5.1 会话级租约（已存在）
 
-**粒度**：`session_id`。不同 session 的写者互不阻塞；不存在数据库级或进程级全局锁。
+**粒度**：`session_id`。不同 session 的写者互不阻塞；没有数据库级或进程级全局锁。
 
-**首选实现：每 session 文件锁**
+**现状（代码已有，不需要新建）**
 
-- 路径：`<session_dir>/.owner.lock`；
-- Unix `flock(LOCK_EX|LOCK_NB)`，Windows `LockFileEx`；
-- 进程退出/崩溃由内核自动释放，不需要心跳；
-- 同机 CLI 与 runtime-server 都走这一个原语；
-- 附带 `.owner.json`（`owner_id`、`pid`、`hostname`、`acquired_at`）仅用于诊断，不作为锁本身。
+- 表：`session_actor_leases`，`session_id` 主键，含 `owner_id / owner_kind / pid / hostname / acquired_at / expires_at / heartbeat_at`；
+- 入口：`chat.AcquireSessionLease` + `LeaseModeActorScoped`；
+- CLI local chat 在 actor 生命周期内持有（stalled/stop 才释放）；
+- API 的 mutating 路径（chat / backtrack / checkpoint / connector undo）同样获取；
+- 冲突返回 `LeaseConflictError`，TTL 过期可被接管；
+- 这是会话级行锁，不是 `BEGIN EXCLUSIVE`，也不是文件锁。
 
-**跨主机（可选）**
+**仍需补齐（S0 的工作，不是重建租约）**
 
-- 若未来 runtime-server 需要跨主机接管，再加 `session_leases` 表：
-  `session_id PK, owner_id, lease_until, fencing_token`；
-- 用单行 CAS 获取/续约，仍是**行级**，不是数据库级锁；
-- 每次获取递增 `fencing_token`，过期的旧写者写入被拒绝。
-
-**获取点**
-
-- CLI：打开 session 进入可写状态、开始 turn、resume、wake 投递前；
-- server：`activate` / send / execute 前；
-- `list/get/search` 等只读路径**不获取**，保持可查看。
-
-**被占用时**
-
-- 返回类型化 `session_busy`，带当前 owner 信息；
-- 禁止静默回落：`auto` 模式在 server 返回 busy 时不能转 local，否则又变成双写。
-
-**释放**
-
-- 正常 close / 进程退出释放；
-- parked 期间仍持有（要投递 resume/wake）；
-- 接管只能发生在锁释放或租约过期之后，接管方必须从持久事实重建状态。
+- server 的 `POST /sessions/{id}/activate` 与 send/execute 必须走同一个 `AcquireSessionLease`；只读 `list/get/search` 不获取；
+- 管理命令（supervision action、resume 投递）在写之前确认自己持有 lease，否则返回 `session_busy`；
+- `auto` 模式在 server 返回 `session_busy` 时不得回落 local；
+- 补契约测试：两个 owner 争同一 session 只有一个成功、TTL 过期可接管、不同 session 不互斥、release 后可重入。
 
 **反模式（明确禁止）**
 
 - `BEGIN EXCLUSIVE` / `PRAGMA locking_mode=EXCLUSIVE`；
-- 一个全局 mutex 包住所有 session 的写；
-- 用数据库文件锁代替 session 锁；
-- 获取锁后跨用户交互长期不释放，却没有 owner/lease 让另一端判断。
-
+- 全局 mutex 包住所有 session 的写；
+- 再建第二套文件锁/leases 表（避免双权威）。
 ---
 
 ## 6. 旧架构 → 新架构

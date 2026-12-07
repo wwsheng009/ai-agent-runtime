@@ -11,18 +11,20 @@
 
 ## 0. 前置条件（必须先成立）
 
+> **实施记录（2026-12-07）**：S0 审计发现会话级租约**已经存在**：`session_actor_leases`（`session_id` 主键、TTL 续约、`LeaseConflictError`），CLI 用 `LeaseModeActorScoped` 持有，API 的 chat/backtrack/checkpoint/connector 路径也已获取。不需要再建文件锁或第二套表；本轮只修正了文档，未新增租约代码。
+
 在动代码前完成并记录：
 
-1. **写者边界（当前是约定，代码尚未强制）**
+1. **写者边界（租约已有，缺的是所有写路径统一获取）**
    - 合法形态 A：TUI 以 `runtime.mode=server` 启动，runtime-server 拥有 session，CLI 只读 + 通过 HTTP 发送；
    - 合法形态 B：TUI 以 `runtime.mode=local` 启动（默认），CLI 拥有 session，runtime-server 只读列表/历史，不 activate、不 send；
    - 禁止：同一 session 同时被 CLI actor 与 server runtime 执行（两个写者）。
-   - **现状**：CLI 与 runtime-server 默认共用 `~/.aicli/sessions`；server 的 `ListSessions` 明确按“可能被并发 CLI 进程共享”设计，只能保证读超时。跨进程没有 session 租约，所以 server 可以列出一个 TUI 本地会话，也可以 activate/send，从而启动第二个写者——这正是 S0 必须先解决的。
-   - **S0 落地（会话级，不是数据库级）**：
-     - 首选每 session 文件锁 `<session_dir>/.owner.lock`（flock / LockFileEx），崩溃自动释放；
-     - 跨主机才加 `session_leases` 单行 CAS（`session_id PK, owner_id, lease_until, fencing_token`），仍是行级；
-     - CLI 可写打开/turn 开始/resume/wake 投递前获取，server `activate/send/execute` 前获取，`list/get` 不获取；
-     - 被占用返回 `session_busy`，`auto` 模式不得回落 local；
+   - **现状**：`session_actor_leases` 已经是 session 级租约（`session_id` 主键、TTL 续约、`LeaseConflictError`）；CLI local chat 以 `LeaseModeActorScoped` 持有，API 的 chat/backtrack/checkpoint/connector 路径也已获取。不需要再建文件锁或第二套 leases 表。
+   - **S0 工作**：
+     - 核对 `POST /sessions/{id}/activate`、send/execute 是否统一走 `AcquireSessionLease`；未接的补上；
+     - resume/wake 投递前确认持有租约，否则返回 `session_busy`；
+     - `auto` 模式在 server 返回 `session_busy` 时不得回落 local；
+     - 补端到端契约测试：两 owner 争同一 session、TTL 过期接管、不同 session 不互斥、release 重入；
      - 禁止 `BEGIN EXCLUSIVE`、`locking_mode=EXCLUSIVE`、全局写锁。
 2. **同一 turn 注入能力**
    - CLI：actor 已支持同一 turn 的 resume episode；
@@ -243,34 +245,30 @@ else → status=parked, epoch=epoch+1, lease 清空
 
 ---
 
-### S1：聚合与单行 CAS
+### S1：聚合与单行 CAS（已完成 2026-12-07）
 
-**更新**
+**落地方式**：不新建第二张状态表，也不做双写。直接把状态列并入 `turn_suspensions`，把原投影方法改成读写这一行（投影视图化），调用方零改动，权威立即唯一。
 
-- `turn_suspension.go`：加 `Status/Epoch/LeaseOwner/LeaseUntil/Attempt/ResumedAt/CompletedAt/Version`；删 `ResumeQueue/SettlementEpoch/ResultsRetryCount`；
-- 新增 `turn_state_store.go` + `sqlite_turn_state.go`；
-- `sqlite_turn_suspension.go` 的 park/append/clear/settle 改为调用单行 CAS；
-- `turn_results_consumption.go` 改为 `MarkResultsConsumed`。
+**已完成**
 
-**删除**
+- migration v9：给 `turn_suspensions` 加 `state / attempt / next_attempt_at / claimed_by / claimed_at / submitted_at / consumed_at`，并从 `parked_turn_states` 一次性 backfill；
+- migration v10：`DROP TABLE parked_turn_states`；
+- `parked_turn_state.go` 全部 SQL 指向 `turn_suspensions`；`upsertParkedTurnState` 改为 UPDATE（park 已先写入该行）；
+- 删掉 `advanceParkedTurnSettlementState` 里重复的 `settlement_epoch++`（同一行后由 Bump 负责）；
+- 新增 `TestTurnSuspensionStateMigrationMovesProjectionOntoRow`：v8 旧库 backfill、状态/attempt/owner 保留、表被删除；
+- `internal/subagentbatch`、`internal/supervision`、CLI/API 相关套件、`go vet` 全绿。
 
-- `parked_turn_state.go` 整个文件（投影状态机）；
-- `sqlite_turn_suspension.go` 中所有 `syncParkedTurnState*` 双写；
-- `store.go` 中 `ParkedTurnStateStore` 接口与 `MarkParkedTurn*` 方法。
+**保留到 S2/S3**
 
-**测试**
-
-- 保留 `parked_turn_state_test.go` 的语义，迁移到 `turn_state_store_test.go`；
-- 删除 `shadow` 相关测试。
+- `ParkedTurnStateStore` 接口与文件暂时保留，作为状态机表面；S3 切换 `TurnResumeService` 后改名 `TurnStateStore` 并删除旧接口；
+- `TurnSuspension` 结构体尚未吸收 `status/epoch` 字段，读路径仍经状态机方法，S2 补。
 
 **验收**
 
-- `turn_suspensions` 一行能表达全部状态；
-- 任一转移只有一条 `UPDATE`；
-- `parked_turn_states` 无写入（grep）。
+- `parked_turn_states` 表不存在，生产代码无引用（仅历史 migration SQL 保留）；
+- 一次转移一条 `UPDATE turn_suspensions`。
 
 ---
-
 ### S1.5：ObligationView 适配层（收敛读边界）
 
 **目标**：不合并四种子任务存储，但让父 turn 只看到一种状态视图。

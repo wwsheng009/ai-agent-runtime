@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// ParkedTurnState is the S8 single-row state machine for one parked turn. The
-// legacy tables (turn_suspensions + supervision wake/claim stores) remain
-// authoritative during the migration; this projection is dual-written first and
-// becomes the read side only after the shadow-read comparison passes.
+// ParkedTurnState is the single-row state machine for one parked turn. Since
+// migration v9 the state columns live on turn_suspensions itself; the old
+// parked_turn_states projection table was dropped in v10. The methods below are
+// the state-machine surface over that row, not a second authority.
 type ParkedTurnState string
 
 const (
@@ -41,9 +41,10 @@ type ParkedTurnStateRecord struct {
 	UpdatedAt       time.Time
 }
 
-// ParkedTurnStateStore is the optional projection surface. It is deliberately
-// separate from BatchStore so existing fakes and alternate stores keep
-// compiling while the SQLite store grows the new table.
+// ParkedTurnStateStore is the parked-turn state-machine surface. Every method
+// reads or writes the turn_suspensions row; the interface stays separate from
+// BatchStore so fakes keep compiling until the resume path moves onto
+// TurnStateStore.
 type ParkedTurnStateStore interface {
 	GetParkedTurnState(ctx context.Context, sessionID, turnID string) (*ParkedTurnStateRecord, bool, error)
 	ListDueParkedTurns(ctx context.Context, now time.Time, limit int) ([]ParkedTurnStateRecord, error)
@@ -82,25 +83,14 @@ func (s *sqliteBatchStore) upsertParkedTurnState(ctx context.Context, record *Tu
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-INSERT INTO parked_turn_states (
-	session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
-	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
-	consumed_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, '', NULL, NULL, NULL, ?)
-ON CONFLICT(session_id, turn_id) DO UPDATE SET
-	episode_id = excluded.episode_id,
-	root_scope_id = excluded.root_scope_id,
-	settlement_epoch = excluded.settlement_epoch,
-	state = excluded.state,
-	attempt = 0,
-	next_attempt_at = NULL,
-	claimed_by = '',
-	claimed_at = NULL,
-	submitted_at = NULL,
-	consumed_at = NULL,
-	updated_at = excluded.updated_at
-`, sessionID, turnID, record.EpisodeID, record.RootScopeID, record.SettlementEpoch,
-		string(state), formatBatchTime(Now()))
+UPDATE turn_suspensions SET
+	episode_id = ?, root_scope_id = ?, settlement_epoch = ?,
+	state = ?, attempt = 0, next_attempt_at = NULL,
+	claimed_by = '', claimed_at = NULL, submitted_at = NULL, consumed_at = NULL,
+	updated_at = ?
+WHERE session_id = ? AND turn_id = ?
+`, record.EpisodeID, record.RootScopeID, record.SettlementEpoch,
+		string(state), formatBatchTime(Now()), sessionID, turnID)
 	if err != nil {
 		return fmt.Errorf("subagentbatch: project parked turn state: %w", err)
 	}
@@ -121,7 +111,7 @@ func (s *sqliteBatchStore) deleteParkedTurnState(ctx context.Context, sessionID,
 		return err
 	}
 	if _, err := db.ExecContext(ctx,
-		`DELETE FROM parked_turn_states WHERE session_id = ? AND turn_id = ?`,
+		`DELETE FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`,
 		sessionID, turnID); err != nil {
 		return fmt.Errorf("subagentbatch: delete parked turn state: %w", err)
 	}
@@ -144,9 +134,8 @@ func (s *sqliteBatchStore) advanceParkedTurnSettlementState(ctx context.Context,
 		return err
 	}
 	if _, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
-SET settlement_epoch = settlement_epoch + 1,
-	state = ?,
+UPDATE turn_suspensions
+SET state = ?,
 	attempt = attempt + 1,
 	next_attempt_at = NULL,
 	claimed_by = '',
@@ -176,7 +165,7 @@ func (s *sqliteBatchStore) markParkedTurnConsumedState(ctx context.Context, sess
 	}
 	now := formatBatchTime(Now())
 	if _, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, consumed_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ?`,
 		string(ParkedTurnStateConsumed), now, now, sessionID, turnID); err != nil {
@@ -200,7 +189,7 @@ func (s *sqliteBatchStore) GetParkedTurnState(ctx context.Context, sessionID, tu
 SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
-FROM parked_turn_states
+FROM turn_suspensions
 WHERE session_id = ? AND turn_id = ?`, sessionID, turnID)
 	record, err := scanParkedTurnState(row)
 	if err == sql.ErrNoRows {
@@ -228,7 +217,7 @@ func (s *sqliteBatchStore) ListDueParkedTurns(ctx context.Context, now time.Time
 SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
-FROM parked_turn_states
+FROM turn_suspensions
 WHERE state = ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 ORDER BY next_attempt_at ASC, updated_at ASC
 LIMIT ?`, string(ParkedTurnStateWakeReady), formatBatchTime(now), limit)
@@ -268,7 +257,7 @@ func (s *sqliteBatchStore) ListParkedTurns(ctx context.Context, limit int) ([]Pa
 SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
-FROM parked_turn_states
+FROM turn_suspensions
 WHERE state <> ?
 ORDER BY updated_at ASC
 LIMIT ?`, string(ParkedTurnStateSettled), bound)
@@ -303,7 +292,7 @@ func (s *sqliteBatchStore) MarkParkedTurnDelivered(ctx context.Context, sessionI
 	}
 	now := formatBatchTime(Now())
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, submitted_at = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state IN (?, ?)`,
 		string(ParkedTurnStateSubmitted), now, now, sessionID, turnID,
@@ -339,7 +328,7 @@ func (s *sqliteBatchStore) UpdateParkedTurnState(
 		next = formatBatchTime(nextAttemptAt)
 	}
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, next_attempt_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ?`,
 		string(state), next, formatBatchTime(Now()), sessionID, turnID)
@@ -369,7 +358,7 @@ func (s *sqliteBatchStore) MarkParkedTurnWakeReady(ctx context.Context, sessionI
 		return false, err
 	}
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, next_attempt_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ?`,
 		string(ParkedTurnStateWakeReady), formatBatchTime(Now()), sessionID, turnID,
@@ -400,7 +389,7 @@ func (s *sqliteBatchStore) MarkParkedTurnClaimed(ctx context.Context, sessionID,
 	}
 	now := formatBatchTime(Now())
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, claimed_by = ?, claimed_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state IN (?, ?)`,
 		string(ParkedTurnStateClaimed), strings.TrimSpace(claimedBy), now, now,
@@ -433,7 +422,7 @@ func (s *sqliteBatchStore) ClaimParkedTurnResume(
 	}
 	at := formatBatchTime(claimedAt)
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, claimed_by = ?, claimed_at = ?, attempt = attempt + 1, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state IN (?, ?, ?)`,
 		string(ParkedTurnStateClaimed), claimKey, at, at, sessionID, turnID,
@@ -465,7 +454,7 @@ func (s *sqliteBatchStore) RenewParkedTurnClaim(
 	}
 	renewedAt := formatBatchTime(at)
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET claimed_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ? AND claimed_by = ?`,
 		renewedAt, renewedAt, sessionID, turnID,
@@ -493,7 +482,7 @@ func (s *sqliteBatchStore) MarkParkedTurnSubmitted(ctx context.Context, sessionI
 	}
 	now := formatBatchTime(Now())
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, submitted_at = COALESCE(submitted_at, ?), updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND claimed_by = ? AND state IN (?, ?)`,
 		string(ParkedTurnStateSubmitted), now, now, sessionID, turnID, claimKey,
@@ -525,7 +514,7 @@ func (s *sqliteBatchStore) probeParkedTurnClaim(ctx context.Context, sessionID, 
 	}
 	var state, owner string
 	err = db.QueryRowContext(ctx, `
-SELECT state, claimed_by FROM parked_turn_states WHERE session_id = ? AND turn_id = ?`,
+SELECT state, claimed_by FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`,
 		sessionID, turnID).Scan(&state, &owner)
 	if err == sql.ErrNoRows {
 		return "", "", false, nil
@@ -552,7 +541,7 @@ func (s *sqliteBatchStore) ReleaseParkedTurnClaim(ctx context.Context, sessionID
 		return false, err
 	}
 	result, err := db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ? AND claimed_by = ?`,
 		string(ParkedTurnStateWakeReady), formatBatchTime(Now()), sessionID, turnID,
@@ -590,7 +579,7 @@ func (s *sqliteBatchStore) GetParkedTurnClaim(ctx context.Context, claimKey stri
 SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
-FROM parked_turn_states
+FROM turn_suspensions
 WHERE claimed_by = ?
 LIMIT 1`, claimKey)
 	record, err := scanParkedTurnState(row)
@@ -619,7 +608,7 @@ func (s *sqliteBatchStore) ListStaleParkedTurnClaims(ctx context.Context, before
 SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 	state, attempt, next_attempt_at, claimed_by, claimed_at, submitted_at,
 	consumed_at, updated_at
-FROM parked_turn_states
+FROM turn_suspensions
 WHERE state = ? AND claimed_at IS NOT NULL AND claimed_at < ?
 ORDER BY claimed_at ASC
 LIMIT ?`, string(ParkedTurnStateClaimed), formatBatchTime(before), limit)
@@ -657,14 +646,14 @@ func (s *sqliteBatchStore) MarkParkedTurnRecovered(ctx context.Context, sessionI
 	var result sql.Result
 	if submitted {
 		result, err = db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, submitted_at = ?, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ?`,
 			string(ParkedTurnStateSubmitted), now, now, sessionID, turnID,
 			string(ParkedTurnStateClaimed))
 	} else {
 		result, err = db.ExecContext(ctx, `
-UPDATE parked_turn_states
+UPDATE turn_suspensions
 SET state = ?, claimed_by = '', claimed_at = NULL, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND state = ?`,
 			string(ParkedTurnStateWakeReady), now, sessionID, turnID,

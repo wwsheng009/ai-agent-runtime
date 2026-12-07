@@ -223,6 +223,46 @@ SELECT session_id, turn_id, episode_id, root_scope_id, settlement_epoch,
 FROM turn_suspensions;
 `,
 	},
+	{
+		Version: 9,
+		Name:    "turn_suspension_single_row_state",
+		// The parked-turn state machine moves onto the suspension row itself:
+		// parked_turn_states was a projection with the same primary key. After
+		// this migration the suspension row is the only authority.
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN state TEXT NOT NULL DEFAULT 'parked';
+ALTER TABLE turn_suspensions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE turn_suspensions ADD COLUMN next_attempt_at TEXT NULL;
+ALTER TABLE turn_suspensions ADD COLUMN claimed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE turn_suspensions ADD COLUMN claimed_at TEXT NULL;
+ALTER TABLE turn_suspensions ADD COLUMN submitted_at TEXT NULL;
+ALTER TABLE turn_suspensions ADD COLUMN consumed_at TEXT NULL;
+UPDATE turn_suspensions SET
+	state = COALESCE((SELECT p.state FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id), 'parked'),
+	attempt = COALESCE((SELECT p.attempt FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id), results_retry_count),
+	next_attempt_at = (SELECT p.next_attempt_at FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id),
+	claimed_by = COALESCE((SELECT p.claimed_by FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id), ''),
+	claimed_at = (SELECT p.claimed_at FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id),
+	submitted_at = (SELECT p.submitted_at FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id),
+	consumed_at = (SELECT p.consumed_at FROM parked_turn_states p
+		WHERE p.session_id = turn_suspensions.session_id AND p.turn_id = turn_suspensions.turn_id);
+CREATE INDEX IF NOT EXISTS idx_turn_suspensions_due
+	ON turn_suspensions(state, next_attempt_at);
+`,
+	},
+	{
+		Version: 10,
+		Name:    "drop_parked_turn_states_projection",
+		UpSQL: `
+DROP TABLE IF EXISTS parked_turn_states;
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.
