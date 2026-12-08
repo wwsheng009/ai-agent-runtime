@@ -465,7 +465,7 @@ func (s *sqliteBatchStore) AppendObligation(
 	if err != nil || !found || record == nil {
 		return false, err
 	}
-	if expectedVersion > 0 && record.Version != expectedVersion {
+	if expectedVersion <= 0 || record.Version != expectedVersion {
 		return false, nil
 	}
 	changed := record.AppendObligation(obligationID)

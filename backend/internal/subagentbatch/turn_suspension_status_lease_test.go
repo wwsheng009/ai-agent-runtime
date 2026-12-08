@@ -128,3 +128,28 @@ func TestTurnStateLeaseExpiryWholeSecond(t *testing.T) {
 	require.Len(t, stale, 1)
 	require.Equal(t, "turn-lease-whole", stale[0].TurnID)
 }
+
+// TestTurnStateAppendObligationRequiresVersion pins I4: an append without the
+// current version must not reach the mutation path.
+func TestTurnStateAppendObligationRequiresVersion(t *testing.T) {
+	ctx := context.Background()
+	store := openTurnStateStore(t, "append-version.db")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID: "sess-append", TurnID: "turn-append", EpisodeID: "ep-append",
+		RootScopeID: "sess-append", ObligationIDs: []string{"batch-append"}, ParkedAt: now,
+	}))
+	record, found, err := store.GetTurn(ctx, "sess-append", "turn-append")
+	require.NoError(t, err)
+	require.True(t, found)
+
+	changed, err := store.AppendObligation(ctx, "sess-append", "turn-append", "batch-new", "", 0)
+	require.NoError(t, err)
+	require.False(t, changed, "expectedVersion<=0 must not append")
+	changed, err = store.AppendObligation(ctx, "sess-append", "turn-append", "batch-new", "", record.Version+1)
+	require.NoError(t, err)
+	require.False(t, changed, "a stale version must not append")
+	changed, err = store.AppendObligation(ctx, "sess-append", "turn-append", "batch-new", "", record.Version)
+	require.NoError(t, err)
+	require.True(t, changed)
+}
