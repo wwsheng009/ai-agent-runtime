@@ -3,8 +3,10 @@ package background
 import (
 	"context"
 	"strings"
+	"time"
 
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // BackgroundJobTerminal is the durable obligation read used when a required
@@ -51,4 +53,80 @@ func (m *Manager) JobStoreDurable() bool {
 	// can be identified reliably, and rejecting every custom store would make
 	// required jobs unusable in embedded hosts.
 	return true
+}
+
+// BackgroundJobObligationView is the detailed form of BackgroundJobTerminal:
+// the parked-turn join consumes one normalized view instead of guessing state
+// and error detail from a terminal bool.
+func (m *Manager) BackgroundJobObligationView(ctx context.Context, jobID string) (subagentbatch.ObligationView, bool, error) {
+	if m == nil {
+		return subagentbatch.ObligationView{}, false, nil
+	}
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return subagentbatch.ObligationView{}, false, nil
+	}
+	job, err := m.GetJob(ctx, jobID)
+	if err != nil {
+		if runtimeerrors.Is(err, runtimeerrors.ErrJobNotFound) {
+			return subagentbatch.ObligationView{}, false, nil
+		}
+		return subagentbatch.ObligationView{}, false, err
+	}
+	if job == nil {
+		return subagentbatch.ObligationView{}, false, nil
+	}
+	view := subagentbatch.ObligationView{
+		ID:        subagentbatch.BackgroundJobObligationID(jobID),
+		Kind:      subagentbatch.ObligationKindBackgroundJob,
+		State:     backgroundJobObligationState(job.Status),
+		Terminal:  IsTerminalStatus(job.Status),
+		Summary:   strings.TrimSpace(job.Message),
+		ResultRef: job.LogPath,
+		UpdatedAt: backgroundJobUpdatedAt(job),
+	}
+	if job.StartedAt != nil {
+		view.LastProgressAt = *job.StartedAt
+	}
+	if view.State == subagentbatch.ObligationFailed || view.State == subagentbatch.ObligationTimedOut ||
+		view.State == subagentbatch.ObligationCanceled || view.State == subagentbatch.ObligationOrphaned {
+		view.ErrorClass = "job_" + string(job.Status)
+	}
+	return view, true, nil
+}
+
+func backgroundJobObligationState(status JobStatus) subagentbatch.ObligationState {
+	switch status {
+	case StatusPending:
+		return subagentbatch.ObligationPending
+	case StatusRunning, StatusPaused:
+		return subagentbatch.ObligationRunning
+	case StatusCompleted:
+		return subagentbatch.ObligationSucceeded
+	case StatusFailed:
+		return subagentbatch.ObligationFailed
+	case StatusTimedOut, StatusExpired:
+		return subagentbatch.ObligationTimedOut
+	case StatusCancelled, StatusAbandoned:
+		return subagentbatch.ObligationCanceled
+	case StatusOrphaned:
+		return subagentbatch.ObligationOrphaned
+	case StatusInterrupted:
+		return subagentbatch.ObligationCanceled
+	default:
+		return subagentbatch.ObligationUnknown
+	}
+}
+
+func backgroundJobUpdatedAt(job *Job) time.Time {
+	if job == nil {
+		return time.Time{}
+	}
+	if job.FinishedAt != nil {
+		return *job.FinishedAt
+	}
+	if job.StartedAt != nil {
+		return *job.StartedAt
+	}
+	return job.CreatedAt
 }

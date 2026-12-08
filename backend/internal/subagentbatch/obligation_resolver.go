@@ -42,6 +42,13 @@ type BackgroundJobObligationResolver interface {
 	BackgroundJobTerminal(ctx context.Context, jobID string) (terminal bool, found bool, err error)
 }
 
+// BackgroundJobObligationViewResolver is the optional detailed reader. When a
+// resolver implements it, the join consumes the full view (state/error/summary/
+// timestamps) instead of the legacy terminal-only projection.
+type BackgroundJobObligationViewResolver interface {
+	BackgroundJobObligationView(ctx context.Context, jobID string) (ObligationView, bool, error)
+}
+
 // ObligationResolvers groups the host-provided readers for obligation kinds
 // outside the batch store. A nil entry keeps that kind conservatively pending.
 type ObligationResolvers struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ObligationState is the normalized lifecycle state of one obligation,
@@ -42,6 +43,10 @@ type ObligationView struct {
 	ErrorCode  string
 	Summary    string
 	ResultRef  string
+	UpdatedAt  time.Time
+	// LastProgressAt is the last observed progress timestamp, when the owning
+	// store can provide one. Zero means unknown.
+	LastProgressAt time.Time
 }
 
 // BatchStatusObligationState is the single batch-status mapping.
@@ -109,10 +114,18 @@ func JoinObligationViews(
 		}
 		state := BatchStatusObligationState(batch.Status)
 		view := ObligationView{
-			ID:       batchID,
-			Kind:     ObligationKindBatch,
-			State:    state,
-			Terminal: batch.Status.Terminal(),
+			ID:         batchID,
+			Kind:       ObligationKindBatch,
+			State:      state,
+			Terminal:   batch.Status.Terminal(),
+			ErrorClass: strings.TrimSpace(batch.ErrorClass),
+			Summary:    firstNonEmptyString(batch.ErrorDetail, batch.CancelReason),
+			ResultRef:  batch.ResultSummaryRef,
+			UpdatedAt:  batch.UpdatedAt,
+		}
+		view.LastProgressAt = batch.UpdatedAt
+		if batch.StartedAt != nil && view.LastProgressAt.Before(*batch.StartedAt) {
+			view.LastProgressAt = *batch.StartedAt
 		}
 		if view.State == ObligationUnknown && !view.Terminal {
 			// A status the mapping does not know stays explicitly unknown, so a
@@ -149,6 +162,20 @@ func JoinObligationViews(
 	for _, jobID := range jobIDs {
 		if resolvers.BackgroundJobs == nil {
 			views = append(views, ObligationView{ID: BackgroundJobObligationID(jobID), Kind: ObligationKindBackgroundJob, State: ObligationUnknown})
+			continue
+		}
+		if detail, ok := resolvers.BackgroundJobs.(BackgroundJobObligationViewResolver); ok {
+			view, found, err := detail.BackgroundJobObligationView(ctx, jobID)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				views = append(views, ObligationView{ID: BackgroundJobObligationID(jobID), Kind: ObligationKindBackgroundJob, State: ObligationUnknown})
+				continue
+			}
+			view.ID = BackgroundJobObligationID(jobID)
+			view.Kind = ObligationKindBackgroundJob
+			views = append(views, normalizeObligationView(view))
 			continue
 		}
 		terminal, found, err := resolvers.BackgroundJobs.BackgroundJobTerminal(ctx, jobID)
@@ -198,4 +225,25 @@ func ValidateObligationView(view ObligationView) error {
 			view.Kind, view.ID, view.State, view.Terminal)
 	}
 	return nil
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// normalizeObligationView keeps Terminal consistent with State and fills the
+// identity fields a detail resolver may omit.
+func normalizeObligationView(view ObligationView) ObligationView {
+	switch view.State {
+	case ObligationSucceeded, ObligationFailed, ObligationCanceled, ObligationTimedOut, ObligationOrphaned:
+		view.Terminal = true
+	case ObligationPending, ObligationRunning, ObligationUnknown:
+		view.Terminal = false
+	}
+	return view
 }
