@@ -353,34 +353,6 @@ type WakeDelivered struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-// ResumeClaimState is the durable settlement-consumption state. A claimed row
-// must never start a second model turn: a crash leaves it claimed, and recovery
-// converges it to submitted or notification-only rather than retrying blindly.
-type ResumeClaimState string
-
-const (
-	ResumeClaimStateClaimed   ResumeClaimState = "claimed"
-	ResumeClaimStateSubmitted ResumeClaimState = "submitted"
-	ResumeClaimStateReleased  ResumeClaimState = "released"
-)
-
-// ResumeClaim is the durable exactly-once boundary for one automatic resume.
-type ResumeClaim struct {
-	ClaimKey           string           `json:"claim_key"`
-	RootScopeID        string           `json:"root_scope_id,omitempty"`
-	ParentSessionID    string           `json:"parent_session_id,omitempty"`
-	ParentTurnID       string           `json:"parent_turn_id,omitempty"`
-	ParentEpisodeID    string           `json:"parent_episode_id,omitempty"`
-	SettlementID       string           `json:"settlement_id,omitempty"`
-	SettlementCohortID string           `json:"settlement_cohort_id,omitempty"`
-	State              ResumeClaimState `json:"state,omitempty"`
-	ClaimedAt          time.Time        `json:"claimed_at,omitempty"`
-	SubmittedAt        *time.Time       `json:"submitted_at,omitempty"`
-	ModelTurnID        string           `json:"model_turn_id,omitempty"`
-	DeliveryAttempt    int              `json:"delivery_attempt,omitempty"`
-	Version            int64            `json:"version,omitempty"`
-}
-
 // TeamEdge records a durable parent/child Team relationship (doc 6.1/6.7).
 // Agent-side edges already exist in agentcontrol.agent_control_agents; this
 // record covers Team -> Team nesting which is not expressible there.
