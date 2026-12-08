@@ -1401,9 +1401,9 @@ func batchDSNOptions(dsn string) string {
 }
 
 func formatBatchTime(value time.Time) string {
-	if value.IsZero() {
-		return time.Now().UTC().Format(time.RFC3339Nano)
-	}
+	// A zero time is a programming error at the call site, not "now". Format
+	// it deterministically instead of silently substituting the wall clock,
+	// which used to hide missing timestamps as freshly persisted rows.
 	return value.UTC().Format(time.RFC3339Nano)
 }
 
