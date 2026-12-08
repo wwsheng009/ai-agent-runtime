@@ -2,8 +2,11 @@ package runtimeapi
 
 import (
 	"context"
+	"os"
 	"strings"
+	"time"
 
+	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
@@ -19,7 +22,33 @@ func (h *Handler) turnResumeRunnable() func(context.Context, string, string, str
 	if h == nil || h.supervisionWake == nil {
 		return nil
 	}
-	return h.supervisionWake.Runnable
+	base := h.supervisionWake.Runnable
+	return func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
+		if base != nil && !base(ctx, rootScopeID, parentSessionID, parentTeamID) {
+			return false
+		}
+		return sessionLeaseHeldByThisProcess(ctx, h.getSessionRuntimeStore(), parentSessionID)
+	}
+}
+
+// sessionLeaseHeldByThisProcess verifies the documented management-write
+// precondition: a resume may only mutate a session leased by this process.
+// Stores without a lease capability are test/legacy hosts and keep the old
+// behavior.
+func sessionLeaseHeldByThisProcess(ctx context.Context, store runtimechat.RuntimeStateStore, sessionID string) bool {
+	leases, ok := store.(runtimechat.SessionLeaseStore)
+	if !ok || leases == nil {
+		return true
+	}
+	lease, err := leases.GetLease(ctx, sessionID)
+	if err != nil || lease == nil {
+		return false
+	}
+	if !lease.ExpiresAt.IsZero() && !time.Now().UTC().Before(lease.ExpiresAt) {
+		return false
+	}
+	hostname, _ := os.Hostname()
+	return lease.PID == os.Getpid() && (lease.Hostname == "" || lease.Hostname == hostname)
 }
 
 func (h *Handler) injectTurnResume(ctx context.Context, delivery supervision.ResumeDelivery) error {
