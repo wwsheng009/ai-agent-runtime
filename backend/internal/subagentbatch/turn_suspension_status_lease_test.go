@@ -100,3 +100,31 @@ func TestTurnStateLeaseExpiryRecovers(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, stale)
 }
+
+// TestTurnStateLeaseExpiryWholeSecond pins lease expiry across RFC3339Nano
+// precision differences: a lease stored at an exact second must still expire
+// when checked with a fractional-second clock.
+func TestTurnStateLeaseExpiryWholeSecond(t *testing.T) {
+	ctx := context.Background()
+	store := openTurnStateStore(t, "status-lease-whole-second.db")
+	base := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID: "sess-lease-whole", TurnID: "turn-lease-whole", EpisodeID: "ep-lease-whole",
+		RootScopeID: "sess-lease-whole", ObligationIDs: []string{"batch-lease-whole"}, ParkedAt: base,
+	}))
+	record, found, err := store.GetTurn(ctx, "sess-lease-whole", "turn-lease-whole")
+	require.NoError(t, err)
+	require.True(t, found)
+	until := base.Add(30 * time.Second)
+	_, won, err := store.TryLeaseTurn(ctx, "sess-lease-whole", "turn-lease-whole", "owner-whole",
+		record.Version, base, until)
+	require.NoError(t, err)
+	require.True(t, won)
+
+	// 500ms after a whole-second expiry: lexicographic TEXT comparison would
+	// order "…:30Z" after "…:30.500000000Z", so this asserts the datetime() path.
+	stale, err := store.ListExpiredLeases(ctx, until.Add(500*time.Millisecond), 10)
+	require.NoError(t, err)
+	require.Len(t, stale, 1)
+	require.Equal(t, "turn-lease-whole", stale[0].TurnID)
+}

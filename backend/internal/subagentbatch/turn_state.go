@@ -257,7 +257,7 @@ func (s *sqliteBatchStore) ListExpiredLeases(ctx context.Context, now time.Time,
 	}
 	rows, err := db.QueryContext(ctx, `
 SELECT session_id, turn_id FROM turn_suspensions
-WHERE status = ? AND lease_until IS NOT NULL AND lease_until < ?
+WHERE status = ? AND lease_until IS NOT NULL AND julianday(lease_until) < julianday(?)
 ORDER BY lease_until ASC
 LIMIT ?`, string(TurnStatusDelivering), formatBatchTime(now), limit)
 	if err != nil {
@@ -312,7 +312,7 @@ UPDATE turn_suspensions
 SET status = ?, lease_owner = ?, lease_until = ?, attempt = attempt + 1,
 	version = version + 1, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND version = ? AND status = ?
-  AND (lease_until IS NULL OR lease_until < ?)`,
+  AND (lease_until IS NULL OR julianday(lease_until) < julianday(?))`,
 		string(TurnStatusDelivering), owner, formatBatchTime(until), formatBatchTime(now),
 		sessionID, turnID, expectedVersion, string(TurnStatusParked), formatBatchTime(now))
 	if err != nil {
