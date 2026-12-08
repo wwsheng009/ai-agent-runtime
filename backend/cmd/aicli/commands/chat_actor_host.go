@@ -2364,6 +2364,7 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	if host.SubagentBatches != nil {
 		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
 			Store:               host.SubagentBatches,
+			Scheduler:           scheduler,
 			Emitter:             localSubagentBatchEmitter(host),
 			TerminalSink:        localSubagentBatchTerminalSink(host),
 			LifecycleProjector:  localSubagentBatchLifecycleProjector(host),

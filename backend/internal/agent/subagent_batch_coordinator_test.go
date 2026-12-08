@@ -505,6 +505,20 @@ func TestStartBackgroundDeadlineMarksTaskTimedOut(t *testing.T) {
 	}
 }
 
+func TestStartBackgroundRejectsMissingSchedulerBeforePersist(t *testing.T) {
+	store := testStore(t)
+	c := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	_, err := c.StartBackground(context.Background(), BatchStartOptions{
+		ParentSessionID: "session-no-scheduler",
+		ExecutionMode:   subagentbatch.ExecutionModeBackground,
+	}, []SubagentTask{{ID: "t1", Role: "researcher", Goal: "should not queue"}})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "scheduler is not configured")
+	batches, listErr := store.ListBatches(context.Background(), subagentbatch.BatchFilter{ParentSessionID: "session-no-scheduler"})
+	require.NoError(t, listErr)
+	require.Empty(t, batches)
+}
+
 func TestStartBackgroundAfterError(t *testing.T) {
 	store := testStore(t)
 	exec := &fakeExecutor{runErr: context.DeadlineExceeded}
@@ -600,19 +614,15 @@ func TestStartBackgroundWithoutExecutor(t *testing.T) {
 		deadline: time.Minute,
 		cancels:  make(map[string]context.CancelFunc),
 	}
-	batch, err := c.StartBackground(context.Background(), BatchStartOptions{
+	_, err := c.StartBackground(context.Background(), BatchStartOptions{
 		ParentSessionID: "session-1",
 		ExecutionMode:   subagentbatch.ExecutionModeBackground,
 	}, []SubagentTask{{ID: "t1", Role: "researcher", Goal: "g"}})
-	if err != nil {
-		t.Fatalf("StartBackground: %v", err)
-	}
-	// No executor: runTasksWithProgress returns an error, batch must fail fast
-	// and still reach a terminal state instead of wedging queued.
-	term := waitTerminal(t, store, batch.BatchID)
-	if !term.Status.Terminal() {
-		t.Errorf("batch status = %s, want terminal", term.Status)
-	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "scheduler is not configured")
+	batches, listErr := store.ListBatches(context.Background(), subagentbatch.BatchFilter{ParentSessionID: "session-1"})
+	require.NoError(t, listErr)
+	require.Empty(t, batches)
 }
 
 func TestRecoverStaleBatchMarksOrphanedAndDeliversTerminal(t *testing.T) {

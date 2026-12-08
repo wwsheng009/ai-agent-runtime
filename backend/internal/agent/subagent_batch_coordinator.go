@@ -277,10 +277,13 @@ func NewSubagentBatchCoordinator(cfg SubagentBatchCoordinatorConfig) *SubagentBa
 	if cfg.HeartbeatInterval <= 0 {
 		cfg.HeartbeatInterval = time.Minute
 	}
-	scheduler := cfg.Scheduler
+	var executor subagentExecutor
+	if cfg.Scheduler != nil {
+		executor = cfg.Scheduler
+	}
 	return &SubagentBatchCoordinator{
 		store:               cfg.Store,
-		executor:            scheduler,
+		executor:            executor,
 		emitter:             cfg.Emitter,
 		sink:                cfg.TerminalSink,
 		lifecycleProjector:  cfg.LifecycleProjector,
@@ -375,7 +378,11 @@ func (c *SubagentBatchCoordinator) SetScheduler(scheduler *SubagentScheduler) {
 		return
 	}
 	c.mu.Lock()
-	c.executor = scheduler
+	if scheduler == nil {
+		c.executor = nil
+	} else {
+		c.executor = scheduler
+	}
 	c.mu.Unlock()
 }
 
@@ -540,6 +547,14 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 	c.stateMu.Unlock()
 	if closed {
 		return nil, fmt.Errorf("subagent batch coordinator is closed")
+	}
+	c.mu.Lock()
+	executorReady := c.executor != nil
+	c.mu.Unlock()
+	if !executorReady {
+		// Never persist a queued batch that cannot execute. A nil scheduler used
+		// to create a parked parent with two immediately failed child rows.
+		return nil, fmt.Errorf("subagent batch scheduler is not configured")
 	}
 	c.coordinatorOwnerID()
 	if len(tasks) == 0 {

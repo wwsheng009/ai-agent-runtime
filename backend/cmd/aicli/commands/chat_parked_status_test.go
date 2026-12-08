@@ -40,6 +40,16 @@ func TestFormatChatParkedSubagentDetail(t *testing.T) {
 			want: "2 running · 1 done",
 		},
 		{
+			name:     "failed count is explicit",
+			activity: chatParkedSubagentActivity{Known: true, Done: 0, Failed: 2, Total: 2},
+			want:     "2 failed",
+		},
+		{
+			name:     "running and failed counts are distinct",
+			activity: chatParkedSubagentActivity{Known: true, Running: 1, Done: 1, Failed: 2, Total: 4},
+			want:     "1 running · 1 done · 2 failed",
+		},
+		{
 			name: "event without counts still reports the child",
 			activity: chatParkedSubagentActivity{
 				Known: true, LatestLabel: "dOOBEERM", LatestEvent: "apply_patch",
@@ -168,6 +178,18 @@ func TestBuildChatParkedSubagentActivityTerminalTaskObligationsCountBatchOnce(t 
 		t.Fatalf("counts = running:%d done:%d total:%d, want 0/3/3",
 			activity.Running, activity.Done, activity.Total)
 	}
+}
+
+func TestBuildChatParkedSubagentActivityDoesNotCallFailedTasksDone(t *testing.T) {
+	groups := []supervision.ProgressGroup{{
+		GroupID: "batch-failed", Total: 2, Failed: 2, Terminal: true,
+	}}
+	activity := buildChatParkedSubagentActivity([]string{"batch-failed"}, nil, groups, nil)
+	activity.Known = true
+	require.Equal(t, 0, activity.Done)
+	require.Equal(t, 2, activity.Failed)
+	require.Equal(t, 2, activity.Total)
+	require.Equal(t, "2 failed", formatChatParkedSubagentDetail(activity, time.Now()))
 }
 
 func TestBuildChatParkedSubagentActivityTaskWithoutBatchRowCountsOnce(t *testing.T) {

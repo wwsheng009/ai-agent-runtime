@@ -41,6 +41,7 @@ var chatParkedSubagentActivityLoader = collectChatParkedSubagentActivity
 type chatParkedSubagentActivity struct {
 	Running int
 	Done    int
+	Failed  int
 	Total   int
 	// Known distinguishes "no data could be read" from a real zero-obligation
 	// projection: a transient store error must not erase the last useful line.
@@ -63,14 +64,17 @@ func formatChatParkedSubagentDetail(activity chatParkedSubagentActivity, now tim
 	if !activity.Known {
 		return ""
 	}
-	parts := make([]string, 0, 2)
-	switch {
-	case activity.Running > 0 && activity.Done > 0:
-		parts = append(parts, fmt.Sprintf("%d running · %d done", activity.Running, activity.Done))
-	case activity.Running > 0:
+	parts := make([]string, 0, 3)
+	if activity.Running > 0 {
 		parts = append(parts, fmt.Sprintf("%d running", activity.Running))
-	case activity.Done > 0:
+	}
+	if activity.Done > 0 {
+		// Keep the established concise label for successful terminal work; failed
+		// work is reported separately so "2 done" can never hide two failures.
 		parts = append(parts, fmt.Sprintf("%d done", activity.Done))
+	}
+	if activity.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", activity.Failed))
 	}
 	if event := strings.TrimSpace(activity.LatestEvent); event != "" {
 		event = compactStatusValue(oneLineStatusDetail(event), chatParkedSubagentEventMaxWidth)
@@ -246,12 +250,16 @@ func buildChatParkedSubagentActivity(
 		childIDs = append(childIDs, id)
 	}
 
-	countEach := func(terminal bool) {
-		if terminal {
-			activity.Done++
+	countEach := func(state supervision.DescendantState) {
+		if !chatParkedSubagentStateTerminal(state) {
+			activity.Running++
 			return
 		}
-		activity.Running++
+		if chatParkedSubagentStateFailed(state) {
+			activity.Failed++
+			return
+		}
+		activity.Done++
 	}
 
 	for _, obligation := range obligations {
@@ -263,7 +271,7 @@ func buildChatParkedSubagentActivity(
 		// Lightweight subagent_spawn child: one obligation == one child session.
 		if childID := subagentbatch.AgentSessionIDFromObligation(obligation); childID != "" {
 			addChild(childID)
-			countEach(chatParkedSubagentStateTerminal(statesByID[childID]))
+			countEach(statesByID[childID])
 			continue
 		}
 
@@ -276,7 +284,8 @@ func buildChatParkedSubagentActivity(
 			}
 			handledGroups[subjectID] = true
 			activity.Running += group.Running + group.Pending
-			activity.Done += group.Completed + group.Failed + group.Skipped
+			activity.Done += group.Completed + group.Skipped
+			activity.Failed += group.Failed
 			for _, task := range group.RunningTasks {
 				addChild(task.ChildSessionID)
 			}
@@ -291,7 +300,7 @@ func buildChatParkedSubagentActivity(
 			if groupID != "" && handledGroups[groupID] {
 				continue
 			}
-			countEach(false)
+			countEach(supervision.DescendantState{})
 			continue
 		}
 
@@ -307,7 +316,8 @@ func buildChatParkedSubagentActivity(
 			}
 			handledGroups[groupID] = true
 			activity.Running += group.Running + group.Pending
-			activity.Done += group.Completed + group.Failed + group.Skipped
+			activity.Done += group.Completed + group.Skipped
+			activity.Failed += group.Failed
 			for _, task := range group.RunningTasks {
 				addChild(task.ChildSessionID)
 			}
@@ -321,10 +331,10 @@ func buildChatParkedSubagentActivity(
 			if state.Kind == supervision.SubjectAgentSession {
 				addChild(state.ID)
 			}
-			countEach(chatParkedSubagentStateTerminal(state))
+			countEach(state)
 			continue
 		}
-		countEach(false)
+		countEach(supervision.DescendantState{})
 	}
 
 	// Startup/race fallback: no suspension record was readable, but the
@@ -334,7 +344,7 @@ func buildChatParkedSubagentActivity(
 			if state.Kind == supervision.SubjectAgentSession {
 				addChild(state.ID)
 			}
-			countEach(chatParkedSubagentStateTerminal(state))
+			countEach(state)
 		}
 		for _, group := range groups {
 			groupID := strings.TrimSpace(group.GroupID)
@@ -343,14 +353,15 @@ func buildChatParkedSubagentActivity(
 			}
 			handledGroups[groupID] = true
 			activity.Running += group.Running + group.Pending
-			activity.Done += group.Completed + group.Failed + group.Skipped
+			activity.Done += group.Completed + group.Skipped
+			activity.Failed += group.Failed
 			for _, task := range group.RunningTasks {
 				addChild(task.ChildSessionID)
 			}
 		}
 	}
 
-	activity.Total = activity.Running + activity.Done
+	activity.Total = activity.Running + activity.Done + activity.Failed
 
 	// Live-only tool progress is the freshest "what is the child doing now"
 	// signal; prefer it over the durable progress stamp.
@@ -400,6 +411,23 @@ func chatParkedSubagentStateTerminal(state supervision.DescendantState) bool {
 	switch strings.ToLower(strings.TrimSpace(state.ExecutionStatus)) {
 	case "closed", "completed", "succeeded", "failed", "canceled", "cancelled",
 		"timed_out", "timeout", "orphaned", "stale":
+		return true
+	default:
+		return false
+	}
+}
+
+func chatParkedSubagentStateFailed(state supervision.DescendantState) bool {
+	if strings.TrimSpace(state.ErrorClass) != "" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(state.ExecutionStatus)) {
+	case "failed", "canceled", "cancelled", "timed_out", "timeout", "orphaned", "stale":
+		return true
+	}
+	switch state.SupervisionState {
+	case supervision.SupervisionTimedOut, supervision.SupervisionOrphaned, supervision.SupervisionInvalid,
+		supervision.SupervisionCancelRequested, supervision.SupervisionCanceling:
 		return true
 	default:
 		return false
