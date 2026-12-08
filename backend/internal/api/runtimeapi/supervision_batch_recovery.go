@@ -376,6 +376,7 @@ func (h *Handler) sweepTurnResumes(ctx context.Context, _ time.Time) (agentcontr
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
+		Runnable:      h.turnResumeRunnable(),
 		// Keep the cache convergent with the durable row even when the sweep
 		// only schedules a wake; the worker never blocks this scan.
 		Observe: h.enqueueParkedStateRepair,
