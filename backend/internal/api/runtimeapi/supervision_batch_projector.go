@@ -345,39 +345,6 @@ func (h *Handler) submitSupervisionWakePrompt(ctx context.Context, parentSession
 	return nil
 }
 
-// resumePolicyView 返回 A6 的**静态**派发门控视图（深度）。口径与
-// applyAPIAgentChildDepthPolicy 完全一致：depth >= ceiling 的会话在重建时会被
-// 禁掉 spawn_*，因此这类会话 resume 出来的回合同样不能再派发。
-//
-// 命中时**不拒绝 resume**（纯汇报型回合不需要 spawn，拒绝会让它永久排队并不断
-// 升级）：放行并由 digest 的 resume_gate 行显式告知本回合不得再派发。查询失败
-// 一律 fail-open——门控不可读不得卡住 supervision。
-func (h *Handler) resumePolicyView(ctx context.Context, req supervision.ResumeCapacityRequest) supervision.ResumePolicyView {
-	if h == nil || h.sessionManager == nil {
-		return supervision.ResumePolicyView{}
-	}
-	parentSessionID := strings.TrimSpace(req.TargetParentSessionID)
-	if parentSessionID == "" {
-		return supervision.ResumePolicyView{}
-	}
-	ceiling := apiAgentDepthCeiling(h.runtimeConfig)
-	if ceiling <= 0 {
-		return supervision.ResumePolicyView{}
-	}
-	session, err := h.sessionManager.Get(ctx, parentSessionID)
-	if err != nil || session == nil {
-		return supervision.ResumePolicyView{}
-	}
-	if depth := apiAgentSessionDepth(session); depth >= ceiling {
-		return supervision.ResumePolicyView{
-			Restricted: true,
-			Reason:     supervision.ResumeGateDepth,
-			Detail:     fmt.Sprintf("depth=%d max=%d", depth, ceiling),
-		}
-	}
-	return supervision.ResumePolicyView{}
-}
-
 // apiSessionActor 解析/按需创建会话 actor（沿用 hub.Get 命中优先的口径：已存在
 // 的 actor 必须原样复用，不能被 GetOrCreate 重建）。
 func (h *Handler) apiSessionActor(sessionID string) *chat.SessionActor {
