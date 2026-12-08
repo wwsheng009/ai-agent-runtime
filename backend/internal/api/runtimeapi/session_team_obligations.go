@@ -20,29 +20,50 @@ type apiTeamObligationResolver struct {
 }
 
 func (r apiTeamObligationResolver) TeamTerminal(ctx context.Context, teamID string) (bool, bool, error) {
+	view, found, err := r.TeamObligationView(ctx, teamID)
+	if err != nil {
+		return false, found, err
+	}
+	return view.Terminal, found, nil
+}
+
+// TeamObligationView maps the durable team row into the documented view.
+func (r apiTeamObligationResolver) TeamObligationView(ctx context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
 	if r.store == nil {
-		return false, false, nil
+		return subagentbatch.ObligationView{}, false, nil
 	}
 	teamID = strings.TrimSpace(teamID)
 	if teamID == "" {
-		return false, false, nil
+		return subagentbatch.ObligationView{}, false, nil
 	}
 	record, err := r.store.GetTeam(ctx, teamID)
 	if err != nil {
-		return false, false, err
+		return subagentbatch.ObligationView{}, false, err
 	}
 	if record == nil {
-		// No durable team row: the team may still be starting. Never accept a
-		// missing row as completion (same strictness as the child-session rule).
-		return false, false, nil
+		return subagentbatch.ObligationView{}, false, nil
 	}
-	if !team.IsTerminalTeamStatus(record.Status) {
-		// active and paused both keep the turn parked: paused is resumable
-		// control state, not completed work (the interrupt/abandon path owns
-		// the explicit interruption cascade).
-		return false, true, nil
+	view := subagentbatch.ObligationView{
+		State:     teamObligationState(record.Status),
+		Terminal:  team.IsTerminalTeamStatus(record.Status),
+		UpdatedAt: record.UpdatedAt,
 	}
-	return true, true, nil
+	return view, true, nil
+}
+
+func teamObligationState(status team.TeamStatus) subagentbatch.ObligationState {
+	switch status {
+	case team.TeamStatusActive, team.TeamStatusPaused:
+		return subagentbatch.ObligationRunning
+	case team.TeamStatusDone, team.TeamStatusPartiallyCompleted:
+		return subagentbatch.ObligationSucceeded
+	case team.TeamStatusFailed:
+		return subagentbatch.ObligationFailed
+	case team.TeamStatusCanceled:
+		return subagentbatch.ObligationCanceled
+	default:
+		return subagentbatch.ObligationUnknown
+	}
 }
 
 // teamObligationResolver returns the durable team reader for this handler, or

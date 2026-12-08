@@ -140,6 +140,20 @@ func JoinObligationViews(
 			views = append(views, ObligationView{ID: AgentSessionObligationID(sessionID), Kind: ObligationKindAgentSession, State: ObligationUnknown})
 			continue
 		}
+		if detail, ok := resolvers.AgentSessions.(AgentSessionObligationViewResolver); ok {
+			view, found, err := detail.AgentSessionObligationView(ctx, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				views = append(views, ObligationView{ID: AgentSessionObligationID(sessionID), Kind: ObligationKindAgentSession, State: ObligationUnknown})
+				continue
+			}
+			view.ID = AgentSessionObligationID(sessionID)
+			view.Kind = ObligationKindAgentSession
+			views = append(views, normalizeObligationView(view))
+			continue
+		}
 		terminal, found, err := resolvers.AgentSessions.AgentSessionTerminal(ctx, sessionID)
 		if err != nil {
 			return nil, err
@@ -150,6 +164,20 @@ func JoinObligationViews(
 	for _, teamID := range teamIDs {
 		if resolvers.Teams == nil {
 			views = append(views, ObligationView{ID: TeamObligationID(teamID), Kind: ObligationKindTeam, State: ObligationUnknown})
+			continue
+		}
+		if detail, ok := resolvers.Teams.(TeamObligationViewResolver); ok {
+			view, found, err := detail.TeamObligationView(ctx, teamID)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				views = append(views, ObligationView{ID: TeamObligationID(teamID), Kind: ObligationKindTeam, State: ObligationUnknown})
+				continue
+			}
+			view.ID = TeamObligationID(teamID)
+			view.Kind = ObligationKindTeam
+			views = append(views, normalizeObligationView(view))
 			continue
 		}
 		terminal, found, err := resolvers.Teams.TeamTerminal(ctx, teamID)

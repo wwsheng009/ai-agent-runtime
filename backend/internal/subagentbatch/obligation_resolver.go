@@ -42,6 +42,20 @@ type BackgroundJobObligationResolver interface {
 	BackgroundJobTerminal(ctx context.Context, jobID string) (terminal bool, found bool, err error)
 }
 
+// AgentSessionObligationViewResolver is the optional detailed reader for
+// agent_session obligations. Hosts that own the lifecycle notification/registry
+// row implement it so the join receives state/error/timestamps instead of only
+// terminal/found.
+type AgentSessionObligationViewResolver interface {
+	AgentSessionObligationView(ctx context.Context, sessionID string) (ObligationView, bool, error)
+}
+
+// TeamObligationViewResolver is the optional detailed reader for team
+// obligations.
+type TeamObligationViewResolver interface {
+	TeamObligationView(ctx context.Context, teamID string) (ObligationView, bool, error)
+}
+
 // BackgroundJobObligationViewResolver is the optional detailed reader. When a
 // resolver implements it, the join consumes the full view (state/error/summary/
 // timestamps) instead of the legacy terminal-only projection.

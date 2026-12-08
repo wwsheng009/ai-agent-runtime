@@ -41,22 +41,28 @@ type localAgentSessionObligationResolver struct {
 }
 
 func (r localAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Context, sessionID string) (bool, bool, error) {
+	view, found, err := r.AgentSessionObligationView(ctx, sessionID)
+	if err != nil {
+		return false, found, err
+	}
+	return view.Terminal, found, nil
+}
+
+// AgentSessionObligationView maps the latest durable lifecycle row (or the
+// registry fallback) into the documented view.
+func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return false, false, nil
+		return subagentbatch.ObligationView{}, false, nil
 	}
 	if r.store != nil {
 		rows, err := r.store.ListNotifications(ctx, supervision.NotificationFilter{
 			SubjectKind:     supervision.SubjectAgentSession,
 			SubjectID:       sessionID,
 			IncludeResolved: true,
-			// Read the full lifecycle history: a reused child session has
-			// multiple terminal rows plus running markers. The latest row is
-			// the authority; a small ascending LIMIT would return only the
-			// oldest and can settle a parent on a previous run.
 		})
 		if err != nil {
-			return false, false, err
+			return subagentbatch.ObligationView{}, false, err
 		}
 		if len(rows) > 0 {
 			var latest *supervision.Notification
@@ -69,17 +75,34 @@ func (r localAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Co
 					latest = row
 				}
 			}
+			view := subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}
 			if latest == nil {
-				return false, true, nil
+				return view, true, nil
 			}
-			return latest.SupervisionState == supervision.SupervisionTerminated, true, nil
+			view.UpdatedAt = latest.UpdatedAt
+			view.LastProgressAt = latest.CreatedAt
+			view.ResultRef = latest.DiagnosticRef
+			view.Summary = strings.TrimSpace(latest.Reason)
+			if latest.SupervisionState == supervision.SupervisionTerminated {
+				switch strings.TrimSpace(latest.EventType) {
+				case "agent_failed":
+					view.State = subagentbatch.ObligationFailed
+					view.ErrorClass = "agent_failed"
+				case "agent_interrupted":
+					view.State = subagentbatch.ObligationCanceled
+					view.ErrorClass = "agent_interrupted"
+				default:
+					view.State = subagentbatch.ObligationSucceeded
+				}
+				view.Terminal = true
+			}
+			return view, true, nil
 		}
 	}
 	// The lifecycle notification is the primary evidence, but it can be
 	// missing after an unclean shutdown or a bridge error. The durable agent
 	// registry still knows whether the child was explicitly closed; a closed
-	// row is terminal evidence and must settle the turn, otherwise the parent
-	// stays parked forever. An active row remains pending (never guess done).
+	// row is terminal evidence and must settle the turn.
 	if r.registry != nil {
 		records, err := r.registry.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
 			SessionID:     sessionID,
@@ -87,18 +110,21 @@ func (r localAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Co
 			Limit:         4,
 		})
 		if err != nil {
-			return false, false, err
+			return subagentbatch.ObligationView{}, false, err
 		}
 		for _, record := range records {
 			if !strings.EqualFold(record.Normalize().SessionID, sessionID) {
 				continue
 			}
-			return record.Closed(), true, nil
+			view := subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}
+			if record.Closed() {
+				view.State = subagentbatch.ObligationSucceeded
+				view.Terminal = true
+			}
+			return view, true, nil
 		}
 	}
-	// No durable lifecycle row and no registry row: the child has not reached
-	// a terminal projection (a missing row is never evidence of completion).
-	return false, false, nil
+	return subagentbatch.ObligationView{}, false, nil
 }
 
 // agentSessionCompletionLifecycleEvent limits the latest-row authority to the

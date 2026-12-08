@@ -266,3 +266,27 @@ func TestAPIWaitLedgerIncludesAgentSessionObligation(t *testing.T) {
 // row is durable, the park path must re-run the strict settlement predicate and
 // use the ordinary wake consumer; it must not wait for a sweep or start a turn
 // outside the consumer.
+
+// TestAPIAgentSessionObligationViewCarriesFailure pins the detailed contract:
+// agent_session failures expose the normalized state, error class and reason to
+// JoinObligationViews instead of collapsing every terminal row to succeeded.
+func TestAPIAgentSessionObligationViewCarriesFailure(t *testing.T) {
+	ctx := context.Background()
+	controller, sessionManager := newAPIAgentObligationFixture(t)
+	parent, err := sessionManager.Create(ctx, "user-api-agent-view-failure")
+	require.NoError(t, err)
+	child, err := sessionManager.Create(ctx, "user-api-agent-view-failure-child")
+	require.NoError(t, err)
+	seedAPIAgentSessionRunningRow(t, controller, parent.ID, child.ID)
+	controller.projectAgentCompletion(ctx, parent.ID, child.ID, "failed", "agent.failed")
+
+	resolver := controller.handler.agentSessionObligationResolver()
+	detail, ok := resolver.(subagentbatch.AgentSessionObligationViewResolver)
+	require.True(t, ok)
+	view, found, err := detail.AgentSessionObligationView(ctx, child.ID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.ObligationFailed, view.State)
+	require.True(t, view.Terminal)
+	require.Equal(t, "agent_failed", view.ErrorClass)
+}

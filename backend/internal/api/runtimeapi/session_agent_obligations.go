@@ -29,26 +29,30 @@ type apiAgentSessionObligationResolver struct {
 }
 
 func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Context, sessionID string) (bool, bool, error) {
+	view, found, err := r.AgentSessionObligationView(ctx, sessionID)
+	if err != nil {
+		return false, found, err
+	}
+	return view.Terminal, found, nil
+}
+
+// AgentSessionObligationView maps the latest durable lifecycle row into the
+// documented ObligationView, including failure class and reason.
+func (r apiAgentSessionObligationResolver) AgentSessionObligationView(ctx context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if r.store == nil || sessionID == "" {
-		return false, false, nil
+		return subagentbatch.ObligationView{}, false, nil
 	}
 	rows, err := r.store.ListNotifications(ctx, supervision.NotificationFilter{
 		SubjectKind:     supervision.SubjectAgentSession,
 		SubjectID:       sessionID,
 		IncludeResolved: true,
-		// Read the full lifecycle history: a reused child session has multiple
-		// terminal rows plus running markers. The latest row is the authority;
-		// a small ascending LIMIT would return only the oldest and can settle a
-		// parent on a previous run.
 	})
 	if err != nil {
-		return false, false, err
+		return subagentbatch.ObligationView{}, false, err
 	}
 	if len(rows) == 0 {
-		// No durable lifecycle row yet: the child has not reached a terminal
-		// projection (a missing row is never evidence of completion).
-		return false, false, nil
+		return subagentbatch.ObligationView{}, false, nil
 	}
 	var latest *supervision.Notification
 	for index := range rows {
@@ -60,12 +64,33 @@ func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Cont
 			latest = row
 		}
 	}
-	if latest == nil {
-		return false, true, nil
+	view := subagentbatch.ObligationView{
+		State: subagentbatch.ObligationRunning,
 	}
-	return latest.SupervisionState == supervision.SupervisionTerminated, true, nil
+	if latest == nil {
+		return view, true, nil
+	}
+	view.UpdatedAt = latest.UpdatedAt
+	view.LastProgressAt = latest.CreatedAt
+	view.ResultRef = latest.DiagnosticRef
+	view.Summary = strings.TrimSpace(latest.Reason)
+	switch strings.TrimSpace(latest.EventType) {
+	case "agent_completed":
+		view.State = subagentbatch.ObligationSucceeded
+		view.Terminal = true
+	case "agent_failed":
+		view.State = subagentbatch.ObligationFailed
+		view.Terminal = true
+		view.ErrorClass = "agent_failed"
+	case "agent_interrupted":
+		view.State = subagentbatch.ObligationCanceled
+		view.Terminal = true
+		view.ErrorClass = "agent_interrupted"
+	default:
+		view.State = subagentbatch.ObligationRunning
+	}
+	return view, true, nil
 }
-
 func apiAgentSessionCompletionLifecycleEvent(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
 	case "agent_running", "agent_completed", "agent_failed", "agent_interrupted":
