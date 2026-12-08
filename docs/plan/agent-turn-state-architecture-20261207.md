@@ -349,11 +349,14 @@ WHERE status='delivering' AND lease_until < now
 
 | 数据 | 写者 | 读者 |
 |---|---|---|
-| `turn_suspensions` 状态/租约 | `TurnResumeService` | 服务、host、sweep |
-| `obligation_ids` | park / append（同一服务） | `DeriveReadiness` |
+| `turn_suspensions` 状态/租约 | `TurnResumeService`（Nudge/Complete/RecoverExpired/Sweep/Release） | 服务、host、sweep |
+| `turn_suspensions` 行创建 / 显式 abandon | host/loop 的 park 入口与 `actor_abandon` | 同上 |
+| `obligation_ids` | host park/append 的原子 helper（`AppendTurnSuspensionObligation`，版本 CAS） | `DeriveReadiness` |
 | 子任务终态 | 子任务自身 | `DeriveReadiness`、`subagent_wait` |
 | `results_consumed` | `subagent_wait` / resume 完成 | `DeriveReadiness` |
 | notifications | projection（事件） | UI、审计 |
+
+单写者约束的粒度是**恢复状态转移**：`parked/delivering/running/done`、lease、epoch、attempt 只能由 `TurnResumeService` 的 CAS 方法修改；行创建（首次 park）与显式 abandon 是生命周期输入，不属于恢复状态机，由 host/loop 在持有 session lease 时写入。
 
 **没有第二张表参与恢复决策。**
 
