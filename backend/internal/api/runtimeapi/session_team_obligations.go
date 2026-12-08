@@ -134,6 +134,7 @@ func (h *Handler) maybeResumeTeamParkedTurn(ctx context.Context, event team.Team
 		Batches:     batches,
 		Resolvers:   h.obligationResolvers(),
 		RootScopeID: rootScopeID,
+		Runnable:    h.turnResumeRunnable(),
 	}, parentSessionID)
 	// Team lifecycle events may be published while a lead actor is still
 	// unwinding its terminal stack. Enqueue the durable edge; the independent

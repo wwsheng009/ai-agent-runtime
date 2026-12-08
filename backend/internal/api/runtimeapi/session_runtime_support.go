@@ -1363,6 +1363,7 @@ func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, par
 			Batches:     c.handler.getSubagentBatchStore(),
 			Resolvers:   c.handler.obligationResolvers(),
 			RootScopeID: rootScopeID,
+			Runnable:    c.handler.turnResumeRunnable(),
 		}, parentSessionID)
 	}
 	// Child terminal callbacks run synchronously on the child's EventBus stack.

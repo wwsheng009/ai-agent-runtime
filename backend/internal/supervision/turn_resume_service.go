@@ -301,7 +301,9 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, nil
 	}
 	// A busy parent leaves the turn parked; the next runnable transition nudges it.
-	if s.Host.InjectResume != nil && !parentRunnable {
+	// The gate applies to every delivery mode: a no-injector host still leases and
+	// marks the turn running before draining, so it must not bypass this check.
+	if !parentRunnable {
 		return result, nil
 	}
 	result.Settled = true

@@ -347,6 +347,7 @@ func (h *Handler) recoverExpiredTurnLeases(ctx context.Context) {
 		Drain:         h.requestSupervisedWakeDrain,
 		PartialReport: h.deliverPartialReport,
 		InjectResume:  h.turnResumeInjector(),
+		Runnable:      h.turnResumeRunnable(),
 		Observe:       h.enqueueParkedStateRepair,
 	}}
 	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)

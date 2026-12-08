@@ -64,3 +64,42 @@ func TestNudgeMissingTurnIsNoOp(t *testing.T) {
 	require.False(t, result.Settled)
 	require.False(t, result.Partial)
 }
+
+// TestNudgeNoInjectorRespectsRunnableGate pins that the runnable/lease gate is
+// not limited to injected deliveries: a no-injector host drains after marking
+// the turn running, so it must leave a busy parent parked.
+func TestNudgeNoInjectorRespectsRunnableGate(t *testing.T) {
+	ctx := context.Background()
+	store, park := newPartialReportFixture(t, "nudge-runnable-gate")
+	for _, id := range []string{"batch-running", "batch-wait"} {
+		_, err := store.UpdateBatch(ctx, id, -1, func(b *subagentbatch.SubagentBatch) {
+			b.Status = subagentbatch.BatchCompleted
+		})
+		require.NoError(t, err)
+	}
+	drains := 0
+	service := TurnResumeService{Host: TurnResumeHost{
+		Batches:  store,
+		Runnable: func(context.Context, string, string, string) bool { return false },
+		Drain:    func(string, string) { drains++ },
+	}}
+	result, err := service.Nudge(ctx, park.SessionID, park.TurnID)
+	require.NoError(t, err)
+	require.False(t, result.Settled)
+	require.False(t, result.Armed)
+	require.Zero(t, drains)
+	loaded, found, err := store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.TurnStatusParked, loaded.Status)
+
+	service.Host.Runnable = func(context.Context, string, string, string) bool { return true }
+	result, err = service.Nudge(ctx, park.SessionID, park.TurnID)
+	require.NoError(t, err)
+	require.True(t, result.Armed)
+	require.Equal(t, 1, drains)
+	loaded, found, err = store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, subagentbatch.TurnStatusRunning, loaded.Status)
+}
