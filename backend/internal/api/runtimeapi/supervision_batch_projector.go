@@ -218,16 +218,12 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 		// MaxDepth）。瞬时容量（槽位占满）⇒ 排队 + 位次，不丢 wake；静态策略
 		//（深度越界）不可恢复，禁止排队，改为放行 + digest 的 resume_gate 行
 		// 显式告知本回合不得再派发。
-		ResumeCapacity: supervision.CombineResumeProbes(
-			supervision.NewSubagentCapacityProbe(h.subagentCapacityView),
-			supervision.NewResumePolicyGate(h.resumePolicyView),
-		),
-		// C4-3 / AC-P3-3c：挂起 turn（awaiting_obligations）不是空闲——它不接受
-		// 并发新 turn——但它接受**同一 turn** 的 resume episode（wake / steer /
-		// 巡检投递）。这正是"子任务全部终态后父 turn 自动续跑产出终局报告"的投递
-		// 口：若沿用 Busy()，parked 父会话会被判成"不可运行"，critical 终态 wake
-		// 只能滞留在 durable 队列里等下一次自然输入（CLI 宿主同口径用
-		// AcceptsResume()，见 chat_actor_host.go 的父会话可运行判定）。
+		// A late suspension can be durable after the run exposed finalized/idle
+		// state; the durable snapshot is the authority. AdoptSuspension still
+		// refuses while the durable status is genuinely busy.
+		// A late suspension can be durable after the run exposed finalized/idle
+		// state; the durable snapshot is the authority. AdoptSuspension still
+		// refuses while the durable status is genuinely busy.
 		Runnable: func(ctx context.Context, _, parentSessionID, _ string) bool {
 			actor := h.apiSessionActor(parentSessionID)
 			if actor != nil {
@@ -235,30 +231,11 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 					return true
 				}
 			}
-			// The actor's in-memory summary is a cache. A late suspension can be
-			// durable after the run exposed finalized/idle state, and an evicted
-			// actor may not have been rebuilt yet. The durable snapshot is the
-			// authority; AdoptSuspension still refuses while the durable status
-			// is genuinely busy.
 			snapshot, err := h.apiParentTurnSnapshot(ctx, parentSessionID)
 			if err != nil || snapshot == nil {
 				return false
 			}
 			return snapshot.Phase == supervision.ParentTurnParked
-		},
-		NudgeSettlement: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
-			batches := h.getSubagentBatchStore()
-			if batches == nil {
-				return false, nil
-			}
-			nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-				Batches:      batches,
-				Resolvers:    h.obligationResolvers(),
-				RootScopeID:  rootScopeID,
-				InjectResume: h.turnResumeInjector(),
-				Runnable:     h.supervisionWake.Runnable,
-			}, parentSessionID)
-			return nudged > 0, err
 		},
 		Deliver: func(ctx context.Context, parentSessionID, _ string, _ *supervision.Digest, _ []string) error {
 			return h.submitSupervisionWakePrompt(ctx, parentSessionID, supervision.AutoWakePrompt, nil)
@@ -286,41 +263,9 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 				return err
 			})
 		},
-		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, _ []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
-			if resume == nil ||
-				strings.TrimSpace(resume.TurnID) == "" ||
-				strings.TrimSpace(resume.EpisodeID) == "" ||
-				strings.TrimSpace(resume.SettlementIdentity) == "" ||
-				resume.ParkedAt.IsZero() ||
-				resume.Epoch < 0 {
-				return fmt.Errorf("cannot schedule results-consumption repair without complete suspension identity")
-			}
-			turnID := strings.TrimSpace(resume.TurnID)
-			episodeID := strings.TrimSpace(resume.EpisodeID)
-			settlementIdentity := strings.TrimSpace(resume.SettlementIdentity)
-			// The prompt already crossed the actor boundary; retry the durable
-			// marker inline instead of scheduling a control-plane wake row.
-			var retryErr error
-			for attempt := 0; attempt < 3; attempt++ {
-				if _, retryErr = h.markTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity); retryErr == nil {
-					return nil
-				}
-				if attempt < 2 {
-					time.Sleep(150 * time.Millisecond)
-				}
-			}
-			return retryErr
-		},
-		DeliverResultsConsumptionRetryIdentity: func(ctx context.Context, parentSessionID, _ string, turnID, episodeID, settlementIdentity string) error {
-			_, err := h.markTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity)
-			return err
-		},
 		// G3：挂起 → 恢复的对外闭环。投递成功后把 §6.8 的 turn.resumed 发到宿主
 		// 事件总线（A+D 契约：落盘 + 回合末尾巴帧），UI/审计据此结束"托管中"表达；
 		// 投递失败不发（wake 仍在 durable 队列里，播报会与事实相反）。
-		Announce: func(_ context.Context, announcement supervision.ResumeAnnouncement) {
-			h.publishTurnResumed(announcement)
-		},
 	}
 	return h.supervisionWake
 }

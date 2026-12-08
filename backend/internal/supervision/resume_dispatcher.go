@@ -31,73 +31,23 @@ func AutoWakePromptFor(rc *ResumeContext) string {
 // transition points (child completion projection, parent turn end) and, when
 // the parent is runnable and the auto-turn budget allows it, delivers the
 // aggregated lifecycle digest as one parent turn.
+// ResumeDispatcher is the host delivery shim kept after the durable wake
+// subsystem was deleted. It only decides *when* to nudge a parked parent;
+// settlement, lease and completion state live in TurnResumeService.
 type ResumeDispatcher struct {
-	// Wakes is the durable wake scheduler; required.
-	// Runnable decides whether the parent may start another turn right now
-	// (doc 6.5 rule 2: no concurrent second turn while running / waiting
-	// approval / waiting input / rewinding). When nil the parent is always
-	// considered runnable; hosts should provide a state-based check so a
-	// busy parent keeps the wake pending instead of queueing a second turn.
+	// Runnable decides whether the parent may start another turn right now.
 	Runnable ParentRunnable
-	// Deliver submits the aggregated digest as one parent turn. It receives
-	// the wake's root scope plus the claimed wake ids so hosts can correlate
-	// the delivery and can re-schedule the wake when the turn never started
-	// (plan §6-F: a swallowed submission error would consume the parent's
-	// only auto-wake). A nil Deliver still drains and resolves wakes
-	// (notification stays durable in the inbox and preflight injects it on
-	// the next natural turn).
+	// Deliver submits an aggregated lifecycle digest as one parent turn.
 	Deliver func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string) error
-	// NudgeSettlement delivers parked settlements directly at a runnable
-	// transition, replacing the transient settlement wake.
-	NudgeSettlement func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error)
 	// NudgeParent delivers pending settlement/progress work for one parent
 	// without a durable wake row.
 	NudgeParent func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error)
 	// DeliverResume optionally receives the same-turn resume context next to
-	// the digest (plan C2-1: wake 升级为 resume). Hosts that can inject into
-	// the parked turn use it to resume with the same turn_id (I3); when nil,
-	// delivery falls back to Deliver, which keeps the legacy "new turn"
-	// semantics for unwired hosts.
+	// the digest. Hosts that can inject into the parked turn use it to resume
+	// with the same turn_id; when nil, delivery falls back to Deliver.
 	DeliverResume func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakeIDs []string, resume *ResumeContext) error
 	// ResumeBuilder optionally overrides how the resume context is assembled.
-	// nil uses the wake scheduler's wired ledger + progress projections
-	// (ResumeBuilder).
 	ResumeBuilder func(ctx context.Context, req ResumeContextRequest) *ResumeContext
-
-	// ResumeCapacity is the host-owned "resume = 起 turn" gate (plan C2-5 /
-	// A6). When it denies, the claimed wakes go back to the pending queue
-	// (durable, FIFO position preserved) instead of starting a turn. nil keeps
-	// the pre-A6 behavior: a runnable parent always resumes. A probe error
-	// fails open (deliver): an unreadable limiter must never wedge supervision.
-	ResumeCapacity ResumeCapacityProbe
-	// ObligationIDs bounds the deferral FIFO (timeout + depth, A6 有界 FIFO).
-	// The zero value uses the package defaults.
-	ObligationIDs ObligationIDsPolicy
-	// OnResumeDeferred optionally observes a deferred resume so the host can
-	// surface the queue position in its digest/UI (A6: digest 显示排队位次).
-	// A nil hook is a no-op and panics are contained.
-	OnResumeDeferred func(ctx context.Context, state ObligationIDsState)
-	// Announce optionally publishes the §6.8 turn.resumed milestone after the
-	// host actually delivered the resume (G3: 挂起 → 恢复的可观测闭环). It is
-	// called only on the success path — a failed delivery keeps the wake durable
-	// and must not announce a resume that never started. Like the other hooks it
-	// is best-effort: a nil hook is a no-op and panics are contained.
-	Announce func(ctx context.Context, announcement ResumeAnnouncement)
-	// OnAcceptedDeliveryError repairs a failure that happened after the host
-	// durably accepted the prompt. The hook must persist a marker-only retry
-	// before returning; the original prompt is never made retryable.
-	OnAcceptedDeliveryError func(ctx context.Context, parentSessionID, rootScopeID string, digest *Digest, wakes []WakePending, resume *ResumeContext, cause error) error
-	// DeliverResultsConsumptionRetry handles the marker-only wake created by
-	// OnAcceptedDeliveryError. It must not submit a model prompt.
-	//
-	// Deprecated: durable marker-repair wakes require the identity-aware
-	// callback below and fail closed when their episode/settlement identity is
-	// incomplete. This field remains for source compatibility only.
-	DeliverResultsConsumptionRetry func(ctx context.Context, parentSessionID, rootScopeID, turnID string) error
-	// DeliverResultsConsumptionRetryIdentity is the identity-fenced form. Hosts
-	// must wire this for durable parked turns; a legacy turn-only callback is
-	// never used for marker repair.
-	DeliverResultsConsumptionRetryIdentity func(ctx context.Context, parentSessionID, rootScopeID, turnID, episodeID, settlementIdentity string) error
 }
 
 // MaybeWakeParent is called at every parent runnable state-transition point.
@@ -119,9 +69,6 @@ func (c *ResumeDispatcher) MaybeWakeParent(ctx context.Context, parentSessionID,
 		_, err := c.NudgeParent(ctx, parentSessionID, rootScopeID)
 		return err
 	}
-	if c.NudgeSettlement != nil {
-		_, err := c.NudgeSettlement(ctx, parentSessionID, rootScopeID)
-		return err
-	}
+
 	return nil
 }

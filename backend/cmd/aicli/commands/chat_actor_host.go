@@ -915,39 +915,18 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
 		// supervision.ObligationIDsPolicy；静态策略（深度越界）不可恢复，禁止
 		// 排队，改为放行 + digest 的 resume_gate 行显式告知本回合不得再派发。
-		ResumeCapacity: supervision.CombineResumeProbes(
-			supervision.NewSubagentCapacityProbe(h.subagentCapacityView),
-			supervision.NewResumePolicyGate(h.resumePolicyView),
-		),
+		// Parked parents accept the same-turn resume episode even though they do
+		// not accept a concurrent new turn; otherwise a restart could never
+		// deliver the parked turn's wake.
 		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
 			if h == nil || h.RuntimeStore == nil {
 				return false
 			}
 			state, err := h.RuntimeStore.LoadState(ctx, parentSessionID)
 			if err != nil || state == nil {
-				// No durable state yet (parent never started a turn): keep
-				// the wake pending until the parent reaches a known state.
 				return false
 			}
-			// C4-3 / AC-P3-3c：挂起 turn（`awaiting_obligations`）算 busy——
-			// 它不接受**新** turn——但 resume/steer 是同一 turn 的新 episode，
-			// 必须放行；否则重启后挂起 turn 的 wake 永远投不出去（假空闲的反面
-			// 是死锁）。AcceptsResume 就是这条口径。
 			return state.Summary().AcceptsResume()
-		},
-		NudgeSettlement: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
-			if h == nil || h.SubagentBatches == nil || h.Supervision == nil || h.Supervision.Store == nil {
-				return false, nil
-			}
-
-			nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-				Batches:      h.SubagentBatches,
-				Resolvers:    h.obligationResolvers(),
-				RootScopeID:  rootScopeID,
-				InjectResume: h.turnResumeInjector(),
-				Runnable:     h.supervisionWake.Runnable,
-			}, parentSessionID)
-			return nudged > 0, err
 		},
 		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
 			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePrompt, nil, false)
@@ -960,41 +939,9 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 			prompt, resultsReady := h.localSupervisionResumePrompt(ctx, parentSessionID, resume)
 			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, prompt, resume, resultsReady)
 		},
-		OnAcceptedDeliveryError: func(ctx context.Context, parentSessionID, rootScopeID string, _ *supervision.Digest, _ []supervision.WakePending, resume *supervision.ResumeContext, _ error) error {
-			if resume == nil ||
-				strings.TrimSpace(resume.TurnID) == "" ||
-				strings.TrimSpace(resume.EpisodeID) == "" ||
-				strings.TrimSpace(resume.SettlementIdentity) == "" ||
-				resume.ParkedAt.IsZero() ||
-				resume.Epoch < 0 {
-				return fmt.Errorf("cannot schedule results-consumption repair without complete suspension identity")
-			}
-			turnID := strings.TrimSpace(resume.TurnID)
-			episodeID := strings.TrimSpace(resume.EpisodeID)
-			settlementIdentity := strings.TrimSpace(resume.SettlementIdentity)
-			// The prompt already crossed the actor boundary, so retry the
-			// durable marker inline instead of scheduling a control-plane
-			// wake row. The parent run-end still finalizes results.
-			var retryErr error
-			for attempt := 0; attempt < 3; attempt++ {
-				if retryErr = h.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity); retryErr == nil {
-					return nil
-				}
-				if attempt < 2 {
-					time.Sleep(150 * time.Millisecond)
-				}
-			}
-			return retryErr
-		},
-		DeliverResultsConsumptionRetryIdentity: func(ctx context.Context, parentSessionID, _ string, turnID, episodeID, settlementIdentity string) error {
-			return h.markLocalTurnResultsConsumed(ctx, parentSessionID, turnID, episodeID, settlementIdentity)
-		},
 		// G3：挂起 → 恢复的对外闭环。投递成功后把 §6.8 的 turn.resumed 发到宿主
 		// 事件总线（A+D 契约：落盘 + 回合末尾巴帧），UI/审计据此结束"托管中"表达；
 		// 投递失败不发（wake 仍在 durable 队列里，播报会与事实相反）。
-		Announce: func(_ context.Context, announcement supervision.ResumeAnnouncement) {
-			h.publishLocalTurnResumed(announcement)
-		},
 	}
 	h.bindSupervisionResumeDispatcher()
 	// Recovery runs concurrently during host initialization and may have
@@ -1080,9 +1027,19 @@ func chatHostSessionInteractive(session *ChatSession) bool {
 // fence (chatRuntimeEventBridge.isRunEpochCurrent) as targeting a closed
 // run epoch — observed as a fully blank parent UI for the entire wake turn
 // while the log fills with "render suppressed reason=... closed run epoch".
-func (h *localChatRuntimeHost) beginWakeTurnRun(prompt string) (func(), bool) {
+func (h *localChatRuntimeHost) beginWakeTurnRun(parentSessionID, prompt string) (func(), bool) {
 	if h == nil {
 		return func() {}, false
+	}
+	// The host's BaseSession is the visible TUI session, but supervision can
+	// deliver a wake for another parent actor in the same process. That wake
+	// must not mutate this TUI's composer or dynamic-status clock. Its actor
+	// events remain durable/observable through the target session's channels;
+	// this host simply has no visible surface for that session.
+	targetID := strings.TrimSpace(parentSessionID)
+	baseID := currentRuntimeSessionID(h.BaseSession)
+	if targetID != "" && baseID != "" && targetID != baseID {
+		return func() {}, true
 	}
 	if bridge := ensureChatRuntimeEventBridge(h.BaseSession); bridge != nil {
 		// A wake is an internal delivery attempt, not a second foreground run.
@@ -1134,7 +1091,7 @@ func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentS
 	if strings.TrimSpace(prompt) == "" {
 		prompt = supervision.AutoWakePrompt
 	}
-	endRun, started := h.beginWakeTurnRun(prompt)
+	endRun, started := h.beginWakeTurnRun(parentSessionID, prompt)
 	if !started {
 		releaseTurn()
 		finishRun()

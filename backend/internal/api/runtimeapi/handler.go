@@ -4014,6 +4014,23 @@ func (h *Handler) ArchiveSession(w http.ResponseWriter, r *http.Request) {
 // 激活同时消费持久兜底消息（缺口 1）：daemon 在宿主离线期间落库的提醒此刻
 // 补投到会话（best-effort，失败不阻断激活）。
 func (h *Handler) ActivateSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := chat.NormalizeSessionID(mux.Vars(r)["id"])
+	// Activation is a mutating session write, so it goes through the same
+	// session-scoped lease as chat/backtrack/checkpoint. The lease is held only
+	// for the activation itself; the actor acquires its own long-lived lease.
+	leaseHandle, leaseErr := h.acquireSessionLease(r.Context(), sessionID, sessionActorLeaseOwnerKind, "session-activate")
+	if leaseErr != nil {
+		if h.writeSessionLeaseConflict(w, leaseErr) {
+			return
+		}
+		h.writeError(w, http.StatusInternalServerError, leaseErr)
+		return
+	}
+	if leaseHandle != nil {
+		defer func() {
+			_ = leaseHandle.Release(context.Background())
+		}()
+	}
 	h.changeSessionState(w, r, func(ctx context.Context, sessionID string) error {
 		if err := h.sessionManager.Activate(ctx, sessionID); err != nil {
 			return err

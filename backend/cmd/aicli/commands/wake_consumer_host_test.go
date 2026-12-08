@@ -141,7 +141,7 @@ func newResumeDispatcherTestHost(t *testing.T, name string) (*localChatRuntimeHo
 		deliveries.record(parentSessionID, digest, wakeIDs)
 		return nil
 	}
-	host.supervisionWake.NudgeSettlement = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
+	host.supervisionWake.NudgeParent = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
 		if host.SubagentBatches == nil {
 			return false, nil
 		}

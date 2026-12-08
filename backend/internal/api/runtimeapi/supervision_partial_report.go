@@ -15,34 +15,6 @@ func (h *Handler) turnResumeInjector() supervision.ResumeInjector {
 	return h.injectTurnResume
 }
 
-func (h *Handler) ensureSettlementNudge() {
-	if h == nil || h.supervisionWake == nil || h.supervisionWake.NudgeSettlement != nil {
-		return
-	}
-	consumer := h.supervisionWake
-	consumer.NudgeSettlement = func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
-		batches := h.getSubagentBatchStore()
-		if batches == nil {
-			return false, nil
-		}
-
-		inject := h.turnResumeInjector()
-		if inject == nil && consumer.Deliver != nil {
-			inject = func(callCtx context.Context, delivery supervision.ResumeDelivery) error {
-				return consumer.Deliver(callCtx, delivery.Record.SessionID, rootScopeID, nil, nil)
-			}
-		}
-		nudged, err := supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-			Batches:      batches,
-			Resolvers:    h.obligationResolvers(),
-			RootScopeID:  rootScopeID,
-			InjectResume: inject,
-			Runnable:     consumer.Runnable,
-		}, parentSessionID)
-		return nudged > 0, err
-	}
-}
-
 func (h *Handler) turnResumeRunnable() func(context.Context, string, string, string) bool {
 	if h == nil || h.supervisionWake == nil {
 		return nil

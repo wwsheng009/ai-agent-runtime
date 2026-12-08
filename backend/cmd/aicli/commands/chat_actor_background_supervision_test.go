@@ -11,7 +11,6 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
@@ -127,67 +126,6 @@ func TestLocalBackgroundJobHelpers(t *testing.T) {
 // TestLocalResumeAdmissionWiresRequiredBackgroundJobs pins the CLI host wiring:
 // the admission service must read the same background manager that job_start
 // writes, otherwise a required job can never authorize its parked-turn resume.
-func TestLocalResumeAdmissionWiresRequiredBackgroundJobs(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	ctx := context.Background()
-	sessionID := "sess-cli-required-job"
-
-	batches, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
-		Path: filepath.Join(t.TempDir(), "batches.db"),
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = batches.Close() })
-	host.SubagentBatches = batches
-
-	runtimeStore := runtimechat.NewInMemoryRuntimeStore(8)
-	require.NoError(t, runtimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID:          sessionID,
-		Status:             runtimechat.SessionIdle,
-		TurnPhase:          runtimechat.ParentTurnPhaseParked,
-		SuspendedTurnID:    "turn-required-job",
-		SuspendedEpisodeID: "ep-required-job",
-		UpdatedAt:          time.Now().UTC(),
-	}))
-	host.RuntimeStore = runtimeStore
-
-	manager := background.NewManager(background.Config{
-		StorePath: filepath.Join(t.TempDir(), "background.sqlite"),
-		LogDir:    filepath.Join(t.TempDir(), "logs"),
-	})
-	t.Cleanup(func() { _ = manager.Close() })
-	host.Background = manager
-	job, err := manager.SubmitShell(ctx, sessionID, background.BackgroundTaskArgs{
-		Command: "echo required-admission",
-	})
-	require.NoError(t, err)
-	_, timedOut, err := manager.WaitJob(ctx, job.ID, 10*time.Second)
-	require.NoError(t, err)
-	require.False(t, timedOut)
-
-	require.NoError(t, batches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
-		TurnID:        "turn-required-job",
-		EpisodeID:     "ep-required-job",
-		SessionID:     sessionID,
-		RootScopeID:   sessionID,
-		ObligationIDs: []string{subagentbatch.BackgroundJobObligationID(job.ID)},
-		ParkedAt:      time.Now().UTC(),
-	}))
-
-	admission := host.newLocalResumeAdmission()
-	require.NotNil(t, admission)
-	result, err := admission.Evaluate(ctx, supervision.ResumeAdmissionInput{
-		RootScopeID:        sessionID,
-		ParentSessionID:    sessionID,
-		ParentTurnID:       "turn-required-job",
-		ParentEpisodeID:    "ep-required-job",
-		ObligationID:       job.ID,
-		FinalizationPolicy: string(subagentbatch.FinalizationPolicyRequired),
-		EventKind:          supervision.WakeEventTerminal,
-	})
-	require.NoError(t, err)
-	require.Equal(t, supervision.ResumeSameParkedTurn, result.Decision)
-	require.NotEmpty(t, result.ClaimKey)
-}
 
 // newObservedLocalBackgroundManager 造一个「终态已由 task_output wait 送达」
 // 的 job：CLI 宿主通过 manager.GetJob 读到标记后不再补一次冗余唤醒。
