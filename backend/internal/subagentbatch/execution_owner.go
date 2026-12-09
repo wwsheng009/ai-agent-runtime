@@ -129,7 +129,7 @@ func ExecutionStatusFromRuntimeStatus(status string) ExecutionStatus {
 		return ExecutionPending
 	case "running", "rewinding", "waiting_approval", "waiting_input":
 		return ExecutionRunning
-	case "stopped", "closed":
+	case "stopped", "closed", "canceled", "cancelled":
 		return ExecutionCanceled
 	case "failed":
 		return ExecutionFailed
