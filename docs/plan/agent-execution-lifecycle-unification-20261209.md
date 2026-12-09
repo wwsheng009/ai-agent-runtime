@@ -201,6 +201,7 @@ scheduler/executor/worker unavailable
 - [x] AgentControl 终态不再覆盖 canonical runtime snapshot（CLI/API）；缺少 runtime 状态才允许 identity fallback；
 - [x] agent 列表与注册表对账：runtime 状态为 running/waiting_* 时，容器 `closed` 不得判定为执行终止（CLI 快照与 API SessionBindingLookup 同口径）。
 - [ ] 新增完整 `ExecutionStore` 与规范状态/结果 disposition；（当前阶段只完成 batch alias 与读投影边界，未宣称完成）
+- [x] 新增只读派生 `ExecutionRecord` 契约：`ExecutionRecordFromBatch` / `ExecutionRecordFromView` + `ResultDisposition`；由领域行投影得出、不新增持久化表、无双写；`ExecutionStatusFromObligationState` 与 `ObligationStateFromExecution` 互为逆映射；回归测试 `TestExecutionRecordFromBatchIsDerivedNotDuplicated`、`TestExecutionStatusRoundTripsThroughObligationState`、`TestDispositionNeverHidesTerminalWork`。
 - [x] obligation join 已改为先经 `ExecutionIdentityFromObligation` 解析 kind，再分派到 batch/agent_session/team/job 读取，调用方不再用字符串前缀自行判断 kind；
 - [x] 新增 `TurnSuspension.ExecutionIDsByKind/ExecutionIDsOfKind`；`ObligationBatchIDs` 也改为经同一映射分派，四类 accessor 与 join 共用一套 kind 判定；回归测试 `TestExecutionIDsByKindPartitionsThroughIdentity`。
 - [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；
