@@ -116,12 +116,12 @@ func JoinObligationViews(
 			views = append(views, ObligationView{ID: batchID, Kind: ObligationKindBatch, State: ObligationUnknown})
 			continue
 		}
-		state := BatchStatusObligationState(batch.Status)
+		execution := ExecutionStatusFromBatch(batch.Status)
 		view := ObligationView{
 			ID:         batchID,
 			Kind:       ObligationKindBatch,
-			State:      state,
-			Terminal:   ExecutionTerminal(ExecutionStatusFromBatch(batch.Status)),
+			State:      ObligationStateFromExecution(execution),
+			Terminal:   ExecutionTerminal(execution),
 			ErrorClass: strings.TrimSpace(batch.ErrorClass),
 			Summary:    firstNonEmptyString(batch.ErrorDetail, batch.CancelReason),
 			ResultRef:  batch.ResultSummaryRef,
