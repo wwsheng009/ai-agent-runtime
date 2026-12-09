@@ -56,3 +56,48 @@ func ExecutionTerminal(status ExecutionStatus) bool {
 		return false
 	}
 }
+
+// ExecutionKind identifies which domain owns the persisted record behind an
+// ExecutionID. It documents the one-to-one identity aliasing so no second
+// lifecycle row is created for any kind.
+type ExecutionKind string
+
+const (
+	ExecutionKindBatch         ExecutionKind = "batch"
+	ExecutionKindAgentSession  ExecutionKind = "agent_session"
+	ExecutionKindTeam          ExecutionKind = "team"
+	ExecutionKindBackgroundJob ExecutionKind = "job"
+)
+
+// ExecutionIdentity is the explicit identity contract for one execution.
+// DomainRecordID is always the domain record's own primary key (BatchID for a
+// batch, child SessionID for a lightweight agent, TeamID for a team, JobID for
+// a background job). Kind names the owner so readers never have to guess from
+// string prefixes and never allocate a second lifecycle row.
+type ExecutionIdentity struct {
+	Kind            ExecutionKind `json:"kind"`
+	DomainRecordID  string        `json:"domain_record_id"`
+	RootScopeID     string        `json:"root_scope_id,omitempty"`
+	ParentSessionID string        `json:"parent_session_id,omitempty"`
+	ParentTurnID    string        `json:"parent_turn_id,omitempty"`
+}
+
+// ExecutionIdentityFromObligation maps a turn obligation id to its execution
+// identity without consulting any store. The returned Identity is the single
+// documented correspondence between obligation ids and execution owners.
+func ExecutionIdentityFromObligation(obligationID string) (ExecutionIdentity, bool) {
+	trimmed := strings.TrimSpace(obligationID)
+	if trimmed == "" {
+		return ExecutionIdentity{}, false
+	}
+	switch {
+	case IsAgentSessionObligation(trimmed):
+		return ExecutionIdentity{Kind: ExecutionKindAgentSession, DomainRecordID: AgentSessionIDFromObligation(trimmed)}, true
+	case IsTeamObligation(trimmed):
+		return ExecutionIdentity{Kind: ExecutionKindTeam, DomainRecordID: TeamIDFromObligation(trimmed)}, true
+	case IsBackgroundJobObligation(trimmed):
+		return ExecutionIdentity{Kind: ExecutionKindBackgroundJob, DomainRecordID: BackgroundJobIDFromObligation(trimmed)}, true
+	default:
+		return ExecutionIdentity{Kind: ExecutionKindBatch, DomainRecordID: trimmed}, true
+	}
+}

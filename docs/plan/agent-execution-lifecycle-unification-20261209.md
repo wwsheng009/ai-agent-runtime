@@ -193,7 +193,7 @@ scheduler/executor/worker unavailable
 - [x] UI failed 与 done 分开计数；
 - [x] batch 的 `BatchID` 明确作为 canonical `ExecutionID`，不新增第二行/第二写者；
 - [x] 普通 `subagent_spawn` 的 `AgentRecord.SessionID` 明确作为 canonical `ExecutionID`（CLI/API 输出），不新增生命周期行；
-- [ ] 为 team/job execution 入口建立同一统一 ID 契约。
+- [x] 新增 `ExecutionIdentityFromObligation`：batch/agent_session/team/job 四类 obligation 到 `(Kind, DomainRecordID)` 的唯一映射，不查库、不分配新行。
 
 ### U1：统一执行状态契约
 
