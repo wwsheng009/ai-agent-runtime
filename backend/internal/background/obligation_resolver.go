@@ -95,27 +95,14 @@ func (m *Manager) BackgroundJobObligationView(ctx context.Context, jobID string)
 	return view, true, nil
 }
 
+// backgroundJobObligationState delegates to the shared execution vocabulary so a
+// job status maps identically to batch/agent_session/team statuses.
 func backgroundJobObligationState(status JobStatus) subagentbatch.ObligationState {
-	switch status {
-	case StatusPending:
-		return subagentbatch.ObligationPending
-	case StatusRunning, StatusPaused:
-		return subagentbatch.ObligationRunning
-	case StatusCompleted:
-		return subagentbatch.ObligationSucceeded
-	case StatusFailed:
-		return subagentbatch.ObligationFailed
-	case StatusTimedOut, StatusExpired:
-		return subagentbatch.ObligationTimedOut
-	case StatusCancelled, StatusAbandoned:
-		return subagentbatch.ObligationCanceled
-	case StatusOrphaned:
-		return subagentbatch.ObligationOrphaned
-	case StatusInterrupted:
-		return subagentbatch.ObligationCanceled
-	default:
+	execution := subagentbatch.ExecutionStatusForBackgroundJobStatus(string(status))
+	if execution == "" {
 		return subagentbatch.ObligationUnknown
 	}
+	return subagentbatch.ObligationStateFromExecution(execution)
 }
 
 func backgroundJobUpdatedAt(job *Job) time.Time {

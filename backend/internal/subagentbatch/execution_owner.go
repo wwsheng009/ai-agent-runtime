@@ -95,6 +95,30 @@ func ExecutionStatusForTeamStatus(status string) ExecutionStatus {
 	}
 }
 
+// ExecutionStatusForBackgroundJobStatus is the single mapping from a background
+// job status to the normalized execution vocabulary, so a completed/failed/
+// cancelled job reads the same through every host and through the parent join.
+func ExecutionStatusForBackgroundJobStatus(status string) ExecutionStatus {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending":
+		return ExecutionPending
+	case "running", "paused":
+		return ExecutionRunning
+	case "completed":
+		return ExecutionSucceeded
+	case "failed":
+		return ExecutionFailed
+	case "timed_out", "expired":
+		return ExecutionTimedOut
+	case "cancelled", "canceled", "abandoned", "interrupted":
+		return ExecutionCanceled
+	case "orphaned":
+		return ExecutionOrphaned
+	default:
+		return ""
+	}
+}
+
 // TerminalOwnerForKind is the single mapping from execution kind to terminal
 // owner. A new kind must be added here rather than special-cased by readers.
 func TerminalOwnerForKind(kind ExecutionKind) TerminalOwner {

@@ -222,6 +222,7 @@ scheduler/executor/worker unavailable
 - [x] `JoinObligationViews` 的 batch 分支 `Terminal` 改为 `ExecutionTerminal(ExecutionStatusFromBatch(...))`，不再直接调用 `BatchStatus.Terminal()`；State 与 Terminal 来自同一映射，回归测试 `TestBatchObligationViewTerminalAgreesWithExecutionMapping`。
 - [x] 新增 `ExecutionStatusForAgentSessionEvent` / `ObligationErrorClassForExecution`；CLI 与 API 的 agent_session resolver 均改为 event→execution→obligation 单链映射，删除各自手写 switch；回归测试 `TestExecutionStatusForAgentSessionEventIsSingleMapping`、`TestObligationErrorClassForExecution`。
 - [x] 新增 `ExecutionStatusForTeamStatus`；CLI 与 API 的 `teamObligationState` 均删除手写 switch，改为 team status→execution→obligation 单链映射；回归测试 `TestExecutionStatusForTeamStatusIsSingleMapping`、`TestTeamStatusMapsToObligationStateEndToEnd`。
+- [x] 新增 `ExecutionStatusForBackgroundJobStatus`；background 包的 `backgroundJobObligationState` 改为委派共享映射。至此四类 obligation（batch/agent_session/team/job）状态推导全部同源；回归测试 `TestExecutionStatusForBackgroundJobStatusIsSingleMapping`、`TestAllExecutionKindsShareOneTerminalVerdict`。
 - [ ] agent list 只读 ExecutionStore；
 - [ ] notification 只读投影，不拥有终态。
 
