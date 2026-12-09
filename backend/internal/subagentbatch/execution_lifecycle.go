@@ -28,9 +28,9 @@ func ExecutionIDFromBatch(batch *SubagentBatch) string {
 
 func ExecutionStatusFromBatch(status BatchStatus) ExecutionStatus {
 	switch status {
-	case BatchQueued, BatchParked:
+	case BatchQueued:
 		return ExecutionPending
-	case BatchRunning, BatchPartiallyCompleted:
+	case BatchRunning, BatchParked, BatchPartiallyCompleted:
 		return ExecutionRunning
 	case BatchCompleted:
 		return ExecutionSucceeded
@@ -43,7 +43,7 @@ func ExecutionStatusFromBatch(status BatchStatus) ExecutionStatus {
 	case BatchOrphaned:
 		return ExecutionOrphaned
 	default:
-		return ExecutionPending
+		return ""
 	}
 }
 

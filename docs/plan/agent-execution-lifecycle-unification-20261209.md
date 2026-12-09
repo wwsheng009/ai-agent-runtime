@@ -218,6 +218,7 @@ scheduler/executor/worker unavailable
 - [x] dynamic status 只读当前 parent turn obligations（failed/skipped 不计入 done，已加回归测试）；
 - [x] notification/agent 读投影不再把容器 `closed` 或身份 `closed` 覆盖成执行终态（CLI `localAgentStatusFromRecord`、CLI 快照、API `snapshot`、API `SessionBindingLookup` 四处在场）；
 - [x] 新增 `TerminalOwnerForKind` 单一 owner 映射与 `IsLiveExecutionStatus` / `IsTerminalIdentityStatus` 共享分类；CLI 与 API 均已改为调用同一分类器，不再各自维护状态词表；
+- [x] 新增 `ObligationStateFromExecution` / `ObligationStateFromRawStatus` 作为唯一的状态→父 join 词表转换；`BatchStatusObligationState` 改为其薄别名，batch 与非 batch 状态不再各自映射；回归测试 `TestObligationStateFromExecutionCoversEveryState`、`TestObligationStateFromRawStatusIsTheOnlyRawClassifier`。
 - [ ] agent list 只读 ExecutionStore；
 - [ ] notification 只读投影，不拥有终态。
 

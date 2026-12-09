@@ -54,3 +54,66 @@ func TerminalOwnerForKind(kind ExecutionKind) TerminalOwner {
 		return TerminalOwnerBatch
 	}
 }
+
+// ObligationStateFromExecution maps the normalized execution vocabulary onto
+// the parent-join vocabulary. This is the only place the two spellings meet, so
+// a batch status, a runtime session status and a job status all converge to one
+// parent-facing state without any caller re-deriving it.
+func ObligationStateFromExecution(status ExecutionStatus) ObligationState {
+	switch status {
+	case ExecutionPending:
+		return ObligationPending
+	case ExecutionRunning:
+		return ObligationRunning
+	case ExecutionSucceeded:
+		return ObligationSucceeded
+	case ExecutionFailed:
+		return ObligationFailed
+	case ExecutionCanceled:
+		return ObligationCanceled
+	case ExecutionTimedOut:
+		return ObligationTimedOut
+	case ExecutionOrphaned:
+		return ObligationOrphaned
+	default:
+		return ObligationUnknown
+	}
+}
+
+// ObligationStateFromLiveOrTerminal classifies a raw domain status that may be
+// live, terminal, or unknown. It is used by resolvers that only have a raw
+// status string (runtime session, team, job) so they never hand the parent a
+// hand-rolled guess.
+func ObligationStateFromRawStatus(status string, terminalIsSucceeded bool) ObligationState {
+	lower := strings.ToLower(strings.TrimSpace(status))
+	if IsLiveExecutionStatus(lower) {
+		return ObligationRunning
+	}
+	// Terminal words are checked before the generic terminal guard so a
+	// success word ("completed"/"done") maps to succeeded even when the caller
+	// did not set terminalIsSucceeded.
+	switch lower {
+	case "failed", "failed_with_result", "failure", "error":
+		return ObligationFailed
+	case "canceled", "cancelled", "abandoned":
+		return ObligationCanceled
+	case "stopped", "closed", "skipped":
+		if terminalIsSucceeded {
+			return ObligationSucceeded
+		}
+		return ObligationCanceled
+	case "timed_out", "timeout":
+		return ObligationTimedOut
+	case "orphaned", "stale", "expired", "interrupted":
+		return ObligationOrphaned
+	case "completed", "complete", "succeeded", "success", "done":
+		return ObligationSucceeded
+	}
+	if !IsTerminalIdentityStatus(lower) {
+		return ObligationUnknown
+	}
+	if terminalIsSucceeded {
+		return ObligationSucceeded
+	}
+	return ObligationUnknown
+}

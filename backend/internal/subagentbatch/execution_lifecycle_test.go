@@ -5,7 +5,7 @@ import "testing"
 func TestExecutionStatusFromBatchUsesUnifiedVocabulary(t *testing.T) {
 	cases := map[BatchStatus]ExecutionStatus{
 		BatchQueued: ExecutionPending, BatchRunning: ExecutionRunning,
-		BatchParked: ExecutionPending, BatchPartiallyCompleted: ExecutionRunning,
+		BatchParked: ExecutionRunning, BatchPartiallyCompleted: ExecutionRunning,
 		BatchCompleted: ExecutionSucceeded, BatchFailed: ExecutionFailed,
 		BatchCanceled: ExecutionCanceled, BatchTimedOut: ExecutionTimedOut,
 		BatchOrphaned: ExecutionOrphaned,

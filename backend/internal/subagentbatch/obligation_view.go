@@ -49,26 +49,11 @@ type ObligationView struct {
 	LastProgressAt time.Time
 }
 
-// BatchStatusObligationState is the single batch-status mapping.
+// BatchStatusObligationState is the single batch-status mapping. It is a thin
+// alias over the shared execution vocabulary so batch and non-batch statuses
+// cannot drift apart.
 func BatchStatusObligationState(status BatchStatus) ObligationState {
-	switch status {
-	case BatchQueued:
-		return ObligationPending
-	case BatchRunning, BatchParked, BatchPartiallyCompleted:
-		return ObligationRunning
-	case BatchCompleted:
-		return ObligationSucceeded
-	case BatchFailed:
-		return ObligationFailed
-	case BatchCanceled:
-		return ObligationCanceled
-	case BatchTimedOut:
-		return ObligationTimedOut
-	case BatchOrphaned:
-		return ObligationOrphaned
-	default:
-		return ObligationUnknown
-	}
+	return ObligationStateFromExecution(ExecutionStatusFromBatch(status))
 }
 
 func terminalObligationView(id, kind string, terminal, found bool) ObligationView {
