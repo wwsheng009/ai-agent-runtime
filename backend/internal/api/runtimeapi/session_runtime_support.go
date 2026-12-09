@@ -3680,12 +3680,13 @@ func (c *sessionAgentController) batchTaskSnapshot(ctx context.Context, id strin
 // idle/stopped（wait 的就绪集合据此判定），非终态映射 running（继续等待）。
 // 结果摘要走 Output，失败原因走 Error——与真实子会话快照的读取口径一致。
 func apiBatchTaskStatusResult(childSessionID, batchID string, task subagentbatch.SubagentTaskRecord) *toolbroker.AgentStatusResult {
+	execution := subagentbatch.ExecutionStatusFromTask(task.Status)
 	status := string(chat.SessionRunning)
-	switch task.Status {
-	case subagentbatch.TaskSucceeded:
+	switch execution {
+	case subagentbatch.ExecutionSucceeded:
 		status = string(chat.SessionIdle)
-	case subagentbatch.TaskFailed, subagentbatch.TaskFailedWithResult, subagentbatch.TaskCanceled,
-		subagentbatch.TaskTimedOut, subagentbatch.TaskSkipped:
+	case subagentbatch.ExecutionFailed, subagentbatch.ExecutionCanceled,
+		subagentbatch.ExecutionTimedOut, subagentbatch.ExecutionOrphaned:
 		status = string(chat.SessionStopped)
 	}
 	result := &toolbroker.AgentStatusResult{
@@ -3693,6 +3694,7 @@ func apiBatchTaskStatusResult(childSessionID, batchID string, task subagentbatch
 		SessionID:         childSessionID,
 		ExecutionID:       childSessionID,
 		Status:            status,
+		ExecutionStatus:   string(execution),
 		Exists:            true,
 		AgentType:         "subagent",
 		TaskType:          strings.TrimSpace(task.TaskType),
