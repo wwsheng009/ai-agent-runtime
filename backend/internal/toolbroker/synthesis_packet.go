@@ -2,6 +2,8 @@ package toolbroker
 
 import (
 	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 const (
@@ -147,15 +149,35 @@ func isLegacyChildFinalizationAction(action string) bool {
 	}
 }
 
+// synthesisStatusClass maps a child status onto the packet's coarse buckets
+// through the shared execution vocabulary, so the wait/synthesis packet cannot
+// classify a status differently from the parent join or the UI projection.
+//
+// One deliberate exception stays visible here: "skipped" means the child never
+// ran (dependency failed), which this packet has always reported under canceled.
 func synthesisStatusClass(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "completed", "complete", "succeeded", "success", "idle":
-		return "completed"
-	case "failed", "failed_with_result", "failure", "error":
-		return "failed"
-	case "canceled", "cancelled", "stopped", "closed", "skipped":
+	lower := strings.ToLower(strings.TrimSpace(status))
+	// Two legacy spellings stay explicit before the vocabulary lookup: a task
+	// that never ran ("skipped") and a failure that still produced a result. Both
+	// predate the shared vocabulary and are task-only states.
+	switch lower {
+	case "skipped":
 		return "canceled"
-	case "timed_out", "timeout":
+	case "failed_with_result":
+		return "failed"
+	}
+	execution := subagentbatch.ExecutionStatusFromRuntimeStatus(status)
+	if execution == "" {
+		execution = subagentbatch.ExecutionStatusFromBatch(subagentbatch.BatchStatus(lower))
+	}
+	switch execution {
+	case subagentbatch.ExecutionSucceeded:
+		return "completed"
+	case subagentbatch.ExecutionFailed:
+		return "failed"
+	case subagentbatch.ExecutionCanceled, subagentbatch.ExecutionOrphaned:
+		return "canceled"
+	case subagentbatch.ExecutionTimedOut:
 		return "timed_out"
 	default:
 		return "pending"
