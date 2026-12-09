@@ -2078,7 +2078,12 @@ func (r *localActorRegistry) localAgentStatusFromRecord(ctx context.Context, rec
 
 func agentStatusNeedsIdentityFallback(result toolbroker.AgentStatusResult) bool {
 	status := strings.ToLower(strings.TrimSpace(result.Status))
-	return status == "" || status == "missing" || status == "unknown"
+	if status == "" || status == "missing" || status == "unknown" {
+		return true
+	}
+	// A canonical live execution status must never be replaced by terminal
+	// identity metadata (single owner: execution lifecycle, not AgentControl).
+	return !subagentbatch.IsLiveExecutionStatus(result.Status)
 }
 
 func (r *localActorRegistry) materializeLocalAgentRegistry(ctx context.Context) error {

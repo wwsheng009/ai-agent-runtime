@@ -362,13 +362,9 @@ func (h *Handler) agentRegistrySessionBindingLookup() agentcontrol.SessionBindin
 
 // agentRuntimeStatusLive reports whether a runtime status still represents an
 // executing child. Such a status wins over a stale container closed flag.
+// Delegates to the shared lifecycle classifier so every host agrees.
 func agentRuntimeStatusLive(status chat.SessionStatus) bool {
-	switch status {
-	case chat.SessionRunning, chat.SessionRewinding, chat.SessionWaitingApproval, chat.SessionWaitingInput:
-		return true
-	default:
-		return false
-	}
+	return subagentbatch.IsLiveExecutionStatus(string(status))
 }
 
 // agentRegistryCanResolveSessionBindings reports whether the host can turn a
