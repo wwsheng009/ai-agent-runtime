@@ -74,21 +74,14 @@ func (r apiAgentSessionObligationResolver) AgentSessionObligationView(ctx contex
 	view.LastProgressAt = latest.CreatedAt
 	view.ResultRef = latest.DiagnosticRef
 	view.Summary = strings.TrimSpace(latest.Reason)
-	switch strings.TrimSpace(latest.EventType) {
-	case "agent_completed":
-		view.State = subagentbatch.ObligationSucceeded
-		view.Terminal = true
-	case "agent_failed":
-		view.State = subagentbatch.ObligationFailed
-		view.Terminal = true
-		view.ErrorClass = "agent_failed"
-	case "agent_interrupted":
-		view.State = subagentbatch.ObligationCanceled
-		view.Terminal = true
-		view.ErrorClass = "agent_interrupted"
-	default:
-		view.State = subagentbatch.ObligationRunning
+	// Single mapping: event type -> execution status -> obligation state.
+	execution := subagentbatch.ExecutionStatusForAgentSessionEvent(latest.EventType)
+	if execution == "" {
+		execution = subagentbatch.ExecutionRunning
 	}
+	view.State = subagentbatch.ObligationStateFromExecution(execution)
+	view.Terminal = subagentbatch.ExecutionTerminal(execution)
+	view.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)
 	return view, true, nil
 }
 func apiAgentSessionCompletionLifecycleEvent(eventType string) bool {

@@ -83,18 +83,17 @@ func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx cont
 			view.LastProgressAt = latest.CreatedAt
 			view.ResultRef = latest.DiagnosticRef
 			view.Summary = strings.TrimSpace(latest.Reason)
+			// Single mapping: event type -> execution status -> obligation state.
+			// Only a terminated supervision row may claim a terminal execution;
+			// a running marker keeps the obligation running.
 			if latest.SupervisionState == supervision.SupervisionTerminated {
-				switch strings.TrimSpace(latest.EventType) {
-				case "agent_failed":
-					view.State = subagentbatch.ObligationFailed
-					view.ErrorClass = "agent_failed"
-				case "agent_interrupted":
-					view.State = subagentbatch.ObligationCanceled
-					view.ErrorClass = "agent_interrupted"
-				default:
-					view.State = subagentbatch.ObligationSucceeded
+				execution := subagentbatch.ExecutionStatusForAgentSessionEvent(latest.EventType)
+				if execution == "" {
+					execution = subagentbatch.ExecutionSucceeded
 				}
-				view.Terminal = true
+				view.State = subagentbatch.ObligationStateFromExecution(execution)
+				view.Terminal = subagentbatch.ExecutionTerminal(execution)
+				view.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)
 			}
 			return view, true, nil
 		}

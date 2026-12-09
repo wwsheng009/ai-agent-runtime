@@ -40,6 +40,43 @@ const (
 	TerminalOwnerBackgroundJob TerminalOwner = "background_jobs"
 )
 
+// ExecutionStatusForAgentSessionEvent maps one agent-session lifecycle event
+// type to the normalized execution status. It is the single mapping shared by
+// host resolvers so a completed child cannot be reported as running on one host
+// and succeeded on another.
+func ExecutionStatusForAgentSessionEvent(eventType string) ExecutionStatus {
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "agent_completed":
+		return ExecutionSucceeded
+	case "agent_failed":
+		return ExecutionFailed
+	case "agent_interrupted":
+		return ExecutionCanceled
+	case "agent_running":
+		return ExecutionRunning
+	default:
+		return ""
+	}
+}
+
+// ObligationErrorClassForExecution is the single error-class mapping used when a
+// resolver projects a non-succeeded terminal execution.
+func ObligationErrorClassForExecution(status ExecutionStatus, kind ExecutionKind) string {
+	switch status {
+	case ExecutionFailed:
+		if kind == ExecutionKindAgentSession {
+			return "agent_failed"
+		}
+		return "failed"
+	case ExecutionCanceled:
+		if kind == ExecutionKindAgentSession {
+			return "agent_interrupted"
+		}
+		return "canceled"
+	}
+	return ""
+}
+
 // TerminalOwnerForKind is the single mapping from execution kind to terminal
 // owner. A new kind must be added here rather than special-cased by readers.
 func TerminalOwnerForKind(kind ExecutionKind) TerminalOwner {
