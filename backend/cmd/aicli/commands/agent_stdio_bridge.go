@@ -12,6 +12,7 @@ import (
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -485,11 +486,7 @@ func acpSubagentEventSucceeded(event runtimeevents.Event) bool {
 	if success, ok := event.Payload["success"].(bool); ok {
 		return success
 	}
-	switch strings.ToLower(payloadStringValue(event.Payload["status"])) {
-	case "failed", "error", "interrupted", "stopped", "cancelled", "canceled":
-		return false
-	}
-	return true
+	return subagentbatch.ClassifyChildCompletion(payloadStringValue(event.Payload["status"])) == subagentbatch.ChildCompletionSucceeded
 }
 
 // acpReasoningDeltaText extracts the streamable reasoning text of a runtime
