@@ -234,6 +234,9 @@ func (t TaskSpec) Epoch() string {
 // --- Batch record ---
 
 // SubagentBatch is the durable batch record (plan §4.3 SubagentBatch).
+// BatchID is also the canonical ExecutionID for this batch. This is an alias,
+// not a second persisted identity: all lifecycle transitions remain single-row
+// updates on this record.
 type SubagentBatch struct {
 	BatchID          string        `json:"batch_id,omitempty"`
 	RootScopeID      string        `json:"root_scope_id,omitempty"`
@@ -275,6 +278,11 @@ type SubagentBatch struct {
 
 	Version int64 `json:"version,omitempty"`
 }
+
+// ExecutionID returns the one canonical execution identity for this batch.
+// It intentionally aliases BatchID so introducing the unified execution
+// contract does not create a second row, key, or writer.
+func (b SubagentBatch) ExecutionID() string { return strings.TrimSpace(b.BatchID) }
 
 // NewID returns a durable batch id derived from a random nonce.
 func NewID(prefix string) string {

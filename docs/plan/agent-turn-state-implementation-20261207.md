@@ -7,6 +7,7 @@
 - 验收：净删除 ≥ 3000 行、表数 −4、恢复路径不再引用 wake 表
 - 前置决策：**单写者成立**（同一 session 同一时刻只有一个进程写）
 - 实施完成记录（2026-12-07）：S0/S1/S2/S2.5/S3/S4/S5/S6 已落地；实际迁移为 subagentbatch **v12 加 status/lease 列**、**v13 重建 `turn_suspensions` 删旧列**，supervision **v15 删 wake 三表**；恢复入口收敛为 `TurnResumeService.Nudge/NudgeSession/Sweep/RecoverExpired/Complete`。
+- **范围修正（2026-12-09）**：上述完成只代表父 turn 恢复状态机完成，不代表完整子执行生命周期已统一。scheduler unavailable、child failed/canceled、agent list 与当前 turn 关联、ExecutionID 唯一状态源等后续实施以 [agent-execution-lifecycle-unification-20261209.md](agent-execution-lifecycle-unification-20261209.md) 为准；在 U0–U4 完成前，不得宣称父子生命周期架构全部完成。
 
 ---
 

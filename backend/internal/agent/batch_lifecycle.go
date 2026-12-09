@@ -12,6 +12,10 @@ import (
 // supervision: hosts can translate this record into their own durable
 // lifecycle/notification protocol.
 type BatchTerminalLifecycle struct {
+	// ExecutionID is the canonical lifecycle identity. For batch executions it
+	// aliases BatchID; keeping both fields in the in-process contract makes the
+	// parent/child relation explicit without adding a second durable identity.
+	ExecutionID      string
 	BatchID          string
 	RootScopeID      string
 	ParentSessionID  string
@@ -39,6 +43,10 @@ type BatchLifecycleProjector func(context.Context, BatchTerminalLifecycle) error
 
 func (e BatchTerminalLifecycle) normalized() BatchTerminalLifecycle {
 	e.BatchID = strings.TrimSpace(e.BatchID)
+	e.ExecutionID = strings.TrimSpace(e.ExecutionID)
+	if e.ExecutionID == "" {
+		e.ExecutionID = e.BatchID
+	}
 	e.RootScopeID = strings.TrimSpace(e.RootScopeID)
 	e.ParentSessionID = strings.TrimSpace(e.ParentSessionID)
 	if e.RootScopeID == "" {

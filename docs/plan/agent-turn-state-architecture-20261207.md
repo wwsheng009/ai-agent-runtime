@@ -4,6 +4,7 @@
 - 日期：2026-12-07
 - 范围：父 turn 挂起、子 agent 终态、恢复投递、结果消费、崩溃恢复
 - 非范围：子 agent 内部 ReAct 循环、provider 路由、UI 通知样式
+- **后续统一补充**：完整子执行生命周期、ExecutionID 父子关联、scheduler unavailable、取消/失败/超时收敛见 [agent-execution-lifecycle-unification-20261209.md](agent-execution-lifecycle-unification-20261209.md)。原文中“子任务/子 agent 状态不收敛”仅适用于恢复状态第一阶段，不再视为最终架构。
 
 ---
 

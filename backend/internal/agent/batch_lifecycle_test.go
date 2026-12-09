@@ -47,7 +47,7 @@ func TestSubagentBatchCoordinatorLifecycleProjectionIsBestEffort(t *testing.T) {
 	}
 	select {
 	case event := <-projected:
-		if event.BatchID != batch.BatchID || event.Status != subagentbatch.BatchCompleted {
+		if event.ExecutionID != batch.ExecutionID() || event.BatchID != batch.BatchID || event.Status != subagentbatch.BatchCompleted {
 			t.Fatalf("projected event = %+v", event)
 		}
 	case <-time.After(5 * time.Second):

@@ -2058,7 +2058,12 @@ func (r *localActorRegistry) localAgentStatusFromRecord(ctx context.Context, rec
 	result.TeamID = firstNonEmptyChatValue(strings.TrimSpace(result.TeamID), record.TeamID)
 	result.TeammateID = firstNonEmptyChatValue(strings.TrimSpace(result.TeammateID), record.TeammateID)
 	toolbroker.ApplySpawnAgentRouteStatusRecord(result, record)
-	if record.Closed() {
+	// AgentControl is identity/routing metadata, not an execution-state writer.
+	// A terminal registry row must never overwrite a live canonical runtime
+	// snapshot; stale close/reclaim records were previously rendered as a closed
+	// child while its actor was still running. Only fall back to the registry
+	// status when no canonical runtime status exists at all.
+	if record.Closed() && agentStatusNeedsIdentityFallback(*result) {
 		result.Status = strings.TrimSpace(record.Status)
 		if result.Status == "" {
 			result.Status = string(runtimechat.SessionStopped)
@@ -2068,6 +2073,11 @@ func (r *localActorRegistry) localAgentStatusFromRecord(ctx context.Context, rec
 		}
 	}
 	return *result, nil
+}
+
+func agentStatusNeedsIdentityFallback(result toolbroker.AgentStatusResult) bool {
+	status := strings.ToLower(strings.TrimSpace(result.Status))
+	return status == "" || status == "missing" || status == "unknown"
 }
 
 func (r *localActorRegistry) materializeLocalAgentRegistry(ctx context.Context) error {

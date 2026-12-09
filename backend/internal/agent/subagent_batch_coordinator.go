@@ -3268,6 +3268,7 @@ func (c *SubagentBatchCoordinator) projectTerminalLifecycle(ctx context.Context,
 		errorDetail = strings.Join(resolved.CriticalErrors, "; ")
 	}
 	return projector(projectionCtx, BatchTerminalLifecycle{
+		ExecutionID:      batch.ExecutionID(),
 		BatchID:          batch.BatchID,
 		RootScopeID:      batch.RootScopeID,
 		ParentSessionID:  batch.ParentSessionID,

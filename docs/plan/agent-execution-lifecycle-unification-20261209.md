@@ -1,0 +1,232 @@
+# 父子 Agent 执行生命周期统一架构与实施补充
+
+- 日期：2026-12-09
+- 状态：实施中
+- 关联设计：[agent-turn-state-architecture-20261207.md](agent-turn-state-architecture-20261207.md)
+- 关联实施：[agent-turn-state-implementation-20261207.md](agent-turn-state-implementation-20261207.md)
+
+## 1. 本次补充解决的问题
+
+原简化方案已经把**父 turn 的恢复状态**收敛到 `turn_suspensions`，但没有收敛完整的**子执行生命周期**。因此同一用户动作可能同时出现在：
+
+- `turn_suspensions`：父 turn 是否等待 obligation；
+- `subagent_batches/subagent_tasks`：批次和任务事实；
+- agent session / agent-control：子会话的运行记录；
+- `supervision_lifecycle_notifications`：终态通知和用户操作状态；
+- broker/background job：外部执行句柄；
+- UI agent list / dynamic status：多个投影缓存。
+
+这些对象有不同的状态词（`closed/stopped/done/terminated/failed`），且 UI 曾把“terminal 总数”显示成“done”。这不是单纯的渲染问题：父 turn 可能已经 parked，而子任务后来才终态；或者子调度器未初始化，批次先 queued 后失败。
+
+本补充的目标不是再增加同步表，而是删除状态重叠：
+
+> 一次执行只有一个 `ExecutionRecord` 权威状态；父 turn 只保存一个 `obligation_id` 引用；其它列表、通知、动态状态全部是只读投影。
+
+## 2. 唯一领域对象
+
+### 2.1 ExecutionRecord
+
+`ExecutionRecord` 是所有异步父子执行的唯一生命周期事实。它可以由 batch、轻量 agent、team 或 background job 创建，但生命周期字段统一：
+
+```go
+type ExecutionRecord struct {
+    ExecutionID       string
+    RootScopeID       string
+    ParentSessionID   string
+    ParentTurnID      string
+    ParentEpisodeID   string
+    ParentToolCallID  string
+    Kind              ExecutionKind // batch/task/agent_session/team/job
+    Status            ExecutionStatus
+    ResultDisposition ResultDisposition
+    ErrorClass        string
+    Summary           string
+    ResultRef         string
+    CreatedAt         time.Time
+    StartedAt         *time.Time
+    FinishedAt        *time.Time
+    Version           int64
+}
+```
+
+规范状态只有：
+
+```text
+pending -> running -> succeeded
+                    -> failed
+                    -> canceled
+                    -> timed_out
+                    -> orphaned
+```
+
+`closed`、`stopped`、`done`、`terminated` 不再作为领域状态；它们只能在旧导入/显示层被转换，不能写入新状态机。
+
+### 2.2 两层关系，不再双写
+
+- `ExecutionRecord`：唯一写入执行状态的对象；子执行器只能 CAS 更新它。
+- `turn_suspensions`：只保存父 turn 的 `obligation_ids`、恢复状态、结果消费状态；不得复制子执行状态、错误、成功计数。
+- batch/task/session/team/job 原领域表：保留领域特有字段（任务 spec、会话上下文、team plan、job command），但不得再独立写第二套生命周期终态；它们只能通过 `ExecutionID` 关联并作为领域详情读取。
+- notification、agent list、dynamic status：只读 `ExecutionRecord` 投影，不能反向驱动状态。
+
+### 2.3 普通 `subagent_spawn` 的异步语义
+
+普通 `subagent_spawn` 与 `subagent_spawn_batch` 都是异步执行。父工具调用返回 handle 后，子 actor 可以先进入 terminal；这不代表父 turn 已结束，也不代表父 turn 必须立即新开一个 turn。父 turn 是否继续只由自己的 `turn_suspensions` 和当前 tool/turn 状态决定。
+
+因此 UI 必须同时展示两个维度：
+
+```text
+parent turn: running | parked | done
+child execution: pending | running | succeeded | failed | ...
+```
+
+`child succeeded` 与 `parent turn running` 同时出现是合法的异步中间态；不合法的是 child 仍 running 却被 AgentControl 的 stale `closed` 覆盖，或 child failed 被显示成 done。
+
+### 2.4 唯一写者
+
+每个 `ExecutionID` 只有 `ExecutionStore.Transition` 能改变 `Status/ResultDisposition/Error/Summary/FinishedAt`：
+
+```go
+Transition(ctx, executionID, expectedVersion, TransitionRequest) (ExecutionRecord, error)
+```
+
+创建、启动、终态、取消、超时、孤儿化都走同一 CAS API。禁止：
+
+- batch 自己写终态 + notification 再写终态；
+- agent session 自己写 `closed`，supervision 再推导 `terminated`；
+- UI/notification ack 修改执行状态；
+- parent turn 复制失败/成功字段。
+
+## 3. 父 turn 关系与恢复
+
+父 turn 只保存：
+
+```text
+obligation_ids = [execution_id, ...]
+```
+
+`ObligationViewResolver` 只读 `ExecutionStore`：
+
+```text
+pending/running -> parent remains parked
+succeeded/failed/canceled/timed_out/orphaned + result_disposition=available
+    -> parent is eligible for resume
+```
+
+失败也是可恢复终态。失败不等于成功，但必须允许父 agent 被唤醒，让它选择重试、降级或结束。只有 `result_disposition=unavailable` 才能阻塞父 turn，并必须产生显式 unresolved reason。
+
+恢复唯一时序：
+
+```text
+create ExecutionRecord
+  -> return execution_id
+  -> parent parks with execution_id
+  -> child CAS transitions ExecutionRecord to terminal
+  -> ExecutionStore emits in-process terminal callback (no durable wake queue)
+  -> TurnResumeService.Nudge(parent turn)
+  -> parent receives normalized ObligationView
+  -> parent marks results_consumed
+  -> TurnResumeService.Complete
+```
+
+若父 turn 被取消：
+
+```text
+parent cancel
+  -> CAS transition all owned nonterminal ExecutionRecord to canceled
+  -> mark parent suspension done/abandoned in one TurnResumeService transition
+```
+
+不得只取消父 turn 而留下孤儿 child execution。
+
+## 4. UI 规则
+
+### 4.1 Agent 列表
+
+只显示当前 `root_scope_id` 下、当前 parent turn/episode 关联的 ExecutionRecord。历史 closed/stopped 记录必须标记为 historical，不得混入当前 Waiting 列表。
+
+### 4.2 动态状态
+
+只显示规范状态：
+
+```text
+1 running · 1 succeeded · 2 failed
+```
+
+禁止把 `failed/canceled/timed_out/orphaned` 累加到 `done`。
+
+### 4.3 显示状态不是控制状态
+
+UI 不得通过“列表空了/显示 closed”触发 parent resume；只有 ExecutionStore terminal callback + TurnResumeService 才能触发恢复。
+
+## 5. 强制准入与错误闭环
+
+异步执行入口必须在持久化前验证执行内核：
+
+```text
+scheduler/executor/worker unavailable
+  -> return scheduler_unavailable
+  -> no ExecutionRecord
+  -> no batch/task row
+  -> no parent park
+```
+
+禁止 `queued -> immediate failed` 作为“执行能力检查”路径。
+
+## 6. 删除目标
+
+本补充实施完成后，以下不再是生命周期状态源：
+
+- agent-control 的 `closed` 字段（保留领域关闭原因，但由 ExecutionRecord 映射）；
+- supervision notification 的 `SupervisionState` 终态（保留通知内容，不再拥有执行状态）；
+- batch/task 自己的独立 terminal 判断；
+- broker job 的 `stopped/done` 到父 turn 的隐式映射；
+- UI agent list 的历史状态计数。
+
+保留这些表作为领域详情或审计数据，但只能通过 `ExecutionID` 读取，不能双写为第二生命周期。
+
+## 7. 分阶段实施
+
+### U0：冻结边界
+
+- [x] 明确 `turn_suspensions` 只负责父 turn 恢复；
+- [x] 异步 batch 在 scheduler 缺失时不创建 queued 记录；
+- [x] UI failed 与 done 分开计数；
+- [x] batch 的 `BatchID` 明确作为 canonical `ExecutionID`，不新增第二行/第二写者；
+- [ ] 为 agent session/team/job execution 入口建立同一统一 ID 契约。
+
+### U1：统一执行状态契约
+
+- [x] batch 的 `BatchID` 明确作为 canonical `ExecutionID`，新增规范 `ExecutionStatus` 映射，不新增第二持久化行；
+- [x] AgentControl 终态不再覆盖 canonical runtime snapshot；缺少 runtime 状态才允许 identity fallback；
+- [ ] 新增完整 `ExecutionStore` 与规范状态/结果 disposition；（当前阶段只完成 batch alias 与读投影边界，未宣称完成）
+- [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；
+- [ ] 删除调用方对 `closed/stopped/done/terminated` 的直接判断。
+
+### U2：统一父子关联
+
+- [ ] 所有 spawn/batch/team/job 创建必须写 `ParentTurnID + ParentEpisodeID + RootScopeID`；
+- [ ] parent cancel 统一取消所有 owned execution；
+- [ ] terminal callback 只从 `ExecutionStore` 发出。
+
+### U3：统一投影
+
+- [ ] agent list 只读 ExecutionStore；
+- [ ] dynamic status 只读当前 parent turn obligations；
+- [ ] notification 只读投影，不拥有终态。
+
+### U4：删除重叠状态
+
+- [ ] 删除或降级旧终态字段的写者；
+- [ ] 删除 parent/child fallback 读取；
+- [ ] 删除兼容分支和双写路径；
+- [ ] 增加跨重启、取消、失败、超时、scheduler unavailable 的端到端测试。
+
+## 8. 验收标准
+
+1. scheduler unavailable 时不存在 queued execution，也不存在 parked parent。
+2. child failed 时父 turn 收到 `failed + result_disposition=available`，可以恢复；不会永久 parked。
+3. child canceled/timed_out/orphaned 与 succeeded 在 UI 中分别显示。
+4. agent list、notification、dynamic status 对同一个 `ExecutionID` 显示同一个规范状态。
+5. parent cancel 后不存在该 parent episode 的 nonterminal owned execution。
+6. 重启后只从 `ExecutionStore + turn_suspensions` 恢复，不读取 UI/notification 推断状态。
+7. 代码中不存在第二个 execution terminal writer，不增加兼容双写。
