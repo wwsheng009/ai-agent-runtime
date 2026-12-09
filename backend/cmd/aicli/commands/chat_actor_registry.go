@@ -4800,9 +4800,10 @@ func (r *localActorRegistry) Resume(ctx context.Context, sessionID string) (*too
 
 func (r *localActorRegistry) agentSnapshot(ctx context.Context, sessionID string) (*toolbroker.AgentStatusResult, error) {
 	result := &toolbroker.AgentStatusResult{
-		ID:        sessionID,
-		SessionID: sessionID,
-		Status:    "missing",
+		ID:          sessionID,
+		SessionID:   sessionID,
+		ExecutionID: sessionID,
+		Status:      "missing",
 	}
 	if r == nil || r.Host == nil || r.Host.SessionStore == nil {
 		return result, nil

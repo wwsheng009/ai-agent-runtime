@@ -3866,9 +3866,10 @@ func (c *sessionAgentController) Resume(ctx context.Context, sessionID string) (
 
 func (c *sessionAgentController) snapshot(ctx context.Context, sessionID string) (*toolbroker.AgentStatusResult, error) {
 	result := &toolbroker.AgentStatusResult{
-		ID:        sessionID,
-		SessionID: sessionID,
-		Status:    "missing",
+		ID:          sessionID,
+		SessionID:   sessionID,
+		ExecutionID: sessionID,
+		Status:      "missing",
 	}
 	if c == nil || c.handler == nil || c.handler.sessionManager == nil {
 		return result, nil
