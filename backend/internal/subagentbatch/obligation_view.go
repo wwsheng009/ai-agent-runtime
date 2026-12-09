@@ -56,14 +56,20 @@ func BatchStatusObligationState(status BatchStatus) ObligationState {
 	return ObligationStateFromExecution(ExecutionStatusFromBatch(status))
 }
 
+// terminalObligationView is the legacy terminal-only projection kept for
+// resolvers that cannot report a specific state. Terminal=true means the child
+// finished successfully in this protocol; a resolver with real state must use a
+// detail view instead.
 func terminalObligationView(id, kind string, terminal, found bool) ObligationView {
 	if !found {
 		return ObligationView{ID: id, Kind: kind, State: ObligationUnknown}
 	}
 	if terminal {
-		return ObligationView{ID: id, Kind: kind, State: ObligationSucceeded, Terminal: true}
+		execution := ExecutionSucceeded
+		return ObligationView{ID: id, Kind: kind, State: ObligationStateFromExecution(execution), Terminal: ExecutionTerminal(execution)}
 	}
-	return ObligationView{ID: id, Kind: kind, State: ObligationRunning}
+	execution := ExecutionRunning
+	return ObligationView{ID: id, Kind: kind, State: ObligationStateFromExecution(execution), Terminal: ExecutionTerminal(execution)}
 }
 
 // JoinObligationViews reads every obligation kind once and returns the only
@@ -268,12 +274,11 @@ func firstNonEmptyString(values ...string) string {
 
 // normalizeObligationView keeps Terminal consistent with State and fills the
 // identity fields a detail resolver may omit.
+// normalizeObligationView makes Terminal authoritative from State using the
+// shared execution vocabulary, so a detail resolver's own Terminal flag can
+// never disagree with its State.
 func normalizeObligationView(view ObligationView) ObligationView {
-	switch view.State {
-	case ObligationSucceeded, ObligationFailed, ObligationCanceled, ObligationTimedOut, ObligationOrphaned:
-		view.Terminal = true
-	case ObligationPending, ObligationRunning, ObligationUnknown:
-		view.Terminal = false
-	}
+	execution := ExecutionStatusFromObligationState(view.State)
+	view.Terminal = ExecutionTerminal(execution)
 	return view
 }
