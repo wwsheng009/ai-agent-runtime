@@ -236,6 +236,7 @@ scheduler/executor/worker unavailable
 - [ ] notification 只读投影，不拥有终态。
 
 ### U4：删除重叠状态
+- [x] 新增 `TestLegacyLifecycleTablesNeverRecreated`：新库迁移后 `parked_turn_states`/`supervision_wake_*` 四张退役表必须不存在，防止以兼容镜像名义把旧表加回来。
 
 - [ ] 删除或降级旧终态字段的写者；
 - [ ] 删除 parent/child fallback 读取；
