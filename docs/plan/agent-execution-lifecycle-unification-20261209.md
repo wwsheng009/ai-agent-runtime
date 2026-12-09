@@ -204,6 +204,7 @@ scheduler/executor/worker unavailable
 - [x] 新增只读派生 `ExecutionRecord` 契约：`ExecutionRecordFromBatch` / `ExecutionRecordFromView` + `ResultDisposition`；由领域行投影得出、不新增持久化表、无双写；`ExecutionStatusFromObligationState` 与 `ObligationStateFromExecution` 互为逆映射；回归测试 `TestExecutionRecordFromBatchIsDerivedNotDuplicated`、`TestExecutionStatusRoundTripsThroughObligationState`、`TestDispositionNeverHidesTerminalWork`。
 - [x] `normalizeObligationView` 与 `terminalObligationView` 的 `Terminal` 改为由 `ExecutionTerminal(ExecutionStatusFromObligationState(state))` 推导，detail resolver 无法返回 State/Terminal 矛盾的视图；回归测试 `TestNormalizeObligationViewDerivesTerminalFromState`。
 - [x] 新增 `ExecutionRecordReader` 读契约（`LoadExecution` / `ListExecutionsForParent`）与 `BatchExecutionReader` 适配器、`ExecutionRecordsFromViews` 桥接；仍只读领域行、无第二张表；回归测试 `TestBatchExecutionReaderExposesOneRecordPerBatch`、`TestExecutionRecordsFromViewsPreservesParentLink`。
+- [x] `/agents` picker 行（`chatAgentPickerStatusFromRecord`）补齐 `ExecutionID`，与其余子代理视图口径一致；回归测试 `TestChatAgentPickerStatusCarriesExecutionID`、`TestChatAgentBatchItemExecutionIdMatchesChild`。
 - [x] obligation join 已改为先经 `ExecutionIdentityFromObligation` 解析 kind，再分派到 batch/agent_session/team/job 读取，调用方不再用字符串前缀自行判断 kind；
 - [x] 新增 `TurnSuspension.ExecutionIDsByKind/ExecutionIDsOfKind`；`ObligationBatchIDs` 也改为经同一映射分派，四类 accessor 与 join 共用一套 kind 判定；回归测试 `TestExecutionIDsByKindPartitionsThroughIdentity`。
 - [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；
