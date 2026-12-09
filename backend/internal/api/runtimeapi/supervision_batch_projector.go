@@ -53,25 +53,27 @@ func (h *Handler) apiBatchLifecycleProjector() agent.BatchLifecycleProjector {
 		recommended := string(supervision.ActionInspect)
 		reason := fmt.Sprintf("subagent batch %s finished with status %s (%d/%d completed)",
 			batchID, terminal.Status, terminal.CompletedCount, terminal.TaskCount)
-		switch terminal.Status {
-		case subagentbatch.BatchFailed:
+		// The terminal disposition is derived from the one shared execution
+		// vocabulary, never from status-string equality at this call site.
+		switch subagentbatch.ExecutionStatusFromBatch(terminal.Status) {
+		case subagentbatch.ExecutionFailed:
 			// 与 CLI 宿主同语义（2026-09-26 真机）：终态失败不是 blocked
 			// （blocked = 等外部裁决），用 terminated；critical + unresolved
 			// 保证失败仍进入父代理的必读清单。
 			severity = supervision.SeverityCritical
 			supervisionState = supervision.SupervisionTerminated
 			resolution = supervision.ResolutionUnresolved
-		case subagentbatch.BatchTimedOut:
+		case subagentbatch.ExecutionTimedOut:
 			severity = supervision.SeverityCritical
 			supervisionState = supervision.SupervisionTimedOut
 			resolution = supervision.ResolutionUnresolved
 			recommended = string(supervision.ActionCancel)
-		case subagentbatch.BatchOrphaned:
+		case subagentbatch.ExecutionOrphaned:
 			severity = supervision.SeverityCritical
 			supervisionState = supervision.SupervisionOrphaned
 			resolution = supervision.ResolutionUnresolved
 			recommended = string(supervision.ActionCancel)
-		case subagentbatch.BatchCanceled:
+		case subagentbatch.ExecutionCanceled:
 			severity = supervision.SeverityWarning
 		default:
 			// P1-C：干净完成的 batch 推荐"收敛"（模型用 subagent_close 关闭已结束

@@ -623,8 +623,8 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 		recommended := string(supervision.ActionInspect)
 		convergeHint := ""
 		reason := fmt.Sprintf("subagent batch %s finished with status %s (%d/%d completed)", terminal.BatchID, terminal.Status, terminal.CompletedCount, terminal.TaskCount)
-		switch terminal.Status {
-		case subagentbatch.BatchFailed:
+		switch subagentbatch.ExecutionStatusFromBatch(terminal.Status) {
+		case subagentbatch.ExecutionFailed:
 			// 2026-09-26 真机回归：批次已终态（reason 就是 "finished with status
 			// failed"），supervision_state 落 terminated；blocked 的语义是"等外部
 			// 裁决/审批"，会让 digest 与矩阵把它读成"待决策卡住"，与 Reason 自相
@@ -635,17 +635,17 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 			supervisionState = supervision.SupervisionTerminated
 			resolution = supervision.ResolutionUnresolved
 			recommended = string(supervision.ActionInspect)
-		case subagentbatch.BatchTimedOut:
+		case subagentbatch.ExecutionTimedOut:
 			severity = supervision.SeverityCritical
 			supervisionState = supervision.SupervisionTimedOut
 			resolution = supervision.ResolutionUnresolved
 			recommended = string(supervision.ActionCancel)
-		case subagentbatch.BatchOrphaned:
+		case subagentbatch.ExecutionOrphaned:
 			severity = supervision.SeverityCritical
 			supervisionState = supervision.SupervisionOrphaned
 			resolution = supervision.ResolutionUnresolved
 			recommended = string(supervision.ActionCancel)
-		case subagentbatch.BatchCanceled:
+		case subagentbatch.ExecutionCanceled:
 			severity = supervision.SeverityWarning
 			supervisionState = supervision.SupervisionTerminated
 			resolution = supervision.ResolutionClosed
@@ -1838,6 +1838,15 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 		baseSessionID = strings.TrimSpace(session.RuntimeSession.ID)
 	}
 	isBaseSessionByID := baseSessionID != "" && strings.EqualFold(strings.TrimSpace(sessionID), baseSessionID)
+	// Session ownership gate: a CLI process may only materialize actors for its
+	// own base session and that session's child tree. Acquiring the lease of a
+	// session launched by another independent aicli instance made that terminal
+	// permanently blocked ("already owned by aicli-actor:..."), so reject the
+	// takeover before any lease is written. Runs before both the unified
+	// executor path and the legacy path so the two cannot drift.
+	if err := h.checkSessionActorOwnership(context.Background(), sessionStore, sessionID, baseSessionID, isBaseSessionByID); err != nil {
+		return nil, err
+	}
 	// A1/A2-a entry invariant: an actor must never be built for a base session
 	// whose durable row does not exist yet. Flush deferred-storage shells and
 	// verify the row is loadable (with one host-side restore attempt) so
