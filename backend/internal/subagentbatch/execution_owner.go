@@ -119,6 +119,28 @@ func ExecutionStatusForBackgroundJobStatus(status string) ExecutionStatus {
 	}
 }
 
+// ExecutionStatusFromTask maps the task store vocabulary onto the normalized
+// execution vocabulary. UI/tool adapters must derive from this rather than
+// independently deciding which task states count as success/failure/cancel.
+func ExecutionStatusFromTask(status TaskStatus) ExecutionStatus {
+	switch status {
+	case TaskPending, TaskReady:
+		return ExecutionPending
+	case TaskRunning:
+		return ExecutionRunning
+	case TaskSucceeded:
+		return ExecutionSucceeded
+	case TaskFailed, TaskFailedWithResult:
+		return ExecutionFailed
+	case TaskCanceled, TaskSkipped:
+		return ExecutionCanceled
+	case TaskTimedOut:
+		return ExecutionTimedOut
+	default:
+		return ""
+	}
+}
+
 // ExecutionStatusFromRuntimeStatus maps a chat session runtime status onto the
 // normalized execution vocabulary. This is the only place a runtime-status
 // string becomes an execution status, so live/terminal classification is shared
