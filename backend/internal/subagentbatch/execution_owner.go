@@ -119,6 +119,31 @@ func ExecutionStatusForBackgroundJobStatus(status string) ExecutionStatus {
 	}
 }
 
+// ExecutionStatusFromRuntimeStatus maps a chat session runtime status onto the
+// normalized execution vocabulary. This is the only place a runtime-status
+// string becomes an execution status, so live/terminal classification is shared
+// with the audit, resolvers and UI projections.
+func ExecutionStatusFromRuntimeStatus(status string) ExecutionStatus {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "idle":
+		return ExecutionPending
+	case "running", "rewinding", "waiting_approval", "waiting_input":
+		return ExecutionRunning
+	case "stopped", "closed":
+		return ExecutionCanceled
+	case "failed":
+		return ExecutionFailed
+	case "completed", "succeeded", "done":
+		return ExecutionSucceeded
+	case "timed_out", "timeout":
+		return ExecutionTimedOut
+	case "orphaned":
+		return ExecutionOrphaned
+	default:
+		return ""
+	}
+}
+
 // TerminalOwnerForKind is the single mapping from execution kind to terminal
 // owner. A new kind must be added here rather than special-cased by readers.
 func TerminalOwnerForKind(kind ExecutionKind) TerminalOwner {

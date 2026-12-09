@@ -655,9 +655,13 @@ type AgentStatusResult struct {
 	RequestedPermissionMode  string   `json:"requested_permission_mode,omitempty"`
 	EffectivePermissionMode  string   `json:"effective_permission_mode,omitempty"`
 	Status                   string   `json:"status"`
-	Exists                   bool     `json:"exists"`
-	Created                  bool     `json:"created,omitempty"`
-	Queued                   bool     `json:"queued,omitempty"`
+	// ExecutionStatus is the normalized lifecycle status derived from Status via
+	// the shared execution vocabulary. Empty means the producer had no canonical
+	// mapping (e.g. a genuine "unknown"), never a silent "idle".
+	ExecutionStatus string `json:"execution_status,omitempty"`
+	Exists          bool   `json:"exists"`
+	Created         bool   `json:"created,omitempty"`
+	Queued          bool   `json:"queued,omitempty"`
 	// Delivered/Triggered/Duplicate mirror AgentMessageResult for subagent_input,
 	// whose v2 return type is this status result (P0-3a, plan §3.3). All three
 	// are omitted when false, so pre-v2 hosts serialize the same fields.
