@@ -5552,12 +5552,7 @@ func localAgentCompletionStatus(event runtimeevents.Event) string {
 // isStoppedSessionStatusText reports whether a terminal payload status denotes
 // a requested stop/interruption rather than a failure.
 func isStoppedSessionStatusText(text string) bool {
-	switch strings.ToLower(strings.TrimSpace(text)) {
-	case "stopped", "interrupted", "canceled", "cancelled":
-		return true
-	default:
-		return false
-	}
+	return subagentbatch.ClassifyChildCompletion(text) == subagentbatch.ChildCompletionCanceled
 }
 
 func copyLocalAgentCompletionPayload(target map[string]interface{}, payload map[string]interface{}) {

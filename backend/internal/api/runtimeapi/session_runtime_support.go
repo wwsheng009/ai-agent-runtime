@@ -1287,10 +1287,10 @@ func (c *sessionAgentController) completeSupervisedRun(ctx context.Context, pare
 			continue
 		}
 		status := supervision.RunStatusSucceeded
-		switch strings.TrimSpace(completionStatus) {
-		case string(chat.SessionStopped), "interrupted":
+		switch subagentbatch.ClassifyChildCompletion(completionStatus) {
+		case subagentbatch.ChildCompletionCanceled:
 			status = supervision.RunStatusCanceled
-		case "failed", "error":
+		case subagentbatch.ChildCompletionFailed:
 			status = supervision.RunStatusFailed
 		}
 		if err := supervisor.CompleteRun(ctx, run.RunID, status, "", "", map[string]interface{}{
@@ -4632,12 +4632,7 @@ func agentCompletionStatus(event runtimeevents.Event) string {
 // isStoppedSessionStatusText reports whether a terminal payload status denotes
 // a requested stop/interruption rather than a failure.
 func isStoppedSessionStatusText(text string) bool {
-	switch strings.ToLower(strings.TrimSpace(text)) {
-	case "stopped", "interrupted", "canceled", "cancelled":
-		return true
-	default:
-		return false
-	}
+	return subagentbatch.ClassifyChildCompletion(text) == subagentbatch.ChildCompletionCanceled
 }
 
 func copyAgentCompletionPayload(target map[string]interface{}, payload map[string]interface{}) {
