@@ -56,22 +56,6 @@ func BatchStatusObligationState(status BatchStatus) ObligationState {
 	return ObligationStateFromExecution(ExecutionStatusFromBatch(status))
 }
 
-// terminalObligationView is the legacy terminal-only projection kept for
-// resolvers that cannot report a specific state. Terminal=true means the child
-// finished successfully in this protocol; a resolver with real state must use a
-// detail view instead.
-func terminalObligationView(id, kind string, terminal, found bool) ObligationView {
-	if !found {
-		return ObligationView{ID: id, Kind: kind, State: ObligationUnknown}
-	}
-	if terminal {
-		execution := ExecutionSucceeded
-		return ObligationView{ID: id, Kind: kind, State: ObligationStateFromExecution(execution), Terminal: ExecutionTerminal(execution)}
-	}
-	execution := ExecutionRunning
-	return ObligationView{ID: id, Kind: kind, State: ObligationStateFromExecution(execution), Terminal: ExecutionTerminal(execution)}
-}
-
 // JoinObligationViews reads every obligation kind once and returns the only
 // view list permitted to decide terminality. Missing rows become
 // ObligationUnknown, never completion.
