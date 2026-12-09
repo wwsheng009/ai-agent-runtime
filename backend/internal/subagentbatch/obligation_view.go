@@ -93,10 +93,29 @@ func JoinObligationViews(
 	if record == nil {
 		return nil, nil
 	}
-	batchIDs := record.ObligationBatchIDs()
-	agentSessionIDs := record.ObligationAgentSessionIDs()
-	teamIDs := record.ObligationTeamIDs()
-	jobIDs := record.ObligationBackgroundJobIDs()
+	// U1 single identity: every obligation is first resolved to its ExecutionIdentity
+	// so kind selection never relies on string heuristics at the call site.
+	obligationIDs := record.RequiredObligationIDs()
+	if len(obligationIDs) == 0 {
+		obligationIDs = record.ObligationIDs
+	}
+	var batchIDs, agentSessionIDs, teamIDs, jobIDs []string
+	for _, obligationID := range obligationIDs {
+		identity, ok := ExecutionIdentityFromObligation(obligationID)
+		if !ok {
+			continue
+		}
+		switch identity.Kind {
+		case ExecutionKindAgentSession:
+			agentSessionIDs = append(agentSessionIDs, identity.DomainRecordID)
+		case ExecutionKindTeam:
+			teamIDs = append(teamIDs, identity.DomainRecordID)
+		case ExecutionKindBackgroundJob:
+			jobIDs = append(jobIDs, identity.DomainRecordID)
+		default:
+			batchIDs = append(batchIDs, identity.DomainRecordID)
+		}
+	}
 	views := make([]ObligationView, 0, len(batchIDs)+len(agentSessionIDs)+len(teamIDs)+len(jobIDs))
 
 	for _, batchID := range batchIDs {
