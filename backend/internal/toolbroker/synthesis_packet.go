@@ -157,14 +157,23 @@ func isLegacyChildFinalizationAction(action string) bool {
 // ran (dependency failed), which this packet has always reported under canceled.
 func synthesisStatusClass(status string) string {
 	lower := strings.ToLower(strings.TrimSpace(status))
-	// Two legacy spellings stay explicit before the vocabulary lookup: a task
-	// that never ran ("skipped") and a failure that still produced a result. Both
-	// predate the shared vocabulary and are task-only states.
+	// Legacy spellings that predate the shared vocabulary stay explicit before
+	// the lookup. They are task/session-only words, not execution states:
+	//   - "idle" is a child session that finished and went back to idle — it is
+	//     a COMPLETED child in a synthesis packet (a subagent_wait that saw
+	//     "idle" must count the child as ready, not pending). Mapping it through
+	//     the runtime vocabulary would turn it into ExecutionPending and leave
+	//     the parent turn waiting forever.
+	//   - "complete"/"success" are normal-completion aliases.
+	//   - "failure"/"error"/"failed_with_result" are failure aliases.
+	//   - "skipped" is work that never ran (dependency failed).
 	switch lower {
-	case "skipped":
-		return "canceled"
-	case "failed_with_result":
+	case "idle", "complete", "success":
+		return "completed"
+	case "failure", "error", "failed_with_result":
 		return "failed"
+	case "skipped", "cancelled":
+		return "canceled"
 	}
 	execution := subagentbatch.ExecutionStatusFromRuntimeStatus(status)
 	if execution == "" {

@@ -208,7 +208,8 @@ scheduler/executor/worker unavailable
 - [x] 修正并钉住 `agentStatusNeedsIdentityFallback` 的语义：live 状态一律不回落 identity；终态与 `missing/unknown/空` 走 identity 行（调用点仍有 `record.Closed()` 前置，因此不影响终态显示）；回归测试已改为真实语义并新增 `TestAgentStatusTerminalExecutionIsNotIdentityFallback`。
 - [x] `agentcontrol.AuditAgentSessionConsistency` 的终态判定收敛为 `agentSessionTerminalSnapshot`：live runtime 状态优先于容器 closed；`closed/stopped/...` 由共享词表判定；无状态时才用容器标志。回归测试 `TestAgentSessionTerminalSnapshot`、`TestAuditSkipsTerminalIssueForLiveRuntime`。
 - [x] 新增 `ExecutionStatusFromRuntimeStatus`，`agentstatus.ApplyRuntimeState` 在投影时同时写入 `AgentStatusResult.ExecutionStatus`（规范状态），读者无需再从 `status` 字符串自行解析；回归测试 `TestExecutionStatusFromRuntimeStatusIsSingleMapping`、`TestApplyRuntimeStateCarriesExecutionStatus`。
-- [x] `toolbroker.synthesisStatusClass`（subagent_wait/合成包）改为经共享执行词表分类，仅保留 `skipped`→canceled、`failed_with_result`→failed 两个 task-only 明示例外；回归测试 `TestSynthesisStatusClassUsesSharedVocabulary`、`TestSynthesisPacketNeverCountsFailureAsCompleted`。
+- [x] `toolbroker.synthesisStatusClass`（subagent_wait/合成包）改为经共享执行词表分类；task/session-only 的遗留拼写（`idle/complete/success`→completed、`failure/error/failed_with_result`→failed、`skipped/cancelled`→canceled）在查表前显式保留。回归测试 `TestSynthesisStatusClassUsesSharedVocabulary`、`TestSynthesisPacketNeverCountsFailureAsCompleted`。
+- [x] 修复 6931b2fe 引入的回归：`idle`（子会话完成后回到空闲）曾被误映射为 pending，导致 `TestAPITerminalWaitDeliversDirectResult` 的 ReadyCount=0、子代理永远等不到；显式保留 `idle`→completed 后恢复。该回归由 API 端到端测试发现，映射单元测试同步修正期望。
 - [x] obligation join 已改为先经 `ExecutionIdentityFromObligation` 解析 kind，再分派到 batch/agent_session/team/job 读取，调用方不再用字符串前缀自行判断 kind；
 - [x] 新增 `TurnSuspension.ExecutionIDsByKind/ExecutionIDsOfKind`；`ObligationBatchIDs` 也改为经同一映射分派，四类 accessor 与 join 共用一套 kind 判定；回归测试 `TestExecutionIDsByKindPartitionsThroughIdentity`。
 - [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；

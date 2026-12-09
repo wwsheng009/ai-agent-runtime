@@ -7,22 +7,30 @@ import "testing"
 // so a failed child can never be counted as completed in a resume packet.
 func TestSynthesisStatusClassUsesSharedVocabulary(t *testing.T) {
 	cases := map[string]string{
-		"running":            "pending",
-		"waiting_approval":   "pending",
-		"idle":               "pending",
-		"completed":          "completed",
-		"succeeded":          "completed",
-		"failed":             "failed",
+		"running":          "pending",
+		"waiting_approval": "pending",
+		"completed":        "completed",
+		"succeeded":        "completed",
+		"failed":           "failed",
+		"canceled":         "canceled",
+		"stopped":          "canceled",
+		"closed":           "canceled",
+		"timed_out":        "timed_out",
+		"orphaned":         "canceled",
+		"mystery":          "pending",
+		"":                 "pending",
+		" FAILED ":         "failed",
+		// Legacy task/session spellings stay explicit: routing "idle" through
+		// the runtime vocabulary would make it ExecutionPending and strand a
+		// finished subagent as never-ready in the synthesis packet.
+		"idle":               "completed",
+		"complete":           "completed",
+		"success":            "completed",
+		"failure":            "failed",
+		"error":              "failed",
 		"failed_with_result": "failed",
-		"canceled":           "canceled",
-		"stopped":            "canceled",
-		"closed":             "canceled",
 		"skipped":            "canceled",
-		"timed_out":          "timed_out",
-		"orphaned":           "canceled",
-		"mystery":            "pending",
-		"":                   "pending",
-		" FAILED ":           "failed",
+		"cancelled":          "canceled",
 	}
 	for status, want := range cases {
 		if got := synthesisStatusClass(status); got != want {
