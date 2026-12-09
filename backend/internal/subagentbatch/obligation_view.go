@@ -121,7 +121,7 @@ func JoinObligationViews(
 			ID:         batchID,
 			Kind:       ObligationKindBatch,
 			State:      state,
-			Terminal:   batch.Status.Terminal(),
+			Terminal:   ExecutionTerminal(ExecutionStatusFromBatch(batch.Status)),
 			ErrorClass: strings.TrimSpace(batch.ErrorClass),
 			Summary:    firstNonEmptyString(batch.ErrorDetail, batch.CancelReason),
 			ResultRef:  batch.ResultSummaryRef,
@@ -131,11 +131,9 @@ func JoinObligationViews(
 		if batch.StartedAt != nil && view.LastProgressAt.Before(*batch.StartedAt) {
 			view.LastProgressAt = *batch.StartedAt
 		}
-		if view.State == ObligationUnknown && !view.Terminal {
-			// A status the mapping does not know stays explicitly unknown, so a
-			// strict resume read blocks instead of treating it as completion.
-			view.State = ObligationUnknown
-		}
+		// A status the mapping does not know stays explicitly unknown (Terminal
+		// is false), so a strict resume read blocks instead of treating it as
+		// completion. Both fields come from the one execution mapping above.
 		views = append(views, view)
 	}
 
