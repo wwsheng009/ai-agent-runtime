@@ -268,8 +268,6 @@ func firstNonEmptyString(values ...string) string {
 	return ""
 }
 
-// normalizeObligationView keeps Terminal consistent with State and fills the
-// identity fields a detail resolver may omit.
 // normalizeObligationView makes Terminal authoritative from State using the
 // shared execution vocabulary, so a detail resolver's own Terminal flag can
 // never disagree with its State.
