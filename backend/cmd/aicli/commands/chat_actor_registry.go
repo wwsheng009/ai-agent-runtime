@@ -4874,6 +4874,10 @@ func (r *localActorRegistry) agentSnapshot(ctx context.Context, sessionID string
 			applyLocalAgentRuntimeState(result, state.Summary())
 		}
 	}
+	// The runtime record is the canonical execution state. A stale
+	// session.State=closed or idle fallback must never relabel a still-running
+	// actor; once runtime evidence exists it wins.
+	result.ExecutionID = firstNonEmptyChatValue(strings.TrimSpace(result.ExecutionID), sessionID)
 	return result, nil
 }
 

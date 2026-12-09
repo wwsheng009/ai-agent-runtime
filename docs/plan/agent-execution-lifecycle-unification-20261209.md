@@ -199,6 +199,7 @@ scheduler/executor/worker unavailable
 
 - [x] batch 的 `BatchID` 明确作为 canonical `ExecutionID`，新增规范 `ExecutionStatus` 映射，不新增第二持久化行；
 - [x] AgentControl 终态不再覆盖 canonical runtime snapshot（CLI/API）；缺少 runtime 状态才允许 identity fallback；
+- [x] agent 列表与注册表对账：runtime 状态为 running/waiting_* 时，容器 `closed` 不得判定为执行终止（CLI 快照与 API SessionBindingLookup 同口径）。
 - [ ] 新增完整 `ExecutionStore` 与规范状态/结果 disposition；（当前阶段只完成 batch alias 与读投影边界，未宣称完成）
 - [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；
 - [ ] 删除调用方对 `closed/stopped/done/terminated` 的直接判断。

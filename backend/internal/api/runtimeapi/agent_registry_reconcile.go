@@ -326,25 +326,48 @@ func (h *Handler) agentRegistrySessionBindingLookup() agentcontrol.SessionBindin
 			return result, loadErr
 		}
 		result.Exists = true
-		result.Closed = session.State == chat.StateClosed || session.State == chat.StateArchived
-		if result.Closed {
-			result.Status = string(chat.SessionStopped)
-		}
+		// session.State is container metadata: a closed/archived container does
+		// not by itself prove the execution is over. Only report Closed when the
+		// runtime record also has no live execution status.
+		containerClosed := session.State == chat.StateClosed || session.State == chat.StateArchived
 		store := h.getSessionRuntimeStore()
 		if store == nil {
+			result.Closed = containerClosed
+			if containerClosed {
+				result.Status = string(chat.SessionStopped)
+			}
 			return result, nil
 		}
 		state, stateErr := store.LoadState(ctx, result.SessionID)
 		if stateErr != nil || state == nil {
+			result.Closed = containerClosed
+			if containerClosed {
+				result.Status = string(chat.SessionStopped)
+			}
 			return result, stateErr
 		}
 		result.Status = string(state.Status)
+		// The runtime record is the canonical execution state: a live status
+		// (running / rewinding / waiting_*) must not be reported as terminal just
+		// because the container row says closed.
+		result.Closed = containerClosed && !agentRuntimeStatusLive(state.Status)
 		if stale, leaseErr := apiAgentRegistryHasExpiredLease(ctx, store, result.SessionID); leaseErr != nil {
 			return result, leaseErr
 		} else if stale && (state.Status == chat.SessionRunning || state.Status == chat.SessionRewinding || state.Status == chat.SessionStopped) {
 			result.Stale = true
 		}
 		return result, nil
+	}
+}
+
+// agentRuntimeStatusLive reports whether a runtime status still represents an
+// executing child. Such a status wins over a stale container closed flag.
+func agentRuntimeStatusLive(status chat.SessionStatus) bool {
+	switch status {
+	case chat.SessionRunning, chat.SessionRewinding, chat.SessionWaitingApproval, chat.SessionWaitingInput:
+		return true
+	default:
+		return false
 	}
 }
 
