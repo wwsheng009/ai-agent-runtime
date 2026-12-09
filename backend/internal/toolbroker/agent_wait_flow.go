@@ -75,15 +75,21 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 	if len(obligations) > 0 {
 		// Re-read the ledger after the wait: terminal_delta means "became
 		// terminal during this segment", so the pre-wait snapshot cannot
-		// supply it.
-		refreshed, _, refreshedPending, refreshedKey := f.Ledger(ctx)
+		// supply it. Re-read the source that produced the cohort: a target
+		// cohort must never be replaced by the parked-turn ledger, which may
+		// be absent or hold a different obligation set, or the target's
+		// terminal results would never be materialized.
+		refreshed, refreshedBaseline, refreshedPending, refreshedKey := f.refreshCohort(ctx, args, directOut, baseline)
 		switch {
-		case refreshedKey == "":
-			// Read failed: fail open, this segment does not consume budget.
 		case len(refreshed) == 0:
-			f.Budget.Reset(budgetKey)
+			// Nothing to refresh from (direct targets can vanish): keep the
+			// cohort established before the window and deliver from it.
+		case refreshedKey == "" && !directOut:
+			// Parked-ledger read failed: fail open, this segment does not
+			// consume budget.
 		default:
 			obligations = refreshed
+			baseline = refreshedBaseline
 			result = ApplyAgentWaitLedger(result, obligations, baseline)
 			switch {
 			case !refreshedPending:
@@ -101,4 +107,26 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 		}
 	}
 	return result, nil
+}
+
+// refreshCohort re-reads the cohort after a wait window, using the same source
+// that produced it: explicit wait targets for a direct cohort, the parked turn
+// ledger otherwise. It never substitutes one source for the other.
+func (f AgentWaitFlow) refreshCohort(
+	ctx context.Context,
+	args WaitAgentArgs,
+	directOut bool,
+	baseline []string,
+) ([]AgentWaitObligation, []string, bool, string) {
+	if !directOut {
+		return f.Ledger(ctx)
+	}
+	if f.TargetLedger == nil {
+		return nil, baseline, false, ""
+	}
+	obligations, refreshedBaseline, pending := f.TargetLedger(ctx, args)
+	if len(obligations) == 0 {
+		return nil, baseline, false, ""
+	}
+	return obligations, refreshedBaseline, pending, "direct"
 }

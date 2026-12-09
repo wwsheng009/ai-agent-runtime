@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -78,7 +79,37 @@ func (s *sqliteBatchStore) ParkTurnSuspension(ctx context.Context, record *TurnS
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `
+	// Parking is additive: a turn may acquire obligations over its lifetime
+	// (a batch first, then a lightweight child), and re-parking must never
+	// drop what the parent still owes. Only ClearTurnSuspension removes a
+	// parked turn. A partial re-park previously erased every obligation id,
+	// which silently un-parked work the parent was still waiting on.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var existingObligations, existingPolicies string
+	mergeObligations := []string(nil)
+	mergePolicies := map[string]FinalizationPolicy(nil)
+	if err := tx.QueryRowContext(ctx, `
+SELECT obligation_ids_json, obligation_policies_json
+FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`,
+		record.SessionID, record.TurnID).Scan(&existingObligations, &existingPolicies); err == nil {
+		mergeObligations = decodeJSONIDList(existingObligations)
+		mergePolicies = decodeJSONPolicyMap(existingPolicies)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	record.ObligationIDs = mergeObligationIDs(mergeObligations, record.ObligationIDs)
+	record.ObligationPolicies = mergeObligationPolicies(mergePolicies, record.ObligationPolicies)
+	if obligations, err = json.Marshal(jsonIDList(record.ObligationIDs)); err != nil {
+		return fmt.Errorf("subagentbatch: encode obligation ids: %w", err)
+	}
+	if policies, err = json.Marshal(jsonPolicyMap(record.ObligationPolicies)); err != nil {
+		return fmt.Errorf("subagentbatch: encode obligation policies: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO turn_suspensions (
 	session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, epoch, episode_id,
@@ -103,7 +134,25 @@ ON CONFLICT(session_id, turn_id) DO UPDATE SET
 	if err != nil {
 		return fmt.Errorf("subagentbatch: park turn suspension: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	return s.upsertTurnState(ctx, record, TurnStatusParked)
+}
+
+// mergeObligationPolicies keeps a stored policy unless the caller supplies one.
+func mergeObligationPolicies(existing, incoming map[string]FinalizationPolicy) map[string]FinalizationPolicy {
+	if len(existing) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	merged := make(map[string]FinalizationPolicy, len(existing)+len(incoming))
+	for id, policy := range existing {
+		merged[id] = policy
+	}
+	for id, policy := range incoming {
+		merged[id] = policy
+	}
+	return merged
 }
 
 // ParkTurnSuspensionIfMatch applies the parked-turn write only when the durable
@@ -201,9 +250,28 @@ WHERE session_id = ? AND turn_id = ? AND version = ?
 	return true, nil
 }
 
-// GetTurnSuspension returns one parked-turn record. ok=false means the turn is
-// not parked (never parked, already resumed, or the record was cleared).
+// GetTurnSuspension returns one live parked-turn record. ok=false means the
+// turn is not parked (never parked, already completed, or the record was
+// cleared).
+//
+// Done rows stay in the table for audit and are readable through
+// TurnStateStore.GetTurn. Every decision that asks "is this turn still waiting"
+// must see ok=false for them: returning a completed row let the finalization
+// gate treat a finished turn as parked and re-park it forever.
 func (s *sqliteBatchStore) GetTurnSuspension(ctx context.Context, sessionID, turnID string) (*TurnSuspension, bool, error) {
+	record, found, err := s.getTurnRow(ctx, sessionID, turnID)
+	if err != nil || !found || record == nil {
+		return record, found, err
+	}
+	if record.Status == TurnStatusDone {
+		return nil, false, nil
+	}
+	return record, true, nil
+}
+
+// getTurnRow is the unfiltered read: it returns the row whatever its status, so
+// audit/diagnostic callers (TurnStateStore.GetTurn) still see completed turns.
+func (s *sqliteBatchStore) getTurnRow(ctx context.Context, sessionID, turnID string) (*TurnSuspension, bool, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	turnID = strings.TrimSpace(turnID)
 	if sessionID == "" || turnID == "" {
@@ -587,6 +655,116 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 		return false, nil
 	}
 	return true, nil
+}
+
+// ListStalledRunningTurns returns running rows whose resume started before the
+// cutoff. A running row holds no lease, so this listing is the only way the
+// recovery pass can find a resume that never produced a parent run.
+func (s *sqliteBatchStore) ListStalledRunningTurns(ctx context.Context, before time.Time, limit int) ([]*TurnSuspension, error) {
+	if s == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `
+SELECT session_id, turn_id FROM turn_suspensions
+WHERE status = ? AND COALESCE(resumed_at, updated_at) IS NOT NULL
+  AND julianday(COALESCE(resumed_at, updated_at)) < julianday(?)
+ORDER BY julianDay(COALESCE(resumed_at, updated_at)) ASC
+LIMIT ?`, string(TurnStatusRunning), formatBatchTime(before), limit)
+	if err != nil {
+		return nil, fmt.Errorf("subagentbatch: list stalled running turns: %w", err)
+	}
+	type turnKey struct{ sessionID, turnID string }
+	keys := make([]turnKey, 0, limit)
+	for rows.Next() {
+		var key turnKey
+		if err := rows.Scan(&key.sessionID, &key.turnID); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("subagentbatch: scan stalled running turn: %w", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	out := make([]*TurnSuspension, 0, len(keys))
+	for _, key := range keys {
+		record, found, getErr := s.GetTurnSuspension(ctx, key.sessionID, key.turnID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if found && record != nil {
+			out = append(out, record)
+		}
+	}
+	return out, nil
+}
+
+// ReopenRunningTurn is the running -> parked recovery transition. It advances
+// the epoch because the abandoned resume segment is closed: a late receipt from
+// it must never acknowledge the new one.
+func (s *sqliteBatchStore) ReopenRunningTurn(ctx context.Context, sessionID, turnID string, expectedVersion int64, now time.Time) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	turnID = strings.TrimSpace(turnID)
+	if sessionID == "" || turnID == "" {
+		return false, nil
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return false, err
+	}
+	result, err := db.ExecContext(ctx, `
+UPDATE turn_suspensions
+SET status = ?, resumed_at = NULL, lease_owner = '', lease_until = NULL,
+	epoch = epoch + 1, version = version + 1, updated_at = ?
+WHERE session_id = ? AND turn_id = ? AND version = ? AND status = ?`,
+		string(TurnStatusParked), formatBatchTime(now),
+		sessionID, turnID, expectedVersion, string(TurnStatusRunning))
+	if err != nil {
+		return false, fmt.Errorf("subagentbatch: reopen stalled running turn: %w", err)
+	}
+	return turnStateAffected(result, "reopened")
+}
+
+// ResetTurnAttempt clears the spent automatic-resume budget for one parked
+// segment. It is a deliberate repair, never part of the normal settle loop.
+func (s *sqliteBatchStore) ResetTurnAttempt(ctx context.Context, sessionID, turnID string, expectedEpoch int64, minAttempt int, now time.Time) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	turnID = strings.TrimSpace(turnID)
+	if sessionID == "" || turnID == "" {
+		return false, nil
+	}
+	if minAttempt <= 0 {
+		minAttempt = MaxUnconsumedSettlementRetries
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return false, err
+	}
+	result, err := db.ExecContext(ctx, `
+UPDATE turn_suspensions
+SET attempt = 0, version = version + 1, updated_at = ?
+WHERE session_id = ? AND turn_id = ? AND epoch = ? AND status = ? AND attempt >= ?`,
+		formatBatchTime(now),
+		sessionID, turnID, expectedEpoch, string(TurnStatusParked), minAttempt)
+	if err != nil {
+		return false, fmt.Errorf("subagentbatch: reset turn attempt budget: %w", err)
+	}
+	return turnStateAffected(result, "attempt-reset")
 }
 
 // jsonIDList keeps the persisted payload a JSON array even for nil input, so a
