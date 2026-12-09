@@ -213,7 +213,7 @@ scheduler/executor/worker unavailable
 - [x] obligation join 已改为先经 `ExecutionIdentityFromObligation` 解析 kind，再分派到 batch/agent_session/team/job 读取，调用方不再用字符串前缀自行判断 kind；
 - [x] 新增 `TurnSuspension.ExecutionIDsByKind/ExecutionIDsOfKind`；`ObligationBatchIDs` 也改为经同一映射分派，四类 accessor 与 join 共用一套 kind 判定；回归测试 `TestExecutionIDsByKindPartitionsThroughIdentity`。
 - [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；
-- [ ] 删除调用方对 `closed/stopped/done/terminated` 的直接判断。
+- [ ] 删除调用方对 `closed/stopped/done/terminated` 的直接判断。（部分：`supervision.ProjectAgentCompletion` 与 `childRunTerminalStatus` 两处手写 switch 已收敛到 `subagentbatch.ClassifyChildCompletion`；其余多为无关领域的同名状态，未强行改动。）
 
 ### U2：统一父子关联
 

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // LifecycleProjection is the host-neutral input for a child lifecycle
@@ -207,14 +209,17 @@ func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store St
 	reason := "child session completed with status " + status
 	eventType := "agent_" + sourceEventType
 	resolution := ResolutionClosed
-	switch status {
-	case "failed", "error":
+	// Classify the child through the one shared completion classifier so this
+	// projection and childRunTerminalStatus can never disagree on what "failed"
+	// or "canceled" means.
+	switch subagentbatch.ClassifyChildCompletion(status) {
+	case subagentbatch.ChildCompletionFailed:
 		severity = SeverityCritical
 		recommended = string(ActionCancel)
 		reason = "child session failed"
 		eventType = "agent_failed"
 		resolution = ResolutionUnresolved
-	case "stopped", "interrupted", "canceled", "cancelled":
+	case subagentbatch.ChildCompletionCanceled:
 		severity = SeverityWarning
 		reason = "child session interrupted"
 		eventType = "agent_interrupted"
@@ -339,12 +344,13 @@ func finalizeChildExecutionRuns(ctx context.Context, store Store, childSessionID
 const childRunFinalizeLimit = 16
 
 // childRunTerminalStatus maps a terminal child session status onto the
-// execution-run status vocabulary (doc 5.3).
+// execution-run status vocabulary (doc 5.3). The child-status word list lives
+// in one place (ClassifyChildCompletion); this only maps class -> run status.
 func childRunTerminalStatus(childStatus string) string {
-	switch strings.ToLower(strings.TrimSpace(childStatus)) {
-	case "failed", "error":
+	switch subagentbatch.ClassifyChildCompletion(childStatus) {
+	case subagentbatch.ChildCompletionFailed:
 		return RunStatusFailed
-	case "stopped", "interrupted", "canceled", "cancelled":
+	case subagentbatch.ChildCompletionCanceled:
 		return RunStatusCanceled
 	default:
 		return RunStatusSucceeded

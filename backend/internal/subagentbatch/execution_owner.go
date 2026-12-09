@@ -144,6 +144,36 @@ func ExecutionStatusFromRuntimeStatus(status string) ExecutionStatus {
 	}
 }
 
+// ChildCompletionClass is the coarse three-way outcome of a finished child
+// session. Every host classifies a terminal child into exactly one of these;
+// keeping the word list here prevents ProjectAgentCompletion and the
+// execution-run finalizer from drifting apart.
+type ChildCompletionClass string
+
+const (
+	ChildCompletionSucceeded ChildCompletionClass = "succeeded"
+	ChildCompletionFailed    ChildCompletionClass = "failed"
+	ChildCompletionCanceled  ChildCompletionClass = "canceled"
+)
+
+// ClassifyChildCompletion is the single child-completion classifier. It accepts
+// every spelling seen at a child terminal boundary (session status, completion
+// reason, agent result) and folds them into one of three outcomes. Callers map
+// the class to their own severity/event vocabulary; they must not re-list the
+// status words.
+func ClassifyChildCompletion(status string) ChildCompletionClass {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "failed", "error", "failure", "failed_with_result":
+		return ChildCompletionFailed
+	case "stopped", "interrupted", "canceled", "cancelled", "abandoned", "rejected":
+		return ChildCompletionCanceled
+	default:
+		// completed/succeeded/done/idle and any other terminal-but-successful
+		// spelling all land here, matching the prior "default: success" rule.
+		return ChildCompletionSucceeded
+	}
+}
+
 // TerminalOwnerForKind is the single mapping from execution kind to terminal
 // owner. A new kind must be added here rather than special-cased by readers.
 func TerminalOwnerForKind(kind ExecutionKind) TerminalOwner {
