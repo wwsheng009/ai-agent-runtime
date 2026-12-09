@@ -66,6 +66,10 @@ func TestExecutionRecordsFromViewsPreservesParentLink(t *testing.T) {
 			t.Fatalf("parent link lost: %+v", rec)
 		}
 	}
+	if records[0].ExecutionID != "child-1" || records[0].Kind != ExecutionKindAgentSession ||
+		records[1].ExecutionID != "team-1" || records[1].Kind != ExecutionKindTeam {
+		t.Fatalf("execution identities must use domain primary keys: %+v", records)
+	}
 	if records[1].Status != ExecutionSucceeded || records[1].Disposition != ResultDispositionAvailable {
 		t.Fatalf("succeeded team record = %+v", records[1])
 	}

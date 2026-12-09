@@ -93,23 +93,18 @@ func ExecutionRecordFromBatch(batch *SubagentBatch) (ExecutionRecord, bool) {
 // ObligationView (used by non-batch resolvers whose domain rows are not loaded
 // into a batch struct here). Kind maps 1:1 to the obligation kind.
 func ExecutionRecordFromView(view ObligationView, parentSessionID, parentTurnID, parentEpisodeID string) ExecutionRecord {
-	kind := ExecutionKindBatch
-	switch view.Kind {
-	case ObligationKindAgentSession:
-		kind = ExecutionKindAgentSession
-	case ObligationKindTeam:
-		kind = ExecutionKindTeam
-	case ObligationKindBackgroundJob:
-		kind = ExecutionKindBackgroundJob
-	}
+	// Views use obligation IDs (for example agent_session:<session>), whereas
+	// ExecutionRecord must use the owner's primary key. Use the same identity
+	// decoder as the join instead of creating another prefixed execution ID.
+	identity, _ := ExecutionIdentityFromObligation(view.ID)
 	status := ExecutionStatusFromObligationState(view.State)
 	hasResult := view.Summary != "" || view.ResultRef != "" || view.ErrorClass != ""
 	return ExecutionRecord{
-		ExecutionID:     view.ID,
+		ExecutionID:     identity.DomainRecordID,
 		ParentSessionID: parentSessionID,
 		ParentTurnID:    parentTurnID,
 		ParentEpisodeID: parentEpisodeID,
-		Kind:            kind,
+		Kind:            identity.Kind,
 		Status:          status,
 		Disposition:     DispositionForStatus(status, hasResult),
 		ErrorClass:      view.ErrorClass,
