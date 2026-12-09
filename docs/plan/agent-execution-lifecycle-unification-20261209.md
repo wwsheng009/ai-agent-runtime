@@ -212,7 +212,7 @@ scheduler/executor/worker unavailable
 ### U3：统一投影
 
 - [ ] agent list 只读 ExecutionStore；
-- [ ] dynamic status 只读当前 parent turn obligations；
+- [x] dynamic status 只读当前 parent turn obligations（failed/skipped 不计入 done，已加回归测试）；
 - [ ] notification 只读投影，不拥有终态。
 
 ### U4：删除重叠状态
