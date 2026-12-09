@@ -237,6 +237,7 @@ scheduler/executor/worker unavailable
 
 ### U4：删除重叠状态
 - [x] 新增 `TestLegacyLifecycleTablesNeverRecreated`：新库迁移后 `parked_turn_states`/`supervision_wake_*` 四张退役表必须不存在，防止以兼容镜像名义把旧表加回来。
+- [x] 端到端验证失败/取消终态释放父 turn：`TestTurnResumeFailureOutcomeReleasesParent`（failed 子批次 → Nudge 注入 → parent running + 携带 `ObligationFailed` 视图）、`TestTurnResumeCanceledOutcomeReleasesParent`（canceled 同理）；证明失败不再停留 parked。
 
 - [ ] 删除或降级旧终态字段的写者；
 - [ ] 删除 parent/child fallback 读取；
