@@ -250,6 +250,8 @@ scheduler/executor/worker unavailable
 
 - [ ] 删除或降级旧终态字段的写者；
 - [x] 删除 `JoinObligationViews` 的 required 集合为空时回退全部 obligation 的分支；未声明策略已由 `RequiredObligationIDs` 默认 required，显式 detached/explicit_followup 不得被重新纳入阻塞集合。回归测试覆盖全非阻塞、required+detached 混合、无策略仍阻塞。此项仅证明 join 选择正确，不代表无 required 的父 turn 已完成恢复。
+- [x] 修复 park 覆盖丢失义务：`ParkTurnSuspension` 原为整行 upsert，任何一次部分挂起都会用空列表覆盖 `obligation_ids_json`，父 turn 随即忘记自己还欠什么（诊断实测修复前 `obligations=[]`、账本 `n=0`）。现改为同一事务内读旧值并与新值求并集，policies 按“已有优先、传入覆盖”合并；移除只能走显式 `ClearTurnSuspension`。回归测试 `TestParkTurnSuspensionMergesObligations`、端到端 `TestTurnResumeAfterReparkDeliversFullCohortOnce`（二次挂起后仍一次性交付完整义务集，且不重复恢复）。
+- [x] 修复等待窗口刷新用错账本：target 模式下窗口结束用“挂起 turn 账本”刷新，丢弃了产生该 cohort 的 `TargetLedger`，目标结果永不物化。现按来源刷新（`refreshCohort`），两类来源互不替代；同时保留窗口前 baseline，否则 `terminal_delta` 恒为空。
 - [ ] 删除其余 parent/child fallback 读取；
 - [x] 删除 obligation resolver 的双契约：此前每一类义务都有 terminal-only 与 detailed-view 两套接口与 join 内 type-assert 回退，现只保留 view 契约（`AgentSessionObligationViewResolver` 等），`JoinObligationViews`/`BuildWaitLedgerWithResolvers`/`BatchObligationSource` 均单一路径；五处 host 实现与测试假实现同步收敛，行为不变（subagentbatch/supervision/agent 全绿）。
 - [ ] 删除兼容分支和双写路径；
