@@ -242,6 +242,7 @@ scheduler/executor/worker unavailable
 - [x] 终态矩阵补齐超时：`TestTurnResumeTimedOutOutcomeReleasesParent` —— timed_out 子批次同样释放父 turn，携带 `ObligationTimedOut` 视图，且 `ExecutionRecordFromBatch` 的 `Disposition=available`。至此 succeeded/failed/canceled/timed_out 四种终态释放路径全部有测试。
 - [x] `supervision` 运行态枚举与共享执行词表对齐：新增 `TestRunStatusAgreesWithExecutionVocabulary`（live 运行态不得映射为终态、全部终态运行态必须映射为终态或属于明确允许的 supervision-only 拼写）；该测试发现并修正 `ExecutionStatusFromRuntimeStatus` 缺少 `canceled` 的缺口。
 - [x] batch 终态投影（API `supervision_batch_projector.go` 与 CLI `localSubagentBatchLifecycleProjector`）的 disposition switch 改为按 `ExecutionStatusFromBatch(terminal.Status)` 分派，不再按 `BatchStatus` 字面比较；回归测试 `TestBatchTerminalDispositionFollowsExecutionVocabulary`。
+- [x] `supervision.JoinTerminalStatuses` 改为由 `runTerminalStatuses` 表推导（排序输出），消除“表与枚举各写一遍”的漂移面；回归测试 `TestJoinTerminalStatusesDerivedFromTable`、`TestLiveRunStatusesAreNotTerminal`。
 
 - [ ] 删除或降级旧终态字段的写者；
 - [ ] 删除 parent/child fallback 读取；

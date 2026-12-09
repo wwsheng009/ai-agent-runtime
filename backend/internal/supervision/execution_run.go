@@ -1,6 +1,7 @@
 package supervision
 
 import (
+	"sort"
 	"strings"
 	"time"
 )
@@ -44,6 +45,10 @@ const (
 
 // runTerminalStatuses lists statuses that no longer accept progress or
 // deadline transitions. Terminal writes are idempotent (doc 5.3 rule 5).
+//
+// This map is the single source of truth: JoinTerminalStatuses derives its
+// enumeration from it, so a newly added terminal state cannot be listed in one
+// place and missed in the other (which would leave a parent turn parked).
 var runTerminalStatuses = map[string]struct{}{
 	RunStatusSucceeded:             {},
 	RunStatusCompleted:             {},
@@ -58,22 +63,16 @@ var runTerminalStatuses = map[string]struct{}{
 }
 
 // JoinTerminalStatuses returns the exhaustive §16.4 terminal enumeration join
-// and pending-count accounting must recognize (AC-C0-2c). Callers iterate this
-// table instead of hand-listing statuses so a newly added terminal state cannot
-// be silently missed and leave a parent turn parked forever.
+// and pending-count accounting must recognize (AC-C0-2c). It is DERIVED from
+// runTerminalStatuses (sorted for deterministic output) rather than a second
+// hand-maintained list, so the two can never drift.
 func JoinTerminalStatuses() []string {
-	return []string{
-		RunStatusCompleted,
-		RunStatusCompletedWithFailures,
-		RunStatusSucceeded,
-		RunStatusFailed,
-		RunStatusCanceled,
-		RunStatusTimedOut,
-		RunStatusOrphaned,
-		RunStatusSuperseded,
-		RunStatusRejected,
-		RunStatusAbandoned,
+	out := make([]string, 0, len(runTerminalStatuses))
+	for status := range runTerminalStatuses {
+		out = append(out, status)
 	}
+	sort.Strings(out)
+	return out
 }
 
 // IsJoinTerminalStatus reports whether one obligation in this status is
