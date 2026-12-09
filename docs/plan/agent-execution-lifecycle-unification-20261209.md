@@ -247,7 +247,8 @@ scheduler/executor/worker unavailable
 - [x] `supervision.JoinTerminalStatuses` 改为由 `runTerminalStatuses` 表推导（排序输出），消除“表与枚举各写一遍”的漂移面；回归测试 `TestJoinTerminalStatusesDerivedFromTable`、`TestLiveRunStatusesAreNotTerminal`。
 
 - [ ] 删除或降级旧终态字段的写者；
-- [ ] 删除 parent/child fallback 读取；
+- [x] 删除 `JoinObligationViews` 的 required 集合为空时回退全部 obligation 的分支；未声明策略已由 `RequiredObligationIDs` 默认 required，显式 detached/explicit_followup 不得被重新纳入阻塞集合。回归测试覆盖全非阻塞、required+detached 混合、无策略仍阻塞。此项仅证明 join 选择正确，不代表无 required 的父 turn 已完成恢复。
+- [ ] 删除其余 parent/child fallback 读取；
 - [ ] 删除兼容分支和双写路径；
 - [x] 端到端测试：跨重启 `TestTurnResumeSurvivesRestartMidDelivery`、取消 `TestTurnResumeCanceledOutcomeReleasesParent`、失败 `TestTurnResumeFailureOutcomeReleasesParent`、超时 `TestTurnResumeTimedOutOutcomeReleasesParent`、scheduler unavailable `TestStartBackgroundRejectsMissingSchedulerBeforePersist` / `TestStartBackgroundWithoutExecutor`。
 

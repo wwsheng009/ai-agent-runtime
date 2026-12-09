@@ -86,10 +86,10 @@ func JoinObligationViews(
 	}
 	// U1 single identity: every obligation is first resolved to its ExecutionIdentity
 	// so kind selection never relies on string heuristics at the call site.
+	// RequiredObligationIDs already defaults undeclared policies to required.
+	// An empty result means no blocking work; falling back to all IDs would
+	// incorrectly make detached/explicit-followup executions block this turn.
 	obligationIDs := record.RequiredObligationIDs()
-	if len(obligationIDs) == 0 {
-		obligationIDs = record.ObligationIDs
-	}
 	var batchIDs, agentSessionIDs, teamIDs, jobIDs []string
 	for _, obligationID := range obligationIDs {
 		identity, ok := ExecutionIdentityFromObligation(obligationID)
