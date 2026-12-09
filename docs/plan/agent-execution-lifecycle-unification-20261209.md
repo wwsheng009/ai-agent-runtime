@@ -108,11 +108,13 @@ obligation_ids = [execution_id, ...]
 
 ```text
 pending/running -> parent remains parked
-succeeded/failed/canceled/timed_out/orphaned + result_disposition=available
+succeeded/failed/canceled/timed_out/orphaned
     -> parent is eligible for resume
+result_disposition=available/unavailable
+    -> describes captured result evidence; does not change terminality
 ```
 
-失败也是可恢复终态。失败不等于成功，但必须允许父 agent 被唤醒，让它选择重试、降级或结束。只有 `result_disposition=unavailable` 才能阻塞父 turn，并必须产生显式 unresolved reason。
+失败也是可恢复终态。失败不等于成功，但必须允许父 agent 被唤醒，让它选择重试、降级或结束。`result_disposition` 独立描述结果证据：有摘要、错误说明或结果引用时为 available，终态无结果证据时为 unavailable；后者不得阻塞父 turn 恢复。执行状态本身 unknown/缺失才按 unresolved 处理，不能借结果不可用推断执行仍在运行。
 
 恢复唯一时序：
 
@@ -201,7 +203,7 @@ scheduler/executor/worker unavailable
 - [x] AgentControl 终态不再覆盖 canonical runtime snapshot（CLI/API）；缺少 runtime 状态才允许 identity fallback；
 - [x] agent 列表与注册表对账：runtime 状态为 running/waiting_* 时，容器 `closed` 不得判定为执行终止（CLI 快照与 API SessionBindingLookup 同口径）。
 - [ ] 新增完整 `ExecutionStore` 与规范状态/结果 disposition；（当前阶段只完成 batch alias 与读投影边界，未宣称完成）
-- [x] 新增只读派生 `ExecutionRecord` 契约：`ExecutionRecordFromBatch` / `ExecutionRecordFromView` + `ResultDisposition`；由领域行投影得出、不新增持久化表、无双写；`ExecutionStatusFromObligationState` 与 `ObligationStateFromExecution` 互为逆映射；回归测试 `TestExecutionRecordFromBatchIsDerivedNotDuplicated`、`TestExecutionStatusRoundTripsThroughObligationState`、`TestDispositionNeverHidesTerminalWork`。
+- [x] 新增只读派生 `ExecutionRecord` 契约：`ExecutionRecordFromBatch` / `ExecutionRecordFromView` + `ResultDisposition`；由领域行投影得出、不新增持久化表、无双写；`ExecutionStatusFromObligationState` 与 `ObligationStateFromExecution` 互为逆映射；回归测试 `TestExecutionRecordFromBatchIsDerivedNotDuplicated`、`TestExecutionStatusRoundTripsThroughObligationState`、`TestDispositionRequiresResultEvidence`；结果可用性不参与 join 终态判定。
 - [x] `normalizeObligationView` 与 `terminalObligationView` 的 `Terminal` 改为由 `ExecutionTerminal(ExecutionStatusFromObligationState(state))` 推导，detail resolver 无法返回 State/Terminal 矛盾的视图；回归测试 `TestNormalizeObligationViewDerivesTerminalFromState`。
 - [x] 新增 `ExecutionRecordReader` 读契约（`LoadExecution` / `ListExecutionsForParent`）与 `BatchExecutionReader` 适配器、`ExecutionRecordsFromViews` 桥接；仍只读领域行、无第二张表。修复 view 适配器误用带前缀 obligation ID 的问题，统一经 `ExecutionIdentityFromObligation` 取得领域主键和 kind；回归测试 `TestBatchExecutionReaderExposesOneRecordPerBatch`、`TestExecutionRecordsFromViewsPreservesParentLink` 同时验证执行身份与父关联。view 仅有 `UpdatedAt` 观察时间，不再据此伪造 `CreatedAt/FinishedAt`；真实生命周期时间只能由领域 owner 提供，缺少证据时保持零值/nil。
 - [x] `/agents` picker 行（`chatAgentPickerStatusFromRecord`）补齐 `ExecutionID`，与其余子代理视图口径一致；回归测试 `TestChatAgentPickerStatusCarriesExecutionID`、`TestChatAgentBatchItemExecutionIdMatchesChild`。
@@ -241,7 +243,7 @@ scheduler/executor/worker unavailable
 - [x] 新增 `TestLegacyLifecycleTablesNeverRecreated`：新库迁移后 `parked_turn_states`/`supervision_wake_*` 四张退役表必须不存在，防止以兼容镜像名义把旧表加回来。
 - [x] 端到端验证失败/取消终态释放父 turn：`TestTurnResumeFailureOutcomeReleasesParent`（failed 子批次 → Nudge 注入 → parent running + 携带 `ObligationFailed` 视图）、`TestTurnResumeCanceledOutcomeReleasesParent`（canceled 同理）；证明失败不再停留 parked。
 - [x] 跨重启恢复端到端：`TestTurnResumeSurvivesRestartMidDelivery` —— 模拟进程在 lease+注入后、MarkTurnRunning 前死亡（关闭 store 再重开），新 `TurnResumeService` 的 `RecoverExpired` 必须回收过期 lease、收敛到 running、且只注入一次。
-- [x] 终态矩阵补齐超时：`TestTurnResumeTimedOutOutcomeReleasesParent` —— timed_out 子批次同样释放父 turn，携带 `ObligationTimedOut` 视图，且 `ExecutionRecordFromBatch` 的 `Disposition=available`。至此 succeeded/failed/canceled/timed_out 四种终态释放路径全部有测试。
+- [x] 终态矩阵补齐超时：`TestTurnResumeTimedOutOutcomeReleasesParent` —— timed_out 子批次同样释放父 turn，携带 `ObligationTimedOut` 视图，无结果证据时 `ExecutionRecordFromBatch` 的 `Disposition=unavailable`，但仍成功注入恢复。至此 succeeded/failed/canceled/timed_out 四种终态释放路径全部有测试。
 - [x] `supervision` 运行态枚举与共享执行词表对齐：新增 `TestRunStatusAgreesWithExecutionVocabulary`（live 运行态不得映射为终态、全部终态运行态必须映射为终态或属于明确允许的 supervision-only 拼写）；该测试发现并修正 `ExecutionStatusFromRuntimeStatus` 缺少 `canceled` 的缺口。
 - [x] batch 终态投影（API `supervision_batch_projector.go` 与 CLI `localSubagentBatchLifecycleProjector`）的 disposition switch 改为按 `ExecutionStatusFromBatch(terminal.Status)` 分派，不再按 `BatchStatus` 字面比较；回归测试 `TestBatchTerminalDispositionFollowsExecutionVocabulary`。
 - [x] `supervision.JoinTerminalStatuses` 改为由 `runTerminalStatuses` 表推导（排序输出），消除“表与枚举各写一遍”的漂移面；回归测试 `TestJoinTerminalStatusesDerivedFromTable`、`TestLiveRunStatusesAreNotTerminal`。

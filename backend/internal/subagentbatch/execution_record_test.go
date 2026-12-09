@@ -58,14 +58,16 @@ func TestExecutionStatusRoundTripsThroughObligationState(t *testing.T) {
 	}
 }
 
-// TestDispositionNeverHidesTerminalWork pins that a terminal execution is always
-// reported consumable unless it is literally unreadable (empty status).
-func TestDispositionNeverHidesTerminalWork(t *testing.T) {
+// Availability describes captured evidence, not whether the execution ended.
+func TestDispositionRequiresResultEvidence(t *testing.T) {
 	for _, status := range []ExecutionStatus{
 		ExecutionSucceeded, ExecutionFailed, ExecutionCanceled, ExecutionTimedOut, ExecutionOrphaned,
 	} {
-		if got := DispositionForStatus(status, false); got != ResultDispositionAvailable {
-			t.Fatalf("terminal %q disposition = %q, want available", status, got)
+		if got := DispositionForStatus(status, false); got != ResultDispositionUnavailable {
+			t.Fatalf("terminal %q without evidence = %q, want unavailable", status, got)
+		}
+		if got := DispositionForStatus(status, true); got != ResultDispositionAvailable {
+			t.Fatalf("terminal %q with evidence = %q, want available", status, got)
 		}
 	}
 	for _, status := range []ExecutionStatus{ExecutionPending, ExecutionRunning} {

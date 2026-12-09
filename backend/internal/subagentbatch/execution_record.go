@@ -51,13 +51,12 @@ func DispositionForStatus(status ExecutionStatus, hasResult bool) ResultDisposit
 	case "", ExecutionStatus("unknown"):
 		return ResultDispositionUnavailable
 	}
-	if hasResult {
+	if ExecutionTerminal(status) && hasResult {
 		return ResultDispositionAvailable
 	}
-	// Failed/canceled/timed_out/orphaned are still consumable: the parent must be
-	// woken to decide retry/degrade/finish. Only a row that vanished entirely (no
-	// status at all) is unavailable.
-	return ResultDispositionAvailable
+	// Result availability is not a resume gate. A terminal execution without
+	// captured result evidence still releases the parent to decide what to do.
+	return ResultDispositionUnavailable
 }
 
 // ExecutionRecordFromBatch derives the unified record from a batch row. BatchID

@@ -55,7 +55,7 @@ func TestBatchExecutionReaderExposesOneRecordPerBatch(t *testing.T) {
 func TestExecutionRecordsFromViewsPreservesParentLink(t *testing.T) {
 	views := []ObligationView{
 		{ID: AgentSessionObligationID("child-1"), Kind: ObligationKindAgentSession, State: ObligationRunning},
-		{ID: TeamObligationID("team-1"), Kind: ObligationKindTeam, State: ObligationSucceeded, Terminal: true, UpdatedAt: time.Now().UTC()},
+		{ID: TeamObligationID("team-1"), Kind: ObligationKindTeam, State: ObligationSucceeded, Terminal: true, Summary: "team result", UpdatedAt: time.Now().UTC()},
 	}
 	records := ExecutionRecordsFromViews(views, "sess-x", "turn-x", "ep-x")
 	if len(records) != 2 {

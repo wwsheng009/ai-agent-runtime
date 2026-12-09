@@ -47,7 +47,7 @@ func TestTurnResumeTimedOutOutcomeReleasesParent(t *testing.T) {
 			seen = true
 			require.Equal(t, subagentbatch.ObligationTimedOut, view.State)
 			require.True(t, view.Terminal)
-			require.Equal(t, subagentbatch.ResultDispositionAvailable,
+			require.Equal(t, subagentbatch.ResultDispositionUnavailable,
 				mustRecordDisposition(t, store, "batch-timeout"))
 		}
 	}
