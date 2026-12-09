@@ -126,7 +126,7 @@ func ExecutionStatusFromTask(status TaskStatus) ExecutionStatus {
 	switch status {
 	case TaskPending, TaskReady:
 		return ExecutionPending
-	case TaskRunning:
+	case TaskRunning, TaskParked:
 		return ExecutionRunning
 	case TaskSucceeded:
 		return ExecutionSucceeded

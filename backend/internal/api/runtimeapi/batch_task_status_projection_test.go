@@ -18,6 +18,7 @@ func TestAPIBatchTaskStatusResultUsesExecutionVocabulary(t *testing.T) {
 		{subagentbatch.TaskPending, string(chat.SessionRunning), subagentbatch.ExecutionPending},
 		{subagentbatch.TaskReady, string(chat.SessionRunning), subagentbatch.ExecutionPending},
 		{subagentbatch.TaskRunning, string(chat.SessionRunning), subagentbatch.ExecutionRunning},
+		{subagentbatch.TaskParked, string(chat.SessionRunning), subagentbatch.ExecutionRunning},
 		{subagentbatch.TaskSucceeded, string(chat.SessionIdle), subagentbatch.ExecutionSucceeded},
 		{subagentbatch.TaskFailed, string(chat.SessionStopped), subagentbatch.ExecutionFailed},
 		{subagentbatch.TaskFailedWithResult, string(chat.SessionStopped), subagentbatch.ExecutionFailed},

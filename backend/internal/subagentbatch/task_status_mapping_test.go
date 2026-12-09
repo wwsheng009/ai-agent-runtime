@@ -7,6 +7,7 @@ func TestExecutionStatusFromTaskIsSingleMapping(t *testing.T) {
 		TaskPending:           ExecutionPending,
 		TaskReady:             ExecutionPending,
 		TaskRunning:           ExecutionRunning,
+		TaskParked:            ExecutionRunning,
 		TaskSucceeded:         ExecutionSucceeded,
 		TaskFailed:            ExecutionFailed,
 		TaskFailedWithResult:  ExecutionFailed,

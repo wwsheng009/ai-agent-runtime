@@ -33,3 +33,12 @@ func TestChatAgentBatchItemExecutionIdMatchesChild(t *testing.T) {
 	require.Equal(t, "sess-parent", item.ParentSessionID)
 	require.Equal(t, string(runtimechat.SessionRunning), item.Status)
 }
+
+func TestParkedBatchTaskRemainsRunningInLocalSnapshot(t *testing.T) {
+	got := localBatchTaskStatusResult("child", "batch", subagentbatch.SubagentTaskRecord{
+		TaskID: "task", Status: subagentbatch.TaskParked,
+	})
+	require.Equal(t, string(runtimechat.SessionRunning), got.Status)
+	require.Equal(t, string(subagentbatch.ExecutionRunning), got.ExecutionStatus)
+	require.Equal(t, string(subagentbatch.TaskParked), got.CurrentTaskStatus)
+}
