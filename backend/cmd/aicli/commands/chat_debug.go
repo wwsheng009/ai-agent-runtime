@@ -1178,12 +1178,15 @@ func chatAgentPickerStatusFromRecord(host *localChatRuntimeHost, record agentcon
 	status := firstNonEmptyChatValue(record.Status, "active")
 	sessionState := ""
 	if record.Closed() {
+		// Identity closure is metadata; only fall back to it when no canonical
+		// live runtime status can be read for this session.
 		status = firstNonEmptyChatValue(record.Status, string(runtimechat.SessionStopped))
 		sessionState = string(runtimechat.StateClosed)
 	}
 	result := toolbroker.AgentStatusResult{
 		ID:              firstNonEmptyChatValue(record.AgentID, record.SessionID),
 		SessionID:       record.SessionID,
+		ExecutionID:     record.ExecutionID(),
 		ParentSessionID: record.ParentSessionID,
 		Path:            record.AgentPath,
 		Depth:           record.Depth,
