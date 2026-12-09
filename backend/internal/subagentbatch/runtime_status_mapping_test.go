@@ -13,6 +13,7 @@ func TestExecutionStatusFromRuntimeStatusIsSingleMapping(t *testing.T) {
 		"rewinding":        ExecutionRunning,
 		"stopped":          ExecutionCanceled,
 		"closed":           ExecutionCanceled,
+		"interrupted":      ExecutionCanceled,
 		"failed":           ExecutionFailed,
 		"completed":        ExecutionSucceeded,
 		"timed_out":        ExecutionTimedOut,

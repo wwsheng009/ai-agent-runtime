@@ -129,7 +129,7 @@ func ExecutionStatusFromRuntimeStatus(status string) ExecutionStatus {
 		return ExecutionPending
 	case "running", "rewinding", "waiting_approval", "waiting_input":
 		return ExecutionRunning
-	case "stopped", "closed", "canceled", "cancelled":
+	case "stopped", "closed", "canceled", "cancelled", "interrupted":
 		return ExecutionCanceled
 	case "failed":
 		return ExecutionFailed
@@ -162,10 +162,19 @@ const (
 // the class to their own severity/event vocabulary; they must not re-list the
 // status words.
 func ClassifyChildCompletion(status string) ChildCompletionClass {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "failed", "error", "failure", "failed_with_result":
+	lower := strings.ToLower(strings.TrimSpace(status))
+	// Task-only aliases are not runtime status values. Keep just these explicit;
+	// all runtime spellings flow through ExecutionStatusFromRuntimeStatus below.
+	switch lower {
+	case "error", "failure", "failed_with_result":
 		return ChildCompletionFailed
-	case "stopped", "interrupted", "canceled", "cancelled", "abandoned", "rejected":
+	case "abandoned", "rejected":
+		return ChildCompletionCanceled
+	}
+	switch ExecutionStatusFromRuntimeStatus(lower) {
+	case ExecutionFailed:
+		return ChildCompletionFailed
+	case ExecutionCanceled:
 		return ChildCompletionCanceled
 	default:
 		// completed/succeeded/done/idle and any other terminal-but-successful
