@@ -3691,6 +3691,7 @@ func apiBatchTaskStatusResult(childSessionID, batchID string, task subagentbatch
 	result := &toolbroker.AgentStatusResult{
 		ID:                childSessionID,
 		SessionID:         childSessionID,
+		ExecutionID:       childSessionID,
 		Status:            status,
 		Exists:            true,
 		AgentType:         "subagent",

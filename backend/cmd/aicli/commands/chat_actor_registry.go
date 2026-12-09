@@ -4728,6 +4728,7 @@ func localBatchTaskStatusResult(childSessionID, batchID string, task subagentbat
 	result := &toolbroker.AgentStatusResult{
 		ID:                childSessionID,
 		SessionID:         childSessionID,
+		ExecutionID:       childSessionID,
 		Status:            status,
 		Exists:            true,
 		AgentType:         "subagent",
