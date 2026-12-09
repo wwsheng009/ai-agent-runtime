@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // Consistency audit issue codes. They are shared by the read-only audit, the
@@ -80,7 +82,7 @@ func AuditAgentSessionConsistency(ctx context.Context, records []AgentRecord, lo
 		if strings.TrimSpace(snapshot.SessionID) != "" && strings.TrimSpace(snapshot.SessionID) != record.SessionID {
 			report.Issues = append(report.Issues, ConsistencyAuditIssue{Code: IssueAgentSessionIDMismatch, AgentID: record.AgentID, SessionID: record.SessionID, Detail: "session lookup returned a different session id"})
 		}
-		if snapshot.Closed || strings.EqualFold(strings.TrimSpace(snapshot.Status), "closed") || strings.EqualFold(strings.TrimSpace(snapshot.Status), "stopped") {
+		if agentSessionTerminalSnapshot(snapshot) {
 			report.Issues = append(report.Issues, ConsistencyAuditIssue{Code: IssueActiveAgentSessionTerminal, AgentID: record.AgentID, SessionID: record.SessionID, Detail: "active AgentControl row references a terminal session"})
 		}
 		if snapshot.Stale {
@@ -89,4 +91,20 @@ func AuditAgentSessionConsistency(ctx context.Context, records []AgentRecord, lo
 	}
 	report.IssueCount = len(report.Issues)
 	return report, nil
+}
+
+// agentSessionTerminalSnapshot is the single "is this binding terminal?" rule.
+// A live runtime status wins over a stale container closed flag: the audit must
+// not converge a running child into a closed identity just because its container
+// row says closed. Only the canonical status vocabulary decides terminality.
+func agentSessionTerminalSnapshot(snapshot SessionBindingSnapshot) bool {
+	if subagentbatch.IsLiveExecutionStatus(snapshot.Status) {
+		return false
+	}
+	if subagentbatch.IsTerminalIdentityStatus(snapshot.Status) {
+		return true
+	}
+	// No usable runtime status: fall back to the container flag only when the
+	// caller supplied no status at all.
+	return snapshot.Closed && strings.TrimSpace(snapshot.Status) == ""
 }

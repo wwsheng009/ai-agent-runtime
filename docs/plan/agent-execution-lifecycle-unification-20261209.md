@@ -206,6 +206,7 @@ scheduler/executor/worker unavailable
 - [x] 新增 `ExecutionRecordReader` 读契约（`LoadExecution` / `ListExecutionsForParent`）与 `BatchExecutionReader` 适配器、`ExecutionRecordsFromViews` 桥接；仍只读领域行、无第二张表；回归测试 `TestBatchExecutionReaderExposesOneRecordPerBatch`、`TestExecutionRecordsFromViewsPreservesParentLink`。
 - [x] `/agents` picker 行（`chatAgentPickerStatusFromRecord`）补齐 `ExecutionID`，与其余子代理视图口径一致；回归测试 `TestChatAgentPickerStatusCarriesExecutionID`、`TestChatAgentBatchItemExecutionIdMatchesChild`。
 - [x] 修正并钉住 `agentStatusNeedsIdentityFallback` 的语义：live 状态一律不回落 identity；终态与 `missing/unknown/空` 走 identity 行（调用点仍有 `record.Closed()` 前置，因此不影响终态显示）；回归测试已改为真实语义并新增 `TestAgentStatusTerminalExecutionIsNotIdentityFallback`。
+- [x] gentcontrol.AuditAgentSessionConsistency 的终态判定收敛为 gentSessionTerminalSnapshot：live runtime 状态优先于容器 closed；closed/stopped/... 由共享词表判定；无状态时才用容器标志。回归测试 TestAgentSessionTerminalSnapshot、TestAuditSkipsTerminalIssueForLiveRuntime。
 - [x] obligation join 已改为先经 `ExecutionIdentityFromObligation` 解析 kind，再分派到 batch/agent_session/team/job 读取，调用方不再用字符串前缀自行判断 kind；
 - [x] 新增 `TurnSuspension.ExecutionIDsByKind/ExecutionIDsOfKind`；`ObligationBatchIDs` 也改为经同一映射分派，四类 accessor 与 join 共用一套 kind 判定；回归测试 `TestExecutionIDsByKindPartitionsThroughIdentity`。
 - [ ] batch/task、agent session、team、job resolver 全部输出统一 `ExecutionRecord`；
