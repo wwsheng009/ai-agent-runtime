@@ -1848,13 +1848,22 @@ func (c *sessionAgentController) agentStatusFromRecord(ctx context.Context, reco
 	result.TeamID = firstNonEmptyString(strings.TrimSpace(result.TeamID), record.TeamID)
 	result.TeammateID = firstNonEmptyString(strings.TrimSpace(result.TeammateID), record.TeammateID)
 	toolbroker.ApplySpawnAgentRouteStatusRecord(result, record)
-	if record.Closed() {
+	// AgentControl is identity/routing metadata, not an execution-state writer.
+	// A stale close/reclaim row must not overwrite a live canonical runtime
+	// snapshot. Fall back to identity terminal state only when runtime evidence
+	// is genuinely absent.
+	if record.Closed() && agentRuntimeStatusNeedsIdentityFallback(*result) {
 		result.Status = string(chat.SessionStopped)
 		if result.SessionState == "" {
 			result.SessionState = string(chat.StateClosed)
 		}
 	}
 	return *result, nil
+}
+
+func agentRuntimeStatusNeedsIdentityFallback(result toolbroker.AgentStatusResult) bool {
+	status := strings.ToLower(strings.TrimSpace(result.Status))
+	return status == "" || status == "missing" || status == "unknown"
 }
 
 func (c *sessionAgentController) List(ctx context.Context, parentSessionID string, args toolbroker.ListAgentsArgs) (*toolbroker.AgentListResult, error) {
