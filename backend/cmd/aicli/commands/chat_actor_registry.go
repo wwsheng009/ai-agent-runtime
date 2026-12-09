@@ -2081,9 +2081,9 @@ func agentStatusNeedsIdentityFallback(result toolbroker.AgentStatusResult) bool 
 	if status == "" || status == "missing" || status == "unknown" {
 		return true
 	}
-	// A canonical live execution status must never be replaced by terminal
-	// identity metadata (single owner: execution lifecycle, not AgentControl).
-	return !subagentbatch.IsLiveExecutionStatus(result.Status)
+	// Any observed runtime status, including a terminal outcome or idle,
+	// belongs to the execution owner. Identity closure cannot replace it.
+	return false
 }
 
 func (r *localActorRegistry) materializeLocalAgentRegistry(ctx context.Context) error {
