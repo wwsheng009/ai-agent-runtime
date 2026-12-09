@@ -91,7 +91,8 @@ func ExecutionRecordFromBatch(batch *SubagentBatch) (ExecutionRecord, bool) {
 
 // ExecutionRecordFromView derives the unified record from an already-resolved
 // ObligationView (used by non-batch resolvers whose domain rows are not loaded
-// into a batch struct here). Kind maps 1:1 to the obligation kind.
+// into a batch struct here). Lifecycle timestamps stay unknown: the view's
+// UpdatedAt is an observation time, not evidence of execution creation or finish.
 func ExecutionRecordFromView(view ObligationView, parentSessionID, parentTurnID, parentEpisodeID string) ExecutionRecord {
 	// Views use obligation IDs (for example agent_session:<session>), whereas
 	// ExecutionRecord must use the owner's primary key. Use the same identity
@@ -110,8 +111,6 @@ func ExecutionRecordFromView(view ObligationView, parentSessionID, parentTurnID,
 		ErrorClass:      view.ErrorClass,
 		Summary:         view.Summary,
 		ResultRef:       view.ResultRef,
-		CreatedAt:       view.UpdatedAt,
-		FinishedAt:      finishedAtIfTerminal(view.Terminal, view.UpdatedAt),
 	}
 }
 
@@ -136,12 +135,4 @@ func ExecutionStatusFromObligationState(state ObligationState) ExecutionStatus {
 	default:
 		return ""
 	}
-}
-
-func finishedAtIfTerminal(terminal bool, at time.Time) *time.Time {
-	if !terminal || at.IsZero() {
-		return nil
-	}
-	finished := at
-	return &finished
 }

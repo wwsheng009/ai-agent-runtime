@@ -73,7 +73,9 @@ func TestExecutionRecordsFromViewsPreservesParentLink(t *testing.T) {
 	if records[1].Status != ExecutionSucceeded || records[1].Disposition != ResultDispositionAvailable {
 		t.Fatalf("succeeded team record = %+v", records[1])
 	}
-	if records[1].FinishedAt == nil {
-		t.Fatalf("terminal record must carry FinishedAt")
+	for _, record := range records {
+		if !record.CreatedAt.IsZero() || record.StartedAt != nil || record.FinishedAt != nil {
+			t.Fatalf("view observation must not fabricate lifecycle timestamps: %+v", record)
+		}
 	}
 }
