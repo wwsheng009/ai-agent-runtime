@@ -98,7 +98,7 @@ func BuildWaitLedgerWithResolvers(
 		}
 		if batch != nil {
 			row.State = string(batch.Status)
-			row.Terminal = batch.Status.Terminal()
+			row.Terminal = ExecutionTerminal(ExecutionStatusFromBatch(batch.Status))
 			if !batch.BatchDeadline.IsZero() {
 				row.DeadlineAt = batch.BatchDeadline
 			}
