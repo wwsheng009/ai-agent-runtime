@@ -1063,6 +1063,69 @@ func (c *SubagentBatchCoordinator) markBatchOrphaned(ctx context.Context, batchI
 	return c.convergeBatchTerminal(ctx, batch, subagentbatch.BatchOrphaned, reason)
 }
 
+// CancelOwnedForParent is the parent-cancel convergence entry (U2). It cancels
+// this coordinator's live workers for the parent and then converges every
+// non-terminal batch of that parent turn through the single terminal writer
+// convergeBatchTerminal, so a cancelled parent can never leave owned child
+// executions running or a second terminal path writing the same rows.
+//
+// An empty parentTurnID means "every non-terminal batch of this parent session".
+func (c *SubagentBatchCoordinator) CancelOwnedForParent(ctx context.Context, parentSessionID, parentTurnID, reason string) (int, error) {
+	if c == nil || c.store == nil {
+		return 0, nil
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "parent_turn_canceled"
+	}
+	parentTurnID = strings.TrimSpace(parentTurnID)
+
+	batches, err := c.store.ListBatches(ctx, subagentbatch.BatchFilter{ParentSessionID: parentSessionID})
+	if err != nil {
+		return 0, err
+	}
+	// Stop the in-process workers first: their late callbacks must not write task
+	// rows after the batch row is terminal.
+	c.mu.Lock()
+	for index := range batches {
+		batch := &batches[index]
+		if batch.Status.Terminal() {
+			continue
+		}
+		if parentTurnID != "" && strings.TrimSpace(batch.ParentTurnID) != parentTurnID {
+			continue
+		}
+		if cancel, ok := c.cancels[batch.BatchID]; ok && cancel != nil {
+			cancel()
+		}
+	}
+	c.mu.Unlock()
+
+	canceled := 0
+	var errs []error
+	for index := range batches {
+		batch := &batches[index]
+		if batch.Status.Terminal() {
+			continue
+		}
+		if parentTurnID != "" && strings.TrimSpace(batch.ParentTurnID) != parentTurnID {
+			continue
+		}
+		if err := c.convergeBatchTerminal(ctx, batch, subagentbatch.BatchCanceled, reason); err != nil {
+			errs = append(errs, fmt.Errorf("batch %s: %w", batch.BatchID, err))
+			continue
+		}
+		canceled++
+	}
+	return canceled, errors.Join(errs...)
+}
+
 func (c *SubagentBatchCoordinator) markOwnedOrphaned(ctx context.Context, reason string) error {
 	c.mu.Lock()
 	batchIDs := make([]string, 0, len(c.owned))

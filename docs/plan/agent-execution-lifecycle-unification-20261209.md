@@ -208,7 +208,7 @@ scheduler/executor/worker unavailable
 
 - [x] 已核实：batch 行持久化 `RootScopeID/ParentSessionID/ParentTurnID/ParentToolCallID`；轻量子 agent 由 supervision 通知携带 `ParentTurnID/ParentEpisodeID`；team/job 投影输入同样带 turn/episode。
 - [x] batch 行新增 `parent_episode_id`（migration v14），派发时由 `loop.episodeID` 写入，`BatchTerminalLifecycle` 透传；回归测试 `TestBatchPersistsParentEpisode`。
-- [ ] parent cancel 统一取消所有 owned execution；
+- [x] parent cancel 统一取消 owned execution：新增 `SubagentBatchCoordinator.CancelOwnedForParent`，按 `parentSessionID + parentTurnID` 先取消本进程 worker，再把该 turn 所有非终态 batch 经唯一终态写者 `convergeBatchTerminal` 收敛；`AbandonSuspendedTurn`（ESC/interrupt 显式放弃）已接入；回归测试 `TestCancelOwnedForParentConvergesOnlyThatTurn`。
 - [ ] terminal callback 只从 `ExecutionStore` 发出。
 
 ### U3：统一投影

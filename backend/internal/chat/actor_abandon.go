@@ -115,6 +115,18 @@ func (a *SessionActor) AbandonSuspendedTurn(ctx context.Context, turnID, reason 
 		}
 		result.CanceledBatchIDs = append(result.CanceledBatchIDs, batchID)
 	}
+	// U2 收敛兜底：abandon 是用户显式取消，必须把该父 turn 的所有非终态批次一并
+	// 经单一终态写者收敛，避免“父 turn 已放弃、子批次仍在跑”。账本 obligation
+	// 列表可能缺少本 turn 派发但尚未追加的批次，所以这里按 parent+turn 收敛。
+	if sessionID := strings.TrimSpace(record.SessionID); sessionID != "" {
+		if _, sweepErr := coordinator.CancelOwnedForParent(ctx, sessionID, turnID, reason); sweepErr != nil {
+			return nil, fmt.Errorf("abandon parked turn %s: converge owned executions: %w", turnID, sweepErr)
+		}
+	} else if sessionID := strings.TrimSpace(a.id); sessionID != "" {
+		if _, sweepErr := coordinator.CancelOwnedForParent(ctx, sessionID, turnID, reason); sweepErr != nil {
+			return nil, fmt.Errorf("abandon parked turn %s: converge owned executions: %w", turnID, sweepErr)
+		}
+	}
 	for _, sessionID := range record.ObligationAgentSessionIDs() {
 		if a.abandonHooks.CancelAgentSession == nil {
 			return nil, fmt.Errorf("abandon parked turn %s: cancel agent session %s: control hook is not configured", turnID, sessionID)
