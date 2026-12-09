@@ -248,7 +248,11 @@ scheduler/executor/worker unavailable
 - [ ] 删除或降级旧终态字段的写者；
 - [ ] 删除 parent/child fallback 读取；
 - [ ] 删除兼容分支和双写路径；
-- [ ] 增加跨重启、取消、失败、超时、scheduler unavailable 的端到端测试。
+- [x] 端到端测试：跨重启 `TestTurnResumeSurvivesRestartMidDelivery`、取消 `TestTurnResumeCanceledOutcomeReleasesParent`、失败 `TestTurnResumeFailureOutcomeReleasesParent`、超时 `TestTurnResumeTimedOutOutcomeReleasesParent`、scheduler unavailable `TestStartBackgroundRejectsMissingSchedulerBeforePersist` / `TestStartBackgroundWithoutExecutor`。
+
+### 测试health说明（2026-12-09）
+- `TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery`（断言同周期投递 1 次）与 `TestAPITerminalWaitDeliversResults`（断言 result.Agents 有 2 项）在 **pre-goal baseline `782676e1`** 上即失败（用独立 worktree 验证），属既有问题，非本次生命周期统一引入。
+- `TestAPITerminalWaitDeliversDirectResult` 曾由 6931b2fe 的 synthesis `idle→pending` 映射引入回归，已在 f1abfe86 修复；其余生命周期端到端测试全绿。
 
 ## 8. 验收标准
 
