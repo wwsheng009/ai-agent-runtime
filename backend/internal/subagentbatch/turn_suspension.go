@@ -533,12 +533,11 @@ func (t *TurnSuspension) ObligationBatchIDs() []string {
 	}
 	batches := make([]string, 0, len(obligations))
 	for _, obligation := range obligations {
-		// Child-session / team-run / background-job obligations are not
-		// batches; every bare id names a dispatched batch.
-		if IsAgentSessionObligation(obligation) || IsTeamObligation(obligation) || IsBackgroundJobObligation(obligation) {
-			continue
+		// Child-session / team-run / background-job obligations are not batches;
+		// the identity mapping is the single place that decides the kind.
+		if identity, ok := ExecutionIdentityFromObligation(obligation); ok && identity.Kind == ExecutionKindBatch {
+			batches = append(batches, identity.DomainRecordID)
 		}
-		batches = append(batches, obligation)
 	}
 	if len(batches) == 0 {
 		return nil
