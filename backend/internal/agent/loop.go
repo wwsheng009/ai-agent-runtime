@@ -9617,6 +9617,7 @@ func (loop *ReActLoop) startBackgroundSubagentBatch(ctx context.Context, subtask
 		TraceID:          traceID,
 		ParentSessionID:  sessionID,
 		ParentTurnID:     strings.TrimSpace(loop.turnID),
+		ParentEpisodeID:  strings.TrimSpace(loop.episodeID),
 		ParentToolCallID: tc.ID,
 		RootScopeID:      sessionID,
 		Depth:            depth + 1,

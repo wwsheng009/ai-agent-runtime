@@ -207,7 +207,7 @@ scheduler/executor/worker unavailable
 ### U2：统一父子关联
 
 - [x] 已核实：batch 行持久化 `RootScopeID/ParentSessionID/ParentTurnID/ParentToolCallID`；轻量子 agent 由 supervision 通知携带 `ParentTurnID/ParentEpisodeID`；team/job 投影输入同样带 turn/episode。
-- [ ] 补齐 `ParentEpisodeID` 在 batch/agent 记录上的持久化（当前 batch 行缺 episode 列）；
+- [x] batch 行新增 `parent_episode_id`（migration v14），派发时由 `loop.episodeID` 写入，`BatchTerminalLifecycle` 透传；回归测试 `TestBatchPersistsParentEpisode`。
 - [ ] parent cancel 统一取消所有 owned execution；
 - [ ] terminal callback 只从 `ExecutionStore` 发出。
 

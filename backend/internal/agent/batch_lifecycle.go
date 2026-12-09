@@ -20,6 +20,7 @@ type BatchTerminalLifecycle struct {
 	RootScopeID      string
 	ParentSessionID  string
 	ParentTurnID     string
+	ParentEpisodeID  string
 	ParentToolCallID string
 	TraceID          string
 	ExecutionMode    subagentbatch.ExecutionMode

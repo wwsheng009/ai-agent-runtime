@@ -366,6 +366,19 @@ CREATE INDEX IF NOT EXISTS idx_turn_suspensions_status_attempt
 	ON turn_suspensions(status, next_attempt_at);
 `,
 	},
+	{
+		Version: 14,
+		Name:    "subagent_batch_parent_episode",
+		// U2 lifecycle unification: a batch execution must carry the parent
+		// episode so a resumed parent can tell whether its obligation belongs to
+		// the current or a previous episode. This is a plain column addition; no
+		// terminal state or derived field is duplicated.
+		UpSQL: `
+ALTER TABLE subagent_batches ADD COLUMN parent_episode_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_subagent_batches_episode
+	ON subagent_batches(parent_session_id, parent_episode_id);
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.
@@ -529,7 +542,7 @@ func (s *sqliteBatchStore) CreateBatch(ctx context.Context, batch *SubagentBatch
 			// authoritative handle instead of a fresh never-persisted id.
 			existingBatch, loadErr := scanBatchRow(tx.QueryRowContext(ctx,
 				`SELECT batch_id, root_scope_id, parent_session_id, parent_turn_id,
-				        parent_tool_call_id, trace_id, execution_mode, status,
+				        parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
 				        idempotency_key, task_count, queued_count, running_count,
 				        completed_count, failed_count, canceled_count, timed_out_count,
 				        created_at, started_at, updated_at, finished_at, batch_deadline,
@@ -583,16 +596,16 @@ func insertBatchRow(ctx context.Context, tx *sql.Tx, b *SubagentBatch) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO subagent_batches (
 			batch_id, root_scope_id, parent_session_id, parent_turn_id,
-			parent_tool_call_id, trace_id, execution_mode, status,
+			parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
 			idempotency_key, task_count, queued_count, running_count,
 			completed_count, failed_count, canceled_count, timed_out_count,
 			created_at, started_at, updated_at, finished_at, batch_deadline,
 			cancel_requested_at, cancel_reason, owner_id, fencing_token,
 			heartbeat_at, result_summary, error_class, error_detail, version
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	`,
 		b.BatchID, b.RootScopeID, b.ParentSessionID, b.ParentTurnID,
-		b.ParentToolCallID, b.TraceID, string(b.ExecutionMode), string(b.Status),
+		b.ParentEpisodeID, b.ParentToolCallID, b.TraceID, string(b.ExecutionMode), string(b.Status),
 		b.IdempotencyKey, b.TaskCount, b.QueuedCount, b.RunningCount,
 		b.CompletedCount, b.FailedCount, b.CanceledCount, b.TimedOutCount,
 		formatBatchTime(b.CreatedAt), formatNullableBatchTime(b.StartedAt), formatBatchTime(b.UpdatedAt),
@@ -642,7 +655,7 @@ func (s *sqliteBatchStore) GetBatch(ctx context.Context, batchID string) (*Subag
 	}
 	batch, err := scanBatchRow(db.QueryRowContext(ctx,
 		`SELECT batch_id, root_scope_id, parent_session_id, parent_turn_id,
-		        parent_tool_call_id, trace_id, execution_mode, status,
+		        parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
 		        idempotency_key, task_count, queued_count, running_count,
 		        completed_count, failed_count, canceled_count, timed_out_count,
 		        created_at, started_at, updated_at, finished_at, batch_deadline,
@@ -690,7 +703,7 @@ func (s *sqliteBatchStore) ListBatches(ctx context.Context, filter BatchFilter) 
 		where = append(where, "execution_mode IN ("+strings.Join(placeholders, ",")+")")
 	}
 	query := `SELECT batch_id, root_scope_id, parent_session_id, parent_turn_id,
-	          parent_tool_call_id, trace_id, execution_mode, status,
+	          parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
 	          idempotency_key, task_count, queued_count, running_count,
 	          completed_count, failed_count, canceled_count, timed_out_count,
 	          created_at, started_at, updated_at, finished_at, batch_deadline,
@@ -855,7 +868,7 @@ func (s *sqliteBatchStore) UpdateBatch(ctx context.Context, batchID string, expe
 
 	current, err := scanBatchRow(tx.QueryRowContext(ctx,
 		`SELECT batch_id, root_scope_id, parent_session_id, parent_turn_id,
-		        parent_tool_call_id, trace_id, execution_mode, status,
+		        parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
 		        idempotency_key, task_count, queued_count, running_count,
 		        completed_count, failed_count, canceled_count, timed_out_count,
 		        created_at, started_at, updated_at, finished_at, batch_deadline,
@@ -905,7 +918,7 @@ func overwriteBatchRow(ctx context.Context, tx *sql.Tx, batchID string, expected
 	if expectedVersion >= 0 {
 		res, err = tx.ExecContext(ctx, `
 			UPDATE subagent_batches SET
-				root_scope_id=?, parent_session_id=?, parent_turn_id=?,
+				root_scope_id=?, parent_session_id=?, parent_turn_id=?, parent_episode_id=?,
 				parent_tool_call_id=?, trace_id=?, execution_mode=?, status=?,
 				idempotency_key=?, task_count=?, queued_count=?, running_count=?,
 				completed_count=?, failed_count=?, canceled_count=?, timed_out_count=?,
@@ -913,7 +926,7 @@ func overwriteBatchRow(ctx context.Context, tx *sql.Tx, batchID string, expected
 				cancel_requested_at=?, cancel_reason=?, owner_id=?, fencing_token=?,
 				heartbeat_at=?, result_summary=?, error_class=?, error_detail=?, version=version+1
 			 WHERE batch_id = ? AND version = ?`,
-			b.RootScopeID, b.ParentSessionID, b.ParentTurnID,
+			b.RootScopeID, b.ParentSessionID, b.ParentTurnID, b.ParentEpisodeID,
 			b.ParentToolCallID, b.TraceID, string(b.ExecutionMode), string(b.Status),
 			b.IdempotencyKey, b.TaskCount, b.QueuedCount, b.RunningCount,
 			b.CompletedCount, b.FailedCount, b.CanceledCount, b.TimedOutCount,
@@ -926,7 +939,7 @@ func overwriteBatchRow(ctx context.Context, tx *sql.Tx, batchID string, expected
 	} else {
 		res, err = tx.ExecContext(ctx, `
 			UPDATE subagent_batches SET
-				root_scope_id=?, parent_session_id=?, parent_turn_id=?,
+				root_scope_id=?, parent_session_id=?, parent_turn_id=?, parent_episode_id=?,
 				parent_tool_call_id=?, trace_id=?, execution_mode=?, status=?,
 				idempotency_key=?, task_count=?, queued_count=?, running_count=?,
 				completed_count=?, failed_count=?, canceled_count=?, timed_out_count=?,
@@ -934,7 +947,7 @@ func overwriteBatchRow(ctx context.Context, tx *sql.Tx, batchID string, expected
 				cancel_requested_at=?, cancel_reason=?, owner_id=?, fencing_token=?,
 				heartbeat_at=?, result_summary=?, error_class=?, error_detail=?, version=version+1
 			 WHERE batch_id = ?`,
-			b.RootScopeID, b.ParentSessionID, b.ParentTurnID,
+			b.RootScopeID, b.ParentSessionID, b.ParentTurnID, b.ParentEpisodeID,
 			b.ParentToolCallID, b.TraceID, string(b.ExecutionMode), string(b.Status),
 			b.IdempotencyKey, b.TaskCount, b.QueuedCount, b.RunningCount,
 			b.CompletedCount, b.FailedCount, b.CanceledCount, b.TimedOutCount,
@@ -1030,7 +1043,7 @@ func getBatchTx(ctx context.Context, q interface {
 }, batchID string) (*SubagentBatch, error) {
 	return scanBatchRow(q.QueryRowContext(ctx, `
 		SELECT batch_id, root_scope_id, parent_session_id, parent_turn_id,
-		       parent_tool_call_id, trace_id, execution_mode, status,
+		       parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
 		       idempotency_key, task_count, queued_count, running_count,
 		       completed_count, failed_count, canceled_count, timed_out_count,
 		       created_at, started_at, updated_at, finished_at, batch_deadline,
@@ -1502,7 +1515,7 @@ func scanBatchRow(s singleRow) (*SubagentBatch, error) {
 	)
 	err := s.Scan(
 		&b.BatchID, &b.RootScopeID, &b.ParentSessionID, &b.ParentTurnID,
-		&b.ParentToolCallID, &b.TraceID, &executionMode, &status,
+		&b.ParentEpisodeID, &b.ParentToolCallID, &b.TraceID, &executionMode, &status,
 		&b.IdempotencyKey, &b.TaskCount, &b.QueuedCount, &b.RunningCount,
 		&b.CompletedCount, &b.FailedCount, &b.CanceledCount, &b.TimedOutCount,
 		&createdAt, &startedAt, &updatedAt, &finishedAt, &batchDeadline,

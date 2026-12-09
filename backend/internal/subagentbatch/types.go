@@ -242,6 +242,7 @@ type SubagentBatch struct {
 	RootScopeID      string        `json:"root_scope_id,omitempty"`
 	ParentSessionID  string        `json:"parent_session_id,omitempty"`
 	ParentTurnID     string        `json:"parent_turn_id,omitempty"`
+	ParentEpisodeID  string        `json:"parent_episode_id,omitempty"`
 	ParentToolCallID string        `json:"parent_tool_call_id,omitempty"`
 	TraceID          string        `json:"trace_id,omitempty"`
 	ExecutionMode    ExecutionMode `json:"execution_mode,omitempty"`

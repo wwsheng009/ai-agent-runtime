@@ -36,7 +36,10 @@ type BatchStartOptions struct {
 	ParentTurnID     string
 	ParentToolCallID string
 	RootScopeID      string
-	Depth            int
+	// ParentEpisodeID binds the batch execution to the parent logical episode so
+	// a resumed parent can reject stale-episode obligations (U2).
+	ParentEpisodeID string
+	Depth           int
 	// ParentPromptCacheKey 是派发时刻父会话的 prompt-cache key（§6.4），透传到
 	// 子代理运行选项供父/子 key 对账；空串表示父 epoch 不可观测。
 	ParentPromptCacheKey string
@@ -591,6 +594,7 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 		RootScopeID:      opts.RootScopeID,
 		ParentSessionID:  opts.ParentSessionID,
 		ParentTurnID:     opts.ParentTurnID,
+		ParentEpisodeID:  opts.ParentEpisodeID,
 		ParentToolCallID: opts.ParentToolCallID,
 		TraceID:          opts.TraceID,
 		ExecutionMode:    mode,
@@ -1641,6 +1645,7 @@ func parkedBatchResumeOptions(batch *subagentbatch.SubagentBatch) BatchStartOpti
 		TraceID:          batch.TraceID,
 		ParentSessionID:  batch.ParentSessionID,
 		ParentTurnID:     batch.ParentTurnID,
+		ParentEpisodeID:  batch.ParentEpisodeID,
 		ParentToolCallID: batch.ParentToolCallID,
 		RootScopeID:      batch.RootScopeID,
 		ExecutionMode:    batch.ExecutionMode,
@@ -3273,6 +3278,7 @@ func (c *SubagentBatchCoordinator) projectTerminalLifecycle(ctx context.Context,
 		RootScopeID:      batch.RootScopeID,
 		ParentSessionID:  batch.ParentSessionID,
 		ParentTurnID:     batch.ParentTurnID,
+		ParentEpisodeID:  batch.ParentEpisodeID,
 		ParentToolCallID: batch.ParentToolCallID,
 		TraceID:          batch.TraceID,
 		ExecutionMode:    batch.ExecutionMode,
