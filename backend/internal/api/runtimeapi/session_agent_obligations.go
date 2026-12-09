@@ -28,14 +28,6 @@ type apiAgentSessionObligationResolver struct {
 	store supervision.Store
 }
 
-func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Context, sessionID string) (bool, bool, error) {
-	view, found, err := r.AgentSessionObligationView(ctx, sessionID)
-	if err != nil {
-		return false, found, err
-	}
-	return view.Terminal, found, nil
-}
-
 // AgentSessionObligationView maps the latest durable lifecycle row into the
 // documented ObligationView, including failure class and reason.
 func (r apiAgentSessionObligationResolver) AgentSessionObligationView(ctx context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
@@ -93,11 +85,21 @@ func apiAgentSessionCompletionLifecycleEvent(eventType string) bool {
 	}
 }
 
+// AgentSessionTerminal is the terminal-only projection of
+// AgentSessionObligationView.
+func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Context, sessionID string) (bool, bool, error) {
+	view, found, err := r.AgentSessionObligationView(ctx, sessionID)
+	if err != nil || !found {
+		return false, found, err
+	}
+	return view.Terminal, true, nil
+}
+
 // agentSessionObligationResolver returns the durable child-session reader for
 // this host, or nil when the supervision control plane is not wired (in which
 // case child-session obligations are never parked: a record that could never be
 // settled must not be written — design §6.13 I9, same rule as the CLI host).
-func (h *Handler) agentSessionObligationResolver() subagentbatch.AgentSessionObligationResolver {
+func (h *Handler) agentSessionObligationResolver() subagentbatch.AgentSessionObligationViewResolver {
 	if h == nil {
 		return nil
 	}

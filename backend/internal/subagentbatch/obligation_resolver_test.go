@@ -11,18 +11,30 @@ import (
 // models "no durable row" (skipped by the settle predicate).
 type stubAgentSessionResolver map[string]bool
 
-func (s stubAgentSessionResolver) AgentSessionTerminal(_ context.Context, sessionID string) (bool, bool, error) {
+func (s stubAgentSessionResolver) AgentSessionObligationView(_ context.Context, sessionID string) (ObligationView, bool, error) {
 	terminal, found := s[sessionID]
-	return terminal, found, nil
+	return stubTerminalView(terminal, found)
 }
 
 // stubBackgroundJobResolver maps job id -> terminal. Presence means the job has
 // a durable row; an absent id models a vanished/unstarted job.
 type stubBackgroundJobResolver map[string]bool
 
-func (s stubBackgroundJobResolver) BackgroundJobTerminal(_ context.Context, jobID string) (bool, bool, error) {
+func (s stubBackgroundJobResolver) BackgroundJobObligationView(_ context.Context, jobID string) (ObligationView, bool, error) {
 	terminal, found := s[jobID]
-	return terminal, found, nil
+	return stubTerminalView(terminal, found)
+}
+
+// stubTerminalView converts a fake resolver's legacy bool answer into the single
+// view contract every resolver now implements; missing rows stay unfound.
+func stubTerminalView(terminal, found bool) (ObligationView, bool, error) {
+	if !found {
+		return ObligationView{}, false, nil
+	}
+	if terminal {
+		return ObligationView{State: ObligationSucceeded, Terminal: true}, true, nil
+	}
+	return ObligationView{State: ObligationRunning}, true, nil
 }
 
 func newAgentSessionTestStore(t *testing.T) BatchStore {
@@ -54,7 +66,7 @@ func TestTurnObligationsSettledWithAgentSessions(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationResolver
+		resolver AgentSessionObligationViewResolver
 		want     bool
 	}{
 		{
@@ -178,7 +190,7 @@ func TestTurnObligationsAllTerminalResolvers(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationResolver
+		resolver AgentSessionObligationViewResolver
 		want     bool
 	}{
 		{
@@ -324,9 +336,9 @@ func TestBuildWaitLedgerWithAgentSessionRows(t *testing.T) {
 // durable row" (kept strict: never evidence of completion).
 type stubTeamResolver map[string]bool
 
-func (s stubTeamResolver) TeamTerminal(_ context.Context, teamID string) (bool, bool, error) {
+func (s stubTeamResolver) TeamObligationView(_ context.Context, teamID string) (ObligationView, bool, error) {
 	terminal, found := s[teamID]
-	return terminal, found, nil
+	return stubTerminalView(terminal, found)
 }
 
 // TestTeamObligationEncoding pins the team: obligation encoding plus the rule
@@ -387,8 +399,8 @@ func TestTurnObligationsSettledWithTeamResolvers(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationResolver
-		teams    TeamObligationResolver
+		resolver AgentSessionObligationViewResolver
+		teams    TeamObligationViewResolver
 		want     bool
 	}{
 		{
@@ -495,8 +507,8 @@ func TestTurnObligationsAllTerminalWithTeamResolvers(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationResolver
-		teams    TeamObligationResolver
+		resolver AgentSessionObligationViewResolver
+		teams    TeamObligationViewResolver
 		want     bool
 	}{
 		{

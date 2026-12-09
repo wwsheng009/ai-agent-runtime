@@ -19,9 +19,15 @@ type parkJobsResolver struct {
 	durable  bool
 }
 
-func (r parkJobsResolver) BackgroundJobTerminal(_ context.Context, jobID string) (bool, bool, error) {
+func (r parkJobsResolver) BackgroundJobObligationView(_ context.Context, jobID string) (subagentbatch.ObligationView, bool, error) {
 	terminal, found := r.terminal[jobID]
-	return terminal, found, nil
+	if !found {
+		return subagentbatch.ObligationView{}, false, nil
+	}
+	if terminal {
+		return subagentbatch.ObligationView{State: subagentbatch.ObligationSucceeded, Terminal: true}, true, nil
+	}
+	return subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}, true, nil
 }
 
 func (r parkJobsResolver) JobStoreDurable() bool {
@@ -55,7 +61,9 @@ func TestParkBackgroundJobObligationAndSettle(t *testing.T) {
 	resolver.terminal["job-1"] = true
 	loop.config.BackgroundJobObligations = resolver
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-merge")
-	done, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-merge")
+	// A job-only turn finishes and leaves the parked set; its durable audit row
+	// stays readable through TurnStateStore.GetTurn.
+	done, ok, err := store.(subagentbatch.TurnStateStore).GetTurn(ctx, "sess-1", "turn-merge")
 	require.NoError(t, err)
 	require.True(t, ok, "a terminal job leaves an auditable done row")
 	require.Equal(t, subagentbatch.TurnStatusDone, done.Status)

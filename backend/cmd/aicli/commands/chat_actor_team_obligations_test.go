@@ -24,7 +24,8 @@ func TestLocalTeamObligationResolverLifecycle(t *testing.T) {
 	resolver := host.teamObligationResolver()
 	require.NotNil(t, resolver)
 
-	terminal, found, err := resolver.TeamTerminal(ctx, "team-missing")
+	view, found, err := resolver.TeamObligationView(ctx, "team-missing")
+	terminal := view.Terminal
 	require.NoError(t, err)
 	require.False(t, terminal)
 	require.False(t, found, "a missing team row must report found=false, never completion")
@@ -41,13 +42,15 @@ func TestLocalTeamObligationResolverLifecycle(t *testing.T) {
 	}
 
 	createTeam("team-active", team.TeamStatusActive)
-	terminal, found, err = resolver.TeamTerminal(ctx, "team-active")
+	view, found, err = resolver.TeamObligationView(ctx, "team-active")
+	terminal = view.Terminal
 	require.NoError(t, err)
 	require.True(t, found)
 	require.False(t, terminal)
 
 	createTeam("team-paused", team.TeamStatusPaused)
-	terminal, found, err = resolver.TeamTerminal(ctx, "team-paused")
+	view, found, err = resolver.TeamObligationView(ctx, "team-paused")
+	terminal = view.Terminal
 	require.NoError(t, err)
 	require.True(t, found)
 	require.False(t, terminal, "paused is resumable control state, not completed work")
@@ -61,10 +64,10 @@ func TestLocalTeamObligationResolverLifecycle(t *testing.T) {
 		{"team-canceled", team.TeamStatusCanceled},
 	} {
 		createTeam(tc.id, tc.status)
-		terminal, found, err = resolver.TeamTerminal(ctx, tc.id)
+		view, found, err = resolver.TeamObligationView(ctx, tc.id)
 		require.NoError(t, err)
 		require.True(t, found)
-		require.True(t, terminal, "status %s must settle the parked turn", tc.status)
+		require.True(t, view.Terminal, "status %s must settle the parked turn", tc.status)
 	}
 
 	// Unwired team store ⇒ no resolver (conservative: never clear on a guess).

@@ -12,8 +12,8 @@ type matrixAgentResolver struct {
 	found    bool
 }
 
-func (r matrixAgentResolver) AgentSessionTerminal(context.Context, string) (bool, bool, error) {
-	return r.terminal, r.found, nil
+func (r matrixAgentResolver) AgentSessionObligationView(context.Context, string) (ObligationView, bool, error) {
+	return stubTerminalView(r.terminal, r.found)
 }
 
 type matrixTeamResolver struct {
@@ -21,8 +21,8 @@ type matrixTeamResolver struct {
 	found    bool
 }
 
-func (r matrixTeamResolver) TeamTerminal(context.Context, string) (bool, bool, error) {
-	return r.terminal, r.found, nil
+func (r matrixTeamResolver) TeamObligationView(context.Context, string) (ObligationView, bool, error) {
+	return stubTerminalView(r.terminal, r.found)
 }
 
 type matrixJobResolver struct {
@@ -30,8 +30,8 @@ type matrixJobResolver struct {
 	found    bool
 }
 
-func (r matrixJobResolver) BackgroundJobTerminal(context.Context, string) (bool, bool, error) {
-	return r.terminal, r.found, nil
+func (r matrixJobResolver) BackgroundJobObligationView(context.Context, string) (ObligationView, bool, error) {
+	return stubTerminalView(r.terminal, r.found)
 }
 
 func matrixRecord(batchIDs []string, otherIDs ...string) *TurnSuspension {

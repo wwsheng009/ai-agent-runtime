@@ -14,8 +14,8 @@ type cohortAgentSessionResolver struct {
 	found    bool
 }
 
-func (r cohortAgentSessionResolver) AgentSessionTerminal(context.Context, string) (bool, bool, error) {
-	return r.terminal, r.found, nil
+func (r cohortAgentSessionResolver) AgentSessionObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+	return stubObligationViewForTerminal(r.terminal, r.found)
 }
 
 func materializeFixture(t *testing.T) (context.Context, subagentbatch.BatchStore, *ResumeContext, subagentbatch.ObligationResolvers) {

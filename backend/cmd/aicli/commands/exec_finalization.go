@@ -145,7 +145,11 @@ func addExecAgentSessionResults(
 		terminal := false
 		found := false
 		if resolver != nil {
-			terminal, found, _ = resolver.AgentSessionTerminal(ctx, childSessionID)
+			view, viewFound, err := resolver.AgentSessionObligationView(ctx, childSessionID)
+			if err == nil {
+				found = viewFound
+				terminal = view.Terminal
+			}
 		}
 		if found && terminal {
 			status = "completed"

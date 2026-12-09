@@ -162,20 +162,20 @@ type LoopReActConfig struct {
 	// listed child reached a terminal control-plane state. A record carrying
 	// agent-session obligations never settles while this is nil (conservative:
 	// never clear on a guess).
-	AgentSessionObligations subagentbatch.AgentSessionObligationResolver `yaml:"-"`
+	AgentSessionObligations subagentbatch.AgentSessionObligationViewResolver `yaml:"-"`
 	// TeamObligations resolves team runs parked as `team:` obligations
 	// (team_run_start). nil keeps the batch+child-only settle
 	// predicate; hosts that park team runs must wire their durable team-store
 	// reader so the parked turn can clear once every listed team reached a
 	// terminal control-plane state. A record carrying team obligations never
 	// settles while this is nil (conservative: never clear on a guess).
-	TeamObligations subagentbatch.TeamObligationResolver `yaml:"-"`
+	TeamObligations subagentbatch.TeamObligationViewResolver `yaml:"-"`
 	// BackgroundJobObligations resolves jobs parked as `job:` obligations
 	// (job_start with finalization_policy=required). A required job is only
 	// parked when the host can prove both the job store and the suspension store
 	// survive a restart; otherwise the dispatch is projected as an I9
 	// degradation and the parent keeps the legacy detached semantics.
-	BackgroundJobObligations subagentbatch.BackgroundJobObligationResolver `yaml:"-"`
+	BackgroundJobObligations subagentbatch.BackgroundJobObligationViewResolver `yaml:"-"`
 	// ObserveContextUsage receives one provider-reported context observation
 	// per LLM call (never the run-level cumulative usage). Hosts persist it so
 	// the next turn/run can project prompt size from a real anchor instead of
@@ -9363,7 +9363,7 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 		loop.agent.reportSuspensionDegraded(ctx, sessionID, "required background job "+jobID+" cannot park: "+reason)
 		return
 	}
-	var resolver subagentbatch.BackgroundJobObligationResolver
+	var resolver subagentbatch.BackgroundJobObligationViewResolver
 	if loop.config != nil {
 		resolver = loop.config.BackgroundJobObligations
 	}

@@ -40,14 +40,6 @@ type localAgentSessionObligationResolver struct {
 	registry agentcontrol.AgentRegistryStore
 }
 
-func (r localAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Context, sessionID string) (bool, bool, error) {
-	view, found, err := r.AgentSessionObligationView(ctx, sessionID)
-	if err != nil {
-		return false, found, err
-	}
-	return view.Terminal, found, nil
-}
-
 // AgentSessionObligationView maps the latest durable lifecycle row (or the
 // registry fallback) into the documented view.
 func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
@@ -142,7 +134,7 @@ func agentSessionCompletionLifecycleEvent(eventType string) bool {
 // this host, or nil when the supervision control plane is not wired (in which
 // case child-session obligations are never parked: a record that could never be
 // settled must not be written).
-func (h *localChatRuntimeHost) agentSessionObligationResolver() subagentbatch.AgentSessionObligationResolver {
+func (h *localChatRuntimeHost) agentSessionObligationResolver() subagentbatch.AgentSessionObligationViewResolver {
 	if h == nil || h.Supervision == nil || h.Supervision.Store == nil {
 		return nil
 	}
@@ -396,7 +388,7 @@ func (h *localChatRuntimeHost) inFlightLocalChildSessions(ctx context.Context, s
 			continue
 		}
 		if resolver != nil {
-			if terminal, found, err := resolver.AgentSessionTerminal(ctx, childSessionID); err == nil && found && terminal {
+			if view, found, err := resolver.AgentSessionObligationView(ctx, childSessionID); err == nil && found && view.Terminal {
 				continue
 			}
 		}

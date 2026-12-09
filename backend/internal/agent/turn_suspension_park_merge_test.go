@@ -49,9 +49,15 @@ func (s *parkMergeFaultStore) ParkTurnSuspension(ctx context.Context, record *su
 // decision (TeamObligations resolver).
 type parkMergeTeamResolver map[string]bool
 
-func (s parkMergeTeamResolver) TeamTerminal(_ context.Context, teamID string) (bool, bool, error) {
+func (s parkMergeTeamResolver) TeamObligationView(_ context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
 	terminal, found := s[teamID]
-	return terminal, found, nil
+	if !found {
+		return subagentbatch.ObligationView{}, false, nil
+	}
+	if terminal {
+		return subagentbatch.ObligationView{State: subagentbatch.ObligationSucceeded, Terminal: true}, true, nil
+	}
+	return subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}, true, nil
 }
 
 // parkMergeEventBus wires an event bus and returns a snapshot accessor for the

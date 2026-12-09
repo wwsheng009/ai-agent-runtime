@@ -11,8 +11,8 @@ import (
 
 type terminalJobResolver struct{}
 
-func (terminalJobResolver) BackgroundJobTerminal(context.Context, string) (bool, bool, error) {
-	return true, true, nil
+func (terminalJobResolver) BackgroundJobObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+	return stubObligationViewForTerminal(true, true)
 }
 
 func TestTurnResumeCompleteWithoutChildResults(t *testing.T) {

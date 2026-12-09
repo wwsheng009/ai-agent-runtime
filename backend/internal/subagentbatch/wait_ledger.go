@@ -57,7 +57,7 @@ func BuildWaitLedgerWith(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
-	resolver AgentSessionObligationResolver,
+	resolver AgentSessionObligationViewResolver,
 ) ([]WaitLedgerRow, error) {
 	return BuildWaitLedgerWithResolvers(ctx, store, record, ObligationResolvers{AgentSessions: resolver})
 }
@@ -114,13 +114,13 @@ func BuildWaitLedgerWithResolvers(
 			DeadlineAt:   record.DecisionWindowUntil,
 		}
 		if resolvers.AgentSessions != nil {
-			terminal, found, err := resolvers.AgentSessions.AgentSessionTerminal(ctx, sessionID)
+			view, found, err := resolvers.AgentSessions.AgentSessionObligationView(ctx, sessionID)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				row.Terminal = terminal
-				if terminal {
+				row.Terminal = view.Terminal
+				if view.Terminal {
 					row.State = "closed"
 				} else {
 					row.State = "active"
@@ -138,13 +138,13 @@ func BuildWaitLedgerWithResolvers(
 			DeadlineAt:   record.DecisionWindowUntil,
 		}
 		if resolvers.Teams != nil {
-			terminal, found, err := resolvers.Teams.TeamTerminal(ctx, teamID)
+			view, found, err := resolvers.Teams.TeamObligationView(ctx, teamID)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				row.Terminal = terminal
-				if terminal {
+				row.Terminal = view.Terminal
+				if view.Terminal {
 					row.State = "closed"
 				} else {
 					row.State = "active"
@@ -162,13 +162,13 @@ func BuildWaitLedgerWithResolvers(
 			DeadlineAt:   record.DecisionWindowUntil,
 		}
 		if resolvers.BackgroundJobs != nil {
-			terminal, found, err := resolvers.BackgroundJobs.BackgroundJobTerminal(ctx, jobID)
+			view, found, err := resolvers.BackgroundJobs.BackgroundJobObligationView(ctx, jobID)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				row.Terminal = terminal
-				if terminal {
+				row.Terminal = view.Terminal
+				if view.Terminal {
 					row.State = "completed"
 				} else {
 					row.State = "running"

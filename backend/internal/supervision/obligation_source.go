@@ -29,9 +29,9 @@ type BatchObligationSource struct {
 	// wake admission that scheduled it can never disagree. A nil resolver keeps
 	// every such row non-terminal: an unreadable child is never evidence that
 	// the work finished.
-	AgentSessions  subagentbatch.AgentSessionObligationResolver
-	Teams          subagentbatch.TeamObligationResolver
-	BackgroundJobs subagentbatch.BackgroundJobObligationResolver
+	AgentSessions  subagentbatch.AgentSessionObligationViewResolver
+	Teams          subagentbatch.TeamObligationViewResolver
+	BackgroundJobs subagentbatch.BackgroundJobObligationViewResolver
 	// MaxBatches bounds the per-read page. Non-positive uses the default (32,
 	// the same bound the P0-B progress projection uses).
 	MaxBatches int
@@ -61,7 +61,7 @@ func NewBatchObligationSource(store subagentbatch.BatchStore) ObligationSource {
 // subagent_spawn / Team Run obligations must pass their resolvers here; a nil
 // resolver keeps those rows non-terminal (conservative, never a guessed
 // completion), so an unwired host can never finalize a turn over a live child.
-func NewBatchObligationSourceWithResolvers(store subagentbatch.BatchStore, agentSessions subagentbatch.AgentSessionObligationResolver, teams subagentbatch.TeamObligationResolver) ObligationSource {
+func NewBatchObligationSourceWithResolvers(store subagentbatch.BatchStore, agentSessions subagentbatch.AgentSessionObligationViewResolver, teams subagentbatch.TeamObligationViewResolver) ObligationSource {
 	if store == nil {
 		return nil
 	}
@@ -189,7 +189,7 @@ func (s *BatchObligationSource) obligationForAgentSession(ctx context.Context, s
 	if s == nil || s.AgentSessions == nil {
 		return ref
 	}
-	terminal, found, err := s.AgentSessions.AgentSessionTerminal(ctx, sessionID)
+	terminal, found, err := agentSessionObligationTerminal(ctx, s.AgentSessions, sessionID)
 	if err != nil || !found {
 		return ref
 	}
@@ -213,7 +213,7 @@ func (s *BatchObligationSource) obligationForTeam(ctx context.Context, teamID, t
 	if s == nil || s.Teams == nil {
 		return ref
 	}
-	terminal, found, err := s.Teams.TeamTerminal(ctx, teamID)
+	terminal, found, err := teamObligationTerminal(ctx, s.Teams, teamID)
 	if err != nil || !found {
 		return ref
 	}
@@ -238,7 +238,7 @@ func (s *BatchObligationSource) obligationForBackgroundJob(ctx context.Context, 
 	if s == nil || s.BackgroundJobs == nil {
 		return ref
 	}
-	terminal, found, err := s.BackgroundJobs.BackgroundJobTerminal(ctx, jobID)
+	terminal, found, err := backgroundJobObligationTerminal(ctx, s.BackgroundJobs, jobID)
 	if err != nil || !found {
 		return ref
 	}
@@ -474,4 +474,43 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// agentSessionObligationTerminal reads terminality from the one obligation view
+// contract. An unwired resolver never counts as completion.
+func agentSessionObligationTerminal(ctx context.Context, resolver subagentbatch.AgentSessionObligationViewResolver, sessionID string) (bool, bool, error) {
+	if resolver == nil {
+		return false, false, nil
+	}
+	view, found, err := resolver.AgentSessionObligationView(ctx, sessionID)
+	if err != nil || !found {
+		return false, found, err
+	}
+	return view.Terminal, true, nil
+}
+
+// teamObligationTerminal is the team-run twin of
+// agentSessionObligationTerminal.
+func teamObligationTerminal(ctx context.Context, resolver subagentbatch.TeamObligationViewResolver, teamID string) (bool, bool, error) {
+	if resolver == nil {
+		return false, false, nil
+	}
+	view, found, err := resolver.TeamObligationView(ctx, teamID)
+	if err != nil || !found {
+		return false, found, err
+	}
+	return view.Terminal, true, nil
+}
+
+// backgroundJobObligationTerminal is the required-job twin of
+// agentSessionObligationTerminal.
+func backgroundJobObligationTerminal(ctx context.Context, resolver subagentbatch.BackgroundJobObligationViewResolver, jobID string) (bool, bool, error) {
+	if resolver == nil {
+		return false, false, nil
+	}
+	view, found, err := resolver.BackgroundJobObligationView(ctx, jobID)
+	if err != nil || !found {
+		return false, found, err
+	}
+	return view.Terminal, true, nil
 }

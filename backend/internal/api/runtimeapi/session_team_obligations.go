@@ -19,14 +19,6 @@ type apiTeamObligationResolver struct {
 	store team.Store
 }
 
-func (r apiTeamObligationResolver) TeamTerminal(ctx context.Context, teamID string) (bool, bool, error) {
-	view, found, err := r.TeamObligationView(ctx, teamID)
-	if err != nil {
-		return false, found, err
-	}
-	return view.Terminal, found, nil
-}
-
 // TeamObligationView maps the durable team row into the documented view.
 func (r apiTeamObligationResolver) TeamObligationView(ctx context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
 	if r.store == nil {
@@ -61,10 +53,19 @@ func teamObligationState(status team.TeamStatus) subagentbatch.ObligationState {
 	return subagentbatch.ObligationStateFromExecution(execution)
 }
 
+// TeamTerminal is the terminal-only projection of TeamObligationView.
+func (r apiTeamObligationResolver) TeamTerminal(ctx context.Context, teamID string) (bool, bool, error) {
+	view, found, err := r.TeamObligationView(ctx, teamID)
+	if err != nil || !found {
+		return false, found, err
+	}
+	return view.Terminal, true, nil
+}
+
 // teamObligationResolver returns the durable team reader for this handler, or
 // nil when the team store is not wired (in which case team obligations never
 // settle — conservative, never clear on a guess).
-func (h *Handler) teamObligationResolver() subagentbatch.TeamObligationResolver {
+func (h *Handler) teamObligationResolver() subagentbatch.TeamObligationViewResolver {
 	if h == nil {
 		return nil
 	}

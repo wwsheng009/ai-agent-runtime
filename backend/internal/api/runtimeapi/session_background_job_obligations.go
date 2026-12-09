@@ -8,7 +8,7 @@ import (
 // the durable job reader. The manager is the same instance the job_start tool
 // uses; when it has not been built yet, getBackgroundManager installs it once so
 // an obligation source wired earlier still sees later required-job rows.
-func (h *Handler) backgroundJobObligationResolver() subagentbatch.BackgroundJobObligationResolver {
+func (h *Handler) backgroundJobObligationResolver() subagentbatch.BackgroundJobObligationViewResolver {
 	if h == nil {
 		return nil
 	}

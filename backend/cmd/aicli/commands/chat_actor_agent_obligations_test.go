@@ -73,7 +73,8 @@ func TestLocalAgentSessionObligationResolverReadsTerminalProjection(t *testing.T
 	resolver := host.agentSessionObligationResolver()
 	require.NotNil(t, resolver)
 
-	terminal, found, err := resolver.AgentSessionTerminal(ctx, "child-unknown")
+	view, found, err := resolver.AgentSessionObligationView(ctx, "child-unknown")
+	terminal := view.Terminal
 	require.NoError(t, err)
 	require.False(t, terminal)
 	require.False(t, found, "a child without a lifecycle projection is never terminal")
@@ -81,14 +82,16 @@ func TestLocalAgentSessionObligationResolverReadsTerminalProjection(t *testing.T
 	parent := host.BaseSession.RuntimeSession.ID
 	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-done", "idle", "session_end")
 	require.NoError(t, err)
-	terminal, found, err = resolver.AgentSessionTerminal(ctx, "child-done")
+	view, found, err = resolver.AgentSessionObligationView(ctx, "child-done")
+	terminal = view.Terminal
 	require.NoError(t, err)
 	require.True(t, found)
 	require.True(t, terminal)
 
 	_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-failed", "failed", "session_end")
 	require.NoError(t, err)
-	terminal, found, err = resolver.AgentSessionTerminal(ctx, "child-failed")
+	view, found, err = resolver.AgentSessionObligationView(ctx, "child-failed")
+	terminal = view.Terminal
 	require.NoError(t, err)
 	require.True(t, found)
 	require.True(t, terminal)
@@ -120,7 +123,8 @@ func TestLocalAgentSessionObligationResolverFallsBackToClosedRegistryRow(t *test
 	require.NoError(t, err)
 
 	resolver := host.agentSessionObligationResolver()
-	terminal, found, err := resolver.AgentSessionTerminal(ctx, "child-closed")
+	view, found, err := resolver.AgentSessionObligationView(ctx, "child-closed")
+	terminal := view.Terminal
 	require.NoError(t, err)
 	require.True(t, found)
 	require.True(t, terminal, "a closed registry row is terminal even without a lifecycle projection")
@@ -145,7 +149,8 @@ func TestLocalAgentSessionObligationResolverFallsBackToClosedRegistryRow(t *test
 		Status:          agentcontrol.AgentStatusActive,
 	})
 	require.NoError(t, err)
-	terminal, found, err = resolver.AgentSessionTerminal(ctx, "child-active")
+	view, found, err = resolver.AgentSessionObligationView(ctx, "child-active")
+	terminal = view.Terminal
 	require.NoError(t, err)
 	require.True(t, found)
 	require.False(t, terminal)

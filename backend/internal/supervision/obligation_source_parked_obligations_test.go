@@ -20,12 +20,9 @@ import (
 // absent id models "no durable lifecycle row" (still running / never created).
 type stubAgentSessionObligationResolver map[string]bool
 
-func (s stubAgentSessionObligationResolver) AgentSessionTerminal(_ context.Context, sessionID string) (bool, bool, error) {
+func (s stubAgentSessionObligationResolver) AgentSessionObligationView(_ context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
 	terminal, found := s[sessionID]
-	if !found {
-		return false, false, nil
-	}
-	return terminal, true, nil
+	return stubObligationViewForTerminal(terminal, found)
 }
 
 func parkedChildRecord() *subagentbatch.TurnSuspension {

@@ -11,26 +11,34 @@ import (
 
 type resolverProbeAgentSessions struct{}
 
-func (resolverProbeAgentSessions) AgentSessionTerminal(context.Context, string) (bool, bool, error) {
-	return true, true, nil
+func (resolverProbeAgentSessions) AgentSessionObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+	return agentProbeView(true)
 }
 
 type resolverProbeTeams struct{}
 
-func (resolverProbeTeams) TeamTerminal(context.Context, string) (bool, bool, error) {
-	return true, true, nil
+func (resolverProbeTeams) TeamObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+	return agentProbeView(true)
 }
 
 type resolverProbeJobs struct{}
 
-func (resolverProbeJobs) BackgroundJobTerminal(context.Context, string) (bool, bool, error) {
-	return true, true, nil
+func (resolverProbeJobs) BackgroundJobObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+	return agentProbeView(true)
 }
 
 type resolverProbeExplicitJobs struct{}
 
-func (resolverProbeExplicitJobs) BackgroundJobTerminal(context.Context, string) (bool, bool, error) {
-	return false, true, nil
+func (resolverProbeExplicitJobs) BackgroundJobObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+	return agentProbeView(false)
+}
+
+// agentProbeView is the single fake-view constructor for this file's probes.
+func agentProbeView(terminal bool) (subagentbatch.ObligationView, bool, error) {
+	if terminal {
+		return subagentbatch.ObligationView{State: subagentbatch.ObligationSucceeded, Terminal: true}, true, nil
+	}
+	return subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}, true, nil
 }
 
 func TestNewReActLoopInheritsAgentObligationResolvers(t *testing.T) {

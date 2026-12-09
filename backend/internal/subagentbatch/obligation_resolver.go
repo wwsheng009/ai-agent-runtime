@@ -2,8 +2,8 @@ package subagentbatch
 
 import "context"
 
-// AgentSessionObligationResolver answers the durable control-plane state of a
-// child agent session referenced by an agent_session: obligation. Lightweight
+// AgentSessionObligationViewResolver answers the durable control-plane state of
+// a child agent session referenced by an agent_session: obligation. Lightweight
 // subagent_spawn children live in the agent registry (not in the batch store), so
 // the settle/ledger predicates must ask the host for their state instead of
 // assuming the batch table is the whole obligation universe.
@@ -12,63 +12,41 @@ import "context"
 // created, or already GC'd). The predicates treat it exactly like a missing
 // batch row: skipped, and never accepted as evidence of completion — clearing a
 // parked turn on a vanished obligation would drop work the parent still owes.
-type AgentSessionObligationResolver interface {
-	AgentSessionTerminal(ctx context.Context, sessionID string) (terminal bool, found bool, err error)
-}
-
-// TeamObligationResolver answers the durable control-plane state of a team run
-// referenced by a team: obligation (team_run_start). Team runs live
-// in the team store (not the batch store), so the settle/ledger predicates must
-// ask the host for their state instead of assuming the batch table is the whole
-// obligation universe.
-//
-// found=false means the control plane has no durable row for the id. Like the
-// child-session rule, that keeps the turn parked: a started team always owns a
-// durable team record, so a missing row is never accepted as completion.
-type TeamObligationResolver interface {
-	TeamTerminal(ctx context.Context, teamID string) (terminal bool, found bool, err error)
-}
-
-// BackgroundJobObligationResolver answers the durable state of a background job
-// referenced by a job: obligation (job_start with finalization_policy=required).
-// Jobs live in the background manager/store, not in the batch table, so the
-// settle/ledger predicates must ask the host instead of assuming the batch table
-// is the whole obligation universe.
-//
-// found=false means the host has no durable row for the id. A required job
-// always owns a row while it is resumable, so a missing row is never accepted as
-// evidence of completion for a resume verdict.
-type BackgroundJobObligationResolver interface {
-	BackgroundJobTerminal(ctx context.Context, jobID string) (terminal bool, found bool, err error)
-}
-
-// AgentSessionObligationViewResolver is the optional detailed reader for
-// agent_session obligations. Hosts that own the lifecycle notification/registry
-// row implement it so the join receives state/error/timestamps instead of only
-// terminal/found.
 type AgentSessionObligationViewResolver interface {
 	AgentSessionObligationView(ctx context.Context, sessionID string) (ObligationView, bool, error)
 }
 
-// TeamObligationViewResolver is the optional detailed reader for team
-// obligations.
+// TeamObligationViewResolver answers the durable control-plane state of a team
+// run referenced by a team: obligation (team_run_start). Team runs live in the
+// team store (not the batch store), so the settle/ledger predicates must ask the
+// host for their state.
+//
+// found=false means the control plane has no durable row for the id. Like the
+// child-session rule, that keeps the turn parked: a started team always owns a
+// durable team record, so a missing row is never accepted as completion.
 type TeamObligationViewResolver interface {
 	TeamObligationView(ctx context.Context, teamID string) (ObligationView, bool, error)
 }
 
-// BackgroundJobObligationViewResolver is the optional detailed reader. When a
-// resolver implements it, the join consumes the full view (state/error/summary/
-// timestamps) instead of the legacy terminal-only projection.
+// BackgroundJobObligationViewResolver answers the durable state of a background
+// job referenced by a job: obligation (job_start with
+// finalization_policy=required). Jobs live in the background manager/store, not
+// in the batch table.
+//
+// found=false means the host has no durable row for the id. A required job
+// always owns a row while it is resumable, so a missing row is never accepted as
+// evidence of completion for a resume verdict.
 type BackgroundJobObligationViewResolver interface {
 	BackgroundJobObligationView(ctx context.Context, jobID string) (ObligationView, bool, error)
 }
 
-// ObligationResolvers groups the host-provided readers for obligation kinds
-// outside the batch store. A nil entry keeps that kind conservatively pending.
+// ObligationResolvers groups the host-provided view readers for obligation kinds
+// outside the batch store. There is exactly one reader contract per kind; a nil
+// entry keeps that kind conservatively pending.
 type ObligationResolvers struct {
-	AgentSessions  AgentSessionObligationResolver
-	Teams          TeamObligationResolver
-	BackgroundJobs BackgroundJobObligationResolver
+	AgentSessions  AgentSessionObligationViewResolver
+	Teams          TeamObligationViewResolver
+	BackgroundJobs BackgroundJobObligationViewResolver
 }
 
 // TurnJoinVerdict is the single projection of what one parked turn still owes.
@@ -138,7 +116,7 @@ func TurnObligationsSettledWith(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
-	resolver AgentSessionObligationResolver,
+	resolver AgentSessionObligationViewResolver,
 ) (bool, error) {
 	return TurnObligationsSettledWithResolvers(ctx, store, record, ObligationResolvers{
 		AgentSessions: resolver,
@@ -203,8 +181,8 @@ func CountObligationProgress(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
-	resolver AgentSessionObligationResolver,
-	teamResolver TeamObligationResolver,
+	resolver AgentSessionObligationViewResolver,
+	teamResolver TeamObligationViewResolver,
 ) (ObligationProgress, error) {
 	return CountObligationProgressWithResolvers(ctx, store, record, ObligationResolvers{
 		AgentSessions: resolver,

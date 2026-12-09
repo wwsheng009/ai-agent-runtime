@@ -148,25 +148,17 @@ func JoinObligationViews(
 			views = append(views, ObligationView{ID: AgentSessionObligationID(sessionID), Kind: ObligationKindAgentSession, State: ObligationUnknown})
 			continue
 		}
-		if detail, ok := resolvers.AgentSessions.(AgentSessionObligationViewResolver); ok {
-			view, found, err := detail.AgentSessionObligationView(ctx, sessionID)
-			if err != nil {
-				return nil, err
-			}
-			if !found {
-				views = append(views, ObligationView{ID: AgentSessionObligationID(sessionID), Kind: ObligationKindAgentSession, State: ObligationUnknown})
-				continue
-			}
-			view.ID = AgentSessionObligationID(sessionID)
-			view.Kind = ObligationKindAgentSession
-			views = append(views, normalizeObligationView(view))
-			continue
-		}
-		terminal, found, err := resolvers.AgentSessions.AgentSessionTerminal(ctx, sessionID)
+		view, found, err := resolvers.AgentSessions.AgentSessionObligationView(ctx, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		views = append(views, terminalObligationView(AgentSessionObligationID(sessionID), ObligationKindAgentSession, terminal, found))
+		if !found {
+			views = append(views, ObligationView{ID: AgentSessionObligationID(sessionID), Kind: ObligationKindAgentSession, State: ObligationUnknown})
+			continue
+		}
+		view.ID = AgentSessionObligationID(sessionID)
+		view.Kind = ObligationKindAgentSession
+		views = append(views, normalizeObligationView(view))
 	}
 
 	for _, teamID := range teamIDs {
@@ -174,25 +166,17 @@ func JoinObligationViews(
 			views = append(views, ObligationView{ID: TeamObligationID(teamID), Kind: ObligationKindTeam, State: ObligationUnknown})
 			continue
 		}
-		if detail, ok := resolvers.Teams.(TeamObligationViewResolver); ok {
-			view, found, err := detail.TeamObligationView(ctx, teamID)
-			if err != nil {
-				return nil, err
-			}
-			if !found {
-				views = append(views, ObligationView{ID: TeamObligationID(teamID), Kind: ObligationKindTeam, State: ObligationUnknown})
-				continue
-			}
-			view.ID = TeamObligationID(teamID)
-			view.Kind = ObligationKindTeam
-			views = append(views, normalizeObligationView(view))
-			continue
-		}
-		terminal, found, err := resolvers.Teams.TeamTerminal(ctx, teamID)
+		view, found, err := resolvers.Teams.TeamObligationView(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}
-		views = append(views, terminalObligationView(TeamObligationID(teamID), ObligationKindTeam, terminal, found))
+		if !found {
+			views = append(views, ObligationView{ID: TeamObligationID(teamID), Kind: ObligationKindTeam, State: ObligationUnknown})
+			continue
+		}
+		view.ID = TeamObligationID(teamID)
+		view.Kind = ObligationKindTeam
+		views = append(views, normalizeObligationView(view))
 	}
 
 	for _, jobID := range jobIDs {
@@ -200,25 +184,17 @@ func JoinObligationViews(
 			views = append(views, ObligationView{ID: BackgroundJobObligationID(jobID), Kind: ObligationKindBackgroundJob, State: ObligationUnknown})
 			continue
 		}
-		if detail, ok := resolvers.BackgroundJobs.(BackgroundJobObligationViewResolver); ok {
-			view, found, err := detail.BackgroundJobObligationView(ctx, jobID)
-			if err != nil {
-				return nil, err
-			}
-			if !found {
-				views = append(views, ObligationView{ID: BackgroundJobObligationID(jobID), Kind: ObligationKindBackgroundJob, State: ObligationUnknown})
-				continue
-			}
-			view.ID = BackgroundJobObligationID(jobID)
-			view.Kind = ObligationKindBackgroundJob
-			views = append(views, normalizeObligationView(view))
-			continue
-		}
-		terminal, found, err := resolvers.BackgroundJobs.BackgroundJobTerminal(ctx, jobID)
+		view, found, err := resolvers.BackgroundJobs.BackgroundJobObligationView(ctx, jobID)
 		if err != nil {
 			return nil, err
 		}
-		views = append(views, terminalObligationView(BackgroundJobObligationID(jobID), ObligationKindBackgroundJob, terminal, found))
+		if !found {
+			views = append(views, ObligationView{ID: BackgroundJobObligationID(jobID), Kind: ObligationKindBackgroundJob, State: ObligationUnknown})
+			continue
+		}
+		view.ID = BackgroundJobObligationID(jobID)
+		view.Kind = ObligationKindBackgroundJob
+		views = append(views, normalizeObligationView(view))
 	}
 
 	return views, nil

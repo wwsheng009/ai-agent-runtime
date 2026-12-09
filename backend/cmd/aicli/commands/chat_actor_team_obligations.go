@@ -17,14 +17,6 @@ type localTeamObligationResolver struct {
 	host *localChatRuntimeHost
 }
 
-func (r localTeamObligationResolver) TeamTerminal(ctx context.Context, teamID string) (bool, bool, error) {
-	view, found, err := r.TeamObligationView(ctx, teamID)
-	if err != nil {
-		return false, found, err
-	}
-	return view.Terminal, found, nil
-}
-
 // TeamObligationView maps the durable team row into the documented view; a
 // terminal status whose in-process loop still winds down stays running.
 func (r localTeamObligationResolver) TeamObligationView(ctx context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
@@ -68,7 +60,7 @@ func teamObligationState(status team.TeamStatus) subagentbatch.ObligationState {
 // teamObligationResolver returns the durable team reader for this host, or nil
 // when the team store is not wired (in which case team obligations never
 // settle — conservative, never clear on a guess).
-func (h *localChatRuntimeHost) teamObligationResolver() subagentbatch.TeamObligationResolver {
+func (h *localChatRuntimeHost) teamObligationResolver() subagentbatch.TeamObligationViewResolver {
 	if h == nil || h.TeamStore == nil {
 		return nil
 	}
