@@ -51,19 +51,14 @@ func (r apiTeamObligationResolver) TeamObligationView(ctx context.Context, teamI
 	return view, true, nil
 }
 
+// teamObligationState delegates to the shared execution vocabulary so team,
+// batch, agent_session and job statuses cannot map differently per host.
 func teamObligationState(status team.TeamStatus) subagentbatch.ObligationState {
-	switch status {
-	case team.TeamStatusActive, team.TeamStatusPaused:
-		return subagentbatch.ObligationRunning
-	case team.TeamStatusDone, team.TeamStatusPartiallyCompleted:
-		return subagentbatch.ObligationSucceeded
-	case team.TeamStatusFailed:
-		return subagentbatch.ObligationFailed
-	case team.TeamStatusCanceled:
-		return subagentbatch.ObligationCanceled
-	default:
+	execution := subagentbatch.ExecutionStatusForTeamStatus(string(status))
+	if execution == "" {
 		return subagentbatch.ObligationUnknown
 	}
+	return subagentbatch.ObligationStateFromExecution(execution)
 }
 
 // teamObligationResolver returns the durable team reader for this handler, or

@@ -77,6 +77,24 @@ func ObligationErrorClassForExecution(status ExecutionStatus, kind ExecutionKind
 	return ""
 }
 
+// ExecutionStatusForTeamStatus is the single mapping from a team-run status to
+// the normalized execution vocabulary. Both hosts resolve team obligations
+// through it so a done team cannot read as running on one host.
+func ExecutionStatusForTeamStatus(status string) ExecutionStatus {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "active", "paused":
+		return ExecutionRunning
+	case "done", "partially_completed":
+		return ExecutionSucceeded
+	case "failed":
+		return ExecutionFailed
+	case "canceled", "cancelled":
+		return ExecutionCanceled
+	default:
+		return ""
+	}
+}
+
 // TerminalOwnerForKind is the single mapping from execution kind to terminal
 // owner. A new kind must be added here rather than special-cased by readers.
 func TerminalOwnerForKind(kind ExecutionKind) TerminalOwner {
