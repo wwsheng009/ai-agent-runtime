@@ -251,11 +251,7 @@ func VerdictFromObligationViews(views []ObligationView) TurnJoinVerdict {
 // ValidateObligationView rejects an inconsistent view (terminal flag disagreeing
 // with the state) so tests and new resolvers fail closed instead of drifting.
 func ValidateObligationView(view ObligationView) error {
-	terminalState := view.State == ObligationSucceeded ||
-		view.State == ObligationFailed ||
-		view.State == ObligationCanceled ||
-		view.State == ObligationTimedOut ||
-		view.State == ObligationOrphaned
+	terminalState := ExecutionTerminal(ExecutionStatusFromObligationState(view.State))
 	if terminalState != view.Terminal {
 		return fmt.Errorf("obligation view %s/%s: state %q and terminal=%v disagree",
 			view.Kind, view.ID, view.State, view.Terminal)
