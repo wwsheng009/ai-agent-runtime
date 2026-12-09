@@ -79,7 +79,7 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 		// cohort must never be replaced by the parked-turn ledger, which may
 		// be absent or hold a different obligation set, or the target's
 		// terminal results would never be materialized.
-		refreshed, refreshedBaseline, refreshedPending, refreshedKey := f.refreshCohort(ctx, args, directOut, baseline)
+		refreshed, _, refreshedPending, refreshedKey := f.refreshCohort(ctx, args, directOut, baseline)
 		switch {
 		case len(refreshed) == 0:
 			// Nothing to refresh from (direct targets can vanish): keep the
@@ -89,7 +89,9 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 			// consume budget.
 		default:
 			obligations = refreshed
-			baseline = refreshedBaseline
+			// baseline stays the pre-window snapshot: terminal_delta means
+			// "became terminal during this segment", so replacing it with the
+			// refreshed set would erase every delta.
 			result = ApplyAgentWaitLedger(result, obligations, baseline)
 			switch {
 			case !refreshedPending:

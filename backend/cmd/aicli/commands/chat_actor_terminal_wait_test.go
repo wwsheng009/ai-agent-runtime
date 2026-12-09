@@ -55,14 +55,18 @@ func TestLocalTerminalWaitDeliversResults(t *testing.T) {
 			_, err = supervision.ProjectAgentCompletion(ctx, host.Supervision.Store,
 				localWaitLedgerTestSession, localWaitLedgerTestSession, child.ID, "idle", "session_end")
 			require.NoError(t, err)
+			// The turn owes the dispatched batch and the lightweight child; a
+			// park that omits them would make the parent forget work it owns
+			// (ParkTurnSuspension merges, so earlier obligations survive).
 			require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 				SessionID: localWaitLedgerTestSession, TurnID: "turn-results",
+				ObligationIDs: []string{batchID, subagentbatch.AgentSessionObligationID(child.ID)},
 			}))
 			if mode == "settles_during_wait" {
 				store := host.SubagentBatches
 				// First ledger read sees pending. Commit terminal state after
 				// that snapshot, before observation/refresh, without sleeps.
-				host.SubagentBatches = &localTerminalWaitTransitionStore{BatchStore: store, afterRead: func() {
+				host.SubagentBatches = &localTerminalWaitTransitionStore{BatchStore: store, watchID: batchID, afterRead: func() {
 					_, err := store.UpdateBatch(ctx, batchID, -1, func(batch *subagentbatch.SubagentBatch) {
 						batch.Status = subagentbatch.BatchCompleted
 					})
@@ -99,12 +103,13 @@ func TestLocalTerminalWaitDeliversResults(t *testing.T) {
 
 type localTerminalWaitTransitionStore struct {
 	subagentbatch.BatchStore
+	watchID   string
 	afterRead func()
 }
 
 func (s *localTerminalWaitTransitionStore) GetBatch(ctx context.Context, id string) (*subagentbatch.SubagentBatch, error) {
 	batch, err := s.BatchStore.GetBatch(ctx, id)
-	if err == nil && s.afterRead != nil {
+	if err == nil && s.afterRead != nil && (s.watchID == "" || id == s.watchID) {
 		afterRead := s.afterRead
 		s.afterRead = nil
 		afterRead()
