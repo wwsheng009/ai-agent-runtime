@@ -608,6 +608,9 @@ type AgentMessageArgs struct {
 
 // AgentStatusResult returns the current state of a lightweight child agent session.
 type AgentStatusResult struct {
+	// ExecutionID is the canonical lifecycle identity for a lightweight child;
+	// it aliases SessionID and is never a second persisted state source.
+	ExecutionID     string `json:"execution_id,omitempty"`
 	ID              string `json:"id"`
 	SessionID       string `json:"session_id"`
 	ParentSessionID string `json:"parent_session_id,omitempty"`

@@ -1839,6 +1839,7 @@ func (c *sessionAgentController) agentStatusFromRecord(ctx context.Context, reco
 	}
 	result.ID = firstNonEmptyString(strings.TrimSpace(result.ID), record.AgentID, sessionID)
 	result.SessionID = firstNonEmptyString(strings.TrimSpace(result.SessionID), sessionID)
+	result.ExecutionID = firstNonEmptyString(strings.TrimSpace(result.ExecutionID), record.ExecutionID(), result.SessionID)
 	result.ParentSessionID = firstNonEmptyString(strings.TrimSpace(result.ParentSessionID), record.ParentSessionID)
 	result.ParentAgentID = firstNonEmptyString(strings.TrimSpace(result.ParentAgentID), record.ParentAgentID)
 	result.WorkspacePath = firstNonEmptyString(strings.TrimSpace(result.WorkspacePath), record.WorkspacePath)

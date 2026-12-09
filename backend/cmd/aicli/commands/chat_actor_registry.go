@@ -2051,6 +2051,7 @@ func (r *localActorRegistry) localAgentStatusFromRecord(ctx context.Context, rec
 	}
 	result.ID = firstNonEmptyChatValue(strings.TrimSpace(result.ID), record.AgentID, sessionID)
 	result.SessionID = firstNonEmptyChatValue(strings.TrimSpace(result.SessionID), sessionID)
+	result.ExecutionID = firstNonEmptyChatValue(strings.TrimSpace(result.ExecutionID), record.ExecutionID(), result.SessionID)
 	result.ParentSessionID = firstNonEmptyChatValue(strings.TrimSpace(result.ParentSessionID), record.ParentSessionID)
 	result.Path = firstNonEmptyChatValue(strings.TrimSpace(result.Path), record.AgentPath)
 	result.Depth = firstNonZeroChatInt(result.Depth, record.Depth)

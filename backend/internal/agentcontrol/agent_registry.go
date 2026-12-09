@@ -124,6 +124,13 @@ func trimAgentRecordStrings(values []string) []string {
 	return result
 }
 
+// ExecutionID returns the canonical execution identity for a lightweight
+// subagent. AgentControl is identity metadata, so this aliases SessionID rather
+// than adding a second lifecycle key or persisted row.
+func (r AgentRecord) ExecutionID() string {
+	return strings.TrimSpace(r.SessionID)
+}
+
 // Closed reports whether the durable identity is terminal.
 func (r AgentRecord) Closed() bool {
 	status := strings.TrimSpace(r.Status)
