@@ -213,8 +213,9 @@ scheduler/executor/worker unavailable
 
 ### U3：统一投影
 
-- [ ] agent list 只读 ExecutionStore；
 - [x] dynamic status 只读当前 parent turn obligations（failed/skipped 不计入 done，已加回归测试）；
+- [x] notification/agent 读投影不再把容器 `closed` 或身份 `closed` 覆盖成执行终态（CLI `localAgentStatusFromRecord`、CLI 快照、API `snapshot`、API `SessionBindingLookup` 四处在场）；
+- [ ] agent list 只读 ExecutionStore；
 - [ ] notification 只读投影，不拥有终态。
 
 ### U4：删除重叠状态
