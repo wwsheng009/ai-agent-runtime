@@ -40,11 +40,14 @@ func TestAPITerminalWaitDeliversResults(t *testing.T) {
 				})
 				require.NoError(t, err)
 			}
+			// The turn owes the dispatched batch; a park that omits it would
+			// leave the parent with no record of the work it still owns.
 			require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
 				SessionID: apiWaitLedgerTestSession, TurnID: "turn-results",
+				ObligationIDs: []string{batchID},
 			}))
 			if mode == "settles_during_wait" {
-				controller.handler.SetSubagentBatchStore(&apiTerminalWaitTransitionStore{BatchStore: store, afterRead: func() {
+				controller.handler.SetSubagentBatchStore(&apiTerminalWaitTransitionStore{BatchStore: store, watchID: batchID, afterRead: func() {
 					_, err := store.UpdateBatch(ctx, batchID, -1, func(batch *subagentbatch.SubagentBatch) {
 						batch.Status = subagentbatch.BatchCompleted
 					})
@@ -109,12 +112,13 @@ func TestAPITerminalWaitDeliversDirectResult(t *testing.T) {
 
 type apiTerminalWaitTransitionStore struct {
 	subagentbatch.BatchStore
+	watchID   string
 	afterRead func()
 }
 
 func (s *apiTerminalWaitTransitionStore) GetBatch(ctx context.Context, id string) (*subagentbatch.SubagentBatch, error) {
 	batch, err := s.BatchStore.GetBatch(ctx, id)
-	if err == nil && s.afterRead != nil {
+	if err == nil && s.afterRead != nil && (s.watchID == "" || id == s.watchID) {
 		afterRead := s.afterRead
 		s.afterRead = nil
 		afterRead()

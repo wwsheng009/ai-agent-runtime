@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
@@ -106,9 +108,32 @@ func TestProjectBackgroundJobTerminal_DigestCarriesTheJob(t *testing.T) {
 	require.True(t, foundJob, "digest must carry the job item: %+v", digest.Items)
 }
 
+// leaseHostnameForTest reports this host so the lease gate accepts the lease the
+// fixture acquires on behalf of the current process.
+func leaseHostnameForTest() string {
+	hostname, _ := os.Hostname()
+	return hostname
+}
+
 func TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery(t *testing.T) {
 	handler, store, _ := newAPIWakeTestHandler(t, "api-bg-job-delivery")
 	ctx := context.Background()
+	// The same-cycle delivery is gated on this process holding the session
+	// lease (a resume may only mutate a session leased by its owner). The
+	// production job runner owns the session, so the fixture must own it too;
+	// without the lease the projection correctly defers to the durable scan.
+	if leases, ok := handler.getSessionRuntimeStore().(runtimechat.SessionLeaseStore); ok && leases != nil {
+		_, err := leases.AcquireLease(ctx, runtimechat.LeaseRequest{
+			SessionID: "sess-delivery",
+			OwnerID:   "api-bg-job-delivery",
+			OwnerKind: "test",
+			PID:       os.Getpid(),
+			Hostname:  leaseHostnameForTest(),
+			TTL:       time.Minute,
+			Now:       time.Now().UTC(),
+		})
+		require.NoError(t, err)
+	}
 	delivered := 0
 	handler.supervisionWake = &supervision.ResumeDispatcher{
 		Runnable: func(context.Context, string, string, string) bool { return true },
