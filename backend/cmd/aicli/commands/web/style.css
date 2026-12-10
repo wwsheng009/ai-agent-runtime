@@ -2296,6 +2296,13 @@ body.sidebar-collapsed #sidebar {
 .cache-filter-timezone { color: var(--fg4); font-size: 10px; white-space: nowrap; }
 .cache-filter-error { color: var(--red, #e5534b); }
 .cache-requests { padding-bottom: 8px; overflow-x: auto; }
+/* 分析 / LSP 页签是「整页滚动」：这两个页签的 .tab-panel 自带 overflow-y:auto，
+   子区块一旦参与 flex 收缩，溢出就会全压到 .cache-requests 这类滚动容器上——
+   overflow-x:auto 让纵向也计算成 auto，自动最小尺寸变成 0，底部区块被挤成十几
+   像素高、各自出现滚动条。固定子项不收缩，溢出交给页签本身滚动；宽表仍由
+   .cache-requests 横向滚动处理。 */
+#tab-analysis > *,
+#tab-lsp > * { flex-shrink: 0; }
 .cache-table {
   width: 100%; border-collapse: collapse; font-size: 12px;
   background: var(--bg2); border: 1px solid var(--border); border-radius: 6px;
