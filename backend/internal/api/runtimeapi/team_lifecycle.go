@@ -13,6 +13,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 type handlerTeamLifecycleService struct {
@@ -328,7 +329,7 @@ func (s *handlerTeamLifecycleService) closeTerminalTeammates(ctx context.Context
 			continue
 		}
 		if controller != nil {
-			if _, err := controller.Close(ctx, sessionID); err != nil && closeErr == nil {
+			if _, err := controller.Close(toolctx.WithSessionID(ctx, leadSessionID), sessionID); err != nil && closeErr == nil {
 				closeErr = err
 			}
 			continue

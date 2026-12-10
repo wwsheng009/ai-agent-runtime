@@ -1559,7 +1559,8 @@ type SessionTurnInterruptOutcome struct {
 	Channel string
 	// AbandonedTurnID is set when a parked logical turn was abandoned.
 	AbandonedTurnID string
-	// Abandoned*IDs are the obligations cascaded by that abandon.
+	// AbandonedBatchIDs identifies accepted durable cancellation requests,
+	// not worker exit or durable terminal. Other IDs report the host cascade.
 	AbandonedBatchIDs        []string
 	AbandonedAgentSessionIDs []string
 	AbandonedTeamIDs         []string
@@ -1677,7 +1678,8 @@ func (h *Handler) InterruptSessionTurn(ctx context.Context, sessionID, turnID st
 //   - turn / turn_id / cancel_source：被取消回合的身份与取消来源；
 //     无在途回合时整组缺省，避免把「没有回合」编造成一个身份。
 //   - abandoned_* / abandon_error：durable actor 放弃 parked turn 时的级联结果；
-//     它与 cancelled 分开表达：parked turn 本来就没有 run。
+//     它与 cancelled 分开表达：parked turn 本来就没有 run。abandoned_batch_ids
+//     表示已接受的 durable 取消请求，不证明 worker 已退出或 batch 已终态。
 func sessionTurnInterruptPayload(result activeTurnCancelResult, channel string) map[string]interface{} {
 	payload := map[string]interface{}{
 		"ok":        true,

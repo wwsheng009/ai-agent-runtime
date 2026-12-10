@@ -10,6 +10,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 // SupervisionRuntimeExecutor maps durable supervision actions to the existing
@@ -56,6 +57,14 @@ func (e SupervisionRuntimeExecutor) executeAgentAction(ctx context.Context, acti
 	}
 	results := make([]supervision.NodeActionResult, 0, len(targets))
 	for _, target := range targets {
+		caller := action.RootScopeID
+		if target.Record != nil {
+			caller = target.Record.ParentSessionID
+			if caller == "" {
+				caller = target.Record.RootSessionID
+			}
+		}
+		closeCtx := toolctx.WithSessionID(ctx, caller)
 		result := supervision.NodeActionResult{
 			Kind:   action.TargetKind,
 			ID:     target.ID,
@@ -65,7 +74,7 @@ func (e SupervisionRuntimeExecutor) executeAgentAction(ctx context.Context, acti
 		if e.CloseAgent == nil {
 			result.Status = supervision.ActionFailed
 			result.Result = "agent close adapter is not configured"
-		} else if err := e.CloseAgent(ctx, target.ID); err != nil {
+		} else if err := e.CloseAgent(closeCtx, target.ID); err != nil {
 			result.Status = supervision.ActionFailed
 			result.Result = err.Error()
 		} else if e.AgentRegistryWriter != nil && target.Record != nil && !target.Record.Closed() {
@@ -284,13 +293,20 @@ func (e SupervisionRuntimeExecutor) cancelOneTeam(ctx context.Context, teamID st
 		teamResult.Status = supervision.ActionFailed
 		teamResult.Result = "list teammates: " + err.Error()
 	} else {
+		record, readErr := e.TeamStore.GetTeam(ctx, teamID)
+		if readErr != nil || record == nil {
+			teamResult.Status = supervision.ActionFailed
+			teamResult.Result = fmt.Sprintf("resolve team close scope: team=%s err=%v", teamID, readErr)
+			return append(results, teamResult)
+		}
+		closeCtx := toolctx.WithSessionID(ctx, record.LeadSessionID)
 		for _, teammate := range teammates {
 			sessionID := strings.TrimSpace(teammate.SessionID)
 			if sessionID == "" || e.CloseAgent == nil {
 				continue
 			}
 			result := supervision.NodeActionResult{Kind: supervision.SubjectAgentSession, ID: sessionID, Status: supervision.ActionCompleted, Result: "teammate closed"}
-			if err := e.CloseAgent(ctx, sessionID); err != nil {
+			if err := e.CloseAgent(closeCtx, sessionID); err != nil {
 				result.Status = supervision.ActionFailed
 				result.Result = err.Error()
 			}

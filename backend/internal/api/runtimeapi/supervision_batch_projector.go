@@ -8,6 +8,8 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
@@ -249,19 +251,17 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 		// AutoWakePromptFor 逐字节回落 AutoWakePrompt，接线本身不改变旧行为。
 		DeliverResume: func(ctx context.Context, parentSessionID, _ string, _ *supervision.Digest, _ []string, resume *supervision.ResumeContext) error {
 			prompt, resultsReady := h.apiSupervisionResumePrompt(ctx, parentSessionID, resume)
+			receipt := supervision.CaptureResumeResultsReceipt(parentSessionID, resume, resultsReady)
 			return h.submitSupervisionWakePrompt(ctx, parentSessionID, prompt, func() error {
-				if resume == nil || !resultsReady {
+				if receipt == nil {
 					return nil
 				}
 				// The durable prompt receipt proves that the terminal batch
 				// summaries/artifacts crossed the actor boundary. It does not
 				// mean the parent turn has finalized.
+				sessionID, turnID, episodeID, settlementID := receipt.Identity()
 				_, err := h.markTurnResultsConsumed(
-					ctx,
-					parentSessionID,
-					resume.TurnID,
-					resume.EpisodeID,
-					resume.SettlementIdentity,
+					ctx, sessionID, turnID, episodeID, settlementID,
 				)
 				return err
 			})
@@ -277,6 +277,9 @@ func (h *Handler) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
 // Durable receipts must carry the exact episode/settlement identity captured by
 // the accepted resume. A missing identity is never upgraded from the current
 // parked row, because that would let an old receipt consume a newer episode.
+//
+// A stale receipt keeps the gate closed and publishes turn.results_receipt_missed.
+// An episode-only fallback is unsafe: the episode can gain newer obligations.
 func (h *Handler) markTurnResultsConsumed(
 	ctx context.Context,
 	parentSessionID, turnID, episodeID, settlementIdentity string,
@@ -311,7 +314,48 @@ func (h *Handler) markTurnResultsConsumed(
 	if err != nil {
 		return false, fmt.Errorf("mark turn results consumed (%s/%s): %w", parentSessionID, turnID, err)
 	}
-	return matched, nil
+	if matched {
+		return true, nil
+	}
+	h.reportTurnResultsReceiptMiss(markCtx, store, parentSessionID, turnID, episodeID, settlementIdentity)
+	return false, nil
+}
+
+// reportTurnResultsReceiptMiss publishes the diagnostic edge for a receipt
+// whose settlement identity no longer matches the parked row. Without it the
+// miss looks identical to a successful receipt: the gate stays shut and the
+// parent is re-parked at its next run end until the retry budget is spent.
+func (h *Handler) reportTurnResultsReceiptMiss(
+	ctx context.Context,
+	store subagentbatch.BatchStore,
+	parentSessionID, turnID, episodeID, expectedSettlementID string,
+) {
+	if h == nil {
+		return
+	}
+	currentSettlementID := ""
+	if store != nil {
+		if record, ok, err := store.GetTurnSuspension(ctx, parentSessionID, turnID); err == nil && ok && record != nil {
+			currentSettlementID = record.SettlementIdentity()
+		}
+	}
+	logpkg.Warnf("turn results receipt missed its settlement identity; gate retained: session=%s turn=%s episode=%s expected=%s current=%q",
+		parentSessionID, turnID, episodeID, expectedSettlementID, currentSettlementID)
+	bus := h.getRuntimeEventBus()
+	if bus == nil {
+		return
+	}
+	bus.Publish(runtimeevents.Event{
+		Type:      runtimeevents.EventTurnResultsReceiptMissed,
+		SessionID: parentSessionID,
+		Payload: map[string]interface{}{
+			"turn_id":                turnID,
+			"episode_id":             episodeID,
+			"expected_settlement_id": expectedSettlementID,
+			"current_settlement_id":  currentSettlementID,
+			"fallback_matched":       false,
+		},
+	})
 }
 
 // submitSupervisionWakePrompt 是 API 宿主 wake/resume 的唯一提交通道：Deliver 与
@@ -337,9 +381,25 @@ func (h *Handler) submitSupervisionWakePrompt(ctx context.Context, parentSession
 	if actor == nil {
 		return fmt.Errorf("parent actor not found")
 	}
-	if _, err := actor.SubmitPromptAsyncWithReceipt(ctx, prompt, h.apiSessionRunMeta(ctx, parentSessionID)); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A projection/HTTP delivery attempt may end immediately after admission.
+	// The actor then owns execution, bounded independently and still canceled by
+	// Interrupt/Stop (including hub shutdown), not by the delivery's cleanup.
+	runCtx, cancelRun := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
+	resultCh, err := actor.SubmitBackgroundPromptWithReceipt(ctx, runCtx, prompt, h.apiSessionRunMeta(ctx, parentSessionID))
+	if err != nil {
+		cancelRun()
 		return err
 	}
+	go func() {
+		defer cancelRun()
+		select {
+		case <-resultCh:
+		case <-runCtx.Done():
+		}
+	}()
 	if afterAccepted != nil {
 		if err := afterAccepted(); err != nil {
 			return supervision.NewAcceptedDeliveryError(err, true)

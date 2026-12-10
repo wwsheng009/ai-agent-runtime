@@ -3210,13 +3210,40 @@ func (c *sessionAgentController) Close(ctx context.Context, sessionID string) (*
 	if target == "" {
 		return nil, fmt.Errorf("id is required")
 	}
-	targetSessionID, closeIDs, err := c.resolveCloseTargets(ctx, target)
+	caller := strings.TrimSpace(toolctx.SessionID(ctx))
+	if c == nil || c.handler == nil || caller == "" {
+		return nil, fmt.Errorf("caller session is required for subagent_close")
+	}
+	store := c.handler.peekSubagentBatchStore()
+	primary, err := toolbroker.ResolveAgentBatchCloseTarget(ctx, store, caller, target)
 	if err != nil {
 		return nil, err
 	}
-	if len(closeIDs) == 0 {
-		closeIDs = []string{target}
-		targetSessionID = target
+	targetSessionID := target
+	var closeIDs []string
+	var batchTargets []toolbroker.AgentBatchCloseTarget
+	if primary != nil {
+		closeIDs = primary.SessionIDs
+		batchTargets = append(batchTargets, *primary)
+	} else {
+		targetSessionID, closeIDs, err = c.resolveCloseTargets(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+	}
+	root := c.closeScopeSessionID(ctx)
+	closeIDs, batchTargets, err = toolbroker.ExpandAgentBatchCloseSessions(ctx, store, c.handler.getAgentControlAgentStore(), root, closeIDs, batchTargets)
+	if err != nil {
+		return nil, err
+	}
+	if len(batchTargets) > 0 {
+		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+			Store: store, Emitter: c.handler.apiSubagentBatchEmitter(),
+			TerminalSink: c.handler.apiSubagentBatchTerminalSink(), LifecycleProjector: c.handler.apiBatchLifecycleProjector(),
+		})
+		if err := toolbroker.RequestAgentBatchClose(ctx, coordinator, batchTargets); err != nil {
+			return nil, err
+		}
 	}
 	closedIDs := make([]string, 0, len(closeIDs))
 	for _, closeID := range closeIDs {
@@ -3235,26 +3262,22 @@ func (c *sessionAgentController) Close(ctx context.Context, sessionID string) (*
 		c.handler.releaseSessionSupervisionObligations(ctx, closeID)
 		closedIDs = append(closedIDs, closeID)
 	}
-	result, err := c.snapshot(ctx, targetSessionID)
-	if err != nil {
-		return nil, err
-	}
-	if result != nil {
-		result.Status = string(chat.SessionStopped)
-		result.ClosedCount = len(closedIDs)
-		result.ClosedSessionIDs = closedIDs
-	}
-	if store := c.handler.getAgentControlAgentStore(); store != nil {
-		rootSessionID, targetPath, err := c.closeTargetRegistryRootAndPath(ctx, target, targetSessionID)
+	result := &toolbroker.AgentStatusResult{ID: target, Status: string(chat.SessionStopped)}
+	if primary == nil {
+		result, err = c.snapshot(ctx, targetSessionID)
 		if err != nil {
 			return nil, err
 		}
-		if rootSessionID != "" && targetPath != "" {
-			_, err = store.CloseAgentControlAgentSubtree(ctx, rootSessionID, targetPath, time.Now().UTC())
-			if err != nil {
-				return nil, err
-			}
+	}
+	if result != nil {
+		result.ClosedCount = len(closedIDs)
+		result.ClosedSessionIDs = closedIDs
+		if err := toolbroker.ApplyAgentBatchCloseReceipt(ctx, store, batchTargets, primary, result); err != nil {
+			return nil, err
 		}
+	}
+	if err := toolbroker.CloseScopedAgentSessionIdentities(ctx, c.handler.getAgentControlAgentStore(), root, closedIDs); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -3264,16 +3287,27 @@ func (c *sessionAgentController) resolveCloseTargets(ctx context.Context, target
 	if target == "" {
 		return "", nil, fmt.Errorf("id is required")
 	}
+	scope := c.closeScopeSessionID(ctx)
+	if scope == "" {
+		return "", nil, fmt.Errorf("caller session is required for subagent_close")
+	}
 	if targetSessionID, closeIDs, ok, err := c.resolveCloseTargetsFromRegistry(ctx, target); err != nil || ok {
 		return targetSessionID, closeIDs, err
 	}
-	if targetSessionID, closeIDs, ok := c.resolveCloseTargetsFromBatch(ctx, target); ok {
-		return targetSessionID, closeIDs, nil
+	if targetSessionID, closeIDs, ok, err := c.resolveCloseTargetsFromBatch(ctx, target); err != nil || ok {
+		return targetSessionID, closeIDs, err
 	}
 	sessions, err := c.listSessions(ctx, target)
 	if err != nil {
 		return "", nil, err
 	}
+	scoped := sessions[:0]
+	for _, session := range sessions {
+		if session != nil && apiAgentRootSessionID(session, "") == scope {
+			scoped = append(scoped, session)
+		}
+	}
+	sessions = scoped
 	byID := make(map[string]*chat.Session, len(sessions))
 	for _, session := range sessions {
 		if session != nil && strings.TrimSpace(session.ID) != "" {
@@ -3299,7 +3333,10 @@ func (c *sessionAgentController) resolveCloseTargets(ctx context.Context, target
 		targetPath = apiAgentSessionPath(targetSession)
 	}
 	if targetSession == nil && !strings.HasPrefix(target, "/") {
-		return target, []string{target}, nil
+		return "", nil, fmt.Errorf("close target %q is not in the caller's scope", target)
+	}
+	if targetSession == nil {
+		return "", nil, fmt.Errorf("close target %q is not in the caller's scope", target)
 	}
 	closeIDs := make([]string, 0, len(sessions))
 	seen := make(map[string]struct{}, len(sessions))
@@ -3345,46 +3382,24 @@ func (c *sessionAgentController) resolveCloseTargets(ctx context.Context, target
 
 // resolveCloseTargetsFromBatch resolves a subagent_spawn_batch batch id to every
 // child session of that batch, so one subagent_close call converges the whole
-// batch instead of N calls (F6). Best-effort: an unwired/unreadable batch
-// store or an unknown id falls through to the regular session resolution.
+// batch instead of N calls (F6). Unknown ids fall through; store errors propagate.
 // Running children are included on purpose — closing a batch is an explicit
 // request to stop it. peekSubagentBatchStore is intentional: a resolution
 // lookup must not lazily create a batch database (a batch id can only exist
 // once some batch path already created the store).
-func (c *sessionAgentController) resolveCloseTargetsFromBatch(ctx context.Context, target string) (string, []string, bool) {
+func (c *sessionAgentController) resolveCloseTargetsFromBatch(ctx context.Context, target string) (string, []string, bool, error) {
 	if c == nil || c.handler == nil {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	store := c.handler.peekSubagentBatchStore()
-	if store == nil {
-		return "", nil, false
+	resolved, err := toolbroker.ResolveAgentBatchCloseTarget(ctx, store, toolctx.SessionID(ctx), target)
+	if err != nil || resolved == nil {
+		return "", nil, false, err
 	}
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return "", nil, false
+	if len(resolved.SessionIDs) == 0 {
+		return target, nil, true, nil
 	}
-	tasks, err := store.ListTasks(ctx, target)
-	if err != nil || len(tasks) == 0 {
-		return "", nil, false
-	}
-	seen := make(map[string]struct{}, len(tasks))
-	ids := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		id := strings.TrimSpace(task.ChildSessionID)
-		if id == "" {
-			continue
-		}
-		key := strings.ToLower(id)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return "", nil, false
-	}
-	return ids[0], ids, true
+	return resolved.SessionIDs[0], resolved.SessionIDs, true, nil
 }
 
 func (c *sessionAgentController) resolveCloseTargetsFromRegistry(ctx context.Context, target string) (string, []string, bool, error) {
@@ -3395,7 +3410,7 @@ func (c *sessionAgentController) resolveCloseTargetsFromRegistry(ctx context.Con
 	if store == nil {
 		return "", nil, false, nil
 	}
-	record, ok, err := c.resolveAgentRecord(ctx, target, true)
+	record, ok, err := toolbroker.ResolveScopedCloseAgentRecord(ctx, store, c.closeScopeSessionID(ctx), target)
 	if err != nil || !ok {
 		return "", nil, ok, err
 	}
@@ -3444,12 +3459,14 @@ func (c *sessionAgentController) resolveCloseTargetsFromRegistry(ctx context.Con
 	return targetSessionID, closeIDs, true, nil
 }
 
-func (c *sessionAgentController) closeTargetRegistryRootAndPath(ctx context.Context, target, targetSessionID string) (string, string, error) {
-	record, ok, err := c.resolveAgentRecord(ctx, firstNonEmptyString(target, targetSessionID), true)
-	if err != nil || !ok {
-		return "", "", err
+func (c *sessionAgentController) closeScopeSessionID(ctx context.Context) string {
+	caller := strings.TrimSpace(toolctx.SessionID(ctx))
+	if caller != "" && c != nil && c.handler != nil && c.handler.sessionManager != nil {
+		if session, err := c.handler.sessionManager.Get(ctx, caller); err == nil && session != nil {
+			return apiAgentRootSessionID(session, caller)
+		}
 	}
-	return record.RootSessionID, record.AgentPath, nil
+	return caller
 }
 
 func (c *sessionAgentController) resolveTargetSessionID(ctx context.Context, target string) (string, error) {

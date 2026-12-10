@@ -136,6 +136,13 @@ func TestAgentRegistryReconcilerConvergesMissingAgentSession(t *testing.T) {
 		return records[0].Closed()
 	}, 5*time.Second, 25*time.Millisecond)
 
+	// 行关闭发生在 pass 中途；摘要要等 purge/reclaim/sweep 全部返回后才发布。
+	// 不能把行已关闭当成 RunOnce 已完成的信号。
+	require.Eventually(t, func() bool {
+		_, _, completed := reconciler.LastReport()
+		return completed
+	}, 5*time.Second, 25*time.Millisecond)
+
 	summary := handler.agentRegistryReconcileSummary()
 	require.Contains(t, summary, "reconcile=enforce")
 	require.Contains(t, summary, "last_reconcile=")

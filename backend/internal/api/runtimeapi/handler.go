@@ -371,6 +371,10 @@ type Handler struct {
 	subagentBatchRecoveryMu   sync.Mutex
 	subagentBatchRecoveryStop context.CancelFunc
 	subagentBatchRecoveryWG   sync.WaitGroup
+	// turnRecoveryCutoffOnce pins the process-start cutoff used by the
+	// exhausted-budget repair (see turnRecoveryCutoff).
+	turnRecoveryCutoffOnce sync.Once
+	turnRecoveryCutoffAt   time.Time
 	// supervisionRuntimeCloseOnce makes the lifecycle-owned producer stop
 	// sequence idempotent across host shutdown and test cleanups.
 	supervisionRuntimeCloseOnce sync.Once

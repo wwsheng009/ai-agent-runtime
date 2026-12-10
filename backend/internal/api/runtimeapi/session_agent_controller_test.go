@@ -24,6 +24,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 func TestSessionAgentController_PathTargetsAndCloseSubtree(t *testing.T) {
@@ -65,7 +66,7 @@ func TestSessionAgentController_PathTargetsAndCloseSubtree(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "api-path-child", waitResult.MatchedSessionID)
 
-	result, err := controller.Close(ctx, "/root/api-path-parent")
+	result, err := controller.Close(toolctx.WithSessionID(ctx, rootSession.ID), "/root/api-path-parent")
 	require.NoError(t, err)
 	assert.Equal(t, 2, result.ClosedCount)
 	assert.Equal(t, []string{"api-path-parent", "api-path-child"}, result.ClosedSessionIDs)
@@ -117,6 +118,11 @@ func TestSessionAgentControllerListScopeIsHostDerived(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, list.Count)
 	require.Equal(t, "scope-api-a-child", list.Agents[0].SessionID)
+	_, err = controller.Close(toolctx.WithSessionID(ctx, rootA.ID), "scope-api-b-child")
+	require.Error(t, err, "a shared user does not authorize closing another agent tree")
+	foreign, err := sessionManager.Get(ctx, "scope-api-b-child")
+	require.NoError(t, err)
+	require.NotEqual(t, chat.StateClosed, foreign.State)
 
 	list, err = controller.List(ctx, "", toolbroker.ListAgentsArgs{})
 	require.NoError(t, err)
@@ -394,7 +400,7 @@ func TestSessionAgentController_RegistryCloseUsesSegmentSafePath(t *testing.T) {
 	_, err = controller.Spawn(ctx, "api-close-a", toolbroker.SpawnAgentArgs{ID: "api-close-child"})
 	require.NoError(t, err)
 
-	result, err := controller.Close(ctx, "/root/api-close-a")
+	result, err := controller.Close(toolctx.WithSessionID(ctx, rootSession.ID), "/root/api-close-a")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"api-close-a", "api-close-child"}, result.ClosedSessionIDs)
 
@@ -1660,7 +1666,7 @@ func TestSessionAgentControllerV2TerminalTargetReturnsSessionClosed(t *testing.T
 
 	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-v2-terminal-child"})
 	require.NoError(t, err)
-	_, err = controller.Close(ctx, "api-v2-terminal-child")
+	_, err = controller.Close(toolctx.WithSessionID(ctx, rootSession.ID), "api-v2-terminal-child")
 	require.NoError(t, err)
 
 	_, err = controller.SendMessage(ctx, rootSession.ID, toolbroker.AgentMessageArgs{

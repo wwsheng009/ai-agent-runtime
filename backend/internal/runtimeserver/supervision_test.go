@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 func newTestSupervisionPlane(t *testing.T) *SupervisionControlPlane {
@@ -180,6 +181,7 @@ func TestSupervisionControlPlane_MutationWithExecutor(t *testing.T) {
 		AgentRegistry:       registry,
 		AgentRegistryWriter: registry,
 		CloseAgent: func(ctx context.Context, sessionID string) error {
+			require.Equal(t, root.SessionID, toolctx.SessionID(ctx), "close scope must come from the durable parent identity")
 			closedSessions = append(closedSessions, sessionID)
 			return nil
 		},

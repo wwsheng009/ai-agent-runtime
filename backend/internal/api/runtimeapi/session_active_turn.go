@@ -171,7 +171,8 @@ type activeTurnCancelResult struct {
 	// AbandonedTurnID is set when the durable actor abandoned a parked logical
 	// turn (which may have had no active run).
 	AbandonedTurnID string
-	// Abandoned*IDs are the obligations cascaded by that abandon.
+	// AbandonedBatchIDs identifies accepted durable cancellation requests,
+	// not worker exit or durable terminal. Other IDs report the host cascade.
 	AbandonedBatchIDs        []string
 	AbandonedAgentSessionIDs []string
 	AbandonedTeamIDs         []string

@@ -175,7 +175,7 @@ func TestSubmitSessionRuntimeCommand_InterruptContract(t *testing.T) {
 // recovery half of a retry-exhausted parked turn: pressing stop has no active
 // run to cancel, but it does abandon the durable parked logical turn. The
 // response must not report no_active_turn; it carries the abandon identity and
-// cascaded batch ids so the client can explain what was stopped.
+// batch ids whose cancellation requests were accepted. Worker exit is separate.
 func TestSubmitSessionRuntimeCommand_InterruptReportsParkedAbandon(t *testing.T) {
 	controller, sessionManager := newAPIAgentObligationFixture(t)
 	handler := controller.handler
@@ -226,6 +226,8 @@ func TestSubmitSessionRuntimeCommand_InterruptReportsParkedAbandon(t *testing.T)
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	assert.Equal(t, subagentbatch.BatchRunning, batch.Status)
+	assert.Nil(t, batch.CancelRequestedAt)
+	assert.Empty(t, batch.CancelReason)
 	_, ok, err := handler.getSubagentBatchStore().GetTurnSuspension(ctx, session.ID, turnID)
 	require.NoError(t, err)
 	assert.True(t, ok, "a stale target must not clear the parked record")
@@ -244,7 +246,11 @@ func TestSubmitSessionRuntimeCommand_InterruptReportsParkedAbandon(t *testing.T)
 	batch, err = handler.getSubagentBatchStore().GetBatch(ctx, batchID)
 	require.NoError(t, err)
 	require.NotNil(t, batch)
-	assert.Equal(t, subagentbatch.BatchCanceled, batch.Status)
+	assert.Equal(t, subagentbatch.BatchRunning, batch.Status,
+		"the abandon receipt does not prove that a running batch has unwound")
+	assert.NotNil(t, batch.CancelRequestedAt)
+	assert.Equal(t, "user interrupt", batch.CancelReason)
+	assert.Nil(t, batch.FinishedAt)
 	_, ok, err = handler.getSubagentBatchStore().GetTurnSuspension(ctx, session.ID, turnID)
 	require.NoError(t, err)
 	assert.False(t, ok, "interrupt must clear the abandoned parked record")

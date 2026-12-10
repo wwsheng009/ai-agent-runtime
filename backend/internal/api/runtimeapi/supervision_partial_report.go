@@ -90,43 +90,15 @@ func (h *Handler) deliverPartialReport(ctx context.Context, report supervision.P
 
 func (h *Handler) buildTurnResumeContext(ctx context.Context, delivery supervision.ResumeDelivery) *supervision.ResumeContext {
 	record := delivery.Record
-	var resume *supervision.ResumeContext
-	if builder := h.supervisionWake.ResumeBuilder; builder != nil {
-		resume = builder(ctx, supervision.ResumeContextRequest{
-			ParentSessionID: record.SessionID,
-			RootScopeID:     record.RootScopeID,
-			TurnID:          record.TurnID,
-			ParentEpisodeID: record.EpisodeID,
-			WakeReasons:     []string{supervision.WakeReasonObligationSettled},
-		})
+	// Same rule as the CLI host: project the exact parked segment, never the
+	// session-wide ledger and never an empty payload. Without the obligation
+	// rows the result receipt can never be recorded and the parked turn keeps
+	// re-parking itself at every run end.
+	var store subagentbatch.BatchStore
+	if h != nil {
+		store = h.getSubagentBatchStore()
 	}
-	if resume == nil {
-		resume = &supervision.ResumeContext{}
-	}
-	resume.TurnID = record.TurnID
-	resume.ParentSessionID = record.SessionID
-	resume.RootScopeID = record.RootScopeID
-	resume.EpisodeID = record.EpisodeID
-	if identity := record.SettlementIdentity(); identity != "" {
-		resume.SettlementIdentity = identity
-	}
-	resume.ParkedAt = record.ParkedAt
-	resume.Epoch = record.Epoch
-	resume.Partial = delivery.Partial
-	resume.Terminal = !delivery.Partial && delivery.Verdict.AllTerminal(false)
-	resume.TotalCount = delivery.Verdict.Total
-	resume.PendingCount = delivery.Verdict.Pending
-	if delivery.Partial {
-		resume.WakeReasons = append(resume.WakeReasons, supervision.WakeReasonPartialReport)
-		for _, view := range delivery.Delta {
-			resume.NewlyTerminal = append(resume.NewlyTerminal, supervision.ObligationRef{
-				ID:    view.ID,
-				Kind:  view.Kind,
-				State: string(view.State),
-			})
-		}
-	}
-	return resume
+	return supervision.NewTurnResumeContext(ctx, store, record, delivery.Views, delivery.Verdict, delivery.Partial, delivery.Delta)
 }
 
 func apiRootScopeIDFor(record *subagentbatch.TurnSuspension) string {

@@ -351,6 +351,25 @@ func (h *Handler) recoverExpiredTurnLeases(ctx context.Context) {
 		Observe:       h.enqueueParkedStateRepair,
 	}}
 	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)
+	// Repair turns whose resume was proven started but never produced a parent
+	// run. Those rows hold no lease, so only this transition can reach them.
+	_, _ = service.RecoverStalled(ctx, time.Now().UTC(), 64)
+	// Share the CLI's durable one-shot legacy repair. The cutoff only limits
+	// candidates; the store receipt, not process-local time, prevents refills
+	// after later ticks, re-parks, re-exhaustion and process restarts.
+	_, _ = service.RecoverExhaustedTurns(ctx, h.turnRecoveryCutoff(), 64)
+}
+
+// turnRecoveryCutoff is only an eligibility filter for historical rows, never
+// the one-shot fence. A new handler's later cutoff cannot bypass repair receipts.
+func (h *Handler) turnRecoveryCutoff() time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	h.turnRecoveryCutoffOnce.Do(func() {
+		h.turnRecoveryCutoffAt = time.Now().UTC()
+	})
+	return h.turnRecoveryCutoffAt
 }
 
 // sweepTurnResumes 是 挂起回合的周期自愈（与 CLI
@@ -382,6 +401,9 @@ func (h *Handler) sweepTurnResumes(ctx context.Context, _ time.Time) (agentcontr
 		Observe: h.enqueueParkedStateRepair,
 	}}
 	recovered, recoverErr := service.RecoverExpired(ctx, time.Now().UTC(), 256)
+	if _, stalledErr := service.RecoverStalled(ctx, time.Now().UTC(), 64); stalledErr != nil {
+		recoverErr = errors.Join(recoverErr, stalledErr)
+	}
 	swept, err := service.Sweep(ctx, 256)
 	if recoverErr != nil {
 		err = errors.Join(err, recoverErr)
