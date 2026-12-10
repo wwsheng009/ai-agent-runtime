@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/cell"
@@ -205,6 +206,24 @@ func newAICLIActorChatExecutor() aicliChatExecutor {
 	return &aicliActorChatExecutor{}
 }
 
+// acquireActorTurnGateWithNudge hands deferred supervision work off only after
+// the executor's real gate release. Its defer runs after bridge.EndRun and
+// terminal reconciliation; session_end alone is too early for host admission.
+// Capture the identities now, since the CLI may later switch visible sessions.
+func (h *localChatRuntimeHost) acquireActorTurnGateWithNudge(ctx context.Context, rootScopeID, sessionID string) (func(), error) {
+	release, err := h.acquireActorTurnGate(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			release()
+			h.enqueueSupervisionNudge(rootScopeID, sessionID)
+		})
+	}, nil
+}
+
 func (e *aicliActorChatExecutor) RuntimeDescriptor() aicliRuntimeExecutorDescriptor {
 	return newAICLIActorRuntimeDescriptor(aicliRuntimeTransportInProcess)
 }
@@ -244,7 +263,8 @@ func (e *aicliActorChatExecutor) Execute(ctx context.Context, session *ChatSessi
 	if err != nil {
 		return "", err
 	}
-	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGate(ctx, session.RuntimeSession.ID)
+	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGateWithNudge(ctx,
+		localAgentRootSessionID(session.RuntimeSession, session.RuntimeSession.ID), session.RuntimeSession.ID)
 	if err != nil {
 		return "", err
 	}
@@ -424,7 +444,8 @@ func (e *aicliActorChatExecutor) continueGoalWithPrompt(ctx context.Context, ses
 	if err != nil {
 		return "", err
 	}
-	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGate(ctx, session.RuntimeSession.ID)
+	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGateWithNudge(ctx,
+		localAgentRootSessionID(session.RuntimeSession, session.RuntimeSession.ID), session.RuntimeSession.ID)
 	if err != nil {
 		return "", err
 	}

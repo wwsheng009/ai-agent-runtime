@@ -3,10 +3,12 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
@@ -59,6 +61,11 @@ func (h *localChatRuntimeHost) startLocalRegistryReconcile() *agentcontrol.Recon
 			reconciler.RunLoop(ctx)
 		}()
 		h.recoverExpiredTurnLeases(h.lifecycleCtx)
+		// A turn parked by an older process may have spent its automatic
+		// resume budget while the delivered resume could not record a results
+		// receipt. Without this one-shot repair those rows stay parked forever
+		// ("Waiting for subagents · N done" with every child finished).
+		h.recoverExhaustedTurnResumes(h.lifecycleCtx)
 		h.startLocalTurnResumeSweep()
 	})
 	return h.registryReconciler
@@ -331,15 +338,61 @@ func (h *localChatRuntimeHost) recoverExpiredTurnLeases(ctx context.Context) {
 	if h == nil || h.SubagentBatches == nil {
 		return
 	}
-	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
-		Batches:       h.SubagentBatches,
-		Resolvers:     h.obligationResolvers(),
-		Drain:         h.requestSupervisedWakeDrain,
-		PartialReport: h.deliverPartialReport,
-		InjectResume:  h.turnResumeInjector(),
-		Runnable:      h.turnResumeRunnable(),
-	}}
+	service := supervision.TurnResumeService{Host: h.turnResumeHost("")}
 	_, _ = service.RecoverExpired(ctx, time.Now().UTC(), 256)
+}
+
+// localSubagentBatchSweepStaleAfter is the no-progress window of the periodic
+// batch sweep. It is deliberately longer than the startup restart grace: a
+// running batch heartbeats every few seconds, so a quarter of an hour without
+// one means its worker is gone, while a slow-but-alive worker still keeps its
+// batch.
+const localSubagentBatchSweepStaleAfter = 15 * time.Minute
+
+// sweepStaleSubagentBatches reclaims background batches that no live worker
+// owns any more. It reuses the coordinator's restart recovery: a batch whose
+// child turns are still resumable is moved back to parked, everything else is
+// converged to a terminal status, which is what finally releases the parent
+// turn parked on it.
+func (h *localChatRuntimeHost) sweepStaleSubagentBatches(ctx context.Context) (int, error) {
+	if h == nil || h.SubagentBatches == nil || !h.SubagentBatches.IsDurable() {
+		return 0, nil
+	}
+	coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+		Store:              h.SubagentBatches,
+		Emitter:            localSubagentBatchEmitter(h),
+		TerminalSink:       localSubagentBatchTerminalSink(h),
+		LifecycleProjector: localSubagentBatchRecoveryLifecycleProjector(h),
+	})
+	return coordinator.RecoverStaleBatches(ctx, localSubagentBatchSweepStaleAfter, "", 128)
+}
+
+// localTurnRecoveryCutoff returns the timestamp this host started at. Only rows
+// parked before it are eligible for the exhausted-budget repair, so the repair
+// can never become an unbounded wake loop for a segment parked by this process.
+func (h *localChatRuntimeHost) localTurnRecoveryCutoff() time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	h.turnRecoveryCutoffOnce.Do(func() {
+		h.turnRecoveryCutoff = time.Now().UTC()
+	})
+	return h.turnRecoveryCutoff
+}
+
+// recoverExhaustedTurnResumes repairs turns whose bounded automatic-resume
+// budget was spent while results could not be acknowledged (see
+// supervision.RecoverExhaustedTurns).
+func (h *localChatRuntimeHost) recoverExhaustedTurnResumes(ctx context.Context) {
+	if h == nil || h.SubagentBatches == nil {
+		return
+	}
+	cutoff := h.localTurnRecoveryCutoff()
+	service := supervision.TurnResumeService{Host: h.turnResumeHost("")}
+	if recovered, err := service.RecoverExhaustedTurns(ctx, cutoff, 64); err != nil || recovered > 0 {
+		writeSessionDebugInfo(h.BaseSession, fmt.Sprintf(
+			"[turn-resume] exhausted-budget repair: recovered=%d err=%v", recovered, err), false)
+	}
 }
 
 // sweepTurnResumes 是 挂起回合的周期自愈：跟随 P2-9 对账节拍
@@ -354,15 +407,19 @@ func (h *localChatRuntimeHost) sweepTurnResumes(ctx context.Context, _ time.Time
 	if h == nil || h.SubagentBatches == nil {
 		return outcome, nil
 	}
-	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
-		Batches:       h.SubagentBatches,
-		Resolvers:     h.obligationResolvers(),
-		Drain:         h.requestSupervisedWakeDrain,
-		PartialReport: h.deliverPartialReport,
-		InjectResume:  h.turnResumeInjector(),
-		Runnable:      h.turnResumeRunnable(),
-	}}
+	service := supervision.TurnResumeService{Host: h.turnResumeHost("")}
 	_, recoverErr := service.RecoverExpired(ctx, time.Now().UTC(), 256)
+	if _, stalledErr := service.RecoverStalled(ctx, time.Now().UTC(), 64); stalledErr != nil {
+		recoverErr = errors.Join(recoverErr, stalledErr)
+	}
+	// A batch whose worker died between heartbeats stays `running` with live
+	// task rows and no deadline. The startup passes only see rows written
+	// before this process started, so without this tick such a batch owns the
+	// parked turn forever: every child is "done" in the UI, the obligation join
+	// still reads a running batch, and the parent never resumes.
+	if _, batchErr := h.sweepStaleSubagentBatches(ctx); batchErr != nil {
+		recoverErr = errors.Join(recoverErr, batchErr)
+	}
 	swept, err := service.Sweep(ctx, 256)
 	if recoverErr != nil {
 		err = errors.Join(err, recoverErr)
@@ -393,14 +450,7 @@ func (h *localChatRuntimeHost) reconcileParkedTurnSettlement(ctx context.Context
 	if h == nil || record == nil || h.SubagentBatches == nil || h.Supervision == nil {
 		return nil
 	}
-	service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
-		Batches:       h.SubagentBatches,
-		Resolvers:     h.obligationResolvers(),
-		Drain:         h.requestSupervisedWakeDrain,
-		PartialReport: h.deliverPartialReport,
-		InjectResume:  h.turnResumeInjector(),
-		Runnable:      h.turnResumeRunnable(),
-	}}
+	service := supervision.TurnResumeService{Host: h.turnResumeHost("")}
 	_, err := service.Nudge(ctx, record.SessionID, record.TurnID)
 	return err
 }

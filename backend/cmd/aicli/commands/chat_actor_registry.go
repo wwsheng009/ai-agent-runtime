@@ -32,6 +32,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 	"github.com/wwsheng009/ai-agent-runtime/internal/usageanalytics"
@@ -141,7 +142,7 @@ func (r *localActorRegistry) submitPrompt(ctx context.Context, sessionID, prompt
 // the user prompt is persisted, then returns the eventual model result channel.
 // A non-nil result channel is the durable acceptance receipt; an error alongside
 // it is necessarily post-acceptance and must never retry the prompt.
-func (r *localActorRegistry) submitPromptWithReceipt(ctx context.Context, sessionID, prompt string, runMeta *team.RunMeta, afterAccepted func() error) (<-chan runtimechat.SubmitResult, error) {
+func (r *localActorRegistry) submitPromptWithReceipt(ctx, runCtx context.Context, sessionID, prompt string, runMeta *team.RunMeta, afterAccepted func() error) (<-chan runtimechat.SubmitResult, error) {
 	if r == nil || r.Host == nil {
 		return nil, fmt.Errorf("session hub not configured")
 	}
@@ -168,7 +169,7 @@ func (r *localActorRegistry) submitPromptWithReceipt(ctx context.Context, sessio
 	if err != nil {
 		return nil, err
 	}
-	resultCh, err := actor.SubmitPromptAsyncWithReceipt(ctx, prompt, runMeta, runtimechat.SubmitPromptOption{})
+	resultCh, err := actor.SubmitBackgroundPromptWithReceipt(ctx, runCtx, prompt, runMeta, runtimechat.SubmitPromptOption{})
 	if err != nil {
 		return nil, err
 	}
@@ -1603,14 +1604,7 @@ func (r *localActorRegistry) projectLocalAgentCompletion(ctx context.Context, pa
 		// "auto-resumes it on the child's terminal event" 契约相悖。
 		// 结清判定以 durable 账本为准（ListTurnSuspensions + settle 谓词），
 		// 不依赖派生缓存；排出的 wake 由下面的 wakeSupervisedParent 立即排空。
-		_, settlementErr = supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-			Batches:       r.Host.SubagentBatches,
-			Resolvers:     r.Host.obligationResolvers(),
-			RootScopeID:   rootScopeID,
-			PartialReport: r.Host.deliverPartialReport,
-			InjectResume:  r.Host.turnResumeInjector(),
-			Runnable:      r.Host.turnResumeRunnable(),
-		}, parentSessionID)
+		_, settlementErr = supervision.NudgeSession(ctx, r.Host.turnResumeHost(rootScopeID), parentSessionID)
 	}
 	// Child terminal callbacks may run inside EventBus.Publish on the child's
 	// actor stack. Enqueue only; the independent dispatcher performs parent
@@ -4217,13 +4211,39 @@ func (r *localActorRegistry) Close(ctx context.Context, sessionID string) (*tool
 	if target == "" {
 		return nil, fmt.Errorf("id is required")
 	}
-	targetSessionID, closeIDs, err := r.resolveLocalAgentCloseTargets(ctx, target)
+	if r == nil || r.Host == nil || r.closeCallerSessionID(ctx) == "" {
+		return nil, fmt.Errorf("caller session is required for subagent_close")
+	}
+	caller := r.closeCallerSessionID(ctx)
+	primary, err := toolbroker.ResolveAgentBatchCloseTarget(ctx, r.Host.SubagentBatches, caller, target)
 	if err != nil {
 		return nil, err
 	}
-	if len(closeIDs) == 0 {
-		closeIDs = []string{target}
-		targetSessionID = target
+	targetSessionID := target
+	var closeIDs []string
+	var batchTargets []toolbroker.AgentBatchCloseTarget
+	if primary != nil {
+		closeIDs = primary.SessionIDs
+		batchTargets = append(batchTargets, *primary)
+	} else {
+		targetSessionID, closeIDs, err = r.resolveLocalAgentCloseTargets(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+	}
+	root := r.localAgentScopeSessionID(ctx, caller)
+	closeIDs, batchTargets, err = toolbroker.ExpandAgentBatchCloseSessions(ctx, r.Host.SubagentBatches, r.localAgentRegistryStore(), root, closeIDs, batchTargets)
+	if err != nil {
+		return nil, err
+	}
+	if len(batchTargets) > 0 {
+		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+			Store: r.Host.SubagentBatches, Emitter: localSubagentBatchEmitter(r.Host),
+			TerminalSink: localSubagentBatchTerminalSink(r.Host), LifecycleProjector: localSubagentBatchLifecycleProjector(r.Host),
+		})
+		if err := toolbroker.RequestAgentBatchClose(ctx, coordinator, batchTargets); err != nil {
+			return nil, err
+		}
 	}
 	closedIDs := make([]string, 0, len(closeIDs))
 	for _, closeID := range closeIDs {
@@ -4249,23 +4269,20 @@ func (r *localActorRegistry) Close(ctx context.Context, sessionID string) (*tool
 		}
 		closedIDs = append(closedIDs, closeID)
 	}
-	result, err := r.agentSnapshot(ctx, targetSessionID)
-	if err != nil {
-		return nil, err
-	}
-	result.Status = string(runtimechat.SessionStopped)
-	result.ClosedCount = len(closedIDs)
-	result.ClosedSessionIDs = closedIDs
-	if store := r.localAgentRegistryStore(); store != nil {
-		rootSessionID, targetPath, err := r.closeTargetLocalRegistryRootAndPath(ctx, target, targetSessionID)
+	result := &toolbroker.AgentStatusResult{ID: target, Status: string(runtimechat.SessionStopped)}
+	if primary == nil {
+		result, err = r.agentSnapshot(ctx, targetSessionID)
 		if err != nil {
 			return nil, err
 		}
-		if rootSessionID != "" && targetPath != "" {
-			if _, err := store.CloseAgentControlAgentSubtree(ctx, rootSessionID, targetPath, time.Now().UTC()); err != nil {
-				return nil, err
-			}
-		}
+	}
+	result.ClosedCount = len(closedIDs)
+	result.ClosedSessionIDs = closedIDs
+	if err := toolbroker.ApplyAgentBatchCloseReceipt(ctx, r.Host.SubagentBatches, batchTargets, primary, result); err != nil {
+		return nil, err
+	}
+	if err := toolbroker.CloseScopedAgentSessionIdentities(ctx, r.localAgentRegistryStore(), root, closedIDs); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -4275,13 +4292,33 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargets(ctx context.Context, 
 	if target == "" {
 		return "", nil, fmt.Errorf("id is required")
 	}
+	if r == nil || r.Host == nil || r.closeCallerSessionID(ctx) == "" {
+		return "", nil, fmt.Errorf("caller session is required for subagent_close")
+	}
+	scope := r.localAgentScopeSessionID(ctx, r.closeCallerSessionID(ctx))
 	if targetSessionID, closeIDs, ok, err := r.resolveLocalAgentCloseTargetsFromRegistry(ctx, target); err != nil || ok {
 		return targetSessionID, closeIDs, err
 	}
-	if targetSessionID, closeIDs, ok := r.resolveLocalAgentCloseTargetsFromBatch(ctx, target); ok {
-		return targetSessionID, closeIDs, nil
+	if targetSessionID, closeIDs, ok, err := r.resolveLocalAgentCloseTargetsFromBatch(ctx, target); err != nil || ok {
+		return targetSessionID, closeIDs, err
 	}
-	sessions, err := r.listLocalAgentSessions(ctx)
+	var sessions []*runtimechat.Session
+	var err error
+	userID := ""
+	if r.Host.SessionStore != nil {
+		caller, loadErr := r.Host.SessionStore.Load(ctx, r.closeCallerSessionID(ctx))
+		if loadErr != nil && !stderrors.Is(loadErr, runtimechat.ErrSessionNotFound) {
+			return "", nil, loadErr
+		}
+		if caller != nil {
+			userID = strings.TrimSpace(caller.UserID)
+		}
+	}
+	if userID != "" {
+		sessions, err = r.Host.SessionStore.List(ctx, userID)
+	} else {
+		sessions, err = r.listLocalAgentSessions(ctx)
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -4296,6 +4333,13 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargets(ctx context.Context, 
 			}
 		}
 	}
+	scoped := sessions[:0]
+	for _, session := range sessions {
+		if session != nil && localAgentRootSessionID(session, "") == scope {
+			scoped = append(scoped, session)
+		}
+	}
+	sessions = scoped
 	byID := make(map[string]*runtimechat.Session, len(sessions))
 	for _, session := range sessions {
 		if session != nil && strings.TrimSpace(session.ID) != "" {
@@ -4321,7 +4365,10 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargets(ctx context.Context, 
 		targetPath = localAgentSessionPath(targetSession)
 	}
 	if targetSession == nil && !strings.HasPrefix(target, "/") {
-		return target, []string{target}, nil
+		return "", nil, fmt.Errorf("close target %q is not in the caller's scope", target)
+	}
+	if targetSession == nil {
+		return "", nil, fmt.Errorf("close target %q is not in the caller's scope", target)
 	}
 	closeIDs := make([]string, 0, len(sessions))
 	seen := make(map[string]struct{}, len(sessions))
@@ -4372,7 +4419,8 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromRegistry(ctx conte
 	if err := r.materializeLocalAgentRegistry(ctx); err != nil {
 		return "", nil, false, err
 	}
-	record, ok, err := r.resolveLocalAgentRecord(ctx, target, true)
+	scope := r.localAgentScopeSessionID(ctx, r.closeCallerSessionID(ctx))
+	record, ok, err := toolbroker.ResolveScopedCloseAgentRecord(ctx, r.localAgentRegistryStore(), scope, target)
 	if err != nil || !ok {
 		return "", nil, ok, err
 	}
@@ -4430,47 +4478,30 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromRegistry(ctx conte
 // (the `batch_*` receipt) to every child session of that batch, so one
 // subagent_close call converges the whole batch instead of N calls (F6).
 //
-// Best-effort lookup: an unwired/unreadable batch store or an unknown id
-// falls through to the regular session resolution. Running children are
-// included on purpose — closing a batch is an explicit request to stop it.
-func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromBatch(ctx context.Context, target string) (string, []string, bool) {
+// Unknown ids fall through; store errors propagate. An unbound task/batch is
+// still a valid durable close target even when no session can be stopped yet.
+func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromBatch(ctx context.Context, target string) (string, []string, bool, error) {
 	if r == nil || r.Host == nil || r.Host.SubagentBatches == nil {
-		return "", nil, false
+		return "", nil, false, nil
 	}
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return "", nil, false
+	resolved, err := toolbroker.ResolveAgentBatchCloseTarget(ctx, r.Host.SubagentBatches, r.closeCallerSessionID(ctx), target)
+	if err != nil || resolved == nil {
+		return "", nil, false, err
 	}
-	tasks, err := r.Host.SubagentBatches.ListTasks(ctx, target)
-	if err != nil || len(tasks) == 0 {
-		return "", nil, false
+	if len(resolved.SessionIDs) == 0 {
+		return target, nil, true, nil
 	}
-	seen := make(map[string]struct{}, len(tasks))
-	ids := make([]string, 0, len(tasks))
-	for _, task := range tasks {
-		id := strings.TrimSpace(task.ChildSessionID)
-		if id == "" {
-			continue
-		}
-		key := strings.ToLower(id)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return "", nil, false
-	}
-	return ids[0], ids, true
+	return resolved.SessionIDs[0], resolved.SessionIDs, true, nil
 }
 
-func (r *localActorRegistry) closeTargetLocalRegistryRootAndPath(ctx context.Context, target, targetSessionID string) (string, string, error) {
-	record, ok, err := r.resolveLocalAgentRecord(ctx, firstNonEmptyChatValue(target, targetSessionID), true)
-	if err != nil || !ok {
-		return "", "", err
+func (r *localActorRegistry) closeCallerSessionID(ctx context.Context) string {
+	if caller := strings.TrimSpace(toolctx.SessionID(ctx)); caller != "" {
+		return caller // runtime-stamped, never a model argument
 	}
-	return record.RootSessionID, record.AgentPath, nil
+	if r != nil && r.Host != nil {
+		return strings.TrimSpace(r.Host.baseRuntimeSessionID())
+	}
+	return ""
 }
 
 func (r *localActorRegistry) resolveLocalAgentRecord(ctx context.Context, target string, includeClosed bool) (agentcontrol.AgentRecord, bool, error) {

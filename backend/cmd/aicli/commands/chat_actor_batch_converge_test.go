@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeserver "github.com/wwsheng009/ai-agent-runtime/internal/runtimeserver"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
@@ -218,6 +219,7 @@ func TestLocalConvergeTerminalBatchChildrenHonorsPolicy(t *testing.T) {
 func TestLocalAgentCloseTargetsResolveBatchID(t *testing.T) {
 	ctx := context.Background()
 	host, _, batchID := newLocalBatchConvergeHost(t, runtimecfg.AutoClosePolicyOff, convergingBatchTasks())
+	host.BaseSession = &ChatSession{RuntimeSession: &runtimechat.Session{ID: "parent-session"}}
 	registry := newLocalActorRegistry(host)
 
 	targetSessionID, closeIDs, err := registry.resolveLocalAgentCloseTargets(ctx, batchID)
@@ -226,6 +228,7 @@ func TestLocalAgentCloseTargetsResolveBatchID(t *testing.T) {
 	require.Equal(t, []string{"child-1", "child-2"}, closeIDs,
 		"every child session of the batch is closed; task-4 (duplicate child-1) and task-3 (no child) do not add entries")
 
-	_, _, ok := registry.resolveLocalAgentCloseTargetsFromBatch(ctx, "batch_unknown")
+	_, _, ok, err := registry.resolveLocalAgentCloseTargetsFromBatch(ctx, "batch_unknown")
+	require.NoError(t, err)
 	require.False(t, ok, "an unknown id is not treated as a batch")
 }

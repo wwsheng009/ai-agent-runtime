@@ -23,14 +23,7 @@ func (h *localChatRuntimeHost) deliverCriticalLifecycle(ctx context.Context, not
 		rootScopeID = parentSessionID
 	}
 	if h.SubagentBatches != nil {
-		resumeHost := supervision.TurnResumeHost{
-			Batches:       h.SubagentBatches,
-			Resolvers:     h.obligationResolvers(),
-			RootScopeID:   rootScopeID,
-			PartialReport: h.deliverPartialReport,
-			InjectResume:  h.turnResumeInjector(),
-			Runnable:      h.turnResumeRunnable(),
-		}
+		resumeHost := h.turnResumeHost(rootScopeID)
 		delivered := false
 		if strings.TrimSpace(req.TurnID) == "" {
 			nudged, err := supervision.NudgeParentParked(ctx, resumeHost, parentSessionID)

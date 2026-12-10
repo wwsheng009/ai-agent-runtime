@@ -145,10 +145,10 @@ func addExecAgentSessionResults(
 		terminal := false
 		found := false
 		if resolver != nil {
-			view, viewFound, err := resolver.AgentSessionObligationView(ctx, childSessionID)
+			execution, viewFound, err := resolver.AgentSessionExecution(ctx, childSessionID)
 			if err == nil {
 				found = viewFound
-				terminal = view.Terminal
+				terminal = subagentbatch.ExecutionTerminal(execution.Status)
 			}
 		}
 		if found && terminal {

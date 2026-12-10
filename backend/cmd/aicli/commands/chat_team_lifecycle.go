@@ -14,6 +14,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 type teamLifecycleService interface {
@@ -538,7 +539,7 @@ func (c *localTeamLifecycleService) closeTerminalTeammates(ctx context.Context, 
 		if strings.EqualFold(strings.TrimSpace(teammate.ID), "lead") {
 			continue
 		}
-		if err := c.closeLocalRuntimeSession(ctx, sessionID); err != nil && closeErr == nil {
+		if err := c.closeLocalRuntimeSession(toolctx.WithSessionID(ctx, leadSessionID), sessionID); err != nil && closeErr == nil {
 			closeErr = err
 		}
 	}

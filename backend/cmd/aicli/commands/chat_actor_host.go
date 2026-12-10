@@ -201,6 +201,15 @@ type localChatRuntimeHost struct {
 	memoryTaskBridgeOnce    sync.Once
 	supervisionWake         *supervision.ResumeDispatcher
 	supervisionConfig       supervision.Config
+	// turnRecoveryCutoff is the one-shot cutoff for repairing turns parked by a
+	// previous process (see recoverExhaustedTurnResumes).
+	turnRecoveryCutoffOnce sync.Once
+	turnRecoveryCutoff     time.Time
+	// supervisionNudges tracks coalesced asynchronous parent nudges. Protected
+	// by subagentMu so worker admission and asyncWG.Add cannot race Close.
+	supervisionNudges      map[localSupervisionNudgeKey]*localSupervisionNudge
+	supervisionNudgeCtx    context.Context
+	supervisionNudgeCancel context.CancelFunc
 	// executionSupervisor / executionSupervisorStop 是 P0-4 的 CLI 本地
 	// child-run 看门狗：与 API 侧共用 supervision.ExecutionRunStore，惰性构建，
 	// 关闭 host 时随 lifecycleCtx 一起停止。
@@ -701,14 +710,7 @@ func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntim
 		// §6.12 成功批次缺边修复：ProjectLifecycle 只为未决 critical 排 wake，
 		// 成功时需补排结算 wake。提交后只 enqueue drain，避免阻塞终态发布者。
 		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-				Batches:       host.SubagentBatches,
-				Resolvers:     host.obligationResolvers(),
-				RootScopeID:   rootScopeID,
-				PartialReport: host.deliverPartialReport,
-				InjectResume:  host.turnResumeInjector(),
-				Runnable:      host.turnResumeRunnable(),
-			}, parentSessionID)
+			_, _ = supervision.NudgeSession(ctx, host.turnResumeHost(rootScopeID), parentSessionID)
 		}
 		if !drainWake {
 			return nil
@@ -902,14 +904,7 @@ func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
 	}
 	h.supervisionWake = &supervision.ResumeDispatcher{
 		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
-			return supervision.NudgeParentParked(ctx, supervision.TurnResumeHost{
-				Batches:       h.SubagentBatches,
-				Resolvers:     h.obligationResolvers(),
-				RootScopeID:   rootScopeID,
-				PartialReport: h.deliverPartialReport,
-				InjectResume:  h.turnResumeInjector(),
-				Runnable:      h.turnResumeRunnable(),
-			}, parentSessionID)
+			return supervision.NudgeParentParked(ctx, h.turnResumeHost(rootScopeID), parentSessionID)
 		},
 		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
 		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
@@ -994,21 +989,28 @@ func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, paren
 		if baseCtx == nil {
 			baseCtx = context.Background()
 		}
-		runCtx, cancel := context.WithTimeout(baseCtx, 30*time.Minute)
+		// The projector/dispatcher owns admission, not the accepted model run.
+		// Its deferred cancel must not terminate execution after the receipt.
+		runCtx, cancelRun := context.WithTimeout(context.WithoutCancel(baseCtx), 30*time.Minute)
+		stopLifecycle := func() bool { return false }
 		if h.lifecycleCtx != nil {
-			// The dispatcher attempt context is the admission deadline. The
-			// host lifecycle is an independent shutdown source; either one
-			// must release a gate waiter and terminate the internal run.
-			stopLifecycle := context.AfterFunc(h.lifecycleCtx, cancel)
-			defer func() { _ = stopLifecycle() }()
+			stopLifecycle = context.AfterFunc(h.lifecycleCtx, cancelRun)
 		}
-		releaseTurn, err := h.acquireActorTurnGate(runCtx, parentSessionID)
+		finishRun := func() {
+			_ = stopLifecycle()
+			cancelRun()
+		}
+		admissionCtx, cancelAdmission := context.WithCancel(baseCtx)
+		stopRun := context.AfterFunc(runCtx, cancelAdmission)
+		defer cancelAdmission()
+		defer stopRun()
+		releaseTurn, err := h.acquireActorTurnGate(admissionCtx, parentSessionID)
 		if err != nil {
-			cancel()
+			finishRun()
 			accepted <- err
 			return
 		}
-		accepted <- h.submitParentWakeTurn(runCtx, parentSessionID, prompt, resume, resultsReady, cancel, releaseTurn)
+		accepted <- h.submitParentWakeTurn(admissionCtx, runCtx, parentSessionID, prompt, resume, resultsReady, finishRun, releaseTurn)
 	}()
 	return <-accepted
 }
@@ -1076,7 +1078,7 @@ func (h *localChatRuntimeHost) beginWakeTurnRun(parentSessionID, prompt string) 
 // acceptance and parent-turn finalization remain separate milestones. The UI
 // epoch remains open until the eventual result channel completes, even though
 // this function returns at the prompt receipt boundary.
-func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentSessionID, prompt string, resume *supervision.ResumeContext, resultsReady bool, finishRun func(), releaseTurn func()) error {
+func (h *localChatRuntimeHost) submitParentWakeTurn(ctx, runCtx context.Context, parentSessionID, prompt string, resume *supervision.ResumeContext, resultsReady bool, finishRun func(), releaseTurn func()) error {
 	if finishRun == nil {
 		finishRun = func() {}
 	}
@@ -1091,26 +1093,25 @@ func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentS
 	if strings.TrimSpace(prompt) == "" {
 		prompt = supervision.AutoWakePrompt
 	}
+	receipt := supervision.CaptureResumeResultsReceipt(parentSessionID, resume, resultsReady)
 	endRun, started := h.beginWakeTurnRun(parentSessionID, prompt)
 	if !started {
 		releaseTurn()
 		finishRun()
 		return fmt.Errorf("wake rejected: session already has an active run")
 	}
-	resultCh, err := h.ActorRegistry.submitPromptWithReceipt(ctx, parentSessionID, prompt,
+	resultCh, err := h.ActorRegistry.submitPromptWithReceipt(ctx, runCtx, parentSessionID, prompt,
 		&team.RunMeta{PermissionMode: "bypass_permissions"},
 		func() error {
-			if resultsReady {
-				if resume == nil {
-					return fmt.Errorf("result-bearing wake is missing resume identity")
-				}
-				return h.markLocalTurnResultsConsumed(
-					ctx,
-					parentSessionID,
-					resume.TurnID,
-					resume.EpisodeID,
-					resume.SettlementIdentity,
+			// The callback runs only after the result-bearing prompt is in
+			// durable parent history. Use the captured identity, not a mutable
+			// resume projection or the current ledger segment.
+			if receipt != nil {
+				sessionID, turnID, episodeID, settlementID := receipt.Identity()
+				_, err := h.markLocalTurnResultsConsumed(
+					ctx, sessionID, turnID, episodeID, settlementID,
 				)
+				return err
 			}
 			return nil
 		})
@@ -1131,7 +1132,7 @@ func (h *localChatRuntimeHost) submitParentWakeTurn(ctx context.Context, parentS
 			select {
 			case <-resultCh:
 				cleanup()
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				cleanup()
 			}
 		}()
@@ -3568,13 +3569,18 @@ func resolveLocalChatSubagentBatchStorePath(session *ChatSession, runtimeConfig 
 	if session != nil && session.Ephemeral {
 		return ""
 	}
-	// 按会话分文件：subagent batch 数据是会话局部的（BatchFilter 按
-	// ParentSessionID 过滤），多 aicli 实例同时跑不同会话时互不争锁；
-	// 同一会话的恢复/续跑仍命中同一文件。
-	if session != nil && strings.TrimSpace(currentRuntimeSessionID(session)) != "" {
-		return filepath.Join(session.SessionDir, "runtime", "subagent_batches",
-			sanitizeLocalFileName(currentRuntimeSessionID(session))+".sqlite")
-	}
+	// 单库：subagent batch 记录本来就带 parent_session_id（BatchFilter 按它
+	// 过滤），不需要再用文件名区分会话。按会话分文件是错的：
+	//
+	//   - 路径在 host 装配时按"当时的 runtime session"定死，进程内 /resume
+	//     切到别的会话后不会重绑，新批次于是写进旧会话的文件；
+	//   - 父 turn 的挂起义务判读走的是同一个 store，看到的是"批次不存在"
+	//     （严格判据永远不放行，父 agent 无限等待）；
+	//   - 回收扫描（启动期两遍 + 5 分钟节拍）同样扫不到写错文件的 running
+	//     僵尸批次，它永远不会被收敛成终态。
+	//
+	// 和 session_history.sqlite / session_leases.sqlite 一样用固定路径，写入
+	// 侧与会话身份无关，语义由 parent_session_id 承载。
 	if session != nil && strings.TrimSpace(session.SessionDir) != "" {
 		return filepath.Join(session.SessionDir, "runtime", "subagent_batches", "default.sqlite")
 	}
@@ -3582,24 +3588,6 @@ func resolveLocalChatSubagentBatchStorePath(session *ChatSession, runtimeConfig 
 		return filepath.Join(filepath.Dir(strings.TrimSpace(runtimeConfig.SessionRuntime.StorePath)), "subagent_batches", "default.sqlite")
 	}
 	return ""
-}
-
-// sanitizeLocalFileName 把会话 ID 规整为安全的文件名字段
-// （保留字母数字与 - _ ，其余字符替换为 _ ）。
-func sanitizeLocalFileName(id string) string {
-	var b strings.Builder
-	for _, r := range id {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "default"
-	}
-	return b.String()
 }
 
 // resolveLocalChatSupervisionDataDir returns a per-session durable directory
@@ -4024,14 +4012,7 @@ func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, se
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _ = supervision.NudgeSession(settleCtx, supervision.TurnResumeHost{
-		Batches:       h.SubagentBatches,
-		Resolvers:     h.obligationResolvers(),
-		RootScopeID:   rootScopeID,
-		PartialReport: h.deliverPartialReport,
-		InjectResume:  h.turnResumeInjector(),
-		Runnable:      h.turnResumeRunnable(),
-	}, parentSessionID)
+	_, _ = supervision.NudgeSession(settleCtx, h.turnResumeHost(rootScopeID), parentSessionID)
 	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 

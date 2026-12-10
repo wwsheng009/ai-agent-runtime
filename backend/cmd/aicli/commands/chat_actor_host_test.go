@@ -1170,6 +1170,13 @@ func TestLocalActorRegistry_ListScopeIsHostDerived(t *testing.T) {
 	if list.Count != 1 || list.Agents[0].SessionID != "scope-a-child" {
 		t.Fatalf("child caller must read its own main-agent tree only: %#v", list)
 	}
+	if _, err := registry.Close(ctx, "scope-b-child"); err == nil {
+		t.Fatal("close must reject a foreign session even when both roots share a user")
+	}
+	foreign, err := manager.Get(ctx, "scope-b-child")
+	if err != nil || foreign.State == runtimechat.StateClosed {
+		t.Fatalf("foreign close mutated the other root: session=%v err=%v", foreign, err)
+	}
 
 	// An unresolvable caller fails closed instead of listing every session.
 	host.BaseSession = nil
@@ -4862,6 +4869,20 @@ func TestComposeLocalChatSystemPrompt_FreezesHeadAcrossWorkspaceRootResolution(t
 	anchored := sessionmeta.String(runtimeSession.Metadata.Context, sessionmeta.SystemPromptFrozen)
 	if anchored != first {
 		t.Fatalf("expected the frozen head to be anchored on the session, got %q want %q", anchored, first)
+	}
+}
+
+func TestLocalChatRuntimeHostWakeForForeignParentDoesNotTouchTUI(t *testing.T) {
+	session := &ChatSession{RuntimeSession: &runtimechat.Session{ID: "visible-session"}}
+	host := &localChatRuntimeHost{BaseSession: session}
+
+	endRun, started := host.beginWakeTurnRun("foreign-parent", "wake")
+	if !started {
+		t.Fatal("foreign-parent wake should still be admitted to the actor path")
+	}
+	endRun()
+	if session.RuntimeEventBridge != nil && session.RuntimeEventBridge.RunActive() {
+		t.Fatal("foreign-parent wake must not open the visible TUI run epoch")
 	}
 }
 
