@@ -341,7 +341,6 @@ ai-agent-runtime/
 ├── scripts/install-aicli.*  # 跨平台安装脚本
 ├── .github/workflows/       # tag 触发的 aicli Release
 ├── Makefile
-├── MIGRATION.md
 └── README.md
 ```
 
@@ -359,7 +358,7 @@ ai-agent-runtime/
 - [开发规范](./docs/development-guidelines.md)
 - [项目文档目录](./docs/README.md)
 - [Roadmap](./docs/roadmap.md)
-- [迁移指南](./MIGRATION.md)
+- [Agent 协调契约](./docs/architecture/agent-coordination-contract.md)
 
 ---
 

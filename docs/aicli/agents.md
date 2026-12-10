@@ -247,7 +247,7 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 - **批内串行**：writer 在一个 batch 里逐个执行（reader 仍并发成波次）。
 - **跨批栅栏**：进程级单写者栅栏按声明路径仲裁——`write_paths` 不相交的 writer 可并发；路径重叠或未声明的 writer 串行等待（等待被取消时报 `single-writer fence wait cancelled ... next_action=retry_later_or_split_writers`）。
 - **声明建议**：能写文件的 shell 型任务请声明 `write_paths`（这也会让它被归类为 writer、纳入栅栏）；纯分析任务保持 `read_only=true`。多 writer 且未声明 `write_paths` 的批次会在派发回执里带 route_warning。
-- **关闭栅栏**：`agents.singleWriterMode: "off"`（默认 `enforce`，见 `MIGRATION.md` §9.4）。
+- **关闭栅栏**：`agents.singleWriterMode: "off"`（默认 `enforce`）。
 
 `completion_requirement` 对普通 `spawn_agent` 固定为 `none`：schema 不再宣传 `complete_task`，显式 snake/camel 或 agentdef 解析出 `complete_task` 会在创建 child 前被拒绝，并提示改用 `spawn_team` / Team assignment。fork 会复制父上下文，但 route context 会覆盖为 `none`；真正的 teammate `complete_task` 只由 `TeammateRunner` 在绑定了 `TeamID` + `CurrentTaskID` 的 `RunMeta` 上注入。
 
