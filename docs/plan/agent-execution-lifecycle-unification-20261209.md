@@ -257,9 +257,13 @@ scheduler/executor/worker unavailable
 - [ ] 删除兼容分支和双写路径；
 - [x] 端到端测试：跨重启 `TestTurnResumeSurvivesRestartMidDelivery`、取消 `TestTurnResumeCanceledOutcomeReleasesParent`、失败 `TestTurnResumeFailureOutcomeReleasesParent`、超时 `TestTurnResumeTimedOutOutcomeReleasesParent`、scheduler unavailable `TestStartBackgroundRejectsMissingSchedulerBeforePersist` / `TestStartBackgroundWithoutExecutor`。
 
-### 测试health说明（2026-12-09）
-- `TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery`（断言同周期投递 1 次）与 `TestAPITerminalWaitDeliversResults`（断言 result.Agents 有 2 项）在 **pre-goal baseline `782676e1`** 上即失败（用独立 worktree 验证），属既有问题，非本次生命周期统一引入。
-- `TestAPITerminalWaitDeliversDirectResult` 曾由 6931b2fe 的 synthesis `idle→pending` 映射引入回归，已在 f1abfe86 修复；其余生命周期端到端测试全绿。
+### 测试health说明（2026-12-10 更新）
+
+- `TestProjectBackgroundJobTerminal_AttemptsOneShotDelivery` 已修复。实测 `runnable("sess-delivery")=false`：同周期投递受“本进程持有会话租约”门槛约束（要求 `lease.PID == os.Getpid()`），而 fixture 既没取得租约、也没登记该 turn 的义务。门槛是**有意**的安全约束（resume 只能变更本进程持有的会话），因此修的是 fixture：代当前进程取得租约。该用例在 pre-goal baseline `782676e1` 上同样失败（独立 worktree 验证）。
+- `TestAPITerminalWaitDeliversResults` / `TestLocalTerminalWaitDeliversResults` 已修复。两个 fixture 都只 park 了 helper 自带批次，从未把被测批次与直接子会话登记为义务；且 `settles_during_wait` 的完成钩子挂在 `GetBatch` 上却不限定批次，读 helper 批次时就把目标批次提前置为完成，使首个账本快照直接全终态、等待窗口打不开。配合 `ParkTurnSuspension` 合并修复后，CLI、API 两侧全绿。
+- `TestAPITerminalWaitDeliversDirectResult` 曾由 6931b2fe 的 synthesis `idle→pending` 映射引入回归，已在 f1abfe86 修复。
+- 已知非代码失败：`internal/api/runtimeapi` 全量运行时偶发 `TempDir RemoveAll cleanup: The directory is not empty`（后台 goroutine 与临时目录清理竞态，隔离运行通过）；`cmd/aicli/commands` 的 `TestRunMCP*` 在把 `GOTMPDIR` 指向非系统临时目录时会因 MCP 写盘守卫整体失败——环境假阳性，去掉 `GOTMPDIR` 后该包全量通过（265s）。
+- 当前实测：`cmd/aicli/commands` 与 `internal/{subagentbatch,supervision,toolbroker,agent}` 全量通过；`internal/api/runtimeapi` 除上述清理竞态外通过。
 
 ## 8. 验收标准
 
