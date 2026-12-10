@@ -24,7 +24,19 @@ import (
 func TestProviderWrapperBuildURLDedupesVersionPrefixInBaseURL(t *testing.T) {
 	provider := &ProviderWrapper{config: &ProviderConfig{BaseURL: "https://api.example.com/v1"}}
 
-	assert.Equal(t, "https://api.example.com/v1/responses", provider.buildURL("/v1/responses"))
+	assert.Equal(t, "https://api.example.com/v1/responses", provider.buildURL("/v1/responses", ""))
+}
+
+func TestProviderWrapperBuildURLExpandsGeminiModelPath(t *testing.T) {
+	provider := &ProviderWrapper{config: &ProviderConfig{
+		BaseURL: "https://mdkj.lol/",
+		APIPath: "/v1beta/models/{model}:streamGenerateContent?alt=sse",
+	}}
+
+	assert.Equal(t,
+		"https://mdkj.lol/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse",
+		provider.buildURL("", "gemini-4-argon"),
+	)
 }
 
 func TestProviderWrapperCheckHealthProbesEndpoint(t *testing.T) {

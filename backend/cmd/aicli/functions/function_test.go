@@ -136,6 +136,33 @@ func TestFunctionRegistry_GetFunctionSchemas_PreservesDefinitionMetadata(t *test
 	}
 }
 
+func TestGetFunctionCallBuilder_UsesNativeGeminiBuilder(t *testing.T) {
+	if _, ok := GetFunctionCallBuilder("gemini").(*GeminiFunctionCallBuilder); !ok {
+		t.Fatalf("expected native Gemini function call builder")
+	}
+}
+
+func TestGeminiFunctionCallBuilder_UsesNativeShapes(t *testing.T) {
+	builder := &GeminiFunctionCallBuilder{}
+	built, ok := builder.BuildFunctions([]map[string]interface{}{{"name": "lookup", "description": "find", "parameters": map[string]interface{}{"type": "object"}}}).([]interface{})
+	if !ok || len(built) != 1 {
+		t.Fatalf("unexpected Gemini tools: %#v", built)
+	}
+	container, _ := built[0].(map[string]interface{})
+	declarations, _ := container["functionDeclarations"].([]interface{})
+	if len(declarations) != 1 {
+		t.Fatalf("expected functionDeclarations container, got %#v", container)
+	}
+	calls := builder.ExtractToolCalls(map[string]interface{}{"candidates": []interface{}{map[string]interface{}{"content": map[string]interface{}{"parts": []interface{}{map[string]interface{}{"functionCall": map[string]interface{}{"name": "lookup", "args": map[string]interface{}{"q": "x"}}}}}}}})
+	if len(calls) != 1 || calls[0].Function != "lookup" || calls[0].Args["q"] != "x" {
+		t.Fatalf("failed to parse native Gemini functionCall: %#v", calls)
+	}
+	response := builder.BuildToolResponse("lookup", "result")
+	if response["role"] != "function" {
+		t.Fatalf("unexpected Gemini response role: %#v", response)
+	}
+}
+
 func TestFunctionCallBuilders_DefaultNilParametersToObjectSchema(t *testing.T) {
 	schemas := []map[string]interface{}{
 		{"name": "get_goal", "description": "read goal"},
@@ -174,7 +201,12 @@ func TestFunctionCallBuilders_DefaultNilParametersToObjectSchema(t *testing.T) {
 				t.Fatalf("%s: unexpected tools %#v", tc.provider, built)
 			}
 			tool, _ := tools[0].(map[string]interface{})
-			params = tool["parameters"]
+			declarations, _ := tool["functionDeclarations"].([]interface{})
+			if len(declarations) != 1 {
+				t.Fatalf("%s: unexpected declarations %#v", tc.provider, tool)
+			}
+			declaration, _ := declarations[0].(map[string]interface{})
+			params = declaration["parameters"]
 		case "codex":
 			tools, ok := built.([]map[string]interface{})
 			if !ok || len(tools) != 1 {

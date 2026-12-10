@@ -121,6 +121,27 @@ func TestStreamCallbacks_EmitToolCallOnFirstToolDelta(t *testing.T) {
 }
 
 // 文本回复不得触发工具调用信号，避免首字时间被非工具内容错误归类。
+func TestGeminiTerminalChunkKeepsFunctionCallWithFinishReason(t *testing.T) {
+	sse := strings.Join([]string{
+		`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"shell","args":{"command":"pwd"},"id":"call_1"}}]},"finishReason":"STOP"}]}`,
+		"",
+	}, "\n")
+	var signals int
+	msg, err := (&GeminiAdapter{}).HandleResponse(true, strings.NewReader(sse), StreamCallbacks{
+		OnToolCall: func() { signals++ },
+	})
+	if err != nil {
+		t.Fatalf("HandleResponse failed: %v", err)
+	}
+	calls, ok := msg["tool_calls"].([]map[string]interface{})
+	if !ok || len(calls) != 1 {
+		t.Fatalf("expected one tool call, got %#v", msg)
+	}
+	if signals != 1 {
+		t.Fatalf("expected one tool-call signal, got %d", signals)
+	}
+}
+
 func TestStreamCallbacks_TextOnlyStreamDoesNotEmitToolCall(t *testing.T) {
 	sse := strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"hello"}}]}`,

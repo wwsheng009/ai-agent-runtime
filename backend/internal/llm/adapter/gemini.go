@@ -461,19 +461,19 @@ func (a *GeminiAdapter) parseGeminiChunk(state *GeminiStreamState, chunk map[str
 		return
 	}
 
-	// 检查 finishReason（注意是 camelCase）
-	if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
-		state.FinishReason = finishReason
-		return
-	}
-
 	content, ok := candidate["content"].(map[string]interface{})
 	if !ok {
+		if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
+			state.FinishReason = finishReason
+		}
 		return
 	}
 
 	parts, ok := content["parts"].([]interface{})
 	if !ok {
+		if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
+			state.FinishReason = finishReason
+		}
 		return
 	}
 
@@ -488,6 +488,12 @@ func (a *GeminiAdapter) parseGeminiChunk(state *GeminiStreamState, chunk map[str
 
 		// 解析 Function Call（完整的，不需要拼接）
 		a.parseGeminiFunctionCall(state, part, callbacks)
+	}
+
+	// A terminal Gemini chunk may carry both parts and finishReason. Consume
+	// the functionCall/text before recording the terminal reason.
+	if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
+		state.FinishReason = finishReason
 	}
 }
 

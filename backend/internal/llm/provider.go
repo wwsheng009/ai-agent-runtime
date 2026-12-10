@@ -634,7 +634,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	}
 
 	// 构建请求 URL
-	url := p.buildURL(p.adapter.GetAPIPath())
+	url := p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "provider_wrapper",
 		Phase:            "request",
@@ -900,7 +900,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	}
 
 	// 构建请求 URL
-	url := p.buildURL(p.adapter.GetAPIPath())
+	url := p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "provider_wrapper",
 		Phase:            "request",
@@ -1181,7 +1181,7 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 				Protocol: p.config.Type,
 				Model:    resolvedModel,
 				Method:   http.MethodPost,
-				URL:      p.buildURL(p.adapter.GetAPIPath()),
+				URL:      p.buildURL(p.adapter.GetAPIPath(), resolvedModel),
 				Error:    "repeated response-header timeout; upstream appears hung, aborting retries",
 			})
 			// The guard intentionally cuts short an unlimited provider-local
@@ -1201,7 +1201,7 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 				Protocol:    p.config.Type,
 				Model:       resolvedModel,
 				Method:      http.MethodPost,
-				URL:         p.buildURL(p.adapter.GetAPIPath()),
+				URL:         p.buildURL(p.adapter.GetAPIPath(), resolvedModel),
 				Attempt:     attempt,
 				MaxAttempts: activeMaxAttempts,
 				Error:       "invalid_encrypted_content: stripped replayed reasoning client state for the next attempt",
@@ -1238,7 +1238,7 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 				Protocol:    p.config.Type,
 				Model:       resolvedModel,
 				Method:      http.MethodPost,
-				URL:         p.buildURL(p.adapter.GetAPIPath()),
+				URL:         p.buildURL(p.adapter.GetAPIPath(), resolvedModel),
 				Attempt:     attempt,
 				MaxAttempts: activeMaxAttempts,
 				Error: fmt.Sprintf("%s: widened max_tokens to %d for the next attempt",
@@ -1487,7 +1487,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		return nil, err
 	}
 
-	url := p.buildURL(p.adapter.GetAPIPath())
+	url := p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model)
 	client := p.providerHTTPClient(true)
 	policy := newProviderRetryPolicy(p.config.MaxRetries, p.config.MaxTransportRetries, p.config.RetryTuning, p.config.RetryRules)
 	policy = applyRequestRetryPolicy(policy, req.Metadata)
@@ -2359,13 +2359,16 @@ func (p *ProviderWrapper) HandleResponse(isStream bool, respBody io.Reader, call
 }
 
 // buildURL 构建完整请求 URL
-func (p *ProviderWrapper) buildURL(apiPath string) string {
+func (p *ProviderWrapper) buildURL(apiPath, model string) string {
 	baseURL := p.config.BaseURL
 	if baseURL == "" {
 		baseURL = "https://api.openai.com"
 	}
 	if configured := strings.TrimSpace(p.config.APIPath); configured != "" {
 		apiPath = configured
+	}
+	if strings.TrimSpace(model) != "" {
+		apiPath = strings.ReplaceAll(apiPath, "{model}", model)
 	}
 	if strings.TrimSpace(apiPath) == "" {
 		return strings.TrimRight(baseURL, "/") + "/"

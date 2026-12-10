@@ -61,14 +61,21 @@ func TestBuildToolDefinitionsForProtocol_DefaultsMissingParametersForAllNamedToo
 		}
 
 		var params interface{}
+		definition := list[0]
 		switch protocol {
 		case "openai":
-			fn, _ := list[0]["function"].(map[string]interface{})
+			fn, _ := definition["function"].(map[string]interface{})
 			params = fn["parameters"]
 		case "anthropic":
-			params = list[0]["input_schema"]
+			params = definition["input_schema"]
+		case "gemini":
+			declarations, _ := definition["functionDeclarations"].([]map[string]interface{})
+			if len(declarations) != 1 {
+				t.Fatalf("gemini: expected functionDeclarations wrapper, got %#v", definition)
+			}
+			params = declarations[0]["parameters"]
 		default:
-			params = list[0]["parameters"]
+			params = definition["parameters"]
 		}
 
 		schema, ok := params.(map[string]interface{})

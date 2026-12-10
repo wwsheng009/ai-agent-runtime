@@ -70,8 +70,10 @@ type ToolCall struct {
 // GetFunctionCallBuilder 根据协议类型获取对应的 Function Call 构建器
 func GetFunctionCallBuilder(protocol string) FunctionCallBuilder {
 	switch protocol {
-	case "openai", "gemini":
+	case "openai":
 		return &OpenAIFunctionCallBuilder{}
+	case "gemini":
+		return &GeminiFunctionCallBuilder{}
 	case "codex":
 		return &CodexFunctionCallBuilder{}
 	case "anthropic":
@@ -406,34 +408,52 @@ func (b *GeminiFunctionCallBuilder) BuildFunctions(schemas []map[string]interfac
 			"parameters":  normalizeFunctionParameters(schema["parameters"]),
 		})
 	}
-	return functionDeclarations
+	if len(functionDeclarations) == 0 {
+		return []interface{}{}
+	}
+	return []interface{}{map[string]interface{}{"functionDeclarations": functionDeclarations}}
 }
 
 // ExtractToolCalls 从响应中提取 Function Call
 func (b *GeminiFunctionCallBuilder) ExtractToolCalls(result map[string]interface{}) []ToolCall {
 	toolCalls := []ToolCall{}
+	appendCall := func(raw map[string]interface{}) {
+		if len(raw) == 0 {
+			return
+		}
+		name, _ := raw["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			return
+		}
+		args := make(map[string]interface{})
+		if rawArgs, ok := raw["args"].(map[string]interface{}); ok {
+			args = rawArgs
+		}
+		toolCalls = append(toolCalls, ToolCall{Function: name, Args: args, Raw: raw})
+	}
 
-	// Gemini 使用 function_calls 字段
+	// Accept the provider-normalized functionCalls form.
 	if functionCalls, ok := result["functionCalls"].([]interface{}); ok {
 		for _, fc := range functionCalls {
 			if fcMap, ok := fc.(map[string]interface{}); ok {
-				name, _ := fcMap["name"].(string)
-				args := make(map[string]interface{})
-
-				if rawArgs, ok := fcMap["args"].(map[string]interface{}); ok {
-					args = rawArgs
-				}
-
-				toolCalls = append(toolCalls, ToolCall{
-					ID:       "", // Gemini 不需要 ID
-					Function: name,
-					Args:     args,
-					Raw:      fcMap,
-				})
+				appendCall(fcMap)
 			}
 		}
 	}
-
+	// Also accept the native generateContent response shape.
+	if candidates, ok := result["candidates"].([]interface{}); ok {
+		for _, candidate := range candidates {
+			candidateMap, _ := candidate.(map[string]interface{})
+			content, _ := candidateMap["content"].(map[string]interface{})
+			parts, _ := content["parts"].([]interface{})
+			for _, part := range parts {
+				partMap, _ := part.(map[string]interface{})
+				if call, ok := partMap["functionCall"].(map[string]interface{}); ok {
+					appendCall(call)
+				}
+			}
+		}
+	}
 	return toolCalls
 }
 

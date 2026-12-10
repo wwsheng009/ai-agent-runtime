@@ -210,11 +210,10 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			}
 
 			toolMessage := types.NewToolMessage(call.ID, renderToolMessage(call, toolResult))
-			if len(toolResult.Metadata) > 0 {
-				toolMessage.Metadata = types.NewMetadata()
-				for key, value := range toolResult.Metadata {
-					toolMessage.Metadata[key] = cloneInterfaceValue(value)
-				}
+			toolMessage.Metadata = types.NewMetadata()
+			toolMessage.Metadata["tool_name"] = call.Name
+			for key, value := range toolResult.Metadata {
+				toolMessage.Metadata[key] = cloneInterfaceValue(value)
 			}
 			history = append(history, *toolMessage)
 

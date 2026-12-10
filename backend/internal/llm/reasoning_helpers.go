@@ -1419,7 +1419,24 @@ func buildGeminiProtocolMessage(role, content string, toolCalls []map[string]int
 		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(role), "assistant") {
-		// User or tool message
+		// Gemini function responses are sent as a user Content part. The
+		// function name is the correlation key; Gemini does not require an id.
+		if strings.EqualFold(strings.TrimSpace(role), "tool") || strings.EqualFold(strings.TrimSpace(role), "function") {
+			name, _ := stringMetadataValue(messageMetadata, "tool_name")
+			if name == "" {
+				name = strings.TrimSpace(toolCallID) // legacy histories may only retain the call id
+			}
+			return map[string]interface{}{
+				"role": "user",
+				"parts": []map[string]interface{}{{
+					"functionResponse": map[string]interface{}{
+						"name":     name,
+						"response": map[string]interface{}{"content": content},
+					},
+				}},
+			}
+		}
+		// User message
 		if strings.EqualFold(strings.TrimSpace(role), "user") {
 			images := ExtractLocalInputImages(messageMetadata)
 			if len(images) > 0 {

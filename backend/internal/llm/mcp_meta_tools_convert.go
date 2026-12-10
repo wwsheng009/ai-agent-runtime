@@ -132,15 +132,18 @@ func convertNamedToolsToAnthropic(meta []map[string]interface{}) []map[string]in
 }
 
 func convertNamedToolsToGemini(meta []map[string]interface{}) []map[string]interface{} {
-	result := make([]map[string]interface{}, 0, len(meta))
+	declarations := make([]map[string]interface{}, 0, len(meta))
 	for _, tool := range meta {
-		result = append(result, map[string]interface{}{
+		declarations = append(declarations, map[string]interface{}{
 			"name":        tool["name"],
 			"description": tool["description"],
 			"parameters":  tool["parameters"],
 		})
 	}
-	return result
+	if len(declarations) == 0 {
+		return nil
+	}
+	return []map[string]interface{}{{"functionDeclarations": declarations}}
 }
 
 func convertNamedToolsToCodex(meta []map[string]interface{}) []map[string]interface{} {
