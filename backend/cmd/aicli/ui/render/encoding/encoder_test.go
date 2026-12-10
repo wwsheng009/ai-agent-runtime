@@ -374,6 +374,28 @@ func TestAssistantFinalCorrectsAlreadyCompletedReasoningWithExplicitOperation(t 
 	}
 }
 
+func TestAssistantFinalCorrectsCommittedRequestSnapshotInPlace(t *testing.T) {
+	e := NewEventEncoder()
+	started := llmStarted()
+	started.Payload["llm_request_id"] = "request-1"
+	e.Encode(started)
+
+	finished := llmFinished()
+	finished.Payload["llm_request_id"] = "request-1"
+	finished.Payload["assistant_snapshot"] = "partial answer"
+	e.Encode(finished)
+
+	final := assistantFinal("complete answer")
+	final.Payload["llm_request_id"] = "request-1"
+	cs := e.Encode(final)
+	if len(cs.Changes) != 1 || cs.Changes[0].Op != OpCorrectAssistant {
+		t.Fatalf("final correction = %+v, want one OpCorrectAssistant", cs.Changes)
+	}
+	if cs.Changes[0].Item.Head != "complete answer" || cs.Changes[0].Item.Status != StatusCompleted {
+		t.Fatalf("corrected item = %+v", cs.Changes[0].Item)
+	}
+}
+
 func TestAssistantFinalRetransmissionCannotCorrectTerminalReasoning(t *testing.T) {
 	e := NewEventEncoder()
 	base := map[string]interface{}{

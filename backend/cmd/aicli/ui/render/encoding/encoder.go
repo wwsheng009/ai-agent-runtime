@@ -1855,7 +1855,7 @@ func (e *EventEncoder) applyAssistantFinal(ev runtimeevents.Event, cs *ChangeSet
 				setAssistantPresentation(t)
 				return true
 			}); changed {
-				e.change(cs, OpUpsert, u)
+				e.change(cs, OpCorrectAssistant, u)
 			}
 			e.assistantSnapshotBy[key] = text
 			return

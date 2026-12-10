@@ -213,6 +213,9 @@ func (m *ChangeSetMapper) mapChange(ch encoding.ItemChange, pending map[CellID]p
 	case encoding.OpCorrectReasoning:
 		return m.mapCommittedReasoningCorrection(id, it, pending)
 
+	case encoding.OpCorrectAssistant:
+		return m.mapCommittedAssistantCorrection(id, it, pending)
+
 	case encoding.OpRemove:
 		cur, ok := m.current(id, pending)
 		if !ok {
@@ -422,6 +425,27 @@ func (m *ChangeSetMapper) mapCommittedReasoningCorrection(
 		revision: next, phase: CellCommitted, source: mu.Source,
 		presentation: presentation, historyCommitBlocked: false,
 	}
+	return mu, false, nil
+}
+
+func (m *ChangeSetMapper) mapCommittedAssistantCorrection(id CellID, it *encoding.Item, pending map[CellID]pendingCell) (CellMutation, bool, error) {
+	if it.Kind != encoding.KindAssistant || !it.Status.Terminal() {
+		return nil, false, fmt.Errorf("changeset: committed assistant correction requires terminal assistant item %q", it.ID)
+	}
+	cur, ok := m.current(id, pending)
+	if !ok {
+		return nil, false, fmt.Errorf("changeset: committed assistant correction of unknown item %q (cell %d)", it.ID, id)
+	}
+	if cur.kind != KindAssistant || cur.phase != CellCommitted {
+		return nil, false, fmt.Errorf("changeset: committed assistant correction requires committed assistant cell %d (kind %v phase %v)", id, cur.kind, cur.phase)
+	}
+	if cur.boundaryGroupKey == "" || it.BoundaryGroupKey == "" || cur.boundaryGroupKey != it.BoundaryGroupKey {
+		return nil, false, fmt.Errorf("changeset: committed assistant correction identity mismatch for cell %d (current %q, incoming %q)", id, cur.boundaryGroupKey, it.BoundaryGroupKey)
+	}
+	next := cur.revision + 1
+	presentation := presentationFromEncoding(it.Presentation)
+	mu := &CorrectCommittedAssistantCell{ID: id, Revision: next, Source: assistantCellSource(it), Presentation: presentation, BoundaryGroupKey: it.BoundaryGroupKey}
+	pending[id] = pendingCell{kind: cur.kind, chainKey: cur.chainKey, boundaryGroupKey: it.BoundaryGroupKey, revision: next, phase: CellCommitted, source: mu.Source, presentation: presentation, historyCommitBlocked: cur.historyCommitBlocked}
 	return mu, false, nil
 }
 

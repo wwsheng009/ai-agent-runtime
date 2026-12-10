@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -503,6 +504,52 @@ func TestChatRuntimeEventBridge_ReActToolBoundaryFinalizesReasoningOnlyStep(t *t
 		cells[1].Kind != scene.KindToolChain || cells[1].Phase != scene.CellMutable {
 		t.Fatalf("reasoning-only tool boundary scene = %+v, want committed reasoning followed by mutable tool", cells)
 	}
+}
+
+func TestChatRuntimeEventBridge_AssistantFinalCorrectsCommittedSnapshotInPlace(t *testing.T) {
+	bridge := newChatRuntimeEventBridge(&ChatSession{})
+	const traceID = "trace-assistant-correction"
+	base := map[string]interface{}{
+		"trace_id": traceID, "turn_id": "turn-assistant-correction",
+		"stream_id": "stream-assistant-correction", "step": 1,
+	}
+
+	bridge.encodeRenderModelEvent(runtimeevents.Event{
+		Type: runtimechat.EventLLMRequestStarted, TraceID: traceID,
+		Payload: map[string]interface{}{
+			"turn_id": "turn-assistant-correction", "stream_id": "stream-assistant-correction",
+			"llm_request_id": "request-assistant-correction", "step": 1,
+		},
+	})
+	bridge.encodeRenderModelEvent(runtimeevents.Event{
+		Type: runtimechat.EventLLMRequestFinished, TraceID: traceID,
+		Payload: map[string]interface{}{
+			"turn_id": "turn-assistant-correction", "stream_id": "stream-assistant-correction",
+			"llm_request_id": "request-assistant-correction", "step": 1,
+			"success": true, "assistant_snapshot": "partial request snapshot",
+		},
+	})
+	before := bridgeSceneCells(t, bridge)
+	if len(before) != 1 || before[0].Kind != scene.KindAssistant ||
+		before[0].Phase != scene.CellCommitted || before[0].Source != "partial request snapshot" {
+		t.Fatalf("scene before run-level final = %+v", before)
+	}
+	assistantID := before[0].ID
+
+	final := maps.Clone(base)
+	final["llm_request_id"] = "request-assistant-correction"
+	final["content"] = "authoritative complete answer"
+	bridge.encodeRenderModelEvent(runtimeevents.Event{
+		Type: runtimechat.EventAssistantMessage, TraceID: traceID, Payload: final,
+	})
+
+	after := bridgeSceneCells(t, bridge)
+	if len(after) != 1 || after[0].ID != assistantID || after[0].Kind != scene.KindAssistant ||
+		after[0].Phase != scene.CellCommitted || after[0].Source != "authoritative complete answer" {
+		t.Fatalf("corrected assistant = %+v scene=%#v (apply failures=%d last=%q)",
+			after[0], after, bridge.sceneApplyFailures, bridge.sceneLastError)
+	}
+	assertBridgeSceneStats(t, bridge, 1, 0)
 }
 
 func TestChatRuntimeEventBridge_AssistantFinalCorrectsCommittedReasoningInPlace(t *testing.T) {

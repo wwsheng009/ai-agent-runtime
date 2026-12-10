@@ -144,6 +144,7 @@ const (
 	OpAppend           Op = iota // 追加新信息块
 	OpUpsert                     // 按 ID 更新既有 mutable 信息块
 	OpCorrectReasoning           // authoritative terminal reasoning 原位修正
+	OpCorrectAssistant           // authoritative terminal assistant 原位修正
 	OpRemove                     // 按 ID 移除
 )
 
@@ -155,6 +156,8 @@ func (o Op) String() string {
 		return "upsert"
 	case OpCorrectReasoning:
 		return "correct_reasoning"
+	case OpCorrectAssistant:
+		return "correct_assistant"
 	case OpRemove:
 		return "remove"
 	default:

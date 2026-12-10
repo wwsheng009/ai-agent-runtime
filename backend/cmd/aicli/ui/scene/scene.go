@@ -423,6 +423,17 @@ type CorrectCommittedReasoningCell struct {
 	BoundaryGroupKey string
 }
 
+// CorrectCommittedAssistantCell applies an authoritative run-level assistant
+// snapshot to the same committed cell initially finalized by a request snapshot.
+// It preserves identity, order, phase, and FinalizedAt.
+type CorrectCommittedAssistantCell struct {
+	ID               CellID
+	Revision         uint64
+	Source           string
+	Presentation     TranscriptPresentation
+	BoundaryGroupKey string
+}
+
 // RemoveMutableCell 按 ID 移除 mutable cell（unified plan §6.1）。
 type RemoveMutableCell struct {
 	ID       CellID
@@ -452,6 +463,8 @@ func (s *TuiScene) ApplyCellMutation(m CellMutation) (*TranscriptCell, error) {
 		cell, err = s.finalize(m)
 	case *CorrectCommittedReasoningCell:
 		cell, err = s.correctCommittedReasoning(m)
+	case *CorrectCommittedAssistantCell:
+		cell, err = s.correctCommittedAssistant(m)
 	case *RemoveMutableCell:
 		cell, err = s.remove(m)
 	default:
@@ -649,6 +662,33 @@ func (s *TuiScene) finalize(m *FinalizeCell) (*TranscriptCell, error) {
 	nc.Phase = CellCommitted
 	now := time.Now().UTC()
 	nc.FinalizedAt = &now
+	s.replaceCell(&nc)
+	cp := cloneCell(nc)
+	return &cp, nil
+}
+
+func (s *TuiScene) correctCommittedAssistant(m *CorrectCommittedAssistantCell) (*TranscriptCell, error) {
+	if m == nil {
+		return nil, fmt.Errorf("nil committed assistant correction")
+	}
+	c, ok := s.byID[m.ID]
+	if !ok {
+		return nil, fmt.Errorf("correct assistant: unknown cell %d", m.ID)
+	}
+	if c.Kind != KindAssistant || c.Phase != CellCommitted {
+		return nil, fmt.Errorf("correct assistant: cell %d must be committed assistant (kind %v phase %v)", m.ID, c.Kind, c.Phase)
+	}
+	if m.Revision <= c.Revision {
+		return nil, fmt.Errorf("correct assistant: stale revision %d <= %d (INV-SCENE-03)", m.Revision, c.Revision)
+	}
+	if c.BoundaryGroupKey == "" || m.BoundaryGroupKey == "" || c.BoundaryGroupKey != m.BoundaryGroupKey {
+		return nil, fmt.Errorf("correct assistant: cell %d request identity mismatch (current %q, incoming %q)", m.ID, c.BoundaryGroupKey, m.BoundaryGroupKey)
+	}
+	nc := *c
+	nc.Source = m.Source
+	nc.Presentation = m.Presentation.Clone()
+	nc.BoundaryGroupKey = m.BoundaryGroupKey
+	nc.Revision = m.Revision
 	s.replaceCell(&nc)
 	cp := cloneCell(nc)
 	return &cp, nil

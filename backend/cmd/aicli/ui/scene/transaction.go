@@ -4,7 +4,7 @@ import "fmt"
 
 // CellMutation 是一次 transcript cell 变更（unified plan §6.1 的
 // AppendCell/UpdateCell/FinalizeCell/CorrectCommittedReasoningCell/
-// RemoveMutableCell 投影）。
+// CorrectCommittedAssistantCell/RemoveMutableCell 投影）。
 type CellMutation interface {
 	mutation()
 }
@@ -15,6 +15,7 @@ func (*InsertCellBefore) mutation()              {}
 func (*UpdateCell) mutation()                    {}
 func (*FinalizeCell) mutation()                  {}
 func (*CorrectCommittedReasoningCell) mutation() {}
+func (*CorrectCommittedAssistantCell) mutation() {}
 func (*RemoveMutableCell) mutation()             {}
 
 // FlushPolicy 控制事务提交后的 presenter flush 策略（unified plan §6.2）。
