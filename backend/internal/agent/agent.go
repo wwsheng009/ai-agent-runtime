@@ -74,6 +74,12 @@ type Agent struct {
 	// keeps a chatty model from flooding the supervision control plane.
 	suspensionDegradationProjector SuspensionDegradationProjector
 	suspensionDegraded             map[string]bool
+	// turnRetryExhaustedEdges dedupes the one-shot turn.results_unconsumed edge
+	// per (session, turn, episode). Delivery-accounted stores charge the resume
+	// budget before the run end, so every later settle of the same episode also
+	// observes the exhausted state; without this claim the edge would repeat on
+	// each run boundary.
+	turnRetryExhaustedEdges map[string]bool
 	// turnSuspensionProjector is called after a durable turn-suspension write.
 	// A delegated child can finish before the parent has persisted its
 	// suspension; the terminal projection then has no row to wake. Hosts use

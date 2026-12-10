@@ -338,6 +338,66 @@ func TestTurnResultsConsumedIdentityFence(t *testing.T) {
 	require.Error(t, err, "durable result receipts require a settlement identity")
 }
 
+// A re-park keeps the episode but changes the result segment. An old receipt
+// must never be downgraded to an episode-only acknowledgement.
+func TestMarkTurnResultsConsumedRejectsSameEpisodeNewSegment(t *testing.T) {
+	ctx := context.Background()
+	store := openTurnStateStore(t, "episode-fallback.db")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID:     "sess-episode-fallback",
+		TurnID:        "turn-episode-fallback",
+		EpisodeID:     "ep-fallback",
+		RootScopeID:   "sess-episode-fallback",
+		ObligationIDs: []string{"batch-episode-fallback"},
+		ParkedAt:      now,
+	}))
+	record, found, err := store.GetTurn(ctx, "sess-episode-fallback", "turn-episode-fallback")
+	require.NoError(t, err)
+	require.True(t, found)
+	deliveredIdentity := record.SettlementIdentity()
+	require.NotEmpty(t, deliveredIdentity)
+
+	// The parent run ends before the receipt lands: the row re-parks at epoch+1.
+	_, err = store.CompleteTurn(ctx, "sess-episode-fallback", "turn-episode-fallback", 0, false, now.Add(time.Second))
+	require.NoError(t, err)
+
+	matched, err := MarkTurnResultsConsumedForSettlementIdentity(
+		ctx, store,
+		"sess-episode-fallback", "turn-episode-fallback", "ep-fallback",
+		deliveredIdentity,
+	)
+	require.NoError(t, err)
+	require.False(t, matched, "the delivered identity belongs to the previous segment")
+
+	repaired, found, err := store.GetTurn(ctx, "sess-episode-fallback", "turn-episode-fallback")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.False(t, repaired.ResultsConsumed)
+	require.Equal(t, 1, repaired.Epoch)
+	require.True(t, repaired.ParkedAt.Equal(record.ParkedAt))
+
+	// A different episode is still refused: the fallback cannot consume a
+	// newer logical wait that happens to reuse the turn id.
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID:     "sess-episode-fallback",
+		TurnID:        "turn-episode-fallback",
+		EpisodeID:     "ep-newer",
+		RootScopeID:   "sess-episode-fallback",
+		ObligationIDs: []string{"batch-newer"},
+		ParkedAt:      now.Add(time.Minute),
+	}))
+	matched, err = MarkTurnResultsConsumedForSettlementIdentity(
+		ctx, store, "sess-episode-fallback", "turn-episode-fallback", "ep-fallback", deliveredIdentity,
+	)
+	require.NoError(t, err)
+	require.False(t, matched)
+	newer, found, err := store.GetTurn(ctx, "sess-episode-fallback", "turn-episode-fallback")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.False(t, newer.ResultsConsumed)
+}
+
 func TestTurnSuspensionObligationEpochHelpers(t *testing.T) {
 	record := &TurnSuspension{}
 	require.True(t, record.AppendObligation("child-a"))

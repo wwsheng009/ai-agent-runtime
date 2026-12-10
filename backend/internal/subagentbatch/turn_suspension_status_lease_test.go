@@ -39,7 +39,10 @@ func TestTurnSuspensionCarriesStatusLeaseFields(t *testing.T) {
 	require.Equal(t, "owner-lease", loaded.LeaseOwner)
 	require.False(t, loaded.LeaseUntil.IsZero())
 	require.WithinDuration(t, time.Now().UTC().Add(TurnResumeLeaseWindow), loaded.LeaseUntil, 2*time.Second)
-	require.Equal(t, 1, loaded.Attempt)
+	// A lease starts a delivery attempt but does not spend the bounded resume
+	// budget: only an accepted delivery (RecordTurnResumeDelivery) counts, so a
+	// crash between lease and injection cannot burn a retry.
+	require.Zero(t, loaded.Attempt)
 	require.True(t, loaded.ResumedAt.IsZero())
 
 	submitted, err := store.MarkTurnRunning(ctx, "sess-status", "turn-status", "owner-lease", time.Now().UTC())

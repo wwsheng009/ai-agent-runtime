@@ -168,3 +168,29 @@ func (a *Agent) reportSuspensionDegraded(ctx context.Context, sessionID, reason 
 		Severity:        SuspensionSeverityWarning,
 	})
 }
+
+// claimTurnRetryExhaustedEdge returns true exactly once per
+// (session, turn, episode) so the one-shot turn.results_unconsumed edge cannot
+// repeat on every later run boundary of the same parked episode.
+func (a *Agent) claimTurnRetryExhaustedEdge(sessionID, turnID, episodeID string) bool {
+	if a == nil {
+		return false
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	turnID = strings.TrimSpace(turnID)
+	episodeID = strings.TrimSpace(episodeID)
+	if sessionID == "" || turnID == "" {
+		return false
+	}
+	key := sessionID + "\x00" + turnID + "\x00" + episodeID
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.turnRetryExhaustedEdges == nil {
+		a.turnRetryExhaustedEdges = make(map[string]bool)
+	}
+	if a.turnRetryExhaustedEdges[key] {
+		return false
+	}
+	a.turnRetryExhaustedEdges[key] = true
+	return true
+}

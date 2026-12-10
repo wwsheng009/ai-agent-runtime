@@ -10,10 +10,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
-// TestCancelOwnedForParentConvergesOnlyThatTurn pins U2: a parent cancel must
-// converge every non-terminal batch of that parent turn through the single
-// terminal writer, and must never touch another turn's or another session's
-// batches.
+// A parent cancel records intent for exactly that turn. A running row without
+// a local worker is not proof that execution has stopped.
 func TestCancelOwnedForParentConvergesOnlyThatTurn(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
@@ -51,19 +49,26 @@ func TestCancelOwnedForParentConvergesOnlyThatTurn(t *testing.T) {
 
 	target, err := store.GetBatch(ctx, "batch-cancel-target")
 	require.NoError(t, err)
-	require.Equal(t, subagentbatch.BatchCanceled, target.Status)
+	require.Equal(t, subagentbatch.BatchRunning, target.Status)
+	require.NotNil(t, target.CancelRequestedAt)
+	require.Nil(t, target.FinishedAt)
 	require.Equal(t, "parent canceled by user", target.CancelReason)
 
 	otherTurn, err := store.GetBatch(ctx, "batch-keep-other-turn")
 	require.NoError(t, err)
 	require.Equal(t, subagentbatch.BatchRunning, otherTurn.Status)
+	require.Nil(t, otherTurn.CancelRequestedAt)
 
 	otherSession, err := store.GetBatch(ctx, "batch-keep-other-session")
 	require.NoError(t, err)
 	require.Equal(t, subagentbatch.BatchRunning, otherSession.Status)
+	require.Nil(t, otherSession.CancelRequestedAt)
 
-	// Idempotent: a second cancel converges nothing new.
-	again, err := c.CancelOwnedForParent(ctx, "sess-cancel", "turn-cancel", "parent canceled by user")
+	// Idempotent: a second request neither claims exit nor replaces the reason.
+	again, err := c.CancelOwnedForParent(ctx, "sess-cancel", "turn-cancel", "second request")
 	require.NoError(t, err)
 	require.Zero(t, again)
+	target, err = store.GetBatch(ctx, "batch-cancel-target")
+	require.NoError(t, err)
+	require.Equal(t, "parent canceled by user", target.CancelReason)
 }

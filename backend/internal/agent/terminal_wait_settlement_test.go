@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
-	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 // The live smoke test exposed this ordering: a lightweight child finishes
@@ -111,19 +109,8 @@ func TestTerminalWaitResultsReleaseTurn(t *testing.T) {
 				{ObligationID: "batch-done", SubjectID: "batch-done", SubjectKind: "batch", Terminal: true},
 				{ObligationID: "agent_session:direct", SubjectID: "direct", SubjectKind: "agent_session", Terminal: true},
 			}
-			wait, err := toolbroker.BuildTerminalAgentWaitResult(ctx, nil, obligations, nil,
-				func(_ context.Context, row toolbroker.AgentWaitObligation) ([]toolbroker.AgentStatusResult, error) {
-					return []toolbroker.AgentStatusResult{{
-						ID: row.SubjectID, SessionID: row.SubjectID, Exists: true,
-						CurrentTaskStatus: status, Output: "result for " + row.SubjectID,
-					}}, nil
-				})
-			require.NoError(t, err)
-			encoded, err := json.Marshal(wait)
-			require.NoError(t, err)
-			loop.observeChildWaitResults(ctx, "trace", record.SessionID, []toolExecutionResult{{
-				Call: types.ToolCall{Name: toolbroker.ToolSubagentWait}, Output: string(encoded),
-			}})
+			result := nativeChildWaitResult(t, loop, record.SessionID, obligations, status)
+			persistChildWaitResult(t, loop, record.SessionID, result)
 			persisted, found, err := store.GetTurnSuspension(ctx, record.SessionID, record.TurnID)
 			require.NoError(t, err)
 			require.True(t, found)

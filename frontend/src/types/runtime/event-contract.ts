@@ -141,6 +141,7 @@ export type RuntimeEventType =
   | "tool_receipt_recorded"
   | "tool_receipt_replayed"
   | "tool_started"
+  | "turn.results_receipt_missed"
   | "turn.results_unconsumed"
   | "turn.resumed"
   | "turn.suspended"
@@ -268,6 +269,7 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "tool_receipt_recorded": [],
   "tool_receipt_replayed": [],
   "tool_started": [],
+  "turn.results_receipt_missed": [],
   "turn.results_unconsumed": ["session_store", "tail_only"],
   "turn.resumed": ["session_store", "tail_only"],
   "turn.suspended": ["session_store", "tail_only"],

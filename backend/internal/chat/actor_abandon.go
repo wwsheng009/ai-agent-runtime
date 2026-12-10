@@ -11,31 +11,25 @@ import (
 
 // EC-E7 / EC-C5：挂起 turn 的"放弃"执行器（设计 §6.12 / §6.5）。
 //
-// 挂起 turn 在账本终态之前没有正在执行的 run，因此"用户 ESC / interrupt"这类
-// 取消信号只取消 run 是不够的：必须把挂起记录连同账本一起收掉，否则
-//   - 挂起记录跨中断存活 ⇒ 下一次提交复用旧 turn_id（`nextTurnID`），
-//   - 账本内 obligation 无人推进 ⇒ turn 永不结束（EC-E1）。
+// 用户中断 parked turn 时没有活动 run 可供取消。这里为每个 obligation 持久化取消
+// 请求，然后清理已被用户放弃的逻辑 turn。对仍在运行的 batch，取消请求只是 intent：
+// owner 必须等任务 unwind 后才能写 durable terminal。OwnerID 为空也不改变这个约束。
+// 返回的 CancellationRequestedBatchIDs 只证明请求已接受，不证明 worker 已退出。
 //
-// 放弃不是绕过收尾门禁（I1）：门禁要求"非终态 obligation ⇒ 不得收尾"，本执行器
-// 先把账本内每个 obligation 推到终态（`canceled`，coordinator.Cancel 幂等且对终态
-// 批次是 no-op），**全部成功之后**才清挂起记录。任一取消失败即中止并保留记录，
-// 绝不静默丢 obligation。
-//
-// 与 settle 路径的差别（`TurnObligationsSettled`）：settle 是自动路径，需要"已终态"
-// 的证据，账本行缺失（从未创建 / 已 GC）一律不当作完成；abandon 是**用户显式决定**
-// 放弃，行缺失意味着没有可取消的实体，记入 `MissingBatchIDs` 后继续清理，不算
-// 静默丢弃（决定本身与原因都落在返回值与事件载荷里）。
+// 任一取消请求写入失败即中止并保留 parked 记录，绝不静默丢 obligation。与自动
+// settle 路径的差别是，abandon 是用户显式放弃父 turn；账本行缺失意味着没有可发
+// 命令的实体，记入 MissingBatchIDs 后继续清理，不把缺行当作自动完成的终态证据。
 
-// SuspendedTurnAbandonResult 报告一次放弃的结果：取消了哪些批次、哪些本就终态、
-// 哪些账本行缺失，以及挂起记录是否已清。
+// SuspendedTurnAbandonResult 报告一次放弃的结果：哪些批次收到了持久化取消请求、
+// 哪些本就终态、哪些账本行缺失，以及挂起记录是否已清。
 type SuspendedTurnAbandonResult struct {
-	TurnID                  string   `json:"turn_id,omitempty"`
-	CanceledBatchIDs        []string `json:"canceled_batch_ids,omitempty"`
-	CanceledAgentSessionIDs []string `json:"canceled_agent_session_ids,omitempty"`
-	CanceledTeamIDs         []string `json:"canceled_team_ids,omitempty"`
-	AlreadyTerminalBatchIDs []string `json:"already_terminal_batch_ids,omitempty"`
-	MissingBatchIDs         []string `json:"missing_batch_ids,omitempty"`
-	Cleared                 bool     `json:"cleared,omitempty"`
+	TurnID                        string   `json:"turn_id,omitempty"`
+	CancellationRequestedBatchIDs []string `json:"cancellation_requested_batch_ids,omitempty"`
+	CanceledAgentSessionIDs       []string `json:"canceled_agent_session_ids,omitempty"`
+	CanceledTeamIDs               []string `json:"canceled_team_ids,omitempty"`
+	AlreadyTerminalBatchIDs       []string `json:"already_terminal_batch_ids,omitempty"`
+	MissingBatchIDs               []string `json:"missing_batch_ids,omitempty"`
+	Cleared                       bool     `json:"cleared,omitempty"`
 }
 
 // SuspendedTurnAbandonHooks lets the host cascade the non-batch obligations of
@@ -56,7 +50,7 @@ type SuspendedTurnAbandonHooks struct {
 // durable record and is retried by the next ESC (idempotent).
 const interruptedTurnAbandonBudget = 1200 * time.Millisecond
 
-// AbandonSuspendedTurn 放弃本会话的挂起 turn：级联取消账本内全部 obligation，
+// AbandonSuspendedTurn 放弃本会话的挂起 turn：为账本内全部 obligation 请求级联取消，
 // 然后清掉 §6.12 挂起记录与派生缓存。没有挂起记录时是幂等 no-op（记录已被清 /
 // 本会话未接线挂起 ⇒ 只清可能残留的派生缓存）。
 func (a *SessionActor) AbandonSuspendedTurn(ctx context.Context, turnID, reason string) (*SuspendedTurnAbandonResult, error) {
@@ -113,11 +107,10 @@ func (a *SessionActor) AbandonSuspendedTurn(ctx context.Context, turnID, reason 
 			// 保留挂起记录：下一次收尾/中断会重试，绝不在部分取消后清记录。
 			return nil, fmt.Errorf("abandon parked turn %s: cancel obligation %s: %w", turnID, batchID, err)
 		}
-		result.CanceledBatchIDs = append(result.CanceledBatchIDs, batchID)
+		result.CancellationRequestedBatchIDs = append(result.CancellationRequestedBatchIDs, batchID)
 	}
-	// U2 收敛兜底：abandon 是用户显式取消，必须把该父 turn 的所有非终态批次一并
-	// 经单一终态写者收敛，避免“父 turn 已放弃、子批次仍在跑”。账本 obligation
-	// 列表可能缺少本 turn 派发但尚未追加的批次，所以这里按 parent+turn 收敛。
+	// U2 收敛兜底：账本 obligation 列表可能缺少本 turn 派发但尚未追加的批次，
+	// 所以也按 parent+turn 持久化取消请求。活跃 worker 仍负责 unwind 和终态写入。
 	if sessionID := strings.TrimSpace(record.SessionID); sessionID != "" {
 		if _, sweepErr := coordinator.CancelOwnedForParent(ctx, sessionID, turnID, reason); sweepErr != nil {
 			return nil, fmt.Errorf("abandon parked turn %s: converge owned executions: %w", turnID, sweepErr)

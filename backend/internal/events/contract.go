@@ -213,6 +213,11 @@ var runtimeEventContracts = []Contract{
 	// coordinate: it explains why an obligation-terminal turn is intentionally
 	// no longer auto-resuming and must be visible after reload.
 	{Type: EventTurnResultsUnconsumed, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
+	// A receipt that missed its settlement identity is a zero-channel diagnostic:
+	// it fires on a stale/duplicated delivery, carries no state transition, and
+	// must stay cheap to emit. Registering it keeps it out of the "unknown type"
+	// branch while explicitly declaring there is no chat delivery channel.
+	{Type: EventTurnResultsReceiptMissed},
 	// parent.finalization.stable_sequence_retry is durable audit evidence for the
 	// finalization tail gate. The actor persists it directly; A+D keeps replay
 	// and late-mounted consumers on the same contract as the turn milestones.

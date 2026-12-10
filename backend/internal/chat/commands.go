@@ -19,7 +19,10 @@ type Command interface {
 
 // SubmitPrompt triggers a new prompt execution.
 type SubmitPrompt struct {
-	Ctx              context.Context
+	Ctx context.Context
+	// RunCtx, when set by a background submitter, owns execution after durable
+	// admission. Ctx still bounds queueing, history persistence and state claim.
+	RunCtx           context.Context
 	Prompt           string
 	ImagePaths       []string
 	ImageArtifactDir string
@@ -169,8 +172,10 @@ type FailQuestion struct {
 // InterruptOutcome separates the two things a user stop can terminate:
 // an active run and a durable parked turn that has no run of its own.
 type InterruptOutcome struct {
-	ActiveRunCancelled       bool
-	AbandonedTurnID          string
+	ActiveRunCancelled bool
+	AbandonedTurnID    string
+	// AbandonedBatchIDs identifies accepted durable cancellation requests.
+	// It does not certify that the batch workers have exited or reached terminal.
 	AbandonedBatchIDs        []string
 	AbandonedAgentSessionIDs []string
 	AbandonedTeamIDs         []string

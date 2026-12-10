@@ -43,6 +43,15 @@ const (
 	// 事件是否被本次页面见证。
 	EventTurnResultsUnconsumed = "turn.results_unconsumed"
 
+	// EventTurnResultsReceiptMissed：宿主尝试为一次已投递的 resume 写结果
+	// 消费回执，但账本上的 settlement 身份已前进（同一 turn 被再次 park 或
+	// 停滞恢复时 epoch+1）。历史实现把这种失配当作"良性过期回执"静默丢弃，
+	// 于是"父明明收到了结果、账本却永远未消费"，run 结束不断 re-park 直到
+	// 预算耗尽。该事件是这条链路的唯一可见面；载荷：
+	// turn_id、episode_id、expected_settlement_id、current_settlement_id、
+	// fallback_matched（true = 已按 park episode 兜底消费）。
+	EventTurnResultsReceiptMissed = "turn.results_receipt_missed"
+
 	// TurnResumedTriggerSettled 是 turn.resumed 的非 wake 闭合触发值：run 结束时
 	// 挂起记录的全部义务已终态，记录被结清——没有、也不会有 resume episode。
 	//

@@ -706,19 +706,29 @@ type AgentStatusResult struct {
 	LastMessagePreview       string   `json:"last_message_preview,omitempty"`
 	ClosedCount              int      `json:"closed_count,omitempty"`
 	ClosedSessionIDs         []string `json:"closed_session_ids,omitempty"`
+	// CloseTargets projects durable cancellation intent and current execution
+	// for every affected batch/task. ClosedSessionIDs only describes containers.
+	BatchID      string                   `json:"batch_id,omitempty"`
+	BatchStatus  string                   `json:"batch_status,omitempty"`
+	CloseTargets []AgentCloseTargetStatus `json:"close_targets,omitempty"`
 }
 
 // AgentWaitResult reports the outcome of child-status or mailbox-event wait.
 type AgentWaitResult struct {
-	Agent            *AgentStatusResult  `json:"agent,omitempty"`
-	Agents           []AgentStatusResult `json:"agents,omitempty"`
-	Event            *AgentEventItem     `json:"event,omitempty"`
-	Events           []AgentEventItem    `json:"events,omitempty"`
-	MatchedID        string              `json:"matched_id,omitempty"`
-	MatchedSessionID string              `json:"matched_session_id,omitempty"`
-	LatestSeq        int64               `json:"latest_seq,omitempty"`
-	TimedOut         bool                `json:"timed_out,omitempty"`
-	WaitTimeoutMs    int                 `json:"wait_timeout_ms,omitempty"`
+	// materializedCohort is host evidence, not wire data. Only the terminal
+	// materializer may attest that every result in this canonical cohort was
+	// loaded. JSON flags, status reads and synthesis rollups cannot forge it.
+	materializedCohort []string
+	receipt            *AgentWaitReceipt
+	Agent              *AgentStatusResult  `json:"agent,omitempty"`
+	Agents             []AgentStatusResult `json:"agents,omitempty"`
+	Event              *AgentEventItem     `json:"event,omitempty"`
+	Events             []AgentEventItem    `json:"events,omitempty"`
+	MatchedID          string              `json:"matched_id,omitempty"`
+	MatchedSessionID   string              `json:"matched_session_id,omitempty"`
+	LatestSeq          int64               `json:"latest_seq,omitempty"`
+	TimedOut           bool                `json:"timed_out,omitempty"`
+	WaitTimeoutMs      int                 `json:"wait_timeout_ms,omitempty"`
 	// WaitTimeoutRequestedMs / WaitTimeoutClamped echo how the requested
 	// observation window was normalized against agents.minWaitTimeoutMs /
 	// agents.maxWaitTimeoutMs so a clamped wait is never silent.

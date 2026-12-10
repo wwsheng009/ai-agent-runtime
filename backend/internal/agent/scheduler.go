@@ -316,6 +316,10 @@ type SubagentRunOptions struct {
 	// only at terminal settle, which is what makes a running task resolvable by
 	// task_id (subagent_wait / subagent_events) while it is still working.
 	OnTaskBound func(taskID, childSessionID string)
+	// TaskContext attaches durable task-local cancellation before any admission
+	// gate. The release function unregisters the execution, not the durable
+	// intent. Canceling this context must never cancel the batch or siblings.
+	TaskContext func(context.Context, string) (context.Context, context.CancelFunc)
 	// ParentHistory 供 fork 请求（context=fork）取父级已完成轮次快照。
 	// 宿主（持有对话历史的层）在构造 SubagentRunOptions 时注入；nil 时 fork
 	// 请求在 child build 阶段以可操作错误拒绝——绝不静默降级为 fresh（那会
@@ -946,7 +950,7 @@ func (s *SubagentScheduler) RunChildren(ctx context.Context, options SubagentRun
 		for _, item := range readyWriters {
 			task := s.enrichTaskFromDependencies(item.task, completedByID)
 			options.notifyTaskEvent(task.ID, "started")
-			result, err := s.runWriterTask(ctx, options, task)
+			result, err := s.runTask(ctx, options, task, s.runWriterTask)
 			options.notifyTaskEvent(task.ID, "completed")
 			results[item.index] = result
 			done[item.index] = true
@@ -960,6 +964,53 @@ func (s *SubagentScheduler) RunChildren(ctx context.Context, options SubagentRun
 
 	s.finalizeWriterPatches(options, preparedTasks, results)
 	return results, nil
+}
+
+// runTask is shared by reader/writer admission paths. A task-local close is a
+// result of this task, not a scheduler-wide error that drops sibling results.
+func (s *SubagentScheduler) runTask(ctx context.Context, options SubagentRunOptions, task SubagentTask, run func(context.Context, SubagentRunOptions, SubagentTask) (SubagentResult, error)) (SubagentResult, error) {
+	if options.TaskContext == nil {
+		return run(ctx, options, task)
+	}
+	taskCtx, release := options.TaskContext(ctx, task.ID)
+	defer release()
+	var report SubagentResult
+	var err error
+	if taskCtx.Err() == nil {
+		report, err = run(taskCtx, options, task)
+	} else {
+		// Admission refresh failures carry a store error as their cause. Preserve
+		// that error and task identity instead of returning an empty canceled slot.
+		err = context.Cause(taskCtx)
+		report = subagentAdmissionFailureResult(task, options, err, "retry_later")
+		ensureSubagentResultContract(&report, task)
+	}
+	if errors.Is(context.Cause(taskCtx), subagentTaskCanceledCause) {
+		report.ID = task.ID
+		report.Role = task.Role
+		report.Success = false
+		report.TurnParked = false
+		report.Error = context.Cause(taskCtx).Error()
+		report.ErrorCode = "task_canceled"
+		report.CancelSource = "task_close"
+		report.Retryable = false
+		contract := ensureSubagentResultContract(&report, task)
+		contract.Status = agentresult.StatusCanceled
+		found := false
+		for index := range contract.Errors {
+			if contract.Errors[index].Message == report.Error {
+				contract.Errors[index].Code = report.ErrorCode
+				contract.Errors[index].Retryable = false
+				contract.Errors[index].NextAction = ""
+				found = true
+			}
+		}
+		if !found {
+			contract.Errors = append(contract.Errors, agentresult.Error{Code: report.ErrorCode, Message: report.Error})
+		}
+		return report, nil
+	}
+	return report, err
 }
 
 func (s *SubagentScheduler) runChild(ctx context.Context, options SubagentRunOptions, task SubagentTask) (SubagentResult, error) {
@@ -1966,45 +2017,46 @@ func (s *SubagentScheduler) runReaderWave(ctx context.Context, options SubagentR
 		wg.Add(1)
 		go func(task indexedSubagentTask, prepared SubagentTask) {
 			defer wg.Done()
-			// 每批窗口（MaxConcurrent）：ctx 取消 / 可选队列超时都会快速失败，
-			// 不会留下永久阻塞的 goroutine。
-			if err := s.acquireBatchSlot(ctx, sem); err != nil {
-				errs[index] = err
-				return
-			}
-			defer func() { <-sem }()
+			result, err := s.runTask(ctx, options, prepared, func(taskCtx context.Context, options SubagentRunOptions, prepared SubagentTask) (SubagentResult, error) {
+				// 每批窗口（MaxConcurrent）：ctx 取消 / 可选队列超时都会快速失败，
+				// 不会留下永久阻塞的 goroutine。
+				if err := s.acquireBatchSlot(taskCtx, sem); err != nil {
+					return subagentAdmissionFailureResult(prepared, options, err, "retry_later"), err
+				}
+				defer func() { <-sem }()
 
-			// P1-4/H12：进程级上限。GlobalLimiter 为 nil 时行为与历史一致
-			//（仅受每批 sem 限制）；acquired=false 表示本次执行已运行在祖先
-			// 持有的槽位内（depth-N 递归），不再重复占槽，避免自锁。
-			acquired, err := s.acquireGlobalSlot(ctx)
-			if err != nil {
-				errs[index] = err
-				return
-			}
-			defer s.releaseGlobalSlot(acquired)
-			childCtx := ctx
-			if acquired {
-				childCtx = withSubagentGlobalSlot(ctx, s.config.GlobalLimiter)
-			}
+				// P1-4/H12：进程级上限。GlobalLimiter 为 nil 时行为与历史一致
+				//（仅受每批 sem 限制）；acquired=false 表示本次执行已运行在祖先
+				// 持有的槽位内（depth-N 递归），不再重复占槽，避免自锁。
+				acquired, err := s.acquireGlobalSlot(taskCtx)
+				if err != nil {
+					return subagentAdmissionFailureResult(prepared, options, err, "retry_later"), err
+				}
+				defer s.releaseGlobalSlot(acquired)
+				childCtx := taskCtx
+				if acquired {
+					childCtx = withSubagentGlobalSlot(taskCtx, s.config.GlobalLimiter)
+				}
 
-			result, err := s.runChild(childCtx, options, prepared)
+				return s.runChild(childCtx, options, prepared)
+			})
 			waveResults[index] = result
 			errs[index] = err
 		}(item, task)
 	}
 
 	wg.Wait()
+	var waveErr error
 	for i, item := range readers {
 		options.notifyTaskEvent(item.task.ID, "completed")
 		results[item.index] = waveResults[i]
 		done[item.index] = true
 		completedByID[item.task.ID] = waveResults[i]
-		if errs[i] != nil {
-			return errs[i]
+		if waveErr == nil && errs[i] != nil {
+			waveErr = errs[i]
 		}
 	}
-	return nil
+	return waveErr
 }
 
 // acquireBatchSlot admits one task into the per-batch concurrency window.

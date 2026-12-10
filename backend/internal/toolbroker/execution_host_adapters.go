@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 // CompletionDispatchFunc adapts a host mailbox append closure to the
@@ -46,6 +47,10 @@ func (i AgentSessionRunInterrupter) InterruptRun(ctx context.Context, run superv
 	if sessionID == "" {
 		return nil
 	}
-	_, err := i.Controller.Close(ctx, sessionID)
+	caller := strings.TrimSpace(run.ParentSessionID)
+	if caller == "" {
+		caller = strings.TrimSpace(run.RootSessionID)
+	}
+	_, err := i.Controller.Close(toolctx.WithSessionID(ctx, caller), sessionID)
 	return err
 }

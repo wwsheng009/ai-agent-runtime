@@ -1,0 +1,260 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
+)
+
+var subagentTaskCanceledCause = errors.New("task cancellation requested")
+
+func taskCancellationCause(reason string) error {
+	if reason = strings.TrimSpace(reason); reason != "" {
+		return fmt.Errorf("%w: %s", subagentTaskCanceledCause, reason)
+	}
+	return subagentTaskCanceledCause
+}
+
+// batchCancellationRelay is only a worker-local delivery cache. The store is
+// authoritative; coordinators sharing it do not need to share process globals.
+// One poller per worker covers both active tasks and future admission.
+type batchCancellationRelay struct {
+	coordinator *SubagentBatchCoordinator
+	batchID     string
+	cancelBatch context.CancelFunc
+	refreshMu   sync.Mutex
+	mu          sync.Mutex
+	requested   map[string]string
+	active      map[string]context.CancelCauseFunc
+}
+
+func (r *batchCancellationRelay) refresh(ctx context.Context) error {
+	r.refreshMu.Lock()
+	defer r.refreshMu.Unlock()
+	batch, err := r.coordinator.store.GetBatch(ctx, r.batchID)
+	if err != nil {
+		return err
+	}
+	if batch == nil {
+		return fmt.Errorf("subagent batch %q not found", r.batchID)
+	}
+	if batch.CancelRequestedAt != nil {
+		r.cancelBatch()
+	}
+	store, ok := r.coordinator.store.(subagentbatch.TaskCancellationStore)
+	if !ok {
+		return nil
+	}
+	requests, err := store.ListTaskCancellationRequests(ctx, r.batchID)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, request := range requests {
+		r.requested[request.TaskID] = request.Reason
+		if cancel := r.active[request.TaskID]; cancel != nil {
+			cancel(taskCancellationCause(request.Reason))
+		}
+	}
+	return nil
+}
+
+func (r *batchCancellationRelay) taskContext(parent context.Context, taskID string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	r.mu.Lock()
+	r.active[taskID] = cancel
+	if reason, requested := r.requested[taskID]; requested {
+		cancel(taskCancellationCause(reason))
+	}
+	r.mu.Unlock()
+	// Re-read before admission, not just on a timer: a request may have arrived
+	// while this task was blocked on dependencies or a previous writer.
+	readCtx, done := context.WithTimeout(parent, 2*time.Second)
+	if err := r.refresh(readCtx); err != nil && parent.Err() == nil {
+		cancel(err)
+	}
+	done()
+	return ctx, func() {
+		r.mu.Lock()
+		delete(r.active, taskID)
+		r.mu.Unlock()
+		cancel(nil)
+	}
+}
+
+func (c *SubagentBatchCoordinator) cancellationRelay(ctx context.Context, batchID string, cancelBatch context.CancelFunc) (*batchCancellationRelay, func(), error) {
+	r := &batchCancellationRelay{coordinator: c, batchID: batchID, cancelBatch: cancelBatch,
+		requested: make(map[string]string), active: make(map[string]context.CancelCauseFunc)}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	err := r.refresh(readCtx)
+	cancel()
+	if err != nil {
+		return nil, nil, err
+	}
+	watchCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-ticker.C:
+				readCtx, cancel := context.WithTimeout(watchCtx, 2*time.Second)
+				if err := r.refresh(readCtx); err != nil && watchCtx.Err() == nil {
+					c.recordTaskProgressWriteError(batchID, "", err)
+				}
+				cancel()
+			}
+		}
+	}()
+	return r, func() { stop(); <-done }, nil
+}
+
+// CancelTask records intent for one task. The owning worker settles it only
+// after its execution unwinds; a remote coordinator must never fake that fact.
+func (c *SubagentBatchCoordinator) CancelTask(ctx context.Context, batchID, taskID, reason string) error {
+	if c == nil || c.store == nil {
+		return fmt.Errorf("subagent batch coordinator is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	task, err := c.store.GetTask(ctx, batchID, taskID)
+	if err != nil {
+		return err
+	}
+	if task == nil {
+		return fmt.Errorf("subagent task %q not found", taskID)
+	}
+	if task.Status.Terminal() {
+		return nil
+	}
+	store, ok := c.store.(subagentbatch.TaskCancellationStore)
+	if !ok {
+		return fmt.Errorf("subagent batch store does not support durable task cancellation")
+	}
+	if err := store.RequestTaskCancellation(ctx, batchID, taskID, reason); err != nil {
+		// Completion may win the request transaction. It is already converged,
+		// but all other errors (including an unreadable store) must propagate.
+		var conflict *subagentbatch.VersionConflictError
+		if errors.As(err, &conflict) {
+			latest, readErr := c.store.GetTask(ctx, batchID, taskID)
+			if readErr == nil && latest != nil && latest.Status.Terminal() {
+				return nil
+			}
+		}
+		return err
+	}
+	return c.settleIdleCancellation(ctx, strings.TrimSpace(batchID))
+}
+
+// settleIdleCancellation claims only a provably idle queued/parked cohort. A
+// running row, even without a local actor, belongs to its durable owner. The
+// claim CAS arbitrates with initial admission and parked resumers.
+func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, batchID string) error {
+	batch, err := c.store.GetBatch(ctx, batchID)
+	if err != nil {
+		return err
+	}
+	if batch == nil || batch.Status.Terminal() || batch.OwnerID != "" || batch.FencingToken != "" {
+		return nil
+	}
+	if batch.Status != subagentbatch.BatchParked && !(batch.Status == subagentbatch.BatchQueued && batch.CancelRequestedAt != nil) {
+		return nil
+	}
+	requested := make(map[string]string)
+	if store, ok := c.store.(subagentbatch.TaskCancellationStore); ok {
+		requests, err := store.ListTaskCancellationRequests(ctx, batchID)
+		if err != nil {
+			return err
+		}
+		for _, request := range requests {
+			requested[request.TaskID] = request.Reason
+		}
+	}
+	if batch.CancelRequestedAt == nil && len(requested) == 0 {
+		return nil
+	}
+	records, err := c.store.ListTasks(ctx, batchID)
+	if err != nil {
+		return err
+	}
+	// Never infer idleness from a missing owner alone when task rows still say
+	// running. Recovery must establish their outcome instead.
+	for _, record := range records {
+		if record.Status == subagentbatch.TaskRunning {
+			return nil
+		}
+		if batch.CancelRequestedAt == nil && !record.Status.Terminal() && record.Status != subagentbatch.TaskParked {
+			// A mixed cohort still has executable work. Leave admission and
+			// convergence to its worker rather than failing an untouched sibling.
+			return nil
+		}
+	}
+	owner := c.coordinatorOwnerID()
+	token := subagentBatchFencingToken(owner)
+	claimed, err := c.store.UpdateBatch(ctx, batchID, batch.Version, func(current *subagentbatch.SubagentBatch) {
+		current.Status = subagentbatch.BatchRunning
+		current.OwnerID = owner
+		current.FencingToken = token
+		current.HeartbeatAt = subagentbatch.Now()
+	})
+	if err != nil {
+		var conflict *subagentbatch.VersionConflictError
+		if errors.As(err, &conflict) {
+			return nil
+		}
+		return err
+	}
+	if claimed == nil || claimed.OwnerID != owner || claimed.FencingToken != token {
+		return nil
+	}
+	// Settlement does not execute a child, so it needs identity, not an
+	// executable spec. Legacy queued rows can legitimately have no spec.
+	tasks := make([]SubagentTask, len(records))
+	reports := make([]SubagentResult, len(tasks))
+	for i, record := range records {
+		tasks[i] = SubagentTask{ID: record.TaskID, Role: record.Role}
+		if record.Status.Terminal() {
+			continue
+		} // finalize preserves durable capsule
+		if record.Status == subagentbatch.TaskParked {
+			reports[i] = parkedResultFromRecord(record)
+		}
+		reason, taskRequested := requested[record.TaskID]
+		if batch.CancelRequestedAt != nil {
+			reason = batch.CancelReason
+		}
+		if batch.CancelRequestedAt != nil || taskRequested {
+			reports[i].ID = record.TaskID
+			reports[i].TurnParked = false
+			reports[i].Success = false
+			reports[i].Error = taskCancellationCause(reason).Error()
+			reports[i].ErrorCode = "task_canceled"
+			reports[i].CancelSource = "task_close"
+		}
+	}
+	finalizeCtx, cancel := context.WithCancel(ctx)
+	if batch.CancelRequestedAt != nil {
+		cancel()
+	}
+	defer cancel()
+	c.finalizeBatchResults(finalizeCtx, batchID, parkedBatchResumeOptions(batch), tasks, reports, nil, true)
+	latest, err := c.store.GetBatch(ctx, batchID)
+	if err != nil {
+		return err
+	}
+	if latest != nil && latest.Status == subagentbatch.BatchRunning && latest.FencingToken == token {
+		return fmt.Errorf("subagent batch %s cancellation settlement did not converge", batchID)
+	}
+	return nil
+}

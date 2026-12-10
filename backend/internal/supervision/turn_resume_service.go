@@ -30,9 +30,17 @@ type TurnResumeHost struct {
 	// a durable wake row. When set it replaces arm+drain for settlement and the
 	// PartialReport sink for progress reports.
 	InjectResume ResumeInjector
-	// Runnable gates direct settlement injection: a busy parent keeps the turn
-	// in wake_ready and the runnable transition nudges it. Nil means runnable.
+	// Runnable gates every settlement/progress delivery mode: a busy parent
+	// keeps the turn parked and the runnable transition nudges it. Nil means
+	// runnable. A partial-report sink may itself submit a parent resume.
 	Runnable func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool
+	// DeferSettlement asks the host to re-check this parked turn shortly. It is
+	// called when a settlement resume was skipped because the parent was busy.
+	// The turn-end edge is the only automatic nudge a parked turn gets, and it
+	// fires before the actor publishes "idle", so without a bounded re-check
+	// the skipped nudge is simply lost. Hosts must cap the retries; nil keeps
+	// the historical drop-on-busy behavior.
+	DeferSettlement func(ctx context.Context, record *subagentbatch.TurnSuspension)
 }
 
 // ResumeDelivery is one direct same-turn delivery request.
@@ -45,7 +53,8 @@ type ResumeDelivery struct {
 }
 
 // ResumeInjector delivers one resume into the parked parent turn. A nil error
-// means the host accepted it; the resume service then records the transition.
+// or AcceptedDeliveryError means the prompt was durably accepted; an error
+// after acceptance must not release the lease and submit the same prompt again.
 type ResumeInjector func(ctx context.Context, delivery ResumeDelivery) error
 
 // NudgeResult reports what one Nudge actually did.
@@ -55,6 +64,12 @@ type NudgeResult struct {
 	Partial  bool
 	Armed    bool
 	Injected bool
+	// Deferred reports that the settlement was ready but the parent was busy,
+	// so the host was asked to re-check later.
+	Deferred bool
+	// AttemptRecorded reports that this delivery spent one automatic-resume
+	// attempt of the bounded budget.
+	AttemptRecorded bool
 }
 
 // TurnResumeService is the single resume entry point for a parked turn:
@@ -99,11 +114,11 @@ func NudgeParentParked(ctx context.Context, host TurnResumeHost, sessionID strin
 			continue
 		}
 		result, nudgeErr := service.NudgeRecord(ctx, record)
-		if nudgeErr != nil {
-			return delivered, nudgeErr
-		}
 		if result.Injected || result.Partial {
 			delivered = true
+		}
+		if nudgeErr != nil {
+			return delivered, nudgeErr
 		}
 	}
 	return delivered, nil
@@ -241,7 +256,13 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
 	if !verdict.AllTerminal(true) {
-		if s.Host.InjectResume != nil && (s.Host.Runnable == nil || s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "")) {
+		// The legacy sink can enter the same parent actor as InjectResume.
+		// Never fall back to it when the parent is busy: this nudge may be
+		// running inside a parent tool that already holds the actor turn gate.
+		if s.Host.Runnable != nil && !s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "") {
+			return result, nil
+		}
+		if s.Host.InjectResume != nil {
 			delta := subagentbatch.NewlyTerminalObligations(views, record.ReportedObligationIDs)
 			if len(delta) == 0 {
 				return result, nil
@@ -252,26 +273,26 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 			if due, _ := subagentbatch.PartialReportDue(record, delta, time.Now().UTC(), partialReportConfigOrDefault(s.Host.PartialReportConfig)); !due {
 				return result, nil
 			}
-			if err := s.Host.InjectResume(ctx, ResumeDelivery{
+			injectErr := s.Host.InjectResume(ctx, ResumeDelivery{
 				Record: record, Views: views, Verdict: verdict, Partial: true, Delta: delta,
-			}); err != nil {
-				return result, err
+			})
+			if injectErr != nil {
+				if _, accepted := AcceptedDelivery(injectErr); !accepted {
+					return result, injectErr
+				}
 			}
+			result.Injected = true
 			stateStore, ok := s.Host.Batches.(subagentbatch.TurnStateStore)
 			if !ok {
-				return result, nil
+				return result, injectErr
 			}
 			ids := make([]string, 0, len(delta))
 			for _, view := range delta {
 				ids = append(ids, view.ID)
 			}
-			written, err := stateStore.MarkPartialReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, time.Now().UTC())
-			if err != nil {
-				return result, err
-			}
+			written, markErr := stateStore.MarkPartialReportDelivered(ctx, record.SessionID, record.TurnID, record.Version, ids, time.Now().UTC())
 			result.Partial = written
-			result.Injected = true
-			return result, nil
+			return result, errors.Join(injectErr, markErr)
 		}
 		if s.Host.PartialReport == nil {
 			return result, nil
@@ -289,10 +310,6 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, nil
 	}
 
-	if record.Status == subagentbatch.TurnStatusRunning {
-		result.Settled = true
-		return result, nil
-	}
 	store, _ := s.Host.Batches.(subagentbatch.TurnStateStore)
 	now := time.Now().UTC()
 	parentRunnable := s.Host.Runnable == nil || s.Host.Runnable(ctx, resumeRootScopeID(record, s.Host.RootScopeID), record.SessionID, "")
@@ -304,6 +321,14 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	// The gate applies to every delivery mode: a no-injector host still leases and
 	// marks the turn running before draining, so it must not bypass this check.
 	if !parentRunnable {
+		// Actor ownership may already be released while the foreground host
+		// gate or session lease still blocks admission. A run-end event is not
+		// an admission barrier. Register a bounded host-side re-check rather
+		// than relying on another user turn or the next periodic sweep.
+		result.Deferred = true
+		if s.Host.DeferSettlement != nil {
+			s.Host.DeferSettlement(ctx, record)
+		}
 		return result, nil
 	}
 	result.Settled = true
@@ -319,17 +344,40 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 		return result, nil
 	}
 	result.Armed = true
+	var acceptedErr error
 	if s.Host.InjectResume != nil {
-		if err := s.Host.InjectResume(ctx, ResumeDelivery{
+		injectErr := s.Host.InjectResume(ctx, ResumeDelivery{
 			Record: leased, Views: views, Verdict: verdict, Partial: false,
-		}); err != nil {
-			_, _ = store.ReleaseTurnLease(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC())
-			return result, err
+		})
+		if injectErr != nil {
+			if _, accepted := AcceptedDelivery(injectErr); !accepted {
+				// A failed submission is not a delivered resume. Keep it
+				// retryable without spending the result-consumption budget.
+				_, releaseErr := store.ReleaseTurnLease(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC())
+				return result, errors.Join(injectErr, releaseErr)
+			}
+			acceptedErr = injectErr
 		}
 		result.Injected = true
 	}
+	// Only direct injection has a durable acceptance receipt. Merely arming
+	// the legacy drain path does not prove delivery and must not spend budget.
+	var recordErr error
+	if result.Injected {
+		if deliveryStore, ok := s.Host.Batches.(subagentbatch.TurnResumeDeliveryStore); ok && deliveryStore != nil {
+			result.AttemptRecorded, recordErr = deliveryStore.RecordTurnResumeDelivery(
+				ctx, leased,
+				subagentbatch.MaxUnconsumedSettlementRetries, time.Now().UTC(),
+			)
+		}
+	}
+	// Even a failed post-acceptance marker must leave the delivery owned. A
+	// second nudge may not turn a bookkeeping failure into a duplicate prompt.
 	if _, err := store.MarkTurnRunning(ctx, record.SessionID, record.TurnID, owner, time.Now().UTC()); err != nil {
-		return result, err
+		return result, errors.Join(acceptedErr, recordErr, err)
+	}
+	if acceptedErr != nil || recordErr != nil {
+		return result, errors.Join(acceptedErr, recordErr)
 	}
 	if s.Host.InjectResume == nil && s.Host.Drain != nil {
 		rootScopeID := strings.TrimSpace(s.Host.RootScopeID)
@@ -346,9 +394,14 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 
 // Complete applies the single terminal decision. A strict-ready turn is done
 // when it has no result-bearing obligation (trivially consumed) or its results
-// are consumed. An unconsumed result-bearing segment spends one bounded retry
-// and is reparked with epoch+1; at the ceiling it stays parked and Nudge/Sweep
-// deliberately skip it.
+// are consumed. An unconsumed result-bearing segment is reparked with epoch+1;
+// at the ceiling it stays parked and Nudge/Sweep deliberately skip it.
+//
+// The bounded retry budget is spent by NudgeRecord when a settlement resume is
+// actually delivered (TurnResumeDeliveryStore), never here: a run end proves
+// only that a turn ended, not that the parent was ever offered the child
+// results. Stores without a delivery receipt capability do not infer one from
+// run end either.
 func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID string, expectedEpoch int) (subagentbatch.TurnCompletion, error) {
 	var completion subagentbatch.TurnCompletion
 	if s == nil || s.Host.Batches == nil {
@@ -400,28 +453,10 @@ func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID stri
 		completion.CompletedAt = record.CompletedAt
 		completion.Epoch = record.Epoch
 		completion.Attempt = record.Attempt
+		completion.RetryExhausted = true
 		return completion, nil
 	}
-	retryBumped := false
-	if record.HasChildResults() && !record.ResultsConsumed && record.Attempt < subagentbatch.MaxUnconsumedSettlementRetries {
-		if retryStore, ok := s.Host.Batches.(subagentbatch.TurnSuspensionRetryStore); ok && retryStore != nil {
-			applied, retryErr := retryStore.BumpUnconsumedSettlementRetry(
-				ctx,
-				record.SessionID,
-				record.TurnID,
-				record.EpisodeID,
-				record.ParkedAt,
-				record.Version,
-				subagentbatch.MaxUnconsumedSettlementRetries,
-			)
-			if retryErr != nil {
-				return completion, retryErr
-			}
-			retryBumped = applied
-		}
-	}
 	completion, err = store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), false, time.Now().UTC())
-	completion.RetryBumped = retryBumped
 	return completion, err
 }
 

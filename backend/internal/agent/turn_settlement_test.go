@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -53,10 +54,13 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, subagentbatch.TurnStatusParked, unconsumed.Status)
-	require.Equal(t, 1, unconsumed.Attempt, "run-end spends one bounded retry")
+	require.Zero(t, unconsumed.Attempt,
+		"a run end must not spend the bounded resume budget: only a delivered resume may")
 	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-parked")
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-parked")
-	settled, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-parked")
+	// The audit row of a finished turn is no longer part of the "still parked"
+	// read; it stays readable through TurnStateStore.GetTurn.
+	settled, ok, err := store.(subagentbatch.TurnStateStore).GetTurn(ctx, "sess-1", "turn-parked")
 	require.NoError(t, err)
 	require.True(t, ok, "a completed turn must keep its durable audit row")
 	require.Equal(t, subagentbatch.TurnStatusDone, settled.Status)
@@ -71,7 +75,7 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	loop.settleParkedTurnOnRunEnd(canceledCtx, "sess-1", "turn-canceled-ctx")
-	canceled, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-canceled-ctx")
+	canceled, ok, err := store.(subagentbatch.TurnStateStore).GetTurn(ctx, "sess-1", "turn-canceled-ctx")
 	require.NoError(t, err)
 	require.True(t, ok, "a canceled run ctx must not block the done transition")
 	require.Equal(t, subagentbatch.TurnStatusDone, canceled.Status)
@@ -86,7 +90,7 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	seedAgentSettleBatch(t, store, "batch-live", subagentbatch.BatchRunning)
 
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-live")
-	staleRecord, stale, err := store.GetTurnSuspension(ctx, "sess-1", "turn-stale")
+	staleRecord, stale, err := store.(subagentbatch.TurnStateStore).GetTurn(ctx, "sess-1", "turn-stale")
 	require.NoError(t, err)
 	require.True(t, stale, "a terminal orphan record must still be auditable")
 	require.Equal(t, subagentbatch.TurnStatusDone, staleRecord.Status)
@@ -100,7 +104,7 @@ func TestSettleParkedTurnOnRunEnd(t *testing.T) {
 	(&ReActLoop{}).settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-parked")
 }
 
-func TestSettleParkedTurnOnRunEndBumpsUnconsumedSettlementRetry(t *testing.T) {
+func TestSettleParkedTurnOnRunEndKeepsDeliveryBudgetForResumes(t *testing.T) {
 	ctx := context.Background()
 	store, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
 		Path: filepath.Join(t.TempDir(), "batches-retry.db"),
@@ -134,25 +138,60 @@ func TestSettleParkedTurnOnRunEndBumpsUnconsumedSettlementRetry(t *testing.T) {
 	parkAgentSettleTurn(t, store, "turn-retry", "batch-retry")
 	seedAgentSettleBatch(t, store, "batch-retry", subagentbatch.BatchCompleted)
 
-	for attempt := 1; attempt <= subagentbatch.MaxUnconsumedSettlementRetries; attempt++ {
+	// Run ends alone never spend the resume budget: before this fix a user turn
+	// that merely ended while a child result was unread exhausted the retries of
+	// resumes that were never delivered, stranding the parked turn at the
+	// ceiling with no delivery in its history.
+	for i := 0; i <= subagentbatch.MaxUnconsumedSettlementRetries+1; i++ {
 		loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-retry")
 		record, ok, readErr := store.GetTurnSuspension(ctx, "sess-1", "turn-retry")
 		require.NoError(t, readErr)
 		require.True(t, ok)
-		require.Equal(t, attempt, record.Attempt)
+		require.Equal(t, subagentbatch.TurnStatusParked, record.Status)
+		require.Zero(t, record.Attempt)
 	}
-	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, projected)
+	require.Zero(t, projected, "an unconsumed run end alone must not project a retry edge")
 
-	// The bounded budget stops scheduling another automatic retry, but the
-	// record remains for explicit user recovery.
-	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-retry")
+	// The budget is spent by delivered resumes. Three deliveries (each followed
+	// by an unconsumed parent run end) reach the ceiling, and the exhaustion edge
+	// is projected exactly once for the episode.
+	stateStore := store.(subagentbatch.TurnStateStore)
+	deliveryStore := store.(subagentbatch.TurnResumeDeliveryStore)
+	for attempt := 1; attempt <= subagentbatch.MaxUnconsumedSettlementRetries; attempt++ {
+		before, ok, readErr := stateStore.GetTurn(ctx, "sess-1", "turn-retry")
+		require.NoError(t, readErr)
+		require.True(t, ok)
+		now := time.Now().UTC()
+		leased, won, leaseErr := stateStore.TryLeaseTurn(ctx, "sess-1", "turn-retry", "test-owner", before.Version, now, now.Add(time.Minute))
+		require.NoError(t, leaseErr)
+		require.True(t, won)
+		_, markErr := stateStore.MarkTurnRunning(ctx, "sess-1", "turn-retry", "test-owner", now)
+		require.NoError(t, markErr)
+		recorded, recordErr := deliveryStore.RecordTurnResumeDelivery(
+			ctx, leased,
+			subagentbatch.MaxUnconsumedSettlementRetries, now,
+		)
+		require.NoError(t, recordErr)
+		require.True(t, recorded)
+		loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-retry")
+	}
+
 	record, ok, readErr := store.GetTurnSuspension(ctx, "sess-1", "turn-retry")
 	require.NoError(t, readErr)
 	require.True(t, ok)
 	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, record.Attempt)
-	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, projected)
+
+	// The ceiling run end projects the exhausted snapshot once; a later run end
+	// at the same ceiling must stay silent.
+	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-retry")
 	exhaustedMu.Lock()
 	require.Equal(t, 1, exhausted, "the exhaustion edge must be emitted exactly once")
+	exhaustedMu.Unlock()
+	require.Greater(t, projected, 0, "the ceiling snapshot is projected")
+
+	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-retry")
+	exhaustedMu.Lock()
+	require.Equal(t, 1, exhausted, "a later run end at the same ceiling must not repeat the edge")
 	exhaustedMu.Unlock()
 }
 

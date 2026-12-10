@@ -11,12 +11,12 @@ import (
 )
 
 // EC-E7 / EC-C5：挂起期间用户 ESC / interrupt ⇒ 放弃挂起 turn —— 级联取消账本
-// （obligation 推入终态 `canceled`）+ 清 §6.12 挂起记录 + 清派生缓存。
+// （持久化取消请求，活跃 worker 退出后再写终态）+ 清 §6.12 挂起记录 + 清派生缓存。
 //
 // 用例复用 resumeEpisodeHarness：只有文件型 SQLite store 才承载 §6.12 记录
 // （I9 探测），内存 store 会让整条路径静默降级为 no-op。
 
-func TestAbandonSuspendedTurnCancelsObligationsAndClearsRecord(t *testing.T) {
+func TestAbandonSuspendedTurnRequestsCancellationAndClearsRecord(t *testing.T) {
 	ctx := context.Background()
 	h := newResumeEpisodeHarness(t)
 	h.seedSuspendedTurn(t, "turn_parked")
@@ -34,14 +34,16 @@ func TestAbandonSuspendedTurnCancelsObligationsAndClearsRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Cleared)
-	require.Equal(t, []string{"batch-1"}, result.CanceledBatchIDs)
+	require.Equal(t, []string{"batch-1"}, result.CancellationRequestedBatchIDs)
 
 	batch, err := h.batches.GetBatch(ctx, "batch-1")
 	require.NoError(t, err)
 	require.NotNil(t, batch)
-	require.Equal(t, subagentbatch.BatchCanceled, batch.Status)
+	require.Equal(t, subagentbatch.BatchRunning, batch.Status,
+		"an empty owner does not prove that a running batch has unwound")
 	require.Equal(t, "user interrupt", batch.CancelReason)
 	require.NotNil(t, batch.CancelRequestedAt)
+	require.Nil(t, batch.FinishedAt)
 
 	_, ok, err := h.batches.GetTurnSuspension(ctx, h.session.ID, "turn_parked")
 	require.NoError(t, err)
@@ -64,8 +66,9 @@ func TestAbandonSuspendedTurnSkipsTerminalAndMissingObligations(t *testing.T) {
 	h := newResumeEpisodeHarness(t)
 	h.seedSuspendedTurn(t, "turn_parked")
 
-	// batch-1 已终态 ⇒ 不得重复取消；batch-2 无账本行（从未创建 / 已 GC）⇒
-	// 记入 MissingBatchIDs。两者都不阻止放弃：这是用户的显式决定。
+	// batch-1 已终态 ⇒ 不得重复取消；batch-2 和 seed 中保留的 task-1 无账本行
+	// （从未创建 / 已 GC）⇒ 记入 MissingBatchIDs。同 episode 的 park 合并 obligation，
+	// 不应丢掉 seed 的旧义务。这些缺行不阻止用户显式放弃。
 	created, err := h.batches.CreateBatch(ctx, &subagentbatch.SubagentBatch{
 		BatchID:         "batch-1",
 		ParentSessionID: h.session.ID,
@@ -82,9 +85,9 @@ func TestAbandonSuspendedTurnSkipsTerminalAndMissingObligations(t *testing.T) {
 	result, err := h.actor.AbandonSuspendedTurn(ctx, "turn_parked", "user interrupt")
 	require.NoError(t, err)
 	require.True(t, result.Cleared)
-	require.Empty(t, result.CanceledBatchIDs)
+	require.Empty(t, result.CancellationRequestedBatchIDs)
 	require.Equal(t, []string{"batch-1"}, result.AlreadyTerminalBatchIDs)
-	require.Equal(t, []string{"batch-2"}, result.MissingBatchIDs)
+	require.ElementsMatch(t, []string{"task-1", "batch-2"}, result.MissingBatchIDs)
 
 	batch, err := h.batches.GetBatch(ctx, "batch-1")
 	require.NoError(t, err)
@@ -118,8 +121,11 @@ func TestInterruptAbandonsSuspendedTurn(t *testing.T) {
 	batch, err := h.batches.GetBatch(ctx, "batch-1")
 	require.NoError(t, err)
 	require.NotNil(t, batch)
-	require.Equal(t, subagentbatch.BatchCanceled, batch.Status)
+	require.Equal(t, subagentbatch.BatchRunning, batch.Status,
+		"the abandon receipt acknowledges cancellation intent, not worker exit")
 	require.Equal(t, "user interrupt", batch.CancelReason)
+	require.NotNil(t, batch.CancelRequestedAt)
+	require.Nil(t, batch.FinishedAt)
 
 	_, ok, err := h.batches.GetTurnSuspension(ctx, h.session.ID, "turn_parked")
 	require.NoError(t, err)
@@ -162,6 +168,8 @@ func TestInterruptRejectsMismatchedTargetWithoutSideEffects(t *testing.T) {
 	require.NotNil(t, batch)
 	require.Equal(t, subagentbatch.BatchRunning, batch.Status,
 		"a stale target must not cancel the current batch cohort")
+	require.Nil(t, batch.CancelRequestedAt)
+	require.Empty(t, batch.CancelReason)
 
 	_, ok, err := h.batches.GetTurnSuspension(ctx, h.session.ID, "turn_parked")
 	require.NoError(t, err)

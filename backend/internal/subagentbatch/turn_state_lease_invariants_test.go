@@ -52,7 +52,9 @@ func TestTurnStateTryLeaseSingleWinner(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, TurnStatusDelivering, loaded.Status)
 	require.NotEmpty(t, loaded.LeaseOwner)
-	require.Equal(t, 1, loaded.Attempt)
+	// Leasing is not delivering: the budget is spent by
+	// RecordTurnResumeDelivery once the parent accepted the resume.
+	require.Zero(t, loaded.Attempt)
 }
 
 func TestTurnStateReparkEpoch(t *testing.T) {

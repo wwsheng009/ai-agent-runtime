@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 func TestAgentSessionRunInterrupterClosesLiveSession(t *testing.T) {
@@ -40,6 +41,37 @@ func TestAgentSessionRunInterrupterNoopWithoutSessionOrController(t *testing.T) 
 	interrupter := AgentSessionRunInterrupter{Controller: controller}
 	require.NoError(t, interrupter.InterruptRun(context.Background(), supervision.ExecutionRun{RunID: "run_4"}))
 	require.Empty(t, controller.lastClose)
+}
+
+type callerCapturingAgentController struct {
+	*fakeAgentSessionController
+	caller string
+}
+
+func (c *callerCapturingAgentController) Close(ctx context.Context, sessionID string) (*AgentStatusResult, error) {
+	c.caller = toolctx.SessionID(ctx)
+	return c.fakeAgentSessionController.Close(ctx, sessionID)
+}
+
+func TestAgentSessionRunInterrupterUsesPersistedCallerScope(t *testing.T) {
+	for _, test := range []struct {
+		name, parent, root, want string
+	}{
+		{name: "parent", parent: " nested-parent ", root: "tree-root", want: "nested-parent"},
+		{name: "root-fallback", parent: " ", root: " tree-root ", want: "tree-root"},
+		{name: "missing-scope", want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			controller := &callerCapturingAgentController{fakeAgentSessionController: &fakeAgentSessionController{}}
+			interrupter := AgentSessionRunInterrupter{Controller: controller}
+			ctx := toolctx.WithSessionID(context.Background(), "unrelated-context")
+			require.NoError(t, interrupter.InterruptRun(ctx, supervision.ExecutionRun{
+				RunID: "run-scoped", SessionID: "child", ParentSessionID: test.parent, RootSessionID: test.root,
+			}))
+			require.Equal(t, test.want, controller.caller)
+			require.Equal(t, "child", controller.lastClose)
+		})
+	}
 }
 
 func TestCompletionDispatchFuncPassthrough(t *testing.T) {

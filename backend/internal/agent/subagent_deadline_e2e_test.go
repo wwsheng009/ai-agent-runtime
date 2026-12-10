@@ -9,6 +9,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -166,5 +167,11 @@ func TestBatchDeadlineE2EAttribution(t *testing.T) {
 	tasks, err := coordinator.Store().ListTasks(context.Background(), batch.BatchID)
 	require.NoError(t, err)
 	require.Len(t, tasks, 1)
-	require.Equal(t, subagentbatch.TaskFailedWithResult, tasks[0].Status)
+	// The batch deadline is an execution outcome, not a generic task failure.
+	// Keeping a retrievable capsule must not erase its timed_out classification.
+	require.Equal(t, subagentbatch.TaskTimedOut, tasks[0].Status)
+	var capsule subagentbatch.TaskResult
+	require.NoError(t, json.Unmarshal(tasks[0].ResultSummary, &capsule))
+	require.NotEmpty(t, capsule.SessionID, "timeout retains the child transcript identity")
+	require.NotEmpty(t, capsule.Error)
 }

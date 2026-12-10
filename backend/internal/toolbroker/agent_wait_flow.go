@@ -33,11 +33,12 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 	if f.Ledger == nil || f.Wait == nil {
 		return nil, fmt.Errorf("agent wait flow: ledger/wait callbacks not configured")
 	}
-	obligations, baseline, pending, budgetKey := f.Ledger(ctx)
+	cohortCtx := snapshotAgentWaitSettlement(ctx)
+	obligations, baseline, pending, budgetKey := f.Ledger(cohortCtx)
 	directOut := false
 	peek := args.Peek
 	if len(obligations) == 0 && f.TargetLedger != nil {
-		obligations, baseline, pending = f.TargetLedger(ctx, args)
+		obligations, baseline, pending = f.TargetLedger(cohortCtx, args)
 		directOut = len(obligations) > 0
 	}
 	waitBudgetLimit := f.BudgetLimit
@@ -45,7 +46,7 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 		// No wait window is needed, but an empty result would leave the
 		// durable synthesis gate closed. Deliver the whole parked cohort.
 		f.Budget.Reset(budgetKey)
-		result, err := BuildTerminalAgentWaitResult(ctx, nil, obligations, baseline, f.TerminalRead)
+		result, err := BuildTerminalAgentWaitResult(cohortCtx, nil, obligations, baseline, f.TerminalRead)
 		if result != nil {
 			result.Peek = peek
 		}
@@ -79,7 +80,8 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 		// cohort must never be replaced by the parked-turn ledger, which may
 		// be absent or hold a different obligation set, or the target's
 		// terminal results would never be materialized.
-		refreshed, _, refreshedPending, refreshedKey := f.refreshCohort(ctx, args, directOut, baseline)
+		cohortCtx = snapshotAgentWaitSettlement(ctx)
+		refreshed, _, refreshedPending, refreshedKey := f.refreshCohort(cohortCtx, args, directOut, baseline)
 		switch {
 		case len(refreshed) == 0:
 			// Nothing to refresh from (direct targets can vanish): keep the
@@ -96,7 +98,7 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 			switch {
 			case !refreshedPending:
 				f.Budget.Reset(budgetKey)
-				return BuildTerminalAgentWaitResult(ctx, result, obligations, baseline, f.TerminalRead)
+				return BuildTerminalAgentWaitResult(cohortCtx, result, obligations, baseline, f.TerminalRead)
 			case result.Interrupted:
 				// steer/ESC ended the window early; it is not a spent segment.
 			default:

@@ -311,10 +311,11 @@ type runLineage struct {
 }
 
 type toolExecutionResult struct {
-	Call     types.ToolCall
-	Output   interface{}
-	Error    string
-	Envelope *output.Envelope
+	Call                types.ToolCall
+	Output              interface{}
+	Error               string
+	Envelope            *output.Envelope
+	childResultsReceipt *childResultsReceipt
 }
 
 type pendingToolFailure struct {
@@ -1728,12 +1729,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 
 			return result, err
 		}
-		if err := loop.observeChildWaitResults(currentCtx, traceID, sessionID, toolResults); err != nil {
-			// The result packet is still available to the parent, but a failed
-			// durable receipt must remain visible and must not open the settlement
-			// gate. Run-end settlement will keep the parked turn for recovery.
-			loop.agent.AddError("child results consumption receipt failed: " + err.Error())
-		}
 		// Observe completed results, not requested windows: the host may clamp a
 		// timeout or return ready immediately. Use this same observation for the
 		// runtime event and the advisory passed to toolResultsToPayloads below.
@@ -1871,9 +1866,10 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				lastDispositionErrorCode = ""
 			}
 		}
+		resultHistoryStart := len(builder.history)
 		builder.AppendToolResults(normalizedCalls, DurableToolResultPayloads(toolPayloads))
 		promptBuilder.AppendToolResults(normalizedCalls, toolPayloads)
-		if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+		if err := loop.persistToolResultsWithReceipts(currentCtx, traceID, sessionID, builder, resultHistoryStart, options.PersistHistory, toolResults, toolPayloads); err != nil {
 			return nil, err
 		}
 		if postToolStopMessage != "" {
@@ -4026,8 +4022,12 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 				rawMeta   map[string]interface{}
 				callErr   error
 			)
+			// The terminal materializer pins identity with its own cohort read,
+			// including refreshes after a long wait. Never reconstruct it at ACK.
+			callCtx = loop.withChildResultsReceiptSource(callCtx, sessionID, tc.Name)
 			rawOutput, rawMeta, callErr = broker.ExecuteToolCall(callCtx, sessionID, tc)
 			recordToolExecutionOutcome(&result, metadata, rawOutput, rawMeta, callErr)
+			result.childResultsReceipt = bindChildResultsReceipt(result)
 			loop.finishToolExecutionOutcome(metadata, tc.Name, decision.Digest, result.Error)
 
 			envelope, gatewayErr := gateway.Process(ctx, newRawToolResult(sessionID, tc, step, result.Output, result.Error, metadata))
@@ -4530,14 +4530,15 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 	return results, nil
 }
 
-// observeChildWaitResults records delivery of settled child results without
-// changing the parent's execution mode. A child finishing does not imply that
-// the parent has finished review, integration, verification or further work.
-func (loop *ReActLoop) observeChildWaitResults(ctx context.Context, traceID, sessionID string, results []toolExecutionResult) error {
+// observeChildWaitResults reports settled child results without changing the
+// parent's execution mode. Consumption additionally requires a receipt promoted
+// by successful persistence; invoking an observer alone cannot ACK results.
+func (loop *ReActLoop) observeChildWaitResults(ctx context.Context, traceID, sessionID string, results []toolExecutionResult, payloads []ToolResultPayload) error {
 	if loop == nil {
 		return nil
 	}
-	for _, result := range results {
+	var receiptErrors []error
+	for i, result := range results {
 		if result.Error != "" || !toolregistry.IsSpellingOf(toolbroker.ToolSubagentWait, result.Call.Name) {
 			continue
 		}
@@ -4555,7 +4556,15 @@ func (loop *ReActLoop) observeChildWaitResults(ctx context.Context, traceID, ses
 		if packet == nil {
 			continue
 		}
-		consumption, markErr := loop.markTurnResultsConsumed(ctx, sessionID)
+		receipt := result.childResultsReceipt
+		// This is an additional prompt-side check, not proof of persistence.
+		// persistToolResultsWithReceipts has already checked the committed
+		// durable message before promoting any receipt.
+		if receipt != nil && (i >= len(payloads) || payloads[i].ToolCallID != result.Call.ID ||
+			!strings.Contains(payloads[i].Content, receipt.body)) {
+			receipt = nil
+		}
+		consumption, markErr := loop.markTurnResultsConsumed(ctx, sessionID, receipt)
 		payload := map[string]interface{}{
 			"trace_id":                   traceID,
 			"batch_id":                   packet.BatchID,
@@ -4570,49 +4579,9 @@ func (loop *ReActLoop) observeChildWaitResults(ctx context.Context, traceID, ses
 			loop.emitRuntimeEvent("tool_loop.child_results_consumption_failed", sessionID, result.Call.Name, payload)
 		}
 		loop.emitRuntimeEvent("tool_loop.child_results_received", sessionID, result.Call.Name, payload)
-		return markErr
+		receiptErrors = append(receiptErrors, markErr)
 	}
-	// A settlement packet is not the only way child results reach the parent
-	// context: a poll (subagent_events), a single result read, or a task
-	// inspection expose exactly the same output. Before this branch only the
-	// wait packet wrote the durable receipt, so a parent that read its child
-	// with subagent_events and then ended its turn looked like it never saw the
-	// results and was reparked until the retry budget ran out.
-	for _, result := range results {
-		if result.Error != "" || !isChildResultReadTool(result.Call.Name) {
-			continue
-		}
-		consumption, markErr := loop.markTurnResultsConsumedIfSettled(ctx, sessionID)
-		payload := map[string]interface{}{
-			"trace_id":                   traceID,
-			"next_action":                toolbroker.ContinueParentWorkNextAction,
-			"results_consumed":           consumption == turnResultsConsumptionMarked,
-			"results_consumption_status": string(consumption),
-			"consumption_source":         "child_result_read",
-		}
-		if markErr != nil {
-			payload["results_consumption_error"] = markErr.Error()
-			loop.emitRuntimeEvent("tool_loop.child_results_consumption_failed", sessionID, result.Call.Name, payload)
-		}
-		loop.emitRuntimeEvent("tool_loop.child_results_received", sessionID, result.Call.Name, payload)
-		return markErr
-	}
-	return nil
-}
-
-// isChildResultReadTool reports whether a successful call returned child agent
-// output to the parent. Status/list style tools stay out: their payload is
-// control-plane state, not the result the synthesis gate protects.
-func isChildResultReadTool(name string) bool {
-	switch {
-	case toolregistry.IsSpellingOf(toolbroker.ToolSubagentEvents, name):
-		return true
-	case toolregistry.IsSpellingOf(toolbroker.ToolReadAgentResult, name):
-		return true
-	case toolregistry.IsSpellingOf(toolbroker.ToolSubagentInspectTask, name):
-		return true
-	}
-	return false
+	return stderrors.Join(receiptErrors...)
 }
 
 type turnResultsConsumptionStatus string
@@ -4623,121 +4592,7 @@ const (
 	turnResultsConsumptionStale         turnResultsConsumptionStatus = "stale"
 	turnResultsConsumptionUnavailable   turnResultsConsumptionStatus = "unavailable"
 	turnResultsConsumptionFailed        turnResultsConsumptionStatus = "failed"
-	// turnResultsConsumptionPending means the parent read child output while the
-	// parked turn still owns a non-terminal obligation. That is progress, not a
-	// settlement: the gate stays closed until the strict join is terminal.
-	turnResultsConsumptionPending turnResultsConsumptionStatus = "pending"
 )
-
-// markTurnResultsConsumedIfSettled records the receipt for a child-result read
-// only when every obligation of the parked turn is terminal. Reading a running
-// child's events must not let the parent close the settlement before the final
-// output exists.
-func (loop *ReActLoop) markTurnResultsConsumedIfSettled(ctx context.Context, sessionID string) (turnResultsConsumptionStatus, error) {
-	if loop == nil || loop.agent == nil {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	turnID := strings.TrimSpace(loop.turnID)
-	if turnID == "" {
-		turnID = strings.TrimSpace(TurnIDFromContext(ctx))
-	}
-	if sessionID == "" || turnID == "" {
-		return turnResultsConsumptionUnavailable, fmt.Errorf("cannot mark turn results consumed without session and turn identity")
-	}
-	record, found, err := store.GetTurnSuspension(ctx, sessionID, turnID)
-	if err != nil {
-		return turnResultsConsumptionFailed, fmt.Errorf("read parked turn before checking child result reads (%s/%s): %w", sessionID, turnID, err)
-	}
-	if !found || record == nil {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	if record.ResultsConsumed {
-		return turnResultsConsumptionMarked, nil
-	}
-	settled, err := subagentbatch.TurnObligationsSettledWithResolvers(ctx, store, record, loop.obligationResolvers())
-	if err != nil {
-		return turnResultsConsumptionFailed, fmt.Errorf("join turn obligations for child result read (%s/%s): %w", sessionID, turnID, err)
-	}
-	if !settled {
-		return turnResultsConsumptionPending, nil
-	}
-	return loop.markTurnResultsConsumed(ctx, sessionID)
-}
-
-// markTurnResultsConsumed records that child results reached the parent's
-// context. It does not mean the parent's work is done. A later run-end
-// settlement checks this durable flag before clearing the parked record.
-// Durable stores must support the marker and both identities must be known;
-// absence/failure is never reported as a successful receipt.
-func (loop *ReActLoop) markTurnResultsConsumed(ctx context.Context, sessionID string) (turnResultsConsumptionStatus, error) {
-	if loop == nil || loop.agent == nil {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return turnResultsConsumptionNotApplicable, nil
-	}
-	marker, ok := store.(subagentbatch.TurnResultsConsumptionCASStore)
-	if !ok || marker == nil {
-		return turnResultsConsumptionUnavailable, fmt.Errorf("durable batch store does not support identity-fenced turn result consumption receipts")
-	}
-	turnID := strings.TrimSpace(loop.turnID)
-	if turnID == "" {
-		turnID = strings.TrimSpace(TurnIDFromContext(ctx))
-	}
-	episodeID := strings.TrimSpace(loop.episodeID)
-	if episodeID == "" {
-		episodeID = strings.TrimSpace(EpisodeIDFromContext(ctx))
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || turnID == "" || episodeID == "" {
-		return turnResultsConsumptionUnavailable, fmt.Errorf("cannot mark turn results consumed without session, turn and episode identity")
-	}
-	baseCtx := ctx
-	if baseCtx == nil || baseCtx.Err() != nil {
-		baseCtx = context.Background()
-	}
-	markCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
-	defer cancel()
-	record, ok, err := store.GetTurnSuspension(markCtx, sessionID, turnID)
-	if err != nil {
-		return turnResultsConsumptionFailed, fmt.Errorf("read parked turn before marking results consumed (%s/%s): %w", sessionID, turnID, err)
-	}
-	if !ok || record == nil || strings.TrimSpace(record.EpisodeID) != episodeID || record.ParkedAt.IsZero() {
-		// A completion packet from a superseded/cleared park must not mutate a
-		// newer suspension that happens to reuse the same turn id.
-		return turnResultsConsumptionStale, nil
-	}
-	if record.ResultsConsumed {
-		// Duplicate delivery for the same exact snapshot is idempotent. Keep
-		// checking identity before this branch so a stale receipt cannot be
-		// mistaken for confirmation of a replacement suspension.
-		return turnResultsConsumptionMarked, nil
-	}
-	matched, err := marker.MarkTurnResultsConsumedIfMatch(
-		markCtx, sessionID, turnID, episodeID, record.ParkedAt, record.Epoch,
-	)
-	if err != nil {
-		return turnResultsConsumptionFailed, fmt.Errorf("mark turn results consumed (%s/%s): %w", sessionID, turnID, err)
-	}
-	if !matched {
-		return turnResultsConsumptionStale, nil
-	}
-	return turnResultsConsumptionMarked, nil
-}
 
 func synthesisWaitResult(output interface{}) (*toolbroker.AgentWaitResult, bool) {
 	switch value := output.(type) {
@@ -9581,13 +9436,12 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 		case subagentbatch.TurnStatusDone:
 			loop.emitParkedTurnSettled(sessionID, record)
 		case subagentbatch.TurnStatusParked:
-			// An unconsumed result-bearing segment spends one bounded retry and
-			// leaves the row parked for another resume. A stale snapshot or the
-			// retry ceiling stays silent; only a spent retry is projected.
+			// An unread result segment stays parked. Automatic resume attempts
+			// are charged on delivery, never merely because a user run ended.
 			//
-			// Delivery-accounted stores spend the budget at injection time, so a
-			// run end reports RetryExhausted instead of RetryBumped. Both are the
-			// same visible edge: "this parked turn still holds unread results".
+			// Delivery-accounted stores report RetryExhausted at the ceiling;
+			// RetryBumped remains only for legacy stores. Both project that
+			// this parked turn still holds unread results.
 			if completion.RetryBumped || completion.RetryExhausted {
 				loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
 			}

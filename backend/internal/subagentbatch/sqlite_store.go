@@ -34,6 +34,7 @@ type sqliteBatchStore struct {
 
 var _ BatchStore = (*sqliteBatchStore)(nil)
 var _ TurnResultsConsumptionCASStore = (*sqliteBatchStore)(nil)
+var _ TaskCancellationStore = (*sqliteBatchStore)(nil)
 
 var batchMigrations = []migrate.Migration{
 	{
@@ -377,6 +378,46 @@ CREATE INDEX IF NOT EXISTS idx_turn_suspensions_status_attempt
 ALTER TABLE subagent_batches ADD COLUMN parent_episode_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_subagent_batches_episode
 	ON subagent_batches(parent_session_id, parent_episode_id);
+`,
+	},
+	{
+		Version: 15,
+		Name:    "turn_resume_durable_receipts",
+		UpSQL: `
+CREATE TABLE turn_resume_delivery_receipts (
+	session_id TEXT NOT NULL,
+	turn_id TEXT NOT NULL,
+	episode_id TEXT NOT NULL,
+	parked_at TEXT NOT NULL,
+	epoch INTEGER NOT NULL,
+	accepted_at TEXT NOT NULL,
+	PRIMARY KEY (session_id, turn_id, episode_id, parked_at, epoch)
+);
+CREATE TABLE turn_resume_legacy_repair_receipts (
+	session_id TEXT NOT NULL,
+	turn_id TEXT NOT NULL,
+	episode_id TEXT NOT NULL,
+	parked_at TEXT NOT NULL,
+	observed_epoch INTEGER NOT NULL,
+	observed_version INTEGER NOT NULL,
+	repaired_at TEXT NOT NULL,
+	PRIMARY KEY (session_id, turn_id, episode_id, parked_at)
+);
+`,
+	},
+	{
+		Version: 16,
+		Name:    "subagent_task_cancellation_requests",
+		UpSQL: `
+CREATE TABLE subagent_task_cancellation_requests (
+	batch_id TEXT NOT NULL,
+	task_id TEXT NOT NULL,
+	reason TEXT NOT NULL DEFAULT '',
+	requested_at TEXT NOT NULL,
+	PRIMARY KEY (batch_id, task_id)
+);
+CREATE INDEX idx_subagent_task_cancel_requests_batch
+	ON subagent_task_cancellation_requests(batch_id, requested_at);
 `,
 	},
 }
@@ -832,6 +873,9 @@ func (s *sqliteBatchStore) PruneTerminalBatches(ctx context.Context, olderThan t
 	defer func() { _ = tx.Rollback() }()
 	var deleted int64
 	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM subagent_task_cancellation_requests WHERE batch_id = ?`, id); err != nil {
+			return deleted, fmt.Errorf("subagentbatch: prune task cancellation requests %s: %w", id, err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM subagent_tasks WHERE batch_id = ?`, id); err != nil {
 			return deleted, fmt.Errorf("subagentbatch: prune batch tasks %s: %w", id, err)
 		}

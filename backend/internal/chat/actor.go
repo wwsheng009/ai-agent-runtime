@@ -794,6 +794,15 @@ func (a *SessionActor) SubmitPromptAsync(ctx context.Context, prompt string, run
 // returned channel reports the eventual model-run result; a nil method error is
 // only a durable prompt-delivery receipt, never a turn-finalization signal.
 func (a *SessionActor) SubmitPromptAsyncWithReceipt(ctx context.Context, prompt string, runMeta *team.RunMeta, opts ...SubmitPromptOption) (<-chan SubmitResult, error) {
+	return a.SubmitBackgroundPromptWithReceipt(ctx, ctx, prompt, runMeta, opts...)
+}
+
+// SubmitBackgroundPromptWithReceipt separates a short delivery attempt from the
+// execution it hands to the actor. Admission still uses ctx, including durable
+// history/state writes. After acceptance only runCtx, actor Interrupt/Stop and
+// the run's own limits can cancel execution. The host owns runCtx's cleanup
+// until the returned result channel completes, even on post-acceptance errors.
+func (a *SessionActor) SubmitBackgroundPromptWithReceipt(ctx, runCtx context.Context, prompt string, runMeta *team.RunMeta, opts ...SubmitPromptOption) (<-chan SubmitResult, error) {
 	if a == nil {
 		return nil, fmt.Errorf("session actor is nil")
 	}
@@ -812,6 +821,7 @@ func (a *SessionActor) SubmitPromptAsyncWithReceipt(ctx context.Context, prompt 
 	}
 	cmd := SubmitPrompt{
 		Ctx:                ctx,
+		RunCtx:             runCtx,
 		Prompt:             prompt,
 		ImagePaths:         opt.ImagePaths,
 		ImageArtifactDir:   opt.ImageArtifactDir,
@@ -1590,6 +1600,11 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		acceptanceErr = err
+		reply <- SubmitResult{Err: err}
+		return
+	}
 	prompt := strings.TrimSpace(cmd.Prompt)
 	if prompt == "" {
 		acceptanceErr = fmt.Errorf("prompt is empty")
@@ -1718,6 +1733,12 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 			systemMessages: cmd.TurnSystemMessages,
 			pinnedTools:    cmd.TurnPinnedTools,
 		}
+	}
+	// History and runtime state have now accepted the prompt. A background
+	// delivery context can be disposed as soon as its receipt is returned;
+	// execution belongs to the host/actor from this point onward.
+	if cmd.RunCtx != nil {
+		runCtx = withSessionRunControl(cmd.RunCtx, run)
 	}
 	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendedPrompt, run)
 }
@@ -2178,7 +2199,8 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	interruptedState := a.stateWithoutToolSurfaces()
 	run := a.interruptActiveSessionRunForTurn(targetTurnID)
 	// EC-E7 / EC-C5：用户 ESC / interrupt 到达时，挂起 turn（§6.12）必须被放弃：
-	// 级联取消账本 + 清挂起记录。只取消 run 不够 —— 挂起态本身没有 run，记录会
+	// 持久化级联取消请求 + 清挂起记录。活跃 batch 仍由 owner 在 unwind 后结算。
+	// 只取消 run 不够 —— 挂起态本身没有 run，记录会
 	// 跨中断存活，下一次提交继续复用旧 turn_id（EC-E1"turn 永不结束"）。
 	// 清理有界（不阻塞中断返回）：预算内没跑完的级联留在 durable 记录上，
 	// 下一次 ESC / 收尾重试（幂等），事件里以 abandon_error 可见。
@@ -2218,9 +2240,9 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 		payload["abandon_attempted_turn_id"] = attempted
 	}
 	if abandonResult != nil {
-		if len(abandonResult.CanceledBatchIDs) > 0 {
-			payload["abandoned_batch_ids"] = abandonResult.CanceledBatchIDs
-			outcome.AbandonedBatchIDs = append([]string(nil), abandonResult.CanceledBatchIDs...)
+		if len(abandonResult.CancellationRequestedBatchIDs) > 0 {
+			payload["abandoned_batch_ids"] = abandonResult.CancellationRequestedBatchIDs
+			outcome.AbandonedBatchIDs = append([]string(nil), abandonResult.CancellationRequestedBatchIDs...)
 		}
 		if len(abandonResult.CanceledAgentSessionIDs) > 0 {
 			payload["abandoned_agent_session_ids"] = abandonResult.CanceledAgentSessionIDs

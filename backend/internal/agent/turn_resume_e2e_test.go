@@ -51,7 +51,9 @@ func TestTurnResumeE2E(t *testing.T) {
 	markParkedResultsConsumedForTest(t, store, "sess-1", "turn-e2e")
 	loop.settleParkedTurnOnRunEnd(ctx, "sess-1", "turn-e2e")
 
-	done, ok, err := store.GetTurnSuspension(ctx, "sess-1", "turn-e2e")
+	// Done rows leave the "still parked" read and stay reachable for audit
+	// through the unfiltered TurnStateStore read.
+	done, ok, err := store.(subagentbatch.TurnStateStore).GetTurn(ctx, "sess-1", "turn-e2e")
 	require.NoError(t, err)
 	require.True(t, ok, "run-end must preserve the completed row for audit")
 	require.Equal(t, subagentbatch.TurnStatusDone, done.Status)

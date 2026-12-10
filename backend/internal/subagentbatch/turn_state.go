@@ -231,11 +231,18 @@ type TurnCompletion struct {
 	Epoch           int
 	Attempt         int
 	RetryBumped     bool
+	// RetryExhausted reports that the automatic-resume budget is spent and the
+	// turn stays parked until an explicit repair. It is the only signal that
+	// survives delivery-time attempt accounting, where RetryBumped is false for
+	// every run end.
+	RetryExhausted bool
 }
 
 // GetTurn loads the aggregate row by identity.
 func (s *sqliteBatchStore) GetTurn(ctx context.Context, sessionID, turnID string) (*TurnSuspension, bool, error) {
-	return s.GetTurnSuspension(ctx, sessionID, turnID)
+	// History/audit read: done rows are part of the answer here, which is why
+	// this path bypasses the "still parked" filter of GetTurnSuspension.
+	return s.getTurnRow(ctx, sessionID, turnID)
 }
 
 // ListParkedTurns returns up to limit rows whose status is parked.
@@ -291,6 +298,11 @@ LIMIT ?`, string(TurnStatusDelivering), formatBatchTime(now), limit)
 }
 
 // TryLeaseTurn is the one-CAS parked -> delivering transition.
+//
+// It deliberately does not spend the automatic-resume budget: a lease proves
+// only that one delivery attempt started, and an injection that fails or whose
+// process dies is not a resume the parent ever saw. RecordTurnResumeDelivery is
+// the single accounting point, charged once the parent actor accepted it.
 func (s *sqliteBatchStore) TryLeaseTurn(
 	ctx context.Context,
 	sessionID, turnID, owner string,
@@ -309,7 +321,7 @@ func (s *sqliteBatchStore) TryLeaseTurn(
 	}
 	result, err := db.ExecContext(ctx, `
 UPDATE turn_suspensions
-SET status = ?, lease_owner = ?, lease_until = ?, attempt = attempt + 1,
+SET status = ?, lease_owner = ?, lease_until = ?,
 	version = version + 1, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND version = ? AND status = ?
   AND (lease_until IS NULL OR julianday(lease_until) < julianday(?))`,
@@ -439,7 +451,10 @@ WHERE session_id = ? AND turn_id = ? AND epoch = ? AND status IN (?, ?, ?)`, epo
 	if affected != 1 {
 		return completion, nil
 	}
-	record, found, err := s.GetTurnSuspension(ctx, sessionID, turnID)
+	// Re-read through the unfiltered accessor: a done row is exactly the
+	// outcome this transition just wrote, so the "still parked" filter would
+	// erase it from the returned completion.
+	record, found, err := s.getTurnRow(ctx, sessionID, turnID)
 	if err != nil {
 		return completion, err
 	}

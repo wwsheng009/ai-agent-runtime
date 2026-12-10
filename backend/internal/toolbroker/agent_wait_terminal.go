@@ -3,8 +3,19 @@ package toolbroker
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// MaterializedResultCohort returns a copy of the canonical cohort proven by
+// terminal result loading. It is deliberately absent from JSON: receiving a
+// lifecycle packet (or decoding one supplied by another tool) is not evidence.
+func (r *AgentWaitResult) MaterializedResultCohort() []string {
+	if r == nil {
+		return nil
+	}
+	return append([]string(nil), r.materializedCohort...)
+}
 
 // BuildTerminalAgentWaitResult performs one read of the entire parked cohort.
 // An all-terminal ledger means "do not wait", not "omit the results": returning
@@ -21,6 +32,9 @@ func BuildTerminalAgentWaitResult(
 	baseline []string,
 	load func(context.Context, AgentWaitObligation) ([]AgentStatusResult, error),
 ) (*AgentWaitResult, error) {
+	// Capture before any result reader runs. Shared wait flows also fence the
+	// ledger projection with this snapshot; direct callers capture here.
+	settlement := agentWaitSettlementForResult(ctx)
 	startedAt := time.Now()
 	result := &AgentWaitResult{}
 	if observed != nil {
@@ -33,13 +47,18 @@ func BuildTerminalAgentWaitResult(
 	result.ReadyIDs, result.PendingIDs = nil, nil
 	result.MatchedID, result.MatchedSessionID = "", ""
 	result.Synthesis = nil
+	result.materializedCohort = nil
+	result.receipt = nil
 	result.ExecutionContinues = false
 	seen := make(map[string]bool)
+	complete := len(obligations) > 0
+	cohort := make([]string, 0, len(obligations))
 	for _, obligation := range obligations {
 		if !obligation.Terminal {
 			return nil, fmt.Errorf("terminal wait requires a terminal ledger: %s", obligation.ObligationID)
 		}
 		if obligation.SubjectKind != "batch" && obligation.SubjectKind != "agent_session" {
+			complete = false
 			continue
 		}
 		if load == nil {
@@ -49,6 +68,10 @@ func BuildTerminalAgentWaitResult(
 		if err != nil {
 			return nil, err
 		}
+		if len(agents) == 0 {
+			complete = false
+		}
+		cohort = append(cohort, obligation.ObligationID)
 		for _, item := range agents {
 			id := firstNonEmptySynthesisValue(item.SessionID, item.ID)
 			// Unstarted tasks can share a task id across different batches.
@@ -60,6 +83,10 @@ func BuildTerminalAgentWaitResult(
 			seen[key] = true
 			result.Agents = append(result.Agents, item)
 			status := firstNonEmptySynthesisValue(item.CurrentTaskStatus, item.Status)
+			if !item.Exists || synthesisStatusClass(status) == "pending" ||
+				(strings.TrimSpace(item.Output) == "" && strings.TrimSpace(item.Error) == "") {
+				complete = false
+			}
 			if item.Exists && synthesisStatusClass(status) != "pending" {
 				result.ReadyCount++
 				result.ReadyIDs = append(result.ReadyIDs, id)
@@ -81,6 +108,10 @@ func BuildTerminalAgentWaitResult(
 		startedAt = time.Time{}
 	}
 	result = ApplyAgentWaitLedger(FinalizeAgentWaitResult(result, startedAt), obligations, baseline)
+	if complete && result.ChildrenSettled {
+		result.materializedCohort = cohort
+		sealAgentWaitReceipt(result, settlement)
+	}
 	if result.PendingCount > 0 {
 		result.NextAction = "inspect: terminal ledger has unavailable or non-terminal child results; inspect subagent_status / subagent_inspect_task before finalizing"
 		if result.Synthesis != nil {

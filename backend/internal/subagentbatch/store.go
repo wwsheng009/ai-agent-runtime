@@ -117,6 +117,64 @@ type TurnResultsConsumptionCASStore interface {
 	) (matched bool, err error)
 }
 
+// TaskCancellationStore records cancellation requests independently from task
+// completion. A request is durable intent; only the owning worker may settle
+// the task after its execution context has unwound.
+type TaskCancellationStore interface {
+	RequestTaskCancellation(ctx context.Context, batchID, taskID, reason string) error
+	ListTaskCancellationRequests(ctx context.Context, batchID string) ([]TaskCancellationRequest, error)
+}
+
+// TaskCancellationRequest is a durable request for one task. It does not imply
+// that the task has stopped or that its terminal result has been persisted.
+type TaskCancellationRequest struct {
+	BatchID     string
+	TaskID      string
+	Reason      string
+	RequestedAt time.Time
+}
+
+// TurnStallRecoveryStore is the durable recovery capability for a parked turn
+// whose resume was proven started (status=running) but whose parent run never
+// finished. Such a row has no lease, so neither the expired-lease recovery
+// (delivering only) nor the parked sweep can visit it: without this transition
+// the turn is stranded and the session renders "Waiting for subagents" forever.
+type TurnStallRecoveryStore interface {
+	// ListStalledRunningTurns returns up to limit running rows whose resume
+	// started before the cutoff.
+	ListStalledRunningTurns(ctx context.Context, before time.Time, limit int) ([]*TurnSuspension, error)
+	// ReopenRunningTurn moves one running row back to parked (version+1,
+	// epoch+1, cleared resume marker) so the resume path may lease it again.
+	ReopenRunningTurn(ctx context.Context, sessionID, turnID string, expectedVersion int64, now time.Time) (bool, error)
+}
+
+// TurnAttemptResetStore is an explicit operator repair. Automatic recovery must
+// use TurnLegacyRepairStore instead: a process-start cutoff is not durable.
+type TurnAttemptResetStore interface {
+	ResetTurnAttempt(ctx context.Context, sessionID, turnID string, expectedEpoch int64, minAttempt int, now time.Time) (bool, error)
+}
+
+// TurnLegacyRepairStore resets an exact version/epoch-fenced legacy exhausted
+// snapshot and writes its one-shot repair receipt in the same transaction.
+// A named episode cannot buy another reset by changing epoch/park time, clearing
+// its row, or restarting. An anonymous legacy row is keyed by its park time.
+// Automatic callers must never fall back to the independent operator reset.
+type TurnLegacyRepairStore interface {
+	RepairLegacyTurnAttempt(ctx context.Context, expected *TurnSuspension, minAttempt int, now time.Time) (bool, error)
+}
+
+// TurnResumeDeliveryStore spends the automatic-resume budget at the only
+// moment a delivery is proven: after the settlement resume was injected into
+// the parent actor. Charging the budget at every parent run end instead let a
+// user turn that merely ended while a child result was unread consume the
+// retries of a resume that never happened, which stranded the parked turn on
+// the ceiling with no delivery in its history.
+type TurnResumeDeliveryStore interface {
+	// RecordTurnResumeDelivery atomically inserts the captured segment's durable
+	// receipt and charges once. Duplicate, stale, consumed or exhausted => false.
+	RecordTurnResumeDelivery(ctx context.Context, expected *TurnSuspension, maxAttempts int, now time.Time) (bool, error)
+}
+
 // TurnSuspensionCASStore is the optional identity-fenced removal capability
 // for parked turns. It is intentionally separate from BatchStore so custom
 // stores can remain source-compatible while durable stores prevent an old

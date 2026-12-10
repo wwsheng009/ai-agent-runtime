@@ -304,6 +304,7 @@ func buildKnownEventTypes() map[string]bool {
 		"turn.suspended",                            // events.EventTurnSuspended（agent/loop.go parkBackgroundTurn）
 		"turn.resumed",                              // events.EventTurnResumed（supervision/wake_consumer.go → 宿主总线）
 		"turn.results_unconsumed",                   // events.EventTurnResultsUnconsumed（agent/loop.go run-end retry ceiling）
+		"turn.results_receipt_missed",               // events.EventTurnResultsReceiptMissed（宿主结果消费回执失配诊断）
 		"parent.finalization.stable_sequence_retry", // chat.EventParentTurnFinalizationSequenceRetry
 	)
 

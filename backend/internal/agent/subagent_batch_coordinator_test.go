@@ -330,8 +330,8 @@ func TestStartBackgroundCancel(t *testing.T) {
 		t.Errorf("task records = %+v, want one canceled task", recs)
 	}
 
-	// L3: a canceled batch must still persist its final ResultSummary even
-	// though Cancel() made the batch terminal before finalize ran.
+	// L3: cancellation intent becomes terminal only after worker settlement,
+	// including the final ResultSummary and durable task counts.
 	if len(term.ResultSummary) == 0 {
 		t.Errorf("canceled batch did not persist a result summary")
 	} else {

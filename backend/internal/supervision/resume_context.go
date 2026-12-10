@@ -200,6 +200,12 @@ type ResumeContext struct {
 	AgentSessionResults []AgentSessionResumeResult `json:"agent_session_results,omitempty"`
 
 	budget ResumeBudget
+	// detailTruncated marks that the bounded failure/artifact lists were cut.
+	// It is deliberately NOT Truncated: Truncated means the ledger itself is
+	// incomplete and blocks the results-consumption receipt, while a long
+	// detail list is only a display bound (a 36-task batch must still be able
+	// to close its settlement gate).
+	detailTruncated bool
 }
 
 // HasAgentSessionObligations reports whether this resume owns a lightweight
@@ -716,7 +722,7 @@ func formatResumeText(rc *ResumeContext, budget ResumeBudget) string {
 			b.WriteString("\n")
 		}
 	}
-	if rc.Truncated {
+	if rc.Truncated || rc.detailTruncated {
 		b.WriteString("\n（条目较多，上面只列了最近的一部分；完整结果用 subagent_inspect_task 查看。）\n")
 	}
 	if rc.SourceError != "" {

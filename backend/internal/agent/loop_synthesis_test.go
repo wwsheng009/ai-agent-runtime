@@ -62,7 +62,7 @@ func TestObserveChildWaitResultsRecordsDeliveryWithoutFinalization(t *testing.T)
 	loop.observeChildWaitResults(context.Background(), "trace-1", "session-1", []toolExecutionResult{{
 		Call:   runtimetypes.ToolCall{Name: toolbroker.ToolSubagentWait},
 		Output: &wait,
-	}})
+	}}, nil)
 
 	require.True(t, wait.ChildrenSettled)
 	require.False(t, wait.FinalizationRequired)
@@ -92,27 +92,14 @@ func TestObserveChildWaitResultsMarksDurableResultsConsumed(t *testing.T) {
 	ag.SetSubagentBatchCoordinator(NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store}))
 	loop := &ReActLoop{agent: ag, turnID: "turn-synthesis", episodeID: "ep-synthesis"}
 
-	wait := toolbroker.AgentWaitResult{
-		Agents: []toolbroker.AgentStatusResult{{
-			ID:                "child-a",
-			SessionID:         "sess-a",
-			CurrentTaskID:     "A",
-			CurrentTaskStatus: "succeeded",
-		}},
-		PendingCount: 0,
-		Obligations: []toolbroker.AgentWaitObligation{{
+	result := nativeChildWaitResult(t, loop, "session-synthesis",
+		[]toolbroker.AgentWaitObligation{{
 			ObligationID: "batch-synthesis",
 			SubjectKind:  "batch",
 			SubjectID:    "batch-synthesis",
 			Terminal:     true,
-		}},
-	}
-	toolbroker.AttachSynthesisPacket(&wait)
-
-	loop.observeChildWaitResults(ctx, "trace-1", "session-synthesis", []toolExecutionResult{{
-		Call:   runtimetypes.ToolCall{Name: toolbroker.ToolSubagentWait},
-		Output: &wait,
-	}})
+		}}, "succeeded")
+	persistChildWaitResult(t, loop, "session-synthesis", result)
 
 	record, ok, err := store.GetTurnSuspension(ctx, "session-synthesis", "turn-synthesis")
 	require.NoError(t, err)
@@ -146,27 +133,16 @@ func TestObserveChildWaitResultsMarkerFailureDoesNotReportConsumption(t *testing
 	bus.Subscribe("tool_loop.child_results_consumption_failed", func(event events.Event) { failed = event })
 	ag.SetEventBus(bus)
 
-	wait := toolbroker.AgentWaitResult{
-		PendingCount: 0,
-		Agents: []toolbroker.AgentStatusResult{{
-			ID:                "child-a",
-			CurrentTaskID:     "task-marker-failure",
-			CurrentTaskStatus: "failed",
-			Output:            "child failed",
-		}},
-		Obligations: []toolbroker.AgentWaitObligation{{
+	result := nativeChildWaitResult(t, loop, "session-marker-failure",
+		[]toolbroker.AgentWaitObligation{{
 			ObligationID: "batch-marker-failure",
 			SubjectKind:  "batch",
 			SubjectID:    "batch-marker-failure",
 			Terminal:     true,
-		}},
-	}
-	toolbroker.AttachSynthesisPacket(&wait)
-	err = loop.observeChildWaitResults(ctx, "trace-failure", "session-marker-failure", []toolExecutionResult{{
-		Call:   runtimetypes.ToolCall{Name: toolbroker.ToolSubagentWait},
-		Output: &wait,
-	}})
-	require.ErrorContains(t, err, "marker write failed")
+		}}, "failed")
+	// Persisting history succeeds even when its post-commit consumption marker
+	// fails. The durable gate stays closed and the failure remains observable.
+	persistChildWaitResult(t, loop, "session-marker-failure", result)
 	require.Equal(t, "failed", received.Payload["results_consumption_status"])
 	require.Equal(t, false, received.Payload["results_consumed"])
 	require.Equal(t, "failed", failed.Payload["results_consumption_status"])
@@ -189,7 +165,7 @@ func TestMarkTurnResultsConsumedReportsMissingDurableCapability(t *testing.T) {
 	ag.SetSubagentBatchCoordinator(NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store}))
 	loop := &ReActLoop{agent: ag, turnID: "turn-marker-unavailable"}
 
-	status, err := loop.markTurnResultsConsumed(context.Background(), "session-marker-unavailable")
+	status, err := loop.markTurnResultsConsumed(context.Background(), "session-marker-unavailable", nil)
 	require.Equal(t, turnResultsConsumptionUnavailable, status)
 	require.ErrorContains(t, err, "does not support")
 }
@@ -251,7 +227,7 @@ func TestObserveChildWaitResultsIgnoresPending(t *testing.T) {
 	loop.observeChildWaitResults(context.Background(), "trace-1", "session-1", []toolExecutionResult{{
 		Call:   runtimetypes.ToolCall{Name: toolbroker.ToolSubagentWait},
 		Output: string(encoded),
-	}})
+	}}, nil)
 
 	require.False(t, received)
 	require.False(t, wait.ChildrenSettled)
