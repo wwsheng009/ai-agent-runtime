@@ -271,3 +271,67 @@ func TestForegroundSummaryFreezesAgainAfterInternalRunCompletes(t *testing.T) {
 		t.Fatal("foreground turn after an internal run must still freeze its own Worked for summary")
 	}
 }
+
+func TestInternalRunSummaryRequiresCurrentFinalizedRun(t *testing.T) {
+	t.Run("finalized_success", func(t *testing.T) {
+		coord := newTestChatInteractionCoordinator(t, &ChatSession{})
+		coord.StartWaiting()
+		seq := coord.ResetRunStateKind(chatRunKindInternal)
+		coord.SetAgentStage(chatAgentStagePlanning)
+		coord.FinishInternalRun(seq, 7*time.Second, chatAgentStageIdle, true)
+		coord.CompleteWaiting() // delayed foreground teardown must not clear it
+
+		coord.mu.Lock()
+		completed := coord.dynamicStatusCompleted
+		elapsed := coord.dynamicStatusCompletedElapsed
+		coord.mu.Unlock()
+		if !completed || elapsed != 7*time.Second {
+			t.Fatalf("finalized internal run summary=(%t, %s), want (true, 7s)", completed, elapsed)
+		}
+		if state := coord.currentSurfaceStateForTest(); state != "Ready" {
+			t.Fatalf("finalized internal run state=%q, want Ready", state)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		stage     chatAgentStage
+		finalized bool
+	}{
+		{name: "parked", stage: chatAgentStageIdle},
+		{name: "canceled", stage: chatAgentStageIdle},
+		{name: "failed", stage: chatAgentStageFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coord := newTestChatInteractionCoordinator(t, &ChatSession{})
+			seq := coord.ResetRunStateKind(chatRunKindInternal)
+			coord.SetAgentStage(chatAgentStagePlanning)
+			coord.FinishInternalRun(seq, 7*time.Second, tc.stage, tc.finalized)
+
+			coord.mu.Lock()
+			completed := coord.dynamicStatusCompleted
+			coord.mu.Unlock()
+			if completed {
+				t.Fatalf("%s episode must not publish a Worked for summary", tc.name)
+			}
+		})
+	}
+
+	t.Run("stale_run_sequence", func(t *testing.T) {
+		coord := newTestChatInteractionCoordinator(t, &ChatSession{})
+		staleSeq := coord.ResetRunStateKind(chatRunKindInternal)
+		currentSeq := coord.ResetRunStateKind(chatRunKindInternal)
+		coord.SetAgentStage(chatAgentStagePlanning)
+		coord.FinishInternalRun(staleSeq, 7*time.Second, chatAgentStageIdle, true)
+
+		coord.mu.Lock()
+		completed := coord.dynamicStatusCompleted
+		coord.mu.Unlock()
+		if completed {
+			t.Fatalf("stale run sequence %d must not complete current sequence %d", staleSeq, currentSeq)
+		}
+		if state := coord.currentSurfaceStateForTest(); state == "Idle" {
+			t.Fatalf("stale run completion changed current status to %q", state)
+		}
+	})
+}

@@ -177,6 +177,15 @@ type chatRuntimeEventBridge struct {
 	runStarted                      bool
 	runActive                       bool
 	runEpoch                        uint64
+	// Internal run completion state is protected by renderMu. Its composer
+	// sequence fences EndRun and late terminal events against a newer run.
+	// 不经过前台 CompleteWaiting；只有其 session_end 明确标记 turn_phase=
+	// finalized 且成功时，EndRun 才能发布 "Worked for"。
+	runKind                    chatRunKind
+	internalRunFinalizedTurnID string
+	internalRunStatusSeq       uint64
+	internalRunStartedAt       time.Time
+	internalRunElapsed         time.Duration
 	// runState 是 run 生命周期的显式投影（见 chatRunState）：runEpoch==0 既表示
 	// "本会话尚未开启任何 run"，又被围栏当作"无效"哨兵，late-drop 归因必须区分
 	// 二者。用原子存储，使 recordLateRuntimeDrop 等热路径无需取 renderMu
@@ -1366,6 +1375,12 @@ func (b *chatRuntimeEventBridge) BeginRunKind(kind chatRunKind) {
 	b.runStarted = true
 	b.runActive = true
 	b.runEpoch++
+	runEpoch := b.runEpoch
+	b.runKind = kind
+	b.internalRunFinalizedTurnID = ""
+	b.internalRunStatusSeq = 0
+	b.internalRunStartedAt = time.Now()
+	b.internalRunElapsed = 0
 	b.setRunState(chatRunStateRunning)
 	b.activeTurnID = ""
 	b.lastClosedTurnID = ""
@@ -1414,7 +1429,12 @@ func (b *chatRuntimeEventBridge) BeginRunKind(kind chatRunKind) {
 	b.toolSummaryLogged = false
 	b.logMu.Unlock()
 	if b.session != nil && b.session.Interaction != nil {
-		b.session.Interaction.ResetRunStateKind(kind)
+		seq := b.session.Interaction.ResetRunStateKind(kind)
+		b.renderMu.Lock()
+		if b.runEpoch == runEpoch {
+			b.internalRunStatusSeq = seq
+		}
+		b.renderMu.Unlock()
 		b.session.Interaction.SetAgentStage(chatAgentStagePlanning)
 	}
 	if b.session != nil && b.session.TitleNotifier != nil {
@@ -1465,6 +1485,9 @@ func (b *chatRuntimeEventBridge) EndRun() {
 	if b == nil {
 		return
 	}
+	b.renderMu.Lock()
+	endingEpoch := b.runEpoch
+	b.renderMu.Unlock()
 	b.flushBacklogBounded(chatStreamFlushBudget)
 	// Events that overflowed the bounded queue are delivered by the backlog
 	// worker. Give it a bounded window to reach the queue before the drain
@@ -1506,10 +1529,21 @@ func (b *chatRuntimeEventBridge) EndRun() {
 	// open for ambient background events (for example async team orchestration)
 	// until the next BeginRun advances it.
 	b.renderMu.Lock()
+	if b.runEpoch != endingEpoch {
+		b.renderMu.Unlock()
+		return
+	}
 	turnID := b.activeTurnID
 	if turnID == "" {
 		turnID = b.executorTurnID
 	}
+	runKind := b.runKind
+	internalRunFinalizedTurnID := b.internalRunFinalizedTurnID
+	internalRunStatusSeq := b.internalRunStatusSeq
+	if !b.internalRunStartedAt.IsZero() && b.runActive {
+		b.internalRunElapsed = time.Since(b.internalRunStartedAt)
+	}
+	internalRunElapsed := b.internalRunElapsed
 	if b.activeTurnID != "" {
 		b.retireTurnLocked(b.activeTurnID)
 	}
@@ -1541,7 +1575,16 @@ func (b *chatRuntimeEventBridge) EndRun() {
 		} else if b.RunError() != nil {
 			stage = chatAgentStageFailed
 		}
-		b.session.Interaction.SetAgentStage(stage)
+		if runKind == chatRunKindInternal {
+			// A consumed receipt or a successful episode is not enough: only
+			// the actor's durable logical-turn finalization edge may publish the
+			// completion summary. Parked, canceled and failed episodes stay
+			// without "Worked for".
+			finalized := turnID != "" && internalRunFinalizedTurnID == turnID
+			b.session.Interaction.FinishInternalRun(internalRunStatusSeq, internalRunElapsed, stage, finalized)
+		} else {
+			b.session.Interaction.SetAgentStage(stage)
+		}
 	}
 	flushChatSessionLog(b.session)
 	b.writePromptIfIdle()
@@ -6554,6 +6597,9 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 	if b.shouldSuppressLatePrimaryRunEvent(event) {
 		return
 	}
+	// Observe only accepted events. This defer runs before closing-tail cleanup
+	// and may complete an internal run whose EndRun beat the terminal event.
+	defer b.observeInternalRunFinalization(event)
 	// 编码必须在 ownership/suppression 校验之后：数据面只接收旧 UI 真正
 	// 会渲染的事件，保证 Scene 与可见输出一致、事件日志重放等价。
 	// 工具调用时长（duration_ms）由 enrichTimelineEvent 在编码之后才计算
@@ -6955,6 +7001,11 @@ func (b *chatRuntimeEventBridge) adoptPrimaryRunTurnLocked(turnID string) {
 	b.runStarted = true
 	b.runActive = true
 	b.runEpoch++
+	// Event-adopted runs do not own the explicit wake submitter's completion
+	// token. Never inherit a prior internal run's finalization evidence.
+	b.runKind = chatRunKindForeground
+	b.internalRunFinalizedTurnID = ""
+	b.internalRunStatusSeq = 0
 	b.setRunState(chatRunStateRunning)
 	b.activeTurnID = turnID
 	b.adoptedTurnID = turnID
@@ -7074,15 +7125,45 @@ func (b *chatRuntimeEventBridge) maybeAdoptResumedPrimaryTurn(event runtimeevent
 			break
 		}
 	}
-	b.runStarted = true
-	b.runActive = true
-	b.runEpoch++
-	b.setRunState(chatRunStateRunning)
-	b.activeTurnID = turnID
-	b.lastClosedTurnID = ""
-	b.adoptedTurnID = turnID
-	b.adoptedRunEpoch = b.runEpoch
+	b.adoptPrimaryRunTurnLocked(turnID)
 	b.resumeTurnID = ""
+}
+
+func (b *chatRuntimeEventBridge) observeInternalRunFinalization(event runtimeevents.Event) {
+	if b == nil ||
+		event.Type != runtimechat.EventSessionEnd ||
+		!b.isPrimarySessionEvent(event) ||
+		!payloadBoolValue(event.Payload, "success") ||
+		!strings.EqualFold(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"])), "finalized") {
+		return
+	}
+	turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
+	if turnID == "" {
+		return
+	}
+	b.renderMu.Lock()
+	if b.runKind != chatRunKindInternal {
+		b.renderMu.Unlock()
+		return
+	}
+	if b.runActive {
+		if b.activeTurnID != turnID {
+			b.renderMu.Unlock()
+			return
+		}
+	} else if b.lastClosedTurnID != turnID {
+		// EndRun may have closed the epoch while a terminal event was still in
+		// the ordered queue. Accept only the matching closing tail.
+		b.renderMu.Unlock()
+		return
+	}
+	b.internalRunFinalizedTurnID = turnID
+	closed := !b.runActive
+	seq, elapsed := b.internalRunStatusSeq, b.internalRunElapsed
+	b.renderMu.Unlock()
+	if closed && b.RunError() == nil && !b.session.IsInterrupted() && b.session.Interaction != nil {
+		b.session.Interaction.FinishInternalRun(seq, elapsed, chatAgentStageIdle, true)
+	}
 }
 
 // shouldEndAdoptedRun reports whether event is the session_end of the

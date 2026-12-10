@@ -307,6 +307,9 @@ type chatInteractionCoordinator struct {
 	// 继续输出）。归属判定见 finishWaiting / ResetRunStateKind。
 	internalRunSeq        uint64
 	waitingInternalRunSeq uint64
+	// runStatusSeq fences internal completion against a newer foreground or
+	// background run taking ownership of the composer.
+	runStatusSeq uint64
 	// webStatusLane 把 aicli.chat.dynamic_status 的 EventBus 发布移出 c.mu
 	// 临界区（reducer 外发布）：updateSurfaceStatusLocked 只在锁内构建快照并
 	// 非阻塞入队（满时丢最旧帧、保序 latest-wins），专用 goroutine 锁外保序
@@ -2868,6 +2871,7 @@ func (c *chatInteractionCoordinator) StartWaiting() {
 		c.surface.SetPromptInputStateVersioned(formatSessionUserPrompt(c.session), draft.text, rows, cursorRow, cursorCol, draft.sequence)
 	}
 	wasWaiting := c.waitingActive
+	c.runStatusSeq++
 	c.waitingActive = true
 	if !wasWaiting {
 		// P1-2：等待态若在预算内仍未与任何 run 挂钩（actor 协议下 run epoch 恒为
@@ -2897,6 +2901,35 @@ func (c *chatInteractionCoordinator) ClearWaiting() {
 // The next StartWaiting call replaces that summary with live activity.
 func (c *chatInteractionCoordinator) CompleteWaiting() {
 	c.finishWaiting(true)
+}
+
+// FinishInternalRun is the background counterpart of CompleteWaiting. The
+// bridge supplies durable finalization evidence and the elapsed time captured
+// at run end (also valid for a late session_end). A newer run invalidates seq.
+func (c *chatInteractionCoordinator) FinishInternalRun(seq uint64, elapsed time.Duration, stage chatAgentStage, finalized bool) {
+	if c == nil || c.session == nil || c.session.NoInteractive || c.session.JSONOutput {
+		return
+	}
+	c.mu.Lock()
+	if c.shutdown || seq == 0 || seq != c.runStatusSeq {
+		c.mu.Unlock()
+		return
+	}
+	// Any foreground waiter belongs to the episode superseded by this internal
+	// run. Disarm it so its deferred CompleteWaiting cannot clear this summary.
+	c.waitingActive = false
+	c.agentStage = normalizeChatAgentStage(stage)
+	c.agentStageDetail = ""
+	c.dynamicStatusCompleted = finalized && stage == chatAgentStageIdle
+	c.dynamicStatusCompletedElapsed = 0
+	if c.dynamicStatusCompleted {
+		c.dynamicStatusCompletedElapsed = elapsed
+	}
+	session := c.session
+	invalidateChatStatusGitBranchCache(session)
+	c.updateSurfaceStatusLocked(c.currentSurfaceStateLocked())
+	c.mu.Unlock()
+	refreshChatTitleMetadata(session)
 }
 
 func (c *chatInteractionCoordinator) finishWaiting(completed bool) {
@@ -6130,8 +6163,8 @@ func (c *chatInteractionCoordinator) DebugSummary() string {
 // chatRunKind 区分驱动 composer 状态机的 run 归属：前台 run（用户发送、
 // goal 继续）由 sendMessage 的 StartWaiting/CompleteWaiting 协议驱动并发布
 // "Worked for" 完成摘要；内部 run（supervision auto-wake）直接经
-// ActorRegistry 提交，只在 bridge 的 BeginRun/EndRun 生命周期内运行，从不
-// 发布完成摘要。
+// ActorRegistry 提交，由 bridge 的 BeginRun/EndRun 生命周期驱动；只有 actor
+// 确认逻辑 turn 成功 finalized 才发布完成摘要，parked/canceled 不能冒充完成。
 type chatRunKind int
 
 const (
@@ -6147,15 +6180,16 @@ func (c *chatInteractionCoordinator) ResetRunState() {
 // 推进 internalRunSeq（使前台迟到/已过期的 CompleteWaiting 无法再冻结完成
 // 摘要）并丢弃上一轮冻结的完成摘要——内部轮次开始即拥有状态行，绝不能让它
 // 继承 "Worked for …"。
-func (c *chatInteractionCoordinator) ResetRunStateKind(kind chatRunKind) {
+func (c *chatInteractionCoordinator) ResetRunStateKind(kind chatRunKind) uint64 {
 	if c == nil {
-		return
+		return 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.shutdown {
-		return
+		return 0
 	}
+	c.runStatusSeq++
 	if kind == chatRunKindInternal {
 		c.internalRunSeq++
 		c.dynamicStatusCompletedElapsed = 0
@@ -6175,6 +6209,7 @@ func (c *chatInteractionCoordinator) ResetRunStateKind(kind chatRunKind) {
 	c.inputLease = nil
 	c.inputMode = chatInputModeChat
 	c.updateSurfaceStatusLocked(c.currentSurfaceStateLocked())
+	return c.runStatusSeq
 }
 
 // Shutdown 停止所有后续 prompt 重绘和状态栏更新，供最终退出使用。
