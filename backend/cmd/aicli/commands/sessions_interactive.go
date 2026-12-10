@@ -743,6 +743,8 @@ func openSessionsBrowserStore(cfg *config.Config, req sessionsCommandRequest) (*
 			Model:     strings.TrimSpace(req.Model),
 			Workspace: workspace,
 			Limit:     limit,
+			// 与文本/JSON 路径同口径：默认隐藏子 agent 子会话。
+			HideSubagentSessions: !req.IncludeSubagents,
 		},
 	}
 	return store, nil

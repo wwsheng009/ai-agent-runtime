@@ -16,6 +16,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/aiclipaths"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
@@ -29,6 +30,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -56,6 +58,10 @@ type ChatSessionListFilter struct {
 	Workspace string
 	Query     string
 	Limit     int
+	// HideSubagentSessions 由面向用户的会话列表显式开启。子 agent 创建的
+	// 子会话会继承父会话的工作目录，若不过滤，它们会和用户会话混在一起；
+	// 默认关闭以保持内部调用方（导出、清理、对账等）的既有范围不变。
+	HideSubagentSessions bool
 }
 
 func newChatSessionManagerWithRuntimeConfig(dir string, runtimeConfig *runtimecfg.RuntimeConfig, runtimeConfigFile, explicitUserID string) (*runtimechat.SessionManager, string, string, error) {
@@ -2296,6 +2302,10 @@ func matchesChatSessionFilter(session *runtimechat.Session, filter ChatSessionLi
 		return false
 	}
 
+	if filter.HideSubagentSessions && isSubagentRuntimeSession(session) {
+		return false
+	}
+
 	if filter.State != "" && session.State != filter.State {
 		return false
 	}
@@ -2347,6 +2357,29 @@ func matchesChatSessionFilter(session *runtimechat.Session, filter ChatSessionLi
 		}
 	}
 	return false
+}
+
+// isSubagentRuntimeSession 判断会话是否由子 agent 创建。spawn 子会话时宿主
+// 会持久化 agent_parent_session_id；更老的记录可能只有 agent_path/agent_depth
+// 或 root_session_id，因此这里按同一组派生物做兜底，避免把根会话误判为子会话。
+func isSubagentRuntimeSession(session *runtimechat.Session) bool {
+	if session == nil {
+		return false
+	}
+	if agentcontrol.ContextString(session, toolbroker.AgentSessionContextParentSessionID) != "" {
+		return true
+	}
+	if agentcontrol.SessionDepth(session) > 0 {
+		return true
+	}
+	if path := agentcontrol.ContextString(session, toolbroker.AgentSessionContextPath); path != "" {
+		// 根 agent 的稳定路径是 /root（带尾斜杠也只是同一身份）。
+		if normalized := strings.TrimRight(path, "/"); normalized != "" && normalized != "/root" {
+			return true
+		}
+	}
+	rootSessionID := agentcontrol.ContextString(session, toolbroker.AgentSessionContextRootSessionID)
+	return rootSessionID != "" && !strings.EqualFold(rootSessionID, strings.TrimSpace(session.ID))
 }
 
 func sameChatSessionWorkspace(left, right string) bool {

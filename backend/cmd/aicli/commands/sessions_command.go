@@ -45,8 +45,9 @@ const sessionsUnlimitedLimit = 1_000_000
 
 const sessionsCommandLongHelp = `列出 chat 会话（默认仅当前工作目录）。
 
-这是 aicli resume --list-sessions 的独立等价入口：只读会话库并打印列表，
-不启动 provider / actor / 工具面，也不会进入交互式对话。
+这是 aicli resume --list-sessions 的独立入口：只读会话库并打印列表，
+不启动 provider / actor / 工具面，也不会进入交互式对话。子 agent 创建的子会话
+默认隐藏（避免继承父工作目录后混入用户列表），--include-subagents 可显式列出。
 
 交互界面（默认）：
   在 ANSI 交互终端里默认进入可操作的会话浏览器 —— 输入即搜索（ID/标题/目录/
@@ -77,6 +78,7 @@ const sessionsCommandLongHelp = `列出 chat 会话（默认仅当前工作目�
   --state <s>               按状态筛选（active|idle|closed|archived）
   --provider <p>            按 provider 名称筛选
   --model <m>               按模型名称筛选
+  --include-subagents       同时列出子 agent 创建的会话（默认隐藏）
   --limit <n>               最大条数（默认 20；0 = 不限制）
   --interactive             交互界面开关（默认 true；非 TTY 自动降级）
   --plain                   强制文本列表（等价 --interactive=false）
@@ -107,6 +109,7 @@ const sessionsCommandExampleHelp = `  aicli sessions                       # 当
   aicli sessions --query review --limit 50
   aicli sessions --state active --json
   aicli sessions --all --session-dir ./sessions --user alice
+  aicli sessions --all --include-subagents  # 连子 agent 子会话一起列
   aicli sessions --plain                    # 只要文本列表（脚本 / CI）
   aicli sessions --open-terminal session_x  # 在新终端里打开这个会话就退出
   aicli sessions --terminal kitty           # 指定终端后端
@@ -130,6 +133,7 @@ func NewSessionsCommand(getConfig func() *config.Config) *cobra.Command {
 	cmd.Flags().String("state", "", "按会话状态筛选（active|idle|closed|archived）")
 	cmd.Flags().String("provider", "", "按 provider 名称筛选")
 	cmd.Flags().String("model", "", "按模型名称筛选")
+	cmd.Flags().Bool("include-subagents", false, "同时列出子 agent 创建的会话（默认隐藏）")
 	cmd.Flags().Int("limit", sessionsDefaultLimit, "最大条数（0 = 不限制）")
 	cmd.Flags().String("session-dir", "", "会话持久化目录（默认: ~/.aicli/sessions）")
 	cmd.Flags().String("user", "", "会话用户 ID（优先于 AICLI_SESSION_USER 与 runtime sessions.defaultUserId）")
@@ -147,15 +151,18 @@ func NewSessionsCommand(getConfig func() *config.Config) *cobra.Command {
 // sessionsCommandRequest 是 `aicli sessions` 的解析结果（可测试，不依赖 cobra）。
 type sessionsCommandRequest struct {
 	// All 列出全部工作目录；false 时按当前工作目录过滤。
-	All        bool
-	State      string
-	Provider   string
-	Model      string
-	Query      string
-	Limit      int
-	SessionDir string
-	User       string
-	Output     structuredOutputOptions
+	All      bool
+	State    string
+	Provider string
+	Model    string
+	Query    string
+	// IncludeSubagents 为真时把子 agent 创建的子会话也放进列表；默认隐藏，
+	// 避免它们继承父工作目录后淹没用户自己的会话。
+	IncludeSubagents bool
+	Limit            int
+	SessionDir       string
+	User             string
+	Output           structuredOutputOptions
 	// Interactive 为真且终端可用时进入交互界面；Plain 强制走文本列表。
 	Interactive bool
 	Plain       bool
@@ -239,6 +246,7 @@ func parseSessionsCommandRequest(cmd *cobra.Command) (sessionsCommandRequest, er
 	req.Provider, _ = cmd.Flags().GetString("provider")
 	req.Model, _ = cmd.Flags().GetString("model")
 	req.Query, _ = cmd.Flags().GetString("query")
+	req.IncludeSubagents, _ = cmd.Flags().GetBool("include-subagents")
 	req.Limit, _ = cmd.Flags().GetInt("limit")
 	req.SessionDir, _ = cmd.Flags().GetString("session-dir")
 	req.User, _ = cmd.Flags().GetString("user")
@@ -331,12 +339,13 @@ func collectSessionsCommandResult(cfg *config.Config, req sessionsCommandRequest
 		limit = sessionsUnlimitedLimit
 	}
 	filter := ChatSessionListFilter{
-		State:     runtimechat.SessionState(strings.ToLower(strings.TrimSpace(req.State))),
-		Provider:  strings.TrimSpace(req.Provider),
-		Model:     strings.TrimSpace(req.Model),
-		Query:     strings.TrimSpace(req.Query),
-		Workspace: workspace,
-		Limit:     limit,
+		State:                runtimechat.SessionState(strings.ToLower(strings.TrimSpace(req.State))),
+		Provider:             strings.TrimSpace(req.Provider),
+		Model:                strings.TrimSpace(req.Model),
+		Query:                strings.TrimSpace(req.Query),
+		Workspace:            workspace,
+		Limit:                limit,
+		HideSubagentSessions: !req.IncludeSubagents,
 	}
 	sessions, err := listFilteredChatSessions(manager, userID, filter)
 	if err != nil {

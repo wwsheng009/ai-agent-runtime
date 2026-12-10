@@ -17,6 +17,7 @@ import (
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -130,6 +131,124 @@ func TestSessionsCommandAllSpansEveryWorkspace(t *testing.T) {
 	}
 }
 
+// seedSessionsCommandRootAndChild 写入一条用户根会话和一条子 agent 子会话。
+// 子会话刻意更晚活动：默认列表必须先过滤再应用 --limit，不能先取到子会话再丢弃。
+func seedSessionsCommandRootAndChild(t *testing.T, dir, workspace string) (rootID, childID string) {
+	t.Helper()
+	manager, userID, _, err := newChatSessionManagerWithRuntimeConfig(dir, nil, "", sessionsCommandTestUser)
+	require.NoError(t, err)
+	defer manager.Stop()
+
+	ctx := context.Background()
+	root, err := manager.Create(ctx, userID)
+	require.NoError(t, err)
+	root.SetContext(sessionmeta.WorkspacePath, workspace)
+	root.UpdateTitle("用户会话")
+	root.AddMessage(*runtimetypes.NewUserMessage("root"))
+	require.NoError(t, manager.Update(ctx, root))
+
+	// 保证两条记录的 last_activity_at 有明确先后，让 --limit 1 的断言有区分度。
+	time.Sleep(10 * time.Millisecond)
+
+	child, err := manager.Create(ctx, userID)
+	require.NoError(t, err)
+	child.SetContext(sessionmeta.WorkspacePath, workspace)
+	child.SetContext(toolbroker.AgentSessionContextParentSessionID, root.ID)
+	child.SetContext(toolbroker.AgentSessionContextRootSessionID, root.ID)
+	child.SetContext(toolbroker.AgentSessionContextPath, "/root/"+child.ID)
+	child.SetContext(toolbroker.AgentSessionContextDepth, 1)
+	child.SetContext(toolbroker.AgentSessionContextAgentType, "general")
+	child.UpdateTitle("子 agent 会话")
+	child.AddMessage(*runtimetypes.NewUserMessage("child"))
+	require.NoError(t, manager.Update(ctx, child))
+
+	return root.ID, child.ID
+}
+
+func TestSessionsCommandHidesSubagentSessions(t *testing.T) {
+	t.Setenv("AICLI_HOME", t.TempDir())
+	sessionDir := t.TempDir()
+	workspace := t.TempDir()
+	rootID, childID := seedSessionsCommandRootAndChild(t, sessionDir, workspace)
+
+	req := sessionsCommandRequest{
+		All:        true,
+		SessionDir: sessionDir,
+		User:       sessionsCommandTestUser,
+		Limit:      20,
+	}
+	result, sessions, err := collectSessionsCommandResult(&config.Config{}, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Count)
+	require.Len(t, sessions, 1)
+	require.Equal(t, rootID, result.Sessions[0].SessionID)
+	require.NotContains(t, sessionIDsOf(result.Sessions), childID)
+
+	// 先过滤再取 limit：即使子会话更新，也不能占掉用户会话的名额。
+	limited := req
+	limited.Limit = 1
+	result, sessions, err = collectSessionsCommandResult(&config.Config{}, limited)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Count)
+	require.Len(t, sessions, 1)
+	require.Equal(t, rootID, result.Sessions[0].SessionID)
+
+	// 显式开关用于诊断/清理：打开后子 agent 子会话重新可见。
+	include := req
+	include.IncludeSubagents = true
+	result, sessions, err = collectSessionsCommandResult(&config.Config{}, include)
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Count)
+	require.Len(t, sessions, 2)
+	require.ElementsMatch(t, []string{rootID, childID}, sessionIDsOf(result.Sessions))
+
+	// 交互浏览器走同一套 filter，不能成为绕过点。
+	store, err := openSessionsBrowserStore(&config.Config{}, req)
+	require.NoError(t, err)
+	defer store.Stop()
+	items, err := store.List("")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, rootID, items[0].SessionID)
+}
+
+func sessionIDsOf(items []sessionsCommandItem) []string {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.SessionID)
+	}
+	return ids
+}
+
+func TestIsSubagentRuntimeSession(t *testing.T) {
+	root := runtimechat.NewSession("u")
+	root.ID = "root-session"
+	root.SetContext(toolbroker.AgentSessionContextPath, "/root")
+	root.SetContext(toolbroker.AgentSessionContextRootSessionID, root.ID)
+	require.False(t, isSubagentRuntimeSession(root), "根会话的 /root 路径和自指 root id 不是子会话证据")
+
+	rootWithSlash := runtimechat.NewSession("u")
+	rootWithSlash.SetContext(toolbroker.AgentSessionContextPath, "/root/")
+	require.False(t, isSubagentRuntimeSession(rootWithSlash), "根路径的尾斜杠不应改变身份")
+
+	byParent := runtimechat.NewSession("u")
+	byParent.SetContext(toolbroker.AgentSessionContextParentSessionID, "root-session")
+	require.True(t, isSubagentRuntimeSession(byParent))
+
+	byDepth := runtimechat.NewSession("u")
+	byDepth.SetContext(toolbroker.AgentSessionContextDepth, 2)
+	require.True(t, isSubagentRuntimeSession(byDepth))
+
+	byPath := runtimechat.NewSession("u")
+	byPath.SetContext(toolbroker.AgentSessionContextPath, "/root/child")
+	require.True(t, isSubagentRuntimeSession(byPath))
+
+	byRoot := runtimechat.NewSession("u")
+	byRoot.ID = "child-session"
+	byRoot.SetContext(toolbroker.AgentSessionContextRootSessionID, "root-session")
+	require.True(t, isSubagentRuntimeSession(byRoot))
+}
+
 func TestSessionsCommandUsesActivityTimeNotRowMaintenanceTime(t *testing.T) {
 	t.Setenv("AICLI_HOME", t.TempDir())
 	sessionDir := t.TempDir()
@@ -201,12 +320,13 @@ func TestSessionsCommandQueryAndLimitFilterTheAllScope(t *testing.T) {
 
 func TestParseSessionsCommandRequestFlagsAndLimit(t *testing.T) {
 	cmd := NewSessionsCommand(nil)
-	require.NoError(t, cmd.ParseFlags([]string{"--all", "--json", "--limit", "5", "--query", "review"}))
+	require.NoError(t, cmd.ParseFlags([]string{"--all", "--json", "--limit", "5", "--query", "review", "--include-subagents"}))
 	req, err := parseSessionsCommandRequest(cmd)
 	require.NoError(t, err)
 	require.True(t, req.All)
 	require.Equal(t, "review", req.Query)
 	require.Equal(t, 5, req.Limit)
+	require.True(t, req.IncludeSubagents)
 	require.Equal(t, "json", req.Output.Format)
 	require.False(t, req.Output.Envelope)
 
