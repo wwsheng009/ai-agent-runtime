@@ -57,7 +57,7 @@ func BuildWaitLedgerWith(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
-	resolver AgentSessionObligationViewResolver,
+	resolver AgentSessionExecutionResolver,
 ) ([]WaitLedgerRow, error) {
 	return BuildWaitLedgerWithResolvers(ctx, store, record, ObligationResolvers{AgentSessions: resolver})
 }
@@ -114,13 +114,13 @@ func BuildWaitLedgerWithResolvers(
 			DeadlineAt:   record.DecisionWindowUntil,
 		}
 		if resolvers.AgentSessions != nil {
-			view, found, err := resolvers.AgentSessions.AgentSessionObligationView(ctx, sessionID)
+			execution, found, err := resolvers.AgentSessions.AgentSessionExecution(ctx, sessionID)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				row.Terminal = view.Terminal
-				if view.Terminal {
+				row.Terminal = ExecutionTerminal(execution.Status)
+				if row.Terminal {
 					row.State = "closed"
 				} else {
 					row.State = "active"
@@ -138,13 +138,13 @@ func BuildWaitLedgerWithResolvers(
 			DeadlineAt:   record.DecisionWindowUntil,
 		}
 		if resolvers.Teams != nil {
-			view, found, err := resolvers.Teams.TeamObligationView(ctx, teamID)
+			execution, found, err := resolvers.Teams.TeamExecution(ctx, teamID)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				row.Terminal = view.Terminal
-				if view.Terminal {
+				row.Terminal = ExecutionTerminal(execution.Status)
+				if row.Terminal {
 					row.State = "closed"
 				} else {
 					row.State = "active"
@@ -162,13 +162,13 @@ func BuildWaitLedgerWithResolvers(
 			DeadlineAt:   record.DecisionWindowUntil,
 		}
 		if resolvers.BackgroundJobs != nil {
-			view, found, err := resolvers.BackgroundJobs.BackgroundJobObligationView(ctx, jobID)
+			execution, found, err := resolvers.BackgroundJobs.BackgroundJobExecution(ctx, jobID)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				row.Terminal = view.Terminal
-				if view.Terminal {
+				row.Terminal = ExecutionTerminal(execution.Status)
+				if row.Terminal {
 					row.State = "completed"
 				} else {
 					row.State = "running"

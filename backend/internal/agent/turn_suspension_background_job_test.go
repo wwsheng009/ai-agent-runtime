@@ -19,15 +19,16 @@ type parkJobsResolver struct {
 	durable  bool
 }
 
-func (r parkJobsResolver) BackgroundJobObligationView(_ context.Context, jobID string) (subagentbatch.ObligationView, bool, error) {
+func (r parkJobsResolver) BackgroundJobExecution(_ context.Context, jobID string) (subagentbatch.ExecutionRecord, bool, error) {
 	terminal, found := r.terminal[jobID]
 	if !found {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
+	status := subagentbatch.ExecutionRunning
 	if terminal {
-		return subagentbatch.ObligationView{State: subagentbatch.ObligationSucceeded, Terminal: true}, true, nil
+		status = subagentbatch.ExecutionSucceeded
 	}
-	return subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}, true, nil
+	return subagentbatch.ExecutionRecord{Status: status}, true, nil
 }
 
 func (r parkJobsResolver) JobStoreDurable() bool {

@@ -11,34 +11,35 @@ import (
 
 type resolverProbeAgentSessions struct{}
 
-func (resolverProbeAgentSessions) AgentSessionObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+func (resolverProbeAgentSessions) AgentSessionExecution(context.Context, string) (subagentbatch.ExecutionRecord, bool, error) {
 	return agentProbeView(true)
 }
 
 type resolverProbeTeams struct{}
 
-func (resolverProbeTeams) TeamObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+func (resolverProbeTeams) TeamExecution(context.Context, string) (subagentbatch.ExecutionRecord, bool, error) {
 	return agentProbeView(true)
 }
 
 type resolverProbeJobs struct{}
 
-func (resolverProbeJobs) BackgroundJobObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+func (resolverProbeJobs) BackgroundJobExecution(context.Context, string) (subagentbatch.ExecutionRecord, bool, error) {
 	return agentProbeView(true)
 }
 
 type resolverProbeExplicitJobs struct{}
 
-func (resolverProbeExplicitJobs) BackgroundJobObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
+func (resolverProbeExplicitJobs) BackgroundJobExecution(context.Context, string) (subagentbatch.ExecutionRecord, bool, error) {
 	return agentProbeView(false)
 }
 
-// agentProbeView is the single fake-view constructor for this file's probes.
-func agentProbeView(terminal bool) (subagentbatch.ObligationView, bool, error) {
+// agentProbeView is the single fake-record constructor for this file's probes.
+func agentProbeView(terminal bool) (subagentbatch.ExecutionRecord, bool, error) {
+	status := subagentbatch.ExecutionRunning
 	if terminal {
-		return subagentbatch.ObligationView{State: subagentbatch.ObligationSucceeded, Terminal: true}, true, nil
+		status = subagentbatch.ExecutionSucceeded
 	}
-	return subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}, true, nil
+	return subagentbatch.ExecutionRecord{Status: status}, true, nil
 }
 
 func TestNewReActLoopInheritsAgentObligationResolvers(t *testing.T) {

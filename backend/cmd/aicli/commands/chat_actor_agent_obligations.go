@@ -10,6 +10,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
@@ -40,12 +41,16 @@ type localAgentSessionObligationResolver struct {
 	registry agentcontrol.AgentRegistryStore
 }
 
-// AgentSessionObligationView maps the latest durable lifecycle row (or the
-// registry fallback) into the documented view.
-func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
+// AgentSessionExecution maps the latest durable lifecycle row (or the registry
+// fallback) into the unified execution contract used by the obligation join.
+func (r localAgentSessionObligationResolver) AgentSessionExecution(ctx context.Context, sessionID string) (subagentbatch.ExecutionRecord, bool, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
+	}
+	executionRecord := subagentbatch.ExecutionRecord{
+		ExecutionID: sessionID, Kind: subagentbatch.ExecutionKindAgentSession,
+		Status: subagentbatch.ExecutionRunning, Disposition: subagentbatch.ResultDispositionPending,
 	}
 	if r.store != nil {
 		rows, err := r.store.ListNotifications(ctx, supervision.NotificationFilter{
@@ -54,7 +59,7 @@ func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx cont
 			IncludeResolved: true,
 		})
 		if err != nil {
-			return subagentbatch.ObligationView{}, false, err
+			return subagentbatch.ExecutionRecord{}, false, err
 		}
 		if len(rows) > 0 {
 			var latest *supervision.Notification
@@ -67,15 +72,13 @@ func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx cont
 					latest = row
 				}
 			}
-			view := subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}
 			if latest == nil {
-				return view, true, nil
+				return executionRecord, true, nil
 			}
-			view.UpdatedAt = latest.UpdatedAt
-			view.LastProgressAt = latest.CreatedAt
-			view.ResultRef = latest.DiagnosticRef
-			view.Summary = strings.TrimSpace(latest.Reason)
-			// Single mapping: event type -> execution status -> obligation state.
+			executionRecord.LastProgressAt = latest.CreatedAt
+			executionRecord.ResultRef = latest.DiagnosticRef
+			executionRecord.Summary = strings.TrimSpace(latest.Reason)
+			// Single mapping: event type -> execution status.
 			// Only a terminated supervision row may claim a terminal execution;
 			// a running marker keeps the obligation running.
 			if latest.SupervisionState == supervision.SupervisionTerminated {
@@ -83,11 +86,12 @@ func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx cont
 				if execution == "" {
 					execution = subagentbatch.ExecutionSucceeded
 				}
-				view.State = subagentbatch.ObligationStateFromExecution(execution)
-				view.Terminal = subagentbatch.ExecutionTerminal(execution)
-				view.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)
+				executionRecord.Status = execution
+				executionRecord.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)
 			}
-			return view, true, nil
+			executionRecord.Disposition = subagentbatch.DispositionForStatus(executionRecord.Status,
+				executionRecord.Summary != "" || executionRecord.ResultRef != "")
+			return executionRecord, true, nil
 		}
 	}
 	// The lifecycle notification is the primary evidence, but it can be
@@ -101,21 +105,20 @@ func (r localAgentSessionObligationResolver) AgentSessionObligationView(ctx cont
 			Limit:         4,
 		})
 		if err != nil {
-			return subagentbatch.ObligationView{}, false, err
+			return subagentbatch.ExecutionRecord{}, false, err
 		}
 		for _, record := range records {
 			if !strings.EqualFold(record.Normalize().SessionID, sessionID) {
 				continue
 			}
-			view := subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}
 			if record.Closed() {
-				view.State = subagentbatch.ObligationSucceeded
-				view.Terminal = true
+				executionRecord.Status = subagentbatch.ExecutionSucceeded
+				executionRecord.Disposition = subagentbatch.ResultDispositionUnavailable
 			}
-			return view, true, nil
+			return executionRecord, true, nil
 		}
 	}
-	return subagentbatch.ObligationView{}, false, nil
+	return subagentbatch.ExecutionRecord{}, false, nil
 }
 
 // agentSessionCompletionLifecycleEvent limits the latest-row authority to the
@@ -134,7 +137,7 @@ func agentSessionCompletionLifecycleEvent(eventType string) bool {
 // this host, or nil when the supervision control plane is not wired (in which
 // case child-session obligations are never parked: a record that could never be
 // settled must not be written).
-func (h *localChatRuntimeHost) agentSessionObligationResolver() subagentbatch.AgentSessionObligationViewResolver {
+func (h *localChatRuntimeHost) agentSessionObligationResolver() subagentbatch.AgentSessionExecutionResolver {
 	if h == nil || h.Supervision == nil || h.Supervision.Store == nil {
 		return nil
 	}
@@ -257,31 +260,31 @@ func (h *localChatRuntimeHost) localTurnIDForSession(ctx context.Context, sessio
 // markLocalTurnResultsConsumed closes the durable synthesis gate once the
 // parent has a result-bearing resume prompt or a subagent_wait packet in its
 // current context. Durable receipts must carry the exact settlement identity
-// captured when the result was delivered; this helper never upgrades a
-// turn-only receipt by reading whichever episode happens to be parked now.
+// captured when the result was delivered. A stale receipt is reported but never
+// downgraded to an episode-only write: that episode can own newer obligations.
 func (h *localChatRuntimeHost) markLocalTurnResultsConsumed(
 	ctx context.Context,
 	sessionID, turnID, episodeID, settlementIdentity string,
-) error {
+) (bool, error) {
 	if h == nil || h.SubagentBatches == nil {
-		return nil
+		return false, nil
 	}
 	if !h.SubagentBatches.IsDurable() {
-		return nil
+		return false, nil
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	turnID = strings.TrimSpace(turnID)
 	episodeID = strings.TrimSpace(episodeID)
 	settlementIdentity = strings.TrimSpace(settlementIdentity)
 	if sessionID == "" || turnID == "" || episodeID == "" || settlementIdentity == "" {
-		return fmt.Errorf("cannot mark turn results consumed without session, turn, episode and settlement identity")
+		return false, fmt.Errorf("cannot mark turn results consumed without session, turn, episode and settlement identity")
 	}
 	if ctx == nil || ctx.Err() != nil {
 		ctx = context.Background()
 	}
 	markCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := subagentbatch.MarkTurnResultsConsumedForSettlementIdentity(
+	matched, err := subagentbatch.MarkTurnResultsConsumedForSettlementIdentity(
 		markCtx,
 		h.SubagentBatches,
 		sessionID,
@@ -290,11 +293,54 @@ func (h *localChatRuntimeHost) markLocalTurnResultsConsumed(
 		settlementIdentity,
 	)
 	if err != nil {
-		return fmt.Errorf("mark turn results consumed (%s/%s): %w", sessionID, turnID, err)
+		return false, fmt.Errorf("mark turn results consumed (%s/%s): %w", sessionID, turnID, err)
 	}
-	// A stale receipt is a benign miss. In particular, a delayed retry for an
-	// older episode must not hold the newer park open or mutate it.
-	return nil
+	if matched {
+		return true, nil
+	}
+	h.reportLocalTurnResultsReceiptMiss(
+		markCtx, sessionID, turnID, episodeID, settlementIdentity,
+	)
+	return false, nil
+}
+
+// reportLocalTurnResultsReceiptMiss makes a settlement-identity receipt miss
+// observable exactly once per (session, turn, episode). Before this edge, a
+// miss was indistinguishable from success: the gate stayed closed, the parent
+// looked delivered, and the next run end re-parked the turn until the retry
+// budget ran out with no trace of why.
+func (h *localChatRuntimeHost) reportLocalTurnResultsReceiptMiss(
+	ctx context.Context,
+	sessionID, turnID, episodeID, expectedSettlementID string,
+) {
+	if h == nil {
+		return
+	}
+	if !h.claimParkedTurnEdge("receipt_missed|"+episodeID, sessionID, turnID) {
+		return
+	}
+	currentSettlementID := ""
+	if h.SubagentBatches != nil {
+		if record, ok, err := h.SubagentBatches.GetTurnSuspension(ctx, sessionID, turnID); err == nil && ok && record != nil {
+			currentSettlementID = record.SettlementIdentity()
+		}
+	}
+	logpkg.Warnf("turn results receipt missed its settlement identity; gate retained: session=%s turn=%s episode=%s expected=%s current=%q",
+		sessionID, turnID, episodeID, expectedSettlementID, currentSettlementID)
+	if h.EventBus == nil {
+		return
+	}
+	h.EventBus.Publish(runtimeevents.Event{
+		Type:      runtimeevents.EventTurnResultsReceiptMissed,
+		SessionID: sessionID,
+		Payload: map[string]interface{}{
+			"turn_id":                turnID,
+			"episode_id":             episodeID,
+			"expected_settlement_id": expectedSettlementID,
+			"current_settlement_id":  currentSettlementID,
+			"fallback_matched":       false,
+		},
+	})
 }
 
 // announceLocalTurnSuspended publishes one §6.8 turn.suspended edge for a
@@ -388,7 +434,7 @@ func (h *localChatRuntimeHost) inFlightLocalChildSessions(ctx context.Context, s
 			continue
 		}
 		if resolver != nil {
-			if view, found, err := resolver.AgentSessionObligationView(ctx, childSessionID); err == nil && found && view.Terminal {
+			if execution, found, err := resolver.AgentSessionExecution(ctx, childSessionID); err == nil && found && subagentbatch.ExecutionTerminal(execution.Status) {
 				continue
 			}
 		}

@@ -28,12 +28,12 @@ type apiAgentSessionObligationResolver struct {
 	store supervision.Store
 }
 
-// AgentSessionObligationView maps the latest durable lifecycle row into the
-// documented ObligationView, including failure class and reason.
-func (r apiAgentSessionObligationResolver) AgentSessionObligationView(ctx context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
+// AgentSessionExecution maps the latest durable lifecycle row onto the unified
+// execution record, including failure class and reason.
+func (r apiAgentSessionObligationResolver) AgentSessionExecution(ctx context.Context, sessionID string) (subagentbatch.ExecutionRecord, bool, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if r.store == nil || sessionID == "" {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	rows, err := r.store.ListNotifications(ctx, supervision.NotificationFilter{
 		SubjectKind:     supervision.SubjectAgentSession,
@@ -41,10 +41,10 @@ func (r apiAgentSessionObligationResolver) AgentSessionObligationView(ctx contex
 		IncludeResolved: true,
 	})
 	if err != nil {
-		return subagentbatch.ObligationView{}, false, err
+		return subagentbatch.ExecutionRecord{}, false, err
 	}
 	if len(rows) == 0 {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	var latest *supervision.Notification
 	for index := range rows {
@@ -56,25 +56,28 @@ func (r apiAgentSessionObligationResolver) AgentSessionObligationView(ctx contex
 			latest = row
 		}
 	}
-	view := subagentbatch.ObligationView{
-		State: subagentbatch.ObligationRunning,
+	record := subagentbatch.ExecutionRecord{
+		ExecutionID: sessionID,
+		Kind:        subagentbatch.ExecutionKindAgentSession,
+		Status:      subagentbatch.ExecutionRunning,
+		Disposition: subagentbatch.ResultDispositionPending,
 	}
 	if latest == nil {
-		return view, true, nil
+		return record, true, nil
 	}
-	view.UpdatedAt = latest.UpdatedAt
-	view.LastProgressAt = latest.CreatedAt
-	view.ResultRef = latest.DiagnosticRef
-	view.Summary = strings.TrimSpace(latest.Reason)
-	// Single mapping: event type -> execution status -> obligation state.
+	record.LastProgressAt = latest.CreatedAt
+	record.ResultRef = latest.DiagnosticRef
+	record.Summary = strings.TrimSpace(latest.Reason)
+	// Single mapping: event type -> execution status.
 	execution := subagentbatch.ExecutionStatusForAgentSessionEvent(latest.EventType)
 	if execution == "" {
 		execution = subagentbatch.ExecutionRunning
 	}
-	view.State = subagentbatch.ObligationStateFromExecution(execution)
-	view.Terminal = subagentbatch.ExecutionTerminal(execution)
-	view.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)
-	return view, true, nil
+	record.Status = execution
+	record.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)
+	record.Disposition = subagentbatch.DispositionForStatus(execution,
+		record.Summary != "" || record.ResultRef != "")
+	return record, true, nil
 }
 func apiAgentSessionCompletionLifecycleEvent(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
@@ -85,21 +88,20 @@ func apiAgentSessionCompletionLifecycleEvent(eventType string) bool {
 	}
 }
 
-// AgentSessionTerminal is the terminal-only projection of
-// AgentSessionObligationView.
+// AgentSessionTerminal is the terminal-only projection of AgentSessionExecution.
 func (r apiAgentSessionObligationResolver) AgentSessionTerminal(ctx context.Context, sessionID string) (bool, bool, error) {
-	view, found, err := r.AgentSessionObligationView(ctx, sessionID)
+	record, found, err := r.AgentSessionExecution(ctx, sessionID)
 	if err != nil || !found {
 		return false, found, err
 	}
-	return view.Terminal, true, nil
+	return subagentbatch.ExecutionTerminal(record.Status), true, nil
 }
 
 // agentSessionObligationResolver returns the durable child-session reader for
 // this host, or nil when the supervision control plane is not wired (in which
 // case child-session obligations are never parked: a record that could never be
 // settled must not be written — design §6.13 I9, same rule as the CLI host).
-func (h *Handler) agentSessionObligationResolver() subagentbatch.AgentSessionObligationViewResolver {
+func (h *Handler) agentSessionObligationResolver() subagentbatch.AgentSessionExecutionResolver {
 	if h == nil {
 		return nil
 	}

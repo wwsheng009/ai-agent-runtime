@@ -7,7 +7,7 @@ import (
 // backgroundJobObligationResolver returns the host's durable background-job
 // reader for required job obligations. The manager implements the interface
 // directly, so the loop resolves exactly the rows the job tool wrote.
-func (h *localChatRuntimeHost) backgroundJobObligationResolver() subagentbatch.BackgroundJobObligationViewResolver {
+func (h *localChatRuntimeHost) backgroundJobObligationResolver() subagentbatch.BackgroundJobExecutionResolver {
 	if h == nil || h.Background == nil {
 		return nil
 	}

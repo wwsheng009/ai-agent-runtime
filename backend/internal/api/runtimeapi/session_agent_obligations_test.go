@@ -281,11 +281,10 @@ func TestAPIAgentSessionObligationViewCarriesFailure(t *testing.T) {
 	controller.projectAgentCompletion(ctx, parent.ID, child.ID, "failed", "agent.failed")
 
 	resolver := controller.handler.agentSessionObligationResolver()
-	detail, ok := resolver.(subagentbatch.AgentSessionObligationViewResolver)
-	require.True(t, ok)
-	view, found, err := detail.AgentSessionObligationView(ctx, child.ID)
+	execution, found, err := resolver.AgentSessionExecution(ctx, child.ID)
 	require.NoError(t, err)
 	require.True(t, found)
+	view := subagentbatch.ObligationViewFromExecutionRecord(execution)
 	require.Equal(t, subagentbatch.ObligationFailed, view.State)
 	require.True(t, view.Terminal)
 	require.Equal(t, "agent_failed", view.ErrorClass)

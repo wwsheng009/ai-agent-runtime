@@ -11,30 +11,42 @@ import (
 // models "no durable row" (skipped by the settle predicate).
 type stubAgentSessionResolver map[string]bool
 
-func (s stubAgentSessionResolver) AgentSessionObligationView(_ context.Context, sessionID string) (ObligationView, bool, error) {
+func (s stubAgentSessionResolver) AgentSessionExecution(_ context.Context, sessionID string) (ExecutionRecord, bool, error) {
 	terminal, found := s[sessionID]
-	return stubTerminalView(terminal, found)
+	return stubTerminalExecution(ExecutionKindAgentSession, sessionID, terminal, found)
 }
 
 // stubBackgroundJobResolver maps job id -> terminal. Presence means the job has
 // a durable row; an absent id models a vanished/unstarted job.
 type stubBackgroundJobResolver map[string]bool
 
-func (s stubBackgroundJobResolver) BackgroundJobObligationView(_ context.Context, jobID string) (ObligationView, bool, error) {
+func (s stubBackgroundJobResolver) BackgroundJobExecution(_ context.Context, jobID string) (ExecutionRecord, bool, error) {
 	terminal, found := s[jobID]
-	return stubTerminalView(terminal, found)
+	return stubTerminalExecution(ExecutionKindBackgroundJob, jobID, terminal, found)
+}
+
+func stubTerminalExecution(kind ExecutionKind, id string, terminal, found bool) (ExecutionRecord, bool, error) {
+	if !found {
+		return ExecutionRecord{}, false, nil
+	}
+	status := ExecutionRunning
+	if terminal {
+		status = ExecutionSucceeded
+	}
+	return ExecutionRecord{ExecutionID: id, Kind: kind, Status: status}, true, nil
 }
 
 // stubTerminalView converts a fake resolver's legacy bool answer into the single
-// view contract every resolver now implements; missing rows stay unfound.
-func stubTerminalView(terminal, found bool) (ObligationView, bool, error) {
+// execution record every resolver now implements; missing rows stay unfound.
+func stubTerminalView(terminal, found bool) (ExecutionRecord, bool, error) {
 	if !found {
-		return ObligationView{}, false, nil
+		return ExecutionRecord{}, false, nil
 	}
+	status := ExecutionRunning
 	if terminal {
-		return ObligationView{State: ObligationSucceeded, Terminal: true}, true, nil
+		status = ExecutionSucceeded
 	}
-	return ObligationView{State: ObligationRunning}, true, nil
+	return ExecutionRecord{Status: status}, true, nil
 }
 
 func newAgentSessionTestStore(t *testing.T) BatchStore {
@@ -66,7 +78,7 @@ func TestTurnObligationsSettledWithAgentSessions(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationViewResolver
+		resolver AgentSessionExecutionResolver
 		want     bool
 	}{
 		{
@@ -190,7 +202,7 @@ func TestTurnObligationsAllTerminalResolvers(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationViewResolver
+		resolver AgentSessionExecutionResolver
 		want     bool
 	}{
 		{
@@ -336,9 +348,9 @@ func TestBuildWaitLedgerWithAgentSessionRows(t *testing.T) {
 // durable row" (kept strict: never evidence of completion).
 type stubTeamResolver map[string]bool
 
-func (s stubTeamResolver) TeamObligationView(_ context.Context, teamID string) (ObligationView, bool, error) {
+func (s stubTeamResolver) TeamExecution(_ context.Context, teamID string) (ExecutionRecord, bool, error) {
 	terminal, found := s[teamID]
-	return stubTerminalView(terminal, found)
+	return stubTerminalExecution(ExecutionKindTeam, teamID, terminal, found)
 }
 
 // TestTeamObligationEncoding pins the team: obligation encoding plus the rule
@@ -399,8 +411,8 @@ func TestTurnObligationsSettledWithTeamResolvers(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationViewResolver
-		teams    TeamObligationViewResolver
+		resolver AgentSessionExecutionResolver
+		teams    TeamExecutionResolver
 		want     bool
 	}{
 		{
@@ -507,8 +519,8 @@ func TestTurnObligationsAllTerminalWithTeamResolvers(t *testing.T) {
 	cases := []struct {
 		name     string
 		record   *TurnSuspension
-		resolver AgentSessionObligationViewResolver
-		teams    TeamObligationViewResolver
+		resolver AgentSessionExecutionResolver
+		teams    TeamExecutionResolver
 		want     bool
 	}{
 		{

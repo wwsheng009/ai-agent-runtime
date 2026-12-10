@@ -20,7 +20,7 @@ import (
 // absent id models "no durable lifecycle row" (still running / never created).
 type stubAgentSessionObligationResolver map[string]bool
 
-func (s stubAgentSessionObligationResolver) AgentSessionObligationView(_ context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
+func (s stubAgentSessionObligationResolver) AgentSessionExecution(_ context.Context, sessionID string) (subagentbatch.ExecutionRecord, bool, error) {
 	terminal, found := s[sessionID]
 	return stubObligationViewForTerminal(terminal, found)
 }

@@ -74,17 +74,20 @@ func TestTurnResumeAfterReparkDeliversFullCohortOnce(t *testing.T) {
 	require.Len(t, delivered, 1)
 }
 
-// terminalAgentSessionViewResolver reports exactly one obligation id as a
-// terminal agent session; every other id is unknown to it.
+// terminalAgentSessionResolver reports exactly one obligation id as a terminal
+// agent session; every other id is unknown to it.
 type terminalAgentSessionViewResolver struct {
 	id string
 }
 
-func (r terminalAgentSessionViewResolver) AgentSessionObligationView(_ context.Context, sessionID string) (subagentbatch.ObligationView, bool, error) {
+func (r terminalAgentSessionViewResolver) AgentSessionExecution(_ context.Context, sessionID string) (subagentbatch.ExecutionRecord, bool, error) {
 	if subagentbatch.AgentSessionObligationID(sessionID) != r.id {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
-	return subagentbatch.ObligationView{
-		State: subagentbatch.ObligationSucceeded, Terminal: true, Summary: "child result",
+	return subagentbatch.ExecutionRecord{
+		ExecutionID: sessionID,
+		Kind:        subagentbatch.ExecutionKindAgentSession,
+		Status:      subagentbatch.ExecutionSucceeded,
+		Summary:     "child result",
 	}, true, nil
 }

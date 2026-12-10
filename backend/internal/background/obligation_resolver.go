@@ -9,33 +9,17 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
-// BackgroundJobTerminal is the durable obligation read used when a required
-// background job gates a parked parent turn. It is deliberately implemented on
-// Manager (rather than in a host adapter) so every host resolves the same job
-// row the execution path wrote.
-//
-// found=false means there is no durable row for the id. A required job always
-// has one while it can still be resumed, so callers must treat a missing row as
-// pending rather than as completion.
+// BackgroundJobTerminal is the terminal-only projection of
+// BackgroundJobExecution, kept for callers that only need "can this job still
+// transition". Required background jobs gate parked parent turns, so the read is
+// deliberately implemented on Manager (not in a host adapter): every host must
+// resolve the same job row the execution path wrote.
 func (m *Manager) BackgroundJobTerminal(ctx context.Context, jobID string) (bool, bool, error) {
-	if m == nil {
-		return false, false, nil
+	record, found, err := m.BackgroundJobExecution(ctx, jobID)
+	if err != nil || !found {
+		return false, found, err
 	}
-	jobID = strings.TrimSpace(jobID)
-	if jobID == "" {
-		return false, false, nil
-	}
-	job, err := m.GetJob(ctx, jobID)
-	if err != nil {
-		if runtimeerrors.Is(err, runtimeerrors.ErrJobNotFound) {
-			return false, false, nil
-		}
-		return false, false, err
-	}
-	if job == nil {
-		return false, false, nil
-	}
-	return IsTerminalStatus(job.Status), true, nil
+	return subagentbatch.ExecutionTerminal(record.Status), true, nil
 }
 
 // JobStoreDurable reports whether required-job obligations can survive a
@@ -55,44 +39,51 @@ func (m *Manager) JobStoreDurable() bool {
 	return true
 }
 
-// BackgroundJobObligationView is the detailed form of BackgroundJobTerminal:
-// the parked-turn join consumes one normalized view instead of guessing state
-// and error detail from a terminal bool.
-func (m *Manager) BackgroundJobObligationView(ctx context.Context, jobID string) (subagentbatch.ObligationView, bool, error) {
+// BackgroundJobExecution is the required-job reader for the parked-turn join: it
+// reports the unified ExecutionRecord so the join derives obligation state and
+// terminality from one vocabulary instead of trusting a host-side guess.
+func (m *Manager) BackgroundJobExecution(ctx context.Context, jobID string) (subagentbatch.ExecutionRecord, bool, error) {
 	if m == nil {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	jobID = strings.TrimSpace(jobID)
 	if jobID == "" {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	job, err := m.GetJob(ctx, jobID)
 	if err != nil {
 		if runtimeerrors.Is(err, runtimeerrors.ErrJobNotFound) {
-			return subagentbatch.ObligationView{}, false, nil
+			return subagentbatch.ExecutionRecord{}, false, nil
 		}
-		return subagentbatch.ObligationView{}, false, err
+		return subagentbatch.ExecutionRecord{}, false, err
 	}
 	if job == nil {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
-	view := subagentbatch.ObligationView{
-		ID:        subagentbatch.BackgroundJobObligationID(jobID),
-		Kind:      subagentbatch.ObligationKindBackgroundJob,
-		State:     backgroundJobObligationState(job.Status),
-		Terminal:  IsTerminalStatus(job.Status),
-		Summary:   strings.TrimSpace(job.Message),
-		ResultRef: job.LogPath,
-		UpdatedAt: backgroundJobUpdatedAt(job),
+	execution := subagentbatch.ExecutionStatusForBackgroundJobStatus(string(job.Status))
+	record := subagentbatch.ExecutionRecord{
+		ExecutionID:    jobID,
+		Kind:           subagentbatch.ExecutionKindBackgroundJob,
+		Status:         execution,
+		Summary:        strings.TrimSpace(job.Message),
+		ResultRef:      job.LogPath,
+		LastProgressAt: backgroundJobUpdatedAt(job),
 	}
 	if job.StartedAt != nil {
-		view.LastProgressAt = *job.StartedAt
+		record.StartedAt = job.StartedAt
+		record.LastProgressAt = *job.StartedAt
 	}
-	if view.State == subagentbatch.ObligationFailed || view.State == subagentbatch.ObligationTimedOut ||
-		view.State == subagentbatch.ObligationCanceled || view.State == subagentbatch.ObligationOrphaned {
-		view.ErrorClass = "job_" + string(job.Status)
+	if job.FinishedAt != nil {
+		record.FinishedAt = job.FinishedAt
 	}
-	return view, true, nil
+	record.Disposition = subagentbatch.DispositionForStatus(execution,
+		record.Summary != "" || record.ResultRef != "")
+	switch execution {
+	case subagentbatch.ExecutionFailed, subagentbatch.ExecutionTimedOut,
+		subagentbatch.ExecutionCanceled, subagentbatch.ExecutionOrphaned:
+		record.ErrorClass = "job_" + string(job.Status)
+	}
+	return record, true, nil
 }
 
 // backgroundJobObligationState delegates to the shared execution vocabulary so a

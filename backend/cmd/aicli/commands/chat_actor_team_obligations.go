@@ -17,34 +17,35 @@ type localTeamObligationResolver struct {
 	host *localChatRuntimeHost
 }
 
-// TeamObligationView maps the durable team row into the documented view; a
+// TeamExecution maps the durable team row onto the unified execution record; a
 // terminal status whose in-process loop still winds down stays running.
-func (r localTeamObligationResolver) TeamObligationView(ctx context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
+func (r localTeamObligationResolver) TeamExecution(ctx context.Context, teamID string) (subagentbatch.ExecutionRecord, bool, error) {
 	host := r.host
 	if host == nil || host.TeamStore == nil {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	teamID = strings.TrimSpace(teamID)
 	if teamID == "" {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	record, err := host.TeamStore.GetTeam(ctx, teamID)
 	if err != nil {
-		return subagentbatch.ObligationView{}, false, err
+		return subagentbatch.ExecutionRecord{}, false, err
 	}
 	if record == nil {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
-	view := subagentbatch.ObligationView{
-		State:     teamObligationState(record.Status),
-		Terminal:  team.IsTerminalTeamStatus(record.Status),
-		UpdatedAt: record.UpdatedAt,
-	}
+	execution := subagentbatch.ExecutionStatusForTeamStatus(string(record.Status))
 	if lifecycle, ok := host.teamLifecycleService().(*localTeamLifecycleService); ok && lifecycle != nil && lifecycle.hasTeamLoop(teamID) {
-		view.State = subagentbatch.ObligationRunning
-		view.Terminal = false
+		execution = subagentbatch.ExecutionRunning
 	}
-	return view, true, nil
+	return subagentbatch.ExecutionRecord{
+		ExecutionID:    teamID,
+		Kind:           subagentbatch.ExecutionKindTeam,
+		Status:         execution,
+		Disposition:    subagentbatch.DispositionForStatus(execution, false),
+		LastProgressAt: record.UpdatedAt,
+	}, true, nil
 }
 
 // teamObligationState delegates to the shared execution vocabulary so team,
@@ -60,7 +61,7 @@ func teamObligationState(status team.TeamStatus) subagentbatch.ObligationState {
 // teamObligationResolver returns the durable team reader for this host, or nil
 // when the team store is not wired (in which case team obligations never
 // settle — conservative, never clear on a guess).
-func (h *localChatRuntimeHost) teamObligationResolver() subagentbatch.TeamObligationViewResolver {
+func (h *localChatRuntimeHost) teamObligationResolver() subagentbatch.TeamExecutionResolver {
 	if h == nil || h.TeamStore == nil {
 		return nil
 	}

@@ -29,9 +29,9 @@ type BatchObligationSource struct {
 	// wake admission that scheduled it can never disagree. A nil resolver keeps
 	// every such row non-terminal: an unreadable child is never evidence that
 	// the work finished.
-	AgentSessions  subagentbatch.AgentSessionObligationViewResolver
-	Teams          subagentbatch.TeamObligationViewResolver
-	BackgroundJobs subagentbatch.BackgroundJobObligationViewResolver
+	AgentSessions  subagentbatch.AgentSessionExecutionResolver
+	Teams          subagentbatch.TeamExecutionResolver
+	BackgroundJobs subagentbatch.BackgroundJobExecutionResolver
 	// MaxBatches bounds the per-read page. Non-positive uses the default (32,
 	// the same bound the P0-B progress projection uses).
 	MaxBatches int
@@ -61,7 +61,7 @@ func NewBatchObligationSource(store subagentbatch.BatchStore) ObligationSource {
 // subagent_spawn / Team Run obligations must pass their resolvers here; a nil
 // resolver keeps those rows non-terminal (conservative, never a guessed
 // completion), so an unwired host can never finalize a turn over a live child.
-func NewBatchObligationSourceWithResolvers(store subagentbatch.BatchStore, agentSessions subagentbatch.AgentSessionObligationViewResolver, teams subagentbatch.TeamObligationViewResolver) ObligationSource {
+func NewBatchObligationSourceWithResolvers(store subagentbatch.BatchStore, agentSessions subagentbatch.AgentSessionExecutionResolver, teams subagentbatch.TeamExecutionResolver) ObligationSource {
 	if store == nil {
 		return nil
 	}
@@ -478,39 +478,39 @@ func maxInt(a, b int) int {
 
 // agentSessionObligationTerminal reads terminality from the one obligation view
 // contract. An unwired resolver never counts as completion.
-func agentSessionObligationTerminal(ctx context.Context, resolver subagentbatch.AgentSessionObligationViewResolver, sessionID string) (bool, bool, error) {
+func agentSessionObligationTerminal(ctx context.Context, resolver subagentbatch.AgentSessionExecutionResolver, sessionID string) (bool, bool, error) {
 	if resolver == nil {
 		return false, false, nil
 	}
-	view, found, err := resolver.AgentSessionObligationView(ctx, sessionID)
+	record, found, err := resolver.AgentSessionExecution(ctx, sessionID)
 	if err != nil || !found {
 		return false, found, err
 	}
-	return view.Terminal, true, nil
+	return subagentbatch.ExecutionTerminal(record.Status), true, nil
 }
 
 // teamObligationTerminal is the team-run twin of
 // agentSessionObligationTerminal.
-func teamObligationTerminal(ctx context.Context, resolver subagentbatch.TeamObligationViewResolver, teamID string) (bool, bool, error) {
+func teamObligationTerminal(ctx context.Context, resolver subagentbatch.TeamExecutionResolver, teamID string) (bool, bool, error) {
 	if resolver == nil {
 		return false, false, nil
 	}
-	view, found, err := resolver.TeamObligationView(ctx, teamID)
+	record, found, err := resolver.TeamExecution(ctx, teamID)
 	if err != nil || !found {
 		return false, found, err
 	}
-	return view.Terminal, true, nil
+	return subagentbatch.ExecutionTerminal(record.Status), true, nil
 }
 
 // backgroundJobObligationTerminal is the required-job twin of
 // agentSessionObligationTerminal.
-func backgroundJobObligationTerminal(ctx context.Context, resolver subagentbatch.BackgroundJobObligationViewResolver, jobID string) (bool, bool, error) {
+func backgroundJobObligationTerminal(ctx context.Context, resolver subagentbatch.BackgroundJobExecutionResolver, jobID string) (bool, bool, error) {
 	if resolver == nil {
 		return false, false, nil
 	}
-	view, found, err := resolver.BackgroundJobObligationView(ctx, jobID)
+	record, found, err := resolver.BackgroundJobExecution(ctx, jobID)
 	if err != nil || !found {
 		return false, found, err
 	}
-	return view.Terminal, true, nil
+	return subagentbatch.ExecutionTerminal(record.Status), true, nil
 }

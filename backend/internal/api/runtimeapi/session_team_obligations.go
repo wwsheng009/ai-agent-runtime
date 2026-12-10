@@ -19,28 +19,30 @@ type apiTeamObligationResolver struct {
 	store team.Store
 }
 
-// TeamObligationView maps the durable team row into the documented view.
-func (r apiTeamObligationResolver) TeamObligationView(ctx context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
+// TeamExecution maps the durable team row onto the unified execution record.
+func (r apiTeamObligationResolver) TeamExecution(ctx context.Context, teamID string) (subagentbatch.ExecutionRecord, bool, error) {
 	if r.store == nil {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
 	teamID = strings.TrimSpace(teamID)
 	if teamID == "" {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
-	record, err := r.store.GetTeam(ctx, teamID)
+	row, err := r.store.GetTeam(ctx, teamID)
 	if err != nil {
-		return subagentbatch.ObligationView{}, false, err
+		return subagentbatch.ExecutionRecord{}, false, err
 	}
-	if record == nil {
-		return subagentbatch.ObligationView{}, false, nil
+	if row == nil {
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
-	view := subagentbatch.ObligationView{
-		State:     teamObligationState(record.Status),
-		Terminal:  team.IsTerminalTeamStatus(record.Status),
-		UpdatedAt: record.UpdatedAt,
-	}
-	return view, true, nil
+	execution := subagentbatch.ExecutionStatusForTeamStatus(string(row.Status))
+	return subagentbatch.ExecutionRecord{
+		ExecutionID:    teamID,
+		Kind:           subagentbatch.ExecutionKindTeam,
+		Status:         execution,
+		Disposition:    subagentbatch.DispositionForStatus(execution, false),
+		LastProgressAt: row.UpdatedAt,
+	}, true, nil
 }
 
 // teamObligationState delegates to the shared execution vocabulary so team,
@@ -53,19 +55,19 @@ func teamObligationState(status team.TeamStatus) subagentbatch.ObligationState {
 	return subagentbatch.ObligationStateFromExecution(execution)
 }
 
-// TeamTerminal is the terminal-only projection of TeamObligationView.
+// TeamTerminal is the terminal-only projection of TeamExecution.
 func (r apiTeamObligationResolver) TeamTerminal(ctx context.Context, teamID string) (bool, bool, error) {
-	view, found, err := r.TeamObligationView(ctx, teamID)
+	record, found, err := r.TeamExecution(ctx, teamID)
 	if err != nil || !found {
 		return false, found, err
 	}
-	return view.Terminal, true, nil
+	return subagentbatch.ExecutionTerminal(record.Status), true, nil
 }
 
 // teamObligationResolver returns the durable team reader for this handler, or
 // nil when the team store is not wired (in which case team obligations never
 // settle — conservative, never clear on a guess).
-func (h *Handler) teamObligationResolver() subagentbatch.TeamObligationViewResolver {
+func (h *Handler) teamObligationResolver() subagentbatch.TeamExecutionResolver {
 	if h == nil {
 		return nil
 	}

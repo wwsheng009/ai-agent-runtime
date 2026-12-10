@@ -9,19 +9,20 @@ import (
 // stubTeamObligationResolver maps team id -> terminal for supervision tests.
 type stubTeamObligationResolver map[string]bool
 
-func (s stubTeamObligationResolver) TeamObligationView(_ context.Context, teamID string) (subagentbatch.ObligationView, bool, error) {
+func (s stubTeamObligationResolver) TeamExecution(_ context.Context, teamID string) (subagentbatch.ExecutionRecord, bool, error) {
 	terminal, found := s[teamID]
 	return stubObligationViewForTerminal(terminal, found)
 }
 
 // stubObligationViewForTerminal converts a fake's legacy bool answer into the
-// single view contract every resolver now implements.
-func stubObligationViewForTerminal(terminal, found bool) (subagentbatch.ObligationView, bool, error) {
+// single execution record every resolver now implements.
+func stubObligationViewForTerminal(terminal, found bool) (subagentbatch.ExecutionRecord, bool, error) {
 	if !found {
-		return subagentbatch.ObligationView{}, false, nil
+		return subagentbatch.ExecutionRecord{}, false, nil
 	}
+	status := subagentbatch.ExecutionRunning
 	if terminal {
-		return subagentbatch.ObligationView{State: subagentbatch.ObligationSucceeded, Terminal: true}, true, nil
+		status = subagentbatch.ExecutionSucceeded
 	}
-	return subagentbatch.ObligationView{State: subagentbatch.ObligationRunning}, true, nil
+	return subagentbatch.ExecutionRecord{Status: status}, true, nil
 }

@@ -1,6 +1,9 @@
 package subagentbatch
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ResultDisposition tells a parent whether a terminal execution produced a
 // result it is allowed to consume. It is deliberately separate from Status so
@@ -39,7 +42,11 @@ type ExecutionRecord struct {
 	CreatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
-	Version         int64
+	// LastProgressAt is the last observed sign of progress. It is not a
+	// lifecycle boundary, so it stays separate from StartedAt/FinishedAt; the
+	// resume context consumes it to explain why a turn was woken.
+	LastProgressAt time.Time
+	Version        int64
 }
 
 // DispositionForStatus derives the result disposition from a normalized status
@@ -110,6 +117,58 @@ func ExecutionRecordFromView(view ObligationView, parentSessionID, parentTurnID,
 		ErrorClass:      view.ErrorClass,
 		Summary:         view.Summary,
 		ResultRef:       view.ResultRef,
+		LastProgressAt:  view.LastProgressAt,
+	}
+}
+
+// ObligationViewFromExecutionRecord is the single inverse adapter: the join keeps
+// reporting ObligationView, but every value in it is derived from the unified
+// record instead of being decided by each host resolver.
+func ObligationViewFromExecutionRecord(record ExecutionRecord) ObligationView {
+	view := ObligationView{
+		ID:             ExecutionObligationID(record.Kind, record.ExecutionID),
+		Kind:           ObligationKindForExecution(record.Kind),
+		State:          ObligationStateFromExecution(record.Status),
+		Terminal:       ExecutionTerminal(record.Status),
+		ErrorClass:     record.ErrorClass,
+		Summary:        record.Summary,
+		ResultRef:      record.ResultRef,
+		LastProgressAt: record.LastProgressAt,
+	}
+	if record.Status == "" {
+		view.State = ObligationUnknown
+		view.Terminal = false
+	}
+	return view
+}
+
+// ExecutionObligationID is the documented inverse of ExecutionIdentityFromObligation:
+// it turns a domain execution key back into the obligation id the turn records.
+func ExecutionObligationID(kind ExecutionKind, executionID string) string {
+	executionID = strings.TrimSpace(executionID)
+	switch kind {
+	case ExecutionKindAgentSession:
+		return AgentSessionObligationID(executionID)
+	case ExecutionKindTeam:
+		return TeamObligationID(executionID)
+	case ExecutionKindBackgroundJob:
+		return BackgroundJobObligationID(executionID)
+	default:
+		return executionID
+	}
+}
+
+// ObligationKindForExecution maps an execution kind onto its obligation kind.
+func ObligationKindForExecution(kind ExecutionKind) string {
+	switch kind {
+	case ExecutionKindAgentSession:
+		return ObligationKindAgentSession
+	case ExecutionKindTeam:
+		return ObligationKindTeam
+	case ExecutionKindBackgroundJob:
+		return ObligationKindBackgroundJob
+	default:
+		return ObligationKindBatch
 	}
 }
 

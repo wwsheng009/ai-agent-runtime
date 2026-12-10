@@ -162,20 +162,20 @@ type LoopReActConfig struct {
 	// listed child reached a terminal control-plane state. A record carrying
 	// agent-session obligations never settles while this is nil (conservative:
 	// never clear on a guess).
-	AgentSessionObligations subagentbatch.AgentSessionObligationViewResolver `yaml:"-"`
+	AgentSessionObligations subagentbatch.AgentSessionExecutionResolver `yaml:"-"`
 	// TeamObligations resolves team runs parked as `team:` obligations
 	// (team_run_start). nil keeps the batch+child-only settle
 	// predicate; hosts that park team runs must wire their durable team-store
 	// reader so the parked turn can clear once every listed team reached a
 	// terminal control-plane state. A record carrying team obligations never
 	// settles while this is nil (conservative: never clear on a guess).
-	TeamObligations subagentbatch.TeamObligationViewResolver `yaml:"-"`
+	TeamObligations subagentbatch.TeamExecutionResolver `yaml:"-"`
 	// BackgroundJobObligations resolves jobs parked as `job:` obligations
 	// (job_start with finalization_policy=required). A required job is only
 	// parked when the host can prove both the job store and the suspension store
 	// survive a restart; otherwise the dispatch is projected as an I9
 	// degradation and the parent keeps the legacy detached semantics.
-	BackgroundJobObligations subagentbatch.BackgroundJobObligationViewResolver `yaml:"-"`
+	BackgroundJobObligations subagentbatch.BackgroundJobExecutionResolver `yaml:"-"`
 	// ObserveContextUsage receives one provider-reported context observation
 	// per LLM call (never the run-level cumulative usage). Hosts persist it so
 	// the next turn/run can project prompt size from a real anchor instead of
@@ -4572,7 +4572,47 @@ func (loop *ReActLoop) observeChildWaitResults(ctx context.Context, traceID, ses
 		loop.emitRuntimeEvent("tool_loop.child_results_received", sessionID, result.Call.Name, payload)
 		return markErr
 	}
+	// A settlement packet is not the only way child results reach the parent
+	// context: a poll (subagent_events), a single result read, or a task
+	// inspection expose exactly the same output. Before this branch only the
+	// wait packet wrote the durable receipt, so a parent that read its child
+	// with subagent_events and then ended its turn looked like it never saw the
+	// results and was reparked until the retry budget ran out.
+	for _, result := range results {
+		if result.Error != "" || !isChildResultReadTool(result.Call.Name) {
+			continue
+		}
+		consumption, markErr := loop.markTurnResultsConsumedIfSettled(ctx, sessionID)
+		payload := map[string]interface{}{
+			"trace_id":                   traceID,
+			"next_action":                toolbroker.ContinueParentWorkNextAction,
+			"results_consumed":           consumption == turnResultsConsumptionMarked,
+			"results_consumption_status": string(consumption),
+			"consumption_source":         "child_result_read",
+		}
+		if markErr != nil {
+			payload["results_consumption_error"] = markErr.Error()
+			loop.emitRuntimeEvent("tool_loop.child_results_consumption_failed", sessionID, result.Call.Name, payload)
+		}
+		loop.emitRuntimeEvent("tool_loop.child_results_received", sessionID, result.Call.Name, payload)
+		return markErr
+	}
 	return nil
+}
+
+// isChildResultReadTool reports whether a successful call returned child agent
+// output to the parent. Status/list style tools stay out: their payload is
+// control-plane state, not the result the synthesis gate protects.
+func isChildResultReadTool(name string) bool {
+	switch {
+	case toolregistry.IsSpellingOf(toolbroker.ToolSubagentEvents, name):
+		return true
+	case toolregistry.IsSpellingOf(toolbroker.ToolReadAgentResult, name):
+		return true
+	case toolregistry.IsSpellingOf(toolbroker.ToolSubagentInspectTask, name):
+		return true
+	}
+	return false
 }
 
 type turnResultsConsumptionStatus string
@@ -4583,7 +4623,55 @@ const (
 	turnResultsConsumptionStale         turnResultsConsumptionStatus = "stale"
 	turnResultsConsumptionUnavailable   turnResultsConsumptionStatus = "unavailable"
 	turnResultsConsumptionFailed        turnResultsConsumptionStatus = "failed"
+	// turnResultsConsumptionPending means the parent read child output while the
+	// parked turn still owns a non-terminal obligation. That is progress, not a
+	// settlement: the gate stays closed until the strict join is terminal.
+	turnResultsConsumptionPending turnResultsConsumptionStatus = "pending"
 )
+
+// markTurnResultsConsumedIfSettled records the receipt for a child-result read
+// only when every obligation of the parked turn is terminal. Reading a running
+// child's events must not let the parent close the settlement before the final
+// output exists.
+func (loop *ReActLoop) markTurnResultsConsumedIfSettled(ctx context.Context, sessionID string) (turnResultsConsumptionStatus, error) {
+	if loop == nil || loop.agent == nil {
+		return turnResultsConsumptionNotApplicable, nil
+	}
+	coordinator := loop.agent.GetSubagentBatchCoordinator()
+	if coordinator == nil {
+		return turnResultsConsumptionNotApplicable, nil
+	}
+	store := coordinator.Store()
+	if store == nil || !store.IsDurable() {
+		return turnResultsConsumptionNotApplicable, nil
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	turnID := strings.TrimSpace(loop.turnID)
+	if turnID == "" {
+		turnID = strings.TrimSpace(TurnIDFromContext(ctx))
+	}
+	if sessionID == "" || turnID == "" {
+		return turnResultsConsumptionUnavailable, fmt.Errorf("cannot mark turn results consumed without session and turn identity")
+	}
+	record, found, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+	if err != nil {
+		return turnResultsConsumptionFailed, fmt.Errorf("read parked turn before checking child result reads (%s/%s): %w", sessionID, turnID, err)
+	}
+	if !found || record == nil {
+		return turnResultsConsumptionNotApplicable, nil
+	}
+	if record.ResultsConsumed {
+		return turnResultsConsumptionMarked, nil
+	}
+	settled, err := subagentbatch.TurnObligationsSettledWithResolvers(ctx, store, record, loop.obligationResolvers())
+	if err != nil {
+		return turnResultsConsumptionFailed, fmt.Errorf("join turn obligations for child result read (%s/%s): %w", sessionID, turnID, err)
+	}
+	if !settled {
+		return turnResultsConsumptionPending, nil
+	}
+	return loop.markTurnResultsConsumed(ctx, sessionID)
+}
 
 // markTurnResultsConsumed records that child results reached the parent's
 // context. It does not mean the parent's work is done. A later run-end
@@ -9363,7 +9451,7 @@ func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionI
 		loop.agent.reportSuspensionDegraded(ctx, sessionID, "required background job "+jobID+" cannot park: "+reason)
 		return
 	}
-	var resolver subagentbatch.BackgroundJobObligationViewResolver
+	var resolver subagentbatch.BackgroundJobExecutionResolver
 	if loop.config != nil {
 		resolver = loop.config.BackgroundJobObligations
 	}
@@ -9496,7 +9584,11 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 			// An unconsumed result-bearing segment spends one bounded retry and
 			// leaves the row parked for another resume. A stale snapshot or the
 			// retry ceiling stays silent; only a spent retry is projected.
-			if completion.RetryBumped {
+			//
+			// Delivery-accounted stores spend the budget at injection time, so a
+			// run end reports RetryExhausted instead of RetryBumped. Both are the
+			// same visible edge: "this parked turn still holds unread results".
+			if completion.RetryBumped || completion.RetryExhausted {
 				loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
 			}
 		default:
@@ -9526,7 +9618,7 @@ func (loop *ReActLoop) projectParkedTurnRetryBump(
 	if err != nil || !ok || refreshed == nil {
 		return
 	}
-	if refreshed.ResultsRetryExhausted() {
+	if refreshed.ResultsRetryExhausted() && loop.agent.claimTurnRetryExhaustedEdge(refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID) {
 		logpkg.Warnf("parked turn results remain unconsumed after %d automatic resumes: session=%s turn=%s episode=%s obligations=%d",
 			refreshed.Attempt, refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID, len(refreshed.ObligationIDs))
 		// The durable snapshot carries the same fields, but this edge tells a

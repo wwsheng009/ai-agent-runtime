@@ -11,8 +11,10 @@ import (
 
 type terminalJobResolver struct{}
 
-func (terminalJobResolver) BackgroundJobObligationView(context.Context, string) (subagentbatch.ObligationView, bool, error) {
-	return stubObligationViewForTerminal(true, true)
+func (terminalJobResolver) BackgroundJobExecution(_ context.Context, jobID string) (subagentbatch.ExecutionRecord, bool, error) {
+	return subagentbatch.ExecutionRecord{
+		ExecutionID: jobID, Kind: subagentbatch.ExecutionKindBackgroundJob, Status: subagentbatch.ExecutionSucceeded,
+	}, true, nil
 }
 
 func TestTurnResumeCompleteWithoutChildResults(t *testing.T) {
@@ -51,4 +53,50 @@ func TestTurnResumeCompleteWithoutChildResults(t *testing.T) {
 	for _, row := range parked {
 		require.NotEqual(t, "turn-no-results", row.TurnID)
 	}
+}
+
+// This deliberately hides the delivery-receipt capability while keeping the
+// old retry API visible. Lack of a receipt must not revive spend-on-run-end.
+type completionWithoutDeliveryReceiptStore struct {
+	subagentbatch.BatchStore
+	subagentbatch.TurnStateStore
+	retryCalls int
+}
+
+func (s *completionWithoutDeliveryReceiptStore) BumpUnconsumedSettlementRetry(
+	context.Context, string, string, string, time.Time, int64, int,
+) (bool, error) {
+	s.retryCalls++
+	return true, nil
+}
+
+func TestTurnResumeCompleteWithoutDeliveryReceiptDoesNotSpendBudget(t *testing.T) {
+	ctx := context.Background()
+	store, park := newPartialReportFixture(t, "complete-no-delivery-receipt")
+	for _, id := range []string{"batch-running", "batch-wait"} {
+		_, err := store.UpdateBatch(ctx, id, -1, func(b *subagentbatch.SubagentBatch) {
+			b.Status = subagentbatch.BatchCompleted
+		})
+		require.NoError(t, err)
+	}
+	legacy := &completionWithoutDeliveryReceiptStore{
+		BatchStore: store, TurnStateStore: store.(subagentbatch.TurnStateStore),
+	}
+	service := TurnResumeService{Host: TurnResumeHost{Batches: legacy}}
+	record, found, err := store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	for range subagentbatch.MaxUnconsumedSettlementRetries + 1 {
+		completion, err := service.Complete(ctx, record.SessionID, record.TurnID, record.Epoch)
+		require.NoError(t, err)
+		require.False(t, completion.RetryBumped)
+		require.False(t, completion.RetryExhausted)
+		record, found, err = store.GetTurnSuspension(ctx, park.SessionID, park.TurnID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Zero(t, record.Attempt)
+		require.False(t, record.ResultsConsumed)
+	}
+	require.Zero(t, legacy.retryCalls, "run end is not evidence of a delivered resume")
 }

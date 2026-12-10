@@ -2,7 +2,7 @@ package subagentbatch
 
 import "context"
 
-// AgentSessionObligationViewResolver answers the durable control-plane state of
+// AgentSessionExecutionResolver answers the durable control-plane state of
 // a child agent session referenced by an agent_session: obligation. Lightweight
 // subagent_spawn children live in the agent registry (not in the batch store), so
 // the settle/ledger predicates must ask the host for their state instead of
@@ -12,11 +12,11 @@ import "context"
 // created, or already GC'd). The predicates treat it exactly like a missing
 // batch row: skipped, and never accepted as evidence of completion — clearing a
 // parked turn on a vanished obligation would drop work the parent still owes.
-type AgentSessionObligationViewResolver interface {
-	AgentSessionObligationView(ctx context.Context, sessionID string) (ObligationView, bool, error)
+type AgentSessionExecutionResolver interface {
+	AgentSessionExecution(ctx context.Context, sessionID string) (ExecutionRecord, bool, error)
 }
 
-// TeamObligationViewResolver answers the durable control-plane state of a team
+// TeamExecutionResolver answers the durable control-plane state of a team
 // run referenced by a team: obligation (team_run_start). Team runs live in the
 // team store (not the batch store), so the settle/ledger predicates must ask the
 // host for their state.
@@ -24,11 +24,11 @@ type AgentSessionObligationViewResolver interface {
 // found=false means the control plane has no durable row for the id. Like the
 // child-session rule, that keeps the turn parked: a started team always owns a
 // durable team record, so a missing row is never accepted as completion.
-type TeamObligationViewResolver interface {
-	TeamObligationView(ctx context.Context, teamID string) (ObligationView, bool, error)
+type TeamExecutionResolver interface {
+	TeamExecution(ctx context.Context, teamID string) (ExecutionRecord, bool, error)
 }
 
-// BackgroundJobObligationViewResolver answers the durable state of a background
+// BackgroundJobExecutionResolver answers the durable state of a background
 // job referenced by a job: obligation (job_start with
 // finalization_policy=required). Jobs live in the background manager/store, not
 // in the batch table.
@@ -36,17 +36,17 @@ type TeamObligationViewResolver interface {
 // found=false means the host has no durable row for the id. A required job
 // always owns a row while it is resumable, so a missing row is never accepted as
 // evidence of completion for a resume verdict.
-type BackgroundJobObligationViewResolver interface {
-	BackgroundJobObligationView(ctx context.Context, jobID string) (ObligationView, bool, error)
+type BackgroundJobExecutionResolver interface {
+	BackgroundJobExecution(ctx context.Context, jobID string) (ExecutionRecord, bool, error)
 }
 
 // ObligationResolvers groups the host-provided view readers for obligation kinds
 // outside the batch store. There is exactly one reader contract per kind; a nil
 // entry keeps that kind conservatively pending.
 type ObligationResolvers struct {
-	AgentSessions  AgentSessionObligationViewResolver
-	Teams          TeamObligationViewResolver
-	BackgroundJobs BackgroundJobObligationViewResolver
+	AgentSessions  AgentSessionExecutionResolver
+	Teams          TeamExecutionResolver
+	BackgroundJobs BackgroundJobExecutionResolver
 }
 
 // TurnJoinVerdict is the single projection of what one parked turn still owes.
@@ -116,7 +116,7 @@ func TurnObligationsSettledWith(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
-	resolver AgentSessionObligationViewResolver,
+	resolver AgentSessionExecutionResolver,
 ) (bool, error) {
 	return TurnObligationsSettledWithResolvers(ctx, store, record, ObligationResolvers{
 		AgentSessions: resolver,
@@ -181,8 +181,8 @@ func CountObligationProgress(
 	ctx context.Context,
 	store BatchStore,
 	record *TurnSuspension,
-	resolver AgentSessionObligationViewResolver,
-	teamResolver TeamObligationViewResolver,
+	resolver AgentSessionExecutionResolver,
+	teamResolver TeamExecutionResolver,
 ) (ObligationProgress, error) {
 	return CountObligationProgressWithResolvers(ctx, store, record, ObligationResolvers{
 		AgentSessions: resolver,

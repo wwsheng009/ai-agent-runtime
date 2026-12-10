@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
@@ -24,8 +25,8 @@ func TestLocalTeamObligationResolverLifecycle(t *testing.T) {
 	resolver := host.teamObligationResolver()
 	require.NotNil(t, resolver)
 
-	view, found, err := resolver.TeamObligationView(ctx, "team-missing")
-	terminal := view.Terminal
+	execution, found, err := resolver.TeamExecution(ctx, "team-missing")
+	terminal := subagentbatch.ExecutionTerminal(execution.Status)
 	require.NoError(t, err)
 	require.False(t, terminal)
 	require.False(t, found, "a missing team row must report found=false, never completion")
@@ -42,15 +43,15 @@ func TestLocalTeamObligationResolverLifecycle(t *testing.T) {
 	}
 
 	createTeam("team-active", team.TeamStatusActive)
-	view, found, err = resolver.TeamObligationView(ctx, "team-active")
-	terminal = view.Terminal
+	execution, found, err = resolver.TeamExecution(ctx, "team-active")
+	terminal = subagentbatch.ExecutionTerminal(execution.Status)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.False(t, terminal)
 
 	createTeam("team-paused", team.TeamStatusPaused)
-	view, found, err = resolver.TeamObligationView(ctx, "team-paused")
-	terminal = view.Terminal
+	execution, found, err = resolver.TeamExecution(ctx, "team-paused")
+	terminal = subagentbatch.ExecutionTerminal(execution.Status)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.False(t, terminal, "paused is resumable control state, not completed work")
@@ -64,10 +65,10 @@ func TestLocalTeamObligationResolverLifecycle(t *testing.T) {
 		{"team-canceled", team.TeamStatusCanceled},
 	} {
 		createTeam(tc.id, tc.status)
-		view, found, err = resolver.TeamObligationView(ctx, tc.id)
+		execution, found, err = resolver.TeamExecution(ctx, tc.id)
 		require.NoError(t, err)
 		require.True(t, found)
-		require.True(t, view.Terminal, "status %s must settle the parked turn", tc.status)
+		require.True(t, subagentbatch.ExecutionTerminal(execution.Status), "status %s must settle the parked turn", tc.status)
 	}
 
 	// Unwired team store ⇒ no resolver (conservative: never clear on a guess).
