@@ -69,27 +69,6 @@ type TurnStateStore interface {
 	RenewTurnLease(ctx context.Context, sessionID, turnID, owner string, until time.Time) (bool, error)
 }
 
-func (s *sqliteBatchStore) deleteTurnState(ctx context.Context, sessionID, turnID string) error {
-	if s == nil {
-		return nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	turnID = strings.TrimSpace(turnID)
-	if sessionID == "" || turnID == "" {
-		return nil
-	}
-	db, err := s.dbc(ctx)
-	if err != nil {
-		return err
-	}
-	if _, err := db.ExecContext(ctx,
-		`DELETE FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`,
-		sessionID, turnID); err != nil {
-		return fmt.Errorf("subagentbatch: delete parked turn state: %w", err)
-	}
-	return nil
-}
-
 // advanceParkedTurnSettlementState re-arms the projection after a bounded
 // unconsumed-result retry spent one attempt.
 func (s *sqliteBatchStore) advanceParkedTurnSettlementState(ctx context.Context, sessionID, turnID string) error {
@@ -317,6 +296,18 @@ WHERE session_id = ? AND turn_id = ? AND version = ? AND status IN (?, ?)
 	record, found, err := s.GetTurnSuspension(ctx, sessionID, turnID)
 	if err != nil || !found {
 		return nil, false, err
+	}
+	// The CAS above is the lease acquisition. Re-reading without validating
+	// the captured claim can splice a newer repark (new epoch/cohort, cleared
+	// lease) into a delivery whose views were joined against the old snapshot.
+	// Return the immutable claim identity and fail closed when the row no
+	// longer matches what this lease actually acquired.
+	leaseClaim := expectedVersion + 1
+	if record.Version != leaseClaim ||
+		record.Status != TurnStatusDelivering ||
+		record.LeaseOwner != owner ||
+		!record.LeaseUntil.UTC().Equal(until.UTC()) {
+		return nil, false, nil
 	}
 	return record, true, nil
 }

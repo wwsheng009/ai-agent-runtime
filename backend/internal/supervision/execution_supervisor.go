@@ -362,44 +362,32 @@ func (s *ExecutionSupervisor) CompleteRun(ctx context.Context, runID, status, er
 	runID = strings.TrimSpace(runID)
 	status = strings.TrimSpace(status)
 	now := s.now()
-	ok, err := s.Store.MarkExecutionRunTerminal(ctx, runID, status, errorCode, resultRef, now)
-	if err != nil {
-		return fmt.Errorf("mark run terminal: %w", err)
-	}
-	run, err := s.Store.GetExecutionRun(ctx, runID)
-	if err != nil {
-		if ok {
-			run = &ExecutionRun{RunID: runID, Status: status}
-		} else {
-			return err
-		}
-	}
+	// Serialize before any write: a payload that cannot be encoded must never
+	// leave behind a terminal run with no outbox intent.
 	payloadJSON := "{}"
+	var err error
 	if payload != nil {
 		payloadJSON, err = MarshalOutboxPayloadJSON(payload)
 		if err != nil {
 			return fmt.Errorf("marshal completion payload: %w", err)
 		}
 	}
-	version := run.Version
-	if version <= 0 {
-		version = 1
+	intentStore, ok := s.Store.(CompletionIntentStore)
+	if !ok || intentStore == nil {
+		return fmt.Errorf("execution store %T does not support atomic completion intent", s.Store)
 	}
-	entry := CompletionOutboxEntry{
-		OutboxID:        "outbox_" + runID + "_" + status,
-		RunID:           runID,
-		SessionID:       run.SessionID,
-		ParentSessionID: run.ParentSessionID,
-		RootSessionID:   run.RootSessionID,
-		Status:          status,
-		IdempotencyKey:  fmt.Sprintf("subagent_completion:%s:%d", runID, version),
-		PayloadJSON:     payloadJSON,
-		CreatedAt:       now,
+	durableStatus, err := intentStore.CompleteRunWithIntent(ctx, runID, status, errorCode, resultRef, payloadJSON, now)
+	if err != nil {
+		return fmt.Errorf("complete run with intent: %w", err)
 	}
-	if _, err := s.Store.EnqueueCompletionOutbox(ctx, entry); err != nil {
-		return fmt.Errorf("enqueue completion outbox: %w", err)
+	run, err := s.Store.GetExecutionRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("load completed run: %w", err)
 	}
-	s.projectTerminal(ctx, run, status, errorCode)
+	if run == nil {
+		run = &ExecutionRun{RunID: runID, Status: durableStatus}
+	}
+	s.projectTerminal(ctx, run, durableStatus, errorCode)
 	return nil
 }
 

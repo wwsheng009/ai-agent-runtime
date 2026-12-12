@@ -2,6 +2,7 @@ package supervision
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -181,6 +182,26 @@ type AgentCompletionIdentity struct {
 	// optional for legacy producers; notification acknowledgment is not a read
 	// of this row and must never stand in for result consumption.
 	CompletionRef string
+	// ExecutionRunID/ExecutionAttempt/ExecutionFencingToken bind the terminal
+	// event to one durable execution generation. A reused child session is not
+	// an immutable generation: only an event that names the generation may
+	// terminalize a run. Attempt/FencingToken are optional (zero = not stated)
+	// validation hints; ExecutionRunID is the required key.
+	ExecutionRunID        string
+	ExecutionAttempt      int
+	ExecutionFencingToken int64
+}
+
+// Aware reports whether the caller supplied a completion identity at all.
+// Legacy hosts that pass an entirely empty identity keep the historical
+// session-level finalization; an identity-bearing event must name the exact
+// execution generation and otherwise fails closed for run writes.
+func (i AgentCompletionIdentity) Aware() bool {
+	return strings.TrimSpace(i.ParentTurnID) != "" ||
+		strings.TrimSpace(i.ParentEpisodeID) != "" ||
+		strings.TrimSpace(i.TerminalEventID) != "" ||
+		strings.TrimSpace(i.CompletionRef) != "" ||
+		strings.TrimSpace(i.ExecutionRunID) != ""
 }
 
 // ProjectAgentCompletion translates a child terminal runtime event into the
@@ -232,13 +253,23 @@ func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store St
 	default:
 		eventType = "agent_completed"
 	}
-	// A terminal child must also terminalize its execution-run registration.
-	// A subagent_spawn run left in a live status keeps firing progress_stalled /
-	// execution_timed_out notifications at the parent for work that already
-	// finished, so the durable run has to follow the child to a terminal
-	// state here. Best-effort: the lifecycle notification is still projected
-	// when the store does not persist runs or the run write fails.
-	finalizeErr := finalizeChildExecutionRuns(ctx, store, childSessionID, status, time.Now().UTC())
+	// A terminal child must also terminalize its execution-run registration,
+	// but the child session is a reusable container, not an immutable
+	// generation. Legacy (identity-free) events keep the historical session
+	// sweep so hosts without identity still converge. Identity-aware events
+	// must name the exact execution generation: an event that only knows the
+	// session must not terminalize a newer active run on that same session.
+	var finalizeErr error
+	if identity.Aware() {
+		if runID := strings.TrimSpace(identity.ExecutionRunID); runID != "" {
+			finalizeErr = finalizeChildExecutionRunGeneration(ctx, store, childSessionID, runID,
+				identity.ExecutionAttempt, identity.ExecutionFencingToken, status, time.Now().UTC())
+		}
+		// Without an explicit run id, identity-aware events only write the
+		// observation/notification model; they never mutate execution facts.
+	} else {
+		finalizeErr = finalizeChildExecutionRuns(ctx, store, childSessionID, status, time.Now().UTC())
+	}
 	terminalVersion := lifecycleVersion(status)
 	if terminalID := strings.TrimSpace(identity.TerminalEventID); terminalID != "" {
 		terminalVersion = lifecycleVersion(status + "|" + terminalID)
@@ -342,6 +373,52 @@ func finalizeChildExecutionRuns(ctx context.Context, store Store, childSessionID
 		if _, err := ConvergeRunAlerts(ctx, store, run.RootSessionID, run.RunID, status, now); err != nil {
 			return fmt.Errorf("supervision: converge child run alerts %s: %w", run.RunID, err)
 		}
+	}
+	return nil
+}
+
+// finalizeChildExecutionRunGeneration terminalizes exactly one named run and
+// only when the captured identity still matches the durable generation. A
+// reused session with a newer attempt/fence fails closed, so a stale terminal
+// event cannot close the run that replaced it. Alert convergence is kept for
+// the matched run only.
+func finalizeChildExecutionRunGeneration(
+	ctx context.Context, store Store, childSessionID, runID string,
+	expectedAttempt int, expectedFencingToken int64, childStatus string, now time.Time,
+) error {
+	runStore, ok := store.(ExecutionRunStore)
+	if !ok {
+		return nil
+	}
+	childSessionID = strings.TrimSpace(childSessionID)
+	runID = strings.TrimSpace(runID)
+	if childSessionID == "" || runID == "" {
+		return nil
+	}
+	run, err := runStore.GetExecutionRun(ctx, runID)
+	if errors.Is(err, ErrRunNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("supervision: load completion run %s: %w", runID, err)
+	}
+	if strings.TrimSpace(run.SessionID) != childSessionID {
+		return nil
+	}
+	if expectedAttempt > 0 && run.Attempt != expectedAttempt {
+		return nil
+	}
+	if expectedFencingToken > 0 && run.FencingToken != expectedFencingToken {
+		return nil
+	}
+	status := childRunTerminalStatus(childStatus)
+	if run.Active() {
+		if _, err := runStore.MarkExecutionRunTerminal(ctx, run.RunID, status, "", "", now); err != nil {
+			return fmt.Errorf("supervision: finalize completion run %s: %w", run.RunID, err)
+		}
+	}
+	if _, err := ConvergeRunAlerts(ctx, store, run.RootSessionID, run.RunID, status, now); err != nil {
+		return fmt.Errorf("supervision: converge completion run alerts %s: %w", run.RunID, err)
 	}
 	return nil
 }

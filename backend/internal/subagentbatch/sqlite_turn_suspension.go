@@ -510,7 +510,7 @@ func (s *sqliteBatchStore) ClearTurnSuspension(ctx context.Context, sessionID, t
 		`DELETE FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID); err != nil {
 		return fmt.Errorf("subagentbatch: clear turn suspension: %w", err)
 	}
-	return s.deleteTurnState(ctx, sessionID, turnID)
+	return nil
 }
 
 // ClearTurnSuspensionIfMatch removes a parked-turn row only when the durable
@@ -550,9 +550,9 @@ WHERE session_id = ? AND turn_id = ? AND episode_id = ? AND parked_at = ?
 	if affected != 1 {
 		return false, nil
 	}
-	if err := s.deleteTurnState(ctx, sessionID, turnID); err != nil {
-		return false, err
-	}
+	// The identity-guarded DELETE above is the complete clear. A second,
+	// unguarded delete on the same authoritative table could remove a newer
+	// segment parked between the two statements; never repeat it here.
 	return true, nil
 }
 

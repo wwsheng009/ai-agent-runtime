@@ -79,13 +79,15 @@ func bindChildResultsReceipt(result toolExecutionResult) *childResultsReceipt {
 		body: output.RenderFullToolResultContent(wait, "")}
 }
 
-// persistToolResultsWithReceipts makes the ordering explicit and testable. No
-// persistence callback (or a failed write) means no durable consumption receipt.
+// persistToolResultsWithReceipts makes the ordering explicit and testable. The
+// in-memory persist callback and observer never attest durability: only the
+// error-returning DurableTranscriptCommit can promote a verified receipt.
 func (loop *ReActLoop) persistToolResultsWithReceipts(ctx context.Context, traceID, sessionID string, builder *MessageBuilder, resultHistoryStart int,
 	persist func([]types.Message) error, results []toolExecutionResult, payloads []ToolResultPayload) error {
-	if persist == nil || builder == nil {
+	if builder == nil {
 		return nil
 	}
+	commit := loop.durableTranscriptCommit()
 	history := builder.Messages()
 	// Record the current append boundary before filtering. Old history can
 	// contain identical bodies and reused call IDs, but cannot attest this read.
@@ -94,12 +96,23 @@ func (loop *ReActLoop) persistToolResultsWithReceipts(ctx context.Context, trace
 		currentStart = len(DurableMessagesForPersist(history[:resultHistoryStart]))
 	}
 	messages := DurableMessagesForPersist(history)
-	if err := persist(messages); err != nil {
-		return err
+	// The in-memory view/observer runs first and keeps its existing best-effort
+	// semantics; it is not a durability proof.
+	if persist != nil {
+		if err := persist(messages); err != nil {
+			return err
+		}
 	}
 	// Check what was actually committed, not only the prompt view supplied by
 	// the caller. Builder alignment and durable-reminder filtering may differ.
+	// Verified candidates are not promoted yet: promotion requires the durable
+	// commit port below.
 	delivered := append([]toolExecutionResult(nil), results...)
+	type verifiedReceipt struct {
+		idx     int
+		receipt *childResultsReceipt
+	}
+	verified := make([]verifiedReceipt, 0, len(delivered))
 	for i := range delivered {
 		receipt := delivered[i].childResultsReceipt
 		if receipt == nil {
@@ -109,20 +122,38 @@ func (loop *ReActLoop) persistToolResultsWithReceipts(ctx context.Context, trace
 		if currentStart < 0 {
 			continue
 		}
-		found := false
 		for j := len(messages) - 1; j >= currentStart; j-- {
 			message := messages[j]
 			if message.Role == "tool" && message.ToolCallID == delivered[i].Call.ID {
 				// An older message with a reused call ID must not attest a
 				// later, reduced payload.
-				found = receipt.body != "" && strings.Contains(message.Content, receipt.body)
+				if receipt.body != "" && strings.Contains(message.Content, receipt.body) {
+					verified = append(verified, verifiedReceipt{idx: i, receipt: receipt})
+				}
 				break
 			}
 		}
-		if found {
-			committed := *receipt
+	}
+	// Only an error-returning durable commit may turn verification into a
+	// consumption proof. The legacy fallback keeps unit tests and non-durable
+	// hosts working with their explicit persist callback; production hosts must
+	// install CommitDurableTranscript, otherwise they are asserting only what
+	// their legacy persist callback proves.
+	if len(verified) > 0 {
+		if commit != nil {
+			if err := commit(ctx, messages); err != nil {
+				return err
+			}
+		} else if persist == nil {
+			for _, item := range verified {
+				delivered[item.idx].childResultsReceipt = nil
+			}
+			verified = nil
+		}
+		for _, item := range verified {
+			committed := *item.receipt
 			committed.persisted = true
-			delivered[i].childResultsReceipt = &committed
+			delivered[item.idx].childResultsReceipt = &committed
 		}
 	}
 	if err := loop.observeChildWaitResults(ctx, traceID, sessionID, delivered, payloads); err != nil && loop.agent != nil {

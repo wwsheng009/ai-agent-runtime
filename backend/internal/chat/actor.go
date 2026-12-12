@@ -5248,6 +5248,17 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 	if session == nil {
 		return cfg
 	}
+	// The only durable transcript proof: persistSession returns an error when
+	// the session store write fails. This is separate from the best-effort
+	// checkpoint observer below and is used solely to attest child-result
+	// consumption receipts.
+	cfg.CommitDurableTranscript = func(commitCtx context.Context, messages []runtimetypes.Message) error {
+		if a == nil || a.sessionStore == nil {
+			return nil
+		}
+		session.ReplaceHistory(messages)
+		return a.persistSession(commitCtx, session)
+	}
 	// Context ledger wiring (2026-10-11 incident): the loop reports one
 	// provider-observed anchor per LLM call; persist it on the runtime session
 	// so mid-turn and next-turn decisions project from real usage instead of

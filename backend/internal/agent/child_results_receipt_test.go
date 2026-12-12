@@ -183,6 +183,9 @@ func TestChildWaitReceiptRequiresPersistedFullBody(t *testing.T) {
 			}
 			if mode == "no_writer" {
 				persist = nil
+				if loop.config != nil {
+					loop.config.CommitDurableTranscript = nil
+				}
 			}
 			err := loop.persistToolResultsWithReceipts(ctx, "trace", "sess-read", builder, resultHistoryStart, persist, results, payloads)
 			if mode == "write_failed" {

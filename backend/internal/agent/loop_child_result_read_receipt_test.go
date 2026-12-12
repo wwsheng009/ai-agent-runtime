@@ -48,7 +48,14 @@ func newChildResultReadFixture(t *testing.T, name, batchStatus string) (subagent
 	var received events.Event
 	bus.Subscribe("tool_loop.child_results_received", func(event events.Event) { received = event })
 	ag.SetEventBus(bus)
-	loop := &ReActLoop{agent: ag, turnID: "turn-read", episodeID: "ep-read"}
+	loop := &ReActLoop{
+		agent:     ag,
+		turnID:    "turn-read",
+		episodeID: "ep-read",
+		config: &LoopReActConfig{
+			CommitDurableTranscript: func(context.Context, []runtimetypes.Message) error { return nil },
+		},
+	}
 	return store, loop, bus, &received
 }
 

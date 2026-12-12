@@ -76,6 +76,14 @@ const defaultPromptPreflightAutoCompactRatio = 0.8
 
 var errReActRunTimeout = stderrors.New("ReAct run duration limit reached")
 
+// DurableTranscriptCommit is the only port allowed to promote a child-results
+// receipt to a durable consumption proof. Its contract is synchronous: the
+// full messages must be committed to durable storage before a nil error is
+// returned. An in-memory ReplaceHistory or a best-effort/throttled checkpoint
+// observer does not satisfy this contract. When absent, receipts stay
+// unpersisted and no consumption CAS is written (fail closed).
+type DurableTranscriptCommit func(ctx context.Context, messages []types.Message) error
+
 // LoopReActConfig ReAct 循环配置
 type LoopReActConfig struct {
 	MaxSteps       int           `yaml:"maxSteps"`
@@ -135,6 +143,10 @@ type LoopReActConfig struct {
 	// 计入 step 尾部，实现必须自带节流；失败不得冒泡为 turn 失败，由实现方
 	// 自行记录/上报。
 	OnHistoryCheckpoint func(ctx context.Context, messages []types.Message) `yaml:"-"`
+	// CommitDurableTranscript is the error-returning durable transcript commit.
+	// It is orthogonal to OnHistoryCheckpoint: the observer remains best-effort
+	// and untrusted, while this port alone can attest child-result consumption.
+	CommitDurableTranscript DurableTranscriptCommit `yaml:"-"`
 	// OnProgress 上报一次 run 级进度 tick（方案 §5.4 / P0-1）：LLM 响应完成、
 	// 工具调用开始/结束、每步迭代结束各触发一次。宿主据此推进监督面
 	// ExecutionRun 的 last_progress_at，避免长任务被误判为停滞。
@@ -347,6 +359,7 @@ type loopRunOptions struct {
 	ToolWhitelist           []string
 	PromptCacheEpoch        int
 	PersistHistory          func([]types.Message) error
+	CommitDurableTranscript DurableTranscriptCommit
 	PersistPromptCacheEpoch func(int) error
 	// ReportSchema 非 nil 时启用结构化回执契约（P1-2'）：think() 注入
 	// submit_report 工具（参数即 schema），子级以其交付结构化回执；
@@ -626,12 +639,13 @@ func (loop *ReActLoop) RunWithSession(ctx context.Context, prompt string, sessio
 
 	ctx = toolctx.WithGoalID(ctx, sessionGoalID(session))
 	return loop.run(ctx, prompt, loopRunOptions{
-		TraceID:          "trace_" + uuid.NewString(),
-		SessionID:        session.SessionID(),
-		History:          session.GetMessages(),
-		IncludePrompt:    includePrompt,
-		PromptCacheEpoch: sessionPromptCacheEpoch(session),
-		CacheLineageMode: sessionCacheLineageMode(session),
+		TraceID:                 "trace_" + uuid.NewString(),
+		SessionID:               session.SessionID(),
+		History:                 session.GetMessages(),
+		IncludePrompt:           includePrompt,
+		PromptCacheEpoch:        sessionPromptCacheEpoch(session),
+		CacheLineageMode:        sessionCacheLineageMode(session),
+		CommitDurableTranscript: loop.durableTranscriptCommit(),
 		PersistHistory: func(messages []types.Message) error {
 			durable := stripSystemMessages(messages)
 			session.ReplaceHistory(durable)
@@ -653,12 +667,13 @@ func (loop *ReActLoop) ContinueWithSession(ctx context.Context, session HistoryS
 
 	ctx = toolctx.WithGoalID(ctx, sessionGoalID(session))
 	return loop.run(ctx, "", loopRunOptions{
-		TraceID:          "trace_" + uuid.NewString(),
-		SessionID:        session.SessionID(),
-		History:          session.GetMessages(),
-		IncludePrompt:    false,
-		PromptCacheEpoch: sessionPromptCacheEpoch(session),
-		CacheLineageMode: sessionCacheLineageMode(session),
+		TraceID:                 "trace_" + uuid.NewString(),
+		SessionID:               session.SessionID(),
+		History:                 session.GetMessages(),
+		IncludePrompt:           false,
+		PromptCacheEpoch:        sessionPromptCacheEpoch(session),
+		CacheLineageMode:        sessionCacheLineageMode(session),
+		CommitDurableTranscript: loop.durableTranscriptCommit(),
 		PersistHistory: func(messages []types.Message) error {
 			durable := stripSystemMessages(messages)
 			session.ReplaceHistory(durable)
@@ -680,6 +695,13 @@ func (loop *ReActLoop) notifyHistoryCheckpoint(ctx context.Context, messages []t
 		return
 	}
 	loop.config.OnHistoryCheckpoint(ctx, messages)
+}
+
+func (loop *ReActLoop) durableTranscriptCommit() DurableTranscriptCommit {
+	if loop == nil || loop.config == nil {
+		return nil
+	}
+	return loop.config.CommitDurableTranscript
 }
 
 func (loop *ReActLoop) injectLiveUserInput(

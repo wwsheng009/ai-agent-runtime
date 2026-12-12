@@ -57,7 +57,10 @@ type ExecutionRunStore interface {
 	// already exists (caller may treat as idempotent success).
 	CreateExecutionRun(ctx context.Context, run ExecutionRun) (bool, error)
 	// UpdateExecutionRunCAS conditionally updates the run row; expectedVersion
-	// must match version. Returns ErrRunConflict on mismatch.
+	// must match version. Returns ErrRunConflict on mismatch. Progress fields
+	// are monotonic and are never overwritten by a stale full-row snapshot:
+	// progress_seq advances via MAX and last_progress_at only follows a strictly
+	// newer seq, so a stale CAS cannot rewind live progress.
 	UpdateExecutionRunCAS(ctx context.Context, run ExecutionRun, expectedVersion int64) (bool, error)
 	// GetExecutionRun loads one run; ErrRunNotFound when absent.
 	GetExecutionRun(ctx context.Context, runID string) (*ExecutionRun, error)
@@ -97,6 +100,21 @@ type ExecutionRunStore interface {
 }
 
 var _ ExecutionRunStore = (*SQLiteSupervisionStore)(nil)
+
+// CompletionIntentStore is the atomic terminal+intent capability used by
+// CompleteRun. It is kept separate from ExecutionRunStore so stores that only
+// implement the notification plane are unaffected.
+//
+// The terminal transition and the completion outbox intent are committed in a
+// single transaction: a failure (or a crash) between the two writes must not
+// leave a terminal run with no delivery intent. The returned status is the
+// durable winner — when the run was already terminal by a prior completion,
+// the existing status wins and is reflected in both the outbox and the caller.
+type CompletionIntentStore interface {
+	CompleteRunWithIntent(ctx context.Context, runID, status, errorCode, resultRef, payloadJSON string, now time.Time) (durableStatus string, err error)
+}
+
+var _ CompletionIntentStore = (*SQLiteSupervisionStore)(nil)
 
 // ExecutionRunWindowFilter scopes a store-wide execution-run window read. The
 // window is applied on the accounting instant (finished_at when the run is
@@ -221,8 +239,9 @@ func (s *SQLiteSupervisionStore) UpdateExecutionRunCAS(ctx context.Context, run 
 	query := `UPDATE supervision_execution_runs SET
 		kind=?, workflow=?, root_session_id=?, parent_session_id=?, parent_run_id=?,
 		session_id=?, agent_id=?, attempt=?, status=?, owner_id=?,
-		owner_lease_until=?, started_at=?, last_heartbeat_at=?, last_progress_at=?,
-		progress_seq=?, execution_deadline_at=?, progress_deadline_at=?,
+		owner_lease_until=?, started_at=?, last_heartbeat_at=?,
+		last_progress_at=CASE WHEN ? > progress_seq THEN ? ELSE last_progress_at END,
+		progress_seq=MAX(progress_seq, ?), execution_deadline_at=?, progress_deadline_at=?,
 		approval_deadline_at=?, cancel_requested_at=?, cancel_deadline_at=?,
 		cancel_source=?, finished_at=?, max_attempts=?, fencing_token=?,
 		result_ref=?, error_code=?, version=?, updated_at=?,
@@ -233,8 +252,9 @@ func (s *SQLiteSupervisionStore) UpdateExecutionRunCAS(ctx context.Context, run 
 		run.Kind, run.Workflow, run.RootSessionID, run.ParentSessionID, run.ParentRunID,
 		run.SessionID, run.AgentID, run.Attempt, run.Status, run.OwnerID,
 		runTimeSQL(run.OwnerLeaseUntil), formatRunTime(run.StartedAt),
-		formatRunTime(run.LastHeartbeatAt), formatRunTime(run.LastProgressAt),
-		run.ProgressSeq, runTimeSQL(run.ExecutionDeadlineAt),
+		formatRunTime(run.LastHeartbeatAt),
+		run.ProgressSeq, formatRunTime(run.LastProgressAt), run.ProgressSeq,
+		runTimeSQL(run.ExecutionDeadlineAt),
 		runTimeSQL(run.ProgressDeadlineAt), runTimeSQL(run.ApprovalDeadlineAt),
 		runTimeSQL(run.CancelRequestedAt), runTimeSQL(run.CancelDeadlineAt),
 		run.CancelSource, runTimeSQL(run.FinishedAt), run.MaxAttempts,
@@ -405,10 +425,11 @@ func (s *SQLiteSupervisionStore) RecordExecutionProgress(ctx context.Context, ev
 	}
 	if event.Seq > 0 {
 		query := `UPDATE supervision_execution_runs SET
-			last_progress_at=?, progress_seq=MAX(progress_seq, ?), updated_at=?` + budgetSet + `
+			last_progress_at=CASE WHEN ? > progress_seq THEN ? ELSE last_progress_at END,
+			progress_seq=MAX(progress_seq, ?), updated_at=?` + budgetSet + `
 			WHERE run_id=? AND status NOT IN (` + strings.Join(repeatQuestionMarks(len(runTerminalStatuses)), ",") + `)`
-		args := make([]interface{}, 0, 4+len(runTerminalStatuses)+len(budgetArgs))
-		args = append(args, formatRunTime(now), event.Seq, formatRunTime(now))
+		args := make([]interface{}, 0, 5+len(runTerminalStatuses)+len(budgetArgs))
+		args = append(args, event.Seq, formatRunTime(now), event.Seq, formatRunTime(now))
 		args = append(args, budgetArgs...)
 		args = append(args, runID)
 		for status := range runTerminalStatuses {
@@ -534,6 +555,16 @@ func (s *SQLiteSupervisionStore) EnqueueCompletionOutbox(ctx context.Context, en
 	if err != nil {
 		return false, err
 	}
+	return insertCompletionOutbox(ctx, db, entry)
+}
+
+// sqlExecer is the minimal surface shared by *sql.DB and *sql.Tx so the
+// outbox insert can participate in the atomic completion transaction.
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertCompletionOutbox(ctx context.Context, exec sqlExecer, entry CompletionOutboxEntry) (bool, error) {
 	entry.OutboxID = strings.TrimSpace(entry.OutboxID)
 	entry.RunID = strings.TrimSpace(entry.RunID)
 	entry.IdempotencyKey = strings.TrimSpace(entry.IdempotencyKey)
@@ -548,7 +579,7 @@ func (s *SQLiteSupervisionStore) EnqueueCompletionOutbox(ctx context.Context, en
 		idempotency_key, payload_json, attempts, last_error, delivered_at,
 		parent_mailbox_seq, created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
-	_, err = db.ExecContext(ctx, query,
+	_, err := exec.ExecContext(ctx, query,
 		entry.OutboxID, entry.RunID, entry.SessionID, entry.ParentSessionID, entry.RootSessionID,
 		entry.Status, entry.IdempotencyKey, entry.PayloadJSON, entry.Attempts, entry.LastError,
 		runTimeSQL(entry.DeliveredAt), entry.ParentMailboxSeq, formatRunTime(entry.CreatedAt))
@@ -559,6 +590,89 @@ func (s *SQLiteSupervisionStore) EnqueueCompletionOutbox(ctx context.Context, en
 		return false, fmt.Errorf("enqueue completion outbox: %w", err)
 	}
 	return true, nil
+}
+
+// CompleteRunWithIntent commits the terminal transition and the completion
+// outbox intent in one transaction. A marshal failure therefore happens before
+// any write, and a crash between the two writes cannot leave a terminal run
+// without a delivery intent. When the run is already terminal, the durable
+// winner is returned and is used for the outbox status so a late losing
+// completion can never advertise a status that was not persisted.
+func (s *SQLiteSupervisionStore) CompleteRunWithIntent(ctx context.Context, runID, status, errorCode, resultRef, payloadJSON string, now time.Time) (string, error) {
+	db, err := s.dbOrErr()
+	if err != nil {
+		return "", err
+	}
+	runID = strings.TrimSpace(runID)
+	status = strings.TrimSpace(status)
+	if runID == "" || !RunStatusTerminal(status) {
+		return "", fmt.Errorf("invalid completion: run=%q status=%q", runID, status)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin completion transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	run, err := scanExecutionRun(tx.QueryRowContext(ctx, `SELECT `+executionRunColumns+` FROM supervision_execution_runs WHERE run_id=?`, runID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrRunNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("load run for completion: %w", err)
+	}
+	existingStatus := run.Status
+	winner := status
+	if RunStatusTerminal(existingStatus) {
+		// Terminal->terminal is idempotent: the first durable status wins.
+		winner = existingStatus
+	} else {
+		terminalArgs := make([]any, 0, len(runTerminalStatuses))
+		for terminal := range runTerminalStatuses {
+			terminalArgs = append(terminalArgs, terminal)
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE supervision_execution_runs SET
+			status=?, finished_at=?, error_code=?, result_ref=?, updated_at=?, version=version+1
+			WHERE run_id=? AND status NOT IN (`+strings.Join(repeatQuestionMarks(len(runTerminalStatuses)), ",")+`)`,
+			append([]any{status, formatRunTime(now), strings.TrimSpace(errorCode), strings.TrimSpace(resultRef), formatRunTime(now), runID}, terminalArgs...)...)
+		if err != nil {
+			return "", fmt.Errorf("mark run terminal in completion transaction: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return "", err
+		}
+		if affected == 0 {
+			return "", ErrRunConflict
+		}
+		run.Version++
+	}
+
+	version := run.Version
+	if version <= 0 {
+		version = 1
+	}
+	entry := CompletionOutboxEntry{
+		OutboxID:        "outbox_" + runID + "_" + winner,
+		RunID:           runID,
+		SessionID:       run.SessionID,
+		ParentSessionID: run.ParentSessionID,
+		RootSessionID:   run.RootSessionID,
+		Status:          winner,
+		IdempotencyKey:  fmt.Sprintf("subagent_completion:%s:%d", runID, version),
+		PayloadJSON:     payloadJSON,
+		CreatedAt:       now,
+	}
+	if _, err := insertCompletionOutbox(ctx, tx, entry); err != nil {
+		return "", fmt.Errorf("enqueue completion intent in transaction: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit completion transaction: %w", err)
+	}
+	return winner, nil
 }
 
 // ListUndeliveredOutbox lists not-yet-delivered outbox entries, oldest first.
