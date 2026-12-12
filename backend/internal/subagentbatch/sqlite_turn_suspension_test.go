@@ -2,6 +2,7 @@ package subagentbatch
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -127,6 +128,74 @@ func TestClearTurnSuspensionIfMatchFencesEpoch(t *testing.T) {
 	_, ok, err = store.GetTurnSuspension(ctx, "sess-epoch-fence", "turn-epoch-fence")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+// TestClearTurnSuspensionIfMatchDoesNotDeleteReparkedSegment simulates the
+// interleaving from the audit without a production hook: the identity-guarded
+// DELETE fires a trigger that immediately parks a newer epoch. The clear must
+// stop after that single guarded DELETE; a second unguarded DELETE would also
+// remove the freshly parked row.
+func TestClearTurnSuspensionIfMatchDoesNotDeleteReparkedSegment(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteBatchStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "clear-interleave.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	const sessionID = "sess-clear-interleave"
+	const turnID = "turn-clear-interleave"
+	const episodeID = "ep-clear-interleave"
+	require.NoError(t, store.ParkTurnSuspension(ctx, &TurnSuspension{
+		SessionID:     sessionID,
+		TurnID:        turnID,
+		EpisodeID:     episodeID,
+		RootScopeID:   sessionID,
+		ObligationIDs: []string{"batch-old"},
+		ParkedAt:      time.Now().UTC().Truncate(time.Millisecond),
+	}))
+	record, found, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	dbGetter, ok := store.(interface {
+		dbc(context.Context) (*sql.DB, error)
+	})
+	require.True(t, ok)
+	db, err := dbGetter.dbc(ctx)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE TABLE clear_interleave_once (marker INTEGER PRIMARY KEY)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+CREATE TRIGGER clear_interleave_repark
+AFTER DELETE ON turn_suspensions
+WHEN OLD.session_id = '`+sessionID+`'
+ AND NOT EXISTS (SELECT 1 FROM clear_interleave_once)
+BEGIN
+	INSERT INTO clear_interleave_once(marker) VALUES (1);
+	INSERT INTO turn_suspensions (
+		session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
+		decision_window_until, updated_at, episode_id, obligation_policies_json,
+		results_consumed, report_seq, last_report_at, reported_obligation_ids_json,
+		status, epoch, lease_owner, lease_until, attempt, next_attempt_at,
+		resumed_at, completed_at, version
+	) VALUES (
+		OLD.session_id, OLD.turn_id, OLD.root_scope_id, OLD.obligation_ids_json, OLD.parked_at,
+		OLD.decision_window_until, OLD.updated_at, OLD.episode_id, OLD.obligation_policies_json,
+		OLD.results_consumed, OLD.report_seq, OLD.last_report_at, OLD.reported_obligation_ids_json,
+		'parked', OLD.epoch + 1, '', NULL, OLD.attempt, OLD.next_attempt_at,
+		OLD.resumed_at, OLD.completed_at, OLD.version + 1
+	);
+END`)
+	require.NoError(t, err)
+
+	matched, err := ClearTurnSuspensionIfMatch(ctx, store, record)
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	fresh, found, err := store.GetTurnSuspension(ctx, sessionID, turnID)
+	require.NoError(t, err)
+	require.True(t, found, "a segment parked during the clear must survive")
+	require.Equal(t, record.Epoch+1, fresh.Epoch)
+	require.Equal(t, TurnStatusParked, fresh.Status)
 }
 
 // TestTurnSuspensionRetryEpochCAS pins the bounded retry mutation used when a

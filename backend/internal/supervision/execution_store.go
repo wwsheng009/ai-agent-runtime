@@ -112,6 +112,12 @@ var _ ExecutionRunStore = (*SQLiteSupervisionStore)(nil)
 // the existing status wins and is reflected in both the outbox and the caller.
 type CompletionIntentStore interface {
 	CompleteRunWithIntent(ctx context.Context, runID, status, errorCode, resultRef, payloadJSON string, now time.Time) (durableStatus string, err error)
+	// ListTerminalRunsMissingIntent returns a bounded set of historical
+	// terminal runs that predate the atomic terminal/intent write.
+	ListTerminalRunsMissingIntent(ctx context.Context, limit int) ([]ExecutionRun, error)
+	// RepairMissingCompletionIntent inserts the delivery intent for one
+	// terminal row using its durable status and version. It is idempotent.
+	RepairMissingCompletionIntent(ctx context.Context, runID string, now time.Time) (bool, error)
 }
 
 var _ CompletionIntentStore = (*SQLiteSupervisionStore)(nil)
@@ -673,6 +679,108 @@ func (s *SQLiteSupervisionStore) CompleteRunWithIntent(ctx context.Context, runI
 		return "", fmt.Errorf("commit completion transaction: %w", err)
 	}
 	return winner, nil
+}
+
+// ListTerminalRunsMissingIntent finds historical terminal rows that were
+// committed before terminal+intent became one transaction. The scan is bounded
+// so a large legacy backlog cannot stall the supervisor loop.
+func (s *SQLiteSupervisionStore) ListTerminalRunsMissingIntent(ctx context.Context, limit int) ([]ExecutionRun, error) {
+	db, err := s.dbOrErr()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	terminalArgs := make([]any, 0, len(runTerminalStatuses))
+	for terminal := range runTerminalStatuses {
+		terminalArgs = append(terminalArgs, terminal)
+	}
+	query := `SELECT ` + executionRunColumns + ` FROM supervision_execution_runs
+		WHERE status IN (` + strings.Join(repeatQuestionMarks(len(runTerminalStatuses)), ",") + `)
+		  AND NOT EXISTS (
+			SELECT 1 FROM supervision_completion_outbox
+			WHERE run_id = supervision_execution_runs.run_id)
+		ORDER BY finished_at ASC LIMIT ?`
+	rows, err := db.QueryContext(ctx, query, append(terminalArgs, limit)...)
+	if err != nil {
+		return nil, fmt.Errorf("list terminal runs missing completion intent: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ExecutionRun
+	for rows.Next() {
+		run, err := scanExecutionRun(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan terminal run missing completion intent: %w", err)
+		}
+		out = append(out, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate terminal runs missing completion intent: %w", err)
+	}
+	return out, nil
+}
+
+// RepairMissingCompletionIntent backfills one historical terminal row's
+// delivery intent from its own durable status and version. The intent insert
+// is idempotent and uses the same winner semantics as CompleteRunWithIntent.
+func (s *SQLiteSupervisionStore) RepairMissingCompletionIntent(ctx context.Context, runID string, now time.Time) (bool, error) {
+	db, err := s.dbOrErr()
+	if err != nil {
+		return false, err
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin completion intent repair: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	run, err := scanExecutionRun(tx.QueryRowContext(ctx, `SELECT `+executionRunColumns+` FROM supervision_execution_runs WHERE run_id=?`, runID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load run for completion intent repair: %w", err)
+	}
+	if !RunStatusTerminal(run.Status) {
+		return false, nil
+	}
+	var existingOutboxID string
+	err = tx.QueryRowContext(ctx, `SELECT outbox_id FROM supervision_completion_outbox WHERE run_id=? LIMIT 1`, runID).Scan(&existingOutboxID)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("check completion intent: %w", err)
+	}
+	version := run.Version
+	if version <= 0 {
+		version = 1
+	}
+	entry := CompletionOutboxEntry{
+		OutboxID:        "outbox_" + runID + "_" + run.Status,
+		RunID:           runID,
+		SessionID:       run.SessionID,
+		ParentSessionID: run.ParentSessionID,
+		RootSessionID:   run.RootSessionID,
+		Status:          run.Status,
+		IdempotencyKey:  fmt.Sprintf("subagent_completion:%s:%d", runID, version),
+		PayloadJSON:     "{}",
+		CreatedAt:       now,
+	}
+	if _, err := insertCompletionOutbox(ctx, tx, entry); err != nil {
+		return false, fmt.Errorf("repair completion intent in transaction: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit completion intent repair: %w", err)
+	}
+	return true, nil
 }
 
 // ListUndeliveredOutbox lists not-yet-delivered outbox entries, oldest first.

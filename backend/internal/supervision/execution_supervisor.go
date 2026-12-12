@@ -399,6 +399,10 @@ func (s *ExecutionSupervisor) ScanOnce(ctx context.Context) ([]RunDecision, erro
 		return nil, fmt.Errorf("execution supervisor store is required")
 	}
 	now := s.now()
+	if err := s.repairMissingCompletionIntents(ctx, now); err != nil {
+		s.recordScan(now, nil, err)
+		return nil, err
+	}
 	runs, err := s.Store.ListActiveExecutionRuns(ctx, 200)
 	if err != nil {
 		s.recordScan(now, nil, err)
@@ -424,6 +428,26 @@ func (s *ExecutionSupervisor) ScanOnce(ctx context.Context) ([]RunDecision, erro
 	// is recorded in Stats instead of replacing the scan result.
 	s.pruneRetention(ctx, now)
 	return decisions, dispatchErr
+}
+
+// repairMissingCompletionIntents backfills a bounded number of terminal rows
+// that predate the atomic terminal/intent write. It runs before outbox dispatch
+// so an old row becomes deliverable without a second completion call.
+func (s *ExecutionSupervisor) repairMissingCompletionIntents(ctx context.Context, now time.Time) error {
+	intentStore, ok := s.Store.(CompletionIntentStore)
+	if !ok || intentStore == nil {
+		return nil
+	}
+	missing, err := intentStore.ListTerminalRunsMissingIntent(ctx, 16)
+	if err != nil {
+		return fmt.Errorf("list terminal runs missing completion intent: %w", err)
+	}
+	for i := range missing {
+		if _, err := intentStore.RepairMissingCompletionIntent(ctx, missing[i].RunID, now); err != nil {
+			return fmt.Errorf("repair completion intent for %s: %w", missing[i].RunID, err)
+		}
+	}
+	return nil
 }
 
 // RunLoop runs ScanOnce on the configured interval until ctx is canceled.

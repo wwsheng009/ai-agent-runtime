@@ -266,3 +266,16 @@ func (c *agentChatHistoryCheckpointer) PersistFinal() error {
 		c.request, c.session, c.currentHistory(), c.contextMessages, true,
 	)
 }
+
+// CommitDurableTranscript is the error-returning persistence proof consumed by
+// child-result receipts on the direct Web ReAct path. Unlike OnCheckpoint it
+// is not throttled or best-effort: a nil error means the full transcript was
+// written to session storage. The write context is detached from the client
+// request by persistAgentChatTurnHistory, so disconnect cannot cancel it.
+func (c *agentChatHistoryCheckpointer) CommitDurableTranscript(_ context.Context, messages []types.Message) error {
+	if c == nil || c.handler == nil || c.session == nil || c.handler.sessionManager == nil || len(messages) == 0 {
+		return nil
+	}
+	c.rememberSnapshot(messages)
+	return c.handler.persistAgentChatTurnHistory(c.request, c.session, messages, c.contextMessages, true)
+}

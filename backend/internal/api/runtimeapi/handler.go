@@ -2875,6 +2875,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			loopConfig := buildAgentChatLoopConfig(agentConfig, selectedConfig, req.ReasoningEffort, req.Thinking, req.BudgetTokens)
 			loopConfig.StreamSink = streamSink
 			loopConfig.OnHistoryCheckpoint = historyCheckpointer.OnCheckpoint
+			loopConfig.CommitDurableTranscript = historyCheckpointer.CommitDurableTranscript
 			// §6.12：Web 回合走 /api/agent/chat 的直连 loop，不经 actor 的
 			// buildSessionLoopConfig；携带 agent_session: 义务的挂起记录同样
 			// 需要 supervision 判读器才能在本 run 末结清。
@@ -3230,6 +3231,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		defer releaseActiveTurn()
 		loopConfig := buildAgentChatLoopConfig(agentConfig, selectedConfig, req.ReasoningEffort, req.Thinking, req.BudgetTokens)
 		loopConfig.OnHistoryCheckpoint = historyCheckpointer.OnCheckpoint
+		loopConfig.CommitDurableTranscript = historyCheckpointer.CommitDurableTranscript
 		// §6.12：与流式直连路径同源，非流式 Web 回合的 loop 也需要子会话
 		// 义务判读器才能结清挂起 turn。
 		loopConfig.AgentSessionObligations = h.agentSessionObligationResolver()

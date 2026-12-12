@@ -303,3 +303,32 @@ func TestAgentChatCheckpointPreservesBrokerHandleAliases(t *testing.T) {
 		assertAliasesPreserved(t, h)
 	})
 }
+
+func TestAgentChatHistoryCommitDurableTranscript(t *testing.T) {
+	h := newAgentChatCheckpointHarness(t)
+	execSession, contextMessages := h.seedTurn(t)
+	execSession.AddMessage(*types.NewUserMessage("third"))
+	checkpointer := newAgentChatHistoryCheckpointer(h.handler, nil, h.session, execSession, contextMessages, "turn-durable")
+
+	require.NoError(t, checkpointer.CommitDurableTranscript(context.Background(), execSession.GetMessages()))
+	stored := h.storedMessages(t)
+	require.Len(t, stored, 3)
+	require.Equal(t, "third", stored[2].Content)
+	for _, message := range stored {
+		require.NotContains(t, message.Content, "request-scoped environment")
+	}
+}
+
+func TestAgentChatHistoryCommitDurableTranscriptReturnsStorageError(t *testing.T) {
+	h := newAgentChatCheckpointHarness(t)
+	_, contextMessages := h.seedTurn(t)
+	h.storage.failUpdates = 1
+	checkpointer := newAgentChatHistoryCheckpointer(h.handler, nil, h.session, nil, contextMessages, "turn-durable-error")
+
+	messages := []types.Message{
+		*types.NewUserMessage("first"),
+		*types.NewAssistantMessage("second"),
+	}
+	err := checkpointer.CommitDurableTranscript(context.Background(), messages)
+	require.Error(t, err, "a failed durable write must fail closed for child-result receipts")
+}

@@ -89,6 +89,44 @@ func TestCompletionUsesDurableWinner(t *testing.T) {
 	require.Equal(t, RunStatusFailed, got.Status)
 }
 
+type nonAtomicCompletionStore struct {
+	ExecutionRunStore
+}
+
+func TestCompleteRunFailsClosedWithoutAtomicIntent(t *testing.T) {
+	supervisor := &ExecutionSupervisor{Store: nonAtomicCompletionStore{}}
+	err := supervisor.CompleteRun(context.Background(), "run-no-intent", RunStatusSucceeded, "", "", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "atomic completion intent")
+}
+
+func TestScanOnceRepairsMissingCompletionIntent(t *testing.T) {
+	ctx := context.Background()
+	store := testExecutionRunStore(t, "protocol-intent-repair")
+	run := sampleExecutionRun("protocol-intent-repair")
+	_, err := store.CreateExecutionRun(ctx, run)
+	require.NoError(t, err)
+	_, err = store.MarkExecutionRunTerminal(ctx, run.RunID, RunStatusFailed, "legacy-failure", "", time.Now())
+	require.NoError(t, err)
+
+	pending, err := store.ListUndeliveredOutbox(ctx, 10)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+
+	supervisor := &ExecutionSupervisor{Store: store, StoreFull: store}
+	_, err = supervisor.ScanOnce(ctx)
+	require.NoError(t, err)
+
+	pending, err = store.ListUndeliveredOutbox(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, RunStatusFailed, pending[0].Status)
+
+	repaired, err := store.RepairMissingCompletionIntent(ctx, run.RunID, time.Now())
+	require.NoError(t, err)
+	require.False(t, repaired, "repair must be idempotent once the intent exists")
+}
+
 func TestOldSessionProjectionDoesNotCloseNewRun(t *testing.T) {
 	ctx := context.Background()
 	store := testExecutionRunStore(t, "protocol-session-generation")
