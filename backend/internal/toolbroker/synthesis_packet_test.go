@@ -11,6 +11,7 @@ func TestAttachSynthesisPacketBuildsTerminalPacket(t *testing.T) {
 		Agents: []AgentStatusResult{
 			{
 				ID:                "child-a",
+				Exists:            true,
 				SessionID:         "sess-a",
 				CurrentTaskID:     "A",
 				CurrentTaskStatus: "succeeded",
@@ -19,6 +20,7 @@ func TestAttachSynthesisPacketBuildsTerminalPacket(t *testing.T) {
 			},
 			{
 				ID:                "child-b",
+				Exists:            true,
 				SessionID:         "sess-b",
 				CurrentTaskID:     "B",
 				CurrentTaskStatus: "failed",
@@ -56,6 +58,7 @@ func TestAttachSynthesisPacketStaysOpenWhilePending(t *testing.T) {
 	result := &AgentWaitResult{
 		Agents: []AgentStatusResult{{
 			ID:                "child-a",
+			Exists:            true,
 			SessionID:         "sess-a",
 			CurrentTaskID:     "A",
 			CurrentTaskStatus: "running",
@@ -81,6 +84,7 @@ func TestSynthesisPacketBoundsChildren(t *testing.T) {
 	for i := 0; i < SynthesisChildLimit+3; i++ {
 		result.Agents = append(result.Agents, AgentStatusResult{
 			ID:                "child",
+			Exists:            true,
 			CurrentTaskID:     "task",
 			CurrentTaskStatus: "succeeded",
 		})
@@ -125,7 +129,7 @@ func TestBuildSubagentBatchTerminalMailboxCopiesSynthesisPacket(t *testing.T) {
 
 func TestAttachSynthesisPacketRecomputesSettlementAndClearsLegacyFinalization(t *testing.T) {
 	result := &AgentWaitResult{
-		Agents:               []AgentStatusResult{{ID: "child", CurrentTaskStatus: "succeeded"}},
+		Agents:               []AgentStatusResult{{ID: "child", Exists: true, CurrentTaskStatus: "succeeded"}},
 		Obligations:          []AgentWaitObligation{{ObligationID: "batch", Terminal: true}},
 		FinalizationRequired: true,
 		NextAction:           "synthesize_and_finalize",
@@ -154,7 +158,7 @@ func TestBuildSynthesisPacketNeverPropagatesLegacyFinalization(t *testing.T) {
 	for _, status := range []string{"running", "succeeded", "failed", "canceled", "timed_out"} {
 		for _, action := range []string{"finalize", "synthesize_and_finalize"} {
 			packet := BuildSynthesisPacketFromWaitResult(&AgentWaitResult{
-				Agents:     []AgentStatusResult{{ID: "child", CurrentTaskStatus: status}},
+				Agents:     []AgentStatusResult{{ID: "child", Exists: true, CurrentTaskStatus: status}},
 				NextAction: action,
 			})
 			require.NotNil(t, packet)

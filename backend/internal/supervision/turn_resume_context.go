@@ -12,6 +12,20 @@ import (
 // list is bounded separately by the resume budget.
 const taskCountProbeCap = 200
 
+// NewTurnResumeDeliveryContext keeps host adapters identical for both settlement
+// and decision-only resumes. Attention must never prove result consumption.
+func NewTurnResumeDeliveryContext(ctx context.Context, store subagentbatch.BatchStore, delivery ResumeDelivery) *ResumeContext {
+	rc := NewTurnResumeContext(ctx, store, delivery.Record, delivery.Views, delivery.Verdict, delivery.Partial, delivery.Delta)
+	if delivery.Attention != "" {
+		rc.Attention = delivery.Attention
+		rc.Terminal = false
+		rc.Status = string(subagentbatch.TurnStatusNeedsAttention)
+		rc.WakeReasons = nil
+		rc.Text = formatResumeText(rc, rc.budget)
+	}
+	return rc
+}
+
 // NewTurnResumeContext assembles the same-turn resume payload from the exact
 // obligation views the settle decision was made on.
 //

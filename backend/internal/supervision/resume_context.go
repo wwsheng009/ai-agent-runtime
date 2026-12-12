@@ -167,6 +167,9 @@ type ResumeContext struct {
 	// Partial marks a progress-only resume. It is never a settlement: the turn
 	// stays parked and the prompt must not invite a final report.
 	Partial bool `json:"partial,omitempty"`
+	// Attention returns control for an unresolved fault/decision, not a join
+	// receipt. It remains non-terminal even when all control-plane rows ended.
+	Attention string `json:"attention,omitempty"`
 	// NewlyTerminal lists the bounded obligations reported by this partial
 	// resume. It is informational; the join verdict still comes from the ledger.
 	NewlyTerminal []ObligationRef `json:"newly_terminal,omitempty"`
@@ -646,11 +649,14 @@ func formatResumeText(rc *ResumeContext, budget ResumeBudget) string {
 	// The join verdict is the one thing the resumed turn must not get wrong, so
 	// it is stated as an instruction in business terms instead of a
 	// can_finalize=boolean over internal counters.
-	if rc.PendingCount >= 0 {
+	if rc.Attention != "" {
+		fmt.Fprintf(&b, "子任务监督需要决策（%s）；已恢复父 turn，不要求所有子任务成功结束才可处理异常。\n", rc.Attention)
+		fmt.Fprintf(&b, "共 %d 项，%d 项尚未确认结束；这不是主任务完成或结果已消费的凭证。\n", rc.TotalCount, rc.PendingCount)
+	} else if rc.PendingCount >= 0 {
 		if rc.PendingCount == 0 {
 			fmt.Fprintf(&b, "你派发的 %d 项子任务/作业已全部结束，无需继续等待；请消费结果并继续主任务。\n", rc.TotalCount)
 		} else {
-			fmt.Fprintf(&b, "你派发的 %d 项子任务/作业中，仍有 %d 项在运行，暂不能收尾。\n",
+			fmt.Fprintf(&b, "你派发的 %d 项子任务/作业中，仍有 %d 项尚未确认结束，暂不能收尾。\n",
 				rc.TotalCount, rc.PendingCount)
 		}
 	} else {
@@ -699,7 +705,7 @@ func formatResumeText(rc *ResumeContext, budget ResumeBudget) string {
 			if !ob.Terminal {
 				b.WriteString("，尚未结束")
 			}
-			if summary := strings.TrimSpace(ob.ResultSummary); summary != "" && ob.Terminal {
+			if summary := strings.TrimSpace(ob.ResultSummary); summary != "" && (ob.Terminal || rc.Attention != "") {
 				fmt.Fprintf(&b, "：%s", summary)
 			}
 			b.WriteString("\n")
@@ -817,7 +823,9 @@ func renderNewlyTerminal(refs []ObligationRef) string {
 func ResumePrompt(rc *ResumeContext) string {
 	var b strings.Builder
 	trigger := "子任务生命周期事件触发"
-	if rc != nil && (rc.Partial || hasResumeWakeReason(rc, WakeReasonPartialReport)) {
+	if rc != nil && rc.Attention != "" {
+		trigger = "子任务监督异常/决策窗口触发"
+	} else if rc != nil && (rc.Partial || hasResumeWakeReason(rc, WakeReasonPartialReport)) {
 		trigger = "部分子任务完成（进度汇报）触发"
 	} else if hasResumeWakeReason(rc, WakeReasonWaitFeedback) {
 		// 等待期兜底反馈不是子任务生命周期事件：用错触发词会让模型误判
@@ -831,7 +839,10 @@ func ResumePrompt(rc *ResumeContext) string {
 		resultPacket, resultPacketReady := rc.agentSessionResultPacket()
 		// The verdict itself is stated once, in rc.Text, in business terms. A
 		// second copy here only repeated control-plane vocabulary.
-		if rc.Partial || hasResumeWakeReason(rc, WakeReasonPartialReport) {
+		if rc.Attention != "" {
+			b.WriteString("这是异常决策恢复，不是子任务成功完成，也不表示结果已消费。不要继续被动等待所有子任务完美结束。\n")
+			b.WriteString("请核查下列状态，选择安全的修复、重试、取消/关闭或明确的人工处置；可以继续不依赖这些结果的主任务工作。未知状态不得当作终态，未满足完成条件不得宣告主任务完成。\n")
+		} else if rc.Partial || hasResumeWakeReason(rc, WakeReasonPartialReport) {
 			b.WriteString("这是进度汇报，不是最终完成：不要输出最终报告，也不要声称主任务已完成。\n")
 			if newly := renderNewlyTerminal(rc.NewlyTerminal); newly != "" {
 				b.WriteString("本次新完成：" + newly + "。\n")
@@ -842,7 +853,17 @@ func ResumePrompt(rc *ResumeContext) string {
 			b.WriteString("请决定：继续等待、取消/关闭指定子任务，或基于已返回结果继续主任务。结束本轮即可保持挂起，不会结束整个 turn。\n")
 		} else if rc.PendingCount == 0 {
 			b.WriteString("子任务结束不代表主任务完成。请消费结果并继续主任务，按需审查、集成、修复、验证或派发后续工作；仅当主任务目标已完成时才输出最终报告。不要无意义地重复派发同一工作。\n")
-			if rc.HasAgentSessionObligations() {
+			hasRequiredJobs := false
+			for _, obligation := range rc.Obligations {
+				if strings.EqualFold(strings.TrimSpace(obligation.Kind), "background_job") {
+					hasRequiredJobs = true
+					break
+				}
+			}
+			if hasRequiredJobs {
+				b.WriteString("本次包含 required 后台作业；请调用一次 subagent_wait 读取本 turn 的整组终态结果（含批次、agent_session 与 job_results），不是继续等待新事件。已内联的子代理结果也不覆盖后台作业正文。\n")
+				b.WriteString("生命周期摘要、通知 ACK 或单独 job_output 不等于整组结果已消费；若正文缺失或截断，按工具返回的缺口处理，不要反复宣称已完成或把重复通知当作消费证明。\n")
+			} else if rc.HasAgentSessionObligations() {
 				if resultPacketReady {
 					b.WriteString("本次续跑已附带完整 agent_session 终态结果包；请直接消费结果并继续主任务。\n")
 				} else {

@@ -45,6 +45,18 @@ func TestRetrySkipReason(t *testing.T) {
 	}
 }
 
+// net/http's response-header timeout aliases DeadlineExceeded through Is even
+// while the request/task context is live. Model that property without racing two
+// real timers (the provider guard and the HTTP transport use the same timeout).
+type headerTimeoutDeadlineAlias struct{}
+
+func (headerTimeoutDeadlineAlias) Error() string {
+	return "net/http: timeout awaiting response headers"
+}
+func (headerTimeoutDeadlineAlias) Is(target error) bool {
+	return target == context.DeadlineExceeded
+}
+
 // TestSubagentCancelSource 锁定 §6.1（行动文档 P0）：取消来源分层。route timeout
 // 优先标 task_timeout，父会话取消标 parent_cancel；避免在 runErr 文本未含 deadline
 // 时被 batch timeout 吞掉真实取消源。
@@ -70,6 +82,11 @@ func TestSubagentCancelSource(t *testing.T) {
 		{"route 超时上下文优先", context.Background(), taskTimeoutCtx, nil, "task_timeout"},
 		{"batch deadline 不误报 task timeout", batchTimeoutCtx, batchChildCtx, nil, "batch_deadline"},
 		{"provider deadline", nil, nil, context.DeadlineExceeded, "provider_timeout"},
+		{"header guard without deadline", nil, nil, errors.New("timeout awaiting response headers (response-header guard after 40ms)"), ""},
+		{"transport header timeout aliases deadline", nil, nil, headerTimeoutDeadlineAlias{}, ""},
+		{"actual task deadline wins over header timeout", context.Background(), taskTimeoutCtx, headerTimeoutDeadlineAlias{}, "task_timeout"},
+		{"actual batch deadline wins over header timeout", batchTimeoutCtx, batchChildCtx, headerTimeoutDeadlineAlias{}, "batch_deadline"},
+		{"explicit provider deadline wins over header signature", nil, nil, errors.New("timeout awaiting response headers: context deadline exceeded"), "provider_timeout"},
 		{"父会话取消", parentCancelCtx, parentCancelCtx, nil, "parent_cancel"},
 		{"普通工具错误无取消源", nil, nil, errors.New("tool not allowed for this agent: write"), ""},
 	}

@@ -8,7 +8,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
-func TestTurnResumeCompleteRetryCeilingDoesNotNudge(t *testing.T) {
+func TestTurnResumeCompleteRetryCeilingReturnsOneAttention(t *testing.T) {
 	ctx := context.Background()
 	store := newAdmissionBatchStore(t, "complete-retry-ceiling")
 	_, err := store.CreateBatch(ctx, &subagentbatch.SubagentBatch{
@@ -28,8 +28,11 @@ func TestTurnResumeCompleteRetryCeilingDoesNotNudge(t *testing.T) {
 	injected := 0
 	service := TurnResumeService{Host: TurnResumeHost{
 		Batches: store,
-		InjectResume: func(context.Context, ResumeDelivery) error {
+		InjectResume: func(_ context.Context, delivery ResumeDelivery) error {
 			injected++
+			if injected > subagentbatch.MaxUnconsumedSettlementRetries {
+				require.Equal(t, TurnAttentionResults, delivery.Attention)
+			}
 			return nil
 		},
 	}}
@@ -50,25 +53,27 @@ func TestTurnResumeCompleteRetryCeilingDoesNotNudge(t *testing.T) {
 	ceiling, found, err := stateStore.GetTurn(ctx, "sess-ceiling", "turn-ceiling")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStatusParked, ceiling.Status)
+	require.Equal(t, subagentbatch.TurnStatusNeedsAttention, ceiling.Status)
 	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, ceiling.Attempt)
 	require.False(t, ceiling.ResultsConsumed)
 
 	result, err := service.Nudge(ctx, "sess-ceiling", "turn-ceiling")
 	require.NoError(t, err)
-	require.False(t, result.Armed)
-	require.False(t, result.Injected)
-	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, injected,
-		"the retry ceiling must not trigger another automatic resume")
+	require.True(t, result.Armed)
+	require.True(t, result.Injected)
+	require.True(t, result.Attention)
+	require.False(t, result.AttemptRecorded)
+	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries+1, injected,
+		"the retry ceiling returns one decision-only resume, not another settlement retry")
 	swept, err := service.Sweep(ctx, 16)
 	require.NoError(t, err)
 	require.Zero(t, swept.WakesScheduled)
-	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, injected)
+	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries+1, injected)
 
 	after, found, err := stateStore.GetTurn(ctx, "sess-ceiling", "turn-ceiling")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStatusParked, after.Status)
+	require.Equal(t, subagentbatch.TurnStatusNeedsAttention, after.Status)
 	require.Equal(t, subagentbatch.MaxUnconsumedSettlementRetries, after.Attempt)
 }
 

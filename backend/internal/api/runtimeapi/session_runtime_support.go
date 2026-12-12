@@ -1228,6 +1228,7 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 			completionErr = stderrors.Join(completionErr, runErr)
 		}
 		completionIdentity := apiAgentCompletionIdentity(childSession, event)
+		completionIdentity.CompletionRef = completionMessage.ID
 		if projectErr := c.projectAgentCompletion(context.Background(), parentSessionID, childSessionID, agentCompletionStatus(event), eventType, completionIdentity); projectErr != nil {
 			completionErr = stderrors.Join(completionErr, projectErr)
 		}
@@ -2445,7 +2446,8 @@ func (c *sessionAgentController) Wait(ctx context.Context, args toolbroker.WaitA
 			}
 			return c.waitForAgentStatus(ctx, args)
 		},
-		TerminalRead: c.terminalWaitResults,
+		TerminalRead:    c.terminalWaitResults,
+		TerminalJobRead: c.terminalWaitJob,
 	}).Run(ctx, args)
 }
 
@@ -3885,6 +3887,10 @@ func (c *sessionAgentController) Resume(ctx context.Context, sessionID string) (
 }
 
 func (c *sessionAgentController) snapshot(ctx context.Context, sessionID string) (*toolbroker.AgentStatusResult, error) {
+	return c.snapshotWithTerminalRead(ctx, sessionID, false)
+}
+
+func (c *sessionAgentController) snapshotWithTerminalRead(ctx context.Context, sessionID string, terminalRead bool) (*toolbroker.AgentStatusResult, error) {
 	result := &toolbroker.AgentStatusResult{
 		ID:          sessionID,
 		SessionID:   sessionID,
@@ -3931,6 +3937,9 @@ func (c *sessionAgentController) snapshot(ctx context.Context, sessionID string)
 		}
 		messages := session.GetMessages()
 		for index := len(messages) - 1; index >= 0; index-- {
+			if terminalRead && messages[index].Role == "user" {
+				break // Never substitute a previous run's assistant report.
+			}
 			if result.LastMessageRole == "" {
 				result.LastMessageRole = strings.TrimSpace(messages[index].Role)
 				result.LastMessagePreview = truncateAgentStatusPreview(messages[index].Content)
@@ -3943,7 +3952,14 @@ func (c *sessionAgentController) snapshot(ctx context.Context, sessionID string)
 		result.Status = string(chat.SessionIdle)
 	}
 	stateApplied := false
-	if hub := c.handler.getSessionHub(); hub != nil {
+	c.handler.sessionRuntimeMu.RLock()
+	hub := c.handler.sessionHub
+	runtimeStore := c.handler.sessionRuntimeStore
+	c.handler.sessionRuntimeMu.RUnlock()
+	if !terminalRead {
+		hub = c.handler.getSessionHub()
+	}
+	if hub != nil {
 		if actor, ok := hub.Get(sessionID); ok && actor != nil {
 			state, exists := actor.StateSummary()
 			if exists {
@@ -3957,17 +3973,28 @@ func (c *sessionAgentController) snapshot(ctx context.Context, sessionID string)
 		// restart the durable row still owns a parked approval/question; the
 		// status projection must show it so callers do not submit a turn into
 		// a pending decision.
-		if store := c.handler.getSessionRuntimeStore(); store != nil {
-			if state, stateErr := store.LoadState(ctx, sessionID); stateErr == nil && state != nil {
+		if !terminalRead {
+			runtimeStore = c.handler.getSessionRuntimeStore()
+		}
+		if runtimeStore != nil {
+			state, stateErr := runtimeStore.LoadState(ctx, sessionID)
+			if terminalRead && stateErr != nil {
+				return nil, stateErr
+			}
+			if stateErr == nil && state != nil {
 				// A restored approval with no live waiter has no actor-side
 				// expiry timer. Reconcile it lazily at the observation boundary
 				// so AgentControl cleanup does not treat an expired row as busy.
-				state, _ = c.handler.expireDurableApprovalIfNeeded(ctx, sessionID, state)
+				if !terminalRead {
+					state, _ = c.handler.expireDurableApprovalIfNeeded(ctx, sessionID, state)
+				}
 				agentstatus.ApplyRuntimeState(result, state.Summary())
 			}
 		}
 	}
-	c.enrichExecutionRunSupervision(ctx, result)
+	if !terminalRead {
+		c.enrichExecutionRunSupervision(ctx, result)
+	}
 	return result, nil
 }
 

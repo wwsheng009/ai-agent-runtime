@@ -24,6 +24,7 @@ type LifecycleProjection struct {
 	Severity              Severity
 	SupervisionState      SupervisionState
 	Reason                string
+	DiagnosticRef         string
 	RecommendedAction     string
 	AllowedActions        []string
 	ResolutionState       ResolutionState
@@ -99,6 +100,7 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, even
 		Severity:          event.Severity,
 		SupervisionState:  event.SupervisionState,
 		Reason:            strings.TrimSpace(event.Reason),
+		DiagnosticRef:     strings.TrimSpace(event.DiagnosticRef),
 		RecommendedAction: strings.TrimSpace(event.RecommendedAction),
 		AllowedActions:    append([]string(nil), event.AllowedActions...),
 		// Leave decision state empty here. The store initializes new rows as
@@ -175,6 +177,10 @@ type AgentCompletionIdentity struct {
 	ParentTurnID    string
 	ParentEpisodeID string
 	TerminalEventID string
+	// CompletionRef names the already persisted result mailbox row. It is
+	// optional for legacy producers; notification acknowledgment is not a read
+	// of this row and must never stand in for result consumption.
+	CompletionRef string
 }
 
 // ProjectAgentCompletion translates a child terminal runtime event into the
@@ -247,6 +253,7 @@ func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store St
 		Severity:              severity,
 		SupervisionState:      state,
 		Reason:                reason,
+		DiagnosticRef:         strings.TrimSpace(identity.CompletionRef),
 		RecommendedAction:     recommended,
 		ResolutionState:       resolution,
 		FinalizationPolicy:    "required",

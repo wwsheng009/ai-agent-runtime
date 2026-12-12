@@ -2,6 +2,7 @@ package background
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -145,6 +146,61 @@ func TestOpenTerminalLongPowerShellScriptKeepsStdinInteractive(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestInteractiveExitPublishedAfterJobTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		status JobStatus
+	}{
+		{name: "completed", ctx: context.Background(), status: StatusCompleted},
+		{name: "canceled", ctx: canceledInteractiveTestContext(), status: StatusCancelled},
+		{name: "timed_out", ctx: expiredInteractiveTestContext(), status: StatusTimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := NewManager(Config{LogDir: t.TempDir()})
+			t.Cleanup(func() { require.NoError(t, manager.Close()) })
+			managed := &managedJob{
+				manager: manager,
+				info:    Job{ID: "exit-order", SessionID: "exit-order-parent", Status: StatusRunning},
+				output:  newOutputBuffer(1024),
+			}
+			manager.mu.Lock()
+			manager.jobs[managed.info.ID] = managed
+			manager.mu.Unlock()
+
+			// Reuse the test binary as a portable process which exits normally.
+			cmd := exec.Command(os.Args[0], "-test.run=^$")
+			require.NoError(t, cmd.Start())
+			var observed *Job
+			sess := newInteractiveSession(managed, nil, func() {
+				// markExited closes doneCh before running cleanup. Observers
+				// released by that signal must already see the terminal job.
+				observed = managed.snapshot()
+			})
+			manager.waitInteractive(tc.ctx, managed, sess, cmd, nil)
+			require.NotNil(t, observed)
+			require.Equal(t, tc.status, observed.Status, "exit publication must follow the terminal transition")
+			select {
+			case <-sess.doneCh:
+			default:
+				t.Fatal("terminal exit was not published")
+			}
+		})
+	}
+}
+
+func canceledInteractiveTestContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func expiredInteractiveTestContext() context.Context {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	cancel()
+	return ctx
 }
 
 func TestWriteStdinRejectsNonInteractiveJob(t *testing.T) {

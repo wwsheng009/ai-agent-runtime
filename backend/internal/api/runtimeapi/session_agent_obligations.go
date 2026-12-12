@@ -66,12 +66,15 @@ func (r apiAgentSessionObligationResolver) AgentSessionExecution(ctx context.Con
 		return record, true, nil
 	}
 	record.LastProgressAt = latest.CreatedAt
+	record.Version = latest.EventSeq
 	record.ResultRef = latest.DiagnosticRef
 	record.Summary = strings.TrimSpace(latest.Reason)
 	// Single mapping: event type -> execution status.
-	execution := subagentbatch.ExecutionStatusForAgentSessionEvent(latest.EventType)
-	if execution == "" {
-		execution = subagentbatch.ExecutionRunning
+	execution := subagentbatch.ExecutionRunning
+	if latest.SupervisionState == supervision.SupervisionTerminated {
+		if terminal := subagentbatch.ExecutionStatusForAgentSessionEvent(latest.EventType); terminal != "" {
+			execution = terminal
+		}
 	}
 	record.Status = execution
 	record.ErrorClass = subagentbatch.ObligationErrorClassForExecution(execution, subagentbatch.ExecutionKindAgentSession)

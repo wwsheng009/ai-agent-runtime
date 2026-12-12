@@ -2860,6 +2860,13 @@ func subagentCancelSource(parentCtx, childCtx context.Context, runErr error) str
 		if strings.Contains(text, "context canceled") || strings.Contains(text, "operation was canceled") {
 			return "provider_cancel"
 		}
+		// The HTTP transport header timeout aliases DeadlineExceeded, unlike
+		// the provider's own header guard. Both are transient header failures,
+		// not cancellation of a live task. Real context deadlines above and
+		// explicit provider deadline errors still retain their attribution.
+		if strings.Contains(text, "timeout awaiting response headers") {
+			return ""
+		}
 		if errors.Is(runErr, context.DeadlineExceeded) {
 			return "provider_timeout"
 		}

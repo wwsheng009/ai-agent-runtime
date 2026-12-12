@@ -56,22 +56,27 @@ func (h *Handler) injectTurnResume(ctx context.Context, delivery supervision.Res
 		return nil
 	}
 	resume := h.buildTurnResumeContext(ctx, delivery)
-	if err := h.supervisionWake.DeliverResume(ctx, delivery.Record.SessionID, apiRootScopeIDFor(delivery.Record), nil, nil, resume); err != nil {
+	err := h.supervisionWake.DeliverResume(ctx, delivery.Record.SessionID, apiRootScopeIDFor(delivery.Record), nil, nil, resume)
+	if _, accepted := supervision.AcceptedDelivery(err); err != nil && !accepted {
 		return err
 	}
 	if !delivery.Partial {
+		trigger := supervision.ResumeTriggerTerminal
+		if delivery.Attention != "" {
+			trigger = supervision.ResumeTriggerAttention
+		}
 		h.publishTurnResumed(supervision.ResumeAnnouncement{
 			TurnID:          delivery.Record.TurnID,
 			EpisodeID:       delivery.Record.EpisodeID,
 			ParentSessionID: delivery.Record.SessionID,
 			RootScopeID:     apiRootScopeIDFor(delivery.Record),
-			Trigger:         supervision.ResumeTriggerTerminal,
+			Trigger:         trigger,
 			Terminal:        resume.Terminal,
 			PendingCount:    resume.PendingCount,
 			Status:          resume.Status,
 		})
 	}
-	return nil
+	return err
 }
 
 // deliverPartialReport turns one terminal delta into a progress-only same-turn
@@ -89,7 +94,6 @@ func (h *Handler) deliverPartialReport(ctx context.Context, report supervision.P
 }
 
 func (h *Handler) buildTurnResumeContext(ctx context.Context, delivery supervision.ResumeDelivery) *supervision.ResumeContext {
-	record := delivery.Record
 	// Same rule as the CLI host: project the exact parked segment, never the
 	// session-wide ledger and never an empty payload. Without the obligation
 	// rows the result receipt can never be recorded and the parked turn keeps
@@ -98,7 +102,7 @@ func (h *Handler) buildTurnResumeContext(ctx context.Context, delivery supervisi
 	if h != nil {
 		store = h.getSubagentBatchStore()
 	}
-	return supervision.NewTurnResumeContext(ctx, store, record, delivery.Views, delivery.Verdict, delivery.Partial, delivery.Delta)
+	return supervision.NewTurnResumeDeliveryContext(ctx, store, delivery)
 }
 
 func apiRootScopeIDFor(record *subagentbatch.TurnSuspension) string {

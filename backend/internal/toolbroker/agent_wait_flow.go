@@ -21,12 +21,13 @@ import (
 // Budget accounting, terminal cohort delivery, terminal_delta refresh, and
 // probe/peek semantics live here so runtime-server and aicli cannot drift.
 type AgentWaitFlow struct {
-	Budget       *agentcontrol.WaitBudget
-	BudgetLimit  int
-	Ledger       func(context.Context) ([]AgentWaitObligation, []string, bool, string)
-	TargetLedger func(context.Context, WaitAgentArgs) ([]AgentWaitObligation, []string, bool)
-	Wait         func(context.Context, WaitAgentArgs) (*AgentWaitResult, error)
-	TerminalRead func(context.Context, AgentWaitObligation) ([]AgentStatusResult, error)
+	Budget          *agentcontrol.WaitBudget
+	BudgetLimit     int
+	Ledger          func(context.Context) ([]AgentWaitObligation, []string, bool, string)
+	TargetLedger    func(context.Context, WaitAgentArgs) ([]AgentWaitObligation, []string, bool)
+	Wait            func(context.Context, WaitAgentArgs) (*AgentWaitResult, error)
+	TerminalRead    func(context.Context, AgentWaitObligation) ([]AgentStatusResult, error)
+	TerminalJobRead AgentWaitJobLoader
 }
 
 func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitResult, error) {
@@ -46,7 +47,7 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 		// No wait window is needed, but an empty result would leave the
 		// durable synthesis gate closed. Deliver the whole parked cohort.
 		f.Budget.Reset(budgetKey)
-		result, err := BuildTerminalAgentWaitResult(cohortCtx, nil, obligations, baseline, f.TerminalRead)
+		result, err := BuildTerminalAgentWaitResult(cohortCtx, nil, obligations, baseline, f.TerminalRead, f.TerminalJobRead)
 		if result != nil {
 			result.Peek = peek
 		}
@@ -98,7 +99,7 @@ func (f AgentWaitFlow) Run(ctx context.Context, args WaitAgentArgs) (*AgentWaitR
 			switch {
 			case !refreshedPending:
 				f.Budget.Reset(budgetKey)
-				return BuildTerminalAgentWaitResult(cohortCtx, result, obligations, baseline, f.TerminalRead)
+				return BuildTerminalAgentWaitResult(cohortCtx, result, obligations, baseline, f.TerminalRead, f.TerminalJobRead)
 			case result.Interrupted:
 				// steer/ESC ended the window early; it is not a spent segment.
 			default:

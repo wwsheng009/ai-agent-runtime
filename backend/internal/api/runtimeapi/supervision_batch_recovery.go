@@ -409,13 +409,13 @@ func (h *Handler) sweepTurnResumes(ctx context.Context, _ time.Time) (agentcontr
 		err = errors.Join(err, recoverErr)
 	}
 	_ = recovered
-	if err == nil {
-		if superStore := h.getSupervisionStore(); superStore != nil {
-			_, _ = supervision.SweepCriticalNotifications(ctx, superStore, h.turnResumeRunnable(),
-				func(callCtx context.Context, notification supervision.Notification) (bool, error) {
-					return h.deliverCriticalLifecycle(callCtx, notification, supervision.WakeRequest{})
-				}, 32)
-		}
+	// Critical attention is independent of parked-turn maintenance: an
+	// unrelated recovery/resolver error must not starve notification retries.
+	if superStore := h.getSupervisionStore(); superStore != nil {
+		_, _ = supervision.SweepCriticalNotifications(ctx, superStore, h.turnResumeRunnable(),
+			func(callCtx context.Context, notification supervision.Notification) (bool, error) {
+				return h.deliverCriticalLifecycle(callCtx, notification, supervision.WakeRequest{})
+			}, 32)
 	}
 	return agentcontrol.TurnSweepOutcome{
 		Supported:      swept.Supported,

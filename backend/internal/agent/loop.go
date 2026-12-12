@@ -8996,12 +8996,14 @@ func (loop *ReActLoop) joinParkedTurnRecord(ctx context.Context, store subagentb
 	candidate.ObligationPolicies = mergeParkedTurnPolicies(existing.ObligationPolicies, candidate.ObligationPolicies)
 	candidate.Epoch = existing.Epoch
 	candidate.Attempt = existing.Attempt
+	candidate.AttentionGeneration = existing.AttentionGeneration
 	if len(candidate.ObligationIDs) > previousObligationCount {
 		// New work in the same park episode starts a new settlement segment:
 		// reset the consumption retry budget and advance the wake identity so
 		// the previous delivered settlement cannot suppress this one.
 		candidate.Epoch++
 		candidate.Attempt = 0
+		candidate.AttentionGeneration++
 	}
 	if !freshEpoch && !existing.ParkedAt.IsZero() {
 		candidate.ParkedAt = existing.ParkedAt
@@ -9419,10 +9421,6 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 		}
 	}
 	for _, record := range ordered {
-		settled, err := subagentbatch.TurnObligationsSettledWithResolvers(settleCtx, store, record, resolvers)
-		if err != nil || !settled {
-			continue
-		}
 		service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
 			Batches:   store,
 			Resolvers: resolvers,
@@ -9430,7 +9428,9 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 		completion, settleErr := service.Complete(settleCtx, record.SessionID, record.TurnID, record.Epoch)
 		if settleErr != nil {
 			loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state settle failed: "+settleErr.Error())
-			continue
+			if completion.Status == "" {
+				continue
+			}
 		}
 		switch completion.Status {
 		case subagentbatch.TurnStatusDone:
@@ -9445,6 +9445,12 @@ func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, 
 			if completion.RetryBumped || completion.RetryExhausted {
 				loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
 			}
+		case subagentbatch.TurnStatusNeedsAttention:
+			// Keep the obligation/result gates intact while projecting an open
+			// decision. The host's runnable transition/sweep delivers attention.
+			loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
+		case "", subagentbatch.TurnStatusRunning, subagentbatch.TurnStatusDelivering:
+			// CAS lost or healthy obligations are still in flight.
 		default:
 			loop.agent.reportSuspensionDegraded(settleCtx, sessionID,
 				"parked-state settle returned unknown status: "+string(completion.Status))

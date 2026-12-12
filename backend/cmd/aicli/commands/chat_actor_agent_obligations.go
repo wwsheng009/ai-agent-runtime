@@ -76,6 +76,7 @@ func (r localAgentSessionObligationResolver) AgentSessionExecution(ctx context.C
 				return executionRecord, true, nil
 			}
 			executionRecord.LastProgressAt = latest.CreatedAt
+			executionRecord.Version = latest.EventSeq
 			executionRecord.ResultRef = latest.DiagnosticRef
 			executionRecord.Summary = strings.TrimSpace(latest.Reason)
 			// Single mapping: event type -> execution status.

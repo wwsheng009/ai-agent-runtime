@@ -27,21 +27,26 @@ func TestNudgeStrictJoinBlocksMissingBatch(t *testing.T) {
 	var injected int32
 	service := TurnResumeService{Host: TurnResumeHost{
 		Batches: store,
-		InjectResume: func(context.Context, ResumeDelivery) error {
+		InjectResume: func(_ context.Context, delivery ResumeDelivery) error {
+			require.Equal(t, TurnAttentionUnknown, delivery.Attention)
+			require.False(t, delivery.Verdict.AllTerminal(true))
 			atomic.AddInt32(&injected, 1)
 			return nil
 		},
 	}}
 	result, err := service.Nudge(ctx, sessionID, turnID)
 	require.NoError(t, err)
-	require.False(t, result.Injected, "a missing batch must block the settlement resume")
-	require.Zero(t, atomic.LoadInt32(&injected))
+	require.True(t, result.Injected, "a missing batch must return an attention decision, not settlement")
+	require.True(t, result.Attention)
+	require.False(t, result.Settled)
+	require.Equal(t, int32(1), atomic.LoadInt32(&injected))
 
 	stateStore := store.(subagentbatch.TurnStateStore)
 	record, found, err := stateStore.GetTurn(ctx, sessionID, turnID)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, subagentbatch.TurnStatusParked, record.Status)
+	require.Equal(t, subagentbatch.TurnStatusNeedsAttention, record.Status)
+	require.False(t, record.ResultsConsumed)
 
 	consumed, err := stateStore.MarkResultsConsumed(ctx, sessionID, turnID, int64(record.Epoch), time.Now().UTC())
 	require.NoError(t, err)
@@ -50,7 +55,7 @@ func TestNudgeStrictJoinBlocksMissingBatch(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, subagentbatch.TurnStatusDone, completion.Status,
 		"a missing batch must not complete the turn")
-	require.Equal(t, subagentbatch.TurnStatusParked, completion.Status)
+	require.Equal(t, subagentbatch.TurnStatusNeedsAttention, completion.Status)
 	require.True(t, completion.ResultsConsumed,
 		"a repark must preserve the already-consumed receipt bit")
 }

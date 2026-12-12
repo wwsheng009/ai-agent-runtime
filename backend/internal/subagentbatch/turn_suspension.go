@@ -105,6 +105,9 @@ type TurnSuspension struct {
 	// ReportedObligationIDs is the durable watermark of terminal obligations
 	// already reported, so an edge and the fallback sweep never repeat one.
 	ReportedObligationIDs []string `json:"reported_obligation_ids,omitempty"`
+	// AttentionGeneration advances only when new work is dispatched/reengaged.
+	// A plain repark must not grant another delivery of an unchanged fault.
+	AttentionGeneration int64 `json:"attention_generation,omitempty"`
 }
 
 // MaxUnconsumedSettlementRetries is the bounded automatic retry budget for a
@@ -118,9 +121,8 @@ const TurnResumeLeaseWindow = 30 * time.Second
 
 // ResultsRetryExhausted reports whether automatic resume has spent its bounded
 // budget while result-bearing child output is still unread. The record stays
-// parked on purpose: the next action is an explicit user/host decision, not
-// another silent wake. A record with no result-bearing obligation never enters
-// this state.
+// open for an explicit decision (needs_attention), not another settlement retry.
+// A record with no result-bearing obligation never enters this state.
 func (t *TurnSuspension) ResultsRetryExhausted() bool {
 	if t == nil || !t.HasChildResults() || t.ResultsConsumed {
 		return false
@@ -136,7 +138,7 @@ func (t *TurnSuspension) Clone() *TurnSuspension {
 	out := *t
 	out.EpisodeID = strings.TrimSpace(t.EpisodeID)
 	out.ObligationIDs = append([]string(nil), t.ObligationIDs...)
-	out.ObligationIDs = append([]string(nil), t.ObligationIDs...)
+	out.ReportedObligationIDs = append([]string(nil), t.ReportedObligationIDs...)
 	out.Epoch = t.Epoch
 	out.Attempt = t.Attempt
 	out.Version = t.Version
@@ -182,7 +184,7 @@ func (t *TurnSuspension) normalize() {
 		t.RootScopeID = t.SessionID
 	}
 	t.ObligationIDs = normalizeIDList(t.ObligationIDs)
-	t.ObligationIDs = normalizeIDList(t.ObligationIDs)
+	t.ReportedObligationIDs = normalizeIDList(t.ReportedObligationIDs)
 	if t.Epoch < 0 {
 		t.Epoch = 0
 	}
@@ -240,6 +242,7 @@ func (t *TurnSuspension) AppendObligation(obligationID string) bool {
 	t.ObligationIDs = append(t.ObligationIDs, obligationID)
 	t.ResultsConsumed = false
 	t.Attempt = 0
+	t.AttentionGeneration++
 	return true
 }
 
@@ -272,6 +275,7 @@ func (t *TurnSuspension) MarkObligationReengaged(obligationID string) bool {
 	}
 	t.ResultsConsumed = false
 	t.Attempt = 0
+	t.AttentionGeneration++
 	return true
 }
 

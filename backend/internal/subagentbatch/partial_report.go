@@ -73,7 +73,7 @@ func PartialReportDue(record *TurnSuspension, delta []ObligationView, now time.T
 	if record == nil {
 		return false, "no_record"
 	}
-	if record.Status != "" && record.Status != TurnStatusParked {
+	if record.Status != "" && record.Status != TurnStatusParked && record.Status != TurnStatusNeedsAttention {
 		return false, "not_parked"
 	}
 	if cfg.MaxPerEpoch > 0 && record.ReportSeq >= cfg.MaxPerEpoch {
@@ -138,7 +138,7 @@ func (s *sqliteBatchStore) MarkPartialReportDelivered(
 	if err != nil || !found || record == nil {
 		return false, err
 	}
-	if record.Status != "" && record.Status != TurnStatusParked {
+	if record.Status != "" && record.Status != TurnStatusParked && record.Status != TurnStatusNeedsAttention {
 		return false, nil
 	}
 	if expectedVersion > 0 && record.Version != expectedVersion {

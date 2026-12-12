@@ -420,6 +420,33 @@ CREATE INDEX idx_subagent_task_cancel_requests_batch
 	ON subagent_task_cancellation_requests(batch_id, requested_at);
 `,
 	},
+	{
+		Version: 17,
+		Name:    "turn_attention_receipts",
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN attention_generation INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE turn_attention_receipts (
+	session_id TEXT NOT NULL,
+	turn_id TEXT NOT NULL,
+	episode_id TEXT NOT NULL,
+	parked_at TEXT NOT NULL,
+	generation INTEGER NOT NULL,
+	attention_key TEXT NOT NULL,
+	accepted_at TEXT NOT NULL,
+	PRIMARY KEY (session_id, turn_id, episode_id, parked_at, generation, attention_key)
+);
+`,
+	},
+	{
+		Version: 18,
+		Name:    "turn_sweep_fairness",
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN sweep_seq INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_turn_suspensions_sweep_seq ON turn_suspensions(sweep_seq);
+CREATE INDEX idx_turn_suspensions_sweep_work
+	ON turn_suspensions(status, sweep_seq, session_id, turn_id);
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.

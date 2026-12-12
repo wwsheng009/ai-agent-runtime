@@ -60,13 +60,6 @@ func (h *localChatRuntimeHost) startLocalRegistryReconcile() *agentcontrol.Recon
 			defer h.asyncWG.Done()
 			reconciler.RunLoop(ctx)
 		}()
-		h.recoverExpiredTurnLeases(h.lifecycleCtx)
-		// A turn parked by an older process may have spent its automatic
-		// resume budget while the delivered resume could not record a results
-		// receipt. Without this one-shot repair those rows stay parked forever
-		// ("Waiting for subagents · N done" with every child finished).
-		h.recoverExhaustedTurnResumes(h.lifecycleCtx)
-		h.startLocalTurnResumeSweep()
 	})
 	return h.registryReconciler
 }
@@ -307,28 +300,52 @@ func (h *localChatRuntimeHost) localRegistryReconcileSummary() string {
 
 const localTurnResumeSweepInterval = 5 * time.Minute
 
-// startLocalTurnResumeSweep keeps the partial-report fallback and expired-lease
-// recovery on the documented 5-minute cadence, independent of the registry
-// reconcile interval.
+// startLocalTurnResumeSweep runs an immediate bounded recovery pass, then keeps
+// decision/partial/settlement recovery on a 5-minute cadence. Registry availability
+// and its observe/enforce setting are not prerequisites.
 func (h *localChatRuntimeHost) startLocalTurnResumeSweep() {
-	if h == nil || h.lifecycleCtx == nil || h.lifecycleCtx.Err() != nil {
+	if h == nil {
 		return
 	}
-	h.asyncWG.Add(1)
-	go func() {
-		defer h.asyncWG.Done()
-		ticker := time.NewTicker(localTurnResumeSweepInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-h.lifecycleCtx.Done():
-				return
-			case now := <-ticker.C:
-				h.recoverExpiredTurnLeases(h.lifecycleCtx)
-				_, _ = h.sweepTurnResumes(h.lifecycleCtx, now)
+	h.subagentMu.Lock()
+	defer h.subagentMu.Unlock()
+	if h.closing || h.lifecycleCtx == nil || h.lifecycleCtx.Err() != nil || h.SubagentBatches == nil {
+		return
+	}
+	h.turnResumeSweepOnce.Do(func() {
+		// Capture startup eligibility before the goroutine can be delayed.
+		h.localTurnRecoveryCutoff()
+		ctx := h.lifecycleCtx
+		h.asyncWG.Add(1)
+		go func() {
+			defer h.asyncWG.Done()
+			pass := func(startup bool, now time.Time) {
+				if ctx.Err() != nil {
+					return
+				}
+				passCtx, cancel := context.WithTimeout(ctx, localSubagentBatchRecoveryPassTimeout)
+				defer cancel()
+				if startup {
+					h.recoverExpiredTurnLeases(passCtx)
+					h.recoverExhaustedTurnResumes(passCtx)
+				}
+				if _, err := h.sweepTurnResumes(passCtx, now); err != nil && ctx.Err() == nil {
+					writeSessionDebugInfo(h.BaseSession, fmt.Sprintf("[turn-resume] recovery sweep: %v", err), false)
+				}
 			}
-		}
-	}()
+			pass(true, time.Now().UTC())
+			ticker := time.NewTicker(localTurnResumeSweepInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					pass(false, now)
+				}
+			}
+		}()
+	})
 }
 
 // recoverExpiredTurnLeases converges deliveries whose injecting process died
@@ -395,8 +412,8 @@ func (h *localChatRuntimeHost) recoverExhaustedTurnResumes(ctx context.Context) 
 	}
 }
 
-// sweepTurnResumes 是 挂起回合的周期自愈：跟随 P2-9 对账节拍
-// 扫描 durable 账本，为全部义务终态的挂起 turn 补排/重试 wake。它绝不直接清账：
+// sweepTurnResumes 扫描 durable 账本，恢复异常决策、部分结果与终态结算。
+// 独立恢复循环与 P2-9 对账均可调用；版本 CAS / receipt 约束重复投递。它绝不直接清账：
 // terminal 子任务、已排 wake、甚至 prompt 被 actor 接受，都不等于父模型已恢复并
 // 消费结果。只有父 run-end settlement 或显式 abandon 可以清除 suspension。
 func (h *localChatRuntimeHost) sweepTurnResumes(ctx context.Context, _ time.Time) (agentcontrol.TurnSweepOutcome, error) {
@@ -424,7 +441,9 @@ func (h *localChatRuntimeHost) sweepTurnResumes(ctx context.Context, _ time.Time
 	if recoverErr != nil {
 		err = errors.Join(err, recoverErr)
 	}
-	if err == nil && h.Supervision != nil && h.Supervision.Store != nil {
+	// Critical attention is independent of parked-turn maintenance: an
+	// unrelated recovery/resolver error must not starve notification retries.
+	if h.Supervision != nil && h.Supervision.Store != nil {
 		_, _ = supervision.SweepCriticalNotifications(ctx, h.Supervision.Store,
 			h.turnResumeRunnable(),
 			func(callCtx context.Context, notification supervision.Notification) (bool, error) {

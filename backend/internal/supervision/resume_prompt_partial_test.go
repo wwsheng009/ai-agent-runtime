@@ -67,3 +67,39 @@ func TestRenderNewlyTerminalIsBounded(t *testing.T) {
 	require.Contains(t, rendered, "…")
 	require.NotContains(t, rendered, "k (completed)")
 }
+
+func TestResumePromptRequiredJobsDirectsWholeCohortRead(t *testing.T) {
+	for _, mode := range []string{"jobs_only", "mixed", "mixed_inlined", "partial", "attention"} {
+		t.Run(mode, func(t *testing.T) {
+			rc := &ResumeContext{
+				Terminal: true, TotalCount: 1, Text: "terminal rollup",
+				Obligations: []ObligationRef{{ID: "job:job-1", Kind: "background_job", Terminal: true}},
+			}
+			if strings.HasPrefix(mode, "mixed") {
+				rc.Obligations = append(rc.Obligations,
+					ObligationRef{ID: "batch-1", Kind: "batch", Terminal: true},
+					ObligationRef{ID: "agent_session:child", Kind: "agent_session", Terminal: true})
+				rc.TotalCount = len(rc.Obligations)
+			}
+			if mode == "mixed_inlined" {
+				require.True(t, rc.AttachAgentSessionResults([]AgentSessionResumeResult{
+					{SessionID: "child", Status: "completed", Summary: "child result"},
+				}))
+			} else if mode == "partial" {
+				rc.Partial = true
+			} else if mode == "attention" {
+				rc.Attention = "results unavailable"
+			}
+			prompt := ResumePrompt(rc)
+			if mode == "partial" || mode == "attention" {
+				require.NotContains(t, prompt, "请调用一次 subagent_wait")
+				return
+			}
+			require.Equal(t, 1, strings.Count(prompt, "请调用一次 subagent_wait"))
+			require.Contains(t, prompt, "job_results")
+			require.Contains(t, prompt, "不是继续等待新事件")
+			require.Contains(t, prompt, "不等于整组结果已消费")
+			require.NotContains(t, prompt, "请直接消费结果并继续主任务")
+		})
+	}
+}

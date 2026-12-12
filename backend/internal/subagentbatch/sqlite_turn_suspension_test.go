@@ -695,3 +695,57 @@ func TestSQLiteBatchStoreListAllTurnSuspensions(t *testing.T) {
 	require.Equal(t, "sess-a", sessions["turn-b"])
 	require.Equal(t, "sess-b", sessions["turn-c"])
 }
+
+// A trigger deterministically installs the next owner's lease at the park write
+// boundary. Parking must not follow its payload write with an unfenced state
+// projection that erases that owner. This guards both insert and repark paths.
+func TestParkTurnDoesNotOverwriteLeaseAfterPayloadWrite(t *testing.T) {
+	for _, versioned := range []bool{false, true} {
+		for _, repark := range []bool{false, true} {
+			name := "upsert-insert"
+			if versioned {
+				name = "cas-insert"
+			}
+			if repark {
+				name += "-repark"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				store := openTurnStateStore(t, "atomic-park.db")
+				record := &TurnSuspension{SessionID: "parent", TurnID: "turn", EpisodeID: "episode", ParkedAt: Now()}
+				if repark {
+					require.NoError(t, store.ParkTurnSuspension(ctx, record))
+					var err error
+					record, _, err = store.GetTurn(ctx, "parent", "turn")
+					require.NoError(t, err)
+				}
+				db, err := store.(*sqliteBatchStore).dbc(ctx)
+				require.NoError(t, err)
+				edge := "INSERT"
+				if repark {
+					edge = "UPDATE OF version"
+				}
+				_, err = db.ExecContext(ctx, `CREATE TRIGGER lease_at_park_boundary AFTER `+edge+` ON turn_suspensions
+				WHEN NEW.status = 'parked' BEGIN
+				 UPDATE turn_suspensions SET status = 'delivering', lease_owner = 'next-owner',
+				 lease_until = '2099-01-01T00:00:00Z', version = version + 1
+				 WHERE session_id = NEW.session_id AND turn_id = NEW.turn_id;
+				END`)
+				require.NoError(t, err)
+				if versioned {
+					written, err := store.(TurnSuspensionVersionStore).ParkTurnSuspensionIfMatch(ctx, record)
+					require.NoError(t, err)
+					require.True(t, written)
+				} else {
+					require.NoError(t, store.ParkTurnSuspension(ctx, record))
+				}
+				after, found, err := store.GetTurn(ctx, "parent", "turn")
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, TurnStatusDelivering, after.Status)
+				require.Equal(t, "next-owner", after.LeaseOwner)
+				require.False(t, after.LeaseUntil.IsZero())
+			})
+		}
+	}
+}

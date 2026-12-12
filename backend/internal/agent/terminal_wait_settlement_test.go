@@ -2,14 +2,19 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/output"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 // The live smoke test exposed this ordering: a lightweight child finishes
@@ -117,6 +122,128 @@ func TestTerminalWaitResultsReleaseTurn(t *testing.T) {
 			require.True(t, persisted.ResultsConsumed)
 			loop.settleParkedTurnOnRunEnd(ctx, record.SessionID, record.TurnID)
 			require.False(t, loop.turnStillParked(ctx, record.SessionID, record.TurnID))
+		})
+	}
+}
+
+type mixedTerminalSessionResolver struct{ record subagentbatch.ExecutionRecord }
+
+func (r mixedTerminalSessionResolver) AgentSessionExecution(context.Context, string) (subagentbatch.ExecutionRecord, bool, error) {
+	return r.record, true, nil
+}
+
+type mixedTerminalJobReader struct{ oversized bool }
+
+func (r mixedTerminalJobReader) GetJob(_ context.Context, id string) (*background.Job, error) {
+	exit := 0
+	return &background.Job{ID: id, SessionID: "sess-1", Status: background.StatusCompleted,
+		Command: "test " + id, ExitCode: &exit}, nil
+}
+
+func (r mixedTerminalJobReader) ReadOutput(_ context.Context, args background.TaskOutputArgs) (background.TaskOutputResult, error) {
+	body := "passed " + args.JobID
+	if r.oversized && args.JobID == "job-2" {
+		body = strings.Repeat("x", toolbroker.TerminalJobOutputLimit+1)
+	}
+	exit := 0
+	return background.TaskOutputResult{JobID: args.JobID, Status: "completed",
+		Output: body, NextOffset: int64(len(body)), ExitCode: &exit}, nil
+}
+
+// The field cohort was a canceled batch, an idle/ready direct child and three
+// required jobs. Terminality must not consume it; a complete native wait must.
+func TestTerminalWaitMixedResultsReleaseTurn(t *testing.T) {
+	for _, mode := range []string{"complete", "missing_job", "truncated_job", "tampered", "stale_epoch", "history_error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, store, loop := newParkMergeHarness(t)
+			seedParkBatch(t, store, "sess-1", "batch-canceled", "task-canceled", subagentbatch.BatchCanceled)
+			resolver := mixedTerminalSessionResolver{record: subagentbatch.ExecutionRecord{
+				ExecutionID: "direct", Kind: subagentbatch.ExecutionKindAgentSession,
+				Status: subagentbatch.ExecutionSucceeded, Version: 7, LastProgressAt: time.Now().UTC(),
+			}}
+			loop.config.AgentSessionObligations = resolver
+			loop.config.BackgroundJobObligations = parkJobsResolver{durable: true,
+				terminal: map[string]bool{"job-1": true, "job-2": true, "job-3": true}}
+			record := &subagentbatch.TurnSuspension{
+				SessionID: "sess-1", TurnID: loop.turnID, EpisodeID: loop.episodeID,
+				ObligationIDs: []string{"batch-canceled", "agent_session:direct", "job:job-1", "job:job-2", "job:job-3"},
+			}
+			require.NoError(t, store.ParkTurnSuspension(ctx, record))
+			loop.settleParkedTurnOnRunEnd(ctx, record.SessionID, record.TurnID)
+			require.True(t, loop.turnStillParked(ctx, record.SessionID, record.TurnID))
+			rows := []toolbroker.AgentWaitObligation{
+				{ObligationID: "batch-canceled", SubjectID: "batch-canceled", SubjectKind: "batch", Terminal: true},
+				{ObligationID: "agent_session:direct", SubjectID: "direct", SubjectKind: "agent_session", Terminal: true},
+			}
+			for _, id := range []string{"job-1", "job-2", "job-3"} {
+				rows = append(rows, toolbroker.AgentWaitObligation{ObligationID: "job:" + id,
+					SubjectID: id, SubjectKind: "background_job", Terminal: true})
+			}
+			readCtx := loop.withChildResultsReceiptSource(ctx, record.SessionID, toolbroker.ToolSubagentWait)
+			wait, err := toolbroker.BuildTerminalAgentWaitResult(readCtx, nil, rows, nil,
+				func(ctx context.Context, row toolbroker.AgentWaitObligation) ([]toolbroker.AgentStatusResult, error) {
+					if row.SubjectKind == "batch" {
+						return []toolbroker.AgentStatusResult{{ID: "task-canceled", Exists: true,
+							CurrentTaskStatus: "canceled", Error: "subagent_close"}}, nil
+					}
+					item, err := toolbroker.LoadTerminalAgentSessionResult(ctx, row.SubjectID, resolver, nil,
+						func(context.Context, string) (*toolbroker.AgentStatusResult, error) {
+							return &toolbroker.AgentStatusResult{ID: "direct", SessionID: "direct", Exists: true,
+								Status: "idle", ExecutionStatus: "pending", CurrentTaskStatus: "ready", Output: "direct report"}, nil
+						})
+					if err != nil {
+						return nil, err
+					}
+					return []toolbroker.AgentStatusResult{*item}, nil
+				}, func(ctx context.Context, row toolbroker.AgentWaitObligation) (*toolbroker.AgentWaitJobResult, error) {
+					if mode == "missing_job" && row.SubjectID == "job-2" {
+						return nil, nil
+					}
+					return toolbroker.ReadTerminalJobResult(ctx, mixedTerminalJobReader{oversized: mode == "truncated_job"}, record.SessionID, row)
+				})
+			require.NoError(t, err)
+			if mode == "tampered" {
+				wait.JobResults[0].Output = "summary instead of original bytes"
+			}
+			result := toolExecutionResult{Call: types.ToolCall{ID: "mixed-wait", Name: toolbroker.ToolSubagentWait},
+				Output: wait, Envelope: &output.Envelope{ToolName: toolbroker.ToolSubagentWait, OK: true}}
+			result.childResultsReceipt = bindChildResultsReceipt(result)
+			require.Equal(t, mode != "missing_job" && mode != "truncated_job" && mode != "tampered", result.childResultsReceipt != nil)
+			if mode == "stale_epoch" {
+				current, found, err := store.GetTurnSuspension(ctx, record.SessionID, record.TurnID)
+				require.NoError(t, err)
+				require.True(t, found)
+				current.ParkedAt = current.ParkedAt.Add(time.Second)
+				require.NoError(t, store.ParkTurnSuspension(ctx, current))
+			}
+			results := []toolExecutionResult{result}
+			payloads := toolResultsToPayloads(results, "")
+			builder := NewMessageBuilder(nil)
+			builder.AppendToolResults([]types.ToolCall{result.Call}, DurableToolResultPayloads(payloads))
+			err = loop.persistToolResultsWithReceipts(ctx, "mixed-trace", record.SessionID, builder, 0,
+				func(messages []types.Message) error {
+					current, _, err := store.GetTurnSuspension(ctx, record.SessionID, record.TurnID)
+					require.NoError(t, err)
+					require.False(t, current.ResultsConsumed)
+					require.NotEmpty(t, messages)
+					if mode == "history_error" {
+						return errors.New("history write failed")
+					}
+					return nil
+				}, results, payloads)
+			if mode == "history_error" {
+				require.ErrorContains(t, err, "history write failed")
+			} else {
+				require.NoError(t, err)
+			}
+			current, _, err := store.GetTurnSuspension(ctx, record.SessionID, record.TurnID)
+			require.NoError(t, err)
+			require.Equal(t, mode == "complete", current.ResultsConsumed)
+			loop.settleParkedTurnOnRunEnd(ctx, record.SessionID, record.TurnID)
+			require.Equal(t, mode != "complete", loop.turnStillParked(ctx, record.SessionID, record.TurnID))
+			batch, err := store.GetBatch(ctx, "batch-canceled")
+			require.NoError(t, err)
+			require.Equal(t, subagentbatch.BatchCanceled, batch.Status, "consumed is not task success")
 		})
 	}
 }

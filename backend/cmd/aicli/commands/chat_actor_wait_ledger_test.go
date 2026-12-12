@@ -17,7 +17,7 @@ const localWaitLedgerTestSession = "parent-session"
 // newLocalWaitLedgerHost 组装 subagent_wait 账本视图的最小宿主：真实 batch store 上的
 // §6.12 挂起记录 + 指向该 turn 的派生缓存（RuntimeState.SuspendedTurnID）+ mailbox
 // 等待所需的 EventStore。账本读数必须来自 durable 控制面，所以夹具用真 store。
-func newLocalWaitLedgerHost(t *testing.T, batchStatus subagentbatch.BatchStatus, suspendedTurnID string) (*localChatRuntimeHost, string) {
+func newLocalWaitLedgerHost(t *testing.T, batchStatus subagentbatch.BatchStatus, suspendedTurnID string, tasks ...subagentbatch.SubagentTaskRecord) (*localChatRuntimeHost, string) {
 	t.Helper()
 	ctx := context.Background()
 	host := newLocalSupervisionTestHost(t)
@@ -34,11 +34,16 @@ func newLocalWaitLedgerHost(t *testing.T, batchStatus subagentbatch.BatchStatus,
 		ParentTurnID:    suspendedTurnID,
 		ExecutionMode:   subagentbatch.ExecutionModeBackground,
 		Status:          batchStatus,
+		TaskCount:       len(tasks),
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		Version:         1,
 	}
-	created, err := host.SubagentBatches.CreateBatch(ctx, batch, nil)
+	tasks = append([]subagentbatch.SubagentTaskRecord(nil), tasks...)
+	for i := range tasks {
+		tasks[i].BatchID = batch.BatchID
+	}
+	created, err := host.SubagentBatches.CreateBatch(ctx, batch, tasks)
 	require.NoError(t, err)
 	require.True(t, created)
 	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
@@ -71,9 +76,8 @@ func applyFastAgentWaitWindows(host *localChatRuntimeHost) {
 	}}
 }
 
-// TestWaitAgentReturnsFinalizeWithoutBlockingOnTerminalLedger 钉住 AC-P2-4e：
-// 账本非空且 obligation 全部终态 ⇒ 立即返回 finalize，不空等整个观测窗口。
-func TestWaitAgentReturnsFinalizeWithoutBlockingOnTerminalLedger(t *testing.T) {
+// 终态空批次也应立即返回，但没有结果正文就不能签发消费凭据或建议完成。
+func TestWaitAgentReturnsInspectWithoutBlockingOnEmptyTerminalLedger(t *testing.T) {
 	host, batchID := newLocalWaitLedgerHost(t, subagentbatch.BatchCompleted, "turn-parked")
 	registry := newLocalActorRegistry(host)
 
@@ -82,7 +86,9 @@ func TestWaitAgentReturnsFinalizeWithoutBlockingOnTerminalLedger(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.False(t, result.TimedOut, "an all-terminal ledger must not report a timeout")
-	require.Equal(t, toolbroker.ContinueParentWorkNextAction, result.NextAction)
+	require.Contains(t, result.NextAction, "inspect:")
+	require.Empty(t, result.MaterializedResultCohort())
+	require.Nil(t, result.MaterializedReceipt())
 	require.Len(t, result.Obligations, 1)
 	require.Equal(t, batchID, result.Obligations[0].ObligationID)
 	require.Equal(t, "batch", result.Obligations[0].SubjectKind)
@@ -230,7 +236,10 @@ func TestWaitAgentWaitBudgetEnforcesSuspendAfterNoProgress(t *testing.T) {
 // 预读快照里仍是 running 的 obligation 在本等待段内完成时，段末复读必须把它
 // 记为 terminal_delta 的进展并清零预算，而不是记一次"无进展"。
 func TestWaitAgentCreditsProgressCompletedDuringWait(t *testing.T) {
-	host, batchID := newLocalWaitLedgerHost(t, subagentbatch.BatchRunning, "turn-parked")
+	host, batchID := newLocalWaitLedgerHost(t, subagentbatch.BatchRunning, "turn-parked",
+		subagentbatch.SubagentTaskRecord{TaskID: "result", Status: subagentbatch.TaskRunning})
+	require.NoError(t, host.SubagentBatches.RecordTaskResult(context.Background(), batchID, "result", -1,
+		subagentbatch.TaskSucceeded, &subagentbatch.TaskResult{Success: true, Summary: "complete result"}))
 	host.RuntimeConfig = &runtimecfg.RuntimeConfig{Agents: runtimecfg.AgentsConfig{
 		DefaultWaitTimeoutMs:              80,
 		MinWaitTimeoutMs:                  40,
@@ -260,6 +269,7 @@ func TestWaitAgentCreditsProgressCompletedDuringWait(t *testing.T) {
 		"terminal_delta must report the obligation that finished during this wait segment")
 	require.Equal(t, toolbroker.ContinueParentWorkNextAction, result.NextAction,
 		"the refreshed ledger releases waiting, not the parent's remaining work")
+	require.Equal(t, []string{batchID}, result.MaterializedResultCohort())
 	require.True(t, result.Obligations[0].Terminal)
 }
 

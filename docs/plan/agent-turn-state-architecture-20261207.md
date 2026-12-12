@@ -2,6 +2,7 @@
 
 - 状态：**替代** `supervised-turn-suspension-and-agent-task-control-plan-20260923.md` 与 `multi-agent-parked-turn-gap-and-simplification-20261206.md` 中关于唤醒/恢复的部分
 - 日期：2026-12-07
+- 实施修订：2026-12-12，见 §9；原文的单行/纯进程内调度是目标形态，不能作为当前代码已完全收敛的声明。冲突时以 §9 和 [当前协调契约](../architecture/agent-coordination-contract.md) 为准。
 - 范围：父 turn 挂起、子 agent 终态、恢复投递、结果消费、崩溃恢复
 - 非范围：子 agent 内部 ReAct 循环、provider 路由、UI 通知样式
 - **后续统一补充**：完整子执行生命周期、ExecutionID 父子关联、scheduler unavailable、取消/失败/超时收敛见 [agent-execution-lifecycle-unification-20261209.md](agent-execution-lifecycle-unification-20261209.md)。原文中“子任务/子 agent 状态不收敛”仅适用于恢复状态第一阶段，不再视为最终架构。
@@ -37,17 +38,17 @@
 
 1. **只持久化事实（facts）**：已经发生且不可变的事情。
 2. **状态（status）是从事实推导的单行结论**，每个聚合一行，一次 CAS 转移。
-3. **调度（scheduling）是进程内的**：谁现在去投递、什么时候重试，不落库；崩溃后从事实重新推导。
+3. **投递调度尽量在进程内**：崩溃后从事实重新推导；跨重启的投递去重与有限扫描公平性允许保存 receipt / 独立轮转序号，但不得把它们当成第二份子执行或完成事实。
 4. **一个聚合一个写者**：同一 session 同一时刻只有一个进程写（单写者边界）。
    - 锁的粒度是 **session**，不是数据库、不是全局进程互斥；
    - 禁止 `BEGIN EXCLUSIVE`、`locking_mode=EXCLUSIVE`、或跨 turn 持有的全局写锁；
    - 具体形态见 §5.1「会话级租约」。
 5. **读者只有一条路径**：不存在「A 表没有就读 B 表」的 fallback。
-6. **一次转移一次写**：需要两次以上写的转移视为设计缺陷。
+6. **一次领域转移一个原子边界**：同库的 receipt 与状态/计费应在同一事务；跨父历史与控制库的提交缺口必须显式暴露，不能靠多次无保护写入假装原子。
 
 判断标准（替代「删了几张表」）：
 
-> 一个状态转移写了几行？大于 1 就是缺陷。
+> 一个领域事实是否有唯一权威、明确 CAS/事务边界和可验证的失败语义？不能以“只写一行”代替幂等回执与活性保证。
 
 ---
 
@@ -61,32 +62,37 @@
 |---|---|---|
 | `turn_id`, `session_id`, `root_scope_id`, `episode_id` | 身份 | 聚合键 |
 | `obligation_ids`, `obligation_policies` | 事实 | 派发时写入，只追加；终态由 obligation 自身记录 |
-| `parked_at`, `epoch` | 事实 | 每次重新挂起递增 `epoch`，作为幂等键 |
-| `results_consumed` | 事实 | 父已拿到子结果 |
-| `status` | 状态 | `parked / delivering / running / done` |
+| `parked_at`, `epoch` | 事实 | 等待阶段与结果分段身份；消费重试或新义务推进分段，不能单独用 epoch 代表全部幂等 |
+| `results_consumed` | 事实 | 完整结果包持久进入父历史后的精确确认，不是模型已完成处理 |
+| `status` | 状态 | `parked / delivering / running / needs_attention / done` |
 | `lease_owner`, `lease_until` | 调度 | 只在 `delivering` 有意义 |
-| `attempt` | 调度 | 同一 epoch 的投递次数 |
+| `attempt` | 计费事实 | 已接受的结果恢复次数，跨普通 repark 保留；拒绝、run end、attention 不收费 |
+| `attention_generation` | 身份 | 新义务/重新派发推进，普通 repark 不推进 |
+| `sweep_seq` | 调度 | 独立的 durable 扫描轮转序号，不是进度、version 或完成证据 |
 | `resumed_at`, `completed_at` | 事实 | 审计与幂等 |
 | `version` | 并发 | 所有 CAS 的比较值 |
 
 **状态机：**
 
 ```
-parked ──TryLease──▶ delivering ──Accepted──▶ running ──TurnEnd──▶ done
-   ▲                     │                                    │
-   │                     └──LeaseExpired / Rejected───────────┘
-   └────────────────── Repark(new epoch) ◀────────────────────┘
+parked ──StrictJoin / TryLease──▶ delivering ──Accepted──▶ running
+parked ◀──Owner-fenced LeaseExpired / Rejected────────── delivering
+running ──RunEnd + strict terminal + exact consumption──▶ done
+running ──RunEnd + terminal but unconsumed──────────────▶ parked (epoch + 1)
 ```
+
+另有异常决策支路：`parked/needs_attention → delivering → needs_attention`。它归还控制权但不证明 required 义务终态，也不证明结果消费；事实修复后仍可走正常结算。
 
 转移表：
 
 | From | To | Guard | 写入 |
 |---|---|---|---|
-| parked | delivering | 必填 obligation 全部终态、`results_consumed`、lease 空闲、`version` 匹配 | 1 行 |
+| parked / needs_attention | delivering | 结算：required 全终态；决策：异常需返回。两者均需 admission、lease 空闲与精确 CAS；消费不是投递前提 | claim CAS |
 | delivering | running | host 接受 prompt | 1 行 |
-| delivering | parked | 投递失败或 lease 过期 | 1 行（attempt+1） |
-| running | done | turn 正常结束且无新 obligation | 1 行 |
-| running | parked | turn 结束但仍有未终态 obligation，或产生新 obligation（epoch+1） | 1 行 |
+| delivering | parked | 未接受的拒绝或 lease 过期；不收费 | owner fence |
+| delivering | needs_attention | attention prompt 已被接受；固定 generation 回执 | 同库事务 |
+| running / needs_attention | done | run end + required 严格全终态 + 精确结果消费，无新 obligation | 完成 CAS |
+| running | parked | 全终态但未消费且预算未耗尽时重试；新义务由 park/append 入口形成新分段。健康在途义务不会仅因 run end 强制结算 | CAS / 原子 park |
 | done | — | 终态；按保留策略删除 | — |
 
 **不变量：**
@@ -96,7 +102,8 @@ parked ──TryLease──▶ delivering ──Accepted──▶ running ──
 - **I3**：`done` 不可回退；重新挂起必须开新 epoch。
 - **I4**：`obligation_ids` 只追加；追加必须通过 `version` CAS。
 - **I5**：任何读者的 `ready` 结论都来自同一个 `DeriveReadiness` 函数。
-- **I6**：投递失败不修改事实，只回退状态与 `attempt`。
+- **I6**：未接受的投递失败不修改义务/消费/attempt；已接受后的 bookkeeping error 不允许立即重复提交。
+- **I7**：unknown / read error 在完成判定中 fail closed，在决策恢复中可返回；不能让安全门禁变成永久静默等待。
 
 ### 3.2 事实：Obligation
 
@@ -230,14 +237,14 @@ TurnResumeService（进程内，单写者）
   │ 6. CAS parked→delivering（version + lease）
   │ 7. 从事实构建 ResumeContext（终态 rollup）
   │ 8. host.InjectResume(same turn, epoch)
-  │ 9. 成功→running；失败→parked(attempt+1)
+  │ 9. 接受→running（精确 receipt 至多计费一次）；未接受→parked（不收费）
   ▼
 父 turn 继续（同一 turn_id / episode_id）
   │ 10. 消费子结果（subagent_wait 或 resume prompt 自带 rollup）
-  │ 11. 标记 results_consumed（单行写）
+  │ 11. 完整结果包持久进入父历史后，按捕获的精确 identity 标记 results_consumed
   │ 12. turn 结束：CompleteTurn
-  │     无新 obligation → done
-  │     有新 obligation → parked(epoch+1)
+  │     required 全终态且精确结果已消费 → done
+  │     条件未满足 → 保留等待 / 重挂起 / needs_attention，不得伪完成
 ```
 
 ### 4.3 同步等待（subagent_wait）
@@ -246,8 +253,8 @@ TurnResumeService（进程内，单写者）
 
 1. 直接读子任务事实；
 2. 未终态则按 timeout 阻塞/轮询；
-3. 终态则返回结果，并在 turn 聚合上写 `results_consumed=true`（一次 CAS）。
-4. 如果此时 turn 已 `parked` 且 `JoinVerdict.Ready`，调用 `Nudge` 触发恢复。
+3. 返回终态结果不自动确认整组消费。只有无截断、无来源错误且覆盖该分段全部 required 结果的结果包，在父历史持久化成功后，才按捕获的精确 identity 写消费回执。
+4. 子集、进度或空结果不能 ACK 整组。`Nudge` 可在严格全终态后投递结果恢复，也可在异常时归还决策权；前者不要求事先消费，最终 `Complete` 才检查消费门禁。
 
 不引入 wait 专用队列表。
 
@@ -261,9 +268,10 @@ type ResumeInjector interface {
 }
 ```
 
-- 接受 = prompt 已进入该 turn 的输入队列；
-- 拒绝 = 明确错误，服务回退 `parked` 并 `attempt++`；
-- 超时/崩溃 = lease 过期后重试（at-least-once）。
+- 接受 = 宿主已持久接受 prompt，而非仅进入内存队列；直接 settlement 投递通过精确 delivery receipt 至多计费一次；
+- 拒绝 = 明确未接受，释放本次 lease 回退 `parked`，不改变 `attempt`；
+- 已接受但 marker/receipt 出错 = 保留接受语义并返回错误，不允许立即走 fallback 再提交一次；
+- 超时/崩溃 = owner fence 与 lease 过期后重试（at-least-once）；接受与跨库回执之间的缺口见 §9。
 
 ### 4.5 崩溃恢复
 
@@ -274,12 +282,12 @@ SELECT * FROM turn_suspensions
 WHERE status='delivering' AND lease_until < now
 ```
 
-逐行 `delivering → parked`，`attempt++`，再跑一次 `Nudge`。
+逐行通过 owner fence 释放 `delivering → parked`，不修改 `attempt`，再重新判断 `Nudge`；恢复旧 lease 不是一次新交付。
 
 - 不扫描 wake 表；
-- 不读 delivered 账本；
-- 不依赖 claim 表；
-- 重复投递由 epoch 幂等吸收。
+- 不把旧 wake delivered 账本当成完成证据；
+- 当前实现仍使用聚合 lease、delivery accounting 与 attention receipt，不能声称纯进程内调度已全部落地；
+- epoch 只是精确分段身份的一部分；attention 还按 generation 与异常键去重，不能声称 epoch 能吸收所有崩溃重复。
 
 ### 4.6 部分完成汇报（增量驱动）
 
@@ -314,7 +322,7 @@ WHERE status='delivering' AND lease_until < now
 - 汇报投递成功后一次 CAS：`report_seq++`、`last_report_at=now`、并入 delta；
 - **不改 `status`、不改 `epoch`、不清记录、不置 `results_consumed`**；
 - 父 turn 结束仍按原记录 re-park（同 epoch，不重置重试预算）；
-- 通知键 = `(turn_id, epoch, report_seq, delta_hash)`，崩溃重放不会重复汇报同一批 delta。
+- 通知键 = `(turn_id, epoch, report_seq, delta_hash)`，接受后推进 watermark；接受与 watermark 写入之间存在崩溃缺口，不能承诺任意故障下都不重放。
 
 `ResumeContext` 语义：
 
@@ -339,10 +347,10 @@ WHERE status='delivering' AND lease_until < now
 
 ### 4.7 幂等边界
 
-- `(turn_id, epoch)` 是恢复的幂等键，写进 resume prompt；
-- host 在 turn 输入队列按 epoch 去重；
-- 模型可能被同一 epoch 唤醒两次（at-least-once），但第二次输入只包含事实 rollup，不重复副作用；
-- 跨进程 exactly-once 明确放弃。
+- settlement / 消费回执绑定 session、turn、episode、parked-at、epoch 及对应 obligation cohort；不能用 episode-only 或旧回执确认新分段；
+- attention claim 使用精确快照，接受回执按 generation / 异常键持久去重，普通 repark 不开启新的异常投递预算；
+- partial 继续使用独立 delta / watermark，attention 不替代部分结果汇报；
+- 接受与跨库存储确认之间的故障可能造成 at-least-once 重放，不承诺模型执行或业务副作用 exactly-once；重复输入本身也不是副作用幂等证明。
 
 ---
 
@@ -354,12 +362,14 @@ WHERE status='delivering' AND lease_until < now
 | `turn_suspensions` 行创建 / 显式 abandon | host/loop 的 park 入口与 `actor_abandon` | 同上 |
 | `obligation_ids` | host park/append 的原子 helper（`AppendTurnSuspensionObligation`，版本 CAS） | `DeriveReadiness` |
 | 子任务终态 | 子任务自身 | `DeriveReadiness`、`subagent_wait` |
-| `results_consumed` | `subagent_wait` / resume 完成 | `DeriveReadiness` |
+| `results_consumed` | 完整结果包持久化后的精确 receipt（不是普通 run end） | `Complete` 消费门禁 |
+| `turn_attention_receipts` | attention 接受回执事务 | attention claim / 去重，不参与终态证明 |
+| `sweep_seq` | `TakeTurnSweep` 的短事务 | 有限恢复工作集选择，不参与业务完成 |
 | notifications | projection（事件） | UI、审计 |
 
-单写者约束的粒度是**恢复状态转移**：`parked/delivering/running/done`、lease、epoch、attempt 只能由 `TurnResumeService` 的 CAS 方法修改；行创建（首次 park）与显式 abandon 是生命周期输入，不属于恢复状态机，由 host/loop 在持有 session lease 时写入。
+单写者约束的粒度是**恢复状态转移**：服务通过 store 的 CAS / receipt 事务更新 `parked/delivering/running/needs_attention/done`、lease、epoch 与 attempt；host/loop 的创建、追加、重挂起与显式 abandon 是生命周期输入，同样必须遵守 session lease、版本和身份边界。park payload 与状态/lease 重置不能拆成两个无保护写入。
 
-**没有第二张表参与恢复决策。**
+**完成事实没有第二份权威**，不等于恢复不允许读其他表。当前 delivery accounting / attention receipt 用于幂等和预算，`sweep_seq` 用于公平调度；它们不能把 unknown 子任务或未消费结果变成已完成。
 
 ### 5.1 会话级租约（已存在）
 
@@ -388,13 +398,13 @@ WHERE status='delivering' AND lease_until < now
 - 再建第二套文件锁/leases 表（避免双权威）。
 ---
 
-## 6. 旧架构 → 新架构
+## 6. 旧架构 → 目标架构（不是当前全部删除清单）
 
 | 旧 | 新 |
 |---|---|
 | `parked_turn_states` 投影 + `turn_suspensions` 双写 | 单行聚合，无投影 |
 | `wake_pending` 队列 | 进程内 `Nudge` + lease |
-| `wake_delivered` 重放账本 | epoch 幂等 |
+| `wake_delivered` 重放账本 | 精确分段 receipt；attention 独立 generation / 异常键 |
 | `wake_claims` 预算表 | `attempt` + `lease_until` |
 | `resume_claims` 表 | 聚合行 CAS（已删） |
 | `ResumeAdmissionService` 多级恢复 | `TurnResumeService` 一个入口 |
@@ -413,12 +423,109 @@ WHERE status='delivering' AND lease_until < now
 
 ---
 
-## 8. 验收（架构级）
+## 8. 验收（架构目标，当前实施见 §9）
 
-1. 恢复路径只读 `turn_suspensions` + obligation 事实，代码中不存在对 wake 表的读。
-2. 任一状态转移只有一条 `UPDATE turn_suspensions`。
+1. 完成判定只认聚合身份、obligation 真实终态与精确消费，不依赖 UI 通知；旧 wake 兼容分支是否删除应另行验收，不能由本轮修复推断。
+2. 每个领域转移有可验证的 CAS / 原子事务边界；receipt 与同库计数/状态不能无保护地拆写。跨库提交缺口应明确披露。
 3. 并发 `TryResume` 只有一个赢家（CAS 测试）。
 4. 崩溃后 lease 过期能恢复（至少一次）。
-5. 重新挂起开新 epoch，旧 epoch 的投递不能复活。
+5. 旧分段回执不能确认新义务；普通 repark 保留 attention generation，不能制造无限异常唤醒。
 6. `results_consumed=false` 时不得 `done`。
-7. 删除清单中的文件与表全部移除，测试无 fallback 分支。
+7. 完整删除旧调度器是后续架构收敛目标；当前仍有受限兼容分支，其能力边界必须写明并测试。
+
+---
+
+## 9. 2026-12-12 实施修订：异常必须能归还决策权
+
+### 9.1 本轮修复边界
+
+本轮不是把 §6 的所有旧路径一次性删除，而是修复一个独立的活性缺陷：**完成门禁严格，不意味着异常时父 agent 只能永久 parked**。恢复分为三种输入，不能混为一谈：
+
+| 输入 | 准入条件与作用 | 不允许推断 |
+|---|---|---|
+| settlement | required 严格全终态，投递结果供父处理 | 子任务结束不等于父任务完成 |
+| partial | 新终态 delta，经 debounce / watermark 控制 | 不 ACK 整组、不替代最终消费 |
+| attention | 状态缺失/未知、读失败、消费预算耗尽、决策窗过期或某个未终态义务 5 分钟无进展 | 不补预算、不取消子任务、不造终态、不自动 abandon |
+
+attention payload 固定 `Terminal=false`、`Status=needs_attention`，保留可读 sibling 和不可读项的错误类别。`Complete` 仍要求真实 required 终态与精确结果消费；失败、取消等真实终态可解除等待，但不代表父工作成功。`needs_attention` 属于 open work，仍参与后续恢复扫描，事实修复后可以正常结算。
+
+### 9.2 持久化与幂等
+
+- migration v17 增加 `attention_generation` 与 `turn_attention_receipts`；claim 绑定 session / turn / episode / parked-at / epoch / version / generation，接受回执绑定捕获的 generation 与异常键。
+- 普通 repark 保留 generation；新义务或重新派发推进 generation。迟到接受只记旧回执，不能覆盖新 cohort。异常键不因错误文案、健康 sibling 心跳或扫描时间变化；stall 键只加入已停滞义务的进度锚点。
+- 接受回执与同库 attention 状态投影同事务写入；park payload 与状态/lease 重置也在一次原子写入中完成，不能用第二次 reset 擦掉并发新 lease。
+- 未接受的投递和过期 lease 恢复不收费。接受后的 bookkeeping error 仍应公告已恢复、保留错误，但不能立即再走通用 critical fallback 重投。
+- 结果查询不能用旧结果的终态覆盖 canonical live/unknown execution；已有真实异常终态但没有产出时，应如实返回无结果错误，不能补造成功正文。
+
+### 9.3 扫描活性与宿主生命周期
+
+- migration v18 增加 `sweep_seq` 与索引。SQLite 的 `TakeTurnSweep` 在 resolver/injector 前以短事务轮转有限工作集；顺序为 `sweep_seq / updated_at / session_id / turn_id`，重启后保留顺序。
+- 调度轮转不改 version、updated_at、义务进度、lease 或消费事实。已报告异常、忙父 agent 与读失败不能一直占据最早的扫描位置；`ListParkedTurns` 继续只读。其他 store 未实现 `TurnSweepStore` 时保留兼容读接口，但没有此公平性保证。
+- CLI 在 admission 与事件持久化装配完毕后独立启动一次即时恢复，此后每 5 分钟扫描；不依赖 ActorRegistry、durable registry 或 reconcile 模式。启动 once，单 pass 使用 15 秒 context，Close 取消并 join，关闭后不重启。
+- API 沿用已注入 durable batch store 的恢复/周期扫描入口。两宿主的 maintenance error 不得提前退出并吞掉独立 critical 通知重试。
+- `needs_attention_count` 独立计数，不混入 running / done 或纯 parked。
+
+### 9.4 验证与尚存限制
+
+回归覆盖 unknown/read error 保留整组、非终态 attention、并发 claim、普通 repark 去重、新 generation 隔离、接受后 marker 错误、过期 claim 与重启恢复；扫描覆盖重开库后的轮转、事务失败回滚、旧 attention/忙父/读错不饿死后排；CLI 覆盖无 registry 启动、并发 once、Close 取消活动 pass 并 join。
+
+前一阶段记录了核心四包与 CLI 全量、CLI/API 定向恢复测试通过；这不是后续新增混合义务改动的通过证明，本次复验单独记录。此前 API 全量运行存在超时/SQLite 清理失败，不能据定向通过宣称全仓或 API 全量通过。
+
+以下不属于已解决保证：
+
+1. 父历史接受与控制库 receipt 不是跨库原子提交。接受后崩溃或 receipt 不可写，仍可能在过期恢复后重放；不承诺 exactly-once 模型执行或业务副作用。
+2. attention receipts 当前无自动 TTL/prune，不能为减表而删除仍需去重的证据；长期保留治理另行设计。
+3. 5 分钟是无进展检查窗口，不是投递 SLA，更不是强制取消截止时间；宿主停机、store 故障、积压或长期 admission 冲突仍会延迟恢复。
+4. 本轮仅修改代码、测试与文档；不操作现场数据库，不重启目标进程，不修复原 parked 会话。
+
+## 10. 同日续查：混合终态 cohort 的消费闭环
+
+现场出现“父 agent 声明已处理重复通知 → `agent.turn.finished` → 再次 `parent.turn.parked`”时，不能再用“子任务全结束”验收。只读证据显示同一 parked 分段多次接受恢复但 `results_consumed=0`；required job 正文遗漏与 child idle/pending/ready 投影冲突，是该次闭环未完成的直接缺口。
+
+### 10.1 已补齐的实现
+
+| 边界 | 当前实现与验收要求 |
+|---|---|
+| 整组读取 | CLI/API 通过共享 broker 一次读取 required batch、轻量 child 与 job，模型只指定最后一个 child 也不能遗漏其余义务 |
+| job 正文 | typed result 校验 owner/身份/终态/退出码、完整 offset/drain 和 UTF-8；16 KiB 上限加一字节探测，超限或缺前缀不签 receipt；非零退出仍是失败结果 |
+| child 投影 | 前后稳定的 versioned lifecycle 与 latest run 围栏，只修正无新执行/交互证据时的 idle/pending/ready，不把 idle 普遍改成成功 |
+| 无最终报告 | 仅用精确 completion 引用读取完整 mailbox 记录，标明 `unavailable` 与无已验证最终报告；不是有用委派结果，也不重写取消/失败 |
+| 只读终态路径 | 不 reconcile、不触发审批过期、不创建 actor、不懒初始化运行库或 job manager；读失败直接暴露 |
+| 消费权限 | 原生私有 receipt 绑定精确 settlement/cohort 及正文摘要；完整渲染正文成功写入父历史后才确认消费，再由 run end 严格汇合 |
+| 空数据 | 终态空批次立即 inspect，无空等、无空结果 receipt；旧测试已改为真实 task capsule 与空数据两类独立断言 |
+
+`TestTerminalWaitMixedResultsReleaseTurn` 将取消批次、idle/ready child、三个 required jobs 接入实际结果持久化路径（注入写入回调）与 run-end settlement。完整读取并写入成功才解除挂起；缺失/截断 job、正文篡改、旧 epoch、历史写失败均保持门禁关闭。另有原生/JSON receipt 隔离、alias 深拷贝、复用 child 历史边界以及 CLI/API 无副作用读取回归。
+
+### 10.2 尚未扩大的保证
+
+- job 超过上限时没有分页聚合消费协议；legacy completion 无精确引用、超出有界 mailbox 扫描或 timeout/orphaned 状态不一致仍拒绝补证。
+- child 最新 user 边界不是严格 run-body 关联；job-only run-end 保留原兼容行为，本次混合 receipt 不代表全面重写。
+- prompt 接受、父历史写入与控制库 receipt 并非跨库原子事务；不承诺 exactly-once。
+- 现场仍运行 `2026-12-12T03:27:14Z` 启动的旧二进制；源码与测试不构成部署或原会话恢复证明，不进行现场 DB 清账或进程重启。
+
+### 10.3 最终复验记录（2026-12-12）
+
+最终作业 `job_ref_4941d53af24f` 退出码 0，各阶段独立收集退出码，结果 `repeat=0 core=0 cli=0 api=0`。为避免 Windows 并行链接内存不足，按阶段串行执行，统一 `GOMAXPROCS=2`、`go test -p 1`、`-count=1`（重复组为 `-count=10`）：
+
+| 范围 | 结果 / Go 报告耗时 |
+|---|---|
+| 交互退出发布、PowerShell 长脚本和 `TestTerminalOutput`，10 次 | PASS，59.125s |
+| `internal/background` 全包 | PASS，88.923s |
+| `internal/toolbroker` 全包 | PASS，83.404s |
+| `internal/agent` 全包 | PASS，33.259s |
+| `internal/subagentbatch` 全包 | PASS，7.427s |
+| `internal/supervision` 全包 | PASS，5.245s |
+| `internal/agentstatus` 全包 | PASS，0.226s |
+| `cmd/aicli/commands` 全包，超时预算 600s | PASS，279.413s |
+| `internal/api/runtimeapi` 定向恢复组，超时预算 120s | PASS，6.895s |
+
+API 定向组为 `TestAPITerminalWait|TestSessionAgentControllerWait|TestAPICriticalDelivery|TestAPITurnResume|TestPublishTurnResumed|Test.*PartialReport`，不是 API 全包。另有 CLI/API 终态与等待账本定向组通过（2.752s / 18.424s）。没有据此声称全仓测试通过，也未复验此前 API 全包的超时/SQLite 清理故障。
+
+验证过程中遇到的失败没有从记录中抹去：
+
+- 早期并行链接出现 Windows `VirtualAlloc errno=1455`；改为低并发串行复验后 supervision 正常构建并通过。
+- 早期 CLI 180s 全包预算耗尽，且两个旧测试将空终态批次当作完整结果；保留生产完整性门禁，拆分空数据 inspect 与真实结果正例，最终全包在 600s 预算内通过。早期 `&&` 后的 API 没有运行，不能作为通过证据。
+- 原生 HTTP header timeout 的 `DeadlineExceeded` alias 归因先由确定性测试复现，修正后 guard/取消来源组重复 10 次通过；真实 task/batch/provider deadline 仍保持原归因。
+- `background` 全包及独立 10 次组曾重现 PowerShell 关闭后快照仍为 `running`。新增 `TestInteractiveExitPublishedAfterJobTerminal` 在修复前确定性暴露三类终态的发布顺序错误；pipe/PTY 改为先执行原终态转移，再发布退出。修复后确定性测试重复 10 次通过（1.577s），最终长脚本/输出重复组和 background 全包均通过，未放松关闭断言。
+
+以上是当前源码验证，不是部署、真实宿主历史落盘或原 parked 会话恢复证明。未执行原会话数据库清账、人工恢复或目标进程重启；工作区原有未提交内容保留，`install.cmd` 未修改。

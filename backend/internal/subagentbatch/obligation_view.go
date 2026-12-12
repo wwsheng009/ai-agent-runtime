@@ -2,6 +2,7 @@ package subagentbatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -92,6 +93,14 @@ func JoinObligationViews(
 		}
 	}
 	views := make([]ObligationView, 0, len(batchIDs)+len(agentSessionIDs)+len(teamIDs)+len(jobIDs))
+	var readErr error
+	unavailable := func(id, kind string, err error) {
+		readErr = errors.Join(readErr, fmt.Errorf("%s/%s: %w", kind, id, err))
+		views = append(views, ObligationView{
+			ID: id, Kind: kind, State: ObligationUnknown,
+			ErrorClass: "obligation_read_failed", Summary: err.Error(),
+		})
+	}
 
 	for _, batchID := range batchIDs {
 		if store == nil {
@@ -100,7 +109,8 @@ func JoinObligationViews(
 		}
 		batch, err := store.GetBatch(ctx, batchID)
 		if err != nil {
-			return nil, err
+			unavailable(batchID, ObligationKindBatch, err)
+			continue
 		}
 		if batch == nil {
 			views = append(views, ObligationView{ID: batchID, Kind: ObligationKindBatch, State: ObligationUnknown})
@@ -134,7 +144,8 @@ func JoinObligationViews(
 		}
 		execution, found, err := resolvers.AgentSessions.AgentSessionExecution(ctx, sessionID)
 		if err != nil {
-			return nil, err
+			unavailable(AgentSessionObligationID(sessionID), ObligationKindAgentSession, err)
+			continue
 		}
 		if !found {
 			views = append(views, ObligationView{ID: AgentSessionObligationID(sessionID), Kind: ObligationKindAgentSession, State: ObligationUnknown})
@@ -152,7 +163,8 @@ func JoinObligationViews(
 		}
 		execution, found, err := resolvers.Teams.TeamExecution(ctx, teamID)
 		if err != nil {
-			return nil, err
+			unavailable(TeamObligationID(teamID), ObligationKindTeam, err)
+			continue
 		}
 		if !found {
 			views = append(views, ObligationView{ID: TeamObligationID(teamID), Kind: ObligationKindTeam, State: ObligationUnknown})
@@ -170,7 +182,8 @@ func JoinObligationViews(
 		}
 		execution, found, err := resolvers.BackgroundJobs.BackgroundJobExecution(ctx, jobID)
 		if err != nil {
-			return nil, err
+			unavailable(BackgroundJobObligationID(jobID), ObligationKindBackgroundJob, err)
+			continue
 		}
 		if !found {
 			views = append(views, ObligationView{ID: BackgroundJobObligationID(jobID), Kind: ObligationKindBackgroundJob, State: ObligationUnknown})
@@ -181,7 +194,7 @@ func JoinObligationViews(
 		views = append(views, ObligationViewFromExecutionRecord(execution))
 	}
 
-	return views, nil
+	return views, readErr
 }
 
 // VerdictFromObligationViews is the only view -> TurnJoinVerdict translation.

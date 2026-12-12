@@ -34,6 +34,15 @@ func aliasAgentWaitResult(result *AgentWaitResult, aliases *handleAliasRegistry)
 			}
 		}
 	}
+	if result.JobResults != nil {
+		cloned.JobResults = append([]AgentWaitJobResult(nil), result.JobResults...)
+		for i := range cloned.JobResults {
+			if exit := cloned.JobResults[i].ExitCode; exit != nil {
+				value := *exit
+				cloned.JobResults[i].ExitCode = &value
+			}
+		}
+	}
 	if result.Event != nil {
 		event := *result.Event
 		event.SessionID = aliasSessionValue(event.SessionID, aliases)

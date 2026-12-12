@@ -517,8 +517,6 @@ func (m *Manager) waitInteractive(ctx context.Context, managed *managedJob, sess
 			code = -1
 		}
 	}
-	sess.markExited(code)
-
 	if ctx != nil && ctx.Err() == context.Canceled {
 		m.markCancelled(context.Background(), managed, "cancelled")
 	} else if ctx != nil && ctx.Err() == context.DeadlineExceeded {
@@ -526,6 +524,9 @@ func (m *Manager) waitInteractive(ctx context.Context, managed *managedJob, sess
 	} else {
 		m.completeJob(managed, code)
 	}
+	// CloseTerminal treats doneCh as a publication fence for the job snapshot,
+	// not just the OS process. Publish only after the terminal transition.
+	sess.markExited(code)
 
 	time.AfterFunc(terminalSessionGrace, func() {
 		m.removeInteractive(managed.info.ID)
@@ -863,8 +864,6 @@ func (m *Manager) waitInteractivePTY(ctx context.Context, managed *managedJob, s
 	if waitErr != nil {
 		code = -1
 	}
-	sess.markExited(code)
-
 	if ctx != nil && ctx.Err() == context.Canceled {
 		m.markCancelled(context.Background(), managed, "cancelled")
 	} else if ctx != nil && ctx.Err() == context.DeadlineExceeded {
@@ -872,6 +871,7 @@ func (m *Manager) waitInteractivePTY(ctx context.Context, managed *managedJob, s
 	} else {
 		m.completeJob(managed, code)
 	}
+	sess.markExited(code)
 
 	time.AfterFunc(terminalSessionGrace, func() {
 		m.removeInteractive(managed.info.ID)

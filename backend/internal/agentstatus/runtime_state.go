@@ -31,6 +31,7 @@ func ApplyRuntimeState(result *toolbroker.AgentStatusResult, state chat.RuntimeS
 	}
 	result.PendingQuestion = state.PendingQuestion
 	result.CurrentTurnID = strings.TrimSpace(state.CurrentTurnID)
+	result.PendingTool = state.PendingTool
 	if state.PendingTool {
 		result.PendingToolName = strings.TrimSpace(state.PendingToolName)
 		result.PendingToolCallID = strings.TrimSpace(state.PendingToolCallID)

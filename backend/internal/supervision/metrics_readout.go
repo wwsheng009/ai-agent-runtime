@@ -489,10 +489,11 @@ type ResumeAdmissionMetrics struct {
 	Stale                int `json:"stale"`
 	Observed             int `json:"observed"`
 	// S6: aggregation over turn_suspensions (the wake ledgers are gone).
-	ParkedCount       int     `json:"parked_count"`
-	InFlightCount     int     `json:"in_flight_count"`
-	AverageAttempt    float64 `json:"average_attempt"`
-	ExpiredLeaseCount int     `json:"expired_lease_count"`
+	ParkedCount         int     `json:"parked_count"`
+	NeedsAttentionCount int     `json:"needs_attention_count"`
+	InFlightCount       int     `json:"in_flight_count"`
+	AverageAttempt      float64 `json:"average_attempt"`
+	ExpiredLeaseCount   int     `json:"expired_lease_count"`
 }
 
 // OutputDrainMetrics is the host-neutral drain readout. Background jobs use
@@ -533,6 +534,8 @@ func resumeAdmissionFromSuspensions(ctx context.Context, source TurnSuspensionMe
 		switch row.Status {
 		case subagentbatch.TurnStatusParked:
 			metrics.ParkedCount++
+		case subagentbatch.TurnStatusNeedsAttention:
+			metrics.NeedsAttentionCount++
 		case subagentbatch.TurnStatusDelivering, subagentbatch.TurnStatusRunning:
 			metrics.InFlightCount++
 			if row.Status == subagentbatch.TurnStatusDelivering {

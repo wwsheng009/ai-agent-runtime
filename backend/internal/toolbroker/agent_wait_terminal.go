@@ -31,6 +31,7 @@ func BuildTerminalAgentWaitResult(
 	obligations []AgentWaitObligation,
 	baseline []string,
 	load func(context.Context, AgentWaitObligation) ([]AgentStatusResult, error),
+	loadJobs ...AgentWaitJobLoader,
 ) (*AgentWaitResult, error) {
 	// Capture before any result reader runs. Shared wait flows also fence the
 	// ledger projection with this snapshot; direct callers capture here.
@@ -43,6 +44,7 @@ func BuildTerminalAgentWaitResult(
 		*result = *observed
 	}
 	result.Agent, result.Agents = nil, nil
+	result.JobResults = nil
 	result.ReadyCount, result.PendingCount = 0, 0
 	result.ReadyIDs, result.PendingIDs = nil, nil
 	result.MatchedID, result.MatchedSessionID = "", ""
@@ -57,8 +59,36 @@ func BuildTerminalAgentWaitResult(
 		if !obligation.Terminal {
 			return nil, fmt.Errorf("terminal wait requires a terminal ledger: %s", obligation.ObligationID)
 		}
+		if obligation.SubjectKind == "background_job" {
+			if len(loadJobs) == 0 || loadJobs[0] == nil {
+				complete = false
+				result.PendingCount++
+				result.PendingIDs = append(result.PendingIDs, obligation.ObligationID)
+				continue
+			}
+			job, err := loadJobs[0](ctx, obligation)
+			if err != nil {
+				return nil, err
+			}
+			cohort = append(cohort, obligation.ObligationID)
+			if job != nil {
+				result.JobResults = append(result.JobResults, *job)
+			}
+			if job == nil || job.JobID != obligation.SubjectID || !job.complete ||
+				synthesisStatusClass(jobResultStatus(*job)) == "pending" {
+				complete = false
+				result.PendingCount++
+				result.PendingIDs = append(result.PendingIDs, obligation.ObligationID)
+			} else {
+				result.ReadyCount++
+				result.ReadyIDs = append(result.ReadyIDs, obligation.ObligationID)
+			}
+			continue
+		}
 		if obligation.SubjectKind != "batch" && obligation.SubjectKind != "agent_session" {
 			complete = false
+			result.PendingCount++
+			result.PendingIDs = append(result.PendingIDs, obligation.ObligationID)
 			continue
 		}
 		if load == nil {
@@ -81,8 +111,9 @@ func BuildTerminalAgentWaitResult(
 				continue
 			}
 			seen[key] = true
+			status := agentResultStatus(item)
+			item.Error = agentResultError(item, status)
 			result.Agents = append(result.Agents, item)
-			status := firstNonEmptySynthesisValue(item.CurrentTaskStatus, item.Status)
 			if !item.Exists || synthesisStatusClass(status) == "pending" ||
 				(strings.TrimSpace(item.Output) == "" && strings.TrimSpace(item.Error) == "") {
 				complete = false
@@ -112,8 +143,8 @@ func BuildTerminalAgentWaitResult(
 		result.materializedCohort = cohort
 		sealAgentWaitReceipt(result, settlement)
 	}
-	if result.PendingCount > 0 {
-		result.NextAction = "inspect: terminal ledger has unavailable or non-terminal child results; inspect subagent_status / subagent_inspect_task before finalizing"
+	if !complete || result.PendingCount > 0 {
+		result.NextAction = "inspect: terminal ledger has unavailable, incomplete or non-terminal results; inspect subagent_status / subagent_inspect_task or job_output before finalizing. Truncated job output is not consumption evidence"
 		if result.Synthesis != nil {
 			result.Synthesis.NextAction = result.NextAction
 		}

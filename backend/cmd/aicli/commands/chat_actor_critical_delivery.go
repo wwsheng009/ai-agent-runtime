@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -22,35 +23,35 @@ func (h *localChatRuntimeHost) deliverCriticalLifecycle(ctx context.Context, not
 	if rootScopeID == "" {
 		rootScopeID = parentSessionID
 	}
+	var nudgeErr error
 	if h.SubagentBatches != nil {
 		resumeHost := h.turnResumeHost(rootScopeID)
 		delivered := false
 		if strings.TrimSpace(req.TurnID) == "" {
-			nudged, err := supervision.NudgeParentParked(ctx, resumeHost, parentSessionID)
-			if err != nil {
-				return false, err
-			}
-			delivered = nudged
+			delivered, nudgeErr = supervision.NudgeParentParked(ctx, resumeHost, parentSessionID)
 		} else {
 			result, err := (&supervision.TurnResumeService{Host: resumeHost}).Nudge(ctx, parentSessionID, req.TurnID)
-			if err != nil {
-				return false, err
-			}
-			delivered = result.Injected
+			delivered, nudgeErr = result.Injected, err
 		}
+		// Acceptance wins over post-acceptance bookkeeping errors. Falling
+		// through here would submit a second prompt for an accepted nudge.
 		if delivered {
 			h.markCriticalNotificationDelivered(ctx, notification)
 			return true, nil
 		}
 	}
+	// A resolver/read failure is not an attention-delivery failure: a runnable
+	// parent can still accept the generic critical prompt.
 	if runnable := h.turnResumeRunnable(); runnable != nil && !runnable(ctx, rootScopeID, parentSessionID, "") {
-		return false, nil
+		return false, nudgeErr
 	}
 	if h.supervisionWake == nil || h.supervisionWake.Deliver == nil {
-		return false, nil
+		return false, nudgeErr
 	}
 	if err := h.supervisionWake.Deliver(ctx, parentSessionID, rootScopeID, nil, nil); err != nil {
-		return false, err
+		if _, accepted := supervision.AcceptedDelivery(err); !accepted {
+			return false, errors.Join(nudgeErr, err)
+		}
 	}
 	h.markCriticalNotificationDelivered(ctx, notification)
 	return true, nil

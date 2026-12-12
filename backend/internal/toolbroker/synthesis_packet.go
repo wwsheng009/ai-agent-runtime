@@ -1,6 +1,7 @@
 package toolbroker
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
@@ -20,14 +21,24 @@ const (
 // synthesis phase. Full child output stays in the wait result; this packet is
 // deliberately small enough to be injected into a resume mailbox.
 type SynthesisChildResult struct {
-	TaskID        string   `json:"task_id,omitempty"`
-	SessionID     string   `json:"session_id,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	DurationMs    int64    `json:"duration_ms,omitempty"`
-	Summary       string   `json:"summary,omitempty"`
-	Error         string   `json:"error,omitempty"`
-	ArtifactRef   string   `json:"artifact_ref,omitempty"`
-	RouteWarnings []string `json:"route_warnings,omitempty"`
+	TaskID            string   `json:"task_id,omitempty"`
+	SessionID         string   `json:"session_id,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	DurationMs        int64    `json:"duration_ms,omitempty"`
+	Summary           string   `json:"summary,omitempty"`
+	ResultDisposition string   `json:"result_disposition,omitempty"`
+	Error             string   `json:"error,omitempty"`
+	ArtifactRef       string   `json:"artifact_ref,omitempty"`
+	RouteWarnings     []string `json:"route_warnings,omitempty"`
+}
+
+// SynthesisJobResult keeps process exit semantics separate from child sessions.
+type SynthesisJobResult struct {
+	JobID    string `json:"job_id"`
+	Status   string `json:"status"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // SynthesisPacket is the shared resume/synthesis contract for subagent_wait and
@@ -44,12 +55,13 @@ type SynthesisPacket struct {
 	ElapsedMs       int64                  `json:"elapsed_ms,omitempty"`
 	CompletionOrder []string               `json:"completion_order,omitempty"`
 	Children        []SynthesisChildResult `json:"children,omitempty"`
+	Jobs            []SynthesisJobResult   `json:"jobs,omitempty"`
 	NextAction      string                 `json:"next_action,omitempty"`
 	Truncated       bool                   `json:"truncated,omitempty"`
 }
 
 // BuildSynthesisPacketFromWaitResult derives the compact packet from a wait
-// result. It is intentionally best-effort: a wait result without agent rows
+// result. It is intentionally best-effort: a wait result without result rows
 // returns nil rather than inventing a packet.
 func BuildSynthesisPacketFromWaitResult(result *AgentWaitResult) *SynthesisPacket {
 	if result == nil {
@@ -59,11 +71,11 @@ func BuildSynthesisPacketFromWaitResult(result *AgentWaitResult) *SynthesisPacke
 	if result.Agent != nil && !agentWaitListContains(agents, result.Agent) {
 		agents = append(append([]AgentStatusResult(nil), agents...), *result.Agent)
 	}
-	if len(agents) == 0 {
+	if len(agents) == 0 && len(result.JobResults) == 0 {
 		return nil
 	}
 	packet := &SynthesisPacket{
-		TaskCount:  len(agents),
+		TaskCount:  len(agents) + len(result.JobResults),
 		NextAction: strings.TrimSpace(result.NextAction),
 	}
 	for _, obligation := range result.Obligations {
@@ -75,13 +87,15 @@ func BuildSynthesisPacketFromWaitResult(result *AgentWaitResult) *SynthesisPacke
 	}
 	pending := 0
 	for _, agent := range agents {
+		status := agentResultStatus(agent)
 		child := SynthesisChildResult{
-			TaskID:        firstNonEmptySynthesisValue(agent.CurrentTaskID, agent.ID),
-			SessionID:     strings.TrimSpace(agent.SessionID),
-			Status:        firstNonEmptySynthesisValue(agent.CurrentTaskStatus, agent.Status),
-			Summary:       truncateSynthesisSummary(agent.Output),
-			Error:         strings.TrimSpace(agent.Error),
-			RouteWarnings: append([]string(nil), agent.RouteWarnings...),
+			TaskID:            firstNonEmptySynthesisValue(agent.CurrentTaskID, agent.ID),
+			SessionID:         strings.TrimSpace(agent.SessionID),
+			Status:            status,
+			Summary:           truncateSynthesisSummary(agent.Output),
+			ResultDisposition: agent.ResultDisposition,
+			Error:             strings.TrimSpace(agentResultError(agent, status)),
+			RouteWarnings:     append([]string(nil), agent.RouteWarnings...),
 		}
 		if len(packet.Children) < SynthesisChildLimit {
 			packet.Children = append(packet.Children, child)
@@ -103,6 +117,34 @@ func BuildSynthesisPacketFromWaitResult(result *AgentWaitResult) *SynthesisPacke
 			packet.CompletionOrder = append(packet.CompletionOrder, child.TaskID)
 		default:
 			pending++
+		}
+	}
+	for _, job := range result.JobResults {
+		item := SynthesisJobResult{JobID: job.JobID, Status: jobResultStatus(job),
+			ExitCode: job.ExitCode, Summary: truncateSynthesisSummary(job.Output),
+			Error: firstNonEmptySynthesisValue(job.ErrorCode, job.Message)}
+		if job.ExitCode != nil && *job.ExitCode != 0 {
+			item.Error = fmt.Sprintf("process exit code %d: %s", *job.ExitCode, item.Error)
+		}
+		if len(packet.Children)+len(packet.Jobs) < SynthesisChildLimit {
+			packet.Jobs = append(packet.Jobs, item)
+		} else {
+			packet.Truncated = true
+		}
+		switch synthesisStatusClass(item.Status) {
+		case "completed":
+			packet.CompletedCount++
+		case "failed":
+			packet.FailedCount++
+		case "canceled":
+			packet.CanceledCount++
+		case "timed_out":
+			packet.TimedOutCount++
+		default:
+			pending++
+		}
+		if synthesisStatusClass(item.Status) != "pending" {
+			packet.CompletionOrder = append(packet.CompletionOrder, "job:"+job.JobID)
 		}
 	}
 	if isLegacyChildFinalizationAction(packet.NextAction) || (pending == 0 && packet.NextAction == "") {

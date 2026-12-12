@@ -50,6 +50,9 @@ type ResumeDelivery struct {
 	Verdict subagentbatch.TurnJoinVerdict
 	Partial bool
 	Delta   []subagentbatch.ObligationView
+	// Attention resumes decision-making without proving a successful join or
+	// consuming child results.
+	Attention string
 }
 
 // ResumeInjector delivers one resume into the parked parent turn. A nil error
@@ -70,6 +73,7 @@ type NudgeResult struct {
 	// AttemptRecorded reports that this delivery spent one automatic-resume
 	// attempt of the bounded budget.
 	AttemptRecorded bool
+	Attention       bool
 }
 
 // TurnResumeService is the single resume entry point for a parked turn:
@@ -77,6 +81,7 @@ type NudgeResult struct {
 //	not found            -> no-op
 //	all obligations done -> arm wake_ready and drain the settlement wake
 //	some still running   -> deliver one bounded partial report (if a sink exists)
+//	fault/stall/exhausted -> deliver a deduplicated decision-only attention resume
 //
 // It never clears the suspension and never decides that the parent work is
 // complete; settlement still requires the parent run-end path.
@@ -242,17 +247,22 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 	if s.Host.Observe != nil {
 		s.Host.Observe(record)
 	}
-	// Only a parked turn may be leased; delivering/running/done rows already
+	// Only an idle open turn may be leased; delivering/running/done rows already
 	// have an owner (or a prior delivery) and must not be nudged again.
-	if record.Status != "" && record.Status != subagentbatch.TurnStatusParked {
-		return result, nil
-	}
-	if record.ResultsRetryExhausted() {
+	if record.Status != "" && record.Status != subagentbatch.TurnStatusParked &&
+		record.Status != subagentbatch.TurnStatusNeedsAttention {
 		return result, nil
 	}
 	views, err := subagentbatch.JoinObligationViews(ctx, s.Host.Batches, record, s.Host.Resolvers)
 	if err != nil {
-		return result, err
+		result, attentionErr := s.deliverTurnAttention(ctx, record, views, TurnAttentionReadError)
+		return result, errors.Join(err, attentionErr)
+	}
+	if record.ResultsRetryExhausted() {
+		return s.deliverTurnAttention(ctx, record, views, TurnAttentionResults)
+	}
+	if reason := turnAttentionReason(record, views, time.Now().UTC()); reason != "" {
+		return s.deliverTurnAttention(ctx, record, views, reason)
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
 	if !verdict.AllTerminal(true) {
@@ -395,7 +405,8 @@ func (s *TurnResumeService) NudgeRecord(ctx context.Context, record *subagentbat
 // Complete applies the single terminal decision. A strict-ready turn is done
 // when it has no result-bearing obligation (trivially consumed) or its results
 // are consumed. An unconsumed result-bearing segment is reparked with epoch+1;
-// at the ceiling it stays parked and Nudge/Sweep deliberately skip it.
+// at the ceiling it requires an explicit decision; Nudge/Sweep deliver one
+// bounded attention resume rather than silently abandoning it.
 //
 // The bounded retry budget is spent by NudgeRecord when a settlement resume is
 // actually delivered (TurnResumeDeliveryStore), never here: a run end proves
@@ -428,6 +439,13 @@ func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID stri
 	}
 	views, err := subagentbatch.JoinObligationViews(ctx, s.Host.Batches, record, s.Host.Resolvers)
 	if err != nil {
+		if attention, ok := s.Host.Batches.(subagentbatch.TurnAttentionStore); ok {
+			matched, attentionErr := attention.RequireTurnAttention(ctx, record, time.Now().UTC())
+			if matched || record.Status == subagentbatch.TurnStatusNeedsAttention {
+				completion = attentionCompletion(record)
+			}
+			return completion, errors.Join(err, attentionErr)
+		}
 		return completion, err
 	}
 	verdict := subagentbatch.VerdictFromObligationViews(views)
@@ -447,14 +465,25 @@ func (s *TurnResumeService) Complete(ctx context.Context, sessionID, turnID stri
 	// The durable retry budget is spent only for result-bearing obligations
 	// whose packet has not been consumed. It is bounded and never resets the
 	// attempt counter, so a missing consumer cannot loop forever.
-	if record.ResultsRetryExhausted() && record.Status == subagentbatch.TurnStatusParked {
-		completion.Status = record.Status
-		completion.ResultsConsumed = record.ResultsConsumed
-		completion.CompletedAt = record.CompletedAt
-		completion.Epoch = record.Epoch
-		completion.Attempt = record.Attempt
-		completion.RetryExhausted = true
-		return completion, nil
+	if record.ResultsRetryExhausted() || turnAttentionReason(record, views, time.Now().UTC()) != "" {
+		if attention, ok := s.Host.Batches.(subagentbatch.TurnAttentionStore); ok {
+			matched, attentionErr := attention.RequireTurnAttention(ctx, record, time.Now().UTC())
+			if attentionErr != nil {
+				return completion, attentionErr
+			}
+			if matched || record.Status == subagentbatch.TurnStatusNeedsAttention {
+				return attentionCompletion(record), nil
+			}
+			return completion, nil // stale run-end snapshot
+		}
+	}
+	if !ready {
+		// A healthy in-flight cohort has no run-end settlement transition.
+		// Fault decisions above are deliberately evaluated before this guard.
+		return subagentbatch.TurnCompletion{
+			Status: record.Status, ResultsConsumed: record.ResultsConsumed,
+			Epoch: record.Epoch, Attempt: record.Attempt,
+		}, nil
 	}
 	completion, err = store.CompleteTurn(ctx, sessionID, turnID, int64(expectedEpoch), false, time.Now().UTC())
 	return completion, err
@@ -469,9 +498,10 @@ type SweepOutcome struct {
 	Failed         int
 }
 
-// Sweep nudges every parked turn, which includes the partial-report fallback
-// branch in NudgeRecord. RecoverExpired must run before Sweep so expired
-// deliveries return to parked first.
+// Sweep nudges a bounded window of open turns, including attention and partial
+// reports. Production stores rotate the window durably before resolution so
+// unchanged, busy or broken rows cannot starve later turns. RecoverExpired must
+// run first so expired deliveries return to the work set.
 func (s *TurnResumeService) Sweep(ctx context.Context, limit int) (SweepOutcome, error) {
 	outcome := SweepOutcome{}
 	if s == nil || s.Host.Batches == nil {
@@ -488,11 +518,18 @@ func (s *TurnResumeService) Sweep(ctx context.Context, limit int) (SweepOutcome,
 		limit = 256
 	}
 	outcome.Supported = true
-	records, err := store.ListParkedTurns(ctx, limit)
-	if err != nil {
-		return outcome, err
+	var records []*subagentbatch.TurnSuspension
+	var listErr error
+	if fair, ok := s.Host.Batches.(subagentbatch.TurnSweepStore); ok {
+		records, listErr = fair.TakeTurnSweep(ctx, limit)
+	} else {
+		// Compatibility for non-production stores without rotation support.
+		records, listErr = store.ListParkedTurns(ctx, limit)
 	}
-	var sweepErr error
+	if listErr != nil && len(records) == 0 {
+		return outcome, listErr
+	}
+	sweepErr := listErr
 	for _, record := range records {
 		if record == nil {
 			continue

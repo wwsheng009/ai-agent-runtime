@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
+	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
 // TestLocalRegistryReconcileTuningPrecedence locks the P2-9 configuration path:
@@ -131,6 +135,108 @@ func TestLocalRegistryReconcileWithoutStoreStaysInactive(t *testing.T) {
 
 	require.Nil(t, (&localChatRuntimeHost{}).startLocalRegistryReconcile())
 	require.Equal(t, "reconcile=not_run", (*localChatRuntimeHost)(nil).localRegistryReconcileSummary())
+}
+
+type localTurnSweepStartupStore struct {
+	subagentbatch.BatchStore
+	subagentbatch.TurnStateStore
+	subagentbatch.TurnAttentionStore
+	subagentbatch.TurnSweepStore
+	calls atomic.Int32
+}
+
+func (s *localTurnSweepStartupStore) TakeTurnSweep(ctx context.Context, limit int) ([]*subagentbatch.TurnSuspension, error) {
+	s.calls.Add(1)
+	return s.TurnSweepStore.TakeTurnSweep(ctx, limit)
+}
+
+func TestLocalTurnResumeSweepStartsWithoutRegistryAndStops(t *testing.T) {
+	for _, actorRegistry := range []bool{false, true} {
+		name := "no actor registry"
+		if actorRegistry {
+			name = "no durable registry store"
+		}
+		t.Run(name, func(t *testing.T) {
+			batches := newDurableTestSubagentBatchStore(t)
+			store := &localTurnSweepStartupStore{
+				BatchStore:         batches,
+				TurnStateStore:     batches.(subagentbatch.TurnStateStore),
+				TurnAttentionStore: batches.(subagentbatch.TurnAttentionStore),
+				TurnSweepStore:     batches.(subagentbatch.TurnSweepStore),
+			}
+			ctx := context.Background()
+			require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
+				SessionID: "startup-parent", TurnID: "startup-turn", EpisodeID: "startup-episode",
+				ObligationIDs: []string{"agent_session:missing-child"}, ParkedAt: time.Now().UTC(),
+			}))
+			host := &localChatRuntimeHost{SubagentBatches: store}
+			host.lifecycleCtx, host.lifecycleCancel = context.WithCancel(ctx)
+			t.Cleanup(host.Close)
+			if actorRegistry {
+				host.ActorRegistry = newLocalActorRegistry(host)
+			}
+			deliveries := make(chan *supervision.ResumeContext, 1)
+			host.supervisionWake = &supervision.ResumeDispatcher{
+				DeliverResume: func(_ context.Context, _, _ string, _ *supervision.Digest, _ []string, resume *supervision.ResumeContext) error {
+					deliveries <- resume
+					return nil
+				},
+			}
+			require.Nil(t, host.startLocalRegistryReconcile(), "registry remains optional")
+			var starters sync.WaitGroup
+			for i := 0; i < 10; i++ {
+				starters.Add(1)
+				go func() { defer starters.Done(); host.startLocalTurnResumeSweep() }()
+			}
+			starters.Wait()
+			select {
+			case resume := <-deliveries:
+				require.False(t, resume.Terminal, "unknown child is a decision, not completion")
+				require.Equal(t, string(subagentbatch.TurnStatusNeedsAttention), resume.Status)
+			case <-time.After(5 * time.Second):
+				t.Fatal("startup must resume a decision without waiting for a registry or 5-minute tick")
+			}
+			host.Close()
+			host.startLocalTurnResumeSweep()
+			require.Equal(t, int32(1), store.calls.Load(), "one startup pass; Close forbids new workers")
+			record, found, err := store.GetTurnSuspension(ctx, "startup-parent", "startup-turn")
+			require.NoError(t, err)
+			require.True(t, found)
+			require.False(t, record.ResultsConsumed)
+			require.Zero(t, record.Attempt)
+		})
+	}
+}
+
+func TestLocalTurnResumeSweepCloseCancelsActivePass(t *testing.T) {
+	host := &localChatRuntimeHost{SubagentBatches: newDurableTestSubagentBatchStore(t)}
+	host.lifecycleCtx, host.lifecycleCancel = context.WithCancel(context.Background())
+	t.Cleanup(host.Close)
+	require.NoError(t, host.SubagentBatches.ParkTurnSuspension(context.Background(), &subagentbatch.TurnSuspension{
+		SessionID: "cancel-parent", TurnID: "cancel-turn", EpisodeID: "cancel-episode",
+		ObligationIDs: []string{"agent_session:missing-child"}, ParkedAt: time.Now().UTC(),
+	}))
+	entered, exited := make(chan struct{}), make(chan struct{})
+	host.supervisionWake = &supervision.ResumeDispatcher{
+		DeliverResume: func(ctx context.Context, _, _ string, _ *supervision.Digest, _ []string, _ *supervision.ResumeContext) error {
+			close(entered)
+			<-ctx.Done()
+			close(exited)
+			return ctx.Err()
+		},
+	}
+	host.startLocalTurnResumeSweep()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup pass did not reach the injector")
+	}
+	host.Close()
+	select {
+	case <-exited:
+	default:
+		t.Fatal("Close must cancel and join the active recovery pass")
+	}
 }
 
 // TestLocalRegistryTerminalRetentionPrecedence locks the retention path with the

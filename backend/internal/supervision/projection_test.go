@@ -56,6 +56,7 @@ func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T
 			ParentTurnID:    "turn-1",
 			ParentEpisodeID: "ep-1",
 			TerminalEventID: "run-1",
+			CompletionRef:   "mailbox-run-1",
 		},
 	)
 	require.NoError(t, err)
@@ -65,10 +66,18 @@ func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T
 			ParentTurnID:    "turn-2",
 			ParentEpisodeID: "ep-2",
 			TerminalEventID: "run-2",
+			CompletionRef:   "mailbox-run-2",
 		},
 	)
 	require.NoError(t, err)
 	require.NotEqual(t, first.NotificationID, second.NotificationID,
 		"a resumed child session's second completion must not collapse into the first row")
 	require.NotEqual(t, first.EventSeq, second.EventSeq)
+	for _, notification := range []Notification{first, second} {
+		stored, err := store.GetNotification(ctx, notification.NotificationID)
+		require.NoError(t, err)
+		require.Equal(t, notification.DiagnosticRef, stored.DiagnosticRef)
+	}
+	require.Equal(t, "mailbox-run-1", first.DiagnosticRef)
+	require.Equal(t, "mailbox-run-2", second.DiagnosticRef)
 }

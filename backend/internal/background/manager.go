@@ -3815,8 +3815,11 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	written := len(p)
 	if len(p) > b.maxBytes {
-		p = p[len(p)-b.maxBytes:]
+		skipped := len(p) - b.maxBytes
+		b.baseOffset += int64(skipped)
+		p = p[skipped:]
 	}
 	b.data = append(b.data, p...)
 	if len(b.data) > b.maxBytes {
@@ -3827,7 +3830,7 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 		b.data = b.data[:b.maxBytes]
 		b.baseOffset += int64(overflow)
 	}
-	return len(p), nil
+	return written, nil
 }
 
 func (b *outputBuffer) Read(offset int64, limit int) (string, int64) {
@@ -3876,19 +3879,19 @@ func (m *Manager) readOutputFromLog(path, jobID string, status JobStatus, exitCo
 	// 生产 pprof 显示这里每读一次输出就 make([]byte, limit)（默认 1MB），
 	// 而绝大多数 job 在轮询时点只有几 KB 新输出——分配量与读取量严重脱节。
 	// 与 newOutputBuffer 的惰性扩容同理：先按文件实际剩余大小定容。
-	remaining := int64(limit)
-	if info, statErr := file.Stat(); statErr == nil {
-		if avail := info.Size() - offset; avail >= 0 {
-			if avail < remaining {
-				remaining = avail
-			}
-		}
+	info, err := file.Stat()
+	if err != nil {
+		return TaskOutputResult{}, err
 	}
+	remaining := min(int64(limit), info.Size()-offset)
 	if remaining < 0 {
 		remaining = 0
 	}
 	buf := make([]byte, remaining)
-	n, _ := io.ReadFull(file, buf)
+	n, err := io.ReadFull(file, buf)
+	if err != nil {
+		return TaskOutputResult{}, fmt.Errorf("read job %s output: %w", jobID, err)
+	}
 	nextOffset := offset + int64(n)
 	return TaskOutputResult{
 		JobID:      jobID,

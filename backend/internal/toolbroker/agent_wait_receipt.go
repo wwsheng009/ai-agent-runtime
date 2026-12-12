@@ -135,8 +135,9 @@ func agentWaitResultDigest(r *AgentWaitResult) ([sha256.Size]byte, bool) {
 	body, err := json.Marshal(struct {
 		Agent       *AgentStatusResult
 		Agents      []AgentStatusResult
+		Jobs        []AgentWaitJobResult
 		Obligations []AgentWaitObligation
-	}{r.Agent, r.Agents, r.Obligations})
+	}{r.Agent, r.Agents, r.JobResults, r.Obligations})
 	return sha256.Sum256(body), err == nil
 }
 

@@ -2,7 +2,9 @@
 
 - 日期：2026-12-06
 - 范围：`backend/internal/{agent,chat,subagentbatch,supervision}`、`backend/cmd/aicli/commands`、`backend/internal/api/runtimeapi`
-- 结论口径：以当前工作树为准（含未提交改动）。文中行号会随 WIP 漂移，定位以函数名为准。
+- 结论口径：§1–§8 保留 2026-12-06 调查快照，不代表后续工作树仍有全部缺陷；2026-12-12 实施修订见 §9。定位以函数名为准。
+
+> 当前协调契约见 [agent-coordination-contract.md](../architecture/agent-coordination-contract.md)。特别是“retry exhausted 后永久 parked”及“hard cap 强制子任务 orphaned”不再作为当前设计：异常应返回父 agent 决策，但未知/读失败仍不得越过严格完成门禁。
 
 ---
 
@@ -236,7 +238,7 @@ dispatch-before-park 时序下，父 run 已写 `finalized` 缓存，挂起记�
 
 ---
 
-## 6. 当前工作树状态
+## 6. 调查时的工作树状态（2026-12-06）
 
 - 未提交改动已覆盖：`AdoptSuspension`（CLI/API admission + 读路径）、`recoverStaleSubmittingWakes`（submitting 围栏修复）、`Reopen/AcceptStaleSubmittingWakePending` 存储原语。
 - `go test ./internal/subagentbatch/... ./internal/supervision/...`：subagentbatch 全绿；supervision **2 个用例红**（上述 C 的两个），均为语义变更后未同步的旧断言。
@@ -289,3 +291,69 @@ dispatch-before-park 时序下，父 run 已写 `finalized` 缓存，挂起记�
 - 人为让第一次 wake 被 `NotifyOnly` 消费后，下一次 sweep 能重新投递（不再墓碑）。
 - 杀掉宿主后重启：有挂起记录、无终态行的子会话在重启收敛后能 settle 或显式升级，不静默 parked。
 - `go test ./internal/subagentbatch/... ./internal/supervision/...` 全绿。
+
+---
+
+## 9. 2026-12-12 实施修订：异常必须可返回，完成仍须有证据
+
+### 9.1 新确认的阻塞结构
+
+终态恢复与“父任务能否完成”曾共用过强的 ready 条件，导致缺行、读失败、无进展及消费预算耗尽只能静默等待。此时把未知状态强制改为终态虽然可以解除等待，却会丢失义务与结果消费约束；两者都不可取。
+
+本轮另外确认两个活性缺口：
+
+1. **CLI 扫描启动依赖 registry**：`startLocalRegistryReconcile` 在无 ActorRegistry / durable registry 时提前返回，原来的 turn sweep 因此也不启动。现在改在 host admission、事件持久化接线完成后独立启动，立即执行有界 pass，再每 5 分钟扫描，Close 负责取消与 join。
+2. **有限扫描窗口饥饿**：只按 `updated_at ASC LIMIT N` 读取，旧的去重 attention、忙父 agent 或反复读错行可长期占据前 N。现在由 SQLite v18 的 `sweep_seq` 事务轮转工作集，先让出位置再调用 resolver；重启不丢位置，不伪造进度或修改 turn version。
+
+### 9.2 当前协议
+
+```text
+已确认全终态 + 完整结果消费 --严格 Complete--> 正常完成门禁
+unknown / read error / 耗尽 / 决策窗过期 / 无进展
+    --准入 + 精确 claim--> 非终态 attention resume --> needs_attention
+```
+
+- attention 使用同一逻辑 turn，把可读 sibling、异常原因及决策入口交还父 agent；不改子执行终态、不自动取消、不置 `ResultsConsumed`，也不清空/重置 retry attempt。
+- 缺失 resolver、缺行或读失败保留 `unknown` / `obligation_read_failed`；批次、轻量 child、Team、background job 都不能因控制工具被调用或读错误而假装终态。
+- 每个未终态义务 5 分钟无进展会产生决策检查；这不是子执行 hard cap，不再沿用 §7 的“24h 强制 orphaned”建议。正常长任务可以继续，健康 sibling 心跳不能掩盖停滞项。
+- attention 回执按捕获的 episode / parked-at / generation 与异常键去重。普通 repark 不续发同一异常；新工作、新事实或新停滞锚点才允许新决策。claim 过期可恢复，迟到接受不能覆盖新 cohort。
+- park payload 与 lease reset 原子写入，避免并发恢复 lease 被第二次 reset 擦除；accepted bookkeeping error 仍发布已恢复事件，不向父 actor 再提交通用 fallback。
+
+部分结果汇报仍沿用 delta/watermark、失败优先与成功 debounce；attention 是独立的异常决策路径，并不把所有 partial 改成终态或绕过结果消费。
+
+### 9.3 证据与未承诺范围
+
+回归覆盖 unknown/read error 保留 sibling、预算耗尽、决策窗口、无进展、并发 claim、迟到接受、新义务 generation、SQLite 重开、过期 claim、扫描轮转/回滚/饥饿、CLI 无 registry 启动/并发 once/Close 取消，以及 CLI/API 的 accepted/rejected 公告和 critical fallback。
+
+这不是现场恢复或上线证明：测试使用临时 store，未改现场数据库、未重启目标进程。跨库的 prompt 接受与 receipt 不是原子提交，接受后崩溃仍可能重放；attention receipts 暂无 TTL 清理。5 分钟扫描也不是 5 分钟送达 SLA；runtime 停机、store 故障、actor 不可准入仍会延迟恢复。完整 API 包的历史长跑曾超时，不能以定向回归代替全仓通过声明。
+
+## 10. 2026-12-12 现场续查：重复结束声明不能关闭消费门禁
+
+### 10.1 现场证据与根因
+
+只读检查 `session_20261212112716_gxaYlUvC` 的 HTTP、日志与 SQLite 后确认：同一逻辑 turn `turn_0030985c-1fb1-4c57-be9b-84d3bafe6b6a`、episode `ep_37e68442-5676-4fb4-9749-f7f763631d7e` 在 epoch 7 / 8 / 9 接受恢复；`ParkedAt=2026-12-12T06:30:35.3373776Z` 保持不变，`results_consumed=0`。父 agent 说“已处理重复通知”后再次 parked 是未完成结算的可观察症状，不是可以忽略的通知噪声。
+
+现场 cohort 同时包含取消批次、轻量 child 与三个 required jobs。两条缺口叠加：
+
+1. 终态 wait 只交付 child/task 结果，漏掉 job 正文。rollup 或单独 `job_output` 不能为整组原生消费 receipt 补证。
+2. child 的 runtime/identity 快照仍为 `idle / pending / ready`，压过已有 versioned terminal lifecycle；终态账本与结果读取因此不一致。泛化为“idle 就成功”会错误结算仍有新执行或交互的 child，不能作为修法。
+
+### 10.2 源码闭环
+
+- broker 共享物化整个 required cohort，加入 typed job results；job 读取验证 owner、身份、终态、退出码、输出 offset/drain 与 UTF-8。当前 16 KiB 上限，额外读取一字节探测截断；日志前缀被裁剪、读错、超限或未 drain 均不能确认完整消费。
+- child 读取以 lifecycle 前后两次版本/状态/引用/进度检查及 latest run 检查围栏保护，只窄化修正稳定终态下的 idle/pending/ready。live/unknown execution、新 run、待审批/问题/tool 或运行中 task 不被旧完成覆盖。
+- 没有最终报告时，读取该 lifecycle 精确引用的 completion mailbox 行，验证父子、类型、时间和状态，返回完整记录及明确无最终报告说明；`ResultDisposition=unavailable`，不把通用 idle 通知算作有用审计产物。legacy 无引用仍未证明。
+- CLI/API 终态读取共用 broker 契约，避免 reconcile、审批过期、actor 创建和 store/manager 懒初始化。终态空批次立即 inspect，不空等，也不签发空结果凭据。
+- 原生私有 receipt 加入 job 正文校验并固定 settlement identity。完整渲染结果真正进入父历史后，才按精确 session / turn / episode / parked-at / epoch / cohort 确认消费；run end 再严格汇合。取消、失败及非零退出码仍保持原分类。
+
+`TestTerminalWaitMixedResultsReleaseTurn` 将取消批次、idle/ready child 与三个 required jobs 接入实际结果持久化代码路径（注入写入回调）及 run-end settlement：只有完整原生读取且回调成功才解除挂起；缺 job、截断、篡改、旧代际及写失败均保持门禁。该测试不是宿主历史真实落盘的证明。CLI/API 另测整组返回、无报告 completion、复用 child 的新 user 边界、无懒初始化及读失败。
+
+### 10.3 验证发现与残余边界
+
+验证中另发现 HTTP 原生 header timeout 与 provider guard 使用相同计时窗口时的归因竞争：Go transport 的 header timeout 可通过 `errors.Is` 等同 `DeadlineExceeded`，但 task context 仍活着。修复只排除该 header 签名的错误取消归因，保留真实 task/batch/provider deadline；先用确定性 alias 复现，再做 guard 重复回归，没有放松原断言。
+
+全包复验还重现了交互进程退出信号先于 job 终态更新的竞争：`CloseTerminal` 被 `doneCh` 释放后，偶尔读到 `running`。用退出发布点的同步观察探针，确定性复现 completed/canceled/timed-out 三类旧状态；pipe/PTY 均改为先执行原终态转移再发布退出，不放松 PowerShell 关闭断言。这是验证中新发现的独立顺序缺陷，不是现场重复续跑的根因。最终测试范围与历史失败见计划文档 §10.3。
+
+以下限制仍在：job 超限没有分页聚合消费协议；child 的 latest-user 历史边界不是严格 run-body 关联；旧 completion 引用缺失、超出有界 mailbox 扫描或 timeout/orphaned 分类不一致仍拒绝补证；job-only run-end 保留既有兼容分支，本轮混合 receipt 不构成其全面重设计。历史与控制库的写入不是跨库原子提交，也不承诺 exactly-once。
+
+现场进程启动于 `2026-12-12T03:27:14Z`，仍是旧二进制。源码/测试通过不证明该进程已加载修复，更不证明原 parked 会话已恢复；本轮没有修改其数据库、重启或执行人工清账。

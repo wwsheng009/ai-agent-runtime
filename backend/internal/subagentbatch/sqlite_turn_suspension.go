@@ -113,8 +113,8 @@ FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`,
 INSERT INTO turn_suspensions (
 	session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, epoch, episode_id,
-	obligation_policies_json, results_consumed, attempt, version, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+	obligation_policies_json, results_consumed, attempt, attention_generation, version, updated_at
+ ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
 ON CONFLICT(session_id, turn_id) DO UPDATE SET
 	root_scope_id = excluded.root_scope_id,
 	obligation_ids_json = excluded.obligation_ids_json,
@@ -125,19 +125,21 @@ ON CONFLICT(session_id, turn_id) DO UPDATE SET
 	obligation_policies_json = excluded.obligation_policies_json,
 	results_consumed = excluded.results_consumed,
 	attempt = excluded.attempt,
+	status = 'parked', next_attempt_at = NULL,
+	lease_owner = '', lease_until = NULL, resumed_at = NULL, completed_at = NULL,
+	attention_generation = MAX(turn_suspensions.attention_generation, excluded.attention_generation),
 	version = turn_suspensions.version + 1,
 	updated_at = excluded.updated_at
 `, record.SessionID, record.TurnID, record.RootScopeID, string(obligations),
 		parkedAt.UTC().Format(time.RFC3339Nano), decisionWindow, record.Epoch,
-		record.EpisodeID, string(policies), resultsConsumed, record.Attempt,
+		record.EpisodeID, string(policies), resultsConsumed, record.Attempt, record.AttentionGeneration,
 		Now().Format(time.RFC3339Nano))
 	if err != nil {
 		return fmt.Errorf("subagentbatch: park turn suspension: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return s.upsertTurnState(ctx, record, TurnStatusParked)
+	// Payload and runnable state are one atomic write. A follow-up projection
+	// could erase a resume lease or a newer cohort claimed after this commit.
+	return tx.Commit()
 }
 
 // mergeObligationPolicies keeps a stored policy unless the caller supplies one.
@@ -199,12 +201,12 @@ func (s *sqliteBatchStore) ParkTurnSuspensionIfMatch(ctx context.Context, record
 INSERT INTO turn_suspensions (
 	session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, epoch, episode_id,
-	obligation_policies_json, results_consumed, attempt, version, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+	obligation_policies_json, results_consumed, attempt, attention_generation, version, updated_at
+ ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
 ON CONFLICT(session_id, turn_id) DO NOTHING
 `, record.SessionID, record.TurnID, record.RootScopeID, string(obligations),
 			parkedAt.UTC().Format(time.RFC3339Nano), decisionWindow, record.Epoch,
-			record.EpisodeID, string(policies), resultsConsumed, record.Attempt, updatedAt)
+			record.EpisodeID, string(policies), resultsConsumed, record.Attempt, record.AttentionGeneration, updatedAt)
 		if err != nil {
 			return false, fmt.Errorf("subagentbatch: insert turn suspension CAS: %w", err)
 		}
@@ -216,9 +218,6 @@ ON CONFLICT(session_id, turn_id) DO NOTHING
 			return false, nil
 		}
 		record.Version = 1
-		if err := s.upsertTurnState(ctx, record, TurnStatusParked); err != nil {
-			return false, err
-		}
 		return true, nil
 	}
 
@@ -226,12 +225,14 @@ ON CONFLICT(session_id, turn_id) DO NOTHING
 UPDATE turn_suspensions SET
 	root_scope_id = ?, obligation_ids_json = ?, parked_at = ?,
 	decision_window_until = ?, epoch = ?, episode_id = ?,
-	obligation_policies_json = ?, results_consumed = ?, attempt = ?,
+	obligation_policies_json = ?, results_consumed = ?, attempt = ?, attention_generation = ?,
+	status = 'parked', next_attempt_at = NULL,
+	lease_owner = '', lease_until = NULL, resumed_at = NULL, completed_at = NULL,
 	version = version + 1, updated_at = ?
 WHERE session_id = ? AND turn_id = ? AND version = ?
 `, record.RootScopeID, string(obligations), parkedAt.UTC().Format(time.RFC3339Nano),
 		decisionWindow, record.Epoch, record.EpisodeID, string(policies),
-		resultsConsumed, record.Attempt, updatedAt,
+		resultsConsumed, record.Attempt, record.AttentionGeneration, updatedAt,
 		record.SessionID, record.TurnID, expectedVersion)
 	if err != nil {
 		return false, fmt.Errorf("subagentbatch: update turn suspension CAS: %w", err)
@@ -244,9 +245,6 @@ WHERE session_id = ? AND turn_id = ? AND version = ?
 		return false, nil
 	}
 	record.Version = expectedVersion + 1
-	if err := s.upsertTurnState(ctx, record, TurnStatusParked); err != nil {
-		return false, err
-	}
 	return true, nil
 }
 
@@ -304,13 +302,13 @@ SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, epoch, episode_id, obligation_policies_json,
 	results_consumed, attempt, version,
 	status, lease_owner, lease_until, resumed_at, completed_at, next_attempt_at,
-	report_seq, last_report_at, reported_obligation_ids_json
+	report_seq, last_report_at, reported_obligation_ids_json, attention_generation
 FROM turn_suspensions WHERE session_id = ? AND turn_id = ?`, sessionID, turnID).
 		Scan(&record.SessionID, &record.TurnID, &record.RootScopeID, &obligations,
 			&parkedAt, &decisionUntil, &record.Epoch, &record.EpisodeID, &policies, &resultsConsumed,
 			&record.Attempt, &version,
 			&status, &leaseOwner, &leaseUntil, &resumedAt, &completedAt, &nextAttempt,
-			&reportSeq, &lastReport, &reportedRaw)
+			&reportSeq, &lastReport, &reportedRaw, &record.AttentionGeneration)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, false, nil
@@ -358,7 +356,7 @@ SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, epoch, episode_id, obligation_policies_json,
 	results_consumed, attempt, version,
 	status, lease_owner, lease_until, resumed_at, completed_at, next_attempt_at,
-	report_seq, last_report_at, reported_obligation_ids_json
+	report_seq, last_report_at, reported_obligation_ids_json, attention_generation
 FROM turn_suspensions WHERE session_id = ? AND status <> ?
 ORDER BY parked_at DESC, turn_id ASC`, sessionID, string(TurnStatusDone))
 	if err != nil {
@@ -389,7 +387,7 @@ ORDER BY parked_at DESC, turn_id ASC`, sessionID, string(TurnStatusDone))
 			&parkedAt, &decisionUntil, &record.Epoch, &record.EpisodeID, &policies, &resultsConsumed,
 			&record.Attempt, &version,
 			&status, &leaseOwner, &leaseUntil, &resumedAt, &completedAt, &nextAttempt,
-			&reportSeq, &lastReport, &reportedRaw); err != nil {
+			&reportSeq, &lastReport, &reportedRaw, &record.AttentionGeneration); err != nil {
 			return nil, fmt.Errorf("subagentbatch: read turn suspension row: %w", err)
 		}
 		record.ObligationIDs = decodeJSONIDList(obligations)
@@ -434,7 +432,7 @@ SELECT session_id, turn_id, root_scope_id, obligation_ids_json, parked_at,
 	decision_window_until, epoch, episode_id, obligation_policies_json,
 	results_consumed, attempt, version,
 	status, lease_owner, lease_until, resumed_at, completed_at, next_attempt_at,
-	report_seq, last_report_at, reported_obligation_ids_json
+	report_seq, last_report_at, reported_obligation_ids_json, attention_generation
 FROM turn_suspensions
 ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 	if err != nil {
@@ -465,7 +463,7 @@ ORDER BY parked_at DESC, session_id ASC, turn_id ASC`)
 			&parkedAt, &decisionUntil, &record.Epoch, &record.EpisodeID, &policies, &resultsConsumed,
 			&record.Attempt, &version,
 			&status, &leaseOwner, &leaseUntil, &resumedAt, &completedAt, &nextAttempt,
-			&reportSeq, &lastReport, &reportedRaw); err != nil {
+			&reportSeq, &lastReport, &reportedRaw, &record.AttentionGeneration); err != nil {
 			return nil, fmt.Errorf("subagentbatch: read all turn suspension row: %w", err)
 		}
 		record.ObligationIDs = decodeJSONIDList(obligations)

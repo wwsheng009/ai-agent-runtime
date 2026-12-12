@@ -44,8 +44,8 @@ func TestSynthesisStatusClassUsesSharedVocabulary(t *testing.T) {
 // CompletedCount=0.
 func TestSynthesisPacketNeverCountsFailureAsCompleted(t *testing.T) {
 	result := &AgentWaitResult{Agents: []AgentStatusResult{
-		{ID: "c1", SessionID: "s1", Status: "failed", Error: "boom"},
-		{ID: "c2", SessionID: "s2", Status: "stopped"},
+		{ID: "c1", SessionID: "s1", Exists: true, Status: "failed", Error: "boom"},
+		{ID: "c2", SessionID: "s2", Exists: true, Status: "stopped"},
 	}}
 	packet := BuildSynthesisPacketFromWaitResult(result)
 	if packet == nil {

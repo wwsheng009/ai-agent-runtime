@@ -2,10 +2,41 @@ package subagentbatch
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+type selectiveViewErrorResolver struct{ err error }
+
+func (r selectiveViewErrorResolver) AgentSessionExecution(_ context.Context, id string) (ExecutionRecord, bool, error) {
+	if id == "unreadable" {
+		return ExecutionRecord{}, false, r.err
+	}
+	return stubTerminalExecution(ExecutionKindAgentSession, id, true, true)
+}
+
+func TestJoinObligationViewsPreservesHealthySiblingsOnReadError(t *testing.T) {
+	ctx := context.Background()
+	store := newJoinTestStore(t, "views-partial-read-error")
+	seedJoinBatch(t, store, "healthy-batch", "parent", BatchCompleted)
+	readErr := errors.New("child store unavailable")
+	views, err := JoinObligationViews(ctx, store, &TurnSuspension{
+		ObligationIDs: []string{"healthy-batch", AgentSessionObligationID("unreadable"), AgentSessionObligationID("healthy-child")},
+	}, ObligationResolvers{AgentSessions: selectiveViewErrorResolver{err: readErr}})
+	require.ErrorIs(t, err, readErr)
+	require.Len(t, views, 3, "one unavailable source must not hide the other obligations")
+	require.True(t, views[0].Terminal)
+	require.Equal(t, ObligationUnknown, views[1].State)
+	require.Equal(t, "obligation_read_failed", views[1].ErrorClass)
+	require.False(t, views[1].Terminal, "read failure is not execution completion")
+	require.True(t, views[2].Terminal, "resolution must continue after the failed sibling")
+	verdict := VerdictFromObligationViews(views)
+	require.Equal(t, 2, verdict.Terminal)
+	require.Equal(t, 1, verdict.Unresolved)
+	require.False(t, verdict.AllTerminal(true))
+}
 
 func TestBatchStatusObligationStateMapping(t *testing.T) {
 	cases := []struct {

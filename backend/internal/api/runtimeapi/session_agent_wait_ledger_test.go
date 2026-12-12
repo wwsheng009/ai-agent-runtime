@@ -20,7 +20,7 @@ const apiWaitLedgerTestSession = "api-wait-ledger-parent"
 // newAPIWaitLedgerFixture 组装 subagent_wait 账本视图的最小 API 宿主：真实 batch store
 // 上的 §6.12 挂起记录 + 指向该 turn 的运行态派生缓存（RuntimeState.SuspendedTurnID）。
 // 账本读数必须来自宿主自己的控制面，所以夹具用真 store 而不是打桩。
-func newAPIWaitLedgerFixture(t *testing.T, batchStatus subagentbatch.BatchStatus, suspendedTurnID string) (*sessionAgentController, string) {
+func newAPIWaitLedgerFixture(t *testing.T, batchStatus subagentbatch.BatchStatus, suspendedTurnID string, tasks ...subagentbatch.SubagentTaskRecord) (*sessionAgentController, string) {
 	t.Helper()
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
@@ -37,11 +37,16 @@ func newAPIWaitLedgerFixture(t *testing.T, batchStatus subagentbatch.BatchStatus
 		ParentTurnID:    suspendedTurnID,
 		ExecutionMode:   subagentbatch.ExecutionModeBackground,
 		Status:          batchStatus,
+		TaskCount:       len(tasks),
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		Version:         1,
 	}
-	created, err := handler.getSubagentBatchStore().CreateBatch(ctx, batch, nil)
+	tasks = append([]subagentbatch.SubagentTaskRecord(nil), tasks...)
+	for i := range tasks {
+		tasks[i].BatchID = batch.BatchID
+	}
+	created, err := handler.getSubagentBatchStore().CreateBatch(ctx, batch, tasks)
 	require.NoError(t, err)
 	require.True(t, created)
 	require.NoError(t, handler.getSubagentBatchStore().ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
@@ -59,9 +64,8 @@ func newAPIWaitLedgerFixture(t *testing.T, batchStatus subagentbatch.BatchStatus
 	return &sessionAgentController{handler: handler}, batch.BatchID
 }
 
-// TestSessionAgentControllerWaitFinalizesDrainedLedger 钉住 AC-P2-4e 在 API 宿主上的
-// 落点：账本非空且 obligation 全部终态 ⇒ 立即返回 finalize，不空等观测窗口。
-func TestSessionAgentControllerWaitFinalizesDrainedLedger(t *testing.T) {
+// API 与 CLI 一致：空终态批次不空等，但没有结果正文就不能证明结果消费。
+func TestSessionAgentControllerWaitInspectsEmptyTerminalLedger(t *testing.T) {
 	controller, batchID := newAPIWaitLedgerFixture(t, subagentbatch.BatchCompleted, "turn-parked")
 	ctx := toolctx.WithSessionID(context.Background(), apiWaitLedgerTestSession)
 
@@ -70,7 +74,9 @@ func TestSessionAgentControllerWaitFinalizesDrainedLedger(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.False(t, result.TimedOut, "an all-terminal ledger must not report a timeout")
-	require.Equal(t, toolbroker.ContinueParentWorkNextAction, result.NextAction)
+	require.Contains(t, result.NextAction, "inspect:")
+	require.Empty(t, result.MaterializedResultCohort())
+	require.Nil(t, result.MaterializedReceipt())
 	require.Len(t, result.Obligations, 1)
 	require.Equal(t, batchID, result.Obligations[0].ObligationID)
 	require.Equal(t, "batch", result.Obligations[0].SubjectKind)
@@ -190,7 +196,10 @@ func TestSessionAgentControllerWaitBudgetStopsActiveWindows(t *testing.T) {
 // 预读快照里仍是 running 的 obligation 在本等待段内完成时，段末复读必须把它记为
 // terminal_delta 的进展并清零预算，而不是记一次"无进展"。
 func TestSessionAgentControllerWaitCreditsProgressCompletedDuringWait(t *testing.T) {
-	controller, batchID := newAPIWaitLedgerFixture(t, subagentbatch.BatchRunning, "turn-parked")
+	controller, batchID := newAPIWaitLedgerFixture(t, subagentbatch.BatchRunning, "turn-parked",
+		subagentbatch.SubagentTaskRecord{TaskID: "result", Status: subagentbatch.TaskRunning})
+	require.NoError(t, controller.handler.getSubagentBatchStore().RecordTaskResult(context.Background(), batchID, "result", -1,
+		subagentbatch.TaskSucceeded, &subagentbatch.TaskResult{Success: true, Summary: "complete result"}))
 	cfg := runtimecfg.DefaultRuntimeConfig()
 	cfg.Agents.DefaultWaitTimeoutMs = 80
 	cfg.Agents.MinWaitTimeoutMs = 40
@@ -228,6 +237,7 @@ func TestSessionAgentControllerWaitCreditsProgressCompletedDuringWait(t *testing
 	require.Contains(t, result.TerminalDelta, batchID,
 		"terminal_delta must report the obligation that finished during this wait segment")
 	require.Equal(t, toolbroker.ContinueParentWorkNextAction, result.NextAction)
+	require.Equal(t, []string{batchID}, result.MaterializedResultCohort())
 	require.True(t, result.Obligations[0].Terminal)
 }
 

@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ func (h *Handler) deliverCriticalLifecycle(ctx context.Context, notification sup
 	if rootScopeID == "" {
 		rootScopeID = parentSessionID
 	}
+	var nudgeErr error
 	if batches := h.getSubagentBatchStore(); batches != nil {
 		resumeHost := supervision.TurnResumeHost{
 			Batches:       batches,
@@ -30,35 +32,33 @@ func (h *Handler) deliverCriticalLifecycle(ctx context.Context, notification sup
 			InjectResume:  h.turnResumeInjector(),
 			Runnable:      h.turnResumeRunnable(),
 		}
+		delivered := false
 		if strings.TrimSpace(req.TurnID) == "" {
-			delivered, err := supervision.NudgeParentParked(ctx, resumeHost, parentSessionID)
-			if err != nil {
-				return false, err
-			}
-			if delivered {
-				h.markCriticalNotificationDelivered(ctx, notification)
-				return true, nil
-			}
+			delivered, nudgeErr = supervision.NudgeParentParked(ctx, resumeHost, parentSessionID)
 		} else {
 			service := supervision.TurnResumeService{Host: resumeHost}
 			result, err := service.Nudge(ctx, parentSessionID, req.TurnID)
-			if err != nil {
-				return false, err
-			}
-			if result.Injected {
-				h.markCriticalNotificationDelivered(ctx, notification)
-				return true, nil
-			}
+			delivered, nudgeErr = result.Injected, err
+		}
+		// Acceptance wins over post-acceptance bookkeeping errors. Falling
+		// through here would submit a second prompt for an accepted nudge.
+		if delivered {
+			h.markCriticalNotificationDelivered(ctx, notification)
+			return true, nil
 		}
 	}
+	// A resolver/read failure is not an attention-delivery failure: a runnable
+	// parent can still accept the generic critical prompt.
 	if runnable := h.turnResumeRunnable(); runnable != nil && !runnable(ctx, rootScopeID, parentSessionID, "") {
-		return false, nil
+		return false, nudgeErr
 	}
 	if h.supervisionWake == nil || h.supervisionWake.Deliver == nil {
-		return false, nil
+		return false, nudgeErr
 	}
 	if err := h.supervisionWake.Deliver(ctx, parentSessionID, rootScopeID, nil, nil); err != nil {
-		return false, err
+		if _, accepted := supervision.AcceptedDelivery(err); !accepted {
+			return false, errors.Join(nudgeErr, err)
+		}
 	}
 	h.markCriticalNotificationDelivered(ctx, notification)
 	return true, nil

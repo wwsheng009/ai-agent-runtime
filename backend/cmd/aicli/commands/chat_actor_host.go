@@ -205,6 +205,9 @@ type localChatRuntimeHost struct {
 	// previous process (see recoverExhaustedTurnResumes).
 	turnRecoveryCutoffOnce sync.Once
 	turnRecoveryCutoff     time.Time
+	// turnResumeSweepOnce owns recovery independently of the optional registry.
+	// Admission and asyncWG.Add are fenced by subagentMu against Close.
+	turnResumeSweepOnce sync.Once
 	// supervisionNudges tracks coalesced asynchronous parent nudges. Protected
 	// by subagentMu so worker admission and asyncWG.Add cannot race Close.
 	supervisionNudges      map[localSupervisionNudgeKey]*localSupervisionNudge
@@ -1645,6 +1648,9 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	// /web/api/usage/* 与 /web/api/cache/* 读同一数据库（DB 单一数据源）。
 	ensureLocalUsageService(host)
 
+	// Start only after actor admission and event persistence are wired. Parent
+	// decision recovery must also run when no durable agent registry exists.
+	host.startLocalTurnResumeSweep()
 	return host, nil
 }
 

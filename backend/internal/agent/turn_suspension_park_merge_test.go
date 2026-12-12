@@ -145,6 +145,8 @@ func TestParkBackgroundTurnMergesSameEpisodeDispatches(t *testing.T) {
 		"a same-episode dispatch must not drop the earlier batch")
 	require.Equal(t, first.ParkedAt.UTC(), merged.ParkedAt.UTC(),
 		"the same park episode keeps its epoch: the settlement identity must stay stable")
+	require.Equal(t, first.AttentionGeneration+1, merged.AttentionGeneration,
+		"new work must rearm decision delivery for the new cohort")
 
 	// Idempotent re-park of the same batch must not duplicate entries.
 	loop.parkBackgroundTurn(ctx, b2, "sess-1")
@@ -152,6 +154,8 @@ func TestParkBackgroundTurnMergesSameEpisodeDispatches(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, merged.ObligationIDs, again.ObligationIDs)
+	require.Equal(t, merged.AttentionGeneration, again.AttentionGeneration,
+		"plain repark must preserve the decision dedup generation")
 }
 
 // TestParkBackgroundTurnStartsFreshEpochAfterSettle pins the epoch rule that

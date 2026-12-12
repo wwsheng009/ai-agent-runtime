@@ -9,6 +9,8 @@ import "strings"
 // 转成自己总线上的事件——supervision 不依赖任何事件总线实现，宿主可以选择只落
 // 审计、只更新 UI，或两者都做。
 const (
+	// ResumeTriggerAttention is a decision-only resume, never terminal evidence.
+	ResumeTriggerAttention = "attention"
 	// ResumeTriggerTerminal：终态类 wake（失败 / 超时 / 生命周期失败）——账本出现
 	// 终局 obligation，这是 §16.4 join 判据的主要来源。
 	ResumeTriggerTerminal = "terminal"

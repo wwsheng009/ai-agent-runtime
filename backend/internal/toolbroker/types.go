@@ -682,30 +682,34 @@ type AgentStatusResult struct {
 	// RunStatus is the supervision execution run status (running,
 	// waiting_approval, timed_out, orphaned, ...). More precise than the
 	// session-level Status for diagnosing stalled children.
-	RunStatus                string   `json:"run_status,omitempty"`
-	Attempt                  int      `json:"attempt,omitempty"`
-	MaxAttempts              int      `json:"max_attempts,omitempty"`
-	RunOwnerID               string   `json:"run_owner_id,omitempty"`
-	LastHeartbeatAt          string   `json:"last_heartbeat_at,omitempty"`
-	LastProgressAt           string   `json:"last_progress_at,omitempty"`
-	ProgressDeadlineAt       string   `json:"progress_deadline_at,omitempty"`
-	CancelDeadlineAt         string   `json:"cancel_deadline_at,omitempty"`
-	PendingApproval          bool     `json:"pending_approval,omitempty"`
-	PendingApprovalID        string   `json:"pending_approval_id,omitempty"`
-	PendingApprovalReason    string   `json:"pending_approval_reason,omitempty"`
-	PendingApprovalRiskLevel string   `json:"pending_approval_risk_level,omitempty"`
-	PendingQuestion          bool     `json:"pending_question,omitempty"`
-	MessageCount             int      `json:"message_count,omitempty"`
-	Output                   string   `json:"output,omitempty"`
-	Error                    string   `json:"error,omitempty"`
-	SessionState             string   `json:"session_state,omitempty"`
-	CurrentTurnID            string   `json:"current_turn_id,omitempty"`
-	PendingToolName          string   `json:"pending_tool_name,omitempty"`
-	PendingToolCallID        string   `json:"pending_tool_call_id,omitempty"`
-	LastMessageRole          string   `json:"last_message_role,omitempty"`
-	LastMessagePreview       string   `json:"last_message_preview,omitempty"`
-	ClosedCount              int      `json:"closed_count,omitempty"`
-	ClosedSessionIDs         []string `json:"closed_session_ids,omitempty"`
+	RunStatus                string `json:"run_status,omitempty"`
+	Attempt                  int    `json:"attempt,omitempty"`
+	MaxAttempts              int    `json:"max_attempts,omitempty"`
+	RunOwnerID               string `json:"run_owner_id,omitempty"`
+	LastHeartbeatAt          string `json:"last_heartbeat_at,omitempty"`
+	LastProgressAt           string `json:"last_progress_at,omitempty"`
+	ProgressDeadlineAt       string `json:"progress_deadline_at,omitempty"`
+	CancelDeadlineAt         string `json:"cancel_deadline_at,omitempty"`
+	PendingApproval          bool   `json:"pending_approval,omitempty"`
+	PendingApprovalID        string `json:"pending_approval_id,omitempty"`
+	PendingApprovalReason    string `json:"pending_approval_reason,omitempty"`
+	PendingApprovalRiskLevel string `json:"pending_approval_risk_level,omitempty"`
+	PendingQuestion          bool   `json:"pending_question,omitempty"`
+	PendingTool              bool   `json:"pending_tool,omitempty"`
+	MessageCount             int    `json:"message_count,omitempty"`
+	Output                   string `json:"output,omitempty"`
+	// unavailable with a completion-record body means the outcome was read,
+	// not that the child delivered a substantive task product.
+	ResultDisposition  string   `json:"result_disposition,omitempty"`
+	Error              string   `json:"error,omitempty"`
+	SessionState       string   `json:"session_state,omitempty"`
+	CurrentTurnID      string   `json:"current_turn_id,omitempty"`
+	PendingToolName    string   `json:"pending_tool_name,omitempty"`
+	PendingToolCallID  string   `json:"pending_tool_call_id,omitempty"`
+	LastMessageRole    string   `json:"last_message_role,omitempty"`
+	LastMessagePreview string   `json:"last_message_preview,omitempty"`
+	ClosedCount        int      `json:"closed_count,omitempty"`
+	ClosedSessionIDs   []string `json:"closed_session_ids,omitempty"`
 	// CloseTargets projects durable cancellation intent and current execution
 	// for every affected batch/task. ClosedSessionIDs only describes containers.
 	BatchID      string                   `json:"batch_id,omitempty"`
@@ -722,13 +726,16 @@ type AgentWaitResult struct {
 	receipt            *AgentWaitReceipt
 	Agent              *AgentStatusResult  `json:"agent,omitempty"`
 	Agents             []AgentStatusResult `json:"agents,omitempty"`
-	Event              *AgentEventItem     `json:"event,omitempty"`
-	Events             []AgentEventItem    `json:"events,omitempty"`
-	MatchedID          string              `json:"matched_id,omitempty"`
-	MatchedSessionID   string              `json:"matched_session_id,omitempty"`
-	LatestSeq          int64               `json:"latest_seq,omitempty"`
-	TimedOut           bool                `json:"timed_out,omitempty"`
-	WaitTimeoutMs      int                 `json:"wait_timeout_ms,omitempty"`
+	// JobResults carries required background-job results in their own vocabulary,
+	// never disguised as agent sessions. Full bodies participate in the receipt.
+	JobResults       []AgentWaitJobResult `json:"job_results,omitempty"`
+	Event            *AgentEventItem      `json:"event,omitempty"`
+	Events           []AgentEventItem     `json:"events,omitempty"`
+	MatchedID        string               `json:"matched_id,omitempty"`
+	MatchedSessionID string               `json:"matched_session_id,omitempty"`
+	LatestSeq        int64                `json:"latest_seq,omitempty"`
+	TimedOut         bool                 `json:"timed_out,omitempty"`
+	WaitTimeoutMs    int                  `json:"wait_timeout_ms,omitempty"`
 	// WaitTimeoutRequestedMs / WaitTimeoutClamped echo how the requested
 	// observation window was normalized against agents.minWaitTimeoutMs /
 	// agents.maxWaitTimeoutMs so a clamped wait is never silent.
@@ -755,9 +762,9 @@ type AgentWaitResult struct {
 	// the obligations that gate its turn instead of a caller-supplied summary.
 	// TerminalCount counts the rows that are already terminal; TerminalDelta
 	// lists the obligation ids that reached terminal during this wait segment.
-	// PendingCount keeps its session-view meaning (ready/pending agent
-	// sessions) — the ledger's pending rows are the non-terminal entries of
-	// Obligations.
+	// PendingCount counts unavailable/live result rows (sessions or required
+	// jobs). A terminal ledger can still have pending result materialization.
+	// The ledger's pending executions are the non-terminal Obligations.
 	Obligations   []AgentWaitObligation `json:"obligations,omitempty"`
 	TerminalCount int                   `json:"terminal_count,omitempty"`
 	TerminalDelta []string              `json:"terminal_delta,omitempty"`

@@ -1522,6 +1522,7 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	// The registry close is only a lifecycle projection; the mailbox above is
 	// deliberately written first so a retry can always find the child result.
 	completionIdentity := localAgentCompletionIdentity(childSession, event)
+	completionIdentity.CompletionRef = completionMessage.ID
 	if projectErr := r.projectLocalAgentCompletion(ctx, parentSessionID, childSessionID, localAgentCompletionStatus(event), eventType, completionIdentity); projectErr != nil {
 		logpkg.Warnf("local child completion supervision projection will be retried: parent=%s child=%s: %v", parentSessionID, childSessionID, projectErr)
 		return false
@@ -3455,12 +3456,13 @@ func (r *localActorRegistry) ResolveApproval(ctx context.Context, args toolbroke
 // terminal_delta。mailbox-only 与状态快照两条分支共用这一外壳，返回契约一致。
 func (r *localActorRegistry) Wait(ctx context.Context, args toolbroker.WaitAgentArgs) (*toolbroker.AgentWaitResult, error) {
 	return (toolbroker.AgentWaitFlow{
-		Budget:       &r.localWaitBudget,
-		BudgetLimit:  r.localAgentsConfig().MaxConsecutiveWaitWithoutProgress,
-		Ledger:       r.localWaitLedger,
-		TargetLedger: r.localWaitTargetObligations,
-		Wait:         r.waitForLocalAgentObserved,
-		TerminalRead: r.localTerminalWaitResults,
+		Budget:          &r.localWaitBudget,
+		BudgetLimit:     r.localAgentsConfig().MaxConsecutiveWaitWithoutProgress,
+		Ledger:          r.localWaitLedger,
+		TargetLedger:    r.localWaitTargetObligations,
+		Wait:            r.waitForLocalAgentObserved,
+		TerminalRead:    r.localTerminalWaitResults,
+		TerminalJobRead: r.localTerminalWaitJob,
 	}).Run(ctx, args)
 }
 
@@ -4838,6 +4840,10 @@ func (r *localActorRegistry) Resume(ctx context.Context, sessionID string) (*too
 }
 
 func (r *localActorRegistry) agentSnapshot(ctx context.Context, sessionID string) (*toolbroker.AgentStatusResult, error) {
+	return r.agentSnapshotWithTerminalRead(ctx, sessionID, false)
+}
+
+func (r *localActorRegistry) agentSnapshotWithTerminalRead(ctx context.Context, sessionID string, terminalRead bool) (*toolbroker.AgentStatusResult, error) {
 	result := &toolbroker.AgentStatusResult{
 		ID:          sessionID,
 		SessionID:   sessionID,
@@ -4882,6 +4888,9 @@ func (r *localActorRegistry) agentSnapshot(ctx context.Context, sessionID string
 		}
 		messages := session.GetMessages()
 		for i := len(messages) - 1; i >= 0; i-- {
+			if terminalRead && messages[i].Role == "user" {
+				break
+			}
 			if result.LastMessageRole == "" {
 				result.LastMessageRole = strings.TrimSpace(messages[i].Role)
 				result.LastMessagePreview = truncateLocalAgentStatusPreview(messages[i].Content)
@@ -4904,7 +4913,13 @@ func (r *localActorRegistry) agentSnapshot(ctx context.Context, sessionID string
 		}
 	}
 	if !hasActorState && r.Host.RuntimeStore != nil {
-		state, err := runtimechat.LoadRuntimeStateForInspection(ctx, r.Host.RuntimeStore, sessionID)
+		var state *runtimechat.RuntimeState
+		var err error
+		if terminalRead {
+			state, err = r.Host.RuntimeStore.LoadState(ctx, sessionID)
+		} else {
+			state, err = runtimechat.LoadRuntimeStateForInspection(ctx, r.Host.RuntimeStore, sessionID)
+		}
 		if err != nil {
 			return nil, err
 		}

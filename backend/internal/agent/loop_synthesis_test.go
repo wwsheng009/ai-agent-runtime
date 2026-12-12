@@ -37,6 +37,7 @@ func TestObserveChildWaitResultsRecordsDeliveryWithoutFinalization(t *testing.T)
 		Agents: []toolbroker.AgentStatusResult{{
 			ID:                "child-a",
 			SessionID:         "sess-a",
+			Exists:            true,
 			CurrentTaskID:     "A",
 			CurrentTaskStatus: "succeeded",
 			Output:            "child result",

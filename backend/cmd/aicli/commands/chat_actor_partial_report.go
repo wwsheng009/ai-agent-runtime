@@ -105,13 +105,34 @@ func sessionLeaseHeldByThisProcessStore(ctx context.Context, store runtimechat.R
 
 // injectTurnResume delivers the Nudge decision directly, without a durable wake
 // row. Settlement injections carry Terminal=true; partial injections carry the
-// bounded delta and never close the results-consumption gate.
+// bounded delta and attention injections request a decision, never closing the
+// results-consumption gate.
 func (h *localChatRuntimeHost) injectTurnResume(ctx context.Context, delivery supervision.ResumeDelivery) error {
 	if h == nil || h.supervisionWake == nil || h.supervisionWake.DeliverResume == nil || delivery.Record == nil {
 		return nil
 	}
 	resume := h.buildTurnResumeContext(ctx, delivery)
-	return h.supervisionWake.DeliverResume(ctx, delivery.Record.SessionID, rootScopeIDFor(delivery.Record), nil, nil, resume)
+	err := h.supervisionWake.DeliverResume(ctx, delivery.Record.SessionID, rootScopeIDFor(delivery.Record), nil, nil, resume)
+	if _, accepted := supervision.AcceptedDelivery(err); err != nil && !accepted {
+		return err
+	}
+	if !delivery.Partial {
+		trigger := supervision.ResumeTriggerTerminal
+		if delivery.Attention != "" {
+			trigger = supervision.ResumeTriggerAttention
+		}
+		h.publishLocalTurnResumed(supervision.ResumeAnnouncement{
+			TurnID:          delivery.Record.TurnID,
+			EpisodeID:       delivery.Record.EpisodeID,
+			ParentSessionID: delivery.Record.SessionID,
+			RootScopeID:     rootScopeIDFor(delivery.Record),
+			Trigger:         trigger,
+			Terminal:        resume.Terminal,
+			PendingCount:    resume.PendingCount,
+			Status:          resume.Status,
+		})
+	}
+	return err
 }
 
 // deliverPartialReport turns one bounded terminal delta into a progress-only
@@ -135,7 +156,6 @@ func (h *localChatRuntimeHost) deliverPartialReport(ctx context.Context, report 
 }
 
 func (h *localChatRuntimeHost) buildTurnResumeContext(ctx context.Context, delivery supervision.ResumeDelivery) *supervision.ResumeContext {
-	record := delivery.Record
 	// The payload must describe the exact segment this settle decision was made
 	// on. Building it from the session-wide ledger (or leaving it empty when no
 	// ResumeBuilder is wired) drops the obligation rows, which leaves
@@ -147,7 +167,7 @@ func (h *localChatRuntimeHost) buildTurnResumeContext(ctx context.Context, deliv
 	if h != nil {
 		store = h.SubagentBatches
 	}
-	return supervision.NewTurnResumeContext(ctx, store, record, delivery.Views, delivery.Verdict, delivery.Partial, delivery.Delta)
+	return supervision.NewTurnResumeDeliveryContext(ctx, store, delivery)
 }
 
 func rootScopeIDFor(record *subagentbatch.TurnSuspension) string {
