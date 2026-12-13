@@ -1382,6 +1382,18 @@ var codexBuiltinToolEventPrefixes = []string{
 	"response.tool_search_call",
 }
 
+// codexAudioLifecycleEvents are output-audio completion markers. They carry no
+// executable tool call, and some OpenAI-compatible gateways emit them at the
+// end of text-only streams. Treating these markers as unsupported built-in
+// tool events makes otherwise complete responses fail deterministically.
+// Actual audio content events (response.audio.delta and
+// response.audio_transcript.delta) remain covered by the prefixes above.
+var codexAudioLifecycleEvents = map[string]struct{}{
+	"response.audio.done":            {},
+	"response.audio.transcript.done": {},
+	"response.audio_transcript.done": {},
+}
+
 // codexBuiltinToolItemTypes are official Responses output item types for
 // built-in tools that this adapter does not execute. image_generation_call is
 // excluded: it has dedicated handling in this adapter.
@@ -1415,6 +1427,9 @@ var codexBuiltinToolItemTypes = map[string]struct{}{
 
 func isCodexBuiltinToolEventType(eventType string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(eventType))
+	if _, ok := codexAudioLifecycleEvents[normalized]; ok {
+		return false
+	}
 	for _, prefix := range codexBuiltinToolEventPrefixes {
 		if strings.HasPrefix(normalized, prefix) {
 			return true

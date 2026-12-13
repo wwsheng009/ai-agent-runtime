@@ -36,6 +36,17 @@ func TestClassifyRetryableLLMError_TreatsUnclassifiedHTTP429AsRetryable(t *testi
 	assert.Equal(t, "rate_limit", decision.Reason)
 }
 
+func TestClassifyRetryableLLMError_UnsupportedBuiltinToolIsTerminal(t *testing.T) {
+	err := retryPolicyTestError{
+		message: "codex unsupported built-in tool (code=unsupported_builtin_tool): upstream returned built-in tool events/items that this adapter does not execute: response.audio.delta",
+		code:    "unsupported_builtin_tool",
+	}
+	decision := classifyRetryableLLMError(err)
+	assert.False(t, decision.Retryable)
+	assert.Equal(t, "unsupported_builtin_tool", decision.Reason)
+	assert.Equal(t, "Do not retry unchanged; switch model/provider or disable the upstream built-in tool.", llmFailureNextAction(ClassifyFailureCode(err), decision))
+}
+
 func TestClassifyFailureCodeUsesVendorNeutralTaxonomy(t *testing.T) {
 	assert.Equal(t, "STREAM_INTERRUPTED", ClassifyFailureCode(fmt.Errorf("stream_interrupted: connection closed")))
 	assert.Equal(t, "UPSTREAM_UNAVAILABLE", ClassifyFailureCode(newProviderHTTPError(503, "temporarily unavailable", nil)))

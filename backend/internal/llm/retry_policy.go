@@ -1131,6 +1131,8 @@ func llmFailureNextAction(code string, decision retryDecision) string {
 		return "Retry with bounded backoff using the provider retry hint, or switch providers."
 	case "CONTENT_FILTERED":
 		return "Do not retry unchanged; revise the request only when policy-compliant output is possible."
+	case "unsupported_builtin_tool":
+		return "Do not retry unchanged; switch model/provider or disable the upstream built-in tool."
 	case "UPSTREAM_INVALID_RESPONSE":
 		if decision.Reason == "truncated_tool_call" {
 			return "Retry with bounded backoff; never execute the incomplete tool call, and split oversized writes into smaller chunks."
@@ -1196,6 +1198,12 @@ func classifyRetryableLLMErrorWithRules(err error, rules []RetryRule) retryDecis
 	switch strings.ToLower(strings.TrimSpace(extractRetryErrorCode(err))) {
 	case "content_filter", "safety", "safety_filter":
 		return retryDecision{Retryable: false, Reason: "content_filter"}
+	case "unsupported_builtin_tool":
+		// The request advertised no executable built-in tool, so replaying the
+		// same input cannot repair this capability mismatch. Surface it
+		// immediately so the caller can switch model/provider or disable the
+		// upstream tool instead of burning the retry budget.
+		return retryDecision{Retryable: false, Reason: "unsupported_builtin_tool"}
 	case "insufficient_system_resource":
 		return retryDecision{
 			Retryable: true,

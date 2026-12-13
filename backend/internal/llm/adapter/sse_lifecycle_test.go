@@ -462,6 +462,73 @@ func TestCodexHandleResponse_RejectsBuiltinToolItemNonStream(t *testing.T) {
 	}
 }
 
+func TestCodexHandleResponse_ToleratesAudioLifecycleCompletionEvents(t *testing.T) {
+	for _, eventType := range []string{
+		"response.audio.done",
+		"response.audio.transcript.done",
+		"response.audio_transcript.done",
+	} {
+		t.Run(eventType, func(t *testing.T) {
+			msg, err := (&CodexAdapter{}).HandleResponse(true, strings.NewReader(strings.Join([]string{
+				"event: " + eventType,
+				`data: {"type":"` + eventType + `","output_index":0,"content_index":0}`,
+				"",
+				"event: response.completed",
+				`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"complete"}]}]}}`,
+				"",
+			}, "\n")), StreamCallbacks{})
+			if err != nil {
+				t.Fatalf("audio lifecycle completion marker must be non-fatal: %v", err)
+			}
+			if msg["content"] != "complete" {
+				t.Fatalf("completed response content lost: %#v", msg["content"])
+			}
+			metadata, _ := msg["metadata"].(map[string]interface{})
+			if _, exists := metadata["sse_builtin_tool_events"]; exists {
+				t.Fatalf("audio lifecycle marker was misclassified as built-in tool: %#v", metadata)
+			}
+			unknown, _ := metadata["sse_unknown_events"].(map[string]interface{})
+			if unknown[eventType] != 1 {
+				t.Fatalf("audio lifecycle marker diagnostics missing: %#v", metadata)
+			}
+		})
+	}
+}
+
+func TestCodexHandleResponse_StillRejectsAudioContentEvents(t *testing.T) {
+	_, err := (&CodexAdapter{}).HandleResponse(true, strings.NewReader(strings.Join([]string{
+		"event: response.audio.delta",
+		`data: {"type":"response.audio.delta","output_index":0,"content_index":0,"delta":"AAAA"}`,
+		"",
+		"event: response.completed",
+		`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}`,
+		"",
+	}, "\n")), StreamCallbacks{})
+	if err == nil {
+		t.Fatalf("audio content events should stay rejected, got nil error")
+	}
+	if !strings.Contains(err.Error(), "unsupported_builtin_tool") || !strings.Contains(err.Error(), "response.audio.delta") {
+		t.Fatalf("expected unsupported_builtin_tool naming response.audio.delta, got: %v", err)
+	}
+}
+
+func TestCodexHandleResponse_AudioDoneAtEOFKeepsStreamedText(t *testing.T) {
+	msg, err := (&CodexAdapter{}).HandleResponse(true, strings.NewReader(strings.Join([]string{
+		"event: response.output_text.delta",
+		`data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"streamed answer"}`,
+		"",
+		"event: response.audio.done",
+		`data: {"type":"response.audio.done","output_index":0,"content_index":0}`,
+		"",
+	}, "\n")), StreamCallbacks{})
+	if err != nil {
+		t.Fatalf("audio done marker at EOF must not discard streamed text: %v", err)
+	}
+	if msg["content"] != "streamed answer" {
+		t.Fatalf("streamed content lost after audio done marker: %#v", msg["content"])
+	}
+}
+
 func TestCodexHandleResponse_StillRecordsTrulyUnknownEvents(t *testing.T) {
 	msg, err := (&CodexAdapter{}).HandleResponse(true, strings.NewReader(strings.Join([]string{
 		"event: response.future_progress",
