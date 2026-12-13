@@ -62,13 +62,19 @@ func HigherPrioritySchedulerOnline(paths mesh.Paths, myKind, myNodeID string) (b
 		// 已是最高优先级（daemon / 未知角色）：无让位对象。
 		return false, ""
 	}
-	view := mesh.BuildView(paths, mesh.ViewOptions{})
-	for i := range view.Nodes {
-		node := &view.Nodes[i]
-		if node.NodeID == myNodeID || node.State != mesh.NodeStateLive {
+	// Liveness-only scan: BuildView would also resolve every session binding,
+	// group workspaces, sort and count. The standby probe runs on a timer and
+	// only needs the node records, so keep it off that much larger path.
+	now := mesh.NowUTC()
+	for _, file := range mesh.ListNodeFiles(paths) {
+		if file.Record == nil || file.Err != nil {
 			continue
 		}
-		if _, hasScheduler := schedulerDeclaredSchema(node.Record); !hasScheduler {
+		node := file.Record
+		if node.NodeID == myNodeID || !mesh.NodeFileLive(file, now, mesh.DefaultHeartbeatTTL) {
+			continue
+		}
+		if _, hasScheduler := schedulerDeclaredSchema(node); !hasScheduler {
 			continue
 		}
 		rank := SchedulerKindPriority(node.Kind)
@@ -91,10 +97,13 @@ func creatorAffinityOnline(paths mesh.Paths, myNodeID string, sessionIDs []strin
 	if !paths.Enabled() || len(sessionIDs) == 0 {
 		return false, ""
 	}
-	view := mesh.BuildView(paths, mesh.ViewOptions{})
-	for i := range view.Nodes {
-		node := &view.Nodes[i]
-		if node.NodeID == myNodeID || node.State != mesh.NodeStateLive {
+	now := mesh.NowUTC()
+	for _, file := range mesh.ListNodeFiles(paths) {
+		if file.Record == nil || file.Err != nil {
+			continue
+		}
+		node := file.Record
+		if node.NodeID == myNodeID || !mesh.NodeFileLive(file, now, mesh.DefaultHeartbeatTTL) {
 			continue
 		}
 		if node.Session == nil || strings.TrimSpace(node.Session.ID) == "" {

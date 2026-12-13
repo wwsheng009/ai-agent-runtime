@@ -63,11 +63,19 @@ type Store interface {
 	CloseTeamEdge(ctx context.Context, edgeID string, at time.Time) error
 }
 
+// NotificationPrunePolicy bounds one lifecycle-notification retention pass.
+type NotificationPrunePolicy struct {
+	// Before is the age cutoff applied to updated_at.
+	Before time.Time
+	// Limit bounds the rows removed in one pass. Zero takes the store default;
+	// values above the hard cap are clamped.
+	Limit int
+}
+
 // NotificationPruner is the optional lifecycle-notification retention
-// capability. It must only remove age-expired, resolved rows that are already
-// superseded by a newer completion-family row for the same child session, so
-// the latest terminal/running evidence remains available to obligation
-// resolvers.
+// capability. It removes age-expired, non-actionable projections while keeping
+// every unresolved critical row and the latest completion-family row per child
+// session (the obligation resolver's durable authority).
 type NotificationPruner interface {
-	PruneNotifications(ctx context.Context, before time.Time) (int64, error)
+	PruneNotifications(ctx context.Context, policy NotificationPrunePolicy) (int64, error)
 }

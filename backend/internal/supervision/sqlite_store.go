@@ -308,8 +308,10 @@ func (s *SQLiteSupervisionStore) UpsertNotification(ctx context.Context, n Notif
 	var existingEventSeq int64
 	var existingDecisionState string
 	var existingResolutionState string
+	var existingNotifiedAt sql.NullString
+	var existingNotifiedSeq int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT notification_id, version, event_seq, decision_state, resolution_state
+		SELECT notification_id, version, event_seq, decision_state, resolution_state, notified_at, notified_seq
 		FROM supervision_lifecycle_notifications
 		WHERE root_scope_id = ? AND subject_kind = ? AND subject_id = ? AND subject_version = ? AND event_type = ?
 	`, n.RootScopeID, string(n.SubjectKind), n.SubjectID, n.SubjectVersion, n.EventType).Scan(
@@ -318,12 +320,16 @@ func (s *SQLiteSupervisionStore) UpsertNotification(ctx context.Context, n Notif
 		&existingEventSeq,
 		&existingDecisionState,
 		&existingResolutionState,
+		&existingNotifiedAt,
+		&existingNotifiedSeq,
 	)
 	switch {
 	case err == nil:
 		// Refresh existing row, keeping original id and created_at.
 		n.NotificationID = existingID
 		n.Version = existingVersion + 1
+		n.NotifiedAt = parseNullableSupervisionTime(existingNotifiedAt)
+		n.NotifiedSeq = existingNotifiedSeq
 		n.CreatedAt = parseExistingCreatedAt(ctx, tx, existingID, n.CreatedAt)
 		n.UpdatedAt = now
 		// EventSeq is a root-scope cursor, not ordinary refreshable payload.
@@ -565,19 +571,24 @@ WHERE notification_id = ? AND notified_seq < ?`,
 	affected, err := result.RowsAffected()
 	return affected > 0, err
 }
+// notificationSelectColumns is the single column projection for notification
+// reads. Keep GetNotification and ListNotifications on the same list so a new
+// durable field cannot be scanned by one path and missed by the other.
+const notificationSelectColumns = `notification_id, root_scope_id, target_parent_session_id, target_parent_team_id,
+	subject_kind, subject_id, subject_version, event_seq, event_type, severity,
+	supervision_state, reason, diagnostic_ref, recommended_action, allowed_actions_json,
+	auto_action_id, delivery_state, decision_state, resolution_state, defer_until,
+	delivered_at, seen_at, acknowledged_at, resolved_at, notified_at, notified_seq,
+	created_at, updated_at, version`
+
 func (s *SQLiteSupervisionStore) GetNotification(ctx context.Context, notificationID string) (*Notification, error) {
 	db, err := s.dbOrErr()
 	if err != nil {
 		return nil, err
 	}
-	row := db.QueryRowContext(ctx, `
-		SELECT notification_id, root_scope_id, target_parent_session_id, target_parent_team_id,
-			subject_kind, subject_id, subject_version, event_seq, event_type, severity,
-			supervision_state, reason, diagnostic_ref, recommended_action, allowed_actions_json,
-			auto_action_id, delivery_state, decision_state, resolution_state, defer_until,
-			delivered_at, seen_at, acknowledged_at, resolved_at, created_at, updated_at, version
-		FROM supervision_lifecycle_notifications WHERE notification_id = ?
-	`, notificationID)
+	row := db.QueryRowContext(ctx,
+		"SELECT "+notificationSelectColumns+" FROM supervision_lifecycle_notifications WHERE notification_id = ?",
+		notificationID)
 	record, err := scanNotification(row)
 	if err != nil {
 		// The Store contract keeps "no such notification" in the caller
@@ -646,11 +657,26 @@ func (s *SQLiteSupervisionStore) ListNotifications(ctx context.Context, filter N
 		clauses = append(clauses, "resolution_state = ?")
 		args = append(args, string(ResolutionUnresolved))
 	}
+	if len(filter.EventTypes) > 0 {
+		placeholders := make([]string, 0, len(filter.EventTypes))
+		for _, eventType := range filter.EventTypes {
+			if v := strings.TrimSpace(eventType); v != "" {
+				placeholders = append(placeholders, "?")
+				args = append(args, v)
+			}
+		}
+		if len(placeholders) > 0 {
+			clauses = append(clauses, "event_type IN ("+strings.Join(placeholders, ", ")+")")
+		}
+	}
 	order := " ORDER BY event_seq ASC, created_at ASC"
+	if filter.NewestFirst {
+		order = " ORDER BY event_seq DESC, created_at DESC"
+	}
 	if filter.Limit > 0 {
 		order += " LIMIT " + fmt.Sprintf("%d", filter.Limit)
 	}
-	query := "SELECT notification_id, root_scope_id, target_parent_session_id, target_parent_team_id, subject_kind, subject_id, subject_version, event_seq, event_type, severity, supervision_state, reason, diagnostic_ref, recommended_action, allowed_actions_json, auto_action_id, delivery_state, decision_state, resolution_state, defer_until, delivered_at, seen_at, acknowledged_at, resolved_at, created_at, updated_at, version FROM supervision_lifecycle_notifications WHERE " + strings.Join(clauses, " AND ") + order
+	query := "SELECT " + notificationSelectColumns + " FROM supervision_lifecycle_notifications WHERE " + strings.Join(clauses, " AND ") + order
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list notifications: %w", err)
@@ -777,14 +803,15 @@ type notificationScanner interface {
 func scanNotification(scanner notificationScanner) (Notification, error) {
 	var n Notification
 	var allowedJSON, targetParentSession, targetParentTeam sql.NullString
-	var deferUntil, deliveredAt, seenAt, ackedAt, resolvedAt sql.NullString
+	var deferUntil, deliveredAt, seenAt, ackedAt, resolvedAt, notifiedAt sql.NullString
 	var createdAt, updatedAt sql.NullString
 	err := scanner.Scan(
 		&n.NotificationID, &n.RootScopeID, &targetParentSession, &targetParentTeam,
 		&n.SubjectKind, &n.SubjectID, &n.SubjectVersion, &n.EventSeq, &n.EventType, &n.Severity,
 		&n.SupervisionState, &n.Reason, &n.DiagnosticRef, &n.RecommendedAction, &allowedJSON,
 		&n.AutoActionID, &n.DeliveryState, &n.DecisionState, &n.ResolutionState, &deferUntil,
-		&deliveredAt, &seenAt, &ackedAt, &resolvedAt, &createdAt, &updatedAt, &n.Version,
+		&deliveredAt, &seenAt, &ackedAt, &resolvedAt, &notifiedAt, &n.NotifiedSeq,
+		&createdAt, &updatedAt, &n.Version,
 	)
 	if err != nil {
 		return n, err
@@ -795,6 +822,7 @@ func scanNotification(scanner notificationScanner) (Notification, error) {
 	n.DeferUntil = parseNullableSupervisionTime(deferUntil)
 	n.DeliveredAt = parseNullableSupervisionTime(deliveredAt)
 	n.SeenAt = parseNullableSupervisionTime(seenAt)
+	n.NotifiedAt = parseNullableSupervisionTime(notifiedAt)
 	n.AcknowledgedAt = parseNullableSupervisionTime(ackedAt)
 	n.ResolvedAt = parseNullableSupervisionTime(resolvedAt)
 	n.CreatedAt = parseSupervisionTime(createdAt)
@@ -1041,32 +1069,58 @@ type wakeDeliveryExecutor interface {
 	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
 }
 
-// PruneNotifications removes old resolved child-session completion-family rows
-// that have already been superseded by a newer running/terminal row for the
-// same child session. It deliberately keeps:
-//   - the latest completion-family row per child (obligation resolver authority);
-//   - every unresolved row (audit / operator action evidence);
-//   - all non-agent-session notifications (team/job/agent-run retention is
-//     governed by their own planes).
-func (s *SQLiteSupervisionStore) PruneNotifications(ctx context.Context, before time.Time) (int64, error) {
+// PruneNotifications removes one bounded batch of retention-expired lifecycle
+// projections. The design contract is explicit: an unresolved critical item is
+// never physically deleted (it must be archived or escalated first), while
+// resolved critical rows and every non-critical row become eligible after the
+// retention window. The latest completion-family row per child session is the
+// obligation resolver's durable authority and is always retained.
+//
+// Long-lived stores accumulate one warning notification per background job, so
+// this pass must also cover non-agent-session rows; otherwise the notification
+// table grows without bound and every subject lookup degrades to a full scan.
+func (s *SQLiteSupervisionStore) PruneNotifications(ctx context.Context, policy NotificationPrunePolicy) (int64, error) {
 	db, err := s.dbOrErr()
 	if err != nil {
 		return 0, err
 	}
+	before := policy.Before
+	if before.IsZero() {
+		before = time.Now().UTC().Add(-DefaultNotificationRetention)
+	}
+	limit := policy.Limit
+	if limit <= 0 {
+		limit = DefaultNotificationPruneLimit
+	}
+	if limit > MaxNotificationPruneLimit {
+		limit = MaxNotificationPruneLimit
+	}
 	result, err := db.ExecContext(ctx, `
+WITH eligible AS (
+	SELECT n.rowid AS rowid
+	FROM supervision_lifecycle_notifications n
+	WHERE n.updated_at < ?
+	  AND (n.severity != ? OR n.resolution_state != ?)
+	  AND NOT (
+		n.subject_kind = ?
+		AND n.event_type IN ('agent_running', 'agent_completed', 'agent_failed', 'agent_interrupted')
+		AND NOT EXISTS (
+			SELECT 1 FROM supervision_lifecycle_notifications newer
+			WHERE newer.root_scope_id = n.root_scope_id
+			  AND newer.subject_kind = n.subject_kind
+			  AND newer.subject_id = n.subject_id
+			  AND newer.event_type IN ('agent_running', 'agent_completed', 'agent_failed', 'agent_interrupted')
+			  AND newer.event_seq > n.event_seq
+		)
+	  )
+	ORDER BY n.updated_at ASC
+	LIMIT ?
+)
 DELETE FROM supervision_lifecycle_notifications
-WHERE subject_kind = 'agent_session'
-  AND event_type IN ('agent_running', 'agent_completed', 'agent_failed', 'agent_interrupted')
-  AND resolution_state != 'unresolved'
-  AND updated_at < ?
-  AND EXISTS (
-    SELECT 1 FROM supervision_lifecycle_notifications newer
-    WHERE newer.root_scope_id = supervision_lifecycle_notifications.root_scope_id
-      AND newer.subject_kind = 'agent_session'
-      AND newer.subject_id = supervision_lifecycle_notifications.subject_id
-      AND newer.event_type IN ('agent_running', 'agent_completed', 'agent_failed', 'agent_interrupted')
-      AND newer.event_seq > supervision_lifecycle_notifications.event_seq
-  )`, formatSupervisionTime(before))
+WHERE rowid IN (SELECT rowid FROM eligible)`,
+		formatSupervisionTime(before),
+		string(SeverityCritical), string(ResolutionUnresolved),
+		string(SubjectAgentSession), limit)
 	if err != nil {
 		return 0, fmt.Errorf("prune lifecycle notifications: %w", err)
 	}
@@ -1663,6 +1717,22 @@ func (s *SQLiteSupervisionStore) init(ctx context.Context) error {
 				DROP TABLE IF EXISTS supervision_wake_pending;
 				DROP TABLE IF EXISTS supervision_wake_claims;
 				DROP TABLE IF EXISTS supervision_wake_delivered;
+			`,
+		},
+		{
+			// The obligation resolver filters by (subject_kind, subject_id)
+			// and orders by event_seq. Long-lived stores accumulate hundreds
+			// of thousands of job/run notifications, so without this index
+			// every parked-turn nudge degenerates into a full-table scan plus
+			// a temp B-tree sort. The retention index keeps the bounded GC
+			// pass from scanning the whole table on every interval.
+			Version: 16,
+			Name:    "notification_subject_lookup_and_retention_index",
+			UpSQL: `
+				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_subject
+					ON supervision_lifecycle_notifications(subject_kind, subject_id, event_seq, created_at);
+				CREATE INDEX IF NOT EXISTS idx_supervision_notifications_retention
+					ON supervision_lifecycle_notifications(updated_at);
 			`,
 		},
 	}

@@ -57,24 +57,34 @@ func (r localAgentSessionObligationResolver) AgentSessionExecution(ctx context.C
 			SubjectKind:     supervision.SubjectAgentSession,
 			SubjectID:       sessionID,
 			IncludeResolved: true,
+			EventTypes:      agentSessionCompletionLifecycleEventTypes,
+			NewestFirst:     true,
+			Limit:           1,
 		})
 		if err != nil {
 			return subagentbatch.ExecutionRecord{}, false, err
 		}
-		if len(rows) > 0 {
-			var latest *supervision.Notification
-			for index := range rows {
-				row := &rows[index]
-				if !agentSessionCompletionLifecycleEvent(row.EventType) {
-					continue
-				}
-				if latest == nil || row.EventSeq > latest.EventSeq {
-					latest = row
-				}
+		if len(rows) == 0 {
+			// Preserve the historical "the notification plane knows this
+			// subject" signal even when only a non-completion lifecycle row
+			// exists. Without the existence probe an idle/stalled-only child
+			// would fall through to the registry and lose that distinction.
+			// The subject index makes this second probe cheap.
+			existing, err := r.store.ListNotifications(ctx, supervision.NotificationFilter{
+				SubjectKind:     supervision.SubjectAgentSession,
+				SubjectID:       sessionID,
+				IncludeResolved: true,
+				NewestFirst:     true,
+				Limit:           1,
+			})
+			if err != nil {
+				return subagentbatch.ExecutionRecord{}, false, err
 			}
-			if latest == nil {
+			if len(existing) > 0 {
 				return executionRecord, true, nil
 			}
+		} else {
+			latest := rows[0]
 			executionRecord.LastProgressAt = latest.CreatedAt
 			executionRecord.Version = latest.EventSeq
 			executionRecord.ResultRef = latest.DiagnosticRef
@@ -122,16 +132,13 @@ func (r localAgentSessionObligationResolver) AgentSessionExecution(ctx context.C
 	return subagentbatch.ExecutionRecord{}, false, nil
 }
 
-// agentSessionCompletionLifecycleEvent limits the latest-row authority to the
-// completion/run markers this resolver owns. A later unrelated lifecycle row
-// (for example a stale stall advisory) must not keep a completed child pending.
-func agentSessionCompletionLifecycleEvent(eventType string) bool {
-	switch strings.TrimSpace(eventType) {
-	case "agent_running", "agent_completed", "agent_failed", "agent_interrupted":
-		return true
-	default:
-		return false
-	}
+// agentSessionCompletionLifecycleEventTypes limits the latest-row authority to
+// the completion/run markers this resolver owns. A later unrelated lifecycle
+// row (for example a stale stall advisory) must not keep a completed child
+// pending. The same set is pushed into SQL so the store only returns the
+// bounded latest row instead of materializing every notification.
+var agentSessionCompletionLifecycleEventTypes = []string{
+	"agent_running", "agent_completed", "agent_failed", "agent_interrupted",
 }
 
 // agentSessionObligationResolver returns the durable child-session reader for

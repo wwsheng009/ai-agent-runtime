@@ -98,6 +98,14 @@ type ExecutionSupervisorConfig struct {
 	// ledger without bound.
 	ExecutionRunRetention  time.Duration
 	ExecutionRunPruneLimit int
+	// NotificationRetention / NotificationPruneLimit bound the lifecycle
+	// notification retention pass. Zero takes the shared operator defaults
+	// (30 days, 2000 rows) so an unwired host still drains warning backlogs.
+	NotificationRetention  time.Duration
+	NotificationPruneLimit int
+	// QueuedRunStaleAfter is the age after which a queued-but-never-started run
+	// is judged stale. Zero takes the shared default (24h).
+	QueuedRunStaleAfter time.Duration
 }
 
 // DefaultExecutionSupervisorConfig returns the documented defaults (doc 10):
@@ -128,6 +136,9 @@ func DefaultExecutionSupervisorConfig() ExecutionSupervisorConfig {
 		MaxExtensionTotal:         suspension.MaxExtensionTotal,
 		ExecutionRunRetention:     suspension.ExecutionRunRetention,
 		ExecutionRunPruneLimit:    suspension.ExecutionRunPruneLimit,
+		NotificationRetention:     suspension.NotificationRetention,
+		NotificationPruneLimit:    suspension.NotificationPruneLimit,
+		QueuedRunStaleAfter:       suspension.QueuedRunStaleAfter,
 	}
 }
 
@@ -275,6 +286,12 @@ type ExecutionSupervisor struct {
 
 	statsMu sync.Mutex
 	stats   executionSupervisorState
+	// queueExpiredProjected dedupes the observe-mode queue-expired projection.
+	// The run stays queued forever in observe mode, so re-projecting the same
+	// event every scan would bump the notification version (and WAL) without
+	// adding information. Enforce mode terminalizes the run instead.
+	queueExpiredMu        sync.Mutex
+	queueExpiredProjected map[string]struct{}
 }
 
 // StartRun creates a durable run record and returns it. run_id is generated
@@ -629,7 +646,10 @@ func (s *ExecutionSupervisor) pruneRetention(ctx context.Context, now time.Time)
 	if notificationPruner != nil {
 		notificationRemoved, notificationErr := notificationPruner.PruneNotifications(
 			ctx,
-			now.Add(-DefaultNotificationRetention),
+			NotificationPrunePolicy{
+				Before: now.Add(-cfg.NotificationRetention),
+				Limit:  cfg.NotificationPruneLimit,
+			},
 		)
 		s.recordNotificationPrune(notificationRemoved, notificationErr)
 	}
@@ -704,6 +724,30 @@ func (s *ExecutionSupervisor) evaluateRunLadder(ctx context.Context, run *Execut
 		RunID:     run.RunID,
 		SessionID: run.SessionID,
 		Status:    status,
+	}
+	// A run that was created but never started is not a live obligation. Left
+	// alone it remains "active" forever: every scan re-evaluates it, projects a
+	// critical event, and asks the parent to inspect work that never existed.
+	// The watchdog owns the forced terminal (enforce mode); observe mode still
+	// projects the judgment once per event_seq.
+	if queuedRunStale(run, now, s.effectiveConfig().QueuedRunStaleAfter) {
+		decision.Decision = "queue_expired"
+		decision.Reason = "queued run did not start within retention window"
+		if s.enforce() {
+			if s.forceTerminalRun(ctx, run, RunStatusAbandoned, CancelSourceQueueExpired, now) {
+				decision.ActionTaken = "forced_terminal"
+			} else {
+				decision.ActionTaken = "cancel_requested"
+			}
+		} else {
+			decision.ActionTaken = "none_observe"
+			if s.markQueueExpiredProjected(run.RunID) {
+				s.projectDecision(ctx, run, decision)
+			}
+			return decision, true
+		}
+		s.projectDecision(ctx, run, decision)
+		return decision, true
 	}
 
 	// Cancel grace in flight: run was asked to stop but is still active past
@@ -822,6 +866,44 @@ func (s *ExecutionSupervisor) enforceRunCancel(ctx context.Context, run *Executi
 // the soft threshold of the escalation ladder has fired.
 func progressStalled(run *ExecutionRun, now time.Time) bool {
 	return run != nil && run.ProgressDeadlineAt != nil && !run.ProgressDeadlineAt.IsZero() && !now.Before(*run.ProgressDeadlineAt)
+}
+
+// queuedRunStale reports whether a run has stayed in the queued state past the
+// configured retention window. It ages from CreatedAt (falling back to
+// UpdatedAt for legacy rows) and never fires for a started/terminal run.
+func queuedRunStale(run *ExecutionRun, now time.Time, staleAfter time.Duration) bool {
+	if run == nil || staleAfter <= 0 || strings.TrimSpace(run.Status) != RunStatusQueued {
+		return false
+	}
+	anchor := run.CreatedAt
+	if anchor.IsZero() {
+		anchor = run.UpdatedAt
+	}
+	if anchor.IsZero() {
+		return false
+	}
+	return !now.Before(anchor.Add(staleAfter))
+}
+
+// markQueueExpiredProjected reports whether this process still needs to project
+// the queue-expired judgment for the run. Observe mode never terminalizes the
+// run, so without this dedupe the same notification would be refreshed (version
+// + updated_at) on every scan tick.
+func (s *ExecutionSupervisor) markQueueExpiredProjected(runID string) bool {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false
+	}
+	s.queueExpiredMu.Lock()
+	defer s.queueExpiredMu.Unlock()
+	if s.queueExpiredProjected == nil {
+		s.queueExpiredProjected = make(map[string]struct{})
+	}
+	if _, seen := s.queueExpiredProjected[runID]; seen {
+		return false
+	}
+	s.queueExpiredProjected[runID] = struct{}{}
+	return true
 }
 
 // evaluateProgressStall implements the escalate-first soft-threshold ladder
@@ -1386,7 +1468,7 @@ func (s *ExecutionSupervisor) notifyWakeScheduled(ctx context.Context, notificat
 	if s == nil || s.WakeReady == nil {
 		return
 	}
-	if !LifecycleWakeScheduled(notification) {
+	if !LifecycleWakeScheduled(notification) || notificationDelivered(notification) {
 		return
 	}
 	s.WakeReady(ctx,
@@ -1411,6 +1493,9 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		severity = SeverityCritical
 		finalizationPolicy = "required"
 	case "execution_timed_out", "approval_timeout":
+		state = SupervisionTimedOut
+		finalizationPolicy = "required"
+	case "queue_expired":
 		state = SupervisionTimedOut
 		finalizationPolicy = "required"
 	case "progress_stalled":
@@ -1577,6 +1662,15 @@ func (s *ExecutionSupervisor) effectiveConfig() ExecutionSupervisorConfig {
 	}
 	if cfg.ExecutionRunPruneLimit <= 0 {
 		cfg.ExecutionRunPruneLimit = defaults.ExecutionRunPruneLimit
+	}
+	if cfg.NotificationRetention <= 0 {
+		cfg.NotificationRetention = defaults.NotificationRetention
+	}
+	if cfg.NotificationPruneLimit <= 0 {
+		cfg.NotificationPruneLimit = defaults.NotificationPruneLimit
+	}
+	if cfg.QueuedRunStaleAfter <= 0 {
+		cfg.QueuedRunStaleAfter = defaults.QueuedRunStaleAfter
 	}
 	return cfg
 }

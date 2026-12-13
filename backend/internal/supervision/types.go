@@ -114,11 +114,17 @@ type Notification struct {
 	DeferUntil            *time.Time       `json:"defer_until,omitempty"`
 	DeliveredAt           *time.Time       `json:"delivered_at,omitempty"`
 	SeenAt                *time.Time       `json:"seen_at,omitempty"`
-	AcknowledgedAt        *time.Time       `json:"acknowledged_at,omitempty"`
-	ResolvedAt            *time.Time       `json:"resolved_at,omitempty"`
-	CreatedAt             time.Time        `json:"created_at,omitempty"`
-	UpdatedAt             time.Time        `json:"updated_at,omitempty"`
-	Version               int64            `json:"version,omitempty"`
+	// NotifiedAt/NotifiedSeq are the durable direct-delivery marker for this
+	// notification's current EventSeq. The marker is written only after a host
+	// accepts the critical delivery, so a replay of the same event must not
+	// attempt the expensive nudge again.
+	NotifiedAt     *time.Time `json:"notified_at,omitempty"`
+	NotifiedSeq    int64      `json:"notified_seq,omitempty"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
+	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at,omitempty"`
+	UpdatedAt      time.Time  `json:"updated_at,omitempty"`
+	Version        int64      `json:"version,omitempty"`
 }
 
 // IdempotencyKey is the at-least-once delivery key (doc 6.3 rule 2):
@@ -176,6 +182,14 @@ type NotificationFilter struct {
 	IncludeResolved       bool
 	ActionRequiredOnly    bool
 	Limit                 int
+	// EventTypes restricts the query to the named lifecycle events. Callers
+	// that only need the latest completion-family row use this instead of
+	// materializing every notification for the subject and filtering in Go.
+	EventTypes []string
+	// NewestFirst reverses the stable (event_seq, created_at) order so a
+	// bounded Limit returns the latest row. The default remains ascending for
+	// existing list/snapshot callers.
+	NewestFirst bool
 }
 
 // ActionStatus is the durable action lifecycle (doc 6.6).

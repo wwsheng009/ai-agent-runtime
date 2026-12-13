@@ -97,6 +97,54 @@ func TestLocalAgentSessionObligationResolverReadsTerminalProjection(t *testing.T
 	require.True(t, terminal)
 }
 
+// The bounded resolver query must still find the latest completion-family row
+// even when a newer advisory (for example progress_stalled) exists for the same
+// child. It must also preserve found=true for an advisory-only subject.
+func TestLocalAgentSessionObligationResolverIgnoresNewerNonCompletionRows(t *testing.T) {
+	host := newLocalAgentObligationTestHost(t, "resolver-latest")
+	ctx := context.Background()
+	resolver := host.agentSessionObligationResolver()
+	require.NotNil(t, resolver)
+	parent := host.BaseSession.RuntimeSession.ID
+
+	_, err := supervision.ProjectAgentCompletion(ctx, host.Supervision.Store, parent, parent, "child-done", "idle", "session_end")
+	require.NoError(t, err)
+	_, err = supervision.ProjectLifecycle(ctx, host.Supervision.Store, supervision.LifecycleProjection{
+		RootScopeID:           parent,
+		TargetParentSessionID: parent,
+		SubjectKind:           supervision.SubjectAgentSession,
+		SubjectID:             "child-done",
+		EventType:             "progress_stalled",
+		Severity:              supervision.SeverityWarning,
+		SupervisionState:      supervision.SupervisionStalled,
+		Reason:                "advisory after completion",
+	})
+	require.NoError(t, err)
+
+	execution, found, err := resolver.AgentSessionExecution(ctx, "child-done")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, subagentbatch.ExecutionTerminal(execution.Status),
+		"a newer advisory must not mask the terminal completion row")
+
+	// Advisory-only evidence keeps the historical found=true/running signal.
+	_, err = supervision.ProjectLifecycle(ctx, host.Supervision.Store, supervision.LifecycleProjection{
+		RootScopeID:           parent,
+		TargetParentSessionID: parent,
+		SubjectKind:           supervision.SubjectAgentSession,
+		SubjectID:             "child-advisory-only",
+		EventType:             "progress_stalled",
+		Severity:              supervision.SeverityWarning,
+		SupervisionState:      supervision.SupervisionStalled,
+		Reason:                "advisory only",
+	})
+	require.NoError(t, err)
+	execution, found, err = resolver.AgentSessionExecution(ctx, "child-advisory-only")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.False(t, subagentbatch.ExecutionTerminal(execution.Status))
+}
+
 // A lifecycle projection can be missing after an unclean shutdown even though
 // the child was explicitly closed in the durable identity registry. The
 // registry row is still safe terminal evidence (it can only be closed after the

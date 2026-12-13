@@ -475,6 +475,20 @@ func effectiveNodeState(declared NodeState, record *NodeRecord, now time.Time, h
 	return NodeStateLive
 }
 
+// NodeFileLive reports whether a node file currently describes a live node.
+//
+// Liveness-only callers (for example the schedulehost deferral probes) should
+// use this instead of BuildView: BuildView also resolves every session binding,
+// groups workspaces, sorts and counts nodes. Those are correct for a UI/snapshot
+// view but pure overhead when the only question is "is a higher-priority
+// scheduler online?".
+func NodeFileLive(file NodeFile, now time.Time, heartbeatTTL time.Duration) bool {
+	if heartbeatTTL <= 0 {
+		heartbeatTTL = DefaultHeartbeatTTL
+	}
+	return effectiveNodeState(file.State, file.Record, now, heartbeatTTL) == NodeStateLive
+}
+
 func sessionState(nodeState NodeState, busy bool) string {
 	if nodeState != NodeStateLive {
 		return SessionStateUnknown

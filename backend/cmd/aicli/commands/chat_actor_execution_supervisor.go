@@ -145,6 +145,9 @@ func localExecutionSupervisorConfig(cfg supervision.Config) supervision.Executio
 	if cfg.HeartbeatTimeout > 0 {
 		result.DefaultProgressTimeout = cfg.HeartbeatTimeout
 	}
+	result.NotificationRetention = cfg.NotificationRetention
+	result.NotificationPruneLimit = cfg.NotificationPruneLimit
+	result.QueuedRunStaleAfter = cfg.QueuedRunStaleAfter
 	return result
 }
 

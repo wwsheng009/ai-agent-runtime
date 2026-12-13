@@ -118,7 +118,7 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, even
 	// acknowledgement/action in UpsertNotification; scheduling solely from
 	// severity+resolution would otherwise wake the parent again on every
 	// restart even though the durable decision is already complete.
-	if deliver != nil && LifecycleWakeScheduled(notification) {
+	if deliver != nil && LifecycleWakeScheduled(notification) && !notificationDelivered(notification) {
 		req := WakeRequest{
 			RootScopeID:           notification.RootScopeID,
 			TargetParentSessionID: notification.TargetParentSessionID,
@@ -154,6 +154,15 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, even
 		}
 	}
 	return notification, nil
+}
+
+// notificationDelivered reports whether the current event_seq already has a
+// durable direct-delivery marker. Re-projecting the same lifecycle state must
+// not re-run the resume/nudge path: the marker was written only after a host
+// accepted the delivery, and the periodic critical sweep owns retries for
+// events that never reached an accepting host.
+func notificationDelivered(n Notification) bool {
+	return n.EventSeq > 0 && n.NotifiedSeq >= n.EventSeq
 }
 
 // lifecycleWakeEventKind maps a projected supervision state to the notify-key

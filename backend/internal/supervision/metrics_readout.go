@@ -43,6 +43,9 @@ const (
 	CancelSourceExecutionDeadline = "execution_deadline"
 	// CancelSourceExecutionTimedOut 是执行超时判定。
 	CancelSourceExecutionTimedOut = "execution_timed_out"
+	// CancelSourceQueueExpired 是 queued run 超过保留窗口仍未启动时由
+	// watchdog 落为 abandoned 的强制终态。
+	CancelSourceQueueExpired = "queue_expired"
 )
 
 // runtimeForcedCancelSources 是「被 runtime 强制取消」的口径白名单：这些来源由
@@ -54,6 +57,7 @@ var runtimeForcedCancelSources = map[string]struct{}{
 	CancelSourceProgressStalled:       {},
 	CancelSourceExecutionDeadline:     {},
 	CancelSourceExecutionTimedOut:     {},
+	CancelSourceQueueExpired:          {},
 }
 
 // IsRuntimeForcedCancelSource reports whether a CancelSource value counts as a

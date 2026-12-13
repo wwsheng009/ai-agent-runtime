@@ -169,6 +169,16 @@ const (
 	// The latest completion-family row per child is always retained for the
 	// obligation resolver; only older resolved rows are eligible.
 	DefaultNotificationRetention = 30 * 24 * time.Hour
+	// DefaultNotificationPruneLimit bounds one notification retention pass.
+	// Notifications accumulate far faster than runs, so the batch is larger
+	// than the run GC batch but still bounded to keep the hourly pass cheap.
+	DefaultNotificationPruneLimit = 2000
+	// MaxNotificationPruneLimit is the hard cap for a caller-supplied batch.
+	MaxNotificationPruneLimit = 10000
+	// DefaultQueuedRunStaleAfter is how long a never-started run may remain
+	// queued before the watchdog treats it as abandoned. A run that cannot
+	// start within a day is stale state, not a live obligation.
+	DefaultQueuedRunStaleAfter = 24 * time.Hour
 
 	// DefaultExecutionRunPruneLimit bounds one GC pass. GC is opportunistic (it
 	// rides the supervisor scan), so a small batch keeps the scan tick flat

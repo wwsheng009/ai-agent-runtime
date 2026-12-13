@@ -43,6 +43,46 @@ func TestProjectLifecycleReplayDoesNotReopenResolvedDecision(t *testing.T) {
 	require.Equal(t, ResolutionClosed, replayed.ResolutionState)
 }
 
+func TestProjectLifecycleCriticalDeliveryHonorsNotifiedMarker(t *testing.T) {
+	store := newTestStore(t, "supervision-projection-notified-marker")
+	ctx := context.Background()
+	event := LifecycleProjection{
+		RootScopeID:           "root-notified",
+		TargetParentSessionID: "parent-notified",
+		SubjectKind:           SubjectAgentRun,
+		SubjectID:             "run-notified",
+		SubjectVersion:        1,
+		EventType:             "progress_stalled",
+		Severity:              SeverityCritical,
+		SupervisionState:      SupervisionStalled,
+		Reason:                "no progress",
+	}
+	deliveries := 0
+	deliver := func(context.Context, Notification, WakeRequest) (bool, error) {
+		deliveries++
+		return true, nil
+	}
+
+	first, err := ProjectLifecycleWithCriticalDelivery(ctx, store, event, deliver)
+	require.NoError(t, err)
+	require.Equal(t, 1, deliveries)
+
+	// The host accepts the delivery and writes the durable marker. Re-projecting
+	// the same event_seq must not run the resume/nudge path again.
+	marked, err := store.MarkNotificationNotified(ctx, first.NotificationID, first.EventSeq, time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, marked)
+	_, err = ProjectLifecycleWithCriticalDelivery(ctx, store, event, deliver)
+	require.NoError(t, err)
+	require.Equal(t, 1, deliveries, "an accepted event_seq must be delivered once")
+
+	// A newer event gets a new event_seq and is due again.
+	event.SubjectVersion++
+	_, err = ProjectLifecycleWithCriticalDelivery(ctx, store, event, deliver)
+	require.NoError(t, err)
+	require.Equal(t, 2, deliveries, "a newer event_seq must not be suppressed by the old marker")
+}
+
 func TestProjectAgentCompletionIdentityDistinguishesReusedChildRuns(t *testing.T) {
 	store := newTestStore(t, "supervision-agent-completion-identity")
 	ctx := context.Background()

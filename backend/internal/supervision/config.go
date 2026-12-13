@@ -127,6 +127,15 @@ type Config struct {
 	// ExecutionRunPruneLimit 是单次 GC 批删的行数上限（§6.12"批量删除、单次
 	// 有界"）。0 取默认 200，超过 MaxExecutionRunPruneLimit 按硬上限收敛。
 	ExecutionRunPruneLimit int `json:"execution_run_prune_limit,omitempty" yaml:"execution_run_prune_limit,omitempty"`
+	// NotificationRetention / NotificationPruneLimit 约束 lifecycle 通知的
+	// 保留窗口与单次 GC 批量。未解决 critical 行不会被物理删除；非 critical
+	// 行与已解决的 critical 行到期后分批清理。0 取默认 30 天 / 2000 行。
+	NotificationRetention  time.Duration `json:"notification_retention,omitempty" yaml:"notification_retention,omitempty"`
+	NotificationPruneLimit int           `json:"notification_prune_limit,omitempty" yaml:"notification_prune_limit,omitempty"`
+	// QueuedRunStaleAfter 是 queued run 的过期阈值：超过该时长仍未启动的
+	// run 视为僵尸（enforce 模式会落为 abandoned），避免每次扫描重复判定。
+	// 0 取默认 24h。
+	QueuedRunStaleAfter time.Duration `json:"queued_run_stale_after,omitempty" yaml:"queued_run_stale_after,omitempty"`
 }
 
 // DefaultConfig 返回默认调参。
@@ -151,6 +160,9 @@ func DefaultConfig() Config {
 		// C4-2（§6.12）：终态保留窗口与单次 GC 批量。
 		ExecutionRunRetention:  DefaultExecutionRunRetention,
 		ExecutionRunPruneLimit: DefaultExecutionRunPruneLimit,
+		NotificationRetention:  DefaultNotificationRetention,
+		NotificationPruneLimit: DefaultNotificationPruneLimit,
+		QueuedRunStaleAfter:    DefaultQueuedRunStaleAfter,
 	}
 	// Q2：决策宽限期默认 2×HeartbeatTimeout，墙钟上限默认 2W。
 	d.DecisionWindow = 2 * d.HeartbeatTimeout
@@ -263,6 +275,15 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.ExecutionRunPruneLimit > 0 {
 		d.ExecutionRunPruneLimit = c.ExecutionRunPruneLimit
+	}
+	if c.NotificationRetention > 0 {
+		d.NotificationRetention = c.NotificationRetention
+	}
+	if c.NotificationPruneLimit > 0 {
+		d.NotificationPruneLimit = c.NotificationPruneLimit
+	}
+	if c.QueuedRunStaleAfter > 0 {
+		d.QueuedRunStaleAfter = c.QueuedRunStaleAfter
 	}
 	return d
 }
