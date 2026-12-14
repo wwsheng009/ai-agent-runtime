@@ -1,0 +1,718 @@
+# Agent 邮箱协作架构 v2
+
+> 状态：设计草案，2026-12-13。范围：父 agent、普通 child、batch、后台 job、Team 结果回传。本文定义新的模型可见契约和组件边界。Team 内部调度器与子 agent 权限模型不在本次重写范围。
+
+关联文档
+
+- [Agent 协调契约](./agent-coordination-contract.md)
+- [多 Agent 协调实施记录](../plan/multi-agent-coordination-implementation-20261212.md)
+- [邮箱协作实施方案](../plan/agent-mailbox-coordination-implementation-20261213.md)
+
+## 1. 结论
+
+主 agent 不应该读取子 agent 的状态机。主 agent 只应该读取邮箱消息。
+
+邮箱消息同时携带两样东西。
+
+- 子任务状态，running、completed、failed、canceled、timed_out、needs_attention。
+- 子任务结果，完整正文、摘要或结果引用。
+
+邮箱是唯一模型可见通道。lease、epoch、version、attempt、wake reason、delivery receipt、batch 内部任务行、parked 分段都属于控制面，不进入父模型上下文。
+
+执行等待和 turn 收尾必须拆开。
+
+- 步骤执行只等待当前步骤真正依赖的输入。可以是任意一个、指定几个或 quorum。
+- Turn 收尾才要求全部 required 结果被交付并消费。
+- 子任务失败、超时、取消都必须产生终态消息，不能变成无限等待。
+- 主 agent 有独立工作可做时继续执行，不能因为存在子 agent 就整体挂起。
+
+## 2. 当前失控点
+
+### 2.1 模型可见面和内部账本混在一起
+
+`AgentWaitResult` 同时暴露结果、obligation 列表、terminal count、wait budget、children settled 和 next action。这个结构适合调试，不适合作为父模型契约。
+
+父模型会因此学习 lease、分段、预算和内部调度词汇。每补一个恢复边界，就会再增加一个模型可见字段。
+
+### 2.2 Turn 级 park 被当成步骤级等待
+
+只要存在 required child，父 turn 就可能整体进入 parked。即使父 agent 还能做独立工作，也会停住。
+
+这相当于项目负责人只要有一个成员还在写代码，就不能做需求澄清、接口设计或另一条任务线。
+
+### 2.3 同一事实有多个写入和推断点
+
+child 终态、batch 终态、mailbox 消息、supervision obligation、runtime state、UI 完成态分别表达部分相同事实。一次恢复修复往往需要同时改五处。
+
+### 2.4 失败和超时没有统一的业务出口
+
+失败、取消、超时、进程崩溃和权限问题可能分别走不同路径。父 agent 有时看到 failed，有时只看到“还没完成”，有时只看到 parked。
+
+### 2.5 旧兼容字段继续长出新分支
+
+旧字段可以只读兼容，但不能继续进入新协议。否则每轮兼容都会把内部状态再次泄漏给模型。
+
+## 3. 设计原则
+
+1. 邮箱是唯一模型可见子任务通道。UI 和调试接口不是模型通道。
+2. 消息是事件，不是状态快照。消息写入后不可变。
+3. 终态消息必须同时携带状态和结果。不能只报“完成”，不给结果。
+4. 失败也是结果。completed、failed、canceled、timed_out 是终态。needs_attention 是可决策消息，不是成功，也不自动结束等待。
+5. 等待是条件，不是全局屏障。支持 any、all、quorum 和 deadline。
+6. 步骤就绪和 turn 收尾分离。前者可以部分满足，后者必须严格。
+7. 主 agent 默认不因 child 存在而 park。只有没有可执行工作或被显式依赖阻塞时才等待。
+8. 没有无限等待。每个 wait 都有 deadline、watchdog 或明确的人工决策出口。
+9. 控制面隐藏。lease、epoch、version、attempt、receipt 只存在于内部。
+10. 低耦合。领域层不依赖具体 SQLite 表、CLI 或 Web UI。
+11. UI 只做投影。UI 不授权、不推进、不消费。
+12. 旧数据只读解释。新写入只走新协议。
+
+## 4. 领域模型
+
+### 4.1 参与者与事实
+
+| 概念 | 含义 | 权威来源 |
+|---|---|---|
+| ParentSession | 父会话 | session store |
+| ParentTurn | 一次逻辑用户请求 | runtime state |
+| ParentTurn task set | 当前 turn 派发的 task id 和 required 策略 | parent runtime state |
+| ChildReport | 子任务回传的不可变消息 | mailbox |
+| WaitCondition | 当前步骤等待的任务集合和模式 | parent runtime |
+| StepGate | 当前步骤是否可执行 | coordination service |
+| TurnGate | 当前 turn 是否可收尾 | coordination service |
+| AttentionCase | 需要人决策的异常 | mailbox 和 runtime state |
+| Projection | UI 或 observe 的只读视图 | projection service |
+
+模型只能看到 ChildReport。其他概念都是内部或人类可见。
+
+> 2026-12-14 implementation note: the model-facing result surface is
+> `subagent_inspect_task` only. It reads batch task capsules and mailbox-v2
+> terminal reports. The lifecycle/control surface is
+> `subagent_spawn/list/send/followup/input/approve/answer/wait/events/close/
+> resume/apply_worktree/discard_worktree`; `subagent_answer` resolves a
+> `input_required` attention message, while `subagent_approve` resolves
+> `approval_required`. `subagent_status`, `subagent_ack_lifecycle`,
+> `subagent_control`, `supervision_snapshot`, `supervision_descendants` and
+> `read_agent_result` are retired: the digest/notification lifecycle is not a
+> model-visible path. Terminal results must still enter the parent context
+> through `subagent_wait` (or the next-turn mailbox preflight) before TurnGate
+> can finalize. The legacy AgentControl completion mailbox is never a
+> child-result source.
+
+### 4.2 状态收敛
+
+父 turn 只保留四个业务状态。
+
+```text
+active      有可执行工作，或正在模型运行
+waiting     没有可执行工作，等待邮箱消息或 deadline
+attention   需要人或上层策略决策
+terminal    finalized、canceled、failed、failed_integrity 的统一外部投影
+```
+
+`terminal` 的内部细分可以保留，但父模型只看到邮箱消息和原因，不参与状态机。
+
+子任务只保留七个状态。
+
+```text
+queued
+running
+completed
+failed
+canceled
+timed_out
+needs_attention
+```
+
+`needs_attention` 是子任务无法继续自动执行，需要父 agent 或用户决策。它不是成功，也不是普通失败。它可以被后续决策转换为 completed、failed 或 canceled。
+
+等待条件只保留四个状态。
+
+```text
+open
+satisfied
+timed_out
+abandoned
+```
+
+消息本身不可变，不设“已读状态”。未读由消费者游标表达。
+
+### 4.3 控制面与数据面
+
+| 平面 | 内容 | 可见对象 |
+|---|---|---|
+| 数据面 | 状态、摘要、结果正文、失败原因 | 父模型、UI、调试 |
+| 控制面 | lease、epoch、version、attempt、receipt、park 分段、wake 预算 | 调度器、恢复器、存储层 |
+
+数据面必须稳定、窄、可版本化。控制面可以继续演进，但不能改变模型契约。
+
+## 5. 邮箱模型
+
+### 5.1 消息类型
+
+只允许三类消息。
+
+- Progress。低频、可合并、可丢弃旧值，只用于让父 agent 知道任务仍在推进。
+- Attention。需要父 agent 或用户决策，尚未进入终态。
+- Terminal。必须 durable，必须去重，必须携带结果或失败原因。
+
+Progress 不满足 wait。Attention 触发决策，是否满足 wait 由父策略决定。Terminal 满足 wait。
+
+### 5.2 消息字段
+
+```text
+message_id
+parent_session_id
+origin_turn_id
+task_id
+child_id
+display_name
+kind
+status
+summary
+result_ref
+result_body
+partial
+error_class
+retryable
+created_at
+seq
+```
+
+字段约束
+
+- `message_id` 是幂等键，由 task id、child id、内部执行版本、kind、status 和结果版本共同派生。内部执行版本只参与幂等，不进入父模型可见字段。
+- `task_id` 是父 agent 派发时看到的唯一任务标识。父 agent 不需要 batch id。
+- `kind` 只使用 progress、attention、terminal。
+- `kind=terminal` 时 `status` 只能是 completed、failed、canceled、timed_out。`kind=attention` 时 `status` 只能是 needs_attention。
+- `status` 只使用六个消息状态。`queued` 属于子任务执行盘，不进入邮箱消息。
+- `summary` 有界，默认不超过 2 KiB。
+- `result_body` 在预算内直接携带。超出预算时只带 `result_ref`。
+- `partial=true` 表示有部分产出但不是最终完整结果。
+- `error_class` 使用稳定分类，例如 `timeout`、`permission`、`provider_error`、`tool_error`、`canceled`、`integrity`。
+- `retryable` 只表示父 agent 是否可以重试，不表示内部恢复预算。
+
+### 5.3 顺序、去重与确认
+
+- 邮箱按父 session 分区，`seq` 单调递增。
+- 同一个 child 的消息保持生产顺序。不同 child 可以交错。
+- 生产者使用 `message_id` 幂等写入。重复写入返回已有 `seq`。
+- 消费者按 session 维护 durable 游标。
+- 消息只有在进入父模型上下文或父历史后，游标才推进。
+- 崩溃可能导致至少一次重投。父上下文按 `message_id` 去重，不承诺端到端 exactly-once。
+- 旧 turn 的消息不会静默丢弃。父 turn 收尾策略决定它是 required、detached 还是 attention。
+
+### 5.4 Progress 合并
+
+Progress 只保留每个 task 的最新一条。合并键为 `parent_session_id + task_id + kind=progress`。
+
+Progress 不进入长期历史，不作为消费凭据，不触发 turn 收尾判断。
+
+### 5.5 大结果
+
+大结果不直接塞入邮箱正文。
+
+- `summary` 始终有界。
+- `result_ref` 指向完整结果 capsule。
+- 父 agent 需要全文时调用 `read_result`，或由宿主在预算内自动附带。
+- 结果读取必须校验 parent session、task id、child 身份和结果版本。
+- 单个结果和整组消息都有预算上限。超出预算时返回明确截断标记，不签发消费完成。
+
+### 5.6 保留与背压
+
+- Terminal 消息保留到父 session 消费并超过保留窗口。
+- Progress 消息只保留最新值。
+- 邮箱满时优先拒绝 Progress，Terminal 必须写入。
+- Terminal 写入失败进入 outbox 重试，不阻塞 child 进程退出。
+- 父 session 被删除时，邮箱按保留策略清理，不能反向阻塞删除。
+
+## 6. 等待与就绪
+
+### 6.1 WaitCondition
+
+```text
+WaitCondition
+  task_ids      []string
+  mode          any | all | quorum
+  quorum        int
+  deadline      time.Time
+  scope         step | turn
+```
+
+语义
+
+- `any`，任意一个指定任务进入终态即可满足。
+- `all`，指定任务全部进入终态。
+- `quorum(n)`，至少 n 个指定任务进入终态。
+- `deadline`，到期仍未满足时产生 `timed_out` 等待结果，不是静默继续 parked。
+- `scope=step` 只影响当前步骤。
+- `scope=turn` 只用于最终收尾门禁。
+
+失败、取消、超时都属于终态。它们可以满足 wait，是否继续由父 agent 的策略决定。Attention 不是终态，它会产生一个待决策项，父 agent 可以选择等待解决、降级或取消。
+
+### 6.2 步骤就绪与 Turn 收尾
+
+步骤就绪只回答一个问题。
+
+```text
+当前要执行的动作，输入是否齐了
+```
+
+Turn 收尾回答另一个问题。
+
+```text
+这次逻辑 turn 的 required 结果是否都已交付并消费
+```
+
+两个问题使用不同接口。
+
+```text
+StepGate.Ready(parent, step)
+TurnGate.Decide(parent, turn)
+```
+
+步骤可以因为部分结果到齐而继续。Turn 不能因为部分结果到齐而完成。
+
+### 6.3 非阻塞规则
+
+主 agent 的默认执行策略如下。
+
+1. 派发 child 不阻塞父 run。
+2. 父 agent 继续执行不依赖 child 的步骤。
+3. 只有当前步骤的 WaitCondition 未满足且没有其他可执行工作时，父 run 才进入 waiting。
+4. 任一终态消息到达后，重新计算 StepGate。
+5. StepGate 满足就唤醒父 run，不要求其他无关 child 完成。
+6. Waiting 超过 deadline 或无法继续自动收敛时，进入 attention，不无限停在 waiting。
+7. Turn 收尾仍执行 TurnGate。required 未消费时不能 finalized。
+
+这条规则保证两件事。主流程不会因为 child 卡住，完成语义也不会被放松。
+
+### 6.4 超时与看门狗
+
+每一层都有独立的超时。
+
+| 层 | 超时后行为 |
+|---|---|
+| child execution | 产生 `timed_out` 终态消息 |
+| child crash or lease expiry | recovery 写入 `failed` 或 `timed_out` 消息 |
+| mailbox delivery | outbox 重试，达到上限后进入 attention |
+| step wait | 返回 `timed_out` 等待结果，由父 agent 决定 |
+| turn wait | 进入 attention，要求放弃、重试或人工处理 |
+
+任何一层都不能用“继续保持 parked”代替终态。
+
+## 7. 主 Agent 执行循环
+
+### 7.1 循环
+
+```text
+active
+  drain unread mailbox messages
+  build model context from messages
+  decide next action
+  if dispatch
+      record required task ids in the parent turn
+      continue
+  if independent work
+      execute
+      continue
+  if current step needs inputs
+      wait(step condition, deadline)
+      if satisfied
+          continue
+      if timed_out
+          attention or fallback policy
+  if no work and no wait
+      finalize or wait for user
+```
+
+### 7.2 主动等待和被动唤醒
+
+主动等待来自父 agent 的 `agent_wait` 工具调用。等待条件由父 agent 指定。
+
+被动唤醒来自邮箱终态消息。父 actor 空闲时，消息到达触发一次有界 resume。当前实现按 `turn_id + mailbox seq` 去重，同一 logical turn 最多自动恢复 32 次，每次恢复最多运行 10 分钟。父 actor 正在运行时，消息进入未读队列，在下一个安全工具边界注入，不抢占当前模型流。
+
+两条路径共用同一个邮箱、同一个 StepGate 和同一个 TurnGate。不能各写一套。
+
+### 7.3 消息进入模型上下文的时机
+
+只允许三个时机。被动恢复使用共享 `ParentCoordinator.UnreadPrompt` 读取未读页，模型成功响应后才推进父 mailbox cursor。
+
+- 父 run 启动前，读取未读消息。
+- 工具调用返回后的安全边界。
+- 父 actor 空闲且邮箱触发 resume 时。
+
+禁止在模型流式生成中途插入新消息。禁止 UI 事件直接写入模型上下文。禁止通过唤醒次数、事件计数或 UI 状态替代真实消息。
+
+### 7.4 Prompt 结构
+
+父模型看到的子任务上下文只包含三块。
+
+```text
+Unread child reports
+  task id, display name, status, summary, result ref or body
+
+Current wait condition
+  any | all | quorum, task ids, deadline
+
+Attention cases
+  reason, allowed decisions
+```
+
+父模型不看到 batch id、lease、epoch、attempt、obligation policy、delivery receipt、wake reason 或 recovery counter。
+
+### 7.5 端到端例子
+
+父 agent 派发三个任务。
+
+```text
+A 实现接口
+B 补测试
+C 更新文档
+```
+
+执行过程
+
+1. A 完成，邮箱写入 completed 消息。父 agent 执行依赖 A 的集成步骤。
+2. B 失败，邮箱写入 failed 消息。父 agent 决定重试 B，或先用 A 的结果继续。
+3. C 完成，邮箱写入 completed 消息。父 agent 执行依赖 A 和 C 的验证步骤。
+4. 父 agent 没有独立工作时，才调用 wait 等待 B 或进入 attention。
+5. B 重试成功，最后一条终态消息到达。
+6. TurnGate 检查 required 结果都已消费，父 turn 才能 finalized。
+
+整个过程中，A 完成不需要等待 B 和 C。B 失败也不会让父流程停住。只有当前步骤缺少依赖时，父 agent 才等待。
+
+## 8. 组件与依赖方向
+
+### 8.1 组件图
+
+```text
+                +----------------------+
+                |      chat actor      |
+                |  parent turn loop    |
+                +----------+-----------+
+                           |
+          +----------------+----------------+
+          |                                 |
++---------v---------+             +---------v---------+
+|  agentcoord       |             |  agentmailbox     |
+|  step + turn gate |             |  message + cursor |
++---------+---------+             +---------+---------+
+          |                                 ^
+          |                                 |
++---------v---------+             +---------+---------+
+|  toolbroker wait  |             |  report adapters  |
++-------------------+             |  batch/job/team   |
+                                  +---------+---------+
+                                            ^
+                                            |
+                                  +---------+---------+
+                                  |  outbox relay     |
+                                  +---------+---------+
+                                            ^
+                                            |
+                                  +---------+---------+
+                                  | child execution   |
+                                  +-------------------+
+```
+
+### 8.2 包边界
+
+建议新增两个低层包。
+
+- `backend/internal/agentmailbox`
+  - 消息类型
+  - 存储端口
+  - 消费者游标
+  - 幂等写入
+  - 读模型
+- `backend/internal/agentcoord`
+  - WaitCondition
+  - StepGate
+  - TurnGate
+  - 超时和 attention 决策
+
+现有包只做适配。
+
+- `backend/internal/subagentbatch` 负责执行账本和 outbox 写入，不再定义父模型契约。
+- `backend/internal/supervision` 负责 wake admission，不再 build 完整 obligation prompt。
+- `backend/internal/toolbroker` 负责 `agent_wait` 工具适配，不再返回完整账本。
+- `backend/internal/chat` 负责父 turn 生命周期和消息注入，不解析 batch 内部状态。
+- `backend/internal/agentcontrol` 可提供现有 durable mailbox 存储适配，不把 registry 类型泄漏给上层。
+- CLI 和 API 只做装配。
+
+依赖方向必须单向。
+
+```text
+chat / toolbroker / supervision
+              |
+              v
+         agentcoord
+              |
+              v
+        agentmailbox
+              ^
+              |
+   subagentbatch / job / team adapters
+```
+
+`agentmailbox` 不导入 chat、supervision、toolbroker 或 subagentbatch。
+`agentcoord` 不导入具体存储。
+`subagentbatch` 通过 outbox 和窄 writer 接口发布消息。
+
+### 8.3 核心接口
+
+```go
+package agentmailbox
+
+type Kind string
+type Status string
+
+const (
+    KindProgress Kind = "progress"
+    KindAttention Kind = "attention"
+    KindTerminal Kind = "terminal"
+)
+
+const (
+    StatusRunning       Status = "running"
+    StatusCompleted     Status = "completed"
+    StatusFailed        Status = "failed"
+    StatusCanceled      Status = "canceled"
+    StatusTimedOut      Status = "timed_out"
+    StatusNeedsAttention Status = "needs_attention"
+)
+
+type Message struct {
+    MessageID       string
+    ParentSessionID string
+    OriginTurnID    string
+    TaskID          string
+    ChildID         string
+    DisplayName     string
+    Kind            Kind
+    Status          Status
+    Summary         string
+    ResultRef       string
+    ResultBody      string
+    Partial         bool
+    ErrorClass      string
+    Retryable       bool
+    CreatedAt       time.Time
+    Seq             int64
+}
+
+type Store interface {
+    Append(ctx context.Context, msg Message) (Message, bool, error)
+    ReadAfter(ctx context.Context, parentSessionID, consumer string, afterSeq int64, limit int) ([]Message, error)
+    Ack(ctx context.Context, parentSessionID, consumer string, seq int64) error
+    LastSeq(ctx context.Context, parentSessionID, consumer string) (int64, error)
+}
+```
+
+```go
+package agentcoord
+
+type WaitMode string
+
+const (
+    WaitAny    WaitMode = "any"
+    WaitAll    WaitMode = "all"
+    WaitQuorum WaitMode = "quorum"
+)
+
+type WaitCondition struct {
+    TaskIDs  []string
+    Mode     WaitMode
+    Quorum   int
+    Deadline time.Time
+}
+
+type WaitResult struct {
+    Satisfied bool
+    TimedOut  bool
+    Messages  []agentmailbox.Message
+    Pending   []string
+    Reason    string
+}
+
+type StepGate interface {
+    Ready(ctx context.Context, parentSessionID string, condition WaitCondition) (WaitResult, error)
+}
+
+type TurnGate interface {
+    Decide(ctx context.Context, parentSessionID, turnID string) (Decision, error)
+}
+```
+
+### 8.4 Outbox
+
+child 终态和邮箱写入不能依赖跨库事务。
+
+每个执行器在自己的写事务里同时写入任务终态和 outbox 行。独立的 relay 读取 outbox 并调用邮箱 writer。
+
+```text
+execution store transaction
+  update task/batch terminal
+  insert child_report_outbox
+
+relay
+  read pending outbox
+  mailbox.Append(message_id)
+  mark outbox published
+
+crash between append and mark
+  relay retries
+  mailbox dedups by message_id
+```
+
+这样 child 退出不会因为邮箱不可用而失败。邮箱恢复后消息仍会到达。
+
+### 8.5 异构执行器适配
+
+父 agent 只认识 `task_id`。执行器类型属于内部实现。
+
+| 执行器 | 父可见单位 | 适配方式 |
+|---|---|---|
+| 轻量 child | 每个 child 一条终态消息 | child lifecycle adapter |
+| batch | 每个 task 一条终态消息，可选 batch 摘要 | task outbox adapter |
+| 后台 job | 每个 job 一条终态消息 | job result adapter |
+| Team | Team 级别一条状态/结果消息 | team result adapter |
+
+Batch 和 Team 的内部 task graph、lease、节点状态不进入父模型上下文。父 agent 不需要知道一个任务是通过 child、batch 还是 Team 完成的。
+
+## 9. 失败、取消与超时
+
+| 事件 | 子任务状态 | 邮箱消息 | 父流程 |
+|---|---|---|---|
+| 正常完成 | completed | 结果正文或引用 | wait 满足，父决定下一步 |
+| 业务失败 | failed | error class、可重试性、部分结果 | wait 满足，父决定重试或降级 |
+| 用户取消 | canceled | 取消原因、已产生结果 | wait 满足，父继续收尾 |
+| 执行超时 | timed_out | 超时分类、部分结果 | wait 满足，父决定重试或放弃 |
+| 进程崩溃 | failed 或 timed_out | recovery 写入终态 | 不能无限等待 |
+| 需要权限或输入 | needs_attention | 决策类型、可选项，不等于终态 | 父或用户决策，之后仍有 completed/failed/canceled 终态消息 |
+| 邮箱不可用 | 任务状态不变 | outbox 重试 | child 不被阻塞，父可能稍后收到 |
+| 父 turn 取消 | 请求取消 child | child 终态消息仍写入 | 父 turn 直接 canceled，不等待 child 退出 |
+
+## 10. 完成语义
+
+### 10.1 TurnGate
+
+TurnGate 只检查 required 结果。
+
+- 所有 required task 都已产生终态消息。
+- 结果正文或结果引用已被父上下文消费。
+- 父历史提交成功。
+- 没有未决 attention case。
+- 没有未完成的 required wait。
+
+任何一项缺失都不能 finalized。
+
+### 10.2 Finalization policy
+
+| 策略 | 行为 |
+|---|---|
+| required | 必须等 required 结果消费后才能收尾 |
+| detached | 父 turn 可以先收尾，child 消息留给后续 turn 或后台通知 |
+| explicit_followup | 父 turn 可以收尾，但必须明确后续入口 |
+
+策略由父 agent 派发时声明，或由宿主配置决定。父模型不需要看到内部 policy 字段。
+
+### 10.3 不能无限 parked
+
+父 turn 进入 waiting 时必须满足至少一个条件。
+
+- 有 deadline。
+- 有明确的 attention 决策窗口。
+- 有独立 watchdog 把无进展转换为 failed 或 attention。
+
+没有 deadline 且没有 watchdog 的 parked 记录不允许创建。
+
+## 11. UI、调试与模型可见面
+
+### 11.1 三种视图
+
+| 视图 | 数据源 | 用途 |
+|---|---|---|
+| Model view | 未读邮箱消息 | 父模型决策 |
+| Human view | 邮箱聚合和任务投影 | 用户观察 |
+| Debug view | 完整内部状态 | 运维和故障诊断 |
+
+三个视图不能共用同一个序列化结构。
+
+### 11.2 Model view 禁止字段
+
+以下字段不得出现在父模型 prompt、工具结果或 resume 消息中。
+
+```text
+lease_owner
+lease_until
+epoch
+version
+attempt
+wake_reason
+wake_failures
+next_retry_at
+delivery_receipt
+parked_at
+parked_episode
+obligation_policy
+batch_id
+batch_task_state
+sweep_seq
+```
+
+### 11.3 Human view
+
+UI 可以显示聚合信息。
+
+```text
+active_count
+completed_count
+failed_count
+attention_count
+pending_count
+oldest_pending_age
+latest_event
+```
+
+UI 不显示 lease、epoch 和 CAS 细节，除非进入 debug 面板。
+
+## 12. 状态减法
+
+| 当前状态或字段 | 新归属 | 处理 |
+|---|---|---|
+| session status | 保留 | 会话级事实 |
+| turn phase running/finalizing/parked/attention/finalized/canceled | 收敛 | 外部 active/waiting/attention/terminal |
+| TurnSuspension.status parked/delivering/running/needs_attention/done | 内部 | 不再进入父 prompt |
+| obligation ids | 内部 | 只用于 TurnGate |
+| obligation policy | 内部 | 只在派发时声明 |
+| attempt/wake failures | 内部 | 调度器预算 |
+| lease owner/until | 内部 | 并发 fencing |
+| epoch/version | 内部 | CAS |
+| batch/task rows | 内部 | 执行账本 |
+| AgentWaitResult obligations/counts | 删除 | 改为 mailbox messages |
+| dynamicStatusCompleted 等 UI bool | 派生 | 从 durable phase 和消息派生 |
+| 旧 terminal string 兼容 | 只读 | 不再扩展 |
+
+## 13. 非目标
+
+- 不重写 Team 内部 task graph。
+- 不取消 durable lease 和 CAS。
+- 不承诺跨 SQLite exactly-once。
+- 不把模型端副作用变成事务性。
+- 不自动修复现场历史 parked 记录。
+- 不在第一阶段删除旧存储字段。
+
+## 14. 架构决策
+
+1. 邮箱是模型可见唯一通道。
+2. 消息不可变，状态和结果同消息。
+3. 步骤等待和 turn 收尾分离。
+4. 主流程不因 child 存在而默认阻塞。
+5. 失败、取消、超时必须产生终态消息。
+6. 控制面字段不进入模型上下文。
+7. UI 只投影，不参与协调。
+8. 旧兼容只读，不进入新协议。
+9. 跨库通过 outbox 和幂等消息收敛。
+10. 迁移采用单路径切换。默认使用 legacy，切到 mailbox 后新路径是唯一权威路径，不保留并行消费者。

@@ -194,3 +194,12 @@ chat 启动摘要与前端只消费同一结果，不各自换算。
 - 参考样例：`examples/profiles/coding/`（含 default + explore 两个 agent）。
 - 一致性由测试保证：`backend/internal/profile/consistency_test.go` 校验"每个模板渲染后
   可解析/可校验/可被两个消费者读取"，以及"每个样例与当前 schema 一致"。
+- 新装 `default` 模板不再在 `agents/default/agent.yaml` 顶层声明 `sandbox: workspace`，工作区外的访问改由会话目录准入决定。其余模板继续保留显式限制。
+- 已有配置不会被自动重写。用只读预览查看当前 Profile 的 sandbox 声明来源与新旧模板差异：
+
+```bash
+/profile migration-preview
+/profile migration-preview "D:\\profiles\\my-profile"
+```
+
+  报告只读，不切换解析、不写配置。统一 Resolver 尚未启用；显式 `sandbox` 仍按现有解析生效，跨仓库任务被拒绝是正确结果。

@@ -32,9 +32,10 @@ Main sections:
 - `mcp/` - MCP 服务器集成手册（quickstart：一分钟接入 / 命令参考 / recipes / 症状式排错；chrome-devtools：连接已打开浏览器、配置模板、使用与排查）
 - `skill_runtime/` - runtime APIs, governance, contracts, search, persistence, and design notes
 - `multi-agents/` - multi-agent design, profile, team, and rollout plans
+- `plan/` - [子 Agent 跨工作区权限与技能可见性修复计划](plan/subagent-workspace-policy-repair-20261213.md)（复现、实施顺序、验收与回退）与 [Agent 邮箱协作实施方案](plan/agent-mailbox-coordination-implementation-20261213.md)（主流程非阻塞、邮箱消息、分阶段迁移）
 - `bots/` - IM 通道接入专题（飞书/QQ/微信/Telegram）：需求分析、连接器核心方案、三宿主接入与前端 schema 配置、从 codex-server 的移植路线（入口见 `bots/README.md`）
 - `gateway-app/` - 网关全网页 App 专题：Tauri 2 WebView 容器、原生通知桥、ntfy 路由修复、跨端实施与运维（入口见 `gateway-app/README.md`）
-- `architecture/` - 沙箱与运行时架构专题：命令执行通道（envd）、FUSE 本地目录挂载（功能口径见 `architecture/fuse-local-mount.md`，实测证据见 `architecture/sandbox-local-folder-mount-mechanism.md`，基于 runtime-server 基座的动态目标挂载设计见 `architecture/fuse-dynamic-mount-design.md`）、envd 能力与自建（客户端 offset 扩展方案见 `architecture/envd-client-offset-extension.md`）；Team 当前架构、实施状态及与普通 subagent 的边界见 `architecture/team-architecture.md`
+- `architecture/` - 沙箱与运行时架构专题：命令执行通道（envd）、FUSE 本地目录挂载（功能口径见 `architecture/fuse-local-mount.md`，实测证据见 `architecture/sandbox-local-folder-mount-mechanism.md`，基于 runtime-server 基座的动态目标挂载设计见 `architecture/fuse-dynamic-mount-design.md`）、envd 能力与自建（客户端 offset 扩展方案见 `architecture/envd-client-offset-extension.md`）；Team 当前架构、实施状态及与普通 subagent 的边界见 `architecture/team-architecture.md`；父 agent 与子 agent 的邮箱协作、步骤就绪与 turn 收尾分离见 `architecture/agent-mailbox-coordination-v2.md`
 - `design/` - design baseline documents (checkpoint / restore-point design, planned architecture notes)
 - `working/` - point-in-time debugging notes and implementation snapshots
 - `performance/` - 性能专题：实测驱动的诊断与优化记录（现象口径、根因代码路径、改动前后同一口径的数字、以及被否决方案的留档），入口见 `performance/README.md`

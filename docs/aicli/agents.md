@@ -225,6 +225,24 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 
 不会被 explore 的 plan/read-only 默认覆盖。
 
+### 显式工作区绑定（`subagent_spawn`）
+
+`subagent_spawn` 支持可选 `workspace_path`，用于把子任务绑定到父工作区之外的兄弟仓库：
+
+```json
+{
+  "agent_type": "general",
+  "workspace_path": "E:\\projects\\sibling",
+  "message": "Inspect this repository"
+}
+```
+
+- 必须是已存在的绝对目录。空白、相对路径、目录不存在或与 `isolation=worktree` 组合都会在参数层拒绝。
+- 宿主在创建子会话前完成验证：先检查父策略的全部静态沙箱层，再按父工作区、父会话已准入根与当前权限模式判定目录准入。
+- `default` / `accept_edits` 模式下，未准入目录需要先 `/add-dir <path>`；`bypass_permissions` 自动准入；`dont_ask` 直接拒绝。拒绝不会留下可运行的子会话。
+- 绑定只决定任务根，不复制父会话的 `allowed_roots`，也不授予额外写权限。子会话的相对路径、shell 默认 cwd 与角色发现都以该目录为锚点。
+- 批量通道 `subagent_spawn_batch` 不接受 `workspace_path`，会返回 `only supported by subagent_spawn`。
+
 ### `spawn_subagents` 的 agent_type（批量通道）
 
 `spawn_subagents` 的每个任务条目支持 `agent_type`：引用目录中的一个便携定义，未显式给出的字段由该定义补齐：

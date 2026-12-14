@@ -381,6 +381,8 @@ aicli chat --add-dir ../shared-lib --add-dir /srv/data      # 启动即准入（
 - 集合随会话持久化，恢复会话仍有效；agent 选项 `allowed_roots`（别名 `additional_directories` / `additionalDirectories`）与 ACP `session/new|load|resume` 的 `additionalDirectories` 并入同一集合。
 - 没有预准入时，工作区外的路径参数会触发一次 `external_dir:admit` 询问；批准后该**目录**并入本次会话集合，不再重复询问。
 - 已注册 skill/plugin 目录读免门、写仍需准入；OS 临时目录读写都免门。
+- 子代理显式绑定 `workspace_path` 时，宿主在创建子会话前完成同一套目录准入。`default` / `accept_edits` 下未准入目录会被拒绝并提示先用 `/add-dir`，`bypass_permissions` 自动准入，`dont_ask` 直接拒绝。绑定只决定任务根，不复制父会话的准入集合。
+- 常驻技能目录只列出当前会话确实可读的技能。说明文件缺失、目录未准入、`view` 被禁用或静态沙箱拒绝的技能不会进入目录，也不会被提示强制读取。目录预检不发起审批、不写准入记录。
 
 ### 4.7 团队共享 vs 个人本地
 

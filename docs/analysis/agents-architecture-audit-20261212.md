@@ -2,26 +2,26 @@
 
 - 日期：2026-12-12。
 - 范围：`backend/internal/agent`、`supervision`、`subagentbatch`；沿调用链检查 `toolbroker`、`chat`、CLI 和 Runtime API 宿主，Team 仅检查协调边界。
-- 审计基线：HEAD `b7efa117`，但审计对象是**当时的工作区**，包含已有未提交和未跟踪文件，而不是只审查 HEAD。`4e98d789` 仅归档本文档；归档后工作区又出现未提交修复，因此正文中的“当前”首先指审计时刻，复核状态见第 0 节。
-- 复核快照：2026-12-12 21:15 CST 起，HEAD `4e98d789`；未提交改动涉及 `agent/child_results_receipt.go`、`agent/loop.go`、`chat/actor.go`、`supervision/execution_store.go`、`supervision/execution_supervisor.go`、`supervision/projection.go`、`subagentbatch/sqlite_turn_suspension.go`、`subagentbatch/turn_state.go` 及相关测试；未跟踪文件包括 `agent/durable_transcript_commit_test.go` 与 `supervision/execution_protocol_regression_test.go`。具体状态以第 0 节和各发现下的“归档后状态”为准。
-- 审计本身没有修改生产代码、既有测试或架构基线；补充探针通过 Go overlay 注入。归档后的未提交修复不是本文档审计动作，正文保留原始发现以便追溯，不应把历史反例直接当成当前故障。
+- 审计基线：HEAD `b7efa117`，但审计对象是**当时的工作区**，包含已有未提交和未跟踪文件，而不是只审查 HEAD。`4e98d789` 仅归档本文档；归档后的修复已落在 `f06eea74`、`a709b6b8`、`7a9005e6`。正文中的“当前”首先指审计时刻，修复状态见第 0 节。
+- 修复后快照：HEAD `7a9005e6`。修复覆盖 `agent/child_results_receipt.go`、`agent/loop.go`、`chat/actor.go`、`internal/api/runtimeapi/agent_chat_checkpoint.go`、`internal/api/runtimeapi/handler.go`、`subagentbatch/sqlite_turn_suspension.go`、`subagentbatch/turn_state.go`、`supervision/execution_store.go`、`supervision/execution_supervisor.go`、`supervision/projection.go` 及正式回归测试。
+- 审计本身没有修改生产代码、既有测试或架构基线；补充探针通过 Go overlay 注入。归档后的修复和回归是后续代码变更，正文保留原始发现以便追溯，不应把历史反例直接当成当前故障。
 
-## 0. 归档后复核摘要（2026-12-12 21:15 CST）
+## 0. 归档后复核摘要（修复后 HEAD `7a9005e6`）
 
 下表把原始发现与复核时工作区状态分开；第 4 节仍保留审计时的证据链。
 
 | 发现 | 审计时结论 | 归档后状态 |
 | --- | --- | --- |
 | 4.1 进度与全行 CAS | 两个反例已由 overlay 探针复现 | 已修复：`UpdateExecutionRunCAS` 与 `RecordExecutionProgress` 共用单调进度条件；两个正式回归通过 |
-| 4.2 终态/outbox intent | 部分提交与败选状态反例已复现 | 已修复（SQLite 权威 store）：`CompleteRunWithIntent` 同事务提交 terminal/intent 并返回 durable winner；确定性故障注入的正式回归通过。未实现该接口的历史 store 仍走非原子兼容路径 |
+| 4.2 终态/outbox intent | 部分提交与败选状态反例已复现 | 已修复：`CompleteRunWithIntent` 同事务提交 terminal/intent 并返回 durable winner；确定性故障注入的正式回归通过。缺少原子能力的 store 在 `CompleteRun` 入口 fail closed；`ScanOnce` 有界回填历史终态行缺失的 intent |
 | 4.3 会话级完成投影 | 旧事件可关闭同 session 新 run | 已修复 identity-aware 路径：按 run/attempt/fence 精确终态化，缺 runID 的 identity-aware 事件不再扫 session；legacy 空 identity 仍保留兼容 sweep。正负正式回归均通过 |
-| 4.4 身份受保护 clear 后二次删除 | 可删除同 session/turn 的新分段 | 已修复：`ClearTurnSuspensionIfMatch` 的身份保护 DELETE 即完整清理；同表无条件 helper 已移除。现有 epoch/并发测试通过，仍需补针对最终写路径的确定性交错断言 |
-| 4.5 lease 后无保护重读 | 可把 B 的身份附到 A 的 views | 已修复：`TryLeaseTurn` 校验返回行仍匹配本次 version/status/owner/lease 截止时间，否则 fail closed。现有 lease/repark 测试通过，仍需补混合身份投递的确定性交错断言 |
-| 4.6 durable history callback | 消费 gate 可早于真实磁盘提交 | 已修复：`LoopReActConfig.CommitDurableTranscript` 成为唯一 error-returning durable transcript proof；`persistToolResultsWithReceipts` 的正文/当前追加范围/身份核验保留，但只有 commit 成功才提升 `persisted`；chat actor 的 port 调用 `persistSession`，best-effort checkpoint 仍是 observer。新增 commit 失败与调用回归通过。chat actor 已接入 port；HTTP Runtime API 尚未安装 port，仍按兼容语义运行，属于阶段二宿主策略统一时接入的范围。 |
+| 4.4 身份受保护 clear 后二次删除 | 可删除同 session/turn 的新分段 | 已修复：`ClearTurnSuspensionIfMatch` 的身份保护 DELETE 即完整清理；同表无条件 helper 已移除；SQL trigger 模拟 repark 的确定性交错回归通过 |
+| 4.5 lease 后无保护重读 | 可把 B 的身份附到 A 的 views | 已修复：`TryLeaseTurn` 校验返回行仍匹配本次 version/status/owner/lease 截止时间，否则 fail closed；join→repark→lease 的 wrapper 交错回归通过 |
+| 4.6 durable history callback | 消费 gate 可早于真实磁盘提交 | 已修复：`LoopReActConfig.CommitDurableTranscript` 是唯一 error-returning durable transcript proof；chat actor 与 Runtime API 流式/非流式直连路径均已接线；best-effort checkpoint 仍是 observer。commit 失败、commit 调用与 mixed-result 消费回归通过 |
 
 ## 1. 判断
 
-**文件数量没有直接证明架构失控；但控制面已出现明显的职责扩张和协议不闭合，应该进入优先治理，而不是继续只补路径。**
+**文件数量没有直接证明架构失控；审计时的职责扩张和协议不闭合已按第 4 节逐项修复，架构门禁与结构性边界治理仍需继续。**
 
 更准确的分层判断：
 
@@ -31,10 +31,10 @@
 | 执行器与存储分工 | 仍有可辨识的主干，不需要推倒重写 |
 | 单次 agent loop | 职责明显过重，已介入父 turn 的历史等待账本维护 |
 | 生命周期写入权威 | 审计时观察投影能反向修改执行事实；identity-aware 路径已修复，legacy sweep 仍在 |
-| 身份、进度、提交协议 | 审计时五个不变量反例已由 overlay 探针复现；4.1–4.5 已有工作区修复，4.6 已由 config port 修复但未安装 port 的宿主需接入 |
+| 身份、进度、提交协议 | 审计时五个不变量反例已由 overlay 探针复现；4.1–4.6 均已修复并有正式回归 |
 | 工程约束 | 有大量回归测试和架构门禁；审计快照与本次复核均越线，且门禁漏掉关键宿主路径 |
 
-这不是“代码已完全不可运行”，也不是“只是测试多所以没有问题”。**审计时的功能回归通过与跨层不变量缺口可以同时成立；归档后六个写入协议缺口已有代码修复，架构门禁仍未闭合，且未安装 durable commit port 的宿主仍按兼容语义运行。**
+这不是“代码已完全不可运行”，也不是“只是测试多所以没有问题”。**审计时的功能回归通过与跨层不变量缺口曾同时成立；修复后六类写入协议缺口已有代码和回归闭合，架构门禁仍未闭合。**
 
 ## 2. 规模：应治理生产职责，而不是压缩测试数量
 
@@ -43,11 +43,11 @@
 | 包 | Go 文件 | 生产文件 | 测试文件 | 生产代码行 | 测试代码行 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | agent | 202 | 62 | 140 | 33,594 | 33,381 |
-| supervision | 130 | 49 | 81 | 17,298 | 12,291 |
-| subagentbatch | 82 | 29 | 53 | 7,113 | 7,017 |
-| 合计 | **414** | **140** | **274** | **58,005** | **52,689** |
+| supervision | 131 | 49 | 82 | 17,397 | 12,481 |
+| subagentbatch | 82 | 29 | 53 | 7,113 | 7,086 |
+| 合计 | **415** | **140** | **275** | **58,104** | **52,948** |
 
-测试文件占约 **66.2%**。不能用删除测试、合并文件来证明架构变好。
+测试文件占约 **66.3%**。不能用删除测试、合并文件来证明架构变好。
 
 真正的生产热点：
 
@@ -56,7 +56,7 @@
 | `agent/loop.go` | 10,198 | 请求装配、工具协议、历史/回执、父 turn 协调共同集中（审计快照为 10,176） |
 | `agent/subagent_batch_coordinator.go` | 3,803 | 派发、恢复、所有权、取消、结果与最终结算集中 |
 | `agent/scheduler.go` | 2,878 | 执行调度与资源策略复杂，不应仅按行数机械拆分 |
-| `supervision/execution_supervisor.go` | 1,902 | watchdog、升级、续期、取消、终态通知协调（审计快照为 1,881） |
+| `supervision/execution_supervisor.go` | 1,893 | watchdog、升级、续期、取消、终态通知协调（审计快照为 1,881） |
 | `chat/actor.go` | 7,967 | 宿主执行、历史提交、恢复与完成门禁交汇（审计快照为 7,956） |
 | `toolbroker/broker.go` | 4,728 | 工具边界之外也承载协调协议 |
 
@@ -144,7 +144,7 @@ chat.SessionActor（准入 / 投递 / 运行）
 
 **方向：** 同库内将 terminal CAS 与 outbox intent 放入一个事务；返回明确的持久化胜者，后续通知/投影均使用它。对已有终态但缺 intent 的历史行提供有界修复。不要把“有 outbox 表”当成“已具备 transactional outbox”。
 
-**归档后状态：SQLite 权威 store 已修复。** `execution_store.go:113` 新增 `CompletionIntentStore`，`:601` 的 `CompleteRunWithIntent` 在同一事务中写终态与 outbox intent，并在已有终态时返回持久化胜者；`execution_supervisor.go:372` 在任何写之前序列化 payload，`:377` 优先走原子路径。正式测试 `TestTerminalFailureLeavesNoMissingIntent` 与 `TestCompletionUsesDurableWinner`（同文件 `:53`、`:72`）本次通过。边界：未实现 `CompletionIntentStore` 的兼容 store 仍走非原子路径；已有终态但缺 intent 的历史行尚未提供有界修复。
+**归档后状态：已修复。** `execution_store.go:113` 的 `CompletionIntentStore` 提供原子 `CompleteRunWithIntent`、有界历史缺 intent 扫描与幂等回填；`execution_supervisor.go:375` 起要求 store 必须实现该能力，否则 `CompleteRun` fail closed，`ScanOnce` 在 outbox dispatch 前回填最多 16 条历史终态行。正式测试 `TestTerminalFailureLeavesNoMissingIntent`、`TestCompletionUsesDurableWinner`、`TestCompleteRunFailsClosedWithoutAtomicIntent` 与 `TestScanOnceRepairsMissingCompletionIntent` 均通过。
 
 ### 4.3 P1：会话级完成投影能关闭同一 session 的新一轮 run
 
@@ -179,7 +179,7 @@ chat.SessionActor（准入 / 投递 / 运行）
 
 **方向：** 单行权威迁移后，删除遗留 shadow cleanup 的写副作用；clear 应以那一次身份受保护的删除为完整操作。补确定性交错测试，而不是再加一个“已清理”标志。
 
-**归档后状态：修复已落地。** `ClearTurnSuspension` 与 `ClearTurnSuspensionIfMatch` 现在都只执行各自的 DELETE，不再二次删除；同表无条件 helper 已删除。`go test ./internal/subagentbatch -count=1` 本次通过，其中包含 `TestClearTurnSuspensionIfMatchFencesEpoch` 等既有回归；但针对“旧 clear 与新 park 之间交错”的专门断言仍需补齐。
+**归档后状态：修复已落地并有交错回归。** `ClearTurnSuspension` 与 `ClearTurnSuspensionIfMatch` 现在都只执行各自的 DELETE，不再二次删除；同表无条件 helper 已删除。`TestClearTurnSuspensionIfMatchDoesNotDeleteReparkedSegment` 用 SQLite trigger 在身份 DELETE 后插入新 epoch，直接断言新分段不会被旧 clear 的后续写删除；`go test ./internal/subagentbatch -count=1` 通过。
 
 ### 4.5 P1：lease CAS 后的无保护重读，可能混合新身份与旧 join
 
@@ -197,7 +197,7 @@ chat.SessionActor（准入 / 投递 / 运行）
 
 **方向：** lease 原子返回获取时的固定快照/claim，或返回捕获的身份并重验 owner、version、epoch/cohort；发生变化就放弃旧 views 并重新 join。禁止拿“最新重读”升级已经计算出的结果身份。
 
-**归档后状态：修复已落地。** `TryLeaseTurn` 现在把 CAS 获取到的不可变 claim 作为返回记录，并在重读后验证 version/status/owner/leaseUntil；任一不匹配即返回未获得 lease。复核未发现 `lease(A) → repark(B) → 投递 identity(B)+views(A)` 的可用路径。`go test ./internal/subagentbatch -count=1` 本次通过，但针对 `lease → repark/append → resume delivery` 的混合身份确定性交错测试仍需补齐。
+**归档后状态：修复已落地并有交错回归。** `TryLeaseTurn` 现在把 CAS 获取到的不可变 claim 作为返回记录，并在重读后验证 version/status/owner/leaseUntil；任一不匹配即返回未获得 lease。`TestNudgeRejectsLeaseAfterReparkInterleave` 在 join 之后、lease CAS 之前注入 repark，断言不会投递旧 views；`go test ./internal/subagentbatch -count=1` 与 supervision 定向回归均通过。
 
 ### 4.6 P1：结果消费所依赖的 durable history 契约没有被真实 callback 闭合
 
@@ -215,7 +215,7 @@ chat.SessionActor（准入 / 投递 / 运行）
 
 **方向：** 将 error-returning 的 durable transcript commit port 与 best-effort checkpoint observer 分离；消费回执只信前者。保留现有正文核验、当前追加范围、固定分段身份和 CAS，不要为“简化”撤掉它们。
 
-**归档后状态：已修复。** `agent/loop.go:85` 定义 `DurableTranscriptCommit`，`:149` 将其作为 `LoopReActConfig.CommitDurableTranscript`，`:362` 传入 loop run options；`child_results_receipt.go:85` 先保留正文/当前追加范围/身份核验，只有 commit 返回 nil 才把 receipt 提升为 `persisted`，失败直接返回错误且不写消费 CAS。`chat/actor.go:5255–5260` 把该 port 接到 `persistSession`，best-effort checkpoint 仍是独立 observer。复核新增/更新的 `TestChildResultsReceiptRequiresDurableCommit`、`TestChildResultsReceiptCallsDurableCommit`、`TestTerminalWaitResultsReleaseTurn` 与 `TestTerminalWaitMixedResultsReleaseTurn` 均通过。边界：未安装该 port 的非 actor 宿主按旧 persist 语义兼容，需由宿主装配负责不把内存回调当成 durable proof。
+**归档后状态：已修复。** `agent/loop.go:85` 定义 `DurableTranscriptCommit`，`:149` 将其作为 `LoopReActConfig.CommitDurableTranscript`，`:362` 传入 loop run options；`child_results_receipt.go:85` 先保留正文/当前追加范围/身份核验，只有 commit 返回 nil 才把 receipt 提升为 `persisted`，失败直接返回错误且不写消费 CAS。`chat/actor.go:5255–5260` 把该 port 接到 `persistSession`；`internal/api/runtimeapi/agent_chat_checkpoint.go` 的 `CommitDurableTranscript` 由 `handler.go` 的流式和非流式直连路径共同装配，best-effort checkpoint 仍是独立 observer。相关 commit 失败、commit 调用、mixed-result 消费与 Runtime API store 错误回归均通过。
 
 ## 5. 结构性问题：失控趋势主要在哪里
 
@@ -325,7 +325,7 @@ GOMAXPROCS=2 go test \
 
 它们证明三个相关协议领域的反例，不等于五起线上故障。特别是不可编码 payload 是确定性故障注入，服务级旧事件测试也不等于已验证宿主必然会投递该乱序。
 
-归档后状态：临时材料仍在 `.tmp/`，但五个反例已有正式替代，位于 `backend/internal/supervision/execution_protocol_regression_test.go`：前四个分别对应 4.1/4.2，`TestOldSessionProjectionDoesNotCloseNewRun`（`:92`）对应 4.3，另有 `TestSessionProjectionWithGenerationTerminalizesOnlyMatchingRun`（`:115`）验证正向路径。本轮运行这六个测试全部通过。4.4/4.5 的修复由现有包级测试间接覆盖，但专门交错断言仍待补。
+归档后状态：临时材料仍在 `.tmp/`，但五个反例已有正式替代，位于 `backend/internal/supervision/execution_protocol_regression_test.go`：前四个分别对应 4.1/4.2，`TestOldSessionProjectionDoesNotCloseNewRun`（对应 4.3）与 `TestSessionProjectionWithGenerationTerminalizesOnlyMatchingRun` 验证正负代际隔离。另新增 `TestCompleteRunFailsClosedWithoutAtomicIntent`、`TestScanOnceRepairsMissingCompletionIntent`、`TestNudgeRejectsLeaseAfterReparkInterleave` 与 4.4 的 trigger 交错回归，补齐 4.2/4.4/4.5 的缺口；这些测试全部通过。
 
 ### 7.3 严格架构测试失败
 
@@ -338,7 +338,7 @@ GOMAXPROCS=2 go test -p 1 -vet=off ./internal/architecture \
 
 ### 7.4 尚未动态验证的边界
 
-- clear 与新 park 的确定性交错；lease 获取与新 epoch 追加的交错；
+- 真实宿主/多进程中的 clear 与新 park、lease 获取与新 epoch 追加交错（已有 store/service 层确定性回归，不等同于真实并发进程故障注入）；
 - 实际 checkpoint 跳过/失败后，消费回执已写入时的进程退出恢复；
 - 真实 CLI/API 下旧 terminal 事件遇到 session reuse；
 - execution claim 接管后旧 worker 写 task/result；
@@ -363,15 +363,15 @@ GOMAXPROCS=2 go test -p 1 -vet=off ./internal/architecture \
 
 ### 阶段一：修写入与提交不变量，不先搬包
 
-4.1–4.6 均已在归档后工作区修复；兼容路径仍需宿主/回归清单收敛：
+4.1–4.6 均已在修复提交中闭合；结构性和工程约束仍按阶段二/三继续收敛：
 
-- 已删除 clear 的同表二次无条件写，lease 返回经校验的不可变 claim；仍需补确定性交错回归。
+- 已删除 clear 的同表二次无条件写，lease 返回经校验的不可变 claim；clear/repark 与 join/repark/lease 的确定性交错回归已补齐。
 - 已分离真实历史 commit 与 best-effort observer：durable commit 失败 fail closed，observer 不再充当持久化证明。
 - 进度事件已改为条件写入，全行 CAS 不再回退/刷新进度。
-- SQLite 权威 store 已把 terminal 与 outbox intent 同事务提交，并采用 durable winner；兼容 store 和历史缺 intent 行仍待收敛。
+- SQLite 权威 store 已把 terminal 与 outbox intent 同事务提交并采用 durable winner；缺少原子能力的 store 在 `CompleteRun` fail closed，`ScanOnce` 有界回填历史缺 intent 行。
 - identity-aware 完成命令已绑定具体 execution generation；空 identity legacy 事件仍按 session sweep。
 
-**验收状态：** 五个 overlay 反例已有正式回归并全部通过；4.6 的 commit 失败、commit 调用与 mixed-result 消费回归也通过。仍需新增 clear/repark、lease/append 的确定性交错测试；覆盖真实进程退出、终态已写但通知未写、legacy 旧事件重放等失败点。不能用测试重试、忽略 error 或放宽期望让它们变绿。
+**验收状态：** 五个 overlay 反例已有正式回归并全部通过；4.6 的 commit 失败、commit 调用、mixed-result 消费与 Runtime API durable commit 回归也通过；4.4/4.5 的确定性交错回归通过。仍需覆盖真实进程退出、终态已写但通知未写、legacy 旧事件重放等失败点。不能用测试重试、忽略 error 或放宽期望让它们变绿。
 
 ### 阶段二：收窄命令与能力，统一宿主策略
 
@@ -405,6 +405,6 @@ Coordinator 保留执行调度与领域所有权，通用父 turn 协议通过�
 
 **停止以“再加一个恢复入口/标志”作为默认修法。先闭合当前协议，再让现有多个入口收敛。**
 
-项目已经有可利用的架构资产：严格 join、单行 turn 账本、结果身份、取消 intent、事务结果胶囊与大量测试。归档后第 4 节六类写入协议缺口均已收敛，剩余最突出的边界是架构门禁。从本次调用链看，主要治理成本不是文件数量本身（审计快照 412，复核 414），而是同一个完成/恢复条件需要跨多层共同维护，且个别层仍拿不到足够强的提交或执行身份凭证；本次未做成本量化，因此不作定量判断。
+项目已经有可利用的架构资产：严格 join、单行 turn 账本、结果身份、取消 intent、事务结果胶囊与大量测试。归档后第 4 节六类写入协议缺口均已收敛并有正式回归，剩余最突出的边界是架构门禁。从本次调用链看，主要治理成本不是文件数量本身（审计快照 412，修复后 415），而是同一个完成/恢复条件需要跨多层共同维护，且个别层仍拿不到足够强的提交或执行身份凭证；本次未做成本量化，因此不作定量判断。
 
 因此，建议定性为：**执行主干仍可维护；审计时的控制面边界漂移已通过局部协议修复显著收敛，但架构棘轮仍未闭合。继续增量收敛，不进行大一统重写。**

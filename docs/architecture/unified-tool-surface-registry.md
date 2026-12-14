@@ -54,7 +54,7 @@
 | --- | --- | --- | --- |
 | D1 | 核心面 25 个 | `internal/tools` + goal capability，两侧同源 | ✅ 已统一 |
 | D2 | chrome-devtools 30 个 | stdio MCP，配置只在 aicli TUI 会话生效；runtime-server MCP 注册表为空（`configs/mcp.yaml` = `mcpServers: {}`） | ⚠️ **配置未共享** |
-| D3 | 编排面 ~31 个（`subagent_*`×17、`job_*`×8、`team_*`×2、`schedule_*`×4、`plan_*`×3、`ask_user_question`） | 后端协调层（`internal/subagentbatch` / `schedule` / `teamsupervisor` / supervision）**已在 runtime-server**，但工具注册层没人把它们包装成 capability 暴露 | ❌ **注册层欠账** |
+| D3 | 编排面（`subagent_*`×14、`job_*`×8、`team_*`×2、`schedule_*`×4、`plan_*`×3、`ask_user_question`） | 后端协调层（`internal/subagentbatch` / `schedule` / `teamsupervisor` / supervision）**已在 runtime-server**，但工具注册层没人把它们包装成 capability 暴露 | ❌ **注册层欠账** |
 | D4 | 核心面内部小差异（web 有 `bash`/`execute_shell_command`/`read`；aicli 用 `shell`/`view`） | 两套目录注册点各自维护名单 | ⚠️ 名单漂移风险 |
 
 ### 2.3 Profile 现状（与工具面的对接缺口）
@@ -272,7 +272,7 @@ aicli 侧已实测 `cache_read_reported: true`）。提供 per-profile 的 MCP �
 | 工具族 | 数量 | server 执行层现状 | 缺口 | 适配动作 | 阶段 |
 | --- | --- | --- | --- | --- | --- |
 | `job_*`（start/output/cancel/monitor/control/input/list/search） | 8 | ✅ `broker.Background` = `h.getBackgroundManager(config)`（handler.go:5750-5763），durable 作业在 server 进程内 | 无执行缺口；观测端点不显示 | 无需适配执行；阶段 2 让 Builder 把 broker 定义纳入 `/runtime/tools` 与冻结面 | 2 |
-| `spawn_subagents` + `subagent_*`（spawn/wait/status/events/input/followup/approve/close/control/inspect/list/resume/send/apply_worktree/discard/ack_lifecycle） | 17 | ✅ `broker.AgentSessions = &sessionAgentController{handler: h}` + `broker.Supervision = newHandlerSupervisionToolController(h)`（handler.go:5682/5728-5731），durable batch store 在 server | 同上 | 同上；web 会话 spawn 走同一 durable batch 存储 | 2 |
+| `spawn_subagents` + `subagent_*`（spawn/wait/events/input/followup/approve/answer/close/inspect/list/resume/send/apply_worktree/discard） | 15 | ✅ `broker.AgentSessions = &sessionAgentController{handler: h}` + `broker.Supervision = newHandlerAgentResultReader(h)`；durable batch store 在 server | 同上 | 同上；web 会话 spawn 走同一 durable batch 存储 | 2 |
 | `team_spawn` / `team_wait` | 2 | ✅ `broker` 经 `h.getTeamStore()` 接线（handler.go:5686-5716）；`DefinitionsForContext` 按 active team run 过滤（team_tools.go:48） | 同上 | 同上（含"无 active run 时隐藏 team 专属工具"的上下文语义保留） | 2 |
 | `schedule_*`（create/list/update/delete） | 4 | ✅ `h.scheduleService`（handler.go:360，gateway 进程内 schedule.Service + sqlite store） | 无执行缺口 | 同上 | 2 |
 | `plan_enter` / `plan_exit` / `plan_review` | 3 | ⚠️ broker 字段 `PlanMode`/`PlanReview` 是 TUI 本地控制器；server 侧 `internal/planmode` 已被 chat actor 引用（挂起/恢复/压缩），但 web 直连路径未接 PlanMode 控制器 | 交互控制器缺适配 | 把 plan mode 控制器接到 web 路径：actor 侧 planmode 状态 + server 审批通道（已有 pending_approval 基建）；`plan_review` 的交互回合走 P1-7 待交互注册表 | 2（后置可独立） |
@@ -831,7 +831,7 @@ profile 未声明 = 保持只读（只收不放宽）。
 当前会话工具面：54 个工具（与 /api/runtime/tools 同源）
 [core] ×20               （aicli_exec … write）
 [mcp:aicli_goal] ×2      （get_goal / update_goal）
-[orchestration] ×32      （job_*×8 + subagent_*×17 + team_*×2 + schedule_*×4
+[orchestration] ×32      （job_*×8 + subagent_*×14 + team_*×2 + schedule_*×4
                            + plan_review + ask_user_question）
 ```
 
