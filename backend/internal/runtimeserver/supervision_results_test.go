@@ -119,6 +119,18 @@ func TestSupervisionResultSourceLoadsBatchTaskResult(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "task-1", byTask.TaskID)
+	// The parent-facing identity is the task id. The mailbox reminder carries
+	// task=<id> and child=<session>; a model may pass that task id as id in
+	// subagent_inspect_task, with or without the separate task_id field.
+	byTaskID, found, err := source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "parent-1"}, "task-1", "task-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "task-1", byTaskID.TaskID)
+	require.Equal(t, "child-1", byTaskID.SessionID)
+	byTaskOnly, found, err := source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "parent-1"}, "", "task-1")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "task-1", byTaskOnly.TaskID)
 	_, found, err = source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "parent-1"}, "child-unknown", "")
 	require.NoError(t, err)
 	require.False(t, found)

@@ -18,12 +18,7 @@ const backgroundJobReportReplayWindow = 48 * time.Hour
 // isTerminalBackgroundJobEventType reports whether an event type is a terminal
 // job transition. The disposition is still derived from the persisted job row.
 func isTerminalBackgroundJobEventType(eventType string) bool {
-	switch strings.ToLower(strings.TrimSpace(eventType)) {
-	case "completed", "failed", "timed_out", "cancelled", "canceled", "interrupted", "expired", "orphaned", "abandoned":
-		return true
-	default:
-		return false
-	}
+	return background.IsTerminalJobEvent(eventType)
 }
 
 // projectBackgroundJobTerminal is the API host adapter: required background

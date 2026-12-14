@@ -1172,11 +1172,12 @@ func (c *SubagentBatchCoordinator) runBatch(ctx context.Context, claim subagentb
 		"task_count":          len(tasks),
 	})
 
-	reports, runErr := c.runTasksWithProgress(ctx, claim, opts, tasks, progressWriteback, cancel)
+	settlement := batchSettlement{BatchStartOptions: opts, claim: claim, committed: make(map[string]bool)}
+	reports, runErr := c.runTasksWithProgress(ctx, settlement, tasks, progressWriteback, cancel)
 	// Stop refreshing before finalization: the settle path below force-writes
 	// its own stamps, and no throttled tick may race the terminal result CAS.
 	stopProgress()
-	c.finalizeBatch(ctx, claim, opts, tasks, reports, runErr)
+	c.finalizeBatchResults(ctx, batchID, settlement, tasks, reports, runErr, false)
 }
 
 // startHeartbeat renews the durable owner lease while the scheduler is
@@ -1397,11 +1398,8 @@ func (c *SubagentBatchCoordinator) emitTaskProgressError(batchID, taskID string,
 	c.emit("subagent.batch.progress", payload)
 }
 
-// runTasksWithProgress runs the tasks through the scheduler, mirroring task
-// transitions (started) into the store along the way. Result persistence is
-// deferred to finalizeBatch so the worker writes the cohort atomically and
-// avoids racing per-task CAS from parallel wave goroutines.
-func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, claim subagentbatch.ExecutionClaim, opts BatchStartOptions, tasks []SubagentTask, progressWriteback bool, cancelBatch context.CancelFunc) ([]SubagentResult, error) {
+func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, opts batchSettlement, tasks []SubagentTask, progressWriteback bool, cancelBatch context.CancelFunc) ([]SubagentResult, error) {
+	claim := opts.claim
 	batchID := claim.BatchID
 	writeCtx := claim.WriteContext(ctx)
 	c.mu.Lock()
@@ -1429,6 +1427,18 @@ func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, cla
 		},
 		OnTaskBound: func(taskID, childSessionID string) {
 			c.bindTaskChildSession(writeCtx, batchID, taskID, childSessionID)
+		},
+		onTaskResult: func(task SubagentTask, report SubagentResult) {
+			if ctx.Err() != nil || !reportProduced(report) {
+				return
+			}
+			status, result := batchTaskResult(task.ID, task.Role, report, batchAbortNone)
+			alreadyTerminal, err := c.prepareTaskResult(writeCtx, batchID, task.ID, status, result, progressWriteback)
+			if err != nil {
+				c.emitTaskProgressError(batchID, task.ID, err)
+			} else if !alreadyTerminal {
+				opts.committed[task.ID] = true
+			}
 		},
 	}
 	// Fork snapshot injection (P2-1'): only load the parent history when at
@@ -1703,12 +1713,35 @@ func normalizeTaskReport(r *SubagentResult) {
 	}
 }
 
-// finalizeBatch persists per-task results, computes the terminal batch status
-// and summary, and emits the matching terminal lifecycle event.
+func batchTaskResult(taskID, role string, report SubagentResult, abortReason batchAbortReason) (subagentbatch.TaskStatus, *subagentbatch.TaskResult) {
+	normalizeTaskReport(&report)
+	result := &subagentbatch.TaskResult{
+		TaskID: taskID, Role: role, SessionID: report.SessionID, UsageTotal: usageTotal(report.Usage),
+		Summary: report.Summary, Findings: report.Findings, Error: report.Error,
+		Patches: batchFilePatchesToSpec(report.Patches), RouteWarnings: append([]string(nil), report.Route.Warnings...),
+	}
+	switch {
+	case report.ErrorCode == "task_canceled" || report.CancelSource == "task_close":
+		return subagentbatch.TaskCanceled, result
+	case report.Success && report.Error == "":
+		result.Success = true
+		return subagentbatch.TaskSucceeded, result
+	case abortReason == batchAbortCanceled:
+		return subagentbatch.TaskCanceled, result
+	case abortReason == batchAbortTimedOut:
+		return subagentbatch.TaskTimedOut, result
+	case strings.TrimSpace(result.Summary) != "" || len(result.Findings) > 0 || len(result.Patches) > 0:
+		return subagentbatch.TaskFailedWithResult, result
+	default:
+		return subagentbatch.TaskFailed, result
+	}
+}
+
 type batchSettlement struct {
 	BatchStartOptions
 	claim       subagentbatch.ExecutionClaim
 	idleVersion int64
+	committed   map[string]bool
 }
 
 func batchSettlementFor(batch *subagentbatch.SubagentBatch) batchSettlement {
@@ -1793,6 +1826,13 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 		payload map[string]interface{}
 	}
 	var pending []taskEvent
+	queueTaskEvent := func(taskID string, status subagentbatch.TaskStatus) {
+		pending = append(pending, taskEvent{"subagent.task.completed", map[string]interface{}{
+			"batch_id": batchID,
+			"task_id":  taskID,
+			"status":   string(status),
+		}})
+	}
 	emitTasks := func() {
 		for _, event := range pending {
 			c.emit(event.kind, event.payload)
@@ -1820,36 +1860,23 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 			// Preserve both their status and their capsule, regardless of which
 			// reports this execution returned.
 			statuses[taskID] = string(existing.Status)
+			if settlement.committed[taskID] {
+				queueTaskEvent(taskID, existing.Status)
+				if existing.Status == subagentbatch.TaskFailed || existing.Status == subagentbatch.TaskFailedWithResult {
+					criticalErrors = append(criticalErrors, compactTaskError(taskID, existing.ErrorCode))
+				}
+			}
 			continue
 		}
-		result := &subagentbatch.TaskResult{TaskID: taskID, Role: task.Role}
+		var result *subagentbatch.TaskResult
 		var ts subagentbatch.TaskStatus
 		if i < len(reports) && reportProduced(reports[i]) {
-			r := reports[i]
-			normalizeTaskReport(&r)
-			result.SessionID, result.UsageTotal = r.SessionID, usageTotal(r.Usage)
-			result.Summary, result.Findings, result.Error = r.Summary, r.Findings, r.Error
-			result.Patches = batchFilePatchesToSpec(r.Patches)
-			result.RouteWarnings = append([]string(nil), r.Route.Warnings...)
-			switch {
-			case r.ErrorCode == "task_canceled" || r.CancelSource == "task_close":
-				ts = subagentbatch.TaskCanceled
-			case r.Success && r.Error == "":
-				ts, result.Success = subagentbatch.TaskSucceeded, true
-			case abortReason == batchAbortCanceled:
-				ts = subagentbatch.TaskCanceled
-			case abortReason == batchAbortTimedOut:
-				ts = subagentbatch.TaskTimedOut
-			default:
-				ts = subagentbatch.TaskFailed
-				// Only a real report can carry a partial deliverable. The
-				// zero-report branch below has no payload to recover.
-				if strings.TrimSpace(result.Summary) != "" || len(result.Findings) > 0 || len(result.Patches) > 0 {
-					ts = subagentbatch.TaskFailedWithResult
-				}
-				criticalErrors = append(criticalErrors, compactTaskError(taskID, r.Error))
+			ts, result = batchTaskResult(taskID, task.Role, reports[i], abortReason)
+			if ts == subagentbatch.TaskFailed || ts == subagentbatch.TaskFailedWithResult {
+				criticalErrors = append(criticalErrors, compactTaskError(taskID, result.Error))
 			}
 		} else {
+			result = &subagentbatch.TaskResult{TaskID: taskID, Role: task.Role}
 			unreported = true
 			switch abortReason {
 			case batchAbortCanceled:
@@ -1886,12 +1913,7 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 		if alreadyTerminal {
 			continue
 		}
-		payload := map[string]interface{}{
-			"batch_id": batchID,
-			"task_id":  taskID,
-			"status":   string(ts),
-		}
-		pending = append(pending, taskEvent{"subagent.task.completed", payload})
+		queueTaskEvent(taskID, ts)
 	}
 	if resultWriteBlocked {
 		// A durable batch fence won while task results were being flushed. Do not

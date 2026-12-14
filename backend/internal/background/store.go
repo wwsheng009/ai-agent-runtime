@@ -687,6 +687,10 @@ func (s *SQLiteStore) ListJobs(ctx context.Context, filter JobFilter) ([]Job, er
 		clauses = append(clauses, "session_id = ?")
 		args = append(args, strings.TrimSpace(filter.SessionID))
 	}
+	if turnID := strings.TrimSpace(filter.RequiredTurnID); turnID != "" {
+		clauses = append(clauses, "json_extract(metadata_json, '$.parent_turn_id') = ? AND json_extract(metadata_json, '$.finalization_policy') = ?")
+		args = append(args, turnID, string(JobPolicyRequired))
+	}
 	if len(filter.Status) > 0 {
 		statuses := make([]string, 0, len(filter.Status))
 		for _, status := range filter.Status {

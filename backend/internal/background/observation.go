@@ -9,15 +9,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/outputdrain"
 )
 
-// MetadataTerminalObserved marks a job whose terminal state an in-flight
-// task_output long-poll will surface to the model. Hosts read it through
-// TerminalObserved: when set, the terminal state is already in the model's
-// context, so the supervision projection records the durable inbox item without
-// scheduling a redundant wake turn.
-//
-// It is exported so hosts (and their tests) can stamp jobs whose terminal state
-// reaches the model through a read path other than the broker's wait. Prefer
-// TerminalObserved for reads: a missing key means "not observed".
+// MetadataTerminalObserved records an in-flight waiter at the terminal transition.
 const MetadataTerminalObserved = "terminal_observed"
 
 // Terminal output drain metadata. output_drained_at marks the terminal
@@ -212,9 +204,7 @@ func (m *Manager) outputWaitActive(jobID string) bool {
 	return active
 }
 
-// TerminalObserved reports whether the job's terminal state has already been
-// (or is about to be) surfaced to the model through a task_output wait. Hosts
-// use it to record the terminal notification without forcing an extra turn.
+// TerminalObserved reports waiter presence independently of mailbox acknowledgement.
 func TerminalObserved(job *Job) bool {
 	if job == nil {
 		return false

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
@@ -71,7 +72,7 @@ func (a *SessionActor) admitMailboxWake(ctx context.Context, wake *mailboxWake) 
 	if err != nil {
 		return fail(err)
 	}
-	if decision.WakeSeq < wake.seq || decision.Finalize || len(decision.Attention) > 0 {
+	if decision.WakeSeq != wake.seq || decision.Finalize || len(decision.Attention) > 0 {
 		return fail(errSessionRunSuperseded)
 	}
 	budget := &a.mailboxBudget
@@ -212,12 +213,23 @@ func (a *SessionActor) watchWaitingMailbox() {
 }
 
 func (a *SessionActor) mailboxAttention(ctx context.Context, turnID string) {
-	_ = a.updateState(ctx, func(state *RuntimeState) error {
-		if state.CurrentTurnID == turnID && state.TurnPhase == ParentTurnPhaseWaiting && !state.HasPendingInteraction() {
-			state.TurnPhase = ParentTurnPhaseAttention
-			state.LastRunTerminalReason = "mailbox_resume_unavailable"
-			state.UpdatedAt = time.Now().UTC()
+	var payload map[string]interface{}
+	err := a.updateState(ctx, func(state *RuntimeState) error {
+		if state.CurrentTurnID != turnID || state.TurnPhase != ParentTurnPhaseWaiting || state.HasPendingInteraction() {
+			return errSessionRunSuperseded
 		}
+		state.TurnPhase = ParentTurnPhaseAttention
+		state.LastRunTerminalReason = "mailbox_resume_unavailable"
+		state.UpdatedAt = time.Now().UTC()
+		payload = map[string]interface{}{
+			"turn_id": turnID,
+			"phase":   string(state.TurnPhase),
+			"reason":  state.LastRunTerminalReason,
+		}
+		annotateLogicalTurnPayload(payload, state.CurrentEpisodeID, state.TurnPhase)
 		return nil
 	})
+	if err == nil {
+		a.publish(runtimeevents.Event{Type: "parent.turn.attention_required", SessionID: a.id, Payload: payload})
+	}
 }

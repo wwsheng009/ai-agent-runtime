@@ -164,7 +164,6 @@ func DecideTurn(input TurnInput) Decision {
 	}
 	pending := make([]string, 0)
 	missing := make([]string, 0)
-	var wakeSeq int64
 	for _, taskID := range required {
 		msg, ok := terminalByTask[taskID]
 		if !ok {
@@ -173,7 +172,6 @@ func DecideTurn(input TurnInput) Decision {
 		}
 		if msg.Seq > input.ConsumedSeq && !consumedIDs[msg.MessageID] {
 			missing = append(missing, taskID)
-			wakeSeq = max(wakeSeq, msg.Seq)
 		}
 	}
 	attention := make([]string, 0)
@@ -188,14 +186,15 @@ func DecideTurn(input TurnInput) Decision {
 	}
 	attention = normalizeTaskIDs(attention)
 	decision := Decision{Pending: pending, MissingResults: missing, Attention: attention}
+	if len(missing) > 0 && len(attention) == 0 {
+		decision.WakeSeq = input.ConsumedSeq + 1
+	}
 	switch {
 	case len(attention) > 0:
 		decision.Reason = "attention_required"
 	case len(pending) > 0:
-		decision.WakeSeq = wakeSeq
 		decision.Reason = "pending_children"
 	case len(missing) > 0:
-		decision.WakeSeq = wakeSeq
 		decision.Reason = "unconsumed_results"
 	default:
 		decision.Finalize = true

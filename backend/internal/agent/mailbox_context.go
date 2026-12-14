@@ -2,10 +2,15 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -14,13 +19,38 @@ func (loop *ReActLoop) injectMailbox(ctx context.Context, sessionID string, iden
 	if !loop.config.PassiveMailbox || coordinator == nil || loop.turnID == "" {
 		return 0, nil
 	}
+	// The durable cursor is the authoritative acknowledgement boundary. A
+	// pending deferred ack may be ahead of it (subagent_wait delivered a page
+	// whose transcript commit has not landed yet), so only ever skip the
+	// maximum of the two. Using pendingMailboxAckSeq alone restarted at zero
+	// on the next turn and re-injected already acknowledged reports.
+	afterSeq, err := coordinator.Cursor(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if pending := loop.pendingMailboxAckSeq(sessionID); pending > afterSeq {
+		afterSeq = pending
+	}
 	// A wait page returned by subagent_wait is already in the parent transcript
 	// (as the tool result) but its deferred ack may not be committed yet. Do
 	// not inject that same page again while it is waiting for the durable
 	// transcript proof.
-	body, seq, err := coordinator.UnreadPromptAfter(ctx, sessionID, loop.pendingMailboxAckSeq(sessionID))
+	delivered := func(report agentmailbox.Message) bool {
+		if report.OriginTurnID != loop.turnID || report.Kind != agentmailbox.KindTerminal || report.ResultRef != "background_job:"+report.TaskID {
+			return false
+		}
+		return jobOutputInTranscript(report, builder.history, prompt.history)
+	}
+	body, seq, err := coordinator.UnreadPromptForDelivery(ctx, sessionID, afterSeq, delivered)
 	if err != nil || seq == 0 {
 		return 0, err
+	}
+	if body == "" {
+		committed, err := loop.persistHistoryForMailboxAck(ctx, builder, persist)
+		if err != nil || !committed {
+			return 0, err
+		}
+		return seq, nil
 	}
 	seqText := strconv.FormatInt(seq, 10)
 	for _, existing := range prompt.Messages() {
@@ -41,6 +71,40 @@ func (loop *ReActLoop) injectMailbox(ctx context.Context, sessionID string, iden
 		return 0, err
 	}
 	return seq, nil
+}
+
+func (result toolExecutionResult) withJobOutputReceipt(metadata types.Metadata) types.Metadata {
+	if result.Call.Name != toolbroker.ToolJobOutput || result.Error != "" {
+		return metadata
+	}
+	jobID, _ := result.Metadata["job_id"].(string)
+	if jobID == "" {
+		return metadata
+	}
+	if metadata == nil {
+		metadata = types.NewMetadata()
+	}
+	metadata["job_output_id"] = jobID
+	return metadata
+}
+
+func jobOutputInTranscript(report agentmailbox.Message, history, prompt []types.Message) bool {
+	for index := len(history) - 1; index >= 0; index-- {
+		message := history[index]
+		if message.Role != "tool" || message.ToolCallID == "" || message.Metadata.GetString("job_output_id", "") != report.TaskID {
+			continue
+		}
+		var output background.TaskOutputResult
+		if json.Unmarshal([]byte(message.Content), &output) != nil || !agentmailboxadapter.JobOutputCoversReport(output, report) {
+			continue
+		}
+		for _, visible := range prompt {
+			if visible.Role == "tool" && visible.ToolCallID == message.ToolCallID && strings.HasPrefix(visible.Content, message.Content) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pendingMailboxAckSeq is the highest mailbox sequence already delivered to

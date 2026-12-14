@@ -248,16 +248,25 @@ func (s ParentSnapshot) RenderPrompt() string {
 }
 
 func (s ParentSnapshot) RenderWindow() (string, int64) {
+	return s.renderWindow(nil)
+}
+
+func (s ParentSnapshot) renderWindow(delivered func(agentmailbox.Message) bool) (string, int64) {
 	var b strings.Builder
 	var rendered int64
 	if len(s.Unread) > 0 {
-		b.WriteString("[Child mailbox]\n")
 		for _, message := range s.Unread {
 			if b.Len() >= maxParentMailboxPromptBytes {
 				b.WriteString("[mailbox prompt truncated; call subagent_wait for the remaining reports]\n")
 				return strings.TrimSpace(b.String()), rendered
 			}
 			rendered = message.Seq
+			if delivered != nil && delivered(message) {
+				continue
+			}
+			if b.Len() == 0 {
+				b.WriteString("[Child mailbox]\n")
+			}
 			b.WriteString("- task=")
 			b.WriteString(strings.TrimSpace(message.TaskID))
 			if child := strings.TrimSpace(message.ChildID); child != "" {
@@ -339,6 +348,10 @@ func (c *ParentCoordinator) UnreadPrompt(ctx context.Context, sessionID string) 
 // by subagent_wait is not injected a second time before its deferred ack is
 // committed.
 func (c *ParentCoordinator) UnreadPromptAfter(ctx context.Context, sessionID string, afterSeq int64) (string, int64, error) {
+	return c.UnreadPromptForDelivery(ctx, sessionID, afterSeq, nil)
+}
+
+func (c *ParentCoordinator) UnreadPromptForDelivery(ctx context.Context, sessionID string, afterSeq int64, delivered func(agentmailbox.Message) bool) (string, int64, error) {
 	if c == nil || c.Mailbox == nil {
 		return "", 0, ErrMailboxNotConfigured
 	}
@@ -349,7 +362,7 @@ func (c *ParentCoordinator) UnreadPromptAfter(ctx context.Context, sessionID str
 	if err != nil {
 		return "", 0, err
 	}
-	text, seq := (ParentSnapshot{Unread: messages}).RenderWindow()
+	text, seq := (ParentSnapshot{Unread: messages}).renderWindow(delivered)
 	return text, seq, nil
 }
 

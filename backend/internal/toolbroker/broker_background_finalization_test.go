@@ -65,6 +65,33 @@ func TestBrokerJobStartDefaultPolicyStaysDetached(t *testing.T) {
 	require.Equal(t, string(background.JobPolicyDetached), metadata["finalization_policy"])
 }
 
+func TestBrokerJobStartMailboxDefaultsAndOverrides(t *testing.T) {
+	manager := background.NewManager(background.Config{StorePath: filepath.Join(t.TempDir(), "jobs.sqlite")})
+	t.Cleanup(func() { _ = manager.Close() })
+	broker := &Broker{Background: manager}
+	ctx := toolctx.WithJobMailbox(requiredJobTestContext(), "session-required-job", "turn-required-job", "episode-required-job")
+	for _, test := range []struct {
+		ctx    context.Context
+		policy string
+		want   background.JobFinalizationPolicy
+	}{
+		{ctx, "", background.JobPolicyRequired},
+		{ctx, "detached", background.JobPolicyDetached},
+		{ctx, "explicit_followup", background.JobPolicyExplicitFollowup},
+		{toolctx.WithTurnID(ctx, "another-turn"), "", background.JobPolicyDetached},
+		{requiredJobTestContext(), "", background.JobPolicyDetached},
+	} {
+		args := map[string]interface{}{"command": "echo mailbox"}
+		if test.policy != "" {
+			args["finalization_policy"] = test.policy
+		}
+		raw, metadata, err := broker.Execute(test.ctx, "session-required-job", ToolJobStart, args)
+		require.NoError(t, err)
+		require.Equal(t, test.want, raw.(BackgroundTaskResult).FinalizationPolicy)
+		require.Equal(t, string(test.want), metadata["finalization_policy"])
+	}
+}
+
 func TestBrokerJobStartRequiredFailsClosedWithoutResumeIdentity(t *testing.T) {
 	manager := background.NewManager(background.Config{
 		StorePath: filepath.Join(t.TempDir(), "background.sqlite"),

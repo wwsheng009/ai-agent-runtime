@@ -224,6 +224,42 @@ func TestSQLiteSessionStorageUpdateKeepsRepeatedContentWithDistinctIdentities(t 
 	requireNoDuplicateCanonicalIdentities(t, store, session.ID)
 }
 
+func TestSQLiteSessionStorageUpdateAppendsRepeatedPromptWithMailboxReminder(t *testing.T) {
+	ctx := context.Background()
+	store := newTestSQLiteSessionStorage(t, nil)
+
+	session := NewSession("canonical-mailbox-repeat-user")
+	session.AddMessage(*types.NewUserMessage("审查mailbox v2架构重构的状态"))
+	session.AddMessage(*types.NewAssistantMessage("已完成上一轮审查"))
+	require.NoError(t, store.Save(ctx, session))
+
+	loaded, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	repeated := *types.NewUserMessage("审查mailbox v2架构重构的状态")
+	reminder := *types.NewUserMessage("<system-reminder kind=child_mailbox>child completed</system-reminder>")
+	reminder.Metadata.Set("mailbox_seq", "1")
+	loaded.ReplaceHistory([]types.Message{repeated, reminder})
+	prepared := loaded.GetMessages()
+	verify, err := PrepareTranscriptCommit(ctx, store, loaded, prepared)
+	require.NoError(t, err)
+	require.Error(t, verify(ctx))
+	require.NoError(t, store.Update(ctx, loaded))
+	require.NoError(t, verify(ctx))
+	tail, err := store.transcriptTail(ctx, session.ID, 2)
+	require.NoError(t, err)
+	require.Len(t, tail, 2)
+	for index := range tail {
+		require.Equal(t, types.MessageID(prepared[index]), types.MessageID(tail[index]))
+	}
+	require.NoError(t, store.Update(ctx, loaded))
+	require.Equal(t, []string{
+		"user:审查mailbox v2架构重构的状态",
+		"assistant:已完成上一轮审查",
+		"user:审查mailbox v2架构重构的状态",
+		"user:<system-reminder kind=child_mailbox>child completed</system-reminder>",
+	}, rawCanonicalContents(t, store, session.ID))
+}
+
 // TestSQLiteSessionStorageReadsCollapseDuplicateIdentities covers repair of the
 // sessions already written by the pre-fix append arithmetic: the duplicate rows
 // stay in session_messages (they must not be deleted behind the user's back) but

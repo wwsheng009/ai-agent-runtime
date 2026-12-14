@@ -5949,6 +5949,7 @@ func toolResultsToPayloads(results []toolExecutionResult, advisory string) []Too
 		}
 		envelope := result.Envelope
 		payload.Content = output.RenderToolResultContentForModel(result.Output, result.Error, envelope)
+		payload.Metadata = result.withJobOutputReceipt(payload.Metadata)
 		if result.Error != "" {
 			payload.Metadata["tool_error"] = result.Error
 		}
@@ -6379,6 +6380,7 @@ func toolExecutionResultMessage(result toolExecutionResult) *types.Message {
 	if strings.TrimSpace(result.Error) != "" {
 		message.Metadata["tool_error"] = result.Error
 	}
+	message.Metadata = result.withJobOutputReceipt(message.Metadata)
 	return message
 }
 

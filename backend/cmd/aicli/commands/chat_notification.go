@@ -44,13 +44,14 @@ type chatTitleOptions struct {
 }
 
 type chatTitleSnapshot struct {
-	baseState chatTitleState
-	tools     map[string]struct{}
-	actions   map[uint64]string
-	latestID  uint64
-	project   string
-	model     string
-	thread    string
+	baseState     chatTitleState
+	mailboxTurnID string
+	tools         map[string]struct{}
+	actions       map[uint64]string
+	latestID      uint64
+	project       string
+	model         string
+	thread        string
 	// branch is the current git branch for the title "git-branch" item.
 	// Empty when unavailable/detached, matching Codex omission semantics.
 	branch     string
@@ -126,9 +127,28 @@ func (n *chatTitleNotifier) SetBaseState(state chatTitleState) {
 		state = chatTitleRunning
 	}
 	n.mu.Lock()
+	if n.snapshot.baseState == state {
+		n.mu.Unlock()
+		return
+	}
 	n.snapshot.baseState = state
 	n.mu.Unlock()
 	n.signal()
+}
+
+func (n *chatTitleNotifier) setMailboxWaiting(turnID string, waiting bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !waiting {
+		if turnID != "" && n.snapshot.mailboxTurnID != turnID {
+			return
+		}
+		turnID = ""
+	}
+	if n.snapshot.mailboxTurnID != turnID {
+		n.snapshot.mailboxTurnID = turnID
+		n.signal()
+	}
 }
 
 func (n *chatTitleNotifier) RefreshMetadata(session *ChatSession) {
@@ -274,8 +294,27 @@ func (n *chatTitleNotifier) run() {
 	}()
 
 	frame := 0
+	var interval time.Duration
+	var ticker *time.Ticker
+	var ticks <-chan time.Time
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
 	for {
 		snapshot := n.currentSnapshot()
+		if next := chatTitleAnimationInterval(snapshot); next != interval {
+			if ticker != nil {
+				ticker.Stop()
+				ticker, ticks = nil, nil
+			}
+			interval, frame = next, 0
+			if interval > 0 {
+				ticker = time.NewTicker(interval)
+				ticks = ticker.C
+			}
+		}
 		// 内存优化（churn）：动画 tick 每 100–160ms 触发一次，
 		// renderChatTerminalTitle 会为快照重建整个标题字符串。TerminalTitleWriter
 		// 本身有去重，但去重发生在渲染之后——这里先按渲染结果去重，避免
@@ -290,26 +329,11 @@ func (n *chatTitleNotifier) run() {
 		// Codex refreshes the goal indicator on a time tick while a turn is
 		// running so "Pursuing goal (Ns)" advances without waiting for events.
 		n.refreshGoalStatusIndicatorForTimeTick(snapshot)
-		interval := chatTitleAnimationInterval(snapshot)
-		var timer *time.Timer
-		var timerC <-chan time.Time
-		if interval > 0 {
-			timer = time.NewTimer(interval)
-			timerC = timer.C
-		}
-
 		select {
 		case <-n.done:
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case <-n.wake:
-			if timer != nil {
-				timer.Stop()
-			}
-			frame = 0
-		case <-timerC:
+		case <-ticks:
 			frame++
 		}
 	}
@@ -395,7 +419,7 @@ func (s chatTitleSnapshot) effectiveState() chatTitleState {
 	if len(s.tools) > 0 || s.baseState == chatTitleRunning {
 		return chatTitleRunning
 	}
-	if s.baseState == chatTitleWaiting {
+	if s.baseState == chatTitleWaiting || s.mailboxTurnID != "" {
 		return chatTitleWaiting
 	}
 	return chatTitleIdle

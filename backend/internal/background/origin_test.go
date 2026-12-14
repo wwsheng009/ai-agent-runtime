@@ -23,6 +23,33 @@ func TestJobOriginContextRoundTrip(t *testing.T) {
 	require.Equal(t, origin, JobOriginFromContext(ctx))
 }
 
+func TestJobMailboxTerminalEvents(t *testing.T) {
+	for _, event := range []string{"completed", "failed", "timed_out", "cancelled", "canceled", "interrupted", "expired", "abandoned", "orphaned", "scheduler_stuck", "recovered_pending_ignored"} {
+		require.True(t, IsTerminalJobEvent(event), event)
+	}
+	for _, event := range []string{"output", "running", "queued", MonitorCheckEventType, "process_created", "recovery_scheduled"} {
+		require.False(t, IsTerminalJobEvent(event), event)
+	}
+}
+
+func TestPromoteShellRejectsWrongOwnerAndPreservesTerminal(t *testing.T) {
+	ctx := context.Background()
+	managed := &managedJob{info: Job{ID: "job", SessionID: "parent", Status: StatusRunning}}
+	manager := &Manager{jobs: map[string]*managedJob{"job": managed}}
+	origin := JobOrigin{ParentSessionID: "other", ParentTurnID: "turn", ParentEpisodeID: "episode", FinalizationPolicy: "required"}
+	_, err := manager.PromoteShell(ctx, "job", origin)
+	require.Error(t, err)
+	origin.ParentSessionID = "parent"
+	managed.info.Status = StatusCompleted
+	job, err := manager.PromoteShell(ctx, "job", origin)
+	require.NoError(t, err)
+	require.Equal(t, StatusCompleted, job.Status)
+	require.Empty(t, JobOriginFromMetadata(job.Metadata))
+	jobs, err := manager.ListJobs(ctx, JobFilter{SessionID: "parent", RequiredTurnID: "turn"})
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+}
+
 func TestSubmitShellPersistsJobOrigin(t *testing.T) {
 	manager := NewManager(Config{})
 	t.Cleanup(func() { require.NoError(t, manager.Close()) })

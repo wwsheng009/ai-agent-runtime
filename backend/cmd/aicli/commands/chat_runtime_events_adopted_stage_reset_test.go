@@ -9,12 +9,46 @@ package commands
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 )
+
+func TestMailboxResumeCompletionIncludesParkedTime(t *testing.T) {
+	session := &ChatSession{Stream: true, RuntimeSession: &runtimechat.Session{ID: "mailbox-duration"}}
+	coord := newTestChatInteractionCoordinator(t, session)
+	t.Cleanup(coord.Shutdown)
+	session.Interaction = coord
+	bridge := newChatRuntimeEventBridge(session)
+	bridge.startProcessor()
+	t.Cleanup(bridge.Shutdown)
+	finished := time.Date(2026, 12, 14, 18, 38, 0, 0, time.Local)
+	send := func(kind string, at time.Time, payload map[string]interface{}) {
+		payload["turn_id"] = "turn-mailbox"
+		bridge.Handle(runtimeevents.Event{Type: kind, SessionID: session.RuntimeSession.ID, Timestamp: at, Payload: payload})
+	}
+	bridge.BeginRun()
+	coord.StartWaiting()
+	send(runtimechat.EventSessionStart, finished.Add(-212*time.Second), map[string]interface{}{})
+	send(runtimechat.EventSessionEnd, finished.Add(-190*time.Second), map[string]interface{}{"turn_phase": "waiting", "success": false})
+	bridge.EndRun()
+	coord.ClearWaiting()
+	coord.mu.Lock()
+	completed := coord.dynamicStatusCompleted
+	coord.mu.Unlock()
+	require.False(t, completed)
+	send(runtimechat.EventSessionStart, finished.Add(-10*time.Second), map[string]interface{}{"mailbox_resume": true})
+	send(runtimechat.EventSessionEnd, finished, map[string]interface{}{"turn_phase": "finalized", "success": true})
+	require.True(t, bridge.WaitForCurrentEvents(3*time.Second))
+	coord.mu.Lock()
+	defer coord.mu.Unlock()
+	require.True(t, coord.dynamicStatusCompleted)
+	require.Equal(t, 212*time.Second, coord.dynamicStatusCompletedElapsed)
+	require.Equal(t, "Worked for 3m 32s • 18:38", coord.webDynamicStatusPayloadLocked(coord.surfaceStatus, time.Now())["text"])
+}
 
 func TestChatRuntimeEventBridge_EndAdoptedRunResetsGhostAnalyzing(t *testing.T) {
 	session := &ChatSession{Stream: true}

@@ -332,6 +332,8 @@ active
 
 被动唤醒来自邮箱终态消息。父 actor 空闲时，消息到达触发一次有界 resume。当前实现按 `turn_id + mailbox seq` 去重，同一 logical turn 最多自动恢复 32 次，每次恢复最多运行 10 分钟。父 actor 正在运行时，消息进入未读队列，在下一个安全工具边界注入，不抢占当前模型流。
 
+父循环在当前工具组结束、下一次模型请求发出前读取未读消息。被动投递把一页报告合并为独立的 `user` 消息，使用 `child_mailbox` 提醒和 `mailbox_seq` 标识。父循环先校验持久化历史，再发送模型请求，模型成功响应后才推进消费游标。显式 `subagent_wait` 通过工具结果投递，历史提交成功后确认消费。`peek=true` 只查询。只要仍有必需任务未完成或未消费，父轮就不能完成。
+
 两条路径共用同一个邮箱、同一个 StepGate 和同一个 TurnGate。不能各写一套。
 
 ### 7.3 消息进入模型上下文的时机
@@ -551,6 +553,8 @@ child 终态和邮箱写入不能依赖跨库事务。
 
 每个执行器在自己的写事务里同时写入任务终态和 outbox 行。独立的 relay 读取 outbox 并调用邮箱 writer。
 
+并行读任务按完成顺序逐个提交，慢任务不会阻止其他任务的报告入箱。写任务携带补丁时，调度器在验证信息确定后随批次结算提交。每次写入都受执行所有权和任务版本约束。批次结算复用已提交的终态，补交早期写入失败的结果，并按原任务顺序汇总。父会话可能分多次读取同一批次的报告。
+
 ```text
 execution store transaction
   update task/batch terminal
@@ -576,10 +580,14 @@ crash between append and mark
 |---|---|---|
 | 轻量 child | 每个 child 一条终态消息 | child lifecycle adapter |
 | batch | 每个 task 一条终态消息，可选 batch 摘要 | task outbox adapter |
-| 后台 job | 每个 job 一条终态消息 | job result adapter |
+| 后台 job | 每个 `required` job 一条终态消息 | job result adapter |
 | Team | Team 级别一条状态/结果消息 | team result adapter |
 
 Batch 和 Team 的内部 task graph、lease、节点状态不进入父模型上下文。父 agent 不需要知道一个任务是通过 child、batch 还是 Team 完成的。
+
+支持 Mailbox 恢复的父轮中，非交互 `job_start` 默认使用 `required`。服务和长期监控应显式使用 `detached`。交互作业及无可恢复父轮的调用默认使用 `detached`。`detached` 和 `explicit_followup` 均不阻止父轮结束，也不发送自动完成通知，可用 `job_output` 查询。普通 `shell` 仅在前台等待超时且进程仍未结束时，将原作业绑定到可恢复父轮。快速完成的命令直接返回工具结果。
+
+若同一轮的 `job_output` 已完整覆盖终态报告，且工具结果同时存在于持久化历史和模型请求中，自动注入时省略重复正文。部分读取、运行中状态和已被压缩掉的工具结果仍保留终态报告。整页按原序列提交，模型请求成功后才推进游标。等待者注册本身不构成消费凭证。
 
 ## 9. 失败、取消与超时
 

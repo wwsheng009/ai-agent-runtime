@@ -422,8 +422,8 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 			return toolResultFailureWithCode(
 				fmt.Errorf("shell job wait failed: %w", execErr),
 				string(runtimeerrors.ErrAgentRunCanceled),
-				"retry the call if the command must complete",
-				map[string]interface{}{"failure_class": "job_wait", "job_id": jobID, "executed": false},
+				"cancellation requested after submission; check job_output and any side effects before retrying",
+				map[string]interface{}{"failure_class": "job_wait", "job_id": jobID, "submitted": true},
 			), nil
 		case "read":
 			return toolResultFailureWithCode(
@@ -472,8 +472,13 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 		metadata["timed_out"] = true
 		metadata["promoted"] = true
 		metadata[toolresult.MetadataNextActionKey] = fmt.Sprintf("job_output job_id=%s offset=%d", execution.JobID, execution.NextOffset)
-		body := fmt.Sprintf("Command still running after %s; moved to background job %s.\n\n%s",
-			timeout, execution.JobID, result.Output)
+		delivery := " Read the result with job_output."
+		if execution.Required {
+			metadata["finalization_policy"] = "required"
+			delivery = " The parent turn requires this result. The mailbox will deliver it automatically."
+		}
+		body := fmt.Sprintf("Command still running after %s; moved to background job %s.%s\n\n%s",
+			timeout, execution.JobID, delivery, result.Output)
 		return &toolkit.ToolResult{
 			Success:    true,
 			OutputKind: toolresult.KindText,
@@ -898,7 +903,7 @@ func longRunningShellCommandHint(command string) string {
 	}
 	for _, pattern := range longRunningShellCommandPatterns {
 		if pattern.MatchString(trimmed) {
-			return "该命令疑似常驻/守护类命令（daemon、dev server、watch 等）：前台执行请显式传 timeout，并优先改用 job_start；若必须先拉起守护进程，请先 `daemon start`（带超时）再查询状态，避免首次调用阻塞。"
+			return "该命令疑似常驻/守护类命令（daemon、dev server、watch 等）。请用 job_start 并显式传 finalization_policy=detached，启动后查询服务状态，避免父轮等待常驻进程退出。"
 		}
 	}
 	return ""

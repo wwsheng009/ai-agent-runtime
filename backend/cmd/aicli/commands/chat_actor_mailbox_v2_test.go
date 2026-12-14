@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/shelljob"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 func TestResolveLocalChatAgentMailboxStorePathCreatesRuntimeDirectory(t *testing.T) {
@@ -57,6 +60,43 @@ func TestDetachedBackgroundJobDoesNotRequireParentTurn(t *testing.T) {
 	require.False(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("")))
 	require.False(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("detached")))
 	require.True(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("required")))
+}
+
+func TestLocalMailboxPromotedShellGatesUntilReportConsumed(t *testing.T) {
+	ctx := toolctx.WithSessionID(context.Background(), "parent-1")
+	ctx = toolctx.WithJobMailbox(ctx, "parent-1", "turn-1", "episode-1")
+	mailbox := agentmailbox.NewMemoryStore()
+	relay := &localBackgroundJobEventRelay{}
+	manager := background.NewManager(background.Config{
+		StorePath:    filepath.Join(t.TempDir(), "background.sqlite"),
+		EventHandler: relay.handle,
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+	host := &localChatRuntimeHost{AgentMailbox: mailbox, Background: manager}
+	relay.bind(host)
+	coordinator := agentcoord.NewParentCoordinator(mailbox)
+	coordinator.Required = localMailboxRequiredTasks(mailbox, nil, manager)
+	result, err := shelljob.Execute(ctx, shelljob.NewManagerRuntime(manager), shelljob.Request{
+		SessionID: "parent-1", Command: "echo promoted-shell", WaitTimeout: time.Nanosecond,
+	})
+	require.NoError(t, err)
+	require.True(t, result.Required)
+	require.True(t, result.Promoted)
+	decision, err := coordinator.TurnDecision(ctx, "parent-1", "turn-1")
+	require.NoError(t, err)
+	require.False(t, decision.Finalize)
+	require.Eventually(t, func() bool {
+		body, seq, err := coordinator.UnreadPrompt(ctx, "parent-1")
+		return err == nil && seq == 1 && strings.Contains(body, "result: promoted-shell")
+	}, 15*time.Second, 25*time.Millisecond)
+	host.replayLocalRequiredBackgroundReports(ctx, manager)
+	decision, err = coordinator.TurnDecision(ctx, "parent-1", "turn-1")
+	require.NoError(t, err)
+	require.Equal(t, []string{result.JobID}, decision.MissingResults)
+	require.NoError(t, coordinator.Ack(ctx, "parent-1", 1))
+	decision, err = coordinator.TurnDecision(ctx, "parent-1", "turn-1")
+	require.NoError(t, err)
+	require.True(t, decision.Finalize)
 }
 
 func TestLocalMailboxRequiredTasksIncludesRegisteredLightweightChild(t *testing.T) {

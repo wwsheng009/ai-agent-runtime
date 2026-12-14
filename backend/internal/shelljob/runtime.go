@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 // Runtime is the thin lifecycle seam used by shell surfaces. It is not a job
@@ -32,6 +33,7 @@ type Snapshot struct {
 	Status   string
 	ExitCode *int
 	TimedOut bool
+	Required bool
 }
 
 // Output is one cursor read from a shell job.
@@ -84,6 +86,7 @@ type Execution struct {
 	ErrorCode      string
 	TimedOut       bool
 	Promoted       bool
+	Required       bool
 	LogPath        string
 	Message        string
 	WaitDelayUsed  bool
@@ -196,6 +199,7 @@ func Execute(ctx context.Context, runtime Runtime, req Request) (Execution, erro
 		ErrorCode:      output.ErrorCode,
 		TimedOut:       snapshot.TimedOut,
 		Promoted:       snapshot.TimedOut,
+		Required:       snapshot.Required,
 		LogPath:        output.LogPath,
 		Message:        output.Message,
 		WaitDelayUsed:  output.WaitDelayUsed,
@@ -291,11 +295,24 @@ func (r *ManagerRuntime) WaitShell(ctx context.Context, jobID string, timeout ti
 	if err != nil {
 		return Snapshot{}, err
 	}
+	required := timedOut && toolctx.HasJobMailbox(ctx, job.SessionID)
+	if required {
+		job, err = r.manager.PromoteShell(ctx, jobID, background.JobOrigin{
+			RootScopeID: job.SessionID, ParentSessionID: job.SessionID,
+			ParentTurnID: toolctx.TurnID(ctx), ParentEpisodeID: toolctx.EpisodeID(ctx),
+			FinalizationPolicy: string(background.JobPolicyRequired),
+		})
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("bind promoted shell to parent turn: %w", err)
+		}
+		timedOut = !background.IsTerminalStatus(job.Status)
+	}
 	return Snapshot{
 		ID:       job.ID,
 		Status:   string(job.Status),
 		ExitCode: job.ExitCode,
 		TimedOut: timedOut,
+		Required: required && timedOut,
 	}, nil
 }
 

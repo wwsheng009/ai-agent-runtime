@@ -32,6 +32,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/tokenestimate"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -1621,6 +1622,12 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		return
 	}
 	if cmd.TurnIDSelected != nil {
+		if requested := agent.TurnIDFromContext(ctx); requested != "" {
+			state, _ := a.StateSummary()
+			if requested != state.FinalizedTurnID && requested != state.CurrentTurnID {
+				turnID = requested
+			}
+		}
 		cmd.TurnIDSelected(turnID)
 	}
 	episodeID, err := a.episodeIDForTurnChecked(ctx, turnID)
@@ -3951,8 +3958,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 	approvalDetach := &approvalDetachState{}
 	runCtx = context.WithValue(runCtx, approvalDetachContextKey{}, approvalDetach)
 	runCtx = team.WithRunMeta(runCtx, runMeta)
-	runCtx = agent.WithTurnID(runCtx, turnID)
-	runCtx = agent.WithEpisodeID(runCtx, run.episodeID)
+	runCtx = a.withParentToolIdentity(runCtx, turnID, run.episodeID)
 	runCtx = agent.WithTurnToolSurfaceSnapshot(runCtx, a.turnToolSurfaceSnapshot(turnID))
 	if injection != nil {
 		runCtx = agent.WithTurnSystemMessages(runCtx, injection.systemMessages)
@@ -4317,7 +4323,9 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					_ = a.markTurnFinalizing(finalizeCtx, turnID)
 				}
 				waiting := false
-				if a.agent != nil && (!approvalDetached || terminalApproval) &&
+				if errors.Is(execErr, errMailboxTranscriptCommit) && status == SessionIdle {
+					historyFailure = historyFailureReason(execErr)
+				} else if a.agent != nil && (!approvalDetached || terminalApproval) &&
 					!interrupted && status == SessionIdle {
 					decision, gateErr := a.agent.ParentTurnDecision(finalizeCtx, a.id, turnID)
 					switch {
@@ -5145,10 +5153,27 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 	// consumption receipts.
 	cfg.CommitDurableTranscript = func(commitCtx context.Context, messages []runtimetypes.Message) error {
 		if a.sessionStore == nil || len(messages) == 0 {
-			return fmt.Errorf("chat: no session store or transcript to commit")
+			return fmt.Errorf("%w: no session store or transcript to commit", errMailboxTranscriptCommit)
 		}
-		session.ReplaceHistory(messages)
-		return a.persistPreparedSession(commitCtx, session, nil, messages)
+		snapshot := session.CloneWithoutHistory()
+		snapshot.ReplaceHistory(messages)
+		if err := a.persistPreparedSession(commitCtx, snapshot, nil, messages); err != nil {
+			// Update can commit canonical rows and still fail the independent
+			// transcript proof (or fail after the transaction). The live session
+			// must then be restored from the durable projection; keeping the
+			// uncommitted builder window here lets the final session persist
+			// append a stale prompt/reminder tail after the failed ack.
+			if a.sessionStore != nil {
+				reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if loaded, loadErr := a.sessionStore.Load(reloadCtx, session.ID); loadErr == nil && loaded != nil {
+					session.ReplaceHistory(loaded.GetMessages())
+				}
+				cancel()
+			}
+			return fmt.Errorf("%w: %w", errMailboxTranscriptCommit, err)
+		}
+		session.ReplaceHistory(snapshot.GetMessages())
+		return nil
 	}
 	// Context ledger wiring (2026-10-11 incident): the loop reports one
 	// provider-observed anchor per LLM call; persist it on the runtime session
@@ -5723,6 +5748,7 @@ func (a *SessionActor) resumeApprovedPendingTool(ctx context.Context, state *Run
 	}
 	runMeta := state.CurrentRunMeta.Clone()
 	runCtx := team.WithRunMeta(ctx, runMeta)
+	runCtx = a.withParentToolIdentity(runCtx, state.CurrentTurnID, state.CurrentEpisodeID)
 	a.rememberResumedExternalDirectoryAdmission(runCtx, session, state.PendingApproval, &pending, len(patchedArgs) > 0)
 	message, err := a.agent.ExecuteApprovedToolCall(runCtx, a.id, runtimetypes.ToolCall{
 		ID:       pending.ToolCallID,
@@ -5862,8 +5888,18 @@ func (a *SessionActor) resumePendingBatchAfterCurrentResult(ctx context.Context,
 	if deleteStoredReceipt {
 		a.deleteStoredToolReceipt(context.Background(), a.id, pending.ToolCallID)
 	}
+	runCtx = a.withParentToolIdentity(runCtx, turnID, state.CurrentEpisodeID)
 	a.startPendingBatchRecoveryRun(runCtx, session, recoveryPending, turnID, runMeta, run)
 	return nil
+}
+
+func (a *SessionActor) withParentToolIdentity(ctx context.Context, turnID, episodeID string) context.Context {
+	ctx = agent.WithTurnID(ctx, turnID)
+	ctx = agent.WithEpisodeID(ctx, episodeID)
+	if coordinator := a.agent.ParentCoordinator(); coordinator != nil && coordinator.Mailbox != nil && coordinator.Required != nil {
+		ctx = toolctx.WithJobMailbox(ctx, a.id, turnID, episodeID)
+	}
+	return ctx
 }
 
 func (a *SessionActor) startPendingBatchRecoveryRun(ctx context.Context, session *Session, pending *PendingToolInvocation, turnID string, runMeta *team.RunMeta, run *sessionRunControl) {

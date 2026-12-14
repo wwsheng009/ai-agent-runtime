@@ -1207,6 +1207,21 @@ WHERE session_id = ?
 								proven = false
 							}
 						}
+						// A fast proof that the newest message matches is not
+						// sufficient when the caller holds a stale window: the
+						// window can end with a genuinely new message while
+						// omitting canonical rows in the middle. Replacing the
+						// projection with that window then silently drops those
+						// rows. Verify the bounded canonical suffix before
+						// trusting the fast path; otherwise fall back to the
+						// full transcript.
+						explicitReplacement := incomingHistoryDeclaresProjectionReplacement(session)
+						if proven && !explicitReplacement {
+							suffix, suffixErr := s.incomingHistoryIsCanonicalSuffixTx(ctx, tx, session.ID, session.History)
+							if suffixErr != nil || !suffix {
+								proven = false
+							}
+						}
 						if proven {
 							s.canonicalFastProofs.Add(1)
 						} else {
@@ -1215,7 +1230,7 @@ WHERE session_id = ?
 								canonical = session.History
 							}
 							source = canonical
-							if incomingHistoryReachesNewest(session.History, canonical) {
+							if explicitReplacement || incomingHistoryIsCanonicalSuffix(session.History, canonical) {
 								source = session.History
 							}
 							s.canonicalFullLoads.Add(1)
@@ -1771,6 +1786,14 @@ func identityAlignedAppendStart(history, canonicalTail []types.Message) (int, bo
 		}
 		quota[key]--
 		lastStored = index
+	}
+	if lastStored == 0 && isUserTurnMessage(history[0]) && canonicalMessageID(history[0]) != "" && types.TurnID(history[0]) != "" {
+		for _, stored := range canonicalTail {
+			if types.TurnID(stored) == types.TurnID(history[0]) && canonicalMessageSubstanceOf(stored) == canonicalMessageSubstanceOf(history[0]) {
+				return 1, true
+			}
+		}
+		return 0, true
 	}
 	if lastStored < 0 {
 		return len(history), false
@@ -2621,6 +2644,79 @@ func incomingHistoryReachesNewest(incoming, canonical []types.Message) bool {
 	// a brand-new message (e.g. a compaction summary or a fresh append), so
 	// honor the caller's replacement.
 	return true
+}
+
+// incomingHistoryIsCanonicalSuffixTx performs the bounded read used by the
+// fast projection path. One extra canonical row makes a stale window visible;
+// the full path then reuses incomingHistoryIsCanonicalSuffix on the decoded
+// transcript.
+func (s *SQLiteSessionStorage) incomingHistoryIsCanonicalSuffixTx(ctx context.Context, tx *sql.Tx, sessionID string, incoming []types.Message) (bool, error) {
+	if len(incoming) == 0 {
+		return true, nil
+	}
+	tail, err := s.loadCanonicalTailMessages(ctx, tx, sessionID, len(incoming)+1)
+	if err != nil {
+		return false, err
+	}
+	return incomingHistoryIsCanonicalSuffix(incoming, tail), nil
+}
+
+// incomingHistoryIsCanonicalSuffix reports whether incoming is a contiguous
+// suffix of canonical. A caller may omit a leading system seed, but it must
+// not omit any row in the middle: a stale window that merely ends with a new
+// message is not allowed to replace the stored prompt projection.
+func incomingHistoryIsCanonicalSuffix(incoming, canonical []types.Message) bool {
+	if len(incoming) == 0 {
+		return true
+	}
+	// The leading system prompt is a stable model-view prefix, not necessarily
+	// a canonical transcript row (the store may seed it only in the prompt
+	// projection). Align the conversational body, while still requiring every
+	// non-system row in the middle to be present.
+	body := incoming
+	for len(body) > 0 && strings.EqualFold(strings.TrimSpace(body[0].Role), "system") {
+		body = body[1:]
+	}
+	if len(body) == 0 {
+		return true
+	}
+	start := len(canonical) - len(body)
+	if start < 0 {
+		return false
+	}
+	for index := range body {
+		if !transcriptCommitMessageEqual(body[index], canonical[start+index]) {
+			return false
+		}
+	}
+	return true
+}
+
+// incomingHistoryDeclaresProjectionReplacement reports whether the caller has
+// explicitly declared that its history is a deliberate replacement rather than
+// an append-only view of canonical. Compaction summaries and rewind writes keep
+// this authority even when the replacement is not a canonical prefix.
+func incomingHistoryDeclaresProjectionReplacement(session *Session) bool {
+	if session == nil {
+		return false
+	}
+	if session.HistoryReplaced || session.HistoryTruncated {
+		return true
+	}
+	for _, message := range session.History {
+		stage := strings.ToLower(strings.TrimSpace(message.Metadata.GetString(types.MetadataKeyContextStage, "")))
+		if stage == "compaction" {
+			return true
+		}
+	}
+	return false
+}
+
+func transcriptCommitMessageEqual(a, b types.Message) bool {
+	if left, right := canonicalMessageID(a), canonicalMessageID(b); left != "" && right != "" && left != right {
+		return false
+	}
+	return canonicalMessageSubstanceOf(a) == canonicalMessageSubstanceOf(b)
 }
 
 func messageIdentityEqual(a, b types.Message) bool {

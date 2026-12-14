@@ -96,8 +96,8 @@ func RequiredJobIDs(ctx context.Context, manager *background.Manager, parentSess
 		return nil, nil
 	}
 	jobs, err := manager.ListJobs(ctx, background.JobFilter{
-		SessionID: parentSessionID,
-		Limit:     1000,
+		SessionID:      parentSessionID,
+		RequiredTurnID: turnID,
 	})
 	if err != nil {
 		return nil, err
@@ -120,6 +120,17 @@ func RequiredJobIDs(ctx context.Context, manager *background.Manager, parentSess
 		out = append(out, jobID)
 	}
 	return out, nil
+}
+
+func JobOutputCoversReport(output background.TaskOutputResult, report agentmailbox.Message) bool {
+	kind, status, terminal := backgroundJobMessageStatus(background.JobStatus(output.Status))
+	if !terminal || report.Kind != kind || report.Status != status || report.ResultRef != "background_job:"+report.TaskID {
+		return false
+	}
+	if output.JobID == "" || (status == agentmailbox.StatusCompleted && output.ExitCode == nil) {
+		return false
+	}
+	return report.ResultBody == "" || strings.Contains(output.Output, report.ResultBody) || clipMailboxBody(output.Output) == report.ResultBody
 }
 
 func backgroundJobMessageStatus(status background.JobStatus) (agentmailbox.Kind, agentmailbox.Status, bool) {

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
@@ -282,6 +284,102 @@ func TestChatRuntimeEventBridgeUpdatesToolTitle(t *testing.T) {
 	bridge.updateChatTitleForRuntimeEvent(event)
 	if got := notifier.currentSnapshot().effectiveState(); got != chatTitleIdle {
 		t.Fatalf("tool finish state = %v", got)
+	}
+}
+
+func TestMailboxWaitingTitleSurvivesForegroundCleanup(t *testing.T) {
+	output := &recordingChatTitleOutput{supported: true}
+	session := &ChatSession{Stream: true, RuntimeSession: &runtimechat.Session{ID: "parent"}}
+	coord := newTestChatInteractionCoordinator(t, session)
+	session.Interaction = coord
+	notifier := newChatTitleNotifier(output, resolveChatTitleOptions(nil), session)
+	session.TitleNotifier = notifier
+	t.Cleanup(notifier.Close)
+	bridge := newChatRuntimeEventBridge(session)
+	bridge.startProcessor()
+	t.Cleanup(bridge.Shutdown)
+	send := func(kind, sessionID, phase string) {
+		bridge.Handle(runtimeevents.Event{Type: kind, SessionID: sessionID, Payload: map[string]interface{}{
+			"turn_id": "turn-1", "turn_phase": phase, "mailbox_resume": phase == "resume", "success": phase == "finalized",
+		}})
+	}
+	bridge.BeginRun()
+	coord.StartWaiting()
+	send(runtimechat.EventSessionStart, "parent", "running")
+	send("parent.turn.waiting", "parent", "waiting")
+	send(runtimechat.EventSessionEnd, "parent", "waiting")
+	bridge.EndRun()
+	coord.ClearWaiting()
+	require.False(t, coord.WaitingArmed())
+	require.Equal(t, chatTitleWaiting, notifier.currentSnapshot().effectiveState())
+	send(runtimechat.EventSessionEnd, "child", "finalized")
+	require.True(t, bridge.WaitForCurrentEvents(3*time.Second))
+	endAction := notifier.BeginActionRequired("Approve")
+	require.Equal(t, chatTitleActionRequired, notifier.currentSnapshot().effectiveState())
+	endAction()
+	require.Equal(t, chatTitleWaiting, notifier.currentSnapshot().effectiveState())
+	output.mu.Lock()
+	output.titles = nil
+	output.mu.Unlock()
+	require.Eventually(t, func() bool {
+		notifier.SetBaseState(chatTitleIdle)
+		notifier.ClearToolsForSession("child")
+		output.mu.Lock()
+		defer output.mu.Unlock()
+		for _, title := range output.titles {
+			if strings.HasPrefix(title, chatTitleWaitingFrames[2]) {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 20*time.Millisecond)
+	send(runtimechat.EventSessionStart, "parent", "resume")
+	require.True(t, bridge.WaitForCurrentEvents(3*time.Second))
+	require.Equal(t, chatTitleRunning, notifier.currentSnapshot().effectiveState())
+	send(runtimechat.EventSessionEnd, "parent", "finalized")
+	require.True(t, bridge.WaitForCurrentEvents(3*time.Second))
+	require.Equal(t, chatTitleIdle, notifier.currentSnapshot().effectiveState())
+}
+
+func TestMailboxWaitingTitleTerminalEdges(t *testing.T) {
+	for _, edge := range []string{"parent.turn.attention_required", "parent.turn.canceled", "parent.turn.finalized", runtimechat.EventSessionInterrupted, "switch"} {
+		t.Run(edge, func(t *testing.T) {
+			session := &ChatSession{RuntimeSession: &runtimechat.Session{ID: "parent"}}
+			notifier := newChatTitleNotifier(&recordingChatTitleOutput{supported: true}, chatTitleOptions{enabled: true, items: []string{"activity"}}, session)
+			session.TitleNotifier = notifier
+			t.Cleanup(notifier.Close)
+			bridge := newChatRuntimeEventBridge(session)
+			bridge.startProcessor()
+			t.Cleanup(bridge.Shutdown)
+			send := func(kind, sessionID, turnID string) {
+				payload := map[string]interface{}{"turn_id": turnID}
+				if kind == runtimechat.EventSessionEnd {
+					payload["turn_phase"] = "waiting"
+				}
+				bridge.Handle(runtimeevents.Event{Type: kind, SessionID: sessionID, Payload: payload})
+			}
+			bridge.BeginRun()
+			send(runtimechat.EventSessionStart, "parent", "parked")
+			send(runtimechat.EventSessionEnd, "parent", "parked")
+			bridge.EndRun()
+			send("parent.turn.attention_required", "parent", "old")
+			send(runtimechat.EventSessionInterrupted, "child", "")
+			require.True(t, bridge.WaitForCurrentEvents(3*time.Second))
+			snapshot := notifier.currentSnapshot()
+			require.Equal(t, chatTitleWaiting, snapshot.effectiveState())
+			require.Zero(t, chatTitleAnimationInterval(snapshot))
+			require.Equal(t, "…", renderChatTerminalTitle(snapshot, 3))
+			switch edge {
+			case "switch":
+				bridge.setPrimarySessionID("new-session")
+			case runtimechat.EventSessionInterrupted:
+				send(edge, "parent", "")
+			default:
+				send(edge, "parent", "parked")
+			}
+			require.True(t, bridge.WaitForCurrentEvents(3*time.Second))
+			require.Equal(t, chatTitleIdle, notifier.currentSnapshot().effectiveState())
+		})
 	}
 }
 

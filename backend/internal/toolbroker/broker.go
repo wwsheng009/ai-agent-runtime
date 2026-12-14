@@ -406,7 +406,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					"finalization_policy": map[string]interface{}{
 						"type":        "string",
 						"enum":        []string{"detached", "required", "explicit_followup"},
-						"description": "Whether this job gates the current parent turn. detached (default) lets the parent finalize immediately and delivers a notification-only result; required parks the parent and resumes the same turn/episode when the job reaches a terminal state; explicit_followup never auto-resumes and expects a later user turn. required needs turn/episode identity and a durable job store.",
+						"description": "Use required for finite work needed to answer the request (builds, tests, analysis). It gates completion and automatically delivers the terminal report, without polling. This is the default for non-interactive jobs in a resumable mailbox turn. Use detached for servers and ongoing watchers. Interactive jobs and callers without a resumable mailbox default to detached. Neither detached nor explicit_followup sends a mailbox notification or resumes the parent. Use explicit_followup for a later user-requested check.",
 					},
 					"startup_acceptance": map[string]interface{}{
 						"type":        "object",
@@ -1221,10 +1221,11 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if value, ok := args["restart_policy"].(string); ok {
 			req.RestartPolicy = background.RestartPolicy(strings.TrimSpace(value))
 		}
-		policy, ok := background.ParseJobFinalizationPolicy(brokerTaskStringArg(args, "finalization_policy"))
+		requestedPolicy := strings.TrimSpace(brokerTaskStringArg(args, "finalization_policy"))
+		policy, ok := background.ParseJobFinalizationPolicy(requestedPolicy)
 		if !ok {
 			return nil, nil, fmt.Errorf("unsupported finalization_policy %q: use detached, required or explicit_followup",
-				strings.TrimSpace(brokerTaskStringArg(args, "finalization_policy")))
+				requestedPolicy)
 		}
 		if value, ok := args["startup_acceptance"].(map[string]interface{}); ok {
 			startup := &background.StartupAcceptance{}
@@ -1261,10 +1262,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		} else if ok {
 			req.Rows = value
 		}
-		// Capture the submitting logical turn/episode from the run context, not
-		// from model arguments. A job terminal after the parent turn finalized
-		// must be able to prove which episode it belonged to and stay
-		// notification-only.
+		if requestedPolicy == "" && !req.Interactive && toolctx.HasJobMailbox(ctx, sessionID) {
+			policy = background.JobPolicyRequired
+		}
 		parentSessionID := strings.TrimSpace(toolctx.SessionID(ctx))
 		if parentSessionID == "" {
 			parentSessionID = strings.TrimSpace(sessionID)

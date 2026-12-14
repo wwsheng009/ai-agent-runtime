@@ -93,11 +93,12 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 		flushChatSessionLog(session)
 		return "", err
 	}
-	actorExecutor := chatExecutorArmsWaitingAfterBeginRun(executor)
-	if actorExecutor {
+	var requestedTurnID string
+	if chatExecutorArmsWaitingAfterBeginRun(executor) {
 		// 为 actor 请求一个 turn identity，随提交 context 传入；actor 若发现
 		// durable suspension 会选旧 turn 并通过回调覆盖此 provisional ID。
-		session.pendingActorTurnID = chatActorTurnIDForPrompt(session, userMessage)
+		requestedTurnID = chatActorTurnIDForPrompt(session, userMessage)
+		session.pendingActorTurnID = requestedTurnID
 		defer func() { session.pendingActorTurnID = "" }()
 		appendChatTurnUserMessageWithTurnID(session, userMessage, session.pendingActorTurnID)
 	} else if strings.TrimSpace(userMessage) != "" {
@@ -164,13 +165,13 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 			continueCancel()
 			if continueErr != nil {
 				reportGoalAutoContinuationWarning(session, continueErr)
-				persistFailedActorPromptIfNeeded(session, actorExecutor, userMessage)
+				persistFailedActorPromptIfNeeded(session, requestedTurnID, userMessage)
 				return response, err
 			}
 			turnSucceeded = true
 			return response, nil
 		}
-		persistFailedActorPromptIfNeeded(session, actorExecutor, userMessage)
+		persistFailedActorPromptIfNeeded(session, requestedTurnID, userMessage)
 		logChatTurnFailureIfUnrecorded(session, userMessage, err)
 		flushChatSessionLog(session)
 		return response, err
@@ -197,9 +198,20 @@ func chatActorTurnIDForPrompt(session *ChatSession, userMessage string) string {
 	return "turn_" + uuid.NewString()
 }
 
-func persistFailedActorPromptIfNeeded(session *ChatSession, actorExecutor bool, userMessage string) {
-	if !actorExecutor || session == nil || strings.TrimSpace(userMessage) == "" {
+func persistFailedActorPromptIfNeeded(session *ChatSession, requestedTurnID, userMessage string) {
+	if requestedTurnID == "" || session == nil || strings.TrimSpace(userMessage) == "" {
 		return
+	}
+	prepared := prepareChatTurnUserMessage(session, userMessage)
+	for index := len(session.Messages) - 1; index >= 0; index-- {
+		message := &session.Messages[index]
+		if message.Role != "user" || message.Metadata.GetString("mailbox_seq", "") != "" {
+			continue
+		}
+		turnID := runtimetypes.TurnID(*message)
+		if turnID != "" && (turnID == requestedTurnID || turnID == session.pendingActorTurnID) && chatUserPromptMatches(message, prepared) {
+			return
+		}
 	}
 	appendChatTurnUserMessageWithTurnID(session, userMessage, session.pendingActorTurnID)
 }
@@ -455,9 +467,12 @@ func chatTurnUserMessageMatchesLast(session *ChatSession, prepared *runtimetypes
 	if count == 0 {
 		return false
 	}
-	last := &session.Messages[count-1]
-	return last.Role == "user" && last.Content == prepared.Content &&
-		runtimellm.MessageHasLocalInputImages(prepared) == runtimellm.MessageHasLocalInputImages(last)
+	return chatUserPromptMatches(&session.Messages[count-1], prepared)
+}
+
+func chatUserPromptMatches(message, prepared *runtimetypes.Message) bool {
+	return message.Role == "user" && message.Content == prepared.Content &&
+		runtimellm.MessageHasLocalInputImages(prepared) == runtimellm.MessageHasLocalInputImages(message)
 }
 
 // chatTurnUserPromptIsPendingRetry reports whether userMessage is a resend of the

@@ -261,9 +261,25 @@ func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope sup
 		if err != nil {
 			return supervision.AgentResultRecord{}, false, err
 		}
+		// The parent-facing contract is task-id-first (architecture §8.5):
+		// callers commonly pass the mailbox task id as id, and sometimes omit
+		// id entirely. Resolve that alias locally inside the already-scoped
+		// task set; it never widens the caller's scope.
+		idIsTask := false
+		for _, ref := range refs {
+			if strings.EqualFold(strings.TrimSpace(ref.task.TaskID), sessionID) {
+				idIsTask = true
+				break
+			}
+		}
+		taskTarget := taskID
+		if taskTarget == "" && idIsTask {
+			taskTarget = sessionID
+		}
 		var pending *supervision.AgentResultRecord
 		for _, ref := range refs {
-			if taskID != "" && !strings.EqualFold(strings.TrimSpace(ref.task.TaskID), taskID) {
+			refTaskID := strings.TrimSpace(ref.task.TaskID)
+			if taskTarget != "" && !strings.EqualFold(refTaskID, taskTarget) {
 				continue
 			}
 			record, ok := loadBatchTaskResult(ref.task)
@@ -272,20 +288,22 @@ func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope sup
 				// capsule yet. A task that is still in flight must answer
 				// pending_binding instead of "no result recorded", so the
 				// caller waits for the binding rather than re-dispatching it.
-				if taskID != "" && !ref.task.Status.Terminal() && pending == nil {
+				if taskTarget != "" && !ref.task.Status.Terminal() && pending == nil {
 					entry := supervision.AgentResultRecord{
 						Source:    supervision.ResultSourceTaskResult,
-						TaskID:    strings.TrimSpace(ref.task.TaskID),
+						TaskID:    refTaskID,
 						SessionID: taskChildSessionID(ref.task),
 						Status:    supervision.ReadResultStatusPendingBinding,
 						Summary: fmt.Sprintf("task %s is %s; its child session binding/result is not durable yet",
-							strings.TrimSpace(ref.task.TaskID), ref.task.Status),
+							refTaskID, ref.task.Status),
 					}
 					pending = &entry
 				}
 				continue
 			}
-			if sessionID != "" && !strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) {
+			if sessionID != "" &&
+				!strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) &&
+				!(idIsTask && strings.EqualFold(refTaskID, sessionID)) {
 				continue
 			}
 			return record, true, nil
@@ -294,10 +312,12 @@ func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope sup
 		// fallback below gets its chance first, then we answer pending_binding.
 		if pending != nil {
 			for _, record := range s.mailboxRecords(ctx, scope) {
-				if sessionID != "" && !strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) {
+				if sessionID != "" &&
+					!strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) &&
+					!strings.EqualFold(strings.TrimSpace(record.TaskID), sessionID) {
 					continue
 				}
-				if taskID != "" && !strings.EqualFold(strings.TrimSpace(record.TaskID), taskID) {
+				if taskTarget != "" && !strings.EqualFold(strings.TrimSpace(record.TaskID), taskTarget) {
 					continue
 				}
 				return record, true, nil
@@ -305,11 +325,23 @@ func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope sup
 			return *pending, true, nil
 		}
 	}
+	taskTarget := taskID
+	if taskTarget == "" {
+		taskTarget = sessionID
+	}
 	for _, record := range s.mailboxRecords(ctx, scope) {
-		if sessionID != "" && !strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) {
+		if sessionID != "" &&
+			!strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) &&
+			!strings.EqualFold(strings.TrimSpace(record.TaskID), sessionID) {
 			continue
 		}
-		if taskID != "" && !strings.EqualFold(strings.TrimSpace(record.TaskID), taskID) {
+		if taskTarget != "" && strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) {
+			// A child-session read may match without task_id; a task-target read
+			// still has to match the mailbox task identity.
+			if taskID != "" && !strings.EqualFold(strings.TrimSpace(record.TaskID), taskID) {
+				continue
+			}
+		} else if taskTarget != "" && !strings.EqualFold(strings.TrimSpace(record.TaskID), taskTarget) {
 			continue
 		}
 		return record, true, nil

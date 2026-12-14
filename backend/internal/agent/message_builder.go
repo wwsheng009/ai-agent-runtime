@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -212,6 +213,9 @@ func normalizeToolResult(toolCallID string, result ToolResultPayload) ToolResult
 		ToolCallID: toolCallID,
 		Content:    strings.TrimSpace(result.Content),
 		Metadata:   result.Metadata.Clone(),
+	}
+	if !utf8.ValidString(normalized.Content) {
+		normalized.Content = string([]rune(normalized.Content))
 	}
 	if normalized.Metadata == nil {
 		normalized.Metadata = types.NewMetadata()

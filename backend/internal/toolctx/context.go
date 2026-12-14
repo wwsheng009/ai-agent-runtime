@@ -17,6 +17,7 @@ const (
 	toolCallIDKey              contextKey = "tool_call_id"
 	turnIDKey                  contextKey = "tool_turn_id"
 	episodeIDKey               contextKey = "tool_episode_id"
+	jobMailboxKey              contextKey = "tool_job_mailbox"
 	goalIDKey                  contextKey = "tool_goal_id"
 	agentDepthKey              contextKey = "tool_agent_depth"
 	generatedImageOutputDirKey contextKey = "generated_image_output_dir"
@@ -107,6 +108,21 @@ func EpisodeID(ctx context.Context) string {
 		return strings.TrimSpace(value)
 	}
 	return ""
+}
+
+func WithJobMailbox(ctx context.Context, sessionID, turnID, episodeID string) context.Context {
+	ctx = WithTurnID(ctx, turnID)
+	ctx = WithEpisodeID(ctx, episodeID)
+	return context.WithValue(ctx, jobMailboxKey, [3]string{strings.TrimSpace(sessionID), TurnID(ctx), EpisodeID(ctx)})
+}
+
+func HasJobMailbox(ctx context.Context, sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || SessionID(ctx) != sessionID || TurnID(ctx) == "" || EpisodeID(ctx) == "" {
+		return false
+	}
+	owner, ok := ctx.Value(jobMailboxKey).([3]string)
+	return ok && owner == [3]string{sessionID, TurnID(ctx), EpisodeID(ctx)}
 }
 
 // WithGoalID stores the goal that owns state created by a tool invocation.

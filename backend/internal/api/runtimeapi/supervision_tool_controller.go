@@ -21,10 +21,10 @@ func newHandlerAgentResultReader(h *Handler) *handlerAgentResultReader {
 	if h == nil {
 		return nil
 	}
-	source, _ := h.getSupervisionDescendantProvider().(supervision.ResultSource)
-	if source == nil {
-		return nil
-	}
+	// Keep the reader available even when the current descendant provider is
+	// not result-aware. The public contract is observation-only
+	// (no_result_recorded), not a nil controller that callers must special-case;
+	// a provider may also gain result support after handler construction.
 	return &handlerAgentResultReader{handler: h}
 }
 

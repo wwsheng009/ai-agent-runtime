@@ -305,7 +305,8 @@ type SubagentRunOptions struct {
 	// between running and finished so a durable coordinator can mirror
 	// progress without racing concurrent store writes from wave goroutines.
 	// event is "started" | "completed".
-	OnTaskEvent func(taskID, event string)
+	OnTaskEvent  func(taskID, event string)
+	onTaskResult func(SubagentTask, SubagentResult)
 	// OnTaskBound, when set, is invoked once per task as soon as the child
 	// session id exists — i.e. before the child actually runs. It exists so a
 	// durable coordinator can write child_session_id back at runtime instead of
@@ -328,6 +329,12 @@ type SubagentRunOptions struct {
 func (o SubagentRunOptions) notifyTaskEvent(taskID, event string) {
 	if o.OnTaskEvent != nil {
 		o.OnTaskEvent(taskID, event)
+	}
+}
+
+func (o SubagentRunOptions) notifyStableTaskResult(task SubagentTask, result SubagentResult) {
+	if o.onTaskResult != nil && (task.ReadOnly || len(result.Patches) == 0) {
+		o.onTaskResult(task, result)
 	}
 }
 
@@ -947,6 +954,7 @@ func (s *SubagentScheduler) RunChildren(ctx context.Context, options SubagentRun
 			task := s.enrichTaskFromDependencies(item.task, completedByID)
 			options.notifyTaskEvent(task.ID, "started")
 			result, err := s.runTask(ctx, options, task, s.runWriterTask)
+			options.notifyStableTaskResult(task, result)
 			options.notifyTaskEvent(task.ID, "completed")
 			results[item.index] = result
 			done[item.index] = true
@@ -2003,15 +2011,13 @@ func (s *SubagentScheduler) runReaderWave(ctx context.Context, options SubagentR
 	sem := make(chan struct{}, s.config.MaxConcurrent)
 	errs := make([]error, len(readers))
 	waveResults := make([]SubagentResult, len(readers))
-	var wg sync.WaitGroup
+	finished := make(chan int, len(readers))
 
 	for i, item := range readers {
 		options.notifyTaskEvent(item.task.ID, "started")
 		index := i
 		task := s.enrichTaskFromDependencies(item.task, completedByID)
-		wg.Add(1)
 		go func(task indexedSubagentTask, prepared SubagentTask) {
-			defer wg.Done()
 			result, err := s.runTask(ctx, options, prepared, func(taskCtx context.Context, options SubagentRunOptions, prepared SubagentTask) (SubagentResult, error) {
 				// 每批窗口（MaxConcurrent）：ctx 取消 / 可选队列超时都会快速失败，
 				// 不会留下永久阻塞的 goroutine。
@@ -2037,10 +2043,14 @@ func (s *SubagentScheduler) runReaderWave(ctx context.Context, options SubagentR
 			})
 			waveResults[index] = result
 			errs[index] = err
+			finished <- index
 		}(item, task)
 	}
 
-	wg.Wait()
+	for range readers {
+		index := <-finished
+		options.notifyStableTaskResult(readers[index].task, waveResults[index])
+	}
 	var waveErr error
 	for i, item := range readers {
 		options.notifyTaskEvent(item.task.ID, "completed")

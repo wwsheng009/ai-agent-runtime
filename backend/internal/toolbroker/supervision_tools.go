@@ -23,7 +23,9 @@ type AgentResultReader interface {
 
 // ReadAgentResultArgs is the parsed input of subagent_inspect_task.
 type ReadAgentResultArgs struct {
-	// SessionID is the child session id or agent path (required).
+	// SessionID is the child session id, agent path, or a batch task id.
+	// It may be empty when TaskID is set; the result reader resolves the
+	// task-scoped read without exposing batch internals to the parent.
 	SessionID string
 	// TaskID optionally narrows the read to one durable batch task.
 	TaskID string
@@ -59,11 +61,11 @@ func supervisionToolDefinitions() []types.ToolDefinition {
 			"properties": map[string]interface{}{
 				"id": map[string]interface{}{
 					"type":        "string",
-					"description": "Child session id or agent path (required). Aliases: session_id, target, agent, child_session_id.",
+					"description": "Child session id, agent path, or batch task id. Aliases: session_id, target, agent, child_session_id. Either id or task_id is required.",
 				},
 				"task_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional batch task id; narrows the read to that durable task record.",
+					"description": "Batch task id; narrows the read to that durable task record. task_id alone is accepted because the parent-facing identity is the task id.",
 				},
 				"sections": map[string]interface{}{
 					"description": "Optional subset of summary | findings | changes | artifacts | errors | usage (default: all). An unknown section is rejected instead of widening the read.",
@@ -85,7 +87,10 @@ func supervisionToolDefinitions() []types.ToolDefinition {
 					"description": "Output budget in characters (default 4000, clamped to 256..20000).",
 				},
 			},
-			"required": []string{"id"},
+			"anyOf": []map[string]interface{}{
+				{"required": []string{"id"}},
+				{"required": []string{"task_id"}},
+			},
 		},
 	}}
 }
@@ -120,8 +125,8 @@ func parseReadAgentResultArgs(args map[string]interface{}) (ReadAgentResultArgs,
 		SessionID: supervisionArgValue(args, "id"),
 		TaskID:    supervisionArgValue(args, "task_id"),
 	}
-	if parsed.SessionID == "" {
-		return parsed, fmt.Errorf("id is required")
+	if parsed.SessionID == "" && parsed.TaskID == "" {
+		return parsed, fmt.Errorf("id or task_id is required")
 	}
 	sections, err := readResultSectionsArg(args)
 	if err != nil {

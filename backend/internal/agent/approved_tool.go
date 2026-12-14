@@ -158,6 +158,7 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 			}
 			message.Metadata["tool_error"] = result.Error
 		}
+		message.Metadata = result.withJobOutputReceipt(message.Metadata)
 		return message
 	}
 

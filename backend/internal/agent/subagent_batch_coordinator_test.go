@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
@@ -105,6 +109,114 @@ func waitTerminal(t *testing.T, store subagentbatch.BatchStore, batchID string) 
 	}
 	t.Fatalf("batch %s did not reach terminal state in time", batchID)
 	return nil
+}
+
+func TestBatchMailboxPublishesBeforeSiblingFinishes(t *testing.T) {
+	ctx := t.Context()
+	store := testStore(t)
+	release := make(chan struct{}, 1)
+	provider := &BlockingLLMProvider{name: "mailbox-order", release: release}
+	scheduler := NewSubagentScheduler(blockingChildParent(t, provider), SubagentSchedulerConfig{MaxConcurrent: 2, MaxDepth: 1})
+	coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store, Scheduler: scheduler})
+	defer coordinator.Shutdown(context.Background(), "test cleanup")
+	defer close(release)
+	batch, err := coordinator.StartBackground(ctx, BatchStartOptions{
+		ParentSessionID: "parent", ParentTurnID: "turn", ExecutionMode: subagentbatch.ExecutionModeBackground,
+	}, readerTasks("reader", 2))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return provider.RequestCount() == 2 }, 5*time.Second, 10*time.Millisecond)
+	mailbox := agentmailbox.NewMemoryStore()
+	relay := agentmailbox.Relay{Mailbox: mailbox, Outbox: agentmailboxadapter.NewChildReportOutboxBridge(store.(subagentbatch.ChildReportOutboxStore))}
+	release <- struct{}{}
+	require.Eventually(t, func() bool {
+		pass, err := relay.RunOnce(ctx)
+		return err == nil && pass.Published == 1
+	}, 3*time.Second, 10*time.Millisecond)
+	first, err := mailbox.ReadAfter(ctx, "parent", agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	require.Equal(t, agentmailbox.StatusCompleted, first[0].Status)
+	require.Contains(t, first[0].Summary, "Expert child summary")
+	live, err := store.GetBatch(ctx, batch.BatchID)
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.BatchRunning, live.Status)
+	parent := agentcoord.NewParentCoordinator(mailbox)
+	parent.Required = func(ctx context.Context, sessionID, turnID string) ([]string, error) {
+		return subagentbatch.ListRequiredTaskIDsForTurn(ctx, store, sessionID, turnID)
+	}
+	decision, err := parent.TurnDecision(ctx, "parent", "turn")
+	require.NoError(t, err)
+	require.False(t, decision.Finalize)
+	require.Len(t, decision.Pending, 1)
+	require.Equal(t, []string{first[0].TaskID}, decision.MissingResults)
+	require.NoError(t, parent.Ack(ctx, "parent", first[0].Seq))
+	decision, err = parent.TurnDecision(ctx, "parent", "turn")
+	require.NoError(t, err)
+	require.False(t, decision.Finalize)
+	require.Zero(t, decision.WakeSeq)
+	release <- struct{}{}
+	term := waitTerminal(t, store, batch.BatchID)
+	require.Equal(t, 2, term.CompletedCount)
+	pass, err := relay.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, pass.Published)
+	all, err := mailbox.ReadAfter(ctx, "parent", agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	require.ElementsMatch(t, []string{"reader-0", "reader-1"}, []string{all[0].TaskID, all[1].TaskID})
+	decision, err = parent.TurnDecision(ctx, "parent", "turn")
+	require.NoError(t, err)
+	require.False(t, decision.Finalize)
+	require.Equal(t, []string{all[1].TaskID}, decision.MissingResults)
+	require.NoError(t, parent.Ack(ctx, "parent", all[1].Seq))
+	decision, err = parent.TurnDecision(ctx, "parent", "turn")
+	require.NoError(t, err)
+	require.True(t, decision.Finalize)
+}
+
+type failFirstBatchResultStore struct {
+	subagentbatch.BatchStore
+	writes atomic.Int32
+}
+
+func (store *failFirstBatchResultStore) RecordTaskResult(ctx context.Context, batchID, taskID string, version int64, status subagentbatch.TaskStatus, result *subagentbatch.TaskResult) error {
+	if store.writes.Add(1) == 1 {
+		return fmt.Errorf("result store temporarily unavailable")
+	}
+	return store.BatchStore.RecordTaskResult(ctx, batchID, taskID, version, status, result)
+}
+
+func TestBatchMailboxRetriesEarlyWriteAtSettlement(t *testing.T) {
+	ctx := t.Context()
+	store := &failFirstBatchResultStore{BatchStore: testStore(t)}
+	coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	defer coordinator.Shutdown(context.Background(), "cleanup")
+	coordinator.executor = cancellationExecutorFunc(func(_ context.Context, options SubagentRunOptions, tasks []SubagentTask) ([]SubagentResult, error) {
+		report := SubagentResult{ID: tasks[0].ID, Success: true, Summary: "stable"}
+		options.notifyTaskEvent(tasks[0].ID, "started")
+		options.notifyStableTaskResult(tasks[0], report)
+		return []SubagentResult{report}, nil
+	})
+	batch, err := coordinator.StartBackground(ctx, BatchStartOptions{
+		ParentSessionID: "parent", ParentTurnID: "turn", ExecutionMode: subagentbatch.ExecutionModeBackground,
+	}, readerTasks("reader", 1))
+	require.NoError(t, err)
+	term := waitTerminal(t, store, batch.BatchID)
+	require.Equal(t, subagentbatch.BatchCompleted, term.Status)
+	require.EqualValues(t, 2, store.writes.Load())
+	pending, err := store.BatchStore.(subagentbatch.ChildReportOutboxStore).ListPendingChildReports(ctx, time.Now().UTC(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+}
+
+func TestBatchMailboxDefersUnverifiedWriterPatches(t *testing.T) {
+	var published []string
+	options := SubagentRunOptions{onTaskResult: func(task SubagentTask, result SubagentResult) {
+		published = append(published, task.ID)
+	}}
+	options.notifyStableTaskResult(SubagentTask{ID: "writer"}, SubagentResult{Patches: []FilePatch{{}}})
+	options.notifyStableTaskResult(SubagentTask{ID: "plain"}, SubagentResult{Success: true, Summary: "done"})
+	require.Equal(t, []string{"plain"}, published)
 }
 
 func TestStartBackgroundRunsToTerminal(t *testing.T) {

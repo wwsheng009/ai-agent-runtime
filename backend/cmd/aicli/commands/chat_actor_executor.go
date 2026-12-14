@@ -375,6 +375,9 @@ func (e *aicliActorChatExecutor) Execute(ctx context.Context, session *ChatSessi
 		bridge.BindExecutorTurn(result.TurnID)
 	}
 	renderAsyncTeamLaunchNotice(session, previousTeamID)
+	if result.WaitingForMailbox {
+		return "", nil
+	}
 	response := resolveActorExecutorResponse(result.Output, session, previousAssistant)
 	if response == "" {
 		if fallbackResponse, ok := attemptDirectImageGenerationFallback(ctx, session, prompt, result.Error); ok {
@@ -493,6 +496,9 @@ func (e *aicliActorChatExecutor) continueGoalWithPrompt(ctx context.Context, ses
 		bridge.BindExecutorTurn(result.TurnID)
 	}
 	renderAsyncTeamLaunchNotice(session, previousTeamID)
+	if result.WaitingForMailbox {
+		return "", nil
+	}
 	response := resolveActorExecutorResponse(result.Output, session, previousAssistant)
 	if response == "" {
 		response = fallbackActorExecutorResponse(result, session)

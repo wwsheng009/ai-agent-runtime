@@ -61,7 +61,7 @@ func (h *localChatRuntimeHost) handleLocalBackgroundEvent(event background.JobEv
 		return
 	}
 	// Output/monitor events are high-frequency and never mailbox reports.
-	if strings.EqualFold(strings.TrimSpace(event.Type), background.MonitorCheckEventType) {
+	if !background.IsTerminalJobEvent(event.Type) {
 		return
 	}
 	go h.projectLocalBackgroundJobTerminal(event, jobID)

@@ -180,6 +180,8 @@ type chatRuntimeEventBridge struct {
 	internalRunStatusSeq       uint64
 	internalRunStartedAt       time.Time
 	internalRunElapsed         time.Duration
+	logicalTurnClockID         string
+	logicalTurnStartedAt       time.Time
 	// runState 是 run 生命周期的显式投影（见 chatRunState）：runEpoch==0 既表示
 	// "本会话尚未开启任何 run"，又被围栏当作"无效"哨兵，late-drop 归因必须区分
 	// 二者。用原子存储，使 recordLateRuntimeDrop 等热路径无需取 renderMu
@@ -729,6 +731,9 @@ func classifyChatRuntimeEvent(eventType string) chatEventClass {
 	case runtimechat.EventAssistantMessage, // assistant_message
 		runtimechat.EventSessionEnd,
 		runtimechat.EventSessionInterrupted,
+		// The durable logical-turn terminal edge is part of the closing tail;
+		// never let backlog pressure drop it while the final message survives.
+		"parent.turn.finalized", "parent.turn.attention_required", "parent.turn.canceled",
 		"run_end", "run.end",
 		runtimeevents.EventAssistantStreamReset,
 		// llm.request.finished 携带 assistant_snapshot（每次模型响应的权威
@@ -1481,7 +1486,25 @@ func (b *chatRuntimeEventBridge) EndRun() {
 	}
 	b.renderMu.Lock()
 	endingEpoch := b.runEpoch
+	adoptedTurnID := strings.TrimSpace(b.adoptedTurnID)
+	adoptedRunEpoch := b.adoptedRunEpoch
 	b.renderMu.Unlock()
+	// A mailbox resume is a new event-adopted episode. Its session_start may
+	// arrive while the previous foreground executor is still in its deferred
+	// EndRun path. That EndRun belongs to the superseded foreground run and
+	// must not close the adopted epoch; otherwise every resume stream event is
+	// rejected as "event turn does not match active run" (live:
+	// session_20261214204908_pu7Un5Dk, 2026-12-14 20:50).
+	if adoptedTurnID != "" && adoptedRunEpoch == endingEpoch {
+		if b.session != nil {
+			writeSessionDebugInfo(
+				b.session,
+				fmt.Sprintf("[runtime-event] EndRun skipped for superseded foreground run turn_id=%q epoch=%d", adoptedTurnID, endingEpoch),
+				false,
+			)
+		}
+		return
+	}
 	b.flushBacklogBounded(chatStreamFlushBudget)
 	// Events that overflowed the bounded queue are delivered by the backlog
 	// worker. Give it a bounded window to reach the queue before the drain
@@ -6458,6 +6481,15 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 	// 结构化日志已由 worker 线程在消费入队时执行（handleQueuedEvent）：
 	// UI actor 的 reducer 不得触碰 bridge 日志锁（见 handleQueuedEvent 注释）。
 	b.updateComposerAgentStageForAmbientPrimaryRunEvent(event)
+	switch event.Type {
+	case "parent.turn.finalized", "parent.turn.canceled", "parent.turn.attention_required", runtimechat.EventSessionInterrupted:
+		if notifier := b.session.TitleNotifier; notifier != nil && b.isPrimarySessionEvent(event) {
+			turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
+			if turnID != "" || event.Type == runtimechat.EventSessionInterrupted {
+				notifier.setMailboxWaiting(turnID, false)
+			}
+		}
+	}
 	// Context accounting is session-scoped observability, not viewport
 	// mutation: apply provider usage / compaction accounting before the
 	// turn-ownership gate so a mismatched active turn cannot suppress it
@@ -6971,9 +7003,25 @@ func (b *chatRuntimeEventBridge) maybeAdoptPrimaryRunTurn(event runtimeevents.Ev
 	}
 	mailboxResume := payloadBoolValue(event.Payload, "mailbox_resume")
 	b.renderMu.Lock()
+	if !mailboxResume || b.logicalTurnClockID != turnID {
+		b.logicalTurnClockID = turnID
+		b.logicalTurnStartedAt = event.Timestamp
+		if b.logicalTurnStartedAt.IsZero() {
+			b.logicalTurnStartedAt = time.Now()
+		}
+	}
 	if b.runActive {
-		b.renderMu.Unlock()
-		return
+		// The parked foreground executor may not have called its deferred
+		// EndRun yet. session_start(mailbox_resume) is the authoritative new
+		// episode edge, so reopen the run context now instead of waiting for
+		// an EndRun that would otherwise kill the entire resumed stream.
+		if !mailboxResume || (b.runKind == chatRunKindInternal && b.activeTurnID == turnID) {
+			b.renderMu.Unlock()
+			return
+		}
+		if active := strings.TrimSpace(b.activeTurnID); active != "" {
+			b.retireTurnLocked(active)
+		}
 	}
 	// run 不在跑 ⇒ 任何遗留的收养记录/退役标记都属于上一个 episode（EndRun 只退役
 	// turn、不清 adoptedTurnID；wake/resume 又复用同一 turn_id）：统一按新 episode
@@ -6983,6 +7031,8 @@ func (b *chatRuntimeEventBridge) maybeAdoptPrimaryRunTurn(event runtimeevents.Ev
 		kind = chatRunKindInternal
 	}
 	epoch := b.adoptPrimaryRunTurnLocked(turnID, kind)
+	b.internalRunStartedAt = b.logicalTurnStartedAt
+	b.internalRunElapsed = 0
 	b.renderMu.Unlock()
 	b.initializeAdoptedRunInteraction(kind, epoch)
 }
@@ -7096,6 +7146,19 @@ func (b *chatRuntimeEventBridge) shouldEndAdoptedRun(event runtimeevents.Event) 
 	if b == nil || event.Type != runtimechat.EventSessionEnd || !b.isPrimarySessionEvent(event) {
 		return false
 	}
+	// A parked run also publishes session_end with turn_phase=waiting. It must
+	// not close a resume episode that shares the same logical turn id (the
+	// foreground EndRun and the parked terminal event can arrive in either
+	// order around the resume session_start). Explicit non-terminal phases (or
+	// final=false) never close an adopted run; phase-less legacy events remain
+	// compatible.
+	phase := strings.ToLower(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"])))
+	if phase != "" && phase != "finalized" && phase != "canceled" {
+		return false
+	}
+	if _, hasFinal := event.Payload["final"]; hasFinal && !payloadBoolValue(event.Payload, "final") {
+		return false
+	}
 	turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
 	if turnID == "" {
 		return false
@@ -7148,14 +7211,18 @@ func (b *chatRuntimeEventBridge) endAdoptedRun(event runtimeevents.Event) {
 	// 必须在 renderMu 之外调用 coordinator：SetAgentStage 取 c.mu，而
 	// coordinator 侧存在持 c.mu 回调桥的路径，持 renderMu 调回会倒挂锁序。
 	if runKind == chatRunKindInternal {
-		if finalizedTurnID == turnID && elapsed <= 0 && !startedAt.IsZero() {
-			elapsed = time.Since(startedAt)
+		finishedAt := event.Timestamp
+		if finishedAt.IsZero() {
+			finishedAt = time.Now()
+		}
+		if finalizedTurnID == turnID && !startedAt.IsZero() && !finishedAt.Before(startedAt) {
+			elapsed = finishedAt.Sub(startedAt)
 		}
 		finalized := payloadBoolValue(event.Payload, "success") &&
 			strings.EqualFold(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"])), "finalized") &&
 			finalizedTurnID == turnID
 		if b.RunError() == nil && !b.session.IsInterrupted() {
-			b.session.Interaction.FinishInternalRun(statusSeq, elapsed, chatAgentStageIdle, finalized)
+			b.session.Interaction.finishInternalRunAt(statusSeq, elapsed, chatAgentStageIdle, finalized, finishedAt)
 		}
 		return
 	}
@@ -7287,6 +7354,15 @@ func (b *chatRuntimeEventBridge) updateChatTitleForRuntimeEvent(event runtimeeve
 		return
 	}
 	switch event.Type {
+	case runtimechat.EventSessionStart:
+		if b.isPrimarySessionEvent(event) {
+			b.session.TitleNotifier.setMailboxWaiting("", false)
+		}
+	case "parent.turn.waiting":
+		turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
+		if turnID != "" && b.isPrimarySessionEvent(event) {
+			b.session.TitleNotifier.setMailboxWaiting(turnID, true)
+		}
 	case runtimechat.EventToolStarted, "tool.requested":
 		if !runtimeEventHasToolCallIdentity(event) {
 			return
@@ -7301,7 +7377,15 @@ func (b *chatRuntimeEventBridge) updateChatTitleForRuntimeEvent(event runtimeeve
 		b.session.TitleNotifier.SetToolRunning(key, false)
 	case runtimechat.EventSessionEnd:
 		sessionID := firstNonEmptyChatValue(strings.TrimSpace(event.SessionID), payloadStringValue(event.Payload["session_id"]))
-		if sessionID == "" || b.isPrimarySessionEvent(event) {
+		primary := b.isPrimarySessionEvent(event)
+		if primary {
+			turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
+			phase := runtimechat.ParentTurnPhase(payloadStringValue(event.Payload["turn_phase"]))
+			if turnID != "" && phase != "" {
+				b.session.TitleNotifier.setMailboxWaiting(turnID, phase == runtimechat.ParentTurnPhaseWaiting)
+			}
+		}
+		if sessionID == "" || primary {
 			b.session.TitleNotifier.ClearTools()
 		} else {
 			b.session.TitleNotifier.ClearToolsForSession(sessionID)
@@ -7360,7 +7444,12 @@ func (b *chatRuntimeEventBridge) shouldSuppressLatePrimaryRunEvent(event runtime
 // 中途事件依然被挡下，避免陈旧输出污染已关闭的视口。
 func closingTailEventType(eventType string) bool {
 	switch eventType {
-	case runtimechat.EventAssistantMessage, runtimechat.EventSessionEnd, runtimechat.EventSessionInterrupted:
+	case runtimechat.EventAssistantMessage, runtimechat.EventSessionEnd, runtimechat.EventSessionInterrupted,
+		// parent.turn.finalized is the durable logical-turn terminal edge. It
+		// may be delivered after EndRun in the same closing tail as the final
+		// assistant_message; dropping it leaves the runtime event log without
+		// the evidence clients use to distinguish finalized from parked.
+		"parent.turn.finalized":
 		return true
 	default:
 		return false
@@ -9624,7 +9713,11 @@ func (b *chatRuntimeEventBridge) setPrimarySessionID(sessionID string) {
 		return
 	}
 	b.primarySessionMu.Lock()
+	previous := b.primarySessionID
 	b.primarySessionID = strings.TrimSpace(sessionID)
+	if previous != b.primarySessionID && b.session != nil && b.session.TitleNotifier != nil {
+		b.session.TitleNotifier.setMailboxWaiting("", false)
+	}
 	b.primarySessionMu.Unlock()
 }
 

@@ -122,3 +122,74 @@ func TestInjectMailboxSkipsPageReturnedByPendingWait(t *testing.T) {
 	require.Zero(t, seq)
 	require.Empty(t, prompt.Messages(), "the wait page must not be injected twice")
 }
+
+func TestInjectMailboxStartsAfterDurableCursor(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	for _, taskID := range []string{"child-1", "child-2"} {
+		_, _, err := store.Append(ctx, agentmailbox.Message{
+			MessageID:       "msg-" + taskID,
+			ParentSessionID: "parent-1",
+			TaskID:          taskID,
+			ChildID:         taskID,
+			Kind:            agentmailbox.KindTerminal,
+			Status:          agentmailbox.StatusCompleted,
+			Summary:         "done " + taskID,
+			CreatedAt:       time.Now().UTC(),
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.Ack(ctx, "parent-1", agentmailbox.ConsumerParent, 2))
+
+	loop := &ReActLoop{
+		agent:  &Agent{parentCoordinator: agentcoord.NewParentCoordinator(store)},
+		config: &LoopReActConfig{PassiveMailbox: true},
+		turnID: "turn-2",
+	}
+	builder := NewMessageBuilder(nil)
+	prompt := NewMessageBuilder(nil)
+	seq, err := loop.injectMailbox(ctx, "parent-1", nil, builder, prompt, nil)
+	require.NoError(t, err)
+	require.Zero(t, seq)
+	require.Empty(t, builder.Messages(), "acknowledged reports must not be re-injected")
+	require.Empty(t, prompt.Messages())
+}
+
+func TestInjectMailboxStartsAfterDurableCursorButIncludesNewPage(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	for _, taskID := range []string{"child-1", "child-2", "child-3"} {
+		_, _, err := store.Append(ctx, agentmailbox.Message{
+			MessageID:       "msg-" + taskID,
+			ParentSessionID: "parent-1",
+			TaskID:          taskID,
+			ChildID:         taskID,
+			Kind:            agentmailbox.KindTerminal,
+			Status:          agentmailbox.StatusCompleted,
+			Summary:         "done " + taskID,
+			CreatedAt:       time.Now().UTC(),
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.Ack(ctx, "parent-1", agentmailbox.ConsumerParent, 2))
+
+	committed := 0
+	loop := &ReActLoop{
+		agent: &Agent{parentCoordinator: agentcoord.NewParentCoordinator(store)},
+		config: &LoopReActConfig{PassiveMailbox: true, CommitDurableTranscript: func(context.Context, []types.Message) error {
+			committed++
+			return nil
+		}},
+		turnID: "turn-2",
+	}
+	builder := NewMessageBuilder(nil)
+	prompt := NewMessageBuilder(nil)
+	seq, err := loop.injectMailbox(ctx, "parent-1", nil, builder, prompt, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), seq)
+	require.Equal(t, 1, committed)
+	require.Len(t, prompt.Messages(), 1)
+	require.Equal(t, "3", prompt.Messages()[0].Metadata.GetString("mailbox_seq", ""))
+	require.Contains(t, prompt.Messages()[0].Content, "child-3")
+	require.NotContains(t, prompt.Messages()[0].Content, "child-1")
+}

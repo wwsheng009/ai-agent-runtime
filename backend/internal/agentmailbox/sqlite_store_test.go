@@ -3,6 +3,7 @@ package agentmailbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,6 +107,45 @@ func TestSQLiteStoreProgressCoalescesWithMonotonicHighWater(t *testing.T) {
 	high, err := store.HighWater(ctx, "s1")
 	if err != nil || high != 3 {
 		t.Fatalf("high water = (%d, %v), want 3", high, err)
+	}
+}
+
+func TestSQLiteStoreRepairsStaleHighWaterFromMessageLedger(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	for index := 1; index <= 4; index++ {
+		msg := testMessage(fmt.Sprintf("m%d", index), "s1", fmt.Sprintf("t%d", index), KindTerminal, StatusCompleted)
+		if stored, _, err := store.Append(ctx, msg); err != nil || stored.Seq != int64(index) {
+			t.Fatalf("append %d = (%+v, %v)", index, stored, err)
+		}
+	}
+	// Reproduce the live shape: rows through seq 4 are durable, but the
+	// high-water row regressed to 2.
+	if _, err := store.db.ExecContext(ctx, `
+UPDATE agent_mailbox_high_water SET high_water = 2 WHERE parent_session_id = 's1'
+`); err != nil {
+		t.Fatalf("regress high water: %v", err)
+	}
+	high, err := store.HighWater(ctx, "s1")
+	if err != nil || high != 4 {
+		t.Fatalf("high water after regression = (%d, %v), want 4", high, err)
+	}
+	if err := store.Ack(ctx, "s1", ConsumerParent, 4); err != nil {
+		t.Fatalf("ack durable seq 4: %v", err)
+	}
+	next := testMessage("m5", "s1", "t5", KindTerminal, StatusCompleted)
+	stored, _, err := store.Append(ctx, next)
+	if err != nil || stored.Seq != 5 {
+		t.Fatalf("append after stale high water = (%+v, %v), want seq 5", stored, err)
+	}
+	high, err = store.HighWater(ctx, "s1")
+	if err != nil || high != 5 {
+		t.Fatalf("high water after append = (%d, %v), want 5", high, err)
 	}
 }
 

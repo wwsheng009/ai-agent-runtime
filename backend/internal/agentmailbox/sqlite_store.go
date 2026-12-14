@@ -248,7 +248,7 @@ func nextHighWaterTx(ctx context.Context, tx *sql.Tx, parentSessionID string) (i
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO agent_mailbox_high_water (parent_session_id, high_water)
 VALUES (?, ?)
-ON CONFLICT(parent_session_id) DO UPDATE SET high_water = excluded.high_water`,
+ON CONFLICT(parent_session_id) DO UPDATE SET high_water = MAX(agent_mailbox_high_water.high_water, excluded.high_water)`,
 		parentSessionID, high); err != nil {
 		return 0, fmt.Errorf("agentmailbox: update high-water mark: %w", err)
 	}
@@ -256,20 +256,20 @@ ON CONFLICT(parent_session_id) DO UPDATE SET high_water = excluded.high_water`,
 }
 
 func readHighWaterTx(ctx context.Context, tx *sql.Tx, parentSessionID string) (int64, error) {
-	var high int64
-	err := tx.QueryRowContext(ctx, `
-SELECT high_water FROM agent_mailbox_high_water WHERE parent_session_id = ?`,
-		parentSessionID).Scan(&high)
-	if err == nil {
-		return high, nil
-	}
-	if err != sql.ErrNoRows {
+	var high, last int64
+	if err := tx.QueryRowContext(ctx, `
+SELECT
+	COALESCE((SELECT high_water FROM agent_mailbox_high_water WHERE parent_session_id = ?), 0),
+	COALESCE((SELECT MAX(seq) FROM agent_mailbox_messages WHERE parent_session_id = ?), 0)`,
+		parentSessionID, parentSessionID).Scan(&high, &last); err != nil {
 		return 0, fmt.Errorf("agentmailbox: read high-water mark: %w", err)
 	}
-	if err := tx.QueryRowContext(ctx, `
-SELECT COALESCE(MAX(seq), 0) FROM agent_mailbox_messages WHERE parent_session_id = ?`,
-		parentSessionID).Scan(&high); err != nil {
-		return 0, fmt.Errorf("agentmailbox: compute high-water mark: %w", err)
+	// The message table is the durable allocation ledger. A high-water row can
+	// lag after an older writer, a restored database, or a retention repair;
+	// trusting the lower row both rejects a valid ack and would reuse a seq on
+	// the next append. The effective high-water mark is always their maximum.
+	if last > high {
+		high = last
 	}
 	return high, nil
 }

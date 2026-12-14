@@ -179,10 +179,11 @@ type TaskOutputResult struct {
 
 // JobFilter filters background job queries.
 type JobFilter struct {
-	SessionID string
-	Status    []JobStatus
-	Limit     int
-	Offset    int
+	SessionID      string
+	RequiredTurnID string
+	Status         []JobStatus
+	Limit          int
+	Offset         int
 }
 
 // Job captures a background command execution.

@@ -8,7 +8,7 @@ import (
 // JobOrigin captures the parent turn/episode that submitted a background job.
 // It is attached by the tool broker from the run context, never from
 // model-supplied tool arguments. Durable job metadata keeps the identity so a
-// terminal projection can decide between same-turn resume and notification-only
+// terminal projection can decide whether to resume the parent
 // long after the submitting request returned.
 type JobOrigin struct {
 	RootScopeID        string
@@ -23,6 +23,11 @@ type JobOrigin struct {
 }
 
 type jobOriginContextKey struct{}
+
+func IsTerminalJobEvent(eventType string) bool {
+	status := strings.ToLower(strings.TrimSpace(eventType))
+	return status == "canceled" || status == "scheduler_stuck" || status == "recovered_pending_ignored" || IsTerminalStatus(JobStatus(status))
+}
 
 // WithJobOrigin annotates a job submission with its parent identity.
 func WithJobOrigin(ctx context.Context, origin JobOrigin) context.Context {

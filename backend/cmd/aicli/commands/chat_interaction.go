@@ -2892,6 +2892,10 @@ func (c *chatInteractionCoordinator) CompleteWaiting() {
 // bridge supplies durable finalization evidence and the elapsed time captured
 // at run end (also valid for a late session_end). A newer run invalidates seq.
 func (c *chatInteractionCoordinator) FinishInternalRun(seq uint64, elapsed time.Duration, stage chatAgentStage, finalized bool) {
+	c.finishInternalRunAt(seq, elapsed, stage, finalized, time.Now())
+}
+
+func (c *chatInteractionCoordinator) finishInternalRunAt(seq uint64, elapsed time.Duration, stage chatAgentStage, finalized bool, finishedAt time.Time) {
 	if c == nil || c.session == nil || c.session.NoInteractive || c.session.JSONOutput {
 		return
 	}
@@ -2910,7 +2914,7 @@ func (c *chatInteractionCoordinator) FinishInternalRun(seq uint64, elapsed time.
 	c.dynamicStatusCompletedAt = time.Time{}
 	if c.dynamicStatusCompleted {
 		c.dynamicStatusCompletedElapsed = elapsed
-		c.dynamicStatusCompletedAt = time.Now()
+		c.dynamicStatusCompletedAt = finishedAt
 	}
 	session := c.session
 	invalidateChatStatusGitBranchCache(session)

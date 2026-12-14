@@ -8,9 +8,42 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestFailedActorPromptAfterMailboxCommit(t *testing.T) {
+	store, err := runtimechat.NewSQLiteSessionStorage(runtimechat.DefaultPersistentSessionStorageConfig(t.TempDir()))
+	require.NoError(t, err)
+	manager := runtimechat.NewSessionManager(store, &runtimechat.SessionManagerConfig{TTL: time.Hour})
+	defer manager.Stop()
+	created, err := manager.Create(t.Context(), "tester")
+	require.NoError(t, err)
+	cli := &ChatSession{SessionManager: manager, SessionUserID: "tester", pendingActorTurnID: "requested"}
+	require.NoError(t, restoreChatStateFromRuntimeSession(cli, created))
+	appendChatTurnUserMessageWithTurnID(cli, "review", cli.pendingActorTurnID)
+	cli.pendingActorTurnID = "selected"
+	appendChatTurnUserMessageWithTurnID(cli, "review", cli.pendingActorTurnID)
+	appendRuntimeMessage(cli, *runtimetypes.NewAssistantMessage("checking"))
+	appendRuntimeMessage(cli, *runtimetypes.NewToolMessage("call", "output"))
+	reminder := runtimetypes.NewUserMessage("<system-reminder kind=\"child_mailbox\">done</system-reminder>")
+	reminder.Metadata.Set("mailbox_seq", "2")
+	runtimechat.StampMessageTurnID(reminder, cli.pendingActorTurnID)
+	appendRuntimeMessage(cli, *reminder)
+	require.NoError(t, syncRuntimeSessionFromChat(cli))
+	require.NoError(t, syncRuntimeSessionBackIntoCLIAfterFailure(cli))
+	persistFailedActorPromptIfNeeded(cli, "requested", "review")
+	count, err := store.MessageCount(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, count)
+	require.Equal(t, reminder.Content, cli.Messages[len(cli.Messages)-1].Content)
+	cli.pendingActorTurnID = "new-turn"
+	persistFailedActorPromptIfNeeded(cli, "new-turn", "review")
+	count, err = store.MessageCount(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, count)
+}
 
 // TestExitThenResumeKeepsLastTurn 复现：长会话（150 条消息）中
 // 完成最后一轮后退出，再 resume，最后 turn 的 user/assistant 消息不应丢失。

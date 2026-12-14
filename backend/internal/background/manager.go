@@ -762,6 +762,62 @@ func (m *Manager) WaitJob(ctx context.Context, jobID string, timeout time.Durati
 	}
 }
 
+func (m *Manager) PromoteShell(ctx context.Context, jobID string, origin JobOrigin) (*Job, error) {
+	managed := m.getJob(jobID)
+	if managed == nil {
+		return nil, jobNotFoundError(jobID)
+	}
+	origin = normalizeJobOrigin(origin)
+	managed.mu.Lock()
+	defer managed.mu.Unlock()
+	job := managed.info
+	if origin.ParentSessionID == "" || origin.ParentSessionID != job.SessionID || origin.ParentTurnID == "" || origin.ParentEpisodeID == "" || origin.FinalizationPolicy != string(JobPolicyRequired) {
+		return nil, fmt.Errorf("invalid parent identity for shell job %s", jobID)
+	}
+	if IsTerminalStatus(job.Status) {
+		job.Metadata = cloneJobMetadata(job.Metadata)
+		return &job, nil
+	}
+	if existing := JobOriginFromMetadata(job.Metadata); existing != (JobOrigin{}) && existing != origin {
+		return nil, fmt.Errorf("shell job %s already has a different parent or policy", jobID)
+	}
+	job.Metadata = cloneJobMetadata(job.Metadata)
+	if job.Metadata == nil {
+		job.Metadata = make(map[string]interface{})
+	}
+	ApplyJobOrigin(job.Metadata, origin)
+	if m.store != nil {
+		for attempt := 0; ; attempt++ {
+			updated, err := m.updateStoredJobCAS(ctx, job, job.StateVersion)
+			if err != nil {
+				return nil, err
+			}
+			if updated {
+				job.StateVersion++
+				break
+			}
+			current, err := m.store.GetJob(ctx, jobID)
+			if err != nil {
+				return nil, err
+			}
+			if current == nil || current.SessionID != job.SessionID || current.OwnerInstanceID != job.OwnerInstanceID {
+				return nil, fmt.Errorf("shell job %s lost ownership", jobID)
+			}
+			if IsTerminalStatus(current.Status) {
+				return current, nil
+			}
+			if attempt > 0 || JobOriginFromMetadata(current.Metadata) != (JobOrigin{}) {
+				return nil, fmt.Errorf("shell job %s changed during promotion", jobID)
+			}
+			job.StateVersion = current.StateVersion
+		}
+	}
+	managed.info.Metadata = job.Metadata
+	managed.info.StateVersion = job.StateVersion
+	job.Metadata = cloneJobMetadata(job.Metadata)
+	return &job, nil
+}
+
 // ForgetJob removes a terminal job after verifying its logical owner. A quick
 // foreground shell call uses this so the model never sees a job it did not
 // choose to start. Running jobs must be cancelled first.
@@ -1286,6 +1342,12 @@ func (m *Manager) ListJobs(ctx context.Context, filter JobFilter) ([]Job, error)
 		}
 		if trimmedSession != "" && strings.TrimSpace(snapshot.SessionID) != trimmedSession {
 			continue
+		}
+		if turnID := strings.TrimSpace(filter.RequiredTurnID); turnID != "" {
+			origin := JobOriginFromMetadata(snapshot.Metadata)
+			if origin.ParentTurnID != turnID || origin.FinalizationPolicy != string(JobPolicyRequired) {
+				continue
+			}
 		}
 		if len(statusFilter) > 0 && !statusFilter[snapshot.Status] {
 			continue
@@ -2558,9 +2620,6 @@ func (m *Manager) appendJobEvent(ctx context.Context, jobID, eventType string, p
 		CreatedAt: time.Now().UTC(),
 	}
 	if IsTerminalStatus(JobStatus(eventType)) {
-		// 终态事件先打「已被 in-flight wait 观察」标记：宿主投影据此只落
-		// durable 记录、不再调度一次冗余的唤醒 turn（模型马上就能从
-		// task_output 的结果里读到同一份终态）。
 		m.markTerminalObservedByWaiter(jobID)
 		// 终态迁移后，该 job 的 monitor 计时器不再有意义：迟到的 check 只会在
 		// 终态唤醒之后再补一次重复提示。
