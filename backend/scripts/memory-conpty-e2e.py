@@ -684,13 +684,16 @@ def main():
         with open(os.path.join(out_dir, "log-dir-path.txt"), "w", encoding="utf-8") as fh:
             fh.write(log_dir + "\n")
     os.makedirs(os.path.join(workspace, ".aicli"), exist_ok=True)
-    runtime_config = """memory:
+    runtime_config = f"""memory:
   mode: on
   generation:
     enabled: true
     trigger: both
     minIdleHours: 0
     maxSessionsPerRun: 2
+    provider: {args.provider}
+    model: {args.model}
+    reasoningEffort: {args.reasoning}
     turnDigest:
       enabled: true
       storeText: true
