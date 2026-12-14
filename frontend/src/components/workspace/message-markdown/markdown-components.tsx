@@ -5,6 +5,7 @@ import { isValidElement, type ReactNode } from "react";
 import { type Components } from "react-markdown";
 import { CodeBlock } from "@/components/ui/code-block";
 import { CheckboxInput } from "@/components/ui/checkbox";
+import { MermaidDiagram } from "@/components/ui/mermaid-diagram";
 import {
   ArtifactOutputLink,
 } from "./artifact-output-link";
@@ -166,6 +167,28 @@ export function createMarkdownComponents(
       if (language) {
         const code = collectTextContent(children).replace(/\n$/, "");
         const artifactId = findArtifactOutputId(code);
+        // Mermaid is rendered only for settled content. While streaming, keep
+        // the source fence so a partial definition cannot trigger parse errors
+        // or repeated diagram layout jumps.
+        if (
+          !streaming &&
+          language.toLowerCase() === "mermaid" &&
+          code.trim()
+        ) {
+          return (
+            <>
+              <MermaidDiagram className="my-4" code={code} />
+              {artifactId ? (
+                <ArtifactOutputLink
+                  artifactId={artifactId}
+                  className="my-2"
+                  onSelectArtifact={onSelectArtifact}
+                />
+              ) : null}
+            </>
+          );
+        }
+
         return (
           <>
             <CodeBlock

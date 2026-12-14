@@ -8,6 +8,7 @@
 //
 // Script selection is driven by keywords in the chat request payload
 // (concatenated string fields):
+//   "mermaid"    -> meta + a Mermaid fence streamed in two chunks + done
 //   "tool"       -> meta + tool_start/tool_call/tool_end + chunks + done
 //   "scroll"     -> meta + many spaced-out long chunks + done
 //   "error"      -> meta + reasoning + partial chunk + error event (no done)
@@ -559,6 +560,39 @@ const reasoningScript = [
   { event: "done", delay: 150, payload: DONE },
 ];
 
+const MERMAID_CONTENT = [
+  "Here is the flow:",
+  "",
+  "```mermaid",
+  "flowchart TD",
+  "  A[E2E_MERMAID_START] --> B{Render?}",
+  "  B -->|Yes| C[SVG]",
+  "```",
+  "",
+].join("\n");
+
+const mermaidScript = [
+  { event: "meta", payload: META },
+  {
+    event: "chunk",
+    delay: 120,
+    payload: makeChunk(0, "Here is the flow:\n\n```mermaid\nflowchart TD\n"),
+  },
+  {
+    event: "chunk",
+    delay: 180,
+    payload: makeChunk(
+      1,
+      "  A[E2E_MERMAID_START] --> B{Render?}\n  B -->|Yes| C[SVG]\n```\n",
+    ),
+  },
+  {
+    event: "done",
+    delay: 150,
+    payload: { ...DONE, content: MERMAID_CONTENT },
+  },
+];
+
 // G1 用：批次 B2 后推理展开区是 Markdown 面板，回合 done 会随历史刷新卸载该行，
 // 因此把推理块间隔放大，保证「展开 → 读到全文」的断言落在稳定的流式窗口内。
 const reasoningHoldScript = [
@@ -604,6 +638,7 @@ function pickScript(rawBody) {
   if (haystack.includes("read-file")) return { name: "read-file", script: readFileScript };
   if (haystack.includes("burst")) return { name: "burst", script: burstScript };
   if (haystack.includes("perfmark")) return { name: "perfmark", script: perfMarkScript };
+  if (haystack.includes("mermaid")) return { name: "mermaid", script: mermaidScript };
   if (haystack.includes("scroll")) return { name: "scroll", script: scrollScript };
   if (haystack.includes("error")) return { name: "error", script: errorScript };
   if (haystack.includes("interrupt")) return { name: "interrupt", script: null };

@@ -352,6 +352,156 @@ func TestHandleChatWebPage_FilesGitModules(t *testing.T) {
 	}
 }
 
+// TestChatWebPage_ServesMermaidAssets 验证 micro web client 的 Mermaid 支持
+// 随 go:embed 发布：占位块、按需加载模块、样式与官方 UMD 运行时都可由
+// /web/ 子树伺服；vendor 资源允许浏览器缓存，避免每轮刷新重下 5.5MB。
+func TestChatWebPage_ServesMermaidAssets(t *testing.T) {
+	for _, asset := range []struct {
+		path        string
+		contentType string
+		want        []string
+	}{
+		{
+			path:        "js/mermaid.js",
+			contentType: "text/javascript",
+			want:        []string{"initMermaid", "vendor/mermaid.min.js", "securityLevel", "data-mermaid-block"},
+		},
+		{
+			path:        "js/markdown.js",
+			contentType: "text/javascript",
+			want:        []string{"mermaidBlockHtml", "data-mermaid-block", "mermaid-source"},
+		},
+		{
+			path:        "app.js",
+			contentType: "text/javascript",
+			want:        []string{"initMermaid()"},
+		},
+		{
+			path:        "style.css",
+			contentType: "text/css",
+			want:        []string{".mermaid-block", ".mermaid-render", ".mermaid-source"},
+		},
+	} {
+		req := httptest.NewRequest(http.MethodGet, ChatWebPath+asset.path, nil)
+		rec := httptest.NewRecorder()
+		HandleChatWebPage(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", asset.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, asset.contentType) {
+			t.Fatalf("GET %s Content-Type = %q, want %s", asset.path, ct, asset.contentType)
+		}
+		body := rec.Body.String()
+		for _, want := range asset.want {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q", asset.path, want)
+			}
+		}
+	}
+
+	vendorReq := httptest.NewRequest(http.MethodGet, ChatWebPath+"js/vendor/mermaid.min.js?v=12.4.1", nil)
+	vendorRec := httptest.NewRecorder()
+	HandleChatWebPage(vendorRec, vendorReq)
+	if vendorRec.Code != http.StatusOK {
+		t.Fatalf("GET mermaid.min.js status = %d, want 200", vendorRec.Code)
+	}
+	if ct := vendorRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/javascript") {
+		t.Fatalf("mermaid.min.js Content-Type = %q, want text/javascript", ct)
+	}
+	if cc := vendorRec.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age=86400") {
+		t.Fatalf("mermaid.min.js Cache-Control = %q, want max-age=86400", cc)
+	}
+	vendorBody := vendorRec.Body.String()
+	if !strings.Contains(vendorBody, `globalThis["mermaid"]`) {
+		t.Fatal("mermaid.min.js missing globalThis mermaid bootstrap")
+	}
+	if len(vendorBody) < 5_000_000 {
+		t.Fatalf("mermaid.min.js size = %d, want >= 5MB (asset may be truncated)", len(vendorBody))
+	}
+}
+
+// TestChatWebPage_ServesMathAssets 验证 micro web client 的 KaTeX 支持随
+// go:embed 发布：公式占位、懒加载模块、样式、UMD 运行时、CSS 与 woff2 字体
+// 均可由 /web/ 子树伺服；vendor 资源允许浏览器缓存。
+func TestChatWebPage_ServesMathAssets(t *testing.T) {
+	for _, asset := range []struct {
+		path        string
+		contentType string
+		want        []string
+	}{
+		{
+			path:        "js/math.js",
+			contentType: "text/javascript",
+			want:        []string{"initMath", "katex.min.js", "renderToString", "data-math-block"},
+		},
+		{
+			path:        "js/markdown.js",
+			contentType: "text/javascript",
+			want:        []string{"mathBlockHtml", "MATH_BLOCK_OPEN", "math-inline-source"},
+		},
+		{
+			path:        "app.js",
+			contentType: "text/javascript",
+			want:        []string{"initMath()"},
+		},
+		{
+			path:        "style.css",
+			contentType: "text/css",
+			want:        []string{".math-block", ".math-render", ".math-source"},
+		},
+	} {
+		req := httptest.NewRequest(http.MethodGet, ChatWebPath+asset.path, nil)
+		rec := httptest.NewRecorder()
+		HandleChatWebPage(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", asset.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, asset.contentType) {
+			t.Fatalf("GET %s Content-Type = %q, want %s", asset.path, ct, asset.contentType)
+		}
+		body := rec.Body.String()
+		for _, want := range asset.want {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q", asset.path, want)
+			}
+		}
+	}
+
+	for _, vendor := range []struct {
+		path        string
+		contentType string
+		minSize     int
+		want        string
+	}{
+		{"js/vendor/katex.min.js?v=0.18.10", "text/javascript", 250_000, "renderToString"},
+		{"js/vendor/katex.min.css?v=0.18.10", "text/css", 20_000, ".katex"},
+		{"js/vendor/fonts/KaTeX_Main-Regular.woff2", "font/woff2", 10_000, ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, ChatWebPath+vendor.path, nil)
+		rec := httptest.NewRecorder()
+		HandleChatWebPage(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", vendor.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, vendor.contentType) {
+			t.Fatalf("GET %s Content-Type = %q, want %s", vendor.path, ct, vendor.contentType)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age=86400") {
+			t.Fatalf("GET %s Cache-Control = %q, want max-age=86400", vendor.path, cc)
+		}
+		body := rec.Body.String()
+		if len(body) < vendor.minSize {
+			t.Fatalf("%s size = %d, want >= %d", vendor.path, len(body), vendor.minSize)
+		}
+		if vendor.want != "" && !strings.Contains(body, vendor.want) {
+			t.Fatalf("%s missing %q", vendor.path, vendor.want)
+		}
+	}
+}
+
 // TestHandleChatWebPage_DebugModule 验证调试页签的前端模块随 go:embed 发布，
 // 且数据源固定为 /debug 状态文档端点（?format=text）而非其它快照。
 func TestHandleChatWebPage_DebugModule(t *testing.T) {

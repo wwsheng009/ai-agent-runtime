@@ -49,7 +49,15 @@ func HandleChatWebPage(w http.ResponseWriter, r *http.Request) {
 		SetChatWebPageAuthCookie(w)
 	}
 	w.Header().Set("Content-Type", webAssetContentType(name))
-	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	// vendor/ 下是随二进制发布、体积较大的第三方运行时（Mermaid 约 5.5MB）。
+	// 页面通过 ?v=<version> 参与 URL，版本升级会换查询串；这里允许浏览器缓存
+	// 一天，避免每次刷新都重新下载整包。其余静态资源保持强校验，便于开发时
+	// 重新构建后立即生效。
+	cacheControl := "no-cache, no-store, must-revalidate"
+	if strings.HasPrefix(name, "js/vendor/") {
+		cacheControl = "private, max-age=86400"
+	}
+	w.Header().Set("Cache-Control", cacheControl)
 	w.Write(data)
 }
 
@@ -226,6 +234,14 @@ func webAssetContentType(name string) string {
 		return "image/png"
 	case ".ico":
 		return "image/x-icon"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".ttf":
+		return "font/ttf"
+	case ".otf":
+		return "font/otf"
 	default:
 		return "application/octet-stream"
 	}

@@ -27,6 +27,15 @@ export const zhCommon = {
     showingAll: "已显示全部 {{count}} 行。",
     hiddenNote: "为便于阅读，已隐藏 {{count}} 行。",
   },
+  mermaid: {
+    title: "Mermaid",
+    rendering: "正在渲染图表…",
+    copy: "复制图表源码",
+    copied: "图表源码已复制",
+    showSource: "查看图表源码",
+    hideSource: "收起图表源码",
+    renderFailed: "该 Mermaid 图表无法渲染，已回退显示源码。",
+  },
   loading: {
     page: "正在加载页面...",
     details: "正在加载详情...",

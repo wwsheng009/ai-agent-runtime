@@ -20,6 +20,8 @@ import { initFiles } from "./js/files.js";
 import { initGit } from "./js/git.js";
 import { initMCP } from "./js/mcp.js";
 import { initMenu } from "./js/menu.js";
+import { initMath } from "./js/math.js";
+import { initMermaid } from "./js/mermaid.js";
 import { initMsgFilter } from "./js/msg-filter.js";
 import { initSSE } from "./js/sse.js";
 import { initStream } from "./js/stream.js";
@@ -47,6 +49,8 @@ initComposerAttachments();
 initRuntimeBar();
 initSessions();
 initApprovals();
+initMermaid(); // 落定消息中的 Mermaid 围栏：懒加载运行时并按视口渲染
+initMath(); // 落定消息中的 LaTeX 公式：懒加载 KaTeX 并渲染 HTML + MathML
 initConfigAdmin();
 initConnectors(); // 「机器人」页签：IM 连接器（列表/表单/扫码登录/日志，数据源 /api/connectors）
 initProviderEditor();

@@ -29,6 +29,16 @@ export const enCommon = {
     showingAll: "Showing all {{count}} lines.",
     hiddenNote: "{{count}} more lines hidden for readability.",
   },
+  mermaid: {
+    title: "Mermaid",
+    rendering: "Rendering diagram…",
+    copy: "Copy diagram source",
+    copied: "Diagram source copied",
+    showSource: "Show diagram source",
+    hideSource: "Hide diagram source",
+    renderFailed:
+      "This Mermaid diagram could not be rendered. Showing its source instead.",
+  },
   loading: {
     page: "Loading page...",
     details: "Loading details...",

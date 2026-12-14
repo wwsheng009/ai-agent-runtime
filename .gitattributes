@@ -23,3 +23,6 @@
 *.so binary
 *.dylib binary
 *.pyc binary
+
+# 第三方压缩运行时（Mermaid/KaTeX 等）保留上游原样：不参与空白检查。
+*.min.js -whitespace

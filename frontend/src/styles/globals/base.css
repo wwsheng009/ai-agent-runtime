@@ -571,4 +571,17 @@ textarea::placeholder {
   .app-chat-copy .app-code-surface .app-code-line-number {
     line-height: var(--app-code-line-height-markdown);
   }
+
+  /* Mermaid 图：SVG 自带尺寸，宽度随聊天列收缩；超宽图由父级横向滚动。 */
+  .app-mermaid-canvas > div {
+    min-width: 0;
+  }
+
+  .app-mermaid-canvas svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin-inline: auto;
+    background: transparent;
+  }
 }

@@ -309,20 +309,6 @@ body.msgfilter-dragging * { cursor: grabbing !important; user-select: none !impo
 }
 #conversation .msg-filter-fab-count:empty { display: none; }
 
-/* ---- 托管挂起/恢复横幅（turn.suspended / turn.resumed，方案 §6.8） ----
-   与消息过滤面板同层吸附在消息区顶部；挂起态常驻（等待子任务 ≠ 卡死），
-   恢复态 8s 后由 js/parked.js 自动隐藏。 */
-#conversation .parked-banner {
-  position: sticky; top: 0; z-index: 24;
-  margin: 0 0 8px 0; padding: 6px 10px;
-  font-size: 11px; line-height: 1.6; text-align: center;
-  background: var(--bg2); color: var(--fg2);
-  border: 1px solid var(--border2); border-radius: 6px;
-  pointer-events: none;
-}
-#conversation .parked-banner.parked-suspended { border-color: var(--accent); color: var(--accent2); }
-#conversation .parked-banner.parked-resumed { border-color: var(--green); color: var(--green); }
-
 /* ---- 长会话窗口化：顶部「更早消息」提示行 ---- */
 /* 上滚懒加载的提示/加载态；已到达最早一条时由 JS 移除。 */
 #screen .conv-load-older {
@@ -471,6 +457,172 @@ body.msgfilter-dragging * { cursor: grabbing !important; user-select: none !impo
    标签绝对定位在带内，正文首行从带下方开始，语言标识不再压住第一行代码；
    悬停才出现的「复制」按钮同样落在带内。无语言代码块不带 has-lang，保持原高度。 */
 #screen .msg-row.msg-assistant .msg-md pre.has-lang { padding-top: 24px; }
+
+/* ---- Mermaid 图表块（js/markdown.js 输出 + js/mermaid.js 渲染） ----
+   落定后：pending → loading（占位）→ ready（SVG）/ error（错误 + 源码）。
+   流式气泡 #stream-msg 内不触发渲染，强制显示源码，避免半成品图反复解析。 */
+.mermaid-block {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg2);
+  overflow: hidden;
+}
+.mermaid-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg3);
+}
+.mermaid-label {
+  font-size: 10px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--fg3);
+  user-select: none;
+}
+.mermaid-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.mermaid-actions button {
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--copyBtn);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.mermaid-actions button:hover:not(:disabled) {
+  color: var(--copyBtnHover);
+  background: var(--hoverBg);
+}
+.mermaid-actions button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.mermaid-error {
+  padding: 7px 10px;
+  color: var(--red);
+  background: var(--redBg);
+  border-bottom: 1px solid var(--redBorder);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.mermaid-render {
+  padding: 12px;
+  overflow-x: auto;
+}
+.mermaid-render svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: transparent;
+}
+.mermaid-loading {
+  padding: 10px 0;
+  color: var(--fg3);
+  font-size: 12px;
+  text-align: center;
+}
+.mermaid-source {
+  display: none;
+  margin: 0 !important;
+  padding: 10px !important;
+  max-height: 360px;
+  overflow: auto !important;
+  background: var(--codeBg) !important;
+  color: var(--codeFg);
+  border: 0 !important;
+  border-radius: 0 !important;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  position: static !important;
+}
+.mermaid-block[data-mermaid-state="error"] .mermaid-render,
+.mermaid-block.show-source .mermaid-render {
+  display: none;
+}
+.mermaid-block[data-mermaid-state="error"] .mermaid-source,
+.mermaid-block.show-source .mermaid-source {
+  display: block;
+}
+/* 流式气泡：Mermaid 只显示源码，不加载运行时、不出现永远转圈的占位。 */
+#stream-msg .mermaid-block .mermaid-render,
+#stream-msg .mermaid-block .mermaid-error,
+#stream-msg .mermaid-block .mermaid-actions {
+  display: none;
+}
+#stream-msg .mermaid-block .mermaid-source {
+  display: block;
+}
+
+/* ---- KaTeX 数学公式（js/markdown.js 占位 + js/math.js 渲染） ----
+   KaTeX 自带 HTML + MathML；颜色走 currentColor，深/浅主题无需重渲染。
+   块级公式失败时同时显示错误与 LaTeX 源码；流式气泡只显示源码。 */
+.math-block {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg2);
+  overflow-x: auto;
+}
+.math-render {
+  overflow-x: auto;
+}
+.math-render .katex-display {
+  margin: 0;
+}
+.math-loading {
+  padding: 8px 0;
+  color: var(--fg3);
+  font-size: 12px;
+  text-align: center;
+}
+.math-error {
+  padding: 6px 0;
+  color: var(--red);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.math-source {
+  display: none;
+  margin: 6px 0 0 !important;
+  padding: 8px 10px !important;
+  max-height: 260px;
+  overflow: auto !important;
+  background: var(--codeBg) !important;
+  color: var(--codeFg);
+  border: 0 !important;
+  border-radius: 4px !important;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  position: static !important;
+}
+.math-block[data-math-state="error"] .math-source {
+  display: block;
+}
+.math-block[data-math-state="error"] .math-error {
+  display: block;
+}
+#stream-msg .math-block .math-render {
+  display: none;
+}
+#stream-msg .math-block .math-source {
+  display: block;
+}
 
 /* ---- 单条消息复制（所有角色：抬头行最右的 ⧉ 图标，只复制本条正文） ----
    与 md|txt 切换同款：控件在抬头行内、正文之前。复制内容由 JS 从正文容器

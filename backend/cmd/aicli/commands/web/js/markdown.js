@@ -29,6 +29,33 @@ function renderInline(raw) {
     codes.push("<code>" + code + "</code>");
     return "\u0001IC" + (codes.length - 1) + "\u0001";
   });
+  // 数学公式在摘除行内代码后提取，避免 code 里的 $ / \(...\) 被误判；
+  // 占位符同样使用正文不会出现的 \u0001 控制字符。
+  var maths = [];
+  var escapedDollarCount = 0;
+  s = s.replace(/\\\$/g, function () {
+    escapedDollarCount += 1;
+    return "\u0001ED" + (escapedDollarCount - 1) + "\u0001";
+  });
+  // 段落中的 $$...$$ 按行内 display math 处理；块级 $$ 已在 renderBlocks 处理。
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, function (_, tex) {
+    maths.push({ tex: tex, display: true });
+    return "\u0001MD" + (maths.length - 1) + "\u0001";
+  });
+  s = s.replace(/\\\[([\s\S]*?)\\\]/g, function (_, tex) {
+    maths.push({ tex: tex, display: true });
+    return "\u0001MD" + (maths.length - 1) + "\u0001";
+  });
+  s = s.replace(/\\\(([\s\S]*?)\\\)/g, function (_, tex) {
+    maths.push({ tex: tex, display: false });
+    return "\u0001MI" + (maths.length - 1) + "\u0001";
+  });
+  // 单 $ 公式：要求首尾都紧贴非空白、不跨行，且闭合 $ 后不能紧跟数字；
+  // 避免把 "$5 and $10" / "$5-$10" 这类价格区间误判为公式。
+  s = s.replace(/\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)/g, function (_, tex) {
+    maths.push({ tex: tex, display: false });
+    return "\u0001MI" + (maths.length - 1) + "\u0001";
+  });
   s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
   s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
@@ -38,6 +65,13 @@ function renderInline(raw) {
     var rest = url.slice(clean.length);
     return pre + '<a href="' + clean + '" target="_blank" rel="noopener">' + clean + "</a>" + rest;
   });
+  s = s.replace(/\u0001MD(\d+)\u0001/g, function (_, i) {
+    return mathInlineHtml(maths[+i], true);
+  });
+  s = s.replace(/\u0001MI(\d+)\u0001/g, function (_, i) {
+    return mathInlineHtml(maths[+i], false);
+  });
+  s = s.replace(/\u0001ED\d+\u0001/g, "$");
   return s.replace(/\u0001IC(\d+)\u0001/g, function (_, i) { return codes[+i] || ""; });
 }
 
@@ -52,6 +86,7 @@ var QUOTE_PREFIX = /^ {0,3}> ?/;
 var LIST_ITEM = /^ {0,3}([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
 var TABLE_ROW = /^ {0,3}\|.*\|[ \t]*$/;
 var BLANK = /^[ \t]*$/;
+var MATH_BLOCK_OPEN = /^ {0,3}(\\\[|\$\$)[ \t]*(.*)$/;
 // 引用块嵌套上限：超过后按纯文本渲染，避免异常输入把递归打穿。
 var MAX_QUOTE_DEPTH = 8;
 
@@ -84,6 +119,73 @@ function codeBlockHtml(lang, code) {
   return "<pre" + (lang ? ' class="has-lang"' : "") + ">"
     + '<button class="copy-code-btn" type="button" title="复制代码">复制</button>'
     + label + '<code class="lang-' + esc(lang || "text") + '">' + esc(code) + "</code></pre>";
+}
+
+function isMermaidLanguage(lang) {
+  return String(lang || "").toLowerCase() === "mermaid";
+}
+
+// Mermaid 围栏的占位块：源码始终留在 DOM（切源码 / 失败回退 / 复制都用它），
+// 图形由 js/mermaid.js 在消息落定后按需渲染。流式气泡内的块由 CSS 强制显示源码。
+function mermaidBlockHtml(code) {
+  return '<div class="mermaid-block" data-mermaid-block="1" data-mermaid-state="pending">'
+    + '<div class="mermaid-header">'
+    + '<span class="mermaid-label">Mermaid</span>'
+    + '<span class="mermaid-actions">'
+    + '<button class="mermaid-source-toggle" type="button" data-mermaid-toggle-source="1"'
+    + ' title="查看图表源码" aria-pressed="false" disabled>源码</button>'
+    + '<button class="mermaid-copy-btn" type="button" data-mermaid-copy="1"'
+    + ' title="复制图表源码">复制源码</button>'
+    + '</span>'
+    + '</div>'
+    + '<div class="mermaid-error" hidden></div>'
+    + '<div class="mermaid-render"><div class="mermaid-loading">正在渲染图表…</div></div>'
+    + '<pre class="mermaid-source" aria-label="Mermaid 源码">' + esc(code) + '</pre>'
+    + '</div>';
+}
+
+function mathInlineHtml(math, display) {
+  if (!math) { return ""; }
+  return '<span class="math-inline-source" data-math-inline="1" data-math-state="pending"'
+    + (display ? ' data-math-display="1"' : "")
+    + '>' + math.tex + '</span>';
+}
+
+// 块级公式：\[ ... \]（用户显式示例）与 $$ ... $$。单行/多行均支持；
+// 未闭合时按普通段落保留，避免把后续消息整体吞进公式源码。
+function mathBlockHtml(tex) {
+  return '<div class="math-block" data-math-block="1" data-math-state="pending">'
+    + '<div class="math-error" hidden></div>'
+    + '<div class="math-render"><div class="math-loading">正在渲染公式…</div></div>'
+    + '<pre class="math-source" aria-label="LaTeX 源码">' + esc(tex) + '</pre>'
+    + '</div>';
+}
+
+function readMathBlock(lines, start) {
+  var open = MATH_BLOCK_OPEN.exec(lines[start]);
+  if (!open) { return null; }
+  var marker = open[1];
+  var close = marker === "\\[" ? "\\]" : "$$";
+  var content = [];
+  var rest = open[2] || "";
+  var closeAt = rest.indexOf(close);
+  if (closeAt >= 0) {
+    content.push(rest.slice(0, closeAt));
+    return { tex: content.join("\n").trim(), next: start + 1 };
+  }
+  if (rest.trim()) { content.push(rest); }
+  var i = start + 1;
+  while (i < lines.length) {
+    var at = lines[i].indexOf(close);
+    if (at >= 0) {
+      var before = lines[i].slice(0, at);
+      if (before.trim()) { content.push(before); }
+      return { tex: content.join("\n").trim(), next: i + 1 };
+    }
+    content.push(lines[i]);
+    i++;
+  }
+  return null;
 }
 
 // 标题：# ～ ######；结尾的闭合 # 串按 CommonMark 去掉（需前置空白）。
@@ -186,7 +288,19 @@ function renderBlocks(lines, depth) {
         code.push(lines[i]);
         i++;
       }
-      blocks.push(codeBlockHtml(fence[2], trimBlankEdges(code)));
+      var codeText = trimBlankEdges(code);
+      blocks.push(isMermaidLanguage(fence[2])
+        ? mermaidBlockHtml(codeText)
+        : codeBlockHtml(fence[2], codeText));
+      continue;
+    }
+
+    // 块级数学公式：\[ ... \] / $$ ... $$（用户显式 LaTeX 分隔符）。
+    var math = readMathBlock(lines, i);
+    if (math) {
+      flushParagraph();
+      blocks.push(mathBlockHtml(math.tex));
+      i = math.next;
       continue;
     }
 
