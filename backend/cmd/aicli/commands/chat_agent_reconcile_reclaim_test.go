@@ -152,38 +152,3 @@ func TestLocalRegistrySweep_PublishesReclaimEventForTerminalChild(t *testing.T) 
 	require.Contains(t, summary, "source="+agentcontrol.ReclaimSourceReconcile)
 	require.Contains(t, summary, "reasons="+agentcontrol.ReclaimReasonSessionTerminal)
 }
-
-// TestLocalRegistryReconciler_EnforcePassReclaimsIdleChild closes the loop on
-// the host wiring: a pass built by the CLI host runs the audit and then the
-// reclaimed-hook, so the cached report an operator reads from /debug explains
-// the eviction, and the durable row + parent event stream agree with it.
-func TestLocalRegistryReconciler_EnforcePassReclaimsIdleChild(t *testing.T) {
-	// agents.reclaimIdleMs=1 makes the harness child idle-evictable; the sleep
-	// guarantees the age check is past the timeout instead of racing it.
-	host, rootSession, agentStore := newLocalQuotaHarness(t, 1, 1)
-	time.Sleep(10 * time.Millisecond)
-
-	reconciler := host.buildLocalRegistryReconciler()
-	require.NotNil(t, reconciler)
-	reconciler.Mode = agentcontrol.ReconcileModeEnforce
-
-	report, err := reconciler.RunOnce(context.Background())
-	require.NoError(t, err)
-	require.Empty(t, report.ReclaimError)
-	require.Equal(t, 1, report.Reclaimed)
-	require.Equal(t, int64(1), report.ReclaimedRows)
-	require.Equal(t, []string{agentcontrol.ReclaimReasonIdleTimeout}, report.ReclaimReasons)
-
-	row := localAgentReclaimChildRow(t, agentStore, rootSession.ID, "/root/held-child")
-	require.True(t, row.Closed())
-
-	summary := host.localAgentReclaimSummary()
-	require.Contains(t, summary, "source="+agentcontrol.ReclaimSourceReconcile)
-	require.Contains(t, summary, "reasons="+agentcontrol.ReclaimReasonIdleTimeout)
-	// The host's /debug line renders this cached report; the loop itself is only
-	// bound by startLocalRegistryReconcile, which an on-demand pass skips.
-	require.Contains(t, reconciler.ReconcileSummary(), "reclaimed=1")
-
-	_, err = host.ActorRegistry.Spawn(context.Background(), rootSession.ID, toolbroker.SpawnAgentArgs{ID: "after-reconcile-child"})
-	require.NoError(t, err, "the periodic pass must have released the thread slot")
-}

@@ -281,7 +281,8 @@ func (m *Manager) runDetachedJob(managed *managedJob) {
 		return managedDetachedProcessMatches(managed, inspectProcess(launch.PID))
 	}
 	if !m.acceptStartedProcess(ctx, managed, startedAt, launch.PID, processAlive) {
-		_ = terminateProcess(launch.PID)
+		m.releaseJobTree(managed)
+		_ = terminateManagedProcess(managed, launch.PID)
 		return
 	}
 
@@ -339,16 +340,19 @@ func (m *Manager) recoverDetachedRunningJob(job Job) bool {
 		m.jobs[job.ID] = managed
 	}
 	m.mu.Unlock()
-	// Re-attach a process tree handle so this instance can group-kill the
-	// adopted runner (2026-09-28, P2).
-	if tree, treeErr := attachProcessTree(pid, false); treeErr == nil {
-		managed.mu.Lock()
-		managed.tree = tree
-		if managed.info.Metadata == nil {
-			managed.info.Metadata = map[string]interface{}{}
+	// A new Windows Job Object would not include existing descendants. Killing
+	// that object first would remove the root needed for the verified walk.
+	if runtime.GOOS != "windows" {
+		tree, treeErr := attachProcessTree(pid, false)
+		if treeErr == nil {
+			managed.mu.Lock()
+			managed.tree = tree
+			if managed.info.Metadata == nil {
+				managed.info.Metadata = map[string]interface{}{}
+			}
+			managed.info.Metadata[backgroundMetaProcessGroup] = tree.GroupID()
+			managed.mu.Unlock()
 		}
-		managed.info.Metadata[backgroundMetaProcessGroup] = tree.GroupID()
-		managed.mu.Unlock()
 	}
 	m.appendJobEvent(context.Background(), job.ID, "running", map[string]interface{}{
 		"status":    StatusRunning,
@@ -400,7 +404,7 @@ func (m *Manager) monitorDetachedJob(ctx context.Context, managed *managedJob, p
 		m.emitLogOutput(context.Background(), managed)
 
 		if !deadline.IsZero() && time.Now().After(deadline) {
-			_ = terminateProcess(pid)
+			_ = terminateManagedProcess(managed, pid)
 			m.markTimedOut(managed, "command timed out")
 			return
 		}
@@ -430,7 +434,7 @@ func (m *Manager) monitorDetachedJob(ctx context.Context, managed *managedJob, p
 		} else {
 			missingStatusSince = time.Time{}
 			if m.detachedHeartbeatStalledWithMonitor(managed, heartbeatMonitor, time.Now()) {
-				_ = terminateProcess(pid)
+				_ = terminateManagedProcess(managed, pid)
 				m.markDetachedWatchdogFailure(managed, watchdogStateStalled, "background process heartbeat stalled")
 				return
 			}
@@ -1094,21 +1098,21 @@ func detachedPID(metadata map[string]interface{}) (int, bool) {
 }
 
 func terminateProcess(pid int) error {
-	if pid <= 0 {
-		return nil
-	}
-	if runtime.GOOS == "windows" {
-		return exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
-	}
-	script := fmt.Sprintf("(kill -TERM -%d 2>/dev/null || kill -TERM %d 2>/dev/null || true); sleep 0.2; (kill -KILL -%d 2>/dev/null || kill -KILL %d 2>/dev/null || true)", pid, pid, pid, pid)
-	return exec.Command("/bin/sh", "-c", script).Run()
+	return terminateRecordedProcess(pid, "")
+}
+
+func terminateManagedProcess(managed *managedJob, pid int) error {
+	managed.mu.RLock()
+	identity, _ := stringMetadataValue(managed.info.Metadata, backgroundMetaProcessIdentity)
+	managed.mu.RUnlock()
+	return terminateRecordedProcess(pid, identity)
 }
 
 // terminateJobProcess is the cancellation kill hook. It is a variable so tests
 // can pin the ordering contract: the job must already be terminal when its
 // process is killed, otherwise a racing wait path can finalize the job as
 // "completed" with a signal exit code instead of "cancelled".
-var terminateJobProcess = terminateProcess
+var terminateJobProcess = terminateRecordedProcess
 
 func shellQuote(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"

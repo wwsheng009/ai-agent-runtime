@@ -14,15 +14,18 @@ import (
 
 // Orchestrator coordinates ready task claims and release lifecycle.
 type Orchestrator struct {
-	Store                  Store
-	Claims                 *PathClaimManager
-	Scheduler              Scheduler
-	Runner                 *TeammateRunner
-	Dispatcher             MailboxDispatcher
-	LeaseManager           *LeaseManager
-	LeadPlanner            *LeadPlanner
-	Mailbox                *MailboxService
-	Events                 *TeamEventBus
+	Store        Store
+	Claims       *PathClaimManager
+	Scheduler    Scheduler
+	Runner       *TeammateRunner
+	Dispatcher   MailboxDispatcher
+	LeaseManager *LeaseManager
+	LeadPlanner  *LeadPlanner
+	Mailbox      *MailboxService
+	Events       *TeamEventBus
+	// TerminalReporter receives the Team-level terminal outcome. Hosts wire
+	// it to the parent mailbox; it must be idempotent.
+	TerminalReporter       TerminalTeamReportFunc
 	MailboxWake            agentcontrol.MailboxWakeSource
 	TaskWake               agentcontrol.TaskWakeSource
 	LeaseDuration          time.Duration
@@ -976,10 +979,11 @@ func (o *Orchestrator) loadTeam(ctx context.Context, teamID string) Team {
 
 func (o *Orchestrator) checkTerminalState(ctx context.Context, teamID string) error {
 	_, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
-		Store:   o.Store,
-		Planner: o.LeadPlanner,
-		Mailbox: o.Mailbox,
-		Events:  o.Events,
+		Store:      o.Store,
+		Planner:    o.LeadPlanner,
+		Mailbox:    o.Mailbox,
+		Events:     o.Events,
+		OnTerminal: o.TerminalReporter,
 	}, teamID)
 	return err
 }

@@ -61,7 +61,6 @@ func BuiltinDefinitions() []*Definition {
 			PermissionMode:        "default",
 			PromptMode:            PromptModeExtend,
 			CompletionRequirement: CompletionNone,
-			Sandbox:               "workspace",
 			Body:                  "You are a general-purpose coding agent. Prefer precise, verified changes and follow repository conventions.",
 			SourcePath:            "builtin:general",
 			Source:                SourceBuiltin,

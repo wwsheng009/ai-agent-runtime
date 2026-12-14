@@ -154,8 +154,8 @@ func DoomLoopTerminationPayload(traceID string, step int, obs DoomLoopObservatio
 // semanticToolCallFingerprint hashes normalized tool name+args for the batch.
 // Reuse the execution-layer argument digest so provider-only underscore-prefixed
 // diagnostics do not split one semantic call into multiple repeat streaks.
-// Returns empty when any call is exempt (polling/control/supervision-inspection
-// tools) or the batch is empty.
+// Returns empty when any call is exempt (polling/control tools) or the batch is
+// empty.
 func semanticToolCallFingerprint(calls []types.ToolCall) string {
 	if len(calls) == 0 {
 		return ""
@@ -174,9 +174,6 @@ func semanticToolCallFingerprint(calls []types.ToolCall) string {
 }
 
 func semanticToolCallRepeatExempt(name string) bool {
-	if supervisionInspectTool(name) {
-		return true
-	}
 	normalized := strings.ToLower(strings.TrimSpace(name))
 	// §5.4：难度上报是 meta 工具。模型重复上报同一档位是合法且无害的（引擎侧闩锁，
 	// route 不会因此再次改写），所以它不参与语义重复指纹——否则一个多步 turn 里的
@@ -190,30 +187,12 @@ func semanticToolCallRepeatExempt(name string) bool {
 		"job_output", "job_list", "job_search",
 		"job_input",
 		"subagent_wait",
-		"read_agent",
-		"subagent_events",
-		"subagent_list",
-		"get_agents",
 		"team_wait",
 		"team_mailbox",
 		"team_task_spec",
 		"team_task_context",
 		"get_goal",
 		"read_goal":
-		return true
-	default:
-		return false
-	}
-}
-
-// supervisionInspectTool reports whether name is a read-only supervision
-// inspection tool. Repeating one is legitimate work (the same query observes
-// newer rows), which is what the tool descriptions promise: repeat calls stay
-// exempt from the anti-polling advisory. Whether it may still feed the polling
-// soft-brake streak is decided separately by pollingSoftBrakeTool.
-func supervisionInspectTool(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "supervision_snapshot", "supervision_descendants", "subagent_status", "subagent_inspect_task":
 		return true
 	default:
 		return false

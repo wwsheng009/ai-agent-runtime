@@ -3,20 +3,21 @@ package runtimeserver
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
-	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-// P0-4 改动 1/2 的 provider 读通道：batch task → execution run → mailbox
-// completion payload，默认路径不改变。
+// P0-4 改动 1/2 的 provider 读通道：batch task → execution run → mailbox v2
+// terminal report，默认路径不改变。
 
 type staticDescendantProvider struct {
 	states []supervision.DescendantState
@@ -26,25 +27,11 @@ func (p *staticDescendantProvider) ListDescendants(_ context.Context, _ supervis
 	return p.states, nil
 }
 
-type fakeMailboxReader struct {
-	messages []team.MailMessage
-	err      error
-	sessions []string
-}
-
-func (f *fakeMailboxReader) ListAgentControlMailbox(_ context.Context, sessionID string, _ int64, _ int) ([]team.MailMessage, error) {
-	f.sessions = append(f.sessions, sessionID)
-	if f.err != nil {
-		return nil, f.err
-	}
-	out := make([]team.MailMessage, 0, len(f.messages))
-	for _, message := range f.messages {
-		if parent := mailboxString(message.Metadata, "parent_session_id"); parent != "" && !strings.EqualFold(parent, sessionID) {
-			continue
-		}
-		out = append(out, message)
-	}
-	return out, nil
+func appendResultMailbox(t *testing.T, store agentmailbox.Store, message agentmailbox.Message) agentmailbox.Message {
+	t.Helper()
+	normalized, _, err := store.Append(context.Background(), message)
+	require.NoError(t, err)
+	return normalized
 }
 
 func newResultTestBatchStore(t *testing.T) subagentbatch.BatchStore {
@@ -212,43 +199,138 @@ func seedRawResult(t *testing.T, store subagentbatch.BatchStore, batchID, parent
 	require.NoError(t, err)
 }
 
-func TestSupervisionResultSourceFallsBackToMailboxCompletion(t *testing.T) {
-	mailboxes := &fakeMailboxReader{messages: []team.MailMessage{{
-		ID:        "delivery-1",
-		FromAgent: "child-1",
-		ToAgent:   "parent",
-		Kind:      agentcontrol.MailboxKindSubagentCompleted,
-		Body:      "Subagent child-1 completed with status failed.",
-		Metadata: map[string]interface{}{
-			"session_id":         "child-1",
-			"parent_session_id":  "parent-1",
-			"status":             "failed",
-			"success":            false,
-			"error":              "exit code 1",
-			"usage_total_tokens": 321,
-		},
-		CreatedAt: time.Now().UTC(),
-	}}}
-	source := NewSupervisionResultSource(nil, mailboxes)
+func TestSupervisionResultSourceUsesMailboxTerminalReport(t *testing.T) {
+	store := agentmailbox.NewMemoryStore()
+	appendResultMailbox(t, store, agentmailbox.Message{
+		MessageID:       "msg-child-1",
+		ParentSessionID: "parent-1",
+		TaskID:          "task-1",
+		ChildID:         "child-1",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusFailed,
+		Summary:         "exit code 1",
+		ResultBody:      "full failure body",
+		ResultRef:       "artifact://child-1",
+		ErrorClass:      "tool_error",
+		Retryable:       true,
+		CreatedAt:       time.Now().UTC(),
+	})
+	appendResultMailbox(t, store, agentmailbox.Message{
+		MessageID:       "msg-child-1-progress",
+		ParentSessionID: "parent-1",
+		TaskID:          "task-1",
+		ChildID:         "child-1",
+		Kind:            agentmailbox.KindProgress,
+		Status:          agentmailbox.StatusRunning,
+		Summary:         "still running",
+		CreatedAt:       time.Now().UTC(),
+	})
+	appendResultMailbox(t, store, agentmailbox.Message{
+		MessageID:       "msg-other-parent",
+		ParentSessionID: "other-parent",
+		TaskID:          "task-1",
+		ChildID:         "child-1",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusCompleted,
+		Summary:         "other parent result",
+		CreatedAt:       time.Now().UTC(),
+	})
+	source := NewSupervisionResultSource(nil, store)
 
 	record, found, err := source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "parent-1"}, "child-1", "")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, supervision.ResultSourceCompletionPayload, record.Source)
+	require.Equal(t, supervision.ResultSourceMailbox, record.Source)
 	require.Equal(t, "failed", record.Status)
 	require.Equal(t, "exit code 1", record.Summary)
+	require.Contains(t, record.Artifacts, "artifact://child-1")
 	require.Len(t, record.Errors, 1)
-	require.Equal(t, 321, record.Usage.TotalTokens)
+	require.Equal(t, "tool_error", record.Errors[0].Code)
+	require.True(t, record.Errors[0].Retryable)
 
-	// Another parent's scope must not surface this completion payload.
+	// Mailbox reads are partitioned by parent session: the second parent sees
+	// only its own terminal report, never the first parent's row.
 	_, found, err = source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "other-parent"}, "child-1", "")
 	require.NoError(t, err)
-	require.False(t, found)
+	require.True(t, found)
+	require.Equal(t, "other parent result", sourceRecordSummary(t, source, "other-parent", "child-1"))
 
 	results, err := source.ListDescendantResults(context.Background(), supervision.Scope{RootSessionID: "parent-1"})
 	require.NoError(t, err)
 	require.Contains(t, results, "child-1")
 	require.Equal(t, "failed", results["child-1"].Status)
+}
+
+func sourceRecordSummary(t *testing.T, source *SupervisionResultSource, parentSessionID, childID string) string {
+	t.Helper()
+	record, found, err := source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: parentSessionID}, childID, "")
+	require.NoError(t, err)
+	require.True(t, found)
+	return record.Summary
+}
+
+func TestSupervisionResultSourceFindsTerminalAfterProgressBurst(t *testing.T) {
+	store := agentmailbox.NewMemoryStore()
+	for index := 0; index < 300; index++ {
+		appendResultMailbox(t, store, agentmailbox.Message{
+			MessageID:       "msg-progress-" + strconv.Itoa(index),
+			ParentSessionID: "parent-burst",
+			TaskID:          "task-burst",
+			ChildID:         "child-burst",
+			Kind:            agentmailbox.KindProgress,
+			Status:          agentmailbox.StatusRunning,
+			Summary:         "still running",
+			CreatedAt:       time.Now().UTC(),
+		})
+	}
+	appendResultMailbox(t, store, agentmailbox.Message{
+		MessageID:       "msg-terminal-after-progress",
+		ParentSessionID: "parent-burst",
+		TaskID:          "task-burst",
+		ChildID:         "child-burst",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusCompleted,
+		Summary:         "terminal after progress",
+		CreatedAt:       time.Now().UTC(),
+	})
+
+	source := NewSupervisionResultSource(nil, store)
+	record, found, err := source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "parent-burst"}, "child-burst", "")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "terminal after progress", record.Summary)
+}
+
+func TestSupervisionResultSourceSelectsLatestTerminal(t *testing.T) {
+	store := agentmailbox.NewMemoryStore()
+	appendResultMailbox(t, store, agentmailbox.Message{
+		MessageID:       "msg-old",
+		ParentSessionID: "parent-latest",
+		TaskID:          "task-latest",
+		ChildID:         "child-latest",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusFailed,
+		Summary:         "old failure",
+		CreatedAt:       time.Now().Add(-time.Minute).UTC(),
+	})
+	appendResultMailbox(t, store, agentmailbox.Message{
+		MessageID:       "msg-new",
+		ParentSessionID: "parent-latest",
+		TaskID:          "task-latest",
+		ChildID:         "child-latest",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusCompleted,
+		Summary:         "latest success",
+		CreatedAt:       time.Now().UTC(),
+	})
+	source := NewSupervisionResultSource(nil, store)
+	record, found, err := source.LoadAgentResult(context.Background(), supervision.Scope{RootSessionID: "parent-latest"}, "child-latest", "")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "latest success", record.Summary)
+	results, err := source.ListDescendantResults(context.Background(), supervision.Scope{RootSessionID: "parent-latest"})
+	require.NoError(t, err)
+	require.Equal(t, "latest success", results["child-latest"].Summary)
 }
 
 // TestSupervisionResultSourceUsesCapsuleSessionIDWhenTaskColumnEmpty covers the

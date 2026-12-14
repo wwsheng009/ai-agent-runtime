@@ -114,19 +114,11 @@ func (h *localChatRuntimeHost) aicliRuntimeDeps(
 	applyLocalChildDepthPolicy(apiAgent, sessionCtx.ChildDepth, localAgentDepthCeiling(runtimeConfig, h))
 
 	loopConfig := buildLocalChatLoopConfig(runtimeConfig, baseSession, requestedReasoning)
-	loopConfig.AgentSessionObligations = h.agentSessionObligationResolver()
-	loopConfig.TeamObligations = h.teamObligationResolver()
-	loopConfig.BackgroundJobObligations = h.backgroundJobObligationResolver()
-	apiAgent.SetObligationResolvers(h.obligationResolvers())
 	applyLocalChatMainAgentRouting(loopConfig, baseSession, isBaseSession)
 	observationSubagent := !isBaseSession || strings.TrimSpace(sessionCtx.ChildAgentType) != "" || sessionCtx.ChildDepth > 0 || sessionCtx.ChildReadOnly
 	applyLocalChatToolObservation(loopConfig, baseSession, h,
 		knowledge.ObservationSourceFor(observationSubagent, sessionCtx.ChildReadOnly), localChatObservationTaskID(baseSession))
 	applyLocalChatCompletionRequirement(loopConfig, baseSession, sessionCtx.ChildAgentType, sessionCtx.ChildCompletionRequirement, effectiveWorkspace)
-
-	// All tool/permission/depth policies above are final before a detached
-	// parked-child resume is allowed to start.
-	h.startLocalParkedBatchResumer(apiAgent, sessionID, isBaseSession)
 
 	acquire := func(ctx context.Context, sid string) (*runtimechat.SessionLeaseHandle, error) {
 		store := h.LeaseStore
@@ -161,10 +153,6 @@ func (h *localChatRuntimeHost) aicliRuntimeDeps(
 		TriggerTurnDrain:      h.supervisionConfig.TriggerTurnDrainEnabled(),
 		TriggerTurnRunMeta: func(_ context.Context, session *runtimechat.Session) *team.RunMeta {
 			return toolbroker.SpawnAgentRunMetaFromContext(session)
-		},
-		SuspendedTurnAbandon: runtimechat.SuspendedTurnAbandonHooks{
-			CancelAgentSession: h.cancelSuspendedTurnAgentSession,
-			CancelTeam:         h.cancelSuspendedTurnTeam,
 		},
 		PersistHook:        localGoalPersistHook(sessionStore),
 		EnsureSession:      localChatActorEnsureSession(baseSession, isBaseSession),

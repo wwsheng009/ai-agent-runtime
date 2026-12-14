@@ -168,10 +168,9 @@ func (h *localChatRuntimeHost) rebindLocalChildCompletionSubscriptions(ctx conte
 
 // replayLocalChildCompletions 把「重启期间丢失的子会话终态」补投影一次。
 //
-// drainWake 与 batch 启动重放同款语义：交互式会话只补账本（mailbox + 通知），
-// 不自动 drain wake，避免启动期偷跑一个隐藏 turn 顶掉首个 composer；headless
-// 场景立即投递。返回补投影数量。
-func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context, drainWake bool) int {
+// 只补 durable 邮箱与完成投影，不起父 turn：父模型的输入是邮箱消息，由 relay
+// 在父回合的空闲边界投递。返回补投影数量。
+func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context) int {
 	if h == nil || h.ActorRegistry == nil || h.SessionStore == nil || h.EventStore == nil {
 		return 0
 	}
@@ -243,9 +242,6 @@ func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context, 
 			continue
 		}
 		replayed++
-		if drainWake {
-			h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
-		}
 	}
 	return replayed
 }
@@ -261,6 +257,9 @@ func localChildLastTerminalEvent(ctx context.Context, tail localChildCompletionT
 	for index := len(events) - 1; index >= 0; index-- {
 		switch strings.TrimSpace(events[index].Type) {
 		case runtimechat.EventSessionEnd, runtimechat.EventSessionInterrupted:
+			if !runtimechat.IsFinalChildCompletionEvent(events[index]) {
+				return runtimeevents.Event{}, false
+			}
 			return events[index], true
 		}
 	}

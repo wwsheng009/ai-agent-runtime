@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
-	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimecheckpoint "github.com/wwsheng009/ai-agent-runtime/internal/checkpoint"
 	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextledger"
@@ -37,13 +37,11 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelrouting"
 	"github.com/wwsheng009/ai-agent-runtime/internal/observability"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
-	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerhealth"
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/tokenestimate"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -147,6 +145,7 @@ type LoopReActConfig struct {
 	// It is orthogonal to OnHistoryCheckpoint: the observer remains best-effort
 	// and untrusted, while this port alone can attest child-result consumption.
 	CommitDurableTranscript DurableTranscriptCommit `yaml:"-"`
+	PassiveMailbox          bool                    `yaml:"-"`
 	// OnProgress 上报一次 run 级进度 tick（方案 §5.4 / P0-1）：LLM 响应完成、
 	// 工具调用开始/结束、每步迭代结束各触发一次。宿主据此推进监督面
 	// ExecutionRun 的 last_progress_at，避免长任务被误判为停滞。
@@ -167,27 +166,6 @@ type LoopReActConfig struct {
 	// 契约：尽力而为、快速返回（建议非阻塞投递）；不得修改 result；失败不得
 	// 冒泡为 turn 失败。nil = 完全 no-op（mode=off / 未接入知识层的路径）。
 	OnToolObserved func(ctx context.Context, sessionID string, call types.ToolCall, output string, toolErr string) `yaml:"-"`
-	// AgentSessionObligations resolves child agent sessions parked as
-	// `agent_session:` obligations (lightweight subagent_spawn children). nil keeps
-	// the batch-only §6.12 settle predicate; hosts that park child sessions must
-	// wire their durable registry reader so the parked turn can clear once every
-	// listed child reached a terminal control-plane state. A record carrying
-	// agent-session obligations never settles while this is nil (conservative:
-	// never clear on a guess).
-	AgentSessionObligations subagentbatch.AgentSessionExecutionResolver `yaml:"-"`
-	// TeamObligations resolves team runs parked as `team:` obligations
-	// (team_run_start). nil keeps the batch+child-only settle
-	// predicate; hosts that park team runs must wire their durable team-store
-	// reader so the parked turn can clear once every listed team reached a
-	// terminal control-plane state. A record carrying team obligations never
-	// settles while this is nil (conservative: never clear on a guess).
-	TeamObligations subagentbatch.TeamExecutionResolver `yaml:"-"`
-	// BackgroundJobObligations resolves jobs parked as `job:` obligations
-	// (job_start with finalization_policy=required). A required job is only
-	// parked when the host can prove both the job store and the suspension store
-	// survive a restart; otherwise the dispatch is projected as an I9
-	// degradation and the parent keeps the legacy detached semantics.
-	BackgroundJobObligations subagentbatch.BackgroundJobExecutionResolver `yaml:"-"`
 	// ObserveContextUsage receives one provider-reported context observation
 	// per LLM call (never the run-level cumulative usage). Hosts persist it so
 	// the next turn/run can project prompt size from a real anchor instead of
@@ -307,6 +285,9 @@ type ReActLoop struct {
 	// pendingHookContexts accumulates PreToolUse additionalContext for the next
 	// model request. It is run-scoped and cleared after injection.
 	pendingHookContexts []string
+	// pendingMailboxAcks defers subagent_wait cursor advancement until the tool
+	// result has been committed to durable parent history.
+	pendingMailboxAcks []mailboxAck
 }
 
 // maxStopHookContinues bounds how many extra steps a Stop hook may force in one
@@ -323,11 +304,16 @@ type runLineage struct {
 }
 
 type toolExecutionResult struct {
-	Call                types.ToolCall
-	Output              interface{}
-	Error               string
-	Envelope            *output.Envelope
-	childResultsReceipt *childResultsReceipt
+	Call     types.ToolCall
+	Output   interface{}
+	Error    string
+	Envelope *output.Envelope
+	Metadata map[string]interface{}
+}
+
+type mailboxAck struct {
+	sessionID string
+	seq       int64
 }
 
 type pendingToolFailure struct {
@@ -359,7 +345,6 @@ type loopRunOptions struct {
 	ToolWhitelist           []string
 	PromptCacheEpoch        int
 	PersistHistory          func([]types.Message) error
-	CommitDurableTranscript DurableTranscriptCommit
 	PersistPromptCacheEpoch func(int) error
 	// ReportSchema 非 nil 时启用结构化回执契约（P1-2'）：think() 注入
 	// submit_report 工具（参数即 schema），子级以其交付结构化回执；
@@ -469,21 +454,6 @@ func NewReActLoop(agent *Agent, llmRuntime *llm.LLMRuntime, config *LoopReActCon
 	config = &cfg
 	config.MaxSteps = NormalizeMaxSteps(config.MaxSteps)
 	config.CompletionRequirement = NormalizeCompletionRequirement(config.CompletionRequirement)
-	if agent != nil {
-		// Hosts wire the durable readers on the agent once; every loop derived
-		// from it (including child-agent loops) inherits the missing fields.
-		// Explicit LoopReActConfig values still win.
-		resolvers := agent.GetObligationResolvers()
-		if config.AgentSessionObligations == nil {
-			config.AgentSessionObligations = resolvers.AgentSessions
-		}
-		if config.TeamObligations == nil {
-			config.TeamObligations = resolvers.Teams
-		}
-		if config.BackgroundJobObligations == nil {
-			config.BackgroundJobObligations = resolvers.BackgroundJobs
-		}
-	}
 	if config.MaxParallelToolCalls <= 0 {
 		config.MaxParallelToolCalls = 1
 	}
@@ -639,13 +609,12 @@ func (loop *ReActLoop) RunWithSession(ctx context.Context, prompt string, sessio
 
 	ctx = toolctx.WithGoalID(ctx, sessionGoalID(session))
 	return loop.run(ctx, prompt, loopRunOptions{
-		TraceID:                 "trace_" + uuid.NewString(),
-		SessionID:               session.SessionID(),
-		History:                 session.GetMessages(),
-		IncludePrompt:           includePrompt,
-		PromptCacheEpoch:        sessionPromptCacheEpoch(session),
-		CacheLineageMode:        sessionCacheLineageMode(session),
-		CommitDurableTranscript: loop.durableTranscriptCommit(),
+		TraceID:          "trace_" + uuid.NewString(),
+		SessionID:        session.SessionID(),
+		History:          session.GetMessages(),
+		IncludePrompt:    includePrompt,
+		PromptCacheEpoch: sessionPromptCacheEpoch(session),
+		CacheLineageMode: sessionCacheLineageMode(session),
 		PersistHistory: func(messages []types.Message) error {
 			durable := stripSystemMessages(messages)
 			session.ReplaceHistory(durable)
@@ -667,13 +636,12 @@ func (loop *ReActLoop) ContinueWithSession(ctx context.Context, session HistoryS
 
 	ctx = toolctx.WithGoalID(ctx, sessionGoalID(session))
 	return loop.run(ctx, "", loopRunOptions{
-		TraceID:                 "trace_" + uuid.NewString(),
-		SessionID:               session.SessionID(),
-		History:                 session.GetMessages(),
-		IncludePrompt:           false,
-		PromptCacheEpoch:        sessionPromptCacheEpoch(session),
-		CacheLineageMode:        sessionCacheLineageMode(session),
-		CommitDurableTranscript: loop.durableTranscriptCommit(),
+		TraceID:          "trace_" + uuid.NewString(),
+		SessionID:        session.SessionID(),
+		History:          session.GetMessages(),
+		IncludePrompt:    false,
+		PromptCacheEpoch: sessionPromptCacheEpoch(session),
+		CacheLineageMode: sessionCacheLineageMode(session),
 		PersistHistory: func(messages []types.Message) error {
 			durable := stripSystemMessages(messages)
 			session.ReplaceHistory(durable)
@@ -839,11 +807,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.runParentPromptCacheKey = strings.TrimSpace(options.ParentPromptCacheKey)
 	loop.runCacheLineageMode = strings.TrimSpace(options.CacheLineageMode)
 	loop.runTaskAttempt = options.TaskAttempt
-	// §6.12 收尾（EC-E1"turn 永不结束"防线）：turn_id 在此固定；session_id 必须取
-	// 下面解析后的值（与派发方 parkBackgroundTurn 写账本的键同源），因此 settle 的
-	// defer 注册在 sessionID 解析之后。记录由派发方（本 loop）维护，chat actor 只读。
-	settleTurnID := strings.TrimSpace(loop.turnID)
-
 	loop.agent.SetRunning(true)
 	loop.agent.ClearErrors()
 	loop.agent.state.CurrentStep = 0
@@ -1002,8 +965,14 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// 消息中提取，重定位到 leading 稳定 system 前缀之后；turn-scope 片段保持
 	// 尾部原有顺序。无 session 指令时与旧装配逐字节等价。
 	history := composeInitialHistory(options.History, turnMessages, loop.agent.config.SystemPrompt)
+	// Durable history keeps the audit transcript. The model view is migrated
+	// separately so pre-mailbox supervision calls cannot make a resumed session
+	// re-acknowledge historical notifications.
+	promptHistory := sanitizeLegacyCoordinationHistory(history)
 	if options.IncludePrompt {
-		history = append(history, *types.NewUserMessage(prompt))
+		userMessage := types.NewUserMessage(prompt)
+		history = append(history, *userMessage)
+		promptHistory = append(promptHistory, *userMessage)
 	}
 	// Hook additionalContext is model-visible but prompt-only: append it to the
 	// request view. The reminder channel is stripped before durable persist, so
@@ -1018,6 +987,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			},
 		}); reminder != nil {
 			history = append(history, *reminder)
+			promptHistory = append(promptHistory, *reminder)
 		}
 	}
 	// P1 INV-1（session-message-identity-protocol-20261017）：run 起点构造身份源，
@@ -1028,7 +998,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// Keep a compact prompt view separate from the full durable audit history.
 	// Once preflight compacts a long active turn, later model calls build on that
 	// view instead of reprocessing the same raw replay on every step.
-	promptBuilder := NewMessageBuilder(history)
+	promptBuilder := NewMessageBuilder(promptHistory)
 	// Bound each inline image attachment to a fraction of the turn prompt
 	// budget. Without this, one large screenshot can exceed the send gate on
 	// its own and no compaction can bring the prompt back under budget
@@ -1054,16 +1024,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// parent tool messages), never by an unrelated session. The tool falls back
 	// to its own session when no scope is bound, so this can only narrow reads.
 	currentCtx = toolctx.WithArtifactReadScopeForSessions(currentCtx, sessionID, loop.runLineage.ParentSessionID)
-	// §6.12 收尾（EC-E1"turn 永不结束"防线）：本回合的 obligation 批次全部终态时，
-	// 挂起记录必须被清掉，turn 才算真正结束；否则 nextTurnID 会永久复用挂起的 turn_id。
-	// session_id 取解析后的值，与 parkBackgroundTurn 写账本的键完全一致。
-	defer func() {
-		loop.settleParkedTurnOnRunEnd(ctx, sessionID, settleTurnID)
-		if result != nil {
-			result.EpisodeID = strings.TrimSpace(loop.episodeID)
-			result.TurnParked = loop.turnStillParked(ctx, sessionID, settleTurnID)
-		}
-	}()
 	traceID := options.TraceID
 	if traceID == "" {
 		traceID = "trace_" + uuid.NewString()
@@ -1144,9 +1104,11 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.surfaceMismatchStreak = 0
 	loop.surfaceMismatchEscalationSent = false
 	loop.surfaceMismatchCount = 0
+	loop.pendingMailboxAcks = nil
 	completionRequirement := NormalizeCompletionRequirement(loop.config.CompletionRequirement)
 	maxCompletionRecoveryTurns := normalizeCompletionRecoveryTurns(loop.config.MaxCompletionRecoveryTurns, completionRequirement)
 	completionRecoveryUsed := 0
+	turnGateRecoveryUsed := 0
 	completionSatisfied := true
 	if RequiresCompleteTask(completionRequirement) {
 		completionSatisfied = false
@@ -1277,6 +1239,10 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		if err := loop.injectLiveUserInput(currentCtx, identity, builder, promptBuilder, options.PersistHistory); err != nil {
 			return nil, err
 		}
+		mailboxSeq, mailboxErr := loop.injectMailbox(currentCtx, sessionID, identity, builder, promptBuilder, options.PersistHistory)
+		if mailboxErr != nil {
+			return result, mailboxErr
+		}
 
 		// Codex PreToolUse additionalContext is model-visible context for the
 		// next request. It is prompt-only and consumed once.
@@ -1398,6 +1364,11 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 		// 成功产出实质输出（正文或工具调用）即清零连续退化计数：与 malformed
 		// 恢复的收敛规则一致，避免跨步骤的历史累计提前耗尽恢复预算。
+		if mailboxSeq > 0 {
+			if err := loop.agent.ParentCoordinator().Ack(currentCtx, sessionID, mailboxSeq); err != nil {
+				return result, fmt.Errorf("ack parent mailbox: %w", err)
+			}
+		}
 		loop.reasoningOnlyRecoveries = 0
 		totalUsage.Add(usage)
 		loop.noteProgress(currentCtx, "llm_response")
@@ -1480,8 +1451,80 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				completionSatisfied = true
 			}
 
+			// Parent turn finalization is owned by the mailbox TurnGate. A final
+			// assistant answer is only evidence that the model wants to stop; it
+			// is not proof that required child reports entered the parent history.
+			if coordinator := loop.agent.ParentCoordinator(); coordinator != nil && strings.TrimSpace(loop.turnID) != "" {
+				if len(loop.pendingMailboxAcks) > 0 {
+					if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
+						return result, fmt.Errorf("ack parent mailbox: %w", err)
+					}
+				} else if options.PersistHistory != nil {
+					if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+						return nil, err
+					}
+				}
+				decision, gateErr := coordinator.TurnDecision(ctx, sessionID, loop.turnID)
+				if gateErr != nil {
+					result.Success = false
+					result.Output = action.Content
+					result.Reasoning = action.Reasoning
+					result.Error = "turn gate: " + gateErr.Error()
+					result.Steps = step
+					result.Observations = observations
+					result.Duration = *startTime
+					result.Usage = totalUsage.Clone()
+					result.State = loop.agent.GetState()
+					applyCompletionResultFields(result, completionRequirement, completionSatisfied, completionRecoveryUsed)
+					return result, gateErr
+				}
+				if !decision.Finalize {
+					if loop.config.PassiveMailbox && len(decision.Attention) == 0 {
+						result.WaitingForMailbox = true
+						result.Steps = step
+						result.Usage = totalUsage.Clone()
+						applyCompletionResultFields(result, completionRequirement, completionSatisfied, completionRecoveryUsed)
+						return result, nil
+					}
+					if turnGateRecoveryUsed < 1 {
+						turnGateRecoveryUsed++
+						builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+						promptBuilder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+						reminder := newTurnGateReminderMessage(decision)
+						if reminder != nil {
+							builder.Add(*reminder)
+							promptBuilder.Add(*reminder)
+							loop.emitRuntimeEvent(EventSystemReminderInjected, sessionID, "", SystemReminderEventPayload(traceID, step, SystemReminder{
+								Kind:    ReminderKindTurnGate,
+								Body:    stripSystemReminderEnvelope(reminder.Content),
+								Durable: true,
+							}))
+						}
+						if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+							return nil, err
+						}
+						continue
+					}
+					result.Success = false
+					result.Output = action.Content
+					result.Reasoning = action.Reasoning
+					result.Error = "turn gate blocked finalization: required child results were not consumed"
+					result.Steps = step
+					result.Observations = observations
+					result.Duration = *startTime
+					result.Usage = totalUsage.Clone()
+					result.State = loop.agent.GetState()
+					applyCompletionResultFields(result, completionRequirement, completionSatisfied, completionRecoveryUsed)
+					return result, nil
+				}
+			}
+
 			builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
-			if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+			if len(loop.pendingMailboxAcks) > 0 {
+				if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
+					return result, fmt.Errorf("ack parent mailbox: %w", err)
+				}
+			} else if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
 				return nil, err
 			}
 
@@ -1813,8 +1856,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 
 		// 3. Observe: 记录执行结果
 		currentCtx = promoteTeamRunContext(currentCtx, toolResults)
-		loop.parkTeamObligationsFromResults(currentCtx, sessionID, toolResults)
-		loop.parkBackgroundJobObligationsFromResults(currentCtx, sessionID, toolResults)
 		// Observations feed the transient warm-memory projection only. They are
 		// not persisted as facts: the ledger keeps the declarative residue a
 		// compaction drops, and the compaction boundary writes it.
@@ -1824,6 +1865,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		// Prompt path keeps pure advisories; durable builder strips them so
 		// session history / resume do not accumulate doom-loop noise (R3 residual).
 		toolPayloads := toolResultsToPayloads(toolResults, repeatedSemanticAdvisory)
+		loop.noteMailboxAckResults(toolResults)
 		// Codex-compatible PostToolUse: the tool already ran, so a block or
 		// additionalContext is feedback for the next model step. Apply it only
 		// to the prompt view; durable tool results stay free of hook noise.
@@ -1888,11 +1930,15 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				lastDispositionErrorCode = ""
 			}
 		}
-		resultHistoryStart := len(builder.history)
 		builder.AppendToolResults(normalizedCalls, DurableToolResultPayloads(toolPayloads))
 		promptBuilder.AppendToolResults(normalizedCalls, toolPayloads)
-		if err := loop.persistToolResultsWithReceipts(currentCtx, traceID, sessionID, builder, resultHistoryStart, options.PersistHistory, toolResults, toolPayloads); err != nil {
-			return nil, err
+		// A subagent_wait result is the mailbox delivery boundary. Commit the
+		// parent transcript that now contains it before advancing the durable
+		// cursor; otherwise a crash could ack a report the parent history never
+		// kept. The same commit also prevents injectMailbox from re-adding the
+		// page on the next step.
+		if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
+			return nil, fmt.Errorf("ack parent mailbox: %w", err)
 		}
 		if postToolStopMessage != "" {
 			result.Success = false
@@ -1976,7 +2022,11 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	}
 	applyCompletionResultFields(result, completionRequirement, completionSatisfied, completionRecoveryUsed)
 	builder.AppendAssistantAction(result.Output, nil, nil, nil)
-	if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+	if len(loop.pendingMailboxAcks) > 0 {
+		if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
+			return nil, fmt.Errorf("ack parent mailbox: %w", err)
+		}
+	} else if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
 		return nil, err
 	}
 	if hadToolFailure && len(failureMessages) > 0 {
@@ -4044,12 +4094,8 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 				rawMeta   map[string]interface{}
 				callErr   error
 			)
-			// The terminal materializer pins identity with its own cohort read,
-			// including refreshes after a long wait. Never reconstruct it at ACK.
-			callCtx = loop.withChildResultsReceiptSource(callCtx, sessionID, tc.Name)
 			rawOutput, rawMeta, callErr = broker.ExecuteToolCall(callCtx, sessionID, tc)
 			recordToolExecutionOutcome(&result, metadata, rawOutput, rawMeta, callErr)
-			result.childResultsReceipt = bindChildResultsReceipt(result)
 			loop.finishToolExecutionOutcome(metadata, tc.Name, decision.Digest, result.Error)
 
 			envelope, gatewayErr := gateway.Process(ctx, newRawToolResult(sessionID, tc, step, result.Output, result.Error, metadata))
@@ -4241,9 +4287,6 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 					// I9 降级（§6.13）下仍异步派发（不再退回阻塞），但投影恰好一条
 					// 降级告警（不刷屏）；旧 execution_mode 取值保持可读并带
 					// deprecation 提示（AC-P3-1b）。
-					if reason := loop.backgroundDegradationReason(); reason != "" {
-						loop.agent.reportSuspensionDegraded(ctx, sessionID, reason)
-					}
 					deprecationNotice := subagentbatch.LegacyExecutionModeNotice(stringValue(tc.Args["execution_mode"]))
 					batch, bgErr := loop.startBackgroundSubagentBatch(ctx, subtasks, sessionID, tc, step, traceID, depth)
 					if bgErr != nil {
@@ -4550,98 +4593,6 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 	loop.resetSurfaceMismatchStreakOnSuccess(toolCalls, results)
 	loop.recordMemoryReadIDs(results)
 	return results, nil
-}
-
-// observeChildWaitResults reports settled child results without changing the
-// parent's execution mode. Consumption additionally requires a receipt promoted
-// by successful persistence; invoking an observer alone cannot ACK results.
-func (loop *ReActLoop) observeChildWaitResults(ctx context.Context, traceID, sessionID string, results []toolExecutionResult, payloads []ToolResultPayload) error {
-	if loop == nil {
-		return nil
-	}
-	var receiptErrors []error
-	for i, result := range results {
-		if result.Error != "" || !toolregistry.IsSpellingOf(toolbroker.ToolSubagentWait, result.Call.Name) {
-			continue
-		}
-		wait, ok := synthesisWaitResult(result.Output)
-		if !ok || wait == nil {
-			continue
-		}
-		// Normalize legacy finalization_required results too: they are data,
-		// never authority to deny tools or terminate the parent.
-		wait = toolbroker.AttachSynthesisPacket(wait)
-		if !wait.ChildrenSettled {
-			continue
-		}
-		packet := wait.Synthesis
-		if packet == nil {
-			continue
-		}
-		receipt := result.childResultsReceipt
-		// This is an additional prompt-side check, not proof of persistence.
-		// persistToolResultsWithReceipts has already checked the committed
-		// durable message before promoting any receipt.
-		if receipt != nil && (i >= len(payloads) || payloads[i].ToolCallID != result.Call.ID ||
-			!strings.Contains(payloads[i].Content, receipt.body)) {
-			receipt = nil
-		}
-		consumption, markErr := loop.markTurnResultsConsumed(ctx, sessionID, receipt)
-		payload := map[string]interface{}{
-			"trace_id":                   traceID,
-			"batch_id":                   packet.BatchID,
-			"task_count":                 packet.TaskCount,
-			"completion_order":           append([]string(nil), packet.CompletionOrder...),
-			"next_action":                toolbroker.ContinueParentWorkNextAction,
-			"results_consumed":           consumption == turnResultsConsumptionMarked,
-			"results_consumption_status": string(consumption),
-		}
-		if markErr != nil {
-			payload["results_consumption_error"] = markErr.Error()
-			loop.emitRuntimeEvent("tool_loop.child_results_consumption_failed", sessionID, result.Call.Name, payload)
-		}
-		loop.emitRuntimeEvent("tool_loop.child_results_received", sessionID, result.Call.Name, payload)
-		receiptErrors = append(receiptErrors, markErr)
-	}
-	return stderrors.Join(receiptErrors...)
-}
-
-type turnResultsConsumptionStatus string
-
-const (
-	turnResultsConsumptionNotApplicable turnResultsConsumptionStatus = "not_applicable"
-	turnResultsConsumptionMarked        turnResultsConsumptionStatus = "marked"
-	turnResultsConsumptionStale         turnResultsConsumptionStatus = "stale"
-	turnResultsConsumptionUnavailable   turnResultsConsumptionStatus = "unavailable"
-	turnResultsConsumptionFailed        turnResultsConsumptionStatus = "failed"
-)
-
-func synthesisWaitResult(output interface{}) (*toolbroker.AgentWaitResult, bool) {
-	switch value := output.(type) {
-	case *toolbroker.AgentWaitResult:
-		return value, value != nil
-	case toolbroker.AgentWaitResult:
-		return &value, true
-	}
-	var encoded []byte
-	switch value := output.(type) {
-	case string:
-		if strings.TrimSpace(value) == "" {
-			return nil, false
-		}
-		encoded = []byte(value)
-	default:
-		data, err := json.Marshal(value)
-		if err != nil {
-			return nil, false
-		}
-		encoded = data
-	}
-	var wait toolbroker.AgentWaitResult
-	if err := json.Unmarshal(encoded, &wait); err != nil {
-		return nil, false
-	}
-	return &wait, true
 }
 
 // finalizeDeniedToolResult runs gateway reduction for a denied/failed-before-exec
@@ -5252,7 +5203,7 @@ func (loop *ReActLoop) computeAvailableTools(ctx context.Context, goal string, t
 
 	if scheduler := loop.agent.GetSubagentScheduler(); scheduler != nil {
 		if shouldExposeSpawnSubagents(loop.agent, toolWhitelist) {
-			definition := spawnSubagentsToolDefinition(loop.agent.SupportsSuspension(), loop.agent.AgentDefinitionsSummary(), loop.agent.spawnSchemaCapabilities())
+			definition := spawnSubagentsToolDefinition(loop.agent.AgentDefinitionsSummary(), loop.agent.spawnSchemaCapabilities())
 			if !seen[definition.Name] {
 				seen[definition.Name] = true
 				tools = append(tools, definition)
@@ -5988,7 +5939,6 @@ func toolResultsToPayloads(results []toolExecutionResult, advisory string) []Too
 			ToolCallID: result.Call.ID,
 			Metadata:   types.NewMetadata(),
 		}
-		payload.Content = output.RenderToolResultContentForModel(result.Output, result.Error, result.Envelope)
 		if result.Envelope != nil {
 			for key, value := range result.Envelope.Metadata {
 				payload.Metadata[key] = value
@@ -5997,6 +5947,8 @@ func toolResultsToPayloads(results []toolExecutionResult, advisory string) []Too
 				payload.Metadata["artifact_refs"] = append([]string(nil), result.Envelope.ArtifactIDs...)
 			}
 		}
+		envelope := result.Envelope
+		payload.Content = output.RenderToolResultContentForModel(result.Output, result.Error, envelope)
 		if result.Error != "" {
 			payload.Metadata["tool_error"] = result.Error
 		}
@@ -6428,6 +6380,117 @@ func toolExecutionResultMessage(result toolExecutionResult) *types.Message {
 		message.Metadata["tool_error"] = result.Error
 	}
 	return message
+}
+
+func (loop *ReActLoop) noteMailboxAckResults(results []toolExecutionResult) {
+	if loop == nil {
+		return
+	}
+	for _, result := range results {
+		if !strings.EqualFold(strings.TrimSpace(result.Call.Name), "subagent_wait") || result.Metadata == nil {
+			continue
+		}
+		seq := int64FromMetadata(result.Metadata["mailbox_ack_seq"])
+		if seq <= 0 {
+			continue
+		}
+		sessionID := ""
+		if text, ok := result.Metadata["mailbox_ack_session_id"].(string); ok {
+			sessionID = strings.TrimSpace(text)
+		}
+		loop.pendingMailboxAcks = append(loop.pendingMailboxAcks, mailboxAck{sessionID: sessionID, seq: seq})
+	}
+}
+
+func (loop *ReActLoop) commitPendingMailboxAcks(ctx context.Context, fallbackSessionID string) error {
+	if loop == nil || len(loop.pendingMailboxAcks) == 0 {
+		return nil
+	}
+	coordinator := loop.agent.ParentCoordinator()
+	if coordinator == nil {
+		loop.pendingMailboxAcks = nil
+		return nil
+	}
+	pending := loop.pendingMailboxAcks
+	for _, ack := range pending {
+		sessionID := strings.TrimSpace(ack.sessionID)
+		if sessionID == "" {
+			sessionID = strings.TrimSpace(fallbackSessionID)
+		}
+		if sessionID == "" || ack.seq <= 0 {
+			continue
+		}
+		if err := coordinator.Ack(ctx, sessionID, ack.seq); err != nil {
+			return err
+		}
+	}
+	loop.pendingMailboxAcks = nil
+	return nil
+}
+
+// persistHistoryForMailboxAck persists the current parent transcript before a
+// deferred mailbox acknowledgement. CommitDurableTranscript is preferred when
+// the host provides it: a nil error there is the only persistence proof that
+// allows the mailbox cursor to advance past a delivered report.
+func (loop *ReActLoop) persistHistoryForMailboxAck(ctx context.Context, builder *MessageBuilder, persist func([]types.Message) error) (bool, error) {
+	if builder == nil {
+		return false, nil
+	}
+	if commit := loop.durableTranscriptCommit(); commit != nil {
+		messages := stripSystemMessages(DurableMessagesForPersist(builder.Messages()))
+		if len(messages) == 0 {
+			return false, nil
+		}
+		if err := commit(ctx, messages); err != nil {
+			return false, fmt.Errorf("commit parent mailbox transcript: %w", err)
+		}
+		return true, nil
+	}
+	if persist == nil {
+		return false, nil
+	}
+	if err := persistBuilderHistory(builder, persist); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// flushPendingMailboxAcks persists the transcript and then advances the
+// durable mailbox cursor. When the host cannot prove a transcript commit, the
+// pending acks stay queued for a later safe boundary instead of being lost.
+func (loop *ReActLoop) flushPendingMailboxAcks(ctx context.Context, builder *MessageBuilder, persist func([]types.Message) error, fallbackSessionID string) error {
+	if loop == nil || len(loop.pendingMailboxAcks) == 0 {
+		return nil
+	}
+	persisted, err := loop.persistHistoryForMailboxAck(ctx, builder, persist)
+	if err != nil {
+		return err
+	}
+	if !persisted {
+		return nil
+	}
+	return loop.commitPendingMailboxAcks(ctx, fallbackSessionID)
+}
+
+func int64FromMetadata(value interface{}) int64 {
+	switch typed := value.(type) {
+	case int64:
+		return typed
+	case int:
+		return int64(typed)
+	case int32:
+		return int64(typed)
+	case float64:
+		return int64(typed)
+	case json.Number:
+		parsed, _ := typed.Int64()
+		return parsed
+	case string:
+		parsed, _ := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		return parsed
+	default:
+		return 0
+	}
 }
 
 func persistBuilderHistory(builder *MessageBuilder, persist func([]types.Message) error) error {
@@ -8348,6 +8411,13 @@ func sanitizeGeneratedImageSessionID(value string) string {
 }
 
 func decodeSubagentTasks(args map[string]interface{}) ([]SubagentTask, error) {
+	// Only subagent_spawn supports an explicit workspace binding; the batch
+	// decoder would otherwise drop the key as an unknown field after the model
+	// already believed it had scoped the child. Reject it first with the
+	// supported-tool guidance.
+	if err := toolbroker.ValidateSpawnBatchWorkspacePath(args); err != nil {
+		return nil, err
+	}
 	if err := validateDecodedSubagentTopLevelArgs(args); err != nil {
 		return nil, err
 	}
@@ -8883,699 +8953,6 @@ func (loop *ReActLoop) dispatchSubagentsAsync() bool {
 	return loop.agent.GetSubagentBatchCoordinator() != nil
 }
 
-// backgroundDegradationReason returns the I9 reason when this host can dispatch
-// asynchronously but cannot park the turn durably (design §6.13). Empty means
-// there is nothing to report: the feature flag disabled the dispatch on purpose
-// (that is a hard dispatch error, not a degradation) or the durability probe
-// passed. Reporting is deliberately separated from the predicate so a probe never
-// has side effects.
-func (loop *ReActLoop) backgroundDegradationReason() string {
-	if loop == nil || loop.agent == nil {
-		return ""
-	}
-	if !loop.agent.SubagentBackgroundEnabled() {
-		return ""
-	}
-	reason, durable := loop.agent.SuspensionProbe()
-	if durable {
-		return ""
-	}
-	return reason
-}
-
-// parkBackgroundTurn persists the §6.12 parked-turn record for a durable
-// background dispatch. Only the durable path reaches here (useBackgroundSubagents
-// already gated on the probe); a write failure must not roll back the batch that
-// is already running, but it does break the suspension promise, so it is
-// projected as a degradation instead of being swallowed.
-func (loop *ReActLoop) parkBackgroundTurn(ctx context.Context, batch *subagentbatch.SubagentBatch, sessionID string) {
-	if loop == nil || loop.agent == nil || batch == nil {
-		return
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return
-	}
-	obligations := []string{batch.BatchID}
-	record := &subagentbatch.TurnSuspension{
-		TurnID:        strings.TrimSpace(loop.turnID),
-		EpisodeID:     strings.TrimSpace(loop.episodeID),
-		SessionID:     sessionID,
-		RootScopeID:   sessionID,
-		ObligationIDs: obligations,
-		ParkedAt:      time.Now().UTC(),
-	}
-	if record.TurnID == "" {
-		// A turn without an id cannot be resumed by anyone; do not write a
-		// record that the resume path could never match.
-		return
-	}
-	record, freshEpoch, err := loop.persistParkedTurn(ctx, store, sessionID, batch.BatchID, record)
-	if err != nil {
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "parked-state write failed: "+err.Error())
-		return
-	}
-	if record == nil {
-		return
-	}
-	// The worker is intentionally started before this turn-owned suspension is
-	// written. It can therefore finish in the gap above and project its
-	// terminal lifecycle before a wake target exists. Reconcile only after the
-	// durable row is visible; the host callback uses the normal wake scheduler
-	// and runnable consumer, never a hidden direct parent turn.
-	_ = loop.agent.projectTurnSuspension(ctx, record)
-	// 发射严格晚于 durable 写入成功：降级宿主与写失败路径都不会出现"已挂起"的假
-	// 信号（AC-C0-1d：两条降级路径均不出现 turn.suspended）。
-	// §6.8 / 审计 G3：turn.suspended 是纪元边沿；同纪元追加/幂等重挂不再播报。
-	if !freshEpoch {
-		return
-	}
-	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
-		"batch_id":         batch.BatchID,
-		"obligation_count": len(record.ObligationIDs),
-		"parked_at":        record.ParkedAt.Format(time.RFC3339Nano),
-	})
-}
-
-// joinParkedTurnRecord folds a candidate park record into the turn's durable
-// record for the same (session, turn).
-//
-// Same park episode — the existing record still owes at least one running
-// obligation — MERGES the candidate's obligations and resume-queue entries into
-// the existing epoch (ParkedAt kept). ObligationIDs is the authoritative batch
-// list of the settle verdict (TurnSuspension.ObligationBatchIDs reads it
-// first), so the previous overwrite behavior let a later dispatch hide an
-// earlier still-running batch from the settlement check (premature resume) and
-// then lose that batch's terminal edge entirely (2026-10-13 field session: two
-// batches dispatched in one turn).
-//
-// Previous episode already terminal starts a FRESH epoch with a fresh ParkedAt.
-// Unconsumed child-result obligations still carry forward: terminal does not
-// mean delivered. Once consumed, only the new obligations are needed. Reusing
-// the old epoch would derive the already-delivered settlement notify key and
-// suppress the next wake as an event replay.
-//
-// The returned bool reports whether the write starts a fresh park epoch: the
-// callers use it for the turn.suspended edge, so every episode announces its own
-// suspension (and a run-end agent.turn.finished always has a matching edge)
-// while same-episode merges and crash retries stay silent. An error means the
-// existing row was not safely classifiable; callers must not write either
-// candidate or the returned existing pointer.
-func (loop *ReActLoop) joinParkedTurnRecord(ctx context.Context, store subagentbatch.BatchStore, existing, candidate *subagentbatch.TurnSuspension) (*subagentbatch.TurnSuspension, bool, error) {
-	if candidate == nil {
-		return existing, false, nil
-	}
-	if existing == nil {
-		return candidate, true, nil
-	}
-	// The candidate's version is the expected version of the row being
-	// replaced. Keep it aligned with the record read under the mutation lock so
-	// the durable write can use optimistic concurrency.
-	candidate.Version = existing.Version
-	// The root scope is the wake-targeting identity: keep the durable one when
-	// the existing record carries it, whichever branch wins below.
-	if root := strings.TrimSpace(existing.RootScopeID); root != "" {
-		candidate.RootScopeID = root
-	}
-	if episodeID := strings.TrimSpace(existing.EpisodeID); episodeID != "" {
-		candidate.EpisodeID = episodeID
-	}
-	freshEpoch, err := loop.parkedTurnObligationsSettled(ctx, store, existing)
-	if err != nil {
-		return existing, false, err
-	}
-	if freshEpoch && (!existing.HasChildResults() || existing.ResultsConsumed) {
-		candidate.Epoch = 0
-		candidate.Attempt = 0
-		return candidate, true, nil
-	}
-	previousObligationCount := len(mergeParkedTurnIDs(nil, existing.ObligationIDs))
-	candidate.ObligationIDs = mergeParkedTurnIDs(existing.ObligationIDs, candidate.ObligationIDs)
-	candidate.ObligationPolicies = mergeParkedTurnPolicies(existing.ObligationPolicies, candidate.ObligationPolicies)
-	candidate.Epoch = existing.Epoch
-	candidate.Attempt = existing.Attempt
-	candidate.AttentionGeneration = existing.AttentionGeneration
-	if len(candidate.ObligationIDs) > previousObligationCount {
-		// New work in the same park episode starts a new settlement segment:
-		// reset the consumption retry budget and advance the wake identity so
-		// the previous delivered settlement cannot suppress this one.
-		candidate.Epoch++
-		candidate.Attempt = 0
-		candidate.AttentionGeneration++
-	}
-	if !freshEpoch && !existing.ParkedAt.IsZero() {
-		candidate.ParkedAt = existing.ParkedAt
-	}
-	return candidate, freshEpoch, nil
-}
-
-// persistParkedTurn performs the read-merge-CAS loop for one loop-owned park.
-// It holds the process mutation lock for the whole sequence and retries a
-// cross-process version conflict by re-reading the latest row. skipObligationID
-// keeps idempotent re-parks from starting a new settlement epoch when the same
-// batch/team/job is already represented.
-func (loop *ReActLoop) persistParkedTurn(
-	ctx context.Context,
-	store subagentbatch.BatchStore,
-	sessionID string,
-	skipObligationID string,
-	base *subagentbatch.TurnSuspension,
-) (*subagentbatch.TurnSuspension, bool, error) {
-	if loop == nil || store == nil || base == nil {
-		return nil, false, nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	turnID := strings.TrimSpace(base.TurnID)
-	if sessionID == "" || turnID == "" {
-		return nil, false, nil
-	}
-	skipObligationID = strings.TrimSpace(skipObligationID)
-	unlock := subagentbatch.LockTurnSuspensionMutation(sessionID, turnID)
-	defer unlock()
-
-	const attempts = 3
-	for attempt := 0; attempt < attempts; attempt++ {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		existing, _, err := store.GetTurnSuspension(ctx, sessionID, turnID)
-		if err != nil {
-			return nil, false, err
-		}
-		if skipObligationID != "" && turnSuspensionHasID(existing, skipObligationID) {
-			return existing, false, nil
-		}
-		candidate := base.Clone()
-		candidate.Version = 0
-		record, freshEpoch, joinErr := loop.joinParkedTurnRecord(ctx, store, existing, candidate)
-		if joinErr != nil {
-			return nil, false, joinErr
-		}
-		applied, err := subagentbatch.ParkTurnSuspensionVersioned(ctx, store, record)
-		if err != nil {
-			return nil, false, err
-		}
-		if applied {
-			return record, freshEpoch, nil
-		}
-	}
-	return nil, false, fmt.Errorf("parked-state write conflict for %s/%s after %d attempts", sessionID, turnID, attempts)
-}
-
-func turnSuspensionHasID(record *subagentbatch.TurnSuspension, obligationID string) bool {
-	if record == nil {
-		return false
-	}
-	obligationID = strings.TrimSpace(obligationID)
-	for _, existing := range record.ObligationIDs {
-		if strings.TrimSpace(existing) == obligationID {
-			return true
-		}
-	}
-	return false
-}
-
-// mergeParkedTurnPolicies keeps the first non-required declaration for an
-// obligation. A required obligation is implicit, so it never overwrites an
-// explicit detached/explicit-followup policy on a merge.
-func mergeParkedTurnPolicies(existing, added map[string]subagentbatch.FinalizationPolicy) map[string]subagentbatch.FinalizationPolicy {
-	if len(existing) == 0 && len(added) == 0 {
-		return nil
-	}
-	merged := make(map[string]subagentbatch.FinalizationPolicy, len(existing)+len(added))
-	for id, policy := range existing {
-		merged[id] = subagentbatch.NormalizeFinalizationPolicy(policy)
-	}
-	for id, policy := range added {
-		normalized := subagentbatch.NormalizeFinalizationPolicy(policy)
-		if normalized == subagentbatch.FinalizationPolicyRequired {
-			continue
-		}
-		if _, ok := merged[id]; !ok {
-			merged[id] = normalized
-		}
-	}
-	if len(merged) == 0 {
-		return nil
-	}
-	return merged
-}
-
-// parkedTurnObligationsSettled reports whether the existing record's obligations
-// all reached a terminal state, using the same strict verdict as the settlement
-// wake. An unreadable ledger is returned to the caller rather than treated as
-// settled: starting a fresh epoch on an unknown record can overwrite the only
-// durable wake identity and lose obligations/results.
-func (loop *ReActLoop) parkedTurnObligationsSettled(ctx context.Context, store subagentbatch.BatchStore, record *subagentbatch.TurnSuspension) (bool, error) {
-	if record == nil {
-		return true, nil
-	}
-	settled, err := subagentbatch.TurnObligationsAllTerminalWithResolvers(ctx, store, record, loop.obligationResolvers())
-	if err != nil {
-		return false, err
-	}
-	return settled, nil
-}
-
-// obligationResolvers is the single projection of the host-provided durable
-// readers for non-batch obligation kinds. All loop settle/resume checks share
-// it so a newly parked kind cannot be silently omitted from one predicate.
-func (loop *ReActLoop) obligationResolvers() subagentbatch.ObligationResolvers {
-	if loop == nil || loop.config == nil {
-		return subagentbatch.ObligationResolvers{}
-	}
-	return subagentbatch.ObligationResolvers{
-		AgentSessions:  loop.config.AgentSessionObligations,
-		Teams:          loop.config.TeamObligations,
-		BackgroundJobs: loop.config.BackgroundJobObligations,
-	}
-}
-
-// mergeParkedTurnIDs appends the ids that are not already present, keeping the
-// existing order: the resume queue is an ordered FIFO and the settle verdict
-// walks it in order.
-func mergeParkedTurnIDs(existing, added []string) []string {
-	if len(added) == 0 {
-		return append([]string(nil), existing...)
-	}
-	merged := append([]string(nil), existing...)
-	seen := make(map[string]bool, len(existing)+len(added))
-	for _, id := range existing {
-		seen[strings.TrimSpace(id)] = true
-	}
-	for _, id := range added {
-		trimmed := strings.TrimSpace(id)
-		if trimmed == "" || seen[trimmed] {
-			continue
-		}
-		seen[trimmed] = true
-		merged = append(merged, trimmed)
-	}
-	return merged
-}
-
-// parkTeamObligation records a Team Run started by team_run_start as a
-// `team:` obligation on the current turn (§6.12), mirroring parkBackgroundTurn
-// for subagent batches. The team dispatcher (broker) starts the run as part of
-// the spawn tool call, so the loop — which owns the turn identity and the
-// durable batch store — is the component that can park deterministically before
-// the run ends. Appending to an existing record keeps batch/child/team
-// obligations in one suspension row; a write failure is projected as a
-// degradation instead of failing the spawn.
-func (loop *ReActLoop) parkTeamObligation(ctx context.Context, sessionID, teamID string) {
-	if loop == nil || loop.agent == nil {
-		return
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	teamID = strings.TrimSpace(teamID)
-	if sessionID == "" || teamID == "" {
-		return
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return
-	}
-	turnID := strings.TrimSpace(loop.turnID)
-	if turnID == "" {
-		// A turn without an id cannot be resumed by anyone; do not write a
-		// record that the resume path could never match.
-		return
-	}
-	obligationID := subagentbatch.TeamObligationID(teamID)
-	record := &subagentbatch.TurnSuspension{
-		TurnID:        turnID,
-		EpisodeID:     strings.TrimSpace(loop.episodeID),
-		SessionID:     sessionID,
-		RootScopeID:   sessionID,
-		ObligationIDs: []string{obligationID},
-		ParkedAt:      time.Now().UTC(),
-	}
-	record, freshEpoch, err := loop.persistParkedTurn(ctx, store, sessionID, obligationID, record)
-	if err != nil {
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "team parked-state write failed: "+err.Error())
-		return
-	}
-	if record == nil {
-		return
-	}
-	_ = loop.agent.projectTurnSuspension(ctx, record)
-	// §6.8 / G3 edge semantics: announce every FRESH park epoch (no record, or
-	// the previous episode already settled) so each wait has its own
-	// turn.suspended edge; same-episode appends stay silent. A read failure
-	// stays silent: better to miss one edge signal than to risk a duplicate.
-	if !freshEpoch {
-		return
-	}
-	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
-		"team_id":          teamID,
-		"obligation_count": len(record.ObligationIDs),
-		"parked_at":        record.ParkedAt.Format(time.RFC3339Nano),
-	})
-}
-
-// parkTeamObligationsFromResults parks one team: obligation for every
-// successful team_run_start call in this step. Failures never park: there is
-// no dispatched work to join.
-func (loop *ReActLoop) parkTeamObligationsFromResults(ctx context.Context, sessionID string, results []toolExecutionResult) {
-	for _, result := range results {
-		if strings.TrimSpace(result.Error) != "" ||
-			!strings.EqualFold(strings.TrimSpace(result.Call.Name), toolbroker.ToolTeamRunStart) {
-			continue
-		}
-		teamID := teamRunContextTeamID(result)
-		if teamID == "" {
-			continue
-		}
-		loop.parkTeamObligation(ctx, sessionID, teamID)
-	}
-}
-
-// parkBackgroundJobObligationsFromResults records a job: obligation for every
-// successful job_start that explicitly declared finalization_policy=required
-// and has not reached a terminal state yet. Detached/explicit-followup jobs and
-// already-terminal jobs never park: the current turn does not owe them a resume.
-func (loop *ReActLoop) parkBackgroundJobObligationsFromResults(ctx context.Context, sessionID string, results []toolExecutionResult) {
-	for _, result := range results {
-		if strings.TrimSpace(result.Error) != "" ||
-			!strings.EqualFold(strings.TrimSpace(result.Call.Name), toolbroker.ToolJobStart) {
-			continue
-		}
-		jobID, policy, status := backgroundJobResultIdentity(result)
-		if jobID == "" || policy != background.JobPolicyRequired {
-			continue
-		}
-		if status != "" && background.IsTerminalStatus(background.JobStatus(status)) {
-			// The job finished before the tool result returned; there is no
-			// pending work for the current turn to park on.
-			continue
-		}
-		loop.parkBackgroundJobObligation(ctx, sessionID, jobID)
-	}
-}
-
-// backgroundJobResultIdentity reads the canonical job id, policy and current
-// status from the broker's structured metadata. The model-visible job id may be
-// a handle alias, so the obligation id must use the canonical metadata value.
-func backgroundJobResultIdentity(result toolExecutionResult) (string, background.JobFinalizationPolicy, string) {
-	if result.Envelope == nil || len(result.Envelope.Metadata) == 0 {
-		return "", "", ""
-	}
-	read := func(key string) string {
-		if value, ok := result.Envelope.Metadata[key].(string); ok {
-			if trimmed := strings.TrimSpace(value); trimmed != "" {
-				return trimmed
-			}
-		}
-		if nested, ok := result.Envelope.Metadata["tool_metadata"].(map[string]interface{}); ok {
-			if value, ok := nested[key].(string); ok {
-				return strings.TrimSpace(value)
-			}
-		}
-		return ""
-	}
-	jobID := read("job_id")
-	status := read("status")
-	policy, ok := background.ParseJobFinalizationPolicy(read("finalization_policy"))
-	if !ok {
-		// A host that predates the field only produces detached jobs.
-		policy = background.JobPolicyDetached
-	}
-	return jobID, policy, status
-}
-
-// parkBackgroundJobObligation persists the §6.12 parked-turn record for a
-// required background job. It deliberately requires all three durability
-// capabilities: the batch/suspension store, the job store, and a resolver wired
-// into this loop. When any is missing the dispatch is projected as an I9
-// degradation instead of writing a suspension nobody can settle.
-func (loop *ReActLoop) parkBackgroundJobObligation(ctx context.Context, sessionID, jobID string) {
-	if loop == nil || loop.agent == nil {
-		return
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	jobID = strings.TrimSpace(jobID)
-	if sessionID == "" || jobID == "" {
-		return
-	}
-	if !loop.agent.SupportsSuspension() {
-		reason, _ := loop.agent.SuspensionProbe()
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "required background job "+jobID+" cannot park: "+reason)
-		return
-	}
-	var resolver subagentbatch.BackgroundJobExecutionResolver
-	if loop.config != nil {
-		resolver = loop.config.BackgroundJobObligations
-	}
-	if resolver == nil {
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "required background job resolver is not configured")
-		return
-	}
-	if probe, ok := resolver.(interface{ JobStoreDurable() bool }); ok && !probe.JobStoreDurable() {
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "required background job store is not durable")
-		return
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return
-	}
-	turnID := strings.TrimSpace(loop.turnID)
-	if turnID == "" {
-		return
-	}
-	obligationID := subagentbatch.BackgroundJobObligationID(jobID)
-	record := &subagentbatch.TurnSuspension{
-		TurnID:        turnID,
-		EpisodeID:     strings.TrimSpace(loop.episodeID),
-		SessionID:     sessionID,
-		RootScopeID:   sessionID,
-		ObligationIDs: []string{obligationID},
-		ParkedAt:      time.Now().UTC(),
-	}
-	record, freshEpoch, err := loop.persistParkedTurn(ctx, store, sessionID, obligationID, record)
-	if err != nil {
-		loop.agent.reportSuspensionDegraded(ctx, sessionID, "background job parked-state write failed: "+err.Error())
-		return
-	}
-	if record == nil {
-		return
-	}
-	_ = loop.agent.projectTurnSuspension(ctx, record)
-	if !freshEpoch {
-		return
-	}
-	loop.emitRuntimeEvent(events.EventTurnSuspended, sessionID, "", map[string]interface{}{
-		"job_id":           jobID,
-		"obligation_count": len(record.ObligationIDs),
-		"parked_at":        record.ParkedAt.Format(time.RFC3339Nano),
-	})
-}
-
-// settleParkedTurnOnRunEnd is the completion half of the §6.12 parked-turn
-// lifecycle: once every obligation of the parked turn reached a terminal state,
-// TurnResumeService.Complete writes done (keeping the row for audit) or advances
-// and reparts an unconsumed result segment. Ownership stays with the dispatcher
-// (the chat actor never completes the record), so the check runs at the run
-// boundary, where this loop still knows both the session and the turn id.
-//
-// 结清范围是本会话的**全部**挂起记录：当前 turn 的记录先结清（常见路径），
-// 随后扫掉义务已全终态的历史孤儿记录。孤儿记录来自「最后一次唤醒丢失、成功
-// 批次又不产生下一个 run」这类断链——只认当前 turn 的话，它们会永久滞留，
-// 账户一直渲染 "Waiting for subagents"（真机 2026-10-10：7 个批次全部成功，
-// 记录停滞 6 小时）。
-//
-// A failure here must never fail the run: this is a bookkeeping transition, so a
-// read error or an unsettled record simply keeps the record for the next turn
-// boundary, and only a failed transition is projected as an I9 degradation.
-func (loop *ReActLoop) settleParkedTurnOnRunEnd(ctx context.Context, sessionID, turnID string) {
-	if loop == nil || loop.agent == nil {
-		return
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	turnID = strings.TrimSpace(turnID)
-	if sessionID == "" || turnID == "" {
-		return
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return
-	}
-	// The run ctx is canceled on this path all the time (ESC / deadline / step
-	// limit), so fall back to a detached context: the settle check must still
-	// observe the durable control plane. The timeout bounds the store round trip.
-	baseCtx := ctx
-	if baseCtx == nil || baseCtx.Err() != nil {
-		baseCtx = context.Background()
-	}
-	settleCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
-	defer cancel()
-	records, err := store.ListTurnSuspensions(settleCtx, sessionID)
-	if err != nil || len(records) == 0 {
-		return
-	}
-	resolvers := loop.obligationResolvers()
-	// 当前 turn 的记录排在最前：保留「结清当前 turn」的既有事件顺序，随后再
-	// 处理历史孤儿记录。
-	ordered := make([]*subagentbatch.TurnSuspension, 0, len(records))
-	for _, record := range records {
-		if record != nil && record.TurnID == turnID {
-			ordered = append(ordered, record)
-		}
-	}
-	for _, record := range records {
-		if record != nil && record.TurnID != turnID {
-			ordered = append(ordered, record)
-		}
-	}
-	for _, record := range ordered {
-		service := supervision.TurnResumeService{Host: supervision.TurnResumeHost{
-			Batches:   store,
-			Resolvers: resolvers,
-		}}
-		completion, settleErr := service.Complete(settleCtx, record.SessionID, record.TurnID, record.Epoch)
-		if settleErr != nil {
-			loop.agent.reportSuspensionDegraded(settleCtx, sessionID, "parked-state settle failed: "+settleErr.Error())
-			if completion.Status == "" {
-				continue
-			}
-		}
-		switch completion.Status {
-		case subagentbatch.TurnStatusDone:
-			loop.emitParkedTurnSettled(sessionID, record)
-		case subagentbatch.TurnStatusParked:
-			// An unread result segment stays parked. Automatic resume attempts
-			// are charged on delivery, never merely because a user run ended.
-			//
-			// Delivery-accounted stores report RetryExhausted at the ceiling;
-			// RetryBumped remains only for legacy stores. Both project that
-			// this parked turn still holds unread results.
-			if completion.RetryBumped || completion.RetryExhausted {
-				loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
-			}
-		case subagentbatch.TurnStatusNeedsAttention:
-			// Keep the obligation/result gates intact while projecting an open
-			// decision. The host's runnable transition/sweep delivers attention.
-			loop.projectParkedTurnRetryBump(settleCtx, sessionID, record)
-		case "", subagentbatch.TurnStatusRunning, subagentbatch.TurnStatusDelivering:
-			// CAS lost or healthy obligations are still in flight.
-		default:
-			loop.agent.reportSuspensionDegraded(settleCtx, sessionID,
-				"parked-state settle returned unknown status: "+string(completion.Status))
-		}
-	}
-}
-
-func (loop *ReActLoop) projectParkedTurnRetryBump(
-	ctx context.Context,
-	sessionID string,
-	record *subagentbatch.TurnSuspension,
-) {
-	if loop == nil || loop.agent == nil || record == nil {
-		return
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return
-	}
-	store := coordinator.Store()
-	if store == nil {
-		return
-	}
-	refreshed, ok, err := store.GetTurnSuspension(ctx, record.SessionID, record.TurnID)
-	if err != nil || !ok || refreshed == nil {
-		return
-	}
-	if refreshed.ResultsRetryExhausted() && loop.agent.claimTurnRetryExhaustedEdge(refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID) {
-		logpkg.Warnf("parked turn results remain unconsumed after %d automatic resumes: session=%s turn=%s episode=%s obligations=%d",
-			refreshed.Attempt, refreshed.SessionID, refreshed.TurnID, refreshed.EpisodeID, len(refreshed.ObligationIDs))
-		// The durable snapshot carries the same fields, but this edge tells a
-		// live UI immediately. It is emitted only on the transition to the
-		// ceiling; later settlements return RetryExhausted and stay silent.
-		loop.emitRuntimeEvent(events.EventTurnResultsUnconsumed, sessionID, "", map[string]interface{}{
-			"session_id":        sessionID,
-			"turn_id":           refreshed.TurnID,
-			"episode_id":        refreshed.EpisodeID,
-			"settlement_id":     refreshed.SettlementIdentity(),
-			"obligation_count":  len(refreshed.ObligationIDs),
-			"results_consumed":  false,
-			"attempt":           refreshed.Attempt,
-			"attempt_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
-			"attempt_exhausted": true,
-		})
-	}
-	_ = loop.agent.projectTurnSuspension(ctx, refreshed)
-}
-
-func (loop *ReActLoop) emitParkedTurnSettled(sessionID string, record *subagentbatch.TurnSuspension) {
-	if loop == nil || record == nil {
-		return
-	}
-	// §6.8 / G3 闭合半边：义务全部终态 ⇒ 挂起态在**同一 run 内**闭合（没有、也不
-	// 会有 resume episode）。结清若静默清记录，则只有 turn.suspended 会到达消费者，
-	// 而前端契约是"只有 turn.resumed 清除挂起态"，挂起横幅会永久卡住（2026-09-26
-	// 真机 E2E：后台批次在父 turn 结束前就完成 ⇒ 永不出现 resume episode）。
-	// 因此补发一次非 wake 的闭合事件：trigger=settled，身份字段与 wake 版一致。
-	loop.emitRuntimeEvent(events.EventTurnResumed, sessionID, "", map[string]interface{}{
-		"turn_id":                 record.TurnID,
-		"episode_id":              record.EpisodeID,
-		"session_id":              sessionID,
-		"trigger":                 events.TurnResumedTriggerSettled,
-		"resume_reason":           "obligations_settled",
-		"child_results_available": turnSuspensionHasChildResults(record),
-		"results_consumed":        record.ResultsConsumed,
-		"phase":                   "settled",
-		"settled":                 true,
-		"obligation_count":        len(record.ObligationIDs),
-	})
-}
-
-func turnSuspensionHasChildResults(record *subagentbatch.TurnSuspension) bool {
-	return record.HasChildResults()
-}
-
-// turnStillParked reports whether the current logical turn still owns a
-// durable suspension after the run-end settlement pass. It is the single
-// loop-level finalization fact: TurnParked=true means this run must not be
-// reported as a completed parent turn.
-func (loop *ReActLoop) turnStillParked(ctx context.Context, sessionID, turnID string) bool {
-	if loop == nil || loop.agent == nil {
-		return false
-	}
-	coordinator := loop.agent.GetSubagentBatchCoordinator()
-	if coordinator == nil {
-		return false
-	}
-	store := coordinator.Store()
-	if store == nil || !store.IsDurable() {
-		return false
-	}
-	record, ok, err := store.GetTurnSuspension(ctx, strings.TrimSpace(sessionID), strings.TrimSpace(turnID))
-	if err != nil {
-		// Unreadable state must not be announced as finalized. The caller sees
-		// TurnParked=true and keeps the logical turn open.
-		return true
-	}
-	if !ok || record == nil {
-		return false
-	}
-	return record.Status != subagentbatch.TurnStatusDone
-}
-
 // startBackgroundSubagentBatch persists a background batch and launches its
 // detached worker, returning the durable handle. Lifecycle events are
 // delivered asynchronously by the coordinator.
@@ -9606,11 +8983,6 @@ func (loop *ReActLoop) startBackgroundSubagentBatch(ctx context.Context, subtask
 	if err != nil {
 		return nil, err
 	}
-	// §6.12 挂起态：可异步派发已由 dispatchSubagentsAsync 通过；落盘 turn_id /
-	// obligation_ids / parked_at / epoch，让重启后的 resume 路径有据可依。
-	// 非 durable 宿主由 backgroundDegradationReason 投影告警，parkBackgroundTurn
-	// 自身也要求 store.IsDurable()。
-	loop.parkBackgroundTurn(ctx, batch, sessionID)
 	return batch, nil
 }
 
@@ -9874,18 +9246,11 @@ func cloneOptionValue(value interface{}) interface{} {
 }
 
 // spawnSubagentsToolDefinition builds the model-visible subagent_spawn_batch
-// definition. suspensionAvailable is the I9 durability probe (SupportsSuspension,
-// design §6.13): when the batch control plane cannot survive a restart the
-// description must say so, because a parked turn then cannot be resumed after a
-// crash. The dispatch itself stays asynchronous — P3 / C4-1 deleted the inline
-// blocking path, so nothing falls back to a synchronous wait any more.
-func spawnSubagentsToolDefinition(suspensionAvailable bool, agentCatalog string, caps SubagentCapabilities) types.ToolDefinition {
-	description := "Spawn isolated subagents for parallel subtasks. Use only when tasks are independent or when hard/expert work benefits from isolated research, writing, or verification. Include difficulty, difficulty_rationale and task_type for every child task when known. Leave provider/model empty unless explicitly requested; runtime routing maps difficulty to local provider/model configuration. Dispatch is asynchronous: the call returns a batch handle immediately and lifecycle updates arrive later through supervision resume. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no per-task or per-batch model-set timeout field; use subagent_close/subagent_cancel to converge and subagent_wait(timeout_ms=...) to wait. " + runtimepolicy.SubagentWriterPolicyDescription
+// definition. Dispatch is always asynchronous; delivery is owned by the mailbox.
+func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities) types.ToolDefinition {
+	description := "Spawn isolated subagents for parallel subtasks. Use only when tasks are independent or when hard/expert work benefits from isolated research, writing, or verification. Include difficulty, difficulty_rationale and task_type for every child task when known. Leave provider/model empty unless explicitly requested; runtime routing maps difficulty to local provider/model configuration. Dispatch is asynchronous: the call returns a batch handle immediately and each task's progress, attention and terminal report arrives in the parent mailbox. An idle parent with passive mailbox wake enabled resumes once to consume unread terminal reports; use subagent_wait(timeout_ms=...) for an explicit bounded read or when passive wake is unavailable. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no per-task or per-batch model-set timeout field; use subagent_close/subagent_cancel to converge. " + runtimepolicy.SubagentWriterPolicyDescription
 	if catalog := strings.TrimSpace(agentCatalog); catalog != "" {
 		description += "\n\nAvailable agent definitions (pass the name as agent_type to inherit its defaults):\n" + catalog
-	}
-	if !suspensionAvailable {
-		description += " This session does not support supervised suspension (当前会话不支持托管挂起): the batch control plane does not survive a restart, so a parked turn cannot be resumed after a crash. The dispatch still returns a batch handle and the host projects one degradation warning."
 	}
 	definition := types.ToolDefinition{
 		Name:        SpawnSubagentsToolName,

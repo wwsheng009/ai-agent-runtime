@@ -198,7 +198,7 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if !terminal.Timestamp.IsZero() {
 		payload["source_event_timestamp"] = terminal.Timestamp.UTC().Format(time.RFC3339Nano)
 	}
-	copyAgentCompletionPayload(payload, terminal.Payload)
+	chat.CopyChildCompletionFields(payload, terminal.Payload)
 	childType := ""
 	if value, ok := session.GetContext(toolbroker.AgentSessionContextAgentType); ok {
 		if text, ok := value.(string); ok {
@@ -206,15 +206,22 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 		}
 	}
 	// Completion must be durable before projection is allowed to wake the
-	// parent. A wake prompt is not a transaction boundary for the result row.
-	_, mailboxErr := controller.deliverSubagentCompletionMailbox(
-		ctx, parentSessionID, childSessionID, apiAgentSessionPath(session), childType, eventType, payload,
-	)
-	if mailboxErr != nil {
-		// Do not complete the supervised run or project the lifecycle wake until
-		// the parent result is durably present. The terminal event remains the
-		// replay source, so the next recovery pass can retry this phase.
-		return false
+	// parent. The new mailbox is the only parent-facing result boundary.
+	if strings.TrimSpace(payloadStringValue(payload, "batch_id")) == "" {
+		if err := appendAPIChildMailboxReport(
+			ctx,
+			h.AgentMailboxStore(),
+			parentSessionID,
+			childSessionID,
+			childType,
+			runtimeSessionContextString(session, toolbroker.AgentSessionContextParentTurnID),
+			status,
+			terminal,
+			payload,
+			"",
+		); err != nil {
+			return false
+		}
 	}
 	var completionErr error
 	if registry := h.getAgentControlAgentStore(); registry != nil {
@@ -230,10 +237,6 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if runErr := controller.completeSupervisedRun(ctx, parentSessionID, childSessionID, status, eventType); runErr != nil {
 		completionErr = errors.Join(completionErr, runErr)
 	}
-	completionIdentity := apiAgentCompletionIdentity(session, terminal)
-	if projectErr := controller.projectAgentCompletion(ctx, parentSessionID, childSessionID, status, eventType, completionIdentity); projectErr != nil {
-		completionErr = errors.Join(completionErr, projectErr)
-	}
 	return completionErr == nil
 }
 
@@ -247,6 +250,9 @@ func apiChildLastTerminalEvent(ctx context.Context, tail apiChildCompletionTailE
 	for index := len(events) - 1; index >= 0; index-- {
 		switch strings.TrimSpace(events[index].Type) {
 		case chat.EventSessionEnd, chat.EventSessionInterrupted:
+			if !chat.IsFinalChildCompletionEvent(events[index]) {
+				return runtimeevents.Event{}, false, nil
+			}
 			return events[index], true, nil
 		}
 	}

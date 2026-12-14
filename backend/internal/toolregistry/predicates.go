@@ -68,28 +68,14 @@ func Normalize(name string) string {
 		return "subagent_resume"
 	case "resolveagentapproval", "resolve_agent_approval", "approveagenttool", "approve_agent_tool", "approvechildtool", "approve_child_tool":
 		return "subagent_approve"
-	case "agentstatus", "agent_status", "subagentstatus", "subagent_status":
-		return "subagent_status"
-	case "subagentinspecttask", "subagentinspect", "subagent_inspect", "inspecttask":
+	case "subagentanswer", "subagent_answer", "answeragentquestion", "answer_agent_question", "answerquestion", "answer_question":
+		return "subagent_answer"
+	case "subagentinspecttask", "subagentinspect", "subagent_inspect", "inspecttask", "inspect_task":
 		return "subagent_inspect_task"
-	case "acklifecycle", "ack_lifecycle":
-		return "subagent_ack_lifecycle"
-	case "subagentacklifecycle":
-		return "subagent_ack_lifecycle"
-	case "controldescendant", "control_descendant":
-		return "subagent_control"
-	case "subagentcontrol":
-		return "subagent_control"
 	case "subagentapplyworktree", "subagent_apply_worktree", "applyagentworktree", "apply_agent_worktree", "applyworktree", "apply_worktree":
 		return "subagent_apply_worktree"
 	case "subagentdiscardworktree", "subagent_discard_worktree", "discardagentworktree", "discard_agent_worktree", "discardworktree", "discard_worktree":
 		return "subagent_discard_worktree"
-	case "readagentresult", "read_agent_result", "agentresult":
-		return "read_agent_result"
-	case "supervisionsnapshot":
-		return "supervision_snapshot"
-	case "supervisiondescendants":
-		return "supervision_descendants"
 	// Team 家族（命名契约 B2）
 	case "waitteam", "wait_team":
 		return "team_wait"

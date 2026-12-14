@@ -130,7 +130,6 @@ func setupRuntimeConnectors(ctx context.Context, handler *runtimeapi.Handler, ro
 		Disabled:   connectors.NotificationsOwnerFromEnv() == "gateway",
 		Suppressed: connectors.GatewaySuppresses,
 		Subscribe:  handler.SubscribeConnectorAttentionEvents,
-		Parked:     handler.ConnectorSessionParked,
 		Store:      store,
 		NotifyScoped: func(notifyCtx context.Context, connectorIDs []string, notice connectors.AttentionNotice) error {
 			return service.NotifyAttentionScoped(notifyCtx, connectorIDs, notice)
@@ -253,7 +252,6 @@ type runtimeConnectorCommandHost interface {
 	ConnectorPendingQuestionID(ctx context.Context, sessionID string) (string, error)
 	ConnectorDecideApproval(ctx context.Context, sessionID, requestID string, allow bool) (runtimeapi.ConnectorCommandOutcome, error)
 	ConnectorAnswerQuestion(ctx context.Context, sessionID, questionID, answer string) error
-	ConnectorSessionParked(sessionID string) bool
 	// ConnectorBacktrack 把会话回退到指定 user turn（TUI /backtrack 同一实现）。
 	ConnectorBacktrack(ctx context.Context, sessionID string, req runtimechat.BacktrackRequest) (*runtimechat.BacktrackResult, error)
 	// ConnectorListUserTurns 返回会话可见历史的 user turn 列表（只读）。

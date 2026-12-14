@@ -21,7 +21,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	runtimehost "github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
@@ -522,17 +521,12 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 			h.writeError(w, http.StatusNotFound, errors.New(errors.ErrValidationFailed, "session runtime state not found"))
 			return
 		}
-		projectedState, parkedRecord, _ := h.projectAPIRuntimeState(queryCtx, sessionID, nil)
+		projectedState := state
 		payload := map[string]interface{}{
 			"session_id":  sessionID,
 			"state":       projectedState,
 			"active_turn": h.activeTurnSnapshotPayload(sessionID),
 			"authority":   h.sessionAuthoritySnapshot(queryCtx, sessionID),
-		}
-		if parkedRecord != nil {
-			if parkedTurn := h.runtimeParkedTurnPayloadFromRecord(projectedState, parkedRecord); parkedTurn != nil {
-				payload["parked_turn"] = parkedTurn
-			}
 		}
 		h.writeJSON(w, http.StatusOK, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
 		return
@@ -542,13 +536,6 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("view")), "light") {
 		projectedState = state.CloneForInspection()
 	}
-	projectedState, parkedRecord, parkedErr := h.projectAPIRuntimeState(queryCtx, sessionID, projectedState)
-	if parkedErr != nil {
-		// A broken suspension ledger must not turn status polling into a 5xx;
-		// the digest/preflight path already surfaces the unreadable control
-		// plane, and the next poll retries.
-		logger.Warnf("session runtime: parked-turn projection failed for %s: %v", sessionID, parkedErr)
-	}
 	// §4.13 pre_generate：读路径一看到 pending 审批就后台预生成解释
 	// （非阻塞、按会话去重；off/on_demand 模式下是空操作）。
 	h.MaybeWarmApprovalExplanation(state)
@@ -557,69 +544,7 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 		"active_turn": h.activeTurnSnapshotPayload(sessionID),
 		"authority":   h.sessionAuthoritySnapshot(queryCtx, sessionID),
 	}
-	if parkedTurn := h.runtimeParkedTurnPayloadFromRecord(projectedState, parkedRecord); parkedTurn != nil {
-		payload["parked_turn"] = parkedTurn
-	}
 	h.writeJSON(w, http.StatusOK, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
-}
-
-// runtimeParkedTurnPayload projects the durable TurnSuspension that owns the
-// session's parked logical turn. Web clients use it to hydrate the parked
-// banner after a reload; without it the banner depends solely on live
-// turn.suspended events and disappears when the page did not witness the edge.
-func (h *Handler) runtimeParkedTurnPayload(ctx context.Context, sessionID string, state *chat.RuntimeState) map[string]interface{} {
-	if h == nil {
-		return nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return nil
-	}
-	record, err := h.apiParentTurnRecord(ctx, sessionID, state)
-	if err != nil || record == nil {
-		return nil
-	}
-	return h.runtimeParkedTurnPayloadFromRecord(state, record)
-}
-
-func (h *Handler) runtimeParkedTurnPayloadFromRecord(state *chat.RuntimeState, record *subagentbatch.TurnSuspension) map[string]interface{} {
-	if record == nil {
-		return nil
-	}
-	payload := map[string]interface{}{
-		"session_id":        strings.TrimSpace(record.SessionID),
-		"turn_id":           strings.TrimSpace(record.TurnID),
-		"episode_id":        strings.TrimSpace(record.EpisodeID),
-		"status":            string(record.Status),
-		"obligation_count":  len(record.ObligationIDs),
-		"epoch":             record.Epoch,
-		"attempt":           record.Attempt,
-		"attempt_limit":     subagentbatch.MaxUnconsumedSettlementRetries,
-		"attempt_exhausted": record.ResultsRetryExhausted(),
-		"results_consumed":  record.ResultsConsumed,
-	}
-	if owner := strings.TrimSpace(record.LeaseOwner); owner != "" {
-		payload["lease_owner"] = owner
-	}
-	if !record.LeaseUntil.IsZero() {
-		payload["lease_until"] = record.LeaseUntil.UTC().Format(time.RFC3339Nano)
-	}
-	if !record.ResumedAt.IsZero() {
-		payload["resumed_at"] = record.ResumedAt.UTC().Format(time.RFC3339Nano)
-	}
-	if !record.CompletedAt.IsZero() {
-		payload["completed_at"] = record.CompletedAt.UTC().Format(time.RFC3339Nano)
-	}
-	if payload["session_id"] == "" && state != nil {
-		payload["session_id"] = strings.TrimSpace(state.SessionID)
-	}
-	if !record.ParkedAt.IsZero() {
-		payload["parked_at"] = record.ParkedAt.UTC().Format(time.RFC3339Nano)
-	}
-	if state != nil && !state.UpdatedAt.IsZero() {
-		payload["updated_at"] = state.UpdatedAt.UTC().Format(time.RFC3339Nano)
-	}
-	return payload
 }
 
 // activeTurnSnapshotPayload 返回 /runtime 快照里的 `active_turn` 字段：
@@ -1198,11 +1123,6 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 		}
 		// S2（§12.1）：账本读取器用于提交成功后的落账（去重判定在上面统一做）。
 		ledger := h.scheduleOccurrenceLedger()
-		prompt, err = h.injectSupervisionPreflight(r.Context(), sessionID, prompt, req.RunMeta)
-		if err != nil {
-			h.writeError(w, http.StatusInternalServerError, err)
-			return
-		}
 		images, imageNotes := resolveRuntimeUploadImages(req.Images)
 		if len(req.Images) > 0 && len(images) == 0 {
 			// 带了图片却一张都不可用：明确报错，绝不静默降级成纯文本发送。
@@ -1264,13 +1184,8 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 		return
 
 	case "continue", "continue_session":
-		continuationPrompt, err := h.injectSupervisionPreflight(r.Context(), sessionID, req.Prompt, req.RunMeta)
-		if err != nil {
-			h.writeError(w, http.StatusInternalServerError, err)
-			return
-		}
 		result, state, err, completed := submitSessionContinue(actor, r.Context(), req.RunMeta, chat.ContinueOption{
-			ContinuationPrompt:   continuationPrompt,
+			ContinuationPrompt:   req.Prompt,
 			ContinuationMetadata: cloneAnyMap(req.ContinuationMetadata),
 			StripMetadataKeys:    append([]string(nil), req.StripMetadataKeys...),
 		})
@@ -1557,21 +1472,10 @@ type SessionTurnInterruptOutcome struct {
 	Reason string
 	// Channel: active_turn（进程内注册表）| session_actor（durable actor 回退）。
 	Channel string
-	// AbandonedTurnID is set when a parked logical turn was abandoned.
-	AbandonedTurnID string
-	// AbandonedBatchIDs identifies accepted durable cancellation requests,
-	// not worker exit or durable terminal. Other IDs report the host cascade.
-	AbandonedBatchIDs        []string
-	AbandonedAgentSessionIDs []string
-	AbandonedTeamIDs         []string
-	// AbandonError is visible degradation; it does not turn interrupt into an error.
-	AbandonError string
 }
 
 // applySessionActorInterrupt is the single mapping from the durable actor's
-// interrupt outcome to the HTTP/connector result. A parked turn has no active
-// run, so "cancelled=false" is not enough to decide that nothing happened: the
-// actor reports the abandon identity and any cascade degradation explicitly.
+// interrupt outcome to the HTTP/connector result.
 func applySessionActorInterrupt(ctx context.Context, actor *chat.SessionActor, turnID string) (activeTurnCancelResult, error) {
 	outcome, err := actor.InterruptTurnWithOutcome(ctx, turnID)
 	if err != nil {
@@ -1584,21 +1488,11 @@ func applySessionActorInterrupt(ctx context.Context, actor *chat.SessionActor, t
 		}, nil
 	}
 	result := activeTurnCancelResult{
-		Cancelled:                outcome.ActiveRunCancelled,
-		AbandonedTurnID:          strings.TrimSpace(outcome.AbandonedTurnID),
-		AbandonedBatchIDs:        append([]string(nil), outcome.AbandonedBatchIDs...),
-		AbandonedAgentSessionIDs: append([]string(nil), outcome.AbandonedAgentSessionIDs...),
-		AbandonedTeamIDs:         append([]string(nil), outcome.AbandonedTeamIDs...),
-		AbandonError:             strings.TrimSpace(outcome.AbandonError),
+		Cancelled: outcome.ActiveRunCancelled,
 	}
-	switch {
-	case result.Cancelled:
+	if result.Cancelled {
 		result.Reason = activeTurnCancelReasonCancelled
-	case result.AbandonError != "":
-		result.Reason = activeTurnCancelReasonParkedTurnAbandonFailed
-	case result.AbandonedTurnID != "":
-		result.Reason = activeTurnCancelReasonParkedTurnAbandoned
-	default:
+	} else {
 		result.Reason = activeTurnCancelReasonNoActiveTurn
 	}
 	return result, nil
@@ -1647,14 +1541,9 @@ func (h *Handler) interruptSessionTurnResult(ctx context.Context, sessionID, tur
 func (h *Handler) InterruptSessionTurn(ctx context.Context, sessionID, turnID string) (SessionTurnInterruptOutcome, error) {
 	result, channel, failure, err := h.interruptSessionTurnResult(ctx, sessionID, turnID)
 	outcome := SessionTurnInterruptOutcome{
-		Cancelled:                result.Cancelled,
-		Reason:                   string(result.Reason),
-		Channel:                  channel,
-		AbandonedTurnID:          result.AbandonedTurnID,
-		AbandonedBatchIDs:        append([]string(nil), result.AbandonedBatchIDs...),
-		AbandonedAgentSessionIDs: append([]string(nil), result.AbandonedAgentSessionIDs...),
-		AbandonedTeamIDs:         append([]string(nil), result.AbandonedTeamIDs...),
-		AbandonError:             result.AbandonError,
+		Cancelled: result.Cancelled,
+		Reason:    string(result.Reason),
+		Channel:   channel,
 	}
 	switch failure {
 	case sessionTurnInterruptOK:
@@ -1673,13 +1562,10 @@ func (h *Handler) InterruptSessionTurn(ctx context.Context, sessionID, turnID st
 //   - cancelled：本次调用是否真的触发了取消。重复 stop → false +
 //     reason=already_cancelled（同一回合已取消，仍属成功语义，不该报错）；
 //   - reason：cancelled / already_cancelled / no_active_turn / not_cancelable /
-//     parked_turn_abandoned / parked_turn_abandon_failed；
+//     turn_mismatch；
 //   - channel：取消作用在进程内在途回合还是 durable actor；
 //   - turn / turn_id / cancel_source：被取消回合的身份与取消来源；
 //     无在途回合时整组缺省，避免把「没有回合」编造成一个身份。
-//   - abandoned_* / abandon_error：durable actor 放弃 parked turn 时的级联结果；
-//     它与 cancelled 分开表达：parked turn 本来就没有 run。abandoned_batch_ids
-//     表示已接受的 durable 取消请求，不证明 worker 已退出或 batch 已终态。
 func sessionTurnInterruptPayload(result activeTurnCancelResult, channel string) map[string]interface{} {
 	payload := map[string]interface{}{
 		"ok":        true,
@@ -1694,21 +1580,6 @@ func sessionTurnInterruptPayload(result activeTurnCancelResult, channel string) 
 		if source := strings.TrimSpace(turn.CancelSource); source != "" {
 			payload["cancel_source"] = source
 		}
-	}
-	if result.AbandonedTurnID != "" {
-		payload["abandoned_turn_id"] = result.AbandonedTurnID
-	}
-	if len(result.AbandonedBatchIDs) > 0 {
-		payload["abandoned_batch_ids"] = result.AbandonedBatchIDs
-	}
-	if len(result.AbandonedAgentSessionIDs) > 0 {
-		payload["abandoned_agent_session_ids"] = result.AbandonedAgentSessionIDs
-	}
-	if len(result.AbandonedTeamIDs) > 0 {
-		payload["abandoned_team_ids"] = result.AbandonedTeamIDs
-	}
-	if result.AbandonError != "" {
-		payload["abandon_error"] = result.AbandonError
 	}
 	return payload
 }

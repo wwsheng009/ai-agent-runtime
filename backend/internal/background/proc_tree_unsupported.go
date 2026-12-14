@@ -4,8 +4,21 @@ package background
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 )
+
+func terminateRecordedProcess(pid int, identity string) error {
+	if processMatchesGone(pid, identity) {
+		return nil
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer process.Release()
+	return process.Kill()
+}
 
 // processTree is unsupported on this platform; jobs fall back to single-pid
 // kills with reaper verification.

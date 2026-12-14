@@ -131,81 +131,6 @@ func TestReaderWavePreservesSiblingAfterTaskContextFailure(t *testing.T) {
 	require.Len(t, completed, 2)
 }
 
-func TestCancelTaskIdleParkedKeepsSiblingAndCompletedCapsule(t *testing.T) {
-	ctx := context.Background()
-	store := testStore(t)
-	now := subagentbatch.Now()
-	doneCapsule := []byte(`{"task_id":"done","success":true,"summary":"already complete"}`)
-	parkCapsule := []byte(`{"task_id":"b","session_id":"child-b","summary":"waiting for nested evidence"}`)
-	_, err := store.CreateBatch(ctx, &subagentbatch.SubagentBatch{
-		BatchID: "parked-cancel", Status: subagentbatch.BatchParked, TaskCount: 3,
-		ParentSessionID: "parent", ExecutionMode: subagentbatch.ExecutionModeBackground,
-		CreatedAt: now, UpdatedAt: now, Version: 1,
-	}, []subagentbatch.SubagentTaskRecord{
-		{TaskID: "a", Status: subagentbatch.TaskParked, OrderIndex: 0, UpdatedAt: now, Version: 1},
-		{TaskID: "b", ChildSessionID: "child-b", Status: subagentbatch.TaskParked, OrderIndex: 1, ResultSummary: parkCapsule, UpdatedAt: now, Version: 1},
-		{TaskID: "done", Status: subagentbatch.TaskSucceeded, OrderIndex: 2, ResultSummary: doneCapsule, UpdatedAt: now, Version: 1},
-	})
-	require.NoError(t, err)
-	// CreateBatch intentionally starts without result capsules. Seed existing
-	// execution evidence through the same update boundary as a parked worker.
-	for id, capsule := range map[string][]byte{"b": parkCapsule, "done": doneCapsule} {
-		_, err = store.UpdateTask(ctx, "parked-cancel", id, 1, func(task *subagentbatch.SubagentTaskRecord) {
-			task.ResultSummary = capsule
-		})
-		require.NoError(t, err)
-	}
-	c := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
-	require.NoError(t, c.CancelTask(ctx, "parked-cancel", "a", "close A"))
-	batch, err := store.GetBatch(ctx, "parked-cancel")
-	require.NoError(t, err)
-	require.Equal(t, subagentbatch.BatchParked, batch.Status)
-	require.Nil(t, batch.FinishedAt)
-	require.Nil(t, batch.CancelRequestedAt)
-	a, err := store.GetTask(ctx, batch.BatchID, "a")
-	require.NoError(t, err)
-	require.Equal(t, subagentbatch.TaskCanceled, a.Status)
-	b, err := store.GetTask(ctx, batch.BatchID, "b")
-	require.NoError(t, err)
-	require.Equal(t, subagentbatch.TaskParked, b.Status)
-	require.Nil(t, b.FinishedAt)
-	var partial subagentbatch.TaskResult
-	require.NoError(t, json.Unmarshal(b.ResultSummary, &partial))
-	require.Equal(t, "waiting for nested evidence", partial.Summary)
-	require.Equal(t, "child-b", partial.SessionID)
-	require.Equal(t, parkCapsule, b.ResultSummary, "untouched partial evidence stays byte-for-byte intact")
-	done, err := store.GetTask(ctx, batch.BatchID, "done")
-	require.NoError(t, err)
-	require.Equal(t, doneCapsule, done.ResultSummary)
-	require.NoError(t, c.Cancel(ctx, batch.BatchID, "close remainder"))
-	term := waitTerminal(t, store, batch.BatchID)
-	require.Equal(t, subagentbatch.BatchCanceled, term.Status)
-	require.Equal(t, 2, term.CanceledCount)
-	require.Equal(t, 1, term.CompletedCount)
-}
-
-func TestCancelTaskMixedParkedCohortDoesNotFailReadySibling(t *testing.T) {
-	ctx := context.Background()
-	store := testStore(t)
-	_, err := store.CreateBatch(ctx, &subagentbatch.SubagentBatch{
-		BatchID: "mixed-cancel", Status: subagentbatch.BatchParked, TaskCount: 2,
-	}, []subagentbatch.SubagentTaskRecord{
-		{TaskID: "a", Status: subagentbatch.TaskParked},
-		{TaskID: "b", Status: subagentbatch.TaskReady},
-	})
-	require.NoError(t, err)
-	c := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
-	require.NoError(t, c.CancelTask(ctx, "mixed-cancel", "a", "close A"))
-	b, err := store.GetTask(ctx, "mixed-cancel", "b")
-	require.NoError(t, err)
-	require.Equal(t, subagentbatch.TaskReady, b.Status)
-	require.Nil(t, b.FinishedAt)
-	batch, err := store.GetBatch(ctx, "mixed-cancel")
-	require.NoError(t, err)
-	require.Equal(t, subagentbatch.BatchParked, batch.Status)
-	require.Empty(t, batch.OwnerID)
-}
-
 type cancellationExecutorFunc func(context.Context, SubagentRunOptions, []SubagentTask) ([]SubagentResult, error)
 
 func (f cancellationExecutorFunc) RunChildren(ctx context.Context, opts SubagentRunOptions, tasks []SubagentTask) ([]SubagentResult, error) {
@@ -274,7 +199,23 @@ func (s *beforeTerminalCASStore) UpdateBatch(ctx context.Context, id string, ver
 		s.attempts++
 		if s.remaining > 0 {
 			s.remaining--
-			_, err = s.BatchStore.UpdateBatch(ctx, id, current.Version, s.before)
+			// This write is by another actor, not by the worker whose CAS
+			// we're intercepting. A terminal winner first takes ownership
+			// and then settles using its own execution claim.
+			other := context.Background()
+			winner := *current
+			s.before(&winner)
+			if winner.Status.Terminal() {
+				current, err = s.BatchStore.UpdateBatch(other, id, current.Version, func(b *subagentbatch.SubagentBatch) {
+					b.OwnerID, b.FencingToken = winner.OwnerID, winner.FencingToken
+				})
+				if err != nil {
+					return nil, err
+				}
+				claim := subagentbatch.ExecutionClaim{BatchID: id, OwnerID: winner.OwnerID, FencingToken: winner.FencingToken}
+				other = claim.WriteContext(other)
+			}
+			_, err = s.BatchStore.UpdateBatch(other, id, current.Version, s.before)
 		}
 		if err != nil {
 			return nil, err
@@ -299,9 +240,12 @@ func TestCancelDuringTerminalCASConvergesWithoutCrossingOwnerFence(t *testing.T)
 					batch.FencingToken = "next-execution"
 				}
 			}}
-			var terminalEvents []string
+			var terminalEvents, taskEvents []string
 			coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{
 				Store: store, Emitter: func(kind string, _ map[string]interface{}) {
+					if kind == "subagent.task.completed" {
+						taskEvents = append(taskEvents, kind)
+					}
 					if kind == "subagent.batch.canceled" || kind == "subagent.batch.completed" {
 						terminalEvents = append(terminalEvents, kind)
 					}
@@ -313,7 +257,7 @@ func TestCancelDuringTerminalCASConvergesWithoutCrossingOwnerFence(t *testing.T)
 				OwnerID: coordinator.coordinatorOwnerID(), FencingToken: "original-execution",
 			}, []subagentbatch.SubagentTaskRecord{{TaskID: "a", Status: subagentbatch.TaskRunning}})
 			require.NoError(t, err)
-			coordinator.finalizeBatch(ctx, "cancel-terminal", BatchStartOptions{ParentSessionID: "parent"},
+			coordinator.finalizeBatch(ctx, subagentbatch.ExecutionClaim{BatchID: "cancel-terminal", OwnerID: coordinator.coordinatorOwnerID(), FencingToken: "original-execution"}, BatchStartOptions{ParentSessionID: "parent"},
 				[]SubagentTask{{ID: "a"}}, []SubagentResult{{ID: "a", Success: true, Summary: "completed evidence"}}, nil)
 			batch, err := store.GetBatch(ctx, "cancel-terminal")
 			require.NoError(t, err)
@@ -323,10 +267,12 @@ func TestCancelDuringTerminalCASConvergesWithoutCrossingOwnerFence(t *testing.T)
 				require.Equal(t, "next-execution", batch.FencingToken)
 				require.Nil(t, batch.FinishedAt)
 				require.Empty(t, terminalEvents, "the stale worker cannot settle a replacement execution")
+				require.Empty(t, taskEvents, "a stale worker must not announce a completed task")
 			} else {
 				require.Equal(t, subagentbatch.BatchCanceled, batch.Status)
 				require.NotNil(t, batch.FinishedAt)
 				require.Equal(t, []string{"subagent.batch.canceled"}, terminalEvents)
+				require.Equal(t, []string{"subagent.task.completed"}, taskEvents)
 			}
 			task, err := store.GetTask(ctx, "cancel-terminal", "a")
 			require.NoError(t, err)
@@ -394,7 +340,7 @@ func TestTerminalCASRetriesAreBoundedAndPreserveDurableWinner(t *testing.T) {
 			if tc.name == "durable-winner" {
 				runErr = errors.New("stale worker error must not reach the winner event")
 			}
-			coordinator.finalizeBatch(ctx, "terminal-cas", BatchStartOptions{ParentSessionID: "parent"},
+			coordinator.finalizeBatch(ctx, subagentbatch.ExecutionClaim{BatchID: "terminal-cas", OwnerID: coordinator.coordinatorOwnerID(), FencingToken: "original-execution"}, BatchStartOptions{ParentSessionID: "parent"},
 				[]SubagentTask{{ID: "a"}}, []SubagentResult{{ID: "a", Success: true, Summary: "completed evidence"}}, runErr)
 			batch, err := store.GetBatch(ctx, "terminal-cas")
 			require.NoError(t, err)

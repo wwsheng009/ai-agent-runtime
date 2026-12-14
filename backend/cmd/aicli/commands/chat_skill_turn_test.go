@@ -1,12 +1,16 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/functions"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -166,6 +170,7 @@ func TestSkillInstructionLoadHint(t *testing.T) {
 
 func newResidentCatalogTurnTestSession(t *testing.T, resident bool, budgetChars int) *ChatSession {
 	t.Helper()
+	workspace := t.TempDir()
 	registry := functions.NewFunctionRegistry()
 	catalog := newAICLIFunctionCatalog("openai", registry)
 	binding := &skillsRuntimeBinding{
@@ -176,15 +181,25 @@ func newResidentCatalogTurnTestSession(t *testing.T, resident bool, budgetChars 
 		{
 			Name:        "imagegen",
 			Description: strings.Repeat("Generate images from a prompt. ", 12),
-			Source:      &runtimeskill.SkillSource{Path: "/skills/imagegen/SKILL.md", Dir: "/skills/imagegen", Layer: "repo"},
 		},
 		{
 			Name:        "docx",
 			Description: strings.Repeat("Draft and edit document files. ", 12),
-			Source:      &runtimeskill.SkillSource{Path: "/skills/docx/SKILL.md", Dir: "/skills/docx", Layer: "repo"},
 		},
 	}
 	for _, item := range skills {
+		// The catalog now preflights the instruction file and directory. Keep
+		// the fixture inside the session workspace so it reflects a readable
+		// skill instead of a synthetic path that no host could open.
+		sourceDir := filepath.Join(workspace, "skills", item.Name)
+		if err := os.MkdirAll(sourceDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sourcePath := filepath.Join(sourceDir, "SKILL.md")
+		if err := os.WriteFile(sourcePath, []byte("---\nname: "+item.Name+"\ndescription: fixture\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		item.Source = &runtimeskill.SkillSource{Path: sourcePath, Dir: sourceDir, Layer: "repo"}
 		fn := &SkillFunction{
 			functionName: "skill__" + item.Name,
 			sourcePath:   item.Source.Path,
@@ -200,12 +215,15 @@ func newResidentCatalogTurnTestSession(t *testing.T, resident bool, budgetChars 
 	catalog.SetSkillsBinding(binding)
 	residentFlag := resident
 	cfg := &config.SkillsRuntimeConfig{CatalogResident: &residentFlag, CatalogBudgetChars: budgetChars}
+	runtimeSession := runtimechat.NewSession("resident-catalog-test")
+	runtimeSession.SetContext(sessionmeta.WorkspacePath, workspace)
 	return &ChatSession{
 		FunctionCatalog:  catalog,
 		FunctionRegistry: registry,
 		SkillsBinding:    binding,
 		Config:           &config.Config{SkillsRuntime: cfg},
 		Model:            "resident-catalog-test-model",
+		RuntimeSession:   runtimeSession,
 	}
 }
 

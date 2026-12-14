@@ -64,11 +64,9 @@ func TestRetiredSpellingsValidateThroughTheSingleVocabulary(t *testing.T) {
 		"background_task", "task_output", "task_kill", "task_monitor",
 		"task_control", "write_stdin", "task_input",
 		// subagent 家族
-		"spawn_agent", "list_agents", "send_message", "followup_task",
-		"send_input", "wait_agent", "read_agent_events", "close_agent",
+		"spawn_agent", "send_message", "followup_task",
+		"send_input", "wait_agent", "close_agent",
 		"resume_agent", "resolve_agent_approval",
-		// 巡检控制面
-		"ack_lifecycle", "control_descendant",
 		// team 家族
 		"wait_team", "send_team_message", "read_mailbox_digest",
 		"read_task_spec", "read_task_context", "report_task_outcome",
@@ -100,15 +98,13 @@ func TestBrokerCanonicalFamiliesAreRegisteredInTaxonomy(t *testing.T) {
 		"ask_user_question", "plan_enter", "plan_exit", "plan_review",
 		"job_start", "job_output", "job_cancel", "job_monitor", "job_control",
 		"job_input", "job_list", "job_search",
-		"subagent_spawn", "subagent_list", "subagent_send", "subagent_followup",
-		"subagent_input", "subagent_approve", "subagent_wait", "subagent_events",
+		"subagent_spawn", "subagent_send", "subagent_followup",
+		"subagent_input", "subagent_approve", "subagent_answer", "subagent_wait",
 		"subagent_close", "subagent_resume", "subagent_apply_worktree",
-		"subagent_discard_worktree", "subagent_status", "subagent_inspect_task",
-		"subagent_ack_lifecycle", "subagent_control",
+		"subagent_discard_worktree",
 		"team_run_create", "team_run_start", "team_run_status", "team_wait", "team_send", "team_mailbox", "team_task_spec",
 		"team_task_context", "team_task_report", "team_task_block",
 		"schedule_create", "schedule_list", "schedule_update", "schedule_delete",
-		"supervision_snapshot", "supervision_descendants", "read_agent_result",
 		"todos", "artifact_read", "get_goal", "update_goal",
 	}
 

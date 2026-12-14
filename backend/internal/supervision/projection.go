@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 )
 
 // LifecycleProjection is the host-neutral input for a child lifecycle
@@ -48,13 +48,10 @@ type LifecycleProjection struct {
 
 // ProjectLifecycle stores a durable parent/lead notification for an abnormal
 // lifecycle transition. Healthy/running child starts are represented by the
-// descendant provider and intentionally do not create inbox noise. Critical
-// transitions also create a durable wake request, so a busy parent cannot
-// lose the next-turn preflight.
+// descendant provider and intentionally do not create inbox noise.
 // LifecycleCriticalDelivery optionally delivers a critical lifecycle resume
-// directly. Returning delivered=true suppresses the durable wake row; a false
-// result keeps the legacy schedule path as the fallback.
-type LifecycleCriticalDelivery func(ctx context.Context, notification Notification, req WakeRequest) (bool, error)
+// directly. Returning delivered=true suppresses the durable notification retry.
+type LifecycleCriticalDelivery func(ctx context.Context, notification Notification) (bool, error)
 
 func ProjectLifecycle(ctx context.Context, store Store, event LifecycleProjection) (Notification, error) {
 	return ProjectLifecycleWithCriticalDelivery(ctx, store, event, nil)
@@ -113,69 +110,7 @@ func ProjectLifecycleWithCriticalDelivery(ctx context.Context, store Store, even
 	if err != nil {
 		return Notification{}, fmt.Errorf("supervision: persist lifecycle projection: %w", err)
 	}
-	// Only a critical transition that still needs a parent decision may
-	// schedule an auto turn. Idempotent terminal replay preserves an existing
-	// acknowledgement/action in UpsertNotification; scheduling solely from
-	// severity+resolution would otherwise wake the parent again on every
-	// restart even though the durable decision is already complete.
-	if deliver != nil && LifecycleWakeScheduled(notification) && !notificationDelivered(notification) {
-		req := WakeRequest{
-			RootScopeID:           notification.RootScopeID,
-			TargetParentSessionID: notification.TargetParentSessionID,
-			TargetParentTeamID:    notification.TargetParentTeamID,
-			WakeReason:            notification.EventType,
-			NotificationSeq:       notification.EventSeq,
-			TurnID:                strings.TrimSpace(event.TurnID),
-			ParentEpisodeID:       strings.TrimSpace(event.EpisodeID),
-			FinalizationPolicy:    strings.TrimSpace(event.FinalizationPolicy),
-			SettlementID:          strings.TrimSpace(event.SettlementID),
-			SettlementCohortID:    strings.TrimSpace(event.SettlementCohortID),
-			// C2-4 (#15) / B4: the notification identity feeds the notify key.
-			// notification.EventSeq is the store-allocated cursor of this
-			// subject+version+event-type, so an idempotent replay of the same
-			// projection keeps the same key and is delivered only once
-			// (AC-P1-4a), while a genuinely new event for the same subject
-			// advances the seq and wakes again.
-			ObligationID: notification.SubjectID,
-			EventKind:    lifecycleWakeEventKind(notification.SupervisionState),
-			EventSeq:     notification.EventSeq,
-		}
-		if deliver != nil {
-			delivered, deliverErr := deliver(ctx, notification, req)
-			if deliverErr != nil {
-				return notification, deliverErr
-			}
-			if delivered {
-				return notification, nil
-			}
-			// The host retries through the durable notification scan; a delivery
-			// that is not ready yet must not persist a wake row.
-			return notification, nil
-		}
-	}
 	return notification, nil
-}
-
-// notificationDelivered reports whether the current event_seq already has a
-// durable direct-delivery marker. Re-projecting the same lifecycle state must
-// not re-run the resume/nudge path: the marker was written only after a host
-// accepted the delivery, and the periodic critical sweep owns retries for
-// events that never reached an accepting host.
-func notificationDelivered(n Notification) bool {
-	return n.EventSeq > 0 && n.NotifiedSeq >= n.EventSeq
-}
-
-// lifecycleWakeEventKind maps a projected supervision state to the notify-key
-// family (plan C2-4 #15 / B4, doc 6.6). A terminal state dedups by
-// terminal_epoch — its notification seq, which the store only advances on a
-// new event — while everything else stays in the coalescing lifecycle family.
-func lifecycleWakeEventKind(state SupervisionState) string {
-	switch state {
-	case SupervisionTimedOut, SupervisionOrphaned:
-		return WakeEventTerminal
-	default:
-		return WakeEventLifecycle
-	}
 }
 
 // AgentCompletionIdentity binds one child terminal event to the logical parent
@@ -199,6 +134,50 @@ type AgentCompletionIdentity struct {
 	ExecutionRunID        string
 	ExecutionAttempt      int
 	ExecutionFencingToken int64
+}
+
+// AgentTerminalEventID is shared by live projection, replay and read-side
+// verification. A replay may inject payload.seq even if the bus didn't carry
+// one. Keep the historical spelling: it is part of persisted subject versions.
+func AgentTerminalEventID(event runtimeevents.Event) string {
+	traceID := strings.TrimSpace(event.TraceID)
+	if traceID != "" && !event.Timestamp.IsZero() {
+		return "trace:" + traceID + "|at:" + event.Timestamp.UTC().Format(time.RFC3339Nano)
+	}
+	if traceID != "" {
+		return "trace:" + traceID
+	}
+	if !event.Timestamp.IsZero() {
+		return "at:" + event.Timestamp.UTC().Format(time.RFC3339Nano)
+	}
+	return "type:" + strings.TrimSpace(event.Type)
+}
+
+func childRunTerminalStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "failed", "failure", "error", "failed_with_result":
+		return RunStatusFailed
+	case "canceled", "cancelled", "stopped", "interrupted":
+		return RunStatusCanceled
+	case "timed_out", "timeout":
+		return RunStatusTimedOut
+	case "orphaned":
+		return RunStatusOrphaned
+	case "completed", "complete", "succeeded", "success", "idle":
+		return RunStatusCompleted
+	default:
+		return ""
+	}
+}
+
+// AgentCompletionVersion binds a terminal outcome to the event that produced
+// it. The version alone isn't proof of ownership or a result reference.
+func AgentCompletionVersion(status, terminalEventID string) int64 {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if id := strings.TrimSpace(terminalEventID); id != "" {
+		status += "|" + id
+	}
+	return lifecycleVersion(status)
 }
 
 // Aware reports whether the caller supplied a completion identity at all.
@@ -245,17 +224,15 @@ func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store St
 	reason := "child session completed with status " + status
 	eventType := "agent_" + sourceEventType
 	resolution := ResolutionClosed
-	// Classify the child through the one shared completion classifier so this
-	// projection and childRunTerminalStatus can never disagree on what "failed"
-	// or "canceled" means.
-	switch subagentbatch.ClassifyChildCompletion(status) {
-	case subagentbatch.ChildCompletionFailed:
+	// Project the same run outcome that the execution finalizer persists.
+	switch childRunTerminalStatus(status) {
+	case RunStatusFailed:
 		severity = SeverityCritical
 		recommended = string(ActionCancel)
 		reason = "child session failed"
 		eventType = "agent_failed"
 		resolution = ResolutionUnresolved
-	case subagentbatch.ChildCompletionCanceled:
+	case RunStatusCanceled:
 		severity = SeverityWarning
 		reason = "child session interrupted"
 		eventType = "agent_interrupted"
@@ -279,10 +256,7 @@ func ProjectAgentCompletionWithIdentityAndDelivery(ctx context.Context, store St
 	} else {
 		finalizeErr = finalizeChildExecutionRuns(ctx, store, childSessionID, status, time.Now().UTC())
 	}
-	terminalVersion := lifecycleVersion(status)
-	if terminalID := strings.TrimSpace(identity.TerminalEventID); terminalID != "" {
-		terminalVersion = lifecycleVersion(status + "|" + terminalID)
-	}
+	terminalVersion := AgentCompletionVersion(status, identity.TerminalEventID)
 	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, store, LifecycleProjection{
 		RootScopeID:           rootScopeID,
 		TargetParentSessionID: parentSessionID,
@@ -435,20 +409,6 @@ func finalizeChildExecutionRunGeneration(
 // childRunFinalizeLimit bounds the per-child run lookup; a child session
 // normally owns exactly one registration run plus retries.
 const childRunFinalizeLimit = 16
-
-// childRunTerminalStatus maps a terminal child session status onto the
-// execution-run status vocabulary (doc 5.3). The child-status word list lives
-// in one place (ClassifyChildCompletion); this only maps class -> run status.
-func childRunTerminalStatus(childStatus string) string {
-	switch subagentbatch.ClassifyChildCompletion(childStatus) {
-	case subagentbatch.ChildCompletionFailed:
-		return RunStatusFailed
-	case subagentbatch.ChildCompletionCanceled:
-		return RunStatusCanceled
-	default:
-		return RunStatusSucceeded
-	}
-}
 
 func lifecycleVersion(status string) int64 {
 	var version int64 = 1

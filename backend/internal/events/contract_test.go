@@ -184,12 +184,6 @@ func TestExternalEventFamilyConstantsAreRegistered(t *testing.T) {
 		{chat.EventAssistantReasoningDelta, events.ChannelSessionStore},
 		{events.EventAssistantStreamReset, events.ChannelSessionStore},
 		{chat.EventSessionCompactFailed, events.ChannelSessionStore},
-		// 托管 turn 生命周期里程碑（方案 §6.8 / 审计 G3）：A+D，边沿触发。
-		// 与 TestSubagentAuditEventChannelRegistrations 同口径地断言"已知目录"三
-		// 方一致，避免只改注册表忘了 runtimeobserve 目录。
-		{events.EventTurnSuspended, events.ChannelSessionStore | events.ChannelTailOnly},
-		{events.EventTurnResumed, events.ChannelSessionStore | events.ChannelTailOnly},
-		{events.EventTurnResultsUnconsumed, events.ChannelSessionStore | events.ChannelTailOnly},
 	}
 	for _, tc := range cases {
 		if !events.IsRegisteredEventType(tc.eventType) {
@@ -257,7 +251,6 @@ func TestSubagentAuditEventChannelRegistrations(t *testing.T) {
 		{"batch_canceled", events.EventSubagentBatchCanceled, dualChannel},
 		{"batch_timed_out", events.EventSubagentBatchTimedOut, dualChannel},
 		{"batch_orphaned", events.EventSubagentBatchOrphaned, dualChannel},
-		{"suspension_unavailable", events.EventSubagentSuspensionUnavailable, dualChannel},
 		// §6.1-4（行动文档 P0）：任务级 attempt 成对生命周期与 route.resolved 同档 A+D。
 		{"attempt_started", events.EventSubagentAttemptStarted, dualChannel},
 		{"attempt_finished", events.EventSubagentAttemptFinished, dualChannel},

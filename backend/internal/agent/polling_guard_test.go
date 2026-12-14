@@ -62,47 +62,9 @@ func TestPollingBackoffTracker_NotifiesAfterThreshold(t *testing.T) {
 	// Mixed polling tools in one batch still count as a polling streak.
 	mixed := tracker.ObserveToolResults([]toolExecutionResult{
 		{Call: waitAgentCall("call-a", "1000")},
-		{Call: types.ToolCall{ID: "call-b", Name: "subagent_events", Args: map[string]interface{}{"id": "child-1", "after_seq": 3}}},
+		{Call: types.ToolCall{ID: "call-b", Name: "team_mailbox", Args: map[string]interface{}{"id": "team-1"}}},
 	})
 	require.Equal(t, 1, mixed.RepeatCount, "a different polling batch restarts the streak")
-}
-
-// TestPollingBackoffTracker_SupervisionInspectIsNotPolling pins the split
-// between the doom-loop exemption set and the polling soft brake: supervision
-// inspection is exempt from both (its tool description promises so), while the
-// existing wait/read polling brake is untouched.
-func TestPollingBackoffTracker_SupervisionInspectIsNotPolling(t *testing.T) {
-	tracker := NewPollingBackoffTracker(0)
-	inspect := []toolExecutionResult{{Call: types.ToolCall{
-		ID:   "call-1",
-		Name: "supervision_descendants",
-		Args: map[string]interface{}{"mode": "children"},
-	}}}
-	fingerprint, tools := pollingBatchFingerprint([]types.ToolCall{inspect[0].Call})
-	require.Empty(t, fingerprint)
-	require.Empty(t, tools)
-
-	for i := 0; i < PollingBackoffNoticeThreshold+2; i++ {
-		obs := tracker.ObserveToolResults(inspect)
-		require.Empty(t, obs.Fingerprint)
-		require.Zero(t, obs.RepeatCount)
-		require.Empty(t, obs.Advisory)
-		require.False(t, obs.EmitNotice)
-	}
-
-	// The brake itself is unchanged: a subagent_wait streak still crosses the
-	// threshold after the inspection reset.
-	for i := 1; i <= PollingBackoffNoticeThreshold; i++ {
-		obs := tracker.ObserveToolResults(waitAgentResults("600000", "1000"))
-		require.Equal(t, i, obs.RepeatCount)
-	}
-
-	// Mixing inspection with a blocking wait resets like real work.
-	mixed := tracker.ObserveToolResults([]toolExecutionResult{
-		{Call: waitAgentCall("wait-2", "1000")},
-		{Call: types.ToolCall{ID: "call-2", Name: "supervision_snapshot", Args: map[string]interface{}{"mode": "descendants"}}},
-	})
-	require.Zero(t, mixed.RepeatCount)
 }
 
 func TestPollingBackoffTracker_ResetsOnRealWork(t *testing.T) {

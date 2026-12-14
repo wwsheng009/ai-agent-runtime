@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
@@ -22,7 +21,7 @@ func ApplyRuntimeState(result *toolbroker.AgentStatusResult, state chat.RuntimeS
 		return
 	}
 	result.Status = string(state.Status)
-	result.ExecutionStatus = string(subagentbatch.ExecutionStatusFromRuntimeStatus(string(state.Status)))
+	result.ExecutionStatus = string(state.Status)
 	result.PendingApproval = state.PendingApproval
 	if state.PendingApproval {
 		result.PendingApprovalID = strings.TrimSpace(state.PendingApprovalID)

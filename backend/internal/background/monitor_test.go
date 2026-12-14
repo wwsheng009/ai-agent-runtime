@@ -128,6 +128,27 @@ func TestMonitorMaxDurationCancelsJob(t *testing.T) {
 	require.Empty(t, fixture.monitorCheckEvents(), "a kill deadline must not also emit a check")
 }
 
+func TestMonitorCheckPreservesLaterKillDeadline(t *testing.T) {
+	f := newMonitorTestFixture(t, shellDelayCommand(30*time.Second, "watch"), "session-watch")
+	ctx := context.Background()
+	require.NoError(t, waitForJobStatus(ctx, f.manager, f.jobID, StatusRunning, backgroundTestTimeout(10*time.Second)))
+	info, err := f.manager.ScheduleMonitor(f.jobID, MonitorOptions{
+		CheckAfter: 10 * time.Second, MaxDuration: 20 * time.Second,
+	})
+	require.NoError(t, err)
+	// Deliver callbacks synchronously, including a duplicate check.
+	f.manager.fireMonitor(f.jobID, info.MonitorID)
+	f.manager.fireMonitor(f.jobID, info.MonitorID)
+	require.Len(t, f.monitorCheckEvents(), 1)
+	require.Equal(t, 1, f.manager.ActiveMonitorCount())
+	f.manager.fireMonitorMaxDuration(f.jobID, info.MonitorID)
+	job, err := f.manager.GetJob(ctx, f.jobID)
+	require.NoError(t, err)
+	require.Equal(t, StatusCancelled, job.Status)
+	require.Equal(t, CancelSourceMonitorMaxDuration, job.Metadata["cancel_source"])
+	require.Zero(t, f.manager.ActiveMonitorCount())
+}
+
 // The cancellation must be terminal before the kill: once the signal lands the
 // wait path can return immediately and finalize the job from the signal exit
 // code, which used to race the cancellation into "completed with exit -1"
@@ -145,11 +166,11 @@ func TestCancelJobMarksTerminalBeforeProcessKill(t *testing.T) {
 	original := terminateJobProcess
 	defer func() { terminateJobProcess = original }()
 	var statusAtKill JobStatus
-	terminateJobProcess = func(pid int) error {
+	terminateJobProcess = func(pid int, identity string) error {
 		if snapshot, getErr := manager.GetJob(ctx, job.ID); getErr == nil && snapshot != nil {
 			statusAtKill = snapshot.Status
 		}
-		return original(pid)
+		return original(pid, identity)
 	}
 
 	cancelled, err := manager.CancelJob(ctx, job.ID)

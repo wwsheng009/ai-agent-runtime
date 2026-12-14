@@ -2,7 +2,6 @@ package chat
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
@@ -83,8 +82,9 @@ type ParentTurnPhase string
 
 const (
 	ParentTurnPhaseRunning    ParentTurnPhase = "running"
+	ParentTurnPhaseWaiting    ParentTurnPhase = "waiting"
 	ParentTurnPhaseFinalizing ParentTurnPhase = "finalizing"
-	ParentTurnPhaseParked     ParentTurnPhase = "parked"
+	ParentTurnPhaseAttention  ParentTurnPhase = "attention_required"
 	ParentTurnPhaseFinalized  ParentTurnPhase = "finalized"
 	ParentTurnPhaseCanceled   ParentTurnPhase = "canceled"
 )
@@ -104,17 +104,6 @@ type RuntimeState struct {
 	// An automatic resume reuses the parked episode; a user follow-up after the
 	// turn finalized starts a fresh episode.
 	CurrentEpisodeID string `json:"current_episode_id,omitempty"`
-	// SuspendedTurnID 记录本会话处于**挂起态**（§6.12 parked turn）的托管 turn：
-	// 父 turn 派发 durable background obligations 后收尾、账本未终态时，该 turn
-	// 并未结束，只是没有正在执行的 run。此后到达的 steer（用户输入 / subagent_input
-	// / continue）以**同一 turn_id** 起新 episode，而不是新开 turn（C3-7 /
-	// AC-P2-7a）。空串表示没有挂起 turn，普通输入照常新开 turn。
-	//
-	// 该字段是**派生缓存**：每次使用前都会回查 durable batch 控制面上的 §6.12
-	// 记录，记录被清（resume 收尾 / 放弃）后立即失效，因此不会把 turn_id 永久
-	// 粘住（EC-E1 的防线之一）。
-	SuspendedTurnID    string `json:"suspended_turn_id,omitempty"`
-	SuspendedEpisodeID string `json:"suspended_episode_id,omitempty"`
 	// TurnPhase records the durable parent-turn lifecycle independently from
 	// Status. Status answers "does a run exist now"; TurnPhase answers "may this
 	// logical turn still be resumed or is it finalized".
@@ -156,16 +145,11 @@ func (s *RuntimeState) HasPendingInteraction() bool {
 // RuntimeStateSummary is the allocation-free projection used by status polls.
 // Large tool schemas and replay receipts intentionally stay out of this view.
 type RuntimeStateSummary struct {
-	SessionID           string
-	Status              SessionStatus
-	CurrentTurnID       string
-	CurrentEpisodeID    string
-	CurrentCheckpointID string
-	// SuspendedTurnID 是 §6.12 挂起记录在状态里的派生标记：非空表示本会话持有一个
-	// `awaiting_obligations` 的托管 turn（账本未空，只是没有正在执行的 run）。它来自
-	// durable 状态，因此重启后的宿主看到与挂起进程一致的答案（C4-3 / AC-P3-3c）。
-	SuspendedTurnID          string
-	SuspendedEpisodeID       string
+	SessionID                string
+	Status                   SessionStatus
+	CurrentTurnID            string
+	CurrentEpisodeID         string
+	CurrentCheckpointID      string
 	TurnPhase                ParentTurnPhase
 	FinalizedTurnID          string
 	FinalizedEpisodeID       string
@@ -192,19 +176,12 @@ func (s RuntimeStateSummary) statusBusy() bool {
 	}
 }
 
-// AwaitingObligations reports whether the session owns a parked managed turn
-// (design §6.7 state `awaiting_obligations`): the turn has not finished, it is
-// only waiting for its durable obligations, so it has no run of its own.
-func (s RuntimeStateSummary) AwaitingObligations() bool {
-	return strings.TrimSpace(s.SuspendedTurnID) != ""
-}
-
 // Busy reports whether the summary represents a state that cannot accept a new
 // turn. A parked managed turn counts as busy (Q10：托管 turn 期间不允许并发新
 // turn)。重启正是这条断言的现场：挂起 turn 跨进程存活，忽略它的 summary 会把
 // 会话报成空闲（"假空闲"），让第二个 turn 与 resume 抢跑。
 func (s RuntimeStateSummary) Busy() bool {
-	return s.statusBusy() || s.AwaitingObligations()
+	return s.statusBusy()
 }
 
 // AcceptsResume reports whether the session can take a resume episode right
@@ -226,8 +203,6 @@ func (s *RuntimeState) Summary() RuntimeStateSummary {
 		CurrentTurnID:       s.CurrentTurnID,
 		CurrentEpisodeID:    s.CurrentEpisodeID,
 		CurrentCheckpointID: s.CurrentCheckpointID,
-		SuspendedTurnID:     s.SuspendedTurnID,
-		SuspendedEpisodeID:  s.SuspendedEpisodeID,
 		TurnPhase:           s.TurnPhase,
 		FinalizedTurnID:     s.FinalizedTurnID,
 		FinalizedEpisodeID:  s.FinalizedEpisodeID,

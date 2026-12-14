@@ -53,8 +53,8 @@ func TestApprovalPreviewRendersPlanExitPayload(t *testing.T) {
 // preview path (no plan-mode special casing leaks).
 func TestApprovalPreviewKeepsGenericForNonPlanPayload(t *testing.T) {
 	approval := &runtimechat.ApprovalRequest{
-		ToolName: "subagent_ack_lifecycle",
-		ArgsJSON: []byte(`{"notification_id":"ntf_1","decision":"defer","note":"later"}`),
+		ToolName: "third_party_tool",
+		ArgsJSON: []byte(`{"decision":"defer","note":"later"}`),
 	}
 	lines := approvalRequestPreviewLines(approval)
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "args=") {

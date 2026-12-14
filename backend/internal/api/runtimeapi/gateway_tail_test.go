@@ -8,9 +8,14 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	gatewayagent "github.com/wwsheng009/ai-agent-runtime/internal/gateway/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/gateway/wire"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 )
+
+func (h *Handler) testGatewayState(sessionID string) gatewayagent.SessionState {
+	return h.gatewayStateStore().Get(sessionID)
+}
 
 // gatedGatewayController extends the shared fake with the optional P1-b gate
 // surface (TailWanted) exactly like *gatewayagent.Controller exposes it, so the

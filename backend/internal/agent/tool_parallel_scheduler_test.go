@@ -211,13 +211,6 @@ func TestParallelToolBatchPlan_RejectsBrokerTools(t *testing.T) {
 				{ID: "call-2", Name: "read_a", Args: map[string]interface{}{}},
 			},
 		},
-		{
-			name: "read_agent_events_with_read_only_tool",
-			calls: []types.ToolCall{
-				{ID: "call-1", Name: toolbroker.ToolSubagentEvents, Args: map[string]interface{}{}},
-				{ID: "call-2", Name: "read_a", Args: map[string]interface{}{}},
-			},
-		},
 	}
 
 	for _, tc := range cases {

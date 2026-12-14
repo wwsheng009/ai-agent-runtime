@@ -30,7 +30,7 @@ func newGateCoordinator(t *testing.T, store subagentbatch.BatchStore, gate Subag
 		executor:     exec,
 		deadline:     time.Minute,
 		cancels:      make(map[string]context.CancelFunc),
-		owned:        make(map[string]struct{}),
+		owned:        make(map[string]subagentbatch.ExecutionClaim),
 		liveSlotGate: gate,
 	}
 }

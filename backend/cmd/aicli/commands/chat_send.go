@@ -68,15 +68,18 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 		if session.Interaction == nil {
 			return
 		}
-		if turnSucceeded {
+		if turnSucceeded && !session.actorTurnWaitingForMailbox.Load() {
 			// The API/actor turn is complete. Freeze the live elapsed clock into
 			// the persistent "Worked for <duration>" summary.
 			session.Interaction.CompleteWaiting()
 		} else {
-			// Failed and interrupted turns must not publish a success summary.
+			// Failed, interrupted, and mailbox-parked turns must not publish a
+			// success summary. A parked parent is still awaiting required child
+			// results and will be settled by the mailbox continuation.
 			session.Interaction.ClearWaiting()
 		}
 	}()
+	session.actorTurnWaitingForMailbox.Store(false)
 	stopBusyInputCapture := startBusyQueuedInputCapture(session)
 	defer stopBusyInputCapture()
 	ensureChatSystemPromptMessage(session)

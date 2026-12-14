@@ -40,22 +40,15 @@ func (e *runtimeServerCommandTestExecutor) RuntimeServerScheduleCatalog(context.
 	return e.schedule, e.scheduleErr
 }
 
-func TestRemoteSupervisionRequiresControlCaller(t *testing.T) {
-	for _, command := range []string{"/supervision"} {
+func TestRetiredSupervisionCommandsAreNotStructured(t *testing.T) {
+	for _, command := range []string{"/supervision", "/supervision status", "/debug supervision watchdog"} {
 		session := &ChatSession{ChatExecutor: &runtimeServerCommandTestExecutor{serverURL: "http://127.0.0.1:8101"}}
 		result, handled, err := tryExecuteStructuredChatCommand(session, command)
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", command, err)
 		}
-		if !handled {
-			t.Fatalf("%s: command was not claimed by the structured dispatcher", command)
-		}
-		if len(result.Blocks) == 0 {
-			t.Fatalf("%s: missing command result", command)
-		}
-		text := ui.RenderDocumentPlain(result.Blocks[0].Document)
-		if !strings.Contains(text, "当前执行器不支持 runtime-server 控制命令") {
-			t.Fatalf("%s: expected explicit control-caller refusal, got %q", command, text)
+		if handled || len(result.Blocks) != 0 {
+			t.Fatalf("%s: retired supervision command must not be handled by the structured dispatcher", command)
 		}
 	}
 }
@@ -170,9 +163,6 @@ func TestRemoteControlCommandsReadServerAPIs(t *testing.T) {
 		{command: "/memory jobs replay digest-1 --yes --reason recovery", want: `"classification": "replayed"`},
 		{command: "/memory jobs deadline-repair 25", want: `"dry_run": true`},
 		{command: "/memory jobs deadline-repair 25 --apply --yes --reason catchup", want: `"dry_run": true`},
-		{command: "/supervision status", want: `"auto_audit_enabled": false`},
-		{command: "/supervision watchdog", want: "执行看门狗"},
-		{command: "/debug supervision watchdog", want: "执行看门狗"},
 	}
 	for _, tc := range cases {
 		result, handled, err := tryExecuteStructuredChatCommand(session, tc.command)
@@ -197,9 +187,7 @@ func TestRemoteControlCommandsReadServerAPIs(t *testing.T) {
 		requests["/api/runtime/memory/records"] != 4 ||
 		requests["/api/runtime/memory/digests/replay-preview"] != 1 ||
 		requests["/api/runtime/memory/digests/digest-1/replay"] != 1 ||
-		requests["/api/runtime/memory/jobs/deadline-repair"] != 2 ||
-		requests["/api/runtime/supervision/audit"] != 1 ||
-		requests["/api/runtime/supervision/watchdog"] != 2 {
+		requests["/api/runtime/memory/jobs/deadline-repair"] != 2 {
 		t.Fatalf("unexpected server requests: %#v", requests)
 	}
 	if len(memoryRequests) != 3 ||

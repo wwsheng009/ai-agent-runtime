@@ -273,7 +273,7 @@ func TestIterateGoalToolSurfaceDefaultsOff(t *testing.T) {
 
 func TestSpawnSubagentsSchemaCapabilityGating(t *testing.T) {
 	// G7 第三层：未授予的能力位不进 schema（schema 零增量）。
-	defaults := spawnSubagentsToolDefinition(true, "", DefaultCapabilities())
+	defaults := spawnSubagentsToolDefinition("", DefaultCapabilities())
 	items := defaults.Parameters["properties"].(map[string]interface{})["agents"].(map[string]interface{})["items"].(map[string]interface{})["properties"].(map[string]interface{})
 	if _, ok := items["context"]; ok {
 		t.Fatal("context must stay out of the schema while fork_context is not granted")
@@ -286,7 +286,7 @@ func TestSpawnSubagentsSchemaCapabilityGating(t *testing.T) {
 	}
 	// 授予后字段出现。
 	granted := SubagentCapabilities{ForkContext: true, OutputSchema: true, ToolFilter: true, AgentOptions: true, Persona: true}
-	grantedDef := spawnSubagentsToolDefinition(true, "", granted)
+	grantedDef := spawnSubagentsToolDefinition("", granted)
 	items = grantedDef.Parameters["properties"].(map[string]interface{})["agents"].(map[string]interface{})["items"].(map[string]interface{})["properties"].(map[string]interface{})
 	for _, key := range []string{"context", "report_schema", "handoff_in"} {
 		if _, ok := items[key]; !ok {

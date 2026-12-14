@@ -2,15 +2,15 @@ package toolbroker
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-// UnmarshalJSON accepts both the documented snake_case field and the legacy
-// camelCase alias for direct HTTP/API spawn-agent calls. Tool broker calls parse
-// map arguments separately, but both paths share NormalizeOrdinarySpawnAgentArgs.
+// UnmarshalJSON handles the legacy completion alias and preserves the distinction
+// between an omitted workspace and an explicitly empty one on direct API calls.
 func (args *SpawnAgentArgs) UnmarshalJSON(data []byte) error {
 	type spawnAgentArgsJSON SpawnAgentArgs
 	var decoded spawnAgentArgsJSON
@@ -18,12 +18,21 @@ func (args *SpawnAgentArgs) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	alias := struct {
-		CompletionRequirementAlias string `json:"completionRequirement,omitempty"`
+		CompletionRequirementAlias string          `json:"completionRequirement,omitempty"`
+		WorkspacePath              json.RawMessage `json:"workspace_path"`
 	}{}
 	if err := json.Unmarshal(data, &alias); err != nil {
 		return err
 	}
 	result := SpawnAgentArgs(decoded)
+	if alias.WorkspacePath != nil {
+		if string(alias.WorkspacePath) == "null" {
+			return fmt.Errorf("subagent_spawn invalid argument %q: must be a JSON string", "workspace_path")
+		}
+		if err := result.validateExplicitWorkspacePath(); err != nil {
+			return err
+		}
+	}
 	if strings.TrimSpace(result.CompletionRequirement) == "" {
 		result.CompletionRequirement = strings.TrimSpace(alias.CompletionRequirementAlias)
 	}
@@ -31,11 +40,14 @@ func (args *SpawnAgentArgs) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// NormalizeOrdinarySpawnAgentArgs applies the completion contract shared by the
-// broker and direct local/API controllers. complete_task (including historical
+// NormalizeOrdinarySpawnAgentArgs validates the workspace request and applies
+// the ordinary child completion contract. complete_task (including historical
 // aliases and agentdef defaults) is rejected before any ordinary child session
 // is created.
 func NormalizeOrdinarySpawnAgentArgs(args SpawnAgentArgs) (SpawnAgentArgs, error) {
+	if err := args.ValidateWorkspacePath(); err != nil {
+		return args, err
+	}
 	if strings.TrimSpace(args.CompletionRequirement) == "" && strings.TrimSpace(args.AgentType) != "" {
 		requirement, err := resolveSpawnAgentCompletionRequirement(args.AgentType)
 		if err != nil {

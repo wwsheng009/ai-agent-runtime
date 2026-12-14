@@ -386,6 +386,7 @@ func clearSessionFrozenPromptAnchor(meta map[string]interface{}) bool {
 		return false
 	}
 	sessionmeta.Delete(meta, sessionmeta.SystemPromptFrozen)
+	sessionmeta.Delete(meta, sessionmeta.SystemPromptContractVersion)
 	return true
 }
 

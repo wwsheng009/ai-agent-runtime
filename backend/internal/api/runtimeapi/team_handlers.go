@@ -36,6 +36,7 @@ func (h *Handler) SetTeamStore(store team.Store) {
 	attachTeamRunSessionLiveness(store, h.teamRunSessionLiveness())
 	attachTeamRunSessionProvisioner(store, h.teamRunSessionProvisioner())
 	h.configureMailboxWriteThrough(h.getAgentControlMailboxStore())
+	go h.replayTerminalTeamReports(context.Background(), store)
 }
 
 // attachTeamRunSessionLiveness installs the session checker on stores that
@@ -175,6 +176,9 @@ func (h *Handler) SetTeamOrchestrator(orchestrator *team.Orchestrator) {
 		return
 	}
 	applyTeamOrchestratorMailboxWake(orchestrator, h.getAgentControlMailboxStore())
+	if orchestrator != nil {
+		orchestrator.TerminalReporter = h.reportTerminalTeamMailbox
+	}
 	h.teamStoreMu.Lock()
 	h.teamOrchestrator = orchestrator
 	h.teamStoreMu.Unlock()
@@ -265,6 +269,7 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 	orchestrator := h.teamOrchestrator
 	orchestrator.Store = store
 	orchestrator.Claims = claims
+	orchestrator.TerminalReporter = h.reportTerminalTeamMailbox
 	orchestrator.ExpertConcurrencyLimit = teamExpertConcurrencyLimit(h.teamRoutingConfig())
 	if orchestrator.OwnerID == "" {
 		h.teamOrchestratorOwnerOnce.Do(func() {
@@ -317,9 +322,6 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 					lifecycle.closeTerminalTeammatesAsync(event.TeamID)
 				}
 			}
-			// §6.12 team join：terminal 团队事件是 parked turn 的恢复边沿；
-			// 结清判定以 durable 账本为准，wake 走正常投递路径。
-			h.maybeResumeTeamParkedTurn(context.Background(), event)
 		})
 	}
 

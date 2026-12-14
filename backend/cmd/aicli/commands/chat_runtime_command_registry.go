@@ -501,17 +501,6 @@ var runtimeCommandRegistry = map[string]runtimeCommandEntry{
 			"export":  rtSpec("/debug", categoryDiagnostics, runtimeModeQueue, runtimeEffectNextTurn, rtNotice("已排队，回合结束后执行")),
 		},
 	},
-	"/supervision": {
-		Bare: rtBare(rtSpec("/supervision", categoryDiagnostics, runtimeModeInline, runtimeEffectRead)),
-		Variants: map[string]runtimeCommandSpec{
-			"status":  rtSpec("/supervision", categoryDiagnostics, runtimeModeInline, runtimeEffectRead),
-			"ack":     rtSpec("/supervision", categoryDiagnostics, runtimeModePrompt, runtimeEffectLive, rtConfirm(), rtNotice("控制面写立即持久化")),
-			"resolve": rtSpec("/supervision", categoryDiagnostics, runtimeModePrompt, runtimeEffectLive, rtConfirm(), rtNotice("控制面写立即持久化")),
-			"control": rtSpec("/supervision", categoryDiagnostics, runtimeModePrompt, runtimeEffectLive, rtConfirm(), rtNotice("控制面写立即持久化")),
-			"wake":    rtSpec("/supervision", categoryDiagnostics, runtimeModeQueue, runtimeEffectLive, rtNotice("已排队，回合结束后执行")),
-			"deliver": rtSpec("/supervision", categoryDiagnostics, runtimeModeQueue, runtimeEffectLive, rtNotice("已排队，回合结束后执行")),
-		},
-	},
 	"/agents": {
 		// bare /agents 在 unified 交互出口是 A 族列表副屏（可选 agent 查看输出）；
 		// 能力不足/忙/嵌套时按框架契约降级为主屏内联文档（DegradeDoc 为

@@ -18,6 +18,8 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/spf13/pflag"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/aiclipaths"
 	"github.com/wwsheng009/ai-agent-runtime/internal/api/runtimeapi"
 	"github.com/wwsheng009/ai-agent-runtime/internal/approvalexplain"
@@ -1067,6 +1069,8 @@ type runtimeServerApp struct {
 	ledgerStore     io.Closer
 	supervision     *runtimeserver.SupervisionControlPlane
 	subagentBatches io.Closer
+	agentMailbox    io.Closer
+	mailboxRelay    *agentmailbox.RelayRunner
 	// knowledge 是本进程持有的知识层接入句柄（Phase 1 交付 6）。
 	// mode=off 时为 nil；close() 里释放并等待后台首次索引退出。
 	knowledge *knowledge.Activation
@@ -1437,30 +1441,64 @@ func newRuntimeServerApp(ctx context.Context, cfg *config.Config, configPath str
 	// host; until then cancel/close/retry fail durably with a clear result
 	// instead of pretending success.
 	//
-	// P0-4：durable batch store 先建，再作为结果读出口（include_results /
-	// read_agent_result）的数据源接进控制面；建库失败只降级告警（与 usage
+	// P0-4：durable batch store 先建，再作为 subagent_inspect_task 结果读取
+	// 的数据源接进控制面；建库失败只降级告警（与 usage
 	// ledger 同口径：没有跨重启 batch 控制面不等于服务不可用）。
-	subagentBatchCloser, batchStoreErr := handler.EnableDurableSubagentBatches(
-		filepath.Join(filepath.Dir(config.DefaultAuthStorePath()), "data", "subagent-batches"),
-	)
-	if batchStoreErr != nil {
-		logger.Warn("Subagent batch store unavailable; restart recovery is disabled",
-			logger.String("reason", batchStoreErr.Error()))
-	}
-	// EnableDurableSubagentBatches returns the store it installed (as an
-	// io.Closer); recover the read interface for the P0-4 result source.
 	var subagentBatches subagentbatch.BatchStore
-	if store, ok := subagentBatchCloser.(subagentbatch.BatchStore); ok {
+	subagentBatchesDir := filepath.Join(filepath.Dir(config.DefaultAuthStorePath()), "data", "subagent-batches")
+	if mkdirErr := os.MkdirAll(subagentBatchesDir, 0o755); mkdirErr != nil {
+		logger.Warn("Subagent batch store unavailable",
+			logger.String("reason", mkdirErr.Error()))
+	} else if store, storeErr := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
+		Path: filepath.Join(subagentBatchesDir, "batches.db"),
+	}); storeErr != nil {
+		logger.Warn("Subagent batch store unavailable",
+			logger.String("reason", storeErr.Error()))
+	} else {
+		handler.SetSubagentBatchStore(store)
 		subagentBatches = store
+	}
+	var agentMailboxCloser io.Closer
+	var mailboxRelay *agentmailbox.RelayRunner
+	agentMailboxDir := filepath.Join(filepath.Dir(config.DefaultAuthStorePath()), "data", "agent-mailbox")
+	if mkdirErr := os.MkdirAll(agentMailboxDir, 0o755); mkdirErr != nil {
+		logger.Warn("Agent mailbox unavailable", logger.String("reason", mkdirErr.Error()))
+	} else if store, storeErr := agentmailbox.OpenSQLiteStore(filepath.Join(agentMailboxDir, "mailbox.db")); storeErr != nil {
+		logger.Warn("Agent mailbox unavailable", logger.String("reason", storeErr.Error()))
+	} else if outbox, ok := subagentBatches.(subagentbatch.ChildReportOutboxStore); !ok {
+		_ = store.Close()
+		logger.Warn("Agent mailbox relay unavailable", logger.String("reason", "batch store does not implement child report outbox"))
+	} else {
+		handler.SetAgentMailboxStore(store)
+		agentMailboxCloser = store
+		relayOutboxes := []agentmailbox.Outbox{
+			agentmailboxadapter.NewChildReportOutboxBridge(outbox),
+		}
+		if genericOutbox := agentmailbox.NewStoreOutbox(store); genericOutbox != nil {
+			relayOutboxes = append(relayOutboxes, genericOutbox)
+		}
+		mailboxRelay = agentmailbox.NewRelayRunner(&agentmailbox.Relay{
+			Outbox:  agentmailbox.NewCombinedOutbox(relayOutboxes...),
+			Mailbox: store,
+		})
+		mailboxRelay.OnError = func(err error) {
+			logger.Warn("Agent mailbox relay pass failed", logger.Err(err))
+		}
+		if startErr := mailboxRelay.Start(ctx); startErr != nil {
+			logger.Warn("Agent mailbox relay unavailable", logger.Err(startErr))
+			_ = store.Close()
+			agentMailboxCloser = nil
+			mailboxRelay = nil
+		}
 	}
 	supervisionDataDir := filepath.Join(filepath.Dir(config.DefaultAuthStorePath()), "data", "supervision")
 	supervisionPlane, err := runtimeserver.BuildSupervisionControlPlane(
 		supervisionDataDir,
 		cfg.Supervision.WithDefaults(),
 		runtimeserver.SupervisionRuntimeHooks{
-			TeamStore:               bootstrapManager.TeamStore(),
-			SubagentBatchStore:      subagentBatches,
-			CompletionMailboxReader: handler.SupervisionAgentControlMailboxReader(),
+			TeamStore:          bootstrapManager.TeamStore(),
+			SubagentBatchStore: subagentBatches,
+			ResultMailbox:      handler.AgentMailboxStore(),
 		},
 	)
 	if err != nil {
@@ -1589,6 +1627,8 @@ func newRuntimeServerApp(ctx context.Context, cfg *config.Config, configPath str
 		ledgerStore:         ledgerStore,
 		supervision:         supervisionPlane,
 		subagentBatches:     subagentBatches,
+		agentMailbox:        agentMailboxCloser,
+		mailboxRelay:        mailboxRelay,
 		knowledge:           knowledgeActivation,
 		gatewayController:   gatewayController,
 		connectorService:    connectorService,
@@ -1705,11 +1745,21 @@ func (a *runtimeServerApp) close() {
 			logger.Warn("Failed to close usage ledger store", logger.Err(err))
 		}
 	}
-	// 先停恢复循环再关库：宽限期后的第二趟扫描不能跑在已关闭的 store 上。
+	if a.mailboxRelay != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := a.mailboxRelay.Stop(stopCtx); err != nil {
+			logger.Warn("Failed to stop agent mailbox relay", logger.Err(err))
+		}
+		cancel()
+	}
 	if a.handler != nil {
-		// P1.5：先 flush 事件持久化缓冲，再停恢复循环/关库，保证尾部事件落盘。
+		// P1.5：先 flush 事件持久化缓冲，再关库，保证尾部事件落盘。
 		a.handler.CloseRuntimeEventPersistence()
-		a.handler.StopSubagentBatchRecovery()
+	}
+	if a.agentMailbox != nil {
+		if err := a.agentMailbox.Close(); err != nil {
+			logger.Warn("Failed to close agent mailbox store", logger.Err(err))
+		}
 	}
 	if a.subagentBatches != nil {
 		if err := a.subagentBatches.Close(); err != nil {

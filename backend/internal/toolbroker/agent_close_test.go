@@ -124,8 +124,7 @@ func TestAgentBatchCloseReceiptUsesWholeBatchAndPreservesTaskOutcome(t *testing.
 	primary.TaskID = "done"
 	done := &AgentStatusResult{ID: "done"}
 	require.NoError(t, ApplyAgentBatchCloseReceipt(ctx, store, []AgentBatchCloseTarget{*primary}, primary, done))
-	require.Equal(t, "idle", done.Status)
-	require.Equal(t, "succeeded", done.ExecutionStatus)
+	require.Equal(t, "stopped", done.Status)
 	require.Empty(t, done.NextAction)
 }
 

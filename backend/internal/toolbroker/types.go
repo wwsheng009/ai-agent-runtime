@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
@@ -47,7 +48,7 @@ func AgentBatchTaskNotMessageableError(toolName, target, batchID, taskID string)
 		detail = fmt.Sprintf("%s (batch %s task %s)", detail, strings.TrimSpace(batchID), tid)
 	}
 	return fmt.Errorf(
-		"%s target %s: %w; next_action=read|wait — batch workers have no mailbox or input channel, so this instruction was not delivered and no session was created; collect it with subagent_wait / subagent_status / subagent_inspect_task, or use subagent_spawn when you need a child you can steer mid-run",
+		"%s target %s: %w; next_action=wait — batch workers have no mailbox or input channel, so this instruction was not delivered and no session was created; collect its terminal report with subagent_wait, or use subagent_spawn when you need a child you can steer mid-run",
 		strings.TrimSpace(toolName), detail, ErrAgentBatchTaskNotMessageable,
 	)
 }
@@ -78,58 +79,6 @@ func AgentSteerApprovalFirstNextAction(approvalID, reason string) string {
 // of the observation window elapsing (C3-4 constraint ③, AC-P2-7e / AC-P2-4c).
 func AgentWaitSteerInterruptNextAction() string {
 	return "steer_pending: the wait segment ended early because the caller was interrupted or received new input (steer/ESC); handle the pending input now instead of re-waiting — the observed children keep running"
-}
-
-// AgentWaitSuspendNextAction is the design §16.3 `next_action=suspend` verdict:
-// the turn spent its active-wait budget without any obligation making progress,
-// so the host stops granting new observation windows. It tells the model how to
-// leave the active-wait loop without inventing a way around I1: do independent
-// parent work, inspect the children once through the read-only primitives, or
-// finish the turn — a premature finalize is converted into a turn suspension
-// (awaiting_obligations) and a resume episode fires when an obligation reaches
-// a terminal state.
-func AgentWaitSuspendNextAction(consecutive, limit int) string {
-	return fmt.Sprintf(
-		"suspend: %d consecutive active waits observed no obligation progress (agents.maxConsecutiveWaitWithoutProgress=%d). Stop opening active waiting windows on this turn: do independent parent work without waiting, inspect the children once (subagent_status / subagent_events with view=tool_progress / subagent_inspect_task), or finish your turn — I1 converts a premature finalize into a turn suspension (awaiting_obligations) and the same turn resumes on a terminal/decision event. Do not call subagent_wait again with the same ids",
-		consecutive, limit,
-	)
-}
-
-// SuspendAgentWaitResultForBudget stamps the exhausted-wait-budget verdict onto
-// an already-built wait result. The ledger view (obligations / terminal_delta /
-// counts) is preserved. Once the child wait is drained there is nothing to
-// suspend for; the parent remains free to continue its own work.
-func SuspendAgentWaitResultForBudget(result *AgentWaitResult, consecutive, limit int) *AgentWaitResult {
-	if result == nil {
-		return nil
-	}
-	if result.PendingCount == 0 && SummarizeAgentWaitLedger(result.Obligations, nil).PendingCount == 0 &&
-		(result.NextAction == ContinueParentWorkNextAction || isLegacyChildFinalizationAction(result.NextAction)) {
-		result.NextAction = ContinueParentWorkNextAction
-		return result
-	}
-	result.WaitBudgetExhausted = true
-	result.ExecutionContinues = true
-	result = StampAgentWaitBudget(result, consecutive, limit)
-	result.NextAction = AgentWaitSuspendNextAction(consecutive, limit)
-	return result
-}
-
-// StampAgentWaitBudget records the observed active-wait budget on a wait
-// result without changing its verdict. Hosts call it after every observed
-// segment (exhausted or not), so the remaining budget is model-visible before
-// the suspension path kicks in (F7). limit<=0 (budget disarmed or keyless
-// turn) and a nil result are no-ops.
-func StampAgentWaitBudget(result *AgentWaitResult, consecutive, limit int) *AgentWaitResult {
-	if result == nil || limit <= 0 {
-		return result
-	}
-	if consecutive < 0 {
-		consecutive = 0
-	}
-	result.WaitBudgetConsecutive = consecutive
-	result.WaitBudgetLimit = limit
-	return result
 }
 
 // UserQuestionRequest captures a prompt that needs user input.
@@ -218,22 +167,6 @@ type WaitTeamResult struct {
 	// Team high-water mark and may include an independently-read summary event.
 	NextCursor int64 `json:"next_cursor"`
 	LatestSeq  int64 `json:"latest_seq,omitempty"`
-	// Obligations / TerminalCount / TerminalDelta / PendingCount carry the same
-	// wait-ledger view subagent_wait returns (plan §C3-4 统一返回契约 / AC-P2-4g
-	// 共享实现), scoped to the awaited team's tasks: subject_kind "team_task",
-	// obligation id = task id. PendingCount counts the non-terminal task rows —
-	// the rows that forbid the parent turn from finalizing (I1). TerminalDelta
-	// lists the tasks that reached terminal state during this wait segment.
-	Obligations   []AgentWaitObligation `json:"obligations,omitempty"`
-	TerminalCount int                   `json:"terminal_count,omitempty"`
-	TerminalDelta []string              `json:"terminal_delta,omitempty"`
-	PendingCount  int                   `json:"pending_count,omitempty"`
-	// WaitBudgetExhausted mirrors AgentWaitResult.WaitBudgetExhausted for the
-	// team wait (plan §16.3 "team_wait 同口径"): the calling turn spent its
-	// consecutive no-progress active-wait budget, so the broker stops opening
-	// new observation windows and returns next_action=suspend instead. The
-	// task-ledger view is preserved either way.
-	WaitBudgetExhausted bool `json:"wait_budget_exhausted,omitempty"`
 }
 
 // TeamMailboxDispatcher delivers mailbox events to active team sessions.
@@ -517,6 +450,9 @@ type SpawnAgentArgs struct {
 	// subagent_spawn children only support none. Team workers receive complete_task
 	// from TeammateRunner RunMeta after a real task assignment is bound.
 	CompletionRequirement string `json:"completion_requirement,omitempty"`
+	// WorkspacePath requests an absolute directory. The host verifies and
+	// authorizes it. Omission preserves inheritance and worktree behavior.
+	WorkspacePath string `json:"workspace_path,omitempty"`
 	// Isolation is none|worktree. Empty normalizes to none. worktree fails closed
 	// (no silent main-tree fallback) when git worktree creation is unavailable.
 	Isolation string `json:"isolation,omitempty"`
@@ -617,8 +553,7 @@ type AgentStatusResult struct {
 	// ParentAgentID 是父代理的控制面身份（根代理为 "root:<root_session_id>"）。
 	// 与 ParentSessionID 分开：后者只标识执行容器。
 	ParentAgentID string `json:"parent_agent_id,omitempty"`
-	// WorkspacePath 是该子代理绑定的工作目录（继承自父代理，isolation=worktree
-	// 时为 worktree 路径）。子代理因此能从自己的会话状态直接读回工作目录。
+	// WorkspacePath 是子代理实际绑定的工作目录（继承、宿主确认的显式目录或 worktree）。
 	WorkspacePath            string   `json:"workspace_path,omitempty"`
 	Path                     string   `json:"path,omitempty"`
 	Depth                    int      `json:"depth,omitempty"`
@@ -654,6 +589,9 @@ type AgentStatusResult struct {
 	EffectiveReasoningEffort string   `json:"effective_reasoning_effort,omitempty"`
 	RequestedPermissionMode  string   `json:"requested_permission_mode,omitempty"`
 	EffectivePermissionMode  string   `json:"effective_permission_mode,omitempty"`
+	EffectiveSandbox         string   `json:"effective_sandbox,omitempty"`
+	ExternalDirectoryPolicy  string   `json:"external_directory_policy,omitempty"`
+	AgentDefinitionSource    string   `json:"agent_definition_source,omitempty"`
 	Status                   string   `json:"status"`
 	// ExecutionStatus is the normalized lifecycle status derived from Status via
 	// the shared execution vocabulary. Empty means the producer had no canonical
@@ -719,23 +657,19 @@ type AgentStatusResult struct {
 
 // AgentWaitResult reports the outcome of child-status or mailbox-event wait.
 type AgentWaitResult struct {
-	// materializedCohort is host evidence, not wire data. Only the terminal
-	// materializer may attest that every result in this canonical cohort was
-	// loaded. JSON flags, status reads and synthesis rollups cannot forge it.
-	materializedCohort []string
-	receipt            *AgentWaitReceipt
-	Agent              *AgentStatusResult  `json:"agent,omitempty"`
-	Agents             []AgentStatusResult `json:"agents,omitempty"`
-	// JobResults carries required background-job results in their own vocabulary,
-	// never disguised as agent sessions. Full bodies participate in the receipt.
-	JobResults       []AgentWaitJobResult `json:"job_results,omitempty"`
-	Event            *AgentEventItem      `json:"event,omitempty"`
-	Events           []AgentEventItem     `json:"events,omitempty"`
-	MatchedID        string               `json:"matched_id,omitempty"`
-	MatchedSessionID string               `json:"matched_session_id,omitempty"`
-	LatestSeq        int64                `json:"latest_seq,omitempty"`
-	TimedOut         bool                 `json:"timed_out,omitempty"`
-	WaitTimeoutMs    int                  `json:"wait_timeout_ms,omitempty"`
+	Agent  *AgentStatusResult  `json:"agent,omitempty"`
+	Agents []AgentStatusResult `json:"agents,omitempty"`
+	Event  *AgentEventItem     `json:"event,omitempty"`
+	Events []AgentEventItem    `json:"events,omitempty"`
+	// Mailbox is the only model-facing child-report channel. When set, the
+	// parent consumes immutable mailbox messages instead of child execution
+	// status rows; internal lease/attempt/epoch fields never appear here.
+	Mailbox          *agentcoord.WaitResult `json:"mailbox,omitempty"`
+	MatchedID        string                 `json:"matched_id,omitempty"`
+	MatchedSessionID string                 `json:"matched_session_id,omitempty"`
+	LatestSeq        int64                  `json:"latest_seq,omitempty"`
+	TimedOut         bool                   `json:"timed_out,omitempty"`
+	WaitTimeoutMs    int                    `json:"wait_timeout_ms,omitempty"`
 	// WaitTimeoutRequestedMs / WaitTimeoutClamped echo how the requested
 	// observation window was normalized against agents.minWaitTimeoutMs /
 	// agents.maxWaitTimeoutMs so a clamped wait is never silent.
@@ -756,58 +690,6 @@ type AgentWaitResult struct {
 	// Peek reports that this result came from a non-blocking snapshot and no
 	// observation window was opened.
 	Peek bool `json:"peek,omitempty"`
-	// Obligations is the wait-time view of the current turn's obligation ledger
-	// (plan §C3-4 统一返回契约). It is read back from the durable §6.12
-	// parked-turn record plus the batch control plane, so a parent sees exactly
-	// the obligations that gate its turn instead of a caller-supplied summary.
-	// TerminalCount counts the rows that are already terminal; TerminalDelta
-	// lists the obligation ids that reached terminal during this wait segment.
-	// PendingCount counts unavailable/live result rows (sessions or required
-	// jobs). A terminal ledger can still have pending result materialization.
-	// The ledger's pending executions are the non-terminal Obligations.
-	Obligations   []AgentWaitObligation `json:"obligations,omitempty"`
-	TerminalCount int                   `json:"terminal_count,omitempty"`
-	TerminalDelta []string              `json:"terminal_delta,omitempty"`
-	// WaitBudgetExhausted reports that the active-wait budget for this turn was
-	// spent (agents.maxConsecutiveWaitWithoutProgress consecutive waits without
-	// any terminal_delta) and the host refused to open another observation
-	// window. next_action carries the suspend verdict; the ledger rows still
-	// gate the turn (I1), so this is not a failure and not an end-of-turn.
-	WaitBudgetExhausted bool `json:"wait_budget_exhausted,omitempty"`
-	// WaitBudgetConsecutive / WaitBudgetLimit expose the observed active-wait
-	// budget (consecutive no-progress segments vs. the configured limit) so a
-	// parent can see how much waiting remains instead of discovering the
-	// suspension verdict only when it is already exhausted (F7).
-	WaitBudgetConsecutive int `json:"wait_budget_consecutive,omitempty"`
-	WaitBudgetLimit       int `json:"wait_budget_limit,omitempty"`
-	// Synthesis delivers compact child results for the parent's next steps,
-	// including review, integration, verification, or further delegation.
-	Synthesis *SynthesisPacket `json:"synthesis,omitempty"`
-	// ChildrenSettled reports that the returned children and required obligation
-	// rows are terminal. It is not evidence that the parent's task is complete.
-	ChildrenSettled bool `json:"children_settled,omitempty"`
-	// Deprecated: retained for decoding older hosts only. Child completion must
-	// never force parent finalization; AttachSynthesisPacket always clears it.
-	FinalizationRequired bool `json:"finalization_required,omitempty"`
-}
-
-// AgentWaitObligation is one row of the wait-time obligation ledger view
-// (plan §C3-4 统一返回契约 obligations[]). Today every obligation is a
-// dispatched batch, so SubjectKind is "batch" and the obligation id is the
-// batch id; the row is shaped so agent_run / team_task subjects can be added
-// later without changing the wait contract.
-type AgentWaitObligation struct {
-	ObligationID string `json:"obligation_id"`
-	SubjectKind  string `json:"subject_kind,omitempty"`
-	SubjectID    string `json:"subject_id,omitempty"`
-	State        string `json:"state,omitempty"`
-	// Terminal reports whether this obligation can no longer transition. A row
-	// that is not terminal is exactly what forbids the parent turn from
-	// finalizing (I1).
-	Terminal bool `json:"terminal,omitempty"`
-	// DeadlineAt is the obligation's declared deadline (the batch deadline,
-	// falling back to the parked turn's decision window) in RFC3339.
-	DeadlineAt string `json:"deadline_at,omitempty"`
 }
 
 // MarshalJSON keeps the legacy matched-agent view without serializing the same
@@ -890,111 +772,6 @@ func ApplyAgentWaitTimeout(result *AgentWaitResult, requestedMs, effectiveMs int
 	return result
 }
 
-// ApplyAgentWaitLedger attaches the current turn's obligation ledger view to a
-// wait result and derives next_action from it (plan §C3-4 统一返回契约,
-// AC-P2-4d/AC-P2-4e). baselineTerminal holds the obligation ids that were
-// already terminal before this wait segment started, so terminal_delta reports
-// exactly what finished during the wait.
-//
-// The ledger is decisive in one direction only: when no row is pending, there
-// is nothing left to wait for, so the parent can continue its own work.
-// When rows are pending the parent must not finalize (I1),
-// so an existing guidance string is preserved and only an empty one is filled
-// with the conservative continue_wait/inspect hint. Call this after
-// FinalizeAgentWaitResult so the ledger rule is the last word on next_action.
-func ApplyAgentWaitLedger(result *AgentWaitResult, obligations []AgentWaitObligation, baselineTerminal []string) *AgentWaitResult {
-	if result == nil || len(obligations) == 0 {
-		return result
-	}
-	view := SummarizeAgentWaitLedger(obligations, baselineTerminal)
-	result.Obligations = view.Obligations
-	// Counts are derived from the rows, so re-applying the ledger to the same
-	// result stays idempotent instead of double-counting.
-	result.TerminalCount = view.TerminalCount
-	if len(view.TerminalDelta) > 0 {
-		result.TerminalDelta = view.TerminalDelta
-	}
-	if result.Peek && view.PendingCount > 0 && result.ReadyCount == 0 {
-		action := strings.TrimSpace(result.NextAction)
-		if action == "" || strings.HasPrefix(action, "peek_no_changes") || strings.HasPrefix(action, "peek_pending") {
-			result.ExecutionContinues = true
-			result.NextAction = "peek_pending: the current-turn obligation ledger still has pending rows. This non-blocking snapshot did not open a wait window; do useful parent work or inspect subagent_status / subagent_events, then call subagent_wait without peek when you intend to block"
-		}
-	}
-	switch {
-	case view.PendingCount == 0:
-		result.NextAction = ContinueParentWorkNextAction
-	case strings.TrimSpace(result.NextAction) == "":
-		if result.TimedOut {
-			result.NextAction = "continue_wait"
-		} else {
-			result.NextAction = "inspect"
-		}
-	}
-	return AttachSynthesisPacket(result)
-}
-
-// AgentWaitLedgerView is the shared obligation-ledger computation behind both
-// subagent_wait (ApplyAgentWaitLedger) and team_wait (ApplyWaitTeamLedger), so the
-// two wait paths cannot drift in how rows, counts and the terminal delta are
-// derived (plan §C3-4 统一返回契约 / AC-P2-4g 共享实现).
-type AgentWaitLedgerView struct {
-	Obligations   []AgentWaitObligation
-	TerminalCount int
-	PendingCount  int
-	TerminalDelta []string
-}
-
-// SummarizeAgentWaitLedger derives the ledger view from the rows and the
-// pre-segment terminal baseline. A non-terminal row is exactly what forbids the
-// parent turn from finalizing (I1); TerminalDelta reports only the rows that
-// reached terminal state after the baseline.
-func SummarizeAgentWaitLedger(obligations []AgentWaitObligation, baselineTerminal []string) AgentWaitLedgerView {
-	view := AgentWaitLedgerView{Obligations: obligations}
-	baseline := make(map[string]struct{}, len(baselineTerminal))
-	for _, id := range baselineTerminal {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			baseline[trimmed] = struct{}{}
-		}
-	}
-	for _, row := range obligations {
-		if !row.Terminal {
-			view.PendingCount++
-			continue
-		}
-		view.TerminalCount++
-		if _, seen := baseline[strings.TrimSpace(row.ObligationID)]; !seen {
-			view.TerminalDelta = append(view.TerminalDelta, row.ObligationID)
-		}
-	}
-	return view
-}
-
-// ApplyWaitTeamLedger attaches the team-task obligation ledger to a team_wait
-// result using the same row computation as subagent_wait (AC-P2-4g 共享实现). Rows
-// are the awaited team's tasks with subject_kind "team_task".
-//
-// Release the wait only when the team itself is terminal and no task row is
-// pending. This does not finish the parent's task. Preserve more specific
-// guidance such as "team is terminal but summary is not ready".
-func ApplyWaitTeamLedger(result *WaitTeamResult, obligations []AgentWaitObligation, baselineTerminal []string) *WaitTeamResult {
-	if result == nil || len(obligations) == 0 {
-		return result
-	}
-	view := SummarizeAgentWaitLedger(obligations, baselineTerminal)
-	result.Obligations = view.Obligations
-	result.TerminalCount = view.TerminalCount
-	result.PendingCount = view.PendingCount
-	if len(view.TerminalDelta) > 0 {
-		result.TerminalDelta = view.TerminalDelta
-	}
-	if result.Terminal && view.PendingCount == 0 &&
-		(strings.TrimSpace(result.NextAction) == "" || isLegacyChildFinalizationAction(result.NextAction)) {
-		result.NextAction = ContinueParentWorkNextAction
-	}
-	return result
-}
-
 // ApplyWaitTeamTimeout records the normalized observation window on a team_wait
 // result. team_wait shares the agents.minWaitTimeoutMs / agents.maxWaitTimeoutMs
 // policy with subagent_wait, so a team wait must echo the same request/effective/
@@ -1010,34 +787,6 @@ func ApplyWaitTeamTimeout(result *WaitTeamResult, requestedMs, effectiveMs int, 
 		result.WaitTimeoutMs = effectiveMs
 	}
 	result.WaitTimeoutClamped = clamped
-	return result
-}
-
-// WaitTeamSuspendNextAction is the team-scoped §16.3 verdict text: the same
-// budget judgement as subagent_wait, with the team-side inspection primitives
-// spelled out instead of the subagent ones.
-func WaitTeamSuspendNextAction(consecutive, limit int) string {
-	return fmt.Sprintf(
-		"suspend: %d consecutive active waits observed no team-task progress (agents.maxConsecutiveWaitWithoutProgress=%d). Stop opening active waiting windows on this turn: do independent parent work without waiting, inspect the team once (team_mailbox / job_output / subagent_status), or finish your turn — I1 converts a premature finalize into a turn suspension (awaiting_obligations) and the same turn resumes on a terminal/decision event. Do not call team_wait again with the same team_id",
-		consecutive, limit,
-	)
-}
-
-// SuspendWaitTeamResultForBudget stamps the exhausted-wait-budget verdict onto
-// an already-built team_wait result, preserving the task-ledger view. A drained
-// child wait has nothing to suspend for, regardless of remaining parent work.
-func SuspendWaitTeamResultForBudget(result *WaitTeamResult, consecutive, limit int) *WaitTeamResult {
-	if result == nil {
-		return nil
-	}
-	if result.PendingCount == 0 && SummarizeAgentWaitLedger(result.Obligations, nil).PendingCount == 0 &&
-		(result.NextAction == ContinueParentWorkNextAction || isLegacyChildFinalizationAction(result.NextAction)) {
-		result.NextAction = ContinueParentWorkNextAction
-		return result
-	}
-	result.WaitBudgetExhausted = true
-	result.ExecutionContinues = true
-	result.NextAction = WaitTeamSuspendNextAction(consecutive, limit)
 	return result
 }
 
@@ -1061,7 +810,18 @@ func FinalizeAgentWaitResult(result *AgentWaitResult, startedAt time.Time) *Agen
 		result.NextAction = AgentWaitSteerInterruptNextAction()
 		return result
 	}
-	if result.Event != nil || len(result.Events) > 0 {
+	if result.Mailbox != nil && (len(result.Mailbox.Messages) > 0 || len(result.Mailbox.Attention) > 0) {
+		if result.Mailbox.Satisfied {
+			result.NextAction = "consume_mailbox_messages: use the returned child reports and continue the parent task"
+		} else if len(result.Mailbox.Attention) > 0 {
+			result.NextAction = "attention_requires_user_decision: ask the user to resolve the child approval or input request, then continue; do not re-wait for the same message"
+		} else {
+			result.NextAction = "consume_mailbox_messages: use the returned child reports and continue the parent task"
+		}
+	} else if result.Mailbox != nil && len(result.Mailbox.Progress) > 0 {
+		result.ExecutionContinues = true
+		result.NextAction = "consume_mailbox_progress: children are still running; use the progress reports, continue independent work, and do not treat progress as a terminal result"
+	} else if result.Event != nil || len(result.Events) > 0 {
 		result.NextAction = "consume_mailbox_events"
 	} else if agentWaitHasPendingApproval(result) {
 		result.NextAction = agentWaitPendingApprovalNextAction(result)
@@ -1070,23 +830,23 @@ func FinalizeAgentWaitResult(result *AgentWaitResult, startedAt time.Time) *Agen
 		// 把不存在的目标计成 ready 并回 "consume_ready_outputs"——既没有可消费输出，
 		// 也没有可寻址目标。这里给出诚实且可执行的指引：回执的 tasks[] 里取 task_id
 		// 再等（G4 解析侧已支持 task_id → child session）。
-		result.NextAction = "target_not_found: the requested id does not exist as an agent session. If it is a dispatch batch id, take a task_id from the receipt tasks[] and wait on that (or read the child session directly); do not re-wait on the same id"
+		result.NextAction = "target_not_found: the requested id does not exist in the parent mailbox. If it is a dispatch batch id, take a task_id from the receipt tasks[] and wait for that mailbox report; do not re-wait on the same id"
 	} else if result.TimedOut && result.PendingCount > 0 {
 		result.ExecutionContinues = true
-		result.NextAction = "continue_independent_work_before_waiting_again: wait timeout only ended this observation; pending child execution continues. Do not immediately re-call subagent_wait with the same ids/timeout while independent parent work remains; consume any ready outputs first, then wait only for still-pending children. Cheap non-blocking evidence before the next window: subagent_events(view=tool_progress, after_seq=<last seen>) or subagent_status"
+		result.NextAction = "continue_independent_work_before_waiting_again: wait timeout only ended this observation; pending child execution continues. Do not immediately re-call subagent_wait with the same timeout while independent parent work remains; consume any ready outputs first, then wait only for still-pending reports. Cheap non-blocking evidence before the next window: subagent_wait(peek=true)"
 	} else if result.ReadyCount > 0 && result.PendingCount > 0 {
 		result.NextAction = "consume_ready_outputs_and_continue_independent_work: use ready child outputs now; keep other independent work moving instead of blocking only on pending agents"
 	} else if result.ReadyCount > 0 {
 		result.NextAction = "consume_ready_outputs: use the returned ready outputs and do not re-wait for already-ready agents"
 	} else if result.Peek && result.PendingCount > 0 {
 		result.ExecutionContinues = true
-		result.NextAction = "peek_pending: this was a non-blocking snapshot and child execution continues. Do useful parent work or inspect subagent_status / subagent_events; when you intend to block for completion, call subagent_wait without peek"
+		result.NextAction = "peek_pending: this was a non-blocking snapshot and child execution continues. Do useful parent work or call subagent_wait(peek=true); when you intend to block for completion, call subagent_wait without peek"
 	} else if result.Peek {
-		result.NextAction = "peek_no_changes: no new child status or mailbox event was ready; this snapshot did not open a wait window"
+		result.NextAction = "peek_no_changes: no new parent-mailbox report was ready; this snapshot did not open a wait window"
 	} else if result.TimedOut {
-		result.NextAction = "continue_independent_work_before_waiting_again: wait timeout only ended this observation; do other work or inspect child status before waiting again. Cheap non-blocking evidence: subagent_events(view=tool_progress) or subagent_status"
+		result.NextAction = "continue_independent_work_before_waiting_again: wait timeout only ended this observation; do other work before waiting again. Cheap non-blocking evidence: subagent_wait(peek=true)"
 	}
-	return AttachSynthesisPacket(result)
+	return result
 }
 
 func agentWaitHasPendingApproval(result *AgentWaitResult) bool {
@@ -1484,6 +1244,10 @@ type AgentSessionController interface {
 	FollowupTask(ctx context.Context, fromSessionID string, args AgentMessageArgs) (*AgentMessageResult, error)
 	SendInput(ctx context.Context, args SendAgentInputArgs) (*AgentStatusResult, error)
 	ResolveApproval(ctx context.Context, args ResolveAgentApprovalArgs) (*AgentApprovalResult, error)
+	// AnswerQuestion resolves one pending child question and resumes the child
+	// run. It is the mailbox-v2 answer path for an attention message with
+	// error_class=input_required.
+	AnswerQuestion(ctx context.Context, target, questionID, answer string) error
 	Wait(ctx context.Context, args WaitAgentArgs) (*AgentWaitResult, error)
 	ReadEvents(ctx context.Context, args ReadAgentEventsArgs) (*AgentEventsResult, error)
 	Close(ctx context.Context, sessionID string) (*AgentStatusResult, error)

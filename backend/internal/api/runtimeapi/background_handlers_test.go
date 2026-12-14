@@ -72,6 +72,10 @@ func TestBackgroundJobControlEndpoints(t *testing.T) {
 
 	manager := handler.getBackgroundManager(config)
 	require.NotNil(t, manager)
+	// t.TempDir cleanup runs before any implicit handler teardown. Close the
+	// manager first so its worker has released the per-job log handle and the
+	// directory can be removed on Windows.
+	t.Cleanup(func() { _ = manager.Close() })
 
 	router := mux.NewRouter()
 	handler.RegisterRoutes(router)

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	cacheanalytics "github.com/wwsheng009/ai-agent-runtime/internal/cacheanalytics"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
@@ -1773,6 +1774,11 @@ func HandleChatWebAPISessionsDelete(w http.ResponseWriter, r *http.Request) {
 			"reason": "delete failed: " + err.Error(),
 		})
 		return
+	}
+	if host := session.LocalRuntimeHost; host != nil {
+		if store, ok := host.AgentMailbox.(agentmailbox.MaintenanceStore); ok && store != nil {
+			_ = store.PurgeSession(context.Background(), targetID)
+		}
 	}
 
 	writeWebAPIJSON(w, http.StatusOK, map[string]string{

@@ -196,7 +196,7 @@ func (h *Handler) triggerPlanRevisionRound(ctx context.Context, sessionID string
 	if !ok || actor == nil {
 		return false, "session is not attached to the live runtime; review notes will be delivered on the next turn"
 	}
-	if err := actor.SubmitPromptAsync(ctx, agent.PlanRevisionPrompt(), h.apiSessionRunMeta(ctx, sessionID)); err != nil {
+	if err := actor.SubmitPromptAsync(ctx, agent.PlanRevisionPrompt(), nil); err != nil {
 		return false, err.Error()
 	}
 	return true, ""

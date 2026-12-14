@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
@@ -869,6 +870,8 @@ func TestSessionAgentController_ReadEventsUsesEventStoreWakeup(t *testing.T) {
 func TestSessionAgentController_WaitWithoutTargetUsesParentMailbox(t *testing.T) {
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	mailbox := agentmailbox.NewMemoryStore()
+	handler.SetAgentMailboxStore(mailbox)
 	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
 	defer sessionManager.Stop()
 	defer handler.getSessionHub().StopAll()
@@ -896,11 +899,14 @@ func TestSessionAgentController_WaitWithoutTargetUsesParentMailbox(t *testing.T)
 	}()
 
 	time.Sleep(100 * time.Millisecond)
-	err = controller.deliverAgentMailboxEvent(ctx, rootSession.ID, team.MailMessage{
-		FromAgent: "child-1",
-		ToAgent:   "parent",
-		Kind:      "agent_message",
-		Body:      "api parent mailbox hello",
+	_, _, err = mailbox.Append(ctx, agentmailbox.Message{
+		MessageID:       "msg-api-parent-mailbox",
+		ParentSessionID: rootSession.ID,
+		TaskID:          "task-api-parent-mailbox",
+		ChildID:         "child-1",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusCompleted,
+		Summary:         "api parent mailbox hello",
 	})
 	require.NoError(t, err)
 
@@ -909,17 +915,58 @@ func TestSessionAgentController_WaitWithoutTargetUsesParentMailbox(t *testing.T)
 		t.Fatalf("wait failed: %v", waitErr)
 	case result := <-resultCh:
 		require.NotNil(t, result)
-		require.NotNil(t, result.Event)
-		assert.Equal(t, chat.EventMailboxReceived, result.Event.Type)
+		require.NotNil(t, result.Mailbox)
+		require.Len(t, result.Mailbox.Messages, 1)
 		assert.Equal(t, int64(1), result.LatestSeq)
-		assert.Equal(t, int64(1), result.Event.Seq)
-		assert.Equal(t, int64(1), result.Event.Payload["mailbox_seq"])
-		assert.Equal(t, "api parent mailbox hello", result.Event.Payload["body"])
-		assert.Equal(t, "consume_mailbox_events", result.NextAction)
+		assert.Equal(t, int64(1), result.Mailbox.Messages[0].Seq)
+		assert.Equal(t, "api parent mailbox hello", result.Mailbox.Messages[0].Summary)
+		assert.Contains(t, result.NextAction, "consume_mailbox_messages")
 		assert.Positive(t, result.WaitedMs)
 	case <-time.After(450 * time.Millisecond):
 		t.Fatal("subagent_wait did not wake from parent mailbox event")
 	}
+}
+
+func TestSessionAgentController_ApprovalEdgeAppendsAttentionMailbox(t *testing.T) {
+	ctx := context.Background()
+	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	mailbox := agentmailbox.NewMemoryStore()
+	handler.SetAgentMailboxStore(mailbox)
+	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
+	defer sessionManager.Stop()
+	handler.SetSessionManager(sessionManager)
+
+	child := chat.NewSession("api-approval-user")
+	child.ID = "api-approval-child"
+	child.SetContext(toolbroker.AgentSessionContextParentSessionID, "api-approval-parent")
+	require.NoError(t, sessionManager.GetStorage().Save(ctx, child))
+
+	controller := &sessionAgentController{handler: handler}
+	controller.projectAgentApproval(ctx, "api-approval-parent", child.ID, "/root/api-approval-child", chat.EventApprovalRequested, map[string]interface{}{
+		"request_id": "api-approval-request",
+		"tool_name":  "write_file",
+		"reason":     "test approval",
+	})
+
+	messages, err := mailbox.ReadAfter(ctx, "api-approval-parent", agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.Equal(t, agentmailbox.KindAttention, messages[0].Kind)
+	assert.Equal(t, agentmailbox.StatusNeedsAttention, messages[0].Status)
+	assert.Equal(t, child.ID, messages[0].TaskID)
+	assert.Equal(t, "approval_required", messages[0].ErrorClass)
+
+	controller.resolveAgentApproval(ctx, "api-approval-parent", child.ID, "/root/api-approval-child", chat.EventApprovalResolved, map[string]interface{}{
+		"request_id": "api-approval-request",
+		"allowed":    true,
+	})
+	resolution, err := mailbox.ReadAfter(ctx, "api-approval-parent", agentmailbox.ConsumerParent, messages[0].Seq, 10)
+	require.NoError(t, err)
+	require.Len(t, resolution, 1)
+	assert.Equal(t, agentmailbox.KindProgress, resolution[0].Kind)
+	assert.Equal(t, agentmailbox.StatusRunning, resolution[0].Status)
+	assert.Equal(t, child.ID, resolution[0].TaskID)
+	assert.Contains(t, resolution[0].Summary, "resolved")
 }
 
 func TestSessionAgentController_ReadEventsWithoutTargetUsesParentMailbox(t *testing.T) {
@@ -1034,6 +1081,7 @@ func TestSessionAgentController_ReadEventsWithoutTargetMergesAgentControlMailbox
 func TestSessionAgentController_MirrorsChildCompletionToParentEvents(t *testing.T) {
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	handler.SetAgentMailboxStore(agentmailbox.NewMemoryStore())
 	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
 	defer sessionManager.Stop()
 	defer handler.getSessionHub().StopAll()
@@ -1129,37 +1177,21 @@ func TestSessionAgentController_MirrorsChildCompletionToParentEvents(t *testing.
 	assert.Equal(t, float64(5), stopHook["steps"])
 	assert.Equal(t, float64(1200), stopHook["usage_total_tokens"])
 
+	mailboxMessages, err := handler.AgentMailboxStore().ReadAfter(ctx, rootSession.ID, agentmailbox.ConsumerParent, 0, 20)
+	require.NoError(t, err)
+	require.Len(t, mailboxMessages, 1)
+	report := mailboxMessages[0]
+	require.Equal(t, agentmailbox.KindTerminal, report.Kind)
+	require.Equal(t, agentmailbox.StatusCompleted, report.Status)
+	require.Equal(t, "api-completion-child", report.TaskID)
+	require.Equal(t, "api-completion-child", report.ChildID)
+
 	store := handler.getSessionEventStore()
 	require.NotNil(t, store)
 	events, err := store.ListEvents(ctx, rootSession.ID, 0, 20)
 	require.NoError(t, err)
-	require.Len(t, events, 2)
-	mailboxEvent := events[0]
-	assert.Equal(t, chat.EventMailboxReceived, mailboxEvent.Type)
-	assert.Equal(t, rootSession.ID, mailboxEvent.SessionID)
-	assert.Equal(t, "subagent.completed", mailboxEvent.Payload["kind"])
-	assert.Equal(t, "api-completion-child", mailboxEvent.Payload["from_agent"])
-	assert.Equal(t, "parent", mailboxEvent.Payload["to_agent"])
-	metadata, ok := mailboxEvent.Payload["metadata"].(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "api-completion-child", metadata["session_id"])
-	assert.Equal(t, "/root/api-completion-child", metadata["path"])
-	assert.Equal(t, "worker", metadata["agent_type"])
-	assert.Equal(t, int64(55), metadata["event_seq"])
-	assert.Equal(t, agentcontrol.MessageTypeSubagentCompleted, metadata["message_type"])
-	assert.Equal(t, agentcontrol.ActionAgentCompleted, metadata["control_action"])
-	assert.Equal(t, agentcontrol.WorkflowSpawnAgent, metadata["workflow"])
-	assert.Equal(t, agentcontrol.DeliverySessionMailbox, metadata["mailbox_delivery"])
-	assert.Equal(t, agentcontrol.MailboxKindSubagentCompleted, metadata["mailbox_kind"])
-	assert.Equal(t, "hard", metadata["difficulty"])
-	assert.Equal(t, "explicit", metadata["difficulty_source"])
-	assert.Equal(t, "completion audit", metadata["difficulty_rationale"])
-	assert.Equal(t, "codex", metadata["route_provider"])
-	assert.Equal(t, "gpt-5.4", metadata["route_model"])
-	assert.Equal(t, "high", metadata["route_reasoning_effort"])
-	assert.Equal(t, "explicit_override", metadata["route_source"])
-	assert.Equal(t, 1200, metadata["usage_total_tokens"])
-	event := events[1]
+	require.Len(t, events, 1)
+	event := events[0]
 	assert.Equal(t, "subagent.completed", event.Type)
 	assert.Equal(t, rootSession.ID, event.SessionID)
 	assert.Equal(t, "api-completion-child", event.Payload["session_id"])
@@ -1193,37 +1225,6 @@ func waitAPIHookPayload(t *testing.T, payloads <-chan map[string]interface{}) ma
 		t.Fatal("timed out waiting for API hook payload")
 		return nil
 	}
-}
-
-func TestSessionAgentController_PersistsCompletionMailboxWithoutParentActor(t *testing.T) {
-	ctx := context.Background()
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
-	handler.SetSessionManager(chat.NewSessionManager(chat.NewInMemoryStorage(), nil))
-	defer handler.getSessionHub().StopAll()
-
-	controller := &sessionAgentController{handler: handler}
-	controller.deliverSubagentCompletionMailbox(ctx, "parent-session", "api-child-session", "/root/api-child-session", "worker", chat.EventSessionEnd, map[string]interface{}{
-		"status":  string(chat.SessionIdle),
-		"success": true,
-		"seq":     int64(11),
-	})
-
-	store := handler.getSessionEventStore()
-	require.NotNil(t, store)
-	events, err := store.ListEvents(ctx, "parent-session", 0, 10)
-	require.NoError(t, err)
-	require.Len(t, events, 1)
-	event := events[0]
-	assert.Equal(t, chat.EventMailboxReceived, event.Type)
-	assert.Equal(t, "subagent.completed", event.Payload["kind"])
-	assert.Equal(t, "api-child-session", event.Payload["from_agent"])
-	metadata, ok := event.Payload["metadata"].(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "api-child-session", metadata["session_id"])
-	assert.Equal(t, int64(11), metadata["event_seq"])
-	assert.Equal(t, agentcontrol.MessageTypeSubagentCompleted, metadata["message_type"])
-	assert.Equal(t, agentcontrol.ActionAgentCompleted, metadata["control_action"])
-	assert.Equal(t, agentcontrol.MailboxKindSubagentCompleted, metadata["mailbox_kind"])
 }
 
 type sessionAgentBlockingProvider struct {

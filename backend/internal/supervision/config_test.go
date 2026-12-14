@@ -47,8 +47,8 @@ func TestApprovalTerminalGuardYAMLBinding(t *testing.T) {
 
 // AC-P0-4a: every C1-4 config item resolves to its documented default from a
 // zero value, so an unwired supervision block keeps the documented behavior
-// (Q2–Q5 defaults, I5 bounds, escalate-first on, suspension on).
-func TestSuspensionConfig_ZeroValueTakesDefaults(t *testing.T) {
+// (Q2–Q5 defaults, I5 bounds, escalate-first on).
+func TestSupervisionConfig_ZeroValueTakesDefaults(t *testing.T) {
 	got := Config{}.WithDefaults()
 
 	cases := []struct {
@@ -57,7 +57,6 @@ func TestSuspensionConfig_ZeroValueTakesDefaults(t *testing.T) {
 		want interface{}
 	}{
 		{"escalate_first defaults on (Q3/§6.3)", got.EscalateFirstEnabled(), true},
-		{"suspension_enabled defaults on (I9/§10)", got.SuspensionAllowed(), true},
 		{"stall escalation multiplier (Q3)", got.StallEscalationMultiplier, 2.0},
 		{"decision window W = 2x HeartbeatTimeout (Q2)", got.DecisionWindow, 10 * time.Minute},
 		{"decision window wall-clock cap = 2W (Q2)", got.DecisionWindowMax, 20 * time.Minute},
@@ -76,7 +75,6 @@ func TestSuspensionConfig_ZeroValueTakesDefaults(t *testing.T) {
 	// DefaultConfig must agree with the resolved zero value (one source of truth).
 	d := DefaultConfig()
 	assert.True(t, d.EscalateFirstEnabled())
-	assert.True(t, d.SuspensionAllowed())
 	assert.Equal(t, d.StallEscalationMultiplier, got.StallEscalationMultiplier)
 	assert.Equal(t, d.DecisionWindow, got.DecisionWindow)
 	assert.Equal(t, d.DecisionWindowMax, got.DecisionWindowMax)
@@ -120,29 +118,25 @@ func TestSuspensionConfig_ExplicitValuesWin(t *testing.T) {
 	assert.Equal(t, 2*time.Minute, derived.PatrolInterval)
 }
 
-// AC-P0-4c (config layer): escalate_first=false / suspension_enabled=false must
-// survive WithDefaults so the §10 rollback path stays reachable, including when
+// AC-P0-4c (config layer): escalate_first=false must survive WithDefaults so
+// the §10 rollback path stays reachable, including when
 // they arrive through the YAML binding used by hosts. The ladder-level behavior
 // of the rollback switch is pinned in execution_supervisor_test.go.
-func TestSuspensionConfig_RollbackSwitchesSurviveDefaults(t *testing.T) {
+func TestSupervisionConfig_RollbackSwitchesSurviveDefaults(t *testing.T) {
 	off := false
 	on := true
 
-	got := Config{EscalateFirst: &off, SuspensionEnabled: &off}.WithDefaults()
+	got := Config{EscalateFirst: &off}.WithDefaults()
 	assert.False(t, got.EscalateFirstEnabled())
-	assert.False(t, got.SuspensionAllowed())
-	assert.True(t, Config{EscalateFirst: &on, SuspensionEnabled: &on}.WithDefaults().EscalateFirstEnabled())
+	assert.True(t, Config{EscalateFirst: &on}.WithDefaults().EscalateFirstEnabled())
 	assert.True(t, DefaultConfig().EscalateFirstEnabled())
-	assert.True(t, DefaultConfig().SuspensionAllowed())
 
 	var yamlCfg Config
-	require.NoError(t, yaml.Unmarshal([]byte("escalate_first: false\nsuspension_enabled: false\n"), &yamlCfg))
+	require.NoError(t, yaml.Unmarshal([]byte("escalate_first: false\n"), &yamlCfg))
 	assert.False(t, yamlCfg.WithDefaults().EscalateFirstEnabled(), "an explicit false must survive yaml binding")
-	assert.False(t, yamlCfg.WithDefaults().SuspensionAllowed(), "an explicit false must survive yaml binding")
 
 	var unrelated Config
 	require.NoError(t, yaml.Unmarshal([]byte("execution_deadline: 10m\n"), &unrelated))
 	assert.True(t, unrelated.WithDefaults().EscalateFirstEnabled(),
 		"an unrelated supervision block must not disable escalate-first")
-	assert.True(t, unrelated.WithDefaults().SuspensionAllowed())
 }

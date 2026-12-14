@@ -165,10 +165,7 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 	if err != nil {
 		return err
 	}
-	if batch == nil || batch.Status.Terminal() || batch.OwnerID != "" || batch.FencingToken != "" {
-		return nil
-	}
-	if batch.Status != subagentbatch.BatchParked && !(batch.Status == subagentbatch.BatchQueued && batch.CancelRequestedAt != nil) {
+	if !batch.CanClaimIdleCancellation() {
 		return nil
 	}
 	requested := make(map[string]string)
@@ -190,18 +187,13 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 	}
 	// Never infer idleness from a missing owner alone when task rows still say
 	// running. Recovery must establish their outcome instead.
-	for _, record := range records {
-		if record.Status == subagentbatch.TaskRunning {
-			return nil
-		}
-		if batch.CancelRequestedAt == nil && !record.Status.Terminal() && record.Status != subagentbatch.TaskParked {
-			// A mixed cohort still has executable work. Leave admission and
-			// convergence to its worker rather than failing an untouched sibling.
-			return nil
-		}
+	counts := subagentbatch.DeriveTaskCounts(records)
+	if counts.Running > 0 || (batch.CancelRequestedAt == nil && counts.Queued > 0) {
+		// A task-only stop must leave unstarted siblings to the worker.
+		return nil
 	}
 	owner := c.coordinatorOwnerID()
-	token := subagentBatchFencingToken(owner)
+	token := subagentbatch.NewID("fence")
 	claimed, err := c.store.UpdateBatch(ctx, batchID, batch.Version, func(current *subagentbatch.SubagentBatch) {
 		current.Status = subagentbatch.BatchRunning
 		current.OwnerID = owner
@@ -227,16 +219,12 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 		if record.Status.Terminal() {
 			continue
 		} // finalize preserves durable capsule
-		if record.Status == subagentbatch.TaskParked {
-			reports[i] = parkedResultFromRecord(record)
-		}
 		reason, taskRequested := requested[record.TaskID]
 		if batch.CancelRequestedAt != nil {
 			reason = batch.CancelReason
 		}
 		if batch.CancelRequestedAt != nil || taskRequested {
 			reports[i].ID = record.TaskID
-			reports[i].TurnParked = false
 			reports[i].Success = false
 			reports[i].Error = taskCancellationCause(reason).Error()
 			reports[i].ErrorCode = "task_canceled"
@@ -248,12 +236,12 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 		cancel()
 	}
 	defer cancel()
-	c.finalizeBatchResults(finalizeCtx, batchID, parkedBatchResumeOptions(batch), tasks, reports, nil, true)
+	c.finalizeBatchResults(finalizeCtx, batchID, batchSettlementFor(batch), tasks, reports, nil, true)
 	latest, err := c.store.GetBatch(ctx, batchID)
 	if err != nil {
 		return err
 	}
-	if latest != nil && latest.Status == subagentbatch.BatchRunning && latest.FencingToken == token {
+	if latest.HoldsRunningFence(token) {
 		return fmt.Errorf("subagent batch %s cancellation settlement did not converge", batchID)
 	}
 	return nil

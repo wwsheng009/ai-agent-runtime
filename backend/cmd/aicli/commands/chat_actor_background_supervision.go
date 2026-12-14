@@ -6,21 +6,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
-// localBackgroundJobProjectionTimeout bounds the best-effort projection and the
-// immediate wake attempt so a slow store can never delay job terminal
-// bookkeeping.
+// localBackgroundJobProjectionTimeout bounds the best-effort mailbox write so a
+// slow store can never delay job terminal bookkeeping.
 const localBackgroundJobProjectionTimeout = 5 * time.Second
+const localBackgroundReportReplayWindow = 48 * time.Hour
 
 // localBackgroundJobEventRelay late-binds the background manager's event
-// handler to the assembled host. The manager is built before the host (its
-// config needs no supervision access), while the projection needs the host's
-// supervision control plane; the relay closes that ordering gap without
-// touching the background package.
+// handler to the assembled host. The manager is built before the host, while
+// the mailbox delivery needs the host store; the relay closes that ordering gap
+// without touching the background package.
 type localBackgroundJobEventRelay struct {
 	mu   sync.RWMutex
 	host *localChatRuntimeHost
@@ -48,107 +48,95 @@ func (r *localBackgroundJobEventRelay) handle(event background.JobEvent) {
 	host.handleLocalBackgroundEvent(event)
 }
 
-// handleLocalBackgroundEvent is the CLI host's background event callback. It is
-// on the manager's high-frequency output path, so the terminal whitelist check
-// comes first and the projection runs asynchronously.
+// handleLocalBackgroundEvent projects only required background jobs, and only
+// through the parent mailbox. Detached work is deliberately invisible to the
+// parent turn; monitor ticks and detached terminals must not create durable
+// notifications or historical attention rows.
 func (h *localChatRuntimeHost) handleLocalBackgroundEvent(event background.JobEvent) {
-	if h == nil || h.Supervision == nil || h.Supervision.Store == nil {
-		return
-	}
-	family := supervision.ClassifyBackgroundJobEvent(event.Type)
-	if family == supervision.BackgroundJobFamilyNone {
+	if h == nil || h.AgentMailbox == nil || h.Background == nil {
 		return
 	}
 	jobID := strings.TrimSpace(event.JobID)
-	sessionID := strings.TrimSpace(localBackgroundJobEventString(event.Payload["session_id"]))
-	if jobID == "" || sessionID == "" {
+	if jobID == "" {
 		return
 	}
-	if family == supervision.BackgroundJobFamilyMonitor {
-		// 巡检到点：progress 类唤醒 + 一次即时投递尝试；busy/限流保持 durable。
-		go h.projectLocalBackgroundJobMonitor(event, sessionID)
+	// Output/monitor events are high-frequency and never mailbox reports.
+	if strings.EqualFold(strings.TrimSpace(event.Type), background.MonitorCheckEventType) {
 		return
 	}
-	// 立刻返回 job 终态推进；投影与投递在后台完成（best-effort，绝不阻塞 manager）。
-	go h.projectLocalBackgroundJobTerminal(event, sessionID)
+	go h.projectLocalBackgroundJobTerminal(event, jobID)
 }
 
-// projectLocalBackgroundJobTerminal records the durable inbox item + wake for a
-// terminal job and then tries one delivery: a runnable session gets the digest
-// in a fresh turn, a busy one keeps the wake durable for the next runnable
-// transition or the natural-turn preflight (same semantics as the progress
-// check).
-func (h *localChatRuntimeHost) projectLocalBackgroundJobTerminal(event background.JobEvent, sessionID string) {
-	if h == nil || h.Supervision == nil || h.Supervision.Store == nil {
+func (h *localChatRuntimeHost) projectLocalBackgroundJobTerminal(event background.JobEvent, jobID string) {
+	if h == nil || h.AgentMailbox == nil || h.Background == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), localBackgroundJobProjectionTimeout)
 	defer cancel()
 
-	command := ""
-	observed := false
-	origin := background.JobOrigin{}
-	if h.Background != nil {
-		if job, err := h.Background.GetJob(ctx, strings.TrimSpace(event.JobID)); err == nil && job != nil {
-			command = job.Command
-			observed = background.TerminalObserved(job)
-			origin = background.JobOriginFromMetadata(job.Metadata)
+	job, err := h.Background.GetJob(ctx, jobID)
+	if err != nil || job == nil {
+		return
+	}
+	origin := background.JobOriginFromMetadata(job.Metadata)
+	if !localBackgroundJobRequiresParentTurn(origin) {
+		return
+	}
+	output, _ := h.Background.ReadOutputTail(ctx, jobID, 16*1024)
+	message, terminal, err := agentmailboxadapter.BackgroundJobReport(*job, output)
+	if err != nil || !terminal {
+		return
+	}
+	if err := agentmailbox.EnqueueOrAppend(ctx, h.AgentMailbox, message); err != nil {
+		logpkg.Warnf("background job mailbox delivery failed: job=%s session=%s: %v", jobID, message.ParentSessionID, err)
+	}
+}
+
+// replayLocalRequiredBackgroundReports closes the crash window between a
+// required job becoming terminal and its mailbox report being enqueued. The
+// stable report id and generic outbox make this safe to repeat.
+func (h *localChatRuntimeHost) replayLocalRequiredBackgroundReports(ctx context.Context, manager *background.Manager) {
+	if h == nil || h.AgentMailbox == nil || manager == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cutoff := time.Now().Add(-localBackgroundReportReplayWindow)
+	for offset := 0; offset < 10000; offset += 1000 {
+		jobs, err := manager.ListJobs(ctx, background.JobFilter{Limit: 1000, Offset: offset})
+		if err != nil || len(jobs) == 0 {
+			return
+		}
+		for _, job := range jobs {
+			origin := background.JobOriginFromMetadata(job.Metadata)
+			if !localBackgroundJobRequiresParentTurn(origin) {
+				continue
+			}
+			if job.FinishedAt == nil || job.FinishedAt.Before(cutoff) {
+				continue
+			}
+			output, _ := manager.ReadOutputTail(ctx, job.ID, 16*1024)
+			message, terminal, err := agentmailboxadapter.BackgroundJobReport(job, output)
+			if err != nil || !terminal {
+				continue
+			}
+			if err := agentmailbox.EnqueueOrAppend(ctx, h.AgentMailbox, message); err != nil {
+				logpkg.Warnf("background job replay failed: job=%s session=%s: %v", job.ID, message.ParentSessionID, err)
+			}
+		}
+		if len(jobs) < 1000 {
+			return
 		}
 	}
-	rootScopeID := h.localBackgroundJobRootScope(sessionID)
-	_, err := supervision.ProjectBackgroundJobTerminal(ctx, h.Supervision.Store,
-		supervision.BackgroundJobTerminalInputFromEvent(
-			event, sessionID, rootScopeID, command, observed, origin))
-	if err != nil {
-		// 投影失败不改变 job 终态；下一次 turn 的 preflight 仍能读到 job store。
-		return
-	}
-	if observed {
-		// 终态证据已由 wait 结果送达模型：不再补一次投递；其他待投递 wake
-		// 仍由 turn 边界 / preflight 负责。
-		return
-	}
-	// The job event is a lifecycle edge; durable projection is complete before
-	// the independent wake dispatcher attempts parent admission.
-	h.requestSupervisedWakeDrain(rootScopeID, sessionID)
 }
 
-// projectLocalBackgroundJobMonitor 处理巡检到点（task_monitor）：把 job 当前状态
-// 投影成 durable 记录 + progress 类唤醒，然后尝试一次即时投递；busy/限流保持
-// durable，由 turn 边界或 preflight 补投。best-effort，绝不阻塞 manager。
-func (h *localChatRuntimeHost) projectLocalBackgroundJobMonitor(event background.JobEvent, sessionID string) {
-	if h == nil || h.Supervision == nil || h.Supervision.Store == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), localBackgroundJobProjectionTimeout)
-	defer cancel()
-
-	command := ""
-	origin := background.JobOrigin{}
-	if h.Background != nil {
-		if job, err := h.Background.GetJob(ctx, strings.TrimSpace(event.JobID)); err == nil && job != nil {
-			command = job.Command
-			origin = background.JobOriginFromMetadata(job.Metadata)
-		}
-	}
-	rootScopeID := h.localBackgroundJobRootScope(sessionID)
-	_, err := supervision.ProjectBackgroundJobMonitor(ctx, h.Supervision.Store,
-		supervision.BackgroundJobMonitorInputFromEvent(event, sessionID, rootScopeID, command, origin))
-	if err != nil {
-		// 投影失败不改变 job 状态；下一次 turn 的 preflight 仍能读到 job store。
-		logpkg.Warnf("background job monitor projection failed: job=%s session=%s: %v", event.JobID, sessionID, err)
-		return
-	}
-	h.requestSupervisedWakeDrain(rootScopeID, sessionID)
+func localBackgroundJobRequiresParentTurn(origin background.JobOrigin) bool {
+	return strings.EqualFold(strings.TrimSpace(origin.FinalizationPolicy), string(background.JobPolicyRequired))
 }
 
-// localBackgroundJobPayloadDuration 把 manager 事件里的毫秒字段读成 duration。
-func localBackgroundJobPayloadDuration(value interface{}) time.Duration {
-	return supervision.BackgroundJobPayloadDuration(value)
-}
-
-// disarmLocalChatSessionMonitors 会话关闭时停掉本会话的巡检计时器：投递目标
-// （本会话的下一轮 turn）已经不存在，迟到的 check 只会给不存在的会话补记录。
+// disarmLocalChatSessionMonitors stops in-memory monitor timers for a closing
+// session. It does not touch mailbox or job records.
 func disarmLocalChatSessionMonitors(session *ChatSession) int {
 	if session == nil || session.RuntimeSession == nil {
 		return 0
@@ -165,23 +153,4 @@ func disarmLocalChatSessionMonitorsForHost(host *localChatRuntimeHost, sessionID
 		return 0
 	}
 	return host.Background.CancelSessionMonitors(sessionID)
-}
-
-// localBackgroundJobRootScope 沿用巡查/preflight 的作用域口径：CLI host 绑定
-// 单个根会话；无法解析时退化为 job 所属会话本身。
-func (h *localChatRuntimeHost) localBackgroundJobRootScope(sessionID string) string {
-	if root := strings.TrimSpace(h.localSupervisionProgressCheckSessionID()); root != "" {
-		return root
-	}
-	return strings.TrimSpace(sessionID)
-}
-
-// localBackgroundJobEventEpoch 与 API 宿主同口径：事件时间戳即「本次终态」的
-// 稳定身份，重放不复发、重跑换 epoch 可再唤一次。
-func localBackgroundJobEventEpoch(event background.JobEvent) int64 {
-	return supervision.BackgroundJobTerminalEpoch(event)
-}
-
-func localBackgroundJobEventString(value interface{}) string {
-	return supervision.BackgroundJobPayloadString(value)
 }

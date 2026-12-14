@@ -18,7 +18,7 @@ import (
 // recordingSessionStorage 包装真实存储，记录写入次数与写入时的 ctx 状态，用于验证
 // 「中途落库/收尾落库」的写路径契约（尤其是客户端断开不得丢本回合）。
 type recordingSessionStorage struct {
-	chat.SessionStorage
+	*chat.SQLiteSessionStorage
 	updates     int
 	sawCtxErr   error
 	hadDeadline bool
@@ -33,11 +33,12 @@ func (s *recordingSessionStorage) Update(ctx context.Context, session *chat.Sess
 		s.failUpdates--
 		return errors.New("storage unavailable")
 	}
-	return s.SessionStorage.Update(ctx, session)
+	return s.SQLiteSessionStorage.Update(ctx, session)
 }
 
 type agentChatCheckpointHarness struct {
 	ctx            context.Context
+	cfg            chat.PersistentSessionStorageConfig
 	handler        *Handler
 	storage        *recordingSessionStorage
 	sessionManager *chat.SessionManager
@@ -49,8 +50,13 @@ type agentChatCheckpointHarness struct {
 func newAgentChatCheckpointHarness(t *testing.T) *agentChatCheckpointHarness {
 	t.Helper()
 	ctx := context.Background()
-	storage := &recordingSessionStorage{SessionStorage: chat.NewInMemoryStorage()}
+	cfg := chat.DefaultPersistentSessionStorageConfig(t.TempDir())
+	cfg.ImportLegacyJSON = false
+	db, err := chat.NewSQLiteSessionStorage(cfg)
+	require.NoError(t, err)
+	storage := &recordingSessionStorage{SQLiteSessionStorage: db}
 	sessionManager := chat.NewSessionManager(storage, nil)
+	t.Cleanup(sessionManager.Stop)
 	session, err := sessionManager.Create(ctx, "user-1")
 	require.NoError(t, err)
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
@@ -58,6 +64,7 @@ func newAgentChatCheckpointHarness(t *testing.T) *agentChatCheckpointHarness {
 
 	return &agentChatCheckpointHarness{
 		ctx:            ctx,
+		cfg:            cfg,
 		handler:        handler,
 		storage:        storage,
 		sessionManager: sessionManager,
@@ -187,6 +194,18 @@ func TestAgentChatHistoryCheckpointerDisabledWithoutPersistenceTarget(t *testing
 	bareCheckpointer.OnCheckpoint(h.ctx, nil)
 	require.NoError(t, bareCheckpointer.PersistFinal())
 	require.Equal(t, before, h.storage.updates)
+
+	// Ordinary checkpoints can be disabled. A receipt cannot treat a no-op as a commit.
+	for _, c := range []*agentChatHistoryCheckpointer{checkpointer, nilCheckpointer, bareCheckpointer} {
+		require.Error(t, c.CommitDurableTranscript(h.ctx, []types.Message{*types.NewToolMessage("wait", "report")}))
+	}
+	_, prefix := h.seedTurn(t)
+	c := newAgentChatHistoryCheckpointer(h.handler, nil, h.session, nil, prefix, "turn-empty")
+	require.Error(t, c.CommitDurableTranscript(h.ctx, nil))
+	require.Error(t, c.CommitDurableTranscript(h.ctx, prefix))
+	tool := *types.NewToolMessage("wait", "filtered")
+	c.contextMessages = []types.Message{tool}
+	require.Error(t, c.CommitDurableTranscript(h.ctx, []types.Message{*types.NewUserMessage("read"), tool}))
 }
 
 func TestAgentChatHistoryCheckpointerUsesCommitSnapshotsWithoutExecSession(t *testing.T) {
@@ -331,4 +350,20 @@ func TestAgentChatHistoryCommitDurableTranscriptReturnsStorageError(t *testing.T
 	}
 	err := checkpointer.CommitDurableTranscript(context.Background(), messages)
 	require.Error(t, err, "a failed durable write must fail closed for child-result receipts")
+	require.ErrorContains(t, err, "storage unavailable")
+}
+
+func TestAgentChatHistoryCommitRejectsUnanchoredTool(t *testing.T) {
+	h := newAgentChatCheckpointHarness(t)
+	_, prefix := h.seedTurn(t)
+	checkpointer := newAgentChatHistoryCheckpointer(h.handler, nil, h.session, nil, prefix, "turn-unanchored")
+	// This replacement has neither a canonical anchor nor a declared delta.
+	// SQLite can accept a prompt projection without appending a canonical row.
+	tool := *types.NewToolMessage("wait", "must be in the canonical transcript")
+	err := checkpointer.CommitDurableTranscript(h.ctx, []types.Message{tool})
+	rows, readErr := h.storage.GetRecentMessages(h.ctx, h.session.ID, 4)
+	require.NoError(t, readErr)
+	require.Len(t, rows, 2)
+	require.Equal(t, "second", rows[1].Content)
+	require.Error(t, err, "a successful Update alone must not attest the tool result")
 }

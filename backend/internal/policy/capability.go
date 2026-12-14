@@ -188,9 +188,9 @@ func controlPlaneToolCapabilities(normalizedToolName string) ([]Capability, bool
 		// `disabled_capabilities: [agent_management]` 关得住两个兄弟入口，却关不住
 		// 它。这正是本函数头注释里 subagent_ack_lifecycle 那类"表外漏项 = 门控失效"。
 		return []Capability{CapReadOnly, CapAgentManagement}, true
-	case "subagent_spawn", "subagent_send", "subagent_followup", "subagent_input", "subagent_close", "subagent_resume", "subagent_approve", "team_send":
+	case "subagent_spawn", "subagent_send", "subagent_followup", "subagent_input", "subagent_close", "subagent_resume", "subagent_approve", "subagent_answer", "team_send":
 		return []Capability{CapReadOnly, CapAgentManagement}, true
-	case "subagent_list", "subagent_wait", "subagent_events", "team_wait", "team_mailbox", "team_task_spec", "team_task_context", "team_task_report", "team_task_block":
+	case "subagent_wait", "team_wait", "team_mailbox", "team_task_spec", "team_task_context", "team_task_report", "team_task_block":
 		return []Capability{CapReadOnly}, true
 	case "team_run_create", "team_run_start":
 		// Team Run creation/start mutates the durable orchestration control
@@ -210,14 +210,6 @@ func controlPlaneToolCapabilities(normalizedToolName string) ([]Capability, bool
 		"team_list_definitions", "team_read_definition", "team_validate_definition", "team_read_definition_version",
 		"team_list_plans", "team_read_plan":
 		return []Capability{CapReadOnly}, true
-	case "supervision_snapshot", "supervision_descendants", "read_agent_result", "subagent_status", "subagent_inspect_task":
-		// Observation-only supervision reads: no durable write, so read_only is
-		// enough and a read-only session may still inspect its own scope.
-		return []Capability{CapReadOnly}, true
-	case "subagent_ack_lifecycle", "subagent_control":
-		// Writes to the durable supervision control plane: audit + CAS still
-		// apply, and they are never satisfied by a read-only session.
-		return []Capability{CapReadOnly, CapAgentManagement}, true
 	case "subagent_apply_worktree", "subagent_discard_worktree":
 		// Landing (or dropping) an isolated child's worktree mutates the main
 		// repository and the child's lifecycle: a control-plane write, not a

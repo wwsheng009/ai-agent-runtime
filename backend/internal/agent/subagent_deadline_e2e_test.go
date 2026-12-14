@@ -118,9 +118,12 @@ func TestTaskDeadlineE2EAttributionAndRetryGate(t *testing.T) {
 	tasks, err := coordinator.Store().ListTasks(context.Background(), batch.BatchID)
 	require.NoError(t, err)
 	require.Len(t, tasks, 1)
-	// 取消的子级仍产出报告（会话引用可回收部分产出）→ 任务行是
-	// failed_with_result 而不是裸 failed/timed_out；deadline 归因在载荷层。
+	// 只有真实的部分正文才能保留 failed_with_result，会话引用本身不算产出。
 	require.Equal(t, subagentbatch.TaskFailedWithResult, tasks[0].Status)
+	var capsule subagentbatch.TaskResult
+	require.NoError(t, json.Unmarshal(tasks[0].ResultSummary, &capsule))
+	require.True(t, capsule.Summary != "" || len(capsule.Findings) > 0 || len(capsule.Patches) > 0)
+	require.False(t, capsule.Success)
 }
 
 // TestBatchDeadlineE2EAttribution 锁定 §8.1/§6.1-3：批次级 deadline 到期后，

@@ -46,6 +46,7 @@ func recordToolExecutionOutcome(result *toolExecutionResult, metadata map[string
 		// see STALE_CONTEXT + next_action without depending on nested dig alone.
 		promoteToolDispositionMetadata(metadata, toolMetadata)
 	}
+	result.Metadata = toolMetadata
 	if execErr != nil {
 		result.Error = execErr.Error()
 	}

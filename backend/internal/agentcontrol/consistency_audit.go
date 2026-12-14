@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // Consistency audit issue codes. They are shared by the read-only audit, the
@@ -98,13 +96,5 @@ func AuditAgentSessionConsistency(ctx context.Context, records []AgentRecord, lo
 // not converge a running child into a closed identity just because its container
 // row says closed. Only the canonical status vocabulary decides terminality.
 func agentSessionTerminalSnapshot(snapshot SessionBindingSnapshot) bool {
-	if subagentbatch.IsLiveExecutionStatus(snapshot.Status) {
-		return false
-	}
-	if subagentbatch.IsTerminalIdentityStatus(snapshot.Status) {
-		return true
-	}
-	// No usable runtime status: fall back to the container flag only when the
-	// caller supplied no status at all.
-	return snapshot.Closed && strings.TrimSpace(snapshot.Status) == ""
+	return snapshot.Closed
 }

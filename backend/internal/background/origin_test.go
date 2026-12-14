@@ -84,36 +84,31 @@ func TestManagerBackgroundJobTerminalAndDurability(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "background.sqlite")
 	manager := NewManager(Config{StorePath: path})
 	t.Cleanup(func() { _ = manager.Close() })
-	require.True(t, manager.JobStoreDurable(), "a path-backed job store must be resumable after restart")
+	require.NotNil(t, manager.store, "a path-backed job store must be resumable after restart")
 
 	job, err := manager.SubmitShell(ctx, "sess-obligation", BackgroundTaskArgs{Command: shellEchoCommand("obligation")})
 	require.NoError(t, err)
-
-	terminal, found, err := manager.BackgroundJobTerminal(ctx, job.ID)
-	require.NoError(t, err)
-	require.True(t, found)
 
 	done, timedOut, err := manager.WaitJob(ctx, job.ID, 10*time.Second)
 	require.NoError(t, err)
 	require.False(t, timedOut)
 	require.NotNil(t, done)
-	terminal, found, err = manager.BackgroundJobTerminal(ctx, job.ID)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.True(t, terminal)
+	require.Equal(t, StatusCompleted, done.Status)
 
-	terminal, found, err = manager.BackgroundJobTerminal(ctx, "job-missing")
+	stored, err := manager.GetJob(ctx, job.ID)
 	require.NoError(t, err)
-	require.False(t, found)
-	require.False(t, terminal)
+	require.Equal(t, StatusCompleted, stored.Status)
+
+	_, err = manager.GetJob(ctx, "job-missing")
+	require.Error(t, err)
 }
 
 func TestManagerJobStoreDurability(t *testing.T) {
 	memory := NewManager(Config{})
 	t.Cleanup(func() { _ = memory.Close() })
-	require.False(t, memory.JobStoreDurable(), "the in-memory fallback cannot settle a durable suspension after restart")
+	require.Nil(t, memory.store, "the in-memory fallback cannot persist jobs across restart")
 
 	durable := NewManager(Config{StorePath: filepath.Join(t.TempDir(), "background.sqlite")})
 	t.Cleanup(func() { _ = durable.Close() })
-	require.True(t, durable.JobStoreDurable())
+	require.NotNil(t, durable.store, "a path-backed job store must persist jobs across restart")
 }

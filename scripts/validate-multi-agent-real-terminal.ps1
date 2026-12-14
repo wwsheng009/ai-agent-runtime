@@ -519,7 +519,7 @@ Add-ReportLine -Path $reportPath -Text ""
 
 if (-not $SkipSpawnAgentProbe) {
     $spawnTimeoutValue = "{0}s" -f $SpawnAgentTimeoutSeconds
-    $spawnPrompt = "请使用 spawn_agent 并行启动 2 个子 agent，不要读取文件。agent A 只基于内联短句 '验证目标是确认多 agent 输出隔离、reasoning 隔离、等待语义和中断语义' 总结一句话；agent B 只基于内联短句 '剩余门禁是真实 Windows Terminal Ctrl+C 与 TUI 面板人工验证' 总结一句话。两个子任务都标记为 $SpawnChildDifficulty 难度，请在 spawn_agent 调用里把 difficulty 参数显式设为 $SpawnChildDifficulty。spawn_agent 后请调用 wait_agent 等待，并调用 read_agent_events 读取两个子 agent 事件，最后 parent 用不超过 120 字中文汇总。不要向用户提问或请求确认，也不需要其它收尾动作，汇总后直接结束。"
+    $spawnPrompt = "请使用 subagent_spawn 工具分别并行启动 2 个子 agent（不要使用 subagent_spawn_batch），不要读取文件。agent A 只基于内联短句 '验证目标是确认多 agent 输出隔离、reasoning 隔离、等待语义和中断语义' 总结一句话；agent B 只基于内联短句 '剩余门禁是真实 Windows Terminal Ctrl+C 与 TUI 面板人工验证' 总结一句话。两个子任务都标记为 $SpawnChildDifficulty 难度，请在每个 subagent_spawn 调用里显式设置 difficulty=$SpawnChildDifficulty、permission_mode=default、read_only=true、shell=false，并在 message 中要求子 agent 直接输出一句话、不要调用任何工具。spawn 后请调用 subagent_wait 等待两个子 agent，并调用 subagent_events 读取两个子 agent 事件，最后 parent 用不超过 120 字中文汇总。不要向用户提问或请求确认，也不需要其它收尾动作，汇总后直接结束。"
     $spawnCommand = "cd $aicliWorkDir`n.\$aicliFileName chat --provider $Provider$extraChatArgsText --no-interactive --request-timeout $spawnTimeoutValue --message `"$spawnPrompt`""
     Add-ReportBlock -Path $reportPath -Language "powershell" -Text $spawnCommand
     $spawnProbeStartedAt = (Get-Date).AddSeconds(-30)
@@ -538,7 +538,7 @@ if (-not $SkipSpawnAgentProbe) {
     if ($null -ne $artifacts.Session) {
         $sessionPath = $artifacts.Session.FullName
     }
-    $requiredPatterns = @("spawn_agent", "wait_agent", "read_agent_events")
+    $requiredPatterns = @("subagent_spawn", "subagent_wait", "subagent_events")
     $forbiddenPatterns = @(
         "UNIQUE constraint failed: agent_control_agents.session_id",
         "spawn_team teammate id",
@@ -606,8 +606,8 @@ if (-not $SkipSpawnAgentProbe) {
     # spawn_agent 的 assistant 行在并行 spawn 时不落库（已有证据：155243 / 160811 的 transcript 里
     # 只有 wait_agent / read_agent_events），但它派生的子 agent 行本身就是调用证据：
     # depth=1 且 team_id 为空的子 agent 只能由 spawn_agent 产生。
-    if ($spawnChildAgents.Count -gt 0 -and $requiredFound -notcontains "spawn_agent") {
-        $requiredFound += "spawn_agent"
+    if ($spawnChildAgents.Count -gt 0 -and $requiredFound -notcontains "subagent_spawn") {
+        $requiredFound += "subagent_spawn"
     }
     Add-ReportLine -Path $reportPath -Text ""
     Add-ReportLine -Path $reportPath -Text "Pattern check:"

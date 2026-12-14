@@ -100,6 +100,7 @@ type SubmitResult struct {
 
 // ContinueSession resumes execution without appending a new user prompt.
 type ContinueSession struct {
+	mailbox              *mailboxWake
 	Ctx                  context.Context
 	ContinuationPrompt   string
 	ContinuationMetadata map[string]interface{}
@@ -108,19 +109,10 @@ type ContinueSession struct {
 	Reply                chan SubmitResult
 }
 
-// ReconcileParkedTurn repairs the RuntimeState cache from the durable §6.12
-// suspension ledger. It is a maintenance command: the command loop serializes
-// it with prompt admission, and the handler refuses to reclassify a live run.
-type ReconcileParkedTurn struct {
-	Ctx       context.Context
-	TurnID    string
-	EpisodeID string
-	Reply     chan error
-}
-
 // ContinueOption customizes ContinueSession without changing the visible
 // conversation history contract.
 type ContinueOption struct {
+	mailbox              *mailboxWake
 	ContinuationPrompt   string
 	ContinuationMetadata map[string]interface{}
 	StripMetadataKeys    []string
@@ -169,20 +161,11 @@ type FailQuestion struct {
 	Reply      chan error
 }
 
-// InterruptOutcome separates the two things a user stop can terminate:
-// an active run and a durable parked turn that has no run of its own.
+// InterruptOutcome reports whether an active run was canceled.
 type InterruptOutcome struct {
 	ActiveRunCancelled bool
-	AbandonedTurnID    string
-	// AbandonedBatchIDs identifies accepted durable cancellation requests.
-	// It does not certify that the batch workers have exited or reached terminal.
-	AbandonedBatchIDs        []string
-	AbandonedAgentSessionIDs []string
-	AbandonedTeamIDs         []string
-	AbandonError             string
-	// TurnMismatch reports that a caller-supplied turn_id matched neither the
-	// active run nor the parked turn. ObservedTurnID is the identity that was
-	// found instead (empty when the session had no turn at all).
+	// TurnMismatch reports that a caller-supplied turn_id did not match the
+	// active run. ObservedTurnID is the identity found instead.
 	TurnMismatch   bool
 	ObservedTurnID string
 }
@@ -252,7 +235,6 @@ type SubscribeEvents struct {
 
 func (SubmitPrompt) isCommand()             {}
 func (ContinueSession) isCommand()          {}
-func (ReconcileParkedTurn) isCommand()      {}
 func (ApproveTool) isCommand()              {}
 func (RetirePendingInteraction) isCommand() {}
 func (AnswerQuestion) isCommand()           {}

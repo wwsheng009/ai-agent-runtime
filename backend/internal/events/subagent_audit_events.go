@@ -49,18 +49,6 @@ const (
 	// ReplayTerminalDeliveries 在恢复后重放。
 	EventSubagentBatchDeliveryFailed = "subagent.batch.delivery_failed"
 
-	// EventSubagentSuspensionUnavailable：挂起不可用的降级告警（方案 §6.13 / I9）。
-	//
-	// 派发 background 子任务时若探测不到 durable store（进程内 store / nil），
-	// 方案要求**禁止挂起**并回退 legacy 同步路径；回退本身是安全动作，但它是
-	// 能力降级——若没有任何对外信号，"这个会话为什么不再挂起" 事后无从解释，
-	// 用户也看不到"本次没有挂起、父回合将同步等待"这一事实。该事件即 I9 要求的
-	// 显式告警：投影为 SeverityWarning 落盘，供事后审计。
-	//
-	// 每次 (session, reason) 只发一次（见 agent.reportSuspensionDegraded 的去重），
-	// 落盘量有天然上界。
-	EventSubagentSuspensionUnavailable = "subagent.suspension.unavailable"
-
 	// EventSubagentAttemptStarted / EventSubagentAttemptFinished：任务级 attempt 的
 	// 成对生命周期（§6.1-4，行动文档 P0）。此前"中间失败"与"最终失败"共用
 	// subagent.completed（中间靠 intermediate_attempt 标记），attempt 级成本/
@@ -75,13 +63,4 @@ const (
 	// 合并语义，过渡期双发已移除。
 	EventSubagentAttemptStarted  = "subagent.attempt.started"
 	EventSubagentAttemptFinished = "subagent.attempt.finished"
-
-	// EventSubagentTaskParked / EventSubagentBatchParked are the non-terminal
-	// sibling of subagent.task.completed / subagent.batch.completed. A child
-	// logical turn can park on its own required obligations; the task and its
-	// containing batch must stay resumable instead of being reported as
-	// succeeded, failed, retried or orphaned. The events are diagnostic edges,
-	// so they use the same tail-only channel as the other task lifecycle rows.
-	EventSubagentTaskParked  = "subagent.task.parked"
-	EventSubagentBatchParked = "subagent.batch.parked"
 )

@@ -73,6 +73,14 @@ const (
 	// every turn (a later workspace-root resolution or snapshot change must not
 	// silently rewrite the cached prefix).
 	SystemPromptFrozen = "system_prompt_frozen"
+	// SystemPromptContractVersion identifies the coordination/prompt contract
+	// that produced SystemPromptFrozen. A session frozen under an older contract
+	// must not keep injecting obsolete tool guidance after the runtime migrates
+	// its coordination model (for example supervision ledger -> mailbox v2).
+	SystemPromptContractVersion = "system_prompt_contract_version"
+	// CurrentSystemPromptContractVersion must be bumped whenever the frozen
+	// instruction head can no longer be interpreted by the current runtime.
+	CurrentSystemPromptContractVersion = "mailbox-v2-20261214"
 
 	// LaunchArgs 是本次启动进程传入的「可重放」旗标 token（已剔除会话目标、
 	// 一次性输入与敏感值）。会话列表要能在另一个终端里以同样的启动参数重新
@@ -281,6 +289,12 @@ func Delete(ctx map[string]interface{}, key string, legacyKeys ...string) {
 			delete(ctx, candidate)
 		}
 	}
+}
+
+// SystemPromptContractCurrent reports whether the frozen prompt was produced by
+// the running coordination contract. Missing/legacy versions are stale.
+func SystemPromptContractCurrent(ctx map[string]interface{}) bool {
+	return strings.EqualFold(strings.TrimSpace(String(ctx, SystemPromptContractVersion)), CurrentSystemPromptContractVersion)
 }
 
 // profileBindingKeys 是随会话持久化的 profile 绑定键及其 legacy 别名：

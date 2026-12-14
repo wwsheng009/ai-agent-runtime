@@ -121,14 +121,6 @@ type Digest struct {
 	Progress []ProgressSummary `json:"progress,omitempty"`
 	// ProgressTruncated marks that the rollup itself was bounded (budget).
 	ProgressTruncated bool `json:"progress_truncated,omitempty"`
-	// ObligationIDs is the durable resume FIFO waiting for this parent (plan
-	// C2-5 / A6: 撞容量门控 ⇒ 排队而非丢弃，digest 显示排队位次). Nil when
-	// nothing is queued, which keeps unwired hosts byte-identical.
-	ObligationIDs *ObligationIDsSummary `json:"resume_queue,omitempty"`
-	// ResumeGate is the A6 static dispatch restriction carried by this resume
-	// (深度 / 可见性：本回合不得再派发). Nil for ordinary digests, which keeps
-	// unwired hosts byte-identical.
-	ResumeGate *ResumeGateNotice `json:"resume_gate,omitempty"`
 	// Text is the block injected into the parent turn: it carries only what
 	// the parent must reason about (what happened, the business payload, and
 	// the single handle needed to act). Control-plane vocabulary deliberately
@@ -392,7 +384,7 @@ func formatDigestBriefText(digest *Digest) string {
 	// progress-only digest (P2-D wake). The shared header is also what
 	// `session_start.continuation` uses to distinguish a supervision wake from
 	// a user prompt, so omitting it here made those wakes look user-originated.
-	if len(digest.Items) > 0 || len(digest.Progress) > 0 || digest.ObligationIDs != nil || digest.ResumeGate != nil || digest.Truncated {
+	if len(digest.Items) > 0 || len(digest.Progress) > 0 || digest.Truncated {
 		// The header is a shared contract: durable consumers must recognize this
 		// digest as host control-plane text, so it comes from one constant.
 		b.WriteString(types.SupervisionDigestPromptHeader + "\n")
@@ -419,12 +411,6 @@ func formatDigestBriefText(digest *Digest) string {
 		b.WriteString("。\n")
 	case resolved > 0:
 		fmt.Fprintf(&b, "%d 项子任务/作业已结束。\n", resolved)
-	}
-	if q := digest.ObligationIDs; q != nil && q.Pending > 0 {
-		fmt.Fprintf(&b, "另有 %d 条唤醒在排队（位次 %d），无需操作。\n", q.Pending, q.HeadPosition)
-	}
-	if gate := digest.ResumeGate; gate != nil {
-		b.WriteString("本回合不得再派发子任务，请就地收尾或直接汇报。\n")
 	}
 	for _, item := range digest.Items {
 		b.WriteString("\n")
@@ -587,25 +573,6 @@ func formatDigestText(digest *Digest) string {
 	if digest.Truncated {
 		fmt.Fprintf(&b, "truncated: true (use supervision_snapshot(after_seq=%d) for full details)\n", digest.NextSeq)
 	}
-	if q := digest.ObligationIDs; q != nil && q.Pending > 0 {
-		line := fmt.Sprintf("resume_queue: 排队中 %d 条，位次 %d/%d", q.Pending, q.HeadPosition, q.Pending)
-		if q.OldestWaitedSeconds > 0 {
-			line += fmt.Sprintf("，最早已等待 %s", (time.Duration(q.OldestWaitedSeconds) * time.Second).String())
-		}
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
-	if gate := digest.ResumeGate; gate != nil {
-		line := "resume_gate: " + strings.TrimSpace(gate.Reason)
-		if detail := strings.TrimSpace(gate.Detail); detail != "" {
-			line += "（" + detail + "）"
-		}
-		// 静态策略不可恢复：这里不排队、不升级，只把"本回合不得再派发"讲清楚；
-		// 派发面（深度校验 / spawn 工具面）仍是硬拒绝点。
-		line += "：本回合不得再派发子任务，请就地收尾或直接汇报"
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
 	if len(digest.Items) > 0 {
 		b.WriteString("\n")
 	}
@@ -656,52 +623,3 @@ func formatDigestText(digest *Digest) string {
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
-
-// ObligationIDsSummary is the parent-facing view of the durable resume FIFO
-// (plan C2-5 / A6). It answers "am I queued, and for how long" from the same
-// rows the resume dispatcher will claim.
-type ObligationIDsSummary struct {
-	// Pending is how many unclaimed wakes are waiting for this parent.
-	Pending int `json:"pending"`
-	// HeadPosition is the FIFO position of the next resume to be claimed. The
-	// queue is ordered by created_at ASC, so the head is position 1 of Pending.
-	HeadPosition int `json:"head_position"`
-	// OldestWaitedSeconds is how long the oldest queued wake has been waiting.
-	OldestWaitedSeconds int64 `json:"oldest_waited_seconds,omitempty"`
-}
-
-// ResumeGateNotice is the A6 static dispatch restriction attached to a resume
-// (depth / visibility). It is deliberately a notice, not a queue entry: the
-// restriction cannot be waited out, and hard enforcement stays at the dispatch
-// point, so the resume must still be delivered.
-type ResumeGateNotice struct {
-	// Reason uses the ResumeGate* vocabulary (depth / visibility).
-	Reason string `json:"reason,omitempty"`
-	// Detail is the host's explanation (e.g. depth=1 max=1 / read_only).
-	Detail string `json:"detail,omitempty"`
-}
-
-// SetResumeGate attaches the restriction and re-renders Text so the notice
-// reaches every consumer (the resume prompt inlines Digest.Text, and the JSON
-// form carries the structured fields). Callers must set it before delivery.
-func (d *Digest) SetResumeGate(reason, detail string) {
-	if d == nil {
-		return
-	}
-	if strings.TrimSpace(reason) == "" {
-		reason = ResumeGateVisibility
-	}
-	d.ResumeGate = &ResumeGateNotice{Reason: reason, Detail: detail}
-	// Re-render both channels: the diagnostics body and the injected body must
-	// stay in sync (the resume prompt inlines Text, /debug reads DiagnosticsText).
-	d.DiagnosticsText = formatDigestText(d)
-	d.Text = formatDigestBriefText(d)
-}
-
-// buildObligationIDsSummary projects the pending resume FIFO for the digest's
-// target parent. It is computed live from the unclaimed wake rows at build
-// time on purpose: the position can never go stale (a delivered resume leaves
-// the queue and the line disappears with it) and no extra durable state has to
-// be reconciled across restarts. Best-effort by design: a store read failure
-// must not cost the parent its lifecycle digest, and an empty queue renders
-// nothing.

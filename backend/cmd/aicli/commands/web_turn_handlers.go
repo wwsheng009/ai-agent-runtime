@@ -39,7 +39,7 @@ const (
 type chatWebTurnRecord struct {
 	TurnID     string `json:"turn_id"`
 	SessionID  string `json:"session_id,omitempty"`
-	Status     string `json:"status"` // running | completed | failed | interrupted
+	Status     string `json:"status"` // running | waiting | completed | failed | interrupted
 	StartedAt  string `json:"started_at,omitempty"`
 	FinishedAt string `json:"finished_at,omitempty"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
@@ -162,11 +162,23 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 			return
 		}
 		r.mu.Lock()
-		if existing := r.records[turnID]; existing != nil && existing.Status == "running" {
-			// 同一 turn_id 的重复 session_start（重试/自动续跑）不得覆盖记录：
-			// 覆盖会把 token 增量基线推到本轮中途，结算出 0 增量（历史上出现过）。
-			r.mu.Unlock()
-			return
+		if existing := r.records[turnID]; existing != nil {
+			switch existing.Status {
+			case "running":
+				// 同一 turn_id 的重复 session_start（重试/自动续跑）不得覆盖记录：
+				// 覆盖会把 token 增量基线推到本轮中途，结算出 0 增量（历史上出现过）。
+				r.mu.Unlock()
+				return
+			case "waiting":
+				// mailbox parked 的父 turn 会以同一 turn_id 被 continuation
+				// 重新打开。保留原始 token/耗时基线，避免把 continuation
+				// 误记成一条新的独立 turn。
+				existing.Status = "running"
+				existing.FinishedAt = ""
+				existing.finishedAt = time.Time{}
+				r.mu.Unlock()
+				return
+			}
 		}
 		record := &chatWebTurnRecord{
 			TurnID:    turnID,
@@ -195,6 +207,12 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 		if raw := strings.TrimSpace(payloadStringValue(event.Payload["status"])); raw != "" &&
 			strings.EqualFold(raw, "interrupted") {
 			status = "interrupted"
+		}
+		// SessionActor emits session_end when the model request returns, even
+		// when TurnGate parks the logical parent turn for required mailbox
+		// results. That request boundary is not a completed user turn.
+		if strings.EqualFold(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"])), "waiting") {
+			status = "waiting"
 		}
 		r.finish(turnID, event.SessionID, status,
 			strings.TrimSpace(payloadStringValue(event.Payload["error"])),
@@ -248,8 +266,16 @@ func (r *chatWebTurnRecorder) finish(turnID, sessionID, status, errText string, 
 	}
 	now := time.Now()
 	record.Status = status
-	record.FinishedAt = now.UTC().Format(time.RFC3339)
-	record.finishedAt = now
+	if status == "waiting" {
+		// A parked parent remains logically open until a mailbox continuation
+		// consumes the required child result. Keep finished_at empty so API
+		// consumers cannot mistake this request boundary for completion.
+		record.FinishedAt = ""
+		record.finishedAt = time.Time{}
+	} else {
+		record.FinishedAt = now.UTC().Format(time.RFC3339)
+		record.finishedAt = now
+	}
 	record.Error = errText
 	record.Steps = steps
 	record.ToolErrorCount, record.RecoveredToolErrorCount, record.UnrecoveredToolErrorCount = chatWebTurnToolErrorCounts(payload)

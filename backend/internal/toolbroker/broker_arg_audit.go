@@ -35,7 +35,8 @@ var brokerToolArgKeys = map[string][]string{
 	ToolSubagentFollowup:        {"id", "message", "session_id", "target"},
 	ToolSubagentInput:           {"id", "interrupt", "message", "session_id"},
 	ToolSubagentApprove:         {"allow", "id", "patched_args", "request_id", "session_id"},
-	ToolSubagentWait:            {"after_seq", "id", "ids", "peek", "session_id", "session_ids", "timeout_ms"},
+	ToolSubagentAnswer:          {"answer", "id", "question_id", "request_id", "session_id"},
+	ToolSubagentWait:            {"after_seq", "peek", "timeout_ms"},
 	ToolSubagentEvents:          {"after_seq", "id", "limit", "session_id", "view", "wait_ms"},
 	ToolSubagentClose:           {"batch_id", "id", "session_id"},
 	ToolSubagentResume:          {"id", "session_id"},
@@ -80,13 +81,7 @@ var brokerToolArgKeys = map[string][]string{
 	ToolTeamPlanList:              {"limit", "status"},
 	ToolTeamPlanCompile:           {"blueprint_key", "blueprint_version", "definition_id", "expected_revision", "goal", "plan_id"},
 	ToolTeamPlanRead:              {"plan_id"},
-	ToolSupervisionSnapshot:       {"after_seq", "include_resolved", "limit"},
-	ToolSupervisionDescendants:    {"after_seq", "batch_id", "health", "include_results", "include_terminal", "limit", "mode", "scope"},
-	ToolSubagentStatus:            {"after_seq", "batch_id", "health", "include_digest", "include_resolved", "include_results", "include_terminal", "limit", "mode", "scope"},
-	ToolSubagentInspectTask:       {"agent", "child_session_id", "id", "include_status", "limit", "max_chars", "offset", "sections", "session_id", "target", "task_id"},
-	ToolReadAgentResult:           {"id", "limit", "max_chars", "offset", "sections", "task_id"},
-	ToolAckLifecycle:              {"notification_id", "decision", "note", "reason", "state", "until", "expected_version"},
-	ToolControlDescendant:         {"notification_id", "action", "reason", "cascade", "expected_version", "extend_by_ms", "new_deadline", "extend_which"},
+	ToolSubagentInspectTask:       {"agent", "child_session_id", "id", "limit", "max_chars", "offset", "sections", "session_id", "target", "task_id"},
 	ToolScheduleCreate:            {"after_seconds", "at", "cron", "daily", "every_seconds", "prompt", "title", "weekly"},
 	ToolScheduleList:              {},
 	ToolScheduleUpdate:            {"at", "cron", "daily", "every_seconds", "id", "prompt", "title", "weekly"},
@@ -116,7 +111,7 @@ func brokerIgnoredArgHint(toolName, key string) string {
 	case "team_id", "to_agent":
 		return "team-scoped tools are team_run_create, team_run_start, team_wait, team_send, team_mailbox, team_task_spec and team_task_context"
 	case "notification_id":
-		return "supervision notifications belong to subagent_status(include_digest=true), subagent_ack_lifecycle and subagent_control"
+		return "supervision notifications are retired; consume child reports from subagent_wait mailbox messages instead"
 	case "agent_id":
 		return "team_mailbox addresses a mailbox by agent_id; child sessions use id/session_id"
 	case "target":

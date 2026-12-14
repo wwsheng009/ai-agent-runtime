@@ -30,7 +30,7 @@ import (
 // 响应（HTTP 200，status 字段表达结果）：
 //
 //	{
-//	  "status": "completed"|"settled"|"timeout"|"interrupted"|
+//	  "status": "completed"|"waiting"|"settled"|"timeout"|"interrupted"|
 //	            "requires_approval"|"requires_answer"|"rejected"|"error",
 //	  "session_id": "...", "turn_id": "...", "elapsed_ms": 1234,
 //	  "queued": true, "busy": false, "pending_inputs": 0, "llm_observed": true,
@@ -224,8 +224,9 @@ type chatWebInvokeResponse struct {
 	// PendingApproval / PendingQuestion 仅在 requires_approval /
 	// requires_answer（或等待期间出现等待）时携带，结构与
 	// /web/api/events 的 connected 事件一致。
-	PendingApproval map[string]interface{} `json:"pending_approval,omitempty"`
-	PendingQuestion map[string]interface{} `json:"pending_question,omitempty"`
+	PendingApproval   map[string]interface{} `json:"pending_approval,omitempty"`
+	PendingQuestion   map[string]interface{} `json:"pending_question,omitempty"`
+	WaitingForMailbox bool                   `json:"waiting_for_mailbox,omitempty"`
 }
 
 // HandleChatWebAPIInvoke 处理同步远程调用：注入 prompt、等待 turn 结束，
@@ -620,6 +621,7 @@ type chatWebInvokeSample struct {
 	Interrupted     bool
 	PendingApproval bool
 	PendingQuestion bool
+	MailboxWaiting  bool
 	// ExpectTurn 表示本次注入的输入预期产生一个 LLM turn（非斜杠命令文本）。
 	// 为 true 时禁用 settled 短路：settled 的判据是「消费后宽限期内没有观察到
 	// busy」，而冷启动首轮的工具面/MCP 装载发生在 turn 事件出现之前，会把
@@ -656,6 +658,9 @@ func chatWebInvokeDecide(s chatWebInvokeSample) (string, bool) {
 	}
 	if s.PendingQuestion && s.AttentionStable {
 		return "requires_answer", true
+	}
+	if s.MailboxWaiting {
+		return "waiting", true
 	}
 	if s.BusyAfterConsume && !s.Busy && s.Pending == 0 && s.SinceActivity >= s.Quiet &&
 		(s.Finishes > 0 || s.FreshAssistant) {
@@ -709,6 +714,7 @@ func chatWebInvokeWait(ctx context.Context, session *ChatSession, watch *chatWeb
 		watch.ensureSubscribed(current)
 		ensureChatWebTurnRecorder(current)
 		_, _, busy, approval, question := chatWebInvokeProbeFn(current)
+		mailboxWaiting := chatWebInvokeMailboxWaiting(current)
 		pending := 0
 		if current.InputQueue != nil {
 			pending = current.InputQueue.queuedSubmissionCount()
@@ -737,6 +743,7 @@ func chatWebInvokeWait(ctx context.Context, session *ChatSession, watch *chatWeb
 			Interrupted:      ws.Interrupted,
 			PendingApproval:  approval != nil,
 			PendingQuestion:  question != nil,
+			MailboxWaiting:   mailboxWaiting,
 			ExpectTurn:       expectTurn,
 			AttentionStable:  attentionTicks >= chatWebInvokeAttentionTicks,
 			Quiet:            chatWebInvokeQuietWindow,
@@ -774,10 +781,25 @@ func chatWebInvokeIdle(session *ChatSession) bool {
 	if busy || approval != nil || question != nil {
 		return false
 	}
+	if chatWebInvokeMailboxWaiting(session) {
+		return false
+	}
 	if session.InputQueue != nil && session.InputQueue.queuedSubmissionCount() > 0 {
 		return false
 	}
 	return true
+}
+
+// chatWebInvokeMailboxWaiting reports a parked logical parent turn. The actor
+// may already be SessionIdle after the model request returns, so Summary.Busy
+// alone cannot distinguish a finalized turn from one waiting for mailbox data.
+func chatWebInvokeMailboxWaiting(session *ChatSession) bool {
+	actor := chatWebSessionActor(session)
+	if actor == nil {
+		return false
+	}
+	state := actor.State()
+	return state != nil && state.TurnPhase == runtimechat.ParentTurnPhaseWaiting
 }
 
 // chatWebInvokeProbe 解析当前会话的运行状态：session/turn 标识、是否忙碌、
@@ -828,6 +850,7 @@ func chatWebInvokeFinalize(resp *chatWebInvokeResponse, session *ChatSession, wa
 	}
 	resp.Status = status
 	resp.Reason = reason
+	resp.WaitingForMailbox = status == "waiting"
 	if session != nil {
 		sessionID, turnID, busy, approval, question := chatWebInvokeProbeFn(session)
 		if resp.SessionID == "" {

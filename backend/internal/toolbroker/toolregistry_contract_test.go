@@ -86,8 +86,8 @@ func TestRegistryLegacyAliasesAreNotCanonical(t *testing.T) {
 		"background_task", "task_output", "task_kill", "task_monitor", "task_control", "write_stdin", "task_input",
 		"wait_team", "send_team_message", "read_mailbox_digest",
 		"read_task_spec", "read_task_context", "report_task_outcome", "block_current_task",
-		"spawn_agent", "list_agents", "send_message", "followup_task", "send_input",
-		"resolve_agent_approval", "wait_agent", "read_agent_events", "close_agent", "resume_agent",
+		"spawn_agent", "send_message", "followup_task", "send_input",
+		"resolve_agent_approval", "wait_agent", "close_agent", "resume_agent",
 		"apply_agent_worktree", "discard_agent_worktree",
 		"enter_plan_mode", "exit_plan_mode",
 	}

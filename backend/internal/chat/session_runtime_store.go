@@ -2315,7 +2315,7 @@ func (s *SQLiteRuntimeStore) LoadStateStatus(ctx context.Context, sessionID stri
 	}
 	row := s.readQueryer().QueryRowContext(ctx, `
 		SELECT session_id, status, current_turn_id, current_episode_id,
-		       current_checkpoint_id, suspended_turn_id, suspended_episode_id,
+		       current_checkpoint_id,
 		       turn_phase, finalized_turn_id, finalized_episode_id,
 		       last_run_terminal_reason, head_offset, updated_at
 		FROM session_runtime_state
@@ -2328,8 +2328,6 @@ func (s *SQLiteRuntimeStore) LoadStateStatus(ctx context.Context, sessionID stri
 		currentTurnIDRaw     sql.NullString
 		currentEpisodeIDRaw  sql.NullString
 		currentCheckpointRaw sql.NullString
-		suspendedTurnIDRaw   sql.NullString
-		suspendedEpisodeRaw  sql.NullString
 		turnPhaseRaw         sql.NullString
 		finalizedTurnRaw     sql.NullString
 		finalizedEpisodeRaw  sql.NullString
@@ -2342,8 +2340,6 @@ func (s *SQLiteRuntimeStore) LoadStateStatus(ctx context.Context, sessionID stri
 		&currentTurnIDRaw,
 		&currentEpisodeIDRaw,
 		&currentCheckpointRaw,
-		&suspendedTurnIDRaw,
-		&suspendedEpisodeRaw,
 		&turnPhaseRaw,
 		&finalizedTurnRaw,
 		&finalizedEpisodeRaw,
@@ -2365,12 +2361,6 @@ func (s *SQLiteRuntimeStore) LoadStateStatus(ctx context.Context, sessionID stri
 	}
 	if currentCheckpointRaw.Valid {
 		state.CurrentCheckpointID = currentCheckpointRaw.String
-	}
-	if suspendedTurnIDRaw.Valid {
-		state.SuspendedTurnID = suspendedTurnIDRaw.String
-	}
-	if suspendedEpisodeRaw.Valid {
-		state.SuspendedEpisodeID = suspendedEpisodeRaw.String
 	}
 	if turnPhaseRaw.Valid {
 		state.TurnPhase = ParentTurnPhase(turnPhaseRaw.String)
@@ -2407,7 +2397,7 @@ func (s *SQLiteRuntimeStore) LoadState(ctx context.Context, sessionID string) (*
 		return nil, err
 	}
 	row := s.readQueryer().QueryRowContext(ctx, `
-		SELECT session_id, status, current_turn_id, current_episode_id, current_checkpoint_id, suspended_turn_id, suspended_episode_id,
+		SELECT session_id, status, current_turn_id, current_episode_id, current_checkpoint_id,
 		       turn_phase, finalized_turn_id, finalized_episode_id,
 		       current_run_meta_json, ambient_run_meta_json, stable_tool_surface_json, frozen_turn_tools_json,
 		       stable_tool_surface_ref,
@@ -2432,8 +2422,6 @@ func (s *SQLiteRuntimeStore) LoadState(ctx context.Context, sessionID string) (*
 		currentTurnIDRaw     sql.NullString
 		currentEpisodeIDRaw  sql.NullString
 		currentCheckpointRaw sql.NullString
-		suspendedTurnIDRaw   sql.NullString
-		suspendedEpisodeRaw  sql.NullString
 		turnPhaseRaw         sql.NullString
 		finalizedTurnRaw     sql.NullString
 		finalizedEpisodeRaw  sql.NullString
@@ -2445,8 +2433,6 @@ func (s *SQLiteRuntimeStore) LoadState(ctx context.Context, sessionID string) (*
 		&currentTurnIDRaw,
 		&currentEpisodeIDRaw,
 		&currentCheckpointRaw,
-		&suspendedTurnIDRaw,
-		&suspendedEpisodeRaw,
 		&turnPhaseRaw,
 		&finalizedTurnRaw,
 		&finalizedEpisodeRaw,
@@ -2477,12 +2463,6 @@ func (s *SQLiteRuntimeStore) LoadState(ctx context.Context, sessionID string) (*
 	}
 	if currentCheckpointRaw.Valid {
 		state.CurrentCheckpointID = currentCheckpointRaw.String
-	}
-	if suspendedTurnIDRaw.Valid {
-		state.SuspendedTurnID = suspendedTurnIDRaw.String
-	}
-	if suspendedEpisodeRaw.Valid {
-		state.SuspendedEpisodeID = suspendedEpisodeRaw.String
 	}
 	if turnPhaseRaw.Valid {
 		state.TurnPhase = ParentTurnPhase(turnPhaseRaw.String)
@@ -2677,19 +2657,17 @@ func (s *SQLiteRuntimeStore) SaveState(ctx context.Context, state *RuntimeState)
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO session_runtime_state (
-			session_id, status, current_turn_id, current_episode_id, current_checkpoint_id, suspended_turn_id, suspended_episode_id,
+			session_id, status, current_turn_id, current_episode_id, current_checkpoint_id,
 			turn_phase, finalized_turn_id, finalized_episode_id,
 			current_run_meta_json, ambient_run_meta_json, stable_tool_surface_json,
 			frozen_turn_tools_json, pending_tool_json, pending_approval_json, pending_question_json, last_run_terminal_reason, head_offset, active_job_ids_json, updated_at,
 			stable_tool_surface_ref
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			status = excluded.status,
 			current_turn_id = excluded.current_turn_id,
 			current_episode_id = excluded.current_episode_id,
 			current_checkpoint_id = excluded.current_checkpoint_id,
-			suspended_turn_id = excluded.suspended_turn_id,
-			suspended_episode_id = excluded.suspended_episode_id,
 			turn_phase = excluded.turn_phase,
 			finalized_turn_id = excluded.finalized_turn_id,
 			finalized_episode_id = excluded.finalized_episode_id,
@@ -2706,7 +2684,7 @@ func (s *SQLiteRuntimeStore) SaveState(ctx context.Context, state *RuntimeState)
 			active_job_ids_json = excluded.active_job_ids_json,
 			updated_at = excluded.updated_at
 	`, state.SessionID, string(state.Status), nullIfEmpty(state.CurrentTurnID), nullIfEmpty(state.CurrentEpisodeID),
-		nullIfEmpty(state.CurrentCheckpointID), nullIfEmpty(state.SuspendedTurnID), nullIfEmpty(state.SuspendedEpisodeID),
+		nullIfEmpty(state.CurrentCheckpointID),
 		string(state.TurnPhase), nullIfEmpty(state.FinalizedTurnID), nullIfEmpty(state.FinalizedEpisodeID),
 		nullIfEmptyBytes(currentRunMetaJSON), nullIfEmptyBytes(ambientRunMetaJSON), nullIfEmptyBytes(stableToolSurfaceJSON), nullIfEmptyBytes(frozenTurnToolsJSON), nullIfEmptyBytes(pendingToolJSON), nullIfEmptyBytes(pendingApprovalJSON), nullIfEmptyBytes(pendingQuestionJSON), nullIfEmpty(state.LastRunTerminalReason), state.HeadOffset, activeJobsJSON, state.UpdatedAt.Format(time.RFC3339Nano),
 		nullIfEmpty(stableToolSurfaceRef))
@@ -5367,6 +5345,16 @@ func (s *SQLiteRuntimeStore) init(ctx context.Context) error {
 				ALTER TABLE session_runtime_state ADD COLUMN turn_phase TEXT NOT NULL DEFAULT '';
 				ALTER TABLE session_runtime_state ADD COLUMN finalized_turn_id TEXT;
 				ALTER TABLE session_runtime_state ADD COLUMN finalized_episode_id TEXT;
+			`,
+		},
+		{
+			// v28：父 turn 的 parked/suspended identity 已从运行时状态机删除。
+			// 只保留 current episode、turn phase 和 finalized identity。
+			Version: 28,
+			Name:    "drop_session_runtime_state_suspended_identity",
+			UpSQL: `
+				ALTER TABLE session_runtime_state DROP COLUMN suspended_turn_id;
+				ALTER TABLE session_runtime_state DROP COLUMN suspended_episode_id;
 			`,
 		},
 	}

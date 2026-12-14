@@ -36,7 +36,11 @@ func inspectProcess(pid int) processHealth {
 	var creation, exit, kernel, user windows.Filetime
 	identity := ""
 	if err := windows.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err == nil {
-		identity = fmt.Sprintf("%d:%d", creation.HighDateTime, creation.LowDateTime)
+		identity = processCreationID(creation)
 	}
 	return processHealth{Running: true, Identity: identity}
+}
+
+func processCreationID(t windows.Filetime) string {
+	return fmt.Sprintf("%d:%d", t.HighDateTime, t.LowDateTime)
 }

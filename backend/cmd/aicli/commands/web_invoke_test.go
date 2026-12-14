@@ -141,6 +141,11 @@ func TestChatWebInvokeDecide(t *testing.T) {
 			s.AttentionStable = true
 			s.Busy = true
 		}, "requires_answer", true},
+		{"mailbox waiting", func(s *chatWebInvokeSample) {
+			s.MailboxWaiting = true
+			s.BusyAfterConsume = true
+			s.Finishes = 1
+		}, "waiting", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

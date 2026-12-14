@@ -83,10 +83,6 @@ type Config struct {
 	// 显式 false 恢复引入该机制前的强制分支（软阈值 ⇒ cancel_requested），
 	// 用于灰度回退，无需回滚二进制。
 	EscalateFirst *bool `json:"escalate_first,omitempty" yaml:"escalate_first,omitempty"`
-	// SuspensionEnabled 是 turn 挂起（suspend + 同 turn resume）的开关
-	// （I9 / §10 回滚项）。nil/true（默认）且 durability 探测通过时允许挂起；
-	// 显式 false 时一律走 legacy 同步路径（"结束再唤醒"），不占用 turn。
-	SuspensionEnabled *bool `json:"suspension_enabled,omitempty" yaml:"suspension_enabled,omitempty"`
 	// StallEscalationMultiplier 是 stall 升级阈值倍率（Q3）：progress_age ≥
 	// 倍率 × ProgressDeadlineAt 时进入"上报"档（ActionTaken=escalated），
 	// 而不是直接取消。0 取默认 2。
@@ -150,7 +146,6 @@ func DefaultConfig() Config {
 
 		// C1-4（#8）：托管 turn / escalate-first 默认值（Q2–Q5、I5）。
 		EscalateFirst:             boolPtr(true),
-		SuspensionEnabled:         boolPtr(true),
 		StallEscalationMultiplier: 2,
 		MaxExtensions:             3,
 		MaxExtensionPerCall:       1,
@@ -230,9 +225,6 @@ func (c Config) WithDefaults() Config {
 	if c.EscalateFirst != nil {
 		d.EscalateFirst = c.EscalateFirst
 	}
-	if c.SuspensionEnabled != nil {
-		d.SuspensionEnabled = c.SuspensionEnabled
-	}
 	if c.StallEscalationMultiplier > 0 {
 		d.StallEscalationMultiplier = c.StallEscalationMultiplier
 	}
@@ -305,17 +297,6 @@ func (c Config) EscalateFirstEnabled() bool {
 		return true
 	}
 	return *c.EscalateFirst
-}
-
-// SuspensionAllowed reports whether turn suspension (park a turn and resume it
-// with the same turn id) may be used once the durability probe passes
-// (I9 / §10). Unset means enabled; an explicit false pins every dispatch to the
-// legacy synchronous path ("finish, then wake"), so no turn is ever parked.
-func (c Config) SuspensionAllowed() bool {
-	if c.SuspensionEnabled == nil {
-		return true
-	}
-	return *c.SuspensionEnabled
 }
 
 // TurnEndCheckEnabled reports whether the turn-end automatic wake drain is

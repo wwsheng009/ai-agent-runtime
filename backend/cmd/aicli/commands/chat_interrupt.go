@@ -18,8 +18,6 @@ const (
 	chatInterruptCleanupTimeout          = 5 * time.Second
 	chatInterruptCleanupWaitTimeout      = chatInterruptCleanupTimeout + time.Second
 	chatInterruptCleanupIncompleteNotice = "[stop] 停止清理未在时限内完成，运行可能仍在终止；可再次按 Esc 重试或稍候。"
-	chatInterruptAbandonFailedNotice     = "[stop] 运行已停止，但挂起回合未能完整放弃；可再次按 Esc 重试。"
-	chatInterruptAbandonedNoticeFormat   = "[stop] 已放弃 %d 个挂起回合。"
 )
 
 // chatInterruptCleanupOutcome reports what the async interrupt cleanup managed
@@ -27,17 +25,13 @@ const (
 // Stopping stage and appends an explicit retry hint instead of silently
 // pretending the run was stopped (plan doc P2-6/E4).
 type chatInterruptCleanupOutcome struct {
-	stopped         bool
-	actors          int
-	failedActors    int
-	abandonedActors int
-	abandonFailures int
+	stopped      bool
+	actors       int
+	failedActors int
 }
 
 type chatInterruptActorOutcome struct {
-	stopped         bool
-	abandonedTurnID string
-	abandonError    string
+	stopped bool
 }
 
 func (h *localChatRuntimeHost) interruptActiveRuns(ctx context.Context, baseSessionID, userID, activeTeamID string) chatInterruptCleanupOutcome {
@@ -56,7 +50,6 @@ func (h *localChatRuntimeHost) interruptActiveRuns(ctx context.Context, baseSess
 		if !actorOutcome.stopped {
 			outcome.failedActors++
 		}
-		h.recordInterruptActorOutcome(&outcome, actorOutcome)
 		h.markRuntimeSessionStopped(ctx, baseSessionID)
 	}
 	for sessionID := range teamSessionIDs {
@@ -68,15 +61,12 @@ func (h *localChatRuntimeHost) interruptActiveRuns(ctx context.Context, baseSess
 		if !actorOutcome.stopped {
 			outcome.failedActors++
 		}
-		h.recordInterruptActorOutcome(&outcome, actorOutcome)
 		h.markRuntimeSessionStopped(ctx, sessionID)
 	}
-	attempted, failed, abandoned, abandonFailures := h.interruptChildAgentRuns(ctx, baseSessionID, userID, teamSessionIDs)
+	attempted, failed := h.interruptChildAgentRuns(ctx, baseSessionID, userID, teamSessionIDs)
 	outcome.actors += attempted
 	outcome.failedActors += failed
-	outcome.abandonedActors += abandoned
-	outcome.abandonFailures += abandonFailures
-	outcome.stopped = outcome.failedActors == 0 && outcome.abandonFailures == 0 && ctx.Err() == nil
+	outcome.stopped = outcome.failedActors == 0 && ctx.Err() == nil
 	return outcome
 }
 
@@ -103,13 +93,13 @@ func (h *localChatRuntimeHost) interruptChildAgentRuns(
 	ctx context.Context,
 	baseSessionID, userID string,
 	skip map[string]struct{},
-) (attempted int, failed int, abandoned int, abandonFailures int) {
+) (attempted int, failed int) {
 	if h == nil || h.SessionStore == nil || strings.TrimSpace(baseSessionID) == "" {
-		return 0, 0, 0, 0
+		return 0, 0
 	}
 	sessions, err := h.listInterruptCandidateSessions(ctx, userID)
 	if err != nil {
-		return 0, 0, 0, 0
+		return 0, 0
 	}
 	byID := make(map[string]*runtimechat.Session, len(sessions))
 	for _, item := range sessions {
@@ -140,27 +130,9 @@ func (h *localChatRuntimeHost) interruptChildAgentRuns(
 		if !actorOutcome.stopped {
 			failed++
 		}
-		if actorOutcome.abandonedTurnID != "" {
-			abandoned++
-		}
-		if strings.TrimSpace(actorOutcome.abandonError) != "" {
-			abandonFailures++
-		}
 		h.markRuntimeSessionStopped(ctx, sessionID)
 	}
-	return attempted, failed, abandoned, abandonFailures
-}
-
-func (h *localChatRuntimeHost) recordInterruptActorOutcome(
-	outcome *chatInterruptCleanupOutcome,
-	actor chatInterruptActorOutcome,
-) {
-	if actor.abandonedTurnID != "" {
-		outcome.abandonedActors++
-	}
-	if strings.TrimSpace(actor.abandonError) != "" {
-		outcome.abandonFailures++
-	}
+	return attempted, failed
 }
 
 // listInterruptCandidateSessions resolves the session set used for child-agent
@@ -265,7 +237,7 @@ func (h *localChatRuntimeHost) stopTeamLifecycleLoop(teamID string) {
 }
 
 // interruptActorRun stops one session actor and reports whether the stop
-// actually completed, plus the parked-turn abandon result returned by the actor.
+// actually completed.
 // Only an expired deadline/cancellation counts as failure: "no active run" /
 // "already stopped" errors are routine and must not turn into a user-visible
 // "cleanup incomplete" notice.
@@ -285,12 +257,7 @@ func (h *localChatRuntimeHost) interruptActorRun(ctx context.Context, sessionID 
 	actor.MarkUserInterrupt()
 	interruptCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	actorOutcome, interruptErr := actor.InterruptWithOutcome(interruptCtx)
-	result.abandonedTurnID = strings.TrimSpace(actorOutcome.AbandonedTurnID)
-	result.abandonError = strings.TrimSpace(actorOutcome.AbandonError)
-	if result.abandonError != "" {
-		h.logActorAbandonFailure(sessionID, result.abandonError)
-	}
+	_, interruptErr := actor.InterruptWithOutcome(interruptCtx)
 	// Interrupt only cancels the active turn and marks runtime state stopped.
 	// The SessionActor itself must be stopped so OnStop releases the session
 	// lease; otherwise a later terminal/process still sees ownership conflict.
@@ -328,17 +295,6 @@ func (h *localChatRuntimeHost) logActorInterruptFailure(sessionID string, interr
 		return
 	}
 	message := fmt.Sprintf("[interrupt] actor stop incomplete session=%s interrupt_err=%v stop_err=%v", sessionID, interruptErr, stopErr)
-	if h.BaseSession != nil {
-		writeSessionDebugInfo(h.BaseSession, message, false)
-	}
-}
-
-func (h *localChatRuntimeHost) logActorAbandonFailure(sessionID, abandonErr string) {
-	if h == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(abandonErr) == "" {
-		return
-	}
-	message := fmt.Sprintf("[interrupt] parked-turn abandon incomplete session=%s abandon_err=%s",
-		sessionID, strings.TrimSpace(abandonErr))
 	if h.BaseSession != nil {
 		writeSessionDebugInfo(h.BaseSession, message, false)
 	}

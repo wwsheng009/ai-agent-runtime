@@ -34,10 +34,11 @@ func buildExecFinalizationIncomplete(ctx context.Context, session *ExecSession) 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	turnID := strings.TrimSpace(host.localTurnIDForSession(ctx, parentSessionID))
-	record := execTurnSuspension(ctx, store, parentSessionID, turnID)
-	if record != nil && turnID == "" {
-		turnID = strings.TrimSpace(record.TurnID)
+	turnID := ""
+	if host.RuntimeStore != nil {
+		if state, stateErr := host.RuntimeStore.LoadState(ctx, parentSessionID); stateErr == nil && state != nil {
+			turnID = strings.TrimSpace(state.CurrentTurnID)
+		}
 	}
 
 	seenBatch := make(map[string]struct{})
@@ -73,98 +74,20 @@ func buildExecFinalizationIncomplete(ctx context.Context, session *ExecSession) 
 		}
 	}
 
-	if record != nil {
-		for _, batchID := range record.ObligationBatchIDs() {
-			batch, err := store.GetBatch(ctx, strings.TrimSpace(batchID))
-			if err != nil || batch == nil || !strings.EqualFold(strings.TrimSpace(batch.ParentSessionID), parentSessionID) {
-				continue
-			}
-			addBatch(batch)
-		}
-		addExecAgentSessionResults(ctx, host, record, finalization, seenChild)
-	}
-
-	// The parked record can disappear after a successful settlement while the
-	// current run is still unwinding. Fall back to the batches anchored to the
-	// same parent turn so the timeout still reports their durable results.
-	if len(finalization.ChildResults) == 0 && turnID != "" {
+	// The timeout still reports the durable results of the batches anchored to
+	// the same parent turn.
+	if turnID != "" {
 		batches, err := store.ListBatches(ctx, subagentbatch.BatchFilter{ParentSessionID: parentSessionID})
 		if err == nil {
 			for _, batch := range batches {
-				if strings.TrimSpace(batch.ParentTurnID) != turnID {
-					continue
+				if strings.TrimSpace(batch.ParentTurnID) == turnID {
+					addBatch(&batch)
 				}
-				addBatch(&batch)
 			}
 		}
 	}
 
 	return finalization
-}
-
-func execTurnSuspension(ctx context.Context, store subagentbatch.BatchStore, parentSessionID, turnID string) *subagentbatch.TurnSuspension {
-	if store == nil || strings.TrimSpace(parentSessionID) == "" {
-		return nil
-	}
-	if turnID = strings.TrimSpace(turnID); turnID != "" {
-		record, ok, err := store.GetTurnSuspension(ctx, parentSessionID, turnID)
-		if err == nil && ok {
-			return record
-		}
-		return nil
-	}
-	records, err := store.ListTurnSuspensions(ctx, parentSessionID)
-	if err != nil {
-		return nil
-	}
-	for _, record := range records {
-		if record != nil && record.HasChildResults() {
-			return record
-		}
-	}
-	return nil
-}
-
-func addExecAgentSessionResults(
-	ctx context.Context,
-	host *localChatRuntimeHost,
-	record *subagentbatch.TurnSuspension,
-	finalization *ExecFinalizationIncomplete,
-	seenChild map[string]struct{},
-) {
-	if record == nil || finalization == nil {
-		return
-	}
-	resolver := host.agentSessionObligationResolver()
-	for _, obligationID := range record.ObligationIDs {
-		childSessionID := subagentbatch.AgentSessionIDFromObligation(obligationID)
-		if childSessionID == "" {
-			continue
-		}
-		status := "unknown"
-		terminal := false
-		found := false
-		if resolver != nil {
-			execution, viewFound, err := resolver.AgentSessionExecution(ctx, childSessionID)
-			if err == nil {
-				found = viewFound
-				terminal = subagentbatch.ExecutionTerminal(execution.Status)
-			}
-		}
-		if found && terminal {
-			status = "completed"
-			finalization.CompletedObligations++
-		} else {
-			if found {
-				status = "running"
-			}
-			finalization.PendingObligations++
-		}
-		addExecChildResult(finalization, seenChild, toolbroker.SynthesisChildResult{
-			SessionID: childSessionID,
-			Status:    status,
-		})
-	}
 }
 
 func addExecChildResult(

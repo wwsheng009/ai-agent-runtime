@@ -1482,9 +1482,8 @@ func chatAgentControlConsistencyLinesWithAudit(session *ChatSession, audit chatA
 	return append(lines, chatAgentConsistencyTailLines(session)...)
 }
 
-// chatAgentConsistencyTailLines 是一致性审计之后的部分：P2-9 最近一次周期对账
-// 的缓存结果、P2-8 本进程观察到的配额回收事件汇总（agent.reclaimed），以及
-// 缓存的对账动作。全部取自内存缓存，不触发新的 pass。
+// chatAgentConsistencyTailLines 是一致性审计之后的部分：P2-8 本进程观察到的
+// 配额回收事件汇总（agent.reclaimed）。取自内存缓存，不触发新的 pass。
 //
 // 拆出来供 agents 区块的缓存采集器复用：采集在后台线程跑，age 由读取方按样本
 // 时间戳计算，所以这里不写年龄。
@@ -1492,17 +1491,7 @@ func chatAgentConsistencyTailLines(session *ChatSession) []string {
 	if session == nil || session.LocalRuntimeHost == nil {
 		return nil
 	}
-	lines := []string{"  " + session.LocalRuntimeHost.localRegistryReconcileSummary()}
-	lines = append(lines, "  "+session.LocalRuntimeHost.localAgentReclaimSummary())
-	if reconciler := session.LocalRuntimeHost.localRegistryReconcile(); reconciler != nil {
-		if cached, _, ok := reconciler.LastReport(); ok {
-			for _, action := range cached.Actions {
-				lines = append(lines, fmt.Sprintf("  reconcile_action=%s agent=%s action=%s rows=%d reason=%s",
-					action.IssueCode, chatDebugValueOrNone(action.AgentID), action.Action, action.Rows, chatDebugValueOrNone(action.Reason)))
-			}
-		}
-	}
-	return lines
+	return []string{"  " + session.LocalRuntimeHost.localAgentReclaimSummary()}
 }
 
 func chatDebugAgentGraphLines(session *ChatSession) []string {
@@ -2381,10 +2370,6 @@ func chatAgentPanelRegistryLineWithAudit(session *ChatSession, audit chatAgentRe
 		} else {
 			parts = append(parts, fmt.Sprintf("consistency_issues=%d", audit.Report.IssueCount))
 		}
-	}
-	// P2-9 可见性：缓存的对账摘要（含最近一次对账时间与收敛行数）。
-	if summary := session.LocalRuntimeHost.localRegistryReconcileSummary(); strings.TrimSpace(summary) != "" {
-		parts = append(parts, summary)
 	}
 	// P2-8 方案 4 可见性：配额回收产品事件汇总（无事件总线时保持现状，不占位）。
 	if session.LocalRuntimeHost.EventBus != nil {

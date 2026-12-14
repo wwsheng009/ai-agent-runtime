@@ -98,6 +98,32 @@ func TestDecodeSubagentTasksRejectsRemovedBatchDeadline(t *testing.T) {
 	}
 }
 
+// Only subagent_spawn supports workspace_path. The batch decoder must fail the
+// whole call with the supported-tool guidance instead of silently dropping the
+// binding from a task the model believes it scoped.
+func TestDecodeSubagentTasksRejectsWorkspacePathBinding(t *testing.T) {
+	for name, args := range map[string]map[string]interface{}{
+		"top-level": {
+			"agents":         []interface{}{map[string]interface{}{"id": "worker", "goal": "inspect"}},
+			"workspace_path": "/repos/sibling",
+		},
+		"task-level": {
+			"agents": []interface{}{map[string]interface{}{
+				"id": "worker", "goal": "inspect", "workspace_path": "/repos/sibling",
+			}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			message := decodeSubagentTasksError(t, args)
+			for _, want := range []string{"workspace_path", "only supported by subagent_spawn"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("error %q does not mention %q", message, want)
+				}
+			}
+		})
+	}
+}
+
 func TestDecodeSubagentTasksRejectsUnknownDependency(t *testing.T) {
 	message := decodeSubagentTasksError(t, subagentDecodeArgs(
 		map[string]interface{}{"id": "writer", "goal": "apply the patch"},

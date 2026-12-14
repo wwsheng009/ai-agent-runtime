@@ -16,7 +16,10 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimebootstrap "github.com/wwsheng009/ai-agent-runtime/internal/bootstrap"
 	cacheanalytics "github.com/wwsheng009/ai-agent-runtime/internal/cacheanalytics"
@@ -188,31 +191,21 @@ type localChatRuntimeHost struct {
 	// 遇到认领时改为登记延迟重建（下一轮兑现），绝不把 actor 从提交脚下驱逐
 	//（否则提交拿到的 actor 可能在 BeginRun 前被 Stop，形成静默撕裂）。
 	// map 惰性创建：大量测试以结构体字面量构造 host，不要求构造器参与。
-	actorClaimMu    sync.Mutex
-	actorClaims     map[string]int
-	TeamLifecycle   teamLifecycleService
-	ActorRegistry   *localActorRegistry
-	Supervision     *runtimeserver.SupervisionControlPlane
-	SubagentBatches subagentbatch.BatchStore
-	MemoryRuntime   *memoryruntime.Runtime
+	actorClaimMu      sync.Mutex
+	actorClaims       map[string]int
+	TeamLifecycle     teamLifecycleService
+	ActorRegistry     *localActorRegistry
+	Supervision       *runtimeserver.SupervisionControlPlane
+	SubagentBatches   subagentbatch.BatchStore
+	AgentMailbox      agentmailbox.Store
+	MailboxRelay      *agentmailbox.RelayRunner
+	ParentCoordinator *agentcoord.ParentCoordinator
+	MemoryRuntime     *memoryruntime.Runtime
 	// memoryMaintenanceShared means MemoryRuntime is owned by the process-wide
 	// workspace registry; its store/ticker must not be closed by this host.
 	memoryMaintenanceShared bool
 	memoryTaskBridgeOnce    sync.Once
-	supervisionWake         *supervision.ResumeDispatcher
 	supervisionConfig       supervision.Config
-	// turnRecoveryCutoff is the one-shot cutoff for repairing turns parked by a
-	// previous process (see recoverExhaustedTurnResumes).
-	turnRecoveryCutoffOnce sync.Once
-	turnRecoveryCutoff     time.Time
-	// turnResumeSweepOnce owns recovery independently of the optional registry.
-	// Admission and asyncWG.Add are fenced by subagentMu against Close.
-	turnResumeSweepOnce sync.Once
-	// supervisionNudges tracks coalesced asynchronous parent nudges. Protected
-	// by subagentMu so worker admission and asyncWG.Add cannot race Close.
-	supervisionNudges      map[localSupervisionNudgeKey]*localSupervisionNudge
-	supervisionNudgeCtx    context.Context
-	supervisionNudgeCancel context.CancelFunc
 	// executionSupervisor / executionSupervisorStop 是 P0-4 的 CLI 本地
 	// child-run 看门狗：与 API 侧共用 supervision.ExecutionRunStore，惰性构建，
 	// 关闭 host 时随 lifecycleCtx 一起停止。
@@ -228,22 +221,6 @@ type localChatRuntimeHost struct {
 	// 缓存陈旧 run。惰性创建（多数测试以结构体字面量构造 host）。
 	progressRunMu  sync.Mutex
 	progressRunIDs map[string]progressRunCacheEntry
-	// registryReconciler / registryReconcilerStop 是 P2-9 的周期一致性对账：
-	// 低频审计 durable registry 与实际会话的漂移，并按 observe/enforce 决定
-	// 是否收敛；同样随 lifecycleCtx 停止（见 chat_actor_reconcile.go）。
-	registryReconcilerOnce sync.Once
-	registryReconciler     *agentcontrol.Reconciler
-	registryReconcilerStop context.CancelFunc
-	// progressCheckOnce / progressCheckStop 是 P2-D 的 opt-in 周期巡查
-	//（supervision.progress_check_interval，默认 0 关闭）：与其它后台循环
-	// 一样随 lifecycleCtx + asyncWG 停止，见 chat_actor_progress_check.go。
-	progressCheckOnce sync.Once
-	progressCheckStop context.CancelFunc
-	// wakeFallbackOnce / wakeFallbackStop 是默认开启的 wake 兜底扫描
-	//（supervision.wake_fallback_interval，0 取默认 60s、负值关闭）：为
-	// 边沿触发投递补一道保险，见 chat_actor_wake_fallback.go。
-	wakeFallbackOnce sync.Once
-	wakeFallbackStop context.CancelFunc
 	// waitFeedbackTrackerOnce / waitFeedbackTracker 是等待期兜底反馈的节拍器
 	//（delta 即时 + 长静默升级一次，无变化不重复心跳；见
 	// chat_actor_wait_feedback.go）。内存态：重启后重新计时即可。
@@ -268,15 +245,9 @@ type localChatRuntimeHost struct {
 	closing              bool
 	actorTurnGateMu      sync.Mutex
 	actorTurnGates       map[string]chan struct{}
-	// parkedTurnEdgeMu / parkedTurnEdges 保证「同一 turn 的 turn.suspended / 在途
-	// 降级信号只播报一次」：轻量 subagent_spawn 子代理在派发时由宿主侧挂起，与批次
-	// 派发的挂起路径可能竞争同一记录，边沿判定需要宿主侧去重。键为 sessionID|turnID
-	//（降级信号加 inflight| 前缀）。惰性创建：测试常以结构体字面量构造 host。
-	parkedTurnEdgeMu sync.Mutex
-	parkedTurnEdges  map[string]bool
-	lifecycleCtx     context.Context
-	lifecycleCancel  context.CancelFunc
-	asyncWG          sync.WaitGroup
+	lifecycleCtx         context.Context
+	lifecycleCancel      context.CancelFunc
+	asyncWG              sync.WaitGroup
 
 	// observeOnce / observeSvc 缓存本地 Runtime Observation Plane 服务：
 	// ensureLocalObserveService 惰性构建一次，host.Close() 时释放。
@@ -381,7 +352,6 @@ func (h *localChatRuntimeHost) Close() {
 		if h.lifecycleCancel != nil {
 			h.lifecycleCancel()
 		}
-		h.stopLocalSupervisionWakeDispatcher()
 		h.waitForWarmup()
 		h.asyncWG.Wait()
 		if waitForSubagentOps && subagentIdle != nil {
@@ -557,41 +527,29 @@ func localSubagentParentHistory(host *localChatRuntimeHost) func(ctx context.Con
 	}
 }
 
-// localSubagentBatchLifecycleProjector is the live host bridge for both
-// synchronous and durable background subagent_spawn_batch terminal states. The
-// agent package stays independent from supervision; this adapter turns the
-// host-neutral record into a durable lifecycle notification and then offers
-// the wake consumer a runnable transition point.
+// localSubagentBatchLifecycleProjector is retained only as the terminal
+// convergence hook for successful child sessions. Parent-facing batch results
+// are already written to the child_report_outbox in the terminal transaction and
+// published by the mailbox relay; this adapter must never create a supervision
+// notification.
 func localSubagentBatchLifecycleProjector(host *localChatRuntimeHost) agent.BatchLifecycleProjector {
-	return localSubagentBatchLifecycleProjectorWithWakeDrainMode(host, true, false)
+	return func(ctx context.Context, terminal agent.BatchTerminalLifecycle) error {
+		if host == nil {
+			return nil
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		localConvergeTerminalBatchChildren(ctx, host, terminal)
+		return nil
+	}
 }
 
-// localSubagentBatchRecoveryLifecycleProjector persists and schedules durable
-// lifecycle wakes during startup recovery. Interactive resume defers delivery
-// until the next normal parent runnable transition so startup cannot suppress
-// the first composer; headless recovery keeps its immediate-delivery behavior.
-func localSubagentBatchRecoveryLifecycleProjector(host *localChatRuntimeHost) agent.BatchLifecycleProjector {
-	drainWake := host == nil || !chatHostSessionInteractive(host.BaseSession)
-	return localSubagentBatchLifecycleProjectorWithWakeDrainMode(host, drainWake, drainWake)
-}
-
-// localSubagentBatchStartupReplay 是启动期唯一的终态重放入口（实时装配路径与后台
-// 恢复路径都走它）。
-//
-// 它刻意使用「无 worker + interactive 感知」的 coordinator：ReplayTerminalDeliveries
-// 会对每个遗留终态 background batch 重新投影一次 lifecycle，而实时 coordinator 的
-// 投影器（localSubagentBatchLifecycleProjector）drainWake 恒为 true ——
-// ProjectLifecycle 刚 schedule 出来的 critical wake 会在同一次重放里被立刻 drain 成
-// 一个真实父 turn。
-//
-// 2026-09-23 现场回归：交互式 `aicli resume` 启动期先落一行
-// supervision_wake_delivered，紧接着 session_start 带着 supervision.AutoWakePrompt
-// 直接开了一个隐藏 turn。用户看到的是没有 `>` 输入区的 "Analyzing"（actor Busy 抑制
-// composer）和在 5 万 token 恢复上下文上白烧的一个 LLM turn（"恢复非常慢"）。
-//
-// 换成恢复态投影器后：lifecycle 投影与 mailbox 幂等补投逐字节不变，只有 wake drain
-// 被推迟到下一次自然 turn 的 preflight digest 或显式 `/supervision wake --deliver`；
-// headless（NoInteractive）场景仍然立即投递，行为不变。
+// localSubagentBatchStartupReplay is the single startup replay entry point.
+// It only runs the optional host-side child convergence hook and terminal
+// bookkeeping; task reports are already durable in child_report_outbox and are
+// published by the mailbox relay. It never creates a parent turn or a
+// supervision notification.
 func localSubagentBatchStartupReplay(ctx context.Context, host *localChatRuntimeHost, store subagentbatch.BatchStore, parentSessionID string, limit int) {
 	if host == nil || store == nil {
 		return
@@ -599,138 +557,21 @@ func localSubagentBatchStartupReplay(ctx context.Context, host *localChatRuntime
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	replayer := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
-		Store:              store,
-		Emitter:            localSubagentBatchEmitter(host),
-		TerminalSink:       localSubagentBatchTerminalSink(host),
-		LifecycleProjector: localSubagentBatchRecoveryLifecycleProjector(host),
-	})
-	_, _ = replayer.SetTerminalSinkAndReplay(ctx, localSubagentBatchTerminalSink(host), parentSessionID, limit)
-}
-
-func localSubagentBatchLifecycleProjectorWithWakeDrain(host *localChatRuntimeHost, drainWake bool) agent.BatchLifecycleProjector {
-	return localSubagentBatchLifecycleProjectorWithWakeDrainMode(host, drainWake, false)
-}
-
-func localSubagentBatchLifecycleProjectorWithWakeDrainMode(host *localChatRuntimeHost, drainWake, waitForDrain bool) agent.BatchLifecycleProjector {
-	return func(ctx context.Context, terminal agent.BatchTerminalLifecycle) error {
-		if host == nil || host.Supervision == nil || host.Supervision.Store == nil {
-			return fmt.Errorf("local supervision control plane is not configured")
-		}
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		rootScopeID := strings.TrimSpace(terminal.RootScopeID)
-		if rootScopeID == "" {
-			rootScopeID = strings.TrimSpace(terminal.ParentSessionID)
-		}
-		parentSessionID := strings.TrimSpace(terminal.ParentSessionID)
-		if rootScopeID == "" || parentSessionID == "" || strings.TrimSpace(terminal.BatchID) == "" {
-			return fmt.Errorf("subagent batch lifecycle requires root, parent and batch ids")
-		}
-
-		severity := supervision.SeverityInfo
-		supervisionState := supervision.SupervisionTerminated
-		resolution := supervision.ResolutionClosed
-		recommended := string(supervision.ActionInspect)
-		convergeHint := ""
-		reason := fmt.Sprintf("subagent batch %s finished with status %s (%d/%d completed)", terminal.BatchID, terminal.Status, terminal.CompletedCount, terminal.TaskCount)
-		switch subagentbatch.ExecutionStatusFromBatch(terminal.Status) {
-		case subagentbatch.ExecutionFailed:
-			// 2026-09-26 真机回归：批次已终态（reason 就是 "finished with status
-			// failed"），supervision_state 落 terminated；blocked 的语义是"等外部
-			// 裁决/审批"，会让 digest 与矩阵把它读成"待决策卡住"，与 Reason 自相
-			// 矛盾（见 §7.9 的 subagent_status 复现）。severity/resolution 保持
-			// critical + unresolved：父代理仍必须看到失败并汇报，只是不再谎称
-			// "有可裁决的行"。
-			severity = supervision.SeverityCritical
-			supervisionState = supervision.SupervisionTerminated
-			resolution = supervision.ResolutionUnresolved
-			recommended = string(supervision.ActionInspect)
-		case subagentbatch.ExecutionTimedOut:
-			severity = supervision.SeverityCritical
-			supervisionState = supervision.SupervisionTimedOut
-			resolution = supervision.ResolutionUnresolved
-			recommended = string(supervision.ActionCancel)
-		case subagentbatch.ExecutionOrphaned:
-			severity = supervision.SeverityCritical
-			supervisionState = supervision.SupervisionOrphaned
-			resolution = supervision.ResolutionUnresolved
-			recommended = string(supervision.ActionCancel)
-		case subagentbatch.ExecutionCanceled:
-			severity = supervision.SeverityWarning
-			supervisionState = supervision.SupervisionTerminated
-			resolution = supervision.ResolutionClosed
-		default:
-			// P1-C：成功完成的 batch 行推荐"收敛"——关闭已结束的子会话。
-			// 该行本身是 resolution=closed，evaluator 对已关闭行只允许
-			// inspect（plan §4.1.1），所以推荐动作必须配合 reason 里的
-			// subagent_close 工具提示使用，而不是让模型对终态行发 control 动作。
-			if terminal.FailedCount == 0 && terminal.TimedOutCount == 0 {
-				recommended = string(supervision.ActionClose)
-				convergeHint = localBatchConvergeHint(ctx, host, terminal.BatchID)
-			}
-		}
-		if strings.TrimSpace(terminal.Error) != "" {
-			reason += ": " + strings.TrimSpace(terminal.Error)
-		}
-		if convergeHint != "" {
-			reason += "; " + convergeHint
-		}
-		notification, err := supervision.ProjectLifecycleWithCriticalDelivery(ctx, host.Supervision.Store, supervision.LifecycleProjection{
-			RootScopeID:           rootScopeID,
-			TargetParentSessionID: parentSessionID,
-			SubjectKind:           supervision.SubjectAgentRun,
-			SubjectID:             terminal.BatchID,
-			SubjectVersion:        terminal.SubjectVersion,
-			EventType:             terminal.EventType,
-			Severity:              severity,
-			SupervisionState:      supervisionState,
-			Reason:                reason,
-			RecommendedAction:     recommended,
-			AllowedActions:        []string{string(supervision.ActionInspect), string(supervision.ActionCancel), string(supervision.ActionClose)},
-			ResolutionState:       resolution,
-			TurnID:                strings.TrimSpace(terminal.ParentTurnID),
-			FinalizationPolicy:    "required",
-		}, func(ctx context.Context, notification supervision.Notification, req supervision.WakeRequest) (bool, error) {
-			if host.BaseSession != nil && !host.BaseSession.NoInteractive {
-				return false, nil
-			}
-			return host.deliverCriticalLifecycle(ctx, notification, req)
-		})
-		if err != nil {
-			return err
-		}
-		// 子代理终态失败/超时/孤儿的操作者可见性（docs/gateway/08-notifications.md
-		// §3 的失败行）：父会话稍后会被 wake 唤醒处理，但控制台在此之前就应看到
-		// error 徽标与高优先通知，而不是等父回合结束。
-		if severity == supervision.SeverityCritical {
-			markGatewaySubagentFailure(host.BaseSession, parentSessionID)
-		}
-		// P1-C 方案 C：batch 终态投影之后按策略收敛已完成的子会话（默认 off
-		// 时该调用不产生任何写入）。
-		localConvergeTerminalBatchChildren(ctx, host, terminal)
-		// §6.12 成功批次缺边修复：ProjectLifecycle 只为未决 critical 排 wake，
-		// 成功时需补排结算 wake。提交后只 enqueue drain，避免阻塞终态发布者。
-		if !supervision.LifecycleWakeScheduled(notification) {
-			_, _ = supervision.NudgeSession(ctx, host.turnResumeHost(rootScopeID), parentSessionID)
-		}
-		if !drainWake {
-			return nil
-		}
-		if waitForDrain {
-			err := host.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID)
-			if errors.Is(err, supervision.ErrWakeParentBusy) || errors.Is(err, supervision.ErrWakeRateLimited) {
-				return nil
-			}
-			return err
-		}
-		// A batch terminal callback can run on the actor's model-finalization
-		// stack. Only enqueue here; the independent dispatcher owns all actor
-		// admission/wake delivery work.
-		host.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
-		return nil
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		parentSessionID = host.baseRuntimeSessionID()
 	}
+	if parentSessionID == "" {
+		return
+	}
+	replayer := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
+		Store: store,
+		// Replay is recovery bookkeeping, not a new live terminal transition.
+		// Keep Emitter nil so historical batches cannot be re-rendered as if
+		// they just completed in the current session.
+		LifecycleProjector: localSubagentBatchLifecycleProjector(host),
+	})
+	_, _ = replayer.ReplayTerminalDeliveries(ctx, parentSessionID, limit)
 }
 
 // localAutoCloseCompletedPolicy 解析 agents.autoCloseCompleted（P1-C 方案 C）。
@@ -750,119 +591,39 @@ func localAutoCloseCompletedPolicy(host *localChatRuntimeHost) string {
 	}
 }
 
-// localConvergeTerminalBatchChildren 是 P1-C 方案 C 的收敛钩子：batch 终态后，
-// 对「任务成功」的终态子会话先投影一条 unresolved 的收敛行（recommended_action=
-// close），再通过 LocalControlService.Control 真正关闭子会话——关闭动作因此有
-// durable action audit，回执由 ActionService 的 resolution 投影产出。
-//
-// 契约：
-//   - opt-in：agents.autoCloseCompleted 默认 off，本函数在 off 时不产生任何投影/
-//     动作，宿主行为与实施前逐字节一致；
-//   - 只收敛成功的子会话：failed/timed_out/canceled 的终态子会话是父 agent 需要
-//     判断的现场，批次级 critical/警告行已经覆盖它们；
-//   - 幂等：重放（startup recovery + 实时投影）时收敛行已 decided/resolved，
-//     ActionRequired() 为 false，不重复关闭、不重复写 audit；
-//   - best-effort：控制面未装配执行器时连收敛行都不投影（悬空建议比没有建议更
-//     糟）；单点失败不影响 batch 终态投影结果，也不阻塞其它子会话。
+// localConvergeTerminalBatchChildren releases the spawn-thread quota for
+// successful batch children when agents.autoCloseCompleted is enabled. It is a
+// host maintenance action only: no notification, attention row, or parent-turn
+// input is created.
 func localConvergeTerminalBatchChildren(ctx context.Context, host *localChatRuntimeHost, terminal agent.BatchTerminalLifecycle) {
 	policy := localAutoCloseCompletedPolicy(host)
 	if policy == runtimecfg.AutoClosePolicyOff {
 		return
 	}
-	if host == nil || host.Supervision == nil || host.Supervision.Store == nil || host.SubagentBatches == nil {
+	if host == nil || host.ActorRegistry == nil || host.SubagentBatches == nil {
 		return
 	}
-	// 「completed」只收敛干净完成的批次；失败/超时/孤儿的现场交给批次级行。
+	// "completed" only converges clean batches; failed/timed-out children stay
+	// visible through their mailbox reports and are never auto-closed here.
 	if policy == runtimecfg.AutoClosePolicyCompleted && terminal.Status != subagentbatch.BatchCompleted {
 		return
 	}
-	if host.Supervision.Actions == nil || !host.Supervision.Actions.ExecutorReady() {
-		return
-	}
-	rootScopeID := strings.TrimSpace(terminal.RootScopeID)
-	parentSessionID := strings.TrimSpace(terminal.ParentSessionID)
 	batchID := strings.TrimSpace(terminal.BatchID)
-	if rootScopeID == "" || batchID == "" {
+	if batchID == "" {
 		return
-	}
-	requestedBy := parentSessionID
-	if requestedBy == "" {
-		requestedBy = rootScopeID
 	}
 	tasks, err := host.SubagentBatches.ListTasks(ctx, batchID)
 	if err != nil {
 		return
 	}
-	control := supervision.NewLocalControlService(host.Supervision.Store, host.Supervision.Actions)
-	auditReason := fmt.Sprintf(
-		"auto-close child session: subagent batch %s finished with status %s (agents.autoCloseCompleted=%s)",
-		batchID, terminal.Status, policy)
 	for _, task := range tasks {
 		childSessionID := strings.TrimSpace(task.ChildSessionID)
 		if childSessionID == "" || task.Status != subagentbatch.TaskSucceeded {
 			continue
 		}
-		notification, err := supervision.ProjectLifecycle(ctx, host.Supervision.Store, supervision.LifecycleProjection{
-			RootScopeID:           rootScopeID,
-			TargetParentSessionID: parentSessionID,
-			SubjectKind:           supervision.SubjectAgentSession,
-			SubjectID:             childSessionID,
-			// 用 batch 终态版本做 subject version：同一终态的重复投影命中同一行。
-			SubjectVersion: terminal.SubjectVersion,
-			EventType:      localBatchConvergenceEventType,
-			// Severity must be warning/critical: Notification.ActionRequired()
-			// (and therefore the control plane) refuses to act on an
-			// informational row, which would leave the recommendation dangling.
-			// The row stops nagging as soon as the close below lands its
-			// resolution receipt.
-			Severity:          supervision.SeverityWarning,
-			SupervisionState:  supervision.SupervisionTerminated,
-			Reason:            fmt.Sprintf("child session %s finished with batch %s; close it to release the spawn thread quota", childSessionID, batchID),
-			RecommendedAction: string(supervision.ActionClose),
-			ResolutionState:   supervision.ResolutionUnresolved,
-		})
-		if err != nil {
-			continue
-		}
-		if !notification.ActionRequired() || strings.TrimSpace(notification.NotificationID) == "" {
-			// 已收敛（或已由父 agent 处理）：不重复关闭，也不重复写 audit。
-			continue
-		}
-		if _, err := control.Control(ctx, supervision.ControlRequest{
-			NotificationID: notification.NotificationID,
-			Scopes:         []string{rootScopeID, parentSessionID},
-			RequestedByID:  requestedBy,
-			Action:         supervision.ActionClose,
-			Reason:         auditReason,
-		}); err != nil {
-			// 拒绝/执行失败都已落 durable action 记录；收敛行保持可见，父 agent
-			// 下一次 preflight 仍能按 next_action 处理。
-			continue
-		}
-	}
-}
-
-// localBatchConvergenceEventType 是 P1-C 收敛行的稳定事件类型：与
-// ProjectAgentCompletion 的 agent_completed 区分，这样「已完成」的存档行不会把
-// 「待收敛」的动作需求顶掉。
-const localBatchConvergenceEventType = "agent_close_recommended"
-
-func localSubagentBatchTerminalSink(host *localChatRuntimeHost) agent.BatchTerminalSink {
-	return func(ctx context.Context, notification agent.BatchTerminalNotification) agent.BatchTerminalDelivery {
-		if host == nil {
-			return agent.BatchTerminalDelivery{Status: agent.BatchTerminalDeliveryFailed, Err: fmt.Errorf("local chat host is nil")}
-		}
-		parentSessionID := strings.TrimSpace(notification.Batch.ParentSessionID)
-		message := toolbroker.BuildSubagentBatchTerminalMailboxMessage(parentSessionID, notification.Batch.BatchID, notification.EventType, notification.DeliveryKey, notification.Payload)
-		result, err := runtimechat.DeliverMailboxEventFirstResult(ctx, host.EventStore, host.EventBus, nil, parentSessionID, message)
-		if err != nil {
-			return agent.BatchTerminalDelivery{Status: agent.BatchTerminalDeliveryFailed, DeliveryKey: notification.DeliveryKey, Err: err}
-		}
-		return agent.BatchTerminalDelivery{
-			Status:           agent.BatchTerminalDeliveryPersisted,
-			DeliveryKey:      notification.DeliveryKey,
-			AlreadyDelivered: result.Duplicate,
-		}
+		// Close is idempotent: a terminal child may already have been closed by
+		// its completion path. Errors are best-effort and never block siblings.
+		_, _ = host.ActorRegistry.Close(ctx, childSessionID)
 	}
 }
 
@@ -887,264 +648,17 @@ func (h *localChatRuntimeHost) wireLocalSupervisionExecutor() {
 		},
 	}
 	h.Supervision.SetActionExecutor(executor)
-	h.wireLocalSupervisionResumeDispatcher()
 	// P0-A/P0-B（2026-09-30 现场）：子会话完成订阅是进程内存态，宿主重启后
 	// 必须重建；并把重启期间丢失的子会话终态补投影一次。与 batch 的启动重放
-	// 同款语义：交互式会话只补 durable 账本（mailbox + 通知），不自动 drain，
-	// 避免启动期偷跑一个隐藏 turn 顶掉首个 composer；headless 立即投递。
+	// 同款语义：终态消息只补 durable 邮箱，不产生父 turn。
 	h.rebindLocalChildCompletionSubscriptions(context.Background())
-	h.replayLocalChildCompletions(context.Background(), !chatHostSessionInteractive(h.BaseSession))
-}
-
-// EventSupervisionWakeDeliveryFailed is published when an auto-wake turn could
-// not be handed to the parent actor. The wake itself is re-scheduled instead of
-// being dropped and the durable notification stays in the inbox (plan §6-F).
-const EventSupervisionWakeDeliveryFailed = "supervision.wake_delivery_failed"
-
-func (h *localChatRuntimeHost) wireLocalSupervisionResumeDispatcher() {
-	if h == nil || h.Supervision == nil || h.ActorRegistry == nil {
-		return
-	}
-	h.supervisionWake = &supervision.ResumeDispatcher{
-		NudgeParent: func(ctx context.Context, parentSessionID, rootScopeID string) (bool, error) {
-			return supervision.NudgeParentParked(ctx, h.turnResumeHost(rootScopeID), parentSessionID)
-		},
-		// A6：resume = 起 turn，先过同一套门控（MaxConcurrent / MaxDepth）。
-		// 瞬时容量（agents.maxThreads 槽位占满）⇒ 排队 + 位次，边界见
-		// supervision.ObligationIDsPolicy；静态策略（深度越界）不可恢复，禁止
-		// 排队，改为放行 + digest 的 resume_gate 行显式告知本回合不得再派发。
-		// Parked parents accept the same-turn resume episode even though they do
-		// not accept a concurrent new turn; otherwise a restart could never
-		// deliver the parked turn's wake.
-		Runnable: func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool {
-			if h == nil || h.RuntimeStore == nil {
-				return false
-			}
-			state, err := h.RuntimeStore.LoadState(ctx, parentSessionID)
-			if err != nil || state == nil {
-				return false
-			}
-			return state.Summary().AcceptsResume()
-		},
-		Deliver: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string) error {
-			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, supervision.AutoWakePrompt, nil, false)
-		},
-		// C2-1（改动 #4）/ G2：wake 升级为 resume——投递的 prompt 携带同一 turn 的
-		// resume 上下文（turn_id + rollup + I1 终局判据 + 可用动作清单，见
-		// ResumePrompt），父会话不必回溯历史。resume 为 nil（账本/进度投影未接线）
-		// 时 AutoWakePromptFor 逐字节回落 AutoWakePrompt，接线不改变旧行为。
-		DeliverResume: func(ctx context.Context, parentSessionID, rootScopeID string, digest *supervision.Digest, wakeIDs []string, resume *supervision.ResumeContext) error {
-			prompt, resultsReady := h.localSupervisionResumePrompt(ctx, parentSessionID, resume)
-			return h.deliverSupervisionWake(ctx, parentSessionID, rootScopeID, wakeIDs, prompt, resume, resultsReady)
-		},
-		// G3：挂起 → 恢复的对外闭环。投递成功后把 §6.8 的 turn.resumed 发到宿主
-		// 事件总线（A+D 契约：落盘 + 回合末尾巴帧），UI/审计据此结束"托管中"表达；
-		// 投递失败不发（wake 仍在 durable 队列里，播报会与事实相反）。
-	}
-	h.bindSupervisionResumeDispatcher()
-	// Recovery runs concurrently during host initialization and may have
-	// projected a critical terminal batch before the actor registry/wake
-	// consumer was ready. Drain any such durable wake once the consumer is
-	// wired; the scheduler keeps it pending if the parent is still busy.
-	//
-	// Interactive sessions must NOT drain during host init: the drain would
-	// asynchronously start a real auto-wake turn before the first prompt is
-	// rendered, which flips the SessionActor into Busy and suppresses the
-	// composer (`aicli resume` showed "Analyzing" with no prompt input area).
-	// The wake stays durable and surfaces through the next natural turn's
-	// preflight digest, or through an explicit `/supervision wake`
-	// (2026-09-22: turn-end auto drain is opt-in via
-	// supervision.turn_end_check).
-	if !chatHostSessionInteractive(h.BaseSession) && h.BaseSession != nil && h.BaseSession.RuntimeSession != nil {
-		rootSessionID := strings.TrimSpace(h.BaseSession.RuntimeSession.ID)
-		if rootSessionID != "" {
-			h.requestSupervisedWakeDrain(rootSessionID, rootSessionID)
-		}
-	}
-}
-
-// deliverSupervisionWake 是本地宿主的 wake/resume 投递通道：异步起一轮父 turn
-// （调用方是投影/事件回调，不得阻塞在一整轮父 turn 上），prompt 由调用方按是否
-// 携带 resume 上下文选择（AutoWakePrompt / ResumePrompt）。这里等待的只是
-// durable prompt receipt，而不是完整模型回合；这样 ResumeDispatcher 能区分
-// "actor 尚未接管，可安全重试" 与 "prompt 已接管，后续 marker 失败不可重投"。
-func (h *localChatRuntimeHost) deliverSupervisionWake(ctx context.Context, parentSessionID, rootScopeID string, wakeIDs []string, prompt string, resume *supervision.ResumeContext, resultsReady bool) error {
-	if h == nil || h.ActorRegistry == nil {
-		return fmt.Errorf("actor registry is not ready")
-	}
-	if strings.TrimSpace(prompt) == "" {
-		prompt = supervision.AutoWakePrompt
-	}
-	// Deliver asynchronously: the caller is a projection / event handler and
-	// must not block on a full parent turn. The small result channel carries
-	// only the prompt-acceptance boundary, so the consumer can persist the
-	// correct delivery classification before resolving the wake.
-	accepted := make(chan error, 1)
-	go func() {
-		// The wake turn must never wedge the parent UI into a
-		// non-interruptible state: bind its ctx to the host lifecycle so
-		// close/exit cancels it immediately instead of waiting out the 30m
-		// cap, and mark it as an internal bypass run so tool approvals / user
-		// questions cannot park the actor in SessionWaitingApproval /
-		// SessionWaitingInput with no UI responder attached to this
-		// background turn.
-		baseCtx := ctx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		// The projector/dispatcher owns admission, not the accepted model run.
-		// Its deferred cancel must not terminate execution after the receipt.
-		runCtx, cancelRun := context.WithTimeout(context.WithoutCancel(baseCtx), 30*time.Minute)
-		stopLifecycle := func() bool { return false }
-		if h.lifecycleCtx != nil {
-			stopLifecycle = context.AfterFunc(h.lifecycleCtx, cancelRun)
-		}
-		finishRun := func() {
-			_ = stopLifecycle()
-			cancelRun()
-		}
-		admissionCtx, cancelAdmission := context.WithCancel(baseCtx)
-		stopRun := context.AfterFunc(runCtx, cancelAdmission)
-		defer cancelAdmission()
-		defer stopRun()
-		releaseTurn, err := h.acquireActorTurnGate(admissionCtx, parentSessionID)
-		if err != nil {
-			finishRun()
-			accepted <- err
-			return
-		}
-		accepted <- h.submitParentWakeTurn(admissionCtx, runCtx, parentSessionID, prompt, resume, resultsReady, finishRun, releaseTurn)
-	}()
-	return <-accepted
+	h.replayLocalChildCompletions(context.Background())
 }
 
 // chatHostSessionInteractive reports whether the local host base session is
 // attached to an interactive foreground prompt (the resume/chat TTY path).
-// Headless and JSON runs keep the original startup wake-drain semantics.
 func chatHostSessionInteractive(session *ChatSession) bool {
 	return session != nil && !session.NoInteractive && !session.JSONOutput
-}
-
-// beginWakeTurnRun engages the UI run-epoch protocol for one wake turn and
-// returns the matching endRun, which must be invoked (defer) when the turn
-// finishes. Without BeginRun the wake turn's runtime events are captured
-// with run epoch 0 and every one of them is rejected by the actor-side
-// fence (chatRuntimeEventBridge.isRunEpochCurrent) as targeting a closed
-// run epoch — observed as a fully blank parent UI for the entire wake turn
-// while the log fills with "render suppressed reason=... closed run epoch".
-func (h *localChatRuntimeHost) beginWakeTurnRun(parentSessionID, prompt string) (func(), bool) {
-	if h == nil {
-		return func() {}, false
-	}
-	// The host's BaseSession is the visible TUI session, but supervision can
-	// deliver a wake for another parent actor in the same process. That wake
-	// must not mutate this TUI's composer or dynamic-status clock. Its actor
-	// events remain durable/observable through the target session's channels;
-	// this host simply has no visible surface for that session.
-	targetID := strings.TrimSpace(parentSessionID)
-	baseID := currentRuntimeSessionID(h.BaseSession)
-	if targetID != "" && baseID != "" && targetID != baseID {
-		return func() {}, true
-	}
-	if bridge := ensureChatRuntimeEventBridge(h.BaseSession); bridge != nil {
-		// A wake is an internal delivery attempt, not a second foreground run.
-		// Starting it while another run owns this bridge advances runEpoch and
-		// lets its EndRun close the foreground ownership, which causes the
-		// remaining assistant/tool events to fail the turn fence. The durable
-		// resume path will retry after the current run settles.
-		if bridge.RunActive() {
-			writeSessionDebugInfo(h.BaseSession, "[runtime-event] wake rejected: session already has an active run", false)
-			return func() {}, false
-		}
-		if strings.TrimSpace(prompt) == "" {
-			prompt = supervision.AutoWakePrompt
-		}
-		bridge.PrepareRunPrompt(prompt)
-		// 内部轮次：直接经 ActorRegistry 提交，不经过 sendMessage 的
-		// StartWaiting/CompleteWaiting 协议。必须按 internal 归属启动，
-		// 否则会继承前台 turn 冻结的 "Worked for" 完成摘要，状态行在整个
-		// wake turn 期间显示上一轮完成时间而 transcript 仍在继续输出。
-		bridge.BeginRunKind(chatRunKindInternal)
-		// 阶段 C：监督唤醒回合同样由 actor 驱动，必须像前台回合一样可被 TUI ESC 中断。
-		stopEscapeConsumer := startChatEscapeInterruptWatcher(h.BaseSession)
-		return func() {
-			stopEscapeConsumer()
-			bridge.EndRun()
-		}, true
-	}
-	return func() {}, false
-}
-
-// submitParentWakeTurn delivers one supervision wake turn on the parent actor,
-// wrapped in the UI run-epoch protocol (BeginRun/EndRun). The result marker is
-// written only from the actor's durable prompt receipt callback; prompt
-// acceptance and parent-turn finalization remain separate milestones. The UI
-// epoch remains open until the eventual result channel completes, even though
-// this function returns at the prompt receipt boundary.
-func (h *localChatRuntimeHost) submitParentWakeTurn(ctx, runCtx context.Context, parentSessionID, prompt string, resume *supervision.ResumeContext, resultsReady bool, finishRun func(), releaseTurn func()) error {
-	if finishRun == nil {
-		finishRun = func() {}
-	}
-	if releaseTurn == nil {
-		releaseTurn = func() {}
-	}
-	if h == nil || h.ActorRegistry == nil {
-		releaseTurn()
-		finishRun()
-		return fmt.Errorf("actor registry is not ready")
-	}
-	if strings.TrimSpace(prompt) == "" {
-		prompt = supervision.AutoWakePrompt
-	}
-	receipt := supervision.CaptureResumeResultsReceipt(parentSessionID, resume, resultsReady)
-	endRun, started := h.beginWakeTurnRun(parentSessionID, prompt)
-	if !started {
-		releaseTurn()
-		finishRun()
-		return fmt.Errorf("wake rejected: session already has an active run")
-	}
-	resultCh, err := h.ActorRegistry.submitPromptWithReceipt(ctx, runCtx, parentSessionID, prompt,
-		&team.RunMeta{PermissionMode: "bypass_permissions"},
-		func() error {
-			// The callback runs only after the result-bearing prompt is in
-			// durable parent history. Use the captured identity, not a mutable
-			// resume projection or the current ledger segment.
-			if receipt != nil {
-				sessionID, turnID, episodeID, settlementID := receipt.Identity()
-				_, err := h.markLocalTurnResultsConsumed(
-					ctx, sessionID, turnID, episodeID, settlementID,
-				)
-				return err
-			}
-			return nil
-		})
-	if resultCh != nil {
-		go func() {
-			// resultCh is owned by the actor and intentionally is not closed by
-			// the host. Normally it receives the run terminal result; the
-			// context fallback prevents a parked UI epoch from surviving a
-			// host/actor shutdown if delivery is interrupted before that send.
-			var once sync.Once
-			cleanup := func() {
-				once.Do(func() {
-					endRun()
-					finishRun()
-					releaseTurn()
-				})
-			}
-			select {
-			case <-resultCh:
-				cleanup()
-			case <-runCtx.Done():
-				cleanup()
-			}
-		}()
-	} else {
-		endRun()
-		finishRun()
-		releaseTurn()
-	}
-	return err
 }
 
 // bindRuntimeEventPersistence 安装本地 A 通道桥（总线 → 会话事件库）。
@@ -1226,71 +740,6 @@ func (h *localChatRuntimeHost) bindRuntimeEventPersistence() {
 	})
 }
 
-// bindSupervisionResumeDispatcher subscribes the parent root session turn end so
-// wakes accumulated while the parent was busy are drained as soon as the
-// parent becomes idle again (doc 6.5 rule 2 closure).
-//
-// 2026-09-22 调整（docs/plan/supervision-manual-audit-plan-20260922.md）：该
-// 自动核查默认关闭（supervision.turn_end_check，nil/false 等价）。关闭时本
-// 函数不订阅 EventSessionEnd：turn 结束路径零回调，积压 wake 由下一次自然
-// turn 的 preflight digest 被动注入，或由用户显式执行 `/supervision audit`
-// （只读）/ `/supervision wake`（投递）。显式 true 才恢复历史自动闭合语义。
-func (h *localChatRuntimeHost) bindSupervisionResumeDispatcher() {
-	if h == nil || h.supervisionWake == nil || h.EventBus == nil || h.BaseSession == nil || h.BaseSession.RuntimeSession == nil {
-		return
-	}
-
-	rootSessionID := strings.TrimSpace(h.BaseSession.RuntimeSession.ID)
-	if rootSessionID == "" {
-		return
-	}
-	unsubscribe := h.EventBus.SubscribeCancelable(runtimechat.EventSessionEnd, func(event runtimeevents.Event) {
-		if event.Type != runtimechat.EventSessionEnd ||
-			!strings.EqualFold(strings.TrimSpace(event.SessionID), rootSessionID) {
-			return
-		}
-		// EventBus handlers execute on the actor's terminal stack. They may only
-		// enqueue a durable-drain edge; querying wake policy or waiting for actor
-		// admission here recreates the event -> gate -> run.complete deadlock.
-		h.requestTurnEndWakeDrain(rootSessionID, rootSessionID)
-	})
-	if unsubscribe != nil {
-		h.cleanupFns = append(h.cleanupFns, unsubscribe)
-	}
-}
-
-// localTurnEndWakeProbeLimit 限制 turn-end 判定时的 pending wake 读取条数：只要
-// 命中一条非 progress 类就放行，无需读出全部积压。
-const localTurnEndWakeProbeLimit = 16
-
-// turnEndWakeDrainAllowed 判定父会话 turn 结束时是否允许排空 wake：
-//   - supervision.turn_end_check 显式开启 ⇒ 全量放行（历史语义）；
-//   - 关闭时仅当存在**非 progress 类**的 pending wake 才放行——子代理终态、
-//     审批、失败、obligation 结算都属于这一类，而周期进度自检（opt-in）不在此列。
-//
-// 这条口径把"子代理结束必须能唤醒父会话"从 opt-in 开关里解耦出来，同时保留
-// 开关对进度自检的约束与 wake 预算（MaxAutoWakePerWindow）的限流。
-func (h *localChatRuntimeHost) turnEndWakeDrainAllowed(ctx context.Context, rootSessionID string) bool {
-	if h == nil {
-		return false
-	}
-	return h.supervisionConfig.TurnEndCheckEnabled()
-}
-
-// wakeSupervisedParent drains pending wakes for a parent and delivers one
-// parent turn when the parent is runnable. It is a no-op when the durable
-// control plane is not configured.
-func (h *localChatRuntimeHost) wakeSupervisedParent(ctx context.Context, parentSessionID, rootScopeID string) error {
-	return h.wakeSupervisedParentForTeam(ctx, parentSessionID, "", rootScopeID)
-}
-
-func (h *localChatRuntimeHost) wakeSupervisedParentForTeam(ctx context.Context, parentSessionID, parentTeamID, rootScopeID string) error {
-	if h == nil || h.supervisionWake == nil {
-		return nil
-	}
-	return h.supervisionWake.MaybeWakeParent(ctx, parentSessionID, parentTeamID, rootScopeID)
-}
-
 func (h *localChatRuntimeHost) waitForWarmup() {
 	if h == nil || h.BaseSession == nil || h.BaseSession.RuntimeSession == nil {
 		return
@@ -1365,8 +814,9 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	runtimeStore, eventStore := buildLocalChatRuntimeStores(session, runtimeConfig)
 	markChatStartup("host_runtime_stores")
 	receiptStore, _ := runtimeStore.(runtimechat.ToolReceiptStore)
+	batchStorePath := resolveLocalChatSubagentBatchStorePath(session, runtimeConfig)
 	batchStore, err := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{
-		Path: resolveLocalChatSubagentBatchStorePath(session, runtimeConfig),
+		Path: batchStorePath,
 	})
 	if err != nil {
 		_ = bootstrapManager.Stop()
@@ -1374,6 +824,33 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		return nil, fmt.Errorf("initialize subagent batch store: %w", err)
 	}
 	markChatStartup("host_batch_store")
+	mailboxStore, err := agentmailbox.OpenSQLiteStore(resolveLocalChatAgentMailboxStorePath(session, runtimeConfig))
+	if err != nil {
+		_ = bootstrapManager.Stop()
+		closeLocalRuntimeStores(runtimeStore, eventStore)
+		_ = batchStore.Close()
+		return nil, fmt.Errorf("initialize agent mailbox store: %w", err)
+	}
+	childReportOutbox, ok := batchStore.(subagentbatch.ChildReportOutboxStore)
+	if !ok {
+		_ = bootstrapManager.Stop()
+		closeLocalRuntimeStores(runtimeStore, eventStore)
+		_ = batchStore.Close()
+		_ = mailboxStore.Close()
+		return nil, fmt.Errorf("subagent batch store does not implement child report outbox")
+	}
+	relayOutboxes := []agentmailbox.Outbox{
+		agentmailboxadapter.NewChildReportOutboxBridge(childReportOutbox),
+	}
+	if genericOutbox := agentmailbox.NewStoreOutbox(mailboxStore); genericOutbox != nil {
+		relayOutboxes = append(relayOutboxes, genericOutbox)
+	}
+	mailboxRelay := agentmailbox.NewRelayRunner(&agentmailbox.Relay{
+		Outbox:  agentmailbox.NewCombinedOutbox(relayOutboxes...),
+		Mailbox: mailboxStore,
+	})
+	parentCoordinator := agentcoord.NewParentCoordinator(mailboxStore)
+	parentCoordinator.TaskIDs = localMailboxTaskResolver(batchStore)
 	agentControlRegistry := buildLocalChatAgentControlRegistryService(runtimeConfig)
 	// background 事件回调需要 host 上的 supervision 控制面，而 host 在 manager
 	// 之后装配：用 relay 延迟绑定，避免为了回调改 background 包的构造顺序。
@@ -1383,9 +860,9 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		backgroundManager = buildLocalChatBackgroundManager(
 			runtimeConfig,
 			backgroundEvents.handle,
-			localBackgroundRetentionGuard(batchStore),
 		)
 	}
+	parentCoordinator.Required = localMailboxRequiredTasks(mailboxStore, batchStore, backgroundManager)
 	// shell 默认 job-first：注入唯一的 background manager。
 	if toolManager != nil && backgroundManager != nil {
 		toolManager.SetShellJobRuntime(runtimetools.NewShellJobRuntime(backgroundManager))
@@ -1397,9 +874,6 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		globalAgentStore = agentControlRegistry.AgentStore
 	}
 	supervisionConfig := cfg.Supervision.WithDefaults()
-	// P0-2 改动 3：原始配置低于 30s 下限时，构造路径就把钳制事实记进日志
-	//（host.supervisionConfig 存的是钳制后的值，启动巡查时不再重复告警）。
-	warnProgressCheckIntervalClamped(cfg.Supervision.ProgressCheckInterval, supervisionConfig.ProgressCheckInterval)
 	supervisionPlane, err := runtimeserver.BuildSupervisionControlPlane(
 		resolveLocalChatSupervisionDataDir(session, runtimeConfig),
 		supervisionConfig,
@@ -1407,9 +881,12 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 			AgentRegistry: globalAgentStore,
 			TeamStore:     bootstrapManager.TeamStore(),
 			// Durable batch 控制面是运行期 descendants/obligation/progress 的
-			// 唯一数据源：不传它，subagent_status 在批次运行期间只能看到 0 行
-			// 并给出 next_action=finalize（2026-09-26 会话 postmortem）。
+			// 结果读取的数据源：不传它，subagent_inspect_task 只能看到 mailbox
+			// terminal report，无法读取 batch task capsule。
 			SubagentBatchStore: batchStore,
+			// 结果读取只使用 mailbox v2 的终态报告。轻量 child 与 batch
+			// task 都由同一父邮箱承载，不再读取 AgentControl completion 行。
+			ResultMailbox: mailboxStore,
 		},
 	)
 	if err != nil {
@@ -1450,6 +927,9 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		BaseSession:        session,
 		Supervision:        supervisionPlane,
 		SubagentBatches:    batchStore,
+		AgentMailbox:       mailboxStore,
+		MailboxRelay:       mailboxRelay,
+		ParentCoordinator:  parentCoordinator,
 		supervisionConfig:  supervisionConfig,
 		ledgerDriver:       strings.TrimSpace(cfg.Database.Driver),
 		ledgerDSN:          strings.TrimSpace(cfg.Database.DSN),
@@ -1460,6 +940,30 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		logpkg.Warnf("initialize chat memory runtime failed: %v", err)
 	}
 	host.lifecycleCtx, host.lifecycleCancel = context.WithCancel(context.Background())
+	if err := mailboxRelay.Start(host.lifecycleCtx); err != nil {
+		host.Close()
+		return nil, fmt.Errorf("start agent mailbox relay: %w", err)
+	}
+	if backgroundManager != nil {
+		host.asyncWG.Add(1)
+		go func() {
+			defer host.asyncWG.Done()
+			host.replayLocalRequiredBackgroundReports(host.lifecycleCtx, backgroundManager)
+		}()
+	}
+	if host.TeamStore != nil {
+		host.asyncWG.Add(1)
+		go func() {
+			defer host.asyncWG.Done()
+			host.replayLocalTerminalTeamReports(host.lifecycleCtx)
+		}()
+	}
+	appendLocalChatHostCleanup(host, func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = mailboxRelay.Stop(stopCtx)
+		_ = mailboxStore.Close()
+	})
 	stopMemorySweep := host.startMemoryIdleSweep()
 	// Codex-compatible session-scoped SessionEnd: turn-level SessionEnd keeps
 	// scope=turn; this hook fires once when the session is closed.
@@ -1496,24 +1000,28 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 			localSubagentBatchRestartGrace,
 			localSubagentBatchRecoveryPassTimeout,
 			func(recoveryCtx context.Context) {
+				parentSessionID := host.baseRuntimeSessionID()
+				if parentSessionID == "" {
+					return
+				}
 				coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
 					Store:              batchStore,
 					Emitter:            localSubagentBatchEmitter(host),
-					TerminalSink:       localSubagentBatchTerminalSink(host),
-					LifecycleProjector: localSubagentBatchRecoveryLifecycleProjector(host),
+					LifecycleProjector: localSubagentBatchLifecycleProjector(host),
 				})
-				_, _ = coordinator.RecoverStaleBatches(recoveryCtx, localSubagentBatchRestartGrace, "", 512)
+				_, _ = coordinator.RecoverStaleBatches(recoveryCtx, localSubagentBatchRestartGrace, parentSessionID, 512)
 				// 终态重放统一走 localSubagentBatchStartupReplay：两条启动重放路径
 				// 必须共用同一道 interactive 闸门，否则其中一条会重新变成
 				// "启动期 drain wake → 隐藏 auto-wake turn" 的入口。
-				localSubagentBatchStartupReplay(recoveryCtx, host, batchStore, "", 512)
+				localSubagentBatchStartupReplay(recoveryCtx, host, batchStore, parentSessionID, 512)
 				// C4-3：run 账本的"恢复 or orphaned"决策与 batch 恢复同批执行。
 				// 宽限期内仍有心跳的 run 保留（可恢复：归属者还在，或等 resume）；
 				// 宽限期外无心跳的 run 判 orphaned + 提升 fencing token + 投影
 				// critical 告警，晚到写入被 CAS 拒绝（AC-P3-3b）。
 				if reconciler := host.newLocalExecutionSupervisor(); reconciler != nil {
 					_, _ = reconciler.ReconcileRestart(recoveryCtx, supervision.RestartReconcilePolicy{
-						StaleAfter: localSubagentBatchRestartGrace,
+						RootSessionID: parentSessionID,
+						StaleAfter:    localSubagentBatchRestartGrace,
 					})
 				}
 			},
@@ -1528,6 +1036,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	host.TeamClaims = claims
 	host.Orchestrator = team.NewOrchestrator(host.TeamStore, claims, nil)
 	host.Orchestrator.ExpertConcurrencyLimit = localChatTeamExpertConcurrencyLimit(session)
+	host.Orchestrator.TerminalReporter = host.reportTerminalTeamMailbox
 	if globalMailboxStore != nil {
 		host.Orchestrator.MailboxWake = globalMailboxStore
 	}
@@ -1536,19 +1045,6 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	// Phase 1 goal driver（docs/plan/aicli-goal-driver-unification-plan-20261018.md）：
 	// 订阅 run 终态事件统一评估续跑；AICLI_GOAL_DRIVER_DISABLED 设置时 no-op（零行为变化）。
 	host.wireLocalGoalDriver()
-	// G2：控制面就绪后立刻把 batch 账本/进度投影接到 wake scheduler，保证第一次
-	// resume 投递就带上 pending_count 与 rollup（不依赖 opt-in 的周期巡查）。
-	host.wireLocalSupervisionSources()
-	// §6.12 可观测性兜底：回合结束但仍有在途子代理、且没有挂起记录时补发 I9
-	// 降级信号（与 turn_end_check 无关；该开关只控制 wake 是否在回合末 drain）。
-	host.bindLocalInFlightChildSignal()
-	// P2-9：宿主启动时即开启低频一致性对账（默认 observe，10 分钟），
-	// 让上一次进程崩溃/TTL 清理留下的 active 漂移在首个 pass 就被发现。
-	host.startLocalRegistryReconcile()
-	// P2-D：opt-in 周期巡查（supervision.progress_check_interval，默认 0
-	// 关闭时该调用是空操作，不注册 ticker、不新增 goroutine）。
-	host.startLocalSupervisionProgressCheck()
-	host.startLocalSupervisionWakeFallback()
 	if host.Orchestrator != nil {
 		mailbox := team.NewMailboxService(host.TeamStore)
 		host.Orchestrator.Mailbox = mailbox
@@ -1648,9 +1144,6 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	// /web/api/usage/* 与 /web/api/cache/* 读同一数据库（DB 单一数据源）。
 	ensureLocalUsageService(host)
 
-	// Start only after actor admission and event persistence are wired. Parent
-	// decision recovery must also run when no durable agent registry exists.
-	host.startLocalTurnResumeSweep()
 	return host, nil
 }
 
@@ -1873,6 +1366,9 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 	}
 	// E3.4a-1：runtime session → SessionContext 派生抽成命名函数（行为零变化）。
 	sessionCtx, workspaceRoot := deriveLocalSessionContext(sessionStore, sessionID, isBaseSessionByID, workspaceRoot)
+	if err := runtimehost.ValidateBoundWorkspaceForResume(sessionCtx); err != nil {
+		return nil, err
+	}
 	isBaseSession := runtimehost.IsBaseSession(sessionID, baseSessionID, sessionCtx)
 	requestedProvider, requestedModel, requestedReasoning := localSessionRouteContext(sessionCtx, isBaseSession)
 	apiAgent := buildLocalChatAgent(session, h, runtimeConfig, workspaceRoot, sessionCtx.ChildAgentType, requestedModel, requestedProvider, requestedReasoning)
@@ -1903,19 +1399,6 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 		return nil, leaseErr
 	}
 	loopConfig := buildLocalChatLoopConfig(runtimeConfig, session, requestedReasoning)
-	// §6.12 扩展：轻量 subagent_spawn 子代理以 agent_session: 义务写入挂起记录后，
-	// run 收尾的 settle 必须能判读子会话终态——接宿主自己的 durable 判读器
-	// （supervision 通知面；未接线时保持 batch-only 语义，已有挂起不受影响）。
-	loopConfig.AgentSessionObligations = h.agentSessionObligationResolver()
-	// §6.12 扩展：Team Run 的 team: 义务同样需要 run 收尾时的 durable 判读器
-	// （team store 终态 + 无 live loop）；未接线时 team 义务保持保守不清账。
-	loopConfig.TeamObligations = h.teamObligationResolver()
-	// job_start(finalization_policy=required) 的 job: 义务同源：run 收尾结清
-	// 与 admission 都读同一个 background manager。
-	loopConfig.BackgroundJobObligations = h.backgroundJobObligationResolver()
-	// In-process child agents inherit these readers through Agent. Explicit
-	// LoopReActConfig values above still win for the current loop.
-	apiAgent.SetObligationResolvers(h.obligationResolvers())
 	// §6.1 宿主接线：主 Agent 路由只接主会话。子会话走 aicli.subagents.routing
 	// （scheduler 侧），主 Agent 的开关不得改变子 Agent 行为（§6.3 配置隔离）。
 	applyLocalChatMainAgentRouting(loopConfig, session, isBaseSession)
@@ -1950,16 +1433,21 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 		TriggerTurnRunMeta: func(_ context.Context, session *runtimechat.Session) *team.RunMeta {
 			return toolbroker.SpawnAgentRunMetaFromContext(session)
 		},
-		// Step 3：挂起 turn 的显式放弃（ESC / interrupt）级联 —— agent_session
-		// 走本机 actor 中断通道，team 走 suspend 语义；预算内未完成的级联保留
-		// durable 挂起记录，可重试（见内部 chat.SuspendedTurnAbandonHooks）。
-		SuspendedTurnAbandon: runtimechat.SuspendedTurnAbandonHooks{
-			CancelAgentSession: h.cancelSuspendedTurnAgentSession,
-			CancelTeam:         h.cancelSuspendedTurnTeam,
+		TurnDigestSink:  turnDigestSink,
+		PrepareRun:      localChatPrepareRunHook(apiAgent, session, workspaceRoot, isBaseSession, h.ToolSurface),
+		MailboxTurnGate: h.acquireActorTurnGate,
+		MailboxLease: func(ctx context.Context) error {
+			if leaseHandle == nil {
+				return nil
+			}
+			select {
+			case <-leaseHandle.Done():
+				return runtimechat.ErrSessionLeaseLost
+			default:
+				return nil
+			}
 		},
-		TurnDigestSink: turnDigestSink,
-		PrepareRun:     localChatPrepareRunHook(apiAgent, session, workspaceRoot, isBaseSession, h.ToolSurface),
-		PersistHook:    localGoalPersistHook(sessionStore),
+		PersistHook: localGoalPersistHook(sessionStore),
 		// Phase 2 自愈钩子：仅基础会话启用，子会话不得以子 ID 复活基础会话行。
 		EnsureSession: localChatActorEnsureSession(session, isBaseSession),
 		RecoverStale:  true,
@@ -1990,9 +1478,6 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 		}
 		return nil, err
 	}
-	// Start only after every tool/permission/depth policy and the actor config
-	// are final; a detached parked-child run must never observe half-wired policy.
-	h.startLocalParkedBatchResumer(apiAgent, sessionID, isBaseSession)
 	return actor, nil
 }
 
@@ -2333,6 +1818,9 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	}
 
 	apiAgent := agent.NewAgentWithLLM(agentConfig, host.ToolSurface, host.Bootstrap.LLMRuntime())
+	if host != nil {
+		apiAgent.SetParentCoordinator(host.ParentCoordinator)
+	}
 	// The automatic-memory runtime owns the v2 store created from runtime.yaml.
 	// Bind that same store to the agent context manager so the read path does
 	// not fall back to a separate default/off store and silently skip recall.
@@ -2348,11 +1836,6 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		}
 	}
 	apiAgent.SetBatchLifecycleProjector(localSubagentBatchLifecycleProjector(host))
-	// A delegated worker may finish before parkBackgroundTurn persists the
-	// parent suspension. Reconcile immediately after every successful park so
-	// the normal durable wake consumer can resume the parent without waiting
-	// for the periodic sweep.
-	apiAgent.SetTurnSuspensionProjector(host.reconcileParkedTurnSettlement)
 	// P1-4/H12：并发上限透传（过去只透传 Routing，导致每个 background batch
 	// 各自拿到默认 4 路窗口 → 实际并发 4×N）。每批上限 = agents.maxConcurrent
 	//（默认 4，与调度器内建默认一致）；进程级上限 = agents.maxThreads（>0 时
@@ -2379,12 +1862,10 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	var batchCoordinator *agent.SubagentBatchCoordinator
 	if host.SubagentBatches != nil {
 		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
-			Store:               host.SubagentBatches,
-			Scheduler:           scheduler,
-			Emitter:             localSubagentBatchEmitter(host),
-			TerminalSink:        localSubagentBatchTerminalSink(host),
-			LifecycleProjector:  localSubagentBatchLifecycleProjector(host),
-			ObligationResolvers: host.obligationResolvers(),
+			Store:              host.SubagentBatches,
+			Scheduler:          scheduler,
+			Emitter:            localSubagentBatchEmitter(host),
+			LifecycleProjector: localSubagentBatchLifecycleProjector(host),
 			// P0-1a/M1: task-level progress write-back is an explicit opt-in
 			// (supervision.task_progress_interval, default 0 = no writes).
 			TaskProgressInterval: host.supervisionConfig.WithDefaults().TaskProgressInterval,
@@ -2413,20 +1894,13 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 					}
 				}
 				replayCtx, replayCancel := context.WithTimeout(context.Background(), 10*time.Second)
-				// 2026-09-23：这里过去直接用实时 coordinator 重放，而它的投影器
-				// drainWake 恒为 true —— 重放时重新投影出来的 critical wake 被当场
-				// drain 成真实父 turn，交互式 resume 因此在第一个 composer 渲染之前
-				// 就变成 Busy（没有 `>` 输入区）并白烧一个 turn。实时 coordinator 的
-				// TerminalSink 已在构造时装配（下方 SetTerminalSink 再兜一次），
-				// 所以这里只把「重放」交给统一的 interactive 感知入口。
+				// 终态重放只收敛 batch/child 状态；task report 由 outbox relay
+				// 幂等发布，不在启动路径创建父 turn。
 				localSubagentBatchStartupReplay(replayCtx, host, host.SubagentBatches, parentSessionID, 512)
 				replayCancel()
 			}
 			release()
 		}
-	}
-	if batchCoordinator != nil {
-		batchCoordinator.SetTerminalSink(localSubagentBatchTerminalSink(host))
 	}
 	checkpointConfig := runtimecfg.DefaultRuntimeConfig().Checkpoint
 	if runtimeConfig != nil {
@@ -2464,6 +1938,19 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		broker.TeamClaims = host.TeamClaims
 		broker.TeamDispatcher = host.ActorRegistry
 		broker.TeamLifecycleChanged = host.syncTeamLifecycleLoops
+		// A Team Run started from this turn is a required task of that turn:
+		// the parent may not finalize until the Team's terminal mailbox report
+		// has been consumed.
+		broker.RequiredTaskRegistrar = func(ctx context.Context, parentSessionID, turnID, taskID string) error {
+			if host.AgentMailbox == nil {
+				return nil
+			}
+			registrar, ok := host.AgentMailbox.(agentmailbox.RequiredTaskStore)
+			if !ok || registrar == nil {
+				return nil
+			}
+			return registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, taskID)
+		}
 		if host.Orchestrator != nil {
 			broker.TeamPlanner = host.Orchestrator.LeadPlanner
 			broker.TeamEvents = host.Orchestrator.Events
@@ -2482,14 +1969,14 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	if broker := apiAgent.GetToolBroker(); broker != nil && broker.SessionContextStore == nil {
 		broker.SessionContextStore = toolbrokersessionctx.New(host.SessionStore)
 	}
+	if broker := apiAgent.GetToolBroker(); broker != nil && broker.Supervision == nil {
+		broker.Supervision = newLocalAgentResultReader(host)
+	}
 	// team_wait resolves its window inside the broker, so the broker must read
 	// the same live policy the local subagent_wait/subagent_events paths use
 	// (P2-11 目标：任何路径的等待时长都落在 [minWaitTimeoutMs, maxWaitTimeoutMs]).
 	if broker := apiAgent.GetToolBroker(); broker != nil && host.ActorRegistry != nil {
 		broker.WaitTimeoutPolicy = host.ActorRegistry.localWaitTimeoutPolicy
-		// team_wait 的等待预算与 subagent_wait 共用同一把键与计数器（plan §16.3
-		// "两者共享实现"）：broker 直连路径拿不到 caller-turn 键，所以由宿主注入。
-		broker.WaitBudget = host.ActorRegistry
 	}
 	if host.Background != nil {
 		broker := apiAgent.GetToolBroker()
@@ -2509,14 +1996,6 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 			apiAgent.SetToolBroker(broker)
 		}
 		broker.Schedule = host.Schedule
-	}
-	// P2-12 方案 3: expose the durable supervision control plane to the model
-	// when the local host has one. A host without a store leaves the field nil
-	// and the three tools stay out of the tool list entirely.
-	if broker := apiAgent.GetToolBroker(); broker != nil && broker.Supervision == nil {
-		if controller := newLocalSupervisionToolController(host, session); controller != nil {
-			broker.Supervision = controller
-		}
 	}
 	if toolPolicy := buildLocalChatToolPolicy(session, host.ToolSurface, apiAgent.GetToolBroker(), agentsConfig.IterateGoalEnabled); toolPolicy != nil {
 		// Mirror the toolkit base path (SetBasePath(config.Workspace.Root)) for the
@@ -2626,7 +2105,23 @@ func frozenChatSystemPromptContext(runtimeSession *runtimechat.Session, session 
 // one yet.
 func loadFrozenChatSystemPrompt(runtimeSession *runtimechat.Session, session *ChatSession) string {
 	if runtimeSession != nil {
-		return strings.TrimSpace(sessionmeta.String(frozenChatSystemPromptContext(runtimeSession, session), sessionmeta.SystemPromptFrozen))
+		ctx := frozenChatSystemPromptContext(runtimeSession, session)
+		if !sessionmeta.SystemPromptContractCurrent(ctx) {
+			sessionmeta.Delete(ctx, sessionmeta.SystemPromptFrozen)
+			sessionmeta.Delete(ctx, sessionmeta.SystemPromptContractVersion)
+			return ""
+		}
+		return strings.TrimSpace(sessionmeta.String(ctx, sessionmeta.SystemPromptFrozen))
+	}
+	if !strings.EqualFold(
+		strings.TrimSpace(chatRuntimeContextString(session, sessionmeta.SystemPromptContractVersion)),
+		sessionmeta.CurrentSystemPromptContractVersion,
+	) {
+		withRuntimeContextWrite(session, func(ctx map[string]interface{}) {
+			sessionmeta.Delete(ctx, sessionmeta.SystemPromptFrozen)
+			sessionmeta.Delete(ctx, sessionmeta.SystemPromptContractVersion)
+		})
+		return ""
 	}
 	return chatRuntimeContextString(session, sessionmeta.SystemPromptFrozen)
 }
@@ -2636,11 +2131,14 @@ func loadFrozenChatSystemPrompt(runtimeSession *runtimechat.Session, session *Ch
 // never invalidate the provider prompt cache mid-session.
 func storeFrozenChatSystemPrompt(runtimeSession *runtimechat.Session, session *ChatSession, composed string) {
 	if runtimeSession != nil {
-		sessionmeta.Set(frozenChatSystemPromptContext(runtimeSession, session), sessionmeta.SystemPromptFrozen, strings.TrimSpace(composed))
+		ctx := frozenChatSystemPromptContext(runtimeSession, session)
+		sessionmeta.Set(ctx, sessionmeta.SystemPromptFrozen, strings.TrimSpace(composed))
+		sessionmeta.Set(ctx, sessionmeta.SystemPromptContractVersion, sessionmeta.CurrentSystemPromptContractVersion)
 		return
 	}
 	withRuntimeContextWrite(session, func(ctx map[string]interface{}) {
 		sessionmeta.Set(ctx, sessionmeta.SystemPromptFrozen, strings.TrimSpace(composed))
+		sessionmeta.Set(ctx, sessionmeta.SystemPromptContractVersion, sessionmeta.CurrentSystemPromptContractVersion)
 	})
 }
 
@@ -3363,7 +2861,7 @@ func buildLocalChatRuntimeStores(session *ChatSession, runtimeConfig *runtimecfg
 
 // buildLocalChatBackgroundManager 构造后台任务管理器。onEvent 可为 nil（无
 // supervision 控制面的宿主）；非 nil 时调用方通常传延迟绑定的 relay。
-func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, onEvent func(background.JobEvent), retentionGuards ...func(context.Context, background.Job) bool) *background.Manager {
+func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, onEvent func(background.JobEvent)) *background.Manager {
 	if runtimeConfig == nil {
 		return nil
 	}
@@ -3371,10 +2869,6 @@ func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, on
 	// 这里不能重复安装：本函数会被单测直接调用，在会话路径上改写全局状态会让
 	// 同一进程里后续所有调用方看到不一致的 shell 方言。
 	cfg := runtimeConfig.Background
-	var retentionGuard func(context.Context, background.Job) bool
-	if len(retentionGuards) > 0 {
-		retentionGuard = retentionGuards[0]
-	}
 	return background.NewManager(background.Config{
 		MaxOutputBytes:          cfg.MaxOutputBytes,
 		DefaultTimeout:          cfg.DefaultTimeout,
@@ -3396,24 +2890,7 @@ func buildLocalChatBackgroundManager(runtimeConfig *runtimecfg.RuntimeConfig, on
 		OrphanReaperInterval:    cfg.OrphanReaperInterval,
 		RecoverPendingOnStart:   cfg.RecoverPendingOnStart,
 		EventHandler:            onEvent,
-		RetentionGuard:          retentionGuard,
 	})
-}
-
-// localBackgroundRetentionGuard pins a terminal job while any durable
-// parked-turn suspension still references its job: obligation. A store read
-// failure protects the job (fail closed) rather than deleting terminal evidence.
-func localBackgroundRetentionGuard(batchStore subagentbatch.BatchStore) func(context.Context, background.Job) bool {
-	if batchStore == nil {
-		return nil
-	}
-	return func(ctx context.Context, job background.Job) bool {
-		pinned, err := subagentbatch.TurnSuspensionReferences(ctx, batchStore, subagentbatch.BackgroundJobObligationID(job.ID))
-		if err != nil {
-			return true
-		}
-		return pinned
-	}
 }
 
 func buildLocalChatAgentControlRegistryService(runtimeConfig *runtimecfg.RuntimeConfig) *agentcontrol.RegistryService {
@@ -3596,6 +3073,98 @@ func resolveLocalChatSubagentBatchStorePath(session *ChatSession, runtimeConfig 
 	return ""
 }
 
+// resolveLocalChatAgentMailboxStorePath keeps the mailbox in the same durable
+// runtime root as the batch ledger. The mailbox is not session-scoped by file:
+// parent_session_id is the scope.
+func resolveLocalChatAgentMailboxStorePath(session *ChatSession, runtimeConfig *runtimecfg.RuntimeConfig) string {
+	if session != nil && session.Ephemeral {
+		return ":memory:"
+	}
+	if session != nil && strings.TrimSpace(session.SessionDir) != "" {
+		return filepath.Join(session.SessionDir, "runtime", "agent_mailbox", "default.sqlite")
+	}
+	if runtimeConfig != nil && strings.TrimSpace(runtimeConfig.SessionRuntime.StorePath) != "" {
+		return filepath.Join(filepath.Dir(strings.TrimSpace(runtimeConfig.SessionRuntime.StorePath)), "agent_mailbox", "default.sqlite")
+	}
+	return ""
+}
+
+// localMailboxTaskResolver expands durable batch ids into the task ids carried
+// by mailbox messages. Unknown/non-batch obligation ids stay unchanged so team
+// and background-job records are not silently dropped from the gate.
+func localMailboxTaskResolver(store subagentbatch.BatchStore) agentcoord.TaskResolver {
+	return func(ctx context.Context, _ string, obligationIDs []string) ([]string, error) {
+		if store == nil || len(obligationIDs) == 0 {
+			return append([]string(nil), obligationIDs...), nil
+		}
+		out := make([]string, 0, len(obligationIDs))
+		seen := make(map[string]bool, len(obligationIDs))
+		for _, id := range obligationIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			tasks, err := store.ListTasks(ctx, id)
+			if err != nil || len(tasks) == 0 {
+				if !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+				continue
+			}
+			for _, task := range tasks {
+				taskID := strings.TrimSpace(task.TaskID)
+				if taskID == "" || seen[taskID] {
+					continue
+				}
+				seen[taskID] = true
+				out = append(out, taskID)
+			}
+		}
+		return out, nil
+	}
+}
+
+// localMailboxRequiredTasks reads the durable task ids recorded for one parent
+// turn. Batch tasks and required background jobs are both represented by their
+// mailbox TaskID, so one TurnGate evaluates the complete required set.
+func localMailboxRequiredTasks(mailbox agentmailbox.Store, store subagentbatch.BatchStore, jobs *background.Manager) agentcoord.RequiredTaskReader {
+	return func(ctx context.Context, parentSessionID, turnID string) ([]string, error) {
+		batchIDs, err := subagentbatch.ListRequiredTaskIDsForTurn(ctx, store, parentSessionID, turnID)
+		if err != nil {
+			return nil, err
+		}
+		jobIDs, err := agentmailboxadapter.RequiredJobIDs(ctx, jobs, parentSessionID, turnID)
+		if err != nil {
+			return nil, err
+		}
+		var childIDs []string
+		if required, ok := mailbox.(agentmailbox.RequiredTaskStore); ok && required != nil {
+			childIDs, err = required.ListRequiredTasks(ctx, parentSessionID, turnID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return localMergeRequiredTaskIDs(batchIDs, jobIDs, childIDs), nil
+	}
+}
+
+func localMergeRequiredTaskIDs(groups ...[]string) []string {
+	out := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, group := range groups {
+		for _, id := range group {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // resolveLocalChatSupervisionDataDir returns a per-session durable directory
 // for the P2 control plane. Keeping it beside the actor/team stores gives
 // restart recovery the same lifecycle as a local chat runtime.
@@ -3607,138 +3176,6 @@ func resolveLocalChatSupervisionDataDir(session *ChatSession, runtimeConfig *run
 		return filepath.Join(filepath.Dir(strings.TrimSpace(runtimeConfig.SessionRuntime.StorePath)), "supervision")
 	}
 	return filepath.Join(os.TempDir(), "ai-agent-runtime", "supervision")
-}
-
-// localSupervisionHostCapabilities declares which notification action channels
-// this CLI host can actually execute, so preflight and the model-facing
-// supervision_snapshot only announce reachable actions (P2-12 方案 1).
-//
-// acknowledge/defer/resolve are durable store writes inside this process
-// (/debug supervision ack|defer|resolve and the model subagent_ack_lifecycle tool), so
-// they are reachable whenever the store is. cancel/close additionally need a
-// wired runtime executor: without one the action row can only be recorded and
-// execution fails with "runtime executor not configured" — exactly the step the
-// announcement must not invite.
-func localSupervisionHostCapabilities(host *localChatRuntimeHost) *supervision.HostCapabilities {
-	if host == nil || host.Supervision == nil || host.Supervision.Store == nil {
-		return nil
-	}
-	caps := supervision.FullHostCapabilities()
-	caps.ControlActions = host.Supervision.Actions != nil && host.Supervision.Actions.ExecutorReady()
-	return &caps
-}
-
-// localSupervisionSubjectPresence mirrors the API host checks: notifications
-// whose execution-run rows or team records disappeared are stale, so they stop
-// counting as critical (P2-12). Subjects the local host cannot verify (for
-// example agent sessions without a durable existence probe) stay critical.
-func localSupervisionSubjectPresence(host *localChatRuntimeHost) supervision.SubjectPresenceFunc {
-	if host == nil {
-		return nil
-	}
-	var runStore supervision.ExecutionRunStore
-	if host.Supervision != nil && host.Supervision.Store != nil {
-		runStore, _ = host.Supervision.Store.(supervision.ExecutionRunStore)
-	}
-	teamStore := host.TeamStore
-	if runStore == nil && teamStore == nil {
-		return nil
-	}
-	return func(ctx context.Context, n supervision.Notification) (bool, bool) {
-		subjectID := strings.TrimSpace(n.SubjectID)
-		if subjectID == "" {
-			return false, false
-		}
-		switch n.SubjectKind {
-		case supervision.SubjectAgentRun:
-			if runStore == nil {
-				return false, false
-			}
-			if _, err := runStore.GetExecutionRun(ctx, subjectID); err != nil {
-				if errors.Is(err, supervision.ErrRunNotFound) {
-					return false, true
-				}
-				return false, false
-			}
-			return true, true
-		case supervision.SubjectTeam:
-			if teamStore == nil {
-				return false, false
-			}
-			record, err := teamStore.GetTeam(ctx, subjectID)
-			if err != nil {
-				return false, false
-			}
-			return record != nil, true
-		default:
-			return false, false
-		}
-	}
-}
-
-// injectLocalSupervisionPreflight is the CLI-equivalent parent/lead turn hook.
-// It deliberately marks a visible digest delivered+seen, never acknowledged.
-// Child worker turns are excluded: only the registered Team lead consumes a
-// Team's inbox; ordinary sessions consume their own root-session inbox.
-func injectLocalSupervisionPreflight(ctx context.Context, host *localChatRuntimeHost, sessionID, prompt string, runMeta *team.RunMeta) (string, error) {
-	if host == nil || host.Supervision == nil || host.Supervision.Store == nil {
-		return prompt, nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return prompt, nil
-	}
-	rootScopeID := sessionID
-	targetTeamID := ""
-	if runMeta != nil && runMeta.Team != nil && strings.TrimSpace(runMeta.Team.TeamID) != "" && host.TeamStore != nil {
-		candidateTeamID := strings.TrimSpace(runMeta.Team.TeamID)
-		if record, err := host.TeamStore.GetTeam(ctx, candidateTeamID); err == nil && record != nil && strings.TrimSpace(record.LeadSessionID) == sessionID {
-			rootScopeID = candidateTeamID
-			targetTeamID = candidateTeamID
-		}
-	}
-	digest, err := supervision.BuildDigest(ctx, host.Supervision.Store, supervision.DigestRequest{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: sessionID,
-		TargetParentTeamID:    targetTeamID,
-		Limit:                 host.supervisionConfig.WithDefaults().DigestMaxItems,
-		MaxChars:              host.supervisionConfig.WithDefaults().DigestMaxChars,
-		IncludeResolvedSince:  true,
-		SubjectPresence:       localSupervisionSubjectPresence(host),
-		HostCapabilities:      localSupervisionHostCapabilities(host),
-		// P0-B：把宿主已有的 durable batch 控制面投影成 progress 区块。只读，
-		// 不落新表也不产生唤醒；P0-1c 起同一构造器带上 per-host 的 live-only
-		// 镜像富化（last_message 与 API 宿主一致）；host.SubagentBatches 未装配
-		// 时返回 nil，注入文本与改动前完全一致。
-		Progress: host.newLocalBatchProgressSource(),
-		// 业务详情：后台作业的输出末尾、子 agent 的产出摘要。注入文本只讲
-		// "发生了什么 + 实际产出"，控制面句柄（notification_id 等）只出现在
-		// 需要决策的行上。
-		ItemDetail: host.newLocalSupervisionItemDetail(sessionID, rootScopeID),
-	})
-	if err != nil {
-		return "", fmt.Errorf("build supervision preflight digest: %w", err)
-	}
-	// 有 lifecycle 行或只有 progress 区块都要注入：正常进度（2/3 完成）过去正是
-	// "看起来什么都没发生"的那一半，S3 缺口的修复点就在这里。
-	if digest == nil || (len(digest.Items) == 0 && len(digest.Progress) == 0) {
-		return prompt, nil
-	}
-	now := time.Now().UTC()
-	for _, item := range digest.Items {
-		// Throttled (plan §4.3): rows the parent already saw are not re-marked,
-		// because each write only churned version/updated_at.
-		if err := supervision.MarkDigestItemDelivered(ctx, host.Supervision.Store, item, now); err != nil {
-			return "", err
-		}
-	}
-	text := strings.TrimSpace(digest.Text)
-	// P1-6 follow-up: carry the same model-visible ledger as the API preflight,
-	// so a deferred (rate-limited) wake is observable inside local CLI turns
-	// too. These two preflight paths are separate implementations, so the line
-	// is asserted in both packages against the same formatter.
-
-	return text + "\n\n" + prompt, nil
 }
 
 func resolveLocalChatTeamStorePath(session *ChatSession) string {
@@ -3980,46 +3417,9 @@ func (h *localChatRuntimeHost) dispatchTeamLifecycleEvent(event team.TeamEvent, 
 			h.EventBus.Publish(runtimeEvent)
 		}
 	}
-	// §6.12 team join：不限于 base 会话——子代理会话（lead）派发的 run 同样
-	// 可能带着 team: 义务挂起，终态事件必须替它排 settle wake。
-	h.maybeResumeTeamParkedTurn(context.Background(), sessionID, event.Type)
 	if h.BaseSession != nil && isBaseLifecycleSession {
 		warnIfChatSessionSyncFails(h.BaseSession, "team lifecycle sync", syncAmbientTeamLifecycleState(h.BaseSession))
 	}
-}
-
-// maybeResumeTeamParkedTurn is the §6.12 team-join closure: a terminal team
-// event is the resume edge for a parent turn parked on team: obligations. The
-// settlement wake is scheduled only when the durable ledger is fully terminal
-// (never on a guess) and drained through the normal wake path; the parked
-// record itself is cleared by the settle predicate, not here.
-func (h *localChatRuntimeHost) maybeResumeTeamParkedTurn(ctx context.Context, sessionID, eventType string) {
-	if h == nil || h.Supervision == nil || h.SubagentBatches == nil {
-		return
-	}
-	switch strings.TrimSpace(eventType) {
-	case "team.completed", "team.summary":
-	default:
-		return
-	}
-	parentSessionID := strings.TrimSpace(sessionID)
-	if parentSessionID == "" {
-		parentSessionID = h.baseRuntimeSessionID()
-	}
-	if parentSessionID == "" {
-		return
-	}
-	rootScopeID := h.baseRuntimeSessionID()
-	if rootScopeID == "" {
-		rootScopeID = parentSessionID
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	settleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, _ = supervision.NudgeSession(settleCtx, h.turnResumeHost(rootScopeID), parentSessionID)
-	h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 
 func (h *localChatRuntimeHost) deliverTeamLifecycleMailbox(ctx context.Context, sessionID string, event team.TeamEvent) {

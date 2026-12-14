@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,17 +16,36 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+var (
+	ErrCanonicalSequenceGap  = errors.New("chat: canonical turn range has a sequence gap")
+	ErrCanonicalRangeMissing = errors.New("chat: canonical turn range is unavailable")
+	ErrCaptureIdentity       = errors.New("chat: capture receipt session or turn identity mismatch")
+)
+
+func historyFailureReason(err error) string {
+	switch {
+	case errors.Is(err, ErrCanonicalSequenceGap):
+		return "canonical_sequence_gap"
+	case errors.Is(err, ErrCaptureIdentity):
+		return "canonical_identity_conflict"
+	case errors.Is(err, ErrCanonicalRangeMissing):
+		return "canonical_range_missing"
+	default:
+		return "canonical_history_unavailable"
+	}
+}
+
 // insertTurnCaptureReceiptTx is called only after the canonical session update
 // has been applied to the same SQLite transaction. The receipt therefore cannot
 // exist without the terminal transcript snapshot it describes.
-func (s *SQLiteSessionStorage) insertTurnCaptureReceiptTx(ctx context.Context, tx *sql.Tx, receipt TurnCaptureReceipt) (TurnCaptureReceipt, error) {
+func (s *SQLiteSessionStorage) insertTurnCaptureReceiptTx(ctx context.Context, tx *sql.Tx, sessionID string, receipt TurnCaptureReceipt) (TurnCaptureReceipt, error) {
 	if s == nil || tx == nil {
 		return TurnCaptureReceipt{}, fmt.Errorf("chat: canonical capture transaction is nil")
 	}
 	receipt.SessionID = strings.TrimSpace(receipt.SessionID)
 	receipt.TurnID = strings.TrimSpace(receipt.TurnID)
-	if receipt.SessionID == "" || receipt.TurnID == "" {
-		return TurnCaptureReceipt{}, fmt.Errorf("chat: capture receipt requires session and turn identity")
+	if receipt.SessionID == "" || receipt.TurnID == "" || receipt.SessionID != sessionID {
+		return TurnCaptureReceipt{}, ErrCaptureIdentity
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT seq, sha256
@@ -53,11 +73,13 @@ FROM session_messages WHERE session_id = ? AND turn_id = ? ORDER BY seq ASC
 	}
 
 	if len(rangeRows) == 0 {
-		return TurnCaptureReceipt{}, fmt.Errorf("chat: canonical turn range is unavailable for %s", receipt.TurnID)
+		return TurnCaptureReceipt{}, fmt.Errorf("%w for %s", ErrCanonicalRangeMissing, receipt.TurnID)
 	}
 	start, end := rangeRows[0].seq, rangeRows[len(rangeRows)-1].seq
-	if end-start+1 != len(rangeRows) {
-		return TurnCaptureReceipt{}, fmt.Errorf("chat: canonical turn range has a sequence gap for %s", receipt.TurnID)
+	for i, row := range rangeRows {
+		if row.seq != start+i {
+			return TurnCaptureReceipt{}, fmt.Errorf("%w for %s (expected=%d actual=%d)", ErrCanonicalSequenceGap, receipt.TurnID, start+i, row.seq)
+		}
 	}
 	if receipt.RangeHash == "" {
 		hash := sha256.New()

@@ -103,7 +103,7 @@ func TestToolExecutionPolicy_AllowTool_EssentialsGatedByAllowlist(t *testing.T) 
 	essentials := []string{
 		"plan_enter", "plan_exit", "plan_review", "ask_user_question",
 		"todos", "get_goal", "update_goal",
-		"spawn_agent", "list_agents", "wait_agent", "resolve_agent_approval",
+		"spawn_agent", "wait_agent", "resolve_agent_approval",
 		"task_output", "search_tool",
 	}
 	for _, name := range essentials {

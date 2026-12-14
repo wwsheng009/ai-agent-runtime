@@ -78,8 +78,6 @@ type Deps struct {
 	// TriggerTurnDrain / TriggerTurnRunMeta 透传 supervision 的 run 末 drain 配置。
 	TriggerTurnDrain   bool
 	TriggerTurnRunMeta func(ctx context.Context, session *chat.Session) *team.RunMeta
-	// SuspendedTurnAbandon 是挂起 turn 的放弃级联钩子。
-	SuspendedTurnAbandon chat.SuspendedTurnAbandonHooks
 	// PersistHook 是会话持久化钩子（可空）。
 	PersistHook func(ctx context.Context, session *chat.Session) (*chat.Session, error)
 	// PrepareRun 覆盖默认的 run 前钩子（默认 = 取会话租约）。
@@ -94,6 +92,9 @@ type Deps struct {
 	// 时的实时会话，因此 /goal 变更无需重建 actor 即可在下一轮生效）。
 	// 钩子返回错误时 run 直接失败（fail-closed），与 PrepareRun 同口径。
 	OnRunPrepare func(ctx context.Context, session *chat.Session, resume bool) error
+	// OnRunFinished 在 actor 释放执行槽且完成 run 级租约释放后通知宿主。
+	// 回调仍在 actor 栈上，只能发出非阻塞提示，不得同步提交下一次执行。
+	OnRunFinished func()
 	// EnsureSession 是 actor 自愈钩子（可空；仅基础会话启用）。
 	EnsureSession func(ctx context.Context, sessionID string) error
 	// CheckpointInterval 是长 turn 增量落库间隔（0 = chat 默认）。

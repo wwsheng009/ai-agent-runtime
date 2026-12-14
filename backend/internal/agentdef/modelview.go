@@ -14,6 +14,9 @@ type ModelVisibleAgent struct {
 	Source         Source
 	ReadOnly       bool
 	PermissionMode string
+	// Sandbox is the definition's declared sandbox tier. It is a declaration,
+	// not the materialized boundary for a concrete workspace.
+	Sandbox string
 }
 
 // ModelVisibleAgents projects a catalog into a stable, name-sorted list of
@@ -35,6 +38,7 @@ func ModelVisibleAgents(catalog *Catalog) []ModelVisibleAgent {
 			Name:        def.Name,
 			Description: def.Description,
 			Source:      def.Source,
+			Sandbox:     strings.TrimSpace(def.Sandbox),
 		}
 		if binding, err := BuildBinding(def); err == nil && binding != nil {
 			entry.PermissionMode = string(binding.PermissionMode)
@@ -86,6 +90,9 @@ func FormatModelVisibleAgents(entries []ModelVisibleAgent, maxEntries, maxChars 
 			line += ": " + truncateRunes(desc, 90)
 		}
 		meta := []string{string(entry.Source)}
+		if sandbox := strings.TrimSpace(entry.Sandbox); sandbox != "" {
+			meta = append(meta, "sandbox="+sandbox)
+		}
 		if entry.ReadOnly {
 			meta = append(meta, "read-only")
 		} else if mode := strings.TrimSpace(entry.PermissionMode); mode != "" && mode != "default" {

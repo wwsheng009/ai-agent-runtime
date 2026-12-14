@@ -201,7 +201,7 @@ func TestLocalActorRegistryRejectsMessagingBatchTaskTargets(t *testing.T) {
 	for _, target := range []string{childSessionID, "guard-task"} {
 		_, sendErr := host.ActorRegistry.SendMessage(ctx, root.ID, toolbroker.AgentMessageArgs{Target: target, Message: "steer"})
 		require.ErrorIs(t, sendErr, toolbroker.ErrAgentBatchTaskNotMessageable, "target %q", target)
-		require.Contains(t, sendErr.Error(), "next_action=read|wait")
+		require.Contains(t, sendErr.Error(), "next_action=wait")
 	}
 	_, followupErr := host.ActorRegistry.FollowupTask(ctx, root.ID, toolbroker.AgentMessageArgs{Target: childSessionID, Message: "go"})
 	require.ErrorIs(t, followupErr, toolbroker.ErrAgentBatchTaskNotMessageable)

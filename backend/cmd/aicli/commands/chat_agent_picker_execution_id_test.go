@@ -39,6 +39,6 @@ func TestParkedBatchTaskRemainsRunningInLocalSnapshot(t *testing.T) {
 		TaskID: "task", Status: subagentbatch.TaskParked,
 	})
 	require.Equal(t, string(runtimechat.SessionRunning), got.Status)
-	require.Equal(t, string(subagentbatch.ExecutionRunning), got.ExecutionStatus)
+	require.Equal(t, string(subagentbatch.TaskParked), got.ExecutionStatus)
 	require.Equal(t, string(subagentbatch.TaskParked), got.CurrentTaskStatus)
 }

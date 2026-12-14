@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -175,7 +177,7 @@ func (b *Broker) executeTeamRunTool(
 	case ToolTeamRunCreate:
 		return b.executeTeamRunCreate(ctx, sessionID, toolCallID, args, identity, productStore)
 	case ToolTeamRunStart:
-		return b.executeTeamRunStart(ctx, toolCallID, args, identity, productStore)
+		return b.executeTeamRunStart(ctx, sessionID, toolCallID, args, identity, productStore)
 	case ToolTeamRunStatus:
 		return b.executeTeamRunStatus(ctx, args, identity, productStore)
 	default:
@@ -375,6 +377,7 @@ func (b *Broker) executeTeamRunCreate(
 
 func (b *Broker) executeTeamRunStart(
 	ctx context.Context,
+	sessionID string,
 	toolCallID string,
 	args map[string]interface{},
 	identity team.ProductIdentity,
@@ -428,6 +431,17 @@ func (b *Broker) executeTeamRunStart(
 	if b.TeamLifecycleChanged != nil {
 		b.TeamLifecycleChanged()
 	}
+	if err := b.registerRequiredTeamRun(ctx, sessionID, run); err != nil {
+		// The Run is already durable and running: failing the tool call would
+		// invite a retry that starts nothing and hides the real problem. Report
+		// the registration failure alongside the successful start instead.
+		return teamRunStartToolResult{Operation: ToolTeamRunStart, Run: projectTeamRunForTool(run)}, map[string]interface{}{
+			"run_id":                   run.ID,
+			"team_id":                  run.LegacyTeamID,
+			"required_task_registered": false,
+			"required_task_error":      err.Error(),
+		}, nil
+	}
 	result := teamRunStartToolResult{Operation: ToolTeamRunStart, Run: projectTeamRunForTool(run)}
 	return result, map[string]interface{}{
 		"run_id":    run.ID,
@@ -437,6 +451,29 @@ func (b *Broker) executeTeamRunStart(
 		"version":   run.Version,
 		"event_seq": run.EventSeq,
 	}, nil
+}
+
+// registerRequiredTeamRun records the started Run as a required task of the
+// parent turn. TurnGate then refuses to finalize the turn until the Team's
+// terminal mailbox report has been consumed, so a started Team can never be
+// silently forgotten.
+func (b *Broker) registerRequiredTeamRun(ctx context.Context, sessionID string, run *team.TeamRun) error {
+	if b == nil || b.RequiredTaskRegistrar == nil || run == nil {
+		return nil
+	}
+	taskID := agentmailboxadapter.TeamTaskID(run.ID)
+	if taskID == "" {
+		return nil
+	}
+	parentSessionID := strings.TrimSpace(toolctx.SessionID(ctx))
+	if parentSessionID == "" {
+		parentSessionID = strings.TrimSpace(sessionID)
+	}
+	turnID := strings.TrimSpace(toolctx.TurnID(ctx))
+	if parentSessionID == "" || turnID == "" {
+		return nil
+	}
+	return b.RequiredTaskRegistrar(ctx, parentSessionID, turnID, taskID)
 }
 
 func (b *Broker) executeTeamRunStatus(

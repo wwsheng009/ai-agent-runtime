@@ -447,10 +447,9 @@ func isCollaborationResult(envelope *Envelope) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(envelope.ToolName)) {
-	case "subagent_wait", "subagent_events", "read_agent_result", "subagent_list", "subagent_spawn", "subagent_send", "subagent_followup",
+	case "subagent_wait", "subagent_spawn", "subagent_send", "subagent_followup",
 		"subagent_input", "subagent_approve", "subagent_close", "subagent_resume",
-		"supervision_snapshot", "supervision_descendants", "subagent_status", "subagent_inspect_task",
-		"subagent_ack_lifecycle", "subagent_control":
+		"subagent_apply_worktree", "subagent_discard_worktree":
 		return true
 	default:
 		return false

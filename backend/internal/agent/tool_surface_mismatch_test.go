@@ -34,6 +34,20 @@ func TestToolAdvertisedInTurnMatchesFrozenSurface(t *testing.T) {
 	require.False(t, toolAdvertisedInTurn(context.Background(), "view"))
 }
 
+func TestWithFreshTurnToolSurfaceSnapshotDropsInheritedSurface(t *testing.T) {
+	parentCtx := frozenSurfaceContext(t, "view", "shell", "grep")
+	require.True(t, toolSurfaceKnown(parentCtx))
+
+	childCtx := WithFreshTurnToolSurfaceSnapshot(parentCtx)
+	require.False(t, toolSurfaceKnown(childCtx), "child must not reuse the parent's frozen surface")
+
+	snapshot, ok := TurnToolSurfaceSnapshotFromContext(childCtx)
+	require.True(t, ok)
+	_, cached, err := snapshot.LoadTurnToolSurface(childCtx)
+	require.NoError(t, err)
+	require.False(t, cached, "fresh snapshot must start uncached")
+}
+
 func TestIsUnadvertisedToolDenialRequiresKnownSurface(t *testing.T) {
 	ctx := frozenSurfaceContext(t, "view", "shell")
 

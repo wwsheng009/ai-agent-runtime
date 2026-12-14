@@ -758,6 +758,72 @@ func TestRecoverStaleBatchesLeavesFreshBatchWithoutDeadlineAlone(t *testing.T) {
 	}
 }
 
+func TestReplayTerminalDeliveriesRequiresParentSession(t *testing.T) {
+	store := testStore(t)
+	c := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	if _, err := c.ReplayTerminalDeliveries(context.Background(), "", 10); err == nil {
+		t.Fatal("empty parent session must fail closed instead of replaying every session")
+	}
+	if _, err := c.RecoverStaleBatches(context.Background(), 0, "", 10); err == nil {
+		t.Fatal("empty parent session recovery must fail closed")
+	}
+}
+
+func TestReplayTerminalDeliveriesScopesEventsToParentSession(t *testing.T) {
+	store := testStore(t)
+	now := subagentbatch.Now()
+	seed := func(parent, batchID string) {
+		finished := now
+		batch := &subagentbatch.SubagentBatch{
+			BatchID:         batchID,
+			ParentSessionID: parent,
+			ExecutionMode:   subagentbatch.ExecutionModeBackground,
+			Status:          subagentbatch.BatchCompleted,
+			TaskCount:       1,
+			CompletedCount:  1,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+			FinishedAt:      &finished,
+			HeartbeatAt:     now,
+			Version:         1,
+		}
+		created, err := store.CreateBatch(context.Background(), batch, []subagentbatch.SubagentTaskRecord{{
+			TaskID: "task-" + batchID, BatchID: batchID, Status: subagentbatch.TaskSucceeded,
+			OrderIndex: 0, UpdatedAt: now, Version: 1,
+		}})
+		if err != nil || !created {
+			t.Fatalf("CreateBatch(%s): created=%v err=%v", batchID, created, err)
+		}
+	}
+	seed("parent-a", "batch-a")
+	seed("parent-b", "batch-b")
+
+	var emitted []string
+	c := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{
+		Store: store,
+		Emitter: func(_ string, payload map[string]interface{}) {
+			emitted = append(emitted, payloadString(payload, "batch_id"))
+		},
+	})
+	result, err := c.ReplayTerminalDeliveries(context.Background(), "parent-a", 10)
+	if err != nil || result.Delivered != 1 {
+		t.Fatalf("replay result=%+v err=%v", result, err)
+	}
+	if len(emitted) != 1 || emitted[0] != "batch-a" {
+		t.Fatalf("replay emitted events outside parent scope: %#v", emitted)
+	}
+}
+
+func payloadString(payload map[string]interface{}, key string) string {
+	if payload == nil {
+		return ""
+	}
+	if value, ok := payload[key].(string); ok {
+		return value
+	}
+	return ""
+}
+
 func TestShutdownTimeoutOrphansOnlyOwnedBatches(t *testing.T) {
 	store := testStore(t)
 	otherNow := subagentbatch.Now()
@@ -867,7 +933,7 @@ func TestLateFinalizeAfterRecoveryDoesNotEmitTaskLifecycleEvents(t *testing.T) {
 			mu.Unlock()
 		},
 	})
-	c.finalizeBatch(context.Background(), batch.BatchID, BatchStartOptions{
+	c.finalizeBatch(context.Background(), subagentbatch.ExecutionClaim{BatchID: batch.BatchID, OwnerID: batch.OwnerID, FencingToken: batch.FencingToken}, BatchStartOptions{
 		ParentSessionID: "parent-late-finalize",
 		ExecutionMode:   subagentbatch.ExecutionModeBackground,
 	}, []SubagentTask{{ID: "late-task", Role: "reader"}}, []SubagentResult{{

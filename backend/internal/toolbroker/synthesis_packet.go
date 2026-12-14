@@ -1,11 +1,6 @@
 package toolbroker
 
-import (
-	"fmt"
-	"strings"
-
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
-)
+import "strings"
 
 const (
 	// ContinueParentWorkNextAction releases a child wait without deciding
@@ -60,128 +55,6 @@ type SynthesisPacket struct {
 	Truncated       bool                   `json:"truncated,omitempty"`
 }
 
-// BuildSynthesisPacketFromWaitResult derives the compact packet from a wait
-// result. It is intentionally best-effort: a wait result without result rows
-// returns nil rather than inventing a packet.
-func BuildSynthesisPacketFromWaitResult(result *AgentWaitResult) *SynthesisPacket {
-	if result == nil {
-		return nil
-	}
-	agents := result.Agents
-	if result.Agent != nil && !agentWaitListContains(agents, result.Agent) {
-		agents = append(append([]AgentStatusResult(nil), agents...), *result.Agent)
-	}
-	if len(agents) == 0 && len(result.JobResults) == 0 {
-		return nil
-	}
-	packet := &SynthesisPacket{
-		TaskCount:  len(agents) + len(result.JobResults),
-		NextAction: strings.TrimSpace(result.NextAction),
-	}
-	for _, obligation := range result.Obligations {
-		if strings.EqualFold(strings.TrimSpace(obligation.SubjectKind), "batch") ||
-			strings.HasPrefix(strings.TrimSpace(obligation.ObligationID), "batch_") {
-			packet.BatchID = firstNonEmptySynthesisValue(obligation.SubjectID, obligation.ObligationID)
-			break
-		}
-	}
-	pending := 0
-	for _, agent := range agents {
-		status := agentResultStatus(agent)
-		child := SynthesisChildResult{
-			TaskID:            firstNonEmptySynthesisValue(agent.CurrentTaskID, agent.ID),
-			SessionID:         strings.TrimSpace(agent.SessionID),
-			Status:            status,
-			Summary:           truncateSynthesisSummary(agent.Output),
-			ResultDisposition: agent.ResultDisposition,
-			Error:             strings.TrimSpace(agentResultError(agent, status)),
-			RouteWarnings:     append([]string(nil), agent.RouteWarnings...),
-		}
-		if len(packet.Children) < SynthesisChildLimit {
-			packet.Children = append(packet.Children, child)
-		} else {
-			packet.Truncated = true
-		}
-		switch synthesisStatusClass(child.Status) {
-		case "completed":
-			packet.CompletedCount++
-			packet.CompletionOrder = append(packet.CompletionOrder, child.TaskID)
-		case "failed":
-			packet.FailedCount++
-			packet.CompletionOrder = append(packet.CompletionOrder, child.TaskID)
-		case "canceled":
-			packet.CanceledCount++
-			packet.CompletionOrder = append(packet.CompletionOrder, child.TaskID)
-		case "timed_out":
-			packet.TimedOutCount++
-			packet.CompletionOrder = append(packet.CompletionOrder, child.TaskID)
-		default:
-			pending++
-		}
-	}
-	for _, job := range result.JobResults {
-		item := SynthesisJobResult{JobID: job.JobID, Status: jobResultStatus(job),
-			ExitCode: job.ExitCode, Summary: truncateSynthesisSummary(job.Output),
-			Error: firstNonEmptySynthesisValue(job.ErrorCode, job.Message)}
-		if job.ExitCode != nil && *job.ExitCode != 0 {
-			item.Error = fmt.Sprintf("process exit code %d: %s", *job.ExitCode, item.Error)
-		}
-		if len(packet.Children)+len(packet.Jobs) < SynthesisChildLimit {
-			packet.Jobs = append(packet.Jobs, item)
-		} else {
-			packet.Truncated = true
-		}
-		switch synthesisStatusClass(item.Status) {
-		case "completed":
-			packet.CompletedCount++
-		case "failed":
-			packet.FailedCount++
-		case "canceled":
-			packet.CanceledCount++
-		case "timed_out":
-			packet.TimedOutCount++
-		default:
-			pending++
-		}
-		if synthesisStatusClass(item.Status) != "pending" {
-			packet.CompletionOrder = append(packet.CompletionOrder, "job:"+job.JobID)
-		}
-	}
-	if isLegacyChildFinalizationAction(packet.NextAction) || (pending == 0 && packet.NextAction == "") {
-		packet.NextAction = ContinueParentWorkNextAction
-	}
-	return packet
-}
-
-// AttachSynthesisPacket refreshes the result packet and child-settlement fact.
-// Settlement only releases waiting; it must not require parent finalization.
-// Recompute from the rows rather than trusting flags from older hosts.
-func AttachSynthesisPacket(result *AgentWaitResult) *AgentWaitResult {
-	if result == nil {
-		return nil
-	}
-	result.FinalizationRequired = false
-	result.ChildrenSettled = false
-	if isLegacyChildFinalizationAction(result.NextAction) {
-		result.NextAction = ContinueParentWorkNextAction
-	}
-	packet := BuildSynthesisPacketFromWaitResult(result)
-	result.Synthesis = packet
-	if packet == nil {
-		return result
-	}
-	pendingObligations := 0
-	for _, obligation := range result.Obligations {
-		if !obligation.Terminal {
-			pendingObligations++
-		}
-	}
-	result.ChildrenSettled = result.PendingCount == 0 && pendingObligations == 0 &&
-		len(result.Obligations) > 0 && packet.TaskCount > 0 &&
-		packet.CompletedCount+packet.FailedCount+packet.CanceledCount+packet.TimedOutCount >= packet.TaskCount
-	return result
-}
-
 func isLegacyChildFinalizationAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "finalize", "synthesize_and_finalize":
@@ -217,18 +90,14 @@ func synthesisStatusClass(status string) string {
 	case "skipped", "cancelled":
 		return "canceled"
 	}
-	execution := subagentbatch.ExecutionStatusFromRuntimeStatus(status)
-	if execution == "" {
-		execution = subagentbatch.ExecutionStatusFromBatch(subagentbatch.BatchStatus(lower))
-	}
-	switch execution {
-	case subagentbatch.ExecutionSucceeded:
+	switch lower {
+	case "succeeded", "completed", "completed_with_failures":
 		return "completed"
-	case subagentbatch.ExecutionFailed:
+	case "failed", "rejected", "abandoned":
 		return "failed"
-	case subagentbatch.ExecutionCanceled, subagentbatch.ExecutionOrphaned:
+	case "canceled", "cancelled", "orphaned", "superseded":
 		return "canceled"
-	case subagentbatch.ExecutionTimedOut:
+	case "timed_out":
 		return "timed_out"
 	default:
 		return "pending"

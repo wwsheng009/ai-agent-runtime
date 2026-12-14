@@ -10,7 +10,6 @@ import (
 
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
@@ -131,50 +130,6 @@ func TestLocalProgressMirrorCarriesParentToolCallID(t *testing.T) {
 	frames := mirrors()
 	require.Len(t, frames, 1)
 	require.Equal(t, "call-spawn-7", frames[0].Payload["parent_tool_call_id"])
-}
-
-func TestLocalBatchProgressSourceEnrichesLastMessageFromHostMirror(t *testing.T) {
-	host, bus, _ := newLocalProgressMirrorTestHost(t)
-	host.SubagentBatches = newTestSubagentBatchStore(t)
-	registry := newLocalActorRegistry(host)
-	registry.subscribeLocalAgentCompletion(localMirrorTestParent, newLocalMirrorTestChild(t, localMirrorTestChild))
-
-	now := time.Now().UTC()
-	created, err := host.SubagentBatches.CreateBatch(context.Background(), &subagentbatch.SubagentBatch{
-		BatchID:         "batch-mirror",
-		RootScopeID:     localMirrorTestParent,
-		ParentSessionID: localMirrorTestParent,
-		ExecutionMode:   subagentbatch.ExecutionModeBackground,
-		Status:          subagentbatch.BatchRunning,
-		TaskCount:       1,
-		RunningCount:    1,
-		HeartbeatAt:     now,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		Version:         1,
-	}, []subagentbatch.SubagentTaskRecord{
-		{TaskID: "task-mirror", ChildSessionID: localMirrorTestChild, Status: subagentbatch.TaskRunning, OrderIndex: 1, UpdatedAt: now, Version: 1},
-	})
-	require.NoError(t, err)
-	require.True(t, created)
-
-	publishLocalMirrorProgress(bus, localMirrorTestChild, "progress", "bash: go test ./cmd/aicli/...")
-
-	source := host.newLocalBatchProgressSource()
-	require.NotNil(t, source)
-	batchSource, ok := source.(*supervision.BatchProgressSource)
-	require.True(t, ok)
-	require.NotNil(t, batchSource.Messages, "CLI digest 必须带 last_message 富化")
-	messages, ok := batchSource.Messages.(supervision.MirrorProgressMessages)
-	require.True(t, ok)
-	require.Same(t, host.subagentProgressMirror(), messages.Mirror, "mirror 必须是 per-host 长生命周期实例，不是每次调用新建")
-
-	groups, err := source.ListProgress(context.Background(), supervision.ProgressRequest{ParentSessionID: localMirrorTestParent})
-	require.NoError(t, err)
-	require.Len(t, groups, 1)
-	require.Len(t, groups[0].RunningTasks, 1)
-	require.Equal(t, localMirrorTestChild, groups[0].RunningTasks[0].ChildSessionID)
-	require.Equal(t, "bash: go test ./cmd/aicli/...", groups[0].RunningTasks[0].LastMessage)
 }
 
 func TestLocalProgressMirrorForgetsOnSessionEndAndHostClose(t *testing.T) {

@@ -181,6 +181,42 @@ func TestFailedSendClearsDynamicStatusWithoutSuccessfulFinalizer(t *testing.T) {
 	}
 }
 
+func TestMailboxParkedSendDoesNotFreezeWorkedSummary(t *testing.T) {
+	executor := &fakeChatExecutor{
+		onCall: func(_ context.Context, session *ChatSession, _ string) (string, error) {
+			// Simulate the actor returning successfully while TurnGate parks the
+			// parent turn until required child results are consumed.
+			session.actorTurnWaitingForMailbox.Store(true)
+			return "", nil
+		},
+	}
+	session := &ChatSession{
+		ChatExecutor: executor,
+		cancelCtx:    context.Background(),
+	}
+	coord := newTestChatInteractionCoordinator(t, session)
+	t.Cleanup(coord.Shutdown)
+	session.Interaction = coord
+
+	if _, err := sendMessage(session, "dispatch child work"); err != nil {
+		t.Fatalf("sendMessage: %v", err)
+	}
+
+	coord.mu.Lock()
+	completed := coord.dynamicStatusCompleted
+	waiting := coord.waitingActive
+	coord.mu.Unlock()
+	if completed {
+		t.Fatal("mailbox-parked turn must not publish a Worked for summary")
+	}
+	if waiting {
+		t.Fatal("mailbox-parked turn must release the foreground waiting state")
+	}
+	if state := coord.currentSurfaceStateForTest(); state != "Ready" {
+		t.Fatalf("mailbox-parked turn state=%q, want Ready", state)
+	}
+}
+
 // TestLateCompleteWaitingDoesNotFreezeSummaryWhenInternalRunTookOver covers
 // the production interleaving behind the "Worked for 28m 41s but still
 // running" report: sendMessage's CompleteWaiting is deferred until after the

@@ -371,14 +371,6 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 	if (commandMatches(cmdLower, "/shell") || commandMatches(cmdLower, "/cmd")) && unifiedDirectInteractiveOutput(session) {
 		return executeStructuredShellCommand(session, command), true, nil
 	}
-	// 2026-09-22 手动核查（docs/plan/supervision-manual-audit-plan-20260922.md）：
-	// /supervision 是 turn 结束自动核查关闭后的显式核查入口（status/audit 只读，
-	// wake 显式投递，其余子命令委托 /debug supervision）。它必须在宽 legacy 围栏
-	// 之前识别，否则统一渲染会话会回退到 legacy 终端写入（与 /shell 同一约束）。
-	if commandMatches(cmdLower, "/supervision") && unifiedDirectInteractiveOutput(session) {
-		result, handled := tryExecuteStructuredSupervisionCommand(session, command)
-		return result, handled, nil
-	}
 	// 会话级 Agent 路由管理（方案 §5.2）：/routing 是新增命名空间，没有 legacy
 	// 实现，因此在宽围栏之前无条件接管。show/doctor 是只读行内文本，写入类
 	// 子命令只改会话层覆盖（下一 turn 生效），忙时由队列策略拒绝（§5.4）。
@@ -1917,15 +1909,6 @@ func parseMemoryTurnWindowPurgeArgs(args string) (sessionID string, all bool, er
 // variants owns a prompt or a background stream; /debug display is the sole
 // alternate-screen variant and commits no Scene cell (see CommandResult.Screen).
 func tryExecuteStructuredDebugCommand(session *ChatSession, command string) (CommandResult, bool) {
-	// P2-12: the local supervision control entry is dispatched before the
-	// generic /debug parser, which only knows the original diagnostics verbs.
-	if isChatDebugSupervisionArgument(extractCommandArgument(command)) {
-		text, err := handleChatDebugSupervisionCommand(session, extractCommandArgument(command))
-		if err != nil {
-			return commandTextResult("错误: " + err.Error()), true
-		}
-		return commandTextResult(text), true
-	}
 	action, opts, err := parseChatDebugCommand(extractCommandArgument(command))
 	if err != nil {
 		if unifiedDirectInteractiveOutput(session) {

@@ -58,6 +58,10 @@ func (h *Handler) persistAgentChatTurnHistory(
 	target.ReplaceHistory(durable)
 	ctx, cancel := sessionStoreWriteContext(r)
 	defer cancel()
+	return h.writeAgentChatHistory(ctx, target)
+}
+
+func (h *Handler) writeAgentChatHistory(ctx context.Context, target *chat.Session) error {
 	// 与 chat.SessionActor.persistSession 同一口径：broker 的句柄别名注册表由
 	// background_task / subagent_spawn 经独立的会话行读改写维护，而本回合持有的
 	// session/execSession 快照早于那次写入。整行写回前必须重新读取并带上，
@@ -271,11 +275,25 @@ func (c *agentChatHistoryCheckpointer) PersistFinal() error {
 // child-result receipts on the direct Web ReAct path. Unlike OnCheckpoint it
 // is not throttled or best-effort: a nil error means the full transcript was
 // written to session storage. The write context is detached from the client
-// request by persistAgentChatTurnHistory, so disconnect cannot cancel it.
+// request by sessionStoreWriteContext, so disconnect cannot cancel it.
 func (c *agentChatHistoryCheckpointer) CommitDurableTranscript(_ context.Context, messages []types.Message) error {
 	if c == nil || c.handler == nil || c.session == nil || c.handler.sessionManager == nil || len(messages) == 0 {
-		return nil
+		return errors.New("agent chat: no session target or transcript to commit")
+	}
+	durable := stripLeadingContextMessages(messages, c.contextMessages)
+	if len(durable) == 0 {
+		return errors.New("agent chat: empty transcript after filtering request context")
+	}
+	c.session.ReplaceHistory(durable)
+	ctx, cancel := sessionStoreWriteContext(c.request)
+	defer cancel()
+	verify, err := chat.PrepareTranscriptCommit(ctx, c.handler.sessionManager.GetStorage(), c.session, messages)
+	if err != nil {
+		return err
 	}
 	c.rememberSnapshot(messages)
-	return c.handler.persistAgentChatTurnHistory(c.request, c.session, messages, c.contextMessages, true)
+	if err := c.handler.writeAgentChatHistory(ctx, c.session); err != nil {
+		return err
+	}
+	return verify(ctx)
 }

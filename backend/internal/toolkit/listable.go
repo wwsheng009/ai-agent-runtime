@@ -198,14 +198,12 @@ func isBuiltinCoreToolName(name string) bool {
 		"todos", "artifact_read", "web_search", "fetch", "download",
 		"ask_user_question", "plan_enter", "plan_exit",
 		"job_start", "job_output", "job_cancel", "job_monitor", "job_control", "job_input", "job_list", "job_search",
-		"subagent_spawn_batch", "spawn_subagents", "subagent_spawn", "subagent_list", "subagent_wait", "subagent_events",
+		"subagent_spawn_batch", "spawn_subagents", "subagent_spawn", "subagent_wait",
 		"subagent_send", "subagent_input", "subagent_followup", "subagent_close", "subagent_resume",
 		"subagent_approve", "subagent_apply_worktree", "subagent_discard_worktree",
 		"team_run_create", "team_run_start", "team_run_status",
 		"team_wait", "team_send", "team_mailbox",
 		"team_task_spec", "team_task_context", "team_task_report", "team_task_block",
-		"supervision_snapshot", "supervision_descendants", "read_agent_result", "subagent_status", "subagent_inspect_task",
-		"subagent_ack_lifecycle", "subagent_control",
 		"get_goal", "read_goal", "update_goal",
 		ToolSearchName:
 		return true

@@ -19,7 +19,7 @@ import "fmt"
 //     unread, so the same messages were reported again on the next call.
 //   - subagent_list include_closed: "true" hid the closed children the caller
 //     asked for.
-//   - supervision_snapshot include_resolved: "true" dropped resolved rows.
+//   - subagent_inspect_task max_chars: "4000" silently used the default budget.
 //   - team_task_report/team_task_block notify_lead/auto_replan: "true"
 //     silently skipped the lead notification or the replan.
 //   - team_wait require_summary: "false"
@@ -126,14 +126,17 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"request_id":   toolArgFieldString,
 		"patched_args": toolArgFieldObject,
 	},
-	ToolSubagentWait: {
+	ToolSubagentAnswer: {
 		"id":          toolArgFieldString,
 		"session_id":  toolArgFieldString,
-		"ids":         toolArgFieldStringOrList,
-		"session_ids": toolArgFieldStringOrList,
-		"after_seq":   toolArgFieldNumber,
-		"timeout_ms":  toolArgFieldNumber,
-		"peek":        toolArgFieldBool,
+		"question_id": toolArgFieldString,
+		"request_id":  toolArgFieldString,
+		"answer":      toolArgFieldString,
+	},
+	ToolSubagentWait: {
+		"after_seq":  toolArgFieldNumber,
+		"timeout_ms": toolArgFieldNumber,
+		"peek":       toolArgFieldBool,
 	},
 	ToolSubagentEvents: {
 		"id":         toolArgFieldString,
@@ -264,31 +267,7 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"plan_id":           toolArgFieldString,
 	},
 	ToolTeamPlanRead: {"plan_id": toolArgFieldString},
-	ToolSupervisionSnapshot: {
-		"include_resolved": toolArgFieldBool,
-		"after_seq":        toolArgFieldNumber,
-		"limit":            toolArgFieldNumber,
-	},
-	ToolSupervisionDescendants: {
-		"include_terminal": toolArgFieldBool,
-		"include_results":  toolArgFieldBool,
-		"health":           toolArgFieldString,
-		"mode":             toolArgFieldString,
-		"after_seq":        toolArgFieldNumber,
-		"limit":            toolArgFieldNumber,
-	},
-	ToolSubagentStatus: {
-		"include_terminal": toolArgFieldBool,
-		"include_results":  toolArgFieldBool,
-		"include_digest":   toolArgFieldBool,
-		"include_resolved": toolArgFieldBool,
-		"health":           toolArgFieldString,
-		"mode":             toolArgFieldString,
-		"after_seq":        toolArgFieldNumber,
-		"limit":            toolArgFieldNumber,
-	},
 	ToolSubagentInspectTask: {
-		"include_status":   toolArgFieldBool,
 		"id":               toolArgFieldString,
 		"session_id":       toolArgFieldString,
 		"target":           toolArgFieldString,
@@ -299,33 +278,6 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"offset":           toolArgFieldNumber,
 		"limit":            toolArgFieldNumber,
 		"max_chars":        toolArgFieldNumber,
-	},
-	ToolReadAgentResult: {
-		"id":        toolArgFieldString,
-		"task_id":   toolArgFieldString,
-		"sections":  toolArgFieldStringOrList,
-		"offset":    toolArgFieldNumber,
-		"limit":     toolArgFieldNumber,
-		"max_chars": toolArgFieldNumber,
-	},
-	ToolAckLifecycle: {
-		"decision":         toolArgFieldString,
-		"note":             toolArgFieldString,
-		"notification_id":  toolArgFieldString,
-		"reason":           toolArgFieldString,
-		"state":            toolArgFieldString,
-		"until":            toolArgFieldString,
-		"expected_version": toolArgFieldNumber,
-	},
-	ToolControlDescendant: {
-		"action":           toolArgFieldString,
-		"cascade":          toolArgFieldString,
-		"notification_id":  toolArgFieldString,
-		"reason":           toolArgFieldString,
-		"expected_version": toolArgFieldNumber,
-		"extend_by_ms":     toolArgFieldNumber,
-		"new_deadline":     toolArgFieldString,
-		"extend_which":     toolArgFieldString,
 	},
 }
 
@@ -451,11 +403,11 @@ func brokerArgKindHint(key string) string {
 		return "pass the replacement arguments as a JSON object, not a stringified object"
 	case "metadata":
 		return "pass the message metadata as a JSON object"
-	case "ids", "session_ids":
-		return "pass one session reference as a string, or a JSON array of strings"
 	case "paths", "suggestions":
 		return "pass a JSON array of strings, or a single string"
-	case "id", "session_id", "target", "team_id", "agent_id", "task_id", "job_id", "request_id", "notification_id", "to_agent":
+	case "answer":
+		return "pass the answer text as a string"
+	case "id", "session_id", "target", "team_id", "agent_id", "task_id", "job_id", "request_id", "question_id", "to_agent":
 		return "handle references are strings as returned by the runtime; a non-string reference can never be resolved"
 	default:
 		return ""

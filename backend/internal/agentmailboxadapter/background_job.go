@@ -1,0 +1,161 @@
+package agentmailboxadapter
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+)
+
+// BackgroundJobReport builds the single model-facing terminal report for a
+// required background job. Background jobs no longer produce supervision
+// notifications: the mailbox is their only parent-facing completion channel.
+//
+// output is the already-bounded tail read by the host; an empty output is valid
+// (a silent command) and must not turn a successful job into a failed one.
+func BackgroundJobReport(job background.Job, output string) (agentmailbox.Message, bool, error) {
+	kind, status, ok := backgroundJobMessageStatus(job.Status)
+	if !ok {
+		return agentmailbox.Message{}, false, nil
+	}
+	jobID := strings.TrimSpace(job.ID)
+	origin := background.JobOriginFromMetadata(job.Metadata)
+	parentSessionID := strings.TrimSpace(origin.ParentSessionID)
+	if parentSessionID == "" {
+		parentSessionID = strings.TrimSpace(job.SessionID)
+	}
+	if parentSessionID == "" || jobID == "" {
+		return agentmailbox.Message{}, false, fmt.Errorf("agentmailboxadapter: parent session and job id are required")
+	}
+	finishedAt := time.Time{}
+	if job.FinishedAt != nil {
+		finishedAt = job.FinishedAt.UTC()
+	}
+	if finishedAt.IsZero() {
+		finishedAt = time.Now().UTC()
+	}
+	exit := ""
+	if job.ExitCode != nil {
+		exit = strconv.Itoa(*job.ExitCode)
+	}
+	resultVersion := strings.Join([]string{
+		string(job.Status),
+		exit,
+		finishedAt.Format(time.RFC3339Nano),
+		fmt.Sprintf("%d", job.StateVersion),
+	}, ":")
+	messageID := agentmailbox.StableMessageID(jobID, "", job.StateVersion, kind, status, resultVersion)
+
+	summaryParts := make([]string, 0, 4)
+	if command := strings.TrimSpace(job.Command); command != "" {
+		summaryParts = append(summaryParts, "command: "+oneLine(command))
+	}
+	summaryParts = append(summaryParts, "status: "+string(job.Status))
+	if exit != "" {
+		summaryParts = append(summaryParts, "exit_code: "+exit)
+	}
+	if message := strings.TrimSpace(job.Message); message != "" {
+		summaryParts = append(summaryParts, oneLine(message))
+	}
+	summary := clipMailboxSummary(strings.Join(summaryParts, "; "))
+	body := clipMailboxBody(output)
+	errorClass := backgroundJobErrorClass(job.Status)
+
+	msg := agentmailbox.Message{
+		MessageID:       messageID,
+		ParentSessionID: parentSessionID,
+		OriginTurnID:    strings.TrimSpace(origin.ParentTurnID),
+		TaskID:          jobID,
+		DisplayName:     truncateRunes(oneLine(job.Command), 80),
+		Kind:            kind,
+		Status:          status,
+		Summary:         summary,
+		ResultRef:       "background_job:" + jobID,
+		ResultBody:      body,
+		ErrorClass:      errorClass,
+		CreatedAt:       finishedAt,
+	}
+	normalized, err := msg.Normalize()
+	if err != nil {
+		return agentmailbox.Message{}, false, err
+	}
+	return normalized, true, nil
+}
+
+// RequiredJobIDs returns the required background job ids recorded for one
+// parent turn. The mailbox TaskID is the job id, so the TurnGate can evaluate
+// job and child reports through the same immutable-message contract.
+func RequiredJobIDs(ctx context.Context, manager *background.Manager, parentSessionID, turnID string) ([]string, error) {
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	turnID = strings.TrimSpace(turnID)
+	if manager == nil || parentSessionID == "" || turnID == "" {
+		return nil, nil
+	}
+	jobs, err := manager.ListJobs(ctx, background.JobFilter{
+		SessionID: parentSessionID,
+		Limit:     1000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, job := range jobs {
+		jobID := strings.TrimSpace(job.ID)
+		if jobID == "" || seen[jobID] {
+			continue
+		}
+		origin := background.JobOriginFromMetadata(job.Metadata)
+		if !strings.EqualFold(origin.FinalizationPolicy, string(background.JobPolicyRequired)) {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(origin.ParentTurnID), turnID) {
+			continue
+		}
+		seen[jobID] = true
+		out = append(out, jobID)
+	}
+	return out, nil
+}
+
+func backgroundJobMessageStatus(status background.JobStatus) (agentmailbox.Kind, agentmailbox.Status, bool) {
+	switch status {
+	case background.StatusCompleted:
+		return agentmailbox.KindTerminal, agentmailbox.StatusCompleted, true
+	case background.StatusFailed, background.StatusOrphaned, background.StatusExpired:
+		return agentmailbox.KindTerminal, agentmailbox.StatusFailed, true
+	case background.StatusTimedOut:
+		return agentmailbox.KindTerminal, agentmailbox.StatusTimedOut, true
+	case background.StatusCancelled, background.StatusInterrupted, background.StatusAbandoned:
+		return agentmailbox.KindTerminal, agentmailbox.StatusCanceled, true
+	default:
+		return "", "", false
+	}
+}
+
+func backgroundJobErrorClass(status background.JobStatus) string {
+	switch status {
+	case background.StatusCompleted:
+		return ""
+	case background.StatusFailed:
+		return "background_job_failed"
+	case background.StatusTimedOut:
+		return "timeout"
+	case background.StatusCancelled, background.StatusInterrupted, background.StatusAbandoned:
+		return "canceled"
+	case background.StatusOrphaned:
+		return "orphaned"
+	case background.StatusExpired:
+		return "expired"
+	default:
+		return "background_job_error"
+	}
+}
+
+func oneLine(value string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+}

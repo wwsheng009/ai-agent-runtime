@@ -4,14 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
-	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
-	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
 // P0-4 改动 1/2：结果与产物读出口。
@@ -20,45 +20,38 @@ import (
 //  1. batch task：SubagentTaskRecord.ResultSummary（TaskResult JSON，兼容
 //     agentresult.Result 投影）与 ArtifactRef；
 //  2. 单子会话：execution run 的 ResultRef/ErrorCode（仅快照 include_results 行）；
-//  3. 终态 mailbox completion payload（status/success/error/usage）兜底。
+//  3. mailbox v2 terminal report（status/summary/body/error_class）兜底。
 //
 // 读顺序严格只读：不写任何 durable 行，不产生事件，不改变既有输出——默认
 // include_results=false 或控制器 nil 时不经过这些代码路径。
 const (
 	// maxResultBatches bounds the per-scope batch scan of the result readers.
 	maxResultBatches = 32
-	// maxResultMailboxMessages bounds the completion-payload fallback scan.
+	// maxResultMailboxMessages bounds the mailbox terminal-report fallback scan.
 	maxResultMailboxMessages = 64
+	// maxResultMailboxPages bounds the forward scan so progress rows cannot
+	// starve the terminal report that follows them.
+	maxResultMailboxPages = 16
 	// maxRunResultLookups bounds per-row execution-run lookups in one snapshot.
 	maxRunResultLookups = 32
 )
 
 // SupervisionResultSource reads bounded child results for one supervision
 // scope. It is shared by the snapshot result decoration
-// (ListDescendantResults) and the read_agent_result tool (LoadAgentResult).
+// (ListDescendantResults) and the subagent_inspect_task tool (LoadAgentResult).
 type SupervisionResultSource struct {
 	// Batches is the durable subagent batch control plane (primary source).
 	Batches subagentbatch.BatchStore
-	// Mailboxes is the durable team mailbox store used for the terminal
-	// completion-payload fallback. nil disables the fallback.
-	Mailboxes CompletionMailboxReader
-}
-
-// CompletionMailboxReader is the narrow session-mailbox read channel behind the
-// completion-payload fallback. It is the same per-parent-session AgentControl
-// mailbox the hosts deliver subagent completions into (chat
-// SessionEventMailboxStore.AppendAgentControlMailbox), so the fallback reads
-// exactly what the completion path wrote. team.MailMessage is reused as the row
-// shape.
-type CompletionMailboxReader interface {
-	ListAgentControlMailbox(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]team.MailMessage, error)
+	// Mailbox is the durable mailbox-v2 parent inbox used for terminal child
+	// reports not covered by the batch store. nil disables the fallback.
+	Mailbox agentmailbox.Store
 }
 
 // NewSupervisionResultSource builds the read-only result source. Either store
-// may be nil: a host without durable batches still answers from the mailbox
-// completion payload, and a host without both reports no_result_recorded.
-func NewSupervisionResultSource(batches subagentbatch.BatchStore, mailboxes CompletionMailboxReader) *SupervisionResultSource {
-	return &SupervisionResultSource{Batches: batches, Mailboxes: mailboxes}
+// may be nil: a host without durable batches still answers from mailbox-v2
+// terminal reports, and a host without both reports no_result_recorded.
+func NewSupervisionResultSource(batches subagentbatch.BatchStore, mailbox agentmailbox.Store) *SupervisionResultSource {
+	return &SupervisionResultSource{Batches: batches, Mailbox: mailbox}
 }
 
 // NewDescendantResultProvider decorates a descendant provider so
@@ -119,7 +112,7 @@ func (p *resultDescendantProvider) ListDescendantsWithResults(ctx context.Contex
 	return states, nil
 }
 
-// ListDescendantResults exposes the source directly (used by read_agent_result
+// ListDescendantResults exposes the source directly (used by subagent_inspect_task
 // hosts that only hold the provider).
 func (p *resultDescendantProvider) ListDescendantResults(ctx context.Context, scope supervision.Scope) (map[string]supervision.DescendantResult, error) {
 	if p.source == nil {
@@ -128,7 +121,7 @@ func (p *resultDescendantProvider) ListDescendantResults(ctx context.Context, sc
 	return p.source.ListDescendantResults(ctx, scope)
 }
 
-// LoadAgentResult exposes the record lookup to read_agent_result.
+// LoadAgentResult exposes the record lookup to subagent_inspect_task.
 func (p *resultDescendantProvider) LoadAgentResult(ctx context.Context, scope supervision.Scope, sessionID, taskID string) (supervision.AgentResultRecord, bool, error) {
 	if p.source == nil {
 		return supervision.AgentResultRecord{}, false, nil
@@ -218,7 +211,7 @@ func applyResultToState(state *supervision.DescendantState, result supervision.D
 }
 
 // ListDescendantResults returns bounded results keyed by child session id:
-// batch task records first, mailbox completion payloads for the sessions the
+// batch task records first, mailbox-v2 terminal reports for the sessions the
 // batch store does not cover.
 func (s *SupervisionResultSource) ListDescendantResults(ctx context.Context, scope supervision.Scope) (map[string]supervision.DescendantResult, error) {
 	if s == nil {
@@ -238,7 +231,7 @@ func (s *SupervisionResultSource) ListDescendantResults(ctx context.Context, sco
 	}
 	// Mailbox fallback: best-effort only. A missing/failed mailbox read must
 	// not fail the snapshot when the batch source already answered.
-	for _, record := range s.completionRecords(ctx, scope) {
+	for _, record := range s.mailboxRecords(ctx, scope) {
 		sessionID := strings.TrimSpace(record.SessionID)
 		if sessionID == "" {
 			continue
@@ -255,7 +248,7 @@ func (s *SupervisionResultSource) ListDescendantResults(ctx context.Context, sco
 }
 
 // LoadAgentResult resolves one target: batch task TaskResult first, terminal
-// mailbox completion payload second, found=false ("no_result_recorded")
+// mailbox-v2 report second, found=false ("no_result_recorded")
 // otherwise.
 func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope supervision.Scope, sessionID, taskID string) (supervision.AgentResultRecord, bool, error) {
 	sessionID = strings.TrimSpace(sessionID)
@@ -297,10 +290,10 @@ func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope sup
 			}
 			return record, true, nil
 		}
-		// A pending task still loses to a real completion payload: the mailbox
+		// A pending task still loses to a real mailbox terminal report: the
 		// fallback below gets its chance first, then we answer pending_binding.
 		if pending != nil {
-			for _, record := range s.completionRecords(ctx, scope) {
+			for _, record := range s.mailboxRecords(ctx, scope) {
 				if sessionID != "" && !strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) {
 					continue
 				}
@@ -312,7 +305,7 @@ func (s *SupervisionResultSource) LoadAgentResult(ctx context.Context, scope sup
 			return *pending, true, nil
 		}
 	}
-	for _, record := range s.completionRecords(ctx, scope) {
+	for _, record := range s.mailboxRecords(ctx, scope) {
 		if sessionID != "" && !strings.EqualFold(strings.TrimSpace(record.SessionID), sessionID) {
 			continue
 		}
@@ -381,51 +374,66 @@ func (s *SupervisionResultSource) scopeTasks(ctx context.Context, scope supervis
 	return refs, nil
 }
 
-// completionRecords reads the caller session's terminal completion mailboxes
-// and normalizes them to result records. The read is keyed by the scope's own
-// parent session (the mailbox is per-session), with the durable
-// parent_session_id / root_scope_id metadata re-checked as defense in depth.
-func (s *SupervisionResultSource) completionRecords(ctx context.Context, scope supervision.Scope) []supervision.AgentResultRecord {
+// mailboxRecords reads terminal mailbox-v2 reports for the scope's parent
+// session and normalizes them to result records. The mailbox is partitioned by
+// parent session, so the scope's root session is the only query key.
+func (s *SupervisionResultSource) mailboxRecords(ctx context.Context, scope supervision.Scope) []supervision.AgentResultRecord {
 	parentSessionID := strings.TrimSpace(scope.RootSessionID)
-	if s == nil || s.Mailboxes == nil || parentSessionID == "" {
+	if s == nil || s.Mailbox == nil || parentSessionID == "" {
 		return nil
 	}
-	messages, err := s.Mailboxes.ListAgentControlMailbox(ctx, parentSessionID, 0, maxResultMailboxMessages)
-	if err != nil {
-		return nil
+	const pageSize = 256
+	latest := make(map[string]mailboxResultRecord)
+	var afterSeq int64
+	for page := 0; page < maxResultMailboxPages && len(latest) < maxResultMailboxMessages; page++ {
+		messages, err := s.Mailbox.ReadAfter(ctx, parentSessionID, agentmailbox.ConsumerDebug, afterSeq, pageSize)
+		if err != nil {
+			break
+		}
+		for _, message := range messages {
+			if message.Kind != agentmailbox.KindTerminal {
+				continue
+			}
+			record, ok := completionRecord(message)
+			if !ok {
+				continue
+			}
+			key := strings.TrimSpace(message.TaskID)
+			if key == "" {
+				key = strings.TrimSpace(message.ChildID)
+			}
+			if key == "" {
+				continue
+			}
+			existing, exists := latest[key]
+			if !exists || message.Seq > existing.seq {
+				latest[key] = mailboxResultRecord{seq: message.Seq, record: record}
+			}
+		}
+		if len(messages) < pageSize {
+			break
+		}
+		lastSeq := messages[len(messages)-1].Seq
+		if lastSeq <= afterSeq {
+			break
+		}
+		afterSeq = lastSeq
 	}
-	rootScopeID := strings.TrimSpace(scope.RootTeamID)
-	if rootScopeID == "" {
-		rootScopeID = parentSessionID
+	ordered := make([]mailboxResultRecord, 0, len(latest))
+	for _, record := range latest {
+		ordered = append(ordered, record)
 	}
-	out := make([]supervision.AgentResultRecord, 0, len(messages))
-	for _, message := range messages {
-		if !strings.EqualFold(strings.TrimSpace(message.Kind), agentcontrol.MailboxKindSubagentCompleted) {
-			continue
-		}
-		messageParentSessionID := mailboxString(message.Metadata, "parent_session_id")
-		messageScopeID := mailboxString(message.Metadata, "root_scope_id")
-		inScope := false
-		switch {
-		case messageParentSessionID != "" && strings.EqualFold(messageParentSessionID, parentSessionID):
-			inScope = true
-		case messageScopeID != "" && rootScopeID != "" && strings.EqualFold(messageScopeID, rootScopeID):
-			inScope = true
-		case messageParentSessionID == "" && messageScopeID == "":
-			// Legacy rows without scope metadata: the mailbox itself is keyed by
-			// the parent session, which is already the scope boundary.
-			inScope = true
-		}
-		if !inScope {
-			continue
-		}
-		record, ok := completionRecord(message)
-		if !ok {
-			continue
-		}
-		out = append(out, record)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].seq < ordered[j].seq })
+	out := make([]supervision.AgentResultRecord, 0, len(ordered))
+	for _, record := range ordered {
+		out = append(out, record.record)
 	}
 	return out
+}
+
+type mailboxResultRecord struct {
+	seq    int64
+	record supervision.AgentResultRecord
 }
 
 // loadBatchTaskResult decodes one durable task result capsule. A terminal task
@@ -586,67 +594,51 @@ func descendantResultFromRecord(record supervision.AgentResultRecord) supervisio
 	return result
 }
 
-// completionRecord normalizes a terminal mailbox completion payload
-// (BuildSubagentCompletionMailboxMessage status/success/error/usage metadata).
-func completionRecord(message team.MailMessage) (supervision.AgentResultRecord, bool) {
-	metadata := message.Metadata
-	if len(metadata) == 0 {
+// completionRecord normalizes one terminal mailbox-v2 child report. The v2
+// message is already the authoritative result carrier; no AgentControl
+// completion envelope or metadata map participates in this projection.
+func completionRecord(message agentmailbox.Message) (supervision.AgentResultRecord, bool) {
+	if message.Kind != agentmailbox.KindTerminal {
 		return supervision.AgentResultRecord{}, false
 	}
+	summary := strings.TrimSpace(message.Summary)
+	body := strings.TrimSpace(message.ResultBody)
+	if summary == "" {
+		summary = body
+	}
 	record := supervision.AgentResultRecord{
-		Source:    supervision.ResultSourceCompletionPayload,
-		SessionID: mailboxString(metadata, "session_id"),
-		TaskID:    mailboxString(metadata, "task_id"),
-		Status:    mailboxString(metadata, "status"),
+		Source:    supervision.ResultSourceMailbox,
+		SessionID: strings.TrimSpace(message.ChildID),
+		TaskID:    strings.TrimSpace(message.TaskID),
+		Status:    string(message.Status),
+		Success:   message.Status == agentmailbox.StatusCompleted,
+		Summary:   summary,
 	}
-	if success, ok := metadata["success"].(bool); ok {
-		record.Success = success
-		if record.Status == "" {
-			if success {
-				record.Status = string(agentresult.StatusSucceeded)
-			} else {
-				record.Status = string(agentresult.StatusFailed)
-			}
+	if ref := strings.TrimSpace(message.ResultRef); ref != "" {
+		record.Artifacts = append(record.Artifacts, ref)
+	}
+	if message.Status != agentmailbox.StatusCompleted {
+		code := strings.TrimSpace(message.ErrorClass)
+		if code == "" {
+			code = string(message.Status)
 		}
+		record.Errors = append(record.Errors, supervision.AgentResultError{
+			Code:      code,
+			Message:   summary,
+			Retryable: message.Retryable,
+		})
 	}
-	if errorText := mailboxString(metadata, "error"); errorText != "" {
-		record.Errors = append(record.Errors, supervision.AgentResultError{Message: errorText})
-		record.Summary = errorText
-	} else if body := strings.TrimSpace(message.Body); body != "" {
-		record.Summary = body
-	}
-	usage := supervision.AgentResultUsage{
-		InputTokens:  mailboxInt(metadata, "usage_prompt_tokens"),
-		OutputTokens: mailboxInt(metadata, "usage_completion_tokens"),
-		TotalTokens:  mailboxInt(metadata, "usage_total_tokens"),
-	}
-	if usage != (supervision.AgentResultUsage{}) {
-		record.Usage = usage
-	}
-	// §2.4-1 kill/cancel salvage: the chat actor attaches the bounded partial
-	// product (and the isolated worktree location) to the interrupted/stalled
-	// terminal payload. Carrying them through the durable record is what lets
-	// read_agent_result show what a killed child had produced instead of a
-	// canned stop notice.
-	if summary := mailboxString(metadata, "partial_summary"); summary != "" || mailboxInt(metadata, "partial_steps") > 0 {
+	if message.Partial {
 		record.PartialProduct = &supervision.AgentResultPartial{
 			Summary: summary,
-			Source:  mailboxString(metadata, "partial_source"),
-			Steps:   mailboxInt(metadata, "partial_steps"),
-		}
-	}
-	if worktreePath := mailboxString(metadata, "worktree_path"); worktreePath != "" {
-		record.Workspace = &supervision.AgentResultWorkspace{
-			Isolation:    mailboxString(metadata, "isolation"),
-			WorktreePath: worktreePath,
-			Branch:       mailboxString(metadata, "worktree_branch"),
+			Source:  "mailbox",
 		}
 	}
 	if !message.CreatedAt.IsZero() {
 		createdAt := message.CreatedAt.UTC()
 		record.FinishedAt = &createdAt
 	}
-	if record.SessionID == "" && record.TaskID == "" && record.Status == "" && len(record.Errors) == 0 {
+	if record.SessionID == "" && record.TaskID == "" {
 		return supervision.AgentResultRecord{}, false
 	}
 	return record, true
@@ -694,44 +686,6 @@ func taskStatusText(status subagentbatch.TaskStatus) string {
 		return "skipped"
 	default:
 		return ""
-	}
-}
-
-func mailboxString(metadata map[string]interface{}, key string) string {
-	if len(metadata) == 0 {
-		return ""
-	}
-	switch value := metadata[key].(type) {
-	case string:
-		return strings.TrimSpace(value)
-	case []byte:
-		return strings.TrimSpace(string(value))
-	case time.Time:
-		return value.UTC().Format(time.RFC3339)
-	default:
-		return ""
-	}
-}
-
-func mailboxInt(metadata map[string]interface{}, key string) int {
-	if len(metadata) == 0 {
-		return 0
-	}
-	switch value := metadata[key].(type) {
-	case int:
-		return value
-	case int64:
-		return int(value)
-	case float64:
-		return int(value)
-	case json.Number:
-		parsed, err := value.Int64()
-		if err != nil {
-			return 0
-		}
-		return int(parsed)
-	default:
-		return 0
 	}
 }
 

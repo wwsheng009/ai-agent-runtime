@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
+	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
 )
 
 // subagent_spawn argument kinds.
@@ -61,6 +65,7 @@ var spawnAgentFieldKinds = []struct {
 	{"completion_requirement", toolArgFieldString},
 	{"completionRequirement", toolArgFieldString},
 	{"isolation", toolArgFieldString},
+	{"workspace_path", toolArgFieldString},
 	// fork_turns is declared as a string ("none", "all" or a positive
 	// integer); a bare number must not silently cancel the override.
 	{"fork_turns", toolArgFieldString},
@@ -78,14 +83,61 @@ var spawnAgentFieldKinds = []struct {
 func validateSpawnAgentArgTypes(args map[string]interface{}) error {
 	for _, field := range spawnAgentFieldKinds {
 		value, exists := args[field.key]
-		if !exists || value == nil {
+		// Preserve legacy null handling, but never drop an explicit binding.
+		if !exists || (value == nil && field.key != "workspace_path") {
 			continue
 		}
 		if spawnAgentValueMatchesKind(value, field.want) {
 			continue
 		}
+		if field.key == "workspace_path" {
+			return fmt.Errorf("%s invalid argument %q: must be a %s", ToolSubagentSpawn, field.key, field.want)
+		}
 		return fmt.Errorf("%s argument %q must be a %s, got %T (%v); omit it to use the runtime default",
 			ToolSubagentSpawn, field.key, field.want, value, value)
+	}
+	return nil
+}
+
+// ValidateWorkspacePath checks only the requested binding's syntax. The zero
+// value means omitted. Hosts must verify the actual directory and authorize it.
+func (a SpawnAgentArgs) ValidateWorkspacePath() error {
+	if a.WorkspacePath == "" {
+		return nil
+	}
+	return a.validateExplicitWorkspacePath()
+}
+
+// Map and JSON decoders know when the key was supplied, even if it was empty.
+func (a SpawnAgentArgs) validateExplicitWorkspacePath() error {
+	if strings.TrimSpace(a.WorkspacePath) == "" {
+		return fmt.Errorf("subagent_spawn invalid argument: workspace_path must not be blank")
+	}
+	if !filepath.IsAbs(a.WorkspacePath) {
+		return fmt.Errorf("subagent_spawn invalid argument: workspace_path must be an absolute path")
+	}
+	mode, err := worktree.NormalizeMode(a.Isolation)
+	if err != nil {
+		return err
+	}
+	if mode == worktree.ModeWorktree {
+		return fmt.Errorf("subagent_spawn invalid argument: workspace_path cannot be combined with isolation=worktree")
+	}
+	return nil
+}
+
+// ValidateSpawnBatchWorkspacePath rejects binding requests before the batch
+// decoder drops unrecognized fields. Only subagent_spawn supports a binding.
+func ValidateSpawnBatchWorkspacePath(args map[string]interface{}) error {
+	if _, present := args["workspace_path"]; present {
+		return fmt.Errorf("subagent_spawn_batch invalid argument: workspace_path is only supported by subagent_spawn")
+	}
+	agents, _ := args["agents"].([]interface{})
+	for i, raw := range agents {
+		agent, _ := raw.(map[string]interface{})
+		if _, present := agent["workspace_path"]; present {
+			return fmt.Errorf("subagent_spawn_batch invalid argument: agents[%d].workspace_path is only supported by subagent_spawn", i)
+		}
 	}
 	return nil
 }

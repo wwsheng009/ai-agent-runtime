@@ -121,7 +121,7 @@ func (m *Manager) killAndVerifyJobProcess(ctx context.Context, jobID string, pid
 	if m == nil || pid <= 0 {
 		return
 	}
-	killErr := terminateJobProcess(pid)
+	killErr := terminateJobProcess(pid, identity)
 	if waitProcessGone(pid, identity, killVerifyTimeout) {
 		m.appendJobEvent(ctx, jobID, "kill_verified", map[string]interface{}{
 			"pid": pid,
@@ -165,22 +165,30 @@ func (m *Manager) runOrphanReaper() {
 		return
 	}
 	now := time.Now().UTC()
-	due := make([]*killWatchEntry, 0)
+	due := make([]killWatchEntry, 0)
 	m.killWatchMu.Lock()
 	for _, entry := range m.killWatch {
 		if entry == nil || now.Before(entry.nextAt) {
 			continue
 		}
-		due = append(due, entry)
+		due = append(due, *entry)
 	}
 	m.killWatchMu.Unlock()
 
-	for _, entry := range due {
-		if m.reapKillWatch(entry) {
-			m.killWatchMu.Lock()
-			delete(m.killWatch, entry.jobID)
-			m.killWatchMu.Unlock()
+	for _, before := range due {
+		// Run blocking OS work on a snapshot. Concurrent registration can
+		// replace or refresh the watch; never drop that newer obligation.
+		after := before
+		gone := m.reapKillWatch(&after)
+		m.killWatchMu.Lock()
+		if current := m.killWatch[before.jobID]; current != nil && *current == before {
+			if gone {
+				delete(m.killWatch, before.jobID)
+			} else {
+				*current = after
+			}
 		}
+		m.killWatchMu.Unlock()
 	}
 }
 
@@ -198,7 +206,7 @@ func (m *Manager) reapKillWatch(entry *killWatchEntry) bool {
 		}
 		return true
 	}
-	killErr := terminateJobProcess(entry.pid)
+	killErr := terminateJobProcess(entry.pid, entry.identity)
 	if waitProcessGone(entry.pid, entry.identity, killVerifyTimeout) {
 		m.appendJobEvent(ctx, entry.jobID, "kill_verified", map[string]interface{}{
 			"pid":      entry.pid,

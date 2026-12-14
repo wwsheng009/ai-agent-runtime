@@ -161,22 +161,10 @@ func TestRenderMultiAgentCollaborationGuidance_KeepsParentWorkingAndReadsIncreme
 	for _, expected := range []string{
 		"Multi-agent collaboration guidance:",
 		"continue meaningful non-overlapping work in the same turn",
-		"subagent_events using after_seq",
-		"returns next_action=suspend",
-		"follow next_action",
-		"check subagent_list for the slots in use",
-		"instead of retrying the same subagent_spawn unchanged",
-		"subagent_approve",
-		"subagent_close",
-		"team_wait lifecycle",
-		"Business supervision flow:",
-		"inspect with subagent_status",
-		"add include_digest=true to fold the lifecycle digest",
-		"subagent_inspect_task is the byte-bounded deep look",
-		"instead of polling subagent_wait repeatedly",
-		"batch progress block",
-		"converge finished children with subagent_close once the batch reaches terminal",
-		"subagent_control close only while the row is still unresolved",
+		"parent mailbox is the only model-visible child coordination channel",
+		"Idle parents with passive mailbox wake enabled resume once",
+		"When there is independent work, do it before another wait",
+		"A failed/canceled/timed-out child report is still a terminal result",
 	} {
 		if !strings.Contains(got, expected) {
 			t.Fatalf("expected %q in guidance, got:\n%s", expected, got)

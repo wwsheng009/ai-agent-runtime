@@ -72,19 +72,32 @@ func Resolve(opts ResolveOptions) Resolution {
 	}
 
 	store := opts.Store
-	if store == nil {
-		store = Load()
-	}
-
 	res := Resolution{
 		FeatureEnabled: feature,
 		WorkspaceKey:   key,
 		ProjectRoot:    cwd,
-		StorePath:      store.Path(),
 		ConfigKinds:    RepoConfigKinds(cwd),
 	}
 
-	if opts.TrustGrant && feature {
+	// Disabled decisions don't depend on the registry. Keep diagnostics, but
+	// don't load the file or resolve every recorded path on each actor start.
+	if !feature {
+		if store == nil {
+			res.StorePath = DefaultStorePath()
+		} else {
+			res.StorePath = store.Path()
+		}
+		res.Outcome = Decide(feature, DecideInputs{})
+		res.Trusted = ProjectScopeAllowed(res.Outcome)
+		res.Source = "feature_off"
+		return res
+	}
+
+	if store == nil {
+		store = Load()
+	}
+	res.StorePath = store.Path()
+	if opts.TrustGrant {
 		_ = store.SetTrusted(key)
 		res.Source = "grant"
 	}
@@ -107,8 +120,6 @@ func Resolve(opts ResolveOptions) Resolution {
 	case OutcomeTrusted:
 		if res.Source == "" {
 			switch {
-			case !feature:
-				res.Source = "feature_off"
 			case inputs.StoreTrusted:
 				res.Source = "store"
 			case !inputs.KeyRecordable:

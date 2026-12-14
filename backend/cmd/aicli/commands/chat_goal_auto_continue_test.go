@@ -260,6 +260,21 @@ func TestShouldAutoContinueActiveGoalAllowsActorWhenGoalToolAvailable(t *testing
 	}
 }
 
+func TestShouldAutoContinueActiveGoalBlocksMailboxParkedTurn(t *testing.T) {
+	session, cleanup := newGoalAutoContinueTestSession(t, runtimegoal.StatusActive)
+	defer cleanup()
+	session.ChatExecutor = &aicliActorChatExecutor{}
+	session.actorTurnWaitingForMailbox.Store(true)
+
+	shouldContinue, err := shouldAutoContinueActiveGoal(session)
+	if err != nil {
+		t.Fatalf("shouldAutoContinueActiveGoal failed: %v", err)
+	}
+	if shouldContinue {
+		t.Fatal("mailbox-parked turn must wait for required child results before goal continuation")
+	}
+}
+
 func TestSendMessage_AutoContinuationErrorDoesNotFailInitialResponse(t *testing.T) {
 	session, cleanup := newGoalAutoContinueTestSession(t, runtimegoal.StatusActive)
 	defer cleanup()

@@ -124,6 +124,19 @@ func ensureTurnToolSurfaceSnapshot(ctx context.Context) context.Context {
 	return WithTurnToolSurfaceSnapshot(ctx, &inMemoryTurnToolSurfaceSnapshot{})
 }
 
+// WithFreshTurnToolSurfaceSnapshot replaces any inherited turn surface with a
+// new child-local in-memory snapshot.
+//
+// Subagent runs inherit the parent's context so they also inherit its
+// turnToolSurfaceSnapshot. Reusing that snapshot would let the parent's frozen
+// tool schema bypass the child's tools_whitelist / read_only policy: the child
+// would be sent tools it can never execute, and the execution gate would then
+// deny the call as a fatal boundary violation. A fresh snapshot makes the child
+// resolve its own effective surface from its task allowlist and derived policy.
+func WithFreshTurnToolSurfaceSnapshot(ctx context.Context) context.Context {
+	return WithTurnToolSurfaceSnapshot(ctx, &inMemoryTurnToolSurfaceSnapshot{})
+}
+
 func sessionStableToolSurfaceState(snapshot TurnToolSurfaceSnapshot) (stable bool, refreshable bool) {
 	policy, ok := snapshot.(sessionStableToolSurfaceSnapshot)
 	if !ok || policy == nil || !policy.StableAcrossTurns() {

@@ -91,7 +91,7 @@ func TestReadResultWrapUpSkippedWithArtifactIsDeliverable(t *testing.T) {
 // of fabricating a "nothing was done" claim.
 func TestReadResultWrapUpOmittedWhenNothingRecorded(t *testing.T) {
 	succeeded := BuildReadResultPayload(AgentResultRecord{
-		Source:    ResultSourceCompletionPayload,
+		Source:    ResultSourceMailbox,
 		SessionID: "child-ok",
 		Status:    "succeeded",
 		Success:   true,

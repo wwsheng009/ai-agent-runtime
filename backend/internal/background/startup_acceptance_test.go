@@ -69,6 +69,33 @@ func TestStartupAcceptanceProcessProbeAllowsFinishedCommand(t *testing.T) {
 	require.NotContains(t, snapshot.Metadata, backgroundMetaHealthcheckError)
 }
 
+func TestStartupAcceptanceExitCannotReviveMonitorCancellation(t *testing.T) {
+	manager := NewManager(Config{})
+	defer func() { require.NoError(t, manager.Close()) }()
+	managed := &managedJob{
+		info: Job{ID: "cancel-during-probe", Status: StatusPending,
+			Metadata: map[string]interface{}{"cancel_source": CancelSourceMonitorMaxDuration}},
+		request: BackgroundTaskArgs{Startup: &StartupAcceptance{Probe: StartupProbeProcess}},
+		output:  newOutputBuffer(1024),
+	}
+	// Model the interval after the monitor commits cancellation and terminates
+	// the tree, but before it cancels the worker context. No real PID is used.
+	ctx := context.Background()
+	accepted := manager.acceptStartedProcess(ctx, managed, time.Now(), 0, func() bool {
+		manager.markCancelled(ctx, managed, "cancelled")
+		return false
+	})
+	if accepted {
+		manager.completeJob(managed, 1)
+	}
+	got := managed.snapshot()
+	require.Equal(t, StatusCancelled, got.Status)
+	require.False(t, accepted)
+	require.Equal(t, CancelSourceMonitorMaxDuration, got.Metadata["cancel_source"])
+	require.NotNil(t, got.FinishedAt)
+	require.Equal(t, -1, *got.ExitCode)
+}
+
 // A service probe (tcp) whose process died before coming up is still a hard
 // startup failure: only the process probe can delegate the verdict to the
 // exit code.

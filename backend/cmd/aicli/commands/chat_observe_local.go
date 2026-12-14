@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeobserve "github.com/wwsheng009/ai-agent-runtime/internal/runtimeobserve"
@@ -49,6 +50,7 @@ func (o *localObserveSessionSource) ObservationSessionSummaries(ctx context.Cont
 	}
 	ids := hub.ActiveSessionIDs(limit)
 	out := make([]runtimeobserve.SessionSummary, 0, len(ids))
+	seen := make(map[string]bool, len(ids)+1)
 	for _, id := range ids {
 		if ctx != nil {
 			select {
@@ -65,25 +67,70 @@ func (o *localObserveSessionSource) ObservationSessionSummaries(ctx context.Cont
 		if !ok {
 			continue
 		}
+		seen[summary.SessionID] = true
 		out = append(out, localObserveProjectSession(summary))
+	}
+	// The hub only lists resident actors. A parked session may have released its
+	// actor while its durable runtime row is still the authority; project that
+	// one current session instead of returning a misleading empty set.
+	if baseID := o.baseSessionID(); baseID != "" && !seen[baseID] && len(out) < limit {
+		summary, found, err := o.durableSessionSummary(ctx, baseID)
+		if err != nil {
+			if len(out) == 0 {
+				return nil, err
+			}
+		} else if found {
+			out = append(out, summary)
+		}
 	}
 	return out, nil
 }
 
 func (o *localObserveSessionSource) ObservationSession(ctx context.Context, sessionID string) (runtimeobserve.SessionSummary, bool, error) {
 	hub := o.hub()
-	if hub == nil {
+	if hub != nil {
+		actor, ok := hub.Get(sessionID)
+		if ok {
+			if summary, ok := actor.StateSummary(); ok {
+				return localObserveProjectSession(summary), true, nil
+			}
+		}
+	}
+	// A missing resident actor is not proof that the session does not exist.
+	return o.durableSessionSummary(ctx, sessionID)
+}
+
+func (o *localObserveSessionSource) baseSessionID() string {
+	if o == nil || o.host == nil || o.host.BaseSession == nil || o.host.BaseSession.RuntimeSession == nil {
+		return ""
+	}
+	return strings.TrimSpace(o.host.BaseSession.RuntimeSession.ID)
+}
+
+func (o *localObserveSessionSource) durableSessionSummary(ctx context.Context, sessionID string) (runtimeobserve.SessionSummary, bool, error) {
+	if o == nil || o.host == nil || o.host.RuntimeStore == nil {
 		return runtimeobserve.SessionSummary{}, false, nil
 	}
-	actor, ok := hub.Get(sessionID)
-	if !ok {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
 		return runtimeobserve.SessionSummary{}, false, nil
 	}
-	summary, ok := actor.StateSummary()
-	if !ok {
+	var (
+		state *runtimechat.RuntimeState
+		err   error
+	)
+	if reader, ok := o.host.RuntimeStore.(runtimechat.RuntimeStateStatusReader); ok {
+		state, err = reader.LoadStateStatus(ctx, sessionID)
+	} else {
+		state, err = o.host.RuntimeStore.LoadState(ctx, sessionID)
+	}
+	if err != nil {
+		return runtimeobserve.SessionSummary{}, false, err
+	}
+	if state == nil {
 		return runtimeobserve.SessionSummary{}, false, nil
 	}
-	return localObserveProjectSession(summary), true, nil
+	return localObserveProjectRuntimeState(state), true, nil
 }
 
 // localObserveProjectSession 把 chat.RuntimeStateSummary 投影为低敏 SessionSummary。
@@ -95,6 +142,26 @@ func localObserveProjectSession(s runtimechat.RuntimeStateSummary) runtimeobserv
 		State:     string(s.Status),
 		TurnID:    s.CurrentTurnID,
 	}
+}
+
+func localObserveProjectRuntimeState(state *runtimechat.RuntimeState) runtimeobserve.SessionSummary {
+	if state == nil {
+		return runtimeobserve.SessionSummary{}
+	}
+	turnID := strings.TrimSpace(state.CurrentTurnID)
+	if turnID == "" {
+		turnID = strings.TrimSpace(state.FinalizedTurnID)
+	}
+	summary := runtimeobserve.SessionSummary{
+		SessionID: strings.TrimSpace(state.SessionID),
+		State:     string(state.Status),
+		TurnID:    turnID,
+	}
+	if !state.UpdatedAt.IsZero() {
+		updated := state.UpdatedAt
+		summary.UpdatedAt = &updated
+	}
+	return summary
 }
 
 // localObserveEnabled 判断本地 observe 服务是否应构建：RuntimeConfig.Observe.Enabled

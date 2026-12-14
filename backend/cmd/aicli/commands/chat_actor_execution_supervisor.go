@@ -2,11 +2,9 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"strings"
 
-	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
@@ -33,35 +31,13 @@ func (h *localChatRuntimeHost) getLocalExecutionSupervisor() *supervision.Execut
 			return
 		}
 		supervisor := &supervision.ExecutionSupervisor{
-			Store:           runStore,
-			StoreFull:       h.Supervision.Store,
-			DeliverCritical: h.deliverCriticalLifecycle,
-			Config:          localExecutionSupervisorConfig(h.supervisionConfig),
+			Store:                         runStore,
+			StoreFull:                     h.Supervision.Store,
+			DisableLifecycleNotifications: true,
+			Config:                        localExecutionSupervisorConfig(h.supervisionConfig),
 		}
 		if h.ActorRegistry != nil {
 			supervisor.Interrupter = toolbroker.AgentSessionRunInterrupter{Controller: h.ActorRegistry}
-		}
-		// 2026-10-04：扫描产出的 lifecycle wake（progress_stalled /
-		// execution_timed_out 等）此前没有投递触发点，父会话一旦空闲 wake
-		// 即永久滞留。把"新 wake 已排"这一边沿变成一次异步 drain 尝试；
-		// Runnable / 预算门控仍在 MaybeWakeParent 内，忙或超限时保持 durable。
-		supervisor.WakeReady = func(_ context.Context, rootScopeID, parentSessionID, _ string) {
-			h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
-		}
-		if h.EventStore != nil {
-			mailboxStore := runtimechat.SessionEventMailboxStore{Events: h.EventStore}
-			supervisor.Dispatcher = toolbroker.CompletionDispatchFunc(func(ctx context.Context, entry supervision.CompletionOutboxEntry) (int64, error) {
-				payload := map[string]interface{}{}
-				if strings.TrimSpace(entry.PayloadJSON) != "" {
-					_ = json.Unmarshal([]byte(entry.PayloadJSON), &payload)
-				}
-				payload["status"] = entry.Status
-				payload["run_id"] = entry.RunID
-				message := toolbroker.BuildSubagentCompletionMailboxMessage(
-					entry.ParentSessionID, entry.SessionID, "", "", "completion_outbox", payload)
-				_, seq, err := mailboxStore.AppendAgentControlMailbox(ctx, entry.ParentSessionID, message)
-				return seq, err
-			})
 		}
 		h.executionSupervisorMu.Lock()
 		h.executionSupervisor = supervisor
@@ -103,10 +79,10 @@ func (h *localChatRuntimeHost) newLocalExecutionSupervisor() *supervision.Execut
 		return nil
 	}
 	return &supervision.ExecutionSupervisor{
-		Store:           runStore,
-		StoreFull:       h.Supervision.Store,
-		DeliverCritical: h.deliverCriticalLifecycle,
-		Config:          localExecutionSupervisorConfig(h.supervisionConfig),
+		Store:                         runStore,
+		StoreFull:                     h.Supervision.Store,
+		DisableLifecycleNotifications: true,
+		Config:                        localExecutionSupervisorConfig(h.supervisionConfig),
 	}
 }
 

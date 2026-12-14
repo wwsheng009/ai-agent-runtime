@@ -166,4 +166,7 @@ func TestModelVisibleSummaryFormatsBuiltinRoles(t *testing.T) {
 	if !strings.Contains(summary, "read-only") {
 		t.Fatalf("summary should mark the read-only role:\n%s", summary)
 	}
+	if !strings.Contains(summary, "sandbox=workspace") {
+		t.Fatalf("summary should surface a declared sandbox tier:\n%s", summary)
+	}
 }

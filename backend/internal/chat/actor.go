@@ -122,6 +122,8 @@ type approvalOutcome struct {
 
 type sessionRunControlContextKey struct{}
 
+type mailboxContinuationContextKey struct{}
+
 // sessionRunControl is the comparable ownership token for one actor run.
 // Mutable cancellation ownership is guarded by SessionActor.mu; wait-group
 // bookkeeping is guarded by runWaitMu; the remaining shared flags are atomic
@@ -246,15 +248,17 @@ func (r *sessionRunControl) partialProductSnapshot() *runPartialProduct {
 
 // SessionActorConfig configures a SessionActor instance.
 type SessionActorConfig struct {
-	Agent        *agent.Agent
-	LLMRuntime   *llm.LLMRuntime
-	SessionStore SessionStorage
-	StateStore   RuntimeStateStore
-	EventStore   EventStore
-	EventBus     *runtimeevents.Bus
-	LoopConfig   *agent.LoopReActConfig
-	PrepareRun   func(ctx context.Context, session *Session, resume bool) error
-	PersistHook  func(ctx context.Context, session *Session) (*Session, error)
+	MailboxTurnGate func(context.Context, string) (func(), error)
+	MailboxLease    func(context.Context) error
+	Agent           *agent.Agent
+	LLMRuntime      *llm.LLMRuntime
+	SessionStore    SessionStorage
+	StateStore      RuntimeStateStore
+	EventStore      EventStore
+	EventBus        *runtimeevents.Bus
+	LoopConfig      *agent.LoopReActConfig
+	PrepareRun      func(ctx context.Context, session *Session, resume bool) error
+	PersistHook     func(ctx context.Context, session *Session) (*Session, error)
 	// EnsureSession is the host-side recovery hook the actor invokes when a
 	// session-store Load/Update observes ErrSessionNotFound (the durable row
 	// was deleted, expired, or never persisted). The host rebuilds the row
@@ -314,11 +318,6 @@ type SessionActorConfig struct {
 	// snapshots). nil uses the process-wide default ($HOME/.aicli/plans or
 	// AICLI_PLANS_DIR).
 	PlanStore *planstore.Store
-	// SuspendedTurnAbandon cascades a parked turn's non-batch obligations
-	// (`agent_session:` / `team:`) when the user abandons it (ESC / interrupt).
-	// Hosts that park such obligations must wire the hooks; a nil hook with
-	// matching obligations keeps the record (retryable, visible) on purpose.
-	SuspendedTurnAbandon SuspendedTurnAbandonHooks
 	// TurnDigestSink records a bounded turn digest at the terminal
 	// assistant_message boundary. It must never run an LLM or block the turn.
 	TurnDigestSink TurnDigestSink
@@ -377,6 +376,11 @@ type SessionActor struct {
 	runStallTimeout  time.Duration
 	onRunStalled     func(turnID string)
 	onRunFinished    func()
+	mailboxTurnGate  func(context.Context, string) (func(), error)
+	mailboxLease     func(context.Context) error
+	mailboxBudget    mailboxWakeBudget
+	mailboxWakeMu    sync.Mutex
+	mailboxWakeCh    chan struct{}
 	onProgress       func(kind string)
 	onBudgetProgress func(state agent.TurnBudgetState)
 	runSequence      atomic.Uint64
@@ -420,9 +424,7 @@ type SessionActor struct {
 	// Guarded by mu, including the claim/restore transition at a model boundary.
 	pendingLiveUserInput           []string
 	pendingLiveUserInputGeneration uint64
-	// abandonHooks cascade a parked turn's non-batch obligations on abandon.
-	abandonHooks SuspendedTurnAbandonHooks
-	activeRunWG  sync.WaitGroup
+	activeRunWG                    sync.WaitGroup
 }
 
 // NewSessionActor creates a new session actor.
@@ -476,11 +478,13 @@ func NewSessionActor(sessionID string, cfg SessionActorConfig) (*SessionActor, e
 		triggerTurnDrain:   cfg.TriggerTurnDrain,
 		triggerTurnRunMeta: cfg.TriggerTurnRunMeta,
 		planStore:          cfg.PlanStore,
-		abandonHooks:       cfg.SuspendedTurnAbandon,
 		onStop:             cfg.OnStop,
 		runStallTimeout:    cfg.RunStallTimeout,
 		onRunStalled:       cfg.OnRunStalled,
 		onRunFinished:      cfg.OnRunFinished,
+		mailboxTurnGate:    cfg.MailboxTurnGate,
+		mailboxLease:       cfg.MailboxLease,
+		mailboxWakeCh:      make(chan struct{}, 1),
 		onProgress:         cfg.OnProgress,
 		onBudgetProgress:   cfg.OnBudgetProgress,
 		checkpointInterval: resolveSessionCheckpointInterval(cfg.CheckpointInterval),
@@ -495,6 +499,9 @@ func NewSessionActor(sessionID string, cfg SessionActorConfig) (*SessionActor, e
 		return nil, err
 	}
 	actor.configureRuntime()
+	if actor.state != nil && actor.state.TurnPhase == ParentTurnPhaseWaiting {
+		actor.Start()
+	}
 	return actor, nil
 }
 
@@ -503,8 +510,10 @@ func (a *SessionActor) Start() {
 	if a == nil {
 		return
 	}
+	a.ensureMailboxWakeChannel()
 	a.startOnce.Do(func() {
 		go a.run()
+		a.watchWaitingMailbox()
 	})
 }
 
@@ -742,7 +751,11 @@ func (a *SessionActor) ContinueAsync(ctx context.Context, runMeta *team.RunMeta,
 	continuation := mergeContinueOptions(opts)
 	a.Start()
 	reply := make(chan SubmitResult, 1)
+	if continuation.mailbox != nil {
+		reply = continuation.mailbox.reply
+	}
 	cmd := ContinueSession{
+		mailbox:              continuation.mailbox,
 		Ctx:                  ctx,
 		ContinuationPrompt:   continuation.ContinuationPrompt,
 		ContinuationMetadata: cloneRuntimeInterfaceMap(continuation.ContinuationMetadata),
@@ -751,37 +764,6 @@ func (a *SessionActor) ContinueAsync(ctx context.Context, runMeta *team.RunMeta,
 		Reply:                reply,
 	}
 	return a.send(ctx, cmd)
-}
-
-// ReconcileParkedTurn repairs the in-memory/durable RuntimeState cache from a
-// durable suspension record. The command loop serializes the repair with prompt
-// admission; a run that still owns the session is never reclassified.
-func (a *SessionActor) ReconcileParkedTurn(ctx context.Context, turnID, episodeID string) error {
-	if a == nil {
-		return fmt.Errorf("session actor is nil")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	a.Start()
-	reply := make(chan error, 1)
-	cmd := ReconcileParkedTurn{
-		Ctx:       ctx,
-		TurnID:    strings.TrimSpace(turnID),
-		EpisodeID: strings.TrimSpace(episodeID),
-		Reply:     reply,
-	}
-	if err := a.send(ctx, cmd); err != nil {
-		return err
-	}
-	select {
-	case err := <-reply:
-		return err
-	case <-a.done:
-		return ErrSessionActorStopped
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // SubmitPromptAsync submits a prompt without waiting for the final result.
@@ -1310,6 +1292,22 @@ func (a *SessionActor) AgentName() string {
 	return strings.TrimSpace(a.agent.GetConfig().Name)
 }
 
+// ToolExecutionPolicy exposes the actor's effective tool policy for host-side
+// preflight. Callers must treat it as read-only. The policy is the same object
+// the running agent enforces, so spawn/catalog checks inherit the main agent's
+// actual boundaries instead of reconstructing a separate policy.
+func (a *SessionActor) ToolExecutionPolicy() *runtimepolicy.ToolExecutionPolicy {
+	if a == nil {
+		return nil
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.agent == nil {
+		return nil
+	}
+	return a.agent.GetToolExecutionPolicy()
+}
+
 // StableToolSurfaceForInspection returns a defensive copy of the session's
 // frozen tool surface without cloning the rest of the runtime state. It returns
 // nil when no turn has frozen a surface yet.
@@ -1562,8 +1560,6 @@ func (a *SessionActor) handle(cmd Command) {
 		a.handleSubmitPrompt(payload)
 	case ContinueSession:
 		a.handleContinueSession(payload)
-	case ReconcileParkedTurn:
-		a.handleReconcileParkedTurn(payload)
 	case ApproveTool:
 		a.handleApproveTool(payload)
 	case RetirePendingInteraction:
@@ -1711,10 +1707,6 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		state.CurrentTurnID = turnID
 		state.CurrentEpisodeID = episodeID
 		state.TurnPhase = ParentTurnPhaseRunning
-		if strings.TrimSpace(state.SuspendedTurnID) != turnID {
-			state.SuspendedTurnID = ""
-			state.SuspendedEpisodeID = ""
-		}
 		state.CurrentRunMeta = cmd.RunMeta.Clone()
 		resetFrozenTurnTools(state)
 		// A new run invalidates the previous run's terminal marker (P0-1).
@@ -1756,13 +1748,21 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 		reply <- SubmitResult{Err: err}
 		return
 	}
-	a.noteRunTriggerOrigin(false)
-	// 挂起态（§6.12）的 continue/steer 同样落在"同一 turn 的新 episode"上（AC-P2-7a）。
-	turnID, err := a.nextTurnIDChecked(ctx)
-	if err != nil {
-		reply <- SubmitResult{Err: err}
-		return
+	var turnID string
+	if wake := cmd.mailbox; wake != nil {
+		if !a.admitMailboxWake(ctx, wake) {
+			return
+		}
+		turnID = wake.turnID
+	} else {
+		var err error
+		turnID, err = a.nextTurnIDChecked(ctx)
+		if err != nil {
+			reply <- SubmitResult{Err: err}
+			return
+		}
 	}
+	a.noteRunTriggerOrigin(false)
 	episodeID, err := a.episodeIDForTurnChecked(ctx, turnID)
 	if err != nil {
 		reply <- SubmitResult{Err: err}
@@ -1771,6 +1771,9 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 	run := a.claimSessionRun(turnID, cmd.StripMetadataKeys, reply)
 	run.episodeID = episodeID
 	runCtx := withSessionRunControl(ctx, run)
+	if cmd.mailbox != nil {
+		runCtx = withMailboxContinuation(runCtx)
+	}
 	session, err := a.loadSession(runCtx)
 	if err != nil {
 		a.releaseSessionRun(run)
@@ -1779,16 +1782,17 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 	}
 	appendTransientContinuationPrompt(session, cmd.ContinuationPrompt, cmd.ContinuationMetadata)
 	if err := a.updateState(ctx, func(state *RuntimeState) error {
+		if cmd.mailbox != nil && !cmd.mailbox.matches(state) {
+			return errSessionRunSuperseded
+		}
 		state.Status = SessionRunning
 		state.CurrentTurnID = turnID
 		state.CurrentEpisodeID = episodeID
 		state.TurnPhase = ParentTurnPhaseRunning
-		if strings.TrimSpace(state.SuspendedTurnID) != turnID {
-			state.SuspendedTurnID = ""
-			state.SuspendedEpisodeID = ""
-		}
 		state.CurrentRunMeta = cmd.RunMeta.Clone()
-		resetFrozenTurnTools(state)
+		if cmd.mailbox == nil {
+			resetFrozenTurnTools(state)
+		}
 		// A new run invalidates the previous run's terminal marker (P0-1).
 		state.LastRunTerminalReason = ""
 		state.UpdatedAt = time.Now().UTC()
@@ -1798,71 +1802,10 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 		run.complete(SubmitResult{Err: err})
 		return
 	}
+	if cmd.mailbox != nil {
+		a.mailboxBudget.record(cmd.mailbox)
+	}
 	a.startSessionRun(runCtx, session, "", true, turnID, cmd.RunMeta, runRouteOverrideFromRunMeta(cmd.RunMeta), nil, reply, false, run)
-}
-
-func (a *SessionActor) handleReconcileParkedTurn(cmd ReconcileParkedTurn) {
-	reply := cmd.Reply
-	if reply == nil {
-		return
-	}
-	turnID := strings.TrimSpace(cmd.TurnID)
-	if turnID == "" {
-		reply <- nil
-		return
-	}
-	ctx := cmd.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	// Hold run lifecycle ownership across the liveness check and state write so
-	// a new prompt cannot claim the session in between. Finalization is allowed:
-	// it reads the same durable ledger and will converge to the same parked
-	// identity.
-	a.runLifecycleMu.Lock()
-	defer a.runLifecycleMu.Unlock()
-	a.mu.RLock()
-	active := a.activeRun
-	a.mu.RUnlock()
-	if active != nil && !active.abandoned.Load() && !active.finalizing.Load() {
-		reply <- nil
-		return
-	}
-	err := a.updateStateConvergent(ctx, func(state *RuntimeState) error {
-		if state == nil {
-			return nil
-		}
-		// A pending interaction is an active decision surface; never erase it
-		// from a maintenance repair.
-		if state.PendingApproval != nil || state.PendingQuestion != nil || state.PendingTool != nil {
-			return nil
-		}
-		currentTurnID := strings.TrimSpace(state.CurrentTurnID)
-		suspendedTurnID := strings.TrimSpace(state.SuspendedTurnID)
-		finalizedTurnID := strings.TrimSpace(state.FinalizedTurnID)
-		if suspendedTurnID != "" && suspendedTurnID != turnID {
-			return nil
-		}
-		if suspendedTurnID == "" && currentTurnID != "" && currentTurnID != turnID && finalizedTurnID != turnID {
-			return nil
-		}
-		if currentTurnID == turnID {
-			state.CurrentTurnID = ""
-			state.CurrentEpisodeID = ""
-		}
-		if state.Status != SessionStopped {
-			state.Status = SessionIdle
-		}
-		state.SuspendedTurnID = turnID
-		if episodeID := strings.TrimSpace(cmd.EpisodeID); episodeID != "" {
-			state.SuspendedEpisodeID = episodeID
-		}
-		state.TurnPhase = ParentTurnPhaseParked
-		state.CurrentRunMeta = nil
-		state.UpdatedAt = time.Now().UTC()
-		return nil
-	})
-	reply <- err
 }
 
 func (a *SessionActor) handleApproveTool(cmd ApproveTool) {
@@ -2161,33 +2104,10 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	targetTurnID := strings.TrimSpace(cmd.TurnID)
 	if targetTurnID != "" {
 		activeTurnID := strings.TrimSpace(a.activeRunTurnID())
-		parkedTurnID, parkedErr := a.suspendedTurnIDState(ctx)
-		parkedTurnID = strings.TrimSpace(parkedTurnID)
-		matchesActive := activeTurnID == targetTurnID
-		matchesParked := parkedTurnID == targetTurnID
-		if activeTurnID != "" && !matchesActive {
-			// A different run is in flight. Stopping a parked identity must not
-			// clobber that live run's state or cancel it accidentally.
+		if activeTurnID != "" && activeTurnID != targetTurnID {
 			cmd.Reply <- InterruptOutcome{
 				TurnMismatch:   true,
 				ObservedTurnID: activeTurnID,
-			}
-			return
-		}
-		if parkedErr != nil && !matchesActive && !matchesParked {
-			cmd.Reply <- InterruptOutcome{
-				AbandonError: fmt.Sprintf("resolve parked turn for interrupt: %v", parkedErr),
-			}
-			return
-		}
-		if !matchesActive && !matchesParked {
-			observed := activeTurnID
-			if observed == "" {
-				observed = parkedTurnID
-			}
-			cmd.Reply <- InterruptOutcome{
-				TurnMismatch:   observed != "",
-				ObservedTurnID: observed,
 			}
 			return
 		}
@@ -2198,22 +2118,10 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	// request was interrupted.
 	interruptedState := a.stateWithoutToolSurfaces()
 	run := a.interruptActiveSessionRunForTurn(targetTurnID)
-	// EC-E7 / EC-C5：用户 ESC / interrupt 到达时，挂起 turn（§6.12）必须被放弃：
-	// 持久化级联取消请求 + 清挂起记录。活跃 batch 仍由 owner 在 unwind 后结算。
-	// 只取消 run 不够 —— 挂起态本身没有 run，记录会
-	// 跨中断存活，下一次提交继续复用旧 turn_id（EC-E1"turn 永不结束"）。
-	// 清理有界（不阻塞中断返回）：预算内没跑完的级联留在 durable 记录上，
-	// 下一次 ESC / 收尾重试（幂等），事件里以 abandon_error 可见。
-	abandonCtx, cancelAbandon := context.WithTimeout(context.Background(), interruptedTurnAbandonBudget)
-	abandonAttemptTurnID, abandonResult, abandonErr := a.abandonSuspendedTurnOnInterrupt(abandonCtx, run, targetTurnID)
-	cancelAbandon()
-	abandonedTurnID := ""
-	if abandonErr == nil && abandonResult != nil && abandonResult.Cleared {
-		// abandoned_turn_id is a success receipt used by UIs to clear the parked
-		// state. A failed cascade keeps the record and must not publish this field.
-		abandonedTurnID = strings.TrimSpace(abandonAttemptTurnID)
-	}
 	_ = a.updateStateConvergent(context.Background(), func(state *RuntimeState) error {
+		if state.TurnPhase == ParentTurnPhaseWaiting {
+			state.TurnPhase = ParentTurnPhaseCanceled
+		}
 		state.Status = SessionStopped
 		state.CurrentTurnID = ""
 		state.CurrentRunMeta = nil
@@ -2227,36 +2135,9 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	payload := map[string]interface{}{
 		"reason": "interrupt",
 	}
-	outcome := InterruptOutcome{
-		ActiveRunCancelled: run != nil,
-		AbandonedTurnID:    strings.TrimSpace(abandonedTurnID),
-	}
+	outcome := InterruptOutcome{ActiveRunCancelled: run != nil}
 	if run != nil && strings.TrimSpace(run.turnID) != "" {
 		payload["turn_id"] = run.turnID
-	}
-	if abandonedTurnID != "" {
-		payload["abandoned_turn_id"] = abandonedTurnID
-	} else if attempted := strings.TrimSpace(abandonAttemptTurnID); attempted != "" {
-		payload["abandon_attempted_turn_id"] = attempted
-	}
-	if abandonResult != nil {
-		if len(abandonResult.CancellationRequestedBatchIDs) > 0 {
-			payload["abandoned_batch_ids"] = abandonResult.CancellationRequestedBatchIDs
-			outcome.AbandonedBatchIDs = append([]string(nil), abandonResult.CancellationRequestedBatchIDs...)
-		}
-		if len(abandonResult.CanceledAgentSessionIDs) > 0 {
-			payload["abandoned_agent_session_ids"] = abandonResult.CanceledAgentSessionIDs
-			outcome.AbandonedAgentSessionIDs = append([]string(nil), abandonResult.CanceledAgentSessionIDs...)
-		}
-		if len(abandonResult.CanceledTeamIDs) > 0 {
-			payload["abandoned_team_ids"] = abandonResult.CanceledTeamIDs
-			outcome.AbandonedTeamIDs = append([]string(nil), abandonResult.CanceledTeamIDs...)
-		}
-	}
-	if abandonErr != nil {
-		// 放弃失败必须可见（I9 降级），但不得把 interrupt 本身变成失败。
-		payload["abandon_error"] = abandonErr.Error()
-		outcome.AbandonError = abandonErr.Error()
 	}
 	// A4：中断型终态同样尽力带出已产出的部分产物（fail-open、有硬性时间上限，
 	// 见 enrichSessionInterruptedPayload）；存储不可用时行为与原先完全一致。
@@ -2675,6 +2556,7 @@ func (a *SessionActor) handleDeliverMailboxMessage(cmd DeliverMailboxMessage) {
 		return
 	}
 	a.publish(NewMailboxReceivedEvent(a.id, cmd.Message))
+	a.notifyMailboxWake(cmd.Message)
 	cmd.Reply <- nil
 }
 
@@ -3849,6 +3731,9 @@ func cloneEventPayload(input map[string]interface{}) map[string]interface{} {
 func mergeContinueOptions(opts []ContinueOption) ContinueOption {
 	var merged ContinueOption
 	for _, opt := range opts {
+		if opt.mailbox != nil {
+			merged.mailbox = opt.mailbox
+		}
 		if strings.TrimSpace(opt.ContinuationPrompt) != "" {
 			merged.ContinuationPrompt = opt.ContinuationPrompt
 		}
@@ -4259,6 +4144,9 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 	if !resume {
 		startPayload["prompt_length"] = len(prompt)
 	}
+	if isMailboxContinuation(ctx) {
+		startPayload["mailbox_resume"] = true
+	}
 	a.publish(runtimeevents.Event{
 		Type:      EventSessionStart,
 		SessionID: a.id,
@@ -4359,6 +4247,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		// session state.
 		publishTerminal := false
 		var captureReceipt *TurnCaptureReceipt
+		var historyFailure string
 		logicalTurnPhase := ParentTurnPhaseFinalizing
 		logicalEpisodeID := strings.TrimSpace(run.episodeID)
 		if a.sessionRunOwned(run) {
@@ -4381,7 +4270,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				// Once the state is non-busy, a successor is allowed to load and
 				// append to this durable snapshot.
 				_, canCapture := a.sessionStore.(SessionStorageTurnCaptureCommitter)
-				if !approvalDetached && a.turnDigestSink != nil && canCapture && sessionContainsTurn(session, turnID) {
+				if !approvalDetached && (result == nil || !result.WaitingForMailbox) && a.turnDigestSink != nil && canCapture && sessionContainsTurn(session, turnID) {
 					usageJSON := "{}"
 					if result != nil && result.Usage != nil {
 						if encoded, marshalErr := json.Marshal(result.Usage); marshalErr == nil {
@@ -4399,31 +4288,27 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					}
 					finalizeCtx = withTurnCaptureReceipt(finalizeCtx, captureReceipt)
 				}
-				if persistErr := a.persistSession(finalizeCtx, session); persistErr != nil &&
-					!errors.Is(persistErr, errSessionRunSuperseded) && execErr == nil {
-					execErr = persistErr
+				persistErr := a.persistSession(finalizeCtx, session)
+				if persistErr != nil && !errors.Is(persistErr, errSessionRunSuperseded) {
+					execErr = errors.Join(execErr, persistErr)
+					historyFailure = historyFailureReason(persistErr)
+					captureReceipt = nil
+					status = SessionStopped
 				}
-				// 工具回执补齐（方案 §0.3 / G3）：内联工具执行不经过审批恢复
-				// 路径，历史落盘后统一为本次回合已完成、尚无回执的工具落回执。
-				// 逐条失败只跳过该条，不影响主流程与终态发布。
-				a.reconcileToolReceipts(finalizeCtx, session, turnID)
+				if persistErr == nil && a.sessionRunOwned(run) {
+					a.reconcileToolReceipts(finalizeCtx, session, turnID)
+				}
 			}
 			// Latch terminal ownership while the runtime state is still busy.
 			// Once idle/stopped is exposed a successor may claim the actor before
 			// this goroutine reaches event dispatch, but the completed turn must
 			// still publish its assistant_message/session_end pair.
-			publishTerminal = a.sessionRunOwned(run)
+			publishTerminal = a.sessionRunOwned(run) && !a.LeaseLost()
 			terminalApproval = terminalApproval && publishTerminal
-			// 本回合收尾时是否仍处于挂起态（§6.12）：是则把 turn_id 留在状态里，
-			// 后续 steer / 新输入 / wake resume 以**同一 turn_id** 起新 episode
-			// （AC-P2-7a、AC-P1-1a）；记录已被清则写空，不再复用。
-			suspendedTurnID := ""
-			suspendedEpisodeID := ""
 			turnPhase := ParentTurnPhaseCanceled
 			finalizedTurnID := ""
 			finalizedEpisodeID := ""
 			runEpisodeID := strings.TrimSpace(run.episodeID)
-			var sequenceGate finalizationSequenceGate
 			if publishTerminal {
 				if !approvalDetached || terminalApproval {
 					// Persist FINALIZING before the tail check so a slow/retrying
@@ -4431,30 +4316,30 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					// the turn is already in its closing phase.
 					_ = a.markTurnFinalizing(finalizeCtx, turnID)
 				}
-				// Durable tail stability check: a loop can return while its final
-				// event append is still settling. Observe a bounded quiet window
-				// and re-read the suspension ledger against each new sequence
-				// snapshot. A suspension found during the retry keeps the logical
-				// turn parked; continuously moving unrelated traffic is audited
-				// but must not wedge the turn forever.
-				sequenceGate = a.evaluateFinalizationSequenceGate(finalizeCtx, turnID, runEpisodeID)
-				suspendedTurnID = sequenceGate.SuspendedTurnID
-				suspendedEpisodeID = sequenceGate.SuspendedEpisodeID
+				waiting := false
+				if a.agent != nil && (!approvalDetached || terminalApproval) &&
+					!interrupted && status == SessionIdle {
+					decision, gateErr := a.agent.ParentTurnDecision(finalizeCtx, a.id, turnID)
+					switch {
+					case gateErr != nil:
+						historyFailure = "parent_turn_gate_unavailable"
+						logpkg.Warnf("parent turn gate unavailable: session=%s turn=%s error=%v", a.id, turnID, gateErr)
+					case !decision.Finalize && len(decision.Attention) == 0 && execErr == nil && result != nil && (result.WaitingForMailbox || result.Success):
+						waiting = true
+						result.WaitingForMailbox = true
+						result.Output = ""
+					case !decision.Finalize:
+						historyFailure = "required_child_results_pending"
+					}
+				}
 				switch {
-				case sequenceGate.SuspensionUnknown:
-					// The suspension ledger is unreadable. Keep the logical turn
-					// open in FINALIZING; an unreadable ledger is not evidence of
-					// either a parked turn or a terminally empty obligation set.
-					turnPhase = ParentTurnPhaseFinalizing
-				case suspendedTurnID != "":
-					turnPhase = ParentTurnPhaseParked
+				case historyFailure != "":
+					turnPhase = ParentTurnPhaseAttention
 				case status == SessionStopped:
 					turnPhase = ParentTurnPhaseCanceled
+				case waiting:
+					turnPhase = ParentTurnPhaseWaiting
 				default:
-					// The gate exhausted its bounded retries without materializing
-					// a required suspension. Treat the remaining sequence churn as
-					// unrelated session traffic; the audit event emitted below
-					// carries the full evidence for later investigation.
 					turnPhase = ParentTurnPhaseFinalized
 					finalizedTurnID = turnID
 					finalizedEpisodeID = runEpisodeID
@@ -4469,44 +4354,44 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			if publishTerminal && (!approvalDetached || terminalApproval) {
 				approvalSnapshot := a.stateWithoutToolSurfaces()
 				applied := false
-				_ = a.updateStateConvergent(context.Background(), func(state *RuntimeState) error {
-					if state.CurrentTurnID != turnID {
-						return nil
+				// A terminal phase is evidence of a durable write. Never replay
+				// this mutation under a.mu on SaveState failure: it checks run
+				// ownership and must not manufacture an in-memory finalization.
+				stateErr := a.updateState(finalizeCtx, func(state *RuntimeState) error {
+					// Interrupt clears the current turn before the run returns,
+					// but leaves the same episode and run owner for telemetry.
+					interruptedHere := interrupted && state.Status == SessionStopped && state.CurrentTurnID == ""
+					if !a.sessionRunOwned(run) || state.SessionID != a.id || (state.CurrentTurnID != turnID && !interruptedHere) || state.CurrentEpisodeID != runEpisodeID {
+						return errSessionRunSuperseded
 					}
 					switch state.TurnPhase {
-					case ParentTurnPhaseParked, ParentTurnPhaseFinalized, ParentTurnPhaseCanceled:
+					case ParentTurnPhaseFinalized, ParentTurnPhaseCanceled, ParentTurnPhaseAttention:
 						// A concurrent finalizer already converged this turn to a
 						// terminal phase; do not overwrite its identity.
-						return nil
+						return errSessionRunSuperseded
 					}
 					applied = true
-					if sequenceGate.SuspensionUnknown {
-						// A run no longer exists after this tail, but its logical
-						// identity must remain retryable until the durable ledger can
-						// be read. Do not clear CurrentTurnID or write a synthetic
-						// SuspendedTurnID here.
+					if turnPhase == ParentTurnPhaseWaiting {
+						state.Status = SessionIdle
+						state.TurnPhase = turnPhase
+					} else if historyFailure != "" {
 						state.Status = SessionStopped
 						state.CurrentTurnID = turnID
-						if strings.TrimSpace(runEpisodeID) != "" {
-							state.CurrentEpisodeID = runEpisodeID
-						}
-						state.SuspendedTurnID = ""
-						state.SuspendedEpisodeID = ""
-						state.TurnPhase = ParentTurnPhaseFinalizing
+						state.TurnPhase = ParentTurnPhaseAttention
 					} else {
 						state.Status = status
 						state.CurrentTurnID = ""
 						state.CurrentEpisodeID = ""
-						state.SuspendedTurnID = suspendedTurnID
-						state.SuspendedEpisodeID = suspendedEpisodeID
 						state.TurnPhase = turnPhase
 					}
 					if finalizedTurnID != "" {
 						state.FinalizedTurnID = finalizedTurnID
 						state.FinalizedEpisodeID = finalizedEpisodeID
 					}
-					state.CurrentRunMeta = nil
-					resetFrozenTurnTools(state)
+					if turnPhase != ParentTurnPhaseWaiting {
+						state.CurrentRunMeta = nil
+						resetFrozenTurnTools(state)
+					}
 					state.PendingTool = nil
 					if terminalApproval {
 						// The approval died with the run: no later decision may
@@ -4514,6 +4399,8 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 						state.PendingApproval = nil
 					}
 					switch {
+					case historyFailure != "":
+						state.LastRunTerminalReason = historyFailure
 					case !a.terminalGuard:
 						// 灰度关闭（§8）：不写终态标记，并清掉可能残留的旧值。
 						state.LastRunTerminalReason = ""
@@ -4527,11 +4414,20 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					state.UpdatedAt = time.Now().UTC()
 					return nil
 				})
+				if errors.Is(stateErr, errSessionRunSuperseded) || a.LeaseLost() {
+					publishTerminal = false
+					applied = false
+				} else if stateErr != nil {
+					execErr = errors.Join(execErr, stateErr)
+					logicalTurnPhase = ParentTurnPhaseFinalizing
+					status = SessionStopped
+					a.retainFailedFinalization(run, historyFailure)
+					applied = false
+				}
 				if applied {
 					announcePhase = previousState == nil ||
 						previousState.TurnPhase != turnPhase ||
-						previousState.SuspendedTurnID != suspendedTurnID ||
-						previousState.SuspendedEpisodeID != suspendedEpisodeID
+						previousState.FinalizedTurnID != finalizedTurnID
 					if turnPhase == ParentTurnPhaseFinalized && previousState != nil &&
 						previousState.FinalizedTurnID != finalizedTurnID {
 						// A new explicit user turn may finalize while the previous
@@ -4551,38 +4447,6 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					}
 				}
 			}
-			if publishTerminal &&
-				((sequenceGate.SequenceAvailable &&
-					(!sequenceGate.SequenceStable || sequenceGate.SequenceAttempts > 1)) ||
-					sequenceGate.SuspensionUnknown) {
-				sequencePayload := map[string]interface{}{
-					"turn_id":            turnID,
-					"episode_id":         runEpisodeID,
-					"stable":             sequenceGate.SequenceStable,
-					"attempts":           sequenceGate.SequenceAttempts,
-					"sequence_before":    sequenceGate.SequenceBefore,
-					"sequence_after":     sequenceGate.SequenceAfter,
-					"suspension_unknown": sequenceGate.SuspensionUnknown,
-				}
-				if sequenceGate.SequenceError != "" {
-					sequencePayload["error"] = sequenceGate.SequenceError
-				}
-				if sequenceGate.SuspensionError != "" {
-					sequencePayload["suspension_error"] = sequenceGate.SuspensionError
-				}
-				a.publish(runtimeevents.Event{
-					Type:      EventParentTurnFinalizationSequenceRetry,
-					SessionID: a.id,
-					Payload:   sequencePayload,
-				})
-				if sequenceGate.SuspensionUnknown {
-					logpkg.Warnf("parent turn finalization deferred: session=%s turn=%s episode=%s suspension_error=%s",
-						a.id, turnID, runEpisodeID, sequenceGate.SuspensionError)
-				} else if !sequenceGate.SequenceStable && suspendedTurnID == "" {
-					logpkg.Warnf("parent turn finalization sequence remained unstable: session=%s turn=%s episode=%s attempts=%d before=%d after=%d error=%s; no required suspension was materialized",
-						a.id, turnID, runEpisodeID, sequenceGate.SequenceAttempts, sequenceGate.SequenceBefore, sequenceGate.SequenceAfter, sequenceGate.SequenceError)
-				}
-			}
 			if publishTerminal && announcePhase && turnPhase != ParentTurnPhaseFinalizing {
 				payload := map[string]interface{}{
 					"turn_id":    turnID,
@@ -4591,8 +4455,11 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				}
 				annotateLogicalTurnPayload(payload, runEpisodeID, turnPhase)
 				eventType := "parent.turn.finalized"
-				if turnPhase == ParentTurnPhaseParked {
-					eventType = "parent.turn.parked"
+				if turnPhase == ParentTurnPhaseWaiting {
+					eventType = "parent.turn.waiting"
+				} else if turnPhase == ParentTurnPhaseAttention {
+					eventType = "parent.turn.attention_required"
+					payload["reason"] = historyFailure
 				} else if turnPhase == ParentTurnPhaseCanceled {
 					eventType = "parent.turn.canceled"
 				}
@@ -4783,7 +4650,9 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		// instructions that arrived while it was busy. Detached from this run so
 		// a slow store read cannot delay the terminal reply; the drain itself is
 		// idempotent and reverts to the mailbox on failure.
-		if a.triggerTurnDrain && publishTerminal {
+		if publishTerminal && logicalTurnPhase == ParentTurnPhaseWaiting {
+			a.watchWaitingMailbox()
+		} else if a.triggerTurnDrain && publishTerminal {
 			go a.drainTriggerTurnMailbox()
 		}
 	}()
@@ -4966,7 +4835,11 @@ func (a *SessionActor) persistSession(ctx context.Context, session *Session) err
 	return a.persistSessionWithExternalDirs(ctx, session, nil)
 }
 
-func (a *SessionActor) persistSessionWithExternalDirs(ctx context.Context, session *Session, admitted []string) (persistErr error) {
+func (a *SessionActor) persistSessionWithExternalDirs(ctx context.Context, session *Session, admitted []string) error {
+	return a.persistPreparedSession(ctx, session, admitted, nil)
+}
+
+func (a *SessionActor) persistPreparedSession(ctx context.Context, session *Session, admitted []string, receiptHistory []runtimetypes.Message) (persistErr error) {
 	if session == nil {
 		return nil
 	}
@@ -4991,6 +4864,7 @@ func (a *SessionActor) persistSessionWithExternalDirs(ctx context.Context, sessi
 		return nil
 	}
 	liveSession := session
+	targetID := session.ID
 	keys := a.activeSessionRunMetadataKeys()
 	if hasRun {
 		keys = run.stripMetadataKeys
@@ -5015,6 +4889,22 @@ func (a *SessionActor) persistSessionWithExternalDirs(ctx context.Context, sessi
 		if prepared != nil {
 			session = prepared
 		}
+	}
+	if receiptHistory != nil {
+		if session.ID != targetID {
+			return fmt.Errorf("chat: transcript target changed before commit")
+		}
+		verify, err := PrepareTranscriptCommit(ctx, a.sessionStore, session, receiptHistory)
+		if err != nil {
+			return err
+		}
+		// Cover both Update and the missing-session Save recovery paths.
+		// The actor's persistence lock still fences the read-back.
+		defer func() {
+			if persistErr == nil {
+				persistErr = verify(ctx)
+			}
+		}()
 	}
 	// Admission is transactional even though other checkpoint metadata may be
 	// merged in-place. A failed Update/Save must not leave a grant on the live
@@ -5248,16 +5138,17 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 	if session == nil {
 		return cfg
 	}
+	cfg.PassiveMailbox = true
 	// The only durable transcript proof: persistSession returns an error when
 	// the session store write fails. This is separate from the best-effort
 	// checkpoint observer below and is used solely to attest child-result
 	// consumption receipts.
 	cfg.CommitDurableTranscript = func(commitCtx context.Context, messages []runtimetypes.Message) error {
-		if a == nil || a.sessionStore == nil {
-			return nil
+		if a.sessionStore == nil || len(messages) == 0 {
+			return fmt.Errorf("chat: no session store or transcript to commit")
 		}
 		session.ReplaceHistory(messages)
-		return a.persistSession(commitCtx, session)
+		return a.persistPreparedSession(commitCtx, session, nil, messages)
 	}
 	// Context ledger wiring (2026-10-11 incident): the loop reports one
 	// provider-observed anchor per LLM call; persist it on the runtime session
@@ -6115,6 +6006,21 @@ func withSessionRunControl(ctx context.Context, run *sessionRunControl) context.
 		return ctx
 	}
 	return context.WithValue(ctx, sessionRunControlContextKey{}, run)
+}
+
+func withMailboxContinuation(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, mailboxContinuationContextKey{}, true)
+}
+
+func isMailboxContinuation(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	value, _ := ctx.Value(mailboxContinuationContextKey{}).(bool)
+	return value
 }
 
 func sessionRunControlFromContext(ctx context.Context) (*sessionRunControl, bool) {

@@ -63,6 +63,7 @@ const (
 	ToolSubagentFollowup        = "subagent_followup"
 	ToolSubagentInput           = "subagent_input"
 	ToolSubagentApprove         = "subagent_approve"
+	ToolSubagentAnswer          = "subagent_answer"
 	ToolSubagentWait            = "subagent_wait"
 	ToolSubagentEvents          = "subagent_events"
 	ToolSubagentClose           = "subagent_close"
@@ -102,21 +103,9 @@ const (
 	ToolTeamPlanList              = "team_list_plans"
 	ToolTeamPlanCompile           = "team_compile_plan"
 	ToolTeamPlanRead              = "team_read_plan"
-	ToolSupervisionSnapshot       = "supervision_snapshot"
-	ToolSupervisionDescendants    = "supervision_descendants"
-	ToolReadAgentResult           = "read_agent_result"
-	// Control verbs renamed into the subagent_* family: the wire name now says
-	// what the verb does. The legacy spellings stay callable (normalizeToolName
-	// maps them onto these constants) so existing prompts, hosts and pointers
-	// keep working without a second advertised name.
-	ToolAckLifecycle      = "subagent_ack_lifecycle"
-	ToolControlDescendant = "subagent_control"
-	// P2 C3-1 inspection primitive names (plan §C3-1, change #7):
-	// subagent_status is the ledger overview and subagent_inspect_task the
-	// bounded deep look at one subject. Both are façades over the same
-	// AgentSupervisionController data plane as supervision_descendants /
-	// read_agent_result - no new storage is created.
-	ToolSubagentStatus      = "subagent_status"
+	// subagent_inspect_task is the only model-facing result read. It resolves
+	// batch task capsules and mailbox-v2 terminal reports; no lifecycle digest
+	// or notification store participates.
 	ToolSubagentInspectTask = "subagent_inspect_task"
 	// Schedule (automation tasks) family. Distinct from job_* (background jobs)
 	// and team_* / read_task_* (workflow): schedule_* delivers a reminder to the
@@ -126,25 +115,6 @@ const (
 	ToolScheduleUpdate = "schedule_update"
 	ToolScheduleDelete = "schedule_delete"
 )
-
-// WaitSegmentBudget is the host-provided accounting for consecutive no-progress
-// active wait segments on the calling turn (design §16.2/§16.3). It was
-// introduced for subagent_wait and is shared with team_wait (2026-09-26 hardening
-// plan §5）：两个等待工具的预算键都是"调用方当前挂起 turn"，因此任一义务的终态
-// 进展都会清零同一个计数器。
-//
-// Both methods are fail-open by construction: active=false means the host has no
-// budget key for this call (turn not parked / no durable store / policy
-// disabled) and the wait stays unbounded by this judgement.
-type WaitSegmentBudget interface {
-	// BudgetVerdict reports the caller's current budget state without consuming
-	// anything; exhausted=true forbids opening another observation window.
-	BudgetVerdict(ctx context.Context) (consecutive, limit int, active, exhausted bool)
-	// ObserveWaitSegment records one closed window. progress=true (an obligation
-	// reached a terminal state / the awaited entity became terminal during the
-	// window) resets the counter.
-	ObserveWaitSegment(ctx context.Context, progress bool) (consecutive, limit int, active, exhausted bool)
-}
 
 // Broker provides synthetic tools backed by runtime services.
 type Broker struct {
@@ -162,14 +132,16 @@ type Broker struct {
 	TeamDispatcher       TeamMailboxDispatcher
 	TeamEvents           *team.TeamEventBus
 	TeamLifecycleChanged func()
+	// RequiredTaskRegistrar records a parent-turn task whose terminal mailbox
+	// message must be consumed before the turn can finalize. Optional: nil
+	// keeps Team Runs outside the parent turn's required set.
+	RequiredTaskRegistrar func(ctx context.Context, parentSessionID, turnID, taskID string) error
 	// ExecutionSupervisor registers durable execution runs for spawned child
 	// sessions (P3). Optional: nil keeps spawn behavior unchanged.
 	ExecutionSupervisor *supervision.ExecutionSupervisor
-	// Supervision is the host-side control-plane capability behind
-	// supervision_snapshot / supervision_descendants / subagent_ack_lifecycle /
-	// subagent_control (P2-12 方案 3). Optional: nil keeps those tools out of
-	// Definitions() entirely, so a host without durable supervision never
-	// advertises a tool it cannot serve.
+	// Supervision is the host-side mailbox/batch result reader behind
+	// subagent_inspect_task. Optional: nil keeps the tool out of Definitions()
+	// entirely.
 	// WaitTimeoutPolicy optionally supplies the operator's wait-window policy
 	// (agents.defaultWaitTimeoutMs / minWaitTimeoutMs / maxWaitTimeoutMs /
 	// waitTimeoutMode) for team_wait, which resolves its window inside the
@@ -178,12 +150,7 @@ type Broker struct {
 	// update still takes effect. nil falls back to the shared defaults, never to
 	// an unbounded wait.
 	WaitTimeoutPolicy func() agentcontrol.WaitTimeoutPolicy
-	// WaitBudget optionally bounds active wait windows for the calling turn.
-	// subagent_wait resolves its budget in the session host; team_wait resolves its
-	// window inside the broker, so the host injects the same per-turn budget here
-	// (plan §16.3 同口径). nil keeps team waits unbounded by this judgement.
-	WaitBudget  WaitSegmentBudget
-	Supervision AgentSupervisionController
+	Supervision       AgentResultReader
 	// Schedule backs the schedule_* automation-task tools. Optional: nil keeps
 	// the whole family out of Definitions() and the execute switch.
 	Schedule *schedule.Service
@@ -249,7 +216,7 @@ func withBrokerSourceDefinitions(definitions []types.ToolDefinition) []types.Too
 
 func isVolatileEmptyReplayTool(name string) bool {
 	switch normalizeToolName(name) {
-	case ToolJobOutput, ToolSubagentList, ToolSubagentWait, ToolSubagentEvents, ToolTeamWait, ToolTeamMailbox, ToolTeamTaskSpec, ToolTeamTaskContext, ToolSupervisionSnapshot, ToolSupervisionDescendants, ToolSubagentStatus, ToolSubagentInspectTask, ToolReadAgentResult:
+	case ToolJobOutput, ToolSubagentList, ToolSubagentWait, ToolSubagentEvents, ToolTeamWait, ToolTeamMailbox, ToolTeamTaskSpec, ToolTeamTaskContext, ToolSubagentInspectTask:
 		return true
 	default:
 		return false
@@ -270,9 +237,10 @@ var brokerToolCanonicalNames = []string{
 	ToolPlanEnter, ToolPlanExit, ToolPlanReview,
 	ToolJobStart, ToolJobOutput, ToolJobCancel, ToolJobMonitor, ToolJobControl, ToolJobInput, ToolJobList, ToolJobSearch,
 	ToolScheduleCreate, ToolScheduleList, ToolScheduleUpdate, ToolScheduleDelete,
-	ToolSubagentSpawn, ToolSubagentList, ToolSubagentSend, ToolSubagentFollowup, ToolSubagentInput, ToolSubagentApprove,
+	ToolSubagentSpawn, ToolSubagentList, ToolSubagentSend, ToolSubagentFollowup, ToolSubagentInput, ToolSubagentApprove, ToolSubagentAnswer,
 	ToolSubagentWait, ToolSubagentEvents, ToolSubagentClose, ToolSubagentResume,
-	ToolSubagentApplyWorktree, ToolSubagentDiscardWorktree, ToolSubagentStatus, ToolSubagentInspectTask,
+	ToolSubagentInspectTask,
+	ToolSubagentApplyWorktree, ToolSubagentDiscardWorktree,
 	ToolTeamWait, ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus, ToolTeamSend, ToolTeamMailbox,
 	ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock,
 	ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
@@ -280,8 +248,6 @@ var brokerToolCanonicalNames = []string{
 	ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
 	ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
 	ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead,
-	ToolSupervisionSnapshot, ToolSupervisionDescendants, ToolReadAgentResult,
-	ToolAckLifecycle, ToolControlDescendant,
 }
 
 var brokerToolCanonicalSet = func() map[string]bool {
@@ -406,9 +372,6 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 				},
 			},
 		)
-	}
-	if b != nil && b.Supervision != nil {
-		definitions = append(definitions, supervisionToolDefinitions()...)
 	}
 	if b != nil && b.Schedule != nil {
 		definitions = append(definitions, scheduleToolDefinitions()...)
@@ -693,397 +656,15 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			},
 		},
 	)
+	if b != nil && b.Supervision != nil {
+		definitions = append(definitions, supervisionToolDefinitions()...)
+	}
 	if b != nil && b.TeamStore != nil {
 		definitions = append(definitions, teamProductToolDefinitions(b.TeamStore)...)
 		definitions = append(definitions, teamRunToolDefinitions(b.TeamStore)...)
 	}
-	if b == nil || b.TeamStore == nil {
-		if b == nil || b.AgentSessions == nil {
-			return withBrokerSourceDefinitions(definitions)
-		}
-		return withBrokerSourceDefinitions(append(definitions,
-			types.ToolDefinition{
-				Name:        ToolSubagentSpawn,
-				Description: "Create a child session for bounded, independent work that can run in parallel and whose result is needed. Required: message — the child's initial task prompt (aliases: goal, task). A call without a task prompt is rejected instead of creating an empty child session. Unsupported arguments (for example tools_whitelist) are rejected. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no timeout_sec, use subagent_close/subagent_cancel to converge. Avoid delegation when the parent can finish the same work with fewer calls. Depth limit errors are not retryable: complete locally, reuse an existing child, or use team_run_create/team_run_start. This is separate from Team Run teammates.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":                   map[string]interface{}{"type": "string", "description": "Optional explicit child session id."},
-						"session_id":           map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"message":              map[string]interface{}{"type": "string", "description": "Required: the child's initial task prompt. a subagent_spawn call without a task prompt (or its alias goal/task) is rejected instead of creating an empty child session that has no task in context."},
-						"goal":                 map[string]interface{}{"type": "string", "description": "Alias for message (subagent_spawn_batch/team run name the same concept goal). Prefer message."},
-						"task":                 map[string]interface{}{"type": "string", "description": "Alias for message. Prefer message."},
-						"prompt":               map[string]interface{}{"type": "string", "description": "Alias for message."},
-						"agent_type":           map[string]interface{}{"type": "string", "description": "Optional portable agent definition (builtin/user/project) whose defaults (read_only, permission_mode, model, provider) fill fields the call left empty; explicit args win. Also accepted as an orchestration role hint for the child agent."},
-						"difficulty":           map[string]interface{}{"type": "string", "enum": []string{"easy", "normal", "hard", "expert"}, "description": "Optional task difficulty hint for local child routing."},
-						"difficulty_rationale": map[string]interface{}{"type": "string", "description": "Optional short rationale for the selected task difficulty."},
-						"task_type": map[string]interface{}{
-							"type":        "string",
-							"enum":        modelrouting.TaskTypes(),
-							"description": "Optional closed-enum task category for routing and audit.",
-						},
-						"task_subject": map[string]interface{}{
-							"type":        "string",
-							"description": "Optional audit-only one-line task summary.",
-						},
-						"provider":               map[string]interface{}{"type": "string", "description": "Optional provider override hint. Runtime policy may deny or ignore it."},
-						"model":                  map[string]interface{}{"type": "string", "description": "Optional model hint stored on the child session."},
-						"reasoning_effort":       map[string]interface{}{"type": "string", "description": "Optional reasoning effort hint for the child session."},
-						"thinking_effort":        map[string]interface{}{"type": "string", "description": "Compatibility alias for reasoning_effort."},
-						"permission_mode":        map[string]interface{}{"type": "string", "enum": []string{"default", "accept_edits", "plan", "bypass_permissions", "dont_ask"}, "description": "Optional permission mode for the child agent run. Omit it to inherit the parent session's mode, subject to agent-definition defaults and read_only's conservative plan fallback. Implicit read_only children inherit a bypass_permissions parent while their static write boundary stays enforced. Explicit plan and the plan agent's default are preserved; plan may still require external-directory admission. The parent session mode is the ceiling for the session tree: plan and dont_ask cannot be widened, and bypass_permissions pins approval-asking default/accept_edits children. Other requests wider than the parent mode are blocked by default and pinned back to the parent mode, reported in route_warnings plus a next_action. Set AICLI_AGENTS_ALLOW_PERMISSION_ESCALATION=1 to explicitly allow children to request a wider mode for trusted bounded subtasks. Use bypass_permissions only when the child task is trusted and bounded; otherwise default may wait for approval. Use dont_ask for unattended/CI children that must fail closed (deny instead of prompting)."},
-						"completion_requirement": map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Optional child completion contract. Ordinary subagent_spawn sessions only support none; use team_run_create/team_run_start for complete_task Team workers."},
-						"completionRequirement":  map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Compatibility alias for completion_requirement. Ordinary children only support none."},
-						"isolation":              map[string]interface{}{"type": "string", "enum": []string{"none", "worktree"}, "description": "Optional workspace isolation for the child. worktree creates a dedicated git worktree under .aicli/agent-worktrees; fails closed with no main-tree fallback."},
-						"read_only":              map[string]interface{}{"type": "boolean", "description": runtimepolicy.ReadOnlyChildOptionDescription + spawnAgentReadOnlyPermissionDescription},
-						"shell":                  map[string]interface{}{"type": "boolean", "description": "Set false to remove shell-like tools from this child and deny them at execution. Omit or set true to inherit: read_only children can run only read-only commands; writable children get the parent's shell surface. shell only narrows the inherited surface: it cannot add a shell tool the parent policy denies. The parent controls child lifetime; there is no per-child timeout_sec field."},
-						"fork_context":           map[string]interface{}{"type": "boolean", "description": "Whether to copy the parent session history into the child session."},
-						"fork_turns":             map[string]interface{}{"type": "string", "description": "Optional fork mode: none, all, or a positive integer. Overrides fork_context when provided."},
-						"progress_timeout_sec":   map[string]interface{}{"type": "integer", "minimum": 0, "description": "Optional no-progress timeout in seconds; a child without progress for this long is treated as stalled."},
-						"approval_timeout_sec":   map[string]interface{}{"type": "integer", "minimum": 0, "description": "Optional approval wait timeout in seconds for child tool approvals."},
-						"cancel_grace_sec":       map[string]interface{}{"type": "integer", "minimum": 0, "description": "Optional grace period in seconds before a cancelled child is force-stopped."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentList,
-				Description: "List subagent_spawn child sessions plus durable subagent_spawn_batch batch-task rows for the current root session (the calling session's main-agent tree; the scope is host-derived and cannot be changed by the caller). Running batch tasks are always listed; terminal tasks require include_closed=true. This is separate from Team Run task progress.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"path_prefix":    map[string]interface{}{"type": "string", "description": "Optional agent path prefix filter inside the caller's tree, for example /root. Batch-task rows carry no agent path and are only included when this filter is absent or covers the whole tree."},
-						"include_closed": map[string]interface{}{"type": "boolean", "description": "Whether to include closed/archived child sessions."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentSend,
-				Description: "Deliver a plain message to a subagent_spawn child session mailbox without starting a new turn (idle or busy); the child reads it on its next natural turn. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed instead of silently dropping the message. This does not address Team Run teammates.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"target":     map[string]interface{}{"type": "string", "description": "Target child agent session id or path such as /root/worker."},
-						"id":         map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"message":    map[string]interface{}{"type": "string", "description": "Message to deliver."},
-					},
-					"required": []string{"message"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentFollowup,
-				Description: "Send a follow-up task to a subagent_spawn child session and start a new turn. If the child is busy, the message is queued in its mailbox with trigger_turn=true and a new turn starts automatically when the current run ends (returns queued=true); interrupt=true is not needed. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"target":     map[string]interface{}{"type": "string", "description": "Target child agent session id or path such as /root/worker."},
-						"id":         map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"message":    map[string]interface{}{"type": "string", "description": "Follow-up task prompt."},
-					},
-					"required": []string{"message"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentInput,
-				Description: "Send input to an existing subagent_spawn child session. interrupt=true stops the active run (bounded wait) before submitting the prompt. interrupt=false behaves like subagent_followup: an idle child starts a turn immediately, a busy child gets a queued mailbox delivery with trigger_turn=true (queued=true) that starts a turn when the current run ends. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed. This does not address Team Run teammates.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"message":    map[string]interface{}{"type": "string", "description": "Prompt to send to the child agent."},
-						"interrupt":  map[string]interface{}{"type": "boolean", "description": "Whether to interrupt an active child run before submitting the new prompt."},
-					},
-					"required": []string{"message"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentApprove,
-				Description: "Approve or deny a pending tool approval request in a subagent_spawn child session. Use this when subagent_wait/subagent_events reports waiting_approval; do not repeatedly wait for the same approval.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":           map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id":   map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"request_id":   map[string]interface{}{"type": "string", "description": "Pending approval request id from subagent_wait status or approval_requested event."},
-						"allow":        map[string]interface{}{"type": "boolean", "description": "true to approve the child tool call, false to deny it."},
-						"patched_args": map[string]interface{}{"type": "object", "description": "Optional replacement tool arguments to use when approving."},
-					},
-					"required": []string{"request_id", "allow"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentWait,
-				Description: "Wait for subagent_spawn progress or, without ids, for a parent mailbox event. Pass peek=true for one immediate non-blocking snapshot (no wait window, no active-wait budget); omit peek when you intend to block. Batch results include every current snapshot and each ready agent's output once. Consume ready outputs directly. If timed_out, follow next_action and do not immediately repeat the same wait while independent work remains. waiting_approval requires approval handling. obligations[] covers both batch tasks and lightweight child sessions (agent_session rows): a non-terminal row keeps the result pending (never a finalize verdict) and terminal rows join the baseline. Do not use this for Team Run teammate ids. " + agentguidance.WaitDisciplineText(),
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":          map[string]interface{}{"type": "string", "description": "Child agent session id, agent path such as /root/worker, or a batch task id from a dispatch receipt (a task id resolves to its child session inside your own session scope while the task is running)."},
-						"session_id":  map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"ids":         map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Child ids or paths. Returns when any becomes ready and reports all current ready/pending ids."},
-						"session_ids": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Alias for ids."},
-						"after_seq":   map[string]interface{}{"type": "integer", "description": "When no id is provided, wait only for parent mailbox/collab events after this session event sequence."},
-						"timeout_ms":  map[string]interface{}{"type": "integer", "description": agentguidance.WaitTimeoutArgText(agentcontrol.DefaultWaitTimeoutMs, agentcontrol.MinWaitTimeoutMs, agentcontrol.MaxWaitTimeoutMs)},
-						"peek":        map[string]interface{}{"type": "boolean", "description": "Return one non-blocking snapshot immediately without opening a wait window or consuming the active-wait budget. Use peek only for a cheap readiness check; omit it when you intend to block for completion."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentEvents,
-				Description: "Read collaboration events. With id, reads recent runtime events for a subagent_spawn child session and optionally waits for new events. If the child is waiting_approval, inspect the returned approval_requested event/status instead of polling repeatedly. When count=0 or timed_out, follow next_action and do not immediately re-call with the same id/after_seq; prefer subagent_wait for readiness. Results report latest_seq/has_more/unread_count: when has_more=true, consume the returned events first and only then re-call with after_seq=latest_seq. A repeated read with the same after_seq on a window that did not move returns unchanged=true plus repeat_count — treat it as \"no new events\" and do not re-read that window. Pass view=tool_progress for a token-cheap progress window (tool events plus terminal/approval events; filtered reports how many were dropped). Without id, reads the current parent session mailbox/collab events after after_seq. Do not use this for Team Run teammate ids such as member-1.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id, agent path such as /root/worker, or a batch task id from a dispatch receipt (a task id resolves to its child session inside your own session scope while the task is running). Omit to read parent mailbox/collab events."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"after_seq":  map[string]interface{}{"type": "integer", "description": "Only return events after this sequence number."},
-						"limit":      map[string]interface{}{"type": "integer", "description": "Maximum number of events to return."},
-						"wait_ms":    map[string]interface{}{"type": "integer", "description": agentguidance.EventsWaitArgText(agentcontrol.MinWaitTimeoutMs, agentcontrol.MaxWaitTimeoutMs)},
-						"view":       map[string]interface{}{"type": "string", "enum": []string{AgentEventsViewAll, AgentEventsViewToolProgress}, "description": "Projection of the window: all (default) or tool_progress (tool events plus terminal/approval events)."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentClose,
-				Description: "Stop and close a child agent session, agent path, or a subagent_spawn_batch batch. Closing a parent path also closes its descendant child sessions; closing a batch (batch_id) closes every child session of that batch in one call.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id, agent path such as /root/worker, or a subagent_spawn_batch batch id."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"batch_id":   map[string]interface{}{"type": "string", "description": "subagent_spawn_batch batch id from the dispatch receipt; closes every child session of the batch in one call (equivalent to passing the batch id as id)."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentResume,
-				Description: "Recreate an in-memory actor for an existing child agent session.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentApplyWorktree,
-				Description: "Apply a subagent_spawn child's worktree isolation changes into the main repository. Default removes the worktree after apply; set keep=true to preserve it. Call this from the parent after reviewing child output; completion does not auto-apply and a session cannot apply or discard its own worktree. Applies only tracked changes reachable from the isolation branch and, when paths is set, only those paths (the rest are reported as skipped_paths); unrelated main-tree paths are never touched, branch-side deletions are reported as deferred_deletions instead of being applied, and local main-tree changes in the applied paths are refused unless force=true.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"paths":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Optional relative paths to apply. Empty applies all tracked changes from the isolation branch."},
-						"keep":       map[string]interface{}{"type": "boolean", "description": "When true, keep the worktree after apply (default false removes it)."},
-						"force":      map[string]interface{}{"type": "boolean", "description": "When true, overwrite local main-tree changes in the applied paths. Default false refuses the apply and returns conflicts plus next_action instead of losing local edits."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentDiscardWorktree,
-				Description: "Discard a subagent_spawn child's worktree isolation without applying changes to the main repository. Use when rejecting isolated work; only the parent/orchestrator can discard a child's worktree (a session cannot discard its own), and subagent_close also cleans up remaining worktrees.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-					},
-				},
-			},
-		))
-	}
-	if b.AgentSessions != nil {
-		definitions = append(definitions,
-			types.ToolDefinition{
-				Name:        ToolSubagentSpawn,
-				Description: "Create a child session for bounded, independent work that can run in parallel and whose result is needed. Required: message — the child's initial task prompt (aliases: goal, task). A call without a task prompt is rejected instead of creating an empty child session. Unsupported arguments (for example tools_whitelist) are rejected. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no timeout_sec, use subagent_close/subagent_cancel to converge. Avoid delegation when the parent can finish the same work with fewer calls. Depth limit errors are not retryable: complete locally, reuse an existing child, or use team_run_create/team_run_start. This is separate from Team Run teammates.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":                   map[string]interface{}{"type": "string", "description": "Optional explicit child session id."},
-						"session_id":           map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"message":              map[string]interface{}{"type": "string", "description": "Required: the child's initial task prompt. a subagent_spawn call without a task prompt (or its alias goal/task) is rejected instead of creating an empty child session that has no task in context."},
-						"goal":                 map[string]interface{}{"type": "string", "description": "Alias for message (subagent_spawn_batch/team run name the same concept goal). Prefer message."},
-						"task":                 map[string]interface{}{"type": "string", "description": "Alias for message. Prefer message."},
-						"prompt":               map[string]interface{}{"type": "string", "description": "Alias for message."},
-						"agent_type":           map[string]interface{}{"type": "string", "description": "Optional portable agent definition (builtin/user/project) whose defaults (read_only, permission_mode, model, provider) fill fields the call left empty; explicit args win. Also accepted as an orchestration role hint for the child agent."},
-						"difficulty":           map[string]interface{}{"type": "string", "enum": []string{"easy", "normal", "hard", "expert"}, "description": "Optional task difficulty hint for local child routing."},
-						"difficulty_rationale": map[string]interface{}{"type": "string", "description": "Optional short rationale for the selected task difficulty."},
-						"task_type": map[string]interface{}{
-							"type":        "string",
-							"enum":        modelrouting.TaskTypes(),
-							"description": "Optional closed-enum task category for routing and audit.",
-						},
-						"task_subject": map[string]interface{}{
-							"type":        "string",
-							"description": "Optional audit-only one-line task summary.",
-						},
-						"provider":               map[string]interface{}{"type": "string", "description": "Optional provider override hint. Runtime policy may deny or ignore it."},
-						"model":                  map[string]interface{}{"type": "string", "description": "Optional model hint stored on the child session."},
-						"reasoning_effort":       map[string]interface{}{"type": "string", "description": "Optional reasoning effort hint for the child session."},
-						"thinking_effort":        map[string]interface{}{"type": "string", "description": "Compatibility alias for reasoning_effort."},
-						"permission_mode":        map[string]interface{}{"type": "string", "enum": []string{"default", "accept_edits", "plan", "bypass_permissions", "dont_ask"}, "description": "Optional permission mode for the child agent run. Omit it to inherit the parent session's mode, subject to agent-definition defaults and read_only's conservative plan fallback. Implicit read_only children inherit a bypass_permissions parent while their static write boundary stays enforced. Explicit plan and the plan agent's default are preserved; plan may still require external-directory admission. The parent session mode is the ceiling for the session tree: plan and dont_ask cannot be widened, and bypass_permissions pins approval-asking default/accept_edits children. Other requests wider than the parent mode are blocked by default and pinned back to the parent mode, reported in route_warnings plus a next_action. Set AICLI_AGENTS_ALLOW_PERMISSION_ESCALATION=1 to explicitly allow children to request a wider mode for trusted bounded subtasks. Use bypass_permissions only when the child task is trusted and bounded; otherwise default may wait for approval. Use dont_ask for unattended/CI children that must fail closed (deny instead of prompting)."},
-						"completion_requirement": map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Optional child completion contract. Ordinary subagent_spawn sessions only support none; use team_run_create/team_run_start for complete_task Team workers."},
-						"completionRequirement":  map[string]interface{}{"type": "string", "enum": []string{"none"}, "description": "Compatibility alias for completion_requirement. Ordinary children only support none."},
-						"isolation":              map[string]interface{}{"type": "string", "enum": []string{"none", "worktree"}, "description": "Optional workspace isolation for the child. worktree creates a dedicated git worktree under .aicli/agent-worktrees; fails closed with no main-tree fallback."},
-						"read_only":              map[string]interface{}{"type": "boolean", "description": runtimepolicy.ReadOnlyChildOptionDescription + spawnAgentReadOnlyPermissionDescription},
-						"shell":                  map[string]interface{}{"type": "boolean", "description": "Set false to remove shell-like tools from this child and deny them at execution. Omit or set true to inherit: read_only children can run only read-only commands; writable children get the parent's shell surface. shell only narrows the inherited surface: it cannot add a shell tool the parent policy denies. The parent controls child lifetime; there is no per-child timeout_sec field."},
-						"fork_context":           map[string]interface{}{"type": "boolean", "description": "Whether to copy the parent session history into the child session."},
-						"fork_turns":             map[string]interface{}{"type": "string", "description": "Optional fork mode: none, all, or a positive integer. Overrides fork_context when provided."},
-						"progress_timeout_sec":   map[string]interface{}{"type": "integer", "minimum": 0, "description": "Optional no-progress timeout in seconds; a child without progress for this long is treated as stalled."},
-						"approval_timeout_sec":   map[string]interface{}{"type": "integer", "minimum": 0, "description": "Optional approval wait timeout in seconds for child tool approvals."},
-						"cancel_grace_sec":       map[string]interface{}{"type": "integer", "minimum": 0, "description": "Optional grace period in seconds before a cancelled child is force-stopped."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentList,
-				Description: "List subagent_spawn child sessions plus durable subagent_spawn_batch batch-task rows for the current root session (the calling session's main-agent tree; the scope is host-derived and cannot be changed by the caller). Running batch tasks are always listed; terminal tasks require include_closed=true. This is separate from Team Run task progress.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"path_prefix":    map[string]interface{}{"type": "string", "description": "Optional agent path prefix filter inside the caller's tree, for example /root. Batch-task rows carry no agent path and are only included when this filter is absent or covers the whole tree."},
-						"include_closed": map[string]interface{}{"type": "boolean", "description": "Whether to include closed/archived child sessions."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentSend,
-				Description: "Deliver a plain message to a subagent_spawn child session mailbox without starting a new turn (idle or busy); the child reads it on its next natural turn. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed instead of silently dropping the message. This does not address Team Run teammates.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"target":     map[string]interface{}{"type": "string", "description": "Target child agent session id or path such as /root/worker."},
-						"id":         map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"message":    map[string]interface{}{"type": "string", "description": "Message to deliver."},
-					},
-					"required": []string{"message"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentFollowup,
-				Description: "Send a follow-up task to a subagent_spawn child session and start a new turn. If the child is busy, the message is queued in its mailbox with trigger_turn=true and a new turn starts automatically when the current run ends (returns queued=true); interrupt=true is not needed. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"target":     map[string]interface{}{"type": "string", "description": "Target child agent session id or path such as /root/worker."},
-						"id":         map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for target."},
-						"message":    map[string]interface{}{"type": "string", "description": "Follow-up task prompt."},
-					},
-					"required": []string{"message"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentInput,
-				Description: "Send input to an existing subagent_spawn child session. interrupt=true stops the active run (bounded wait) before submitting the prompt. interrupt=false behaves like subagent_followup: an idle child starts a turn immediately, a busy child gets a queued mailbox delivery with trigger_turn=true (queued=true) that starts a turn when the current run ends. Returns delivered/queued/triggered/duplicate. A closed child returns agent session is closed. This does not address Team Run teammates.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"message":    map[string]interface{}{"type": "string", "description": "Prompt to send to the child agent."},
-						"interrupt":  map[string]interface{}{"type": "boolean", "description": "Whether to interrupt an active child run before submitting the new prompt."},
-					},
-					"required": []string{"message"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentApprove,
-				Description: "Approve or deny a pending tool approval request in a subagent_spawn child session. Use this when subagent_wait/subagent_events reports waiting_approval; do not repeatedly wait for the same approval.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":           map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id":   map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"request_id":   map[string]interface{}{"type": "string", "description": "Pending approval request id from subagent_wait status or approval_requested event."},
-						"allow":        map[string]interface{}{"type": "boolean", "description": "true to approve the child tool call, false to deny it."},
-						"patched_args": map[string]interface{}{"type": "object", "description": "Optional replacement tool arguments to use when approving."},
-					},
-					"required": []string{"request_id", "allow"},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentWait,
-				Description: "Wait for subagent_spawn children to become idle, blocked, failed, or waiting_approval. Pass peek=true for one immediate non-blocking snapshot (no wait window, no active-wait budget); omit peek when you intend to block. Batch results include every current snapshot and each ready output once. Consume ready outputs directly. If timed_out, follow next_action and do not immediately repeat the same wait while independent work remains. obligations[] covers both batch tasks and lightweight child sessions (agent_session rows): a non-terminal row keeps the result pending (never a finalize verdict) and terminal rows join the baseline. Use team_wait for Team Run teammates. " + agentguidance.WaitDisciplineText(),
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":          map[string]interface{}{"type": "string", "description": "Child agent session id, agent path such as /root/worker, or a batch task id from a dispatch receipt (a task id resolves to its child session inside your own session scope while the task is running)."},
-						"session_id":  map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"ids":         map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Child ids or paths. Returns when any becomes ready and reports all current ready/pending ids."},
-						"session_ids": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Alias for ids."},
-						"timeout_ms":  map[string]interface{}{"type": "integer", "description": agentguidance.WaitTimeoutArgText(agentcontrol.DefaultWaitTimeoutMs, agentcontrol.MinWaitTimeoutMs, agentcontrol.MaxWaitTimeoutMs)},
-						"peek":        map[string]interface{}{"type": "boolean", "description": "Return one non-blocking snapshot immediately without opening a wait window or consuming the active-wait budget. Use peek only for a cheap readiness check; omit it when you intend to block for completion."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentEvents,
-				Description: "Read collaboration events. With id, reads recent runtime events for a subagent_spawn child session and optionally waits for new events. If the child is waiting_approval, inspect the returned approval_requested event/status instead of polling repeatedly. When count=0 or timed_out, follow next_action and do not immediately re-call with the same id/after_seq; prefer subagent_wait for readiness. Results report latest_seq/has_more/unread_count: when has_more=true, consume the returned events first and only then re-call with after_seq=latest_seq. A repeated read with the same after_seq on a window that did not move returns unchanged=true plus repeat_count — treat it as \"no new events\" and do not re-read that window. Pass view=tool_progress for a token-cheap progress window (tool events plus terminal/approval events; filtered reports how many were dropped). Without id, reads the current parent session mailbox/collab events after after_seq. Do not use this for Team Run teammate ids such as member-1; call team_wait with the team run team_id for team lifecycle events.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id, agent path such as /root/worker, or a batch task id from a dispatch receipt (a task id resolves to its child session inside your own session scope while the task is running). Omit to read parent mailbox/collab events."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"after_seq":  map[string]interface{}{"type": "integer", "description": "Only return events after this sequence number."},
-						"limit":      map[string]interface{}{"type": "integer", "description": "Maximum number of events to return."},
-						"wait_ms":    map[string]interface{}{"type": "integer", "description": agentguidance.EventsWaitArgText(agentcontrol.MinWaitTimeoutMs, agentcontrol.MaxWaitTimeoutMs)},
-						"view":       map[string]interface{}{"type": "string", "enum": []string{AgentEventsViewAll, AgentEventsViewToolProgress}, "description": "Projection of the window: all (default) or tool_progress (tool events plus terminal/approval events)."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentClose,
-				Description: "Stop and close a child agent session, agent path, or a subagent_spawn_batch batch. Closing a parent path also closes its descendant child sessions; closing a batch (batch_id) closes every child session of that batch in one call.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id, agent path such as /root/worker, or a subagent_spawn_batch batch id."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"batch_id":   map[string]interface{}{"type": "string", "description": "subagent_spawn_batch batch id from the dispatch receipt; closes every child session of the batch in one call (equivalent to passing the batch id as id)."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentResume,
-				Description: "Recreate an in-memory actor for an existing child agent session.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentApplyWorktree,
-				Description: "Apply a subagent_spawn child's worktree isolation changes into the main repository. Default removes the worktree after apply; set keep=true to preserve it. Call this from the parent after reviewing child output; completion does not auto-apply. Applies only tracked changes reachable from the isolation branch and, when paths is set, only those paths (the rest are reported as skipped_paths); refuses to overwrite local main-tree changes unless force=true.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-						"paths":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": "Optional relative paths to apply. Empty applies all tracked changes from the isolation branch."},
-						"keep":       map[string]interface{}{"type": "boolean", "description": "When true, keep the worktree after apply (default false removes it)."},
-						"force":      map[string]interface{}{"type": "boolean", "description": "When true, overwrite local main-tree changes in the applied paths. Default false refuses the apply and returns conflicts plus next_action instead of losing local edits."},
-					},
-				},
-			},
-			types.ToolDefinition{
-				Name:        ToolSubagentDiscardWorktree,
-				Description: "Discard a subagent_spawn child's worktree isolation without applying changes to the main repository. Use when rejecting isolated work; subagent_close also cleans up remaining worktrees.",
-				Parameters: map[string]interface{}{
-					"type": "object",
-					"properties": map[string]interface{}{
-						"id":         map[string]interface{}{"type": "string", "description": "Child agent session id or path such as /root/worker."},
-						"session_id": map[string]interface{}{"type": "string", "description": "Alias for id."},
-					},
-				},
-			},
-		)
+	if b != nil && b.AgentSessions != nil {
+		definitions = append(definitions, subagentSessionToolDefinitions()...)
 	}
 	if b == nil || b.TeamStore == nil {
 		return withBrokerSourceDefinitions(definitions)
@@ -1367,25 +948,40 @@ func classifyBrokerExecutionError(toolName string, err error) error {
 		// never persisted). Keep this ahead of the generic "not found" branch
 		// so raw store text cannot be mislabeled as TOOL_PATH_NOT_FOUND.
 		code = runtimeerrors.ErrSessionNotFound
-	case strings.Contains(lower, "notification") && (strings.Contains(lower, "not found") || strings.Contains(lower, "load notification")):
-		// A supervision notification that cannot be loaded (stale or
-		// fabricated id, or a row from another host's scope) is an args/scope
-		// problem, not a broker malfunction. Keep this case ahead of the
-		// generic "not found" branch so the model sees a retryable input error
-		// instead of TOOL_BROKER_FAILURE. The message also tells it to re-read
-		// supervision_snapshot for a live notification_id.
-		code = runtimeerrors.ErrToolInvalidArgs
 	case strings.Contains(lower, "sqlite3: interrupted"),
 		strings.Contains(lower, "database operation interrupted"):
 		code = runtimeerrors.ErrStreamInterrupted
+	case strings.Contains(lower, "outside the parent sandbox boundary"),
+		strings.Contains(lower, "workspace_path") && strings.Contains(lower, "not authorized"),
+		strings.Contains(lower, "bound workspace"):
+		// Deterministic workspace-boundary rejections: replaying the same
+		// request cannot succeed. The context below carries the stage and
+		// retryable=false so callers do not treat them as transient.
+		code = runtimeerrors.ErrAgentPermission
 	case strings.Contains(lower, "not found"):
 		code = runtimeerrors.ErrToolPathNotFound
 	case strings.Contains(lower, "required"), strings.Contains(lower, "invalid "), strings.Contains(lower, "unknown broker tool"):
 		code = runtimeerrors.ErrToolInvalidArgs
 	}
-	return runtimeerrors.WrapWithContext(code, "broker tool execution failed", err, map[string]interface{}{
+	context := map[string]interface{}{
 		"tool": strings.TrimSpace(toolName),
-	})
+	}
+	if isWorkspaceBindingError(lower) {
+		context["retryable"] = !strings.Contains(lower, "retryable=false")
+		switch {
+		case strings.Contains(lower, "stage=policy"):
+			context["stage"] = "policy"
+			context["next_action"] = "choose_workspace_inside_parent_sandbox"
+		case strings.Contains(lower, "stage=external_dir"):
+			context["stage"] = "external_dir"
+			context["next_action"] = "admit_directory_or_spawn_in_parent_workspace"
+		}
+	}
+	return runtimeerrors.WrapWithContext(code, "broker tool execution failed", err, context)
+}
+
+func isWorkspaceBindingError(lower string) bool {
+	return strings.Contains(lower, "workspace_path") || strings.Contains(lower, "bound workspace")
 }
 
 func brokerIntArg(value interface{}) int {
@@ -1677,9 +1273,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		parentEpisodeID := strings.TrimSpace(toolctx.EpisodeID(ctx))
 		if policy == background.JobPolicyRequired && (parentSessionID == "" || parentTurnID == "" || parentEpisodeID == "") {
 			return nil, nil, fmt.Errorf("finalization_policy=required needs the submitting session, turn and episode identity; use detached when no resumable parent turn exists")
-		}
-		if policy == background.JobPolicyRequired && !b.Background.JobStoreDurable() {
-			return nil, nil, fmt.Errorf("finalization_policy=required needs a durable background job store; use detached when this host cannot resume the job after a restart")
 		}
 		ctx = background.WithJobOrigin(ctx, background.JobOrigin{
 			RootScopeID:        parentSessionID,
@@ -2238,6 +1831,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			}
 			request.Isolation = isolation
 		}
+		if value, ok := args["workspace_path"].(string); ok {
+			request.WorkspacePath = value
+			if err := request.validateExplicitWorkspacePath(); err != nil {
+				return nil, nil, err
+			}
+		}
 		readOnlyExplicit := false
 		if value, ok := args["read_only"].(bool); ok {
 			request.ReadOnly = value
@@ -2595,7 +2194,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		}
 		return aliasedResult, attachCacheSafeSummary(summary, agentStatusCacheSafeSummary(aliasedResult)), nil
 
-	case ToolSupervisionSnapshot, ToolSupervisionDescendants, ToolSubagentStatus, ToolSubagentInspectTask, ToolReadAgentResult, ToolAckLifecycle, ToolControlDescendant:
+	case ToolSubagentInspectTask:
 		return b.executeSupervisionTool(ctx, toolName, sessionID, args)
 
 	case ToolSubagentApprove:
@@ -2674,17 +2273,58 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"status":        status,
 		}, agentApprovalCacheSafeSummary(aliasedResult)), nil
 
+	case ToolSubagentAnswer:
+		if b.AgentSessions == nil {
+			return nil, nil, fmt.Errorf("agent session controller is not configured")
+		}
+		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(
+			supervisionArgValue(args, "id"),
+			supervisionArgValue(args, "session_id"),
+		))
+		if sessionRef == "" {
+			return nil, nil, fmt.Errorf("id is required")
+		}
+		questionID := strings.TrimSpace(firstNonEmptyToolValue(
+			supervisionArgValue(args, "question_id"),
+			supervisionArgValue(args, "request_id"),
+		))
+		questionID = strings.TrimPrefix(questionID, "attention:")
+		if questionID == "" {
+			return nil, nil, fmt.Errorf("question_id is required")
+		}
+		answer := strings.TrimSpace(supervisionArgValue(args, "answer"))
+		if answer == "" {
+			return nil, nil, fmt.Errorf("answer is required")
+		}
+		actualSessionID := sessionRef
+		if handleAliases != nil {
+			actualSessionID, _, err = handleAliases.Sessions.resolve(sessionRef, agentSessionAliasPrefix, "agent session")
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := b.rejectTeamTeammateAgentRefs(ctx, sessionID, ToolSubagentAnswer, actualSessionID); err != nil {
+			return nil, nil, err
+		}
+		if err := b.AgentSessions.AnswerQuestion(ctx, actualSessionID, questionID, answer); err != nil {
+			return nil, nil, err
+		}
+		summary := map[string]interface{}{
+			"session_id":  actualSessionID,
+			"question_id": questionID,
+			"answered":    true,
+		}
+		return map[string]interface{}{
+			"session_id":  actualSessionID,
+			"question_id": questionID,
+			"answered":    true,
+		}, attachCacheSafeSummary(summary, "answered child question "+questionID), nil
+
 	case ToolSubagentWait:
 		if b.AgentSessions == nil {
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
-		request := WaitAgentArgs{}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
-		}
-		if value, ok := args["session_id"].(string); ok && strings.TrimSpace(request.ID) == "" {
-			request.SessionID = strings.TrimSpace(value)
-		}
+		request := WaitAgentArgs{SessionID: strings.TrimSpace(sessionID), MailboxOnly: true}
 		if value, ok, err := brokerToolArgInt(ToolSubagentWait, args, "timeout_ms"); err != nil {
 			return nil, nil, err
 		} else if ok {
@@ -2697,36 +2337,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		}
 		if value, ok := args["peek"].(bool); ok {
 			request.Peek = value
-		}
-		request.IDs = coerceStringSlice(args["ids"])
-		request.SessionIDs = coerceStringSlice(args["session_ids"])
-		if strings.TrimSpace(request.ID) == "" && strings.TrimSpace(request.SessionID) == "" && len(request.IDs) == 0 && len(request.SessionIDs) == 0 {
-			request.SessionID = strings.TrimSpace(sessionID)
-			request.MailboxOnly = true
-		}
-		if handleAliases != nil {
-			if request.ID, _, err = handleAliases.Sessions.resolve(request.ID, agentSessionAliasPrefix, "agent session"); err != nil {
-				return nil, nil, err
-			}
-			if request.SessionID, _, err = handleAliases.Sessions.resolve(request.SessionID, agentSessionAliasPrefix, "agent session"); err != nil {
-				return nil, nil, err
-			}
-			for index, value := range request.IDs {
-				if request.IDs[index], _, err = handleAliases.Sessions.resolve(value, agentSessionAliasPrefix, "agent session"); err != nil {
-					return nil, nil, err
-				}
-			}
-			for index, value := range request.SessionIDs {
-				if request.SessionIDs[index], _, err = handleAliases.Sessions.resolve(value, agentSessionAliasPrefix, "agent session"); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-		if err := b.rejectTeamTeammateAgentRefs(ctx, sessionID, ToolSubagentWait, request.ID, request.SessionID); err != nil {
-			return nil, nil, err
-		}
-		if err := b.rejectTeamTeammateAgentRefs(ctx, sessionID, ToolSubagentWait, append(request.IDs, request.SessionIDs...)...); err != nil {
-			return nil, nil, err
 		}
 		result, err := b.AgentSessions.Wait(ctx, request)
 		if err != nil {
@@ -2747,14 +2357,16 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"waited_ms":     valueOrZeroWaitedMs(result),
 			"next_action":   valueOrEmptyWaitNextAction(result),
 			"latest_seq":    valueOrZeroWaitSeq(result),
-			// 等待预算耗尽 ⇒ 宿主不再开窗，next_action=suspend（§16.2/§16.3）。
-			"wait_budget_exhausted": result != nil && result.WaitBudgetExhausted,
+			// A mailbox page carries one report per wait call. The byte cap keeps
+			// the model window large enough that the durable ack sequence can
+			// never advance past a report the model did not receive.
+			toolresult.MetadataModelVisibleBudgetKey: 64 * 1024,
 		}
-		// F7: expose the observed budget before it is spent, not only the
-		// exhausted verdict.
-		if result != nil && result.WaitBudgetLimit > 0 {
-			summary["wait_budget_consecutive"] = result.WaitBudgetConsecutive
-			summary["wait_budget_limit"] = result.WaitBudgetLimit
+		if result != nil && result.LatestSeq > 0 {
+			// Cursor advancement is deferred until the parent transcript commit;
+			// the agent loop reads these fields from tool metadata.
+			summary["mailbox_ack_seq"] = result.LatestSeq
+			summary["mailbox_ack_session_id"] = strings.TrimSpace(sessionID)
 		}
 		return aliasedResult, attachCacheSafeSummary(summary, agentWaitCacheSafeSummary(aliasedResult)), nil
 
@@ -2789,8 +2401,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		}
 		noTarget := strings.TrimSpace(request.ID) == "" && strings.TrimSpace(request.SessionID) == ""
 		if noTarget {
-			request.SessionID = strings.TrimSpace(sessionID)
-			request.MailboxOnly = true
+			return b.readParentMailboxEvents(ctx, sessionID, request)
 		}
 		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.ID, request.SessionID))
 		actualSessionID := sessionRef
@@ -3076,11 +2687,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"next_action":               result.NextAction,
 			"next_cursor":               result.NextCursor,
 			"latest_seq":                result.LatestSeq,
-			// Same ledger echo as subagent_wait: pending_count is the number of
-			// non-terminal task rows in the team view (plan §C3-4 / AC-P2-4g).
-			"pending_count":  result.PendingCount,
-			"terminal_count": result.TerminalCount,
-			"waited_ms":      result.WaitedMs,
+			"waited_ms":                 result.WaitedMs,
 		}, waitTeamCacheSafeSummary(result)), nil
 
 	case ToolTeamSend:
@@ -3460,6 +3067,14 @@ func (b *Broker) workspaceRoot() string {
 // child then correctly reported that no task was visible in its context.
 var spawnAgentMessageAliasKeys = []string{"goal", "task", "prompt"}
 
+func spawnAgentWorkspacePathSchema() map[string]interface{} {
+	return map[string]interface{}{
+		"type":        "string",
+		"minLength":   1,
+		"description": "Optional absolute directory for this child, subject to host verification and authorization. Omit to inherit the parent workspace or use isolation=worktree. Cannot be combined with isolation=worktree.",
+	}
+}
+
 // spawnAgentToolArgKeys is the fail-closed allowlist of subagent_spawn arguments.
 // Every key the broker consumes must be listed here: a key that is accepted but
 // never read is a silent intent drop (callers used to pass tools_whitelist,
@@ -3470,7 +3085,7 @@ var spawnAgentToolArgKeys = []string{
 	"task_type", "task_subject",
 	"provider", "model", "reasoning_effort", "thinking_effort",
 	"permission_mode", "completion_requirement", "completionRequirement",
-	"isolation", "read_only", "shell", "fork_context", "fork_turns",
+	"isolation", "workspace_path", "read_only", "shell", "fork_context", "fork_turns",
 	"progress_timeout_sec", "approval_timeout_sec", "cancel_grace_sec",
 }
 
@@ -3873,60 +3488,6 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 	if request.Limit > 100 {
 		request.Limit = 100
 	}
-	// Team-task obligation ledger (plan §C3-4 统一返回契约 / AC-P2-4g): the
-	// baseline is read before the observation window starts, so terminal_delta
-	// reports exactly the tasks that finished during this wait segment. Both
-	// ledger reads are fail-open (plan §13.8): a task-store failure must not turn
-	// a successful observation into an error, it only leaves the ledger view off.
-	baselineRows, baselineErr := b.readWaitTeamTaskLedger(ctx, teamID)
-	var baselineTerminal []string
-	if baselineErr == nil {
-		for _, row := range baselineRows {
-			if row.Terminal {
-				baselineTerminal = append(baselineTerminal, row.ObligationID)
-			}
-		}
-	}
-	attachLedger := func(result WaitTeamResult) (WaitTeamResult, bool) {
-		rows, ledgerErr := b.readWaitTeamTaskLedger(ctx, teamID)
-		if ledgerErr != nil {
-			return result, false
-		}
-		return *ApplyWaitTeamLedger(&result, rows, baselineTerminal), true
-	}
-	// Active-wait budget (plan §16.2/§16.3, shared with subagent_wait since the
-	// 2026-09-26 hardening plan §5): the host injects the caller-turn budget, so
-	// both wait tools draw from one counter keyed by the parked turn. A window
-	// this call never opened (team already terminal+ready on entry) must not
-	// consume budget; an opened window counts as progress iff a task reached a
-	// terminal state during it — or the team itself became terminal — mirroring
-	// subagent_wait's terminal_delta rule.
-	budget := b.WaitBudget
-	budgetConsecutive, budgetLimit := 0, 0
-	budgetActive, budgetExhausted := false, false
-	if budget != nil {
-		budgetConsecutive, budgetLimit, budgetActive, budgetExhausted = budget.BudgetVerdict(ctx)
-	}
-	teamWasTerminal := false
-	if current, teamErr := b.TeamStore.GetTeam(ctx, teamID); teamErr == nil && current != nil {
-		teamWasTerminal = team.IsTerminalTeamStatus(current.Status)
-	}
-	windowOpened := false
-	observeBudget := func(result WaitTeamResult, ledgerOK bool) WaitTeamResult {
-		if budget == nil || !budgetActive || !windowOpened {
-			return result
-		}
-		if !ledgerOK {
-			// 账本复读失败：fail-open——不把读不到账本谎报成"无进展"。
-			return result
-		}
-		progress := len(result.TerminalDelta) > 0 || (result.Terminal && !teamWasTerminal)
-		consecutive, limit, _, exhausted := budget.ObserveWaitSegment(ctx, progress)
-		if exhausted {
-			result = *SuspendWaitTeamResultForBudget(&result, consecutive, limit)
-		}
-		return result
-	}
 	// waited_ms is measured from the start of the observation loop, not from the
 	// call entry, so it reports the window actually spent waiting (AC-P2-4b) and
 	// stays comparable with subagent_wait's waited_ms.
@@ -3934,17 +3495,6 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 	stampWaited := func(result WaitTeamResult) WaitTeamResult {
 		result.WaitedMs = time.Since(started).Milliseconds()
 		return result
-	}
-	if budgetActive && budgetExhausted {
-		// 预算耗尽：不再打开新的活动等待窗口（与 subagent_wait 同判据）。账本视图
-		// 照旧返回，I1 继续兜底收尾；没有开窗就不谎报超时。
-		result, snapshotErr := b.readWaitTeamSnapshot(ctx, teamID, request)
-		if snapshotErr != nil {
-			result = WaitTeamResult{TeamID: teamID}
-		}
-		withLedger, _ := attachLedger(result)
-		stamped := stampWaited(withLedger)
-		return *SuspendWaitTeamResultForBudget(&stamped, budgetConsecutive, budgetLimit), nil
 	}
 	// request.TimeoutMs is already the effective window (see ResolveWaitTimeout
 	// above): a zero/negative request became agents.defaultWaitTimeoutMs and an
@@ -3984,8 +3534,7 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 			if snapshotErr != nil {
 				result = WaitTeamResult{TeamID: teamID}
 			}
-			withLedger, ledgerOK := attachLedger(finalizeWaitTeamTimeout(result, resolution))
-			return stampWaited(observeBudget(withLedger, ledgerOK)), nil
+			return stampWaited(finalizeWaitTeamTimeout(result, resolution)), nil
 		default:
 		}
 		result, err := b.readWaitTeamSnapshot(ctx, teamID, request)
@@ -3999,19 +3548,16 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 			} else if result.SummaryState == "pending" && !b.waitTeamRequiresSummary(request) {
 				result.NextAction = "team execution is terminal and summary is still pending; this wait did not require summary readiness, and no summary retry action is exposed"
 			}
-			withLedger, ledgerOK := attachLedger(result)
-			return stampWaited(observeBudget(withLedger, ledgerOK)), nil
+			return stampWaited(result), nil
 		}
 		// The loop is about to block: this call now owns an observation window,
 		// so a budget-armed turn pays for it whether or not it sees progress.
-		windowOpened = true
 		select {
 		case <-waitCtx.Done():
 			if ctx.Err() != nil {
 				return WaitTeamResult{}, ctx.Err()
 			}
-			withLedger, ledgerOK := attachLedger(finalizeWaitTeamTimeout(result, resolution))
-			return stampWaited(observeBudget(withLedger, ledgerOK)), nil
+			return stampWaited(finalizeWaitTeamTimeout(result, resolution)), nil
 		case wake, ok := <-wakeCh:
 			if !ok {
 				wakeCh = nil
@@ -4024,37 +3570,6 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 		case <-ticker.C:
 		}
 	}
-}
-
-// readWaitTeamTaskLedger reads the awaited team's tasks as obligation-ledger
-// rows (plan §C3-4 统一返回契约 / AC-P2-4g): subject_kind "team_task" with the
-// task id as the obligation id, so the team view carries the same row shape the
-// subagent_wait batch rows use. DeadlineAt stays empty until per-task deadlines
-// exist on the dispatch side (plan C3-4 派发接口) — an invented deadline would be
-// worse than a missing one. Callers treat every error as fail-open (plan §13.8).
-func (b *Broker) readWaitTeamTaskLedger(ctx context.Context, teamID string) ([]AgentWaitObligation, error) {
-	if b == nil || b.TeamStore == nil {
-		return nil, nil
-	}
-	tasks, err := b.TeamStore.ListTasks(ctx, team.TaskFilter{TeamID: strings.TrimSpace(teamID)})
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]AgentWaitObligation, 0, len(tasks))
-	for _, task := range tasks {
-		id := strings.TrimSpace(task.ID)
-		if id == "" {
-			continue
-		}
-		rows = append(rows, AgentWaitObligation{
-			ObligationID: id,
-			SubjectKind:  "team_task",
-			SubjectID:    id,
-			State:        string(task.Status),
-			Terminal:     team.IsTerminalTaskStatus(task.Status),
-		})
-	}
-	return rows, nil
 }
 
 func finalizeWaitTeamTimeout(result WaitTeamResult, resolution agentcontrol.WaitTimeoutResolution) WaitTeamResult {

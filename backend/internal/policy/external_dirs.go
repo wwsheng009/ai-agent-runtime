@@ -58,6 +58,44 @@ func (e *Engine) RequiresExternalDirectoryAdmission(ctx context.Context, req Eva
 	return len(e.externalDirsToAdmit(ctx, req, e.effectiveMode(req))) > 0
 }
 
+// EvaluateDirectoryAdmission evaluates the external-directory gate for one
+// absolute directory without pretending to be a tool call. Hosts use it before
+// binding a child session to a requested workspace: the decision depends only
+// on the session workspace, the admitted root set, and the permission mode, so
+// an unrelated tool allowlist cannot change the outcome.
+//
+// A nil decision means the directory is already inside the workspace or an
+// admitted root. A returned allow is either the ordinary bypass admission or an
+// approval resolved through AskHandler, and its ExternalDirs are the directories
+// the host may record on the session that requested the binding. A nil
+// AskHandler keeps the ordinary headless deny instead of silently admitting.
+func (e *Engine) EvaluateDirectoryAdmission(ctx context.Context, dir string) (*Decision, error) {
+	if e == nil {
+		return nil, nil
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, nil
+	}
+	req := EvalRequest{
+		Args:         map[string]interface{}{"path": dir},
+		Capabilities: []Capability{CapReadOnly},
+		Mode:         e.Mode,
+	}
+	gate := e.externalDirGate(ctx, req, e.effectiveMode(req))
+	if gate == nil {
+		return nil, nil
+	}
+	if gate.Type != DecisionAsk {
+		return gate, nil
+	}
+	decision, err := e.resolveAsk(ctx, *gate, req)
+	if err != nil {
+		return &decision, err
+	}
+	return &decision, nil
+}
+
 func (e *Engine) externalDirsToAdmit(ctx context.Context, req EvalRequest, mode Mode) []string {
 	if e == nil || e.DisableExternalDirGate {
 		return nil

@@ -8,24 +8,18 @@ import (
 )
 
 // TestReadResultCarriesKillSalvage is the 建议稿 §2.4-1 read-side guard: a
-// killed/cancelled record's salvage (partial product) and its isolated
-// workspace must reach the model, so the parent can rescue work instead of
-// treating the run as empty.
+// killed/cancelled record's mailbox-v2 partial product must reach the model,
+// so the parent can rescue work instead of treating the run as empty.
 func TestReadResultCarriesKillSalvage(t *testing.T) {
 	record := AgentResultRecord{
-		Source:    ResultSourceCompletionPayload,
+		Source:    ResultSourceMailbox,
 		SessionID: "child-killed",
 		Status:    "canceled",
 		Summary:   "Subagent child-killed completed with status canceled.",
 		PartialProduct: &AgentResultPartial{
 			Summary: "halfway deliverable before ESC",
-			Source:  "last_assistant_message",
+			Source:  "mailbox",
 			Steps:   3,
-		},
-		Workspace: &AgentResultWorkspace{
-			Isolation:    "worktree",
-			WorktreePath: "/tmp/wt/child-killed",
-			Branch:       "agent/child-killed",
 		},
 	}
 
@@ -33,13 +27,8 @@ func TestReadResultCarriesKillSalvage(t *testing.T) {
 
 	require.NotNil(t, payload.PartialProduct)
 	require.Equal(t, "halfway deliverable before ESC", payload.PartialProduct.Summary)
-	require.Equal(t, "last_assistant_message", payload.PartialProduct.Source)
+	require.Equal(t, "mailbox", payload.PartialProduct.Source)
 	require.Equal(t, 3, payload.PartialProduct.Steps)
-	require.NotNil(t, payload.Workspace)
-	require.Equal(t, "worktree", payload.Workspace.Isolation)
-	require.Equal(t, "/tmp/wt/child-killed", payload.Workspace.WorktreePath)
-	require.Equal(t, "agent/child-killed", payload.Workspace.Branch)
-	require.Contains(t, payload.Workspace.Hint, "subagent_apply_worktree")
 	// The salvage is a deliverable: the read must keep the §2.4-3 guidance
 	// (read it, do not blindly re-dispatch).
 	require.True(t, payload.ResultAvailable)
@@ -50,16 +39,14 @@ func TestReadResultCarriesKillSalvage(t *testing.T) {
 	raw, err := json.Marshal(payload)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"partial_product"`)
-	require.Contains(t, string(raw), `"workspace"`)
 }
 
 // TestReadResultKillSalvageShedsUnderBudget pins the budget order: the salvage
 // is shed part by part (summary → source → steps → pointer) after the wrap-up
-// and before the workspace pointer, usage and failure metadata.
+// and before usage and failure metadata.
 func TestReadResultKillSalvageShedsUnderBudget(t *testing.T) {
 	payload := &ReadResultPayload{
-		PartialProduct: &ReadResultPartialProduct{Summary: "salvage", Source: "last_assistant_message", Steps: 2},
-		Workspace:      &ReadResultWorkspace{WorktreePath: "/tmp/wt/x"},
+		PartialProduct: &ReadResultPartialProduct{Summary: "salvage", Source: "mailbox", Steps: 2},
 	}
 	require.True(t, dropTrailingReadResultEntry(payload)) // summary
 	require.Empty(t, payload.PartialProduct.Summary)
@@ -69,8 +56,5 @@ func TestReadResultKillSalvageShedsUnderBudget(t *testing.T) {
 	require.Zero(t, payload.PartialProduct.Steps)
 	require.True(t, dropTrailingReadResultEntry(payload)) // pointer
 	require.Nil(t, payload.PartialProduct)
-	require.NotNil(t, payload.Workspace)
-	require.True(t, dropTrailingReadResultEntry(payload)) // workspace
-	require.Nil(t, payload.Workspace)
 	require.False(t, dropTrailingReadResultEntry(payload))
 }

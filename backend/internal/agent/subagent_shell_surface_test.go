@@ -27,7 +27,7 @@ func newShellSurfaceTestParent(scope []runtimepolicy.Capability) *Agent {
 	return parent
 }
 
-func TestResolveChildToolSurfaceFallsBackToTaskTypeRoleDefaults(t *testing.T) {
+func TestResolveChildToolSurfaceOmittedWhitelistInheritsParentSurface(t *testing.T) {
 	parent := newShellSurfaceTestParent(nil)
 
 	resolved, child, err := resolveChildToolSurface(parent, SubagentTask{
@@ -36,8 +36,10 @@ func TestResolveChildToolSurfaceFallsBackToTaskTypeRoleDefaults(t *testing.T) {
 		Goal:     "implement the fix",
 	})
 	require.NoError(t, err)
-	require.Contains(t, resolved.ToolsWhitelist, "shell",
-		"task_type implement must resolve to the write-family defaults")
+	require.Nil(t, resolved.ToolsWhitelist,
+		"an omitted whitelist must inherit the parent tool surface, not role defaults")
+	require.False(t, child.AllowlistEnabled,
+		"an unrestricted parent must stay unrestricted for the child")
 	require.NoError(t, child.AllowCapabilities([]runtimepolicy.Capability{runtimepolicy.CapExecShell}))
 }
 

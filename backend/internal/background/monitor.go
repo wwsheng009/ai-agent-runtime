@@ -166,9 +166,9 @@ func (m *Manager) ScheduleMonitor(jobID string, opts MonitorOptions) (MonitorInf
 	return info, nil
 }
 
-// takeMonitor removes one entry so a monitor fires at most once and its sibling
-// timer can be stopped.
-func (m *Manager) takeMonitor(jobID, monitorID string) (*monitorEntry, bool) {
+// takeMonitor consumes one deadline. A check is a one-shot notification, not
+// permission to disarm a later max-duration watchdog.
+func (m *Manager) takeMonitor(jobID, monitorID string, check bool) (*monitorEntry, bool) {
 	registry := m.monitors()
 	if registry == nil {
 		return nil, false
@@ -179,6 +179,16 @@ func (m *Manager) takeMonitor(jobID, monitorID string) (*monitorEntry, bool) {
 	for index, entry := range entries {
 		if entry == nil || entry.info.MonitorID != monitorID {
 			continue
+		}
+		if check {
+			if entry.check == nil || (entry.kill != nil && !entry.info.CheckAt.Before(entry.info.MaxDurationAt)) {
+				return nil, false
+			}
+			entry.check.Stop()
+			entry.check = nil
+			if entry.kill != nil {
+				return entry, true
+			}
 		}
 		remaining := append(entries[:index:index], entries[index+1:]...)
 		if len(remaining) == 0 {
@@ -201,11 +211,10 @@ func stopMonitorTimer(timer *time.Timer) {
 // a terminal state in the meantime is dropped on purpose: the terminal
 // transition already produced the wake that carries the same evidence.
 func (m *Manager) fireMonitor(jobID, monitorID string) {
-	entry, ok := m.takeMonitor(jobID, monitorID)
+	entry, ok := m.takeMonitor(jobID, monitorID, true)
 	if !ok {
 		return
 	}
-	stopMonitorTimer(entry.kill)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	job, err := m.GetJob(ctx, jobID)
@@ -227,11 +236,12 @@ func (m *Manager) fireMonitor(jobID, monitorID string) {
 
 // fireMonitorMaxDuration terminates a job that outlived its monitor deadline.
 func (m *Manager) fireMonitorMaxDuration(jobID, monitorID string) {
-	entry, ok := m.takeMonitor(jobID, monitorID)
+	entry, ok := m.takeMonitor(jobID, monitorID, false)
 	if !ok {
 		return
 	}
 	stopMonitorTimer(entry.check)
+	stopMonitorTimer(entry.kill)
 	_, _ = m.cancelJobWithSource(context.Background(), jobID, CancelSourceMonitorMaxDuration)
 }
 

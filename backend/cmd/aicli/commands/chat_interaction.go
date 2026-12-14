@@ -270,14 +270,8 @@ type chatInteractionCoordinator struct {
 	dynamicStatusStarted          time.Time
 	dynamicStatusCompletedElapsed time.Duration
 	dynamicStatusCompleted        bool
+	dynamicStatusCompletedAt      time.Time
 	dynamicStatusTimerSeq         uint64
-	// parkedSubagentWatch* belongs to the §6.12 parked surface: a low-frequency
-	// read-only sampler projects subagent counts/latest event into the dynamic
-	// status detail. The cancel handle is non-nil only while parked.
-	parkedSubagentWatchSeq     uint64
-	parkedSubagentWatchCancel  context.CancelFunc
-	parkedSubagentWatchDone    chan struct{}
-	parkedSubagentWatchSession *ChatSession
 	// diagnosticNotice 是后台子系统（mesh peer 断连等）warning 在动态栏上的
 	// 单行展示文本：整行临时覆盖活动行、到期自动清除，绝不写入 transcript
 	// 历史。历史信息流只承载会话语义，后台告警噪声不得淹没正文。
@@ -1191,12 +1185,8 @@ func (c *chatInteractionCoordinator) updateSurfaceStatusLocked(s chatSurfaceStat
 	if c == nil || c.shutdown {
 		return
 	}
-	// §6.12 动态采样器只写 detail，不改变 surface kind。常见的
-	// updateSurfaceStatusLocked(c.currentSurfaceStateLocked()) 会构造一个无
-	// detail 的 Parked 状态；若直接覆盖，下一次事件到达时刚采到的子代理进度
-	// 就会被抹掉。同状态继承 detail，采样器重新启动后的首帧再刷新它。
-	if s.kind == chatSurfaceStatusParked && strings.TrimSpace(s.detail) == "" &&
-		c.surfaceStatus.kind == chatSurfaceStatusParked {
+	if s.kind == chatSurfaceStatusAttention && strings.TrimSpace(s.detail) == "" &&
+		c.surfaceStatus.kind == chatSurfaceStatusAttention {
 		s.detail = c.surfaceStatus.detail
 	}
 	c.surfaceStatus = s
@@ -1208,7 +1198,6 @@ func (c *chatInteractionCoordinator) updateSurfaceStatusLocked(s chatSurfaceStat
 	c.repaintStatusModelsLocked()
 	c.publishGatewaySurfaceStatusLocked(s, now)
 	c.enqueueWebDynamicStatusLocked(s, now)
-	c.syncParkedSubagentWatchLocked(s)
 }
 
 // repaintStatusModelsLocked 用缓存的 surfaceStatus 重建两条状态行模型并重绘。
@@ -1221,12 +1210,13 @@ func (c *chatInteractionCoordinator) repaintStatusModelsLocked() {
 	now := time.Now()
 	width := ui.GetTerminalWidth()
 	persistentModel := buildChatPersistentStatusModelForWidth(c.session, width)
-	dynamicModel := c.appendStatusHintsLocked(buildChatDynamicStatusModelForWidthInputModeCompletionAndEsc(
+	dynamicModel := c.appendStatusHintsLocked(buildChatDynamicStatusModelForWidthInputModeCompletionAndEscAt(
 		c.surfaceStatus,
 		width,
 		c.inputMode,
 		c.dynamicStatusElapsedLocked(now),
 		c.dynamicStatusCompleted,
+		c.dynamicStatusCompletedAt,
 		chatEscapeInterruptAvailable(c.session),
 	))
 	c.persistentStatusModel = cloneChatStatusLineModel(persistentModel)
@@ -1401,11 +1391,9 @@ func (c *chatInteractionCoordinator) webDynamicStatusPayloadLocked(s chatSurface
 	}
 	// 与 TUI 同一规则：完成摘要只属于非运行状态，运行中的内部轮次不能被
 	// 上一轮冻结的 "Worked for …" 覆盖（web 状态行与 TUI 保持一致）。
-	// Parked 与 TUI 同口径：turn 尚未结束，上一段 run 的 "Worked for …"
-	// 不得覆盖"等待子代理"及其子代理进度。
-	if c.dynamicStatusCompleted && !s.isRunning() && s.kind != chatSurfaceStatusParked {
+	if c.dynamicStatusCompleted && !s.isRunning() && s.kind != chatSurfaceStatusAttention {
 		payload["active"] = true
-		payload["text"] = "Worked for " + formatChatDynamicStatusElapsed(c.dynamicStatusElapsedLocked(now))
+		payload["text"] = formatChatDynamicStatusCompletion(c.dynamicStatusElapsedLocked(now), c.dynamicStatusCompletedAt)
 		payload["role"] = string(style.RoleSuccess)
 	} else if action, role, interruptible := chatDynamicStatusAction(s, c.inputMode); action != "" {
 		payload["active"] = true
@@ -1511,15 +1499,8 @@ func (c *chatInteractionCoordinator) publishGatewaySurfaceStatusLocked(s chatSur
 	if state == "" {
 		return
 	}
-	// §6.12 托管挂起的注意力轴（docs/gateway/08-notifications.md §3）：挂起 →
-	// attention=waiting（控制台徽标/收件箱），恢复 → 清除（只清 waiting 自己，
-	// 审批/提问徽标不受影响）。与活动状态同源触发，保证"等待子代理"在网关可见。
-	attentionChanged := false
-	if s.kind == chatSurfaceStatusParked {
-		attentionChanged = setGatewayAttention(sessionID, gatewayAttentionWaiting)
-	} else {
-		attentionChanged = clearGatewayWaitingAttention(sessionID)
-	}
+	// 只清 waiting 自己，审批/提问徽标不受影响。
+	attentionChanged := clearGatewayWaitingAttention(sessionID)
 	if gatewayAttentionStore.SetSurface(sessionID, state, text, c.dynamicStatusStarted, now) || attentionChanged {
 		c.enqueueGatewayStatusSyncLocked()
 	}
@@ -1767,6 +1748,7 @@ func (c *chatInteractionCoordinator) updateDynamicStatusClockLocked(s chatSurfac
 		// Starting a new turn replaces the previous frozen completion summary.
 		c.dynamicStatusCompletedElapsed = 0
 		c.dynamicStatusCompleted = false
+		c.dynamicStatusCompletedAt = time.Time{}
 	}
 }
 
@@ -1823,12 +1805,13 @@ func (c *chatInteractionCoordinator) refreshDynamicStatusTick(sequence uint64) {
 	// SetRetrying/SetNotice 写入的状态不反映在 agentStage/activity flags 上，
 	// 重新派生会让 retry 状态行在每秒钟的 tick 中闪回 idle/丢失计时。
 	width := ui.GetTerminalWidth()
-	model := buildChatDynamicStatusModelForWidthInputModeCompletionAndEsc(
+	model := buildChatDynamicStatusModelForWidthInputModeCompletionAndEscAt(
 		c.surfaceStatus,
 		width,
 		c.inputMode,
 		c.dynamicStatusElapsedLocked(now),
 		c.dynamicStatusCompleted,
+		c.dynamicStatusCompletedAt,
 		chatEscapeInterruptAvailable(c.session),
 	)
 	model = c.appendStatusHintsLocked(model)
@@ -1949,7 +1932,9 @@ func chatSurfaceTitleState(s chatSurfaceStatus) string {
 		return "stopping"
 	case chatSurfaceStatusWaiting, chatSurfaceStatusApproval, chatSurfaceStatusAnswer:
 		return "waiting"
-	case chatSurfaceStatusParked:
+	case chatSurfaceStatusAttention:
+		// The title vocabulary has no separate attention state. Keep the
+		// operator-facing title in waiting rather than falling through to ready.
 		return "waiting"
 	case chatSurfaceStatusRetrying:
 		return "retrying"
@@ -2922,8 +2907,10 @@ func (c *chatInteractionCoordinator) FinishInternalRun(seq uint64, elapsed time.
 	c.agentStageDetail = ""
 	c.dynamicStatusCompleted = finalized && stage == chatAgentStageIdle
 	c.dynamicStatusCompletedElapsed = 0
+	c.dynamicStatusCompletedAt = time.Time{}
 	if c.dynamicStatusCompleted {
 		c.dynamicStatusCompletedElapsed = elapsed
+		c.dynamicStatusCompletedAt = time.Now()
 	}
 	session := c.session
 	invalidateChatStatusGitBranchCache(session)
@@ -2973,9 +2960,11 @@ func (c *chatInteractionCoordinator) finishWaiting(completed bool) {
 		elapsed := c.dynamicStatusElapsedLocked(now)
 		c.dynamicStatusCompletedElapsed = elapsed
 		c.dynamicStatusCompleted = true
+		c.dynamicStatusCompletedAt = now
 	} else {
 		c.dynamicStatusCompletedElapsed = 0
 		c.dynamicStatusCompleted = false
+		c.dynamicStatusCompletedAt = time.Time{}
 	}
 	c.waitingActive = false
 	// Codex refreshes git-branch after turn complete so title/status pick up
@@ -2983,14 +2972,6 @@ func (c *chatInteractionCoordinator) finishWaiting(completed bool) {
 	// status rebuild so both surfaces see a fresh probe.
 	invalidateChatStatusGitBranchCache(session)
 	surface := c.currentSurfaceStateLocked()
-	if completed && !surface.isRunning() && surface.kind != chatSurfaceStatusParked &&
-		chatSessionHasParkedTurnRecord(session) {
-		// §6.12 durable 兜底：run 收尾的 parked 标记由 actor 尾部写入，可能晚于
-		// 本次完成重绘（executor 返回即释放 turn gate，deferred CompleteWaiting
-		// 可能先跑）。只信内存 summary 会把仍在挂起的 turn 画成 "Worked for …"
-		// 并停在那里；账本是唯一事实源：仍有挂起记录时保持 Parked。
-		surface = chatSurfaceStatus{kind: chatSurfaceStatusParked}
-	}
 	c.updateSurfaceStatusLocked(surface)
 	c.mu.Unlock()
 	persistChatGoalElapsed(session, goalElapsed)
@@ -3116,7 +3097,7 @@ const (
 	chatSurfaceStatusApproval                                // 等待审批（agent stage）
 	chatSurfaceStatusAnswer                                  // 等待回答（agent stage）
 	chatSurfaceStatusNotice                                  // 透传 UI 文案（detail=全文），非状态机语义
-	chatSurfaceStatusParked                                  // 托管挂起（§6.12：actor Busy 但没有自己的 run）
+	chatSurfaceStatusAttention                               // 需要人工决定的完整性问题，不是活动 run
 )
 
 // chatSurfaceStatus 是 surface 状态的结构化描述。kind 决定语义（是否 running、
@@ -3173,8 +3154,8 @@ func (s chatSurfaceStatus) String() string {
 			return detail
 		}
 		return "Ready"
-	case chatSurfaceStatusParked:
-		return "Waiting for subagents"
+	case chatSurfaceStatusAttention:
+		return "Needs attention"
 	default:
 		return "Ready"
 	}
@@ -3210,12 +3191,6 @@ func (c *chatInteractionCoordinator) currentSurfaceStateLocked() chatSurfaceStat
 	// toggle the legacy activity flags above. Never project that real actor run
 	// as Ready merely because the foreground coordinator is locally idle.
 	if !interactiveSessionActorReady(c.session) {
-		if interactiveSessionActorAwaitingObligations(c.session) {
-			// §6.12 托管挂起：actor 没有自己的 run，只有 durable 义务在跑。
-			// 它与"模型正在思考"必须区分：后者有活时钟，前者没有（见
-			// chatDynamicStatusAction 的 Parked 分支）。
-			return chatSurfaceStatus{kind: chatSurfaceStatusParked}
-		}
 		return chatSurfaceStatus{kind: chatSurfaceStatusWaiting}
 	}
 	return chatSurfaceStatus{kind: chatSurfaceStatusIdle}
@@ -3280,19 +3255,22 @@ func buildChatDynamicStatusModelForWidthAndInputMode(s chatSurfaceStatus, width 
 // buildChatDynamicStatusModelForWidthInputModeCompletionAndEsc so the suffix
 // reflects whether an ESC consumer is actually armed.
 func buildChatDynamicStatusModelForWidthInputModeAndCompletion(s chatSurfaceStatus, width int, inputMode chatInputMode, elapsed time.Duration, completed bool) *style.StatusLineModel {
-	return buildChatDynamicStatusModelForWidthInputModeCompletionAndEsc(s, width, inputMode, elapsed, completed, true)
+	return buildChatDynamicStatusModelForWidthInputModeCompletionAndEscAt(s, width, inputMode, elapsed, completed, time.Time{}, true)
 }
 
 func buildChatDynamicStatusModelForWidthInputModeCompletionAndEsc(s chatSurfaceStatus, width int, inputMode chatInputMode, elapsed time.Duration, completed bool, escAvailable bool) *style.StatusLineModel {
+	return buildChatDynamicStatusModelForWidthInputModeCompletionAndEscAt(s, width, inputMode, elapsed, completed, time.Time{}, escAvailable)
+}
+
+func buildChatDynamicStatusModelForWidthInputModeCompletionAndEscAt(s chatSurfaceStatus, width int, inputMode chatInputMode, elapsed time.Duration, completed bool, completedAt time.Time, escAvailable bool) *style.StatusLineModel {
 	s, width = normalizeChatSurfaceStatusInput(s, width)
 	// 完成摘要只属于已结束（非运行）的状态：supervision auto-wake 可以在前台
 	// turn 的 deferred CompleteWaiting 之前接管状态行，此时 surface state 已经
 	// 是运行态，绝不能让上一轮的 "Worked for …" 覆盖正在进行的 run（事故：
 	// 状态栏显示 "Worked for 28m 41s" 后 transcript 仍在继续输出）。
-	// 托管挂起例外：turn 没有结束（§6.12），"Worked for …" 会让用户以为它已经
-	// 收尾；Parked 行必须保持自己的文案。
-	if completed && !s.isRunning() && s.kind != chatSurfaceStatusParked {
-		text := "Worked for " + formatChatDynamicStatusElapsed(elapsed)
+	// 需要人工关注时不覆盖成 "Worked for …"。
+	if completed && !s.isRunning() && s.kind != chatSurfaceStatusAttention {
+		text := formatChatDynamicStatusCompletion(elapsed, completedAt)
 		if ui.DisplayWidth(text) > width {
 			text = compactStatusValue(text, width)
 		}
@@ -3333,6 +3311,14 @@ func buildChatDynamicStatusModelForWidthInputModeCompletionAndEsc(s chatSurfaceS
 	return model
 }
 
+func formatChatDynamicStatusCompletion(elapsed time.Duration, completedAt time.Time) string {
+	text := "Worked for " + formatChatDynamicStatusElapsed(elapsed)
+	if !completedAt.IsZero() {
+		text += " • " + completedAt.Local().Format("15:04")
+	}
+	return text
+}
+
 func chatDynamicStatusAction(s chatSurfaceStatus, inputMode chatInputMode) (string, style.Role, bool) {
 	switch normalizeChatInputMode(inputMode) {
 	case chatInputModeApproval:
@@ -3368,14 +3354,12 @@ func chatDynamicStatusAction(s chatSurfaceStatus, inputMode chatInputMode) (stri
 	case chatSurfaceStatusCompacting:
 		// /compact 是同步命令，不支持 Esc 中断；只显示运行态与秒表。
 		return "Compacting context…", style.RoleProgress, false
-	case chatSurfaceStatusParked:
-		// 托管挂起（§6.12）：actor 仍 Busy（不接受新 turn），但本会话没有自己的
-		// run —— 只有 durable 义务在跑。绝不能复用 "Analyzing" + 秒表后缀：
-		// 没有活 run 时钟时完成冻结值会渲染成一个永不推进的假倒计时。
-		if detail := compactStatusValue(oneLineStatusDetail(s.detail), chatParkedSubagentEventMaxWidth*2); detail != "" {
-			return "Waiting for subagents · " + detail, style.RoleInfo, false
+	case chatSurfaceStatusAttention:
+		// 完整性/结算问题需要人工决定；不得复用活动 run 或 "Worked for" 文案。
+		if detail := compactStatusValue(oneLineStatusDetail(s.detail), chatAgentStageDetailMaxWidth); detail != "" {
+			return "Needs attention · " + detail, style.RoleError, false
 		}
-		return "Waiting for subagents", style.RoleInfo, false
+		return "Needs attention", style.RoleError, false
 	case chatSurfaceStatusStreaming:
 		return "Generating response", style.RoleProgress, true
 	case chatSurfaceStatusApproval:
@@ -4358,8 +4342,8 @@ func compactChatSurfaceState(s chatSurfaceStatus) string {
 		return "停止中"
 	case chatSurfaceStatusRetrying:
 		return "重试中"
-	case chatSurfaceStatusParked:
-		return "等待子代理"
+	case chatSurfaceStatusAttention:
+		return "需要关注"
 	default:
 		return compactStatusValue(s.detail, 10)
 	}
@@ -6194,6 +6178,7 @@ func (c *chatInteractionCoordinator) ResetRunStateKind(kind chatRunKind) uint64 
 		c.internalRunSeq++
 		c.dynamicStatusCompletedElapsed = 0
 		c.dynamicStatusCompleted = false
+		c.dynamicStatusCompletedAt = time.Time{}
 	}
 	c.resetBlockBoundaryLocked()
 	c.agentStage = chatAgentStageIdle
@@ -6253,7 +6238,6 @@ func (c *chatInteractionCoordinator) Shutdown() {
 	c.stopActiveStreamFrameLocked()
 	c.stopActiveStableCommitLocked()
 	c.stopDynamicStatusTickLocked()
-	c.stopParkedSubagentWatchLocked()
 	c.mu.Unlock()
 	// 停止锁外 web 动态状态发布通道（懒创建，可能从未启动/已由 shutdown
 	// 标志保证只关闭一次）。队列中未发布帧在收尾阶段丢弃。
@@ -6277,6 +6261,7 @@ func (c *chatInteractionCoordinator) Shutdown() {
 	c.dynamicStatusStarted = time.Time{}
 	c.dynamicStatusCompletedElapsed = 0
 	c.dynamicStatusCompleted = false
+	c.dynamicStatusCompletedAt = time.Time{}
 	if c.activeStream != nil {
 		c.activeStream.Cancel()
 	}

@@ -609,17 +609,19 @@ func validateExtendPayload(req ActionRequest) error {
 	return nil
 }
 
+type deadlineTarget string
+
 // extendWhichExecution / extendWhichProgress / extendWhichBoth are the
 // extend_which values (doc 6.5). An empty value means "execution", which keeps
 // the common case (move the run's own deadline) short for the caller.
 const (
-	extendWhichExecution = "execution"
-	extendWhichProgress  = "progress"
-	extendWhichBoth      = "both"
+	extendWhichExecution deadlineTarget = "execution"
+	extendWhichProgress  deadlineTarget = "progress"
+	extendWhichBoth      deadlineTarget = "both"
 )
 
-func normalizeExtendWhich(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+func normalizeExtendWhich(raw string) (deadlineTarget, error) {
+	switch deadlineTarget(strings.ToLower(strings.TrimSpace(raw))) {
 	case "", extendWhichExecution:
 		return extendWhichExecution, nil
 	case extendWhichProgress:
@@ -799,7 +801,7 @@ func (s *ActionService) executeExtendDeadline(ctx context.Context, record Action
 		return ActionResult{}, fmt.Errorf("%w: run %s changed while extending", ErrActionConflict, run.RunID)
 	}
 
-	result := "extended " + which + " deadline by " + applied.String() +
+	result := "extended " + string(which) + " deadline by " + applied.String() +
 		" (已延长 ×" + formatInt(int64(updated.ExtensionCount)) + ", +" + updated.ExtendedTotal.String() + ")"
 	if err := s.projectExtension(ctx, updated, applied, result, record); err != nil {
 		return ActionResult{}, err

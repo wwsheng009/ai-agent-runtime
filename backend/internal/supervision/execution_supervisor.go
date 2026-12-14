@@ -261,9 +261,14 @@ type ExecutionSupervisor struct {
 	Store           ExecutionRunStore
 	StoreFull       Store // lifecycle projection store (same SQLite store)
 	DeliverCritical LifecycleCriticalDelivery
-	Config          ExecutionSupervisorConfig
-	Interrupter     RunInterrupter
-	Dispatcher      CompletionDispatcher
+	// DisableLifecycleNotifications keeps the execution ledger and metrics but
+	// stops projecting run/stall/deadline rows into the legacy lifecycle inbox.
+	// Mailbox v2 hosts set this; the run facts remain readable for quota and
+	// recovery decisions.
+	DisableLifecycleNotifications bool
+	Config                        ExecutionSupervisorConfig
+	Interrupter                   RunInterrupter
+	Dispatcher                    CompletionDispatcher
 	// ParentRunnable reports whether the parent that owns a run can be woken
 	// right now (I8, design doc EC-A3). The decision window does not burn down
 	// while it returns false, bounded by the wall-clock cap
@@ -272,7 +277,7 @@ type ExecutionSupervisor struct {
 	// same closure; execution runs carry no team id, so the team argument is
 	// empty. Nil means "always runnable", which degrades to plain wall-clock
 	// measurement.
-	ParentRunnable ParentRunnable
+	ParentRunnable func(ctx context.Context, rootScopeID, parentSessionID, parentTeamID string) bool
 	// WakeReady, when set, is invoked after a scan projection scheduled a
 	// durable lifecycle wake for a parent, so the host can attempt an
 	// immediate drain (MaybeWakeParent) instead of waiting for a state
@@ -1232,6 +1237,9 @@ const (
 type RestartReconcilePolicy struct {
 	// Now is the decision clock. Zero uses the supervisor clock.
 	Now time.Time
+	// RootSessionID scopes the pass to one parent session tree. Empty keeps the
+	// legacy global scan for host-neutral tests/operator tooling.
+	RootSessionID string
 	// StaleAfter is the liveness grace. Zero uses DefaultRestartReconcileGrace.
 	StaleAfter time.Duration
 	// Limit bounds the pass. Zero uses DefaultRestartReconcileLimit.
@@ -1287,6 +1295,23 @@ func (s *ExecutionSupervisor) ReconcileRestart(ctx context.Context, policy Resta
 	if err != nil {
 		return report, err
 	}
+	rootSessionID := strings.TrimSpace(policy.RootSessionID)
+	if rootSessionID != "" {
+		scoped := runs[:0]
+		for _, run := range runs {
+			runRoot := strings.TrimSpace(run.RootSessionID)
+			if runRoot == "" {
+				runRoot = strings.TrimSpace(run.ParentSessionID)
+			}
+			if runRoot == "" {
+				runRoot = strings.TrimSpace(run.SessionID)
+			}
+			if strings.EqualFold(runRoot, rootSessionID) {
+				scoped = append(scoped, run)
+			}
+		}
+		runs = scoped
+	}
 	enforce := s.enforce()
 	for i := range runs {
 		run := runs[i]
@@ -1329,7 +1354,10 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 	if s == nil || s.StoreFull == nil || run == nil {
 		return
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	if s.DisableLifecycleNotifications {
+		return
+	}
+	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1343,7 +1371,6 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 		FinalizationPolicy:    "required",
 	}, s.DeliverCritical)
 	if err == nil {
-		s.notifyWakeScheduled(ctx, notification)
 	}
 }
 
@@ -1461,27 +1488,14 @@ func (s *ExecutionSupervisor) forceTerminalRun(ctx context.Context, run *Executi
 	return true
 }
 
-// notifyWakeScheduled mirrors the scheduling condition inside ProjectLifecycle
-// (critical + action-required) and hands the parent identity to the host's
-// WakeReady hook, so a scan-produced wake gets an immediate drain attempt.
-func (s *ExecutionSupervisor) notifyWakeScheduled(ctx context.Context, notification Notification) {
-	if s == nil || s.WakeReady == nil {
-		return
-	}
-	if !LifecycleWakeScheduled(notification) || notificationDelivered(notification) {
-		return
-	}
-	s.WakeReady(ctx,
-		strings.TrimSpace(notification.RootScopeID),
-		strings.TrimSpace(notification.TargetParentSessionID),
-		strings.TrimSpace(notification.TargetParentTeamID))
-}
-
 // projectDecision writes the lifecycle inbox notification for a non-healthy
 // decision (doc 5.5: every non-healthy verdict must be idempotently
 // projected).
 func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *ExecutionRun, decision *RunDecision) {
 	if s == nil || s.StoreFull == nil || run == nil || decision == nil {
+		return
+	}
+	if s.DisableLifecycleNotifications {
 		return
 	}
 	severity := SeverityCritical
@@ -1508,7 +1522,7 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		state = SupervisionOrphaned
 		finalizationPolicy = "required"
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1522,7 +1536,6 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		FinalizationPolicy:    finalizationPolicy,
 	}, s.DeliverCritical)
 	if err == nil {
-		s.notifyWakeScheduled(ctx, notification)
 	}
 	// §2.5 账本收敛: a newer live condition supersedes the run's older ones
 	// (stalled → timed_out), so the parent inbox keeps exactly one current
@@ -1536,6 +1549,10 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 // projectTerminal projects a terminal transition to the lifecycle inbox.
 func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *ExecutionRun, status, errorCode string) {
 	if s == nil || s.StoreFull == nil || run == nil {
+		return
+	}
+	if s.DisableLifecycleNotifications {
+		s.convergeRunAlerts(ctx, run, status)
 		return
 	}
 	severity := SeverityInfo
@@ -1557,7 +1574,7 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 	if errorCode != "" {
 		reason = "child run completed with error: " + errorCode
 	}
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1570,7 +1587,6 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 		FinalizationPolicy:    "required",
 	}, s.DeliverCritical)
 	if err == nil {
-		s.notifyWakeScheduled(ctx, notification)
 	}
 	// Plan §4.3: the run reached a terminal state, so the alerts it projected
 	// while live (progress_stalled and friends) are stale by definition. Without
@@ -1899,10 +1915,13 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 	if s == nil || s.StoreFull == nil || run == nil {
 		return
 	}
+	if s.DisableLifecycleNotifications {
+		return
+	}
 	reason := "deadline auto-extended (healthy: last progress " +
 		progressAge.Round(time.Second).String() + " ago; 已延长 ×" + strconv.Itoa(run.ExtensionCount) +
 		", +" + run.ExtendedTotal.String() + "): " + source
-	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1915,7 +1934,6 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 		RecommendedAction:     string(ActionInspect),
 	}, s.DeliverCritical)
 	if err == nil {
-		s.notifyWakeScheduled(ctx, notification)
 	}
 }
 

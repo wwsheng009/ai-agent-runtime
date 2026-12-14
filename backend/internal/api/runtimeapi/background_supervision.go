@@ -5,36 +5,45 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
-// backgroundJobTerminalProjectionTimeout bounds the best-effort supervision
-// projection so a slow store can never delay job terminal bookkeeping.
+// backgroundJobTerminalProjectionTimeout bounds the best-effort mailbox write
+// so a slow store can never delay job terminal bookkeeping.
 const backgroundJobTerminalProjectionTimeout = 5 * time.Second
+const backgroundJobReportReplayWindow = 48 * time.Hour
 
-// isTerminalBackgroundJobEventType is the API host's whitelist check. The
-// disposition itself lives in the supervision package so every host produces
-// the same inbox item and wake identity.
+// isTerminalBackgroundJobEventType reports whether an event type is a terminal
+// job transition. The disposition is still derived from the persisted job row.
 func isTerminalBackgroundJobEventType(eventType string) bool {
-	return supervision.IsTerminalBackgroundJobStatus(eventType)
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "completed", "failed", "timed_out", "cancelled", "canceled", "interrupted", "expired", "orphaned", "abandoned":
+		return true
+	default:
+		return false
+	}
 }
 
-// projectBackgroundJobTerminal is the API host adapter: it resolves the owning
-// session's root scope, enriches the projection with the job's command and
-// event payload, then delegates to the host-neutral supervision projection.
-// It is best-effort and asynchronous: failures never change the job outcome.
+// projectBackgroundJobTerminal is the API host adapter: required background
+// jobs deliver one immutable mailbox report. Detached jobs and monitor ticks
+// are deliberately outside the parent turn, so they produce no durable
+// notification or wake.
 func (h *Handler) projectBackgroundJobTerminal(parent context.Context, event background.JobEvent, sessionID string) {
 	jobID := strings.TrimSpace(event.JobID)
 	sessionID = strings.TrimSpace(sessionID)
-	if h == nil || jobID == "" || sessionID == "" {
+	if h == nil || jobID == "" || sessionID == "" || !isTerminalBackgroundJobEventType(event.Type) {
 		return
 	}
-	store := h.getSupervisionStore()
-	if store == nil {
+	mailbox := h.AgentMailboxStore()
+	if mailbox == nil {
 		return
 	}
-	if !supervision.IsTerminalBackgroundJobStatus(event.Type) {
+	h.backgroundMu.Lock()
+	manager := h.backgroundManager
+	h.backgroundMu.Unlock()
+	if manager == nil {
 		return
 	}
 
@@ -45,143 +54,74 @@ func (h *Handler) projectBackgroundJobTerminal(parent context.Context, event bac
 	ctx, cancel := context.WithTimeout(ctx, backgroundJobTerminalProjectionTimeout)
 	defer cancel()
 
-	command, observed := h.backgroundJobDigestInfo(ctx, jobID)
-	origin := h.backgroundJobOrigin(ctx, jobID)
-	rootScopeID := h.backgroundJobRootScope(ctx, sessionID)
-	_, err := supervision.ProjectBackgroundJobTerminalWithDelivery(ctx, store,
-		supervision.BackgroundJobTerminalInputFromEvent(
-			event, sessionID, rootScopeID, command, observed, origin), h.deliverCriticalLifecycle)
-	if err != nil || observed {
+	job, err := manager.GetJob(ctx, jobID)
+	if err != nil || job == nil {
 		return
 	}
-	// The background manager invokes this adapter outside an actor/EventBus
-	// terminal stack, so it may wait for this one bounded dispatcher attempt.
-	// It still routes through the same dispatcher; it never calls the actor
-	// admission path directly. EventBus/child-terminal callbacks use the
-	// non-blocking requestSupervisedWakeDrain variant.
-	_ = h.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, sessionID)
+	origin := background.JobOriginFromMetadata(job.Metadata)
+	if !apiBackgroundJobRequiresParentTurn(origin) {
+		return
+	}
+	output, _ := manager.ReadOutputTail(ctx, jobID, 16*1024)
+	message, terminal, err := agentmailboxadapter.BackgroundJobReport(*job, output)
+	if err != nil || !terminal {
+		return
+	}
+	_ = agentmailbox.EnqueueOrAppend(ctx, mailbox, message)
 }
 
-// projectBackgroundJobMonitor is the API host adapter for a scheduled job check:
-// it enriches the projection with the job's command and delegates to the shared
-// monitor projection (durable inbox item + progress-class wake), so a waiting
-// session is nudged once instead of polling. Best-effort like the terminal path:
-// a supervision outage never changes the job outcome.
-func (h *Handler) projectBackgroundJobMonitor(parent context.Context, event background.JobEvent, sessionID string) {
-	jobID := strings.TrimSpace(event.JobID)
-	sessionID = strings.TrimSpace(sessionID)
-	if h == nil || jobID == "" || sessionID == "" {
+func apiBackgroundJobRequiresParentTurn(origin background.JobOrigin) bool {
+	return strings.EqualFold(strings.TrimSpace(origin.FinalizationPolicy), string(background.JobPolicyRequired))
+}
+
+// replayRequiredBackgroundReports closes the crash window between a required
+// job becoming terminal and its mailbox report being enqueued.
+func (h *Handler) replayRequiredBackgroundReports(ctx context.Context, manager *background.Manager) {
+	if h == nil || h.AgentMailboxStore() == nil || manager == nil {
 		return
 	}
-	if !supervision.IsBackgroundJobMonitorCheck(event.Type) {
-		return
-	}
-	store := h.getSupervisionStore()
-	if store == nil {
-		return
-	}
-	ctx := parent
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, backgroundJobTerminalProjectionTimeout)
-	defer cancel()
-
-	command, _ := h.backgroundJobDigestInfo(ctx, jobID)
-	origin := h.backgroundJobOrigin(ctx, jobID)
-	rootScopeID := h.backgroundJobRootScope(ctx, sessionID)
-	_, err := supervision.ProjectBackgroundJobMonitorWithDelivery(ctx, store,
-		supervision.BackgroundJobMonitorInputFromEvent(event, sessionID, rootScopeID, command, origin), h.deliverCriticalLifecycle)
-	if err != nil {
-		return
+	cutoff := time.Now().Add(-backgroundJobReportReplayWindow)
+	for offset := 0; offset < 10000; offset += 1000 {
+		jobs, err := manager.ListJobs(ctx, background.JobFilter{Limit: 1000, Offset: offset})
+		if err != nil || len(jobs) == 0 {
+			return
+		}
+		for _, job := range jobs {
+			origin := background.JobOriginFromMetadata(job.Metadata)
+			if !apiBackgroundJobRequiresParentTurn(origin) {
+				continue
+			}
+			if job.FinishedAt == nil || job.FinishedAt.Before(cutoff) {
+				continue
+			}
+			output, _ := manager.ReadOutputTail(ctx, job.ID, 16*1024)
+			message, terminal, err := agentmailboxadapter.BackgroundJobReport(job, output)
+			if err != nil || !terminal {
+				continue
+			}
+			_ = agentmailbox.EnqueueOrAppend(ctx, h.AgentMailboxStore(), message)
+		}
+		if len(jobs) < 1000 {
+			return
+		}
 	}
-	h.requestSupervisedWakeDrain(rootScopeID, sessionID)
 }
 
-// releaseSessionSupervisionObligations 在会话关闭/删除时收口监督面：作废本会话的
-// 待投递 wake 义务（投递目标已不存在；证据仍在 notification / job store，由恢复后
-// 首个 turn 的 preflight digest 呈现），并解除该会话的巡检计时器。不清理的话，
-// 会话恢复后 turn 结束会补投一轮已经过时的 digest，而巡检到点只会给不存在的会话
-// 记一条记录。
-//
-// best-effort：监督面未接线、store 未注入或清理失败都不改变会话的关闭/删除结果。
+// releaseSessionSupervisionObligations releases in-memory monitor timers for a
+// closing/deleted session. It does not write supervision state; the mailbox is
+// the only parent-facing result channel.
 func (h *Handler) releaseSessionSupervisionObligations(parent context.Context, sessionID string) {
 	sessionID = strings.TrimSpace(sessionID)
 	if h == nil || sessionID == "" {
 		return
 	}
-	// 巡检计时器是纯进程内资源：监督面没落库也要解除。
 	h.backgroundMu.Lock()
 	manager := h.backgroundManager
 	h.backgroundMu.Unlock()
 	if manager != nil {
 		manager.CancelSessionMonitors(sessionID)
 	}
-	store := h.getSupervisionStore()
-	if store == nil {
-		return
-	}
-	ctx := parent
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(ctx, backgroundJobTerminalProjectionTimeout)
-	defer cancel()
-}
-
-// backgroundJobRootScope resolves the budget/inbox root for the owning
-// session. A session lookup failure degrades to the session id itself, which
-// keeps the projection usable in hosts without a session manager.
-func (h *Handler) backgroundJobRootScope(ctx context.Context, sessionID string) string {
-	if h != nil && h.sessionManager != nil {
-		if session, err := h.sessionManager.Get(ctx, sessionID); err == nil && session != nil {
-			if root := strings.TrimSpace(apiAgentRootSessionID(session, sessionID)); root != "" {
-				return root
-			}
-		}
-	}
-	return sessionID
-}
-
-// backgroundJobDigestInfo reads the job's command for the digest reason plus
-// whether the terminal state was already observed by an in-flight task_output
-// wait (in which case the projection records the inbox item without scheduling
-// a redundant wake). The manager is cached on the handler and may not exist yet
-// (or at all) in tests and embedded hosts; a missing manager yields no digest
-// info at all.
-func (h *Handler) backgroundJobDigestInfo(ctx context.Context, jobID string) (string, bool) {
-	if h == nil {
-		return "", false
-	}
-	h.backgroundMu.Lock()
-	manager := h.backgroundManager
-	h.backgroundMu.Unlock()
-	if manager == nil {
-		return "", false
-	}
-	job, err := manager.GetJob(ctx, jobID)
-	if err != nil || job == nil {
-		return "", false
-	}
-	return job.Command, background.TerminalObserved(job)
-}
-
-// backgroundJobOrigin reads the parent identity captured at job submission.
-// Missing metadata is a legacy/direct job and deliberately remains zero, which
-// forces the projection's detached notification-only fallback.
-func (h *Handler) backgroundJobOrigin(ctx context.Context, jobID string) background.JobOrigin {
-	if h == nil {
-		return background.JobOrigin{}
-	}
-	h.backgroundMu.Lock()
-	manager := h.backgroundManager
-	h.backgroundMu.Unlock()
-	if manager == nil {
-		return background.JobOrigin{}
-	}
-	job, err := manager.GetJob(ctx, jobID)
-	if err != nil || job == nil {
-		return background.JobOrigin{}
-	}
-	return background.JobOriginFromMetadata(job.Metadata)
 }

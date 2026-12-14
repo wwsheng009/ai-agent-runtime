@@ -5,8 +5,11 @@ import (
 	"os"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
+	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -412,6 +415,14 @@ func buildSkillCatalogText(session *ChatSession, catalog *aicliFunctionCatalog) 
 	if len(entries) == 0 {
 		return ""
 	}
+	entries, hidden := runtimeskill.FilterCatalogEntries(entries, skillCatalogVisibilityOptions(session))
+	if len(hidden) > 0 {
+		logpkg.Debug("skill catalog entries hidden by session visibility",
+			logpkg.Int("count", len(hidden)))
+	}
+	if len(entries) == 0 {
+		return ""
+	}
 	budget := runtimeskill.CatalogBudget{Characters: cfg.CatalogBudget()}
 	body, report := runtimeskill.RenderSkillCatalogWithOptions(entries, budget, cfg.DisciplineBlockEnabled())
 	if report.Degraded() {
@@ -421,6 +432,69 @@ func buildSkillCatalogText(session *ChatSession, catalog *aicliFunctionCatalog) 
 		return ""
 	}
 	return body
+}
+
+// skillCatalogVisibilityOptions derives the read-only catalog preflight from
+// the session's actual workspace, admissions, read-only roots and tool policy.
+// It never prompts and never records an admission; entries that would need one
+// are hidden instead of being advertised.
+func skillCatalogVisibilityOptions(session *ChatSession) runtimeskill.CatalogVisibilityOptions {
+	opts := runtimeskill.CatalogVisibilityOptions{
+		PermissionMode: "default",
+	}
+	if session == nil {
+		return opts
+	}
+	opts.AllowedRoots = chatAllowedRoots(session)
+	opts.ReadOnlyRoots = chatReadOnlyRoots(session)
+	if session.RuntimeSession != nil {
+		sessionCtx := runtimehost.ExtractSessionContext(session.RuntimeSession)
+		opts.WorkspaceRoot = strings.TrimSpace(sessionCtx.WorkspacePath)
+		if mode := strings.TrimSpace(sessionCtx.PermissionMode); mode != "" {
+			opts.PermissionMode = mode
+		}
+	}
+	if opts.WorkspaceRoot == "" {
+		if wd, err := os.Getwd(); err == nil {
+			opts.WorkspaceRoot = wd
+		}
+	}
+	policy := chatSessionToolPolicy(session)
+	if policy == nil {
+		return opts
+	}
+	opts.ToolAllowed = func(name string) bool { return policy.AllowTool(name) == nil }
+	sandboxes := policy.SandboxPolicies()
+	if len(sandboxes) > 0 {
+		opts.StaticSandboxAllows = func(path string) bool {
+			for _, sandbox := range sandboxes {
+				if err := sandbox.CheckPermission(executor.OpRead, path); err != nil {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return opts
+}
+
+// chatSessionToolPolicy prefers the live actor policy (the main agent's actual
+// effective boundary). The ChatSession field is only a fallback for callers
+// that run before an actor exists.
+func chatSessionToolPolicy(session *ChatSession) *runtimepolicy.ToolExecutionPolicy {
+	if session == nil {
+		return nil
+	}
+	if hub := chatSessionRuntimeHub(session); hub != nil {
+		if id := currentRuntimeSessionID(session); id != "" {
+			if actor, ok := hub.Get(id); ok && actor != nil {
+				if policy := actor.ToolExecutionPolicy(); policy != nil {
+					return policy
+				}
+			}
+		}
+	}
+	return session.ToolPolicy
 }
 
 // buildResidentSkillCatalogMessage 构建会话常驻技能目录的抽象指令消息

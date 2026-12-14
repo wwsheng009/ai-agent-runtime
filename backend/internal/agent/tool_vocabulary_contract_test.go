@@ -79,7 +79,7 @@ func TestValidateChildToolAllowlistRejectsBlackout(t *testing.T) {
 
 	// Explicit empty request and an inheriting (nil) request stay allowed.
 	require.NoError(t, validateChildToolAllowlist("task-2", "tools_whitelist", []string{}, blackout))
-	require.NoError(t, validateChildToolAllowlist("task-3", "role defaults", nil, blackout))
+	require.NoError(t, validateChildToolAllowlist("task-3", "parent tool surface", nil, blackout))
 
 	// A child that keeps at least one tool, or that has no allowlist at all, is fine.
 	require.NoError(t, validateChildToolAllowlist("task-4", "tools_whitelist", []string{"view"}, NewToolExecutionPolicy([]string{"view"}, false)))

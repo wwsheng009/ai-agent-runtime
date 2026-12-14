@@ -326,6 +326,7 @@ func (c *localTeamLifecycleService) terminalTeamServices() team.TerminalTeamServ
 	services := team.TerminalTeamServices{
 		Store:               c.Host.TeamStore,
 		IgnoreBusyTeammates: true,
+		OnTerminal:          c.Host.reportTerminalTeamMailbox,
 	}
 	if orchestrator := c.Host.Orchestrator; orchestrator != nil {
 		services.Planner = orchestrator.LeadPlanner

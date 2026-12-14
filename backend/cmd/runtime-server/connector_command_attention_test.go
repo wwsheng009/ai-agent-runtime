@@ -42,7 +42,6 @@ type fakeRuntimeConnectorHost struct {
 	decideOutcome   runtimeapi.ConnectorCommandOutcome
 	decideCalls     []runtimeConnectorDecideCall
 	answerCalls     []runtimeConnectorAnswerCall
-	parked          bool
 	// S1b（docs/bots/13 §8）：SubmitConnectorPrompt 请求记录与回合结果注入。
 	lastSubmitRequest runtimeapi.ConnectorTurnRequest
 	resolvedSession   string
@@ -120,8 +119,6 @@ func (h *fakeRuntimeConnectorHost) ConnectorAnswerQuestion(_ context.Context, se
 	h.answerCalls = append(h.answerCalls, runtimeConnectorAnswerCall{sessionID: sessionID, questionID: questionID, answer: answer})
 	return nil
 }
-
-func (h *fakeRuntimeConnectorHost) ConnectorSessionParked(string) bool { return h.parked }
 
 // ConnectorBacktrack / ConnectorListUserTurns：/undo 面（测试默认无轮次，
 // 需要时由用例覆盖）。
@@ -424,7 +421,6 @@ func TestSubscribeRuntimeConnectorAttentionDeliversToBoundChatOnce(t *testing.T)
 	defer cancel()
 	unsubscribe := connectors.SubscribeAttention(ctx, connectors.AttentionDeps{
 		Subscribe: handler.SubscribeConnectorAttentionEvents,
-		Parked:    handler.ConnectorSessionParked,
 		Store:     store,
 		Notify:    service.NotifyAttention,
 	})

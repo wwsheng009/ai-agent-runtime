@@ -223,13 +223,6 @@ func (h *Handler) ConnectorPendingQuestionID(ctx context.Context, sessionID stri
 	return strings.TrimSpace(state.PendingQuestion.ID), nil
 }
 
-// ConnectorSessionParked 报告会话是否持有 durable 挂起 turn（§6.12）：此时
-// agent.turn.finished 只代表当前 run 收尾，不代表托管 turn 完成（与
-// gateway_attention.go 的 completed/waiting 判定同源）。
-func (h *Handler) ConnectorSessionParked(sessionID string) bool {
-	return h.sessionHasParkedTurnRecord(sessionID)
-}
-
 // connectorRuntimeState 读取会话 durable 运行态；runtime store 未装配时回落到
 // 进程内 actor 状态（与 ResolveApproval 的会话解析口径一致）。
 func (h *Handler) connectorRuntimeState(ctx context.Context, sessionID string) (*runtimechat.RuntimeState, error) {

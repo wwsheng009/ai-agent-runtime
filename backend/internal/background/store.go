@@ -59,8 +59,7 @@ type JobPruner interface {
 }
 
 // JobPruneGuardStore is the optional guard-aware prune capability. A guard
-// returning true pins the job (for example because a parked-turn obligation
-// still references it); false allows deletion.
+// returning true pins the job; false allows deletion.
 type JobPruneGuardStore interface {
 	PruneJobsExcept(ctx context.Context, before time.Time, guard func(Job) bool) ([]Job, error)
 }

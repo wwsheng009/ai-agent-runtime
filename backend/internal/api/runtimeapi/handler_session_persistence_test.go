@@ -585,18 +585,16 @@ func closeHandlerPersistenceStoresForTest(handler *Handler) {
 		return
 	}
 
+	// Match the host shutdown order. A registry sweep still running after
+	// detach can otherwise reopen background.sqlite through the job resolver.
+	handler.CloseSessionHub()
 	handler.sessionRuntimeMu.Lock()
-	hub := handler.sessionHub
 	stateStore := handler.sessionRuntimeStore
 	eventStore := handler.sessionEventStore
-	handler.sessionHub = nil
 	handler.sessionRuntimeStore = nil
 	handler.sessionEventStore = nil
 	handler.sessionRuntimeStoreKey = ""
 	handler.sessionRuntimeMu.Unlock()
-	if hub != nil {
-		hub.StopAll()
-	}
 	_ = handler.CloseSessionLeaseStore()
 	closeRuntimeStore(stateStore, eventStore)
 

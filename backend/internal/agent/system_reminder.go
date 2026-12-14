@@ -39,6 +39,7 @@ const (
 	// 旧 reminder 仍能正常归一化、分类与剥离。
 	ReminderKindExplorationStall = "exploration_stall"
 	ReminderKindPollingBackoff   = "polling_backoff"
+	ReminderKindTurnGate         = "turn_gate"
 	ReminderKindPlanMode         = "plan_mode"
 	// ReminderKindPlanReview carries user plan-review feedback into the model's
 	// next turn. It is prompt-only: the feedback is delivered exactly once from
@@ -82,6 +83,7 @@ func NormalizeReminderKind(kind string) string {
 		ReminderKindDispositionReplay,
 		ReminderKindExplorationStall,
 		ReminderKindPollingBackoff,
+		ReminderKindTurnGate,
 		ReminderKindPlanMode,
 		ReminderKindPlanReview,
 		ReminderKindTurnBudget,

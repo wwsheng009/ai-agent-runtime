@@ -83,7 +83,7 @@ func TestFilterPolicyBlockedToolDefinitionsKeepsContractualTool(t *testing.T) {
 
 // subagent_spawn and subagent_spawn_batch must serve the same read_only contract text.
 func TestSpawnSubagentsReadOnlyDescriptionMatchesPolicyConstant(t *testing.T) {
-	definition := spawnSubagentsToolDefinition(true, "", DefaultCapabilities())
+	definition := spawnSubagentsToolDefinition("", DefaultCapabilities())
 	properties, ok := definition.Parameters["properties"].(map[string]interface{})
 	require.True(t, ok, "subagent_spawn_batch properties missing")
 	agents, ok := properties["agents"].(map[string]interface{})
@@ -98,7 +98,7 @@ func TestSpawnSubagentsReadOnlyDescriptionMatchesPolicyConstant(t *testing.T) {
 }
 
 func TestSpawnSubagentsSchemaExposesShellAndNoPerTaskTimeout(t *testing.T) {
-	definition := spawnSubagentsToolDefinition(true, "", DefaultCapabilities())
+	definition := spawnSubagentsToolDefinition("", DefaultCapabilities())
 	properties := definition.Parameters["properties"].(map[string]interface{})
 	agents := properties["agents"].(map[string]interface{})
 	items := agents["items"].(map[string]interface{})
@@ -112,7 +112,7 @@ func TestSpawnSubagentsSchemaExposesShellAndNoPerTaskTimeout(t *testing.T) {
 }
 
 func TestSpawnSubagentsSchemaOmitsModelBatchDeadline(t *testing.T) {
-	definition := spawnSubagentsToolDefinition(true, "", DefaultCapabilities())
+	definition := spawnSubagentsToolDefinition("", DefaultCapabilities())
 	properties, ok := definition.Parameters["properties"].(map[string]interface{})
 	require.True(t, ok)
 

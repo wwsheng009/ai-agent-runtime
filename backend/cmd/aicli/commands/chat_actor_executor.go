@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/cell"
@@ -30,7 +29,7 @@ const aicliActorReadyPollInterval = 20 * time.Millisecond
 // (resume after a crash/kill), e.g. Status=SessionRunning with a turn that will
 // never finish, and it never converges on its own. A busy state backed by a live
 // run is followed instead of failed, and a parked managed turn (idle +
-// SuspendedTurnID) is admitted as a new episode instead of waiting; see
+// is admitted without waiting for a parked run; see
 // waitForAICLIActorReady.
 var aicliActorReadyWaitTimeout = 30 * time.Second
 
@@ -126,11 +125,6 @@ func waitForAICLIActorReady(ctx context.Context, actor *runtimechat.SessionActor
 	for {
 		state, ok := actor.StateSummary()
 		if !ok || state.AcceptsResume() {
-			// A parked managed turn (§6.12: idle + SuspendedTurnID) has no run of
-			// its own and will never converge to "not busy" on its own, but it is
-			// admissible: a new submission becomes a new episode of the same turn
-			// (AC-P2-7a). Waiting on it would burn the stale-state budget for a
-			// state that the following SubmitPrompt/Continue accepts.
 			return nil
 		}
 		// A live run in this process owns the busy state (a resumed turn, a long
@@ -147,10 +141,10 @@ func waitForAICLIActorReady(ctx context.Context, actor *runtimechat.SessionActor
 		case <-staleTimeout.C:
 			state, _ := actor.StateSummary()
 			msg := fmt.Sprintf(
-				"actor 等待就绪超时（%v）：status=%s turn=%s suspended_turn=%s pending_tool=%v pending_approval=%v pending_question=%v active_jobs=%d；"+
+				"actor 等待就绪超时（%v）：status=%s turn=%s pending_tool=%v pending_approval=%v pending_question=%v active_jobs=%d；"+
 					"该忙碌状态没有本进程的运行在支撑，可能是上一进程遗留的 turn，可先 Ctrl+C 结束当前轮次再重新 resume，或使用 /team 清理",
 				aicliActorReadyWaitTimeout,
-				state.Status, state.CurrentTurnID, state.SuspendedTurnID,
+				state.Status, state.CurrentTurnID,
 				state.PendingToolName, state.PendingApproval, state.PendingQuestion, state.ActiveJobCount,
 			)
 			if state.PendingQuestion || state.PendingApproval {
@@ -206,24 +200,6 @@ func newAICLIActorChatExecutor() aicliChatExecutor {
 	return &aicliActorChatExecutor{}
 }
 
-// acquireActorTurnGateWithNudge hands deferred supervision work off only after
-// the executor's real gate release. Its defer runs after bridge.EndRun and
-// terminal reconciliation; session_end alone is too early for host admission.
-// Capture the identities now, since the CLI may later switch visible sessions.
-func (h *localChatRuntimeHost) acquireActorTurnGateWithNudge(ctx context.Context, rootScopeID, sessionID string) (func(), error) {
-	release, err := h.acquireActorTurnGate(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			release()
-			h.enqueueSupervisionNudge(rootScopeID, sessionID)
-		})
-	}, nil
-}
-
 func (e *aicliActorChatExecutor) RuntimeDescriptor() aicliRuntimeExecutorDescriptor {
 	return newAICLIActorRuntimeDescriptor(aicliRuntimeTransportInProcess)
 }
@@ -263,8 +239,7 @@ func (e *aicliActorChatExecutor) Execute(ctx context.Context, session *ChatSessi
 	if err != nil {
 		return "", err
 	}
-	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGateWithNudge(ctx,
-		localAgentRootSessionID(session.RuntimeSession, session.RuntimeSession.ID), session.RuntimeSession.ID)
+	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGate(ctx, session.RuntimeSession.ID)
 	if err != nil {
 		return "", err
 	}
@@ -360,6 +335,7 @@ func (e *aicliActorChatExecutor) Execute(ctx context.Context, session *ChatSessi
 		}
 		return "", humanizeActorExecutorError(session, err)
 	}
+	session.actorTurnWaitingForMailbox.Store(result != nil && result.WaitingForMailbox)
 	if bridge := session.RuntimeEventBridge; bridge != nil {
 		waitTimeout := 500 * time.Millisecond
 		if session.Interaction != nil && result != nil {
@@ -422,6 +398,7 @@ func (e *aicliActorChatExecutor) continueGoalWithPrompt(ctx context.Context, ses
 	if session == nil {
 		return "", fmt.Errorf("chat session is nil")
 	}
+	session.actorTurnWaitingForMailbox.Store(false)
 	// mesh：goal 续写同样是一个 turn（S2）。
 	// gateway：同一处边界驱动 attention（completed/error）。
 	releaseMeshTurn := beginChatMeshTurn(session)
@@ -444,8 +421,7 @@ func (e *aicliActorChatExecutor) continueGoalWithPrompt(ctx context.Context, ses
 	if err != nil {
 		return "", err
 	}
-	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGateWithNudge(ctx,
-		localAgentRootSessionID(session.RuntimeSession, session.RuntimeSession.ID), session.RuntimeSession.ID)
+	releaseTurn, err := session.LocalRuntimeHost.acquireActorTurnGate(ctx, session.RuntimeSession.ID)
 	if err != nil {
 		return "", err
 	}
@@ -481,6 +457,7 @@ func (e *aicliActorChatExecutor) continueGoalWithPrompt(ctx context.Context, ses
 		warnIfChatSessionSyncFails(session, "actor goal continuation team lifecycle sync", syncAmbientTeamLifecycleState(session))
 		return "", humanizeActorExecutorError(session, err)
 	}
+	session.actorTurnWaitingForMailbox.Store(result != nil && result.WaitingForMailbox)
 	if bridge := session.RuntimeEventBridge; bridge != nil {
 		waitTimeout := 8 * time.Second
 		if session.Interaction != nil && result != nil {

@@ -124,13 +124,11 @@ var legacyToolAliases = map[string]string{
 	"team_plan_read":               ToolTeamPlanRead,
 	// B3 subagent family.
 	"spawn_agent":            ToolSubagentSpawn,
-	"list_agents":            ToolSubagentList,
 	"send_message":           ToolSubagentSend,
 	"followup_task":          ToolSubagentFollowup,
 	"send_input":             ToolSubagentInput,
 	"resolve_agent_approval": ToolSubagentApprove,
 	"wait_agent":             ToolSubagentWait,
-	"read_agent_events":      ToolSubagentEvents,
 	"close_agent":            ToolSubagentClose,
 	"resume_agent":           ToolSubagentResume,
 	"apply_agent_worktree":   ToolSubagentApplyWorktree,

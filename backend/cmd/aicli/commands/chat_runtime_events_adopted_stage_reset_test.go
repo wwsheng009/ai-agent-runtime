@@ -57,3 +57,38 @@ func TestChatRuntimeEventBridge_EndAdoptedRunResetsGhostAnalyzing(t *testing.T) 
 	require.True(t, coord.dynamicStatusStarted.IsZero(),
 		"the run clock must be cleared; otherwise the status line keeps counting forever")
 }
+
+func TestChatRuntimeEventBridge_MailboxResumeUsesInternalCompletion(t *testing.T) {
+	session := &ChatSession{Stream: true, RuntimeSession: &runtimechat.Session{ID: "session-mailbox"}}
+	coord := newTestChatInteractionCoordinator(t, session)
+	t.Cleanup(coord.Shutdown)
+	session.Interaction = coord
+	bridge := newChatRuntimeEventBridge(session)
+	start := runtimeevents.Event{
+		Type:      runtimechat.EventSessionStart,
+		SessionID: "session-mailbox",
+		Payload:   map[string]interface{}{"turn_id": "turn-mailbox", "mailbox_resume": true},
+	}
+	bridge.maybeAdoptPrimaryRunTurn(start)
+	bridge.renderMu.Lock()
+	require.Equal(t, chatRunKindInternal, bridge.runKind)
+	require.True(t, bridge.runActive)
+	bridge.renderMu.Unlock()
+
+	end := runtimeevents.Event{
+		Type:      runtimechat.EventSessionEnd,
+		SessionID: "session-mailbox",
+		Payload: map[string]interface{}{
+			"turn_id":    "turn-mailbox",
+			"success":    true,
+			"turn_phase": "finalized",
+		},
+	}
+	bridge.observeInternalRunFinalization(end)
+	bridge.endAdoptedRun(end)
+
+	coord.mu.Lock()
+	defer coord.mu.Unlock()
+	require.True(t, coord.dynamicStatusCompleted)
+	require.Contains(t, formatChatDynamicStatusCompletion(coord.dynamicStatusCompletedElapsed, coord.dynamicStatusCompletedAt), "Worked for")
+}

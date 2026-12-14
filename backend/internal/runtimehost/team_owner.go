@@ -14,8 +14,12 @@ import (
 // so a stale lease always fails closed there.
 //
 // A missing store means the host is running single-process/in-memory; allow the
-// loop. An unreadable store is treated as "not allowed" to avoid starting a
-// second owner on an unverified lease.
+// loop. Non-transient store errors are treated as "not allowed" to avoid
+// starting a second owner on an unverified lease. A transient SQLite lock is
+// different: this advisory read cannot establish ownership, but rejecting the
+// loop here would silently hide an active Team until the next scan interval.
+// Let the loop attempt the authoritative acquire instead; RunWithWake still
+// fences every owner with the durable lease before it can schedule work.
 func TeamOwnerAllowed(ctx context.Context, store team.Store, teamID, ownerID string, now time.Time) bool {
 	if store == nil {
 		return true
@@ -28,7 +32,7 @@ func TeamOwnerAllowed(ctx context.Context, store team.Store, teamID, ownerID str
 	}
 	lease, err := store.GetOrchestratorLease(ctx, strings.TrimSpace(teamID))
 	if err != nil {
-		return false
+		return team.IsSQLiteLockError(err)
 	}
 	if lease == nil || lease.LeaseUntil.IsZero() || !now.Before(lease.LeaseUntil) {
 		return true

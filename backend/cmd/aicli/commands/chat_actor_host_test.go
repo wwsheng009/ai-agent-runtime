@@ -19,6 +19,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimebootstrap "github.com/wwsheng009/ai-agent-runtime/internal/bootstrap"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
@@ -1070,6 +1071,7 @@ func TestLocalActorRegistry_EnforcesAgentLimitsAndListsChildren(t *testing.T) {
 
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
 	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	host.AgentMailbox = agentmailbox.NewMemoryStore()
 	host.RuntimeConfig = runtimecfg.DefaultRuntimeConfig()
 	host.RuntimeConfig.Agents.MaxThreads = 1
 	host.RuntimeConfig.Agents.MaxDepth = 1
@@ -3046,126 +3048,6 @@ func TestLocalActorRegistry_ReadEventsUsesEventStoreWakeup(t *testing.T) {
 	}
 }
 
-func TestLocalActorRegistry_WaitWithoutTargetUsesParentMailbox(t *testing.T) {
-	manager, userID, _, err := newChatSessionManager(t.TempDir())
-	if err != nil {
-		t.Fatalf("newChatSessionManager: %v", err)
-	}
-	defer manager.Stop()
-
-	rootSession, err := manager.Create(context.Background(), userID)
-	if err != nil {
-		t.Fatalf("manager.Create: %v", err)
-	}
-	teamStore, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
-	if err != nil {
-		t.Fatalf("NewSQLiteStore: %v", err)
-	}
-	defer teamStore.Close()
-
-	host := newLocalOrchestrationTestHost(t, manager, userID, runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{}), teamStore)
-	host.BaseSession = &ChatSession{RuntimeSession: rootSession, SessionUserID: userID}
-	registry := host.ActorRegistry
-
-	resultCh := make(chan *toolbroker.AgentWaitResult, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		result, waitErr := registry.Wait(context.Background(), toolbroker.WaitAgentArgs{
-			SessionID:   rootSession.ID,
-			MailboxOnly: true,
-			TimeoutMs:   2000,
-		})
-		if waitErr != nil {
-			errCh <- waitErr
-			return
-		}
-		resultCh <- result
-	}()
-
-	time.Sleep(100 * time.Millisecond)
-	if err := registry.deliverAgentMailboxEvent(context.Background(), rootSession.ID, team.MailMessage{
-		FromAgent: "child-1",
-		ToAgent:   "parent",
-		Kind:      "agent_message",
-		Body:      "parent mailbox hello",
-	}); err != nil {
-		t.Fatalf("deliverAgentMailboxEvent: %v", err)
-	}
-
-	select {
-	case waitErr := <-errCh:
-		t.Fatalf("wait failed: %v", waitErr)
-	case result := <-resultCh:
-		if result == nil || result.Event == nil || result.Event.Type != runtimechat.EventMailboxReceived {
-			t.Fatalf("unexpected mailbox wait result: %#v", result)
-		}
-		if result.LatestSeq != 1 || result.Event.Seq != 1 || result.Event.Payload["mailbox_seq"] != int64(1) {
-			t.Fatalf("expected mailbox substrate sequence 1, got result=%#v payload=%#v", result, result.Event.Payload)
-		}
-		if result.Event.Payload["body"] != "parent mailbox hello" {
-			t.Fatalf("unexpected mailbox event payload: %#v", result.Event.Payload)
-		}
-		if result.NextAction != "consume_mailbox_events" || result.WaitedMs <= 0 {
-			t.Fatalf("expected actionable mailbox diagnostics: %#v", result)
-		}
-	case <-time.After(450 * time.Millisecond):
-		t.Fatal("subagent_wait did not wake from parent mailbox event")
-	}
-}
-
-func TestLocalActorRegistry_WaitPeekReadsParentMailboxWithoutBlocking(t *testing.T) {
-	manager, userID, _, err := newChatSessionManager(t.TempDir())
-	if err != nil {
-		t.Fatalf("newChatSessionManager: %v", err)
-	}
-	defer manager.Stop()
-
-	rootSession, err := manager.Create(context.Background(), userID)
-	if err != nil {
-		t.Fatalf("manager.Create: %v", err)
-	}
-	teamStore, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
-	if err != nil {
-		t.Fatalf("NewSQLiteStore: %v", err)
-	}
-	defer teamStore.Close()
-
-	host := newLocalOrchestrationTestHost(t, manager, userID, runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{}), teamStore)
-	host.BaseSession = &ChatSession{RuntimeSession: rootSession, SessionUserID: userID}
-	registry := host.ActorRegistry
-
-	if err := registry.deliverAgentMailboxEvent(context.Background(), rootSession.ID, team.MailMessage{
-		FromAgent: "child-1",
-		ToAgent:   "parent",
-		Kind:      "agent_message",
-		Body:      "peek mailbox hello",
-	}); err != nil {
-		t.Fatalf("deliverAgentMailboxEvent: %v", err)
-	}
-
-	started := time.Now()
-	result, err := registry.Wait(context.Background(), toolbroker.WaitAgentArgs{
-		SessionID:   rootSession.ID,
-		MailboxOnly: true,
-		Peek:        true,
-	})
-	if err != nil {
-		t.Fatalf("peek mailbox: %v", err)
-	}
-	if result == nil || result.Event == nil || result.Event.Type != runtimechat.EventMailboxReceived {
-		t.Fatalf("unexpected mailbox peek result: %#v", result)
-	}
-	if !result.Peek || result.TimedOut || result.WaitTimeoutMs != 0 {
-		t.Fatalf("peek must not open a wait window: %#v", result)
-	}
-	if result.Event.Payload["body"] != "peek mailbox hello" {
-		t.Fatalf("unexpected mailbox body: %#v", result.Event.Payload)
-	}
-	if elapsed := time.Since(started); elapsed >= time.Second {
-		t.Fatalf("peek blocked for %s", elapsed)
-	}
-}
-
 func TestLocalActorRegistry_ReadEventsWithoutTargetUsesParentMailbox(t *testing.T) {
 	manager, userID, _, err := newChatSessionManager(t.TempDir())
 	if err != nil {
@@ -3625,6 +3507,7 @@ func TestLocalActorRegistry_MirrorsChildCompletionToParentEvents(t *testing.T) {
 
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
 	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	host.AgentMailbox = agentmailbox.NewMemoryStore()
 	hookPayloads := make(chan map[string]interface{}, 2)
 	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]interface{}
@@ -3721,44 +3604,27 @@ func TestLocalActorRegistry_MirrorsChildCompletionToParentEvents(t *testing.T) {
 		t.Fatalf("unexpected local subagent stop hook payload: %#v", stopHook)
 	}
 
+	mailboxMessages, err := host.AgentMailbox.ReadAfter(context.Background(), rootSession.ID, agentmailbox.ConsumerParent, 0, 20)
+	if err != nil {
+		t.Fatalf("read parent mailbox: %v", err)
+	}
+	if len(mailboxMessages) != 1 {
+		t.Fatalf("expected one mailbox-v2 terminal report, got %#v", mailboxMessages)
+	}
+	report := mailboxMessages[0]
+	if report.Kind != agentmailbox.KindTerminal || report.Status != agentmailbox.StatusCompleted ||
+		report.TaskID != "completion-child" || report.ChildID != "completion-child" {
+		t.Fatalf("unexpected mailbox-v2 completion report: %#v", report)
+	}
+
 	events, err := host.EventStore.ListEvents(context.Background(), rootSession.ID, 0, 20)
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}
-	if len(events) != 2 {
-		t.Fatalf("expected parent completion event and mailbox event, got %#v", events)
+	if len(events) != 1 {
+		t.Fatalf("expected only the display-mirror event, got %#v", events)
 	}
-	mailboxEvent := events[0]
-	if mailboxEvent.Type != runtimechat.EventMailboxReceived || mailboxEvent.SessionID != rootSession.ID {
-		t.Fatalf("unexpected completion mailbox event: %#v", mailboxEvent)
-	}
-	if mailboxEvent.Payload["kind"] != "subagent.completed" || mailboxEvent.Payload["from_agent"] != "completion-child" || mailboxEvent.Payload["to_agent"] != "parent" {
-		t.Fatalf("unexpected completion mailbox payload: %#v", mailboxEvent.Payload)
-	}
-	metadata, ok := mailboxEvent.Payload["metadata"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected completion mailbox metadata, got %#v", mailboxEvent.Payload)
-	}
-	if metadata["session_id"] != "completion-child" ||
-		metadata["path"] != "/root/completion-child" ||
-		metadata["agent_type"] != "worker" ||
-		metadata["event_seq"] != int64(44) ||
-		metadata["message_type"] != agentcontrol.MessageTypeSubagentCompleted ||
-		metadata["control_action"] != agentcontrol.ActionAgentCompleted ||
-		metadata["workflow"] != agentcontrol.WorkflowSpawnAgent ||
-		metadata["mailbox_delivery"] != agentcontrol.DeliverySessionMailbox ||
-		metadata["mailbox_kind"] != agentcontrol.MailboxKindSubagentCompleted ||
-		metadata["difficulty"] != "hard" ||
-		metadata["difficulty_source"] != "explicit" ||
-		metadata["difficulty_rationale"] != "completion audit" ||
-		metadata["route_provider"] != "completion-provider" ||
-		metadata["route_model"] != "completion-model" ||
-		metadata["route_reasoning_effort"] != "high" ||
-		metadata["route_source"] != "difficulty_level" ||
-		intPayloadValue(metadata, "usage_total_tokens") != 1200 {
-		t.Fatalf("unexpected completion mailbox metadata: %#v", metadata)
-	}
-	event := events[1]
+	event := events[0]
 	if event.Type != "subagent.completed" || event.SessionID != rootSession.ID {
 		t.Fatalf("unexpected mirrored event: %#v", event)
 	}
@@ -3785,44 +3651,6 @@ func TestLocalActorRegistry_MirrorsChildCompletionToParentEvents(t *testing.T) {
 		event.Payload["route_source"] != "difficulty_level" ||
 		intPayloadValue(event.Payload, "usage_total_tokens") != 1200 {
 		t.Fatalf("expected display mirror metadata, got %#v", event.Payload)
-	}
-}
-
-func TestLocalActorRegistry_PersistsCompletionMailboxWithoutParentActor(t *testing.T) {
-	eventStore := runtimechat.NewInMemoryRuntimeStore(16)
-	host := &localChatRuntimeHost{
-		EventStore: eventStore,
-		EventBus:   runtimeevents.NewBusWithRetention(16),
-	}
-	registry := newLocalActorRegistry(host)
-
-	registry.deliverSubagentCompletionMailbox(context.Background(), "parent-session", "child-session", "/root/child-session", "worker", runtimechat.EventSessionEnd, map[string]interface{}{
-		"status":  string(runtimechat.SessionIdle),
-		"success": true,
-		"seq":     int64(7),
-	})
-
-	events, err := eventStore.ListEvents(context.Background(), "parent-session", 0, 10)
-	if err != nil {
-		t.Fatalf("ListEvents: %v", err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("expected durable mailbox event without parent actor, got %#v", events)
-	}
-	event := events[0]
-	if event.Type != runtimechat.EventMailboxReceived || event.Payload["kind"] != "subagent.completed" {
-		t.Fatalf("unexpected mailbox event: %#v", event)
-	}
-	metadata, ok := event.Payload["metadata"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected mailbox metadata, got %#v", event.Payload)
-	}
-	if metadata["session_id"] != "child-session" ||
-		metadata["event_seq"] != int64(7) ||
-		metadata["message_type"] != agentcontrol.MessageTypeSubagentCompleted ||
-		metadata["control_action"] != agentcontrol.ActionAgentCompleted ||
-		metadata["mailbox_kind"] != agentcontrol.MailboxKindSubagentCompleted {
-		t.Fatalf("unexpected mailbox metadata: %#v", metadata)
 	}
 }
 
@@ -4869,20 +4697,6 @@ func TestComposeLocalChatSystemPrompt_FreezesHeadAcrossWorkspaceRootResolution(t
 	anchored := sessionmeta.String(runtimeSession.Metadata.Context, sessionmeta.SystemPromptFrozen)
 	if anchored != first {
 		t.Fatalf("expected the frozen head to be anchored on the session, got %q want %q", anchored, first)
-	}
-}
-
-func TestLocalChatRuntimeHostWakeForForeignParentDoesNotTouchTUI(t *testing.T) {
-	session := &ChatSession{RuntimeSession: &runtimechat.Session{ID: "visible-session"}}
-	host := &localChatRuntimeHost{BaseSession: session}
-
-	endRun, started := host.beginWakeTurnRun("foreign-parent", "wake")
-	if !started {
-		t.Fatal("foreign-parent wake should still be admitted to the actor path")
-	}
-	endRun()
-	if session.RuntimeEventBridge != nil && session.RuntimeEventBridge.RunActive() {
-		t.Fatal("foreign-parent wake must not open the visible TUI run epoch")
 	}
 }
 

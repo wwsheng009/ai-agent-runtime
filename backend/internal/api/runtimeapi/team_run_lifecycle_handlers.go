@@ -63,19 +63,6 @@ func (h *Handler) controlTeamRunLifecycle(w http.ResponseWriter, r *http.Request
 			if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 				lifecycle.StopLoop(current.LegacyTeamID)
 			}
-			store := h.getTeamStore()
-			if store != nil {
-				reason := firstNonEmptyString(strings.TrimSpace(request.Reason), "team_run_cancel")
-				summary := firstNonEmptyString(strings.TrimSpace(request.Summary), "canceled by Team Run lifecycle")
-				if err := h.cancelActiveTeamTasksForSuspend(r.Context(), store, current.LegacyTeamID, reason, summary); err != nil {
-					writeTeamProductStoreError(w, r, err)
-					return
-				}
-				if err := h.idleTeamMatesForSuspend(r.Context(), store, current.LegacyTeamID); err != nil {
-					writeTeamProductStoreError(w, r, err)
-					return
-				}
-			}
 		}
 	}
 	var (

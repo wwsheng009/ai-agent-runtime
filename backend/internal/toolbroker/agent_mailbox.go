@@ -23,13 +23,12 @@ const (
 	// agentcontrol/envelope.go），不是工具身份：值会落库到
 	// agent_control_mailbox.workflow 并被公开 API 的 workflow 过滤器匹配，历史行
 	// 也带着它，因此不随工具改名迁移。
-	AgentMailboxBatchWorkflow         = "spawn_subagents"
-	AgentMailboxDeliverySessionStore  = agentcontrol.DeliverySessionMailbox
-	SubagentCompletionMailboxKind     = agentcontrol.MailboxKindSubagentCompleted
-	SubagentCompletionMessageType     = agentcontrol.MessageTypeSubagentCompleted
-	SubagentCompletionAction          = agentcontrol.ActionAgentCompleted
-	SubagentCompletionMirrorSource    = "agent_control_mailbox"
-	SubagentBatchTerminalMirrorSource = "subagent_batch_terminal_mailbox"
+	AgentMailboxBatchWorkflow        = "spawn_subagents"
+	AgentMailboxDeliverySessionStore = agentcontrol.DeliverySessionMailbox
+	SubagentCompletionMailboxKind    = agentcontrol.MailboxKindSubagentCompleted
+	SubagentCompletionMessageType    = agentcontrol.MessageTypeSubagentCompleted
+	SubagentCompletionAction         = agentcontrol.ActionAgentCompleted
+	SubagentCompletionMirrorSource   = "agent_control_mailbox"
 )
 
 // BuildAgentMailboxMessage creates the mailbox envelope used by subagent_send
@@ -64,9 +63,9 @@ func BuildAgentMailboxMessage(fromSessionID, targetSessionID, message string, tr
 	}
 }
 
-// BuildSubagentCompletionMailboxMessage creates the durable AgentControl
-// mailbox envelope used to notify a parent session that a child agent reached a
-// terminal state.
+// BuildSubagentCompletionMailboxMessage creates the display/debug envelope for
+// a child terminal event. The AgentControl mailbox is no longer its durable
+// model-facing delivery path; parent execution uses agentmailbox.
 func BuildSubagentCompletionMailboxMessage(parentSessionID, childSessionID, childPath, childType, sourceEventType string, payload map[string]interface{}) team.MailMessage {
 	parentSessionID = strings.TrimSpace(parentSessionID)
 	childSessionID = strings.TrimSpace(childSessionID)
@@ -171,76 +170,6 @@ func BuildSubagentCompletionMailboxMessage(parentSessionID, childSessionID, chil
 	}
 }
 
-// BuildSubagentBatchTerminalMailboxMessage creates the durable AgentControl
-// mailbox record for a background subagent_spawn_batch batch. deliveryKey is
-// deterministic and becomes the message id so store retries can deduplicate it.
-func BuildSubagentBatchTerminalMailboxMessage(parentSessionID, batchID, sourceEventType, deliveryKey string, payload map[string]interface{}) team.MailMessage {
-	parentSessionID = strings.TrimSpace(parentSessionID)
-	batchID = strings.TrimSpace(batchID)
-	deliveryKey = strings.TrimSpace(deliveryKey)
-	metadata := agentcontrol.Envelope{
-		MessageType:     SubagentCompletionMessageType,
-		ControlAction:   SubagentCompletionAction,
-		Workflow:        AgentMailboxBatchWorkflow,
-		MailboxDelivery: AgentMailboxDeliverySessionStore,
-		MailboxKind:     SubagentCompletionMailboxKind,
-	}.Metadata()
-	metadata["parent_session_id"] = parentSessionID
-	metadata["batch_id"] = batchID
-	metadata["source_event_type"] = strings.TrimSpace(sourceEventType)
-	metadata["delivery_key"] = deliveryKey
-	for _, key := range []string{
-		"parent_turn_id", "parent_tool_call_id", "trace_id", "root_scope_id",
-		"execution_mode", "status", "task_count", "completed_count",
-		"failed_count", "canceled_count", "timed_out_count", "elapsed_ms",
-		"error", "error_class", "cancel_reason", "cancel_requested_at",
-		"synthesis_packet", "next_action",
-	} {
-		if value, ok := payload[key]; ok {
-			metadata[key] = value
-		}
-	}
-	status := strings.TrimSpace(fmt.Sprint(metadata["status"]))
-	if status == "" {
-		status = "completed"
-	}
-	body := fmt.Sprintf("Subagent batch %s completed with status %s.", batchID, status)
-	metadata["next_action"] = ContinueParentWorkNextAction
-	if packet, ok := metadata["synthesis_packet"]; ok && packet != nil {
-		// Terminal deliveries can be replayed from older durable payloads.
-		// Normalize a copy so their old instruction cannot force parent exit.
-		switch value := packet.(type) {
-		case *SynthesisPacket:
-			if value != nil {
-				cloned := *value
-				cloned.NextAction = ContinueParentWorkNextAction
-				metadata["synthesis_packet"] = &cloned
-			}
-		case SynthesisPacket:
-			value.NextAction = ContinueParentWorkNextAction
-			metadata["synthesis_packet"] = value
-		case map[string]interface{}:
-			cloned := make(map[string]interface{}, len(value)+1)
-			for key, field := range value {
-				cloned[key] = field
-			}
-			cloned["next_action"] = ContinueParentWorkNextAction
-			metadata["synthesis_packet"] = cloned
-		}
-		body += " SynthesisPacket attached; consume the child results and continue the parent task."
-	}
-	body += " Child completion does not mean the parent task is complete; review, integrate, verify or delegate further work as needed."
-	return team.MailMessage{
-		ID:        deliveryKey,
-		FromAgent: "subagent-batch:" + batchID,
-		ToAgent:   "parent",
-		Kind:      SubagentCompletionMailboxKind,
-		Body:      body,
-		Metadata:  metadata,
-		CreatedAt: time.Now().UTC(),
-	}
-}
-
 func subagentCompletionDeliveryKey(parentSessionID, childSessionID, sourceEventType string, payload map[string]interface{}) string {
 	terminalIdentity := ""
 	for _, key := range []string{"source_event_seq", "seq", "source_event_trace_id", "source_event_timestamp"} {
@@ -266,8 +195,9 @@ func subagentCompletionDeliveryKey(parentSessionID, childSessionID, sourceEventT
 }
 
 // AnnotateSubagentCompletionDisplayMirror marks the legacy subagent.completed
-// session event as a display-only mirror of the durable AgentControl mailbox
-// message. The mailbox message remains the primary control-plane record.
+// session event as a display-only mirror. The durable child result lives in
+// agentmailbox; the AgentControl envelope is retained only for debug/UI field
+// compatibility.
 func AnnotateSubagentCompletionDisplayMirror(payload map[string]interface{}, message team.MailMessage, deliveryErr error) map[string]interface{} {
 	if payload == nil {
 		payload = map[string]interface{}{}

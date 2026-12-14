@@ -26,6 +26,12 @@ func BuildSessionActor(sessionID string, deps Deps) (*chat.SessionActor, error) 
 
 	sessionStore := deps.SessionStorage
 	sessionCtx := deps.SessionContext
+	// A derived child must not be rebuilt after its explicit/worktree binding
+	// disappeared; doing so would run it in the parent workspace or the process
+	// cwd under a stale identity. Reject before the agent or a lease is built.
+	if err := ValidateBoundWorkspaceForResume(sessionCtx); err != nil {
+		return nil, err
+	}
 	apiAgent, selectedConfig, profileHandle := deps.PrepareAgent(context.Background(), sessionID, sessionCtx)
 
 	stateStore := deps.RuntimeStore
@@ -92,9 +98,13 @@ func BuildSessionActor(sessionID string, deps Deps) (*chat.SessionActor, error) 
 	// OnRunPrepare 在租约就绪之后追加执行（runtimeapi 的 run 级 agent 刷新）。
 	prepareRun := composePrepareRun(deps, ensureLease)
 	// E3.4-0：租约持有期由 LeaseMode 决定（零值 = run-scoped，行为不变）。
-	onRunFinished := func() {}
-	if deps.LeaseMode.ReleasesOnRunFinished() {
-		onRunFinished = releaseLease
+	onRunFinished := func() {
+		if deps.LeaseMode.ReleasesOnRunFinished() {
+			releaseLease()
+		}
+		if deps.OnRunFinished != nil {
+			deps.OnRunFinished()
+		}
 	}
 	var cleanupOnce sync.Once
 	runCleanup := func() {
@@ -115,7 +125,6 @@ func BuildSessionActor(sessionID string, deps Deps) (*chat.SessionActor, error) 
 		ApprovalTerminalGuard: deps.ApprovalTerminalGuard,
 		TriggerTurnDrain:      deps.TriggerTurnDrain,
 		TriggerTurnRunMeta:    deps.TriggerTurnRunMeta,
-		SuspendedTurnAbandon:  deps.SuspendedTurnAbandon,
 		TurnDigestSink:        deps.TurnDigestSink,
 		PersistHook:           deps.PersistHook,
 		EnsureSession:         deps.EnsureSession,
@@ -123,6 +132,7 @@ func BuildSessionActor(sessionID string, deps Deps) (*chat.SessionActor, error) 
 		RunStallTimeout:       deps.RunStallTimeout,
 		RecoverStale:          true,
 		PrepareRun:            prepareRun,
+		MailboxLease:          ensureLease,
 		OnRunStalled: func(turnID string) {
 			releaseLease()
 		},

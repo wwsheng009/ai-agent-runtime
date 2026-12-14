@@ -81,20 +81,6 @@ func TestBrokerJobStartRequiredFailsClosedWithoutResumeIdentity(t *testing.T) {
 	require.Contains(t, err.Error(), "turn and episode identity")
 }
 
-func TestBrokerJobStartRequiredFailsClosedWithoutDurableJobStore(t *testing.T) {
-	manager := background.NewManager(background.Config{LogDir: filepath.Join(t.TempDir(), "logs")})
-	t.Cleanup(func() { _ = manager.Close() })
-	broker := &Broker{Background: manager}
-
-	ctx := requiredJobTestContext()
-	_, _, err := broker.Execute(ctx, "session-required-job", ToolJobStart, map[string]interface{}{
-		"command":             "echo no-durable-store",
-		"finalization_policy": "required",
-	})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "durable background job store")
-}
-
 func TestBrokerJobStartRejectsUnknownFinalizationPolicy(t *testing.T) {
 	manager := background.NewManager(background.Config{LogDir: filepath.Join(t.TempDir(), "logs")})
 	t.Cleanup(func() { _ = manager.Close() })

@@ -22,7 +22,7 @@ func TestMatchPatternSemantics(t *testing.T) {
 		{"bare wildcard matches empty", "*", "", true},
 		// 前缀模式：匹配域前缀，不匹配其他域。
 		{"prefix matches same domain", "subagent_*", "subagent_spawn", true},
-		{"prefix matches another tool in domain", "subagent_*", "subagent_status", true},
+		{"prefix matches another tool in domain", "subagent_*", "subagent_inspect_task", true},
 		{"prefix rejects other domains", "subagent_*", "job_start", false},
 		{"prefix rejects prefix-lookalike", "subagent_*", "subagentish", false},
 		{"prefix rejects bare prefix", "subagent_*", "subagent_", true},

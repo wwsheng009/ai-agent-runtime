@@ -74,10 +74,6 @@ import "strings"
 //     通道」与「完全未知」区分开。收编范围由 internal/events/contract_test.go
 //     的扫描门禁锁定：新增未登记的裸字面量发射点即测试失败。
 //  10. 会话级路由管理事件（internal/events/session_routing_events.go）。
-//  11. 托管 turn 生命周期里程碑（internal/events/turn_events.go；方案 §6.8 / 审计
-//     缺口 G3）：turn.suspended / turn.resumed。发射点分别是 internal/agent/loop.go
-//     的 parkBackgroundTurn（durable 首次挂起）与 internal/supervision 的
-//     ResumeDispatcher.Announce（宿主投递 resume 成功后转发到事件总线）。
 //
 // 匹配规则与 Projector 保持一致：TrimSpace 后精确匹配；仅大小写不同按未知处理，
 // 以保留异常语义（见 normalizeEventType）。
@@ -220,12 +216,10 @@ func buildKnownEventTypes() map[string]bool {
 		"agent.reclaimed",          // agentcontrol/reclaim_events.go:17
 		"subagent.batch.started",   // agent/subagent_batch_coordinator.go:1044
 		"subagent.batch.completed", // agent/subagent_batch_coordinator.go:1771
-		"subagent.batch.parked",    // agent/subagent_batch_coordinator.go（child logical turn parked）
 		"subagent.started",         // agent/scheduler.go:417
 		"subagent.completed",       // agent/scheduler.go:454
 		"subagent.task.started",    // agent/subagent_batch_coordinator.go:1184（events/contract.go 登记为 tail-only）
 		"subagent.task.completed",  // agent/subagent_batch_coordinator.go:1399（events/contract.go 登记为 tail-only）
-		"subagent.task.parked",     // agent/scheduler.go（child logical turn parked）
 	)
 
 	// 来源 8：主 Agent 动态 route 治理事件 + 在途健康门禁信号（见文件头说明）。
@@ -253,7 +247,6 @@ func buildKnownEventTypes() map[string]bool {
 		"subagent.batch.canceled",                    // events.EventSubagentBatchCanceled
 		"subagent.batch.timed_out",                   // events.EventSubagentBatchTimedOut
 		"subagent.batch.orphaned",                    // events.EventSubagentBatchOrphaned
-		"subagent.suspension.unavailable",            // events.EventSubagentSuspensionUnavailable（agent/suspension_gate.go，I9 降级告警）
 		"subagent.attempt.started",                   // events.EventSubagentAttemptStarted（agent/subagent_retry.go，§6.1-4）
 		"subagent.attempt.finished",                  // events.EventSubagentAttemptFinished（agent/subagent_retry.go，§6.1-4）
 		"completion.requirement_recovery",            // agent/loop.go
@@ -296,15 +289,8 @@ func buildKnownEventTypes() map[string]bool {
 		"goal.driver.decision", // goal/driver.EventTypeDecision
 	)
 
-	// 来源 11：托管 turn 生命周期里程碑（见文件头说明）。常量定义在
-	// internal/events/turn_events.go；turn.suspended 由 agent/loop.go 的
-	// parkBackgroundTurn 在 durable 挂起记录写入后发射；turn.resumed 由
-	// supervision.ResumeDispatcher 在宿主投递回调成功后经 Announce 转发。
+	// 来源 11：父 turn 最终化稳定序号重试审计。
 	add(
-		"turn.suspended",                            // events.EventTurnSuspended（agent/loop.go parkBackgroundTurn）
-		"turn.resumed",                              // events.EventTurnResumed（supervision/wake_consumer.go → 宿主总线）
-		"turn.results_unconsumed",                   // events.EventTurnResultsUnconsumed（agent/loop.go run-end retry ceiling）
-		"turn.results_receipt_missed",               // events.EventTurnResultsReceiptMissed（宿主结果消费回执失配诊断）
 		"parent.finalization.stable_sequence_retry", // chat.EventParentTurnFinalizationSequenceRetry
 	)
 

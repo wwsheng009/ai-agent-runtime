@@ -421,6 +421,9 @@ type ChatSession struct {
 	ActorFirstReady     bool                    // actor-first executor established for this session
 	ChatExecutor        aicliChatExecutor       // 当前会话的统一 turn executor
 	LocalRuntimeHost    *localChatRuntimeHost   // actor-first local runtime host
+	// actorTurnWaitingForMailbox marks a parent turn parked by the mailbox gate.
+	// The foreground teardown must not freeze that parked turn as completed.
+	actorTurnWaitingForMailbox atomic.Bool
 	// agentTranscriptFollow 是 /agent follow 的 popup live 订阅状态（G4）。
 	// 指针类型：互斥量随指针传递，避免 ChatSession 值拷贝复制锁；订阅只由
 	// start/stopChatAgentTranscriptFollow 与 clearChatAgentTranscriptPopup 收口。
@@ -759,12 +762,6 @@ func (s *ChatSession) runInterruptCleanup(done chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), chatInterruptCleanupTimeout)
 	defer cancel()
 	outcome = host.interruptActiveRuns(ctx, baseSessionID, userID, activeTeamID)
-	// Step 3：中断清理完成 ⇒ 挂起窗口的 ESC watcher 同步释放。不释放的话，
-	// 空闲 prompt 下的 ESC 会被误当成"中断运行"（没有 run 可中断），污染下一次
-	// 输入的语义。
-	if s.RuntimeEventBridge != nil {
-		s.RuntimeEventBridge.releaseParkedEscapeWatcher()
-	}
 }
 
 func (s *ChatSession) waitForInterruptCleanup() {
@@ -895,19 +892,11 @@ func (s *ChatSession) finishInterruptCleanupUIAfter(outcome chatInterruptCleanup
 		return
 	}
 	if !outcome.stopped {
-		if outcome.abandonFailures > 0 && outcome.failedActors == 0 {
-			s.Interaction.RenderLocalSupplement(chatInterruptAbandonFailedNotice)
-		} else {
-			s.Interaction.RenderLocalSupplement(chatInterruptCleanupIncompleteNotice)
-		}
+		s.Interaction.RenderLocalSupplement(chatInterruptCleanupIncompleteNotice)
 		return
 	}
 	if s.Interaction.AgentStage() == chatAgentStageStopping {
 		s.Interaction.ClearAgentStage()
-	}
-	if outcome.abandonedActors > 0 {
-		s.Interaction.RenderLocalSupplement(fmt.Sprintf(
-			chatInterruptAbandonedNoticeFormat, outcome.abandonedActors))
 	}
 }
 

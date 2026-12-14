@@ -660,6 +660,9 @@ func goalDriverHostGateReason(session *ChatSession) (string, error) {
 	if session == nil {
 		return "session_nil", nil
 	}
+	if session.actorTurnWaitingForMailbox.Load() {
+		return "mailbox_waiting", nil
+	}
 	if session.NoInteractive {
 		return "no_interactive", nil
 	}

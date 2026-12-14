@@ -7,7 +7,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
-	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
 // SessionDeps 组装执行核的显式依赖（E3.1b-1）。
@@ -70,13 +69,6 @@ func (h *Handler) SessionDeps(sessionID string) runtimehost.Deps {
 	deps.OnBudgetProgress = h.budgetRecorderForSession(sessionID)
 	deps.ApprovalTerminalGuard = h.supervisionConfig.ApprovalTerminalGuard
 	deps.TriggerTurnDrain = h.supervisionConfig.TriggerTurnDrainEnabled()
-	deps.TriggerTurnRunMeta = func(ctx context.Context, _ *chat.Session) *team.RunMeta {
-		return h.apiSessionRunMeta(ctx, sessionID)
-	}
-	deps.SuspendedTurnAbandon = chat.SuspendedTurnAbandonHooks{
-		CancelAgentSession: h.cancelSuspendedTurnAgentSession,
-		CancelTeam:         h.cancelSuspendedTurnTeam,
-	}
 	deps.PersistHook = h.runtimeServerGoalPersistHook
 	// run 级刷新与 CLI 的 localChatPrepareRunHook 同口径：冻结 prompt、实时
 	// 目录授权、plan/permission mode、goal 指引与迟到的工具面都在 turn 边界

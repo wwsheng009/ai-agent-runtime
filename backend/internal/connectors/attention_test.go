@@ -19,7 +19,7 @@ func TestAttentionNoticeForEventMapping(t *testing.T) {
 		SessionID: "sess-1",
 		Payload:   map[string]any{"request_id": "apr-1", "tool_name": "shell_exec", "reason": "writes outside workspace"},
 	}
-	notice, key, ok := AttentionNoticeForEvent(approval, nil)
+	notice, key, ok := AttentionNoticeForEvent(approval)
 	if !ok {
 		t.Fatal("approval event should map")
 	}
@@ -43,7 +43,7 @@ func TestAttentionNoticeForEventMapping(t *testing.T) {
 		SessionID: "sess-1",
 		Payload:   map[string]any{"question_id": "q-1", "prompt": "which env?"},
 	}
-	notice, key, ok = AttentionNoticeForEvent(question, nil)
+	notice, key, ok = AttentionNoticeForEvent(question)
 	if !ok {
 		t.Fatal("question event should map")
 	}
@@ -58,7 +58,7 @@ func TestAttentionNoticeForEventMapping(t *testing.T) {
 	}
 
 	done := runtimeevents.Event{Type: runtimeobserve.EventAgentTurnDone, SessionID: "sess-1", Timestamp: time.Now()}
-	notice, key, ok = AttentionNoticeForEvent(done, func(string) bool { return false })
+	notice, key, ok = AttentionNoticeForEvent(done)
 	if !ok {
 		t.Fatal("turn done should map")
 	}
@@ -72,17 +72,11 @@ func TestAttentionNoticeForEventMapping(t *testing.T) {
 		t.Fatalf("key = %s", key)
 	}
 
-	// 托管挂起：run 收尾不等于 turn 完成（与 gateway_attention 同口径）。
-	notice, _, ok = AttentionNoticeForEvent(done, func(string) bool { return true })
-	if !ok || !strings.Contains(notice.Text, "等待子任务") {
-		t.Fatalf("parked text: %s (ok=%v)", notice.Text, ok)
-	}
-
 	// 空 session / 未订阅类型：不产生通知。
-	if _, _, ok := AttentionNoticeForEvent(runtimeevents.Event{Type: runtimechat.EventApprovalRequested}, nil); ok {
+	if _, _, ok := AttentionNoticeForEvent(runtimeevents.Event{Type: runtimechat.EventApprovalRequested}); ok {
 		t.Fatal("empty session should not map")
 	}
-	if _, _, ok := AttentionNoticeForEvent(runtimeevents.Event{Type: "assistant_delta", SessionID: "sess-1"}, nil); ok {
+	if _, _, ok := AttentionNoticeForEvent(runtimeevents.Event{Type: "assistant_delta", SessionID: "sess-1"}); ok {
 		t.Fatal("unrelated type should not map")
 	}
 }

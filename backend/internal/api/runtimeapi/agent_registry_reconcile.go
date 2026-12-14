@@ -41,6 +41,11 @@ func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
 
 	h.agentControlReconcileMu.Lock()
 	defer h.agentControlReconcileMu.Unlock()
+	// Shutdown may have stopped and joined the previous loop while we
+	// fetched the store. Never install a new producer after that barrier.
+	if h.supervisionRuntimeClosed.Load() {
+		return nil
+	}
 	if h.agentControlReconciler != nil && h.agentControlReconcilerStore == store {
 		return h.agentControlReconciler
 	}
@@ -121,12 +126,8 @@ func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
 		// from a durable row back to its session context. A live worktree is
 		// therefore reported as an unmanaged registration rather than skipped.
 		Worktrees: h.reconcileAgentWorktrees,
-		// 第三层自愈：与 CLI 宿主同口径，把义务已全终态的孤儿挂起记录
-		// （终态 wake 与下一个 run 双缺）在对账节拍里清掉，见
-		// sweepTurnResumes。
-		Sweep:    h.sweepTurnResumes,
-		Mode:     mode,
-		Interval: interval,
+		Mode:      mode,
+		Interval:  interval,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -364,7 +365,12 @@ func (h *Handler) agentRegistrySessionBindingLookup() agentcontrol.SessionBindin
 // executing child. Such a status wins over a stale container closed flag.
 // Delegates to the shared lifecycle classifier so every host agrees.
 func agentRuntimeStatusLive(status chat.SessionStatus) bool {
-	return subagentbatch.IsLiveExecutionStatus(string(status))
+	switch status {
+	case chat.SessionRunning, chat.SessionWaitingApproval, chat.SessionWaitingInput, chat.SessionRewinding:
+		return true
+	default:
+		return false
+	}
 }
 
 // agentRegistryCanResolveSessionBindings reports whether the host can turn a

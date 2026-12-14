@@ -5,15 +5,12 @@ import (
 	"strings"
 )
 
-// batchTransitions defines the allowed batch state graph (plan §4.3:
-// queued -> running -> partially_completed -> terminal, plus cancel/clock
-// transitions from any non-terminal state). Parked is the one deliberate cycle:
-// running -> parked when a child logical turn waits, parked -> running when a
-// later CAS resume claim re-enters the same batch.
+// batchTransitions defines the allowed batch state graph. New writes never
+// enter parked; the parked row exists only so an old ledger row can be read or
+// converged without reintroducing the retired parent-turn suspension path.
 var batchTransitions = map[BatchStatus]map[BatchStatus]bool{
 	BatchQueued: {
 		BatchRunning:            true,
-		BatchParked:             true,
 		BatchPartiallyCompleted: true, // degenerate: all tasks terminal in one pass
 		BatchCanceled:           true,
 		BatchTimedOut:           true,
@@ -22,7 +19,6 @@ var batchTransitions = map[BatchStatus]map[BatchStatus]bool{
 	},
 	BatchRunning: {
 		BatchRunning:            true, // re-heartbeat/refresh keeps identity
-		BatchParked:             true,
 		BatchPartiallyCompleted: true,
 		BatchCompleted:          true,
 		BatchFailed:             true,
@@ -55,8 +51,8 @@ var batchTransitions = map[BatchStatus]map[BatchStatus]bool{
 	BatchOrphaned:  {},
 }
 
-// taskTransitions defines the allowed per-task state graph. Parked is the only
-// resume cycle: running -> parked, then parked -> running on a CAS resume claim.
+// taskTransitions defines the allowed per-task state graph. New writes never
+// enter parked; only an existing legacy row may leave it.
 var taskTransitions = map[TaskStatus]map[TaskStatus]bool{
 	TaskPending: {
 		TaskReady:    true,
@@ -73,7 +69,6 @@ var taskTransitions = map[TaskStatus]map[TaskStatus]bool{
 	},
 	TaskRunning: {
 		TaskRunning:          true, // progress refresh
-		TaskParked:           true,
 		TaskSucceeded:        true,
 		TaskFailed:           true,
 		TaskFailedWithResult: true, // failed overall, but the payload survives

@@ -24,6 +24,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/aiclipaths"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	"github.com/wwsheng009/ai-agent-runtime/internal/capability"
@@ -238,12 +240,6 @@ type Handler struct {
 	// subagentWriterArbiter）。
 	writerArbiterMu sync.Mutex
 	writerArbiter   *agent.SubagentWriterArbiter
-	// waitBudget bounds consecutive no-progress active wait segments per parent
-	// turn (design §16.2/§16.3): once spent, the host refuses to open a new
-	// subagent_wait window and returns next_action=suspend. It lives on the
-	// long-lived Handler because sessionAgentController instances are built per
-	// broker/request, while the budget must survive them.
-	waitBudget agentcontrol.WaitBudget
 	// progressRunMu / progressRunIDs 缓存 session→active ExecutionRun 的解析结果
 	//（P0-1）：ReAct 循环的进度 tick 不应每步都查一次账本；与 waitBudget 同理，
 	// 缓存挂在长生命周期 Handler 上（sessionAgentController 按 broker/请求构建）。
@@ -302,27 +298,6 @@ type Handler struct {
 	supervisionActions            *supervision.ActionService
 	supervisionDescendantProvider supervision.DescendantProvider
 	supervisionConfig             supervision.Config
-	supervisionWakeOnce           sync.Once
-	// supervisionWake 是宿主唯一的 wake consumer（惰性构造并复用；Wakes 指针
-	// 变了就重建）。巡查、batch 终态桥与 approval 事件都从它取 Runnable/Deliver
-	// 门，宿主与测试也据此覆盖投递实现（与 CLI 的 host.supervisionWake 同形）。
-	supervisionWakeMu sync.Mutex
-	supervisionWake   *supervision.ResumeDispatcher
-	// supervisionWakeSubmit 是 wake/resume 提示词真正落到父会话上的提交口（默认
-	// 异步提交给父 actor）。测试可覆盖它观察"实际投递的 prompt"——这是有意的
-	// 测试缝（与 supervisionWake 同形）；自定义实现必须显式返回 accepted=true
-	// 才代表 durable receipt。生产路径保持 nil，并直接使用 actor receipt。
-	supervisionWakeSubmit func(ctx context.Context, parentSessionID, prompt string) (accepted bool, err error)
-
-	// parkedStateRepair* serializes background repairs of the RuntimeState
-	// parked cache from the durable suspension ledger. It never runs on an
-	// EventBus/request stack; the worker is stopped before the session hub.
-	parkedStateRepairMu      sync.Mutex
-	parkedStateRepairOnce    sync.Once
-	parkedStateRepairCh      chan *subagentbatch.TurnSuspension
-	parkedStateRepairCancel  context.CancelFunc
-	parkedStateRepairWG      sync.WaitGroup
-	parkedStateRepairStopped bool
 
 	executionSupervisorMu   sync.RWMutex
 	executionSupervisor     *supervision.ExecutionSupervisor
@@ -336,45 +311,12 @@ type Handler struct {
 	subagentBatchMu    sync.Mutex
 	subagentBatchStore subagentbatch.BatchStore
 	subagentBatchTried bool
-	// parkedBatchResumeSeen deduplicates the one bounded parked-child scan per
-	// session build. Failures/retries release the key so a later materialization
-	// can retry; a successfully launched resume leaves the batch running.
-	parkedBatchResumeSeen sync.Map
-
-	// P2-D：opt-in 的周期巡查循环（ProgressCheckInterval > 0 时启动）。
-	// SetSupervisionConfig 是唯一启动点，stop 供测试与宿主关闭使用。
-	supervisionProgressCheckMu   sync.Mutex
-	supervisionProgressCheckStop context.CancelFunc
-	// supervisionProgressCheckWG 让 StopSupervisionProgressCheck 能等到循环真正
-	// 退出（重配后不留残留巡检 goroutine）。
-	supervisionProgressCheckWG sync.WaitGroup
-	// Step 2/4：等待期兜底反馈的 in-memory 节奏器（与 CLI 宿主同构）。丢失
-	// 只重置节奏；durable 挂起记录仍是唯一事实来源。
-
-	// Step 4：等待期兜底反馈的独立默认环（与 progress_check_interval 解耦）。
-	// SetSupervisionConfig 是唯一启动点；默认开启，wake_fallback_interval 负值
-	// 显式关闭（见 supervision_wait_feedback_sweep.go）。
-	supervisionWaitFeedbackMu   sync.Mutex
-	supervisionWaitFeedbackStop context.CancelFunc
-	supervisionWaitFeedbackWG   sync.WaitGroup
-
-	// P0-1c/M7：per-host 长生命周期的 live-only 进度镜像（与 CLI 宿主的
-	// host.subagentProgressMirror 同形）。子会话事件订阅与 progress 投影的
-	// Messages 富化共用同一实例，保证两宿主的 last_message 口径一致。
-	supervisionProgressMirrorOnce  sync.Once
-	supervisionProgressMirrorValue *supervision.SubagentProgressMirror
-
-	// P2 恢复对等（与 CLI 的 runLocalSubagentStartupRecovery 对称）：durable
-	// batch store 注入后跑两趟有界恢复（立即 + 宽限期后），把上次进程遗留的
-	// queued/running batch 收敛为终态，并重放投递失败的终态通知。
-	// Start/StopSubagentBatchRecovery 是唯一入口。
-	subagentBatchRecoveryMu   sync.Mutex
-	subagentBatchRecoveryStop context.CancelFunc
-	subagentBatchRecoveryWG   sync.WaitGroup
-	// turnRecoveryCutoffOnce pins the process-start cutoff used by the
-	// exhausted-budget repair (see turnRecoveryCutoff).
-	turnRecoveryCutoffOnce sync.Once
-	turnRecoveryCutoffAt   time.Time
+	// Parent mailbox coordination is the only parent-facing child-report path.
+	// The execution ledger records required task ids; agentmailbox carries the
+	// immutable reports; agentcoord owns StepGate/TurnGate.
+	agentMailboxMu    sync.RWMutex
+	agentMailbox      agentmailbox.Store
+	parentCoordinator *agentcoord.ParentCoordinator
 	// supervisionRuntimeCloseOnce makes the lifecycle-owned producer stop
 	// sequence idempotent across host shutdown and test cleanups.
 	supervisionRuntimeCloseOnce sync.Once
@@ -2657,7 +2599,6 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	applyAPIAgentChildDepthPolicy(a, sessionCtx.ChildDepth, apiAgentDepthCeiling(selectedConfig))
 	h.applyAgentHooks(a, selectedConfig)
 	h.applyAgentRuntimeServices(a, selectedConfig)
-	a.SetObligationResolvers(h.obligationResolvers())
 	// Web direct turns do not pass through SessionDeps.OnRunPrepare; inject
 	// the same per-turn active-goal guidance the actor path receives so a goal
 	// set on a session is visible on the next web text turn too.
@@ -2695,6 +2636,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 				SessionID:           sessionID(session),
 				Effort:              types.ResolveReasoningEffort(req.ReasoningEffort),
 				SubstitutionEnabled: skillsCfg.ArgumentSubstitutionEnabled(),
+				CatalogVisibility:   h.skillCatalogVisibility(execSession, profileState, workspacePath),
 			})
 			if skillErr != nil {
 				h.writeError(w, http.StatusBadRequest, skillErr)
@@ -2876,14 +2818,6 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			loopConfig.StreamSink = streamSink
 			loopConfig.OnHistoryCheckpoint = historyCheckpointer.OnCheckpoint
 			loopConfig.CommitDurableTranscript = historyCheckpointer.CommitDurableTranscript
-			// §6.12：Web 回合走 /api/agent/chat 的直连 loop，不经 actor 的
-			// buildSessionLoopConfig；携带 agent_session: 义务的挂起记录同样
-			// 需要 supervision 判读器才能在本 run 末结清。
-			loopConfig.AgentSessionObligations = h.agentSessionObligationResolver()
-			// team: 义务同源：run 末 settle 需要 team store 终态判读器。
-			loopConfig.TeamObligations = h.teamObligationResolver()
-			// job: 义务同源：required background job 的终态判读器。
-			loopConfig.BackgroundJobObligations = h.backgroundJobObligationResolver()
 			reactResult, reactErr := a.RunReActWithSession(runCtx, h.llmRuntime, lastMessage, execSession, loopConfig)
 			if reactErr != nil {
 				// 失败/中断（含客户端断开导致的 ctx 取消）也要落库：否则本轮已产生
@@ -3199,6 +3133,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			SessionID:           sessionID(session),
 			Effort:              types.ResolveReasoningEffort(req.ReasoningEffort),
 			SubstitutionEnabled: skillsCfg.ArgumentSubstitutionEnabled(),
+			CatalogVisibility:   h.skillCatalogVisibility(session, profileState, workspacePath),
 		})
 		if skillErr != nil {
 			h.writeError(w, http.StatusBadRequest, skillErr)
@@ -3232,13 +3167,6 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		loopConfig := buildAgentChatLoopConfig(agentConfig, selectedConfig, req.ReasoningEffort, req.Thinking, req.BudgetTokens)
 		loopConfig.OnHistoryCheckpoint = historyCheckpointer.OnCheckpoint
 		loopConfig.CommitDurableTranscript = historyCheckpointer.CommitDurableTranscript
-		// §6.12：与流式直连路径同源，非流式 Web 回合的 loop 也需要子会话
-		// 义务判读器才能结清挂起 turn。
-		loopConfig.AgentSessionObligations = h.agentSessionObligationResolver()
-		// team: 义务同源：run 末 settle 需要 team store 终态判读器。
-		loopConfig.TeamObligations = h.teamObligationResolver()
-		// job: 义务同源：required background job 的终态判读器。
-		loopConfig.BackgroundJobObligations = h.backgroundJobObligationResolver()
 		execResult, reactErr := runtimechatcore.ExecuteNonStream(runCtx, runtimechatcore.ExecuteRequest{
 			Agent:           a,
 			LLMRuntime:      h.llmRuntime,
@@ -3775,6 +3703,7 @@ func (h *Handler) DeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// 会话已删除：作废其待投递 wake 并解除巡检（best-effort，不影响删除结果）。
 	h.releaseSessionSupervisionObligations(context.Background(), sessionID)
+	h.purgeAgentMailboxSession(context.Background(), sessionID)
 
 	// 网关：会话集合变化时增量推送（未接入网关时为 no-op）。
 	h.pushGatewaySessions()
@@ -4081,6 +4010,7 @@ func (h *Handler) BatchDeleteSessions(w http.ResponseWriter, r *http.Request) {
 		if err := h.sessionManager.Delete(ctx, sessionID); err != nil {
 			return err
 		}
+		h.purgeAgentMailboxSession(ctx, sessionID)
 		return nil
 	}, "deleted", true)
 }
@@ -5146,19 +5076,11 @@ func (h *Handler) newAPIAgentWithRuntime(cfg *agent.Config, runtime *agentRuntim
 		ForkMaxSnapshotTokens: agentsConfig.ForkMaxSnapshotTokens,
 	})
 	apiAgent.SetSubagentScheduler(subagentScheduler)
+	if coordinator := h.ParentCoordinator(); coordinator != nil {
+		apiAgent.SetParentCoordinator(coordinator)
+	}
 	// iterate_goal（P2-2'）默认关，宿主显式开启才会进入工具面。
 	apiAgent.SetIterateGoalEnabled(agentsConfig.IterateGoalEnabled)
-	// Batch 终态投影：只有 durable 控制面就绪时才装（与 supervision 工具门控同
-	// 口径，无 store 的宿主保持现状）。没有这一钩子，API 宿主的后台 batch 终态
-	// 不会进入 store/digest/wake——父会话在 runtime-server 上永远等不到"batch
-	// 结束"的汇报点（CLI 早有线，见 supervision_batch_projector.go）。
-	if h.getSupervisionStore() != nil {
-		apiAgent.SetBatchLifecycleProjector(h.apiBatchLifecycleProjector())
-	}
-	// A delegated worker may finish before the loop persists the parent
-	// suspension. Reconcile immediately after every successful park so normal
-	// wake admission, rather than the periodic recovery sweep, resumes it.
-	apiAgent.SetTurnSuspensionProjector(h.reconcileParkedTurnSettlement)
 	// P0-B/P2-D：把宿主级共享 batch store 注入每个 API agent。没有这一步，
 	// agent 会惰性创建只属于自己的内存 store，父会话的 progress 投影永远读不到
 	// "batch 进行到哪了"。顺序必须在 SetBatchLifecycleProjector 之后：
@@ -5166,10 +5088,6 @@ func (h *Handler) newAPIAgentWithRuntime(cfg *agent.Config, runtime *agentRuntim
 	var batchCoordinator *agent.SubagentBatchCoordinator
 	if coordinator := h.subagentBatchCoordinator(subagentScheduler); coordinator != nil {
 		batchCoordinator = coordinator
-		// terminal sink 必须显式装上：agent 只会从自身回填 emitter/projector，
-		// 没有 sink 时 batch 终态不会写进父会话 mailbox（父会话只能靠 supervision
-		// wake 知道"有事发生"，拿不到那条 durable 汇报消息）。
-		coordinator.SetTerminalSink(h.apiSubagentBatchTerminalSink())
 		apiAgent.SetSubagentBatchCoordinator(coordinator)
 	}
 
@@ -6248,13 +6166,19 @@ func (h *Handler) applyAgentExecutionPolicy(a *agent.Agent, workspacePath string
 	if readOnly {
 		sandboxCfg.DeniedCommands = appendUniqueStrings(sandboxCfg.DeniedCommands, defaultReadOnlyDeniedCommands()...)
 	}
-	if strings.TrimSpace(workspacePath) != "" {
-		sandboxCfg.AllowedPaths = appendUniqueStrings(sandboxCfg.AllowedPaths, workspacePath)
-		if readOnly {
-			sandboxCfg.ReadOnlyPaths = appendUniqueStrings(sandboxCfg.ReadOnlyPaths, workspacePath)
+	// A bound session workspace is the request anchor, not a static allowlist.
+	// Making it one would reject every external directory before the
+	// external-directory gate could ask/admit it, and would make the API host
+	// diverge from the CLI host for the same parent policy. Only an explicitly
+	// configured sandbox (or read-only enforcement, which needs ReadOnlyPaths and
+	// denied commands) materializes a static sandbox here.
+	if executor.SandboxConfigActive(sandboxCfg) || readOnly {
+		if strings.TrimSpace(workspacePath) != "" {
+			sandboxCfg.AllowedPaths = appendUniqueStrings(sandboxCfg.AllowedPaths, workspacePath)
+			if readOnly {
+				sandboxCfg.ReadOnlyPaths = appendUniqueStrings(sandboxCfg.ReadOnlyPaths, workspacePath)
+			}
 		}
-	}
-	if executor.SandboxConfigActive(sandboxCfg) || strings.TrimSpace(workspacePath) != "" || readOnly {
 		sandboxCfg.Enabled = true
 		toolPolicy.Sandbox = executor.NewSandbox(&sandboxCfg)
 		for _, warning := range toolPolicy.Sandbox.CollectOSSandboxWarnings(context.Background()) {
@@ -6337,10 +6261,6 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 	defer func() {
 		if broker := a.GetToolBroker(); broker != nil {
 			broker.WaitTimeoutPolicy = h.brokerWaitTimeoutPolicy
-			// team_wait resolves its window inside the broker, so the caller-turn
-			// wait budget has to be injected here too — same key/counter as this
-			// host's subagent_wait shell (plan §16.3 "两者共享实现").
-			broker.WaitBudget = &sessionAgentController{handler: h}
 		}
 	}()
 	config := runtimeConfig
@@ -6398,6 +6318,16 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 				lifecycle.SyncLoops()
 			}
 		}
+		// A Team Run started from this turn is a required task of that turn:
+		// the parent may not finalize until the Team's terminal mailbox report
+		// has been consumed.
+		broker.RequiredTaskRegistrar = func(ctx context.Context, parentSessionID, turnID, taskID string) error {
+			registrar, ok := h.AgentMailboxStore().(agentmailbox.RequiredTaskStore)
+			if !ok || registrar == nil {
+				return nil
+			}
+			return registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, taskID)
+		}
 		if orchestrator := h.getTeamOrchestrator(); orchestrator != nil {
 			broker.TeamEvents = orchestrator.Events
 		}
@@ -6410,22 +6340,8 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 			}
 		}
 	}
-
-	// P0-A 方案 A（doc 6.2/7）：把 unified 快照读模型接到模型工具面，让父
-	// agent 一次调用看清整个子 agent 批次，而不是逐行轮询 subagent_wait。门控与
-	// CLI 宿主一致：没有 durable store 时 broker.Supervision 保持 nil，四个
-	// 监督工具不会出现在 Definitions()（悬空工具比缺少工具更糟）。
-	if h.getSupervisionStore() != nil {
-		broker := a.GetToolBroker()
-		if broker == nil {
-			broker = &toolbroker.Broker{}
-			a.SetToolBroker(broker)
-		}
-		if broker.Supervision == nil {
-			if controller := newHandlerSupervisionToolController(h); controller != nil {
-				broker.Supervision = controller
-			}
-		}
+	if broker := a.GetToolBroker(); broker != nil && broker.Supervision == nil {
+		broker.Supervision = newHandlerAgentResultReader(h)
 	}
 
 	if config == nil {
@@ -6496,35 +6412,19 @@ func (h *Handler) getExecutionSupervisor() *supervision.ExecutionSupervisor {
 	cfg := supervision.DefaultExecutionSupervisorConfig()
 	cfg.Enabled = true
 	supervisor := &supervision.ExecutionSupervisor{
-		Store:           runStore,
-		StoreFull:       store,
-		DeliverCritical: h.deliverCriticalLifecycle,
-		Config:          cfg,
-		Interrupter:     toolbroker.AgentSessionRunInterrupter{Controller: &sessionAgentController{handler: h}},
-	}
-	if eventStore := h.getSessionEventStore(); eventStore != nil {
-		mailboxStore := chat.SessionEventMailboxStore{Events: eventStore}
-		supervisor.Dispatcher = toolbroker.CompletionDispatchFunc(func(ctx context.Context, entry supervision.CompletionOutboxEntry) (int64, error) {
-			payload := map[string]interface{}{}
-			if strings.TrimSpace(entry.PayloadJSON) != "" {
-				_ = json.Unmarshal([]byte(entry.PayloadJSON), &payload)
-			}
-			payload["status"] = entry.Status
-			payload["run_id"] = entry.RunID
-			message := toolbroker.BuildSubagentCompletionMailboxMessage(
-				entry.ParentSessionID, entry.SessionID, "", "", "completion_outbox", payload)
-			_, seq, err := mailboxStore.AppendAgentControlMailbox(ctx, entry.ParentSessionID, message)
-			return seq, err
-		})
+		Store:                         runStore,
+		StoreFull:                     store,
+		DeliverCritical:               nil,
+		DisableLifecycleNotifications: true,
+		Config:                        cfg,
+		Interrupter:                   toolbroker.AgentSessionRunInterrupter{Controller: &sessionAgentController{handler: h}},
 	}
 	// 2026-10-04 现场缺口（CLI 同源修复）：扫描产出的 lifecycle wake
 	//（progress_stalled / execution_timed_out 等）没有状态转换点可依赖，父会话
 	// 一旦空闲 wake 即滞留。把"新 wake 已排"这一边沿变成一次异步 drain 尝试；
 	// Runnable / 预算门控仍在 MaybeWakeParent 内，忙或超限时保持 durable。
 	// 必须在 RunLoop 启动前装配，避免扫描与赋值的数据竞争。
-	supervisor.WakeReady = func(_ context.Context, rootScopeID, parentSessionID, _ string) {
-		h.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
-	}
+	supervisor.WakeReady = nil
 	h.executionSupervisor = supervisor
 	ctx, cancel := context.WithCancel(context.Background())
 	h.executionSupervisorStop = cancel
@@ -6662,6 +6562,11 @@ func (h *Handler) getBackgroundManager(config *runtimecfg.RuntimeConfig) *backgr
 	if h.backgroundManager != nil && h.backgroundConfigKey == key {
 		return h.backgroundManager
 	}
+	// A late sweep may have observed no manager before shutdown detached it.
+	// Check under the installation lock: do not open a new store or scheduler.
+	if h.supervisionRuntimeClosed.Load() {
+		return nil
+	}
 	manager := background.NewManager(background.Config{
 		MaxOutputBytes:          bgCfg.MaxOutputBytes,
 		DefaultTimeout:          bgCfg.DefaultTimeout,
@@ -6683,10 +6588,10 @@ func (h *Handler) getBackgroundManager(config *runtimecfg.RuntimeConfig) *backgr
 		OrphanReaperInterval:    bgCfg.OrphanReaperInterval,
 		RecoverPendingOnStart:   bgCfg.RecoverPendingOnStart,
 		EventHandler:            h.handleBackgroundEvent,
-		RetentionGuard:          h.backgroundRetentionGuard(),
 	})
 	h.backgroundManager = manager
 	h.backgroundConfigKey = key
+	go h.replayRequiredBackgroundReports(context.Background(), manager)
 	// shell 默认 job-first：把同一个后台 manager 注入进程级共享工具面
 	//（AgentAdapter→tools.Manager）。重复注入无害（同一 manager 实例），
 	// config key 变化时会以新 manager 再注入一次。
@@ -6698,27 +6603,6 @@ func (h *Handler) getBackgroundManager(config *runtimecfg.RuntimeConfig) *backgr
 		}
 	}
 	return manager
-}
-
-// backgroundRetentionGuard pins a terminal job while a durable parked-turn
-// suspension still references its job: obligation. A read failure protects the
-// job, because deleting the only terminal evidence would leave the parent
-// unable to settle.
-func (h *Handler) backgroundRetentionGuard() func(context.Context, background.Job) bool {
-	if h == nil {
-		return nil
-	}
-	return func(ctx context.Context, job background.Job) bool {
-		batchStore := h.peekSubagentBatchStore()
-		if batchStore == nil {
-			return false
-		}
-		pinned, err := subagentbatch.TurnSuspensionReferences(ctx, batchStore, subagentbatch.BackgroundJobObligationID(job.ID))
-		if err != nil {
-			return true
-		}
-		return pinned
-	}
 }
 
 func (h *Handler) handleBackgroundEvent(event background.JobEvent) {
@@ -6740,15 +6624,12 @@ func (h *Handler) handleBackgroundEvent(event background.JobEvent) {
 	if sessionID != "" && event.JobID != "" {
 		h.updateSessionActiveJobs(sessionID, event.JobID, event.Type)
 	}
-	// 终态 / 巡检到点分别投影到 supervision inbox 并按族调度唤醒（异步、best-effort）：
-	// 终态唤醒空闲会话去读结果，巡检按 progress 预算提醒一次进展。output 等高频事件
-	// 在此白名单之外，绝不触发调度。
+	// Only a terminal required job enters the parent mailbox. Detached jobs,
+	// monitor ticks and high-frequency output events never create parent-turn
+	// notifications.
 	if sessionID != "" && event.JobID != "" {
-		switch supervision.ClassifyBackgroundJobEvent(event.Type) {
-		case supervision.BackgroundJobFamilyTerminal:
+		if isTerminalBackgroundJobEventType(event.Type) {
 			go h.projectBackgroundJobTerminal(context.Background(), event, sessionID)
-		case supervision.BackgroundJobFamilyMonitor:
-			go h.projectBackgroundJobMonitor(context.Background(), event, sessionID)
 		}
 	}
 	runtimeEvent := runtimeevents.Event{
@@ -9566,7 +9447,7 @@ func buildSkillExposureMessages(registry *skill.Registry, names []string, cfg *a
 	seen := make(map[string]struct{}, len(names))
 
 	// 目录块：仅在配置可用且注册表非空时注入。
-	if catalogMsgs := buildSkillCatalogMessages(registry, cfg); len(catalogMsgs) > 0 {
+	if catalogMsgs := buildSkillCatalogMessages(registry, cfg, opts.CatalogVisibility); len(catalogMsgs) > 0 {
 		messages = append(messages, catalogMsgs...)
 	}
 
@@ -9629,11 +9510,75 @@ type skillExposureOptions struct {
 	Effort     string
 	// SubstitutionEnabled 来自 skills_runtime.argument_substitution（默认 on）。
 	SubstitutionEnabled bool
+	// CatalogVisibility is the read-only preflight for the resident catalog.
+	// Entries that would need an approval are hidden instead of advertised.
+	CatalogVisibility skill.CatalogVisibilityOptions
+}
+
+// apiSkillCatalogVisibility derives the catalog preflight from the session's
+// workspace, admissions, read-only roots and the resolved profile policy. It
+// never prompts and never records an admission; entries that would need one
+// are hidden instead of advertised.
+func apiSkillCatalogVisibility(session *chat.Session, profileState *profileRuntimeState, workspacePath string, actorPolicy *runtimepolicy.ToolExecutionPolicy) skill.CatalogVisibilityOptions {
+	opts := skill.CatalogVisibilityOptions{
+		WorkspaceRoot:  strings.TrimSpace(workspacePath),
+		PermissionMode: "default",
+	}
+	if session != nil {
+		sessionCtx := runtimehost.ExtractSessionContext(session)
+		if path := strings.TrimSpace(sessionCtx.WorkspacePath); path != "" {
+			opts.WorkspaceRoot = path
+		}
+		opts.AllowedRoots = append([]string(nil), sessionCtx.AllowedRoots...)
+		opts.ReadOnlyRoots = append([]string(nil), sessionCtx.ReadOnlyRoots...)
+		if mode := strings.TrimSpace(sessionCtx.PermissionMode); mode != "" {
+			opts.PermissionMode = mode
+		}
+	}
+	if opts.WorkspaceRoot == "" {
+		if wd, err := os.Getwd(); err == nil {
+			opts.WorkspaceRoot = wd
+		}
+	}
+	policy := actorPolicy
+	if policy == nil && profileState != nil {
+		policy = profileState.ToolPolicy
+	}
+	if policy == nil {
+		return opts
+	}
+	opts.ToolAllowed = func(name string) bool { return policy.AllowTool(name) == nil }
+	sandboxes := policy.SandboxPolicies()
+	if len(sandboxes) > 0 {
+		opts.StaticSandboxAllows = func(path string) bool {
+			for _, sandbox := range sandboxes {
+				if err := sandbox.CheckPermission(executor.OpRead, path); err != nil {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return opts
+}
+
+// skillCatalogVisibility resolves the parent actor's policy first, then falls
+// back to the resolved profile policy before an actor exists.
+func (h *Handler) skillCatalogVisibility(session *chat.Session, profileState *profileRuntimeState, workspacePath string) skill.CatalogVisibilityOptions {
+	var actorPolicy *runtimepolicy.ToolExecutionPolicy
+	if h != nil && session != nil {
+		if hub := h.getSessionHub(); hub != nil {
+			if actor, ok := hub.Get(sessionID(session)); ok && actor != nil {
+				actorPolicy = actor.ToolExecutionPolicy()
+			}
+		}
+	}
+	return apiSkillCatalogVisibility(session, profileState, workspacePath, actorPolicy)
 }
 
 // buildSkillCatalogMessages 把全量可用技能目录渲染为系统消息（SK-1/SK-2）。
 // 仅在配置可用时注入；catalog 条目永不因预算消失，只裁剪描述。
-func buildSkillCatalogMessages(registry *skill.Registry, cfg *agentconfig.SkillsRuntimeConfig) []types.Message {
+func buildSkillCatalogMessages(registry *skill.Registry, cfg *agentconfig.SkillsRuntimeConfig, visibility skill.CatalogVisibilityOptions) []types.Message {
 	if registry == nil || cfg == nil {
 		return nil
 	}
@@ -9642,6 +9587,14 @@ func buildSkillCatalogMessages(registry *skill.Registry, cfg *agentconfig.Skills
 		return nil
 	}
 	entries := skill.BuildCatalogEntries(summaries)
+	if len(entries) == 0 {
+		return nil
+	}
+	entries, hidden := skill.FilterCatalogEntries(entries, visibility)
+	if len(hidden) > 0 {
+		logger.Debug("skill catalog entries hidden by session visibility",
+			logger.Int("count", len(hidden)))
+	}
 	if len(entries) == 0 {
 		return nil
 	}

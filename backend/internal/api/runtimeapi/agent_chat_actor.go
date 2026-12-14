@@ -101,6 +101,7 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 		SessionID:           sid,
 		Effort:              run.ReasoningEffort,
 		SubstitutionEnabled: skillCfg.ArgumentSubstitutionEnabled(),
+		CatalogVisibility:   apiSkillCatalogVisibility(run.Session, run.ProfileState, run.WorkspacePath, actor.ToolExecutionPolicy()),
 	})
 	if skillErr != nil {
 		h.writeAgentChatExecutionError(ctx, w, http.StatusBadRequest, skillErr, run.Session, run.TraceID)

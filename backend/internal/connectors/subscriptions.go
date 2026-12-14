@@ -43,8 +43,6 @@ var subscriptionEventTable = []subscriptionEvent{
 	{Canonical: "assistant_delta", Family: "conversation"},
 	{Canonical: "agent.turn.started", Family: "turn"},
 	{Canonical: "agent.turn.finished", Aliases: []string{"completion"}, Family: "turn", Kind: AttentionKindCompletion},
-	{Canonical: "turn.suspended", Family: "turn"},
-	{Canonical: "turn.resumed", Family: "turn"},
 	{Canonical: "session_start", Family: "turn"},
 	{Canonical: "session_end", Family: "turn"},
 	{Canonical: "session.interrupted", Aliases: []string{"interrupted"}, Family: "turn"},

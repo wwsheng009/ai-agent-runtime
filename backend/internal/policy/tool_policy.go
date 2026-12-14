@@ -46,6 +46,9 @@ type ToolExecutionPolicy struct {
 	CapabilityResolver     CapabilityResolver
 	BlockUntrustedMCP      bool
 	Sandbox                *executor.Sandbox
+	// SandboxConstraints preserves independently declared parent and child
+	// boundaries. Every constraint must allow a call.
+	SandboxConstraints []*executor.Sandbox
 	// PlanModeActive marks that the session is in plan mode, and
 	// PlanWriteAllowPaths / PlanWriteAllowPathsResolved carry the plan write
 	// allowlist (raw relative / workspace-resolved absolute, see
@@ -488,7 +491,8 @@ func (p *ToolExecutionPolicy) allowToolCall(ctx context.Context, tool skill.Tool
 	// A non-string path/url/command cannot be inspected, and silently skipping
 	// it would turn a sandbox or read-only rule into a no-op. Refuse the call
 	// instead of running it with unverifiable arguments.
-	if p.ReadOnly || p.Sandbox != nil {
+	sandboxes := p.SandboxPolicies()
+	if p.ReadOnly || len(sandboxes) > 0 {
 		if issues := policyArgKindIssues(args, argKeys); len(issues) > 0 {
 			return fmt.Errorf("policy cannot verify tool arguments before execution: %s", strings.Join(issues, "; "))
 		}
@@ -537,13 +541,15 @@ func (p *ToolExecutionPolicy) allowToolCall(ctx context.Context, tool skill.Tool
 		return nil
 	}
 
-	if p.Sandbox == nil {
+	if len(sandboxes) == 0 {
 		return nil
 	}
 
 	for _, command := range commands {
-		if err := p.Sandbox.ValidateCommand(command); err != nil {
-			return err
+		for _, sandbox := range sandboxes {
+			if err := sandbox.ValidateCommand(command); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -552,8 +558,10 @@ func (p *ToolExecutionPolicy) allowToolCall(ctx context.Context, tool skill.Tool
 		op = executor.OpWrite
 	}
 	for _, rawURL := range collectStringArgs(args, argKeys.url) {
-		if err := p.Sandbox.CheckURL(rawURL); err != nil {
-			return err
+		for _, sandbox := range sandboxes {
+			if err := sandbox.CheckURL(rawURL); err != nil {
+				return err
+			}
 		}
 	}
 	// P1-4: paths owned by a remote filesystem (MCP tool server, browser,
@@ -576,20 +584,42 @@ func (p *ToolExecutionPolicy) allowToolCall(ctx context.Context, tool skill.Tool
 			roleOp = executor.OpWrite
 		}
 		for _, path := range collectStringArgs(args, map[string]bool{key: true}) {
-			if err := p.Sandbox.CheckPermission(roleOp, p.resolvePolicyPath(ctx, path)); err != nil {
-				return err
+			for _, sandbox := range sandboxes {
+				if err := sandbox.CheckPermission(roleOp, p.resolvePolicyPath(ctx, path)); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	for _, path := range collectPathArgs(args, argKeys) {
 		// Resolve exactly like the executor: a relative path means "inside the
 		// session workspace", not "inside the server process directory".
-		if err := p.Sandbox.CheckPermission(op, p.resolvePolicyPath(ctx, path)); err != nil {
-			return err
+		for _, sandbox := range sandboxes {
+			if err := sandbox.CheckPermission(op, p.resolvePolicyPath(ctx, path)); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
+}
+
+// SandboxPolicies returns the active independent sandbox layers in evaluation
+// order. The returned slice is detached from the policy.
+func (p *ToolExecutionPolicy) SandboxPolicies() []*executor.Sandbox {
+	if p == nil {
+		return nil
+	}
+	out := make([]*executor.Sandbox, 0, 1+len(p.SandboxConstraints))
+	if p.Sandbox != nil {
+		out = append(out, p.Sandbox)
+	}
+	for _, sandbox := range p.SandboxConstraints {
+		if sandbox != nil {
+			out = append(out, sandbox)
+		}
+	}
+	return out
 }
 
 // shellReadOnlySegmentHint 渲染只读拒绝里失败段的位置与内容（P1-5）：
@@ -665,6 +695,7 @@ func (p *ToolExecutionPolicy) Clone() *ToolExecutionPolicy {
 		CapabilityScopeEnabled: p.CapabilityScopeEnabled,
 		CapabilityResolver:     p.CapabilityResolver,
 		BlockUntrustedMCP:      p.BlockUntrustedMCP,
+		SandboxConstraints:     make([]*executor.Sandbox, 0, len(p.SandboxConstraints)),
 		PathAnchorRoot:         p.PathAnchorRoot,
 	}
 	cloned.PlanModeActive = p.PlanModeActive
@@ -673,6 +704,13 @@ func (p *ToolExecutionPolicy) Clone() *ToolExecutionPolicy {
 	if p.Sandbox != nil {
 		cfg := p.Sandbox.Config()
 		cloned.Sandbox = executor.NewSandbox(&cfg)
+	}
+	for _, sandbox := range p.SandboxConstraints {
+		if sandbox == nil {
+			continue
+		}
+		cfg := sandbox.Config()
+		cloned.SandboxConstraints = append(cloned.SandboxConstraints, executor.NewSandbox(&cfg))
 	}
 	return cloned
 }

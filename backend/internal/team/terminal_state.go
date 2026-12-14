@@ -18,7 +18,18 @@ type TerminalTeamServices struct {
 	Mailbox             *MailboxService
 	Events              *TeamEventBus
 	IgnoreBusyTeammates bool
+	// OnTerminal is notified once a terminal Team outcome and its summary are
+	// persisted. It runs outside the per-Team summary lock. The callback is
+	// required to be idempotent: a later reconciliation of an already
+	// terminal Team reports the same outcome again, and the host dedupes by
+	// its own stable message id instead of relying on this hook firing once.
+	OnTerminal TerminalTeamReportFunc
 }
+
+// TerminalTeamReportFunc receives the durable terminal outcome of one Team.
+// It carries the Team-level result only: internal tasks, leases and node state
+// stay inside the Team.
+type TerminalTeamReportFunc func(ctx context.Context, teamID string, result TerminalTeamResult)
 
 // TerminalTeamResult captures the outcome of a terminal-state reconciliation.
 type TerminalTeamResult struct {
@@ -334,7 +345,7 @@ func currentTeamStatus(record *Team) TeamStatus {
 	return record.Status
 }
 
-func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult, tasks []Task) (*TerminalTeamResult, error) {
+func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult, tasks []Task) (_ *TerminalTeamResult, err error) {
 	if result == nil || !result.Terminal {
 		return result, nil
 	}
@@ -347,67 +358,83 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 			},
 		})
 	}
+	// The reporter is registered before the summary lock so it runs after the
+	// lock is released, and it is skipped when reconciliation failed: a
+	// half-resolved summary must never reach the parent as a terminal report.
+	defer func() {
+		if err == nil {
+			notifyTerminalTeamReport(ctx, services, teamID, result)
+		}
+	}()
 	unlock := lockTerminalTeamSummary(teamID)
 	defer unlock()
-	if found, err := applyPersistedTerminalSummary(ctx, services.Store, teamID, result); err != nil {
+	found, err := applyPersistedTerminalSummary(ctx, services.Store, teamID, result)
+	if err != nil {
 		return nil, err
-	} else if found {
-		return result, nil
 	}
-	if tasks == nil {
-		var err error
-		tasks, err = services.Store.ListTasks(ctx, TaskFilter{TeamID: teamID})
-		if err != nil {
-			return nil, err
+	if !found {
+		if tasks == nil {
+			var err error
+			tasks, err = services.Store.ListTasks(ctx, TaskFilter{TeamID: teamID})
+			if err != nil {
+				return nil, err
+			}
 		}
-	}
 
-	budgetExhausted := false
-	if reader, ok := services.Store.(TeamRunBudgetReader); ok {
-		if budget, budgetErr := reader.GetTeamRunBudgetByTeamID(ctx, teamID); budgetErr == nil && budget != nil {
-			budgetExhausted = budget.Exhausted
+		budgetExhausted := false
+		if reader, ok := services.Store.(TeamRunBudgetReader); ok {
+			if budget, budgetErr := reader.GetTeamRunBudgetByTeamID(ctx, teamID); budgetErr == nil && budget != nil {
+				budgetExhausted = budget.Exhausted
+			}
 		}
-	}
-	var summaryResult *FinalSummaryResult
-	if budgetExhausted {
-		summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackBudgetExhausted)
-	} else if services.Planner != nil {
-		generated, err := services.Planner.FinalSummaryDetailed(ctx, teamID)
-		if err != nil {
-			emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, nil, err)
-			summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackLeadSessionError)
+		var summaryResult *FinalSummaryResult
+		if budgetExhausted {
+			summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackBudgetExhausted)
+		} else if services.Planner != nil {
+			generated, err := services.Planner.FinalSummaryDetailed(ctx, teamID)
+			if err != nil {
+				emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, nil, err)
+				summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackLeadSessionError)
+			} else {
+				summaryResult = generated
+			}
 		} else {
-			summaryResult = generated
+			summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackPlannerNotConfigured)
 		}
-	} else {
-		summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackPlannerNotConfigured)
-	}
-	if summaryResult == nil || strings.TrimSpace(summaryResult.Summary) == "" {
-		summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackLeadOutputEmpty)
-	}
-	applyTerminalTeamSummaryResult(result, summaryResult)
-	if summaryResult.HasSessionError() {
-		emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, summaryResult, summaryResult.SessionError)
-	}
+		if summaryResult == nil || strings.TrimSpace(summaryResult.Summary) == "" {
+			summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackLeadOutputEmpty)
+		}
+		applyTerminalTeamSummaryResult(result, summaryResult)
+		if summaryResult.HasSessionError() {
+			emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, summaryResult, summaryResult.SessionError)
+		}
 
-	payload := BuildFinalSummaryEventPayload(summaryResult)
-	appendTerminalOutcomePayload(payload, result.Status, tasks)
-	emitTerminalTeamEvent(services.Store, services.Events, TeamEvent{
-		Type:    "team.summary",
-		TeamID:  teamID,
-		Payload: payload,
-	})
-	if services.Mailbox != nil {
-		_, _ = services.Mailbox.Send(ctx, MailMessage{
-			TeamID:    teamID,
-			FromAgent: "lead",
-			ToAgent:   "*",
-			Kind:      "done",
-			Body:      result.Summary,
-			Metadata:  payload,
+		payload := BuildFinalSummaryEventPayload(summaryResult)
+		appendTerminalOutcomePayload(payload, result.Status, tasks)
+		emitTerminalTeamEvent(services.Store, services.Events, TeamEvent{
+			Type:    "team.summary",
+			TeamID:  teamID,
+			Payload: payload,
 		})
+		if services.Mailbox != nil {
+			_, _ = services.Mailbox.Send(ctx, MailMessage{
+				TeamID:    teamID,
+				FromAgent: "lead",
+				ToAgent:   "*",
+				Kind:      "done",
+				Body:      result.Summary,
+				Metadata:  payload,
+			})
+		}
 	}
 	return result, nil
+}
+
+func notifyTerminalTeamReport(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult) {
+	if services.OnTerminal == nil || result == nil || !result.Terminal {
+		return
+	}
+	services.OnTerminal(ctx, strings.TrimSpace(teamID), *result)
 }
 
 func lockTerminalTeamSummary(teamID string) func() {

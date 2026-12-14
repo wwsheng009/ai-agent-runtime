@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // runtimeServerControlCaller is the narrow HTTP surface needed by remote
@@ -68,10 +67,6 @@ func tryExecuteRuntimeServerControlCommand(session *ChatSession, command string)
 		return executeRemoteAgentsCommand(session, command), true
 	case commandMatches(cmdLower, "/memory"):
 		return executeRemoteMemoryCommand(session, command), true
-	case commandMatches(cmdLower, "/supervision"):
-		return executeRemoteSupervisionCommand(session, command), true
-	case commandMatches(cmdLower, "/debug") && remoteDebugSupervisionWatchdog(command):
-		return executeRemoteSupervisionCommand(session, "/supervision watchdog"), true
 	default:
 		return CommandResult{}, false
 	}
@@ -89,19 +84,6 @@ func addChatMemoryFilterQuery(values url.Values, filters chatMemoryFilterOptions
 	}
 	for _, tag := range filters.Tags {
 		values.Add("tag", tag)
-	}
-}
-
-func remoteDebugSupervisionWatchdog(command string) bool {
-	fields := strings.Fields(strings.ToLower(extractCommandArgument(command)))
-	if len(fields) < 2 || fields[0] != "supervision" {
-		return false
-	}
-	switch fields[1] {
-	case "watchdog", "supervisor", "execution-supervisor":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -684,189 +666,5 @@ func executeRemoteMemoryJobsCommand(
 		return commandErrorResult(fmt.Errorf(
 			"runtime-server 模式未接入 /memory jobs %s；已显式拒绝，未访问本地项目记忆", sub,
 		))
-	}
-}
-
-func executeRemoteSupervisionCommand(session *ChatSession, command string) CommandResult {
-	caller, err := runtimeServerControl(session)
-	if err != nil {
-		return commandErrorResult(err)
-	}
-	req, err := parseChatSupervisionRequest(extractCommandArgument(command))
-	if err != nil {
-		return commandErrorResult(err)
-	}
-	switch req.Subcommand {
-	case "help":
-		return commandTextResult(chatSupervisionUsageText())
-	case "status", "audit":
-		return executeRemoteSupervisionAudit(session, caller, req)
-	case "wake":
-		return executeRemoteSupervisionWake(session, caller, req)
-	default:
-		detail, err := parseChatDebugSupervisionRequest(req.Forward)
-		if err != nil {
-			return commandErrorResult(err)
-		}
-		return executeRemoteSupervisionDetail(session, caller, detail)
-	}
-}
-
-func executeRemoteSupervisionAudit(session *ChatSession, caller runtimeServerControlCaller, req chatSupervisionRequest) CommandResult {
-	sessionID := runtimeServerSessionID(session)
-	if sessionID == "" {
-		return commandErrorResult(fmt.Errorf("当前会话没有 runtime session id"))
-	}
-	values := url.Values{}
-	values.Set("root_session_id", sessionID)
-	if strings.TrimSpace(req.TeamID) != "" {
-		values.Del("root_session_id")
-		values.Set("root_team_id", strings.TrimSpace(req.TeamID))
-	}
-	if req.Limit > 0 {
-		values.Set("limit", strconv.Itoa(req.Limit))
-	}
-	var response map[string]interface{}
-	if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodGet, "/api/runtime/supervision/audit", values.Encode(), nil, &response); err != nil {
-		return commandErrorResult(fmt.Errorf("读取 server supervision audit 失败: %w", err))
-	}
-	return commandTextResult(remoteJSONText(response))
-}
-
-func executeRemoteSupervisionWake(session *ChatSession, caller runtimeServerControlCaller, req chatSupervisionRequest) CommandResult {
-	if !req.Deliver {
-		return executeRemoteSupervisionAudit(session, caller, req)
-	}
-	sessionID := runtimeServerSessionID(session)
-	if sessionID == "" {
-		return commandErrorResult(fmt.Errorf("当前会话没有 runtime session id"))
-	}
-	body := map[string]interface{}{
-		"root_scope_id":            sessionID,
-		"target_parent_session_id": sessionID,
-	}
-	if req.Limit > 0 {
-		body["limit"] = req.Limit
-	}
-	var response map[string]interface{}
-	if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, "/api/runtime/supervision/wake/drain", "", body, &response); err != nil {
-		return commandErrorResult(fmt.Errorf("投递 server supervision wake 失败: %w", err))
-	}
-	return commandTextResult(remoteJSONText(response))
-}
-
-func executeRemoteSupervisionDetail(session *ChatSession, caller runtimeServerControlCaller, req chatDebugSupervisionRequest) CommandResult {
-	sessionID := runtimeServerSessionID(session)
-	if sessionID == "" {
-		return commandErrorResult(fmt.Errorf("当前会话没有 runtime session id"))
-	}
-	switch strings.ToLower(strings.TrimSpace(req.Subcommand)) {
-	case "list":
-		values := url.Values{}
-		values.Set("root_scope_id", sessionID)
-		values.Set("include_resolved_since", "true")
-		if req.Limit > 0 {
-			values.Set("limit", strconv.Itoa(req.Limit))
-		}
-		var response map[string]interface{}
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodGet, "/api/runtime/supervision/digest", values.Encode(), nil, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("读取 server supervision digest 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "metrics":
-		values := url.Values{}
-		values.Set("root_session_id", sessionID)
-		if req.Limit > 0 {
-			values.Set("window_limit", strconv.Itoa(req.Limit))
-		}
-		var response map[string]interface{}
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodGet, "/api/runtime/supervision/metrics", values.Encode(), nil, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("读取 server supervision metrics 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "ack":
-		if strings.TrimSpace(req.Note) == "" {
-			return commandErrorResult(fmt.Errorf("ack 必须带 --note <审计说明>"))
-		}
-		body := map[string]interface{}{
-			"root_scope_id":        sessionID,
-			"note":                 strings.TrimSpace(req.Note),
-			"expected_version":     req.ExpectedVersion,
-			"has_expected_version": req.HasVersion,
-		}
-		var response map[string]interface{}
-		path := "/api/runtime/supervision/notifications/" + url.PathEscape(req.NotificationID) + "/ack"
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, path, "", body, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("server supervision ack 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "defer":
-		until, err := parseChatDebugSupervisionUntil(req.Until)
-		if err != nil {
-			return commandErrorResult(err)
-		}
-		body := map[string]interface{}{
-			"root_scope_id":        sessionID,
-			"until":                until.UTC().Format(time.RFC3339),
-			"reason":               strings.TrimSpace(req.Reason),
-			"expected_version":     req.ExpectedVersion,
-			"has_expected_version": req.HasVersion,
-		}
-		var response map[string]interface{}
-		path := "/api/runtime/supervision/notifications/" + url.PathEscape(req.NotificationID) + "/defer"
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, path, "", body, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("server supervision defer 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "resolve":
-		body := map[string]interface{}{
-			"root_scope_id":        sessionID,
-			"resolution":           strings.TrimSpace(req.State),
-			"expected_version":     req.ExpectedVersion,
-			"has_expected_version": req.HasVersion,
-		}
-		var response map[string]interface{}
-		path := "/api/runtime/supervision/notifications/" + url.PathEscape(req.NotificationID) + "/resolve"
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, path, "", body, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("server supervision resolve 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "control":
-		cascade := "target"
-		if strings.EqualFold(strings.TrimSpace(req.Cascade), "descendants") {
-			cascade = "descendants"
-		}
-		body := map[string]interface{}{
-			"root_scope_id":        sessionID,
-			"action":               strings.TrimSpace(req.Action),
-			"reason":               strings.TrimSpace(req.Reason),
-			"cascade_mode":         cascade,
-			"expected_version":     req.ExpectedVersion,
-			"has_expected_version": req.HasVersion,
-		}
-		var response map[string]interface{}
-		path := "/api/runtime/supervision/notifications/" + url.PathEscape(req.NotificationID) + "/control"
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodPost, path, "", body, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("server supervision control 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "state":
-		var response map[string]interface{}
-		path := runtimeServerSessionPath(session, "/runtime")
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodGet, path, "", nil, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("读取 server supervision state 失败: %w", err))
-		}
-		return commandTextResult(remoteJSONText(response))
-	case "watchdog", "supervisor", "execution-supervisor":
-		var response map[string]interface{}
-		if _, err := caller.doRuntimeServerJSON(context.Background(), session, http.MethodGet, "/api/runtime/supervision/watchdog", "", nil, &response); err != nil {
-			return commandErrorResult(fmt.Errorf("读取 server execution supervisor watchdog 失败: %w", err))
-		}
-		if text, _ := response["text"].(string); strings.TrimSpace(text) != "" {
-			return commandTextResult(text)
-		}
-		return commandTextResult(remoteJSONText(response))
-	default:
-		return commandErrorResult(fmt.Errorf("runtime-server 模式未接入 /supervision %s", req.Subcommand))
 	}
 }

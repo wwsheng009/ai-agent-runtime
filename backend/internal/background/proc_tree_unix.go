@@ -15,6 +15,13 @@ type processTree struct {
 	pgid int
 }
 
+func terminateRecordedProcess(pid int, identity string) error {
+	if pid <= 0 || (identity != "" && processMatchesGone(pid, identity)) {
+		return nil
+	}
+	return (&processTree{pgid: pid}).Terminate()
+}
+
 func attachProcessTree(pid int, killOnClose bool) (*processTree, error) {
 	if pid <= 0 {
 		return nil, fmt.Errorf("invalid pid %d", pid)

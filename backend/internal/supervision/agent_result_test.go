@@ -56,7 +56,7 @@ func TestBuildReadResultPayloadMaxCharsBudget(t *testing.T) {
 func TestBuildReadResultPayloadUsageAndIdentity(t *testing.T) {
 	finished := time.Date(2026, 9, 17, 11, 30, 0, 0, time.UTC)
 	record := AgentResultRecord{
-		Source:     ResultSourceCompletionPayload,
+		Source:     ResultSourceMailbox,
 		SessionID:  "child-9",
 		Status:     "succeeded",
 		Summary:    "done",
@@ -65,7 +65,7 @@ func TestBuildReadResultPayloadUsageAndIdentity(t *testing.T) {
 	}
 	payload := BuildReadResultPayload(record, ReadResultArgs{})
 	require.Equal(t, "child-9", payload.SessionID)
-	require.Equal(t, ResultSourceCompletionPayload, payload.Source)
+	require.Equal(t, ResultSourceMailbox, payload.Source)
 	require.NotNil(t, payload.Usage)
 	require.Equal(t, 30, payload.Usage.TotalTokens)
 	require.NotNil(t, payload.FinishedAt)
@@ -208,7 +208,7 @@ func TestClassifyReadResultFailure(t *testing.T) {
 	cases := []struct {
 		name   string
 		record AgentResultRecord
-		want   string
+		want   ReadResultFailureKind
 	}{
 		{name: "success", record: AgentResultRecord{Success: true, Status: "completed"}, want: ""},
 		{name: "canceled run", record: AgentResultRecord{Status: "failed", Errors: []AgentResultError{{Message: "context canceled"}}}, want: ReadResultFailureCanceled},

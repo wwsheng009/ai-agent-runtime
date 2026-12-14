@@ -165,8 +165,8 @@ func TurnIDFromContext(ctx context.Context) string {
 }
 
 // WithEpisodeID annotates an agent run with the durable logical episode that
-// owns any obligations it dispatches. Automatic resumes reuse the parked
-// episode; a user follow-up after finalization gets a fresh one.
+// owns any child tasks it dispatches. A user follow-up after finalization gets
+// a fresh episode.
 func WithEpisodeID(ctx context.Context, episodeID string) context.Context {
 	episodeID = strings.TrimSpace(episodeID)
 	if episodeID == "" {

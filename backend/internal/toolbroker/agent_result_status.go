@@ -3,8 +3,6 @@ package toolbroker
 import (
 	"fmt"
 	"strings"
-
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // agentResultStatus selects the same conservative result status for terminal
@@ -24,11 +22,13 @@ func agentResultStatus(agent AgentStatusResult) string {
 		agent.Queued || agent.CurrentTurnID != "" {
 		return "running"
 	}
-	execution := subagentbatch.ExecutionStatus(strings.ToLower(strings.TrimSpace(agent.ExecutionStatus)))
-	if execution != "" && !subagentbatch.ExecutionTerminal(execution) {
+	execution := strings.ToLower(strings.TrimSpace(agent.ExecutionStatus))
+	if execution != "" && !isTerminalAgentExecution(execution) {
 		switch execution {
-		case subagentbatch.ExecutionPending, subagentbatch.ExecutionRunning:
-			return string(execution)
+		case "pending", "queued", "ready":
+			return "pending"
+		case "running", "canceling":
+			return "running"
 		default:
 			// ExecutionStatus is canonical, not a legacy task/session alias.
 			// Unknown values must not inherit success from an old task.
@@ -41,13 +41,23 @@ func agentResultStatus(agent AgentStatusResult) string {
 		}
 	}
 	task := strings.TrimSpace(agent.CurrentTaskStatus)
-	if strings.EqualFold(task, "ready") && subagentbatch.ExecutionTerminal(execution) {
+	if strings.EqualFold(task, "ready") && isTerminalAgentExecution(execution) {
 		// Team/task projections can lag execution completion. Only canonical
 		// terminal evidence may replace ready; other live/unknown task states
 		// still fall through as pending.
-		return string(execution)
+		return execution
 	}
-	return firstNonEmptySynthesisValue(task, string(execution), agent.RunStatus, agent.Status)
+	return firstNonEmptySynthesisValue(task, execution, agent.RunStatus, agent.Status)
+}
+
+func isTerminalAgentExecution(status string) bool {
+	switch status {
+	case "succeeded", "completed", "completed_with_failures", "failed",
+		"canceled", "timed_out", "orphaned", "superseded", "rejected", "abandoned":
+		return true
+	default:
+		return false
+	}
 }
 
 // agentResultError makes an existing abnormal terminal row consumable even

@@ -12,11 +12,8 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
-	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
-	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
 // Supervision store wiring follows the team store pattern: the runtime server
@@ -60,7 +57,6 @@ func (h *Handler) SetSupervisionConfig(cfg supervision.Config) {
 	h.supervisionStoreMu.Lock()
 	h.supervisionConfig = cfg
 	h.supervisionStoreMu.Unlock()
-	h.syncSupervisionProgressCheck()
 }
 
 // supervisionTuning returns this host's supervision config with semantic
@@ -73,59 +69,6 @@ func (h *Handler) supervisionTuning() supervision.Config {
 	cfg := h.supervisionConfig
 	h.supervisionStoreMu.RUnlock()
 	return cfg.WithDefaults()
-}
-
-// bindSupervisionTurnEndConsumer subscribes parent session turn-end events
-// once so wakes accumulated while a parent was busy are drained as soon as
-// the parent becomes idle again (doc 6.5 rule 2 closure). It reacts to any
-// session turn end: for a root session it drains root wakes; for an
-// intermediate parent it drains that parent's own child wakes.
-//
-// 2026-09-22 调整（docs/plan/supervision-manual-audit-plan-20260922.md）：该
-// 自动核查默认关闭（supervision.turn_end_check，nil/false 等价）。开关在事件
-// 回调里判定而不是订阅时判定，因为控制面装配先于
-// SetSupervisionConfig 调用（cmd/runtime-server/main.go），订阅时配置尚未到达。
-// 关闭时 turn 结束不产生任何 drain/self-check；积压 wake 由下一次自然 turn 的
-// preflight digest 被动注入，或经 POST /supervision/wake/drain 显式投递。
-func (h *Handler) bindSupervisionTurnEndConsumer() {
-	if h == nil {
-		return
-	}
-	h.supervisionWakeOnce.Do(func() {
-		bus := h.getRuntimeEventBus()
-		if bus == nil {
-			return
-		}
-		bus.SubscribeCancelable(chat.EventSessionEnd, func(event runtimeevents.Event) {
-			sessionID := strings.TrimSpace(event.SessionID)
-			if sessionID == "" {
-				return
-			}
-			// EventBus callbacks run on the actor's terminal stack. Enqueue
-			// only; the independent dispatcher performs admission/self-check
-			// after the publisher has fully unwound.
-			h.requestSupervisionTurnEndWakeDrain("", sessionID)
-		})
-	})
-}
-
-// apiTurnEndWakeProbeLimit 限制 turn-end 判定时的 pending wake 读取条数：只要命中
-// 一条非 progress 类就放行，无需读出全部积压。
-const apiTurnEndWakeProbeLimit = 16
-
-// apiTurnEndWakeDrainAllowed 判定父会话 turn 结束时是否允许排空 wake：
-//   - supervision.turn_end_check 显式开启 ⇒ 全量放行（历史语义）；
-//   - 关闭时仅当存在**非 progress 类**的 pending wake 才放行——子代理终态、审批、
-//     失败、obligation 结算都属于这一类，而周期进度自检（opt-in）不在此列。
-//
-// 与 CLI 宿主 chat_actor_host.go 的 turnEndWakeDrainAllowed 同口径：把"子代理结束
-// 必须能唤醒父会话"从 opt-in 开关里解耦出来，同时保留开关对进度自检的约束与
-// wake 预算（MaxAutoWakePerWindow）的限流。
-func (h *Handler) apiTurnEndWakeDrainAllowed(ctx context.Context, rootScopeID, parentSessionID string) bool {
-	if h == nil {
-		return false
-	}
-	return h.supervisionTuning().TurnEndCheckEnabled()
 }
 
 // SetSupervisionDescendantProvider sets the runtime descendant provider
@@ -254,91 +197,6 @@ func (h *Handler) supervisionHostCapabilities() *supervision.HostCapabilities {
 	service := h.getSupervisionActionService()
 	caps.ControlActions = service != nil && service.ExecutorReady()
 	return &caps
-}
-
-// injectSupervisionPreflight builds the unresolved lifecycle digest immediately
-// before a parent/lead turn starts and prepends it to that turn's prompt. A
-// notification becoming visible in the prompt is marked delivered+seen, but is
-// deliberately not acknowledged (doc 6.3: seen != acknowledged).
-func (h *Handler) injectSupervisionPreflight(ctx context.Context, sessionID, prompt string, runMeta *team.RunMeta) (string, error) {
-	store := h.getSupervisionStore()
-	sessionID = strings.TrimSpace(sessionID)
-	if store == nil || sessionID == "" {
-		return prompt, nil
-	}
-	rootScopeID := sessionID
-	targetTeamID := ""
-	isTeamLead := false
-	if runMeta != nil && runMeta.Team != nil {
-		targetTeamID = strings.TrimSpace(runMeta.Team.TeamID)
-		// A child task's run meta also has a TeamID. Only the team's registered
-		// lead session is allowed to consume the team's supervision inbox.
-		if targetTeamID != "" {
-			if teamStore := h.getTeamStore(); teamStore != nil {
-				if teamRecord, err := teamStore.GetTeam(ctx, targetTeamID); err == nil && teamRecord != nil {
-					isTeamLead = strings.TrimSpace(teamRecord.LeadSessionID) == sessionID
-				}
-			}
-		}
-	}
-	if isTeamLead {
-		rootScopeID = targetTeamID
-	} else {
-		targetTeamID = ""
-	}
-	digest, err := supervision.BuildDigest(ctx, store, supervision.DigestRequest{
-		RootScopeID:           rootScopeID,
-		TargetParentSessionID: sessionID,
-		TargetParentTeamID:    targetTeamID,
-		// Same knob as the CLI preflight (DigestMaxItems): before this the API
-		// host hardcoded 20 while the CLI read config, so the two hosts could
-		// disagree on the injection budget.
-		Limit:                h.supervisionTuning().DigestMaxItems,
-		MaxChars:             h.supervisionTuning().DigestMaxChars,
-		IncludeResolvedSince: true,
-		SubjectPresence:      h.supervisionSubjectPresence(),
-		HostCapabilities:     h.supervisionHostCapabilities(),
-		// P0-B：宿主级共享 batch store 让 progress 区块真正有数据可读（此前
-		// Progress 为 nil，判定退化成"只看 lifecycle 行"，与 CLI 宿主不对齐）。
-		// 无 batch 控制面的宿主仍是 nil ⇒ digest 与改动前逐字节一致。
-		Progress: h.supervisionProgressSource(),
-		// 业务详情：后台作业输出末尾 / 子会话产出摘要。注入文本只保留"发生了
-		// 什么 + 实际产出 +（需要决策时的）一个句柄"。
-		ItemDetail: h.supervisionItemDetail(sessionID, rootScopeID),
-	})
-	if err != nil {
-		return "", fmt.Errorf("build supervision preflight digest: %w", err)
-	}
-	// P0-B：progress 区块与 lifecycle 行共用同一个注入判定 —— 只要 batch 还在
-	// 跑（Progress 非空），父 turn 就会拿到"2/3 完成、谁还在跑"的 rollup，而不是
-	// 等终态 lifecycle 行才第一次可见。
-	if digest == nil || (len(digest.Items) == 0 && len(digest.Progress) == 0) {
-		return prompt, nil
-	}
-	now := time.Now().UTC()
-	for _, item := range digest.Items {
-		// Throttled (plan §4.3): rows the parent already saw are not re-marked,
-		// because each write only churned version/updated_at.
-		if err := supervision.MarkDigestItemDelivered(ctx, store, item, now); err != nil {
-			return "", err
-		}
-	}
-	text := strings.TrimSpace(digest.Text)
-	// P1-6 follow-up: carry the auto-wake ledger into the model-visible text, so
-	// a rate-limited wake (deferred, never dropped) is observable inside the
-	// parent turn instead of only through host diagnostics. A team lead
-	// projects both its own session scope and the team scope, matching the HTTP
-	// snapshot projection; the helper collapses duplicates and returns nil when
-	// no scheduler is wired, keeping unwired hosts byte-identical.
-
-	return text + "\n\n" + prompt, nil
-}
-
-// InjectSupervisionPreflight exposes the parent/lead turn hook to local hosts
-// which submit actor prompts directly rather than through the HTTP runtime
-// command endpoint.
-func (h *Handler) InjectSupervisionPreflight(ctx context.Context, sessionID, prompt string, runMeta *team.RunMeta) (string, error) {
-	return h.injectSupervisionPreflight(ctx, sessionID, prompt, runMeta)
 }
 
 // GetSupervisionDigest returns the parent turn preflight lifecycle digest

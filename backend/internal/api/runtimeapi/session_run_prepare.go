@@ -35,6 +35,7 @@ func (h *Handler) prepareSessionAgentForRun(ctx context.Context, apiAgent *agent
 			cfg.SystemPrompt = frozenPrompt
 		} else if prompt := strings.TrimSpace(cfg.SystemPrompt); prompt != "" {
 			sessionmeta.Set(session.Metadata.Context, sessionmeta.SystemPromptFrozen, prompt)
+			sessionmeta.Set(session.Metadata.Context, sessionmeta.SystemPromptContractVersion, sessionmeta.CurrentSystemPromptContractVersion)
 			if h.sessionManager != nil {
 				if err := h.sessionManager.Update(ctx, session); err != nil {
 					logger.Warnf("session run prepare: persist frozen prompt %s: %v", session.ID, err)

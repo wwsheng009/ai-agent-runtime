@@ -12,7 +12,10 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentstatus"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
@@ -90,13 +93,8 @@ func (c *sessionActorClient) submitPromptResult(ctx context.Context, sessionID, 
 	if err != nil {
 		return nil, err
 	}
-	if c.handler != nil {
-		prompt, err = c.handler.injectSupervisionPreflight(ctx, sessionID, prompt, runMeta)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return actor.SubmitPrompt(ctx, prompt, runMeta, opts...)
+	result, err := actor.SubmitPrompt(ctx, prompt, runMeta, opts...)
+	return result, err
 }
 
 func (c *sessionActorClient) TriggerTask(ctx context.Context, request team.TaskTriggerRequest) (*team.SessionResult, error) {
@@ -192,6 +190,9 @@ func cloneSessionErrorMetadata(input map[string]interface{}) map[string]interfac
 
 type sessionAgentController struct {
 	handler *Handler
+	// bindingExternalDirTempRoots overrides the OS temp exemption for the
+	// pre-spawn workspace gate. The zero value keeps the production default.
+	bindingExternalDirTempRoots []string
 }
 
 const sessionAgentAllSessionListLimit = 100000
@@ -562,6 +563,22 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	if err := c.enforceSpawnLimits(ctx, parentSession, parentSessionID, childDepth); err != nil {
 		return nil, err
 	}
+	// Explicit workspace binding is verified before any child session is
+	// created or persisted. Omitting it keeps the inherited/worktree semantics.
+	var workspaceBinding runtimehost.ChildWorkspaceBinding
+	if strings.TrimSpace(args.WorkspacePath) != "" {
+		workspaceBinding, err = runtimehost.ResolveChildWorkspaceBinding(ctx, runtimehost.ChildWorkspaceBindingRequest{
+			Requested:            args.WorkspacePath,
+			ParentWorkspace:      apiParentWorkspacePath(parentSession),
+			ParentAllowedRoots:   apiParentAllowedRoots(parentSession),
+			PermissionMode:       apiSpawnBindingPermissionMode(args, parentSession),
+			Policy:               c.apiParentBindingPolicy(parentSession),
+			ExternalDirTempRoots: c.bindingExternalDirTempRoots,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	if strings.TrimSpace(args.ForkTurns) == "" && args.ForkContext == nil {
 		args.ForkTurns = strings.TrimSpace(c.agentsConfig().DefaultForkTurns)
 	}
@@ -605,6 +622,15 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	}
 	// Forked history is not a transfer of session-owned directory approvals.
 	childSession.SetContext(chat.AllowedRootsContextKey, []string{})
+	if workspaceBinding.Root != "" {
+		if childSession.Metadata.Context == nil {
+			childSession.Metadata.Context = make(map[string]interface{})
+		}
+		sessionmeta.Set(childSession.Metadata.Context, sessionmeta.WorkspacePath, workspaceBinding.Root)
+		if len(workspaceBinding.Admitted) > 0 {
+			childSession.SetContext(chat.AllowedRootsContextKey, append([]string(nil), workspaceBinding.Admitted...))
+		}
+	}
 	args, err = c.resolveSpawnAgentRoute(parentSession, childSession.ID, args)
 	if err != nil {
 		_ = storage.Delete(ctx, childSession.ID)
@@ -668,6 +694,17 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 		_ = storage.Delete(ctx, childSession.ID)
 		return nil, err
 	}
+	requiredTurnID, requiredTaskID := "", ""
+	if turnID := strings.TrimSpace(runtimeSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID)); turnID != "" {
+		if registrar, ok := c.handler.AgentMailboxStore().(agentmailbox.RequiredTaskStore); ok && registrar != nil {
+			if err := registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, childSession.ID); err != nil {
+				c.cleanupAPISpawnIsolation(ctx, childSession)
+				_ = storage.Delete(ctx, childSession.ID)
+				return nil, fmt.Errorf("register parent required task: %w", err)
+			}
+			requiredTurnID, requiredTaskID = turnID, childSession.ID
+		}
+	}
 	c.subscribeAgentCompletion(parentSessionID, childSession)
 
 	// The durable reservation exists from this point on. Any failure that
@@ -676,6 +713,13 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	// consistency audit (N1).
 	rollbackSpawnFailure := func(cause error) error {
 		c.cleanupAPISpawnIsolation(ctx, childSession)
+		if requiredTurnID != "" && requiredTaskID != "" {
+			if registrar, ok := c.handler.AgentMailboxStore().(agentmailbox.RequiredTaskStore); ok && registrar != nil {
+				if unregisterErr := registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID); unregisterErr != nil {
+					cause = fmt.Errorf("%w (required task unregister failed: %v)", cause, unregisterErr)
+				}
+			}
+		}
 		if hub := c.handler.getSessionHub(); hub != nil {
 			hub.Stop(sessionID)
 		}
@@ -705,11 +749,6 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 			return nil, rollbackSpawnFailure(fmt.Errorf("queue child prompt: %w", err))
 		}
 		queued = true
-		// §6.12 派发即挂起（与 CLI 宿主 parkLocalAgentChildObligation 对齐）：queued
-		// 子会话是父 turn 的活义务，登记 agent_session: 义务后父 turn 才可能在
-		// 子会话终态前保持挂起而不是提前收尾。尽力而为：缺 durable store / 判读器 /
-		// turn id 时只降级为未挂起，绝不让派发失败或变慢。
-		c.parkAgentChildObligation(ctx, parentSessionID, sessionID)
 	}
 	result, err := c.snapshot(ctx, sessionID)
 	if err != nil {
@@ -728,6 +767,58 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 		"queued": queued,
 	}))
 	return result, nil
+}
+
+// apiParentWorkspacePath returns the parent's effective directory binding.
+func apiParentWorkspacePath(parentSession *chat.Session) string {
+	if parentSession == nil {
+		return ""
+	}
+	return strings.TrimSpace(sessionmeta.String(parentSession.Metadata.Context, sessionmeta.WorkspacePath))
+}
+
+// apiParentAllowedRoots snapshots the parent session's own admissions. The child
+// never inherits them; the snapshot only authorizes the requested binding.
+func apiParentAllowedRoots(parentSession *chat.Session) []string {
+	if parentSession == nil {
+		return nil
+	}
+	return chat.SessionAllowedRoots(parentSession)
+}
+
+// apiSpawnBindingPermissionMode resolves the child's effective mode for the
+// pre-spawn directory gate: the broker's resolved request first, then the
+// parent session's persisted mode, then the ordinary default.
+func apiSpawnBindingPermissionMode(args toolbroker.SpawnAgentArgs, parentSession *chat.Session) runtimepolicy.Mode {
+	mode := strings.TrimSpace(args.EffectivePermissionMode)
+	if mode == "" {
+		mode = strings.TrimSpace(args.PermissionMode)
+	}
+	if mode == "" {
+		mode = strings.TrimSpace(runtimehost.ExtractSessionContext(parentSession).PermissionMode)
+	}
+	if mode == "" {
+		mode = string(runtimepolicy.ModeDefault)
+	}
+	return runtimepolicy.Mode(mode)
+}
+
+// apiParentBindingPolicy returns the main agent's live policy for the pre-spawn
+// check. It does not reconstruct a second policy; execution-time policy still
+// enforces the same boundary when no actor is live.
+func (c *sessionAgentController) apiParentBindingPolicy(parentSession *chat.Session) *runtimepolicy.ToolExecutionPolicy {
+	if c == nil || c.handler == nil || parentSession == nil {
+		return nil
+	}
+	// The live parent actor holds the main agent's effective policy. Do not
+	// rebuild a second policy for preflight: no actor means no inherited
+	// boundary to check here, and execution-time policy still applies.
+	if hub := c.handler.getSessionHub(); hub != nil {
+		if actor, ok := hub.Get(parentSession.ID); ok && actor != nil {
+			return actor.ToolExecutionPolicy()
+		}
+	}
+	return nil
 }
 
 // applyAPISpawnIsolation creates a git worktree when isolation=worktree and binds
@@ -1109,38 +1200,11 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 	var unsubscribe func()
 	// P1-5 方案 2: mirror throttled child tool progress onto the parent stream as
 	// the live-only subagent.progress event. P0-1c/M7: the mirror is per host
-	// (shared with the durable progress projection's Messages hook, so both
-	// hosts enrich last_message identically); per-child state is dropped via
-	// Forget on session end. It never writes to the event store, so the parent
-	// transcript/replay cannot be polluted by child progress.
-	// 父侧工具调用归位（D）：subagent_spawn 的 tool_call_id 由 broker 注入 spawn 参数，
-	// 宿主写入子会话上下文；镜像回填后前端/ACP 能把进度挂到对应 subagent_spawn 行。
-	parentToolCallID := ""
-	if value, ok := childSession.GetContext(toolbroker.AgentSessionContextParentToolCallID); ok {
-		if text, ok := value.(string); ok {
-			parentToolCallID = strings.TrimSpace(text)
-		}
-	}
-	progressTarget := supervision.SubagentProgressTarget{
-		ParentSessionID:  parentSessionID,
-		ChildSessionID:   childSessionID,
-		Path:             childPath,
-		Depth:            childDepth,
-		AgentType:        childType,
-		ParentToolCallID: parentToolCallID,
-	}
-	progressMirror := c.handler.subagentProgressMirror()
 	handler := func(event runtimeevents.Event) {
 		if !strings.EqualFold(strings.TrimSpace(event.SessionID), childSessionID) {
 			return
 		}
 		eventType := strings.TrimSpace(event.Type)
-		// Keep the latest tool/approval lifecycle stamp for the parked-turn
-		// dynamic status. This is a bounded in-memory read model; it neither
-		// publishes an event nor touches the child's transcript.
-		if progressMirror != nil {
-			progressMirror.ObserveActivity(progressTarget, event, time.Now().UTC())
-		}
 		// P0-2: a child blocked on an approval/question must reach the parent
 		// even when the parent already ended its turn. Both edges are projected
 		// into the durable inbox and the request edge doubles as a controlled
@@ -1153,22 +1217,18 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 			c.resolveAgentApproval(context.Background(), parentSessionID, childSessionID, childPath, eventType, event.Payload)
 			return
 		case toolprotocol.EventTypeProgress:
-			if progressMirror != nil {
-				if mirrored, ok := progressMirror.Observe(progressTarget, event, time.Now().UTC()); ok {
-					bus.Publish(mirrored)
-				}
-			}
 			return
 		}
 		if eventType != chat.EventSessionEnd && eventType != chat.EventSessionInterrupted {
 			return
 		}
-		if progressMirror != nil {
-			progressMirror.Forget(childSessionID)
+		if !chat.IsFinalChildCompletionEvent(event) {
+			return
 		}
 		if unsubscribe != nil {
 			unsubscribe()
 		}
+		status := agentCompletionStatus(event)
 		payload := map[string]interface{}{
 			"agent_id":              childSessionID,
 			"session_id":            childSessionID,
@@ -1177,7 +1237,7 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 			"path":                  childPath,
 			"source_event_type":     eventType,
 			"source_event_trace_id": strings.TrimSpace(event.TraceID),
-			"status":                agentCompletionStatus(event),
+			"status":                status,
 		}
 		if !event.Timestamp.IsZero() {
 			payload["source_event_timestamp"] = event.Timestamp.UTC().Format(time.RFC3339Nano)
@@ -1190,26 +1250,36 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 			payload["role"] = childType
 		}
 		toolbroker.AddSpawnAgentRoutePayload(payload, childSession)
-		copyAgentCompletionPayload(payload, event.Payload)
+		chat.CopyChildCompletionFields(payload, event.Payload)
 		// 方案 §2.1 / D4：镜像载荷补齐规范化字段，使 agent-controller 与
 		// scheduler 两个生产者的 subagent.completed 同构（success 为权威，
 		// status 保留为兼容别名）。归一化只有一处实现（usageanalytics）。
 		payload["source"] = "agent_controller"
-		usageanalytics.NormalizeSubagentCompletionPayload(payload, agentCompletionStatus(event))
+		usageanalytics.NormalizeSubagentCompletionPayload(payload, status)
 		// Keep worktree after completion so parent can apply/discard explicitly.
 		// subagent_close still cleans remaining worktrees.
 		annotateAPISpawnWorktreeCompletion(context.Background(), c, childSession, payload)
 		// Persist the result before publishing any wake that can start the
 		// parent. Otherwise the resumed turn can race ahead of this mailbox row
 		// and observe a settled child without its result.
-		completionMessage, mailboxErr := c.deliverSubagentCompletionMailbox(context.Background(), parentSessionID, childSessionID, childPath, childType, eventType, payload)
-		if mailboxErr != nil {
-			// Do not publish a successful-looking completion mirror or run the
-			// stop hook when the result has not crossed the durable mailbox
-			// boundary. The child terminal event remains the recovery source.
-			c.handler.releaseAgentChildCompletionRecovery(childSessionID)
-			logger.Warnf("api child completion mailbox will be retried: parent=%s child=%s: %v", parentSessionID, childSessionID, mailboxErr)
-			return
+		completionMessage := toolbroker.BuildSubagentCompletionMailboxMessage(parentSessionID, childSessionID, childPath, childType, eventType, payload)
+		if strings.TrimSpace(payloadStringValue(payload, "batch_id")) == "" {
+			if err := appendAPIChildMailboxReport(
+				context.Background(),
+				c.handler.AgentMailboxStore(),
+				parentSessionID,
+				childSessionID,
+				childType,
+				runtimeSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID),
+				status,
+				event,
+				payload,
+				"",
+			); err != nil {
+				c.handler.releaseAgentChildCompletionRecovery(childSessionID)
+				logger.Warnf("api child report mailbox persistence failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
+				return
+			}
 		}
 		var completionErr error
 		// Registry closure is a lifecycle projection, not the durable result
@@ -1224,13 +1294,8 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 			}
 		}
 		payload = toolbroker.AnnotateSubagentCompletionDisplayMirror(payload, completionMessage, nil)
-		if runErr := c.completeSupervisedRun(context.Background(), parentSessionID, childSessionID, agentCompletionStatus(event), eventType); runErr != nil {
+		if runErr := c.completeSupervisedRun(context.Background(), parentSessionID, childSessionID, status, eventType); runErr != nil {
 			completionErr = stderrors.Join(completionErr, runErr)
-		}
-		completionIdentity := apiAgentCompletionIdentity(childSession, event)
-		completionIdentity.CompletionRef = completionMessage.ID
-		if projectErr := c.projectAgentCompletion(context.Background(), parentSessionID, childSessionID, agentCompletionStatus(event), eventType, completionIdentity); projectErr != nil {
-			completionErr = stderrors.Join(completionErr, projectErr)
 		}
 		c.dispatchAgentHook(runtimehooks.EventSubagentStop, cloneProfileContextValues(payload))
 		mirrored := runtimeevents.Event{
@@ -1288,10 +1353,10 @@ func (c *sessionAgentController) completeSupervisedRun(ctx context.Context, pare
 			continue
 		}
 		status := supervision.RunStatusSucceeded
-		switch subagentbatch.ClassifyChildCompletion(completionStatus) {
-		case subagentbatch.ChildCompletionCanceled:
+		switch strings.ToLower(strings.TrimSpace(completionStatus)) {
+		case "canceled", "cancelled", "stopped", "interrupted":
 			status = supervision.RunStatusCanceled
-		case subagentbatch.ChildCompletionFailed:
+		case "failed", "error", "failure":
 			status = supervision.RunStatusFailed
 		}
 		if err := supervisor.CompleteRun(ctx, run.RunID, status, "", "", map[string]interface{}{
@@ -1305,178 +1370,106 @@ func (c *sessionAgentController) completeSupervisedRun(ctx context.Context, pare
 	return nil
 }
 
-// projectAgentCompletion bridges normal AgentControl lifecycle events into the
-// durable P2 inbox. It is intentionally best-effort: a supervision-store
-// outage must not prevent the established completion mailbox from reaching the
-// parent.
-func (c *sessionAgentController) projectAgentCompletion(ctx context.Context, parentSessionID, childSessionID, status, sourceEventType string, identities ...supervision.AgentCompletionIdentity) error {
-	if c == nil || c.handler == nil {
-		return nil
-	}
-	var identity supervision.AgentCompletionIdentity
-	if len(identities) > 0 {
-		identity = identities[0]
-	}
-	store := c.handler.getSupervisionStore()
-	if store == nil {
-		return fmt.Errorf("supervision store is not configured")
-	}
-	rootScopeID := strings.TrimSpace(parentSessionID)
-	if c.handler.sessionManager != nil {
-		if session, err := c.handler.sessionManager.Get(ctx, childSessionID); err == nil && session != nil {
-			rootScopeID = apiAgentRootSessionID(session, parentSessionID)
-			if turnID := apiSessionContextString(session, toolbroker.AgentSessionContextParentTurnID); turnID != "" {
-				identity.ParentTurnID = turnID
-			}
-			if episodeID := apiSessionContextString(session, toolbroker.AgentSessionContextParentEpisodeID); episodeID != "" {
-				identity.ParentEpisodeID = episodeID
-			}
-		}
-	}
-	if rootScopeID == "" {
-		return fmt.Errorf("child completion root scope is empty")
-	}
-	notification, projectErr := supervision.ProjectAgentCompletionWithIdentityAndDelivery(
-		ctx,
-		store,
-		rootScopeID,
-		parentSessionID,
-		childSessionID,
-		status,
-		sourceEventType,
-		identity,
-		c.handler.deliverCriticalLifecycle,
-	)
-	if projectErr != nil {
-		// A failed projection is not a wakeable completion. In particular, do
-		// not drain an older pending wake for this parent as a side effect of a
-		// failed child projection.
-		return projectErr
-	}
-	var settlementErr error
-	if !supervision.LifecycleWakeScheduled(notification) &&
-		!(notification.Severity == supervision.SeverityCritical && !notification.ActionRequired()) {
-		// 成功（info/closed）终态不排生命周期 wake（projection 只在 critical +
-		// action_required 时排），而结算谓词只在 run 结束跑：没有这一笔，
-		// "全部义务成功"的挂起 turn 会永久停放，与 subagent_spawn 的
-		// "auto-resumes it on the child's terminal event" 契约相悖。
-		_, settlementErr = supervision.NudgeSession(ctx, supervision.TurnResumeHost{
-			Batches:     c.handler.getSubagentBatchStore(),
-			Resolvers:   c.handler.obligationResolvers(),
-			RootScopeID: rootScopeID,
-			Runnable:    c.handler.turnResumeRunnable(),
-		}, parentSessionID)
-	}
-	// Child terminal callbacks run synchronously on the child's EventBus stack.
-	// Persist the edge above, then enqueue only; actor admission and prompt
-	// receipt are owned by the handler's independent serialized dispatcher.
-	c.handler.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
-	return settlementErr
-}
-
-// apiAgentCompletionIdentity binds a terminal child event to the parent
-// turn/episode snapshot stored on the child session and names the terminal
-// event that produced this completion. A resumed child session that later
-// terminates again gets a distinct notification/wake identity.
-func apiAgentCompletionIdentity(childSession *chat.Session, event runtimeevents.Event) supervision.AgentCompletionIdentity {
-	return supervision.AgentCompletionIdentity{
-		ParentTurnID:    apiSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID),
-		ParentEpisodeID: apiSessionContextString(childSession, toolbroker.AgentSessionContextParentEpisodeID),
-		TerminalEventID: apiCompletionTerminalEventID(event),
-	}
-}
-
-func apiCompletionTerminalEventID(event runtimeevents.Event) string {
-	traceID := strings.TrimSpace(event.TraceID)
-	if traceID != "" && !event.Timestamp.IsZero() {
-		return "trace:" + traceID + "|at:" + event.Timestamp.UTC().Format(time.RFC3339Nano)
-	}
-	if traceID != "" {
-		// Trace id is stable across the live bus event and the durable replay;
-		// list/replay may additionally inject payload.seq, which the live event
-		// does not necessarily carry.
-		return "trace:" + traceID
-	}
-	if !event.Timestamp.IsZero() {
-		return "at:" + event.Timestamp.UTC().Format(time.RFC3339Nano)
-	}
-	return "type:" + strings.TrimSpace(event.Type)
-}
-
 // projectAgentApproval bridges a child approval/question edge into the durable
-// P0-2 parent inbox. Best-effort: a supervision outage must never block the
-// child's own runtime path, and the parent's wait path is unchanged.
+// parent mailbox as an attention message. Mailbox v2 is the only model-visible
+// path; no supervision notification is written here.
 func (c *sessionAgentController) projectAgentApproval(ctx context.Context, parentSessionID, childSessionID, childPath, eventType string, payload map[string]interface{}) {
 	if c == nil || c.handler == nil {
 		return
 	}
-	store := c.handler.getSupervisionStore()
-	if store == nil {
+	var childSession *chat.Session
+	if c.handler.sessionManager != nil {
+		if session, err := c.handler.sessionManager.Get(ctx, childSessionID); err == nil && session != nil {
+			childSession = session
+		}
+	}
+	c.appendAPIAgentAttention(ctx, parentSessionID, childSessionID, childPath, eventType, payload, childSession)
+}
+
+func (c *sessionAgentController) appendAPIAgentAttention(ctx context.Context, parentSessionID, childSessionID, childPath, eventType string, payload map[string]interface{}, childSession *chat.Session) {
+	if c == nil || c.handler == nil || c.handler.AgentMailboxStore() == nil {
 		return
 	}
-	rootScopeID := strings.TrimSpace(parentSessionID)
-	if session, err := c.handler.sessionManager.Get(ctx, childSessionID); err == nil && session != nil {
-		rootScopeID = apiAgentRootSessionID(session, parentSessionID)
-	}
-	if rootScopeID == "" {
-		return
-	}
-	notice, ok := supervision.ApprovalNoticeFromEvent(
-		rootScopeID,
+	taskID, displayName, parentTurnID := c.apiAgentMailboxIdentity(ctx, parentSessionID, childSessionID, childSession)
+	message, ok, err := agentmailboxadapter.AttentionReport(
 		parentSessionID,
-		"",
+		taskID,
 		childSessionID,
-		childPath,
+		displayName,
+		parentTurnID,
 		eventType,
 		payload,
 		time.Now().UTC(),
 	)
-	if !ok {
+	if err != nil || !ok {
 		return
 	}
-	if snapshot, err := c.handler.apiParentTurnSnapshot(ctx, parentSessionID); err == nil && snapshot != nil {
-		notice.ParentTurnID, notice.ParentEpisodeID = snapshot.WakeIdentity()
+	if err := agentmailbox.EnqueueOrAppend(ctx, c.handler.AgentMailboxStore(), message); err != nil {
+		logger.Warnf("api child attention mailbox persistence failed: parent=%s child=%s path=%s: %v",
+			parentSessionID, childSessionID, childPath, err)
 	}
-	_, _ = supervision.ProjectApprovalRequestWithDelivery(ctx, store, notice, c.handler.deliverCriticalLifecycle)
-	// The parent may already be idle: start one bounded turn now. Busy parents
-	// keep the durable wake for the next runnable transition, and every parent
-	// turn additionally sees the pending approval in its preflight digest.
-	// Approval events are published from the child event callback. Enqueue the
-	// durable edge instead of entering parent actor admission on that stack.
-	c.handler.requestSupervisedWakeDrain(rootScopeID, parentSessionID)
 }
 
-// resolveAgentApproval closes the inbox entry once the child received its
-// decision, so the parent's preflight stops showing a stale pending item.
-func (c *sessionAgentController) resolveAgentApproval(ctx context.Context, parentSessionID, childSessionID, childPath, eventType string, payload map[string]interface{}) {
+func (c *sessionAgentController) apiAgentMailboxIdentity(ctx context.Context, parentSessionID, childSessionID string, childSession *chat.Session) (taskID, displayName, parentTurnID string) {
+	taskID = strings.TrimSpace(childSessionID)
+	if childSession != nil {
+		parentTurnID = runtimeSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID)
+		displayName = runtimeSessionContextString(childSession, toolbroker.AgentSessionContextAgentType)
+	}
 	if c == nil || c.handler == nil {
-		return
+		return taskID, displayName, parentTurnID
 	}
-	store := c.handler.getSupervisionStore()
+	store := c.handler.peekSubagentBatchStore()
 	if store == nil {
+		return taskID, displayName, parentTurnID
+	}
+	task, batchID, found, err := subagentbatch.FindTaskByChildSessionIDInParentSession(ctx, store, parentSessionID, childSessionID)
+	if err != nil || !found {
+		return taskID, displayName, parentTurnID
+	}
+	if value := strings.TrimSpace(task.TaskID); value != "" {
+		taskID = value
+	}
+	if value := firstNonEmptyString(strings.TrimSpace(task.TaskSubject), strings.TrimSpace(task.Role)); value != "" {
+		displayName = value
+	}
+	if parentTurnID == "" {
+		if batch, getErr := store.GetBatch(ctx, batchID); getErr == nil && batch != nil {
+			parentTurnID = strings.TrimSpace(batch.ParentTurnID)
+		}
+	}
+	return taskID, displayName, parentTurnID
+}
+
+// resolveAgentApproval supersedes the attention row with a mailbox-v2 progress
+// report. The task is not terminal yet, so it must not fabricate a terminal
+// message or write a second supervision lifecycle row.
+func (c *sessionAgentController) resolveAgentApproval(ctx context.Context, parentSessionID, childSessionID, childPath, eventType string, payload map[string]interface{}) {
+	if c == nil || c.handler == nil || c.handler.AgentMailboxStore() == nil {
 		return
 	}
-	rootScopeID := strings.TrimSpace(parentSessionID)
+	var childSession *chat.Session
 	if session, err := c.handler.sessionManager.Get(ctx, childSessionID); err == nil && session != nil {
-		rootScopeID = apiAgentRootSessionID(session, parentSessionID)
+		childSession = session
 	}
-	if rootScopeID == "" {
-		return
-	}
-	notice, ok := supervision.ApprovalNoticeFromEvent(
-		rootScopeID,
+	taskID, displayName, parentTurnID := c.apiAgentMailboxIdentity(ctx, parentSessionID, childSessionID, childSession)
+	message, ok, err := agentmailboxadapter.AttentionResolutionReport(
 		parentSessionID,
-		"",
+		taskID,
 		childSessionID,
-		childPath,
-		supervision.ApprovalRequestEventType(eventType),
+		displayName,
+		parentTurnID,
+		eventType,
 		payload,
 		time.Now().UTC(),
 	)
-	if !ok {
+	if err != nil || !ok {
 		return
 	}
-	_, _ = supervision.ResolveApprovalRequest(ctx, store, notice, supervision.ApprovalResolutionFromPayload(payload))
+	if err := agentmailbox.EnqueueOrAppend(ctx, c.handler.AgentMailboxStore(), message); err != nil {
+		logger.Warnf("api child attention resolution mailbox persistence failed: parent=%s child=%s path=%s: %v",
+			parentSessionID, childSessionID, childPath, err)
+	}
 }
 
 // wakeSupervisedParent drains pending critical-lifecycle wakes for the
@@ -1484,25 +1477,8 @@ func (c *sessionAgentController) resolveAgentApproval(ctx context.Context, paren
 // Busy parents keep the wake durable for the next runnable transition; the
 // natural-turn preflight additionally injects the digest as a fallback.
 func (c *sessionAgentController) wakeSupervisedParent(ctx context.Context, rootScopeID, parentSessionID string) error {
-	if c == nil || c.handler == nil {
-		return nil
-	}
-	return c.handler.requestSupervisedWakeDrainAndWait(ctx, rootScopeID, parentSessionID)
+	return nil
 }
-
-// supervisionResumeDispatcher delegates to the handler-level consumer
-// (supervision_batch_projector.go): the auto-wake path, the turn-end self-check
-// and the batch terminal bridge must share one runnable gate and one delivery
-// path, otherwise a self-check turn could start while the parent is busy or
-// bypass the digest injection.
-func (c *sessionAgentController) supervisionResumeDispatcher() *supervision.ResumeDispatcher {
-	var handler *Handler
-	if c != nil {
-		handler = c.handler
-	}
-	return handler.supervisionResumeDispatcher()
-}
-
 func (c *sessionAgentController) dispatchAgentHook(event runtimehooks.Event, payload map[string]interface{}) {
 	if c == nil || c.handler == nil || len(payload) == 0 {
 		return
@@ -1550,20 +1526,6 @@ func apiSpawnAgentHookPayload(parentSessionID string, childSession *chat.Session
 		}
 	}
 	return payload
-}
-
-func (c *sessionAgentController) deliverSubagentCompletionMailbox(ctx context.Context, parentSessionID, childSessionID, childPath, childType, sourceEventType string, payload map[string]interface{}) (team.MailMessage, error) {
-	if c == nil || c.handler == nil {
-		return team.MailMessage{}, nil
-	}
-	parentSessionID = strings.TrimSpace(parentSessionID)
-	childSessionID = strings.TrimSpace(childSessionID)
-	if parentSessionID == "" || childSessionID == "" {
-		return team.MailMessage{}, nil
-	}
-	message := toolbroker.BuildSubagentCompletionMailboxMessage(parentSessionID, childSessionID, childPath, childType, sourceEventType, payload)
-	_, err := chat.DeliverMailboxEventFirstDurable(ctx, c.handler.getSessionEventStore(), c.handler.getRuntimeEventBus(), parentSessionID, message)
-	return message, err
 }
 
 func (c *sessionAgentController) reserveOrRegisterAgentSpawn(ctx context.Context, parentSession *chat.Session, parentSessionID string, childSession *chat.Session, args toolbroker.SpawnAgentArgs, childDepth int) error {
@@ -1683,6 +1645,44 @@ func apiSessionWorkspacePath(session *chat.Session) string {
 		return ""
 	}
 	return strings.TrimSpace(sessionmeta.String(session.Metadata.Context, sessionmeta.WorkspacePath))
+}
+
+// apiExternalDirectoryPolicy maps the approval mode to the effective directory
+// policy shown to callers: bypass admits silently, dont_ask denies, and every
+// other mode asks.
+func apiExternalDirectoryPolicy(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case string(runtimepolicy.ModeBypassPermissions):
+		return "bypass"
+	case string(runtimepolicy.ModeDontAsk):
+		return "deny"
+	default:
+		return "ask"
+	}
+}
+
+// apiAgentDefinitionSource resolves where the caller-visible role came from.
+// Unknown or deleted definitions stay empty instead of inventing a source.
+func apiAgentDefinitionSource(sessionCtx runtimehost.SessionContext, session *chat.Session) string {
+	agentType := strings.TrimSpace(sessionCtx.ChildAgentType)
+	if agentType == "" {
+		return ""
+	}
+	profileRoot := ""
+	if session != nil {
+		profileRoot = strings.TrimSpace(sessionmeta.String(session.Metadata.Context, sessionmeta.ProfileRoot))
+	}
+	opts := agentdef.DiscoverOptions{ProfileRoot: profileRoot}
+	if workspaceFolderTrust(sessionCtx.WorkspacePath).Trusted {
+		opts.ProjectRoot = strings.TrimSpace(sessionCtx.WorkspacePath)
+	} else {
+		opts.SkipProjectRoot = true
+	}
+	def, err := agentdef.Resolve(agentType, opts)
+	if err != nil || def == nil {
+		return ""
+	}
+	return string(def.Source)
 }
 
 func apiChildAgentRecord(parentSession *chat.Session, parentSessionID string, childSession *chat.Session, args toolbroker.SpawnAgentArgs, childDepth int) agentcontrol.AgentRecord {
@@ -2012,9 +2012,6 @@ func (c *sessionAgentController) deliverAgentMessage(ctx context.Context, fromSe
 		})
 		return nil, closedErr
 	}
-	if trigger {
-		c.bindAPIAgentChildParentTurn(ctx, sessionID)
-	}
 	delivered := false
 	triggered := false
 	queued := false
@@ -2038,7 +2035,6 @@ func (c *sessionAgentController) deliverAgentMessage(ctx context.Context, fromSe
 					return nil, err
 				}
 				triggered = true
-				c.parkTriggeredChildObligation(ctx, fromSessionID, sessionID)
 			}
 		}
 	}
@@ -2169,7 +2165,8 @@ func (c *sessionAgentController) apiAgentActor(_ context.Context, sessionID stri
 	if c == nil {
 		return nil
 	}
-	return c.handler.apiSessionActor(sessionID)
+	actor, _ := c.handler.getSessionHub().GetOrCreate(sessionID)
+	return actor
 }
 
 // apiAgentRunMeta 复用 handler 级实现：Child follow-up/resume 的 RunMeta 重建
@@ -2180,7 +2177,7 @@ func (c *sessionAgentController) apiAgentRunMeta(ctx context.Context, sessionID 
 	if c == nil {
 		return nil
 	}
-	return c.handler.apiSessionRunMeta(ctx, sessionID)
+	return nil
 }
 
 func (c *sessionAgentController) deliverAgentMailboxEvent(ctx context.Context, sessionID string, mail team.MailMessage) error {
@@ -2435,223 +2432,10 @@ func (c *sessionAgentController) AnswerQuestion(ctx context.Context, target, que
 // 批次库、或任一步判读失败，一律退化为旧语义（plan §13.8：判读失败 fail-open，
 // 绝不丢输入也绝不谎报账本）。
 func (c *sessionAgentController) Wait(ctx context.Context, args toolbroker.WaitAgentArgs) (*toolbroker.AgentWaitResult, error) {
-	return (toolbroker.AgentWaitFlow{
-		Budget:       c.waitBudget(),
-		BudgetLimit:  c.agentsConfig().MaxConsecutiveWaitWithoutProgress,
-		Ledger:       c.waitLedger,
-		TargetLedger: c.waitTargetObligations,
-		Wait: func(ctx context.Context, args toolbroker.WaitAgentArgs) (*toolbroker.AgentWaitResult, error) {
-			if args.MailboxOnly {
-				return c.waitForMailboxEvent(ctx, args)
-			}
-			return c.waitForAgentStatus(ctx, args)
-		},
-		TerminalRead:    c.terminalWaitResults,
-		TerminalJobRead: c.terminalWaitJob,
-	}).Run(ctx, args)
-}
-
-// waitBudget returns the Handler-owned active-wait budget. A nil handler keeps
-// the budget disarmed (fail-open), matching the ledger's fail-open direction.
-func (c *sessionAgentController) waitBudget() *agentcontrol.WaitBudget {
-	if c == nil || c.handler == nil {
-		return nil
+	if args.MailboxOnly {
+		return c.waitForMailboxEvent(ctx, args)
 	}
-	return &c.handler.waitBudget
-}
-
-// waitBudgetKey returns the calling turn's active-wait budget key (session +
-// parked turn id) for the caller session injected by the agent loop. It is
-// deliberately independent of waitLedger's batch suspension row: the key
-// belongs to the parked turn, and a turn can be parked on team obligations too
-// — team_wait shares this counter/key with subagent_wait (plan §16.3 同口径).
-// Fail-open: an unreadable store or an unparked turn yields an empty key.
-func (c *sessionAgentController) waitBudgetKey(ctx context.Context) (string, int) {
-	if c == nil || c.handler == nil {
-		return "", 0
-	}
-	sessionID := strings.TrimSpace(toolctx.SessionID(ctx))
-	if sessionID == "" {
-		return "", 0
-	}
-	store := c.handler.getSessionRuntimeStore()
-	if store == nil {
-		return "", 0
-	}
-	state, err := store.LoadState(ctx, sessionID)
-	if err != nil || state == nil {
-		return "", 0
-	}
-	turnID := strings.TrimSpace(state.SuspendedTurnID)
-	if turnID == "" {
-		return "", 0
-	}
-	return sessionID + "|" + turnID, c.agentsConfig().MaxConsecutiveWaitWithoutProgress
-}
-
-// BudgetVerdict implements toolbroker.WaitSegmentBudget for the broker-side
-// team_wait path: same key and counter as this host's subagent_wait shell above.
-func (c *sessionAgentController) BudgetVerdict(ctx context.Context) (consecutive, limit int, active, exhausted bool) {
-	key, limit := c.waitBudgetKey(ctx)
-	if key == "" {
-		return 0, limit, false, false
-	}
-	consecutive, exhausted = c.waitBudget().Exhausted(key, limit)
-	return consecutive, limit, true, exhausted
-}
-
-// ObserveWaitSegment implements toolbroker.WaitSegmentBudget for team_wait.
-func (c *sessionAgentController) ObserveWaitSegment(ctx context.Context, progress bool) (consecutive, limit int, active, exhausted bool) {
-	key, limit := c.waitBudgetKey(ctx)
-	if key == "" {
-		return 0, limit, false, false
-	}
-	consecutive, exhausted = c.waitBudget().Observe(key, progress, limit)
-	return consecutive, limit, true, exhausted
-}
-
-// waitLedger 读回调用方（父会话）本 turn 的 obligation 账本视图（plan §C3-4）：
-// 模型可见的行、等待段开始时的终态基线（terminal_delta 只报等待期间完成的
-// obligation）、以及账本是否仍有非终态行。数据面与 CLI 宿主同源——运行态库里的
-// SuspendedTurnID 加批次库里的挂起记录，不新增存储。
-// 第四个返回值是等待预算键（会话 + 挂起 turn id）；账本读不到时为空串，
-// 预算随即保持未武装（fail-open，不引入新的阻塞面）。
-func (c *sessionAgentController) waitLedger(ctx context.Context) ([]toolbroker.AgentWaitObligation, []string, bool, string) {
-	if c == nil || c.handler == nil {
-		return nil, nil, false, ""
-	}
-	sessionID := strings.TrimSpace(toolctx.SessionID(ctx))
-	if sessionID == "" {
-		return nil, nil, false, ""
-	}
-	turnID := ""
-	if store := c.handler.getSessionRuntimeStore(); store != nil {
-		if state, err := store.LoadState(ctx, sessionID); err == nil && state != nil {
-			turnID = strings.TrimSpace(state.SuspendedTurnID)
-		}
-	}
-	if turnID == "" {
-		// 直连 /api/agent/chat 回合不持久化 RuntimeState（chatcore/runtimeapi 均无
-		// 写点），挂起记录只落在批次库；此时用调用 ctx 上的 turn 注解兜底——与
-		// parkAgentChildObligation 的 turn id 解析同源，否则该路径的 wait 账本
-		// 永远看不到挂起（轻量子会话义务与批次义务同样受影响）。
-		turnID = strings.TrimSpace(agent.TurnIDFromContext(ctx))
-	}
-	if turnID == "" {
-		return nil, nil, false, ""
-	}
-	batches := c.handler.peekSubagentBatchStore()
-	if batches == nil {
-		return nil, nil, false, ""
-	}
-	record, ok, err := batches.GetTurnSuspension(ctx, sessionID, turnID)
-	if err != nil || !ok || record == nil {
-		return nil, nil, false, ""
-	}
-	// §6.12：子会话义务（agent_session:）与批次义务同源判读——resolver 读
-	// supervision 控制面，未装配时为 nil，此时这些行以 missing 保持 pending
-	// （保守方向，绝不把读不到的义务当完成）。
-	rows, err := subagentbatch.BuildWaitLedgerWithResolvers(ctx, batches, record, c.handler.obligationResolvers())
-	if err != nil || len(rows) == 0 {
-		return nil, nil, false, ""
-	}
-	obligations, baseline, pending := waitObligationsFromRows(rows)
-	return obligations, baseline, pending, sessionID + "|" + turnID
-}
-
-// waitObligationsFromRows 把账本行渲染成工具面契约的 obligations[] 视图；挂起路径
-// 与"直出"路径共用同一渲染，行形状（含 terminal/baseline 判定）不会漂移。
-func waitObligationsFromRows(rows []subagentbatch.WaitLedgerRow) ([]toolbroker.AgentWaitObligation, []string, bool) {
-	obligations := make([]toolbroker.AgentWaitObligation, 0, len(rows))
-	baseline := make([]string, 0, len(rows))
-	pending := false
-	for _, row := range rows {
-		obligation := toolbroker.AgentWaitObligation{
-			ObligationID: row.ObligationID,
-			SubjectKind:  row.SubjectKind,
-			SubjectID:    row.SubjectID,
-			State:        row.State,
-			Terminal:     row.Terminal,
-		}
-		if !row.DeadlineAt.IsZero() {
-			obligation.DeadlineAt = row.DeadlineAt.UTC().Format(time.RFC3339)
-		}
-		obligations = append(obligations, obligation)
-		if row.Terminal {
-			baseline = append(baseline, row.ObligationID)
-		} else {
-			pending = true
-		}
-	}
-	return obligations, baseline, pending
-}
-
-// waitTargetObligations 在"无挂起记录"场景下把调用方显式等待的目标直接投影成
-// obligations[]（doc1 §7.9 剩余②）：每个目标（batch id / task id / 子会话 id）
-// 先映射到它所属的批次，再走与挂起路径同源的 BuildWaitLedger——账本读数仍来自
-// 控制面，不新增存储、不臆造行。只覆盖调用方 wait 的目标，不扫描会话全部批次
-// （避免把"没在等"的后台批次变成 I1 义务）。预算键有意保持为空：直出行没有
-// 挂起 turn 可挂靠，预算仍 fail-open 不武装（与 I9 的降级方向一致）；账本读
-// 失败同样 fail-open，不把原本可用的等待窗口变成本次调用的错误。
-func (c *sessionAgentController) waitTargetObligations(ctx context.Context, args toolbroker.WaitAgentArgs) ([]toolbroker.AgentWaitObligation, []string, bool) {
-	if c == nil || c.handler == nil {
-		return nil, nil, false
-	}
-	ids := normalizeAgentWaitIDs(args)
-	if len(ids) == 0 {
-		return nil, nil, false
-	}
-	store := c.handler.peekSubagentBatchStore()
-	if store == nil {
-		return nil, nil, false
-	}
-	parentSessionID := strings.TrimSpace(toolctx.SessionID(ctx))
-	if parentSessionID == "" {
-		return nil, nil, false
-	}
-	batchIDs := make([]string, 0, len(ids))
-	seen := make(map[string]struct{}, len(ids))
-	add := func(batchID string) {
-		batchID = strings.TrimSpace(batchID)
-		if batchID == "" {
-			return
-		}
-		if _, exists := seen[batchID]; exists {
-			return
-		}
-		seen[batchID] = struct{}{}
-		batchIDs = append(batchIDs, batchID)
-	}
-	for _, id := range ids {
-		if batch, ok, err := subagentbatch.FindBatchByIDInParentSession(ctx, store, parentSessionID, id); err != nil {
-			return nil, nil, false
-		} else if ok {
-			add(batch.BatchID)
-			continue
-		}
-		if _, batchID, ok, err := subagentbatch.FindTaskByIDInParentSession(ctx, store, parentSessionID, id); err != nil {
-			return nil, nil, false
-		} else if ok {
-			add(batchID)
-			continue
-		}
-		if _, batchID, ok, err := subagentbatch.FindTaskByChildSessionIDInParentSession(ctx, store, parentSessionID, id); err != nil {
-			return nil, nil, false
-		} else if ok {
-			add(batchID)
-		}
-	}
-	if len(batchIDs) == 0 {
-		return nil, nil, false
-	}
-	rows, err := subagentbatch.BuildWaitLedgerWithResolvers(ctx, store, &subagentbatch.TurnSuspension{
-		SessionID:     parentSessionID,
-		ObligationIDs: batchIDs,
-	}, c.handler.obligationResolvers())
-	if err != nil || len(rows) == 0 {
-		return nil, nil, false
-	}
-	return waitObligationsFromRows(rows)
+	return c.waitForAgentStatus(ctx, args)
 }
 
 func (c *sessionAgentController) waitForAgentStatus(ctx context.Context, args toolbroker.WaitAgentArgs) (*toolbroker.AgentWaitResult, error) {
@@ -2815,7 +2599,7 @@ func (c *sessionAgentController) waitForMailboxEvent(ctx context.Context, args t
 }
 
 // peekMailboxEvent performs one durable mailbox/event read without opening a
-// wait window. It mirrors the first pass of waitForMailboxEventResolved.
+// wait window.
 func (c *sessionAgentController) peekMailboxEvent(ctx context.Context, args toolbroker.WaitAgentArgs) (*toolbroker.AgentWaitResult, error) {
 	if c == nil || c.handler == nil {
 		return nil, fmt.Errorf("handler not configured")
@@ -2825,29 +2609,24 @@ func (c *sessionAgentController) peekMailboxEvent(ctx context.Context, args tool
 		return nil, fmt.Errorf("session id is required")
 	}
 	startedAt := time.Now()
-	store := c.handler.getSessionEventStore()
-	if store == nil {
-		return nil, fmt.Errorf("session event store not configured")
+	coordinator := c.handler.ParentCoordinator()
+	if coordinator == nil {
+		return nil, fmt.Errorf("agent mailbox is not configured")
 	}
-	if events, ok, _, err := listAPIMailboxEvents(ctx, store, sessionID, args.AfterSeq, 64); err != nil {
-		return nil, err
-	} else if ok {
-		if result := buildMailboxWaitResult(sessionID, events); result != nil {
-			result.Peek = true
-			return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
-		}
-	}
-	events, err := store.ListEvents(ctx, sessionID, args.AfterSeq, 64)
+	afterSeq, err := c.apiMailboxAfterSeq(ctx, coordinator, sessionID, args.AfterSeq)
 	if err != nil {
 		return nil, err
 	}
-	if result := buildMailboxWaitResult(sessionID, events); result != nil {
-		result.Peek = true
-		return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
+	wait, err := coordinator.ReadNew(ctx, sessionID, afterSeq, agentmailbox.DefaultWaitReadLimit)
+	if err != nil {
+		return nil, err
 	}
-	return toolbroker.FinalizeAgentWaitResult(&toolbroker.AgentWaitResult{
-		Peek: true,
-	}, startedAt), nil
+	result, err := c.apiMailboxWaitResult(ctx, sessionID, wait)
+	if err != nil {
+		return nil, err
+	}
+	result.Peek = true
+	return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
 }
 
 func (c *sessionAgentController) waitForMailboxEventResolved(ctx context.Context, args toolbroker.WaitAgentArgs) (*toolbroker.AgentWaitResult, error) {
@@ -2859,9 +2638,9 @@ func (c *sessionAgentController) waitForMailboxEventResolved(ctx context.Context
 		return nil, fmt.Errorf("session id is required")
 	}
 	startedAt := time.Now()
-	store := c.handler.getSessionEventStore()
-	if store == nil {
-		return nil, fmt.Errorf("session event store not configured")
+	coordinator := c.handler.ParentCoordinator()
+	if coordinator == nil {
+		return nil, fmt.Errorf("agent mailbox is not configured")
 	}
 	timeout := time.Duration(args.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
@@ -2874,39 +2653,56 @@ func (c *sessionAgentController) waitForMailboxEventResolved(ctx context.Context
 	// 与主等待段同锚点（见 waitForAgentStatus）：waited_ms 与窗口同一把尺。
 	waitCtx, cancel := context.WithDeadline(ctx, startedAt.Add(timeout))
 	defer cancel()
-	wakeCh, unsubscribe := c.subscribeMailboxEvents(waitCtx, store, sessionID)
-	defer unsubscribe()
-	for {
-		if events, ok, hasMailboxRows, err := listAPIMailboxEvents(waitCtx, store, sessionID, args.AfterSeq, 64); err != nil {
-			return nil, err
-		} else if ok {
-			if result := buildMailboxWaitResult(sessionID, events); result != nil {
-				return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
-			}
-			if hasMailboxRows {
-				select {
-				case <-waitCtx.Done():
-					return toolbroker.FinalizeAgentWaitResult(&toolbroker.AgentWaitResult{TimedOut: true}, startedAt), nil
-				case <-wakeCh:
-				case <-time.After(500 * time.Millisecond):
-				}
-				continue
-			}
+	afterSeq, err := c.apiMailboxAfterSeq(ctx, coordinator, sessionID, args.AfterSeq)
+	if err != nil {
+		return nil, err
+	}
+	wait, err := coordinator.WaitNew(waitCtx, sessionID, afterSeq, agentmailbox.DefaultWaitReadLimit, 100*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	result, err := c.apiMailboxWaitResult(ctx, sessionID, wait)
+	if err != nil {
+		return nil, err
+	}
+	return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
+}
+
+func (c *sessionAgentController) apiMailboxAfterSeq(ctx context.Context, coordinator *agentcoord.ParentCoordinator, sessionID string, afterSeq int64) (int64, error) {
+	if afterSeq > 0 {
+		return afterSeq, nil
+	}
+	return coordinator.Cursor(ctx, sessionID)
+}
+
+func (c *sessionAgentController) apiMailboxWaitResult(ctx context.Context, sessionID string, wait agentcoord.WaitResult) (*toolbroker.AgentWaitResult, error) {
+	result := &toolbroker.AgentWaitResult{
+		MatchedSessionID: sessionID,
+		TimedOut:         wait.TimedOut,
+		Mailbox:          &wait,
+	}
+	var latest int64
+	for _, msg := range wait.Messages {
+		if msg.Seq > latest {
+			latest = msg.Seq
 		}
-		events, err := store.ListEvents(waitCtx, sessionID, args.AfterSeq, 64)
-		if err != nil {
-			return nil, err
+		result.ReadyIDs = append(result.ReadyIDs, msg.TaskID)
+	}
+	for _, msg := range wait.Attention {
+		if msg.Seq > latest {
+			latest = msg.Seq
 		}
-		if result := buildMailboxWaitResult(sessionID, events); result != nil {
-			return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
-		}
-		select {
-		case <-waitCtx.Done():
-			return toolbroker.FinalizeAgentWaitResult(&toolbroker.AgentWaitResult{TimedOut: true}, startedAt), nil
-		case <-wakeCh:
-		case <-time.After(500 * time.Millisecond):
+		result.PendingIDs = append(result.PendingIDs, msg.TaskID)
+	}
+	for _, msg := range wait.Progress {
+		if msg.Seq > latest {
+			latest = msg.Seq
 		}
 	}
+	result.LatestSeq = latest
+	result.ReadyCount = len(wait.Messages)
+	result.PendingCount = len(wait.Attention)
+	return result, nil
 }
 
 func (c *sessionAgentController) subscribeWaitEvents(ctx context.Context, sessionIDs []string) (<-chan struct{}, func()) {
@@ -3239,10 +3035,7 @@ func (c *sessionAgentController) Close(ctx context.Context, sessionID string) (*
 		return nil, err
 	}
 	if len(batchTargets) > 0 {
-		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
-			Store: store, Emitter: c.handler.apiSubagentBatchEmitter(),
-			TerminalSink: c.handler.apiSubagentBatchTerminalSink(), LifecycleProjector: c.handler.apiBatchLifecycleProjector(),
-		})
+		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{Store: store})
 		if err := toolbroker.RequestAgentBatchClose(ctx, coordinator, batchTargets); err != nil {
 			return nil, err
 		}
@@ -3699,13 +3492,13 @@ func (c *sessionAgentController) batchTaskSnapshot(ctx context.Context, id strin
 // idle/stopped（wait 的就绪集合据此判定），非终态映射 running（继续等待）。
 // 结果摘要走 Output，失败原因走 Error——与真实子会话快照的读取口径一致。
 func apiBatchTaskStatusResult(childSessionID, batchID string, task subagentbatch.SubagentTaskRecord) *toolbroker.AgentStatusResult {
-	execution := subagentbatch.ExecutionStatusFromTask(task.Status)
+	execution := task.Status
 	status := string(chat.SessionRunning)
-	switch execution {
-	case subagentbatch.ExecutionSucceeded:
+	switch task.Status {
+	case subagentbatch.TaskSucceeded:
 		status = string(chat.SessionIdle)
-	case subagentbatch.ExecutionFailed, subagentbatch.ExecutionCanceled,
-		subagentbatch.ExecutionTimedOut, subagentbatch.ExecutionOrphaned:
+	case subagentbatch.TaskFailed, subagentbatch.TaskFailedWithResult,
+		subagentbatch.TaskCanceled, subagentbatch.TaskTimedOut, subagentbatch.TaskSkipped:
 		status = string(chat.SessionStopped)
 	}
 	result := &toolbroker.AgentStatusResult{
@@ -3924,6 +3717,14 @@ func (c *sessionAgentController) snapshotWithTerminalRead(ctx context.Context, s
 		}
 		result.ParentAgentID = agentcontrol.ContextString(session, toolbroker.AgentSessionContextParentAgentID)
 		result.WorkspacePath = apiSessionWorkspacePath(session)
+		sessionCtx := runtimehost.ExtractSessionContext(session)
+		result.ExternalDirectoryPolicy = apiExternalDirectoryPolicy(sessionCtx.PermissionMode)
+		if isolation := strings.TrimSpace(agentcontrol.ContextString(session, toolbroker.AgentSessionContextIsolation)); strings.EqualFold(isolation, worktree.ModeWorktree) {
+			result.EffectiveSandbox = isolation
+		} else if result.WorkspacePath != "" {
+			result.EffectiveSandbox = "workspace"
+		}
+		result.AgentDefinitionSource = apiAgentDefinitionSource(sessionCtx, session)
 		result.Path = apiAgentSessionPath(session)
 		result.Depth = apiAgentSessionDepth(session)
 		if value, ok := session.GetContext(toolbroker.AgentSessionContextAgentType); ok {
@@ -4653,66 +4454,7 @@ func apiAgentActorBusy(state *chat.RuntimeState) bool {
 }
 
 func agentCompletionStatus(event runtimeevents.Event) string {
-	if strings.TrimSpace(event.Type) == chat.EventSessionInterrupted {
-		return string(chat.SessionStopped)
-	}
-	if event.Payload != nil {
-		// A cancelled run (subagent_close / interrupt / deadline) reports
-		// success=false together with status=stopped. The stop status is
-		// authoritative for that case and must win over the failure
-		// heuristic, or a requested close surfaces as a critical child
-		// failure (F2: subagent_close interruption classification).
-		if text, ok := event.Payload["status"].(string); ok && isStoppedSessionStatusText(text) {
-			return string(chat.SessionStopped)
-		}
-		if success, ok := event.Payload["success"].(bool); ok && !success {
-			return "failed"
-		}
-		if text, ok := event.Payload["status"].(string); ok && strings.TrimSpace(text) != "" {
-			return strings.TrimSpace(text)
-		}
-	}
-	return string(chat.SessionIdle)
-}
-
-// isStoppedSessionStatusText reports whether a terminal payload status denotes
-// a requested stop/interruption rather than a failure.
-func isStoppedSessionStatusText(text string) bool {
-	return subagentbatch.ClassifyChildCompletion(text) == subagentbatch.ChildCompletionCanceled
-}
-
-func copyAgentCompletionPayload(target map[string]interface{}, payload map[string]interface{}) {
-	if len(target) == 0 || len(payload) == 0 {
-		return
-	}
-	for _, key := range []string{
-		"success",
-		"error",
-		"duration",
-		"steps",
-		"trace_id",
-		"turn_id",
-		"usage_prompt_tokens",
-		"usage_completion_tokens",
-		"usage_total_tokens",
-		"usage_cached_tokens",
-		"usage_cache_read_tokens",
-		"usage_cache_creation_tokens",
-		"usage_uncached_input_tokens",
-		"usage_input_total_tokens",
-		"usage_cache_read_reported",
-		"usage_cache_miss_tokens",
-		"usage_cache_miss_reported",
-		"usage_cache_status",
-		"usage_reasoning_tokens",
-	} {
-		if value, ok := payload[key]; ok {
-			target[key] = value
-		}
-	}
-	if value, ok := payload["seq"]; ok {
-		target["source_event_seq"] = value
-	}
+	return chat.ChildCompletionStatus(event)
 }
 
 func truncateAgentStatusPreview(content string) string {
@@ -4739,25 +4481,6 @@ func apiAgentEventsUnreadCount(ctx context.Context, store chat.EventStore, sessi
 
 func buildAgentEventsResult(sessionID string, events []runtimeevents.Event) *toolbroker.AgentEventsResult {
 	return toolbroker.BuildAgentEventsResult(sessionID, events)
-}
-
-func buildMailboxWaitResult(sessionID string, events []runtimeevents.Event) *toolbroker.AgentWaitResult {
-	filtered := filterAPIMailboxWaitEvents(events)
-	if len(filtered) == 0 {
-		return nil
-	}
-	agentEvents := buildAgentEventsResult(sessionID, filtered)
-	result := &toolbroker.AgentWaitResult{
-		Events:    agentEvents.Events,
-		LatestSeq: agentEvents.LatestSeq,
-	}
-	if len(agentEvents.Events) > 0 {
-		event := agentEvents.Events[0]
-		result.Event = &event
-		result.MatchedSessionID = event.SessionID
-		result.ReadyCount = 1
-	}
-	return result
 }
 
 func isAPIMailboxWaitEvent(event runtimeevents.Event) bool {
@@ -5079,11 +4802,16 @@ func (h *Handler) getSessionLeaseStore() chat.SessionLeaseStore {
 	if leaseStore != nil {
 		return leaseStore
 	}
-	store := h.getSessionRuntimeStore()
-	if typed, ok := store.(chat.SessionLeaseStore); ok {
-		return typed
+	// Lazy runtime initialization may have installed an independent lease
+	// store. Use the same authority on the first call as on subsequent calls.
+	h.getSessionRuntimeStore()
+	h.sessionRuntimeMu.RLock()
+	defer h.sessionRuntimeMu.RUnlock()
+	if h.sessionLeaseStore != nil {
+		return h.sessionLeaseStore
 	}
-	return nil
+	leases, _ := h.sessionRuntimeStore.(chat.SessionLeaseStore)
+	return leases
 }
 
 // CloseSessionLeaseStore closes the independent lease SQLite handle. Callers

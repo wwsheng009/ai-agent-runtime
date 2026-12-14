@@ -51,6 +51,43 @@ func TestSQLiteRuntimeStoreRefusesNestedPoolAcquisition(t *testing.T) {
 	require.Contains(t, err.Error(), "re-entry")
 }
 
+func TestSQLiteRuntimeStoreSaveStateAfterTurnLifecycleMigration(t *testing.T) {
+	store, err := NewSQLiteRuntimeStore(&RuntimeStoreConfig{Path: filepath.Join(t.TempDir(), "runtime.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := context.Background()
+	state := &RuntimeState{
+		SessionID:             "turn-lifecycle-schema",
+		Status:                SessionRunning,
+		CurrentTurnID:         "turn-1",
+		CurrentEpisodeID:      "episode-1",
+		CurrentCheckpointID:   "checkpoint-1",
+		TurnPhase:             ParentTurnPhaseRunning,
+		FinalizedTurnID:       "turn-0",
+		FinalizedEpisodeID:    "episode-0",
+		LastRunTerminalReason: "test",
+		HeadOffset:            42,
+		ActiveJobIDs:          []string{"job-1"},
+		UpdatedAt:             time.Now().UTC(),
+	}
+	require.NoError(t, store.SaveState(ctx, state))
+
+	loaded, err := store.LoadState(ctx, state.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
+	require.Equal(t, state.CurrentTurnID, loaded.CurrentTurnID)
+	require.Equal(t, state.CurrentEpisodeID, loaded.CurrentEpisodeID)
+	require.Equal(t, state.TurnPhase, loaded.TurnPhase)
+	require.Equal(t, state.HeadOffset, loaded.HeadOffset)
+
+	var legacyColumns int
+	require.NoError(t, store.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pragma_table_info('session_runtime_state')
+		WHERE name IN ('suspended_turn_id', 'suspended_episode_id')`).Scan(&legacyColumns))
+	require.Zero(t, legacyColumns, "v28 migration must remove suspended turn identity columns")
+}
+
 func TestSQLiteRuntimeStoreOperationContextBoundsDeadline(t *testing.T) {
 	store, err := NewSQLiteRuntimeStore(&RuntimeStoreConfig{DSN: "file:runtime-store-op-ctx?mode=memory&cache=shared"})
 	require.NoError(t, err)

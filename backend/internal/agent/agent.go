@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/artifact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
@@ -63,30 +64,8 @@ type Agent struct {
 	outputGate              *output.Gateway
 	subagents               *SubagentScheduler
 	batchCoordinator        *SubagentBatchCoordinator
+	parentCoordinator       *agentcoord.ParentCoordinator
 	batchLifecycleProjector BatchLifecycleProjector
-	// obligationResolvers are inherited by derived loops and child agents. The
-	// host wires the same durable readers it gives the parent loop so nested
-	// turns can settle child/team/job obligations instead of degrading to a
-	// conservative park forever.
-	obligationResolvers subagentbatch.ObligationResolvers
-	// I9 durability gate (design §6.13): the host-neutral projector for the
-	// one-shot degradation warning, plus the per-(session, reason) dedup that
-	// keeps a chatty model from flooding the supervision control plane.
-	suspensionDegradationProjector SuspensionDegradationProjector
-	suspensionDegraded             map[string]bool
-	// turnRetryExhaustedEdges dedupes the one-shot turn.results_unconsumed edge
-	// per (session, turn, episode). Delivery-accounted stores charge the resume
-	// budget before the run end, so every later settle of the same episode also
-	// observes the exhausted state; without this claim the edge would repeat on
-	// each run boundary.
-	turnRetryExhaustedEdges map[string]bool
-	// turnSuspensionProjector is called after a durable turn-suspension write.
-	// A delegated child can finish before the parent has persisted its
-	// suspension; the terminal projection then has no row to wake. Hosts use
-	// this hook to reconcile the newly written row through the normal durable
-	// wake consumer, closing that ordering window without starting a turn
-	// directly from the agent loop.
-	turnSuspensionProjector TurnSuspensionProjector
 	backgroundBatches       bool
 	toolCatalog             *mcpcatalog.Catalog
 	eventBus                *runtimeevents.Bus
@@ -115,17 +94,14 @@ type AgentState struct {
 
 // Result Agent 执行结果
 type Result struct {
-	Success      bool   `json:"success"`
-	Output       string `json:"output"`
-	Steps        int    `json:"steps"`
-	ToolCalls    int    `json:"tool_calls,omitempty"`
-	LimitReached bool   `json:"limit_reached,omitempty"`
+	WaitingForMailbox bool   `json:"waiting_for_mailbox,omitempty"`
+	Success           bool   `json:"success"`
+	Output            string `json:"output"`
+	Steps             int    `json:"steps"`
+	ToolCalls         int    `json:"tool_calls,omitempty"`
+	LimitReached      bool   `json:"limit_reached,omitempty"`
 	// EpisodeID identifies the logical episode this run belongs to.
-	EpisodeID string `json:"episode_id,omitempty"`
-	// TurnParked reports that the logical turn still owns non-terminal required
-	// obligations and therefore was not finalized by this run. Callers must not
-	// treat it as a finished parent turn.
-	TurnParked    bool   `json:"turn_parked,omitempty"`
+	EpisodeID     string `json:"episode_id,omitempty"`
 	StepLimit     int    `json:"step_limit,omitempty"`
 	ToolCallLimit int    `json:"tool_call_limit,omitempty"`
 	LimitReason   string `json:"limit_reason,omitempty"`
@@ -376,16 +352,8 @@ func (a *Agent) SubagentBackgroundEnabled() bool {
 
 // GetSubagentBatchCoordinator returns the durable batch coordinator, creating
 // it lazily with the agent's scheduler and a default in-memory store when a
-// host has not injected one. Note the default store is process-local only and
-// does not survive restarts (cross-process amnesia), so hosts that need durable
-// supervision should inject a file-backed coordinator via
-// SetSubagentBatchCoordinator. A nil result (store construction failure)
-// disables background mode; callers must fall back to the synchronous wait path.
-//
-// I9 (design §6.13): because the lazy default is process-local, it never
-// satisfies SuspensionProbe. Callers that would park a turn must gate on
-// SupportsSuspension and degrade to the legacy synchronous path instead of
-// returning a batch handle whose parked state dies with the process.
+// host has not injected one. Hosts that need cross-process delivery should
+// inject a file-backed coordinator via SetSubagentBatchCoordinator.
 func (a *Agent) GetSubagentBatchCoordinator() *SubagentBatchCoordinator {
 	a.mu.RLock()
 	if a.batchCoordinator != nil {
@@ -409,10 +377,9 @@ func (a *Agent) GetSubagentBatchCoordinator() *SubagentBatchCoordinator {
 	defer a.mu.Unlock()
 	if a.batchCoordinator == nil {
 		cfg := SubagentBatchCoordinatorConfig{
-			Scheduler:           scheduler,
-			Store:               store,
-			LifecycleProjector:  a.batchLifecycleProjector,
-			ObligationResolvers: a.obligationResolvers,
+			Scheduler:          scheduler,
+			Store:              store,
+			LifecycleProjector: a.batchLifecycleProjector,
 		}
 		cfg.Emitter = a.batchRuntimeEventEmitter()
 		a.batchCoordinator = NewSubagentBatchCoordinator(cfg)
@@ -448,9 +415,6 @@ func (a *Agent) SetSubagentBatchCoordinator(c *SubagentBatchCoordinator) {
 	a.backgroundBatches = c != nil
 	if c != nil {
 		c.SetLifecycleProjector(a.batchLifecycleProjector)
-		// The host may have wired resolvers before injecting the coordinator;
-		// carry them so parked child tasks can decide resumability after restart.
-		c.SetObligationResolvers(a.obligationResolvers)
 		// A host-injected coordinator (shared durable store) normally arrives
 		// without a display-mirror emitter, while the lazy default path always
 		// installs the agent's runtime-event emitter. Preserve that emission so
@@ -459,6 +423,37 @@ func (a *Agent) SetSubagentBatchCoordinator(c *SubagentBatchCoordinator) {
 			c.SetEmitter(a.batchRuntimeEventEmitter())
 		}
 	}
+}
+
+// SetParentCoordinator installs the mailbox-authoritative parent gate. The
+// coordinator is shared by the parent loop, child factories and both hosts.
+func (a *Agent) SetParentCoordinator(c *agentcoord.ParentCoordinator) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.parentCoordinator = c
+}
+
+// ParentCoordinator returns the mailbox gate without materializing a default.
+func (a *Agent) ParentCoordinator() *agentcoord.ParentCoordinator {
+	if a == nil {
+		return nil
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.parentCoordinator
+}
+
+// ParentTurnDecision evaluates the mailbox TurnGate for one logical parent
+// turn. Hosts call it immediately before publishing a finalized turn.
+func (a *Agent) ParentTurnDecision(ctx context.Context, sessionID, turnID string) (agentcoord.Decision, error) {
+	coordinator := a.ParentCoordinator()
+	if coordinator == nil {
+		return agentcoord.Decision{Finalize: true, Reason: "mailbox_not_configured"}, nil
+	}
+	return coordinator.TurnDecision(ctx, sessionID, turnID)
 }
 
 // batchRuntimeEventEmitter adapts the agent's runtime-event sink to the batch

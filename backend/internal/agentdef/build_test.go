@@ -140,3 +140,18 @@ func TestBuiltinExploreReadOnlyWithoutSandboxJail(t *testing.T) {
 	assert.Empty(t, binding.Sandbox, "builtin explore must not materialize a path sandbox")
 	assert.Equal(t, runtimepolicy.ModePlan, binding.PermissionMode)
 }
+
+func TestBuiltinGeneralInheritsWorkspaceBoundaryUnlessExplicitlyConfigured(t *testing.T) {
+	var general *Definition
+	for _, def := range BuiltinDefinitions() {
+		if def.Name == "general" {
+			general = def
+			break
+		}
+	}
+	require.NotNil(t, general)
+	assert.Empty(t, general.Sandbox)
+	binding, err := BuildBinding(general)
+	require.NoError(t, err)
+	assert.Empty(t, binding.Sandbox)
+}

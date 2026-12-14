@@ -4,34 +4,17 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 )
 
-// CloseSupervisionRuntime stops every background producer that can enqueue or
-// perform a supervision wake, then stops the lifecycle-owned dispatcher.
-//
-// Shutdown ordering is architectural, not cosmetic:
-//  1. producers first (agent reconcile/parked sweep, execution supervisor,
-//     progress check, wait feedback, batch recovery) so no new edge can be
-//     enqueued after the dispatcher is declared stopped;
-//  2. dispatcher next, so every drain either finishes or is canceled while the
-//     supervision/batch/session stores are still open;
-//  3. session hub/store closure happens in the caller after this method.
-//
-// The method is idempotent: CloseSessionHub, host shutdown and tests may all
-// call it. It only cancels work; it does not delete durable wake rows. Any
-// canceled/ambiguous delivery remains recoverable by the next process.
+// CloseSupervisionRuntime stops the supervision producers before the session
+// hub and stores close. It only cancels work; durable rows stay for the next
+// process. The method is idempotent.
 func (h *Handler) CloseSupervisionRuntime() {
 	if h == nil {
 		return
 	}
 	h.supervisionRuntimeClosed.Store(true)
 	h.supervisionRuntimeCloseOnce.Do(func() {
-		// The agent reconciler also runs the parked-turn settlement sweep, which
-		// can schedule and enqueue wakes.
 		logSupervisionShutdownError("agent reconciler", h.stopAgentControlReconciler)
 		logSupervisionShutdownError("execution supervisor", h.stopExecutionSupervisor)
-		logSupervisionShutdownError("progress check", h.StopSupervisionProgressCheck)
-		logSupervisionShutdownError("batch recovery", h.StopSubagentBatchRecovery)
-		logSupervisionShutdownError("parked state repair", h.stopParkedStateRepairWorker)
-		logSupervisionShutdownError("wake dispatcher", h.CloseSupervisionWakeDispatcher)
 	})
 }
 

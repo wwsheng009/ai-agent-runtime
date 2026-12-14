@@ -1,0 +1,91 @@
+package commands
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+)
+
+func TestResolveLocalChatAgentMailboxStorePathCreatesRuntimeDirectory(t *testing.T) {
+	session := &ChatSession{SessionDir: filepath.Join(t.TempDir(), "sessions")}
+	path := resolveLocalChatAgentMailboxStorePath(session, nil)
+	require.Equal(t, filepath.Join(session.SessionDir, "runtime", "agent_mailbox", "default.sqlite"), path)
+
+	store, err := agentmailbox.OpenSQLiteStore(path)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+}
+
+func TestAppendLocalChildMailboxReportIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	event := runtimeevents.Event{
+		Type:      "session_end",
+		TraceID:   "trace-child-1",
+		SessionID: "child-1",
+		Timestamp: time.Now().UTC(),
+	}
+	payload := map[string]interface{}{
+		"summary":         "bounded work",
+		"partial_summary": "partial output",
+		"partial":         true,
+	}
+	for i := 0; i < 2; i++ {
+		require.NoError(t, appendLocalChildMailboxReport(
+			ctx, store, "parent-1", "child-1", "explore", "turn-1", "completed", event, payload, "mailbox-1",
+		))
+	}
+	messages, err := store.ReadAfter(ctx, "parent-1", agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	require.Equal(t, agentmailbox.KindTerminal, messages[0].Kind)
+	require.Equal(t, agentmailbox.StatusCompleted, messages[0].Status)
+	require.Equal(t, "bounded work", messages[0].Summary)
+	require.Equal(t, "partial output", messages[0].ResultBody)
+	require.True(t, messages[0].Partial)
+}
+
+func TestDetachedBackgroundJobDoesNotRequireParentTurn(t *testing.T) {
+	require.False(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("")))
+	require.False(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("detached")))
+	require.True(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("required")))
+}
+
+func TestLocalMailboxRequiredTasksIncludesRegisteredLightweightChild(t *testing.T) {
+	ctx := context.Background()
+	mailbox := agentmailbox.NewMemoryStore()
+	require.NoError(t, mailbox.RegisterRequiredTask(ctx, "parent-1", "turn-1", "child-1"))
+
+	reader := localMailboxRequiredTasks(mailbox, nil, nil)
+	tasks, err := reader(ctx, "parent-1", "turn-1")
+	require.NoError(t, err)
+	require.Equal(t, []string{"child-1"}, tasks)
+}
+
+func TestLocalMailboxWaitResultAcksProgressPage(t *testing.T) {
+	registry := &localActorRegistry{}
+	result, err := registry.localMailboxWaitResult(context.Background(), "parent-1", agentcoord.WaitResult{
+		Progress: []agentmailbox.Message{{
+			MessageID:       "progress-1",
+			ParentSessionID: "parent-1",
+			TaskID:          "child-1",
+			Kind:            agentmailbox.KindProgress,
+			Status:          agentmailbox.StatusRunning,
+			Seq:             9,
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(9), result.LatestSeq)
+}
+
+func backgroundJobOriginForTest(policy string) background.JobOrigin {
+	return background.JobOrigin{FinalizationPolicy: policy}
+}

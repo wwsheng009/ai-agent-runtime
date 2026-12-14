@@ -43,8 +43,7 @@ type Config struct {
 	Retention              time.Duration
 	CleanupInterval        time.Duration
 	// RetentionGuard lets the host veto deletion of one expired terminal job.
-	// It is used to pin jobs still referenced by a parked-turn obligation; a
-	// true result keeps the row for a later cleanup pass.
+	// A true result keeps the row for a later cleanup pass.
 	RetentionGuard func(ctx context.Context, job Job) bool
 	// InstanceID identifies this runtime process in the shared background
 	// store. Empty generates a fresh per-process id (2026-09-28).
@@ -1566,8 +1565,12 @@ func (m *Manager) runJob(managed *managedJob) {
 	startedAt := time.Now().UTC()
 	processAlive := func() bool { return processIsAlive(cmd.Process) }
 	if !m.acceptStartedProcess(ctx, managed, startedAt, cmd.Process.Pid, processAlive) {
+		m.releaseJobTree(managed)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		return
 	}
 
@@ -1657,7 +1660,9 @@ func (m *Manager) acceptStartedProcess(ctx context.Context, managed *managedJob,
 		"timeout_ms":      startupProbeTimeout(startup).Milliseconds(),
 	})
 
-	if err := executeStartupProbe(ctx, startup, processAlive); err != nil {
+	probeErr := executeStartupProbe(ctx, startup, processAlive)
+	exited := errors.Is(probeErr, errProcessExitedBeforeAcceptance) && startup.Probe == StartupProbeProcess
+	if probeErr != nil {
 		if ctx != nil && ctx.Err() != nil {
 			if ctx.Err() == context.DeadlineExceeded {
 				m.markTimedOut(managed, "command timed out during startup acceptance")
@@ -1666,35 +1671,15 @@ func (m *Manager) acceptStartedProcess(ctx context.Context, managed *managedJob,
 			}
 			return false
 		}
-		if errors.Is(err, errProcessExitedBeforeAcceptance) && startup.Probe == StartupProbeProcess {
-			// A one-shot command that finished inside its process-probe window is
-			// done, not broken: `echo ok` must complete with its real exit code
-			// instead of failing the healthcheck (2026-09-27: every fast
-			// background command was reported failed here). Hand it to the
-			// normal wait path as running so the wait decides the outcome and
-			// the dispatch/event contract still sees it.
-			managed.mu.Lock()
-			managed.info.Status = StatusRunning
-			managed.info.Metadata[backgroundMetaLaunchState] = launchStateExitedBeforeAcceptance
-			managed.info.Metadata[backgroundMetaHealthcheckState] = healthcheckStateNotConfigured
-			delete(managed.info.Metadata, backgroundMetaHealthcheckError)
-			managed.scheduled = false
-			managed.mu.Unlock()
-			m.persistManagedJob(managed)
-			m.appendJobEvent(context.Background(), managed.info.ID, "startup_exited_before_acceptance", map[string]interface{}{
-				"status": StatusRunning,
-				"pid":    pid,
-			})
-			m.appendJobEvent(context.Background(), managed.info.ID, "running", map[string]interface{}{
-				"status": StatusRunning,
-				"pid":    pid,
-			})
-			return true
+		if !exited {
+			m.failStartupAcceptance(managed, probeErr)
+			return false
 		}
-		m.failStartupAcceptance(managed, err)
-		return false
 	}
 
+	// Fast one-shot commands still go to Wait for their real exit code.
+	// A cancellation can also cause an early exit, before ctx is cancelled:
+	// both paths must pass the same locked terminal guard.
 	acceptedAt := time.Now().UTC()
 	managed.mu.Lock()
 	if isTerminalStatus(managed.info.Status) {
@@ -1704,10 +1689,19 @@ func (m *Manager) acceptStartedProcess(ctx context.Context, managed *managedJob,
 		return false
 	}
 	managed.info.Status = StatusRunning
-	managed.info.Metadata[backgroundMetaLaunchState] = launchStateAccepted
-	managed.info.Metadata[backgroundMetaStartupAcceptedAt] = acceptedAt.Format(time.RFC3339Nano)
+	event := "startup_accepted"
+	payload := map[string]interface{}{"status": StatusRunning, "pid": pid}
+	if exited {
+		event = "startup_exited_before_acceptance"
+		managed.info.Metadata[backgroundMetaLaunchState] = launchStateExitedBeforeAcceptance
+	} else {
+		managed.info.Metadata[backgroundMetaLaunchState] = launchStateAccepted
+		managed.info.Metadata[backgroundMetaStartupAcceptedAt] = acceptedAt.Format(time.RFC3339Nano)
+		payload["probe"] = startup.Probe
+		payload["accepted_at"] = acceptedAt.Format(time.RFC3339Nano)
+	}
 	delete(managed.info.Metadata, backgroundMetaHealthcheckError)
-	if startup.Probe == StartupProbeNone {
+	if exited || startup.Probe == StartupProbeNone {
 		managed.info.Metadata[backgroundMetaHealthcheckState] = healthcheckStateNotConfigured
 	} else {
 		managed.info.Metadata[backgroundMetaHealthcheckState] = healthcheckStatePassed
@@ -1715,12 +1709,7 @@ func (m *Manager) acceptStartedProcess(ctx context.Context, managed *managedJob,
 	managed.scheduled = false
 	managed.mu.Unlock()
 	m.persistManagedJob(managed)
-	m.appendJobEvent(context.Background(), managed.info.ID, "startup_accepted", map[string]interface{}{
-		"status":      StatusRunning,
-		"pid":         pid,
-		"probe":       startup.Probe,
-		"accepted_at": acceptedAt.Format(time.RFC3339Nano),
-	})
+	m.appendJobEvent(context.Background(), managed.info.ID, event, payload)
 	m.appendJobEvent(context.Background(), managed.info.ID, "running", map[string]interface{}{
 		"status": StatusRunning,
 		"pid":    pid,

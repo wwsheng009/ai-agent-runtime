@@ -9,6 +9,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
@@ -33,13 +34,22 @@ func TestAPIChildConstructionPreservesResolvedPermissionMode(t *testing.T) {
 		{"explore_explicit_plan", toolbroker.SpawnAgentArgs{AgentType: "explore", ReadOnly: true, PermissionMode: "plan"}, runtimepolicy.ModePlan},
 		{"explore_explicit_dont_ask", toolbroker.SpawnAgentArgs{AgentType: "explore", ReadOnly: true, PermissionMode: "dont_ask"}, runtimepolicy.ModeDontAsk},
 		{"plan_role_default", toolbroker.SpawnAgentArgs{AgentType: "plan", PermissionMode: "plan", RequestedRouteCaptured: true}, runtimepolicy.ModePlan},
+		{"builtin_general_bypass", toolbroker.SpawnAgentArgs{AgentType: "general", PermissionMode: "bypass_permissions"}, runtimepolicy.ModeBypassPermissions},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Agentdef discovery falls back to the real user home when UserHome
+			// is empty. Isolate it so a local ~/.aicli/agents/general.md cannot
+			// turn this construction test into an environment-dependent one.
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			ctx := context.Background()
+			workspace := t.TempDir()
 			parent := chat.NewSession("user")
 			parent.SetContext(toolbroker.AgentSessionContextPermissionMode, "bypass_permissions")
 			child := chat.NewSession("user")
+			sessionmeta.Set(child.Metadata.Context, sessionmeta.WorkspacePath, workspace)
 			controller := &sessionAgentController{}
 			args, err := controller.resolveSpawnAgentRoute(parent, child.ID, tc.args)
 			require.NoError(t, err)
@@ -71,8 +81,31 @@ func TestAPIChildConstructionPreservesResolvedPermissionMode(t *testing.T) {
 				require.NotEmpty(t, engine.PlanWriteAllowPaths)
 			}
 			policy := a.GetToolExecutionPolicy()
-			require.NotNil(t, policy)
-			require.Equal(t, args.ReadOnly, policy.ReadOnly)
+			if args.AgentType != "general" {
+				require.NotNil(t, policy)
+			}
+			if policy != nil {
+				require.Equal(t, args.ReadOnly, policy.ReadOnly)
+			}
+			if args.AgentType == "general" {
+				if policy != nil {
+					require.Empty(t, policy.SandboxConstraints, "builtin general must not add an implicit child sandbox")
+				}
+				approvals := &apiChildAdmissionRecorder{}
+				engine.AskHandler = approvals
+				engine.ExternalDirTempRoots = []string{filepath.Join(workspace, "not-temp")}
+				target := filepath.Join(t.TempDir(), "example.txt")
+				decision, err := engine.Evaluate(toolctx.WithWorkspaceRoot(ctx, workspace), runtimepolicy.EvalRequest{
+					ToolName: "view",
+					ToolInfo: &skill.ToolInfo{Name: "view", MCPTrustLevel: "local", ExecutionMode: "local_mcp"},
+					Args:     map[string]interface{}{"file_path": target},
+				})
+				require.NoError(t, err)
+				require.Equal(t, runtimepolicy.DecisionAllow, decision.Type,
+					"stage=%s reason=%s detail=%s", decision.Stage, decision.Reason, decision.RuleDetail)
+				require.Equal(t, runtimepolicy.StageExternalDir, decision.Stage)
+				require.Zero(t, approvals.calls)
+			}
 			if args.ReadOnly {
 				for _, name := range []string{"write", "edit", "apply_patch", "download", "job_start"} {
 					require.Error(t, policy.AllowTool(name), name)

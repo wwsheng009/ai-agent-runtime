@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/output"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -66,6 +68,175 @@ func newCheckpointTestActor(t *testing.T, sessionID string, store *checkpointRec
 
 func checkpointTestHistory(content string) []types.Message {
 	return []types.Message{{Role: "user", Content: content}}
+}
+
+func TestSessionActorReceiptRequiresPersistenceTarget(t *testing.T) {
+	ctx := context.Background()
+	session := NewSession("checkpoint-user")
+	actor := &SessionActor{}
+	commit := actor.historyCheckpointLoopConfig(nil, nil, session).CommitDurableTranscript
+	require.NotNil(t, commit)
+	require.Error(t, commit(ctx, []types.Message{*types.NewToolMessage("wait", "report")}))
+	actor.sessionStore = NewInMemoryStorage()
+	require.NoError(t, actor.sessionStore.Save(ctx, session))
+	require.Error(t, commit(ctx, nil))
+	require.Error(t, commit(ctx, []types.Message{*types.NewToolMessage("wait", "memory only")}))
+}
+
+func TestSessionActorReceiptStorageCapabilities(t *testing.T) {
+	for _, store := range []SessionStorage{
+		&SQLiteSessionStorage{}, &lazySessionStorage{}, &FileStorage{},
+		&lazySessionStorage{cfg: DefaultPersistentSessionStorageConfig(t.TempDir()), inner: NewInMemoryStorage()},
+	} {
+		target, err := transcriptTarget(t.Context(), store)
+		require.Error(t, err, "%T", store)
+		require.Nil(t, target, "%T", store)
+	}
+	for _, path := range []string{":memory:", "file::memory:?cache=shared", "file:session?mode=memory&cache=shared"} {
+		cfg := PersistentSessionStorageConfig{Path: path}
+		lazy, err := OpenPersistentSessionStorage(cfg)
+		require.NoError(t, err)
+		target, err := transcriptTarget(t.Context(), lazy)
+		require.Error(t, err, path)
+		require.Nil(t, target, path)
+		require.False(t, lazy.(*lazySessionStorage).Opened(), path)
+		db, err := NewSQLiteSessionStorage(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.CloseStorage()) })
+		require.False(t, db.SupportsDurableTranscript(), path)
+	}
+}
+
+func TestSessionActorReceiptMetadataOnlyHook(t *testing.T) {
+	ctx := t.Context()
+	db, err := NewSQLiteSessionStorage(DefaultPersistentSessionStorageConfig(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.CloseStorage()) })
+	session := NewSession("user")
+	require.NoError(t, db.Save(ctx, session))
+	actor := &SessionActor{sessionStore: db, persistHook: func(_ context.Context, s *Session) (*Session, error) {
+		prepared := s.Clone()
+		prepared.HistoryLoaded = false
+		return prepared, nil
+	}}
+	commit := actor.historyCheckpointLoopConfig(nil, nil, session).CommitDurableTranscript
+	err = commit(ctx, []types.Message{*types.NewToolMessage("wait", "must reach canonical history")})
+	count, readErr := db.MessageCount(ctx, session.ID)
+	require.NoError(t, readErr)
+	require.Zero(t, count)
+	require.Error(t, err, "a metadata update did not deliver the tool row")
+}
+
+func TestSessionActorReceiptLazyConcurrentOpen(t *testing.T) {
+	storage, err := OpenPersistentSessionStorage(DefaultPersistentSessionStorageConfig(t.TempDir()))
+	require.NoError(t, err)
+	lazy := storage.(*lazySessionStorage)
+	t.Cleanup(func() { require.NoError(t, lazy.CloseStorage()) })
+	session := NewSession("user")
+	require.NoError(t, lazy.Save(t.Context(), session))
+	actor := &SessionActor{sessionStore: lazy}
+	commit := actor.historyCheckpointLoopConfig(nil, nil, session).CommitDurableTranscript
+	messages := []types.Message{*types.NewToolMessage("wait", "delivered")}
+
+	// A concurrent storage user owns the open lock. Cancellation should
+	// interrupt the wait, not turn a busy durable store into an invalid one.
+	lazy.mu.Lock()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = commit(ctx, messages)
+	lazy.mu.Unlock()
+	require.ErrorIs(t, err, context.Canceled)
+
+	// A live caller must actually wait for the busy lock, not just pass an
+	// entry ctx.Err check and then get an unsupported-store error.
+	lazy.mu.Lock()
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	err = commit(ctx, messages)
+	lazy.mu.Unlock()
+	cancel()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, commit(t.Context(), messages))
+	require.NoError(t, lazy.CloseStorage())
+	require.Error(t, commit(t.Context(), messages))
+}
+
+func TestSessionActorReceiptFileStorage(t *testing.T) {
+	store, err := NewFileStorage(t.TempDir())
+	require.NoError(t, err)
+	session := NewSession("user")
+	require.NoError(t, store.Save(t.Context(), session))
+	actor := &SessionActor{sessionStore: store}
+	commit := actor.historyCheckpointLoopConfig(nil, nil, session).CommitDurableTranscript
+	require.NoError(t, commit(t.Context(), []types.Message{*types.NewToolMessage("wait", "one"), *types.NewToolMessage("wait2", "two")}))
+	reopened, err := NewFileStorage(store.Dir())
+	require.NoError(t, err)
+	stored, err := reopened.Load(t.Context(), session.ID)
+	require.NoError(t, err)
+	require.Len(t, stored.History, 2)
+	require.Equal(t, "two", stored.History[1].Content)
+	for i, call := range []string{"wait", "wait2"} {
+		require.Equal(t, call, stored.History[i].ToolCallID)
+		require.NotEmpty(t, types.MessageID(stored.History[i]))
+		require.Equal(t, types.MessageID(session.History[i]), types.MessageID(stored.History[i]))
+	}
+}
+
+func TestSessionActorReceiptSQLiteReopen(t *testing.T) {
+	ctx := context.Background()
+	cfg := DefaultPersistentSessionStorageConfig(t.TempDir())
+	cfg.ImportLegacyJSON = false
+	db, err := OpenPersistentSessionStorage(cfg)
+	require.NoError(t, err)
+	manager := NewSessionManager(db, nil)
+	t.Cleanup(manager.Stop)
+	session, err := manager.Create(ctx, "checkpoint-user")
+	require.NoError(t, err)
+	actor := &SessionActor{sessionStore: db}
+	commit := actor.historyCheckpointLoopConfig(nil, nil, session).CommitDurableTranscript
+	body := strings.Repeat("跨页", 6000) + "END"
+	wait := map[string]interface{}{
+		"job_results": []map[string]interface{}{
+			{"job_id": "large", "status": "completed", "output": body},
+		},
+	}
+	rendered := output.RenderFullToolResultContent(wait, "")
+	tool := types.NewToolMessage("wait-long", rendered)
+	agent.NewBuilderIdentity("turn-wait").GrantMessage(tool)
+	history := []types.Message{*types.NewUserMessage("read"), *types.NewAssistantMessage("checking"), *tool}
+	for _, mode := range []string{"rewrite", "identity", "drop"} {
+		actor.persistHook = func(_ context.Context, s *Session) (*Session, error) {
+			prepared := s.Clone()
+			switch mode {
+			case "rewrite":
+				prepared.History[2].Content = "summary"
+			case "identity":
+				prepared.History[2].Metadata.Set(types.MetadataKeyMessageID, "another")
+			case "drop":
+				prepared.History = prepared.History[:2]
+			}
+			return prepared, nil
+		}
+		require.ErrorContains(t, commit(ctx, history), "tool result changed")
+	}
+	stored, err := db.Load(ctx, session.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.GetMessages())
+	actor.persistHook = nil
+	require.NoError(t, commit(ctx, history))
+	manager.Stop()
+	reopened, err := NewSQLiteSessionStorage(cfg)
+	require.NoError(t, err)
+	defer reopened.CloseStorage()
+	stored, err = reopened.Load(ctx, session.ID)
+	require.NoError(t, err)
+	canonical, err := reopened.GetRecentMessages(ctx, session.ID, 10)
+	require.NoError(t, err)
+	for _, rows := range [][]types.Message{stored.GetMessages(), canonical} {
+		require.Len(t, rows, 3)
+		require.Equal(t, types.MessageID(*tool), types.MessageID(rows[2]))
+		require.Equal(t, tool.ToolCallID, rows[2].ToolCallID)
+		require.True(t, rows[2].Content == rendered && strings.Contains(rendered, body))
+	}
 }
 
 // TestSessionActorCheckpointWritesMidTurnHistoryWithThrottle 回归：长 turn 中途

@@ -39,7 +39,7 @@ const (
 // verbatim and are rejected later by validateChildToolAllowlist when they
 // cannot be granted.
 //
-// nil stays nil so that "inherit the role defaults" keeps working, and an
+// nil stays nil so that "inherit the parent tool surface" keeps working, and an
 // explicit empty slice stays empty so that the documented "disable every tool"
 // contract (for example subagent_spawn_batch with tools_whitelist: []) is preserved.
 func normalizeToolWhitelist(names []string) []string {
@@ -76,7 +76,7 @@ func validateChildToolAllowlist(taskID, source string, requested []string, child
 		return nil
 	}
 	return fmt.Errorf(
-		"subagent %q has %s [%s], but the parent session policy grants none of them, which would leave the child with an empty tool allowlist; use registered tool names (%s, %s, %s, ...) or omit tools_whitelist so the child inherits the role defaults",
+		"subagent %q has %s [%s], but the parent session policy grants none of them, which would leave the child with an empty tool allowlist; use registered tool names (%s, %s, %s, ...) or omit tools_whitelist so the child inherits the parent tool surface",
 		taskID,
 		source,
 		strings.Join(requested, ", "),
@@ -152,7 +152,7 @@ func validateRequestedToolVocabulary(taskID, source string, requested []string, 
 		return nil
 	}
 	return fmt.Errorf(
-		"subagent %q has %s [%s], but the runtime no longer serves %s: the request can never be granted and the child would be left without a usable tool surface; use %s, or omit tools_whitelist so the child inherits the role defaults",
+		"subagent %q has %s [%s], but the runtime no longer serves %s: the request can never be granted and the child would be left without a usable tool surface; use %s, or omit tools_whitelist so the child inherits the parent tool surface",
 		taskID,
 		source,
 		strings.Join(requested, ", "),
@@ -190,8 +190,8 @@ func agentChildPolicy(parent *Agent, task SubagentTask) *ToolExecutionPolicy {
 // depending on the spawn tool (subagent_spawn_batch marks role as a deprecated
 // routing alias and prefers task_type; subagent_spawn uses agent_type), so all
 // three feed the same family table. Keying only off task.Role silently sent
-// "task_type-only" children down the unknown-role path: no role defaults, and
-// an inherited shell tool that the derived capability scope then denied with
+// "task_type-only" children down the unknown-role path: no parent-surface
+// inheritance regression, and an inherited shell tool that the derived capability scope then denied with
 // "capability not allowed by execution policy: exec_shell".
 func subagentPolicyRole(task SubagentTask) string {
 	for _, candidate := range []string{task.Role, task.TaskType, task.AgentType} {
@@ -203,9 +203,10 @@ func subagentPolicyRole(task SubagentTask) string {
 }
 
 // resolveChildToolSurface resolves the effective tool surface of a subagent
-// task: it picks the requested allowlist (explicit whitelist or role defaults),
-// rejects requests that could only produce a tool-less child, derives the child
-// policy and narrows the task allowlist to what that policy actually grants.
+// task: an explicit whitelist wins; when it is omitted (nil) the child inherits
+// the parent tool surface through the derived child policy. It rejects requests
+// that could only produce a tool-less child, derives the child policy, and
+// narrows the task allowlist to what that policy actually grants.
 //
 // The scheduler and the child factory both go through it so the two paths
 // cannot drift apart and silently disagree about the child's tools.
@@ -217,8 +218,7 @@ func resolveChildToolSurface(parent *Agent, task SubagentTask) (SubagentTask, *T
 	source := "tools_whitelist"
 	requested := task.ToolsWhitelist
 	if requested == nil {
-		source = "role defaults"
-		requested = DefaultToolsForRole(subagentPolicyRole(task))
+		source = "parent tool surface"
 	}
 	normalized := normalizeToolWhitelist(requested)
 	// nil means "inherit the parent surface"; the policy's ShellDisabled flag
@@ -253,8 +253,39 @@ func resolveChildToolSurface(parent *Agent, task SubagentTask) (SubagentTask, *T
 	if child.AllowlistEnabled && parentPolicy != nil {
 		task.ToolsWhitelist = child.AllowedToolNames()
 	}
+	task.ToolsWhitelist = filterToolNamesByPolicy(task.ToolsWhitelist, child)
 	task = appendShellSurfaceRouteWarnings(task, child)
 	return task, child, nil
+}
+
+// filterToolNamesByPolicy narrows a resolved allowlist to names the derived
+// child policy can actually execute. This applies to both explicit whitelists
+// and a parent-surface inheritance: a read-only child must not advertise
+// background job tools, delegation, or other policy-blocked names in its prompt
+// while the provider request filters them out. Write-like names stay in the
+// list here so filterReadOnlyTools can record them in ReadOnlyFilteredTools;
+// callers remove them before the child prompt/request is built.
+//
+// nil means "inherit the parent surface" and stays nil. A non-nil empty list
+// stays non-nil: the documented "no tools" contract must not become inherit-all.
+func filterToolNamesByPolicy(names []string, policy *ToolExecutionPolicy) []string {
+	if names == nil || len(names) == 0 || policy == nil {
+		return names
+	}
+	filtered := make([]string, 0, len(names))
+	for _, name := range names {
+		// Write-like names are filtered later by filterReadOnlyTools, which also
+		// records them in ReadOnlyFilteredTools for the parent-visible receipt.
+		// Dropping them here would erase that diagnostic.
+		if isWriteLikeToolName(name) {
+			filtered = append(filtered, name)
+			continue
+		}
+		if policy.AllowsDefinition(name) {
+			filtered = append(filtered, name)
+		}
+	}
+	return filtered
 }
 
 // filterShellLikeTools removes shell-family names from a requested allowlist.

@@ -164,6 +164,46 @@ func TestReconcileRestartKeepsRecoverableRunsAndRepeatsIdempotently(t *testing.T
 	require.Equal(t, row.Version+1, fenced.Version, "exactly one version bump")
 }
 
+func TestReconcileRestartScopesToRootSession(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	supervisor, store := newTestExecutionSupervisor(t, "restart-reconcile-scope", ExecutionSupervisorConfig{Mode: "enforce"}, nil, nil)
+	supervisor.Now = func() time.Time { return now }
+
+	runA, err := supervisor.StartRun(ctx, RunSpec{
+		SessionID:        "child-a",
+		ParentSessionID:  "parent-a",
+		RootSessionID:    "parent-a",
+		ExecutionTimeout: time.Hour,
+	})
+	require.NoError(t, err)
+	runB, err := supervisor.StartRun(ctx, RunSpec{
+		SessionID:        "child-b",
+		ParentSessionID:  "parent-b",
+		RootSessionID:    "parent-b",
+		ExecutionTimeout: time.Hour,
+	})
+	require.NoError(t, err)
+	ageRunLiveness(t, store, runA.RunID, now.Add(-2*time.Hour))
+	ageRunLiveness(t, store, runB.RunID, now.Add(-2*time.Hour))
+
+	report, err := supervisor.ReconcileRestart(ctx, RestartReconcilePolicy{
+		Now:           now,
+		RootSessionID: "parent-a",
+		StaleAfter:    time.Minute,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Scanned)
+	require.Equal(t, 1, report.Orphaned)
+
+	a, err := store.GetExecutionRun(ctx, runA.RunID)
+	require.NoError(t, err)
+	require.Equal(t, RunStatusOrphaned, a.Status)
+	b, err := store.GetExecutionRun(ctx, runB.RunID)
+	require.NoError(t, err)
+	require.Equal(t, RunStatusQueued, b.Status, "another root session must not be reconciled globally")
+}
+
 func TestReconcileRestartObserveModeRecordsWithoutWriting(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)

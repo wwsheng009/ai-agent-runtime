@@ -24,23 +24,21 @@ func TestValidateBrokerToolArgKindsRejectsMismatchedKinds(t *testing.T) {
 		{"digest mark_read as string", ToolTeamMailbox, "mark_read", "true", toolArgFieldBool},
 		{"task context mark_read as string", ToolTeamTaskContext, "mark_read", "1", toolArgFieldBool},
 		{"list include_closed as string", ToolSubagentList, "include_closed", "true", toolArgFieldBool},
-		{"snapshot include_resolved as string", ToolSupervisionSnapshot, "include_resolved", "1", toolArgFieldBool},
 		{"outcome notify_lead as string", ToolTeamTaskReport, "notify_lead", "true", toolArgFieldBool},
 		{"block auto_replan as number", ToolTeamTaskBlock, "auto_replan", 1, toolArgFieldBool},
 		{"wait team require_summary as string", ToolTeamWait, "require_summary", "yes", toolArgFieldBool},
 		{"ask required as string", ToolAskUserQuestion, "required", "false", toolArgFieldBool},
-		{"wait agent id as number", ToolSubagentWait, "id", 42, toolArgFieldString},
+		{"answer question id as number", ToolSubagentAnswer, "question_id", 42, toolArgFieldString},
 		{"wait agent peek as string", ToolSubagentWait, "peek", "true", toolArgFieldBool},
 		{"read events session_id as bool", ToolSubagentEvents, "session_id", true, toolArgFieldString},
 		{"task_output job_id as number", ToolJobOutput, "job_id", 7, toolArgFieldString},
 		{"team_wait team_id as number", ToolTeamWait, "team_id", 3, toolArgFieldString},
 		{"resolve request_id as number", ToolSubagentApprove, "request_id", 9, toolArgFieldString},
-		{"control notification_id as number", ToolControlDescendant, "notification_id", 1, toolArgFieldString},
-		{"ack decision as number", ToolAckLifecycle, "decision", 1, toolArgFieldString},
+		{"inspect max_chars as string", ToolSubagentInspectTask, "max_chars", "4000", toolArgFieldNumber},
 		{"patched_args as stringified object", ToolSubagentApprove, "patched_args", `{"command":"rm -rf /"}`, toolArgFieldObject},
 		{"startup_acceptance as stringified object", ToolJobStart, "startup_acceptance", `{"probe":"process"}`, toolArgFieldObject},
 		{"team_send metadata as string", ToolTeamSend, "metadata", "kind=note", toolArgFieldObject},
-		{"ids with non-string item", ToolSubagentWait, "ids", []interface{}{"child-1", 2}, toolArgFieldStringOrList},
+		{"answer id as number", ToolSubagentAnswer, "id", 1, toolArgFieldString},
 		{"paths as number", ToolSubagentApplyWorktree, "paths", 3, toolArgFieldStringOrList},
 		{"suggestions with non-string item", ToolAskUserQuestion, "suggestions", []interface{}{1}, toolArgFieldStringOrList},
 	}
@@ -100,16 +98,14 @@ func TestValidateBrokerToolArgKindsAcceptsDocumentedKinds(t *testing.T) {
 		{"apply keep false", ToolSubagentApplyWorktree, map[string]interface{}{"id": "child", "keep": false}},
 		{"resolve allow false", ToolSubagentApprove, map[string]interface{}{"allow": false, "request_id": "req-1"}},
 		{"list include_closed", ToolSubagentList, map[string]interface{}{"include_closed": true, "path_prefix": "/root"}},
-		{"snapshot include_resolved", ToolSupervisionSnapshot, map[string]interface{}{"include_resolved": true}},
-		{"wait agent id", ToolSubagentWait, map[string]interface{}{"id": "child", "timeout_ms": 1500}},
-		{"wait agent peek", ToolSubagentWait, map[string]interface{}{"id": "child", "peek": true}},
+		{"inspect sections string", ToolSubagentInspectTask, map[string]interface{}{"id": "child-1", "sections": "summary,artifacts"}},
+		{"wait agent timeout", ToolSubagentWait, map[string]interface{}{"timeout_ms": 1500}},
+		{"wait agent peek", ToolSubagentWait, map[string]interface{}{"peek": true}},
+		{"answer question", ToolSubagentAnswer, map[string]interface{}{"id": "child", "question_id": "q-1", "answer": "continue"}},
 		{"read events view", ToolSubagentEvents, map[string]interface{}{"id": "child", "view": "tool_progress"}},
 		{"task context flags", ToolTeamTaskContext, map[string]interface{}{"include_mailbox": true, "include_dependencies": false}},
-		{"ack until duration", ToolAckLifecycle, map[string]interface{}{"notification_id": "n-1", "decision": "defer", "until": "30m"}},
 		{"patched_args object", ToolSubagentApprove, map[string]interface{}{"allow": true, "request_id": "req-1", "patched_args": map[string]interface{}{"command": "echo hi"}}},
 		{"startup_acceptance object", ToolJobStart, map[string]interface{}{"command": "echo hi", "startup_acceptance": map[string]interface{}{"probe": "process", "timeout_ms": 1500}}},
-		{"ids array", ToolSubagentWait, map[string]interface{}{"ids": []interface{}{"child-1", "child-2"}}},
-		{"session_ids string", ToolSubagentWait, map[string]interface{}{"session_ids": "/root/worker"}},
 		{"paths string slice", ToolSubagentApplyWorktree, map[string]interface{}{"paths": []string{"a.go"}}},
 		{"suggestions array", ToolAskUserQuestion, map[string]interface{}{"prompt": "which?", "suggestions": []interface{}{"a", "b"}}},
 		{"metadata object", ToolTeamSend, map[string]interface{}{"body": "hi", "metadata": map[string]interface{}{"kind": "note"}}},
@@ -175,12 +171,12 @@ func TestExecuteValidatesBrokerToolArgKindsBeforeDispatch(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	_, _, err = broker.execute(context.Background(), "session-1", ToolSupervisionSnapshot,
-		map[string]interface{}{"after_seq": "10"}, "")
+	_, _, err = broker.execute(context.Background(), "session-1", ToolSubagentInspectTask,
+		map[string]interface{}{"id": "child-1", "max_chars": "4000"}, "")
 	if err == nil {
-		t.Fatal("after_seq=\"10\" must fail closed instead of re-reading from seq 0")
+		t.Fatal("max_chars=\"4000\" must fail closed instead of using the default budget")
 	}
-	if !strings.Contains(err.Error(), "after_seq") {
+	if !strings.Contains(err.Error(), "max_chars") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -238,58 +234,5 @@ func TestBrokerToolArgIntRejectsNonWholeNumbers(t *testing.T) {
 	}
 	if _, ok, err := brokerToolArgInt("test_tool", map[string]interface{}{"limit": nil}, "limit"); err != nil || ok {
 		t.Fatalf("null must read as (0,false,nil), got (%v,%v)", ok, err)
-	}
-}
-
-func TestParseSupervisionSnapshotArgsReadsEveryNumberSpelling(t *testing.T) {
-	parsed, err := parseSupervisionSnapshotArgs(map[string]interface{}{
-		"after_seq":        json.Number("17"),
-		"limit":            float64(5),
-		"include_resolved": true,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.AfterSeq != 17 || parsed.Limit != 5 || !parsed.IncludeResolved {
-		t.Fatalf("unexpected parse: %+v", parsed)
-	}
-
-	for _, key := range []string{"after_seq", "limit"} {
-		if _, err := parseSupervisionSnapshotArgs(map[string]interface{}{key: "10"}); err == nil {
-			t.Fatalf("%s=\"10\" must fail closed", key)
-		}
-	}
-
-	// A non-positive limit keeps the compact default instead of an empty page.
-	parsed, err = parseSupervisionSnapshotArgs(map[string]interface{}{"limit": 0})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.Limit != 0 {
-		t.Fatalf("limit=0 must keep the default, got %d", parsed.Limit)
-	}
-}
-
-func TestParseAckLifecycleReadsExpectedVersionAsJSONNumber(t *testing.T) {
-	parsed, err := parseAckLifecycleArgs(map[string]interface{}{
-		"notification_id":  "n-1",
-		"decision":         "acknowledge",
-		"note":             "handled",
-		"expected_version": json.Number("3"),
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !parsed.HasExpectedVersion || parsed.ExpectedVersion != 3 {
-		t.Fatalf("expected_version was dropped: %+v", parsed)
-	}
-
-	if _, err := parseAckLifecycleArgs(map[string]interface{}{
-		"notification_id":  "n-1",
-		"decision":         "acknowledge",
-		"note":             "handled",
-		"expected_version": "3",
-	}); err == nil {
-		t.Fatal("a stringified expected_version must fail closed instead of skipping the CAS guard")
 	}
 }

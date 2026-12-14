@@ -22,12 +22,13 @@ func (a *SessionActor) markTurnFinalizing(ctx context.Context, turnID string) bo
 		ctx = context.Background()
 	}
 	applied := false
+	run, _ := sessionRunControlFromContext(ctx)
 	_ = a.updateStateConvergent(ctx, func(state *RuntimeState) error {
-		if state.CurrentTurnID != turnID {
+		if state.CurrentTurnID != turnID || (run != nil && (run.abandoned.Load() || state.CurrentEpisodeID != run.episodeID)) {
 			return nil
 		}
 		switch state.TurnPhase {
-		case ParentTurnPhaseParked, ParentTurnPhaseFinalized, ParentTurnPhaseCanceled:
+		case ParentTurnPhaseFinalized, ParentTurnPhaseCanceled, ParentTurnPhaseAttention:
 			return nil
 		}
 		state.TurnPhase = ParentTurnPhaseFinalizing
@@ -36,6 +37,28 @@ func (a *SessionActor) markTurnFinalizing(ctx context.Context, turnID string) bo
 		return nil
 	})
 	return applied
+}
+
+// A failed terminal SaveState must not leave an active local run or a
+// successful terminal marker. Only the original owner may demote its run.
+func (a *SessionActor) retainFailedFinalization(run *sessionRunControl, historyFailure string) {
+	a.statePersistMu.Lock()
+	defer a.statePersistMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.state
+	if s == nil || a.activeRun != run || run.abandoned.Load() || s.SessionID != a.id ||
+		s.CurrentTurnID != run.turnID || s.CurrentEpisodeID != run.episodeID ||
+		(s.TurnPhase != ParentTurnPhaseFinalizing && s.TurnPhase != ParentTurnPhaseRunning) {
+		return
+	}
+	s.Status, s.TurnPhase = SessionStopped, ParentTurnPhaseFinalizing
+	s.CurrentRunMeta = nil
+	s.LastRunTerminalReason = "terminal_state_unavailable"
+	if historyFailure != "" {
+		s.TurnPhase, s.LastRunTerminalReason = ParentTurnPhaseAttention, historyFailure
+	}
+	s.UpdatedAt = time.Now().UTC()
 }
 
 // annotateLogicalTurnPayload makes "request finished" distinguishable from
@@ -50,7 +73,6 @@ func annotateLogicalTurnPayload(payload map[string]interface{}, episodeID string
 		payload["episode_id"] = episodeID
 	}
 	payload["turn_phase"] = string(phase)
-	payload["turn_parked"] = phase == ParentTurnPhaseParked
 	payload["final"] = phase == ParentTurnPhaseFinalized || phase == ParentTurnPhaseCanceled
 }
 

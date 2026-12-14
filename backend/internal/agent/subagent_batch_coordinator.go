@@ -23,7 +23,6 @@ import (
 	"time"
 
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
-	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/uniqid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -98,17 +97,6 @@ type BatchTerminalReplayResult struct {
 	Failed    int
 }
 
-// ParkedBatchResumeResult summarizes one durable resume scan. A parked batch
-// is launched only when the child logical turn's required obligations are known
-// terminal; an unreadable ledger leaves it parked instead of guessing.
-type ParkedBatchResumeResult struct {
-	Scanned     int
-	Resumed     int
-	StillParked int
-	Failed      int
-	Errors      []string
-}
-
 // BatchTerminalSink writes the terminal control-plane notification (normally
 // to the parent session mailbox). It runs before the runtime display mirror.
 type BatchTerminalSink func(ctx context.Context, notification BatchTerminalNotification) BatchTerminalDelivery
@@ -155,11 +143,6 @@ type SubagentBatchCoordinatorConfig struct {
 	// task then fails its child build with an actionable error instead of
 	// silently degrading to fresh.
 	ParentHistoryFor func(ctx context.Context, parentSessionID string) []types.Message
-	// ObligationResolvers judge the child/team/job obligations that can keep a
-	// parked child logical turn open. They are the same durable readers the
-	// agent loop uses, so a batch resumer cannot disagree with the child's own
-	// settle predicate after a restart.
-	ObligationResolvers subagentbatch.ObligationResolvers
 }
 
 // SubagentLiveSlotGate admits (or rejects) a batch before it is persisted,
@@ -180,24 +163,23 @@ type subagentExecutor interface {
 
 // SubagentBatchCoordinator persists and drives background subagent batches.
 type SubagentBatchCoordinator struct {
-	store               subagentbatch.BatchStore
-	executor            subagentExecutor
-	emitter             BatchEmitter
-	sink                BatchTerminalSink
-	lifecycleProjector  BatchLifecycleProjector
-	deadline            time.Duration
-	deliveryTimeout     time.Duration
-	deliveryAttempts    int
-	deliveryRetryBase   time.Duration
-	heartbeatEvery      time.Duration
-	taskProgressEvery   time.Duration
-	liveSlotGate        SubagentLiveSlotGate
-	parentHistoryFor    func(ctx context.Context, parentSessionID string) []types.Message
-	obligationResolvers subagentbatch.ObligationResolvers
+	store              subagentbatch.BatchStore
+	executor           subagentExecutor
+	emitter            BatchEmitter
+	sink               BatchTerminalSink
+	lifecycleProjector BatchLifecycleProjector
+	deadline           time.Duration
+	deliveryTimeout    time.Duration
+	deliveryAttempts   int
+	deliveryRetryBase  time.Duration
+	heartbeatEvery     time.Duration
+	taskProgressEvery  time.Duration
+	liveSlotGate       SubagentLiveSlotGate
+	parentHistoryFor   func(ctx context.Context, parentSessionID string) []types.Message
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
-	owned   map[string]struct{}
+	owned   map[string]subagentbatch.ExecutionClaim
 	// abandoned is set after shutdown times out. It is intentionally separate
 	// from owned: the worker may still unwind after its durable batch has been
 	// orphaned, and late scheduler callbacks must not write task/result rows
@@ -285,48 +267,25 @@ func NewSubagentBatchCoordinator(cfg SubagentBatchCoordinatorConfig) *SubagentBa
 		executor = cfg.Scheduler
 	}
 	return &SubagentBatchCoordinator{
-		store:               cfg.Store,
-		executor:            executor,
-		emitter:             cfg.Emitter,
-		sink:                cfg.TerminalSink,
-		lifecycleProjector:  cfg.LifecycleProjector,
-		deadline:            cfg.DefaultDeadline,
-		deliveryTimeout:     cfg.TerminalDeliveryTimeout,
-		deliveryAttempts:    cfg.TerminalDeliveryAttempts,
-		deliveryRetryBase:   cfg.TerminalDeliveryRetryDelay,
-		heartbeatEvery:      cfg.HeartbeatInterval,
-		taskProgressEvery:   cfg.TaskProgressInterval,
-		liveSlotGate:        cfg.LiveSlotGate,
-		parentHistoryFor:    cfg.ParentHistoryFor,
-		obligationResolvers: cfg.ObligationResolvers,
-		cancels:             make(map[string]context.CancelFunc),
-		owned:               make(map[string]struct{}),
-		abandoned:           make(map[string]struct{}),
-		terminalDelivered:   make(map[string]struct{}),
-		ownerID:             subagentbatch.NewID("coordinator"),
+		store:              cfg.Store,
+		executor:           executor,
+		emitter:            cfg.Emitter,
+		sink:               cfg.TerminalSink,
+		lifecycleProjector: cfg.LifecycleProjector,
+		deadline:           cfg.DefaultDeadline,
+		deliveryTimeout:    cfg.TerminalDeliveryTimeout,
+		deliveryAttempts:   cfg.TerminalDeliveryAttempts,
+		deliveryRetryBase:  cfg.TerminalDeliveryRetryDelay,
+		heartbeatEvery:     cfg.HeartbeatInterval,
+		taskProgressEvery:  cfg.TaskProgressInterval,
+		liveSlotGate:       cfg.LiveSlotGate,
+		parentHistoryFor:   cfg.ParentHistoryFor,
+		cancels:            make(map[string]context.CancelFunc),
+		owned:              make(map[string]subagentbatch.ExecutionClaim),
+		abandoned:          make(map[string]struct{}),
+		terminalDelivered:  make(map[string]struct{}),
+		ownerID:            subagentbatch.NewID("coordinator"),
 	}
-}
-
-// SetObligationResolvers installs or replaces the durable non-batch obligation
-// readers used when deciding whether a parked child turn may resume. It is safe
-// to call after construction: hosts often build the coordinator before the
-// agent's resolver set is wired.
-func (c *SubagentBatchCoordinator) SetObligationResolvers(resolvers subagentbatch.ObligationResolvers) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	c.obligationResolvers = resolvers
-	c.mu.Unlock()
-}
-
-func (c *SubagentBatchCoordinator) obligationResolversSnapshot() subagentbatch.ObligationResolvers {
-	if c == nil {
-		return subagentbatch.ObligationResolvers{}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.obligationResolvers
 }
 
 // SetLifecycleProjector installs or replaces the host lifecycle adapter. It
@@ -480,8 +439,12 @@ func (c *SubagentBatchCoordinator) ReplayTerminalDeliveries(ctx context.Context,
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return result, fmt.Errorf("subagent batch terminal replay requires a parent session id")
+	}
 	filter := subagentbatch.BatchFilter{
-		ParentSessionID: strings.TrimSpace(parentSessionID),
+		ParentSessionID: parentSessionID,
 		Status: []subagentbatch.BatchStatus{
 			subagentbatch.BatchCompleted,
 			subagentbatch.BatchFailed,
@@ -555,8 +518,7 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 	executorReady := c.executor != nil
 	c.mu.Unlock()
 	if !executorReady {
-		// Never persist a queued batch that cannot execute. A nil scheduler used
-		// to create a parked parent with two immediately failed child rows.
+		// Never persist a queued batch that cannot execute.
 		return nil, fmt.Errorf("subagent batch scheduler is not configured")
 	}
 	c.coordinatorOwnerID()
@@ -692,6 +654,7 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 		return batch, nil
 	}
 
+	claim := c.newBatchClaim(batch.BatchID)
 	// The worker must outlive the parent turn, but stay bounded by the batch
 	// deadline. Detaching from the parent context avoids killing queued work
 	// when the caller returns.
@@ -716,12 +679,12 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 	c.workers.Add(1)
 	c.mu.Lock()
 	if c.owned == nil {
-		c.owned = make(map[string]struct{})
+		c.owned = make(map[string]subagentbatch.ExecutionClaim)
 	}
 	if c.cancels == nil {
 		c.cancels = make(map[string]context.CancelFunc)
 	}
-	c.owned[batch.BatchID] = struct{}{}
+	c.owned[batch.BatchID] = claim
 	c.cancels[batch.BatchID] = cancel
 	c.mu.Unlock()
 	c.stateMu.Unlock()
@@ -729,7 +692,7 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 	go func() {
 		defer c.workers.Done()
 		defer cancel()
-		c.runBatch(workerCtx, batch.BatchID, opts, tasks)
+		c.runBatch(workerCtx, claim, opts, tasks)
 	}()
 	return batch, nil
 }
@@ -738,7 +701,7 @@ func (c *SubagentBatchCoordinator) admitExistingBatch(parentCtx context.Context,
 	if c == nil || batch == nil {
 		return fmt.Errorf("subagent batch coordinator is not configured")
 	}
-	c.coordinatorOwnerID()
+	claim := c.newBatchClaim(batch.BatchID)
 	c.mu.Lock()
 	if _, alreadyOwned := c.owned[batch.BatchID]; alreadyOwned {
 		c.mu.Unlock()
@@ -763,7 +726,7 @@ func (c *SubagentBatchCoordinator) admitExistingBatch(parentCtx context.Context,
 	}
 	c.mu.Lock()
 	if c.owned == nil {
-		c.owned = make(map[string]struct{})
+		c.owned = make(map[string]subagentbatch.ExecutionClaim)
 	}
 	if c.cancels == nil {
 		c.cancels = make(map[string]context.CancelFunc)
@@ -775,14 +738,14 @@ func (c *SubagentBatchCoordinator) admitExistingBatch(parentCtx context.Context,
 		return nil
 	}
 	c.workers.Add(1)
-	c.owned[batch.BatchID] = struct{}{}
+	c.owned[batch.BatchID] = claim
 	c.cancels[batch.BatchID] = cancel
 	c.mu.Unlock()
 	c.stateMu.Unlock()
 	go func() {
 		defer c.workers.Done()
 		defer cancel()
-		c.runBatch(workerCtx, batch.BatchID, opts, tasks)
+		c.runBatch(workerCtx, claim, opts, tasks)
 	}()
 	return nil
 }
@@ -799,6 +762,10 @@ func (c *SubagentBatchCoordinator) loadDurableTasks(ctx context.Context, batchID
 	if err != nil {
 		return nil, err
 	}
+	return decodeDurableTasks(batchID, records)
+}
+
+func decodeDurableTasks(batchID string, records []subagentbatch.SubagentTaskRecord) ([]SubagentTask, error) {
 	if len(records) == 0 {
 		return nil, fmt.Errorf("batch %s has no durable tasks", batchID)
 	}
@@ -936,10 +903,11 @@ func (c *SubagentBatchCoordinator) markBatchOrphaned(ctx context.Context, batchI
 	if err != nil {
 		return err
 	}
-	if batch == nil || batch.Status.Terminal() {
+	if batch == nil || batch.Status != subagentbatch.BatchQueued || batch.OwnerID != "" || batch.FencingToken != "" {
 		return nil
 	}
-	return c.convergeBatchTerminal(ctx, batch, subagentbatch.BatchOrphaned, reason)
+	_, err = c.convergeBatchTerminal(ctx, batch, subagentbatch.BatchOrphaned, reason, nil)
+	return err
 }
 
 // CancelOwnedForParent requests cancellation for the parent's non-terminal
@@ -991,13 +959,14 @@ func (c *SubagentBatchCoordinator) CancelOwnedForParent(ctx context.Context, par
 
 func (c *SubagentBatchCoordinator) markOwnedOrphaned(ctx context.Context, reason string) error {
 	c.mu.Lock()
-	batchIDs := make([]string, 0, len(c.owned))
-	for batchID := range c.owned {
-		batchIDs = append(batchIDs, batchID)
+	claims := make([]subagentbatch.ExecutionClaim, 0, len(c.owned))
+	for _, claim := range c.owned {
+		claims = append(claims, claim)
 	}
 	c.mu.Unlock()
 	var errs []error
-	for _, batchID := range batchIDs {
+	for _, claim := range claims {
+		batchID := claim.BatchID
 		batch, err := c.store.GetBatch(ctx, batchID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("batch %s: %w", batchID, err))
@@ -1006,7 +975,11 @@ func (c *SubagentBatchCoordinator) markOwnedOrphaned(ctx context.Context, reason
 		if batch == nil || batch.Status.Terminal() {
 			continue
 		}
-		if err := c.convergeBatchTerminal(ctx, batch, subagentbatch.BatchOrphaned, reason); err != nil {
+		unclaimed := batch.Status == subagentbatch.BatchQueued && batch.OwnerID == "" && batch.FencingToken == ""
+		if !unclaimed && !claim.Matches(batch) {
+			continue
+		}
+		if _, err := c.convergeBatchTerminal(ctx, batch, subagentbatch.BatchOrphaned, reason, nil); err != nil {
 			errs = append(errs, fmt.Errorf("batch %s: %w", batchID, err))
 		}
 	}
@@ -1016,12 +989,16 @@ func (c *SubagentBatchCoordinator) markOwnedOrphaned(ctx context.Context, reason
 // convergeBatchTerminal is the recovery/shutdown counterpart of finalizeBatch.
 // It never fabricates task results; it only closes the batch and emits one
 // durable terminal notification from the resulting record.
-func (c *SubagentBatchCoordinator) convergeBatchTerminal(ctx context.Context, batch *subagentbatch.SubagentBatch, status subagentbatch.BatchStatus, reason string) error {
+func (c *SubagentBatchCoordinator) convergeBatchTerminal(ctx context.Context, batch *subagentbatch.SubagentBatch, status subagentbatch.BatchStatus, reason string, scan *subagentbatch.RecoverySnapshot) (bool, error) {
 	if c == nil || c.store == nil || batch == nil {
-		return fmt.Errorf("subagent batch terminal convergence is not configured")
+		return false, fmt.Errorf("subagent batch terminal convergence is not configured")
 	}
 	now := subagentbatch.Now()
-	updated, err := c.store.UpdateBatch(ctx, batch.BatchID, batch.Version, func(current *subagentbatch.SubagentBatch) {
+	writeCtx := ctx
+	if scan != nil {
+		writeCtx = scan.WriteContext(ctx)
+	}
+	updated, err := c.store.UpdateBatch(writeCtx, batch.BatchID, batch.Version, func(current *subagentbatch.SubagentBatch) {
 		if current.Status.Terminal() {
 			return
 		}
@@ -1045,12 +1022,12 @@ func (c *SubagentBatchCoordinator) convergeBatchTerminal(ctx context.Context, ba
 			// this row after our snapshot. Never let stale recovery overwrite the
 			// newer owner/state; a later bounded scan can reassess fresh durable
 			// state if it is still recoverable.
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if updated == nil || !updated.Status.Terminal() {
-		return nil
+		return false, nil
 	}
 	eventType, deliveryKey, payload := terminalNotificationFromBatch(updated)
 	if projectionErr := c.projectTerminalLifecycle(ctx, updated, eventType, nil); projectionErr != nil {
@@ -1059,14 +1036,14 @@ func (c *SubagentBatchCoordinator) convergeBatchTerminal(ctx context.Context, ba
 	delivery := c.deliverTerminalOnce(ctx, updated, eventType, deliveryKey, payload)
 	c.recordTerminalDelivery(updated.BatchID, eventType, deliveryKey, delivery, payload)
 	if delivery.Err != nil {
-		return delivery.Err
+		return true, delivery.Err
 	}
 	if delivery.AlreadyDelivered {
-		return nil
+		return true, nil
 	}
 	payload["recovered"] = true
 	c.emit(eventType, payload)
-	return nil
+	return true, nil
 }
 
 // RecoverStaleBatches converges non-terminal records left by a previous
@@ -1082,8 +1059,12 @@ func (c *SubagentBatchCoordinator) RecoverStaleBatches(ctx context.Context, stal
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return 0, fmt.Errorf("subagent batch recovery requires a parent session id")
+	}
 	batches, err := c.store.ListBatches(ctx, subagentbatch.BatchFilter{
-		ParentSessionID: strings.TrimSpace(parentSessionID),
+		ParentSessionID: parentSessionID,
 		Status: []subagentbatch.BatchStatus{
 			subagentbatch.BatchQueued,
 			subagentbatch.BatchRunning,
@@ -1101,903 +1082,85 @@ func (c *SubagentBatchCoordinator) RecoverStaleBatches(ctx context.Context, stal
 	for i := range batches {
 		batch := batches[i]
 		deadlineExpired := !batch.BatchDeadline.IsZero() && !batch.BatchDeadline.After(subagentbatch.Now())
-		if batch.Status == subagentbatch.BatchParked {
-			if !deadlineExpired {
-				// A parked row is deliberately non-terminal and has no worker to
-				// heartbeat. It must survive restart until the child logical turn
-				// becomes resumable; orphaning it here would silently turn an
-				// explicit wait into lost work.
-				continue
-			}
-			if err := c.timeoutNonTerminalTasks(ctx, batch.BatchID, "batch deadline exceeded while parked"); err != nil {
-				return changed, err
-			}
-			beforeVersion := batch.Version
-			if err := c.convergeBatchTerminal(ctx, &batch, subagentbatch.BatchTimedOut, "batch deadline exceeded while parked"); err != nil {
-				return changed, err
-			}
-			current, err := c.store.GetBatch(ctx, batch.BatchID)
-			if err != nil {
-				return changed, err
-			}
-			if current != nil && current.Version != beforeVersion && current.Status.Terminal() {
-				changed++
-			}
+		if batch.Status == subagentbatch.BatchParked && !deadlineExpired {
+			// Deliberately idle: the absence of a heartbeat is not a failure.
 			continue
 		}
 		last := batch.HeartbeatAt
 		if last.IsZero() {
 			last = batch.UpdatedAt
 		}
-		deadlineActive := !batch.BatchDeadline.IsZero() && batch.BatchDeadline.After(subagentbatch.Now())
-		if staleAfter > 0 && last.After(cutoff) && (deadlineActive || batch.BatchDeadline.IsZero()) {
+		if staleAfter > 0 && last.After(cutoff) && !deadlineExpired {
 			continue
 		}
-		if !deadlineExpired {
-			recoveredParked, recoverErr := c.recoverRunningBatchAsParked(ctx, &batch)
-			if recoverErr != nil {
-				return changed, recoverErr
-			}
-			if recoveredParked {
-				changed++
-				continue
-			}
+		records, err := c.store.ListTasks(ctx, batch.BatchID)
+		if err != nil {
+			return changed, err
 		}
+		scan := subagentbatch.NewRecoverySnapshot(&batch, records)
 		reason := "stale worker after restart"
 		status := subagentbatch.BatchOrphaned
 		if deadlineExpired {
 			reason = "batch deadline exceeded during recovery"
+			if batch.Status == subagentbatch.BatchParked {
+				reason = "batch deadline exceeded while parked"
+			}
 			status = subagentbatch.BatchTimedOut
 		}
-		beforeVersion := batch.Version
-		if err := c.convergeBatchTerminal(ctx, &batch, status, reason); err != nil {
-			return changed, err
+		committed, err := c.convergeBatchTerminal(ctx, &batch, status, reason, scan)
+		if committed {
+			changed++
 		}
-		current, err := c.store.GetBatch(ctx, batch.BatchID)
 		if err != nil {
 			return changed, err
-		}
-		if current != nil && current.Version != beforeVersion && current.Status.Terminal() {
-			changed++
 		}
 	}
 	return changed, nil
 }
 
-func (c *SubagentBatchCoordinator) timeoutNonTerminalTasks(ctx context.Context, batchID, reason string) error {
-	if c == nil || c.store == nil {
-		return nil
-	}
-	records, err := c.store.ListTasks(ctx, batchID)
-	if err != nil {
-		return err
-	}
-	now := subagentbatch.Now()
-	for i := range records {
-		if records[i].Status.Terminal() {
-			continue
-		}
-		_, err := c.store.UpdateTask(ctx, batchID, records[i].TaskID, records[i].Version, func(task *subagentbatch.SubagentTaskRecord) {
-			if task.Status.Terminal() {
-				return
-			}
-			task.Status = subagentbatch.TaskTimedOut
-			task.FinishedAt = &now
-			task.ErrorClass = "timeout"
-			task.ErrorCode = reason
-			task.UpdatedAt = now
-		})
-		if err != nil {
-			var conflict *subagentbatch.VersionConflictError
-			if errors.As(err, &conflict) {
-				return nil
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-const defaultParkedBatchResumeInterval = 5 * time.Second
-
-// StartParkedBatchResumer starts at most one low-frequency resumer for this
-// coordinator. It is used by hosts that materialize an agent after process
-// restart: a parked child batch has no live worker, so no wake edge can bring
-// it back by itself. The first pass runs immediately; later passes only inspect
-// parked batches whose child logical turn has known-terminal obligations.
-//
-// The goroutine exits with ctx. A nil executor makes this a no-op, preserving
-// the recovery-only coordinator contract.
-func (c *SubagentBatchCoordinator) StartParkedBatchResumer(ctx context.Context, interval time.Duration, parentSessionID string, limit int) {
-	if c == nil || c.store == nil {
-		return
-	}
-	if !c.store.IsDurable() {
-		return
-	}
-	c.mu.Lock()
-	executor := c.executor
-	c.mu.Unlock()
-	if executor == nil {
-		return
-	}
-	if interval <= 0 {
-		interval = defaultParkedBatchResumeInterval
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	c.resumerOnce.Do(func() {
-		go func() {
-			_, _ = c.ResumeParkedBatches(ctx, parentSessionID, limit)
-			ticker := time.NewTicker(interval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					_, _ = c.ResumeParkedBatches(ctx, parentSessionID, limit)
-				}
-			}
-		}()
-	})
-}
-
-// ResumeParkedBatches claims every resumable parked background batch and
-// launches a worker that re-runs only the parked tasks. Completed siblings stay
-// untouched; a task is considered runnable only when its deterministic child
-// TurnSuspension has no live required obligation (or no suspension remains).
-//
-// The durable batch CAS is the cross-process admission point: two hosts scan
-// the same row, but only the winner can transition parked -> running. A
-// non-durable store is rejected because a resume that dies with the process
-// would violate the parking contract.
-func (c *SubagentBatchCoordinator) ResumeParkedBatches(ctx context.Context, parentSessionID string, limit int) (ParkedBatchResumeResult, error) {
-	var result ParkedBatchResumeResult
-	if c == nil || c.store == nil {
-		return result, fmt.Errorf("subagent batch coordinator is not configured")
-	}
-	if !c.store.IsDurable() {
-		return result, nil
-	}
-	c.mu.Lock()
-	executor := c.executor
-	c.mu.Unlock()
-	if executor == nil {
-		return result, fmt.Errorf("subagent batch: scheduler is not configured for parked resume")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if limit <= 0 {
-		limit = 128
-	}
-	batches, err := c.store.ListBatches(ctx, subagentbatch.BatchFilter{
-		ParentSessionID: strings.TrimSpace(parentSessionID),
-		Status:          []subagentbatch.BatchStatus{subagentbatch.BatchParked},
-		ExecutionMode:   []subagentbatch.ExecutionMode{subagentbatch.ExecutionModeBackground},
-		Limit:           limit,
-	})
-	if err != nil {
-		return result, err
-	}
-	batches = c.expandNestedParkedBatches(ctx, batches, limit)
-	for i := range batches {
-		batch := batches[i]
-		result.Scanned++
-		ready, readyErr := c.parkedBatchHasReadyTask(ctx, batch.BatchID)
-		if readyErr != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", batch.BatchID, readyErr))
-			continue
-		}
-		if !ready {
-			result.StillParked++
-			continue
-		}
-		launched, launchErr := c.launchParkedBatchResume(ctx, &batch)
-		if launchErr != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", batch.BatchID, launchErr))
-			continue
-		}
-		if launched {
-			result.Resumed++
-		} else {
-			result.StillParked++
-		}
-	}
-	return result, nil
-}
-
-// expandNestedParkedBatches follows batch obligations found on parked child
-// suspensions. A child can park on a batch it spawned itself; that nested batch
-// has a different parent_session_id, but it is still part of this resume tree.
-// Expanding the scoped scan lets the base resumer revive the deepest resumable
-// leaf first; the next tick can then satisfy its direct parent.
-func (c *SubagentBatchCoordinator) expandNestedParkedBatches(ctx context.Context, batches []subagentbatch.SubagentBatch, limit int) []subagentbatch.SubagentBatch {
-	if c == nil || c.store == nil {
-		return batches
-	}
-	if limit <= 0 {
-		limit = 128
-	}
-	maxBatches := limit * 4
-	seen := make(map[string]struct{}, len(batches))
-	for i := range batches {
-		seen[batches[i].BatchID] = struct{}{}
-	}
-	queue := append([]subagentbatch.SubagentBatch(nil), batches...)
-	for index := 0; index < len(queue) && len(batches) < maxBatches; index++ {
-		records, err := c.store.ListTasks(ctx, queue[index].BatchID)
-		if err != nil {
-			continue
-		}
-		for i := range records {
-			if records[i].Status != subagentbatch.TaskParked {
-				continue
-			}
-			suspension, err := c.taskChildSuspension(ctx, &records[i])
-			if err != nil || suspension == nil {
-				continue
-			}
-			for _, nestedBatchID := range suspension.ObligationBatchIDs() {
-				nestedBatchID = strings.TrimSpace(nestedBatchID)
-				if nestedBatchID == "" {
-					continue
-				}
-				if _, ok := seen[nestedBatchID]; ok {
-					continue
-				}
-				nested, err := c.store.GetBatch(ctx, nestedBatchID)
-				if err != nil || nested == nil || nested.Status != subagentbatch.BatchParked ||
-					nested.ExecutionMode != subagentbatch.ExecutionModeBackground {
-					continue
-				}
-				seen[nestedBatchID] = struct{}{}
-				batches = append(batches, *nested)
-				queue = append(queue, *nested)
-				if len(batches) >= maxBatches {
-					break
-				}
-			}
-		}
-	}
-	return batches
-}
-
-func (c *SubagentBatchCoordinator) parkedBatchHasReadyTask(ctx context.Context, batchID string) (bool, error) {
-	records, err := c.store.ListTasks(ctx, batchID)
-	if err != nil {
-		return false, err
-	}
-	foundParked := false
-	for i := range records {
-		if records[i].Status != subagentbatch.TaskParked {
-			continue
-		}
-		foundParked = true
-		ready, err := c.parkedTaskResumeReady(ctx, &records[i])
-		if err != nil {
-			return false, err
-		}
-		if ready {
-			return true, nil
-		}
-	}
-	if !foundParked {
-		return false, fmt.Errorf("batch %s has no parked task", batchID)
-	}
-	return false, nil
-}
-
-// parkedTaskResumeReady resolves the child logical turn's TurnSuspension. A
-// missing row is terminal evidence (the original run either cleared it before
-// dying or never parked); an unreadable row is not.
-func (c *SubagentBatchCoordinator) parkedTaskResumeReady(ctx context.Context, task *subagentbatch.SubagentTaskRecord) (bool, error) {
-	if c == nil || c.store == nil || task == nil {
-		return false, fmt.Errorf("subagent batch resume state is not configured")
-	}
-	record, err := c.taskChildSuspension(ctx, task)
-	if err != nil {
-		return false, err
-	}
-	if record == nil {
-		return true, nil
-	}
-	return c.childSuspensionSettled(ctx, record)
-}
-
-func (c *SubagentBatchCoordinator) taskChildSuspension(ctx context.Context, task *subagentbatch.SubagentTaskRecord) (*subagentbatch.TurnSuspension, error) {
-	if c == nil || c.store == nil || task == nil {
-		return nil, fmt.Errorf("subagent batch resume state is not configured")
-	}
-	turnID := childTaskTurnID(task.TaskID)
-	if turnID == "" {
-		return nil, fmt.Errorf("task %s has no durable child turn identity", task.TaskID)
-	}
-	if sessionID := strings.TrimSpace(task.ChildSessionID); sessionID != "" {
-		record, ok, err := c.store.GetTurnSuspension(ctx, sessionID, turnID)
-		if err != nil {
-			return nil, err
-		}
-		if ok && record != nil {
-			return record, nil
-		}
-		return nil, nil
-	}
-	// Legacy parked rows may predate the child_session_id binding. The child
-	// turn id is still deterministic, so recover the matching session from the
-	// suspension ledger and persist the binding opportunistically.
-	records, err := c.store.ListAllTurnSuspensions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, record := range records {
-		if record == nil || strings.TrimSpace(record.TurnID) != turnID {
-			continue
-		}
-		if sess := strings.TrimSpace(record.SessionID); sess != "" {
-			c.bindTaskChildSession(ctx, task.BatchID, task.TaskID, sess)
-		}
-		return record, nil
-	}
-	return nil, nil
-}
-
-func (c *SubagentBatchCoordinator) childSuspensionSettled(ctx context.Context, record *subagentbatch.TurnSuspension) (bool, error) {
-	if record == nil {
-		return true, nil
-	}
-	if len(record.RequiredObligationIDs()) == 0 {
-		// The record carries only detached/explicit-followup evidence; it does
-		// not block a child resume.
-		return true, nil
-	}
-	return subagentbatch.TurnObligationsAllTerminalWithResolvers(ctx, c.store, record, c.obligationResolversSnapshot())
-}
-
-func (c *SubagentBatchCoordinator) launchParkedBatchResume(ctx context.Context, batch *subagentbatch.SubagentBatch) (bool, error) {
-	if c == nil || c.store == nil || batch == nil {
-		return false, fmt.Errorf("subagent batch resume state is not configured")
-	}
-	if !batch.BatchDeadline.IsZero() && !batch.BatchDeadline.After(subagentbatch.Now()) {
-		return false, fmt.Errorf("batch deadline already exceeded; leave it to stale recovery")
-	}
-	tasks, err := c.loadDurableTasks(ctx, batch.BatchID)
-	if err != nil {
-		return false, err
-	}
-	records, err := c.store.ListTasks(ctx, batch.BatchID)
-	if err != nil {
-		return false, err
-	}
-	recordByID := make(map[string]*subagentbatch.SubagentTaskRecord, len(records))
-	for i := range records {
-		recordByID[records[i].TaskID] = &records[i]
-	}
-	selected := make([]SubagentTask, 0, len(tasks))
-	for i := range tasks {
-		record := recordByID[tasks[i].ID]
-		if record == nil || record.Status != subagentbatch.TaskParked {
-			continue
-		}
-		ready, err := c.parkedTaskResumeReady(ctx, record)
-		if err != nil {
-			return false, err
-		}
-		if !ready {
-			continue
-		}
-		task := tasks[i]
-		task.ChildSessionID = firstNonEmptyString(record.ChildSessionID, buildDurableSubagentSessionID(batch.BatchID, task.ID))
-		task.Goal = parkedTaskResumeGoal(task.Goal, record.ResultSummary)
-		selected = append(selected, task)
-	}
-	if len(selected) == 0 {
-		return false, nil
-	}
-
-	now := subagentbatch.Now()
-	ownerID := c.coordinatorOwnerID()
-	claimToken := subagentBatchFencingToken(ownerID)
-	updated, err := c.store.UpdateBatch(ctx, batch.BatchID, batch.Version, func(current *subagentbatch.SubagentBatch) {
-		if current.Status != subagentbatch.BatchParked {
-			return
-		}
-		current.Status = subagentbatch.BatchRunning
-		current.OwnerID = ownerID
-		current.FencingToken = claimToken
-		current.HeartbeatAt = now
-		current.UpdatedAt = now
-	})
-	if err != nil {
-		var conflict *subagentbatch.VersionConflictError
-		if errors.As(err, &conflict) {
-			return false, nil
-		}
-		return false, err
-	}
-	if updated == nil || updated.Status != subagentbatch.BatchRunning || updated.OwnerID != ownerID || updated.FencingToken != claimToken {
-		return false, nil
-	}
-
-	workerCtx, cancel := context.WithCancel(agentWithoutCancel(ctx))
-	if !updated.BatchDeadline.IsZero() {
-		var deadlineCancel context.CancelFunc
-		workerCtx, deadlineCancel = context.WithDeadline(workerCtx, updated.BatchDeadline)
-		baseCancel := cancel
-		cancel = func() {
-			deadlineCancel()
-			baseCancel()
-		}
-	}
-	c.stateMu.Lock()
-	if c.closed {
-		c.stateMu.Unlock()
-		cancel()
-		_ = c.restoreParkedAfterResumeAdmission(batch.BatchID, ownerID, claimToken)
-		return false, fmt.Errorf("coordinator closed before parked resume admission")
-	}
-	c.workers.Add(1)
-	c.mu.Lock()
-	if c.owned == nil {
-		c.owned = make(map[string]struct{})
-	}
-	if c.cancels == nil {
-		c.cancels = make(map[string]context.CancelFunc)
-	}
-	c.owned[batch.BatchID] = struct{}{}
-	c.cancels[batch.BatchID] = cancel
-	c.mu.Unlock()
-	c.stateMu.Unlock()
-
-	opts := parkedBatchResumeOptions(updated)
-	go func() {
-		defer c.workers.Done()
-		defer cancel()
-		defer c.forgetCancel(batch.BatchID)
-		c.runResumedParkedBatch(workerCtx, batch.BatchID, opts, tasks, selected, ownerID, claimToken)
-	}()
-	return true, nil
-}
-
-func parkedBatchResumeOptions(batch *subagentbatch.SubagentBatch) BatchStartOptions {
-	if batch == nil {
-		return BatchStartOptions{}
-	}
-	return BatchStartOptions{
-		TraceID:          batch.TraceID,
-		ParentSessionID:  batch.ParentSessionID,
-		ParentTurnID:     batch.ParentTurnID,
-		ParentEpisodeID:  batch.ParentEpisodeID,
-		ParentToolCallID: batch.ParentToolCallID,
-		RootScopeID:      batch.RootScopeID,
-		ExecutionMode:    batch.ExecutionMode,
-	}
-}
-
-func (c *SubagentBatchCoordinator) restoreParkedAfterResumeAdmission(batchID, ownerID, fencingToken string) error {
-	if c == nil || c.store == nil {
-		return nil
-	}
-	now := subagentbatch.Now()
-	_, err := c.store.UpdateBatch(context.Background(), batchID, -1, func(batch *subagentbatch.SubagentBatch) {
-		if batch.Status != subagentbatch.BatchRunning || batch.OwnerID != ownerID || batch.FencingToken != fencingToken {
-			return
-		}
-		batch.Status = subagentbatch.BatchParked
-		batch.OwnerID = ""
-		batch.FencingToken = ""
-		batch.UpdatedAt = now
-		batch.HeartbeatAt = now
-	})
-	return err
-}
-
-// recoverRunningBatchAsParked is the crash bridge between the initial worker
-// and the explicit parked row. If the process died after a task was parked but
-// before finalizeBatch wrote BatchParked, the batch still looks running and the
-// ordinary stale path would orphan it. A parked task row, or a running task
-// whose deterministic child TurnSuspension still exists, is durable evidence
-// that this is resumable work, not lost work.
-func (c *SubagentBatchCoordinator) recoverRunningBatchAsParked(ctx context.Context, batch *subagentbatch.SubagentBatch) (bool, error) {
-	if c == nil || c.store == nil || batch == nil || batch.Status.Terminal() {
-		return false, nil
-	}
-	unlockWrite, writable := c.acquireBatchWrite(batch.BatchID)
-	if !writable {
-		return false, nil
-	}
-	defer unlockWrite()
-	records, err := c.store.ListTasks(ctx, batch.BatchID)
-	if err != nil {
-		return false, err
-	}
-	resumable := make(map[string]struct{})
-	for i := range records {
-		record := records[i]
-		switch record.Status {
-		case subagentbatch.TaskParked:
-			resumable[record.TaskID] = struct{}{}
-		case subagentbatch.TaskRunning:
-			hasSuspension, suspensionErr := c.taskHasChildSuspension(ctx, &record)
-			if suspensionErr != nil {
-				return false, suspensionErr
-			}
-			if !hasSuspension {
-				return false, nil
-			}
-			resumable[record.TaskID] = struct{}{}
-		default:
-			if !record.Status.Terminal() {
-				// A queued/ready sibling has no parked evidence; let the
-				// ordinary stale/orphan decision own the batch.
-				return false, nil
-			}
-		}
-	}
-	if len(resumable) == 0 {
-		return false, nil
-	}
-	now := subagentbatch.Now()
-	for i := range records {
-		if _, ok := resumable[records[i].TaskID]; !ok || records[i].Status != subagentbatch.TaskRunning {
-			continue
-		}
-		updated, updateErr := c.store.UpdateTask(ctx, batch.BatchID, records[i].TaskID, records[i].Version, func(current *subagentbatch.SubagentTaskRecord) {
-			if current.Status != subagentbatch.TaskRunning {
-				return
-			}
-			current.Status = subagentbatch.TaskParked
-			current.FinishedAt = nil
-			current.UpdatedAt = now
-		})
-		if updateErr != nil {
-			var conflict *subagentbatch.VersionConflictError
-			if errors.As(updateErr, &conflict) {
-				return false, nil
-			}
-			return false, updateErr
-		}
-		if updated == nil || updated.Status != subagentbatch.TaskParked {
-			return false, nil
-		}
-	}
-	records, err = c.store.ListTasks(ctx, batch.BatchID)
-	if err != nil {
-		return false, err
-	}
-	counts := subagentbatch.DeriveTaskCounts(records)
-	latest, err := c.store.GetBatch(ctx, batch.BatchID)
-	if err != nil || latest == nil || latest.Status.Terminal() {
-		return false, err
-	}
-	statuses := make(map[string]string, len(records))
-	for _, record := range records {
-		statuses[record.TaskID] = string(record.Status)
-	}
-	summaryJSON, _ := json.Marshal(subagentbatch.BatchSummary{
-		BatchID:               latest.BatchID,
-		Status:                subagentbatch.BatchParked,
-		TaskCount:             len(records),
-		CompletedCount:        counts.Completed,
-		ParkedCount:           counts.Parked,
-		FailedCount:           counts.FailedTotal(),
-		FailedWithResultCount: counts.FailedWithResult,
-		CanceledCount:         counts.Canceled,
-		TimedOutCount:         counts.TimedOut,
-		ElapsedMillis:         elapsedMillis(latest.CreatedAt, now),
-		TaskStatuses:          statuses,
-		CreatedAt:             latest.CreatedAt,
-	})
-	persisted, err := c.store.UpdateBatch(ctx, batch.BatchID, latest.Version, func(current *subagentbatch.SubagentBatch) {
-		if current.Status.Terminal() {
-			return
-		}
-		current.Status = subagentbatch.BatchParked
-		current.ResultSummary = summaryJSON
-		current.ErrorClass = ""
-		current.ErrorDetail = ""
-		current.FinishedAt = nil
-		current.OwnerID = ""
-		current.FencingToken = ""
-		current.HeartbeatAt = now
-		current.UpdatedAt = now
-		current.QueuedCount = counts.Queued
-		current.RunningCount = 0
-		current.CompletedCount = counts.Completed
-		current.FailedCount = counts.FailedTotal()
-		current.CanceledCount = counts.Canceled
-		current.TimedOutCount = counts.TimedOut
-	})
-	if err != nil {
-		var conflict *subagentbatch.VersionConflictError
-		if errors.As(err, &conflict) {
-			return false, nil
-		}
-		return false, err
-	}
-	if persisted == nil || persisted.Status != subagentbatch.BatchParked {
-		return false, nil
-	}
-	c.emit(runtimeevents.EventSubagentBatchParked, map[string]interface{}{
-		"batch_id":          batch.BatchID,
-		"parent_session_id": latest.ParentSessionID,
-		"root_scope_id":     latest.RootScopeID,
-		"trace_id":          latest.TraceID,
-		"status":            string(subagentbatch.BatchParked),
-		"parked_count":      counts.Parked,
-		"task_count":        len(records),
-		"recovered":         true,
-	})
-	return true, nil
-}
-
-func (c *SubagentBatchCoordinator) taskHasChildSuspension(ctx context.Context, task *subagentbatch.SubagentTaskRecord) (bool, error) {
-	if c == nil || c.store == nil || task == nil {
-		return false, nil
-	}
-	turnID := childTaskTurnID(task.TaskID)
-	if turnID == "" {
-		return false, nil
-	}
-	if sessionID := strings.TrimSpace(task.ChildSessionID); sessionID != "" {
-		_, ok, err := c.store.GetTurnSuspension(ctx, sessionID, turnID)
-		return ok, err
-	}
-	records, err := c.store.ListAllTurnSuspensions(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, record := range records {
-		if record != nil && strings.TrimSpace(record.TurnID) == turnID {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (c *SubagentBatchCoordinator) runResumedParkedBatch(ctx context.Context, batchID string, opts BatchStartOptions, tasks, selected []SubagentTask, ownerID, fencingToken string) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stopHeartbeat := c.startHeartbeat(ctx, batchID, ownerID, fencingToken)
-	defer stopHeartbeat()
-	progressWriteback := c.taskProgressWritebackEnabled(opts.ExecutionMode)
-	stopProgress := func() {}
-	if progressWriteback {
-		stopProgress = c.startTaskProgressRefresher(ctx, batchID)
-	}
-	reports, runErr := c.runTasksWithProgress(ctx, batchID, opts, selected, progressWriteback, cancel)
-	stopProgress()
-	if len(reports) > 0 {
-		merged, err := c.mergeResumeReports(agentWithoutCancel(ctx), batchID, tasks, selected, reports)
-		if err != nil {
-			c.emit("subagent.batch.progress", map[string]interface{}{
-				"batch_id":    batchID,
-				"error":       err.Error(),
-				"error_class": subagentbatch.CanonicalErrorClass(err),
-			})
-			return
-		}
-		reports = merged
-	}
-	c.finalizeBatch(ctx, batchID, opts, tasks, reports, runErr)
-	_ = c.settleIdleCancellation(agentWithoutCancel(ctx), batchID)
-}
-
-func (c *SubagentBatchCoordinator) mergeResumeReports(ctx context.Context, batchID string, tasks, selected []SubagentTask, resumed []SubagentResult) ([]SubagentResult, error) {
-	selectedByID := make(map[string]SubagentResult, len(selected))
-	for i := range selected {
-		if i < len(resumed) {
-			selectedByID[selected[i].ID] = resumed[i]
-		}
-	}
-	records, err := c.store.ListTasks(ctx, batchID)
-	if err != nil {
-		return nil, err
-	}
-	recordByID := make(map[string]*subagentbatch.SubagentTaskRecord, len(records))
-	for i := range records {
-		recordByID[records[i].TaskID] = &records[i]
-	}
-	merged := make([]SubagentResult, len(tasks))
-	for i := range tasks {
-		task := tasks[i]
-		if result, ok := selectedByID[task.ID]; ok {
-			merged[i] = result
-			continue
-		}
-		record := recordByID[task.ID]
-		if record == nil {
-			continue
-		}
-		switch record.Status {
-		case subagentbatch.TaskParked:
-			merged[i] = parkedResultFromRecord(*record)
-		default:
-			if record.Status.Terminal() {
-				merged[i] = resultFromRecord(*record)
-			}
-		}
-	}
-	return merged, nil
-}
-
-func resultFromRecord(record subagentbatch.SubagentTaskRecord) SubagentResult {
-	result := SubagentResult{
-		ID:        record.TaskID,
-		Role:      record.Role,
-		SessionID: record.ChildSessionID,
-	}
-	if len(record.ResultSummary) > 0 {
-		var capsule subagentbatch.TaskResult
-		if json.Unmarshal(record.ResultSummary, &capsule) == nil {
-			result.SessionID = firstNonEmptyString(capsule.SessionID, result.SessionID)
-			result.Success = capsule.Success
-			result.Summary = capsule.Summary
-			result.Findings = append([]string(nil), capsule.Findings...)
-			result.Patches = batchPatchSpecsToFilePatches(capsule.Patches)
-			result.Error = capsule.Error
-			if capsule.UsageTotal > 0 {
-				result.Usage = &types.TokenUsage{TotalTokens: capsule.UsageTotal}
-			}
-		}
-	}
-	switch record.Status {
-	case subagentbatch.TaskSucceeded:
-		result.Success = true
-	case subagentbatch.TaskFailed, subagentbatch.TaskFailedWithResult:
-		result.Success = false
-	}
-	return result
-}
-
-func parkedResultFromRecord(record subagentbatch.SubagentTaskRecord) SubagentResult {
-	result := resultFromRecord(record)
-	result.Success = false
-	result.Error = ""
-	result.TurnParked = true
-	result.TurnID = childTaskTurnID(record.TaskID)
-	result.EpisodeID = childTaskEpisodeID(record.TaskID)
-	return result
-}
-
-func batchPatchSpecsToFilePatches(patches []subagentbatch.PatchSpec) []FilePatch {
-	out := make([]FilePatch, 0, len(patches))
-	for _, patch := range patches {
-		out = append(out, FilePatch{
-			Path:               patch.Path,
-			Diff:               patch.Diff,
-			Summary:            patch.Summary,
-			ApplyStatus:        patch.ApplyStatus,
-			AppliedBy:          patch.AppliedBy,
-			VerificationStatus: patch.VerificationStatus,
-			VerifiedBy:         patch.VerifiedBy,
-			ArtifactRefs:       patch.ArtifactRefs,
-		})
-	}
-	return out
-}
-
-func parkedTaskResumeGoal(goal string, capsuleJSON []byte) string {
-	var capsule subagentbatch.TaskResult
-	if len(capsuleJSON) == 0 || json.Unmarshal(capsuleJSON, &capsule) != nil {
-		return goal
-	}
-	summary := strings.TrimSpace(capsule.Summary)
-	if summary == "" && len(capsule.Findings) == 0 && len(capsule.Patches) == 0 {
-		return goal
-	}
-	var b strings.Builder
-	b.WriteString(strings.TrimSpace(goal))
-	b.WriteString("\n\n[Durable continuation after a nested-obligation pause]\n")
-	b.WriteString("This child logical turn was parked while its required nested work was still running. ")
-	b.WriteString("That work is now terminal. Continue from the evidence below instead of restarting the task or spawning the same work again.\n")
-	if summary != "" {
-		b.WriteString("Previous partial output:\n")
-		b.WriteString(summary)
-		b.WriteString("\n")
-	}
-	if len(capsule.Findings) > 0 {
-		b.WriteString("Previous findings:\n")
-		for _, finding := range capsule.Findings {
-			if trimmed := strings.TrimSpace(finding); trimmed != "" {
-				b.WriteString("- ")
-				b.WriteString(trimmed)
-				b.WriteString("\n")
-			}
-		}
-	}
-	return b.String()
-}
-
-// subagentBatchFencingToken mints the token that pins one durable claim of a
-// batch to its worker. Stale workers compare it by equality (see
-// heartbeatBatch/finalize paths), so every claim must rotate the token even
-// when the host clock is coarse: two claims inside one clock tick used to mint
-// the same owner/nanosecond token, which let a superseded worker keep
-// heartbeating a batch it no longer owned.
-func subagentBatchFencingToken(ownerID string) string {
-	return strings.TrimSpace(ownerID) + "/" + uniqid.Token()
+func (c *SubagentBatchCoordinator) newBatchClaim(batchID string) subagentbatch.ExecutionClaim {
+	owner := c.coordinatorOwnerID()
+	return subagentbatch.ExecutionClaim{BatchID: batchID, OwnerID: owner, FencingToken: subagentbatch.NewID("fence")}
 }
 
 // runBatch is the detached worker goroutine for one batch.
-func (c *SubagentBatchCoordinator) runBatch(ctx context.Context, batchID string, opts BatchStartOptions, tasks []SubagentTask) {
-	defer c.forgetCancel(batchID)
+func (c *SubagentBatchCoordinator) runBatch(ctx context.Context, claim subagentbatch.ExecutionClaim, opts BatchStartOptions, tasks []SubagentTask) {
+	defer c.forgetCancel(claim)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	now := subagentbatch.Now()
-	ownerID := c.coordinatorOwnerID()
-	current, err := c.store.GetBatch(agentWithoutCancel(ctx), batchID)
-	if err != nil {
-		// Cancellation can happen before the worker gets as far as its
-		// durable claim. The worker context is then already canceled, so a
-		// context-aware read fails even though the batch row is now terminal.
-		// Re-read detached before entering finalizeBatch; otherwise the late
-		// worker would write synthetic task results without an owner and leave
-		// the terminal cancellation without its summary/outbox delivery.
-		detached := agentWithoutCancel(ctx)
-		if durable, readErr := c.store.GetBatch(detached, batchID); readErr == nil &&
-			(durable == nil || durable.Status.Terminal()) {
-			return
-		}
-		c.finalizeBatch(ctx, batchID, opts, tasks, nil, err)
-		return
-	}
-	if current == nil || current.Status.Terminal() {
+	batchID := claim.BatchID
+	detached := agentWithoutCancel(ctx)
+	current, err := c.store.GetBatch(detached, batchID)
+	if err != nil || current == nil || current.Status != subagentbatch.BatchQueued {
 		return
 	}
 	unlockWrite, writable := c.acquireBatchWrite(batchID)
 	if !writable {
 		return
 	}
-	updated, err := c.store.UpdateBatch(agentWithoutCancel(ctx), batchID, current.Version, func(b *subagentbatch.SubagentBatch) {
-		if b.Status.Terminal() {
-			return
-		}
-		if b.Status != subagentbatch.BatchQueued && b.Status != subagentbatch.BatchRunning {
-			return
-		}
-		if b.Status == subagentbatch.BatchRunning && b.OwnerID != ownerID {
-			return
-		}
+	now := subagentbatch.Now()
+	updated, err := c.store.UpdateBatch(detached, batchID, current.Version, func(b *subagentbatch.SubagentBatch) {
 		b.Status = subagentbatch.BatchRunning
 		if b.StartedAt == nil {
 			b.StartedAt = &now
 		}
 		b.HeartbeatAt = now
-		b.OwnerID = ownerID
-		b.FencingToken = subagentBatchFencingToken(ownerID)
+		b.OwnerID = claim.OwnerID
+		b.FencingToken = claim.FencingToken
 	})
 	unlockWrite()
-	if err != nil {
-		var conflict *subagentbatch.VersionConflictError
-		if errors.As(err, &conflict) {
-			// A sibling coordinator won the durable claim. It owns execution and
-			// will perform terminal finalization; this worker must not fabricate a
-			// second result set or terminal notification.
-			return
-		}
-		// finalizeBatch persists the terminal state and emits the single
-		// terminal lifecycle event; there is no separate early failure event.
-		c.finalizeBatch(ctx, batchID, opts, tasks, nil, err)
+	// A failed or ambiguous admission cannot authorize synthetic results.
+	if err != nil || !claim.Matches(updated) || updated.Status != subagentbatch.BatchRunning {
 		return
 	}
-	if updated == nil || updated.Status.Terminal() || updated.Status != subagentbatch.BatchRunning || updated.OwnerID != ownerID {
-		return
-	}
-	claimToken := updated.FencingToken
-	stopHeartbeat := c.startHeartbeat(ctx, batchID, ownerID, claimToken)
+	stopHeartbeat := c.startHeartbeat(ctx, claim)
 	defer stopHeartbeat()
 	// M1/ADR-1: only background batches write progress back, and only when the
 	// host opted in with a positive interval.
 	progressWriteback := c.taskProgressWritebackEnabled(opts.ExecutionMode)
 	stopProgress := func() {}
 	if progressWriteback {
-		stopProgress = c.startTaskProgressRefresher(ctx, batchID)
+		stopProgress = c.startTaskProgressRefresher(ctx, claim)
 	}
 	c.emit("subagent.batch.started", map[string]interface{}{
 		"batch_id":            batchID,
@@ -2009,19 +1172,18 @@ func (c *SubagentBatchCoordinator) runBatch(ctx context.Context, batchID string,
 		"task_count":          len(tasks),
 	})
 
-	reports, runErr := c.runTasksWithProgress(ctx, batchID, opts, tasks, progressWriteback, cancel)
+	reports, runErr := c.runTasksWithProgress(ctx, claim, opts, tasks, progressWriteback, cancel)
 	// Stop refreshing before finalization: the settle path below force-writes
 	// its own stamps, and no throttled tick may race the terminal result CAS.
 	stopProgress()
-	c.finalizeBatch(ctx, batchID, opts, tasks, reports, runErr)
-	_ = c.settleIdleCancellation(agentWithoutCancel(ctx), batchID)
+	c.finalizeBatch(ctx, claim, opts, tasks, reports, runErr)
 }
 
 // startHeartbeat renews the durable owner lease while the scheduler is
 // running. Recovery uses HeartbeatAt as its stale-worker fence, so a one-time
 // claim timestamp is insufficient for batches that legitimately run longer
 // than the restart grace period.
-func (c *SubagentBatchCoordinator) startHeartbeat(ctx context.Context, batchID, ownerID, fencingToken string) func() {
+func (c *SubagentBatchCoordinator) startHeartbeat(ctx context.Context, claim subagentbatch.ExecutionClaim) func() {
 	interval := c.heartbeatEvery
 	if interval <= 0 {
 		interval = time.Minute
@@ -2040,7 +1202,7 @@ func (c *SubagentBatchCoordinator) startHeartbeat(ctx context.Context, batchID, 
 					heartbeatTimeout = 5 * time.Second
 				}
 				persistCtx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
-				c.renewHeartbeat(persistCtx, batchID, ownerID, fencingToken)
+				c.renewHeartbeat(persistCtx, claim)
 				cancel()
 			case <-ctx.Done():
 				return
@@ -2056,18 +1218,19 @@ func (c *SubagentBatchCoordinator) startHeartbeat(ctx context.Context, batchID, 
 	}
 }
 
-func (c *SubagentBatchCoordinator) renewHeartbeat(ctx context.Context, batchID, ownerID, fencingToken string) {
+func (c *SubagentBatchCoordinator) renewHeartbeat(ctx context.Context, claim subagentbatch.ExecutionClaim) {
+	batchID := claim.BatchID
 	unlockWrite, writable := c.acquireBatchWrite(batchID)
 	if !writable {
 		return
 	}
 	defer unlockWrite()
 	current, err := c.store.GetBatch(ctx, batchID)
-	if err != nil || current == nil || current.Status.Terminal() || current.OwnerID != ownerID || current.FencingToken != fencingToken {
+	if err != nil || !claim.Matches(current) || current.Status.Terminal() {
 		return
 	}
-	_, _ = c.store.UpdateBatch(ctx, batchID, current.Version, func(batch *subagentbatch.SubagentBatch) {
-		if batch.Status.Terminal() || batch.OwnerID != ownerID || batch.FencingToken != fencingToken {
+	_, _ = c.store.UpdateBatch(claim.WriteContext(ctx), batchID, current.Version, func(batch *subagentbatch.SubagentBatch) {
+		if batch.Status.Terminal() || !claim.Matches(batch) {
 			return
 		}
 		batch.HeartbeatAt = subagentbatch.Now()
@@ -2101,7 +1264,7 @@ func (c *SubagentBatchCoordinator) taskProgressWritebackEnabled(mode subagentbat
 // only returns after the refresher goroutine exited, so callers can stop it
 // before finalizing without racing a late progress write against the settle
 // path.
-func (c *SubagentBatchCoordinator) startTaskProgressRefresher(ctx context.Context, batchID string) func() {
+func (c *SubagentBatchCoordinator) startTaskProgressRefresher(ctx context.Context, claim subagentbatch.ExecutionClaim) func() {
 	if c == nil || c.taskProgressEvery <= 0 {
 		return func() {}
 	}
@@ -2120,7 +1283,7 @@ func (c *SubagentBatchCoordinator) startTaskProgressRefresher(ctx context.Contex
 					writeTimeout = 5 * time.Second
 				}
 				persistCtx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-				c.refreshBatchTaskProgress(persistCtx, batchID, interval)
+				c.refreshBatchTaskProgress(claim.WriteContext(persistCtx), claim.BatchID, interval)
 				cancel()
 			case <-ctx.Done():
 				return
@@ -2238,7 +1401,9 @@ func (c *SubagentBatchCoordinator) emitTaskProgressError(batchID, taskID string,
 // transitions (started) into the store along the way. Result persistence is
 // deferred to finalizeBatch so the worker writes the cohort atomically and
 // avoids racing per-task CAS from parallel wave goroutines.
-func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, batchID string, opts BatchStartOptions, tasks []SubagentTask, progressWriteback bool, cancelBatch context.CancelFunc) ([]SubagentResult, error) {
+func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, claim subagentbatch.ExecutionClaim, opts BatchStartOptions, tasks []SubagentTask, progressWriteback bool, cancelBatch context.CancelFunc) ([]SubagentResult, error) {
+	batchID := claim.BatchID
+	writeCtx := claim.WriteContext(ctx)
 	c.mu.Lock()
 	executor := c.executor
 	c.mu.Unlock()
@@ -2260,10 +1425,10 @@ func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, bat
 		// §6.4：父会话 prompt-cache key 随批次选项透传（StartBackground 时刻生成）。
 		ParentPromptCacheKey: opts.ParentPromptCacheKey,
 		OnTaskEvent: func(taskID, event string) {
-			c.recordTaskEvent(ctx, batchID, taskID, event, progressWriteback)
+			c.recordTaskEvent(writeCtx, batchID, taskID, event, progressWriteback)
 		},
 		OnTaskBound: func(taskID, childSessionID string) {
-			c.bindTaskChildSession(ctx, batchID, taskID, childSessionID)
+			c.bindTaskChildSession(writeCtx, batchID, taskID, childSessionID)
 		},
 	}
 	// Fork snapshot injection (P2-1'): only load the parent history when at
@@ -2360,94 +1525,6 @@ func (c *SubagentBatchCoordinator) recordTaskEvent(ctx context.Context, batchID,
 			})
 		}
 	}
-}
-
-// parkTaskResult moves one task to the non-terminal parked state and stores the
-// partial result capsule that a later resume uses as continuation evidence. It
-// deliberately does not use RecordTaskResult: that path stamps FinishedAt and is
-// reserved for terminal outcomes. The transition is CAS-guarded and idempotent.
-func (c *SubagentBatchCoordinator) parkTaskResult(ctx context.Context, batchID, taskID string, result *subagentbatch.TaskResult, progressWriteback bool) (alreadyParked bool, err error) {
-	if c == nil || c.store == nil {
-		return false, fmt.Errorf("subagent batch coordinator is not configured")
-	}
-	unlockWrite, writable := c.acquireBatchWrite(batchID)
-	if !writable {
-		return false, &subagentbatch.VersionConflictError{Kind: "batch", ID: batchID, Expected: -1}
-	}
-	defer unlockWrite()
-
-	batch, err := c.store.GetBatch(ctx, batchID)
-	if err != nil {
-		return false, err
-	}
-	if batch == nil {
-		return false, fmt.Errorf("subagent batch %q not found", batchID)
-	}
-	if batch.Status.Terminal() {
-		return false, &subagentbatch.VersionConflictError{Kind: "batch", ID: batchID, Expected: -1, Actual: batch.Version}
-	}
-	task, err := c.store.GetTask(ctx, batchID, taskID)
-	if err != nil {
-		return false, err
-	}
-	if task == nil {
-		return false, fmt.Errorf("subagent task %q not found", taskID)
-	}
-	if task.Status.Terminal() {
-		return false, &subagentbatch.VersionConflictError{Kind: "task", ID: taskID, Expected: -1, Actual: task.Version}
-	}
-	alreadyParked = task.Status == subagentbatch.TaskParked
-
-	payload, err := json.Marshal(result)
-	if err != nil {
-		return false, fmt.Errorf("subagentbatch: marshal parked result: %w", err)
-	}
-	if task.Status == subagentbatch.TaskPending || task.Status == subagentbatch.TaskReady {
-		now := subagentbatch.Now()
-		promoted, promoteErr := c.store.UpdateTask(ctx, batchID, taskID, task.Version, func(current *subagentbatch.SubagentTaskRecord) {
-			if current.Status.Terminal() {
-				return
-			}
-			current.Status = subagentbatch.TaskRunning
-			if current.StartedAt == nil {
-				current.StartedAt = &now
-			}
-			current.UpdatedAt = now
-		})
-		if promoteErr != nil {
-			return false, promoteErr
-		}
-		if promoted == nil {
-			return false, fmt.Errorf("subagent task %q promotion returned nil", taskID)
-		}
-		task = promoted
-	}
-	if task.Status != subagentbatch.TaskRunning && task.Status != subagentbatch.TaskParked {
-		return false, fmt.Errorf("subagent task %q cannot park from %s", taskID, task.Status)
-	}
-
-	now := subagentbatch.Now()
-	updated, err := c.store.UpdateTask(ctx, batchID, taskID, task.Version, func(current *subagentbatch.SubagentTaskRecord) {
-		if current.Status.Terminal() {
-			return
-		}
-		current.Status = subagentbatch.TaskParked
-		current.ResultSummary = payload
-		current.FinishedAt = nil
-		current.ErrorClass = ""
-		current.ErrorCode = ""
-		if progressWriteback {
-			current.LastProgressAt = &now
-		}
-		current.UpdatedAt = now
-	})
-	if err != nil {
-		return false, err
-	}
-	if updated == nil || updated.Status != subagentbatch.TaskParked {
-		return false, fmt.Errorf("subagent task %q did not enter parked state", taskID)
-	}
-	return alreadyParked, nil
 }
 
 // prepareTaskResult advances a task to a legal source state and records its
@@ -2600,37 +1677,67 @@ const (
 // reason rather than treated as failures (TaskPending -> TaskFailed is not even
 // a legal transition).
 func reportProduced(r SubagentResult) bool {
-	return r.TurnParked || r.Success || r.Error != "" || r.Summary != "" || r.SessionID != "" ||
+	return r.Success || r.Error != "" || r.Summary != "" || r.SessionID != "" ||
 		len(r.Findings) > 0 || len(r.Patches) > 0
 }
 
-// resultHasDeliverable reports whether a durable result capsule carries
-// something a parent can actually use (P0-2). The predicate is deliberately
-// about payload, not about Error: a capsule that only carries the failure
-// reason has nothing to hand back, so it must stay a bare failed. SessionID
-// counts because it makes the child transcript retrievable through
-// read_agent_result even when the summary is empty.
-func resultHasDeliverable(res *subagentbatch.TaskResult) bool {
-	if res == nil {
-		return false
+// Normalize before emitting scheduler events and again at the persistence
+// boundary for executors that do not use the scheduler.
+func normalizeTaskReport(r *SubagentResult) {
+	if r.ErrorCode == "task_canceled" || r.CancelSource == "task_close" {
+		return
 	}
-	return strings.TrimSpace(res.Summary) != "" ||
-		len(res.Findings) > 0 ||
-		len(res.Patches) > 0 ||
-		strings.TrimSpace(res.ArtifactRef) != "" ||
-		strings.TrimSpace(res.SessionID) != ""
+	if r.Error != "" {
+		r.Success = false
+	}
+	if !r.Success {
+		if strings.TrimSpace(r.Error) == "" {
+			r.Error = "subagent run finished unsuccessfully"
+		}
+		return
+	}
+	body := subagentbatch.TaskResult{Summary: r.Summary, Findings: r.Findings, Patches: batchFilePatchesToSpec(r.Patches)}
+	if strings.TrimSpace(body.Summary) == "" && len(body.Findings) == 0 && len(body.Patches) == 0 {
+		r.Success = false
+		r.Error = "subagent finished without a result body"
+	}
 }
 
 // finalizeBatch persists per-task results, computes the terminal batch status
 // and summary, and emits the matching terminal lifecycle event.
-func (c *SubagentBatchCoordinator) finalizeBatch(ctx context.Context, batchID string, opts BatchStartOptions, tasks []SubagentTask, reports []SubagentResult, runErr error) {
-	c.finalizeBatchResults(ctx, batchID, opts, tasks, reports, runErr, false)
+type batchSettlement struct {
+	BatchStartOptions
+	claim       subagentbatch.ExecutionClaim
+	idleVersion int64
 }
 
-// preserveParked is used only by an idle cancellation claim. Its untouched
+func batchSettlementFor(batch *subagentbatch.SubagentBatch) batchSettlement {
+	if batch == nil {
+		return batchSettlement{}
+	}
+	return batchSettlement{
+		BatchStartOptions: BatchStartOptions{
+			TraceID:          batch.TraceID,
+			ParentSessionID:  batch.ParentSessionID,
+			ParentTurnID:     batch.ParentTurnID,
+			ParentEpisodeID:  batch.ParentEpisodeID,
+			ParentToolCallID: batch.ParentToolCallID,
+			RootScopeID:      batch.RootScopeID,
+			ExecutionMode:    batch.ExecutionMode,
+		},
+		idleVersion: batch.Version,
+	}
+}
+
+func (c *SubagentBatchCoordinator) finalizeBatch(ctx context.Context, claim subagentbatch.ExecutionClaim, opts BatchStartOptions, tasks []SubagentTask, reports []SubagentResult, runErr error) {
+	c.finalizeBatchResults(ctx, claim.BatchID, batchSettlement{BatchStartOptions: opts, claim: claim}, tasks, reports, runErr, false)
+}
+
+// preserveUntouched is used only by an idle cancellation claim. Its untouched
 // siblings did not execute: do not re-encode their partial capsules (which may
 // contain artifact/drain metadata beyond the scheduler report projection).
-func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, batchID string, opts BatchStartOptions, tasks []SubagentTask, reports []SubagentResult, runErr error, preserveParked bool) {
+func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, batchID string, settlement batchSettlement, tasks []SubagentTask, reports []SubagentResult, runErr error, preserveUntouched bool) {
+	opts, claim := settlement.BatchStartOptions, settlement.claim
 	now := subagentbatch.Now()
 	if reports == nil {
 		reports = make([]SubagentResult, len(tasks))
@@ -2652,15 +1759,45 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 	// otherwise RecordTaskResult/UpdateBatch fail inside dead transactions and
 	// the ledger never reflects the terminal task/batch states. Classification
 	// (abortReason and terminalBatchStatus) still uses the original ctx.
-	persistCtx := agentWithoutCancel(ctx)
+	detached := agentWithoutCancel(ctx)
 	var unlockWrite func()
 	var writable bool
 	unlockWrite, writable = c.acquireBatchWrite(batchID)
 	if !writable {
 		return
 	}
+	admission, err := c.store.GetBatch(detached, batchID)
 	unlockWrite()
+	if err != nil || admission == nil {
+		return
+	}
+	if preserveUntouched {
+		// settleIdleCancellation is a separate, synchronous management CAS.
+		// Its input is the pre-claim snapshot; only the immediate successor
+		// can be its claim. Never pick up a later worker, even of this owner.
+		if settlement.idleVersion <= 0 || admission.Version != settlement.idleVersion+1 ||
+			admission.Status != subagentbatch.BatchRunning || admission.OwnerID != c.coordinatorOwnerID() {
+			return
+		}
+		claim = subagentbatch.ExecutionClaim{BatchID: batchID, OwnerID: admission.OwnerID, FencingToken: admission.FencingToken}
+	}
+	if !claim.CanSettle(admission) {
+		return
+	}
+	persistCtx := claim.WriteContext(detached)
 	statuses := make(map[string]string, len(tasks))
+	// A task CAS can win just before a takeover. Publish this worker's
+	// notifications only if it also won the cohort's park/terminal CAS.
+	type taskEvent struct {
+		kind    string
+		payload map[string]interface{}
+	}
+	var pending []taskEvent
+	emitTasks := func() {
+		for _, event := range pending {
+			c.emit(event.kind, event.payload)
+		}
+	}
 	var criticalErrors []string
 	resultWriteBlocked := false
 	unreported := false
@@ -2685,41 +1822,31 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 			statuses[taskID] = string(existing.Status)
 			continue
 		}
-		if preserveParked && existing.Status == subagentbatch.TaskParked && i < len(reports) && reports[i].TurnParked {
-			statuses[taskID] = string(existing.Status)
-			continue
-		}
-		var result subagentResultForStore
+		result := &subagentbatch.TaskResult{TaskID: taskID, Role: task.Role}
 		var ts subagentbatch.TaskStatus
-		result.TaskID = taskID
-		result.Role = task.Role
 		if i < len(reports) && reportProduced(reports[i]) {
 			r := reports[i]
-			result = subagentResultForStore{
-				TaskID:        taskID,
-				Role:          task.Role,
-				SessionID:     r.SessionID,
-				UsageTotal:    usageTotal(r.Usage),
-				Success:       r.Success && r.Error == "",
-				Summary:       r.Summary,
-				Findings:      r.Findings,
-				Patches:       batchFilePatchesToSpec(r.Patches),
-				Error:         r.Error,
-				RouteWarnings: append([]string(nil), r.Route.Warnings...),
-			}
+			normalizeTaskReport(&r)
+			result.SessionID, result.UsageTotal = r.SessionID, usageTotal(r.Usage)
+			result.Summary, result.Findings, result.Error = r.Summary, r.Findings, r.Error
+			result.Patches = batchFilePatchesToSpec(r.Patches)
+			result.RouteWarnings = append([]string(nil), r.Route.Warnings...)
 			switch {
 			case r.ErrorCode == "task_canceled" || r.CancelSource == "task_close":
 				ts = subagentbatch.TaskCanceled
-			case r.TurnParked && abortReason == batchAbortNone:
-				ts = subagentbatch.TaskParked
 			case r.Success && r.Error == "":
-				ts = subagentbatch.TaskSucceeded
+				ts, result.Success = subagentbatch.TaskSucceeded, true
 			case abortReason == batchAbortCanceled:
 				ts = subagentbatch.TaskCanceled
 			case abortReason == batchAbortTimedOut:
 				ts = subagentbatch.TaskTimedOut
 			default:
 				ts = subagentbatch.TaskFailed
+				// Only a real report can carry a partial deliverable. The
+				// zero-report branch below has no payload to recover.
+				if strings.TrimSpace(result.Summary) != "" || len(result.Findings) > 0 || len(result.Patches) > 0 {
+					ts = subagentbatch.TaskFailedWithResult
+				}
 				criticalErrors = append(criticalErrors, compactTaskError(taskID, r.Error))
 			}
 		} else {
@@ -2740,34 +1867,7 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 				criticalErrors = append(criticalErrors, compactTaskError(taskID, result.Error))
 			}
 		}
-		taskResult := &subagentbatch.TaskResult{
-			TaskID:        result.TaskID,
-			Role:          result.Role,
-			SessionID:     result.SessionID,
-			Success:       result.Success,
-			Summary:       result.Summary,
-			Findings:      result.Findings,
-			Patches:       result.Patches,
-			Error:         result.Error,
-			UsageTotal:    result.UsageTotal,
-			ArtifactRef:   result.ArtifactRef,
-			RouteWarnings: append([]string(nil), result.RouteWarnings...),
-		}
-		// P0-2: a failure that still produced a deliverable is not a bare
-		// failure. The terminal status must say so, otherwise the parent has to
-		// choose between trusting the status (and re-dispatching work that
-		// already exists) and trusting the payload (which P0-1 made readable).
-		// The zero-report branch above keeps TaskFailed: it has no payload.
-		if ts == subagentbatch.TaskFailed && resultHasDeliverable(taskResult) {
-			ts = subagentbatch.TaskFailedWithResult
-		}
-		var alreadyTerminal bool
-		var prepareErr error
-		if ts == subagentbatch.TaskParked {
-			alreadyTerminal, prepareErr = c.parkTaskResult(persistCtx, batchID, taskID, taskResult, progressWriteback)
-		} else {
-			alreadyTerminal, prepareErr = c.prepareTaskResult(persistCtx, batchID, taskID, ts, taskResult, progressWriteback)
-		}
+		alreadyTerminal, prepareErr := c.prepareTaskResult(persistCtx, batchID, taskID, ts, result, progressWriteback)
 		if prepareErr != nil {
 			var conflict *subagentbatch.VersionConflictError
 			if errors.As(prepareErr, &conflict) && conflict.Kind == "batch" {
@@ -2786,20 +1886,12 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 		if alreadyTerminal {
 			continue
 		}
-		eventType := "subagent.task.completed"
-		if ts == subagentbatch.TaskParked {
-			eventType = runtimeevents.EventSubagentTaskParked
-		}
 		payload := map[string]interface{}{
 			"batch_id": batchID,
 			"task_id":  taskID,
 			"status":   string(ts),
 		}
-		if ts == subagentbatch.TaskParked {
-			payload["parent_session_id"] = opts.ParentSessionID
-			payload["trace_id"] = opts.TraceID
-		}
-		c.emit(eventType, payload)
+		pending = append(pending, taskEvent{"subagent.task.completed", payload})
 	}
 	if resultWriteBlocked {
 		// A durable batch fence won while task results were being flushed. Do not
@@ -2816,8 +1908,9 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 		return
 	}
 	batch, err := c.store.GetBatch(persistCtx, batchID)
-	if err != nil || batch == nil {
-		batch = &subagentbatch.SubagentBatch{BatchID: batchID, CreatedAt: now}
+	if err != nil || !claim.CanSettle(batch) {
+		unlockWrite()
+		return
 	}
 	records, listErr := c.store.ListTasks(persistCtx, batchID)
 	unlockWrite()
@@ -2836,87 +1929,6 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 			"batch_id":    batchID,
 			"error":       fmt.Sprintf("durable task count %d does not match requested count %d", len(records), len(tasks)),
 			"error_class": "durability",
-		})
-		return
-	}
-	if counts.Parked > 0 {
-		if counts.Running > 0 || counts.Queued > 0 {
-			c.emit("subagent.batch.progress", map[string]interface{}{
-				"batch_id": batchID,
-				"error": fmt.Sprintf(
-					"parked batch still has live tasks: parked=%d running=%d queued=%d",
-					counts.Parked, counts.Running, counts.Queued,
-				),
-				"error_class": "durability",
-			})
-			return
-		}
-		summary := subagentbatch.BatchSummary{
-			BatchID:               batchID,
-			Status:                subagentbatch.BatchParked,
-			TaskCount:             len(tasks),
-			CompletedCount:        completed,
-			ParkedCount:           counts.Parked,
-			FailedCount:           failed,
-			FailedWithResultCount: counts.FailedWithResult,
-			CanceledCount:         canceled,
-			TimedOutCount:         timedOut,
-			ElapsedMillis:         elapsedMillis(batch.CreatedAt, now),
-			CriticalErrors:        compactStrings(criticalErrors),
-			TaskStatuses:          statuses,
-			CreatedAt:             batch.CreatedAt,
-		}
-		summaryJSON, _ := json.Marshal(summary)
-		unlockWrite, writable = c.acquireBatchWrite(batchID)
-		if !writable {
-			return
-		}
-		latest, latestErr := c.store.GetBatch(persistCtx, batchID)
-		unlockWrite()
-		if latestErr != nil || latest == nil || latest.Status.Terminal() ||
-			latest.OwnerID != c.coordinatorOwnerID() || strings.TrimSpace(latest.FencingToken) == "" {
-			return
-		}
-		unlockWrite, writable = c.acquireBatchWrite(batchID)
-		if !writable {
-			return
-		}
-		persisted, updateErr := c.store.UpdateBatch(persistCtx, batchID, latest.Version, func(b *subagentbatch.SubagentBatch) {
-			if b.Status.Terminal() || b.OwnerID != c.coordinatorOwnerID() || b.FencingToken != latest.FencingToken {
-				return
-			}
-			b.Status = subagentbatch.BatchParked
-			b.ResultSummary = summaryJSON
-			b.ErrorClass = ""
-			b.ErrorDetail = ""
-			b.UpdatedAt = now
-			b.FinishedAt = nil
-			b.HeartbeatAt = now
-			b.QueuedCount = counts.Queued
-			b.RunningCount = 0
-			b.CompletedCount = completed
-			b.FailedCount = failed
-			b.CanceledCount = canceled
-			b.TimedOutCount = timedOut
-			// Parked means no worker currently owns execution. Clearing the
-			// lease makes the CAS claim in ResumeParkedBatches unambiguous and
-			// prevents heartbeat renewal from resurrecting a stopped worker.
-			b.OwnerID = ""
-			b.FencingToken = ""
-		})
-		unlockWrite()
-		if updateErr != nil || persisted == nil || persisted.Status != subagentbatch.BatchParked {
-			return
-		}
-		c.emit(runtimeevents.EventSubagentBatchParked, map[string]interface{}{
-			"batch_id":          batchID,
-			"parent_session_id": latest.ParentSessionID,
-			"root_scope_id":     latest.RootScopeID,
-			"trace_id":          latest.TraceID,
-			"status":            string(subagentbatch.BatchParked),
-			"parked_count":      counts.Parked,
-			"task_count":        len(tasks),
-			"task_statuses":     statuses,
 		})
 		return
 	}
@@ -2966,15 +1978,11 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 	}
 	latest, latestErr := c.store.GetBatch(persistCtx, batchID)
 	unlockWrite()
-	if latestErr != nil || latest == nil || latest.OwnerID != c.coordinatorOwnerID() || strings.TrimSpace(latest.FencingToken) == "" || (latest.Status.Terminal() && latest.Status != subagentbatch.BatchCanceled) {
+	if latestErr != nil || !claim.CanSettle(latest) {
 		return
 	}
-	ownerID, fencingToken := latest.OwnerID, latest.FencingToken
 	var persistedBatch *subagentbatch.SubagentBatch
 	for attempt := 0; ; attempt++ {
-		if latest.OwnerID != ownerID || latest.FencingToken != fencingToken {
-			return
-		}
 		// Intent/heartbeat updates may advance the version without changing
 		// execution ownership. Reclassify from that exact snapshot on every
 		// bounded retry; never adopt a replacement execution's fencing token.
@@ -2988,7 +1996,7 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 		}
 		var updateErr error
 		persistedBatch, updateErr = c.store.UpdateBatch(persistCtx, batchID, latest.Version, func(b *subagentbatch.SubagentBatch) {
-			if b.OwnerID != ownerID || b.FencingToken != fencingToken {
+			if !claim.CanSettle(b) {
 				return
 			}
 			// Legacy owner-matched canceled rows can still need summary/count
@@ -3020,7 +2028,7 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 			if !latestAfter.Status.Terminal() {
 				var conflict *subagentbatch.VersionConflictError
 				if attempt < 2 && errors.As(updateErr, &conflict) && conflict.Kind == "batch" &&
-					latestAfter.OwnerID == ownerID && latestAfter.FencingToken == fencingToken {
+					claim.CanSettle(latestAfter) {
 					latest = latestAfter
 					continue
 				}
@@ -3028,18 +2036,13 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 			}
 			// A durable terminal winner is safe to project through the existing
 			// mailbox idempotency boundary, never through our stale snapshot.
-			persistedBatch = latestAfter
-			batch = latestAfter
-			runErr = nil
-			status = latestAfter.Status
-			summary.Status = status
-			if len(latestAfter.ResultSummary) > 0 {
-				var durableSummary subagentbatch.BatchSummary
-				if json.Unmarshal(latestAfter.ResultSummary, &durableSummary) == nil && durableSummary.BatchID != "" {
-					summary = durableSummary
-				}
+			var winner subagentbatch.BatchSummary
+			if json.Unmarshal(latestAfter.ResultSummary, &winner) == nil && winner.BatchID == batchID && winner.Status == latestAfter.Status {
+				c.emitTerminalEvent(detached, latestAfter, batchID, latestAfter.Status, batchSettlementFor(latestAfter).BatchStartOptions,
+					winner, nil, latestAfter.CancelReason, latestAfter.CancelRequestedAt)
 			}
-		} else if persistedBatch == nil || !persistedBatch.Status.Terminal() {
+			return
+		} else if !claim.Matches(persistedBatch) || !persistedBatch.Status.Terminal() {
 			// A partial/no-op response cannot authorize a terminal event.
 			return
 		} else {
@@ -3049,7 +2052,8 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 		break
 	}
 
-	c.emitTerminalEvent(persistCtx, persistedBatch, batchID, status, opts, summary, runErr, batch.CancelReason, batch.CancelRequestedAt)
+	emitTasks()
+	c.emitTerminalEvent(detached, persistedBatch, batchID, status, opts, summary, runErr, batch.CancelReason, batch.CancelRequestedAt)
 }
 
 // terminalBatchStatus decides the durable terminal status for the batch. Order
@@ -3103,7 +2107,7 @@ func (c *SubagentBatchCoordinator) emitTerminalEvent(ctx context.Context, batch 
 	deliveryKey := batchTerminalDeliveryKey(opts.ParentSessionID, batchID, status)
 	payload["delivery_key"] = deliveryKey
 	payload["display_mirror"] = true
-	payload["mirror_source"] = "subagent_batch_terminal_mailbox"
+	payload["mirror_source"] = "subagent_batch_terminal_display"
 	if projectionErr := c.projectTerminalLifecycle(ctx, batch, eventType, &summary); projectionErr != nil {
 		payload["supervision_projection_error"] = projectionErr.Error()
 	}
@@ -3205,7 +2209,7 @@ func terminalNotificationFromBatch(batch *subagentbatch.SubagentBatch) (string, 
 	deliveryKey := batchTerminalDeliveryKey(batch.ParentSessionID, batch.BatchID, batch.Status)
 	payload["delivery_key"] = deliveryKey
 	payload["display_mirror"] = true
-	payload["mirror_source"] = "subagent_batch_terminal_mailbox"
+	payload["mirror_source"] = "subagent_batch_terminal_display"
 	return eventType, deliveryKey, payload
 }
 
@@ -3323,7 +2327,10 @@ func (c *SubagentBatchCoordinator) deliverTerminalOnce(ctx context.Context, batc
 		return BatchTerminalDelivery{Status: BatchTerminalDeliveryPersisted, DeliveryKey: deliveryKey, AlreadyDelivered: true}
 	}
 	if c.sink == nil {
-		return failed(fmt.Errorf("subagent batch terminal sink is not configured"))
+		// Mailbox v2 publishes each task report from child_report_outbox in the
+		// terminal transaction. A batch-level parent message is optional, so a
+		// host without a terminal sink is already converged, not broken.
+		return BatchTerminalDelivery{Status: BatchTerminalDeliveryPersisted, DeliveryKey: deliveryKey}
 	}
 	if batch == nil || !batch.Status.Terminal() {
 		return failed(fmt.Errorf("subagent batch terminal state was not persisted before delivery"))
@@ -3573,33 +2580,16 @@ func (c *SubagentBatchCoordinator) emit(eventType string, payload map[string]int
 	}
 }
 
-func (c *SubagentBatchCoordinator) forgetCancel(batchID string) {
+func (c *SubagentBatchCoordinator) forgetCancel(claim subagentbatch.ExecutionClaim) {
 	c.mu.Lock()
-	delete(c.cancels, batchID)
-	delete(c.owned, batchID)
+	if c.owned[claim.BatchID] == claim {
+		delete(c.cancels, claim.BatchID)
+		delete(c.owned, claim.BatchID)
+	}
 	c.mu.Unlock()
 }
 
 // --- helpers ------------------------------------------------------------
-
-// subagentResultForStore is the host-side bridge between a scheduler report
-// and a durable TaskResult capsule.
-type subagentResultForStore struct {
-	TaskID    string
-	Role      string
-	SessionID string
-	// UsageTotal is the child's token total (usageTotal convention: TotalTokens,
-	// nil usage contributes 0). It travels into TaskResult.UsageTotal so
-	// read_agent_result/include_results can report a real total.
-	UsageTotal    int
-	Success       bool
-	Summary       string
-	Findings      []string
-	Patches       []subagentbatch.PatchSpec
-	Error         string
-	ArtifactRef   string
-	RouteWarnings []string
-}
 
 func taskToBatchSpec(t SubagentTask, taskID string) subagentbatch.TaskSpec {
 	patches := make([]subagentbatch.PatchSpec, 0, len(t.PatchContext))

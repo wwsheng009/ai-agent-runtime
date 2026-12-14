@@ -283,7 +283,6 @@ type AgentCloseTargetStatus struct {
 	BatchID           string `json:"batch_id"`
 	TaskID            string `json:"task_id,omitempty"`
 	Status            string `json:"status"`
-	ExecutionStatus   string `json:"execution_status"`
 	CancelRequestedAt string `json:"cancel_requested_at,omitempty"`
 }
 
@@ -297,7 +296,7 @@ func ApplyAgentBatchCloseReceipt(ctx context.Context, store subagentbatch.BatchS
 		if batch == nil {
 			return fmt.Errorf("closed batch %q disappeared before receipt", target.BatchID)
 		}
-		item := AgentCloseTargetStatus{BatchID: batch.BatchID, Status: string(batch.Status), ExecutionStatus: string(subagentbatch.ExecutionStatusFromBatch(batch.Status))}
+		item := AgentCloseTargetStatus{BatchID: batch.BatchID, Status: string(batch.Status)}
 		terminal := batch.Status.Terminal()
 		if batch.CancelRequestedAt != nil {
 			item.CancelRequestedAt = batch.CancelRequestedAt.Format(time.RFC3339Nano)
@@ -311,7 +310,6 @@ func ApplyAgentBatchCloseReceipt(ctx context.Context, store subagentbatch.BatchS
 				return fmt.Errorf("closed task %q disappeared before receipt", target.TaskID)
 			}
 			item.TaskID, item.Status = task.TaskID, string(task.Status)
-			item.ExecutionStatus = string(subagentbatch.ExecutionStatusFromTask(task.Status))
 			terminal = task.Status.Terminal()
 			if requests, ok := store.(subagentbatch.TaskCancellationStore); ok {
 				rows, err := requests.ListTaskCancellationRequests(ctx, target.BatchID)
@@ -334,26 +332,21 @@ func ApplyAgentBatchCloseReceipt(ctx context.Context, store subagentbatch.BatchS
 			if item.TaskID != "" {
 				result.CurrentTaskStatus = item.Status
 			}
-			result.ExecutionStatus = item.ExecutionStatus
-			result.Status = closeReceiptSessionStatus(item.ExecutionStatus)
+			if terminal {
+				result.Status = "stopped"
+			} else {
+				result.Status = "running"
+			}
+			result.ExecutionStatus = item.Status
 		}
 	}
 	if pending {
 		// Session/identity cleanup is not proof that a worker has unwound.
 		result.Status = "running"
-		result.ExecutionStatus = "running"
+		if strings.TrimSpace(result.ExecutionStatus) == "" {
+			result.ExecutionStatus = "running"
+		}
 		result.NextAction = "wait_for_durable_terminal"
 	}
 	return nil
-}
-
-func closeReceiptSessionStatus(execution string) string {
-	switch subagentbatch.ExecutionStatus(execution) {
-	case subagentbatch.ExecutionSucceeded:
-		return "idle"
-	case subagentbatch.ExecutionFailed, subagentbatch.ExecutionCanceled, subagentbatch.ExecutionTimedOut, subagentbatch.ExecutionOrphaned:
-		return "stopped"
-	default:
-		return "running"
-	}
 }

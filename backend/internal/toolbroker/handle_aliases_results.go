@@ -19,9 +19,7 @@ func aliasAgentWaitResult(result *AgentWaitResult, aliases *handleAliasRegistry)
 	if result == nil {
 		return nil
 	}
-	receipt := result.MaterializedReceipt()
 	cloned := *result
-	cloned.receipt = nil
 	if result.Agent != nil {
 		cloned.Agent = aliasAgentStatusResult(result.Agent, aliases)
 	}
@@ -31,15 +29,6 @@ func aliasAgentWaitResult(result *AgentWaitResult, aliases *handleAliasRegistry)
 			aliased := aliasAgentStatusResult(&agent, aliases)
 			if aliased != nil {
 				cloned.Agents = append(cloned.Agents, *aliased)
-			}
-		}
-	}
-	if result.JobResults != nil {
-		cloned.JobResults = append([]AgentWaitJobResult(nil), result.JobResults...)
-		for i := range cloned.JobResults {
-			if exit := cloned.JobResults[i].ExitCode; exit != nil {
-				value := *exit
-				cloned.JobResults[i].ExitCode = &value
 			}
 		}
 	}
@@ -68,13 +57,6 @@ func aliasAgentWaitResult(result *AgentWaitResult, aliases *handleAliasRegistry)
 		for index, value := range result.PendingIDs {
 			cloned.PendingIDs[index] = aliasSessionValue(value, aliases)
 		}
-	}
-	AttachSynthesisPacket(&cloned)
-	if receipt != nil {
-		// This trusted projection changes handles, never child result bodies
-		// or the captured canonical settlement. Do not reseal mutated inputs.
-		settlement := receipt.Settlement()
-		sealAgentWaitReceipt(&cloned, &settlement)
 	}
 	return &cloned
 }

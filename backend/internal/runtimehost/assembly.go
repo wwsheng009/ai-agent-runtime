@@ -356,7 +356,18 @@ func ApplyChildAgentdefToolPolicy(apiAgent *agent.Agent, binding *agentdef.Bindi
 		sandboxErr error
 	)
 	if hasSandbox {
-		warnings, sandboxErr = runtimeprofileinput.MaterializeSandboxForWorkspace(toolPolicy, binding.Sandbox, workspaceRoot)
+		// Resolve the role boundary independently. Reinterpreting the parent's
+		// workspace profile against the child root would move the parent's
+		// boundary, while replacing it would discard network/command/env rules.
+		rolePolicy := agent.NewToolExecutionPolicy(nil, false)
+		warnings, sandboxErr = runtimeprofileinput.MaterializeSandboxForWorkspace(rolePolicy, binding.Sandbox, workspaceRoot)
+		if sandboxErr == nil && rolePolicy.Sandbox != nil {
+			if toolPolicy.Sandbox == nil {
+				toolPolicy.Sandbox = rolePolicy.Sandbox
+			} else {
+				toolPolicy.SandboxConstraints = append(toolPolicy.SandboxConstraints, rolePolicy.Sandbox)
+			}
+		}
 	}
 	apiAgent.SetToolExecutionPolicy(toolPolicy)
 

@@ -157,10 +157,8 @@ var runtimeEventContracts = []Contract{
 	// ---- D 通道：仅回合末尾巴补发（实时通道与事件库都没有它们）----
 	{Type: "subagent.batch.started", Channels: ChannelTailOnly},
 	{Type: "subagent.batch.completed", Channels: ChannelTailOnly},
-	{Type: EventSubagentBatchParked, Channels: ChannelTailOnly},
 	{Type: "subagent.task.started", Channels: ChannelTailOnly},
 	{Type: "subagent.task.completed", Channels: ChannelTailOnly},
-	{Type: EventSubagentTaskParked, Channels: ChannelTailOnly},
 	{Type: "subagent.started", Channels: ChannelTailOnly},
 	// subagent.completed 是**摘要落盘**：agent-controller 在子会话终态时把
 	// 生命周期摘要（agent_id/path/status/usage，无子正文）直接 AppendEvent 写进
@@ -190,34 +188,6 @@ var runtimeEventContracts = []Contract{
 	{Type: EventSubagentAttemptStarted, Channels: ChannelSessionStore | ChannelTailOnly},
 	{Type: EventSubagentAttemptFinished, Channels: ChannelSessionStore | ChannelTailOnly},
 
-	// 挂起不可用的降级告警（方案 §6.13 / I9；常量见 subagent_audit_events.go）。
-	// 走 A+D 与批次失败态同理：它是"能力降级"的边沿信号，既要落盘供事后解释
-	// "这个会话为什么不再挂起"，也要在回合末尾巴帧里让用户看到——降级本身是
-	// 安全动作，但**静默降级**会让"没有挂起事件"与"挂起功能坏了"无法区分。
-	// 每次 (session, reason) 只发一次，落盘量有上界。
-	{Type: EventSubagentSuspensionUnavailable, Channels: ChannelSessionStore | ChannelTailOnly},
-
-	// ---- A+D 通道：托管 turn 生命周期里程碑（方案 §6.8 / 审计 G3；常量见 turn_events.go）----
-	// 两个事件都是**边沿触发**的状态跃迁（挂起一次、恢复一次），落盘量有天然上界：
-	//   turn.suspended：durable 宿主首次为某 turn 写挂起记录（降级宿主永不发射，
-	//   AC-C0-1d），是"父回合没结束、只是挂起等 obligation"的唯一正面信号；
-	//   turn.resumed：wake 投递成 resume episode 成功之后，携带触发类型与 digest
-	//   摘要，让"挂起等待 → 恢复"在 UI/分析面闭环。
-	// 走 A+D 与批次失败态同理：既要事后可追责（"这个 turn 为什么停在这里"），
-	// 也要在回合末尾巴帧里让晚挂载的 UI 看到状态跃迁。PersistCritical 使落盘桥
-	// 立即 flush：这两个事件是状态机坐标，晚一拍落盘会与 agent.turn.finished 的
-	// 顺序在崩溃窗口里错乱。
-	{Type: EventTurnSuspended, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
-	{Type: EventTurnResumed, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
-	// Results-consumption retry exhaustion is another durable state-machine
-	// coordinate: it explains why an obligation-terminal turn is intentionally
-	// no longer auto-resuming and must be visible after reload.
-	{Type: EventTurnResultsUnconsumed, Channels: ChannelSessionStore | ChannelTailOnly, PersistCritical: true},
-	// A receipt that missed its settlement identity is a zero-channel diagnostic:
-	// it fires on a stale/duplicated delivery, carries no state transition, and
-	// must stay cheap to emit. Registering it keeps it out of the "unknown type"
-	// branch while explicitly declaring there is no chat delivery channel.
-	{Type: EventTurnResultsReceiptMissed},
 	// parent.finalization.stable_sequence_retry is durable audit evidence for the
 	// finalization tail gate. The actor persists it directly; A+D keeps replay
 	// and late-mounted consumers on the same contract as the turn milestones.

@@ -38,9 +38,9 @@ const (
 	MaxReadResultErrors    = 3
 
 	// read_agent_result source vocabulary.
-	ResultSourceTaskResult        = "task_result"
-	ResultSourceCompletionPayload = "completion_payload"
-	ResultSourceNone              = "none"
+	ResultSourceTaskResult = "task_result"
+	ResultSourceMailbox    = "mailbox"
+	ResultSourceNone       = "none"
 
 	// ReadResultStatusPendingBinding is the status of a task that is durable but
 	// has not bound a child session / produced a result capsule yet. It is a
@@ -93,7 +93,7 @@ type AgentResultUsage struct {
 // returns for one child session / batch task. BuildReadResultPayload applies
 // the section and size budgets.
 type AgentResultRecord struct {
-	// Source is task_result | completion_payload.
+	// Source is task_result | mailbox.
 	Source     string
 	TaskID     string
 	SessionID  string
@@ -110,10 +110,6 @@ type AgentResultRecord struct {
 	// A5): the bounded last product it had produced when the runtime stopped
 	// it, plus how far it got. Nil when the host recorded none.
 	PartialProduct *AgentResultPartial
-	// Workspace is the child's isolated workspace location when the completion
-	// payload recorded one: a killed child's uncommitted changes stay there
-	// until the parent applies or discards them.
-	Workspace *AgentResultWorkspace
 }
 
 // AgentResultPartial is the bounded salvage a killed/cancelled session left
@@ -123,14 +119,6 @@ type AgentResultPartial struct {
 	Summary string
 	Source  string
 	Steps   int
-}
-
-// AgentResultWorkspace is the child's isolated workspace, recorded from the
-// completion payload (isolation / worktree_path / worktree_branch).
-type AgentResultWorkspace struct {
-	Isolation    string
-	WorktreePath string
-	Branch       string
 }
 
 // ResultSource reads bounded child results for one supervision scope (P0-4).
@@ -252,8 +240,8 @@ type ReadResultPayload struct {
 	// failed | unknown. Empty for successes. A parent can then tell "the run
 	// was interrupted" apart from "a tool hard-failed" or "the provider broke"
 	// before deciding whether to re-dispatch.
-	FailureKind string `json:"failure_kind,omitempty"`
-	NextAction  string `json:"next_action,omitempty"`
+	FailureKind ReadResultFailureKind `json:"failure_kind,omitempty"`
+	NextAction  string                `json:"next_action,omitempty"`
 	// ArtifactNextActions carries one artifact_read(id=...) dereference per
 	// entry in Artifacts, so an artifacts-only read is actionable instead of
 	// a list of opaque refs (H4).
@@ -278,10 +266,6 @@ type ReadResultPayload struct {
 	// the bounded last product the child had produced when the runtime stopped
 	// it — a killed child cannot be asked for it afterwards.
 	PartialProduct *ReadResultPartialProduct `json:"partial_product,omitempty"`
-	// Workspace points at the child's isolated workspace when the host
-	// recorded one, so uncommitted work from a killed run stays discoverable
-	// instead of being silently lost (建议稿 §2.4-1 工作区未提交变更提示).
-	Workspace *ReadResultWorkspace `json:"workspace,omitempty"`
 	// FinishedAt is the durable completion time when the source recorded one.
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
@@ -308,15 +292,6 @@ type ReadResultPartialProduct struct {
 	Summary string `json:"summary,omitempty"`
 	Source  string `json:"source,omitempty"`
 	Steps   int    `json:"steps,omitempty"`
-}
-
-// ReadResultWorkspace renders the child's isolated workspace plus the rescue
-// hint for its uncommitted changes.
-type ReadResultWorkspace struct {
-	Isolation    string `json:"isolation,omitempty"`
-	WorktreePath string `json:"worktree_path,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	Hint         string `json:"hint,omitempty"`
 }
 
 // NormalizeReadResultSections validates and normalizes the sections argument.
@@ -414,21 +389,23 @@ func NoResultRecordedPayload(sessionID, taskID string) ReadResultPayload {
 // parent can tell "the run was interrupted" apart from "a tool hard-failed",
 // "the provider broke" or "a policy refused the command" before deciding
 // whether to re-dispatch.
+type ReadResultFailureKind string
+
 const (
-	ReadResultFailureCanceled      = "canceled"
-	ReadResultFailureTimeout       = "timeout"
-	ReadResultFailureToolError     = "tool_error"
-	ReadResultFailureProviderError = "provider_error"
-	ReadResultFailurePolicyRefused = "policy_refused"
-	ReadResultFailureFailed        = "failed"
-	ReadResultFailureUnknown       = "unknown"
+	ReadResultFailureCanceled      ReadResultFailureKind = "canceled"
+	ReadResultFailureTimeout       ReadResultFailureKind = "timeout"
+	ReadResultFailureToolError     ReadResultFailureKind = "tool_error"
+	ReadResultFailureProviderError ReadResultFailureKind = "provider_error"
+	ReadResultFailurePolicyRefused ReadResultFailureKind = "policy_refused"
+	ReadResultFailureFailed        ReadResultFailureKind = "failed"
+	ReadResultFailureUnknown       ReadResultFailureKind = "unknown"
 )
 
 // ClassifyReadResultFailure derives the failure kind from the normalized
 // record. It is deliberately conservative: an unrecognized non-success
 // reports "unknown" instead of guessing, a bare failed run reports "failed",
 // and a successful record reports "".
-func ClassifyReadResultFailure(record AgentResultRecord) string {
+func ClassifyReadResultFailure(record AgentResultRecord) ReadResultFailureKind {
 	if record.Success {
 		return ""
 	}
@@ -583,7 +560,6 @@ func BuildReadResultPayload(record AgentResultRecord, args ReadResultArgs) ReadR
 	applyFailedWithResultGuidance(&payload, record)
 	applyFailedWrapUp(&payload, record)
 	applyPartialProduct(&payload, record)
-	applyWorkspaceHint(&payload, record)
 	enforceReadResultBudget(&payload, maxChars)
 	syncSummaryPageAfterBudget(&payload)
 	if payload.NextAction == "" && payload.Truncated && payload.EOF != nil && !*payload.EOF {
@@ -815,32 +791,6 @@ func applyPartialProduct(payload *ReadResultPayload, record AgentResultRecord) {
 	payload.Truncated = payload.Truncated || cut
 }
 
-// applyWorkspaceHint surfaces the child's isolated workspace and the rescue
-// hint for its uncommitted changes (建议稿 §2.4-1 工作区未提交变更提示). Only
-// hosts that recorded an isolation path emit it: a shared-workspace child has
-// nothing the parent could rescue separately.
-func applyWorkspaceHint(payload *ReadResultPayload, record AgentResultRecord) {
-	if payload == nil || record.Workspace == nil {
-		return
-	}
-	ws := record.Workspace
-	worktreePath := strings.TrimSpace(ws.WorktreePath)
-	isolation := strings.TrimSpace(ws.Isolation)
-	if worktreePath == "" && isolation == "" {
-		return
-	}
-	hint := ""
-	if worktreePath != "" {
-		hint = "uncommitted changes stay in the isolated worktree until the parent applies or discards it (subagent_apply_worktree / subagent_discard_worktree)"
-	}
-	payload.Workspace = &ReadResultWorkspace{
-		Isolation:    isolation,
-		WorktreePath: worktreePath,
-		Branch:       strings.TrimSpace(ws.Branch),
-		Hint:         hint,
-	}
-}
-
 // changeApplied mirrors the host's patch apply-status vocabulary
 // (agent/scheduler.go derivePatchApplyStatus records "applied" for landed
 // writes): empty or "applied" means the work landed; anything else
@@ -901,8 +851,8 @@ func normalizeResultSource(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
 	case ResultSourceTaskResult:
 		return ResultSourceTaskResult
-	case ResultSourceCompletionPayload:
-		return ResultSourceCompletionPayload
+	case ResultSourceMailbox:
+		return ResultSourceMailbox
 	case "", ResultSourceNone:
 		return ResultSourceNone
 	default:
@@ -999,8 +949,6 @@ func dropTrailingReadResultEntry(payload *ReadResultPayload) bool {
 		default:
 			payload.PartialProduct = nil
 		}
-	case payload.Workspace != nil:
-		payload.Workspace = nil
 	case payload.Usage != nil:
 		payload.Usage = nil
 	case payload.FailureKind != "":

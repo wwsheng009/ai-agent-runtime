@@ -27,7 +27,7 @@ const (
 	// SessionContextParentTurnID / ParentEpisodeID bind the child session to the
 	// logical parent turn/episode that most recently delegated work to it. The
 	// completion projection uses the binding to route and de-duplicate the
-	// terminal notification without scanning every parked turn by child id.
+	// terminal notification without scanning the execution ledger by child id.
 	SessionContextParentTurnID        = "agent_parent_turn_id"
 	SessionContextParentEpisodeID     = "agent_parent_episode_id"
 	SessionContextRootSessionID       = "agent_root_session_id"

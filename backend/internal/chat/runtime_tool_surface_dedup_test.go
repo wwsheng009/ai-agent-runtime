@@ -102,11 +102,11 @@ func TestLoadStateFallsBackToInlineColumn(t *testing.T) {
 	require.NoError(t, store.ensure())
 	_, err := store.db.ExecContext(ctx, `
 		INSERT INTO session_runtime_state (
-			session_id, status, current_turn_id, current_checkpoint_id, suspended_turn_id,
+			session_id, status, current_turn_id, current_checkpoint_id,
 			current_run_meta_json, ambient_run_meta_json, stable_tool_surface_json, frozen_turn_tools_json,
 			pending_tool_json, pending_approval_json, pending_question_json,
 			last_run_terminal_reason, head_offset, active_job_ids_json, updated_at
-		) VALUES ('sess-legacy-inline','idle',NULL,NULL,NULL,NULL,NULL,?,NULL,NULL,NULL,NULL,NULL,0,'[]',?)
+		) VALUES ('sess-legacy-inline','idle',NULL,NULL,NULL,NULL,?,NULL,NULL,NULL,NULL,NULL,0,'[]',?)
 	`, payload, time.Now().UTC().Format(time.RFC3339Nano))
 	require.NoError(t, err)
 

@@ -93,6 +93,49 @@ func TestChatRuntimeEventBridgeDropsForeignSessionContent(t *testing.T) {
 	if len(headless.runtime) != 3 {
 		t.Fatalf("child session_end must stay deliverable to the bridge: %#v", headless.runtime)
 	}
+
+	// Historical batch replay from another parent session must not enter this
+	// session's control-plane projection or event journal.
+	bridge.handleEvent(runtimeevents.Event{
+		Type:      "subagent.batch.failed",
+		SessionID: "other-parent",
+		Payload: map[string]interface{}{
+			"batch_id":          "batch-foreign",
+			"parent_session_id": "other-parent",
+		},
+	})
+	if len(headless.runtime) != 3 {
+		t.Fatalf("foreign batch replay leaked into this session: %#v", headless.runtime)
+	}
+
+	// A batch report belonging to this parent tree still passes even when the
+	// event session is the child session.
+	bridge.handleEvent(runtimeevents.Event{
+		Type:      "subagent.batch.failed",
+		SessionID: childSessionID,
+		Payload: map[string]interface{}{
+			"batch_id":          "batch-local",
+			"parent_session_id": "lead-session",
+		},
+	})
+	if len(headless.runtime) != 4 {
+		t.Fatalf("local batch report was dropped: %#v", headless.runtime)
+	}
+
+	// A recovered/replayed copy of an already-known terminal event is
+	// bookkeeping, not a second live transition.
+	bridge.handleEvent(runtimeevents.Event{
+		Type:      "subagent.batch.failed",
+		SessionID: "lead-session",
+		Payload: map[string]interface{}{
+			"batch_id":          "batch-local",
+			"parent_session_id": "lead-session",
+			"replayed":          true,
+		},
+	})
+	if len(headless.runtime) != 4 {
+		t.Fatalf("replayed terminal event was rendered as live: %#v", headless.runtime)
+	}
 }
 
 // TestChatRuntimeEventBridgeTerminalEventsStayScopedToPrimarySession 锁定残留串流

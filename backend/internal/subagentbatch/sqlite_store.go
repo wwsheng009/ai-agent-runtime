@@ -21,19 +21,19 @@ import (
 
 // sqliteBatchStore persists the subagent batch control plane in SQLite.
 type sqliteBatchStore struct {
-	cfg      StoreConfig
-	path     string
-	dsn      string
-	openOnce sync.Once
-	openMu   sync.RWMutex
-	openErr  error
-	closed   bool
-	db       *sql.DB
-	ownsDB   bool
+	cfg               StoreConfig
+	path              string
+	dsn               string
+	openOnce          sync.Once
+	openMu            sync.RWMutex
+	openErr           error
+	closed            bool
+	db                *sql.DB
+	ownsDB            bool
+	childReportOutbox bool
 }
 
 var _ BatchStore = (*sqliteBatchStore)(nil)
-var _ TurnResultsConsumptionCASStore = (*sqliteBatchStore)(nil)
 var _ TaskCancellationStore = (*sqliteBatchStore)(nil)
 
 var batchMigrations = []migrate.Migration{
@@ -447,6 +447,49 @@ CREATE INDEX idx_turn_suspensions_sweep_work
 	ON turn_suspensions(status, sweep_seq, session_id, turn_id);
 `,
 	},
+	{
+		Version: 19,
+		Name:    "turn_wake_admission",
+		UpSQL: `
+ALTER TABLE turn_suspensions ADD COLUMN wake_limit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE turn_suspensions ADD COLUMN wake_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE turn_suspensions ADD COLUMN wake_reason TEXT NOT NULL DEFAULT '';
+`,
+	},
+	{
+		Version: 20,
+		Name:    "subagent_child_report_outbox",
+		UpSQL: `
+CREATE TABLE IF NOT EXISTS subagent_child_report_outbox (
+	report_id       TEXT PRIMARY KEY,
+	batch_id        TEXT NOT NULL,
+	task_id         TEXT NOT NULL,
+	task_version    INTEGER NOT NULL,
+	payload_json    TEXT NOT NULL,
+	published_at    TEXT NULL,
+	attempts        INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at TEXT NULL,
+	last_error      TEXT NOT NULL DEFAULT '',
+	created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_child_report_outbox_due
+	ON subagent_child_report_outbox(published_at, next_attempt_at, created_at);
+			`,
+	},
+	{
+		// v21：父 turn 的 suspension、resume receipt、attention receipt
+		// 和 parked projection 已无生产 reader/writer。历史版本仍按原样
+		// 迁移以保持版本连续性，最终在这里物理删除。
+		Version: 21,
+		Name:    "drop_legacy_turn_coordination_tables",
+		UpSQL: `
+DROP TABLE IF EXISTS turn_attention_receipts;
+DROP TABLE IF EXISTS turn_resume_legacy_repair_receipts;
+DROP TABLE IF EXISTS turn_resume_delivery_receipts;
+DROP TABLE IF EXISTS parked_turn_states;
+DROP TABLE IF EXISTS turn_suspensions;
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.
@@ -460,9 +503,10 @@ func NewSQLiteBatchStore(cfg *StoreConfig) (BatchStore, error) {
 		return nil, err
 	}
 	store := &sqliteBatchStore{
-		cfg:  cfgCopy,
-		path: path,
-		dsn:  dsn,
+		cfg:               cfgCopy,
+		path:              path,
+		dsn:               dsn,
+		childReportOutbox: true,
 	}
 	if path == "" || batchMemoryDSN(dsn) {
 		if err := store.ensure(); err != nil {
@@ -475,6 +519,17 @@ func NewSQLiteBatchStore(cfg *StoreConfig) (BatchStore, error) {
 // Path returns the on-disk path when configured.
 func (s *sqliteBatchStore) Path() string {
 	return strings.TrimSpace(s.path)
+}
+
+// IsDurable reports whether this store survives a process restart.
+func (s *sqliteBatchStore) IsDurable() bool {
+	if s == nil {
+		return false
+	}
+	if path := strings.TrimSpace(s.path); path != "" && path != ":memory:" {
+		return true
+	}
+	return strings.TrimSpace(s.dsn) != "" && !batchMemoryDSN(s.dsn)
 }
 
 func (s *sqliteBatchStore) Close() error {
@@ -860,16 +915,6 @@ func (s *sqliteBatchStore) PruneTerminalBatches(ctx context.Context, olderThan t
 		SELECT batch_id FROM subagent_batches
 		WHERE finished_at IS NOT NULL AND finished_at < ?
 		  AND status IN (`+strings.Join(placeholders, ",")+`)
-		  AND NOT EXISTS (
-			SELECT 1 FROM turn_suspensions ts
-			WHERE (
-				json_valid(ts.obligation_ids_json)
-				AND EXISTS (
-					SELECT 1 FROM json_each(ts.obligation_ids_json) obligation
-					WHERE obligation.value = subagent_batches.batch_id
-				)
-			)
-		  )
 		ORDER BY finished_at ASC
 		LIMIT ?`, args...)
 	if err != nil {
@@ -931,21 +976,13 @@ func (s *sqliteBatchStore) UpdateBatch(ctx context.Context, batchID string, expe
 	if err != nil {
 		return nil, err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return nil, fmt.Errorf("subagentbatch: begin update batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	current, err := scanBatchRow(tx.QueryRowContext(ctx,
-		`SELECT batch_id, root_scope_id, parent_session_id, parent_turn_id,
-		        parent_episode_id, parent_tool_call_id, trace_id, execution_mode, status,
-		        idempotency_key, task_count, queued_count, running_count,
-		        completed_count, failed_count, canceled_count, timed_out_count,
-		        created_at, started_at, updated_at, finished_at, batch_deadline,
-		        cancel_requested_at, cancel_reason, owner_id, fencing_token,
-		        heartbeat_at, result_summary, error_class, error_detail, version
-		 FROM subagent_batches WHERE batch_id = ?`, batchID))
+	current, err := getBatchTx(ctx, tx, batchID)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("subagentbatch: batch %q not found", batchID)
@@ -960,10 +997,19 @@ func (s *sqliteBatchStore) UpdateBatch(ctx context.Context, batchID string, expe
 			Actual:   current.Version,
 		}
 	}
-	from := current.Status
-	update(current)
-	if err := ValidateBatchTransition(from, current.Status); err != nil {
+	before := *current
+	if err := applyBatchUpdate(ctx, current, expectedVersion, update); err != nil {
 		return nil, err
+	}
+	if err := ValidateBatchTransition(before.Status, current.Status); err != nil {
+		return nil, err
+	}
+	if recovery, ok := ctx.Value(recoverySnapshotKey{}).(*RecoverySnapshot); ok {
+		frozen := *recovery
+		frozen.outbox = s.childReportOutbox
+		if err := frozen.apply(ctx, tx, &before, current); err != nil {
+			return nil, err
+		}
 	}
 	current.UpdatedAt = Now()
 	if current.Version == 0 {
@@ -1051,7 +1097,7 @@ func (s *sqliteBatchStore) UpdateTask(ctx context.Context, batchID, taskID strin
 	if err != nil {
 		return nil, err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return nil, fmt.Errorf("subagentbatch: begin update task: %w", err)
 	}
@@ -1062,6 +1108,9 @@ func (s *sqliteBatchStore) UpdateTask(ctx context.Context, batchID, taskID strin
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("subagentbatch: batch %q not found", batchID)
 		}
+		return nil, err
+	}
+	if err := validateTaskExecution(ctx, batch); err != nil {
 		return nil, err
 	}
 	record, err := s.getTaskTx(ctx, tx, batchID, taskID)
@@ -1090,6 +1139,9 @@ func (s *sqliteBatchStore) UpdateTask(ctx context.Context, batchID, taskID strin
 	}
 	record.Version++
 	if err := overwriteTaskRow(ctx, tx, batchID, taskID, expectedVersion, record); err != nil {
+		return nil, err
+	}
+	if err := enqueueChildReportTx(ctx, tx, batch, record, s.childReportOutbox); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1220,7 +1272,7 @@ func (s *sqliteBatchStore) UpdateTasks(ctx context.Context, batchID string, upda
 	if err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return fmt.Errorf("subagentbatch: begin update tasks: %w", err)
 	}
@@ -1230,6 +1282,9 @@ func (s *sqliteBatchStore) UpdateTasks(ctx context.Context, batchID string, upda
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("subagentbatch: batch %q not found", batchID)
 		}
+		return err
+	}
+	if err := validateTaskExecution(ctx, batch); err != nil {
 		return err
 	}
 	for taskID, update := range updates {
@@ -1253,6 +1308,9 @@ func (s *sqliteBatchStore) UpdateTasks(ctx context.Context, batchID string, upda
 		if err := overwriteTaskRow(ctx, tx, batchID, taskID, record.Version-1, record); err != nil {
 			return err
 		}
+		if err := enqueueChildReportTx(ctx, tx, batch, record, s.childReportOutbox); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("subagentbatch: commit update tasks: %w", err)
@@ -1265,7 +1323,7 @@ func (s *sqliteBatchStore) RecordTaskResult(ctx context.Context, batchID, taskID
 	if err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return fmt.Errorf("subagentbatch: begin record result: %w", err)
 	}
@@ -1283,13 +1341,11 @@ func (s *sqliteBatchStore) RecordTaskResult(ctx context.Context, batchID, taskID
 		}
 		return err
 	}
+	if err := validateTaskExecution(ctx, batch); err != nil {
+		return err
+	}
 	if batch.Status.Terminal() && batch.Status != BatchCanceled {
-		return &VersionConflictError{
-			Kind:     "batch",
-			ID:       batchID,
-			Expected: -1,
-			Actual:   batch.Version,
-		}
+		return terminalBatchWriteConflict(batch)
 	}
 
 	record, err := s.getTaskTx(ctx, tx, batchID, taskID)
@@ -1362,6 +1418,9 @@ func (s *sqliteBatchStore) RecordTaskResult(ctx context.Context, batchID, taskID
 	}
 	record.Version++
 	if err := overwriteTaskRow(ctx, tx, batchID, taskID, expectedVersion, record); err != nil {
+		return err
+	}
+	if err := enqueueChildReportTx(ctx, tx, batch, record, s.childReportOutbox); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1674,6 +1733,12 @@ func (s *sqliteBatchStore) ListTasks(ctx context.Context, batchID string) ([]Sub
 	if err != nil {
 		return nil, err
 	}
+	return listTasksTx(ctx, db, batchID)
+}
+
+func listTasksTx(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, batchID string) ([]SubagentTaskRecord, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT task_id, batch_id, parent_task_id, dependency_ids, child_session_id,
 		       role, task_type, task_subject, difficulty, read_only, status, order_index, attempt,

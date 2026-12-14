@@ -35,7 +35,6 @@ import (
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimeobserve"
 	"github.com/wwsheng009/ai-agent-runtime/internal/shellrisk"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
@@ -47,12 +46,7 @@ import (
 type chatRuntimeEventBridge struct {
 	session *ChatSession
 	// sceneTrimPolicy 是 T6 scene 层窗口化策略（默认 nil = 不裁剪，行为与引入前一致）。
-	sceneTrimPolicy *bridgeSceneTrimPolicy
-	// parkedEscapeMu / parkedEscapeStop hold the §6.12 parked-window ESC
-	// consumer: armed on turn.suspended, released on turn.resumed or interrupt
-	// cleanup, so ESC can abandon a parked turn that has no run to interrupt.
-	parkedEscapeMu   sync.Mutex
-	parkedEscapeStop func()
+	sceneTrimPolicy  *bridgeSceneTrimPolicy
 	primarySessionMu sync.RWMutex
 	primarySessionID string
 	startOnce        sync.Once
@@ -1671,43 +1665,6 @@ func (b *chatRuntimeEventBridge) retireTurnLocked(turnID string) {
 	delete(b.retiredTurnIDs, oldest)
 }
 
-// expectResumedTurnAfterWake 撤销 turn.resumed 指名挂起轮的退役标记；armRevival
-// 为真时再把该轮记为「即将复活」（由 maybeAdoptResumedPrimaryTurn 在其首条事件
-// 到达时复活 run 上下文）。
-//
-// 背景（2026-09-30 审计）：托管挂起（§6.12）的 run 收尾时 EndRun 会
-// retireTurnLocked(activeTurnID)；wake 恢复是「同一 turn 的新 episode」（复用挂起
-// turn_id，见 internal/chat TestSubmitPromptOnSuspendedTurnResumesSameTurnID），
-// 而 shouldSuppressMismatchedPrimaryTurnEvent 的 retiredTurnIDs 分支先于
-// activeTurnID 比对，会把整段恢复输出全部丢弃——模型在跑、终端毫无反应。
-// 提问回答路径靠 expectResumedTurnAfterAnswer 复活；本函数是托管恢复的等价入口，
-// 只由 turn.resumed 边沿驱动（投递成功后才会发布），因此不会为失败的 wake 复活旧轮。
-// trigger=settled 的闭合边沿不武装复活（账本已全终态、不会再有 run）。
-func (b *chatRuntimeEventBridge) expectResumedTurnAfterWake(turnID string, armRevival bool) {
-	if b == nil {
-		return
-	}
-	turnID = strings.TrimSpace(turnID)
-	if turnID == "" {
-		return
-	}
-	b.renderMu.Lock()
-	defer b.renderMu.Unlock()
-	if armRevival {
-		b.resumeTurnID = turnID
-	}
-	if _, retired := b.retiredTurnIDs[turnID]; !retired {
-		return
-	}
-	delete(b.retiredTurnIDs, turnID)
-	for i, id := range b.retiredTurnOrder {
-		if id == turnID {
-			b.retiredTurnOrder = append(b.retiredTurnOrder[:i:i], b.retiredTurnOrder[i+1:]...)
-			break
-		}
-	}
-}
-
 func (b *chatRuntimeEventBridge) endRunDrainTimeout() time.Duration {
 	if b != nil && b.session != nil && b.session.IsInterrupted() {
 		return chatRuntimeInterruptedEndRunDrainTimeout
@@ -1764,62 +1721,12 @@ func (b *chatRuntimeEventBridge) RunError() error {
 	return b.runErr
 }
 
-// acquireParkedEscapeWatcher arms the parked-window ESC consumer exactly once
-// per parked spell (the consumer itself is reference-counted across run-scoped
-// and parked-window drivers).
-func (b *chatRuntimeEventBridge) acquireParkedEscapeWatcher() {
-	if b == nil || b.session == nil {
-		return
-	}
-	b.parkedEscapeMu.Lock()
-	defer b.parkedEscapeMu.Unlock()
-	if b.parkedEscapeStop != nil {
-		return
-	}
-	b.parkedEscapeStop = startChatEscapeInterruptWatcher(b.session)
-}
-
-// releaseParkedEscapeWatcher disarms the parked-window ESC consumer. It is
-// idempotent: settle/resume, interrupt cleanup and session teardown may all
-// report the same end edge.
-func (b *chatRuntimeEventBridge) releaseParkedEscapeWatcher() {
-	if b == nil {
-		return
-	}
-	b.parkedEscapeMu.Lock()
-	stop := b.parkedEscapeStop
-	b.parkedEscapeStop = nil
-	b.parkedEscapeMu.Unlock()
-	if stop != nil {
-		stop()
-	}
-}
-
 func (b *chatRuntimeEventBridge) Handle(event runtimeevents.Event) {
 	if b == nil {
 		return
 	}
-	switch event.Type {
-	case runtimeevents.EventTurnSuspended:
-		// 挂起态没有 run：run 级 watcher 已随 run 结束释放，这里补上 parked
-		// 窗口的 ESC 消费者，保证"最高优先级中断"在整个等待期成立。
-		b.acquireParkedEscapeWatcher()
-	case runtimeevents.EventTurnResumed:
-		b.releaseParkedEscapeWatcher()
-	}
 	if event.Type == runtimechat.EventToolFinished {
 		b.rememberTodoSnapshotFromEvent(event)
-	}
-	// §6.8 托管恢复（supervision wake / settled 闭合）：恢复 episode 复用挂起 turn
-	// 的 turn_id，而该 turn 的 run 收尾时已被 EndRun 退役——不先撤销退役标记，
-	// retiredTurnIDs 分支会把整段恢复输出（LLM 续写、工具行、assistant_message）
-	// 全部丢弃：模型在跑，终端毫无反应（2026-09-30 审计；与提问回答的复活同源）。
-	// trigger=settled 是"账本全终态、没有新 run"的闭合边沿，只解退役、不武装复活
-	// （否则会开出一个永远等不到 session_end 的幻影 run）。
-	if event.Type == runtimeevents.EventTurnResumed {
-		settled := payloadBoolValue(event.Payload, "settled") ||
-			strings.EqualFold(payloadStringValue(event.Payload["trigger"]), runtimeevents.TurnResumedTriggerSettled)
-		b.expectResumedTurnAfterWake(payloadStringValue(event.Payload["turn_id"]), !settled)
 	}
 	b.maybeAdoptPrimaryRunTurn(event)
 	// 已被 EndRun 终结、随后又被提问回答继续的挂起轮：它的事件带的是已
@@ -3245,9 +3152,6 @@ func (b *chatRuntimeEventBridge) Shutdown() {
 		if unsubscribe != nil {
 			unsubscribe()
 		}
-		// 释放 §6.12 parked-window ESC watcher：它绑定本 bridge 的会话，
-		// bridge 废弃后不再有权消费按键。
-		b.releaseParkedEscapeWatcher()
 	})
 }
 
@@ -5795,7 +5699,7 @@ func (b *chatRuntimeEventBridge) publishRenderFenceDrops(turnID string) {
 		return
 	}
 	host := b.session.LocalRuntimeHost
-	if host == nil || host.EventBus == nil {
+	if host == nil {
 		return
 	}
 	b.lateDropMu.Lock()
@@ -5814,20 +5718,19 @@ func (b *chatRuntimeEventBridge) publishRenderFenceDrops(turnID string) {
 	b.lateDropMu.Unlock()
 
 	sessionID := currentRuntimeSessionID(b.session)
-	if sessionID == "" {
-		return
+	if sessionID != "" && host.EventBus != nil {
+		host.EventBus.Publish(runtimeevents.Event{
+			Type:      runtimeevents.EventRenderFenceDropped,
+			SessionID: sessionID,
+			Payload: map[string]interface{}{
+				"idle":            int(idle),
+				"closed":          int(closed),
+				"active_mismatch": int(activeMismatch),
+				"last_reason":     reason,
+				"turn_id":         strings.TrimSpace(turnID),
+			},
+		})
 	}
-	host.EventBus.Publish(runtimeevents.Event{
-		Type:      runtimeevents.EventRenderFenceDropped,
-		SessionID: sessionID,
-		Payload: map[string]interface{}{
-			"idle":            int(idle),
-			"closed":          int(closed),
-			"active_mismatch": int(activeMismatch),
-			"last_reason":     reason,
-			"turn_id":         strings.TrimSpace(turnID),
-		},
-	})
 }
 
 // chatLateDebugWriteInterval 限频 P1-10：迟到/被拒事件 debug 落盘每秒至多一条。
@@ -6989,10 +6892,10 @@ func (b *chatRuntimeEventBridge) observePrimaryRunTurn(event runtimeevents.Event
 //
 // 与 BeginRun 的区别：这是「事件流自身驱动」的收养路径，用于 sidecar / wake /
 // auto-continuation 提交的轮（没有 CLI BeginRun），run 由该轮的 session_end 关闭。
-func (b *chatRuntimeEventBridge) adoptPrimaryRunTurnLocked(turnID string) {
+func (b *chatRuntimeEventBridge) adoptPrimaryRunTurnLocked(turnID string, kind chatRunKind) uint64 {
 	turnID = strings.TrimSpace(turnID)
 	if turnID == "" {
-		return
+		return 0
 	}
 	b.unretireTurnLocked(turnID)
 	b.adoptedTurnID = ""
@@ -7003,13 +6906,27 @@ func (b *chatRuntimeEventBridge) adoptPrimaryRunTurnLocked(turnID string) {
 	b.runEpoch++
 	// Event-adopted runs do not own the explicit wake submitter's completion
 	// token. Never inherit a prior internal run's finalization evidence.
-	b.runKind = chatRunKindForeground
+	b.runKind = kind
 	b.internalRunFinalizedTurnID = ""
 	b.internalRunStatusSeq = 0
 	b.setRunState(chatRunStateRunning)
 	b.activeTurnID = turnID
 	b.adoptedTurnID = turnID
 	b.adoptedRunEpoch = b.runEpoch
+	return b.runEpoch
+}
+
+func (b *chatRuntimeEventBridge) initializeAdoptedRunInteraction(kind chatRunKind, epoch uint64) {
+	if b == nil || kind != chatRunKindInternal || b.session == nil || b.session.Interaction == nil {
+		return
+	}
+	seq := b.session.Interaction.ResetRunStateKind(kind)
+	b.renderMu.Lock()
+	if b.runEpoch == epoch && b.runKind == kind && b.runActive {
+		b.internalRunStatusSeq = seq
+	}
+	b.renderMu.Unlock()
+	b.session.Interaction.SetAgentStage(chatAgentStagePlanning)
 }
 
 // unretireTurnLocked 撤销一个轮的退役标记。wake/resume 恢复 episode 复用挂起轮的
@@ -7052,15 +6969,22 @@ func (b *chatRuntimeEventBridge) maybeAdoptPrimaryRunTurn(event runtimeevents.Ev
 	if turnID == "" {
 		return
 	}
+	mailboxResume := payloadBoolValue(event.Payload, "mailbox_resume")
 	b.renderMu.Lock()
-	defer b.renderMu.Unlock()
 	if b.runActive {
+		b.renderMu.Unlock()
 		return
 	}
 	// run 不在跑 ⇒ 任何遗留的收养记录/退役标记都属于上一个 episode（EndRun 只退役
 	// turn、不清 adoptedTurnID；wake/resume 又复用同一 turn_id）：统一按新 episode
 	// 重开 run，否则该会话将永久静默（2026-09-30 现场同一条规则）。
-	b.adoptPrimaryRunTurnLocked(turnID)
+	kind := chatRunKindForeground
+	if mailboxResume {
+		kind = chatRunKindInternal
+	}
+	epoch := b.adoptPrimaryRunTurnLocked(turnID, kind)
+	b.renderMu.Unlock()
+	b.initializeAdoptedRunInteraction(kind, epoch)
 }
 
 // expectResumedTurnAfterAnswer 标记「提问回答即将继续的那个轮」。
@@ -7125,7 +7049,7 @@ func (b *chatRuntimeEventBridge) maybeAdoptResumedPrimaryTurn(event runtimeevent
 			break
 		}
 	}
-	b.adoptPrimaryRunTurnLocked(turnID)
+	b.adoptPrimaryRunTurnLocked(turnID, chatRunKindForeground)
 	b.resumeTurnID = ""
 }
 
@@ -7196,6 +7120,11 @@ func (b *chatRuntimeEventBridge) endAdoptedRun(event runtimeevents.Event) {
 		b.renderMu.Unlock()
 		return
 	}
+	runKind := b.runKind
+	statusSeq := b.internalRunStatusSeq
+	finalizedTurnID := b.internalRunFinalizedTurnID
+	startedAt := b.internalRunStartedAt
+	elapsed := b.internalRunElapsed
 	closed := false
 	if b.runEpoch == b.adoptedRunEpoch && b.activeTurnID == turnID {
 		b.activeTurnID = ""
@@ -7218,6 +7147,18 @@ func (b *chatRuntimeEventBridge) endAdoptedRun(event runtimeevents.Event) {
 	// （updateComposerAgentStageForAmbientPrimaryRunEvent）同款收口。
 	// 必须在 renderMu 之外调用 coordinator：SetAgentStage 取 c.mu，而
 	// coordinator 侧存在持 c.mu 回调桥的路径，持 renderMu 调回会倒挂锁序。
+	if runKind == chatRunKindInternal {
+		if finalizedTurnID == turnID && elapsed <= 0 && !startedAt.IsZero() {
+			elapsed = time.Since(startedAt)
+		}
+		finalized := payloadBoolValue(event.Payload, "success") &&
+			strings.EqualFold(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"])), "finalized") &&
+			finalizedTurnID == turnID
+		if b.RunError() == nil && !b.session.IsInterrupted() {
+			b.session.Interaction.FinishInternalRun(statusSeq, elapsed, chatAgentStageIdle, finalized)
+		}
+		return
+	}
 	b.session.Interaction.ClearRuntimeToolAgentStages()
 	if interactiveSessionActorReady(b.session) {
 		b.session.Interaction.SetAgentStage(chatAgentStageIdle)
@@ -7249,14 +7190,6 @@ func (b *chatRuntimeEventBridge) shouldSuppressMismatchedPrimaryTurnEvent(event 
 	// isChatRenderDataPlaneSuppressedEvent 中声明为「只进事件日志」，因此不会
 	// 污染 Scene/消息流。
 	if isLSPObservationBusEvent(event.Type) {
-		return false
-	}
-	// turn.resumed is the control-plane edge that opens/closes a parked turn's
-	// resumed episode. It must reach the renderer even when it arrives before
-	// the resumed run's session_start (the wake-start edge is persisted by the
-	// host at delivery time), otherwise the JSONL journal and replay miss the
-	// only event that distinguishes "resume started" from "settled closure".
-	if event.Type == runtimeevents.EventTurnResumed {
 		return false
 	}
 	// Blocking interactive events (approval, question) must reach the user
@@ -9647,6 +9580,11 @@ func (b *chatRuntimeEventBridge) isForeignSessionContentEvent(event runtimeevent
 	if b == nil {
 		return false
 	}
+	if isCriticalSubagentLifecycleEvent(event.Type) && payloadBoolValue(event.Payload, "replayed") {
+		// Recovery replay is bookkeeping, not a new terminal transition. It may
+		// be current-tree or foreign-tree; neither should be re-rendered.
+		return true
+	}
 	sessionID := strings.TrimSpace(event.SessionID)
 	// 桥尚未绑定主会话身份时（纯 Scene/编码器单测、启动早期）没有可比对的
 	// 归属，保持旧行为放行，避免把无法判定的事件当成外部会话内容丢弃。
@@ -9654,8 +9592,19 @@ func (b *chatRuntimeEventBridge) isForeignSessionContentEvent(event runtimeevent
 		return false
 	}
 	if isTeamLifecycleRuntimeEvent(event.Type) ||
-		event.Type == runtimechat.EventMailboxReceived ||
-		isCriticalSubagentLifecycleEvent(event.Type) {
+		event.Type == runtimechat.EventMailboxReceived {
+		return false
+	}
+	if isCriticalSubagentLifecycleEvent(event.Type) {
+		// Batch/completion control-plane events may legitimately originate from
+		// a child session, but they must still belong to this parent tree. A
+		// global replay (or a buggy emitter) from another session carries that
+		// other parent_session_id; keep it out of this session's timeline and
+		// runtime-events journal.
+		parentSessionID := strings.TrimSpace(payloadStringValue(event.Payload["parent_session_id"]))
+		if parentSessionID != "" && !b.matchesPrimarySessionID(parentSessionID) {
+			return true
+		}
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(event.Type)) {
@@ -10148,67 +10097,6 @@ func renderChatRuntimeTimelineEvent(event runtimeevents.Event) chatRuntimeTimeli
 			Tag:    "[subagent]",
 			Title:  fmt.Sprintf("denied %s", payloadStringValue(event.Payload["reason"])),
 		}, "")
-	case runtimeevents.EventSubagentSuspensionUnavailable:
-		// I9 降级告警（方案 §6.13）：探测不到 durable store 时禁止挂起、回退
-		// legacy 同步路径。回退是安全动作，但必须让用户在时间线上看见——否则
-		// "本次没有挂起"与"挂起能力坏了"在对话流里无法区分。
-		title := "suspension unavailable"
-		if reason := strings.TrimSpace(payloadStringValue(event.Payload["reason"])); reason != "" {
-			title += ": " + reason
-		}
-		return typedChatRuntimeTimelineEvent(cell.TimelineEvent{
-			Kind:   cell.TimelineTeam,
-			Status: cell.StatusInfo,
-			Tag:    "[subagents]",
-			Title:  title,
-		}, "")
-	case runtimeevents.EventTurnSuspended:
-		// §6.8 / G3：托管挂起必须在时间线上可见。挂起期仍会收到
-		// `agent.turn.finished`（那是"本次 run 结束"），没有这一行，用户无法在
-		// 对话流里把"等待子任务"与"卡死"区分开（设计 §6.8）。
-		title := "托管挂起：等待"
-		if count, ok := payloadIntValue(event.Payload["obligation_count"]); ok {
-			title += fmt.Sprintf(" %d 个义务", count)
-		} else {
-			title += " 义务终态"
-		}
-		if batchID := strings.TrimSpace(payloadStringValue(event.Payload["batch_id"])); batchID != "" {
-			title += "（batch " + batchID + "）"
-		}
-		// dedup 身份必须含 turn_id：轻量 subagent_spawn 子代理的宿主侧挂起没有
-		// batch_id，若回落到 event.Type，同一会话的第二次挂起会被当成重复丢掉。
-		return typedChatRuntimeTimelineEvent(cell.TimelineEvent{
-			Kind:   cell.TimelineTeam,
-			Status: cell.StatusInfo,
-			Tag:    "[subagents]",
-			Title:  title,
-		}, firstNonEmptyChatValue(
-			payloadStringValue(event.Payload["batch_id"]),
-			payloadStringValue(event.Payload["turn_id"]),
-			event.Type,
-		))
-	case runtimeevents.EventTurnResumed:
-		// 恢复 = 宿主把 wake 真正投递成一次 resume episode（同一 turn_id）。
-		// terminal=true 时账本已全终态：本回合应直接产出终局报告（§16.4）。
-		trigger := strings.TrimSpace(payloadStringValue(event.Payload["trigger"]))
-		if trigger == "" {
-			trigger = supervision.ResumeTriggerOther
-		}
-		title := "托管恢复：触发 " + trigger
-		if count, ok := payloadIntValue(event.Payload["pending_count"]); ok {
-			title += fmt.Sprintf("，pending=%d", count)
-		}
-		status := cell.StatusInfo
-		if payloadBoolValue(event.Payload, "terminal") {
-			title += "（全部终态，可产出终局报告）"
-			status = cell.StatusSuccess
-		}
-		return typedChatRuntimeTimelineEvent(cell.TimelineEvent{
-			Kind:   cell.TimelineTeam,
-			Status: status,
-			Tag:    "[subagents]",
-			Title:  title,
-		}, firstNonEmptyChatValue(payloadStringValue(event.Payload["turn_id"]), event.Type))
 	case agentcontrol.EventAgentReclaimed:
 		// P2-8 方案 4 的人读面：配额驱逐在时间线上留一行中文说明，操作者不必自己
 		// 翻译 `session_terminal` 之类的契约值；机器可读计数仍在 payload 的

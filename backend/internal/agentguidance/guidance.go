@@ -18,27 +18,11 @@ import (
 )
 
 const (
-	// WaitBudgetRule is the wait discipline shared by the parent guidance and
-	// the subagent_wait tool description. It states both the bounded-window rule
-	// and the runtime's wait budget (§16.2/§16.3): after
-	// agents.maxConsecutiveWaitWithoutProgress consecutive waits without
-	// obligation progress the host stops granting active windows and returns
-	// next_action=suspend.
-	WaitBudgetRule = "When you must wait, wait for all children you still need in one call and use a bounded window; if the wait times out, follow next_action, use any ready outputs, and only wait again after the remaining independent work is done. The host counts consecutive waits without obligation progress (no terminal_delta): once agents.maxConsecutiveWaitWithoutProgress is spent it refuses to open another window and returns next_action=suspend — then do independent work, inspect the children once, or end your turn instead of re-waiting."
-
 	// WaitEscalationRule states that timing-only changes are not progress. The
 	// polling guard ignores timing-only arguments when it counts repeated
 	// polls, so a parent that keeps raising timeout_ms without doing anything
 	// else still trips the backoff advisory and the cumulative wait budget.
 	WaitEscalationRule = "Raising the wait timeout between repeated waits is not progress: timing-only changes do not count as new work, so raise the timeout once and use the wait to finish independent work instead of waiting again."
-
-	// WaitLedgerBoundaryRule writes the §C3-4 semantic boundary into every wait
-	// tool description (plan line 378 / change #13): a timed-out wait is a
-	// successful observation, a pending obligation ledger forbids finalizing
-	// (I1), subagent_wait never parks a turn by itself, and a drained ledger
-	// releases waiting without ending parent work. team_wait shares the contract
-	// subject kind, so the two wait paths cannot drift in what the model is told.
-	WaitLedgerBoundaryRule = "Semantics: timed_out is a successful observation, not the end of the turn and not a child failure, so never cancel a child because a wait timed out. When the result reports pending_count>0 you must not finalize the turn: I1 intercepts a premature finalize and converts it into a turn suspension. subagent_wait never parks a turn by itself. When the obligation ledger is empty or fully terminal the call returns immediately with next_action=continue_parent_work: consume available results and continue the parent's task, including review, integration, verification or further delegation. Child completion never requires the parent to finalize or stop using tools; finalize only when the parent's own task is complete. team_wait follows the same contract for the awaited team: its obligations[] rows are that team's tasks with subject_kind=team_task, and a team that is not terminal is never reported as settled."
 
 	// WaitResultEchoNote documents the fields that make a bounded wait
 	// auditable, so a shortened observation is never silent.
@@ -73,5 +57,5 @@ func EventsWaitArgText(minMs, maxMs int) string {
 // WaitDisciplineText joins the shared wait rules into the single block appended
 // to the subagent_wait tool description (all host variants).
 func WaitDisciplineText() string {
-	return strings.Join([]string{WaitBudgetRule, WaitEscalationRule, WaitLedgerBoundaryRule}, " ")
+	return strings.Join([]string{WaitEscalationRule}, " ")
 }

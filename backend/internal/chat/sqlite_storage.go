@@ -968,7 +968,7 @@ func (s *SQLiteSessionStorage) save(ctx context.Context, session *Session, recei
 		}
 	}
 	if receipt != nil {
-		committedReceipt, err := s.insertTurnCaptureReceiptTx(ctx, tx, *receipt)
+		committedReceipt, err := s.insertTurnCaptureReceiptTx(ctx, tx, session.ID, *receipt)
 		if err != nil {
 			return TurnCaptureReceipt{}, err
 		}
@@ -1039,7 +1039,7 @@ func (s *SQLiteSessionStorage) update(ctx context.Context, session *Session, rec
 		return TurnCaptureReceipt{}, err
 	}
 	if receipt != nil {
-		committedReceipt, err := s.insertTurnCaptureReceiptTx(ctx, tx, *receipt)
+		committedReceipt, err := s.insertTurnCaptureReceiptTx(ctx, tx, session.ID, *receipt)
 		if err != nil {
 			return TurnCaptureReceipt{}, err
 		}
@@ -1520,7 +1520,7 @@ func (s *SQLiteSessionStorage) canonicalAppendStartTx(ctx context.Context, tx *s
 	}
 	// One extra row keeps a truncated read detectable: a tail that is exhausted
 	// without an anchor is not trustworthy enough to override the legacy path.
-	tail, err := s.loadCanonicalTailMessagesTx(ctx, tx, session.ID, len(history)+1)
+	tail, err := s.loadCanonicalTailMessages(ctx, tx, session.ID, len(history)+1)
 	if err != nil {
 		return 0, err
 	}
@@ -1905,14 +1905,16 @@ func toolCallSignature(message types.Message) string {
 	return builder.String()
 }
 
-// loadCanonicalTailMessagesTx reads the newest limit canonical messages and
+// loadCanonicalTailMessages reads the newest limit canonical messages and
 // returns them in transcript order. The bounded read keeps identity alignment
 // proportional to the caller's history window instead of the whole transcript.
-func (s *SQLiteSessionStorage) loadCanonicalTailMessagesTx(ctx context.Context, tx *sql.Tx, sessionID string, limit int) ([]types.Message, error) {
+func (s *SQLiteSessionStorage) loadCanonicalTailMessages(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, sessionID string, limit int) ([]types.Message, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		SELECT payload_json, artifact_path, byte_count, sha256
 		FROM session_messages
 		WHERE session_id = ?
@@ -2557,7 +2559,7 @@ func (s *SQLiteSessionStorage) rebuildProjectionFromStoredBaseTx(
 	// One extra row makes a truncated tail detectable (same convention as
 	// canonicalAppendStartTx): a tail exhausted without an anchor is not
 	// trustworthy enough to decide what is missing.
-	tail, err := s.loadCanonicalTailMessagesTx(ctx, tx, session.ID, len(session.History)+1)
+	tail, err := s.loadCanonicalTailMessages(ctx, tx, session.ID, len(session.History)+1)
 	if err != nil || len(tail) == 0 {
 		// Read failure or empty transcript: keep the stored projection intact.
 		s.canonicalBoundedFallbacks.Add(1)

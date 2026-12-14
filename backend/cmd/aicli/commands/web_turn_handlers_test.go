@@ -139,6 +139,51 @@ func TestChatWebTurnRecorderFailureStatus(t *testing.T) {
 	}
 }
 
+func TestChatWebTurnRecorderMailboxWaitingIsNotCompleted(t *testing.T) {
+	session, bus := newTurnRecorderTestSession(t)
+	ensureChatWebTurnRecorder(session)
+
+	bus.Publish(runtimeevents.Event{
+		Type: runtimechat.EventSessionStart, SessionID: "session_t",
+		Payload: map[string]interface{}{"turn_id": "turn_mailbox"},
+	})
+	bus.Publish(runtimeevents.Event{
+		Type: runtimechat.EventSessionEnd, SessionID: "session_t",
+		Payload: map[string]interface{}{
+			"turn_id": "turn_mailbox", "success": true,
+			"turn_phase": "waiting",
+		},
+	})
+
+	record := recorderForSession(session).lookup("turn_mailbox")
+	if record == nil || record.Status != "waiting" {
+		t.Fatalf("mailbox parked record = %+v, want waiting", record)
+	}
+	if record.FinishedAt != "" {
+		t.Fatalf("mailbox parked turn must not have finished_at: %+v", record)
+	}
+
+	// The passive mailbox continuation reuses the same logical turn identity.
+	// Its final session_end is the first event allowed to become completed.
+	bus.Publish(runtimeevents.Event{
+		Type: runtimechat.EventSessionStart, SessionID: "session_t",
+		Payload: map[string]interface{}{"turn_id": "turn_mailbox"},
+	})
+	if record = recorderForSession(session).lookup("turn_mailbox"); record == nil || record.Status != "running" {
+		t.Fatalf("mailbox continuation start = %+v, want running", record)
+	}
+	bus.Publish(runtimeevents.Event{
+		Type: runtimechat.EventSessionEnd, SessionID: "session_t",
+		Payload: map[string]interface{}{
+			"turn_id": "turn_mailbox", "success": true,
+			"turn_phase": "finalized",
+		},
+	})
+	if record = recorderForSession(session).lookup("turn_mailbox"); record == nil || record.Status != "completed" || record.FinishedAt == "" {
+		t.Fatalf("mailbox finalized record = %+v, want completed with finished_at", record)
+	}
+}
+
 func TestHandleChatWebAPITurnGuards(t *testing.T) {
 	// 无会话 → 503。
 	withWebTestSession(t, nil)

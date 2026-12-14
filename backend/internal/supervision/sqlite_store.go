@@ -571,6 +571,7 @@ WHERE notification_id = ? AND notified_seq < ?`,
 	affected, err := result.RowsAffected()
 	return affected > 0, err
 }
+
 // notificationSelectColumns is the single column projection for notification
 // reads. Keep GetNotification and ListNotifications on the same list so a new
 // durable field cannot be scanned by one path and missed by the other.
@@ -1024,49 +1025,6 @@ func scanAction(scanner actionScanner) (ActionRecord, error) {
 	a.StartedAt = parseNullableSupervisionTime(startedAt)
 	a.FinishedAt = parseNullableSupervisionTime(finishedAt)
 	return a, nil
-}
-
-// --- Wake pending ---
-
-// ReleaseWakePending returns an ordinary claim to the pending queue without
-// deleting the row (plan C2-5 / A6 deferral). It also releases an accepted row
-// for control-plane marker-repair retry while preserving delivery_state. The
-// claimed_by guard keeps a concurrent drainer's claim intact: only the owner
-// can un-claim, so a late release can never affect a successor claim. A
-// submitting row remains fenced and is never released here.
-// MarkWakeDeliverySubmitting durably closes the replay window before crossing
-// the host acceptance boundary. On restart, a submitting row is ambiguous and
-// must follow control-plane recovery rather than another prompt submission.
-// MarkWakeDeliveryRejected clears a submitting fence only when the host
-// explicitly confirmed that it accepted no prompt. Accepted/ambiguous rows
-// cannot be made eligible for normal prompt delivery again.
-// MarkWakeDeliveryAccepted records the host's durable prompt receipt. The
-// accepted state is monotonic: retries may add a marker-repair obligation, but
-// neither accepted nor submitting rows can return to normal prompt delivery.
-// ReleaseStaleSubmittingWakePending clears stale claims without clearing the
-// submitting fence. The rows become visible to recovery, but never eligible
-// for another prompt submission.
-// ReopenStaleSubmittingWakePending clears the no-replay fence only for rows
-// whose admission recovery proved that no prompt was accepted. The timestamp
-// predicate is a fencing guard: a worker that renewed the row after recovery
-// cannot be reopened by a stale recovery pass.
-// AcceptStaleSubmittingWakePending converts an ambiguous row to an accepted
-// marker-repair state only after admission recovery positively proves that its
-// model turn started. The wake remains durable until result-consumption and
-// delivery-ledger writes converge.
-func supervisionBoolToSQLiteInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
-// --- Wake budget claims ---
-
-// --- Wake delivery ledger (C2-4 #15 / B4) ---
-
-type wakeDeliveryExecutor interface {
-	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
 }
 
 // PruneNotifications removes one bounded batch of retention-expired lifecycle

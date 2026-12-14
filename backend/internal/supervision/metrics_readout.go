@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/outputdrain"
-	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // 2026-09-23 C0-E（§7.3 度量基线采集）读数模块。
@@ -23,10 +22,9 @@ import (
 //	指标 1  被 runtime 强制取消的 run 占比        ComputeRuntimeCancelMetrics
 //	指标 2  decision_window_expired 兜底占比      ComputeRuntimeCancelMetrics
 //	指标 3  成功完成 → 父 Agent 汇报的延迟 P95    ComputeReportLatencyMetrics
-//	指标 4  单托管 turn 的 resume 次数（1h 预算）  宿主侧预算账本（见 MetricsSnapshot.Notes）
 //	指标 5  误杀率（取消后 5 分钟内本可完成）       MisKillCandidate 候选清单 + 人工复核
 //
-// 指标 3/4/5 的数据来源边界写在各自的类型注释里：能被 durable 行复算的自动算，
+// 指标 3/5 的数据来源边界写在各自的类型注释里：能被 durable 行复算的自动算，
 // 算不了的（人工复核、内存态预算）显式标注为「需人工 / 需宿主读数」，不做假数字。
 
 // CancelSource 取值。这些字符串同时是 supervision_execution_runs.cancel_source
@@ -429,9 +427,6 @@ type MetricsSnapshotOptions struct {
 	// batch-task drain ledgers. Unwired sources degrade to a note, not a hard
 	// failure.
 	OutputDrainSources OutputDrainSources
-	// Suspensions optionally supplies the durable parked-turn rows for the
-	// resume-admission counters. When nil the counters stay zero.
-	Suspensions TurnSuspensionMetricsSource
 }
 
 // OutputDrainMetricsSource is implemented by background.Manager and the
@@ -458,9 +453,6 @@ type MetricsSnapshot struct {
 	Cancel RuntimeCancelMetrics `json:"cancel"`
 	// ReportLatency carries §7.3 metric 3.
 	ReportLatency ReportLatencyMetrics `json:"report_latency"`
-	// ResumeAdmission carries the parent-turn hardening counters derived from
-	// the durable resume-claim and wake-consumption ledgers.
-	ResumeAdmission ResumeAdmissionMetrics `json:"resume_admission"`
 	// OutputDrain carries the versioned terminal-output absorb/drain/discard
 	// ledger for background jobs and batch task capsules.
 	OutputDrain OutputDrainMetrics `json:"output_drain"`
@@ -475,87 +467,11 @@ type MetricsSnapshot struct {
 	Notes    []string `json:"notes,omitempty"`
 }
 
-// ResumeAdmissionMetrics is the durable admission/consumption readout:
-// automatic model turns, notification-only late results, stale suppressions and
-// observed terminal waits. Recovered counts converged recovery decisions only;
-// RecoveryPending is reported separately because it remains claimed.
-type ResumeAdmissionMetrics struct {
-	Claimed              int `json:"claimed"`
-	Submitted            int `json:"submitted"`
-	Recovered            int `json:"recovered"`
-	RecoveredSubmitted   int `json:"recovered_submitted"`
-	RecoveredUnsubmitted int `json:"recovered_unsubmitted"`
-	RecoveryPending      int `json:"recovery_pending"`
-	RecoveredUnknown     int `json:"recovered_unknown"`
-	Released             int `json:"released"`
-	ModelTurns           int `json:"model_turns"`
-	NotificationOnly     int `json:"notification_only"`
-	Stale                int `json:"stale"`
-	Observed             int `json:"observed"`
-	// S6: aggregation over turn_suspensions (the wake ledgers are gone).
-	ParkedCount         int     `json:"parked_count"`
-	NeedsAttentionCount int     `json:"needs_attention_count"`
-	InFlightCount       int     `json:"in_flight_count"`
-	AverageAttempt      float64 `json:"average_attempt"`
-	ExpiredLeaseCount   int     `json:"expired_lease_count"`
-}
-
 // OutputDrainMetrics is the host-neutral drain readout. Background jobs use
 // discard_late; batch task capsules use reject_terminal_write.
 type OutputDrainMetrics struct {
 	BackgroundJobs outputdrain.Metrics `json:"background_jobs"`
 	BatchTasks     outputdrain.Metrics `json:"batch_tasks"`
-}
-
-// ResumeAdmissionMetricsReader is implemented by stores that can aggregate the
-// resume-claim and wake-consumption ledgers without loading every row.
-type ResumeAdmissionMetricsReader interface {
-	ReadResumeAdmissionMetrics(ctx context.Context, since, until time.Time) (ResumeAdmissionMetrics, error)
-}
-
-// TurnSuspensionMetricsSource exposes the durable parked-turn rows so the
-// resume-admission readout no longer depends on the deleted wake tables.
-type TurnSuspensionMetricsSource interface {
-	ListAllTurnSuspensions(ctx context.Context) ([]*subagentbatch.TurnSuspension, error)
-}
-
-// TurnResumeLeaseWindow bounds an in-flight claim before recovery treats it as
-// abandoned.
-const TurnResumeLeaseWindow = 5 * time.Minute
-
-func resumeAdmissionFromSuspensions(ctx context.Context, source TurnSuspensionMetricsSource, now time.Time) (ResumeAdmissionMetrics, error) {
-	var metrics ResumeAdmissionMetrics
-	rows, err := source.ListAllTurnSuspensions(ctx)
-	if err != nil {
-		return metrics, err
-	}
-	attempts := 0
-	for _, row := range rows {
-		if row == nil {
-			continue
-		}
-		attempts += row.Attempt
-		switch row.Status {
-		case subagentbatch.TurnStatusParked:
-			metrics.ParkedCount++
-		case subagentbatch.TurnStatusNeedsAttention:
-			metrics.NeedsAttentionCount++
-		case subagentbatch.TurnStatusDelivering, subagentbatch.TurnStatusRunning:
-			metrics.InFlightCount++
-			if row.Status == subagentbatch.TurnStatusDelivering {
-				metrics.Claimed++
-			} else {
-				metrics.Submitted++
-			}
-			if !row.LeaseUntil.IsZero() && now.After(row.LeaseUntil) {
-				metrics.ExpiredLeaseCount++
-			}
-		}
-	}
-	if len(rows) > 0 {
-		metrics.AverageAttempt = float64(attempts) / float64(len(rows))
-	}
-	return metrics, nil
 }
 
 // CollectMetricsSnapshot reads one window and returns the §7.3 metrics that can
@@ -578,24 +494,6 @@ func CollectMetricsSnapshot(ctx context.Context, store Store, opts MetricsSnapsh
 	if store == nil {
 		snapshot.Notes = append(snapshot.Notes, "supervision store 未接线：§7.3 指标 1–3、5 不可读")
 		return snapshot, nil
-	}
-	if reader, ok := store.(ResumeAdmissionMetricsReader); ok {
-		metrics, metricsErr := reader.ReadResumeAdmissionMetrics(ctx, opts.Since, opts.Until)
-		if metricsErr != nil {
-			snapshot.Notes = append(snapshot.Notes, "resume admission metrics 读取失败: "+metricsErr.Error())
-		} else {
-			snapshot.ResumeAdmission = metrics
-		}
-	} else {
-		snapshot.Notes = append(snapshot.Notes, "store 不支持 resume admission metrics")
-	}
-	if opts.Suspensions != nil {
-		metrics, metricsErr := resumeAdmissionFromSuspensions(ctx, opts.Suspensions, time.Now().UTC())
-		if metricsErr != nil {
-			snapshot.Notes = append(snapshot.Notes, "resume admission metrics (turn_suspensions) 读取失败: "+metricsErr.Error())
-		} else {
-			snapshot.ResumeAdmission = metrics
-		}
 	}
 	if opts.OutputDrainSources.BackgroundJobs != nil {
 		metrics, metricsErr := opts.OutputDrainSources.BackgroundJobs.ReadOutputDrainMetrics(ctx, opts.Since, opts.Until)
@@ -694,8 +592,6 @@ func CollectMetricsSnapshot(ctx context.Context, store Store, opts MetricsSnapsh
 		snapshot.Notes = append(snapshot.Notes, fmt.Sprintf(
 			"窗口读取达到上限 %d 行：指标 1–3、5 是下界（缩小窗口或提高 WindowLimit）", windowLimit))
 	}
-	snapshot.Notes = append(snapshot.Notes,
-		"指标 4（单托管 turn 的 resume 次数）由宿主预算账本读数（/supervision/snapshot 的 wake_budget）；memory 预算模式下 durable claim 行不存在，无法离线复算。")
 	snapshot.Notes = append(snapshot.Notes,
 		"指标 5（误杀率）为人工复核：mis_kill_candidates 给出窗口内 runtime 强制取消的 run，判定标准是「取消后 5 分钟内子任务本可完成」。")
 	return snapshot, nil

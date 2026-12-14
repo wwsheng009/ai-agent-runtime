@@ -2,23 +2,26 @@ package commands
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
-// TestLocalAgentApprovalBridgeProjectsDigestAndResolves verifies the CLI host
-// mirrors the API P0-2 bridge: a child approval edge reaches the durable
-// parent inbox with its request details and the resolution edge clears it.
-func TestLocalAgentApprovalBridgeProjectsDigestAndResolves(t *testing.T) {
-	host := newLocalSupervisionTestHost(t)
-	host.SessionStore = runtimechat.NewInMemoryStorage()
-	registry := &localActorRegistry{Host: host}
+// TestLocalAgentApprovalBridgeUsesMailboxOnly verifies the CLI host projects a
+// child approval and its resolution exclusively through mailbox v2. No
+// supervision notification store participates.
+func TestLocalAgentApprovalBridgeUsesMailboxOnly(t *testing.T) {
 	ctx := context.Background()
+	host := &localChatRuntimeHost{
+		SessionStore: runtimechat.NewInMemoryStorage(),
+		AgentMailbox: agentmailbox.NewMemoryStore(),
+	}
+	registry := &localActorRegistry{Host: host}
 
 	child := runtimechat.NewSession("user-cli-approval")
 	child.ID = "child-cli-approval-1"
@@ -31,29 +34,24 @@ func TestLocalAgentApprovalBridgeProjectsDigestAndResolves(t *testing.T) {
 		"tool_name":  "write_file",
 	})
 
-	digest, err := supervision.BuildDigest(ctx, host.Supervision.Store, supervision.DigestRequest{
-		RootScopeID:           "parent-cli-1",
-		TargetParentSessionID: "parent-cli-1",
-	})
+	messages, err := host.AgentMailbox.ReadAfter(ctx, "parent-cli-1", agentmailbox.ConsumerParent, 0, 10)
 	require.NoError(t, err)
-	require.Equal(t, 1, digest.ActionRequired)
-	require.Contains(t, digest.Text, "request_id=req-cli-1")
-	require.Contains(t, digest.Text, "tool=write_file")
-	require.Contains(t, digest.Text, childPath)
+	require.Len(t, messages, 1)
+	require.Equal(t, agentmailbox.KindAttention, messages[0].Kind)
+	require.Equal(t, agentmailbox.StatusNeedsAttention, messages[0].Status)
+	require.Equal(t, child.ID, messages[0].TaskID)
+	require.Equal(t, "req-cli-1", strings.TrimPrefix(messages[0].ResultRef, "attention:"))
 
 	registry.resolveLocalAgentApproval(ctx, "parent-cli-1", child.ID, childPath, runtimechat.EventApprovalResolved, map[string]interface{}{
 		"request_id": "req-cli-1",
 		"allowed":    true,
 	})
 
-	digest, err = supervision.BuildDigest(ctx, host.Supervision.Store, supervision.DigestRequest{
-		RootScopeID:           "parent-cli-1",
-		TargetParentSessionID: "parent-cli-1",
-	})
+	resolution, err := host.AgentMailbox.ReadAfter(ctx, "parent-cli-1", agentmailbox.ConsumerParent, messages[0].Seq, 10)
 	require.NoError(t, err)
-	require.Equal(t, 0, digest.ActionRequired)
-	require.Empty(t, digest.Items)
+	require.Len(t, resolution, 1)
+	require.Equal(t, agentmailbox.KindProgress, resolution[0].Kind)
+	require.Equal(t, agentmailbox.StatusRunning, resolution[0].Status)
+	require.Equal(t, child.ID, resolution[0].TaskID)
+	require.Contains(t, resolution[0].Summary, "resolved")
 }
-
-// TestLocalAgentQuestionBridgeStaysDigestOnly verifies the CLI host does not
-// auto-wake the parent for a child question.

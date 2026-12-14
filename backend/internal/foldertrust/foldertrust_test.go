@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDecidePrecedence(t *testing.T) {
@@ -314,6 +315,48 @@ func TestResolveGrantAndHeadless(t *testing.T) {
 	})
 	if !res.Trusted || res.Source != "feature_off" {
 		t.Fatalf("feature off should trust, got %+v", res)
+	}
+}
+
+func TestResolveFeatureOffDoesNotWaitForStore(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "mcp.yaml"), []byte("mcp_servers: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AICLI_HOME", t.TempDir())
+	t.Setenv(EnvFolderTrust, "1")
+	store := LoadFrom(filepath.Join(t.TempDir(), "custom.yaml"))
+	off := false
+	opts := ResolveOptions{CWD: project, Store: store, FeatureEnabled: &off, TrustGrant: true}
+
+	// A writer holding the registry lock must not stall an unrelated actor
+	// when the feature is disabled. The timeout is only a deadlock guard.
+	done := make(chan Resolution, 1)
+	store.mu.Lock()
+	go func() { done <- Resolve(opts) }()
+	var res Resolution
+	select {
+	case res = <-done:
+		store.mu.Unlock()
+	case <-time.After(5 * time.Second):
+		store.mu.Unlock()
+		<-done
+		t.Fatal("feature-off resolution blocked on the trust registry")
+	}
+	if res.StorePath != store.Path() || store.Len() != 0 {
+		t.Fatalf("custom store should be reported but not modified: %+v", res)
+	}
+	opts.Store = nil
+	defaultRes := Resolve(opts)
+	if defaultRes.StorePath != DefaultStorePath() {
+		t.Fatalf("default path = %q, want %q", defaultRes.StorePath, DefaultStorePath())
+	}
+	for _, got := range []Resolution{res, defaultRes} {
+		if got.FeatureEnabled || got.Prompted || !got.Trusted || got.Outcome != OutcomeTrusted || got.Source != "feature_off" ||
+			got.ProjectRoot != Canonicalize(project) || got.WorkspaceKey != Canonicalize(WorkspaceKey(project)) ||
+			len(got.ConfigKinds) != 1 || got.ConfigKinds[0] != ConfigKindMCP {
+			t.Fatalf("feature-off decision or diagnostics changed: %+v", got)
+		}
 	}
 }
 

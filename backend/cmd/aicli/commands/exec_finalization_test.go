@@ -67,14 +67,15 @@ func TestBuildExecFinalizationIncompletePreservesChildResults(t *testing.T) {
 		batch.FinishedAt = &finishedAt
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.ParkTurnSuspension(ctx, &subagentbatch.TurnSuspension{
-		TurnID:        turnID,
+
+	runtimeStore := runtimechat.NewInMemoryRuntimeStore(16)
+	require.NoError(t, runtimeStore.SaveState(ctx, &runtimechat.RuntimeState{
 		SessionID:     parentSessionID,
-		RootScopeID:   parentSessionID,
-		ObligationIDs: []string{batchID},
+		Status:        runtimechat.SessionRunning,
+		CurrentTurnID: turnID,
 	}))
 
-	host := &localChatRuntimeHost{SubagentBatches: store}
+	host := &localChatRuntimeHost{SubagentBatches: store, RuntimeStore: runtimeStore}
 	session := &ExecSession{ChatSession: &ChatSession{
 		LocalRuntimeHost: host,
 		RuntimeSession:   &runtimechat.Session{ID: parentSessionID},

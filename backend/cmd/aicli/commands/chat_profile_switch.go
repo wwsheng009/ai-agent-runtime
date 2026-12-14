@@ -285,6 +285,7 @@ func clearFrozenChatSystemPromptAnchor(session *ChatSession) bool {
 	}
 	withRuntimeContextEdit(session, func(ctx map[string]interface{}) {
 		sessionmeta.Delete(ctx, sessionmeta.SystemPromptFrozen)
+		sessionmeta.Delete(ctx, sessionmeta.SystemPromptContractVersion)
 	})
 	return true
 }

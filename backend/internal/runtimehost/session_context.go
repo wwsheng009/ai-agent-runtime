@@ -18,6 +18,9 @@ import (
 type SessionContext struct {
 	// WorkspacePath 是会话绑定的工作目录（worktree 覆盖优先）。
 	WorkspacePath string
+	// ParentWorkspacePath 是 spawn 时父会话的绑定目录。与 WorkspacePath
+	// 不同即表示该子会话拥有显式绑定或 worktree 目录，恢复时必须验证其仍可用。
+	ParentWorkspacePath string
 	// AllowedRoots / ReadOnlyRoots are the durable external-directory grants and
 	// worktree-main-repo read exemptions. They are projected onto agent options
 	// at assembly time; SessionActor admission remains the live authority.
@@ -37,6 +40,10 @@ type SessionContext struct {
 	// Agent construction must reuse it so a later actor rebuild cannot rewrite
 	// the provider prompt-cache prefix.
 	FrozenSystemPrompt string
+	// FrozenSystemPromptContract identifies the coordination contract that
+	// produced FrozenSystemPrompt. A mismatch invalidates the anchor and forces
+	// a fresh prompt instead of replaying obsolete tool guidance.
+	FrozenSystemPromptContract string
 	// RoutingOverrideRaw 是会话级路由覆盖（JSON 字符串；主方案 §3.4）。
 	RoutingOverrideRaw string
 	// 子代理标记（agent_type / depth / read_only / completion requirement）。
@@ -104,7 +111,9 @@ func ExtractSessionContext(session *chat.Session) SessionContext {
 		ProjectID:                  getString(sessionmeta.UsageProjectID),
 		UserID:                     strings.TrimSpace(session.UserID),
 		FrozenSystemPrompt:         getString(sessionmeta.SystemPromptFrozen),
+		FrozenSystemPromptContract: getString(sessionmeta.SystemPromptContractVersion),
 		WorkspacePath:              getString(sessionmeta.WorkspacePath),
+		ParentWorkspacePath:        getString(toolbroker.AgentSessionContextParentWorkspacePath),
 		RoutingOverrideRaw:         getString(agentconfig.SessionRoutingOverrideContextKey),
 		ChildAgentType:             getString(toolbroker.AgentSessionContextAgentType),
 		ChildCompletionRequirement: getString(toolbroker.AgentSessionContextCompletionRequirement),
@@ -127,6 +136,10 @@ func ExtractSessionContext(session *chat.Session) SessionContext {
 	}
 	if out.RequestedModel == "" {
 		out.RequestedModel = getString(sessionmeta.Model)
+	}
+	if !sessionmeta.SystemPromptContractCurrent(ctx) {
+		out.FrozenSystemPrompt = ""
+		out.FrozenSystemPromptContract = ""
 	}
 	if value, ok := sessionmeta.Bool(ctx, sessionmeta.Stream); ok {
 		out.StreamRequested = value

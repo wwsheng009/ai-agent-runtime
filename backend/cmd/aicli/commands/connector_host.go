@@ -1092,30 +1092,7 @@ func localConnectorAnswerText(text, first string) string {
 // ConnectorAnswerQuestion 是 IM /answer 命令的 actor 入口：与 ResolveApproval
 // 同源地解析目标会话后调用 actor.AnswerQuestion（与 TUI/Web 同一入口）。
 func (r *localActorRegistry) ConnectorAnswerQuestion(ctx context.Context, sessionID, questionID, answer string) error {
-	if r == nil || r.Host == nil || r.Host.SessionHub == nil {
-		return errors.New("session hub not configured")
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return errors.New("session id is required")
-	}
-	questionID = strings.TrimSpace(questionID)
-	if questionID == "" {
-		return errors.New("question id is required")
-	}
-	resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	sessionID = resolvedSessionID
-	if err := r.ensureSession(ctx, sessionID); err != nil {
-		return err
-	}
-	actor, err := r.Host.SessionHub.GetOrCreate(sessionID)
-	if err != nil {
-		return err
-	}
-	return actor.AnswerQuestion(ctx, questionID, answer)
+	return r.AnswerQuestion(ctx, sessionID, questionID, answer)
 }
 
 // ── P2 切片 B 后半：mesh peers 视图与远程派发（docs/bots/09 §7.2/§7.3）─────

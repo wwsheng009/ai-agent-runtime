@@ -1,0 +1,76 @@
+package chat
+
+import (
+	"strings"
+
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+)
+
+// IsFinalChildCompletionEvent distinguishes a real child completion from the
+// session_end marker emitted when a parent turn is parked waiting for mailbox.
+// Legacy events without a final flag remain terminal for compatibility.
+func IsFinalChildCompletionEvent(event runtimeevents.Event) bool {
+	typ := strings.TrimSpace(event.Type)
+	if typ == EventSessionInterrupted {
+		return true
+	}
+	if typ != EventSessionEnd {
+		return false
+	}
+	if final, ok := event.Payload["final"].(bool); ok {
+		return final
+	}
+	return true
+}
+
+// ChildCompletionStatus classifies the same terminal event identically on the
+// actor bus (SessionStatus) and after JSON replay (string). A requested stop
+// wins over success=false, which also occurs on ordinary provider failures.
+func ChildCompletionStatus(event runtimeevents.Event) string {
+	if strings.TrimSpace(event.Type) == EventSessionInterrupted {
+		return string(SessionStopped)
+	}
+	var status string
+	switch value := event.Payload["status"].(type) {
+	case SessionStatus:
+		status = string(value)
+	case string:
+		status = value
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "canceled", "cancelled", "stopped", "interrupted":
+		return string(SessionStopped)
+	}
+	if success, ok := event.Payload["success"].(bool); ok && !success {
+		return "failed"
+	}
+	if status = strings.TrimSpace(status); status != "" {
+		return status
+	}
+	return string(SessionIdle)
+}
+
+// CopyChildCompletionFields forwards only actor-owned evidence. The host owns
+// parent/child identity, routing and the normalized status. Partial work is
+// bounded by the actor and is never a substitute for a final report.
+func CopyChildCompletionFields(target, payload map[string]interface{}) {
+	if target == nil || len(payload) == 0 {
+		return
+	}
+	for _, key := range []string{
+		"success", "error", "duration", "steps", "trace_id", "turn_id",
+		"partial_summary", "partial_source", "partial_steps",
+		"usage_prompt_tokens", "usage_completion_tokens", "usage_total_tokens",
+		"usage_cached_tokens", "usage_cache_read_tokens", "usage_cache_creation_tokens",
+		"usage_uncached_input_tokens", "usage_input_total_tokens", "usage_cache_read_reported",
+		"usage_cache_miss_tokens", "usage_cache_miss_reported", "usage_cache_status",
+		"usage_reasoning_tokens",
+	} {
+		if value, ok := payload[key]; ok {
+			target[key] = value
+		}
+	}
+	if seq, ok := payload["seq"]; ok {
+		target["source_event_seq"] = seq
+	}
+}

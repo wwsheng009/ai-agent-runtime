@@ -8,15 +8,11 @@ import (
 	runtimetools "github.com/wwsheng009/ai-agent-runtime/internal/tools"
 )
 
-// Regression for the silent allowlist blackout: a normal chat session
-// synthesizes a policy whose allowlist holds the real runtime tool names
-// (view/grep/ls/...). A read-only researcher subagent without an explicit
-// tools_whitelist used to fall back to role defaults built from names the
-// registry no longer serves (read_file, grep_repo, ...), so
-// DeriveChildForTask intersected both sets down to nothing and the child was
-// left with an empty allowlist that denied every tool, including runtime
-// essentials such as search_tool.
-func TestSubagentRoleDefaultsSurviveParentAllowlist(t *testing.T) {
+// Regression for the silent allowlist blackout and the inheritance contract:
+// a read-only researcher subagent without an explicit tools_whitelist must
+// inherit the parent policy's tool surface instead of falling back to generic
+// role defaults that may not intersect the parent allowlist at all.
+func TestSubagentOmittedWhitelistInheritsParentAllowlist(t *testing.T) {
 	parent := NewAgent(&Config{Name: "parent"}, nil)
 	parent.SetSubagentScheduler(NewSubagentScheduler(parent, SubagentSchedulerConfig{}))
 	parent.SetToolExecutionPolicy(runtimepolicy.NewToolExecutionPolicy([]string{
@@ -110,8 +106,8 @@ func TestSubagentStaleToolVocabularyFailsFastWithoutParentAllowlist(t *testing.T
 	require.Contains(t, err.Error(), `"list_directory" -> "list_dir"`)
 	require.Equal(t, "tool_vocabulary", classifySubagentDeniedPolicy(err.Error()))
 
-	// Registered names stay accepted for the same unrestricted parent, and the
-	// role defaults are unaffected.
+	// Registered names stay accepted for the same unrestricted parent; an
+	// omitted whitelist keeps the runtime inheritance path (nil) intact.
 	prepared, err := parent.GetSubagentScheduler().prepareTasks([]SubagentTask{
 		{ID: "reader-2", Role: "researcher", Goal: "inspect", ReadOnly: true, ToolsWhitelist: []string{"view"}},
 		{ID: "reader-3", Role: "researcher", Goal: "inspect", ReadOnly: true},
@@ -119,7 +115,7 @@ func TestSubagentStaleToolVocabularyFailsFastWithoutParentAllowlist(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, prepared, 2)
 	require.Equal(t, []string{"view", "artifact_read"}, prepared[0].ToolsWhitelist)
-	require.NotEmpty(t, prepared[1].ToolsWhitelist)
+	require.Nil(t, prepared[1].ToolsWhitelist, "omitted whitelist must inherit the parent surface at run time, not a role-default list")
 }
 
 // A broker or MCP server may legitimately expose tools named read_file or

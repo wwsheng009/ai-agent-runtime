@@ -11,12 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
-	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
-// §4.2 只作观测：token 水位只出现在操作者 HTTP 读模型（快照/审计）；模型面工具
-// （subagent_status → SupervisionDescendants）的行不得携带它——父代理不按
-// "tokens 84%" 这类成本读数在运行中反应，决策输入是业务进度与结果。
+// §4.2 只作观测：token 水位只出现在操作者 HTTP 读模型（快照/审计），不进入
+// 模型面的 mailbox/batch 结果读取契约。
 func TestSupervisionBudgetWatermarkObservationOnly(t *testing.T) {
 	handler, store := newAPISupervisionToolTestHandler(t, "api-budget-observation")
 	ctx := context.Background()
@@ -77,15 +75,4 @@ func TestSupervisionBudgetWatermarkObservationOnly(t *testing.T) {
 	require.Equal(t, "turn budget: step 2/10 · tokens 84%", payload.Snapshot.Descendants[0].BudgetLine)
 	require.InDelta(t, 0.84, payload.Snapshot.Descendants[0].BudgetRatio, 0.0001)
 
-	// 模型面：同一 store、同一 run，subagent_status 的行不得携带水位。
-	controller := newHandlerSupervisionToolController(handler)
-	require.NotNil(t, controller)
-	snapshot, err := controller.SupervisionDescendants(ctx, "parent-session", toolbroker.SupervisionDescendantsArgs{})
-	require.NoError(t, err)
-	require.NotEmpty(t, snapshot.Descendants)
-	for _, item := range snapshot.Descendants {
-		require.Empty(t, item.BudgetLevel, "模型面不得携带 token 水位")
-		require.Empty(t, item.BudgetLine)
-		require.Zero(t, item.BudgetRatio)
-	}
 }

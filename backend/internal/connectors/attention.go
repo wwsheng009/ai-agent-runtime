@@ -5,7 +5,6 @@
 // 单一实现点纪律（§4.1）：runtime-server / aicli / gateway 三宿主共用本文件，
 // 事件→通知映射文案、去重键、D5 过滤口径不得分叉。宿主只需提供：
 //   - SubscribeAttentionEvents：事件订阅源（runtimeapi.Handler / 裸 events.Bus）；
-//   - Parked：§6.12 托管挂起探测（可 nil）；
 //   - Store + NotifyAttention：D5 过滤与 IM 出站（Service.NotifyAttention）。
 package connectors
 
@@ -110,9 +109,6 @@ type AttentionDeps struct {
 	// connectors.GatewaySuppresses）。nil = 不抑制；网关断开时宿主会清空
 	// 规则，本地发送自动恢复。
 	Suppressed func(sessionID, kind string) bool
-	// Parked 报告会话是否处于 §6.12 托管挂起（run 结束 ≠ 托管 turn 结束）；
-	// 可 nil（按未挂起处理）。
-	Parked func(sessionID string) bool
 	// Store 用于 D5 逐连接器过滤（policy.notify）；nil 跳过过滤（全部出站，
 	// 仅测试口径，生产宿主必须提供）。
 	Store Store
@@ -455,7 +451,7 @@ func SubscribeAttention(ctx context.Context, deps AttentionDeps) func() {
 		}
 	}()
 	unsubscribe := deps.Subscribe(func(event runtimeevents.Event) {
-		notice, key, ok := AttentionNoticeForEvent(event, deps.Parked)
+		notice, key, ok := AttentionNoticeForEvent(event)
 		if !ok {
 			return
 		}
@@ -571,7 +567,7 @@ func SubscribeAttention(ctx context.Context, deps AttentionDeps) func() {
 
 // AttentionNoticeForEvent 把运行时事件映射为 IM 注意力通知；第二个返回值是
 // 事件级去重键，ok=false 表示该事件不产生通知。
-func AttentionNoticeForEvent(event runtimeevents.Event, parked func(sessionID string) bool) (AttentionNotice, string, bool) {
+func AttentionNoticeForEvent(event runtimeevents.Event) (AttentionNotice, string, bool) {
 	sessionID := strings.TrimSpace(event.SessionID)
 	if sessionID == "" {
 		return AttentionNotice{}, "", false
@@ -605,10 +601,6 @@ func AttentionNoticeForEvent(event runtimeevents.Event, parked func(sessionID st
 			"question|" + sessionID + "|" + attentionIdentity(questionID, event), true
 	case runtimeobserve.EventAgentTurnDone:
 		text := "✅ 会话回合已完成"
-		if parked != nil && parked(sessionID) {
-			// §6.12 托管挂起：run 结束 ≠ 托管 turn 结束（与 gateway_attention 同口径）。
-			text = "⏳ 回合已收尾，仍在等待子任务（完成后会继续推进）"
-		}
 		return AttentionNotice{Kind: AttentionKindCompletion, Session: session, Text: text},
 			"completion|" + sessionID + "|" + attentionIdentity(attentionEventPayloadString(event, "turn_id"), event), true
 	case eventToolRequested, eventToolCompleted, eventToolDenied:

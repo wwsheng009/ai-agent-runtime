@@ -171,18 +171,14 @@ func (t *PollingBackoffTracker) reset() {
 }
 
 // pollingSoftBrakeTool reports whether name participates in the polling
-// soft-brake streak. The set is the doom-loop polling/control exemption set
-// minus read-only supervision inspection: re-reading a supervision view is an
-// observation, not a blocking wait, and those calls stay exempt from the
-// anti-polling advisory their tool descriptions promise.
+// soft-brake streak. The set is the doom-loop polling/control exemption set.
 func pollingSoftBrakeTool(name string) bool {
-	return semanticToolCallRepeatExempt(name) && !supervisionInspectTool(name)
+	return semanticToolCallRepeatExempt(name)
 }
 
 // pollingBatchFingerprint hashes an all-polling batch. It returns an empty
-// fingerprint when the batch contains real work (including supervision
-// inspection) or no polling call at all, so mixed batches reset the streak
-// instead of being counted as polling loops.
+// fingerprint when the batch contains real work or no polling call at all, so
+// mixed batches reset the streak instead of being counted as polling loops.
 func pollingBatchFingerprint(calls []types.ToolCall) (string, []string) {
 	batch := strings.Builder{}
 	tools := make([]string, 0, len(calls))

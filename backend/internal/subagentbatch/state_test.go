@@ -15,7 +15,6 @@ func TestValidateBatchTransition(t *testing.T) {
 	}{
 		{BatchQueued, BatchQueued},
 		{BatchQueued, BatchRunning},
-		{BatchQueued, BatchParked},
 		{BatchQueued, BatchPartiallyCompleted},
 		{BatchQueued, BatchCanceled},
 		{BatchQueued, BatchTimedOut},
@@ -23,7 +22,6 @@ func TestValidateBatchTransition(t *testing.T) {
 		{BatchQueued, BatchFailed},
 
 		{BatchRunning, BatchRunning},
-		{BatchRunning, BatchParked},
 		{BatchRunning, BatchPartiallyCompleted},
 		{BatchRunning, BatchCompleted},
 		{BatchRunning, BatchFailed},
@@ -56,6 +54,8 @@ func TestValidateBatchTransition(t *testing.T) {
 	}{
 		{BatchCompleted, BatchRunning},
 		{BatchCompleted, BatchParked},
+		{BatchQueued, BatchParked},
+		{BatchRunning, BatchParked},
 		{BatchFailed, BatchCompleted},
 		{BatchCanceled, BatchFailed},
 		{BatchTimedOut, BatchPartiallyCompleted},
@@ -88,7 +88,6 @@ func TestValidateTaskTransition(t *testing.T) {
 		{TaskReady, TaskTimedOut},
 
 		{TaskRunning, TaskRunning},
-		{TaskRunning, TaskParked},
 		{TaskRunning, TaskSucceeded},
 		{TaskRunning, TaskFailed},
 		{TaskRunning, TaskCanceled},
@@ -114,6 +113,7 @@ func TestValidateTaskTransition(t *testing.T) {
 		{TaskTimedOut, TaskSucceeded},
 		{TaskSkipped, TaskRunning},
 		{TaskPending, TaskSucceeded}, // must be ready/running first
+		{TaskRunning, TaskParked},
 	}
 	for _, tt := range forbidden {
 		if err := ValidateTaskTransition(tt.from, tt.to); err == nil {
