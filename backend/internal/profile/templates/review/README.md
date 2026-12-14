@@ -6,8 +6,8 @@
 
 ## 裁剪了什么
 
-- 工具面：仅 view / grep / glob / ls / web_search / fetch（allowlist）
-- `read_only: true`：写操作被拒绝
+- 工具面：view / grep / glob / list_dir / web_search / fetch / shell（allowlist）
+- `read_only: true`：写操作被拒绝；shell 仅允许运行时只读白名单内的命令
 - MCP：`exclude_servers: ["*"]`，所有服务器在连接前被排除
 
 ## 用法

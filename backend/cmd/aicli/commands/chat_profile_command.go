@@ -9,6 +9,7 @@ import (
 
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	profilesys "github.com/wwsheng009/ai-agent-runtime/internal/profile"
 )
 
 // chat_profile_command.go 实现 TUI `/profile` 命令面（设计文档 §17.1/§17.2，
@@ -27,6 +28,7 @@ func chatProfileUsageText() string {
 		"  /profile list                                      可用 profile 列表（config/root/默认三层）",
 		"  /profile show <name>                               只读预览：该 profile 将带来什么（不切换）",
 		"  /profile diff [<name>]                             与当前对比：tools/skills/mcp/prompt 变化",
+		"  /profile migration-preview [<profile-root>]         只读预览 sandbox 模板迁移差异",
 		"  /profile use <name>                                热切换（下一 turn 生效；含 cache_notice）",
 		"  /profile pick                                      交互选择 profile",
 		"  /profile reload                                    重新解析当前 profile（磁盘编辑后）",
@@ -100,6 +102,20 @@ func tryExecuteStructuredProfileCommand(session *ChatSession, command string) (C
 			return commandErrorResult(err), true
 		}
 		return chatProfileReadOnlyResult(session, "profile.diff", "Profile 差异", text), true
+	case "migration-preview":
+		if len(positional) > 1 {
+			return commandErrorResult(fmt.Errorf("用法: /profile migration-preview [<profile-root>]")), true
+		}
+		root := strings.TrimSpace(session.ProfileRoot)
+		if len(positional) == 1 {
+			root = positional[0]
+		}
+		preview, err := profilesys.PreviewSandboxMigration(root)
+		if err != nil {
+			return commandErrorResult(err), true
+		}
+		text := profilesys.FormatSandboxMigrationPreview(preview)
+		return chatProfileReadOnlyResult(session, "profile.migration-preview", "Profile 沙箱迁移预览", text), true
 	case "use":
 		if len(positional) == 0 {
 			return commandErrorResult(fmt.Errorf("用法: /profile use <name>；交互选择用 /profile pick")), true

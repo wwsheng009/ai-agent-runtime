@@ -342,6 +342,33 @@ func TestRenderedReviewTemplateDeniesDelegationTools(t *testing.T) {
 	if err := state.ToolPolicy.AllowTool("view"); err != nil {
 		t.Fatalf("allowlist 内的 view 应仍可用：%v", err)
 	}
+	if err := state.ToolPolicy.AllowTool("shell"); err != nil {
+		t.Fatalf("allowlist 内的 shell 应仍可用（命令级只读由运行时判定）：%v", err)
+	}
+}
+
+// TestRenderedBuiltinTemplatesAllowShell 钉住内置 profile 的公共基线：除
+// remote 模板有意 deny 本地 shell（远端 shell 仍由 MCP server 提供）外，
+// 其余内置模板都必须让 shell 工具通过执行策略。
+func TestRenderedBuiltinTemplatesAllowShell(t *testing.T) {
+	cfg := &config.Config{SkillsRuntime: &config.SkillsRuntimeConfig{}}
+	for _, template := range []string{"coding", "default", "docs", "full", "minimal", "review"} {
+		template := template
+		t.Run(template, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), template+"-x")
+			writeRenderedProfile(t, root, template, template+"-x")
+			state, err := resolveProfileStateForCLI(cfg, root, "")
+			if err != nil {
+				t.Fatalf("resolve %s: %v", template, err)
+			}
+			if state.ToolPolicy == nil {
+				t.Fatalf("%s 应解析出工具策略", template)
+			}
+			if err := state.ToolPolicy.AllowTool("shell"); err != nil {
+				t.Fatalf("%s 必须允许 shell：%v", template, err)
+			}
+		})
+	}
 }
 
 func TestRunProfileValidateCommandSeverity(t *testing.T) {
