@@ -25,6 +25,12 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 		AutoCompactMode:        "aggressive",
 		SupportsRemoteCompact:  true,
 		ReplayReasoningContent: &replay,
+		InlineReasoning: &config.InlineReasoningConfig{
+			Mode:           config.InlineReasoningModeAuto,
+			Tags:           []string{"analysis", "thinking"},
+			AnswerTags:     []string{"summary"},
+			UnclosedPolicy: config.InlineReasoningUnclosedToolCalls,
+		},
 		CompactReasoningEffort: "low",
 	}
 	view := ModelCapabilityView("  m-a  ", spec)
@@ -45,6 +51,10 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 	if view.ReplayReasoningContent == nil || *view.ReplayReasoningContent {
 		t.Fatalf("replay tri-state lost: %+v", view.ReplayReasoningContent)
 	}
+	if view.InlineReasoning == nil || view.InlineReasoning.Mode != config.InlineReasoningModeAuto ||
+		len(view.InlineReasoning.Tags) != 2 || view.InlineReasoning.UnclosedPolicy != config.InlineReasoningUnclosedToolCalls {
+		t.Fatalf("inline reasoning policy lost: %+v", view.InlineReasoning)
+	}
 	if len(view.InputModalities) != 2 || !view.NativeTools.ImageGeneration || !view.NativeTools.ImagesGenerationsAPI {
 		t.Fatalf("modalities / native tools lost: %+v", view)
 	}
@@ -60,12 +70,17 @@ func TestModelCapabilityViewCopiesSlices(t *testing.T) {
 	spec := config.ModelCapabilitySpec{
 		ReasoningEfforts: []string{"low"},
 		InputModalities:  []string{"text"},
+		InlineReasoning:  &config.InlineReasoningConfig{Tags: []string{"thinking"}},
 	}
 	view := ModelCapabilityView("m-a", spec)
 	view.ReasoningEfforts[0] = "mutated"
 	view.InputModalities[0] = "mutated"
+	view.InlineReasoning.Tags[0] = "mutated"
 	if spec.ReasoningEfforts[0] != "low" || spec.InputModalities[0] != "text" {
 		t.Fatalf("spec mutated through view: %+v", spec)
+	}
+	if spec.InlineReasoning.Tags[0] != "thinking" {
+		t.Fatalf("inline_reasoning mutated through view: %+v", spec.InlineReasoning)
 	}
 }
 
@@ -75,6 +90,16 @@ func TestModelCapabilityIsEmptyCoversReplayContract(t *testing.T) {
 	replay := true
 	if ModelCapabilityIsEmpty(config.ModelCapabilitySpec{ReplayReasoningContent: &replay}) {
 		t.Fatal("spec declaring only replay_reasoning_content must not be empty")
+	}
+	if ModelCapabilityIsEmpty(config.ModelCapabilitySpec{
+		InlineReasoning: &config.InlineReasoningConfig{Mode: config.InlineReasoningModeAuto},
+	}) {
+		t.Fatal("spec declaring only inline_reasoning must not be empty")
+	}
+	if !ModelCapabilityIsEmpty(config.ModelCapabilitySpec{
+		InlineReasoning: &config.InlineReasoningConfig{Mode: config.InlineReasoningModeOff},
+	}) {
+		t.Fatal("mode=off inline_reasoning must be treated as empty")
 	}
 	if !ModelCapabilityIsEmpty(config.ModelCapabilitySpec{}) {
 		t.Fatal("zero spec must be empty")

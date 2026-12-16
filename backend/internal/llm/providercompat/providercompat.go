@@ -22,22 +22,29 @@ type Context struct {
 	// effective model; they are stripped from streamed delta content and
 	// reasoning before the protocol adapter accumulates them.
 	ResponseMarkers []string
+	// InlineReasoning is the normalized per-model policy for reclassifying
+	// non-standard thinking tags embedded in assistant content. Nil disables
+	// the feature. When nil is passed in by a caller, normalizeContext resolves
+	// it from ConfiguredCapabilities for Model.
+	InlineReasoning *agentconfig.InlineReasoningConfig
 }
 
 // Chain is a light-weight compatibility pipeline for one provider context.
 // The first implementation keeps the surface small while still centralizing the
 // provider-specific decisions that used to be duplicated across call sites.
 type Chain struct {
-	ctx      Context
-	adapters []Adapter
+	ctx             Context
+	adapters        []Adapter
+	inlineReasoning *inlineReasoningStreamNormalizer
 }
 
 // NewChain constructs a compatibility chain for the given provider context.
 func NewChain(ctx Context) Chain {
 	normalized := normalizeContext(ctx)
 	return Chain{
-		ctx:      normalized,
-		adapters: adaptersForContext(normalized),
+		ctx:             normalized,
+		adapters:        adaptersForContext(normalized),
+		inlineReasoning: newInlineReasoningStreamNormalizer(normalized.InlineReasoning),
 	}
 }
 
@@ -48,6 +55,11 @@ func normalizeContext(ctx Context) Context {
 	ctx.APIPath = strings.TrimSpace(ctx.APIPath)
 	ctx.Profile = strings.ToLower(strings.TrimSpace(ctx.Profile))
 	ctx.Model = strings.TrimSpace(ctx.Model)
+	if ctx.InlineReasoning != nil {
+		ctx.InlineReasoning = agentconfig.NormalizeInlineReasoningConfig(ctx.InlineReasoning)
+	} else {
+		ctx.InlineReasoning = resolveConfiguredInlineReasoning(ctx.ConfiguredCapabilities, ctx.Model)
+	}
 	return ctx
 }
 
@@ -65,7 +77,29 @@ func cloneCapabilitySpec(spec agentconfig.ModelCapabilitySpec) agentconfig.Model
 		}
 		spec.ReasoningEffortBudgets = budgets
 	}
+	if spec.InlineReasoning != nil {
+		spec.InlineReasoning = agentconfig.CloneInlineReasoningConfig(spec.InlineReasoning)
+	}
 	return spec
+}
+
+// resolveConfiguredInlineReasoning looks up the effective inline reasoning
+// policy by exact model first, then wildcard. An explicit entry whose policy is
+// off blocks wildcard fallback, matching the replay contract resolution.
+func resolveConfiguredInlineReasoning(
+	capabilities map[string]agentconfig.ModelCapabilitySpec,
+	model string,
+) *agentconfig.InlineReasoningConfig {
+	if len(capabilities) == 0 {
+		return nil
+	}
+	if exact, ok := capabilities[strings.TrimSpace(model)]; ok && exact.InlineReasoning != nil {
+		return agentconfig.NormalizeInlineReasoningConfig(exact.InlineReasoning)
+	}
+	if wildcard, ok := capabilities["*"]; ok {
+		return agentconfig.NormalizeInlineReasoningConfig(wildcard.InlineReasoning)
+	}
+	return nil
 }
 
 func cloneStringSlice(values []string) []string {
@@ -255,6 +289,9 @@ func (c Chain) NormalizeAssistantMessage(message map[string]interface{}) map[str
 		if normalized, ok := adapter.NormalizeAssistantMessage(c.ctx, message); ok {
 			message = normalized
 		}
+	}
+	if c.ctx.InlineReasoning != nil {
+		message = applyInlineReasoningToAssistantMessage(c.ctx.InlineReasoning, message)
 	}
 	if result, ok := processResultFromAssistantMessage(message); ok {
 		c.NormalizeProcessResult(result)

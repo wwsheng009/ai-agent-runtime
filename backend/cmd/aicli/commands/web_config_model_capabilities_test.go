@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -116,6 +117,85 @@ func TestMergeModelCapabilityUpdatesReplayTriState(t *testing.T) {
 	})
 	if merged["m-a"].ReplayReasoningContent == nil || !*merged["m-a"].ReplayReasoningContent {
 		t.Fatalf("replay contract not set: %+v", merged["m-a"].ReplayReasoningContent)
+	}
+}
+
+func TestMergeModelCapabilityUpdatesInlineReasoning(t *testing.T) {
+	base := map[string]agentconfig.ModelCapabilitySpec{
+		"m-a": {
+			InlineReasoning: &agentconfig.InlineReasoningConfig{
+				Mode:           agentconfig.InlineReasoningModeTags,
+				Tags:           []string{"thinking"},
+				UnclosedPolicy: agentconfig.InlineReasoningUnclosedKeep,
+			},
+		},
+	}
+	merged := mergeModelCapabilityUpdates(base, map[string]chatWebModelCapabilityUpdate{
+		"m-a": {
+			InlineReasoning: &chatWebModelInlineReasoningUpdate{
+				Mode:           webStrPtr(" AUTO "),
+				Tags:           webStringsPtr([]string{" <THINKING> ", "custom", "thinking"}),
+				AnswerTags:     webStringsPtr([]string{"summary"}),
+				UnclosedPolicy: webStrPtr(" TOOL_CALLS "),
+			},
+		},
+	})
+	policy := merged["m-a"].InlineReasoning
+	if policy == nil || policy.Mode != agentconfig.InlineReasoningModeAuto ||
+		policy.UnclosedPolicy != agentconfig.InlineReasoningUnclosedToolCalls {
+		t.Fatalf("inline_reasoning not applied: %+v", policy)
+	}
+	if strings.Join(policy.Tags, ",") != "thinking,custom" {
+		t.Fatalf("tags not normalized: %+v", policy.Tags)
+	}
+
+	// nil inline_reasoning means "do not modify".
+	unchanged := mergeModelCapabilityUpdates(merged, map[string]chatWebModelCapabilityUpdate{
+		"m-a": {MaxContextTokens: webIntPtr(1000)},
+	})
+	if unchanged["m-a"].InlineReasoning == nil || unchanged["m-a"].InlineReasoning.Mode != agentconfig.InlineReasoningModeAuto {
+		t.Fatalf("nil inline_reasoning update mutated policy: %+v", unchanged["m-a"].InlineReasoning)
+	}
+
+	// Explicit off clears the block.
+	cleared := mergeModelCapabilityUpdates(merged, map[string]chatWebModelCapabilityUpdate{
+		"m-a": {
+			InlineReasoning: &chatWebModelInlineReasoningUpdate{
+				Mode:       webStrPtr("off"),
+				Tags:       webStringsPtr([]string{}),
+				AnswerTags: webStringsPtr([]string{}),
+			},
+		},
+	})
+	if cleared["m-a"].InlineReasoning != nil {
+		t.Fatalf("mode=off must clear inline_reasoning: %+v", cleared["m-a"].InlineReasoning)
+	}
+}
+
+func TestChatWebProviderWriteRequestDecodesInlineReasoning(t *testing.T) {
+	payload := `{
+		"name": "magpie",
+		"model_capabilities": {
+			"fuhua-codex/deepseek-v4.1-flash-1214": {
+				"inline_reasoning": {
+					"mode": "auto",
+					"tags": ["<THINKING>", "analysis"],
+					"answer_tags": ["summary"],
+					"unclosed_policy": "tool_calls"
+				}
+			}
+		}
+	}`
+	var req chatWebProviderWriteRequest
+	if err := json.Unmarshal([]byte(payload), &req); err != nil {
+		t.Fatalf("unmarshal request: %v", err)
+	}
+	merged := mergeModelCapabilityUpdates(nil, req.ModelCapabilities)
+	policy := merged["fuhua-codex/deepseek-v4.1-flash-1214"].InlineReasoning
+	if policy == nil || policy.Mode != agentconfig.InlineReasoningModeAuto ||
+		strings.Join(policy.Tags, ",") != "thinking,analysis" ||
+		policy.UnclosedPolicy != agentconfig.InlineReasoningUnclosedToolCalls {
+		t.Fatalf("inline_reasoning JSON not merged: %+v", policy)
 	}
 }
 

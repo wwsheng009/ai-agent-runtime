@@ -195,9 +195,20 @@ type chatWebModelCapabilityUpdate struct {
 	SupportsRemoteCompact *bool   `json:"supports_remote_compact"`
 	// ReplayReasoningContent 是三态端点契约：nil=未声明（回退名称启发式）、
 	// true=强制回传 reasoning_content、false=禁止注入。
-	ReplayReasoningContent *bool                          `json:"replay_reasoning_content"`
-	InputModalities        *[]string                      `json:"input_modalities"`
-	NativeTools            *chatWebModelNativeToolsUpdate `json:"native_tools"`
+	ReplayReasoningContent *bool                              `json:"replay_reasoning_content"`
+	InlineReasoning        *chatWebModelInlineReasoningUpdate `json:"inline_reasoning"`
+	InputModalities        *[]string                          `json:"input_modalities"`
+	NativeTools            *chatWebModelNativeToolsUpdate     `json:"native_tools"`
+}
+
+// chatWebModelInlineReasoningUpdate 是单模型 inline_reasoning 的按字段更新。
+// 所有字段省略（nil）表示不修改；非 nil 零值表示显式清空。整对象提交时
+// mode=off / 空串或所有字段清空会把 inline_reasoning 从配置移除。
+type chatWebModelInlineReasoningUpdate struct {
+	Mode           *string   `json:"mode"`
+	Tags           *[]string `json:"tags"`
+	AnswerTags     *[]string `json:"answer_tags"`
+	UnclosedPolicy *string   `json:"unclosed_policy"`
 }
 
 // chatWebModelNativeToolsUpdate 是 provider 原生工具能力的按字段更新。
@@ -459,6 +470,9 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			value := *upd.ReplayReasoningContent
 			spec.ReplayReasoningContent = &value
 		}
+		if upd.InlineReasoning != nil {
+			spec.InlineReasoning = mergeInlineReasoningConfigUpdate(spec.InlineReasoning, upd.InlineReasoning)
+		}
 		if upd.InputModalities != nil {
 			spec.InputModalities = chatWebTrimNames(*upd.InputModalities)
 		}
@@ -471,6 +485,32 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			}
 		}
 		merged[name] = spec
+	}
+	return merged
+}
+
+func mergeInlineReasoningConfigUpdate(current *agentconfig.InlineReasoningConfig, update *chatWebModelInlineReasoningUpdate) *agentconfig.InlineReasoningConfig {
+	if update == nil {
+		return agentconfig.CloneInlineReasoningConfig(current)
+	}
+	merged := agentconfig.CloneInlineReasoningConfig(current)
+	if merged == nil {
+		merged = &agentconfig.InlineReasoningConfig{}
+	}
+	if update.Mode != nil {
+		merged.Mode = strings.ToLower(strings.TrimSpace(*update.Mode))
+	}
+	if update.Tags != nil {
+		merged.Tags = agentconfig.NormalizeInlineReasoningTags(*update.Tags)
+	}
+	if update.AnswerTags != nil {
+		merged.AnswerTags = agentconfig.NormalizeInlineReasoningTags(*update.AnswerTags)
+	}
+	if update.UnclosedPolicy != nil {
+		merged.UnclosedPolicy = strings.ToLower(strings.TrimSpace(*update.UnclosedPolicy))
+	}
+	if agentconfig.InlineReasoningConfigIsEmpty(merged) {
+		return nil
 	}
 	return merged
 }
@@ -495,6 +535,9 @@ func cloneModelCapabilities(input map[string]agentconfig.ModelCapabilitySpec) ma
 				budgets[effort] = budget
 			}
 			spec.ReasoningEffortBudgets = budgets
+		}
+		if spec.InlineReasoning != nil {
+			spec.InlineReasoning = agentconfig.CloneInlineReasoningConfig(spec.InlineReasoning)
 		}
 		out[name] = spec
 	}

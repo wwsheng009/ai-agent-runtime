@@ -378,6 +378,10 @@ function emptyModelDraft() {
     supports_remote_compact: false,
     // replay_reasoning_content 是三态：null=未声明（回退名称启发式）。
     replay_reasoning_content: null,
+    inline_reasoning_mode: "",
+    inline_reasoning_tags: [],
+    inline_reasoning_answer_tags: [],
+    inline_reasoning_unclosed_policy: "",
     input_modalities: [],
     image_generation: false,
     images_generations_api: false
@@ -471,6 +475,7 @@ function providerModelDraft(provider, model) {
       draft.replay_reasoning_content = (m.replay_reasoning_content === true || m.replay_reasoning_content === false)
         ? m.replay_reasoning_content
         : null;
+      readInlineReasoningDraft(draft, m.inline_reasoning);
       draft.input_modalities = (m.input_modalities || []).slice();
       var tools = m.native_tools || {};
       draft.image_generation = !!tools.image_generation;
@@ -500,6 +505,7 @@ function modelDraftFromMetadata(meta) {
   draft.replay_reasoning_content = (meta.replay_reasoning_content === true || meta.replay_reasoning_content === false)
     ? meta.replay_reasoning_content
     : null;
+  readInlineReasoningDraft(draft, meta.inline_reasoning);
   draft.input_modalities = (meta.input_modalities || []).slice();
   var tools = meta.native_tools || {};
   draft.image_generation = !!tools.image_generation;
@@ -552,6 +558,78 @@ function listToText(list) {
   return (list || []).join(", ");
 }
 
+// 内联思考识别策略：标签名可包含空格（如 final answer），所以文本解析只按
+// 逗号/换行切分，不能复用按空白切分的 listFromText。
+function normalizeInlineTagName(raw) {
+  return String(raw == null ? "" : raw).trim()
+    .replace(/^<\/?/, "").replace(/>$/, "").trim()
+    .toLowerCase().replace(/\s+/g, " ");
+}
+
+function inlineTagsFromValues(values) {
+  var out = [];
+  (Array.isArray(values) ? values : []).forEach(function (value) {
+    var tag = normalizeInlineTagName(value);
+    if (tag && out.indexOf(tag) < 0) { out.push(tag); }
+  });
+  return out;
+}
+
+function inlineTagsFromText(text) {
+  var out = [];
+  String(text == null ? "" : text).split(/[,，\r\n]+/).forEach(function (part) {
+    var tag = normalizeInlineTagName(part);
+    if (tag && out.indexOf(tag) < 0) { out.push(tag); }
+  });
+  return out;
+}
+
+function inlineTagsToText(values) {
+  return inlineTagsFromValues(values).join(", ");
+}
+
+function normalizeInlineReasoningMode(value) {
+  value = String(value == null ? "" : value).trim().toLowerCase();
+  return value === "auto" || value === "tags" ? value : "";
+}
+
+function normalizeInlineReasoningUnclosed(value) {
+  value = String(value == null ? "" : value).trim().toLowerCase();
+  return value === "keep" || value === "tool_calls" || value === "always" ? value : "";
+}
+
+// 仅配置标签模式下，如果两个标签列表都为空，后端会把它当作无效果配置；
+// 这里同步收敛为关闭，避免出现「选了 tags 但保存后消失」。
+function effectiveInlineReasoningMode(d) {
+  var mode = normalizeInlineReasoningMode(d && d.inline_reasoning_mode);
+  if (mode === "tags") {
+    var hasTags = ((d.inline_reasoning_tags || []).length + (d.inline_reasoning_answer_tags || []).length) > 0;
+    return hasTags ? mode : "";
+  }
+  return mode;
+}
+
+function readInlineReasoningDraft(draft, inline) {
+  if (!inline || typeof inline !== "object") { return; }
+  draft.inline_reasoning_mode = normalizeInlineReasoningMode(inline.mode);
+  draft.inline_reasoning_tags = inlineTagsFromValues(inline.tags);
+  draft.inline_reasoning_answer_tags = inlineTagsFromValues(inline.answer_tags);
+  draft.inline_reasoning_unclosed_policy = normalizeInlineReasoningUnclosed(inline.unclosed_policy);
+}
+
+function inlineReasoningPayload(d) {
+  var mode = effectiveInlineReasoningMode(d);
+  if (!mode) {
+    return { mode: "off", tags: [], answer_tags: [], unclosed_policy: "" };
+  }
+  return {
+    mode: mode,
+    tags: (d.inline_reasoning_tags || []).slice(),
+    answer_tags: (d.inline_reasoning_answer_tags || []).slice(),
+    unclosed_policy: normalizeInlineReasoningUnclosed(d.inline_reasoning_unclosed_policy)
+  };
+}
+
 // 唯一化模型列表（去空 + 去重保序），模型列表文本域与选择器共用。
 function uniqueModels(models) {
   var out = [];
@@ -568,6 +646,7 @@ function modelDraftIsEmpty(d) {
   if (!d) { return true; }
   if (d.reasoning_model || d.supports_remote_compact || d.image_generation || d.images_generations_api) { return false; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { return false; }
+  if (effectiveInlineReasoningMode(d)) { return false; }
   if ((d.reasoning_efforts || []).length) { return false; }
   if (Object.keys(d.reasoning_effort_budgets || {}).length) { return false; }
   if ((d.input_modalities || []).length) { return false; }
@@ -597,6 +676,7 @@ function modelSummaryChips(model, d) {
   if (d.supports_remote_compact) { add("远端压缩", "compact"); }
   if (d.replay_reasoning_content === true) { add("回传 reasoning", "contract"); }
   if (d.replay_reasoning_content === false) { add("禁注入 reasoning", "contract"); }
+  if (effectiveInlineReasoningMode(d)) { add("内联思考", "reasoning"); }
   if ((d.input_modalities || []).length) { add(d.input_modalities.join("/"), "modalities"); }
   if (d.image_generation) { add("图像生成", "tool"); }
   if (d.images_generations_api) { add("images API", "tool"); }
@@ -847,6 +927,16 @@ function renderModelEditorPanel() {
       '" placeholder="' + esc(placeholder) + '" autocomplete="off"' +
       (title2 ? ' title="' + esc(title2) + '"' : "") + "></label>";
   }
+  function selectField(field, text, value, options, title2) {
+    var html = '<label class="cfg-item">' + labelOf(text, field) +
+      '<select data-field="' + esc(field) + '"' + (title2 ? ' title="' + esc(title2) + '"' : "") + ">";
+    options.forEach(function (option) {
+      html += '<option value="' + esc(option.value) + '"' +
+        (String(value || "") === option.value ? " selected" : "") + ">" +
+        esc(option.label) + "</option>";
+    });
+    return html + "</select></label>";
+  }
   // 布尔开关：整行 chip，不占数值栅格（避免孤零零的 checkbox 像坏掉的空输入框）。
   function toggle(field, text, checked, title2) {
     return '<label class="cfg-switch"' + (title2 ? ' title="' + esc(title2) + '"' : "") + ">" +
@@ -932,6 +1022,26 @@ function renderModelEditorPanel() {
       'autocomplete="off" spellcheck="false">' + esc(budgetsToText(d.reasoning_effort_budgets)) + "</textarea></label>" +
       note("每行 <code>effort: tokens</code>；清空表示显式清空该字段。")
     ) +
+    section("内联思考识别",
+      grid(
+        selectField("inline_reasoning_mode", "思考识别模式", d.inline_reasoning_mode, [
+          { value: "", label: "未启用" },
+          { value: "auto", label: "自动（内置标签 + 自定义）" },
+          { value: "tags", label: "仅配置标签" }
+        ], "model_capabilities.<model>.inline_reasoning.mode：仅当响应未返回结构化 reasoning_content 时生效") +
+        selectField("inline_reasoning_unclosed_policy", "未闭合标签策略", d.inline_reasoning_unclosed_policy, [
+          { value: "", label: "默认（工具调用时归为思考）" },
+          { value: "tool_calls", label: "工具调用时归为思考" },
+          { value: "keep", label: "保留为正文" },
+          { value: "always", label: "始终归为思考" }
+        ], "model_capabilities.<model>.inline_reasoning.unclosed_policy") +
+        textField("inline_reasoning_tags", "思考标签", inlineTagsToText(d.inline_reasoning_tags),
+          "analysis, thinking", "inline_reasoning.tags：逗号或换行分隔；label 可含空格") +
+        textField("inline_reasoning_answer_tags", "答案包装标签", inlineTagsToText(d.inline_reasoning_answer_tags),
+          "final answer, summary", "inline_reasoning.answer_tags：包装标签会剥离但保留正文")
+      ) +
+      note("开启后仅识别消息开头的控制标签；无标签正文不做猜测。")
+    ) +
     section("自动压缩", grid(
       numField("auto_compact_ratio", "压缩比例", d.auto_compact_ratio, "如 0.85",
         "auto_compact_ratio：达到上下文窗口该比例时触发压缩（0 = 不按比例）") +
@@ -978,6 +1088,7 @@ function modelConfiguredCount(d) {
   if (d.auto_compact_mode) { n++; }
   if (d.supports_remote_compact) { n++; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { n++; }
+  if (effectiveInlineReasoningMode(d)) { n++; }
   if (d.input_modalities && d.input_modalities.length) { n++; }
   if (d.image_generation) { n++; }
   if (d.images_generations_api) { n++; }
@@ -999,6 +1110,8 @@ function collectModelDrafts() {
       d[field] = el.value === "" ? null : el.value === "true";
     } else if (field === "reasoning_efforts" || field === "input_modalities") {
       d[field] = listFromText(el.value);
+    } else if (field === "inline_reasoning_tags" || field === "inline_reasoning_answer_tags") {
+      d[field] = inlineTagsFromText(el.value);
     } else if (field === "reasoning_effort_budgets") {
       var budgets = budgetsFromText(el.value);
       if (budgets !== null) { d[field] = budgets; }
@@ -1064,6 +1177,7 @@ function saveProvider(ev) {
       replay_reasoning_content: (d.replay_reasoning_content === true || d.replay_reasoning_content === false)
         ? d.replay_reasoning_content
         : null,
+      inline_reasoning: inlineReasoningPayload(d),
       input_modalities: (d.input_modalities || []).slice(),
       native_tools: {
         image_generation: !!d.image_generation,

@@ -1765,6 +1765,9 @@ func cloneProviderModelCapabilities(input map[string]config.ModelCapabilitySpec)
 		if len(value.InputModalities) > 0 {
 			cloned.InputModalities = append([]string(nil), value.InputModalities...)
 		}
+		if value.InlineReasoning != nil {
+			cloned.InlineReasoning = config.CloneInlineReasoningConfig(value.InlineReasoning)
+		}
 		output[key] = cloned
 	}
 	return output

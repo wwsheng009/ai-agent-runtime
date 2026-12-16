@@ -241,9 +241,12 @@ type ModelCapabilitySpec struct {
 	//   - nil   = 未声明，回退到 provider/model 名称启发式（保持既有行为）；
 	//   - true  = 强制回传（用于名字里不含 deepseek 的第三方站点）；
 	//   - false = 禁止注入（用于名字里含 deepseek 但并不强制该契约的站点）。
-	ReplayReasoningContent *bool          `yaml:"replay_reasoning_content" mapstructure:"replay_reasoning_content" json:"replay_reasoning_content,omitempty"`
-	ReasoningEfforts       []string       `yaml:"reasoning_efforts" mapstructure:"reasoning_efforts" json:"reasoning_efforts"`
-	ReasoningEffortBudgets map[string]int `yaml:"reasoning_effort_budgets" mapstructure:"reasoning_effort_budgets" json:"reasoning_effort_budgets"`
+	ReplayReasoningContent *bool `yaml:"replay_reasoning_content" mapstructure:"replay_reasoning_content" json:"replay_reasoning_content,omitempty"`
+	// InlineReasoning 控制是否把非标准模型写进 content 的标签式思考内容
+	// 重新归类到 reasoning 通道。nil / mode=off 表示保持现有行为。
+	InlineReasoning        *InlineReasoningConfig `yaml:"inline_reasoning,omitempty" mapstructure:"inline_reasoning" json:"inline_reasoning,omitempty"`
+	ReasoningEfforts       []string               `yaml:"reasoning_efforts" mapstructure:"reasoning_efforts" json:"reasoning_efforts"`
+	ReasoningEffortBudgets map[string]int         `yaml:"reasoning_effort_budgets" mapstructure:"reasoning_effort_budgets" json:"reasoning_effort_budgets"`
 	// DefaultReasoningEffort 保留兼容字段；当前运行时不再依赖它做默认推断。
 	DefaultReasoningEffort string  `yaml:"default_reasoning_effort" mapstructure:"default_reasoning_effort" json:"default_reasoning_effort"`
 	MaxContextTokens       int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`

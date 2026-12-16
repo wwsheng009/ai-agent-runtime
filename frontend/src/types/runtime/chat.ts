@@ -74,6 +74,7 @@ export type RuntimeModelCapabilitySpec = {
   reasoning_efforts?: string[];
   reasoning_effort_budgets?: Record<string, number>;
   default_reasoning_effort?: string;
+  inline_reasoning?: import("./provider-ops").ProviderInlineReasoningConfig;
   [key: string]: unknown;
 };
 

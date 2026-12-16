@@ -66,6 +66,12 @@ const snapshot = {
           compact_reasoning_effort: "low", max_context_tokens: 200000, max_tokens: 32000,
           auto_compact_ratio: 0.85, auto_compact_token_limit: 150000, auto_compact_mode: "aggressive",
           supports_remote_compact: true, replay_reasoning_content: true,
+          inline_reasoning: {
+            mode: "auto",
+            tags: ["analysis", "thinking"],
+            answer_tags: ["final answer", "summary"],
+            unclosed_policy: "tool_calls",
+          },
           input_modalities: ["text", "image"],
           native_tools: { image_generation: true, images_generations_api: false },
         },
@@ -146,6 +152,13 @@ check("reasoning efforts echoed", field("m-a", "reasoning_efforts").value === "l
 check("effort budgets echoed", field("m-a", "reasoning_effort_budgets").value === "high: 16000", field("m-a", "reasoning_effort_budgets").value);
 check("input modalities echoed", field("m-a", "input_modalities").value === "text, image", field("m-a", "input_modalities").value);
 check("replay tri-state true selected", field("m-a", "replay_reasoning_content").value === "true", field("m-a", "replay_reasoning_content").value);
+check("inline reasoning mode echoed", field("m-a", "inline_reasoning_mode").value === "auto", field("m-a", "inline_reasoning_mode").value);
+check("inline reasoning tags echoed",
+  field("m-a", "inline_reasoning_tags").value === "analysis, thinking", field("m-a", "inline_reasoning_tags").value);
+check("inline reasoning answer tags echoed",
+  field("m-a", "inline_reasoning_answer_tags").value === "final answer, summary", field("m-a", "inline_reasoning_answer_tags").value);
+check("inline reasoning unclosed policy echoed",
+  field("m-a", "inline_reasoning_unclosed_policy").value === "tool_calls", field("m-a", "inline_reasoning_unclosed_policy").value);
 check("native tool image_generation checked", field("m-a", "image_generation").checked === true, "unchecked");
 check("native tool images_api unchecked", field("m-a", "images_generations_api").checked === false, "checked");
 check("remote compact checked", field("m-a", "supports_remote_compact").checked === true, "unchecked");
@@ -153,6 +166,9 @@ check("remote compact checked", field("m-a", "supports_remote_compact").checked 
 // m-c 的 replay_reasoning_content=false 必须与“未声明”区分开。
 check("replay tri-state false selected", field("m-c", "replay_reasoning_content").value === "false", field("m-c", "replay_reasoning_content").value);
 check("replay tri-state unset for m-b", field("m-b", "replay_reasoning_content").value === "", field("m-b", "replay_reasoning_content").value);
+check("inline reasoning unset for m-b",
+  field("m-b", "inline_reasoning_mode").value === "" && field("m-b", "inline_reasoning_tags").value === "",
+  field("m-b", "inline_reasoning_mode").value);
 
 // ---- 3. 编辑上下文大小并保存 ----
 const ctx = field("m-a", "max_context_tokens");
@@ -162,6 +178,16 @@ out.value = "64000";
 const replay = field("m-a", "replay_reasoning_content");
 replay.value = "";
 replay.dispatchEvent(new window.Event("change", { bubbles: true }));
+const inlineMode = field("m-a", "inline_reasoning_mode");
+inlineMode.value = "tags";
+inlineMode.dispatchEvent(new window.Event("change", { bubbles: true }));
+const inlineTags = field("m-a", "inline_reasoning_tags");
+inlineTags.value = "analysis, custom";
+const inlineAnswerTags = field("m-a", "inline_reasoning_answer_tags");
+inlineAnswerTags.value = "final answer";
+const inlineUnclosed = field("m-a", "inline_reasoning_unclosed_policy");
+inlineUnclosed.value = "keep";
+inlineUnclosed.dispatchEvent(new window.Event("change", { bubbles: true }));
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
 await flush(30);
 
@@ -186,6 +212,14 @@ if (lastSaveBody) {
     JSON.stringify(caps["m-a"].input_modalities) === JSON.stringify(["text", "image"]), caps["m-a"].input_modalities);
   check("cleared replay contract submitted as null",
     caps["m-a"].replay_reasoning_content === null, caps["m-a"].replay_reasoning_content);
+  check("inline reasoning edits submitted",
+    caps["m-a"].inline_reasoning.mode === "tags" &&
+    JSON.stringify(caps["m-a"].inline_reasoning.tags) === JSON.stringify(["analysis", "custom"]) &&
+    JSON.stringify(caps["m-a"].inline_reasoning.answer_tags) === JSON.stringify(["final answer"]) &&
+    caps["m-a"].inline_reasoning.unclosed_policy === "keep",
+    caps["m-a"].inline_reasoning);
+  check("disabled inline reasoning submitted as off",
+    caps["m-c"].inline_reasoning.mode === "off", caps["m-c"].inline_reasoning);
   check("replay false preserved for m-c",
     caps["m-c"].replay_reasoning_content === false, caps["m-c"].replay_reasoning_content);
   check("unconfigured model cleared on submit",

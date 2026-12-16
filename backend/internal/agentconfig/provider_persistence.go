@@ -433,7 +433,7 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	if len(spec.InputModalities) > 0 {
 		upsertYAMLMappingValue(node, "input_modalities", stringSliceYAMLNode(spec.InputModalities))
 	}
-	if spec.NativeTools.ImageGeneration || spec.NativeTools.ImagesGenerationsAPI {
+	if spec.NativeTools.ImageGeneration || spec.NativeTools.ImagesGenerationsAPI || spec.NativeTools.WebSearch != nil {
 		tools := &yaml.Node{Kind: yaml.MappingNode}
 		if spec.NativeTools.ImageGeneration {
 			upsertYAMLMappingValue(tools, "image_generation", boolYAMLNode(true))
@@ -441,10 +441,38 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 		if spec.NativeTools.ImagesGenerationsAPI {
 			upsertYAMLMappingValue(tools, "images_generations_api", boolYAMLNode(true))
 		}
+		if spec.NativeTools.WebSearch != nil {
+			webSearch := &yaml.Node{Kind: yaml.MappingNode}
+			upsertYAMLMappingValue(webSearch, "supported", boolYAMLNode(spec.NativeTools.WebSearch.Supported))
+			upsertNonZeroStringYAMLValue(webSearch, "tool_type", spec.NativeTools.WebSearch.ToolType)
+			upsertNonZeroStringYAMLValue(webSearch, "protocol", spec.NativeTools.WebSearch.Protocol)
+			upsertYAMLMappingValue(tools, "web_search", webSearch)
+		}
 		upsertYAMLMappingValue(node, "native_tools", tools)
 	}
 	if spec.ReasoningModel {
 		upsertYAMLMappingValue(node, "reasoning_model", boolYAMLNode(true))
+	}
+	if spec.ReplayReasoningContent != nil {
+		upsertYAMLMappingValue(node, "replay_reasoning_content", boolYAMLNode(*spec.ReplayReasoningContent))
+	}
+	if !InlineReasoningConfigIsEmpty(spec.InlineReasoning) {
+		inlineNode := &yaml.Node{Kind: yaml.MappingNode}
+		if mode := strings.ToLower(strings.TrimSpace(spec.InlineReasoning.Mode)); mode != "" {
+			upsertYAMLMappingValue(inlineNode, "mode", stringYAMLNode(mode))
+		}
+		if tags := normalizeInlineReasoningTagList(spec.InlineReasoning.Tags); len(tags) > 0 {
+			upsertYAMLMappingValue(inlineNode, "tags", stringSliceYAMLNode(tags))
+		}
+		if answerTags := normalizeInlineReasoningTagList(spec.InlineReasoning.AnswerTags); len(answerTags) > 0 {
+			upsertYAMLMappingValue(inlineNode, "answer_tags", stringSliceYAMLNode(answerTags))
+		}
+		if unclosed := strings.ToLower(strings.TrimSpace(spec.InlineReasoning.UnclosedPolicy)); unclosed != "" {
+			upsertYAMLMappingValue(inlineNode, "unclosed_policy", stringYAMLNode(unclosed))
+		}
+		if len(inlineNode.Content) > 0 {
+			upsertYAMLMappingValue(node, "inline_reasoning", inlineNode)
+		}
 	}
 	if len(spec.ReasoningEfforts) > 0 {
 		upsertYAMLMappingValue(node, "reasoning_efforts", stringSliceYAMLNode(spec.ReasoningEfforts))
@@ -464,6 +492,10 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 		upsertYAMLMappingValue(node, "supports_remote_compact", boolYAMLNode(true))
 	}
 	upsertNonZeroStringYAMLValue(node, "compact_reasoning_effort", spec.CompactReasoningEffort)
+	if spec.SupportsSearchTool != nil {
+		upsertYAMLMappingValue(node, "supports_search_tool", boolYAMLNode(*spec.SupportsSearchTool))
+	}
+	upsertNonZeroStringYAMLValue(node, "web_search_tool_type", spec.WebSearchToolType)
 	return node
 }
 
@@ -471,7 +503,10 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 	return len(spec.InputModalities) == 0 &&
 		!spec.NativeTools.ImageGeneration &&
 		!spec.NativeTools.ImagesGenerationsAPI &&
+		spec.NativeTools.WebSearch == nil &&
 		!spec.ReasoningModel &&
+		spec.ReplayReasoningContent == nil &&
+		InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&
 		strings.TrimSpace(spec.DefaultReasoningEffort) == "" &&
@@ -481,7 +516,9 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		spec.AutoCompactTokenLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		!spec.SupportsRemoteCompact &&
-		strings.TrimSpace(spec.CompactReasoningEffort) == ""
+		strings.TrimSpace(spec.CompactReasoningEffort) == "" &&
+		spec.SupportsSearchTool == nil &&
+		strings.TrimSpace(spec.WebSearchToolType) == ""
 }
 
 func upsertNonZeroStringYAMLValue(node *yaml.Node, key, value string) {

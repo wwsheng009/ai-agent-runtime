@@ -49,6 +49,9 @@ func CloneModelCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig
 			cloned.ReasoningEffortBudgets[key] = value
 		}
 	}
+	if input.InlineReasoning != nil {
+		cloned.InlineReasoning = agentconfig.CloneInlineReasoningConfig(input.InlineReasoning)
+	}
 	return cloned
 }
 

@@ -34,6 +34,7 @@ type ChatWebConfigModel struct {
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
+	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
 	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
 }
@@ -55,6 +56,7 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
 		SupportsRemoteCompact:  spec.SupportsRemoteCompact,
 		ReplayReasoningContent: spec.ReplayReasoningContent,
+		InlineReasoning:        config.CloneInlineReasoningConfig(spec.InlineReasoning),
 		InputModalities:        append([]string(nil), spec.InputModalities...),
 		NativeTools:            spec.NativeTools,
 	}
@@ -96,6 +98,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		!spec.SupportsRemoteCompact &&
 		spec.ReplayReasoningContent == nil &&
+		config.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""
 }
 

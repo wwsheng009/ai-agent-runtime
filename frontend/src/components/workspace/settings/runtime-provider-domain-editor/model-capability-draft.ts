@@ -19,6 +19,12 @@ import type {
 } from "@/types/runtime";
 
 import { isConfigRecord } from "../runtime-provider-config-utils";
+import {
+  buildInlineReasoningSpec,
+  effectiveInlineReasoningMode,
+  mergeInlineReasoningDraftFields,
+  readInlineReasoningDraftFields,
+} from "./model-inline-reasoning";
 
 /** 单模型能力草稿：所有字段都允许为空（未声明）。 */
 export type ProviderModelDraft = {
@@ -26,6 +32,11 @@ export type ProviderModelDraft = {
   reasoningModel: boolean;
   /** 三态：null=未声明（回退启发式）；true=强制回传；false=禁止注入。 */
   replayReasoningContent: boolean | null;
+  /** 内联思考识别模式：""=关闭；auto=内置标签+自定义；tags=仅配置标签。 */
+  inlineReasoningMode: string;
+  inlineReasoningTagsText: string;
+  inlineReasoningAnswerTagsText: string;
+  inlineReasoningUnclosedPolicy: string;
   inputModalities: string[];
   reasoningEffortsText: string;
   reasoningEffortBudgetsText: string;
@@ -47,6 +58,7 @@ const KNOWN_CAPABILITY_KEYS = new Set([
   "native_tools",
   "reasoning_model",
   "replay_reasoning_content",
+  "inline_reasoning",
   "reasoning_efforts",
   "reasoning_effort_budgets",
   "default_reasoning_effort",
@@ -67,6 +79,10 @@ export function emptyProviderModelDraft(): ProviderModelDraft {
     extraFields: {},
     reasoningModel: false,
     replayReasoningContent: null,
+    inlineReasoningMode: "",
+    inlineReasoningTagsText: "",
+    inlineReasoningAnswerTagsText: "",
+    inlineReasoningUnclosedPolicy: "",
     inputModalities: [],
     reasoningEffortsText: "",
     reasoningEffortBudgetsText: "",
@@ -192,6 +208,7 @@ export function providerModelDraftFromCapabilityFields(
   const replay = fields.replay_reasoning_content;
   draft.replayReasoningContent =
     replay === true || replay === false ? replay : null;
+  Object.assign(draft, readInlineReasoningDraftFields(fields.inline_reasoning));
   draft.inputModalities = normalizeProviderModelIDs(fields.input_modalities);
   draft.reasoningEffortsText = normalizeProviderModelIDs(
     fields.reasoning_efforts,
@@ -265,6 +282,7 @@ export function mergeProviderModelDraft(
       incoming.replayReasoningContent !== null
         ? incoming.replayReasoningContent
         : base.replayReasoningContent,
+    ...mergeInlineReasoningDraftFields(base, incoming),
     inputModalities:
       incoming.inputModalities.length > 0
         ? [...incoming.inputModalities]
@@ -386,6 +404,9 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
   if (draft.replayReasoningContent !== null) {
     return false;
   }
+  if (effectiveInlineReasoningMode(draft) !== "") {
+    return false;
+  }
   if (draft.inputModalities.length > 0) {
     return false;
   }
@@ -419,6 +440,10 @@ export function providerModelDraftToSpec(
   }
   if (draft.replayReasoningContent !== null) {
     spec.replay_reasoning_content = draft.replayReasoningContent;
+  }
+  const inlineReasoning = buildInlineReasoningSpec(draft);
+  if (inlineReasoning) {
+    spec.inline_reasoning = inlineReasoning;
   }
   const modalities = normalizeProviderModelIDs(draft.inputModalities);
   if (modalities.length > 0) {

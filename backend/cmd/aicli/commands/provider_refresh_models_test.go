@@ -18,6 +18,10 @@ func TestRefreshProviderModelCapabilitiesFromEndpointEndpointWins(t *testing.T) 
 				MaxContextTokens:       131072,
 				NativeTools:            config.NativeToolCapabilities{ImageGeneration: true},
 				ReplayReasoningContent: boolPtrForRefreshTest(true),
+				InlineReasoning: &config.InlineReasoningConfig{
+					Mode:           config.InlineReasoningModeAuto,
+					UnclosedPolicy: config.InlineReasoningUnclosedToolCalls,
+				},
 				AutoCompactRatio:       0.8,
 				AutoCompactTokenLimit:  100000,
 				AutoCompactMode:        "aggressive",
@@ -70,6 +74,9 @@ func TestRefreshProviderModelCapabilitiesFromEndpointEndpointWins(t *testing.T) 
 	}
 	if spec.ReplayReasoningContent == nil || !*spec.ReplayReasoningContent {
 		t.Errorf("ReplayReasoningContent = %v, want preserved true", spec.ReplayReasoningContent)
+	}
+	if spec.InlineReasoning == nil || spec.InlineReasoning.Mode != config.InlineReasoningModeAuto {
+		t.Errorf("InlineReasoning = %#v, want preserved auto policy", spec.InlineReasoning)
 	}
 	if spec.AutoCompactRatio != 0.8 || spec.AutoCompactTokenLimit != 100000 || spec.AutoCompactMode != "aggressive" {
 		t.Errorf("auto compact settings lost: %#v", spec)

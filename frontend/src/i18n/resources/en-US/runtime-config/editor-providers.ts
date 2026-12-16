@@ -224,10 +224,12 @@ export const enRuntimeConfigEditorProviders = {
         chipRemoteCompact: "remote compact",
         chipReplayOn: "replay reasoning",
         chipReplayOff: "block reasoning replay",
+        chipInlineReasoning: "inline reasoning",
         chipImageGeneration: "image generation",
         chipImagesApi: "images API",
         sections: {
           reasoning: "Reasoning",
+          inlineReasoning: "Inline reasoning detection",
           context: "Context & output",
           compact: "Auto compact",
           modalities: "Input modalities",
@@ -277,6 +279,29 @@ export const enRuntimeConfigEditorProviders = {
           supportsRemoteCompactToggle: "Supports remote compact",
           imageGeneration: "Native image generation",
           imagesGenerationsApi: "Images Generations API",
+          inlineReasoningMode: "Detection mode",
+          inlineReasoningModeHint:
+            "Applies only when the model does not return structured reasoning_content; disabled keeps current behavior.",
+          inlineReasoningModeOff: "Disabled",
+          inlineReasoningModeAuto: "Auto (built-in + custom tags)",
+          inlineReasoningModeTags: "Configured tags only",
+          inlineReasoningTags: "Reasoning tags",
+          inlineReasoningTagsHint:
+            "Comma or newline separated; auto mode merges with built-in analysis / thinking / think / reasoning.",
+          inlineReasoningTagsPlaceholder: "analysis, thinking",
+          inlineReasoningAnswerTags: "Answer wrapper tags",
+          inlineReasoningAnswerTagsHint:
+            "Wrapper tags are stripped while their content stays in the reply; auto mode includes final answer / summary.",
+          inlineReasoningAnswerTagsPlaceholder: "final answer, summary",
+          inlineReasoningUnclosedPolicy: "Unclosed tag policy",
+          inlineReasoningUnclosedPolicyHint:
+            "How to classify an unclosed reasoning tag; the default only promotes it when tool calls are present, avoiding hiding final answers.",
+          inlineReasoningUnclosedDefault: "Default (promote with tool calls)",
+          inlineReasoningUnclosedKeep: "Keep as content",
+          inlineReasoningUnclosedToolCalls: "Promote when tool calls exist",
+          inlineReasoningUnclosedAlways: "Always promote to reasoning",
+          inlineReasoningNote:
+            "When enabled, only leading control tags are recognized; untagged prose is not guessed.",
         },
         modality: {
           honoredHint: "Consumed by the runtime",

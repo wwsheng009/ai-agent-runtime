@@ -173,6 +173,13 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
       label: t("editor.providers.models.editor.chipReplayOff"),
     });
   }
+  if (summary.inlineReasoningMode) {
+    chips.push({
+      key: "inline-reasoning",
+      label: t("editor.providers.models.editor.chipInlineReasoning"),
+      highlight: true,
+    });
+  }
   if (summary.inputModalities.length > 0) {
     chips.push({
       key: "modalities",

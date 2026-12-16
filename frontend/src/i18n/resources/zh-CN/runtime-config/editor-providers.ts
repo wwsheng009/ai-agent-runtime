@@ -215,10 +215,12 @@ export const zhRuntimeConfigEditorProviders = {
         chipRemoteCompact: "远端压缩",
         chipReplayOn: "回传 reasoning",
         chipReplayOff: "禁注入 reasoning",
+        chipInlineReasoning: "内联思考",
         chipImageGeneration: "图像生成",
         chipImagesApi: "images API",
         sections: {
           reasoning: "Reasoning / 思考",
+          inlineReasoning: "内联思考识别",
           context: "上下文与输出",
           compact: "自动压缩",
           modalities: "输入模态",
@@ -264,6 +266,29 @@ export const zhRuntimeConfigEditorProviders = {
           supportsRemoteCompactToggle: "支持远端 compact",
           imageGeneration: "原生图像生成",
           imagesGenerationsApi: "Images Generations API",
+          inlineReasoningMode: "思考识别模式",
+          inlineReasoningModeHint:
+            "仅当模型未返回结构化 reasoning_content 时生效；未启用时保持现有行为。",
+          inlineReasoningModeOff: "未启用",
+          inlineReasoningModeAuto: "自动（内置标签 + 自定义）",
+          inlineReasoningModeTags: "仅配置标签",
+          inlineReasoningTags: "思考标签",
+          inlineReasoningTagsHint:
+            "逗号或换行分隔；自动模式会与内置 analysis / thinking / think / reasoning 合并。",
+          inlineReasoningTagsPlaceholder: "analysis, thinking",
+          inlineReasoningAnswerTags: "答案包装标签",
+          inlineReasoningAnswerTagsHint:
+            "包装标签会从正文剥离但保留内容；自动模式内置 final answer / summary。",
+          inlineReasoningAnswerTagsPlaceholder: "final answer, summary",
+          inlineReasoningUnclosedPolicy: "未闭合标签策略",
+          inlineReasoningUnclosedPolicyHint:
+            "思考标签未闭合时如何归类；默认仅在带工具调用时归为思考，避免吞掉最终答案。",
+          inlineReasoningUnclosedDefault: "默认（工具调用时归为思考）",
+          inlineReasoningUnclosedKeep: "保留为正文",
+          inlineReasoningUnclosedToolCalls: "工具调用时归为思考",
+          inlineReasoningUnclosedAlways: "始终归为思考",
+          inlineReasoningNote:
+            "开启后仅识别消息开头的控制标签；无标签正文不做猜测。",
         },
         modality: {
           honoredHint: "运行时消费该模态",

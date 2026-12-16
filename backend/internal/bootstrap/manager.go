@@ -644,6 +644,9 @@ func cloneRuntimeModelCapabilities(input map[string]agentconfig.ModelCapabilityS
 		if len(value.InputModalities) > 0 {
 			cloned.InputModalities = append([]string(nil), value.InputModalities...)
 		}
+		if value.InlineReasoning != nil {
+			cloned.InlineReasoning = agentconfig.CloneInlineReasoningConfig(value.InlineReasoning)
+		}
 		output[key] = cloned
 	}
 	return output

@@ -44,6 +44,7 @@ type ModelMetadata struct {
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
+	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
 	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
 }
@@ -115,6 +116,7 @@ func MatchMetadata(req MetadataRequest) map[string]ModelMetadata {
 			AutoCompactMode:        view.AutoCompactMode,
 			SupportsRemoteCompact:  view.SupportsRemoteCompact,
 			ReplayReasoningContent: view.ReplayReasoningContent,
+			InlineReasoning:        config.CloneInlineReasoningConfig(view.InlineReasoning),
 			InputModalities:        view.InputModalities,
 			NativeTools:            view.NativeTools,
 		}

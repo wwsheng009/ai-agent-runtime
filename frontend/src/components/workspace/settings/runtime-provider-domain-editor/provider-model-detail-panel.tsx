@@ -16,6 +16,7 @@ import { Select } from "@/components/ui/select";
 import { ConfigFormField } from "../config-form-field";
 import { editorControlClassName } from "../editor-control-class";
 import { type ProviderModelDraft } from "./model-capability-draft";
+import { ProviderInlineReasoningSection } from "./provider-inline-reasoning-section";
 import {
   PROVIDER_MODALITY_VOCAB,
   toggleProviderModality,
@@ -196,6 +197,8 @@ export function ProviderModelDetailPanel({
             </ConfigFormField>
           </div>
         </section>
+
+        <ProviderInlineReasoningSection draft={draft} onChange={update} />
 
         <section className="space-y-2">
           <SectionTitle text={t("editor.providers.models.editor.sections.context")} />

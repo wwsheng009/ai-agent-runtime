@@ -22,6 +22,7 @@ import {
   type ProviderModelDraft,
   splitProviderModelIDInput,
 } from "./model-capability-draft";
+import { effectiveInlineReasoningMode } from "./model-inline-reasoning";
 import { summarizeProviderModelDraft } from "./model-capability-summary";
 import { ProviderModelDetailPanel } from "./provider-model-detail-panel";
 import { ModelListRow } from "./provider-model-list-row";
@@ -394,6 +395,7 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
   return (
     draft.reasoningModel ||
     draft.replayReasoningContent !== null ||
+    effectiveInlineReasoningMode(draft) !== "" ||
     draft.inputModalities.length > 0 ||
     draft.imageGeneration ||
     draft.imagesGenerationsApi ||

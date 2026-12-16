@@ -868,6 +868,9 @@ func cloneModelCapabilityMap(input map[string]agentconfig.ModelCapabilitySpec) m
 				cloned.ReasoningEffortBudgets[effort] = budget
 			}
 		}
+		if value.InlineReasoning != nil {
+			cloned.InlineReasoning = agentconfig.CloneInlineReasoningConfig(value.InlineReasoning)
+		}
 		output[key] = cloned
 	}
 	return output

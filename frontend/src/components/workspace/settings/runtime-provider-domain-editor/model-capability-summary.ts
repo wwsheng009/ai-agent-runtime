@@ -7,6 +7,7 @@ import {
   parseReasoningEffortsText,
   type ProviderModelDraft,
 } from "./model-capability-draft";
+import { effectiveInlineReasoningMode } from "./model-inline-reasoning";
 
 /** 列表行摘要（组件据此渲染 chip 文案）。 */
 export type ProviderModelDraftSummary = {
@@ -17,6 +18,7 @@ export type ProviderModelDraftSummary = {
   defaultReasoningEffort: string;
   imageGeneration: boolean;
   imagesGenerationsApi: boolean;
+  inlineReasoningMode: string;
   inputModalities: string[];
   maxContextTokens: number;
   maxTokens: number;
@@ -42,6 +44,7 @@ export function summarizeProviderModelDraft(
     autoCompactMode: draft.autoCompactMode.trim(),
     supportsRemoteCompact: draft.supportsRemoteCompact,
     replayReasoningContent: draft.replayReasoningContent,
+    inlineReasoningMode: effectiveInlineReasoningMode(draft),
     inputModalities: [...draft.inputModalities],
     imageGeneration: draft.imageGeneration,
     imagesGenerationsApi: draft.imagesGenerationsApi,

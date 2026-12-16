@@ -57,17 +57,163 @@ func (c Chain) NormalizeProcessResult(result *llmadapter.ProcessResult) *llmadap
 	return result
 }
 
-// NormalizeStreamChunk applies provider-specific fixes to one streaming JSON
-// chunk before the protocol adapter accumulates it. Configured response
-// markers are stripped from delta content and reasoning first.
-func (c Chain) NormalizeStreamChunk(chunk map[string]interface{}) map[string]interface{} {
-	chunk = stripStreamChunkMarkers(c.ctx.ResponseMarkers, chunk)
+func (c Chain) normalizeStreamAdapterChunk(chunk map[string]interface{}) map[string]interface{} {
 	for _, adapter := range c.adapters {
 		if normalized, ok := adapter.NormalizeStreamChunk(c.ctx, chunk); ok {
 			chunk = normalized
 		}
 	}
 	return chunk
+}
+
+// NormalizeStreamChunks applies provider-specific fixes to one streaming JSON
+// chunk before the protocol adapter accumulates it. Configured response
+// markers are stripped first, then inline reasoning blocks may split one input
+// chunk into multiple ordered output chunks (for example <thinking>...</thinking>
+// followed by content, or a buffered unclosed block committed by tool_calls).
+func (c Chain) NormalizeStreamChunks(chunk map[string]interface{}) []map[string]interface{} {
+	chunk = stripStreamChunkMarkers(c.ctx.ResponseMarkers, chunk)
+	chunks := []map[string]interface{}{chunk}
+	if c.inlineReasoning != nil {
+		chunks = c.inlineReasoning.NormalizeChunk(chunk)
+	}
+	for index, item := range chunks {
+		chunks[index] = c.normalizeStreamAdapterChunk(item)
+	}
+	return chunks
+}
+
+// FlushStreamChunks emits any inline-reasoning buffers still pending at end of
+// stream (for example an unclosed <thinking> block under the tool_calls policy).
+func (c Chain) FlushStreamChunks() []map[string]interface{} {
+	if c.inlineReasoning == nil {
+		return nil
+	}
+	chunks := c.inlineReasoning.FlushChunks()
+	for index, item := range chunks {
+		chunks[index] = c.normalizeStreamAdapterChunk(item)
+	}
+	return chunks
+}
+
+// NormalizeStreamChunk is the single-chunk compatibility form. When inline
+// reasoning is enabled it treats the chunk as a complete standalone unit (used
+// by legacy per-chunk pipelines); the SSE stream wrapper uses
+// NormalizeStreamChunks so state is preserved across chunks.
+func (c Chain) NormalizeStreamChunk(chunk map[string]interface{}) map[string]interface{} {
+	if c.inlineReasoning == nil {
+		chunk = stripStreamChunkMarkers(c.ctx.ResponseMarkers, chunk)
+		return c.normalizeStreamAdapterChunk(chunk)
+	}
+	chunks := c.NormalizeStreamChunks(chunk)
+	chunks = append(chunks, c.FlushStreamChunks()...)
+	if len(chunks) == 0 {
+		return clearInlineStreamContent(stripStreamChunkMarkers(c.ctx.ResponseMarkers, chunk))
+	}
+	if len(chunks) == 1 {
+		return chunks[0]
+	}
+	return mergeInlineStreamChunks(chunks)
+}
+
+func clearInlineStreamContent(chunk map[string]interface{}) map[string]interface{} {
+	if len(chunk) == 0 {
+		return chunk
+	}
+	out := make(map[string]interface{}, len(chunk))
+	for key, value := range chunk {
+		if key != "choices" {
+			out[key] = value
+		}
+	}
+	choices, _ := chunk["choices"].([]interface{})
+	cleared := make([]interface{}, 0, len(choices))
+	for _, rawChoice := range choices {
+		choice, ok := rawChoice.(map[string]interface{})
+		if !ok {
+			cleared = append(cleared, rawChoice)
+			continue
+		}
+		clonedChoice := make(map[string]interface{}, len(choice))
+		for key, value := range choice {
+			if key == "delta" {
+				continue
+			}
+			clonedChoice[key] = value
+		}
+		delta, _ := choice["delta"].(map[string]interface{})
+		clonedDelta := make(map[string]interface{}, len(delta))
+		for key, value := range delta {
+			if key == "content" || key == "reasoning_content" || key == "reasoning" {
+				continue
+			}
+			clonedDelta[key] = value
+		}
+		if _, hadContent := delta["content"]; hadContent {
+			clonedDelta["content"] = ""
+		}
+		clonedChoice["delta"] = clonedDelta
+		cleared = append(cleared, clonedChoice)
+	}
+	out["choices"] = cleared
+	return out
+}
+
+func mergeInlineStreamChunks(chunks []map[string]interface{}) map[string]interface{} {
+	if len(chunks) == 0 {
+		return nil
+	}
+	last := chunks[len(chunks)-1]
+	out := make(map[string]interface{}, len(last))
+	for key, value := range last {
+		if key != "choices" {
+			out[key] = value
+		}
+	}
+	lastChoices, _ := last["choices"].([]interface{})
+	if len(lastChoices) == 0 {
+		out["choices"] = []interface{}{}
+		return out
+	}
+	lastChoice, _ := lastChoices[0].(map[string]interface{})
+	mergedChoice := make(map[string]interface{}, len(lastChoice))
+	for key, value := range lastChoice {
+		if key != "delta" {
+			mergedChoice[key] = value
+		}
+	}
+	lastDelta, _ := lastChoice["delta"].(map[string]interface{})
+	mergedDelta := make(map[string]interface{}, len(lastDelta)+2)
+	for key, value := range lastDelta {
+		if key == "content" || key == "reasoning_content" || key == "reasoning" {
+			continue
+		}
+		mergedDelta[key] = value
+	}
+	var contentBuilder, reasoningBuilder strings.Builder
+	for _, chunk := range chunks {
+		choices, _ := chunk["choices"].([]interface{})
+		if len(choices) == 0 {
+			continue
+		}
+		choice, _ := choices[0].(map[string]interface{})
+		delta, _ := choice["delta"].(map[string]interface{})
+		if text, ok := delta["content"].(string); ok {
+			contentBuilder.WriteString(text)
+		}
+		if text, ok := delta["reasoning_content"].(string); ok {
+			reasoningBuilder.WriteString(text)
+		}
+	}
+	if contentBuilder.Len() > 0 {
+		mergedDelta["content"] = contentBuilder.String()
+	}
+	if reasoningBuilder.Len() > 0 {
+		mergedDelta["reasoning_content"] = reasoningBuilder.String()
+	}
+	mergedChoice["delta"] = mergedDelta
+	out["choices"] = []interface{}{mergedChoice}
+	return out
 }
 
 // stripStreamChunkMarkers removes configured literal markers from the delta
@@ -130,7 +276,7 @@ func NormalizeStreamReadCloser(ctx Context, reader io.Reader) io.ReadCloser {
 		return nil
 	}
 	chain := NewChain(ctx)
-	if len(chain.adapters) == 0 {
+	if len(chain.adapters) == 0 && chain.inlineReasoning == nil {
 		return &passthroughReadCloser{Reader: reader, source: closerFor(reader)}
 	}
 
@@ -157,22 +303,37 @@ func NormalizeStreamReadCloser(ctx Context, reader io.Reader) io.ReadCloser {
 			// 首选：按 SSE 规范把同一事件的多行 data 用 \n 拼接后整体解析
 			// （多行 JSON / 被拆开的事件）。失败且确实有多行时，退回逐行解析
 			// ——部分中转省略空行分隔，多行其实是多个独立单行事件。
-			output := dataLines
+			var output []string
 			if joined, ok := normalizeSSEDataPayload(&chain, strings.Join(dataLines, "\n")); ok {
-				output = []string{joined}
+				output = joined
+			} else if len(dataLines) == 1 && strings.TrimSpace(dataLines[0]) == "[DONE]" {
+				output = append(output, encodeStreamChunks(chain.FlushStreamChunks())...)
+				output = append(output, dataLines[0])
 			} else if len(dataLines) > 1 {
 				output = make([]string, 0, len(dataLines))
 				for _, data := range dataLines {
+					if strings.TrimSpace(data) == "[DONE]" {
+						output = append(output, encodeStreamChunks(chain.FlushStreamChunks())...)
+						output = append(output, data)
+						continue
+					}
 					if normalized, ok := normalizeSSEDataPayload(&chain, data); ok {
-						output = append(output, normalized)
+						output = append(output, normalized...)
 					} else {
 						output = append(output, data)
 					}
 				}
+			} else {
+				output = dataLines
 			}
-			for _, data := range output {
+			for index, data := range output {
 				if _, err := fmt.Fprintln(pipeWriter, "data: "+data); err != nil {
 					return err
+				}
+				if index < len(output)-1 {
+					if _, err := fmt.Fprintln(pipeWriter); err != nil {
+						return err
+					}
 				}
 			}
 			dataLines = dataLines[:0]
@@ -198,6 +359,24 @@ func NormalizeStreamReadCloser(ctx Context, reader io.Reader) io.ReadCloser {
 			_ = pipeWriter.CloseWithError(err)
 			return
 		}
+		if extra := encodeStreamChunks(chain.FlushStreamChunks()); len(extra) > 0 {
+			// Ensure pending deferred reasoning is still emitted for streams that
+			// end without an explicit [DONE] or finish_reason chunk.
+			if _, err := fmt.Fprintln(pipeWriter); err != nil {
+				_ = pipeWriter.CloseWithError(err)
+				return
+			}
+			for _, data := range extra {
+				if _, err := fmt.Fprintln(pipeWriter, "data: "+data); err != nil {
+					_ = pipeWriter.CloseWithError(err)
+					return
+				}
+				if _, err := fmt.Fprintln(pipeWriter); err != nil {
+					_ = pipeWriter.CloseWithError(err)
+					return
+				}
+			}
+		}
 		if err := scanner.Err(); err != nil {
 			_ = pipeWriter.CloseWithError(err)
 			return
@@ -207,24 +386,44 @@ func NormalizeStreamReadCloser(ctx Context, reader io.Reader) io.ReadCloser {
 	return result
 }
 
+func encodeStreamChunks(chunks []map[string]interface{}) []string {
+	if len(chunks) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		payload, err := json.Marshal(chunk)
+		if err != nil {
+			continue
+		}
+		out = append(out, string(payload))
+	}
+	return out
+}
+
 // normalizeSSEDataPayload 把一段 SSE data 载荷（已按事件拼接）解析为 JSON 对象
 // 并做兼容转换；不是 JSON 对象（含 [DONE]/空载荷）时返回 ok=false，调用方按原样
-// 透传，保证非 JSON 事件与未知事件不被改写。
-func normalizeSSEDataPayload(chain *Chain, raw string) (string, bool) {
+// 透传，保证非 JSON 事件与未知事件不被改写。一个输入事件可能产出多个有序
+// JSON 载荷（内联思考块分流时按段拆分）。
+func normalizeSSEDataPayload(chain *Chain, raw string) ([]string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "[DONE]" {
-		return "", false
+		return nil, false
 	}
 	var chunk map[string]interface{}
 	if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
-		return "", false
+		return nil, false
 	}
-	normalized := chain.NormalizeStreamChunk(chunk)
-	payload, err := json.Marshal(normalized)
-	if err != nil {
-		return "", false
+	normalized := chain.NormalizeStreamChunks(chunk)
+	out := make([]string, 0, len(normalized))
+	for _, item := range normalized {
+		payload, err := json.Marshal(item)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, string(payload))
 	}
-	return string(payload), true
+	return out, true
 }
 
 type passthroughReadCloser struct {

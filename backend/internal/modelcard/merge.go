@@ -92,6 +92,7 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 		value := *source.ReplayReasoningContent
 		target.ReplayReasoningContent = &value
 	}
+	fillInlineReasoningConfigMissing(target, source.InlineReasoning)
 	if len(target.ReasoningEfforts) == 0 && len(source.ReasoningEfforts) > 0 {
 		target.ReasoningEfforts = append([]string(nil), source.ReasoningEfforts...)
 	}
@@ -124,6 +125,29 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 	}
 	if strings.TrimSpace(target.CompactReasoningEffort) == "" && strings.TrimSpace(source.CompactReasoningEffort) != "" {
 		target.CompactReasoningEffort = strings.TrimSpace(source.CompactReasoningEffort)
+	}
+}
+
+func fillInlineReasoningConfigMissing(target *agentconfig.ModelCapabilitySpec, source *agentconfig.InlineReasoningConfig) {
+	if target == nil || source == nil {
+		return
+	}
+	if target.InlineReasoning == nil {
+		target.InlineReasoning = agentconfig.CloneInlineReasoningConfig(source)
+		return
+	}
+	current := target.InlineReasoning
+	if strings.TrimSpace(current.Mode) == "" {
+		current.Mode = strings.TrimSpace(source.Mode)
+	}
+	if len(current.Tags) == 0 && len(source.Tags) > 0 {
+		current.Tags = append([]string(nil), source.Tags...)
+	}
+	if len(current.AnswerTags) == 0 && len(source.AnswerTags) > 0 {
+		current.AnswerTags = append([]string(nil), source.AnswerTags...)
+	}
+	if strings.TrimSpace(current.UnclosedPolicy) == "" {
+		current.UnclosedPolicy = strings.TrimSpace(source.UnclosedPolicy)
 	}
 }
 
@@ -171,6 +195,9 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	}
 	if spec.ReplayReasoningContent != nil {
 		fields = append(fields, "replay_reasoning_content")
+	}
+	if !agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) {
+		fields = append(fields, "inline_reasoning")
 	}
 	if len(spec.ReasoningEfforts) > 0 {
 		fields = append(fields, "reasoning_efforts")
@@ -227,6 +254,9 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	if !boolPointersEqual(a.ReplayReasoningContent, b.ReplayReasoningContent) {
 		return false
 	}
+	if !inlineReasoningConfigsEqual(a.InlineReasoning, b.InlineReasoning) {
+		return false
+	}
 	if !stringSlicesEqualFoldOrder(a.ReasoningEfforts, b.ReasoningEfforts) {
 		return false
 	}
@@ -248,6 +278,41 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	}
 	if strings.TrimSpace(a.CompactReasoningEffort) != strings.TrimSpace(b.CompactReasoningEffort) {
 		return false
+	}
+	return true
+}
+
+func inlineReasoningConfigsEqual(a, b *agentconfig.InlineReasoningConfig) bool {
+	left := agentconfig.NormalizeInlineReasoningConfig(a)
+	right := agentconfig.NormalizeInlineReasoningConfig(b)
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	if left.Mode != right.Mode || left.UnclosedPolicy != right.UnclosedPolicy {
+		return false
+	}
+	return stringSetEqualFold(left.Tags, right.Tags) && stringSetEqualFold(left.AnswerTags, right.AnswerTags)
+}
+
+func stringSetEqualFold(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	counts := make(map[string]int, len(a))
+	for _, value := range a {
+		counts[strings.ToLower(strings.TrimSpace(value))]++
+	}
+	for _, value := range b {
+		key := strings.ToLower(strings.TrimSpace(value))
+		if counts[key] == 0 {
+			return false
+		}
+		counts[key]--
+	}
+	for _, count := range counts {
+		if count != 0 {
+			return false
+		}
 	}
 	return true
 }
@@ -293,6 +358,7 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		effectiveNativeSearch.Protocol == "" &&
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
+		agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&
 		strings.TrimSpace(spec.DefaultReasoningEffort) == "" &&

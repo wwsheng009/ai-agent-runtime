@@ -2667,6 +2667,9 @@ func cloneProviderLoginModelCapabilities(input map[string]config.ModelCapability
 			}
 			value.ReasoningEffortBudgets = budgets
 		}
+		if value.InlineReasoning != nil {
+			value.InlineReasoning = config.CloneInlineReasoningConfig(value.InlineReasoning)
+		}
 		output[strings.TrimSpace(key)] = value
 	}
 	return output
@@ -2678,6 +2681,7 @@ func providerLoginModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		!spec.NativeTools.ImagesGenerationsAPI &&
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
+		config.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&
 		strings.TrimSpace(spec.DefaultReasoningEffort) == "" &&

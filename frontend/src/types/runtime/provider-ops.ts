@@ -41,6 +41,15 @@ export type ProviderModelMetadata = {
   compact_reasoning_effort?: string;
   max_context_tokens?: number;
   max_tokens?: number;
+  inline_reasoning?: ProviderInlineReasoningConfig | null;
+};
+
+/** 单模型内联思考识别策略（`inline_reasoning` 子对象）。 */
+export type ProviderInlineReasoningConfig = {
+  mode?: "off" | "auto" | "tags" | string;
+  tags?: string[] | null;
+  answer_tags?: string[] | null;
+  unclosed_policy?: "keep" | "tool_calls" | "always" | string;
 };
 
 /**
@@ -57,6 +66,7 @@ export type ProviderModelCapabilitySpec = {
   } | null;
   reasoning_model?: boolean;
   replay_reasoning_content?: boolean | null;
+  inline_reasoning?: ProviderInlineReasoningConfig | null;
   reasoning_efforts?: string[] | null;
   reasoning_effort_budgets?: Record<string, number> | null;
   default_reasoning_effort?: string;

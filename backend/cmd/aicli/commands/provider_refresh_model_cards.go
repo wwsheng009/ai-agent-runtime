@@ -450,6 +450,9 @@ func diffModelCapabilityFields(before, after config.ModelCapabilitySpec) []strin
 		(before.ReplayReasoningContent != nil && after.ReplayReasoningContent != nil && *before.ReplayReasoningContent != *after.ReplayReasoningContent) {
 		fields = append(fields, "replay_reasoning_content")
 	}
+	if !inlineReasoningConfigsEqual(before.InlineReasoning, after.InlineReasoning) {
+		fields = append(fields, "inline_reasoning")
+	}
 	if !stringSlicesEqualExact(before.ReasoningEfforts, after.ReasoningEfforts) {
 		fields = append(fields, "reasoning_efforts")
 	}
@@ -481,6 +484,35 @@ func diffModelCapabilityFields(before, after config.ModelCapabilitySpec) []strin
 		fields = append(fields, "compact_reasoning_effort")
 	}
 	return fields
+}
+
+func inlineReasoningConfigsEqual(a, b *config.InlineReasoningConfig) bool {
+	left := config.NormalizeInlineReasoningConfig(a)
+	right := config.NormalizeInlineReasoningConfig(b)
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	if left.Mode != right.Mode || left.UnclosedPolicy != right.UnclosedPolicy {
+		return false
+	}
+	return stringSetEqualExact(left.Tags, right.Tags) && stringSetEqualExact(left.AnswerTags, right.AnswerTags)
+}
+
+func stringSetEqualExact(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	counts := make(map[string]int, len(a))
+	for _, value := range a {
+		counts[value]++
+	}
+	for _, value := range b {
+		if counts[value] == 0 {
+			return false
+		}
+		counts[value]--
+	}
+	return true
 }
 
 func stringSlicesEqualExact(a, b []string) bool {

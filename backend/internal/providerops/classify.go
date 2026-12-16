@@ -276,6 +276,7 @@ func matchFetchedModelMetadata(
 			AutoCompactMode:        meta.AutoCompactMode,
 			SupportsRemoteCompact:  meta.SupportsRemoteCompact,
 			ReplayReasoningContent: meta.ReplayReasoningContent,
+			InlineReasoning:        meta.InlineReasoning,
 			InputModalities:        meta.InputModalities,
 			NativeTools:            meta.NativeTools,
 		})

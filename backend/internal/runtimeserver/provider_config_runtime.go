@@ -105,6 +105,9 @@ func cloneRuntimeModelCapabilities(input map[string]agentconfig.ModelCapabilityS
 				cloned.ReasoningEffortBudgets[key] = budget
 			}
 		}
+		if value.InlineReasoning != nil {
+			cloned.InlineReasoning = agentconfig.CloneInlineReasoningConfig(value.InlineReasoning)
+		}
 		output[key] = cloned
 	}
 	return output

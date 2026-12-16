@@ -18,6 +18,7 @@ import {
   providerModelDraftsFromRecord,
   splitProviderModelIDInput,
 } from "./model-capability-draft";
+import { parseInlineReasoningTagsText } from "./model-inline-reasoning";
 import {
   formatTokenCount,
   summarizeProviderModelDraft,
@@ -40,6 +41,12 @@ describe("providerModelDraftFromCapabilityFields", () => {
       auto_compact_token_limit: 100000,
       auto_compact_mode: "local",
       supports_remote_compact: true,
+      inline_reasoning: {
+        mode: "auto",
+        tags: ["analysis", "thinking"],
+        answer_tags: ["final answer", "summary"],
+        unclosed_policy: "tool_calls",
+      },
       native_tools: { image_generation: true, images_generations_api: true },
     });
 
@@ -57,6 +64,10 @@ describe("providerModelDraftFromCapabilityFields", () => {
       autoCompactTokenLimitText: "100000",
       autoCompactMode: "local",
       supportsRemoteCompact: true,
+      inlineReasoningMode: "auto",
+      inlineReasoningTagsText: "analysis, thinking",
+      inlineReasoningAnswerTagsText: "final answer, summary",
+      inlineReasoningUnclosedPolicy: "tool_calls",
       imageGeneration: true,
       imagesGenerationsApi: true,
     });
@@ -121,6 +132,37 @@ describe("providerModelDraftToSpec", () => {
       max_context_tokens: 200000,
       native_tools: { image_generation: true },
     });
+  });
+
+  it("round-trips inline_reasoning and omits disabled or empty tag modes", () => {
+    const configured = {
+      ...emptyProviderModelDraft(),
+      inlineReasoningMode: "auto",
+      inlineReasoningTagsText: "analysis, <THINKING>",
+      inlineReasoningAnswerTagsText: "final answer, summary",
+      inlineReasoningUnclosedPolicy: "tool_calls",
+    };
+    expect(providerModelDraftToSpec(configured)).toEqual({
+      inline_reasoning: {
+        mode: "auto",
+        tags: ["analysis", "thinking"],
+        answer_tags: ["final answer", "summary"],
+        unclosed_policy: "tool_calls",
+      },
+    });
+
+    expect(
+      providerModelDraftToSpec({
+        ...emptyProviderModelDraft(),
+        inlineReasoningMode: "tags",
+      }),
+    ).toBeNull();
+    expect(
+      providerModelDraftToSpec({
+        ...emptyProviderModelDraft(),
+        inlineReasoningMode: "off",
+      }),
+    ).toBeNull();
   });
 });
 
@@ -208,6 +250,12 @@ describe("text parsing helpers", () => {
     );
   });
 
+  it("parses inline reasoning tags by comma/newline and preserves spaces", () => {
+    expect(
+      parseInlineReasoningTagsText("analysis, <THINKING>\nfinal answer，summary"),
+    ).toEqual(["analysis", "thinking", "final answer", "summary"]);
+  });
+
   it("parses model lists from text and add-box input", () => {
     expect(parseProviderModelIDsText("a, b\nc a")).toEqual(["a", "b", "c"]);
     expect(splitProviderModelIDInput("a b，c")).toEqual(["a", "b", "c"]);
@@ -265,12 +313,14 @@ describe("summarizeProviderModelDraft", () => {
       reasoningEffortsText: "low, high",
       maxContextTokensText: "128000",
       autoCompactTokenLimitText: "100000",
+      inlineReasoningMode: "auto",
     });
     expect(summary).toMatchObject({
       reasoningModel: true,
       reasoningEffortCount: 2,
       maxContextTokens: 128000,
       autoCompactTokenLimit: 100000,
+      inlineReasoningMode: "auto",
     });
     expect(formatTokenCount(128000)).toBe("128K");
     expect(formatTokenCount(1048576)).toBe("1M");
