@@ -192,6 +192,7 @@ func TestChatDebugEndpointListWebFamily(t *testing.T) {
 		"/web/api/config/providers/delete", "/web/api/config/providers/enabled",
 		"/web/api/config/providers/fetch-models", "/web/api/config/providers/probe-models",
 		"/web/api/config/providers/auto-import", "/web/api/config/chat",
+		"/web/api/config/memory",
 		"/web/api/skills", "/web/api/analysis", "/web/api/cache",
 	}
 	registered := map[string]bool{}

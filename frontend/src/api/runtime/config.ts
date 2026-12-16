@@ -9,6 +9,8 @@ import type {
   RuntimeConfigDocumentResponse,
   RuntimeConfigDocumentSaveRequest,
   RuntimeConfigDocumentSaveResponse,
+  RuntimeMemorySettingsResponse,
+  RuntimeMemorySettingsSaveRequest,
   RuntimeServiceRestartResponse,
   RuntimeServiceStatusResponse,
   RuntimeShellSettingsResponse,
@@ -31,6 +33,9 @@ const runtimeApprovalExplainUrl = buildRuntimeUrl(
 );
 const runtimeShellUrl = buildRuntimeUrl("/api/runtime/config/shell");
 const runtimeShellProbeUrl = buildRuntimeUrl("/api/runtime/config/shell/probe");
+const runtimeMemorySettingsUrl = buildRuntimeUrl(
+  "/api/runtime/config/memory",
+);
 const runtimeServiceUrl = buildRuntimeUrl("/api/runtime/service");
 const runtimeServiceRestartUrl = buildRuntimeUrl("/api/runtime/service/restart");
 
@@ -173,6 +178,39 @@ export async function probeRuntimeShellSettings(
     },
     body: JSON.stringify(body),
   });
+}
+
+/** 读取 memory 模式与 provider 路由（runtime.yaml 的 mode/generation/consolidation/dreaming）。 */
+export async function getRuntimeMemorySettings(workspacePath?: string) {
+  const target = workspacePath?.trim();
+  const url = target
+    ? `${runtimeMemorySettingsUrl}?workspace_path=${encodeURIComponent(target)}&scope=workspace`
+    : runtimeMemorySettingsUrl;
+  return fetchRuntimeJson<RuntimeMemorySettingsResponse>(url);
+}
+
+/**
+ * 保存 memory 模式与 provider 路由。未提供的字段保持当前值；显式空串表示恢复自动
+ * 路由或继承上游阶段。
+ */
+export async function saveRuntimeMemorySettings(
+  request: RuntimeMemorySettingsSaveRequest,
+  workspacePath?: string,
+) {
+  const target = workspacePath?.trim();
+  const body = target
+    ? { ...request, workspace_path: target, scope: "workspace" as const }
+    : { ...request, scope: "user" as const };
+  return fetchRuntimeJson<RuntimeMemorySettingsResponse>(
+    runtimeMemorySettingsUrl,
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
 }
 
 /**

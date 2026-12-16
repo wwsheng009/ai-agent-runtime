@@ -1096,6 +1096,8 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/config/shell", h.GetShellSettings).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/config/shell", h.UpdateShellSettings).Methods(http.MethodPut)
 	runtimeRouter.HandleFunc("/config/shell/probe", h.ProbeShellSettings).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/config/memory", h.GetMemorySettings).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/config/memory", h.UpdateMemorySettings).Methods(http.MethodPut)
 	// 网关连接控制面（docs/gateway/12-connection-control.md）：状态 / 手动连接 / 断开 / 重连 / 配置。
 	runtimeRouter.HandleFunc("/gateway/status", h.GetGatewayStatus).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/gateway/connect", h.ConnectGateway).Methods(http.MethodPost)

@@ -114,6 +114,7 @@ var webDebugEndpoints = []struct {
 	{Method: "POST", Path: "/web/api/config/providers/probe-models", Note: "探测 provider 模型可用性"},
 	{Method: "POST", Path: "/web/api/config/providers/auto-import", Note: "从本地客户端配置自动导入 provider"},
 	{Method: "POST", Path: "/web/api/config/chat", Note: "保存 chat 配置（默认 provider/model 等）"},
+	{Method: "GET/POST", Path: "/web/api/config/memory", Note: "读取/保存 memory.mode 与 provider 路由（memory.generation/consolidation/dreaming，合并 .aicli 用户/项目层，写最高可写层）"},
 	{Method: "GET", Path: "/web/api/export", Note: "会话导出下载（?format=full|body|tools|trace，缺省 full；?session_id=<id> 缺省当前会话）。内容与 /export、`aicli export` 同源，响应为 attachment（Content-Disposition 带文件名，X-AICLI-Export-Messages 给出消息条数）"},
 	{Method: "GET", Path: "/web/api/skills", Note: "技能目录（/{name} 拉取单个技能详情）"},
 	{Method: "GET/POST", Path: "/web/api/mcps", Note: "MCP 列表（config+status）/ 新增（写 mcp.yaml 并热重载）"},
@@ -123,7 +124,7 @@ var webDebugEndpoints = []struct {
 	{Method: "GET", Path: "/web/api/analysis", Note: "用量分析（/status|/tools|/subagents|/errors|/routing|/routing/events；/tools 额外返回 available_tools 会话可用工具面，供未使用工具对账）"},
 	{Method: "GET", Path: "/web/api/lsp", Note: "LSP 观测（/status|/overview|/events；池状态与 TUI /lsp status 同源，读数与事件在埋点落地前 available=false）"},
 	{Method: "GET", Path: "/web/api/knowledge", Note: "知识层状态（/status；与 `aicli knowledge status`、runtime-server GET /api/runtime/knowledge/status 同源同形，mode=off 时返回最小载荷而不是 404）"},
-	{Method: "GET", Path: "/web/api/memory", Note: "项目记忆观测（/status|/backlog|/recall；status/jobs/summary/backlog/当前 session recall trace，mode=off 不打开 v2 DB）"},
+	{Method: "GET", Path: "/web/api/memory", Note: "项目记忆观测（/status|/backlog|/recall|/records；status/jobs/summary/backlog/当前 session recall trace/记忆条目列表，mode=off 不打开 v2 DB）"},
 	{Method: "GET", Path: "/web/api/cache", Note: "LLM 缓存分析（/overview|/requests|/messages/{id}/trace）"},
 }
 

@@ -6,6 +6,7 @@ import { loadConfigAdmin } from "./config-admin.js";
 import { loadConnectors } from "./connectors.js";
 import { loadAnalysis, stopAnalysisAuto } from "./analysis.js";
 import { loadLSP, stopLSPAuto } from "./lsp.js";
+import { loadMemory } from "./memory.js";
 import { loadCacheAnalytics, refreshCacheAnalytics } from "./cache.js";
 import { loadDebugInfo, refreshDebugInfo } from "./debug.js";
 import { loadFiles } from "./files.js";
@@ -86,6 +87,8 @@ applyLowBandwidth();
 
 var tabConfigBtn = document.getElementById("tab-config-btn");
 var tabConfigEl = document.getElementById("tab-config");
+var tabMemoryBtn = document.getElementById("tab-memory-btn");
+var tabMemoryEl = document.getElementById("tab-memory");
 var tabConnectorsBtn = document.getElementById("tab-connectors-btn");
 var tabConnectorsEl = document.getElementById("tab-connectors");
 var tabCacheBtn = document.getElementById("tab-cache-btn");
@@ -113,6 +116,7 @@ function activateTab(tabName) {
   var isSchedule = tabName === "schedule";
   var isLog = tabName === "log";
   var isConfig = tabName === "config";
+  var isMemory = tabName === "memory";
   var isConnectors = tabName === "connectors";
   var isCache = tabName === "cache";
   var isAnalysis = tabName === "analysis";
@@ -127,6 +131,7 @@ function activateTab(tabName) {
   if (tabScheduleBtn) { tabScheduleBtn.classList.toggle("active", isSchedule); }
   tabLogBtn.classList.toggle("active", isLog);
   if (tabConfigBtn) { tabConfigBtn.classList.toggle("active", isConfig); }
+  if (tabMemoryBtn) { tabMemoryBtn.classList.toggle("active", isMemory); }
   if (tabConnectorsBtn) { tabConnectorsBtn.classList.toggle("active", isConnectors); }
   if (tabCacheBtn) { tabCacheBtn.classList.toggle("active", isCache); }
   if (tabAnalysisBtn) { tabAnalysisBtn.classList.toggle("active", isAnalysis); }
@@ -141,6 +146,7 @@ function activateTab(tabName) {
   if (tabScheduleEl) { tabScheduleEl.classList.toggle("active", isSchedule); }
   tabLogEl.classList.toggle("active", isLog);
   if (tabConfigEl) { tabConfigEl.classList.toggle("active", isConfig); }
+  if (tabMemoryEl) { tabMemoryEl.classList.toggle("active", isMemory); }
   if (tabConnectorsEl) { tabConnectorsEl.classList.toggle("active", isConnectors); }
   if (tabCacheEl) { tabCacheEl.classList.toggle("active", isCache); }
   if (tabAnalysisEl) { tabAnalysisEl.classList.toggle("active", isAnalysis); }
@@ -164,6 +170,9 @@ function activateTab(tabName) {
   // 两段式删除确认后重拉一次。
   if (isSchedule) { loadSchedule(); }
   if (isConfig) { loadConfigAdmin(); }
+  // 记忆页签：状态、条目与召回记录都可能随记忆 job / 会话变化；首次进入或
+  // 会话变化时拉取，页内 ⟳ 与 SSE 之外的手动刷新见 js/memory.js。
+  if (isMemory) { loadMemory(); }
   // 机器人页签：连接器列表与运行状态随时被宿主/其它端改变，进入即重拉
   //（Schema 只拉一次，见 js/connectors.js::loadConnectors）。
   if (isConnectors) { loadConnectors(); }
@@ -434,6 +443,7 @@ export function initTabs() {
   if (tabScheduleBtn) { tabScheduleBtn.addEventListener("click", function () { activateTab("schedule"); }); }
   tabLogBtn.addEventListener("click", function () { activateTab("log"); });
   if (tabConfigBtn) { tabConfigBtn.addEventListener("click", function () { activateTab("config"); }); }
+  if (tabMemoryBtn) { tabMemoryBtn.addEventListener("click", function () { activateTab("memory"); }); }
   if (tabConnectorsBtn) { tabConnectorsBtn.addEventListener("click", function () { activateTab("connectors"); }); }
   if (tabCacheBtn) { tabCacheBtn.addEventListener("click", function () { activateTab("cache"); }); }
   if (tabAnalysisBtn) { tabAnalysisBtn.addEventListener("click", function () { activateTab("analysis"); }); }

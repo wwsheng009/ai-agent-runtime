@@ -4,6 +4,7 @@
 import { autoGrow, clearPendingPrompts, dropPendingUserPrompt, getUiState, promptEl, refreshScreen, sendStatusEl, setUI, updateTitle } from "./chat.js";
 import { refreshCacheAnalyticsIfActive, syncCacheSession } from "./cache.js";
 import { syncSkillsSession } from "./skills.js";
+import { syncMemorySession } from "./memory.js";
 import { syncFilesSession } from "./files.js";
 import { syncGitSession } from "./git.js";
 import { apiFetch, esc, showToast, webAuthToken } from "./util.js";
@@ -1069,6 +1070,8 @@ export function loadSessions() {
       syncCacheSession(data.current_session_id);
       // 技能页签同约定：目录属于当前会话的 Function Catalog，会话变化即过期。
       syncSkillsSession(data.current_session_id);
+      // 记忆页签：项目记忆条目是项目级，但摘要 / 召回轨迹属于当前会话。
+      syncMemorySession(data.current_session_id);
       // 文件 / GIT 页签同约定：浏览的是当前会话的工作目录，会话变化即过期
       // （可见时立即重拉，后台则记录，下次进入页签时按会话不一致强制刷新）。
       syncFilesSession(data.current_session_id);

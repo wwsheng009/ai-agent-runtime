@@ -13,6 +13,7 @@ import { SettingsEmptyState } from "../settings-empty-state";
 import { SettingsPanelCard } from "../settings-panel-card";
 import { SettingsSection } from "../settings-section";
 import { MemoryV2Panel } from "./memory-v2-panel";
+import { MemoryProviderPanel } from "./memory-provider-panel";
 
 export function HarnessMemorySection({
   actionPending,
@@ -46,6 +47,12 @@ export function HarnessMemorySection({
   return (
       <SettingsSection title={t("harness.memoryTitle")}>
         <div className="space-y-3">
+          <MemoryProviderPanel
+            key={workspacePath || "no-workspace-provider"}
+            t={t}
+            workspacePath={workspacePath}
+          />
+
           <MemoryV2Panel key={workspacePath || "no-workspace"} t={t} workspacePath={workspacePath} />
 
           <SettingsPanelCard

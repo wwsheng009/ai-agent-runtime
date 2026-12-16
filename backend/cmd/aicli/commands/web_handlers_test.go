@@ -159,7 +159,7 @@ func TestHandleChatWebPage_HeaderLayout(t *testing.T) {
 	}
 }
 
-// TestHandleChatWebPage_Tabs 锁定页签集合：对话 / 技能 / 文件 / GIT / MCP / 日志 / 配置 / 缓存 / 分析 / 调试 / 关于。
+// TestHandleChatWebPage_Tabs 锁定页签集合：对话 / 技能 / 文件 / GIT / MCP / 日志 / 配置 / 记忆 / 缓存 / 分析 / 调试 / 关于。
 // 「技能」「文件」「GIT」紧邻「对话」，依次承载当前会话的 skill 目录、文件管理器与 git 管理器。
 // 「分析」紧跟「缓存」，承载工具 / 子代理 / 失败模式聚合（runtime.analytics.v1）。
 // 「调试」页签承载与 aicli /debug 一致的「状态文档」，「关于」页签展示客户端标识。
@@ -170,12 +170,12 @@ func TestHandleChatWebPage_Tabs(t *testing.T) {
 	HandleChatWebPage(rec, req)
 
 	body := rec.Body.String()
-	for _, id := range []string{"tab-main-btn", "tab-skills-btn", "tab-files-btn", "tab-git-btn", "tab-log-btn", "tab-config-btn", "tab-cache-btn", "tab-analysis-btn", "tab-debug-btn", "tab-about-btn"} {
+	for _, id := range []string{"tab-main-btn", "tab-skills-btn", "tab-files-btn", "tab-git-btn", "tab-log-btn", "tab-config-btn", "tab-memory-btn", "tab-cache-btn", "tab-analysis-btn", "tab-debug-btn", "tab-about-btn"} {
 		if !strings.Contains(body, `id="`+id+`"`) {
 			t.Fatalf("page body missing tab button %q", id)
 		}
 	}
-	for _, id := range []string{"tab-main", "tab-skills", "tab-files", "tab-git", "tab-log", "tab-config", "tab-cache", "tab-analysis", "tab-debug", "tab-about"} {
+	for _, id := range []string{"tab-main", "tab-skills", "tab-files", "tab-git", "tab-log", "tab-config", "tab-memory", "tab-cache", "tab-analysis", "tab-debug", "tab-about"} {
 		if !strings.Contains(body, `id="`+id+`"`) {
 			t.Fatalf("page body missing tab panel %q", id)
 		}
@@ -281,9 +281,32 @@ func TestHandleChatWebPage_Tabs(t *testing.T) {
 	aboutBtnIdx := strings.Index(body, `id="tab-about-btn"`)
 	cacheBtnIdx := strings.Index(body, `id="tab-cache-btn"`)
 	analysisBtnIdx := strings.Index(body, `id="tab-analysis-btn"`)
+	configBtnIdx := strings.Index(body, `id="tab-config-btn"`)
+	memoryBtnIdx := strings.Index(body, `id="tab-memory-btn"`)
+	connectorsBtnIdx := strings.Index(body, `id="tab-connectors-btn"`)
 	if !(cacheBtnIdx < analysisBtnIdx && analysisBtnIdx < debugBtnIdx && debugBtnIdx < aboutBtnIdx) {
 		t.Fatalf("tab button order = cache:%d analysis:%d debug:%d about:%d, want cache < analysis < debug < about",
 			cacheBtnIdx, analysisBtnIdx, debugBtnIdx, aboutBtnIdx)
+	}
+	if !(configBtnIdx < memoryBtnIdx && memoryBtnIdx < connectorsBtnIdx) {
+		t.Fatalf("tab button order = config:%d memory:%d connectors:%d, want config < memory < connectors",
+			configBtnIdx, memoryBtnIdx, connectorsBtnIdx)
+	}
+	// 记忆页签：概览 / 摘要 / 抽取路由 / 条目过滤与分页 / 详情弹层。
+	for _, id := range []string{
+		"memory-mode", "memory-workspace", "memory-refresh-btn", "memory-config-edit-btn",
+		"memory-status", "memory-cards", "memory-summary-text", "memory-summary-meta",
+		"memory-config-routes", "memory-config-path", "memory-count", "memory-filter-backend",
+		"memory-filter-q", "memory-filter-status", "memory-filter-kind", "memory-filter-limit",
+		"memory-filter-apply-btn", "memory-filter-reset-btn", "memory-filter-error",
+		"memory-list", "memory-prev-btn", "memory-next-btn", "memory-page-label",
+		"memory-recall-count", "memory-recall-list",
+		"memory-detail-overlay", "memory-detail-title", "memory-detail-badges",
+		"memory-detail-body", "memory-detail-close",
+	} {
+		if !strings.Contains(body, `id="`+id+`"`) {
+			t.Fatalf("memory tab missing element %q", id)
+		}
 	}
 	// 分析页签：采集健康条 + 汇总卡 + 工具/子代理/失败模式三区 + 范围/自动/刷新入口
 	// + 行下钻弹层（元素 id 与 js/analysis.js 一一对应）。
@@ -332,6 +355,45 @@ func TestHandleChatWebPage_FilesGitModules(t *testing.T) {
 		{path: "app.js", want: []string{"initFiles()", "initGit()"}},
 		{path: "js/ui.js", want: []string{`activateTab("files")`, `activateTab("git")`, "loadFiles", "loadGit"}},
 		{path: "js/sessions.js", want: []string{"syncFilesSession(", "syncGitSession("}},
+	} {
+		req := httptest.NewRequest(http.MethodGet, ChatWebPath+asset.path, nil)
+		rec := httptest.NewRecorder()
+		HandleChatWebPage(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", asset.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/javascript") {
+			t.Fatalf("GET %s Content-Type = %q, want text/javascript", asset.path, ct)
+		}
+		body := rec.Body.String()
+		for _, want := range asset.want {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q", asset.path, want)
+			}
+		}
+	}
+}
+
+// TestChatWebPage_MemoryModule 验证「记忆」页签的前端模块随 go:embed 发布，
+// 数据源固定为 /web/api/memory 与 /web/api/memory/records，且装配链完整：
+// app.js 启动初始化、ui.js 页签激活时懒加载、sessions.js 会话切换时同步、
+// menu.js 移动端菜单可进入。
+func TestChatWebPage_MemoryModule(t *testing.T) {
+	for _, asset := range []struct {
+		path string
+		want []string
+	}{
+		{path: "js/memory.js", want: []string{
+			"/web/api/memory", "/web/api/memory/records",
+			"loadMemory", "refreshMemory", "syncMemorySession", "initMemory",
+			"memory-detail-overlay", "memory-config-edit-btn",
+			"config_mode", "memory-status-warn",
+		}},
+		{path: "app.js", want: []string{"initMemory()"}},
+		{path: "js/ui.js", want: []string{`activateTab("memory")`, "loadMemory"}},
+		{path: "js/sessions.js", want: []string{"syncMemorySession("}},
+		{path: "js/menu.js", want: []string{"tab-memory"}},
 	} {
 		req := httptest.NewRequest(http.MethodGet, ChatWebPath+asset.path, nil)
 		rec := httptest.NewRecorder()

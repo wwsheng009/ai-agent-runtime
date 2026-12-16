@@ -8,6 +8,7 @@ import { initComposerAttachments } from "./js/attachments.js";
 import { initAnalysis } from "./js/analysis.js";
 import { initLSP } from "./js/lsp.js";
 import { initConfigAdmin } from "./js/config-admin.js";
+import { initMemory } from "./js/memory.js";
 import { initConnectors } from "./js/connectors.js";
 import { initProviderEditor } from "./js/provider-editor.js";
 import { initProviderImport } from "./js/provider-import.js";
@@ -52,6 +53,7 @@ initApprovals();
 initMermaid(); // 落定消息中的 Mermaid 围栏：懒加载运行时并按视口渲染
 initMath(); // 落定消息中的 LaTeX 公式：懒加载 KaTeX 并渲染 HTML + MathML
 initConfigAdmin();
+initMemory(); // 「记忆」页签：项目记忆条目 / 摘要 / 抽取路由概览
 initConnectors(); // 「机器人」页签：IM 连接器（列表/表单/扫码登录/日志，数据源 /api/connectors）
 initProviderEditor();
 initProviderImport();

@@ -8,8 +8,11 @@ import (
 	goruntime "runtime"
 	"strings"
 
+	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryassembly"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memoryconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 )
 
@@ -193,8 +196,9 @@ func (h *Handler) EnableMemoryRuntimeForWorkspace(workspace string) (*memoryrunt
 	if runtime := h.MemoryRuntimeForWorkspace(workspace); runtime != nil {
 		return runtime, nil
 	}
+	runtimeCfg := h.effectiveRuntimeConfigForWorkspace(workspace)
 	runtime, err := memoryassembly.BuildFromRuntimeConfig(memoryassembly.BuildOptions{
-		RuntimeConfig:  h.runtimeConfig,
+		RuntimeConfig:  runtimeCfg,
 		Workspace:      workspace,
 		SessionManager: h.sessionManager,
 		LLMRuntime:     h.llmRuntime,
@@ -215,4 +219,19 @@ func (h *Handler) EnableMemoryRuntimeForWorkspace(workspace string) (*memoryrunt
 	h.memoryRuntimeMu.Unlock()
 	h.startLazyMemoryRuntimeMaintenance(runtime)
 	return runtime, nil
+}
+
+// effectiveRuntimeConfigForWorkspace overlays workspace-local memory provider
+// routes onto the process runtime config. A malformed override is ignored here
+// so one workspace's runtime.yaml cannot take the shared server down.
+func (h *Handler) effectiveRuntimeConfigForWorkspace(workspace string) *runtimecfg.RuntimeConfig {
+	if h == nil || h.runtimeConfig == nil {
+		return nil
+	}
+	cfg, err := memoryconfig.WithWorkspaceOverlay(h.runtimeConfig, workspace)
+	if err != nil {
+		logpkg.Warnf("memory: ignore workspace runtime.yaml override for %s: %v", workspace, err)
+		return h.runtimeConfig
+	}
+	return cfg
 }

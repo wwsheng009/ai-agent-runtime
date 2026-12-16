@@ -140,8 +140,29 @@ func TestLoadCachedRuntimeConfig_MergesUserAndProjectLayers(t *testing.T) {
 	}
 }
 
-// TestLoadCachedRuntimeConfig_ExplicitPathIsNotMerged: an explicit (non-layer)
-// path is a deliberate single-file selection, so .aicli layers must not leak in.
+func TestMemoryRuntimeConfigProjectRouteKeepsUserSwitches(t *testing.T) {
+	resetChatRuntimeConfigCacheForTest()
+	t.Cleanup(resetChatRuntimeConfigCacheForTest)
+	home := isolateInitHome(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	workspace := t.TempDir()
+	chdirTest(t, workspace)
+	writeTestFile(t, filepath.Join(home, ".aicli", aiclipaths.DefaultRuntimeConfigFileName),
+		"memory:\n  mode: on\n  generation:\n    enabled: true\n    provider: old\n    model: old-model\n")
+	project := filepath.Join(workspace, ".aicli", aiclipaths.DefaultRuntimeConfigFileName)
+	writeTestFile(t, project, "memory:\n  generation:\n    provider: selected\n    model: selected-model\n    reasoningEffort: low\n")
+	cfg, _, err := loadCachedRuntimeConfig(resolveGlobalRuntimeConfigPath(nil))
+	if err != nil || cfg == nil {
+		t.Fatalf("load project runtime config: %v", err)
+	}
+	gen := cfg.Memory.Generation
+	if cfg.Memory.Mode != "on" || !gen.Enabled || gen.Provider != "selected" || gen.Model != "selected-model" || gen.ReasoningEffort != "low" {
+		t.Fatal("the CLI must preserve user switches and use the project generation route")
+	}
+}
+
+// An explicit path outside the standard layers selects a single file.
 func TestLoadCachedRuntimeConfig_ExplicitPathIsNotMerged(t *testing.T) {
 	resetChatRuntimeConfigCacheForTest()
 	t.Cleanup(resetChatRuntimeConfigCacheForTest)

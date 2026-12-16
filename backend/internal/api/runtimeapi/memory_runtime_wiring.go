@@ -482,21 +482,29 @@ func (h *Handler) RunMemoryConsolidationForWorkspace(ctx context.Context, worksp
 		return memoryruntime.ConsolidationResult{}, err
 	}
 	defer store.Close()
+	memCfg := h.effectiveRuntimeConfigForWorkspace(workspace)
 	mode := "off"
 	consolidation := runtimecfg.MemoryConsolidationConfig{}
-	if h.runtimeConfig != nil {
-		mode = strings.ToLower(strings.TrimSpace(h.runtimeConfig.Memory.Mode))
-		consolidation = h.runtimeConfig.Memory.Consolidation
+	generation := runtimecfg.MemoryGenerationConfig{}
+	if memCfg != nil {
+		mode = strings.ToLower(strings.TrimSpace(memCfg.Memory.Mode))
+		consolidation = memCfg.Memory.Consolidation
+		generation = memCfg.Memory.Generation
 	}
 	consolidator := memoryruntime.NewConsolidator(store, memoryruntime.Config{
 		Mode: mode, ProjectKey: store.ProjectKey(),
-		ConsolidationDisabled:      !consolidation.Enabled,
-		ConsolidationInterval:      time.Duration(consolidation.IntervalHours) * time.Hour,
-		MaxConsolidationRecords:    consolidation.MaxRecords,
-		MaxConsolidationUnusedDays: consolidation.MaxUnusedDays,
-		SummaryTokenBudget:         consolidation.SummaryTokenBudget,
-		ConsolidationModel:         consolidation.Model,
-		WorkerID:                   fmt.Sprintf("runtime-server-%d", os.Getpid()),
+		ConsolidationDisabled:        !consolidation.Enabled,
+		ConsolidationInterval:        time.Duration(consolidation.IntervalHours) * time.Hour,
+		MaxConsolidationRecords:      consolidation.MaxRecords,
+		MaxConsolidationUnusedDays:   consolidation.MaxUnusedDays,
+		SummaryTokenBudget:           consolidation.SummaryTokenBudget,
+		ConsolidationModel:           consolidation.Model,
+		ConsolidationProvider:        consolidation.Provider,
+		ConsolidationReasoningEffort: consolidation.ReasoningEffort,
+		ExtractionModel:              generation.Model,
+		ExtractionProvider:           generation.Provider,
+		ExtractionReasoningEffort:    generation.ReasoningEffort,
+		WorkerID:                     fmt.Sprintf("runtime-server-%d", os.Getpid()),
 	})
 	if h.llmRuntime != nil {
 		consolidator.Config = memoryruntime.WithLLMProjectSummarizer(consolidator.Config, h.llmRuntime)
@@ -517,21 +525,29 @@ func (h *Handler) RebuildMemorySummariesForWorkspace(ctx context.Context, worksp
 		return memoryruntime.ConsolidationResult{}, err
 	}
 	defer store.Close()
+	memCfg := h.effectiveRuntimeConfigForWorkspace(workspace)
 	mode := "off"
 	consolidation := runtimecfg.MemoryConsolidationConfig{}
-	if h.runtimeConfig != nil {
-		mode = strings.ToLower(strings.TrimSpace(h.runtimeConfig.Memory.Mode))
-		consolidation = h.runtimeConfig.Memory.Consolidation
+	generation := runtimecfg.MemoryGenerationConfig{}
+	if memCfg != nil {
+		mode = strings.ToLower(strings.TrimSpace(memCfg.Memory.Mode))
+		consolidation = memCfg.Memory.Consolidation
+		generation = memCfg.Memory.Generation
 	}
 	consolidator := memoryruntime.NewConsolidator(store, memoryruntime.Config{
 		Mode: mode, ProjectKey: store.ProjectKey(),
-		ConsolidationDisabled:      !consolidation.Enabled,
-		ConsolidationInterval:      time.Duration(consolidation.IntervalHours) * time.Hour,
-		MaxConsolidationRecords:    consolidation.MaxRecords,
-		MaxConsolidationUnusedDays: consolidation.MaxUnusedDays,
-		SummaryTokenBudget:         consolidation.SummaryTokenBudget,
-		ConsolidationModel:         consolidation.Model,
-		WorkerID:                   fmt.Sprintf("runtime-server-%d", os.Getpid()),
+		ConsolidationDisabled:        !consolidation.Enabled,
+		ConsolidationInterval:        time.Duration(consolidation.IntervalHours) * time.Hour,
+		MaxConsolidationRecords:      consolidation.MaxRecords,
+		MaxConsolidationUnusedDays:   consolidation.MaxUnusedDays,
+		SummaryTokenBudget:           consolidation.SummaryTokenBudget,
+		ConsolidationModel:           consolidation.Model,
+		ConsolidationProvider:        consolidation.Provider,
+		ConsolidationReasoningEffort: consolidation.ReasoningEffort,
+		ExtractionModel:              generation.Model,
+		ExtractionProvider:           generation.Provider,
+		ExtractionReasoningEffort:    generation.ReasoningEffort,
+		WorkerID:                     fmt.Sprintf("runtime-server-%d", os.Getpid()),
 	})
 	if h.llmRuntime != nil {
 		consolidator.Config = memoryruntime.WithLLMProjectSummarizer(consolidator.Config, h.llmRuntime)

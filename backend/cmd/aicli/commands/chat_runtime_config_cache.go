@@ -230,6 +230,13 @@ func resetChatRuntimeConfigCacheForTest() {
 	chatRuntimeConfigCacheMu.Unlock()
 }
 
+// invalidateChatRuntimeConfigCache forces the next load to re-read runtime
+// layers after a process-local write (mtime-based invalidation is also
+// active, but this avoids same-tick filesystem timestamp ambiguity).
+func invalidateChatRuntimeConfigCache() {
+	resetChatRuntimeConfigCacheForTest()
+}
+
 // formatRuntimeConfigLoadFallback explains why a runtime config load fell back
 // to defaults. loadCachedRuntimeConfig returns (nil, path, nil) when the file
 // is missing, so callers must not print bare %v of a nil error ("<nil>").

@@ -179,6 +179,61 @@ export type RuntimeShellSettingsScope = {
 /** PUT 请求：未提供的字段保持当前值。 */
 export type RuntimeShellSettingsSaveRequest = Partial<RuntimeShellSettings> & RuntimeShellSettingsScope;
 
+/** memory.mode：关闭 / 只观察 / 抽取并注入。 */
+export type RuntimeMemoryMode = "off" | "shadow" | "on";
+
+/** memory.generation / consolidation / dreaming 的 provider/model/reasoning 路由。 */
+export type RuntimeMemoryProviderRoute = {
+  provider: string;
+  model: string;
+  reasoning_effort: string;
+};
+
+export type RuntimeMemoryProviderSettings = {
+  mode: RuntimeMemoryMode;
+  generation: RuntimeMemoryProviderRoute;
+  consolidation: RuntimeMemoryProviderRoute;
+  dreaming: RuntimeMemoryProviderRoute;
+};
+
+export type RuntimeMemoryProviderRoutePatch = {
+  provider?: string;
+  model?: string;
+  reasoning_effort?: string;
+};
+
+export type RuntimeMemoryProviderPatch = {
+  mode?: RuntimeMemoryMode;
+  generation?: RuntimeMemoryProviderRoutePatch;
+  consolidation?: RuntimeMemoryProviderRoutePatch;
+  dreaming?: RuntimeMemoryProviderRoutePatch;
+};
+
+export type RuntimeMemoryProviderOption = {
+  name: string;
+  enabled: boolean;
+  default_model?: string;
+  models: string[];
+};
+
+export type RuntimeMemorySettingsResponse = {
+  workspace_path?: string;
+  config_path?: string;
+  scope?: "workspace" | "user" | string;
+  settings: RuntimeMemoryProviderSettings;
+  providers: RuntimeMemoryProviderOption[];
+  reasoning_efforts?: string[];
+  updated?: boolean;
+  changed?: boolean;
+  restart_required?: boolean;
+  warnings?: string[];
+};
+
+export type RuntimeMemorySettingsSaveRequest = RuntimeMemoryProviderPatch & {
+  workspace_path?: string;
+  scope?: "workspace" | "user";
+};
+
 export type RuntimeAgentRoutePreviewParent = {
   provider?: string;
   model?: string;

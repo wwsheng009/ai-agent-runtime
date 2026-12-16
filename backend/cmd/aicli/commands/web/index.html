@@ -41,7 +41,7 @@
         <!-- 页签导航的移动端收口：<768px 隐藏页签栏（style.css 移动端媒体查询），
              「视图」菜单成为唯一页签入口，主页面只保留对话视图。带 .mobile-only 的项
              仅移动端显示；桌面端页签栏常驻，菜单里只保留原有三项，避免双份入口。
-             项序与页签栏一致（对话/技能/文件/GIT/MCP/任务/日志/配置/缓存/分析/LSP/调试/关于）。 -->
+             项序与页签栏一致（对话/技能/文件/GIT/MCP/任务/日志/配置/记忆/缓存/分析/LSP/调试/关于）。 -->
         <button class="menu-item" type="button" role="menuitem" data-menu-action="tab-main">对话页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-skills">技能页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-files">文件页签</button>
@@ -50,6 +50,7 @@
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-schedule">任务页签</button>
         <button class="menu-item" type="button" role="menuitem" data-menu-action="tab-log">日志页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-config">配置页签</button>
+        <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-memory">记忆页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-connectors">机器人页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-cache">缓存分析页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-analysis">用量分析页签</button>
@@ -191,6 +192,7 @@
       <button class="tab-btn" id="tab-schedule-btn" type="button" title="自动化任务：跨会话定时提醒目录（/web/api/schedule/*，与 frontend 面板、TUI /schedule 同源）">任务</button>
       <button class="tab-btn" id="tab-log-btn" type="button">日志</button>
       <button class="tab-btn" id="tab-config-btn" type="button" title="provider / model / reasoning effort 配置管理">配置</button>
+      <button class="tab-btn" id="tab-memory-btn" type="button" title="项目记忆：记忆列表 / 项目摘要 / 抽取模型配置（/web/api/memory，与 TUI /memory 同源）">记忆</button>
       <button class="tab-btn" id="tab-connectors-btn" type="button" title="IM 连接器（飞书 / QQ / 微信 / Telegram）：配置 / 启停 / 扫码登录 / 日志（与 /api/connectors 同源）">机器人</button>
       <button class="tab-btn" id="tab-cache-btn" type="button" title="LLM 请求与缓存分析（cache.analytics.v1，含 reasoning effort）">缓存</button>
       <button class="tab-btn" id="tab-analysis-btn" type="button" title="工具 / 子代理 / 失败模式聚合（runtime.analytics.v1，与 TUI /usage tools|subagents|errors 同源；工具表含会话可用但未使用的工具）">分析</button>
@@ -917,6 +919,101 @@
         </div>
       </div>
 
+      <div class="config-section" id="config-memory-section">
+        <div class="config-section-title">
+          Memory 配置（runtime.yaml）
+          <span class="config-path" id="config-memory-path" title="记忆模式 / provider 路由写入的配置文件"></span>
+        </div>
+        <div class="config-memory-hint">
+          读取会合并用户层 <code>~/.aicli/runtime.yaml</code> 与项目层 <code>.aicli/runtime.yaml</code>（项目覆盖用户），
+          保存写入当前最高可写层。模式控制记忆抽取/注入；Provider / Model 留空表示自动路由，
+          Consolidation 留空继承自动抽取，Dreaming 留空继承整理/抽取。新启动的 memory runtime / 会话生效。
+        </div>
+        <div class="config-memory-mode-row">
+          <label class="cfg-item">
+            <span class="cfg-label">Memory 模式（memory.mode）</span>
+            <select id="config-memory-mode" title="memory.mode">
+              <option value="off">off（关闭）</option>
+              <option value="shadow">shadow（抽取 / 观察，不注入）</option>
+              <option value="on">on（抽取并注入）</option>
+            </select>
+          </label>
+          <span class="config-memory-mode-hint">off 不打开记忆库；shadow 只抽取与观察；on 启用注入（记忆工具还需 memory.tools.enabled=true）。</span>
+        </div>
+        <div class="config-memory-grid">
+          <div class="config-memory-route" data-memory-stage="generation">
+            <div class="config-memory-route-title">自动抽取与窗口摘要（generation）</div>
+            <label class="cfg-item">
+              <span class="cfg-label">Provider</span>
+              <select id="config-memory-generation-provider" title="memory.generation.provider"></select>
+            </label>
+            <label class="cfg-item">
+              <span class="cfg-label">Model</span>
+              <input id="config-memory-generation-model" list="config-memory-generation-models" placeholder="自动路由" autocomplete="off">
+              <datalist id="config-memory-generation-models"></datalist>
+            </label>
+            <label class="cfg-item">
+              <span class="cfg-label">Reasoning</span>
+              <select id="config-memory-generation-reasoning" title="memory.generation.reasoningEffort">
+                <option value="">默认（low）</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </label>
+          </div>
+          <div class="config-memory-route" data-memory-stage="consolidation">
+            <div class="config-memory-route-title">项目摘要（consolidation）</div>
+            <label class="cfg-item">
+              <span class="cfg-label">Provider</span>
+              <select id="config-memory-consolidation-provider" title="memory.consolidation.provider"></select>
+            </label>
+            <label class="cfg-item">
+              <span class="cfg-label">Model</span>
+              <input id="config-memory-consolidation-model" list="config-memory-consolidation-models" placeholder="继承自动抽取" autocomplete="off">
+              <datalist id="config-memory-consolidation-models"></datalist>
+            </label>
+            <label class="cfg-item">
+              <span class="cfg-label">Reasoning</span>
+              <select id="config-memory-consolidation-reasoning" title="memory.consolidation.reasoningEffort">
+                <option value="">继承自动抽取</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </label>
+          </div>
+          <div class="config-memory-route" data-memory-stage="dreaming">
+            <div class="config-memory-route-title">Dreaming 反思（dreaming）</div>
+            <label class="cfg-item">
+              <span class="cfg-label">Provider</span>
+              <select id="config-memory-dreaming-provider" title="memory.dreaming.provider"></select>
+            </label>
+            <label class="cfg-item">
+              <span class="cfg-label">Model</span>
+              <input id="config-memory-dreaming-model" list="config-memory-dreaming-models" placeholder="继承整理/抽取" autocomplete="off">
+              <datalist id="config-memory-dreaming-models"></datalist>
+            </label>
+            <label class="cfg-item">
+              <span class="cfg-label">Reasoning</span>
+              <select id="config-memory-dreaming-reasoning" title="memory.dreaming.reasoningEffort">
+                <option value="">继承整理/抽取</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="config-memory-actions">
+          <button id="config-memory-save-btn" type="button">保存 Memory 配置</button>
+          <span id="config-memory-status" class="cfg-status"></span>
+        </div>
+      </div>
+
       <div class="config-section" id="config-providers-section">
         <div class="config-section-title">Providers（providers.items）</div>
         <div id="config-provider-toolbar" class="config-provider-toolbar" hidden>
@@ -1149,6 +1246,114 @@
         </div>
       </div>
     </div>
+    <div id="tab-memory" class="tab-panel">
+      <div class="memory-toolbar">
+        <h2 class="memory-title">项目记忆</h2>
+        <span id="memory-mode" class="memory-chip">加载中…</span>
+        <span id="memory-workspace" class="memory-path" title="当前会话项目根"></span>
+        <span class="memory-toolbar-spacer"></span>
+        <button id="memory-refresh-btn" type="button" title="重新拉取记忆状态、条目与召回记录">⟳ 刷新</button>
+        <button id="memory-config-edit-btn" type="button" title="前往配置页签编辑 memory.mode 与抽取 / 整理 / Dreaming 的 provider 和模型">编辑配置</button>
+      </div>
+
+      <div id="memory-status" class="memory-status">加载中…</div>
+      <div id="memory-cards" class="memory-cards"></div>
+
+      <div class="memory-top-grid">
+        <section class="memory-section memory-summary-section">
+          <div class="memory-section-title">
+            项目摘要
+            <span id="memory-summary-meta" class="memory-meta"></span>
+          </div>
+          <pre id="memory-summary-text" class="memory-summary-text">（加载中…）</pre>
+        </section>
+        <section class="memory-section memory-config-section">
+          <div class="memory-section-title">
+            记忆配置（mode / 抽取路由）
+            <span id="memory-config-path" class="memory-meta" title="memory provider 路由写入的配置文件"></span>
+          </div>
+          <div id="memory-config-routes" class="memory-config-routes">
+            <div class="memory-empty">加载中…</div>
+          </div>
+          <div class="memory-hint">Provider / 模型留空表示自动路由或继承上一阶段。保存后新启动的 memory runtime / 会话生效。</div>
+        </section>
+      </div>
+
+      <section class="memory-section">
+        <div class="memory-section-title">
+          记忆条目
+          <span id="memory-count" class="memory-meta">加载中…</span>
+          <span id="memory-filter-backend" class="memory-meta"></span>
+        </div>
+        <div class="memory-filters">
+          <label class="memory-filter-field memory-filter-wide">
+            <span>搜索</span>
+            <input id="memory-filter-q" type="search" placeholder="搜索记忆内容 / 标签…" autocomplete="off">
+          </label>
+          <label class="memory-filter-field">
+            <span>状态</span>
+            <select id="memory-filter-status">
+              <option value="">活跃（默认）</option>
+              <option value="candidate">候选</option>
+              <option value="active,candidate">活跃 + 候选</option>
+              <option value="pinned">已固定</option>
+              <option value="superseded">已替代</option>
+              <option value="expired">已过期</option>
+              <option value="active,candidate,superseded,expired">全部（不含删除）</option>
+            </select>
+          </label>
+          <label class="memory-filter-field">
+            <span>Kind</span>
+            <input id="memory-filter-kind" type="text" list="memory-kind-options" placeholder="如 decision" autocomplete="off">
+            <datalist id="memory-kind-options">
+              <option value="decision"></option>
+              <option value="fact"></option>
+              <option value="workflow"></option>
+              <option value="procedure"></option>
+              <option value="reference"></option>
+              <option value="preference"></option>
+            </datalist>
+          </label>
+          <label class="memory-filter-field">
+            <span>每页</span>
+            <select id="memory-filter-limit">
+              <option value="25">25</option>
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+              <option value="200">200</option>
+            </select>
+          </label>
+          <button id="memory-filter-apply-btn" type="button" class="primary-btn">筛选</button>
+          <button id="memory-filter-reset-btn" type="button">重置</button>
+          <span id="memory-filter-error" class="memory-error"></span>
+        </div>
+        <div id="memory-list" class="memory-list"><div class="memory-empty">加载中…</div></div>
+        <div class="memory-pagination">
+          <button id="memory-prev-btn" type="button" disabled>‹ 上一页</button>
+          <span id="memory-page-label">第 1 页</span>
+          <button id="memory-next-btn" type="button" disabled>下一页 ›</button>
+        </div>
+      </section>
+
+      <section class="memory-section">
+        <div class="memory-section-title">
+          本会话召回记录
+          <span id="memory-recall-count" class="memory-meta">加载中…</span>
+        </div>
+        <div id="memory-recall-list" class="memory-recall-list"><div class="memory-empty">加载中…</div></div>
+      </section>
+
+      <div id="memory-detail-overlay" role="dialog" aria-modal="true" aria-labelledby="memory-detail-title">
+        <div id="memory-detail-modal">
+          <div id="memory-detail-header">
+            <span id="memory-detail-title">记忆详情</span>
+            <span id="memory-detail-badges" class="memory-badges"></span>
+            <button id="memory-detail-close" type="button" class="modal-close" title="关闭">×</button>
+          </div>
+          <div id="memory-detail-body" class="memory-detail-body"></div>
+        </div>
+      </div>
+    </div>
     <div id="tab-connectors" class="tab-panel">
       <div class="config-toolbar">
         <h2 class="config-title">机器人</h2>
@@ -1298,7 +1503,7 @@
           <dt>状态文档</dt>
           <dd>「调试」页签展示的内容与 <code>aicli /debug</code> 命令一致（<code>GET /web/api/status?format=text</code>）。</dd>
           <dt>页签</dt>
-          <dd>对话 / 技能 / MCP / 日志 / 配置 / 缓存 / 分析（含路由观测） / LSP 观测 / 调试 / 关于</dd>
+          <dd>对话 / 技能 / MCP / 日志 / 配置 / 记忆 / 缓存 / 分析（含路由观测） / LSP 观测 / 调试 / 关于</dd>
           <dt>当前会话</dt>
           <dd>
             <div class="about-token">

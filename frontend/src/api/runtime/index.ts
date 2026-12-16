@@ -4,6 +4,7 @@ export {
   getRuntimeAgentMaxSteps,
   getRuntimeApprovalExplainSettings,
   getRuntimeConfigDocument,
+  getRuntimeMemorySettings,
   getRuntimeServiceStatus,
   previewRuntimeAgentRoute,
   previewRuntimeConfigDocument,
@@ -11,6 +12,7 @@ export {
   saveRuntimeAgentMaxSteps,
   saveRuntimeApprovalExplainSettings,
   saveRuntimeConfigDocument,
+  saveRuntimeMemorySettings,
   writeRuntimeConfigDocument,
 } from "./config";
 export {

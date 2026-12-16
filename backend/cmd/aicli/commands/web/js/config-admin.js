@@ -3,6 +3,7 @@
 
 import { openProviderEditor } from "./provider-editor.js";
 import { loadRuntimeMeta } from "./runtime.js";
+import { invalidateMemory } from "./memory.js";
 import { configEl, esc, showToast } from "./util.js";
 
 // ================= 配置页签：provider / model / reasoning effort CRUD =================
@@ -41,6 +42,105 @@ export function setCfgStatus(el, text, kind) {
   if (!el) { return; }
   el.textContent = text;
   el.className = "cfg-status" + (kind ? " " + kind : "");
+}
+
+var cfgMemoryStages = ["generation", "consolidation", "dreaming"];
+
+function memoryStageEmptyLabel(stage) {
+  if (stage === "generation") { return "自动路由"; }
+  if (stage === "consolidation") { return "继承自动抽取"; }
+  return "继承整理/抽取";
+}
+
+function addProviderModels(provider, add) {
+  if (!provider) { return; }
+  add(provider.default_model);
+  (provider.supported_models || []).forEach(add);
+  (provider.models || []).forEach(function (model) {
+    add(typeof model === "string" ? model : (model && model.name));
+  });
+}
+
+// updateMemoryModelOptions 按当前选中的 memory provider 更新模型候选；
+// 未选 provider 时列出全部已配置模型。保留手工输入的自定义模型。
+function updateMemoryModelOptions(stage, providerName, selectedValue) {
+  var datalist = configEl("config-memory-" + stage + "-models");
+  if (!datalist) { return; }
+  var providers = (configData && configData.providers) || [];
+  var models = [];
+  var seen = {};
+  function add(model) {
+    model = String(model || "").trim();
+    if (!model || seen[model]) { return; }
+    seen[model] = true;
+    models.push(model);
+  }
+  if (providerName) {
+    addProviderModels(providerByName(providerName), add);
+  } else {
+    providers.forEach(function (provider) { addProviderModels(provider, add); });
+  }
+  add(selectedValue);
+  models.sort(function (a, b) {
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  });
+  datalist.innerHTML = models.map(function (model) {
+    return '<option value="' + esc(model) + '"></option>';
+  }).join("");
+}
+
+function setMemorySelectValue(select, value) {
+  if (!select) { return; }
+  value = String(value || "");
+  for (var i = 0; i < select.options.length; i++) {
+    if (select.options[i].value === value) {
+      select.value = value;
+      return;
+    }
+  }
+  if (value) {
+    var option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    select.appendChild(option);
+  }
+  select.value = value;
+}
+
+function renderMemoryConfig(providers) {
+  var memory = (configData && configData.memory) || {};
+  var modeEl = configEl("config-memory-mode");
+  if (modeEl) {
+    modeEl.value = memory.mode || "off";
+  }
+  var pathEl = configEl("config-memory-path");
+  if (pathEl) {
+    var path = (configData && configData.memory_config_path) || "";
+    pathEl.textContent = path;
+    pathEl.title = path ? "记忆路由写入: " + path : "runtime.yaml";
+  }
+  cfgMemoryStages.forEach(function (stage) {
+    var route = memory[stage] || {};
+    var provEl = configEl("config-memory-" + stage + "-provider");
+    if (provEl) {
+      var html = '<option value="">' + esc(memoryStageEmptyLabel(stage)) + "</option>";
+      var known = false;
+      providers.forEach(function (p) {
+        if (p.name === route.provider) { known = true; }
+        var label = p.name + (p.enabled === false ? "（已禁用）" : "");
+        html += '<option value="' + esc(p.name) + '">' + esc(label) + "</option>";
+      });
+      if (route.provider && !known) {
+        html += '<option value="' + esc(route.provider) + '">' + esc(route.provider) + "（当前）</option>";
+      }
+      provEl.innerHTML = html;
+      provEl.value = route.provider || "";
+    }
+    var modelEl = configEl("config-memory-" + stage + "-model");
+    if (modelEl) { modelEl.value = route.model || ""; }
+    updateMemoryModelOptions(stage, route.provider || "", route.model || "");
+    setMemorySelectValue(configEl("config-memory-" + stage + "-reasoning"), route.reasoning_effort || "");
+  });
 }
 
 function renderConfigAdmin() {
@@ -84,6 +184,8 @@ function renderConfigAdmin() {
   }
   var chatReasoning = configEl("config-chat-reasoning");
   if (chatReasoning) { chatReasoning.value = (configData.chat && configData.chat.reasoning_effort) || ""; }
+
+  renderMemoryConfig(providers);
 
   // provider 列表（工具栏 + 分页/排序/搜索渲染）
   var list = configEl("config-provider-list");
@@ -344,11 +446,60 @@ function saveChatDefaults() {
     .catch(function (err) { setCfgStatus(statusEl, "保存失败: " + err, "err"); });
 }
 
+function saveMemoryConfig() {
+  var statusEl = configEl("config-memory-status");
+  var payload = {};
+  var modeEl = configEl("config-memory-mode");
+  payload.mode = modeEl ? modeEl.value : "off";
+  cfgMemoryStages.forEach(function (stage) {
+    var providerEl = configEl("config-memory-" + stage + "-provider");
+    var modelEl = configEl("config-memory-" + stage + "-model");
+    var reasoningEl = configEl("config-memory-" + stage + "-reasoning");
+    payload[stage] = {
+      provider: providerEl ? providerEl.value.trim() : "",
+      model: modelEl ? modelEl.value.trim() : "",
+      reasoning_effort: reasoningEl ? reasoningEl.value.trim() : ""
+    };
+  });
+  setCfgStatus(statusEl, "保存中…", "busy");
+  fetch("/web/api/config/memory", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  })
+    .then(function (res) { return res.json().catch(function () { return { status: "error", reason: "bad response" }; }); })
+    .then(function (json) {
+      if (json.status !== "ok") {
+        setCfgStatus(statusEl, "保存失败: " + (json.reason || json.status), "err");
+        return;
+      }
+      setCfgStatus(
+        statusEl,
+        json.restart_required ? "✓ 已保存（新会话 / 重启后生效）" : "✓ 已保存",
+        "ok"
+      );
+      showToast("Memory 配置已保存");
+      invalidateMemory();
+      loadConfigAdmin();
+    })
+    .catch(function (err) { setCfgStatus(statusEl, "保存失败: " + err, "err"); });
+}
+
 export function initConfigAdmin() {
     var refreshBtn = configEl("config-refresh-btn");
     if (refreshBtn) { refreshBtn.addEventListener("click", function () { loadConfigAdmin(); }); }
     var chatSave = configEl("config-chat-save-btn");
     if (chatSave) { chatSave.addEventListener("click", saveChatDefaults); }
+    var memorySave = configEl("config-memory-save-btn");
+    if (memorySave) { memorySave.addEventListener("click", saveMemoryConfig); }
+    cfgMemoryStages.forEach(function (stage) {
+      var provEl = configEl("config-memory-" + stage + "-provider");
+      if (!provEl) { return; }
+      provEl.addEventListener("change", function () {
+        var modelEl = configEl("config-memory-" + stage + "-model");
+        updateMemoryModelOptions(stage, provEl.value || "", modelEl ? modelEl.value : "");
+      });
+    });
     bindProviderToolbar();
     bindConfigTableActions();
 }

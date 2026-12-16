@@ -79,3 +79,24 @@ func TestLoadRuntimeServerManagerHonorsExplicitRuntimeConfig(t *testing.T) {
 	require.NoError(t, loadRuntimeServerManager(manager, explicit))
 	require.Equal(t, 9, manager.Get().Agent.MaxMaxSteps)
 }
+
+func TestMemoryRuntimeServerRouteUsesProcessConfig(t *testing.T) {
+	home, project := t.TempDir(), t.TempDir()
+	previous := config.UserHomeDirForTest()
+	config.SetUserHomeDirForTest(func() (string, error) { return home, nil })
+	t.Cleanup(func() { config.SetUserHomeDirForTest(previous) })
+	chdirTest(t, project)
+	user := filepath.Join(home, ".aicli", aiclipaths.DefaultRuntimeConfigFileName)
+	explicit := filepath.Join(project, ".aicli", aiclipaths.DefaultRuntimeConfigFileName)
+	writeRuntimeServerLayer(t, user, "memory:\n  generation:\n    provider: global\n    model: global-model\n")
+	writeRuntimeServerLayer(t, explicit, "memory:\n  generation:\n    provider: selected\n    model: selected-model\n    reasoningEffort: low\n")
+	global := runtimecfg.NewRuntimeManager("")
+	require.NoError(t, loadRuntimeServerManager(global))
+	require.Equal(t, "global", global.Get().Memory.Generation.Provider)
+	require.Equal(t, "global-model", global.Get().Memory.Generation.Model)
+	selected := runtimecfg.NewRuntimeManager(explicit)
+	require.NoError(t, loadRuntimeServerManager(selected, explicit))
+	require.Equal(t, "selected", selected.Get().Memory.Generation.Provider)
+	require.Equal(t, "selected-model", selected.Get().Memory.Generation.Model)
+	require.Equal(t, "low", selected.Get().Memory.Generation.ReasoningEffort)
+}

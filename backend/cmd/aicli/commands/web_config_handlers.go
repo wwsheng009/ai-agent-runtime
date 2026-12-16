@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memoryconfig"
 	httpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerops"
 )
@@ -39,6 +40,7 @@ const (
 	// default_model / supported_models / model_capabilities 等）。
 	ChatWebAPIConfigProvidersAutoImportPath = "/web/api/config/providers/auto-import"
 	ChatWebAPIConfigChatPath                = "/web/api/config/chat"
+	ChatWebAPIConfigMemoryPath              = "/web/api/config/memory"
 )
 
 // ---------------------------------------------------------------------------
@@ -54,6 +56,8 @@ type chatWebConfigSnapshot struct {
 	DefaultProvider     string                  `json:"default_provider"`
 	Providers           []chatWebConfigProvider `json:"providers"`
 	Chat                chatWebConfigChat       `json:"chat"`
+	MemoryConfigPath    string                  `json:"memory_config_path,omitempty"`
+	Memory              memoryconfig.Settings   `json:"memory"`
 }
 
 type chatWebConfigLayer struct {
@@ -681,6 +685,12 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	snap.DefaultProvider = strings.TrimSpace(cfg.Providers.DefaultProvider)
+	if runtimeConfig := loadRuntimeToolConfig(session.Config, session); runtimeConfig != nil {
+		snap.Memory = memoryconfig.SettingsFromRuntime(runtimeConfig)
+		if target, targetErr := chatWebMemoryWriteTarget(session, runtimeConfig); targetErr == nil {
+			snap.MemoryConfigPath = target
+		}
+	}
 	if cfg.AICLI != nil && cfg.AICLI.Chat != nil {
 		snap.Chat.DefaultProvider = strings.TrimSpace(cfg.AICLI.Chat.DefaultProvider)
 		snap.Chat.DefaultModel = strings.TrimSpace(cfg.AICLI.Chat.DefaultModel)

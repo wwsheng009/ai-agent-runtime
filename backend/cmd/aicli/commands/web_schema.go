@@ -97,6 +97,7 @@ const (
 	//   GET /web/api/memory[/status]  status + jobs + summary + backlog
 	//   GET /web/api/memory/backlog   只有失败/积压分类
 	//   GET /web/api/memory/recall    当前 session 的最近 recall traces
+	//   GET /web/api/memory/records   项目记忆条目列表（q/kind/status/tag/pinned/limit/cursor）
 	// 数据源与 /memory CLI 同源；mode=off 不打开/创建 v2 DB。
 	ChatWebAPIMemoryPath = "/web/api/memory"
 	// ChatWebAPIMCPsPath MCP 管理端点前缀（MCP 页签）：
