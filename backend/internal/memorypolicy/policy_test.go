@@ -50,4 +50,8 @@ func TestStaleBehaviorDisabledFreshnessStillExcludes(t *testing.T) {
 	cfg.Freshness.Enabled = false
 	cfg.Freshness.StaleBehavior = "warn"
 	require.Equal(t, "exclude", StaleBehavior(cfg))
+	options := map[string]interface{}{}
+	ApplyReadOptions(cfg, options)
+	require.Equal(t, false, options["memory_freshness_enabled"])
+	require.Equal(t, "exclude", options["memory_stale_behavior"])
 }

@@ -132,7 +132,11 @@ func (m *Manager) PersistCompactionFacts(ctx context.Context, workspaceID, sessi
 	// itself.
 	source := make([]types.Message, 0, len(segment))
 	for _, message := range segment {
-		if ledgerHarvestableMessage(message) {
+		if !ledgerHarvestableMessage(message) {
+			continue
+		}
+		message.Content = memoryRecallText(message.Content)
+		if message.Content != "" {
 			source = append(source, message)
 		}
 	}
@@ -241,7 +245,7 @@ func selectRenderableFacts(facts []factledger.Fact, limit int, announced map[str
 		}
 		value := factRenderValue(fact)
 		if strings.TrimSpace(value) == "" || selfIngestedFactValue(value) ||
-			types.IsControlPlanePromptText(value) {
+			memoryRecallText(value) != strings.TrimSpace(value) {
 			continue
 		}
 		if narratedFactSubject(fact.Subject) {
@@ -296,7 +300,8 @@ func ledgerHarvestableMessage(message types.Message) bool {
 		return false
 	}
 	// One-run re-prompts (completion audit and friends) are never user speech.
-	if message.Metadata.GetBool(types.MetadataKeyTransientPrompt, false) {
+	if message.Metadata.GetBool(types.MetadataKeyTransientPrompt, false) ||
+		message.Metadata.GetBool("system_reminder", false) || message.Metadata.GetBool("ephemeral_instruction", false) {
 		return false
 	}
 	return strings.TrimSpace(message.Content) != ""

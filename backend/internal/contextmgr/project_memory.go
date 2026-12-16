@@ -2,6 +2,7 @@ package contextmgr
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
@@ -73,6 +74,27 @@ func (m *Manager) planProjectMemory(input BuildInput, budget Budget) projectMemo
 	return projectMemoryPlan{Stable: message, IDs: ids}
 }
 
+var memoryRecallReminder = regexp.MustCompile(`(?s)<system-reminder( kind="[^"]*")?>\r?\n.*?</system-reminder>|^<system-reminder( kind="[^"]*")?>.*?</system-reminder>$`)
+
+func isMailboxText(text string) bool {
+	return strings.HasPrefix(text, `<system-reminder kind="child_mailbox">`) ||
+		strings.HasPrefix(text, "[Child mailbox]\n") || strings.HasPrefix(text, "[Child mailbox]\r\n")
+}
+
+// Runtime reminders can occupy user-role rows, or be appended to the goal
+// alongside real user text. Remove only the envelopes from the recall input
+// before applying the query budget. The provider still gets the full history.
+func memoryRecallText(text string) string {
+	text = strings.TrimSpace(text)
+	if strings.Contains(text, "<system-reminder") {
+		text = strings.TrimSpace(memoryRecallReminder.ReplaceAllString(text, " "))
+	}
+	if types.IsControlPlanePromptText(text) || isMailboxText(text) {
+		return ""
+	}
+	return text
+}
+
 // buildMemoryRecallQuery keeps the current goal authoritative but adds the
 // most recent user turns so follow-up requests such as "继续处理" still carry
 // the topic that was established a turn or two earlier. Tool output and
@@ -95,22 +117,25 @@ func buildMemoryRecallQuery(input BuildInput) string {
 		seen[key] = struct{}{}
 		parts = append(parts, text)
 	}
-	add(input.Goal)
+	add(memoryRecallText(input.Goal))
 	addedUserMessages := 0
 	for i := len(input.History) - 1; i >= 0 && addedUserMessages < 2; i-- {
 		message := input.History[i]
-		if !strings.EqualFold(strings.TrimSpace(message.Role), "user") {
+		if !ledgerHarvestableMessage(message) {
 			continue
 		}
-		content := strings.TrimSpace(message.Content)
+		content := memoryRecallText(message.Content)
 		if content == "" {
 			continue
 		}
 		if len(parts) > 0 && (strings.Contains(parts[0], content) || strings.Contains(content, parts[0])) {
 			continue
 		}
+		before := len(parts)
 		add(content)
-		addedUserMessages++
+		if len(parts) > before {
+			addedUserMessages++
+		}
 	}
 	return strings.Join(parts, "\n")
 }

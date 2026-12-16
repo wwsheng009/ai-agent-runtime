@@ -434,6 +434,9 @@ type RunResult struct {
 	RollupFailed int
 	Ignored      []string
 	Errors       []string
+	// ExtractionBlocked stops other extraction groups sharing this route for
+	// the current sweep. The next sweep can probe the route again.
+	ExtractionBlocked bool `json:"-"`
 	// Completed is a durable extraction receipt, not an indication that source
 	// loading succeeded. RunSessionWindow sets it only when every subwindow of
 	// the requested range has a successful persisted job. RunSession covers its

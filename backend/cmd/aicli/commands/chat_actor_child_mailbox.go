@@ -55,6 +55,11 @@ func appendLocalChildMailboxReport(
 	if displayName == "" {
 		displayName = childSessionID
 	}
+	resultBody := agentmailbox.ClipTextBytes(
+		agentmailbox.ClipText(mailboxString(payload, "partial_summary"), agentmailbox.DefaultMaxResultBodyRunes),
+		agentmailbox.DefaultMaxResultBodyBytes,
+	)
+	partial := mailboxBool(payload, "partial") || resultBody != ""
 	message := agentmailbox.Message{
 		MessageID:       messageID,
 		ParentSessionID: parentSessionID,
@@ -66,14 +71,11 @@ func appendLocalChildMailboxReport(
 		Status:          mailboxStatus,
 		Summary:         summary,
 		ResultRef:       strings.TrimSpace(resultRef),
-		ResultBody: agentmailbox.ClipTextBytes(
-			agentmailbox.ClipText(mailboxString(payload, "partial_summary"), agentmailbox.DefaultMaxResultBodyRunes),
-			agentmailbox.DefaultMaxResultBodyBytes,
-		),
-		Partial:    mailboxBool(payload, "partial"),
-		ErrorClass: mailboxString(payload, "error_class"),
-		Retryable:  mailboxBool(payload, "retryable"),
-		CreatedAt:  event.Timestamp.UTC(),
+		ResultBody:      resultBody,
+		Partial:         partial,
+		ErrorClass:      mailboxString(payload, "error_class"),
+		Retryable:       mailboxBool(payload, "retryable"),
+		CreatedAt:       event.Timestamp.UTC(),
 	}
 	if message.CreatedAt.IsZero() {
 		message.CreatedAt = time.Now().UTC()

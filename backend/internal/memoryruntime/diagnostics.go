@@ -149,10 +149,26 @@ func memoryHTTPStatus(err error) int {
 	return 0
 }
 
+// Only classified extractor failures apply to the whole batch. A missing
+// local capture or an unrelated error containing a number is job-specific.
+func extractionRouteBlocked(err error) bool {
+	var stage *memoryStageError
+	if !errors.As(err, &stage) || stage.stage != "extraction" {
+		return false
+	}
+	switch memoryHTTPStatus(stage.cause) {
+	case 401, 403, 404:
+		return true
+	}
+	return false
+}
+
 func memoryHTTPErrorClass(status int) string {
 	switch {
 	case status == 401 || status == 403:
 		return "authentication"
+	case status == 404:
+		return "provider_route"
 	case status == 408 || status == 425 || status == 429:
 		return "rate_or_timeout"
 	case status >= 500 && status <= 599:

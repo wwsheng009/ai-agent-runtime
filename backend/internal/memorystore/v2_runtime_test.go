@@ -398,3 +398,57 @@ func TestCancelStaleBaseExtractionJobsKeepsWindowAndCurrentHash(t *testing.T) {
 		t.Fatalf("byte-page job must be preserved")
 	}
 }
+
+func TestCancelPendingLegacyExtractionJobsCancelsWholeSessionFamily(t *testing.T) {
+	store, err := New(Config{Root: t.TempDir(), Mode: "on"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+
+	jobs := []MemoryJob{
+		{Kind: "phase1_extract", JobKey: "session:s1:hash-a"},
+		{Kind: "phase1_extract", JobKey: "session:s1:window:1-20:hash-a", SessionID: "s1"},
+		{Kind: "phase1_extract", JobKey: "session:s1:byte-pages-v1:1-20:hash-a:0:page-a"},
+		{Kind: "phase1_extract", JobKey: "session:s2:hash-b"},
+		{Kind: "phase1_extract/v2", JobKey: "session:s1:capture:hash-a"},
+	}
+	for _, job := range jobs {
+		job.ProjectKey = store.ProjectKey()
+		if _, err := store.EnsureJob(ctx, job); err != nil {
+			t.Fatalf("EnsureJob(%s): %v", job.JobKey, err)
+		}
+	}
+
+	cancelled, err := store.CancelPendingLegacyExtractionJobs(ctx, "s1", "superseded_by_turn_capture")
+	if err != nil {
+		t.Fatalf("CancelPendingLegacyExtractionJobs: %v", err)
+	}
+	if cancelled != 3 {
+		t.Fatalf("cancelled = %d, want 3", cancelled)
+	}
+	all, err := store.ListJobs(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListJobs: %v", err)
+	}
+	statuses := make(map[string]JobStatus)
+	for _, job := range all {
+		statuses[job.JobKey] = job.Status
+	}
+	for _, key := range []string{
+		"session:s1:hash-a",
+		"session:s1:window:1-20:hash-a",
+		"session:s1:byte-pages-v1:1-20:hash-a:0:page-a",
+	} {
+		if statuses[key] != JobStatusCancelled {
+			t.Fatalf("%s status = %s, want cancelled", key, statuses[key])
+		}
+	}
+	if statuses["session:s2:hash-b"] != JobStatusPending {
+		t.Fatalf("other session job status = %s, want pending", statuses["session:s2:hash-b"])
+	}
+	if statuses["session:s1:capture:hash-a"] != JobStatusPending {
+		t.Fatalf("v2 job status = %s, want pending", statuses["session:s1:capture:hash-a"])
+	}
+}

@@ -56,6 +56,29 @@ func TestAppendLocalChildMailboxReportIsIdempotent(t *testing.T) {
 	require.True(t, messages[0].Partial)
 }
 
+func TestAppendLocalChildMailboxReportMarksPartialSummaryAsPartial(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	event := runtimeevents.Event{
+		Type:      "session_end",
+		TraceID:   "trace-child-partial",
+		SessionID: "child-partial",
+		Timestamp: time.Now().UTC(),
+	}
+	payload := map[string]interface{}{
+		"partial_summary": "work recovered before timeout",
+	}
+
+	require.NoError(t, appendLocalChildMailboxReport(
+		ctx, store, "parent-1", "child-partial", "explore", "turn-1", "failed", event, payload, "",
+	))
+	messages, err := store.ReadAfter(ctx, "parent-1", agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	require.Equal(t, "work recovered before timeout", messages[0].ResultBody)
+	require.True(t, messages[0].Partial)
+}
+
 func TestDetachedBackgroundJobDoesNotRequireParentTurn(t *testing.T) {
 	require.False(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("")))
 	require.False(t, localBackgroundJobRequiresParentTurn(backgroundJobOriginForTest("detached")))

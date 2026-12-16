@@ -45,6 +45,14 @@ func TestMemoryStageErrorClassifiesAndSanitizesHTTPFailures(t *testing.T) {
 	require.NotContains(t, safeMemoryErrorText(err), "sk-live-1234567890")
 }
 
+func TestExtractionRouteBlockedRequiresTypedExtractorError(t *testing.T) {
+	cause := diagnosticHTTPError{status: 404}
+	require.False(t, extractionRouteBlocked(cause))
+	require.False(t, extractionRouteBlocked(newMemoryStageError("rollup", "", "", "", "", cause)))
+	require.False(t, extractionRouteBlocked(newMemoryStageError("extraction", "", "", "", "", errors.New("missing receipt 404"))))
+	require.True(t, extractionRouteBlocked(fmt.Errorf("extract: %w", newMemoryStageError("extraction", "", "", "", "", cause))))
+}
+
 func TestMemoryHTTPErrorClass(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -55,7 +63,7 @@ func TestMemoryHTTPErrorClass(t *testing.T) {
 		{status: 408, class: "rate_or_timeout"},
 		{status: 425, class: "rate_or_timeout"},
 		{status: 429, class: "rate_or_timeout"},
-		{status: 404, class: "request"},
+		{status: 404, class: "provider_route"},
 		{status: 422, class: "request"},
 		{status: 500, class: "upstream"},
 		{status: 503, class: "upstream"},

@@ -1621,7 +1621,7 @@ func parseMemoryBacklogOptions(options string) (chatMemoryBacklogOptions, bool) 
 			}
 			index++
 			class := memoryruntime.MemoryBacklogClass(strings.ToLower(strings.TrimSpace(fields[index])))
-			if !validMemoryBacklogClass(class) {
+			if !class.Valid() {
 				return chatMemoryBacklogOptions{}, false
 			}
 			result.class = class
@@ -1673,24 +1673,6 @@ func parseMemoryBacklogOptions(options string) (chatMemoryBacklogOptions, bool) 
 		return chatMemoryBacklogOptions{}, false
 	}
 	return result, true
-}
-
-func validMemoryBacklogClass(class memoryruntime.MemoryBacklogClass) bool {
-	switch class {
-	case memoryruntime.BacklogClassReady,
-		memoryruntime.BacklogClassDeadline,
-		memoryruntime.BacklogClassInvalidJSON,
-		memoryruntime.BacklogClassTruncated,
-		memoryruntime.BacklogClassIncomplete,
-		memoryruntime.BacklogClassAuth,
-		memoryruntime.BacklogClassSourceInvalid,
-		memoryruntime.BacklogClassRunning,
-		memoryruntime.BacklogClassDeadLetter,
-		memoryruntime.BacklogClassUnknown:
-		return true
-	default:
-		return false
-	}
 }
 
 func parseMemoryBackfillOptions(options string) (limit int, apply bool, valid bool) {

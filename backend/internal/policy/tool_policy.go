@@ -180,10 +180,6 @@ func (p *ToolExecutionPolicy) AllowTool(toolName string) error {
 		if IsWriteLikeToolName(toolName) {
 			return fmt.Errorf("read-only policy blocks write-like tool: %s", toolName)
 		}
-		// Shell-like tools are NOT blocked by name under read-only: a shell tool
-		// can run read-only commands (git status, rg, ls). Whether a specific
-		// invocation is allowed is decided per-command in AllowToolCall, which
-		// hard-denies any command outside the read-only allow table.
 	}
 	return nil
 }
@@ -492,48 +488,17 @@ func (p *ToolExecutionPolicy) allowToolCall(ctx context.Context, tool skill.Tool
 	// it would turn a sandbox or read-only rule into a no-op. Refuse the call
 	// instead of running it with unverifiable arguments.
 	sandboxes := p.SandboxPolicies()
-	if p.ReadOnly || len(sandboxes) > 0 {
+	if p.ReadOnly || IsShellLikeToolName(tool.Name) || len(sandboxes) > 0 {
 		if issues := policyArgKindIssues(args, argKeys); len(issues) > 0 {
 			return fmt.Errorf("policy cannot verify tool arguments before execution: %s", strings.Join(issues, "; "))
 		}
 	}
 
 	commands := collectStringArgs(args, argKeys.command)
-	if p.ReadOnly {
-		// Shell-like tools stay visible under read-only; each concrete command
-		// must match the read-only allow table (git status, rg, ls, ...).
-		if IsShellLikeToolName(tool.Name) {
-			if len(commands) == 0 {
-				return fmt.Errorf("read-only policy requires an explicit read-only shell command for %s", tool.Name)
-			}
-			for _, command := range commands {
-				assessment := AssessShellReadOnlyCommand(command)
-				if assessment.Allowed {
-					continue
-				}
-				if assessment.Reason == ShellReadOnlyReasonCompound {
-					return fmt.Errorf("read-only policy blocks compound shell command%s; submit one command per shell.commands entry: %s", shellReadOnlySegmentHint(assessment), command)
-				}
-				if assessment.Reason == ShellReadOnlyReasonDynamicSyntax {
-					return fmt.Errorf("read-only policy blocks shell redirection or dynamic command syntax%s: %s", shellReadOnlySegmentHint(assessment), command)
-				}
-				if assessment.Reason == ShellReadOnlyReasonSensitiveArg {
-					return fmt.Errorf("read-only policy blocks shell access to sensitive paths%s: %s", shellReadOnlySegmentHint(assessment), command)
-				}
-				if assessment.Reason == ShellReadOnlyReasonUnparsable {
-					return fmt.Errorf("read-only policy blocks a shell command that could not be parsed%s: %s", shellReadOnlySegmentHint(assessment), command)
-				}
-				if !assessment.Allowed {
-					return fmt.Errorf("read-only policy blocks non-readonly shell command%s: %s", shellReadOnlySegmentHint(assessment), command)
-				}
-			}
-		} else {
-			// Non-shell tools may still smuggle nested shell interpreters via
-			// command-like args; keep the interpreter block for those paths.
-			for _, command := range commands {
-				if isShellLikeCommand(command) {
-					return fmt.Errorf("read-only policy blocks shell-like command: %s", command)
-				}
+	if p.ReadOnly && !IsShellLikeToolName(tool.Name) {
+		for _, command := range commands {
+			if isShellLikeCommand(command) {
+				return fmt.Errorf("read-only policy blocks shell-like command: %s", command)
 			}
 		}
 	}
@@ -620,25 +585,6 @@ func (p *ToolExecutionPolicy) SandboxPolicies() []*executor.Sandbox {
 		}
 	}
 	return out
-}
-
-// shellReadOnlySegmentHint 渲染只读拒绝里失败段的位置与内容（P1-5）：
-// 让模型直接看到是哪一段超出了白名单，而不是对整条命令盲目重试。
-// 段文本只做有界回显（≤120 字符），不参与判定。
-func shellReadOnlySegmentHint(assessment ShellReadOnlyAssessment) string {
-	segment := strings.TrimSpace(assessment.Segment)
-	if segment == "" {
-		return ""
-	}
-	const maxSegmentHintRunes = 120
-	runes := []rune(segment)
-	if len(runes) > maxSegmentHintRunes {
-		segment = string(runes[:maxSegmentHintRunes]) + "…"
-	}
-	if assessment.SegmentIndex > 0 {
-		return fmt.Sprintf(" (segment %d: %q)", assessment.SegmentIndex, segment)
-	}
-	return fmt.Sprintf(" (%q)", segment)
 }
 
 // resolvePolicyPath anchors a relative path argument to the session-bound

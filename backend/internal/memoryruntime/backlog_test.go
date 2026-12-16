@@ -107,6 +107,62 @@ func TestBacklogRecoveryDryRunAndApply(t *testing.T) {
 	require.Equal(t, memorystore.JobStatusDeadLetter, terminal.Status)
 }
 
+func TestBacklogRouteRecoveryRequiresExplicitClassAndHonorsLimit(t *testing.T) {
+	ctx := context.Background()
+	rt, store, _, extractor, capture := newMaterializedCaptureRuntime(t, 0, true)
+	extractor.err = newMemoryStageError("extraction", "", "", "", "", diagnosticHTTPError{status: 404})
+	run, err := rt.RunPendingTurnCaptureReceipts(ctx, TriggerStartup)
+	require.NoError(t, err)
+	require.Equal(t, 1, run.Failed)
+	digest, err := store.GetTurnDigestByCaptureReceipt(ctx, capture.ID)
+	require.NoError(t, err)
+	require.Equal(t, memorystore.TurnDigestPending, digest.Status)
+	options := BacklogRecoveryOptions{Mode: BacklogRecoveryRetry, Limit: 1, Apply: true}
+	batch, err := rt.RecoverJobBacklog(ctx, options)
+	require.NoError(t, err)
+	require.Zero(t, batch.Eligible)
+	options.Class = "invalid"
+	_, err = rt.RecoverJobBacklog(ctx, options)
+	require.Error(t, err)
+	options.Class = BacklogClassProviderRoute
+	batch, err = rt.RecoverJobBacklog(ctx, options)
+	require.NoError(t, err)
+	require.Equal(t, 1, batch.Applied)
+	extractor.err = nil
+	run, err = rt.RunDueCaptureJobsBounded(ctx, TriggerStartup, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, run.Processed)
+	job, err := store.GetJob(ctx, digest.ProcessJobID)
+	require.NoError(t, err)
+	require.Equal(t, memorystore.JobStatusSucceeded, job.Status)
+	require.Equal(t, 2, job.Attempt)
+	completed, err := store.GetTurnDigestByCaptureReceipt(ctx, capture.ID)
+	require.NoError(t, err)
+	require.Equal(t, digest.ProcessJobID, completed.ProcessJobID)
+	require.Equal(t, memorystore.TurnDigestDone, completed.Status)
+
+	for _, key := range []string{"old1", "old2"} {
+		_, err = store.EnsureJob(ctx, memorystore.MemoryJob{
+			Kind: "phase1_extract/v2", JobKey: key, ProjectKey: store.ProjectKey(),
+			Status: memorystore.JobStatusFailed, Attempt: 3, MaxAttempts: 3,
+			LastError: "memoryruntime: stage=extraction error_class=request http_status=404",
+		})
+		require.NoError(t, err)
+	}
+	options.Apply = false
+	preview, err := rt.RecoverJobBacklog(ctx, options)
+	require.NoError(t, err)
+	require.Equal(t, 2, preview.Eligible)
+	require.Len(t, preview.Items, 1)
+	require.Equal(t, "verify_route_then_retry", preview.Items[0].SuggestedAction)
+	require.Zero(t, preview.Applied)
+	options.Apply = true
+	batch, err = rt.RecoverJobBacklog(ctx, options)
+	require.NoError(t, err)
+	require.Equal(t, 2, batch.Eligible)
+	require.Equal(t, 1, batch.Applied)
+}
+
 func TestBacklogDeadLetterClosesLinkedCaptureDigest(t *testing.T) {
 	ctx := context.Background()
 	store, err := memorystore.New(memorystore.Config{

@@ -63,3 +63,23 @@ func TestEnsureHistoryMessageIdentitiesChainsTurns(t *testing.T) {
 
 	require.False(t, EnsureHistoryMessageIdentities(history))
 }
+
+func TestEnsureHistoryMessageIdentitiesKeepsUserContextSnapshotInCurrentTurn(t *testing.T) {
+	history := []Message{
+		*NewUserMessage("u1"),
+		*NewAssistantMessage("a1"),
+	}
+	require.True(t, EnsureHistoryMessageIdentities(history))
+	currentTurn := TurnID(history[0])
+	require.NotEmpty(t, currentTurn)
+
+	snapshot := *NewUserMessage("<recall>project context</recall>")
+	snapshot.Metadata.Set(MetadataKeyContextStage, "recall")
+	snapshot.Metadata.Set(MetadataKeyContextSnapshot, true)
+	require.Empty(t, TurnID(snapshot))
+
+	history = append(history, snapshot)
+	require.True(t, EnsureHistoryMessageIdentities(history))
+	require.Equal(t, currentTurn, TurnID(history[2]),
+		"request-scoped user context must inherit the active turn; minting a new turn creates a canonical sequence gap")
+}

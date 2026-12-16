@@ -44,7 +44,8 @@ func rollupTranscript(sessionID string, turns int) Transcript {
 
 func TestRunSessionEndRollsUpL1AndL2(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	// Summary compilation checks source deadlines against the store's wall clock.
+	now := time.Now().UTC()
 	transcript := rollupTranscript("s1", 2)
 	source := &fakeSource{
 		sessions: []SessionRef{{
@@ -58,6 +59,7 @@ func TestRunSessionEndRollsUpL1AndL2(t *testing.T) {
 		SourceMessageIDs: []string{"msg-2"},
 	}}}}
 	runtime, store := newRuntimeForTest(t, "shadow", source, extractor)
+	runtime.Clock = func() time.Time { return now }
 	runtime.Config.TurnDigestEnabled = true
 	runtime.Config.TurnDigestWindowSummaryEnabled = true
 	runtime.Config.TurnDigestWindowTurns = 2

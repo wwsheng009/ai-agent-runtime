@@ -183,6 +183,10 @@ func TestDiagnoseReadOnlyCompoundCommandIsNonOverridable(t *testing.T) {
 // 静态查询）与敏感路径/动态语法给不同的下一步建议，避免只读场景下误导模型
 // 盲目重试同一条命令。
 func TestDiagnoseReadOnlyAllowlistMissNextAction(t *testing.T) {
+	query := Diagnose("shell", "query", `read-only policy could not verify shell command (segment 2: "Format-Table -Unknown") [command_not_allowlisted]`, nil)
+	if query.ErrorCode != string(runtimeerrors.ErrAgentReadOnly) || !strings.Contains(query.NextAction, "omit optional formatting") {
+		t.Fatalf("expected actionable read-only query guidance, got %#v", query)
+	}
 	miss := Diagnose(
 		"shell",
 		"call-readonly-miss",

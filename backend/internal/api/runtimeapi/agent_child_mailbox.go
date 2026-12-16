@@ -54,6 +54,11 @@ func appendAPIChildMailboxReport(
 	if displayName == "" {
 		displayName = childSessionID
 	}
+	resultBody := agentmailbox.ClipTextBytes(
+		agentmailbox.ClipText(payloadStringValue(payload, "partial_summary"), agentmailbox.DefaultMaxResultBodyRunes),
+		agentmailbox.DefaultMaxResultBodyBytes,
+	)
+	partial := payloadBoolValue(payload, "partial") || resultBody != ""
 	message := agentmailbox.Message{
 		MessageID:       messageID,
 		ParentSessionID: parentSessionID,
@@ -65,14 +70,11 @@ func appendAPIChildMailboxReport(
 		Status:          mailboxStatus,
 		Summary:         summary,
 		ResultRef:       strings.TrimSpace(resultRef),
-		ResultBody: agentmailbox.ClipTextBytes(
-			agentmailbox.ClipText(payloadStringValue(payload, "partial_summary"), agentmailbox.DefaultMaxResultBodyRunes),
-			agentmailbox.DefaultMaxResultBodyBytes,
-		),
-		Partial:    payloadBoolValue(payload, "partial"),
-		ErrorClass: payloadStringValue(payload, "error_class"),
-		Retryable:  payloadBoolValue(payload, "retryable"),
-		CreatedAt:  event.Timestamp.UTC(),
+		ResultBody:      resultBody,
+		Partial:         partial,
+		ErrorClass:      payloadStringValue(payload, "error_class"),
+		Retryable:       payloadBoolValue(payload, "retryable"),
+		CreatedAt:       event.Timestamp.UTC(),
 	}
 	if message.CreatedAt.IsZero() {
 		message.CreatedAt = time.Now().UTC()

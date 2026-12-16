@@ -346,31 +346,31 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			return
 		}
 	}
+	var extractionBlocked bool
 	if cfg.captureStartupWorker {
 		if !runStage("capture_extraction_recovery", func(stageCtx context.Context) error {
-			_, err := rt.RunDueCaptureJobsBounded(
+			run, err := rt.RunDueCaptureJobsBounded(
 				stageCtx, memoryruntime.TriggerStartup, cfg.captureExtractionBatchSize,
 			)
-			return err
+			extractionBlocked = run.ExtractionBlocked
+			return maintenanceRunError(run, err)
 		}) {
 			return
 		}
 	}
-	if cfg.startupRecovery {
+	if cfg.startupRecovery && !extractionBlocked {
 		// This stage is deliberately legacy-only. Receipt-backed work was
 		// materialized and claimed above; RecoverPendingPhase1 skips any session
 		// that has a canonical capture receipt.
 		if !runStage("legacy_phase1_recovery", func(stageCtx context.Context) error {
-			_, err := rt.RecoverPendingPhase1(stageCtx, memoryruntime.TriggerStartup)
-			return err
+			return maintenanceRunError(rt.RecoverPendingPhase1(stageCtx, memoryruntime.TriggerStartup))
 		}) {
 			return
 		}
 	}
 	if cfg.rollupRecoveryEnabled {
 		if !runStage("rollup_recovery", func(stageCtx context.Context) error {
-			_, err := rt.RecoverPendingRollups(stageCtx, maintenanceRollupTrigger(cfg))
-			return err
+			return maintenanceRunError(rt.RecoverPendingRollups(stageCtx, maintenanceRollupTrigger(cfg)))
 		}) {
 			return
 		}
@@ -477,36 +477,32 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			}
 			if cfg.idleEnabled {
 				if !runStage("capture_extraction", func(stageCtx context.Context) error {
-					_, err := rt.RunDueCaptureJobsBounded(
+					return maintenanceRunError(rt.RunDueCaptureJobsBounded(
 						stageCtx, memoryruntime.TriggerIdle, cfg.captureExtractionBatchSize,
-					)
-					return err
+					))
 				}) {
 					return
 				}
 			}
 			if cfg.turnThresholdEnabled {
 				if !runStage("capture_extraction_threshold", func(stageCtx context.Context) error {
-					_, err := rt.RunTurnThreshold(stageCtx, rt.Config.MaxSessionsPerRun)
-					return err
+					return maintenanceRunError(rt.RunTurnThreshold(stageCtx, rt.Config.MaxSessionsPerRun))
 				}) {
 					return
 				}
 			}
 			if cfg.periodicCaptureExtraction && !cfg.idleEnabled {
 				if !runStage("capture_extraction_maintenance", func(stageCtx context.Context) error {
-					_, err := rt.RunDueCaptureJobsBounded(
+					return maintenanceRunError(rt.RunDueCaptureJobsBounded(
 						stageCtx, memoryruntime.TriggerSessionEnd, cfg.captureExtractionBatchSize,
-					)
-					return err
+					))
 				}) {
 					return
 				}
 			}
 			if cfg.rollupRecoveryEnabled {
 				if !runStage("rollup_recovery", func(stageCtx context.Context) error {
-					_, err := rt.RecoverPendingRollups(stageCtx, maintenanceRollupTrigger(cfg))
-					return err
+					return maintenanceRunError(rt.RecoverPendingRollups(stageCtx, maintenanceRollupTrigger(cfg)))
 				}) {
 					return
 				}
@@ -564,6 +560,16 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			}
 		}
 	}
+}
+
+// Workers may finish a bounded sweep while some individual jobs fail. Keep
+// per-job diagnostics in the store and report only counts to the scheduler.
+func maintenanceRunError(run memoryruntime.RunResult, err error) error {
+	if err != nil || (run.Failed == 0 && run.RollupFailed == 0) {
+		return err
+	}
+	return fmt.Errorf("memory maintenance: processed=%d failed=%d rolled_up=%d rollup_failed=%d",
+		run.Processed, run.Failed, run.RolledUp, run.RollupFailed)
 }
 
 func maintenanceRollupTrigger(cfg maintenanceSchedule) memoryruntime.Trigger {

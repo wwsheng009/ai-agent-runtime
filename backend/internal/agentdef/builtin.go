@@ -38,7 +38,7 @@ func BuiltinDefinitions() []*Definition {
 			// session's external-directory admission (§4.5) like the parent.
 			// Explicit sandbox configs on user/project overrides re-narrow it.
 			ReadOnly:   readOnlyTrue(),
-			Body:       "You are a read-only explorer. Prefer view/grep/glob/list_dir. Use shell only for read-only commands. Do not mutate the workspace.",
+			Body:       "You are a read-only explorer. Prefer view/grep/glob/list_dir. Use shell for investigation as needed. Do not mutate the workspace.",
 			SourcePath: "builtin:explore",
 			Source:     SourceBuiltin,
 		},

@@ -58,7 +58,13 @@ func EnsureMessageIdentity(msg *Message, previousTurnID string) bool {
 
 	turnID := strings.TrimSpace(msg.Metadata.GetString(MetadataKeyTurnID, ""))
 	if turnID == "" {
-		if isUserRole(msg.Role) {
+		// Request-scoped context layers may use the user role so providers that
+		// only accept user/system turns can render them. They are not a new
+		// conversational turn: minting a fresh turn_id here creates a sequence
+		// gap inside the active turn (the canonical turn-range capture filters by
+		// turn_id, so the context row disappears from that range while its seq
+		// remains between two turn rows).
+		if isUserRole(msg.Role) && !IsRequestScopedContextMessage(*msg) {
 			turnID = "turn_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 			msg.Metadata.Set(MetadataKeyTurnID, turnID)
 			changed = true

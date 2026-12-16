@@ -271,7 +271,7 @@ func TestToolExecutionPolicy_AllowToolCall_BlocksNestedShellCommandInReadOnlyMod
 	}
 }
 
-func TestToolExecutionPolicy_AllowToolCall_ReadOnlyBatchValidatesEveryEntry(t *testing.T) {
+func TestToolExecutionPolicy_ReadOnlyDoesNotClassifyShellBatches(t *testing.T) {
 	policy := NewToolExecutionPolicy(nil, true)
 	shellInfo := skill.ToolInfo{
 		Name:          "shell",
@@ -279,17 +279,13 @@ func TestToolExecutionPolicy_AllowToolCall_ReadOnlyBatchValidatesEveryEntry(t *t
 		ExecutionMode: "local_mcp",
 	}
 
-	// Plain-string batch entries must be classified individually: a mutating
-	// entry smuggled next to a read-only object entry is a bypass.
 	err := policy.AllowToolCall(shellInfo, map[string]interface{}{
 		"commands": []interface{}{
 			map[string]interface{}{"command": "git status"},
-			"rm -rf file.txt",
+			"go test ./...",
 		},
 	})
-	if err == nil {
-		t.Fatal("expected plain-string mutating batch entry to be blocked in read-only mode")
-	}
+	assert.NoError(t, err)
 
 	// All-plain-string batch with only read-only commands must pass.
 	err = policy.AllowToolCall(shellInfo, map[string]interface{}{
@@ -299,16 +295,13 @@ func TestToolExecutionPolicy_AllowToolCall_ReadOnlyBatchValidatesEveryEntry(t *t
 		t.Fatalf("expected read-only plain-string batch to be allowed, got %v", err)
 	}
 
-	// Object-form batch with a mutating entry must be blocked too.
 	err = policy.AllowToolCall(shellInfo, map[string]interface{}{
 		"commands": []interface{}{
 			map[string]interface{}{"command": "git status"},
 			map[string]interface{}{"cmd": "git commit -m x"},
 		},
 	})
-	if err == nil {
-		t.Fatal("expected mutating object-form batch entry to be blocked in read-only mode")
-	}
+	assert.NoError(t, err)
 }
 
 func TestCapabilityScopedPolicyExposesOnlyDeclaredCapabilitySurface(t *testing.T) {

@@ -308,6 +308,8 @@ func assessShellReadOnlySegment(segment string) ShellReadOnlyAssessment {
 		allowed = isReadOnlyGitCommand(fields[1:])
 	case "go":
 		allowed = isReadOnlyGoCommand(fields[1:])
+	case "format-table", "format-list":
+		allowed = strings.EqualFold(fields[0], argv0) && isReadOnlyFormatObject(argv0, fields[1:])
 	case "select-object", "sort-object", "measure-object", "where-object":
 		// P1-5：只读流水后段的固定 cmdlet 形态（仅静态可验证的字面量参数）。
 		// 脚本块、计算属性、变量替换在命令级检查就会拒绝；这里再收紧参数形态。
@@ -366,6 +368,33 @@ func isReadOnlyPipelineCmdlet(argv0 string, args []string) bool {
 	default:
 		return false
 	}
+}
+
+func isReadOnlyFormatObject(cmdlet string, args []string) bool {
+	hasProperties := false
+	for index := 0; index < len(args); index++ {
+		token := strings.ToLower(args[index])
+		switch token {
+		case "-autosize", "-wrap", "-hidetableheaders":
+			if cmdlet != "format-table" {
+				return false
+			}
+			continue
+		case "-property":
+			index++
+			if index >= len(args) {
+				return false
+			}
+			token = args[index]
+		default:
+			token = strings.TrimPrefix(token, "-property:")
+		}
+		if hasProperties || !isReadOnlyPropertyList(token) {
+			return false
+		}
+		hasProperties = true
+	}
+	return true
 }
 
 // isReadOnlySelectObject accepts the projection switches that only select or

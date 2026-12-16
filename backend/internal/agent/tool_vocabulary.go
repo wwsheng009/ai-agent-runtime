@@ -385,10 +385,6 @@ func appendShellSurfaceRouteWarnings(task SubagentTask, child *ToolExecutionPoli
 	}
 	if childSurfaceLacksShell(child) {
 		task.RouteWarnings = appendRouteWarningOnce(task.RouteWarnings, shellSurfaceRouteWarning())
-		return task
-	}
-	if child.ReadOnly && goalNeedsMutatingShell(task.Goal) {
-		task.RouteWarnings = appendRouteWarningOnce(task.RouteWarnings, readOnlyShellRouteWarning())
 	}
 	return task
 }

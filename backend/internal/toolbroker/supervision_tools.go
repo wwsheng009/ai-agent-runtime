@@ -30,7 +30,7 @@ type ReadAgentResultArgs struct {
 	// TaskID optionally narrows the read to one durable batch task.
 	TaskID string
 	// Sections selects summary | findings | changes | artifacts | errors |
-	// usage; empty means all sections.
+	// usage; empty means all sections. Comma-separated strings are accepted.
 	Sections []string
 	// Offset is the rune offset used to page a long summary; zero starts at the
 	// beginning. Only meaningful together with Limit.
@@ -68,7 +68,7 @@ func supervisionToolDefinitions() []types.ToolDefinition {
 					"description": "Batch task id; narrows the read to that durable task record. task_id alone is accepted because the parent-facing identity is the task id.",
 				},
 				"sections": map[string]interface{}{
-					"description": "Optional subset of summary | findings | changes | artifacts | errors | usage (default: all). An unknown section is rejected instead of widening the read.",
+					"description": "Optional subset of summary | findings | changes | artifacts | errors | usage (default: all). Pass an array or a comma-separated string; an unknown section is rejected instead of widening the read.",
 					"oneOf": []map[string]interface{}{
 						{"type": "string"},
 						{"type": "array", "items": map[string]interface{}{"type": "string"}},
@@ -159,21 +159,35 @@ func readResultSectionsArg(args map[string]interface{}) ([]string, error) {
 	values := make([]string, 0, 6)
 	switch typed := raw.(type) {
 	case string:
-		values = append(values, typed)
+		values = appendReadResultSectionValues(values, typed)
 	case []string:
-		values = append(values, typed...)
+		for _, item := range typed {
+			values = appendReadResultSectionValues(values, item)
+		}
 	case []interface{}:
 		for _, item := range typed {
 			text, ok := item.(string)
 			if !ok {
 				return nil, fmt.Errorf("sections must be a list of strings")
 			}
-			values = append(values, text)
+			values = appendReadResultSectionValues(values, text)
 		}
 	default:
 		return nil, fmt.Errorf("sections must be a list of strings")
 	}
 	return supervision.NormalizeReadResultSections(values)
+}
+
+// appendReadResultSectionValues accepts both the natural array form and the
+// comma-separated string form models commonly emit. Splitting here keeps the
+// section vocabulary validation in NormalizeReadResultSections.
+func appendReadResultSectionValues(values []string, raw string) []string {
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			values = append(values, part)
+		}
+	}
+	return values
 }
 
 // executeSupervisionTool handles the only remaining supervision-adjacent

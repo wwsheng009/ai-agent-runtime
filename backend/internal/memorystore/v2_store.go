@@ -772,7 +772,7 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 		return remaining
 	}
 	coreUsed := 0
-	if core, coreErr := s.GetCore(context.Background()); coreErr == nil {
+	if core, coreErr := s.getActiveCoreAt(ctx, ScopeProject, "", now); coreErr == nil {
 		// Core is the highest-priority stable item, but it must still fit inside
 		// the caller's project-memory budget. Keep reviewed content intact rather
 		// than truncating it into a potentially misleading partial assertion.
@@ -1108,6 +1108,19 @@ LIMIT ?
 	return records, rows.Err()
 }
 
+// RevalidationDue checks the same inclusive deadline as SweepFreshnessBatch.
+// A read can run between sweeps, including while a bounded sweep has a backlog.
+func (s *Store) RevalidationDue(deadline, now time.Time) bool {
+	return !s.cfg.FreshnessDisabled && !deadline.IsZero() && !deadline.After(now)
+}
+
+func (s *Store) applyReadFreshness(record *Record, now time.Time) {
+	if record.Freshness == FreshnessFresh && s.RevalidationDue(record.RevalidateAfter, now) {
+		record.Freshness = FreshnessStale
+		record.StaleReason = "revalidate_due"
+	}
+}
+
 func (s *Store) classifyInjectableRecords(ctx context.Context, db *sql.DB, records []Record, now time.Time) ([]Record, []DroppedRecord, error) {
 	suppressed, err := s.loadActiveSuppressionHashes(ctx, db, now)
 	if err != nil {
@@ -1116,6 +1129,7 @@ func (s *Store) classifyInjectableRecords(ctx context.Context, db *sql.DB, recor
 	eligible := make([]Record, 0, len(records))
 	dropped := make([]DroppedRecord, 0)
 	for _, record := range records {
+		s.applyReadFreshness(&record, now)
 		reason := ""
 		switch {
 		case record.Archived:
@@ -1456,9 +1470,11 @@ WHERE `+scopePredicate+` AND id IN (`+strings.Join(placeholders, ", ")+`)
 			if !ok {
 				continue
 			}
-			// Preserve the already fitted text; all other fields come from the
-			// authoritative row.
+			// Keep the fitted text and the warning computed at selection time.
 			full.Text = selected.Text
+			if selected.Freshness == FreshnessStale && full.Freshness == FreshnessFresh {
+				full.Freshness, full.StaleReason = selected.Freshness, selected.StaleReason
+			}
 			records[index] = full
 		}
 	}

@@ -729,6 +729,16 @@ WHERE id = ? AND tenant_id = ? AND project_key = ? AND status = 'running' AND wo
 // so reusing a worker ID after reclaim cannot let a stale worker clear the new
 // owner's lease.
 func (s *Store) FailJobForWorkerAttempt(ctx context.Context, id, workerID string, attempt int, errText string, retryAt time.Time) error {
+	return s.failClaimAttempt(ctx, id, workerID, attempt, errText, retryAt, false)
+}
+
+// StopJobForWorkerAttempt leaves a non-retryable failure available for explicit
+// operator recovery. Keep the real attempt number and the same claim fences.
+func (s *Store) StopJobForWorkerAttempt(ctx context.Context, id, workerID string, attempt int, errText string) error {
+	return s.failClaimAttempt(ctx, id, workerID, attempt, errText, time.Time{}, true)
+}
+
+func (s *Store) failClaimAttempt(ctx context.Context, id, workerID string, attempt int, errText string, retryAt time.Time, terminal bool) error {
 	db, err := s.ensureV2()
 	if err != nil {
 		return err
@@ -750,17 +760,17 @@ func (s *Store) FailJobForWorkerAttempt(ctx context.Context, id, workerID string
 	now := time.Now().UTC()
 	res, err := tx.ExecContext(ctx, `
 UPDATE memory_jobs
-SET status = CASE WHEN attempt >= max_attempts THEN 'failed' ELSE 'pending' END,
+SET status = CASE WHEN ? OR attempt >= max_attempts THEN 'failed' ELSE 'pending' END,
     worker_id = NULL,
     lease_until = NULL,
     deadline_at = NULL,
     heartbeat_at = NULL,
-    retry_at = CASE WHEN attempt >= max_attempts THEN NULL ELSE ? END,
-    finished_at = CASE WHEN attempt >= max_attempts THEN ? ELSE NULL END,
+    retry_at = CASE WHEN ? OR attempt >= max_attempts THEN NULL ELSE ? END,
+    finished_at = CASE WHEN ? OR attempt >= max_attempts THEN ? ELSE NULL END,
     last_error = ?,
     updated_at = ?
 WHERE id = ? AND tenant_id = ? AND project_key = ? AND status = 'running' AND worker_id = ? AND attempt = ?
-`, nullableTime(retryAt), now.Format(time.RFC3339Nano), nullableString(errText),
+`, terminal, terminal, nullableTime(retryAt), terminal, now.Format(time.RFC3339Nano), nullableString(errText),
 		now.Format(time.RFC3339Nano), id, s.tenantID(), s.cfg.ProjectKey, strings.TrimSpace(workerID), attempt)
 	if err != nil {
 		return err
@@ -1516,6 +1526,43 @@ WHERE tenant_id = ? AND project_key = ? AND kind = 'phase1_extract' AND status =
 		sessionID, sessionID, sessionID, keepKey)
 	if err != nil {
 		return 0, fmt.Errorf("memorystore: cancel stale base extraction jobs: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
+// CancelPendingLegacyExtractionJobs cancels pending phase1_extract jobs for a
+// session that is now receipt-backed. RecoverPendingPhase1 skips capture-backed
+// sessions by design, so without this cancellation the legacy rows would stay
+// pending forever. Base, window and byte-page job keys all start with
+// "session:<session-id>:", and older rows may carry an empty session_id column,
+// so both the key prefix and session_id are matched.
+func (s *Store) CancelPendingLegacyExtractionJobs(ctx context.Context, sessionID, reason string) (int64, error) {
+	if s == nil {
+		return 0, fmt.Errorf("memorystore: store is nil")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return 0, nil
+	}
+	db, err := s.ensureV2()
+	if err != nil {
+		return 0, err
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "superseded_by_turn_capture"
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := db.ExecContext(ctx, `
+UPDATE memory_jobs
+SET status = 'cancelled', worker_id = NULL, lease_until = NULL,
+    retry_at = NULL, finished_at = ?, last_error = ?, updated_at = ?
+WHERE tenant_id = ? AND project_key = ? AND kind = 'phase1_extract' AND status = 'pending'
+  AND (job_key GLOB 'session:' || ? || ':*' OR session_id = ?)
+`, now, reason, now, s.tenantID(), s.cfg.ProjectKey, sessionID, sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("memorystore: cancel pending legacy extraction jobs: %w", err)
 	}
 	affected, _ := res.RowsAffected()
 	return affected, nil

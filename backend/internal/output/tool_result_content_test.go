@@ -141,6 +141,38 @@ func TestRenderToolResultContentForModel_WaitAgentPreservesCompleteFinalOutput(t
 	}
 }
 
+func TestRenderToolResultContentForModel_SubagentResultToolsPreserveStructuredBody(t *testing.T) {
+	for _, toolName := range []string{
+		"subagent_inspect_task",
+		"subagent_events",
+		"subagent_list",
+		"subagent_answer",
+		"subagent_spawn_batch",
+	} {
+		t.Run(toolName, func(t *testing.T) {
+			content := map[string]interface{}{
+				"result": map[string]interface{}{
+					"summary": "EXPECTED_SUBAGENT_RESULT",
+				},
+			}
+			envelope := &Envelope{
+				ToolName: toolName,
+				Summary:  "Parsed JSON object with 1 keys.",
+				Metadata: map[string]interface{}{toolresult.MetadataKey: toolresult.KindStructured},
+			}
+
+			got := RenderToolResultContentForModel(content, "", envelope)
+
+			if !strings.Contains(got, "EXPECTED_SUBAGENT_RESULT") {
+				t.Fatalf("%s must preserve structured result body, got %q", toolName, got)
+			}
+			if got == envelope.Summary {
+				t.Fatalf("%s must not be replaced by its generic JSON summary", toolName)
+			}
+		})
+	}
+}
+
 func TestRenderToolResultContentForModel_BackgroundTaskPreservesJobContract(t *testing.T) {
 	content := map[string]interface{}{
 		"job_id": "job_ref_42",

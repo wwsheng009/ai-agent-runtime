@@ -15,11 +15,7 @@ func NewCapabilityScopedToolExecutionPolicy(allowedTools []string, capabilities 
 }
 
 // ReadOnlyChildCapabilities is the minimum capability surface for read-only
-// child agents. Write/background stay out of scope and ReadOnly still blocks
-// write-like tools and non-readonly shell commands. CapExecShell remains so
-// clearly read-only shell commands (git status, rg, ls) can reach the
-// argument-level classifier, while control-plane tools remain usable:
-// ask_user (plan mode / questions) and agent_management (spawn/collab).
+// child agents. Shell execution follows the session's permission mode.
 func ReadOnlyChildCapabilities() []Capability {
 	return []Capability{
 		CapReadOnly,
@@ -34,21 +30,9 @@ func ReadOnlyChildCapabilities() []Capability {
 // read_only spawn option text shown to models. subagent_spawn and
 // subagent_spawn_batch must serve this same text so the description cannot drift
 // from the effective boundary or from each other.
-//
-// It documents the behavior the runtime actually enforces: write-like tools
-// and background tasks are removed from the child's model-visible tool surface
-// (and denied at execution), shell stays available but only for individually
-// classified read-only commands (compound commands allowed only when every
-// segment is on the allow table; redirection / command substitution / dynamic
-// expansion are denied — see AssessShellReadOnlyCommand), the delegation
-// boundary may remove extra spawn tools, and no approval path can widen the
-// boundary.
-//
-// The dispatch advice tail exists because parents kept picking read_only=true
-// for children that then needed general shell syntax mid-run (doc1 §7.10 ②):
-// the parent sees the shell contract before dispatch instead of only the
-// child-side denial escalation.
-const ReadOnlyChildOptionDescription = "Hard child execution boundary for writes. Write-like tools (write, edit, apply_patch, append_write, multiedit, download) and job_start are removed from the child's model-visible tool surface and denied at execution. read_only does NOT remove the shell tool: shell stays available, but every command must pass the runtime's read-only allow table. Set the separate shell option to false when the child must have no shell at all; shell=false removes shell-like tools and denies them at execution. The delegation boundary (BlockDelegation / max depth) may remove subagent_spawn as well. Independent of permission_mode: approval and bypass_permissions cannot override it. Set read_only=true only when the child must not produce file changes or background jobs; leave it unset for implementer/writer tasks. Read-only shell commands stay allowlisted: redirection, command substitution and dynamic expansion are denied, and compound commands (&&, ||, ;, |) must be read-only in every segment — leave read_only unset for children that need writes or general shell syntax."
+const ReadOnlyChildOptionDescription = "Disable write-like tools (write, edit, apply_patch, append_write, multiedit, download) and job_start even under bypass_permissions. Use read_only for inspection and verification, leave it unset for implementer/writer tasks. Shell follows permission_mode independently and can modify files. Set shell=false to disable shell execution too."
+
+const ChildShellOptionDescription = "Omit or set true to inherit the parent's shell access. Shell commands follow permission_mode independently of read_only. Set false to hide and deny shell tools."
 
 // SubagentWriterPolicyDescription is the model-visible contract for writer
 // governance on subagent_spawn_batch. It is the single source of truth for the
@@ -165,10 +149,7 @@ func CapabilitiesForTask(role string, readOnly bool, toolNames, writePaths []str
 }
 
 // filterReadOnlyCapabilities drops the capabilities a read-only child must
-// never hold: write access and external side effects. CapExecShell is kept so
-// declared shell tools can still run individually classified read-only
-// commands; the read-only policy flag and the shell classifier enforce the
-// command-level boundary. Used both by the role/tool-derived floor
+// never hold. Shell is controlled separately. Used both by the role/tool-derived floor
 // (CapabilitiesForTask) and by the inherited-parent-scope path
 // (DeriveChildForTask) so the two cannot drift apart.
 func filterReadOnlyCapabilities(capabilities []Capability) []Capability {

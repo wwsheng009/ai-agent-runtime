@@ -8,7 +8,6 @@ import (
 
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
-	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 // 模型可见的拒绝错误码（稳定文本标记，随 tool_result 进入模型上下文）。
@@ -148,13 +147,13 @@ func denialFixForCode(code string) string {
 	case DenialCodeReadOnlyTool:
 		return "Stop attempting this tool. " + runtimepolicy.ReadOnlyEscalationPathText
 	case DenialCodeReadOnlyShellCompound:
-		return "Split the command: submit exactly one read-only command per shell.commands entry (chained/compound commands cannot be validated independently)."
+		return "For independent queries, use separate shell.commands entries. Keep dependent pipeline stages together."
 	case DenialCodeReadOnlyShellDynamic:
-		return "The read-only boundary rejects variable expansion, command substitution, and redirection to any target other than the null device (/dev/null on POSIX, NUL on Windows); submit plain single commands only."
+		return "Use literal arguments and return output directly. Avoid variable expansion, command substitution and file redirection."
 	case DenialCodeReadOnlyShellSecret:
 		return "Reading secret material (.env, keys, credential stores) is outside the read-only boundary. Report the need to the parent instead of retrying with another reader."
 	default:
-		return "The command is not on the read-only allow list. Use git status/diff/log/show, rg, ls/glob, Get-Content, pwd, echo, or " + runtimepolicy.ReadOnlyEscalationPathText
+		return "For queries, simplify the indicated segment, omit optional formatting, or use an available read tool such as grep, glob or view. " + runtimepolicy.ReadOnlyEscalationPathText
 	}
 }
 
@@ -181,14 +180,14 @@ func ordinalSuffix(n int) string {
 // 文本与 subagent.requires_write 事件中，明确要求停止尝试并给出终止选项。
 func readOnlyDenyEscalationAdvisory(streak int) string {
 	return fmt.Sprintf(
-		"This is the %d%s consecutive read-only denial in this run. STOP attempting write operations: this agent cannot mutate the workspace. Conclude with a report to the parent listing the exact change you needed, and ask the parent to apply it or re-spawn you with read_only=false.",
+		"This is the %d%s consecutive read-only denial in this run. Change the query or use a dedicated read tool. If blocked, report the findings and missing evidence. Only request read_only=false when the task actually requires changes.",
 		streak, ordinalSuffix(streak))
 }
 
 // readOnlyDenialLimitReachedMessage 是硬停止阈值触发时的终态消息。
 func readOnlyDenialLimitReachedMessage(streak, threshold int) string {
 	return fmt.Sprintf(
-		"Run stopped after %d consecutive read-only denials (threshold %d): the goal requires write access that this read-only child cannot obtain. Re-spawn with read_only=false or accept the read-only report.",
+		"Run stopped after %d consecutive read-only denials (threshold %d). Review the failed query and available findings. Only use read_only=false if the task requires changes.",
 		streak, threshold)
 }
 
@@ -283,66 +282,13 @@ func goalHasShellIntent(goal string) bool {
 	return false
 }
 
-// mutatingShellIntentPattern / mutatingShellChineseSignals 检测只读 shell 无法
-// 放行的命令（构建/测试/安装类）。read_only=true 的子代理只接受逐条分类的
-// 只读命令，这类目标需要 read_only=false。
-var mutatingShellIntentPattern = regexp.MustCompile(`(?i)\b(?:go test|go build|go run|npm (?:install|ci|test|run)|pnpm\b|yarn\b|cargo (?:build|test|run)|pytest\b|mvn\b|gradle\b|docker\b|pip install|run the build|build the (?:project|code|binary|module)|compile the (?:project|code|module))\b`)
-
-var mutatingShellChineseSignals = []string{
-	"运行测试", "跑测试", "执行测试", "运行 go test", "跑 go test", "执行 go test",
-	"运行构建", "执行构建", "构建项目", "编译项目", "安装依赖",
-}
-
-func goalNeedsMutatingShell(goal string) bool {
-	if mutatingShellIntentPattern.MatchString(goal) {
-		return true
-	}
-	lower := strings.ToLower(goal)
-	for _, signal := range mutatingShellChineseSignals {
-		if strings.Contains(lower, signal) {
-			return true
-		}
-	}
-	return false
-}
-
 // shellSurfaceRouteWarning 在子代理工具面/能力面完全没有 shell 时追加到
 // route_warnings，父模型在 spawn 结果里即时可见并可纠正。
 func shellSurfaceRouteWarning() string {
-	return "goal_appears_to_require_commands: this child's resolved tool surface has no usable shell tool (tools_whitelist omitted \"shell\", or the parent policy does not grant exec_shell); include \"shell\" in tools_whitelist and keep read_only=false for tasks that need general shell syntax, or narrow the goal to what the granted tools can do"
-}
-
-// readOnlyShellRouteWarning 在 read_only=true 但目标需要构建/测试类命令时追加。
-func readOnlyShellRouteWarning() string {
-	return "goal_appears_to_require_mutating_shell: read_only=true only permits individually classified read-only commands (git status/diff/log/show, rg, ls, pwd, ...); build/test/install commands such as go test will be hard-denied; set read_only=false for this child, or narrow the goal to static inspection"
+	return "goal_appears_to_require_commands: this child has no usable shell tool. Include \"shell\" in tools_whitelist if the parent grants exec_shell, or narrow the goal to the granted tools."
 }
 
 // shellNoneRouteWarning 在 shell=false 但目标明显要跑命令时追加。
 func shellNoneRouteWarning() string {
 	return "goal_appears_to_require_commands: shell=false removes the shell surface from this child, so command-driven work cannot run; omit shell (or set shell=true) to inherit the parent policy, or narrow the goal to the granted file tools"
-}
-
-// enrichReadOnlyToolDescriptions 在只读子代理的模型可见工具面上，给 shell 工具
-// description 动态追加 READ-ONLY MODE 预告，让模型第一轮就知道 shell 边界，
-// 而不是逐个命令试错后被拒。非只读策略原样返回。
-func enrichReadOnlyToolDescriptions(tools []types.ToolDefinition, policy *runtimepolicy.ToolExecutionPolicy) []types.ToolDefinition {
-	if policy == nil || !policy.ReadOnly {
-		return tools
-	}
-	const readOnlyShellModeNote = "\n\nREAD-ONLY MODE: only read-only commands are allowed (git status/diff/log/show, rg, ls/glob, Get-Content, Select-Object, pwd, echo). Write, mutating, compound, or file-redirecting commands are hard-denied; only redirection to the null device (2>/dev/null on POSIX, 2>NUL on Windows) stays allowed. If you need to change files, return the change to the parent instead."
-	changed := false
-	out := make([]types.ToolDefinition, 0, len(tools))
-	for _, def := range tools {
-		// shell 家族的现役拼写由注册表判定（shell/bash/execute_shell_command），
-		// 不再手写清单、也不再漏掉别名拼写的只读预告。
-		if toolregistry.IsSpellingOf("shell", def.Name) && !strings.Contains(def.Description, "READ-ONLY MODE") {
-			def.Description += readOnlyShellModeNote
-			changed = true
-		}
-		out = append(out, def)
-	}
-	if !changed {
-		return tools
-	}
-	return out
 }

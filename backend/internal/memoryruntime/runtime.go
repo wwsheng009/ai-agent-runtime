@@ -168,6 +168,9 @@ func (r *Runtime) runLegacySweep(ctx context.Context, trigger Trigger) (RunResul
 				continue
 			}
 			mergeRunResult(&result, processed)
+			if processed.ExtractionBlocked {
+				break
+			}
 			if processed.Processed > 0 {
 				processedThisRun++
 			}
@@ -176,7 +179,11 @@ func (r *Runtime) runLegacySweep(ctx context.Context, trigger Trigger) (RunResul
 		processed, err := r.RunSession(ctx, trigger, session.ID)
 		if err != nil {
 			result.Failed++
-			result.Errors = append(result.Errors, session.ID+": "+err.Error())
+			result.Errors = append(result.Errors, session.ID+": "+safeMemoryErrorText(err))
+			if extractionRouteBlocked(err) {
+				result.ExtractionBlocked = true
+				break
+			}
 			continue
 		}
 		mergeRunResult(&result, processed)
@@ -838,6 +845,7 @@ func mergeRunResult(dst *RunResult, src RunResult) {
 	dst.Candidates += src.Candidates
 	dst.Stale += src.Stale
 	dst.Failed += src.Failed
+	dst.ExtractionBlocked = dst.ExtractionBlocked || src.ExtractionBlocked
 	dst.RolledUp += src.RolledUp
 	dst.RollupFailed += src.RollupFailed
 	dst.Ignored = append(dst.Ignored, src.Ignored...)

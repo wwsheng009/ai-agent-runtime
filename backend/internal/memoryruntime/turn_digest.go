@@ -306,10 +306,12 @@ func (r *Runtime) runPendingTurnCaptureReceiptsGeneration(
 			}
 			mergeRunResult(&result, part)
 			copyCompletedCoverage(&result, part)
-			if err != nil || !part.Completed {
-				if err != nil {
-					result.Failed++
-					result.Errors = append(result.Errors, receipt.ID+": "+err.Error())
+			if err != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, receipt.ID+": "+safeMemoryErrorText(err))
+				if extractionRouteBlocked(err) {
+					result.ExtractionBlocked = true
+					return result, nil
 				}
 			}
 		}
@@ -705,7 +707,11 @@ func (r *Runtime) runPendingTurnDigestsWithFinalize(ctx context.Context, trigger
 			mergeRunResult(&result, run)
 			if runErr != nil {
 				result.Failed++
-				result.Errors = append(result.Errors, session.ID+": "+runErr.Error())
+				result.Errors = append(result.Errors, session.ID+": "+safeMemoryErrorText(runErr))
+				if extractionRouteBlocked(runErr) {
+					result.ExtractionBlocked = true
+					return result, nil
+				}
 				continue
 			}
 			if run.Completed {
@@ -720,7 +726,11 @@ func (r *Runtime) runPendingTurnDigestsWithFinalize(ctx context.Context, trigger
 		run, runErr := r.RunSession(ctx, TriggerSessionEnd, session.ID)
 		if runErr != nil {
 			result.Failed++
-			result.Errors = append(result.Errors, session.ID+": "+runErr.Error())
+			result.Errors = append(result.Errors, session.ID+": "+safeMemoryErrorText(runErr))
+			if extractionRouteBlocked(runErr) {
+				result.ExtractionBlocked = true
+				return result, nil
+			}
 			continue
 		}
 		mergeRunResult(&result, run)

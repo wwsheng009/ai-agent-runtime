@@ -235,15 +235,17 @@ func TestPersistCompactionFactsRejectsHostControlPlanePrompts(t *testing.T) {
 		"以下 rollup 由 runtime 组装，无需回溯历史。")
 	transient := types.NewUserMessage("please finish: the suite must be green before we stop")
 	transient.Metadata["transient_prompt"] = true
-	genuine := types.NewUserMessage("字段类的属性块必须在几何之前，decision: keep the vendor order")
+	mail := types.NewUserMessage("<system-reminder kind=\"child_mailbox\">\n[Child mailbox]\njob failed\n</system-reminder>")
+	genuine := types.NewUserMessage("字段类的属性块必须在几何之前，decision: keep the vendor order" + mail.Content)
 
-	segment := []types.Message{*digest, *resume, *transient, *genuine}
+	segment := []types.Message{*digest, *resume, *transient, *mail, *genuine}
 	require.Equal(t, 1, manager.PersistCompactionFacts(context.Background(), "", "s", "task-1", segment))
 
 	facts := listActiveFacts(t, store, "s")
 	require.Len(t, facts, 1)
 	require.Equal(t, "decision", facts[0].Kind)
 	require.Contains(t, factRenderValue(facts[0]), "字段类的属性块")
+	require.NotContains(t, factRenderValue(facts[0]), "mailbox")
 }
 
 // The rejection is a prefix rule on host tags, not a keyword ban on the words
@@ -269,11 +271,14 @@ func TestBuildDropsStoredControlPlaneRows(t *testing.T) {
 	})
 	appendedFact(t, store, declarativeFact("real-rule", "", "constraint", "user", "requires",
 		"attribute blocks must precede geometry", now))
+	appendedFact(t, store, declarativeFact("mail", "", "failure", "user", "failed",
+		`<system-reminder kind="child_mailbox"> [Child mailbox] task=job_123...`, now))
 
 	content := ledgerMessages(NewManager(DefaultBudget(), store).Build(context.Background(), BuildInput{
 		SessionID: "s", Goal: "continue", History: factHistory(true),
 	}).Messages)[0].Content
 	require.NotContains(t, content, "子任务与后台作业进展")
 	require.NotContains(t, content, "child session failed")
+	require.NotContains(t, content, "mailbox")
 	require.Contains(t, content, "attribute blocks must precede geometry")
 }

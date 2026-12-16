@@ -45,3 +45,25 @@ func TestCompletionRecordCarriesMailboxPartialReport(t *testing.T) {
 	require.True(t, ok)
 	require.Nil(t, plain.PartialProduct)
 }
+
+func TestCompletionRecordPrefersPartialBodyOverGenericSummary(t *testing.T) {
+	message := agentmailbox.Message{
+		MessageID:       "msg-child-timeout",
+		ParentSessionID: "parent-1",
+		TaskID:          "child-timeout",
+		ChildID:         "child-timeout",
+		Kind:            agentmailbox.KindTerminal,
+		Status:          agentmailbox.StatusFailed,
+		Summary:         "Subagent child-timeout completed with status failed",
+		ResultBody:      "recovered answer before timeout",
+		Partial:         true,
+		ErrorClass:      "failed",
+		CreatedAt:       time.Now().UTC(),
+	}
+
+	record, ok := completionRecord(message)
+	require.True(t, ok)
+	require.NotNil(t, record.PartialProduct)
+	require.Equal(t, "recovered answer before timeout", record.PartialProduct.Summary)
+	require.Equal(t, "mailbox", record.PartialProduct.Source)
+}

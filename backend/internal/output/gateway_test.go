@@ -206,6 +206,33 @@ func TestGateway_DefaultReducers_HandleCommonFormats(t *testing.T) {
 	}
 }
 
+func TestGateway_DefaultReducersDoNotInterpretPlaywrightOutput(t *testing.T) {
+	gateway := NewGateway(nil)
+	content := "Playwright run start\nConsole Error: TypeError: failed to fetch\nFailed request: GET /api/data 500"
+
+	envelope, err := gateway.Process(context.Background(), RawToolResult{
+		SessionID:  "session-playwright",
+		ToolName:   "playwright_debug",
+		ToolCallID: "call-playwright",
+		Content:    content,
+	})
+	if err != nil {
+		t.Fatalf("process Playwright output: %v", err)
+	}
+	if envelope == nil {
+		t.Fatal("expected generic output envelope")
+	}
+	if envelope.Metadata["reducer"] != "text_truncation" {
+		t.Fatalf("expected generic text reducer, got %v", envelope.Metadata["reducer"])
+	}
+	if !strings.Contains(envelope.Summary, "Console Error: TypeError: failed to fetch") {
+		t.Fatalf("expected output text to remain unclassified, got %q", envelope.Summary)
+	}
+	if strings.Contains(envelope.Summary, "Parsed Playwright output") || envelope.Metadata["console_errors"] != nil {
+		t.Fatalf("generic gateway must not infer Playwright diagnostics: summary=%q metadata=%#v", envelope.Summary, envelope.Metadata)
+	}
+}
+
 func TestGateway_AskUserQuestionResultPreservesAnswerInJSONSummary(t *testing.T) {
 	gateway := NewGateway(nil)
 

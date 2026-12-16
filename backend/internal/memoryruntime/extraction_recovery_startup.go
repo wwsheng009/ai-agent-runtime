@@ -21,7 +21,12 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 		!r.enabled() || r.Config.GenerationDisabled {
 		return result, nil
 	}
-	jobs, err := r.Store.ListJobs(ctx, 500)
+	// Filter by kind/status in SQL. Listing every job newest-first would let
+	// newer v2/consolidation rows push older pending legacy jobs past the 500
+	// row window, so those jobs would never be recovered or superseded.
+	jobs, err := r.Store.ListJobDiagnostics(ctx, memorystore.JobDiagnosticFilter{
+		Kind: "phase1_extract", Status: string(memorystore.JobStatusPending), Limit: 500,
+	})
 	if err != nil {
 		return result, err
 	}
@@ -32,7 +37,7 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 	seen := make(map[string]struct{})
 	processed := 0
 	for _, job := range jobs {
-		if job.Kind != "phase1_extract" || job.Status != memorystore.JobStatusPending {
+		if job.Kind != "phase1_extract" || job.Status != string(memorystore.JobStatusPending) {
 			continue
 		}
 		sessionID := phase1JobSessionID(job.JobKey)
@@ -59,6 +64,13 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 			continue
 		}
 		if captureBacked {
+			// Receipt-backed sessions are owned by the v2 capture worker. The
+			// legacy pending job would otherwise stay pending forever because
+			// every recovery pass skips it.
+			if _, cancelErr := r.Store.CancelPendingLegacyExtractionJobs(ctx, session.ID, "superseded_by_turn_capture"); cancelErr != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, sessionID+": cancel superseded phase1 jobs: "+safeMemoryErrorText(cancelErr))
+			}
 			result.Skipped++
 			continue
 		}
@@ -77,7 +89,11 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 		mergeRunResult(&result, run)
 		if runErr != nil {
 			result.Failed++
-			result.Errors = append(result.Errors, sessionID+": recover pending phase1: "+runErr.Error())
+			result.Errors = append(result.Errors, sessionID+": recover pending phase1: "+safeMemoryErrorText(runErr))
+			if extractionRouteBlocked(runErr) {
+				result.ExtractionBlocked = true
+				break
+			}
 			continue
 		}
 		if run.Completed && strings.TrimSpace(run.SourceHash) != "" {

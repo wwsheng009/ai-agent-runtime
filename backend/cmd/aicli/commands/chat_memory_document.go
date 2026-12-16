@@ -259,7 +259,7 @@ func memoryStatusErrorField(text, key string) string {
 
 func memoryStatusErrorClassSafe(class string) bool {
 	switch class {
-	case "authentication", "rate_or_timeout", "upstream", "request", "http", "provider_failure":
+	case "authentication", "rate_or_timeout", "upstream", "request", "http", "provider_failure", "provider_route":
 		return true
 	default:
 		return false

@@ -661,8 +661,12 @@ func completionRecord(message agentmailbox.Message) (supervision.AgentResultReco
 		})
 	}
 	if message.Partial {
+		partialSummary := body
+		if partialSummary == "" {
+			partialSummary = summary
+		}
 		record.PartialProduct = &supervision.AgentResultPartial{
-			Summary: summary,
+			Summary: partialSummary,
 			Source:  "mailbox",
 		}
 	}

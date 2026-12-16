@@ -1384,6 +1384,9 @@ func memoryConfigFromOptions(options map[string]interface{}, base memorystore.Co
 	base.StorePath = optionString(options, "memory_store_path")
 	base.InjectionMode = optionString(options, "memory_injection_mode")
 	base.StaleBehavior = optionString(options, "memory_stale_behavior")
+	if enabled, ok := options["memory_freshness_enabled"].(bool); ok {
+		base.FreshnessDisabled = !enabled
+	}
 	if enabled, ok := options["memory_redaction_enabled"].(bool); ok {
 		base.DisableSecretFilter = !enabled
 	}

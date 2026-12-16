@@ -114,7 +114,11 @@ func TestLocalChildConstructionPreservesResolvedPermissionMode(t *testing.T) {
 				}
 				shell := skill.ToolInfo{Name: "shell", MCPTrustLevel: "local", ExecutionMode: "local_mcp"}
 				require.NoError(t, policy.AllowToolCall(shell, map[string]interface{}{"command": "git status --short"}))
-				require.Error(t, policy.AllowToolCall(shell, map[string]interface{}{"command": "echo changed > file.txt"}))
+				args := map[string]interface{}{"command": "echo changed > file.txt"}
+				require.NoError(t, policy.AllowToolCall(shell, args))
+				decision, err := engine.Evaluate(ctx, runtimepolicy.EvalRequest{ToolName: shell.Name, ToolInfo: &shell, Args: args})
+				require.NoError(t, err)
+				require.Equal(t, tc.wantMode == runtimepolicy.ModeBypassPermissions, decision.Type == runtimepolicy.DecisionAllow, decision.Reason)
 			}
 			// Without RunMeta the restored engine must still make the right
 			// external-directory decision (not silently fall back to plan).

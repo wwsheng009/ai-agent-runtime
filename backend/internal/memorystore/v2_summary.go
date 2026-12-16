@@ -32,26 +32,28 @@ func (s *Store) CompileSummary(ctx context.Context, summary Summary, itemIDs []s
 		return Summary{}, fmt.Errorf("memorystore: summary requires at least one item")
 	}
 	states := make([]summaryItemState, 0, len(itemIDs))
+	checkedAt := time.Now().UTC()
 	for _, id := range itemIDs {
 		var (
-			status, freshness, contentHash string
-			sensitivity                    string
-			validUntil, deletedAt          string
-			revision                       int64
-			pinned                         int
-			sourceKind                     string
+			status, freshness, contentHash         string
+			sensitivity                            string
+			validUntil, deletedAt, revalidateAfter string
+			revision                               int64
+			pinned                                 int
+			sourceKind                             string
 		)
 		if err := db.QueryRowContext(ctx, `
 SELECT status, freshness_status, content_hash, revision, pinned, source_kind, sensitivity,
-       COALESCE(valid_until, ''), COALESCE(deleted_at, '')
+       COALESCE(valid_until, ''), COALESCE(deleted_at, ''), COALESCE(revalidate_after, '')
 FROM memory_entries WHERE id = ?
-`, id).Scan(&status, &freshness, &contentHash, &revision, &pinned, &sourceKind, &sensitivity, &validUntil, &deletedAt); err != nil {
+`, id).Scan(&status, &freshness, &contentHash, &revision, &pinned, &sourceKind, &sensitivity, &validUntil, &deletedAt, &revalidateAfter); err != nil {
 			return Summary{}, err
 		}
-		if status != string(StatusActive) || freshness != string(FreshnessFresh) || deletedAt != "" {
+		if status != string(StatusActive) || freshness != string(FreshnessFresh) || deletedAt != "" ||
+			s.RevalidationDue(parseTime(revalidateAfter), checkedAt) {
 			return Summary{}, fmt.Errorf("memorystore: summary item %s is not active+fresh", id)
 		}
-		if until := parseTime(validUntil); !until.IsZero() && !until.After(time.Now().UTC()) {
+		if until := parseTime(validUntil); !until.IsZero() && !until.After(checkedAt) {
 			return Summary{}, fmt.Errorf("memorystore: summary item %s is expired", id)
 		}
 		if pinned != 0 || strings.EqualFold(sourceKind, "manual") {

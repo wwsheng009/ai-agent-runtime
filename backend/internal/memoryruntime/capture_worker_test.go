@@ -235,7 +235,8 @@ func (s *materializedCaptureSource) DeferTurnCaptureReceipt(_ context.Context, _
 func newMaterializedCaptureRuntime(t *testing.T, failValidationCall int, materialize bool) (*Runtime, *memorystore.Store, *materializedCaptureSource, *fakeExtractor, memorystore.TurnCapture) {
 	t.Helper()
 	ctx := context.Background()
-	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	// Leave room for later receipts while staying within the live clock's rollout window.
+	now := time.Now().UTC().Add(-2 * time.Hour)
 	transcript := Transcript{
 		SessionID: "capture-session", Revision: 3,
 		Messages: []TranscriptMessage{

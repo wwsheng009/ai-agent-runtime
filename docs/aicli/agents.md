@@ -78,7 +78,7 @@ Do not mutate the workspace.
 | `promptMode` | `extend`（追加）或 `full`（替换 role 段） |
 | `completionRequirement` | `none` 或 `complete_task`（worker 需 outcome） |
 | `sandbox` | 应用层 profile：`off` / `workspace` / `read-only` / `strict`（见下） |
-| `read_only` | 显式只读工具面（写型工具移除并硬拒、shell 走只读白名单），独立于 `sandbox`；`sandbox: read-only` 仍隐含它（兼容）。需要只读工具面但不要「仅工作区」路径监狱的角色直接声明 `read_only: true` 且省略 `sandbox`（builtin `explore` 即此形态） |
+| `read_only` | 移除并拒绝写入类工具和 `job_start`，Shell 命令由 `permission_mode` 管理。`sandbox: read-only` 仍隐含 `read_only: true`。内置 `explore` 直接声明 `read_only: true`，沿用父会话的路径准入规则。 |
 | `skills` | 可选 skill id 白名单；空 = 走全局 skills route（非空时投影到 session `ProfileSkillSelection.Allowlist`） |
 | `model` / `provider` | 可选覆盖 |
 | `reasoningEffort` | `none` / `low` / `medium` / `high` / `xhigh` / `max`。未知档位在**加载期**丢弃并记 warning（文件仍加载），运行期再由 modelrouting 按解析出的模型校验/回退 |
@@ -88,7 +88,9 @@ Do not mutate the workspace.
 
 > 与 CommandCode 的语义差异（有意保留）：本地 `tools` 省略是 **fail-open（继承全量）**，CommandCode 是 fail-closed（省略=无工具）。`aicli agents lint` 会对"省略 tools"给出 info 级提示，`tools: ["*"]` 则为显式全量。
 
-> **子代理 shell 边界（2026-10-29）**：`read_only` 只负责写边界，**不会移除 shell 工具**；它把 shell 命令限制在运行时的只读白名单内。是否提供 shell 由独立的布尔选项 `shell` 控制：默认/`true` 沿用父策略（`read_only=true` 时只能跑只读命令，可写子代理沿用父 shell 面）；`false` 移除并硬拒 shell。不再提供 `shell=readonly/full` 这类命令级模式——命令选择由 LLM 决定，边界由运行时分类器执行。`subagent_spawn` / `subagent_spawn_batch` 也不再暴露每任务墙钟 `timeout_sec`：子会话由父代理通过 `subagent_close` / `subagent_cancel` 收敛，`progress_timeout_sec` 只用于识别真正停滞的运行。
+> **子代理 Shell 权限**。`subagent_spawn` 和 `subagent_spawn_batch` 默认沿用父会话的 Shell 工具权限。`read_only=true` 不会额外检查命令或自动切换到 `plan`。子代理继承 `bypass_permissions` 后可以运行测试、管道和重定向，显式权限规则和沙箱仍然生效。**Shell 仍可修改文件**。若任务只需文件读取工具，设置 `read_only=true` 和 `shell=false`，后者会移除并拒绝 Shell 工具。
+
+子会话由父代理通过 `subagent_close` / `subagent_cancel` 收敛。两个派发工具均不提供每任务墙钟 `timeout_sec`，`progress_timeout_sec` 只用于识别真正停滞的运行。
 
 `sandbox` 产品语义（应用层，非 OS 隔离）：
 

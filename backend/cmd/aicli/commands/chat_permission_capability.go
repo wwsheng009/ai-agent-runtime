@@ -5,7 +5,7 @@ import "github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 // chatReadOnlyApprovalBypassedLabel is intentionally separate from the
 // permission-mode labels. Permission mode describes the approval behavior;
 // this label also reports the effective read-only capability boundary.
-const chatReadOnlyApprovalBypassedLabel = "Read-only · Approval bypassed"
+const chatReadOnlyApprovalBypassedLabel = "Write tools off · Approval bypassed"
 
 // chatSessionEffectiveReadOnly reports the effective read-only boundary already
 // resolved by the runtime host. It deliberately does not infer read-only from

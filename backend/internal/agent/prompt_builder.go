@@ -84,10 +84,9 @@ func (b *PromptBuilder) BuildSubagentPrompt(parent *Config, task SubagentTask, f
 		lines = append(lines, "Prefer findings, evidence, failures, and open questions.")
 		lines = append(lines, "Prefer dedicated read tools such as view, grep, glob, and list_dir over shell whenever possible.")
 		if !task.ShellDisabled {
-			lines = append(lines, "For shell, submit exactly one command per command field; do not chain commands with ;, &, &&, ||, pipes, redirections, variable expansion, or command substitution.")
-			lines = append(lines, "For multiple read-only shell commands, use the shell commands array so each entry is validated independently.")
+			lines = append(lines, "Shell follows the session permission mode independently of read_only. Use the shell commands array for independent queries.")
 		}
-		lines = append(lines, "Read-only is a hard execution boundary and cannot be overridden by approval or bypass_permissions.")
+		lines = append(lines, "The restriction on write tools cannot be overridden by approval or bypass_permissions.")
 		// M2：边界横幅与出路文案同源（policy.BoundaryManifest），子代理第一轮
 		// 就能看到边界来源、被剥离的写工具与「写需求出路」，而不是试错后才知道。
 		if block := strings.TrimSpace(runtimepolicy.RenderReadOnlyBoundaryBlock(runtimepolicy.BoundaryManifest{

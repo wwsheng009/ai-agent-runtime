@@ -3,6 +3,7 @@ package memoryruntime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -18,11 +19,24 @@ const (
 	BacklogClassTruncated     MemoryBacklogClass = "truncated"
 	BacklogClassIncomplete    MemoryBacklogClass = "incomplete_window"
 	BacklogClassAuth          MemoryBacklogClass = "auth"
+	BacklogClassProviderRoute MemoryBacklogClass = "provider_route"
 	BacklogClassSourceInvalid MemoryBacklogClass = "source_invalid"
 	BacklogClassRunning       MemoryBacklogClass = "running"
 	BacklogClassDeadLetter    MemoryBacklogClass = "dead_letter"
 	BacklogClassUnknown       MemoryBacklogClass = "unknown"
 )
+
+// Valid keeps the CLI and HTTP recovery filters in sync. An omitted class
+// selects only classes that can be safely processed in a general batch.
+func (class MemoryBacklogClass) Valid() bool {
+	switch class {
+	case BacklogClassReady, BacklogClassDeadline, BacklogClassInvalidJSON, BacklogClassTruncated,
+		BacklogClassIncomplete, BacklogClassAuth, BacklogClassProviderRoute, BacklogClassSourceInvalid,
+		BacklogClassRunning, BacklogClassDeadLetter, BacklogClassUnknown:
+		return true
+	}
+	return false
+}
 
 type MemoryBacklogItem struct {
 	JobID           string             `json:"job_id"`
@@ -160,6 +174,9 @@ func (r *Runtime) RecoverJobBacklog(ctx context.Context, options BacklogRecovery
 	if result.Mode != BacklogRecoveryRetry && result.Mode != BacklogRecoveryDeadLetter {
 		return result, fmt.Errorf("memoryruntime: invalid backlog recovery mode %q", result.Mode)
 	}
+	if result.Class != "" && !result.Class.Valid() {
+		return result, fmt.Errorf("memoryruntime: invalid backlog recovery class")
+	}
 	if result.Limit <= 0 {
 		result.Limit = 100
 	}
@@ -190,7 +207,7 @@ func (r *Runtime) RecoverJobBacklog(ctx context.Context, options BacklogRecovery
 			if result.Class != "" && item.Class != result.Class {
 				continue
 			}
-			if !backlogRecoveryEligible(item, result.Mode) {
+			if !backlogRecoveryEligible(item, result.Mode, result.Class) {
 				continue
 			}
 			result.Eligible++
@@ -221,9 +238,14 @@ func (r *Runtime) RecoverJobBacklog(ctx context.Context, options BacklogRecovery
 	return result, nil
 }
 
-func backlogRecoveryEligible(item MemoryBacklogItem, mode BacklogRecoveryMode) bool {
+func backlogRecoveryEligible(item MemoryBacklogItem, mode BacklogRecoveryMode, class MemoryBacklogClass) bool {
 	if item.Status == string(memorystore.JobStatusDeadLetter) {
 		return false
+	}
+	// A route change may cause a large number of historical provider calls.
+	// Require the operator to target this class explicitly after verification.
+	if item.Class == BacklogClassProviderRoute {
+		return class == item.Class && mode == BacklogRecoveryRetry && item.Status == string(memorystore.JobStatusFailed)
 	}
 	switch mode {
 	case BacklogRecoveryRetry:
@@ -259,6 +281,7 @@ func classifyBacklogJob(job memorystore.JobDiagnostic) MemoryBacklogItem {
 		return item
 	}
 	errorText := strings.ToLower(strings.TrimSpace(job.LastError))
+	fields := strings.Fields(errorText)
 	switch {
 	case errorText == "" && job.Status == string(memorystore.JobStatusPending):
 		item.Class = BacklogClassReady
@@ -266,6 +289,12 @@ func classifyBacklogJob(job memorystore.JobDiagnostic) MemoryBacklogItem {
 	case errorText == "" && job.Status == string(memorystore.JobStatusRunning):
 		item.Class = BacklogClassRunning
 		item.SuggestedAction = "wait"
+	case (job.Kind == "phase1_extract/v2" || job.Kind == "phase1_extract") &&
+		slices.Contains(fields, "stage=extraction") &&
+		(slices.Contains(fields, "http_status=404") || slices.Contains(fields, "error_class=provider_route")):
+		// Includes older rows persisted as error_class=request http_status=404.
+		item.Class = BacklogClassProviderRoute
+		item.SuggestedAction = "verify_route_then_retry"
 	case strings.Contains(errorText, "job deadline exceeded"),
 		strings.Contains(errorText, "deadline exceeded"),
 		strings.Contains(errorText, "context deadline"):

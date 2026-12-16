@@ -1,9 +1,11 @@
 # Agent Memory v2 文档索引
 
+> 2026-12-15 [抽取故障修复与真实双会话复验](./evidence/20261215-memory-recovery.md)记录了本地 CLI 的配置覆盖、服务端配置边界、到期判断和历史任务恢复。新 CLI 的 25 项检查通过。真实库只读核查，未重放历史对话。
+>
 > 状态：**方案基线存在，代码已明显领先于早期状态快照。当前唯一实施计划以 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md) 为准；当前代码/验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准；`05/16/24` 只保留为历史输入。**
 > 2026-11-29 文档治理：新增 `29-memory-implementation-plan.md` 作为唯一当前实施计划，统一发布顺序、缺口登记、Release Gate 与 evidence 标准；`05/16/24` 标记为历史计划，不再定义当前执行顺序。
 > 2026-11-29 优先级：**主记忆功能闭环（写入→抽取→晋升→检索→注入→引用→纠正/遗忘/回滚→跨会话召回）优先**；历史 backlog、完整治理平台和 G4/G5 高级能力后置，不得阻塞主闭环验收。
-> 当前执行门槛：先在隔离 fresh workspace 上通过 `29` §5.4 P2.5（真实 provider 双会话、citation/usage、生命周期、幂等、失败恢复、最小安全负例）；只使用临时 DB，不访问真实 `.aicli/memory/memory.db`、不重启 60609。P2.5 通过后才进入 P3；未通过前不启动 P-E。
+> `29` §5.4 P2.5 已于 2026-11-30 在隔离工作区通过，详见[验收记录](./evidence/v1-20261130-p25.md)。真实库恢复与运行实例部署仍单独跟踪。
 > 2026-11-11 追加：Turn Digest Phase 1 core + 窗口化读取 + per-window stale + L0→L1→L2 rollup + canonical range invalidation 已实现；真实 E2E / shadow 待补（见 `patches/`）。
 > 2026-11-18 追加：统一执行核 `TurnDigestSink` 接线修复；真实 ConPTY 双会话 E2E PASS，覆盖 digest → phase1 → phase2 → 跨会话注入/召回（见 `14-runtime-gap-audit-and-fix-20261117.md`）。
 > 2026-11-22 历史审查：`15` §4 及当时结论是静态快照；后续代码已覆盖 FTS5/BM25、RRF、版本回滚、Temporal、Core、Dreaming/Patch、Trust/Feedback/Entity 等。`15` 的最新代码侧记录以 §12.7.8–§12.7.18 为准。

@@ -72,8 +72,8 @@ func TestReadOnlyChildCapabilitiesAllowsControlPlaneNotMutations(t *testing.T) {
 	if err := policy.AllowToolCall(skill.ToolInfo{Name: "shell"}, map[string]interface{}{"command": "git status"}); err != nil {
 		t.Fatalf("expected read-only shell git status to be allowed: %v", err)
 	}
-	if err := policy.AllowToolCall(skill.ToolInfo{Name: "shell"}, map[string]interface{}{"command": "rm -rf /"}); err == nil {
-		t.Fatal("expected read-only shell mutating command to be blocked")
+	if err := policy.AllowToolCall(skill.ToolInfo{Name: "shell"}, map[string]interface{}{"command": "go test ./..."}); err != nil {
+		t.Fatalf("shell must reach the permission engine: %v", err)
 	}
 	if err := policy.AllowToolCall(skill.ToolInfo{Name: "shell"}, map[string]interface{}{
 		"command": "git status; git diff",
@@ -81,9 +81,9 @@ func TestReadOnlyChildCapabilitiesAllowsControlPlaneNotMutations(t *testing.T) {
 		t.Fatalf("expected every-read-only compound to be allowed, got %v", err)
 	}
 	if err := policy.AllowToolCall(skill.ToolInfo{Name: "shell"}, map[string]interface{}{
-		"command": "git status; rm -rf build",
-	}); err == nil {
-		t.Fatal("expected a compound with a mutating segment to be blocked")
+		"command": "git status; go test ./...",
+	}); err != nil {
+		t.Fatalf("compound shell must reach the permission engine: %v", err)
 	}
 	if err := policy.AllowToolCall(skill.ToolInfo{Name: "shell"}, map[string]interface{}{
 		"commands": []interface{}{

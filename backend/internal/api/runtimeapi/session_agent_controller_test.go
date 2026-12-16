@@ -26,6 +26,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
+	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func TestSessionAgentController_PathTargetsAndCloseSubtree(t *testing.T) {
@@ -1160,11 +1161,16 @@ func TestSessionAgentController_MirrorsChildCompletionToParentEvents(t *testing.
 		TraceID:   "trace-api-child-complete",
 		Payload: map[string]interface{}{
 			"success":            true,
+			"output_present":     true,
 			"steps":              5,
 			"seq":                int64(55),
 			"usage_total_tokens": 1200,
 		},
 	}
+	completionChild, err := sessionManager.Get(ctx, "api-completion-child")
+	require.NoError(t, err)
+	completionChild.AddMessage(*runtimetypes.NewAssistantMessage("API_DIRECT_FINAL"))
+	require.NoError(t, sessionManager.Update(ctx, completionChild))
 	handler.getRuntimeEventBus().Publish(childEnd)
 	stopHook := waitAPIHookPayload(t, hookPayloads)
 	assert.Equal(t, "api-completion-child", stopHook["session_id"])
@@ -1185,6 +1191,7 @@ func TestSessionAgentController_MirrorsChildCompletionToParentEvents(t *testing.
 	require.Equal(t, agentmailbox.StatusCompleted, report.Status)
 	require.Equal(t, "api-completion-child", report.TaskID)
 	require.Equal(t, "api-completion-child", report.ChildID)
+	require.Contains(t, report.Summary, "API_DIRECT_FINAL")
 
 	store := handler.getSessionEventStore()
 	require.NotNil(t, store)

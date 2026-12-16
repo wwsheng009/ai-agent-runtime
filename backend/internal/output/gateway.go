@@ -89,7 +89,6 @@ func NewGateway(store ArtifactWriter, reducers ...Reducer) *Gateway {
 			&GoTestJSONReducer{},
 			&GoTestTextReducer{},
 			&GitLogReducer{},
-			&PlaywrightSnapshotReducer{},
 			&JSONReducer{},
 			&TableReducer{},
 			&LogReducer{},

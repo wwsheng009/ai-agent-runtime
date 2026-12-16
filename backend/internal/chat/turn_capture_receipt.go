@@ -22,6 +22,12 @@ var (
 	ErrCaptureIdentity       = errors.New("chat: capture receipt session or turn identity mismatch")
 )
 
+type canonicalCaptureRow struct {
+	seq    int
+	digest string
+	turnID string
+}
+
 func historyFailureReason(err error) string {
 	switch {
 	case errors.Is(err, ErrCanonicalSequenceGap):
@@ -47,43 +53,20 @@ func (s *SQLiteSessionStorage) insertTurnCaptureReceiptTx(ctx context.Context, t
 	if receipt.SessionID == "" || receipt.TurnID == "" || receipt.SessionID != sessionID {
 		return TurnCaptureReceipt{}, ErrCaptureIdentity
 	}
-	rows, err := tx.QueryContext(ctx, `
-SELECT seq, sha256
-FROM session_messages WHERE session_id = ? AND turn_id = ? ORDER BY seq ASC
-`, receipt.SessionID, receipt.TurnID)
+	start, end, rangeRows, err := s.loadCanonicalTurnRangeTx(ctx, tx, receipt.SessionID, receipt.TurnID)
 	if err != nil {
-		return TurnCaptureReceipt{}, fmt.Errorf("chat: read canonical range: %w", err)
-	}
-	defer rows.Close()
-	type canonicalRow struct {
-		seq    int
-		digest string
-	}
-	rangeRows := make([]canonicalRow, 0, 8)
-	for rows.Next() {
-		var seq int
-		var digest string
-		if err := rows.Scan(&seq, &digest); err != nil {
-			return TurnCaptureReceipt{}, fmt.Errorf("chat: scan canonical range: %w", err)
-		}
-		rangeRows = append(rangeRows, canonicalRow{seq: seq, digest: digest})
-	}
-	if err := rows.Err(); err != nil {
 		return TurnCaptureReceipt{}, err
-	}
-
-	if len(rangeRows) == 0 {
-		return TurnCaptureReceipt{}, fmt.Errorf("%w for %s", ErrCanonicalRangeMissing, receipt.TurnID)
-	}
-	start, end := rangeRows[0].seq, rangeRows[len(rangeRows)-1].seq
-	for i, row := range rangeRows {
-		if row.seq != start+i {
-			return TurnCaptureReceipt{}, fmt.Errorf("%w for %s (expected=%d actual=%d)", ErrCanonicalSequenceGap, receipt.TurnID, start+i, row.seq)
-		}
 	}
 	if receipt.RangeHash == "" {
 		hash := sha256.New()
 		for _, row := range rangeRows {
+			// Keep the historical receipt hash scoped to rows carrying this
+			// turn id. The range itself may also contain request-scoped
+			// context rows; they participate in continuity validation but do
+			// not change the turn hash used by existing receipt idempotency.
+			if row.turnID != receipt.TurnID {
+				continue
+			}
 			_, _ = fmt.Fprintf(hash, "%d\x00%s\x00", row.seq, row.digest)
 		}
 		receipt.RangeHash = hex.EncodeToString(hash.Sum(nil))
@@ -157,6 +140,60 @@ WHERE session_id = ? AND turn_id = ? AND canonical_revision = ? AND range_hash =
 		return TurnCaptureReceipt{}, fmt.Errorf("chat: insert capture receipt: %w", err)
 	}
 	return receipt, nil
+}
+
+// loadCanonicalTurnRangeTx resolves one turn's canonical bounds and validates
+// the whole sequence interval, not just the rows that carry that turn_id.
+//
+// A turn can contain request-scoped context rows whose canonical turn_id is
+// deliberately not the conversational turn id (or is empty). Filtering by
+// turn_id and then asserting contiguity turns those context rows into a false
+// sequence gap. The canonical seq ledger is global and append-only, so the
+// correct invariant is: every seq in [min_turn_seq, max_turn_seq] exists and is
+// contiguous. True missing rows still fail closed here.
+func (s *SQLiteSessionStorage) loadCanonicalTurnRangeTx(ctx context.Context, tx *sql.Tx, sessionID, turnID string) (int, int, []canonicalCaptureRow, error) {
+	var first, last sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `
+SELECT MIN(seq), MAX(seq)
+FROM session_messages
+WHERE session_id = ? AND turn_id = ?
+`, sessionID, turnID).Scan(&first, &last); err != nil {
+		return 0, 0, nil, fmt.Errorf("chat: read canonical turn bounds: %w", err)
+	}
+	if !first.Valid || !last.Valid {
+		return 0, 0, nil, fmt.Errorf("%w for %s", ErrCanonicalRangeMissing, turnID)
+	}
+	start, end := int(first.Int64), int(last.Int64)
+	rows, err := tx.QueryContext(ctx, `
+SELECT seq, sha256, turn_id
+FROM session_messages
+WHERE session_id = ? AND seq BETWEEN ? AND ?
+ORDER BY seq ASC
+`, sessionID, start, end)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("chat: read canonical range: %w", err)
+	}
+	defer rows.Close()
+	out := make([]canonicalCaptureRow, 0, end-start+1)
+	for rows.Next() {
+		var row canonicalCaptureRow
+		if err := rows.Scan(&row.seq, &row.digest, &row.turnID); err != nil {
+			return 0, 0, nil, fmt.Errorf("chat: scan canonical range: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, nil, err
+	}
+	if len(out) != end-start+1 {
+		return 0, 0, nil, fmt.Errorf("%w for %s (expected=%d actual=%d)", ErrCanonicalSequenceGap, turnID, start+len(out), 0)
+	}
+	for index, row := range out {
+		if row.seq != start+index {
+			return 0, 0, nil, fmt.Errorf("%w for %s (expected=%d actual=%d)", ErrCanonicalSequenceGap, turnID, start+index, row.seq)
+		}
+	}
+	return start, end, out, nil
 }
 
 func scanTurnCaptureReceipt(scanner interface{ Scan(...interface{}) error }) (TurnCaptureReceipt, error) {

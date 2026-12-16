@@ -458,8 +458,7 @@ type SpawnAgentArgs struct {
 	Isolation string `json:"isolation,omitempty"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
 	// Shell=false removes the child's shell surface. Nil/true inherits the
-	// parent policy: read_only children get read-only commands only; writable
-	// children get the full shell surface.
+	// parent policy independently of read_only.
 	Shell       *bool  `json:"shell,omitempty"`
 	ForkContext *bool  `json:"fork_context,omitempty"`
 	ForkTurns   string `json:"fork_turns,omitempty"`

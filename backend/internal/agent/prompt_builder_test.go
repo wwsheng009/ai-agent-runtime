@@ -24,7 +24,7 @@ func TestPromptBuilder_BuildSubagentPrompt_IncludesParallelToolGuidance(t *testi
 		t.Fatalf("expected read-only subagent guidance, got:\n%s", prompt)
 	}
 	for _, guidance := range []string{
-		"exactly one command per command field",
+		"Shell follows the session permission mode independently of read_only",
 		"shell commands array",
 		"cannot be overridden by approval or bypass_permissions",
 	} {

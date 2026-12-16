@@ -69,6 +69,7 @@ func BuildFromRuntimeConfig(opts BuildOptions) (*memoryruntime.Runtime, error) {
 		ExposureRetentionDays:    memoryCfg.Feedback.ExposureRetentionDays,
 		Retention:                memorypolicy.StoreRetention(memoryCfg),
 		StaleBehavior:            memorypolicy.StaleBehavior(memoryCfg),
+		FreshnessDisabled:        !memoryCfg.Freshness.Enabled,
 		DisableSecretFilter:      memorypolicy.DisableSecretFilter(memoryCfg),
 		TurnDigestBatchSize:      memoryCfg.Generation.TurnDigest.MaxTurnsPerBatch,
 	})

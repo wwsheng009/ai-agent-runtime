@@ -52,7 +52,7 @@ type Definition struct {
 	CompletionRequirement CompletionRequirement `yaml:"completionRequirement,omitempty" json:"completionRequirement,omitempty"`
 	Sandbox               string                `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 	// ReadOnly pins the tool-surface read-only flag (write-like tools removed
-	// and denied, shell restricted to the read-only allow table) independently
+	// and denied, shell governed by the permission mode) independently
 	// of the path sandbox. `sandbox: read-only` keeps implying it for
 	// backwards compatibility; a role that only wants the read-only surface
 	// without the workspace-only path jail declares read_only directly.

@@ -57,6 +57,7 @@ func ApplyReadOptions(cfg runtimecfg.MemoryConfig, options map[string]interface{
 		return
 	}
 	options["memory_stale_behavior"] = StaleBehavior(cfg)
+	options["memory_freshness_enabled"] = cfg.Freshness.Enabled
 	options["memory_redaction_enabled"] = cfg.Redaction.Enabled
 }
 

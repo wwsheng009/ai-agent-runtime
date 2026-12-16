@@ -4700,7 +4700,8 @@ func (loop *ReActLoop) emitToolDenied(sessionID string, tc types.ToolCall, step 
 		// （父会话据此选择重派 read_only=false 或接受只读报告），把无限试错变成一次
 		// 明确的上浮决策。循环内工具执行是串行的，普通 int 无数据竞争。
 		loop.readOnlyDenyStreak++
-		if !loop.readOnlyDenyEscalationSent && loop.readOnlyDenyStreak == ReadOnlyDenyEscalateThreshold {
+		if !loop.readOnlyDenyEscalationSent && loop.readOnlyDenyStreak >= ReadOnlyDenyEscalateThreshold &&
+			runtimepolicy.IsWriteLikeToolName(tc.Name) {
 			loop.readOnlyDenyEscalationSent = true
 			loop.emitRuntimeEvent("subagent.requires_write", sessionID, tc.Name, map[string]interface{}{
 				"trace_id":        traceID,
@@ -5247,12 +5248,6 @@ func (loop *ReActLoop) computeAvailableTools(ctx context.Context, goal string, t
 		surfaceFilteredTools = nil
 	} else {
 		tools, surfaceFilteredTools = filterPolicyBlockedToolDefinitions(tools, loop.agent.GetToolExecutionPolicy())
-	}
-	if policy := loop.agent.GetToolExecutionPolicy(); policy != nil && policy.ReadOnly {
-		// M4：只读子代理的 shell 工具 description 动态追加 READ-ONLY MODE 预告，
-		// 让模型第一轮就知道 shell 边界（哪些命令允许、写操作出路在哪），而不是
-		// 逐个命令试错被硬拒后才在 tool.denied 里看到规则。
-		tools = enrichReadOnlyToolDescriptions(tools, policy)
 	}
 
 	listCtx := listToolsContextForAgent(ctx, loop.agent, len(tools))
@@ -9250,7 +9245,7 @@ func cloneOptionValue(value interface{}) interface{} {
 // spawnSubagentsToolDefinition builds the model-visible subagent_spawn_batch
 // definition. Dispatch is always asynchronous; delivery is owned by the mailbox.
 func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities) types.ToolDefinition {
-	description := "Spawn isolated subagents for parallel subtasks. Use only when tasks are independent or when hard/expert work benefits from isolated research, writing, or verification. Include difficulty, difficulty_rationale and task_type for every child task when known. Leave provider/model empty unless explicitly requested; runtime routing maps difficulty to local provider/model configuration. Dispatch is asynchronous: the call returns a batch handle immediately and each task's progress, attention and terminal report arrives in the parent mailbox. An idle parent with passive mailbox wake enabled resumes once to consume unread terminal reports; use subagent_wait(timeout_ms=...) for an explicit bounded read or when passive wake is unavailable. Use read_only for the write boundary; read_only does not remove shell. Set shell=false only when the child must have no shell at all. Child lifetime is parent-controlled: there is no per-task or per-batch model-set timeout field; use subagent_close/subagent_cancel to converge. " + runtimepolicy.SubagentWriterPolicyDescription
+	description := "Spawn isolated subagents for parallel subtasks. Use only when tasks are independent or when hard/expert work benefits from isolated research, writing, or verification. Include difficulty, difficulty_rationale and task_type for every child task when known. Leave provider/model empty unless explicitly requested; runtime routing maps difficulty to local provider/model configuration. Dispatch is asynchronous: the call returns a batch handle immediately and each task's progress, attention and terminal report arrives in the parent mailbox. An idle parent with passive mailbox wake enabled resumes once to consume unread terminal reports; use subagent_wait(timeout_ms=...) for an explicit bounded read or when passive wake is unavailable. Use read_only to disable write tools. Set shell=false to disable shell. Child lifetime is parent-controlled: there is no per-task or per-batch model-set timeout field; use subagent_close/subagent_cancel to converge. " + runtimepolicy.SubagentWriterPolicyDescription
 	if catalog := strings.TrimSpace(agentCatalog); catalog != "" {
 		description += "\n\nAvailable agent definitions (pass the name as agent_type to inherit its defaults):\n" + catalog
 	}
@@ -9336,7 +9331,7 @@ func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities
 							},
 							"shell": map[string]interface{}{
 								"type":        "boolean",
-								"description": "Set false to remove shell-like tools from this child and deny them at execution. Omit or set true to inherit: read_only children can run only read-only commands; writable children get the parent's shell surface. The parent controls child lifetime; there is no per-task timeout field.",
+								"description": runtimepolicy.ChildShellOptionDescription,
 							},
 						},
 						"required": []string{"goal"},

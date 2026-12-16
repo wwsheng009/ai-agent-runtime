@@ -183,6 +183,13 @@ func (f ChildAgentFactory) Build(ctx context.Context, req ChildBuildRequest) (Ch
 	childAgent.SetPromptBuilder(parent.GetPromptBuilder())
 	childAgent.inheritToolHooksFrom(parent)
 	childAgent.SetToolExecutionPolicy(childPolicy)
+	parent.mu.RLock()
+	if parent.permEngine != nil {
+		engine := *parent.permEngine
+		engine.Policy = childPolicy
+		childAgent.SetPermissionEngine(&engine)
+	}
+	parent.mu.RUnlock()
 
 	effectiveMaxSteps := childConfig.MaxSteps
 	if task.MaxTurns > 0 && (effectiveMaxSteps <= 0 || task.MaxTurns < effectiveMaxSteps) {

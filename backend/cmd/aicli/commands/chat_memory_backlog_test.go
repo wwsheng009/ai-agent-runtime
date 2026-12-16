@@ -23,6 +23,13 @@ func TestParseMemoryBacklogOptions(t *testing.T) {
 	require.True(t, recovery.apply)
 	require.Equal(t, "operator", recovery.reason)
 
+	route, valid := parseMemoryBacklogOptions("1 --retry --class provider_route --dry-run")
+	require.True(t, valid)
+	require.Equal(t, memoryruntime.BacklogClassProviderRoute, route.class)
+	require.False(t, route.apply)
+	_, valid = parseMemoryBacklogOptions("--retry --class unsupported")
+	require.False(t, valid)
+
 	_, valid = parseMemoryBacklogOptions("--class auth")
 	require.False(t, valid, "class filtering requires a recovery mode")
 

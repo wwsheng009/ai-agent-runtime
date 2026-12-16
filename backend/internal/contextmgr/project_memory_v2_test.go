@@ -32,6 +32,34 @@ func (f *fakeProjectMemoryV2Store) SelectForInjectV2(options memorystore.InjectO
 func (f *fakeProjectMemoryV2Store) V2InjectionEnabled() bool      { return true }
 func (f *fakeProjectMemoryV2Store) MemoryStageSplitEnabled() bool { return !f.disableStageSplit }
 
+func TestMemoryRecallQueryExcludesHostPromptsAndPreservesUserText(t *testing.T) {
+	reminder := `<system-reminder kind="child_mailbox">` + "\n[Child mailbox]\n" + strings.Repeat("private", 100) + "</system-reminder>"
+	input := BuildInput{
+		Goal: reminder + "继续检查" + reminder,
+		History: []types.Message{
+			*types.NewUserMessage("项目记忆"),
+			*types.NewUserMessage("处理过期记录" + reminder),
+			*types.NewUserMessage("处理过期记录"),
+			*types.NewUserMessage(types.SupervisionPromptTag + " wake"),
+			*types.NewUserMessage("<system-reminder>private</system-reminder>"),
+			{Role: "user", Content: "injected", Metadata: types.Metadata{metaContextStage: "active_goal"}},
+			{Role: "user", Content: "transient", Metadata: types.Metadata{types.MetadataKeyTransientPrompt: true}},
+			{Role: "user", Content: "mail", Metadata: types.Metadata{"system_reminder": true}},
+			{Role: "user", Content: "control", Metadata: types.Metadata{"ephemeral_instruction": true}},
+			*types.NewUserMessage(reminder),
+		},
+	}
+	require.Equal(t, "继续检查\n处理过期记录\n项目记忆", buildMemoryRecallQuery(input))
+	require.Equal(t, reminder, input.History[len(input.History)-1].Content)
+	input.Goal = types.SupervisionPreflightPromptHeader + " wake"
+	require.Equal(t, "处理过期记录\n项目记忆", buildMemoryRecallQuery(input))
+	require.Equal(t, "解释 <system-reminder> 标签", memoryRecallText("解释 <system-reminder> 标签"))
+	quoted := "解释 `<system-reminder>示例</system-reminder>` 的含义"
+	require.Equal(t, quoted, memoryRecallText(quoted))
+	require.Empty(t, buildMemoryRecallQuery(BuildInput{Goal: reminder, History: []types.Message{*types.NewUserMessage(reminder)}}))
+	require.Empty(t, memoryRecallText("[Child mailbox]\njob complete"))
+}
+
 func TestBuildProjectMemoryStableAndRecallSplit(t *testing.T) {
 	store := &fakeProjectMemoryV2Store{selection: memorystore.Selection{
 		Summary:  &memorystore.Summary{ID: "sum_1", Revision: 7, Text: "Stable project summary."},

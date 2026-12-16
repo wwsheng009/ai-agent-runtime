@@ -424,6 +424,7 @@ func openChatProjectMemoryStore(session *ChatSession) (*memorystore.Store, error
 		cfg.RecallTraceSampleRate = runtimeConfig.Memory.Injection.RecallTrace.SampleRate
 		cfg.Retention = memorypolicy.StoreRetention(runtimeConfig.Memory)
 		cfg.StaleBehavior = memorypolicy.StaleBehavior(runtimeConfig.Memory)
+		cfg.FreshnessDisabled = !runtimeConfig.Memory.Freshness.Enabled
 		cfg.DisableSecretFilter = memorypolicy.DisableSecretFilter(runtimeConfig.Memory)
 		cfg.TurnDigestBatchSize = runtimeConfig.Memory.Generation.TurnDigest.MaxTurnsPerBatch
 	}

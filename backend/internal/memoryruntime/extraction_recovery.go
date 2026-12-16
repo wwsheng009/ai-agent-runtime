@@ -17,8 +17,13 @@ func (r *Runtime) failExtractionJob(ctx context.Context, job memorystore.MemoryJ
 	cleanupCtx, cancel := memoryJobCleanupContext(ctx)
 	defer cancel()
 	safeCause := safeMemoryError(cause)
-	err := r.Store.FailJobForWorkerAttempt(cleanupCtx, job.ID, job.WorkerID, job.Attempt,
-		safeMemoryErrorText(safeCause), r.now().Add(retryBackoff(job.Attempt)))
+	var err error
+	if extractionRouteBlocked(safeCause) {
+		err = r.Store.StopJobForWorkerAttempt(cleanupCtx, job.ID, job.WorkerID, job.Attempt, safeMemoryErrorText(safeCause))
+	} else {
+		err = r.Store.FailJobForWorkerAttempt(cleanupCtx, job.ID, job.WorkerID, job.Attempt,
+			safeMemoryErrorText(safeCause), r.now().Add(retryBackoff(job.Attempt)))
+	}
 	if err != nil {
 		return errors.Join(safeCause, fmt.Errorf("memoryruntime: persist extraction failure: %w", err))
 	}

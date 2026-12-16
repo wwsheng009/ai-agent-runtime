@@ -77,6 +77,9 @@ func (r *Runtime) RunTurnThreshold(ctx context.Context, maxSessions int) (RunRes
 			ctx, TriggerTurnThreshold, group.SessionID, group.SessionGeneration,
 		)
 		mergeRunResult(&result, part)
+		if part.ExtractionBlocked {
+			break
+		}
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, "turn_threshold: capture extraction failed")

@@ -199,7 +199,7 @@ func (r *CoreRebuilder) collectCoreRebuildInput(
 	}
 	pinnedRecords := make([]memorystore.Record, 0, len(recordPage.Items))
 	for _, record := range recordPage.Items {
-		if !coreRebuildRecordEligible(record, now, true) {
+		if !r.coreRebuildRecordEligible(record, now, true) {
 			continue
 		}
 		pinnedRecords = append(pinnedRecords, record)
@@ -277,7 +277,7 @@ func (r *CoreRebuilder) collectCoreRebuildInput(
 		if getErr != nil {
 			return input, getErr
 		}
-		if !coreRebuildRecordEligible(record, now, false) || record.Pinned {
+		if !r.coreRebuildRecordEligible(record, now, false) || record.Pinned {
 			continue
 		}
 		usageRecords = append(usageRecords, record)
@@ -447,13 +447,13 @@ func coreRebuildSummaryPoints(text string, limit int) []string {
 	return points
 }
 
-func coreRebuildRecordEligible(record memorystore.Record, now time.Time, requirePinned bool) bool {
+func (r *CoreRebuilder) coreRebuildRecordEligible(record memorystore.Record, now time.Time, requirePinned bool) bool {
 	if record.Status != memorystore.StatusActive || (requirePinned && !record.Pinned) || record.Archived ||
 		!record.DeletedAt.IsZero() || record.Freshness != memorystore.FreshnessFresh ||
 		strings.EqualFold(strings.TrimSpace(record.Sensitivity), "private") {
 		return false
 	}
-	if !record.ValidUntil.IsZero() && !record.ValidUntil.After(now) {
+	if r.Store.RevalidationDue(record.RevalidateAfter, now) || (!record.ValidUntil.IsZero() && !record.ValidUntil.After(now)) {
 		return false
 	}
 	return memoryredact.DetectSecret(record.Text+" "+record.Title+" "+record.Summary) == ""

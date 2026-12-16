@@ -103,6 +103,61 @@ func TestRecoverPendingPhase1CancelsStaleBaseJob(t *testing.T) {
 	require.Equal(t, memorystore.JobStatusSucceeded, statuses["session:s1:hash-b"])
 }
 
+func TestRecoverPendingPhase1CancelsLegacyJobsForCaptureBackedSession(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		sessions: []SessionRef{
+			{
+				ID: "capture-backed", WorkspacePath: "/workspace",
+				State: "active", LastActivityAt: now.Add(-2 * time.Hour), SessionGeneration: 1,
+			},
+			{
+				ID: "legacy-session", WorkspacePath: "/workspace",
+				State: "active", LastActivityAt: now.Add(-2 * time.Hour),
+			},
+		},
+		transcripts: map[string]Transcript{
+			"capture-backed": validTranscript("capture-backed", "hash-capture"),
+			"legacy-session": validTranscript("legacy-session", "hash-legacy"),
+		},
+	}
+	extractor := &fakeExtractor{}
+	runtime, store := newRuntimeForTest(t, "on", source, extractor)
+	ctx := context.Background()
+
+	_, err := store.MaterializeTurnCapture(ctx, memorystore.TurnCapture{
+		ID: "receipt-capture-backed", ProjectKey: store.ProjectKey(),
+		SessionID: "capture-backed", SessionGeneration: 1, TurnID: "turn-1",
+		MessageSeqStart: 1, MessageSeqEnd: 2, CanonicalRevision: 2,
+		RangeHash: "range-hash",
+	})
+	require.NoError(t, err)
+
+	for _, job := range []memorystore.MemoryJob{
+		{Kind: "phase1_extract", JobKey: "session:capture-backed:hash-capture", ProjectKey: store.ProjectKey(), MaxAttempts: 3},
+		{Kind: "phase1_extract", JobKey: "session:capture-backed:window:1-2:hash-capture", ProjectKey: store.ProjectKey(), MaxAttempts: 3},
+		{Kind: "phase1_extract", JobKey: "session:legacy-session:hash-legacy", ProjectKey: store.ProjectKey(), MaxAttempts: 3},
+	} {
+		_, err := store.EnsureJob(ctx, job)
+		require.NoError(t, err)
+	}
+
+	result, err := runtime.RecoverPendingPhase1(ctx, TriggerStartup)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.Processed, "only the non-capture session should be processed")
+	require.Equal(t, 1, extractor.calls, "only the non-capture session should be extracted")
+
+	jobs, err := store.ListJobs(ctx, 10)
+	require.NoError(t, err)
+	statuses := make(map[string]memorystore.JobStatus)
+	for _, job := range jobs {
+		statuses[job.JobKey] = job.Status
+	}
+	require.Equal(t, memorystore.JobStatusCancelled, statuses["session:capture-backed:hash-capture"])
+	require.Equal(t, memorystore.JobStatusCancelled, statuses["session:capture-backed:window:1-2:hash-capture"])
+	require.Equal(t, memorystore.JobStatusSucceeded, statuses["session:legacy-session:hash-legacy"])
+}
+
 func TestPhase1JobSessionID(t *testing.T) {
 	cases := map[string]string{
 		"session:s1:hash-a":                                     "s1",

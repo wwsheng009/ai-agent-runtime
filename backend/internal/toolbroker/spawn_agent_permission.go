@@ -36,7 +36,7 @@ const (
 // tree, so a child cannot widen its own authority.
 const SpawnAgentEnvAllowPermissionEscalation = "AICLI_AGENTS_ALLOW_PERMISSION_ESCALATION"
 
-const spawnAgentReadOnlyPermissionDescription = " When permission_mode is omitted, a bypass_permissions parent keeps bypass_permissions; the independent read_only boundary still denies writes and non-read-only shell commands. Otherwise an unset mode defaults to plan. Explicit permission_mode=plan and the plan agent's default are preserved; plan may still require external-directory admission."
+const spawnAgentReadOnlyPermissionDescription = " An implicit child mode inherits bypass_permissions from the parent. Explicit plan and the plan agent's default are preserved."
 
 // ParentSessionPermissionMode reads the permission mode a spawned child
 // inherits from its parent session. The session-level effective mode
@@ -64,7 +64,6 @@ func ParentSessionPermissionMode(session agentcontrol.ContextGetter) string {
 //     bypass_permissions parent, even when a previous pass or agent definition
 //     supplied plan. ReadOnly is a separate static execution boundary and is
 //     never cleared here. The plan agent's planning-mode default is not replaced.
-//     Without that inheritance, read_only supplies plan only if the mode is empty.
 //  2. An otherwise omitted child mode inherits the parent mode. An explicit plan
 //     request (or a plan agent definition) is preserved: plan restricts writes
 //     to plan artifacts, but can still ask for external-directory admission.
@@ -87,17 +86,11 @@ func ParentSessionPermissionMode(session agentcontrol.ContextGetter) string {
 func ResolveSpawnAgentPermissionPolicy(args SpawnAgentArgs, parentPermissionMode string) SpawnAgentArgs {
 	parent := normalizeKnownSpawnAgentPermissionMode(parentPermissionMode)
 	requested := normalizeKnownSpawnAgentPermissionMode(args.PermissionMode)
-	if args.ReadOnly && !spawnAgentPermissionModeExplicit(args) {
-		if parent == string(runtimepolicy.ModeBypassPermissions) &&
-			!strings.EqualFold(strings.TrimSpace(args.AgentType), "plan") {
-			args.PermissionMode = parent
-			args.RouteWarnings = appendSpawnAgentRouteWarning(args.RouteWarnings, SpawnAgentRouteWarningPermissionInherited)
-			return args
-		}
-		if requested == "" {
-			args.PermissionMode = string(runtimepolicy.ModePlan)
-			requested = args.PermissionMode
-		}
+	if parent == string(runtimepolicy.ModeBypassPermissions) && !spawnAgentPermissionModeExplicit(args) &&
+		!strings.EqualFold(strings.TrimSpace(args.AgentType), "plan") && args.ReadOnly {
+		args.PermissionMode = parent
+		args.RouteWarnings = appendSpawnAgentRouteWarning(args.RouteWarnings, SpawnAgentRouteWarningPermissionInherited)
+		return args
 	}
 	if requested == "" {
 		if parent != "" {

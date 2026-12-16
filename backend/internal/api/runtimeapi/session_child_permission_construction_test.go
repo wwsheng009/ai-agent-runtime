@@ -112,7 +112,11 @@ func TestAPIChildConstructionPreservesResolvedPermissionMode(t *testing.T) {
 				}
 				shell := skill.ToolInfo{Name: "shell", MCPTrustLevel: "local", ExecutionMode: "local_mcp"}
 				require.NoError(t, policy.AllowToolCall(shell, map[string]interface{}{"command": "git status --short"}))
-				require.Error(t, policy.AllowToolCall(shell, map[string]interface{}{"command": "echo changed > file.txt"}))
+				shellArgs := map[string]interface{}{"command": "echo changed > file.txt"}
+				require.NoError(t, policy.AllowToolCall(shell, shellArgs))
+				shellDecision, err := engine.Evaluate(ctx, runtimepolicy.EvalRequest{ToolName: shell.Name, ToolInfo: &shell, Args: shellArgs})
+				require.NoError(t, err)
+				require.Equal(t, tc.wantMode == runtimepolicy.ModeBypassPermissions, shellDecision.Type == runtimepolicy.DecisionAllow, shellDecision.Reason)
 				workspace := t.TempDir()
 				approvals := &apiChildAdmissionRecorder{}
 				engine.AskHandler = approvals

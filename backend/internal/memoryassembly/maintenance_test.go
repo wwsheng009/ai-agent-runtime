@@ -92,6 +92,24 @@ func TestMaintenanceRollupRecoveryRequiresWindowSummary(t *testing.T) {
 	}
 }
 
+func TestMaintenanceRunErrorReportsPartialFailuresWithoutJobDetails(t *testing.T) {
+	run := memoryruntime.RunResult{Processed: 2, Skipped: 1, Errors: []string{"private job details"}}
+	if err := maintenanceRunError(run, nil); err != nil {
+		t.Fatalf("skipped job reported as failure: %v", err)
+	}
+	run.Failed = 1
+	if err := maintenanceRunError(run, nil); err == nil || err.Error() != "memory maintenance: processed=2 failed=1 rolled_up=0 rollup_failed=0" {
+		t.Fatalf("unexpected extraction diagnostic: %v", err)
+	}
+	run.Failed, run.RollupFailed = 0, 1
+	if err := maintenanceRunError(run, nil); err == nil || !strings.Contains(err.Error(), "rollup_failed=1") {
+		t.Fatalf("missing rollup failure: %v", err)
+	}
+	if err := maintenanceRunError(run, context.Canceled); err != context.Canceled {
+		t.Fatalf("stage error lost: %v", err)
+	}
+}
+
 func TestMaintenanceRunsRollupOnlyWorkWithoutPendingExtraction(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

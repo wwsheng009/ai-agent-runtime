@@ -1251,6 +1251,17 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 		}
 		toolbroker.AddSpawnAgentRoutePayload(payload, childSession)
 		chat.CopyChildCompletionFields(payload, event.Payload)
+		if strings.TrimSpace(payloadStringValue(payload, "summary")) == "" {
+			completionSession := childSession
+			if c.handler.sessionManager != nil {
+				if loaded, loadErr := c.handler.sessionManager.Get(context.Background(), childSessionID); loadErr == nil && loaded != nil {
+					completionSession = loaded
+				}
+			}
+			if summary := chat.ChildCompletionSummary(completionSession, event.Payload); summary != "" {
+				payload["summary"] = summary
+			}
+		}
 		// 方案 §2.1 / D4：镜像载荷补齐规范化字段，使 agent-controller 与
 		// scheduler 两个生产者的 subagent.completed 同构（success 为权威，
 		// status 保留为兼容别名）。归一化只有一处实现（usageanalytics）。

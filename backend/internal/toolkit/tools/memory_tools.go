@@ -189,6 +189,7 @@ func (t *memoryTool) openStore() (*memorystore.Store, error) {
 		RecallTraceEnabled:    t.cfg.Memory.Injection.RecallTrace.Enabled,
 		RecallTraceSampleRate: t.cfg.Memory.Injection.RecallTrace.SampleRate,
 		StaleBehavior:         staleBehavior,
+		FreshnessDisabled:     !t.cfg.Memory.Freshness.Enabled,
 		DisableSecretFilter:   !t.cfg.Memory.Redaction.Enabled,
 		TurnDigestBatchSize:   t.cfg.Memory.Generation.TurnDigest.MaxTurnsPerBatch,
 	})

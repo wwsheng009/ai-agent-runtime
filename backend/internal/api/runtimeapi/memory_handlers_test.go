@@ -1466,6 +1466,36 @@ func TestMemoryAPIJobOperatorsRequireAdminAndRedactReason(t *testing.T) {
 	require.Contains(t, listRec.Body.String(), "REDACTED")
 }
 
+func TestMemoryAPIBacklogProviderRouteFilter(t *testing.T) {
+	workspace := t.TempDir()
+	handler, router := newMemoryTestRouter(t, workspace)
+	rt, store := newRegistryTestRuntime(t, workspace)
+	handler.SetMemoryRuntime(rt)
+	_, err := store.EnsureJob(context.Background(), memorystore.MemoryJob{
+		Kind: "phase1_extract/v2", JobKey: "api-route-failure", ProjectKey: store.ProjectKey(),
+		Status: memorystore.JobStatusFailed, Attempt: 3, MaxAttempts: 3,
+		LastError: "memoryruntime: stage=extraction error_class=request http_status=404",
+	})
+	require.NoError(t, err)
+	for _, class := range []string{"provider_route", "unsupported"} {
+		body := `{"mode":"retry","class":"` + class + `","limit":1}`
+		req := httptest.NewRequest(http.MethodPost, "/api/runtime/memory/jobs/backlog-recover", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if class == "unsupported" {
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			continue
+		}
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var result memoryruntime.BacklogRecoveryResult
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&result))
+		require.Equal(t, 1, result.Eligible)
+		require.Zero(t, result.Applied)
+	}
+}
+
 func TestMemoryAPIBacklogPreviewAndRecoveryRequiresConfirm(t *testing.T) {
 	workspace := t.TempDir()
 	handler, router := newMemoryTestRouter(t, workspace)

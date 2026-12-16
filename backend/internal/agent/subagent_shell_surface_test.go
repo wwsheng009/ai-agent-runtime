@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -25,6 +26,35 @@ func newShellSurfaceTestParent(scope []runtimepolicy.Capability) *Agent {
 	}
 	parent.SetToolExecutionPolicy(policy)
 	return parent
+}
+
+func TestBatchChildShellInheritsPermissionEngine(t *testing.T) {
+	for _, mode := range []runtimepolicy.Mode{runtimepolicy.ModeBypassPermissions, runtimepolicy.ModeDontAsk} {
+		t.Run(string(mode), func(t *testing.T) {
+			parent := newShellSurfaceTestParent(nil)
+			parent.SetPermissionEngine(&PermissionEngine{Mode: mode})
+			child, err := (ChildAgentFactory{}).Build(context.Background(), ChildBuildRequest{
+				Parent: parent,
+				Task:   SubagentTask{ID: "verify", Goal: "Run tests", ReadOnly: true},
+			})
+			require.NoError(t, err)
+			engine := child.Agent.GetPermissionEngine()
+			require.NotNil(t, engine)
+			require.NotSame(t, parent.GetPermissionEngine(), engine)
+			require.Same(t, child.Agent.GetToolExecutionPolicy(), engine.Policy)
+			require.True(t, engine.Policy.ReadOnly)
+			require.False(t, parent.GetPermissionEngine().Policy.ReadOnly)
+			decision, err := engine.Evaluate(context.Background(), runtimepolicy.EvalRequest{
+				ToolName: "shell", Args: map[string]interface{}{"command": "go test ./..."},
+			})
+			require.NoError(t, err)
+			if mode == runtimepolicy.ModeBypassPermissions {
+				require.Equal(t, runtimepolicy.DecisionAllow, decision.Type, decision.Reason)
+			} else {
+				require.Equal(t, runtimepolicy.DecisionDeny, decision.Type, decision.Reason)
+			}
+		})
+	}
 }
 
 func TestResolveChildToolSurfaceOmittedWhitelistInheritsParentSurface(t *testing.T) {
@@ -72,7 +102,7 @@ func TestResolveChildToolSurfaceWarnsWhenCommandGoalWhitelistOmitsShell(t *testi
 		"a command goal with a shell-less whitelist must warn at spawn time")
 }
 
-func TestResolveChildToolSurfaceWarnsOnReadOnlyMutatingShellGoal(t *testing.T) {
+func TestResolveChildToolSurfaceReadOnlyAllowsShellTestGoal(t *testing.T) {
 	parent := newShellSurfaceTestParent(nil)
 
 	resolved, _, err := resolveChildToolSurface(parent, SubagentTask{
@@ -82,8 +112,8 @@ func TestResolveChildToolSurfaceWarnsOnReadOnlyMutatingShellGoal(t *testing.T) {
 		ReadOnly: true,
 	})
 	require.NoError(t, err)
-	require.True(t, routeWarningsContain(resolved.RouteWarnings, "goal_appears_to_require_mutating_shell"),
-		"read_only only allows classified read-only commands; build/test goals must warn")
+	require.False(t, routeWarningsContain(resolved.RouteWarnings, "goal_appears_to_require_mutating_shell"))
+	require.False(t, routeWarningsContain(resolved.RouteWarnings, "goal_appears_to_require_commands"))
 }
 
 func TestResolveChildToolSurfaceWarnsWhenParentScopeLacksShell(t *testing.T) {

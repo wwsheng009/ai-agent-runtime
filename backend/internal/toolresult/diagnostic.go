@@ -2173,7 +2173,7 @@ func nextActionForToolError(code string, message string) string {
 		lower := strings.ToLower(message)
 		switch {
 		case strings.Contains(lower, "compound shell command"):
-			return "Read-only policy does not allow shell statement chaining. Put each read-only command in a separate shell.commands entry, or use dedicated view/grep/glob/ls tools. Approval and bypass_permissions cannot override this boundary."
+			return "Use separate shell.commands entries for independent queries. Each pipeline stage must pass the read-only check. Approval and bypass_permissions cannot override this boundary."
 		case strings.Contains(lower, "redirection or dynamic command syntax"):
 			return "Remove redirection to real targets, command substitution, or dynamic syntax; redirecting to the null device (/dev/null on POSIX, NUL on Windows) stays allowed. Use a dedicated read tool or a single allowlisted read-only command. Approval and bypass_permissions cannot override this boundary."
 		case strings.Contains(lower, "write-like tool"):
@@ -2186,7 +2186,7 @@ func nextActionForToolError(code string, message string) string {
 			// 「未支持静态查询」与「明确副作用」要给不同的下一步：查询类优先
 			// 专用工具或收窄的只读形态（分页参数），只有确实需要变更时才升级
 			// 执行者；这里不能建议盲目重试同一命令。
-			return "This command is not covered by the read-only allowlist. For queries prefer the dedicated grep/glob/ls/view tools, or a narrower read-only form (for example `... | Select-Object -First 20`, `Sort-Object`, `Measure-Object`, `Where-Object -Property <name> <op> <literal>` with literal operands). If mutation is genuinely required, the parent must create a writable child with read_only=false."
+			return "For queries, simplify the indicated segment or omit optional formatting. Use grep/glob/ls/view when available, or select fewer results with `Select-Object -First 20`. Only request a writable child with read_only=false if the task requires changes."
 		default:
 			return "Use an allowed read-only tool or command. If mutation is required, the parent must create a writable child with read_only=false; approval and bypass_permissions cannot override this boundary."
 		}

@@ -1700,21 +1700,10 @@ func parseMemoryBacklogClass(raw string) (memoryruntime.MemoryBacklogClass, bool
 		return "", true
 	}
 	class := memoryruntime.MemoryBacklogClass(raw)
-	switch class {
-	case memoryruntime.BacklogClassReady,
-		memoryruntime.BacklogClassDeadline,
-		memoryruntime.BacklogClassInvalidJSON,
-		memoryruntime.BacklogClassTruncated,
-		memoryruntime.BacklogClassIncomplete,
-		memoryruntime.BacklogClassAuth,
-		memoryruntime.BacklogClassSourceInvalid,
-		memoryruntime.BacklogClassRunning,
-		memoryruntime.BacklogClassDeadLetter,
-		memoryruntime.BacklogClassUnknown:
-		return class, true
-	default:
+	if !class.Valid() {
 		return "", false
 	}
+	return class, true
 }
 
 // RepairMemoryJobDeadlines first returns a bounded dry-run plan. Applying the
@@ -2583,6 +2572,7 @@ func (h *Handler) openMemoryStore(workspace string) (*memorystore.Store, error) 
 		cfg.RecallTraceSampleRate = h.runtimeConfig.Memory.Injection.RecallTrace.SampleRate
 		cfg.Retention = memorypolicy.StoreRetention(h.runtimeConfig.Memory)
 		cfg.StaleBehavior = memorypolicy.StaleBehavior(h.runtimeConfig.Memory)
+		cfg.FreshnessDisabled = !h.runtimeConfig.Memory.Freshness.Enabled
 		cfg.DisableSecretFilter = memorypolicy.DisableSecretFilter(h.runtimeConfig.Memory)
 		cfg.TurnDigestBatchSize = h.runtimeConfig.Memory.Generation.TurnDigest.MaxTurnsPerBatch
 	}

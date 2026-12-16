@@ -178,17 +178,17 @@ func truncateCoreToBudget(text string, budget int) string {
 	return strings.TrimSpace(string(runes[:low])) + "…"
 }
 
-func validateCoreSourcesTx(ctx context.Context, tx *sql.Tx, tenantID, projectKey string, sourceIDs []string) error {
+func (s *Store) validateCoreSourcesTx(ctx context.Context, tx *sql.Tx, sourceIDs []string, now time.Time) error {
 	for _, sourceID := range sourceIDs {
 		var status, sensitivity, text, freshness string
 		var archived int
-		var validUntil, deletedAt sql.NullString
+		var validUntil, deletedAt, revalidateAfter sql.NullString
 		err := tx.QueryRowContext(ctx, `
-SELECT status, sensitivity, text, archived, freshness_status, valid_until, deleted_at
+SELECT status, sensitivity, text, archived, freshness_status, valid_until, deleted_at, revalidate_after
 FROM memory_entries
 WHERE id = ? AND tenant_id = ? AND project_key = ? AND scope = ?
-`, sourceID, tenantID, projectKey, string(ScopeProject)).Scan(
-			&status, &sensitivity, &text, &archived, &freshness, &validUntil, &deletedAt,
+`, sourceID, s.tenantID(), s.cfg.ProjectKey, string(ScopeProject)).Scan(
+			&status, &sensitivity, &text, &archived, &freshness, &validUntil, &deletedAt, &revalidateAfter,
 		)
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("memorystore: core source %q is not in the current project", sourceID)
@@ -199,13 +199,14 @@ WHERE id = ? AND tenant_id = ? AND project_key = ? AND scope = ?
 		if archived != 0 ||
 			!strings.EqualFold(strings.TrimSpace(status), string(StatusActive)) ||
 			!strings.EqualFold(strings.TrimSpace(freshness), string(FreshnessFresh)) ||
+			s.RevalidationDue(parseTime(revalidateAfter.String), now) ||
 			strings.TrimSpace(deletedAt.String) != "" ||
 			strings.EqualFold(strings.TrimSpace(sensitivity), "private") {
 			return fmt.Errorf("memorystore: core source %q is not eligible", sourceID)
 		}
 		if strings.TrimSpace(validUntil.String) != "" {
 			expiry := parseTime(validUntil.String)
-			if expiry.IsZero() || !expiry.After(time.Now().UTC()) {
+			if expiry.IsZero() || !expiry.After(now) {
 				return fmt.Errorf("memorystore: core source %q is not eligible", sourceID)
 			}
 		}
@@ -339,7 +340,7 @@ func (s *Store) createCoreCandidateTx(
 	tx *sql.Tx,
 	opts CoreMemoryCandidateOptions,
 ) (CoreMemory, error) {
-	if err := validateCoreSourcesTx(ctx, tx, s.tenantID(), s.cfg.ProjectKey, opts.SourceIDs); err != nil {
+	if err := s.validateCoreSourcesTx(ctx, tx, opts.SourceIDs, time.Now().UTC()); err != nil {
 		return CoreMemory{}, err
 	}
 	var version int64
@@ -384,6 +385,10 @@ INSERT INTO memory_core (
 // active core is reported as sql.ErrNoRows, allowing read-only callers to
 // distinguish "not generated yet" from a database failure.
 func (s *Store) GetActiveCore(ctx context.Context, scopeKind Scope, scopeKey string) (CoreMemory, error) {
+	return s.getActiveCoreAt(ctx, scopeKind, scopeKey, time.Now().UTC())
+}
+
+func (s *Store) getActiveCoreAt(ctx context.Context, scopeKind Scope, scopeKey string, now time.Time) (CoreMemory, error) {
 	scopeKind, scopeKey, err := s.normalizeCoreScope(scopeKind, scopeKey)
 	if err != nil {
 		return CoreMemory{}, err
@@ -401,7 +406,7 @@ func (s *Store) GetActiveCore(ctx context.Context, scopeKind Scope, scopeKey str
 		return CoreMemory{}, fmt.Errorf("memorystore: begin active core source validation: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := validateCoreSourcesTx(ctx, tx, s.tenantID(), s.cfg.ProjectKey, core.SourceIDs); err != nil {
+	if err := s.validateCoreSourcesTx(ctx, tx, core.SourceIDs, now); err != nil {
 		return CoreMemory{}, fmt.Errorf("%w: %v", ErrCoreSourceIneligible, err)
 	}
 	// Rollback (via the deferred call above) is the correct finish for this
@@ -527,7 +532,7 @@ WHERE id = ? AND tenant_id = ? AND project_key = ?
 		return CoreMemory{}, err
 	}
 	if core.Status == CoreStatusActive {
-		if err := validateCoreSourcesTx(ctx, tx, s.tenantID(), s.cfg.ProjectKey, core.SourceIDs); err != nil {
+		if err := s.validateCoreSourcesTx(ctx, tx, core.SourceIDs, time.Now().UTC()); err != nil {
 			return CoreMemory{}, fmt.Errorf("%w: %v", ErrCoreSourceIneligible, err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -538,7 +543,7 @@ WHERE id = ? AND tenant_id = ? AND project_key = ?
 	if core.Status != CoreStatusCandidate {
 		return CoreMemory{}, ErrCoreNotCandidate
 	}
-	if err := validateCoreSourcesTx(ctx, tx, s.tenantID(), s.cfg.ProjectKey, core.SourceIDs); err != nil {
+	if err := s.validateCoreSourcesTx(ctx, tx, core.SourceIDs, time.Now().UTC()); err != nil {
 		return CoreMemory{}, fmt.Errorf("%w: %v", ErrCoreSourceIneligible, err)
 	}
 	now := nowText()

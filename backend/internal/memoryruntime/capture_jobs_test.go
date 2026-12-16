@@ -92,7 +92,8 @@ func TestRunDueCaptureJobsBoundsProviderTimeoutBeforeStageDeadline(t *testing.T)
 	require.True(t, job.RetryAt.After(time.Now().UTC()))
 }
 
-func TestRunDueCaptureJobsProcessesNewestCaptureFirst(t *testing.T) {
+func newTwoCaptureRuntime(t *testing.T) (*Runtime, *memorystore.Store, string, string) {
+	t.Helper()
 	ctx := context.Background()
 	runtime, store, source, _, _ := newMaterializedCaptureRuntime(t, 0, false)
 	runtime.Clock = time.Now
@@ -133,11 +134,6 @@ func TestRunDueCaptureJobsProcessesNewestCaptureFirst(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	extractor := &recordingExtractor{result: ExtractionResult{Candidates: []Candidate{{
-		Kind: "decision", Text: "process the newest capture first",
-		Confidence: 0.9, SourceMessageIDs: []string{"msg-4"},
-	}}}}
-	runtime.Extractor = extractor
 	runtime.Source = &multiJobCaptureSource{
 		materializedCaptureSource: source,
 		receipts: map[string]chat.TurnCaptureReceipt{
@@ -145,6 +141,17 @@ func TestRunDueCaptureJobsProcessesNewestCaptureFirst(t *testing.T) {
 			newReceipt.ID: newReceipt,
 		},
 	}
+	return runtime, store, oldReceipt.ID, newReceipt.ID
+}
+
+func TestRunDueCaptureJobsProcessesNewestCaptureFirst(t *testing.T) {
+	ctx := context.Background()
+	runtime, store, oldID, newID := newTwoCaptureRuntime(t)
+	extractor := &recordingExtractor{result: ExtractionResult{Candidates: []Candidate{{
+		Kind: "decision", Text: "process the newest capture first",
+		Confidence: 0.9, SourceMessageIDs: []string{"msg-4"},
+	}}}}
+	runtime.Extractor = extractor
 
 	result, err := runtime.RunDueCaptureJobsBounded(ctx, TriggerStartup, 1)
 	require.NoError(t, err)
@@ -157,12 +164,55 @@ func TestRunDueCaptureJobsProcessesNewestCaptureFirst(t *testing.T) {
 	require.NoError(t, err)
 	statusByTurn := make(map[string]memorystore.JobStatus)
 	for _, job := range jobs {
-		if job.CaptureReceiptID == oldReceipt.ID || job.CaptureReceiptID == newReceipt.ID {
+		if job.CaptureReceiptID == oldID || job.CaptureReceiptID == newID {
 			statusByTurn[job.CaptureReceiptID] = job.Status
 		}
 	}
-	require.Equal(t, memorystore.JobStatusSucceeded, statusByTurn[newReceipt.ID])
-	require.Equal(t, memorystore.JobStatusPending, statusByTurn[oldReceipt.ID])
+	require.Equal(t, memorystore.JobStatusSucceeded, statusByTurn[newID])
+	require.Equal(t, memorystore.JobStatusPending, statusByTurn[oldID])
+}
+
+func TestRunDueCaptureJobsProviderFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		blocked bool
+	}{{401, true}, {403, true}, {404, true}, {429, false}, {503, false}} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			ctx := context.Background()
+			rt, store, oldID, newID := newTwoCaptureRuntime(t)
+			extractor := &fakeExtractor{err: newMemoryStageError("extraction", "", "test", "", "test",
+				diagnosticHTTPError{status: tc.status, body: "private upstream response"})}
+			rt.Extractor = extractor
+			result, err := rt.RunDueCaptureJobsBounded(ctx, TriggerStartup, 2)
+			require.NoError(t, err)
+			require.Equal(t, tc.blocked, result.ExtractionBlocked)
+			require.Equal(t, extractor.calls, result.Failed)
+			require.NotContains(t, fmt.Sprint(result.Errors), "private upstream response")
+			get := func(id string) memorystore.MemoryJob {
+				t.Helper()
+				digest, err := store.GetTurnDigestByCaptureReceipt(ctx, id)
+				require.NoError(t, err)
+				job, err := store.GetJob(ctx, digest.ProcessJobID)
+				require.NoError(t, err)
+				return job
+			}
+			first, rest := get(newID), get(oldID)
+			require.Equal(t, 1, first.Attempt)
+			require.NotContains(t, first.LastError, "private upstream response")
+			require.Contains(t, first.LastError, fmt.Sprintf("http_status=%d", tc.status))
+			require.Equal(t, memorystore.JobStatusPending, rest.Status)
+			if tc.blocked {
+				require.Equal(t, 1, extractor.calls)
+				require.Equal(t, memorystore.JobStatusFailed, first.Status)
+				require.True(t, first.RetryAt.IsZero())
+				require.Zero(t, rest.Attempt)
+			} else {
+				require.Equal(t, 2, extractor.calls)
+				require.Equal(t, memorystore.JobStatusPending, first.Status)
+				require.True(t, first.RetryAt.After(time.Now()))
+			}
+		})
+	}
 }
 
 func TestRunDueCaptureJobsIgnoresTerminalHistoryPage(t *testing.T) {

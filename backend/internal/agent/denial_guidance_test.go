@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -55,6 +56,24 @@ func TestReadOnlyDenyEscalationAdvisory(t *testing.T) {
 	require.Contains(t, text, "read_only=false")
 }
 
+func TestReadOnlyShellDenialDoesNotRequestWrites(t *testing.T) {
+	bus := runtimeevents.NewBus()
+	requests := 0
+	bus.Subscribe("subagent.requires_write", func(runtimeevents.Event) { requests++ })
+	child := &Agent{config: &Config{}}
+	child.SetEventBus(bus)
+	loop := &ReActLoop{agent: child}
+	for step := 1; step <= ReadOnlyDenyEscalateThreshold; step++ {
+		loop.emitToolDenied("child", types.ToolCall{Name: "shell"}, step, "trace", "read_only",
+			`read-only policy could not verify shell command (segment 2: "Format-Table -Unknown") [command_not_allowlisted]`, nil)
+	}
+	require.Zero(t, requests)
+	require.Equal(t, ReadOnlyDenyEscalateThreshold, loop.readOnlyDenyStreak)
+	loop.emitToolDenied("child", types.ToolCall{Name: "write"}, ReadOnlyDenyEscalateThreshold+1, "trace", "read_only",
+		"read-only policy blocks write-like tool: write", nil)
+	require.Equal(t, 1, requests)
+}
+
 func TestReadOnlyDenialLimitReachedMessage(t *testing.T) {
 	text := readOnlyDenialLimitReachedMessage(5, ReadOnlyDenyHardStopThreshold)
 	require.Contains(t, text, "5 consecutive read-only denials")
@@ -91,43 +110,15 @@ func TestWriteIntentRouteWarning(t *testing.T) {
 	require.Contains(t, text, "read_only=false")
 }
 
-func TestEnrichReadOnlyToolDescriptions(t *testing.T) {
-	shellDef := types.ToolDefinition{Name: "shell", Description: "Run shell commands"}
-	viewDef := types.ToolDefinition{Name: "view", Description: "View files"}
-
-	assertPassthrough := func(t *testing.T, got []types.ToolDefinition) {
-		t.Helper()
-		require.Len(t, got, 2)
-		require.Equal(t, "Run shell commands", got[0].Description)
-		require.Equal(t, "View files", got[1].Description)
+func TestReadOnlyPreservesShellToolSurface(t *testing.T) {
+	tools := []types.ToolDefinition{
+		{Name: "shell", Description: "Run shell commands"},
+		{Name: "bash", Description: "Alias of shell"},
+		{Name: "write", Description: "Write a file"},
 	}
-
-	t.Run("nil policy passthrough", func(t *testing.T) {
-		assertPassthrough(t, enrichReadOnlyToolDescriptions([]types.ToolDefinition{shellDef, viewDef}, nil))
-	})
-
-	t.Run("non read-only passthrough", func(t *testing.T) {
-		policy := runtimepolicy.NewToolExecutionPolicy(nil, false)
-		assertPassthrough(t, enrichReadOnlyToolDescriptions([]types.ToolDefinition{shellDef, viewDef}, policy))
-	})
-
-	t.Run("read-only injects READ-ONLY MODE on shell/bash", func(t *testing.T) {
-		tools := []types.ToolDefinition{
-			{Name: "shell", Description: "Run shell commands"},
-			{Name: "bash", Description: "Alias of shell"},
-			viewDef,
-		}
-		policy := runtimepolicy.NewToolExecutionPolicy(nil, true)
-		got := enrichReadOnlyToolDescriptions(tools, policy)
-		require.Len(t, got, 3)
-		require.Contains(t, got[0].Description, "READ-ONLY MODE")
-		require.Contains(t, got[1].Description, "READ-ONLY MODE")
-		require.Equal(t, viewDef.Description, got[2].Description)
-		require.Contains(t, got[0].Description, "return the change to the parent")
-		// 幂等：二次注入不叠加。
-		again := enrichReadOnlyToolDescriptions(got, policy)
-		require.Equal(t, got[0].Description, again[0].Description)
-	})
+	got, removed := filterPolicyBlockedToolDefinitions(tools, runtimepolicy.NewToolExecutionPolicy(nil, true))
+	require.Equal(t, tools[:2], got)
+	require.Equal(t, []string{"write"}, removed)
 }
 
 func TestRenderSubagentResultsReadOnlySource(t *testing.T) {

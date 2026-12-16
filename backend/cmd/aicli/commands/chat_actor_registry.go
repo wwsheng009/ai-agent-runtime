@@ -1536,6 +1536,17 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	}
 	toolbroker.AddSpawnAgentRoutePayload(payload, childSession)
 	runtimechat.CopyChildCompletionFields(payload, event.Payload)
+	if strings.TrimSpace(localChildPayloadString(payload, "summary")) == "" {
+		completionSession := childSession
+		if r.Host.SessionStore != nil {
+			if loaded, loadErr := r.Host.SessionStore.Load(ctx, childSessionID); loadErr == nil && loaded != nil {
+				completionSession = loaded
+			}
+		}
+		if summary := runtimechat.ChildCompletionSummary(completionSession, event.Payload); summary != "" {
+			payload["summary"] = summary
+		}
+	}
 	// 方案 §2.1 / D4：本地镜像载荷补齐规范化字段（success 权威、status
 	// 兼容别名），与 runtime-server 侧共用同一归一化实现。
 	payload["source"] = "agent_controller"

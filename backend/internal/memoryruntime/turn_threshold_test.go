@@ -214,6 +214,21 @@ func TestRunTurnThresholdExtractsFrozenRangesAndIsIdempotent(t *testing.T) {
 	require.Equal(t, 2, extractor.calls, "repeating the threshold hook must not re-extract completed receipts")
 }
 
+func TestRunTurnThresholdStopsOnBlockedExtractionRoute(t *testing.T) {
+	runtime, source, extractor := newThresholdCaptureRuntime(t, 2)
+	materializeThresholdReceipts(t, runtime, source)
+	extractor.err = newMemoryStageError("extraction", "", "", "", "", diagnosticHTTPError{status: 404})
+	result, err := runtime.RunTurnThreshold(context.Background(), 5)
+	require.NoError(t, err)
+	require.True(t, result.ExtractionBlocked)
+	require.Equal(t, 1, result.Failed)
+	require.Equal(t, 1, extractor.calls)
+	status, err := runtime.Store.Status(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, status.Jobs[string(memorystore.JobStatusFailed)])
+	require.Equal(t, 1, status.Jobs[string(memorystore.JobStatusPending)])
+}
+
 func TestRunTurnThresholdRejectsGenerationMismatch(t *testing.T) {
 	runtime, source, extractor := newThresholdCaptureRuntime(t, 2)
 	materializeThresholdReceipts(t, runtime, source)

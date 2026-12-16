@@ -970,7 +970,7 @@ func TestLocalChatRuntimeHostBuildSessionActorInheritsBaseReasoningEffortWhenRou
 	}
 }
 
-func TestApplyLocalChildReadOnlyPolicyOverridesBypassPermissions(t *testing.T) {
+func TestApplyLocalChildReadOnlyPolicyKeepsShellIndependent(t *testing.T) {
 	apiAgent := agent.NewAgentWithLLM(&agent.Config{Name: "read-only-child"}, nil, nil)
 	apiAgent.SetToolExecutionPolicy(runtimepolicy.NewToolExecutionPolicy(nil, false))
 
@@ -984,7 +984,6 @@ func TestApplyLocalChildReadOnlyPolicyOverridesBypassPermissions(t *testing.T) {
 			t.Fatalf("expected read-only policy to block %s", toolName)
 		}
 	}
-	// Shell tools stay visible under read-only; only non-readonly commands are blocked.
 	for _, toolName := range []string{"shell", "bash", "execute_shell_command"} {
 		if err := policy.AllowTool(toolName); err != nil {
 			t.Fatalf("expected read-only policy to keep shell surface visible for %s: %v", toolName, err)
@@ -993,8 +992,8 @@ func TestApplyLocalChildReadOnlyPolicyOverridesBypassPermissions(t *testing.T) {
 	if err := policy.AllowToolCall(runtimeskill.ToolInfo{Name: "shell"}, map[string]interface{}{"command": "git status"}); err != nil {
 		t.Fatalf("expected read-only shell git status to be allowed: %v", err)
 	}
-	if err := policy.AllowToolCall(runtimeskill.ToolInfo{Name: "shell"}, map[string]interface{}{"command": "rm -rf /"}); err == nil {
-		t.Fatal("expected read-only shell mutating command to be blocked")
+	if err := policy.AllowToolCall(runtimeskill.ToolInfo{Name: "shell"}, map[string]interface{}{"command": "go test ./..."}); err != nil {
+		t.Fatalf("shell must reach the permission engine: %v", err)
 	}
 	// background_task stays out of the read-only child capability surface.
 	if err := policy.AllowTool("background_task"); err == nil {
@@ -3585,10 +3584,19 @@ func TestLocalActorRegistry_MirrorsChildCompletionToParentEvents(t *testing.T) {
 		TraceID:   "trace-child-complete",
 		Payload: map[string]interface{}{
 			"success":            true,
+			"output_present":     true,
 			"steps":              3,
 			"seq":                int64(44),
 			"usage_total_tokens": 1200,
 		},
+	}
+	completionChild, err := manager.Get(context.Background(), "completion-child")
+	if err != nil {
+		t.Fatalf("load completion child: %v", err)
+	}
+	completionChild.AddMessage(*runtimetypes.NewAssistantMessage("LOCAL_DIRECT_FINAL"))
+	if err := manager.Update(context.Background(), completionChild); err != nil {
+		t.Fatalf("update completion child: %v", err)
 	}
 	host.EventBus.Publish(childEnd)
 	stopHook := waitLocalHookPayload(t, hookPayloads)
@@ -3615,6 +3623,9 @@ func TestLocalActorRegistry_MirrorsChildCompletionToParentEvents(t *testing.T) {
 	if report.Kind != agentmailbox.KindTerminal || report.Status != agentmailbox.StatusCompleted ||
 		report.TaskID != "completion-child" || report.ChildID != "completion-child" {
 		t.Fatalf("unexpected mailbox-v2 completion report: %#v", report)
+	}
+	if !strings.Contains(report.Summary, "LOCAL_DIRECT_FINAL") {
+		t.Fatalf("direct child completion report lost final answer: %#v", report)
 	}
 
 	events, err := host.EventStore.ListEvents(context.Background(), rootSession.ID, 0, 20)

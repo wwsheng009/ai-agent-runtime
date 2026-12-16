@@ -446,15 +446,15 @@ SELECT memory_id FROM memory_summary_items WHERE summary_id = ? ORDER BY memory_
 	for _, id := range itemIDs {
 		var (
 			status, freshness, contentHash, validUntil, deletedAt string
-			sourceKind, sensitivity                               string
+			sourceKind, sensitivity, revalidateAfter              string
 			revision                                              int64
 			pinned                                                int
 		)
 		err := db.QueryRowContext(ctx, `
 SELECT status, freshness_status, content_hash, revision, COALESCE(valid_until, ''),
-       COALESCE(deleted_at, ''), pinned, source_kind, sensitivity
+       COALESCE(deleted_at, ''), pinned, source_kind, sensitivity, COALESCE(revalidate_after, '')
 FROM memory_entries WHERE id = ?
-`, id).Scan(&status, &freshness, &contentHash, &revision, &validUntil, &deletedAt, &pinned, &sourceKind, &sensitivity)
+`, id).Scan(&status, &freshness, &contentHash, &revision, &validUntil, &deletedAt, &pinned, &sourceKind, &sensitivity, &revalidateAfter)
 		if errorsIsNoRows(err) {
 			_ = s.invalidateSummary(ctx, db, summary, "item_missing")
 			return false, nil
@@ -464,6 +464,11 @@ FROM memory_entries WHERE id = ?
 		}
 		if status != string(StatusActive) || freshness != string(FreshnessFresh) || deletedAt != "" {
 			_ = s.invalidateSummary(ctx, db, summary, "item_not_active_fresh")
+			return false, nil
+		}
+		// Keep a time-based read gate side-effect free. The sweep owns the
+		// persisted transition and its audit event, even for warn-mode reads.
+		if s.RevalidationDue(parseTime(revalidateAfter), now) {
 			return false, nil
 		}
 		// Pinned/manual records have their own stable budget and rendering. A

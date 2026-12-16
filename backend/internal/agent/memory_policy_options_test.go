@@ -10,9 +10,11 @@ import (
 func TestMemoryConfigFromOptionsCarriesReadPolicy(t *testing.T) {
 	cfg := memoryConfigFromOptions(map[string]interface{}{
 		"memory_stale_behavior":    "warn",
+		"memory_freshness_enabled": false,
 		"memory_redaction_enabled": false,
 	}, memorystore.Config{})
 	require.Equal(t, "warn", cfg.StaleBehavior)
+	require.True(t, cfg.FreshnessDisabled)
 	require.True(t, cfg.DisableSecretFilter)
 
 	for _, options := range []map[string]interface{}{
@@ -20,6 +22,7 @@ func TestMemoryConfigFromOptionsCarriesReadPolicy(t *testing.T) {
 		{"memory_redaction_enabled": true},
 	} {
 		cfg := memoryConfigFromOptions(options, memorystore.Config{})
+		require.False(t, cfg.FreshnessDisabled)
 		require.False(t, cfg.DisableSecretFilter, "absent/invalid input must keep the safe default")
 	}
 }

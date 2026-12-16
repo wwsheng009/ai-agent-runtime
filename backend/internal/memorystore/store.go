@@ -107,6 +107,9 @@ type Config struct {
 	// Retention controls record lifecycle cleanup. Disabled by default so
 	// existing stores are not expired implicitly on upgrade.
 	Retention RetentionPolicy
+	// FreshnessDisabled opts out of revalidate_after checks at injection.
+	// Stored stale/unverified states and valid_until still apply.
+	FreshnessDisabled bool
 	// StaleBehavior is "exclude" (default) or "warn". Warn admits low-risk
 	// stale kinds into recall while fact/reference stay excluded.
 	StaleBehavior string

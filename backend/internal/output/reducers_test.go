@@ -130,56 +130,6 @@ func TestGoTestTextReducer_TimeoutWithOutputKeepsRecentOutput(t *testing.T) {
 	}
 }
 
-func TestPlaywrightSnapshotReducer_Reduce(t *testing.T) {
-	reducer := &PlaywrightSnapshotReducer{}
-	text := strings.Join([]string{
-		"Playwright trace start",
-		"URL: https://example.test/dashboard",
-		"Console Error: TypeError: failed to fetch",
-		"Failed request: GET https://example.test/api/data 500",
-	}, "\n")
-
-	env, ok, err := reducer.Reduce(context.Background(), ReducedInput{
-		Raw: RawToolResult{
-			ToolName:   "playwright_debug",
-			ToolCallID: "call-2",
-		},
-		Text: text,
-	})
-	if err != nil {
-		t.Fatalf("reduce playwright output: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected reducer to match playwright output")
-	}
-	if !strings.Contains(env.Summary, "1 console errors, 1 failed requests") {
-		t.Fatalf("unexpected summary: %q", env.Summary)
-	}
-}
-
-func TestPlaywrightSnapshotReducer_DoesNotMatchGitStatusSnapshotPath(t *testing.T) {
-	reducer := &PlaywrightSnapshotReducer{}
-	text := strings.Join([]string{
-		"On branch main",
-		"Changes not staged for commit:",
-		"\tmodified:   backend/configs/config.runtime.snapshot.yaml",
-	}, "\n")
-
-	env, ok, err := reducer.Reduce(context.Background(), ReducedInput{
-		Raw: RawToolResult{
-			ToolName:   "execute_shell_command",
-			ToolCallID: "call-git-status",
-		},
-		Text: text,
-	})
-	if err != nil {
-		t.Fatalf("reduce git status output: %v", err)
-	}
-	if ok || env != nil {
-		t.Fatalf("expected reducer not to match git status, got ok=%v env=%#v", ok, env)
-	}
-}
-
 func TestGitLogReducer_Reduce(t *testing.T) {
 	reducer := &GitLogReducer{}
 	text := strings.Join([]string{

@@ -289,6 +289,10 @@ func TestEngineApprovalRememberStoresGrantButNotDangerous(t *testing.T) {
 // -First 5` 会被整条拒绝，造成只读场景误伤）。
 func TestAssessShellReadOnlyCommandAllowsStaticPipelineCmdlets(t *testing.T) {
 	allowed := []string{
+		"Get-ChildItem -Force | Format-Table",
+		"Get-ChildItem | Format-Table Mode,Name -AutoSize -Wrap",
+		"Get-ChildItem | format-table -property Name,Length -autosize",
+		"Get-ChildItem | Format-List -Property Name,Length",
 		"Get-ChildItem -LiteralPath . | Select-Object -First 5",
 		"Get-ChildItem . | Select-Object -First:10 -Skip 2",
 		"Get-ChildItem . | Select-Object -Property Name,Length",
@@ -330,6 +334,13 @@ func TestAssessShellReadOnlyCommandRejectsNonLiteralPipelineCmdlets(t *testing.T
 		{"Get-ChildItem . | Where-Object Length -gt (Get-Random)", ShellReadOnlyReasonNotAllowed},
 		{"Get-ChildItem . | Sort-Object -Property @{Expression={$_.Length}}", ShellReadOnlyReasonDynamicSyntax},
 		{"Get-ChildItem . | Select-Object -First $n", ShellReadOnlyReasonDynamicSyntax},
+		{"Get-ChildItem | Format-Table -Property {Name}", ShellReadOnlyReasonNotAllowed},
+		{"Get-ChildItem | Format-Table -Property $fields", ShellReadOnlyReasonDynamicSyntax},
+		{"Get-ChildItem | Format-List -Property", ShellReadOnlyReasonNotAllowed},
+		{"Get-ChildItem | Format-Table -AutoSize > table.txt", ShellReadOnlyReasonDynamicSyntax},
+		{"Get-ChildItem | Format-Table -AutoSize | Out-File table.txt", ShellReadOnlyReasonNotAllowed},
+		{"Get-ChildItem | Format-Table -Unknown", ShellReadOnlyReasonNotAllowed},
+		{"Get-ChildItem | ./Format-Table.exe -AutoSize", ShellReadOnlyReasonNotAllowed},
 		{"git -c core.pager=cat log", ShellReadOnlyReasonNotAllowed},
 		{"git -c core.hooksPath=/tmp/hooks status", ShellReadOnlyReasonNotAllowed},
 		{"git --config-env=core.pager=PAGER log", ShellReadOnlyReasonNotAllowed},
@@ -339,6 +350,17 @@ func TestAssessShellReadOnlyCommandRejectsNonLiteralPipelineCmdlets(t *testing.T
 		assert.Falsef(t, assessment.Allowed, "expected rejection for %q", tc.command)
 		assert.Equalf(t, tc.reason, assessment.Reason, "stable reason for %q", tc.command)
 	}
+}
+
+func TestReadOnlyShellPowerShellDirectoryListing(t *testing.T) {
+	policy := NewToolExecutionPolicy(nil, true)
+	tool := skill.ToolInfo{Name: "shell", MCPTrustLevel: "local", ExecutionMode: "local_mcp"}
+	command := "Get-Location; Get-ChildItem -Force | Select-Object Mode,Name | Format-Table -AutoSize"
+	require.NoError(t, policy.AllowToolCallWithContext(context.Background(), tool, map[string]interface{}{"command": command}))
+	assessment := AssessShellReadOnlyCommand(command + " | Out-File listing.txt")
+	require.False(t, assessment.Allowed)
+	require.Equal(t, 5, assessment.SegmentIndex)
+	require.Equal(t, "Out-File listing.txt", assessment.Segment)
 }
 
 // TestAssessShellReadOnlyCommandReportsFailingSegment 锁定 P1-5：拒绝时带出失败段
@@ -356,22 +378,31 @@ func TestAssessShellReadOnlyCommandReportsFailingSegment(t *testing.T) {
 	assert.Empty(t, dynamic.Segment)
 }
 
-// TestReadOnlyPolicyDenialReportsFailingSegment 锁定 P1-5：策略层拒绝信息包含
-// 失败段位置，便于模型直接定位而不是整条命令盲重试。
-func TestReadOnlyPolicyDenialReportsFailingSegment(t *testing.T) {
-	policy := NewToolExecutionPolicy(nil, true)
-	err := policy.AllowToolCallWithContext(context.Background(),
-		skill.ToolInfo{Name: "shell", MCPTrustLevel: "local", ExecutionMode: "local_mcp"},
-		map[string]interface{}{"command": "Get-ChildItem . | Select-Object -First 5 | Remove-Item ."})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "non-readonly shell command")
-	assert.Contains(t, err.Error(), "segment 3")
-	assert.Contains(t, err.Error(), "Remove-Item")
+func TestReadOnlyShellUsesPermissionMode(t *testing.T) {
+	command := `Get-ChildItem | Where-Object { $_.Length -gt 10 } | Format-Table -AutoSize`
+	require.False(t, IsShellReadOnlyCommand(command))
+	for _, mode := range []Mode{ModeDefault, ModeAcceptEdits, ModeBypassPermissions, ModePlan, ModeDontAsk} {
+		t.Run(string(mode), func(t *testing.T) {
+			request := EvalRequest{ToolName: "shell", ToolInfo: &skill.ToolInfo{Name: "shell", MCPTrustLevel: "local", ExecutionMode: "local_mcp"}, Args: map[string]interface{}{"command": command}}
+			engine := &Engine{Mode: mode, Policy: NewToolExecutionPolicy(nil, false)}
+			baseline, err := engine.Evaluate(context.Background(), request)
+			require.NoError(t, err)
+			engine.Policy = NewToolExecutionPolicy(nil, true)
+			decision, err := engine.Evaluate(context.Background(), request)
+			require.NoError(t, err)
+			require.Equal(t, baseline.Type, decision.Type)
+			require.Equal(t, baseline.Stage, decision.Stage)
+			if mode == ModeBypassPermissions {
+				require.Equal(t, DecisionAllow, decision.Type)
+				engine.Policy.SetShellDisabled(true)
+				decision, err = engine.Evaluate(context.Background(), request)
+				require.NoError(t, err)
+				require.Equal(t, DecisionDeny, decision.Type)
+			}
+		})
+	}
 }
 
-// TestReadOnlyPolicyAllowsNullDeviceRedirection 锁定只读执行边界对空设备重定向
-// 的豁免：`cmd 2>/dev/null`（Windows `2>NUL`）不再整条拒绝；重定向到真实目标
-// 仍然返回同一稳定原因码。
 func TestReadOnlyPolicyAllowsNullDeviceRedirection(t *testing.T) {
 	policy := NewToolExecutionPolicy(nil, true)
 	command := `grep -rn "race" backend/Makefile Makefile 2>/dev/null | head -20`
@@ -386,6 +417,6 @@ func TestReadOnlyPolicyAllowsNullDeviceRedirection(t *testing.T) {
 	err = policy.AllowToolCallWithContext(context.Background(),
 		skill.ToolInfo{Name: "shell", MCPTrustLevel: "local", ExecutionMode: "local_mcp"},
 		map[string]interface{}{"command": `echo x > real.txt`})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "redirection or dynamic command syntax")
+	require.NoError(t, err)
+	require.False(t, IsShellReadOnlyCommand(`echo x > real.txt`))
 }

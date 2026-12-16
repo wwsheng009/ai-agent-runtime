@@ -80,7 +80,7 @@ func TestEngineEvaluatePreservesHookNotifyAndEnrichMetadata(t *testing.T) {
 	assert.Equal(t, map[string]string{"ticket": "GW-123"}, decision.HookContext)
 }
 
-func TestEngineHookModifyContinuesThroughReadOnlyShellValidation(t *testing.T) {
+func TestEngineHookModifyContinuesThroughShellSafetyValidation(t *testing.T) {
 	engine := &Engine{
 		Mode: ModeDefault,
 		Hooks: staticHookDispatcher{decision: runtimehooks.Decision{
@@ -96,8 +96,8 @@ func TestEngineHookModifyContinuesThroughReadOnlyShellValidation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, DecisionDeny, decision.Type)
-	assert.Contains(t, decision.Reason, "non-readonly shell command")
-	assert.Equal(t, StagePolicy, decision.Stage)
+	assert.Contains(t, decision.Reason, "approval_required")
+	assert.NotEqual(t, StageReadonlyAuto, decision.Stage)
 }
 
 func TestEngineCallbackPatchRevalidatesSandboxConstraints(t *testing.T) {

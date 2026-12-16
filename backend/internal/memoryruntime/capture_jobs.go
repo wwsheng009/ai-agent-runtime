@@ -133,7 +133,9 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 		if runErr != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, receipt.ID+": "+safeMemoryErrorText(safeMemoryError(runErr)))
-			if ctx.Err() != nil {
+			// Keep the rest of this batch unclaimed until the next run.
+			result.ExtractionBlocked = extractionRouteBlocked(runErr)
+			if ctx.Err() != nil || result.ExtractionBlocked {
 				break
 			}
 			continue

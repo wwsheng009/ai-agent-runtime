@@ -2,6 +2,22 @@ package output
 
 import "strings"
 
+func appendUniqueLimited(items []string, item string, limit int) []string {
+	item = strings.TrimSpace(item)
+	if item == "" {
+		return items
+	}
+	for _, existing := range items {
+		if existing == item {
+			return items
+		}
+	}
+	if len(items) >= limit {
+		return items
+	}
+	return append(items, item)
+}
+
 func summarizeLine(text string, limit int) string {
 	text = strings.Join(strings.Fields(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))), " ")
 	if text == "" || limit <= 0 {

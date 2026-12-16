@@ -199,6 +199,11 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 		payload["source_event_timestamp"] = terminal.Timestamp.UTC().Format(time.RFC3339Nano)
 	}
 	chat.CopyChildCompletionFields(payload, terminal.Payload)
+	if strings.TrimSpace(payloadStringValue(payload, "summary")) == "" {
+		if summary := chat.ChildCompletionSummary(session, terminal.Payload); summary != "" {
+			payload["summary"] = summary
+		}
+	}
 	childType := ""
 	if value, ok := session.GetContext(toolbroker.AgentSessionContextAgentType); ok {
 		if text, ok := value.(string); ok {

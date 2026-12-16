@@ -74,3 +74,23 @@ func CopyChildCompletionFields(target, payload map[string]interface{}) {
 		target["source_event_seq"] = seq
 	}
 }
+
+// ChildCompletionSummary extracts the bounded final assistant output of a
+// direct child session for its parent-mailbox terminal report. Without this,
+// a successful direct spawn only says "completed" even though the child
+// produced an answer. It reuses the same bounded product selection as
+// interrupted-run salvage so the report stays within the mailbox budget.
+//
+// terminalPayload is the source session_end payload. Only successful runs
+// that actually reported output may borrow the last assistant message, so a
+// forked child that fails before answering cannot surface the parent's forked
+// history as its own result.
+func ChildCompletionSummary(session *Session, terminalPayload map[string]interface{}) string {
+	if success, ok := terminalPayload["success"].(bool); ok && !success {
+		return ""
+	}
+	if present, ok := terminalPayload["output_present"].(bool); ok && !present {
+		return ""
+	}
+	return clipPartialProduct(lastAssistantMessage(session))
+}

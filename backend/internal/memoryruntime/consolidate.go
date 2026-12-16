@@ -202,6 +202,7 @@ func (c *Consolidator) runPhase2(ctx context.Context, options ConsolidationRunOp
 	}
 	for _, record := range page.Items {
 		if record.Freshness != memorystore.FreshnessFresh || !record.DeletedAt.IsZero() ||
+			c.Store.RevalidationDue(record.RevalidateAfter, now) ||
 			record.Sensitivity == "private" || secretBlocksMemory(c.Config, record.Text) {
 			continue
 		}
@@ -498,6 +499,7 @@ func (c *Consolidator) activeFreshRecords(ctx context.Context) ([]memorystore.Re
 	records := make([]memorystore.Record, 0, len(page.Items))
 	for _, record := range page.Items {
 		if record.Freshness != memorystore.FreshnessFresh || !record.DeletedAt.IsZero() ||
+			c.Store.RevalidationDue(record.RevalidateAfter, now) ||
 			record.Sensitivity == "private" || secretBlocksMemory(c.Config, record.Text) {
 			continue
 		}

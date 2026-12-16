@@ -960,11 +960,22 @@ func classifyBrokerExecutionError(toolName string, err error) error {
 		code = runtimeerrors.ErrAgentPermission
 	case strings.Contains(lower, "not found"):
 		code = runtimeerrors.ErrToolPathNotFound
-	case strings.Contains(lower, "required"), strings.Contains(lower, "invalid "), strings.Contains(lower, "unknown broker tool"):
+	case strings.Contains(lower, "required"),
+		strings.Contains(lower, "invalid "),
+		strings.Contains(lower, "unsupported section"),
+		strings.Contains(lower, "sections must be"),
+		strings.Contains(lower, "argument ") && strings.Contains(lower, " must be "),
+		strings.Contains(lower, "unknown broker tool"):
 		code = runtimeerrors.ErrToolInvalidArgs
 	}
 	context := map[string]interface{}{
 		"tool": strings.TrimSpace(toolName),
+	}
+	var nextActionErr interface{ NextAction() string }
+	if stderrors.As(err, &nextActionErr) {
+		if nextAction := strings.TrimSpace(nextActionErr.NextAction()); nextAction != "" {
+			context["next_action"] = nextAction
+		}
 	}
 	if isWorkspaceBindingError(lower) {
 		context["retryable"] = !strings.Contains(lower, "retryable=false")
