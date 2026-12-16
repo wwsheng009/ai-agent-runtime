@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memoryconfig"
 )
 
 // isolateWebHome 把用户层 runtime.yaml 的解析固定到同一个临时 HOME：
@@ -40,6 +41,9 @@ func TestHandleChatWebAPIConfigMemoryReadsAndSavesRuntimeYAML(t *testing.T) {
 	require.NoError(t, os.WriteFile(runtimePath, []byte(`# keep this comment
 memory:
   mode: on
+  tools:
+    enabled: true
+    allowForget: true
   generation:
     enabled: true
     trigger: session_end
@@ -70,7 +74,10 @@ memory:
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
 	var getBody struct {
 		Memory struct {
-			Mode       string `json:"mode"`
+			Mode  string `json:"mode"`
+			Tools struct {
+				Enabled bool `json:"enabled"`
+			} `json:"tools"`
 			Generation struct {
 				Provider        string `json:"provider"`
 				Model           string `json:"model"`
@@ -85,6 +92,7 @@ memory:
 	}
 	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getBody))
 	require.Equal(t, "on", getBody.Memory.Mode)
+	require.True(t, getBody.Memory.Tools.Enabled)
 	require.Equal(t, "initial-provider", getBody.Memory.Generation.Provider)
 	require.Equal(t, "initial-model", getBody.Memory.Generation.Model)
 	require.Equal(t, "low", getBody.Memory.Generation.ReasoningEffort)
@@ -93,6 +101,9 @@ memory:
 
 	postBody := map[string]interface{}{
 		"mode": "shadow",
+		"tools": map[string]interface{}{
+			"enabled": false,
+		},
 		"generation": map[string]interface{}{
 			"provider": "alt", "model": "alt-2", "reasoning_effort": "high",
 		},
@@ -123,6 +134,12 @@ memory:
 	require.Contains(t, savedText, "model: alt-2")
 	require.Contains(t, savedText, "reasoningEffort: high")
 	require.Contains(t, savedText, "enabled: false")
+	require.Contains(t, savedText, "allowForget: true")
+	overlay, err := memoryconfig.ReadOverlayFile(runtimePath)
+	require.NoError(t, err)
+	require.NotNil(t, overlay.Tools)
+	require.NotNil(t, overlay.Tools.Enabled)
+	require.False(t, *overlay.Tools.Enabled)
 
 	// Explicit empty provider clears the workspace override while omitted
 	// fields stay untouched.
@@ -137,6 +154,7 @@ memory:
 	require.Empty(t, getBody.Memory.Generation.Provider)
 	require.Equal(t, "alt-2", getBody.Memory.Generation.Model)
 	require.Equal(t, "shadow", getBody.Memory.Mode)
+	require.False(t, getBody.Memory.Tools.Enabled, "omitted tools stays unchanged")
 
 	// Invalid control characters are rejected before writing.
 	badRec := httptest.NewRecorder()
@@ -162,6 +180,8 @@ func TestHandleChatWebAPIConfigMemoryInheritsUserRuntimeLayer(t *testing.T) {
 	require.NoError(t, os.WriteFile(userRuntimePath, []byte(`# user layer
 memory:
   mode: shadow
+  tools:
+    enabled: true
   generation:
     enabled: true
     trigger: session_end
@@ -180,7 +200,10 @@ memory:
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
 	var body struct {
 		Memory struct {
-			Mode       string `json:"mode"`
+			Mode  string `json:"mode"`
+			Tools struct {
+				Enabled bool `json:"enabled"`
+			} `json:"tools"`
 			Generation struct {
 				Provider string `json:"provider"`
 				Model    string `json:"model"`
@@ -190,6 +213,7 @@ memory:
 	}
 	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &body))
 	require.Equal(t, "shadow", body.Memory.Mode)
+	require.True(t, body.Memory.Tools.Enabled)
 	require.Equal(t, "user-provider", body.Memory.Generation.Provider)
 	require.Equal(t, "user-model", body.Memory.Generation.Model)
 	require.Equal(t, userRuntimePath, filepath.Clean(body.MemoryConfigPath))
@@ -207,6 +231,11 @@ memory:
 	require.Contains(t, string(saved), "mode: on")
 	require.Contains(t, string(saved), "provider: user-provider")
 	require.Contains(t, string(saved), "reasoningEffort: medium")
+	overlay, err := memoryconfig.ReadOverlayFile(userRuntimePath)
+	require.NoError(t, err)
+	require.NotNil(t, overlay.Tools)
+	require.NotNil(t, overlay.Tools.Enabled)
+	require.True(t, *overlay.Tools.Enabled, "omitted tools stays unchanged in user layer")
 }
 
 // TestHandleChatWebAPIConfigMemoryProjectLayerOverridesUserMode 验证项目层
@@ -222,6 +251,8 @@ func TestHandleChatWebAPIConfigMemoryProjectLayerOverridesUserMode(t *testing.T)
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".aicli", "runtime.yaml"), []byte(`
 memory:
   mode: shadow
+  tools:
+    enabled: true
   generation:
     provider: user-provider
     model: user-model
@@ -244,7 +275,10 @@ memory:
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
 	var body struct {
 		Memory struct {
-			Mode       string `json:"mode"`
+			Mode  string `json:"mode"`
+			Tools struct {
+				Enabled bool `json:"enabled"`
+			} `json:"tools"`
 			Generation struct {
 				Provider string `json:"provider"`
 				Model    string `json:"model"`
@@ -254,6 +288,7 @@ memory:
 	}
 	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &body))
 	require.Equal(t, "shadow", body.Memory.Mode)
+	require.True(t, body.Memory.Tools.Enabled, "project layer inherits user tools.enabled")
 	require.Equal(t, "project-provider", body.Memory.Generation.Provider)
 	require.Equal(t, "user-model", body.Memory.Generation.Model, "project layer only overrides keys it writes")
 	require.Equal(t, projectRuntimePath, filepath.Clean(body.MemoryConfigPath))
@@ -283,12 +318,16 @@ func TestChatWebPage_MemoryModeConfigControl(t *testing.T) {
 	body := rec.Body.String()
 	require.Contains(t, body, `id="config-memory-mode"`)
 	require.Contains(t, body, "memory.mode")
+	require.Contains(t, body, `id="config-memory-tools-enabled"`)
+	require.Contains(t, body, "memory.tools.enabled")
 
 	rec = httptest.NewRecorder()
 	HandleChatWebPage(rec, httptest.NewRequest(http.MethodGet, ChatWebPath+"js/config-admin.js", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	admin := rec.Body.String()
 	require.Contains(t, admin, "config-memory-mode")
+	require.Contains(t, admin, "config-memory-tools-enabled")
+	require.Contains(t, admin, "payload.tools")
 	require.Contains(t, admin, "payload.mode")
 	require.Contains(t, admin, "invalidateMemory()")
 }
@@ -306,6 +345,8 @@ func TestHandleChatWebAPIConfigSnapshotIncludesMemoryMode(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, ".aicli", "runtime.yaml"), []byte(`
 memory:
   mode: on
+  tools:
+    enabled: true
   generation:
     provider: snapshot-provider
 `), 0o644))
@@ -321,5 +362,6 @@ memory:
 	var snap chatWebConfigSnapshot
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &snap))
 	require.Equal(t, "on", snap.Memory.Mode)
+	require.True(t, snap.Memory.Tools.Enabled)
 	require.Equal(t, "snapshot-provider", snap.Memory.Generation.Provider)
 }

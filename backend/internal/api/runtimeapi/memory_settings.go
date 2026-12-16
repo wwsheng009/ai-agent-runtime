@@ -20,8 +20,9 @@ import (
 //	GET /api/runtime/config/memory
 //	PUT /api/runtime/config/memory
 //
-// 只读写 runtime.yaml 的 memory.mode 与 memory.generation / consolidation /
-// dreaming 的 provider/model/reasoningEffort；其它 memory 字段保持不变。
+// 只读写 runtime.yaml 的 memory.mode、memory.tools.enabled 与
+// memory.generation / consolidation / dreaming 的
+// provider/model/reasoningEffort；其它 memory 字段保持不变。
 
 type memorySettingsScope struct {
 	WorkspacePath string
@@ -202,7 +203,8 @@ func (h *Handler) GetMemorySettings(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, h.memorySettingsResponse(scope, settings, target, false, false))
 }
 
-// UpdateMemorySettings saves a partial update of the memory provider routes.
+// UpdateMemorySettings saves a partial update of memory mode, tools.enabled,
+// and the memory provider routes.
 func (h *Handler) UpdateMemorySettings(w http.ResponseWriter, r *http.Request) {
 	req := &memorySettingsUpdateRequest{}
 	if err := json.NewDecoder(r.Body).Decode(req); err != nil {

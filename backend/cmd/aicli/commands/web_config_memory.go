@@ -61,10 +61,10 @@ func chatWebMemoryRuntimeActive(session *ChatSession) bool {
 	return host != nil && host.MemoryRuntime != nil
 }
 
-// HandleChatWebAPIConfigMemory reads or saves the memory mode and automatic
-// memory provider routes (memory.generation/consolidation/dreaming) in
-// runtime.yaml. Layered .aicli files are merged on read; writes go to the
-// highest writable layer.
+// HandleChatWebAPIConfigMemory reads or saves the memory mode, tools switch,
+// and automatic memory provider routes
+// (memory.generation/consolidation/dreaming) in runtime.yaml. Layered .aicli
+// files are merged on read; writes go to the highest writable layer.
 //
 //	GET  /web/api/config/memory
 //	POST /web/api/config/memory

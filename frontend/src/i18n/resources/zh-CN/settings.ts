@@ -387,13 +387,18 @@ export const zhSettings = {
     memoryAppendFailed: "追加记忆失败",
     memoryProviderTitle: "Memory 配置",
     memoryProviderDescription:
-      "配置记忆模式与自动抽取、项目摘要、Dreaming 使用的 provider / model / reasoning。读取会合并用户层 ~/.aicli/runtime.yaml 与项目层 .aicli/runtime.yaml；保存写入当前最高可写层。",
+      "配置记忆模式、记忆工具开关与自动抽取、项目摘要、Dreaming 使用的 provider / model / reasoning。读取会合并用户层 ~/.aicli/runtime.yaml 与项目层 .aicli/runtime.yaml；保存写入当前最高可写层。",
     memoryProviderMode: "记忆模式（memory.mode）",
     memoryProviderModeOff: "off（关闭）",
     memoryProviderModeShadow: "shadow（抽取 / 观察，不注入）",
     memoryProviderModeOn: "on（抽取并注入）",
     memoryProviderModeHint:
-      "off 不打开记忆库；shadow 只抽取与观察；on 启用注入（记忆工具还需 memory.tools.enabled=true）。已启动的 runtime 需要重启或新建会话后生效。",
+      "off 不打开记忆库；shadow 只抽取与观察；on 启用注入。记忆工具还需开启下方开关，且仅在模式为 on 时生效。已启动的 runtime 需要重启或新建会话后生效。",
+    memoryProviderToolsEnabled: "启用记忆工具（memory.tools.enabled）",
+    memoryProviderToolsHint:
+      "仅在 Memory 模式为 on 时向 LLM 暴露记忆工具；工具调用仍受当前会话权限策略约束。",
+    memoryProviderToolsModeWarning:
+      "已开启，但当前 Memory 模式为 {{mode}}；需将模式设为 on 后才会向 LLM 暴露记忆工具。",
     memoryProviderGeneration: "自动抽取与窗口摘要（generation）",
     memoryProviderConsolidation: "项目摘要（consolidation）",
     memoryProviderDreaming: "Dreaming 反思（dreaming）",

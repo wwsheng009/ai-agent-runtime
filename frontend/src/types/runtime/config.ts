@@ -182,6 +182,11 @@ export type RuntimeShellSettingsSaveRequest = Partial<RuntimeShellSettings> & Ru
 /** memory.mode：关闭 / 只观察 / 抽取并注入。 */
 export type RuntimeMemoryMode = "off" | "shadow" | "on";
 
+/** memory.tools.enabled：是否向 LLM 暴露记忆工具（仍需 mode=on）。 */
+export type RuntimeMemoryToolsSettings = {
+  enabled: boolean;
+};
+
 /** memory.generation / consolidation / dreaming 的 provider/model/reasoning 路由。 */
 export type RuntimeMemoryProviderRoute = {
   provider: string;
@@ -191,6 +196,7 @@ export type RuntimeMemoryProviderRoute = {
 
 export type RuntimeMemoryProviderSettings = {
   mode: RuntimeMemoryMode;
+  tools: RuntimeMemoryToolsSettings;
   generation: RuntimeMemoryProviderRoute;
   consolidation: RuntimeMemoryProviderRoute;
   dreaming: RuntimeMemoryProviderRoute;
@@ -204,6 +210,7 @@ export type RuntimeMemoryProviderRoutePatch = {
 
 export type RuntimeMemoryProviderPatch = {
   mode?: RuntimeMemoryMode;
+  tools?: Partial<RuntimeMemoryToolsSettings>;
   generation?: RuntimeMemoryProviderRoutePatch;
   consolidation?: RuntimeMemoryProviderRoutePatch;
   dreaming?: RuntimeMemoryProviderRoutePatch;

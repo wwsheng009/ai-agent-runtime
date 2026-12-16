@@ -29,6 +29,7 @@ const initialResponse = {
   scope: "workspace",
   settings: {
     mode: "shadow",
+    tools: { enabled: false },
     generation: { provider: "alpha", model: "m-b", reasoning_effort: "high" },
     consolidation: { provider: "", model: "", reasoning_effort: "" },
     dreaming: { provider: "legacy", model: "dream-model", reasoning_effort: "xhigh" },
@@ -86,6 +87,7 @@ describe("MemoryProviderPanel", () => {
           ...initialResponse,
           settings: {
             mode: "on",
+            tools: { enabled: true },
             generation: { provider: "beta", model: "m-c", reasoning_effort: "medium" },
             consolidation: { provider: "", model: "", reasoning_effort: "" },
             dreaming: { provider: "legacy", model: "dream-model", reasoning_effort: "xhigh" },
@@ -113,6 +115,10 @@ describe("MemoryProviderPanel", () => {
       'select[aria-label="harness.memoryProviderMode"]',
     ) as HTMLSelectElement;
     expect(modeSelect.value).toBe("shadow");
+    const toolsCheckbox = container.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(toolsCheckbox.checked).toBe(false);
     const generationProvider = generation.querySelectorAll("select")[0] as HTMLSelectElement;
     expect(generationProvider.value).toBe("alpha");
 
@@ -152,6 +158,7 @@ describe("MemoryProviderPanel", () => {
       generationReasoning.dispatchEvent(new Event("change", { bubbles: true }));
       modeSelect.value = "on";
       modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      toolsCheckbox.click();
     });
 
     const saveButton = Array.from(container.querySelectorAll("button")).find(
@@ -167,9 +174,11 @@ describe("MemoryProviderPanel", () => {
       workspace_path: "/tmp/w",
       scope: "workspace",
       mode: "on",
+      tools: { enabled: true },
       generation: { provider: "beta", model: "m-c", reasoning_effort: "medium" },
       consolidation: { provider: "", model: "", reasoning_effort: "" },
     });
+    expect(toolsCheckbox.checked).toBe(true);
     expect(container.textContent).toContain("harness.memoryProviderSaved");
     expect(container.textContent).toContain("saved; restart runtime");
   });
@@ -204,5 +213,42 @@ describe("MemoryProviderPanel", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "load failed",
     );
+  });
+
+  it("defaults missing tools to disabled and warns when enabled outside on mode", async () => {
+    const settingsWithoutTools = {
+      mode: initialResponse.settings.mode,
+      generation: initialResponse.settings.generation,
+      consolidation: initialResponse.settings.consolidation,
+      dreaming: initialResponse.settings.dreaming,
+    };
+    globalThis.fetch = vi.fn(async () =>
+      jsonResponse({
+        ...initialResponse,
+        settings: settingsWithoutTools,
+      }),
+    ) as typeof fetch;
+    await act(async () => {
+      root?.render(<MemoryProviderPanel t={translator()} workspacePath="/tmp/w" />);
+      await Promise.resolve();
+    });
+
+    const toolsCheckbox = container.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(toolsCheckbox.checked).toBe(false);
+    await act(async () => {
+      toolsCheckbox.click();
+    });
+    expect(container.textContent).toContain("harness.memoryProviderToolsModeWarning");
+
+    const modeSelect = container.querySelector(
+      'select[aria-label="harness.memoryProviderMode"]',
+    ) as HTMLSelectElement;
+    await act(async () => {
+      modeSelect.value = "on";
+      modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("harness.memoryProviderToolsHint");
   });
 });

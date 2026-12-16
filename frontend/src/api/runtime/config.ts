@@ -180,7 +180,7 @@ export async function probeRuntimeShellSettings(
   });
 }
 
-/** 读取 memory 模式与 provider 路由（runtime.yaml 的 mode/generation/consolidation/dreaming）。 */
+/** 读取 memory 模式、工具开关与 provider 路由（runtime.yaml 的 mode/tools/generation/consolidation/dreaming）。 */
 export async function getRuntimeMemorySettings(workspacePath?: string) {
   const target = workspacePath?.trim();
   const url = target
@@ -190,8 +190,8 @@ export async function getRuntimeMemorySettings(workspacePath?: string) {
 }
 
 /**
- * 保存 memory 模式与 provider 路由。未提供的字段保持当前值；显式空串表示恢复自动
- * 路由或继承上游阶段。
+ * 保存 memory 模式、工具开关与 provider 路由。未提供的字段保持当前值；显式空串
+ * 表示恢复自动路由或继承上游阶段。
  */
 export async function saveRuntimeMemorySettings(
   request: RuntimeMemorySettingsSaveRequest,

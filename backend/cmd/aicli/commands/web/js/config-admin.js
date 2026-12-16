@@ -107,12 +107,33 @@ function setMemorySelectValue(select, value) {
   select.value = value;
 }
 
+function updateMemoryToolsHint() {
+  var hintEl = configEl("config-memory-tools-hint");
+  if (!hintEl) { return; }
+  var modeEl = configEl("config-memory-mode");
+  var toolsEl = configEl("config-memory-tools-enabled");
+  var mode = modeEl ? String(modeEl.value || "off") : "off";
+  var enabled = !!(toolsEl && toolsEl.checked);
+  if (!enabled) {
+    hintEl.textContent = "关闭：不向 LLM 暴露 memory_* 工具；仅 Memory 模式为 on 且此项开启时生效。";
+  } else if (mode !== "on") {
+    hintEl.textContent = "已开启，但当前 Memory 模式为 " + mode + "，仅模式设为 on 时生效。";
+  } else {
+    hintEl.textContent = "已开启：LLM 可按当前会话权限调用记忆工具。";
+  }
+}
+
 function renderMemoryConfig(providers) {
   var memory = (configData && configData.memory) || {};
   var modeEl = configEl("config-memory-mode");
   if (modeEl) {
     modeEl.value = memory.mode || "off";
   }
+  var toolsEl = configEl("config-memory-tools-enabled");
+  if (toolsEl) {
+    toolsEl.checked = !!(memory.tools && memory.tools.enabled);
+  }
+  updateMemoryToolsHint();
   var pathEl = configEl("config-memory-path");
   if (pathEl) {
     var path = (configData && configData.memory_config_path) || "";
@@ -451,6 +472,8 @@ function saveMemoryConfig() {
   var payload = {};
   var modeEl = configEl("config-memory-mode");
   payload.mode = modeEl ? modeEl.value : "off";
+  var toolsEl = configEl("config-memory-tools-enabled");
+  payload.tools = { enabled: !!(toolsEl && toolsEl.checked) };
   cfgMemoryStages.forEach(function (stage) {
     var providerEl = configEl("config-memory-" + stage + "-provider");
     var modelEl = configEl("config-memory-" + stage + "-model");
@@ -492,6 +515,10 @@ export function initConfigAdmin() {
     if (chatSave) { chatSave.addEventListener("click", saveChatDefaults); }
     var memorySave = configEl("config-memory-save-btn");
     if (memorySave) { memorySave.addEventListener("click", saveMemoryConfig); }
+    var memoryMode = configEl("config-memory-mode");
+    if (memoryMode) { memoryMode.addEventListener("change", updateMemoryToolsHint); }
+    var memoryTools = configEl("config-memory-tools-enabled");
+    if (memoryTools) { memoryTools.addEventListener("change", updateMemoryToolsHint); }
     cfgMemoryStages.forEach(function (stage) {
       var provEl = configEl("config-memory-" + stage + "-provider");
       if (!provEl) { return; }

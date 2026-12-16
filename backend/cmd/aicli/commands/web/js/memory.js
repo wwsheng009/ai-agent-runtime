@@ -247,9 +247,15 @@ function renderMemoryConfig(config, path) {
   var html = "";
   var mode = String(config.mode || "off").trim();
   var modeLabel = mode === "on" ? "抽取并注入" : (mode === "shadow" ? "抽取/观察，不注入" : "关闭");
+  var toolsEnabled = !!(config.tools && config.tools.enabled);
+  var toolsLabel = !toolsEnabled
+    ? "关闭"
+    : (mode === "on" ? "启用" : "已开启（mode≠on，不生效）");
   html += '<div class="memory-config-route">';
   html += '<div class="memory-config-route-title">Memory 模式</div>';
   html += '<div class="memory-config-row"><span>mode</span><code>' + esc(mode || "off") + "</code></div>";
+  html += '<div class="memory-config-row"><span>tools.enabled</span><code>' + esc(toolsEnabled ? "true" : "false") + "</code></div>";
+  html += '<div class="memory-config-row"><span>记忆工具</span><code>' + esc(toolsLabel) + "</code></div>";
   html += '<div class="memory-config-row"><span>说明</span><code>' + esc(modeLabel) + "</code></div>";
   html += "</div>";
   MEMORY_ROUTES.forEach(function (stage) {

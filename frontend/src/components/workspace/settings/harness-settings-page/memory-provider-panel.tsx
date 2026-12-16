@@ -12,6 +12,7 @@ import {
   type RuntimeMemorySettingsResponse,
 } from "@/lib/runtime-api";
 import { Button } from "@/components/ui/button";
+import { CheckboxInput } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 
 import { editorControlClassName } from "../editor-control-class";
@@ -29,6 +30,7 @@ function emptyRoute(): RuntimeMemoryProviderRoute {
 function emptySettings(): RuntimeMemoryProviderSettings {
   return {
     mode: "off",
+    tools: { enabled: false },
     generation: emptyRoute(),
     consolidation: emptyRoute(),
     dreaming: emptyRoute(),
@@ -50,6 +52,7 @@ function normalizeSettings(
 ): RuntimeMemoryProviderSettings {
   return {
     mode: normalizeMode(settings?.mode),
+    tools: { enabled: Boolean(settings?.tools?.enabled) },
     generation: normalizeRoute(settings?.generation),
     consolidation: normalizeRoute(settings?.consolidation),
     dreaming: normalizeRoute(settings?.dreaming),
@@ -214,6 +217,7 @@ export function MemoryProviderPanel({
       const response = await saveRuntimeMemorySettings(
         {
           mode: settings.mode,
+          tools: { ...settings.tools },
           generation: { ...settings.generation },
           consolidation: { ...settings.consolidation },
           dreaming: { ...settings.dreaming },
@@ -274,6 +278,42 @@ export function MemoryProviderPanel({
         <p className="max-w-xl text-xs text-muted-foreground">
           {t("harness.memoryProviderModeHint")}
         </p>
+      </div>
+      <div className="mt-3 rounded-card border border-border bg-surface-softer px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <label
+            htmlFor={`${baseId}-memory-tools-enabled`}
+            className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground"
+          >
+            <CheckboxInput
+              id={`${baseId}-memory-tools-enabled`}
+              aria-describedby={`${baseId}-memory-tools-hint`}
+              disabled={disabled}
+              checked={settings.tools.enabled}
+              onChange={(event) =>
+                setSettings((current) => ({
+                  ...current,
+                  tools: { enabled: event.target.checked },
+                }))
+              }
+            />
+            {t("harness.memoryProviderToolsEnabled")}
+          </label>
+          <p
+            id={`${baseId}-memory-tools-hint`}
+            className={
+              settings.tools.enabled && settings.mode !== "on"
+                ? "max-w-xl text-xs text-accent-orange"
+                : "max-w-xl text-xs text-muted-foreground"
+            }
+          >
+            {settings.tools.enabled && settings.mode !== "on"
+              ? t("harness.memoryProviderToolsModeWarning", {
+                  mode: settings.mode,
+                })
+              : t("harness.memoryProviderToolsHint")}
+          </p>
+        </div>
       </div>
       <div className="mt-3 grid gap-3 lg:grid-cols-3" aria-busy={disabled}>
         {STAGES.map((stage) => {

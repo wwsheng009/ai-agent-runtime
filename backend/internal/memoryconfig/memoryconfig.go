@@ -1,7 +1,7 @@
-// Package memoryconfig owns the memory mode and provider/model route settings
-// for the automatic memory stages (generation, consolidation and dreaming). It
-// reads and writes only those leaf fields in runtime.yaml so comments, ordering
-// and unrelated settings stay untouched.
+// Package memoryconfig owns the memory mode, tools toggle, and provider/model
+// route settings for the automatic memory stages (generation, consolidation
+// and dreaming). It reads and writes only those leaf fields in runtime.yaml so
+// comments, ordering and unrelated settings stay untouched.
 package memoryconfig
 
 import (
@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -38,12 +39,20 @@ type Route struct {
 	ReasoningEffort string `json:"reasoning_effort"`
 }
 
-// Settings holds the memory mode plus all provider-backed memory stages.
+// ToolsSettings holds the agent memory-tool switch exposed by the settings UI.
+// Other memory.tools.* permission flags stay owned by the runtime config file
+// and are preserved untouched by patches.
+type ToolsSettings struct {
+	Enabled bool `json:"enabled"`
+}
+
+// Settings holds the memory mode, tools switch, and all provider-backed stages.
 type Settings struct {
-	Mode          string `json:"mode"`
-	Generation    Route  `json:"generation"`
-	Consolidation Route  `json:"consolidation"`
-	Dreaming      Route  `json:"dreaming"`
+	Mode          string        `json:"mode"`
+	Tools         ToolsSettings `json:"tools"`
+	Generation    Route         `json:"generation"`
+	Consolidation Route         `json:"consolidation"`
+	Dreaming      Route         `json:"dreaming"`
 }
 
 // RoutePatch uses nil for "leave unchanged" and an explicit empty string for
@@ -54,9 +63,15 @@ type RoutePatch struct {
 	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 }
 
+// ToolsPatch is a partial update of ToolsSettings.
+type ToolsPatch struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
 // Patch is a partial update of Settings.
 type Patch struct {
 	Mode          *string     `json:"mode,omitempty"`
+	Tools         *ToolsPatch `json:"tools,omitempty"`
 	Generation    *RoutePatch `json:"generation,omitempty"`
 	Consolidation *RoutePatch `json:"consolidation,omitempty"`
 	Dreaming      *RoutePatch `json:"dreaming,omitempty"`
@@ -82,7 +97,8 @@ func SettingsFromRuntime(cfg *runtimecfg.RuntimeConfig) Settings {
 // SettingsFromMemoryConfig reads the route settings from memory config.
 func SettingsFromMemoryConfig(cfg runtimecfg.MemoryConfig) Settings {
 	return Settings{
-		Mode: normalizeModeValue(cfg.Mode),
+		Mode:  normalizeModeValue(cfg.Mode),
+		Tools: ToolsSettings{Enabled: cfg.Tools.Enabled},
 		Generation: Route{
 			Provider:        strings.TrimSpace(cfg.Generation.Provider),
 			Model:           strings.TrimSpace(cfg.Generation.Model),
@@ -109,6 +125,7 @@ func ApplySettings(cfg *runtimecfg.MemoryConfig, settings Settings) {
 	if mode := strings.TrimSpace(settings.Mode); mode != "" {
 		cfg.Mode = mode
 	}
+	cfg.Tools.Enabled = settings.Tools.Enabled
 	cfg.Generation.Provider = settings.Generation.Provider
 	cfg.Generation.Model = settings.Generation.Model
 	cfg.Generation.ReasoningEffort = settings.Generation.ReasoningEffort
@@ -127,6 +144,9 @@ func ApplyOverlay(base Settings, overlay Patch) Settings {
 	out := base
 	if overlay.Mode != nil {
 		out.Mode = normalizeModeValue(*overlay.Mode)
+	}
+	if overlay.Tools != nil && overlay.Tools.Enabled != nil {
+		out.Tools.Enabled = *overlay.Tools.Enabled
 	}
 	applyRoutePatch(&out.Generation, overlay.Generation)
 	applyRoutePatch(&out.Consolidation, overlay.Consolidation)
@@ -153,6 +173,10 @@ func NormalizePatch(patch Patch) (Patch, error) {
 			return Patch{}, fmt.Errorf("memory.mode: %w", err)
 		}
 		out.Mode = &mode
+	}
+	if patch.Tools != nil && patch.Tools.Enabled != nil {
+		enabled := *patch.Tools.Enabled
+		out.Tools = &ToolsPatch{Enabled: &enabled}
 	}
 	if patch.Generation != nil {
 		route, err := normalizeRoutePatch(*patch.Generation)
@@ -266,8 +290,10 @@ func FullPatch(settings Settings) Patch {
 		}
 	}
 	mode := normalizeModeValue(settings.Mode)
+	toolsEnabled := settings.Tools.Enabled
 	return Patch{
 		Mode:          &mode,
+		Tools:         &ToolsPatch{Enabled: &toolsEnabled},
 		Generation:    routePatch(settings.Generation),
 		Consolidation: routePatch(settings.Consolidation),
 		Dreaming:      routePatch(settings.Dreaming),
@@ -327,9 +353,10 @@ func providerModels(provider agentconfig.Provider) []string {
 	return models
 }
 
-// SettingsWithWorkspaceOverlay overlays mode and provider route keys from
-// <workspace>/.aicli/runtime.yaml on top of base memory config. Other memory
-// fields are deliberately left to the host runtime configuration.
+// SettingsWithWorkspaceOverlay overlays mode, tools.enabled, and provider
+// route keys from <workspace>/.aicli/runtime.yaml on top of base memory
+// config. Other memory fields are deliberately left to the host runtime
+// configuration.
 func SettingsWithWorkspaceOverlay(base runtimecfg.MemoryConfig, workspace string) (runtimecfg.MemoryConfig, error) {
 	workspace = strings.TrimSpace(workspace)
 	if workspace == "" {
@@ -344,8 +371,8 @@ func SettingsWithWorkspaceOverlay(base runtimecfg.MemoryConfig, workspace string
 	return base, nil
 }
 
-// WithWorkspaceOverlay returns a copy of base with workspace memory mode/route
-// overrides applied.
+// WithWorkspaceOverlay returns a copy of base with workspace memory
+// mode/tools/route overrides applied.
 func WithWorkspaceOverlay(base *runtimecfg.RuntimeConfig, workspace string) (*runtimecfg.RuntimeConfig, error) {
 	if base == nil {
 		return nil, nil
@@ -359,8 +386,8 @@ func WithWorkspaceOverlay(base *runtimecfg.RuntimeConfig, workspace string) (*ru
 	return &out, nil
 }
 
-// ReadOverlayFile returns the mode and provider route keys explicitly present
-// in one runtime.yaml layer. Missing keys remain nil.
+// ReadOverlayFile returns the mode, tools.enabled, and provider route keys
+// explicitly present in one runtime.yaml layer. Missing keys remain nil.
 func ReadOverlayFile(path string) (Patch, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -395,7 +422,11 @@ func ReadOverlayFile(path string) (Patch, error) {
 	if memory == nil {
 		return Patch{}, nil
 	}
-	return normalizeOverlayMode(readOverlayNode(memory))
+	patch, err := readOverlayNode(memory)
+	if err != nil {
+		return Patch{}, err
+	}
+	return normalizeOverlayMode(patch)
 }
 
 func normalizeOverlayMode(patch Patch) (Patch, error) {
@@ -422,6 +453,13 @@ func readOverlayJSON(raw []byte) (Patch, error) {
 	patch := Patch{}
 	if value, ok := mapString(memory, "mode"); ok {
 		patch.Mode = &value
+	}
+	if tools, ok := mapChild(memory, "tools"); ok {
+		if enabled, present, err := mapBool(tools, "enabled"); err != nil {
+			return Patch{}, fmt.Errorf("memory.tools.enabled: %w", err)
+		} else if present {
+			patch.Tools = &ToolsPatch{Enabled: &enabled}
+		}
 	}
 	patch.Generation = readJSONRoute(memory, "generation")
 	patch.Consolidation = readJSONRoute(memory, "consolidation")
@@ -475,11 +513,34 @@ func mapString(parent map[string]interface{}, key string) (string, bool) {
 	return "", false
 }
 
-func readOverlayNode(memory *yaml.Node) Patch {
+func mapBool(parent map[string]interface{}, key string) (bool, bool, error) {
+	for name, value := range parent {
+		if !strings.EqualFold(name, key) {
+			continue
+		}
+		typed, ok := value.(bool)
+		if !ok {
+			return false, true, fmt.Errorf("value must be a boolean")
+		}
+		return typed, true, nil
+	}
+	return false, false, nil
+}
+
+func readOverlayNode(memory *yaml.Node) (Patch, error) {
 	patch := Patch{}
 	if node := yamlMappingValue(memory, "mode"); node != nil {
 		value := routeScalarValue(node)
 		patch.Mode = &value
+	}
+	if tools := yamlChildMapping(memory, "tools"); tools != nil {
+		if node := yamlMappingValue(tools, "enabled"); node != nil {
+			enabled, err := yamlBoolValue(node)
+			if err != nil {
+				return Patch{}, fmt.Errorf("memory.tools.enabled: %w", err)
+			}
+			patch.Tools = &ToolsPatch{Enabled: &enabled}
+		}
 	}
 	if route := yamlChildMapping(memory, "generation"); route != nil {
 		patch.Generation = readRouteNode(route)
@@ -490,7 +551,7 @@ func readOverlayNode(memory *yaml.Node) Patch {
 	if route := yamlChildMapping(memory, "dreaming"); route != nil {
 		patch.Dreaming = readRouteNode(route)
 	}
-	return patch
+	return patch, nil
 }
 
 func readRouteNode(route *yaml.Node) *RoutePatch {
@@ -515,6 +576,17 @@ func routeScalarValue(node *yaml.Node) string {
 		return ""
 	}
 	return strings.TrimSpace(node.Value)
+}
+
+func yamlBoolValue(node *yaml.Node) (bool, error) {
+	if node == nil || node.Kind != yaml.ScalarNode || node.Tag == "!!null" {
+		return false, fmt.Errorf("value must be a boolean")
+	}
+	var value bool
+	if err := node.Decode(&value); err != nil {
+		return false, err
+	}
+	return value, nil
 }
 
 // WritePatchFile applies only the fields present in patch to one runtime
@@ -546,6 +618,7 @@ func patchEmpty(patch Patch) bool {
 		return p == nil || (p.Provider == nil && p.Model == nil && p.ReasoningEffort == nil)
 	}
 	return patch.Mode == nil &&
+		(patch.Tools == nil || patch.Tools.Enabled == nil) &&
 		routeEmpty(patch.Generation) && routeEmpty(patch.Consolidation) && routeEmpty(patch.Dreaming)
 }
 
@@ -574,6 +647,15 @@ func writePatchYAML(path string, patch Patch) (bool, error) {
 	changed := false
 	if patch.Mode != nil {
 		if upsertYAMLString(memory, "mode", *patch.Mode) {
+			changed = true
+		}
+	}
+	if patch.Tools != nil && patch.Tools.Enabled != nil {
+		tools, err := ensureYAMLMappingChild(memory, "tools")
+		if err != nil {
+			return false, err
+		}
+		if upsertYAMLBool(tools, "enabled", *patch.Tools.Enabled) {
 			changed = true
 		}
 	}
@@ -653,6 +735,19 @@ func writePatchJSON(path string, patch Patch) (bool, error) {
 		if existing, ok := memory["mode"].(string); !ok || existing != *patch.Mode {
 			memory["mode"] = *patch.Mode
 			changed = true
+		}
+	}
+	if patch.Tools != nil && patch.Tools.Enabled != nil {
+		tools, ok := memory["tools"].(map[string]interface{})
+		if !ok {
+			tools = map[string]interface{}{}
+		}
+		if existing, ok := tools["enabled"].(bool); !ok || existing != *patch.Tools.Enabled {
+			tools["enabled"] = *patch.Tools.Enabled
+			changed = true
+		}
+		if len(tools) > 0 {
+			memory["tools"] = tools
 		}
 	}
 	for _, stage := range []struct {
@@ -821,6 +916,33 @@ func upsertYAMLString(mapping *yaml.Node, key, value string) bool {
 	mapping.Content = append(mapping.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value},
+	)
+	return true
+}
+
+func upsertYAMLBool(mapping *yaml.Node, key string, value bool) bool {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if !strings.EqualFold(mapping.Content[i].Value, key) {
+			continue
+		}
+		existing := mapping.Content[i+1]
+		if existing != nil && existing.Kind == yaml.ScalarNode && existing.Tag == "!!bool" {
+			if current, err := yamlBoolValue(existing); err == nil && current == value {
+				return false
+			}
+		}
+		node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(value)}
+		if existing != nil {
+			node.HeadComment = existing.HeadComment
+			node.LineComment = existing.LineComment
+			node.FootComment = existing.FootComment
+		}
+		mapping.Content[i+1] = node
+		return true
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(value)},
 	)
 	return true
 }

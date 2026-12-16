@@ -922,11 +922,11 @@
       <div class="config-section" id="config-memory-section">
         <div class="config-section-title">
           Memory 配置（runtime.yaml）
-          <span class="config-path" id="config-memory-path" title="记忆模式 / provider 路由写入的配置文件"></span>
+          <span class="config-path" id="config-memory-path" title="记忆模式 / 工具开关 / provider 路由写入的配置文件"></span>
         </div>
         <div class="config-memory-hint">
           读取会合并用户层 <code>~/.aicli/runtime.yaml</code> 与项目层 <code>.aicli/runtime.yaml</code>（项目覆盖用户），
-          保存写入当前最高可写层。模式控制记忆抽取/注入；Provider / Model 留空表示自动路由，
+          保存写入当前最高可写层。模式控制记忆抽取/注入，工具开关控制是否向 LLM 暴露记忆工具；Provider / Model 留空表示自动路由，
           Consolidation 留空继承自动抽取，Dreaming 留空继承整理/抽取。新启动的 memory runtime / 会话生效。
         </div>
         <div class="config-memory-mode-row">
@@ -938,7 +938,12 @@
               <option value="on">on（抽取并注入）</option>
             </select>
           </label>
-          <span class="config-memory-mode-hint">off 不打开记忆库；shadow 只抽取与观察；on 启用注入（记忆工具还需 memory.tools.enabled=true）。</span>
+          <label class="config-memory-tools-toggle" for="config-memory-tools-enabled" title="memory.tools.enabled">
+            <input id="config-memory-tools-enabled" type="checkbox" aria-describedby="config-memory-tools-hint">
+            <span>启用记忆工具（memory.tools.enabled）</span>
+          </label>
+          <span class="config-memory-mode-hint">off 不打开记忆库；shadow 只抽取与观察；on 启用注入。</span>
+          <span id="config-memory-tools-hint" class="config-memory-mode-hint">关闭：不向 LLM 暴露 memory_* 工具；仅 Memory 模式为 on 且此项开启时生效。</span>
         </div>
         <div class="config-memory-grid">
           <div class="config-memory-route" data-memory-stage="generation">

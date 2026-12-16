@@ -395,13 +395,18 @@ export const enSettings = {
     memoryAppendFailed: "Failed to append memory note",
     memoryProviderTitle: "Memory configuration",
     memoryProviderDescription:
-      "Configure the memory mode and the provider / model / reasoning used by extraction, project summary and Dreaming. Reads merge the user layer ~/.aicli/runtime.yaml with the project layer .aicli/runtime.yaml; saves go to the highest writable layer.",
+      "Configure the memory mode, memory tools switch, and the provider / model / reasoning used by extraction, project summary and Dreaming. Reads merge the user layer ~/.aicli/runtime.yaml with the project layer .aicli/runtime.yaml; saves go to the highest writable layer.",
     memoryProviderMode: "Memory mode (memory.mode)",
     memoryProviderModeOff: "off (disabled)",
     memoryProviderModeShadow: "shadow (extract / observe, no injection)",
     memoryProviderModeOn: "on (extract and inject)",
     memoryProviderModeHint:
-      "off does not open the memory store; shadow only extracts and observes; on enables injection (memory tools also require memory.tools.enabled=true). A running runtime picks this up after restart or a new session.",
+      "off does not open the memory store; shadow only extracts and observes; on enables injection. Memory tools also require the switch below and only take effect in on mode. A running runtime picks this up after restart or a new session.",
+    memoryProviderToolsEnabled: "Enable memory tools (memory.tools.enabled)",
+    memoryProviderToolsHint:
+      "Exposes memory tools to the LLM only when Memory mode is on; tool calls still follow the current session permission policy.",
+    memoryProviderToolsModeWarning:
+      "Enabled, but Memory mode is currently {{mode}}; set the mode to on before memory tools are exposed to the LLM.",
     memoryProviderGeneration: "Extraction & window summary (generation)",
     memoryProviderConsolidation: "Project summary (consolidation)",
     memoryProviderDreaming: "Dreaming reflection (dreaming)",
