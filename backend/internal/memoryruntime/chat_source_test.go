@@ -2,12 +2,20 @@ package memoryruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -110,6 +118,63 @@ func TestChatSessionSourceReadsTranscriptWindow(t *testing.T) {
 	if transcript.Hash == "" {
 		t.Fatal("window transcript hash is empty")
 	}
+}
+
+func TestChatSessionSourceReadsCanonicalWindowWithLegacyDuplicateRows(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	sessionDir := filepath.Join(root, "sessions")
+	sessionCfg := chat.DefaultPersistentSessionStorageConfig(sessionDir)
+	sessionCfg.Path = filepath.Join(sessionDir, "sessions.sqlite")
+	sessionCfg.ImportLegacyJSON = false
+	storage, err := chat.NewSQLiteSessionStorage(sessionCfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.CloseStorage() })
+
+	session := chat.NewSession("canonical-window-user")
+	session.SetContext(sessionmeta.WorkspacePath, root)
+	session.AddMessage(*types.NewUserMessage("investigate duplicate canonical rows"))
+	assistant := *types.NewAssistantMessage("duplicate answer")
+	session.AddMessage(assistant)
+	require.NoError(t, storage.Save(ctx, session))
+
+	// Reproduce a pre-fix append: the same assistant identity is stored again at
+	// the next canonical seq. Render paths collapse it, but turn capture receipts
+	// hash the full canonical ledger, so extraction must still see every row.
+	payload, err := json.Marshal(assistant)
+	require.NoError(t, err)
+	sum := sha256.Sum256(payload)
+	db, err := sqliteutil.OpenFile(sessionCfg.Path, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.ExecContext(ctx, `
+INSERT INTO session_messages(
+    session_id, seq, payload_json, artifact_path, preview_json, role, turn_id,
+    tool_call_count, tool_result, content_part_count, byte_count, sha256, identity_hash, created_at
+) VALUES (?, 3, ?, NULL, NULL, 'assistant', '', -1, -1, -1, ?, ?, NULL, ?)
+`, session.ID, payload, len(payload), hex.EncodeToString(sum[:]), time.Now().UTC().Format(time.RFC3339Nano))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE sessions SET message_count = 3 WHERE id = ?`, session.ID)
+	require.NoError(t, err)
+
+	manager := chat.NewSessionManager(storage, nil)
+	t.Cleanup(manager.Stop)
+	source := &ChatSessionSource{Manager: manager}
+	transcript, err := readTranscriptRange(ctx, source, SessionRef{ID: session.ID}, 1, 3, 10)
+	require.NoError(t, err)
+	require.Len(t, transcript.Messages, 3, "canonical window must keep every stored row")
+	require.Equal(t, []int{1, 2, 3}, []int{
+		transcript.Messages[0].Seq, transcript.Messages[1].Seq, transcript.Messages[2].Seq,
+	})
+	require.Equal(t, "duplicate answer", transcript.Messages[2].Content)
+	require.NoError(t, verifyTranscriptCoverage(transcript, 1, 3))
+
+	legacy, err := source.ReadTranscript(ctx, SessionRef{ID: session.ID}, 10)
+	require.NoError(t, err)
+	require.Len(t, legacy.Messages, 3, "legacy canonical reads must keep every stored row")
+	require.Equal(t, []int{1, 2, 3}, []int{
+		legacy.Messages[0].Seq, legacy.Messages[1].Seq, legacy.Messages[2].Seq,
+	})
 }
 
 func TestChatSessionSourceScopesPendingCaptureReceiptsToRuntimeUser(t *testing.T) {

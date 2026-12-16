@@ -51,6 +51,19 @@ type ExposureResult struct {
 	Recorded   int
 	Skipped    int
 	UseCounted int
+	// UsedAt is the timestamp stamped on every usage row written by this call.
+	UsedAt time.Time
+}
+
+// usageExposureBatchSize keeps multi-row INSERT/SELECT statements under the
+// conservative SQLite variable limit (999) while collapsing per-id round trips.
+const usageExposureBatchSize = 64
+
+type exposureEntry struct {
+	id        string
+	tenantID  string
+	scopeKind string
+	scopeKey  string
 }
 
 // RecordExposure writes usage rows for a bounded id set. Only cited/read
@@ -81,6 +94,7 @@ func (s *Store) RecordExposure(ctx context.Context, exposure Exposure) (Exposure
 	if usedAt.IsZero() {
 		usedAt = time.Now().UTC()
 	}
+	result.UsedAt = usedAt
 	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return result, err
@@ -91,40 +105,81 @@ func (s *Store) RecordExposure(ctx context.Context, exposure Exposure) (Exposure
 	if err != nil {
 		return result, err
 	}
-	for _, id := range ids {
-		var tenantID, scopeKind, scopeKey string
-		lookupArgs := append([]interface{}{id}, scopeArgs...)
-		err := tx.QueryRowContext(ctx, `
-SELECT tenant_id, scope_kind, scope_key
-FROM memory_entries WHERE id = ? AND `+scopePredicate+`
-`, lookupArgs...).Scan(&tenantID, &scopeKind, &scopeKey)
-		if err == sql.ErrNoRows {
-			result.Skipped++
-			continue
+	// Resolve all visible entries in bounded batches instead of one SELECT per id.
+	matched := make([]exposureEntry, 0, len(ids))
+	for start := 0; start < len(ids); start += usageExposureBatchSize {
+		chunk := ids[start:min(start+usageExposureBatchSize, len(ids))]
+		query := `SELECT id, tenant_id, scope_kind, scope_key FROM memory_entries WHERE id IN (` +
+			strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + `) AND ` + scopePredicate
+		args := make([]interface{}, 0, len(chunk)+len(scopeArgs))
+		for _, id := range chunk {
+			args = append(args, id)
 		}
-		if err != nil {
-			return result, err
+		args = append(args, scopeArgs...)
+		rows, rowsErr := tx.QueryContext(ctx, query, args...)
+		if rowsErr != nil {
+			return result, rowsErr
 		}
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO memory_usage (
-    id, project_key, memory_id, session_id, turn_id, message_id, used_at, use_kind,
-    tenant_id, scope_kind, scope_key
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`, "usage_"+uuid.NewString(), s.cfg.ProjectKey, id, sessionID, nullableString(exposure.TurnID),
-			nullableString(exposure.MessageID), usedAt.Format(time.RFC3339Nano), string(kind),
-			tenantID, scopeKind, scopeKey); err != nil {
-			return result, err
+		for rows.Next() {
+			var entry exposureEntry
+			if scanErr := rows.Scan(&entry.id, &entry.tenantID, &entry.scopeKind, &entry.scopeKey); scanErr != nil {
+				_ = rows.Close()
+				return result, scanErr
+			}
+			matched = append(matched, entry)
 		}
-		result.Recorded++
-		if useCounts {
-			updateArgs := append([]interface{}{usedAt.Format(time.RFC3339Nano), id}, scopeArgs...)
-			if _, err := tx.ExecContext(ctx, `
-UPDATE memory_entries SET use_count = use_count + 1, last_used_at = ?
-WHERE id = ? AND `+scopePredicate+`
-`, updateArgs...); err != nil {
+		if rowsErr = rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return result, rowsErr
+		}
+		_ = rows.Close()
+	}
+	result.Skipped = len(ids) - len(matched)
+	if len(matched) > 0 {
+		usedAtText := usedAt.Format(time.RFC3339Nano)
+		turnID := nullableString(exposure.TurnID)
+		messageID := nullableString(exposure.MessageID)
+		for start := 0; start < len(matched); start += usageExposureBatchSize {
+			chunk := matched[start:min(start+usageExposureBatchSize, len(matched))]
+			var query strings.Builder
+			query.WriteString(`INSERT INTO memory_usage (id, project_key, memory_id, session_id, turn_id, message_id, used_at, use_kind, tenant_id, scope_kind, scope_key) VALUES `)
+			args := make([]interface{}, 0, len(chunk)*11)
+			for index, entry := range chunk {
+				if index > 0 {
+					query.WriteString(",")
+				}
+				query.WriteString("(?,?,?,?,?,?,?,?,?,?,?)")
+				args = append(args,
+					"usage_"+uuid.NewString(), s.cfg.ProjectKey, entry.id, sessionID,
+					turnID, messageID, usedAtText, string(kind),
+					entry.tenantID, entry.scopeKind, entry.scopeKey)
+			}
+			if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
 				return result, err
 			}
-			result.UseCounted++
+			result.Recorded += len(chunk)
+		}
+		if useCounts {
+			for start := 0; start < len(matched); start += usageExposureBatchSize {
+				chunk := matched[start:min(start+usageExposureBatchSize, len(matched))]
+				query := `UPDATE memory_entries SET use_count = use_count + 1, last_used_at = ? WHERE id IN (` +
+					strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + `) AND ` + scopePredicate
+				args := make([]interface{}, 0, 1+len(chunk)+len(scopeArgs))
+				args = append(args, usedAtText)
+				for _, entry := range chunk {
+					args = append(args, entry.id)
+				}
+				args = append(args, scopeArgs...)
+				res, execErr := tx.ExecContext(ctx, query, args...)
+				if execErr != nil {
+					return result, execErr
+				}
+				affected, affectedErr := res.RowsAffected()
+				if affectedErr != nil {
+					return result, affectedErr
+				}
+				result.UseCounted += int(affected)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

@@ -477,6 +477,7 @@ type StatusReport struct {
 	PendingDigestBacklogBatches   int                       `json:"pending_digest_backlog_batches,omitempty"`
 	RollupPendingDigests          int                       `json:"rollup_pending_digests,omitempty"`
 	RecoveredDigestSessions       int64                     `json:"recovered_digest_sessions,omitempty"`
+	ReadUsageWriteFailures        int64                     `json:"read_usage_write_failures,omitempty"`
 	Fallback                      bool                      `json:"fallback"`
 	FallbackReason                string                    `json:"fallback_reason,omitempty"`
 	// SearchBackend reports the active retrieval implementation:

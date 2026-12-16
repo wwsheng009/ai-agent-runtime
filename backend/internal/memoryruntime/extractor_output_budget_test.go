@@ -3,6 +3,7 @@ package memoryruntime
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -214,4 +215,21 @@ func TestLLMExtractorUsesJSONModeWhenProviderSupportsIt(t *testing.T) {
 	format, ok := provider.requests[0].Metadata["response_format"].(map[string]interface{})
 	require.True(t, ok)
 	require.Equal(t, "json_object", format["type"])
+}
+
+func TestLLMExtractorBoundsMalformedJSONCandidateScan(t *testing.T) {
+	content := strings.Repeat("{", maxExtractionJSONCandidates+1) + `{"records":[],"ignored":[]}`
+	provider := &extractionBudgetProvider{responses: []*llm.LLMResponse{{
+		Content:      content,
+		FinishReason: "stop",
+	}}}
+	runtime := newExtractionBudgetRuntime(t, provider)
+
+	_, err := (&LLMExtractor{Runtime: runtime, Config: Config{MaxSourceBytes: 4096}}).Extract(
+		context.Background(),
+		SessionRef{ID: "session-1"},
+		Transcript{Messages: []TranscriptMessage{{ID: "m1", Seq: 1, Role: "user", Content: "Keep the strict contract."}}},
+	)
+	require.ErrorContains(t, err, "invalid extraction JSON")
+	require.Len(t, provider.requests, 1, "the candidate scan cap must not trigger another model call")
 }

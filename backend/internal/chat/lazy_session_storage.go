@@ -458,6 +458,20 @@ func (s *lazySessionStorage) GetMessagePage(ctx context.Context, sessionID strin
 	return nil, fmt.Errorf("session storage does not support history paging")
 }
 
+func (s *lazySessionStorage) GetCanonicalMessagePage(ctx context.Context, sessionID string, beforeSeq, limit int) (*SessionHistoryPage, error) {
+	store, err := s.ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if pager, ok := store.(SessionStorageCanonicalHistoryPager); ok {
+		return pager.GetCanonicalMessagePage(ctx, sessionID, beforeSeq, limit)
+	}
+	if pager, ok := store.(SessionStorageHistoryPager); ok {
+		return pager.GetMessagePage(ctx, sessionID, beforeSeq, limit)
+	}
+	return nil, fmt.Errorf("session storage does not support history paging")
+}
+
 func (s *lazySessionStorage) StreamMessages(ctx context.Context, sessionID string, visit func(seq int, message types.Message) error) error {
 	store, err := s.ensure(ctx)
 	if err != nil {

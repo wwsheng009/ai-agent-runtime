@@ -49,6 +49,11 @@ type CoreExposureResult struct {
 	Skipped  int
 }
 
+type coreExposureEntry struct {
+	id      string
+	version int64
+}
+
 // RecordCoreExposure writes usage rows for Core IDs without touching the
 // ordinary memory_entries usage counters. It accepts any retained Core status
 // so a response that races with explicit activation/archive still has an
@@ -85,31 +90,58 @@ func (s *Store) RecordCoreExposure(ctx context.Context, exposure CoreExposure) (
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, coreID := range ids {
-		var version int64
-		err := tx.QueryRowContext(ctx, `
-SELECT version
-FROM memory_core
-WHERE id = ? AND tenant_id = ? AND project_key = ?
-`, coreID, s.tenantID(), s.cfg.ProjectKey).Scan(&version)
-		if err == sql.ErrNoRows {
-			result.Skipped++
-			continue
+	matched := make([]coreExposureEntry, 0, len(ids))
+	for start := 0; start < len(ids); start += usageExposureBatchSize {
+		chunk := ids[start:min(start+usageExposureBatchSize, len(ids))]
+		query := `SELECT id, version FROM memory_core WHERE id IN (` +
+			strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + `) AND tenant_id = ? AND project_key = ?`
+		args := make([]interface{}, 0, len(chunk)+2)
+		for _, coreID := range chunk {
+			args = append(args, coreID)
 		}
-		if err != nil {
-			return result, err
+		args = append(args, s.tenantID(), s.cfg.ProjectKey)
+		rows, rowsErr := tx.QueryContext(ctx, query, args...)
+		if rowsErr != nil {
+			return result, rowsErr
 		}
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO memory_core_usage (
-    id, tenant_id, project_key, core_id, core_version, session_id, turn_id, message_id,
-    used_at, use_kind
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`, "core_usage_"+uuid.NewString(), s.tenantID(), s.cfg.ProjectKey, coreID, version, sessionID,
-			nullableString(exposure.TurnID), nullableString(exposure.MessageID),
-			usedAt.Format(time.RFC3339Nano), string(kind)); err != nil {
-			return result, err
+		for rows.Next() {
+			var entry coreExposureEntry
+			if scanErr := rows.Scan(&entry.id, &entry.version); scanErr != nil {
+				_ = rows.Close()
+				return result, scanErr
+			}
+			matched = append(matched, entry)
 		}
-		result.Recorded++
+		if rowsErr = rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return result, rowsErr
+		}
+		_ = rows.Close()
+	}
+	result.Skipped = len(ids) - len(matched)
+	if len(matched) > 0 {
+		usedAtText := usedAt.Format(time.RFC3339Nano)
+		turnID := nullableString(exposure.TurnID)
+		messageID := nullableString(exposure.MessageID)
+		for start := 0; start < len(matched); start += usageExposureBatchSize {
+			chunk := matched[start:min(start+usageExposureBatchSize, len(matched))]
+			var query strings.Builder
+			query.WriteString(`INSERT INTO memory_core_usage (id, tenant_id, project_key, core_id, core_version, session_id, turn_id, message_id, used_at, use_kind) VALUES `)
+			args := make([]interface{}, 0, len(chunk)*10)
+			for index, entry := range chunk {
+				if index > 0 {
+					query.WriteString(",")
+				}
+				query.WriteString("(?,?,?,?,?,?,?,?,?,?)")
+				args = append(args,
+					"core_usage_"+uuid.NewString(), s.tenantID(), s.cfg.ProjectKey, entry.id, entry.version,
+					sessionID, turnID, messageID, usedAtText, string(kind))
+			}
+			if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+				return result, err
+			}
+			result.Recorded += len(chunk)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return result, err

@@ -7,7 +7,12 @@ import (
 	"time"
 )
 
-const MetricRecoveredDigestSessions = "recovered_digest_sessions"
+const (
+	MetricRecoveredDigestSessions = "recovered_digest_sessions"
+	// MetricReadUsageWriteFailures counts best-effort memory_read usage rows
+	// that could not be written. It is diagnostic only; reads still succeed.
+	MetricReadUsageWriteFailures = "read_usage_write_failures"
+)
 
 type MemoryMetrics struct {
 	Total              int            `json:"total"`

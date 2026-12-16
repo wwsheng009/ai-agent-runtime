@@ -322,7 +322,16 @@ func (s *ChatSessionSource) ReadTranscriptWindow(ctx context.Context, session Se
 		collected = append(collected, seqMessage{seq: seq, message: message})
 	}
 
-	if pager, ok := storage.(chat.SessionStorageHistoryPager); ok {
+	// Canonical consumers must see every stored row: render paths collapse
+	// legacy duplicate rows, but turn capture receipts hash the full canonical
+	// ledger by seq. Prefer the raw pager when the storage supports it.
+	var readPage func(context.Context, string, int, int) (*chat.SessionHistoryPage, error)
+	if pager, ok := storage.(chat.SessionStorageCanonicalHistoryPager); ok {
+		readPage = pager.GetCanonicalMessagePage
+	} else if pager, ok := storage.(chat.SessionStorageHistoryPager); ok {
+		readPage = pager.GetMessagePage
+	}
+	if readPage != nil {
 		beforeSeq := endSeq + 1
 		remaining := endSeq - startSeq + 1
 		if remaining > maxMessages {
@@ -330,7 +339,7 @@ func (s *ChatSessionSource) ReadTranscriptWindow(ctx context.Context, session Se
 		}
 		for beforeSeq > startSeq && len(collected) < remaining {
 			limit := remaining - len(collected)
-			page, err := pager.GetMessagePage(ctx, session.ID, beforeSeq, limit)
+			page, err := readPage(ctx, session.ID, beforeSeq, limit)
 			if err != nil {
 				return Transcript{}, err
 			}
@@ -407,6 +416,9 @@ func (s *ChatSessionSource) ReadTranscriptWindow(ctx context.Context, session Se
 // SessionManager's identity backfill, which can persist updates. Memory
 // extraction must remain read-only.
 func readCanonicalPage(ctx context.Context, storage chat.SessionStorage, sessionID string, limit int) (*chat.SessionHistoryPage, error) {
+	if pager, ok := storage.(chat.SessionStorageCanonicalHistoryPager); ok {
+		return pager.GetCanonicalMessagePage(ctx, sessionID, 0, limit)
+	}
 	if pager, ok := storage.(chat.SessionStorageHistoryPager); ok {
 		return pager.GetMessagePage(ctx, sessionID, 0, limit)
 	}

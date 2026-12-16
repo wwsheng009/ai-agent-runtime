@@ -312,6 +312,12 @@ func TestSQLiteSessionStorageReadsCollapseDuplicateIdentities(t *testing.T) {
 	require.Len(t, page.Messages, 3, "history pages must not replay the duplicated row")
 	require.Equal(t, 4, page.Total, "the stored row count itself is left untouched")
 
+	canonicalPage, err := store.GetCanonicalMessagePage(ctx, session.ID, 0, 50)
+	require.NoError(t, err)
+	require.Len(t, canonicalPage.Messages, 4, "canonical consumers must see every stored canonical row")
+	require.Equal(t, 1, canonicalPage.FirstSeq)
+	require.Equal(t, 4, canonicalPage.LastSeq)
+
 	require.Equal(t, []string{
 		"system:system prompt",
 		"user:ls",

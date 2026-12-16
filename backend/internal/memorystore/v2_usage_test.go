@@ -2,8 +2,11 @@ package memorystore
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMemoryStoreExposureDoesNotCountAsUse(t *testing.T) {
@@ -80,4 +83,39 @@ func TestMemoryStoreCitedIncrementsUseCount(t *testing.T) {
 	if versions[0].Record.UseCount != 0 {
 		t.Fatalf("baseline snapshot's usage counters must remain historical metadata, got use_count=%d", versions[0].Record.UseCount)
 	}
+}
+
+func TestMemoryStoreExposureBatchesAcrossChunks(t *testing.T) {
+	store, err := New(Config{Root: t.TempDir(), Mode: "on"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	ids := make([]string, 0, usageExposureBatchSize+7)
+	for index := 0; index < usageExposureBatchSize+7; index++ {
+		note, appendErr := store.Append(AppendNoteOptions{
+			Text: fmt.Sprintf("Batched exposure record %03d", index),
+		})
+		require.NoError(t, appendErr)
+		ids = append(ids, note.ID)
+	}
+	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	result, err := store.RecordExposure(context.Background(), Exposure{
+		MemoryIDs: append(append([]string{}, ids...), "mem_missing", ids[0]),
+		SessionID: "session-batch", TurnID: "turn-batch", UseKind: UsageCited, UsedAt: at,
+	})
+	require.NoError(t, err)
+	require.Equal(t, len(ids), result.Recorded)
+	require.Equal(t, 1, result.Skipped)
+	require.Equal(t, len(ids), result.UseCounted)
+	require.True(t, result.UsedAt.Equal(at))
+
+	usage, err := store.ListUsage(context.Background(), UsageFilter{
+		SessionID: "session-batch", UseKind: UsageCited, Limit: 500,
+	})
+	require.NoError(t, err)
+	require.Len(t, usage, len(ids))
+	record, err := store.GetRecord(context.Background(), ids[len(ids)-1])
+	require.NoError(t, err)
+	require.Equal(t, 1, record.UseCount)
+	require.True(t, record.LastUsedAt.Equal(at))
 }

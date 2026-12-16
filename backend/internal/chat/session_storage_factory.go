@@ -141,6 +141,15 @@ type SessionStorageHistoryPager interface {
 	GetMessagePage(ctx context.Context, sessionID string, beforeSeq, limit int) (*SessionHistoryPage, error)
 }
 
+// SessionStorageCanonicalHistoryPager reads raw canonical rows without the
+// render-time duplicate collapse applied by SessionStorageHistoryPager.
+// Memory extraction, replay and audit consumers depend on every stored seq
+// because turn capture receipts are hashed over the full canonical ledger.
+// beforeSeq == 0 selects the newest page.
+type SessionStorageCanonicalHistoryPager interface {
+	GetCanonicalMessagePage(ctx context.Context, sessionID string, beforeSeq, limit int) (*SessionHistoryPage, error)
+}
+
 // SessionStorageHistoryStreamer visits canonical messages in ascending
 // sequence order while keeping memory proportional to one message.
 type SessionStorageHistoryStreamer interface {

@@ -262,12 +262,24 @@ func (t *memoryTool) read(ctx context.Context, store *memorystore.Store, params 
 	if visibilityErr := agentMemoryVisibilityError(record); visibilityErr != nil {
 		return memoryToolError(visibilityErr), nil
 	}
-	usage, _ := store.ListUsage(ctx, memorystore.UsageFilter{MemoryID: id, Limit: 20})
 	if sessionID := strings.TrimSpace(toolctx.SessionID(ctx)); sessionID != "" {
-		_, _ = store.RecordExposure(ctx, memorystore.Exposure{
-			MemoryIDs: []string{id}, SessionID: sessionID, UseKind: memorystore.UsageRead,
+		// Usage is telemetry only. A transient write failure must not turn a
+		// successful read into a failed tool call; keep a best-effort counter
+		// so lost read events remain observable.
+		result, exposureErr := store.RecordExposure(ctx, memorystore.Exposure{
+			MemoryIDs: []string{id}, SessionID: sessionID,
+			TurnID: toolctx.TurnID(ctx), MessageID: toolctx.ToolCallID(ctx),
+			UseKind: memorystore.UsageRead,
 		})
+		if exposureErr != nil {
+			_ = store.IncrementRuntimeMetric(ctx, memorystore.MetricReadUsageWriteFailures, 1)
+		} else if result.UseCounted > 0 {
+			// Reflect the just-written read event without a second SELECT.
+			record.UseCount++
+			record.LastUsedAt = result.UsedAt
+		}
 	}
+	usage, _ := store.ListUsage(ctx, memorystore.UsageFilter{MemoryID: id, Limit: 20})
 	return memoryToolJSON(map[string]interface{}{"record": record, "usage": usage}), nil
 }
 

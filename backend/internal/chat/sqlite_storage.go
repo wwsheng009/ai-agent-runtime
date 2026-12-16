@@ -3247,7 +3247,21 @@ func (s *SQLiteSessionStorage) GetRecentMessages(ctx context.Context, sessionID 
 	return page.Messages, nil
 }
 
+// GetMessagePage returns a render-oriented history page: repeated rows written
+// by the pre-fix append arithmetic are collapsed so resume/history views do
+// not replay them.
 func (s *SQLiteSessionStorage) GetMessagePage(ctx context.Context, sessionID string, beforeSeq, limit int) (*SessionHistoryPage, error) {
+	return s.getMessagePage(ctx, sessionID, beforeSeq, limit, true)
+}
+
+// GetCanonicalMessagePage returns raw canonical rows without the render-time
+// duplicate collapse. Turn capture receipts hash every stored seq in their
+// range, so canonical consumers must observe the full ledger.
+func (s *SQLiteSessionStorage) GetCanonicalMessagePage(ctx context.Context, sessionID string, beforeSeq, limit int) (*SessionHistoryPage, error) {
+	return s.getMessagePage(ctx, sessionID, beforeSeq, limit, false)
+}
+
+func (s *SQLiteSessionStorage) getMessagePage(ctx context.Context, sessionID string, beforeSeq, limit int, collapseDuplicates bool) (*SessionHistoryPage, error) {
 	if limit <= 0 || limit > s.cfg.HistoryPageMessages {
 		limit = s.cfg.HistoryPageMessages
 	}
@@ -3316,10 +3330,12 @@ func (s *SQLiteSessionStorage) GetMessagePage(ctx context.Context, sessionID str
 		messages[left], messages[right] = messages[right], messages[left]
 		sequences[left], sequences[right] = sequences[right], sequences[left]
 	}
-	// History pages are a render path too: repeats of the same message identity
-	// must not be shown twice. The stored rows stay untouched, so paging keeps
-	// its seq cursors.
-	messages, sequences = collapseDuplicateTranscriptRows(messages, sequences)
+	if collapseDuplicates {
+		// History pages are a render path too: repeats of the same message
+		// identity must not be shown twice. The stored rows stay untouched, so
+		// paging keeps its seq cursors.
+		messages, sequences = collapseDuplicateTranscriptRows(messages, sequences)
+	}
 	page := &SessionHistoryPage{Messages: messages, Total: total}
 	if len(sequences) > 0 {
 		page.FirstSeq = sequences[0]

@@ -19,6 +19,10 @@ const (
 	// turning it into an "invalid JSON" retry loop.
 	extractionMaxTokens      = 8192
 	extractionRetryMaxTokens = 16384
+	// maxExtractionJSONCandidates bounds the prose-wrapper scan: each '{' is a
+	// decode candidate, and a pathological payload of braces must not turn the
+	// scan into an unbounded quadratic retry loop.
+	maxExtractionJSONCandidates = 64
 )
 
 // LLMExtractor is the default Phase-1 extractor. It uses the active runtime
@@ -161,7 +165,8 @@ func (e *LLMExtractor) supportsStructuredJSON() bool {
 func decodeExtractionDocument(content string) (extractionDocument, error) {
 	content = strings.TrimSpace(content)
 	var lastErr error
-	for start := strings.IndexByte(content, '{'); start >= 0; {
+	attempts := 0
+	for start := strings.IndexByte(content, '{'); start >= 0 && attempts < maxExtractionJSONCandidates; attempts++ {
 		decoder := json.NewDecoder(strings.NewReader(content[start:]))
 		var raw map[string]json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {

@@ -1602,10 +1602,17 @@ WHERE tenant_id = ? AND project_key = ?
 	var pendingDigests, pendingDigestSessions int
 	var oldestPending string
 	_ = db.QueryRowContext(ctx, `
-SELECT COUNT(1), COUNT(DISTINCT session_id), COALESCE(MIN(created_at), '')
+SELECT
+  COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0),
+  COUNT(DISTINCT CASE WHEN status = ? THEN session_id END),
+  COALESCE(MIN(CASE WHEN status = ? THEN NULLIF(created_at, '') END), ''),
+  COALESCE(SUM(CASE WHEN status = ? AND rollup_status = ? THEN 1 ELSE 0 END), 0)
 FROM memory_turn_digests
-WHERE tenant_id = ? AND project_key = ? AND status = 'pending'
-	`, s.tenantID(), s.cfg.ProjectKey).Scan(&pendingDigests, &pendingDigestSessions, &oldestPending)
+WHERE tenant_id = ? AND project_key = ?
+	`, string(TurnDigestPending), string(TurnDigestPending), string(TurnDigestPending),
+		string(TurnDigestDone), string(TurnDigestRollupPending),
+		s.tenantID(), s.cfg.ProjectKey).Scan(
+		&pendingDigests, &pendingDigestSessions, &oldestPending, &report.RollupPendingDigests)
 	report.PendingDigestSessions = pendingDigestSessions
 	batchSize := s.cfg.TurnDigestBatchSize
 	if batchSize <= 0 {
@@ -1619,15 +1626,24 @@ WHERE tenant_id = ? AND project_key = ? AND status = 'pending'
 			report.OldestPendingDigestAgeSeconds = int64(age.Seconds())
 		}
 	}
-	_ = db.QueryRowContext(ctx, `
-SELECT COUNT(1) FROM memory_turn_digests
-WHERE tenant_id = ? AND project_key = ?
-  AND status = ? AND rollup_status = ?
-	`, s.tenantID(), s.cfg.ProjectKey,
-		string(TurnDigestDone), string(TurnDigestRollupPending),
-	).Scan(&report.RollupPendingDigests)
-	if recovered, metricErr := s.RuntimeMetric(ctx, MetricRecoveredDigestSessions); metricErr == nil {
-		report.RecoveredDigestSessions = recovered
+	metricRows, metricErr := db.QueryContext(ctx, `
+SELECT metric, value FROM memory_runtime_metrics
+WHERE project_key = ? AND metric IN (?, ?)
+	`, s.cfg.ProjectKey, MetricRecoveredDigestSessions, MetricReadUsageWriteFailures)
+	if metricErr == nil {
+		for metricRows.Next() {
+			var metric string
+			var value int64
+			if scanErr := metricRows.Scan(&metric, &value); scanErr == nil {
+				switch metric {
+				case MetricRecoveredDigestSessions:
+					report.RecoveredDigestSessions = value
+				case MetricReadUsageWriteFailures:
+					report.ReadUsageWriteFailures = value
+				}
+			}
+		}
+		_ = metricRows.Close()
 	}
 	// Keep the extraction backlog separate from the generic job map.  The
 	// latter is intentionally retained for compatibility, while these

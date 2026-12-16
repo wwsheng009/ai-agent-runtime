@@ -35,6 +35,14 @@ func (s *boundedRecoveryStorage) GetMessagePage(ctx context.Context, id string, 
 	return s.SQLiteSessionStorage.GetMessagePage(ctx, id, before, limit)
 }
 
+func (s *boundedRecoveryStorage) GetCanonicalMessagePage(ctx context.Context, id string, before, limit int) (*chat.SessionHistoryPage, error) {
+	if limit <= 0 || limit > s.maxPage {
+		return nil, fmt.Errorf("unbounded canonical page: %d", limit)
+	}
+	s.pages++
+	return s.SQLiteSessionStorage.GetCanonicalMessagePage(ctx, id, before, limit)
+}
+
 func TestRecoverySQLiteCoversEntireCanonicalRangeAcrossRestart(t *testing.T) {
 	for _, singleTurn := range []bool{false, true} {
 		for _, failMiddle := range []bool{false, true} {

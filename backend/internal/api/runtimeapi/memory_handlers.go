@@ -60,6 +60,7 @@ type memoryStatusResponse struct {
 	PendingDigestBacklogBatches   int                         `json:"pending_digest_backlog_batches,omitempty"`
 	RollupPendingDigests          int                         `json:"rollup_pending_digests,omitempty"`
 	RecoveredDigestSessions       int64                       `json:"recovered_digest_sessions,omitempty"`
+	ReadUsageWriteFailures        int64                       `json:"read_usage_write_failures,omitempty"`
 	Fallback                      bool                        `json:"fallback"`
 	FallbackReason                string                      `json:"fallback_reason,omitempty"`
 	SearchBackend                 string                      `json:"search_backend,omitempty"`
@@ -358,6 +359,7 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		PendingDigestBacklogBatches:   report.PendingDigestBacklogBatches,
 		RollupPendingDigests:          report.RollupPendingDigests,
 		RecoveredDigestSessions:       report.RecoveredDigestSessions,
+		ReadUsageWriteFailures:        report.ReadUsageWriteFailures,
 		SearchBackend:                 report.SearchBackend,
 		ExtractionJobCounts:           report.ExtractionJobCounts,
 		PendingExtractionJobs:         report.PendingExtractionJobs,

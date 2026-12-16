@@ -242,6 +242,98 @@ func TestMemoryToolsLifecycle(t *testing.T) {
 	}
 }
 
+func TestMemoryReadRecordsUsageReadEvent(t *testing.T) {
+	cfg := memoryToolTestConfig(t)
+	ctx := toolctx.WithToolCallID(
+		toolctx.WithTurnID(
+			toolctx.WithSessionID(context.Background(), "session-read-usage"),
+			"turn-read-usage",
+		),
+		"call-read-usage",
+	)
+
+	store, err := memorystore.New(memorystore.Config{
+		ProjectRoot: cfg.Workspace.Root, Mode: cfg.Memory.Mode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := store.Append(memorystore.AppendNoteOptions{
+		Text: "memory_read attributes usage to the active session, turn and tool call.",
+		Kind: "fact",
+	})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := NewMemoryReadTool(cfg).Execute(ctx, map[string]interface{}{"id": note.ID})
+	if err != nil || !result.Success {
+		t.Fatalf("memory_read = %+v, %v", result, err)
+	}
+	var payload struct {
+		Record memorystore.Record        `json:"record"`
+		Usage  []memorystore.UsageRecord `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("decode memory_read = %q, %v", result.Content, err)
+	}
+	if payload.Record.UseCount != 1 || payload.Record.LastUsedAt.IsZero() {
+		t.Fatalf("memory_read record counters = use_count:%d last_used_at:%v",
+			payload.Record.UseCount, payload.Record.LastUsedAt)
+	}
+	var readEvent *memorystore.UsageRecord
+	for i := range payload.Usage {
+		if payload.Usage[i].UseKind == memorystore.UsageRead {
+			readEvent = &payload.Usage[i]
+			break
+		}
+	}
+	if readEvent == nil {
+		t.Fatalf("memory_read response usage is missing the read event: %+v", payload.Usage)
+	}
+	if readEvent.SessionID != "session-read-usage" || readEvent.TurnID != "turn-read-usage" ||
+		readEvent.MessageID != "call-read-usage" {
+		t.Fatalf("memory_read read event attribution = %+v", readEvent)
+	}
+
+	// A read without a bound session must stay successful and must not write
+	// another usage row.
+	anonymous, err := NewMemoryReadTool(cfg).Execute(context.Background(), map[string]interface{}{"id": note.ID})
+	if err != nil || !anonymous.Success {
+		t.Fatalf("memory_read without session = %+v, %v", anonymous, err)
+	}
+
+	store, err = memorystore.New(memorystore.Config{
+		ProjectRoot: cfg.Workspace.Root, Mode: cfg.Memory.Mode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	usage, err := store.ListUsage(context.Background(), memorystore.UsageFilter{
+		MemoryID: note.ID, UseKind: memorystore.UsageRead, Limit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage) != 1 || usage[0].SessionID != "session-read-usage" ||
+		usage[0].TurnID != "turn-read-usage" || usage[0].MessageID != "call-read-usage" {
+		t.Fatalf("stored read usage = %+v", usage)
+	}
+	stored, err := store.GetRecord(context.Background(), note.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.UseCount != 1 || stored.LastUsedAt.IsZero() {
+		t.Fatalf("stored record counters = use_count:%d last_used_at:%v",
+			stored.UseCount, stored.LastUsedAt)
+	}
+}
+
 func TestMemoryCoreGetToolUsesReviewedActiveCoreAndRechecksSources(t *testing.T) {
 	cfg := memoryToolTestConfig(t)
 	ctx := context.Background()
