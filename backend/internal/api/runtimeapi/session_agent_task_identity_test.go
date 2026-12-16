@@ -79,6 +79,20 @@ func TestResolveTargetSessionIDReportsUnboundTask(t *testing.T) {
 	require.Contains(t, err.Error(), "t1")
 }
 
+func TestReadEventsReturnsPendingTaskAsNonError(t *testing.T) {
+	controller, _ := newAPITaskIdentityFixture(t, false)
+	ctx := toolctx.WithSessionID(context.Background(), apiTaskIdentityParent)
+
+	result, err := controller.ReadEvents(ctx, toolbroker.ReadAgentEventsArgs{ID: "t1"})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.True(t, result.Pending)
+	require.Equal(t, "t1", result.TaskID)
+	require.Equal(t, "running", result.TaskStatus)
+	require.Contains(t, result.NextAction, "not a tool failure")
+}
+
 // TestResolveTargetSessionIDKeepsUnknownIDs 钉住不越权：既不是 task 也不是路径的裸 id
 // 仍按既有语义原样返回（可能是会话 id）；跨父会话的 task id 不得被解析出来。
 func TestResolveTargetSessionIDKeepsUnknownIDs(t *testing.T) {

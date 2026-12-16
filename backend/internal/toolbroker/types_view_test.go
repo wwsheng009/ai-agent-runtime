@@ -89,6 +89,25 @@ func TestApplyAgentEventsView_EmptyWindowKeepsViewMarker(t *testing.T) {
 	assert.Empty(t, got.Events)
 }
 
+func TestApplyAgentEventsView_PreservesPendingTaskGuidance(t *testing.T) {
+	result := &AgentEventsResult{
+		SessionID:  "levels",
+		Pending:    true,
+		TaskID:     "levels",
+		TaskStatus: "pending",
+		NextAction: "task_pending: expected queued state, not a tool failure",
+	}
+
+	got := ApplyAgentEventsView(result, AgentEventsViewToolProgress)
+
+	require.NotNil(t, got)
+	assert.True(t, got.Pending)
+	assert.Equal(t, "levels", got.TaskID)
+	assert.Equal(t, "pending", got.TaskStatus)
+	assert.Equal(t, "task_pending: expected queued state, not a tool failure", got.NextAction)
+	assert.Equal(t, AgentEventsViewToolProgress, got.View)
+}
+
 func TestApplyAgentEventsView_NilResult(t *testing.T) {
 	assert.Nil(t, ApplyAgentEventsView(nil, "tool_progress"))
 }

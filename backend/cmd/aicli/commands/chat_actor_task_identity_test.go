@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 const localTaskIdentityParent = "parent-task-identity"
@@ -71,6 +72,20 @@ func TestResolveLocalAgentTargetSessionIDReportsUnboundTask(t *testing.T) {
 	_, err := registry.resolveLocalAgentTargetSessionID(context.Background(), "t1")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "has no child session bound yet")
+}
+
+func TestLocalReadEventsReturnsPendingTaskAsNonError(t *testing.T) {
+	registry := newLocalTaskIdentityRegistry(t, false)
+	registry.Host.EventStore = runtimechat.NewInMemoryRuntimeStore(16)
+
+	result, err := registry.ReadEvents(context.Background(), toolbroker.ReadAgentEventsArgs{ID: "t1"})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.True(t, result.Pending)
+	require.Equal(t, "t1", result.TaskID)
+	require.Equal(t, "running", result.TaskStatus)
+	require.Contains(t, result.NextAction, "not a tool failure")
 }
 
 // TestResolveLocalAgentTargetSessionIDKeepsPlainIDs 钉住不越权与既有语义：裸 id 原样

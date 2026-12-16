@@ -2,6 +2,7 @@ package toolbroker
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -75,6 +76,86 @@ func TestAgentEventsFlowSoftTimeoutReturnsBoundaryEvents(t *testing.T) {
 	require.False(t, result.TimedOut)
 	require.Equal(t, 1, result.Count)
 	require.Equal(t, int64(9), result.LatestSeq)
+}
+
+func TestAgentEventsFlowReturnsPendingTaskAsNonError(t *testing.T) {
+	pendingErr := errors.New("task is pending without a child session")
+	for _, test := range []struct {
+		name     string
+		waitMs   int
+		timedOut bool
+	}{
+		{name: "non-blocking", waitMs: 0},
+		{name: "bounded wait", waitMs: 10, timedOut: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			flow := AgentEventsFlow{
+				Resolve: func(context.Context, string) (string, error) {
+					return "", pendingErr
+				},
+				PendingTarget: func(err error) (AgentEventsPendingTarget, bool) {
+					if !errors.Is(err, pendingErr) {
+						return AgentEventsPendingTarget{}, false
+					}
+					return AgentEventsPendingTarget{TaskID: "levels", TaskStatus: "pending", BatchID: "batch-1"}, true
+				},
+				Subscribe: func(context.Context, string, bool) (<-chan struct{}, func()) {
+					return make(chan struct{}), func() {}
+				},
+				List: func(context.Context, string, int64, int) ([]runtimeevents.Event, error) {
+					return nil, nil
+				},
+				Build: BuildAgentEventsResult,
+			}
+
+			result, err := flow.Run(context.Background(), "levels", ReadAgentEventsArgs{WaitMs: test.waitMs})
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.True(t, result.Pending)
+			require.Equal(t, "levels", result.TaskID)
+			require.Equal(t, "pending", result.TaskStatus)
+			require.Equal(t, "batch-1", result.BatchID)
+			require.Equal(t, test.timedOut, result.TimedOut)
+			require.Contains(t, result.NextAction, "not a tool failure")
+		})
+	}
+}
+
+func TestAgentEventsFlowWaitsForPendingTaskBinding(t *testing.T) {
+	resolveCalls := 0
+	pendingErr := errors.New("task is pending without a child session")
+	flow := AgentEventsFlow{
+		Resolve: func(context.Context, string) (string, error) {
+			resolveCalls++
+			if resolveCalls == 1 {
+				return "", pendingErr
+			}
+			return "child-1", nil
+		},
+		PendingTarget: func(err error) (AgentEventsPendingTarget, bool) {
+			if !errors.Is(err, pendingErr) {
+				return AgentEventsPendingTarget{}, false
+			}
+			return AgentEventsPendingTarget{TaskID: "levels", TaskStatus: "pending", BatchID: "batch-1"}, true
+		},
+		Subscribe: func(context.Context, string, bool) (<-chan struct{}, func()) {
+			return make(chan struct{}), func() {}
+		},
+		List: func(_ context.Context, sessionID string, _ int64, _ int) ([]runtimeevents.Event, error) {
+			require.Equal(t, "child-1", sessionID)
+			return []runtimeevents.Event{{Type: "tool.progress", Payload: map[string]interface{}{"seq": 1}}}, nil
+		},
+		Build: BuildAgentEventsResult,
+	}
+
+	result, err := flow.Run(context.Background(), "levels", ReadAgentEventsArgs{WaitMs: 1000})
+
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, resolveCalls, 2)
+	require.False(t, result.Pending)
+	require.Equal(t, "child-1", result.SessionID)
+	require.Equal(t, 1, result.Count)
 }
 
 func TestWaitForAgentEventsTick(t *testing.T) {

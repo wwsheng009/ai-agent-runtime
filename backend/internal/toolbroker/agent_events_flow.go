@@ -3,6 +3,7 @@ package toolbroker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // runtime-server and aicli cannot drift.
 type AgentEventsFlow struct {
 	Resolve         func(context.Context, string) (string, error)
+	PendingTarget   func(error) (AgentEventsPendingTarget, bool)
 	Subscribe       func(context.Context, string, bool) (<-chan struct{}, func())
 	List            func(context.Context, string, int64, int) ([]runtimeevents.Event, error)
 	ListMailbox     func(context.Context, string, int64, int) ([]runtimeevents.Event, bool, bool, error)
@@ -26,18 +28,20 @@ type AgentEventsFlow struct {
 	ShouldSoftRetry func(context.Context, error) bool
 }
 
+// AgentEventsPendingTarget describes a durable batch task that has not exposed
+// its child session id yet. This is a normal queued/running state, not a failed
+// event read.
+type AgentEventsPendingTarget struct {
+	TaskID     string
+	TaskStatus string
+	BatchID    string
+}
+
 func (f AgentEventsFlow) Run(ctx context.Context, sessionID string, args ReadAgentEventsArgs) (*AgentEventsResult, error) {
 	if f.List == nil || f.Subscribe == nil || f.Build == nil {
 		return nil, errors.New("agent events flow: list/subscribe/build callbacks not configured")
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	if !args.MailboxOnly && f.Resolve != nil {
-		resolved, err := f.Resolve(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		sessionID = resolved
-	}
 	limit := args.Limit
 	if limit <= 0 {
 		limit = 20
@@ -52,12 +56,41 @@ func (f AgentEventsFlow) Run(ctx context.Context, sessionID string, args ReadAge
 		readCtx, cancel = context.WithTimeout(ctx, time.Duration(waitMs)*time.Millisecond)
 	}
 	defer cancel()
+	softTimeout := func() (*AgentEventsResult, error) {
+		return f.softTimeout(ctx, sessionID, args.AfterSeq, limit, args.MailboxOnly)
+	}
+	if !args.MailboxOnly && f.Resolve != nil {
+		var pending *AgentEventsPendingTarget
+		for {
+			resolved, err := f.Resolve(readCtx, sessionID)
+			if err == nil {
+				sessionID = resolved
+				break
+			}
+			if f.PendingTarget != nil {
+				if target, ok := f.PendingTarget(err); ok {
+					if strings.TrimSpace(target.TaskID) == "" {
+						target.TaskID = sessionID
+					}
+					pending = &target
+					if waitMs == 0 || waitForAgentEventsTick(readCtx, nil) {
+						return buildAgentEventsPendingResult(sessionID, *pending, waitMs > 0), nil
+					}
+					continue
+				}
+			}
+			if pending != nil && readCtx.Err() != nil {
+				return buildAgentEventsPendingResult(sessionID, *pending, waitMs > 0), nil
+			}
+			if waitMs > 0 && f.shouldSoftRetry(readCtx, err) {
+				return softTimeout()
+			}
+			return nil, err
+		}
+	}
 	wakeCh, unsubscribe := f.Subscribe(readCtx, sessionID, args.MailboxOnly)
 	if unsubscribe != nil {
 		defer unsubscribe()
-	}
-	softTimeout := func() (*AgentEventsResult, error) {
-		return f.softTimeout(ctx, sessionID, args.AfterSeq, limit, args.MailboxOnly)
 	}
 	for {
 		if args.MailboxOnly && f.ListMailbox != nil {
@@ -112,6 +145,37 @@ func (f AgentEventsFlow) Run(ctx context.Context, sessionID string, args ReadAge
 		if timeout := waitForAgentEventsTick(readCtx, wakeCh); timeout {
 			return softTimeout()
 		}
+	}
+}
+
+func buildAgentEventsPendingResult(sessionID string, target AgentEventsPendingTarget, timedOut bool) *AgentEventsResult {
+	taskID := strings.TrimSpace(target.TaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(sessionID)
+	}
+	status := strings.TrimSpace(target.TaskStatus)
+	if status == "" {
+		status = "pending"
+	}
+	nextAction := fmt.Sprintf(
+		"task_pending: batch task %s is %s and has not exposed a child session id yet; this is an expected queued/running state, not a tool failure. Use subagent_wait with the task id to observe readiness; read events again after the task is bound to a child session",
+		taskID, status,
+	)
+	if timedOut {
+		nextAction = fmt.Sprintf(
+			"task_pending: the event-read window elapsed while batch task %s remained %s without a child session id; this is an expected pending state, not a tool failure. Use subagent_wait with the task id to observe readiness, then read events after it is bound",
+			taskID, status,
+		)
+	}
+	return &AgentEventsResult{
+		SessionID:  strings.TrimSpace(sessionID),
+		Count:      0,
+		TimedOut:   timedOut,
+		Pending:    true,
+		TaskID:     taskID,
+		TaskStatus: status,
+		BatchID:    strings.TrimSpace(target.BatchID),
+		NextAction: nextAction,
 	}
 }
 

@@ -2803,19 +2803,23 @@ func (c *sessionAgentController) readEventsResolved(ctx context.Context, args to
 	if sessionID == "" {
 		return nil, fmt.Errorf("id is required")
 	}
-	if !args.MailboxOnly {
-		resolvedSessionID, err := c.resolveTargetSessionID(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		sessionID = resolvedSessionID
-	}
 	store := c.handler.getSessionEventStore()
 	if store == nil {
 		return nil, fmt.Errorf("session event store not configured")
 	}
 	return (toolbroker.AgentEventsFlow{
 		Resolve: c.resolveTargetSessionID,
+		PendingTarget: func(err error) (toolbroker.AgentEventsPendingTarget, bool) {
+			var unbound *taskUnboundError
+			if !stderrors.As(err, &unbound) {
+				return toolbroker.AgentEventsPendingTarget{}, false
+			}
+			return toolbroker.AgentEventsPendingTarget{
+				TaskID:     unbound.taskID,
+				TaskStatus: string(unbound.status),
+				BatchID:    unbound.batchID,
+			}, true
+		},
 		Subscribe: func(readCtx context.Context, sid string, mailboxOnly bool) (<-chan struct{}, func()) {
 			if mailboxOnly {
 				return c.subscribeMailboxEvents(readCtx, store, sid)

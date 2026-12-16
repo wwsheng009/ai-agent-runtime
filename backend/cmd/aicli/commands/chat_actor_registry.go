@@ -3804,15 +3804,19 @@ func (r *localActorRegistry) readEventsResolved(ctx context.Context, args toolbr
 	if sessionID == "" {
 		return nil, fmt.Errorf("id is required")
 	}
-	if !args.MailboxOnly {
-		resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		sessionID = resolvedSessionID
-	}
 	return (toolbroker.AgentEventsFlow{
 		Resolve: r.resolveLocalAgentTargetSessionID,
+		PendingTarget: func(err error) (toolbroker.AgentEventsPendingTarget, bool) {
+			var unbound *localTaskUnboundError
+			if !stderrors.As(err, &unbound) {
+				return toolbroker.AgentEventsPendingTarget{}, false
+			}
+			return toolbroker.AgentEventsPendingTarget{
+				TaskID:     unbound.taskID,
+				TaskStatus: string(unbound.status),
+				BatchID:    unbound.batchID,
+			}, true
+		},
 		Subscribe: func(readCtx context.Context, sid string, mailboxOnly bool) (<-chan struct{}, func()) {
 			if mailboxOnly {
 				return r.subscribeLocalAgentMailboxEvents(readCtx, sid)

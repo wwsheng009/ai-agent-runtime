@@ -1012,6 +1012,13 @@ type AgentEventsResult struct {
 	Count     int              `json:"count"`
 	LatestSeq int64            `json:"latest_seq,omitempty"`
 	TimedOut  bool             `json:"timed_out,omitempty"`
+	// Pending means the requested durable batch task exists but its child
+	// session has not been assigned yet. This is an expected lifecycle state,
+	// not an event-read failure.
+	Pending    bool   `json:"pending,omitempty"`
+	TaskID     string `json:"task_id,omitempty"`
+	TaskStatus string `json:"task_status,omitempty"`
+	BatchID    string `json:"batch_id,omitempty"`
 	// HasMore reports that the event store held at least one more event than the
 	// returned window (the read over-fetches one row to detect it).
 	HasMore bool `json:"has_more,omitempty"`
@@ -1121,6 +1128,11 @@ func ApplyAgentEventsView(result *AgentEventsResult, view string) *AgentEventsRe
 		return result
 	}
 	result.View = canonical
+	if result.Pending {
+		// A pending task has no child-event stream to project yet. Preserve its
+		// lifecycle guidance instead of replacing it with empty-view guidance.
+		return result
+	}
 	kept := make([]AgentEventItem, 0, len(result.Events))
 	for _, event := range result.Events {
 		if keepsAgentEventForToolProgress(event) {

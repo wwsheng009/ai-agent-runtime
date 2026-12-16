@@ -47,6 +47,12 @@ func (b *Broker) readAgentEventsWithView(ctx context.Context, request ReadAgentE
 			}
 			return nil, fmt.Errorf("subagent_events: raw reader returned a nil continuation page")
 		}
+		if page.Pending {
+			// The task has no child event stream until its session is bound. Keep
+			// the host's pending lifecycle result intact instead of projecting it
+			// into an ordinary empty event page.
+			return ApplyAgentEventsView(page, request.View), nil
+		}
 		if len(page.Events) > pageArgs.Limit || page.Filtered != 0 || NormalizeAgentEventsView(page.View) == AgentEventsViewToolProgress {
 			return nil, fmt.Errorf("subagent_events: projection scan requires unprojected raw pages within limit=%d", pageArgs.Limit)
 		}
