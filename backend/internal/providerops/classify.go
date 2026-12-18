@@ -7,12 +7,12 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelcard"
 )
 
-// ModelGroup 是 fetch-models 响应中的一个协议分组：按 model
-// card 推荐（与 aicli login 的自动分类同源）把 /models 返回的模型清单按
-// provider template / 协议归类后的结果。Primary=true 的组与当前 provider
-// 协议一致，其模型才应合并进该 provider 的 supported_models；其余组说明
-// 上游网关还托管了其他协议的模型（如 new-api 类聚合网关同时列出
-// gpt-*/claude-*/gemini-*），应由「自动导入」生成对应协议的独立 provider。
+// ModelGroup 是 fetch-models 响应中的一个协议分组：优先按真实补全探测证据
+// （与 aicli login 的自动分类同源）把 /models 返回的模型清单按 provider
+// template / 协议归类；未探测或探测无法定性时才回退到 model card 提示。
+// Primary=true 的组与当前 provider 协议一致，其模型才应合并进该 provider
+// 的 supported_models；其余组说明上游网关还托管了其他协议的模型，应由
+// 「自动导入」生成对应协议的独立 provider。
 type ModelGroup struct {
 	RuntimeProtocol  string   `json:"protocol"`
 	LoginProtocol    string   `json:"login_protocol,omitempty"`
@@ -37,14 +37,11 @@ type Classification struct {
 	RuntimeProtocol string
 	Groups          []ModelGroup
 	PrimaryModels   []ModelInfo
-	// VerifiedModels 是主组中有非 fallback model card 数据支持的模型；
-	// AssumedModels 是仅因“未匹配任何卡片、跟随当前协议 fallback”而归入
-	// 主组的模型。/v1/models 是 OpenAI 风格端点，列出的模型几乎必然支持
-	// chat/completions，因此 openai 协议下 assumed 模型照旧合并（旧行为）；
-	// 但 codex/anthropic 等协议把它们当作可用属于无证据假定——实测
-	// opencode.ai 网关对 minimax/kimi 走 /v1/responses 会明确返回
-	// “Model X is not supported for format openai”。调用方可据此不把
-	// assumed 模型合并进 supported_models，并单独提示用户。
+	// VerifiedModels 是主组中有真实探测支持证据的模型（图片模型不探测，
+	// 仍按模型卡）；AssumedModels 是探测无法定性/未探测而回退到 model card
+	// 或当前协议提示的模型。/v1/models 是 OpenAI 风格端点，openai 协议下
+	// assumed 沿用旧行为合并；codex/anthropic 等协议只合并 verified，assumed
+	// 单独提示，避免把未验证假定写进 supported_models。
 	VerifiedModels []ModelInfo
 	AssumedModels  []ModelInfo
 	TotalModels    int
@@ -63,7 +60,25 @@ func ClassifyFetchedModels(
 	models []ModelInfo,
 	cfg *config.Config,
 ) *Classification {
-	return classifyFetchedModels(providerName, provider, requestedLoginProtocol, groupingLoginProtocol, models, cfg)
+	return classifyFetchedModelsWithEvidence(
+		providerName, provider, requestedLoginProtocol, groupingLoginProtocol, models, cfg, nil,
+	)
+}
+
+// ClassifyFetchedModelsWithEvidence 在分类时优先采用真实补全探测证据：
+// evidence 为 nil 表示本次未探测，退回模型卡提示；非 nil（即使为空 map）
+// 表示已执行探测，未探测到的模型只能作为 assumed，不能冒充已验证。
+func ClassifyFetchedModelsWithEvidence(
+	providerName string,
+	provider config.Provider,
+	requestedLoginProtocol, groupingLoginProtocol string,
+	models []ModelInfo,
+	cfg *config.Config,
+	evidence map[string]ProtocolEvidence,
+) *Classification {
+	return classifyFetchedModelsWithEvidence(
+		providerName, provider, requestedLoginProtocol, groupingLoginProtocol, models, cfg, evidence,
+	)
 }
 
 // SplitProviderFetchPrimaryModels 把主组模型拆成 verified（有非 fallback 卡
@@ -74,7 +89,7 @@ func SplitProviderFetchPrimaryModels(
 	provider config.Provider,
 	group LoginModelGroup,
 ) (verified, assumed []ModelInfo) {
-	return splitProviderFetchPrimaryModels(catalog, providerName, loginProtocol, provider, group)
+	return splitProviderFetchPrimaryModelsWithEvidence(catalog, providerName, loginProtocol, provider, group, nil)
 }
 
 // ProviderFetchModelHasCardBacking 判定模型在主组 template 上是否有非
@@ -116,6 +131,19 @@ func classifyFetchedModels(
 	models []ModelInfo,
 	cfg *config.Config,
 ) *Classification {
+	return classifyFetchedModelsWithEvidence(
+		providerName, provider, requestedLoginProtocol, groupingLoginProtocol, models, cfg, nil,
+	)
+}
+
+func classifyFetchedModelsWithEvidence(
+	providerName string,
+	provider config.Provider,
+	requestedLoginProtocol, groupingLoginProtocol string,
+	models []ModelInfo,
+	cfg *config.Config,
+	evidence map[string]ProtocolEvidence,
+) *Classification {
 	catalog, _, err := loadModelCardCatalog(CatalogOptions{}, cfg)
 	if err != nil || catalog == nil {
 		return nil
@@ -124,9 +152,18 @@ func classifyFetchedModels(
 	if len(normalized) == 0 {
 		return nil
 	}
-	groups := groupProviderLoginModelsByProviderTemplate(providerName, groupingLoginProtocol, requestedLoginProtocol, provider, normalized, catalog, provider.AuthMode)
-	groups = ensureExplicitProviderLoginModelGroup(requestedLoginProtocol, provider, normalized, groups, catalog, provider.AuthMode)
+	groups := groupProviderLoginModelsByProviderTemplateWithEvidence(providerName, groupingLoginProtocol, requestedLoginProtocol, provider, normalized, catalog, provider.AuthMode, evidence)
+	groups = ensureExplicitProviderLoginModelGroupWithEvidence(requestedLoginProtocol, provider, normalized, groups, catalog, provider.AuthMode, evidence)
 	if len(groups) == 0 {
+		if evidence != nil {
+			// 已实测但所有模型都被网关明确拒绝：返回空分类，避免调用方
+			// 退化为“合并原始全量模型列表”。
+			return &Classification{
+				LoginProtocol:   NormalizeLoginProtocol(groupingLoginProtocol, provider.AuthMode),
+				RuntimeProtocol: RuntimeProtocolForLoginProtocol(groupingLoginProtocol),
+				TotalModels:     len(normalized),
+			}
+		}
 		return nil
 	}
 	primaryIndex := selectPrimaryProviderLoginModelGroup(groups, requestedLoginProtocol, provider, catalog)
@@ -134,7 +171,7 @@ func classifyFetchedModels(
 		return nil
 	}
 	primary := groups[primaryIndex]
-	verified, assumed := splitProviderFetchPrimaryModels(catalog, providerName, groupingLoginProtocol, provider, primary)
+	verified, assumed := splitProviderFetchPrimaryModelsWithEvidence(catalog, providerName, groupingLoginProtocol, provider, primary, evidence)
 	out := &Classification{
 		LoginProtocol:   primary.LoginProtocol,
 		RuntimeProtocol: primary.RuntimeProtocol,
@@ -175,6 +212,16 @@ func splitProviderFetchPrimaryModels(
 	provider config.Provider,
 	group LoginModelGroup,
 ) (verified, assumed []ModelInfo) {
+	return splitProviderFetchPrimaryModelsWithEvidence(catalog, providerName, loginProtocol, provider, group, nil)
+}
+
+func splitProviderFetchPrimaryModelsWithEvidence(
+	catalog *modelcard.Catalog,
+	providerName, loginProtocol string,
+	provider config.Provider,
+	group LoginModelGroup,
+	evidence map[string]ProtocolEvidence,
+) (verified, assumed []ModelInfo) {
 	runtimeProtocol := RuntimeProtocolForLoginProtocol(loginProtocol)
 	currentTemplate, _ := ResolveProviderTemplate(catalog, runtimeProtocol, provider)
 	ctx := modelcard.Context{
@@ -185,6 +232,28 @@ func splitProviderFetchPrimaryModels(
 		ProviderTemplate: strings.TrimSpace(currentTemplate.ID),
 	}
 	for _, model := range group.Models {
+		if evidence != nil {
+			if item, ok := protocolEvidenceForModel(evidence, model.ID); ok {
+				if item.Supports(group.RuntimeProtocol) {
+					verified = append(verified, model)
+				} else {
+					assumed = append(assumed, model)
+				}
+				continue
+			}
+			// 图片模型不做补全探测，仍由模型卡/图片启发式确认。
+			if group.RuntimeProtocol == LoginProtocolOpenAIImage || providerLoginModelIDContainsImageKeyword(model.ID) {
+				if providerFetchModelHasCardBacking(catalog, ctx, model.ID, group) {
+					verified = append(verified, model)
+				} else {
+					assumed = append(assumed, model)
+				}
+				continue
+			}
+			// 已启用探测但该模型因数量/时间预算未测：只能按假定处理。
+			assumed = append(assumed, model)
+			continue
+		}
 		if providerFetchModelHasCardBacking(catalog, ctx, model.ID, group) {
 			verified = append(verified, model)
 		} else {

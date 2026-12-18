@@ -205,6 +205,25 @@ func GroupProviderLoginModelsByProviderTemplate(
 	catalog *modelcard.Catalog,
 	authMode string,
 ) []LoginModelGroup {
+	return GroupProviderLoginModelsWithEvidence(
+		providerName, loginProtocol, requestedLoginProtocol,
+		provider, models, catalog, authMode, nil,
+	)
+}
+
+// GroupProviderLoginModelsWithEvidence 与 GroupProviderLoginModelsByProviderTemplate
+// 相同，但把真实补全探测得到的协议证据作为第一优先级：
+//   - probe supported → 只进入实测支持的协议组（忽略模型卡的协议猜测）；
+//   - probe 全部 unsupported → 排除该模型；
+//   - probe 仅 unknown/未探测 → 回退到模型卡协议提示或当前协议（assumed）。
+func GroupProviderLoginModelsWithEvidence(
+	providerName, loginProtocol, requestedLoginProtocol string,
+	provider config.Provider,
+	models []ModelInfo,
+	catalog *modelcard.Catalog,
+	authMode string,
+	evidence map[string]ProtocolEvidence,
+) []LoginModelGroup {
 	if len(models) == 0 {
 		return nil
 	}
@@ -224,19 +243,30 @@ func GroupProviderLoginModelsByProviderTemplate(
 		if modelID == "" {
 			continue
 		}
-		recommendations := catalog.RecommendedProviderTemplates(ctx, modelID)
-		if imageTemplate, ok := providerLoginAutoImageModelTemplate(catalog, requestedLoginProtocol, modelID, recommendations); ok {
-			recommendations = []modelcard.RecommendedProviderTemplateMatch{{
-				Template: imageTemplate,
-			}}
-		}
-		if len(recommendations) == 0 && hasCurrentTemplate {
-			recommendations = []modelcard.RecommendedProviderTemplateMatch{{
-				Template: currentTemplate,
-			}}
-		}
-		if len(recommendations) == 0 {
-			recommendations = []modelcard.RecommendedProviderTemplateMatch{{}}
+		modelEvidence, hasEvidence := protocolEvidenceForModel(evidence, modelID)
+		var recommendations []modelcard.RecommendedProviderTemplateMatch
+		switch {
+		case hasEvidence && modelEvidence.HasSupported():
+			recommendations = providerLoginRecommendationsForEvidence(catalog, modelEvidence)
+		case hasEvidence && modelEvidence.AllTestedUnsupported():
+			// 网关明确拒绝所有已测协议：不能因为模型卡或当前协议回退而保留。
+			continue
+		default:
+			// 未探测或探测无法定性：模型卡仅作为回退提示。
+			recommendations = catalog.RecommendedProviderTemplates(ctx, modelID)
+			if imageTemplate, ok := providerLoginAutoImageModelTemplate(catalog, requestedLoginProtocol, modelID, recommendations); ok {
+				recommendations = []modelcard.RecommendedProviderTemplateMatch{{
+					Template: imageTemplate,
+				}}
+			}
+			if len(recommendations) == 0 && hasCurrentTemplate {
+				recommendations = []modelcard.RecommendedProviderTemplateMatch{{
+					Template: currentTemplate,
+				}}
+			}
+			if len(recommendations) == 0 {
+				recommendations = []modelcard.RecommendedProviderTemplateMatch{{}}
+			}
 		}
 		for _, recommendation := range recommendations {
 			template := recommendation.Template
@@ -270,6 +300,35 @@ func GroupProviderLoginModelsByProviderTemplate(
 	return groups
 }
 
+func providerLoginRecommendationsForEvidence(catalog *modelcard.Catalog, evidence ProtocolEvidence) []modelcard.RecommendedProviderTemplateMatch {
+	if catalog == nil {
+		return nil
+	}
+	out := make([]modelcard.RecommendedProviderTemplateMatch, 0, len(evidence.Supported))
+	seen := make(map[string]struct{}, len(evidence.Supported))
+	for _, protocol := range evidence.Supported {
+		runtimeProtocol := RuntimeProtocolForLoginProtocol(protocol)
+		template, ok := catalog.ProviderTemplateForProtocol(runtimeProtocol)
+		if !ok || strings.TrimSpace(template.ID) == "" {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(template.ID))
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, modelcard.RecommendedProviderTemplateMatch{
+			Template: template,
+			Applied: []modelcard.AppliedCard{{
+				CardID:           "probe." + runtimeProtocol,
+				ProviderTemplate: template.ID,
+				Score:            100,
+			}},
+		})
+	}
+	return out
+}
+
 // groupProviderLoginModelsByProviderTemplate 是包内既有点名的兼容包装。
 func groupProviderLoginModelsByProviderTemplate(
 	providerName, loginProtocol, requestedLoginProtocol string,
@@ -279,6 +338,17 @@ func groupProviderLoginModelsByProviderTemplate(
 	authMode string,
 ) []LoginModelGroup {
 	return GroupProviderLoginModelsByProviderTemplate(providerName, loginProtocol, requestedLoginProtocol, provider, models, catalog, authMode)
+}
+
+func groupProviderLoginModelsByProviderTemplateWithEvidence(
+	providerName, loginProtocol, requestedLoginProtocol string,
+	provider config.Provider,
+	models []ModelInfo,
+	catalog *modelcard.Catalog,
+	authMode string,
+	evidence map[string]ProtocolEvidence,
+) []LoginModelGroup {
+	return GroupProviderLoginModelsWithEvidence(providerName, loginProtocol, requestedLoginProtocol, provider, models, catalog, authMode, evidence)
 }
 
 // EnsureExplicitProviderLoginModelGroup 当用户显式指定了非 auto、非 openai
@@ -291,6 +361,23 @@ func EnsureExplicitProviderLoginModelGroup(
 	groups []LoginModelGroup,
 	catalog *modelcard.Catalog,
 	authMode string,
+) []LoginModelGroup {
+	return EnsureExplicitProviderLoginModelGroupWithEvidence(
+		requestedLoginProtocol, provider, models, groups, catalog, authMode, nil,
+	)
+}
+
+// EnsureExplicitProviderLoginModelGroupWithEvidence 是
+// EnsureExplicitProviderLoginModelGroup 的证据感知版本：探测已确认不支持
+// 请求协议的模型不会再被合成组重新带回。
+func EnsureExplicitProviderLoginModelGroupWithEvidence(
+	requestedLoginProtocol string,
+	provider config.Provider,
+	models []ModelInfo,
+	groups []LoginModelGroup,
+	catalog *modelcard.Catalog,
+	authMode string,
+	evidence map[string]ProtocolEvidence,
 ) []LoginModelGroup {
 	if IsAutoLoginProtocol(requestedLoginProtocol) || len(models) == 0 {
 		return groups
@@ -313,6 +400,14 @@ func EnsureExplicitProviderLoginModelGroup(
 		HasTemplate:      hasTemplate,
 	}
 	for _, model := range models {
+		if item, ok := protocolEvidenceForModel(evidence, model.ID); ok {
+			if item.HasSupported() && !item.Supports(runtimeProtocol) {
+				continue
+			}
+			if item.AllTestedUnsupported() {
+				continue
+			}
+		}
 		groupModel := model
 		groupModel.ID = normalizeProviderModelID(groupModel.ID, loginProtocol)
 		if strings.TrimSpace(groupModel.DisplayName) == "" {
@@ -339,6 +434,18 @@ func ensureExplicitProviderLoginModelGroup(
 	authMode string,
 ) []LoginModelGroup {
 	return EnsureExplicitProviderLoginModelGroup(requestedLoginProtocol, provider, models, groups, catalog, authMode)
+}
+
+func ensureExplicitProviderLoginModelGroupWithEvidence(
+	requestedLoginProtocol string,
+	provider config.Provider,
+	models []ModelInfo,
+	groups []LoginModelGroup,
+	catalog *modelcard.Catalog,
+	authMode string,
+	evidence map[string]ProtocolEvidence,
+) []LoginModelGroup {
+	return EnsureExplicitProviderLoginModelGroupWithEvidence(requestedLoginProtocol, provider, models, groups, catalog, authMode, evidence)
 }
 
 func providerLoginModelGroupsContainExplicitProtocol(groups []LoginModelGroup, runtimeProtocol string, template modelcard.ProviderTemplate, hasTemplate bool) bool {

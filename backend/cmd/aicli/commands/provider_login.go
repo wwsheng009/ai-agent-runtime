@@ -318,32 +318,41 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 	}
 	var modelProbes []providerops.ModelProbeMatrix
 	var modelProbeWarnings []string
-	if isAutoLoginProtocol(loginProtocol) && authMode == providerAuthModeAPIKey && !req.SkipModelProbe {
+	var modelProbeEvidence map[string]providerops.ProtocolEvidence
+	if authMode == providerAuthModeAPIKey && !req.SkipModelProbe &&
+		!strings.EqualFold(runtimeProtocol, providerLoginProtocolOpenAIImage) {
 		if req.Interactive && req.Prompter != nil {
-			req.Prompter.PrintLine("自动协议识别：对缺少协议映射的模型发送最小补全探测（可能产生少量费用；--skip-model-probe 可跳过）。")
+			req.Prompter.PrintLine("协议实测：对所有非图片模型发送最小补全探测（可能产生少量费用；--skip-model-probe 可跳过）。")
 		}
 		probeProvider := candidate
 		if exists && strings.TrimSpace(existing.Protocol) != "" {
 			// /models may validate as openai even for a saved Codex provider.
 			// Keep its custom completion path attached to its original protocol.
 			probeProvider.Protocol = existing.Protocol
+		} else if strings.TrimSpace(probeProvider.Protocol) == "" || isAutoLoginProtocol(probeProvider.Protocol) {
+			probeProvider.Protocol = runtimeProtocolForLoginProtocol(groupingProtocol)
 		}
-		discovery, err := providerops.ProbeUnclassifiedLoginModels(modelsCtx, providerops.LoginProbeRequest{
+		discovery, err := providerops.ProbeLoginModels(modelsCtx, providerops.LoginProbeRequest{
 			Config: cfg, ProviderName: providerName, LoginProtocol: groupingProtocol,
 			Provider: probeProvider, Models: modelsResult.Models, Catalog: modelCardCatalog,
 			DefaultModel: firstNonEmptyText(req.DefaultModel, candidate.DefaultModel), Timeout: modelsTimeout,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("auto protocol probe: %w", err)
+			return nil, fmt.Errorf("protocol probe: %w", err)
 		}
 		modelCardCatalog, modelsResult.Models = discovery.Catalog, discovery.Models
 		modelProbes, modelProbeWarnings = discovery.Probes, discovery.Warnings
+		modelProbeEvidence = discovery.Evidence
 		if len(modelsResult.Models) == 0 {
-			return nil, fmt.Errorf("no models remain after auto protocol probes: %s", strings.Join(modelProbeWarnings, "; "))
+			probeLabel := "protocol"
+			if isAutoLoginProtocol(loginProtocol) {
+				probeLabel = "auto protocol"
+			}
+			return nil, fmt.Errorf("no models remain after %s probes: %s", probeLabel, strings.Join(modelProbeWarnings, "; "))
 		}
 	}
-	modelGroups := groupProviderLoginModelsByProviderTemplate(providerName, groupingProtocol, loginProtocol, candidate, modelsResult.Models, modelCardCatalog, authMode)
-	modelGroups = ensureExplicitProviderLoginModelGroup(loginProtocol, candidate, modelsResult.Models, modelGroups, modelCardCatalog, authMode)
+	modelGroups := groupProviderLoginModelsByProviderTemplateWithEvidence(providerName, groupingProtocol, loginProtocol, candidate, modelsResult.Models, modelCardCatalog, authMode, modelProbeEvidence)
+	modelGroups = ensureExplicitProviderLoginModelGroupWithEvidence(loginProtocol, candidate, modelsResult.Models, modelGroups, modelCardCatalog, authMode, modelProbeEvidence)
 	primaryGroupIndex := selectPrimaryProviderLoginModelGroup(modelGroups, loginProtocol, candidate, modelCardCatalog)
 	if primaryGroupIndex < 0 {
 		return nil, fmt.Errorf("models endpoint returned no supported models")
@@ -1518,14 +1527,7 @@ func normalizeProviderLoginModelsForProtocol(models []providerModelInfo, loginPr
 	return dedupeProviderModels(out)
 }
 
-type providerLoginModelGroup struct {
-	Key              string
-	LoginProtocol    string
-	RuntimeProtocol  string
-	ProviderTemplate modelcard.ProviderTemplate
-	HasTemplate      bool
-	Models           []providerModelInfo
-}
+type providerLoginModelGroup = providerops.LoginModelGroup
 
 type providerLoginGroupedProvider struct {
 	Name             string
@@ -1546,69 +1548,22 @@ func groupProviderLoginModelsByProviderTemplate(
 	catalog *modelcard.Catalog,
 	authMode string,
 ) []providerLoginModelGroup {
-	if len(models) == 0 {
-		return nil
-	}
-	runtimeProtocol := runtimeProtocolForLoginProtocol(loginProtocol)
-	currentTemplate, hasCurrentTemplate := resolveProviderLoginProviderTemplate(catalog, runtimeProtocol, provider)
-	ctx := modelcard.Context{
-		ProviderName:     providerName,
-		LoginProtocol:    loginProtocol,
-		RuntimeProtocol:  runtimeProtocol,
-		BaseURL:          provider.BaseURL,
-		ProviderTemplate: strings.TrimSpace(currentTemplate.ID),
-	}
-	groups := make([]providerLoginModelGroup, 0)
-	indexByKey := make(map[string]int)
-	for _, model := range models {
-		modelID := strings.TrimSpace(model.ID)
-		if modelID == "" {
-			continue
-		}
-		recommendations := catalog.RecommendedProviderTemplates(ctx, modelID)
-		if imageTemplate, ok := providerLoginAutoImageModelTemplate(catalog, requestedLoginProtocol, modelID, recommendations); ok {
-			recommendations = []modelcard.RecommendedProviderTemplateMatch{{
-				Template: imageTemplate,
-			}}
-		}
-		if len(recommendations) == 0 && hasCurrentTemplate {
-			recommendations = []modelcard.RecommendedProviderTemplateMatch{{
-				Template: currentTemplate,
-			}}
-		}
-		if len(recommendations) == 0 {
-			recommendations = []modelcard.RecommendedProviderTemplateMatch{{}}
-		}
-		for _, recommendation := range recommendations {
-			template := recommendation.Template
-			hasTemplate := strings.TrimSpace(template.ID) != "" || strings.TrimSpace(template.Protocol) != ""
-			groupLoginProtocol := loginProtocolForProviderTemplate(template, hasTemplate, loginProtocol, authMode)
-			groupRuntimeProtocol := runtimeProtocolForLoginProtocol(groupLoginProtocol)
-			groupKey := providerLoginModelGroupKey(groupRuntimeProtocol, template, hasTemplate)
-			groupModel := model
-			groupModel.ID = normalizeProviderModelID(groupModel.ID, groupLoginProtocol)
-			if strings.TrimSpace(groupModel.ID) == "" {
-				continue
-			}
-			index, ok := indexByKey[groupKey]
-			if !ok {
-				index = len(groups)
-				indexByKey[groupKey] = index
-				groups = append(groups, providerLoginModelGroup{
-					Key:              groupKey,
-					LoginProtocol:    groupLoginProtocol,
-					RuntimeProtocol:  groupRuntimeProtocol,
-					ProviderTemplate: template,
-					HasTemplate:      hasTemplate,
-				})
-			}
-			groups[index].Models = append(groups[index].Models, groupModel)
-		}
-	}
-	for i := range groups {
-		groups[i].Models = dedupeProviderModels(groups[i].Models)
-	}
-	return groups
+	return providerops.GroupProviderLoginModelsByProviderTemplate(
+		providerName, loginProtocol, requestedLoginProtocol, provider, models, catalog, authMode,
+	)
+}
+
+func groupProviderLoginModelsByProviderTemplateWithEvidence(
+	providerName, loginProtocol, requestedLoginProtocol string,
+	provider config.Provider,
+	models []providerModelInfo,
+	catalog *modelcard.Catalog,
+	authMode string,
+	evidence map[string]providerops.ProtocolEvidence,
+) []providerLoginModelGroup {
+	return providerops.GroupProviderLoginModelsWithEvidence(
+		providerName, loginProtocol, requestedLoginProtocol, provider, models, catalog, authMode, evidence,
+	)
 }
 
 func ensureExplicitProviderLoginModelGroup(
@@ -1619,164 +1574,27 @@ func ensureExplicitProviderLoginModelGroup(
 	catalog *modelcard.Catalog,
 	authMode string,
 ) []providerLoginModelGroup {
-	if isAutoLoginProtocol(requestedLoginProtocol) || len(models) == 0 {
-		return groups
-	}
-	runtimeProtocol := runtimeProtocolForLoginProtocol(requestedLoginProtocol)
-	if strings.EqualFold(runtimeProtocol, "openai") {
-		return groups
-	}
-	template, hasTemplate := resolveProviderLoginProviderTemplate(catalog, runtimeProtocol, provider)
-	if providerLoginModelGroupsContainExplicitProtocol(groups, runtimeProtocol, template, hasTemplate) {
-		return groups
-	}
-	loginProtocol := loginProtocolForProviderTemplate(template, hasTemplate, requestedLoginProtocol, authMode)
-	groupRuntimeProtocol := runtimeProtocolForLoginProtocol(loginProtocol)
-	group := providerLoginModelGroup{
-		Key:              providerLoginModelGroupKey(groupRuntimeProtocol, template, hasTemplate),
-		LoginProtocol:    loginProtocol,
-		RuntimeProtocol:  groupRuntimeProtocol,
-		ProviderTemplate: template,
-		HasTemplate:      hasTemplate,
-	}
-	for _, model := range models {
-		groupModel := model
-		groupModel.ID = normalizeProviderModelID(groupModel.ID, loginProtocol)
-		if strings.TrimSpace(groupModel.DisplayName) == "" {
-			groupModel.DisplayName = groupModel.ID
-		}
-		if strings.TrimSpace(groupModel.ID) != "" {
-			group.Models = append(group.Models, groupModel)
-		}
-	}
-	group.Models = dedupeProviderModels(group.Models)
-	if len(group.Models) == 0 {
-		return groups
-	}
-	return []providerLoginModelGroup{group}
+	return providerops.EnsureExplicitProviderLoginModelGroup(
+		requestedLoginProtocol, provider, models, groups, catalog, authMode,
+	)
 }
 
-func providerLoginModelGroupsContainExplicitProtocol(groups []providerLoginModelGroup, runtimeProtocol string, template modelcard.ProviderTemplate, hasTemplate bool) bool {
-	for _, group := range groups {
-		if hasTemplate && group.HasTemplate && sameProviderLoginTemplateID(group.ProviderTemplate, template) {
-			return true
-		}
-		if strings.EqualFold(group.RuntimeProtocol, runtimeProtocol) {
-			return true
-		}
-	}
-	return false
-}
-
-func providerLoginAutoImageModelTemplate(catalog *modelcard.Catalog, requestedLoginProtocol, modelID string, recommendations []modelcard.RecommendedProviderTemplateMatch) (modelcard.ProviderTemplate, bool) {
-	if !isAutoLoginProtocol(requestedLoginProtocol) || !providerLoginModelIDContainsImageKeyword(modelID) {
-		return modelcard.ProviderTemplate{}, false
-	}
-	if providerLoginRecommendationsHaveNonFallback(recommendations) {
-		return modelcard.ProviderTemplate{}, false
-	}
-	return catalog.ProviderTemplateForProtocol(providerLoginProtocolOpenAIImage)
-}
-
-func providerLoginModelIDContainsImageKeyword(modelID string) bool {
-	return strings.Contains(strings.ToLower(strings.TrimSpace(modelID)), "image")
-}
-
-func providerLoginRecommendationsHaveNonFallback(recommendations []modelcard.RecommendedProviderTemplateMatch) bool {
-	for _, recommendation := range recommendations {
-		if len(recommendation.Applied) == 0 {
-			// Template-only recommendation without applied cards is treated as non-fallback.
-			if strings.TrimSpace(recommendation.Template.ID) != "" || strings.TrimSpace(recommendation.Template.Protocol) != "" {
-				return true
-			}
-			continue
-		}
-		for _, item := range recommendation.Applied {
-			if !item.Fallback {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func loginProtocolForProviderTemplate(template modelcard.ProviderTemplate, hasTemplate bool, fallbackLoginProtocol, authMode string) string {
-	if hasTemplate {
-		protocol := strings.ToLower(strings.TrimSpace(template.Protocol))
-		if protocol == "codex" {
-			if normalizeProviderAuthMode(authMode) == providerAuthModeOAuth && strings.EqualFold(fallbackLoginProtocol, "codex-oauth") {
-				return "codex-oauth"
-			}
-			return "codex-apikey"
-		}
-		if protocol != "" {
-			return protocol
-		}
-	}
-	if isAutoLoginProtocol(fallbackLoginProtocol) {
-		return "openai"
-	}
-	return normalizeLoginProtocol(fallbackLoginProtocol, authMode)
-}
-
-func providerLoginModelGroupKey(runtimeProtocol string, template modelcard.ProviderTemplate, hasTemplate bool) string {
-	if hasTemplate && strings.TrimSpace(template.ID) != "" {
-		return strings.ToLower(strings.TrimSpace(template.ID))
-	}
-	runtimeProtocol = strings.ToLower(strings.TrimSpace(runtimeProtocol))
-	if runtimeProtocol == "" {
-		return "openai"
-	}
-	return runtimeProtocol
+func ensureExplicitProviderLoginModelGroupWithEvidence(
+	requestedLoginProtocol string,
+	provider config.Provider,
+	models []providerModelInfo,
+	groups []providerLoginModelGroup,
+	catalog *modelcard.Catalog,
+	authMode string,
+	evidence map[string]providerops.ProtocolEvidence,
+) []providerLoginModelGroup {
+	return providerops.EnsureExplicitProviderLoginModelGroupWithEvidence(
+		requestedLoginProtocol, provider, models, groups, catalog, authMode, evidence,
+	)
 }
 
 func selectPrimaryProviderLoginModelGroup(groups []providerLoginModelGroup, requestedLoginProtocol string, provider config.Provider, catalog *modelcard.Catalog) int {
-	if len(groups) == 0 {
-		return -1
-	}
-	if !isAutoLoginProtocol(requestedLoginProtocol) {
-		runtimeProtocol := runtimeProtocolForLoginProtocol(requestedLoginProtocol)
-		if template, ok := resolveProviderLoginProviderTemplate(catalog, runtimeProtocol, provider); ok {
-			for i, group := range groups {
-				if group.HasTemplate && sameProviderLoginTemplateID(group.ProviderTemplate, template) {
-					return i
-				}
-			}
-		}
-		for i, group := range groups {
-			if strings.EqualFold(group.RuntimeProtocol, runtimeProtocol) {
-				return i
-			}
-		}
-	}
-	best := 0
-	for i := 1; i < len(groups); i++ {
-		if len(groups[i].Models) > len(groups[best].Models) {
-			best = i
-			continue
-		}
-		if len(groups[i].Models) == len(groups[best].Models) && providerLoginProtocolRank(groups[i].RuntimeProtocol) < providerLoginProtocolRank(groups[best].RuntimeProtocol) {
-			best = i
-		}
-	}
-	return best
-}
-
-func providerLoginProtocolRank(protocol string) int {
-	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "openai":
-		return 0
-	case providerLoginProtocolOpenAIImage:
-		return 1
-	case "codex":
-		return 2
-	case "anthropic":
-		return 3
-	case "gemini":
-		return 4
-	default:
-		return 10
-	}
+	return providerops.SelectPrimaryProviderLoginModelGroup(groups, requestedLoginProtocol, provider, catalog)
 }
 
 func buildProviderLoginAdditionalGroupedProviders(

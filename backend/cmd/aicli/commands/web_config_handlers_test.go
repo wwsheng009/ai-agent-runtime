@@ -778,7 +778,8 @@ func TestHandleChatWebAPIConfigProviders_FetchModelsRuntimeOnlySeesDisk(t *testi
 
 	// fetch-models 不带内联 key：应使用磁盘最新内联 key 去验证。
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name": "alpha",
+		"name":             "alpha",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -882,7 +883,8 @@ func TestHandleChatWebAPIConfigProviders_APIKeyUpdateWritesKeyStore(t *testing.T
 
 	// 4) web fetch-models 读路径与运行时一致：都使用新 key。
 	rec2 := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name": "alpha",
+		"name":             "alpha",
+		"skip_model_probe": true,
 	})
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("fetch-models status = %d, want 200; body: %s", rec2.Code, rec2.Body.String())
@@ -1194,6 +1196,136 @@ func fetchModelsContains(list []string, want string) bool {
 	return false
 }
 
+// fetchModelsProbeFirstServer 模拟一个网关：/models 列出混合模型，真实补全
+// 探测结果与模型卡提示故意不同（例如 gpt-6-astra 有 codex 卡但只支持 chat）。
+func fetchModelsProbeFirstServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"gpthelp/gpt-6-astra"},
+			{"id":"gpthelp/gpt-6.1-sol"},
+			{"id":"gpthelp/gpt-6.2-astra"},
+			{"id":"gpthelp/gpt-image-2"},
+			{"id":"claude-sonnet-4-6"}
+		]}`))
+	})
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		if model == "gpthelp/gpt-6-astra" || model == "gpthelp/gpt-6.1-sol" {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"model is not supported for this format"}}`))
+	})
+	mux.HandleFunc("/v1/responses", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		if model == "gpthelp/gpt-6.1-sol" || model == "gpthelp/gpt-6.2-astra" {
+			_, _ = w.Write([]byte(`{"object":"response","id":"resp_1","output":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"model is not supported for this format"}}`))
+	})
+	mux.HandleFunc("/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		if model == "claude-sonnet-4-6" {
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","content":[{"type":"text","text":"hi"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"model is not supported for this format"}}`))
+	})
+	return httptest.NewServer(mux)
+}
+
+func TestHandleChatWebAPIConfigProvidersFetchModels_UsesProbeAsPrimary(t *testing.T) {
+	srv := fetchModelsProbeFirstServer(t)
+	defer srv.Close()
+
+	withWebConfigTestSession(t, webConfigTestYAML)
+
+	for _, tc := range []struct {
+		name           string
+		protocol       string
+		wantModels     []string
+		wantExcluded   []string
+		wantCodexGroup []string
+	}{
+		{
+			name:           "openai",
+			protocol:       "openai",
+			wantModels:     []string{"gpthelp/gpt-6-astra", "gpthelp/gpt-6.1-sol"},
+			wantExcluded:   []string{"gpthelp/gpt-6.2-astra", "gpthelp/gpt-image-2", "claude-sonnet-4-6"},
+			wantCodexGroup: []string{"gpthelp/gpt-6.1-sol", "gpthelp/gpt-6.2-astra"},
+		},
+		{
+			name:         "codex",
+			protocol:     "codex",
+			wantModels:   []string{"gpthelp/gpt-6.1-sol", "gpthelp/gpt-6.2-astra"},
+			wantExcluded: []string{"gpthelp/gpt-6-astra", "gpthelp/gpt-image-2", "claude-sonnet-4-6"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
+				"protocol": tc.protocol,
+				"base_url": srv.URL,
+				"api_key":  "sk-probe-first",
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+			}
+			var resp fetchModelsClassifiedResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.Protocol != tc.protocol {
+				t.Fatalf("protocol = %q, want %q", resp.Protocol, tc.protocol)
+			}
+			if strings.Join(resp.Models, ",") != strings.Join(tc.wantModels, ",") {
+				t.Fatalf("models = %v, want %v", resp.Models, tc.wantModels)
+			}
+			for _, leak := range tc.wantExcluded {
+				if fetchModelsContains(resp.Models, leak) {
+					t.Errorf("models 混入了不应支持的模型 %q: %v", leak, resp.Models)
+				}
+			}
+			if resp.VerifiedCnt != len(tc.wantModels) || resp.AssumedCnt != 0 {
+				t.Errorf("verified/assumed = %d/%d, want %d/0", resp.VerifiedCnt, resp.AssumedCnt, len(tc.wantModels))
+			}
+			// gpt-6-astra 虽然卡片推荐 codex，但实测只支持 openai：不能出现在 codex 组。
+			codexGroup := fetchModelsGroupByProtocol(t, resp.Groups, "codex")
+			if codexGroup == nil {
+				t.Fatalf("missing codex group: %+v", resp.Groups)
+			}
+			if tc.wantCodexGroup != nil && strings.Join(codexGroup.Models, ",") != strings.Join(tc.wantCodexGroup, ",") {
+				t.Fatalf("codex group = %v, want %v", codexGroup.Models, tc.wantCodexGroup)
+			}
+			if fetchModelsContains(codexGroup.Models, "gpthelp/gpt-6-astra") {
+				t.Fatalf("codex group must follow actual probe, not card hint: %v", codexGroup.Models)
+			}
+			// 图片模型不走补全探测，仍由 openai.images 卡片归类。
+			imageGroup := fetchModelsGroupByProtocol(t, resp.Groups, "openai_image")
+			if imageGroup == nil || !fetchModelsContains(imageGroup.Models, "gpthelp/gpt-image-2") {
+				t.Fatalf("missing image group: %+v", resp.Groups)
+			}
+			// 模型卡仍补充能力信息。
+			meta, ok := resp.ModelMetadata["gpthelp/gpt-6.1-sol"]
+			if !ok || meta.MaxContextTokens != 1000000 || !meta.ReasoningModel {
+				t.Fatalf("model card info supplement missing: %+v", resp.ModelMetadata)
+			}
+		})
+	}
+}
+
 // TestHandleChatWebAPIConfigProvidersFetchModels_FiltersOtherProtocols 验证
 // 聚合网关混合协议列表的按协议过滤：openai provider 的 fetch-models 只返回
 // openai 组模型，claude-*/gemini-*/codex 卡片模型归入其他协议组。
@@ -1206,8 +1338,9 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_FiltersOtherProtocols(t *tes
 	withWebConfigTestSession(t, yaml)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name":     "alpha",
-		"protocol": "openai",
+		"name":             "alpha",
+		"protocol":         "openai",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1297,8 +1430,9 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_FiltersForAnthropicProvider(
 	withWebConfigTestSession(t, yaml)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name":     "alpha",
-		"protocol": "anthropic",
+		"name":             "alpha",
+		"protocol":         "anthropic",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1351,9 +1485,10 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NewProviderClassified(t *tes
 	withWebConfigTestSession(t, webConfigTestYAML)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"protocol": "openai",
-		"base_url": srv.URL,
-		"api_key":  "sk-temp-probe-777",
+		"protocol":         "openai",
+		"base_url":         srv.URL,
+		"api_key":          "sk-temp-probe-777",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1392,9 +1527,10 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_CodexProviderExcludesAssumed
 	withWebConfigTestSession(t, webConfigTestYAML)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"protocol": "codex",
-		"base_url": srv.URL,
-		"api_key":  "sk-temp-probe-778",
+		"protocol":         "codex",
+		"base_url":         srv.URL,
+		"api_key":          "sk-temp-probe-778",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1500,7 +1636,8 @@ cards:
 	withWebConfigTestSession(t, yamlContent)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name": "alpha",
+		"name":             "alpha",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1573,7 +1710,8 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_SavedProvider(t *testing.T) 
 	withWebConfigTestSession(t, yaml)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name": "alpha",
+		"name":             "alpha",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1620,9 +1758,10 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NewProvider(t *testing.T) {
 	withWebConfigTestSession(t, webConfigTestYAML)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"protocol": "openai",
-		"base_url": srv.URL,
-		"api_key":  "sk-temp-probe-777",
+		"protocol":         "openai",
+		"base_url":         srv.URL,
+		"api_key":          "sk-temp-probe-777",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1908,7 +2047,8 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_AnonymousEndpointNotice(t *t
 	withWebConfigTestSession(t, yaml)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name": "alpha",
+		"name":             "alpha",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -1943,7 +2083,8 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NoNoticeWhenAuthRequired(t *
 	withWebConfigTestSession(t, yaml)
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
-		"name": "alpha",
+		"name":             "alpha",
+		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())

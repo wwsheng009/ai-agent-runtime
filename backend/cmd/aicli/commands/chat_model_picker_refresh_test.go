@@ -141,12 +141,15 @@ func TestRefreshChatPickerProviderModelsRequiresProvider(t *testing.T) {
 // list was opened on and writes the fetched catalog back to the config file.
 func TestRefreshChatPickerProviderModelsWritesFetchedCatalog(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"m-a"},{"id":"m-b"},{"id":"m-c"}]}`))
+		case "/v1/chat/completions":
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}]}`))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"m-a"},{"id":"m-b"},{"id":"m-c"}]}`))
 	}))
 	defer server.Close()
 

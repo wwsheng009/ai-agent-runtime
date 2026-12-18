@@ -30,9 +30,9 @@ const (
 	ChatWebAPIConfigProvidersDeletePath  = "/web/api/config/providers/delete"
 	ChatWebAPIConfigProvidersEnabledPath = "/web/api/config/providers/enabled"
 	ChatWebAPIConfigProvidersModelsPath  = "/web/api/config/providers/fetch-models"
-	// probe-models 对 assumed（无 model card 数据）的模型用各协议最小补全
-	// 请求实测网关支持情况（provider_model_probe.go），结果可写回用户级
-	// model_cards.yaml 沉淀为探测卡片，让后续分类把 assumed 升级为 verified。
+	// probe-models 对模型做各协议最小补全实测（provider_model_probe.go）；
+	// 结果可写回用户级 model_cards.yaml 作为回退提示缓存，但协议支持仍以
+	// 实时补全探测为第一优先级。
 	ChatWebAPIConfigProvidersProbeModelsPath = "/web/api/config/providers/probe-models"
 	// auto-import 参照 aicli login 的自动生成逻辑（provider_login.go
 	// runProviderLogin）：由 name + base_url + api_key 探测协议、拉取模型
@@ -236,11 +236,12 @@ type chatWebProviderEnabledRequest struct {
 // APIKey 直接提供连接参数做“新增前探测”。APIKey 非空时优先用于本次请求
 // （与 login 内联 key 语义一致），不会写入磁盘配置。
 type chatWebProviderFetchModelsRequest struct {
-	Name       string  `json:"name"`
-	Protocol   string  `json:"protocol"`
-	BaseURL    string  `json:"base_url"`
-	APIKey     *string `json:"api_key,omitempty"`
-	ModelsPath string  `json:"models_path,omitempty"`
+	Name           string  `json:"name"`
+	Protocol       string  `json:"protocol"`
+	BaseURL        string  `json:"base_url"`
+	APIKey         *string `json:"api_key,omitempty"`
+	ModelsPath     string  `json:"models_path,omitempty"`
+	SkipModelProbe bool    `json:"skip_model_probe,omitempty"`
 }
 
 // chatWebProviderProbeModelsRequest 是 POST
@@ -1075,31 +1076,66 @@ func HandleChatWebAPIConfigProvidersFetchModels(w http.ResponseWriter, r *http.R
 	if modelsEndpointAllowsAnonymous(probeClient, result.Endpoint, normalizeLoginProtocol(req.Protocol, provider.AuthMode)) {
 		authNotice = "该模型列表端点未校验 API key（匿名可访问），获取模型列表成功不代表 key 有效；key 是否有效请以聊天/补全请求为准。"
 	}
+	groupingProtocol := resolveProviderFetchModelsLoginProtocol(req.Protocol, provider)
+	requestedProtocol := strings.TrimSpace(req.Protocol)
+	if requestedProtocol == "" {
+		requestedProtocol = groupingProtocol
+	}
+	var probeEvidence map[string]providerops.ProtocolEvidence
+	var probeWarnings []string
+	runtimeProtocol := runtimeProtocolForLoginProtocol(groupingProtocol)
+	if !req.SkipModelProbe &&
+		!strings.EqualFold(strings.TrimSpace(provider.AuthMode), agentconfig.AuthKeyTypeOAuth) &&
+		!strings.EqualFold(runtimeProtocol, providerLoginProtocolOpenAIImage) {
+		probeProvider := provider
+		if runtimeProtocol != "" {
+			probeProvider.Protocol = runtimeProtocol
+		}
+		probeResult := providerops.ProbeModelsForClassification(providerops.ClassificationProbeRequest{
+			Context:              r.Context(),
+			Config:               configPtrOrNil(session),
+			ProviderName:         req.Name,
+			Provider:             probeProvider,
+			CurrentLoginProtocol: groupingProtocol,
+			Models:               result.Models,
+			DefaultModel:         provider.DefaultModel,
+			MaxModels:            providerops.ClassificationProbeDefaultMaxModels,
+			Budget:               providerops.ClassificationProbeDefaultBudget,
+			RequestTimeout:       providerops.ClassificationProbeDefaultRequestTimeout,
+			MaxConcurrency:       providerops.ClassificationProbeDefaultConcurrency,
+		})
+		probeEvidence = probeResult.Evidence
+		probeWarnings = append(probeWarnings, probeResult.Warnings...)
+	}
 	response := map[string]interface{}{
 		"status":      "ok",
 		"endpoint":    result.Endpoint,
 		"models":      providerModelIDs(result.Models),
 		"auth_notice": authNotice,
 	}
+	if len(probeWarnings) > 0 {
+		response["warnings"] = probeWarnings
+	}
 	// 与 aicli login 同源的按协议分类：聚合网关（如 new-api）的 /models 会
 	// 同时列出 gpt-*/claude-*/gemini-* 等多协议模型，provider 只绑定一种
 	// 协议，直接把全量 ID 合并进 supported_models 会污染配置。这里按
-	// model card 推荐分组后只把与 provider 协议一致的主组作为 models 返回，
-	// 其他协议组放入 groups 供前端提示（需要时走「自动导入」生成独立
-	// provider）。分类不可用时退化为原始全量列表（旧行为）。
+	// 真实补全探测结果分组（模型卡只补充能力/回退提示），只把与 provider
+	// 协议一致的主组作为 models 返回，其他协议组放入 groups 供前端提示
+	// （需要时走「自动导入」生成独立 provider）。探测未启用时退化为模型卡
+	// 分类；分类不可用时退化为原始全量列表（旧行为）。
 	//
-	// 主组内部再区分 verified / assumed：assumed 是“未匹配任何 model card、
-	// 仅跟随当前协议 fallback”的模型。/v1/models 是 OpenAI 风格端点，列出
-	// 的模型几乎必然支持 chat/completions，因此 openai 协议下照旧合并
-	// （旧行为）；codex/anthropic 等协议下无证据假定会得到错误列表——实测
-	// opencode.ai 网关对 minimax/kimi 走 /v1/responses 会明确拒绝——这些
-	// 模型单独放入 assumed_models 供前端提示，不并入 supported_models。
-	groupingProtocol := resolveProviderFetchModelsLoginProtocol(req.Protocol, provider)
-	requestedProtocol := strings.TrimSpace(req.Protocol)
-	if requestedProtocol == "" {
-		requestedProtocol = groupingProtocol
+	// 主组内部再区分 verified / assumed：verified 是实测支持的协议（图片
+	// 模型除外，仍按卡片）；assumed 是探测无法定性/未探测而回退到
+	// model_cards 或当前协议的模型。openai 协议沿用旧行为并入 assumed；
+	// codex/anthropic 等协议只合并 verified，assumed 单独放入 assumed_models
+	// 供前端提示，不并入 supported_models。
+	var classification *providerFetchModelsClassification
+	if probeEvidence != nil {
+		classification = classifyProviderFetchedModelsWithEvidence(req.Name, provider, requestedProtocol, groupingProtocol, result.Models, configPtrOrNil(session), probeEvidence)
+	} else {
+		classification = classifyProviderFetchedModels(req.Name, provider, requestedProtocol, groupingProtocol, result.Models, configPtrOrNil(session))
 	}
-	if classification := classifyProviderFetchedModels(req.Name, provider, requestedProtocol, groupingProtocol, result.Models, configPtrOrNil(session)); classification != nil {
+	if classification != nil {
 		primaryCount := len(classification.PrimaryModels)
 		models := classification.PrimaryModels
 		if !strings.EqualFold(classification.RuntimeProtocol, "openai") && len(classification.AssumedModels) > 0 {
@@ -1139,7 +1175,7 @@ const providerProbeMaxModels = 200
 // 连接参数解析与 fetch-models 一致：已保存 provider 以磁盘配置为基底
 // （含 key / proxy / headers），内联 api_key / base_url / protocol 优先；
 // api_key 只用于本次请求，不写磁盘。write_back（默认 true）把 supported
-// 结论写回用户级 model_cards.yaml，后续分类自动把对应模型升级为 verified。
+// 结论写回用户级 model_cards.yaml 作为回退提示；实时探测仍是协议主证据。
 func HandleChatWebAPIConfigProvidersProbeModels(w http.ResponseWriter, r *http.Request) {
 	if !chatWebRequireMethod(w, r, http.MethodPost) {
 		return

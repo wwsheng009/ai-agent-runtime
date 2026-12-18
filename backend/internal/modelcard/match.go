@@ -102,10 +102,8 @@ func modelMatcherScore(modelID string, match MatchSpec) (int, bool) {
 	if fuzzyMatchAnyModelID(match.Aliases, modelID) {
 		return 60, true
 	}
-	for _, pattern := range match.ModelPatterns {
-		if matchPatternFold(pattern, modelID) {
-			return 30, true
-		}
+	if matchAnyModelPatternFold(match.ModelPatterns, modelID) {
+		return 30, true
 	}
 	return 0, false
 }
@@ -257,19 +255,43 @@ func containsAnyFold(value string, needles []string) bool {
 	return false
 }
 
-func matchPatternFold(pattern, value string) bool {
-	pattern = strings.TrimSpace(pattern)
-	value = strings.TrimSpace(value)
-	if pattern == "" || value == "" {
+// matchAnyModelPatternFold 支持 glob 与正则两类 model_patterns：
+//   - glob（如 gpt-*、gpt-[0-9]*、gpthelp/*）按完整模型 ID 及去命名空间
+//     后的变体匹配，使 gpthelp/gpt-6.1-sol 这类网关模型也能命中标准 gpt
+//     规则，同时避免把 gpt-* 误当成正则命中 gpthelp/foo；
+//   - 正则（含 ^、$、\、(、|、+、{}、.* 等）只匹配原始完整模型 ID，保持
+//     自动探测写入的精确正则卡不会泄漏到未探测的命名空间别名。
+func matchAnyModelPatternFold(patterns []string, modelID string) bool {
+	variants := modelIDVariants(modelID)
+	if len(variants) == 0 {
 		return false
 	}
-	lowerPattern := strings.ToLower(pattern)
-	lowerValue := strings.ToLower(value)
-	if ok, err := path.Match(lowerPattern, lowerValue); err == nil && ok {
-		return true
-	}
-	if re, err := regexp.Compile("(?i)" + pattern); err == nil {
-		return re.MatchString(value)
+	for _, pattern := range patterns {
+		pattern = strings.TrimSpace(pattern)
+		if pattern == "" {
+			continue
+		}
+		if modelPatternLooksLikeRegex(pattern) {
+			if re, err := regexp.Compile("(?i)" + pattern); err == nil {
+				if re.MatchString(strings.TrimSpace(modelID)) {
+					return true
+				}
+				continue
+			}
+		}
+		lowerPattern := strings.ToLower(pattern)
+		for _, variant := range variants {
+			if ok, err := path.Match(lowerPattern, variant); err == nil && ok {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+func modelPatternLooksLikeRegex(pattern string) bool {
+	if strings.ContainsAny(pattern, `^$\()|+{}`) {
+		return true
+	}
+	return strings.Contains(pattern, ".*")
 }

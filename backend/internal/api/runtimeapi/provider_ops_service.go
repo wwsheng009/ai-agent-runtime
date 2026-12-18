@@ -106,6 +106,39 @@ func (s *runtimeProviderOpsService) FetchModels(ctx context.Context, req Runtime
 		return nil, err
 	}
 
+	catalog, cardWarnings, _ := providerops.LoadModelCardCatalog(cfg)
+	var probeEvidence map[string]providerops.ProtocolEvidence
+	var probeWarnings []string
+	probeRuntimeProtocol := providerops.RuntimeProtocolForLoginProtocol(groupingProtocol)
+	if !req.SkipModelProbe &&
+		!strings.EqualFold(strings.TrimSpace(provider.AuthMode), agentconfig.AuthKeyTypeOAuth) &&
+		!strings.EqualFold(probeRuntimeProtocol, providerops.LoginProtocolOpenAIImage) {
+		probeBudget := runtimeProviderOpsTimeout(req.TimeoutSeconds)
+		if probeBudget > providerops.ClassificationProbeDefaultBudget {
+			probeBudget = providerops.ClassificationProbeDefaultBudget
+		}
+		probeProvider := provider
+		if probeRuntimeProtocol != "" {
+			probeProvider.Protocol = probeRuntimeProtocol
+		}
+		probeResult := providerops.ProbeModelsForClassification(providerops.ClassificationProbeRequest{
+			Context:              ctx,
+			Config:               cfg,
+			ProviderName:         strings.TrimSpace(req.Name),
+			Provider:             probeProvider,
+			CurrentLoginProtocol: groupingProtocol,
+			Models:               fetch.Models,
+			Catalog:              catalog,
+			DefaultModel:         provider.DefaultModel,
+			MaxModels:            providerops.ClassificationProbeDefaultMaxModels,
+			Budget:               probeBudget,
+			RequestTimeout:       providerops.ClassificationProbeDefaultRequestTimeout,
+			MaxConcurrency:       providerops.ClassificationProbeDefaultConcurrency,
+		})
+		probeEvidence = probeResult.Evidence
+		probeWarnings = append(probeWarnings, probeResult.Warnings...)
+	}
+
 	result := &RuntimeProviderModelsResult{
 		Endpoint:        fetch.Endpoint,
 		StatusCode:      fetch.StatusCode,
@@ -115,9 +148,10 @@ func (s *runtimeProviderOpsService) FetchModels(ctx context.Context, req Runtime
 		LoginProtocol:   groupingProtocol,
 		RuntimeProtocol: providerops.RuntimeProtocolForLoginProtocol(groupingProtocol),
 	}
-	if _, warnings, err := providerops.LoadModelCardCatalog(cfg); err == nil {
-		result.Warnings = append(result.Warnings, modelCardWarningMessages(warnings)...)
+	if len(cardWarnings) > 0 {
+		result.Warnings = append(result.Warnings, modelCardWarningMessages(cardWarnings)...)
 	}
+	result.Warnings = append(result.Warnings, probeWarnings...)
 
 	metadataModels := fetch.Models
 	if classification := providerops.Classify(providerops.ClassifyRequest{
@@ -127,13 +161,14 @@ func (s *runtimeProviderOpsService) FetchModels(ctx context.Context, req Runtime
 		Provider:               provider,
 		Models:                 fetch.Models,
 		Config:                 cfg,
+		Evidence:               probeEvidence,
 	}); classification != nil {
 		primary := classification.PrimaryModels
 		if !strings.EqualFold(classification.RuntimeProtocol, "openai") && len(classification.AssumedModels) > 0 {
 			primary = classification.VerifiedModels
 			result.AssumedModelIDs = providerops.ModelIDs(classification.AssumedModels)
 			result.Warnings = append(result.Warnings, fmt.Sprintf(
-				"%d 个模型未匹配到 model card 证据，未自动合并进 supported_models；如确认可用请手动加入。",
+				"%d 个模型未获得当前协议实测证据（探测未确认或仅模型卡/协议回退），未自动合并进 supported_models；如确认可用请手动加入。",
 				len(classification.AssumedModels),
 			))
 		}

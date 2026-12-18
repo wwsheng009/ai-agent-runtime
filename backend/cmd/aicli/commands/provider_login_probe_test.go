@@ -109,11 +109,13 @@ func TestRunProviderLogin_ProbeOptOutAndKnownModels(t *testing.T) {
 	for _, tc := range []struct {
 		name, protocol, model, wantProtocol string
 		skip                                bool
+		wantProbes                          int32
 	}{
-		{"explicit protocol", "openai", "gpt-6.1-sol", "openai", false},
-		{"opt out", "auto", "gpt-6.1-sol", "openai", true},
-		{"known card", "auto", "gpt-5.6-sol", "codex", false},
-		{"image heuristic", "auto", "custom-image-model", "openai_image", false},
+		{"explicit protocol", "openai", "gpt-6.1-sol", "openai", false, 3},
+		{"opt out", "auto", "gpt-6.1-sol", "openai", true, 0},
+		{"known card", "auto", "gpt-5.6-sol", "codex", false, 3},
+		{"image heuristic", "auto", "custom-image-model", "openai_image", false, 0},
+		{"explicit image protocol", "openai_image", "gpt-6.1-sol", "openai_image", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts atomic.Int32
@@ -130,7 +132,7 @@ func TestRunProviderLogin_ProbeOptOutAndKnownModels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if posts.Load() != 0 || len(result.ModelProbes) != 0 || result.Protocol != tc.wantProtocol {
+			if posts.Load() != tc.wantProbes || (len(result.ModelProbes) > 0) != (tc.wantProbes > 0) || result.Protocol != tc.wantProtocol {
 				t.Fatalf("unexpected probe/classification: calls=%d result=%+v", posts.Load(), result)
 			}
 		})
@@ -282,11 +284,19 @@ func TestRunProviderLogin_AutoProbeHonorsDefaultOutsideLargestGroup(t *testing.T
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-6.1-sol"},{"id":"claude-sonnet-4-6"},{"id":"claude-opus-4-6"}]}`))
 			return
 		}
-		if r.URL.Path == "/v1/responses" {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model, _ := body["model"].(string)
+		if r.URL.Path == "/v1/responses" && model == "gpt-6.1-sol" {
 			_, _ = w.Write([]byte(`{"object":"response","output":[]}`))
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
+		if r.URL.Path == "/v1/messages" && strings.HasPrefix(model, "claude-") {
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","content":[{"type":"text","text":"hi"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"model is not supported for this format"}}`))
 	}))
 	defer server.Close()
 	req := autoProbeLoginTestRequest(t, server.URL)

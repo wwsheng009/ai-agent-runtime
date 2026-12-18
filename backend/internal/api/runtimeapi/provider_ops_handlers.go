@@ -28,6 +28,7 @@ type RuntimeProviderModelsRequest struct {
 	ModelsPath     string            `json:"models_path,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
+	SkipModelProbe bool              `json:"skip_model_probe,omitempty"`
 }
 
 // RuntimeProviderAutoImportRequest 在公共载荷之上允许指定默认模型。

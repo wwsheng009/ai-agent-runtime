@@ -2,8 +2,6 @@ package providerops
 
 import (
 	"context"
-	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -12,9 +10,10 @@ import (
 )
 
 // Automatic login discovery is deliberately bounded: it can incur real usage.
-// Explicit model cards and image models never require these completion probes.
+// Actual completion probes are primary; model cards only supplement capability
+// info and serve as fallback hints when probes are inconclusive.
 const (
-	loginProbeMaxModels = 20
+	loginProbeMaxModels = 32
 	loginProbeBudget    = 30 * time.Second
 	loginProbeTimeout   = 15 * time.Second
 )
@@ -34,15 +33,19 @@ type LoginProbeResult struct {
 	Catalog  *modelcard.Catalog
 	Models   []ModelInfo
 	Probes   []ModelProbeMatrix
+	Evidence map[string]ProtocolEvidence
 	Warnings []string
 }
 
-// ProbeUnclassifiedLoginModels is the API-key auto-login discovery step. It
-// supplements protocol recommendations in memory, without writing model cards
-// (including during dry-run). Capability-only cards do not prove a protocol.
-// Callers must not invoke this for explicit protocols or OAuth credentials.
-func ProbeUnclassifiedLoginModels(ctx context.Context, req LoginProbeRequest) (LoginProbeResult, error) {
-	result := LoginProbeResult{Catalog: req.Catalog, Models: req.Models}
+// ProbeLoginModels 是 API key 登录的协议实测步骤。它会探测所有非图片模型，
+// 而不是跳过已有卡片推荐的模型：实际补全请求决定协议分组，模型卡只补充
+// 能力信息或在探测无法定性时回退。结果只在内存中使用，不写回 model_cards.yaml。
+func ProbeLoginModels(ctx context.Context, req LoginProbeRequest) (LoginProbeResult, error) {
+	result := LoginProbeResult{
+		Catalog:  req.Catalog,
+		Models:   req.Models,
+		Evidence: make(map[string]ProtocolEvidence),
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -59,129 +62,51 @@ func ProbeUnclassifiedLoginModels(ctx context.Context, req LoginProbeRequest) (L
 		}
 		catalog = &modelcard.Catalog{Version: 1, ProviderTemplates: builtin.ProviderTemplates}
 	}
-	currentProtocol := RuntimeProtocolForLoginProtocol(req.LoginProtocol)
-	template, _ := ResolveProviderTemplate(catalog, currentProtocol, req.Provider)
-	matchContext := modelcard.Context{
-		ProviderName: req.ProviderName, LoginProtocol: req.LoginProtocol,
-		RuntimeProtocol: currentProtocol, BaseURL: req.Provider.BaseURL, ProviderTemplate: template.ID,
-	}
-	targets := loginProbeTargets(catalog, matchContext, req.Models, req.DefaultModel)
-	if len(targets) == 0 {
+	result.Catalog = catalog
+	// openai_image 是图像生成协议，对话补全探测不适用，直接按模型卡/图片
+	// 启发式分类，避免把图像 provider 的模型误判成 chat/codex。
+	if strings.EqualFold(RuntimeProtocolForLoginProtocol(req.LoginProtocol), LoginProtocolOpenAIImage) {
 		return result, nil
-	}
-	if len(targets) > loginProbeMaxModels {
-		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"自动协议探测最多处理 %d 个无协议映射的模型；其余 %d 个仍按原规则分类，未验证协议。",
-			loginProbeMaxModels, len(targets)-loginProbeMaxModels))
-		targets = targets[:loginProbeMaxModels]
 	}
 	budget := loginProbeBudget
 	if req.Timeout > 0 && req.Timeout < budget {
 		budget = req.Timeout
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	provider := req.Provider
-	if strings.TrimSpace(provider.Protocol) == "" || IsAutoLoginProtocol(provider.Protocol) {
-		provider.Protocol = currentProtocol
-	}
-	result.Probes = ProbeMatrix(ProbeMatrixRequest{
-		Context: probeCtx, Config: req.Config, Provider: provider, Models: targets,
-		Protocols: loginProbeProtocols(currentProtocol), Timeout: min(loginProbeTimeout, budget),
+	probed := ProbeModelsForClassification(ClassificationProbeRequest{
+		Context:              ctx,
+		Config:               req.Config,
+		ProviderName:         req.ProviderName,
+		Provider:             req.Provider,
+		CurrentLoginProtocol: req.LoginProtocol,
+		Models:               req.Models,
+		Catalog:              catalog,
+		DefaultModel:         req.DefaultModel,
+		MaxModels:            loginProbeMaxModels,
+		Budget:               budget,
+		RequestTimeout:       min(loginProbeTimeout, budget),
+		MaxConcurrency:       ClassificationProbeDefaultConcurrency,
 	})
 	// An explicit caller cancellation must stop login before credentials/config
 	// are saved. Our own bounded discovery timeout is merely inconclusive.
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	result.Catalog, result.Models, result.Warnings = applyLoginProbeResults(
-		catalog, req.Models, result.Probes, currentProtocol, result.Warnings)
+	result.Probes = probed.Matrix
+	result.Evidence = probed.Evidence
+	result.Warnings = append(result.Warnings, probed.Warnings...)
+	retained := make([]ModelInfo, 0, len(req.Models))
+	for _, model := range req.Models {
+		if item, ok := protocolEvidenceForModel(probed.Evidence, model.ID); ok && item.AllTestedUnsupported() {
+			continue
+		}
+		retained = append(retained, model)
+	}
+	result.Models = retained
 	return result, nil
 }
 
-func loginProbeTargets(catalog *modelcard.Catalog, ctx modelcard.Context, models []ModelInfo, preferred string) []string {
-	targets := make([]string, 0)
-	seen := make(map[string]bool)
-	for _, model := range models {
-		id := strings.TrimSpace(model.ID)
-		key := strings.ToLower(id)
-		if id == "" || seen[key] || providerLoginModelIDContainsImageKeyword(id) {
-			continue
-		}
-		seen[key] = true
-		if providerLoginRecommendationsHaveNonFallback(catalog.RecommendedProviderTemplates(ctx, id)) {
-			continue
-		}
-		targets = append(targets, id)
-	}
-	// An explicitly requested default must not fall outside the discovery cap.
-	for i, id := range targets {
-		if strings.EqualFold(id, strings.TrimSpace(preferred)) {
-			copy(targets[1:i+1], targets[:i])
-			targets[0] = id
-			break
-		}
-	}
-	return targets
-}
-
-func loginProbeProtocols(current string) []string {
-	protocols := []string{"openai", "codex", "anthropic"}
-	if current == "gemini" {
-		protocols = append(protocols, "gemini")
-	}
-	return protocols
-}
-
-func applyLoginProbeResults(catalog *modelcard.Catalog, models []ModelInfo, probes []ModelProbeMatrix, fallbackProtocol string, warnings []string) (*modelcard.Catalog, []ModelInfo, []string) {
-	// Never mutate the shared/loaded catalog or persist these request-scoped
-	// observations. The normal login persistence saves the resulting providers.
-	enriched := *catalog
-	enriched.Cards = append([]modelcard.Card(nil), catalog.Cards...)
-	rejected := make(map[string]bool)
-	for _, result := range probes {
-		supported, fallbackRejected := false, false
-		for _, probe := range result.Probes {
-			if probe.Protocol == fallbackProtocol && probe.Verdict == string(probeVerdictUnsupported) {
-				fallbackRejected = true
-			}
-			if probe.Verdict != string(probeVerdictSupported) {
-				continue
-			}
-			template, ok := catalog.ProviderTemplateForProtocol(probe.Protocol)
-			if !ok {
-				continue
-			}
-			supported = true
-			enriched.Cards = append(enriched.Cards, modelcard.Card{
-				ID:       "login-probe." + result.Model + "." + probe.Protocol,
-				Priority: providerProbeCardPriority, ProviderTemplate: template.ID,
-				Match: modelcard.MatchSpec{
-					// ModelIDs intentionally allow fuzzy namespace aliases.
-					// A probe is evidence for this exact gateway ID only.
-					ModelPatterns: []string{"^" + regexp.QuoteMeta(result.Model) + "$"},
-				},
-			})
-		}
-		if supported {
-			continue
-		}
-		if fallbackRejected {
-			rejected[strings.ToLower(strings.TrimSpace(result.Model))] = true
-			warnings = append(warnings, fmt.Sprintf(
-				"模型 %q 明确拒绝 %s 协议，且其他协议未获成功；未自动导入，请显式确认协议。",
-				result.Model, fallbackProtocol))
-		} else {
-			warnings = append(warnings, fmt.Sprintf(
-				"模型 %q 的协议探测未确认支持（可能为鉴权、限流、超时或响应不兼容）；暂沿用 %s 分类，这不是协议验证通过。",
-				result.Model, fallbackProtocol))
-		}
-	}
-	retained := make([]ModelInfo, 0, len(models))
-	for _, model := range models {
-		if !rejected[strings.ToLower(strings.TrimSpace(model.ID))] {
-			retained = append(retained, model)
-		}
-	}
-	return &enriched, retained, warnings
+// ProbeUnclassifiedLoginModels 保留历史函数名作为兼容别名；行为已改为
+// 对所有非图片模型执行实测优先的协议探测。
+func ProbeUnclassifiedLoginModels(ctx context.Context, req LoginProbeRequest) (LoginProbeResult, error) {
+	return ProbeLoginModels(ctx, req)
 }

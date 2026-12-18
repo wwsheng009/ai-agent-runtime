@@ -386,69 +386,9 @@ type ProbeMatrixRequest struct {
 // ProbeMatrix 并发执行模型 × 协议探测矩阵。结果按输入顺序排列
 // （按索引写回，无需锁）；默认并发 6、单请求超时 15s，防止探测拖垮上游。
 func ProbeMatrix(req ProbeMatrixRequest) []ModelProbeMatrix {
-	ctx := req.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	provider := req.Provider
-	// Resolve a key-pool credential once per matrix. Selecting a random key for
-	// every model/protocol request makes one discovery run intermittently mix
-	// valid and stale credentials, which looks like protocol incompatibility.
-	provider.APIKey = APIKey(provider)
-	if req.Config != nil {
-		provider.Headers = config.EffectiveProviderHeaders(req.Config.Providers.Headers, provider.Headers)
-	}
-	timeout := req.Timeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	workers := req.MaxConcurrent
-	if workers <= 0 {
-		workers = 6
-	}
-	if workers > 12 {
-		workers = 12
-	}
-	client := http.DefaultClient
-	if req.Config != nil {
-		client = httpclient.GetHTTPClientWithProvider(req.Config, &provider)
-	}
-	cloned := *client
-	cloned.Timeout = 0 // 超时由每请求 context 控制，不占用全局 client 超时
-	client = &cloned
-
-	models := make([]string, 0, len(req.Models))
-	for _, model := range req.Models {
-		model = strings.TrimSpace(model)
-		if model != "" {
-			models = append(models, model)
-		}
-	}
-	protocols := make([]string, 0, len(req.Protocols))
-	for _, protocol := range req.Protocols {
-		protocol = RuntimeProtocolForLoginProtocol(protocol)
-		if protocol == "" {
-			continue
-		}
-		duplicated := false
-		for _, existing := range protocols {
-			if strings.EqualFold(existing, protocol) {
-				duplicated = true
-				break
-			}
-		}
-		if !duplicated {
-			protocols = append(protocols, protocol)
-		}
-	}
-
+	models := normalizeProbeModelIDs(req.Models)
+	protocols := normalizeProbeProtocols(req.Protocols)
 	results := make([]ModelProbeMatrix, len(models))
-	type probeTask struct {
-		modelIndex int
-		probeIndex int
-		model      string
-		protocol   string
-	}
 	for i, model := range models {
 		results[i] = ModelProbeMatrix{
 			Model:  model,
@@ -461,36 +401,169 @@ func ProbeMatrix(req ProbeMatrixRequest) []ModelProbeMatrix {
 	if len(models) == 0 || len(protocols) == 0 {
 		return results
 	}
-	if taskCount := len(models) * len(protocols); workers > taskCount {
+	tasks := make([]probeTask, 0, len(models)*len(protocols))
+	for i, model := range models {
+		for j, protocol := range protocols {
+			tasks = append(tasks, probeTask{modelIndex: i, probeIndex: j, model: model, protocol: protocol})
+		}
+	}
+	runProbeTasks(req.Context, req.Config, req.Provider, req.Timeout, req.MaxConcurrent, tasks, results)
+	return results
+}
+
+// ModelProbeTarget 描述单个模型需要实测的协议集合，用于按模型裁剪探测矩阵，
+// 避免把明显不相关的协议也各发一次真实补全请求。
+type ModelProbeTarget struct {
+	Model     string
+	Protocols []string
+}
+
+// ProbeTargetsRequest 是按模型指定协议集合的探测请求。
+type ProbeTargetsRequest struct {
+	Context        context.Context
+	Config         *config.Config
+	Provider       config.Provider
+	Targets        []ModelProbeTarget
+	Timeout        time.Duration
+	MaxConcurrency int
+}
+
+// ProbeTargetsMatrix 与 ProbeMatrix 共用同一套鉴权、代理、并发与判定逻辑，
+// 但每个模型可以只探测自己需要的协议集合。
+func ProbeTargetsMatrix(req ProbeTargetsRequest) []ModelProbeMatrix {
+	results := make([]ModelProbeMatrix, 0, len(req.Targets))
+	var tasks []probeTask
+	for _, target := range req.Targets {
+		model := strings.TrimSpace(target.Model)
+		if model == "" {
+			continue
+		}
+		protocols := normalizeProbeProtocols(target.Protocols)
+		modelIndex := len(results)
+		entry := ModelProbeMatrix{
+			Model:  model,
+			Probes: make([]ModelSingleProbe, len(protocols)),
+		}
+		for j, protocol := range protocols {
+			entry.Probes[j].Protocol = protocol
+			tasks = append(tasks, probeTask{modelIndex: modelIndex, probeIndex: j, model: model, protocol: protocol})
+		}
+		results = append(results, entry)
+	}
+	if len(results) == 0 || len(tasks) == 0 {
+		return results
+	}
+	runProbeTasks(req.Context, req.Config, req.Provider, req.Timeout, req.MaxConcurrency, tasks, results)
+	return results
+}
+
+type probeTask struct {
+	modelIndex int
+	probeIndex int
+	model      string
+	protocol   string
+}
+
+func normalizeProbeModelIDs(models []string) []string {
+	out := make([]string, 0, len(models))
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model != "" {
+			out = append(out, model)
+		}
+	}
+	return out
+}
+
+func normalizeProbeProtocols(protocols []string) []string {
+	out := make([]string, 0, len(protocols))
+	for _, protocol := range protocols {
+		protocol = RuntimeProtocolForLoginProtocol(protocol)
+		if protocol == "" {
+			continue
+		}
+		duplicated := false
+		for _, existing := range out {
+			if strings.EqualFold(existing, protocol) {
+				duplicated = true
+				break
+			}
+		}
+		if !duplicated {
+			out = append(out, protocol)
+		}
+	}
+	return out
+}
+
+func runProbeTasks(
+	ctx context.Context,
+	cfg *config.Config,
+	provider config.Provider,
+	timeout time.Duration,
+	maxConcurrency int,
+	tasks []probeTask,
+	results []ModelProbeMatrix,
+) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	workers := maxConcurrency
+	if workers <= 0 {
+		workers = 6
+	}
+	if workers > 12 {
+		workers = 12
+	}
+	if taskCount := len(tasks); workers > taskCount {
 		workers = taskCount
 	}
+	if len(tasks) == 0 {
+		return
+	}
+	// Resolve a key-pool credential once per matrix. Selecting a random key for
+	// every model/protocol request makes one discovery run intermittently mix
+	// valid and stale credentials, which looks like protocol incompatibility.
+	provider.APIKey = APIKey(provider)
+	if cfg != nil {
+		provider.Headers = config.EffectiveProviderHeaders(cfg.Providers.Headers, provider.Headers)
+	}
+	client := http.DefaultClient
+	if cfg != nil {
+		client = httpclient.GetHTTPClientWithProvider(cfg, &provider)
+	}
+	cloned := *client
+	cloned.Timeout = 0 // 超时由每请求 context 控制，不占用全局 client 超时
+	client = &cloned
+
 	// 按需提交任务，只创建固定数量的 worker，避免为大型矩阵的排队任务
 	// 各创建一个 goroutine。单请求超时从 worker 开始请求时计算。
-	tasks := make(chan probeTask)
+	taskCh := make(chan probeTask)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for task := range tasks {
+			for task := range taskCh {
 				results[task.modelIndex].Probes[task.probeIndex] = probeProviderModelOnce(ctx, client, provider, task.protocol, task.model, timeout)
 			}
 		}()
 	}
 dispatch:
-	for i, model := range models {
-		for j, protocol := range protocols {
-			if ctx.Err() != nil {
-				break dispatch
-			}
-			select {
-			case <-ctx.Done():
-				break dispatch
-			case tasks <- probeTask{modelIndex: i, probeIndex: j, model: model, protocol: protocol}:
-			}
+	for _, task := range tasks {
+		if ctx.Err() != nil {
+			break dispatch
+		}
+		select {
+		case <-ctx.Done():
+			break dispatch
+		case taskCh <- task:
 		}
 	}
-	close(tasks)
+	close(taskCh)
 	wg.Wait()
 	// 等 worker 写回后再补齐取消时尚未发送的条目，不覆盖已完成的结论。
 	if err := ctx.Err(); err != nil {
@@ -504,7 +577,6 @@ dispatch:
 			}
 		}
 	}
-	return results
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +654,8 @@ func providerProbeCardExistsFor(catalog *modelcard.Catalog, modelID, templateID 
 	return false
 }
 
-// appendProviderModelProbeCards 把探测结论写回用户级 model_cards.yaml：
+// appendProviderModelProbeCards 把探测结论写回用户级 model_cards.yaml 作为
+// 回退提示缓存（协议支持仍以实时补全探测为第一优先级）：
 //   - 只写 supported 结论（unknown/unsupported 不落卡——负向与不定性结论
 //     都可能是暂时性的，如区域/配额）；
 //   - 已有同 ID 卡片或同 template × model 的非 fallback 卡片时跳过（幂等，

@@ -8,10 +8,11 @@ runtime server 两个调用方。
 `aicli micro web client`（`backend/cmd/aicli/commands/web/`，后端逻辑在
 `backend/cmd/aicli/commands/`）已经实现了三件事：
 
-1. **自动导入分类**：给出 `name` + `base_url`(+`api_key`) 后自动探测协议、
-   拉取 `/models`、按 model card / provider template 把模型分组归类，生成
-   provider 的 `protocol` / `api_path` / `forward_url` / `supported_models` /
-   `default_model` 等字段。
+1. **自动导入分类**：给出 `name` + `base_url`(+`api_key`) 后自动探测协议
+   （API key 模式下对非图片模型做真实补全探测，model card 只补充能力信息并
+   在探测无法定性时回退）、拉取 `/models`、按实测协议 / provider template
+   把模型分组归类，生成 provider 的 `protocol` / `api_path` / `forward_url` /
+   `supported_models` / `default_model` 等字段。
 2. **按 api-key 获取模型列表 ID**：`validateProviderModels` 拉 `/models`
    并解析出模型清单（含 display_name / input_modalities / reasoning_efforts /
    max_context_tokens 等端点自带元数据）。
@@ -123,10 +124,17 @@ type ClassifyRequest struct {
 	Provider               agentconfig.Provider
 	Models                 []ModelInfo
 	Config                 *agentconfig.Config
+	Evidence               map[string]ProtocolEvidence // nil=未探测(回退卡片)；非 nil=实测优先
 }
 
 // Classify 等价于 commands.classifyProviderFetchedModels，nil 表示分类不可用。
 func Classify(req ClassifyRequest) *Classification
+
+// ClassifyFetchedModelsWithEvidence 是实测优先版本：evidence 非 nil 时，
+// 支持证据决定协议分组；探测 unknown/未探测的模型只按 assumed 回退处理。
+func ClassifyFetchedModelsWithEvidence(providerName string, provider agentconfig.Provider,
+	requestedLoginProtocol, groupingLoginProtocol string, models []ModelInfo,
+	cfg *agentconfig.Config, evidence map[string]ProtocolEvidence) *Classification
 
 // ResolveFetchModelsLoginProtocol 等价于 commands.resolveProviderFetchModelsLoginProtocol。
 func ResolveFetchModelsLoginProtocol(requested string, provider agentconfig.Provider) string

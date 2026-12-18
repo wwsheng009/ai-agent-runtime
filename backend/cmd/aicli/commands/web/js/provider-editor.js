@@ -1284,10 +1284,9 @@ function fetchModelsFromProvider() {
         showToast(msg, "err");
         return;
       }
-      // 后端已按协议分类（与 aicli login 同源）：models 只含与当前 provider
-      // 协议一致且有 model card 数据支持的模型（openai 协议例外：/v1/models
-      // 是 OpenAI 风格端点，未匹配卡片的模型按当前协议假定可用，照旧合并）；
-      // 无卡数据的其他协议模型在 assumed_models / groups 里单列，不合并。
+      // 后端已按真实补全探测结果分类（与 aicli login 同源）：主组优先采用
+      // 实测支持的协议；探测无法定性的模型按 model_cards 提示回退，openai
+      // 协议沿用旧行为并入主组，其他协议只合并 verified、assumed 单列。
       //
       // 覆盖语义：模型列表与 reasoning 配置整体替换为本次结果，reasoning 按
       // model_metadata（模型元数据重匹配结果）重建，旧模型 ID / 旧草稿不再保留。
@@ -1312,6 +1311,10 @@ function fetchModelsFromProvider() {
       if (assumed.length) {
         okMsg += "。另有 " + assumed.length + " 个模型无 " + (json.protocol || "当前") +
           " 协议匹配数据，未自动覆盖（网关未提供协议支持证据，确认后可在下方列表手动合并）";
+      }
+      var warnings = json.warnings || [];
+      if (warnings.length) {
+        okMsg += "。提示: " + warnings.join("; ");
       }
       var otherCount = json.other_models_count || 0;
       var filtered = false;
@@ -1408,8 +1411,8 @@ function countMetadataMatches(models, metadata) {
   return count;
 }
 
-// 渲染「未自动合并模型」折叠块：列出无当前协议匹配数据（仅靠协议 fallback
-// 假定可用）的模型 ID。用户确认网关确实支持这些模型后可一键全部合并
+// 渲染「未自动合并模型」折叠块：列出未获得当前协议实测证据（探测无法定性
+// 或未探测，仅按 model_cards/当前协议回退）的模型 ID。用户确认后可一键合并
 // （去重追加，同 mergeFetchedModels）；否则保持不合并，避免污染
 // supported_models（实测部分网关会拒绝这些模型走非 openai 端点）。
 // 「探测协议支持」按钮则对这批模型做跨协议最小补全实测（probe-models），

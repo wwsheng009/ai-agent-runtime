@@ -26,6 +26,7 @@ func loginProbeTestCatalog(t *testing.T) *modelcard.Catalog {
 }
 
 func TestLoginProbeDiscoversResponsesWithoutProtocolMetadata(t *testing.T) {
+	// 所有非图片模型都进行真实探测；模型卡只补充 capability 元数据，不决定协议。
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -33,7 +34,8 @@ func TestLoginProbeDiscoversResponsesWithoutProtocolMetadata(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if r.Method != http.MethodPost || body["model"] != "gpt-6.1-sol" {
+		modelID, _ := body["model"].(string)
+		if r.Method != http.MethodPost || (modelID != "hy3" && modelID != "gpt-5.6-sol") {
 			t.Errorf("unexpected probe: %s %s body=%v", r.Method, r.URL.Path, body)
 		}
 		if r.Header.Get("X-Tenant") != "test" {
@@ -58,31 +60,57 @@ func TestLoginProbeDiscoversResponsesWithoutProtocolMetadata(t *testing.T) {
 	provider := config.Provider{BaseURL: server.URL, Protocol: "openai", APIKey: "sk-test"}
 	result, err := ProbeUnclassifiedLoginModels(context.Background(), LoginProbeRequest{
 		Config: cfg, ProviderName: "test", Provider: provider, LoginProtocol: "openai",
-		Catalog: catalog, Models: []ModelInfo{{ID: "gpt-6.1-sol"}, {ID: "gpt-5.6-sol"}, {ID: "custom-image-model"}},
+		Catalog: catalog, Models: []ModelInfo{{ID: "hy3"}, {ID: "gpt-5.6-sol"}, {ID: "custom-image-model"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 3 || len(result.Probes) != 1 || len(result.Warnings) != 0 || len(result.Models) != 3 {
+	if calls.Load() != 6 || len(result.Probes) != 2 || len(result.Warnings) != 0 || len(result.Models) != 3 {
 		t.Fatalf("unexpected discovery: calls=%d result=%+v", calls.Load(), result)
 	}
 	if len(catalog.Cards) != before {
 		t.Fatal("input catalog was mutated")
 	}
-	ctx := modelcard.Context{RuntimeProtocol: "openai", ProviderTemplate: "openai.chat"}
-	recs := result.Catalog.RecommendedProviderTemplates(ctx, "gpt-6.1-sol")
-	if len(recs) != 1 || recs[0].Template.ID != "codex.responses" || recs[0].Applied[0].Fallback {
-		t.Fatalf("expected proven codex mapping: %+v", recs)
+	for _, modelID := range []string{"hy3", "gpt-5.6-sol"} {
+		ev := result.Evidence[modelID]
+		if !ev.Supports("codex") || ev.Supports("openai") || ev.Supports("anthropic") {
+			t.Fatalf("%s evidence = %+v, want only codex", modelID, ev)
+		}
 	}
-	spec, _ := result.Catalog.Resolve(modelcard.Context{RuntimeProtocol: "codex"}, "gpt-6.1-sol")
-	if spec.MaxContextTokens != 1000000 || spec.DefaultReasoningEffort != "high" {
+	if _, ok := result.Evidence["custom-image-model"]; ok {
+		t.Fatalf("image model must not be probed: %+v", result.Evidence)
+	}
+	if _, ok := result.Evidence["other/hy3"]; ok {
+		t.Fatalf("probe evidence must not leak to namespace alias")
+	}
+	spec, _ := result.Catalog.Resolve(modelcard.Context{RuntimeProtocol: "codex"}, "hy3")
+	if spec.MaxContextTokens != 192000 || spec.DefaultReasoningEffort != "high" {
 		t.Fatalf("probe must not replace capability metadata: %+v", spec)
 	}
-	// Gateway namespaces can route different models: one positive probe must
-	// not become fuzzy evidence for an unprobed alias.
-	recs = result.Catalog.RecommendedProviderTemplates(ctx, "other/gpt-6.1-sol")
-	if len(recs) != 1 || !recs[0].Applied[0].Fallback {
-		t.Fatalf("probe leaked to an untested alias: %+v", recs)
+}
+
+func TestLoginProbeSkipsOpenAIImageProvider(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	models := []ModelInfo{{ID: "gpt-6.1-sol"}, {ID: "gpt-image-2"}}
+	result, err := ProbeLoginModels(context.Background(), LoginProbeRequest{
+		Provider:      config.Provider{BaseURL: server.URL, Protocol: "openai_image", APIKey: "sk-test"},
+		LoginProtocol: "openai_image",
+		Catalog:       loginProbeTestCatalog(t),
+		Models:        models,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("openai_image provider must not run completion probes, got %d calls", calls.Load())
+	}
+	if len(result.Models) != len(models) || len(result.Evidence) != 0 || len(result.Warnings) != 0 {
+		t.Fatalf("unexpected image-provider discovery result: %+v", result)
 	}
 }
 
@@ -125,7 +153,7 @@ func TestLoginProbeVerdicts(t *testing.T) {
 			provider := config.Provider{BaseURL: server.URL, Protocol: "openai", APIKey: "sk-test"}
 			result, err := ProbeUnclassifiedLoginModels(context.Background(), LoginProbeRequest{
 				Provider: provider, LoginProtocol: "openai", Catalog: loginProbeTestCatalog(t),
-				Models: []ModelInfo{{ID: "gpt-6.1-sol"}},
+				Models: []ModelInfo{{ID: "hy3"}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -133,7 +161,7 @@ func TestLoginProbeVerdicts(t *testing.T) {
 			if len(result.Models) != tc.wantModels || (len(result.Warnings) > 0) != tc.wantWarning {
 				t.Fatalf("unexpected result: %+v", result)
 			}
-			groups := GroupProviderLoginModelsByProviderTemplate("test", "openai", "auto", provider, result.Models, result.Catalog, "apikey")
+			groups := GroupProviderLoginModelsWithEvidence("test", "openai", "auto", provider, result.Models, result.Catalog, "apikey", result.Evidence)
 			if len(groups) != tc.wantGroups {
 				t.Fatalf("unexpected groups: %+v", groups)
 			}
@@ -163,7 +191,7 @@ func TestLoginProbeLimitAndPreferredModel(t *testing.T) {
 	if len(result.Probes) != loginProbeMaxModels || result.Probes[0].Model != preferred || calls.Load() != int32(loginProbeMaxModels*3) {
 		t.Fatalf("probe cap/default priority: calls=%d probes=%+v", calls.Load(), result.Probes)
 	}
-	if len(result.Models) != len(models) || len(result.Warnings) != loginProbeMaxModels+1 || !strings.Contains(result.Warnings[0], "未验证") {
+	if len(result.Models) != len(models) || len(result.Warnings) != loginProbeMaxModels+1 || !strings.Contains(result.Warnings[0], "未实测") {
 		t.Fatalf("inconclusive/untested models must remain explicit: %+v", result)
 	}
 }
@@ -178,7 +206,7 @@ func TestLoginProbeBudgetAndCancellation(t *testing.T) {
 	defer server.Close()
 	req := LoginProbeRequest{
 		Provider: config.Provider{BaseURL: server.URL, APIKey: "sk-test"}, LoginProtocol: "openai",
-		Models: []ModelInfo{{ID: "gpt-6.1-sol"}}, Catalog: loginProbeTestCatalog(t), Timeout: 30 * time.Millisecond,
+		Models: []ModelInfo{{ID: "hy3"}}, Catalog: loginProbeTestCatalog(t), Timeout: 30 * time.Millisecond,
 	}
 	start := time.Now()
 	result, err := ProbeUnclassifiedLoginModels(context.Background(), req)
@@ -219,7 +247,7 @@ func TestLoginProbeWithCapabilitiesDisabled(t *testing.T) {
 	}
 }
 
-func TestLoginProbeSkipsKnownAndImageModels(t *testing.T) {
+func TestLoginProbeSkipsImageModelsOnly(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -231,8 +259,18 @@ func TestLoginProbeSkipsKnownAndImageModels(t *testing.T) {
 		Provider: config.Provider{BaseURL: server.URL}, LoginProtocol: "openai", Catalog: catalog,
 		Models: []ModelInfo{{ID: "gpt-5.6-sol"}, {ID: "gpt-6-astra"}, {ID: "gpt-image-2"}, {ID: "custom-image-model"}},
 	})
-	if err != nil || calls.Load() != 0 || result.Catalog != catalog || len(result.Probes) != 0 {
-		t.Fatalf("known/image models must not be probed: result=%+v err=%v calls=%d", result, err, calls.Load())
+	if err != nil || calls.Load() != 6 || result.Catalog != catalog || len(result.Probes) != 2 {
+		t.Fatalf("only image models should skip probes: result=%+v err=%v calls=%d", result, err, calls.Load())
+	}
+	for _, modelID := range []string{"gpt-5.6-sol", "gpt-6-astra"} {
+		if got := result.Evidence[modelID]; len(got.Unknown) != 3 {
+			t.Fatalf("%s should have inconclusive evidence for 3 protocols: %+v", modelID, got)
+		}
+	}
+	for _, modelID := range []string{"gpt-image-2", "custom-image-model"} {
+		if _, ok := result.Evidence[modelID]; ok {
+			t.Fatalf("image model %q must not be probed: %+v", modelID, result.Evidence)
+		}
 	}
 }
 

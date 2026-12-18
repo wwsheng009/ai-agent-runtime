@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -226,7 +227,7 @@ func TestRunProviderLogin_AppliesBuiltinModelCard(t *testing.T) {
 	}
 }
 
-func TestRunProviderLogin_OpenAICompatibleCodexModelsUseCodexTemplate(t *testing.T) {
+func TestRunProviderLogin_GPTModelsUseOpenAIChatAndCodexTemplates(t *testing.T) {
 	codexModels := []string{
 		"codex-auto-review",
 		"gpt-5.2",
@@ -241,17 +242,35 @@ func TestRunProviderLogin_OpenAICompatibleCodexModelsUseCodexTemplate(t *testing
 		"gpt-5.6-terra",
 		"gpt-5.6-luna",
 	}
+	openaiModels := make([]string, 0, len(codexModels)-1)
+	for _, model := range codexModels {
+		if model != "codex-auto-review" {
+			openaiModels = append(openaiModels, model)
+		}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" {
-			// Allow best-effort site-detect probes without failing the models-focused test.
-			http.NotFound(w, r)
-			return
+		switch r.URL.Path {
+		case "/v1/models":
+			parts := make([]string, 0, len(codexModels))
+			for _, model := range codexModels {
+				parts = append(parts, fmt.Sprintf(`{"id":%q}`, model))
+			}
+			_, _ = w.Write([]byte(`{"data":[` + strings.Join(parts, ",") + `]}`))
+		case "/v1/chat/completions":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["model"] == "codex-auto-review" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"model is not supported for this format"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}]}`))
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"object":"response","id":"resp_test","output":[]}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"model is not supported for this format"}}`))
 		}
-		parts := make([]string, 0, len(codexModels))
-		for _, model := range codexModels {
-			parts = append(parts, fmt.Sprintf(`{"id":%q}`, model))
-		}
-		_, _ = w.Write([]byte(`{"data":[` + strings.Join(parts, ",") + `]}`))
 	}))
 	defer server.Close()
 
@@ -273,40 +292,42 @@ func TestRunProviderLogin_OpenAICompatibleCodexModelsUseCodexTemplate(t *testing
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
 	}
-	if result.Protocol != "codex" || result.LoginProtocol != "codex-apikey" {
-		t.Fatalf("expected codex provider selected from model metadata, got %+v", result)
+	if result.Protocol != "openai" || result.LoginProtocol != "openai" {
+		t.Fatalf("expected explicit openai login to stay openai for GPT dual-protocol models, got %+v", result)
 	}
-	if strings.Join(result.SupportedModels, ",") != strings.Join(codexModels, ",") {
+	if strings.Join(result.SupportedModels, ",") != strings.Join(openaiModels, ",") {
 		t.Fatalf("unexpected supported models: %+v", result.SupportedModels)
 	}
-	// The builtin catalog may contribute more than one card per model: the
-	// gateway family cards (added later) sit next to the pre-existing
-	// codex-specific cards, and modelcard.Resolve returns every match sorted by
-	// priority (its own tests assert the leading card, not the count). The
-	// invariant that matters for login is: every codex model resolves its codex
-	// card first, and no model falls back to the plain openai chat card.
-	appliedByModel := make(map[string][]providerLoginModelCardAppliedInfo, len(codexModels))
+	if len(result.ProviderConfigs) != 2 {
+		t.Fatalf("expected openai + codex provider configs, got %+v", result.ProviderConfigs)
+	}
+	// 实测同时支持 openai.chat/codex.responses；codex provider 仍应解析到
+	// 对应的 codex 特化卡补充能力信息。
+	codexCards := make(map[string]bool, len(codexModels))
 	for _, applied := range result.ModelCardsApplied {
-		appliedByModel[applied.Model] = append(appliedByModel[applied.Model], applied)
-	}
-	if len(appliedByModel) != len(codexModels) {
-		t.Fatalf("expected card entries for %d models, got %d: %+v", len(codexModels), len(appliedByModel), result.ModelCardsApplied)
-	}
-	for _, model := range codexModels {
-		cards := appliedByModel[model]
-		if len(cards) == 0 || !strings.Contains(cards[0].CardID, "codex") {
-			t.Fatalf("expected %q to resolve its codex card first, got %+v", model, cards)
+		if strings.Contains(applied.CardID, "codex") {
+			codexCards[applied.Model] = true
 		}
 	}
-	for _, applied := range result.ModelCardsApplied {
-		if applied.CardID == "fallback.openai.chat" {
-			t.Fatalf("codex-compatible model still used openai chat fallback: %+v", result.ModelCardsApplied)
+	for _, model := range codexModels {
+		if !codexCards[model] {
+			t.Fatalf("expected codex card for %q, got %+v", model, result.ModelCardsApplied)
 		}
 	}
 
 	provider := cfg.Providers.Items["superapi"]
-	if provider.Protocol != "codex" || provider.APIPath != "/v1/responses" || provider.ForwardURL != "/v1/responses" {
-		t.Fatalf("expected codex.responses provider defaults, got %+v", provider)
+	if provider.Protocol != "openai" || provider.APIPath != "/v1/chat/completions" || provider.ForwardURL != "/v1/chat/completions" {
+		t.Fatalf("expected openai.chat provider defaults, got %+v", provider)
+	}
+	if strings.Join(provider.SupportedModels, ",") != strings.Join(openaiModels, ",") {
+		t.Fatalf("unexpected openai provider models: %+v", provider.SupportedModels)
+	}
+	codexProvider := cfg.Providers.Items["superapi_codex"]
+	if codexProvider.Protocol != "codex" || codexProvider.APIPath != "/v1/responses" || codexProvider.ForwardURL != "/v1/responses" {
+		t.Fatalf("expected codex.responses provider defaults, got %+v", codexProvider)
+	}
+	if strings.Join(codexProvider.SupportedModels, ",") != strings.Join(codexModels, ",") {
+		t.Fatalf("unexpected codex provider models: %+v", codexProvider.SupportedModels)
 	}
 	expectedLimits := map[string]struct {
 		maxContextTokens      int
@@ -326,9 +347,9 @@ func TestRunProviderLogin_OpenAICompatibleCodexModelsUseCodexTemplate(t *testing
 		"gpt-5.6-luna":                 {1050000, 945000},
 	}
 	for _, model := range codexModels {
-		capability, ok := provider.ModelCapabilities[model]
+		capability, ok := codexProvider.ModelCapabilities[model]
 		if !ok {
-			t.Fatalf("missing capability for %s: %+v", model, provider.ModelCapabilities)
+			t.Fatalf("missing capability for %s: %+v", model, codexProvider.ModelCapabilities)
 		}
 		expected, ok := expectedLimits[model]
 		if !ok {
@@ -339,6 +360,44 @@ func TestRunProviderLogin_OpenAICompatibleCodexModelsUseCodexTemplate(t *testing
 			!capability.ReasoningModel {
 			t.Fatalf("unexpected capability for %s: %+v", model, capability)
 		}
+	}
+}
+
+func TestRunProviderLogin_CodexOnlyModelUsesCodexTemplate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"codex-auto-review"}]}`))
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	setTestUserProfileDir(t, dir)
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("providers:\n  items: {}\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg := &config.Config{ConfigFilePath: path}
+
+	result, err := runProviderLogin(providerLoginRequest{
+		Config:        cfg,
+		ProviderName:  "codex_only",
+		LoginProtocol: "openai",
+		BaseURL:       server.URL,
+		APIKey:        "sk-test",
+	})
+	if err != nil {
+		t.Fatalf("runProviderLogin: %v", err)
+	}
+	if result.Protocol != "codex" || result.LoginProtocol != "codex-apikey" {
+		t.Fatalf("expected codex-only card to select codex template, got %+v", result)
+	}
+	provider := cfg.Providers.Items["codex_only"]
+	if provider.Protocol != "codex" || provider.APIPath != "/v1/responses" ||
+		strings.Join(provider.SupportedModels, ",") != "codex-auto-review" {
+		t.Fatalf("unexpected codex-only provider: %+v", provider)
 	}
 }
 

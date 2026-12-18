@@ -318,10 +318,8 @@ func runChatProviderRefresh(session *ChatSession, request chatProviderRefreshReq
 	return lines, warnings, nil
 }
 
-// chatProviderRefreshFetchedModelIDs 复刻 web「获取模型列表」的模型选择语义：
-// 按协议分类取主组；仅 openai 协议下并入 assumed（无 model card 证据但 /v1/models
-// 几乎必然支持 chat）——其他协议下 assumed 会得到错误列表，故只取 verified。
-// 分类不可用时退化为全量清单（旧行为）。
+// chatProviderRefreshFetchedModelIDs 是图片协议等无法做补全探测场景下的
+// 卡片回退选择：按协议分类取主组；仅 openai 协议下并入 assumed。
 func chatProviderRefreshFetchedModelIDs(
 	providerName string,
 	provider config.Provider,
@@ -340,28 +338,35 @@ func chatProviderRefreshFetchedModelIDs(
 	return providerops.ModelIDs(dedupeProviderModels(models))
 }
 
-// A saved non-OpenAI provider can expose models newer than the local model
-// cards. Listing an ID does not establish that its completion endpoint accepts
-// it; verify only new, unclassified IDs against the saved runtime protocol.
+// chatProviderRefreshVerifiedModelIDs 对刷新时新出现的模型做真实补全验证：
+// 已知（已保存 supported_models/default_model）模型沿用既有证据；新模型必须
+// 在保存的运行时协议上实测成功才自动加入，模型卡只补充能力信息。
 func chatProviderRefreshVerifiedModelIDs(
 	ctx context.Context, providerName string, provider config.Provider, loginProtocol string,
 	models []providerModelInfo, cfg *config.Config,
 ) ([]string, []string) {
-	selected := chatProviderRefreshFetchedModelIDs(providerName, provider, loginProtocol, models, cfg)
-	groupingProtocol := resolveProviderFetchModelsLoginProtocol(loginProtocol, provider)
-	classification := classifyProviderFetchedModels(providerName, provider, groupingProtocol, groupingProtocol, models, cfg)
-	if classification == nil || strings.EqualFold(classification.RuntimeProtocol, "openai") || len(classification.AssumedModels) == 0 {
-		return selected, nil
+	runtimeProtocol := runtimeProtocolForLoginProtocol(loginProtocol)
+	if runtimeProtocol == "" {
+		runtimeProtocol = "openai"
 	}
-	assumed := providerops.ModelIDs(classification.AssumedModels)
+	if strings.EqualFold(runtimeProtocol, providerLoginProtocolOpenAIImage) {
+		return chatProviderRefreshFetchedModelIDs(providerName, provider, loginProtocol, models, cfg), nil
+	}
+
 	known := make(map[string]bool, len(provider.SupportedModels)+1)
 	for _, id := range provider.SupportedModels {
 		known[strings.ToLower(strings.TrimSpace(id))] = true
 	}
 	known[strings.ToLower(strings.TrimSpace(provider.DefaultModel))] = true
-	candidates := make([]string, 0, len(assumed))
-	for _, id := range assumed {
-		key := strings.ToLower(strings.TrimSpace(id))
+
+	selected := make([]string, 0, len(models))
+	candidates := make([]providerModelInfo, 0)
+	for _, model := range models {
+		id := strings.TrimSpace(model.ID)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
 		if known[key] {
 			// A saved model already accepted by this provider is prior evidence.
 			// Keep it if it is still listed, even when the current protocol probe
@@ -370,30 +375,47 @@ func chatProviderRefreshVerifiedModelIDs(
 			selected = append(selected, id)
 			continue
 		}
-		candidates = append(candidates, id)
+		candidates = append(candidates, providerModelInfo{ID: id, DisplayName: firstNonEmptyText(model.DisplayName, id)})
 	}
-	const maxRefreshProbes = 20
-	probeCount := min(len(candidates), maxRefreshProbes)
-	if probeCount == 0 {
+	if len(candidates) == 0 {
 		return selected, nil
 	}
-	// ProbeMatrix resolves the configured proxy, headers and custom API path.
-	// Bound both the number of requests and the total refresh time.
+
+	const maxRefreshProbes = 20
+	unconfirmed := make([]string, 0)
+	probeTargets := candidates
+	if len(probeTargets) > maxRefreshProbes {
+		for _, model := range probeTargets[maxRefreshProbes:] {
+			unconfirmed = append(unconfirmed, strings.TrimSpace(model.ID))
+		}
+		probeTargets = probeTargets[:maxRefreshProbes]
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	results := providerops.ProbeMatrix(providerops.ProbeMatrixRequest{
-		Context: ctx, Config: cfg, Provider: provider, Models: candidates[:probeCount],
-		Protocols: []string{classification.RuntimeProtocol}, Timeout: 15 * time.Second,
+	probeProvider := provider
+	probeProvider.Protocol = runtimeProtocol
+	probeResult := providerops.ProbeModelsForClassification(providerops.ClassificationProbeRequest{
+		Context:              ctx,
+		Config:               cfg,
+		ProviderName:         providerName,
+		Provider:             probeProvider,
+		CurrentLoginProtocol: loginProtocol,
+		Models:               probeTargets,
+		DefaultModel:         provider.DefaultModel,
+		Protocols:            []string{runtimeProtocol},
+		MaxModels:            maxRefreshProbes,
+		Budget:               providerops.ClassificationProbeDefaultBudget,
+		RequestTimeout:       15 * time.Second,
+		MaxConcurrency:       providerops.ClassificationProbeDefaultConcurrency,
 	})
-	unconfirmed := append([]string(nil), candidates[probeCount:]...)
-	for _, result := range results {
-		if len(result.Probes) > 0 && result.Probes[0].Verdict == "supported" {
-			selected = append(selected, result.Model)
+	for _, model := range probeTargets {
+		id := strings.TrimSpace(model.ID)
+		evidence, ok := probeResult.Evidence[strings.ToLower(id)]
+		if ok && evidence.Supports(runtimeProtocol) {
+			selected = append(selected, id)
 		} else {
-			unconfirmed = append(unconfirmed, result.Model)
+			unconfirmed = append(unconfirmed, id)
 		}
 	}
 	return selected, unconfirmed

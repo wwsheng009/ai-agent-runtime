@@ -38,6 +38,21 @@ func classifyProviderFetchedModels(
 	return providerops.ClassifyFetchedModels(providerName, provider, requestedLoginProtocol, groupingLoginProtocol, models, cfg)
 }
 
+// classifyProviderFetchedModelsWithEvidence 在真实补全探测后分类：探测证据
+// 优先决定协议分组，model_cards 仅补充模型能力/信息。
+func classifyProviderFetchedModelsWithEvidence(
+	providerName string,
+	provider config.Provider,
+	requestedLoginProtocol, groupingLoginProtocol string,
+	models []providerModelInfo,
+	cfg *config.Config,
+	evidence map[string]providerops.ProtocolEvidence,
+) *providerFetchModelsClassification {
+	return providerops.ClassifyFetchedModelsWithEvidence(
+		providerName, provider, requestedLoginProtocol, groupingLoginProtocol, models, cfg, evidence,
+	)
+}
+
 // resolveProviderFetchModelsLoginProtocol 归一化 fetch-models 请求中的协议：
 // 表单协议为空 / auto 时回退到 provider 已保存协议；仍不可则按 openai 处理。
 func resolveProviderFetchModelsLoginProtocol(requested string, provider config.Provider) string {

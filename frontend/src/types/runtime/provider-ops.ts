@@ -20,6 +20,8 @@ export type ProviderOpsRequest = {
   models_path?: string;
   headers?: Record<string, string>;
   timeout_seconds?: number;
+  /** 显式跳过真实补全探测，仅用 model_cards 做回退分类（调试/离线场景）。 */
+  skip_model_probe?: boolean;
 };
 
 export type ProviderAutoImportRequest = ProviderOpsRequest & {

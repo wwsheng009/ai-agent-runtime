@@ -19,11 +19,17 @@ type ClassifyRequest struct {
 	Provider               config.Provider
 	Models                 []ModelInfo
 	Config                 *config.Config
+	// Evidence 是真实补全探测得出的协议结论；nil 表示未探测（回退模型卡提示），
+	// 非 nil 表示探测已执行，未测/无法定性的模型只能按 assumed 处理。
+	Evidence map[string]ProtocolEvidence
 }
 
 // Classify 等价于 commands.classifyProviderFetchedModels，nil 表示分类不可用。
 func Classify(req ClassifyRequest) *Classification {
-	return classifyFetchedModels(req.ProviderName, req.Provider, req.RequestedLoginProtocol, req.GroupingLoginProtocol, req.Models, req.Config)
+	return classifyFetchedModelsWithEvidence(
+		req.ProviderName, req.Provider, req.RequestedLoginProtocol, req.GroupingLoginProtocol,
+		req.Models, req.Config, req.Evidence,
+	)
 }
 
 // ModelMetadata 是单个模型的元数据匹配结果：model_capabilities 条目的
