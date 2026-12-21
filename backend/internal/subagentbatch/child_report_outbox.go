@@ -4,16 +4,27 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
 const (
 	DefaultChildReportOutboxLimit = 64
 	MaxChildReportOutboxLimit     = 1000
 )
+
+var ErrChildReportNotFound = errors.New("subagentbatch: child report outbox row not found")
+
+// ErrChildReportPurgeBlocked means a parent still has a child report whose
+// immutable snapshot has not been published to the parent mailbox. Deletion
+// callers must retain both the session and this outbox row and retry later.
+var ErrChildReportPurgeBlocked = errors.New("subagentbatch: child report purge blocked")
 
 // ChildReportSnapshot is the immutable execution-side snapshot used to project
 // one terminal task into the mailbox. ResultJSON preserves the exact capsule
@@ -48,7 +59,46 @@ type ChildReportOutboxStore interface {
 	DeferChildReport(ctx context.Context, reportID string, next time.Time, reason string) error
 }
 
+// ChildReportOutboxRecoveryStore reopens an original report row without
+// changing its report id or immutable payload.
+type ChildReportOutboxRecoveryStore interface {
+	ChildReportOutboxStore
+	RequeueChildReport(ctx context.Context, reportID string, now time.Time) error
+}
+
+// ChildReportOutboxPurgeStore is the parent-session cleanup surface. It
+// separates the read-only admission check from deletion so callers can reject
+// a session delete without discarding an unpublished child report.
+type ChildReportOutboxPurgeStore interface {
+	ValidateChildReportPurge(ctx context.Context, parentSessionID string) error
+	PurgeChildReportsForParent(ctx context.Context, parentSessionID string) error
+}
+
+// ChildReportPurgeLease fences terminal-task writers while a parent session is
+// being destructively removed. The fence lives in the same SQLite database as
+// task updates, so a late terminal transition cannot commit an unpublished
+// report after the parent mailbox has been purged.
+type ChildReportPurgeLease struct {
+	ParentSessionID string
+	Token           string
+	AlreadyPurged   bool
+	// Created reports whether this caller inserted the active fence. A
+	// resumed caller may safely complete an existing fence, but must not
+	// release it when validation fails because another process may still be
+	// executing the purge under the same token.
+	Created bool
+}
+
+type ChildReportPurgeFenceStore interface {
+	ChildReportOutboxPurgeStore
+	BeginChildReportPurge(ctx context.Context, parentSessionID string) (ChildReportPurgeLease, error)
+	ReleaseChildReportPurge(ctx context.Context, lease ChildReportPurgeLease) error
+	CompleteChildReportPurge(ctx context.Context, lease ChildReportPurgeLease) error
+}
+
 var _ ChildReportOutboxStore = (*sqliteBatchStore)(nil)
+var _ ChildReportOutboxPurgeStore = (*sqliteBatchStore)(nil)
+var _ ChildReportPurgeFenceStore = (*sqliteBatchStore)(nil)
 
 func (s *sqliteBatchStore) ChildReportOutboxEnabled() bool {
 	return s != nil && s.childReportOutbox
@@ -62,6 +112,17 @@ func enqueueChildReportTx(ctx context.Context, tx *sql.Tx, batch *SubagentBatch,
 	taskID := strings.TrimSpace(task.TaskID)
 	if parentSessionID == "" || taskID == "" {
 		return nil
+	}
+	var purgeState string
+	err := tx.QueryRowContext(ctx, `
+SELECT state FROM subagent_child_report_purge_fences
+WHERE parent_session_id = ?`, parentSessionID).Scan(&purgeState)
+	if err == nil {
+		return fmt.Errorf("%w: parent session %s has purge fence %s",
+			ErrChildReportPurgeBlocked, parentSessionID, purgeState)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("subagentbatch: inspect child report purge fence: %w", err)
 	}
 	finishedAt := task.UpdatedAt
 	if task.FinishedAt != nil && !task.FinishedAt.IsZero() {
@@ -94,10 +155,11 @@ func enqueueChildReportTx(ctx context.Context, tx *sql.Tx, batch *SubagentBatch,
 	}
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO subagent_child_report_outbox
-	(report_id, batch_id, task_id, task_version, payload_json, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
+	(report_id, batch_id, task_id, task_version, parent_session_id, payload_json, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(report_id) DO NOTHING`,
-		snapshot.ReportID, snapshot.BatchID, snapshot.TaskID, snapshot.TaskVersion, string(payload),
+		snapshot.ReportID, snapshot.BatchID, snapshot.TaskID, snapshot.TaskVersion,
+		snapshot.ParentSessionID, string(payload),
 		formatBatchTime(Now())); err != nil {
 		return fmt.Errorf("subagentbatch: enqueue child report %s: %w", snapshot.ReportID, err)
 	}
@@ -176,10 +238,15 @@ func (s *sqliteBatchStore) MarkChildReportPublished(ctx context.Context, reportI
 	if err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 UPDATE subagent_child_report_outbox SET published_at = ?
-WHERE report_id = ? AND published_at IS NULL`, formatBatchTime(now), reportID); err != nil {
+WHERE report_id = ? AND published_at IS NULL`, formatBatchTime(now), reportID)
+	if err != nil {
 		return fmt.Errorf("subagentbatch: mark child report published: %w", err)
+	} else if affected, rowsErr := res.RowsAffected(); rowsErr != nil {
+		return fmt.Errorf("subagentbatch: mark child report published rows: %w", rowsErr)
+	} else if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrChildReportNotFound, reportID)
 	}
 	return nil
 }
@@ -196,14 +263,246 @@ func (s *sqliteBatchStore) DeferChildReport(ctx context.Context, reportID string
 	if err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 UPDATE subagent_child_report_outbox SET
 	attempts = attempts + 1,
 	next_attempt_at = ?,
 	last_error = ?
 WHERE report_id = ? AND published_at IS NULL`,
-		formatNullableBatchTime(&next), strings.TrimSpace(reason), reportID); err != nil {
+		formatNullableBatchTime(&next), strings.TrimSpace(reason), reportID)
+	if err != nil {
 		return fmt.Errorf("subagentbatch: defer child report: %w", err)
+	}
+	if affected, rowsErr := res.RowsAffected(); rowsErr != nil {
+		return fmt.Errorf("subagentbatch: defer child report rows: %w", rowsErr)
+	} else if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrChildReportNotFound, reportID)
+	}
+	return nil
+}
+
+func (s *sqliteBatchStore) RequeueChildReport(ctx context.Context, reportID string, now time.Time) error {
+	if s == nil {
+		return fmt.Errorf("subagentbatch: store is not initialized")
+	}
+	reportID = strings.TrimSpace(reportID)
+	if reportID == "" {
+		return fmt.Errorf("subagentbatch: report id is required")
+	}
+	if now.IsZero() {
+		now = Now()
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := db.ExecContext(ctx, `
+UPDATE subagent_child_report_outbox SET
+	published_at = NULL,
+	attempts = 0,
+	next_attempt_at = ?,
+	last_error = ''
+WHERE report_id = ?`,
+		formatBatchTime(now), reportID)
+	if err != nil {
+		return fmt.Errorf("subagentbatch: requeue child report: %w", err)
+	}
+	if affected, rowsErr := res.RowsAffected(); rowsErr != nil {
+		return fmt.Errorf("subagentbatch: requeue child report rows: %w", rowsErr)
+	} else if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrChildReportNotFound, reportID)
+	}
+	return nil
+}
+
+// ValidateChildReportPurge checks the child-report delivery obligation without
+// deleting anything. The parent session deletion path uses this before
+// touching the generic mailbox so a pending execution-side snapshot cannot be
+// orphaned by a successful session delete.
+func (s *sqliteBatchStore) ValidateChildReportPurge(ctx context.Context, parentSessionID string) error {
+	if s == nil {
+		return nil
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return nil
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return err
+	}
+	var pending int
+	if err := db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM subagent_child_report_outbox
+WHERE parent_session_id = ? AND published_at IS NULL`,
+		parentSessionID).Scan(&pending); err != nil {
+		return fmt.Errorf("subagentbatch: validate child report purge: %w", err)
+	}
+	if pending > 0 {
+		return fmt.Errorf("%w: %d unpublished child report(s) for parent %s",
+			ErrChildReportPurgeBlocked, pending, parentSessionID)
+	}
+	return nil
+}
+
+// PurgeChildReportsForParent removes only already-published execution-side
+// snapshots after ValidateChildReportPurge has passed. Unpublished rows are
+// never deleted.
+func (s *sqliteBatchStore) PurgeChildReportsForParent(ctx context.Context, parentSessionID string) error {
+	if s == nil {
+		return nil
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return nil
+	}
+	if err := s.ValidateChildReportPurge(ctx, parentSessionID); err != nil {
+		return err
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `
+DELETE FROM subagent_child_report_outbox
+WHERE parent_session_id = ? AND published_at IS NOT NULL`,
+		parentSessionID); err != nil {
+		return fmt.Errorf("subagentbatch: purge child report outbox: %w", err)
+	}
+	return nil
+}
+
+func (s *sqliteBatchStore) BeginChildReportPurge(ctx context.Context, parentSessionID string) (ChildReportPurgeLease, error) {
+	if s == nil {
+		return ChildReportPurgeLease{}, nil
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return ChildReportPurgeLease{}, nil
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return ChildReportPurgeLease{}, err
+	}
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
+	if err != nil {
+		return ChildReportPurgeLease{}, fmt.Errorf("subagentbatch: begin child report purge fence: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var state, token string
+	err = tx.QueryRowContext(ctx, `
+SELECT state, token FROM subagent_child_report_purge_fences
+WHERE parent_session_id = ?`, parentSessionID).Scan(&state, &token)
+	if err == nil {
+		if state == "purged" {
+			return ChildReportPurgeLease{
+				ParentSessionID: parentSessionID,
+				Token:           token,
+				AlreadyPurged:   true,
+				Created:         false,
+			}, nil
+		}
+		if state == "active" && strings.TrimSpace(token) != "" {
+			// An active fence may have survived a process crash after the
+			// generic mailbox purge committed but before this database was
+			// cleaned.  Returning the same lease makes the operation resumable;
+			// all writers are already fenced and DELETE/UPDATE/complete are
+			// idempotent.  Treating the row as permanently busy would strand
+			// the child-report outbox forever.
+			return ChildReportPurgeLease{
+				ParentSessionID: parentSessionID,
+				Token:           token,
+				Created:         false,
+			}, nil
+		}
+		return ChildReportPurgeLease{}, fmt.Errorf("%w: parent session %s has invalid purge state %q",
+			ErrChildReportPurgeBlocked, parentSessionID, state)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return ChildReportPurgeLease{}, err
+	}
+	token = uuid.NewString()
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO subagent_child_report_purge_fences
+	(parent_session_id, state, token, updated_at)
+VALUES (?, 'active', ?, ?)`,
+		parentSessionID, token, formatBatchTime(Now())); err != nil {
+		return ChildReportPurgeLease{}, fmt.Errorf("subagentbatch: insert child report purge fence: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ChildReportPurgeLease{}, fmt.Errorf("subagentbatch: commit child report purge fence: %w", err)
+	}
+	return ChildReportPurgeLease{ParentSessionID: parentSessionID, Token: token, Created: true}, nil
+}
+
+func (s *sqliteBatchStore) ReleaseChildReportPurge(ctx context.Context, lease ChildReportPurgeLease) error {
+	if s == nil || lease.AlreadyPurged || !lease.Created {
+		return nil
+	}
+	parentSessionID := strings.TrimSpace(lease.ParentSessionID)
+	token := strings.TrimSpace(lease.Token)
+	if parentSessionID == "" || token == "" {
+		return nil
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := db.ExecContext(ctx, `
+DELETE FROM subagent_child_report_purge_fences
+WHERE parent_session_id = ? AND state = 'active' AND token = ?`,
+		parentSessionID, token)
+	if err != nil {
+		return fmt.Errorf("subagentbatch: release child report purge fence: %w", err)
+	}
+	if affected, rowsErr := result.RowsAffected(); rowsErr != nil {
+		return rowsErr
+	} else if affected == 0 {
+		// Idempotent release: a concurrent recovery path may already have
+		// completed or released this lease.
+		return nil
+	}
+	return nil
+}
+
+func (s *sqliteBatchStore) CompleteChildReportPurge(ctx context.Context, lease ChildReportPurgeLease) error {
+	if s == nil || lease.AlreadyPurged {
+		return nil
+	}
+	parentSessionID := strings.TrimSpace(lease.ParentSessionID)
+	token := strings.TrimSpace(lease.Token)
+	if parentSessionID == "" || token == "" {
+		return nil
+	}
+	db, err := s.dbc(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := db.ExecContext(ctx, `
+UPDATE subagent_child_report_purge_fences
+SET state = 'purged', updated_at = ?
+WHERE parent_session_id = ? AND state = 'active' AND token = ?`,
+		formatBatchTime(Now()), parentSessionID, token)
+	if err != nil {
+		return fmt.Errorf("subagentbatch: complete child report purge fence: %w", err)
+	}
+	if affected, rowsErr := result.RowsAffected(); rowsErr != nil {
+		return rowsErr
+	} else if affected == 0 {
+		var state, currentToken string
+		if err := db.QueryRowContext(ctx, `
+SELECT state, token FROM subagent_child_report_purge_fences
+WHERE parent_session_id = ?`, parentSessionID).Scan(&state, &currentToken); err == nil {
+			if state == "purged" && currentToken == token {
+				// Another retry completed the same idempotent purge while this
+				// caller was between the child delete and the state update.
+				return nil
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("subagentbatch: inspect completed child report purge fence: %w", err)
+		}
+		return fmt.Errorf("%w: purge fence disappeared for parent %s",
+			ErrChildReportPurgeBlocked, parentSessionID)
 	}
 	return nil
 }

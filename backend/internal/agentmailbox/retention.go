@@ -2,6 +2,9 @@ package agentmailbox
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -43,6 +46,11 @@ var (
 	_ MaintenanceStore = (*MemoryStore)(nil)
 	_ MaintenanceStore = (*SQLiteStore)(nil)
 )
+
+// ErrPurgeBlocked means the mailbox still owns an obligation or an
+// unpublished delivery snapshot for the session. Callers must keep the
+// session and its mailbox rows and retry after the evidence converges.
+var ErrPurgeBlocked = errors.New("agentmailbox: session purge blocked by unfinished obligations")
 
 // DefaultRetentionPolicy returns the host default. Required terminal messages
 // remain protected by the required-task table until the session is purged.
@@ -142,6 +150,12 @@ func (s *MemoryStore) PurgeSession(ctx context.Context, parentSessionID string) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, purged := s.purgedSessions[parentSessionID]; purged {
+		return nil
+	}
+	if err := s.validatePurgeLocked(parentSessionID); err != nil {
+		return err
+	}
 	if session := s.sessions[parentSessionID]; session != nil {
 		for _, message := range session.messages {
 			delete(s.byID, mailboxMessageKey(parentSessionID, message.MessageID))
@@ -155,7 +169,66 @@ func (s *MemoryStore) PurgeSession(ctx context.Context, parentSessionID string) 
 			delete(s.required, key)
 		}
 	}
+	for mapKey, key := range s.directBindings {
+		if key.ParentSessionID == parentSessionID {
+			delete(s.directBindings, mapKey)
+		}
+	}
+	for key := range s.directTerminals {
+		if key.ParentSessionID == parentSessionID {
+			delete(s.directTerminals, key)
+		}
+	}
+	for key := range s.directCloses {
+		if key.ParentSessionID == parentSessionID {
+			delete(s.directCloses, key)
+		}
+	}
+	if s.purgedSessions == nil {
+		s.purgedSessions = make(map[string]struct{})
+	}
+	// Keep the tombstone.  A late relay/worker must not recreate mailbox
+	// evidence for a session whose destructive lifecycle action already
+	// committed.
+	s.purgedSessions[parentSessionID] = struct{}{}
 	return nil
+}
+
+func (s *MemoryStore) validatePurgeLocked(parentSessionID string) error {
+	prefix := parentSessionID + "\x00"
+	for key, tasks := range s.required {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		for taskID := range tasks {
+			if !s.hasTerminalLocked(parentSessionID, taskID) {
+				return fmt.Errorf("%w: required task %s has no durable terminal", ErrPurgeBlocked, taskID)
+			}
+		}
+	}
+	for key, intent := range s.directCloses {
+		if key.ParentSessionID == parentSessionID && intent.Phase != DirectClosePhaseClosed {
+			return fmt.Errorf("%w: close intent %s is still %s", ErrPurgeBlocked, intent.RequestID, intent.Phase)
+		}
+	}
+	return nil
+}
+
+func (s *MemoryStore) hasTerminalLocked(parentSessionID, taskID string) bool {
+	for key, message := range s.directTerminals {
+		if key.ParentSessionID == parentSessionID && key.TaskID == taskID &&
+			message.Kind == KindTerminal {
+			return true
+		}
+	}
+	if session := s.sessions[parentSessionID]; session != nil {
+		for _, message := range session.messages {
+			if message.TaskID == taskID && message.Kind == KindTerminal {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *SQLiteStore) Compact(ctx context.Context, policy RetentionPolicy) (RetentionResult, error) {
@@ -242,16 +315,106 @@ func (s *SQLiteStore) PurgeSession(ctx context.Context, parentSessionID string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var purgeState string
+	switch err := tx.QueryRowContext(ctx, `
+SELECT state FROM agent_mailbox_purge_fences
+WHERE parent_session_id = ?`, parentSessionID).Scan(&purgeState); {
+	case err == nil && purgeState == "purged":
+		// The destructive operation already committed. Keep this idempotent,
+		// but do not reopen a tombstoned session.
+		return nil
+	case err == nil:
+		return fmt.Errorf("%w: parent session %s already has purge fence %s",
+			ErrPurgeBlocked, parentSessionID, purgeState)
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO agent_mailbox_purge_fences(parent_session_id, state, updated_at)
+VALUES (?, 'active', ?)`,
+		parentSessionID, formatMailboxTime(time.Now().UTC())); err != nil {
+		return err
+	}
+	var pendingClose int
+	if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM agent_mailbox_direct_close_intents
+WHERE parent_session_id = ? AND phase <> ?`,
+		parentSessionID, DirectClosePhaseClosed).Scan(&pendingClose); err != nil {
+		return err
+	}
+	if pendingClose > 0 {
+		return fmt.Errorf("%w: %d close intent(s) are not closed", ErrPurgeBlocked, pendingClose)
+	}
+	var pendingOutbox int
+	if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM agent_mailbox_outbox
+WHERE parent_session_id = ? AND published_at IS NULL`,
+		parentSessionID).Scan(&pendingOutbox); err != nil {
+		return err
+	}
+	if pendingOutbox > 0 {
+		return fmt.Errorf("%w: %d outbox message(s) are not published", ErrPurgeBlocked, pendingOutbox)
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT task_id FROM agent_mailbox_required_tasks
+WHERE parent_session_id = ?`,
+		parentSessionID)
+	if err != nil {
+		return err
+	}
+	var requiredTaskIDs []string
+	for rows.Next() {
+		var taskID string
+		if err := rows.Scan(&taskID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		requiredTaskIDs = append(requiredTaskIDs, taskID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, taskID := range requiredTaskIDs {
+		var terminal int
+		if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1 FROM agent_mailbox_messages
+  WHERE parent_session_id = ? AND task_id = ? AND kind = ?
+  UNION ALL
+  SELECT 1 FROM agent_mailbox_direct_terminals
+  WHERE parent_session_id = ? AND task_id = ?
+)`,
+			parentSessionID, taskID, string(KindTerminal), parentSessionID, taskID).Scan(&terminal); err != nil {
+			return err
+		}
+		if terminal == 0 {
+			return fmt.Errorf("%w: required task %s has no durable terminal", ErrPurgeBlocked, taskID)
+		}
+	}
 	for _, statement := range []string{
 		`DELETE FROM agent_mailbox_messages WHERE parent_session_id = ?`,
 		`DELETE FROM agent_mailbox_cursors WHERE parent_session_id = ?`,
 		`DELETE FROM agent_mailbox_required_tasks WHERE parent_session_id = ?`,
+		`DELETE FROM agent_mailbox_direct_execution_bindings WHERE parent_session_id = ?`,
+		`DELETE FROM agent_mailbox_direct_terminals WHERE parent_session_id = ?`,
+		`DELETE FROM agent_mailbox_direct_close_intents WHERE parent_session_id = ?`,
 		`DELETE FROM agent_mailbox_high_water WHERE parent_session_id = ?`,
 		`DELETE FROM agent_mailbox_outbox WHERE parent_session_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, parentSessionID); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE agent_mailbox_purge_fences
+SET state = 'purged', updated_at = ?
+WHERE parent_session_id = ? AND state = 'active'`,
+		formatMailboxTime(time.Now().UTC()), parentSessionID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

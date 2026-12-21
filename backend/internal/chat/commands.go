@@ -100,13 +100,20 @@ type SubmitResult struct {
 
 // ContinueSession resumes execution without appending a new user prompt.
 type ContinueSession struct {
-	mailbox              *mailboxWake
-	Ctx                  context.Context
+	mailbox *mailboxWake
+	Ctx     context.Context
+	// RunCtx is detached from the short admission context when a host needs an
+	// acceptance receipt for a background continuation. Keeping the two
+	// contexts separate prevents a successful delivery receipt from being
+	// followed by cancellation of the model run when the caller's deadline
+	// expires.
+	RunCtx               context.Context
 	ContinuationPrompt   string
 	ContinuationMetadata map[string]interface{}
 	StripMetadataKeys    []string
 	RunMeta              *team.RunMeta
 	Reply                chan SubmitResult
+	Accepted             chan error
 }
 
 // ContinueOption customizes ContinueSession without changing the visible

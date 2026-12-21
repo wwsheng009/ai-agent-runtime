@@ -1,6 +1,9 @@
 package agentcontrol
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // TestAgentSessionTerminalSnapshot pins the audit boundary rule: a live runtime
 // status must never be reported terminal, a canonical terminal status is
@@ -35,15 +38,11 @@ func TestAuditSkipsTerminalIssueForLiveRuntime(t *testing.T) {
 		AgentID: "agent-live", SessionID: "sess-live", AgentPath: "/root/live",
 		RootSessionID: "root-1", Status: AgentStatusActive,
 	}}
-	lookup := func(_ interface{ Done() <-chan struct{} }, _ string) (SessionBindingSnapshot, error) {
-		return SessionBindingSnapshot{}, nil
+	lookup := func(_ context.Context, id string) (SessionBindingSnapshot, error) {
+		return SessionBindingSnapshot{SessionID: id, Exists: true, Closed: true, Status: "running"}, nil
 	}
-	_ = lookup
-
-	// Directly drive the terminal rule the audit uses.
-	live := SessionBindingSnapshot{SessionID: "sess-live", Exists: true, Closed: true, Status: "running"}
-	if agentSessionTerminalSnapshot(live) {
-		t.Fatal("live runtime must not be judged terminal by the audit")
+	report, err := AuditAgentSessionConsistency(context.Background(), records, lookup)
+	if err != nil || report.ActiveChecked != 1 || report.IssueCount != 0 {
+		t.Fatalf("unexpected audit for live runtime: %+v, err=%v", report, err)
 	}
-	_ = records
 }

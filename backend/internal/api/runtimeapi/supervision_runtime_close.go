@@ -13,9 +13,23 @@ func (h *Handler) CloseSupervisionRuntime() {
 	}
 	h.supervisionRuntimeClosed.Store(true)
 	h.supervisionRuntimeCloseOnce.Do(func() {
+		logSupervisionShutdownError("direct close recovery", h.stopDirectCloseRecovery)
 		logSupervisionShutdownError("agent reconciler", h.stopAgentControlReconciler)
 		logSupervisionShutdownError("execution supervisor", h.stopExecutionSupervisor)
 	})
+}
+
+func (h *Handler) stopDirectCloseRecovery() {
+	if h == nil {
+		return
+	}
+	h.directCloseRecoveryMu.Lock()
+	defer h.directCloseRecoveryMu.Unlock()
+	if h.directCloseRecoveryCancel != nil {
+		h.directCloseRecoveryCancel()
+		h.directCloseRecoveryCancel = nil
+		h.directCloseRecoveryWG.Wait()
+	}
 }
 
 func (h *Handler) stopExecutionSupervisor() {

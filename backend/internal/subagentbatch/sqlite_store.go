@@ -490,6 +490,31 @@ DROP TABLE IF EXISTS parked_turn_states;
 DROP TABLE IF EXISTS turn_suspensions;
 `,
 	},
+	{
+		Version: 22,
+		Name:    "child_report_outbox_parent_scope",
+		UpSQL: `
+ALTER TABLE subagent_child_report_outbox
+	ADD COLUMN parent_session_id TEXT NOT NULL DEFAULT '';
+UPDATE subagent_child_report_outbox
+SET parent_session_id = COALESCE(json_extract(payload_json, '$.parent_session_id'), '')
+WHERE parent_session_id = '';
+CREATE INDEX IF NOT EXISTS idx_subagent_child_report_outbox_parent
+	ON subagent_child_report_outbox(parent_session_id, published_at, created_at);
+`,
+	},
+	{
+		Version: 23,
+		Name:    "child_report_outbox_purge_fences",
+		UpSQL: `
+CREATE TABLE IF NOT EXISTS subagent_child_report_purge_fences (
+	parent_session_id TEXT PRIMARY KEY,
+	state             TEXT NOT NULL,
+	token             TEXT NOT NULL,
+	updated_at        TEXT NOT NULL
+);
+`,
+	},
 }
 
 // NewSQLiteBatchStore creates a SQLite-backed batch store.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSQLiteStoreCreatesMissingParentDirectory(t *testing.T) {
@@ -182,6 +183,157 @@ func TestSQLiteStoreGenericOutboxPublishesIdempotently(t *testing.T) {
 	}
 }
 
+func TestSQLiteStoreDirectTerminalUsesOneWinnerAndDurableOutbox(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mailbox.sqlite")
+	store, err := OpenSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := DirectExecutionKey{ParentSessionID: "parent", OriginTurnID: "parent-turn", TaskID: "child"}
+	completed := Message{ParentSessionID: key.ParentSessionID, OriginTurnID: key.OriginTurnID, TaskID: key.TaskID, ChildID: key.TaskID, Kind: KindTerminal, Status: StatusCompleted, Summary: "completed"}
+	winner, inserted, err := store.CommitDirectTerminal(ctx, completed)
+	if err != nil || !inserted || winner.Status != StatusCompleted {
+		t.Fatalf("commit completed = (%+v, %v, %v)", winner, inserted, err)
+	}
+	canceled := completed
+	canceled.Status, canceled.Summary, canceled.ErrorClass = StatusCanceled, "close", "canceled"
+	winner, inserted, err = store.CommitDirectTerminal(ctx, canceled)
+	if err != nil || inserted || winner.Status != StatusCompleted || winner.MessageID != key.messageID() {
+		t.Fatalf("losing candidate = (%+v, %v, %v)", winner, inserted, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = OpenSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stored, found, err := store.ReadDirectTerminal(ctx, key)
+	if err != nil || !found || stored.Status != StatusCompleted || stored.MessageID != winner.MessageID {
+		t.Fatalf("durable terminal = (%+v, %v, %v)", stored, found, err)
+	}
+	pending, err := store.ListPendingMessages(ctx, stored.CreatedAt, 10)
+	if err != nil || len(pending) != 1 || pending[0].Message.MessageID != winner.MessageID {
+		t.Fatalf("durable outbox = (%+v, %v)", pending, err)
+	}
+}
+
+func TestSQLiteStoreDirectTerminalAdoptsOriginalBoundMessage(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	original := testMessage("legacy-original-id", "parent", "child", KindTerminal, StatusFailed)
+	original.OriginTurnID = "parent-turn"
+	if _, _, err := store.Append(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	candidate := original
+	candidate.MessageID, candidate.Status, candidate.Summary = "", StatusCanceled, "replacement must not win"
+	winner, inserted, err := store.CommitDirectTerminal(ctx, candidate)
+	if err != nil || inserted || winner.MessageID != original.MessageID || winner.Status != StatusFailed {
+		t.Fatalf("adopt original = (%+v, %v, %v)", winner, inserted, err)
+	}
+}
+
+func TestVerifyRequiredDirectTerminalNeverInventsResult(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	key := DirectExecutionKey{ParentSessionID: "parent", OriginTurnID: "turn", TaskID: "child"}
+	if err := store.RegisterRequiredTask(ctx, key.ParentSessionID, key.OriginTurnID, key.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, required, err := VerifyRequiredDirectTerminal(ctx, store, key); !required || !errors.Is(err, ErrDirectTerminalMissing) {
+		t.Fatalf("missing terminal = (required=%t, err=%v)", required, err)
+	}
+	if tasks, err := store.ListRequiredTasks(ctx, key.ParentSessionID, key.OriginTurnID); err != nil || len(tasks) != 1 || tasks[0] != key.TaskID {
+		t.Fatalf("required task was altered: (%v, %v)", tasks, err)
+	}
+	terminal := Message{ParentSessionID: key.ParentSessionID, OriginTurnID: key.OriginTurnID, TaskID: key.TaskID, ChildID: key.TaskID, Kind: KindTerminal, Status: StatusCanceled, Summary: "explicitly canceled"}
+	if _, _, err := store.CommitDirectTerminal(ctx, terminal); err != nil {
+		t.Fatal(err)
+	}
+	if message, required, err := VerifyRequiredDirectTerminal(ctx, store, key); err != nil || !required || message.Status != StatusCanceled {
+		t.Fatalf("verified terminal = (%+v, required=%t, err=%v)", message, required, err)
+	}
+}
+
+func TestDirectCloseIntentScopesAdmissionAndRequiresTerminal(t *testing.T) {
+	ctx := context.Background()
+	stores := []Store{NewMemoryStore()}
+	sqlite, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlite.Close()
+	stores = append(stores, sqlite)
+
+	for _, store := range stores {
+		t.Run(fmt.Sprintf("%T", store), func(t *testing.T) {
+			key := DirectExecutionKey{ParentSessionID: "parent", OriginTurnID: "turn-1", TaskID: "child"}
+			otherTurn := DirectExecutionKey{ParentSessionID: key.ParentSessionID, OriginTurnID: "turn-2", TaskID: key.TaskID}
+			registrar, ok := store.(RequiredTaskStore)
+			if !ok {
+				t.Fatalf("store %T does not implement required-task storage", store)
+			}
+			for _, candidate := range []DirectExecutionKey{key, otherTurn} {
+				if err := registrar.RegisterRequiredTask(ctx, candidate.ParentSessionID, candidate.OriginTurnID, candidate.TaskID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			intent, err := PrepareRequiredDirectClose(ctx, store, key, "agent_session_closed")
+			if err != nil || intent == nil || intent.Phase != "requested" {
+				t.Fatalf("prepare close intent = (%+v, %v)", intent, err)
+			}
+			if otherIntent, err := PrepareRequiredDirectClose(ctx, store, otherTurn, "agent_session_closed"); err != nil || otherIntent == nil {
+				t.Fatalf("prepare other-turn close intent = (%+v, %v)", otherIntent, err)
+			}
+			if closing, err := store.(DurableDirectCloseStore).HasDirectClose(ctx, key); err != nil || !closing {
+				t.Fatalf("close admission before terminal = (%t, %v)", closing, err)
+			}
+			if err := CheckDirectCloseAdmission(ctx, store, key); err == nil {
+				t.Fatal("unfinished close intent must reject admission")
+			}
+			if err := CompleteRequiredDirectClose(ctx, store, key); err == nil {
+				t.Fatal("close intent must not complete before terminal acceptance")
+			}
+
+			terminal := Message{
+				ParentSessionID: key.ParentSessionID,
+				OriginTurnID:    key.OriginTurnID,
+				TaskID:          key.TaskID,
+				ChildID:         key.TaskID,
+				Kind:            KindTerminal,
+				Status:          StatusCanceled,
+				Summary:         "closed",
+			}
+			if err := CommitDirectTerminal(ctx, store, terminal); err != nil {
+				t.Fatal(err)
+			}
+			if err := CompleteRequiredDirectClose(ctx, store, key); err != nil {
+				t.Fatal(err)
+			}
+			if closing, err := store.(DurableDirectCloseStore).HasDirectClose(ctx, key); err != nil || closing {
+				t.Fatalf("close admission after completion = (%t, %v)", closing, err)
+			}
+			if err := CheckDirectCloseAdmission(ctx, store, key); err != nil {
+				t.Fatalf("completed close intent must allow idempotent retry: %v", err)
+			}
+			if closing, err := store.(DurableDirectCloseStore).HasDirectClose(ctx, otherTurn); err != nil || !closing {
+				t.Fatalf("different turn must retain its own intent state = (%t, %v)", closing, err)
+			}
+		})
+	}
+}
+
 func TestSQLiteStoreTaskScopedReadIgnoresUnrelatedHistory(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
@@ -203,6 +355,126 @@ func TestSQLiteStoreTaskScopedReadIgnoresUnrelatedHistory(t *testing.T) {
 	messages, err := store.ReadTaskMessages(ctx, "s1", []string{"task-a"}, 10)
 	if err != nil || len(messages) != 1 || messages[0].MessageID != stored.MessageID {
 		t.Fatalf("task scoped read = (%+v, %v)", messages, err)
+	}
+}
+
+func TestSQLiteStoreGenericOutboxRejectsSameIDDifferentPayload(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	first := testMessage("outbox-message", "parent", "task-a", KindAttention, StatusNeedsAttention)
+	first.OriginTurnID = "turn-a"
+	if err := store.EnqueueMessage(ctx, first); err != nil {
+		t.Fatalf("enqueue first: %v", err)
+	}
+	duplicate := first
+	duplicate.CreatedAt = first.CreatedAt.Add(time.Minute)
+	if err := store.EnqueueMessage(ctx, duplicate); err != nil {
+		t.Fatalf("enqueue duplicate: %v", err)
+	}
+	conflict := first
+	conflict.TaskID = "task-b"
+	conflict.Summary = "different payload"
+	if err := store.EnqueueMessage(ctx, conflict); !errors.Is(err, ErrMessageConflict) {
+		t.Fatalf("enqueue conflict = %v, want %v", err, ErrMessageConflict)
+	}
+	pending, err := store.ListPendingMessages(ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Message.TaskID != "task-a" {
+		t.Fatalf("outbox row was overwritten: %+v", pending)
+	}
+}
+
+func TestSQLiteStoreDirectTerminalRejectsConflictingOutboxPayload(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	key := DirectExecutionKey{ParentSessionID: "parent", OriginTurnID: "turn", TaskID: "task"}
+	conflict := Message{
+		MessageID:       key.messageID(),
+		ParentSessionID: key.ParentSessionID,
+		OriginTurnID:    "other-turn",
+		TaskID:          "other-task",
+		ChildID:         "other-task",
+		Kind:            KindTerminal,
+		Status:          StatusFailed,
+		Summary:         "already persisted failure",
+	}
+	if err := store.EnqueueMessage(ctx, conflict); err != nil {
+		t.Fatalf("enqueue conflicting terminal: %v", err)
+	}
+	candidate := conflict
+	candidate.OriginTurnID = key.OriginTurnID
+	candidate.TaskID = key.TaskID
+	candidate.ChildID = key.TaskID
+	candidate.Status = StatusCanceled
+	candidate.Summary = "must not replace failure"
+	candidate.MessageID = ""
+	if _, _, err := store.CommitDirectTerminal(ctx, candidate); !errors.Is(err, ErrMessageConflict) {
+		t.Fatalf("commit conflict = %v, want %v", err, ErrMessageConflict)
+	}
+	pending, err := store.ListPendingMessages(ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Message.Status != StatusFailed {
+		t.Fatalf("conflicting outbox row changed: %+v", pending)
+	}
+}
+
+func TestSQLiteStoreDirectTerminalReplayDoesNotUnpublishExistingOutbox(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	key := DirectExecutionKey{ParentSessionID: "parent", OriginTurnID: "turn", TaskID: "task"}
+	candidate := Message{
+		ParentSessionID: key.ParentSessionID,
+		OriginTurnID:    key.OriginTurnID,
+		TaskID:          key.TaskID,
+		ChildID:         key.TaskID,
+		Kind:            KindTerminal,
+		Status:          StatusCompleted,
+		Summary:         "completed",
+	}
+	if _, _, err := store.CommitDirectTerminal(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	relay := &Relay{Outbox: NewStoreOutbox(store), Mailbox: store}
+	if result, err := relay.RunOnce(ctx); err != nil || result.Published != 1 {
+		t.Fatalf("publish original terminal = (%+v, %v)", result, err)
+	}
+	// Simulate a compacted mailbox message while retaining the durable direct
+	// terminal and its already-published outbox row. Replaying the winner must
+	// not reset published_at and create a second parent delivery.
+	if _, err := store.db.ExecContext(ctx, `
+DELETE FROM agent_mailbox_messages
+WHERE parent_session_id = ? AND task_id = ?`,
+		key.ParentSessionID, key.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CommitDirectTerminal(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.ListPendingMessages(ctx, time.Now().UTC().Add(time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("replaying a published terminal requeued it: %+v", pending)
 	}
 }
 

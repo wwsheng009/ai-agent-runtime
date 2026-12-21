@@ -2,6 +2,7 @@ package agentmailbox
 
 import (
 	"context"
+	"fmt"
 	"sync"
 )
 
@@ -9,11 +10,15 @@ import (
 // host assembly. It keeps the same idempotency and cursor semantics as the
 // durable adapter.
 type MemoryStore struct {
-	mu        sync.RWMutex
-	sessions  map[string]*memorySession
-	byID      map[string]Message
-	highWater map[string]int64
-	required  map[string]map[string]struct{}
+	mu              sync.RWMutex
+	sessions        map[string]*memorySession
+	byID            map[string]Message
+	highWater       map[string]int64
+	required        map[string]map[string]struct{}
+	directBindings  map[string]DirectExecutionKey
+	directTerminals map[DirectExecutionKey]Message
+	directCloses    map[DirectExecutionKey]DirectCloseIntent
+	purgedSessions  map[string]struct{}
 }
 
 type memorySession struct {
@@ -28,9 +33,12 @@ var (
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		sessions:  make(map[string]*memorySession),
-		byID:      make(map[string]Message),
-		highWater: make(map[string]int64),
+		sessions:       make(map[string]*memorySession),
+		byID:           make(map[string]Message),
+		highWater:      make(map[string]int64),
+		directBindings: make(map[string]DirectExecutionKey),
+		directCloses:   make(map[DirectExecutionKey]DirectCloseIntent),
+		purgedSessions: make(map[string]struct{}),
 	}
 }
 
@@ -42,9 +50,16 @@ func (s *MemoryStore) Append(ctx context.Context, msg Message) (Message, bool, e
 	if err != nil {
 		return Message{}, false, err
 	}
-	key := mailboxMessageKey(normalized.ParentSessionID, normalized.MessageID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, purged := s.purgedSessions[normalized.ParentSessionID]; purged {
+		return Message{}, false, fmt.Errorf("%w: parent session %s is already purged", ErrPurgeBlocked, normalized.ParentSessionID)
+	}
+	return s.appendLocked(normalized)
+}
+
+func (s *MemoryStore) appendLocked(normalized Message) (Message, bool, error) {
+	key := mailboxMessageKey(normalized.ParentSessionID, normalized.MessageID)
 	if existing, ok := s.byID[key]; ok {
 		if !SameMessagePayload(existing, normalized) {
 			return Message{}, false, ErrMessageConflict

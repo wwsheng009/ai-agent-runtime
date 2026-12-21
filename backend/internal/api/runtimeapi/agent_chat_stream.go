@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
@@ -257,6 +258,12 @@ func sessionStoreErrorPayload(w http.ResponseWriter, err error) (int, map[string
 		strings.Contains(strings.ToLower(message), "session not found") {
 		code = "SESSION_NOT_FOUND"
 		statusCode = http.StatusNotFound
+	} else if stderrors.Is(err, agentmailbox.ErrPurgeBlocked) {
+		// A session deletion must not orphan an unfinished mailbox
+		// obligation.  Surface this as a retryable lifecycle conflict rather
+		// than as a generic store outage.
+		code = "MAILBOX_PURGE_BLOCKED"
+		statusCode = http.StatusConflict
 	} else if strings.Contains(message, "database is locked") ||
 		strings.Contains(message, "database locked") {
 		code = "STORE_LOCKED"

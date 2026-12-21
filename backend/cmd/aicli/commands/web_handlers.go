@@ -1768,17 +1768,28 @@ func HandleChatWebAPISessionsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := manager.Delete(context.Background(), targetID); err != nil {
+	// Mailbox cleanup is a deletion admission check.  Do it before removing
+	// the durable session row so a pending required result is never orphaned
+	// behind an already-deleted parent.  PurgeSession is re-checked under the
+	// store's lock/transaction and returns ErrPurgeBlocked when evidence is
+	// incomplete.
+	if host := session.LocalRuntimeHost; host != nil {
+		if store, ok := host.AgentMailbox.(agentmailbox.MaintenanceStore); ok && store != nil {
+			if purgeErr := store.PurgeSession(r.Context(), targetID); purgeErr != nil {
+				writeWebAPIJSON(w, http.StatusConflict, map[string]string{
+					"status": "error",
+					"reason": "mailbox purge blocked: " + purgeErr.Error(),
+				})
+				return
+			}
+		}
+	}
+	if err := manager.Delete(r.Context(), targetID); err != nil {
 		writeWebAPIJSON(w, http.StatusInternalServerError, map[string]string{
 			"status": "error",
 			"reason": "delete failed: " + err.Error(),
 		})
 		return
-	}
-	if host := session.LocalRuntimeHost; host != nil {
-		if store, ok := host.AgentMailbox.(agentmailbox.MaintenanceStore); ok && store != nil {
-			_ = store.PurgeSession(context.Background(), targetID)
-		}
 	}
 
 	writeWebAPIJSON(w, http.StatusOK, map[string]string{

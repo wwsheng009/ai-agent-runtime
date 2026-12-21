@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/acp"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // acpSessionListPageSize caps one session/list page. Clients page with the
@@ -134,9 +137,146 @@ func (h *acpSessionHost) ListSessions(ctx context.Context, req acp.SessionListRe
 	return resp, nil
 }
 
-// DeleteSession implements acp.SessionDeleter (session/delete): the live
-// session is detached first, then the durable record is removed. Deleting a
-// session that is already gone is a silent success (ACP v1 marks it SHOULD):
+func (h *acpSessionHost) deletionMailboxStores(live *acpHostSession) (
+	agentmailbox.Store,
+	subagentbatch.BatchStore,
+	func(),
+	error,
+) {
+	if live != nil && live.chat != nil && live.chat.LocalRuntimeHost != nil {
+		host := live.chat.LocalRuntimeHost
+		return host.AgentMailbox, host.SubagentBatches, func() {}, nil
+	}
+	if h == nil || h.opts == nil {
+		return nil, nil, func() {}, nil
+	}
+	runtimeConfig, _ := loadChatPersistenceRuntimeConfig(h.cfg, nil)
+	probe := &ChatSession{SessionDir: strings.TrimSpace(h.opts.SessionDir)}
+	mailboxPath := resolveLocalChatAgentMailboxStorePath(probe, runtimeConfig)
+	batchPath := resolveLocalChatSubagentBatchStorePath(probe, runtimeConfig)
+	var mailbox agentmailbox.Store
+	var batch subagentbatch.BatchStore
+	var closes []func()
+	if mailboxPath != "" && mailboxPath != ":memory:" {
+		if _, err := os.Stat(mailboxPath); err == nil {
+			opened, openErr := agentmailbox.OpenSQLiteStore(mailboxPath)
+			if openErr != nil {
+				return nil, nil, func() {}, openErr
+			}
+			mailbox = opened
+			closes = append(closes, func() { _ = opened.Close() })
+		} else if !os.IsNotExist(err) {
+			return nil, nil, func() {}, err
+		}
+	}
+	if batchPath != "" && batchPath != ":memory:" {
+		if _, err := os.Stat(batchPath); err == nil {
+			opened, openErr := subagentbatch.NewSQLiteBatchStore(&subagentbatch.StoreConfig{Path: batchPath})
+			if openErr != nil {
+				for _, closeFn := range closes {
+					closeFn()
+				}
+				return nil, nil, func() {}, openErr
+			}
+			batch = opened
+			closes = append(closes, func() { _ = opened.Close() })
+		} else if !os.IsNotExist(err) {
+			for _, closeFn := range closes {
+				closeFn()
+			}
+			return nil, nil, func() {}, err
+		}
+	}
+	return mailbox, batch, func() {
+		for i := len(closes) - 1; i >= 0; i-- {
+			closes[i]()
+		}
+	}, nil
+}
+
+func purgeACPMailboxSession(ctx context.Context, mailbox agentmailbox.Store, batch subagentbatch.BatchStore, sessionID string) error {
+	if mailbox == nil && batch == nil {
+		return nil
+	}
+	var childReports subagentbatch.ChildReportOutboxPurgeStore
+	if batch != nil {
+		if guard, ok := batch.(subagentbatch.ChildReportOutboxPurgeStore); ok && guard != nil {
+			childReports = guard
+		}
+	}
+	var (
+		fence          subagentbatch.ChildReportPurgeFenceStore
+		lease          subagentbatch.ChildReportPurgeLease
+		fenceActive    bool
+		fenceCommitted bool
+	)
+	if childReports != nil {
+		typed, ok := batch.(subagentbatch.ChildReportPurgeFenceStore)
+		if !ok || typed == nil {
+			// Validation without a writer fence leaves a race with a late
+			// terminal task.  Refuse the destructive operation instead of
+			// deleting the parent and orphaning the execution snapshot.
+			return fmt.Errorf("%w: child report purge fence is unavailable", agentmailbox.ErrPurgeBlocked)
+		}
+		fence = typed
+		var err error
+		lease, err = fence.BeginChildReportPurge(ctx, sessionID)
+		if err != nil {
+			if errors.Is(err, subagentbatch.ErrChildReportPurgeBlocked) {
+				return fmt.Errorf("%w: %v", agentmailbox.ErrPurgeBlocked, err)
+			}
+			return err
+		}
+		fenceActive = true
+		defer func() {
+			if fenceActive && lease.Created && !fenceCommitted {
+				// Keep an active fence after a committed generic purge so a
+				// later delete attempt can resume the child-report cleanup.
+				_ = fence.ReleaseChildReportPurge(context.Background(), lease)
+			}
+		}()
+		if err := childReports.ValidateChildReportPurge(ctx, sessionID); err != nil {
+			if errors.Is(err, subagentbatch.ErrChildReportPurgeBlocked) {
+				return fmt.Errorf("%w: %v", agentmailbox.ErrPurgeBlocked, err)
+			}
+			return err
+		}
+	}
+	genericPurged := false
+	if store, ok := mailbox.(agentmailbox.MaintenanceStore); ok && store != nil {
+		if err := store.PurgeSession(ctx, sessionID); err != nil {
+			return err
+		}
+		genericPurged = true
+	}
+	if childReports != nil {
+		if err := childReports.PurgeChildReportsForParent(ctx, sessionID); err != nil {
+			if genericPurged {
+				// The generic tombstone is now durable.  Do not release the
+				// child fence; the next delete/recovery pass must resume it.
+				fenceCommitted = true
+			}
+			if errors.Is(err, subagentbatch.ErrChildReportPurgeBlocked) {
+				return fmt.Errorf("%w: %v", agentmailbox.ErrPurgeBlocked, err)
+			}
+			return err
+		}
+	}
+	if fence != nil {
+		// Preserve an active fence if the final state update is ambiguous;
+		// releasing it after deletion would permit a late report to reappear.
+		fenceCommitted = true
+		if err := fence.CompleteChildReportPurge(ctx, lease); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteSession implements acp.SessionDeleter (session/delete): mailbox
+// obligations are admitted and purged first, then the live session is
+// detached and the durable record is removed. Deleting a session that is
+// already gone is a silent success (ACP v1 marks it SHOULD):
 // clients retry deletes after reconnect and must not see a spurious failure.
 func (h *acpSessionHost) DeleteSession(ctx context.Context, req acp.SessionDeleteRequest) error {
 	sessionID := strings.TrimSpace(req.SessionID)
@@ -152,10 +292,6 @@ func (h *acpSessionHost) DeleteSession(ctx context.Context, req acp.SessionDelet
 		return fmt.Errorf("acp host is closed")
 	}
 	live := h.sess[sessionID]
-	if live != nil {
-		h.closeSessionLocked(live)
-		delete(h.sess, sessionID)
-	}
 	manager, _, err := h.sessionStoreLocked()
 	h.mu.Unlock()
 	if err != nil {
@@ -164,14 +300,34 @@ func (h *acpSessionHost) DeleteSession(ctx context.Context, req acp.SessionDelet
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The mailbox is part of the deletion admission protocol. Check and purge
+	// it before detaching the live session or deleting the durable row; otherwise
+	// a blocked required report would lose its parent consumer. When the session
+	// is not materialized in this process, inspect the shared durable stores
+	// instead of silently treating the missing actor as proof of emptiness.
+	mailbox, batch, closeStores, storeErr := h.deletionMailboxStores(live)
+	if storeErr != nil {
+		return fmt.Errorf("open mailbox stores for session %q: %w", sessionID, storeErr)
+	}
+	defer closeStores()
+	if purgeErr := purgeACPMailboxSession(ctx, mailbox, batch, sessionID); purgeErr != nil {
+		return fmt.Errorf("purge mailbox for session %q: %w", sessionID, purgeErr)
+	}
 	if manager != nil {
 		if _, getErr := manager.Get(ctx, sessionID); getErr == nil {
 			if delErr := manager.Delete(ctx, sessionID); delErr != nil {
 				return fmt.Errorf("delete session %q: %w", sessionID, delErr)
 			}
-			return nil
+		} else if getErr != nil && !errors.Is(getErr, runtimechat.ErrSessionNotFound) {
+			return fmt.Errorf("load session %q for delete: %w", sessionID, getErr)
 		}
 	}
+	h.mu.Lock()
+	if current := h.sess[sessionID]; current != nil {
+		h.closeSessionLocked(current)
+		delete(h.sess, sessionID)
+	}
+	h.mu.Unlock()
 	if live != nil {
 		// A live-only session (never persisted) is fully removed by detaching.
 		return nil

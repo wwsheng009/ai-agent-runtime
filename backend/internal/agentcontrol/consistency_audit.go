@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
 // Consistency audit issue codes. They are shared by the read-only audit, the
@@ -96,5 +98,13 @@ func AuditAgentSessionConsistency(ctx context.Context, records []AgentRecord, lo
 // not converge a running child into a closed identity just because its container
 // row says closed. Only the canonical status vocabulary decides terminality.
 func agentSessionTerminalSnapshot(snapshot SessionBindingSnapshot) bool {
-	return snapshot.Closed
+	status := strings.TrimSpace(snapshot.Status)
+	switch status {
+	case "":
+		return snapshot.Closed
+	case "closed", "stopped":
+		return true
+	default:
+		return supervision.RunStatusTerminal(status)
+	}
 }

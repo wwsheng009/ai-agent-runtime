@@ -70,7 +70,7 @@ func (c *ParentCoordinator) Snapshot(ctx context.Context, parentSessionID, turnI
 		return ParentSnapshot{}, err
 	}
 	gate := &Gate{Mailbox: c.Mailbox, Now: c.Now, MaxMessages: c.MaxMessages}
-	wait, err := gate.Ready(ctx, parentSessionID, condition)
+	wait, err := gate.ready(ctx, parentSessionID, turnID, condition)
 	if err != nil {
 		return ParentSnapshot{}, err
 	}

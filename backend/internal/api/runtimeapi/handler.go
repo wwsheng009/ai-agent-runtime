@@ -317,6 +317,12 @@ type Handler struct {
 	agentMailboxMu    sync.RWMutex
 	agentMailbox      agentmailbox.Store
 	parentCoordinator *agentcoord.ParentCoordinator
+	// directCloseRecoveryCancel/WG keep durable close-intent reconciliation
+	// alive after the one-shot startup pass.  A pending intent must not depend
+	// on an actor, event tail, or the next HTTP request to become visible.
+	directCloseRecoveryMu     sync.Mutex
+	directCloseRecoveryCancel context.CancelFunc
+	directCloseRecoveryWG     sync.WaitGroup
 	// supervisionRuntimeCloseOnce makes the lifecycle-owned producer stop
 	// sequence idempotent across host shutdown and test cleanups.
 	supervisionRuntimeCloseOnce sync.Once
@@ -3695,7 +3701,15 @@ func (h *Handler) DeleteSession(w http.ResponseWriter, r *http.Request) {
 	sessionID := chat.NormalizeSessionID(mux.Vars(r)["id"])
 	ctx, cancel := sessionStoreQueryContext(r)
 	defer cancel()
-	if err := h.sessionManager.Delete(ctx, sessionID); err != nil {
+	if err := h.applyTerminalSessionAction(ctx, sessionID, "session_deleted", func(actionCtx context.Context, id string) error {
+		// Purge is an admission check as well as cleanup.  It must run before
+		// the durable session row is removed; otherwise a blocked required
+		// mailbox would be left without a session capable of consuming it.
+		if err := h.purgeAgentMailboxSession(actionCtx, id); err != nil {
+			return err
+		}
+		return h.sessionManager.Delete(actionCtx, id)
+	}); err != nil {
 		if stderrors.Is(err, chat.ErrSessionNotFound) {
 			h.writeError(w, http.StatusNotFound, err)
 			return
@@ -3703,9 +3717,9 @@ func (h *Handler) DeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeSessionStoreError(w, err)
 		return
 	}
-	// 会话已删除：作废其待投递 wake 并解除巡检（best-effort，不影响删除结果）。
+	// 会话已删除：作废其待投递 wake 并解除巡检。Mailbox purge 已在删除
+	// admission 阶段完成，不能再用 best-effort 清理掩盖失败。
 	h.releaseSessionSupervisionObligations(context.Background(), sessionID)
-	h.purgeAgentMailboxSession(context.Background(), sessionID)
 
 	// 网关：会话集合变化时增量推送（未接入网关时为 no-op）。
 	h.pushGatewaySessions()
@@ -4009,10 +4023,12 @@ func (h *Handler) ClearSessionHistory(w http.ResponseWriter, r *http.Request) {
 // BatchDeleteSessions 批量删除会话
 func (h *Handler) BatchDeleteSessions(w http.ResponseWriter, r *http.Request) {
 	h.batchSessionAction(w, r, func(ctx context.Context, sessionID string) error {
+		if err := h.purgeAgentMailboxSession(ctx, sessionID); err != nil {
+			return err
+		}
 		if err := h.sessionManager.Delete(ctx, sessionID); err != nil {
 			return err
 		}
-		h.purgeAgentMailboxSession(ctx, sessionID)
 		return nil
 	}, "deleted", true)
 }
@@ -4044,9 +4060,11 @@ func (h *Handler) changeSessionState(w http.ResponseWriter, r *http.Request, act
 	ctx, cancel := sessionStoreQueryContext(r)
 	defer cancel()
 	if releaseSupervision {
-		h.stopSessionForTerminalState(ctx, sessionID, "session_"+state)
-	}
-	if err := action(ctx, sessionID); err != nil {
+		if err := h.applyTerminalSessionAction(ctx, sessionID, "session_"+state, action); err != nil {
+			writeSessionStoreError(w, err)
+			return
+		}
+	} else if err := action(ctx, sessionID); err != nil {
 		writeSessionStoreError(w, err)
 		return
 	}
@@ -4093,9 +4111,11 @@ func (h *Handler) batchSessionAction(w http.ResponseWriter, r *http.Request, act
 	failures := make(map[string]string)
 	for _, sessionID := range req.SessionIDs {
 		if releaseSupervision {
-			h.stopSessionForTerminalState(ctx, sessionID, "session_"+actionName)
-		}
-		if err := action(ctx, sessionID); err != nil {
+			if err := h.applyTerminalSessionAction(ctx, sessionID, "session_"+actionName, action); err != nil {
+				failures[sessionID] = err.Error()
+				continue
+			}
+		} else if err := action(ctx, sessionID); err != nil {
 			failures[sessionID] = err.Error()
 			continue
 		}
@@ -6413,20 +6433,32 @@ func (h *Handler) getExecutionSupervisor() *supervision.ExecutionSupervisor {
 	}
 	cfg := supervision.DefaultExecutionSupervisorConfig()
 	cfg.Enabled = true
+	controller := &sessionAgentController{handler: h}
 	supervisor := &supervision.ExecutionSupervisor{
-		Store:                         runStore,
-		StoreFull:                     store,
-		DeliverCritical:               nil,
-		DisableLifecycleNotifications: true,
+		Store:     runStore,
+		StoreFull: store,
+		// Lifecycle projections are the durable source for wake recovery. The
+		// API host must not disable them: a parent may be idle, busy, or absent
+		// when the child reaches a terminal state.
+		DisableLifecycleNotifications: false,
 		Config:                        cfg,
-		Interrupter:                   toolbroker.AgentSessionRunInterrupter{Controller: &sessionAgentController{handler: h}},
+		Interrupter:                   toolbroker.AgentSessionRunInterrupter{Controller: controller},
 	}
 	// 2026-10-04 现场缺口（CLI 同源修复）：扫描产出的 lifecycle wake
 	//（progress_stalled / execution_timed_out 等）没有状态转换点可依赖，父会话
 	// 一旦空闲 wake 即滞留。把"新 wake 已排"这一边沿变成一次异步 drain 尝试；
 	// Runnable / 预算门控仍在 MaybeWakeParent 内，忙或超限时保持 durable。
 	// 必须在 RunLoop 启动前装配，避免扫描与赋值的数据竞争。
-	supervisor.WakeReady = nil
+	supervisor.WakeReady = func(ctx context.Context, rootScopeID, targetParentSessionID, _ string) {
+		// The supervisor scan must never wait on model admission. The wake
+		// attempt is a best-effort edge; failed/busy delivery leaves the
+		// lifecycle notification durable for the next natural turn/retry.
+		go func() {
+			if err := controller.wakeSupervisedParent(context.WithoutCancel(ctx), rootScopeID, targetParentSessionID); err != nil {
+				logger.Warnf("supervision wake parent=%s failed: %v", targetParentSessionID, err)
+			}
+		}()
+	}
 	h.executionSupervisor = supervisor
 	ctx, cancel := context.WithCancel(context.Background())
 	h.executionSupervisorStop = cancel

@@ -20,6 +20,7 @@ func appendLocalChildMailboxReport(
 	event runtimeevents.Event,
 	payload map[string]interface{},
 	resultRef string,
+	executionGeneration ...int64,
 ) error {
 	if store == nil {
 		return nil
@@ -60,27 +61,32 @@ func appendLocalChildMailboxReport(
 		agentmailbox.DefaultMaxResultBodyBytes,
 	)
 	partial := mailboxBool(payload, "partial") || resultBody != ""
+	var generation int64
+	if len(executionGeneration) > 0 && executionGeneration[0] > 0 {
+		generation = executionGeneration[0]
+	}
 	message := agentmailbox.Message{
-		MessageID:       messageID,
-		ParentSessionID: parentSessionID,
-		OriginTurnID:    strings.TrimSpace(parentTurnID),
-		TaskID:          childSessionID,
-		ChildID:         childSessionID,
-		DisplayName:     displayName,
-		Kind:            kind,
-		Status:          mailboxStatus,
-		Summary:         summary,
-		ResultRef:       strings.TrimSpace(resultRef),
-		ResultBody:      resultBody,
-		Partial:         partial,
-		ErrorClass:      mailboxString(payload, "error_class"),
-		Retryable:       mailboxBool(payload, "retryable"),
-		CreatedAt:       event.Timestamp.UTC(),
+		MessageID:           messageID,
+		ParentSessionID:     parentSessionID,
+		OriginTurnID:        strings.TrimSpace(parentTurnID),
+		ExecutionGeneration: generation,
+		TaskID:              childSessionID,
+		ChildID:             childSessionID,
+		DisplayName:         displayName,
+		Kind:                kind,
+		Status:              mailboxStatus,
+		Summary:             summary,
+		ResultRef:           strings.TrimSpace(resultRef),
+		ResultBody:          resultBody,
+		Partial:             partial,
+		ErrorClass:          mailboxString(payload, "error_class"),
+		Retryable:           mailboxBool(payload, "retryable"),
+		CreatedAt:           event.Timestamp.UTC(),
 	}
 	if message.CreatedAt.IsZero() {
 		message.CreatedAt = time.Now().UTC()
 	}
-	return agentmailbox.EnqueueOrAppend(ctx, store, message)
+	return agentmailbox.CommitDirectTerminal(ctx, store, message)
 }
 
 func childMailboxStatus(status string) agentmailbox.Status {

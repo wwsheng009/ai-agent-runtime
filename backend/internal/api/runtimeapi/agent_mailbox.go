@@ -2,13 +2,18 @@ package runtimeapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
+
+const directCloseRecoveryInterval = time.Second
 
 // SetAgentMailboxStore installs the host-owned parent mailbox. The coordinator
 // is rebuilt against the current execution ledger so required task ids always
@@ -22,6 +27,7 @@ func (h *Handler) SetAgentMailboxStore(store agentmailbox.Store) {
 	h.agentMailbox = store
 	h.parentCoordinator = h.buildAPIParentCoordinator(store, batchStore)
 	h.agentMailboxMu.Unlock()
+	h.reconcilePendingDirectCloseIntentsAsync(store)
 	if teamStore := h.getTeamStore(); teamStore != nil {
 		go h.replayTerminalTeamReports(context.Background(), teamStore)
 	}
@@ -31,6 +37,71 @@ func (h *Handler) SetAgentMailboxStore(store agentmailbox.Store) {
 	if manager != nil {
 		go h.replayRequiredBackgroundReports(context.Background(), manager)
 	}
+}
+
+func (h *Handler) reconcilePendingDirectCloseIntentsAsync(store agentmailbox.Store) {
+	if h == nil {
+		return
+	}
+	recovery, ok := store.(agentmailbox.DirectCloseRecoveryStore)
+
+	// SetAgentMailboxStore is also used for store replacement and test
+	// teardown.  Keep exactly one recovery loop attached to the current store;
+	// otherwise a stale loop can write attention into a replacement store (or
+	// continue using a closed SQLite handle).
+	h.directCloseRecoveryMu.Lock()
+	defer h.directCloseRecoveryMu.Unlock()
+	if h.directCloseRecoveryCancel != nil {
+		h.directCloseRecoveryCancel()
+		h.directCloseRecoveryCancel = nil
+		h.directCloseRecoveryWG.Wait()
+	}
+	if h.supervisionRuntimeClosed.Load() || !ok || recovery == nil {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	h.directCloseRecoveryCancel = cancel
+	h.directCloseRecoveryWG.Add(1)
+	go func() {
+		defer h.directCloseRecoveryWG.Done()
+		ticker := time.NewTicker(directCloseRecoveryInterval)
+		defer ticker.Stop()
+
+		reconcile := func() {
+			passCtx, passCancel := agentmailbox.CloseWaitContext(ctx)
+			defer passCancel()
+			result, err := agentmailbox.ReconcilePendingDirectCloseIntents(
+				passCtx, store, agentmailbox.DirectCloseReconcileOptions{},
+			)
+			if err != nil {
+				h.publishRuntimeEvent("agent_mailbox.direct_close_reconcile_failed", "", map[string]interface{}{
+					"error": err.Error(),
+				})
+				return
+			}
+			if result.Scanned > 0 {
+				h.publishRuntimeEvent("agent_mailbox.direct_close_reconciled", "", map[string]interface{}{
+					"scanned":   result.Scanned,
+					"completed": result.Completed,
+					"attention": result.Attention,
+				})
+			}
+		}
+
+		// Recover immediately after install/restart, then keep retrying due
+		// intents.  The store itself applies NextAttemptAt/backoff, so polling
+		// does not create duplicate terminals or attention messages.
+		reconcile()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				reconcile()
+			}
+		}
+	}()
 }
 
 func (h *Handler) AgentMailboxStore() agentmailbox.Store {
@@ -98,18 +169,96 @@ func (h *Handler) requiredBackgroundJobIDs(ctx context.Context, parentSessionID,
 	return agentmailboxadapter.RequiredJobIDs(ctx, manager, parentSessionID, turnID)
 }
 
-// purgeAgentMailboxSession removes one deleted parent session's mailbox,
-// cursors, required-task rows and generic outbox. It is best-effort and never
-// changes the session deletion result.
-func (h *Handler) purgeAgentMailboxSession(ctx context.Context, sessionID string) {
+// purgeAgentMailboxSession removes one deleted parent session's mailbox only
+// after the mailbox store has proved that no required obligation, close intent,
+// or unpublished delivery snapshot remains. A failure is returned to the
+// lifecycle caller; silently dropping it would turn an uncertain purge into a
+// successful deletion.
+func (h *Handler) purgeAgentMailboxSession(ctx context.Context, sessionID string) error {
 	if h == nil {
-		return
+		return nil
 	}
+	// Batch execution has its own immutable child-report outbox. Check that
+	// ledger before purging the generic mailbox; otherwise a terminal report
+	// still waiting in the execution database could be stranded by session
+	// deletion.
+	var childReports subagentbatch.ChildReportOutboxPurgeStore
+	if batchStore := h.peekSubagentBatchStore(); batchStore != nil {
+		if guard, ok := batchStore.(subagentbatch.ChildReportOutboxPurgeStore); ok && guard != nil {
+			childReports = guard
+			fence, ok := batchStore.(subagentbatch.ChildReportPurgeFenceStore)
+			if !ok || fence == nil {
+				// A read-only validation is not enough: a child task can
+				// finish between validation and generic mailbox deletion.
+				// Without a writer fence we cannot prove that a late report
+				// will not be orphaned by a successful session delete.
+				return fmt.Errorf("%w: child report purge fence is unavailable", agentmailbox.ErrPurgeBlocked)
+			}
+			lease, err := fence.BeginChildReportPurge(ctx, sessionID)
+			if err != nil {
+				if errors.Is(err, subagentbatch.ErrChildReportPurgeBlocked) {
+					return fmt.Errorf("%w: %v", agentmailbox.ErrPurgeBlocked, err)
+				}
+				return err
+			}
+			fenceCommitted := false
+			defer func() {
+				if lease.Created && !fenceCommitted {
+					// If the generic purge already committed, the child
+					// fence is the only remaining protection against a
+					// late report.  A later attempt resumes this lease.
+					_ = fence.ReleaseChildReportPurge(context.Background(), lease)
+				}
+			}()
+			if err := childReports.ValidateChildReportPurge(ctx, sessionID); err != nil {
+				if errors.Is(err, subagentbatch.ErrChildReportPurgeBlocked) {
+					return fmt.Errorf("%w: %v", agentmailbox.ErrPurgeBlocked, err)
+				}
+				return err
+			}
+			genericPurged, err := h.purgeGenericAndChildReports(ctx, sessionID, childReports)
+			if err != nil {
+				if genericPurged {
+					fenceCommitted = true
+				}
+				return err
+			}
+			// Both destructive stores have committed.  Keep the fence if
+			// the final state transition is ambiguous; releasing it could
+			// allow a late task update to recreate an orphan report.
+			fenceCommitted = true
+			if err := fence.CompleteChildReportPurge(ctx, lease); err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+	_, err := h.purgeGenericAndChildReports(ctx, sessionID, childReports)
+	return err
+}
+
+func (h *Handler) purgeGenericAndChildReports(
+	ctx context.Context,
+	sessionID string,
+	childReports subagentbatch.ChildReportOutboxPurgeStore,
+) (bool, error) {
+	genericPurged := false
 	store, ok := h.AgentMailboxStore().(agentmailbox.MaintenanceStore)
-	if !ok || store == nil {
-		return
+	if ok && store != nil {
+		if err := store.PurgeSession(ctx, sessionID); err != nil {
+			return false, err
+		}
+		genericPurged = true
 	}
-	_ = store.PurgeSession(ctx, sessionID)
+	if childReports != nil {
+		if err := childReports.PurgeChildReportsForParent(ctx, sessionID); err != nil {
+			if errors.Is(err, subagentbatch.ErrChildReportPurgeBlocked) {
+				return genericPurged, fmt.Errorf("%w: %v", agentmailbox.ErrPurgeBlocked, err)
+			}
+			return genericPurged, err
+		}
+	}
+	return genericPurged, nil
 }
 
 func mergeRequiredTaskIDs(groups ...[]string) []string {

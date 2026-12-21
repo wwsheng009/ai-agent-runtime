@@ -2,12 +2,14 @@ package agentmailbox
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
 // MessageOutboxStore is the durable, generic delivery outbox used by hosts for
@@ -137,10 +139,19 @@ func (o *CombinedOutbox) MarkPublished(ctx context.Context, externalID string, n
 		return nil
 	}
 	var errs []error
+	matched := false
 	for _, outbox := range o.outboxes {
 		if err := outbox.MarkPublished(ctx, externalID, now); err != nil {
+			if errors.Is(err, ErrOutboxMessageNotFound) {
+				continue
+			}
 			errs = append(errs, err)
+			continue
 		}
+		matched = true
+	}
+	if len(errs) == 0 && !matched {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, externalID)
 	}
 	return errors.Join(errs...)
 }
@@ -150,10 +161,45 @@ func (o *CombinedOutbox) Defer(ctx context.Context, externalID string, next time
 		return nil
 	}
 	var errs []error
+	matched := false
 	for _, outbox := range o.outboxes {
 		if err := outbox.Defer(ctx, externalID, next, reason); err != nil {
+			if errors.Is(err, ErrOutboxMessageNotFound) {
+				continue
+			}
 			errs = append(errs, err)
+			continue
 		}
+		matched = true
+	}
+	if len(errs) == 0 && !matched {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, externalID)
+	}
+	return errors.Join(errs...)
+}
+
+func (o *CombinedOutbox) Requeue(ctx context.Context, externalID string, now time.Time) error {
+	if o == nil {
+		return nil
+	}
+	var errs []error
+	matched := false
+	for _, outbox := range o.outboxes {
+		requeueable, ok := outbox.(RequeueableOutbox)
+		if !ok || requeueable == nil {
+			continue
+		}
+		if err := requeueable.Requeue(ctx, externalID, now); err != nil {
+			if errors.Is(err, ErrOutboxMessageNotFound) {
+				continue
+			}
+			errs = append(errs, err)
+			continue
+		}
+		matched = true
+	}
+	if len(errs) == 0 && !matched {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, externalID)
 	}
 	return errors.Join(errs...)
 }
@@ -166,17 +212,67 @@ func (s *SQLiteStore) EnqueueMessage(ctx context.Context, msg Message) error {
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(normalized)
+	payload, err := marshalStoredMessage(normalized)
 	if err != nil {
 		return fmt.Errorf("agentmailbox: marshal generic outbox message: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, sqliteutil.WriteTxOptions)
+	if err != nil {
+		return fmt.Errorf("agentmailbox: begin generic outbox enqueue: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := ensureMailboxSessionWritableTx(ctx, tx, normalized.ParentSessionID); err != nil {
+		return err
+	}
+	var existingPayload string
+	err = tx.QueryRowContext(ctx, `
+SELECT payload_json FROM agent_mailbox_outbox WHERE message_id = ?`,
+		normalized.MessageID).Scan(&existingPayload)
+	if err == nil {
+		if err := validateOutboxPayloadMatch(normalized.MessageID, existingPayload, normalized); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("agentmailbox: commit generic outbox enqueue: %w", err)
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("agentmailbox: inspect generic outbox message: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO agent_mailbox_outbox
 	(message_id, parent_session_id, payload_json, created_at)
 VALUES (?, ?, ?, ?)
 ON CONFLICT(message_id) DO NOTHING`,
 		normalized.MessageID, normalized.ParentSessionID, string(payload), formatMailboxTime(normalized.CreatedAt)); err != nil {
 		return fmt.Errorf("agentmailbox: enqueue generic outbox message: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+SELECT payload_json FROM agent_mailbox_outbox WHERE message_id = ?`,
+		normalized.MessageID).Scan(&existingPayload); err != nil {
+		return fmt.Errorf("agentmailbox: read generic outbox message after enqueue: %w", err)
+	}
+	if err := validateOutboxPayloadMatch(normalized.MessageID, existingPayload, normalized); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("agentmailbox: commit generic outbox enqueue: %w", err)
+	}
+	return nil
+}
+
+func validateOutboxPayloadMatch(messageID, payload string, expected Message) error {
+	existing, err := unmarshalStoredMessage([]byte(payload))
+	if err != nil {
+		return fmt.Errorf("agentmailbox: decode existing generic outbox message %s: %w", messageID, err)
+	}
+	normalized, err := existing.Normalize()
+	if err != nil {
+		return fmt.Errorf("agentmailbox: normalize existing generic outbox message %s: %w", messageID, err)
+	}
+	if !SameMessagePayload(normalized, expected) {
+		return ErrMessageConflict
 	}
 	return nil
 }
@@ -212,8 +308,8 @@ LIMIT ?`, formatMailboxTime(now), limit)
 		if err := rows.Scan(&messageID, &payload, &attempts); err != nil {
 			return nil, err
 		}
-		var message Message
-		if err := json.Unmarshal([]byte(payload), &message); err != nil {
+		message, err := unmarshalStoredMessage([]byte(payload))
+		if err != nil {
 			return nil, fmt.Errorf("agentmailbox: decode generic outbox message %s: %w", messageID, err)
 		}
 		message.Seq = 0
@@ -236,10 +332,18 @@ func (s *SQLiteStore) MarkMessagePublished(ctx context.Context, messageID string
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 UPDATE agent_mailbox_outbox SET published_at = ?
 WHERE message_id = ? AND published_at IS NULL`, formatMailboxTime(now), messageID)
-	return err
+	if err != nil {
+		return err
+	}
+	if affected, err := res.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, messageID)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) DeferMessage(ctx context.Context, messageID string, next time.Time, reason string) error {
@@ -250,16 +354,58 @@ func (s *SQLiteStore) DeferMessage(ctx context.Context, messageID string, next t
 	if messageID == "" {
 		return fmt.Errorf("agentmailbox: generic outbox message id is required")
 	}
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 UPDATE agent_mailbox_outbox SET
 	attempts = attempts + 1,
 	next_attempt_at = ?,
 	last_error = ?
 WHERE message_id = ? AND published_at IS NULL`,
 		formatMailboxTime(next), strings.TrimSpace(reason), messageID)
-	return err
+	if err != nil {
+		return err
+	}
+	if affected, err := res.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, messageID)
+	}
+	return nil
+}
+
+// Requeue restores an original generic outbox snapshot after a delivery_failed
+// attention. The payload and message id remain untouched; only delivery state
+// is reset.
+func (s *SQLiteStore) Requeue(ctx context.Context, messageID string, now time.Time) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("agentmailbox: sqlite store is not initialized")
+	}
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return fmt.Errorf("agentmailbox: generic outbox message id is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE agent_mailbox_outbox SET
+	published_at = NULL,
+	attempts = 0,
+	next_attempt_at = ?,
+	last_error = ''
+WHERE message_id = ?`,
+		formatMailboxTime(now), messageID)
+	if err != nil {
+		return err
+	}
+	if affected, err := res.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, messageID)
+	}
+	return nil
 }
 
 var (
 	_ MessageOutboxStore = (*SQLiteStore)(nil)
+	_ RequeueableOutbox  = (*SQLiteStore)(nil)
 )

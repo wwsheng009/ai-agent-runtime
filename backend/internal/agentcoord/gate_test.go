@@ -232,6 +232,129 @@ func TestLatestMessagesByTaskKeepsTerminalAcrossLaterProgressAndAttention(t *tes
 	}
 }
 
+func TestLatestMessagesByTaskDoesNotLetLateOlderGenerationWin(t *testing.T) {
+	older := mailboxMessageSeq("generation-1", "a", agentmailbox.KindTerminal, agentmailbox.StatusCanceled, 3)
+	older.ExecutionGeneration = 1
+	newer := mailboxMessageSeq("generation-2", "a", agentmailbox.KindTerminal, agentmailbox.StatusCompleted, 2)
+	newer.ExecutionGeneration = 2
+	latest := latestMessagesByTask([]agentmailbox.Message{newer, older}, []string{"a"})
+	message, ok := latest["a"]
+	if !ok || message.MessageID != newer.MessageID || message.ExecutionGeneration != 2 {
+		t.Fatalf("late generation one must not replace generation two: %+v", message)
+	}
+
+	decision := DecideTurn(TurnInput{
+		RequiredTaskIDs: []string{"a"},
+		Terminal:        []agentmailbox.Message{newer, older},
+		ConsumedSeq:     newer.Seq,
+	})
+	if !decision.Finalize || decision.Reason != "finalized" {
+		t.Fatalf("generation-aware pure gate decision = %+v", decision)
+	}
+}
+
+func TestTurnGateDoesNotLetOlderGenerationSatisfyNewDirectExecution(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	bindings := agentmailbox.DirectExecutionBindingStore(store)
+	first := agentmailbox.DirectExecutionKey{
+		ParentSessionID: "parent", OriginTurnID: "turn-1", TaskID: "child", ExecutionGeneration: 1,
+	}
+	second := first
+	second.ExecutionGeneration = 2
+	if _, err := bindings.RegisterDirectRequiredTask(ctx, first); err != nil {
+		t.Fatalf("register generation 1: %v", err)
+	}
+	if _, err := bindings.RegisterDirectRequiredTask(ctx, second); err != nil {
+		t.Fatalf("register generation 2: %v", err)
+	}
+	older := mailboxMessage("child-generation-1", "child", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
+	older.ExecutionGeneration = 1
+	storedOlder, _, err := store.Append(ctx, older)
+	if err != nil {
+		t.Fatalf("append generation 1: %v", err)
+	}
+
+	gate := NewGate(store)
+	decision, err := gate.decide(ctx, "parent", "turn-1", []string{"child"}, storedOlder.Seq)
+	if err != nil {
+		t.Fatalf("decide before generation 2: %v", err)
+	}
+	if decision.Finalize || decision.Reason != "pending_children" || len(decision.Pending) != 1 {
+		t.Fatalf("older generation must not satisfy generation 2: %+v", decision)
+	}
+
+	newer := older
+	newer.MessageID = "child-generation-2"
+	newer.ExecutionGeneration = 2
+	storedNewer, _, err := store.Append(ctx, newer)
+	if err != nil {
+		t.Fatalf("append generation 2: %v", err)
+	}
+	decision, err = gate.decide(ctx, "parent", "turn-1", []string{"child"}, storedOlder.Seq)
+	if err != nil {
+		t.Fatalf("decide with unconsumed generation 2: %v", err)
+	}
+	if decision.Finalize || decision.Reason != "unconsumed_results" || len(decision.MissingResults) != 1 {
+		t.Fatalf("generation 2 terminal must require consumption: %+v", decision)
+	}
+	decision, err = gate.decide(ctx, "parent", "turn-1", []string{"child"}, storedNewer.Seq)
+	if err != nil || !decision.Finalize {
+		t.Fatalf("generation 2 terminal after consumption = (%+v, %v)", decision, err)
+	}
+}
+
+func TestParentSnapshotUsesTurnAwareStepGateGenerationFilter(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	bindings := agentmailbox.DirectExecutionBindingStore(store)
+	first := agentmailbox.DirectExecutionKey{
+		ParentSessionID: "parent", OriginTurnID: "turn-1", TaskID: "child", ExecutionGeneration: 1,
+	}
+	second := first
+	second.ExecutionGeneration = 2
+	if _, err := bindings.RegisterDirectRequiredTask(ctx, first); err != nil {
+		t.Fatalf("register generation 1: %v", err)
+	}
+	if _, err := bindings.RegisterDirectRequiredTask(ctx, second); err != nil {
+		t.Fatalf("register generation 2: %v", err)
+	}
+	older := mailboxMessage("snapshot-generation-1", "child", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
+	older.ExecutionGeneration = 1
+	if _, _, err := store.Append(ctx, older); err != nil {
+		t.Fatalf("append generation 1: %v", err)
+	}
+
+	coordinator := NewParentCoordinator(store)
+	snapshot, err := coordinator.Snapshot(ctx, "parent", "turn-1", []string{"child"}, WaitCondition{
+		TaskIDs: []string{"child"}, Mode: WaitAll,
+	})
+	if err != nil {
+		t.Fatalf("snapshot before generation 2: %v", err)
+	}
+	if snapshot.Wait.Satisfied || snapshot.Decision.Finalize ||
+		snapshot.Decision.Reason != "pending_children" {
+		t.Fatalf("older generation must not satisfy snapshot wait: %+v", snapshot)
+	}
+
+	newer := older
+	newer.MessageID = "snapshot-generation-2"
+	newer.ExecutionGeneration = 2
+	if _, _, err := store.Append(ctx, newer); err != nil {
+		t.Fatalf("append generation 2: %v", err)
+	}
+	snapshot, err = coordinator.Snapshot(ctx, "parent", "turn-1", []string{"child"}, WaitCondition{
+		TaskIDs: []string{"child"}, Mode: WaitAll,
+	})
+	if err != nil {
+		t.Fatalf("snapshot after generation 2: %v", err)
+	}
+	if !snapshot.Wait.Satisfied || len(snapshot.Wait.Messages) != 1 ||
+		snapshot.Wait.Messages[0].ExecutionGeneration != 2 {
+		t.Fatalf("generation 2 snapshot wait = %+v", snapshot.Wait)
+	}
+}
+
 type taskScopedReadStore struct {
 	*agentmailbox.MemoryStore
 	readAfterCalls int

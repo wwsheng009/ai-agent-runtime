@@ -1371,6 +1371,7 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 		FinalizationPolicy:    "required",
 	}, s.DeliverCritical)
 	if err == nil {
+		s.notifyWakeReady(ctx, notification)
 	}
 }
 
@@ -1536,6 +1537,7 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		FinalizationPolicy:    finalizationPolicy,
 	}, s.DeliverCritical)
 	if err == nil {
+		s.notifyWakeReady(ctx, notification)
 	}
 	// §2.5 账本收敛: a newer live condition supersedes the run's older ones
 	// (stalled → timed_out), so the parent inbox keeps exactly one current
@@ -1587,6 +1589,7 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 		FinalizationPolicy:    "required",
 	}, s.DeliverCritical)
 	if err == nil {
+		s.notifyWakeReady(ctx, notification)
 	}
 	// Plan §4.3: the run reached a terminal state, so the alerts it projected
 	// while live (progress_stalled and friends) are stale by definition. Without
@@ -1934,7 +1937,30 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 		RecommendedAction:     string(ActionInspect),
 	}, s.DeliverCritical)
 	if err == nil {
+		s.notifyWakeReady(ctx, notification)
 	}
+}
+
+// notifyWakeReady is an edge-trigger only. The lifecycle notification has
+// already been persisted when this is called; the host callback may admit a
+// continuation, but it must not be treated as a mailbox-consumption
+// acknowledgement. A failed or unavailable callback therefore leaves the
+// durable notification untouched for natural-turn preflight/recovery.
+func (s *ExecutionSupervisor) notifyWakeReady(ctx context.Context, notification Notification) {
+	if s == nil || s.WakeReady == nil {
+		return
+	}
+	parentSessionID := strings.TrimSpace(notification.TargetParentSessionID)
+	if parentSessionID == "" {
+		return
+	}
+	wakeCtx := context.WithoutCancel(ctx)
+	go s.WakeReady(
+		wakeCtx,
+		strings.TrimSpace(notification.RootScopeID),
+		parentSessionID,
+		strings.TrimSpace(notification.TargetParentTeamID),
+	)
 }
 
 // effectiveDecisionWindow returns the decision window actually used by the

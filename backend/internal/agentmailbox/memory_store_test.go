@@ -3,6 +3,7 @@ package agentmailbox
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +157,73 @@ func TestMemoryStoreCompactAndPurgeSession(t *testing.T) {
 	required, err := store.ListRequiredTasks(ctx, "s1", "turn-1")
 	if err != nil || len(required) != 0 {
 		t.Fatalf("required tasks after purge = (%+v, %v)", required, err)
+	}
+}
+
+func TestMemoryStorePurgeBlocksUnfinishedDirectClose(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	key := DirectExecutionKey{
+		ParentSessionID:     "purge-parent",
+		OriginTurnID:        "turn-1",
+		TaskID:              "child-1",
+		ExecutionGeneration: 1,
+	}
+	if _, err := store.RegisterDirectRequiredTask(ctx, key); err != nil {
+		t.Fatalf("register direct task: %v", err)
+	}
+	if _, err := store.BeginDirectClose(ctx, key, "agent_session_closed"); err != nil {
+		t.Fatalf("begin close: %v", err)
+	}
+	if err := store.PurgeSession(ctx, key.ParentSessionID); !errors.Is(err, ErrPurgeBlocked) {
+		t.Fatalf("purge without terminal = %v, want %v", err, ErrPurgeBlocked)
+	}
+	if err := CommitDirectTerminal(ctx, store, Message{
+		ParentSessionID:     key.ParentSessionID,
+		OriginTurnID:        key.OriginTurnID,
+		ExecutionGeneration: key.ExecutionGeneration,
+		TaskID:              key.TaskID,
+		ChildID:             key.TaskID,
+		Kind:                KindTerminal,
+		Status:              StatusCanceled,
+		Summary:             "canceled",
+	}); err != nil {
+		t.Fatalf("commit direct terminal: %v", err)
+	}
+	if err := store.PurgeSession(ctx, key.ParentSessionID); !errors.Is(err, ErrPurgeBlocked) {
+		t.Fatalf("purge with open close intent = %v, want %v", err, ErrPurgeBlocked)
+	}
+	if err := store.CompleteDirectClose(ctx, key); err != nil {
+		t.Fatalf("complete close: %v", err)
+	}
+	if err := store.PurgeSession(ctx, key.ParentSessionID); err != nil {
+		t.Fatalf("purge after durable close: %v", err)
+	}
+}
+
+func TestPurgeSessionLeavesTombstoneAgainstLateWrites(t *testing.T) {
+	ctx := context.Background()
+	stores := []Store{NewMemoryStore()}
+	sqlite, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "purge-fence.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlite.Close()
+	stores = append(stores, sqlite)
+
+	for _, store := range stores {
+		t.Run(testStoreName(store), func(t *testing.T) {
+			parent := "purge-fence-parent"
+			if err := store.(MaintenanceStore).PurgeSession(ctx, parent); err != nil {
+				t.Fatalf("purge empty session: %v", err)
+			}
+			if _, _, err := store.Append(ctx, testMessage("late", parent, "task", KindTerminal, StatusCompleted)); !errors.Is(err, ErrPurgeBlocked) {
+				t.Fatalf("late append = %v, want %v", err, ErrPurgeBlocked)
+			}
+			if err := store.(RequiredTaskStore).RegisterRequiredTask(ctx, parent, "turn", "late-task"); !errors.Is(err, ErrPurgeBlocked) {
+				t.Fatalf("late required registration = %v, want %v", err, ErrPurgeBlocked)
+			}
+		})
 	}
 }
 

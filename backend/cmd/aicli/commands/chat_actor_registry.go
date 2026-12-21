@@ -91,6 +91,9 @@ func (r *localActorRegistry) submitPrompt(ctx context.Context, sessionID, prompt
 	if err := r.ensureSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
+	if err := r.checkLocalDirectCloseAdmission(ctx, sessionID); err != nil {
+		return nil, err
+	}
 	// P2（docs/plan/aicli-chat-submit-run-epoch-wedge-hardening.md §6.7）：
 	// 从取 actor 到本回合返回持有会话级提交认领——运行期刷新遇到认领会登记
 	// 延迟重建而不是驱逐，否则刚 GetOrCreate 的 actor 可能在 SubmitPrompt 前被
@@ -804,6 +807,11 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 	}
 	if turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx)); turnID != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextParentTurnID, turnID)
+		// A fork clones the parent's context. The generation belongs to the
+		// new direct binding, not to the parent execution, so never inherit a
+		// parent's fencing value into this child. Hosts that explicitly
+		// materialize a later generation replace this value before binding.
+		childSession.SetContext(toolbroker.AgentSessionContextExecutionGeneration, int64(0))
 	}
 	if episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx)); episodeID != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextParentEpisodeID, episodeID)
@@ -835,6 +843,8 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 		return nil, err
 	}
 	requiredTurnID, requiredTaskID := "", ""
+	var registeredDirectKey agentmailbox.DirectExecutionKey
+	directBindingRegistered := false
 	if turnID := strings.TrimSpace(localSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID)); turnID != "" {
 		if registrar, ok := r.Host.AgentMailbox.(agentmailbox.RequiredTaskStore); ok && registrar != nil {
 			batchTask := false
@@ -848,12 +858,40 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 				batchTask = found
 			}
 			if !batchTask {
-				if err := registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, childSession.ID); err != nil {
+				requiredTurnID, requiredTaskID = turnID, childSession.ID
+				requestedKey := agentmailbox.DirectExecutionKey{
+					ParentSessionID:     parentSessionID,
+					OriginTurnID:        turnID,
+					TaskID:              childSession.ID,
+					ExecutionGeneration: agentcontrol.ContextInt64(childSession, toolbroker.AgentSessionContextExecutionGeneration),
+				}
+				if directRegistrar, directOK := r.Host.AgentMailbox.(agentmailbox.DirectExecutionBindingStore); directOK && directRegistrar != nil {
+					bound, registerErr := directRegistrar.RegisterDirectRequiredTask(ctx, requestedKey)
+					if registerErr != nil {
+						r.cleanupLocalSpawnIsolation(ctx, childSession)
+						_ = r.Host.SessionStore.Delete(ctx, childSession.ID)
+						return nil, fmt.Errorf("register parent direct required task: %w", registerErr)
+					}
+					registeredDirectKey = bound
+					directBindingRegistered = true
+					childSession.SetContext(toolbroker.AgentSessionContextExecutionGeneration, bound.ExecutionGeneration)
+				} else if err := registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, childSession.ID); err != nil {
 					r.cleanupLocalSpawnIsolation(ctx, childSession)
 					_ = r.Host.SessionStore.Delete(ctx, childSession.ID)
 					return nil, fmt.Errorf("register parent required task: %w", err)
+				} else {
+					childSession.SetContext(toolbroker.AgentSessionContextExecutionGeneration, int64(1))
 				}
-				requiredTurnID, requiredTaskID = turnID, childSession.ID
+				if err := r.Host.SessionStore.Save(ctx, childSession); err != nil {
+					if directBindingRegistered {
+						_ = r.Host.AgentMailbox.(agentmailbox.DirectExecutionBindingStore).UnregisterDirectRequiredTask(ctx, registeredDirectKey)
+					} else {
+						_ = registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID)
+					}
+					r.cleanupLocalSpawnIsolation(ctx, childSession)
+					_ = r.Host.SessionStore.Delete(ctx, childSession.ID)
+					return nil, fmt.Errorf("persist direct execution binding: %w", err)
+				}
 			}
 		}
 	}
@@ -866,7 +904,17 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 		r.cleanupLocalSpawnIsolation(ctx, childSession)
 		if requiredTurnID != "" && requiredTaskID != "" {
 			if registrar, ok := r.Host.AgentMailbox.(agentmailbox.RequiredTaskStore); ok && registrar != nil {
-				if unregisterErr := registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID); unregisterErr != nil {
+				var unregisterErr error
+				if directBindingRegistered {
+					if directRegistrar, directOK := r.Host.AgentMailbox.(agentmailbox.DirectExecutionBindingStore); directOK && directRegistrar != nil {
+						unregisterErr = directRegistrar.UnregisterDirectRequiredTask(ctx, registeredDirectKey)
+					} else {
+						unregisterErr = fmt.Errorf("direct execution binding store is unavailable")
+					}
+				} else {
+					unregisterErr = registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID)
+				}
+				if unregisterErr != nil {
 					cause = fmt.Errorf("%w (required task unregister failed: %v)", cause, unregisterErr)
 				}
 			}
@@ -1585,6 +1633,7 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 			event,
 			payload,
 			"",
+			agentcontrol.ContextInt64(childSession, toolbroker.AgentSessionContextExecutionGeneration),
 		); err != nil {
 			logpkg.Warnf("local child report mailbox persistence failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
 			return false
@@ -3164,6 +3213,9 @@ func (r *localActorRegistry) localAgentActor(ctx context.Context, sessionID stri
 	if sessionID == "" {
 		return nil
 	}
+	if err := r.checkLocalDirectCloseAdmission(ctx, sessionID); err != nil {
+		return nil
+	}
 	if actor, ok := r.Host.SessionHub.Get(sessionID); ok && actor != nil {
 		return actor
 	}
@@ -4064,19 +4116,81 @@ func (r *localActorRegistry) Close(ctx context.Context, sessionID string) (*tool
 		}
 		var runtimeSession *runtimechat.Session
 		if r != nil && r.Host != nil && r.Host.SessionStore != nil {
-			if session, loadErr := r.Host.SessionStore.Load(ctx, closeID); loadErr == nil && session != nil {
+			session, loadErr := r.Host.SessionStore.Load(ctx, closeID)
+			if loadErr != nil && !stderrors.Is(loadErr, runtimechat.ErrSessionNotFound) {
+				// A failed durable read is not evidence that this accepted
+				// required execution is absent.  Do not stop/close a target
+				// whose execution identity cannot be reconstructed.
+				return nil, fmt.Errorf("load child session %s for close: %w", closeID, loadErr)
+			}
+			if loadErr == nil && session != nil {
 				runtimeSession = session
 			}
 		}
-		// Retire pending decisions and stop the actor (self-stop safe) before
-		// marking the durable session closed. This also disarms supervision
-		// monitors and wakes whose delivery target is about to disappear.
-		r.stopLocalAgentForTerminalState(ctx, closeID, runtimeSession)
+		var directKey agentmailbox.DirectExecutionKey
+		directRequired := false
+		if runtimeSession != nil && r.Host.AgentMailbox != nil {
+			parentID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentSessionID)
+			parentTurnID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentTurnID)
+			if parentID != "" && parentTurnID != "" {
+				directKey = agentmailbox.DirectExecutionKey{
+					ParentSessionID:     parentID,
+					OriginTurnID:        parentTurnID,
+					TaskID:              closeID,
+					ExecutionGeneration: agentcontrol.ContextInt64(runtimeSession, toolbroker.AgentSessionContextExecutionGeneration),
+				}
+				intent, prepareErr := agentmailbox.PrepareRequiredDirectClose(ctx, r.Host.AgentMailbox, directKey, "agent_session_closed")
+				if prepareErr != nil {
+					return nil, fmt.Errorf("prepare required child close %s: %w", closeID, prepareErr)
+				}
+				directRequired = intent != nil
+			}
+		}
+		// Cancel through the current actor owner and wait for its terminal
+		// projection before removing the actor or mutating the session row.
+		cancellationEvidence, err := r.stopLocalAgentForTerminalState(ctx, closeID, runtimeSession)
+		if err != nil {
+			return nil, fmt.Errorf("close child session %s: %w", closeID, err)
+		}
+		if directRequired {
+			if cancellationEvidence {
+				if err := agentmailbox.ConfirmRequiredDirectCloseCancellation(ctx, r.Host.AgentMailbox, directKey); err != nil {
+					return nil, fmt.Errorf("confirm required child cancellation %s: %w", closeID, err)
+				}
+			}
+			if _, required, reconcileErr := agentmailbox.ReconcileDirectClose(ctx, r.Host.AgentMailbox, directKey, cancellationEvidence, "agent_session_closed"); reconcileErr != nil {
+				return nil, fmt.Errorf("required child terminal not durable for %s: %w", closeID, reconcileErr)
+			} else if !required {
+				return nil, fmt.Errorf("required child task disappeared during close %s", closeID)
+			}
+		}
 		if runtimeSession != nil {
-			// Best-effort isolation cleanup before marking closed.
-			_ = r.cleanupLocalSpawnIsolation(ctx, runtimeSession)
+			if !directRequired {
+				parentID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentSessionID)
+				parentTurnID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentTurnID)
+				if parentID != "" && parentTurnID != "" {
+					if _, required, verifyErr := agentmailbox.VerifyRequiredDirectTerminal(ctx, r.Host.AgentMailbox, agentmailbox.DirectExecutionKey{
+						ParentSessionID: parentID, OriginTurnID: parentTurnID, TaskID: closeID,
+						ExecutionGeneration: agentcontrol.ContextInt64(runtimeSession, toolbroker.AgentSessionContextExecutionGeneration),
+					}); verifyErr != nil {
+						return nil, fmt.Errorf("required child terminal not durable for %s: %w", closeID, verifyErr)
+					} else if required && r.Host.AgentMailbox == nil {
+						return nil, fmt.Errorf("required child terminal store is unavailable for %s", closeID)
+					}
+				}
+			}
+			if err := r.cleanupLocalSpawnIsolation(ctx, runtimeSession); err != nil {
+				return nil, fmt.Errorf("cleanup child isolation %s: %w", closeID, err)
+			}
 			runtimeSession.UpdateState(runtimechat.StateClosed)
-			_ = r.Host.SessionStore.Update(ctx, runtimeSession)
+			if err := r.Host.SessionStore.Update(ctx, runtimeSession); err != nil {
+				return nil, fmt.Errorf("persist closed child session %s: %w", closeID, err)
+			}
+		}
+		if directRequired {
+			if err := agentmailbox.CompleteRequiredDirectClose(ctx, r.Host.AgentMailbox, directKey); err != nil {
+				return nil, fmt.Errorf("complete required child close %s: %w", closeID, err)
+			}
 		}
 		closedIDs = append(closedIDs, closeID)
 	}
@@ -4614,6 +4728,9 @@ func (r *localActorRegistry) Resume(ctx context.Context, sessionID string) (*too
 	}
 	sessionID = resolvedSessionID
 	if err := r.ensureSession(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	if err := r.checkLocalDirectCloseAdmission(ctx, sessionID); err != nil {
 		return nil, err
 	}
 	// Resume from durable history carries the same prompt-cache lineage marker

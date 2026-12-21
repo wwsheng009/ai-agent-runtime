@@ -14,7 +14,11 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-const mailboxWaitTimeout = 10 * time.Minute
+// mailboxWaitPollInterval is only the fallback poll for the durable mailbox
+// gate. Waiting is driven by mailbox state (required child reports), never by a
+// wall-clock deadline: a parent turn stays parked until every required child
+// task produces a terminal report or explicitly asks for attention.
+const mailboxWaitPollInterval = 250 * time.Millisecond
 const mailboxWakeLimit = 32
 
 type mailboxWake struct {
@@ -136,7 +140,7 @@ func (a *SessionActor) watchWaitingMailbox() {
 	}
 	go func() {
 		defer a.mailboxBudget.watching.Store(false)
-		ticker := time.NewTicker(250 * time.Millisecond)
+		ticker := time.NewTicker(mailboxWaitPollInterval)
 		defer ticker.Stop()
 		wakeCh := a.mailboxWakeChannel()
 		for {
@@ -169,12 +173,26 @@ func (a *SessionActor) watchWaitingMailbox() {
 				cancel()
 				continue
 			}
-			if len(decision.Attention) > 0 || time.Since(state.UpdatedAt) >= mailboxWaitTimeout {
-				a.mailboxAttention(ctx, state.CurrentTurnID)
+			// The gate decision is authoritative. Required children that are
+			// still running keep the parent waiting with no fixed timeout: every
+			// terminal outcome (succeeded, failed, canceled, skipped, timed out)
+			// becomes a terminal mailbox message and advances WakeSeq. Only an
+			// explicit child attention report asks for user intervention.
+			// decision.Finalize here means the required-task ledger disappeared
+			// while the turn was parked; surface it instead of spinning forever.
+			if len(decision.Attention) > 0 {
+				a.mailboxAttentionWithReason(ctx, state.CurrentTurnID, "child_attention_required")
+				cancel()
+				return
+			}
+			if decision.Finalize {
+				a.mailboxAttentionWithReason(ctx, state.CurrentTurnID, "mailbox_no_pending_tasks")
 				cancel()
 				return
 			}
 			if decision.WakeSeq == 0 {
+				// Pending required children have not produced a terminal report
+				// yet. Keep waiting on mailbox state.
 				cancel()
 				continue
 			}
@@ -187,44 +205,52 @@ func (a *SessionActor) watchWaitingMailbox() {
 				}
 			}
 			wake := &mailboxWake{turnID: state.CurrentTurnID, seq: decision.WakeSeq, reply: make(chan SubmitResult, 1)}
-			// A passive continuation is still a real model run. Bound its lifetime
-			// so a provider that never returns cannot pin the waiting actor forever.
-			resumeCtx, resumeCancel := context.WithTimeout(context.Background(), mailboxWaitTimeout)
-			err = a.ContinueAsync(resumeCtx, state.CurrentRunMeta, ContinueOption{mailbox: wake})
+			// A passive continuation is a real model run. Its lifetime is bounded
+			// by the actor's stop/interrupt controls and the agent loop's own
+			// limits; any fixed wall-clock timeout here would abort legitimate
+			// long-running continuations (for example when they wait for more
+			// children).
+			err = a.ContinueAsync(context.Background(), state.CurrentRunMeta, ContinueOption{mailbox: wake})
 			cancel()
 			if err == nil {
 				select {
 				case result := <-wake.reply:
 					if result.Err != nil && !errors.Is(result.Err, errSessionRunSuperseded) {
 						attentionCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-						a.mailboxAttention(attentionCtx, state.CurrentTurnID)
+						a.mailboxAttentionWithReason(attentionCtx, state.CurrentTurnID, "mailbox_resume_failed")
 						done()
 					}
 				case <-a.stop:
-					resumeCancel()
 					release()
 					return
 				}
 			}
-			resumeCancel()
 			release()
 		}
 	}()
 }
 
 func (a *SessionActor) mailboxAttention(ctx context.Context, turnID string) {
+	a.mailboxAttentionWithReason(ctx, turnID, "mailbox_resume_unavailable")
+}
+
+func (a *SessionActor) mailboxAttentionWithReason(ctx context.Context, turnID, reason string) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "mailbox_resume_unavailable"
+	}
 	var payload map[string]interface{}
 	err := a.updateState(ctx, func(state *RuntimeState) error {
 		if state.CurrentTurnID != turnID || state.TurnPhase != ParentTurnPhaseWaiting || state.HasPendingInteraction() {
 			return errSessionRunSuperseded
 		}
 		state.TurnPhase = ParentTurnPhaseAttention
-		state.LastRunTerminalReason = "mailbox_resume_unavailable"
+		state.LastRunTerminalReason = reason
 		state.UpdatedAt = time.Now().UTC()
 		payload = map[string]interface{}{
 			"turn_id": turnID,
 			"phase":   string(state.TurnPhase),
-			"reason":  state.LastRunTerminalReason,
+			"reason":  reason,
 		}
 		annotateLogicalTurnPayload(payload, state.CurrentEpisodeID, state.TurnPhase)
 		return nil

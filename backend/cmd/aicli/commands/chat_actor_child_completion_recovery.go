@@ -149,9 +149,13 @@ func (h *localChatRuntimeHost) rebindLocalChildCompletionSubscriptions(ctx conte
 		if err != nil || session == nil {
 			continue
 		}
-		if session.State == runtimechat.StateClosed || session.State == runtimechat.StateArchived {
+		if agentcontrol.IsBatchWorkerSession(session) {
+			// Batch workers report through the batch coordinator/outbox.
 			continue
 		}
+		// Session lifecycle state is not terminal evidence. A close/archive
+		// can race the durable child terminal projection, so rebuild the
+		// subscription and let the event/mailbox reconciliation decide.
 		parentSessionID := localChildParentSessionID(session)
 		if parentSessionID == "" {
 			continue

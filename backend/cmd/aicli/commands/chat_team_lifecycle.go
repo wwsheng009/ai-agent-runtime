@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"strings"
@@ -556,13 +557,16 @@ func (c *localTeamLifecycleService) closeLocalRuntimeSession(ctx context.Context
 		_, err := c.Host.ActorRegistry.Close(ctx, sessionID)
 		return err
 	}
-	if c.Host.SessionHub != nil {
-		c.Host.SessionHub.Stop(sessionID)
-	}
-	if c.Host.SessionStore != nil {
-		if err := c.Host.SessionStore.Close(ctx, sessionID); err != nil && err != runtimechat.ErrSessionNotFound {
-			return err
+	// A host without the eagerly wired registry is still required to use the
+	// same direct-close protocol.  In particular, Stop + SessionStore.Close
+	// would lose a required mailbox obligation when the teammate has no actor.
+	// The adapter is cheap and has no independent lifecycle; it resolves the
+	// caller from tool context and shares the host's durable stores.
+	if _, err := newLocalActorRegistry(c.Host).Close(ctx, sessionID); err != nil {
+		if stderrors.Is(err, runtimechat.ErrSessionNotFound) {
+			return nil
 		}
+		return err
 	}
 	return nil
 }

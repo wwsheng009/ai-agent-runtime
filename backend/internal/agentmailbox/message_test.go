@@ -1,6 +1,7 @@
 package agentmailbox
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -83,6 +84,35 @@ func TestSameMessagePayloadIgnoresStoreFields(t *testing.T) {
 	b.Summary = "different"
 	if SameMessagePayload(a, b) {
 		t.Fatal("different payload must be reported")
+	}
+}
+
+func TestExecutionGenerationIsInternalOnModelJSONButPresentInStorage(t *testing.T) {
+	message := testMessage("m-generation", "s", "t", KindTerminal, StatusCompleted)
+	message.OriginTurnID = "turn-1"
+	message.ExecutionGeneration = 7
+
+	modelJSON, err := json.Marshal(message)
+	if err != nil {
+		t.Fatalf("marshal model message: %v", err)
+	}
+	if strings.Contains(string(modelJSON), "execution_generation") {
+		t.Fatalf("model-facing message leaked execution generation: %s", modelJSON)
+	}
+
+	storedJSON, err := marshalStoredMessage(message)
+	if err != nil {
+		t.Fatalf("marshal stored message: %v", err)
+	}
+	if !strings.Contains(string(storedJSON), `"execution_generation":7`) {
+		t.Fatalf("stored message lost execution generation: %s", storedJSON)
+	}
+	restored, err := unmarshalStoredMessage(storedJSON)
+	if err != nil {
+		t.Fatalf("unmarshal stored message: %v", err)
+	}
+	if restored.ExecutionGeneration != message.ExecutionGeneration {
+		t.Fatalf("restored execution generation = %d, want %d", restored.ExecutionGeneration, message.ExecutionGeneration)
 	}
 }
 

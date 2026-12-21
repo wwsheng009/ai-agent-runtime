@@ -36,6 +36,14 @@ type TurnInput struct {
 
 // Ready evaluates one StepGate condition against the mailbox.
 func (g *Gate) Ready(ctx context.Context, parentSessionID string, condition WaitCondition) (WaitResult, error) {
+	return g.ready(ctx, parentSessionID, "", condition)
+}
+
+// ready is the turn-aware StepGate path used by ParentCoordinator.Snapshot.
+// The public Ready method intentionally keeps its legacy, turnless contract
+// for generic/batch callers; a direct child condition must not be evaluated
+// against a previous origin turn or execution generation.
+func (g *Gate) ready(ctx context.Context, parentSessionID, turnID string, condition WaitCondition) (WaitResult, error) {
 	if g == nil || g.Mailbox == nil {
 		return WaitResult{}, ErrMailboxNotConfigured
 	}
@@ -47,6 +55,10 @@ func (g *Gate) Ready(ctx context.Context, parentSessionID string, condition Wait
 		return WaitResult{Satisfied: true, Reason: "satisfied"}, nil
 	}
 	messages, err := g.readTaskMessages(ctx, parentSessionID, normalized.TaskIDs)
+	if err != nil {
+		return WaitResult{}, err
+	}
+	messages, err = g.filterMessagesForTurn(ctx, parentSessionID, turnID, messages)
 	if err != nil {
 		return WaitResult{}, err
 	}
@@ -118,14 +130,9 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 	if err != nil {
 		return Decision{}, err
 	}
-	if turnID != "" {
-		current := messages[:0]
-		for _, message := range messages {
-			if message.OriginTurnID == "" || message.OriginTurnID == turnID {
-				current = append(current, message)
-			}
-		}
-		messages = current
+	messages, err = g.filterMessagesForTurn(ctx, parentSessionID, turnID, messages)
+	if err != nil {
+		return Decision{}, err
 	}
 	latest := latestMessagesByTask(messages, required)
 	terminal := terminalMessages(latest, required)
@@ -136,6 +143,62 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 		Attention:       attention,
 		ConsumedSeq:     consumedSeq,
 	}), nil
+}
+
+func (g *Gate) filterMessagesForTurn(ctx context.Context, parentSessionID, turnID string, messages []agentmailbox.Message) ([]agentmailbox.Message, error) {
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
+		return messages, nil
+	}
+	current := messages[:0]
+	for _, message := range messages {
+		if message.OriginTurnID == "" || message.OriginTurnID == turnID {
+			current = append(current, message)
+		}
+	}
+	return g.filterStaleDirectGenerations(ctx, parentSessionID, turnID, current)
+}
+
+// filterStaleDirectGenerations prevents a terminal from an older execution
+// generation from satisfying the same task after a later direct execution has
+// been registered. The legacy required-task ledger is keyed by task id, so the
+// generation binding is the only durable signal that a retry has replaced the
+// previous execution. We only apply the filter for generations greater than
+// one; generation one remains compatible with generic/batch messages that
+// predate direct execution bindings.
+func (g *Gate) filterStaleDirectGenerations(
+	ctx context.Context,
+	parentSessionID, turnID string,
+	messages []agentmailbox.Message,
+) ([]agentmailbox.Message, error) {
+	resolver, ok := g.Mailbox.(agentmailbox.DirectExecutionBindingStore)
+	if !ok || resolver == nil {
+		return messages, nil
+	}
+	executions, err := resolver.ListDirectRequiredExecutions(ctx, parentSessionID, turnID)
+	if err != nil {
+		return nil, err
+	}
+	latestGeneration := make(map[string]int64)
+	for _, execution := range executions {
+		if execution.ExecutionGeneration <= 1 {
+			continue
+		}
+		if execution.ExecutionGeneration > latestGeneration[execution.TaskID] {
+			latestGeneration[execution.TaskID] = execution.ExecutionGeneration
+		}
+	}
+	if len(latestGeneration) == 0 {
+		return messages, nil
+	}
+	filtered := make([]agentmailbox.Message, 0, len(messages))
+	for _, message := range messages {
+		generation, ok := latestGeneration[message.TaskID]
+		if !ok || agentmailbox.ExecutionGenerationOf(message) >= generation {
+			filtered = append(filtered, message)
+		}
+	}
+	return filtered, nil
 }
 
 // DecideTurn is the pure finalization rule. A terminal message that arrived
@@ -152,7 +215,7 @@ func DecideTurn(input TurnInput) Decision {
 		if msg.Kind != agentmailbox.KindTerminal || !requiredSet[msg.TaskID] {
 			continue
 		}
-		if existing, ok := terminalByTask[msg.TaskID]; !ok || msg.Seq > existing.Seq {
+		if existing, ok := terminalByTask[msg.TaskID]; !ok || newerExecutionMessage(existing, msg) {
 			terminalByTask[msg.TaskID] = msg
 		}
 	}
@@ -273,6 +336,13 @@ func latestMessagesByTask(messages []agentmailbox.Message, taskIDs []string) map
 			latest[msg.TaskID] = msg
 			continue
 		}
+		if agentmailbox.ExecutionGenerationOf(msg) < agentmailbox.ExecutionGenerationOf(existing) {
+			continue
+		}
+		if agentmailbox.ExecutionGenerationOf(msg) > agentmailbox.ExecutionGenerationOf(existing) {
+			latest[msg.TaskID] = msg
+			continue
+		}
 		if existing.Kind == agentmailbox.KindTerminal && msg.Kind != agentmailbox.KindTerminal {
 			continue
 		}
@@ -281,6 +351,15 @@ func latestMessagesByTask(messages []agentmailbox.Message, taskIDs []string) map
 		}
 	}
 	return latest
+}
+
+func newerExecutionMessage(existing, candidate agentmailbox.Message) bool {
+	existingGeneration := agentmailbox.ExecutionGenerationOf(existing)
+	candidateGeneration := agentmailbox.ExecutionGenerationOf(candidate)
+	if candidateGeneration != existingGeneration {
+		return candidateGeneration > existingGeneration
+	}
+	return candidate.Seq > existing.Seq
 }
 
 func terminalMessages(latest map[string]agentmailbox.Message, taskIDs []string) []agentmailbox.Message {

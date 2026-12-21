@@ -334,11 +334,21 @@ func (s *handlerTeamLifecycleService) closeTerminalTeammates(ctx context.Context
 			}
 			continue
 		}
-		s.handler.stopSessionForTerminalState(ctx, sessionID, "team_completed")
-		if s.handler.sessionManager != nil {
-			if err := s.handler.sessionManager.Close(ctx, sessionID); err != nil && err != chat.ErrSessionNotFound && closeErr == nil {
-				closeErr = err
+		// The fallback host still has to use the durable direct-close
+		// protocol.  A stopped actor or a missing actor is not itself a
+		// cancellation terminal, so do not ignore either the stop or close
+		// errors and do not bypass mailbox reconciliation.
+		if err := s.handler.applyTerminalSessionAction(ctx, sessionID, "team_completed", func(actionCtx context.Context, id string) error {
+			if s.handler.sessionManager == nil {
+				return nil
 			}
+			err := s.handler.sessionManager.Close(actionCtx, id)
+			if err == chat.ErrSessionNotFound {
+				return nil
+			}
+			return err
+		}); err != nil && closeErr == nil {
+			closeErr = err
 		}
 		s.handler.releaseSessionSupervisionObligations(ctx, sessionID)
 	}

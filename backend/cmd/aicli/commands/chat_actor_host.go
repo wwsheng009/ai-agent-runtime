@@ -944,6 +944,16 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		host.Close()
 		return nil, fmt.Errorf("start agent mailbox relay: %w", err)
 	}
+	host.asyncWG.Add(1)
+	go func() {
+		defer host.asyncWG.Done()
+		result, err := agentmailbox.ReconcilePendingDirectCloseIntents(host.lifecycleCtx, mailboxStore, agentmailbox.DirectCloseReconcileOptions{})
+		if err != nil {
+			logpkg.Warnf("reconcile direct close intents failed: %v", err)
+		} else if result.Scanned > 0 {
+			logpkg.Infof("reconciled direct close intents: scanned=%d completed=%d attention=%d", result.Scanned, result.Completed, result.Attention)
+		}
+	}()
 	if backgroundManager != nil {
 		host.asyncWG.Add(1)
 		go func() {
@@ -1010,6 +1020,11 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 					LifecycleProjector: localSubagentBatchLifecycleProjector(host),
 				})
 				_, _ = coordinator.RecoverStaleBatches(recoveryCtx, localSubagentBatchRestartGrace, parentSessionID, 512)
+				if result, err := agentmailbox.ReconcilePendingDirectCloseIntents(recoveryCtx, mailboxStore, agentmailbox.DirectCloseReconcileOptions{}); err != nil {
+					logpkg.Warnf("reconcile direct close intents after restart grace failed: %v", err)
+				} else if result.Scanned > 0 {
+					logpkg.Infof("reconciled direct close intents after restart grace: scanned=%d completed=%d attention=%d", result.Scanned, result.Completed, result.Attention)
+				}
 				// 终态重放统一走 localSubagentBatchStartupReplay：两条启动重放路径
 				// 必须共用同一道 interactive 闸门，否则其中一条会重新变成
 				// "启动期 drain wake → 隐藏 auto-wake turn" 的入口。

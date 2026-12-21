@@ -3,6 +3,7 @@ package agentmailbox
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -66,22 +67,53 @@ var (
 // Message is one immutable child report delivered to a parent mailbox.
 // Seq is assigned by the store. All other fields are producer-owned.
 type Message struct {
-	MessageID       string    `json:"message_id"`
-	ParentSessionID string    `json:"parent_session_id"`
-	OriginTurnID    string    `json:"origin_turn_id,omitempty"`
-	TaskID          string    `json:"task_id"`
-	ChildID         string    `json:"child_id,omitempty"`
-	DisplayName     string    `json:"display_name,omitempty"`
-	Kind            Kind      `json:"kind"`
-	Status          Status    `json:"status"`
-	Summary         string    `json:"summary,omitempty"`
-	ResultRef       string    `json:"result_ref,omitempty"`
-	ResultBody      string    `json:"result_body,omitempty"`
-	Partial         bool      `json:"partial,omitempty"`
-	ErrorClass      string    `json:"error_class,omitempty"`
-	Retryable       bool      `json:"retryable,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	Seq             int64     `json:"seq"`
+	MessageID       string `json:"message_id"`
+	ParentSessionID string `json:"parent_session_id"`
+	OriginTurnID    string `json:"origin_turn_id,omitempty"`
+	// ExecutionGeneration is an internal fencing dimension for direct child
+	// executions. Zero keeps compatibility with generic/batch reports and is
+	// interpreted as generation one by the direct-terminal adapter. It is
+	// deliberately omitted from model-facing JSON; durable stores use
+	// marshalStoredMessage so the fencing value is retained on disk.
+	ExecutionGeneration int64     `json:"-"`
+	TaskID              string    `json:"task_id"`
+	ChildID             string    `json:"child_id,omitempty"`
+	DisplayName         string    `json:"display_name,omitempty"`
+	Kind                Kind      `json:"kind"`
+	Status              Status    `json:"status"`
+	Summary             string    `json:"summary,omitempty"`
+	ResultRef           string    `json:"result_ref,omitempty"`
+	ResultBody          string    `json:"result_body,omitempty"`
+	Partial             bool      `json:"partial,omitempty"`
+	ErrorClass          string    `json:"error_class,omitempty"`
+	Retryable           bool      `json:"retryable,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	Seq                 int64     `json:"seq"`
+}
+
+// storedMessage is the persistence wire format for a mailbox message. The
+// execution generation is required for direct-terminal arbitration after a
+// restart, but it is an internal fencing field and must not leak through the
+// model-facing Message JSON used by wait/snapshot results.
+type storedMessage struct {
+	Message
+	ExecutionGeneration int64 `json:"execution_generation,omitempty"`
+}
+
+func marshalStoredMessage(message Message) ([]byte, error) {
+	return json.Marshal(storedMessage{
+		Message:             message,
+		ExecutionGeneration: message.ExecutionGeneration,
+	})
+}
+
+func unmarshalStoredMessage(payload []byte) (Message, error) {
+	var stored storedMessage
+	if err := json.Unmarshal(payload, &stored); err != nil {
+		return Message{}, err
+	}
+	stored.Message.ExecutionGeneration = stored.ExecutionGeneration
+	return stored.Message, nil
 }
 
 // Normalize trims identifiers and applies stable defaults. It does not mutate
@@ -212,6 +244,7 @@ func SameMessagePayload(a, b Message) bool {
 	return a.MessageID == b.MessageID &&
 		a.ParentSessionID == b.ParentSessionID &&
 		a.OriginTurnID == b.OriginTurnID &&
+		effectiveExecutionGeneration(a) == effectiveExecutionGeneration(b) &&
 		a.TaskID == b.TaskID &&
 		a.ChildID == b.ChildID &&
 		a.DisplayName == b.DisplayName &&
@@ -223,4 +256,21 @@ func SameMessagePayload(a, b Message) bool {
 		a.Partial == b.Partial &&
 		a.ErrorClass == b.ErrorClass &&
 		a.Retryable == b.Retryable
+}
+
+func effectiveExecutionGeneration(m Message) int64 {
+	if m.ExecutionGeneration > 0 {
+		return m.ExecutionGeneration
+	}
+	if m.Kind == KindTerminal && strings.TrimSpace(m.OriginTurnID) != "" {
+		return 1
+	}
+	return 0
+}
+
+// ExecutionGenerationOf returns the fencing generation used by arbitration
+// and coordination. Generic/batch messages remain generation zero; legacy
+// direct terminal messages without the field are treated as generation one.
+func ExecutionGenerationOf(m Message) int64 {
+	return effectiveExecutionGeneration(m)
 }

@@ -138,6 +138,11 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if err != nil || session == nil {
 		return false
 	}
+	if agentcontrol.IsBatchWorkerSession(session) {
+		// Batch workers are reported by the durable batch coordinator/outbox;
+		// this adapter is only for lightweight direct subagent_spawn children.
+		return true
+	}
 	parentSessionID := apiChildParentSessionID(session)
 	if parentSessionID == "" {
 		return true
@@ -151,8 +156,13 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 		return false
 	}
 	if !ok {
-		if session.State != chat.StateClosed && session.State != chat.StateArchived {
-			controller.subscribeAgentCompletion(parentSessionID, session)
+		// A closed/archived session is not proof that an accepted execution
+		// settled. Keep the event subscription and release the replay claim so
+		// a later materialization can retry instead of converting a missing
+		// terminal into a silent success.
+		controller.subscribeAgentCompletion(parentSessionID, session)
+		if session.State == chat.StateClosed || session.State == chat.StateArchived {
+			return false
 		}
 		return true
 	}
@@ -224,6 +234,7 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 			terminal,
 			payload,
 			"",
+			agentcontrol.ContextInt64(session, toolbroker.AgentSessionContextExecutionGeneration),
 		); err != nil {
 			return false
 		}

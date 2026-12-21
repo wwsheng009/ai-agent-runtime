@@ -3,9 +3,11 @@ package agentmailbox
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -100,6 +102,7 @@ CREATE TABLE IF NOT EXISTS agent_mailbox_messages (
 	seq INTEGER NOT NULL,
 	message_id TEXT NOT NULL,
 	origin_turn_id TEXT NOT NULL DEFAULT '',
+	execution_generation INTEGER NOT NULL DEFAULT 0,
 	task_id TEXT NOT NULL,
 	child_id TEXT NOT NULL DEFAULT '',
 	display_name TEXT NOT NULL DEFAULT '',
@@ -128,6 +131,11 @@ CREATE TABLE IF NOT EXISTS agent_mailbox_high_water (
 	parent_session_id TEXT PRIMARY KEY,
 	high_water INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_mailbox_purge_fences (
+	parent_session_id TEXT PRIMARY KEY,
+	state TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_mailbox_outbox (
 	message_id TEXT PRIMARY KEY,
 	parent_session_id TEXT NOT NULL,
@@ -147,11 +155,301 @@ CREATE TABLE IF NOT EXISTS agent_mailbox_required_tasks (
 	registered_at TEXT NOT NULL,
 	PRIMARY KEY (parent_session_id, turn_id, task_id)
 );
+CREATE TABLE IF NOT EXISTS agent_mailbox_direct_terminals (
+	parent_session_id TEXT NOT NULL,
+	origin_turn_id TEXT NOT NULL,
+	task_id TEXT NOT NULL,
+	execution_generation INTEGER NOT NULL DEFAULT 1,
+	message_id TEXT NOT NULL,
+	payload_json TEXT NOT NULL,
+	PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
+);
+CREATE TABLE IF NOT EXISTS agent_mailbox_direct_close_intents (
+	parent_session_id TEXT NOT NULL,
+	origin_turn_id TEXT NOT NULL,
+	task_id TEXT NOT NULL,
+	execution_generation INTEGER NOT NULL DEFAULT 1,
+	request_id TEXT NOT NULL,
+	reason TEXT NOT NULL,
+	phase TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at TEXT NULL,
+	last_error TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_mailbox_direct_close_task
+	ON agent_mailbox_direct_close_intents(task_id);
+CREATE TABLE IF NOT EXISTS agent_mailbox_direct_execution_bindings (
+	parent_session_id TEXT NOT NULL,
+	origin_turn_id TEXT NOT NULL,
+	task_id TEXT NOT NULL,
+	execution_generation INTEGER NOT NULL DEFAULT 1,
+	registered_at TEXT NOT NULL,
+	PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
+);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("agentmailbox: ensure schema: %w", err)
 	}
+	for _, column := range []struct {
+		table, name, definition string
+	}{
+		{"agent_mailbox_messages", "execution_generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"agent_mailbox_direct_terminals", "execution_generation", "INTEGER NOT NULL DEFAULT 1"},
+		{"agent_mailbox_direct_close_intents", "execution_generation", "INTEGER NOT NULL DEFAULT 1"},
+		{"agent_mailbox_direct_close_intents", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+		{"agent_mailbox_direct_close_intents", "next_attempt_at", "TEXT NULL"},
+		{"agent_mailbox_direct_close_intents", "last_error", "TEXT NOT NULL DEFAULT ''"},
+		{"agent_mailbox_direct_execution_bindings", "execution_generation", "INTEGER NOT NULL DEFAULT 1"},
+	} {
+		if err := ensureSQLiteColumn(ctx, s.db, column.table, column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	if err := migrateSQLiteGenerationTables(ctx, s.db); err != nil {
+		return err
+	}
 	return nil
+}
+
+func ensureSQLiteColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return fmt.Errorf("agentmailbox: inspect %s schema: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull, pk int
+		var defaultValue interface{}
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("agentmailbox: scan %s schema: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("agentmailbox: close %s schema: %w", table, err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+definition); err != nil {
+		return fmt.Errorf("agentmailbox: add %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+// ensureMailboxSessionWritableTx is the write-side half of the purge
+// admission protocol. PurgeSession keeps a committed tombstone after a
+// destructive delete, so a delayed relay/worker cannot recreate rows for the
+// deleted parent. The check must run inside the caller's write transaction;
+// a check outside the transaction would leave a race between validation and
+// the actual insert.
+func ensureMailboxSessionWritableTx(ctx context.Context, tx *sql.Tx, parentSessionID string) error {
+	parentSessionID = trimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return nil
+	}
+	var state string
+	err := tx.QueryRowContext(ctx, `
+SELECT state FROM agent_mailbox_purge_fences
+WHERE parent_session_id = ?`, parentSessionID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("agentmailbox: inspect purge fence: %w", err)
+	}
+	return fmt.Errorf("%w: parent session %s has purge fence %s", ErrPurgeBlocked, parentSessionID, state)
+}
+
+func migrateSQLiteGenerationTables(ctx context.Context, db *sql.DB) error {
+	if err := migrateSQLiteGenerationTable(
+		ctx,
+		db,
+		"agent_mailbox_direct_close_intents",
+		[]string{"parent_session_id", "origin_turn_id", "task_id", "execution_generation"},
+		`CREATE TABLE agent_mailbox_direct_close_intents_new (
+			parent_session_id TEXT NOT NULL,
+			origin_turn_id TEXT NOT NULL,
+			task_id TEXT NOT NULL,
+			execution_generation INTEGER NOT NULL DEFAULT 1,
+			request_id TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			phase TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			attempts INTEGER NOT NULL DEFAULT 0,
+			next_attempt_at TEXT NULL,
+			last_error TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
+		)`,
+		`INSERT INTO agent_mailbox_direct_close_intents_new
+			(parent_session_id, origin_turn_id, task_id, execution_generation, request_id, reason, phase, updated_at, attempts, next_attempt_at, last_error)
+		 SELECT parent_session_id, origin_turn_id, task_id, COALESCE(execution_generation, 1),
+			request_id, reason, phase, updated_at,
+			COALESCE(attempts, 0), next_attempt_at, COALESCE(last_error, '')
+		 FROM agent_mailbox_direct_close_intents`,
+		false,
+	); err != nil {
+		return err
+	}
+	if err := migrateSQLiteGenerationTable(
+		ctx,
+		db,
+		"agent_mailbox_direct_terminals",
+		[]string{"parent_session_id", "origin_turn_id", "task_id", "execution_generation"},
+		`CREATE TABLE agent_mailbox_direct_terminals_new (
+			parent_session_id TEXT NOT NULL,
+			origin_turn_id TEXT NOT NULL,
+			task_id TEXT NOT NULL,
+			execution_generation INTEGER NOT NULL DEFAULT 1,
+			message_id TEXT NOT NULL,
+			payload_json TEXT NOT NULL,
+			PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
+		)`,
+		`INSERT INTO agent_mailbox_direct_terminals_new
+			(parent_session_id, origin_turn_id, task_id, execution_generation, message_id, payload_json)
+		 SELECT parent_session_id, origin_turn_id, task_id, COALESCE(execution_generation, 1),
+			message_id, payload_json
+		 FROM agent_mailbox_direct_terminals`,
+		true,
+	); err != nil {
+		return err
+	}
+	if err := migrateSQLiteGenerationTable(
+		ctx,
+		db,
+		"agent_mailbox_direct_execution_bindings",
+		[]string{"parent_session_id", "origin_turn_id", "task_id", "execution_generation"},
+		`CREATE TABLE agent_mailbox_direct_execution_bindings_new (
+			parent_session_id TEXT NOT NULL,
+			origin_turn_id TEXT NOT NULL,
+			task_id TEXT NOT NULL,
+			execution_generation INTEGER NOT NULL DEFAULT 1,
+			registered_at TEXT NOT NULL,
+			PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
+		)`,
+		`INSERT INTO agent_mailbox_direct_execution_bindings_new
+			(parent_session_id, origin_turn_id, task_id, execution_generation, registered_at)
+		 SELECT parent_session_id, origin_turn_id, task_id, COALESCE(execution_generation, 1),
+			registered_at
+		 FROM agent_mailbox_direct_execution_bindings`,
+		false,
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
+func migrateSQLiteGenerationTable(
+	ctx context.Context,
+	db *sql.DB,
+	table string,
+	expectedPK []string,
+	createSQL string,
+	copySQL string,
+	rebuildForCheck bool,
+) error {
+	needsRebuild, err := sqliteGenerationTableNeedsRebuild(ctx, db, table, expectedPK, rebuildForCheck)
+	if err != nil || !needsRebuild {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
+	if err != nil {
+		return fmt.Errorf("agentmailbox: begin %s generation migration: %w", table, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	tempTable := table + "_new"
+	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+tempTable); err != nil {
+		return fmt.Errorf("agentmailbox: clear %s generation migration table: %w", table, err)
+	}
+	if _, err := tx.ExecContext(ctx, createSQL); err != nil {
+		return fmt.Errorf("agentmailbox: create %s generation migration table: %w", table, err)
+	}
+	if _, err := tx.ExecContext(ctx, copySQL); err != nil {
+		return fmt.Errorf("agentmailbox: copy %s generation rows: %w", table, err)
+	}
+	if table == "agent_mailbox_direct_close_intents" {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_agent_mailbox_direct_close_task`); err != nil {
+			return fmt.Errorf("agentmailbox: drop %s generation index: %w", table, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE `+table); err != nil {
+		return fmt.Errorf("agentmailbox: drop old %s generation table: %w", table, err)
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE `+tempTable+` RENAME TO `+table); err != nil {
+		return fmt.Errorf("agentmailbox: rename %s generation table: %w", table, err)
+	}
+	if table == "agent_mailbox_direct_close_intents" {
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_agent_mailbox_direct_close_task
+			ON agent_mailbox_direct_close_intents(task_id)`); err != nil {
+			return fmt.Errorf("agentmailbox: recreate %s generation index: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("agentmailbox: commit %s generation migration: %w", table, err)
+	}
+	return nil
+}
+
+func sqliteGenerationTableNeedsRebuild(ctx context.Context, db *sql.DB, table string, expectedPK []string, rebuildForCheck bool) (bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, fmt.Errorf("agentmailbox: inspect %s generation table: %w", table, err)
+	}
+	var primaryKey []struct {
+		order int
+		name  string
+	}
+	for rows.Next() {
+		var cid, pk int
+		var name, columnType string
+		var notNull int
+		var defaultValue interface{}
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("agentmailbox: scan %s generation table: %w", table, err)
+		}
+		if pk > 0 {
+			primaryKey = append(primaryKey, struct {
+				order int
+				name  string
+			}{pk, name})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return false, fmt.Errorf("agentmailbox: close %s generation table: %w", table, err)
+	}
+	if len(primaryKey) == 0 {
+		return false, nil
+	}
+	sort.Slice(primaryKey, func(i, j int) bool { return primaryKey[i].order < primaryKey[j].order })
+	if len(primaryKey) != len(expectedPK) {
+		return true, nil
+	}
+	for index, column := range expectedPK {
+		if primaryKey[index].name != column {
+			return true, nil
+		}
+	}
+	if !rebuildForCheck {
+		return false, nil
+	}
+	var createSQL string
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&createSQL)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("agentmailbox: read %s generation table SQL: %w", table, err)
+	}
+	normalized := strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(createSQL, " ", ""), "\n", ""))
+	return strings.Contains(normalized, "CHECK(EXECUTION_GENERATION=1)"), nil
 }
 
 func (s *SQLiteStore) Close() error {
@@ -177,6 +475,9 @@ func (s *SQLiteStore) Append(ctx context.Context, msg Message) (Message, bool, e
 		return Message{}, false, fmt.Errorf("agentmailbox: begin append: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := ensureMailboxSessionWritableTx(ctx, tx, normalized.ParentSessionID); err != nil {
+		return Message{}, false, err
+	}
 
 	existing, found, err := readMessageTx(ctx, tx, normalized.ParentSessionID, normalized.MessageID)
 	if err != nil {
@@ -222,12 +523,12 @@ WHERE parent_session_id = ? AND task_id = ? AND kind = ? AND seq < ?`,
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-INSERT INTO agent_mailbox_messages
-	(parent_session_id, seq, message_id, origin_turn_id, task_id, child_id, display_name,
+	INSERT INTO agent_mailbox_messages
+	(parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 	 kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		normalized.ParentSessionID, normalized.Seq, normalized.MessageID, normalized.OriginTurnID,
-		normalized.TaskID, normalized.ChildID, normalized.DisplayName, string(normalized.Kind),
+		normalized.ExecutionGeneration, normalized.TaskID, normalized.ChildID, normalized.DisplayName, string(normalized.Kind),
 		string(normalized.Status), normalized.Summary, normalized.ResultRef, normalized.ResultBody,
 		boolInt(normalized.Partial), normalized.ErrorClass, boolInt(normalized.Retryable),
 		formatMailboxTime(normalized.CreatedAt)); err != nil {
@@ -295,7 +596,7 @@ func (s *SQLiteStore) ReadAfter(ctx context.Context, parentSessionID, consumer s
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `
-SELECT parent_session_id, seq, message_id, origin_turn_id, task_id, child_id, display_name,
+	SELECT parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 	kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at
 FROM agent_mailbox_messages
 WHERE parent_session_id = ? AND seq > ?
@@ -348,10 +649,10 @@ func (s *SQLiteStore) ReadTaskMessages(ctx context.Context, parentSessionID stri
 	limit = NormalizeReadLimit(limit)
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(normalizedIDs)), ",")
 	query := `
-SELECT parent_session_id, seq, message_id, origin_turn_id, task_id, child_id, display_name,
+	SELECT parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 	kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at
-FROM (
-	SELECT parent_session_id, seq, message_id, origin_turn_id, task_id, child_id, display_name,
+	FROM (
+	SELECT parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 		kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at
 	FROM agent_mailbox_messages
 	WHERE parent_session_id = ? AND task_id IN (` + placeholders + `)
@@ -487,7 +788,7 @@ SELECT COALESCE(MAX(seq), 0) FROM agent_mailbox_messages WHERE parent_session_id
 
 func readMessageTx(ctx context.Context, tx *sql.Tx, parentSessionID, messageID string) (Message, bool, error) {
 	row := tx.QueryRowContext(ctx, `
-SELECT parent_session_id, seq, message_id, origin_turn_id, task_id, child_id, display_name,
+	SELECT parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 	kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at
 FROM agent_mailbox_messages
 WHERE parent_session_id = ? AND message_id = ?`, parentSessionID, messageID)
@@ -515,7 +816,7 @@ func scanMessage(scanner mailboxScanner) (Message, error) {
 		createdAt string
 	)
 	if err := scanner.Scan(
-		&msg.ParentSessionID, &msg.Seq, &msg.MessageID, &msg.OriginTurnID, &msg.TaskID,
+		&msg.ParentSessionID, &msg.Seq, &msg.MessageID, &msg.OriginTurnID, &msg.ExecutionGeneration, &msg.TaskID,
 		&msg.ChildID, &msg.DisplayName, &kind, &status, &msg.Summary, &msg.ResultRef,
 		&msg.ResultBody, &partial, &msg.ErrorClass, &retryable, &createdAt,
 	); err != nil {

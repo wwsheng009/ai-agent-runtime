@@ -30,6 +30,9 @@ const (
 	// terminal notification without scanning the execution ledger by child id.
 	SessionContextParentTurnID        = "agent_parent_turn_id"
 	SessionContextParentEpisodeID     = "agent_parent_episode_id"
+	// SessionContextExecutionGeneration fences one direct child execution from
+	// a later retry/re-materialization of the same parent turn and task.
+	SessionContextExecutionGeneration = "agent_execution_generation"
 	SessionContextRootSessionID       = "agent_root_session_id"
 	SessionContextAgentType           = "agent_type"
 	SessionContextRequestedModel      = "agent_requested_model"
@@ -74,6 +77,50 @@ func ContextString(session ContextGetter, key string) string {
 		return ""
 	}
 	return strings.TrimSpace(text)
+}
+
+// ContextInt64 reads a numeric session-context value across the JSON/storage
+// representations used by live and restored sessions.
+func ContextInt64(session ContextGetter, key string) int64 {
+	if session == nil || strings.TrimSpace(key) == "" {
+		return 0
+	}
+	value, ok := session.GetContext(key)
+	if !ok || value == nil {
+		return 0
+	}
+	switch typed := value.(type) {
+	case int:
+		return int64(typed)
+	case int8:
+		return int64(typed)
+	case int16:
+		return int64(typed)
+	case int32:
+		return int64(typed)
+	case int64:
+		return typed
+	case uint:
+		return int64(typed)
+	case uint8:
+		return int64(typed)
+	case uint16:
+		return int64(typed)
+	case uint32:
+		return int64(typed)
+	case uint64:
+		if typed <= uint64(^uint64(0)>>1) {
+			return int64(typed)
+		}
+		return 0
+	case float64:
+		return int64(typed)
+	case string:
+		parsed, _ := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		return parsed
+	default:
+		return 0
+	}
 }
 
 // SessionDepth returns the numeric depth stored on an agent session context.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -82,10 +81,16 @@ func (r *Relay) RunOnce(ctx context.Context) (RelayResult, error) {
 				attention, ok := relayDeliveryFailureAttention(msg, attempts, appendErr, now)
 				if ok {
 					if _, _, attentionErr := r.Mailbox.Append(ctx, attention); attentionErr == nil {
-						if markErr := r.Outbox.MarkPublished(ctx, externalID, now); markErr != nil {
-							errs = append(errs, markErr)
+						// An attention row is an alarm, not proof that the
+						// original terminal reached the parent. Keep the
+						// original outbox snapshot recoverable and schedule a
+						// bounded retry under the same external id.
+						next := now.Add(relayBackoff(attempts, r.BaseBackoff, r.MaxBackoff))
+						if deferErr := r.Outbox.Defer(ctx, externalID, next, appendErr.Error()); deferErr != nil {
+							errs = append(errs, errors.Join(appendErr, deferErr))
 						}
 						result.Attention++
+						result.Deferred++
 						continue
 					} else {
 						appendErr = errors.Join(appendErr, attentionErr)
@@ -119,14 +124,18 @@ func relayDeliveryFailureAttention(msg Message, attempts int, cause error, now t
 	if taskID == "" || strings.TrimSpace(msg.ParentSessionID) == "" {
 		return Message{}, false
 	}
-	summary := "child report delivery failed after " + strconv.Itoa(attempts) + " attempts"
+	// Keep one stable attention payload for the original message. The
+	// attention id is deliberately idempotent, so later recovery passes must
+	// append the same row rather than turning each retry into a conflicting
+	// replacement with a different attempt count.
+	summary := "child report delivery failed"
 	if cause != nil {
 		if text := strings.TrimSpace(cause.Error()); text != "" {
 			summary += ": " + truncateRelayText(text, 512)
 		}
 	}
 	attention := Message{
-		MessageID:       StableMessageID(taskID, msg.ChildID, int64(attempts), KindAttention, StatusNeedsAttention, msg.MessageID),
+		MessageID:       StableMessageID(taskID, msg.ChildID, ExecutionGenerationOf(msg), KindAttention, StatusNeedsAttention, "delivery_failed:"+msg.MessageID),
 		ParentSessionID: strings.TrimSpace(msg.ParentSessionID),
 		OriginTurnID:    strings.TrimSpace(msg.OriginTurnID),
 		TaskID:          taskID,
@@ -145,6 +154,30 @@ func relayDeliveryFailureAttention(msg Message, attempts int, cause error, now t
 		return Message{}, false
 	}
 	return normalized, true
+}
+
+// RequeueDeliveryFailure reopens the original outbox row referenced by a
+// delivery_failed attention. It is intentionally explicit: a delivered
+// attention may have moved the parent into an escalated phase, so requeueing
+// must be initiated by the recovery/repair path rather than by a mailbox read.
+func RequeueDeliveryFailure(ctx context.Context, outbox Outbox, attention Message, now time.Time) error {
+	if outbox == nil {
+		return fmt.Errorf("agentmailbox: relay outbox is not configured")
+	}
+	ref := strings.TrimSpace(attention.ResultRef)
+	const prefix = "delivery_failed:"
+	if attention.ErrorClass != "delivery_failed" || !strings.HasPrefix(ref, prefix) {
+		return fmt.Errorf("agentmailbox: message is not a delivery_failed attention")
+	}
+	originalID := strings.TrimSpace(strings.TrimPrefix(ref, prefix))
+	if originalID == "" {
+		return fmt.Errorf("agentmailbox: delivery_failed attention has no original message id")
+	}
+	requeueable, ok := outbox.(RequeueableOutbox)
+	if !ok || requeueable == nil {
+		return fmt.Errorf("agentmailbox: outbox does not support delivery recovery")
+	}
+	return requeueable.Requeue(ctx, originalID, now)
 }
 
 func truncateRelayText(value string, limit int) string {

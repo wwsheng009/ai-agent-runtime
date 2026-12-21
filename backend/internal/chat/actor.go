@@ -73,6 +73,7 @@ const interruptedRunReplyGrace = 250 * time.Millisecond
 // ErrSessionActorStopped is returned when a command targets an actor whose
 // command loop has already been stopped.
 var ErrSessionActorStopped = errors.New("session actor is stopped")
+var ErrSessionActorClosing = errors.New("session actor is closing")
 
 // ErrSessionLeaseLost fences durable writes after the session lease renewal
 // stops. The actor may be rebuilt by the hub once the lease store recovers.
@@ -403,7 +404,11 @@ type SessionActor struct {
 	mu        sync.RWMutex
 	state     *RuntimeState
 	activeRun *sessionRunControl
-	leaseLost atomic.Bool
+	// terminalRun retains a released owner's dispatch barrier. activeRun can be
+	// nil while its terminal event is still being persisted/projected.
+	terminalRun    *sessionRunControl
+	leaseLost      atomic.Bool
+	closeRequested atomic.Bool
 	// pendingStopReason 是下一次"宿主停 actor"（StopAsync/StopContext → cancelActive）
 	// 的原因标签，由 SetNextStopReason 登记、cancelActive 消费。事故复盘（本地实测）：
 	// 运行时刷新硬停 actor 时 session_end 只能给出裸 "actor_stop + context canceled"，
@@ -765,6 +770,71 @@ func (a *SessionActor) ContinueAsync(ctx context.Context, runMeta *team.RunMeta,
 		Reply:                reply,
 	}
 	return a.send(ctx, cmd)
+}
+
+// ContinueAsyncWithReceipt submits a hidden continuation and waits only for the
+// actor's durable admission result. The returned channel carries the eventual
+// model-run result, but a nil method error means only that the continuation
+// crossed the actor admission boundary; it is not a terminal result.
+//
+// This is intentionally separate from ContinueAsync. Supervisor/wake callers
+// must distinguish "command queued" from "parent accepted the run", while
+// ordinary fire-and-forget callers should retain the old non-blocking API.
+func (a *SessionActor) ContinueAsyncWithReceipt(ctx context.Context, runMeta *team.RunMeta, opts ...ContinueOption) (<-chan SubmitResult, error) {
+	if a == nil {
+		return nil, fmt.Errorf("session actor is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	continuation := mergeContinueOptions(opts)
+	a.Start()
+	reply := make(chan SubmitResult, 1)
+	accepted := make(chan error, 1)
+	cmd := ContinueSession{
+		mailbox:              continuation.mailbox,
+		Ctx:                  ctx,
+		RunCtx:               context.WithoutCancel(ctx),
+		ContinuationPrompt:   continuation.ContinuationPrompt,
+		ContinuationMetadata: cloneRuntimeInterfaceMap(continuation.ContinuationMetadata),
+		StripMetadataKeys:    append([]string(nil), continuation.StripMetadataKeys...),
+		RunMeta:              runMeta.Clone(),
+		Reply:                reply,
+		Accepted:             accepted,
+	}
+	if err := a.send(ctx, cmd); err != nil {
+		return nil, err
+	}
+	select {
+	case err := <-accepted:
+		if err != nil {
+			return nil, err
+		}
+		return reply, nil
+	case <-a.done:
+		select {
+		case err := <-accepted:
+			if err != nil {
+				return nil, err
+			}
+			return reply, nil
+		default:
+			return nil, ErrSessionActorStopped
+		}
+	case <-ctx.Done():
+		// The command may already have crossed the actor boundary. Do not
+		// manufacture a failed delivery receipt from caller cancellation; the
+		// actor's explicit acceptance channel is authoritative.
+		select {
+		case err := <-accepted:
+			if err != nil {
+				return nil, err
+			}
+			return reply, nil
+		default:
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // SubmitPromptAsync submits a prompt without waiting for the final result.
@@ -1602,6 +1672,11 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		reply <- SubmitResult{Err: err}
 		return
 	}
+	if a.closeRequested.Load() {
+		acceptanceErr = ErrSessionActorClosing
+		reply <- SubmitResult{Err: acceptanceErr}
+		return
+	}
 	prompt := strings.TrimSpace(cmd.Prompt)
 	if prompt == "" {
 		acceptanceErr = fmt.Errorf("prompt is empty")
@@ -1637,6 +1712,11 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		return
 	}
 	run := a.claimSessionRun(turnID, nil, reply)
+	if run == nil {
+		acceptanceErr = ErrSessionActorClosing
+		reply <- SubmitResult{Err: acceptanceErr}
+		return
+	}
 	run.episodeID = episodeID
 	runCtx := withSessionRunControl(ctx, run)
 	session, err := a.loadSession(runCtx)
@@ -1747,17 +1827,34 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 	if reply == nil {
 		return
 	}
+	acceptanceErr := error(nil)
+	defer func() {
+		if cmd.Accepted == nil {
+			return
+		}
+		select {
+		case cmd.Accepted <- acceptanceErr:
+		default:
+		}
+	}()
 	ctx := cmd.Ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if a.closeRequested.Load() {
+		acceptanceErr = ErrSessionActorClosing
+		reply <- SubmitResult{Err: acceptanceErr}
+		return
+	}
 	if err := a.ensureReady(); err != nil {
+		acceptanceErr = err
 		reply <- SubmitResult{Err: err}
 		return
 	}
 	var turnID string
 	if wake := cmd.mailbox; wake != nil {
 		if !a.admitMailboxWake(ctx, wake) {
+			acceptanceErr = errSessionRunSuperseded
 			return
 		}
 		turnID = wake.turnID
@@ -1772,18 +1869,29 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 	a.noteRunTriggerOrigin(false)
 	episodeID, err := a.episodeIDForTurnChecked(ctx, turnID)
 	if err != nil {
+		acceptanceErr = err
 		reply <- SubmitResult{Err: err}
 		return
 	}
 	run := a.claimSessionRun(turnID, cmd.StripMetadataKeys, reply)
+	if run == nil {
+		acceptanceErr = ErrSessionActorClosing
+		reply <- SubmitResult{Err: acceptanceErr}
+		return
+	}
 	run.episodeID = episodeID
-	runCtx := withSessionRunControl(ctx, run)
+	runCtx := cmd.RunCtx
+	if runCtx == nil {
+		runCtx = ctx
+	}
+	runCtx = withSessionRunControl(runCtx, run)
 	if cmd.mailbox != nil {
 		runCtx = withMailboxContinuation(runCtx)
 	}
 	session, err := a.loadSession(runCtx)
 	if err != nil {
 		a.releaseSessionRun(run)
+		acceptanceErr = err
 		run.complete(SubmitResult{Err: err})
 		return
 	}
@@ -4242,7 +4350,8 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		// being detached across it. A clean completion or an explicit user
 		// interrupt keeps the existing cross-run approval semantics. 灰度关闭
 		// （§8）时本段不生效：审批照旧 detach，保持引入守卫前的跨 run 语义。
-		terminalApproval := approvalDetached && a.terminalGuard && sessionRunTerminalCancelSource(cancelSource)
+		closeRequested := run.closeReason.Load() != nil
+		terminalApproval := approvalDetached && ((a.terminalGuard && sessionRunTerminalCancelSource(cancelSource)) || closeRequested)
 		var terminalApprovalEvent map[string]interface{}
 		status := SessionIdle
 		if ctx.Err() != nil || interrupted || errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
@@ -5390,12 +5499,13 @@ type sessionRunCancelCause string
 func (c sessionRunCancelCause) Error() string { return string(c) }
 
 const (
-	runCancelCauseSuperseded     = "superseded_by_new_run"
-	runCancelCauseStallTimeout   = "stall_timeout"
-	runCancelCauseInterruptGrace = "interrupt_grace"
-	runCancelCauseActorStop      = "actor_stop"
-	runCancelCauseRelease        = "run_released"
-	runCancelCauseLeaseLost      = "lease_lost"
+	runCancelCauseSuperseded        = "superseded_by_new_run"
+	runCancelCauseStallTimeout      = "stall_timeout"
+	runCancelCauseInterruptGrace    = "interrupt_grace"
+	runCancelCauseActorStop         = "actor_stop"
+	runCancelCauseRelease           = "run_released"
+	runCancelCauseLeaseLost         = "lease_lost"
+	runCancelCauseAgentSessionClose = "agent_session_closed"
 )
 
 // cancelSessionRunCause 用带 cause 的取消函数中止 run；两个函数都缺失时静默返回。
@@ -6122,12 +6232,80 @@ func sessionRunTurnID(run *sessionRunControl) string {
 }
 
 func (run *sessionRunControl) complete(result SubmitResult) {
-	if run == nil || run.reply == nil {
+	if run == nil {
 		return
 	}
 	run.replyOnce.Do(func() {
-		run.reply <- result
+		run.completed.Store(true)
+		if run.reply != nil {
+			run.reply <- result
+		}
+		if run.finished != nil {
+			close(run.finished)
+		}
 	})
+}
+
+// CancelActiveRunForClose arbitrates a close cancellation against the owner's
+// transition to finalizing. The owner retains turn/episode identity and writes
+// its ordinary final result. A nil done channel means there is no live run.
+func (a *SessionActor) CancelActiveRunForClose(reason string) (<-chan struct{}, bool) {
+	if a == nil {
+		return nil, false
+	}
+	a.runLifecycleMu.Lock()
+	defer a.runLifecycleMu.Unlock()
+	a.closeRequested.Store(true)
+	a.mu.Lock()
+	run := a.activeRun
+	if run == nil && a.terminalRun != nil && !a.terminalRun.completed.Load() {
+		run = a.terminalRun
+	}
+	if run == nil || run.abandoned.Load() {
+		a.mu.Unlock()
+		return nil, false
+	}
+	done := run.finished
+	if run.finalizing.Load() {
+		a.mu.Unlock()
+		return done, false
+	}
+	run.interrupted.Store(true)
+	reason = strings.TrimSpace(reason)
+	if reason != "" {
+		r := reason
+		run.closeReason.Store(&r)
+	}
+	cancel, cancelCause := run.cancel, run.cancelCause
+	run.cancel, run.cancelCause = nil, nil
+	a.mu.Unlock()
+	cancelSessionRunCause(cancelCause, cancel, runCancelCauseAgentSessionClose)
+	return done, true
+}
+
+// OwnsRunContext reports whether ctx carries this actor's live execution token.
+// Hosts use it to avoid waiting on the current run from one of its own tools.
+func (a *SessionActor) OwnsRunContext(ctx context.Context) bool {
+	if a == nil {
+		return false
+	}
+	run, ok := sessionRunControlFromContext(ctx)
+	return ok && strings.TrimSpace(run.sessionID) == strings.TrimSpace(a.id) && !run.abandoned.Load()
+}
+
+func WaitForSessionRun(ctx context.Context, done <-chan struct{}) error {
+	if done == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (a *SessionActor) retireInterruptedSessionRunAfter(run *sessionRunControl, delay time.Duration) {
@@ -6241,6 +6419,9 @@ func (a *SessionActor) claimSessionRun(turnID string, stripMetadataKeys []string
 	}
 	a.runLifecycleMu.Lock()
 	defer a.runLifecycleMu.Unlock()
+	if a.closeRequested.Load() {
+		return nil
+	}
 
 	run := &sessionRunControl{
 		sessionID:         a.id,

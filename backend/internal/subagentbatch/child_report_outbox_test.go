@@ -3,6 +3,7 @@ package subagentbatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -215,5 +216,84 @@ func TestChildReportOutboxRecoveryTimeout(t *testing.T) {
 	}
 	if pending[0].Status != TaskTimedOut || pending[0].TaskVersion != timeoutTask.Version {
 		t.Fatalf("timeout report = %+v", pending[0])
+	}
+}
+
+func TestChildReportOutboxPurgeBlocksUnpublishedAndRemovesPublished(t *testing.T) {
+	store := newChildReportOutboxStore(t, true)
+	createChildReportBatch(t, store, "task-purge")
+	running := runTask(t, store, "task-purge")
+	ctx := context.Background()
+	if _, err := store.UpdateTask(ctx, "batch-outbox", "task-purge", running.Version, func(record *SubagentTaskRecord) {
+		record.Status = TaskSucceeded
+	}); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	if err := store.ValidateChildReportPurge(ctx, "parent"); !errors.Is(err, ErrChildReportPurgeBlocked) {
+		t.Fatalf("validate pending purge = %v, want %v", err, ErrChildReportPurgeBlocked)
+	}
+	if err := store.PurgeChildReportsForParent(ctx, "parent"); !errors.Is(err, ErrChildReportPurgeBlocked) {
+		t.Fatalf("purge pending = %v, want %v", err, ErrChildReportPurgeBlocked)
+	}
+	pending, err := store.ListPendingChildReports(ctx, time.Now().UTC(), 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending after blocked purge = (%+v, %v)", pending, err)
+	}
+	if err := store.MarkChildReportPublished(ctx, pending[0].ReportID, time.Now().UTC()); err != nil {
+		t.Fatalf("mark published: %v", err)
+	}
+	if err := store.PurgeChildReportsForParent(ctx, "parent"); err != nil {
+		t.Fatalf("purge published report: %v", err)
+	}
+	pending, err = store.ListPendingChildReports(ctx, time.Now().UTC(), 10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending after published purge = (%+v, %v)", pending, err)
+	}
+}
+
+func TestChildReportPurgeFenceRejectsLateTerminalReport(t *testing.T) {
+	store := newChildReportOutboxStore(t, true)
+	createChildReportBatch(t, store, "task-fence")
+	running := runTask(t, store, "task-fence")
+	ctx := context.Background()
+
+	lease, err := store.BeginChildReportPurge(ctx, "parent")
+	if err != nil {
+		t.Fatalf("begin purge fence: %v", err)
+	}
+	if lease.Token == "" || lease.AlreadyPurged {
+		t.Fatalf("unexpected purge lease: %+v", lease)
+	}
+	resumed, err := store.BeginChildReportPurge(ctx, "parent")
+	if err != nil {
+		t.Fatalf("resume purge fence: %v", err)
+	}
+	if resumed.Token != lease.Token || resumed.Created {
+		t.Fatalf("resumed purge lease = %+v, want same non-owning lease", resumed)
+	}
+	// A resumed caller must not be able to release another process's active
+	// fence while it is still validating the destructive operation.
+	if err := store.ReleaseChildReportPurge(ctx, resumed); err != nil {
+		t.Fatalf("release resumed purge fence: %v", err)
+	}
+	if _, err := store.UpdateTask(ctx, "batch-outbox", "task-fence", running.Version, func(record *SubagentTaskRecord) {
+		record.Status = TaskSucceeded
+	}); !errors.Is(err, ErrChildReportPurgeBlocked) {
+		t.Fatalf("terminal update while fenced = %v, want %v", err, ErrChildReportPurgeBlocked)
+	}
+	if err := store.ReleaseChildReportPurge(ctx, lease); err != nil {
+		t.Fatalf("release purge fence: %v", err)
+	}
+	if _, err := store.UpdateTask(ctx, "batch-outbox", "task-fence", running.Version, func(record *SubagentTaskRecord) {
+		record.Status = TaskSucceeded
+	}); err != nil {
+		t.Fatalf("terminal update after release: %v", err)
+	}
+	lease, err = store.BeginChildReportPurge(ctx, "parent")
+	if err != nil {
+		t.Fatalf("begin second purge fence: %v", err)
+	}
+	if err := store.ValidateChildReportPurge(ctx, "parent"); !errors.Is(err, ErrChildReportPurgeBlocked) {
+		t.Fatalf("validate unpublished report = %v, want %v", err, ErrChildReportPurgeBlocked)
 	}
 }

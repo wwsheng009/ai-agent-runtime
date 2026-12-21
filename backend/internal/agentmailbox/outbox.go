@@ -31,6 +31,14 @@ type Outbox interface {
 	Defer(ctx context.Context, messageID string, next time.Time, reason string) error
 }
 
+// RequeueableOutbox is the recovery surface for a row that was marked
+// published before the caller proved delivery. Requeue restores the original
+// immutable snapshot by its existing external id; it never creates a new
+// terminal candidate.
+type RequeueableOutbox interface {
+	Requeue(ctx context.Context, messageID string, now time.Time) error
+}
+
 type memoryOutboxRow struct {
 	message   Message
 	attempts  int
@@ -134,6 +142,23 @@ func (o *MemoryOutbox) Defer(ctx context.Context, messageID string, next time.Ti
 		row.next = next.UTC()
 	}
 	row.reason = trimSpace(reason)
+	return nil
+}
+
+func (o *MemoryOutbox) Requeue(ctx context.Context, messageID string, now time.Time) error {
+	if err := contextErr(ctx); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	row, ok := o.rows[trimSpace(messageID)]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrOutboxMessageNotFound, messageID)
+	}
+	row.published = false
+	row.attempts = 0
+	row.next = now.UTC()
+	row.reason = ""
 	return nil
 }
 

@@ -3,6 +3,7 @@ package agentmailboxadapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,14 +48,41 @@ func (b *ChildReportOutboxBridge) MarkPublished(ctx context.Context, reportID st
 	if b == nil || b.Outbox == nil {
 		return fmt.Errorf("agentmailboxadapter: child report outbox is not configured")
 	}
-	return b.Outbox.MarkChildReportPublished(ctx, reportID, now)
+	if err := b.Outbox.MarkChildReportPublished(ctx, reportID, now); err != nil {
+		return mapChildReportOutboxError(err, reportID)
+	}
+	return nil
 }
 
 func (b *ChildReportOutboxBridge) Defer(ctx context.Context, reportID string, next time.Time, reason string) error {
 	if b == nil || b.Outbox == nil {
 		return fmt.Errorf("agentmailboxadapter: child report outbox is not configured")
 	}
-	return b.Outbox.DeferChildReport(ctx, reportID, next, reason)
+	if err := b.Outbox.DeferChildReport(ctx, reportID, next, reason); err != nil {
+		return mapChildReportOutboxError(err, reportID)
+	}
+	return nil
+}
+
+func (b *ChildReportOutboxBridge) Requeue(ctx context.Context, reportID string, now time.Time) error {
+	if b == nil || b.Outbox == nil {
+		return fmt.Errorf("agentmailboxadapter: child report outbox is not configured")
+	}
+	recovery, ok := b.Outbox.(subagentbatch.ChildReportOutboxRecoveryStore)
+	if !ok || recovery == nil {
+		return fmt.Errorf("agentmailboxadapter: child report outbox does not support recovery")
+	}
+	if err := recovery.RequeueChildReport(ctx, reportID, now); err != nil {
+		return mapChildReportOutboxError(err, reportID)
+	}
+	return nil
+}
+
+func mapChildReportOutboxError(err error, reportID string) error {
+	if errors.Is(err, subagentbatch.ErrChildReportNotFound) {
+		return fmt.Errorf("%w: %s", agentmailbox.ErrOutboxMessageNotFound, reportID)
+	}
+	return err
 }
 
 func childReportMessage(snapshot subagentbatch.ChildReportSnapshot) (agentmailbox.Message, error) {

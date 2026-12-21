@@ -663,6 +663,11 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	}
 	if turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx)); turnID != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextParentTurnID, turnID)
+		// A fork clones the parent's context. The generation belongs to the
+		// new direct binding, not to the parent execution, so never inherit a
+		// parent's fencing value into this child. Hosts that explicitly
+		// materialize a later generation replace this value before binding.
+		childSession.SetContext(toolbroker.AgentSessionContextExecutionGeneration, int64(0))
 	}
 	if episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx)); episodeID != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextParentEpisodeID, episodeID)
@@ -695,14 +700,44 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 		return nil, err
 	}
 	requiredTurnID, requiredTaskID := "", ""
+	var registeredDirectKey agentmailbox.DirectExecutionKey
+	directBindingRegistered := false
 	if turnID := strings.TrimSpace(runtimeSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID)); turnID != "" {
 		if registrar, ok := c.handler.AgentMailboxStore().(agentmailbox.RequiredTaskStore); ok && registrar != nil {
-			if err := registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, childSession.ID); err != nil {
+			requestedKey := agentmailbox.DirectExecutionKey{
+				ParentSessionID:     parentSessionID,
+				OriginTurnID:        turnID,
+				TaskID:              childSession.ID,
+				ExecutionGeneration: agentcontrol.ContextInt64(childSession, toolbroker.AgentSessionContextExecutionGeneration),
+			}
+			requiredTurnID, requiredTaskID = turnID, childSession.ID
+			if directRegistrar, directOK := c.handler.AgentMailboxStore().(agentmailbox.DirectExecutionBindingStore); directOK && directRegistrar != nil {
+				bound, registerErr := directRegistrar.RegisterDirectRequiredTask(ctx, requestedKey)
+				if registerErr != nil {
+					c.cleanupAPISpawnIsolation(ctx, childSession)
+					_ = storage.Delete(ctx, childSession.ID)
+					return nil, fmt.Errorf("register parent direct required task: %w", registerErr)
+				}
+				registeredDirectKey = bound
+				directBindingRegistered = true
+				childSession.SetContext(toolbroker.AgentSessionContextExecutionGeneration, bound.ExecutionGeneration)
+			} else if err := registrar.RegisterRequiredTask(ctx, parentSessionID, turnID, childSession.ID); err != nil {
 				c.cleanupAPISpawnIsolation(ctx, childSession)
 				_ = storage.Delete(ctx, childSession.ID)
 				return nil, fmt.Errorf("register parent required task: %w", err)
+			} else {
+				childSession.SetContext(toolbroker.AgentSessionContextExecutionGeneration, int64(1))
 			}
-			requiredTurnID, requiredTaskID = turnID, childSession.ID
+			if err := storage.Save(ctx, childSession); err != nil {
+				if directBindingRegistered {
+					_ = c.handler.AgentMailboxStore().(agentmailbox.DirectExecutionBindingStore).UnregisterDirectRequiredTask(ctx, registeredDirectKey)
+				} else {
+					_ = registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID)
+				}
+				c.cleanupAPISpawnIsolation(ctx, childSession)
+				_ = storage.Delete(ctx, childSession.ID)
+				return nil, fmt.Errorf("persist direct execution binding: %w", err)
+			}
 		}
 	}
 	c.subscribeAgentCompletion(parentSessionID, childSession)
@@ -715,7 +750,17 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 		c.cleanupAPISpawnIsolation(ctx, childSession)
 		if requiredTurnID != "" && requiredTaskID != "" {
 			if registrar, ok := c.handler.AgentMailboxStore().(agentmailbox.RequiredTaskStore); ok && registrar != nil {
-				if unregisterErr := registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID); unregisterErr != nil {
+				var unregisterErr error
+				if directBindingRegistered {
+					if directRegistrar, directOK := c.handler.AgentMailboxStore().(agentmailbox.DirectExecutionBindingStore); directOK && directRegistrar != nil {
+						unregisterErr = directRegistrar.UnregisterDirectRequiredTask(ctx, registeredDirectKey)
+					} else {
+						unregisterErr = fmt.Errorf("direct execution binding store is unavailable")
+					}
+				} else {
+					unregisterErr = registrar.UnregisterRequiredTask(ctx, parentSessionID, requiredTurnID, requiredTaskID)
+				}
+				if unregisterErr != nil {
 					cause = fmt.Errorf("%w (required task unregister failed: %v)", cause, unregisterErr)
 				}
 			}
@@ -1286,6 +1331,7 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 				event,
 				payload,
 				"",
+				agentcontrol.ContextInt64(childSession, toolbroker.AgentSessionContextExecutionGeneration),
 			); err != nil {
 				c.handler.releaseAgentChildCompletionRecovery(childSessionID)
 				logger.Warnf("api child report mailbox persistence failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
@@ -1488,6 +1534,81 @@ func (c *sessionAgentController) resolveAgentApproval(ctx context.Context, paren
 // Busy parents keep the wake durable for the next runnable transition; the
 // natural-turn preflight additionally injects the digest as a fallback.
 func (c *sessionAgentController) wakeSupervisedParent(ctx context.Context, rootScopeID, parentSessionID string) error {
+	if c == nil || c.handler == nil {
+		return fmt.Errorf("supervision wake: controller is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rootScopeID = strings.TrimSpace(rootScopeID)
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return fmt.Errorf("supervision wake: parent session id is required")
+	}
+	if rootScopeID == "" {
+		rootScopeID = parentSessionID
+	}
+	store := c.handler.getSupervisionStore()
+	if store == nil {
+		return fmt.Errorf("supervision wake: supervision store is not configured")
+	}
+	digest, err := supervision.BuildDigest(ctx, store, supervision.DigestRequest{
+		RootScopeID:           rootScopeID,
+		TargetParentSessionID: parentSessionID,
+		Limit:                 20,
+		HostCapabilities:      c.handler.supervisionHostCapabilities(),
+	})
+	if err != nil {
+		return fmt.Errorf("supervision wake: build durable digest: %w", err)
+	}
+	// A notification that has already been delivered and has no new decision
+	// is intentionally left durable but does not justify another synthetic
+	// model turn. The normal user turn still sees it through preflight.
+	if digest == nil || len(digest.Items) == 0 {
+		return nil
+	}
+	hub := c.handler.getSessionHub()
+	if hub == nil {
+		return fmt.Errorf("supervision wake: session hub is not configured")
+	}
+	actor, err := hub.GetOrCreate(parentSessionID)
+	if err != nil {
+		return fmt.Errorf("supervision wake: get parent actor: %w", err)
+	}
+	if state, ok := actor.StateSummary(); ok {
+		switch state.Status {
+		case chat.SessionRunning, chat.SessionWaitingApproval, chat.SessionWaitingInput, chat.SessionRewinding:
+			// Do not turn a busy/interactive parent into a competing run. The
+			// lifecycle row remains unresolved and will be picked up by the
+			// next natural turn or another wake edge.
+			return fmt.Errorf("supervision wake: parent session %s is busy (%s)", parentSessionID, state.Status)
+		}
+		if state.TurnPhase == chat.ParentTurnPhaseWaiting {
+			// A parked parent turn is owned by the mailbox turn gate. A
+			// supervision digest is not a child terminal report and must not
+			// bypass that gate by minting a successor turn.
+			return fmt.Errorf("supervision wake: parent session %s is waiting on its mailbox turn", parentSessionID)
+		}
+	}
+	prompt := strings.TrimSpace(digest.Text)
+	if prompt == "" {
+		prompt = "A durable supervision notification is pending for this session. Review it with the supervision tools before continuing."
+	}
+	_, err = actor.ContinueAsyncWithReceipt(context.WithoutCancel(ctx), &team.RunMeta{
+		Source: "supervision_wake",
+	}, chat.ContinueOption{
+		ContinuationPrompt: prompt,
+		ContinuationMetadata: map[string]interface{}{
+			supervisionContinuationMetadataKey: true,
+		},
+		StripMetadataKeys: []string{supervisionContinuationMetadataKey},
+	})
+	if err != nil {
+		return fmt.Errorf("supervision wake: parent admission failed: %w", err)
+	}
+	// Acceptance is deliberately not treated as notification acknowledgement.
+	// The lifecycle row remains durable until the parent actually reads and
+	// decides it; this method only proves that an actor run was admitted.
 	return nil
 }
 func (c *sessionAgentController) dispatchAgentHook(event runtimehooks.Event, payload map[string]interface{}) {
@@ -2172,12 +2293,49 @@ func (c *sessionAgentController) apiAgentSessionBusy(ctx context.Context, sessio
 
 // apiAgentActor 复用 handler 级实现（supervision_batch_projector.go）：批终态
 // 桥与审批桥必须解析到同一个 actor，否则两条 admission 路径会各自漂移。
-func (c *sessionAgentController) apiAgentActor(_ context.Context, sessionID string) *chat.SessionActor {
+func (c *sessionAgentController) apiAgentActor(ctx context.Context, sessionID string) *chat.SessionActor {
 	if c == nil {
+		return nil
+	}
+	if err := c.checkAPIDirectCloseAdmission(ctx, sessionID); err != nil {
 		return nil
 	}
 	actor, _ := c.handler.getSessionHub().GetOrCreate(sessionID)
 	return actor
+}
+
+// checkAPIDirectCloseAdmission keeps restored child execution from reopening a
+// key whose close intent is still pending. Session metadata is the identity
+// source; absent legacy metadata is not evidence of cancellation.
+func (c *sessionAgentController) checkAPIDirectCloseAdmission(ctx context.Context, sessionID string) error {
+	if c == nil || c.handler == nil || c.handler.sessionManager == nil {
+		return nil
+	}
+	store := c.handler.AgentMailboxStore()
+	if store == nil {
+		return nil
+	}
+	session, err := c.handler.sessionManager.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		if stderrors.Is(err, chat.ErrSessionNotFound) {
+			return nil
+		}
+		return err
+	}
+	if session == nil {
+		return nil
+	}
+	parentID := runtimeSessionContextString(session, toolbroker.AgentSessionContextParentSessionID)
+	turnID := runtimeSessionContextString(session, toolbroker.AgentSessionContextParentTurnID)
+	if parentID == "" || turnID == "" {
+		return nil
+	}
+	return agentmailbox.CheckDirectCloseAdmission(ctx, store, agentmailbox.DirectExecutionKey{
+		ParentSessionID:     parentID,
+		OriginTurnID:        turnID,
+		TaskID:              strings.TrimSpace(sessionID),
+		ExecutionGeneration: agentcontrol.ContextInt64(session, toolbroker.AgentSessionContextExecutionGeneration),
+	})
 }
 
 // apiAgentRunMeta 复用 handler 级实现：Child follow-up/resume 的 RunMeta 重建
@@ -2185,10 +2343,18 @@ func (c *sessionAgentController) apiAgentActor(_ context.Context, sessionID stri
 // 子会话的 completion_requirement 归一为 none，避免 legacy complete_task 重新
 // 进入 run）。
 func (c *sessionAgentController) apiAgentRunMeta(ctx context.Context, sessionID string) *team.RunMeta {
-	if c == nil {
+	if c == nil || c.handler == nil || c.handler.sessionManager == nil {
 		return nil
 	}
-	return nil
+	session, err := c.handler.sessionManager.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil || session == nil {
+		return nil
+	}
+	// Child follow-up/resume must rebuild RunMeta from the child session only.
+	// SpawnAgentRunMetaFromContext forces completion_requirement=none for
+	// ordinary subagent_spawn children so a legacy complete_task context value
+	// cannot re-enter the run.
+	return toolbroker.SpawnAgentRunMetaFromContext(session)
 }
 
 func (c *sessionAgentController) deliverAgentMailboxEvent(ctx context.Context, sessionID string, mail team.MailMessage) error {
@@ -3061,13 +3227,69 @@ func (c *sessionAgentController) Close(ctx context.Context, sessionID string) (*
 		if closeID == "" {
 			continue
 		}
+		var runtimeSession *chat.Session
+		if c.handler.sessionManager != nil {
+			session, loadErr := c.handler.sessionManager.Get(ctx, closeID)
+			if loadErr != nil && !stderrors.Is(loadErr, chat.ErrSessionNotFound) {
+				return nil, fmt.Errorf("load child session %s before close: %w", closeID, loadErr)
+			}
+			runtimeSession = session
+		}
+		var directKey agentmailbox.DirectExecutionKey
+		directRequired := false
+		if runtimeSession != nil && c.handler.AgentMailboxStore() != nil {
+			parentID := runtimeSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentSessionID)
+			parentTurnID := runtimeSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentTurnID)
+			if parentID != "" && parentTurnID != "" {
+				directKey = agentmailbox.DirectExecutionKey{
+					ParentSessionID:     parentID,
+					OriginTurnID:        parentTurnID,
+					TaskID:              closeID,
+					ExecutionGeneration: agentcontrol.ContextInt64(runtimeSession, toolbroker.AgentSessionContextExecutionGeneration),
+				}
+				intent, prepareErr := agentmailbox.PrepareRequiredDirectClose(ctx, c.handler.AgentMailboxStore(), directKey, "agent_session_closed")
+				if prepareErr != nil {
+					return nil, fmt.Errorf("prepare required child close %s: %w", closeID, prepareErr)
+				}
+				directRequired = intent != nil
+			}
+		}
 		// Close is terminal for the session, including a restored
 		// approval/question with no live run. This helper retires the pending
 		// interaction first, stops the live actor asynchronously (self-stop safe),
 		// and falls back to the durable runtime row when no actor exists.
-		c.handler.stopSessionForTerminalState(ctx, closeID, "agent_session_closed")
+		cancellationEvidence, err := c.handler.stopSessionForTerminalStateWithOptions(ctx, closeID, "agent_session_closed", !directRequired)
+		if err != nil {
+			return nil, fmt.Errorf("close child session %s: %w", closeID, err)
+		}
+		if directRequired {
+			if cancellationEvidence {
+				if err := agentmailbox.ConfirmRequiredDirectCloseCancellation(ctx, c.handler.AgentMailboxStore(), directKey); err != nil {
+					return nil, fmt.Errorf("confirm required child cancellation %s: %w", closeID, err)
+				}
+			}
+			if _, required, reconcileErr := agentmailbox.ReconcileDirectClose(ctx, c.handler.AgentMailboxStore(), directKey, cancellationEvidence, "agent_session_closed"); reconcileErr != nil {
+				return nil, fmt.Errorf("required child terminal not durable for %s: %w", closeID, reconcileErr)
+			} else if !required {
+				return nil, fmt.Errorf("required child task disappeared during close %s", closeID)
+			}
+		}
 		if c.handler.sessionManager != nil {
-			_ = c.handler.sessionManager.Close(ctx, closeID)
+			if runtimeSession != nil && directRequired {
+				if controller := c.handler.getAgentSessionController(); controller != nil {
+					if err := controller.cleanupAPISpawnIsolation(ctx, runtimeSession); err != nil {
+						return nil, fmt.Errorf("cleanup session isolation %s: %w", closeID, err)
+					}
+				}
+			}
+			if err := c.handler.sessionManager.Close(ctx, closeID); err != nil {
+				return nil, fmt.Errorf("persist closed child session %s: %w", closeID, err)
+			}
+		}
+		if directRequired {
+			if err := agentmailbox.CompleteRequiredDirectClose(ctx, c.handler.AgentMailboxStore(), directKey); err != nil {
+				return nil, fmt.Errorf("complete required child close %s: %w", closeID, err)
+			}
 		}
 		c.handler.releaseSessionSupervisionObligations(ctx, closeID)
 		closedIDs = append(closedIDs, closeID)

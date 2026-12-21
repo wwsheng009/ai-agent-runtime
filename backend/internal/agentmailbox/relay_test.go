@@ -152,11 +152,11 @@ func TestRelayEmitsAttentionAfterMaxAttempts(t *testing.T) {
 	}
 	now = now.Add(time.Second)
 	result, err = relay.RunOnce(ctx)
-	if err != nil || result.Attention != 1 || result.Deferred != 0 {
+	if err != nil || result.Attention != 1 || result.Deferred != 1 || result.Published != 0 {
 		t.Fatalf("dead-letter pass = (%+v, %v)", result, err)
 	}
 	published, err := outbox.Published(ctx, "m1")
-	if err != nil || !published {
+	if err != nil || published {
 		t.Fatalf("outbox published = (%v, %v)", published, err)
 	}
 	messages, err := mailbox.ReadAfter(ctx, "s", ConsumerParent, 0, 10)
@@ -166,6 +166,22 @@ func TestRelayEmitsAttentionAfterMaxAttempts(t *testing.T) {
 	if messages[0].Kind != KindAttention || messages[0].Status != StatusNeedsAttention ||
 		messages[0].ErrorClass != "delivery_failed" {
 		t.Fatalf("delivery failure attention = %+v", messages[0])
+	}
+	if messages[0].ResultRef != "delivery_failed:m1" {
+		t.Fatalf("delivery failure result ref = %q, want delivery_failed:m1", messages[0].ResultRef)
+	}
+	if err := RequeueDeliveryFailure(ctx, outbox, messages[0], now.Add(time.Second)); err != nil {
+		t.Fatalf("requeue delivery failure: %v", err)
+	}
+	pending, err := outbox.ListPending(ctx, now.Add(time.Second), 10)
+	if err != nil || len(pending) != 1 || pending[0].Message.MessageID != "m1" {
+		t.Fatalf("requeued pending = (%+v, %v)", pending, err)
+	}
+	delete(mailbox.failures, "m1")
+	relay.Now = func() time.Time { return now.Add(time.Second) }
+	result, err = relay.RunOnce(ctx)
+	if err != nil || result.Published != 1 {
+		t.Fatalf("replayed original message = (%+v, %v)", result, err)
 	}
 }
 
