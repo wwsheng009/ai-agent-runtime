@@ -34,6 +34,24 @@ func ResolveModelCapabilitySpec(
 	return agentconfig.ModelCapabilitySpec{}, false
 }
 
+// ResolveMappedModelCapability checks the requested name (including its
+// wildcard card) before following an explicit alias once. Wire-model
+// availability is a separate check; a "*" wire mapping is not a card.
+func ResolveMappedModelCapability(model string, mappings map[string]string, cards map[string]agentconfig.ModelCapabilitySpec) (string, agentconfig.ModelCapabilitySpec, bool) {
+	model = strings.TrimSpace(model)
+	if model != "" {
+		if card, ok := ResolveModelCapabilitySpec(model, cards); ok {
+			return model, card, true
+		}
+		if mapped := strings.TrimSpace(mappings[model]); mapped != "" && mapped != model {
+			if card, ok := ResolveModelCapabilitySpec(mapped, cards); ok {
+				return mapped, card, true
+			}
+		}
+	}
+	return model, agentconfig.ModelCapabilitySpec{}, false
+}
+
 // CloneModelCapabilitySpec returns a detached copy of the capability spec.
 func CloneModelCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	cloned := input

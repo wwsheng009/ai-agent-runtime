@@ -53,18 +53,6 @@ func (h *Handler) controlTeamRunLifecycle(w http.ResponseWriter, r *http.Request
 		return
 	}
 	runID := mux.Vars(r)["id"]
-	if kind == team.TeamRunOperationKindCancel {
-		current, err := h.teamProductStoreRun(r, identity, runID)
-		if err != nil {
-			writeTeamProductStoreError(w, r, err)
-			return
-		}
-		if current.Status == team.TeamRunStatusActive || current.Status == "paused" {
-			if lifecycle := h.teamLifecycleService(); lifecycle != nil {
-				lifecycle.StopLoop(current.LegacyTeamID)
-			}
-		}
-	}
 	var (
 		run       *team.TeamRun
 		operation *team.TeamRunOperation
@@ -94,7 +82,19 @@ func (h *Handler) controlTeamRunLifecycle(w http.ResponseWriter, r *http.Request
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
-	if kind == team.TeamRunOperationKindPause || kind == team.TeamRunOperationKindResume {
+	if kind == team.TeamRunOperationKindCancel && run != nil && run.Status == string(team.TeamStatusCanceled) {
+		// A stale or rejected cancel must never stop a live loop. The controller
+		// has now committed the status, event and version in the Run's scope.
+		if lifecycle := h.teamLifecycleService(); lifecycle != nil {
+			lifecycle.StopLoop(run.ID)
+		}
+		if run.SourceSessionID != "" {
+			report := h.teamTerminalReporter(controller)
+			report(r.Context(), run.ID, team.TerminalTeamResult{
+				Terminal: true, Status: team.TeamStatusCanceled,
+			})
+		}
+	} else if kind == team.TeamRunOperationKindPause || kind == team.TeamRunOperationKindResume {
 		if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 			lifecycle.SyncLoops()
 		}
@@ -215,36 +215,38 @@ func (h *Handler) ListTeamRunEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	events := []team.TeamEventRecord{}
-	if strings.TrimSpace(run.LegacyTeamID) != "" {
-		events, err = store.ListTeamEvents(r.Context(), team.TeamEventFilter{
-			TeamID: run.LegacyTeamID, AfterSeq: afterSeq, Limit: limit, EventType: eventType,
-		})
-		if err != nil {
-			writeTeamProductStoreError(w, r, err)
-			return
-		}
+	events, err = store.ListTeamEvents(r.Context(), team.TeamEventFilter{
+		TeamID: run.ID, AfterSeq: afterSeq, Limit: limit, EventType: eventType,
+	})
+	if err != nil {
+		writeTeamProductStoreError(w, r, err)
+		return
 	}
 	nextCursor := afterSeq
 	if len(events) > 0 {
 		nextCursor = events[len(events)-1].Seq
 	}
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"run_id":         run.ID,
-		"legacy_team_id": run.LegacyTeamID,
-		"events":         events,
-		"count":          len(events),
-		"after_seq":      afterSeq,
-		"next_cursor":    nextCursor,
-		"limit":          limit,
-		"event_type":     eventType,
-		"capabilities":   h.teamRunCapabilitiesMap(),
-		"request_id":     teamProductRequestID(w, r),
+		"run_id":       run.ID,
+		"events":       events,
+		"count":        len(events),
+		"after_seq":    afterSeq,
+		"next_cursor":  nextCursor,
+		"limit":        limit,
+		"event_type":   eventType,
+		"capabilities": h.teamRunCapabilitiesMap(),
+		"request_id":   teamProductRequestID(w, r),
 	})
 }
 
-func (h *Handler) teamRunController(w http.ResponseWriter, r *http.Request) (team.TeamRunController, bool) {
+type teamRunControlStore interface {
+	team.Store
+	team.TeamRunController
+}
+
+func (h *Handler) teamRunController(w http.ResponseWriter, r *http.Request) (teamRunControlStore, bool) {
 	store := h.getTeamStore()
-	controller, ok := store.(team.TeamRunController)
+	controller, ok := store.(teamRunControlStore)
 	if !ok || controller == nil {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_LIFECYCLE_UNAVAILABLE",
 			"Team Run lifecycle controls are unavailable for this runtime store", "unavailable", true)
@@ -254,7 +256,7 @@ func (h *Handler) teamRunController(w http.ResponseWriter, r *http.Request) (tea
 }
 
 func (h *Handler) teamProductStoreRun(r *http.Request, identity teamProductIdentity, runID string) (*team.TeamRun, error) {
-	store, ok := h.getTeamStore().(team.TeamDefinitionRunStore)
+	store, ok := h.getTeamStore().(team.TeamTemplateRunStore)
 	if !ok || store == nil {
 		return nil, team.ErrTeamRunNotFound
 	}
@@ -271,8 +273,8 @@ func (h *Handler) teamProductStoreRun(r *http.Request, identity teamProductIdent
 func (h *Handler) teamRunCapabilitiesMap() map[string]string {
 	store := h.getTeamStore()
 	h.configureTeamRunRoutePreview(store)
-	if productStore, ok := store.(team.TeamDefinitionRunStore); ok {
-		return teamRunCapabilities(productStore)
+	if productStore, ok := store.(team.TeamTemplateRunStore); ok {
+		return h.teamRunCapabilitiesWithLLM(productStore)
 	}
 	return map[string]string{}
 }

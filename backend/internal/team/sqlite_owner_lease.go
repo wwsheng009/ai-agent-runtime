@@ -48,16 +48,16 @@ func (s *SQLiteStore) AcquireOrchestratorLease(ctx context.Context, lease Orches
 		)
 		err := tx.QueryRowContext(ctx, `
 			SELECT owner_id, fencing_token, lease_until, restart_count
-			FROM orchestrator_owner_leases
-			WHERE team_id = ?
+			FROM team_run_owner_leases
+			WHERE run_id = ?
 		`, lease.TeamID).Scan(&existingOwner, &existingToken, &existingLeaseText, &existingRestarts)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read orchestrator owner lease: %w", err)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO orchestrator_owner_leases (
-					team_id, owner_id, owner_instance, lease_until, fencing_token,
+				INSERT INTO team_run_owner_leases (
+					run_id, owner_id, owner_instance, lease_until, fencing_token,
 					heartbeat_at, restart_count, last_error, created_at, updated_at
 				) VALUES (?, ?, ?, ?, lower(hex(randomblob(16))), ?, 0, '', ?, ?)
 			`, lease.TeamID, lease.OwnerID, lease.OwnerInstance, formatTime(leaseUntil), formatTime(now), formatTime(now), formatTime(now)); err != nil {
@@ -65,7 +65,7 @@ func (s *SQLiteStore) AcquireOrchestratorLease(ctx context.Context, lease Orches
 			}
 			var token string
 			if err := tx.QueryRowContext(ctx, `
-				SELECT fencing_token FROM orchestrator_owner_leases WHERE team_id = ?
+				SELECT fencing_token FROM team_run_owner_leases WHERE run_id = ?
 			`, lease.TeamID).Scan(&token); err != nil {
 				return fmt.Errorf("read minted orchestrator owner token: %w", err)
 			}
@@ -87,17 +87,17 @@ func (s *SQLiteStore) AcquireOrchestratorLease(ctx context.Context, lease Orches
 		if existingLeaseUntil.IsZero() || existingLeaseUntil.Before(now) {
 			// Takeover: the previous owner's lease expired.
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE orchestrator_owner_leases
+				UPDATE team_run_owner_leases
 				SET owner_id = ?, owner_instance = ?, lease_until = ?,
 					fencing_token = lower(hex(randomblob(16))), heartbeat_at = ?,
 					restart_count = restart_count + 1, last_error = '', updated_at = ?
-				WHERE team_id = ?
+				WHERE run_id = ?
 			`, lease.OwnerID, lease.OwnerInstance, formatTime(leaseUntil), formatTime(now), formatTime(now), lease.TeamID); err != nil {
 				return fmt.Errorf("takeover orchestrator owner lease: %w", err)
 			}
 			var token string
 			if err := tx.QueryRowContext(ctx, `
-				SELECT fencing_token FROM orchestrator_owner_leases WHERE team_id = ?
+				SELECT fencing_token FROM team_run_owner_leases WHERE run_id = ?
 			`, lease.TeamID).Scan(&token); err != nil {
 				return fmt.Errorf("read minted orchestrator owner token: %w", err)
 			}
@@ -119,9 +119,9 @@ func (s *SQLiteStore) AcquireOrchestratorLease(ctx context.Context, lease Orches
 			// Same owner re-acquiring while the lease is still valid: keep the
 			// fencing token stable so in-flight claims stay fenced to us.
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE orchestrator_owner_leases
+				UPDATE team_run_owner_leases
 				SET lease_until = ?, heartbeat_at = ?, updated_at = ?
-				WHERE team_id = ?
+				WHERE run_id = ?
 			`, formatTime(leaseUntil), formatTime(now), formatTime(now), lease.TeamID); err != nil {
 				return fmt.Errorf("extend orchestrator owner lease: %w", err)
 			}
@@ -168,9 +168,9 @@ func (s *SQLiteStore) RenewOrchestratorLease(ctx context.Context, teamID, ownerI
 	now := time.Now().UTC()
 	leaseUntil := now.Add(leaseTTL)
 	result, err := db.ExecContext(ctx, `
-		UPDATE orchestrator_owner_leases
+		UPDATE team_run_owner_leases
 		SET lease_until = ?, heartbeat_at = ?, last_tick_at = ?, updated_at = ?
-		WHERE team_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
+		WHERE run_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, formatTime(leaseUntil), formatTime(now), formatTime(now), formatTime(now),
 		strings.TrimSpace(teamID), strings.TrimSpace(ownerID), strings.TrimSpace(token), formatTime(now))
 	if err != nil {
@@ -199,9 +199,9 @@ func (s *SQLiteStore) MarkOrchestratorTickSuccess(ctx context.Context, teamID, t
 	}
 	now := time.Now().UTC()
 	result, err := db.ExecContext(ctx, `
-		UPDATE orchestrator_owner_leases
+		UPDATE team_run_owner_leases
 		SET last_successful_tick_at = ?, updated_at = ?
-		WHERE team_id = ? AND fencing_token = ? AND lease_until >= ?
+		WHERE run_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, formatTime(now), formatTime(now), strings.TrimSpace(teamID), strings.TrimSpace(token), formatTime(now))
 	if err != nil {
 		return fmt.Errorf("mark orchestrator tick success: %w", err)
@@ -232,8 +232,8 @@ func (s *SQLiteStore) ReleaseOrchestratorLease(ctx context.Context, teamID, owne
 		return err
 	}
 	if _, err := db.ExecContext(ctx, `
-		DELETE FROM orchestrator_owner_leases
-		WHERE team_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
+		DELETE FROM team_run_owner_leases
+		WHERE run_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, strings.TrimSpace(teamID), strings.TrimSpace(ownerID), strings.TrimSpace(token), formatTime(time.Now().UTC())); err != nil {
 		return fmt.Errorf("release orchestrator owner lease: %w", err)
 	}
@@ -254,10 +254,10 @@ func (s *SQLiteStore) GetOrchestratorLease(ctx context.Context, teamID string) (
 		return nil, err
 	}
 	row := db.QueryRowContext(ctx, `
-		SELECT team_id, owner_id, owner_instance, lease_until, fencing_token, heartbeat_at,
+		SELECT run_id, owner_id, owner_instance, lease_until, fencing_token, heartbeat_at,
 			last_tick_at, last_successful_tick_at, restart_count, last_error, created_at, updated_at
-		FROM orchestrator_owner_leases
-		WHERE team_id = ?
+		FROM team_run_owner_leases
+		WHERE run_id = ?
 	`, strings.TrimSpace(teamID))
 	var (
 		record      OrchestratorLease
@@ -304,8 +304,8 @@ func (s *SQLiteStore) ValidateOrchestratorOwner(ctx context.Context, teamID, own
 	}
 	var one int
 	err = db.QueryRowContext(ctx, `
-		SELECT 1 FROM orchestrator_owner_leases
-		WHERE team_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
+		SELECT 1 FROM team_run_owner_leases
+		WHERE run_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, strings.TrimSpace(teamID), strings.TrimSpace(ownerID), strings.TrimSpace(token), formatTime(time.Now().UTC())).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

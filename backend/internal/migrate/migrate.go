@@ -17,6 +17,11 @@ type Migration struct {
 	Version int
 	Name    string
 	UpSQL   string
+	// Apply runs an optional Go data migration inside the same transaction as
+	// UpSQL. It is intended for one-time transformations that SQL cannot
+	// express (for example JSON rewrites that must stay atomic with schema
+	// drops).
+	Apply func(ctx context.Context, tx *sql.Tx) error
 }
 
 // ErrSchemaNewer 表示库里的 schema 版本高于本二进制已知的最新迁移——库是
@@ -64,7 +69,7 @@ func Apply(ctx context.Context, db *sql.DB, migrations []Migration) error {
 	})
 
 	for _, mig := range migrations {
-		if mig.Version <= 0 || strings.TrimSpace(mig.UpSQL) == "" {
+		if mig.Version <= 0 || (strings.TrimSpace(mig.UpSQL) == "" && mig.Apply == nil) {
 			continue
 		}
 		if applied[mig.Version] {
@@ -140,9 +145,17 @@ func applyOne(ctx context.Context, db *sql.DB, mig Migration) error {
 		_ = tx.Rollback()
 		return fmt.Errorf("check migration %d (%s): %w", mig.Version, mig.Name, err)
 	}
-	if _, err := tx.ExecContext(ctx, mig.UpSQL); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("apply migration %d (%s): %w", mig.Version, mig.Name, err)
+	if strings.TrimSpace(mig.UpSQL) != "" {
+		if _, err := tx.ExecContext(ctx, mig.UpSQL); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("apply migration %d (%s): %w", mig.Version, mig.Name, err)
+		}
+	}
+	if mig.Apply != nil {
+		if err := mig.Apply(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("apply migration %d (%s): %w", mig.Version, mig.Name, err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO schema_migrations (version, name, applied_at)

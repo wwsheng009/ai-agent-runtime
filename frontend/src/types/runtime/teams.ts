@@ -4,8 +4,8 @@ import type {
 } from "./team-product";
 
 export * from "./team-product";
-export * from "./team-profiles";
-export * from "./team-workflows";
+export * from "./team-role-spec";
+export * from "./agent-definitions";
 
 export type RuntimeTeamRecord = {
   id: string;
@@ -154,7 +154,7 @@ export type RuntimeTeammateRecord = {
   id: string;
   team_id: string;
   name?: string;
-  profile?: string;
+  member_key?: string;
   session_id?: string;
   state?: string;
   last_heartbeat?: string;
@@ -182,7 +182,7 @@ export type RuntimeUpsertTeammateRequest = {
   id?: string;
   last_heartbeat?: string;
   name?: string;
-  profile?: string;
+  member_key?: string;
   session_id?: string;
   state?: string;
 };

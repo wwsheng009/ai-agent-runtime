@@ -39,16 +39,12 @@ func TestDefaultCapabilityResolverSeparatesAgentManagementFromObservation(t *tes
 		assert.Equal(t, []Capability{CapReadOnly}, resolver.Resolve(EvalRequest{ToolName: toolName}))
 	}
 	for _, toolName := range []string{
-		"team_create_profile", "team_update_profile", "team_publish_profile",
-		"team_create_workflow", "team_update_workflow", "team_publish_workflow",
-		"team_create_definition", "team_update_definition", "team_publish_definition", "team_compile_plan",
+		"team_create_template", "team_update_template", "team_publish_template",
 	} {
 		assert.Equal(t, []Capability{CapReadOnly, CapAgentManagement}, resolver.Resolve(EvalRequest{ToolName: toolName}))
 	}
 	for _, toolName := range []string{
-		"team_list_profiles", "team_read_profile", "team_list_workflows", "team_read_workflow",
-		"team_list_definitions", "team_read_definition", "team_validate_definition", "team_read_definition_version",
-		"team_list_plans", "team_read_plan",
+		"team_list_templates", "team_read_template", "team_validate_template", "team_read_template_version",
 	} {
 		assert.Equal(t, []Capability{CapReadOnly}, resolver.Resolve(EvalRequest{ToolName: toolName}))
 	}

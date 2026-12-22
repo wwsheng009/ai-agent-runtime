@@ -1,6 +1,6 @@
 // 预检发现的本地化：服务端只返回英文 message / remediation 与稳定的 code，
 // 展示层按 code 换成当前语言；未收录的 code 或缺失的翻译自动回退服务端原文
-// （与 team-blueprint-finding-labels.ts 的 translate(key, fallback) 约定一致）。
+// （与 team-template-finding-labels.ts 的 translate(key, fallback) 约定一致）。
 
 /** i18next 的 t 语义收敛：第二个参数是「缺翻译时的兜底文案」。 */
 export type PreflightTranslate = (key: string, fallback?: string) => string;

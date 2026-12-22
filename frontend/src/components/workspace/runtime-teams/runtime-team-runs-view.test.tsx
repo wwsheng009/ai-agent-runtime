@@ -1,8 +1,11 @@
 import { act } from "react";
 import { describe, expect, it, afterEach, beforeEach, vi } from "vitest";
+import { RuntimeApiError } from "@/api/runtime/shared";
 import type { RuntimeTeamRun } from "@/types/runtime";
 import { container, draftRun, render, setupRuntimeTeamRunsTest, cleanupRuntimeTeamRunsTest } from "./runtime-team-runs-view.test-support";
 const mocks = vi.hoisted(() => ({
+  createRuntimeSession: vi.fn(),
+  createRuntimeTeamRunDraft: vi.fn(),
   getRuntimeTeamRun: vi.fn(),
   getRuntimeTeamRunBudget: vi.fn(),
   getRuntimeTeamRunPreflight: vi.fn(),
@@ -84,17 +87,14 @@ describe("RuntimeTeamRunsView", () => {
     );
   });
 
-  it("shows the immutable Plan and Blueprint revision binding", async () => {
+  it("shows the immutable Template revision binding", async () => {
     const plannedRun: RuntimeTeamRun = {
       ...draftRun,
-      plan_id: "plan-1",
-      plan_revision: 3,
-      plan_revision_id: "plan-revision-3",
       plan_content_hash: "plan-content-hash",
-      blueprint_definition_id: "blueprint-1",
-      blueprint_version: 2,
-      blueprint_revision_id: "blueprint-revision-2",
-      blueprint_content_hash: "blueprint-content-hash",
+      template_id: "template-1",
+      template_version: 2,
+      template_revision_id: "template-revision-2",
+      template_content_hash: "template-content-hash",
     };
     await render(
       "unsupported",
@@ -110,16 +110,13 @@ describe("RuntimeTeamRunsView", () => {
     expect(binding).not.toBeNull();
     expect(binding?.textContent).toContain("planBindingTitle");
     expect(binding?.textContent).toContain("planBindingBoundary");
-    expect(binding?.textContent).toContain("plan-1");
-    expect(binding?.textContent).toContain("3");
-    expect(binding?.textContent).toContain("plan-revision-3");
     expect(binding?.textContent).toContain("plan-content-hash");
-    expect(binding?.textContent).toContain("blueprint-1");
-    expect(binding?.textContent).toContain("blueprint-revision-2");
-    expect(binding?.textContent).toContain("blueprint-content-hash");
+    expect(binding?.textContent).toContain("template-1");
+    expect(binding?.textContent).toContain("template-revision-2");
+    expect(binding?.textContent).toContain("template-content-hash");
   });
 
-  it("does not imply a Plan binding for a standalone Run snapshot", async () => {
+  it("does not imply a binding for a standalone Run snapshot", async () => {
     await render("unsupported");
 
     expect(
@@ -129,36 +126,70 @@ describe("RuntimeTeamRunsView", () => {
     ).toBeNull();
   });
 
-  it("auto-opens the wizard from a Plan link and clears the link on cancel", async () => {
+  it.each([404, 410])("replaces a missing linked Run (%i) with the first listed Run", async (status) => {
+    mocks.getRuntimeTeamRun.mockRejectedValueOnce(
+      new RuntimeApiError(status, { error: "missing" }, new Headers()),
+    );
+    await render("unsupported", "unsupported", "/workspace?team_view=runs&team_run_id=gone");
+
+    const params = container.querySelector('[data-testid="team-run-search"]')?.textContent;
+    expect(params).toContain(`team_run_id=${draftRun.id}`);
+    expect(container.textContent).not.toContain("runs.linkedRunUnavailable");
+    expect(mocks.getRuntimeTeamRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not select a mismatched link response and retries only on request", async () => {
+    const target = { ...draftRun, id: "linked-run", goal: "Retry succeeded" };
+    let resolveRetry!: () => void;
+    mocks.getRuntimeTeamRun.mockResolvedValueOnce({ run: draftRun })
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveRetry = () => resolve({ run: target });
+      }));
+    await render("unsupported", "unsupported", "/workspace?team_view=runs&team_run_id=linked-run");
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("runs.linkedRunUnavailable");
+    expect(mocks.getRuntimeTeamRun).toHaveBeenCalledTimes(1);
+    await act(async () => alert!.querySelector("button")!.click());
+    expect(container.textContent).toContain("runs.loadingLinkedRun");
+    expect(container.textContent).not.toContain("runs.linkedRunUnavailable");
+    await act(async () => resolveRetry());
+    expect(container.textContent).toContain(target.goal);
+    expect(mocks.getRuntimeTeamRun).toHaveBeenCalledTimes(2);
+  });
+
+  it("selects the newly created Run after the wizard completes", async () => {
+    const created = { ...draftRun, id: "created-from-wizard" };
+    mocks.createRuntimeSession
+      .mockResolvedValueOnce({ session: { id: "session-1" } })
+      .mockResolvedValueOnce({ session: { id: "session-2" } });
+    mocks.createRuntimeTeamRunDraft.mockResolvedValueOnce({ run: created });
     await render(
       "unsupported",
-      "supported",
-      "/workspace?team_view=runs&team_plan_id=plan-1&team_plan_revision=2",
+      "unsupported",
+      `/workspace?team_view=runs&team_run_id=${draftRun.id}`,
       "unsupported",
       draftRun,
       { run_draft_create: "supported" },
     );
-
-    expect(container.textContent).toContain(
-      "panels.teamsPanels.studio.wizard.title",
+    const openWizard = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent === "panels.teamsPanels.studio.wizard.open",
     );
-    expect(
-      container.querySelector(
-        'ol[aria-label="panels.teamsPanels.studio.wizard.stepperLabel"]',
-      ),
-    ).not.toBeNull();
-    expect(container.textContent).toContain("team_plan_id=plan-1");
-
-    const closeButton = container.querySelector(
-      'button[aria-label="panels.teamsPanels.formDialog.close"]',
-    );
-    expect(closeButton).not.toBeNull();
-    await act(async () => {
-      closeButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
+    await act(async () => openWizard!.click());
+    const goal = container.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!
+        .set!.call(goal, "Verify this plan");
+      goal.dispatchEvent(new Event("input", { bubbles: true }));
     });
-
-    expect(container.textContent).not.toContain("team_plan_id=plan-1");
-    expect(container.textContent).not.toContain("team_plan_revision=2");
+    for (const step of ["next", "next", "create"]) {
+      const button = Array.from(container.querySelectorAll("button")).find(
+        (item) => item.textContent === `panels.teamsPanels.studio.wizard.${step}`,
+      );
+      await act(async () => button!.click());
+    }
+    expect(mocks.createRuntimeTeamRunDraft).toHaveBeenCalledTimes(1);
+    const params = container.querySelector('[data-testid="team-run-search"]')?.textContent;
+    expect(params).toContain(`team_run_id=${created.id}`);
+    expect(container.textContent).not.toContain("studio.wizard.title");
   });
 });

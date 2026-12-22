@@ -162,7 +162,7 @@ func (s *PreflightService) Build(ctx context.Context, teamID string) (*Preflight
 	checkPreflightDependencyCycles(dependencyGraph, add)
 	checkPreflightPathConflicts(tasks, dependencyGraph, claims, s.WorkspaceRoot, asOf, add)
 
-	report.RoutePreviews, report.RoutePreviewCapability = s.previewTaskRoutes(ctx, *teamRecord, tasks, teammatesByID, add)
+	report.RoutePreviews, report.RoutePreviewCapability = s.previewTaskRoutes(ctx, *teamRecord, tasks, teammatesByID, false, add)
 	finalizePreflightReport(report, findings)
 	return report, nil
 }
@@ -755,6 +755,7 @@ func (s *PreflightService) previewTaskRoutes(
 	team Team,
 	tasks []Task,
 	teammatesByID map[string]Teammate,
+	previewProvisioning bool,
 	add func(PreflightFinding),
 ) ([]PreflightRoutePreview, string) {
 	previews := make([]PreflightRoutePreview, 0, len(tasks))
@@ -783,7 +784,7 @@ func (s *PreflightService) previewTaskRoutes(
 		taskID := strings.TrimSpace(task.ID)
 		assignee := taskAssigneeID(task)
 		mate, found := teammatesByID[assignee]
-		if assignee == "" || !found || strings.TrimSpace(mate.SessionID) == "" || IsTerminalTaskStatus(task.Status) {
+		if assignee == "" || !found || (strings.TrimSpace(mate.SessionID) == "" && !previewProvisioning) || IsTerminalTaskStatus(task.Status) {
 			previews = append(previews, PreflightRoutePreview{
 				TaskID:     taskID,
 				TeammateID: assignee,

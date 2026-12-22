@@ -109,20 +109,126 @@ describe("RuntimeTeamRunTimeline", () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.useRealTimers();
     container.remove();
     document.body.innerHTML = "";
     delete (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  async function render(capabilities: RuntimeTeamProductCapabilities) {
+  async function render(capabilities: RuntimeTeamProductCapabilities, selected = run) {
     await act(async () => {
       root.render(
-        <RuntimeTeamRunTimeline capabilities={capabilities} run={run} />,
+        <RuntimeTeamRunTimeline capabilities={capabilities} run={selected} />,
       );
       await Promise.resolve();
       await Promise.resolve();
     });
   }
+
+  it("opens the recent window, follows full terminal pages and then waits for manual refresh", async () => {
+    vi.useFakeTimers();
+    const terminal = { ...run, status: "done", summary_state: "ready", event_seq: 405 };
+    const page = Array.from({ length: 200 }, (_, i) => ({ ...events[0], seq: i + 206 }));
+    mocks.listRuntimeTeamRunEvents
+      .mockResolvedValueOnce(eventsResponse(page, 205))
+      .mockResolvedValueOnce(eventsResponse([{
+        ...events[1], seq: 406, type: "team.summary",
+        payload: { summary: "Recovered evidence", summary_source: "fallback" },
+      }], 405))
+      .mockResolvedValueOnce(eventsResponse([], 406));
+    await render({ run_event_cursor: "supported" }, terminal);
+    expect(mocks.listRuntimeTeamRunEvents.mock.calls.map(([, q]) => q.afterSeq)).toEqual([205, 405]);
+    expect(container.textContent).toContain("Recovered evidence");
+    expect(container.textContent).toContain("runs.summaryFallback");
+    expect(container.textContent).toContain("timelineConnection.settled");
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(mocks.listRuntimeTeamRunEvents).toHaveBeenCalledTimes(2);
+    await act(async () => container.querySelector("button")!.click());
+    expect(mocks.listRuntimeTeamRunEvents.mock.calls[2][1].afterSeq).toBe(406);
+  });
+
+  it("stops after five full terminal pages and continues from the last cursor on demand", async () => {
+    vi.useFakeTimers();
+    for (let after = 0; after < 1000; after += 200) {
+      const page = Array.from({ length: 200 }, (_, index) => ({
+        ...events[0],
+        seq: after + index + 1,
+      }));
+      mocks.listRuntimeTeamRunEvents.mockResolvedValueOnce(eventsResponse(page, after));
+    }
+    mocks.listRuntimeTeamRunEvents.mockResolvedValueOnce(eventsResponse([], 1000));
+    await render(
+      { run_event_cursor: "supported", event_stream: "supported" },
+      { ...run, status: "done", summary_state: "ready" },
+    );
+    expect(container.textContent).toContain("timelineConnection.more");
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      for (const state of ["hidden", "visible"] as const) {
+        visibility.mockReturnValue(state);
+        await act(async () => {
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      }
+    } finally {
+      visibility.mockRestore();
+    }
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toContain("timelineConnection.more");
+    expect(mocks.listRuntimeTeamRunEvents).toHaveBeenCalledTimes(5);
+    expect(mocks.streamRuntimeTeamEvents).not.toHaveBeenCalled();
+    await act(async () => container.querySelector("button")!.click());
+    expect(mocks.listRuntimeTeamRunEvents.mock.calls.map(([, q]) => q.afterSeq))
+      .toEqual([0, 200, 400, 600, 800, 1000]);
+    expect(container.textContent).toContain("timelineConnection.settled");
+  });
+
+  it.each([
+    ["non-advancing", eventsResponse([events[1]], 2)],
+    ["unsafe", { ...eventsResponse([], 2), next_cursor: Number.MAX_SAFE_INTEGER + 1 }],
+    ["empty jump", { ...eventsResponse([], 2), next_cursor: 3 }],
+    ["wrong start", eventsResponse([{ ...events[1], seq: 3 }], 1)],
+    ["out of order", eventsResponse([4, 3].map((seq) => ({ ...events[1], seq })), 2)],
+  ])("rejects invalid pages (%s) without advancing the terminal cursor", async (_, page) => {
+    vi.useFakeTimers();
+    mocks.listRuntimeTeamRunEvents
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(eventsResponse([], 2));
+    await render(
+      { run_event_cursor: "supported" },
+      { ...run, status: "failed", summary_state: "failed", event_seq: 202 },
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("timelineError");
+    expect(container.textContent).not.toContain("Build completed");
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(mocks.listRuntimeTeamRunEvents).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector("button")!.click());
+    expect(mocks.listRuntimeTeamRunEvents.mock.calls[1][1].afterSeq).toBe(2);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain("timelineConnection.settled");
+  });
+
+  it("closes the live stream on completion and catches up when a pending summary settles", async () => {
+    const capabilities = { run_event_cursor: "supported", event_stream: "supported" };
+    mocks.listRuntimeTeamRunEvents
+      .mockResolvedValueOnce(eventsResponse(events))
+      .mockResolvedValueOnce(eventsResponse([], 2))
+      .mockResolvedValueOnce(eventsResponse([{ ...events[1], seq: 3, type: "team.summary" }], 2));
+    mocks.streamRuntimeTeamEvents.mockImplementation(
+      (_, handlers) => new Promise<void>((resolve) =>
+        handlers.signal.addEventListener("abort", () => resolve())),
+    );
+    await render(capabilities);
+    const signal = mocks.streamRuntimeTeamEvents.mock.calls[0][1].signal;
+    const terminal = { ...run, status: "canceled" };
+    await render(capabilities, terminal);
+    expect(signal.aborted).toBe(true);
+    await render(capabilities, { ...terminal, summary_state: "ready" });
+    expect(mocks.streamRuntimeTeamEvents).toHaveBeenCalledTimes(1);
+    expect(mocks.listRuntimeTeamRunEvents.mock.calls.map(([, q]) => q.afterSeq)).toEqual([0, 2, 2]);
+    expect(container.textContent).toContain("team / summary");
+  });
 
   it("deduplicates events by sequence and keeps chronological order", () => {
     const merged = mergeRuntimeTeamRunEvents(

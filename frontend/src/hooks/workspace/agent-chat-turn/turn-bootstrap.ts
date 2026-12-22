@@ -45,7 +45,7 @@ export type AgentChatSubmitOptions = {
   permissionMode?: string;
   /** 首轮初始化 bypass_permissions 时的显式确认。 */
   permissionModeConfirm?: boolean;
-  /** Explicit published Blueprint selection; not persisted into thread history. */
+  /** Explicit published Team Template selection; not persisted into thread history. */
   teamRef?: RuntimeTeamReference;
 };
 
@@ -137,8 +137,8 @@ export function prepareAgentChatTurn(
     ...(input.teamRef
       ? {
           team_ref: {
-            definition_id: input.teamRef.definition_id,
-            blueprint_key: input.teamRef.blueprint_key,
+            template_id: input.teamRef.template_id,
+            template_key: input.teamRef.template_key,
             version: input.teamRef.version,
           },
         }

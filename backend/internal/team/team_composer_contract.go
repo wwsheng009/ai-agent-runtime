@@ -24,7 +24,7 @@ const (
 	ComposerSessionPermissionModeNone = "none"
 
 	maxComposerProposalBytes       = maxTeamRunSnapshotBytes
-	maxComposerProposalSuggestions = maxTeamBlueprintMembers
+	maxComposerProposalSuggestions = maxTeamTemplateMembers
 	maxComposerProposalFindings    = 256
 	maxComposerProposalTextLength  = 4096
 )
@@ -35,35 +35,29 @@ var (
 )
 
 // ComposerProposal is a model-generated, reviewable proposal. It is not a
-// TeamDefinition, TeamPlan, TeamRun, or legacy Team execution record.
+// TeamTemplate, TeamRun, or legacy Team execution record.
 //
-// Policy and preferences are carried by the normalized Blueprint draft. The
-// top-level WorkflowReference is an audit-friendly projection of
-// Blueprint.WorkflowRef; ValidateComposerProposalJSON reconciles both values
-// and emits a canonical copy. No reference is resolved by this contract:
-// owner/workspace authorization and published-version checks belong to the
-// authenticated handler that will consume a proposal later.
+// Policy and preferences are carried by the normalized Template draft. Any
+// deterministic Workflow configuration is embedded in the Blueprint; no
+// Profile or Workflow registry reference is resolved by this contract.
 type ComposerProposal struct {
-	SchemaVersion     int                             `json:"schema_version"`
-	Blueprint         TeamBlueprint                   `json:"blueprint"`
-	RoleSuggestions   []ComposerRoleSuggestion        `json:"role_suggestions,omitempty"`
-	WorkflowReference *TeamBlueprintWorkflowReference `json:"workflow_reference,omitempty"`
-	Risks             []ComposerProposalFinding       `json:"risks,omitempty"`
-	Gaps              []ComposerProposalFinding       `json:"gaps,omitempty"`
-	Provenance        ComposerProvenance              `json:"provenance"`
-	ContentHash       string                          `json:"content_hash"`
-	Findings          []ComposerProposalFinding       `json:"findings,omitempty"`
+	SchemaVersion   int                       `json:"schema_version"`
+	Template        TeamTemplateConfig        `json:"template"`
+	RoleSuggestions []ComposerRoleSuggestion  `json:"role_suggestions,omitempty"`
+	Risks           []ComposerProposalFinding `json:"risks,omitempty"`
+	Gaps            []ComposerProposalFinding `json:"gaps,omitempty"`
+	Provenance      ComposerProvenance        `json:"provenance"`
+	ContentHash     string                    `json:"content_hash"`
+	Findings        []ComposerProposalFinding `json:"findings,omitempty"`
 }
 
 // ComposerRoleSuggestion is deliberately a suggestion, not a live member or
-// an authorization grant. A later save path must resolve Profile references
-// under the authenticated owner/workspace scope.
+// an authorization grant. A later save path must author an embedded RoleSpec.
 type ComposerRoleSuggestion struct {
-	Role        string                         `json:"role"`
-	MemberKey   string                         `json:"member_key"`
-	DisplayName string                         `json:"display_name"`
-	ProfileRef  *TeamBlueprintProfileReference `json:"profile_ref,omitempty"`
-	Rationale   string                         `json:"rationale,omitempty"`
+	Role        string `json:"role"`
+	MemberKey   string `json:"member_key"`
+	DisplayName string `json:"display_name"`
+	Rationale   string `json:"rationale,omitempty"`
 }
 
 // ComposerProposalFinding is used for risks, gaps, and field-addressable
@@ -130,8 +124,8 @@ type ComposerSession interface {
 }
 
 // ValidateComposerProposalJSON strictly decodes and canonicalizes a proposal
-// envelope. It validates the embedded Blueprint and structured settings, but
-// does not resolve Profile/Workflow references or perform any persistence.
+// envelope. It validates the embedded Blueprint and structured settings, and
+// performs no persistence.
 func ValidateComposerProposalJSON(raw json.RawMessage) (json.RawMessage, ComposerProposal, []ComposerProposalFinding) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || len(raw) > maxComposerProposalBytes {
@@ -162,9 +156,9 @@ func ValidateComposerProposalJSON(raw json.RawMessage) (json.RawMessage, Compose
 			composerFinding("config", code, message, "error"),
 		}
 	}
-	if blueprintRaw, ok := object["blueprint"]; !ok || isJSONNull(blueprintRaw) {
+	if blueprintRaw, ok := object["template"]; !ok || isJSONNull(blueprintRaw) {
 		return nil, ComposerProposal{}, []ComposerProposalFinding{
-			composerFinding("blueprint", "blueprint_required", "must be a JSON object", "error"),
+			composerFinding("template", "template_required", "must be a JSON object", "error"),
 		}
 	}
 	if provenanceRaw, ok := object["provenance"]; !ok || isJSONNull(provenanceRaw) {
@@ -197,27 +191,26 @@ func ValidateComposerProposalJSON(raw json.RawMessage) (json.RawMessage, Compose
 		add("schema_version", "unsupported_schema_version", "must be 1")
 	}
 
-	blueprintRaw, err := json.Marshal(proposal.Blueprint)
+	blueprintRaw, err := json.Marshal(proposal.Template)
 	if err != nil {
-		add("blueprint", "encode_failed", "could not encode the Blueprint draft")
+		add("template", "encode_failed", "could not encode the Template draft")
 	} else {
-		canonicalBlueprint, blueprint, blueprintFindings := ValidateTeamBlueprint(blueprintRaw)
-		for _, finding := range blueprintFindings {
-			path := "blueprint"
+		canonicalBlueprint, blueprint, templateFindings := ValidateTeamTemplateConfig(blueprintRaw)
+		for _, finding := range templateFindings {
+			path := "template"
 			if strings.TrimSpace(finding.Path) != "" {
 				path += "." + finding.Path
 			}
 			findings = append(findings, composerFinding(path, finding.Code, finding.Message, finding.Severity))
 		}
-		if len(blueprintFindings) == 0 {
-			proposal.Blueprint = blueprint
+		if len(templateFindings) == 0 {
+			proposal.Template = blueprint
 			if canonicalBlueprint == nil {
-				add("blueprint", "normalize_failed", "could not normalize the Blueprint draft")
+				add("template", "normalize_failed", "could not normalize the Template draft")
 			}
 		}
 	}
 
-	normalizeComposerWorkflowReference(&proposal, add)
 	validateComposerRoleSuggestions(&proposal, add)
 	validateComposerFindingList("risks", proposal.Risks, add)
 	validateComposerFindingList("gaps", proposal.Gaps, add)
@@ -257,14 +250,13 @@ func ValidateComposerProposalJSON(raw json.RawMessage) (json.RawMessage, Compose
 // the digest is stable and cannot be self-referential.
 func ComposerProposalContentHash(proposal ComposerProposal) string {
 	input := composerProposalHashInput{
-		SchemaVersion:     proposal.SchemaVersion,
-		Blueprint:         proposal.Blueprint,
-		RoleSuggestions:   proposal.RoleSuggestions,
-		WorkflowReference: proposal.WorkflowReference,
-		Risks:             proposal.Risks,
-		Gaps:              proposal.Gaps,
-		Provenance:        proposal.Provenance,
-		Findings:          proposal.Findings,
+		SchemaVersion:   proposal.SchemaVersion,
+		Template:        proposal.Template,
+		RoleSuggestions: proposal.RoleSuggestions,
+		Risks:           proposal.Risks,
+		Gaps:            proposal.Gaps,
+		Provenance:      proposal.Provenance,
+		Findings:        proposal.Findings,
 	}
 	raw, err := json.Marshal(input)
 	if err != nil {
@@ -282,20 +274,20 @@ func ValidateComposerSessionRequest(request ComposerSessionRequest) error {
 		findings = append(findings, composerFinding(path, code, message, "error"))
 	}
 	requestID := strings.TrimSpace(request.RequestID)
-	if requestID == "" || requestID != request.RequestID || !validProfileText(requestID, 256) {
+	if requestID == "" || requestID != request.RequestID || !validRoleText(requestID, 256) {
 		add("request_id", "request_id_required", "is required and must be valid text")
 	}
 	leadSessionID := strings.TrimSpace(request.LeadSessionID)
-	if leadSessionID == "" || leadSessionID != request.LeadSessionID || !validProfileText(leadSessionID, 256) {
+	if leadSessionID == "" || leadSessionID != request.LeadSessionID || !validRoleText(leadSessionID, 256) {
 		add("lead_session_id", "lead_session_id_required", "is required for provenance and must be valid text")
 	}
 	adapter := strings.TrimSpace(request.Adapter)
-	if adapter == "" || adapter != request.Adapter || !validProfileText(adapter, 256) {
+	if adapter == "" || adapter != request.Adapter || !validRoleText(adapter, 256) {
 		add("adapter", "adapter_required", "is required and must be canonical valid text")
 	}
 	if strings.TrimSpace(request.Prompt) == "" {
 		add("prompt", "prompt_required", "is required")
-	} else if !validProfileText(request.Prompt, maxTeamRunGoalLength) {
+	} else if !validRoleText(request.Prompt, maxTeamRunGoalLength) {
 		add("prompt", "invalid_prompt", "must be valid text within the supported size limit")
 	}
 	validateComposerRoute(request.Provider, request.Model, request.ReasoningEffort, add)
@@ -326,7 +318,7 @@ func ValidateComposerSessionResponse(request ComposerSessionRequest, response *C
 	} else {
 		if strings.TrimSpace(response.Text) == "" {
 			add("text", "text_required", "must contain model text")
-		} else if !validProfileText(response.Text, maxTeamRunSnapshotBytes) || len(response.Text) > maxTeamRunSnapshotBytes {
+		} else if !validRoleText(response.Text, maxTeamRunSnapshotBytes) || len(response.Text) > maxTeamRunSnapshotBytes {
 			add("text", "invalid_text", "must be valid text within the supported size limit")
 		}
 		provenance := response.Provenance
@@ -372,14 +364,13 @@ func (e *ComposerSessionContractError) Unwrap() error {
 }
 
 type composerProposalHashInput struct {
-	SchemaVersion     int                             `json:"schema_version"`
-	Blueprint         TeamBlueprint                   `json:"blueprint"`
-	RoleSuggestions   []ComposerRoleSuggestion        `json:"role_suggestions,omitempty"`
-	WorkflowReference *TeamBlueprintWorkflowReference `json:"workflow_reference,omitempty"`
-	Risks             []ComposerProposalFinding       `json:"risks,omitempty"`
-	Gaps              []ComposerProposalFinding       `json:"gaps,omitempty"`
-	Provenance        ComposerProvenance              `json:"provenance"`
-	Findings          []ComposerProposalFinding       `json:"findings,omitempty"`
+	SchemaVersion   int                       `json:"schema_version"`
+	Template        TeamTemplateConfig        `json:"template"`
+	RoleSuggestions []ComposerRoleSuggestion  `json:"role_suggestions,omitempty"`
+	Risks           []ComposerProposalFinding `json:"risks,omitempty"`
+	Gaps            []ComposerProposalFinding `json:"gaps,omitempty"`
+	Provenance      ComposerProvenance        `json:"provenance"`
+	Findings        []ComposerProposalFinding `json:"findings,omitempty"`
 }
 
 func decodeStrictComposerJSON(raw json.RawMessage, target interface{}) error {
@@ -545,38 +536,6 @@ func isJSONNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-func normalizeComposerWorkflowReference(proposal *ComposerProposal, add func(string, string, string)) {
-	if proposal == nil {
-		return
-	}
-	if proposal.WorkflowReference != nil {
-		proposal.WorkflowReference.WorkflowKey = strings.TrimSpace(proposal.WorkflowReference.WorkflowKey)
-		if proposal.WorkflowReference.WorkflowKey == "" ||
-			len(proposal.WorkflowReference.WorkflowKey) > 64 ||
-			!teamBlueprintKeyPattern.MatchString(proposal.WorkflowReference.WorkflowKey) {
-			add("workflow_reference.workflow_key", "invalid_workflow_key", "must be a lowercase kebab-case key of at most 64 bytes")
-		}
-		if proposal.WorkflowReference.Version <= 0 {
-			add("workflow_reference.version", "invalid_workflow_version", "must be positive")
-		}
-	}
-	if proposal.Blueprint.WorkflowRef == nil && proposal.WorkflowReference != nil {
-		ref := *proposal.WorkflowReference
-		proposal.Blueprint.WorkflowRef = &ref
-		return
-	}
-	if proposal.Blueprint.WorkflowRef != nil && proposal.WorkflowReference == nil {
-		ref := *proposal.Blueprint.WorkflowRef
-		proposal.WorkflowReference = &ref
-		return
-	}
-	if proposal.Blueprint.WorkflowRef != nil && proposal.WorkflowReference != nil &&
-		(proposal.Blueprint.WorkflowRef.WorkflowKey != proposal.WorkflowReference.WorkflowKey ||
-			proposal.Blueprint.WorkflowRef.Version != proposal.WorkflowReference.Version) {
-		add("workflow_reference", "workflow_reference_mismatch", "must match blueprint.workflow_ref")
-	}
-}
-
 func validateComposerRoleSuggestions(proposal *ComposerProposal, add func(string, string, string)) {
 	if proposal == nil {
 		return
@@ -594,17 +553,17 @@ func validateComposerRoleSuggestions(proposal *ComposerProposal, add func(string
 		suggestion.DisplayName = strings.TrimSpace(suggestion.DisplayName)
 		suggestion.Rationale = strings.TrimSpace(suggestion.Rationale)
 		if suggestion.Role == "" || (suggestion.Role != "lead" &&
-			(!teamBlueprintKeyPattern.MatchString(suggestion.Role) || len(suggestion.Role) > 64)) {
+			(!teamTemplateKeyPattern.MatchString(suggestion.Role) || len(suggestion.Role) > 64)) {
 			add(base+".role", "invalid_role", "must be lead or a lowercase kebab-case role key")
 		}
 		if suggestion.MemberKey == "" || len(suggestion.MemberKey) > 64 ||
-			!teamBlueprintKeyPattern.MatchString(suggestion.MemberKey) {
+			!teamTemplateKeyPattern.MatchString(suggestion.MemberKey) {
 			add(base+".member_key", "invalid_member_key", "must be a lowercase kebab-case key of at most 64 bytes")
 		}
-		if suggestion.DisplayName == "" || !validProfileText(suggestion.DisplayName, 128) {
+		if suggestion.DisplayName == "" || !validRoleText(suggestion.DisplayName, 128) {
 			add(base+".display_name", "invalid_display_name", "is required and must be valid text")
 		}
-		if !validProfileText(suggestion.Rationale, maxComposerProposalTextLength) {
+		if !validRoleText(suggestion.Rationale, maxComposerProposalTextLength) {
 			add(base+".rationale", "invalid_rationale", "must be valid text within the supported size limit")
 		}
 		if _, exists := roles[suggestion.Role]; exists {
@@ -615,9 +574,6 @@ func validateComposerRoleSuggestions(proposal *ComposerProposal, add func(string
 			add(base+".member_key", "duplicate_member_key", "must be unique within the proposal")
 		}
 		members[suggestion.MemberKey] = struct{}{}
-		if suggestion.ProfileRef != nil {
-			validateBlueprintProfileReference(base+".profile_ref", suggestion.ProfileRef, add)
-		}
 	}
 }
 
@@ -632,13 +588,13 @@ func validateComposerFindingList(path string, values []ComposerProposalFinding, 
 		finding.Code = strings.TrimSpace(finding.Code)
 		finding.Message = strings.TrimSpace(finding.Message)
 		finding.Severity = strings.ToLower(strings.TrimSpace(finding.Severity))
-		if finding.Path == "" || !validProfileText(finding.Path, 1024) {
+		if finding.Path == "" || !validRoleText(finding.Path, 1024) {
 			add(base+".path", "invalid_finding_path", "is required and must be valid text within the supported size limit")
 		}
-		if finding.Code == "" || !validProfileText(finding.Code, 128) {
+		if finding.Code == "" || !validRoleText(finding.Code, 128) {
 			add(base+".code", "invalid_finding_code", "is required and must be valid text within the supported size limit")
 		}
-		if finding.Message == "" || !validProfileText(finding.Message, maxComposerProposalTextLength) {
+		if finding.Message == "" || !validRoleText(finding.Message, maxComposerProposalTextLength) {
 			add(base+".message", "invalid_finding_message", "is required and must be valid text")
 		}
 		switch finding.Severity {
@@ -672,23 +628,23 @@ func validateComposerProvenance(provenance *ComposerProvenance, add func(string,
 		{path: "provenance.reasoning_effort", value: provenance.ReasoningEffort},
 	}
 	for _, field := range required {
-		if field.value == "" || !validProfileText(field.value, 256) {
+		if field.value == "" || !validRoleText(field.value, 256) {
 			add(field.path, "provenance_required", "is required and must be valid text")
 		}
 	}
-	if provenance.TraceID != "" && !validProfileText(provenance.TraceID, 256) {
+	if provenance.TraceID != "" && !validRoleText(provenance.TraceID, 256) {
 		add("provenance.trace_id", "invalid_trace_id", "must be valid text")
 	}
 }
 
 func validateComposerRoute(provider, model, reasoningEffort string, add func(string, string, string)) {
-	if provider == "" || provider != strings.TrimSpace(provider) || !validProfileText(provider, 256) {
+	if provider == "" || provider != strings.TrimSpace(provider) || !validRoleText(provider, 256) {
 		add("provider", "provider_required", "is required and must be valid text")
 	}
-	if model == "" || model != strings.TrimSpace(model) || !validProfileText(model, 256) {
+	if model == "" || model != strings.TrimSpace(model) || !validRoleText(model, 256) {
 		add("model", "model_required", "is required and must be valid text")
 	}
-	if reasoningEffort == "" || reasoningEffort != strings.TrimSpace(reasoningEffort) || !validProfileText(reasoningEffort, 64) {
+	if reasoningEffort == "" || reasoningEffort != strings.TrimSpace(reasoningEffort) || !validRoleText(reasoningEffort, 64) {
 		add("reasoning_effort", "reasoning_effort_required", "is required and must be valid text")
 	}
 }

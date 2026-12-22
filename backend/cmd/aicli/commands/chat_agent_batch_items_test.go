@@ -102,6 +102,12 @@ func TestChatAgentItemsIncludeBatchLedgerAgents(t *testing.T) {
 	require.Equal(t, string(runtimechat.SessionStopped), graphIDs["demo-implementer"].Status)
 	require.Equal(t, "demo-explorer", graphIDs["subagent_demo-explorer_abc"].CurrentTaskID)
 	require.Equal(t, root.ID, graphIDs["subagent_demo-explorer_abc"].ParentSessionID)
+	require.Equal(t, batch.BatchID, graphIDs["subagent_demo-explorer_abc"].BatchID)
+	require.NotNil(t, graphIDs["subagent_demo-explorer_abc"].Messageable)
+	require.False(t, *graphIDs["subagent_demo-explorer_abc"].Messageable)
+	require.Equal(t, batch.BatchID, graphIDs["demo-implementer"].BatchID)
+	require.NotNil(t, graphIDs["demo-implementer"].Messageable)
+	require.False(t, *graphIDs["demo-implementer"].Messageable)
 
 	picker, err := chatAgentPickerItems(session)
 	require.NoError(t, err)

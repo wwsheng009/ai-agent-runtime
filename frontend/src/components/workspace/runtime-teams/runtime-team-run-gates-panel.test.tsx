@@ -49,7 +49,6 @@ const run: RuntimeTeamRun = {
 const gate: RuntimeTeamRunGate = {
   id: "gate-1",
   run_id: run.id,
-  legacy_team_id: "teamrun-1",
   gate_key: "implementation-review",
   phase_key: "build",
   condition: "review_verdict == approved",

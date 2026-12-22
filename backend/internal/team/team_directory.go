@@ -25,12 +25,12 @@ var (
 )
 
 // AvailableTeam is the intentionally small, read-only projection exposed to a
-// chat model. It contains enough information to select a published Blueprint,
+// chat model. It contains enough information to select a published Template,
 // but never includes role prompts, tool policy, credentials, or mutable draft
 // configuration.
 type AvailableTeam struct {
-	DefinitionID     string                `json:"definition_id"`
-	BlueprintKey     string                `json:"blueprint_key"`
+	TemplateID       string                `json:"template_id"`
+	TemplateKey      string                `json:"template_key"`
 	Version          int64                 `json:"version"`
 	Name             string                `json:"name"`
 	Capability       string                `json:"capability,omitempty"`
@@ -42,19 +42,19 @@ type AvailableTeam struct {
 type AvailableTeamMember struct {
 	MemberKey   string `json:"member_key"`
 	DisplayName string `json:"display_name,omitempty"`
-	ProfileKey  string `json:"profile_key,omitempty"`
+	RoleName    string `json:"role_name,omitempty"`
 	Lead        bool   `json:"lead,omitempty"`
 }
 
-// LoadAvailableTeamDirectory loads only published Definitions in the exact
+// LoadAvailableTeamDirectory loads only published Team Templates in the exact
 // owner/workspace scope supplied by the trusted caller. Invalid or stale
 // published revisions are skipped instead of making the chat request fail;
 // the store/list error itself is returned so callers can observe a degraded
 // directory while still serving the user turn.
 func LoadAvailableTeamDirectory(
 	ctx context.Context,
-	definitions TeamDefinitionDirectoryStore,
-	blueprints TeamDefinitionBlueprintStore,
+	definitions TeamTemplateDirectoryStore,
+	blueprints TeamTemplateRevisionStore,
 	ownerID string,
 	workspaceID string,
 	limit int,
@@ -74,21 +74,21 @@ func LoadAvailableTeamDirectory(
 		limit = MaxAvailableTeamsLimit
 	}
 
-	records, err := definitions.ListPublishedTeamDefinitions(ctx, ownerID, workspaceID, limit)
+	records, err := definitions.ListPublishedTeamTemplates(ctx, ownerID, workspaceID, limit)
 	if err != nil {
 		return nil, err
 	}
 	available := make([]AvailableTeam, 0, minInt(limit, len(records)))
 	for _, definition := range records {
 		if len(available) >= limit ||
-			definition.Status != TeamDefinitionStatusPublished ||
+			definition.Status != TeamTemplateStatusPublished ||
 			definition.PublishedVersion <= 0 ||
 			strings.TrimSpace(definition.OwnerID) != ownerID ||
 			strings.TrimSpace(definition.WorkspaceID) != workspaceID ||
 			strings.TrimSpace(definition.ID) == "" {
 			continue
 		}
-		revision, err := blueprints.GetTeamDefinitionVersion(
+		revision, err := blueprints.GetTeamTemplateVersion(
 			ctx,
 			ownerID,
 			workspaceID,
@@ -98,12 +98,12 @@ func LoadAvailableTeamDirectory(
 		if err != nil || revision == nil || !revision.Published || revision.Version != definition.PublishedVersion {
 			continue
 		}
-		blueprint, _, err := TeamBlueprintFromConfig(revision.Config)
+		blueprint, _, err := TeamTemplateConfigFromJSON(revision.Config)
 		if err != nil || blueprint == nil {
 			continue
 		}
 		item := availableTeamFromDefinition(definition, revision.Version, blueprint)
-		if strings.TrimSpace(item.BlueprintKey) == "" || strings.TrimSpace(item.Name) == "" {
+		if strings.TrimSpace(item.TemplateKey) == "" || strings.TrimSpace(item.Name) == "" {
 			continue
 		}
 		available = append(available, item)
@@ -111,10 +111,10 @@ func LoadAvailableTeamDirectory(
 	return available, nil
 }
 
-func availableTeamFromDefinition(definition TeamDefinition, version int64, blueprint *TeamBlueprint) AvailableTeam {
+func availableTeamFromDefinition(definition TeamTemplate, version int64, blueprint *TeamTemplateConfig) AvailableTeam {
 	item := AvailableTeam{
-		DefinitionID: strings.TrimSpace(definition.ID),
-		BlueprintKey: strings.TrimSpace(blueprint.BlueprintKey),
+		TemplateID:   strings.TrimSpace(definition.ID),
+		TemplateKey:  strings.TrimSpace(blueprint.TemplateKey),
 		Version:      version,
 		Name:         firstNonEmptyTeamDirectoryText(definition.Name, blueprint.Name),
 		Capability:   compactTeamDirectoryText(firstNonEmptyTeamDirectoryText(definition.Description, blueprint.Description, blueprint.GoalTemplate)),
@@ -126,9 +126,10 @@ func availableTeamFromDefinition(definition TeamDefinition, version int64, bluep
 		Members:          make([]AvailableTeamMember, 0, len(blueprint.Members)+1),
 	}
 	item.Members = append(item.Members, AvailableTeamMember{
-		MemberKey:  "lead",
-		ProfileKey: strings.TrimSpace(blueprint.LeadProfileRef.ProfileKey),
-		Lead:       true,
+		MemberKey:   "lead",
+		DisplayName: compactTeamDirectoryText(blueprint.Lead.Name),
+		RoleName:    compactTeamDirectoryText(blueprint.Lead.Name),
+		Lead:        true,
 	})
 	for _, member := range blueprint.Members {
 		if !member.Enabled {
@@ -140,7 +141,7 @@ func availableTeamFromDefinition(definition TeamDefinition, version int64, bluep
 		item.Members = append(item.Members, AvailableTeamMember{
 			MemberKey:   strings.TrimSpace(member.MemberKey),
 			DisplayName: compactTeamDirectoryText(member.DisplayName),
-			ProfileKey:  strings.TrimSpace(member.ProfileRef.ProfileKey),
+			RoleName:    compactTeamDirectoryText(member.Role.Name),
 		})
 	}
 	return item
@@ -169,7 +170,7 @@ func RenderAvailableTeamsPrompt(teams []AvailableTeam) string {
 		"<available_teams>",
 		string(payload),
 		"</available_teams>",
-		"Each entry identifies a published Blueprint. Use its definition_id, blueprint_key, and version when a team-run tool is available. A run start requires explicit user approval.",
+		"Each entry identifies a published Template. For team_run_create, pass exactly one lookup key from the entry (template_id or template_key, never both) together with version. A run start requires explicit user approval.",
 	}
 	if len(projected) == 0 {
 		lines = append(lines, "No published teams are available in this workspace.")
@@ -178,8 +179,8 @@ func RenderAvailableTeamsPrompt(teams []AvailableTeam) string {
 }
 
 func compactAvailableTeam(item AvailableTeam) AvailableTeam {
-	item.DefinitionID = compactTeamDirectoryText(item.DefinitionID)
-	item.BlueprintKey = compactTeamDirectoryText(item.BlueprintKey)
+	item.TemplateID = compactTeamDirectoryText(item.TemplateID)
+	item.TemplateKey = compactTeamDirectoryText(item.TemplateKey)
 	item.Name = compactTeamDirectoryText(item.Name)
 	item.Capability = compactTeamDirectoryText(item.Capability)
 	item.GoalTemplate = compactTeamDirectoryText(item.GoalTemplate)
@@ -191,7 +192,7 @@ func compactAvailableTeam(item AvailableTeam) AvailableTeam {
 		members[index] = AvailableTeamMember{
 			MemberKey:   compactTeamDirectoryText(member.MemberKey),
 			DisplayName: compactTeamDirectoryText(member.DisplayName),
-			ProfileKey:  compactTeamDirectoryText(member.ProfileKey),
+			RoleName:    compactTeamDirectoryText(member.RoleName),
 			Lead:        member.Lead,
 		}
 	}

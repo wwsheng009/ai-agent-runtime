@@ -2,10 +2,10 @@ package team
 
 import "context"
 
-// TeamDefinitionArchiver is the additive deletion contract for Definitions.
-// Archiving is a soft delete: Runs keep resolving their definition_id/version.
-type TeamDefinitionArchiver interface {
-	ArchiveTeamDefinition(ctx context.Context, ownerID, workspaceID, definitionID string) error
+// TeamTemplateArchiver is the additive deletion contract for Definitions.
+// Archiving is a soft delete: Runs keep resolving their template_id/version.
+type TeamTemplateArchiver interface {
+	ArchiveTeamTemplate(ctx context.Context, ownerID, workspaceID, templateID string) error
 }
 
 // TeamRunDraftDeleter is the additive deletion contract for Runs. Only drafts

@@ -92,8 +92,8 @@ describe("RuntimeTeamRunsView", () => {
       "panels.teamsPanels.runs.promptPreviewReady",
     );
     expect(dialog?.textContent).toContain("## Team goal");
-    expect(dialog?.textContent).toContain("profile_role");
-    expect(dialog?.textContent).not.toContain("secret-profile-must-not-render");
+    expect(dialog?.textContent).toContain("role_spec");
+    expect(dialog?.textContent).not.toContain("secret-role-must-not-render");
     expect(dialog?.textContent).not.toContain("secret-session-must-not-render");
   });
 

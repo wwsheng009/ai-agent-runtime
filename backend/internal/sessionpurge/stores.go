@@ -559,18 +559,23 @@ func purgeScheduleStore(ctx context.Context, path string, ids []string, opts Opt
 
 func purgeTeamStore(ctx context.Context, path string, ids []string, opts Options) (StoreResult, error) {
 	return withStore(ctx, path, opts, "team", func(r *purgeRunner) error {
-		teamIDs, err := r.queryIDs("teams", "id", []string{"lead_session_id"}, ids)
+		teamIDs, err := queryTeamRunIDsByLeadSession(r, ids)
 		if err != nil {
 			return err
 		}
 		if len(teamIDs) > 0 {
 			for _, table := range []string{
-				"team_events",
-				"team_task_signals",
+				"team_run_events",
+				"team_run_path_claims",
+				"team_run_mailbox_receipts",
+			} {
+				if err := r.delete(table, []string{"run_id"}, teamIDs); err != nil {
+					return err
+				}
+			}
+			for _, table := range []string{
 				"agent_control_task_graph_events",
 				"agent_control_task_dependencies",
-				"team_path_claims",
-				"team_mailbox_receipts",
 				"agent_control_task_records",
 				"agent_control_mailbox_records",
 			} {
@@ -581,14 +586,28 @@ func purgeTeamStore(ctx context.Context, path string, ids []string, opts Options
 			if err := r.delete("agent_control_wake_events", []string{"team_id"}, teamIDs); err != nil {
 				return err
 			}
-			if err := r.delete("teammates", []string{"team_id"}, teamIDs); err != nil {
+			if err := r.delete("team_run_workers", []string{"run_id"}, teamIDs); err != nil {
 				return err
 			}
-			if err := r.delete("orchestrator_owner_leases", []string{"team_id"}, teamIDs); err != nil {
+			if err := r.delete("team_run_owner_leases", []string{"run_id"}, teamIDs); err != nil {
+				return err
+			}
+			for _, table := range []string{
+				"team_run_operations",
+				"team_run_gates",
+				"team_run_budget_state",
+				"team_run_usage",
+				"team_run_artifacts",
+			} {
+				if err := r.delete(table, []string{"run_id"}, teamIDs); err != nil {
+					return err
+				}
+			}
+			if err := r.delete("team_runs", []string{"id"}, teamIDs); err != nil {
 				return err
 			}
 		}
-		if err := r.delete("teammates", []string{"session_id"}, ids); err != nil {
+		if err := r.delete("team_run_workers", []string{"session_id"}, ids); err != nil {
 			return err
 		}
 		if err := r.delete("agent_control_task_records", []string{"session_id"}, ids); err != nil {
@@ -600,9 +619,30 @@ func purgeTeamStore(ctx context.Context, path string, ids []string, opts Options
 		if err := r.delete("agent_control_mailbox_records", []string{"session_id"}, ids); err != nil {
 			return err
 		}
-		if err := r.delete("teams", []string{"id"}, teamIDs); err != nil {
-			return err
-		}
 		return nil
 	}, nil)
+}
+
+func queryTeamRunIDsByLeadSession(r *purgeRunner, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ok, err := r.hasTable("team_runs")
+	if err != nil || !ok {
+		return nil, err
+	}
+	predicate, args, err := idSetPredicate([]string{"json_extract(config_snapshot_json, '$.config.lead_session_id')"}, ids)
+	if err != nil {
+		return nil, err
+	}
+	query := `
+		SELECT DISTINCT id
+		FROM team_runs
+		WHERE json_valid(config_snapshot_json) AND (` + predicate + `)
+	`
+	values, err := queryStringIDs(r.ctx, r.queryer(), query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query team_runs lead sessions: %w", err)
+	}
+	return values, nil
 }

@@ -34,24 +34,26 @@ func (e *TeamRunPlanValidationError) Unwrap() error {
 	return ErrTeamRunPlanInvalid
 }
 
-// teamPlanRevisionContentHash recreates the immutable content envelope used
-// by CompileTeamPlanFromBlueprint. Keeping this check at the Run boundary
-// prevents a damaged Plan row from being silently copied into a Run snapshot.
-func teamPlanRevisionContentHash(revision TeamPlanRevision, canonicalConfig json.RawMessage) (string, error) {
+// teamCompiledPlanContentHash recreates the immutable content envelope used by
+// CompileTeamPlanFromTemplate so a damaged Run snapshot cannot pass as a
+// compiled Plan.
+func teamCompiledPlanContentHash(
+	templateRevisionID, templateContentHash string,
+	workflow *TeamWorkflowConfig,
+	canonicalConfig json.RawMessage,
+) (string, error) {
 	envelope, err := json.Marshal(struct {
-		SchemaVersion        int                                     `json:"schema_version"`
-		BlueprintRevisionID  string                                  `json:"blueprint_revision_id"`
-		BlueprintContentHash string                                  `json:"blueprint_content_hash"`
-		Workflow             *TeamWorkflowResolvedReference          `json:"workflow"`
-		ResolvedProfiles     []TeamBlueprintResolvedProfileReference `json:"resolved_profiles"`
-		Config               json.RawMessage                         `json:"config"`
+		SchemaVersion       int                 `json:"schema_version"`
+		TemplateRevisionID  string              `json:"template_revision_id"`
+		TemplateContentHash string              `json:"template_content_hash"`
+		Workflow            *TeamWorkflowConfig `json:"workflow"`
+		Config              json.RawMessage     `json:"config"`
 	}{
-		SchemaVersion:        TeamPlanSchemaVersion,
-		BlueprintRevisionID:  revision.BlueprintRevisionID,
-		BlueprintContentHash: revision.BlueprintContentHash,
-		Workflow:             cloneTeamWorkflowResolvedReference(revision.ResolvedWorkflow),
-		ResolvedProfiles:     cloneTeamBlueprintResolvedProfiles(revision.ResolvedProfiles),
-		Config:               canonicalConfig,
+		SchemaVersion:       TeamPlanSchemaVersion,
+		TemplateRevisionID:  templateRevisionID,
+		TemplateContentHash: templateContentHash,
+		Workflow:            cloneTeamWorkflowConfig(workflow),
+		Config:              canonicalConfig,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode Team Plan snapshot hash envelope: %w", err)
@@ -59,85 +61,72 @@ func teamPlanRevisionContentHash(revision TeamPlanRevision, canonicalConfig json
 	return digestTeamResource(envelope), nil
 }
 
-// validateTeamPlanRevisionForRun validates all immutable pieces needed by a
-// Run snapshot and returns the canonical Plan config. The function never
-// consults a mutable Blueprint, Profile, or Workflow registry.
-func validateTeamPlanRevisionForRun(revision *TeamPlanRevision) (json.RawMessage, TeamPlanConfig, error) {
-	if revision == nil {
-		return nil, TeamPlanConfig{}, ErrTeamPlanRevisionNotFound
-	}
-
-	findings := make([]TeamPlanFinding, 0, 4)
+// validateCompiledTeamPlanSnapshot validates a Run-scoped compiled Plan. It
+// carries the canonical graph, Blueprint provenance and Workflow hash without
+// consulting any mutable registry.
+func validateCompiledTeamPlanSnapshot(
+	templateID string,
+	templateVersion int64,
+	templateRevisionID string,
+	templateContentHash string,
+	contentHash string,
+	workflow *TeamWorkflowConfig,
+	rawConfig json.RawMessage,
+) (json.RawMessage, TeamPlanConfig, error) {
+	var findings []TeamPlanFinding
 	add := func(path, code, message string) {
 		findings = append(findings, teamPlanFinding(path, code, message))
 	}
-	if revision.SchemaVersion != TeamPlanSchemaVersion {
-		add("schema_version", "unsupported_schema_version", "must identify a supported Team Plan revision")
+	if strings.TrimSpace(templateID) == "" || templateVersion <= 0 {
+		add("template", "invalid_template_reference", "must identify an immutable Template revision")
 	}
-	if !revision.Compiled {
-		add("compiled", "plan_not_compiled", "must identify a compiled immutable Plan revision")
+	if strings.TrimSpace(templateRevisionID) == "" {
+		add("template_revision_id", "missing_template_revision_id", "must be present")
 	}
-	if strings.TrimSpace(revision.ID) == "" {
-		add("id", "missing_revision_id", "must identify an immutable Plan revision")
+	if strings.TrimSpace(templateContentHash) == "" {
+		add("template_content_hash", "missing_template_content_hash", "must be present")
 	}
-	if strings.TrimSpace(revision.PlanID) == "" {
-		add("plan_id", "missing_plan_id", "must identify its parent Plan")
-	}
-	if revision.Revision <= 0 {
-		add("revision", "invalid_revision", "must be positive")
-	}
-	if strings.TrimSpace(revision.BlueprintDefinitionID) == "" || revision.BlueprintVersion <= 0 {
-		add("blueprint", "invalid_blueprint_reference", "must identify an immutable Blueprint revision")
-	}
-	if strings.TrimSpace(revision.BlueprintRevisionID) == "" {
-		add("blueprint_revision_id", "missing_blueprint_revision_id", "must be present")
-	}
-	if strings.TrimSpace(revision.BlueprintContentHash) == "" {
-		add("blueprint_content_hash", "missing_blueprint_content_hash", "must be present")
-	}
-	if strings.TrimSpace(revision.ContentHash) == "" {
+	if strings.TrimSpace(contentHash) == "" {
 		add("content_hash", "missing_content_hash", "must be present")
 	}
 	if len(findings) > 0 {
 		return nil, TeamPlanConfig{}, &TeamPlanValidationError{Findings: findings}
 	}
 
-	canonicalConfig, config, planFindings := ValidateTeamPlanJSON(revision.Config)
+	canonicalConfig, config, planFindings := ValidateTeamPlanJSON(rawConfig)
 	if len(planFindings) > 0 {
 		return nil, config, &TeamPlanValidationError{Findings: planFindings}
 	}
-	if !bytes.Equal(bytes.TrimSpace(revision.Config), canonicalConfig) {
+	if !bytes.Equal(bytes.TrimSpace(rawConfig), canonicalConfig) {
 		return nil, config, &TeamPlanValidationError{Findings: []TeamPlanFinding{
 			teamPlanFinding("config", "non_canonical_snapshot", "must match the canonical immutable Plan configuration"),
 		}}
 	}
-	if profileFindings := validateResolvedPlanProfiles(revision.ResolvedProfiles); len(profileFindings) > 0 {
-		return nil, config, &TeamPlanValidationError{Findings: profileFindings}
-	}
-	if revision.ResolvedWorkflow == nil {
+	if workflow == nil {
 		return nil, config, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("resolved_workflow", "workflow_unresolved", "must contain a resolved immutable Workflow snapshot"),
+			teamPlanFinding("workflow", "workflow_unresolved", "must contain an embedded Workflow configuration"),
 		}}
 	}
-	canonicalWorkflow, workflow, workflowFindings := ValidateTeamWorkflowJSON(revision.ResolvedWorkflow.Config)
+	workflowRaw, err := json.Marshal(workflow)
+	if err != nil {
+		return nil, config, fmt.Errorf("encode embedded Team Workflow snapshot: %w", err)
+	}
+	_, workflowConfig, workflowFindings := ValidateTeamWorkflowJSON(workflowRaw)
 	if len(workflowFindings) > 0 {
 		return nil, config, teamPlanValidationFromWorkflowFindings(workflowFindings)
 	}
-	if workflow.WorkflowKey != revision.ResolvedWorkflow.WorkflowKey {
+	if config.WorkflowKey != workflowConfig.WorkflowKey {
 		return nil, config, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("resolved_workflow.workflow_key", "workflow_snapshot_mismatch", "Workflow metadata does not match its immutable configuration"),
+			teamPlanFinding("workflow.workflow_key", "workflow_snapshot_mismatch", "Plan workflow_key does not match the embedded Team Template Workflow"),
 		}}
 	}
-	if digestTeamResource(canonicalWorkflow) != revision.ResolvedWorkflow.ContentHash {
-		return nil, config, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("resolved_workflow.content_hash", "workflow_snapshot_hash_mismatch", "Workflow content hash does not match its immutable configuration"),
-		}}
-	}
-	contentHash, err := teamPlanRevisionContentHash(*revision, canonicalConfig)
+	computedHash, err := teamCompiledPlanContentHash(
+		templateRevisionID, templateContentHash, &workflowConfig, canonicalConfig,
+	)
 	if err != nil {
 		return nil, config, err
 	}
-	if contentHash != revision.ContentHash {
+	if computedHash != contentHash {
 		return nil, config, &TeamPlanValidationError{Findings: []TeamPlanFinding{
 			teamPlanFinding("content_hash", "plan_snapshot_hash_mismatch", "Plan content hash does not match its immutable snapshots"),
 		}}
@@ -145,22 +134,11 @@ func validateTeamPlanRevisionForRun(revision *TeamPlanRevision) (json.RawMessage
 	return canonicalConfig, config, nil
 }
 
-// teamPlanRevisionToRunConfig projects only the executable portion of a
-// pinned Plan into the legacy-compatible Team Run config. Runtime bindings
-// remain request-owned; the Plan contributes tasks and dependencies.
-func teamPlanRevisionToRunConfig(revision TeamPlanRevision, runtimeConfig json.RawMessage) (json.RawMessage, error) {
-	_, planConfig, err := validateTeamPlanRevisionForRun(&revision)
-	if err != nil {
-		return nil, err
-	}
-	return teamPlanConfigToRunConfig(planConfig, runtimeConfig)
-}
-
 func teamPlanConfigToRunConfig(planConfig TeamPlanConfig, runtimeConfig json.RawMessage) (json.RawMessage, error) {
 	if len(bytes.TrimSpace(runtimeConfig)) == 0 {
 		runtimeConfig = json.RawMessage(`{}`)
 	}
-	normalizedRuntime, err := NormalizeTeamProductConfigJSON(runtimeConfig, maxTeamDefinitionConfigBytes)
+	normalizedRuntime, err := NormalizeTeamProductConfigJSON(runtimeConfig, maxTeamTemplateConfigBytes)
 	if err != nil {
 		return nil, &TeamRunPlanValidationError{Findings: []TeamPlanFinding{
 			teamPlanFinding("config", "runtime_config_invalid", err.Error()),
@@ -175,7 +153,6 @@ func teamPlanConfigToRunConfig(planConfig TeamPlanConfig, runtimeConfig json.Raw
 	}
 	for _, field := range []string{
 		"tasks", "dependencies", "gates", "role_assignments", "plan_config",
-		"plan_id", "plan_revision",
 	} {
 		if _, exists := object[field]; exists {
 			return nil, &TeamRunPlanValidationError{Findings: []TeamPlanFinding{
@@ -237,76 +214,71 @@ func teamPlanConfigToRunConfig(planConfig TeamPlanConfig, runtimeConfig json.Raw
 	if err != nil {
 		return nil, fmt.Errorf("encode executable Team Plan Run config: %w", err)
 	}
-	return NormalizeTeamProductConfigJSON(executable, maxTeamDefinitionConfigBytes)
+	return NormalizeTeamProductConfigJSON(executable, maxTeamTemplateConfigBytes)
 }
 
-// validateTeamRunPlanSnapshot checks the pinned metadata embedded in a Run
-// snapshot without looking up the mutable Plan registry.
+// validateTeamRunPlanSnapshot checks the Plan metadata embedded in a Run
+// snapshot without consulting any mutable registry.
 func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
-	if strings.TrimSpace(envelope.PlanID) == "" {
-		if strings.EqualFold(strings.TrimSpace(envelope.PlanSource), TeamRunPlanEditSourceManual) &&
-			len(bytes.TrimSpace(envelope.PlanConfig)) > 0 {
-			canonicalPlanConfig, planConfig, findings := ValidateTeamPlanJSON(envelope.PlanConfig)
-			if len(findings) > 0 {
-				return fmt.Errorf("%w: invalid run-scoped manual Plan snapshot", ErrTeamRunSnapshotCorrupt)
-			}
-			runtimeConfig, runtimeErr := teamRunRuntimeConfigWithoutPlanFields(envelope.Config)
-			if runtimeErr != nil {
-				return fmt.Errorf("%w: manual Plan runtime config is invalid", ErrTeamRunSnapshotCorrupt)
-			}
-			if runtimeErr := validateTeamRunPlanAgainstRuntimeConfig(planConfig, runtimeConfig); runtimeErr != nil {
-				return fmt.Errorf("%w: manual Plan does not match runtime members: %v", ErrTeamRunSnapshotCorrupt, runtimeErr)
-			}
-			if err := validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig); err != nil {
-				return err
-			}
-			if !bytes.Equal(bytes.TrimSpace(envelope.PlanConfig), canonicalPlanConfig) {
-				return fmt.Errorf("%w: manual Plan config is not canonical", ErrTeamRunSnapshotCorrupt)
-			}
-			return nil
+	source := strings.ToLower(strings.TrimSpace(envelope.PlanSource))
+	switch source {
+	case TeamRunPlanSourceManual:
+		if len(bytes.TrimSpace(envelope.PlanConfig)) == 0 {
+			return fmt.Errorf("%w: manual Plan snapshot is empty", ErrTeamRunSnapshotCorrupt)
 		}
-		if envelope.PlanRevision != 0 ||
-			strings.TrimSpace(envelope.PlanRevisionID) != "" ||
-			strings.TrimSpace(envelope.PlanContentHash) != "" ||
-			strings.TrimSpace(envelope.PlanSource) != "" ||
-			strings.TrimSpace(envelope.BlueprintDefinitionID) != "" ||
-			envelope.BlueprintVersion != 0 ||
-			strings.TrimSpace(envelope.BlueprintRevisionID) != "" ||
-			strings.TrimSpace(envelope.BlueprintContentHash) != "" ||
-			len(bytes.TrimSpace(envelope.PlanConfig)) > 0 ||
-			len(envelope.ResolvedProfiles) > 0 ||
-			envelope.ResolvedWorkflow != nil {
+		canonicalPlanConfig, planConfig, findings := ValidateTeamPlanJSON(envelope.PlanConfig)
+		if len(findings) > 0 {
+			return fmt.Errorf("%w: invalid run-scoped manual Plan snapshot", ErrTeamRunSnapshotCorrupt)
+		}
+		if runtimeErr := validateTeamRunPlanMembers(planConfig, envelope); runtimeErr != nil {
+			return fmt.Errorf("%w: manual Plan does not match runtime members: %v", ErrTeamRunSnapshotCorrupt, runtimeErr)
+		}
+		if err := validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig); err != nil {
+			return err
+		}
+		if !bytes.Equal(bytes.TrimSpace(envelope.PlanConfig), canonicalPlanConfig) {
+			return fmt.Errorf("%w: manual Plan config is not canonical", ErrTeamRunSnapshotCorrupt)
+		}
+		if envelope.PlanContentHash != digestTeamResource(canonicalPlanConfig) {
+			return fmt.Errorf("%w: manual Plan content hash mismatch", ErrTeamRunSnapshotCorrupt)
+		}
+		return nil
+	case TeamRunPlanSourceCompiled:
+		blueprint, _, blueprintErr := validateTeamPlanTemplateContent(
+			envelope.TemplateConfig,
+			envelope.TemplateContentHash,
+		)
+		if blueprintErr != nil || blueprint == nil || blueprint.Workflow == nil {
+			return fmt.Errorf("%w: invalid compiled Team Template snapshot: %v", ErrTeamRunSnapshotCorrupt, blueprintErr)
+		}
+		_, planConfig, err := validateCompiledTeamPlanSnapshot(
+			envelope.TemplateID,
+			optionalTeamRunTemplateVersion(envelope.TemplateVersion),
+			envelope.TemplateRevisionID,
+			envelope.TemplateContentHash,
+			envelope.PlanContentHash,
+			blueprint.Workflow,
+			envelope.PlanConfig,
+		)
+		if err != nil {
+			return fmt.Errorf("%w: invalid compiled Team Plan snapshot: %v", ErrTeamRunSnapshotCorrupt, err)
+		}
+		if err := validateTeamRunPlanMembers(planConfig, envelope); err != nil {
+			return fmt.Errorf("%w: compiled Plan does not match runtime members: %v", ErrTeamRunSnapshotCorrupt, err)
+		}
+		return validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig)
+	case "":
+		if strings.TrimSpace(envelope.PlanContentHash) != "" ||
+			source != "" ||
+			strings.TrimSpace(envelope.TemplateRevisionID) != "" ||
+			strings.TrimSpace(envelope.TemplateContentHash) != "" ||
+			len(bytes.TrimSpace(envelope.PlanConfig)) > 0 {
 			return fmt.Errorf("%w: legacy snapshot contains Plan metadata", ErrTeamRunSnapshotCorrupt)
 		}
 		return nil
+	default:
+		return fmt.Errorf("%w: unsupported Plan source %q", ErrTeamRunSnapshotCorrupt, envelope.PlanSource)
 	}
-	revision := TeamPlanRevision{
-		ID:                    envelope.PlanRevisionID,
-		PlanID:                envelope.PlanID,
-		Revision:              envelope.PlanRevision,
-		SchemaVersion:         TeamPlanSchemaVersion,
-		BlueprintDefinitionID: envelope.BlueprintDefinitionID,
-		BlueprintVersion:      envelope.BlueprintVersion,
-		BlueprintRevisionID:   envelope.BlueprintRevisionID,
-		BlueprintContentHash:  envelope.BlueprintContentHash,
-		ResolvedProfiles:      envelope.ResolvedProfiles,
-		ResolvedWorkflow:      envelope.ResolvedWorkflow,
-		Config:                envelope.PlanConfig,
-		ContentHash:           envelope.PlanContentHash,
-		Compiled:              true,
-	}
-	canonicalPlanConfig, planConfig, err := validateTeamPlanRevisionForRun(&revision)
-	if err != nil {
-		return fmt.Errorf("%w: invalid pinned Team Plan snapshot: %v", ErrTeamRunSnapshotCorrupt, err)
-	}
-
-	if err := validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig); err != nil {
-		return err
-	}
-	if !bytes.Equal(bytes.TrimSpace(envelope.PlanConfig), canonicalPlanConfig) {
-		return fmt.Errorf("%w: Plan config is not canonical", ErrTeamRunSnapshotCorrupt)
-	}
-	return nil
 }
 
 func validateTeamRunExecutableConfigAgainstPlan(envelope teamRunSnapshotEnvelope, planConfig TeamPlanConfig) error {
@@ -324,8 +296,6 @@ func validateTeamRunExecutableConfigAgainstPlan(envelope teamRunSnapshotEnvelope
 	delete(runConfig, "gates")
 	delete(runConfig, "role_assignments")
 	delete(runConfig, "plan_config")
-	delete(runConfig, "plan_id")
-	delete(runConfig, "plan_revision")
 	runtimeConfig, err := json.Marshal(runConfig)
 	if err != nil {
 		return fmt.Errorf("%w: encode runtime bindings: %v", ErrTeamRunSnapshotCorrupt, err)
@@ -334,7 +304,7 @@ func validateTeamRunExecutableConfigAgainstPlan(envelope teamRunSnapshotEnvelope
 	if err != nil {
 		return fmt.Errorf("%w: executable config cannot be reconstructed: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
-	actualConfig, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamDefinitionConfigBytes)
+	actualConfig, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamTemplateConfigBytes)
 	if err != nil || !bytes.Equal(actualConfig, expectedConfig) {
 		return fmt.Errorf("%w: executable config does not match the pinned Team Plan", ErrTeamRunSnapshotCorrupt)
 	}

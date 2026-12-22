@@ -787,15 +787,16 @@ func cloneBoolPointer(value *bool) *bool {
 
 // SetSessionManager 设置 Session Manager
 func (h *Handler) SetSessionManager(manager *chat.SessionManager) {
+	h.resetAgentChildCompletionReplayClaims()
 	h.sessionManager = manager
 	h.installSessionCloseHook(h.runtimeConfig)
 	if manager != nil {
 		wireSessionMemoryPurgeCoordinator(manager, h.MemoryRuntime())
 	}
 	if store := h.getTeamStore(); store != nil {
-		attachTeamRunSessionLiveness(store, h.teamRunSessionLiveness())
-		attachTeamRunSessionProvisioner(store, h.teamRunSessionProvisioner())
+		h.configureTeamRunStore(store)
 	}
+	h.recoverAgentChildCompletions(context.Background(), h.getAgentControlAgentStore())
 }
 
 // SetHotReload 设置 HotReload
@@ -1206,7 +1207,6 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/mcps/{name}/tools/enable", h.EnableRuntimeMCPTools).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/mcps/{name}/tools/disable", h.DisableRuntimeMCPTools).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/mcps/reload", h.ReloadRuntimeMCPs).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/teams/reload", h.ReloadRuntimeTeams).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/validate", h.ValidateRuntimeConfig).Methods(http.MethodGet)
 
 	// 内置工具注册表目录（docs/tools/unified-tool-registry-plan.md §2.2-B）：
@@ -1409,51 +1409,23 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/agent-control/tasks/{task_id}/dependencies", h.CreateAgentControlTaskDependency).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/agent-definitions", h.AgentDefinitions).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-directory", h.ListTeamDirectory).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-definitions", h.ListTeamDefinitions).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-definitions", h.CreateTeamDefinition).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-definitions/{id}", h.GetTeamDefinition).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-definitions/{id}", h.UpdateTeamDefinition).Methods(http.MethodPatch)
-	runtimeRouter.HandleFunc("/team-definitions/{id}", h.DeleteTeamDefinition).Methods(http.MethodDelete)
-	runtimeRouter.HandleFunc("/team-definitions/{id}/validate", h.ValidateTeamDefinition).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-definitions/{id}/publish", h.PublishTeamDefinition).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-definitions/{id}/versions/{version}", h.GetTeamDefinitionVersion).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-role-presets", h.ListTeamRolePresets).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-templates", h.ListTeamTemplates).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-templates", h.CreateTeamTemplate).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-templates/compose", h.ComposeNewTeamTemplate).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-templates/{id}", h.GetTeamTemplate).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-templates/{id}", h.UpdateTeamTemplate).Methods(http.MethodPatch)
+	runtimeRouter.HandleFunc("/team-templates/{id}", h.DeleteTeamTemplate).Methods(http.MethodDelete)
+	runtimeRouter.HandleFunc("/team-templates/{id}/validate", h.ValidateTeamTemplate).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-templates/{id}/compose", h.ComposeTeamTemplate).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-templates/{id}/publish", h.PublishTeamTemplate).Methods(http.MethodPost)
+	runtimeRouter.HandleFunc("/team-templates/{id}/versions/{version}", h.GetTeamTemplateVersion).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-member-bindings", h.ListTeamMemberBindings).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-member-bindings", h.CreateTeamMemberBinding).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.GetTeamMemberBinding).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.UpdateTeamMemberBinding).Methods(http.MethodPatch)
 	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.UpdateTeamMemberBinding).Methods(http.MethodPut)
 	runtimeRouter.HandleFunc("/team-member-bindings/{id}", h.DeleteTeamMemberBinding).Methods(http.MethodDelete)
-	runtimeRouter.HandleFunc("/team-profiles", h.ListTeamProfiles).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-profiles", h.CreateTeamProfile).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-profiles/builtins/{profile_key}/clone", h.CloneBuiltInTeamProfile).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-profiles/{id}", h.GetTeamProfile).Methods(http.MethodGet)
-	// PUT and POST /archive are the architecture-facing Profile Registry
-	// verbs. Keep PATCH/DELETE as additive aliases for clients that use the
-	// existing Team product CRUD convention; both paths share the same
-	// owner/workspace checks and store operations.
-	runtimeRouter.HandleFunc("/team-profiles/{id}", h.UpdateTeamProfile).Methods(http.MethodPut)
-	runtimeRouter.HandleFunc("/team-profiles/{id}", h.UpdateTeamProfile).Methods(http.MethodPatch)
-	runtimeRouter.HandleFunc("/team-profiles/{id}/archive", h.ArchiveTeamProfile).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-profiles/{id}", h.ArchiveTeamProfile).Methods(http.MethodDelete)
-	runtimeRouter.HandleFunc("/team-profiles/{id}/versions", h.ListTeamProfileVersions).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-profiles/{id}/versions/{version}", h.GetTeamProfileVersion).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-profiles/{id}/publish", h.PublishTeamProfile).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-profiles/{id}/clone", h.CloneTeamProfile).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-workflows", h.ListTeamWorkflows).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-workflows", h.CreateTeamWorkflow).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-workflows/{id}", h.GetTeamWorkflow).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-workflows/{id}", h.UpdateTeamWorkflow).Methods(http.MethodPut)
-	runtimeRouter.HandleFunc("/team-workflows/{id}", h.UpdateTeamWorkflow).Methods(http.MethodPatch)
-	runtimeRouter.HandleFunc("/team-workflows/{id}/versions", h.ListTeamWorkflowVersions).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-workflows/{id}/versions/{version}", h.GetTeamWorkflowVersion).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-workflows/{id}/publish", h.PublishTeamWorkflow).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-workflows/{id}/archive", h.ArchiveTeamWorkflow).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-workflows/{id}/clone", h.CloneTeamWorkflow).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-plans", h.ListTeamPlans).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-plans", h.CompileTeamPlan).Methods(http.MethodPost)
-	runtimeRouter.HandleFunc("/team-plans/{id}", h.GetTeamPlan).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-plans/{id}/revisions", h.ListTeamPlanRevisions).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-plans/{id}/revisions/{revision}", h.GetTeamPlanRevision).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs", h.ListTeamRuns).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs", h.CreateTeamRunDraft).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}", h.GetTeamRun).Methods(http.MethodGet)
@@ -1461,8 +1433,8 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/team-runs/{id}/preflight", h.GetTeamRunPreflight).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/tasks", h.ListTeamRunTasks).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/teammates", h.ListTeamRunTeammates).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-runs/{id}/plan/propose", h.ProposeTeamRunPlan).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.GetTeamRunPlan).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.BindTeamRunPlan).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.UpdateTeamRunPlan).Methods(http.MethodPut)
 	runtimeRouter.HandleFunc("/team-runs/{id}/prompt-preview", h.PreviewTeamRunPrompt).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}/gates", h.ListTeamRunGates).Methods(http.MethodGet)
@@ -2095,7 +2067,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	validatedTeamRef, teamRefErr := h.validateTeamReferenceForAgentChat(r, req.TeamRef)
 	if teamRefErr != nil {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
-			"team_ref must identify a published Team Blueprint in the authenticated workspace"))
+			"team_ref must identify a published Team Template in the authenticated workspace"))
 		return
 	}
 	initialPermissionMode, initializePermissionMode, permissionModeErr := initialAgentChatPermissionMode(&req)
@@ -2136,7 +2108,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		ctx = logger.WithRequestID(ctx, requestID)
 	}
 	// Team product tools must use the same verified owner/workspace boundary as
-	// the Team Definition/Run HTTP APIs. Bind it to this request context before
+	// the Team Template/Run HTTP APIs. Bind it to this request context before
 	// either the durable actor or stateless loop is selected; it is never read
 	// from model arguments, query parameters, or persisted chat metadata.
 	if identity, ok := h.trustedTeamIdentityForAgentChat(r); ok {
@@ -5086,13 +5058,18 @@ func (h *Handler) newAPIAgentWithRuntime(cfg *agent.Config, runtime *agentRuntim
 	// 全部 scheduler 共用同一 limiter；agents.maxConcurrent 仍是每批上限；
 	// 背压队列默认关闭（0），保持 P2-8 的快速失败语义。
 	agentsConfig := (&sessionAgentController{handler: h}).agentsConfig()
+	var childSessionExecutor agent.SubagentChildSessionExecutor
+	if h.sessionManager != nil {
+		childSessionExecutor = &sessionAgentController{handler: h}
+	}
 	subagentScheduler := agent.NewSubagentScheduler(apiAgent, agent.SubagentSchedulerConfig{
-		Routing:       h.subagentRoutingConfig(),
-		MaxConcurrent: agentsConfig.MaxConcurrent,
-		WriterArbiter: h.subagentWriterArbiter(agentsConfig.SingleWriterEnforced()),
-		GlobalLimiter: h.subagentGlobalLimiter(agentsConfig.MaxThreads),
-		MaxQueueDepth: agentsConfig.MaxConcurrentQueueDepth,
-		QueueTimeout:  time.Duration(agentsConfig.MaxConcurrentQueueTimeoutMs) * time.Millisecond,
+		Routing:              h.subagentRoutingConfig(),
+		MaxConcurrent:        agentsConfig.MaxConcurrent,
+		ChildSessionExecutor: childSessionExecutor,
+		WriterArbiter:        h.subagentWriterArbiter(agentsConfig.SingleWriterEnforced()),
+		GlobalLimiter:        h.subagentGlobalLimiter(agentsConfig.MaxThreads),
+		MaxQueueDepth:        agentsConfig.MaxConcurrentQueueDepth,
+		QueueTimeout:         time.Duration(agentsConfig.MaxConcurrentQueueTimeoutMs) * time.Millisecond,
 		// 能力位（P1-1'）：与 CLI 宿主同口径，未授予的请求在 spawn 准入即拒绝。
 		Capabilities:          apiSubagentCapabilities(agentsConfig),
 		ForkMaxSnapshotTokens: agentsConfig.ForkMaxSnapshotTokens,
@@ -5442,43 +5419,6 @@ func resolveRuntimeSessionRuntimeStorePath(configFile, path string) string {
 	return filepath.Join(baseDir, path)
 }
 
-func splitTeamStoreKey(key string) (string, string) {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return "", ""
-	}
-	parts := strings.SplitN(key, "|", 2)
-	if len(parts) == 1 {
-		return parts[0], ""
-	}
-	return parts[0], parts[1]
-}
-
-func buildTeamReloadAuditPayload(r *http.Request, scope UsageScope, current, desired map[string]interface{}) map[string]interface{} {
-	payload := map[string]interface{}{
-		"request_ip": requestRemoteIP(r),
-		"user_agent": requestUserAgent(r),
-		"current":    current,
-		"desired":    desired,
-	}
-	if requestID := requestIDFromRequest(r); requestID != "" {
-		payload["request_id"] = requestID
-	}
-	if scope.TenantID != "" {
-		payload["tenant_id"] = scope.TenantID
-	}
-	if scope.ProjectID != "" {
-		payload["project_id"] = scope.ProjectID
-	}
-	if scope.UserID != "" {
-		payload["user_id"] = scope.UserID
-	}
-	if scope.ScopeKey != "" {
-		payload["scope_key"] = scope.ScopeKey
-	}
-	return payload
-}
-
 func requestUserAgent(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -5539,10 +5479,6 @@ func (h *Handler) refreshTeamStore(config *runtimecfg.RuntimeConfig, configFile,
 		Path: strings.TrimSpace(storePath),
 		DSN:  storeDSN,
 	})
-	if err == nil {
-		store.SetTeamRunSessionLiveness(h.teamRunSessionLiveness())
-		store.SetTeamRunSessionProvisioner(h.teamRunSessionProvisioner())
-	}
 	if err != nil {
 		payload := map[string]interface{}{
 			"store_path": storePath,
@@ -5556,22 +5492,7 @@ func (h *Handler) refreshTeamStore(config *runtimecfg.RuntimeConfig, configFile,
 		return false, err
 	}
 
-	if lifecycle := h.teamLifecycleService(); lifecycle != nil {
-		lifecycle.StopAllLoops()
-	}
-	h.teamStoreMu.Lock()
-	oldStore := h.teamStore
-	h.teamStore = store
-	h.teamStoreConfigKey = configKey
-	h.teamClaimsManager = nil
-	h.teamOrchestrator = nil
-	h.teamLifecycle = nil
-	h.teamStoreMu.Unlock()
-
-	if oldStore != nil {
-		_ = oldStore.Close()
-	}
-	h.configureMailboxWriteThrough(h.getAgentControlMailboxStore())
+	h.replaceTeamStore(store, configKey)
 	payload := map[string]interface{}{
 		"store_path": storePath,
 		"uses_dsn":   storeDSN != "",
@@ -6334,8 +6255,10 @@ func (h *Handler) applyAgentRuntimeServices(a *agent.Agent, runtimeConfig *runti
 		broker.AgentSessions = &sessionAgentController{handler: h}
 		broker.ExecutionSupervisor = h.getExecutionSupervisor()
 		broker.TeamStore = store
+		broker.TeamTerminalReporter = h.teamTerminalReporter(store)
 		broker.TeamClaims = h.getTeamClaimsManager()
 		broker.TeamDispatcher = h
+		broker.TeamPlanProposer = handlerTeamPlanProposer{handler: h}
 		broker.TeamLifecycleChanged = func() {
 			if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 				lifecycle.SyncLoops()
@@ -12408,166 +12331,6 @@ func (h *Handler) ReloadRuntimeMCPs(w http.ResponseWriter, r *http.Request) {
 		"runtime": runtime,
 		"health":  runtimeHealthSummary(runtime),
 	})
-}
-
-// ReloadRuntimeTeams reloads the team store based on the current runtime config.
-func (h *Handler) ReloadRuntimeTeams(w http.ResponseWriter, r *http.Request) {
-	if err := h.authorizeUsageAdmin(r); err != nil {
-		h.writeError(w, http.StatusForbidden, err)
-		return
-	}
-	if h.runtimeConfig == nil {
-		h.writeError(w, http.StatusServiceUnavailable, errors.New(errors.ErrConfigInvalid, "runtime config not configured"))
-		return
-	}
-
-	var req struct {
-		DryRun bool `json:"dry_run,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "failed to parse request body"))
-		return
-	}
-	dryRun := req.DryRun
-	if raw := strings.TrimSpace(r.URL.Query().Get("dry_run")); raw != "" {
-		dryRun = parseOptionalBool(raw)
-	}
-	forceReload := false
-	if raw := strings.TrimSpace(r.URL.Query().Get("force")); raw != "" {
-		forceReload = parseOptionalBool(raw)
-	}
-	if force := strings.TrimSpace(r.URL.Query().Get("reload")); force != "" {
-		forceReload = forceReload || parseOptionalBool(force)
-	}
-
-	storePath := resolveRuntimeTeamStorePath(h.runtimeConfigFile, h.runtimeConfig.Team.StorePath)
-	storeDSN := strings.TrimSpace(h.runtimeConfig.Team.StoreDSN)
-	desiredKey := storePath + "|" + storeDSN
-
-	h.teamStoreMu.RLock()
-	currentKey := h.teamStoreConfigKey
-	currentStore := h.teamStore
-	h.teamStoreMu.RUnlock()
-
-	shouldReload := desiredKey != currentKey || forceReload
-	if currentKey == "" && desiredKey == "|" && currentStore != nil {
-		shouldReload = false
-	}
-
-	beforePath, beforeDSN := splitTeamStoreKey(currentKey)
-	before := map[string]interface{}{
-		"config_key": currentKey,
-		"store_path": beforePath,
-		"store_dsn":  beforeDSN,
-		"uses_dsn":   strings.TrimSpace(beforeDSN) != "",
-	}
-	after := map[string]interface{}{
-		"config_key": desiredKey,
-		"store_path": storePath,
-		"store_dsn":  storeDSN,
-		"uses_dsn":   storeDSN != "",
-	}
-
-	if dryRun {
-		h.writeJSON(w, http.StatusOK, map[string]interface{}{
-			"dry_run":      true,
-			"would_reload": shouldReload,
-			"force":        forceReload,
-			"current":      before,
-			"desired":      after,
-		})
-		return
-	}
-
-	traceID := "trace_" + uuid.NewString()
-	requestID := requestIDFromRequest(r)
-	startPayload := map[string]interface{}{
-		"store_path": storePath,
-		"uses_dsn":   storeDSN != "",
-		"current":    before,
-		"desired":    after,
-	}
-	startPayload["request_id"] = strings.TrimSpace(requestID)
-	startPayload["request_ip"] = requestRemoteIP(r)
-	startPayload["user_agent"] = requestUserAgent(r)
-	scope := h.resolveUsageScope(r, "", "", "")
-	if scope.TenantID != "" {
-		startPayload["tenant_id"] = scope.TenantID
-	}
-	if scope.ProjectID != "" {
-		startPayload["project_id"] = scope.ProjectID
-	}
-	if scope.UserID != "" {
-		startPayload["user_id"] = scope.UserID
-	}
-	if scope.ScopeKey != "" {
-		startPayload["scope_key"] = scope.ScopeKey
-	}
-	h.publishRuntimeEvent("team.store.reload.started", traceID, startPayload)
-	if forceReload {
-		h.publishRuntimeEvent("team.store.reload.forced", traceID, buildTeamReloadAuditPayload(r, h.resolveUsageScope(r, "", "", ""), before, after))
-	}
-
-	reloaded, err := h.refreshTeamStore(h.runtimeConfig, h.runtimeConfigFile, traceID, requestID)
-	if err != nil {
-		h.writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if !reloaded && forceReload {
-		store, err := team.NewSQLiteStore(&team.StoreConfig{
-			Path: strings.TrimSpace(storePath),
-			DSN:  storeDSN,
-		})
-		if err == nil {
-			store.SetTeamRunSessionLiveness(h.teamRunSessionLiveness())
-		}
-		if err != nil {
-			h.publishRuntimeEvent("team.store.reload_failed", traceID, map[string]interface{}{
-				"store_path": storePath,
-				"uses_dsn":   storeDSN != "",
-				"error":      err.Error(),
-				"force":      true,
-				"request_id": requestID,
-			})
-			h.writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if lifecycle := h.teamLifecycleService(); lifecycle != nil {
-			lifecycle.StopAllLoops()
-		}
-		h.teamStoreMu.Lock()
-		oldStore := h.teamStore
-		h.teamStore = store
-		h.teamStoreConfigKey = desiredKey
-		h.teamClaimsManager = nil
-		h.teamOrchestrator = nil
-		h.teamLifecycle = nil
-		h.teamStoreMu.Unlock()
-		if oldStore != nil {
-			_ = oldStore.Close()
-		}
-		reloaded = true
-		h.publishRuntimeEvent("team.store.reloaded", traceID, map[string]interface{}{
-			"store_path": storePath,
-			"uses_dsn":   storeDSN != "",
-			"force":      true,
-			"request_id": requestID,
-		})
-		if lifecycle := h.teamLifecycleService(); lifecycle != nil {
-			lifecycle.SyncLoops()
-		}
-	}
-
-	payload := map[string]interface{}{
-		"trace_id":   traceID,
-		"reloaded":   reloaded,
-		"store_path": storePath,
-		"uses_dsn":   storeDSN != "",
-		"force":      forceReload,
-		"current":    before,
-		"desired":    after,
-	}
-	h.writeJSON(w, http.StatusOK, payload)
 }
 
 func summarizeRuntimeTrace(events []runtimeevents.Event) map[string]interface{} {

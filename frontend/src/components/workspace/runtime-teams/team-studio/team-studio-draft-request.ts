@@ -16,11 +16,6 @@ import {
 // 运行草稿请求的单一构造入口：Team Studio（高级模式）与三步向导共用，
 // 避免两条创建路径各自拼装 config 导致字段漂移。
 
-export type TeamStudioPlanBindingInput = {
-  planId: string;
-  planRevision: number | null;
-};
-
 export type TeamStudioDraftInput = {
   goal: string;
   members: StudioMember[];
@@ -28,20 +23,18 @@ export type TeamStudioDraftInput = {
   dependencies: StudioDependency[];
   policySettings: PolicySettings;
   preferenceSettings: PreferenceSettings;
-  planBinding: TeamStudioPlanBindingInput;
 };
 
 export function buildTeamStudioDraftRequest(
   input: TeamStudioDraftInput,
 ): RuntimeCreateTeamRunDraftRequest {
   const { goal, members, tasks, dependencies } = input;
-  const { policySettings, preferenceSettings, planBinding } = input;
+  const { policySettings, preferenceSettings } = input;
 
   const normalizedMembers = members.map((member) => ({
     id: member.id.trim(),
     name: member.name.trim(),
     role: member.role.trim(),
-    profile: member.profile.trim(),
     capabilities: splitList(member.capabilities),
     session_id: member.session_id.trim(),
     state: member.state.trim() || "idle",
@@ -116,12 +109,6 @@ export function buildTeamStudioDraftRequest(
   };
 
   return {
-    ...(planBinding.planId && planBinding.planRevision
-      ? {
-          plan_id: planBinding.planId,
-          plan_revision: planBinding.planRevision,
-        }
-      : {}),
     goal: goal.trim(),
     config: {
       strategy: "manual",

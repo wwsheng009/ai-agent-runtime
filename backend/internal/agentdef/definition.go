@@ -36,7 +36,44 @@ const (
 	SourceUser    Source = "user"
 	SourceProject Source = "project"
 	SourceProfile Source = "profile"
+	// SourceTeamRole is assigned to a Team member role projected from the
+	// Blueprint's embedded RoleSpec.
+	SourceTeamRole Source = "team_role"
 )
+
+// RoleRef explicitly identifies a reusable role without relying on a
+// name-only lookup. Source is optional for the legacy agent_type path; an
+// explicit agent_ref should set it so file definitions and Team member roles
+// with the same key cannot be confused.
+type RoleRef struct {
+	Source  string `json:"source,omitempty"`
+	Key     string `json:"key"`
+	Version int64  `json:"version,omitempty"`
+}
+
+// RoleSnapshot is the admission-time capture of a resolved role. It freezes
+// the shared RoleSpec value object for both subagent_spawn.agent_ref and Team
+// workers; hosts persist it in child-session metadata so actor rebuilds apply
+// the same prompt, defaults, and narrowing policy even if the mutable registry
+// changes later.
+type RoleSnapshot struct {
+	Ref         RoleRef  `json:"ref"`
+	Spec        RoleSpec `json:"role_spec"`
+	ContentHash string   `json:"content_hash"`
+}
+
+// Binding rebuilds the runtime projection from the captured RoleSpec. It
+// performs no registry or filesystem lookup.
+func (s *RoleSnapshot) Binding() (*Binding, error) {
+	if s == nil {
+		return nil, nil
+	}
+	definition, err := RoleSpecToDefinition(s.Ref.Key, s.Ref.Source, s.Spec)
+	if err != nil {
+		return nil, err
+	}
+	return BuildBinding(definition)
+}
 
 // Definition is the portable agent role definition (Grok-style AgentDefinition).
 type Definition struct {

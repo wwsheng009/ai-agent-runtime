@@ -161,7 +161,7 @@ describe("useComposerImageSubmit", () => {
     expect(controller?.notice?.tone).toBe("success");
   });
 
-  it("passes the selected Team Blueprint identity through image submission", async () => {
+  it("passes the selected Team Template identity through image submission", async () => {
     submitMock.mockResolvedValue({
       pending: false,
       attachedImages: 1,
@@ -169,8 +169,8 @@ describe("useComposerImageSubmit", () => {
       result: { output: "team reply" },
     });
     const teamRef = {
-      definition_id: "definition-review",
-      blueprint_key: "review-team",
+      template_id: "definition-review",
+      template_key: "review-team",
       version: 3,
     } satisfies RuntimeTeamReference;
     const submit = renderSubmit();

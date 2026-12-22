@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { RuntimeApiError } from "@/api/runtime/shared";
@@ -10,6 +10,7 @@ import {
   type RuntimeTeamProductCapabilities,
   type RuntimeTeamRunPreflightReport,
   type RuntimeTeamRun,
+  type RuntimeTeamRunResponse,
 } from "@/lib/runtime-api";
 
 import {
@@ -27,17 +28,42 @@ import {
 
 type UseRuntimeTeamRunMonitorProps = {
   capabilities: RuntimeTeamProductCapabilities;
+  initialDetail?: RuntimeTeamRunResponse | null;
   onRunUpdated: (run: RuntimeTeamRun) => void;
   run: RuntimeTeamRun;
 };
 
+function canHaveSummary(run: RuntimeTeamRun) {
+  return (
+    isTerminal(run) &&
+    (run.summary_state === "ready" || run.summary_state === "failed")
+  );
+}
+
+function matchesDetail(
+  detail: RuntimeTeamRunResponse | null,
+  run: RuntimeTeamRun,
+) {
+  const snapshot = detail?.run;
+  return (
+    snapshot?.id === run.id &&
+    snapshot.version === run.version &&
+    snapshot.event_seq === run.event_seq &&
+    snapshot.status === run.status &&
+    snapshot.summary_state === run.summary_state
+  );
+}
+
 export function useRuntimeTeamRunMonitor({
   capabilities,
+  initialDetail = null,
   onRunUpdated,
   run,
 }: UseRuntimeTeamRunMonitorProps) {
   const { t } = useTranslation("workspace");
   const [observedRun, setObservedRun] = useState(run);
+  const [detail, setDetail] = useState(initialDetail);
+  const terminalRevision = isTerminal(run) ? `${run.version}:${run.event_seq}` : "";
   const [error, setError] = useState<string | null>(null);
   const [temporarilyUnavailable, setTemporarilyUnavailable] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -63,11 +89,20 @@ export function useRuntimeTeamRunMonitor({
   });
   const observedRunRef = useRef(run);
   const onRunUpdatedRef = useRef(onRunUpdated);
-  onRunUpdatedRef.current = onRunUpdated;
   const selectedRunIdRef = useRef(run.id);
-  selectedRunIdRef.current = run.id;
   const tRef = useRef(t);
-  tRef.current = t;
+
+  useEffect(() => {
+    onRunUpdatedRef.current = onRunUpdated;
+    tRef.current = t;
+  }, [onRunUpdated, t]);
+
+  useEffect(() => {
+    selectedRunIdRef.current = run.id;
+    return () => {
+      selectedRunIdRef.current = "";
+    };
+  }, [run.id]);
 
   useEffect(() => {
     const previousRun = observedRunRef.current;
@@ -191,6 +226,11 @@ export function useRuntimeTeamRunMonitor({
       ) {
         return null;
       }
+      if (response.run.id !== run.id) {
+        throw new Error(
+          tRef.current("panels.teamsPanels.runs.selectedRunUnavailable"),
+        );
+      }
       const previousRun = observedRunRef.current;
       if (
         response.run.version < previousRun.version ||
@@ -206,6 +246,9 @@ export function useRuntimeTeamRunMonitor({
         response.run.version > previousRun.version;
       observedRunRef.current = response.run;
       setObservedRun(response.run);
+      // Replace even when the CAS did not move: a newer diagnostic may
+      // supersede a usable body before the Run projection has caught up.
+      setDetail(response);
       onRunUpdatedRef.current(response.run);
       setError(null);
       setTemporarilyUnavailable(false);
@@ -267,6 +310,16 @@ export function useRuntimeTeamRunMonitor({
     }
   }, [run.id]);
 
+  // Reading a detail must not restart polling, but visibility changes need
+  // the latest detail and the remaining observation budget.
+  const needsObservation = useEffectEvent(() => {
+    const current = observedRunRef.current;
+    return (
+      shouldObserve(current, terminalSummaryObservationRef.current.count) ||
+      (canHaveSummary(current) && !matchesDetail(detail, current))
+    );
+  });
+
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
@@ -323,11 +376,13 @@ export function useRuntimeTeamRunMonitor({
         window.clearTimeout(timer);
         timer = undefined;
       }
-      void observe();
+      if (needsObservation()) {
+        void observe();
+      }
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    if (shouldObserve(run, terminalSummaryObservationRef.current.count)) {
+    if (needsObservation()) {
       void observe();
     }
 
@@ -342,10 +397,7 @@ export function useRuntimeTeamRunMonitor({
       preflightControllerRef.current?.abort();
       preflightControllerRef.current = null;
     };
-    // The selected run ID and Runtime observation callback define this polling
-    // lifecycle. `observedRun` is intentionally last-known-good local state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [observeRun, run.id, run.status, run.summary_state]);
+  }, [observeRun, run.id, run.status, run.summary_state, terminalRevision]);
 
   const canStart =
     observedRun.status.trim().toLowerCase() === "draft" &&
@@ -472,6 +524,10 @@ export function useRuntimeTeamRunMonitor({
     setPreflightDetailsAnchor,
     startError,
     statusLabel,
+    summaryDetail:
+      canHaveSummary(observedRun) && matchesDetail(detail, observedRun)
+        ? detail
+        : null,
     summaryLabel,
     temporarilyUnavailable,
     observedRun,

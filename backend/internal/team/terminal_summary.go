@@ -15,6 +15,34 @@ type TerminalTaskOutcome struct {
 	ResultRef  string     `json:"result_ref,omitempty"`
 	RetryCount int        `json:"retry_count,omitempty"`
 	Retryable  bool       `json:"retryable,omitempty"`
+	BestEffort bool       `json:"best_effort,omitempty"`
+	Unverified bool       `json:"unverified,omitempty"`
+}
+
+func (t Task) unverified() bool {
+	return t.BestEffort && failedDependencyStatus(t.Status)
+}
+
+func (t Task) summaryStatus() string {
+	if t.unverified() {
+		return string(t.Status) + "; best-effort, unverified"
+	}
+	return string(t.Status)
+}
+
+// Preserve gaps even when a generated lead summary omits them.
+func unverifiedTasksNote(tasks []Task) string {
+	var titles []string
+	for _, task := range tasks {
+		if task.unverified() {
+			titles = append(titles, truncateLine(firstNonEmptyString(task.Title, task.Goal, task.ID), 96))
+		}
+	}
+	if len(titles) == 0 {
+		return ""
+	}
+	sort.Strings(titles)
+	return "Best-effort tasks left unverified: " + strings.Join(titles, ", ")
 }
 
 type terminalOutcomeSnapshot struct {
@@ -71,6 +99,8 @@ func buildTerminalOutcomeSnapshot(tasks []Task) terminalOutcomeSnapshot {
 			Summary:    strings.TrimSpace(task.Summary),
 			RetryCount: task.RetryCount,
 			Retryable:  task.Status == TaskStatusFailed,
+			BestEffort: task.BestEffort,
+			Unverified: task.unverified(),
 		}
 		if task.ResultRef != nil {
 			outcome.ResultRef = strings.TrimSpace(*task.ResultRef)

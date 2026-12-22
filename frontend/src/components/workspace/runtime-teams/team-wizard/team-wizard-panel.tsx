@@ -45,8 +45,6 @@ export type TeamWizardSeed = {
 
 type TeamWizardPanelProps = {
   capabilities: RuntimeTeamProductCapabilities;
-  initialPlanId?: string;
-  initialPlanRevision?: number | null;
   onCancel: () => void;
   onCreated: (run: RuntimeTeamRun) => void;
   onAdvanced: (seed: TeamWizardSeed) => void;
@@ -101,8 +99,6 @@ async function discardProvisionedSessions(sessionIds: string[]) {
 
 export function TeamWizardPanel({
   capabilities,
-  initialPlanId,
-  initialPlanRevision = null,
   onCancel,
   onCreated,
   onAdvanced,
@@ -199,7 +195,6 @@ export function TeamWizardPanel({
         id,
         name: translate("panels.teamsPanels.studio.wizard.newMemberName"),
         role: "implementer",
-        profile: "implementer",
         capabilities: "",
         session_id: "",
         state: "idle",
@@ -317,10 +312,6 @@ export function TeamWizardPanel({
       dependencies,
       policySettings: defaultPolicySettings,
       preferenceSettings: defaultPreferenceSettings,
-      planBinding: {
-        planId: initialPlanId ?? "",
-        planRevision: initialPlanRevision,
-      },
     });
     try {
       const response = await createRuntimeTeamRunDraft(request, {

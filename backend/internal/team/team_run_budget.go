@@ -39,7 +39,6 @@ type TeamRunBudgetRemaining struct {
 
 type TeamRunBudgetStatus struct {
 	RunID           string                 `json:"run_id"`
-	LegacyTeamID    string                 `json:"legacy_team_id,omitempty"`
 	Active          bool                   `json:"active"`
 	Configured      bool                   `json:"configured"`
 	Limits          TeamRunBudgetLimits    `json:"limits"`
@@ -93,14 +92,14 @@ func (status *TeamRunBudgetStatus) TaskBudget() TeamTaskBudget {
 
 type TeamRunBudgetReader interface {
 	GetTeamRunBudget(ctx context.Context, ownerID, workspaceID, runID string) (*TeamRunBudgetStatus, error)
-	GetTeamRunBudgetByTeamID(ctx context.Context, legacyTeamID string) (*TeamRunBudgetStatus, error)
+	GetTeamRunBudgetForRun(ctx context.Context, runID string) (*TeamRunBudgetStatus, error)
 }
 
 type TeamRunBudgetStore interface {
 	TeamRunBudgetReader
-	RecordTeamRunTaskUsage(ctx context.Context, legacyTeamID string, usage TeamRunTaskUsageRecord) (*TeamRunBudgetStatus, error)
-	MarkTeamRunBudgetExhausted(ctx context.Context, legacyTeamID, reason string) (bool, error)
-	FailUnstartedTasksForBudget(ctx context.Context, legacyTeamID, reason string) ([]Task, error)
+	RecordTeamRunTaskUsage(ctx context.Context, runID string, usage TeamRunTaskUsageRecord) (*TeamRunBudgetStatus, error)
+	MarkTeamRunBudgetExhausted(ctx context.Context, runID, reason string) (bool, error)
+	FailUnstartedTasksForBudget(ctx context.Context, runID, reason string) ([]Task, error)
 }
 
 func TeamRunBudgetLimitsFromSettings(settings *TeamRunEffectiveSettings) TeamRunBudgetLimits {

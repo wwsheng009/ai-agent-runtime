@@ -16,7 +16,7 @@ export function ComposerSelectedTeamReference({
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pt-2" data-composer-team-reference>
       <span className="inline-flex min-h-8 max-w-full items-center gap-2 rounded-full border border-accent-teal/35 bg-accent-teal/10 px-3 text-sm text-foreground">
-        <span className="truncate" title={team.blueprint_key}>
+        <span className="truncate" title={team.template_key}>
           {label}
         </span>
         <button

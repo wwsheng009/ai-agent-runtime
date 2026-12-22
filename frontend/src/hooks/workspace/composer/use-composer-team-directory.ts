@@ -46,12 +46,12 @@ export function useComposerTeamDirectory(enabled: boolean) {
 
   const group = useMemo<ComposerReferenceGroup>(() => {
     const items: ComposerReferenceItem[] = state.teams.map((team) => ({
-      id: team.definition_id,
+      id: team.template_id,
       label: team.name,
-      insertText: team.blueprint_key,
+      insertText: team.template_key,
       description: team.capability,
       keywords: [
-        team.blueprint_key,
+        team.template_key,
         team.goal_template ?? "",
         ...(team.members ?? []).flatMap((member) => [
           member.member_key,

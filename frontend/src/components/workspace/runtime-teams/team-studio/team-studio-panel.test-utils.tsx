@@ -2,8 +2,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import type {
-  RuntimeTeamPlan,
-  RuntimeTeamPlanRevision,
   RuntimeTeamProductCapabilities,
   RuntimeTeamRun,
 } from "@/types/runtime";
@@ -25,33 +23,6 @@ export const createdRun = {
   summary_state: "not_applicable",
   created_at: "2026-11-22T12:00:00Z",
 } satisfies RuntimeTeamRun;
-
-export const publishedPlan = {
-  id: "plan-published-1",
-  owner_id: "owner-1",
-  workspace_id: "workspace-1",
-  blueprint_definition_id: "blueprint-1",
-  blueprint_version: 2,
-  goal: "Ship the published workflow",
-  status: "compiled",
-  latest_revision: 2,
-  created_at: "2026-11-22T12:00:00Z",
-  updated_at: "2026-11-22T12:00:00Z",
-} satisfies RuntimeTeamPlan;
-
-export const publishedRevisionOne = {
-  id: "plan-revision-1",
-  plan_id: publishedPlan.id,
-  revision: 1,
-  content_hash: "hash-revision-one",
-} as RuntimeTeamPlanRevision;
-
-export const publishedRevisionTwo = {
-  id: "plan-revision-2",
-  plan_id: publishedPlan.id,
-  revision: 2,
-  content_hash: "hash-revision-two",
-} as RuntimeTeamPlanRevision;
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
   IS_REACT_ACT_ENVIRONMENT?: boolean;

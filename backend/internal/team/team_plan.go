@@ -2,87 +2,36 @@ package team
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
 const (
-	TeamPlanSchemaVersion  = 1
-	TeamPlanStatusCompiled = "compiled"
+	TeamPlanSchemaVersion = 1
 
-	maxTeamPlanTasks             = 1000
-	maxTeamPlanDynamicTasks      = 1000
-	maxTeamPlanFixCycles         = 10
-	maxTeamPlanReplanCycles      = 10
-	maxTeamPlanRoleAssignments   = maxTeamBlueprintMembers + 1
-	maxTeamPlanGates             = maxTeamWorkflowPhases
-	maxTeamPlanAcceptanceLength  = 4096
-	maxTeamPlanTaskIDLength      = 129
-	maxTeamPlanPathLength        = 4096
-	maxTeamPlanRevisionListLimit = 500
-	maxTeamPlanRequestKeyLength  = maxTeamResourceKeyLength
-	maxTeamPlanContentBytes      = maxTeamRunSnapshotBytes
-	maxTeamPlanFindings          = 256
+	maxTeamPlanTasks            = 1000
+	maxTeamPlanDynamicTasks     = 1000
+	maxTeamPlanFixCycles        = 10
+	maxTeamPlanReplanCycles     = 10
+	maxTeamPlanRoleAssignments  = maxTeamTemplateMembers + 1
+	maxTeamPlanGates            = maxTeamWorkflowPhases
+	maxTeamPlanAcceptanceLength = 4096
+	maxTeamPlanTaskIDLength     = 129
+	maxTeamPlanPathLength       = 4096
+	maxTeamPlanContentBytes     = maxTeamRunSnapshotBytes
+	maxTeamPlanFindings         = 256
 )
 
 var (
-	ErrTeamPlanNotFound            = errors.New("Team Plan not found")
-	ErrTeamPlanRevisionNotFound    = errors.New("Team Plan revision not found")
-	ErrTeamPlanVersionConflict     = errors.New("Team Plan version conflict")
-	ErrTeamPlanIdempotencyConflict = errors.New("Team Plan idempotency key conflicts with another request")
-	ErrTeamPlanInvalid             = errors.New("invalid Team Plan")
-	ErrTeamPlanBlueprintNotFound   = errors.New("Team Blueprint revision not found")
-	ErrTeamPlanWorkflowUnresolved  = errors.New("Team Workflow revision is unresolved")
-	ErrTeamPlanRoleUnavailable     = errors.New("Team Plan role slot is unavailable")
-	ErrTeamPlanBlueprintArchived   = errors.New("Team Blueprint is archived")
-	teamPlanTaskIDPattern          = teamWorkflowReferencePattern
+	ErrTeamPlanInvalid          = errors.New("invalid Team Plan")
+	ErrTeamPlanTemplateNotFound = errors.New("Team Template revision not found")
+	ErrTeamPlanRoleUnavailable  = errors.New("Team Plan role slot is unavailable")
+	teamPlanTaskIDPattern       = teamTaskReferencePattern
 )
-
-// TeamPlan is the mutable registry projection for a compiled plan. The
-// executable graph itself lives in immutable TeamPlanRevision rows.
-//
-// A Plan is intentionally not a runtime Team or Task record. It contains no
-// leases, attempts, sessions, status transitions, or execution results. Those
-// remain owned by the existing Team execution kernel.
-type TeamPlan struct {
-	ID                    string    `json:"id"`
-	OwnerID               string    `json:"owner_id"`
-	WorkspaceID           string    `json:"workspace_id"`
-	BlueprintDefinitionID string    `json:"blueprint_definition_id"`
-	BlueprintVersion      int64     `json:"blueprint_version"`
-	Goal                  string    `json:"goal"`
-	Status                string    `json:"status"`
-	LatestRevision        int64     `json:"latest_revision"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
-}
-
-// TeamPlanRevision is an immutable compiled Task Graph snapshot. The
-// blueprint, profile, and workflow references are copied into the revision so
-// a later draft edit cannot change the meaning of an already compiled plan.
-type TeamPlanRevision struct {
-	ID                    string                                  `json:"id"`
-	PlanID                string                                  `json:"plan_id"`
-	Revision              int64                                   `json:"revision"`
-	SchemaVersion         int                                     `json:"schema_version"`
-	BlueprintDefinitionID string                                  `json:"blueprint_definition_id"`
-	BlueprintVersion      int64                                   `json:"blueprint_version"`
-	BlueprintRevisionID   string                                  `json:"blueprint_revision_id"`
-	BlueprintContentHash  string                                  `json:"blueprint_content_hash"`
-	ResolvedProfiles      []TeamBlueprintResolvedProfileReference `json:"resolved_profiles"`
-	ResolvedWorkflow      *TeamWorkflowResolvedReference          `json:"resolved_workflow"`
-	Config                json.RawMessage                         `json:"config"`
-	ContentHash           string                                  `json:"content_hash"`
-	CreatedBy             string                                  `json:"created_by"`
-	CreatedAt             time.Time                               `json:"created_at"`
-	Compiled              bool                                    `json:"compiled"`
-}
 
 // TeamPlanRoleAssignment records the logical role-slot resolution performed
 // by the compiler. It deliberately contains no runtime session identifier.
@@ -114,6 +63,21 @@ type TeamPlanTask struct {
 	WritePaths          []string `json:"write_paths,omitempty"`
 }
 
+// Manual Plan edits follow the same strict-by-default rule as Workflows.
+func (t *TeamPlanTask) UnmarshalJSON(raw []byte) error {
+	type planTask TeamPlanTask
+	value := planTask{Required: true}
+	if err := decodeStrictTeamWorkflowJSON(raw, &value); err != nil {
+		return err
+	}
+	*t = TeamPlanTask(value)
+	return nil
+}
+
+func (t TeamPlanTask) bestEffort() bool {
+	return !t.Required && (t.Kind == "" || t.Kind == "task")
+}
+
 // TeamPlanGate preserves the fixed Workflow gate contract and binds it to a
 // generated review task. Condition evaluation remains enum-based; there is no
 // arbitrary expression evaluator.
@@ -138,7 +102,7 @@ type TeamPlanLimits struct {
 type TeamPlanConfig struct {
 	SchemaVersion   int                      `json:"schema_version"`
 	Goal            string                   `json:"goal"`
-	BlueprintKey    string                   `json:"blueprint_key"`
+	TemplateKey     string                   `json:"template_key"`
 	WorkflowKey     string                   `json:"workflow_key"`
 	RoleAssignments []TeamPlanRoleAssignment `json:"role_assignments"`
 	Tasks           []TeamPlanTask           `json:"tasks"`
@@ -168,54 +132,39 @@ func (e *TeamPlanValidationError) Unwrap() error {
 	return ErrTeamPlanInvalid
 }
 
-// TeamPlanCompileRequest is the trusted, owner/workspace-scoped input for a
-// deterministic compile. BlueprintVersion must identify an immutable
-// TeamDefinitionVersion row. PlanID/ExpectedRevision are used to append a
-// newer candidate revision to an existing plan; leaving PlanID empty creates a
-// new plan. IdempotencyKey is mandatory so transport retries cannot append
-// duplicate graph revisions.
-type TeamPlanCompileRequest struct {
-	OwnerID          string
-	WorkspaceID      string
-	BlueprintID      string
-	BlueprintVersion int64
-	PlanID           string
-	ExpectedRevision int64
-	Goal             string
-	IdempotencyKey   string
-	CreatedBy        string
-}
-
-type TeamPlanRegistry interface {
-	CompileTeamPlan(context.Context, TeamPlanCompileRequest) (*TeamPlan, *TeamPlanRevision, error)
-	GetTeamPlan(context.Context, string, string, string) (*TeamPlan, error)
-	ListTeamPlans(context.Context, string, string, string, int) ([]TeamPlan, error)
-	GetTeamPlanRevision(context.Context, string, string, string, int64) (*TeamPlanRevision, error)
-	ListTeamPlanRevisions(context.Context, string, string, string) ([]TeamPlanRevision, error)
-}
-
-// TeamPlanCompilation is the pure compiler result used by both tests and the
-// SQLite registry. It carries all immutable source references needed by the
-// persistence layer but performs no execution-store writes.
+// TeamPlanCompilation is the pure compiler result embedded directly into a
+// TeamRun snapshot. It carries all immutable source references needed by the
+// Run and performs no registry or execution-store writes.
 type TeamPlanCompilation struct {
-	Config                TeamPlanConfig
-	Canonical             json.RawMessage
-	ContentHash           string
-	BlueprintDefinitionID string
-	BlueprintVersion      int64
-	BlueprintRevisionID   string
-	BlueprintContentHash  string
-	ResolvedProfiles      []TeamBlueprintResolvedProfileReference
-	ResolvedWorkflow      *TeamWorkflowResolvedReference
+	Config              TeamPlanConfig
+	Canonical           json.RawMessage
+	ContentHash         string
+	TemplateID          string
+	TemplateVersion     int64
+	TemplateRevisionID  string
+	TemplateContentHash string
 }
 
-// CompileTeamPlanFromBlueprint compiles a published Blueprint revision and its
-// resolved Workflow snapshot into a deterministic, structured Task Graph.
-// The function intentionally does not call the mutable Profile or Workflow
-// registries and does not create runtime Team/Task rows.
-func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal string) (*TeamPlanCompilation, error) {
+func validateTeamPlanTemplateContent(config json.RawMessage, contentHash string) (*TeamTemplateConfig, json.RawMessage, error) {
+	canonical, blueprint, findings := ValidateTeamTemplateConfig(config)
+	if len(findings) > 0 {
+		return nil, nil, teamPlanValidationFromTemplateFindings(findings)
+	}
+	if digestTeamResource(canonical) != contentHash {
+		return nil, nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
+			teamPlanFinding("template_revision.content_hash", "template_snapshot_hash_mismatch", "Template content hash does not match its immutable snapshots"),
+		}}
+	}
+	return &blueprint, canonical, nil
+}
+
+// CompileTeamPlanFromTemplate compiles a published Template revision and its
+// embedded Workflow configuration into a deterministic, structured Task Graph.
+// The function intentionally does not call any mutable registry and does not
+// create runtime Team/Task rows.
+func CompileTeamPlanFromTemplate(blueprintRevision *TeamTemplateVersion, goal string) (*TeamPlanCompilation, error) {
 	if blueprintRevision == nil {
-		return nil, ErrTeamPlanBlueprintNotFound
+		return nil, ErrTeamPlanTemplateNotFound
 	}
 	goal, err := validateTeamRunGoal(goal)
 	if err != nil {
@@ -225,86 +174,42 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 	}
 	if strings.TrimSpace(blueprintRevision.ID) == "" || blueprintRevision.Version <= 0 {
 		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("blueprint_revision", "invalid_reference", "must identify an immutable Blueprint revision"),
+			teamPlanFinding("template_revision", "invalid_reference", "must identify an immutable Template revision"),
 		}}
 	}
-	if blueprintRevision.SchemaVersion != TeamBlueprintSchemaVersion {
+	if blueprintRevision.SchemaVersion != TeamTemplateConfigSchemaVersion {
 		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("blueprint_revision.schema_version", "unsupported_schema_version", "must identify a supported published Blueprint schema"),
+			teamPlanFinding("template_revision.schema_version", "unsupported_schema_version", "must identify a supported published Template schema"),
 		}}
 	}
 	if strings.TrimSpace(blueprintRevision.ContentHash) == "" {
 		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("blueprint_revision.content_hash", "missing_content_hash", "must be present on a published Blueprint revision"),
+			teamPlanFinding("template_revision.content_hash", "missing_content_hash", "must be present on a published Template revision"),
 		}}
 	}
 
-	canonicalBlueprint, blueprint, blueprintFindings := ValidateTeamBlueprint(blueprintRevision.Config)
-	if len(blueprintFindings) > 0 {
-		return nil, teamPlanValidationFromBlueprintFindings(blueprintFindings)
-	}
-	blueprintEnvelope, err := json.Marshal(struct {
-		Config           json.RawMessage                         `json:"config"`
-		ResolvedProfiles []TeamBlueprintResolvedProfileReference `json:"resolved_profiles"`
-		ResolvedWorkflow *TeamWorkflowResolvedReference          `json:"resolved_workflow,omitempty"`
-	}{
-		Config:           canonicalBlueprint,
-		ResolvedProfiles: cloneTeamBlueprintResolvedProfiles(blueprintRevision.ResolvedProfiles),
-		ResolvedWorkflow: cloneTeamWorkflowResolvedReference(blueprintRevision.ResolvedWorkflow),
-	})
+	blueprint, _, err := validateTeamPlanTemplateContent(blueprintRevision.Config, blueprintRevision.ContentHash)
 	if err != nil {
-		return nil, fmt.Errorf("encode Team Blueprint snapshot for Plan compile: %w", err)
+		return nil, err
 	}
-	if digestTeamResource(blueprintEnvelope) != blueprintRevision.ContentHash {
+	if blueprint.Workflow == nil {
 		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("blueprint_revision.content_hash", "blueprint_snapshot_hash_mismatch", "Blueprint content hash does not match its immutable snapshots"),
+			teamPlanFinding("workflow", "workflow_required", "a workflow-backed Team Template must embed a Workflow before planning"),
 		}}
 	}
-	if blueprint.WorkflowRef == nil {
-		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("workflow_ref", "workflow_required", "a published Blueprint must resolve a Workflow before planning"),
-		}}
+	workflowRaw, err := json.Marshal(blueprint.Workflow)
+	if err != nil {
+		return nil, fmt.Errorf("encode embedded Team Template Workflow: %w", err)
 	}
-	if blueprintRevision.ResolvedWorkflow == nil {
-		return nil, ErrTeamPlanWorkflowUnresolved
-	}
-	workflowRef := cloneTeamWorkflowResolvedReference(blueprintRevision.ResolvedWorkflow)
-	if workflowRef == nil ||
-		strings.TrimSpace(workflowRef.WorkflowID) == "" ||
-		strings.TrimSpace(workflowRef.VersionID) == "" ||
-		workflowRef.Version <= 0 ||
-		strings.TrimSpace(workflowRef.ContentHash) == "" {
-		return nil, ErrTeamPlanWorkflowUnresolved
-	}
-	if workflowRef.WorkflowKey != blueprint.WorkflowRef.WorkflowKey ||
-		workflowRef.Version != blueprint.WorkflowRef.Version {
-		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("workflow_ref", "workflow_revision_mismatch", "resolved Workflow revision does not match the Blueprint reference"),
-		}}
-	}
-	canonicalWorkflow, workflow, workflowFindings := ValidateTeamWorkflowJSON(workflowRef.Config)
+	_, workflow, workflowFindings := ValidateTeamWorkflowJSON(workflowRaw)
 	if len(workflowFindings) > 0 {
 		return nil, teamPlanValidationFromWorkflowFindings(workflowFindings)
 	}
-	if workflow.WorkflowKey != workflowRef.WorkflowKey {
-		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("resolved_workflow.workflow_key", "workflow_revision_mismatch", "resolved Workflow metadata does not match its immutable configuration"),
-		}}
-	}
-	if digestTeamResource(canonicalWorkflow) != workflowRef.ContentHash {
-		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("resolved_workflow.content_hash", "workflow_snapshot_hash_mismatch", "resolved Workflow content hash does not match its immutable configuration"),
-		}}
-	}
 
-	profiles := cloneTeamBlueprintResolvedProfiles(blueprintRevision.ResolvedProfiles)
-	if findings := validateResolvedPlanProfiles(profiles); len(findings) > 0 {
-		return nil, &TeamPlanValidationError{Findings: findings}
-	}
 	planGoal := renderTeamPlanGoal(blueprint.GoalTemplate, goal)
-	if planGoal == "" || !validProfileText(planGoal, maxTeamRunGoalLength) {
+	if planGoal == "" || !validRoleText(planGoal, maxTeamRunGoalLength) {
 		return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-			teamPlanFinding("goal_template", "invalid_rendered_goal", "rendered Blueprint goal must be valid non-empty text"),
+			teamPlanFinding("goal_template", "invalid_rendered_goal", "rendered Team Template goal must be valid non-empty text"),
 		}}
 	}
 
@@ -346,7 +251,7 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 			path := fmt.Sprintf("workflow.phases[%d].task_templates[%d]", phaseIndex, taskIndex)
 			if taskCount > blueprint.Limits.MaxTasks {
 				return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-					teamPlanFinding("tasks", "task_limit_exceeded", "compiled tasks exceed the Blueprint max_tasks limit"),
+					teamPlanFinding("tasks", "task_limit_exceeded", "compiled tasks exceed the Team Template max_tasks limit"),
 				}}
 			}
 			role := strings.TrimSpace(template.Role)
@@ -397,7 +302,7 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 			taskCount++
 			if taskCount > blueprint.Limits.MaxTasks {
 				return nil, &TeamPlanValidationError{Findings: []TeamPlanFinding{
-					teamPlanFinding("tasks", "task_limit_exceeded", "compiled tasks including review gates exceed the Blueprint max_tasks limit"),
+					teamPlanFinding("tasks", "task_limit_exceeded", "compiled tasks including review gates exceed the Team Template max_tasks limit"),
 				}}
 			}
 			reviewGoal := fmt.Sprintf(
@@ -435,7 +340,7 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 	config := TeamPlanConfig{
 		SchemaVersion:   TeamPlanSchemaVersion,
 		Goal:            planGoal,
-		BlueprintKey:    blueprint.BlueprintKey,
+		TemplateKey:     blueprint.TemplateKey,
 		WorkflowKey:     workflow.WorkflowKey,
 		RoleAssignments: roleAssignments,
 		Tasks:           tasks,
@@ -452,33 +357,29 @@ func CompileTeamPlanFromBlueprint(blueprintRevision *TeamDefinitionVersion, goal
 		return nil, &TeamPlanValidationError{Findings: planFindings}
 	}
 	envelope, err := json.Marshal(struct {
-		SchemaVersion        int                                     `json:"schema_version"`
-		BlueprintRevisionID  string                                  `json:"blueprint_revision_id"`
-		BlueprintContentHash string                                  `json:"blueprint_content_hash"`
-		Workflow             *TeamWorkflowResolvedReference          `json:"workflow"`
-		ResolvedProfiles     []TeamBlueprintResolvedProfileReference `json:"resolved_profiles"`
-		Config               json.RawMessage                         `json:"config"`
+		SchemaVersion       int                 `json:"schema_version"`
+		TemplateRevisionID  string              `json:"template_revision_id"`
+		TemplateContentHash string              `json:"template_content_hash"`
+		Workflow            *TeamWorkflowConfig `json:"workflow"`
+		Config              json.RawMessage     `json:"config"`
 	}{
-		SchemaVersion:        TeamPlanSchemaVersion,
-		BlueprintRevisionID:  blueprintRevision.ID,
-		BlueprintContentHash: blueprintRevision.ContentHash,
-		Workflow:             workflowRef,
-		ResolvedProfiles:     profiles,
-		Config:               canonicalPlan,
+		SchemaVersion:       TeamPlanSchemaVersion,
+		TemplateRevisionID:  blueprintRevision.ID,
+		TemplateContentHash: blueprintRevision.ContentHash,
+		Workflow:            cloneTeamWorkflowConfig(&workflow),
+		Config:              canonicalPlan,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode Team Plan content envelope: %w", err)
 	}
 	return &TeamPlanCompilation{
-		Config:                normalizedPlan,
-		Canonical:             canonicalPlan,
-		ContentHash:           digestTeamResource(envelope),
-		BlueprintDefinitionID: blueprintRevision.DefinitionID,
-		BlueprintVersion:      blueprintRevision.Version,
-		BlueprintRevisionID:   blueprintRevision.ID,
-		BlueprintContentHash:  blueprintRevision.ContentHash,
-		ResolvedProfiles:      profiles,
-		ResolvedWorkflow:      workflowRef,
+		Config:              normalizedPlan,
+		Canonical:           canonicalPlan,
+		ContentHash:         digestTeamResource(envelope),
+		TemplateID:          blueprintRevision.TemplateID,
+		TemplateVersion:     blueprintRevision.Version,
+		TemplateRevisionID:  blueprintRevision.ID,
+		TemplateContentHash: blueprintRevision.ContentHash,
 	}, nil
 }
 
@@ -686,18 +587,18 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		}
 	}
 	config.Goal = strings.TrimSpace(config.Goal)
-	config.BlueprintKey = strings.TrimSpace(config.BlueprintKey)
+	config.TemplateKey = strings.TrimSpace(config.TemplateKey)
 	config.WorkflowKey = strings.TrimSpace(config.WorkflowKey)
 	if config.SchemaVersion != TeamPlanSchemaVersion {
 		add("schema_version", "unsupported_schema_version", "must be 1")
 	}
-	if config.Goal == "" || !validProfileText(config.Goal, maxTeamRunGoalLength) {
+	if config.Goal == "" || !validRoleText(config.Goal, maxTeamRunGoalLength) {
 		add("goal", "invalid_goal", "is required and must be valid text of at most 16384 characters")
 	}
-	if !teamBlueprintKeyPattern.MatchString(config.BlueprintKey) || len(config.BlueprintKey) > 64 {
-		add("blueprint_key", "invalid_blueprint_key", "must be a lowercase kebab-case key of at most 64 bytes")
+	if !teamTemplateKeyPattern.MatchString(config.TemplateKey) || len(config.TemplateKey) > 64 {
+		add("template_key", "invalid_template_key", "must be a lowercase kebab-case key of at most 64 bytes")
 	}
-	if !teamBlueprintKeyPattern.MatchString(config.WorkflowKey) || len(config.WorkflowKey) > 64 {
+	if !teamTemplateKeyPattern.MatchString(config.WorkflowKey) || len(config.WorkflowKey) > 64 {
 		add("workflow_key", "invalid_workflow_key", "must be a lowercase kebab-case key of at most 64 bytes")
 	}
 	if len(config.Tasks) == 0 || len(config.Tasks) > maxTeamPlanTasks {
@@ -716,13 +617,13 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		base := fmt.Sprintf("role_assignments[%d]", index)
 		assignment.Role = strings.TrimSpace(assignment.Role)
 		assignment.MemberKey = strings.TrimSpace(assignment.MemberKey)
-		if assignment.Role != "lead" && (!teamBlueprintKeyPattern.MatchString(assignment.Role) || len(assignment.Role) > 64) {
+		if assignment.Role != "lead" && (!teamTemplateKeyPattern.MatchString(assignment.Role) || len(assignment.Role) > 64) {
 			add(base+".role", "invalid_role", "must be lead or a lowercase kebab-case role slot key")
 		}
-		if !teamBlueprintKeyPattern.MatchString(assignment.MemberKey) || len(assignment.MemberKey) > 64 {
+		if !teamTemplateKeyPattern.MatchString(assignment.MemberKey) || len(assignment.MemberKey) > 64 {
 			add(base+".member_key", "invalid_member_key", "must be a lowercase kebab-case key of at most 64 bytes")
 		}
-		if assignment.Capacity < 1 || assignment.Capacity > maxTeamBlueprintMembers {
+		if assignment.Capacity < 1 || assignment.Capacity > maxTeamTemplateMembers {
 			add(base+".capacity", "invalid_capacity", "must be between 1 and 128")
 		}
 		if _, exists := assignmentRoles[assignment.Role]; exists {
@@ -762,13 +663,13 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		if task.ID != task.PhaseKey+"."+task.TaskKey {
 			add(base+".id", "task_id_mismatch", "must match phase_key and task_key")
 		}
-		if !teamBlueprintKeyPattern.MatchString(task.TaskKey) || len(task.TaskKey) > 64 {
+		if !teamTemplateKeyPattern.MatchString(task.TaskKey) || len(task.TaskKey) > 64 {
 			add(base+".task_key", "invalid_task_key", "must be a lowercase kebab-case key")
 		}
-		if !teamBlueprintKeyPattern.MatchString(task.PhaseKey) || len(task.PhaseKey) > 64 {
+		if !teamTemplateKeyPattern.MatchString(task.PhaseKey) || len(task.PhaseKey) > 64 {
 			add(base+".phase_key", "invalid_phase_key", "must be a lowercase kebab-case key")
 		}
-		if task.PhaseName == "" || !validProfileText(task.PhaseName, 128) {
+		if task.PhaseName == "" || !validRoleText(task.PhaseName, 128) {
 			add(base+".phase_name", "invalid_phase_name", "is required and must be valid text")
 		}
 		switch task.Kind {
@@ -777,7 +678,7 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 				add(base+".gate_key", "gate_key_not_allowed", "is only valid for review_gate tasks")
 			}
 		case "review_gate":
-			if task.GateKey == "" || !teamBlueprintKeyPattern.MatchString(task.GateKey) || len(task.GateKey) > 64 {
+			if task.GateKey == "" || !teamTemplateKeyPattern.MatchString(task.GateKey) || len(task.GateKey) > 64 {
 				add(base+".gate_key", "invalid_gate_key", "review_gate tasks require a lowercase kebab-case gate_key")
 			}
 			if !containsStringValue(task.Deliverables, "review_verdict") {
@@ -786,16 +687,16 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		default:
 			add(base+".kind", "unsupported_task_kind", "must be task or review_gate")
 		}
-		if task.Role != "lead" && (!teamBlueprintKeyPattern.MatchString(task.Role) || len(task.Role) > 64) {
+		if task.Role != "lead" && (!teamTemplateKeyPattern.MatchString(task.Role) || len(task.Role) > 64) {
 			add(base+".role", "invalid_role", "must be lead or a lowercase kebab-case role slot key")
 		}
-		if !teamBlueprintKeyPattern.MatchString(task.Assignee) || len(task.Assignee) > 64 {
+		if !teamTemplateKeyPattern.MatchString(task.Assignee) || len(task.Assignee) > 64 {
 			add(base+".assignee", "invalid_assignee", "must resolve to a configured role slot")
 		}
-		if task.Goal == "" || !validProfileText(task.Goal, maxTeamRunGoalLength) {
+		if task.Goal == "" || !validRoleText(task.Goal, maxTeamRunGoalLength) {
 			add(base+".goal", "invalid_goal", "is required and must be valid text")
 		}
-		if !validProfileText(task.AcceptanceCondition, maxTeamPlanAcceptanceLength) {
+		if !validRoleText(task.AcceptanceCondition, maxTeamPlanAcceptanceLength) {
 			add(base+".acceptance_condition", "invalid_acceptance_condition", "must be valid text")
 		}
 		if task.Priority < -1000000 || task.Priority > 1000000 {
@@ -831,12 +732,12 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 			}
 		}
 		for itemIndex, pathValue := range task.ReadPaths {
-			if pathValue == "" || !validProfileText(pathValue, maxTeamPlanPathLength) {
+			if pathValue == "" || !validRoleText(pathValue, maxTeamPlanPathLength) {
 				add(fmt.Sprintf("%s.read_paths[%d]", base, itemIndex), "invalid_read_path", "must be valid non-empty text")
 			}
 		}
 		for itemIndex, pathValue := range task.WritePaths {
-			if pathValue == "" || !validProfileText(pathValue, maxTeamPlanPathLength) {
+			if pathValue == "" || !validRoleText(pathValue, maxTeamPlanPathLength) {
 				add(fmt.Sprintf("%s.write_paths[%d]", base, itemIndex), "invalid_write_path", "must be valid non-empty text")
 			}
 		}
@@ -872,10 +773,10 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 		gate.OnFail = strings.TrimSpace(gate.OnFail)
 		gate.ReviewerRole = strings.TrimSpace(gate.ReviewerRole)
 		gate.ReviewTaskID = strings.TrimSpace(gate.ReviewTaskID)
-		if !teamBlueprintKeyPattern.MatchString(gate.PhaseKey) || len(gate.PhaseKey) > 64 {
+		if !teamTemplateKeyPattern.MatchString(gate.PhaseKey) || len(gate.PhaseKey) > 64 {
 			add(base+".phase_key", "invalid_phase_key", "must be a lowercase kebab-case key")
 		}
-		if !teamBlueprintKeyPattern.MatchString(gate.GateKey) || len(gate.GateKey) > 64 {
+		if !teamTemplateKeyPattern.MatchString(gate.GateKey) || len(gate.GateKey) > 64 {
 			add(base+".gate_key", "invalid_gate_key", "must be a lowercase kebab-case key")
 		}
 		if _, exists := gateKeys[gate.GateKey]; exists {
@@ -891,7 +792,7 @@ func validateTeamPlanConfig(config *TeamPlanConfig) []TeamPlanFinding {
 			add(base+".on_fail", "unsupported_gate_action", "must be bounded_fix_cycle")
 		}
 		if gate.ReviewerRole != "" && gate.ReviewerRole != "lead" &&
-			(!teamBlueprintKeyPattern.MatchString(gate.ReviewerRole) || len(gate.ReviewerRole) > 64) {
+			(!teamTemplateKeyPattern.MatchString(gate.ReviewerRole) || len(gate.ReviewerRole) > 64) {
 			add(base+".reviewer_role", "invalid_reviewer_role", "must be lead or a lowercase kebab-case role slot key")
 		}
 		if gate.ReviewerRole == "" {
@@ -1063,57 +964,6 @@ func selectGateReviewerRole(
 	return "", false
 }
 
-func validateResolvedPlanProfiles(profiles []TeamBlueprintResolvedProfileReference) []TeamPlanFinding {
-	findings := make([]TeamPlanFinding, 0)
-	if len(profiles) == 0 {
-		return []TeamPlanFinding{teamPlanFinding("resolved_profiles", "profiles_unresolved", "published Blueprint revision must contain resolved Profile snapshots")}
-	}
-	seenPaths := make(map[string]struct{}, len(profiles))
-	seenMemberKeys := make(map[string]struct{}, len(profiles))
-	memberKeyCount := 0
-	for index, profile := range profiles {
-		base := fmt.Sprintf("resolved_profiles[%d]", index)
-		if strings.TrimSpace(profile.Path) == "" {
-			findings = append(findings, teamPlanFinding(base+".path", "missing_profile_path", "must identify the Blueprint Profile reference"))
-		}
-		if _, exists := seenPaths[profile.Path]; exists {
-			findings = append(findings, teamPlanFinding(base+".path", "duplicate_profile_path", "must be unique"))
-		}
-		seenPaths[profile.Path] = struct{}{}
-		if memberKey := strings.TrimSpace(profile.MemberKey); memberKey != "" {
-			memberKeyCount++
-			if !teamBlueprintKeyPattern.MatchString(memberKey) {
-				findings = append(findings, teamPlanFinding(base+".member_key", "invalid_profile_member_key", "must identify a stable Blueprint role-slot key"))
-			}
-			if _, exists := seenMemberKeys[memberKey]; exists {
-				findings = append(findings, teamPlanFinding(base+".member_key", "duplicate_profile_member_key", "must be unique within the resolved Profiles"))
-			}
-			seenMemberKeys[memberKey] = struct{}{}
-		}
-		if strings.TrimSpace(profile.ProfileKey) == "" || strings.TrimSpace(profile.ProfileID) == "" ||
-			strings.TrimSpace(profile.VersionID) == "" || profile.Version <= 0 ||
-			strings.TrimSpace(profile.ContentHash) == "" {
-			findings = append(findings, teamPlanFinding(base, "profile_snapshot_incomplete", "must contain a fixed published Profile revision reference"))
-		}
-		if len(bytes.TrimSpace(profile.Config)) == 0 || !json.Valid(profile.Config) {
-			findings = append(findings, teamPlanFinding(base+".config", "profile_snapshot_invalid", "must contain valid JSON"))
-			continue
-		}
-		canonical, err := NormalizeTeammateProfileJSON(profile.Config)
-		if err != nil {
-			findings = append(findings, teamPlanFinding(base+".config", "profile_snapshot_invalid", "does not match the Teammate Profile schema"))
-			continue
-		}
-		if digestTeamResource(canonical) != profile.ContentHash {
-			findings = append(findings, teamPlanFinding(base+".content_hash", "profile_snapshot_hash_mismatch", "Profile content hash does not match its immutable configuration"))
-		}
-	}
-	if memberKeyCount > 0 && memberKeyCount != len(profiles) {
-		findings = append(findings, teamPlanFinding("resolved_profiles", "incomplete_profile_member_mapping", "must either omit all legacy member keys or identify every frozen Profile by a stable role-slot key"))
-	}
-	return findings
-}
-
 func renderTeamPlanGoal(template, goal string) string {
 	return strings.TrimSpace(strings.NewReplacer(
 		"{{user_goal}}", goal,
@@ -1137,7 +987,7 @@ func validatePlanStringItems(values []string, base string, maxCount, maxLength i
 	seen := make(map[string]struct{}, len(values))
 	for index, value := range values {
 		path := fmt.Sprintf("%s[%d]", base, index)
-		if value == "" || !validProfileText(value, maxLength) {
+		if value == "" || !validRoleText(value, maxLength) {
 			add(path, "invalid_item", fmt.Sprintf("must be non-empty valid text of at most %d characters", maxLength))
 			continue
 		}
@@ -1153,7 +1003,7 @@ func teamPlanFinding(path, code, message string) TeamPlanFinding {
 	return TeamPlanFinding{Path: path, Code: code, Message: message, Severity: "error"}
 }
 
-func teamPlanValidationFromBlueprintFindings(findings []TeamBlueprintFinding) error {
+func teamPlanValidationFromTemplateFindings(findings []TeamTemplateFinding) error {
 	converted := make([]TeamPlanFinding, 0, len(findings))
 	for _, finding := range findings {
 		converted = append(converted, TeamPlanFinding{
@@ -1180,24 +1030,6 @@ func mustMarshalTeamPlan(config TeamPlanConfig) json.RawMessage {
 		return json.RawMessage(`{}`)
 	}
 	return raw
-}
-
-func cloneTeamBlueprintResolvedProfiles(values []TeamBlueprintResolvedProfileReference) []TeamBlueprintResolvedProfileReference {
-	cloned := make([]TeamBlueprintResolvedProfileReference, 0, len(values))
-	for _, value := range values {
-		value.Config = append(json.RawMessage(nil), value.Config...)
-		cloned = append(cloned, value)
-	}
-	return cloned
-}
-
-func cloneTeamWorkflowResolvedReference(value *TeamWorkflowResolvedReference) *TeamWorkflowResolvedReference {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	cloned.Config = append(json.RawMessage(nil), value.Config...)
-	return &cloned
 }
 
 func cloneTeamPlanTask(task TeamPlanTask) TeamPlanTask {

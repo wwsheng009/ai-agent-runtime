@@ -106,16 +106,16 @@ func (s *notifyingClaimStore) LastMailSeq(ctx context.Context, teamID string) (i
 	return 0, nil
 }
 
-func (s *notifyingClaimStore) WatchTaskSignals(ctx context.Context, teamID string) (<-chan TaskSignal, func()) {
-	if watcher, ok := s.Store.(TaskWatcherStore); ok {
-		return watcher.WatchTaskSignals(ctx, teamID)
+func (s *notifyingClaimStore) WatchAgentControlWake(ctx context.Context, filter agentcontrol.WakeFilter) (<-chan agentcontrol.WakeEvent, func()) {
+	if watcher, ok := s.Store.(agentControlWakeRegistryStore); ok {
+		return watcher.WatchAgentControlWake(ctx, filter)
 	}
-	return make(chan TaskSignal), func() {}
+	return make(chan agentcontrol.WakeEvent), func() {}
 }
 
-func (s *notifyingClaimStore) LastTaskSignalSeq(ctx context.Context, teamID string) (int64, error) {
-	if sequencer, ok := s.Store.(TaskSequenceStore); ok {
-		return sequencer.LastTaskSignalSeq(ctx, teamID)
+func (s *notifyingClaimStore) LastAgentControlWakeSeq(ctx context.Context, filter agentcontrol.WakeFilter) (int64, error) {
+	if sequencer, ok := s.Store.(agentControlWakeRegistryStore); ok {
+		return sequencer.LastAgentControlWakeSeq(ctx, filter)
 	}
 	return 0, nil
 }

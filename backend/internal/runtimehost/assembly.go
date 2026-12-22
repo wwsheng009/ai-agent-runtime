@@ -389,3 +389,32 @@ func ApplyChildAgentdefToolPolicy(apiAgent *agent.Agent, binding *agentdef.Bindi
 	}
 	return warnings, sandboxErr
 }
+
+// ApplyChildAgentdefSkillPolicy narrows the child's visible skill registry to
+// the role's SkillAllowlist. An empty allowlist preserves inherited skills;
+// the source registry is copied and never mutated.
+func ApplyChildAgentdefSkillPolicy(apiAgent *agent.Agent, binding *agentdef.Binding) bool {
+	if apiAgent == nil || binding == nil || len(binding.SkillAllowlist) == 0 {
+		return false
+	}
+	hasAllowedSkill := false
+	for _, name := range binding.SkillAllowlist {
+		if strings.TrimSpace(name) != "" {
+			hasAllowedSkill = true
+			break
+		}
+	}
+	if !hasAllowedSkill {
+		return false
+	}
+	router := apiAgent.GetSkillRouter()
+	if router == nil || router.Registry() == nil {
+		return false
+	}
+	filtered := router.Registry().FilteredCopy(binding.SkillAllowlist)
+	if filtered == nil {
+		return false
+	}
+	apiAgent.SetSkillRegistry(filtered)
+	return true
+}

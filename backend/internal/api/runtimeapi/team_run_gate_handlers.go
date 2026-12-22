@@ -36,7 +36,7 @@ func (h *Handler) ListTeamRunGates(w http.ResponseWriter, r *http.Request) {
 		"run_id":       runID,
 		"gates":        gates,
 		"count":        len(gates),
-		"capabilities": teamRunCapabilities(store),
+		"capabilities": h.teamRunCapabilitiesWithLLM(store),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }

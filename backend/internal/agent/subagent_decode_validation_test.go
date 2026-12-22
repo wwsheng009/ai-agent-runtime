@@ -81,7 +81,7 @@ func TestDecodeSubagentTasksRejectsInvalidTopLevelOptions(t *testing.T) {
 // a wait window, but the runtime applied it as a whole-batch wall-clock
 // deadline; a 1s value killed every child before its first model call. The
 // replacement path is explicit: omit the field, use subagent_wait(timeout_ms)
-// to wait, and subagent_close/subagent_cancel to converge.
+// to consume recipient reports, without requiring parent-side lifecycle cleanup.
 func TestDecodeSubagentTasksRejectsRemovedBatchDeadline(t *testing.T) {
 	message := decodeSubagentTasksError(t, map[string]interface{}{
 		"agents":           []interface{}{map[string]interface{}{"id": "worker", "goal": "inspect"}},
@@ -90,7 +90,7 @@ func TestDecodeSubagentTasksRejectsRemovedBatchDeadline(t *testing.T) {
 	for _, want := range []string{
 		`field "wait_timeout_sec" is no longer accepted`,
 		"subagent_wait(timeout_ms=...)",
-		"subagent_close/subagent_cancel",
+		"terminal reports consumed is sufficient for parent completion",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("error %q does not mention %q", message, want)
@@ -186,6 +186,75 @@ func TestDecodeSubagentTasksRejectsDuplicateAndBlankIDs(t *testing.T) {
 	))
 	if !strings.Contains(blank, "missing id") {
 		t.Fatalf("error %q does not report a blank id", blank)
+	}
+}
+
+func TestSpawnSubagentsSchemaClarifiesTaskIDRole(t *testing.T) {
+	definition := spawnSubagentsToolDefinition("", DefaultCapabilities())
+	for _, want := range []string{
+		"agents[].id is a task id",
+		"not a child session id",
+		"messageable is false at dispatch",
+		"materialized",
+		"Recipients own execution and lifecycle",
+		"never by mutating child execution state",
+		"without querying or closing each child",
+		"subagent_resume",
+	} {
+		if !strings.Contains(definition.Description, want) {
+			t.Fatalf("description %q does not mention %q", definition.Description, want)
+		}
+	}
+
+	properties, ok := definition.Parameters["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatal("subagent_spawn_batch properties missing")
+	}
+	agents, ok := properties["agents"].(map[string]interface{})
+	if !ok {
+		t.Fatal("subagent_spawn_batch agents property missing")
+	}
+	items, ok := agents["items"].(map[string]interface{})
+	if !ok {
+		t.Fatal("subagent_spawn_batch agents items missing")
+	}
+	itemProperties, ok := items["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatal("subagent_spawn_batch agents item properties missing")
+	}
+	idProperty, ok := itemProperties["id"].(map[string]interface{})
+	if !ok {
+		t.Fatal("subagent_spawn_batch agents[].id missing")
+	}
+	description, _ := idProperty["description"].(string)
+	if !strings.Contains(description, "task_id") || !strings.Contains(description, "not a child session id") {
+		t.Fatalf("agents[].id description does not state its task-id role: %q", description)
+	}
+	required, ok := items["required"].([]string)
+	if !ok {
+		t.Fatalf("agents item required must be []string, got %T", items["required"])
+	}
+	foundID := false
+	for _, field := range required {
+		if field == "id" {
+			foundID = true
+			break
+		}
+	}
+	if !foundID {
+		t.Fatalf("agents[].id must be advertised as required, got %v", required)
+	}
+
+	whitelistProperty, ok := itemProperties["tools_whitelist"].(map[string]interface{})
+	if !ok {
+		t.Fatal("subagent_spawn_batch agents[].tools_whitelist missing")
+	}
+	whitelistDescription, _ := whitelistProperty["description"].(string)
+	if !strings.Contains(whitelistDescription, "Omit it to inherit the parent tool surface") {
+		t.Fatalf("tools_whitelist description must state the omission/inheritance contract: %q", whitelistDescription)
+	}
+	if strings.Contains(whitelistDescription, "omitting it hides the shell tool") {
+		t.Fatalf("tools_whitelist description must not claim omission hides shell: %q", whitelistDescription)
 	}
 }
 

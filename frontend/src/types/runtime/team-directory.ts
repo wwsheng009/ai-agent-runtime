@@ -1,13 +1,13 @@
 export type RuntimeTeamReference = {
-  definition_id: string;
-  blueprint_key: string;
+  template_id: string;
+  template_key: string;
   version: number;
 };
 
 export type RuntimeAvailableTeamMember = {
   member_key: string;
   display_name?: string;
-  profile_key?: string;
+  role_name?: string;
   lead?: boolean;
 };
 

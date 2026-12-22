@@ -12,11 +12,12 @@ import (
 
 const (
 	// TeamRunSnapshotSchemaVersion is the current version of the configuration
-	// envelope persisted for a product Team Run. Older supported schema versions
-	// remain readable so adding audit projections never invalidates existing
-	// Runs.
-	TeamRunSnapshotSchemaVersion     = 3
-	TeamRunMinSupportedSchemaVersion = 1
+	// envelope persisted for a product Team Run. v6 uses the single Team
+	// Template naming (template_id/template_version/template_config and
+	// template_revision_id/template_content_hash) with embedded member
+	// RoleSpecs; migration 48 rewrites all v5 snapshots in place.
+	TeamRunSnapshotSchemaVersion     = 6
+	TeamRunMinSupportedSchemaVersion = 6
 
 	TeamRunStatusDraft = "draft"
 	TeamRunPhaseDraft  = "draft"
@@ -25,54 +26,50 @@ const (
 	TeamRunPhaseRunning  = "running"
 	TeamRunPhaseTerminal = "terminal"
 
-	TeamRunCompatibilityNone    = "none"
 	TeamRunSummaryNotApplicable = "not_applicable"
 	TeamRunSummaryPending       = "pending"
 	TeamRunSummaryReady         = "ready"
 	TeamRunSummaryFailed        = "failed"
 
-	TeamDefinitionStatusDraft     = "draft"
-	TeamDefinitionStatusPublished = "published"
-	TeamDefinitionStatusArchived  = "archived"
+	TeamTemplateStatusDraft     = "draft"
+	TeamTemplateStatusPublished = "published"
+	TeamTemplateStatusArchived  = "archived"
 
 	// TeamRunStartOperationKind identifies the synchronous action that accepts
-	// a draft and creates its legacy Team projection. The operation is
+	// a draft and creates its runtime execution state. The operation is
 	// completed before StartTeamRun returns; it is not a claim that the Run
 	// itself has reached a terminal state.
 	TeamRunStartOperationKind       = "team_run.start"
 	TeamRunOperationStatusCompleted = "completed"
 
-	TeamRunPlanEditSourceBoundRevision = "bound_revision"
-	TeamRunPlanEditSourceCompiled      = "compiled"
-	TeamRunPlanEditSourceManual        = "manual"
+	TeamRunPlanSourceCompiled = "compiled"
+	TeamRunPlanSourceManual   = "manual"
 
-	maxTeamDefinitionConfigBytes = 1 << 20
+	maxTeamTemplateConfigBytes   = 1 << 20
 	maxTeamRunSnapshotBytes      = 2 << 20
 	maxTeamResourceOwnerIDLength = 256
 	maxTeamResourceKeyLength     = 256
-	maxTeamDefinitionNameLength  = 256
-	maxTeamDefinitionDescLength  = 4096
+	maxTeamTemplateNameLength    = 256
+	maxTeamTemplateDescLength    = 4096
 	maxTeamRunGoalLength         = 16 << 10
 )
 
 var (
-	ErrTeamDefinitionNotFound              = errors.New("team definition not found")
-	ErrTeamDefinitionVersionConflict       = errors.New("team definition version conflict")
-	ErrTeamDefinitionArchived              = errors.New("team definition is archived")
+	ErrTeamTemplateNotFound                = errors.New("team template not found")
+	ErrTeamTemplateVersionConflict         = errors.New("team template version conflict")
+	ErrTeamTemplateArchived                = errors.New("team template is archived")
 	ErrTeamResourceInvalid                 = errors.New("invalid team product resource")
 	ErrTeamRunIdempotencyConflict          = errors.New("team run idempotency key conflicts with another request")
 	ErrTeamRunSnapshotCorrupt              = errors.New("team run snapshot checksum mismatch")
 	ErrTeamRunSnapshotImmutable            = errors.New("team run snapshot is immutable")
-	ErrTeamRunPlanIdempotencyConflict      = errors.New("team run plan idempotency key conflicts with another request")
 	ErrTeamRunNotEditable                  = errors.New("team run is not editable")
-	ErrTeamRunExecutionSnapshotNotFound    = errors.New("team run execution snapshot not found")
 	ErrTeamRunOperationIdempotencyConflict = errors.New("team run operation idempotency key conflicts with another request")
 	ErrTeamRunResourceBindingConflict      = errors.New("team run session binding conflicts with an existing binding")
 )
 
-// TeamDefinition is reusable configuration intent. It is deliberately
+// TeamTemplate is reusable template configuration intent. It is deliberately
 // separate from the legacy Team execution record.
-type TeamDefinition struct {
+type TeamTemplate struct {
 	ID               string          `json:"id"`
 	OwnerID          string          `json:"owner_id"`
 	WorkspaceID      string          `json:"workspace_id"`
@@ -90,35 +87,22 @@ type TeamDefinition struct {
 // TeamRun is one draft or execution derived from an immutable configuration
 // snapshot. Snapshot is returned only to the owner-scoped store caller.
 type TeamRun struct {
-	ID                        string `json:"id"`
-	OwnerID                   string `json:"owner_id"`
-	WorkspaceID               string `json:"workspace_id"`
-	SourceSessionID           string `json:"source_session_id,omitempty"`
-	RequestedBy               string `json:"requested_by,omitempty"`
-	DefinitionID              string `json:"definition_id,omitempty"`
-	DefinitionVersion         *int64 `json:"definition_version,omitempty"`
-	PlanID                    string `json:"plan_id,omitempty"`
-	PlanRevision              int64  `json:"plan_revision,omitempty"`
-	PlanRevisionID            string `json:"plan_revision_id,omitempty"`
-	PlanContentHash           string `json:"plan_content_hash,omitempty"`
-	BlueprintDefinitionID     string `json:"blueprint_definition_id,omitempty"`
-	BlueprintVersion          int64  `json:"blueprint_version,omitempty"`
-	BlueprintRevisionID       string `json:"blueprint_revision_id,omitempty"`
-	BlueprintContentHash      string `json:"blueprint_content_hash,omitempty"`
-	PlanEditRevision          int64  `json:"plan_edit_revision,omitempty"`
-	ExecutionSnapshotID       string `json:"execution_snapshot_id,omitempty"`
-	ExecutionSnapshotChecksum string `json:"execution_snapshot_checksum,omitempty"`
-	RetryOfRunID              string `json:"retry_of_run_id,omitempty"`
-	AttemptNumber             int    `json:"attempt_number"`
-	LastOperationID           string `json:"last_operation_id,omitempty"`
-	LegacyTeamID              string `json:"legacy_team_id,omitempty"`
-	Goal                      string `json:"goal"`
-	Status                    string `json:"status"`
-	Phase                     string `json:"phase"`
-	// CompatibilityMode is legacy storage bookkeeping only. New Runs always
-	// persist "none"; old rows keep their historical value internally but the
-	// field is never exposed through the product API.
-	CompatibilityMode       string          `json:"-"`
+	ID                      string          `json:"id"`
+	OwnerID                 string          `json:"owner_id"`
+	WorkspaceID             string          `json:"workspace_id"`
+	SourceSessionID         string          `json:"source_session_id,omitempty"`
+	RequestedBy             string          `json:"requested_by,omitempty"`
+	TemplateID              string          `json:"template_id,omitempty"`
+	TemplateVersion         *int64          `json:"template_version,omitempty"`
+	TemplateRevisionID      string          `json:"template_revision_id,omitempty"`
+	TemplateContentHash     string          `json:"template_content_hash,omitempty"`
+	PlanContentHash         string          `json:"plan_content_hash,omitempty"`
+	RetryOfRunID            string          `json:"retry_of_run_id,omitempty"`
+	AttemptNumber           int             `json:"attempt_number"`
+	LastOperationID         string          `json:"last_operation_id,omitempty"`
+	Goal                    string          `json:"goal"`
+	Status                  string          `json:"status"`
+	Phase                   string          `json:"phase"`
 	SnapshotSchema          int             `json:"snapshot_schema_version"`
 	Snapshot                json.RawMessage `json:"config_snapshot"`
 	SnapshotChecksum        string          `json:"snapshot_checksum"`
@@ -140,55 +124,6 @@ type TeamRun struct {
 	StartOperationRequestID string `json:"-"`
 }
 
-// TeamRunPlanEdit is the append-only audit record for one controlled draft
-// plan change. It never mutates a started Run.
-type TeamRunPlanEdit struct {
-	ID                 string          `json:"id"`
-	RunID              string          `json:"run_id"`
-	Revision           int64           `json:"revision"`
-	Source             string          `json:"source"`
-	PlanID             string          `json:"plan_id,omitempty"`
-	PlanRevision       int64           `json:"plan_revision,omitempty"`
-	PlanContentHash    string          `json:"plan_content_hash,omitempty"`
-	PlanConfig         json.RawMessage `json:"plan_config"`
-	ContentHash        string          `json:"content_hash"`
-	IdempotencyKeyHash string          `json:"-"`
-	RequestDigest      string          `json:"-"`
-	CreatedBy          string          `json:"created_by"`
-	CreatedAt          time.Time       `json:"created_at"`
-}
-
-type TeamRunPlanState struct {
-	Run               *TeamRun                  `json:"run"`
-	PlanEdit          *TeamRunPlanEdit          `json:"plan_edit,omitempty"`
-	ExecutionSnapshot *TeamRunExecutionSnapshot `json:"execution_snapshot,omitempty"`
-}
-
-type TeamRunExecutionSnapshot struct {
-	RunID         string          `json:"run_id"`
-	SnapshotID    string          `json:"snapshot_id"`
-	SchemaVersion int             `json:"schema_version"`
-	Snapshot      json.RawMessage `json:"snapshot"`
-	Checksum      string          `json:"checksum"`
-	FrozenBy      string          `json:"frozen_by"`
-	FrozenAt      time.Time       `json:"frozen_at"`
-}
-
-type TeamRunPlanBindRequest struct {
-	OwnerID          string
-	WorkspaceID      string
-	RunID            string
-	ExpectedVersion  int64
-	Source           string
-	PlanID           string
-	PlanRevision     int64
-	BlueprintID      string
-	BlueprintVersion int64
-	Goal             string
-	IdempotencyKey   string
-	CreatedBy        string
-}
-
 type TeamRunPlanUpdateRequest struct {
 	OwnerID         string
 	WorkspaceID     string
@@ -196,6 +131,19 @@ type TeamRunPlanUpdateRequest struct {
 	ExpectedVersion int64
 	PlanConfig      json.RawMessage
 	CreatedBy       string
+	// ProposalHash links an applied plan to the reviewed Lead proposal without
+	// creating a second plan state; it is stored as Run snapshot audit metadata.
+	ProposalHash string
+}
+
+// teamRunIsDraft reports whether a Run has not been started yet. Start freezes
+// the snapshot by atomically moving status/phase out of draft and setting
+// started_at, so all editable-Run checks use the same definition.
+func teamRunIsDraft(run *TeamRun) bool {
+	return run != nil &&
+		run.Status == TeamRunStatusDraft &&
+		run.Phase == TeamRunPhaseDraft &&
+		run.StartedAt == nil
 }
 
 const (
@@ -248,20 +196,19 @@ type TeamRunOperation struct {
 }
 
 type TeamRunAttempt struct {
-	RunID                     string     `json:"run_id"`
-	RetryOfRunID              string     `json:"retry_of_run_id,omitempty"`
-	AttemptNumber             int        `json:"attempt_number"`
-	Status                    string     `json:"status"`
-	Phase                     string     `json:"phase"`
-	PlanEditRevision          int64      `json:"plan_edit_revision,omitempty"`
-	ExecutionSnapshotChecksum string     `json:"execution_snapshot_checksum,omitempty"`
-	CreatedAt                 time.Time  `json:"created_at"`
-	StartedAt                 *time.Time `json:"started_at,omitempty"`
-	TerminalAt                *time.Time `json:"terminal_at,omitempty"`
+	RunID            string     `json:"run_id"`
+	RetryOfRunID     string     `json:"retry_of_run_id,omitempty"`
+	AttemptNumber    int        `json:"attempt_number"`
+	Status           string     `json:"status"`
+	Phase            string     `json:"phase"`
+	SnapshotChecksum string     `json:"snapshot_checksum,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	TerminalAt       *time.Time `json:"terminal_at,omitempty"`
 }
 
-// TeamDefinitionCreateRequest creates a reusable, owner-scoped definition.
-type TeamDefinitionCreateRequest struct {
+// TeamTemplateCreateRequest creates a reusable, owner-scoped template.
+type TeamTemplateCreateRequest struct {
 	OwnerID     string
 	WorkspaceID string
 	Name        string
@@ -269,9 +216,9 @@ type TeamDefinitionCreateRequest struct {
 	Config      json.RawMessage
 }
 
-// TeamDefinitionUpdateRequest updates mutable definition fields using a
-// compare-and-swap version. Archived definitions cannot be modified.
-type TeamDefinitionUpdateRequest struct {
+// TeamTemplateUpdateRequest updates mutable template fields using a
+// compare-and-swap version. Archived templates cannot be modified.
+type TeamTemplateUpdateRequest struct {
 	ID              string
 	OwnerID         string
 	ExpectedVersion int64
@@ -280,53 +227,49 @@ type TeamDefinitionUpdateRequest struct {
 	Config          json.RawMessage
 }
 
-// TeamRunCreateRequest creates a draft from a Definition, an inline config, or
-// an immutable Team Plan revision. Plan drafts may use Config for runtime
-// member/session bindings and other execution preferences; tasks and
-// dependencies are always projected from the pinned Plan revision.
+// TeamRunCreateRequest creates a draft from a Template or an inline config.
+// Workflow-backed Templates compile their plan directly into the Run
+// snapshot; Config carries request-owned runtime bindings and overrides.
 // OwnerID is supplied by the trusted caller, never inferred from request JSON.
 type TeamRunCreateRequest struct {
-	OwnerID                   string
-	WorkspaceID               string
-	SourceSessionID           string
-	RequestedBy               string
-	DefinitionID              string
-	ExpectedDefinitionVersion int64
-	PlanID                    string
-	PlanRevision              int64
-	Goal                      string
-	Config                    json.RawMessage
-	IdempotencyKey            string
-	RequestID                 string
+	OwnerID                 string
+	WorkspaceID             string
+	SourceSessionID         string
+	RequestedBy             string
+	TemplateID              string
+	ExpectedTemplateVersion int64
+	Goal                    string
+	Config                  json.RawMessage
+	IdempotencyKey          string
+	RequestID               string
 }
 
-// TeamDefinitionRunStore is the additive persistence contract for new
-// Definition/Run resources. It is kept separate from Store so legacy Team
+// TeamTemplateRunStore is the additive persistence contract for new
+// Template/Run resources. It is kept separate from Store so legacy Team
 // stores and callers remain source-compatible while the migration is staged.
-type TeamDefinitionRunStore interface {
-	CreateTeamDefinition(ctx context.Context, request TeamDefinitionCreateRequest) (*TeamDefinition, error)
-	GetTeamDefinition(ctx context.Context, ownerID, definitionID string) (*TeamDefinition, error)
-	ListTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error)
-	UpdateTeamDefinition(ctx context.Context, request TeamDefinitionUpdateRequest) (*TeamDefinition, error)
+type TeamTemplateRunStore interface {
+	CreateTeamTemplate(ctx context.Context, request TeamTemplateCreateRequest) (*TeamTemplate, error)
+	GetTeamTemplate(ctx context.Context, ownerID, templateID string) (*TeamTemplate, error)
+	ListTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error)
+	UpdateTeamTemplate(ctx context.Context, request TeamTemplateUpdateRequest) (*TeamTemplate, error)
 	CreateTeamRunDraft(ctx context.Context, request TeamRunCreateRequest) (*TeamRun, error)
 	GetTeamRun(ctx context.Context, ownerID, runID string) (*TeamRun, error)
 	ListTeamRuns(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamRun, error)
 }
 
-// TeamRunProjectionReader exposes the execution projection of a started Run
-// through Run-scoped reads. The legacy Team/Task/Teammate tables remain the
-// execution source of truth, but callers never need to learn the projection's
-// legacy_team_id to inspect it.
-type TeamRunProjectionReader interface {
+// TeamRunExecutionReader exposes the execution state of a Run through
+// Run-scoped reads. A product Run uses its own ID as the runtime execution
+// identity, so callers never need a second execution identifier.
+type TeamRunExecutionReader interface {
 	ListTeamRunTasks(
 		ctx context.Context,
 		ownerID, workspaceID, runID string,
 		filter TaskFilter,
-	) ([]Task, string, error)
+	) ([]Task, error)
 	ListTeamRunTeammates(
 		ctx context.Context,
 		ownerID, workspaceID, runID string,
-	) ([]Teammate, string, error)
+	) ([]Teammate, error)
 }
 
 // TeamRunSourceListStore is an optional, owner/workspace-scoped read surface
@@ -341,17 +284,17 @@ type TeamRunSourceListStore interface {
 	) ([]TeamRun, error)
 }
 
-// TeamDefinitionDirectoryStore is the bounded, published-only read surface for
+// TeamTemplateDirectoryStore is the bounded, published-only read surface for
 // model-visible workspace team catalogs. It is separate from the management
-// list so draft Definitions are never advertised as runnable teams.
-type TeamDefinitionDirectoryStore interface {
-	ListPublishedTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error)
+// list so draft Templates are never advertised as runnable teams.
+type TeamTemplateDirectoryStore interface {
+	ListPublishedTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error)
 }
 
-// TeamRunStarter is the additive execution contract for turning an immutable
-// Team Run snapshot into a real legacy Team runtime. It is intentionally
-// separate from TeamDefinitionRunStore so callers that only provide the
-// definition/draft surface do not accidentally claim to support execution.
+// TeamRunStarter is the execution contract for turning an immutable Team Run
+// snapshot into an active Run. It is intentionally separate from
+// TeamTemplateRunStore so callers that only provide the template/draft surface
+// do not accidentally claim to support execution.
 type TeamRunStarter interface {
 	StartTeamRun(ctx context.Context, request TeamRunStartRequest) (*TeamRun, error)
 }
@@ -368,7 +311,10 @@ type TeamRunSessionProvisionRequest struct {
 	MemberKey   string
 	DisplayName string
 	Role        string
-	Profile     string
+	// RoleSnapshotJSON is the admission-time role configuration frozen in the
+	// Run snapshot (when available). Hosts may persist it on the new worker
+	// Session so actor assembly uses the same prompt/tool/model projection.
+	RoleSnapshotJSON string
 	// UserID is resolved from the trusted workspace RoleBinding snapshot. It
 	// must never be supplied by the model or copied from runtime config.
 	UserID    string
@@ -425,7 +371,6 @@ type TeamRunSessionSlot struct {
 	MemberKey   string `json:"member_key"`
 	DisplayName string `json:"display_name,omitempty"`
 	Role        string `json:"role,omitempty"`
-	Profile     string `json:"profile,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
 	SessionID   string `json:"session_id,omitempty"`
 }
@@ -437,7 +382,6 @@ type TeamRunResolvedMemberBinding struct {
 	BindingID   string `json:"binding_id"`
 	MemberKey   string `json:"member_key"`
 	UserID      string `json:"user_id"`
-	ProfileKey  string `json:"profile_key"`
 	DisplayName string `json:"display_name,omitempty"`
 	Capacity    int    `json:"capacity"`
 }
@@ -453,7 +397,6 @@ type TeamRunSessionBinding struct {
 	MemberKey   string
 	DisplayName string
 	Role        string
-	Profile     string
 	UserID      string
 }
 
@@ -475,10 +418,8 @@ type TeamRunSessionBindingStore interface {
 }
 
 type TeamRunPlanEditor interface {
-	GetTeamRunPlan(ctx context.Context, ownerID, workspaceID, runID string) (*TeamRunPlanState, error)
-	BindTeamRunPlan(ctx context.Context, request TeamRunPlanBindRequest) (*TeamRunPlanState, error)
-	UpdateTeamRunPlan(ctx context.Context, request TeamRunPlanUpdateRequest) (*TeamRunPlanState, error)
-	GetTeamRunExecutionSnapshot(ctx context.Context, ownerID, workspaceID, runID string) (*TeamRunExecutionSnapshot, error)
+	GetTeamRunPlan(ctx context.Context, ownerID, workspaceID, runID string) (*TeamRun, error)
+	UpdateTeamRunPlan(ctx context.Context, request TeamRunPlanUpdateRequest) (*TeamRun, error)
 }
 
 type TeamRunController interface {
@@ -508,12 +449,11 @@ type TeamRunPreflightRequest struct {
 }
 
 // TeamRunPreflightReport is the read-only, server-authoritative readiness
-// result for a product Run. It reports the snapshot projection findings and,
+// result for a product Run. It reports the snapshot validation findings and,
 // when the runtime adapter has installed a route resolver, the route preview
-// for the same projected Team/teammate/task records.
+// for the same Run-scoped teammate/task records.
 type TeamRunPreflightReport struct {
 	RunID                  string                  `json:"run_id"`
-	LegacyTeamID           string                  `json:"legacy_team_id,omitempty"`
 	Version                int64                   `json:"version"`
 	Status                 string                  `json:"status"`
 	Phase                  string                  `json:"phase"`
@@ -549,12 +489,10 @@ type TeamRunRoutePreviewReporter interface {
 	TeamRunRoutePreviewEnabled() bool
 }
 
-// TeamRunLifecycleProjector updates the independent Run view from its
-// authoritative legacy Team after the existing orchestrator reaches a
-// terminal state. The legacy Team remains the execution authority during the
-// compatibility period.
-type TeamRunLifecycleProjector interface {
-	ProjectTeamRunTerminalState(ctx context.Context, legacyTeamID string) error
+// TeamRunLifecycleSynchronizer reconciles the Run row's terminal lifecycle
+// fields from its durable terminal event and summary state.
+type TeamRunLifecycleSynchronizer interface {
+	SyncTeamRunTerminalState(ctx context.Context, runID string) error
 }
 
 // TeamRunStartRequest contains the trusted identity and optimistic/idempotent
@@ -575,7 +513,6 @@ var (
 	ErrTeamRunInvalidTransition        = errors.New("team run cannot be started in its current state")
 	ErrTeamRunStartIdempotencyConflict = errors.New("team run start idempotency key conflicts with another request")
 	ErrTeamRunPreflightBlocked         = errors.New("team run preflight has blockers")
-	ErrTeamRunProjectionConflict       = errors.New("team run legacy projection conflicts with an existing Team")
 )
 
 // TeamRunPreflightBlockedError retains the structured server-side findings
@@ -594,33 +531,29 @@ func (e *TeamRunPreflightBlockedError) Unwrap() error {
 }
 
 type teamRunSnapshotEnvelope struct {
-	SchemaVersion          int                                     `json:"schema_version"`
-	OwnerID                string                                  `json:"owner_id"`
-	WorkspaceID            string                                  `json:"workspace_id"`
-	SourceSessionID        string                                  `json:"source_session_id,omitempty"`
-	RequestedBy            string                                  `json:"requested_by,omitempty"`
-	Goal                   string                                  `json:"goal"`
-	DefinitionID           string                                  `json:"definition_id,omitempty"`
-	DefinitionVersion      *int64                                  `json:"definition_version,omitempty"`
-	PlanID                 string                                  `json:"plan_id,omitempty"`
-	PlanRevision           int64                                   `json:"plan_revision,omitempty"`
-	PlanRevisionID         string                                  `json:"plan_revision_id,omitempty"`
-	PlanContentHash        string                                  `json:"plan_content_hash,omitempty"`
-	PlanSource             string                                  `json:"plan_source,omitempty"`
-	BlueprintDefinitionID  string                                  `json:"blueprint_definition_id,omitempty"`
-	BlueprintVersion       int64                                   `json:"blueprint_version,omitempty"`
-	BlueprintRevisionID    string                                  `json:"blueprint_revision_id,omitempty"`
-	BlueprintContentHash   string                                  `json:"blueprint_content_hash,omitempty"`
-	PlanConfig             json.RawMessage                         `json:"plan_config,omitempty"`
-	ResolvedProfiles       []TeamBlueprintResolvedProfileReference `json:"resolved_profiles,omitempty"`
-	ResolvedWorkflow       *TeamWorkflowResolvedReference          `json:"resolved_workflow,omitempty"`
-	ResolvedMemberBindings []TeamRunResolvedMemberBinding          `json:"resolved_member_bindings,omitempty"`
-	BlueprintConfig        json.RawMessage                         `json:"blueprint_config,omitempty"`
-	EffectiveSettings      *TeamRunEffectiveSettings               `json:"effective_settings,omitempty"`
-	EffectiveSettingsHash  string                                  `json:"effective_settings_hash,omitempty"`
-	Config                 json.RawMessage                         `json:"config"`
-	RequestID              string                                  `json:"request_id,omitempty"`
-	IdempotencyHash        string                                  `json:"idempotency_key_hash"`
+	SchemaVersion          int                            `json:"schema_version"`
+	OwnerID                string                         `json:"owner_id"`
+	WorkspaceID            string                         `json:"workspace_id"`
+	SourceSessionID        string                         `json:"source_session_id,omitempty"`
+	RequestedBy            string                         `json:"requested_by,omitempty"`
+	Goal                   string                         `json:"goal"`
+	TemplateID             string                         `json:"template_id,omitempty"`
+	TemplateVersion        *int64                         `json:"template_version,omitempty"`
+	TemplateRevisionID     string                         `json:"template_revision_id,omitempty"`
+	TemplateContentHash    string                         `json:"template_content_hash,omitempty"`
+	PlanContentHash        string                         `json:"plan_content_hash,omitempty"`
+	PlanSource             string                         `json:"plan_source,omitempty"`
+	PlanUpdatedBy          string                         `json:"plan_updated_by,omitempty"`
+	PlanUpdatedAt          string                         `json:"plan_updated_at,omitempty"`
+	PlanProposalHash       string                         `json:"plan_proposal_hash,omitempty"`
+	PlanConfig             json.RawMessage                `json:"plan_config,omitempty"`
+	ResolvedMemberBindings []TeamRunResolvedMemberBinding `json:"resolved_member_bindings,omitempty"`
+	TemplateConfig         json.RawMessage                `json:"template_config,omitempty"`
+	EffectiveSettings      *TeamRunEffectiveSettings      `json:"effective_settings,omitempty"`
+	EffectiveSettingsHash  string                         `json:"effective_settings_hash,omitempty"`
+	Config                 json.RawMessage                `json:"config"`
+	RequestID              string                         `json:"request_id,omitempty"`
+	IdempotencyHash        string                         `json:"idempotency_key_hash"`
 }
 
 func isSupportedTeamRunSnapshotSchema(version int) bool {
@@ -665,18 +598,18 @@ func validateTeamResourceWorkspace(workspaceID string) (string, error) {
 	return workspaceID, nil
 }
 
-func validateTeamDefinitionName(name string) (string, error) {
+func validateTeamTemplateName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > maxTeamDefinitionNameLength {
-		return "", fmt.Errorf("%w: name is required and must be at most %d bytes", ErrTeamResourceInvalid, maxTeamDefinitionNameLength)
+	if name == "" || len(name) > maxTeamTemplateNameLength {
+		return "", fmt.Errorf("%w: name is required and must be at most %d bytes", ErrTeamResourceInvalid, maxTeamTemplateNameLength)
 	}
 	return name, nil
 }
 
-func validateTeamDefinitionDescription(description string) (string, error) {
+func validateTeamTemplateDescription(description string) (string, error) {
 	description = strings.TrimSpace(description)
-	if len(description) > maxTeamDefinitionDescLength {
-		return "", fmt.Errorf("%w: description must be at most %d bytes", ErrTeamResourceInvalid, maxTeamDefinitionDescLength)
+	if len(description) > maxTeamTemplateDescLength {
+		return "", fmt.Errorf("%w: description must be at most %d bytes", ErrTeamResourceInvalid, maxTeamTemplateDescLength)
 	}
 	return description, nil
 }

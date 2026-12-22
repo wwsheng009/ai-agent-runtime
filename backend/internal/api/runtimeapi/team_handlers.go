@@ -20,6 +20,7 @@ import (
 	errors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 // SetTeamStore sets the Team store used by the handler.
@@ -27,16 +28,45 @@ func (h *Handler) SetTeamStore(store team.Store) {
 	if h == nil {
 		return
 	}
+	h.configureTeamRunStore(store)
 	h.teamStoreMu.Lock()
 	h.teamStore = store
 	h.teamStoreMu.Unlock()
-	// Bootstrap-installed stores are adopted by refreshTeamStore without being
-	// re-opened, so liveness must be attached here as well; otherwise preflight
-	// silently loses session validation.
-	attachTeamRunSessionLiveness(store, h.teamRunSessionLiveness())
-	attachTeamRunSessionProvisioner(store, h.teamRunSessionProvisioner())
+	h.connectTeamStoreMailboxes(store)
+}
+
+// Both configuration changes and forced reloads replace a live handle. Wire
+// the new store before publishing it and replay only after releasing the lock.
+func (h *Handler) replaceTeamStore(store team.Store, configKey string) {
+	h.configureTeamRunStore(store)
+	if lifecycle := h.teamLifecycleService(); lifecycle != nil {
+		lifecycle.StopAllLoops()
+	}
+	h.teamStoreMu.Lock()
+	oldStore := h.teamStore
+	h.teamStore = store
+	h.teamStoreConfigKey = configKey
+	h.teamClaimsManager = nil
+	h.teamOrchestrator = nil
+	h.teamLifecycle = nil
+	h.teamStoreMu.Unlock()
+	if oldStore != nil {
+		_ = oldStore.Close()
+	}
+	h.connectTeamStoreMailboxes(store)
+}
+
+func (h *Handler) connectTeamStoreMailboxes(store team.Store) {
 	h.configureMailboxWriteThrough(h.getAgentControlMailboxStore())
 	go h.replayTerminalTeamReports(context.Background(), store)
+}
+
+// Install all Run capabilities before exposing a new store. Chat can create
+// and preflight a Run without ever visiting the HTTP product endpoints.
+func (h *Handler) configureTeamRunStore(store team.Store) {
+	attachTeamRunSessionLiveness(store, h.teamRunSessionLiveness())
+	attachTeamRunSessionProvisioner(store, h.teamRunSessionProvisioner())
+	h.configureTeamRunRoutePreview(store)
 }
 
 // attachTeamRunSessionLiveness installs the session checker on stores that
@@ -118,6 +148,13 @@ func (p *handlerTeamRunSessionProvisioner) ProvisionTeamRunSessionWithResult(
 	session.SetContext("team_run_member_key", strings.TrimSpace(request.MemberKey))
 	session.SetContext("team_run_slot_path", strings.TrimSpace(request.SlotPath))
 	session.SetContext("team_run_workspace_id", strings.TrimSpace(request.WorkspaceID))
+	if memberKey := strings.TrimSpace(request.MemberKey); memberKey != "" {
+		session.SetContext(toolbroker.AgentSessionContextAgentType, memberKey)
+	}
+	if snapshot := strings.TrimSpace(request.RoleSnapshotJSON); snapshot != "" {
+		session.SetContext(toolbroker.AgentSessionContextRoleSnapshot, snapshot)
+		session.SetContext(toolbroker.AgentSessionContextRolePromptExternal, true)
+	}
 	if err := p.handler.sessionManager.Update(ctx, session); err != nil {
 		_ = p.handler.sessionManager.Delete(context.Background(), session.ID)
 		return team.TeamRunSessionProvisionResult{}, err
@@ -177,7 +214,7 @@ func (h *Handler) SetTeamOrchestrator(orchestrator *team.Orchestrator) {
 	}
 	applyTeamOrchestratorMailboxWake(orchestrator, h.getAgentControlMailboxStore())
 	if orchestrator != nil {
-		orchestrator.TerminalReporter = h.reportTerminalTeamMailbox
+		orchestrator.TerminalReporter = h.teamTerminalReporter(orchestrator.Store)
 	}
 	h.teamStoreMu.Lock()
 	h.teamOrchestrator = orchestrator
@@ -269,7 +306,7 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 	orchestrator := h.teamOrchestrator
 	orchestrator.Store = store
 	orchestrator.Claims = claims
-	orchestrator.TerminalReporter = h.reportTerminalTeamMailbox
+	orchestrator.TerminalReporter = h.teamTerminalReporter(store)
 	orchestrator.ExpertConcurrencyLimit = teamExpertConcurrencyLimit(h.teamRoutingConfig())
 	if orchestrator.OwnerID == "" {
 		h.teamOrchestratorOwnerOnce.Do(func() {
@@ -305,6 +342,9 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 			if raw, ok := payload["trace_id"].(string); ok {
 				traceID = strings.TrimSpace(raw)
 			}
+			if team.IsTeamRunTerminalProjectionEvent(event.Type) {
+				h.projectTeamRunTerminalState(store, event.TeamID)
+			}
 			h.deliverTeamLifecycleMailbox(context.Background(), event)
 			h.deliverTeamTaskLifecycleMailbox(context.Background(), event)
 			h.getRuntimeEventBus().Publish(runtimeevents.Event{
@@ -314,9 +354,6 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 				Payload:   payload,
 				Timestamp: event.Timestamp,
 			})
-			if isTeamRunTerminalProjectionEvent(event.Type) {
-				h.projectTeamRunTerminalState(event.TeamID)
-			}
 			if strings.EqualFold(strings.TrimSpace(event.Type), "team.completed") {
 				if lifecycle := h.teamLifecycleService(); lifecycle != nil {
 					lifecycle.closeTerminalTeammatesAsync(event.TeamID)
@@ -385,28 +422,19 @@ func (h *Handler) getTeamEvents() *team.TeamEventBus {
 	return orchestrator.Events
 }
 
-func isTeamRunTerminalProjectionEvent(eventType string) bool {
-	switch strings.TrimSpace(eventType) {
-	case "team.completed", "team.summary", "team.summary.failed":
-		return true
-	default:
-		return false
-	}
-}
-
 // projectTeamRunTerminalState keeps the independent TeamRun read model aligned
 // with the legacy Team execution authority during the compatibility migration.
 // The durable Team events remain authoritative; supervisor settlement replays
 // this projection if a transient write failure occurs here.
-func (h *Handler) projectTeamRunTerminalState(teamID string) {
+func (h *Handler) projectTeamRunTerminalState(store team.Store, teamID string) {
 	if h == nil {
 		return
 	}
-	projector, ok := h.getTeamStore().(team.TeamRunLifecycleProjector)
+	projector, ok := store.(team.TeamRunLifecycleSynchronizer)
 	if !ok || projector == nil {
 		return
 	}
-	if err := projector.ProjectTeamRunTerminalState(context.Background(), teamID); err != nil {
+	if err := projector.SyncTeamRunTerminalState(context.Background(), teamID); err != nil {
 		h.publishRuntimeEvent("team.run.projection.failed", "", map[string]interface{}{
 			"team_id": strings.TrimSpace(teamID),
 			"error":   err.Error(),

@@ -3,9 +3,11 @@ package runtimeapi
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
@@ -120,4 +122,43 @@ func TestHandlerSupervisionToolController_ReadAgentResultWithoutResultProvider(t
 	require.Equal(t, "no_result_recorded", payload.ErrorCode)
 	require.Contains(t, payload.NextAction, "subagent_wait",
 		"引导必须点名注册表规范名（wait_agent 只是别名）")
+}
+
+func TestHandlerSupervisionToolController_ReadAgentResultRejectsBatchID(t *testing.T) {
+	handler, _ := newAPISupervisionToolTestHandler(t, "api-supervision-read-result-batch-id")
+	handler.SetSubagentBatchStore(newAPISupervisionBatchStore(t))
+	now := time.Now().UTC()
+	batch := &subagentbatch.SubagentBatch{
+		BatchID:         "batch-inspect-api",
+		RootScopeID:     "api-parent",
+		ParentSessionID: "api-parent",
+		ExecutionMode:   subagentbatch.ExecutionModeBackground,
+		Status:          subagentbatch.BatchRunning,
+		TaskCount:       1,
+		RunningCount:    1,
+		HeartbeatAt:     now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Version:         1,
+	}
+	created, err := handler.peekSubagentBatchStore().CreateBatch(context.Background(), batch, []subagentbatch.SubagentTaskRecord{{
+		TaskID:         "task-1",
+		BatchID:        batch.BatchID,
+		ChildSessionID: "child-1",
+		Status:         subagentbatch.TaskRunning,
+		OrderIndex:     1,
+		UpdatedAt:      now,
+		Version:        1,
+	}})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	controller := newHandlerAgentResultReader(handler)
+	for _, args := range []toolbroker.ReadAgentResultArgs{
+		{SessionID: batch.BatchID},
+		{TaskID: batch.BatchID},
+	} {
+		_, err := controller.ReadAgentResult(context.Background(), "api-parent", args)
+		require.ErrorIs(t, err, toolbroker.ErrAgentBatchIDNotSession)
+	}
 }

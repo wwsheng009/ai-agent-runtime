@@ -139,6 +139,7 @@ func AgentControlTaskRecord(task Task, teammate *Teammate) agentcontrol.TaskReco
 		DifficultyRationale: task.DifficultyRationale,
 		TaskType:            task.TaskType,
 		TaskSubject:         task.TaskSubject,
+		BestEffort:          task.BestEffort,
 		Status:              string(task.Status),
 		Priority:            task.Priority,
 		Attempt:             task.Attempt,

@@ -7,6 +7,7 @@ import (
 
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 const (
@@ -68,6 +69,13 @@ func (p *localTeamRunSessionProvisioner) ProvisionTeamRunSessionWithResult(
 	session.SetContext(localTeamRunSessionMemberContext, strings.TrimSpace(request.MemberKey))
 	session.SetContext(localTeamRunSessionSlotContext, strings.TrimSpace(request.SlotPath))
 	session.SetContext(localTeamRunSessionWorkspaceContext, strings.TrimSpace(request.WorkspaceID))
+	if profile := strings.TrimSpace(request.MemberKey); profile != "" {
+		session.SetContext(toolbroker.AgentSessionContextAgentType, profile)
+	}
+	if snapshot := strings.TrimSpace(request.RoleSnapshotJSON); snapshot != "" {
+		session.SetContext(toolbroker.AgentSessionContextRoleSnapshot, snapshot)
+		session.SetContext(toolbroker.AgentSessionContextRolePromptExternal, true)
+	}
 	if err := p.manager.Update(ctx, session); err != nil {
 		_ = p.manager.Delete(context.Background(), session.ID)
 		return team.TeamRunSessionProvisionResult{}, err

@@ -216,45 +216,70 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	require.True(t, sqliteColumnExists(t, store.db, "agent_control_task_records", "fallback_reason"))
 	require.True(t, sqliteColumnExists(t, store.db, "agent_control_task_records", "route_resolved_at"))
 	require.True(t, sqliteColumnExists(t, store.db, "agent_control_task_records", "route_attempt"))
-	require.True(t, sqliteTableExists(t, store.db, "team_definitions"))
+	require.False(t, sqliteTableExists(t, store.db, "team_definitions"))
+	require.True(t, sqliteTableExists(t, store.db, "team_templates"))
 	require.True(t, sqliteTableExists(t, store.db, "team_runs"))
-	require.True(t, sqliteTableExists(t, store.db, "team_profiles"))
-	require.True(t, sqliteTableExists(t, store.db, "team_profile_versions"))
-	require.True(t, sqliteTableExists(t, store.db, "team_workflows"))
-	require.True(t, sqliteTableExists(t, store.db, "team_workflow_versions"))
-	require.True(t, sqliteTableExists(t, store.db, "team_plans"))
-	require.True(t, sqliteTableExists(t, store.db, "team_plan_revisions"))
-	require.True(t, sqliteTableExists(t, store.db, "team_plan_idempotency"))
-	require.True(t, sqliteColumnExists(t, store.db, "team_profiles", "published_version"))
+	require.False(t, sqliteTableExists(t, store.db, "team_profiles"))
+	require.False(t, sqliteTableExists(t, store.db, "team_profile_versions"))
+	require.False(t, sqliteTableExists(t, store.db, "team_workflows"))
+	require.False(t, sqliteTableExists(t, store.db, "team_workflow_versions"))
+	require.False(t, sqliteTableExists(t, store.db, "team_plans"))
+	require.False(t, sqliteTableExists(t, store.db, "team_plan_revisions"))
+	require.False(t, sqliteTableExists(t, store.db, "team_plan_idempotency"))
+	require.False(t, sqliteTableExists(t, store.db, "team_run_plan_edits"))
+	require.False(t, sqliteTableExists(t, store.db, "team_run_execution_snapshots"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_runs", "plan_edit_revision"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_runs", "execution_snapshot_id"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_runs", "execution_snapshot_checksum"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_idempotency_key_hash"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_request_digest"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_operation_id"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "start_operation_request_id"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "source_session_id"))
 	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "requested_by"))
-	require.True(t, sqliteColumnExists(t, store.db, "teams", "max_concurrency"))
-	require.True(t, sqliteColumnExists(t, store.db, "team_definitions", "status"))
-	require.True(t, sqliteColumnExists(t, store.db, "team_definitions", "published_version"))
-	require.True(t, sqliteTableExists(t, store.db, "team_definition_versions"))
-	require.True(t, sqliteColumnExists(t, store.db, "team_definition_versions", "resolved_workflow_json"))
+	require.False(t, sqliteTableExists(t, store.db, "teams"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "updated_at"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_templates", "status"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_templates", "published_version"))
+	require.False(t, sqliteTableExists(t, store.db, "team_definition_versions"))
+	require.True(t, sqliteTableExists(t, store.db, "team_template_versions"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_template_versions", "template_id"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_template_versions", "definition_id"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_template_versions", "resolved_workflow_json"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_template_versions", "resolved_profiles_json"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "template_id"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "template_version"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_runs", "definition_id"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_runs", "definition_version"))
 	require.True(t, sqliteTableExists(t, store.db, "team_member_bindings"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_member_bindings", "member_key"))
+	require.False(t, sqliteColumnExists(t, store.db, "team_member_bindings", "profile_key"))
 	var latestMigration int
 	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&latestMigration))
-	require.Equal(t, 42, latestMigration)
+	require.Equal(t, 54, latestMigration)
+	require.False(t, sqliteColumnExists(t, store.db, "team_runs", "compatibility_mode"))
+	require.True(t, sqliteColumnExists(t, store.db, "agent_control_task_records", "best_effort"))
 	require.True(t, sqliteTableExists(t, store.db, "team_run_budget_state"))
 	require.True(t, sqliteTableExists(t, store.db, "team_run_usage"))
 	require.True(t, sqliteTableExists(t, store.db, "team_run_artifacts"))
+	require.False(t, sqliteTableExists(t, store.db, "teammates"))
+	require.True(t, sqliteTableExists(t, store.db, "team_run_workers"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_run_workers", "run_id"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_run_workers", "member_key"))
+	require.False(t, sqliteTableExists(t, store.db, "team_task_signals"))
+	require.False(t, sqliteTableExists(t, store.db, "teams"))
+	require.True(t, sqliteColumnExists(t, store.db, "team_runs", "updated_at"))
 	var activeStatus, archivedStatus string
 	var activePublishedVersion, archivedPublishedVersion sql.NullInt64
 	require.NoError(t, store.db.QueryRowContext(ctx, `
-		SELECT status, published_version FROM team_definitions WHERE id = 'legacy-active'
+		SELECT status, published_version FROM team_templates WHERE id = 'legacy-active'
 	`).Scan(&activeStatus, &activePublishedVersion))
 	require.NoError(t, store.db.QueryRowContext(ctx, `
-		SELECT status, published_version FROM team_definitions WHERE id = 'legacy-archived'
+		SELECT status, published_version FROM team_templates WHERE id = 'legacy-archived'
 	`).Scan(&archivedStatus, &archivedPublishedVersion))
-	require.Equal(t, TeamDefinitionStatusDraft, activeStatus)
+	require.Equal(t, TeamTemplateStatusDraft, activeStatus)
 	require.False(t, activePublishedVersion.Valid)
-	require.Equal(t, TeamDefinitionStatusArchived, archivedStatus)
+	require.Equal(t, TeamTemplateStatusArchived, archivedStatus)
 	require.False(t, archivedPublishedVersion.Valid)
 
 	legacy, err := store.GetTask(ctx, "legacy-task")
@@ -296,20 +321,20 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	assert.Equal(t, TaskDifficultyExpert, created.Difficulty)
 	assert.Equal(t, "Written after migration.", created.DifficultyRationale)
 
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID:     "owner-migrated",
 		WorkspaceID: "workspace-migrated",
-		Name:        "Migrated Definition",
+		Name:        "Migrated Template",
 		Config:      json.RawMessage(`{"roles":["builder"]}`),
 	})
 	require.NoError(t, err)
 	runRequest := TeamRunCreateRequest{
-		OwnerID:                   "owner-migrated",
-		WorkspaceID:               "workspace-migrated",
-		DefinitionID:              definition.ID,
-		ExpectedDefinitionVersion: definition.Version,
-		Goal:                      "Validate post-migration persistence",
-		IdempotencyKey:            "migration-reopen-run",
+		OwnerID:                 "owner-migrated",
+		WorkspaceID:             "workspace-migrated",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "Validate post-migration persistence",
+		IdempotencyKey:          "migration-reopen-run",
 	}
 	run, err := store.CreateTeamRunDraft(ctx, runRequest)
 	require.NoError(t, err)
@@ -328,7 +353,7 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	require.NotNil(t, createdTask)
 	assert.Equal(t, TaskDifficultyExpert, createdTask.Difficulty)
 
-	persistedDefinition, err := reopened.GetTeamDefinition(ctx, "owner-migrated", definition.ID)
+	persistedDefinition, err := reopened.GetTeamTemplate(ctx, "owner-migrated", definition.ID)
 	require.NoError(t, err)
 	require.NotNil(t, persistedDefinition)
 	assert.Equal(t, definition.Version, persistedDefinition.Version)
@@ -632,11 +657,17 @@ func TestSQLiteStoreWithImmediateTxRollsBackOnError(t *testing.T) {
 	store := newTestStore(t)
 
 	errBoom := store.WithImmediateTx(ctx, func(tx *sql.Tx) error {
+		now := formatTime(time.Now().UTC())
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO teams (
-				id, workspace_id, lead_session_id, status, strategy, max_teammates, max_writers, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, "team-tx", "", "", string(TeamStatusActive), "", 0, 0, formatTime(time.Now().UTC()), formatTime(time.Now().UTC()))
+			INSERT INTO team_runs (
+				id, owner_id, workspace_id, goal, status, phase,
+				snapshot_schema_version, config_snapshot_json, snapshot_checksum,
+				version, event_seq, summary_state, idempotency_key_hash, request_digest,
+				created_at, started_at, updated_at
+			) VALUES (?, 'owner', 'workspace', '', 'active', 'running',
+				6, '{"schema_version":6,"config":{}}', 'checksum', 1, 0, 'pending',
+				'idempotency', '', ?, ?, ?)
+		`, "team-tx", now, now, now)
 		require.NoError(t, err)
 		return assert.AnError
 	})
@@ -941,12 +972,13 @@ func TestSQLiteStoreMailboxProjectionStatus(t *testing.T) {
 	require.Equal(t, "global_registry_attachable", status.Reason)
 }
 
-func TestPopulateTeamExecutionPromptSnapshotHandlesClosedStore(t *testing.T) {
+func TestGetTeamHandlesClosedStore(t *testing.T) {
 	store := newTestStore(t)
 	require.NoError(t, store.Close())
 
-	err := store.populateTeamExecutionPromptSnapshot(context.Background(), &Team{ID: "team-closed"})
+	team, err := store.GetTeam(context.Background(), "team-closed")
 	require.ErrorContains(t, err, "team store is closed")
+	require.Nil(t, team)
 }
 
 func TestSQLiteStoreReadAfterCloseBeforeFirstOpenReturnsClosed(t *testing.T) {
@@ -1014,17 +1046,19 @@ func TestSQLiteStoreOperationsAreSafeWhileStoreCloses(t *testing.T) {
 	require.False(t, store.Opened())
 }
 
-func TestSQLiteStoreTaskSignalsPersistSequenceAndWake(t *testing.T) {
+func TestSQLiteStoreTaskWakePersistsInUnifiedRegistry(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
 	teamID, err := store.CreateTeam(ctx, Team{})
 	require.NoError(t, err)
 
-	watch, unwatch := store.WatchTaskSignals(ctx, teamID)
+	registry := NewAgentControlTaskRegistry(store)
+	watch, unwatch := registry.WatchAgentControlTaskWake(ctx, agentcontrol.TaskWakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		TeamID:   teamID,
+	})
 	defer unwatch()
-	controlWatch, unwatchControl := store.WatchAgentControlTaskSignals(ctx, "spawn_team", teamID)
-	defer unwatchControl()
 
 	taskID, err := store.CreateTask(ctx, Task{
 		TeamID: teamID,
@@ -1034,37 +1068,24 @@ func TestSQLiteStoreTaskSignalsPersistSequenceAndWake(t *testing.T) {
 	require.NoError(t, err)
 
 	select {
-	case signal := <-watch:
-		assert.Equal(t, int64(1), signal.Seq)
-		assert.Equal(t, teamID, signal.TeamID)
-		assert.Equal(t, taskID, signal.TaskID)
-		assert.Equal(t, TaskSignalTaskCreated, signal.Kind)
-		assert.Equal(t, TaskStatusReady, signal.Status)
+	case wake := <-watch:
+		assert.Equal(t, int64(1), wake.Seq)
+		assert.Equal(t, teamID, wake.TeamID)
+		assert.Equal(t, taskID, wake.TaskID)
+		assert.Equal(t, TaskSignalTaskCreated, wake.Kind)
+		assert.Equal(t, string(TaskStatusReady), wake.Status)
 	case <-time.After(time.Second):
-		t.Fatal("expected task signal watcher wake")
+		t.Fatal("expected unified AgentControl task wake")
 	}
 
-	select {
-	case signal := <-controlWatch:
-		assert.Equal(t, int64(1), signal.Seq)
-		assert.Equal(t, int64(1), signal.TeamSeq)
-		assert.Equal(t, "spawn_team", signal.Workflow)
-		assert.Equal(t, teamID, signal.TeamID)
-		assert.Equal(t, taskID, signal.TaskID)
-		assert.Equal(t, TaskSignalTaskCreated, signal.Kind)
-		assert.Equal(t, TaskStatusReady, signal.Status)
-	case <-time.After(time.Second):
-		t.Fatal("expected AgentControl task wake signal")
-	}
-
-	seq, err := store.LastTaskSignalSeq(ctx, teamID)
+	seq, err := registry.LastAgentControlTaskWakeSeq(ctx, agentcontrol.TaskWakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		TeamID:   teamID,
+	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), seq)
 
-	controlSeq, err := store.LastAgentControlTaskSignalSeq(ctx, "spawn_team", teamID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), controlSeq)
-
+	assertSQLiteTableMissing(t, store.db, "team_task_signals")
 	assertSQLiteTableMissing(t, store.db, "agent_control_task_wake_signals")
 
 	messages, err := store.ListMail(ctx, MailFilter{TeamID: teamID})
@@ -1172,14 +1193,19 @@ func TestSQLiteStoreMarkReadyTasksEmitsTaskSignal(t *testing.T) {
 		Status: TaskStatusPending,
 	})
 	require.NoError(t, err)
-	startSeq, err := store.LastTaskSignalSeq(ctx, teamID)
+	registry := NewAgentControlTaskRegistry(store)
+	wakeFilter := agentcontrol.TaskWakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		TeamID:   teamID,
+	}
+	startSeq, err := registry.LastAgentControlTaskWakeSeq(ctx, wakeFilter)
 	require.NoError(t, err)
 
 	changed, err := store.MarkReadyTasks(ctx, teamID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, changed)
 
-	seq, err := store.LastTaskSignalSeq(ctx, teamID)
+	seq, err := registry.LastAgentControlTaskWakeSeq(ctx, wakeFilter)
 	require.NoError(t, err)
 	assert.Equal(t, startSeq+1, seq)
 }
@@ -1198,7 +1224,10 @@ func TestSQLiteStorePendingTaskCreationDoesNotEmitTaskSignal(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	seq, err := store.LastTaskSignalSeq(ctx, teamID)
+	seq, err := NewAgentControlTaskRegistry(store).LastAgentControlTaskWakeSeq(ctx, agentcontrol.TaskWakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		TeamID:   teamID,
+	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), seq)
 }

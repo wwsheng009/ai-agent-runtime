@@ -167,8 +167,7 @@ func releaseRestoredPendingSurface(session *ChatSession, pending *chatRestoredPe
 }
 
 // loadRestoredPendingRuntimeState 读取会话的 durable runtime state。
-// 只读、无副作用：不走 LoadRuntimeStateForInspection 的“无租约即收敛”路径，
-// 因为挂起态正是我们要保留的语义（收敛会把 waiting_input 误判成陈旧 run）。
+// 只读、无副作用：保留 owner 持久化的挂起态，恢复与过期处理由收件侧运行时负责。
 func loadRestoredPendingRuntimeState(session *ChatSession) *runtimechat.RuntimeState {
 	if session == nil || session.LocalRuntimeHost == nil || session.RuntimeSession == nil {
 		return nil

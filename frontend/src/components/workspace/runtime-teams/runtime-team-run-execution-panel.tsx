@@ -224,7 +224,7 @@ export function RuntimeTeamRunExecutionPanel({
                       <Badge>{labelStatus(mate.state || "unknown")}</Badge>
                     </div>
                     <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
-                      {mate.profile || "—"} · {mate.session_id || "—"}
+                      {mate.member_key || "—"} · {mate.session_id || "—"}
                     </div>
                   </li>
                 ))

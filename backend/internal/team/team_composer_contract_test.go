@@ -12,11 +12,7 @@ import (
 
 func TestValidateComposerProposalJSONCanonicalizesAndVerifiesHash(t *testing.T) {
 	proposal := validComposerProposal(t)
-	proposal.Blueprint.Name = "  Engineering Team  "
-	proposal.Blueprint.WorkflowRef = &TeamBlueprintWorkflowReference{
-		WorkflowKey: "  review-flow  ",
-		Version:     3,
-	}
+	proposal.Template.Name = "  Engineering Team  "
 	proposal.RoleSuggestions[0].Rationale = "  Keep the implementation bounded.  "
 	proposal.Provenance.TraceID = "  trace-1  "
 	proposal.ContentHash = ""
@@ -28,11 +24,9 @@ func TestValidateComposerProposalJSONCanonicalizesAndVerifiesHash(t *testing.T) 
 	_, normalized, findings := ValidateComposerProposalJSON(raw)
 	require.Len(t, findings, 1)
 	assert.Equal(t, "invalid_content_hash", findings[0].Code)
-	assert.Equal(t, "Engineering Team", normalized.Blueprint.Name)
+	assert.Equal(t, "Engineering Team", normalized.Template.Name)
 	assert.Equal(t, "Keep the implementation bounded.", normalized.RoleSuggestions[0].Rationale)
 	assert.Equal(t, "trace-1", normalized.Provenance.TraceID)
-	require.NotNil(t, normalized.WorkflowReference)
-	assert.Equal(t, *normalized.Blueprint.WorkflowRef, *normalized.WorkflowReference)
 
 	normalized.ContentHash = ComposerProposalContentHash(normalized)
 	raw, err = json.Marshal(normalized)
@@ -55,9 +49,9 @@ func TestValidateComposerProposalJSONRejectsMalformedAndUnknownEnvelope(t *testi
 		raw  string
 		code string
 	}{
-		{name: "empty", raw: `{}`, code: "blueprint_required"},
-		{name: "truncated", raw: `{"blueprint":`, code: "invalid_object"},
-		{name: "extra json value", raw: `{"blueprint":{},"provenance":{}} {}`, code: "invalid_object"},
+		{name: "empty", raw: `{}`, code: "template_required"},
+		{name: "truncated", raw: `{"template":`, code: "invalid_object"},
+		{name: "extra json value", raw: `{"template":{},"provenance":{}} {}`, code: "invalid_object"},
 		{name: "duplicate field", raw: `{"schema_version":1,"schema_version":1}`, code: "duplicate_field"},
 	}
 	for _, test := range tests {
@@ -86,20 +80,20 @@ func TestValidateComposerProposalJSONRejectsMalformedAndUnknownEnvelope(t *testi
 	object = nil
 	require.NoError(t, json.Unmarshal(proposalRaw, &object))
 	var blueprint map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(object["blueprint"], &blueprint))
+	require.NoError(t, json.Unmarshal(object["template"], &blueprint))
 	blueprint["future_blueprint_field"] = json.RawMessage(`true`)
-	object["blueprint"], err = json.Marshal(blueprint)
+	object["template"], err = json.Marshal(blueprint)
 	require.NoError(t, err)
 	proposalRaw, err = json.Marshal(object)
 	require.NoError(t, err)
 	_, _, findings = ValidateComposerProposalJSON(proposalRaw)
 	require.NotEmpty(t, findings)
 	assert.Equal(t, "unknown_field", findings[0].Code)
-	assert.Equal(t, "blueprint.future_blueprint_field", findings[0].Path)
+	assert.Equal(t, "template.future_blueprint_field", findings[0].Path)
 }
 
 func TestValidateComposerProposalJSONEnforcesRawByteLimit(t *testing.T) {
-	prefix := []byte(`{"blueprint":{},"padding":"`)
+	prefix := []byte(`{"template":{},"padding":"`)
 	suffix := []byte(`"}`)
 	raw := append([]byte(nil), prefix...)
 	raw = append(raw, strings.Repeat("x", maxComposerProposalBytes-len(prefix)-len(suffix))...)
@@ -119,17 +113,15 @@ func TestValidateComposerProposalJSONEnforcesRawByteLimit(t *testing.T) {
 	assert.Equal(t, "config_size_invalid", findings[0].Code)
 }
 
-func TestValidateComposerProposalJSONRejectsInvalidBlueprintRoleLimitsAndReference(t *testing.T) {
+func TestValidateComposerProposalJSONRejectsInvalidBlueprintRoleLimits(t *testing.T) {
 	proposal := validComposerProposal(t)
-	proposal.Blueprint.Limits.MaxTasks = 0
+	proposal.Template.Limits.MaxTasks = 0
 	proposal.RoleSuggestions[0].Role = "Backend Engineer"
-	proposal.Blueprint.WorkflowRef = &TeamBlueprintWorkflowReference{
-		WorkflowKey: "engineering-flow",
-		Version:     2,
-	}
-	proposal.WorkflowReference = &TeamBlueprintWorkflowReference{
-		WorkflowKey: "different-flow",
-		Version:     2,
+	proposal.Template.PlanningMode = TeamTemplatePlanningModeWorkflow
+	proposal.Template.Workflow = &TeamWorkflowConfig{
+		SchemaVersion: TeamWorkflowSchemaVersion,
+		WorkflowKey:   "invalid-workflow",
+		Name:          "Invalid Workflow",
 	}
 	proposal.ContentHash = ComposerProposalContentHash(proposal)
 	raw, err := json.Marshal(proposal)
@@ -139,7 +131,7 @@ func TestValidateComposerProposalJSONRejectsInvalidBlueprintRoleLimitsAndReferen
 	codes := composerFindingCodes(findings)
 	assert.Contains(t, codes, "invalid_max_tasks")
 	assert.Contains(t, codes, "invalid_role")
-	assert.Contains(t, codes, "workflow_reference_mismatch")
+	assert.Contains(t, codes, "invalid_phase_count")
 }
 
 func TestValidateComposerProposalJSONRejectsPlannerGraphFields(t *testing.T) {
@@ -148,7 +140,7 @@ func TestValidateComposerProposalJSONRejectsPlannerGraphFields(t *testing.T) {
 	var object map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &object))
 	// Product planner output is a separate TeamPlanConfig contract. A cyclic
-	// graph must not be smuggled into a Composer Blueprint proposal.
+	// graph must not be smuggled into a Composer Template proposal.
 	object["plan"] = json.RawMessage(`{
 		"tasks": [
 			{"id":"a","depends_on":["b"]},
@@ -178,7 +170,7 @@ func TestValidateComposerProposalJSONRejectsMissingProvenanceAndHashMismatch(t *
 	assert.Equal(t, "provenance_required", findings[0].Code)
 
 	proposal = validComposerProposal(t)
-	proposal.Blueprint.Name = "Changed after hashing"
+	proposal.Template.Name = "Changed after hashing"
 	raw, err = json.Marshal(proposal)
 	require.NoError(t, err)
 	_, _, findings = ValidateComposerProposalJSON(raw)
@@ -356,13 +348,13 @@ func TestValidateComposerSessionResponseRejectsRouteAndProvenanceMismatch(t *tes
 
 func validComposerProposal(t *testing.T) ComposerProposal {
 	t.Helper()
-	canonical, _, findings := ValidateTeamBlueprint(validTeamBlueprintConfig("team-lead", "backend-engineer", 0, 0))
+	canonical, _, findings := ValidateTeamTemplateConfig(validTeamTemplateConfigConfig())
 	require.Empty(t, findings)
-	var blueprint TeamBlueprint
+	var blueprint TeamTemplateConfig
 	require.NoError(t, json.Unmarshal(canonical, &blueprint))
 	proposal := ComposerProposal{
 		SchemaVersion: ComposerProposalSchemaVersion,
-		Blueprint:     blueprint,
+		Template:      blueprint,
 		RoleSuggestions: []ComposerRoleSuggestion{{
 			Role:        "backend",
 			MemberKey:   "backend-suggestion",

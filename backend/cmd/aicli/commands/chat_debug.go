@@ -1063,6 +1063,9 @@ func chatAgentItemsFromSessionStore(session *ChatSession, parentSessionID string
 		if item == nil || !isLocalAgentSession(item) {
 			continue
 		}
+		if agentcontrol.IsBatchWorkerSession(item) {
+			continue
+		}
 		if !includeClosed && isClosedLocalAgentSession(item) {
 			continue
 		}
@@ -1105,7 +1108,9 @@ func listLocalBatchAgentItems(ctx context.Context, host *localChatRuntimeHost, p
 	}
 	items := make([]toolbroker.AgentStatusResult, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, chatAgentBatchItem(parentSessionID, row.BatchID, row.Task))
+		item := chatAgentBatchItem(parentSessionID, row.BatchID, row.Task)
+		item.Messageable = localBatchTaskMessageable(ctx, host, row.Task)
+		items = append(items, item)
 	}
 	return items, nil
 }
@@ -1133,7 +1138,26 @@ func chatAgentBatchTarget(session *ChatSession, target string) (*toolbroker.Agen
 		}
 	}
 	item := chatAgentBatchItem(parentSessionID, batchID, task)
+	item.Messageable = localBatchTaskMessageable(context.Background(), host, task)
 	return &item, true, nil
+}
+
+// localBatchTaskMessageable reports whether a batch task's real child session
+// has been materialized. Unbound tasks remain non-messageable without creating
+// a fake session row.
+func localBatchTaskMessageable(ctx context.Context, host *localChatRuntimeHost, task subagentbatch.SubagentTaskRecord) *bool {
+	messageable := false
+	childSessionID := strings.TrimSpace(task.ChildSessionID)
+	if childSessionID != "" && host != nil && host.SessionStore != nil {
+		if reader, ok := host.SessionStore.(runtimechat.SessionStorageMetadataReader); ok {
+			if _, err := reader.LoadMetadata(ctx, childSessionID); err == nil {
+				messageable = true
+			}
+		} else if _, err := host.SessionStore.Load(ctx, childSessionID); err == nil {
+			messageable = true
+		}
+	}
+	return &messageable
 }
 
 // chatAgentBatchScope 解析批任务账本的读取作用域：调用方 host 与父会话 id。

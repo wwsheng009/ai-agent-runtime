@@ -28,7 +28,7 @@ function clickTestId(container: HTMLElement, testId: string) {
 }
 
 /**
- * 模拟「团队详情弹窗 → 编辑 Blueprint 弹层」的双层结构：
+ * 模拟「团队详情弹窗 → 编辑 Team Template 弹层」的双层结构：
  * 父层始终打开，子层由父层内部状态控制。
  * 两个 onClose 都用内联箭头函数，复现真实场景里引用每次渲染都变化的条件。
  */

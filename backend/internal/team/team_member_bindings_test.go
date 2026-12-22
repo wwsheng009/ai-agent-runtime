@@ -16,7 +16,7 @@ func TestSQLiteTeamMemberBindingCRUDIsWorkspaceScopedAndVersioned(t *testing.T) 
 	binding, err := store.CreateTeamMemberBinding(ctx, TeamMemberBindingRequest{
 		WorkspaceID: "workspace-a",
 		UserID:      "user-a",
-		ProfileKey:  "backend",
+		MemberKey:   "backend",
 		DisplayName: "Backend owner",
 		Capacity:    1,
 		Enabled:     true,
@@ -29,7 +29,7 @@ func TestSQLiteTeamMemberBindingCRUDIsWorkspaceScopedAndVersioned(t *testing.T) 
 	duplicate, err := store.CreateTeamMemberBinding(ctx, TeamMemberBindingRequest{
 		WorkspaceID: "workspace-a",
 		UserID:      "user-a",
-		ProfileKey:  "backend",
+		MemberKey:   "backend",
 		DisplayName: "Duplicate",
 		Capacity:    1,
 		Enabled:     true,
@@ -50,7 +50,7 @@ func TestSQLiteTeamMemberBindingCRUDIsWorkspaceScopedAndVersioned(t *testing.T) 
 		ID:              binding.ID,
 		WorkspaceID:     "workspace-a",
 		UserID:          "user-a",
-		ProfileKey:      "backend",
+		MemberKey:       "backend",
 		DisplayName:     "Updated owner",
 		Capacity:        2,
 		Enabled:         false,
@@ -64,7 +64,7 @@ func TestSQLiteTeamMemberBindingCRUDIsWorkspaceScopedAndVersioned(t *testing.T) 
 		ID:              binding.ID,
 		WorkspaceID:     "workspace-a",
 		UserID:          "user-a",
-		ProfileKey:      "backend",
+		MemberKey:       "backend",
 		DisplayName:     "Stale",
 		Capacity:        1,
 		Enabled:         true,
@@ -78,41 +78,21 @@ func TestSQLiteTeamMemberBindingCRUDIsWorkspaceScopedAndVersioned(t *testing.T) 
 	require.Nil(t, deleted)
 }
 
-func TestSQLiteTeamBlueprintBindingIsValidatedAndSnapshottedForRun(t *testing.T) {
+func TestSQLiteTeamTemplateConfigBindingIsValidatedAndSnapshottedForRun(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-
-	lead, err := store.CreateTeamProfile(ctx, TeamProfileCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", CreatedBy: "owner-a",
-		Config: validTeamProfileConfig("team-lead", "Team Lead"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID: lead.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a", ExpectedVersion: 1, Version: 1,
-	})
-	require.NoError(t, err)
-
-	worker, err := store.CreateTeamProfile(ctx, TeamProfileCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", CreatedBy: "owner-a",
-		Config: validTeamProfileConfig("backend-engineer", "Backend Engineer"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID: worker.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a", ExpectedVersion: 1, Version: 1,
-	})
-	require.NoError(t, err)
 
 	binding, err := store.CreateTeamMemberBinding(ctx, TeamMemberBindingRequest{
 		WorkspaceID: "workspace-a",
 		UserID:      "bound-user",
-		ProfileKey:  "backend-engineer",
+		MemberKey:   "backend",
 		DisplayName: "Bound engineer",
 		Capacity:    1,
 		Enabled:     true,
 	})
 	require.NoError(t, err)
 
-	config := validTeamBlueprintConfig("team-lead", "backend-engineer", 1, 1)
+	config := validTeamTemplateConfigConfig()
 	var object map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(config, &object))
 	var members []map[string]interface{}
@@ -123,12 +103,12 @@ func TestSQLiteTeamBlueprintBindingIsValidatedAndSnapshottedForRun(t *testing.T)
 	config, err = json.Marshal(object)
 	require.NoError(t, err)
 
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID: "owner-a", WorkspaceID: "workspace-a", Name: "Bound Engineering", Config: config,
 	})
 	require.NoError(t, err)
-	published, revision, err := store.PublishTeamDefinition(ctx, TeamDefinitionBlueprintRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", DefinitionID: definition.ID,
+	published, revision, err := store.PublishTeamTemplate(ctx, TeamTemplateRevisionRequest{
+		OwnerID: "owner-a", WorkspaceID: "workspace-a", TemplateID: definition.ID,
 		ExpectedVersion: definition.Version, CreatedBy: "owner-a",
 	})
 	require.NoError(t, err)
@@ -136,8 +116,8 @@ func TestSQLiteTeamBlueprintBindingIsValidatedAndSnapshottedForRun(t *testing.T)
 	require.NotNil(t, revision)
 
 	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", DefinitionID: definition.ID,
-		ExpectedDefinitionVersion: published.Version, Goal: "run with a bound member",
+		OwnerID: "owner-a", WorkspaceID: "workspace-a", TemplateID: definition.ID,
+		ExpectedTemplateVersion: published.Version, Goal: "run with a bound member",
 		IdempotencyKey: "bound-member-run",
 	})
 	require.NoError(t, err)
@@ -148,33 +128,15 @@ func TestSQLiteTeamBlueprintBindingIsValidatedAndSnapshottedForRun(t *testing.T)
 	require.Equal(t, binding.ID, envelope.ResolvedMemberBindings[0].BindingID)
 }
 
-func TestSQLiteTeamBlueprintBindingProfileMismatchBlocksPublish(t *testing.T) {
+func TestSQLiteTeamTemplateConfigBindingMemberMismatchBlocksPublish(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	lead, err := store.CreateTeamProfile(ctx, TeamProfileCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", CreatedBy: "owner-a",
-		Config: validTeamProfileConfig("team-lead", "Team Lead"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID: lead.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a", ExpectedVersion: 1, Version: 1,
-	})
-	require.NoError(t, err)
-	worker, err := store.CreateTeamProfile(ctx, TeamProfileCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", CreatedBy: "owner-a",
-		Config: validTeamProfileConfig("backend-engineer", "Backend Engineer"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID: worker.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a", ExpectedVersion: 1, Version: 1,
-	})
-	require.NoError(t, err)
 	binding, err := store.CreateTeamMemberBinding(ctx, TeamMemberBindingRequest{
-		WorkspaceID: "workspace-a", UserID: "bound-user", ProfileKey: "team-lead",
+		WorkspaceID: "workspace-a", UserID: "bound-user", MemberKey: "other-member",
 		DisplayName: "Wrong role", Capacity: 1, Enabled: true,
 	})
 	require.NoError(t, err)
-	config := validTeamBlueprintConfig("team-lead", "backend-engineer", 1, 1)
+	config := validTeamTemplateConfigConfig()
 	var object map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(config, &object))
 	var members []map[string]interface{}
@@ -184,14 +146,14 @@ func TestSQLiteTeamBlueprintBindingProfileMismatchBlocksPublish(t *testing.T) {
 	require.NoError(t, err)
 	config, err = json.Marshal(object)
 	require.NoError(t, err)
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID: "owner-a", WorkspaceID: "workspace-a", Name: "Mismatch", Config: config,
 	})
 	require.NoError(t, err)
-	_, _, err = store.PublishTeamDefinition(ctx, TeamDefinitionBlueprintRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", DefinitionID: definition.ID,
+	_, _, err = store.PublishTeamTemplate(ctx, TeamTemplateRevisionRequest{
+		OwnerID: "owner-a", WorkspaceID: "workspace-a", TemplateID: definition.ID,
 		ExpectedVersion: definition.Version, CreatedBy: "owner-a",
 	})
 	require.Error(t, err)
-	require.True(t, errors.Is(err, ErrTeamMemberBindingProfileMismatch))
+	require.True(t, errors.Is(err, ErrTeamMemberBindingRoleMismatch))
 }

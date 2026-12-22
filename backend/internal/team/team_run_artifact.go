@@ -120,5 +120,5 @@ type TeamRunArtifactStore interface {
 // already-registered artifact in the same Run. Opaque result_ref values remain
 // untouched, and binding failure must never change task terminal semantics.
 type TeamRunArtifactResultBinder interface {
-	BindTeamRunArtifactResult(ctx context.Context, legacyTeamID, taskID, resultRef string) (bool, error)
+	BindTeamRunArtifactResult(ctx context.Context, runID, taskID, resultRef string) (bool, error)
 }

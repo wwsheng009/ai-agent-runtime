@@ -20,26 +20,16 @@ func TestAvailableTeamDirectoryForAgentChatUsesTrustedWorkspaceIdentity(t *testi
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	createPublishedTeam := func(ownerID, workspaceID, name string) *team.TeamDefinition {
+	createPublishedTeam := func(ownerID, workspaceID, name string) *team.TeamTemplate {
 		t.Helper()
-		profile, err := store.CreateTeamProfile(ctx, team.TeamProfileCreateRequest{
-			OwnerID: ownerID, WorkspaceID: workspaceID, CreatedBy: ownerID,
-			Config: runtimeBlueprintProfileConfig("reviewer", "Reviewer"),
-		})
-		require.NoError(t, err)
-		_, err = store.PublishTeamProfile(ctx, team.TeamProfilePublishRequest{
-			ID: profile.ID, OwnerID: ownerID, WorkspaceID: workspaceID,
-			ExpectedVersion: 1, Version: 1,
-		})
-		require.NoError(t, err)
-		definition, err := store.CreateTeamDefinition(ctx, team.TeamDefinitionCreateRequest{
+		definition, err := store.CreateTeamTemplate(ctx, team.TeamTemplateCreateRequest{
 			OwnerID: ownerID, WorkspaceID: workspaceID,
 			Name: name, Description: "Review code changes.",
-			Config: runtimeBlueprintConfig("reviewer"),
+			Config: runtimeTemplateConfig(),
 		})
 		require.NoError(t, err)
-		_, _, err = store.PublishTeamDefinition(ctx, team.TeamDefinitionBlueprintRequest{
-			OwnerID: ownerID, WorkspaceID: workspaceID, DefinitionID: definition.ID,
+		_, _, err = store.PublishTeamTemplate(ctx, team.TeamTemplateRevisionRequest{
+			OwnerID: ownerID, WorkspaceID: workspaceID, TemplateID: definition.ID,
 			ExpectedVersion: 1, CreatedBy: ownerID,
 		})
 		require.NoError(t, err)
@@ -63,7 +53,7 @@ func TestAvailableTeamDirectoryForAgentChatUsesTrustedWorkspaceIdentity(t *testi
 	available, ok := handler.availableTeamDirectoryForAgentChat(ctx, request)
 	require.True(t, ok)
 	require.Len(t, available, 1)
-	require.Equal(t, aliceTeam.ID, available[0].DefinitionID)
+	require.Equal(t, aliceTeam.ID, available[0].TemplateID)
 	require.Equal(t, "Alice Review Team", available[0].Name)
 
 	untrustedOnly := httptest.NewRequest("POST", "/api/agent/chat?user_id=alice&workspace_id=workspace-a", nil)
@@ -75,27 +65,27 @@ func TestAvailableTeamDirectoryForAgentChatUsesTrustedWorkspaceIdentity(t *testi
 	bobAvailable, ok := handler.availableTeamDirectoryForAgentChat(ctx, bobRequest)
 	require.True(t, ok)
 	require.Len(t, bobAvailable, 1)
-	require.NotEqual(t, available[0].DefinitionID, bobAvailable[0].DefinitionID)
+	require.NotEqual(t, available[0].TemplateID, bobAvailable[0].TemplateID)
 
 	validReference := &team.TeamReference{
-		DefinitionID: available[0].DefinitionID,
-		BlueprintKey: available[0].BlueprintKey,
-		Version:      available[0].Version,
+		TemplateID:  available[0].TemplateID,
+		TemplateKey: available[0].TemplateKey,
+		Version:     available[0].Version,
 	}
 	validated, err := handler.validateTeamReferenceForAgentChat(request, validReference)
 	require.NoError(t, err)
 	require.Equal(t, validReference, validated)
 
 	foreignReference := &team.TeamReference{
-		DefinitionID: bobTeam.ID,
-		BlueprintKey: available[0].BlueprintKey,
-		Version:      available[0].Version,
+		TemplateID:  bobTeam.ID,
+		TemplateKey: available[0].TemplateKey,
+		Version:     available[0].Version,
 	}
 	_, err = handler.validateTeamReferenceForAgentChat(request, foreignReference)
 	require.Error(t, err, "an ID from another owner/workspace must be rejected")
 
 	wrongKey := *validReference
-	wrongKey.BlueprintKey = "different-team"
+	wrongKey.TemplateKey = "different-team"
 	_, err = handler.validateTeamReferenceForAgentChat(request, &wrongKey)
 	require.Error(t, err, "the published revision's Blueprint key must match")
 
@@ -114,8 +104,8 @@ func TestAvailableTeamDirectoryForAgentChatUsesTrustedWorkspaceIdentity(t *testi
 			"type":"submit_prompt",
 			"prompt":"use selected team",
 			"team_ref":{
-				"definition_id":"`+bobTeam.ID+`",
-				"blueprint_key":"review-team",
+				"template_id":"`+bobTeam.ID+`",
+				"template_key":"review-team",
 				"version":1
 			}
 		}`),
@@ -125,7 +115,7 @@ func TestAvailableTeamDirectoryForAgentChatUsesTrustedWorkspaceIdentity(t *testi
 	commandRecorder := httptest.NewRecorder()
 	handler.SubmitSessionRuntimeCommand(commandRecorder, commandRequest)
 	require.Equal(t, 400, commandRecorder.Code, commandRecorder.Body.String())
-	require.Contains(t, commandRecorder.Body.String(), "team_ref must identify a published Team Blueprint")
+	require.Contains(t, commandRecorder.Body.String(), "team_ref must identify a published Team Template")
 
 	directoryRequest := httptest.NewRequest(
 		"GET",
@@ -141,13 +131,13 @@ func TestAvailableTeamDirectoryForAgentChatUsesTrustedWorkspaceIdentity(t *testi
 
 func TestBuildAgentContextMessagesIncludesAvailableTeamsAsRequestContext(t *testing.T) {
 	available := []team.AvailableTeam{{
-		DefinitionID: "definition-review",
-		BlueprintKey: "review-team",
-		Version:      3,
-		Name:         "Review Team",
-		Capability:   "Assess regression risks.",
+		TemplateID:  "definition-review",
+		TemplateKey: "review-team",
+		Version:     3,
+		Name:        "Review Team",
+		Capability:  "Assess regression risks.",
 		Members: []team.AvailableTeamMember{
-			{MemberKey: "lead", ProfileKey: "reviewer", Lead: true},
+			{MemberKey: "lead", RoleName: "Reviewer", Lead: true},
 		},
 		GoalTemplate:     "Review {{user_goal}}",
 		RequiresApproval: true,
@@ -155,9 +145,9 @@ func TestBuildAgentContextMessagesIncludesAvailableTeamsAsRequestContext(t *test
 	contextValues := map[string]interface{}{
 		agentContextAvailableTeamsKey: available,
 		agentContextSelectedTeamKey: team.TeamReference{
-			DefinitionID: "definition-review",
-			BlueprintKey: "review-team",
-			Version:      3,
+			TemplateID:  "definition-review",
+			TemplateKey: "review-team",
+			Version:     3,
 		},
 	}
 	messages := buildAgentContextMessages(contextValues, nil)
@@ -170,7 +160,7 @@ func TestBuildAgentContextMessagesIncludesAvailableTeamsAsRequestContext(t *test
 		}
 	}
 	require.NotEmpty(t, directoryMessage)
-	require.Contains(t, directoryMessage, `"definition_id": "definition-review"`)
+	require.Contains(t, directoryMessage, `"template_id": "definition-review"`)
 	require.Contains(t, directoryMessage, `"version": 3`)
 	var selectedTeamMessage string
 	for _, message := range messages {
@@ -200,13 +190,14 @@ func TestBuildAgentContextMessagesIncludesAvailableTeamsAsRequestContext(t *test
 
 func TestSelectedTeamPromptMessageUsesStableReference(t *testing.T) {
 	message := selectedTeamPromptMessageForReference(team.TeamReference{
-		DefinitionID: "definition-review",
-		BlueprintKey: "review-team",
-		Version:      3,
+		TemplateID:  "definition-review",
+		TemplateKey: "review-team",
+		Version:     3,
 	})
 
-	require.Contains(t, message, "definition_id: definition-review")
-	require.Contains(t, message, "blueprint_key: review-team")
+	require.Contains(t, message, "template_id: definition-review")
+	require.Contains(t, message, "template_key: review-team")
 	require.Contains(t, message, "version: 3")
+	require.Contains(t, message, "never both")
 	require.Contains(t, message, "team_run_start still requires separate explicit user approval")
 }

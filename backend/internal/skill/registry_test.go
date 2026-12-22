@@ -149,3 +149,42 @@ func TestRegistry_RegisterAllowsCodexSkillsWithSameNameDifferentPaths(t *testing
 	list := registry.List()
 	require.Len(t, list, 2)
 }
+
+func TestRegistry_FilteredCopyNarrowsWithoutMutatingSource(t *testing.T) {
+	source := NewRegistry(nil)
+	require.NoError(t, source.Register(&Skill{Name: "alpha-skill", Description: "alpha"}))
+	require.NoError(t, source.Register(&Skill{Name: "beta-skill", Description: "beta"}))
+
+	filtered := source.FilteredCopy([]string{" ALPHA-SKILL "})
+	require.NotNil(t, filtered)
+	require.NotSame(t, source, filtered)
+	require.Equal(t, 1, filtered.Count())
+	_, ok := filtered.Get("alpha-skill")
+	require.True(t, ok)
+	_, ok = filtered.Get("beta-skill")
+	require.False(t, ok)
+
+	// Narrowing is a copy: the shared source and its summaries stay intact.
+	require.Equal(t, 2, source.Count())
+	require.Len(t, source.ListSummaries(), 2)
+
+	require.NoError(t, filtered.Register(&Skill{Name: "gamma-skill", Description: "gamma"}))
+	require.Equal(t, 2, filtered.Count())
+	require.Equal(t, 2, source.Count())
+	_, ok = source.Get("gamma-skill")
+	require.False(t, ok)
+}
+
+func TestRegistry_FilteredCopyEmptyAllowlistReturnsReceiver(t *testing.T) {
+	source := NewRegistry(nil)
+	require.NoError(t, source.Register(&Skill{Name: "alpha-skill", Description: "alpha"}))
+
+	for _, allowlist := range [][]string{nil, {}, {"  ", ""}} {
+		got := source.FilteredCopy(allowlist)
+		require.Same(t, source, got)
+		require.Equal(t, 1, got.Count())
+	}
+
+	var nilRegistry *Registry
+	require.Nil(t, nilRegistry.FilteredCopy([]string{"alpha-skill"}))
+}

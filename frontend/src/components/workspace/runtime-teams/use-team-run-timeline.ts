@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
   isRuntimeTeamProductCapabilitySupported,
@@ -9,6 +9,8 @@ import {
   type RuntimeTeamRunEventRecord,
 } from "@/lib/runtime-api";
 
+import { isDocumentHidden, isTerminal } from "./runtime-team-runs-view-utils";
+
 export const TEAM_RUN_TIMELINE_PAGE_SIZE = 200;
 export const TEAM_RUN_TIMELINE_MAX_EVENTS = 1000;
 export const TEAM_RUN_TIMELINE_POLL_MS = 5_000;
@@ -18,16 +20,14 @@ export const TEAM_RUN_TIMELINE_IDLE_TIMEOUT_MS = 45_000;
 
 export type TeamRunTimelineConnection =
   | "idle"
+  | "settled"
+  | "more"
   | "loading"
   | "streaming"
   | "polling"
   | "reconnecting"
   | "error"
   | "unsupported";
-
-function isDocumentHidden(): boolean {
-  return document.visibilityState === "hidden";
-}
 
 export function mergeRuntimeTeamRunEvents(
   current: RuntimeTeamRunEventRecord[],
@@ -74,9 +74,19 @@ export function useRuntimeTeamRunTimeline(
   const [isLoading, setIsLoading] = useState(false);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [isVisible, setIsVisible] = useState(() => !isDocumentHidden());
-  const runIDRef = useRef(run.id);
+  const runIDRef = useRef<string | null>(null);
   const cursorRef = useRef(0);
-  const seenRef = useRef(new Set<number>());
+  const completedReadRef = useRef<string | null>(null);
+  const terminalSnapshot = isTerminal(run)
+    ? `${run.event_seq}:${run.summary_state}:${refreshEpoch}`
+    : null;
+  // Only use the projection to open a new window. Active Run updates
+  // must not move the live cursor or reconnect a healthy stream.
+  const initialCursor = useEffectEvent(() =>
+    Number.isSafeInteger(run.event_seq)
+      ? Math.max(0, run.event_seq - TEAM_RUN_TIMELINE_PAGE_SIZE)
+      : 0,
+  );
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -90,6 +100,7 @@ export function useRuntimeTeamRunTimeline(
 
   useEffect(() => {
     if (!cursorSupported) {
+      runIDRef.current = null;
       setConnection("unsupported");
       setEvents([]);
       setError(null);
@@ -98,11 +109,17 @@ export function useRuntimeTeamRunTimeline(
     }
     if (runIDRef.current !== run.id) {
       runIDRef.current = run.id;
-      seenRef.current = new Set();
-      cursorRef.current = Math.max(0, run.event_seq - TEAM_RUN_TIMELINE_PAGE_SIZE);
+      cursorRef.current = initialCursor();
+      completedReadRef.current = null;
       setEvents([]);
       setError(null);
     }
+    // Tab visibility may resume an interrupted request, not silently load
+    // another window after a completed terminal read.
+    if (terminalSnapshot !== null && completedReadRef.current === terminalSnapshot) {
+      return;
+    }
+    completedReadRef.current = null;
     if (!isVisible) {
       setConnection("idle");
       setIsLoading(false);
@@ -116,33 +133,23 @@ export function useRuntimeTeamRunTimeline(
     let streamController: AbortController | null = null;
     let requestController: AbortController | null = null;
 
-    const ingest = (incoming: RuntimeTeamRunEventRecord[]) => {
-      if (incoming.length === 0) {
-        return;
+    const ingest = (incoming: RuntimeTeamRunEventRecord[], cursor: number) => {
+      cursorRef.current = Math.max(cursorRef.current, cursor);
+      if (incoming.length > 0) {
+        setEvents((current) => mergeRuntimeTeamRunEvents(current, incoming));
       }
-      let cursor = cursorRef.current;
-      for (const event of incoming) {
-        if (!Number.isFinite(event.seq) || event.seq <= 0) {
-          continue;
-        }
-        seenRef.current.add(event.seq);
-        cursor = Math.max(cursor, event.seq);
-      }
-      cursorRef.current = cursor;
-      setEvents((current) => mergeRuntimeTeamRunEvents(current, incoming));
       setError(null);
     };
 
-    const readDelta = async (initial: boolean): Promise<boolean> => {
+    let fullPage = false;
+    const readDelta = async (): Promise<boolean> => {
       requestController?.abort();
       const controller = new AbortController();
       requestController = controller;
-      if (initial && events.length === 0) {
-        setIsLoading(true);
-      }
+      const afterSeq = cursorRef.current;
       try {
         const response = await listRuntimeTeamRunEvents(run.id, {
-          afterSeq: cursorRef.current,
+          afterSeq,
           limit: TEAM_RUN_TIMELINE_PAGE_SIZE,
           signal: controller.signal,
         });
@@ -153,7 +160,21 @@ export function useRuntimeTeamRunTimeline(
           setError("Runtime returned events for a different Team Run");
           return false;
         }
-        ingest(response.events);
+        const { events: page, next_cursor: next } = response;
+        if (
+          response.after_seq !== afterSeq ||
+          page.length > TEAM_RUN_TIMELINE_PAGE_SIZE ||
+          !Number.isSafeInteger(next) ||
+          next !== (page.at(-1)?.seq ?? afterSeq) ||
+          page.some(({ seq }, index) =>
+            !Number.isSafeInteger(seq) || seq <= (index ? page[index - 1].seq : afterSeq),
+          )
+        ) {
+          setError("Runtime returned an invalid Team Run event cursor");
+          return false;
+        }
+        fullPage = page.length === TEAM_RUN_TIMELINE_PAGE_SIZE;
+        ingest(page, next);
         return true;
       } catch (readError) {
         if (stopped || controller.signal.aborted) {
@@ -164,9 +185,6 @@ export function useRuntimeTeamRunTimeline(
       } finally {
         if (requestController === controller) {
           requestController = null;
-          if (!stopped) {
-            setIsLoading(false);
-          }
         }
       }
     };
@@ -180,7 +198,7 @@ export function useRuntimeTeamRunTimeline(
         if (stopped) {
           return;
         }
-        const ok = await readDelta(false);
+        const ok = await readDelta();
         if (stopped) {
           return;
         }
@@ -219,7 +237,10 @@ export function useRuntimeTeamRunTimeline(
             if (stopped || controller.signal.aborted) {
               return;
             }
-            ingest([event]);
+            if (!Number.isSafeInteger(event.seq) || event.seq <= 0) {
+              return;
+            }
+            ingest([event], event.seq);
             setConnection("streaming");
           },
           onOpen: () => {
@@ -253,9 +274,26 @@ export function useRuntimeTeamRunTimeline(
 
     const start = async () => {
       setConnection("loading");
-      setIsLoading(events.length === 0);
-      const ok = await readDelta(true);
+      setIsLoading(true);
+      let ok = await readDelta();
+      // The Run projection may lag the Team log. Drain full terminal pages
+      // up to one display window per refresh, without opening a live feed.
+      for (
+        let loaded = TEAM_RUN_TIMELINE_PAGE_SIZE;
+        terminalSnapshot !== null &&
+        !stopped && ok && fullPage &&
+        loaded < TEAM_RUN_TIMELINE_MAX_EVENTS;
+        loaded += TEAM_RUN_TIMELINE_PAGE_SIZE
+      ) {
+        ok = await readDelta();
+      }
       if (stopped) {
+        return;
+      }
+      setIsLoading(false);
+      if (terminalSnapshot !== null) {
+        completedReadRef.current = terminalSnapshot;
+        setConnection(!ok ? "error" : fullPage ? "more" : "settled");
         return;
       }
       if (ok && streamSupported) {
@@ -278,10 +316,14 @@ export function useRuntimeTeamRunTimeline(
         clearTimeout(pollTimer);
       }
     };
-    // The effect is scoped to one Run identity and capability surface. Parent
-    // polling can change run.version/event_seq without reconnecting the stream.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cursorSupported, isVisible, refreshEpoch, run.id, streamSupported]);
+  }, [
+    cursorSupported,
+    isVisible,
+    refreshEpoch,
+    run.id,
+    streamSupported,
+    terminalSnapshot,
+  ]);
 
   const refresh = useCallback(() => {
     setRefreshEpoch((current) => current + 1);

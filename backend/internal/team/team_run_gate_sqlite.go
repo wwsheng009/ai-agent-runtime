@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,7 +70,6 @@ func createTeamRunGatesTx(
 		row := TeamRunGate{
 			ID:                "gate_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
 			RunID:             run.ID,
-			LegacyTeamID:      projection.Team.ID,
 			GateKey:           gate.GateKey,
 			PhaseKey:          gate.PhaseKey,
 			Condition:         gate.Condition,
@@ -89,12 +89,12 @@ func createTeamRunGatesTx(
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO team_run_gates (
-				id, run_id, legacy_team_id, gate_key, phase_key, condition, on_fail,
+				id, run_id, gate_key, phase_key, condition, on_fail,
 				reviewer_member_key, review_task_id, phase_task_ids_json, status,
 				verdict, fix_cycle, max_fix_cycles, findings_json, version, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, '[]', 1, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, '[]', 1, ?, ?)
 			ON CONFLICT(run_id, gate_key) DO NOTHING
-		`, row.ID, row.RunID, row.LegacyTeamID, row.GateKey, row.PhaseKey, row.Condition,
+		`, row.ID, row.RunID, row.GateKey, row.PhaseKey, row.Condition,
 			row.OnFail, row.ReviewerMemberKey, row.ReviewTaskID, string(phaseJSON),
 			row.Status, row.MaxFixCycles, formatTime(now), formatTime(now)); err != nil {
 			return fmt.Errorf("insert Team Run gate: %w", err)
@@ -132,7 +132,7 @@ func (s *SQLiteStore) ListTeamRunGates(ctx context.Context, ownerID, workspaceID
 		return nil, ErrTeamRunNotFound
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, run_id, legacy_team_id, gate_key, phase_key, condition, on_fail,
+		SELECT id, run_id, gate_key, phase_key, condition, on_fail,
 			reviewer_member_key, review_task_id, phase_task_ids_json, status, verdict,
 			fix_cycle, max_fix_cycles, findings_json, version, created_at, updated_at
 		FROM team_run_gates WHERE run_id = ? ORDER BY phase_key, gate_key
@@ -154,12 +154,12 @@ func (s *SQLiteStore) ListTeamRunGates(ctx context.Context, ownerID, workspaceID
 
 func (s *SQLiteStore) ApplyReviewGateOutcome(
 	ctx context.Context,
-	legacyTeamID, reviewTaskID string,
+	runID, reviewTaskID string,
 	outcome TaskOutcomeContract,
 ) error {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
+	runID = strings.TrimSpace(runID)
 	reviewTaskID = strings.TrimSpace(reviewTaskID)
-	if legacyTeamID == "" || reviewTaskID == "" || strings.TrimSpace(outcome.ReviewVerdict) == "" {
+	if runID == "" || reviewTaskID == "" || strings.TrimSpace(outcome.ReviewVerdict) == "" {
 		return nil
 	}
 	if s == nil {
@@ -169,7 +169,7 @@ func (s *SQLiteStore) ApplyReviewGateOutcome(
 		return err
 	}
 	return s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		gate, err := loadTeamRunGateByReviewTaskTx(ctx, tx, legacyTeamID, reviewTaskID)
+		gate, err := loadTeamRunGateByReviewTaskTx(ctx, tx, runID, reviewTaskID)
 		if err != nil {
 			return err
 		}
@@ -242,10 +242,10 @@ func (s *SQLiteStore) ApplyReviewGateOutcome(
 	})
 }
 
-func (s *SQLiteStore) FailReviewGate(ctx context.Context, legacyTeamID, reviewTaskID, reason string) error {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
+func (s *SQLiteStore) FailReviewGate(ctx context.Context, runID, reviewTaskID, reason string) error {
+	runID = strings.TrimSpace(runID)
 	reviewTaskID = strings.TrimSpace(reviewTaskID)
-	if legacyTeamID == "" || reviewTaskID == "" {
+	if runID == "" || reviewTaskID == "" {
 		return nil
 	}
 	if s == nil {
@@ -255,7 +255,7 @@ func (s *SQLiteStore) FailReviewGate(ctx context.Context, legacyTeamID, reviewTa
 		return err
 	}
 	return s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		gate, err := loadTeamRunGateByReviewTaskTx(ctx, tx, legacyTeamID, reviewTaskID)
+		gate, err := loadTeamRunGateByReviewTaskTx(ctx, tx, runID, reviewTaskID)
 		if err != nil {
 			return err
 		}
@@ -277,7 +277,7 @@ func (s *SQLiteStore) FailReviewGate(ctx context.Context, legacyTeamID, reviewTa
 		}
 		_, _, err = appendTeamRunEventTx(ctx, tx, TeamEvent{
 			Type:   "team.gate.review_failed",
-			TeamID: gate.LegacyTeamID,
+			TeamID: gate.RunID,
 			Payload: map[string]interface{}{
 				"run_id":         gate.RunID,
 				"gate_key":       gate.GateKey,
@@ -297,7 +297,7 @@ func appendGateEventTx(ctx context.Context, tx *sql.Tx, gate *TeamRunGate, event
 	}
 	_, _, err := appendTeamRunEventTx(ctx, tx, TeamEvent{
 		Type:   eventType,
-		TeamID: gate.LegacyTeamID,
+		TeamID: gate.RunID,
 		Payload: map[string]interface{}{
 			"run_id":         gate.RunID,
 			"gate_key":       gate.GateKey,
@@ -321,10 +321,10 @@ func (s *SQLiteStore) createGateReworkTx(
 	if err != nil {
 		return "", err
 	}
-	if run.LegacyTeamID != gate.LegacyTeamID {
-		return "", fmt.Errorf("%w: gate legacy team does not match Run", ErrTeamRunSnapshotCorrupt)
+	if run.ID != gate.RunID {
+		return "", fmt.Errorf("%w: gate does not match Run", ErrTeamRunSnapshotCorrupt)
 	}
-	taskCount, err := countTeamTasksTx(ctx, tx, gate.LegacyTeamID)
+	taskCount, err := countTeamTasksTx(ctx, tx, gate.RunID)
 	if err != nil {
 		return "", err
 	}
@@ -340,19 +340,83 @@ func (s *SQLiteStore) createGateReworkTx(
 		return "", fmt.Errorf("%w: gate rework exceeds max_dynamic_tasks", errGateReworkCapacity)
 	}
 
-	var phaseTasks []TeamPlanTask
-	phaseTaskSet := make(map[string]struct{}, len(gate.PhaseTaskIDs))
-	for _, id := range gate.PhaseTaskIDs {
-		phaseTaskSet[id] = struct{}{}
+	next := gate
+	next.FixCycle++
+	next.Findings = outcome.ReviewFindings
+	fixTask, reviewTask, err := projectGateRework(next, config, planConfig, now)
+	if err != nil {
+		return "", err
 	}
+	for _, task := range []Task{fixTask, reviewTask} {
+		mate, err := loadTeamRunTeammateTx(ctx, tx, gate.RunID, taskAssigneeID(task))
+		if err != nil {
+			return "", err
+		}
+		if err := s.insertAgentControlTaskRecordTx(ctx, tx, task, AgentControlTaskRecord(task, mate), false); err != nil {
+			return "", err
+		}
+	}
+	for _, dependency := range []struct {
+		taskID      string
+		dependsOnID string
+	}{
+		{fixTask.ID, gate.ReviewTaskID},
+		{reviewTask.ID, fixTask.ID},
+	} {
+		dependencyID := deterministicTeamRunProjectionID("dep_", run.ID, dependency.taskID+"\x00"+dependency.dependsOnID, 0)
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO agent_control_task_dependencies (
+				workflow, dependency_id, team_id, task_id, depends_on_id, created_at
+			) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(workflow, task_id, depends_on_id) DO NOTHING
+		`, agentcontrol.WorkflowSpawnTeam, dependencyID, gate.RunID,
+			dependency.taskID, dependency.dependsOnID, formatTime(now)); err != nil {
+			return "", fmt.Errorf("insert gate rework dependency: %w", err)
+		}
+	}
+	return reviewTask.ID, nil
+}
+
+// projectGateRework is shared by insertion and dispatch. Only the cycle and
+// findings are dynamic; task scope and reviewer come from the frozen Plan.
+func projectGateRework(gate TeamRunGate, config teamRunStartConfig, planConfig TeamPlanConfig, now time.Time) (Task, Task, error) {
+	if gate.FixCycle < 1 || gate.FixCycle > planConfig.Limits.MaxFixCycles ||
+		gate.MaxFixCycles != planConfig.Limits.MaxFixCycles ||
+		gate.FixCycle*2 > planConfig.Limits.MaxDynamicTasks ||
+		len(config.Tasks)+gate.FixCycle*2 > planConfig.Limits.MaxTasks {
+		return Task{}, Task{}, fmt.Errorf("%w: invalid gate cycle", ErrTeamRunSnapshotCorrupt)
+	}
+	var spec TeamPlanGate
+	for _, candidate := range planConfig.Gates {
+		if candidate.GateKey == gate.GateKey {
+			spec = candidate
+			break
+		}
+	}
+	var reviewer string
+	for _, assignment := range planConfig.RoleAssignments {
+		if assignment.Role == spec.ReviewerRole {
+			reviewer = assignment.MemberKey
+		}
+	}
+	taskIDs := teamRunProjectedTaskIDs(gate.RunID, config.Tasks)
+	phaseIDs := make([]string, 0, len(spec.TaskIDs))
+	for _, id := range spec.TaskIDs {
+		phaseIDs = append(phaseIDs, taskIDs[id])
+	}
+	if spec.GateKey == "" || spec.PhaseKey != gate.PhaseKey || spec.Condition != gate.Condition ||
+		spec.OnFail != gate.OnFail || reviewer == "" || reviewer != gate.ReviewerMemberKey ||
+		!slices.Equal(phaseIDs, gate.PhaseTaskIDs) {
+		return Task{}, Task{}, fmt.Errorf("%w: gate does not match frozen Plan", ErrTeamRunSnapshotCorrupt)
+	}
+	var phaseTasks []TeamPlanTask
 	for _, task := range planConfig.Tasks {
-		projected := teamRunProjectedTaskIDs(run.ID, config.Tasks)[task.ID]
-		if _, exists := phaseTaskSet[projected]; exists {
+		if slices.Contains(spec.TaskIDs, task.ID) && task.PhaseKey == spec.PhaseKey {
 			phaseTasks = append(phaseTasks, task)
 		}
 	}
-	if len(phaseTasks) == 0 {
-		return "", fmt.Errorf("gate rework has no phase tasks")
+	if len(phaseTasks) == 0 || len(phaseTasks) != len(spec.TaskIDs) {
+		return Task{}, Task{}, fmt.Errorf("%w: invalid gate phase tasks", ErrTeamRunSnapshotCorrupt)
 	}
 	fixAssignee := ""
 	for _, task := range phaseTasks {
@@ -366,17 +430,18 @@ func (s *SQLiteStore) createGateReworkTx(
 		fixAssignee = strings.TrimSpace(phaseTasks[0].Assignee)
 	}
 	reviewerAssignee := strings.TrimSpace(gate.ReviewerMemberKey)
-	fixMemberID, fixExists := teamRunProjectedMemberIDs(run.ID, config)[fixAssignee]
-	reviewerMemberID, reviewerExists := teamRunProjectedMemberIDs(run.ID, config)[reviewerAssignee]
+	members := teamRunProjectedMemberIDs(gate.RunID, config)
+	fixMemberID, fixExists := members[fixAssignee]
+	reviewerMemberID, reviewerExists := members[reviewerAssignee]
 	if !fixExists || !reviewerExists {
-		return "", fmt.Errorf("gate rework assignee is missing from runtime members")
+		return Task{}, Task{}, fmt.Errorf("%w: gate rework assignee is missing from runtime members", ErrTeamRunSnapshotCorrupt)
 	}
 
-	fixRawID := fmt.Sprintf("%s.fix-%d", gate.PhaseKey, gate.FixCycle+1)
-	reviewRawID := fmt.Sprintf("%s.review-%d", gate.PhaseKey, gate.FixCycle+2)
-	modelTaskCount := len(config.Tasks)
-	fixTaskID := deterministicTeamRunProjectionID("task_", run.ID, fixRawID, modelTaskCount+gate.FixCycle*2)
-	reviewTaskID := deterministicTeamRunProjectionID("task_", run.ID, reviewRawID, modelTaskCount+gate.FixCycle*2+1)
+	fixRawID := fmt.Sprintf("%s.fix-%d", gate.PhaseKey, gate.FixCycle)
+	reviewRawID := fmt.Sprintf("%s.review-%d", gate.PhaseKey, gate.FixCycle+1)
+	index := len(config.Tasks) + (gate.FixCycle-1)*2
+	fixTaskID := deterministicTeamRunProjectionID("task_", gate.RunID, fixRawID, index)
+	reviewTaskID := deterministicTeamRunProjectionID("task_", gate.RunID, reviewRawID, index+1)
 
 	readPaths := make([]string, 0)
 	writePaths := make([]string, 0)
@@ -396,8 +461,8 @@ func (s *SQLiteStore) createGateReworkTx(
 			}
 		}
 	}
-	findingLines := make([]string, 0, len(outcome.ReviewFindings))
-	for _, finding := range outcome.ReviewFindings {
+	findingLines := make([]string, 0, len(gate.Findings))
+	for _, finding := range gate.Findings {
 		line := strings.TrimSpace(finding.Summary)
 		if finding.File != "" {
 			line = finding.File + ": " + line
@@ -413,7 +478,7 @@ func (s *SQLiteStore) createGateReworkTx(
 	}
 	fixTask := Task{
 		ID:           fixTaskID,
-		TeamID:       gate.LegacyTeamID,
+		TeamID:       gate.RunID,
 		Title:        "Fix review findings",
 		Goal:         truncateLine(fixGoal, maxTeamRunGoalLength),
 		TaskType:     "gate_fix",
@@ -428,7 +493,7 @@ func (s *SQLiteStore) createGateReworkTx(
 	}
 	reviewTask := Task{
 		ID:           reviewTaskID,
-		TeamID:       gate.LegacyTeamID,
+		TeamID:       gate.RunID,
 		Title:        "Re-review gate findings",
 		Goal:         "Review the bounded fix for gate " + gate.GateKey + " and report review_verdict with findings and evidence.",
 		TaskType:     "review_gate",
@@ -441,45 +506,9 @@ func (s *SQLiteStore) createGateReworkTx(
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	assignee := fixMemberID
-	fixTask.Assignee = &assignee
-	reviewAssignee := reviewerMemberID
-	reviewTask.Assignee = &reviewAssignee
-
-	fixMate, err := loadTeamRunTeammateTx(ctx, tx, gate.LegacyTeamID, fixMemberID)
-	if err != nil {
-		return "", err
-	}
-	reviewMate, err := loadTeamRunTeammateTx(ctx, tx, gate.LegacyTeamID, reviewerMemberID)
-	if err != nil {
-		return "", err
-	}
-	if err := s.insertAgentControlTaskRecordTx(ctx, tx, fixTask, AgentControlTaskRecord(fixTask, fixMate), true); err != nil {
-		return "", err
-	}
-	if err := s.insertAgentControlTaskRecordTx(ctx, tx, reviewTask, AgentControlTaskRecord(reviewTask, reviewMate), true); err != nil {
-		return "", err
-	}
-	for _, dependency := range []struct {
-		taskID      string
-		dependsOnID string
-	}{
-		{fixTaskID, gate.ReviewTaskID},
-		{reviewTaskID, fixTaskID},
-	} {
-		dependencyID := deterministicTeamRunProjectionID("dep_", run.ID, dependency.taskID+"\x00"+dependency.dependsOnID, 0)
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO agent_control_task_dependencies (
-				workflow, dependency_id, team_id, task_id, depends_on_id, created_at
-			) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(workflow, task_id, depends_on_id) DO NOTHING
-		`, agentcontrol.WorkflowSpawnTeam, dependencyID, gate.LegacyTeamID,
-			dependency.taskID, dependency.dependsOnID, formatTime(now)); err != nil {
-			return "", fmt.Errorf("insert gate rework dependency: %w", err)
-		}
-	}
-
-	return reviewTaskID, nil
+	fixTask.Assignee = &fixMemberID
+	reviewTask.Assignee = &reviewerMemberID
+	return fixTask, reviewTask, nil
 }
 
 func loadGateRunContextTx(ctx context.Context, tx *sql.Tx, runID string) (*TeamRun, teamRunStartConfig, TeamPlanConfig, error) {
@@ -491,19 +520,7 @@ func loadGateRunContextTx(ctx context.Context, tx *sql.Tx, runID string) (*TeamR
 		return nil, teamRunStartConfig{}, TeamPlanConfig{}, ErrTeamRunNotFound
 	}
 	snapshot := append([]byte(nil), run.Snapshot...)
-	if strings.TrimSpace(run.ExecutionSnapshotID) != "" {
-		executionSnapshot, err := loadTeamRunExecutionSnapshotTx(ctx, tx, run.ID)
-		if err != nil {
-			return nil, teamRunStartConfig{}, TeamPlanConfig{}, err
-		}
-		if executionSnapshot != nil {
-			if digestTeamResource(executionSnapshot.Snapshot) != executionSnapshot.Checksum {
-				return nil, teamRunStartConfig{}, TeamPlanConfig{}, ErrTeamRunSnapshotCorrupt
-			}
-			snapshot = append([]byte(nil), executionSnapshot.Snapshot...)
-		}
-	}
-	if len(snapshot) == 0 {
+	if len(snapshot) == 0 || digestTeamResource(snapshot) != run.SnapshotChecksum {
 		return nil, teamRunStartConfig{}, TeamPlanConfig{}, ErrTeamRunSnapshotCorrupt
 	}
 	var envelope teamRunSnapshotEnvelope
@@ -527,36 +544,35 @@ func loadGateRunContextTx(ctx context.Context, tx *sql.Tx, runID string) (*TeamR
 func loadTeamRunByIDTx(ctx context.Context, tx *sql.Tx, runID string) (*TeamRun, error) {
 	return scanTeamRun(tx.QueryRowContext(ctx, `
 		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
-			COALESCE(definition_id, ''), definition_version,
-			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
+			COALESCE(template_id, ''), template_version,
+			goal, status, phase,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,
 			COALESCE(request_id, ''), created_at, started_at, terminal_at,
 			COALESCE(start_idempotency_key_hash, ''), COALESCE(start_request_digest, ''),
 			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, ''),
-			COALESCE(plan_edit_revision, 0), COALESCE(execution_snapshot_id, ''),
-			COALESCE(execution_snapshot_checksum, ''), COALESCE(retry_of_run_id, ''),
+			COALESCE(retry_of_run_id, ''),
 			COALESCE(attempt_number, 1), COALESCE(last_operation_id, '')
 		FROM team_runs WHERE id = ?
 	`, runID))
 }
 
-func loadTeamRunGateByReviewTaskTx(ctx context.Context, tx *sql.Tx, legacyTeamID, reviewTaskID string) (*TeamRunGate, error) {
+func loadTeamRunGateByReviewTaskTx(ctx context.Context, tx *sql.Tx, runID, reviewTaskID string) (*TeamRunGate, error) {
 	return scanTeamRunGate(tx.QueryRowContext(ctx, `
-		SELECT id, run_id, legacy_team_id, gate_key, phase_key, condition, on_fail,
+		SELECT id, run_id, gate_key, phase_key, condition, on_fail,
 			reviewer_member_key, review_task_id, phase_task_ids_json, status, verdict,
 			fix_cycle, max_fix_cycles, findings_json, version, created_at, updated_at
 		FROM team_run_gates
-		WHERE legacy_team_id = ? AND review_task_id = ?
+		WHERE run_id = ? AND review_task_id = ?
 		LIMIT 1
-	`, legacyTeamID, reviewTaskID))
+	`, runID, reviewTaskID))
 }
 
-func countFailedTeamRunGatesTx(ctx context.Context, tx *sql.Tx, legacyTeamID string) (int, error) {
+func countFailedTeamRunGatesTx(ctx context.Context, tx *sql.Tx, runID string) (int, error) {
 	var count int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(1) FROM team_run_gates WHERE legacy_team_id = ? AND status = ?
-	`, legacyTeamID, TeamRunGateStatusFailed).Scan(&count); err != nil {
+		SELECT COUNT(1) FROM team_run_gates WHERE run_id = ? AND status = ?
+	`, runID, TeamRunGateStatusFailed).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count failed Team Run gates: %w", err)
 	}
 	return count, nil
@@ -575,7 +591,7 @@ func scanTeamRunGate(row teamRunGateScanner) (*TeamRunGate, error) {
 		updatedAt    string
 	)
 	if err := row.Scan(
-		&gate.ID, &gate.RunID, &gate.LegacyTeamID, &gate.GateKey, &gate.PhaseKey,
+		&gate.ID, &gate.RunID, &gate.GateKey, &gate.PhaseKey,
 		&gate.Condition, &gate.OnFail, &gate.ReviewerMemberKey, &gate.ReviewTaskID,
 		&phaseJSON, &gate.Status, &gate.Verdict, &gate.FixCycle, &gate.MaxFixCycles,
 		&findingsJSON, &gate.Version, &createdAt, &updatedAt,
@@ -605,8 +621,7 @@ func teamRunProjectedTaskIDs(runID string, tasks []teamRunTaskSpec) map[string]s
 }
 
 func teamRunProjectedMemberIDs(runID string, config teamRunStartConfig) map[string]string {
-	members := append([]teamRunMemberSpec(nil), config.Members...)
-	members = append(members, config.Teammates...)
+	members := teamRunMemberSpecs(config, teamRunSnapshotEnvelope{})
 	result := make(map[string]string, len(members))
 	for index, member := range members {
 		rawID := strings.TrimSpace(member.ID)
@@ -628,10 +643,10 @@ func loadTeamRunTeammateTx(ctx context.Context, tx *sql.Tx, teamID, teammateID s
 		updatedAt     string
 	)
 	err := tx.QueryRowContext(ctx, `
-		SELECT id, team_id, name, profile, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
-		FROM teammates WHERE team_id = ? AND id = ?
+		SELECT id, run_id, name, member_key, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
+		FROM team_run_workers WHERE run_id = ? AND id = ?
 	`, teamID, teammateID).Scan(
-		&mate.ID, &mate.TeamID, &mate.Name, &mate.Profile, &mate.SessionID,
+		&mate.ID, &mate.TeamID, &mate.Name, &mate.MemberKey, &mate.SessionID,
 		&state, &lastHeartbeat, &capabilities, &createdAt, &updatedAt,
 	)
 	if err != nil {

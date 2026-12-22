@@ -191,8 +191,8 @@ export function useWorkspaceMainSectionController(
       return onSubmit({
         ...(options ?? {}),
         teamRef: {
-          definition_id: selectedTeam.definition_id,
-          blueprint_key: selectedTeam.blueprint_key,
+          template_id: selectedTeam.template_id,
+          template_key: selectedTeam.template_key,
           version: selectedTeam.version,
         },
       });

@@ -38,9 +38,9 @@ func waitForLease(t *testing.T, store *SQLiteStore, teamID, ownerID string) *Orc
 func expireLease(t *testing.T, store *SQLiteStore, teamID string) {
 	t.Helper()
 	result, err := store.db.Exec(`
-		UPDATE orchestrator_owner_leases
+		UPDATE team_run_owner_leases
 		SET lease_until = ?
-		WHERE team_id = ?
+		WHERE run_id = ?
 	`, formatTime(time.Now().UTC().Add(-time.Second)), teamID)
 	require.NoError(t, err)
 	affected, err := result.RowsAffected()
@@ -74,6 +74,57 @@ func TestOrchestratorOwnerLeaseSingleWinner(t *testing.T) {
 
 	cancel()
 	require.ErrorIs(t, <-errCh, context.Canceled)
+}
+
+func TestOrchestratorOwnerSharedHostIsolatesTeamLoops(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	store := newTestStore(t)
+	host := newOwnerOrchestrator(store, "shared-host", time.Minute)
+	host.TickInterval = time.Hour // only the initial tick and explicit wakes
+	host.Runner = &TeammateRunner{}
+
+	start := func() (string, context.CancelFunc, chan struct{}, <-chan error, *OrchestratorLease) {
+		t.Helper()
+		id, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+		require.NoError(t, err)
+		runCtx, stop := context.WithCancel(ctx)
+		wake := make(chan struct{}, 1)
+		done := make(chan error, 1)
+		go func() { done <- host.RunWithWake(runCtx, id, wake) }()
+		var lease *OrchestratorLease
+		require.Eventually(t, func() bool {
+			current, err := store.GetOrchestratorLease(ctx, id)
+			if err != nil || current == nil || current.LastSuccessfulTickAt == nil {
+				return false
+			}
+			lease = current
+			return true
+		}, 3*time.Second, 10*time.Millisecond)
+		return id, stop, wake, done, lease
+	}
+
+	a, stopA, _, doneA, leaseA := start()
+	duplicateCtx, cancelDuplicate := context.WithTimeout(ctx, time.Second)
+	defer cancelDuplicate()
+	require.ErrorIs(t, host.Run(duplicateCtx, a), ErrOrchestratorLeaseHeld, "a new loop cannot borrow A's token")
+	b, stopB, wakeB, doneB, leaseB := start()
+	require.NotEqual(t, leaseA.FencingToken, leaseB.FencingToken)
+	stopA()
+	require.ErrorIs(t, <-doneA, context.Canceled)
+	left, err := store.GetOrchestratorLease(ctx, a)
+	require.NoError(t, err)
+	require.Nil(t, left, "stopping A must release its own token, not B's")
+
+	wakeB <- struct{}{}
+	require.Eventually(t, func() bool {
+		live, err := store.GetOrchestratorLease(ctx, b)
+		return err == nil && live != nil && live.FencingToken == leaseB.FencingToken &&
+			live.LastSuccessfulTickAt != nil && live.LastSuccessfulTickAt.After(*leaseB.LastSuccessfulTickAt)
+	}, 3*time.Second, 10*time.Millisecond)
+	stopB()
+	require.ErrorIs(t, <-doneB, context.Canceled)
+	require.Nil(t, host.Runner.Budget, "loop-local defaults must not mutate the host's shared runner")
 }
 
 // TestOrchestratorOwnerTakeoverAfterCrash verifies that a crashed owner's lease

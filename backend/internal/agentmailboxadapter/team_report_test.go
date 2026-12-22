@@ -90,6 +90,22 @@ func TestTeamReportMessageIDIsStable(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.NotEqual(t, first.MessageID, third.MessageID, "a retried attempt is a new terminal outcome")
+
+	input.OutcomeSeq = input.Version
+	committed, ok, err := TeamReport(input)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.NotEqual(t, third.MessageID, committed.MessageID, "event and legacy CAS revisions have distinct namespaces")
+	input.Version++
+	replay, ok, err := TeamReport(input)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, committed.MessageID, replay.MessageID)
+	input.OutcomeSeq++
+	updated, ok, err := TeamReport(input)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.NotEqual(t, committed.MessageID, updated.MessageID)
 }
 
 func TestTeamReportRequiresParentSession(t *testing.T) {

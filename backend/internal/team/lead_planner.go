@@ -3,10 +3,12 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelrouting"
 )
 
@@ -17,6 +19,15 @@ type LeadPlanner struct {
 	Mailbox       *MailboxService
 	ContextBudget int
 	AutoPersist   bool
+}
+
+// IndependentSummarySessionProvider is an optional SessionClient capability.
+// When the lead session cannot accept the final summary prompt because it is
+// busy, the planner asks the provider to run the same prompt on a short-lived,
+// independent session instead of falling back immediately to the deterministic
+// summary.
+type IndependentSummarySessionProvider interface {
+	SubmitIndependentSummaryPrompt(ctx context.Context, leadSessionID, prompt string, runMeta *RunMeta) (*SessionResult, error)
 }
 
 type planTask struct {
@@ -209,7 +220,17 @@ func (p *LeadPlanner) FinalSummaryDetailed(ctx context.Context, teamID string) (
 	}
 
 	prompt := buildSummaryPrompt(teamID, tasks, p.buildTeamContext(ctx, teamID, ""))
-	result, err := p.Sessions.SubmitPrompt(ctx, leadSessionID, prompt, buildLeadRunMeta(teamID, ""))
+	result, err := p.Sessions.SubmitPrompt(ctx, leadSessionID, prompt, NewFinalSummaryRunMeta())
+	if isLeadSessionBusyError(err) && ctx.Err() == nil {
+		if provider, ok := p.Sessions.(IndependentSummarySessionProvider); ok && provider != nil {
+			// The lead rejected admission; diagnostics must describe the actual
+			// attempt, not that first rejection.
+			result, err = provider.SubmitIndependentSummaryPrompt(ctx, leadSessionID, prompt, NewFinalSummaryRunMeta())
+		}
+	}
+	if err == nil && result != nil && !result.Success {
+		err = buildFinalSummarySessionError(nil, result)
+	}
 	if err != nil {
 		detailed := &FinalSummaryResult{
 			Summary:        fallback,
@@ -221,8 +242,12 @@ func (p *LeadPlanner) FinalSummaryDetailed(ctx context.Context, teamID string) (
 		return detailed, nil
 	}
 	if result != nil && strings.TrimSpace(result.Output) != "" {
+		summary := strings.TrimSpace(result.Output)
+		if note := unverifiedTasksNote(tasks); note != "" {
+			summary += "\n\n" + note
+		}
 		return &FinalSummaryResult{
-			Summary:       strings.TrimSpace(result.Output),
+			Summary:       summary,
 			SummarySource: FinalSummarySourceLead,
 			TraceID:       strings.TrimSpace(result.TraceID),
 		}, nil
@@ -232,10 +257,32 @@ func (p *LeadPlanner) FinalSummaryDetailed(ctx context.Context, teamID string) (
 		SummarySource:  FinalSummarySourceFallback,
 		UsedFallback:   true,
 		FallbackReason: FinalSummaryFallbackLeadOutputEmpty,
-		TraceID:        strings.TrimSpace(result.TraceID),
+	}
+	if result != nil {
+		detailed.TraceID = strings.TrimSpace(result.TraceID)
 	}
 	applyFinalSummarySessionError(detailed, buildFinalSummarySessionError(nil, result))
 	return detailed, nil
+}
+
+// FinalSummaryRunSource identifies a text-only synthesis, never a worker turn.
+const FinalSummaryRunSource = "team:summary"
+
+func NewFinalSummaryRunMeta() *RunMeta {
+	return &RunMeta{Source: FinalSummaryRunSource, PermissionMode: "default", CompletionRequirement: "none"}
+}
+
+func isLeadSessionBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, runtimeerrors.ErrSessionBusy) {
+		return true
+	}
+	// Older SessionClients may only return the actor's admission text. Do
+	// not retry on provider errors that happen to mention a busy session.
+	message := strings.ToLower(strings.TrimSpace(err.Error()))
+	return message == "session is busy" || (strings.HasPrefix(message, "session is busy (") && strings.HasSuffix(message, ")"))
 }
 
 func buildFinalSummarySessionError(err error, result *SessionResult) error {
@@ -494,7 +541,7 @@ func buildSummaryPrompt(teamID string, tasks []Task, teamContext string) string 
 	}
 	for _, task := range tasks {
 		title := firstNonEmptyString(task.Title, task.Goal, task.ID)
-		status := string(task.Status)
+		status := task.summaryStatus()
 		summary := truncateLine(task.Summary, 160)
 		if summary != "" {
 			lines = append(lines, fmt.Sprintf("- [%s] %s: %s", status, title, summary))
@@ -533,7 +580,7 @@ func buildSummaryFallback(teamID string, tasks []Task) string {
 	lines := []string{fmt.Sprintf("Team %s summary:", teamID)}
 	for _, task := range tasks {
 		title := firstNonEmptyString(task.Title, task.Goal, task.ID)
-		status := string(task.Status)
+		status := task.summaryStatus()
 		summary := truncateLine(task.Summary, 140)
 		if summary != "" {
 			lines = append(lines, fmt.Sprintf("- [%s] %s: %s", status, title, summary))

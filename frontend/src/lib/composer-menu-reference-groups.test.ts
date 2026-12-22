@@ -72,10 +72,10 @@ describe("composer reference groups（工作区文件数据源扩展）", () => 
     expect(snapshot.empty).toBe(true);
   });
 
-  it("团队引用可按 blueprint key、能力描述和成员检索词匹配", () => {
+  it("团队引用可按 template key、能力描述和成员检索词匹配", () => {
     const team = {
-      definition_id: "definition-review",
-      blueprint_key: "review-team",
+      template_id: "definition-review",
+      template_key: "review-team",
       version: 3,
       name: "Review team",
       capability: "Assess regression risk",
@@ -86,9 +86,9 @@ describe("composer reference groups（工作区文件数据源扩展）", () => 
       label: "Teams",
       items: [
         {
-          id: team.definition_id,
+          id: team.template_id,
           label: team.name,
-          insertText: team.blueprint_key,
+          insertText: team.template_key,
           description: team.capability,
           keywords: "quality-auditor release-check",
           team,

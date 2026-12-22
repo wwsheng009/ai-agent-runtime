@@ -57,7 +57,7 @@ export function RuntimeTeamRunTimeline({
             </h4>
             <Badge>{events.length}</Badge>
             {supported ? (
-              <span className="app-text-11 uppercase tracking-[0.1em] text-muted-foreground">
+              <span role="status" className="text-xs text-muted-foreground">
                 {connectionLabel(connection, t)}
               </span>
             ) : null}
@@ -76,7 +76,7 @@ export function RuntimeTeamRunTimeline({
             <RefreshCcwIcon
               size={14}
               aria-hidden="true"
-              className={isLoading ? "animate-spin" : ""}
+              className={isLoading ? "motion-safe:animate-spin" : ""}
             />
             {t("panels.teamsPanels.runs.timelineRefresh")}
           </button>
@@ -120,6 +120,13 @@ export function RuntimeTeamRunTimeline({
                     <div className="min-w-0">
                       <div className="break-words app-text-13 font-semibold text-foreground">
                         {prettyEventType(event.type)}
+                        {event.type === "team.summary" &&
+                        (event.payload?.used_fallback === true ||
+                          event.payload?.summary_source === "fallback") ? (
+                          <span className="ml-2 text-xs font-medium">
+                            {t("panels.teamsPanels.runs.summaryFallback")}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="mt-0.5 break-words text-xs leading-5 text-muted-foreground">
                         {describeEventPayload(event)}
@@ -163,6 +170,10 @@ function connectionLabel(
       return t("panels.teamsPanels.runs.timelineConnection.error");
     case "idle":
       return t("panels.teamsPanels.runs.timelineConnection.idle");
+    case "settled":
+      return t("panels.teamsPanels.runs.timelineConnection.settled");
+    case "more":
+      return t("panels.teamsPanels.runs.timelineConnection.more");
     default:
       return t("panels.teamsPanels.runs.timelineConnection.unsupported");
   }

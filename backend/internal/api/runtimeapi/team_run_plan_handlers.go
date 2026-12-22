@@ -9,19 +9,10 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-type bindTeamRunPlanAPIRequest struct {
-	ExpectedVersion  int64  `json:"expected_version"`
-	Source           string `json:"source,omitempty"`
-	PlanID           string `json:"plan_id,omitempty"`
-	PlanRevision     int64  `json:"plan_revision,omitempty"`
-	BlueprintID      string `json:"blueprint_id,omitempty"`
-	BlueprintVersion int64  `json:"blueprint_version,omitempty"`
-	Goal             string `json:"goal,omitempty"`
-}
-
 type updateTeamRunPlanAPIRequest struct {
 	ExpectedVersion int64           `json:"expected_version"`
 	Plan            json.RawMessage `json:"plan"`
+	ProposalHash    string          `json:"proposal_hash,omitempty"`
 }
 
 func (h *Handler) GetTeamRunPlan(w http.ResponseWriter, r *http.Request) {
@@ -33,63 +24,15 @@ func (h *Handler) GetTeamRunPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	state, err := editor.GetTeamRunPlan(r.Context(), identity.OwnerID, identity.WorkspaceID, mux.Vars(r)["id"])
+	run, err := editor.GetTeamRunPlan(r.Context(), identity.OwnerID, identity.WorkspaceID, mux.Vars(r)["id"])
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"run":                state.Run,
-		"plan_edit":          state.PlanEdit,
-		"execution_snapshot": state.ExecutionSnapshot,
-		"capabilities":       h.teamRunPlanCapabilities(),
-		"request_id":         teamProductRequestID(w, r),
-	})
-}
-
-func (h *Handler) BindTeamRunPlan(w http.ResponseWriter, r *http.Request) {
-	identity, ok := h.requireTeamProductIdentity(w, r)
-	if !ok {
-		return
-	}
-	editor, ok := h.teamRunPlanEditor(w, r)
-	if !ok {
-		return
-	}
-	var request bindTeamRunPlanAPIRequest
-	if !decodeTeamProductJSON(w, r, &request) {
-		return
-	}
-	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if idempotencyKey == "" {
-		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_PRODUCT_INVALID",
-			"Idempotency-Key header is required", "validation", false)
-		return
-	}
-	state, err := editor.BindTeamRunPlan(r.Context(), team.TeamRunPlanBindRequest{
-		OwnerID:          identity.OwnerID,
-		WorkspaceID:      identity.WorkspaceID,
-		RunID:            mux.Vars(r)["id"],
-		ExpectedVersion:  request.ExpectedVersion,
-		Source:           request.Source,
-		PlanID:           request.PlanID,
-		PlanRevision:     request.PlanRevision,
-		BlueprintID:      request.BlueprintID,
-		BlueprintVersion: request.BlueprintVersion,
-		Goal:             request.Goal,
-		IdempotencyKey:   idempotencyKey,
-		CreatedBy:        identity.OwnerID,
-	})
-	if err != nil {
-		writeTeamProductStoreError(w, r, err)
-		return
-	}
-	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"run":                state.Run,
-		"plan_edit":          state.PlanEdit,
-		"execution_snapshot": state.ExecutionSnapshot,
-		"capabilities":       h.teamRunPlanCapabilities(),
-		"request_id":         teamProductRequestID(w, r),
+		"run":          run,
+		"capabilities": h.teamRunPlanCapabilities(),
+		"request_id":   teamProductRequestID(w, r),
 	})
 }
 
@@ -111,25 +54,28 @@ func (h *Handler) UpdateTeamRunPlan(w http.ResponseWriter, r *http.Request) {
 			"plan is required", "validation", false)
 		return
 	}
-	state, err := editor.UpdateTeamRunPlan(r.Context(), team.TeamRunPlanUpdateRequest{
+	run, err := editor.UpdateTeamRunPlan(r.Context(), team.TeamRunPlanUpdateRequest{
 		OwnerID:         identity.OwnerID,
 		WorkspaceID:     identity.WorkspaceID,
 		RunID:           mux.Vars(r)["id"],
 		ExpectedVersion: request.ExpectedVersion,
 		PlanConfig:      request.Plan,
 		CreatedBy:       identity.OwnerID,
+		ProposalHash:    strings.TrimSpace(request.ProposalHash),
 	})
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
-	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"run":                state.Run,
-		"plan_edit":          state.PlanEdit,
-		"execution_snapshot": state.ExecutionSnapshot,
-		"capabilities":       h.teamRunPlanCapabilities(),
-		"request_id":         teamProductRequestID(w, r),
-	})
+	payload := map[string]interface{}{
+		"run":          run,
+		"capabilities": h.teamRunPlanCapabilities(),
+		"request_id":   teamProductRequestID(w, r),
+	}
+	if proposalHash := strings.TrimSpace(request.ProposalHash); proposalHash != "" {
+		payload["proposal_hash"] = proposalHash
+	}
+	writeTeamProductJSON(w, http.StatusOK, payload)
 }
 
 func (h *Handler) teamRunPlanEditor(w http.ResponseWriter, r *http.Request) (team.TeamRunPlanEditor, bool) {
@@ -146,8 +92,8 @@ func (h *Handler) teamRunPlanEditor(w http.ResponseWriter, r *http.Request) (tea
 func (h *Handler) teamRunPlanCapabilities() map[string]string {
 	store := h.getTeamStore()
 	h.configureTeamRunRoutePreview(store)
-	if productStore, ok := store.(team.TeamDefinitionRunStore); ok {
-		return teamRunCapabilities(productStore)
+	if productStore, ok := store.(team.TeamTemplateRunStore); ok {
+		return h.teamRunCapabilitiesWithLLM(productStore)
 	}
 	return map[string]string{}
 }

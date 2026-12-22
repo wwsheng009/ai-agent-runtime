@@ -8,23 +8,22 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 )
 
-func TestAgentControlMailboxRegistryProjectsNonSQLiteTeamStore(t *testing.T) {
+func TestAgentControlMailboxRegistryReadsUnifiedMailboxRecords(t *testing.T) {
 	ctx := context.Background()
-	sqliteStore := newTestStore(t)
-	store := teamStoreOnly{Store: sqliteStore}
+	store := newTestStore(t)
 
-	teamID, err := sqliteStore.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateTeam(ctx, Team{})
 	require.NoError(t, err)
 	taskID := "task-1"
-	messageID, err := sqliteStore.InsertMail(ctx, MailMessage{
+	messageID, err := store.InsertMail(ctx, MailMessage{
 		TeamID:    teamID,
 		FromAgent: "lead",
 		ToAgent:   "mate-a",
 		TaskID:    &taskID,
 		Kind:      "info",
-		Body:      "fallback projection body",
+		Body:      "unified mailbox body",
 		Metadata: map[string]interface{}{
-			"source": "fallback",
+			"source": "sqlite",
 		},
 	})
 	require.NoError(t, err)
@@ -42,8 +41,8 @@ func TestAgentControlMailboxRegistryProjectsNonSQLiteTeamStore(t *testing.T) {
 	require.Equal(t, agentcontrol.WorkflowSpawnTeam, records[0].Workflow)
 	require.Equal(t, teamID, records[0].TeamID)
 	require.Equal(t, int64(1), records[0].TeamSeq)
-	require.Equal(t, "fallback projection body", records[0].Body)
-	require.Equal(t, "fallback", records[0].Metadata["source"])
+	require.Equal(t, "unified mailbox body", records[0].Body)
+	require.Equal(t, "sqlite", records[0].Metadata["source"])
 
 	seq, err := registry.LastAgentControlMailboxRecordSeq(ctx, agentcontrol.MailboxRecordFilter{
 		Scope:    agentcontrol.MailboxScopeTeam,
@@ -52,8 +51,4 @@ func TestAgentControlMailboxRegistryProjectsNonSQLiteTeamStore(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, records[0].Seq, seq)
-}
-
-type teamStoreOnly struct {
-	Store
 }

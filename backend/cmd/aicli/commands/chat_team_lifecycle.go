@@ -15,7 +15,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
-	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 type teamLifecycleService interface {
@@ -86,16 +86,36 @@ func (c *localTeamLifecycleService) Apply(event runtimeevents.Event) {
 	}
 }
 
+func (h *localChatRuntimeHost) projectTeamRunTerminalState(teamID string) {
+	if h == nil || strings.TrimSpace(teamID) == "" {
+		return
+	}
+	projector, ok := h.TeamStore.(team.TeamRunLifecycleSynchronizer)
+	if !ok || projector == nil {
+		return
+	}
+	if err := projector.SyncTeamRunTerminalState(context.Background(), teamID); err != nil {
+		logpkg.Warnf("team.run.projection.failed team_id=%s: %v", teamID, err)
+	}
+}
+
 func (c *localTeamLifecycleService) PublishStoredTerminalEvents(teamID string) {
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return
 	}
-	record, err := c.Host.TeamStore.GetTeam(context.Background(), strings.TrimSpace(teamID))
+	ctx := context.Background()
+	teamID = strings.TrimSpace(teamID)
+	record, err := c.Host.TeamStore.GetTeam(ctx, teamID)
 	if err != nil || record == nil || record.Status == team.TeamStatusActive {
 		return
 	}
-	events, err := c.Host.TeamStore.ListTeamEvents(context.Background(), team.TeamEventFilter{
-		TeamID: strings.TrimSpace(teamID),
+	// Retry from the durable Team state even if the summary has fallen outside
+	// the bounded replay window or this process missed the live notifications.
+	if team.IsTerminalTeamStatus(record.Status) {
+		c.Host.projectTeamRunTerminalState(teamID)
+	}
+	events, err := c.Host.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
+		TeamID: teamID,
 		Limit:  16,
 	})
 	if err != nil {
@@ -107,11 +127,19 @@ func (c *localTeamLifecycleService) PublishStoredTerminalEvents(teamID string) {
 		}
 		c.Host.dispatchTeamLifecycleEvent(event.TeamEvent, false)
 	}
+	// Mirroring a summary writes assistant history. A historical page can
+	// contain superseded text or omit the actual outcome entirely.
+	if team.IsTerminalTeamStatus(record.Status) {
+		summary, err := team.ReadTeamSummary(ctx, c.Host.TeamStore, teamID, record.Status)
+		if err == nil && summary.Event != nil && summary.Text != "" {
+			c.Host.dispatchTeamLifecycleEvent(summary.Event.TeamEvent, false)
+		}
+	}
 }
 
 func isReplayableTeamLifecycleEvent(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
-	case "task.completed", "task.failed", "team.completed", "team.summary":
+	case "task.completed", "task.failed", "team.completed":
 		return true
 	default:
 		return false
@@ -253,12 +281,9 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 		return false, nil
 	}
 	if team.IsTerminalTeamStatus(record.Status) {
-		summaryReady, err := c.terminalSummaryReady(ctx, teamID)
-		if err != nil {
+		settled, err := c.terminalSummarySettled(ctx, teamID, record.Status)
+		if err != nil || !settled {
 			return false, err
-		}
-		if !summaryReady {
-			return false, nil
 		}
 	}
 	if c.Host.RuntimeStore == nil {
@@ -285,19 +310,17 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 	return true, nil
 }
 
-func (c *localTeamLifecycleService) terminalSummaryReady(ctx context.Context, teamID string) (bool, error) {
+func (c *localTeamLifecycleService) terminalSummarySettled(ctx context.Context, teamID string, status team.TeamStatus) (bool, error) {
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return true, nil
 	}
-	events, err := c.Host.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
-		TeamID:    strings.TrimSpace(teamID),
-		EventType: "team.summary",
-		Limit:     1,
-	})
+	summary, err := team.ReadTeamSummary(ctx, c.Host.TeamStore, teamID, status)
 	if err != nil {
 		return false, err
 	}
-	if len(events) > 0 {
+	if summary.State != team.TeamRunSummaryPending {
+		// A failed attempt or explicit cancellation also ends the summary
+		// wait. RunSettled still checks live sessions.
 		return true, nil
 	}
 	if orchestrator := c.Host.Orchestrator; orchestrator != nil && orchestrator.LeadPlanner != nil {
@@ -310,19 +333,15 @@ func (c *localTeamLifecycleService) terminalSummaryReady(ctx context.Context, te
 	if _, err := team.ReconcileTerminalTeamState(ctx, c.terminalTeamServices(), strings.TrimSpace(teamID)); err != nil {
 		return false, err
 	}
-	events, err = c.Host.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
-		TeamID:    strings.TrimSpace(teamID),
-		EventType: "team.summary",
-		Limit:     1,
-	})
+	summary, err = team.ReadTeamSummary(ctx, c.Host.TeamStore, teamID, status)
 	if err != nil {
 		return false, err
 	}
-	return len(events) > 0, nil
+	return summary.State != team.TeamRunSummaryPending, nil
 }
 
 // terminalTeamServices builds the terminal-state reconciliation collaborators
-// shared by RunSettled and terminalSummaryReady.
+// shared by startup recovery and terminalSummarySettled.
 func (c *localTeamLifecycleService) terminalTeamServices() team.TerminalTeamServices {
 	services := team.TerminalTeamServices{
 		Store:               c.Host.TeamStore,
@@ -541,34 +560,34 @@ func (c *localTeamLifecycleService) closeTerminalTeammates(ctx context.Context, 
 		if strings.EqualFold(strings.TrimSpace(teammate.ID), "lead") {
 			continue
 		}
-		if err := c.closeLocalRuntimeSession(toolctx.WithSessionID(ctx, leadSessionID), sessionID); err != nil && closeErr == nil {
+		if err := c.closeLocalRuntimeSession(ctx, leadSessionID, sessionID); err != nil && closeErr == nil {
 			closeErr = err
 		}
 	}
 	return closeErr
 }
 
-func (c *localTeamLifecycleService) closeLocalRuntimeSession(ctx context.Context, sessionID string) error {
+func (c *localTeamLifecycleService) closeLocalRuntimeSession(ctx context.Context, leadSessionID, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if c == nil || c.Host == nil || sessionID == "" {
 		return nil
 	}
-	if c.Host.ActorRegistry != nil {
-		_, err := c.Host.ActorRegistry.Close(ctx, sessionID)
-		return err
+	registry := c.Host.ActorRegistry
+	if registry == nil {
+		registry = newLocalActorRegistry(c.Host)
 	}
-	// A host without the eagerly wired registry is still required to use the
-	// same direct-close protocol.  In particular, Stop + SessionStore.Close
-	// would lose a required mailbox obligation when the teammate has no actor.
-	// The adapter is cheap and has no independent lifecycle; it resolves the
-	// caller from tool context and shares the host's durable stores.
-	if _, err := newLocalActorRegistry(c.Host).Close(ctx, sessionID); err != nil {
+	// Membership was resolved from the durable terminal Team above. This
+	// internal cleanup route must not reuse subagent_close's model caller/scope
+	// resolver: Team members need not be ordinary child-session descendants.
+	// Still use the same inbox protocol; only the recipient can close itself.
+	if _, err := registry.loadLocalAgentSessionMetadata(ctx, sessionID); err != nil {
 		if stderrors.Is(err, runtimechat.ErrSessionNotFound) {
 			return nil
 		}
 		return err
 	}
-	return nil
+	_, err := registry.queueLocalAgentSignal(ctx, leadSessionID, sessionID, toolbroker.AgentMailboxSignalClose, "")
+	return err
 }
 
 func (c *localTeamLifecycleService) teamSessionIDs(ctx context.Context, teamID string) ([]string, error) {

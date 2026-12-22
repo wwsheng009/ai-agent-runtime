@@ -8,10 +8,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 )
 
-// AgentControlMailboxRegistry adapts team mailbox storage to the shared
-// AgentControl mailbox registry. SQLite stores read the unified
-// agent_control_mailbox_records table directly; non-SQLite stores fall back to
-// projecting native team mailbox rows.
+// AgentControlMailboxRegistry adapts Team Run mailbox storage to the shared
+// AgentControl mailbox registry backed by agent_control_mailbox_records.
 type AgentControlMailboxRegistry struct {
 	Store Store
 }
@@ -46,10 +44,11 @@ func (r AgentControlMailboxRegistry) ListAgentControlMailboxRecords(ctx context.
 	if filter.Workflow != agentcontrol.WorkflowSpawnTeam {
 		return nil, nil
 	}
-	if reader, ok := r.Store.(agentControlMailboxRecordReaderStore); ok {
-		return reader.ListAgentControlMailboxRecords(ctx, filter)
+	reader, ok := r.Store.(agentControlMailboxRecordReaderStore)
+	if !ok {
+		return nil, nil
 	}
-	return agentControlMailboxRecordsFromTeamStore(ctx, r.Store, filter)
+	return reader.ListAgentControlMailboxRecords(ctx, filter)
 }
 
 // LastAgentControlMailboxRecordSeq returns the team-scoped mailbox registry
@@ -65,24 +64,11 @@ func (r AgentControlMailboxRegistry) LastAgentControlMailboxRecordSeq(ctx contex
 	if filter.Workflow != agentcontrol.WorkflowSpawnTeam {
 		return 0, nil
 	}
-	if sequencer, ok := r.Store.(agentControlMailboxRecordSequencerStore); ok {
-		return sequencer.LastAgentControlMailboxRecordSeq(ctx, filter)
+	sequencer, ok := r.Store.(agentControlMailboxRecordSequencerStore)
+	if !ok {
+		return 0, nil
 	}
-	records, err := agentControlMailboxRecordsFromTeamStore(ctx, r.Store, agentcontrol.MailboxRecordFilter{
-		Workflow: filter.Workflow,
-		Scope:    filter.Scope,
-		TeamID:   filter.TeamID,
-	})
-	if err != nil {
-		return 0, err
-	}
-	var seq int64
-	for _, record := range records {
-		if record.Seq > seq {
-			seq = record.Seq
-		}
-	}
-	return seq, nil
+	return sequencer.LastAgentControlMailboxRecordSeq(ctx, filter)
 }
 
 func normalizeTeamMailboxRecordFilter(filter agentcontrol.MailboxRecordFilter) agentcontrol.MailboxRecordFilter {
@@ -94,57 +80,6 @@ func normalizeTeamMailboxRecordFilter(filter agentcontrol.MailboxRecordFilter) a
 		filter.Workflow = agentcontrol.WorkflowSpawnTeam
 	}
 	return filter
-}
-
-func agentControlMailboxRecordsFromTeamStore(ctx context.Context, store Store, filter agentcontrol.MailboxRecordFilter) ([]agentcontrol.MailboxRecord, error) {
-	teamIDs, err := mailboxRegistryTeamIDs(ctx, store, filter.TeamID)
-	if err != nil {
-		return nil, err
-	}
-	useCombinedCursor := strings.TrimSpace(filter.TeamID) == ""
-	records := make([]agentcontrol.MailboxRecord, 0)
-	for _, teamID := range teamIDs {
-		afterSeq := filter.AfterSeq
-		if useCombinedCursor {
-			afterSeq = 0
-		}
-		messages, err := store.ListMail(ctx, MailFilter{
-			TeamID:   teamID,
-			AfterSeq: afterSeq,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, message := range messages {
-			record := AgentControlMailboxRecord(message)
-			if useCombinedCursor {
-				sourceSeq := record.Seq
-				record.SourceSeq = sourceSeq
-				record.Seq = agentControlTeamProjectionSeq(teamID, sourceSeq, record.CreatedAt)
-			}
-			if record.Seq <= filter.AfterSeq {
-				continue
-			}
-			records = append(records, record)
-		}
-	}
-	sortAgentControlMailboxRecords(records)
-	if filter.Limit > 0 && len(records) > filter.Limit {
-		records = records[:filter.Limit]
-	}
-	return records, nil
-}
-
-func mailboxRegistryTeamIDs(ctx context.Context, store Store, teamID string) ([]string, error) {
-	teamID = strings.TrimSpace(teamID)
-	if teamID != "" {
-		return []string{teamID}, nil
-	}
-	ids, err := store.ListTeamIDs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
 }
 
 // AgentControlMailboxRecord projects one native team mailbox message into the
@@ -187,25 +122,4 @@ func cloneMailboxAckedAt(value *time.Time) *time.Time {
 	}
 	cloned := *value
 	return &cloned
-}
-
-func sortAgentControlMailboxRecords(records []agentcontrol.MailboxRecord) {
-	if len(records) < 2 {
-		return
-	}
-	for i := 1; i < len(records); i++ {
-		for j := i; j > 0 && teamMailboxRecordLess(records[j], records[j-1]); j-- {
-			records[j], records[j-1] = records[j-1], records[j]
-		}
-	}
-}
-
-func teamMailboxRecordLess(left, right agentcontrol.MailboxRecord) bool {
-	if left.Seq != right.Seq {
-		return left.Seq < right.Seq
-	}
-	if left.TeamSeq != right.TeamSeq {
-		return left.TeamSeq < right.TeamSeq
-	}
-	return left.MessageID < right.MessageID
 }

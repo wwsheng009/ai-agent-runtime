@@ -5,6 +5,10 @@ import (
 	"fmt"
 )
 
+// ErrSessionBusy indicates actor admission was rejected before a turn started.
+// Callers may retry elsewhere without replaying an already submitted prompt.
+var ErrSessionBusy = errors.New("session is busy")
+
 // RuntimeError 运行时错误
 type RuntimeError struct {
 	Code    ErrorCode

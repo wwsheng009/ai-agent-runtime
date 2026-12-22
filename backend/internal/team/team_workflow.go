@@ -2,23 +2,17 @@ package team
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
 const (
 	TeamWorkflowSchemaVersion = 1
-
-	TeamWorkflowStatusDraft     = "draft"
-	TeamWorkflowStatusPublished = "published"
-	TeamWorkflowStatusArchived  = "archived"
 
 	maxTeamWorkflowPhases       = 32
 	maxTeamWorkflowTasks        = 500
@@ -27,47 +21,10 @@ const (
 )
 
 var (
-	ErrTeamWorkflowNotFound        = errors.New("Team Workflow not found")
-	ErrTeamWorkflowVersionConflict = errors.New("Team Workflow version conflict")
-	ErrTeamWorkflowVersionNotFound = errors.New("Team Workflow version not found")
-	ErrTeamWorkflowKeyConflict     = errors.New("Team Workflow key already exists")
-	ErrTeamWorkflowArchived        = errors.New("Team Workflow is archived")
-	ErrTeamWorkflowInvalid         = errors.New("invalid Team Workflow")
-	ErrTeamWorkflowUnresolved      = errors.New("Team Workflow reference is unresolved")
-	ErrTeamWorkflowNotPublished    = errors.New("Team Workflow version is not published")
+	ErrTeamWorkflowInvalid = errors.New("invalid Team Workflow")
 
-	teamWorkflowReferencePattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	teamTaskReferencePattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$`)
 )
-
-// TeamWorkflow is the mutable owner/workspace-scoped registry entry. Its
-// canonical workflow definition is stored in immutable TeamWorkflowVersion
-// rows, while this record holds the active draft and published-version pointer.
-type TeamWorkflow struct {
-	ID               string     `json:"id"`
-	OwnerID          string     `json:"owner_id"`
-	WorkspaceID      string     `json:"workspace_id"`
-	WorkflowKey      string     `json:"workflow_key"`
-	Name             string     `json:"name"`
-	Description      string     `json:"description,omitempty"`
-	Status           string     `json:"status"`
-	LatestVersion    int64      `json:"latest_version"`
-	PublishedVersion int64      `json:"published_version,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-	ArchivedAt       *time.Time `json:"archived_at,omitempty"`
-}
-
-type TeamWorkflowVersion struct {
-	ID            string          `json:"id"`
-	WorkflowID    string          `json:"workflow_id"`
-	Version       int64           `json:"version"`
-	SchemaVersion int             `json:"schema_version"`
-	Config        json.RawMessage `json:"config"`
-	ContentHash   string          `json:"content_hash"`
-	CreatedBy     string          `json:"created_by"`
-	CreatedAt     time.Time       `json:"created_at"`
-	Published     bool            `json:"published"`
-}
 
 type TeamWorkflowPhase struct {
 	PhaseKey      string                     `json:"phase_key"`
@@ -83,6 +40,17 @@ type TeamWorkflowTaskTemplate struct {
 	Deliverables []string `json:"deliverables,omitempty"`
 	DependsOn    []string `json:"depends_on,omitempty"`
 	Required     bool     `json:"required"`
+}
+
+// Only an explicit false opts a task into best-effort scheduling.
+func (t *TeamWorkflowTaskTemplate) UnmarshalJSON(raw []byte) error {
+	type template TeamWorkflowTaskTemplate
+	value := template{Required: true}
+	if err := decodeStrictTeamWorkflowJSON(raw, &value); err != nil {
+		return err
+	}
+	*t = TeamWorkflowTaskTemplate(value)
+	return nil
 }
 
 // TeamWorkflowGate is deliberately an enum-like contract. Condition is not
@@ -129,75 +97,9 @@ func (e *TeamWorkflowValidationError) Error() string {
 
 func (e *TeamWorkflowValidationError) Unwrap() error { return ErrTeamWorkflowInvalid }
 
-type TeamWorkflowCreateRequest struct {
-	OwnerID     string
-	WorkspaceID string
-	CreatedBy   string
-	Config      json.RawMessage
-}
-
-type TeamWorkflowUpdateRequest struct {
-	ID              string
-	OwnerID         string
-	WorkspaceID     string
-	ExpectedVersion int64
-	CreatedBy       string
-	Config          json.RawMessage
-}
-
-type TeamWorkflowPublishRequest struct {
-	ID              string
-	OwnerID         string
-	WorkspaceID     string
-	ExpectedVersion int64
-	Version         int64
-}
-
-type TeamWorkflowArchiveRequest struct {
-	ID          string
-	OwnerID     string
-	WorkspaceID string
-}
-
-type TeamWorkflowCloneRequest struct {
-	ID            string
-	OwnerID       string
-	WorkspaceID   string
-	CreatedBy     string
-	WorkflowKey   string
-	Name          string
-	Description   string
-	SourceVersion int64
-}
-
-// TeamWorkflowRegistry is additive so compatibility Team stores do not
-// implicitly advertise Workflow support.
-type TeamWorkflowRegistry interface {
-	CreateTeamWorkflow(context.Context, TeamWorkflowCreateRequest) (*TeamWorkflow, error)
-	GetTeamWorkflow(context.Context, string, string, string) (*TeamWorkflow, error)
-	GetTeamWorkflowByKey(context.Context, string, string, string) (*TeamWorkflow, error)
-	ListTeamWorkflows(context.Context, string, string, string, int) ([]TeamWorkflow, error)
-	ListTeamWorkflowVersions(context.Context, string, string, string) ([]TeamWorkflowVersion, error)
-	GetTeamWorkflowVersion(context.Context, string, string, string, int64) (*TeamWorkflowVersion, error)
-	UpdateTeamWorkflow(context.Context, TeamWorkflowUpdateRequest) (*TeamWorkflow, error)
-	PublishTeamWorkflow(context.Context, TeamWorkflowPublishRequest) (*TeamWorkflow, error)
-	ArchiveTeamWorkflow(context.Context, TeamWorkflowArchiveRequest) error
-	CloneTeamWorkflow(context.Context, TeamWorkflowCloneRequest) (*TeamWorkflow, error)
-}
-
-type TeamWorkflowResolvedReference struct {
-	Path        string          `json:"path"`
-	WorkflowKey string          `json:"workflow_key"`
-	WorkflowID  string          `json:"workflow_id"`
-	VersionID   string          `json:"version_id"`
-	Version     int64           `json:"version"`
-	ContentHash string          `json:"content_hash"`
-	Config      json.RawMessage `json:"config"`
-}
-
 func ValidateTeamWorkflowJSON(raw json.RawMessage) (json.RawMessage, TeamWorkflowConfig, []TeamWorkflowFinding) {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || len(raw) > maxTeamDefinitionConfigBytes {
+	if len(raw) == 0 || len(raw) > maxTeamTemplateConfigBytes {
 		return nil, TeamWorkflowConfig{}, []TeamWorkflowFinding{workflowFinding("config", "config_size_invalid", "must be a non-empty JSON object within the configured size limit")}
 	}
 	var object map[string]json.RawMessage
@@ -220,7 +122,7 @@ func ValidateTeamWorkflowJSON(raw json.RawMessage) (json.RawMessage, TeamWorkflo
 	if err != nil {
 		return nil, config, []TeamWorkflowFinding{workflowFinding("config", "encode_failed", "could not normalize the Workflow configuration")}
 	}
-	if len(canonical) > maxTeamDefinitionConfigBytes {
+	if len(canonical) > maxTeamTemplateConfigBytes {
 		return nil, config, []TeamWorkflowFinding{workflowFinding("config", "config_size_invalid", "normalized Workflow exceeds the configured size limit")}
 	}
 	return canonical, config, nil
@@ -236,13 +138,13 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 	if config.SchemaVersion != TeamWorkflowSchemaVersion {
 		add("schema_version", "unsupported_schema_version", "must be 1")
 	}
-	if !teamBlueprintKeyPattern.MatchString(config.WorkflowKey) || len(config.WorkflowKey) > 64 {
+	if !teamTemplateKeyPattern.MatchString(config.WorkflowKey) || len(config.WorkflowKey) > 64 {
 		add("workflow_key", "invalid_workflow_key", "must be a lowercase kebab-case key of at most 64 bytes")
 	}
-	if config.Name == "" || !validProfileText(config.Name, 128) {
+	if config.Name == "" || !validRoleText(config.Name, 128) {
 		add("name", "invalid_name", "is required and must be valid text of at most 128 characters")
 	}
-	if !validProfileText(config.Description, 2048) {
+	if !validRoleText(config.Description, 2048) {
 		add("description", "invalid_description", "must be valid text of at most 2048 characters")
 	}
 	if len(config.Phases) == 0 || len(config.Phases) > maxTeamWorkflowPhases {
@@ -258,14 +160,14 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 		base := fmt.Sprintf("phases[%d]", phaseIndex)
 		phase.PhaseKey = strings.TrimSpace(phase.PhaseKey)
 		phase.Name = strings.TrimSpace(phase.Name)
-		if !teamBlueprintKeyPattern.MatchString(phase.PhaseKey) || len(phase.PhaseKey) > 64 {
+		if !teamTemplateKeyPattern.MatchString(phase.PhaseKey) || len(phase.PhaseKey) > 64 {
 			add(base+".phase_key", "invalid_phase_key", "must be a lowercase kebab-case key of at most 64 bytes")
 		} else if _, exists := phaseKeys[phase.PhaseKey]; exists {
 			add(base+".phase_key", "duplicate_phase_key", "must be unique within the Workflow")
 		} else {
 			phaseKeys[phase.PhaseKey] = struct{}{}
 		}
-		if phase.Name == "" || !validProfileText(phase.Name, 128) {
+		if phase.Name == "" || !validRoleText(phase.Name, 128) {
 			add(base+".name", "invalid_phase_name", "is required and must be valid text of at most 128 characters")
 		}
 		if len(phase.TaskTemplates) == 0 {
@@ -277,7 +179,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 			task.TaskKey = strings.TrimSpace(task.TaskKey)
 			task.Role = strings.TrimSpace(task.Role)
 			task.GoalTemplate = strings.TrimSpace(task.GoalTemplate)
-			if !teamBlueprintKeyPattern.MatchString(task.TaskKey) || len(task.TaskKey) > 64 {
+			if !teamTemplateKeyPattern.MatchString(task.TaskKey) || len(task.TaskKey) > 64 {
 				add(taskBase+".task_key", "invalid_task_key", "must be a lowercase kebab-case key of at most 64 bytes")
 			} else {
 				id := phase.PhaseKey + "." + task.TaskKey
@@ -287,7 +189,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 					taskIDs[id] = struct{}{}
 				}
 			}
-			if task.Role != "lead" && (!teamBlueprintKeyPattern.MatchString(task.Role) || len(task.Role) > 64) {
+			if task.Role != "lead" && (!teamTemplateKeyPattern.MatchString(task.Role) || len(task.Role) > 64) {
 				add(taskBase+".role", "invalid_role", "must be lead or a lowercase kebab-case role slot key")
 			}
 			if task.GoalTemplate == "" || !utf8.ValidString(task.GoalTemplate) || utf8.RuneCountInString(task.GoalTemplate) > maxTeamRunGoalLength {
@@ -300,7 +202,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 			for itemIndex, deliverable := range task.Deliverables {
 				deliverable = strings.TrimSpace(deliverable)
 				task.Deliverables[itemIndex] = deliverable
-				if deliverable == "" || !validProfileText(deliverable, 128) {
+				if deliverable == "" || !validRoleText(deliverable, 128) {
 					add(fmt.Sprintf("%s.deliverables[%d]", taskBase, itemIndex), "invalid_deliverable", "must be valid text of at most 128 characters")
 				} else if _, exists := deliverables[deliverable]; exists {
 					add(fmt.Sprintf("%s.deliverables[%d]", taskBase, itemIndex), "duplicate_deliverable", "must be unique within a task template")
@@ -314,7 +216,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 			for dependencyIndex, dependency := range task.DependsOn {
 				dependency = strings.TrimSpace(dependency)
 				task.DependsOn[dependencyIndex] = dependency
-				if !teamWorkflowReferencePattern.MatchString(dependency) {
+				if !teamTaskReferencePattern.MatchString(dependency) {
 					add(fmt.Sprintf("%s.depends_on[%d]", taskBase, dependencyIndex), "invalid_dependency", "must use phase_key.task_key syntax")
 				}
 			}
@@ -326,7 +228,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 			gate.Condition = strings.TrimSpace(gate.Condition)
 			gate.OnFail = strings.TrimSpace(gate.OnFail)
 			gate.ReviewerRole = strings.TrimSpace(gate.ReviewerRole)
-			if !teamBlueprintKeyPattern.MatchString(gate.GateKey) || len(gate.GateKey) > 64 {
+			if !teamTemplateKeyPattern.MatchString(gate.GateKey) || len(gate.GateKey) > 64 {
 				add(base+".gate.gate_key", "invalid_gate_key", "must be a lowercase kebab-case key of at most 64 bytes")
 			} else if _, exists := gateKeys[gate.GateKey]; exists {
 				add(base+".gate.gate_key", "duplicate_gate_key", "must be unique within the Workflow")
@@ -342,7 +244,7 @@ func validateTeamWorkflowConfig(config *TeamWorkflowConfig) []TeamWorkflowFindin
 				add(base+".gate.on_fail", "unsupported_gate_action", "must be bounded_fix_cycle")
 			}
 			if gate.ReviewerRole != "" && gate.ReviewerRole != "lead" &&
-				(!teamBlueprintKeyPattern.MatchString(gate.ReviewerRole) || len(gate.ReviewerRole) > 64) {
+				(!teamTemplateKeyPattern.MatchString(gate.ReviewerRole) || len(gate.ReviewerRole) > 64) {
 				add(base+".gate.reviewer_role", "invalid_reviewer_role", "must be lead or a lowercase kebab-case role slot key")
 			}
 		}
@@ -464,4 +366,19 @@ func unknownJSONField(err error) string {
 
 func workflowFinding(path, code, message string) TeamWorkflowFinding {
 	return TeamWorkflowFinding{Path: path, Code: code, Message: message, Severity: "error"}
+}
+
+func cloneTeamWorkflowConfig(value *TeamWorkflowConfig) *TeamWorkflowConfig {
+	if value == nil {
+		return nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var clone TeamWorkflowConfig
+	if err := json.Unmarshal(raw, &clone); err != nil {
+		return nil
+	}
+	return &clone
 }

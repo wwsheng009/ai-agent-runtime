@@ -93,6 +93,8 @@ func TestTaskReportTerminalMapping(t *testing.T) {
 		status agentmailbox.Status
 		class  string
 	}{
+		{subagentbatch.TaskFailed, agentmailbox.StatusFailed, "task_failed"},
+		{subagentbatch.TaskFailedWithResult, agentmailbox.StatusFailed, "task_failed"},
 		{subagentbatch.TaskCanceled, agentmailbox.StatusCanceled, "canceled"},
 		{subagentbatch.TaskSkipped, agentmailbox.StatusCanceled, "skipped"},
 		{subagentbatch.TaskTimedOut, agentmailbox.StatusTimedOut, "timed_out"},
@@ -104,6 +106,9 @@ func TestTaskReportTerminalMapping(t *testing.T) {
 		}
 		if msg.Status != tc.status || msg.ErrorClass != tc.class {
 			t.Fatalf("%s = status %s class %s", tc.task, msg.Status, msg.ErrorClass)
+		}
+		if strings.TrimSpace(msg.Summary) == "" {
+			t.Fatalf("%s report must carry a non-empty terminal summary", tc.task)
 		}
 	}
 }

@@ -40,18 +40,6 @@ type TeamEventSequenceStore interface {
 	LastTeamEventSeq(ctx context.Context, teamID string) (int64, error)
 }
 
-// AgentControlMailboxWatcherStore exposes mailbox wake notifications through
-// the AgentControl wake projection rather than the team-native mailbox table.
-type AgentControlMailboxWatcherStore interface {
-	WatchAgentControlMailboxSignals(ctx context.Context, workflow, teamID string) (<-chan MailMessage, func())
-}
-
-// AgentControlMailboxSequenceStore exposes the AgentControl mailbox wake
-// high-water mark.
-type AgentControlMailboxSequenceStore interface {
-	LastAgentControlMailboxSignalSeq(ctx context.Context, workflow, teamID string) (int64, error)
-}
-
 // Store defines persistence operations required by the team subsystem.
 type Store interface {
 	Close() error
@@ -59,9 +47,7 @@ type Store interface {
 	CreateTeam(ctx context.Context, team Team) (string, error)
 	GetTeam(ctx context.Context, id string) (*Team, error)
 	ListTeams(ctx context.Context, filter TeamFilter) ([]Team, error)
-	UpdateTeam(ctx context.Context, team Team) error
 	UpdateTeamStatus(ctx context.Context, id string, status TeamStatus) error
-	DeleteTeam(ctx context.Context, id string) error
 	ListTeamIDs(ctx context.Context) ([]string, error)
 
 	UpsertTeammate(ctx context.Context, teammate Teammate) (string, error)

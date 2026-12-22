@@ -16,18 +16,17 @@ type teamRunBudgetQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
 }
 
-func ensureTeamRunBudgetStateTx(ctx context.Context, tx *sql.Tx, runID, legacyTeamID string, now time.Time) error {
+func ensureTeamRunBudgetStateTx(ctx context.Context, tx *sql.Tx, runID string, now time.Time) error {
 	runID = strings.TrimSpace(runID)
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
-	if runID == "" || legacyTeamID == "" {
+	if runID == "" {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO team_run_budget_state (
-			run_id, legacy_team_id, exhausted_at, exhausted_reason, created_at, updated_at
-		) VALUES (?, ?, NULL, '', ?, ?)
+			run_id, exhausted_at, exhausted_reason, created_at, updated_at
+		) VALUES (?, NULL, '', ?, ?)
 		ON CONFLICT(run_id) DO NOTHING
-	`, runID, legacyTeamID, formatTime(now), formatTime(now)); err != nil {
+	`, runID, formatTime(now), formatTime(now)); err != nil {
 		return fmt.Errorf("ensure Team Run budget state: %w", err)
 	}
 	return nil
@@ -68,9 +67,9 @@ func (s *SQLiteStore) GetTeamRunBudget(ctx context.Context, ownerID, workspaceID
 	return loadTeamRunBudgetStatus(ctx, db, run, time.Now().UTC())
 }
 
-func (s *SQLiteStore) GetTeamRunBudgetByTeamID(ctx context.Context, legacyTeamID string) (*TeamRunBudgetStatus, error) {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
-	if legacyTeamID == "" {
+func (s *SQLiteStore) GetTeamRunBudgetForRun(ctx context.Context, runID string) (*TeamRunBudgetStatus, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
 		return nil, nil
 	}
 	if s == nil {
@@ -85,18 +84,18 @@ func (s *SQLiteStore) GetTeamRunBudgetByTeamID(ctx context.Context, legacyTeamID
 	if err != nil {
 		return nil, err
 	}
-	run, err := loadTeamRunByLegacyTeamID(ctx, db, legacyTeamID)
+	run, err := loadTeamRunByID(ctx, db, runID)
 	if err != nil || run == nil {
 		return nil, err
 	}
 	return loadTeamRunBudgetStatus(ctx, db, run, time.Now().UTC())
 }
 
-func (s *SQLiteStore) RecordTeamRunTaskUsage(ctx context.Context, legacyTeamID string, usage TeamRunTaskUsageRecord) (*TeamRunBudgetStatus, error) {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
+func (s *SQLiteStore) RecordTeamRunTaskUsage(ctx context.Context, runID string, usage TeamRunTaskUsageRecord) (*TeamRunBudgetStatus, error) {
+	runID = strings.TrimSpace(runID)
 	usage = normalizeTeamRunTaskUsage(usage)
-	if legacyTeamID == "" || usage.TaskID == "" {
-		return nil, fmt.Errorf("%w: legacy_team_id and task_id are required", ErrTeamResourceInvalid)
+	if runID == "" || usage.TaskID == "" {
+		return nil, fmt.Errorf("%w: run_id and task_id are required", ErrTeamResourceInvalid)
 	}
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -107,28 +106,28 @@ func (s *SQLiteStore) RecordTeamRunTaskUsage(ctx context.Context, legacyTeamID s
 	now := time.Now().UTC()
 	var status *TeamRunBudgetStatus
 	err := s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		run, err := loadTeamRunByLegacyTeamID(ctx, tx, legacyTeamID)
+		run, err := loadTeamRunByID(ctx, tx, runID)
 		if err != nil {
 			return err
 		}
 		if run == nil {
 			return ErrTeamRunNotFound
 		}
-		if err := ensureTeamRunBudgetStateTx(ctx, tx, run.ID, legacyTeamID, now); err != nil {
+		if err := ensureTeamRunBudgetStateTx(ctx, tx, run.ID, now); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO team_run_usage (
-				run_id, legacy_team_id, task_id, agent_id, task_attempt,
+				run_id, task_id, agent_id, task_attempt,
 				token_total, tool_calls, elapsed_ms, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(run_id, task_id, task_attempt) DO UPDATE SET
 				agent_id = excluded.agent_id,
 				token_total = MAX(team_run_usage.token_total, excluded.token_total),
 				tool_calls = MAX(team_run_usage.tool_calls, excluded.tool_calls),
 				elapsed_ms = MAX(team_run_usage.elapsed_ms, excluded.elapsed_ms),
 				updated_at = excluded.updated_at
-		`, run.ID, legacyTeamID, usage.TaskID, usage.AgentID, usage.Attempt,
+		`, run.ID, usage.TaskID, usage.AgentID, usage.Attempt,
 			usage.Tokens, usage.ToolCalls, usage.ElapsedMS, formatTime(now), formatTime(now)); err != nil {
 			return fmt.Errorf("record Team Run task usage: %w", err)
 		}
@@ -149,11 +148,11 @@ func (s *SQLiteStore) RecordTeamRunTaskUsage(ctx context.Context, legacyTeamID s
 	return status, nil
 }
 
-func (s *SQLiteStore) MarkTeamRunBudgetExhausted(ctx context.Context, legacyTeamID, reason string) (bool, error) {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
+func (s *SQLiteStore) MarkTeamRunBudgetExhausted(ctx context.Context, runID, reason string) (bool, error) {
+	runID = strings.TrimSpace(runID)
 	reason = firstNonEmptyString(strings.TrimSpace(reason), "budget_exhausted")
-	if legacyTeamID == "" {
-		return false, fmt.Errorf("%w: legacy_team_id is required", ErrTeamResourceInvalid)
+	if runID == "" {
+		return false, fmt.Errorf("%w: run_id is required", ErrTeamResourceInvalid)
 	}
 	if s == nil {
 		return false, fmt.Errorf("team store is not initialized")
@@ -164,14 +163,14 @@ func (s *SQLiteStore) MarkTeamRunBudgetExhausted(ctx context.Context, legacyTeam
 	now := time.Now().UTC()
 	changed := false
 	err := s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		run, err := loadTeamRunByLegacyTeamID(ctx, tx, legacyTeamID)
+		run, err := loadTeamRunByID(ctx, tx, runID)
 		if err != nil {
 			return err
 		}
 		if run == nil {
 			return nil
 		}
-		if err := ensureTeamRunBudgetStateTx(ctx, tx, run.ID, legacyTeamID, now); err != nil {
+		if err := ensureTeamRunBudgetStateTx(ctx, tx, run.ID, now); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `
@@ -189,11 +188,11 @@ func (s *SQLiteStore) MarkTeamRunBudgetExhausted(ctx context.Context, legacyTeam
 	return changed, err
 }
 
-func (s *SQLiteStore) FailUnstartedTasksForBudget(ctx context.Context, legacyTeamID, reason string) ([]Task, error) {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
+func (s *SQLiteStore) FailUnstartedTasksForBudget(ctx context.Context, runID, reason string) ([]Task, error) {
+	runID = strings.TrimSpace(runID)
 	reason = firstNonEmptyString(strings.TrimSpace(reason), "budget_exhausted")
-	if legacyTeamID == "" {
-		return nil, fmt.Errorf("%w: legacy_team_id is required", ErrTeamResourceInvalid)
+	if runID == "" {
+		return nil, fmt.Errorf("%w: run_id is required", ErrTeamResourceInvalid)
 	}
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -205,13 +204,11 @@ func (s *SQLiteStore) FailUnstartedTasksForBudget(ctx context.Context, legacyTea
 	now := time.Now().UTC()
 	failed := make([]Task, 0)
 	err := s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `
-			SELECT task_id, team_id, parent_task_id, title, goal, difficulty, difficulty_rationale, task_type, task_subject, status, priority, assignee, lease_until, retry_count,
-				inputs_json, read_paths_json, write_paths_json, deliverables_json, summary, result_ref, version, attempt, fencing_token, created_at, updated_at
+		rows, err := tx.QueryContext(ctx, `SELECT `+teamTaskColumns+`
 			FROM agent_control_task_records
 			WHERE workflow = ? AND team_id = ? AND status IN (?, ?, ?) AND COALESCE(fencing_token, '') = ''
 			ORDER BY priority DESC, created_at ASC
-		`, agentcontrol.WorkflowSpawnTeam, legacyTeamID,
+		`, agentcontrol.WorkflowSpawnTeam, runID,
 			string(TaskStatusPending), string(TaskStatusReady), string(TaskStatusBlocked))
 		if err != nil {
 			return fmt.Errorf("list unstarted tasks for budget exhaustion: %w", err)
@@ -257,31 +254,29 @@ func (s *SQLiteStore) FailUnstartedTasksForBudget(ctx context.Context, legacyTea
 	return failed, nil
 }
 
-func loadTeamRunByLegacyTeamID(ctx context.Context, queryer teamRunBudgetQueryer, legacyTeamID string) (*TeamRun, error) {
+func loadTeamRunByID(ctx context.Context, queryer teamRunBudgetQueryer, runID string) (*TeamRun, error) {
 	return scanTeamRun(queryer.QueryRowContext(ctx, `
 		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
-			COALESCE(definition_id, ''), definition_version,
-			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
+			COALESCE(template_id, ''), template_version,
+			goal, status, phase,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,
 			COALESCE(request_id, ''), created_at, started_at, terminal_at,
 			COALESCE(start_idempotency_key_hash, ''), COALESCE(start_request_digest, ''),
 			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, ''),
-			COALESCE(plan_edit_revision, 0), COALESCE(execution_snapshot_id, ''),
-			COALESCE(execution_snapshot_checksum, ''), COALESCE(retry_of_run_id, ''),
+			COALESCE(retry_of_run_id, ''),
 			COALESCE(attempt_number, 1), COALESCE(last_operation_id, '')
 		FROM team_runs
-		WHERE legacy_team_id = ?
-		ORDER BY created_at ASC, id ASC
+		WHERE id = ?
 		LIMIT 1
-	`, strings.TrimSpace(legacyTeamID)))
+	`, strings.TrimSpace(runID)))
 }
 
 func loadTeamRunBudgetStatus(ctx context.Context, queryer teamRunBudgetQueryer, run *TeamRun, now time.Time) (*TeamRunBudgetStatus, error) {
 	if run == nil {
 		return nil, ErrTeamRunNotFound
 	}
-	limits, err := loadTeamRunBudgetLimits(ctx, queryer, run)
+	limits, err := loadTeamRunBudgetLimits(run)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +311,6 @@ func loadTeamRunBudgetStatus(ctx context.Context, queryer teamRunBudgetQueryer, 
 	exhausted := exhaustedAt != nil || reason != ""
 	status := &TeamRunBudgetStatus{
 		RunID:           run.ID,
-		LegacyTeamID:    strings.TrimSpace(run.LegacyTeamID),
 		Active:          run.StartedAt != nil,
 		Configured:      limits.Configured(),
 		Limits:          limits,
@@ -335,23 +329,9 @@ func loadTeamRunBudgetStatus(ctx context.Context, queryer teamRunBudgetQueryer, 
 	return status, nil
 }
 
-func loadTeamRunBudgetLimits(ctx context.Context, queryer teamRunBudgetQueryer, run *TeamRun) (TeamRunBudgetLimits, error) {
+func loadTeamRunBudgetLimits(run *TeamRun) (TeamRunBudgetLimits, error) {
 	raw := []byte(run.Snapshot)
 	checksum := strings.TrimSpace(run.SnapshotChecksum)
-	if strings.TrimSpace(run.ExecutionSnapshotID) != "" {
-		var snapshotRaw, snapshotChecksum string
-		err := queryer.QueryRowContext(ctx, `
-			SELECT snapshot_json, checksum
-			FROM team_run_execution_snapshots WHERE run_id = ?
-		`, run.ID).Scan(&snapshotRaw, &snapshotChecksum)
-		if err != nil && err != sql.ErrNoRows {
-			return TeamRunBudgetLimits{}, fmt.Errorf("load Team Run execution snapshot for budget: %w", err)
-		}
-		if err == nil {
-			raw = []byte(snapshotRaw)
-			checksum = strings.TrimSpace(snapshotChecksum)
-		}
-	}
 	if len(raw) == 0 || digestTeamResource(raw) != checksum {
 		return TeamRunBudgetLimits{}, ErrTeamRunSnapshotCorrupt
 	}

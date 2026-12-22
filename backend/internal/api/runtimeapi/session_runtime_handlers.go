@@ -23,6 +23,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolsurface"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -67,7 +68,7 @@ func teamRunStartApprovalReplayContext(
 type sessionRuntimeCommandRequest struct {
 	Type   string `json:"type"`
 	Prompt string `json:"prompt,omitempty"`
-	// TeamRef is a per-command published Team Blueprint selection. The handler
+	// TeamRef is a per-command published Team Template selection. The handler
 	// validates it against the trusted owner/workspace before binding it to the
 	// actor run context; model/UI supplied identity fields are never trusted.
 	TeamRef *team.TeamReference `json:"team_ref,omitempty"`
@@ -176,7 +177,12 @@ func (h *Handler) SendSessionAgentInput(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	req.ID = firstNonEmptyString(req.ID, agentID)
-	result, err := controller.SendInput(r.Context(), req)
+	ctx, err := sessionAgentMailboxContext(r)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	result, err := controller.SendInput(ctx, req)
 	if err != nil {
 		h.writeError(w, http.StatusBadRequest, err)
 		return
@@ -283,7 +289,7 @@ func (h *Handler) ListSessionAgentControlMailbox(w http.ResponseWriter, r *http.
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "session id is required"))
 		return
 	}
-	store := h.getSessionEventStore()
+	store := h.peekSessionEventStore()
 	if store == nil {
 		h.writeError(w, http.StatusServiceUnavailable, errors.New(errors.ErrConfigInvalid, "session event store not configured"))
 		return
@@ -393,6 +399,20 @@ func (h *Handler) ListSessionAgentControlMailbox(w http.ResponseWriter, r *http.
 	}
 }
 
+// The HTTP session route identifies the sender, never the target/body. Preserve
+// an already-stamped runtime caller rather than allowing a route to replace it.
+func sessionAgentMailboxContext(r *http.Request) (context.Context, error) {
+	ctx := r.Context()
+	if strings.TrimSpace(toolctx.SessionID(ctx)) != "" {
+		return ctx, nil
+	}
+	parentID := chat.NormalizeSessionID(mux.Vars(r)["id"])
+	if parentID == "" {
+		return nil, errors.New(errors.ErrValidationFailed, "caller session id is required")
+	}
+	return toolctx.WithSessionID(ctx, parentID), nil
+}
+
 func (h *Handler) CloseSessionAgent(w http.ResponseWriter, r *http.Request) {
 	controller := h.getAgentSessionController()
 	if controller == nil {
@@ -404,26 +424,19 @@ func (h *Handler) CloseSessionAgent(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "agent id is required"))
 		return
 	}
-	result, err := controller.Close(r.Context(), agentID)
+	ctx, err := sessionAgentMailboxContext(r)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	result, err := controller.Close(ctx, agentID)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	// 子会话已关闭：它的待投递 wake 与巡检计时器同样失去投递目标。Use the
-	// resolved session ids, not the caller's alias (path/task/batch): releasing
-	// by alias leaves the real child's obligations behind.
-	cleanupCtx := context.Background()
-	if result != nil {
-		if resolved := strings.TrimSpace(result.SessionID); resolved != "" {
-			h.releaseSessionSupervisionObligations(cleanupCtx, resolved)
-		}
-		for _, closedID := range result.ClosedSessionIDs {
-			h.releaseSessionSupervisionObligations(cleanupCtx, closedID)
-		}
-	} else {
-		h.releaseSessionSupervisionObligations(cleanupCtx, agentID)
-	}
-	h.writeJSON(w, http.StatusOK, map[string]interface{}{
+	// This endpoint accepts a mailbox signal. Receiver-owned terminal handling
+	// releases obligations only after the child's actual close is reported.
+	h.writeJSON(w, http.StatusAccepted, map[string]interface{}{
 		"agent": result,
 	})
 }
@@ -439,12 +452,17 @@ func (h *Handler) ResumeSessionAgent(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "agent id is required"))
 		return
 	}
-	result, err := controller.Resume(r.Context(), agentID)
+	ctx, err := sessionAgentMailboxContext(r)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	result, err := controller.Resume(ctx, agentID)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	h.writeJSON(w, http.StatusOK, map[string]interface{}{
+	h.writeJSON(w, http.StatusAccepted, map[string]interface{}{
 		"agent": result,
 	})
 }
@@ -490,9 +508,8 @@ func (h *Handler) GetSessionRuntimeState(w http.ResponseWriter, r *http.Request)
 	// 避免前端 fetchRuntimeJson 10s 超时显示 "signal timed out"。
 	queryCtx, queryCancel := sessionStoreQueryContext(r)
 	defer queryCancel()
-	// A status poll is also a recovery boundary: an expired lease must not keep
-	// a crashed "running" state visible forever. LoadRuntimeStateForInspection
-	// only mutates the row when an observed lease proves the run is stale.
+	// Status polls return the owner's durable evidence without recovering or
+	// rewriting it. Lease recovery belongs to the session runtime.
 	state, err := chat.LoadRuntimeStateForInspection(queryCtx, store, sessionID)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
@@ -1006,7 +1023,7 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 	validatedTeamRef, teamRefErr := h.validateTeamReferenceForAgentChat(r, req.TeamRef)
 	if teamRefErr != nil {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
-			"team_ref must identify a published Team Blueprint in the authenticated workspace"))
+			"team_ref must identify a published Team Template in the authenticated workspace"))
 		return
 	}
 

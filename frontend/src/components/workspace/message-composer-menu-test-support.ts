@@ -45,8 +45,8 @@ export const TEAM_GROUPS: readonly ComposerReferenceGroup[] = [
         insertText: "review-team",
         description: "检查回归风险",
         team: {
-          definition_id: "definition-review",
-          blueprint_key: "review-team",
+          template_id: "definition-review",
+          template_key: "review-team",
           version: 3,
           name: "审查团队",
           capability: "检查回归风险",

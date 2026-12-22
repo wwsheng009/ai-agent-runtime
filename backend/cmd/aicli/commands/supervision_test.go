@@ -4,9 +4,11 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	runtimeserver "github.com/wwsheng009/ai-agent-runtime/internal/runtimeserver"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -50,4 +52,44 @@ func TestLocalAgentResultReaderReturnsNoResultObservation(t *testing.T) {
 	result, err := controller.ReadAgentResult(context.Background(), "parent-session", toolbroker.ReadAgentResultArgs{SessionID: "child-1"})
 	require.NoError(t, err)
 	require.Equal(t, supervision.ResultSourceNone, result.Source)
+}
+
+func TestLocalAgentResultReaderRejectsBatchID(t *testing.T) {
+	host := newLocalSupervisionTestHost(t)
+	host.SubagentBatches = newTestSubagentBatchStore(t)
+	now := time.Now().UTC()
+	batch := &subagentbatch.SubagentBatch{
+		BatchID:         "batch-inspect-local",
+		RootScopeID:     "parent-session",
+		ParentSessionID: "parent-session",
+		ExecutionMode:   subagentbatch.ExecutionModeBackground,
+		Status:          subagentbatch.BatchRunning,
+		TaskCount:       1,
+		RunningCount:    1,
+		HeartbeatAt:     now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Version:         1,
+	}
+	created, err := host.SubagentBatches.CreateBatch(context.Background(), batch, []subagentbatch.SubagentTaskRecord{{
+		TaskID:         "task-1",
+		BatchID:        batch.BatchID,
+		ChildSessionID: "child-1",
+		Status:         subagentbatch.TaskRunning,
+		OrderIndex:     1,
+		UpdatedAt:      now,
+		Version:        1,
+	}})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	controller := newLocalAgentResultReader(host)
+	require.NotNil(t, controller)
+	for _, args := range []toolbroker.ReadAgentResultArgs{
+		{SessionID: batch.BatchID},
+		{TaskID: batch.BatchID},
+	} {
+		_, err := controller.ReadAgentResult(context.Background(), "parent-session", args)
+		require.ErrorIs(t, err, toolbroker.ErrAgentBatchIDNotSession)
+	}
 }

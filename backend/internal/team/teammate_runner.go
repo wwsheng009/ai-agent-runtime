@@ -151,11 +151,18 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 	stopHeartbeat := r.startHeartbeatLoop(ctx, mate.ID, task)
 	defer stopHeartbeat()
 
+	contextBuilder := r.Context
+	if contextBuilder == nil && r.Mailbox != nil && r.Mailbox.Store != nil {
+		contextBuilder = NewContextBuilder(r.Mailbox.Store)
+	}
+	snapshotPrompt, hasSnapshotComposition, err := contextBuilder.composeTeamRunExecutionPrompt(ctx, team, mate, task)
+	if err != nil {
+		return nil, err
+	}
+
 	route, strictRouteFailure, routeErr := r.resolveTaskRoute(ctx, team, mate, task)
 	if strictRouteFailure {
-		run := buildStrictRouteFailureResult(route, routeErr)
-		r.recoverStructuredTaskOutcome(ctx, strings.TrimSpace(task.ID), run)
-		return run, nil
+		return buildStrictRouteFailureResult(route, routeErr), nil
 	}
 
 	digest := ""
@@ -176,10 +183,6 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 		cancel()
 	}
 	teamContext := ""
-	contextBuilder := r.Context
-	if contextBuilder == nil && r.Mailbox != nil && r.Mailbox.Store != nil {
-		contextBuilder = NewContextBuilder(r.Mailbox.Store)
-	}
 	if contextBuilder != nil {
 		budget := r.ContextBudget
 		if budget <= 0 {
@@ -196,19 +199,12 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 		}
 		cancel()
 	}
-	snapshotPrompt, hasSnapshotComposition, err := composeTeamRunExecutionPrompt(team, mate, task)
-	if err != nil {
-		return nil, err
-	}
-	var prompt string
-	if hasSnapshotComposition {
-		runtimePrompt := buildTaskPromptWithSnapshotTask(teamID, mate.Name, task, digest, teamContext, route, true)
-		prompt = snapshotPrompt + "\n\n" + runtimePrompt
-	} else {
-		prompt = buildTaskPrompt(teamID, mate.Name, task, digest, teamContext, route)
+	prompt := buildTaskPromptWithSnapshotTask(teamID, mate.Name, task, digest, teamContext, route, hasSnapshotComposition)
+	if snapshotPrompt != "" {
+		prompt = snapshotPrompt + "\n\n" + prompt
 	}
 	runMeta := &RunMeta{
-		PermissionMode:        teammateRunPermissionMode(mate.Profile),
+		PermissionMode:        teammateRunPermissionMode(mate.MemberKey),
 		CompletionRequirement: "complete_task",
 		Team: &TeamRunMeta{
 			TeamID:        teamID,
@@ -248,15 +244,17 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 			run.Duration = time.Since(taskStartedAt)
 		}
 		run.Route = route.Clone()
-		r.recoverStructuredTaskOutcome(ctx, strings.TrimSpace(task.ID), run)
+		r.recoverStructuredTaskOutcome(ctx, task, run)
 		return run, err
 	}
 	if result == nil {
-		return &TaskRunResult{
+		run := &TaskRunResult{
 			Success:  false,
 			Error:    "session result is nil",
 			Duration: time.Since(taskStartedAt),
-		}, fmt.Errorf("session result is nil")
+		}
+		r.recoverStructuredTaskOutcome(ctx, task, run)
+		return run, fmt.Errorf("session result is nil")
 	}
 
 	run := buildTaskRunResult(result)
@@ -265,10 +263,13 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 	}
 	run.Route = route.Clone()
 	applyObservedTaskOutcome(run, result.Observations)
+	// A compacted tool observation may no longer contain the broker result.
+	// Recover its durable transition before parsing the assistant's fallback:
+	// replaying a terminal transition is a no-op and would leave the worker busy.
+	r.recoverStructuredTaskOutcome(ctx, task, run)
 	if !run.OutcomeApplied {
 		applyStructuredTaskOutcome(run, run.Output)
 	}
-	r.recoverStructuredTaskOutcome(ctx, strings.TrimSpace(task.ID), run)
 	return run, nil
 }
 
@@ -276,7 +277,7 @@ func (r *TeammateRunner) budgetForTeam(ctx context.Context, teamID string) (Team
 	if r == nil || r.Budget == nil {
 		return TeamTaskBudget{}, nil, nil
 	}
-	status, err := r.Budget.GetTeamRunBudgetByTeamID(ctx, teamID)
+	status, err := r.Budget.GetTeamRunBudgetForRun(ctx, teamID)
 	if err != nil {
 		return TeamTaskBudget{}, nil, err
 	}
@@ -650,8 +651,9 @@ func buildTaskPromptWithSnapshotTask(
 	return strings.Join(lines, "\n")
 }
 
-func (r *TeammateRunner) recoverStructuredTaskOutcome(ctx context.Context, taskID string, run *TaskRunResult) {
-	if r == nil || run == nil || run.Structured || taskID == "" {
+func (r *TeammateRunner) recoverStructuredTaskOutcome(ctx context.Context, dispatched Task, run *TaskRunResult) {
+	taskID := strings.TrimSpace(dispatched.ID)
+	if r == nil || run == nil || run.OutcomeApplied || taskID == "" {
 		return
 	}
 	store := r.resolveStore()
@@ -659,7 +661,9 @@ func (r *TeammateRunner) recoverStructuredTaskOutcome(ctx context.Context, taskI
 		return
 	}
 	task, err := store.GetTask(ctx, taskID)
-	if err != nil || task == nil {
+	if err != nil || task == nil ||
+		(dispatched.TeamID != "" && task.TeamID != dispatched.TeamID) ||
+		(dispatched.Attempt > 0 && task.Attempt != dispatched.Attempt) {
 		return
 	}
 

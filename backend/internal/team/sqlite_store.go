@@ -46,21 +46,9 @@ type SQLiteStore struct {
 	nextMailboxWatchID int64
 	mailboxWatchers    map[int64]mailboxWatcher
 
-	agentControlMailboxWatchMu     sync.Mutex
-	nextAgentControlMailboxWatchID int64
-	agentControlMailboxWatchers    map[int64]mailboxWatcher
-
 	agentControlWakeWatchMu     sync.Mutex
 	nextAgentControlWakeWatchID int64
 	agentControlWakeWatchers    map[int64]agentControlWakeWatcher
-
-	taskSignalWatchMu     sync.Mutex
-	nextTaskSignalWatchID int64
-	taskSignalWatchers    map[int64]taskSignalWatcher
-
-	agentControlTaskSignalWatchMu     sync.Mutex
-	nextAgentControlTaskSignalWatchID int64
-	agentControlTaskSignalWatchers    map[int64]taskSignalWatcher
 
 	sessionLivenessMu    sync.RWMutex
 	sessionLiveness      TeamRunSessionLiveness
@@ -120,12 +108,6 @@ type mailboxWatcher struct {
 	workflow string
 	teamID   string
 	ch       chan MailMessage
-}
-
-type taskSignalWatcher struct {
-	workflow string
-	teamID   string
-	ch       chan TaskSignal
 }
 
 type agentControlWakeWatcher struct {
@@ -378,16 +360,15 @@ func (s *SQLiteStore) WithImmediateTx(ctx context.Context, fn func(*sql.Tx) erro
 	return nil
 }
 
-// CreateTeam inserts a new team record.
+// CreateTeam inserts a runtime Team Run row for stores and internal callers
+// that seed execution state directly. Product Runs use the Team Run resource
+// APIs; this helper writes the same authoritative team_runs row rather than a
+// separate Team execution record.
 func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("team store is not initialized")
 	}
 	if err := s.ensure(); err != nil {
-		return "", err
-	}
-	db, err := s.dbHandle()
-	if err != nil {
 		return "", err
 	}
 	if team.ID == "" {
@@ -403,18 +384,74 @@ func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error)
 	if team.Status == "" {
 		team.Status = TeamStatusActive
 	}
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO teams (
-			id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, team.ID, team.WorkspaceID, team.LeadSessionID, string(team.Status), team.Strategy, team.MaxTeammates, team.MaxConcurrency, team.MaxWriters, formatTime(team.CreatedAt), formatTime(team.UpdatedAt))
+	configJSON, err := json.Marshal(teamRunStartConfig{
+		Strategy:      strings.TrimSpace(team.Strategy),
+		LeadSessionID: strings.TrimSpace(team.LeadSessionID),
+		MaxTeammates:  team.MaxTeammates,
+		MaxWriters:    team.MaxWriters,
+	})
 	if err != nil {
-		return "", fmt.Errorf("insert team: %w", err)
+		return "", fmt.Errorf("encode runtime Team Run config: %w", err)
+	}
+	idempotencyHash := digestTeamResource([]byte("runtime-team\x00" + team.ID))
+	envelope := teamRunSnapshotEnvelope{
+		SchemaVersion:   TeamRunSnapshotSchemaVersion,
+		OwnerID:         "runtime",
+		WorkspaceID:     team.WorkspaceID,
+		Goal:            "",
+		Config:          configJSON,
+		IdempotencyHash: idempotencyHash,
+	}
+	if team.MaxConcurrency > 0 {
+		maxConcurrency := team.MaxConcurrency
+		envelope.EffectiveSettings = &TeamRunEffectiveSettings{
+			SchemaVersion: TeamRunEffectiveSettingsSchemaVersion,
+			Team: TeamEffectiveSettings{
+				Preferences: TeamPreferences{
+					Execution: &TeamExecutionPreferences{MaxConcurrency: &maxConcurrency},
+				},
+			},
+		}
+	}
+	snapshot, err := json.Marshal(envelope)
+	if err != nil {
+		return "", fmt.Errorf("encode runtime Team Run snapshot: %w", err)
+	}
+	phase := TeamRunPhaseRunning
+	summaryState := TeamRunSummaryPending
+	var terminalAt interface{}
+	switch {
+	case team.Status == TeamStatusPaused:
+		phase = "paused"
+	case IsTerminalTeamStatus(team.Status):
+		phase = TeamRunPhaseTerminal
+		terminalAt = formatTime(team.UpdatedAt)
+		if team.Status == TeamStatusCanceled {
+			summaryState = TeamRunSummaryNotApplicable
+		}
+	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO team_runs (
+			id, owner_id, workspace_id, goal, status, phase,
+			snapshot_schema_version, config_snapshot_json, snapshot_checksum,
+			version, event_seq, summary_state, idempotency_key_hash, request_digest,
+			created_at, started_at, terminal_at, updated_at
+		) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, 1, 0, ?, ?, '', ?, ?, ?, ?)
+	`, team.ID, "runtime", team.WorkspaceID, string(team.Status), phase,
+		TeamRunSnapshotSchemaVersion, string(snapshot), digestTeamResource(snapshot),
+		summaryState, idempotencyHash,
+		formatTime(team.CreatedAt), formatTime(team.CreatedAt), terminalAt, formatTime(team.UpdatedAt))
+	if err != nil {
+		return "", fmt.Errorf("insert runtime Team Run state: %w", err)
 	}
 	return team.ID, nil
 }
 
-// GetTeam loads a team by id.
+// GetTeam loads the runtime view of a started Team Run.
 func (s *SQLiteStore) GetTeam(ctx context.Context, id string) (*Team, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -429,67 +466,62 @@ func (s *SQLiteStore) GetTeam(ctx context.Context, id string) (*Team, error) {
 		return nil, err
 	}
 	row := db.QueryRowContext(ctx, `
-		SELECT id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
-		FROM teams
-		WHERE id = ?
+		SELECT id, workspace_id, status, config_snapshot_json, snapshot_checksum, created_at, updated_at
+		FROM team_runs
+		WHERE id = ? AND started_at IS NOT NULL
 	`, id)
 	var (
-		team         Team
+		teamID       string
+		workspaceID  string
 		status       string
+		snapshotJSON string
+		checksum     string
 		createdAtRaw string
 		updatedAtRaw string
 	)
-	if err := row.Scan(&team.ID, &team.WorkspaceID, &team.LeadSessionID, &status, &team.Strategy, &team.MaxTeammates, &team.MaxConcurrency, &team.MaxWriters, &createdAtRaw, &updatedAtRaw); err != nil {
+	if err := row.Scan(&teamID, &workspaceID, &status, &snapshotJSON, &checksum, &createdAtRaw, &updatedAtRaw); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("load team: %w", err)
+		return nil, fmt.Errorf("load Team Run runtime state: %w", err)
 	}
-	team.Status = TeamStatus(status)
-	team.CreatedAt = parseTime(createdAtRaw)
-	team.UpdatedAt = parseTime(updatedAtRaw)
-	if err := s.populateTeamExecutionPromptSnapshot(ctx, &team); err != nil {
+	team, err := teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checksum, createdAtRaw, updatedAtRaw)
+	if err != nil {
 		return nil, err
 	}
 	return &team, nil
 }
 
-// populateTeamExecutionPromptSnapshot attaches the immutable product Run
-// snapshot to its legacy Team projection without adding prompt data to the
-// legacy teams table. Product Runs use a deterministic legacy_team_id and the
-// snapshot remains authoritative in team_runs; ordinary legacy Teams simply
-// have no matching row and retain the historical zero-value behavior.
-func (s *SQLiteStore) populateTeamExecutionPromptSnapshot(ctx context.Context, team *Team) error {
-	if s == nil || team == nil || strings.TrimSpace(team.ID) == "" {
-		return nil
+func teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checksum, createdAtRaw, updatedAtRaw string) (Team, error) {
+	team := Team{
+		ID:                      strings.TrimSpace(teamID),
+		WorkspaceID:             strings.TrimSpace(workspaceID),
+		Status:                  TeamStatus(strings.TrimSpace(status)),
+		CreatedAt:               parseTime(createdAtRaw),
+		UpdatedAt:               parseTime(updatedAtRaw),
+		ExecutionPromptSnapshot: json.RawMessage(append([]byte(nil), snapshotJSON...)),
+		ExecutionPromptChecksum: strings.TrimSpace(checksum),
 	}
-	db, err := s.dbHandle()
+	var envelope teamRunSnapshotEnvelope
+	if err := json.Unmarshal([]byte(snapshotJSON), &envelope); err != nil {
+		return Team{}, fmt.Errorf("decode Team Run runtime snapshot %s: %w", team.ID, err)
+	}
+	config, err := decodeTeamRunStartConfig(envelope.Config)
 	if err != nil {
-		return err
+		return Team{}, fmt.Errorf("decode Team Run runtime config %s: %w", team.ID, err)
 	}
-	var (
-		snapshot []byte
-		checksum string
-	)
-	err = db.QueryRowContext(ctx, `
-		SELECT config_snapshot_json, snapshot_checksum
-		FROM team_runs
-		WHERE legacy_team_id = ?
-		ORDER BY created_at ASC, id ASC
-		LIMIT 1
-	`, strings.TrimSpace(team.ID)).Scan(&snapshot, &checksum)
-	if err != nil {
-		if err == sql.ErrNoRows || strings.Contains(strings.ToLower(err.Error()), "no such table") {
-			return nil
-		}
-		return fmt.Errorf("load Team Run prompt snapshot: %w", err)
+	team.LeadSessionID = strings.TrimSpace(config.LeadSessionID)
+	team.Strategy = strings.TrimSpace(config.Strategy)
+	if team.Strategy == "" {
+		team.Strategy = "manual"
 	}
-	team.ExecutionPromptSnapshot = append(json.RawMessage(nil), snapshot...)
-	team.ExecutionPromptChecksum = strings.TrimSpace(checksum)
-	return nil
+	team.MaxTeammates = config.MaxTeammates
+	team.MaxWriters = config.MaxWriters
+	ApplyTeamRunEffectiveSettingsLimits(&team, envelope.EffectiveSettings)
+	return team, nil
 }
 
-// ListTeams returns teams matching the filter.
+// ListTeams returns started Team Runs matching the runtime filter.
 func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -501,10 +533,10 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 	}
 	query := strings.Builder{}
 	query.WriteString(`
-		SELECT id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
-		FROM teams
+		SELECT id, workspace_id, status, config_snapshot_json, snapshot_checksum, created_at, updated_at
+		FROM team_runs
 	`)
-	clauses := make([]string, 0)
+	clauses := []string{"started_at IS NOT NULL"}
 	args := make([]interface{}, 0)
 	if strings.TrimSpace(filter.WorkspaceID) != "" {
 		clauses = append(clauses, "workspace_id = ?")
@@ -514,10 +546,8 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 		clauses = append(clauses, "status = ?")
 		args = append(args, string(filter.Status))
 	}
-	if len(clauses) > 0 {
-		query.WriteString(" WHERE ")
-		query.WriteString(strings.Join(clauses, " AND "))
-	}
+	query.WriteString(" WHERE ")
+	query.WriteString(strings.Join(clauses, " AND "))
 	query.WriteString(" ORDER BY created_at DESC")
 	if filter.Limit > 0 {
 		query.WriteString(" LIMIT ?")
@@ -529,57 +559,34 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 	}
 	rows, err := db.QueryContext(ctx, query.String(), args...)
 	if err != nil {
-		return nil, fmt.Errorf("list teams: %w", err)
+		return nil, fmt.Errorf("list Team Run runtime state: %w", err)
 	}
 	defer rows.Close()
 
 	teams := make([]Team, 0)
 	for rows.Next() {
 		var (
-			team         Team
+			teamID       string
+			workspaceID  string
 			status       string
+			snapshotJSON string
+			checksum     string
 			createdAtRaw string
 			updatedAtRaw string
 		)
-		if err := rows.Scan(&team.ID, &team.WorkspaceID, &team.LeadSessionID, &status, &team.Strategy, &team.MaxTeammates, &team.MaxConcurrency, &team.MaxWriters, &createdAtRaw, &updatedAtRaw); err != nil {
-			return nil, fmt.Errorf("scan team: %w", err)
+		if err := rows.Scan(&teamID, &workspaceID, &status, &snapshotJSON, &checksum, &createdAtRaw, &updatedAtRaw); err != nil {
+			return nil, fmt.Errorf("scan Team Run runtime state: %w", err)
 		}
-		team.Status = TeamStatus(status)
-		team.CreatedAt = parseTime(createdAtRaw)
-		team.UpdatedAt = parseTime(updatedAtRaw)
+		team, err := teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checksum, createdAtRaw, updatedAtRaw)
+		if err != nil {
+			return nil, err
+		}
 		teams = append(teams, team)
 	}
 	return teams, rows.Err()
 }
 
-// UpdateTeam updates a team record.
-func (s *SQLiteStore) UpdateTeam(ctx context.Context, team Team) error {
-	if s == nil {
-		return fmt.Errorf("team store is not initialized")
-	}
-	if err := s.ensure(); err != nil {
-		return err
-	}
-	if team.ID == "" {
-		return fmt.Errorf("team id is required")
-	}
-	db, err := s.dbHandle()
-	if err != nil {
-		return err
-	}
-	team.UpdatedAt = time.Now().UTC()
-	_, err = db.ExecContext(ctx, `
-		UPDATE teams
-		SET workspace_id = ?, lead_session_id = ?, status = ?, strategy = ?, max_teammates = ?, max_concurrency = ?, max_writers = ?, updated_at = ?
-		WHERE id = ?
-	`, team.WorkspaceID, team.LeadSessionID, string(team.Status), team.Strategy, team.MaxTeammates, team.MaxConcurrency, team.MaxWriters, formatTime(team.UpdatedAt), team.ID)
-	if err != nil {
-		return fmt.Errorf("update team: %w", err)
-	}
-	return nil
-}
-
-// UpdateTeamStatus updates a team's status field.
+// UpdateTeamStatus updates the execution status stored on the Team Run.
 func (s *SQLiteStore) UpdateTeamStatus(ctx context.Context, id string, status TeamStatus) error {
 	if s == nil {
 		return fmt.Errorf("team store is not initialized")
@@ -595,37 +602,15 @@ func (s *SQLiteStore) UpdateTeamStatus(ctx context.Context, id string, status Te
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		UPDATE teams SET status = ?, updated_at = ? WHERE id = ?
+		UPDATE team_runs SET status = ?, updated_at = ? WHERE id = ? AND started_at IS NOT NULL
 	`, string(status), formatTime(time.Now().UTC()), id)
 	if err != nil {
-		return fmt.Errorf("update team status: %w", err)
+		return fmt.Errorf("update Team Run runtime status: %w", err)
 	}
 	return nil
 }
 
-// DeleteTeam deletes a team record.
-func (s *SQLiteStore) DeleteTeam(ctx context.Context, id string) error {
-	if s == nil {
-		return fmt.Errorf("team store is not initialized")
-	}
-	if err := s.ensure(); err != nil {
-		return err
-	}
-	if id == "" {
-		return fmt.Errorf("team id is required")
-	}
-	db, err := s.dbHandle()
-	if err != nil {
-		return err
-	}
-	_, err = db.ExecContext(ctx, `DELETE FROM teams WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("delete team: %w", err)
-	}
-	return nil
-}
-
-// ListTeamIDs returns all team ids.
+// ListTeamIDs returns all started Team Run ids.
 func (s *SQLiteStore) ListTeamIDs(ctx context.Context) ([]string, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -639,16 +624,18 @@ func (s *SQLiteStore) ListTeamIDs(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id FROM teams ORDER BY created_at DESC`)
+	rows, err := db.QueryContext(ctx, `
+		SELECT id FROM team_runs WHERE started_at IS NOT NULL ORDER BY created_at DESC
+	`)
 	if err != nil {
-		return nil, fmt.Errorf("list team ids: %w", err)
+		return nil, fmt.Errorf("list Team Run ids: %w", err)
 	}
 	defer rows.Close()
 	ids := make([]string, 0)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan team id: %w", err)
+			return nil, fmt.Errorf("scan Team Run id: %w", err)
 		}
 		ids = append(ids, id)
 	}
@@ -684,39 +671,39 @@ func (s *SQLiteStore) UpsertTeammate(ctx context.Context, teammate Teammate) (st
 	if err != nil {
 		return "", err
 	}
-	// Teammate rows are keyed by id alone, so an id owned by another team must
+	// Worker rows are keyed by id alone, so an id owned by another Run must
 	// fail loudly instead of being silently re-parented (which dropped the
-	// member from the original team with a 200 response).
-	var existingTeamID string
-	switch err := db.QueryRowContext(ctx, `SELECT team_id FROM teammates WHERE id = ?`, teammate.ID).Scan(&existingTeamID); {
+	// worker from the original Run with a 200 response).
+	var existingRunID string
+	switch err := db.QueryRowContext(ctx, `SELECT run_id FROM team_run_workers WHERE id = ?`, teammate.ID).Scan(&existingRunID); {
 	case err == nil:
-		if existingTeamID != teammate.TeamID {
+		if existingRunID != teammate.TeamID {
 			return "", &TeammateConflictError{
 				TeammateID:      teammate.ID,
-				ExistingTeamID:  existingTeamID,
+				ExistingTeamID:  existingRunID,
 				RequestedTeamID: teammate.TeamID,
 			}
 		}
 	case err == sql.ErrNoRows:
-		// New teammate id: fall through to the insert.
+		// New worker id: fall through to the insert.
 	default:
-		return "", fmt.Errorf("check teammate ownership: %w", err)
+		return "", fmt.Errorf("check worker ownership: %w", err)
 	}
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO teammates (
-			id, team_id, name, profile, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
+		INSERT INTO team_run_workers (
+			id, run_id, name, member_key, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
-			profile = excluded.profile,
+			member_key = excluded.member_key,
 			session_id = excluded.session_id,
 			state = excluded.state,
 			last_heartbeat = excluded.last_heartbeat,
 			capabilities_json = excluded.capabilities_json,
 			updated_at = excluded.updated_at
-	`, teammate.ID, teammate.TeamID, teammate.Name, teammate.Profile, teammate.SessionID, string(teammate.State), formatTime(teammate.LastHeartbeat), capabilitiesJSON, formatTime(teammate.CreatedAt), formatTime(teammate.UpdatedAt))
+	`, teammate.ID, teammate.TeamID, teammate.Name, teammate.MemberKey, teammate.SessionID, string(teammate.State), formatTime(teammate.LastHeartbeat), capabilitiesJSON, formatTime(teammate.CreatedAt), formatTime(teammate.UpdatedAt))
 	if err != nil {
-		return "", fmt.Errorf("upsert teammate: %w", err)
+		return "", fmt.Errorf("upsert Team Run worker: %w", err)
 	}
 	if err := s.refreshAgentControlTaskAssigneeProjection(ctx, teammate.TeamID, teammate.ID); err != nil {
 		return "", err
@@ -739,8 +726,8 @@ func (s *SQLiteStore) GetTeammate(ctx context.Context, id string) (*Teammate, er
 		return nil, err
 	}
 	row := db.QueryRowContext(ctx, `
-		SELECT id, team_id, name, profile, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
-		FROM teammates WHERE id = ?
+		SELECT id, run_id, name, member_key, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
+		FROM team_run_workers WHERE id = ?
 	`, id)
 	var (
 		teammate     Teammate
@@ -750,7 +737,7 @@ func (s *SQLiteStore) GetTeammate(ctx context.Context, id string) (*Teammate, er
 		createdAtRaw string
 		updatedAtRaw string
 	)
-	if err := row.Scan(&teammate.ID, &teammate.TeamID, &teammate.Name, &teammate.Profile, &teammate.SessionID, &state, &heartbeatRaw, &capabilities, &createdAtRaw, &updatedAtRaw); err != nil {
+	if err := row.Scan(&teammate.ID, &teammate.TeamID, &teammate.Name, &teammate.MemberKey, &teammate.SessionID, &state, &heartbeatRaw, &capabilities, &createdAtRaw, &updatedAtRaw); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -779,8 +766,8 @@ func (s *SQLiteStore) ListTeammates(ctx context.Context, teamID string) ([]Teamm
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, team_id, name, profile, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
-		FROM teammates WHERE team_id = ?
+		SELECT id, run_id, name, member_key, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
+		FROM team_run_workers WHERE run_id = ?
 		ORDER BY created_at ASC
 	`, teamID)
 	if err != nil {
@@ -798,7 +785,7 @@ func (s *SQLiteStore) ListTeammates(ctx context.Context, teamID string) ([]Teamm
 			createdAtRaw string
 			updatedAtRaw string
 		)
-		if err := rows.Scan(&teammate.ID, &teammate.TeamID, &teammate.Name, &teammate.Profile, &teammate.SessionID, &state, &heartbeatRaw, &capabilities, &createdAtRaw, &updatedAtRaw); err != nil {
+		if err := rows.Scan(&teammate.ID, &teammate.TeamID, &teammate.Name, &teammate.MemberKey, &teammate.SessionID, &state, &heartbeatRaw, &capabilities, &createdAtRaw, &updatedAtRaw); err != nil {
 			return nil, fmt.Errorf("scan teammate: %w", err)
 		}
 		teammate.State = TeammateState(state)
@@ -824,7 +811,7 @@ func (s *SQLiteStore) UpdateTeammateState(ctx context.Context, id string, state 
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		UPDATE teammates SET state = ?, updated_at = ? WHERE id = ?
+		UPDATE team_run_workers SET state = ?, updated_at = ? WHERE id = ?
 	`, string(state), formatTime(time.Now().UTC()), id)
 	if err != nil {
 		return fmt.Errorf("update teammate state: %w", err)
@@ -845,7 +832,7 @@ func (s *SQLiteStore) UpdateTeammateHeartbeat(ctx context.Context, id string, he
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		UPDATE teammates SET last_heartbeat = ?, updated_at = ? WHERE id = ?
+		UPDATE team_run_workers SET last_heartbeat = ?, updated_at = ? WHERE id = ?
 	`, formatTime(heartbeat), formatTime(time.Now().UTC()), id)
 	if err != nil {
 		return fmt.Errorf("update teammate heartbeat: %w", err)
@@ -1195,9 +1182,7 @@ func (s *SQLiteStore) getAgentControlTask(ctx context.Context, id string) (*Task
 	if err != nil {
 		return nil, err
 	}
-	row := db.QueryRowContext(ctx, `
-		SELECT task_id, team_id, parent_task_id, title, goal, difficulty, difficulty_rationale, task_type, task_subject, status, priority, assignee, lease_until, retry_count,
-			inputs_json, read_paths_json, write_paths_json, deliverables_json, summary, result_ref, version, attempt, fencing_token, created_at, updated_at
+	row := db.QueryRowContext(ctx, `SELECT `+teamTaskColumns+`
 		FROM agent_control_task_records
 		WHERE workflow = ? AND task_id = ?
 	`, agentcontrol.WorkflowSpawnTeam, id)
@@ -1215,6 +1200,11 @@ type taskRowScanner interface {
 	Scan(dest ...interface{}) error
 }
 
+const teamTaskColumns = `task_id, team_id, parent_task_id, title, goal, difficulty, difficulty_rationale,
+	task_type, task_subject, best_effort, status, priority, assignee, lease_until, retry_count,
+	inputs_json, read_paths_json, write_paths_json, deliverables_json, summary, result_ref,
+	version, attempt, fencing_token, created_at, updated_at`
+
 func scanTaskRow(row taskRowScanner) (*Task, error) {
 	var (
 		task            Task
@@ -1230,7 +1220,10 @@ func scanTaskRow(row taskRowScanner) (*Task, error) {
 		createdAtRaw    string
 		updatedAtRaw    string
 	)
-	if err := row.Scan(&task.ID, &task.TeamID, &parentID, &task.Title, &task.Goal, &task.Difficulty, &task.DifficultyRationale, &task.TaskType, &task.TaskSubject, &status, &task.Priority, &assigneeRaw, &leaseUntilRaw, &task.RetryCount, &inputsJSON, &readJSON, &writeJSON, &deliverableJSON, &task.Summary, &resultRefRaw, &task.Version, &task.Attempt, &task.FencingToken, &createdAtRaw, &updatedAtRaw); err != nil {
+	if err := row.Scan(&task.ID, &task.TeamID, &parentID, &task.Title, &task.Goal, &task.Difficulty, &task.DifficultyRationale,
+		&task.TaskType, &task.TaskSubject, &task.BestEffort, &status, &task.Priority, &assigneeRaw, &leaseUntilRaw, &task.RetryCount,
+		&inputsJSON, &readJSON, &writeJSON, &deliverableJSON, &task.Summary, &resultRefRaw,
+		&task.Version, &task.Attempt, &task.FencingToken, &createdAtRaw, &updatedAtRaw); err != nil {
 		return nil, err
 	}
 	if parentID.Valid {
@@ -1282,9 +1275,7 @@ func (s *SQLiteStore) listAgentControlTasks(ctx context.Context, filter TaskFilt
 		return nil, nil
 	}
 	query := strings.Builder{}
-	query.WriteString(`
-		SELECT task_id, team_id, parent_task_id, title, goal, difficulty, difficulty_rationale, task_type, task_subject, status, priority, assignee, lease_until, retry_count,
-			inputs_json, read_paths_json, write_paths_json, deliverables_json, summary, result_ref, version, attempt, fencing_token, created_at, updated_at
+	query.WriteString(`SELECT ` + teamTaskColumns + `
 		FROM agent_control_task_records
 	`)
 	clauses := []string{"workflow = ?"}
@@ -1493,9 +1484,9 @@ func (s *SQLiteStore) MarkTaskReclaimPendingWithFencing(ctx context.Context, id 
 		changed = affected > 0
 		if changed {
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE team_path_claims
+				UPDATE team_run_path_claims
 				SET lease_until = ?
-				WHERE task_id = ? AND team_id = (
+				WHERE task_id = ? AND run_id = (
 					SELECT team_id FROM agent_control_task_records
 					WHERE workflow = ? AND task_id = ? AND fencing_token = ?
 				)
@@ -1560,9 +1551,9 @@ func (s *SQLiteStore) RenewTaskLeaseWithFencing(ctx context.Context, id string, 
 		changed = affected > 0
 		if changed {
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE team_path_claims
+				UPDATE team_run_path_claims
 				SET lease_until = ?
-				WHERE task_id = ? AND team_id = (
+				WHERE task_id = ? AND run_id = (
 					SELECT team_id FROM agent_control_task_records
 					WHERE workflow = ? AND task_id = ? AND fencing_token = ?
 				)
@@ -1644,8 +1635,8 @@ func (s *SQLiteStore) ReleaseTaskWithFencing(ctx context.Context, id string, sta
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM team_path_claims
-			WHERE task_id = ? AND team_id = (
+			DELETE FROM team_run_path_claims
+			WHERE task_id = ? AND run_id = (
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			)
@@ -1656,8 +1647,8 @@ func (s *SQLiteStore) ReleaseTaskWithFencing(ctx context.Context, id string, sta
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE teammates SET state = ?, updated_at = ?
-			WHERE id = ? AND team_id = (
+			UPDATE team_run_workers SET state = ?, updated_at = ?
+			WHERE id = ? AND run_id = (
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			)
@@ -1746,8 +1737,8 @@ func (s *SQLiteStore) RetryTaskWithFencing(ctx context.Context, id string, statu
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM team_path_claims
-			WHERE task_id = ? AND team_id = (
+			DELETE FROM team_run_path_claims
+			WHERE task_id = ? AND run_id = (
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			)
@@ -1758,8 +1749,8 @@ func (s *SQLiteStore) RetryTaskWithFencing(ctx context.Context, id string, statu
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE teammates SET state = ?, updated_at = ?
-			WHERE id = ? AND team_id = (
+			UPDATE team_run_workers SET state = ?, updated_at = ?
+			WHERE id = ? AND run_id = (
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			)
@@ -1854,14 +1845,14 @@ func (s *SQLiteStore) ReclaimExpiredPendingTaskWithFencing(ctx context.Context, 
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM team_path_claims WHERE task_id = ? AND team_id = ?
+			DELETE FROM team_run_path_claims WHERE task_id = ? AND run_id = ?
 		`, id, teamID); err != nil {
 			return fmt.Errorf("release reclaimed task path claims: %w", err)
 		}
 		if assignee.Valid && strings.TrimSpace(assignee.String) != "" {
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE teammates SET state = ?, updated_at = ?
-				WHERE id = ? AND team_id = ?
+				UPDATE team_run_workers SET state = ?, updated_at = ?
+				WHERE id = ? AND run_id = ?
 			`, string(TeammateStateIdle), formatTime(now), strings.TrimSpace(assignee.String), teamID); err != nil {
 				return fmt.Errorf("release reclaimed task teammate: %w", err)
 			}
@@ -1951,7 +1942,7 @@ func (s *SQLiteStore) BlockTaskWithFencingAndState(ctx context.Context, id, summ
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM team_path_claims WHERE task_id = ? AND team_id = ?
+			DELETE FROM team_run_path_claims WHERE task_id = ? AND run_id = ?
 		`, id, teamID); err != nil {
 			return fmt.Errorf("block fenced task path claims: %w", err)
 		}
@@ -1959,8 +1950,8 @@ func (s *SQLiteStore) BlockTaskWithFencingAndState(ctx context.Context, id, summ
 			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE teammates SET state = ?, updated_at = ?
-			WHERE id = ? AND team_id = ?
+			UPDATE team_run_workers SET state = ?, updated_at = ?
+			WHERE id = ? AND run_id = ?
 		`, string(TeammateStateBlocked), formatTime(now), strings.TrimSpace(assignee.String), teamID); err != nil {
 			return fmt.Errorf("block fenced task teammate state: %w", err)
 		}
@@ -2148,9 +2139,10 @@ func (s *SQLiteStore) MarkAgentControlTaskRecordsReady(ctx context.Context, team
 				WHERE d.workflow = agent_control_task_records.workflow
 				  AND d.task_id = agent_control_task_records.task_id
 				  AND dep.status != ?
+				  AND NOT (dep.best_effort = 1 AND dep.status IN (?, ?))
 			  )
 			ORDER BY priority DESC, created_at ASC, task_id ASC
-		`, agentcontrol.WorkflowSpawnTeam, teamID, string(TaskStatusPending), string(TaskStatusDone))
+		`, agentcontrol.WorkflowSpawnTeam, teamID, TaskStatusPending, TaskStatusDone, TaskStatusFailed, TaskStatusCancelled)
 		if err != nil {
 			return fmt.Errorf("select agent control ready tasks: %w", err)
 		}
@@ -2187,7 +2179,7 @@ func (s *SQLiteStore) MarkAgentControlTaskRecordsReady(ctx context.Context, team
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE team_run_gates
 				SET status = ?, updated_at = ?
-				WHERE legacy_team_id = ? AND status IN ('pending', 'fix_required')
+				WHERE run_id = ? AND status IN ('pending', 'fix_required')
 				  AND review_task_id IN (`+placeholders+`)
 			`, append([]interface{}{TeamRunGateStatusWaitingReview}, args...)...); err != nil {
 				return fmt.Errorf("mark Team Run gate waiting_review: %w", err)
@@ -2253,12 +2245,13 @@ func (s *SQLiteStore) claimTask(ctx context.Context, id string, assignee string,
 			attempt = attempt + 1, fencing_token = lower(hex(randomblob(16))), updated_at = ?
 		WHERE workflow = ? AND task_id = ? AND status = ?
 		  AND EXISTS (
-			SELECT 1 FROM teams
-			WHERE teams.id = agent_control_task_records.team_id AND teams.status = ?
+			SELECT 1 FROM team_runs
+			WHERE team_runs.id = agent_control_task_records.team_id
+			  AND team_runs.started_at IS NOT NULL AND team_runs.status = ?
 		  )
 		  AND EXISTS (
-			SELECT 1 FROM teammates AS target_mate
-			WHERE target_mate.id = ? AND target_mate.team_id = agent_control_task_records.team_id
+				SELECT 1 FROM team_run_workers AS target_mate
+				WHERE target_mate.id = ? AND target_mate.run_id = agent_control_task_records.team_id
 			  AND target_mate.state = ? AND TRIM(target_mate.session_id) <> ''
 			  AND NOT EXISTS (
 				SELECT 1 FROM agent_control_task_records AS active_task
@@ -2287,11 +2280,11 @@ func (s *SQLiteStore) claimTask(ctx context.Context, id string, assignee string,
 	if strings.TrimSpace(ownerToken) != "" {
 		query += `
 		  AND EXISTS (
-			SELECT 1 FROM orchestrator_owner_leases
-			WHERE orchestrator_owner_leases.team_id = agent_control_task_records.team_id
-			  AND orchestrator_owner_leases.owner_id = ?
-			  AND orchestrator_owner_leases.fencing_token = ?
-			  AND orchestrator_owner_leases.lease_until >= ?
+			SELECT 1 FROM team_run_owner_leases
+			WHERE team_run_owner_leases.run_id = agent_control_task_records.team_id
+			  AND team_run_owner_leases.owner_id = ?
+			  AND team_run_owner_leases.fencing_token = ?
+			  AND team_run_owner_leases.lease_until >= ?
 		  )
 		`
 		args = append(args, strings.TrimSpace(ownerID), strings.TrimSpace(ownerToken), formatTime(now))
@@ -2310,10 +2303,10 @@ func (s *SQLiteStore) claimTask(ctx context.Context, id string, assignee string,
 			return nil
 		}
 		teammateResult, err := tx.ExecContext(ctx, `
-			UPDATE teammates
+			UPDATE team_run_workers
 			SET state = ?, updated_at = ?
 			WHERE id = ?
-			  AND team_id = (
+			  AND run_id = (
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			  )
@@ -2379,8 +2372,9 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 			SELECT EXISTS (
 				SELECT 1
 				FROM agent_control_task_records task
-				JOIN teams ON teams.id = task.team_id AND teams.status = ?
-				JOIN teammates AS target_mate ON target_mate.id = ? AND target_mate.team_id = task.team_id
+				JOIN team_runs ON team_runs.id = task.team_id
+					AND team_runs.started_at IS NOT NULL AND team_runs.status = ?
+				JOIN team_run_workers AS target_mate ON target_mate.id = ? AND target_mate.run_id = task.team_id
 					AND target_mate.state = ? AND TRIM(target_mate.session_id) <> ''
 					AND NOT EXISTS (
 						SELECT 1 FROM agent_control_task_records AS active_task
@@ -2404,11 +2398,11 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 		if strings.TrimSpace(ownerToken) != "" {
 			eligibilityQuery += `
 				AND EXISTS (
-					SELECT 1 FROM orchestrator_owner_leases
-					WHERE orchestrator_owner_leases.team_id = task.team_id
-					  AND orchestrator_owner_leases.owner_id = ?
-					  AND orchestrator_owner_leases.fencing_token = ?
-					  AND orchestrator_owner_leases.lease_until >= ?
+					SELECT 1 FROM team_run_owner_leases
+					WHERE team_run_owner_leases.run_id = task.team_id
+					  AND team_run_owner_leases.owner_id = ?
+					  AND team_run_owner_leases.fencing_token = ?
+					  AND team_run_owner_leases.lease_until >= ?
 				)
 			`
 			eligibilityArgs = append(eligibilityArgs, strings.TrimSpace(ownerID), strings.TrimSpace(ownerToken), formatTime(now))
@@ -2428,14 +2422,14 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 
 		// Drop expired claims before checking overlap so stale rows do not block assignment.
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM team_path_claims
-			WHERE team_id = ? AND lease_until < ?
+			DELETE FROM team_run_path_claims
+			WHERE run_id = ? AND lease_until < ?
 			  AND NOT EXISTS (
 				SELECT 1
 				FROM agent_control_task_records AS active_task
 				WHERE active_task.workflow = ?
-				  AND active_task.task_id = team_path_claims.task_id
-				  AND active_task.team_id = team_path_claims.team_id
+				  AND active_task.task_id = team_run_path_claims.task_id
+				  AND active_task.team_id = team_run_path_claims.run_id
 				  AND active_task.status IN (?, ?)
 			)
 		`, teamID, formatTime(now), agentcontrol.WorkflowSpawnTeam,
@@ -2443,8 +2437,8 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 			return fmt.Errorf("delete expired path claims: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM team_path_claims
-			WHERE task_id = ? AND team_id = ?
+			DELETE FROM team_run_path_claims
+			WHERE task_id = ? AND run_id = ?
 		`, taskID, teamID); err != nil {
 			return fmt.Errorf("delete existing task path claims: %w", err)
 		}
@@ -2490,7 +2484,7 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 		claimed = true
 
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE teammates SET state = ?, updated_at = ? WHERE id = ? AND team_id = ?
+			UPDATE team_run_workers SET state = ?, updated_at = ? WHERE id = ? AND run_id = ?
 		`, string(TeammateStateBusy), formatTime(now), assignee, teamID); err != nil {
 			return fmt.Errorf("update teammate state: %w", err)
 		}
@@ -2498,8 +2492,8 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 		claims := buildPathClaims(teamID, taskID, assignee, requestedReads, requestedWrites, leaseUntil)
 		for _, claim := range claims {
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO team_path_claims (
-					id, team_id, task_id, owner_agent_id, path, mode, lease_until
+				INSERT INTO team_run_path_claims (
+					id, run_id, task_id, owner_agent_id, path, mode, lease_until
 				) VALUES (?, ?, ?, ?, ?, ?, ?)
 			`, claim.ID, claim.TeamID, claim.TaskID, claim.OwnerAgentID, claim.Path, string(claim.Mode), formatTime(claim.LeaseUntil)); err != nil {
 				return fmt.Errorf("insert path claim: %w", err)
@@ -2696,6 +2690,12 @@ func (s *SQLiteStore) upsertAgentControlTaskRecordValue(ctx context.Context, tas
 }
 
 func (s *SQLiteStore) insertAgentControlTaskRecordTx(ctx context.Context, tx *sql.Tx, task Task, record agentcontrol.TaskRecord, upsert bool) error {
+	// Only Start can introduce a best-effort task from a validated frozen Plan.
+	task.BestEffort = false
+	return s.insertProjectedTaskRecordTx(ctx, tx, task, record, upsert)
+}
+
+func (s *SQLiteStore) insertProjectedTaskRecordTx(ctx context.Context, tx *sql.Tx, task Task, record agentcontrol.TaskRecord, upsert bool) error {
 	record = record.Normalize()
 	if record.ID == "" {
 		return nil
@@ -2732,9 +2732,11 @@ func (s *SQLiteStore) insertAgentControlTaskRecordTx(ctx context.Context, tx *sq
 		INSERT INTO agent_control_task_records (
 			workflow, task_id, team_id, parent_task_id, assignee, session_id, agent_path,
 			title, goal, difficulty, difficulty_rationale, task_type, task_subject, inputs_json, summary, status, priority, lease_until, retry_count,
-			read_paths_json, write_paths_json, deliverables_json, result_ref, version, attempt, fencing_token, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			read_paths_json, write_paths_json, deliverables_json, result_ref, version, attempt, fencing_token, created_at, updated_at, best_effort
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
+	// Dependency policy is frozen on insert. A legacy update must neither
+	// downgrade a required task nor erase the flag on a projected optional one.
 	if upsert {
 		query += `
 		ON CONFLICT(workflow, task_id) DO UPDATE SET
@@ -2794,6 +2796,7 @@ func (s *SQLiteStore) insertAgentControlTaskRecordTx(ctx context.Context, tx *sq
 		task.FencingToken,
 		formatTime(task.CreatedAt),
 		formatTime(task.UpdatedAt),
+		task.BestEffort && task.TaskType != "review_gate" && task.TaskType != "gate_fix",
 	)
 	if err != nil {
 		return fmt.Errorf("upsert agent control task record: %w", err)
@@ -3195,7 +3198,7 @@ func (s *SQLiteStore) ListAgentControlTaskRecords(ctx context.Context, filter ag
 	}
 	query := `
 		SELECT task_id, workflow, team_id, parent_task_id, assignee, session_id, agent_path,
-			title, summary, difficulty, difficulty_rationale, task_type, task_subject,
+			title, summary, difficulty, difficulty_rationale, task_type, task_subject, best_effort,
 			route_provider, route_model, route_reasoning_effort, route_source, route_warnings_json,
 			fallback_used, fallback_reason, route_resolved_at, route_attempt, attempt, fencing_token,
 			status, priority, created_at, updated_at
@@ -3250,7 +3253,7 @@ func (s *SQLiteStore) getAgentControlTaskRecord(ctx context.Context, workflow, t
 	}
 	row := db.QueryRowContext(ctx, `
 		SELECT task_id, workflow, team_id, parent_task_id, assignee, session_id, agent_path,
-			title, summary, difficulty, difficulty_rationale, task_type, task_subject,
+			title, summary, difficulty, difficulty_rationale, task_type, task_subject, best_effort,
 			route_provider, route_model, route_reasoning_effort, route_source, route_warnings_json,
 			fallback_used, fallback_reason, route_resolved_at, route_attempt, attempt, fencing_token,
 			status, priority, created_at, updated_at
@@ -3297,6 +3300,7 @@ func scanAgentControlTaskRecord(row taskRowScanner) (agentcontrol.TaskRecord, er
 		&record.DifficultyRationale,
 		&record.TaskType,
 		&record.TaskSubject,
+		&record.BestEffort,
 		&record.RouteProvider,
 		&record.RouteModel,
 		&record.RouteReasoningEffort,
@@ -3449,7 +3453,6 @@ func (s *SQLiteStore) InsertMail(ctx context.Context, message MailMessage) (stri
 	}
 	s.notifyMailboxWatchers(message)
 	s.notifyAgentControlWakeWatchers(wakeEvent)
-	s.notifyAgentControlMailboxWatchers(controlMessage)
 	return message.ID, nil
 }
 
@@ -3583,7 +3586,6 @@ func (s *SQLiteStore) insertMailSameTx(ctx context.Context, message MailMessage)
 	}
 	s.notifyMailboxWatchers(message)
 	s.notifyAgentControlWakeWatchers(wakeEvent)
-	s.notifyAgentControlMailboxWatchers(controlMessage)
 	return message.ID, true, nil
 }
 
@@ -4002,8 +4004,8 @@ func (s *SQLiteStore) listAgentControlMail(ctx context.Context, filter MailFilte
 			clauses = append(clauses, `
 				NOT EXISTS (
 					SELECT 1
-					FROM team_mailbox_receipts receipts
-					WHERE receipts.team_id = agent_control_mailbox_records.team_id
+					FROM team_run_mailbox_receipts receipts
+					WHERE receipts.run_id = agent_control_mailbox_records.team_id
 					  AND receipts.message_id = agent_control_mailbox_records.message_id
 					  AND receipts.agent_id IN (?, ?)
 				)
@@ -4361,227 +4363,6 @@ func (s *SQLiteStore) LastAgentControlWakeSeq(ctx context.Context, filter agentc
 	return seq, nil
 }
 
-// WatchAgentControlMailboxSignals registers an in-process notification channel
-// for AgentControl mailbox wake mirror rows.
-func (s *SQLiteStore) WatchAgentControlMailboxSignals(ctx context.Context, workflow, teamID string) (<-chan MailMessage, func()) {
-	ch := make(chan MailMessage, 1)
-	if s == nil {
-		return ch, func() {}
-	}
-	workflow = normalizeAgentControlTaskWorkflow(workflow)
-	teamID = strings.TrimSpace(teamID)
-	s.agentControlMailboxWatchMu.Lock()
-	if s.agentControlMailboxWatchers == nil {
-		s.agentControlMailboxWatchers = make(map[int64]mailboxWatcher)
-	}
-	s.nextAgentControlMailboxWatchID++
-	watchID := s.nextAgentControlMailboxWatchID
-	s.agentControlMailboxWatchers[watchID] = mailboxWatcher{
-		workflow: workflow,
-		teamID:   teamID,
-		ch:       ch,
-	}
-	s.agentControlMailboxWatchMu.Unlock()
-
-	cancel := func() {
-		s.agentControlMailboxWatchMu.Lock()
-		if s.agentControlMailboxWatchers != nil {
-			delete(s.agentControlMailboxWatchers, watchID)
-		}
-		s.agentControlMailboxWatchMu.Unlock()
-	}
-	if ctx != nil {
-		done := ctx.Done()
-		if done == nil {
-			return ch, cancel
-		}
-		go func() {
-			<-done
-			cancel()
-		}()
-	}
-	return ch, cancel
-}
-
-// LastAgentControlMailboxSignalSeq returns the AgentControl mailbox wake
-// high-water mark for the workflow/team filter.
-func (s *SQLiteStore) LastAgentControlMailboxSignalSeq(ctx context.Context, workflow, teamID string) (int64, error) {
-	if s == nil {
-		return 0, fmt.Errorf("team store is not initialized")
-	}
-	if skip, err := s.ensureForRead(); err != nil {
-		return 0, err
-	} else if skip {
-		return 0, nil
-	}
-	workflow = normalizeAgentControlTaskWorkflow(workflow)
-	teamID = strings.TrimSpace(teamID)
-	clauses := []string{"workflow = ?", "kind = ?"}
-	args := []interface{}{workflow, agentcontrol.WakeKindMailbox}
-	if teamID != "" {
-		clauses = append(clauses, "team_id = ?")
-		args = append(args, teamID)
-	}
-	db, err := s.dbHandle()
-	if err != nil {
-		return 0, err
-	}
-	var seq int64
-	err = db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(id), 0)
-		FROM agent_control_wake_events
-		WHERE `+strings.Join(clauses, " AND ")+`
-	`, args...).Scan(&seq)
-	if err != nil {
-		return 0, fmt.Errorf("last agent control mailbox wake sequence: %w", err)
-	}
-	return seq, nil
-}
-
-// WatchTaskSignals registers an in-process notification channel for task
-// lifecycle signal inserts. Callers must use LastTaskSignalSeq for durable
-// catch-up; this channel is only a low-latency wake source.
-func (s *SQLiteStore) WatchTaskSignals(ctx context.Context, teamID string) (<-chan TaskSignal, func()) {
-	ch := make(chan TaskSignal, 1)
-	if s == nil {
-		return ch, func() {}
-	}
-	teamID = strings.TrimSpace(teamID)
-	s.taskSignalWatchMu.Lock()
-	if s.taskSignalWatchers == nil {
-		s.taskSignalWatchers = make(map[int64]taskSignalWatcher)
-	}
-	s.nextTaskSignalWatchID++
-	watchID := s.nextTaskSignalWatchID
-	s.taskSignalWatchers[watchID] = taskSignalWatcher{
-		teamID: teamID,
-		ch:     ch,
-	}
-	s.taskSignalWatchMu.Unlock()
-
-	cancel := func() {
-		s.taskSignalWatchMu.Lock()
-		if s.taskSignalWatchers != nil {
-			delete(s.taskSignalWatchers, watchID)
-		}
-		s.taskSignalWatchMu.Unlock()
-	}
-	if ctx != nil {
-		done := ctx.Done()
-		if done == nil {
-			return ch, cancel
-		}
-		go func() {
-			<-done
-			cancel()
-		}()
-	}
-	return ch, cancel
-}
-
-// LastTaskSignalSeq returns the current durable task signal high-water mark for a team.
-func (s *SQLiteStore) LastTaskSignalSeq(ctx context.Context, teamID string) (int64, error) {
-	if s == nil {
-		return 0, fmt.Errorf("team store is not initialized")
-	}
-	if skip, err := s.ensureForRead(); err != nil {
-		return 0, err
-	} else if skip {
-		return 0, nil
-	}
-	db, err := s.dbHandle()
-	if err != nil {
-		return 0, err
-	}
-	var seq int64
-	err = db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(seq), 0)
-		FROM team_task_signals
-		WHERE team_id = ?
-	`, strings.TrimSpace(teamID)).Scan(&seq)
-	if err != nil {
-		return 0, fmt.Errorf("last task signal sequence: %w", err)
-	}
-	return seq, nil
-}
-
-// WatchAgentControlTaskSignals registers an in-process notification channel
-// for AgentControl task wake mirror rows.
-func (s *SQLiteStore) WatchAgentControlTaskSignals(ctx context.Context, workflow, teamID string) (<-chan TaskSignal, func()) {
-	ch := make(chan TaskSignal, 1)
-	if s == nil {
-		return ch, func() {}
-	}
-	workflow = normalizeAgentControlTaskWorkflow(workflow)
-	teamID = strings.TrimSpace(teamID)
-	s.agentControlTaskSignalWatchMu.Lock()
-	if s.agentControlTaskSignalWatchers == nil {
-		s.agentControlTaskSignalWatchers = make(map[int64]taskSignalWatcher)
-	}
-	s.nextAgentControlTaskSignalWatchID++
-	watchID := s.nextAgentControlTaskSignalWatchID
-	s.agentControlTaskSignalWatchers[watchID] = taskSignalWatcher{
-		workflow: workflow,
-		teamID:   teamID,
-		ch:       ch,
-	}
-	s.agentControlTaskSignalWatchMu.Unlock()
-
-	cancel := func() {
-		s.agentControlTaskSignalWatchMu.Lock()
-		if s.agentControlTaskSignalWatchers != nil {
-			delete(s.agentControlTaskSignalWatchers, watchID)
-		}
-		s.agentControlTaskSignalWatchMu.Unlock()
-	}
-	if ctx != nil {
-		done := ctx.Done()
-		if done == nil {
-			return ch, cancel
-		}
-		go func() {
-			<-done
-			cancel()
-		}()
-	}
-	return ch, cancel
-}
-
-// LastAgentControlTaskSignalSeq returns the AgentControl task wake high-water
-// mark for the workflow/team filter.
-func (s *SQLiteStore) LastAgentControlTaskSignalSeq(ctx context.Context, workflow, teamID string) (int64, error) {
-	if s == nil {
-		return 0, fmt.Errorf("team store is not initialized")
-	}
-	if skip, err := s.ensureForRead(); err != nil {
-		return 0, err
-	} else if skip {
-		return 0, nil
-	}
-	workflow = normalizeAgentControlTaskWorkflow(workflow)
-	teamID = strings.TrimSpace(teamID)
-	clauses := []string{"workflow = ?", "kind = ?"}
-	args := []interface{}{workflow, agentcontrol.WakeKindTask}
-	if teamID != "" {
-		clauses = append(clauses, "team_id = ?")
-		args = append(args, teamID)
-	}
-	db, err := s.dbHandle()
-	if err != nil {
-		return 0, err
-	}
-	var seq int64
-	err = db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(id), 0)
-		FROM agent_control_wake_events
-		WHERE `+strings.Join(clauses, " AND ")+`
-	`, args...).Scan(&seq)
-	if err != nil {
-		return 0, fmt.Errorf("last agent control task signal sequence: %w", err)
-	}
-	return seq, nil
-}
-
 func nextAgentControlMailboxTeamSeqTx(ctx context.Context, tx *sql.Tx, teamID string) (int64, error) {
 	var seq int64
 	err := tx.QueryRowContext(ctx, `
@@ -4635,24 +4416,13 @@ func (s *SQLiteStore) appendTaskSignal(ctx context.Context, signal TaskSignal) e
 	if signal.CreatedAt.IsZero() {
 		signal.CreatedAt = time.Now().UTC()
 	}
-	agentSignal := signal
-	agentSignal.Workflow = workflow
 	wakeEvent := agentcontrol.WakeEvent{}
 	if err := s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		seq, err := nextTaskSignalSeqTx(ctx, tx, signal.TeamID)
+		seq, err := nextTaskSignalSeqTx(ctx, tx, workflow, signal.TeamID)
 		if err != nil {
 			return err
 		}
 		signal.Seq = seq
-		agentSignal.TeamSeq = seq
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO team_task_signals (
-				seq, team_id, task_id, kind, status, created_at
-			) VALUES (?, ?, ?, ?, ?, ?)
-		`, signal.Seq, signal.TeamID, nullablePlainString(signal.TaskID), signal.Kind, string(signal.Status), formatTime(signal.CreatedAt))
-		if err != nil {
-			return fmt.Errorf("insert task signal: %w", err)
-		}
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO agent_control_wake_events (
 				workflow, kind, team_id, team_seq, task_id, event_kind, status, created_at
@@ -4676,14 +4446,11 @@ func (s *SQLiteStore) appendTaskSignal(ctx context.Context, signal TaskSignal) e
 			Status:    string(signal.Status),
 			CreatedAt: signal.CreatedAt,
 		}.Normalize()
-		agentSignal.Seq = wakeSeq
 		return nil
 	}); err != nil {
 		return err
 	}
-	s.notifyTaskSignalWatchers(signal)
 	s.notifyAgentControlWakeWatchers(wakeEvent)
-	s.notifyAgentControlTaskSignalWatchers(agentSignal)
 	return nil
 }
 
@@ -4695,13 +4462,13 @@ func normalizeAgentControlTaskWorkflow(workflow string) string {
 	return workflow
 }
 
-func nextTaskSignalSeqTx(ctx context.Context, tx *sql.Tx, teamID string) (int64, error) {
+func nextTaskSignalSeqTx(ctx context.Context, tx *sql.Tx, workflow, teamID string) (int64, error) {
 	var seq int64
 	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(seq), 0) + 1
-		FROM team_task_signals
-		WHERE team_id = ?
-	`, strings.TrimSpace(teamID)).Scan(&seq)
+		SELECT COALESCE(MAX(team_seq), 0) + 1
+		FROM agent_control_wake_events
+		WHERE workflow = ? AND kind = ? AND team_id = ?
+	`, normalizeAgentControlTaskWorkflow(workflow), agentcontrol.WakeKindTask, strings.TrimSpace(teamID)).Scan(&seq)
 	if err != nil {
 		return 0, fmt.Errorf("next task signal sequence: %w", err)
 	}
@@ -4725,35 +4492,6 @@ func (s *SQLiteStore) notifyMailboxWatchers(message MailMessage) {
 		watchers = append(watchers, watcher)
 	}
 	s.mailboxWatchMu.Unlock()
-	for _, watcher := range watchers {
-		select {
-		case watcher.ch <- message:
-		default:
-		}
-	}
-}
-
-func (s *SQLiteStore) notifyAgentControlMailboxWatchers(message MailMessage) {
-	if s == nil {
-		return
-	}
-	workflow := "spawn_team"
-	teamID := strings.TrimSpace(message.TeamID)
-	s.agentControlMailboxWatchMu.Lock()
-	watchers := make([]mailboxWatcher, 0, len(s.agentControlMailboxWatchers))
-	for _, watcher := range s.agentControlMailboxWatchers {
-		if watcher.ch == nil {
-			continue
-		}
-		if watcher.workflow != "" && !strings.EqualFold(watcher.workflow, workflow) {
-			continue
-		}
-		if watcher.teamID != "" && !strings.EqualFold(watcher.teamID, teamID) {
-			continue
-		}
-		watchers = append(watchers, watcher)
-	}
-	s.agentControlMailboxWatchMu.Unlock()
 	for _, watcher := range watchers {
 		select {
 		case watcher.ch <- message:
@@ -4790,60 +4528,6 @@ func (s *SQLiteStore) notifyAgentControlWakeWatchers(event agentcontrol.WakeEven
 	for _, watcher := range watchers {
 		select {
 		case watcher.ch <- event:
-		default:
-		}
-	}
-}
-
-func (s *SQLiteStore) notifyTaskSignalWatchers(signal TaskSignal) {
-	if s == nil {
-		return
-	}
-	teamID := strings.TrimSpace(signal.TeamID)
-	s.taskSignalWatchMu.Lock()
-	watchers := make([]taskSignalWatcher, 0, len(s.taskSignalWatchers))
-	for _, watcher := range s.taskSignalWatchers {
-		if watcher.ch == nil {
-			continue
-		}
-		if watcher.teamID != "" && !strings.EqualFold(watcher.teamID, teamID) {
-			continue
-		}
-		watchers = append(watchers, watcher)
-	}
-	s.taskSignalWatchMu.Unlock()
-	for _, watcher := range watchers {
-		select {
-		case watcher.ch <- signal:
-		default:
-		}
-	}
-}
-
-func (s *SQLiteStore) notifyAgentControlTaskSignalWatchers(signal TaskSignal) {
-	if s == nil {
-		return
-	}
-	workflow := normalizeAgentControlTaskWorkflow(signal.Workflow)
-	teamID := strings.TrimSpace(signal.TeamID)
-	s.agentControlTaskSignalWatchMu.Lock()
-	watchers := make([]taskSignalWatcher, 0, len(s.agentControlTaskSignalWatchers))
-	for _, watcher := range s.agentControlTaskSignalWatchers {
-		if watcher.ch == nil {
-			continue
-		}
-		if watcher.workflow != "" && !strings.EqualFold(watcher.workflow, workflow) {
-			continue
-		}
-		if watcher.teamID != "" && !strings.EqualFold(watcher.teamID, teamID) {
-			continue
-		}
-		watchers = append(watchers, watcher)
-	}
-	s.agentControlTaskSignalWatchMu.Unlock()
-	for _, watcher := range watchers {
-		select {
-		case watcher.ch <- signal:
 		default:
 		}
 	}
@@ -4897,9 +4581,9 @@ func (s *SQLiteStore) RecordMailReceipt(ctx context.Context, receipt MailReceipt
 			return ErrMailNotFound
 		}
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO team_mailbox_receipts (message_id, team_id, agent_id, acked_at)
+			INSERT INTO team_run_mailbox_receipts (message_id, run_id, agent_id, acked_at)
 			VALUES (?, ?, ?, ?)
-			ON CONFLICT(team_id, message_id, agent_id) DO UPDATE SET
+			ON CONFLICT(run_id, message_id, agent_id) DO UPDATE SET
 				acked_at = excluded.acked_at
 		`, receipt.MessageID, receipt.TeamID, receipt.AgentID, formatTime(receipt.AckedAt))
 		if err != nil {
@@ -4949,9 +4633,9 @@ func (s *SQLiteStore) RecordMailReceiptOnce(ctx context.Context, receipt MailRec
 		}
 
 		result, err := tx.ExecContext(ctx, `
-			INSERT INTO team_mailbox_receipts (message_id, team_id, agent_id, acked_at)
+			INSERT INTO team_run_mailbox_receipts (message_id, run_id, agent_id, acked_at)
 			VALUES (?, ?, ?, ?)
-			ON CONFLICT(team_id, message_id, agent_id) DO NOTHING
+			ON CONFLICT(run_id, message_id, agent_id) DO NOTHING
 		`, receipt.MessageID, receipt.TeamID, receipt.AgentID, formatTime(receipt.AckedAt))
 		if err != nil {
 			return fmt.Errorf("record mail receipt: %w", err)
@@ -4995,9 +4679,9 @@ func (s *SQLiteStore) ListMailReceipts(ctx context.Context, teamID, messageID st
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT message_id, team_id, agent_id, acked_at
-		FROM team_mailbox_receipts
-		WHERE team_id = ? AND message_id = ?
+		SELECT message_id, run_id, agent_id, acked_at
+		FROM team_run_mailbox_receipts
+		WHERE run_id = ? AND message_id = ?
 		ORDER BY acked_at ASC, agent_id ASC
 	`, strings.TrimSpace(teamID), strings.TrimSpace(messageID))
 	if err != nil {
@@ -5035,8 +4719,8 @@ func (s *SQLiteStore) ListPathClaims(ctx context.Context, teamID string) ([]Path
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, team_id, task_id, owner_agent_id, path, mode, lease_until
-		FROM team_path_claims WHERE team_id = ?
+		SELECT id, run_id, task_id, owner_agent_id, path, mode, lease_until
+		FROM team_run_path_claims WHERE run_id = ?
 	`, teamID)
 	if err != nil {
 		return nil, fmt.Errorf("list path claims: %w", err)
@@ -5081,8 +4765,8 @@ func (s *SQLiteStore) CreatePathClaims(ctx context.Context, claims []PathClaim) 
 				claim.LeaseUntil = time.Now().UTC().Add(5 * time.Minute)
 			}
 			_, err := tx.ExecContext(ctx, `
-				INSERT INTO team_path_claims (
-					id, team_id, task_id, owner_agent_id, path, mode, lease_until
+				INSERT INTO team_run_path_claims (
+					id, run_id, task_id, owner_agent_id, path, mode, lease_until
 				) VALUES (?, ?, ?, ?, ?, ?, ?)
 			`, claim.ID, claim.TeamID, claim.TaskID, claim.OwnerAgentID, claim.Path, string(claim.Mode), formatTime(claim.LeaseUntil))
 			if err != nil {
@@ -5106,7 +4790,7 @@ func (s *SQLiteStore) ReleasePathClaimsByTask(ctx context.Context, taskID string
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `DELETE FROM team_path_claims WHERE task_id = ?`, taskID)
+	_, err = db.ExecContext(ctx, `DELETE FROM team_run_path_claims WHERE task_id = ?`, taskID)
 	if err != nil {
 		return fmt.Errorf("release path claims: %w", err)
 	}
@@ -5126,7 +4810,7 @@ func (s *SQLiteStore) RenewPathClaimsByTask(ctx context.Context, taskID string, 
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		UPDATE team_path_claims SET lease_until = ? WHERE task_id = ?
+		UPDATE team_run_path_claims SET lease_until = ? WHERE task_id = ?
 	`, formatTime(leaseUntil), taskID)
 	if err != nil {
 		return fmt.Errorf("renew path claims: %w", err)
@@ -5153,14 +4837,14 @@ func (s *SQLiteStore) DeleteExpiredPathClaims(ctx context.Context, teamID string
 		return 0, err
 	}
 	result, err := db.ExecContext(ctx, `
-		DELETE FROM team_path_claims
-		WHERE team_id = ? AND lease_until < ?
+		DELETE FROM team_run_path_claims
+		WHERE run_id = ? AND lease_until < ?
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM agent_control_task_records AS active_task
 				WHERE active_task.workflow = ?
-				  AND active_task.task_id = team_path_claims.task_id
-				  AND active_task.team_id = team_path_claims.team_id
+				  AND active_task.task_id = team_run_path_claims.task_id
+				  AND active_task.team_id = team_run_path_claims.run_id
 				  AND active_task.status IN (?, ?)
 		  )
 	`, teamID, formatTime(asOf), agentcontrol.WorkflowSpawnTeam,
@@ -5219,8 +4903,8 @@ func (s *SQLiteStore) appendTeamEvent(ctx context.Context, event TeamEvent, dedu
 		if dedupeTaskID != "" {
 			rows, err := tx.QueryContext(ctx, `
 				SELECT seq, payload_json
-				FROM team_events
-				WHERE team_id = ? AND type = ?
+				FROM team_run_events
+				WHERE run_id = ? AND type = ?
 				ORDER BY seq ASC
 			`, teamID, eventType)
 			if err != nil {
@@ -5253,12 +4937,12 @@ func (s *SQLiteStore) appendTeamEvent(ctx context.Context, event TeamEvent, dedu
 			}
 		}
 		if err := tx.QueryRowContext(ctx, `
-			SELECT COALESCE(MAX(seq), 0) + 1 FROM team_events WHERE team_id = ?
+			SELECT COALESCE(MAX(seq), 0) + 1 FROM team_run_events WHERE run_id = ?
 		`, teamID).Scan(&seq); err != nil {
 			return fmt.Errorf("next team event seq: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO team_events (team_id, seq, type, payload_json, created_at)
+			INSERT INTO team_run_events (run_id, seq, type, payload_json, created_at)
 			VALUES (?, ?, ?, ?, ?)
 		`, teamID, seq, eventType, payloadJSON, createdAt); err != nil {
 			return fmt.Errorf("insert team event: %w", err)
@@ -5328,7 +5012,7 @@ func (s *SQLiteStore) ListTeamEvents(ctx context.Context, filter TeamEventFilter
 		afterSeq = 0
 	}
 
-	clauses := []string{"team_id = ?", "seq > ?"}
+	clauses := []string{"run_id = ?", "seq > ?"}
 	args := []interface{}{teamID, afterSeq}
 	if eventType := strings.TrimSpace(filter.EventType); eventType != "" {
 		if strings.Contains(eventType, "*") {
@@ -5351,7 +5035,7 @@ func (s *SQLiteStore) ListTeamEvents(ctx context.Context, filter TeamEventFilter
 
 	query := `
 		SELECT seq, type, payload_json, created_at
-		FROM team_events
+		FROM team_run_events
 		WHERE ` + strings.Join(clauses, " AND ") + `
 		ORDER BY seq ASC
 	`
@@ -5396,8 +5080,8 @@ func (s *SQLiteStore) ListTeamEvents(ctx context.Context, filter TeamEventFilter
 	return events, nil
 }
 
-// GetLatestTeamSummary returns the newest persisted team.summary* event for a
-// Team with a single bounded query.
+// GetLatestTeamSummary reads only the two durable summary state transitions.
+// Notifications like team.summary.generated are not final results.
 func (s *SQLiteStore) GetLatestTeamSummary(ctx context.Context, teamID string) (*TeamEventRecord, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -5415,24 +5099,35 @@ func (s *SQLiteStore) GetLatestTeamSummary(ctx context.Context, teamID string) (
 	if err != nil {
 		return nil, err
 	}
+	return latestTeamSummaryEvent(ctx, db, teamID)
+}
+
+type teamEventQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func latestTeamSummaryEvent(ctx context.Context, db teamEventQueryer, teamID string) (*TeamEventRecord, error) {
+	return scanTeamEventRecord(teamID, db.QueryRowContext(ctx, `
+		SELECT seq, type, payload_json, created_at
+		FROM team_run_events
+		WHERE run_id = ? AND type IN ('team.summary', 'team.summary.failed')
+		ORDER BY seq DESC LIMIT 1
+	`, teamID))
+}
+
+func scanTeamEventRecord(teamID string, row *sql.Row) (*TeamEventRecord, error) {
 	var (
 		seq        int64
 		eventType  string
 		payloadRaw string
 		createdRaw string
 	)
-	err = db.QueryRowContext(ctx, `
-		SELECT seq, type, payload_json, created_at
-		FROM team_events
-		WHERE team_id = ? AND type LIKE 'team.summary%'
-		ORDER BY seq DESC
-		LIMIT 1
-	`, teamID).Scan(&seq, &eventType, &payloadRaw, &createdRaw)
+	err := row.Scan(&seq, &eventType, &payloadRaw, &createdRaw)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get latest team summary: %w", err)
+		return nil, fmt.Errorf("read team event: %w", err)
 	}
 	return &TeamEventRecord{
 		Seq: seq,
@@ -5462,8 +5157,8 @@ func (s *SQLiteStore) LastTeamEventSeq(ctx context.Context, teamID string) (int6
 	var seq int64
 	err = db.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(seq), 0)
-		FROM team_events
-		WHERE team_id = ?
+		FROM team_run_events
+		WHERE run_id = ?
 	`, strings.TrimSpace(teamID)).Scan(&seq)
 	if err != nil {
 		return 0, fmt.Errorf("last team event sequence: %w", err)
@@ -6626,8 +6321,284 @@ func (s *SQLiteStore) init(ctx context.Context) error {
 				ALTER TABLE teams ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 0;
 			`,
 		},
+		{
+			Version: 43,
+			Name:    "team_task_best_effort",
+			UpSQL: `
+				ALTER TABLE agent_control_task_records ADD COLUMN best_effort INTEGER NOT NULL DEFAULT 0 CHECK (best_effort IN (0,1));
+			`,
+		},
+		{
+			Version: 44,
+			Name:    "drop_team_plan_registry",
+			UpSQL: `
+				DROP TRIGGER IF EXISTS team_plan_idempotency_immutable_update;
+				DROP TRIGGER IF EXISTS team_plan_idempotency_immutable_delete;
+				DROP TRIGGER IF EXISTS team_plan_revisions_immutable_update;
+				DROP TRIGGER IF EXISTS team_plan_revisions_immutable_delete;
+				DROP TABLE IF EXISTS team_plan_idempotency;
+				DROP TABLE IF EXISTS team_plan_revisions;
+				DROP TABLE IF EXISTS team_plans;
+			`,
+		},
+		{
+			Version: 45,
+			Name:    "drop_team_run_plan_edit_and_execution_snapshot_layers",
+			UpSQL: `
+				DROP TRIGGER IF EXISTS team_run_plan_edits_immutable_update;
+				DROP TRIGGER IF EXISTS team_run_plan_edits_immutable_delete;
+				DROP TRIGGER IF EXISTS team_run_execution_snapshots_immutable_update;
+				DROP TRIGGER IF EXISTS team_run_execution_snapshots_immutable_delete;
+				DROP TABLE IF EXISTS team_run_plan_edits;
+				DROP TABLE IF EXISTS team_run_execution_snapshots;
+				ALTER TABLE team_runs DROP COLUMN plan_edit_revision;
+				ALTER TABLE team_runs DROP COLUMN execution_snapshot_id;
+				ALTER TABLE team_runs DROP COLUMN execution_snapshot_checksum;
+			`,
+		},
+		{
+			Version: 46,
+			Name:    "drop_team_workflow_registry",
+			UpSQL: `
+				DROP TRIGGER IF EXISTS team_workflow_versions_immutable_update;
+				DROP TRIGGER IF EXISTS team_workflow_versions_immutable_delete;
+				DROP TABLE IF EXISTS team_workflow_versions;
+				DROP TABLE IF EXISTS team_workflows;
+				ALTER TABLE team_definition_versions DROP COLUMN resolved_workflow_json;
+			`,
+		},
+		{
+			Version: 47,
+			Name:    "embed_team_roles_and_drop_profile_registry",
+			Apply:   migrateTeamEmbeddedRoles,
+		},
+		{
+			Version: 48,
+			Name:    "rename_team_definitions_to_templates",
+			Apply:   migrateTeamTemplateNaming,
+		},
+		{
+			Version: 49,
+			Name:    "unify_team_run_execution_identity",
+			Apply:   migrateTeamRunExecutionIdentity,
+		},
+		{
+			Version: 50,
+			Name:    "team_run_owned_workers",
+			Apply:   migrateTeamRunOwnedWorkers,
+		},
+		{
+			Version: 51,
+			Name:    "drop_team_task_signal_mirror",
+			UpSQL: `
+				DROP TABLE IF EXISTS team_task_signals;
+			`,
+		},
+		{
+			Version: 52,
+			Name:    "team_run_owns_runtime_state",
+			Apply:   migrateTeamRunOwnsRuntimeState,
+		},
+		{
+			Version: 53,
+			Name:    "run_owned_runtime_tables",
+			Apply:   migrateTeamRunOwnedRuntimeTables,
+		},
+		{
+			Version: 54,
+			Name:    "drop_team_run_compatibility_mode",
+			UpSQL: `
+				ALTER TABLE team_runs DROP COLUMN compatibility_mode;
+			`,
+		},
 	}
 	return migrate.Apply(ctx, s.db, migrations)
+}
+
+// migrateTeamRunOwnedRuntimeTables is migration 53. Events, path claims,
+// mailbox receipts, and orchestrator owner leases are owned by the Team Run;
+// their tables and ownership columns use run_id instead of legacy team_id.
+func migrateTeamRunOwnedRuntimeTables(ctx context.Context, tx *sql.Tx) error {
+	type rename struct {
+		oldTable    string
+		newTable    string
+		oldIndexes  []string
+		newIndexSQL string
+	}
+	renames := []rename{
+		{
+			oldTable:   "team_path_claims",
+			newTable:   "team_run_path_claims",
+			oldIndexes: []string{"idx_path_claims_team"},
+			newIndexSQL: `
+				CREATE INDEX IF NOT EXISTS idx_team_run_path_claims_run
+				ON team_run_path_claims(run_id, lease_until)
+			`,
+		},
+		{
+			oldTable:   "team_events",
+			newTable:   "team_run_events",
+			oldIndexes: []string{"idx_team_events_team_seq"},
+			newIndexSQL: `
+				CREATE INDEX IF NOT EXISTS idx_team_run_events_run_seq
+				ON team_run_events(run_id, seq)
+			`,
+		},
+		{
+			oldTable:   "team_mailbox_receipts",
+			newTable:   "team_run_mailbox_receipts",
+			oldIndexes: []string{"idx_mailbox_receipts_message"},
+			newIndexSQL: `
+				CREATE INDEX IF NOT EXISTS idx_team_run_mailbox_receipts_message
+				ON team_run_mailbox_receipts(run_id, message_id, acked_at)
+			`,
+		},
+		{
+			oldTable:   "orchestrator_owner_leases",
+			newTable:   "team_run_owner_leases",
+			oldIndexes: []string{"idx_orchestrator_owner_leases_owner"},
+			newIndexSQL: `
+				CREATE INDEX IF NOT EXISTS idx_team_run_owner_leases_owner
+				ON team_run_owner_leases(owner_id, fencing_token)
+			`,
+		},
+	}
+	for _, item := range renames {
+		exists, err := migrationTableExistsTx(ctx, tx, item.oldTable)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		for _, index := range item.oldIndexes {
+			if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS `+quoteMigrationIdentifier(index)); err != nil {
+				return fmt.Errorf("drop legacy index %s: %w", index, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE `+quoteMigrationIdentifier(item.oldTable)+` RENAME TO `+quoteMigrationIdentifier(item.newTable),
+		); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", item.oldTable, item.newTable, err)
+		}
+		hasLegacyColumn, err := migrationColumnExistsTx(ctx, tx, item.newTable, "team_id")
+		if err != nil {
+			return err
+		}
+		if hasLegacyColumn {
+			if _, err := tx.ExecContext(ctx,
+				`ALTER TABLE `+quoteMigrationIdentifier(item.newTable)+` RENAME COLUMN team_id TO run_id`,
+			); err != nil {
+				return fmt.Errorf("rename %s.team_id to run_id: %w", item.newTable, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, item.newIndexSQL); err != nil {
+			return fmt.Errorf("index %s: %w", item.newTable, err)
+		}
+	}
+	return nil
+}
+
+// migrateTeamRunOwnsRuntimeState is migration 52. A Team Run is the runtime
+// execution record: its lifecycle state and timestamp live on team_runs, and
+// the legacy teams table is removed.
+func migrateTeamRunOwnsRuntimeState(ctx context.Context, tx *sql.Tx) error {
+	hasUpdatedAt, err := migrationColumnExistsTx(ctx, tx, "team_runs", "updated_at")
+	if err != nil {
+		return err
+	}
+	if !hasUpdatedAt {
+		if _, err := tx.ExecContext(ctx, `
+			ALTER TABLE team_runs ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''
+		`); err != nil {
+			return fmt.Errorf("add Team Run updated_at: %w", err)
+		}
+	}
+	legacyTeamsExist, err := migrationTableExistsTx(ctx, tx, "teams")
+	if err != nil {
+		return err
+	}
+	if legacyTeamsExist {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE team_runs
+			SET updated_at = COALESCE(
+				NULLIF((
+					SELECT teams.updated_at
+					FROM teams
+					WHERE teams.id = team_runs.id
+				), ''),
+				NULLIF(terminal_at, ''),
+				NULLIF(started_at, ''),
+				created_at
+			)
+		`); err != nil {
+			return fmt.Errorf("backfill Team Run updated_at from runtime state: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS teams`); err != nil {
+			return fmt.Errorf("drop legacy teams table: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE team_runs
+			SET updated_at = COALESCE(NULLIF(terminal_at, ''), NULLIF(started_at, ''), created_at)
+			WHERE updated_at = ''
+		`); err != nil {
+			return fmt.Errorf("initialize Team Run updated_at: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateTeamRunOwnedWorkers is migration 50. Runtime worker rows are now
+// owned by the Team Run itself, so the worker table is keyed by run_id rather
+// than the legacy team_id and the old teammates table is removed.
+func migrateTeamRunOwnedWorkers(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS team_run_workers (
+			id TEXT PRIMARY KEY,
+			run_id TEXT NOT NULL,
+			name TEXT,
+			member_key TEXT,
+			session_id TEXT,
+			state TEXT NOT NULL,
+			last_heartbeat TEXT,
+			capabilities_json TEXT NOT NULL DEFAULT '[]',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)
+	`); err != nil {
+		return fmt.Errorf("create Team Run workers table: %w", err)
+	}
+	legacyExists, err := migrationTableExistsTx(ctx, tx, "teammates")
+	if err != nil {
+		return err
+	}
+	if legacyExists {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR REPLACE INTO team_run_workers (
+				id, run_id, name, member_key, session_id, state,
+				last_heartbeat, capabilities_json, created_at, updated_at
+			)
+			SELECT
+				id, team_id, name, member_key, session_id, state,
+				last_heartbeat, capabilities_json, created_at, updated_at
+			FROM teammates
+		`); err != nil {
+			return fmt.Errorf("copy legacy teammates to Team Run workers: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS teammates`); err != nil {
+			return fmt.Errorf("drop legacy teammates table: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_team_run_workers_run_state
+		ON team_run_workers(run_id, state);
+		CREATE INDEX IF NOT EXISTS idx_team_run_workers_session
+		ON team_run_workers(session_id);
+	`); err != nil {
+		return fmt.Errorf("index Team Run workers table: %w", err)
+	}
+	return nil
 }
 
 func resolveLazyDSN(cfg *StoreConfig) (string, string, error) {
@@ -6705,17 +6676,17 @@ func isSQLiteMemoryDSN(dsn string) bool {
 
 func listPathClaimsTx(ctx context.Context, tx *sql.Tx, teamID string, asOf time.Time) ([]PathClaim, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, team_id, task_id, owner_agent_id, path, mode, lease_until
-		FROM team_path_claims
-		WHERE team_id = ?
+		SELECT id, run_id, task_id, owner_agent_id, path, mode, lease_until
+		FROM team_run_path_claims
+		WHERE run_id = ?
 		  AND (
 			lease_until >= ?
 			OR EXISTS (
 				SELECT 1
 				FROM agent_control_task_records AS active_task
 				WHERE active_task.workflow = ?
-				  AND active_task.task_id = team_path_claims.task_id
-				  AND active_task.team_id = team_path_claims.team_id
+				  AND active_task.task_id = team_run_path_claims.task_id
+				  AND active_task.team_id = team_run_path_claims.run_id
 				  AND active_task.status IN (?, ?)
 			)
 		  )

@@ -50,53 +50,17 @@ func TestSQLiteTeamRunDraftStoresEffectiveSettingsAndProjectsLimits(t *testing.T
 	})
 	require.NoError(t, err)
 	require.NotNil(t, started)
-	legacy, err := store.GetTeam(ctx, started.LegacyTeamID)
+	legacy, err := store.GetTeam(ctx, started.ID)
 	require.NoError(t, err)
 	require.NotNil(t, legacy)
 	assert.Equal(t, 0, legacy.MaxTeammates, "max_concurrency must not rewrite roster capacity")
 	assert.Equal(t, 2, legacy.MaxConcurrency)
 	assert.Equal(t, 1, legacy.MaxWriters)
 
-	settings, err := store.TeamRunEffectiveSettingsForLegacyTeam(ctx, started.LegacyTeamID)
+	settings, err := store.TeamRunEffectiveSettingsForRun(ctx, started.ID)
 	require.NoError(t, err)
 	require.NotNil(t, settings)
 	require.NotNil(t, settings.Team.Policy.Collaboration)
 	require.NotNil(t, settings.Team.Policy.Collaboration.MailboxBroadcastAllowed)
 	assert.False(t, *settings.Team.Policy.Collaboration.MailboxBroadcastAllowed)
-}
-
-func TestSQLiteTeamRunSnapshotKeepsSchemaV1Readable(t *testing.T) {
-	ctx := context.Background()
-	store := newTestStore(t)
-	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		Goal:           "Legacy snapshot",
-		IdempotencyKey: "legacy-snapshot-run",
-		Config: json.RawMessage(`{
-			"members":[{"id":"lead","session_id":"session-lead","state":"idle"}],
-			"tasks":[{"id":"task-1","title":"Work","goal":"Do the work","assignee":"lead"}]
-		}`),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, run)
-
-	var envelope map[string]interface{}
-	require.NoError(t, json.Unmarshal(run.Snapshot, &envelope))
-	envelope["schema_version"] = 1
-	delete(envelope, "effective_settings")
-	delete(envelope, "effective_settings_hash")
-	v1Snapshot, err := json.Marshal(envelope)
-	require.NoError(t, err)
-	_, err = store.db.ExecContext(ctx, `
-		UPDATE team_runs
-		SET snapshot_schema_version = 1, config_snapshot_json = ?, snapshot_checksum = ?
-		WHERE owner_id = ? AND id = ?
-	`, string(v1Snapshot), digestTeamResource(v1Snapshot), run.OwnerID, run.ID)
-	require.NoError(t, err)
-
-	reloaded, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
-	require.NoError(t, err)
-	require.NotNil(t, reloaded)
-	assert.Equal(t, 1, reloaded.SnapshotSchema)
 }

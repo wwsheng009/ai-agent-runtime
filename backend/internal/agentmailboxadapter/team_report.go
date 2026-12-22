@@ -52,8 +52,10 @@ type TeamReportInput struct {
 	Summary       string
 	SummarySource string
 	Goal          string
-	// Version disambiguates a later terminal outcome for the same Run, for
-	// example a retried attempt.
+	// OutcomeSeq is the immutable summary or explicit cancellation event,
+	// not the Run CAS version or the high-water mark of the event log.
+	OutcomeSeq int64
+	// Version is retained for callers without a durable event identity.
 	Version int64
 	// TerminalAt is the durable terminal timestamp of the Run.
 	TerminalAt time.Time
@@ -76,12 +78,19 @@ func TeamReport(in TeamReportInput) (agentmailbox.Message, bool, error) {
 	if parentSessionID == "" || taskID == "" {
 		return agentmailbox.Message{}, false, fmt.Errorf("agentmailboxadapter: parent session and team task id are required")
 	}
+	version := in.Version
+	versionKey := fmt.Sprintf("%d", version)
+	if in.OutcomeSeq > 0 {
+		version = in.OutcomeSeq
+		// Event sequences and old projection versions can coincide.
+		versionKey = fmt.Sprintf("event:%d", version)
+	}
 	resultVersion := strings.Join([]string{
 		strings.ToLower(strings.TrimSpace(in.Status)),
-		fmt.Sprintf("%d", in.Version),
+		versionKey,
 		strings.TrimSpace(in.SummarySource),
 	}, ":")
-	messageID := agentmailbox.StableMessageID(taskID, teamID, in.Version, agentmailbox.KindTerminal, status, resultVersion)
+	messageID := agentmailbox.StableMessageID(taskID, teamID, version, agentmailbox.KindTerminal, status, resultVersion)
 	summary := teamSummaryText(in, status, errorClass)
 	displayName := truncateRunes(oneLine(firstNonEmptyText(in.Goal, teamID, runID)), 80)
 	createdAt := in.TerminalAt
@@ -122,6 +131,9 @@ func teamSummaryText(in TeamReportInput, status agentmailbox.Status, errorClass 
 		parts = append(parts, "goal: "+goal)
 	}
 	parts = append(parts, "team_status: "+strings.TrimSpace(in.Status))
+	if strings.EqualFold(strings.TrimSpace(in.SummarySource), "fallback") {
+		parts = append(parts, "summary_source: fallback")
+	}
 	if summary := oneLine(in.Summary); summary != "" {
 		parts = append(parts, trimTrailingPunctuation(summary))
 	}

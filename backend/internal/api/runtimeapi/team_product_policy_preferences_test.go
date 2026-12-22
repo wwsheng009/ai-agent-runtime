@@ -45,17 +45,17 @@ func TestTeamProductPolicyPreferencesValidationUsesExistingAPIErrorContract(t *t
 		return recorder
 	}
 
-	created := doRequest(http.MethodPost, "/api/runtime/team-definitions", "",
+	created := doRequest(http.MethodPost, "/api/runtime/team-templates", "",
 		`{"name":"Policy Team","config":{"policy":{"quality":{"review_required_for_code_changes":true}},"preferences":{"execution":{"max_concurrency":4,"max_writers":2}}}}`)
 	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
 	var createdPayload struct {
-		Definition team.TeamDefinition `json:"definition"`
+		Template team.TeamTemplate `json:"template"`
 	}
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &createdPayload))
 	require.JSONEq(t, `{"policy":{"quality":{"review_required_for_code_changes":true}},"preferences":{"execution":{"max_concurrency":4,"max_writers":2}}}`,
-		string(createdPayload.Definition.Config))
+		string(createdPayload.Template.Config))
 
-	invalidDefinition := doRequest(http.MethodPost, "/api/runtime/team-definitions", "",
+	invalidDefinition := doRequest(http.MethodPost, "/api/runtime/team-templates", "",
 		`{"name":"Invalid Policy Team","config":{"policy":{"conflict_resolution":{"strategy":"random"}}}}`)
 	require.Equal(t, http.StatusBadRequest, invalidDefinition.Code, invalidDefinition.Body.String())
 	require.Contains(t, invalidDefinition.Body.String(), `"code":"TEAM_PRODUCT_INVALID"`)

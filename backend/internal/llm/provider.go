@@ -305,38 +305,14 @@ func (p *ProviderWrapper) ResolveModelCapability(requestedModel string) (string,
 		return strings.TrimSpace(requestedModel), agentconfig.ModelCapabilitySpec{}, false
 	}
 
-	candidates := make([]string, 0, 3)
-	appendCandidate := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		for _, existing := range candidates {
-			if existing == value {
-				return
-			}
-		}
-		candidates = append(candidates, value)
-	}
-
 	requestedModel = strings.TrimSpace(requestedModel)
-	appendCandidate(requestedModel)
-	if requestedModel == "" {
-		appendCandidate(p.config.DefaultModel)
+	model := requestedModel
+	if model == "" {
+		model = p.DefaultModelName()
 	}
-	if requestedModel != "" {
-		if mapped, ok := p.config.ModelMappings[requestedModel]; ok {
-			appendCandidate(mapped)
-		}
+	if name, card, ok := ResolveMappedModelCapability(model, p.config.ModelMappings, p.modelCapabilities()); ok {
+		return name, card, true
 	}
-
-	modelCapabilities := p.modelCapabilities()
-	for _, candidate := range candidates {
-		if capability, ok := ResolveModelCapabilitySpec(candidate, modelCapabilities); ok {
-			return candidate, capability, true
-		}
-	}
-
 	return requestedModel, agentconfig.ModelCapabilitySpec{}, false
 }
 
@@ -1096,17 +1072,53 @@ func (p *ProviderWrapper) SupportedModels() []string {
 	}
 }
 
+// ConfiguredModelAvailability checks the model sent to the account, not its
+// alias, capability card or the protocol defaults returned by SupportedModels.
+func (p *ProviderWrapper) ConfiguredModelAvailability(requestedModel string) (bool, bool) {
+	if p == nil || p.config == nil {
+		return false, false
+	}
+	model := strings.TrimSpace(requestedModel)
+	if model == "" {
+		model = p.DefaultModelName()
+	}
+	return ConfiguredModelAvailability(model, p.config.ModelMappings, p.config.SupportedModels)
+}
+
+// ConfiguredModelAvailability applies the same one-step mapping as the request
+// adapter. Callers supply the requested model (or provider default), not a
+// pre-mapped name. Only a non-empty supported_models list is authoritative.
+func ConfiguredModelAvailability(model string, mappings map[string]string, supportedModels []string) (supported, configured bool) {
+	if len(supportedModels) == 0 {
+		return false, false
+	}
+	target := strings.TrimSpace(mapProviderModel(model, mappings))
+	if target == "" {
+		return false, true
+	}
+	for _, name := range supportedModels {
+		if strings.EqualFold(strings.TrimSpace(name), target) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
 func (p *ProviderWrapper) resolveModel(model string) string {
 	if model == "" {
 		model = p.config.DefaultModel
 	}
+	return mapProviderModel(model, p.config.ModelMappings)
+}
+
+func mapProviderModel(model string, mappings map[string]string) string {
 	if model == "" {
 		return model
 	}
-	if mapped, ok := p.config.ModelMappings[model]; ok && mapped != "" {
+	if mapped := mappings[model]; mapped != "" {
 		return mapped
 	}
-	if wildcard, ok := p.config.ModelMappings["*"]; ok && wildcard != "" {
+	if wildcard := mappings["*"]; wildcard != "" {
 		return wildcard
 	}
 	return model

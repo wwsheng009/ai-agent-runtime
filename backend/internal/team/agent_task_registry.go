@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -140,30 +139,11 @@ func (r AgentControlTaskRegistry) ListAgentControlTasks(ctx context.Context, fil
 	if workflow := strings.TrimSpace(filter.Workflow); workflow != "" && workflow != agentcontrol.WorkflowSpawnTeam {
 		return nil, nil
 	}
-	if reader, ok := r.Store.(agentControlTaskRecordReaderStore); ok {
-		return reader.ListAgentControlTaskRecords(ctx, filter)
+	reader, ok := r.Store.(agentControlTaskRecordReaderStore)
+	if !ok {
+		return nil, nil
 	}
-	teamIDs, err := r.registryTeamIDs(ctx, filter.TeamID)
-	if err != nil {
-		return nil, err
-	}
-	records := make([]agentcontrol.TaskRecord, 0)
-	for _, teamID := range teamIDs {
-		teamRecords, err := AgentControlTaskRecords(ctx, r.Store, teamID)
-		if err != nil {
-			return nil, err
-		}
-		for _, record := range teamRecords {
-			if !agentControlTaskRecordMatches(record, filter) {
-				continue
-			}
-			records = append(records, record)
-			if filter.Limit > 0 && len(records) >= filter.Limit {
-				return records, nil
-			}
-		}
-	}
-	return records, nil
+	return reader.ListAgentControlTaskRecords(ctx, filter)
 }
 
 // ActiveTaskForAssignee returns the most relevant active task record for a
@@ -194,9 +174,8 @@ func (r AgentControlTaskRegistry) ActiveTaskForAssignee(ctx context.Context, tea
 	return selected, nil
 }
 
-// WatchAgentControlTaskWake adapts task wake notifications to the shared
-// AgentControl task wake seam. Stores with an AgentControl task wake mirror are
-// preferred; team-native task signals remain as a compatibility fallback.
+// WatchAgentControlTaskWake adapts task wake notifications from the unified
+// AgentControl wake registry.
 func (r AgentControlTaskRegistry) WatchAgentControlTaskWake(ctx context.Context, filter agentcontrol.TaskWakeFilter) (<-chan agentcontrol.TaskWakeEvent, func()) {
 	out := make(chan agentcontrol.TaskWakeEvent, 1)
 	if ctx == nil {
@@ -209,24 +188,16 @@ func (r AgentControlTaskRegistry) WatchAgentControlTaskWake(ctx context.Context,
 	if filter.Workflow != "" && filter.Workflow != agentcontrol.WorkflowSpawnTeam {
 		return out, func() {}
 	}
-	if watcher, ok := r.Store.(agentControlWakeRegistryStore); ok {
-		input, unwatch := watcher.WatchAgentControlWake(ctx, agentcontrol.WakeFilter{
-			Workflow: agentcontrol.WorkflowSpawnTeam,
-			Kind:     agentcontrol.WakeKindTask,
-			TeamID:   filter.TeamID,
-		})
-		return r.watchGenericAgentControlTaskWake(ctx, filter, input, unwatch, out)
-	}
-	if watcher, ok := r.Store.(AgentControlTaskWatcherStore); ok {
-		input, unwatch := watcher.WatchAgentControlTaskSignals(ctx, agentcontrol.WorkflowSpawnTeam, filter.TeamID)
-		return r.watchAgentControlTaskWake(ctx, filter, input, unwatch, out)
-	}
-	watcher, ok := r.Store.(TaskWatcherStore)
+	watcher, ok := r.Store.(agentControlWakeRegistryStore)
 	if !ok {
 		return out, func() {}
 	}
-	input, unwatch := watcher.WatchTaskSignals(ctx, filter.TeamID)
-	return r.watchAgentControlTaskWake(ctx, filter, input, unwatch, out)
+	input, unwatch := watcher.WatchAgentControlWake(ctx, agentcontrol.WakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		Kind:     agentcontrol.WakeKindTask,
+		TeamID:   filter.TeamID,
+	})
+	return r.watchGenericAgentControlTaskWake(ctx, filter, input, unwatch, out)
 }
 
 func (r AgentControlTaskRegistry) watchGenericAgentControlTaskWake(ctx context.Context, filter agentcontrol.TaskWakeFilter, input <-chan agentcontrol.WakeEvent, unwatch func(), out chan agentcontrol.TaskWakeEvent) (<-chan agentcontrol.TaskWakeEvent, func()) {
@@ -265,41 +236,8 @@ func (r AgentControlTaskRegistry) watchGenericAgentControlTaskWake(ctx context.C
 	}
 }
 
-func (r AgentControlTaskRegistry) watchAgentControlTaskWake(ctx context.Context, filter agentcontrol.TaskWakeFilter, input <-chan TaskSignal, unwatch func(), out chan agentcontrol.TaskWakeEvent) (<-chan agentcontrol.TaskWakeEvent, func()) {
-	done := make(chan struct{})
-	var once sync.Once
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case signal, ok := <-input:
-				if !ok {
-					return
-				}
-				event := taskSignalToAgentControlWake(signal)
-				if event.TeamID == "" || (filter.TeamID != "" && !strings.EqualFold(event.TeamID, filter.TeamID)) {
-					continue
-				}
-				select {
-				case out <- event:
-				default:
-				}
-			}
-		}
-	}()
-	return out, func() {
-		once.Do(func() {
-			close(done)
-			unwatch()
-		})
-	}
-}
-
 // LastAgentControlTaskWakeSeq returns the AgentControl task wake high-water
-// mark, preferring the AgentControl task wake mirror when available.
+// mark from the unified wake registry.
 func (r AgentControlTaskRegistry) LastAgentControlTaskWakeSeq(ctx context.Context, filter agentcontrol.TaskWakeFilter) (int64, error) {
 	if r.Store == nil {
 		return 0, nil
@@ -308,21 +246,15 @@ func (r AgentControlTaskRegistry) LastAgentControlTaskWakeSeq(ctx context.Contex
 	if filter.Workflow != "" && filter.Workflow != agentcontrol.WorkflowSpawnTeam {
 		return 0, nil
 	}
-	if sequencer, ok := r.Store.(agentControlWakeRegistryStore); ok {
-		return sequencer.LastAgentControlWakeSeq(ctx, agentcontrol.WakeFilter{
-			Workflow: agentcontrol.WorkflowSpawnTeam,
-			Kind:     agentcontrol.WakeKindTask,
-			TeamID:   filter.TeamID,
-		})
-	}
-	if sequencer, ok := r.Store.(AgentControlTaskSequenceStore); ok {
-		return sequencer.LastAgentControlTaskSignalSeq(ctx, agentcontrol.WorkflowSpawnTeam, filter.TeamID)
-	}
-	sequencer, ok := r.Store.(TaskSequenceStore)
+	sequencer, ok := r.Store.(agentControlWakeRegistryStore)
 	if !ok {
 		return 0, nil
 	}
-	return sequencer.LastTaskSignalSeq(ctx, filter.TeamID)
+	return sequencer.LastAgentControlWakeSeq(ctx, agentcontrol.WakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		Kind:     agentcontrol.WakeKindTask,
+		TeamID:   filter.TeamID,
+	})
 }
 
 // CreateAgentControlTask maps the shared AgentControl task create writer seam
@@ -824,58 +756,11 @@ func (r AgentControlTaskRegistry) ListAgentControlTaskGraphEvents(ctx context.Co
 	if filter.Workflow != "" && filter.Workflow != agentcontrol.WorkflowSpawnTeam {
 		return nil, nil
 	}
-	if reader, ok := r.Store.(TaskGraphEventReaderStore); ok {
-		return r.listAgentControlTaskGraphEvents(ctx, filter, reader)
+	reader, ok := r.Store.(TaskGraphEventReaderStore)
+	if !ok {
+		return nil, nil
 	}
-	teamIDs, err := r.registryTeamIDs(ctx, filter.TeamID)
-	if err != nil {
-		return nil, err
-	}
-	useCombinedCursor := strings.TrimSpace(filter.TeamID) == ""
-	events := make([]agentcontrol.TaskGraphEvent, 0)
-	for _, teamID := range teamIDs {
-		afterSeq := filter.AfterSeq
-		if useCombinedCursor {
-			afterSeq = 0
-		}
-		records, err := r.Store.ListTeamEvents(ctx, TeamEventFilter{
-			TeamID:    teamID,
-			AfterSeq:  afterSeq,
-			EventType: filter.EventType,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, record := range records {
-			event, ok := agentControlTaskGraphEventFromTeamEvent(record)
-			if !ok {
-				continue
-			}
-			if useCombinedCursor {
-				event.Seq = agentControlTeamProjectionSeq(teamID, event.TeamSeq, event.CreatedAt)
-			}
-			if event.Seq <= filter.AfterSeq {
-				continue
-			}
-			events = append(events, event)
-		}
-	}
-	sort.SliceStable(events, func(i, j int) bool {
-		if events[i].Seq != events[j].Seq {
-			return events[i].Seq < events[j].Seq
-		}
-		if events[i].CreatedAt.Equal(events[j].CreatedAt) {
-			if strings.EqualFold(events[i].TeamID, events[j].TeamID) {
-				return events[i].TeamSeq < events[j].TeamSeq
-			}
-			return events[i].TeamID < events[j].TeamID
-		}
-		return events[i].CreatedAt.Before(events[j].CreatedAt)
-	})
-	if filter.Limit > 0 && len(events) > filter.Limit {
-		events = events[:filter.Limit]
-	}
-	return events, nil
+	return r.listAgentControlTaskGraphEvents(ctx, filter, reader)
 }
 
 func (r AgentControlTaskRegistry) listAgentControlTaskGraphEvents(ctx context.Context, filter agentcontrol.TaskGraphEventFilter, reader TaskGraphEventReaderStore) ([]agentcontrol.TaskGraphEvent, error) {
@@ -928,27 +813,6 @@ func agentControlTaskGraphEventFromTaskGraphEvent(record TaskGraphEvent) (agentc
 	return event, true
 }
 
-func agentControlTaskGraphEventFromTeamEvent(record TeamEventRecord) (agentcontrol.TaskGraphEvent, bool) {
-	eventType := strings.TrimSpace(record.Type)
-	if !strings.HasPrefix(eventType, "task.") {
-		return agentcontrol.TaskGraphEvent{}, false
-	}
-	payload := cloneStringInterfaceMap(record.Payload)
-	event := agentcontrol.TaskGraphEvent{
-		Seq:          record.Seq,
-		TeamSeq:      record.Seq,
-		Workflow:     agentcontrol.WorkflowSpawnTeam,
-		TeamID:       strings.TrimSpace(record.TeamID),
-		EventType:    eventType,
-		TaskID:       metadataString(payload, "task_id"),
-		DependsOnID:  metadataString(payload, "depends_on_id"),
-		DependencyID: metadataString(payload, "dependency_id"),
-		Payload:      payload,
-		CreatedAt:    record.Timestamp,
-	}.Normalize()
-	return event, true
-}
-
 func cloneStringInterfaceMap(input map[string]interface{}) map[string]interface{} {
 	if len(input) == 0 {
 		return nil
@@ -976,22 +840,6 @@ func metadataString(metadata map[string]interface{}, key string) string {
 	default:
 		return strings.TrimSpace(fmt.Sprint(typed))
 	}
-}
-
-func taskSignalToAgentControlWake(signal TaskSignal) agentcontrol.TaskWakeEvent {
-	workflow := strings.TrimSpace(signal.Workflow)
-	if workflow == "" {
-		workflow = agentcontrol.WorkflowSpawnTeam
-	}
-	return agentcontrol.TaskWakeEvent{
-		Seq:       signal.Seq,
-		Workflow:  workflow,
-		TeamID:    strings.TrimSpace(signal.TeamID),
-		TaskID:    strings.TrimSpace(signal.TaskID),
-		Kind:      strings.TrimSpace(signal.Kind),
-		Status:    strings.TrimSpace(string(signal.Status)),
-		CreatedAt: signal.CreatedAt,
-	}.Normalize()
 }
 
 // ClaimAgentControlTask maps the shared AgentControl claim writer seam onto
@@ -1253,8 +1101,8 @@ func (r AgentControlTaskRegistry) updateSQLiteTerminalTask(ctx context.Context, 
 			}
 			changed = true
 			if _, err := tx.ExecContext(ctx, `
-				DELETE FROM team_path_claims
-				WHERE task_id = ? AND team_id = (
+				DELETE FROM team_run_path_claims
+				WHERE task_id = ? AND run_id = (
 					SELECT team_id FROM agent_control_task_records
 					WHERE workflow = ? AND task_id = ?
 				)
@@ -1263,8 +1111,8 @@ func (r AgentControlTaskRegistry) updateSQLiteTerminalTask(ctx context.Context, 
 			}
 			if request.TeammateID != "" && !request.SkipStateUpdate {
 				if _, err := tx.ExecContext(ctx, `
-					UPDATE teammates SET state = ?, updated_at = ?
-					WHERE id = ? AND team_id = (
+					UPDATE team_run_workers SET state = ?, updated_at = ?
+					WHERE id = ? AND run_id = (
 						SELECT team_id FROM agent_control_task_records
 						WHERE workflow = ? AND task_id = ?
 					)
@@ -1858,46 +1706,6 @@ func applyTaskRouteAuditUpdateToRecord(record *agentcontrol.TaskRecord, request 
 	record.RouteResolvedAt = request.RouteResolvedAt
 	record.RouteAttempt = request.RouteAttempt
 	*record = record.Normalize()
-}
-
-func (r AgentControlTaskRegistry) registryTeamIDs(ctx context.Context, teamID string) ([]string, error) {
-	teamID = strings.TrimSpace(teamID)
-	if teamID != "" {
-		return []string{teamID}, nil
-	}
-	return r.Store.ListTeamIDs(ctx)
-}
-
-func agentControlTaskRecordMatches(record agentcontrol.TaskRecord, filter agentcontrol.TaskFilter) bool {
-	record = record.Normalize()
-	if workflow := strings.TrimSpace(filter.Workflow); workflow != "" && !strings.EqualFold(record.Workflow, workflow) {
-		return false
-	}
-	if teamID := strings.TrimSpace(filter.TeamID); teamID != "" && !strings.EqualFold(record.TeamID, teamID) {
-		return false
-	}
-	if assignee := strings.TrimSpace(filter.Assignee); assignee != "" && !strings.EqualFold(record.Assignee, assignee) {
-		return false
-	}
-	if pathPrefix := strings.TrimRight(strings.TrimSpace(filter.PathPrefix), "/"); pathPrefix != "" {
-		path := strings.TrimRight(record.Path, "/")
-		if path != pathPrefix && !strings.HasPrefix(path, pathPrefix+"/") {
-			return false
-		}
-	}
-	if len(filter.Status) > 0 {
-		matched := false
-		for _, status := range filter.Status {
-			if strings.EqualFold(record.Status, strings.TrimSpace(status)) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
 }
 
 func isAgentControlWritableTaskStatus(status TaskStatus) bool {

@@ -182,37 +182,35 @@ func newPurgeFixture(t *testing.T) purgeFixture {
 	execSQL(t, paths.Schedule, `INSERT INTO schedule_delivery_intents (occurrence_key, schedule_id) VALUES ('occ-old', 'task-old'), ('occ-protected', 'task-protected')`)
 
 	createSQL(t, paths.Team, []string{
-		`CREATE TABLE teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT, updated_at TEXT)`,
-		`CREATE TABLE teammates (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, state TEXT, updated_at TEXT)`,
-		`CREATE TABLE team_events (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id TEXT)`,
-		`CREATE TABLE team_task_signals (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id TEXT)`,
+		`CREATE TABLE team_runs (id TEXT PRIMARY KEY, status TEXT, updated_at TEXT, started_at TEXT, config_snapshot_json TEXT)`,
+		`CREATE TABLE team_run_workers (id TEXT PRIMARY KEY, run_id TEXT, session_id TEXT, state TEXT, updated_at TEXT)`,
+		`CREATE TABLE team_run_events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT)`,
 		`CREATE TABLE agent_control_task_graph_events (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id TEXT)`,
 		`CREATE TABLE agent_control_task_dependencies (workflow TEXT, team_id TEXT, task_id TEXT, depends_on_id TEXT)`,
-		`CREATE TABLE team_path_claims (id TEXT PRIMARY KEY, team_id TEXT)`,
-		`CREATE TABLE team_mailbox_receipts (message_id TEXT, team_id TEXT, agent_id TEXT)`,
+		`CREATE TABLE team_run_path_claims (id TEXT PRIMARY KEY, run_id TEXT)`,
+		`CREATE TABLE team_run_mailbox_receipts (message_id TEXT, run_id TEXT, agent_id TEXT)`,
 		`CREATE TABLE agent_control_task_records (workflow TEXT, task_id TEXT, team_id TEXT, session_id TEXT)`,
 		`CREATE TABLE agent_control_wake_events (id INTEGER PRIMARY KEY AUTOINCREMENT, team_id TEXT, session_id TEXT)`,
 		`CREATE TABLE agent_control_mailbox_records (session_id TEXT, team_id TEXT)`,
-		`CREATE TABLE orchestrator_owner_leases (team_id TEXT PRIMARY KEY, owner_id TEXT, lease_until TEXT)`,
+		`CREATE TABLE team_run_owner_leases (run_id TEXT PRIMARY KEY, owner_id TEXT, lease_until TEXT)`,
 	})
-	execSQL(t, paths.Team, `INSERT INTO teams (id, lead_session_id, status, updated_at) VALUES
-		('team-old', 'old-team', 'done', ?),
-		('team-protected', 'team-protected', 'active', ?),
-		('team-lease-protected', 'lease-protected', 'done', ?)`, old, old, old)
-	execSQL(t, paths.Team, `INSERT INTO teammates (id, team_id, session_id, state, updated_at) VALUES
+	execSQL(t, paths.Team, `INSERT INTO team_runs (id, status, updated_at, started_at, config_snapshot_json) VALUES
+		('team-old', 'done', ?, ?, '{"schema_version":6,"config":{"lead_session_id":"old-team"}}'),
+		('team-protected', 'active', ?, ?, '{"schema_version":6,"config":{"lead_session_id":"team-protected"}}'),
+		('team-lease-protected', 'done', ?, ?, '{"schema_version":6,"config":{"lead_session_id":"lease-protected"}}')`, old, old, old, old, old, old)
+	execSQL(t, paths.Team, `INSERT INTO team_run_workers (id, run_id, session_id, state, updated_at) VALUES
 		('mate-old', 'team-old', 'old-team', 'idle', ?),
 		('mate-recent', 'team-old', 'team-old__recent', 'idle', ?),
 		('mate-protected', 'team-protected', 'team-protected', 'idle', ?)`, old, recent, old)
-	execSQL(t, paths.Team, `INSERT INTO team_events (team_id) VALUES ('team-old'), ('team-protected')`)
-	execSQL(t, paths.Team, `INSERT INTO team_task_signals (team_id) VALUES ('team-old'), ('team-protected')`)
+	execSQL(t, paths.Team, `INSERT INTO team_run_events (run_id) VALUES ('team-old'), ('team-protected')`)
 	execSQL(t, paths.Team, `INSERT INTO agent_control_task_graph_events (team_id) VALUES ('team-old'), ('team-protected')`)
 	execSQL(t, paths.Team, `INSERT INTO agent_control_task_dependencies (workflow, team_id, task_id, depends_on_id) VALUES ('w', 'team-old', 't1', 't2'), ('w', 'team-protected', 't1', 't2')`)
-	execSQL(t, paths.Team, `INSERT INTO team_path_claims (id, team_id) VALUES ('pc-old', 'team-old'), ('pc-protected', 'team-protected')`)
-	execSQL(t, paths.Team, `INSERT INTO team_mailbox_receipts (message_id, team_id, agent_id) VALUES ('m-old', 'team-old', 'a'), ('m-protected', 'team-protected', 'a')`)
+	execSQL(t, paths.Team, `INSERT INTO team_run_path_claims (id, run_id) VALUES ('pc-old', 'team-old'), ('pc-protected', 'team-protected')`)
+	execSQL(t, paths.Team, `INSERT INTO team_run_mailbox_receipts (message_id, run_id, agent_id) VALUES ('m-old', 'team-old', 'a'), ('m-protected', 'team-protected', 'a')`)
 	execSQL(t, paths.Team, `INSERT INTO agent_control_task_records (workflow, task_id, team_id, session_id) VALUES ('w', 't-old', 'team-old', 'old-team'), ('w', 't-protected', 'team-protected', 'team-protected')`)
 	execSQL(t, paths.Team, `INSERT INTO agent_control_wake_events (team_id, session_id) VALUES ('team-old', 'old-team'), ('team-protected', 'team-protected')`)
 	execSQL(t, paths.Team, `INSERT INTO agent_control_mailbox_records (session_id) VALUES ('old-team'), ('team-protected')`)
-	execSQL(t, paths.Team, `INSERT INTO orchestrator_owner_leases (team_id, owner_id, lease_until) VALUES ('team-old', 'owner-old', ?), ('team-lease-protected', 'owner-active', ?)`, old, future)
+	execSQL(t, paths.Team, `INSERT INTO team_run_owner_leases (run_id, owner_id, lease_until) VALUES ('team-old', 'owner-old', ?), ('team-lease-protected', 'owner-active', ?)`, old, future)
 
 	return purgeFixture{paths: paths, now: now}
 }

@@ -14,12 +14,12 @@ import (
 // they stay; only never-started drafts are removable.
 var ErrTeamRunNotDeletable = fmt.Errorf("%w: only draft Team Runs can be deleted", ErrTeamResourceInvalid)
 
-// ArchiveTeamDefinition soft-deletes a Definition by stamping archived_at.
+// ArchiveTeamTemplate soft-deletes a Definition by stamping archived_at.
 //
 // Definitions were previously undeletable, so every experiment left a row in
 // the list forever. Archiving keeps Run history resolvable (a Run references
-// definition_id + version) while removing the Definition from listings.
-func (s *SQLiteStore) ArchiveTeamDefinition(ctx context.Context, ownerID, workspaceID, definitionID string) error {
+// template_id + version) while removing the Definition from listings.
+func (s *SQLiteStore) ArchiveTeamTemplate(ctx context.Context, ownerID, workspaceID, templateID string) error {
 	owner, err := validateTeamResourceOwner(ownerID)
 	if err != nil {
 		return err
@@ -28,9 +28,9 @@ func (s *SQLiteStore) ArchiveTeamDefinition(ctx context.Context, ownerID, worksp
 	if err != nil {
 		return err
 	}
-	definitionID = strings.TrimSpace(definitionID)
-	if definitionID == "" {
-		return fmt.Errorf("%w: definition_id is required", ErrTeamResourceInvalid)
+	templateID = strings.TrimSpace(templateID)
+	if templateID == "" {
+		return fmt.Errorf("%w: template_id is required", ErrTeamResourceInvalid)
 	}
 	if s == nil {
 		return fmt.Errorf("team store is not initialized")
@@ -43,10 +43,10 @@ func (s *SQLiteStore) ArchiveTeamDefinition(ctx context.Context, ownerID, worksp
 		return err
 	}
 	result, err := db.ExecContext(ctx, `
-		UPDATE team_definitions
+		UPDATE team_templates
 		SET status = ?, archived_at = ?, updated_at = ?
 		WHERE id = ? AND owner_id = ? AND workspace_id = ? AND archived_at IS NULL
-	`, TeamDefinitionStatusArchived, formatTime(time.Now().UTC()), formatTime(time.Now().UTC()), definitionID, owner, workspace)
+	`, TeamTemplateStatusArchived, formatTime(time.Now().UTC()), formatTime(time.Now().UTC()), templateID, owner, workspace)
 	if err != nil {
 		return fmt.Errorf("archive team definition: %w", err)
 	}
@@ -55,7 +55,7 @@ func (s *SQLiteStore) ArchiveTeamDefinition(ctx context.Context, ownerID, worksp
 		return fmt.Errorf("archive team definition: %w", err)
 	}
 	if affected == 0 {
-		return ErrTeamDefinitionNotFound
+		return ErrTeamTemplateNotFound
 	}
 	return nil
 }

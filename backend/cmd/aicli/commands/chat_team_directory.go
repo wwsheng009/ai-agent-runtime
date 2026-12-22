@@ -21,8 +21,8 @@ func buildLocalAvailableTeamsTurnMessage(ctx context.Context, session *ChatSessi
 		return nil
 	}
 	store := session.LocalRuntimeHost.TeamStore
-	directoryStore, directoryOK := store.(team.TeamDefinitionDirectoryStore)
-	blueprintStore, blueprintOK := store.(team.TeamDefinitionBlueprintStore)
+	directoryStore, directoryOK := store.(team.TeamTemplateDirectoryStore)
+	blueprintStore, blueprintOK := store.(team.TeamTemplateRevisionStore)
 	if !directoryOK || !blueprintOK || directoryStore == nil || blueprintStore == nil {
 		return nil
 	}

@@ -80,15 +80,22 @@ export type RuntimeTeamProductCapabilities = Record<
   RuntimeTeamCapabilityState | string
 >;
 
-export type RuntimeTeamDefinitionCapabilities =
+export type RuntimeTeamProductListQuery = {
+  limit?: number;
+  sourceSessionId?: string;
+  signal?: AbortSignal;
+};
+
+export type RuntimeTeamTemplateCapabilities =
   RuntimeTeamProductCapabilities & {
-    definition_read?: RuntimeTeamCapabilityState | string;
-    definition_create?: RuntimeTeamCapabilityState | string;
-    definition_update?: RuntimeTeamCapabilityState | string;
-    definition_archive?: RuntimeTeamCapabilityState | string;
-    definition_validate?: RuntimeTeamCapabilityState | string;
-    definition_publish?: RuntimeTeamCapabilityState | string;
-    definition_version_read?: RuntimeTeamCapabilityState | string;
+    template_read?: RuntimeTeamCapabilityState | string;
+    template_create?: RuntimeTeamCapabilityState | string;
+    template_update?: RuntimeTeamCapabilityState | string;
+    template_archive?: RuntimeTeamCapabilityState | string;
+    template_validate?: RuntimeTeamCapabilityState | string;
+    template_publish?: RuntimeTeamCapabilityState | string;
+    template_compose?: RuntimeTeamCapabilityState | string;
+    template_version_read?: RuntimeTeamCapabilityState | string;
   };
 
 export type RuntimeTeamRunCapabilities = RuntimeTeamProductCapabilities & {
@@ -100,6 +107,7 @@ export type RuntimeTeamRunCapabilities = RuntimeTeamProductCapabilities & {
   run_prompt_preview?: RuntimeTeamCapabilityState | string;
   run_plan_read?: RuntimeTeamCapabilityState | string;
   run_plan_edit?: RuntimeTeamCapabilityState | string;
+  planner_compile?: RuntimeTeamCapabilityState | string;
   snapshot_freeze?: RuntimeTeamCapabilityState | string;
   run_route_preview?: RuntimeTeamCapabilityState | string;
   run_event_cursor?: RuntimeTeamCapabilityState | string;

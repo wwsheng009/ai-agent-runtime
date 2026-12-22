@@ -23,65 +23,40 @@ func TestStartTeamRunProvisionsSessionsForPlanBackedBlueprint(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	profile, err := store.CreateTeamProfile(ctx, team.TeamProfileCreateRequest{
-		OwnerID: "alice", WorkspaceID: "workspace-a", CreatedBy: "alice",
-		Config: runtimeBlueprintProfileConfig("reviewer", "Reviewer"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, team.TeamProfilePublishRequest{
-		ID: profile.ID, OwnerID: "alice", WorkspaceID: "workspace-a",
-		ExpectedVersion: profile.LatestVersion, Version: profile.LatestVersion,
-	})
-	require.NoError(t, err)
-	workflow, err := store.CreateTeamWorkflow(ctx, team.TeamWorkflowCreateRequest{
-		OwnerID: "alice", WorkspaceID: "workspace-a", CreatedBy: "alice",
-		Config: runtimeWorkflowConfig("review-flow", "Review Flow"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamWorkflow(ctx, team.TeamWorkflowPublishRequest{
-		ID: workflow.ID, OwnerID: "alice", WorkspaceID: "workspace-a",
-		ExpectedVersion: workflow.LatestVersion, Version: workflow.LatestVersion,
-	})
-	require.NoError(t, err)
 	binding, err := store.CreateTeamMemberBinding(ctx, team.TeamMemberBindingRequest{
 		WorkspaceID: "workspace-a",
 		UserID:      "workspace-member",
-		ProfileKey:  "reviewer",
+		MemberKey:   "backend",
 		DisplayName: "Bound reviewer",
 		Capacity:    1,
 		Enabled:     true,
 	})
 	require.NoError(t, err)
-	blueprintConfig := runtimeBlueprintConfigWithWorkflow("reviewer", "review-flow", 1)
+	templateConfig := runtimeTemplateConfigWithWorkflow("review-flow")
 	var blueprintObject map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(blueprintConfig, &blueprintObject))
+	require.NoError(t, json.Unmarshal(templateConfig, &blueprintObject))
 	var blueprintMembers []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(blueprintObject["members"], &blueprintMembers))
 	blueprintMembers[0]["binding_id"], err = json.Marshal(binding.ID)
 	require.NoError(t, err)
 	blueprintObject["members"], err = json.Marshal(blueprintMembers)
 	require.NoError(t, err)
-	blueprintConfig, err = json.Marshal(blueprintObject)
+	templateConfig, err = json.Marshal(blueprintObject)
 	require.NoError(t, err)
-	definition, err := store.CreateTeamDefinition(ctx, team.TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, team.TeamTemplateCreateRequest{
 		OwnerID: "alice", WorkspaceID: "workspace-a", Name: "Review Team",
-		Config: blueprintConfig,
+		Config: templateConfig,
 	})
 	require.NoError(t, err)
-	_, blueprintRevision, err := store.PublishTeamDefinition(ctx, team.TeamDefinitionBlueprintRequest{
-		OwnerID: "alice", WorkspaceID: "workspace-a", DefinitionID: definition.ID,
+	_, _, err = store.PublishTeamTemplate(ctx, team.TeamTemplateRevisionRequest{
+		OwnerID: "alice", WorkspaceID: "workspace-a", TemplateID: definition.ID,
 		ExpectedVersion: definition.Version, CreatedBy: "alice",
 	})
 	require.NoError(t, err)
-	plan, planRevision, err := store.CompileTeamPlan(ctx, team.TeamPlanCompileRequest{
-		OwnerID: "alice", WorkspaceID: "workspace-a", BlueprintID: definition.ID,
-		BlueprintVersion: blueprintRevision.Version, Goal: "Review this change",
-		IdempotencyKey: "compile-review-plan", CreatedBy: "alice",
-	})
-	require.NoError(t, err)
 	run, err := store.CreateTeamRunDraft(ctx, team.TeamRunCreateRequest{
-		OwnerID: "alice", WorkspaceID: "workspace-a", PlanID: plan.ID,
-		PlanRevision: planRevision.Revision, Goal: "Review this change",
+		OwnerID: "alice", WorkspaceID: "workspace-a",
+		TemplateID: definition.ID, ExpectedTemplateVersion: definition.Version,
+		Goal:   "Review this change",
 		Config: json.RawMessage(`{}`), IdempotencyKey: "run-review-plan",
 	})
 	require.NoError(t, err)
@@ -113,7 +88,21 @@ func TestStartTeamRunProvisionsSessionsForPlanBackedBlueprint(t *testing.T) {
 	preflightRecorder := httptest.NewRecorder()
 	router.ServeHTTP(preflightRecorder, preflightRequest)
 	require.Equal(t, http.StatusOK, preflightRecorder.Code, preflightRecorder.Body.String())
-	require.Contains(t, preflightRecorder.Body.String(), `"ready":false`, "read-only Preflight must not create Sessions")
+	var preview struct {
+		Preflight team.TeamRunPreflightReport `json:"preflight"`
+	}
+	require.NoError(t, json.Unmarshal(preflightRecorder.Body.Bytes(), &preview))
+	require.True(t, preview.Preflight.Ready, "Start can provision the unbound members: %+v", preview.Preflight.Findings)
+	require.Zero(t, preview.Preflight.BlockerCount)
+	require.Len(t, preview.Preflight.Warnings, 1)
+	require.Equal(t, team.PreflightCodeTeammateSessionMissing, preview.Preflight.Warnings[0].Code)
+	require.Equal(t, "backend", preview.Preflight.Warnings[0].TeammateID)
+	require.Len(t, preview.Preflight.RoutePreviews, 1)
+	for _, userID := range []string{"alice", "workspace-member"} {
+		beforeStart, err := sessions.List(ctx, userID)
+		require.NoError(t, err)
+		require.Empty(t, beforeStart, "read-only Preflight must not create Sessions for %s", userID)
+	}
 
 	startRequest := httptest.NewRequest(http.MethodPost, "/api/runtime/team-runs/"+run.ID+"/start", bytes.NewBufferString(`{"expected_version":1}`))
 	startRequest.Header.Set("X-API-Key", "alice")
@@ -143,7 +132,7 @@ func TestStartTeamRunProvisionsSessionsForPlanBackedBlueprint(t *testing.T) {
 	boundRunID, _ := boundSessions[0].GetContext("team_run_id")
 	require.Equal(t, run.ID, boundRunID)
 
-	roster, err := store.ListTeammates(ctx, started.Run.LegacyTeamID)
+	roster, err := store.ListTeammates(ctx, started.Run.ID)
 	require.NoError(t, err)
 	require.Len(t, roster, 1)
 	require.NotEmpty(t, roster[0].SessionID)

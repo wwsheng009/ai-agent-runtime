@@ -162,20 +162,22 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 	require.NoError(t, json.Unmarshal(startRecorder.Body.Bytes(), &startPayload))
 	require.Equal(t, team.TeamRunStatusActive, startPayload.Run.Status)
 	require.Equal(t, team.TeamRunPhaseRunning, startPayload.Run.Phase)
-	require.NotEmpty(t, startPayload.Run.LegacyTeamID)
+	require.NotEmpty(t, startPayload.Run.ID)
 
+	var firstRequest *llm.LLMRequest
 	select {
-	case <-providerStarted:
+	case firstRequest = <-providerStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("projected task did not reach the real runtime session provider")
 	}
+	require.True(t, firstRequest.Stream, "Team worker runs must use streaming transport so streaming-only upstreams remain usable")
 
 	lifecycle := handler.teamLifecycleService()
 	require.Eventually(t, func() bool {
 		snapshot := lifecycle.SupervisorSnapshot()
 		return snapshot.LoopCount == 1 &&
 			len(snapshot.Loops) == 1 &&
-			snapshot.Loops[0].TeamID == startPayload.Run.LegacyTeamID &&
+			snapshot.Loops[0].TeamID == startPayload.Run.ID &&
 			snapshot.Loops[0].Running
 	}, 2*time.Second, 10*time.Millisecond, "Start must create one running supervisor loop for its projected Team")
 	startSnapshot := lifecycle.SupervisorSnapshot()
@@ -192,7 +194,7 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 
 	var projectedTask *team.Task
 	require.Eventually(t, func() bool {
-		tasks, listErr := store.ListTasks(ctx, team.TaskFilter{TeamID: startPayload.Run.LegacyTeamID})
+		tasks, listErr := store.ListTasks(ctx, team.TaskFilter{TeamID: startPayload.Run.ID})
 		if listErr != nil || len(tasks) != 1 {
 			return false
 		}
@@ -214,7 +216,7 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 	require.NotNil(t, projectedTask)
 
 	require.Eventually(t, func() bool {
-		legacyTeam, loadErr := store.GetTeam(ctx, startPayload.Run.LegacyTeamID)
+		legacyTeam, loadErr := store.GetTeam(ctx, startPayload.Run.ID)
 		return loadErr == nil && legacyTeam != nil && legacyTeam.Status == team.TeamStatusDone
 	}, 5*time.Second, 20*time.Millisecond, "the orchestrator must reconcile the completed task to a terminal Team")
 
@@ -226,7 +228,7 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 	)
 	require.Eventually(t, func() bool {
 		events, eventsErr = store.ListTeamEvents(ctx, team.TeamEventFilter{
-			TeamID: startPayload.Run.LegacyTeamID,
+			TeamID: startPayload.Run.ID,
 		})
 		if eventsErr != nil {
 			return false

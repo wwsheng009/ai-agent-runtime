@@ -88,8 +88,8 @@ export function TeamStudioMembersSection({
               />
             </div>
             <div
-              className="mt-2 grid min-w-0 grid-cols-2 gap-2"
-              data-testid={`team-studio-member-role-profile-${index}`}
+              className="mt-2 grid min-w-0 gap-2 sm:grid-cols-2"
+              data-testid={`team-studio-member-role-${index}`}
             >
               <StudioInput
                 label={t("panels.teamsPanels.studio.role")}
@@ -99,18 +99,6 @@ export function TeamStudioMembersSection({
                     updateAt(current, index, (item) => ({
                       ...item,
                       role: value,
-                    })),
-                  )
-                }
-              />
-              <StudioInput
-                label={t("panels.teamsPanels.studio.profile")}
-                value={member.profile}
-                onChange={(value) =>
-                  setMembers((current) =>
-                    updateAt(current, index, (item) => ({
-                      ...item,
-                      profile: value,
                     })),
                   )
                 }
@@ -180,7 +168,6 @@ export function TeamStudioMembersSection({
               ),
               name: "",
               role: "",
-              profile: "",
               capabilities: "",
               session_id: "",
               state: "idle",

@@ -74,7 +74,7 @@ func TestTeamRunGateAPIListsFrozenGateStateAndCapabilities(t *testing.T) {
 		"plan":{
 			"schema_version":1,
 			"goal":"Ship the gated feature",
-			"blueprint_key":"gated-team",
+			"template_key":"gated-team",
 			"workflow_key":"feature-delivery",
 			"role_assignments":[
 				{"role":"lead","member_key":"lead","capacity":1},

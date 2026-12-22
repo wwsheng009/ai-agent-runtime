@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 )
 
 const (
@@ -43,11 +45,9 @@ type TeamPromptCompositionInput struct {
 	TeamInstructionsSource string
 	Policy                 *TeamPolicy
 	Preferences            *TeamPreferences
-	Profile                *TeammateProfile
-	ProfileSource          string
-	ProfileVersion         int64
-	ProfileVersionPinned   bool
-	DefinitionVersion      int64
+	Role                   *agentdef.RoleSpec
+	RoleSource             string
+	TemplateVersion        int64
 	RunVersion             int64
 	MaxTokenBudget         int
 	UnavailableSections    []TeamPromptUnavailableSection
@@ -99,7 +99,6 @@ type TeamPromptManifest struct {
 	ModelRoute           map[string]TeamPromptRouteChoice `json:"model_route"`
 	ToolPolicy           TeamPromptToolPolicyExplanation  `json:"tool_policy"`
 	SkillPolicy          TeamPromptSkillPolicyExplanation `json:"skill_policy"`
-	ProfileVersionPinned bool                             `json:"profile_version_pinned"`
 	ManifestHash         string                           `json:"manifest_hash,omitempty"`
 }
 
@@ -120,7 +119,7 @@ type teamPromptSection struct {
 	reason        string
 }
 
-// ComposeTeamPrompt builds only user-visible Team/Profile/Task sections. It
+// ComposeTeamPrompt builds only user-visible Team/Role/Task sections. It
 // never accepts or returns Runtime/System prompts, secrets, or permission
 // grants. Tool and Skill policies are exposed as explainability metadata only;
 // Runtime/session policy remains the authority for actual permissions.
@@ -139,20 +138,12 @@ func ComposeTeamPrompt(input TeamPromptCompositionInput) (*TeamPromptComposition
 	if input.Task.Goal == "" && input.Task.Title == "" {
 		return nil, fmt.Errorf("%w: task.goal or task.title is required", ErrTeamPromptCompositionInvalid)
 	}
-	if input.Profile != nil {
-		rawProfile, err := json.Marshal(input.Profile)
+	if input.Role != nil {
+		normalizedRole, err := agentdef.NormalizeRoleSpec(*input.Role)
 		if err != nil {
-			return nil, fmt.Errorf("%w: encode profile: %v", ErrTeamPromptCompositionInvalid, err)
+			return nil, fmt.Errorf("%w: role is invalid: %v", ErrTeamPromptCompositionInvalid, err)
 		}
-		canonicalProfile, err := NormalizeTeammateProfileJSON(rawProfile)
-		if err != nil {
-			return nil, fmt.Errorf("%w: profile is invalid: %v", ErrTeamPromptCompositionInvalid, err)
-		}
-		var normalizedProfile TeammateProfile
-		if err := json.Unmarshal(canonicalProfile, &normalizedProfile); err != nil {
-			return nil, fmt.Errorf("%w: decode normalized profile: %v", ErrTeamPromptCompositionInvalid, err)
-		}
-		input.Profile = &normalizedProfile
+		input.Role = &normalizedRole
 	}
 
 	budget, err := effectiveTeamPromptBudget(input)
@@ -195,9 +186,8 @@ func ComposeTeamPrompt(input TeamPromptCompositionInput) (*TeamPromptComposition
 		TotalEstimatedTokens: estimateTeamPromptTokens(utf8.RuneCountInString(prompt)),
 		Truncation:           truncation,
 		ModelRoute:           explainTeamPromptModelRoute(input),
-		ToolPolicy:           explainTeamPromptToolPolicy(input.Profile),
-		SkillPolicy:          explainTeamPromptSkillPolicy(input.Profile),
-		ProfileVersionPinned: input.ProfileVersionPinned,
+		ToolPolicy:           explainTeamPromptToolPolicy(input.Role),
+		SkillPolicy:          explainTeamPromptSkillPolicy(input.Role),
 	}
 	manifest.ManifestHash = teamPromptManifestHash(prompt, manifest)
 	return &TeamPromptComposition{
@@ -236,13 +226,13 @@ func buildTeamPromptSections(input TeamPromptCompositionInput) ([]*teamPromptSec
 	if input.TeamInstructions != "" {
 		instructionsSource := strings.TrimSpace(input.TeamInstructionsSource)
 		if instructionsSource == "" {
-			instructionsSource = "team_definition.config.instructions"
+			instructionsSource = "team_template.config.instructions"
 		}
 		sections = append(sections, &teamPromptSection{
 			key:           "team_instructions",
 			title:         "Team instructions",
 			source:        instructionsSource,
-			sourceVersion: input.DefinitionVersion,
+			sourceVersion: input.TemplateVersion,
 			content:       input.TeamInstructions,
 			included:      true,
 		})
@@ -262,20 +252,19 @@ func buildTeamPromptSections(input TeamPromptCompositionInput) ([]*teamPromptSec
 			included:      true,
 		})
 	}
-	if input.Profile != nil {
-		profileText := renderTeamProfileRole(*input.Profile)
-		if profileText != "" {
-			profileSource := strings.TrimSpace(input.ProfileSource)
-			if profileSource == "" {
-				profileSource = "team_profile"
+	if input.Role != nil {
+		roleText := renderRoleSpecRole(*input.Role)
+		if roleText != "" {
+			roleSource := strings.TrimSpace(input.RoleSource)
+			if roleSource == "" {
+				roleSource = "team_role"
 			}
 			sections = append(sections, &teamPromptSection{
-				key:           "profile_role",
-				title:         "Teammate role",
-				source:        profileSource,
-				sourceVersion: input.ProfileVersion,
-				content:       profileText,
-				included:      true,
+				key:      "role_spec",
+				title:    "Member role",
+				source:   roleSource,
+				content:  roleText,
+				included: true,
 			})
 		}
 	}
@@ -292,7 +281,7 @@ func buildTeamPromptSections(input TeamPromptCompositionInput) ([]*teamPromptSec
 	return sections, nil
 }
 
-func renderTeamProfileRole(profile TeammateProfile) string {
+func renderRoleSpecRole(profile agentdef.RoleSpec) string {
 	lines := make([]string, 0, 12)
 	add := func(label, value string) {
 		if value = strings.TrimSpace(value); value != "" {
@@ -323,7 +312,11 @@ func renderTeamPromptTask(task TeamPromptTask) string {
 			lines = append(lines, label+": "+value)
 		}
 	}
-	add("Task ID", task.ID)
+	// Plan task IDs (for example "review.build") are display/audit identifiers
+	// from the immutable snapshot, not the runtime projected task UUID used by
+	// team_task_report. Label them explicitly so teammates do not pass this
+	// value as an outcome-tool task_id override.
+	add("Plan task ID", task.ID)
 	add("Title", task.Title)
 	add("Goal", task.Goal)
 	add("Task type", task.TaskType)
@@ -373,11 +366,11 @@ func effectiveTeamPromptBudget(input TeamPromptCompositionInput) (int, error) {
 	if budget > hardLimit {
 		budget = hardLimit
 	}
-	if input.Profile != nil &&
-		input.Profile.ContextPolicy != nil &&
-		input.Profile.ContextPolicy.MaxContextBudget != nil &&
-		int64(*input.Profile.ContextPolicy.MaxContextBudget) < budget {
-		budget = int64(*input.Profile.ContextPolicy.MaxContextBudget)
+	if input.Role != nil &&
+		input.Role.ContextPolicy != nil &&
+		input.Role.ContextPolicy.MaxContextBudget != nil &&
+		int64(*input.Role.ContextPolicy.MaxContextBudget) < budget {
+		budget = int64(*input.Role.ContextPolicy.MaxContextBudget)
 	}
 	if budget < 1 || budget > maxTeamPromptTokenBudget {
 		return 0, fmt.Errorf("%w: token budget must be between 1 and %d", ErrTeamPromptCompositionInvalid, maxTeamPromptTokenBudget)
@@ -394,7 +387,7 @@ func fitTeamPromptSections(sections []*teamPromptSection, tokenBudget int) error
 	// Optional role prose and team instructions are reduced first. The goal,
 	// policy and current task specification stay intact; silently truncating a
 	// constraint or deliverable would make Preview misleading.
-	for _, key := range []string{"profile_role", "team_instructions"} {
+	for _, key := range []string{"role_spec", "team_instructions"} {
 		section := findTeamPromptSection(sections, key)
 		if section == nil || !section.included {
 			continue
@@ -494,28 +487,28 @@ func teamPromptHash(content string) string {
 }
 
 func explainTeamPromptModelRoute(input TeamPromptCompositionInput) map[string]TeamPromptRouteChoice {
-	profileProvider, profileModel, profileEffort := "", "", ""
-	if input.Profile != nil && input.Profile.ModelPreference != nil {
-		profileProvider = profileString(input.Profile.ModelPreference.Provider)
-		profileModel = profileString(input.Profile.ModelPreference.Model)
-		profileEffort = profileString(input.Profile.ModelPreference.ReasoningEffort)
+	roleProvider, roleModel, roleEffort := "", "", ""
+	if input.Role != nil && input.Role.ModelPreference != nil {
+		roleProvider = roleString(input.Role.ModelPreference.Provider)
+		roleModel = roleString(input.Role.ModelPreference.Model)
+		roleEffort = roleString(input.Role.ModelPreference.ReasoningEffort)
 	}
 	teamProvider, teamModel, teamEffort := "", "", ""
 	if input.Preferences != nil && input.Preferences.Model != nil {
-		teamProvider = profileString(input.Preferences.Model.Provider)
-		teamModel = profileString(input.Preferences.Model.Model)
-		teamEffort = profileString(input.Preferences.Model.ReasoningEffort)
+		teamProvider = roleString(input.Preferences.Model.Provider)
+		teamModel = roleString(input.Preferences.Model.Model)
+		teamEffort = roleString(input.Preferences.Model.ReasoningEffort)
 	}
 	return map[string]TeamPromptRouteChoice{
-		"provider":         resolveTeamPromptRoute(profileProvider, teamProvider),
-		"model":            resolveTeamPromptRoute(profileModel, teamModel),
-		"reasoning_effort": resolveTeamPromptRoute(profileEffort, teamEffort),
+		"provider":         resolveTeamPromptRoute(roleProvider, teamProvider),
+		"model":            resolveTeamPromptRoute(roleModel, teamModel),
+		"reasoning_effort": resolveTeamPromptRoute(roleEffort, teamEffort),
 	}
 }
 
-func resolveTeamPromptRoute(profileValue, teamValue string) TeamPromptRouteChoice {
-	if profileValue != "" {
-		return TeamPromptRouteChoice{Value: profileValue, Source: "profile"}
+func resolveTeamPromptRoute(roleValue, teamValue string) TeamPromptRouteChoice {
+	if roleValue != "" {
+		return TeamPromptRouteChoice{Value: roleValue, Source: "role_spec"}
 	}
 	if teamValue != "" {
 		return TeamPromptRouteChoice{Value: teamValue, Source: "team"}
@@ -523,32 +516,32 @@ func resolveTeamPromptRoute(profileValue, teamValue string) TeamPromptRouteChoic
 	return TeamPromptRouteChoice{Source: "runtime_inherited_not_resolved"}
 }
 
-func profileString(value *string) string {
+func roleString(value *string) string {
 	if value == nil {
 		return ""
 	}
 	return strings.TrimSpace(*value)
 }
 
-func explainTeamPromptToolPolicy(profile *TeammateProfile) TeamPromptToolPolicyExplanation {
+func explainTeamPromptToolPolicy(role *agentdef.RoleSpec) TeamPromptToolPolicyExplanation {
 	explanation := TeamPromptToolPolicyExplanation{Source: "runtime_and_team_policy"}
-	if profile == nil || profile.ToolPolicy == nil {
+	if role == nil || role.ToolPolicy == nil {
 		return explanation
 	}
-	explanation.Source = "profile_restriction_only"
-	explanation.Allowlist = append([]string(nil), profile.ToolPolicy.Allowlist...)
-	explanation.Denylist = append([]string(nil), profile.ToolPolicy.Denylist...)
+	explanation.Source = "role_spec_restriction_only"
+	explanation.Allowlist = append([]string(nil), role.ToolPolicy.Allowlist...)
+	explanation.Denylist = append([]string(nil), role.ToolPolicy.Denylist...)
 	return explanation
 }
 
-func explainTeamPromptSkillPolicy(profile *TeammateProfile) TeamPromptSkillPolicyExplanation {
+func explainTeamPromptSkillPolicy(role *agentdef.RoleSpec) TeamPromptSkillPolicyExplanation {
 	explanation := TeamPromptSkillPolicyExplanation{Source: "runtime_skill_resolution"}
-	if profile == nil || profile.SkillPolicy == nil {
+	if role == nil || role.SkillPolicy == nil {
 		return explanation
 	}
-	explanation.Source = "profile_preference_not_authority"
-	explanation.Mode = profile.SkillPolicy.Mode
-	explanation.Preferred = append([]string(nil), profile.SkillPolicy.Preferred...)
-	explanation.Required = append([]string(nil), profile.SkillPolicy.Required...)
+	explanation.Source = "role_spec_preference_not_authority"
+	explanation.Mode = role.SkillPolicy.Mode
+	explanation.Preferred = append([]string(nil), role.SkillPolicy.Preferred...)
+	explanation.Required = append([]string(nil), role.SkillPolicy.Required...)
 	return explanation
 }

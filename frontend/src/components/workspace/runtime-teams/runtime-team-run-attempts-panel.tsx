@@ -204,16 +204,8 @@ export function RuntimeTeamRunAttemptsPanel({
                   />
                 ) : null}
                 <AttemptFact
-                  label={t("panels.teamsPanels.runs.attemptPlanRevision")}
-                  value={
-                    attempt.plan_edit_revision !== undefined
-                      ? String(attempt.plan_edit_revision)
-                      : "—"
-                  }
-                />
-                <AttemptFact
                   label={t("panels.teamsPanels.runs.attemptSnapshot")}
-                  value={attempt.execution_snapshot_checksum || "—"}
+                  value={attempt.snapshot_checksum || "—"}
                 />
                 <AttemptFact
                   label={t("panels.teamsPanels.runs.attemptCreatedAt")}

@@ -74,33 +74,31 @@ func TestTeamRunProjectionAPIReadsDraftAndStartedRuns(t *testing.T) {
 	require.NotEmpty(t, runID)
 	assert.Empty(t, createPayload.Run.SourceSessionID, "an HTTP draft cannot claim a source session")
 
-	// A draft Run has no legacy projection yet: the endpoints answer with an
-	// explicit empty list instead of synthesizing execution state.
+	// A draft Run has no execution state yet: the endpoints answer with an
+	// explicit empty list instead of synthesizing tasks or workers.
 	draftTasks := doRequest("/api/runtime/team-runs/"+runID+"/tasks", "alice-workspace-a")
 	require.Equal(t, http.StatusOK, draftTasks.Code, draftTasks.Body.String())
+	assert.NotContains(t, draftTasks.Body.String(), "legacy_team_id")
 	var draftTaskPayload struct {
 		RunID        string            `json:"run_id"`
-		LegacyTeamID string            `json:"legacy_team_id"`
 		Tasks        []team.Task       `json:"tasks"`
 		Count        int               `json:"count"`
 		Capabilities map[string]string `json:"capabilities"`
 	}
 	require.NoError(t, json.Unmarshal(draftTasks.Body.Bytes(), &draftTaskPayload))
 	assert.Equal(t, runID, draftTaskPayload.RunID)
-	assert.Empty(t, draftTaskPayload.LegacyTeamID)
 	assert.Empty(t, draftTaskPayload.Tasks)
 	assert.Zero(t, draftTaskPayload.Count)
 	assert.Equal(t, "supported", draftTaskPayload.Capabilities["run_tasks_read"])
 
 	draftMates := doRequest("/api/runtime/team-runs/"+runID+"/teammates", "alice-workspace-a")
 	require.Equal(t, http.StatusOK, draftMates.Code, draftMates.Body.String())
+	assert.NotContains(t, draftMates.Body.String(), "legacy_team_id")
 	var draftMatePayload struct {
 		Teammates    []team.Teammate   `json:"teammates"`
-		LegacyTeamID string            `json:"legacy_team_id"`
 		Capabilities map[string]string `json:"capabilities"`
 	}
 	require.NoError(t, json.Unmarshal(draftMates.Body.Bytes(), &draftMatePayload))
-	assert.Empty(t, draftMatePayload.LegacyTeamID)
 	assert.Empty(t, draftMatePayload.Teammates)
 	assert.Equal(t, "supported", draftMatePayload.Capabilities["run_teammates_read"])
 
@@ -113,21 +111,21 @@ func TestTeamRunProjectionAPIReadsDraftAndStartedRuns(t *testing.T) {
 		RequestID:       "projection-start-request",
 	})
 	require.NoError(t, err)
-	require.NotEmpty(t, started.LegacyTeamID)
+	require.Equal(t, runID, started.ID)
 
 	startedTasks := doRequest("/api/runtime/team-runs/"+runID+"/tasks", "alice-workspace-a")
 	require.Equal(t, http.StatusOK, startedTasks.Code, startedTasks.Body.String())
+	assert.NotContains(t, startedTasks.Body.String(), "legacy_team_id")
 	var startedTaskPayload struct {
-		LegacyTeamID string              `json:"legacy_team_id"`
 		Tasks        []team.Task         `json:"tasks"`
 		Count        int                 `json:"count"`
 		Dependencies map[string][]string `json:"dependencies"`
 	}
 	require.NoError(t, json.Unmarshal(startedTasks.Body.Bytes(), &startedTaskPayload))
-	assert.Equal(t, started.LegacyTeamID, startedTaskPayload.LegacyTeamID)
 	require.Len(t, startedTaskPayload.Tasks, 2)
 	var inspectID, reportID string
 	for _, task := range startedTaskPayload.Tasks {
+		assert.Equal(t, runID, task.TeamID)
 		switch task.Title {
 		case "Inspect":
 			inspectID = task.ID
@@ -148,6 +146,9 @@ func TestTeamRunProjectionAPIReadsDraftAndStartedRuns(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(startedMates.Body.Bytes(), &startedMatePayload))
 	assert.Len(t, startedMatePayload.Teammates, 2)
+	for _, mate := range startedMatePayload.Teammates {
+		assert.Equal(t, runID, mate.TeamID)
+	}
 	assert.Equal(t, 2, startedMatePayload.Count)
 
 	filtered := doRequest("/api/runtime/team-runs/"+runID+"/teammates?state=idle&limit=1", "alice-workspace-a")

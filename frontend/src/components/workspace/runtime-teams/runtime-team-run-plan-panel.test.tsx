@@ -4,27 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   RuntimeTeamPlanConfig,
-  RuntimeTeamPlanRevision,
   RuntimeTeamProductCapabilities,
   RuntimeTeamRun,
-  RuntimeTeamRunPlanEdit,
 } from "@/types/runtime";
 
 const mocks = vi.hoisted(() => ({
-  getRuntimeTeamPlanRevision: vi.fn(),
   getRuntimeTeamRunPlan: vi.fn(),
   isRuntimeTeamProductCapabilitySupported: (
     capabilities: Record<string, string> | undefined,
     capability: string,
   ) => capabilities?.[capability] === "supported",
+  proposeRuntimeTeamRunPlan: vi.fn(),
   updateRuntimeTeamRunPlan: vi.fn(),
 }));
 
 vi.mock("@/lib/runtime-api", () => ({
-  getRuntimeTeamPlanRevision: mocks.getRuntimeTeamPlanRevision,
   getRuntimeTeamRunPlan: mocks.getRuntimeTeamRunPlan,
   isRuntimeTeamProductCapabilitySupported:
     mocks.isRuntimeTeamProductCapabilitySupported,
+  proposeRuntimeTeamRunPlan: mocks.proposeRuntimeTeamRunPlan,
   updateRuntimeTeamRunPlan: mocks.updateRuntimeTeamRunPlan,
 }));
 
@@ -39,7 +37,7 @@ import { RuntimeTeamRunPlanPanel } from "./runtime-team-run-plan-panel";
 const planConfig: RuntimeTeamPlanConfig = {
   schema_version: 1,
   goal: "Ship a verified feature",
-  blueprint_key: "engineering",
+  template_key: "engineering",
   workflow_key: "reviewed-delivery",
   role_assignments: [
     { role: "lead", member_key: "lead", capacity: 1 },
@@ -89,51 +87,22 @@ const planConfig: RuntimeTeamPlanConfig = {
     max_fix_cycles: 2,
     max_replan_cycles: 1,
   },
-};const draftRun: RuntimeTeamRun = {
+};
+const draftRun: RuntimeTeamRun = {
   id: "run-plan-1",
   owner_id: "owner-1",
   workspace_id: "workspace-1",
   goal: planConfig.goal,
   status: "draft",
   phase: "draft",
+  plan_content_hash: "compiled-plan-hash",
   snapshot_schema_version: 1,
-  config_snapshot: {},
+  config_snapshot: { plan_config: planConfig, plan_source: "compiled" },
   snapshot_checksum: "snapshot-checksum",
   version: 5,
   event_seq: 0,
   summary_state: "not_applicable",
-  plan_id: "plan-1",
-  plan_revision: 2,
   created_at: "2026-11-22T12:00:00Z",
-};
-
-const planEdit: RuntimeTeamRunPlanEdit = {
-  id: "plan-edit-1",
-  run_id: draftRun.id,
-  revision: 1,
-  source: "manual",
-  plan_config: planConfig,
-  content_hash: "plan-content-hash",
-  created_by: "owner-1",
-  created_at: "2026-11-22T12:01:00Z",
-};
-
-const boundRevision: RuntimeTeamPlanRevision = {
-  id: "plan-revision-2",
-  plan_id: "plan-1",
-  revision: 2,
-  schema_version: 1,
-  blueprint_definition_id: "blueprint-1",
-  blueprint_version: 1,
-  blueprint_revision_id: "blueprint-revision-1",
-  blueprint_content_hash: "blueprint-content-hash",
-  resolved_profiles: [],
-  resolved_workflow: null,
-  config: planConfig,
-  content_hash: "plan-content-hash",
-  created_by: "owner-1",
-  created_at: "2026-11-22T12:00:00Z",
-  compiled: true,
 };
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
@@ -166,8 +135,8 @@ describe("RuntimeTeamRunPlanPanel", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    mocks.getRuntimeTeamPlanRevision.mockReset();
     mocks.getRuntimeTeamRunPlan.mockReset();
+    mocks.proposeRuntimeTeamRunPlan.mockReset();
     mocks.updateRuntimeTeamRunPlan.mockReset();
   });
 
@@ -205,46 +174,37 @@ describe("RuntimeTeamRunPlanPanel", () => {
       "panels.teamsPanels.runs.planUnsupported",
     );
     expect(mocks.getRuntimeTeamRunPlan).not.toHaveBeenCalled();
-    expect(mocks.getRuntimeTeamPlanRevision).not.toHaveBeenCalled();
   });
 
-  it("loads a bound immutable Plan revision as read-only content", async () => {
+  it("loads the compiled Plan from the Run snapshot as read-only content", async () => {
     mocks.getRuntimeTeamRunPlan.mockResolvedValueOnce({
       run: draftRun,
-      plan_edit: null,
-      execution_snapshot: null,
-    });
-    mocks.getRuntimeTeamPlanRevision.mockResolvedValueOnce({
-      revision: boundRevision,
     });
     await render({ run_plan_read: "supported" });
 
     expect(mocks.getRuntimeTeamRunPlan).toHaveBeenCalledWith(draftRun.id, {
       signal: expect.any(AbortSignal),
     });
-    expect(mocks.getRuntimeTeamPlanRevision).toHaveBeenCalledWith(
-      draftRun.plan_id,
-      draftRun.plan_revision,
-      { signal: expect.any(AbortSignal) },
-    );
     expect(container.textContent).toContain("build-review");
     expect(container.textContent).toContain("Implement the change");
+    expect(container.textContent).toContain("compiled-plan-hash");
     expect(
       button("panels.teamsPanels.runs.planOpenEditor"),
     ).toBeUndefined();
   });
 
   it("submits the existing Plan JSON with CAS and updates the Run", async () => {
-    const updatedRun = { ...draftRun, version: draftRun.version + 1 };
+    const updatedRun = {
+      ...draftRun,
+      version: draftRun.version + 1,
+      plan_content_hash: "new-plan-hash",
+      config_snapshot: { plan_config: planConfig, plan_source: "manual" },
+    };
     mocks.getRuntimeTeamRunPlan.mockResolvedValueOnce({
       run: draftRun,
-      plan_edit: planEdit,
-      execution_snapshot: null,
     });
     mocks.updateRuntimeTeamRunPlan.mockResolvedValueOnce({
       run: updatedRun,
-      plan_edit: { ...planEdit, revision: 2, content_hash: "new-hash" },
-      execution_snapshot: null,
     });
     const onRunUpdated = await render({
       run_plan_read: "supported",
@@ -275,16 +235,12 @@ describe("RuntimeTeamRunPlanPanel", () => {
     );
     expect(onRunUpdated).toHaveBeenCalledWith(updatedRun);
     expect(container.querySelector("textarea")).toBeNull();
-    expect(container.textContent).toContain(
-      "panels.teamsPanels.runs.planEditBadge 2",
-    );
+    expect(container.textContent).toContain("manual new-plan-hash");
   });
 
   it("keeps the editor open and sends nothing for invalid JSON", async () => {
     mocks.getRuntimeTeamRunPlan.mockResolvedValueOnce({
       run: draftRun,
-      plan_edit: planEdit,
-      execution_snapshot: null,
     });
     await render({
       run_plan_read: "supported",
@@ -317,24 +273,18 @@ describe("RuntimeTeamRunPlanPanel", () => {
     expect(mocks.updateRuntimeTeamRunPlan).not.toHaveBeenCalled();
   });
 
-  it("does not edit after the execution snapshot is frozen", async () => {
+  it("does not edit after Start freezes the Run snapshot", async () => {
+    const activeRun = { ...draftRun, status: "active", phase: "running" };
     mocks.getRuntimeTeamRunPlan.mockResolvedValueOnce({
-      run: { ...draftRun, status: "active", phase: "running" },
-      plan_edit: planEdit,
-      execution_snapshot: {
-        run_id: draftRun.id,
-        snapshot_id: "snapshot-1",
-        schema_version: 1,
-        snapshot: {},
-        checksum: "snapshot-checksum",
-        frozen_by: "owner-1",
-        frozen_at: "2026-11-22T12:02:00Z",
+      run: activeRun,
+    });
+    await render(
+      {
+        run_plan_read: "supported",
+        run_plan_edit: "supported",
       },
-    });
-    await render({
-      run_plan_read: "supported",
-      run_plan_edit: "supported",
-    });
+      activeRun,
+    );
 
     expect(container.textContent).toContain(
       "panels.teamsPanels.runs.planFrozen",

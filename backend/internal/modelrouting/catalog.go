@@ -60,12 +60,23 @@ func (c RuntimeCatalog) SupportsModel(provider, model string) (bool, bool) {
 	if model == "" {
 		return false, false
 	}
-	if _, _, _, ok := llm.ResolveRuntimeModelCapability(c.Runtime, provider, model); ok {
-		return true, true
-	}
 	runtimeProvider, err := c.Runtime.GetProvider(provider)
 	if err != nil || runtimeProvider == nil {
 		return false, false
+	}
+	// Provider-verified supported_models is the account-level availability
+	// signal. model_capabilities can contain generic recommendation cards for
+	// models the current account/group cannot actually call, so when the
+	// provider exposes a configured supported-model list it takes precedence.
+	if availability, ok := runtimeProvider.(interface {
+		ConfiguredModelAvailability(model string) (supported bool, configured bool)
+	}); ok {
+		if supported, configured := availability.ConfiguredModelAvailability(model); configured {
+			return supported, true
+		}
+	}
+	if _, _, _, ok := llm.ResolveRuntimeModelCapability(c.Runtime, provider, model); ok {
+		return true, true
 	}
 	if withCapabilities, ok := runtimeProvider.(interface {
 		ListModelCapabilities() map[string]agentconfig.ModelCapabilitySpec

@@ -28,7 +28,7 @@ export const draftRun: RuntimeTeamRun = {
       {
         id: "member-1",
         name: "Reviewer",
-        profile: "secret-profile-must-not-render",
+        member_key: "reviewer",
         session_id: "secret-session-must-not-render",
       },
     ],
@@ -94,16 +94,15 @@ export const readyPromptPreview = {
     ],
     unavailable_sections: [
       {
-        key: "profile_role",
-        source: "team_run.snapshot.config.members[].profile",
-        reason: "teammate_profile_not_frozen_in_run_snapshot",
+        key: "role_spec",
+        source: "team_run.snapshot.template_config",
+        reason: "role_not_frozen_in_run_snapshot",
       },
     ],
     total_estimated_tokens: 13,
     model_route: {},
     tool_policy: { source: "team_run.snapshot.config" },
     skill_policy: { source: "team_run.snapshot.config" },
-    profile_version_pinned: false,
   },
   capabilities: { run_prompt_preview: "supported" },
 };
@@ -213,7 +212,6 @@ export function setupRuntimeTeamRunsTest(mocks: RuntimeTeamRunsMocks) {
   mocks.listRuntimeTeamRunEvents.mockReset();
   mocks.listRuntimeTeamRunTasks.mockReset().mockResolvedValue({
     run_id: draftRun.id,
-    legacy_team_id: "",
     tasks: [],
     count: 0,
     limit: 50,
@@ -221,7 +219,6 @@ export function setupRuntimeTeamRunsTest(mocks: RuntimeTeamRunsMocks) {
   });
   mocks.listRuntimeTeamRunTeammates.mockReset().mockResolvedValue({
     run_id: draftRun.id,
-    legacy_team_id: "",
     teammates: [],
     count: 0,
     limit: 50,

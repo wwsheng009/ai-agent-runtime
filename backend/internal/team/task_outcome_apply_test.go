@@ -297,7 +297,12 @@ func TestApplyTerminalTaskOutcomeReleasesTaskAndSetsResultRef(t *testing.T) {
 	task, err := store.GetTask(ctx, taskID)
 	require.NoError(t, err)
 	require.NotNil(t, task)
-	startSeq, err := store.LastTaskSignalSeq(ctx, teamID)
+	registry := NewAgentControlTaskRegistry(store)
+	wakeFilter := agentcontrol.TaskWakeFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		TeamID:   teamID,
+	}
+	startSeq, err := registry.LastAgentControlTaskWakeSeq(ctx, wakeFilter)
 	require.NoError(t, err)
 
 	resultRef := "artifact://build-1"
@@ -326,7 +331,7 @@ func TestApplyTerminalTaskOutcomeReleasesTaskAndSetsResultRef(t *testing.T) {
 	require.NotNil(t, mate)
 	assert.Equal(t, TeammateStateIdle, mate.State)
 
-	seq, err := store.LastTaskSignalSeq(ctx, teamID)
+	seq, err := registry.LastAgentControlTaskWakeSeq(ctx, wakeFilter)
 	require.NoError(t, err)
 	assert.Equal(t, startSeq+1, seq)
 

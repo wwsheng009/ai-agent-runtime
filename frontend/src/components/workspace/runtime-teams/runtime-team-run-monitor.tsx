@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   type RuntimeTeamProductCapabilities,
   type RuntimeTeamRun,
+  type RuntimeTeamRunResponse,
 } from "@/lib/runtime-api";
 
 import { RunPromptPreview } from "./runtime-team-prompt-preview";
@@ -29,6 +30,7 @@ import { useRuntimeTeamRunMonitor } from "./use-runtime-team-run-monitor";
 
 type RuntimeTeamRunMonitorProps = {
   capabilities: RuntimeTeamProductCapabilities;
+  initialDetail?: RuntimeTeamRunResponse | null;
   onRunUpdated: (run: RuntimeTeamRun) => void;
   onSelectRun: (runId: string) => void;
   run: RuntimeTeamRun;
@@ -50,6 +52,7 @@ function runNeedsAttention(run: RuntimeTeamRun): boolean {
 
 export function RuntimeTeamRunMonitor({
   capabilities,
+  initialDetail,
   onRunUpdated,
   onSelectRun,
   run,
@@ -78,10 +81,12 @@ export function RuntimeTeamRunMonitor({
     setPreflightDetailsAnchor,
     startError,
     statusLabel,
+    summaryDetail,
     summaryLabel,
     temporarilyUnavailable,
     observedRun,
-  } = useRuntimeTeamRunMonitor({ capabilities, onRunUpdated, run });
+  } = useRuntimeTeamRunMonitor({ capabilities, initialDetail, onRunUpdated, run });
+  const summaryText = summaryDetail?.latest_summary?.trim();
 
   return (
     <section className="rounded-panel border border-border bg-surface-solid p-3">
@@ -251,14 +256,32 @@ export function RuntimeTeamRunMonitor({
         </TeamDisclosure>
       </div>
 
-      <div className="mt-4 rounded-card border border-border bg-surface-softer px-3 py-3 text-sm leading-6 text-muted-foreground">
-        {observedRun.summary_state === "pending"
-          ? t("panels.teamsPanels.runs.summaryPending")
-          : observedRun.summary_state === "ready"
-            ? t("panels.teamsPanels.runs.summaryReady")
-            : observedRun.summary_state === "failed"
-              ? t("panels.teamsPanels.runs.summaryFailed")
-              : t("panels.teamsPanels.runs.summaryNotApplicable")}
+      <div className="mt-4 min-w-0 rounded-card border border-border bg-surface-softer px-3 py-3 text-sm leading-6 text-muted-foreground">
+        <p role="status">
+          {observedRun.summary_state === "pending"
+            ? t("panels.teamsPanels.runs.summaryPending")
+            : observedRun.summary_state === "ready"
+              ? t("panels.teamsPanels.runs.summaryReady")
+              : observedRun.summary_state === "failed"
+                ? t("panels.teamsPanels.runs.summaryFailed")
+                : t("panels.teamsPanels.runs.summaryNotApplicable")}
+          {summaryText && summaryDetail?.latest_summary_fallback ? (
+            <span className="ml-2 font-medium text-foreground">
+              {t("panels.teamsPanels.runs.summaryFallback")}
+            </span>
+          ) : null}
+        </p>
+        {summaryText ? (
+          <p className="mt-2 whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+            {summaryText}
+          </p>
+        ) : observedRun.summary_state === "ready" && !error ? (
+          <p className="mt-1">
+            {isRefreshing
+              ? t("panels.teamsPanels.runs.summaryLoading")
+              : t("panels.teamsPanels.runs.summaryUnavailable")}
+          </p>
+        ) : null}
       </div>
 
       {isDraftRun ? (
@@ -284,13 +307,6 @@ export function RuntimeTeamRunMonitor({
         capabilities={capabilities}
         observedRun={observedRun}
       />
-
-      <RuntimeTeamRunAttemptsPanel
-        capabilities={capabilities}
-        run={observedRun}
-      />
-
-      <RuntimeTeamRunTimeline capabilities={capabilities} run={observedRun} />
     </section>
   );
 }

@@ -200,15 +200,13 @@ func controlPlaneToolCapabilities(normalizedToolName string) ([]Capability, bool
 		return []Capability{CapReadOnly, CapAgentManagement}, true
 	case "team_run_status":
 		return []Capability{CapReadOnly}, true
-	case "team_create_profile", "team_update_profile", "team_publish_profile",
-		"team_create_workflow", "team_update_workflow", "team_publish_workflow",
-		"team_create_definition", "team_update_definition", "team_publish_definition",
-		"team_compile_plan":
+	case "team_run_plan_propose":
+		// Proposal generation is read-only for the Run, but it is still a
+		// team-orchestration action and belongs to the agent_management gate.
 		return []Capability{CapReadOnly, CapAgentManagement}, true
-	case "team_list_profiles", "team_read_profile",
-		"team_list_workflows", "team_read_workflow",
-		"team_list_definitions", "team_read_definition", "team_validate_definition", "team_read_definition_version",
-		"team_list_plans", "team_read_plan":
+	case "team_create_template", "team_update_template", "team_publish_template":
+		return []Capability{CapReadOnly, CapAgentManagement}, true
+	case "team_list_templates", "team_read_template", "team_validate_template", "team_read_template_version":
 		return []Capability{CapReadOnly}, true
 	case "subagent_apply_worktree", "subagent_discard_worktree":
 		// Landing (or dropping) an isolated child's worktree mutates the main

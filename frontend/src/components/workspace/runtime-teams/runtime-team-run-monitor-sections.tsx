@@ -20,7 +20,7 @@ import { RunRoutePreviewList } from "./runtime-team-run-route-preview";
 
 export function RunPlanBinding({ run }: { run: RuntimeTeamRun }) {
   const { t } = useTranslation("workspace");
-  if (!run.plan_id) {
+  if (!run.template_id && !run.plan_content_hash) {
     return null;
   }
 
@@ -39,48 +39,34 @@ export function RunPlanBinding({ run }: { run: RuntimeTeamRun }) {
         {t("panels.teamsPanels.runs.planBindingBoundary")}
       </p>
       <dl className="mt-3 grid gap-2 sm:grid-cols-2">
-        <RunFact
-          label={t("panels.teamsPanels.runs.planId")}
-          value={run.plan_id}
-        />
-        <RunFact
-          label={t("panels.teamsPanels.runs.planRevision")}
-          value={String(run.plan_revision ?? "—")}
-        />
-        {run.plan_revision_id ? (
-          <RunFact
-            label={t("panels.teamsPanels.runs.planRevisionId")}
-            value={run.plan_revision_id}
-          />
-        ) : null}
         {run.plan_content_hash ? (
           <RunFact
             label={t("panels.teamsPanels.runs.planContentHash")}
             value={run.plan_content_hash}
           />
         ) : null}
-        {run.blueprint_definition_id ? (
+        {run.template_id ? (
           <RunFact
-            label={t("panels.teamsPanels.runs.blueprintDefinitionId")}
-            value={run.blueprint_definition_id}
+            label={t("panels.teamsPanels.runs.templateId")}
+            value={run.template_id}
           />
         ) : null}
-        {run.blueprint_version !== undefined ? (
+        {run.template_version !== undefined ? (
           <RunFact
-            label={t("panels.teamsPanels.runs.blueprintVersion")}
-            value={String(run.blueprint_version)}
+            label={t("panels.teamsPanels.runs.templateVersion")}
+            value={String(run.template_version)}
           />
         ) : null}
-        {run.blueprint_revision_id ? (
+        {run.template_revision_id ? (
           <RunFact
-            label={t("panels.teamsPanels.runs.blueprintRevisionId")}
-            value={run.blueprint_revision_id}
+            label={t("panels.teamsPanels.runs.templateRevisionId")}
+            value={run.template_revision_id}
           />
         ) : null}
-        {run.blueprint_content_hash ? (
+        {run.template_content_hash ? (
           <RunFact
-            label={t("panels.teamsPanels.runs.blueprintContentHash")}
-            value={run.blueprint_content_hash}
+            label={t("panels.teamsPanels.runs.templateContentHash")}
+            value={run.template_content_hash}
           />
         ) : null}
       </dl>

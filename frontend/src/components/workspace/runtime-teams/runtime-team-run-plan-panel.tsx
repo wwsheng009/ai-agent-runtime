@@ -5,15 +5,12 @@ import { useTranslation } from "react-i18next";
 import { RuntimeApiError } from "@/api/runtime/shared";
 import { Badge } from "@/components/ui/badge";
 import {
-  getRuntimeTeamPlanRevision,
   getRuntimeTeamRunPlan,
   isRuntimeTeamProductCapabilitySupported,
   updateRuntimeTeamRunPlan,
   type RuntimeTeamPlanConfig,
   type RuntimeTeamProductCapabilities,
   type RuntimeTeamRun,
-  type RuntimeTeamRunExecutionSnapshot,
-  type RuntimeTeamRunPlanEdit,
 } from "@/lib/runtime-api";
 
 import {
@@ -21,6 +18,9 @@ import {
   PlanFacts,
   PlanGraph,
 } from "./runtime-team-run-plan-sections";
+import { RuntimeTeamRunPlanProposal } from "./runtime-team-run-plan-proposal";
+import { isGoalDrivenTeamRun } from "./runtime-team-run-plan-proposal-state";
+import { useRuntimeTeamRunPlanProposalApply } from "./use-runtime-team-run-plan-proposal-apply";
 
 type RuntimeTeamRunPlanPanelProps = {
   capabilities: RuntimeTeamProductCapabilities;
@@ -28,6 +28,22 @@ type RuntimeTeamRunPlanPanelProps = {
   onRunUpdated: (run: RuntimeTeamRun) => void;
   run: RuntimeTeamRun;
 };
+
+function planConfigFromRunSnapshot(
+  run: RuntimeTeamRun,
+): RuntimeTeamPlanConfig | null {
+  const snapshot = run.config_snapshot as Record<string, unknown> | undefined;
+  const plan = snapshot?.plan_config;
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
+    return null;
+  }
+  return plan as RuntimeTeamPlanConfig;
+}
+
+function planSourceFromRunSnapshot(run: RuntimeTeamRun): "compiled" | "manual" {
+  const snapshot = run.config_snapshot as Record<string, unknown> | undefined;
+  return snapshot?.plan_source === "manual" ? "manual" : "compiled";
+}
 
 export function RuntimeTeamRunPlanPanel({
   capabilities,
@@ -44,12 +60,18 @@ export function RuntimeTeamRunPlanPanel({
     capabilities,
     "run_plan_edit",
   );
-  const [planEdit, setPlanEdit] = useState<RuntimeTeamRunPlanEdit | null>(null);
-  const [boundPlan, setBoundPlan] = useState<RuntimeTeamPlanConfig | null>(null);
-  const [executionSnapshot, setExecutionSnapshot] =
-    useState<RuntimeTeamRunExecutionSnapshot | null>(null);
+  const plannerSupported = isRuntimeTeamProductCapabilitySupported(
+    capabilities,
+    "planner_compile",
+  );
+  const [snapshotPlan, setSnapshotPlan] = useState<RuntimeTeamPlanConfig | null>(
+    null,
+  );
+  const [planSource, setPlanSource] = useState<"compiled" | "manual">(
+    "compiled",
+  );
+  const [planContentHash, setPlanContentHash] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [boundError, setBoundError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [editOpen, setEditOpen] = useState(false);
@@ -65,11 +87,10 @@ export function RuntimeTeamRunPlanPanel({
 
   const loadPlan = useCallback(async () => {
     if (!supported) {
-      setPlanEdit(null);
-      setBoundPlan(null);
-      setExecutionSnapshot(null);
+      setSnapshotPlan(null);
+      setPlanSource("compiled");
+      setPlanContentHash("");
       setError(null);
-      setBoundError(null);
       setIsLoading(false);
       return;
     }
@@ -79,11 +100,10 @@ export function RuntimeTeamRunPlanPanel({
     const requestedRun = runRef.current;
     if (loadedRunIDRef.current !== requestedRun.id) {
       loadedRunIDRef.current = requestedRun.id;
-      setPlanEdit(null);
-      setBoundPlan(null);
-      setExecutionSnapshot(null);
+      setSnapshotPlan(null);
+      setPlanSource("compiled");
+      setPlanContentHash("");
       setError(null);
-      setBoundError(null);
       setEditOpen(false);
     }
     setIsLoading(true);
@@ -102,61 +122,10 @@ export function RuntimeTeamRunPlanPanel({
         setError(tRef.current("panels.teamsPanels.runs.planInvalidResponse"));
         return;
       }
-      setPlanEdit(response.plan_edit ?? null);
-      setExecutionSnapshot(response.execution_snapshot ?? null);
+      setSnapshotPlan(planConfigFromRunSnapshot(response.run));
+      setPlanSource(planSourceFromRunSnapshot(response.run));
+      setPlanContentHash(response.run.plan_content_hash ?? "");
       setError(null);
-      if (
-        response.plan_edit?.plan_config ||
-        !response.run.plan_id ||
-        !response.run.plan_revision
-      ) {
-        setBoundPlan(null);
-        setBoundError(null);
-        return;
-      }
-      try {
-        const revision = await getRuntimeTeamPlanRevision(
-          response.run.plan_id,
-          response.run.plan_revision,
-          { signal: controller.signal },
-        );
-        if (
-          controller.signal.aborted ||
-          controllerRef.current !== controller ||
-          runRef.current.id !== requestedRun.id
-        ) {
-          return;
-        }
-        if (
-          revision.revision.plan_id !== response.run.plan_id ||
-          revision.revision.revision !== response.run.plan_revision
-        ) {
-          setBoundPlan(null);
-          setBoundError(
-            tRef.current(
-              "panels.teamsPanels.runs.planBoundRevisionInvalid",
-            ),
-          );
-          return;
-        }
-        setBoundPlan(revision.revision.config);
-        setBoundError(null);
-      } catch (revisionError) {
-        if (
-          controller.signal.aborted ||
-          controllerRef.current !== controller
-        ) {
-          return;
-        }
-        setBoundPlan(null);
-        setBoundError(
-          revisionError instanceof Error
-            ? revisionError.message
-            : tRef.current(
-                "panels.teamsPanels.runs.planBoundRevisionLoadFailed",
-              ),
-        );
-      }
     } catch (loadError) {
       if (
         controller.signal.aborted ||
@@ -188,12 +157,36 @@ export function RuntimeTeamRunPlanPanel({
     };
   }, []);
 
-  const plan = planEdit?.plan_config ?? boundPlan;
+  const plan = snapshotPlan;
   const isDraft =
     run.status.trim().toLowerCase() === "draft" &&
     run.phase.trim().toLowerCase() === "draft";
-  const frozen = Boolean(executionSnapshot || run.execution_snapshot_id);
-  const canEdit = supported && editable && isDraft && !frozen && plan !== null;
+  const frozen = !isDraft;
+  const canEdit = supported && editable && isDraft && plan !== null;
+  const canPropose =
+    supported &&
+    editable &&
+    plannerSupported &&
+    isDraft &&
+    isGoalDrivenTeamRun(run);
+  const {
+    applyError: proposalApplyError,
+    applyProposal,
+    isApplying: isApplyingProposal,
+  } = useRuntimeTeamRunPlanProposalApply({
+    canApply: canPropose,
+    disabled: isSaving,
+    onApplied: (response) => {
+      setSnapshotPlan(planConfigFromRunSnapshot(response.run));
+      setPlanSource(planSourceFromRunSnapshot(response.run));
+      setPlanContentHash(response.run.plan_content_hash ?? "");
+      setEditOpen(false);
+      onRunUpdated(response.run);
+    },
+    onApplyStarted: () => controllerRef.current?.abort(),
+    onRefreshRun,
+    run,
+  });
 
   function openEditor() {
     if (!plan) {
@@ -205,7 +198,7 @@ export function RuntimeTeamRunPlanPanel({
   }
 
   async function savePlan() {
-    if (!canEdit || isSaving || !plan) {
+    if (!canEdit || isSaving || isApplyingProposal || !plan) {
       return;
     }
     let parsed: unknown;
@@ -245,10 +238,9 @@ export function RuntimeTeamRunPlanPanel({
         setSaveError(t("panels.teamsPanels.runs.planInvalidResponse"));
         return;
       }
-      setPlanEdit(response.plan_edit ?? null);
-      setExecutionSnapshot(response.execution_snapshot ?? null);
-      setBoundPlan(null);
-      setBoundError(null);
+      setSnapshotPlan(planConfigFromRunSnapshot(response.run));
+      setPlanSource(planSourceFromRunSnapshot(response.run));
+      setPlanContentHash(response.run.plan_content_hash ?? "");
       setEditOpen(false);
       onRunUpdated(response.run);
     } catch (saveFailure) {
@@ -300,13 +292,7 @@ export function RuntimeTeamRunPlanPanel({
             >
               {t("panels.teamsPanels.runs.planTitle")}
             </h4>
-            {planEdit ? (
-              <Badge>
-                {t("panels.teamsPanels.runs.planEditBadge", {
-                  revision: planEdit.revision,
-                })}
-              </Badge>
-            ) : boundPlan ? (
+            {frozen && plan ? (
               <Badge>{t("panels.teamsPanels.runs.planBoundBadge")}</Badge>
             ) : null}
           </div>
@@ -319,7 +305,7 @@ export function RuntimeTeamRunPlanPanel({
             <button
               type="button"
               onClick={() => setRefreshEpoch((current) => current + 1)}
-              disabled={isLoading || isSaving}
+              disabled={isLoading || isSaving || isApplyingProposal}
               className="inline-flex min-h-11 items-center gap-1.5 rounded-control border border-border px-3 py-2 text-xs font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground disabled:cursor-wait disabled:opacity-60"
             >
               <RefreshCcwIcon
@@ -334,7 +320,7 @@ export function RuntimeTeamRunPlanPanel({
             <button
               type="button"
               onClick={editOpen ? () => setEditOpen(false) : openEditor}
-              disabled={isSaving}
+              disabled={isSaving || isApplyingProposal}
               className="min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover disabled:cursor-wait disabled:opacity-60"
             >
               {editOpen
@@ -369,15 +355,13 @@ export function RuntimeTeamRunPlanPanel({
               {t("panels.teamsPanels.runs.planError", { error })}
             </p>
           ) : null}
-          {boundError ? (
-            <p
-              role="alert"
-              className="mt-3 rounded-control border border-accent-red/25 bg-accent-red/8 px-3 py-2 text-sm leading-6 text-muted-foreground"
-            >
-              {t("panels.teamsPanels.runs.planBoundRevisionError", {
-                error: boundError,
-              })}
-            </p>
+          {canPropose ? (
+            <RuntimeTeamRunPlanProposal
+              applyError={proposalApplyError}
+              isApplying={isApplyingProposal}
+              onApply={applyProposal}
+              run={run}
+            />
           ) : null}
           {isLoading && !plan ? (
             <p
@@ -395,7 +379,8 @@ export function RuntimeTeamRunPlanPanel({
             <>
               <PlanFacts
                 plan={plan}
-                planEdit={planEdit}
+                planContentHash={planContentHash}
+                planSource={planSource}
                 t={t}
               />
               {editOpen ? (

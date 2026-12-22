@@ -54,15 +54,15 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `
-				DELETE FROM team_path_claims
-				WHERE task_id = ? AND team_id = ?
+				DELETE FROM team_run_path_claims
+				WHERE task_id = ? AND run_id = ?
 			`, failure.TaskID, teamID); err != nil {
 				return fmt.Errorf("release dependency-blocked task claims: %w", err)
 			}
 			if failure.Assignee != "" {
 				if _, err := tx.ExecContext(ctx, `
-					UPDATE teammates SET state = ?, updated_at = ?
-					WHERE id = ? AND team_id = ?
+					UPDATE team_run_workers SET state = ?, updated_at = ?
+					WHERE id = ? AND run_id = ?
 				`, string(TeammateStateIdle), formatTime(now), failure.Assignee, teamID); err != nil {
 					return fmt.Errorf("release dependency-blocked teammate: %w", err)
 				}
@@ -86,7 +86,7 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 
 func loadDependencyFailureTasksTx(ctx context.Context, tx *sql.Tx, teamID string) ([]Task, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT task_id, status, COALESCE(summary, ''), COALESCE(assignee, '')
+		SELECT task_id, status, COALESCE(summary, ''), COALESCE(assignee, ''), best_effort
 		FROM agent_control_task_records
 		WHERE workflow = ? AND team_id = ?
 		ORDER BY task_id ASC
@@ -100,7 +100,7 @@ func loadDependencyFailureTasksTx(ctx context.Context, tx *sql.Tx, teamID string
 	for rows.Next() {
 		var task Task
 		var status, assignee string
-		if err := rows.Scan(&task.ID, &status, &task.Summary, &assignee); err != nil {
+		if err := rows.Scan(&task.ID, &status, &task.Summary, &assignee, &task.BestEffort); err != nil {
 			return nil, fmt.Errorf("scan dependency failure task: %w", err)
 		}
 		task.Status = TaskStatus(status)
@@ -147,12 +147,12 @@ func appendDependencyFailureEventTx(ctx context.Context, tx *sql.Tx, event TeamE
 	createdAt := formatTime(event.Timestamp)
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(seq), 0) + 1 FROM team_events WHERE team_id = ?
+		SELECT COALESCE(MAX(seq), 0) + 1 FROM team_run_events WHERE run_id = ?
 	`, event.TeamID).Scan(&seq); err != nil {
 		return fmt.Errorf("next dependency failure event seq: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO team_events (team_id, seq, type, payload_json, created_at)
+		INSERT INTO team_run_events (run_id, seq, type, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?)
 	`, event.TeamID, seq, event.Type, payloadJSON, createdAt); err != nil {
 		return fmt.Errorf("insert dependency failure event: %w", err)

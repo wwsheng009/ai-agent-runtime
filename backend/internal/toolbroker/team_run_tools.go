@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -18,20 +19,17 @@ import (
 const teamRunToolLimit = 100
 
 type teamRunToolRun struct {
-	ID                string `json:"id"`
-	DefinitionID      string `json:"definition_id,omitempty"`
-	DefinitionVersion int64  `json:"definition_version,omitempty"`
-	PlanID            string `json:"plan_id,omitempty"`
-	PlanRevision      int64  `json:"plan_revision,omitempty"`
-	BlueprintID       string `json:"blueprint_definition_id,omitempty"`
-	BlueprintVersion  int64  `json:"blueprint_version,omitempty"`
-	Goal              string `json:"goal"`
-	Status            string `json:"status"`
-	Phase             string `json:"phase"`
-	Version           int64  `json:"version"`
-	EventSeq          int64  `json:"event_seq"`
-	SummaryState      string `json:"summary_state"`
-	LegacyTeamID      string `json:"legacy_team_id,omitempty"`
+	ID                  string `json:"id"`
+	TemplateID          string `json:"template_id,omitempty"`
+	TemplateVersion     int64  `json:"template_version,omitempty"`
+	TemplateRevisionID  string `json:"template_revision_id,omitempty"`
+	TemplateContentHash string `json:"template_content_hash,omitempty"`
+	Goal                string `json:"goal"`
+	Status              string `json:"status"`
+	Phase               string `json:"phase"`
+	Version             int64  `json:"version"`
+	EventSeq            int64  `json:"event_seq"`
+	SummaryState        string `json:"summary_state"`
 }
 
 type teamRunCreateToolResult struct {
@@ -58,12 +56,12 @@ type teamRunStatusToolResult struct {
 }
 
 func teamRunToolDefinitions(store team.Store) []types.ToolDefinition {
-	productStore, ok := store.(team.TeamDefinitionRunStore)
+	productStore, ok := store.(team.TeamTemplateRunStore)
 	if !ok || productStore == nil {
 		return nil
 	}
-	blueprintStore, blueprintOK := store.(team.TeamDefinitionBlueprintStore)
-	directoryStore, directoryOK := store.(team.TeamDefinitionDirectoryStore)
+	blueprintStore, blueprintOK := store.(team.TeamTemplateRevisionStore)
+	directoryStore, directoryOK := store.(team.TeamTemplateDirectoryStore)
 	_, preflightOK := store.(team.TeamRunPreflighter)
 	if !blueprintOK || blueprintStore == nil || !directoryOK || directoryStore == nil || !preflightOK {
 		return nil
@@ -71,38 +69,43 @@ func teamRunToolDefinitions(store team.Store) []types.ToolDefinition {
 	definitions := []types.ToolDefinition{
 		{
 			Name: ToolTeamRunCreate,
-			Description: "Create an inert Team Run draft from either a published Blueprint or an exact compiled Team Plan revision, then run preflight. " +
-				"Use exactly one source: blueprint_key / definition_id (optionally version), or plan_id with plan_revision; goal is required. " +
+			Description: "Create an inert Team Run draft from a published Template, then run preflight. " +
+				"Use exactly one lookup key: template_key or template_id (optionally version); goal is required. " +
+				"When the published Template references a Workflow, it is deterministically compiled directly into the Run snapshot so the draft carries the executable task graph. " +
+				"Optional provider/model/reasoning_effort override every task route and are frozen into the Run snapshot; they require a Workflow-backed Team Template. " +
 				"dry_run defaults to true: this creates only a persisted draft and never starts execution. " +
 				"dry_run=false is not supported; inspect the findings, then call team_run_start, which always requires a separate explicit user approval.",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"blueprint_key": map[string]interface{}{
+					"template_key": map[string]interface{}{
 						"type":        "string",
-						"description": "Published Blueprint key from the available_teams directory. Mutually exclusive with definition_id.",
+						"description": "Published Team Template key from the available_teams directory. Mutually exclusive with template_id.",
 					},
-					"definition_id": map[string]interface{}{
+					"template_id": map[string]interface{}{
 						"type":        "string",
-						"description": "Published Blueprint Definition ID from available_teams. Mutually exclusive with blueprint_key.",
+						"description": "Published Team Template ID from available_teams. Mutually exclusive with template_key.",
 					},
 					"version": map[string]interface{}{
 						"type":        "integer",
 						"minimum":     1,
-						"description": "Optional exact published Blueprint version. Stale or unpublished versions are rejected.",
-					},
-					"plan_id": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional compiled Team Plan ID. When used, plan_revision is required and Blueprint selectors must be omitted.",
-					},
-					"plan_revision": map[string]interface{}{
-						"type":        "integer",
-						"minimum":     1,
-						"description": "Exact immutable Team Plan revision to pin into the Run. Required with plan_id.",
+						"description": "Optional exact published Template version. Stale or unpublished versions are rejected.",
 					},
 					"goal": map[string]interface{}{
 						"type":        "string",
 						"description": "The user's goal for this run.",
+					},
+					"provider": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional explicit provider override frozen into the Run snapshot for every task route. Requires a Team Template with a Workflow.",
+					},
+					"model": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional explicit model override frozen into the Run snapshot for every task route. Requires a Team Template with a Workflow.",
+					},
+					"reasoning_effort": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional explicit reasoning effort override frozen into the Run snapshot for every task route. Requires a Team Template with a Workflow.",
 					},
 					"dry_run": map[string]interface{}{
 						"type":        "boolean",
@@ -116,7 +119,8 @@ func teamRunToolDefinitions(store team.Store) []types.ToolDefinition {
 		{
 			Name: ToolTeamRunStatus,
 			Description: "Read an owner-scoped Team Run status snapshot: bounded task progress, events after_seq, " +
-				"and the latest persisted team.summary when available. Continue with the returned next_cursor, not a guessed cursor.",
+				"and the latest persisted team.summary when available. Continue with the returned next_cursor, not a guessed cursor. " +
+				"Read-only: also available inside an active Team Run.",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -165,12 +169,12 @@ func (b *Broker) executeTeamRunTool(
 	if !ok {
 		return nil, nil, fmt.Errorf("trusted Team product identity is unavailable for this turn")
 	}
-	if hasActiveTeamRun(ctx) {
+	if hasActiveTeamRun(ctx) && normalizeToolName(toolName) != ToolTeamRunStatus {
 		return nil, nil, fmt.Errorf("%s is unavailable inside an active Team Run", normalizeToolName(toolName))
 	}
-	productStore, ok := b.TeamStore.(team.TeamDefinitionRunStore)
+	productStore, ok := b.TeamStore.(team.TeamTemplateRunStore)
 	if !ok || productStore == nil {
-		return nil, nil, fmt.Errorf("Team Definition/Run resources are unavailable")
+		return nil, nil, fmt.Errorf("Team Template/Run resources are unavailable")
 	}
 
 	switch normalizeToolName(toolName) {
@@ -180,6 +184,8 @@ func (b *Broker) executeTeamRunTool(
 		return b.executeTeamRunStart(ctx, sessionID, toolCallID, args, identity, productStore)
 	case ToolTeamRunStatus:
 		return b.executeTeamRunStatus(ctx, args, identity, productStore)
+	case ToolTeamRunPlanPropose:
+		return b.executeTeamRunPlanPropose(ctx, toolCallID, args)
 	default:
 		return nil, nil, fmt.Errorf("unknown Team Run tool: %s", strings.TrimSpace(toolName))
 	}
@@ -191,20 +197,19 @@ func (b *Broker) executeTeamRunCreate(
 	toolCallID string,
 	args map[string]interface{},
 	identity team.ProductIdentity,
-	store team.TeamDefinitionRunStore,
+	store team.TeamTemplateRunStore,
 ) (interface{}, map[string]interface{}, error) {
-	key, _ := args["blueprint_key"].(string)
-	definitionID, _ := args["definition_id"].(string)
-	planID := teamStringArg(args, "plan_id")
+	key, _ := args["template_key"].(string)
+	templateID, _ := args["template_id"].(string)
 	key = strings.TrimSpace(key)
-	definitionID = strings.TrimSpace(definitionID)
+	templateID = strings.TrimSpace(templateID)
 	if selected, ok := team.TeamReferenceFromContext(ctx); ok {
 		// A user-selected @team reference is validated by the HTTP host against
 		// the trusted owner/workspace. Model arguments cannot silently switch
-		// this turn to another published Blueprint.
+		// this turn to another published Template.
 		// The create contract accepts exactly one lookup key, so use the stable
-		// Definition ID and keep the Blueprint key as a later integrity check.
-		definitionID = selected.DefinitionID
+		// Team Template ID and keep the template key as a later integrity check.
+		templateID = selected.TemplateID
 		key = ""
 	}
 	goal, _ := args["goal"].(string)
@@ -234,112 +239,75 @@ func (b *Broker) executeTeamRunCreate(
 	if !ok || preflighter == nil {
 		return nil, nil, fmt.Errorf("Team Run preflight is unavailable")
 	}
-	planRevisionValue, planRevisionSet, err := toolArgInt64(ToolTeamRunCreate, args, "plan_revision")
+	if (key == "") == (templateID == "") {
+		return nil, nil, fmt.Errorf("exactly one of template_key or template_id is required")
+	}
+
+	blueprintStore, ok := b.TeamStore.(team.TeamTemplateRevisionStore)
+	if !ok || blueprintStore == nil {
+		return nil, nil, fmt.Errorf("published Team Template resources are unavailable")
+	}
+	directoryStore, ok := b.TeamStore.(team.TeamTemplateDirectoryStore)
+	if !ok || directoryStore == nil {
+		return nil, nil, fmt.Errorf("published Team Template directory is unavailable")
+	}
+	definition, publishedVersion, err := resolvePublishedTeamTemplate(
+		ctx, store, blueprintStore, directoryStore, identity, templateID, key, requestedVersion,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
-	usePlan := planID != ""
-	if usePlan {
-		if key != "" || definitionID != "" || requestedVersion != 0 {
-			selected, selectedOK := team.TeamReferenceFromContext(ctx)
-			if !selectedOK {
-				return nil, nil, fmt.Errorf("plan_id is mutually exclusive with blueprint_key, definition_id, and version")
-			}
-			if key != "" || requestedVersion != selected.Version {
-				return nil, nil, fmt.Errorf("plan_id must not be combined with model-supplied Blueprint selectors")
-			}
+	blueprint, _, err := team.TeamTemplateConfigFromJSON(definition.Config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode published Team Template: %w", err)
+	}
+	workflowBacked := blueprint != nil && blueprint.Workflow != nil
+
+	providerOverride := strings.TrimSpace(teamStringArg(args, "provider"))
+	modelOverride := strings.TrimSpace(teamStringArg(args, "model"))
+	reasoningOverride := strings.TrimSpace(teamStringArg(args, "reasoning_effort"))
+	var runConfig json.RawMessage
+	if providerOverride != "" || modelOverride != "" || reasoningOverride != "" {
+		if !workflowBacked {
+			return nil, nil, fmt.Errorf("provider/model/reasoning_effort override requires a Team Template with a Workflow")
 		}
-		if !planRevisionSet || planRevisionValue <= 0 {
-			return nil, nil, fmt.Errorf("positive plan_revision is required with plan_id")
+		override := make(map[string]interface{}, 3)
+		if providerOverride != "" {
+			override["provider"] = providerOverride
 		}
-	} else {
-		if planRevisionSet {
-			return nil, nil, fmt.Errorf("plan_revision requires plan_id")
+		if modelOverride != "" {
+			override["model"] = modelOverride
 		}
-		if (key == "") == (definitionID == "") {
-			return nil, nil, fmt.Errorf("exactly one of blueprint_key or definition_id is required")
+		if reasoningOverride != "" {
+			override["reasoning_effort"] = reasoningOverride
 		}
+		encoded, encodeErr := json.Marshal(map[string]interface{}{"routing_override": override})
+		if encodeErr != nil {
+			return nil, nil, fmt.Errorf("encode Team Run routing override: %w", encodeErr)
+		}
+		runConfig = encoded
 	}
 
-	var definition *team.TeamDefinition
-	var publishedVersion int64
-	if usePlan {
-		planRegistry, ok := b.TeamStore.(team.TeamPlanRegistry)
-		if !ok || planRegistry == nil {
-			return nil, nil, fmt.Errorf("Team Plan Registry is unavailable")
-		}
-		plan, err := planRegistry.GetTeamPlan(ctx, identity.OwnerID, identity.WorkspaceID, planID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if plan == nil || plan.WorkspaceID != identity.WorkspaceID {
-			return nil, nil, team.ErrTeamPlanNotFound
-		}
-		planRevision, err := planRegistry.GetTeamPlanRevision(
-			ctx, identity.OwnerID, identity.WorkspaceID, plan.ID, planRevisionValue,
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-		if planRevision == nil || !planRevision.Compiled {
-			return nil, nil, team.ErrTeamPlanRevisionNotFound
-		}
-		if selected, selectedOK := team.TeamReferenceFromContext(ctx); selectedOK &&
-			(planRevision.BlueprintDefinitionID != selected.DefinitionID || planRevision.BlueprintVersion != selected.Version) {
-			return nil, nil, fmt.Errorf("compiled Team Plan does not match the host-selected Blueprint")
-		}
-		publishedVersion = planRevision.BlueprintVersion
-		definition, err = store.GetTeamDefinition(ctx, identity.OwnerID, planRevision.BlueprintDefinitionID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if definition == nil || definition.WorkspaceID != identity.WorkspaceID {
-			return nil, nil, team.ErrTeamDefinitionNotFound
-		}
-	} else {
-		blueprintStore, ok := b.TeamStore.(team.TeamDefinitionBlueprintStore)
-		if !ok || blueprintStore == nil {
-			return nil, nil, fmt.Errorf("published Team Blueprint resources are unavailable")
-		}
-		directoryStore, ok := b.TeamStore.(team.TeamDefinitionDirectoryStore)
-		if !ok || directoryStore == nil {
-			return nil, nil, fmt.Errorf("published Team Blueprint directory is unavailable")
-		}
-		definition, publishedVersion, err = resolvePublishedTeamDefinition(
-			ctx, store, blueprintStore, directoryStore, identity, definitionID, key, requestedVersion,
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
-	idempotencyKey := teamRunToolIdempotencyKey(
-		"create",
-		strings.Join([]string{sessionID, definition.ID, fmt.Sprint(publishedVersion), planID, fmt.Sprint(planRevisionValue), goal}, "\x00"),
-		toolCallID,
+	idempotencyKey := teamChatToolIdempotencyKey(
+		ctx, "create", identity, sessionID, toolCallID,
+		definition.ID, fmt.Sprint(publishedVersion), goal,
+		providerOverride, modelOverride, reasoningOverride,
 	)
 	requestID := strings.TrimSpace(toolCallID)
 	if requestID == "" {
 		requestID = idempotencyKey
 	}
-	requestDefinitionID := definition.ID
-	expectedDefinitionVersion := definition.Version
-	if usePlan {
-		requestDefinitionID = ""
-		expectedDefinitionVersion = 0
-	}
 	run, err := store.CreateTeamRunDraft(ctx, team.TeamRunCreateRequest{
-		OwnerID:                   identity.OwnerID,
-		WorkspaceID:               identity.WorkspaceID,
-		SourceSessionID:           sessionID,
-		RequestedBy:               identity.OwnerID,
-		DefinitionID:              requestDefinitionID,
-		ExpectedDefinitionVersion: expectedDefinitionVersion,
-		PlanID:                    planID,
-		PlanRevision:              planRevisionValue,
-		Goal:                      goal,
-		IdempotencyKey:            idempotencyKey,
-		RequestID:                 requestID,
+		OwnerID:                 identity.OwnerID,
+		WorkspaceID:             identity.WorkspaceID,
+		SourceSessionID:         sessionID,
+		RequestedBy:             identity.OwnerID,
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    goal,
+		Config:                  runConfig,
+		IdempotencyKey:          idempotencyKey,
+		RequestID:               requestID,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -358,10 +326,7 @@ func (b *Broker) executeTeamRunCreate(
 		Run:       projectTeamRunForTool(run),
 		Preflight: preflight,
 	}
-	source := fmt.Sprintf("published Blueprint %s@%d", definition.ID, publishedVersion)
-	if usePlan {
-		source = fmt.Sprintf("compiled Plan %s@%d (Blueprint %s@%d)", planID, planRevisionValue, definition.ID, publishedVersion)
-	}
+	source := fmt.Sprintf("published Template %s@%d", definition.ID, publishedVersion)
 	summary := fmt.Sprintf(
 		"Created inert Team Run draft %s from %s; preflight ready=%t with %d blocker(s). Execution was not started. Review findings and use team_run_start for an explicit user approval.",
 		run.ID, source, preflight != nil && preflight.Ready, preflightBlockerCount(preflight),
@@ -381,7 +346,7 @@ func (b *Broker) executeTeamRunStart(
 	toolCallID string,
 	args map[string]interface{},
 	identity team.ProductIdentity,
-	store team.TeamDefinitionRunStore,
+	store team.TeamTemplateRunStore,
 ) (interface{}, map[string]interface{}, error) {
 	if !team.ConsumeTeamRunStartApproval(ctx) {
 		return nil, nil, fmt.Errorf("explicit user approval is required before starting a Team Run")
@@ -437,7 +402,7 @@ func (b *Broker) executeTeamRunStart(
 		// the registration failure alongside the successful start instead.
 		return teamRunStartToolResult{Operation: ToolTeamRunStart, Run: projectTeamRunForTool(run)}, map[string]interface{}{
 			"run_id":                   run.ID,
-			"team_id":                  run.LegacyTeamID,
+			"team_id":                  run.ID,
 			"required_task_registered": false,
 			"required_task_error":      err.Error(),
 		}, nil
@@ -445,7 +410,7 @@ func (b *Broker) executeTeamRunStart(
 	result := teamRunStartToolResult{Operation: ToolTeamRunStart, Run: projectTeamRunForTool(run)}
 	return result, map[string]interface{}{
 		"run_id":    run.ID,
-		"team_id":   run.LegacyTeamID,
+		"team_id":   run.ID,
 		"status":    run.Status,
 		"phase":     run.Phase,
 		"version":   run.Version,
@@ -480,7 +445,7 @@ func (b *Broker) executeTeamRunStatus(
 	ctx context.Context,
 	args map[string]interface{},
 	identity team.ProductIdentity,
-	store team.TeamDefinitionRunStore,
+	store team.TeamTemplateRunStore,
 ) (interface{}, map[string]interface{}, error) {
 	runID, _ := args["run_id"].(string)
 	runID = strings.TrimSpace(runID)
@@ -512,47 +477,47 @@ func (b *Broker) executeTeamRunStatus(
 		Events:     []team.TeamEventRecord{},
 		NextCursor: afterSeq,
 	}
-	if strings.TrimSpace(run.LegacyTeamID) != "" {
-		tasks, err := b.TeamStore.ListTasks(ctx, team.TaskFilter{
-			TeamID: run.LegacyTeamID,
-			Limit:  teamRunToolLimit + 1,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		result.TaskCount = len(tasks)
-		if len(tasks) > teamRunToolLimit {
-			result.TasksTruncated = true
-			tasks = tasks[:teamRunToolLimit]
-			result.TaskCount = teamRunToolLimit + 1
-		}
-		result.Tasks = tasks
+	tasks, err := b.TeamStore.ListTasks(ctx, team.TaskFilter{
+		TeamID: run.ID,
+		Limit:  teamRunToolLimit + 1,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	result.TaskCount = len(tasks)
+	if len(tasks) > teamRunToolLimit {
+		result.TasksTruncated = true
+		tasks = tasks[:teamRunToolLimit]
+		result.TaskCount = teamRunToolLimit + 1
+	}
+	result.Tasks = tasks
 
-		events, err := b.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
-			TeamID: run.LegacyTeamID, AfterSeq: afterSeq, Limit: teamRunToolLimit,
-		})
-		if err != nil {
-			return nil, nil, err
+	events, err := b.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
+		TeamID: run.ID, AfterSeq: afterSeq, Limit: teamRunToolLimit,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	result.Events = events
+	for _, event := range events {
+		if event.Seq > result.NextCursor {
+			result.NextCursor = event.Seq
 		}
-		result.Events = events
-		for _, event := range events {
-			if event.Seq > result.NextCursor {
-				result.NextCursor = event.Seq
-			}
-		}
-		if summaryReader, ok := b.TeamStore.(team.LatestTeamSummaryReader); ok && summaryReader != nil {
-			latest, err := summaryReader.GetLatestTeamSummary(ctx, run.LegacyTeamID)
-			if err != nil {
-				return nil, nil, err
-			}
-			if latest != nil {
-				result.LatestSummary, _ = latest.Payload["summary"].(string)
-				result.LatestSummary = strings.TrimSpace(result.LatestSummary)
-				if result.LatestSummary != "" {
-					result.LatestSummarySeq = latest.Seq
-				}
-			}
-		}
+	}
+	ref := team.TeamRunTerminalRef{RunID: run.ID, TeamID: run.ID}
+	status := team.TeamStatus(run.Status)
+	summary, err := ref.ReadSummary(ctx, b.TeamStore, status)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Runtime state can lag the latest durable event. Update only this view,
+	// never the persisted Run, its CAS revision or the event page cursor.
+	if team.IsTerminalTeamStatus(status) || summary.Event != nil {
+		result.Run.SummaryState = summary.State
+	}
+	if summary.Text != "" {
+		result.LatestSummary = summary.Text
+		result.LatestSummarySeq = summary.Event.Seq
 	}
 	return result, map[string]interface{}{
 		"run_id":            run.ID,
@@ -560,50 +525,50 @@ func (b *Broker) executeTeamRunStatus(
 		"phase":             run.Phase,
 		"event_count":       len(result.Events),
 		"next_cursor":       result.NextCursor,
-		"summary_state":     run.SummaryState,
+		"summary_state":     result.Run.SummaryState,
 		"summary_available": result.LatestSummary != "",
 	}, nil
 }
 
-func resolvePublishedTeamDefinition(
+func resolvePublishedTeamTemplate(
 	ctx context.Context,
-	store team.TeamDefinitionRunStore,
-	blueprints team.TeamDefinitionBlueprintStore,
-	directoryStore team.TeamDefinitionDirectoryStore,
+	store team.TeamTemplateRunStore,
+	blueprints team.TeamTemplateRevisionStore,
+	directoryStore team.TeamTemplateDirectoryStore,
 	identity team.ProductIdentity,
-	definitionID string,
-	blueprintKey string,
+	templateID string,
+	templateKey string,
 	requestedVersion int64,
-) (*team.TeamDefinition, int64, error) {
-	var definition *team.TeamDefinition
-	if definitionID != "" {
-		found, err := store.GetTeamDefinition(ctx, identity.OwnerID, definitionID)
+) (*team.TeamTemplate, int64, error) {
+	var definition *team.TeamTemplate
+	if templateID != "" {
+		found, err := store.GetTeamTemplate(ctx, identity.OwnerID, templateID)
 		if err != nil {
 			return nil, 0, err
 		}
 		definition = found
 	} else {
-		definitions, err := directoryStore.ListPublishedTeamDefinitions(ctx, identity.OwnerID, identity.WorkspaceID, team.DefaultAvailableTeamsLimit)
+		definitions, err := directoryStore.ListPublishedTeamTemplates(ctx, identity.OwnerID, identity.WorkspaceID, team.DefaultAvailableTeamsLimit)
 		if err != nil {
 			return nil, 0, err
 		}
 		for index := range definitions {
 			candidate := &definitions[index]
-			if candidate.Status != team.TeamDefinitionStatusPublished ||
+			if candidate.Status != team.TeamTemplateStatusPublished ||
 				candidate.WorkspaceID != identity.WorkspaceID ||
 				candidate.PublishedVersion <= 0 {
 				continue
 			}
-			revision, err := blueprints.GetTeamDefinitionVersion(
+			revision, err := blueprints.GetTeamTemplateVersion(
 				ctx, identity.OwnerID, identity.WorkspaceID, candidate.ID, candidate.PublishedVersion,
 			)
 			if err != nil || revision == nil || !revision.Published {
 				continue
 			}
-			blueprint, _, err := team.TeamBlueprintFromConfig(revision.Config)
-			if err == nil && blueprint != nil && blueprint.BlueprintKey == blueprintKey {
+			blueprint, _, err := team.TeamTemplateConfigFromJSON(revision.Config)
+			if err == nil && blueprint != nil && blueprint.TemplateKey == templateKey {
 				if definition != nil {
-					return nil, 0, fmt.Errorf("blueprint_key %q is ambiguous; use a definition_id", blueprintKey)
+					return nil, 0, fmt.Errorf("template_key %q is ambiguous; use a template_id", templateKey)
 				}
 				copy := *candidate
 				definition = &copy
@@ -612,30 +577,30 @@ func resolvePublishedTeamDefinition(
 	}
 	if definition == nil || definition.OwnerID != identity.OwnerID ||
 		definition.WorkspaceID != identity.WorkspaceID ||
-		definition.Status != team.TeamDefinitionStatusPublished ||
+		definition.Status != team.TeamTemplateStatusPublished ||
 		definition.PublishedVersion <= 0 ||
 		definition.Version != definition.PublishedVersion {
-		return nil, 0, fmt.Errorf("published Team Blueprint not found")
+		return nil, 0, fmt.Errorf("published Team Template not found")
 	}
 	publishedVersion := definition.PublishedVersion
 	if requestedVersion > 0 && requestedVersion != publishedVersion {
-		return nil, 0, fmt.Errorf("requested Blueprint version %d does not match published version %d", requestedVersion, publishedVersion)
+		return nil, 0, fmt.Errorf("requested Team Template version %d does not match published version %d", requestedVersion, publishedVersion)
 	}
-	revision, err := blueprints.GetTeamDefinitionVersion(
+	revision, err := blueprints.GetTeamTemplateVersion(
 		ctx, identity.OwnerID, identity.WorkspaceID, definition.ID, publishedVersion,
 	)
 	if err != nil {
 		return nil, 0, err
 	}
 	if revision == nil || !revision.Published || revision.Version != publishedVersion {
-		return nil, 0, fmt.Errorf("published Team Blueprint revision is unavailable")
+		return nil, 0, fmt.Errorf("published Team Template revision is unavailable")
 	}
-	blueprint, _, err := team.TeamBlueprintFromConfig(revision.Config)
+	blueprint, _, err := team.TeamTemplateConfigFromJSON(revision.Config)
 	if err != nil {
-		return nil, 0, fmt.Errorf("decode published Team Blueprint: %w", err)
+		return nil, 0, fmt.Errorf("decode published Team Template: %w", err)
 	}
-	if blueprintKey != "" && blueprint.BlueprintKey != blueprintKey {
-		return nil, 0, fmt.Errorf("blueprint_key %q does not match the published Definition", blueprintKey)
+	if templateKey != "" && blueprint.TemplateKey != templateKey {
+		return nil, 0, fmt.Errorf("template_key %q does not match the published Team Template", templateKey)
 	}
 	return definition, publishedVersion, nil
 }
@@ -644,26 +609,41 @@ func projectTeamRunForTool(run *team.TeamRun) teamRunToolRun {
 	if run == nil {
 		return teamRunToolRun{}
 	}
-	definitionVersion := int64(0)
-	if run.DefinitionVersion != nil {
-		definitionVersion = *run.DefinitionVersion
+	templateVersion := int64(0)
+	if run.TemplateVersion != nil {
+		templateVersion = *run.TemplateVersion
 	}
 	return teamRunToolRun{
-		ID:                run.ID,
-		DefinitionID:      run.DefinitionID,
-		DefinitionVersion: definitionVersion,
-		PlanID:            run.PlanID,
-		PlanRevision:      run.PlanRevision,
-		BlueprintID:       run.BlueprintDefinitionID,
-		BlueprintVersion:  run.BlueprintVersion,
-		Goal:              run.Goal,
-		Status:            run.Status,
-		Phase:             run.Phase,
-		Version:           run.Version,
-		EventSeq:          run.EventSeq,
-		SummaryState:      run.SummaryState,
-		LegacyTeamID:      run.LegacyTeamID,
+		ID:                  run.ID,
+		TemplateID:          run.TemplateID,
+		TemplateVersion:     templateVersion,
+		TemplateRevisionID:  run.TemplateRevisionID,
+		TemplateContentHash: run.TemplateContentHash,
+		Goal:                run.Goal,
+		Status:              run.Status,
+		Phase:               run.Phase,
+		Version:             run.Version,
+		EventSeq:            run.EventSeq,
+		SummaryState:        run.SummaryState,
 	}
+}
+
+// Chat retries may get a new call ID within the same trusted turn. Only Plan
+// compilation and draft creation share this retry scope; start stays call-bound.
+func teamChatToolIdempotencyKey(
+	ctx context.Context, operation string, identity team.ProductIdentity,
+	sessionID, toolCallID string, inputs ...string,
+) string {
+	turnID := toolctx.TurnID(ctx)
+	if turnID == "" {
+		// Preserve existing keys byte-for-byte for callers without a turn.
+		scope := strings.Join(append([]string{sessionID}, inputs...), "\x00")
+		return teamRunToolIdempotencyKey(operation, scope, toolCallID)
+	}
+	// A string array always marshals and keeps boundaries even for free-form goals.
+	fields := []string{identity.OwnerID, identity.WorkspaceID, strings.TrimSpace(sessionID)}
+	scope, _ := json.Marshal(append(fields, inputs...))
+	return teamRunToolIdempotencyKey("turn:"+operation, string(scope), turnID)
 }
 
 func teamRunToolIdempotencyKey(operation, scope, toolCallID string) string {

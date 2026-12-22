@@ -96,6 +96,25 @@ func EffectiveCompletionRequirement(runMeta *RunMeta) string {
 	return "none"
 }
 
+// WantsStreamingTransport reports whether this run is an internal Team worker
+// task or Team final-summary turn. Those runs have no user-visible stream
+// toggle, while some configured providers (for example Responses-compatible
+// gateways) reject non-streaming requests outright. Hosts enable streaming on
+// the session actor for these turns without changing permissions or tools.
+func WantsStreamingTransport(runMeta *RunMeta) bool {
+	if runMeta == nil {
+		return false
+	}
+	if strings.TrimSpace(runMeta.Source) == FinalSummaryRunSource {
+		return true
+	}
+	if runMeta.Team == nil {
+		return false
+	}
+	return strings.TrimSpace(runMeta.Team.TeamID) != "" &&
+		strings.TrimSpace(runMeta.Team.CurrentTaskID) != ""
+}
+
 // TaskExecutionRouteFromRunMeta reconstructs the observable route summary for
 // the current task run. It is intended for audit/event propagation only; callers
 // must not use it to mutate session defaults or execution permissions.

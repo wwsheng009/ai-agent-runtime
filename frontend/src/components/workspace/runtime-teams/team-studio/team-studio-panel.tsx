@@ -11,11 +11,6 @@ import { TeamFormDialog } from "../team-form-dialog";
 import { buildTeamStudioDraftRequest } from "./team-studio-draft-request";
 import { TeamStudioDependenciesSection } from "./team-studio-dependencies-section";
 import { TeamStudioMembersSection } from "./team-studio-members-section";
-import {
-  TeamStudioPlanBinding,
-  type TeamStudioPlanBindingSelection,
-  type TeamStudioPlanBindingStatus,
-} from "./team-studio-plan-binding";
 import { TeamStudioSettingsSection } from "./team-studio-settings-section";
 import { TeamStudioTasksSection } from "./team-studio-tasks-section";
 import {
@@ -32,9 +27,6 @@ import {
 
 type TeamStudioPanelProps = {
   capabilities: RuntimeTeamProductCapabilities;
-  /** 从「执行计划」详情页跳转过来时，预绑定该计划（跨面板导流）。 */
-  initialPlanId?: string;
-  initialPlanRevision?: number | null;
   /** 三步向导的「高级模式」入口会带上向导已填好的目标与名单。 */
   initialGoal?: string;
   initialMembers?: StudioMember[];
@@ -46,8 +38,6 @@ type TeamStudioPanelProps = {
 
 export function TeamStudioPanel({
   capabilities,
-  initialPlanId,
-  initialPlanRevision = null,
   initialGoal = "",
   initialMembers,
   initialTasks,
@@ -72,16 +62,6 @@ export function TeamStudioPanel({
   );
   const [error, setError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
-  const [planBinding, setPlanBinding] =
-    useState<TeamStudioPlanBindingSelection>({
-      planId: "",
-      planRevision: null,
-    });
-  const [planBindingStatus, setPlanBindingStatus] =
-    useState<TeamStudioPlanBindingStatus>({
-      loading: false,
-      error: null,
-    });
   const idempotencyKeysRef = useRef(new Map<string, string>());
   const requestControllerRef = useRef<AbortController | null>(null);
 
@@ -100,21 +80,6 @@ export function TeamStudioPanel({
   function validate(): string | null {
     if (!goal.trim()) {
       return t("panels.teamsPanels.studio.validation.goal");
-    }
-    if (planBindingStatus.loading) {
-      return t("panels.teamsPanels.studio.validation.planBindingLoading");
-    }
-    if (planBinding.planId) {
-      if (
-        planBindingStatus.error ||
-        !Number.isInteger(planBinding.planRevision) ||
-        (planBinding.planRevision ?? 0) <= 0
-      ) {
-        return (
-          planBindingStatus.error ??
-          t("panels.teamsPanels.studio.validation.planBindingRevision")
-        );
-      }
     }
     const maxRetries = Number(policySettings.maxRetries);
     if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
@@ -282,10 +247,6 @@ export function TeamStudioPanel({
       dependencies,
       policySettings,
       preferenceSettings,
-      planBinding: {
-        planId: planBinding.planId,
-        planRevision: planBinding.planRevision,
-      },
     });
     const fingerprint = JSON.stringify(request);
 
@@ -362,14 +323,6 @@ export function TeamStudioPanel({
               />
             </label>
           </div>
-
-          <TeamStudioPlanBinding
-            disabled={isCreating}
-            initialPlanId={initialPlanId}
-            initialPlanRevision={initialPlanRevision}
-            onSelectionChange={setPlanBinding}
-            onStatusChange={setPlanBindingStatus}
-          />
 
           <div className="mt-4 grid gap-4 xl:grid-cols-2">
             <TeamStudioMembersSection

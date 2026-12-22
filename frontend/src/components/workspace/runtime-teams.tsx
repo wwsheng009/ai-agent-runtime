@@ -8,10 +8,7 @@ import { useSearchParams } from "react-router-dom";
 import { cn } from "@/lib/utils";
 
 import { RuntimeTeamRunsView } from "./runtime-teams/runtime-team-runs-view";
-import { TeamBlueprintsPanel } from "./runtime-teams/team-blueprints-panel";
-import { TeamPlansPanel } from "./runtime-teams/team-plans-panel";
-import { TeamProfilesPanel } from "./runtime-teams/team-profiles-panel";
-import { TeamWorkflowsPanel } from "./runtime-teams/team-workflows-panel";
+import { TeamTemplatesPanel } from "./runtime-teams/team-templates-panel";
 import { TeamsSummarySection } from "./runtime-teams/summary-section";
 import {
   resolveRuntimeTeamsView,
@@ -33,7 +30,7 @@ export function RuntimeTeams({
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedView = searchParams.get("team_view");
   const activeView = resolveRuntimeTeamsView(requestedView);
-  const { setActiveView, openRunFromPlan } = useTeamViewNavigation();
+  const { setActiveView } = useTeamViewNavigation();
   const {
     capabilities: teamRunCapabilities,
     error: teamRunsError,
@@ -87,14 +84,8 @@ export function RuntimeTeams({
         setActiveView={setActiveView}
       />
 
-      {activeView === "blueprints" ? (
-        <TeamBlueprintsPanel />
-      ) : activeView === "workflows" ? (
-        <TeamWorkflowsPanel />
-      ) : activeView === "plans" ? (
-        <TeamPlansPanel onCreateRunFromPlan={openRunFromPlan} />
-      ) : activeView === "profiles" ? (
-        <TeamProfilesPanel />
+      {activeView === "templates" ? (
+        <TeamTemplatesPanel />
       ) : (
         <RuntimeTeamRunsView
           capabilities={teamRunCapabilities}

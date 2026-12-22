@@ -17,8 +17,8 @@ import (
 const agentControlAgentSessionScanLimit = 10000
 
 // ListAgentControlAgents lists AgentControl identity graph rows. When a
-// durable registry store is configured, session/team projections are first
-// materialized into that store; otherwise the handler returns a compatibility
+// durable registry store is configured, this reads its lifecycle-maintained
+// projections; otherwise the handler returns a read-only compatibility
 // projection over the configured session and team stores.
 func (h *Handler) ListAgentControlAgents(w http.ResponseWriter, r *http.Request) {
 	filter, err := parseAgentControlAgentFilter(r)
@@ -29,10 +29,7 @@ func (h *Handler) ListAgentControlAgents(w http.ResponseWriter, r *http.Request)
 	source := "agent_control_projection"
 	var records []agentcontrol.AgentRecord
 	if store := h.getAgentControlAgentStore(); store != nil {
-		if err := h.materializeAgentControlAgentProjections(r.Context(), store, filter); err != nil {
-			h.writeError(w, http.StatusInternalServerError, err)
-			return
-		}
+		// Registry projection/recovery belongs to the host lifecycle, not GET.
 		records, err = store.ListAgentControlAgents(r.Context(), filter)
 		if err != nil {
 			h.writeError(w, http.StatusInternalServerError, err)
@@ -106,7 +103,7 @@ func (h *Handler) materializeAgentControlAgentProjections(ctx context.Context, s
 	if h == nil || store == nil {
 		return nil
 	}
-	// G5：物化是一次 O(sessions) 的全量扫描，spawn 门控、列表刷新与周期对账都会
+	// G5：物化是一次 O(sessions) 的全量扫描，显式清理与周期对账都会
 	// 触发；单飞锁保证同一时刻只有一次扫描 + 写入在进行，避免重复扫描与重复写。
 	h.agentControlMaterializeMu.Lock()
 	defer h.agentControlMaterializeMu.Unlock()
@@ -116,10 +113,6 @@ func (h *Handler) materializeAgentControlAgentProjections(ctx context.Context, s
 	if err := h.sweepStaleAgentControlAgentRegistry(ctx, store); err != nil {
 		return err
 	}
-	// P0-A/P0-B（2026-09-30，与 CLI 宿主同构）：轻量子会话的完成订阅是进程内存
-	// 态，宿主重启后按 root 收敛一次——重建订阅 + 把重启窗口内丢失的子会话终态
-	// 补投影（mailbox + 通知 + run 终态收敛）。每进程每 root 一次。
-	h.recoverAgentChildCompletions(ctx, store)
 	records, err := h.projectAgentControlAgents(ctx, projectionAgentFilter(filter))
 	if err != nil {
 		return err
@@ -325,6 +318,11 @@ func (h *Handler) projectAgentControlSessionAgents(ctx context.Context, filter a
 		if session == nil {
 			continue
 		}
+		if agentcontrol.IsBatchWorkerSession(session) {
+			// Batch workers are projected by the durable batch ledger, not as
+			// ordinary subagent_spawn registry children.
+			continue
+		}
 		sessionID := strings.TrimSpace(session.ID)
 		if sessionID == "" {
 			continue
@@ -449,7 +447,7 @@ func (h *Handler) projectAgentControlTeamAgents(ctx context.Context, filter agen
 				SessionID:       sessionID,
 				AgentPath:       path,
 				Depth:           1,
-				AgentType:       firstNonEmptyString(strings.TrimSpace(mate.Profile), agentcontrol.AgentTypeTeamTeammate),
+				AgentType:       firstNonEmptyString(strings.TrimSpace(mate.MemberKey), agentcontrol.AgentTypeTeamTeammate),
 				Nickname:        strings.TrimSpace(mate.Name),
 				Workflow:        agentcontrol.WorkflowSpawnTeam,
 				TeamID:          teamID,
@@ -526,6 +524,7 @@ func (h *Handler) SetAgentControlAgentStore(store agentcontrol.AgentRegistryStor
 	if h == nil {
 		return
 	}
+	h.resetAgentChildCompletionReplayClaims()
 	h.agentControlMu.Lock()
 	oldService := h.agentControlRegistryService
 	h.agentControlRegistryService = nil

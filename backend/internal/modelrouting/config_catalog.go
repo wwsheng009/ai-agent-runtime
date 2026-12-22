@@ -96,44 +96,37 @@ func (c *ConfigCatalog) ResolveProviderName(name string) string {
 }
 
 func (c *ConfigCatalog) DefaultModel(provider string) string {
-	cfgProvider, _, ok := c.resolveProviderModel(provider, "")
+	cfgProvider, model, ok := c.resolveProviderModel(provider, "")
 	if !ok {
 		return ""
 	}
-	model := strings.TrimSpace(cfgProvider.DefaultModel)
-	if model == "" {
-		return ""
+	// The resolver feeds this name back into SupportsModel. For verified
+	// lists keep the same input as RuntimeCatalog: mapping an alias here
+	// could apply a second mapping (e.g. "*") to its target later.
+	if len(cfgProvider.SupportedModels) > 0 {
+		return model
+	}
+	// Keep the requested name if mapping it would bypass its own card.
+	// A target-only configuration still exposes the mapped default.
+	if _, ok := runtimellm.ResolveModelCapabilitySpec(model, cfgProvider.ModelCapabilities); ok {
+		return model
 	}
 	return agentconfig.ApplyModelMapping(&cfgProvider, model)
 }
 
 func (c *ConfigCatalog) SupportsModel(provider, model string) (bool, bool) {
-	cfgProvider, mappedModel, ok := c.resolveProviderModel(provider, model)
+	cfgProvider, requestedModel, ok := c.resolveProviderModel(provider, model)
 	if !ok {
 		return false, false
 	}
-	if len(cfgProvider.ModelCapabilities) > 0 {
-		if _, found := runtimellm.ResolveModelCapabilitySpec(mappedModel, cfgProvider.ModelCapabilities); found {
-			return true, true
-		}
-		originalModel := strings.TrimSpace(model)
-		if originalModel != "" && mappedModel != originalModel {
-			if _, found := runtimellm.ResolveModelCapabilitySpec(originalModel, cfgProvider.ModelCapabilities); found {
-				return true, true
-			}
-		}
-		return false, true
+	if supported, configured := runtimellm.ConfiguredModelAvailability(requestedModel, cfgProvider.ModelMappings, cfgProvider.SupportedModels); configured {
+		return supported, true
 	}
-	if len(cfgProvider.SupportedModels) > 0 {
-		for _, supported := range cfgProvider.SupportedModels {
-			if strings.EqualFold(strings.TrimSpace(supported), strings.TrimSpace(model)) ||
-				strings.EqualFold(strings.TrimSpace(supported), mappedModel) {
-				return true, true
-			}
-		}
-		return false, true
+	if len(cfgProvider.ModelCapabilities) == 0 {
+		return false, false
 	}
-	return false, false
+	_, _, found := runtimellm.ResolveMappedModelCapability(requestedModel, cfgProvider.ModelMappings, cfgProvider.ModelCapabilities)
+	return found, true
 }
 
 func (c *ConfigCatalog) SupportsReasoningEffort(provider, model, effort string) (bool, bool) {
@@ -189,19 +182,15 @@ func (c *ConfigCatalog) resolveProviderModel(provider, model string) (agentconfi
 	if model == "" {
 		return cfgProvider, "", false
 	}
-	return cfgProvider, agentconfig.ApplyModelMapping(&cfgProvider, model), true
+	return cfgProvider, model, true
 }
 
 func (c *ConfigCatalog) resolveModelCapability(provider, model string) (agentconfig.ModelCapabilitySpec, bool) {
-	cfgProvider, mappedModel, ok := c.resolveProviderModel(provider, model)
+	cfgProvider, requestedModel, ok := c.resolveProviderModel(provider, model)
 	if !ok {
 		return agentconfig.ModelCapabilitySpec{}, false
 	}
-	capability, found := runtimellm.ResolveModelCapabilitySpec(mappedModel, cfgProvider.ModelCapabilities)
-	originalModel := strings.TrimSpace(model)
-	if !found && mappedModel != originalModel {
-		capability, found = runtimellm.ResolveModelCapabilitySpec(originalModel, cfgProvider.ModelCapabilities)
-	}
+	_, capability, found := runtimellm.ResolveMappedModelCapability(requestedModel, cfgProvider.ModelMappings, cfgProvider.ModelCapabilities)
 	return capability, found
 }
 

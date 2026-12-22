@@ -106,15 +106,15 @@ type TeamOutputPreferences struct {
 // preference precedence. Task instructions themselves are not accepted as a
 // policy input.
 type TeamSettingsLayers struct {
-	RuntimePolicy      TeamPolicy
-	GlobalPolicy       TeamPolicy
-	TeamPolicy         TeamPolicy
-	ProfilePolicy      TeamPolicy
-	GlobalPreferences  TeamPreferences
-	TeamPreferences    TeamPreferences
-	ProfilePreferences TeamPreferences
-	RunOverrides       TeamPreferences
-	TaskOverrides      TeamPreferences
+	RuntimePolicy     TeamPolicy
+	GlobalPolicy      TeamPolicy
+	TeamPolicy        TeamPolicy
+	RolePolicy        TeamPolicy
+	GlobalPreferences TeamPreferences
+	TeamPreferences   TeamPreferences
+	RolePreferences   TeamPreferences
+	RunOverrides      TeamPreferences
+	TaskOverrides     TeamPreferences
 }
 
 type TeamEffectiveSettings struct {
@@ -682,7 +682,7 @@ func ResolveTeamEffectiveSettings(layers TeamSettingsLayers) (*TeamEffectiveSett
 		layers.RuntimePolicy,
 		layers.GlobalPolicy,
 		layers.TeamPolicy,
-		layers.ProfilePolicy,
+		layers.RolePolicy,
 	)
 	if err != nil {
 		return nil, err
@@ -691,7 +691,7 @@ func ResolveTeamEffectiveSettings(layers TeamSettingsLayers) (*TeamEffectiveSett
 		DefaultTeamPreferences(),
 		layers.GlobalPreferences,
 		layers.TeamPreferences,
-		layers.ProfilePreferences,
+		layers.RolePreferences,
 		layers.RunOverrides,
 		layers.TaskOverrides,
 	)

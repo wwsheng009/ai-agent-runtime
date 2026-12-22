@@ -7,22 +7,23 @@ import (
 )
 
 var (
-	ErrTeamMemberBindingNotFound        = errors.New("Team member binding not found")
-	ErrTeamMemberBindingConflict        = errors.New("Team member binding conflicts with an existing binding")
-	ErrTeamMemberBindingVersionConflict = errors.New("Team member binding version conflict")
-	ErrTeamMemberBindingProfileMismatch = errors.New("Team member binding profile mismatch")
-	ErrTeamMemberBindingDisabled        = errors.New("Team member binding is disabled")
+	ErrTeamMemberBindingNotFound             = errors.New("Team member binding not found")
+	ErrTeamMemberBindingConflict             = errors.New("Team member binding conflicts with an existing binding")
+	ErrTeamMemberBindingVersionConflict      = errors.New("Team member binding version conflict")
+	ErrTeamMemberBindingRoleMismatch         = errors.New("Team member binding member key mismatch")
+	ErrTeamMemberBindingCapacityInsufficient = errors.New("Team member binding capacity is insufficient")
+	ErrTeamMemberBindingDisabled             = errors.New("Team member binding is disabled")
 )
 
-// TeamMemberBinding assigns a workspace user to a reusable Profile. It is
-// deliberately separate from a runtime teammate session: a binding supplies
+// TeamMemberBinding assigns a workspace user to a Blueprint member slot. It
+// is deliberately separate from a runtime teammate session: a binding supplies
 // identity and capacity, while each Team Run still creates an isolated worker
 // session.
 type TeamMemberBinding struct {
 	ID          string    `json:"id"`
 	WorkspaceID string    `json:"workspace_id"`
 	UserID      string    `json:"user_id"`
-	ProfileKey  string    `json:"profile_key"`
+	MemberKey   string    `json:"member_key"`
 	DisplayName string    `json:"display_name,omitempty"`
 	Capacity    int       `json:"capacity"`
 	Enabled     bool      `json:"enabled"`
@@ -37,7 +38,7 @@ type TeamMemberBindingRequest struct {
 	ID              string
 	WorkspaceID     string
 	UserID          string
-	ProfileKey      string
+	MemberKey       string
 	DisplayName     string
 	Capacity        int
 	Enabled         bool

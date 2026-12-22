@@ -95,13 +95,13 @@ func TestRunPurgesAcrossRelatedStoresWithProtection(t *testing.T) {
 	require.Equal(t, int64(1), queryInt(t, fixture.paths.Schedule, `SELECT COUNT(*) FROM schedule_tasks WHERE id='task-protected'`))
 
 	// team 级联
-	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM teams WHERE id='team-old'`))
-	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_events WHERE team_id='team-old'`))
-	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM teammates WHERE session_id='old-team'`))
-	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM teammates WHERE team_id='team-old'`))
-	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM orchestrator_owner_leases WHERE team_id='team-old'`))
-	require.Equal(t, int64(1), queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM teams WHERE id='team-lease-protected'`))
-	require.Equal(t, int64(1), queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM teams WHERE id='team-protected'`))
+	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_runs WHERE id='team-old'`))
+	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_run_events WHERE run_id='team-old'`))
+	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_run_workers WHERE session_id='old-team'`))
+	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_run_workers WHERE run_id='team-old'`))
+	require.Zero(t, queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_run_owner_leases WHERE run_id='team-old'`))
+	require.Equal(t, int64(1), queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_runs WHERE id='team-lease-protected'`))
+	require.Equal(t, int64(1), queryInt(t, fixture.paths.Team, `SELECT COUNT(*) FROM team_runs WHERE id='team-protected'`))
 
 	// 保护会话一律保留
 	for _, sessionID := range []string{

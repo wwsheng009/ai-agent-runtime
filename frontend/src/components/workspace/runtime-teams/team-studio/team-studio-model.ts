@@ -2,7 +2,6 @@ export type StudioMember = {
   id: string;
   name: string;
   role: string;
-  profile: string;
   capabilities: string;
   session_id: string;
   state: string;
@@ -54,7 +53,6 @@ export const defaultMembers: StudioMember[] = [
     id: "member-1",
     name: "Reviewer",
     role: "reviewer",
-    profile: "reviewer",
     capabilities: "",
     session_id: "",
     state: "idle",
@@ -63,7 +61,6 @@ export const defaultMembers: StudioMember[] = [
     id: "member-2",
     name: "Implementer",
     role: "implementer",
-    profile: "implementer",
     capabilities: "",
     session_id: "",
     state: "idle",

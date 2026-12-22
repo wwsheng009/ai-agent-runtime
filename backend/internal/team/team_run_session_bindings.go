@@ -119,7 +119,7 @@ func (s *SQLiteStore) BindTeamRunSessions(
 		if current == nil || current.WorkspaceID != workspaceID {
 			return ErrTeamRunNotFound
 		}
-		if current.Status != TeamRunStatusDraft || current.Phase != TeamRunPhaseDraft || strings.TrimSpace(current.LegacyTeamID) != "" {
+		if !teamRunIsDraft(current) {
 			return ErrTeamRunNotEditable
 		}
 		if current.Version != request.ExpectedVersion {
@@ -153,7 +153,7 @@ func (s *SQLiteStore) BindTeamRunSessions(
 			UPDATE team_runs
 			SET config_snapshot_json = ?, snapshot_checksum = ?, version = version + 1
 			WHERE id = ? AND owner_id = ? AND workspace_id = ? AND status = ? AND phase = ?
-			  AND legacy_team_id = '' AND version = ? AND snapshot_checksum = ?
+			  AND started_at IS NULL AND version = ? AND snapshot_checksum = ?
 		`, string(encoded), digestTeamResource(encoded), runID, ownerID, workspaceID,
 			TeamRunStatusDraft, TeamRunPhaseDraft, request.ExpectedVersion, checksum)
 		if err != nil {
@@ -192,7 +192,7 @@ func (s *SQLiteStore) prepareTeamRunSessionBindings(
 	if plan == nil || plan.Run == nil {
 		return 0, ErrTeamRunNotFound
 	}
-	if plan.Run.Status != TeamRunStatusDraft || plan.Run.Phase != TeamRunPhaseDraft || strings.TrimSpace(plan.Run.LegacyTeamID) != "" {
+	if !teamRunIsDraft(plan.Run) {
 		// Let Start own idempotency and invalid-transition handling for an
 		// already-started Run. No new Sessions are needed in this state.
 		return request.ExpectedVersion, nil
@@ -211,17 +211,30 @@ func (s *SQLiteStore) prepareTeamRunSessionBindings(
 		if strings.TrimSpace(slot.SessionID) != "" {
 			continue
 		}
+		roleSnapshotJSON := ""
+		if snapshot, snapshotErr := FrozenTeamRoleSnapshot(Team{
+			ExecutionPromptSnapshot: plan.Run.Snapshot,
+			ExecutionPromptChecksum: plan.Run.SnapshotChecksum,
+		}, slot.MemberKey); snapshotErr != nil {
+			return 0, snapshotErr
+		} else if snapshot != nil {
+			encoded, encodeErr := json.Marshal(snapshot)
+			if encodeErr != nil {
+				return 0, fmt.Errorf("encode frozen Team role snapshot: %w", encodeErr)
+			}
+			roleSnapshotJSON = string(encoded)
+		}
 		sessionID, created, err := provisionTeamRunSession(ctx, provisioner, TeamRunSessionProvisionRequest{
-			OwnerID:     plan.Run.OwnerID,
-			WorkspaceID: plan.Run.WorkspaceID,
-			RunID:       plan.Run.ID,
-			SlotPath:    slot.Path,
-			MemberKey:   slot.MemberKey,
-			DisplayName: slot.DisplayName,
-			Role:        slot.Role,
-			Profile:     slot.Profile,
-			UserID:      slot.UserID,
-			RequestID:   request.RequestID,
+			OwnerID:          plan.Run.OwnerID,
+			WorkspaceID:      plan.Run.WorkspaceID,
+			RunID:            plan.Run.ID,
+			SlotPath:         slot.Path,
+			MemberKey:        slot.MemberKey,
+			DisplayName:      slot.DisplayName,
+			Role:             slot.Role,
+			RoleSnapshotJSON: roleSnapshotJSON,
+			UserID:           slot.UserID,
+			RequestID:        request.RequestID,
 		})
 		if err != nil {
 			releaseCreated()
@@ -241,7 +254,6 @@ func (s *SQLiteStore) prepareTeamRunSessionBindings(
 			MemberKey:   slot.MemberKey,
 			DisplayName: slot.DisplayName,
 			Role:        slot.Role,
-			Profile:     slot.Profile,
 		})
 	}
 	if len(bindings) == 0 {
@@ -295,50 +307,51 @@ func teamRunSessionSlots(snapshot json.RawMessage) ([]TeamRunSessionSlot, error)
 	if err := json.Unmarshal(snapshot, &envelope); err != nil {
 		return nil, fmt.Errorf("%w: decode working snapshot: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
+	return teamRunSessionSlotsFromEnvelope(envelope)
+}
+
+func teamRunSessionSlotsFromEnvelope(envelope teamRunSnapshotEnvelope) ([]TeamRunSessionSlot, error) {
+	blueprint, err := templateConfigFromSnapshot(envelope.TemplateConfig)
+	if err != nil {
+		return nil, err
+	}
+	return teamRunSessionSlotsForTemplateConfig(envelope, blueprint)
+}
+
+func teamRunSessionSlotsForTemplateConfig(envelope teamRunSnapshotEnvelope, blueprint *TeamTemplateConfig) ([]TeamRunSessionSlot, error) {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(envelope.Config, &object); err != nil || object == nil {
 		return nil, fmt.Errorf("%w: decode runtime Team Run config", ErrTeamRunSnapshotCorrupt)
 	}
-	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamDefinitionConfigBytes); err != nil {
+	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamTemplateConfigBytes); err != nil {
 		return nil, fmt.Errorf("%w: invalid runtime Team Run config: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
 
 	slots := make([]TeamRunSessionSlot, 0)
-	if blueprint, err := blueprintFromSnapshot(envelope.BlueprintConfig); err != nil {
-		return nil, err
-	} else if blueprint != nil {
-		if firstJSONText(object, "lead_session_id") == "" {
-			slots = append(slots, TeamRunSessionSlot{
-				Path:        "lead_session_id",
-				MemberKey:   "lead",
-				DisplayName: "Lead",
-				Role:        "lead",
-				Profile:     blueprint.LeadProfileRef.ProfileKey,
-				SessionID:   "",
-			})
-		}
+	if blueprint != nil && firstJSONText(object, "lead_session_id") == "" {
+		slots = append(slots, TeamRunSessionSlot{
+			Path:        "lead_session_id",
+			MemberKey:   "lead",
+			DisplayName: "Lead",
+			Role:        "lead",
+		})
 	}
 	for _, field := range []string{"members", "teammates"} {
 		raw, ok := object[field]
 		if !ok || len(raw) == 0 || string(raw) == "null" {
-			if field == "members" {
-				if blueprint, err := blueprintFromSnapshot(envelope.BlueprintConfig); err != nil {
-					return nil, err
-				} else if blueprint != nil {
-					enabledIndex := 0
-					for _, member := range blueprint.Members {
-						if !member.Enabled {
-							continue
-						}
-						slots = append(slots, TeamRunSessionSlot{
-							Path:        fmt.Sprintf("members[%d]", enabledIndex),
-							MemberKey:   member.MemberKey,
-							DisplayName: member.DisplayName,
-							Role:        member.MemberKey,
-							Profile:     member.ProfileRef.ProfileKey,
-						})
-						enabledIndex++
+			if field == "members" && blueprint != nil {
+				enabledIndex := 0
+				for _, member := range blueprint.Members {
+					if !member.Enabled {
+						continue
 					}
+					slots = append(slots, TeamRunSessionSlot{
+						Path:        fmt.Sprintf("members[%d]", enabledIndex),
+						MemberKey:   member.MemberKey,
+						DisplayName: member.DisplayName,
+						Role:        member.MemberKey,
+					})
+					enabledIndex++
 				}
 			}
 			continue
@@ -361,9 +374,6 @@ func teamRunSessionSlots(snapshot json.RawMessage) ([]TeamRunSessionSlot, error)
 				slots[index].UserID = strings.TrimSpace(binding.UserID)
 				if slots[index].DisplayName == "" {
 					slots[index].DisplayName = binding.DisplayName
-				}
-				if slots[index].Profile == "" {
-					slots[index].Profile = binding.ProfileKey
 				}
 			}
 		}
@@ -392,20 +402,20 @@ func seedTeamRunLeadSession(config json.RawMessage, sourceSessionID string) (jso
 	if err != nil {
 		return nil, fmt.Errorf("encode Team Run lead session: %w", err)
 	}
-	normalized, err := NormalizeTeamProductConfigJSON(encoded, maxTeamDefinitionConfigBytes)
+	normalized, err := NormalizeTeamProductConfigJSON(encoded, maxTeamTemplateConfigBytes)
 	if err != nil {
 		return nil, err
 	}
 	return normalized, nil
 }
 
-func blueprintFromSnapshot(raw json.RawMessage) (*TeamBlueprint, error) {
+func templateConfigFromSnapshot(raw json.RawMessage) (*TeamTemplateConfig, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
-	blueprint, _, err := TeamBlueprintFromConfig(raw)
+	blueprint, _, err := TeamTemplateConfigFromJSON(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode Blueprint for Session provisioning: %v", ErrTeamRunSnapshotCorrupt, err)
+		return nil, fmt.Errorf("%w: decode Team Template for Session provisioning: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
 	return blueprint, nil
 }
@@ -415,22 +425,13 @@ func teamRunSessionSlotFromEntry(field string, index int, entry map[string]json.
 	if id == "" {
 		id = fmt.Sprintf("member-%d", index+1)
 	}
-	role := firstJSONText(entry, "role", "profile")
-	profile := firstJSONText(entry, "profile")
-	if profile == "" {
-		var profileRef map[string]json.RawMessage
-		if raw := entry["profile_ref"]; len(raw) > 0 {
-			_ = json.Unmarshal(raw, &profileRef)
-			profile = firstJSONText(profileRef, "profile_key")
-		}
-	}
-	name := firstJSONText(entry, "name", "display_name", "role", "profile", "member_key", "id")
+	role := firstJSONText(entry, "role")
+	name := firstJSONText(entry, "name", "display_name", "role", "member_key", "id")
 	return TeamRunSessionSlot{
 		Path:        fmt.Sprintf("%s[%d]", field, index),
 		MemberKey:   id,
 		DisplayName: name,
 		Role:        role,
-		Profile:     profile,
 		SessionID:   firstJSONText(entry, "session_id"),
 	}
 }
@@ -449,14 +450,13 @@ func firstJSONText(values map[string]json.RawMessage, keys ...string) string {
 	return ""
 }
 
-func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRunSessionBinding) (json.RawMessage, bool, error) {
+// teamRunBindingConfig expands the frozen Template defaults into a private
+// copy. Preview and Start must see the same member order, including disabled
+// member filtering and the distinction between missing and empty members.
+func teamRunBindingConfig(raw json.RawMessage, blueprint *TeamTemplateConfig) (map[string]json.RawMessage, error) {
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(envelope.Config, &object); err != nil || object == nil {
-		return nil, false, fmt.Errorf("%w: decode runtime Team Run config", ErrTeamRunSnapshotCorrupt)
-	}
-	blueprint, err := blueprintFromSnapshot(envelope.BlueprintConfig)
-	if err != nil {
-		return nil, false, err
+	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
+		return nil, fmt.Errorf("%w: decode runtime Team Run config", ErrTeamRunSnapshotCorrupt)
 	}
 	if blueprint != nil {
 		if _, ok := object["members"]; !ok || string(object["members"]) == "null" {
@@ -466,24 +466,23 @@ func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRu
 					continue
 				}
 				members = append(members, map[string]json.RawMessage{
-					"id":      json.RawMessage(strconv.Quote(member.MemberKey)),
-					"name":    json.RawMessage(strconv.Quote(member.DisplayName)),
-					"role":    json.RawMessage(strconv.Quote(member.MemberKey)),
-					"profile": json.RawMessage(strconv.Quote(member.ProfileRef.ProfileKey)),
-					"state":   json.RawMessage(strconv.Quote(string(TeammateStateIdle))),
+					"id":    json.RawMessage(strconv.Quote(member.MemberKey)),
+					"name":  json.RawMessage(strconv.Quote(member.DisplayName)),
+					"role":  json.RawMessage(strconv.Quote(member.MemberKey)),
+					"state": json.RawMessage(strconv.Quote(string(TeammateStateIdle))),
 				})
 			}
 			encoded, err := json.Marshal(members)
 			if err != nil {
-				return nil, false, fmt.Errorf("encode Blueprint Team Run members: %w", err)
+				return nil, fmt.Errorf("encode Team Template Team Run members: %w", err)
 			}
 			object["members"] = encoded
 		} else {
 			var members []map[string]json.RawMessage
 			if err := json.Unmarshal(object["members"], &members); err != nil {
-				return nil, false, fmt.Errorf("%w: members must be an array", ErrTeamRunSnapshotCorrupt)
+				return nil, fmt.Errorf("%w: members must be an array", ErrTeamRunSnapshotCorrupt)
 			}
-			blueprintMembers := make(map[string]TeamBlueprintMember, len(blueprint.Members))
+			blueprintMembers := make(map[string]TeamTemplateMember, len(blueprint.Members))
 			for _, member := range blueprint.Members {
 				blueprintMembers[member.MemberKey] = member
 			}
@@ -510,16 +509,13 @@ func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRu
 				if firstJSONText(entry, "role") == "" {
 					entry["role"] = json.RawMessage(strconv.Quote(member.MemberKey))
 				}
-				if firstJSONText(entry, "profile") == "" {
-					entry["profile"] = json.RawMessage(strconv.Quote(member.ProfileRef.ProfileKey))
-				}
 				if firstJSONText(entry, "state") == "" {
 					entry["state"] = json.RawMessage(strconv.Quote(string(TeammateStateIdle)))
 				}
 			}
 			encoded, err := json.Marshal(members)
 			if err != nil {
-				return nil, false, fmt.Errorf("encode Blueprint runtime members: %w", err)
+				return nil, fmt.Errorf("encode Team Template runtime members: %w", err)
 			}
 			object["members"] = encoded
 		}
@@ -528,6 +524,18 @@ func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRu
 		}
 	}
 
+	return object, nil
+}
+
+func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRunSessionBinding) (json.RawMessage, bool, error) {
+	blueprint, err := templateConfigFromSnapshot(envelope.TemplateConfig)
+	if err != nil {
+		return nil, false, err
+	}
+	object, err := teamRunBindingConfig(envelope.Config, blueprint)
+	if err != nil {
+		return nil, false, err
+	}
 	allowed := make(map[string]struct{})
 	for _, field := range []string{"members", "teammates"} {
 		var entries []map[string]json.RawMessage
@@ -598,9 +606,6 @@ func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRu
 		if firstJSONText(entry, "role") == "" && binding.Role != "" {
 			entry["role"] = json.RawMessage(strconv.Quote(binding.Role))
 		}
-		if firstJSONText(entry, "profile") == "" && binding.Profile != "" {
-			entry["profile"] = json.RawMessage(strconv.Quote(binding.Profile))
-		}
 		if firstJSONText(entry, "state") == "" {
 			entry["state"] = json.RawMessage(strconv.Quote(string(TeammateStateIdle)))
 		}
@@ -626,7 +631,7 @@ func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRu
 	if err != nil {
 		return nil, false, fmt.Errorf("encode Team Run config with Session bindings: %w", err)
 	}
-	normalized, err := NormalizeTeamProductConfigJSON(encoded, maxTeamDefinitionConfigBytes)
+	normalized, err := NormalizeTeamProductConfigJSON(encoded, maxTeamTemplateConfigBytes)
 	if err != nil {
 		return nil, false, err
 	}

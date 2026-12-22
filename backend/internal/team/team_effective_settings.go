@@ -6,19 +6,20 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 )
 
 const TeamRunEffectiveSettingsSchemaVersion = 1
 
 // TeamRunMemberEffectiveSettings is the resolved, inspectable settings for one
-// snapshot member. MemberKey is the Blueprint/runtime member identity, not a
+// snapshot member. MemberKey is the Team Template/runtime member identity, not a
 // runtime session id.
 type TeamRunMemberEffectiveSettings struct {
-	MemberKey      string                `json:"member_key"`
-	DisplayName    string                `json:"display_name,omitempty"`
-	ProfileKey     string                `json:"profile_key,omitempty"`
-	ProfileVersion int64                 `json:"profile_version,omitempty"`
-	Settings       TeamEffectiveSettings `json:"settings"`
+	MemberKey   string                `json:"member_key"`
+	DisplayName string                `json:"display_name,omitempty"`
+	RoleName    string                `json:"role_name,omitempty"`
+	Settings    TeamEffectiveSettings `json:"settings"`
 }
 
 // TeamRunEffectiveSettings is persisted in the Run snapshot so preflight,
@@ -32,9 +33,8 @@ type TeamRunEffectiveSettings struct {
 }
 
 type TeamRunEffectiveSettingsInput struct {
-	Blueprint        *TeamBlueprint
-	Config           json.RawMessage
-	ResolvedProfiles []TeamBlueprintResolvedProfileReference
+	Template *TeamTemplateConfig
+	Config   json.RawMessage
 }
 
 // BuildTeamRunEffectiveSettings resolves Team and per-member policy/preference
@@ -49,17 +49,17 @@ func BuildTeamRunEffectiveSettings(input TeamRunEffectiveSettingsInput) (*TeamRu
 
 	var teamPolicy TeamPolicy
 	var teamPreferences TeamPreferences
-	if input.Blueprint != nil {
-		if len(bytes.TrimSpace(input.Blueprint.Policy)) > 0 {
-			teamPolicy, err = decodeNormalizedTeamPolicy(input.Blueprint.Policy)
+	if input.Template != nil {
+		if len(bytes.TrimSpace(input.Template.Policy)) > 0 {
+			teamPolicy, err = decodeNormalizedTeamPolicy(input.Template.Policy)
 			if err != nil {
-				return nil, fmt.Errorf("decode Blueprint policy: %w", err)
+				return nil, fmt.Errorf("decode Team Template policy: %w", err)
 			}
 		}
-		if len(bytes.TrimSpace(input.Blueprint.Preferences)) > 0 {
-			teamPreferences, err = decodeNormalizedTeamPreferences(input.Blueprint.Preferences)
+		if len(bytes.TrimSpace(input.Template.Preferences)) > 0 {
+			teamPreferences, err = decodeNormalizedTeamPreferences(input.Template.Preferences)
 			if err != nil {
-				return nil, fmt.Errorf("decode Blueprint preferences: %w", err)
+				return nil, fmt.Errorf("decode Team Template preferences: %w", err)
 			}
 		}
 	}
@@ -81,21 +81,18 @@ func BuildTeamRunEffectiveSettings(input TeamRunEffectiveSettingsInput) (*TeamRu
 		teamSettings.Policy = merged
 	}
 
-	resolvedProfiles := make(map[string]TeamBlueprintResolvedProfileReference, len(input.ResolvedProfiles))
-	for _, reference := range input.ResolvedProfiles {
-		memberKey := strings.TrimSpace(reference.MemberKey)
-		if memberKey == "" {
-			continue
-		}
-		resolvedProfiles[memberKey] = reference
-	}
-
 	config, err := decodeTeamRunStartConfig(input.Config)
 	if err != nil {
 		return nil, err
 	}
-	memberSpecs := append([]teamRunMemberSpec(nil), config.Members...)
-	memberSpecs = append(memberSpecs, config.Teammates...)
+	// A draft can freeze a member's settings before it owns a Session.
+	// Use the same roster as preflight, not just explicit runtime bindings.
+	memberSpecs, _, err := teamRunPreviewMembersForTemplateConfig(config, teamRunSnapshotEnvelope{
+		Config: input.Config,
+	}, input.Template)
+	if err != nil {
+		return nil, err
+	}
 	members := make([]TeamRunMemberEffectiveSettings, 0, len(memberSpecs))
 	seen := make(map[string]struct{}, len(memberSpecs))
 	for index, spec := range memberSpecs {
@@ -110,28 +107,30 @@ func BuildTeamRunEffectiveSettings(input TeamRunEffectiveSettingsInput) (*TeamRu
 		member := TeamRunMemberEffectiveSettings{
 			MemberKey:   memberKey,
 			DisplayName: firstNonEmptyString(strings.TrimSpace(spec.Name), strings.TrimSpace(spec.Role), memberKey),
-			ProfileKey:  strings.TrimSpace(spec.Profile),
 			Settings:    *teamSettings,
 		}
-		if reference, ok := resolvedProfiles[memberKey]; ok {
-			member.ProfileKey = firstNonEmptyString(strings.TrimSpace(reference.ProfileKey), member.ProfileKey)
-			member.ProfileVersion = reference.Version
-			profilePolicy, profilePreferences, profileErr := teamProfileSettingsLayers(reference.Config)
-			if profileErr != nil {
-				return nil, fmt.Errorf("resolve Profile settings for member %q: %w", memberKey, profileErr)
+		if role, _, ok := templateMemberRole(input.Template, memberKey); ok {
+			normalizedRole, normalizeErr := agentdef.NormalizeRoleSpec(role)
+			if normalizeErr != nil {
+				return nil, fmt.Errorf("resolve RoleSpec settings for member %q: %w", memberKey, normalizeErr)
+			}
+			member.RoleName = normalizedRole.Name
+			rolePolicy, rolePreferences, roleErr := teamRoleSettingsLayers(normalizedRole)
+			if roleErr != nil {
+				return nil, fmt.Errorf("resolve RoleSpec settings for member %q: %w", memberKey, roleErr)
 			}
 			memberSettings, resolveErr := ResolveTeamEffectiveSettings(TeamSettingsLayers{
-				TeamPolicy:         teamPolicy,
-				ProfilePolicy:      profilePolicy,
-				TeamPreferences:    teamPreferences,
-				ProfilePreferences: profilePreferences,
-				RunOverrides:       configPreferences,
+				TeamPolicy:      teamPolicy,
+				RolePolicy:      rolePolicy,
+				TeamPreferences: teamPreferences,
+				RolePreferences: rolePreferences,
+				RunOverrides:    configPreferences,
 			})
 			if resolveErr != nil {
 				return nil, resolveErr
 			}
 			if !teamPolicyIsZero(configPolicy) {
-				merged, mergeErr := MergeTeamPolicies(teamPolicy, profilePolicy, configPolicy)
+				merged, mergeErr := MergeTeamPolicies(teamPolicy, rolePolicy, configPolicy)
 				if mergeErr != nil {
 					return nil, mergeErr
 				}
@@ -198,10 +197,9 @@ func ApplyTeamRunEffectiveSettingsLimits(teamRecord *Team, settings *TeamRunEffe
 	}
 }
 
-// TeamBlueprintFromConfig detects the canonical Blueprint v1 envelope inside a
-// Team Definition/Run config. Legacy configs without Blueprint markers remain
-// untouched and return a nil Blueprint.
-func TeamBlueprintFromConfig(raw json.RawMessage) (*TeamBlueprint, json.RawMessage, error) {
+// TeamTemplateConfigFromJSON detects the canonical Team Template v1 envelope
+// inside a Team Template/Run config. Non-Template configs return nil.
+func TeamTemplateConfigFromJSON(raw json.RawMessage) (*TeamTemplateConfig, json.RawMessage, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return nil, nil, nil
@@ -210,14 +208,12 @@ func TeamBlueprintFromConfig(raw json.RawMessage) (*TeamBlueprint, json.RawMessa
 	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 		return nil, nil, nil
 	}
-	if _, hasKey := object["blueprint_key"]; !hasKey {
-		if _, hasLeadRef := object["lead_profile_ref"]; !hasLeadRef {
-			return nil, nil, nil
-		}
+	if _, hasKey := object["template_key"]; !hasKey {
+		return nil, nil, nil
 	}
-	canonical, blueprint, findings := ValidateTeamBlueprint(raw)
+	canonical, blueprint, findings := ValidateTeamTemplateConfig(raw)
 	if len(findings) > 0 {
-		return nil, nil, &TeamBlueprintValidationError{Findings: findings}
+		return nil, nil, &TeamTemplateValidationError{Findings: findings}
 	}
 	return &blueprint, canonical, nil
 }
@@ -289,26 +285,26 @@ func decodeNormalizedTeamPreferences(raw json.RawMessage) (TeamPreferences, erro
 	return preferences, nil
 }
 
-func teamProfileSettingsLayers(raw json.RawMessage) (TeamPolicy, TeamPreferences, error) {
-	profile, err := decodeProfileForEffectiveSettings(raw)
+func teamRoleSettingsLayers(raw agentdef.RoleSpec) (TeamPolicy, TeamPreferences, error) {
+	role, err := agentdef.NormalizeRoleSpec(raw)
 	if err != nil {
 		return TeamPolicy{}, TeamPreferences{}, err
 	}
 	var policy TeamPolicy
-	if profile.ReviewPolicy != nil && profile.ReviewPolicy.EvidenceRequired {
+	if role.ReviewPolicy != nil && role.ReviewPolicy.EvidenceRequired {
 		policy.Quality = &TeamQualityPolicy{RequireEvidenceForCompletion: boolPointer(true)}
 	}
 	var preferences TeamPreferences
-	if profile.ModelPreference != nil {
+	if role.ModelPreference != nil {
 		preferences.Model = &TeamModelPreferences{
-			Provider:        cloneString(profile.ModelPreference.Provider),
-			Model:           cloneString(profile.ModelPreference.Model),
-			ReasoningEffort: cloneString(profile.ModelPreference.ReasoningEffort),
+			Provider:        cloneString(role.ModelPreference.Provider),
+			Model:           cloneString(role.ModelPreference.Model),
+			ReasoningEffort: cloneString(role.ModelPreference.ReasoningEffort),
 		}
 	}
-	if profile.OutputContract != nil {
+	if role.OutputContract != nil {
 		preferences.Output = &TeamOutputPreferences{}
-		if format := strings.TrimSpace(profile.OutputContract.Format); format != "" {
+		if format := strings.TrimSpace(role.OutputContract.Format); format != "" {
 			switch format {
 			case "structured_markdown", "markdown", "json", "text":
 				preferences.Output.FinalFormat = stringPointer(format)
@@ -324,18 +320,6 @@ func teamProfileSettingsLayers(raw json.RawMessage) (TeamPolicy, TeamPreferences
 		return TeamPolicy{}, TeamPreferences{}, err
 	}
 	return normalizedPolicy, normalizedPreferences, nil
-}
-
-func decodeProfileForEffectiveSettings(raw json.RawMessage) (TeammateProfile, error) {
-	canonical, err := NormalizeTeammateProfileJSON(raw)
-	if err != nil {
-		return TeammateProfile{}, err
-	}
-	var profile TeammateProfile
-	if err := json.Unmarshal(canonical, &profile); err != nil {
-		return TeammateProfile{}, err
-	}
-	return profile, nil
 }
 
 func teamPolicyIsZero(policy TeamPolicy) bool {

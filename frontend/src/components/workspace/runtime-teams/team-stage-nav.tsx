@@ -1,5 +1,4 @@
-// Phase 3-3：把并列视图收敛成「定义能力 → 生成计划 → 创建并运行」三段主线。
-// 旧版团队视图与批量派单已删除，主线只剩定义、计划、运行。
+// 把并列视图收敛成「定义能力 → 创建并运行」两段主线。
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
@@ -7,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { type RuntimeTeamsView } from "./types";
 
 type StageDefinition = {
-  key: "define" | "plan" | "run";
+  key: "define" | "run";
   views: RuntimeTeamsView[];
   defaultView: RuntimeTeamsView;
   labelKey: string;
@@ -18,18 +17,10 @@ type StageDefinition = {
 const stageDefinitions: StageDefinition[] = [
   {
     key: "define",
-    views: ["profiles", "workflows", "blueprints"],
-    defaultView: "blueprints",
+    views: ["templates"],
+    defaultView: "templates",
     labelKey: "panels.teamsPanels.summary.stages.define",
     hintKey: "panels.teamsPanels.summary.stages.defineHint",
-    nextView: "plans",
-  },
-  {
-    key: "plan",
-    views: ["plans"],
-    defaultView: "plans",
-    labelKey: "panels.teamsPanels.summary.stages.plan",
-    hintKey: "panels.teamsPanels.summary.stages.planHint",
     nextView: "runs",
   },
   {
@@ -44,10 +35,7 @@ const stageDefinitions: StageDefinition[] = [
 
 const viewLabelKeys: Record<RuntimeTeamsView, string> = {
   runs: "panels.teamsPanels.summary.runsTab",
-  profiles: "panels.teamsPanels.summary.profilesTab",
-  plans: "panels.teamsPanels.summary.plansTab",
-  workflows: "panels.teamsPanels.summary.workflowsTab",
-  blueprints: "panels.teamsPanels.summary.blueprintsTab",
+  templates: "panels.teamsPanels.summary.templatesTab",
 };
 
 function findStage(view: RuntimeTeamsView) {

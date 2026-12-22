@@ -7,7 +7,7 @@ import (
 )
 
 // ProductIdentity is the trusted owner/workspace principal used by product
-// Team Definition and Run operations. Hosts must derive it from authenticated
+// Team Template and Run operations. Hosts must derive it from authenticated
 // credentials or a fixed local single-user identity; model arguments and
 // session metadata are not identity sources.
 type ProductIdentity struct {
@@ -15,27 +15,27 @@ type ProductIdentity struct {
 	WorkspaceID string
 }
 
-// TeamReference is the immutable published Blueprint identity selected by a
+// TeamReference is the immutable published Template identity selected by a
 // user for one chat turn. It is request-scoped metadata, not a substitute for
 // the trusted ProductIdentity above.
 type TeamReference struct {
-	DefinitionID string `json:"definition_id"`
-	BlueprintKey string `json:"blueprint_key"`
-	Version      int64  `json:"version"`
+	TemplateID  string `json:"template_id"`
+	TemplateKey string `json:"template_key"`
+	Version     int64  `json:"version"`
 }
 
 type teamReferenceContextKey struct{}
 
-// WithTeamReference binds a validated, published Blueprint reference to the
+// WithTeamReference binds a validated, published Template reference to the
 // current chat turn. Hosts must validate the reference against their trusted
 // owner/workspace before calling this helper.
 func WithTeamReference(ctx context.Context, reference TeamReference) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	reference.DefinitionID = strings.TrimSpace(reference.DefinitionID)
-	reference.BlueprintKey = strings.TrimSpace(reference.BlueprintKey)
-	if reference.DefinitionID == "" || reference.BlueprintKey == "" || reference.Version <= 0 {
+	reference.TemplateID = strings.TrimSpace(reference.TemplateID)
+	reference.TemplateKey = strings.TrimSpace(reference.TemplateKey)
+	if reference.TemplateID == "" || reference.TemplateKey == "" || reference.Version <= 0 {
 		return ctx
 	}
 	return context.WithValue(ctx, teamReferenceContextKey{}, reference)
@@ -48,8 +48,8 @@ func TeamReferenceFromContext(ctx context.Context) (TeamReference, bool) {
 		return TeamReference{}, false
 	}
 	reference, ok := ctx.Value(teamReferenceContextKey{}).(TeamReference)
-	if !ok || strings.TrimSpace(reference.DefinitionID) == "" ||
-		strings.TrimSpace(reference.BlueprintKey) == "" || reference.Version <= 0 {
+	if !ok || strings.TrimSpace(reference.TemplateID) == "" ||
+		strings.TrimSpace(reference.TemplateKey) == "" || reference.Version <= 0 {
 		return TeamReference{}, false
 	}
 	return reference, true

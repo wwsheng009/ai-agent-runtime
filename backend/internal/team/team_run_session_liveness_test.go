@@ -118,7 +118,7 @@ func TestTeamRunPreflightAllowsLiveSession(t *testing.T) {
 	require.Equal(t, TeamRunStatusActive, started.Status)
 }
 
-// A published Blueprint is a role template, not a set of pre-created runtime
+// A published Template is a role template, not a set of pre-created runtime
 // sessions. Start must materialize the missing worker binding before running
 // the same preflight that protects the draft from being consumed on failure.
 func TestTeamRunStartMaterializesMissingMemberSession(t *testing.T) {

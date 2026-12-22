@@ -20,7 +20,7 @@ func TestPreviewTeamRunPromptUsesOnlyImmutableSnapshotAndExplainsUnavailableProf
 		Goal:        "Review the prompt composition safely.",
 		Config: json.RawMessage(`{
 			"instructions":"Use only evidence from the Run snapshot.",
-			"members":[{"id":"member-reviewer","name":"Reviewer","profile":"backend-engineer","session_id":"secret-session-id","state":"idle"}],
+			"members":[{"id":"member-reviewer","name":"Reviewer","session_id":"secret-session-id","state":"idle"}],
 			"tasks":[{
 				"id":"task-review",
 				"title":"Review the composition",
@@ -65,8 +65,8 @@ func TestPreviewTeamRunPromptUsesOnlyImmutableSnapshotAndExplainsUnavailableProf
 	assert.Contains(t, preview.Composition.EffectivePrompt, "Verification: focused unit test")
 	assert.Contains(t, preview.Composition.EffectivePrompt, "Team policy")
 	assert.Len(t, preview.Composition.Manifest.UnavailableSections, 1)
-	assert.Equal(t, "profile_role", preview.Composition.Manifest.UnavailableSections[0].Key)
-	assert.Equal(t, "teammate_profile_not_frozen_in_run_snapshot", preview.Composition.Manifest.UnavailableSections[0].Reason)
+	assert.Equal(t, "role_spec", preview.Composition.Manifest.UnavailableSections[0].Key)
+	assert.Equal(t, "role_not_frozen_in_run_snapshot", preview.Composition.Manifest.UnavailableSections[0].Reason)
 	instructionsSection := preview.Composition.Manifest.Sections[1]
 	assert.Equal(t, "team_run.snapshot.config.instructions", instructionsSection.Source)
 

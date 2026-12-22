@@ -51,7 +51,6 @@ describe("RuntimeTeamRunsView", () => {
         {
           id: "gate-observe-1",
           run_id: activeRun.id,
-          legacy_team_id: "teamrun-observe-1",
           gate_key: "implementation-review",
           phase_key: "build",
           condition: "approved",
@@ -101,7 +100,6 @@ describe("RuntimeTeamRunsView", () => {
       run_id: activeRun.id,
       budget: {
         run_id: activeRun.id,
-        legacy_team_id: "teamrun-observe-1",
         active: true,
         configured: true,
         limits: {
@@ -139,6 +137,9 @@ describe("RuntimeTeamRunsView", () => {
     expect(mocks.listRuntimeTeamRunGates).toHaveBeenCalledWith(activeRun.id, {
       signal: expect.any(AbortSignal),
     });
+    expect(mocks.listRuntimeTeamRunAttempts).toHaveBeenCalledTimes(1);
+    expect(mocks.listRuntimeTeamRunEvents).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll("#team-run-timeline-title")).toHaveLength(1);
     expect(mocks.listRuntimeTeamRunAttempts).toHaveBeenCalledWith(
       activeRun.id,
       { signal: expect.any(AbortSignal) },

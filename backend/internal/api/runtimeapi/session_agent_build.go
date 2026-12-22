@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
@@ -36,12 +37,30 @@ func (h *Handler) buildSessionAgentForContext(
 	disableTools := sessionCtx.DisableTools
 	streamRequested := sessionCtx.StreamRequested
 	requestedReasoningEffort := sessionCtx.RequestedReasoningEffort
+	var roleBinding *agentdef.Binding
+	rolePrompt := ""
+	if sessionCtx.ChildRoleSnapshot != nil {
+		if binding, err := sessionCtx.ChildRoleSnapshot.Binding(); err == nil {
+			roleBinding = binding
+			if !sessionCtx.ChildRolePromptExternal {
+				rolePrompt = runtimehost.RolePromptForSnapshot(sessionCtx.ChildRoleSnapshot)
+			}
+		}
+	}
 
 	agentProvider := resolveAgentProvider(profileState, selectedConfig, h.llmRuntime)
+	if roleBinding != nil && strings.TrimSpace(sessionCtx.RequestedProvider) == "" &&
+		strings.TrimSpace(roleBinding.Provider) != "" {
+		agentProvider = strings.TrimSpace(roleBinding.Provider)
+	}
 	if strings.TrimSpace(sessionCtx.RequestedProvider) != "" {
 		agentProvider = strings.TrimSpace(sessionCtx.RequestedProvider)
 	}
 	agentModel := resolveAgentModel(profileState, selectedConfig, h.llmRuntime)
+	if roleBinding != nil && strings.TrimSpace(sessionCtx.RequestedModel) == "" &&
+		strings.TrimSpace(roleBinding.Model) != "" {
+		agentModel = strings.TrimSpace(roleBinding.Model)
+	}
 	if strings.TrimSpace(sessionCtx.RequestedModel) != "" {
 		agentModel = strings.TrimSpace(sessionCtx.RequestedModel)
 	}
@@ -57,6 +76,13 @@ func (h *Handler) buildSessionAgentForContext(
 	})
 	instructionMessages := buildRuntimeInstructionMessages(profileState, workspacePath, agentProvider)
 	instructionHeadMessages := buildRuntimeInstructionHeadMessages(profileState, workspacePath, agentProvider)
+	if rolePrompt != "" {
+		instructionMessages = runtimehost.MergeRolePromptIntoMessages(instructionMessages, rolePrompt)
+		instructionHeadMessages = runtimehost.MergeRolePromptIntoMessages(instructionHeadMessages, rolePrompt)
+	}
+	if strings.TrimSpace(requestedReasoningEffort) == "" && roleBinding != nil {
+		requestedReasoningEffort = strings.TrimSpace(roleBinding.ReasoningEffort)
+	}
 	if frozen := strings.TrimSpace(sessionCtx.FrozenSystemPrompt); frozen != "" {
 		// Provider prompt caching requires messages[0] to stay byte-identical
 		// for the session. Rebuilding an actor must reuse the anchored head
@@ -145,11 +171,18 @@ func (h *Handler) buildSessionAgentForContext(
 		h.applyAgentExecutionPolicy(apiAgent, workspacePath, selectedConfig, profileStateToolPolicy(profileState))
 	}
 	runtimehost.ApplySessionPermissionMode(apiAgent, sessionCtx.PermissionMode)
-	if strings.TrimSpace(childAgentType) != "" {
-		profileRoot := ""
-		if profileState != nil && profileState.Resolved != nil {
-			profileRoot = strings.TrimSpace(profileState.Resolved.ProfileRoot)
+	profileRoot := ""
+	if profileState != nil && profileState.Resolved != nil {
+		profileRoot = strings.TrimSpace(profileState.Resolved.ProfileRoot)
+	}
+	if roleBinding != nil {
+		if _, err := runtimehost.ApplyChildAgentdefToolPolicy(apiAgent, roleBinding, childAgentType, workspacePath, profileRoot); err != nil {
+			// The policy is applied even when sandbox materialization warns;
+			// diagnostics are surfaced by the host logger, matching the
+			// existing agentdef path.
 		}
+		runtimehost.ApplyChildAgentdefSkillPolicy(apiAgent, roleBinding)
+	} else if strings.TrimSpace(childAgentType) != "" {
 		applyAPIChildAgentdefToolPolicy(apiAgent, childAgentType, workspacePath, profileRoot)
 	}
 	if childReadOnly {

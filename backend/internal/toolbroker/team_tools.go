@@ -23,15 +23,16 @@ func RequiresActiveTeamRun(name string) bool {
 
 // RequiresNoActiveTeamRun reports whether a tool creates or manages a product
 // Team Run and therefore must not be callable from a teammate's active run.
+// team_run_status is read-only and stays available so the parent/lead can
+// inspect the active Run without being limited to team_wait.
 func RequiresNoActiveTeamRun(name string) bool {
 	switch normalizeToolName(name) {
-	case ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus:
+	case ToolTeamRunCreate, ToolTeamRunStart:
 		return true
-	case ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
-		ToolTeamWorkflowList, ToolTeamWorkflowRead, ToolTeamWorkflowCreate, ToolTeamWorkflowUpdate, ToolTeamWorkflowPublish,
-		ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
-		ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
-		ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead:
+	case ToolTeamRunPlanPropose:
+		return true
+	case ToolTeamTemplateList, ToolTeamTemplateRead, ToolTeamTemplateCreate, ToolTeamTemplateUpdate,
+		ToolTeamTemplateValidate, ToolTeamTemplatePublish, ToolTeamTemplateReadVersion:
 		return true
 	default:
 		return false
@@ -68,10 +69,19 @@ func (b *Broker) DefinitionsForContext(ctx context.Context) []types.ToolDefiniti
 		return defs
 	}
 	active := hasActiveTeamRun(ctx)
+	activeTask := hasActiveTeamTask(ctx)
 	filtered := make([]types.ToolDefinition, 0, len(defs))
 	for _, def := range defs {
 		if (RequiresActiveTeamRun(def.Name) && !active) ||
 			(RequiresNoActiveTeamRun(def.Name) && active) {
+			continue
+		}
+		// A task-scoped teammate executes one projected task; it must not
+		// inspect or wait on the whole Run. The product status tools also
+		// require trusted owner/workspace identity that worker sessions do
+		// not carry, so exposing them only burns steps on guaranteed errors.
+		// Parent/lead sessions (no CurrentTaskID) keep these tools.
+		if activeTask && (normalizeToolName(def.Name) == ToolTeamRunStatus || normalizeToolName(def.Name) == ToolTeamWait) {
 			continue
 		}
 		filtered = append(filtered, def)
@@ -88,4 +98,15 @@ func hasActiveTeamRun(ctx context.Context) bool {
 		return false
 	}
 	return strings.TrimSpace(runMeta.Team.TeamID) != ""
+}
+
+func hasActiveTeamTask(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	runMeta, ok := team.GetRunMeta(ctx)
+	if !ok || runMeta == nil || runMeta.Team == nil {
+		return false
+	}
+	return strings.TrimSpace(runMeta.Team.CurrentTaskID) != ""
 }

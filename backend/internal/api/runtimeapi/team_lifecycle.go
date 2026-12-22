@@ -176,18 +176,17 @@ func (s *handlerTeamLifecycleService) ReplayStoredTerminalEvents(teamID string) 
 	if store == nil {
 		return
 	}
-	s.handler.projectTeamRunTerminalState(teamID)
-	events, err := store.ListTeamEvents(context.Background(), team.TeamEventFilter{
-		TeamID: strings.TrimSpace(teamID),
+	ctx := context.Background()
+	teamID = strings.TrimSpace(teamID)
+	s.handler.projectTeamRunTerminalState(store, teamID)
+	events, err := store.ListTeamEvents(ctx, team.TeamEventFilter{
+		TeamID: teamID,
 		Limit:  16,
 	})
 	if err != nil {
 		return
 	}
-	for _, event := range events {
-		if !isReplayableTeamLifecycleEvent(event.Type) {
-			continue
-		}
+	publish := func(event team.TeamEvent) {
 		payload := map[string]interface{}{}
 		for key, value := range event.Payload {
 			payload[key] = value
@@ -201,9 +200,25 @@ func (s *handlerTeamLifecycleService) ReplayStoredTerminalEvents(teamID string) 
 			Payload:   payload,
 			Timestamp: event.Timestamp,
 		})
+	}
+	for _, event := range events {
+		if !isReplayableTeamLifecycleEvent(event.Type) {
+			continue
+		}
+		publish(event.TeamEvent)
 		if strings.EqualFold(strings.TrimSpace(event.Type), "team.completed") {
 			s.closeTerminalTeammatesAsync(teamID)
 		}
+	}
+	// A settled loop may have lost its lease. Only replay a terminal Team's
+	// current body, never a superseded summary from the bounded history page.
+	record, err := store.GetTeam(ctx, teamID)
+	if err != nil || record == nil || !team.IsTerminalTeamStatus(record.Status) {
+		return
+	}
+	summary, err := team.ReadTeamSummary(ctx, store, teamID, record.Status)
+	if err == nil && summary.Event != nil && summary.Text != "" {
+		publish(summary.Event.TeamEvent)
 	}
 }
 
@@ -357,7 +372,7 @@ func (s *handlerTeamLifecycleService) closeTerminalTeammates(ctx context.Context
 
 func isReplayableTeamLifecycleEvent(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
-	case "task.completed", "task.failed", "team.completed", "team.summary":
+	case "task.completed", "task.failed", "team.completed":
 		return true
 	default:
 		return false

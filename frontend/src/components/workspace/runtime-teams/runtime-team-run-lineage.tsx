@@ -13,7 +13,7 @@ type LineageCrumb = {
   id: string;
   label: string;
   /** 目标视图；缺省表示当前节点（不可点）。 */
-  view?: "plans" | "blueprints";
+  view?: "templates";
 };
 
 export function RuntimeTeamRunLineage({ run }: { run: RuntimeTeamRun }) {
@@ -21,31 +21,17 @@ export function RuntimeTeamRunLineage({ run }: { run: RuntimeTeamRun }) {
   const [, setSearchParams] = useSearchParams();
 
   const crumbs: LineageCrumb[] = [];
-  // 真实的 Run DTO 只保证 definition_id / definition_version（模板来源），
-  // blueprint_* 只在 Plan 编译出来的 Run 上才有。这里按优先级兜底，
-  // 否则绝大多数 Run 都拿不到上游链接，面包屑等于不存在。
-  const blueprintId = run.blueprint_definition_id ?? run.definition_id;
-  const blueprintVersion = run.blueprint_version ?? run.definition_version;
-  if (blueprintId) {
+  const templateId = run.template_id;
+  const templateVersion = run.template_version;
+  if (templateId) {
     crumbs.push({
-      id: `blueprint:${blueprintId}`,
-      label: t("panels.teamsPanels.runs.lineageBlueprint", {
-        id: truncateIdentifier(blueprintId, 16),
+      id: `template:${templateId}`,
+      label: t("panels.teamsPanels.runs.lineageTemplate", {
+        id: truncateIdentifier(templateId, 16),
         version:
-          blueprintVersion !== undefined ? String(blueprintVersion) : "—",
+          templateVersion !== undefined ? String(templateVersion) : "—",
       }),
-      view: "blueprints",
-    });
-  }
-  if (run.plan_id) {
-    crumbs.push({
-      id: `plan:${run.plan_id}`,
-      label: t("panels.teamsPanels.runs.lineagePlan", {
-        id: truncateIdentifier(run.plan_id, 16),
-        revision:
-          run.plan_revision !== undefined ? String(run.plan_revision) : "—",
-      }),
-      view: "plans",
+      view: "templates",
     });
   }
   crumbs.push({

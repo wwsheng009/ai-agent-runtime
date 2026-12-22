@@ -20,7 +20,7 @@ func TestTeamProductStoreNormalizesPolicyPreferencesAndSnapshots(t *testing.T) {
 		"policy":{"quality":{"review_severity_levels":["medium","critical","medium"]}},
 		"preferences":{"execution":{"mode":" sequential ","max_concurrency":4,"max_writers":2}}
 	}`)
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID:     "owner-a",
 		WorkspaceID: "workspace-a",
 		Name:        "Policy-enabled Team",
@@ -34,7 +34,7 @@ func TestTeamProductStoreNormalizesPolicyPreferencesAndSnapshots(t *testing.T) {
 		"preferences":{"execution":{"mode":"sequential","max_concurrency":4,"max_writers":2}}
 	}`, string(definition.Config))
 
-	_, err = store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	_, err = store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID:     "owner-a",
 		WorkspaceID: "workspace-a",
 		Name:        "Invalid Team",
@@ -43,7 +43,7 @@ func TestTeamProductStoreNormalizesPolicyPreferencesAndSnapshots(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrTeamResourceInvalid))
 
-	_, err = store.UpdateTeamDefinition(ctx, TeamDefinitionUpdateRequest{
+	_, err = store.UpdateTeamTemplate(ctx, TeamTemplateUpdateRequest{
 		ID:              definition.ID,
 		OwnerID:         "owner-a",
 		ExpectedVersion: definition.Version,
@@ -63,12 +63,12 @@ func TestTeamProductStoreNormalizesPolicyPreferencesAndSnapshots(t *testing.T) {
 	assertSnapshotHasNormalizedTeamSettings(t, inlineRun.Snapshot)
 
 	definitionRun, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:                   "owner-a",
-		WorkspaceID:               "workspace-a",
-		DefinitionID:              definition.ID,
-		ExpectedDefinitionVersion: definition.Version,
-		Goal:                      "run from definition",
-		IdempotencyKey:            "policy-definition",
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "run from definition",
+		IdempotencyKey:          "policy-definition",
 	})
 	require.NoError(t, err)
 	assertSnapshotHasNormalizedTeamSettings(t, definitionRun.Snapshot)

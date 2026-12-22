@@ -21,7 +21,7 @@ type budgetRunFixture struct {
 func newBudgetRunFixture(t *testing.T, budgetJSON string) budgetRunFixture {
 	t.Helper()
 	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
+	store, definition, _ := newTeamPlanRunTestFixture(t)
 	config := json.RawMessage(`{
 		"strategy":"guided",
 		"lead_session_id":"session-lead",
@@ -32,13 +32,13 @@ func newBudgetRunFixture(t *testing.T, budgetJSON string) budgetRunFixture {
 		"preferences":{"budget":` + budgetJSON + `}
 	}`)
 	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Ship within the frozen budget",
-		Config:         config,
-		IdempotencyKey: "budget-run-fixture-" + budgetJSON,
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "Ship within the frozen budget",
+		Config:                  config,
+		IdempotencyKey:          "budget-run-fixture-" + budgetJSON,
 	})
 	require.NoError(t, err)
 	started, err := store.StartTeamRun(ctx, TeamRunStartRequest{
@@ -49,13 +49,13 @@ func newBudgetRunFixture(t *testing.T, budgetJSON string) budgetRunFixture {
 		IdempotencyKey:  "budget-start-" + budgetJSON,
 	})
 	require.NoError(t, err)
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.LegacyTeamID})
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.ID})
 	require.NoError(t, err)
 	require.NotEmpty(t, tasks)
 	return budgetRunFixture{
 		store:  store,
 		run:    started,
-		teamID: started.LegacyTeamID,
+		teamID: started.ID,
 		tasks:  tasks,
 	}
 }
@@ -175,7 +175,7 @@ func TestMarkTeamRunBudgetExhaustedTransitionsOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, marked)
 
-	status, err := fixture.store.GetTeamRunBudgetByTeamID(ctx, fixture.teamID)
+	status, err := fixture.store.GetTeamRunBudgetForRun(ctx, fixture.teamID)
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	assert.True(t, status.Exhausted)
@@ -211,7 +211,7 @@ func TestTeamRunBudgetUnsetIsUnlimited(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	status, err := fixture.store.GetTeamRunBudgetByTeamID(ctx, fixture.teamID)
+	status, err := fixture.store.GetTeamRunBudgetForRun(ctx, fixture.teamID)
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	assert.False(t, status.Configured)
@@ -234,7 +234,7 @@ func TestOrchestratorRecordsTaskRunUsage(t *testing.T) {
 		Duration:  150 * time.Millisecond,
 	})
 
-	status, err := fixture.store.GetTeamRunBudgetByTeamID(ctx, fixture.teamID)
+	status, err := fixture.store.GetTeamRunBudgetForRun(ctx, fixture.teamID)
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	assert.Equal(t, int64(42), status.Used.Tokens)
@@ -265,7 +265,7 @@ func (f *fakeTaskBudgetReader) GetTeamRunBudget(context.Context, string, string,
 	return f.status, nil
 }
 
-func (f *fakeTaskBudgetReader) GetTeamRunBudgetByTeamID(context.Context, string) (*TeamRunBudgetStatus, error) {
+func (f *fakeTaskBudgetReader) GetTeamRunBudgetForRun(context.Context, string) (*TeamRunBudgetStatus, error) {
 	return f.status, nil
 }
 

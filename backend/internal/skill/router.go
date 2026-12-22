@@ -34,6 +34,31 @@ func NewRouter(registry *Registry) *Router {
 	}
 }
 
+// CloneForRegistry returns a router over registry while preserving this
+// router's routing configuration. A semantic embedding router, when present,
+// is cloned against the new registry so it cannot return skills outside it.
+func (r *Router) CloneForRegistry(registry *Registry) *Router {
+	if r == nil {
+		return NewRouter(registry)
+	}
+	cloned := &Router{
+		registry:      registry,
+		minScore:      r.minScore,
+		maxResults:    r.maxResults,
+		caseSensitive: r.caseSensitive,
+	}
+	if semantic, ok := r.embeddingRouter.(*SemanticEmbeddingRouter); ok {
+		if clonedEmbedding, err := semantic.CloneForRegistry(registry); err == nil {
+			cloned.embeddingRouter = clonedEmbedding
+		}
+	} else if r.embeddingRouter != nil {
+		// Unknown embedding implementations have no safe clone contract; drop
+		// them rather than letting them resolve skills from the old registry.
+		cloned.embeddingRouter = nil
+	}
+	return cloned
+}
+
 // SetMinScore 设置最小分数
 func (r *Router) SetMinScore(score float64) {
 	r.minScore = score

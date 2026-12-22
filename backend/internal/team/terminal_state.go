@@ -18,8 +18,8 @@ type TerminalTeamServices struct {
 	Mailbox             *MailboxService
 	Events              *TeamEventBus
 	IgnoreBusyTeammates bool
-	// OnTerminal is notified once a terminal Team outcome and its summary are
-	// persisted. It runs outside the per-Team summary lock. The callback is
+	// OnTerminal is notified once the outcome and its summary (or explicit
+	// cancellation) are persisted. It runs outside the summary lock. The callback is
 	// required to be idempotent: a later reconciliation of an already
 	// terminal Team reports the same outcome again, and the host dedupes by
 	// its own stable message id instead of relying on this hook firing once.
@@ -123,6 +123,11 @@ func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServic
 	if err := services.Store.UpdateTeamStatus(ctx, teamID, status); err != nil {
 		return nil, err
 	}
+	completed := terminalCompletionEvent(teamID, status)
+	if _, err := services.Store.AppendTeamEvent(ctx, completed); err != nil {
+		return nil, fmt.Errorf("persist team.completed: %w", err)
+	}
+	services.Events.Publish(completed)
 
 	result := &TerminalTeamResult{
 		Terminal:   true,
@@ -132,14 +137,24 @@ func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServic
 	return finalizeTerminalTeamState(ctx, services, teamID, result, allTasks)
 }
 
+func terminalCompletionEvent(teamID string, status TeamStatus) TeamEvent {
+	return TeamEvent{
+		Type:      "team.completed",
+		TeamID:    teamID,
+		Timestamp: time.Now().UTC(),
+		Payload:   map[string]interface{}{"status": string(status)},
+	}
+}
+
 func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, services TerminalTeamServices, teamID string) (*TerminalTeamResult, error) {
 	var (
-		result *TerminalTeamResult
-		err    error
+		result    *TerminalTeamResult
+		completed TeamEvent
+		wake      agentcontrol.WakeEvent
 	)
-	for attempt := 0; attempt < 8; attempt++ {
+	err := retryTerminalWrite(ctx, func() error {
 		result = &TerminalTeamResult{}
-		err = store.WithImmediateTx(ctx, func(tx *sql.Tx) error {
+		return store.WithImmediateTx(ctx, func(tx *sql.Tx) error {
 			currentStatus, err := loadTeamStatusTx(ctx, tx, teamID)
 			if err != nil {
 				return err
@@ -219,35 +234,44 @@ func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, s
 			}
 
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE teams SET status = ?, updated_at = ? WHERE id = ?
+				UPDATE team_runs SET status = ?, updated_at = ? WHERE id = ?
 			`, string(status), formatTime(time.Now().UTC()), teamID); err != nil {
-				return fmt.Errorf("update team status: %w", err)
+				return fmt.Errorf("update Team Run runtime status: %w", err)
 			}
 			result.Terminal = true
 			result.Transition = true
 			result.Status = status
-			return nil
+			// A failed event insert must leave the Team schedulable. Never
+			// publish a transition that cannot be replayed from the store.
+			completed = terminalCompletionEvent(teamID, status)
+			_, wake, err = appendTeamRunEventTx(ctx, tx, completed)
+			return err
 		})
-		if err == nil || !IsSQLiteLockError(err) {
-			break
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Transition {
+		store.notifyAgentControlWakeWatchers(wake)
+		services.Events.Publish(completed)
+	}
+	return finalizeTerminalTeamState(ctx, services, teamID, result, nil)
+}
+
+// Retry only short SQLite writes. In particular, never resubmit a lead
+// prompt in response to contention while committing its generated summary.
+func retryTerminalWrite(ctx context.Context, write func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := write()
+		if err == nil || !IsSQLiteLockError(err) || attempt >= 8 {
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * 10 * time.Millisecond):
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 10 * time.Millisecond):
 		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !result.Terminal {
-		return result, nil
-	}
-	tasks, err := services.Store.ListTasks(ctx, TaskFilter{TeamID: teamID})
-	if err != nil {
-		return nil, err
-	}
-	return finalizeTerminalTeamState(ctx, services, teamID, result, tasks)
 }
 
 func hasBusyTeammates(ctx context.Context, store Store, teamID string) (bool, error) {
@@ -312,8 +336,8 @@ func countTeammatesByStateTx(ctx context.Context, tx *sql.Tx, teamID string, sta
 	}
 	row := tx.QueryRowContext(ctx, `
 		SELECT COUNT(1)
-		FROM teammates
-		WHERE team_id = ? AND state IN (`+strings.Join(placeholders, ",")+`)
+		FROM team_run_workers
+		WHERE run_id = ? AND state IN (`+strings.Join(placeholders, ",")+`)
 	`, args...)
 	var count int
 	if err := row.Scan(&count); err != nil {
@@ -325,8 +349,8 @@ func countTeammatesByStateTx(ctx context.Context, tx *sql.Tx, teamID string, sta
 func loadTeamStatusTx(ctx context.Context, tx *sql.Tx, teamID string) (TeamStatus, error) {
 	row := tx.QueryRowContext(ctx, `
 		SELECT status
-		FROM teams
-		WHERE id = ?
+		FROM team_runs
+		WHERE id = ? AND started_at IS NOT NULL
 	`, teamID)
 	var status string
 	if err := row.Scan(&status); err != nil {
@@ -349,30 +373,27 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 	if result == nil || !result.Terminal {
 		return result, nil
 	}
-	if result.Transition {
-		emitTerminalTeamEvent(services.Store, services.Events, TeamEvent{
-			Type:   "team.completed",
-			TeamID: teamID,
-			Payload: map[string]interface{}{
-				"status": string(result.Status),
-			},
-		})
-	}
 	// The reporter is registered before the summary lock so it runs after the
 	// lock is released, and it is skipped when reconciliation failed: a
 	// half-resolved summary must never reach the parent as a terminal report.
+	var explicitCancel bool
 	defer func() {
-		if err == nil {
+		if err == nil && (explicitCancel || result.Summary != "") {
 			notifyTerminalTeamReport(ctx, services, teamID, result)
 		}
 	}()
 	unlock := lockTerminalTeamSummary(teamID)
 	defer unlock()
-	found, err := applyPersistedTerminalSummary(ctx, services.Store, teamID, result)
+	summary, err := ReadTeamSummary(ctx, services.Store, teamID, result.Status)
 	if err != nil {
 		return nil, err
 	}
-	if !found {
+	explicitCancel = summary.ExplicitCancellation()
+	if explicitCancel {
+		// Re-deliver the control event without starting a lead turn.
+		return result, nil
+	}
+	if !adoptTerminalSummary(result, summary) {
 		if tasks == nil {
 			var err error
 			tasks, err = services.Store.ListTasks(ctx, TaskFilter{TeamID: teamID})
@@ -383,18 +404,19 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 
 		budgetExhausted := false
 		if reader, ok := services.Store.(TeamRunBudgetReader); ok {
-			if budget, budgetErr := reader.GetTeamRunBudgetByTeamID(ctx, teamID); budgetErr == nil && budget != nil {
+			if budget, budgetErr := reader.GetTeamRunBudgetForRun(ctx, teamID); budgetErr == nil && budget != nil {
 				budgetExhausted = budget.Exhausted
 			}
 		}
 		var summaryResult *FinalSummaryResult
+		var failure map[string]interface{}
 		if budgetExhausted {
 			summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackBudgetExhausted)
 		} else if services.Planner != nil {
 			generated, err := services.Planner.FinalSummaryDetailed(ctx, teamID)
 			if err != nil {
-				emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, nil, err)
 				summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackLeadSessionError)
+				applyFinalSummarySessionError(summaryResult, err)
 			} else {
 				summaryResult = generated
 			}
@@ -404,18 +426,26 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 		if summaryResult == nil || strings.TrimSpace(summaryResult.Summary) == "" {
 			summaryResult = terminalFallbackSummary(teamID, tasks, FinalSummaryFallbackLeadOutputEmpty)
 		}
-		applyTerminalTeamSummaryResult(result, summaryResult)
 		if summaryResult.HasSessionError() {
-			emitTerminalTeamSummaryFailure(services.Store, services.Events, teamID, summaryResult, summaryResult.SessionError)
+			// Providers need not classify errors. The fallback must not erase
+			// the failure just because its event is committed last.
+			if strings.TrimSpace(summaryResult.ErrorType) == "" {
+				summaryResult.ErrorType = FinalSummaryFallbackLeadSessionError
+			}
+			failure = BuildFinalSummaryFailurePayload(summaryResult, summaryResult.SessionError)
 		}
 
 		payload := BuildFinalSummaryEventPayload(summaryResult)
 		appendTerminalOutcomePayload(payload, result.Status, tasks)
-		emitTerminalTeamEvent(services.Store, services.Events, TeamEvent{
-			Type:    "team.summary",
-			TeamID:  teamID,
-			Payload: payload,
-		})
+		written, err := persistTerminalSummary(ctx, services, teamID, result, failure, payload)
+		if err != nil {
+			return nil, err
+		}
+		if !written {
+			// A concurrent writer won. Its outcome is now in result.
+			return result, nil
+		}
+		applyTerminalTeamSummaryResult(result, summaryResult)
 		if services.Mailbox != nil {
 			_, _ = services.Mailbox.Send(ctx, MailMessage{
 				TeamID:    teamID,
@@ -454,40 +484,77 @@ func terminalFallbackSummary(teamID string, tasks []Task, reason string) *FinalS
 	}
 }
 
-func applyPersistedTerminalSummary(ctx context.Context, store Store, teamID string, result *TerminalTeamResult) (bool, error) {
-	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID, EventType: "team.summary", Limit: 1000})
-	if err != nil {
-		return false, err
+// A failure settles generation even without usable text. Never promote the
+// diagnostic's payload to a final summary or retry it merely by observing it.
+func adoptTerminalSummary(result *TerminalTeamResult, summary TeamSummarySnapshot) bool {
+	if summary.Event == nil || (summary.Text == "" && summary.State != TeamRunSummaryFailed) {
+		return false
 	}
-	for index := len(events) - 1; index >= 0; index-- {
-		payload := events[index].Payload
-		summary, _ := payload["summary"].(string)
-		if strings.TrimSpace(summary) == "" {
-			continue
-		}
-		result.Summary = strings.TrimSpace(summary)
-		result.SummarySource, _ = payload["summary_source"].(string)
-		result.SummaryUsedFallback, _ = payload["used_fallback"].(bool)
-		result.SummaryFallbackReason, _ = payload["fallback_reason"].(string)
-		result.SummaryTraceID, _ = payload["trace_id"].(string)
-		result.SummaryErrorType, _ = payload["error_type"].(string)
-		return true, nil
-	}
-	return false, nil
+	payload := summary.Event.Payload
+	result.Summary = summary.Text
+	result.SummarySource, _ = payload["summary_source"].(string)
+	result.SummaryUsedFallback, _ = payload["used_fallback"].(bool)
+	result.SummaryFallbackReason, _ = payload["fallback_reason"].(string)
+	result.SummaryTraceID, _ = payload["trace_id"].(string)
+	result.SummaryErrorType, _ = payload["error_type"].(string)
+	return true
 }
 
-func emitTerminalTeamEvent(store Store, events *TeamEventBus, event TeamEvent) {
-	if store != nil {
-		_, _ = store.AppendTeamEvent(context.Background(), event)
+// persistTerminalSummary commits a generated summary (and its optional failure
+// diagnostic) before publishing either event. Only the winning writer sends
+// done mail. The host can stop the loop as soon as it observes team.completed,
+// so give the final write its own bounded lifetime.
+func persistTerminalSummary(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult, failure, payload map[string]interface{}) (bool, error) {
+	ctx, cancel := context.WithTimeout(DetachedTaskExecutionContext(ctx), 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	var events []TeamEvent
+	if failure != nil {
+		events = append(events, TeamEvent{Type: "team.summary.failed", TeamID: teamID, Payload: failure, Timestamp: now})
 	}
-	// Persist before publishing so subscribers that maintain a read model can
-	// observe the event they are handling. In particular, the TeamRun terminal
-	// projector queries the durable summary event while handling team.summary;
-	// publishing first would leave it permanently stuck at summary_state=pending
-	// when no later lifecycle event is emitted.
-	if events != nil {
-		events.Publish(event)
+	events = append(events, TeamEvent{Type: "team.summary", TeamID: teamID, Payload: payload, Timestamp: now})
+
+	if store, ok := services.Store.(*SQLiteStore); ok {
+		var wakes []agentcontrol.WakeEvent
+		err := retryTerminalWrite(ctx, func() error {
+			wakes = wakes[:0]
+			return store.WithImmediateTx(ctx, func(tx *sql.Tx) error {
+				// The in-process lock cannot protect us from another host
+				// committing a summary while the lead prompt was in flight.
+				latest, err := latestTeamSummaryEvent(ctx, tx, teamID)
+				if err != nil {
+					return fmt.Errorf("check committed terminal summary: %w", err)
+				}
+				if adoptTerminalSummary(result, summarySnapshot(result.Status, latest)) {
+					return nil
+				}
+				for _, event := range events {
+					_, wake, err := appendTeamRunEventTx(ctx, tx, event)
+					if err != nil {
+						return fmt.Errorf("persist %s: %w", event.Type, err)
+					}
+					wakes = append(wakes, wake)
+				}
+				return nil
+			})
+		})
+		if err != nil || len(wakes) == 0 {
+			return false, err
+		}
+		for _, wake := range wakes {
+			store.notifyAgentControlWakeWatchers(wake)
+		}
+	} else {
+		for _, event := range events {
+			if _, err := services.Store.AppendTeamEvent(ctx, event); err != nil {
+				return false, fmt.Errorf("persist %s: %w", event.Type, err)
+			}
+		}
 	}
+	for _, event := range events {
+		services.Events.Publish(event)
+	}
+	return true, nil
 }
 
 func applyTerminalTeamSummaryResult(target *TerminalTeamResult, summaryResult *FinalSummaryResult) {
@@ -501,18 +568,6 @@ func applyTerminalTeamSummaryResult(target *TerminalTeamResult, summaryResult *F
 	target.SummaryTraceID = strings.TrimSpace(summaryResult.TraceID)
 	target.SummaryErrorType = strings.TrimSpace(summaryResult.ErrorType)
 	target.SummaryErrorMetadata = summaryResult.CloneErrorMetadata()
-}
-
-func emitTerminalTeamSummaryFailure(store Store, events *TeamEventBus, teamID string, summaryResult *FinalSummaryResult, err error) {
-	if err == nil {
-		return
-	}
-	payload := BuildFinalSummaryFailurePayload(summaryResult, err)
-	emitTerminalTeamEvent(store, events, TeamEvent{
-		Type:    "team.summary.failed",
-		TeamID:  teamID,
-		Payload: payload,
-	})
 }
 
 // IsSQLiteLockError reports whether err represents a transient SQLite lock failure.

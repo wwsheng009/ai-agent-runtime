@@ -87,11 +87,11 @@ describe("submitRuntimeSessionPrompt", () => {
     expect(result.pending).toBe(false);
   });
 
-  it("带已选择的 Team Blueprint 时透传稳定 identity", async () => {
+  it("带已选择的 Team Template 时透传稳定 identity", async () => {
     installFetch(jsonResponse({ result: "team reply" }));
     const teamRef = {
-      definition_id: "definition-review",
-      blueprint_key: "review-team",
+      template_id: "definition-review",
+      template_key: "review-team",
       version: 3,
     } satisfies RuntimeTeamReference;
 

@@ -7,9 +7,9 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-// DeleteTeamDefinition archives a Definition so it disappears from listings
+// DeleteTeamTemplate archives a Team Template so it disappears from listings
 // without breaking Runs that still reference its id and version.
-func (h *Handler) DeleteTeamDefinition(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) DeleteTeamTemplate(w http.ResponseWriter, r *http.Request) {
 	identity, ok := h.requireTeamProductIdentity(w, r)
 	if !ok {
 		return
@@ -18,32 +18,32 @@ func (h *Handler) DeleteTeamDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	archiver, ok := store.(team.TeamDefinitionArchiver)
+	archiver, ok := store.(team.TeamTemplateArchiver)
 	if !ok || archiver == nil {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_PRODUCT_RESOURCES_UNAVAILABLE",
-			"Team Definition deletion is unavailable", "unavailable", true)
+			"Team Template deletion is unavailable", "unavailable", true)
 		return
 	}
-	definitionID := mux.Vars(r)["id"]
+	templateID := mux.Vars(r)["id"]
 	// Confirm the workspace binding before archiving: OwnerID alone would let a
-	// caller delete a Definition belonging to a different workspace.
-	current, err := store.GetTeamDefinition(r.Context(), identity.OwnerID, definitionID)
+	// caller delete a Team Template belonging to a different workspace.
+	current, err := store.GetTeamTemplate(r.Context(), identity.OwnerID, templateID)
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
 	if current == nil || current.WorkspaceID != identity.WorkspaceID {
-		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_DEFINITION_NOT_FOUND", "Team Definition not found", "not_found", false)
+		writeTeamProductError(w, r, http.StatusNotFound, "TEAM_TEMPLATE_NOT_FOUND", "Team Template not found", "not_found", false)
 		return
 	}
-	if err := archiver.ArchiveTeamDefinition(r.Context(), identity.OwnerID, identity.WorkspaceID, definitionID); err != nil {
+	if err := archiver.ArchiveTeamTemplate(r.Context(), identity.OwnerID, identity.WorkspaceID, templateID); err != nil {
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"definition_id": definitionID,
-		"archived":      true,
-		"request_id":    teamProductRequestID(w, r),
+		"template_id": templateID,
+		"archived":    true,
+		"request_id":  teamProductRequestID(w, r),
 	})
 }
 

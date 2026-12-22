@@ -12,11 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSQLiteTeamDefinitionCRUDIsOwnerScopedAndVersioned(t *testing.T) {
+func TestSQLiteTeamTemplateCRUDIsOwnerScopedAndVersioned(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID:     "owner-a",
 		WorkspaceID: "workspace-a",
 		Name:        "Research team",
@@ -28,20 +28,20 @@ func TestSQLiteTeamDefinitionCRUDIsOwnerScopedAndVersioned(t *testing.T) {
 	assert.Equal(t, int64(1), definition.Version)
 	assert.JSONEq(t, `{"members":[{"role":"researcher"}]}`, string(definition.Config))
 
-	otherOwner, err := store.GetTeamDefinition(ctx, "owner-b", definition.ID)
+	otherOwner, err := store.GetTeamTemplate(ctx, "owner-b", definition.ID)
 	require.NoError(t, err)
 	assert.Nil(t, otherOwner)
 
-	ownerList, err := store.ListTeamDefinitions(ctx, "owner-a", "workspace-a", 10)
+	ownerList, err := store.ListTeamTemplates(ctx, "owner-a", "workspace-a", 10)
 	require.NoError(t, err)
 	require.Len(t, ownerList, 1)
 	assert.Equal(t, definition.ID, ownerList[0].ID)
 
-	otherOwnerList, err := store.ListTeamDefinitions(ctx, "owner-b", "workspace-a", 10)
+	otherOwnerList, err := store.ListTeamTemplates(ctx, "owner-b", "workspace-a", 10)
 	require.NoError(t, err)
 	assert.Empty(t, otherOwnerList)
 
-	updated, err := store.UpdateTeamDefinition(ctx, TeamDefinitionUpdateRequest{
+	updated, err := store.UpdateTeamTemplate(ctx, TeamTemplateUpdateRequest{
 		ID:              definition.ID,
 		OwnerID:         "owner-a",
 		ExpectedVersion: 1,
@@ -54,14 +54,14 @@ func TestSQLiteTeamDefinitionCRUDIsOwnerScopedAndVersioned(t *testing.T) {
 	assert.Equal(t, int64(2), updated.Version)
 	assert.Equal(t, "Research team v2", updated.Name)
 
-	_, err = store.UpdateTeamDefinition(ctx, TeamDefinitionUpdateRequest{
+	_, err = store.UpdateTeamTemplate(ctx, TeamTemplateUpdateRequest{
 		ID:              definition.ID,
 		OwnerID:         "owner-a",
 		ExpectedVersion: 1,
 		Name:            "Stale update",
 		Config:          json.RawMessage(`{"members":[]}`),
 	})
-	require.ErrorIs(t, err, ErrTeamDefinitionVersionConflict)
+	require.ErrorIs(t, err, ErrTeamTemplateVersionConflict)
 }
 
 func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t *testing.T) {
@@ -70,7 +70,7 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 	store, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
 	require.NoError(t, err)
 
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID:     "owner-a",
 		WorkspaceID: "workspace-a",
 		Name:        "Builder",
@@ -79,22 +79,22 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 	require.NoError(t, err)
 
 	request := TeamRunCreateRequest{
-		OwnerID:                   "owner-a",
-		WorkspaceID:               "workspace-a",
-		DefinitionID:              definition.ID,
-		ExpectedDefinitionVersion: definition.Version,
-		Goal:                      "Build a tested feature",
-		IdempotencyKey:            "create-run-001",
-		RequestID:                 "request-001",
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "Build a tested feature",
+		IdempotencyKey:          "create-run-001",
+		RequestID:               "request-001",
 	}
 	run, err := store.CreateTeamRunDraft(ctx, request)
 	require.NoError(t, err)
 	require.NotNil(t, run)
 	assert.Equal(t, TeamRunStatusDraft, run.Status)
 	assert.Equal(t, TeamRunPhaseDraft, run.Phase)
-	assert.Equal(t, definition.ID, run.DefinitionID)
-	require.NotNil(t, run.DefinitionVersion)
-	assert.Equal(t, definition.Version, *run.DefinitionVersion)
+	assert.Equal(t, definition.ID, run.TemplateID)
+	require.NotNil(t, run.TemplateVersion)
+	assert.Equal(t, definition.Version, *run.TemplateVersion)
 	assert.Equal(t, digestTeamResource(run.Snapshot), run.SnapshotChecksum)
 
 	replayed, err := store.CreateTeamRunDraft(ctx, request)
@@ -113,7 +113,7 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 	_, err = store.CreateTeamRunDraft(ctx, conflictingRequest)
 	require.ErrorIs(t, err, ErrTeamRunIdempotencyConflict)
 
-	updated, err := store.UpdateTeamDefinition(ctx, TeamDefinitionUpdateRequest{
+	updated, err := store.UpdateTeamTemplate(ctx, TeamTemplateUpdateRequest{
 		ID:              definition.ID,
 		OwnerID:         "owner-a",
 		ExpectedVersion: definition.Version,
@@ -128,7 +128,7 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 
-	persistedDefinition, err := reopened.GetTeamDefinition(ctx, "owner-a", definition.ID)
+	persistedDefinition, err := reopened.GetTeamTemplate(ctx, "owner-a", definition.ID)
 	require.NoError(t, err)
 	require.NotNil(t, persistedDefinition)
 	assert.Equal(t, definition.Version+1, persistedDefinition.Version)
@@ -282,7 +282,7 @@ func TestSQLiteTeamRunConcurrentDraftReplayAcrossStoreInstancesCreatesSingleRun(
 	dbPath := filepath.Join(t.TempDir(), "team-product-multi-instance.db")
 	bootstrap, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
 	require.NoError(t, err)
-	_, err = bootstrap.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	_, err = bootstrap.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID:     "owner-a",
 		WorkspaceID: "workspace-a",
 		Name:        "Bootstrap",
@@ -438,26 +438,25 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.NotNil(t, started)
 	require.Equal(t, TeamRunStatusActive, started.Status)
 	require.Equal(t, TeamRunPhaseRunning, started.Phase)
-	require.Equal(t, TeamRunCompatibilityNone, started.CompatibilityMode)
 	require.Equal(t, int64(2), started.Version)
-	require.NotEmpty(t, started.LegacyTeamID)
+	require.NotEmpty(t, started.ID)
 	require.Greater(t, started.EventSeq, int64(0))
 	require.NotNil(t, started.StartedAt)
 	require.NotEmpty(t, started.StartOperationID)
 	require.Equal(t, "op_"+started.StartIdempotencyKeyHash, started.StartOperationID)
 	require.Equal(t, "start-request-1", started.StartOperationRequestID)
 
-	legacyTeam, err := store.GetTeam(ctx, started.LegacyTeamID)
+	legacyTeam, err := store.GetTeam(ctx, started.ID)
 	require.NoError(t, err)
 	require.NotNil(t, legacyTeam)
 	require.Equal(t, TeamStatusActive, legacyTeam.Status)
 	require.Equal(t, "workspace-a", legacyTeam.WorkspaceID)
 	require.Equal(t, "lead-session", legacyTeam.LeadSessionID)
 
-	mates, err := store.ListTeammates(ctx, started.LegacyTeamID)
+	mates, err := store.ListTeammates(ctx, started.ID)
 	require.NoError(t, err)
 	require.Len(t, mates, 2)
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.LegacyTeamID})
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.ID})
 	require.NoError(t, err)
 	require.Len(t, tasks, 2)
 	var deps []TaskDependency
@@ -471,7 +470,7 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	}
 	require.Len(t, deps, 1)
 
-	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: started.LegacyTeamID})
+	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: started.ID})
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 	require.Equal(t, TaskDependencyCreatedEvent, events[0].Type)
@@ -500,7 +499,6 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, started.ID, replayed.ID)
 	require.Equal(t, started.Version, replayed.Version)
-	require.Equal(t, started.LegacyTeamID, replayed.LegacyTeamID)
 	require.Equal(t, started.StartOperationID, replayed.StartOperationID)
 	require.Equal(t, started.StartOperationRequestID, replayed.StartOperationRequestID)
 
@@ -739,7 +737,6 @@ func TestSQLiteTeamRunPreflightReportsReadinessWithoutMutation(t *testing.T) {
 	require.NotNil(t, report)
 	require.True(t, report.Ready)
 	require.Equal(t, run.ID, report.RunID)
-	require.Empty(t, report.LegacyTeamID, "a read-only preflight must not claim a projection already exists")
 	require.Equal(t, int64(1), report.Version)
 	require.Equal(t, TeamRunStatusDraft, report.Status)
 	require.Equal(t, TeamRunPhaseDraft, report.Phase)
@@ -753,7 +750,6 @@ func TestSQLiteTeamRunPreflightReportsReadinessWithoutMutation(t *testing.T) {
 	require.Equal(t, run.Version, persisted.Version)
 	require.Equal(t, run.Status, persisted.Status)
 	require.Equal(t, run.Phase, persisted.Phase)
-	require.Empty(t, persisted.LegacyTeamID)
 	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Empty(t, teams, "preflight must not create the legacy Team projection")
@@ -795,7 +791,6 @@ func TestSQLiteTeamRunPreflightReportsReadinessWithoutMutation(t *testing.T) {
 	blockedPersisted, err := store.GetTeamRun(ctx, "owner-a", blockedRun.ID)
 	require.NoError(t, err)
 	require.Equal(t, TeamRunStatusDraft, blockedPersisted.Status)
-	require.Empty(t, blockedPersisted.LegacyTeamID)
 	teams, err = store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Empty(t, teams, "blocked preflight must not create a legacy Team projection")
@@ -832,14 +827,14 @@ func TestSQLiteTeamRunPreflightBlocksNonDraftRun(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, report.Ready)
 	require.Equal(t, started.Version, report.Version)
-	require.Equal(t, started.LegacyTeamID, report.LegacyTeamID)
+	require.Equal(t, started.ID, report.RunID)
 	require.Contains(t, teamRunPreflightFindingCodes(report.Blockers), "team_run_not_draft")
 
 	persisted, err := store.GetTeamRun(ctx, "owner-a", run.ID)
 	require.NoError(t, err)
 	require.Equal(t, started.Version, persisted.Version)
 	require.Equal(t, started.Status, persisted.Status)
-	require.Equal(t, started.LegacyTeamID, persisted.LegacyTeamID)
+	require.Equal(t, started.ID, persisted.ID)
 }
 
 func teamRunPreflightFindingCodes(findings []PreflightFinding) []string {
@@ -958,5 +953,4 @@ func TestSQLiteTeamRunPreflightUsesInstalledRouteResolver(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, run.SnapshotChecksum, persisted.SnapshotChecksum)
 	require.Equal(t, TeamRunStatusDraft, persisted.Status)
-	require.Empty(t, persisted.LegacyTeamID)
 }

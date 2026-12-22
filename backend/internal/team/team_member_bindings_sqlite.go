@@ -20,7 +20,7 @@ func (s *SQLiteStore) CreateTeamMemberBinding(
 	ctx context.Context,
 	request TeamMemberBindingRequest,
 ) (*TeamMemberBinding, error) {
-	workspaceID, userID, profileKey, displayName, capacity, err := normalizeTeamMemberBindingRequest(request, false)
+	workspaceID, userID, memberKey, displayName, capacity, err := normalizeTeamMemberBindingRequest(request, false)
 	if err != nil {
 		return nil, err
 	}
@@ -38,14 +38,14 @@ func (s *SQLiteStore) CreateTeamMemberBinding(
 	}
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO team_member_bindings (
-			id, workspace_id, user_id, profile_key, display_name, capacity,
+			id, workspace_id, user_id, member_key, display_name, capacity,
 			enabled, version, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-	`, id, workspaceID, userID, profileKey, displayName, capacity, boolInt(request.Enabled),
+	`, id, workspaceID, userID, memberKey, displayName, capacity, boolInt(request.Enabled),
 		formatTime(now), formatTime(now))
 	if err != nil {
 		if isSQLiteConstraintError(err) {
-			return nil, fmt.Errorf("%w: workspace/user/profile is already bound", ErrTeamMemberBindingConflict)
+			return nil, fmt.Errorf("%w: workspace/user/member is already bound", ErrTeamMemberBindingConflict)
 		}
 		return nil, fmt.Errorf("create Team member binding: %w", err)
 	}
@@ -81,16 +81,16 @@ func (s *SQLiteStore) GetTeamMemberBinding(
 
 func (s *SQLiteStore) ListTeamMemberBindings(
 	ctx context.Context,
-	workspaceID, profileKey string,
+	workspaceID, memberKey string,
 	limit int,
 ) ([]TeamMemberBinding, error) {
 	workspaceID, err := validateTeamResourceWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	profileKey = strings.TrimSpace(profileKey)
-	if profileKey != "" && !teamBlueprintKeyPattern.MatchString(profileKey) {
-		return nil, fmt.Errorf("%w: profile_key must be a lowercase kebab-case key", ErrTeamResourceInvalid)
+	memberKey = strings.TrimSpace(memberKey)
+	if memberKey != "" && !teamTemplateKeyPattern.MatchString(memberKey) {
+		return nil, fmt.Errorf("%w: member_key must be a lowercase kebab-case key", ErrTeamResourceInvalid)
 	}
 	if limit <= 0 || limit > maxTeamMemberBindingListLimit {
 		limit = maxTeamMemberBindingListLimit
@@ -108,17 +108,17 @@ func (s *SQLiteStore) ListTeamMemberBindings(
 		return nil, err
 	}
 	query := `
-		SELECT id, workspace_id, user_id, profile_key, display_name, capacity,
+		SELECT id, workspace_id, user_id, member_key, display_name, capacity,
 			enabled, version, created_at, updated_at
 		FROM team_member_bindings
 		WHERE workspace_id = ?
 	`
 	args := []interface{}{workspaceID}
-	if profileKey != "" {
-		query += " AND profile_key = ?"
-		args = append(args, profileKey)
+	if memberKey != "" {
+		query += " AND member_key = ?"
+		args = append(args, memberKey)
 	}
-	query += " ORDER BY profile_key ASC, display_name ASC, user_id ASC, id ASC LIMIT ?"
+	query += " ORDER BY member_key ASC, display_name ASC, user_id ASC, id ASC LIMIT ?"
 	args = append(args, limit)
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *SQLiteStore) UpdateTeamMemberBinding(
 	ctx context.Context,
 	request TeamMemberBindingRequest,
 ) (*TeamMemberBinding, error) {
-	workspaceID, userID, profileKey, displayName, capacity, err := normalizeTeamMemberBindingRequest(request, true)
+	workspaceID, userID, memberKey, displayName, capacity, err := normalizeTeamMemberBindingRequest(request, true)
 	if err != nil {
 		return nil, err
 	}
@@ -167,14 +167,14 @@ func (s *SQLiteStore) UpdateTeamMemberBinding(
 	now := time.Now().UTC()
 	result, err := db.ExecContext(ctx, `
 		UPDATE team_member_bindings
-		SET user_id = ?, profile_key = ?, display_name = ?, capacity = ?,
+		SET user_id = ?, member_key = ?, display_name = ?, capacity = ?,
 			enabled = ?, version = version + 1, updated_at = ?
 		WHERE id = ? AND workspace_id = ? AND version = ?
-	`, userID, profileKey, displayName, capacity, boolInt(request.Enabled),
+	`, userID, memberKey, displayName, capacity, boolInt(request.Enabled),
 		formatTime(now), bindingID, workspaceID, request.ExpectedVersion)
 	if err != nil {
 		if isSQLiteConstraintError(err) {
-			return nil, fmt.Errorf("%w: workspace/user/profile is already bound", ErrTeamMemberBindingConflict)
+			return nil, fmt.Errorf("%w: workspace/user/member is already bound", ErrTeamMemberBindingConflict)
 		}
 		return nil, fmt.Errorf("update Team member binding: %w", err)
 	}
@@ -247,7 +247,7 @@ func (s *SQLiteStore) DeleteTeamMemberBinding(
 func normalizeTeamMemberBindingRequest(
 	request TeamMemberBindingRequest,
 	requireExisting bool,
-) (workspaceID, userID, profileKey, displayName string, capacity int, err error) {
+) (workspaceID, userID, memberKey, displayName string, capacity int, err error) {
 	workspaceID, err = validateTeamResourceWorkspace(request.WorkspaceID)
 	if err != nil {
 		return "", "", "", "", 0, err
@@ -256,30 +256,30 @@ func normalizeTeamMemberBindingRequest(
 	if userID == "" || len(userID) > maxTeamMemberBindingUserIDLength {
 		return "", "", "", "", 0, fmt.Errorf("%w: user_id is required and must be at most %d bytes", ErrTeamResourceInvalid, maxTeamMemberBindingUserIDLength)
 	}
-	profileKey = strings.TrimSpace(request.ProfileKey)
-	if profileKey == "" || !teamBlueprintKeyPattern.MatchString(profileKey) {
-		return "", "", "", "", 0, fmt.Errorf("%w: profile_key must be a lowercase kebab-case key", ErrTeamResourceInvalid)
+	memberKey = strings.TrimSpace(request.MemberKey)
+	if memberKey == "" || !teamTemplateKeyPattern.MatchString(memberKey) {
+		return "", "", "", "", 0, fmt.Errorf("%w: member_key must be a lowercase kebab-case key", ErrTeamResourceInvalid)
 	}
 	displayName = strings.TrimSpace(request.DisplayName)
 	if displayName == "" {
 		displayName = userID
 	}
-	if !validProfileText(displayName, maxTeamMemberBindingDisplayLength) {
+	if !validRoleText(displayName, maxTeamMemberBindingDisplayLength) {
 		return "", "", "", "", 0, fmt.Errorf("%w: display_name must be valid text of at most %d characters", ErrTeamResourceInvalid, maxTeamMemberBindingDisplayLength)
 	}
 	capacity = request.Capacity
-	if capacity < 1 || capacity > maxTeamBlueprintMembers {
-		return "", "", "", "", 0, fmt.Errorf("%w: capacity must be between 1 and %d", ErrTeamResourceInvalid, maxTeamBlueprintMembers)
+	if capacity < 1 || capacity > maxTeamTemplateMembers {
+		return "", "", "", "", 0, fmt.Errorf("%w: capacity must be between 1 and %d", ErrTeamResourceInvalid, maxTeamTemplateMembers)
 	}
 	if requireExisting && strings.TrimSpace(request.ID) == "" {
 		return "", "", "", "", 0, fmt.Errorf("%w: binding_id is required", ErrTeamResourceInvalid)
 	}
-	return workspaceID, userID, profileKey, displayName, capacity, nil
+	return workspaceID, userID, memberKey, displayName, capacity, nil
 }
 
 func loadTeamMemberBinding(ctx context.Context, db *sql.DB, workspaceID, bindingID string) (*TeamMemberBinding, error) {
 	row := db.QueryRowContext(ctx, `
-		SELECT id, workspace_id, user_id, profile_key, display_name, capacity,
+		SELECT id, workspace_id, user_id, member_key, display_name, capacity,
 			enabled, version, created_at, updated_at
 		FROM team_member_bindings
 		WHERE workspace_id = ? AND id = ?
@@ -296,7 +296,7 @@ func loadTeamMemberBinding(ctx context.Context, db *sql.DB, workspaceID, binding
 
 func loadTeamMemberBindingTx(ctx context.Context, tx *sql.Tx, workspaceID, bindingID string) (*TeamMemberBinding, error) {
 	row := tx.QueryRowContext(ctx, `
-		SELECT id, workspace_id, user_id, profile_key, display_name, capacity,
+		SELECT id, workspace_id, user_id, member_key, display_name, capacity,
 			enabled, version, created_at, updated_at
 		FROM team_member_bindings
 		WHERE workspace_id = ? AND id = ?
@@ -323,7 +323,7 @@ func scanTeamMemberBinding(scanner teamMemberBindingScanner) (*TeamMemberBinding
 		updatedAt string
 	)
 	if err := scanner.Scan(
-		&binding.ID, &binding.WorkspaceID, &binding.UserID, &binding.ProfileKey,
+		&binding.ID, &binding.WorkspaceID, &binding.UserID, &binding.MemberKey,
 		&binding.DisplayName, &binding.Capacity, &enabled, &binding.Version,
 		&createdAt, &updatedAt,
 	); err != nil {

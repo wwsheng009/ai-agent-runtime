@@ -129,10 +129,10 @@ describe("prepareAgentChatTurn / expose_skills 映射", () => {
     expect("permission_mode_confirm" in requestPayload).toBe(false);
   });
 
-  it("透传已选择的已发布 Team Blueprint identity", () => {
+  it("透传已选择的已发布 Team Template identity", () => {
     const teamRef = {
-      definition_id: "definition-review",
-      blueprint_key: "review-team",
+      template_id: "definition-review",
+      template_key: "review-team",
       version: 3,
     } satisfies RuntimeTeamReference;
     const { requestPayload } = prepare(undefined, { teamRef });

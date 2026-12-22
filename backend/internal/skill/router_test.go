@@ -75,3 +75,37 @@ func TestSkillSummaryPreservesDirectRoutePolicy(t *testing.T) {
 	*summary.DirectRoute = false
 	require.True(t, stub.AllowsDirectRoute(), "stub must own an independent policy value")
 }
+
+func TestRouterCloneForRegistryPreservesSettingsAndRegistry(t *testing.T) {
+	source := NewRegistry(nil)
+	alpha := &Skill{
+		Name:        "alpha-skill",
+		Description: "alpha",
+		Triggers:    []Trigger{{Type: "keyword", Values: []string{"alpha"}, Weight: 1}},
+	}
+	beta := &Skill{
+		Name:        "beta-skill",
+		Description: "beta",
+		Triggers:    []Trigger{{Type: "keyword", Values: []string{"beta"}, Weight: 1}},
+	}
+	require.NoError(t, source.Register(alpha))
+	require.NoError(t, source.Register(beta))
+	narrowed := source.FilteredCopy([]string{"alpha-skill"})
+
+	router := NewRouter(source)
+	router.SetMinScore(0.25)
+	router.SetMaxResults(2)
+	router.SetCaseSensitive(true)
+
+	cloned := router.CloneForRegistry(narrowed)
+	require.NotNil(t, cloned)
+	require.Same(t, narrowed, cloned.Registry())
+	require.Equal(t, 0.25, cloned.minScore)
+	require.Equal(t, 2, cloned.maxResults)
+	require.True(t, cloned.caseSensitive)
+	require.Len(t, cloned.Route(context.Background(), "alpha"), 1)
+	require.Empty(t, cloned.Route(context.Background(), "beta"))
+
+	var nilRouter *Router
+	require.NotNil(t, nilRouter.CloneForRegistry(narrowed))
+}

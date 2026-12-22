@@ -48,25 +48,19 @@ func recoverNoInteractiveTerminalTeamSummary(session *ChatSession) (string, bool
 		return "", false
 	}
 	teamID := strings.TrimSpace(binding.TeamID)
-	record, err := session.LocalRuntimeHost.TeamStore.GetTeam(context.Background(), teamID)
-	if err != nil || record == nil || record.Status == team.TeamStatusActive {
+	ctx := context.Background()
+	store := session.LocalRuntimeHost.TeamStore
+	record, err := store.GetTeam(ctx, teamID)
+	if err != nil || record == nil || !team.IsTerminalTeamStatus(record.Status) {
 		return "", false
 	}
-	events, err := session.LocalRuntimeHost.TeamStore.ListTeamEvents(context.Background(), team.TeamEventFilter{
-		TeamID:    teamID,
-		EventType: "team.summary*",
-		Limit:     16,
-	})
-	if err != nil {
+	// An exec error may only be replaced by a ready result, not a failure
+	// diagnostic, a degraded fallback or a reply after explicit cancellation.
+	summary, err := team.ReadTeamSummary(ctx, store, teamID, record.Status)
+	if err != nil || summary.State != team.TeamRunSummaryReady {
 		return "", false
 	}
-	for index := len(events) - 1; index >= 0; index-- {
-		summary := payloadStringValue(events[index].Payload["summary"])
-		if summary != "" {
-			return summary, true
-		}
-	}
-	return "", false
+	return summary.Text, true
 }
 
 func shouldDisplayInteractivePrompt(session *ChatSession) bool {

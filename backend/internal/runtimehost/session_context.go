@@ -1,9 +1,11 @@
 package runtimehost
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
@@ -47,7 +49,15 @@ type SessionContext struct {
 	// RoutingOverrideRaw 是会话级路由覆盖（JSON 字符串；主方案 §3.4）。
 	RoutingOverrideRaw string
 	// 子代理标记（agent_type / depth / read_only / completion requirement）。
-	ChildAgentType             string
+	ChildAgentType string
+	// ChildRoleSnapshot is the admission-time role configuration captured by
+	// subagent_spawn. It is authoritative for prompt/tool/model defaults and
+	// survives actor rebuilds without consulting mutable role registries.
+	ChildRoleSnapshot *agentdef.RoleSnapshot
+	// ChildRolePromptExternal reports that the role prompt is already carried
+	// by the Team task prompt (Run snapshot composition). Actor assembly applies
+	// the snapshot's tool/model defaults but does not inject a duplicate prompt.
+	ChildRolePromptExternal    bool
 	ChildCompletionRequirement string
 	ChildReadOnly              bool
 	ChildShellDisabled         bool
@@ -155,6 +165,16 @@ func ExtractSessionContext(session *chat.Session) SessionContext {
 	}
 	if value, ok := sessionmeta.Int(ctx, toolbroker.AgentSessionContextDepth); ok {
 		out.ChildDepth = value
+	}
+	if raw := strings.TrimSpace(getString(toolbroker.AgentSessionContextRoleSnapshot)); raw != "" {
+		var snapshot agentdef.RoleSnapshot
+		if err := json.Unmarshal([]byte(raw), &snapshot); err == nil &&
+			strings.TrimSpace(snapshot.Spec.Name) != "" {
+			out.ChildRoleSnapshot = &snapshot
+		}
+	}
+	if value, ok := sessionmeta.Bool(ctx, toolbroker.AgentSessionContextRolePromptExternal); ok {
+		out.ChildRolePromptExternal = value
 	}
 	return out
 }

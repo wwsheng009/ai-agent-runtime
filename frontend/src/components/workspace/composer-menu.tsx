@@ -232,7 +232,7 @@ function ComposerMenuOption({
                 : item.action.kind === "team"
                   ? {
                       "data-composer-team-option":
-                        item.action.team.blueprint_key,
+                        item.action.team.template_key,
                     }
                 : { "data-composer-reference-option": item.action.text };
   // `$` 技能行：名称优先完整展示（必要时按字符折行，绝不省略号截断），

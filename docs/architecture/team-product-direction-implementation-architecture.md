@@ -5,6 +5,12 @@
 > 基线：现有 Team 内核与 `team-architecture.md` 当前架构
 > 目标：将 Team 从“多个 Agent 的执行容器”升级为“可配置、可复用、具备专业角色与协作规范的 AI Organization”，同时保留现有执行内核。
 
+> 说明：本文是目标架构与 2026-11-27 实施设计快照。后续已落地的 AI Team Composer `/compose` 路由、目标驱动 Lead Plan、真实 provider E2E 与浏览器 E2E 等，以 [team-architecture.md](team-architecture.md) 的当前基线为准。
+
+> 架构减法更新：独立 Workflow registry（`TeamWorkflow` 资源、版本表/API/工具与前端编辑面板）已删除；协作流程配置改为 Blueprint 的 `workflow` 内嵌字段，随 Blueprint revision 冻结，并在创建 Run 时由纯编译器校验/编译。下文涉及独立 Workflow registry、`/team-workflows`、`team_workflows` / `team_workflow_versions` 与 `workflow_ref` 的内容均视为已被取代的历史目标设计。
+>
+> 模板命名更新：`TeamDefinition` / `TeamDefinitionVersion` 与 Blueprint 双命名已收敛为 `TeamTemplate` / `TeamTemplateVersion`（migration 48）；对外统一 `template_id` / `template_key`、`/api/runtime/team-templates` 与 `template_*` capabilities。Team 成员角色统一为模板内嵌 `RoleSpec`，Profile registry 已删除；下文涉及旧 `/team-definitions`、`definition_id`、`blueprint_key`、Team Profile 的段落均为历史目标设计或早期实施快照。
+
 ---
 
 ## 0. 执行摘要
@@ -30,7 +36,7 @@ Team 的差异不以 Agent 数量衡量，而以组织定义、角色专业化�
 2. Team Policy 与 Team Preferences（结构化规则和偏好）
 3. Prompt Composition 与 Preview / Explainability
 4. Team Blueprint（可复用组织模板，含成员和工作流）
-5. Workflow / Planning / Gate（计划生成、依赖验证、阶段控制）
+5. 内嵌 Workflow / Planning / Gate（计划生成、依赖验证、阶段控制）
 6. Team Studio / Library / Run UX
 7. AI Team Composer（自然语言创建与推荐）
 8. Team Memory（后续阶段，建立明确的消费机制后再开发）
@@ -38,7 +44,7 @@ Team 的差异不以 Agent 数量衡量，而以组织定义、角色专业化�
 ---
 ## 1. 当前架构基线与范围
 
-现有执行内核已包含 Team / Team Run / Teammate / Task 等对象；Team Run 采用 Definition → Run Snapshot → Start → legacy Team 投影的 staged migration 模式。legacy Team 目前仍是执行权威。
+现有执行内核已包含 Team / Team Run / Teammate / Task 等对象；Team Run 采用 Template → Run Snapshot → Start → 以 Run ID 写入内部运行时 Team/Teammate/Task/Event 的 staged migration 模式。内部 Team orchestrator 目前仍是执行权威，但不再存在单独的 legacy_team_id 投影身份。
 
 已有核心能力（以当前架构基线文档为准）：
 - Team domain model、SQLite Store 与 migrations
@@ -51,7 +57,7 @@ Team 的差异不以 Agent 数量衡量，而以组织定义、角色专业化�
 - Team Definition / Run draft / preflight / start 基础产品 API
 - Web Team Directory / Details / Roster / Tasks / Events / Mailbox / Path Claims / Summary / Studio 相关页面
 
-当前剩余产品与运行闭环缺口包括浏览器 E2E、字段级 Plan graph editor、AI planner/Composer 和 Team Memory。Workflow editor/facade 与 Blueprint editor 主路径已接入并完成 capability、CAS、finding 路径与编辑边界的聚焦测试；Blueprint editor 覆盖 Definition catalog/detail/create/update、version read、archive、draft 编辑、非 draft 只读、引用选择、validate/publish 和 stale/CAS reload。Run 页已接入 Plan JSON 编辑、lifecycle controls、独立 Run event timeline/SSE fallback、attempt lineage、artifact panel、只读 Review Gate panel 与 budget hard-stop 主路径；新增设计仍不得把目标能力描述为已全部交付。
+当前剩余产品与运行闭环缺口包括 Team Memory、默认入口验证与字段级 Plan graph editor。Blueprint editor 主路径已接入并完成 capability、CAS、finding 路径与编辑边界的聚焦测试；覆盖 Definition catalog/detail/create/update、version read、archive、draft 编辑、非 draft 只读、已发布 Profile 引用选择、内嵌 workflow JSON 配置、validate/publish 和 stale/CAS reload；独立 Workflow registry/editor 已删除。Run 页已接入 Plan JSON 编辑、lifecycle controls、独立 Run event timeline/SSE fallback、attempt lineage、artifact panel、只读 Review Gate panel 与 budget hard-stop 主路径；新增设计仍不得把目标能力描述为已全部交付。
 
 ### 1.1 现有执行内核保护原则
 
@@ -60,7 +66,7 @@ Team 的差异不以 Agent 数量衡量，而以组织定义、角色专业化�
 - Team Run Snapshot 启动后不可被 Blueprint/Profile 后续修改追溯影响。
 - 所有新增配置经过服务端校验和 preflight。
 - 保留现有 fail-closed executor probe、durable-store 检查、身份与 workspace scope。
-- Profile、Team Policy、Workflow 都是 Prompt/Plan 的输入；不能覆盖 Runtime/Security Policy。
+- Profile、Team Policy 与 Blueprint 内嵌 Workflow 都是 Prompt/Plan 的输入；不能覆盖 Runtime/Security Policy。
 
 ### 1.2 当前实施状态（源码审计快照：2026-11-27）
 
@@ -70,43 +76,61 @@ Implementation Specification”的定位。判断依据是源码、路由、测�
 “已完成”证据。当前实现基线仍以
 `docs/architecture/team-architecture.md` 的实施状态矩阵为准。
 
+> 2026-12-19 后续更新：`TeamProfile` / `TeamProfileVersion` registry、`/team-profiles`
+> 路由与前端 Profile 面板已删除（migration 47）；Team Blueprint 的 lead 与成员改为
+> 内嵌 `RoleSpec`，静态角色预设与文件 Agent Definition 只作为编辑器复制来源。
+> `RoleSpec` 值对象已移入 `backend/internal/agentdef` 并作为唯一角色 schema：
+> `subagent_spawn.agent_ref` 解析的文件 Agent Definition 与 Team worker 均冻结为
+> 同一 `RoleSnapshot` 结构（`ref` + `role_spec` + `content_hash`）。
+> migration 49 已将运行时执行身份统一为 Run ID：旧 `teamrun_<run_id>` 数据被重映射，
+> `team_runs` / `team_run_gates` / `team_run_budget_state` / `team_run_usage` 的
+> `legacy_team_id` 列以及 API/工具/前端响应中的对应字段均已删除；
+> migrations 50 / 52 已删除旧 `teams` / `teammates` 物理表，worker 落 `team_run_workers`
+> （`run_id` 归属 Run），运行时状态/时间戳直接落同一条 `team_runs` 行；内部 `Team` /
+> `Teammate` Go 类型仅为 Run-owned 数据的 orchestrator 适配视图（命名与服务收口仍属 P3 后续项）。
+> legacy `/api/runtime/teams/*` HTTP 路由（含 `/teams/reload`）与 `pkg/skillsapi`
+> 中失效的 Team 控制面 client/types/tests 已删除；前端 Team 视图 URL 收敛为
+> `team_view=runs|templates`，`team_view=blueprints` 与 `teams`/`dispatch` 兼容别名已移除；
+> `team-blueprint-*` 组件/DOM id/imports 与 i18n `panels.teamsPanels.blueprints.*` namespace
+> 已统一重命名为 `team-template-*` 与 `panels.teamsPanels.templates.*`。
+> 下表涉及 Profile registry 的条目仅保留为历史实施记录。
+
 | 方案能力 | 状态 | 当前代码/测试证据 | 尚未闭环或限制 |
 |---|---|---|---|
 | Teammate Profile registry、版本和生命周期 | ✅ 已实现（主路径） | `backend/internal/team/team_profile_registry.go`、`team_profile_registry_sqlite.go`、`backend/internal/api/runtimeapi/team_profile_handlers.go`；支持 draft/update/publish/clone/archive、owner/workspace scope、CAS、不可变版本；前端 `team-profiles-panel.tsx`、`team-profile-editor.tsx` 已接入编辑动作、版本查看和客户端版本差异展示 | 相关 Profile Vitest 覆盖版本差异展示；未发现服务端 diff API，完整浏览器 E2E 未在本轮执行 |
 | Built-in Profile catalog | ✅ 已实现 | `backend/internal/team/team_profile_builtin.go` 提供 9 个内置角色（Architect、Backend Engineer、Frontend Engineer、Researcher、QA Engineer、Code Reviewer、DevOps Engineer、Security Analyst、Technical Writer）；`team_profile_builtin_test.go` 和 `team_profile_handlers_test.go` 覆盖目录及 clone | 这是角色模板目录，不等同于可直接修改的 registry 记录 |
 | Team Policy / Preferences schema、快照和部分执行接线 | 🟡 部分实现 | `team_policy_preferences.go` 提供严格 normalize、分层 settings、stricter-wins 合并；`team_effective_settings.go` 在 Draft snapshot 保存 team/member effective settings；concurrency/writers 投影到 legacy Team limits，retry cap、mailbox broadcast 和预算上限已接入执行/校验；`team_effective_settings_test.go`、`team_run_effective_settings_integration_test.go`、`team_effective_settings_handlers_test.go`、budget tests 覆盖 | 仍未接入全部执行路径；model preference、review quality、delivery/output 等字段仅作为 snapshot/guidance 或后续 Gate 输入；不存在独立 Policy/Preferences CRUD |
-| Blueprint（当前称 Team Definition）schema、引用校验和发布版本 | 🟡 部分实现（editor 主路径已接入） | 后端 `team_blueprint.go`、`team_blueprint_sqlite.go`、`team_blueprint_test.go`；实际路由复用 `/api/runtime/team-definitions`，提供 list/create/get/PATCH/delete(archive)/validate/publish/version；前端 `team-blueprints-panel.tsx`、`team-blueprint-editor.tsx` 及 fields/state/validation modules 覆盖 catalog/detail/create/update、version read、archive、draft 编辑、非 draft 只读、已发布 Profile/Workflow 引用、JSON policy fields、field-addressable findings、normalize-before-validate、publish validation 和 stale/CAS reload；聚焦组件测试覆盖编辑边界、invalid save、capability、publish/archive | 没有已确认的 Blueprint clone 或 `/compose` 路由；浏览器 E2E、字段级 Plan graph editor 和完整产品闭环仍未完成。不要把 `/team-blueprints` 当作实际端点 |
-| Workflow registry、版本和 gate condition 校验 | 🟡 部分实现（editor/facade 主路径已接入） | `team_workflow.go`、`team_workflow_sqlite.go`、`team_workflow_test.go`、`team_workflow_handlers.go`；后端 API 有 create/update/publish/archive/clone/version；Plan compile 为 gate 生成 review task，运行时 gate/rework 已接入；前端 `team-workflows-panel.tsx`、`team-workflow-editor-panel.tsx` 与 `team-workflows.ts` 提供 catalog、详情/版本、create/update/publish/archive/clone、version CAS、field-addressable findings 和 fail-closed capability gating；聚焦 API/component 测试覆盖 | 浏览器 E2E 未执行；gate condition 仍是固定 verdict 枚举，不提供任意表达式 |
-| Plan compiler、role assignment、DAG 和 immutable revision | ✅ 已实现（确定性编译/读取主路径） | `team_plan.go`、`team_plan_sqlite.go`、`team_plan_test.go`、`team_plan_handlers.go`；有基于已发布 Blueprint/Workflow 模板的确定性编译、依赖/DAG 校验、role assignment、revision、SQLite immutable trigger 和 idempotency；`team_run_plan.go` 从 pinned Plan 生成执行图，并拒绝 runtime config 覆盖 Plan-owned 字段 | 这是确定性模板编译，不是 AI planner；Plan registry UI 仍主要只读展示/绑定，Run-scoped Plan 另有 JSON editor |
-| Product Run plan 绑定、用户编辑和 Start Snapshot Freeze | ✅ 已实现（后端/API/client/UI 主路径） | `team_run_plan_edit_sqlite.go`、`team_run_plan_handlers.go`、migration 35：支持 GET/POST/PUT `/team-runs/{id}/plan`、append-only plan edit revision、CAS、idempotency、execution snapshot freeze；新增 `runtime-team-run-plan-panel.tsx`，draft 可编辑 canonical Plan JSON、查看 bound revision/task/gate/limits，Start 后只读；`team_run_plan_edit_sqlite_test.go`、`team_run_plan_handlers_test.go`、`runtime-team-run-plan-panel.test.tsx` 覆盖 | UI 当前是 JSON editor，不是完整字段级表单或 graph editor；manual plan 是 Run-scoped edit revision，不是 Plan registry publish；浏览器 E2E 未执行；AI planner 模式仍为实现缺口 |
-| Product AI Planner、AI 计划审核/编辑 | ⛔ 未实现 | `team_workflow_handlers.go` / `team_plan_handlers.go` 的 `planner_compile` 仍为 `unsupported`；当前 plan edit 是用户/服务端确定性操作，不是 LLM planner | legacy `LeadPlanner` 不等同于 Product TeamPlan planner；仍缺少 AI 计划生成、计划审核批准和自动提交闭环 |
+| Team Template schema、内嵌 RoleSpec 校验和发布版本 | ✅ 主路径已实现 | 后端 `team_template_config.go`、`team_template_config_sqlite.go`、`team_template_config_test.go`；路由 `/api/runtime/team-templates`，提供 list/create/get/PATCH/delete(archive)/validate/publish/version 与 `/compose`；前端 Team Template editor 及 fields/state/validation modules 覆盖 catalog/detail/create/update、version read、archive、draft 编辑、非 draft 只读、内嵌 RoleSpec、内嵌 workflow JSON、JSON policy fields、field-addressable findings、normalize-before-validate、publish validation 和 stale/CAS reload；聚焦组件测试与 runtime-teams 浏览器 E2E 覆盖主路径 | 无 clone 路由是明确 API 边界；字段级 Plan graph editor 和完整产品闭环仍未完成。不要把 `/team-blueprints` 当作实际端点 |
+| Team Template 内嵌 Workflow 配置与 gate condition 校验 | ✅ 主路径已实现（内嵌配置） | `team_workflow.go`、`team_workflow_test.go` 保留 TeamWorkflowConfig schema/校验；`team_template_config.go` 将 `workflow` 作为 Team Template 内嵌字段并在 validate/publish 时校验；Plan compile 为 gate 生成 review task，运行时 gate/rework 已接入；前端仅在 Team Template editor 中维护内嵌 workflow JSON；独立 Workflow registry、API、工具与编辑面板已删除 | gate condition 仍是固定 verdict 枚举，不提供任意表达式；无独立 workflow 版本、发布或归档入口 |
+| Plan compiler、role assignment、DAG | ✅ 已实现（确定性编译主路径） | `team_plan.go`、`team_plan_test.go`、`team_run_plan.go`；基于已发布 Team Template（可选内嵌 Workflow）做确定性编译、依赖/DAG 校验、role assignment；内嵌 Workflow 的 Team Template 创建 Run 时直接编译进 Run snapshot；`team_run_plan.go` 从 Run snapshot 的计划生成执行图，并拒绝 runtime config 覆盖 Plan-owned 字段 | 无独立 Workflow/TeamPlan registry、revision 表或 `/team-plans` 路由；这是确定性模板编译，不是 Team Composer |
+| Product Run plan 读取、CAS 编辑和 Start 冻结 | ✅ 已实现（后端/API/client/UI 主路径） | `team_run_plan_sqlite.go`、`team_run_plan_handlers.go`、migration 45：支持 GET/PUT `/team-runs/{id}/plan`，直接读写 Run snapshot 内嵌 Plan，以同一个 `TeamRun.version` 做 CAS；Plan 来源、更新者/时间与 proposal hash 作为 snapshot 审计元数据；不再有 `team_run_plan_edits`、`team_run_execution_snapshots` 表或独立快照字段；`runtime-team-run-plan-panel.tsx` 从 Run snapshot 读取 Plan 和来源/内容哈希，Start 后按 Run 状态只读；`team_run_plan_sqlite_test.go`、`team_run_plan_handlers_test.go`、`runtime-team-run-plan-panel.test.tsx`、Playwright E2E 覆盖 | UI 当前是 JSON editor，不是完整字段级表单或 graph editor；Start 冻结通过 Run 状态转换与 Run snapshot 实现，没有第二份 execution snapshot |
+| Lead Plan 提案、审核/应用 | 🟡 部分实现（goal-driven 提案切片） | `team_run_plan_proposal_handlers.go`、`runtimehost/lead_plan_service.go`、`team_plan_proposal.go`、`runtime-team-run-plan-proposal.tsx`；支持只读 Lead Plan 提案、工具/技能关闭的规划边界、按 Run version + `proposal_hash` 应用；`team_run_plan_proposal_handlers_test.go`、`runtime-team-run-plan-panel-proposal.test.tsx`、真实 provider 脚本和浏览器 E2E 覆盖 | 仍是 Lead Plan 提案切片，不是完整 Product AI Composer；提案本身不落盘，只以 read-only response 返回 |
 | Prompt Composition、manifest 和 snapshot Prompt Preview | 🟡 部分实现 | `team_prompt_composer.go`、`team_run_prompt_preview.go`、`team_run_execution_prompt.go`；Preview 与 Plan-derived execution 复用 snapshot composition，生成 aggregate `manifest_hash`、sections、来源/version/hash、budget 和 truncation；`team_run_prompt_preview.go` 拒绝 member/task assignee 不匹配；前端 `runtime-team-prompt-preview.tsx` 展示主要信息 | 执行时 `teammate_runner.go` 仍追加 mailbox digest、task context 和 route 信息，不进入 composer budget；Preview 不包含 sessions/system prompts/files/live policy；完整 manifest 仍未独立持久化到 Run snapshot；UI 未展示全部 source/hash 字段 |
-| Product Run draft snapshot、preflight、start 幂等和 legacy projection | ✅ 已实现（主执行路径） | `product_resources.go`、`product_resources_sqlite.go`、`team_run_start.go`、`team_run_plan_edit_sqlite.go`；working snapshot + append-only plan edits + `team_run_execution_snapshots`；Start 事务内 freeze execution snapshot，重复 Start 复用原 snapshot/operation；Draft/Preflight/Preview/Start 测试覆盖 | legacy Team 仍是执行权威；snapshot 仍非独立 event/history 内核；没有 complete per-task prompt manifest/artifact manifest 持久化 |
+| Product Run draft snapshot、preflight、start 幂等和运行时执行状态 | ✅ 已实现（主执行路径） | `product_resources.go`、`product_resources_sqlite.go`、`team_run_start.go`、`team_run_plan_sqlite.go`；Run snapshot 是唯一配置与计划真相，草稿期 Plan 更新与 Session 绑定以 Run version/checksum 做 CAS；Start 事务检查幂等、版本和状态后把 Run 转为 active 从而冻结同一份 snapshot，并直接以 Run ID 更新 `team_runs` / `team_run_workers` / task / `team_run_events` 状态；`legacy_team_id` 持久化列与响应字段已由 migration 49 删除，旧 `teams` / `teammates` 表已由 migrations 50 / 52 删除，events/path claims/mailbox receipts/owner leases 由 migration 53 统一为 `team_run_*` + `run_id`；Draft/Preflight/Preview/Start 测试覆盖 | 内部 Team orchestrator 仍以 `Team` / `Teammate` 适配视图执行，task 仍共用 `agent_control_task_records`，Go 类型/Store 方法与共享服务命名仍待 P3 后续收口；snapshot 仍非独立 event/history 内核；没有 complete per-task prompt manifest/artifact manifest 持久化 |
 | Product Run start 的执行可用性 | ⚠️ 条件可用 | `teamRunCapabilities` 和 `TeamRunStarter` 明确区分 `run_start`；executor、durable store、session checker 等 wiring 会影响实际 readiness | session existence 检查依赖 checker 注入；不能把 legacy route resolver 或“有 start handler”写成无条件可运行 |
-| Product Run pause/resume/cancel/retry/replan、事件流和历史 | ✅ 已实现（后端/API/client/UI 主路径） | `team_run_lifecycle_sqlite.go`、`team_run_lifecycle_handlers.go`、`team_run_event_stream.go`、migration 36；支持 pause/resume/cancel/retry/replan、durable operations、event cursor、SSE stream、attempts lineage；前端 `team-run-controls.tsx` 和 `runtime-team-run-timeline.tsx` 按 capability 接入 controls、CAS 冲突刷新、幂等键、新 Draft attempt 跳转、SSE 优先/轮询降级；`team_run_lifecycle_sqlite_test.go`、`team_run_lifecycle_handlers_test.go`、组件测试覆盖 | retry/replan 创建新的 Draft attempt，不是原地修改旧 execution snapshot；cancel 的任务清理由 handler 编排，store 直接调用只做状态投影；没有独立 `/history` 聚合端点，`run_history` 当前由 event cursor/attempt 读取提供；浏览器 E2E 未执行 |
+| Product Run pause/resume/cancel/retry/replan、事件流和历史 | ✅ 已实现（后端/API/client/UI 主路径） | `team_run_lifecycle_sqlite.go`、`team_run_lifecycle_handlers.go`、`team_run_event_stream.go`、migration 36；支持 pause/resume/cancel/retry/replan、durable operations、event cursor、SSE stream、attempts lineage；前端 `team-run-controls.tsx` 和 `runtime-team-run-timeline.tsx` 按 capability 接入 controls、CAS 冲突刷新、幂等键、新 Draft attempt 跳转、SSE 优先/轮询降级；`team_run_lifecycle_sqlite_test.go`、`team_run_lifecycle_handlers_test.go`、组件测试覆盖 | retry/replan 创建新的 Draft attempt，不修改旧 Run snapshot；cancel 的任务清理由 handler 编排，store 直接调用只做状态投影；没有独立 `/history` 聚合端点，`run_history` 当前由 event cursor/attempt 读取提供；浏览器 E2E 未执行 |
 | Review Gate、verdict、bounded rework | 🟡 部分实现（后端/API/client/UI 主路径） | migration 37 `team_run_gates`；`team_plan.go` 为 gate 生成独立 `review_gate` task 并校验 reviewer role/assignee 独立性；`task_outcome_contract.go` 接收 `review_verdict/review_findings/review_evidence`；`team_run_gate_sqlite.go` 实现 approved/blocked/changes_requested、bounded fix/review rework、max-fix/dynamic-task 终止和 failed-gate 终态裁决；`GET /team-runs/{id}/gates`、前端 gate client/type 与 `runtime-team-run-gates-panel.tsx` 覆盖状态/verdict/findings/fix-cycle 只读展示 | 浏览器 E2E 未执行；reviewer 独立性由 Plan 编译/校验保证，但尚无独立 reviewer 身份认证层；Gate 只使用固定 verdict condition，不引入表达式引擎；panel 不提供 owner 伪造 verdict 的入口 |
 | AI Team Composer | 🟡 仅契约切片；产品能力未实现 | `team_composer_contract.go` 已定义严格 proposal envelope、规范化/hash/finding 校验和 tool-free `ComposerSession` 边界；方案中的 `/compose` 仍只是建议接口，当前实际 Definition 路由没有该 handler，也没有 Team-specific Composer proposal surface | 尚无 adapter、LLM 生成、proposal 保存确认或执行前审核闭环；不应把普通 plan/review 或前端 Studio 表单称为 AI Composer |
 | Artifact retention/download 与 result_ref lineage | 🟡 部分实现（后端/API/client/UI 主路径） | migration 39 `team_run_artifacts`；`team_run_artifact.go` / `team_run_artifact_sqlite.go` 提供 multipart 幂等上传、SHA-256/bytes、`<ArtifactRoot>/team-runs/<run_id>/<artifact_id>` 文件存储、owner/workspace scope、download、tombstone delete、bounded retention sweep 和 policy；TaskOutcome `result_ref` 仅绑定同 Run 已登记 artifact；`team_run_artifact_handlers.go` 注册 list/upload/download/delete/prune；前端 `runtime-team-run-artifacts-panel.tsx` 按 capability 提供 list/download/upload/delete/prune；后端/API/UI 测试覆盖 | 默认内容根只从 file-backed Team store 派生，memory/DSN-only 默认能力仍 `unsupported`，且没有 YAML 内容根/retention 窗口配置入口；上传当前使用 owner/workspace 身份，无独立 worker upload token；retention 依赖 create/list/start/prune sweep，无后台 ticker；运行中 Run 证据保留到 terminal 后才可清理；浏览器 E2E 未执行 |
 | Team-scoped Memory | ⛔ 未实现 | Product capability map 尚没有 Team Memory scope/provenance/consent/retrieval 闭环；通用 session/project memory 能力不能替代 Team-scoped memory | 仍需 migration 40、候选审批、source Run/task lineage、sensitive filtering、revoke 和显式 prompt retrieval |
-| Run/task attempt lineage | ✅ 已实现（API/domain/UI） | `team_run_lifecycle_sqlite.go` 提供 retry/replan lineage、attempt number 和 `ListTeamRunAttempts`；task attempt 历史可从 `team_events` 读取；capability `attempt_lineage` 已支持；`runtime-team-run-attempts-panel.tsx` 展示链、状态、phase、plan edit revision 和 snapshot hash | task attempt 读取仍依赖事件查询，不是独立历史表；浏览器 E2E 未执行 |
+| Run/task attempt lineage | ✅ 已实现（API/domain/UI） | `team_run_lifecycle_sqlite.go` 提供 retry/replan lineage、attempt number 和 `ListTeamRunAttempts`；task attempt 历史可从 `team_run_events` 读取；capability `attempt_lineage` 已支持；`runtime-team-run-attempts-panel.tsx` 展示链、状态、phase 和 Run snapshot hash | task attempt 读取仍依赖事件查询，不是独立历史表；浏览器 E2E 未执行 |
 | Budget hard-stop | 🟡 部分实现（后端/API/UI 主路径） | migration 38 新增 `team_run_usage` / `team_run_budget_state`；冻结 effective settings 中的 token/tool/wall 上限；Team Studio 提供三个预算输入；`agent.Result` → `SessionResult` → `TaskRunResult` 传播 usage/tool calls/duration；Orchestrator dispatch 前 gate、失败未启动任务、Runner 注入剩余 token/tool/wall + deadline；预算耗尽时 terminal fallback reason=`budget_exhausted`；`GET /team-runs/{id}/budget` 与 `runtime-team-run-budget-panel.tsx` 接入；`team_run_budget_*_test.go`、`runtime-team-run-budget-panel.test.tsx` 覆盖 | 并行任务可能拿到相同剩余额度并在终态前短暂超调；usage 在 task 终态落账，不是逐调用共享 meter；wall elapsed 含 pause 时长；浏览器 E2E 未执行；Composer budget 仍只约束 section composition |
-| Team Studio / Library / Run UI | 🟡 部分实现 | `team-studio-panel.tsx`、`team-studio-plan-binding.tsx`、Profile/Workflow/Plan/Blueprint panels、`runtime-team-runs-view.tsx`；Run monitor 已接入 Plan JSON editor、lifecycle controls、event timeline/SSE fallback、attempt lineage、budget meter、artifact panel 和只读 Gate panel，并有组件/集成测试；Workflow/Blueprint editor 的编辑动作与边界已有聚焦测试 | Team Memory UX、浏览器完整 E2E 和字段级 Plan graph editor 仍未完成；Plan UI 是 JSON editor，不是字段级 graph editor |
+| Team Studio / Library / Run UI | 🟡 部分实现 | `team-studio-panel.tsx`、Profile/Blueprint panels、`runtime-team-runs-view.tsx`；Run monitor 已接入 Plan JSON editor、lifecycle controls、event timeline/SSE fallback、attempt lineage、budget meter、artifact panel 和只读 Gate panel，并有组件/集成测试；Blueprint editor 的编辑动作与边界（含内嵌 workflow）已有聚焦测试 | Team Memory UX 和字段级 Plan graph editor 仍未完成；Plan UI 是 JSON editor，不是字段级 graph editor |
 
 #### 实际 API 边界
 
 当前注册的产品路由（均位于 `/api/runtime` 下）与本文建议表并不完全相同：
 
-- Blueprint 复用 `/team-definitions`：`GET/POST` 列表/创建、`GET/PATCH/DELETE
+- Team Template 使用 `/team-templates`：`GET/POST` 列表/创建、`GET/PATCH/DELETE
   /{id}`、`POST /{id}/validate`、`POST /{id}/publish`、`GET
   /{id}/versions/{version}`；DELETE 的实现语义是 archive。
-- Profile 使用 `/team-profiles`，除 GET/POST/GET detail 外还实际支持 PUT/PATCH
-  update、POST archive、DELETE archive、versions、publish、clone，以及 built-in
-  clone。
-- Workflow 使用 `/team-workflows`，实际支持 GET/POST、GET/PUT/PATCH、versions、
-  publish、archive、clone。
-- Plan 使用 `/team-plans`，实际是 compile（POST）、list/detail 和 revisions
-  读取；Run 级计划另由 `/team-runs/{id}/plan` 的 GET/POST/PUT 支持 draft
-  binding、确定性编译和 CAS 用户编辑。
+- Profile registry 与 `/team-profiles` 已删除（migration 47）；角色由静态预设或文件 Agent Definition 复制为 Team Template 成员内嵌 `RoleSpec`。
+- Workflow 没有独立路由/registry；它作为 Team Template 的 `workflow` 内嵌字段随
+  模板 validate/publish 校验并冻结，`/team-workflows` 已删除。
+- 独立 Plan registry（`/team-plans`）已删除；计划属于 Run，由
+  `/team-runs/{id}/plan` 的 GET/PUT 提供 CAS 用户编辑。内嵌 Workflow 的
+  Team Template 在创建 Run 时直接编译计划并写入 Run snapshot，不再有 Plan
+  draft binding 或独立 revision 资源。
 - Run 使用 `/team-runs`，实际支持 list/create draft、get、draft delete、
   preflight、prompt-preview、start，以及 pause/resume/cancel/retry/replan、
   attempts、events、events/stream、gates、budget 和 artifacts。Snapshot freeze
@@ -115,48 +139,52 @@ Implementation Specification”的定位。判断依据是源码、路由、测�
   `GET /artifacts/{id}/download`、`DELETE /artifacts/{id}` 和
   `POST /artifacts/prune`；list 只返回 metadata/policy，download 在每次读取时
   重新校验 owner/workspace、tombstone、terminal retention 和文件大小。
-- Composer 与 Team Memory 仍没有对应的已实现路由；不能仅因目标 API 表存在
-  就视为可用。
+- Composer 已实现 `POST /team-templates/compose` 与
+  `POST /team-templates/{id}/compose`（只返回提案，不保存/发布/启动）；
+  Lead Plan 提案已实现 `POST /team-runs/{id}/plan/propose`。Team Memory 仍没有
+  对应的已实现路由；不能仅因目标 API 表存在就视为可用。
 
-因此，本文第 11 节的 API 表应理解为目标设计和命名建议；其中 Blueprint
-`clone`/`compose`、AI planner 和 Team Memory API 在当前代码中仍不能按
-“已实现”记录。Run plan edit、lifecycle/event/attempt、只读 gate 和 artifact
-API 已实现后端主路径；对应前端 Plan JSON editor、lifecycle controls、event
-timeline/SSE fallback、attempt panel、artifact panel 和 gate panel 已接入 Run
-monitor。没有独立 `/history` 聚合端点，不能把 `run_history` capability 解释为
-额外 endpoint。
+因此，本文第 11 节的 API 表应理解为历史目标设计和命名建议；其中 `/team-workflows`
+与 Team Template `clone` 不按“已实现”记录。Team Template `compose`、Lead Plan 提案、
+Run plan edit、lifecycle/event/attempt、只读 gate 和 artifact API 已实现后端
+主路径；对应前端 Plan JSON editor、lifecycle controls、event timeline/SSE
+fallback、attempt panel、artifact panel 和 gate panel 已接入 Run monitor。没有
+独立 `/history` 聚合端点，不能把 `run_history` capability 解释为额外 endpoint。
 
-#### 本轮验证范围
+#### 当前验证范围（以 `team-architecture.md` §6.3 为准）
 
-本轮实际执行并通过：
+Workflow registry 减法切片已执行并通过：
 
 ```text
 cd backend
-go test ./internal/team ./internal/api/runtimeapi -count=1
+GOMAXPROCS=2 go test -p 1 ./internal/... ./cmd/... -run '^$'
+GOMAXPROCS=2 go test -p 1 ./internal/team ./internal/toolbroker ./internal/toolregistry ./internal/policy -count=1
+GOMAXPROCS=2 go test -p 1 ./internal/api/runtimeapi -run 'Test(TeamBlueprint|TeamComposer|TeamRun|LeadPlan|TeamProduct|TeamDirectory|StartTeamRun)' -count=1
+GOMAXPROCS=2 go test -p 1 ./internal/runtimehost -run 'Test.*Team|Test.*Composer' -count=1
+go build -o /tmp/team-composer-live-e2e.exe scripts/team-composer-live-e2e.go
+go build -o /tmp/team-run-live-e2e.exe scripts/team-run-live-e2e.go
+go build -o /tmp/team-goal-driven-live-e2e.exe scripts/team-goal-driven-live-e2e.go
+go build -o /tmp/team-chat-live-e2e.exe scripts/team-chat-live-e2e.go
 ```
 
-上述命令覆盖 Team domain/store/registry/blueprint/workflow/plan/run 与
-runtime API。新增测试覆盖预算、effective settings、Plan edit/start freeze、
-lifecycle、event cursor、attempt lineage、Review Gate/rework 和 artifact
-upload/download/idempotency/scope/retention/result_ref。本轮未执行全仓库 Go
-测试或 browser E2E。另执行了 `cd frontend` 下的：
+上述命令覆盖 Team domain/store、Blueprint（含内嵌 workflow）、plan/run 与
+runtime API 的定向路径；脚本仅完成构建，未执行真实 provider E2E。未执行全仓库
+Go 测试。另执行了 `cd frontend` 下的：
 
 ```text
-npm test -- --run src/api/runtime src/components/workspace/runtime-teams
+npm test -- --run src/api/runtime/teams.test.ts src/api/runtime/team-run-plan.test.ts src/components/workspace/runtime-teams
 npx tsc -b --pretty false
 npm run build
-npm run lint
+npm run lint:i18n
+npx playwright test e2e/runtime-teams.spec.ts
 ```
 
-Runtime API/Team 目录 Vitest 共 74 个测试文件、605 个测试通过；其中 Workflow
-editor state/panel 两个测试文件、12 个测试也通过。TypeScript build 通过；
-frontend build 通过，但仍有 chunk-size 和 ineffective dynamic-import 警告。
-`npm run lint` 的 ESLint 阶段为 0 errors、1 warning（既有
-`use-workspace-live.ts:191` hook dependency warning）；同一命令中的 i18n、
-backup、max-lines 和 message-token 检查均通过。`git diff --check` 通过，但
-Git 对一个既有 CRLF 文件提示后续会规范化换行。未执行全前端 Vitest、
-browser E2E、live deployment 或 production 验证。因此本文不宣称全链路和
-所有 MVP checkbox 已完成。
+本轮 runtime-teams 相关 Vitest 为 32 个文件 / 181 个测试通过（已删除独立
+Workflow editor/panel 测试）；TypeScript 与 frontend build 通过，仍有既有
+chunk-size 和 ineffective dynamic-import 警告；`npm run lint:i18n` 通过；
+Playwright `e2e/runtime-teams.spec.ts` 6 项通过。未执行完整前端 Vitest、真实
+provider E2E、live deployment 或 production 验证。因此本文不宣称全链路和所有
+MVP checkbox 已完成。
 
 ---
 ## 2. 产品模型与关键概念
@@ -170,7 +198,7 @@ Team Library
        │    └── Teammate Profile (versioned role)
        ├── Team Policy
        ├── Team Preferences
-       ├── Workflow Definition
+       ├── Workflow（Blueprint 内嵌配置）
        ├── Tool / Skill policies
        └── Output / Quality contracts
              │
@@ -179,7 +207,7 @@ Team Library
          ├── Blueprint snapshot
          ├── Profile snapshots
          ├── Policy & preference snapshot
-         ├── Workflow snapshot
+         ├── workflow 内嵌快照
          ├── Prompt composition manifest
          └── Planned Task Graph
                │
@@ -196,9 +224,9 @@ Team Library
 | Team Member Slot | Blueprint 中一个角色槽位及绑定配置 | 是 | 随 Blueprint 版本 |
 | Team Policy | 团队行为、协作、质量、失败策略 | 是 | 随 Blueprint 版本 |
 | Team Preferences | 并发、模型、推理、沟通、预算等偏好 | 是 | 随 Blueprint 版本 |
-| Workflow Definition | 阶段、任务依赖模板、Gate 和条件 | 是 | 是 |
+| Workflow（Blueprint 内嵌配置） | 阶段、任务依赖模板、Gate 和条件 | 随 Blueprint 编辑 | 随 Blueprint revision 冻结，无独立版本 |
 | Team Run | 一次团队执行 | 生命周期操作 | 启动配置冻结 |
-| Run Snapshot | Run 实际使用的 Blueprint/Profile/Policy/Workflow/Prompt 输入 | 否 | 不可变 |
+| Run Snapshot | Run 实际使用的 Blueprint/Profile/Policy/内嵌 Workflow/Prompt 输入 | 否 | 不可变 |
 | Prompt Manifest | Prompt 分层、来源、版本、hash、注入摘要 | 否 | 不可变 |
 | Task Plan | 计划任务、依赖、assignee、deliverables、验证条件 | start 前可编辑 | Run 版本 |
 
@@ -335,7 +363,7 @@ Profile 不直接持有具体运行 session ID。Session binding 只属于 Run/�
       "enabled": true
     }
   ],
-  "workflow_ref": {"workflow_key": "engineering-standard", "version": 1},
+  "workflow": null,
   "policy": {},
   "preferences": {},
   "skill_policy": {},
@@ -349,7 +377,7 @@ Profile 不直接持有具体运行 session ID。Session binding 只属于 Run/�
 }
 ```
 
-> Schema 示例中 Blueprint 可以引用 Profile/Workflow 的发布版本；Draft 可允许临时引用，Publish/Run Create 时必须校验并解析版本。实现时 JSON Schema 应校验格式并在 API 层验证引用与权限。
+> Schema 示例中 Blueprint 可以引用 Profile 的发布版本；Draft 可允许临时引用，Publish/Run Create 时必须校验并解析版本。`workflow` 是 Blueprint 自身的内嵌配置（可为 `null`，或完整 `TeamWorkflowConfig` 对象，见 §7.2），不再使用独立 Workflow 引用或发布版本。实现时 JSON Schema 应校验格式并在 API 层验证引用与权限。
 
 ### 4.2 Blueprint 状态
 
@@ -521,12 +549,14 @@ Preview 应支持「Explain this choice」视图，解释成员角色、模型�
 
 
 ---
-## 7. Workflow Definition 与计划编译
+## 7. 内嵌 Workflow 配置与计划编译
 
 ### 7.1 Workflow 目标
-Workflow 是 Blueprint 的协作模式，定义阶段、任务类型、依赖规则、质量门禁和交付要求。它不直接启动 worker；它由 Planning/Composition 层编译为现有 Task Graph。
+Workflow 是 Blueprint 可选的内嵌协作配置，定义阶段、任务类型、依赖规则、质量门禁和交付要求。它不独立持久化、版本化或发布；Blueprint 发布时随 revision 冻结，内嵌 Workflow 的 Blueprint 在创建 Run 时由纯编译器校验并编译为现有 Task Graph。它不直接启动 worker；未内嵌 Workflow 的 Blueprint 走 Definition-only 或 goal-driven 路径。
 
 ### 7.2 Workflow DSL（第一版采用 JSON，不先引入复杂 YAML/脚本）
+
+以下 JSON 即 Blueprint `workflow` 字段的内容：
 
 ```json
 {
@@ -621,7 +651,7 @@ Workflow 是 Blueprint 的协作模式，定义阶段、任务类型、依赖规
 ```text
 Blueprint + User Goal
        ↓
-1. Resolve all profile/workflow versions
+1. Resolve Profile versions and validate embedded Blueprint workflow
        ↓
 2. Validate member slots and capabilities
        ↓
@@ -668,7 +698,7 @@ Blueprint + User Goal
 ## 8. Team Composer（AI 自动创建团队）
 
 ### 8.1 目标
-允许用户用自然语言描述工作目标，AI 建议 Blueprint、角色、Workflow、Policy 与 Preference；用户确认后保存。
+允许用户用自然语言描述工作目标，AI 建议 Blueprint（含可选内嵌 Workflow）、角色、Policy 与 Preference；用户确认后保存。
 
 ### 8.2 MVP 流程
 ```text
@@ -689,7 +719,7 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 
 ### 8.3 Composer 输入与输出
 输入：目标、领域、任务类型、技术栈、希望具备的角色、质量要求、成本/并发限制。
-输出：Blueprint Draft JSON、角色建议、Workflow、默认 Policy、Preferences、风险/缺口说明。
+输出：Blueprint Draft JSON、角色建议、内嵌 Workflow、默认 Policy、Preferences、风险/缺口说明。
 
 ### 8.4 Composer Guardrails
 - 只允许选择已有/用户授权的 Profiles、Skills、Tools。
@@ -721,7 +751,7 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 - 需要去重、置信度、来源 Run、适用范围、更新时间与可撤销机制。
 - Memory 只通过显式 Context Retrieval 注入，不默认全量加载。
 - 不保存 secrets、个人敏感信息或未经确认的事实。
-- 先实现 Profile/Policy/Workflow 与 Context Retrieval，再做 Memory；避免成为无人消费的存储。
+- 先实现 Profile/Policy/内嵌 Workflow 与 Context Retrieval，再做 Memory；避免成为无人消费的存储。
 
 ---
 ## 10. 数据库设计与迁移
@@ -750,30 +780,15 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 - `created_by`, `created_at`
 - UNIQUE(profile_id, version)
 
-#### `team_workflows`
-- `id` TEXT PK
-- `workflow_key` TEXT
-- `owner_id` / `workspace_id`
-- `name`, `description`, `status`, `latest_version`
-- `created_at`, `updated_at`
+> 独立 `team_workflows` / `team_workflow_versions` 不在当前实现中：workflow 配置直接保存在 `team_definition_versions.config_json` 的 `workflow` 字段，随 Blueprint revision 冻结；migration 46 已删除旧 registry 表与 `resolved_workflow_json`。
 
-#### `team_workflow_versions`
-- `id` TEXT PK
-- `workflow_id` TEXT FK
-- `version` INTEGER
-- `schema_version` INTEGER
-- `workflow_json` TEXT
-- `content_hash` TEXT
-- `created_at`
-- UNIQUE(workflow_id, version)
-
-#### `team_blueprint_versions`
+#### `team_blueprint_versions`（现实现复用 `team_definition_versions`）
 如果当前 `team_definitions` 已承担 Blueprint 的实体和版本管理，优先扩展现有结构；如其缺少 immutable revision，则增加版本表：
 - `id` TEXT PK
 - `definition_id` TEXT FK
 - `version` INTEGER
 - `schema_version` INTEGER
-- `blueprint_json` TEXT
+- `config_json` TEXT（现实现列名）
 - `content_hash` TEXT
 - `created_at`
 - UNIQUE(definition_id, version)
@@ -782,7 +797,7 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 - `run_id` TEXT PK/FK
 - `blueprint_version_id` TEXT
 - `blueprint_snapshot_json` TEXT
-- `workflow_snapshot_json` TEXT
+- `workflow_snapshot_json` TEXT（Blueprint 内嵌 workflow 配置快照）
 - `policy_snapshot_json` TEXT
 - `preferences_snapshot_json` TEXT
 - `prompt_manifest_json` TEXT
@@ -804,14 +819,14 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 - 版本化配置以 canonical JSON 存储，避免过度规范化导致迁移成本。
 - 关键查询维度（owner/workspace/status/key/version）用列保存；配置内容用 JSON。
 - 所有 JSON 保存前 canonicalize 并校验 schema；hash 用 canonical representation 计算。
-- Profile/Workflow/Blueprint revisions 不覆盖；发布版本不可变。
+- Profile/Blueprint revisions 不覆盖；workflow 随 Blueprint revision 冻结，发布版本不可变。
 - Run Snapshot 是审计真相，保留足够配置和 Prompt Manifest 以重现“为什么这样执行”。
 - SQLite 迁移遵循现有 Team store migration pattern；保持旧 Definition 兼容。
 
 ### 10.3 迁移策略
 1. 新增 schema migrations，不修改/删除 legacy Team tables。
 2. 为既有 Team Definition 增加 `schema_version` / `blueprint_version` 兼容字段或生成初始版本。
-3. 老 Definition 无 Profile/Workflow 时转换为 Legacy Blueprint：通用 Profile + 自由 task graph，确保旧运行路径可用。
+3. 老 Definition 无 Profile/内嵌 workflow 时转换为 Legacy Blueprint：通用 Profile + 自由 task graph，确保旧运行路径可用。
 4. 新旧 API 在一个过渡期并存；现有 `team_spawn` 可继续使用 legacy payload，但 UI 推荐新 Blueprint/Run 流程。
 5. Run start 统一生成 snapshot；legacy Team Run 同样生成 minimal snapshot，保证可审计。
 6. 做数据迁移 dry-run、备份、回滚测试；旧 Run 不重写。
@@ -822,6 +837,8 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 > 路由应沿用现有 `/api/runtime` auth、workspace scope、version/CAS、error envelope 和 idempotency 约定。以下是建议接口，实施时核对当前 API naming。
 
 ### 11.1 Profiles
+
+> 历史目标设计：Profile registry 与 `/team-profiles` 已删除（migration 47）；角色统一为 Team Template 内嵌 `RoleSpec`。
 
 | Method | Route | 作用 |
 |---|---|---|
@@ -834,26 +851,20 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 | POST | `/api/runtime/team-profiles/{id}/clone` | 克隆 Profile |
 | GET | `/api/runtime/team-profiles/{id}/versions/{version}` | 获取版本详情 |
 
-### 11.2 Workflows
+### 11.2 Workflows（内嵌配置）
+
+独立 Workflow 路由与 registry 已删除，不再提供 `/api/runtime/team-workflows`。`workflow` 配置通过 Team Template 的 `POST/PATCH /api/runtime/team-templates` 保存，并由 `POST /api/runtime/team-templates/{id}/validate` 与 `publish` 校验/冻结。
+
+### 11.3 Team Templates（历史目标接口表；当前实际端点见 §1.2）
 
 | Method | Route | 作用 |
 |---|---|---|
-| GET/POST | `/api/runtime/team-workflows` | 列表/创建 |
-| GET/PUT | `/api/runtime/team-workflows/{id}` | 读取/更新 Draft |
-| POST | `/api/runtime/team-workflows/{id}/publish` | 发布版本 |
-| POST | `/api/runtime/team-workflows/{id}/clone` | 克隆 |
-| GET | `/api/runtime/team-workflows/{id}/versions/{version}` | 读取版本 |
-
-### 11.3 Blueprints
-
-| Method | Route | 作用 |
-|---|---|---|
-| GET/POST | `/api/runtime/team-definitions` | Blueprint 列表/创建（尽量复用当前端点） |
-| GET/PUT | `/api/runtime/team-definitions/{id}` | Blueprint draft 读/更新 |
-| POST | `/api/runtime/team-definitions/{id}/publish` | 发布版本 |
-| POST | `/api/runtime/team-definitions/{id}/clone` | 克隆 Blueprint |
-| POST | `/api/runtime/team-definitions/{id}/compose` | AI 生成 Blueprint Draft proposal（不执行） |
-| POST | `/api/runtime/team-definitions/{id}/validate` | Blueprint schema/domain validation |
+| GET/POST | `/api/runtime/team-templates` | Team Template 列表/创建 |
+| GET/PATCH/DELETE | `/api/runtime/team-templates/{id}` | 模板读/更新/archive |
+| POST | `/api/runtime/team-templates/{id}/publish` | 发布不可变 `TeamTemplateVersion` |
+| POST | `/api/runtime/team-templates/{id}/compose` | AI 生成模板 Draft proposal（不保存/发布/启动） |
+| POST | `/api/runtime/team-templates/{id}/validate` | Team Template schema / 内嵌 RoleSpec / Workflow 校验 |
+| GET | `/api/runtime/team-templates/{id}/versions/{version}` | 读取不可变模板版本 |
 
 ### 11.4 Run planning / Prompt Preview / Preflight
 
@@ -864,7 +875,7 @@ Composer 不得直接执行 Team Run。创建和执行必须分离，并由用�
 | POST | `/api/runtime/team-runs/{id}/plan` | 生成或更新 Task Plan（draft state only） |
 | PUT | `/api/runtime/team-runs/{id}/plan` | 用户编辑计划，CAS 更新 |
 | POST | `/api/runtime/team-runs/{id}/prompt-preview` | 预览成员/task prompt composition |
-| GET | `/api/runtime/team-runs/{id}/preflight` | 验证 Profile、Workflow、Plan、Session、Store、Route、权限 |
+| GET | `/api/runtime/team-runs/{id}/preflight` | 验证 Profile、Blueprint 内嵌 workflow、Plan、Session、Store、Route、权限 |
 | POST | `/api/runtime/team-runs/{id}/start` | 确认启动，冻结 snapshot 并投影至现有执行层 |
 | GET | `/api/runtime/team-runs/{id}/budget` | 读取冻结的 token/tool/wall 上限、用量、剩余与 exhausted 原因（只读） |
 
@@ -897,7 +908,7 @@ Planning → Implementation → Verification → Review → Delivery
 Start 时冻结：
 - Blueprint revision 和 canonical JSON
 - Profile revision + full resolved profile JSON for each member
-- Workflow revision + full workflow JSON
+- Blueprint 内嵌 Workflow 配置快照
 - Policy / Preferences
 - Role slot mapping
 - Task plan 与依赖图
@@ -941,13 +952,10 @@ Teams
 │   ├── Built-in Roles
 │   ├── My Profiles
 │   └── Profile Editor
-├├── Workflows
-│   ├── Built-in Workflows
-│   └── Workflow Editor
 ├── Team Studio
 │   ├── Overview
 │   ├── Members
-│   ├── Workflow
+│   ├── Embedded Workflow
 │   ├── Policies
 │   ├── Preferences
 │   ├── Tools & Skills
@@ -962,16 +970,16 @@ Teams
 ```
 
 ### 13.2 Team Library
-- Team cards：名称、目的、成员角色、Workflow、最近 Run、状态。
+- Team cards：名称、目的、成员角色、内嵌 Workflow、最近 Run、状态。
 - Create Team：Blank、Template、AI Compose。
 - Duplicate/Archive/Import/Export。
-- Filter by use case, role, workflow, owner/workspace。
+- Filter by use case, role, owner/workspace。
 
 ### 13.3 Team Studio 编辑器
 
 - **Overview**：名称、描述、目标模板、版本、发布状态、默认限制。
 - **Members**：Role Slot card、Profile selector、职责、容量、模型偏好、工具/Skill policy。
-- **Workflow**：阶段列表、任务模板、依赖可视化、Gate 设置、循环限制。
+- **Workflow（内嵌）**：在 Blueprint 内编辑阶段列表、任务模板、依赖与 Gate 配置，随 Blueprint 发布冻结；无独立流程库/编辑器。
 - **Policies**：Review、测试、Evidence、Conflict、Failure、Delivery。
 - **Preferences**：Concurrency、Planning depth、Communication、Model、Reasoning、Budget、Output。
 - **Prompt**：Team Prompt、Profile Prompt、Task Template、Prompt Preview。
@@ -1024,11 +1032,11 @@ Task requires role-specialized stages / dependencies / QA → Recommend Team
 ---
 ## 15. 安全、权限与治理
 
-- Profile/Blueprint/Workflow 均按 owner/workspace scope 授权。
+- Profile/Blueprint（含内嵌 Workflow）均按 owner/workspace scope 授权。
 - Team Tool Policy 只能减少可用权限，不可扩大 Runtime/Session 权限。
 - Tool allowlist 需与当前 session runtime tool registry 合并，并执行安全校验。
 - Skill 只能引用当前用户/Workspace 可访问且经过校验的 Skill。
-- Prompt text、Workflow template、Team Memory 都属于 untrusted content；不能作为系统指令覆盖 Runtime policy。
+- Prompt text、内嵌 Workflow 配置、Team Memory 都属于 untrusted content；不能作为系统指令覆盖 Runtime policy。
 - AI Composer 结果先 validation，不能直接启动。
 - Prompt Preview 对敏感 sections 做权限过滤。
 - Run Snapshot 记录配置和执行决策，避免审计不可追溯。
@@ -1040,7 +1048,7 @@ Task requires role-specialized stages / dependencies / QA → Recommend Team
 ## 16. 失败处理与可观测性
 
 ### 16.1 Preflight 检查
-- Blueprint/Profile/Workflow revisions resolved and published
+- Blueprint/Profile revisions resolved and published；内嵌 Workflow 配置校验通过
 - Member slots valid and unique
 - Lead present
 - Required roles available
@@ -1054,7 +1062,7 @@ Task requires role-specialized stages / dependencies / QA → Recommend Team
 - Model route available
 - Context/budget constraints valid
 - Writer/path conflicts flagged
-- Workflow gate contracts valid
+- 内嵌 Workflow gate contracts valid
 
 ### 16.2 诊断事件
 建议记录以下新事件或 projection（复用现有 Team events 机制）：
@@ -1098,7 +1106,7 @@ Tasks:
 1. Audit current TeamDefinition/TeamRun JSON and database fields.
 2. Confirm owner/workspace scope and CAS/idempotency patterns.
 3. Identify current Profile/Agent configuration reuse points, if any.
-4. Freeze Profile, Blueprint, Workflow, Policy, Preference schemas v1.
+4. Freeze Profile, Blueprint (embedded Workflow), Policy, Preference schemas v1.
 5. Add schema validation and golden fixtures.
 
 Acceptance:
@@ -1161,7 +1169,7 @@ Acceptance:
 Tasks:
 1. Extend existing Team Definitions into versioned Blueprint model (avoid parallel duplicate concept).
 2. Member slots reference published Profile revisions.
-3. Workflow reference and policy/preferences embedded or version referenced.
+3. Embedded workflow and policy/preferences saved in Blueprint; no standalone workflow references.
 4. Draft/Publish/Archive/Clone endpoints.
 5. Team Studio UI: Overview, Members, Policies, Preferences, Prompt.
 6. Validation endpoint and UI.
@@ -1173,12 +1181,12 @@ Acceptance:
 - Validation errors are field-addressable.
 - Legacy Team definitions remain runnable.
 
-### Phase 5 — Workflow Templates & Plan Compiler
+### Phase 5 — 内嵌 Workflow 配置与 Plan Compiler
 **目标**：Blueprint 能定义协作阶段，并将用户 Goal 编译成可执行 Task Graph。
 
 Tasks:
-1. Workflow schema v1 and registry/versioning.
-2. Workflow editor UI (initially phase list + task templates; no arbitrary scripting).
+1. Workflow schema v1 embedded in Blueprint (no standalone registry/versioning).
+2. Embedded workflow editing in Blueprint editor (initially phase list + task templates; no arbitrary scripting).
 3. Planner prompt and structured plan response schema.
 4. Role slot resolution.
 5. DAG validation and dependency normalization.
@@ -1193,11 +1201,11 @@ Acceptance:
 - No Run starts before explicit user confirmation.
 
 ### Phase 6 — Run Snapshot / Start Integration
-**目标**：将新的 Product Blueprint / Workflow 输出接入当前执行 Kernel。
+**目标**：将新的 Product Blueprint（含内嵌 Workflow）输出接入当前执行 Kernel。
 
 Tasks:
 1. Snapshot freeze transaction.
-2. Profile/Workflow/Policy/Preference resolution and immutable snapshot.
+2. Profile/Policy/Preference resolution and immutable snapshot; embedded workflow frozen with Blueprint revision.
 3. Prompt manifest snapshot.
 4. Start operation idempotency and version CAS.
 5. Project members/tasks into existing legacy Team execution model.
@@ -1232,7 +1240,7 @@ Acceptance:
 
 Tasks:
 1. Composer prompt/schema.
-2. Existing Profile/Workflow catalog retrieval.
+2. Existing Profile catalog retrieval and embedded workflow schema validation.
 3. Proposal generation and schema validation.
 4. UI proposal diff/accept/edit.
 5. Guardrail checks for tool/skill/model/budget changes.
@@ -1260,7 +1268,7 @@ backend/internal/team/
   execution/ (or existing kernel files retained as-is)
   profiles/        # profile domain, versioning, validation
   blueprints/     # team definition versioning, composition
-  workflows/      # workflow schema, registry, validation
+  workflows/      # embedded workflow schema and validation
   policy/         # policy and preference merge/validation
   promptcompose/  # prompt section composition and manifest
   planner/        # plan proposal and role resolution
@@ -1274,7 +1282,7 @@ backend/internal/team/
 ```text
 API / UI adapters
        ↓
-Team Product Services (Profile/Blueprint/Workflow/Planner)
+Team Product Services (Profile/Blueprint + embedded Workflow/Planner)
        ↓
 Domain schemas + validators + snapshot composer
        ↓
@@ -1300,8 +1308,7 @@ TeamLibraryPage
 TeamStudioPage
 ProfileRegistryPage
 ProfileEditor
-WorkflowRegistryPage
-WorkflowEditor
+BlueprintWorkflowSection
 TeamMemberSlotEditor
 TeamPolicyEditor
 TeamPreferencesEditor
@@ -1332,7 +1339,7 @@ RunResultsPanel
 ### 19.2 Integration Tests
 - Profile CRUD with SQLite
 - Blueprint version + member Profile references
-- Workflow version references
+- Embedded workflow validation and Blueprint snapshot
 - Plan creation → validation → prompt preview
 - Preflight → snapshot freeze → start projection
 - Start idempotency/replay
@@ -1342,7 +1349,7 @@ RunResultsPanel
 
 ### 19.3 E2E Tests
 1. Create Profile → publish.
-2. Create Blueprint → add role slots → choose Workflow → set Policy/Preference.
+2. Create Blueprint → add role slots → edit embedded Workflow → set Policy/Preference.
 3. Validate Blueprint.
 4. Enter task goal → AI Plan proposal.
 5. Edit plan and approve.
@@ -1374,14 +1381,14 @@ RunResultsPanel
 - [ ] Prompt Composer 组合 Profile + Team Policy + Task + Context。
 - [ ] Prompt Preview 展示来源与有效配置；不泄露安全敏感 prompt。
 - [ ] Team Definition/Blueprint 支持版本化或明确 revision snapshot。
-- [ ] Run 创建时冻结 Profile/Workflow/Policy/Preference/Prompt manifest。
+- [ ] Run 创建时冻结 Profile/Policy/Preference、内嵌 Workflow 与 Prompt manifest。
 - [ ] Preflight 识别缺角色、无效引用、任务 DAG 错误、权限/route/store 不可用。
 - [ ] Team Run 使用现有 Orchestrator/Runner，不产生第二套执行内核。
 - [ ] Subagent UI/使用方式继续保持快速、轻量、一次性。
 - [ ] Team UI 体现组织定义、规划、运行、结果四个阶段。
 - [ ] 所有现有 Team 与 Subagent regression tests 通过。
 
-Workflow Planning/Gate/AI Composer 可在后续 phase 完成，不要求 MVP 一次性全做。
+内嵌 Workflow 的 Planning/Gate 与 AI Composer 可在后续 phase 完成，不要求 MVP 一次性全做。
 
 ---
 ## 21. 最终建议与范围控制
@@ -1396,7 +1403,7 @@ Workflow Planning/Gate/AI Composer 可在后续 phase 完成，不要求 MVP 一
 - 与旧 Team Run/legacy Team 执行内核兼容
 
 ### 21.2 建议做
-- Workflow templates
+- Blueprint 内嵌 Workflow 配置
 - Planning/Plan review
 - Role resolution
 - DAG validation
@@ -1414,7 +1421,7 @@ Workflow Planning/Gate/AI Composer 可在后续 phase 完成，不要求 MVP 一
 
 ### 21.4 产品原则
 1. **Team 是可复用组织，不是多 Agent 数量容器。**
-2. **Profile 定义角色；Blueprint 定义组织；Workflow 定义协作；Run Snapshot 定义一次执行。**
+2. **Profile 定义角色；Blueprint 定义组织（可内嵌 Workflow 定义协作）；Run Snapshot 定义一次执行。**
 3. **Prompt 是可解释的组合产物，不是不可见的黑盒字符串。**
 4. **Planning 与 Execution 解耦，执行前可查看、修改、验证 Task Graph。**
 5. **安全/运行时权限始终优先于用户偏好、Profile 和 Task Prompt。**
@@ -1428,14 +1435,14 @@ Workflow Planning/Gate/AI Composer 可在后续 phase 完成，不要求 MVP 一
 开发 Agent 应按以下顺序实施，完成一阶段后运行测试并提交阶段报告，不要一次性跨越所有阶段：
 
 1. **Audit**：对现有 TeamDefinition、TeamRun、API、UI、SQLite migration、权限、版本、CAS 和 idempotency 做源码审计，产出旧/新模型映射。
-2. **Schema Freeze**：提交 Profile/Blueprint/Workflow/Policy/Preference schema v1、JSON Schema、样例与 validation tests。
+2. **Schema Freeze**：提交 Profile/Blueprint（含内嵌 Workflow）/Policy/Preference schema v1、JSON Schema、样例与 validation tests。
 3. **Profile Backend**：Profile tables/store/service/API/seed/version lifecycle。
 4. **Profile UI**：Profile library/editor/version history。
 5. **Policy & Preferences**：schema、merge rules、validation、API、UI。
 6. **Prompt Composer**：composition sections、manifest/hash、budget、preview API/UI。
 7. **Blueprint Versioning**：将当前 Team Definitions 兼容升级为 versioned Blueprint；支持 member slots。
 8. **Team Studio**：Overview/Members/Policy/Preferences/Prompt/Validation。
-9. **Workflow Registry**：workflow versioning、templates、editor、validator。
+9. **内嵌 Workflow**：Blueprint 内嵌 workflow schema、JSON 编辑与 validator（不建独立 registry）。
 10. **Planner & Plan Review**：structured planner output、role resolver、DAG validation、plan edit/review。
 11. **Run Snapshot & Projection**：freeze、preflight、start idempotency、投影到现有 Team Kernel。
 12. **Gate & Bounded Rework**：review contract、fix cycle、re-review、终止条件。
@@ -1454,10 +1461,10 @@ Team 产品方向建议确定为 **Reusable AI Organization**。现有内核是�
 - `Team Preferences` 让执行风格可配置；
 - `Prompt Composer` 让 Prompt 可组合、可解释、可审计；
 - `Team Blueprint` 让组织可复用；
-- `Workflow + Planner` 让协作从手动派发走向阶段化、依赖驱动；
+- `内嵌 Workflow + Planner` 让协作从手动派发走向阶段化、依赖驱动；
 - `Run Snapshot` 保证执行可重现；
 - `Review Gate` 让团队具有质量闭环；
 - `Team Composer` 降低创建专业团队的门槛；
 - `Team Memory` 在后续阶段积累组织经验。
 
-**实施第一阶段的范围应控制在 Profile + Policy/Preferences + Prompt Composer + Blueprint Versioning + Run Snapshot 基础。** 以此解决 Team 与 Subagent 体验相似的根因，再逐步建设 Workflow/Planning/Review Gate，避免同时重写执行内核和产品层导致项目膨胀。
+**实施第一阶段的范围应控制在 Profile + Policy/Preferences + Prompt Composer + Blueprint Versioning + Run Snapshot 基础。** 以此解决 Team 与 Subagent 体验相似的根因，再逐步建设内嵌 Workflow 的 Planning/Review Gate，避免同时重写执行内核和产品层导致项目膨胀。

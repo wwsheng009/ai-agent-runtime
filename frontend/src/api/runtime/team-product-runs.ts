@@ -54,10 +54,8 @@ export async function createRuntimeTeamRunDraft(
         "Idempotency-Key": idempotencyKey,
       },
       body: JSON.stringify({
-        definition_id: request.definition_id,
-        expected_definition_version: request.expected_definition_version,
-        plan_id: request.plan_id,
-        plan_revision: request.plan_revision,
+        template_id: request.template_id,
+        expected_template_version: request.expected_template_version,
         goal: request.goal,
         config: request.config,
       }),

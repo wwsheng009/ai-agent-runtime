@@ -2,7 +2,9 @@ package team
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +26,48 @@ type ContextBuilder struct {
 // NewContextBuilder creates a builder for team context.
 func NewContextBuilder(store Store) *ContextBuilder {
 	return &ContextBuilder{Store: store}
+}
+
+// Review gaps are part of the gate contract, not the optional, budgeted
+// activity digest. Re-review depends directly on the fix, so use the frozen
+// phase membership rather than only the latest task's immediate dependencies.
+func (b *ContextBuilder) gateUnverifiedNote(ctx context.Context, teamID, gateKey string, raw json.RawMessage, specs []teamRunTaskSpec) (string, error) {
+	var plan TeamPlanConfig
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return "", ErrTeamRunSnapshotCorrupt
+	}
+	var phase []string
+	for _, gate := range plan.Gates {
+		if gate.GateKey == gateKey {
+			phase = gate.TaskIDs
+			break
+		}
+	}
+	runID, _ := teamRunProjectionRunID(teamID)
+	ids := teamRunProjectedTaskIDs(runID, specs)
+	optional := make(map[string]bool)
+	for _, task := range plan.Tasks {
+		if task.bestEffort() && slices.Contains(phase, task.ID) {
+			optional[ids[task.ID]] = true
+		}
+	}
+	if len(optional) == 0 {
+		return "", nil
+	}
+	if b == nil || b.Store == nil {
+		return "", fmt.Errorf("gate %s requires access to phase task outcomes", gateKey)
+	}
+	tasks, err := b.Store.ListTasks(ctx, TaskFilter{TeamID: teamID, Status: []TaskStatus{TaskStatusFailed, TaskStatusCancelled}})
+	if err != nil {
+		return "", err
+	}
+	gaps := make([]Task, 0, len(optional))
+	for _, task := range tasks {
+		if task.TeamID == teamID && optional[task.ID] {
+			gaps = append(gaps, task)
+		}
+	}
+	return truncateLine(unverifiedTasksNote(gaps), 1024), nil
 }
 
 // Build returns a digest summary for the given team/task.

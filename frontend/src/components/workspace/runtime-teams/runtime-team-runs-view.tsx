@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
@@ -8,6 +8,7 @@ import {
   isRuntimeTeamProductCapabilitySupported,
   type RuntimeTeamProductCapabilities,
   type RuntimeTeamRun,
+  type RuntimeTeamRunResponse,
 } from "@/lib/runtime-api";
 
 import { RuntimeTeamRunList } from "./runtime-team-run-list";
@@ -40,30 +41,10 @@ export function RuntimeTeamRunsView({
   const { t } = useTranslation("workspace");
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedRunId = searchParams.get("team_run_id") ?? "";
-  // 跨面板导流：执行计划详情页「用此计划新建运行 →」会带这两个参数跳过来。
-  const linkPlanId = (searchParams.get("team_plan_id") ?? "").trim();
-  const linkPlanRevisionNumber = Number(
-    searchParams.get("team_plan_revision") ?? "",
-  );
-  const linkPlanRevision =
-    Number.isInteger(linkPlanRevisionNumber) && linkPlanRevisionNumber > 0
-      ? linkPlanRevisionNumber
-      : null;
-  const [createMode, setCreateMode] = useState<"closed" | "wizard" | "studio">(
+  const [requestedMode, setCreateMode] = useState<"closed" | "wizard" | "studio">(
     "closed",
   );
   const [studioSeed, setStudioSeed] = useState<TeamWizardSeed | null>(null);
-  const [linkedRun, setLinkedRun] = useState<RuntimeTeamRun | null>(null);
-  const [loadingRunId, setLoadingRunId] = useState("");
-  const [linkedRunError, setLinkedRunError] = useState<{
-    runId: string;
-    message: string;
-  } | null>(null);
-  const [selectionRequestVersion, setSelectionRequestVersion] = useState(0);
-  const onRunUpdatedRef = useRef(onRunUpdated);
-  onRunUpdatedRef.current = onRunUpdated;
-  const tRef = useRef(t);
-  tRef.current = t;
 
   const selectRun = useCallback(
     (runId: string, replace = false) => {
@@ -85,8 +66,6 @@ export function RuntimeTeamRunsView({
   );
 
   const runFromList = runs.find((run) => run.id === selectedRunId) ?? null;
-  const selectedRun =
-    runFromList ?? (linkedRun?.id === selectedRunId ? linkedRun : null);
 
   useEffect(() => {
     if (!selectedRunId && !isLoading && runs.length > 0) {
@@ -94,97 +73,19 @@ export function RuntimeTeamRunsView({
     }
   }, [isLoading, runs, selectRun, selectedRunId]);
 
-  useEffect(() => {
-    if (!selectedRunId || runFromList) {
-      setLinkedRun(null);
-      setLoadingRunId("");
-      setLinkedRunError(null);
-      return;
-    }
-
-    const controller = new AbortController();
-    setLoadingRunId(selectedRunId);
-    setLinkedRunError(null);
-    void getRuntimeTeamRun(selectedRunId, { signal: controller.signal })
-      .then((response) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setLinkedRun(response.run);
-        onRunUpdatedRef.current(response.run);
-      })
-      .catch((loadError: unknown) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        // URL 里携带的 team_run_id 可能来自其它视图或不存在的历史 Run：
-        // 这类"确实不存在"的情况静默丢弃选择，回退到列表首项，而不是报错。
-        if (
-          loadError instanceof RuntimeApiError &&
-          (loadError.status === 404 || loadError.status === 410)
-        ) {
-          setLinkedRunError(null);
-          selectRun("", true);
-          return;
-        }
-        setLinkedRunError({
-          runId: selectedRunId,
-          message:
-            loadError instanceof Error
-              ? loadError.message
-              : tRef.current("panels.teamsPanels.runs.selectedRunUnavailable"),
-        });
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingRunId((current) =>
-            current === selectedRunId ? "" : current,
-          );
-        }
-      });
-
-    return () => controller.abort();
-  }, [runFromList, selectRun, selectedRunId, selectionRequestVersion]);
   const canCreateDraft = isRuntimeTeamProductCapabilitySupported(
     capabilities,
     "run_draft_create",
   );
 
-  // 带 team_plan_id 进来时自动展开向导，让「计划 → 运行」一步到位。
-  useEffect(() => {
-    if (!linkPlanId || !canCreateDraft) {
-      return;
-    }
-    setCreateMode("wizard");
-  }, [canCreateDraft, linkPlanId]);
+  const createMode = requestedMode;
 
-  function clearPlanLink() {
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.delete("team_plan_id");
-        next.delete("team_plan_revision");
-        return next;
-      },
-      { replace: true },
-    );
-  }
-
-  function handleStudioCreated(run: RuntimeTeamRun) {
-    onRunUpdated(run);
-    selectRun(run.id);
+  function closeCreator(created?: RuntimeTeamRun) {
     setCreateMode("closed");
     setStudioSeed(null);
-    if (linkPlanId) {
-      clearPlanLink();
-    }
-  }
-
-  function handleStudioCancel() {
-    setCreateMode("closed");
-    setStudioSeed(null);
-    if (linkPlanId) {
-      clearPlanLink();
+    if (created) {
+      onRunUpdated(created);
+      selectRun(created.id);
     }
   }
 
@@ -232,11 +133,9 @@ export function RuntimeTeamRunsView({
       {createMode === "wizard" ? (
         <TeamWizardPanel
           capabilities={capabilities}
-          initialPlanId={linkPlanId || undefined}
-          initialPlanRevision={linkPlanRevision}
           onAdvanced={handleWizardAdvanced}
-          onCancel={handleStudioCancel}
-          onCreated={handleStudioCreated}
+          onCancel={() => closeCreator()}
+          onCreated={closeCreator}
         />
       ) : null}
       {createMode === "studio" ? (
@@ -245,11 +144,9 @@ export function RuntimeTeamRunsView({
           initialDependencies={studioSeed?.dependencies}
           initialGoal={studioSeed?.goal}
           initialMembers={studioSeed?.members}
-          initialPlanId={linkPlanId || undefined}
-          initialPlanRevision={linkPlanRevision}
           initialTasks={studioSeed?.tasks}
-          onCancel={handleStudioCancel}
-          onCreated={handleStudioCreated}
+          onCancel={() => closeCreator()}
+          onCreated={closeCreator}
         />
       ) : null}
       <div className="grid gap-3 xl:grid-cols-[19rem_minmax(0,1fr)]">
@@ -267,45 +164,16 @@ export function RuntimeTeamRunsView({
         />
 
         <div className="min-w-0">
-          {selectedRun ? (
-            <RuntimeTeamRunMonitor
+          {selectedRunId ? (
+            <RunSelection
+              key={selectedRunId}
+              runId={selectedRunId}
               capabilities={capabilities}
+              onRetry={onRetry}
               onRunUpdated={onRunUpdated}
               onSelectRun={selectRun}
-              run={selectedRun}
+              runFromList={runFromList}
             />
-          ) : selectedRunId && loadingRunId === selectedRunId ? (
-            <p
-              role="status"
-              aria-live="polite"
-              className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground"
-            >
-              {t("panels.teamsPanels.runs.loadingLinkedRun", {
-                id: selectedRunId,
-              })}
-            </p>
-          ) : selectedRunId && linkedRunError?.runId === selectedRunId ? (
-            <div
-              role="alert"
-              className="rounded-panel-lg border border-accent-gold/25 bg-accent-gold/8 px-5 py-5 text-sm leading-6 text-muted-foreground"
-            >
-              <p>
-                {t("panels.teamsPanels.runs.linkedRunUnavailable", {
-                  id: selectedRunId,
-                  error: linkedRunError.message,
-                })}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectionRequestVersion((version) => version + 1);
-                  onRetry();
-                }}
-                className="mt-3 min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
-              >
-                {t("panels.teamsPanels.runs.retry")}
-              </button>
-            </div>
           ) : (
             <div className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground">
               {t("panels.teamsPanels.runs.noSelection")}
@@ -314,5 +182,110 @@ export function RuntimeTeamRunsView({
         </div>
       </div>
     </>
+  );
+}
+
+// Keyed by Run ID: a new selection owns its request, error and monitor.
+// Adding a linked Run to the list must not remount the monitor or lose its body.
+function RunSelection({
+  capabilities,
+  onRetry,
+  onRunUpdated,
+  onSelectRun,
+  runFromList,
+  runId,
+}: Pick<RuntimeTeamRunsViewProps, "capabilities" | "onRetry" | "onRunUpdated"> & {
+  onSelectRun: (id: string, replace?: boolean) => void;
+  runFromList: RuntimeTeamRun | null;
+  runId: string;
+}) {
+  const { t } = useTranslation("workspace");
+  const [detail, setDetail] = useState<RuntimeTeamRunResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = runFromList ?? detail?.run;
+  const needsLookup = !run && error === null;
+
+  const receive = useEffectEvent((response: RuntimeTeamRunResponse) => {
+    if (response.run.id !== runId) {
+      setError(t("panels.teamsPanels.runs.selectedRunUnavailable"));
+      return;
+    }
+    setDetail(response);
+    onRunUpdated(response.run);
+  });
+  const fail = useEffectEvent((cause: unknown) => {
+    if (
+      cause instanceof RuntimeApiError &&
+      (cause.status === 404 || cause.status === 410)
+    ) {
+      // A deleted Run should fall back to the list, not a permanent error.
+      onSelectRun("", true);
+      return;
+    }
+    setError(
+      cause instanceof Error
+        ? cause.message
+        : t("panels.teamsPanels.runs.selectedRunUnavailable"),
+    );
+  });
+
+  useEffect(() => {
+    if (!needsLookup) {
+      return;
+    }
+    const controller = new AbortController();
+    void getRuntimeTeamRun(runId, { signal: controller.signal }).then(
+      (response) => {
+        if (!controller.signal.aborted) {
+          receive(response);
+        }
+      },
+      (cause: unknown) => {
+        if (!controller.signal.aborted) {
+          fail(cause);
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [needsLookup, runId]);
+
+  if (run) {
+    return (
+      <RuntimeTeamRunMonitor
+        capabilities={capabilities}
+        initialDetail={detail}
+        onRunUpdated={onRunUpdated}
+        onSelectRun={onSelectRun}
+        run={run}
+      />
+    );
+  }
+  if (needsLookup) {
+    return (
+      <p
+        role="status"
+        className="rounded-panel-lg border border-dashed border-border bg-surface-softer px-5 py-8 text-center text-sm leading-6 text-muted-foreground"
+      >
+        {t("panels.teamsPanels.runs.loadingLinkedRun", { id: runId })}
+      </p>
+    );
+  }
+  return (
+    <div
+      role="alert"
+      className="rounded-panel-lg border border-accent-gold/25 bg-accent-gold/8 px-5 py-5 text-sm leading-6 text-muted-foreground"
+    >
+      <p>{t("panels.teamsPanels.runs.linkedRunUnavailable", { id: runId, error })}</p>
+      <button
+        type="button"
+        onClick={() => {
+          setError(null);
+          onRetry();
+        }}
+        className="mt-3 min-h-11 rounded-control border border-border px-3 py-2 text-xs font-medium text-foreground transition hover:border-border-strong hover:bg-surface-soft-hover"
+      >
+        {t("panels.teamsPanels.runs.retry")}
+      </button>
+    </div>
   );
 }

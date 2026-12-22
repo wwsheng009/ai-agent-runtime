@@ -6,12 +6,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 )
 
-func TestBuildTeamRunEffectiveSettingsMergesBlueprintProfileAndRunLayers(t *testing.T) {
-	provider := "profile-provider"
-	modelName := "profile-model"
-	blueprint := &TeamBlueprint{
+func TestBuildTeamRunEffectiveSettingsMergesBlueprintRoleAndRunLayers(t *testing.T) {
+	provider := "role-provider"
+	modelName := "role-model"
+	blueprint := &TeamTemplateConfig{
 		Policy: json.RawMessage(`{
 			"failure_handling":{"max_retries":2},
 			"collaboration":{"mailbox_broadcast_allowed":false}
@@ -19,28 +21,32 @@ func TestBuildTeamRunEffectiveSettingsMergesBlueprintProfileAndRunLayers(t *test
 		Preferences: json.RawMessage(`{
 			"execution":{"max_concurrency":4,"max_writers":2}
 		}`),
+		Lead: validEmbeddedRole("Lead"),
+		Members: []TeamTemplateMember{{
+			MemberKey:   "backend",
+			DisplayName: "Backend",
+			Role: agentdef.RoleSpec{
+				SchemaVersion: agentdef.RoleSpecSchemaVersion,
+				Name:          "Backend",
+				ModelPreference: &agentdef.RoleSpecModelPreference{
+					Provider: &provider,
+					Model:    &modelName,
+				},
+				ReviewPolicy: &agentdef.RoleSpecReviewPolicy{EvidenceRequired: true},
+			},
+			Capacity:           1,
+			TaskAssignmentMode: "role-match",
+			Enabled:            true,
+		}},
 	}
-	profileConfig := json.RawMessage(`{
-		"schema_version":1,
-		"profile_key":"backend",
-		"name":"Backend",
-		"model_preference":{"provider":"` + provider + `","model":"` + modelName + `"},
-		"review_policy":{"evidence_required":true}
-	}`)
 	config := json.RawMessage(`{
-		"members":[{"id":"backend","name":"Backend","profile":"backend","session_id":"session-1"}],
+		"members":[{"id":"backend","name":"Backend","session_id":"session-1"}],
 		"preferences":{"execution":{"max_concurrency":2}}
 	}`)
 
 	settings, err := BuildTeamRunEffectiveSettings(TeamRunEffectiveSettingsInput{
-		Blueprint: blueprint,
-		Config:    config,
-		ResolvedProfiles: []TeamBlueprintResolvedProfileReference{{
-			MemberKey:  "backend",
-			ProfileKey: "backend",
-			Version:    3,
-			Config:     profileConfig,
-		}},
+		Template: blueprint,
+		Config:   config,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, settings)
@@ -56,7 +62,7 @@ func TestBuildTeamRunEffectiveSettingsMergesBlueprintProfileAndRunLayers(t *test
 
 	member := TeamEffectiveSettingsForMember(settings, "backend")
 	require.NotNil(t, member)
-	assert.Equal(t, int64(3), settings.Members[0].ProfileVersion)
+	assert.Equal(t, "Backend", settings.Members[0].RoleName)
 	require.NotNil(t, member.Preferences.Model)
 	assert.Equal(t, provider, *member.Preferences.Model.Provider)
 	assert.Equal(t, modelName, *member.Preferences.Model.Model)
@@ -88,17 +94,17 @@ func TestApplyTeamRunEffectiveSettingsLimitsOnlyTightensLegacyLimits(t *testing.
 	assert.Equal(t, 3, teamRecord.MaxWriters, "writer limit is clamped to max_concurrency")
 }
 
-func TestTeamBlueprintFromConfigIgnoresLegacyConfigAndRejectsInvalidBlueprint(t *testing.T) {
-	blueprint, canonical, err := TeamBlueprintFromConfig(json.RawMessage(`{"members":[{"id":"legacy"}]}`))
+func TestTeamTemplateConfigFromJSONIgnoresLegacyConfigAndRejectsInvalidBlueprint(t *testing.T) {
+	blueprint, canonical, err := TeamTemplateConfigFromJSON(json.RawMessage(`{"members":[{"id":"legacy"}]}`))
 	require.NoError(t, err)
 	assert.Nil(t, blueprint)
 	assert.Nil(t, canonical)
 
-	_, _, err = TeamBlueprintFromConfig(json.RawMessage(`{
+	_, _, err = TeamTemplateConfigFromJSON(json.RawMessage(`{
 		"schema_version":1,
-		"blueprint_key":"invalid",
+		"template_key":"invalid",
 		"name":"Invalid"
 	}`))
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrTeamBlueprintInvalid)
+	assert.ErrorIs(t, err, ErrTeamTemplateConfigInvalid)
 }

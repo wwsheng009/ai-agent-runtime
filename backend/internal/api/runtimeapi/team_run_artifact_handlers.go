@@ -38,7 +38,7 @@ type teamRunArtifactUploadForm struct {
 	RetentionClass string
 }
 
-func (h *Handler) teamRunArtifactStore(w http.ResponseWriter, r *http.Request, store team.TeamDefinitionRunStore) (team.TeamRunArtifactStore, bool) {
+func (h *Handler) teamRunArtifactStore(w http.ResponseWriter, r *http.Request, store team.TeamTemplateRunStore) (team.TeamRunArtifactStore, bool) {
 	artifactStore, ok := store.(team.TeamRunArtifactStore)
 	if !ok || artifactStore == nil || !artifactStore.TeamRunArtifactStorageEnabled() {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_ARTIFACTS_UNAVAILABLE",
@@ -81,7 +81,7 @@ func (h *Handler) ListTeamRunArtifacts(w http.ResponseWriter, r *http.Request) {
 		"artifacts":    artifacts,
 		"count":        len(artifacts),
 		"policy":       artifactStore.TeamRunArtifactPolicy(),
-		"capabilities": teamRunCapabilities(store),
+		"capabilities": h.teamRunCapabilitiesWithLLM(store),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }
@@ -152,7 +152,7 @@ func (h *Handler) UploadTeamRunArtifact(w http.ResponseWriter, r *http.Request) 
 		"artifact":     artifact,
 		"replayed":     !created,
 		"policy":       policy,
-		"capabilities": teamRunCapabilities(store),
+		"capabilities": h.teamRunCapabilitiesWithLLM(store),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }
@@ -352,7 +352,7 @@ func (h *Handler) DeleteTeamRunArtifact(w http.ResponseWriter, r *http.Request) 
 		"run_id":       runID,
 		"artifact":     artifact,
 		"deleted":      true,
-		"capabilities": teamRunCapabilities(store),
+		"capabilities": h.teamRunCapabilitiesWithLLM(store),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }
@@ -389,7 +389,7 @@ func (h *Handler) PruneTeamRunArtifacts(w http.ResponseWriter, r *http.Request) 
 		"run_id":       runID,
 		"prune":        result,
 		"policy":       artifactStore.TeamRunArtifactPolicy(),
-		"capabilities": teamRunCapabilities(store),
+		"capabilities": h.teamRunCapabilitiesWithLLM(store),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }

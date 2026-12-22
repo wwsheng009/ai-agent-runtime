@@ -9,15 +9,15 @@ import (
 )
 
 // TeamRunEffectiveSettingsReader is an optional store capability used by
-// legacy-compatible control paths (for example task retry and mailbox send)
-// that need the frozen product settings without loading the full Run.
+// runtime control paths (for example task retry and mailbox send) that need the
+// frozen product settings without loading the full Run.
 type TeamRunEffectiveSettingsReader interface {
-	TeamRunEffectiveSettingsForLegacyTeam(ctx context.Context, legacyTeamID string) (*TeamRunEffectiveSettings, error)
+	TeamRunEffectiveSettingsForRun(ctx context.Context, runID string) (*TeamRunEffectiveSettings, error)
 }
 
-func (s *SQLiteStore) TeamRunEffectiveSettingsForLegacyTeam(ctx context.Context, legacyTeamID string) (*TeamRunEffectiveSettings, error) {
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
-	if legacyTeamID == "" {
+func (s *SQLiteStore) TeamRunEffectiveSettingsForRun(ctx context.Context, runID string) (*TeamRunEffectiveSettings, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
 		return nil, nil
 	}
 	if s == nil {
@@ -39,10 +39,9 @@ func (s *SQLiteStore) TeamRunEffectiveSettingsForLegacyTeam(ctx context.Context,
 	err = db.QueryRowContext(ctx, `
 		SELECT config_snapshot_json, snapshot_checksum
 		FROM team_runs
-		WHERE legacy_team_id = ?
-		ORDER BY created_at ASC, id ASC
+		WHERE id = ?
 		LIMIT 1
-	`, legacyTeamID).Scan(&raw, &checksum)
+	`, runID).Scan(&raw, &checksum)
 	if err != nil {
 		if err == sql.ErrNoRows || strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return nil, nil

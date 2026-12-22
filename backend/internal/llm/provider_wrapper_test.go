@@ -114,6 +114,37 @@ func TestNewProvider_WorksWithUnifiedRuntimeInterface(t *testing.T) {
 	assert.NotEmpty(t, catalogProvider.SupportedModels())
 }
 
+func TestProviderWrapperConfiguredModelAvailabilityMatchesWireModel(t *testing.T) {
+	provider, err := NewProvider(&ProviderConfig{
+		Type:            "openai",
+		DefaultModel:    "friendly",
+		SupportedModels: []string{"verified", "listed-alias"},
+		ModelMappings:   map[string]string{"friendly": "verified", "listed-alias": "blocked", "*": "verified"},
+	})
+	require.NoError(t, err)
+	wrapper := provider.(*ProviderWrapper)
+	for _, tc := range []struct {
+		requested string
+		wire      string
+		allowed   bool
+	}{
+		{"", "verified", true},
+		{"listed-alias", "blocked", false},
+		{"other", "verified", true},
+	} {
+		body := wrapper.adapter.BuildRequest(wrapper.convertRequest(ChatRequest{Model: tc.requested}))
+		require.Equal(t, tc.wire, body["model"], "requested %q", tc.requested)
+		supported, configured := wrapper.ConfiguredModelAvailability(tc.requested)
+		require.True(t, configured)
+		require.Equal(t, tc.allowed, supported, "requested %q", tc.requested)
+	}
+
+	unconfigured := &ProviderWrapper{config: &ProviderConfig{Type: "openai"}}
+	supported, configured := unconfigured.ConfiguredModelAvailability("gpt-4")
+	require.False(t, configured, "protocol defaults are not a verified list")
+	require.False(t, supported)
+}
+
 func TestProviderWrapper_OpenAIPropagatesPromptCacheKeyToWireBody(t *testing.T) {
 	var capturedBody map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

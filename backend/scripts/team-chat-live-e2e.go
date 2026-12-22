@@ -10,7 +10,7 @@
 //
 // From backend/:
 //
-//	go run ./scripts/team-chat-live-e2e.go --provider mdkj --model gpt-6.1-terra --reasoning max
+//	go run ./scripts/team-chat-live-e2e.go --provider mdkj --model gpt-6.3-astra --reasoning medium --budget-tokens 120000
 //
 // Pass --config to select a config explicitly. Otherwise normal aicli config
 // resolution is used. Credentials are loaded from the configured auth store;
@@ -29,10 +29,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	runtimeapi "github.com/wwsheng009/ai-agent-runtime/internal/api/runtimeapi"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
@@ -54,7 +56,7 @@ type result struct {
 	Reasoning         string   `json:"reasoning"`
 	HTTPStatus        int      `json:"http_status"`
 	RequestID         string   `json:"request_id,omitempty"`
-	DefinitionID      string   `json:"definition_id,omitempty"`
+	TemplateID        string   `json:"template_id,omitempty"`
 	RunID             string   `json:"run_id,omitempty"`
 	RunStatus         string   `json:"run_status,omitempty"`
 	SourceSessionID   string   `json:"source_session_id,omitempty"`
@@ -68,22 +70,23 @@ type result struct {
 func main() {
 	configPath := flag.String("config", strings.TrimSpace(os.Getenv("AICLI_CONFIG")), "aicli config path (default: normal config search)")
 	providerName := flag.String("provider", "mdkj", "provider used for the real Chat call")
-	modelName := flag.String("model", "gpt-6.1-terra", "model used for the real Chat call")
+	modelName := flag.String("model", "gpt-6.3-astra", "model used for the real Chat call")
 	reasoning := flag.String("reasoning", "max", "reasoning effort")
-	budgetTokens := flag.Int("budget-tokens", 30000, "prompt/turn budget for Chat")
+	budgetTokens := flag.Int("budget-tokens", 120000, "prompt/turn budget for Chat; multi-step tool use needs enough budget for the follow-up prompt")
 	maxSteps := flag.Int("max-steps", 8, "maximum ReAct steps")
 	timeout := flag.Duration("timeout", 3*time.Minute, "overall smoke timeout")
 	keepTemp := flag.Bool("keep-temp", false, "keep the isolated temporary Team database for inspection")
+	debugLLM := flag.Bool("debug-llm", false, "log provider requests, tool calls, and stream progress")
 	flag.Parse()
 
 	if err := run(*configPath, strings.TrimSpace(*providerName), strings.TrimSpace(*modelName),
-		strings.TrimSpace(*reasoning), *budgetTokens, *maxSteps, *timeout, *keepTemp); err != nil {
+		strings.TrimSpace(*reasoning), *budgetTokens, *maxSteps, *timeout, *keepTemp, *debugLLM); err != nil {
 		fmt.Fprintln(os.Stderr, "team-chat-live-e2e:", err)
 		os.Exit(1)
 	}
 }
 
-func run(configPath, providerName, modelName, reasoning string, budgetTokens, maxSteps int, timeout time.Duration, keepTemp bool) error {
+func run(configPath, providerName, modelName, reasoning string, budgetTokens, maxSteps int, timeout time.Duration, keepTemp, debugLLM bool) error {
 	if providerName == "" || modelName == "" || reasoning == "" {
 		return errors.New("provider, model, and reasoning must be non-empty")
 	}
@@ -110,13 +113,21 @@ func run(configPath, providerName, modelName, reasoning string, budgetTokens, ma
 	if err != nil {
 		return fmt.Errorf("initialize provider %q: %w", providerName, err)
 	}
+	var runtimeProvider llm.Provider = provider
+	if debugLLM {
+		wrapper, ok := provider.(*llm.ProviderWrapper)
+		if !ok {
+			return fmt.Errorf("provider %q returned %T, cannot attach debug wrapper", providerName, provider)
+		}
+		runtimeProvider = &chatDebugLLMProvider{ProviderWrapper: wrapper}
+	}
 	llmRuntime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: providerName,
 		DefaultModel:    modelName,
 		DefaultTimeout:  timeout,
 		MaxRetries:      0,
 	})
-	if err := llmRuntime.RegisterProvider(providerName, provider); err != nil {
+	if err := llmRuntime.RegisterProvider(providerName, runtimeProvider); err != nil {
 		return fmt.Errorf("register provider %q: %w", providerName, err)
 	}
 
@@ -163,11 +174,12 @@ func run(configPath, providerName, modelName, reasoning string, budgetTokens, ma
 	requestBody, err := json.Marshal(map[string]interface{}{
 		"messages": []map[string]string{{
 			"role":    "user",
-			"content": "Use the published Team Blueprint in available_teams to create an inert Team Run draft for this goal: verify the real provider Chat-to-Team-Run integration. Do not call team_run_start. After the draft tool result, briefly report the run id and preflight status.",
+			"content": "Use the published Team Template in available_teams to create an inert Team Run draft for this goal: verify the real provider Chat-to-Team-Run integration. Call team_run_create exactly once. Do not call team_run_start, do not call any other tools, and do not run shell commands. After the team_run_create tool result, briefly report the run id and preflight status, then stop.",
 		}},
 		"provider":         providerName,
 		"model":            modelName,
 		"reasoning_effort": reasoning,
+		"permission_mode":  "dont_ask",
 		"enable_react":     true,
 		"stream":           true,
 		"max_steps":        maxSteps,
@@ -194,7 +206,7 @@ func run(configPath, providerName, modelName, reasoning string, budgetTokens, ma
 		Reasoning:        reasoning,
 		HTTPStatus:       recorder.Code,
 		RequestID:        recorder.Header().Get("X-Request-ID"),
-		DefinitionID:     definition.ID,
+		TemplateID:       definition.ID,
 		ToolCallObserved: strings.Contains(responseBody, "team_run_create"),
 	}
 	runs, err := store.ListTeamRuns(context.Background(), smokeOwnerID, smokeWorkspaceID, 10)
@@ -242,6 +254,11 @@ func run(configPath, providerName, modelName, reasoning string, budgetTokens, ma
 	}
 	if out.Outcome != "chat_created_attributed_draft" {
 		if len(responseBody) > 4000 {
+			if len(responseBody) > 8000 {
+				fmt.Fprintln(os.Stderr, "response_tail:", responseBody[len(responseBody)-4000:])
+			} else {
+				fmt.Fprintln(os.Stderr, "response_tail:", responseBody[4000:])
+			}
 			responseBody = responseBody[:4000]
 		}
 		fmt.Fprintln(os.Stderr, "response_excerpt:", responseBody)
@@ -253,61 +270,167 @@ func run(configPath, providerName, modelName, reasoning string, budgetTokens, ma
 	return nil
 }
 
-func seedPublishedBlueprint(ctx context.Context, store *team.SQLiteStore) (*team.TeamDefinition, error) {
-	profileConfig, err := json.Marshal(team.TeammateProfile{
-		SchemaVersion: 1,
-		ProfileKey:    "live-smoke-reviewer",
+func seedPublishedBlueprint(ctx context.Context, store *team.SQLiteStore) (*team.TeamTemplate, error) {
+	role := agentdef.RoleSpec{
+		SchemaVersion: agentdef.RoleSpecSchemaVersion,
 		Name:          "Live Smoke Reviewer",
 		RolePrompt:    "Review the requested work and report a concise outcome.",
-	})
-	if err != nil {
-		return nil, err
 	}
-	profile, err := store.CreateTeamProfile(ctx, team.TeamProfileCreateRequest{
-		OwnerID: smokeOwnerID, WorkspaceID: smokeWorkspaceID, CreatedBy: smokeOwnerID, Config: profileConfig,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err = store.PublishTeamProfile(ctx, team.TeamProfilePublishRequest{
-		ID: profile.ID, OwnerID: smokeOwnerID, WorkspaceID: smokeWorkspaceID, ExpectedVersion: 1, Version: 1,
-	}); err != nil {
-		return nil, err
-	}
-	blueprintConfig, err := json.Marshal(team.TeamBlueprint{
+	templateConfig, err := json.Marshal(team.TeamTemplateConfig{
 		SchemaVersion: 1,
-		BlueprintKey:  "live-smoke-review-team",
+		TemplateKey:   "live-smoke-review-team",
 		Name:          "Live Smoke Review Team",
-		Description:   "A temporary published Team Blueprint for a real Chat tool-call smoke test.",
+		Description:   "A temporary published Team Template for a real Chat tool-call smoke test.",
 		GoalTemplate:  "{{user_goal}}",
-		LeadProfileRef: team.TeamBlueprintProfileReference{
-			ProfileKey: profile.ProfileKey,
-			Version:    1,
-		},
-		Members: []team.TeamBlueprintMember{{
+		Lead:          role,
+		Members: []team.TeamTemplateMember{{
 			MemberKey:   "reviewer",
 			DisplayName: "Reviewer",
-			ProfileRef:  team.TeamBlueprintProfileReference{ProfileKey: profile.ProfileKey, Version: 1},
+			Role:        role,
 			Capacity:    1,
 			Enabled:     true,
 		}},
-		Limits: team.TeamBlueprintLimits{MaxTeammates: 1, MaxTasks: 8, MaxReplanCycles: 0},
+		Limits: team.TeamTemplateLimits{MaxTeammates: 1, MaxTasks: 8, MaxReplanCycles: 0},
 	})
 	if err != nil {
 		return nil, err
 	}
-	definition, err := store.CreateTeamDefinition(ctx, team.TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, team.TeamTemplateCreateRequest{
 		OwnerID: smokeOwnerID, WorkspaceID: smokeWorkspaceID, Name: "Live Smoke Review Team",
-		Description: "Temporary real-provider Chat smoke fixture.", Config: blueprintConfig,
+		Description: "Temporary real-provider Chat smoke fixture.", Config: templateConfig,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err = store.PublishTeamDefinition(ctx, team.TeamDefinitionBlueprintRequest{
-		OwnerID: smokeOwnerID, WorkspaceID: smokeWorkspaceID, DefinitionID: definition.ID,
+	if _, _, err = store.PublishTeamTemplate(ctx, team.TeamTemplateRevisionRequest{
+		OwnerID: smokeOwnerID, WorkspaceID: smokeWorkspaceID, TemplateID: definition.ID,
 		ExpectedVersion: 1, CreatedBy: smokeOwnerID,
 	}); err != nil {
 		return nil, err
 	}
 	return definition, nil
+}
+
+type chatDebugLLMProvider struct {
+	*llm.ProviderWrapper
+}
+
+var chatDebugRequestSeq atomic.Uint64
+
+func (p *chatDebugLLMProvider) Call(ctx context.Context, req *llm.LLMRequest) (*llm.LLMResponse, error) {
+	seq := chatDebugRequestSeq.Add(1)
+	chatLogDebugRequest(seq, "Call", req)
+	started := time.Now()
+	resp, err := p.ProviderWrapper.Call(ctx, req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "debug-llm[%d] Call error after %s: %v\n", seq, time.Since(started).Round(time.Millisecond), err)
+		return resp, err
+	}
+	if resp != nil {
+		toolCalls := make([]string, 0, len(resp.ToolCalls))
+		for _, call := range resp.ToolCalls {
+			argsJSON, _ := json.Marshal(call.Args)
+			fmt.Fprintf(os.Stderr, "debug-llm[%d] tool_call name=%s args=%s\n",
+				seq, call.Name, clipChatDebugText(string(argsJSON), 800))
+			toolCalls = append(toolCalls, call.Name)
+		}
+		fmt.Fprintf(os.Stderr, "debug-llm[%d] Call ok after %s model=%s content_chars=%d tool_calls=%v finish=%s\n",
+			seq, time.Since(started).Round(time.Millisecond), resp.Model, len(resp.Content), toolCalls, resp.FinishReason)
+	}
+	return resp, err
+}
+
+func (p *chatDebugLLMProvider) Stream(ctx context.Context, req *llm.LLMRequest) (<-chan llm.StreamChunk, error) {
+	seq := chatDebugRequestSeq.Add(1)
+	chatLogDebugRequest(seq, "Stream", req)
+	started := time.Now()
+	stream, err := p.ProviderWrapper.Stream(ctx, req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream error after %s: %v\n", seq, time.Since(started).Round(time.Millisecond), err)
+		return stream, err
+	}
+	fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream opened after %s\n", seq, time.Since(started).Round(time.Millisecond))
+	if stream == nil {
+		return stream, nil
+	}
+	out := make(chan llm.StreamChunk)
+	go func() {
+		defer close(out)
+		chunks := 0
+		toolNames := make([]string, 0, 4)
+		lastChunkAt := time.Now()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case chunk, ok := <-stream:
+				if !ok {
+					fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream closed chunks=%d tools=%v after %s last_chunk_age=%s\n",
+						seq, chunks, toolNames, time.Since(started).Round(time.Millisecond), time.Since(lastChunkAt).Round(time.Millisecond))
+					return
+				}
+				chunks++
+				lastChunkAt = time.Now()
+				if chunk.Error != "" {
+					fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream chunk error: %s\n", seq, chunk.Error)
+				}
+				if chunk.Type == llm.EventTypeToolCall || chunk.Type == llm.EventTypeToolStart || chunk.Type == llm.EventTypeToolEnd {
+					name := ""
+					if chunk.ToolCall != nil {
+						name = chunk.ToolCall.Name
+					} else if chunk.Delta != nil {
+						name = chunk.Delta.Name
+					}
+					if name != "" {
+						toolNames = append(toolNames, name)
+						fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream tool event type=%s name=%s\n", seq, chunk.Type, name)
+					}
+				}
+				select {
+				case out <- chunk:
+				case <-ctx.Done():
+					fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream consumer stopped after %s chunks=%d: %v\n",
+						seq, time.Since(started).Round(time.Millisecond), chunks, ctx.Err())
+					return
+				}
+			case <-ticker.C:
+				fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream waiting chunks=%d last_chunk_age=%s ctx_err=%v\n",
+					seq, chunks, time.Since(lastChunkAt).Round(time.Millisecond), ctx.Err())
+			case <-ctx.Done():
+				fmt.Fprintf(os.Stderr, "debug-llm[%d] Stream context done after %s chunks=%d: %v\n",
+					seq, time.Since(started).Round(time.Millisecond), chunks, ctx.Err())
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+func chatLogDebugRequest(seq uint64, op string, req *llm.LLMRequest) {
+	if req == nil {
+		fmt.Fprintf(os.Stderr, "debug-llm[%d] %s nil request\n", seq, op)
+		return
+	}
+	tools := make([]string, 0, len(req.Tools))
+	for _, tool := range req.Tools {
+		tools = append(tools, tool.Name)
+	}
+	fmt.Fprintf(os.Stderr, "debug-llm[%d] %s provider=%s model=%s stream=%v max_tokens=%d reasoning=%q msgs=%d tools=%d\n",
+		seq, op, req.Provider, req.Model, req.Stream, req.MaxTokens, req.ReasoningEffort, len(req.Messages), len(tools))
+	if len(tools) > 0 {
+		fmt.Fprintf(os.Stderr, "debug-llm[%d] tools=%s\n", seq, strings.Join(tools, ","))
+	}
+	if n := len(req.Messages); n > 0 {
+		last := req.Messages[n-1]
+		fmt.Fprintf(os.Stderr, "debug-llm[%d] last_message role=%s content=%q\n",
+			seq, last.Role, clipChatDebugText(last.Content, 700))
+	}
+}
+
+func clipChatDebugText(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	return value[:limit] + "..."
 }

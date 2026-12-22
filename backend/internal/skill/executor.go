@@ -92,6 +92,20 @@ func (e *Executor) SetLLMRuntime(llmRuntime *llm.LLMRuntime) {
 	e.llmRuntime = llmRuntime
 }
 
+// SetRegistry replaces the executor's registry so role-level skill narrowing
+// also applies to skill hydration. If implicit invocation tracking was already
+// enabled, its index is rebuilt; a nil index stays disabled.
+func (e *Executor) SetRegistry(registry *Registry) {
+	if e == nil || registry == nil {
+		return
+	}
+	implicitEnabled := e.implicitIndex != nil
+	e.registry = registry
+	if implicitEnabled {
+		e.RefreshImplicitInvocationIndex()
+	}
+}
+
 // ExecuteResult 执行结果
 type ExecuteResult struct {
 	SkillName    string                 `json:"skillName"`

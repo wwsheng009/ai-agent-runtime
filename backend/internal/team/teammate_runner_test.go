@@ -202,7 +202,7 @@ func TestTeammateRunnerUsesAgentdefPermissionModeFromProfile(t *testing.T) {
 		ID:        "mate-explore",
 		Name:      "Explorer",
 		SessionID: "session-explore",
-		Profile:   "explore",
+		MemberKey: "explore",
 	}, Task{
 		ID:     "task-1",
 		TeamID: "team-1",
@@ -891,6 +891,44 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 	assert.Equal(t, TaskOutcomeBlocked, result.Outcome)
 	assert.Equal(t, "blocked by prior tool call", result.Summary)
 	assert.Empty(t, result.ProtocolError)
+}
+
+func TestTeammateRunnerDurableReportPrecedesStructuredText(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "report.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	teamID, err := store.CreateTeam(ctx, Team{})
+	require.NoError(t, err)
+	id, err := store.CreateTask(ctx, Task{TeamID: teamID, Title: "report", Status: TaskStatusRunning})
+	require.NoError(t, err)
+	task := Task{ID: id, TeamID: teamID}
+	client := &updatingSessionClient{
+		onSubmit: func(ctx context.Context, _, _ string, _ *RunMeta) {
+			_, err := ApplyTerminalTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, TerminalTaskOutcomeRequest{
+				Task: task, DefaultStatus: TaskOutcomeDone, SkipStateUpdate: true,
+				Outcome: TaskOutcomeContract{Status: TaskOutcomeDone, Summary: "persisted via broker"},
+			})
+			require.NoError(t, err)
+		},
+		result: &SessionResult{
+			Success: true,
+			// The runtime may compact observations, leaving only the assistant's
+			// fallback contract. Even a valid contract cannot replace a report.
+			Observations: []SessionObservation{{Tool: "team_task_report", Success: true, Output: "Parsed JSON object with 7 keys."}},
+			Output:       "```json\n" + `{"task_status":"failed","summary":"conflicting text","blocker":"stale"}` + "\n```",
+		},
+	}
+	_, err = ParseTaskOutcomeContract(client.result.Output)
+	require.NoError(t, err)
+	runner := TeammateRunner{Sessions: client, Context: NewContextBuilder(store)}
+	run, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{ID: "worker", SessionID: "session"}, task)
+	require.NoError(t, err)
+	require.True(t, run.OutcomeApplied, "the orchestrator must clean up the worker rather than replaying a terminal transition")
+	require.True(t, run.Success)
+	require.Equal(t, TaskOutcomeDone, run.Outcome)
+	require.Equal(t, "persisted via broker", run.Summary)
+	require.Empty(t, run.Blocker)
 }
 
 func TestTeammateRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *testing.T) {

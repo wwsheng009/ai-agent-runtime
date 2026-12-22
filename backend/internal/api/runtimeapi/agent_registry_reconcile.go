@@ -68,6 +68,7 @@ func (h *Handler) ensureAgentRegistryReconciler() *agentcontrol.Reconciler {
 			if err := h.materializeAgentControlAgentProjections(ctx, store, agentcontrol.AgentFilter{IncludeClosed: true}); err != nil {
 				return nil, err
 			}
+			h.recoverAgentChildCompletions(ctx, store)
 			return store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
 		},
 		Lookup: h.agentRegistrySessionBindingLookup(),

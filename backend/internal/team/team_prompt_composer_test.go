@@ -7,47 +7,48 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 )
 
 func TestComposeTeamPromptIsDeterministicAndExplainsSources(t *testing.T) {
-	provider := "profile-provider"
-	model := "profile-model"
+	provider := "role-provider"
+	model := "role-model"
 	teamProvider := "team-provider"
 	teamModel := "team-model"
 	tokenBudget := int64(1200)
 	profileBudget := 900
-	profile := TeammateProfile{
-		SchemaVersion:    TeammateProfileSchemaVersion,
-		ProfileKey:       "backend-engineer",
+	role := agentdef.RoleSpec{
+		SchemaVersion:    agentdef.RoleSpecSchemaVersion,
 		Name:             "Backend Engineer",
 		RolePrompt:       "Implement bounded backend changes and explain evidence.",
 		Responsibilities: []string{"API implementation", "tests"},
 		Expertise:        []string{"Go", "SQL"},
-		WorkingStyle: &TeammateProfileWorkingStyle{
+		WorkingStyle: &agentdef.RoleSpecWorkingStyle{
 			Approach:  "inspect-before-edit",
 			Verbosity: "normal",
 			Autonomy:  "bounded",
 		},
 		DecisionPolicy: []string{"preserve existing contracts"},
-		OutputContract: &TeammateProfileOutputContract{
+		OutputContract: &agentdef.RoleSpecOutputContract{
 			RequiredSections: []string{"Summary", "Verification"},
 			Format:           "markdown",
 		},
-		ToolPolicy: &TeammateProfileToolPolicy{
+		ToolPolicy: &agentdef.RoleSpecToolPolicy{
 			Allowlist:         []string{"shell"},
 			InheritTeamPolicy: true,
 		},
-		SkillPolicy: &TeammateProfileSkillPolicy{
+		SkillPolicy: &agentdef.RoleSpecSkillPolicy{
 			Mode:      "preferred",
 			Preferred: []string{"go-testing"},
 			Required:  []string{"repo-inspection"},
 		},
-		ModelPreference: &TeammateProfileModelPreference{
+		ModelPreference: &agentdef.RoleSpecModelPreference{
 			Provider:        &provider,
 			Model:           &model,
 			ReasoningEffort: stringPointer("high"),
 		},
-		ContextPolicy: &TeammateProfileContextPolicy{
+		ContextPolicy: &agentdef.RoleSpecContextPolicy{
 			IncludeTaskContext: true,
 			MaxContextBudget:   &profileBudget,
 		},
@@ -67,16 +68,14 @@ func TestComposeTeamPromptIsDeterministicAndExplainsSources(t *testing.T) {
 		},
 	}
 	input := TeamPromptCompositionInput{
-		Goal:                 "Ship the backend change safely.",
-		TeamInstructions:     "Keep the patch bounded and report verification evidence.",
-		Policy:               &policy,
-		Preferences:          &preferences,
-		Profile:              &profile,
-		ProfileSource:        "team_profile.version",
-		ProfileVersion:       2,
-		ProfileVersionPinned: true,
-		DefinitionVersion:    3,
-		RunVersion:           7,
+		Goal:             "Ship the backend change safely.",
+		TeamInstructions: "Keep the patch bounded and report verification evidence.",
+		Policy:           &policy,
+		Preferences:      &preferences,
+		Role:             &role,
+		RoleSource:       "team_role.embedded",
+		TemplateVersion:  3,
+		RunVersion:       7,
 		Task: TeamPromptTask{
 			ID:           "task_backend",
 			Title:        "Implement the endpoint",
@@ -99,16 +98,15 @@ func TestComposeTeamPromptIsDeterministicAndExplainsSources(t *testing.T) {
 	require.NotNil(t, second)
 	assert.Equal(t, first, second)
 	assert.Equal(t,
-		[]string{"team_goal", "team_instructions", "team_policy", "profile_role", "task_spec"},
+		[]string{"team_goal", "team_instructions", "team_policy", "role_spec", "task_spec"},
 		promptSectionKeys(first.Manifest.Sections),
 	)
 	assert.Contains(t, first.EffectivePrompt, "## Team goal\nShip the backend change safely.")
 	assert.Contains(t, first.EffectivePrompt, "## Team policy")
-	assert.Contains(t, first.EffectivePrompt, "## Teammate role")
+	assert.Contains(t, first.EffectivePrompt, "## Member role")
 	assert.Contains(t, first.EffectivePrompt, "## Task specification")
 	assert.NotContains(t, first.EffectivePrompt, "Runtime/System Policy")
-	assert.Equal(t, "team_profile.version", first.Manifest.Sections[3].Source)
-	assert.Equal(t, int64(2), first.Manifest.Sections[3].SourceVersion)
+	assert.Equal(t, "team_role.embedded", first.Manifest.Sections[3].Source)
 	assert.Equal(t, int64(3), first.Manifest.Sections[1].SourceVersion)
 	assert.Equal(t, int64(7), first.Manifest.Sections[0].SourceVersion)
 	assert.Equal(t, int64(7), first.Manifest.Sections[2].SourceVersion)
@@ -119,22 +117,21 @@ func TestComposeTeamPromptIsDeterministicAndExplainsSources(t *testing.T) {
 		assert.GreaterOrEqual(t, section.EstimatedTokens, 0)
 	}
 	assert.Equal(t, TeamPromptComposerVersion, first.Manifest.ComposerVersion)
-	assert.True(t, first.Manifest.ProfileVersionPinned)
-	assert.Equal(t, "profile-provider", first.Manifest.ModelRoute["provider"].Value)
-	assert.Equal(t, "profile", first.Manifest.ModelRoute["provider"].Source)
-	assert.Equal(t, "profile-model", first.Manifest.ModelRoute["model"].Value)
-	assert.Equal(t, "profile", first.Manifest.ModelRoute["model"].Source)
+	assert.Equal(t, "role-provider", first.Manifest.ModelRoute["provider"].Value)
+	assert.Equal(t, "role_spec", first.Manifest.ModelRoute["provider"].Source)
+	assert.Equal(t, "role-model", first.Manifest.ModelRoute["model"].Value)
+	assert.Equal(t, "role_spec", first.Manifest.ModelRoute["model"].Source)
 	assert.Equal(t, "high", first.Manifest.ModelRoute["reasoning_effort"].Value)
-	assert.Equal(t, "profile_restriction_only", first.Manifest.ToolPolicy.Source)
+	assert.Equal(t, "role_spec_restriction_only", first.Manifest.ToolPolicy.Source)
 	assert.Equal(t, []string{"shell"}, first.Manifest.ToolPolicy.Allowlist)
-	assert.Equal(t, "profile_preference_not_authority", first.Manifest.SkillPolicy.Source)
+	assert.Equal(t, "role_spec_preference_not_authority", first.Manifest.SkillPolicy.Source)
 	assert.Equal(t, "preferred", first.Manifest.SkillPolicy.Mode)
 	assert.Equal(t, []string{"repo-inspection"}, first.Manifest.SkillPolicy.Required)
 	assert.LessOrEqual(t, first.Manifest.TotalEstimatedTokens, 900)
 }
 
 func TestComposeTeamPromptDoesNotMutateInputs(t *testing.T) {
-	profile := validPromptProfile()
+	role := validPromptRole()
 	policy := TeamPolicy{
 		Delivery: &TeamDeliveryPolicy{
 			MustReportBlockers: boolPointer(true),
@@ -152,7 +149,7 @@ func TestComposeTeamPromptDoesNotMutateInputs(t *testing.T) {
 		Constraints:  []string{"one"},
 		Deliverables: []string{"two"},
 	}
-	beforeProfile := profile
+	beforeRole := role
 	beforePolicy := policy
 	beforePreferences := preferences
 	beforeTask := task
@@ -162,24 +159,24 @@ func TestComposeTeamPromptDoesNotMutateInputs(t *testing.T) {
 		TeamInstructions: "Trim only the local copy.",
 		Policy:           &policy,
 		Preferences:      &preferences,
-		Profile:          &profile,
+		Role:             &role,
 		Task:             task,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, beforeProfile, profile)
+	assert.Equal(t, beforeRole, role)
 	assert.Equal(t, beforePolicy, policy)
 	assert.Equal(t, beforePreferences, preferences)
 	assert.Equal(t, beforeTask, task)
 }
 
 func TestComposeTeamPromptTruncatesOptionalSectionsWithinBudget(t *testing.T) {
-	profile := validPromptProfile()
-	profile.RolePrompt = strings.Repeat("role guidance ", 250)
+	role := validPromptRole()
+	role.RolePrompt = strings.Repeat("role guidance ", 250)
 	instructions := strings.Repeat("team guidance ", 250)
 	result, err := ComposeTeamPrompt(TeamPromptCompositionInput{
 		Goal:             "Keep the required task context.",
 		TeamInstructions: instructions,
-		Profile:          &profile,
+		Role:             &role,
 		MaxTokenBudget:   120,
 		Task: TeamPromptTask{
 			ID:           "task_budget",
@@ -189,11 +186,11 @@ func TestComposeTeamPromptTruncatesOptionalSectionsWithinBudget(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.LessOrEqual(t, result.Manifest.TotalEstimatedTokens, 120)
-	assert.Contains(t, result.Manifest.Truncation, "profile_role")
+	assert.Contains(t, result.Manifest.Truncation, "role_spec")
 	assert.Contains(t, result.Manifest.Truncation, "team_instructions")
 	assert.Contains(t, result.EffectivePrompt, "…[truncated]")
 	for _, section := range result.Manifest.Sections {
-		if section.Key == "profile_role" || section.Key == "team_instructions" {
+		if section.Key == "role_spec" || section.Key == "team_instructions" {
 			assert.True(t, section.Truncated)
 			assert.Contains(t, []string{"token_budget", "omitted_to_fit_token_budget"}, section.TruncationReason)
 			if section.TruncationReason == "omitted_to_fit_token_budget" {
@@ -256,17 +253,17 @@ func TestComposeTeamPromptRejectsMissingRequiredInputAndImpossibleBudget(t *test
 	}
 }
 
-func TestComposeTeamPromptRejectsInvalidProfileAndBudget(t *testing.T) {
-	profile := validPromptProfile()
-	profile.SchemaVersion = 2
+func TestComposeTeamPromptRejectsInvalidRoleAndBudget(t *testing.T) {
+	role := validPromptRole()
+	role.SchemaVersion = 2
 	_, err := ComposeTeamPrompt(TeamPromptCompositionInput{
-		Goal:    "goal",
-		Profile: &profile,
-		Task:    TeamPromptTask{ID: "task", Goal: "task"},
+		Goal: "goal",
+		Role: &role,
+		Task: TeamPromptTask{ID: "task", Goal: "task"},
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrTeamPromptCompositionInvalid)
-	assert.Contains(t, err.Error(), "profile is invalid")
+	assert.Contains(t, err.Error(), "role is invalid")
 
 	_, err = ComposeTeamPrompt(TeamPromptCompositionInput{
 		Goal:           "goal",
@@ -281,12 +278,12 @@ func TestComposeTeamPromptRejectsInvalidProfileAndBudget(t *testing.T) {
 func TestComposeTeamPromptUsesMostRestrictiveBudget(t *testing.T) {
 	preferenceBudget := int64(80)
 	profileBudget := 100
-	profile := validPromptProfile()
-	profile.ContextPolicy = &TeammateProfileContextPolicy{MaxContextBudget: &profileBudget}
+	role := validPromptRole()
+	role.ContextPolicy = &agentdef.RoleSpecContextPolicy{MaxContextBudget: &profileBudget}
 	result, err := ComposeTeamPrompt(TeamPromptCompositionInput{
 		Goal:           "budget precedence",
 		Preferences:    &TeamPreferences{Budget: &TeamBudgetPreferences{TokenBudget: &preferenceBudget}},
-		Profile:        &profile,
+		Role:           &role,
 		MaxTokenBudget: 200,
 		Task: TeamPromptTask{
 			ID:   "task_precedence",
@@ -312,9 +309,9 @@ func TestComposeTeamPromptRetainsUnavailableSectionsAndTaskMetadata(t *testing.T
 		TeamInstructions: "Keep the change bounded.",
 		UnavailableSections: []TeamPromptUnavailableSection{
 			{
-				Key:    "profile_role",
-				Source: "team_run.snapshot.config.members[].profile",
-				Reason: "teammate_profile_not_frozen_in_run_snapshot",
+				Key:    "role_spec",
+				Source: "team_run.snapshot.template_config",
+				Reason: "role_not_frozen_in_run_snapshot",
 			},
 		},
 		Task: TeamPromptTask{
@@ -330,17 +327,16 @@ func TestComposeTeamPromptRetainsUnavailableSectionsAndTaskMetadata(t *testing.T
 	})
 	require.NoError(t, err)
 	require.Len(t, result.Manifest.UnavailableSections, 1)
-	assert.Equal(t, "profile_role", result.Manifest.UnavailableSections[0].Key)
+	assert.Equal(t, "role_spec", result.Manifest.UnavailableSections[0].Key)
 	assert.Contains(t, result.EffectivePrompt, "Task type: verify")
 	assert.Contains(t, result.EffectivePrompt, "Task subject: prompt preview")
 	assert.Contains(t, result.EffectivePrompt, "Difficulty rationale: The task is bounded by the immutable snapshot.")
 	assert.Contains(t, result.EffectivePrompt, "Verification: go test ./internal/team")
 }
 
-func validPromptProfile() TeammateProfile {
-	return TeammateProfile{
-		SchemaVersion: TeammateProfileSchemaVersion,
-		ProfileKey:    "qa-engineer",
+func validPromptRole() agentdef.RoleSpec {
+	return agentdef.RoleSpec{
+		SchemaVersion: agentdef.RoleSpecSchemaVersion,
 		Name:          "QA Engineer",
 		RolePrompt:    "Verify the requested behavior.",
 	}

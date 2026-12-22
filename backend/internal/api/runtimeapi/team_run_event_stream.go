@@ -56,13 +56,11 @@ func (h *Handler) StreamTeamRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer heartbeat.Stop()
 	for {
 		events := []team.TeamEventRecord{}
-		if strings.TrimSpace(run.LegacyTeamID) != "" {
-			events, err = store.ListTeamEvents(r.Context(), team.TeamEventFilter{
-				TeamID: run.LegacyTeamID, AfterSeq: afterSeq, Limit: 100,
-			})
-			if err != nil {
-				return
-			}
+		events, err = store.ListTeamEvents(r.Context(), team.TeamEventFilter{
+			TeamID: run.ID, AfterSeq: afterSeq, Limit: 100,
+		})
+		if err != nil {
+			return
 		}
 		for _, event := range events {
 			payload, marshalErr := json.Marshal(event)

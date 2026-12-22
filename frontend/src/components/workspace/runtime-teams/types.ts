@@ -10,30 +10,19 @@ export type RuntimeTeamsProps = {
   sourceSessionId?: string;
 };
 
-export type RuntimeTeamsView =
-  "runs" | "profiles" | "plans" | "workflows" | "blueprints";
+export type RuntimeTeamsView = "runs" | "templates";
 
 export function resolveRuntimeTeamsView(
   requestedView: string | null,
 ): RuntimeTeamsView {
-  if (
-    requestedView === "profiles" ||
-    requestedView === "plans" ||
-    requestedView === "workflows" ||
-    requestedView === "blueprints"
-  ) {
+  if (requestedView === "templates") {
     return requestedView;
   }
-  // 旧链接里的 teams / dispatch 视图参数一律归一为运行视图。
   return "runs";
 }
 
 export function shouldPersistDefaultRuntimeTeamsView(
   requestedView: string | null,
 ): boolean {
-  return (
-    requestedView === null ||
-    requestedView === "teams" ||
-    requestedView === "dispatch"
-  );
+  return requestedView === null;
 }

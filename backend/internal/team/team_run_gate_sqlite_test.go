@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,16 +21,21 @@ type gateRunFixture struct {
 
 func newGateRunFixture(t *testing.T) gateRunFixture {
 	t.Helper()
+	return newConfiguredGateRunFixture(t, validTeamWorkflowConfig(), teamRunPlanRuntimeConfig())
+}
+
+func newConfiguredGateRunFixture(t *testing.T, workflow, runtime json.RawMessage) gateRunFixture {
+	t.Helper()
 	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
+	store, definition, _ := newPublishedTeamPlanWithWorkflow(t, workflow)
 	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Ship the feature",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "gate-run-fixture",
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "Ship the feature",
+		Config:                  runtime,
+		IdempotencyKey:          "gate-run-fixture",
 	})
 	require.NoError(t, err)
 	started, err := store.StartTeamRun(ctx, TeamRunStartRequest{
@@ -40,11 +46,11 @@ func newGateRunFixture(t *testing.T) gateRunFixture {
 		IdempotencyKey:  "gate-run-start",
 	})
 	require.NoError(t, err)
-	require.NotEmpty(t, started.LegacyTeamID)
+	require.NotEmpty(t, started.ID)
 
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.LegacyTeamID})
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.ID})
 	require.NoError(t, err)
-	fixture := gateRunFixture{store: store, run: started, teamID: started.LegacyTeamID}
+	fixture := gateRunFixture{store: store, run: started, teamID: started.ID}
 	for _, task := range tasks {
 		switch {
 		case task.TaskType == "review_gate":

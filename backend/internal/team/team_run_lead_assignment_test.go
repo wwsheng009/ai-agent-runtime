@@ -60,7 +60,7 @@ func TestTeamRunPreflightAndStartAcceptLeadAssignedTasks(t *testing.T) {
 	require.Equal(t, TeamRunStatusActive, started.Status)
 	require.Equal(t, TeamRunPhaseRunning, started.Phase)
 
-	teammates, err := store.ListTeammates(ctx, started.LegacyTeamID)
+	teammates, err := store.ListTeammates(ctx, started.ID)
 	require.NoError(t, err)
 	require.Len(t, teammates, 2, "lead must be projected alongside the worker")
 
@@ -68,12 +68,12 @@ func TestTeamRunPreflightAndStartAcceptLeadAssignedTasks(t *testing.T) {
 	for _, teammate := range teammates {
 		if teammate.ID == "lead" || teammate.Name == "Lead" {
 			leadFound = true
-			require.Equal(t, "lead", teammate.Profile)
+			require.Equal(t, "lead", teammate.MemberKey)
 		}
 	}
 	require.True(t, leadFound, "projected teammates: %+v", teammates)
 
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.LegacyTeamID})
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.ID})
 	require.NoError(t, err)
 	require.Len(t, tasks, 2)
 }

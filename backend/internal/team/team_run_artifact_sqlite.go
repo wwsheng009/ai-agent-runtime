@@ -370,7 +370,7 @@ func (s *SQLiteStore) validateTeamRunArtifactTask(ctx context.Context, queryer t
 	if taskID == "" {
 		return nil
 	}
-	if run == nil || strings.TrimSpace(run.LegacyTeamID) == "" {
+	if run == nil || teamRunIsDraft(run) {
 		return fmt.Errorf("%w: task_id is not available before Start", ErrTeamRunArtifactInvalid)
 	}
 	var exists int
@@ -378,7 +378,7 @@ func (s *SQLiteStore) validateTeamRunArtifactTask(ctx context.Context, queryer t
 		SELECT 1 FROM agent_control_task_records
 		WHERE workflow = ? AND task_id = ? AND team_id = ?
 		LIMIT 1
-	`, agentcontrol.WorkflowSpawnTeam, taskID, run.LegacyTeamID).Scan(&exists)
+	`, agentcontrol.WorkflowSpawnTeam, taskID, run.ID).Scan(&exists)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: task_id does not belong to this Run", ErrTeamRunArtifactInvalid)
@@ -1002,13 +1002,13 @@ func parseTeamRunArtifactResultRef(raw string) (artifactID, runID string, ok boo
 // BindTeamRunArtifactResult binds a structured TaskOutcome result_ref to an
 // already-registered artifact when the reference is an explicit artifact
 // identifier for the same Run. Opaque references are left unchanged.
-func (s *SQLiteStore) BindTeamRunArtifactResult(ctx context.Context, legacyTeamID, taskID, resultRef string) (bool, error) {
+func (s *SQLiteStore) BindTeamRunArtifactResult(ctx context.Context, runID, taskID, resultRef string) (bool, error) {
 	if s == nil || !s.TeamRunArtifactStorageEnabled() {
 		return false, nil
 	}
-	legacyTeamID = strings.TrimSpace(legacyTeamID)
+	runID = strings.TrimSpace(runID)
 	taskID = strings.TrimSpace(taskID)
-	if legacyTeamID == "" || taskID == "" {
+	if runID == "" || taskID == "" {
 		return false, nil
 	}
 	artifactID, refRunID, ok := parseTeamRunArtifactResultRef(resultRef)
@@ -1024,7 +1024,7 @@ func (s *SQLiteStore) BindTeamRunArtifactResult(ctx context.Context, legacyTeamI
 	if err != nil {
 		return false, err
 	}
-	run, err := loadTeamRunByLegacyTeamID(ctx, db, legacyTeamID)
+	run, err := loadTeamRunByID(ctx, db, runID)
 	if err != nil || run == nil {
 		return false, err
 	}

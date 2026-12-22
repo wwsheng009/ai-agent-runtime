@@ -141,8 +141,8 @@ describe("MessageComposer trigger menu", () => {
 
     expect(onTeamSelect).toHaveBeenCalledWith(
       expect.objectContaining({
-        definition_id: "definition-review",
-        blueprint_key: "review-team",
+        template_id: "definition-review",
+        template_key: "review-team",
         version: 3,
       }),
     );

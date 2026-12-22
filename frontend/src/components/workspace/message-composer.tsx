@@ -269,7 +269,7 @@ function MessageComposerSurface({
           <ComposerSelectedTeamReference
             clearLabel={t("composer.references.clearTeam")}
             label={t("composer.references.selectedTeam", {
-              key: selectedTeam.blueprint_key,
+              key: selectedTeam.template_key,
             })}
             team={selectedTeam}
             onClear={() => onTeamSelect?.(null)}

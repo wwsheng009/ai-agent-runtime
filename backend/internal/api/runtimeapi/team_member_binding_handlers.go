@@ -47,7 +47,7 @@ func (h *Handler) SetTeamMemberBindingTargetAuthorizer(authorizer TeamMemberBind
 
 type teamMemberBindingAPIRequest struct {
 	UserID          string `json:"user_id"`
-	ProfileKey      string `json:"profile_key"`
+	MemberKey       string `json:"member_key"`
 	DisplayName     string `json:"display_name,omitempty"`
 	Capacity        int    `json:"capacity"`
 	Enabled         *bool  `json:"enabled,omitempty"`
@@ -90,7 +90,7 @@ func (h *Handler) ListTeamMemberBindings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	bindings, err := store.ListTeamMemberBindings(
-		r.Context(), identity.WorkspaceID, r.URL.Query().Get("profile_key"), limit,
+		r.Context(), identity.WorkspaceID, r.URL.Query().Get("member_key"), limit,
 	)
 	if err != nil {
 		writeTeamProductStoreError(w, r, err)
@@ -159,7 +159,7 @@ func (h *Handler) CreateTeamMemberBinding(w http.ResponseWriter, r *http.Request
 	binding, err := store.CreateTeamMemberBinding(r.Context(), team.TeamMemberBindingRequest{
 		WorkspaceID: identity.WorkspaceID,
 		UserID:      userID,
-		ProfileKey:  request.ProfileKey,
+		MemberKey:   request.MemberKey,
 		DisplayName: request.DisplayName,
 		Capacity:    request.Capacity,
 		Enabled:     enabled,
@@ -202,7 +202,7 @@ func (h *Handler) UpdateTeamMemberBinding(w http.ResponseWriter, r *http.Request
 		ID:              strings.TrimSpace(mux.Vars(r)["id"]),
 		WorkspaceID:     identity.WorkspaceID,
 		UserID:          userID,
-		ProfileKey:      request.ProfileKey,
+		MemberKey:       request.MemberKey,
 		DisplayName:     request.DisplayName,
 		Capacity:        request.Capacity,
 		Enabled:         enabled,

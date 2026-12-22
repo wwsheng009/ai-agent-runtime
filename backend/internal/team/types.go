@@ -121,7 +121,7 @@ type Teammate struct {
 	ID            string        `json:"id"`
 	TeamID        string        `json:"team_id"`
 	Name          string        `json:"name"`
-	Profile       string        `json:"profile"`
+	MemberKey     string        `json:"member_key"`
 	SessionID     string        `json:"session_id"`
 	State         TeammateState `json:"state"`
 	LastHeartbeat time.Time     `json:"last_heartbeat"`
@@ -141,6 +141,7 @@ type Task struct {
 	DifficultyRationale string     `json:"difficulty_rationale,omitempty"`
 	TaskType            string     `json:"task_type,omitempty"`
 	TaskSubject         string     `json:"task_subject,omitempty"`
+	BestEffort          bool       `json:"best_effort,omitempty"`
 	Inputs              []string   `json:"inputs,omitempty"`
 	Status              TaskStatus `json:"status"`
 	Priority            int        `json:"priority"`

@@ -35,12 +35,7 @@ describe("TeamsSummarySection capability copy", () => {
   function render(
     capabilities: Record<string, string>,
     setActiveView: (
-      view:
-        | "runs"
-        | "profiles"
-        | "plans"
-        | "workflows"
-        | "blueprints",
+      view: "runs" | "templates",
     ) => void = () => undefined,
   ) {
     act(() => {
@@ -102,6 +97,6 @@ describe("TeamsSummarySection capability copy", () => {
     ).filter((button) =>
       button.textContent?.includes("panels.teamsPanels.summary.stages."),
     );
-    expect(stageButtons).toHaveLength(3);
+    expect(stageButtons).toHaveLength(2);
   });
 });

@@ -197,7 +197,6 @@ export function buildTeamWizardMembers(
     id: member.id,
     name: translate(member.nameKey),
     role: member.role,
-    profile: member.role,
     capabilities: "",
     session_id: "",
     state: "idle",

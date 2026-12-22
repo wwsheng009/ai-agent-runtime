@@ -10,40 +10,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newPublishedTeamPlanFixture(t *testing.T) (*SQLiteStore, *TeamDefinition, *TeamDefinitionVersion) {
+func newPublishedTeamPlanFixture(t *testing.T) (*SQLiteStore, *TeamTemplate, *TeamTemplateVersion) {
+	t.Helper()
+	return newPublishedTeamPlanWithWorkflow(t, validTeamWorkflowConfig())
+}
+
+func newPublishedTeamPlanWithWorkflow(t *testing.T, workflowConfig json.RawMessage) (*SQLiteStore, *TeamTemplate, *TeamTemplateVersion) {
 	t.Helper()
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	profile, err := store.CreateTeamProfile(ctx, TeamProfileCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", CreatedBy: "owner-a",
-		Config: validTeamProfileConfig("engineering", "Engineering"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID: profile.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a",
-		ExpectedVersion: 1, Version: 1,
-	})
+	canonicalWorkflow, _, workflowFindings := ValidateTeamWorkflowJSON(workflowConfig)
+	require.Empty(t, workflowFindings)
+	var templateConfig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(validTeamTemplateConfigConfig(), &templateConfig))
+	delete(templateConfig, "planning_mode")
+	templateConfig["workflow"] = canonicalWorkflow
+	config, err := json.Marshal(templateConfig)
 	require.NoError(t, err)
 
-	workflow, err := store.CreateTeamWorkflow(ctx, TeamWorkflowCreateRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", CreatedBy: "owner-a",
-		Config: validTeamWorkflowConfig(),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamWorkflow(ctx, TeamWorkflowPublishRequest{
-		ID: workflow.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a",
-		ExpectedVersion: 1, Version: 1,
-	})
-	require.NoError(t, err)
-
-	definition, err := store.CreateTeamDefinition(ctx, TeamDefinitionCreateRequest{
+	definition, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
 		OwnerID: "owner-a", WorkspaceID: "workspace-a", Name: "Engineering",
-		Config: validTeamBlueprintConfigWithWorkflow("engineering", "engineering", 1, 1, "feature-delivery", 1),
+		Config: config,
 	})
 	require.NoError(t, err)
-	_, revision, err := store.PublishTeamDefinition(ctx, TeamDefinitionBlueprintRequest{
-		OwnerID: "owner-a", WorkspaceID: "workspace-a", DefinitionID: definition.ID,
+	_, revision, err := store.PublishTeamTemplate(ctx, TeamTemplateRevisionRequest{
+		OwnerID: "owner-a", WorkspaceID: "workspace-a", TemplateID: definition.ID,
 		ExpectedVersion: definition.Version, CreatedBy: "owner-a",
 	})
 	require.NoError(t, err)
@@ -51,50 +43,28 @@ func newPublishedTeamPlanFixture(t *testing.T) (*SQLiteStore, *TeamDefinition, *
 	return store, definition, revision
 }
 
-func teamPlanCompileRequestFor(revision *TeamDefinitionVersion, key string) TeamPlanCompileRequest {
-	return TeamPlanCompileRequest{
-		OwnerID:          "owner-a",
-		WorkspaceID:      "workspace-a",
-		BlueprintID:      revision.DefinitionID,
-		BlueprintVersion: revision.Version,
-		Goal:             "Ship the feature",
-		IdempotencyKey:   key,
-		CreatedBy:        "owner-a",
-	}
-}
-
-func refreshTeamPlanTestBlueprintHash(t *testing.T, revision *TeamDefinitionVersion) {
+func refreshTeamPlanTestBlueprintHash(t *testing.T, revision *TeamTemplateVersion) {
 	t.Helper()
-	canonical, _, findings := ValidateTeamBlueprint(revision.Config)
+	canonical, _, findings := ValidateTeamTemplateConfig(revision.Config)
 	require.Empty(t, findings)
-	envelope, err := json.Marshal(struct {
-		Config           json.RawMessage                         `json:"config"`
-		ResolvedProfiles []TeamBlueprintResolvedProfileReference `json:"resolved_profiles"`
-		ResolvedWorkflow *TeamWorkflowResolvedReference          `json:"resolved_workflow,omitempty"`
-	}{
-		Config:           canonical,
-		ResolvedProfiles: revision.ResolvedProfiles,
-		ResolvedWorkflow: revision.ResolvedWorkflow,
-	})
-	require.NoError(t, err)
-	revision.ContentHash = digestTeamResource(envelope)
+	revision.ContentHash = digestTeamResource(canonical)
 }
 
-func TestCompileTeamPlanFromBlueprintIsDeterministicAndCanonical(t *testing.T) {
+func TestCompileTeamPlanFromTemplateIsDeterministicAndCanonical(t *testing.T) {
 	_, _, revision := newPublishedTeamPlanFixture(t)
 
 	templatedRevision := *revision
-	var blueprintConfig map[string]json.RawMessage
+	var templateConfig map[string]json.RawMessage
 	var err error
-	require.NoError(t, json.Unmarshal(revision.Config, &blueprintConfig))
-	blueprintConfig["goal_template"] = json.RawMessage(`"Deliver: {{user_goal}}"`)
-	templatedRevision.Config, err = json.Marshal(blueprintConfig)
+	require.NoError(t, json.Unmarshal(revision.Config, &templateConfig))
+	templateConfig["goal_template"] = json.RawMessage(`"Deliver: {{user_goal}}"`)
+	templatedRevision.Config, err = json.Marshal(templateConfig)
 	require.NoError(t, err)
 	refreshTeamPlanTestBlueprintHash(t, &templatedRevision)
 
-	first, err := CompileTeamPlanFromBlueprint(&templatedRevision, "  Ship the feature  ")
+	first, err := CompileTeamPlanFromTemplate(&templatedRevision, "  Ship the feature  ")
 	require.NoError(t, err)
-	second, err := CompileTeamPlanFromBlueprint(&templatedRevision, "Ship the feature")
+	second, err := CompileTeamPlanFromTemplate(&templatedRevision, "Ship the feature")
 	require.NoError(t, err)
 	assert.Equal(t, first.Canonical, second.Canonical)
 	assert.Equal(t, first.ContentHash, second.ContentHash)
@@ -128,27 +98,32 @@ func TestCompileTeamPlanRejectsUnresolvedWorkflowAndUnconfiguredRole(t *testing.
 	_, _, revision := newPublishedTeamPlanFixture(t)
 
 	unresolved := *revision
-	unresolved.ResolvedWorkflow = nil
+	var unresolvedConfig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(unresolved.Config, &unresolvedConfig))
+	delete(unresolvedConfig, "workflow")
+	unresolved.Config, _ = json.Marshal(unresolvedConfig)
 	refreshTeamPlanTestBlueprintHash(t, &unresolved)
-	_, err := CompileTeamPlanFromBlueprint(&unresolved, "Ship it")
-	require.ErrorIs(t, err, ErrTeamPlanWorkflowUnresolved)
+	_, err := CompileTeamPlanFromTemplate(&unresolved, "Ship it")
+	require.ErrorIs(t, err, ErrTeamPlanInvalid)
+	var validationErr *TeamPlanValidationError
+	require.ErrorAs(t, err, &validationErr)
+	assert.Contains(t, teamPlanFindingCodes(validationErr.Findings), "workflow_required")
 
 	invalidRole := *revision
-	invalidRole.ResolvedProfiles = cloneTeamBlueprintResolvedProfiles(revision.ResolvedProfiles)
-	invalidRole.ResolvedWorkflow = cloneTeamWorkflowResolvedReference(revision.ResolvedWorkflow)
-	workflow := *invalidRole.ResolvedWorkflow
-	var config TeamWorkflowConfig
-	require.NoError(t, json.Unmarshal(workflow.Config, &config))
-	config.Phases[1].TaskTemplates[0].Role = "unconfigured"
-	workflow.Config, err = json.Marshal(config)
-	require.NoError(t, err)
-	canonicalWorkflow, _, findings := ValidateTeamWorkflowJSON(workflow.Config)
+	_, invalidBlueprint, findings := ValidateTeamTemplateConfig(revision.Config)
 	require.Empty(t, findings)
-	workflow.Config = canonicalWorkflow
-	workflow.ContentHash = digestTeamResource(canonicalWorkflow)
-	invalidRole.ResolvedWorkflow = &workflow
+	config := *invalidBlueprint.Workflow
+	config.Phases[1].TaskTemplates[0].Role = "unconfigured"
+	workflowRaw, err := json.Marshal(config)
+	require.NoError(t, err)
+	canonicalWorkflow, _, workflowFindings := ValidateTeamWorkflowJSON(workflowRaw)
+	require.Empty(t, workflowFindings)
+	var invalidConfig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(revision.Config, &invalidConfig))
+	invalidConfig["workflow"] = canonicalWorkflow
+	invalidRole.Config, _ = json.Marshal(invalidConfig)
 	refreshTeamPlanTestBlueprintHash(t, &invalidRole)
-	_, err = CompileTeamPlanFromBlueprint(&invalidRole, "Ship it")
+	_, err = CompileTeamPlanFromTemplate(&invalidRole, "Ship it")
 	require.ErrorIs(t, err, ErrTeamPlanRoleUnavailable)
 }
 
@@ -156,40 +131,39 @@ func TestCompileTeamPlanRejectsNonIndependentReviewerAndTaskLimit(t *testing.T) 
 	_, _, revision := newPublishedTeamPlanFixture(t)
 
 	nonIndependent := *revision
-	nonIndependent.ResolvedWorkflow = cloneTeamWorkflowResolvedReference(revision.ResolvedWorkflow)
-	workflow := *nonIndependent.ResolvedWorkflow
-	var config TeamWorkflowConfig
-	var err error
-	require.NoError(t, json.Unmarshal(workflow.Config, &config))
-	config.Phases[1].Gate.ReviewerRole = "backend"
-	workflow.Config, err = json.Marshal(config)
-	require.NoError(t, err)
-	canonicalWorkflow, _, findings := ValidateTeamWorkflowJSON(workflow.Config)
+	_, nonIndependentBlueprint, findings := ValidateTeamTemplateConfig(revision.Config)
 	require.Empty(t, findings)
-	workflow.Config = canonicalWorkflow
-	workflow.ContentHash = digestTeamResource(canonicalWorkflow)
-	nonIndependent.ResolvedWorkflow = &workflow
+	config := *nonIndependentBlueprint.Workflow
+	config.Phases[1].Gate.ReviewerRole = "backend"
+	workflowRaw, err := json.Marshal(config)
+	require.NoError(t, err)
+	canonicalWorkflow, _, workflowFindings := ValidateTeamWorkflowJSON(workflowRaw)
+	require.Empty(t, workflowFindings)
+	var nonIndependentConfig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(revision.Config, &nonIndependentConfig))
+	nonIndependentConfig["workflow"] = canonicalWorkflow
+	nonIndependent.Config, _ = json.Marshal(nonIndependentConfig)
 	refreshTeamPlanTestBlueprintHash(t, &nonIndependent)
-	_, err = CompileTeamPlanFromBlueprint(&nonIndependent, "Ship it")
+	_, err = CompileTeamPlanFromTemplate(&nonIndependent, "Ship it")
 	var validationErr *TeamPlanValidationError
 	require.ErrorAs(t, err, &validationErr)
 	assert.Contains(t, teamPlanFindingCodes(validationErr.Findings), "reviewer_role_unavailable")
 
 	overLimit := *revision
-	var blueprintConfig map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(overLimit.Config, &blueprintConfig))
-	blueprintConfig["limits"] = json.RawMessage(`{"max_teammates":2,"max_tasks":2,"max_replan_cycles":1}`)
-	overLimit.Config, err = json.Marshal(blueprintConfig)
+	var templateConfig map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(overLimit.Config, &templateConfig))
+	templateConfig["limits"] = json.RawMessage(`{"max_teammates":2,"max_tasks":2,"max_replan_cycles":1}`)
+	overLimit.Config, err = json.Marshal(templateConfig)
 	require.NoError(t, err)
 	refreshTeamPlanTestBlueprintHash(t, &overLimit)
-	_, err = CompileTeamPlanFromBlueprint(&overLimit, "Ship it")
+	_, err = CompileTeamPlanFromTemplate(&overLimit, "Ship it")
 	require.ErrorAs(t, err, &validationErr)
 	assert.Contains(t, teamPlanFindingCodes(validationErr.Findings), "task_limit_exceeded")
 }
 
 func TestValidateTeamPlanJSONRejectsUnknownFieldsDependenciesCyclesAndLimits(t *testing.T) {
 	_, _, blueprintRevision := newPublishedTeamPlanFixture(t)
-	compilation, err := CompileTeamPlanFromBlueprint(blueprintRevision, "Ship it")
+	compilation, err := CompileTeamPlanFromTemplate(blueprintRevision, "Ship it")
 	require.NoError(t, err)
 
 	var object map[string]json.RawMessage
@@ -276,7 +250,7 @@ func TestValidateTeamPlanJSONBoundsArrayExpansionAndFindings(t *testing.T) {
 	assert.Equal(t, "invalid_task_count", findings[0].Code)
 
 	_, _, blueprintRevision := newPublishedTeamPlanFixture(t)
-	compilation, err := CompileTeamPlanFromBlueprint(blueprintRevision, "Ship it")
+	compilation, err := CompileTeamPlanFromTemplate(blueprintRevision, "Ship it")
 	require.NoError(t, err)
 	config := cloneTeamPlanConfig(compilation.Config)
 	config.Tasks[0].DependsOn = make([]string, maxTeamPlanTasks+1)
@@ -312,162 +286,4 @@ func teamPlanFindingCodes(findings []TeamPlanFinding) []string {
 		codes = append(codes, finding.Code)
 	}
 	return codes
-}
-
-func TestSQLiteTeamPlanRegistryIdempotencyRevisionsIsolationAndImmutability(t *testing.T) {
-	ctx := context.Background()
-	store, _, blueprintRevision := newPublishedTeamPlanFixture(t)
-	request := teamPlanCompileRequestFor(blueprintRevision, "plan-create-1")
-
-	plan, revision, err := store.CompileTeamPlan(ctx, request)
-	require.NoError(t, err)
-	require.NotNil(t, plan)
-	require.NotNil(t, revision)
-	assert.Equal(t, int64(1), plan.LatestRevision)
-	assert.Equal(t, int64(1), revision.Revision)
-	assert.True(t, revision.Compiled)
-
-	retryPlan, retryRevision, err := store.CompileTeamPlan(ctx, request)
-	require.NoError(t, err)
-	assert.Equal(t, plan.ID, retryPlan.ID)
-	assert.Equal(t, revision.ID, retryRevision.ID)
-
-	conflictingRetry := request
-	conflictingRetry.Goal = "Different goal"
-	_, _, err = store.CompileTeamPlan(ctx, conflictingRetry)
-	require.ErrorIs(t, err, ErrTeamPlanIdempotencyConflict)
-
-	foreign, err := store.GetTeamPlan(ctx, "owner-b", "workspace-a", plan.ID)
-	require.ErrorIs(t, err, ErrTeamPlanNotFound)
-	assert.Nil(t, foreign)
-	foreignRevision, err := store.GetTeamPlanRevision(ctx, "owner-a", "workspace-b", plan.ID, 1)
-	require.ErrorIs(t, err, ErrTeamPlanNotFound)
-	assert.Nil(t, foreignRevision)
-
-	plans, err := store.ListTeamPlans(ctx, "owner-a", "workspace-a", TeamPlanStatusCompiled, 10)
-	require.NoError(t, err)
-	require.Len(t, plans, 1)
-	assert.Equal(t, plan.ID, plans[0].ID)
-
-	appendRequest := request
-	appendRequest.PlanID = plan.ID
-	appendRequest.ExpectedRevision = 1
-	appendRequest.IdempotencyKey = "plan-append-1"
-	appendRequest.Goal = "Ship a follow-up"
-	updatedPlan, revisionTwo, err := store.CompileTeamPlan(ctx, appendRequest)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), updatedPlan.LatestRevision)
-	assert.Equal(t, int64(2), revisionTwo.Revision)
-	assert.Equal(t, plan.ID, revisionTwo.PlanID)
-
-	revisionOneAfter, err := store.GetTeamPlanRevision(ctx, "owner-a", "workspace-a", plan.ID, 1)
-	require.NoError(t, err)
-	assert.Equal(t, revision.ContentHash, revisionOneAfter.ContentHash)
-	assert.JSONEq(t, string(revision.Config), string(revisionOneAfter.Config))
-	revisions, err := store.ListTeamPlanRevisions(ctx, "owner-a", "workspace-a", plan.ID)
-	require.NoError(t, err)
-	require.Len(t, revisions, 2)
-	assert.Equal(t, int64(2), revisions[0].Revision)
-	assert.Equal(t, int64(1), revisions[1].Revision)
-
-	_, err = store.db.ExecContext(ctx, `
-		UPDATE team_plan_revisions SET content_hash = 'tampered' WHERE id = ?
-	`, revision.ID)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "immutable")
-	_, err = store.db.ExecContext(ctx, `DELETE FROM team_plan_revisions WHERE id = ?`, revision.ID)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "immutable")
-	_, err = store.db.ExecContext(ctx, `
-		UPDATE team_plan_idempotency SET request_hash = 'tampered'
-		WHERE idempotency_key = ?
-	`, request.IdempotencyKey)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "immutable")
-}
-
-func TestSQLiteTeamPlanUsesPinnedBlueprintSnapshotsAndRejectsArchivedBlueprint(t *testing.T) {
-	ctx := context.Background()
-	store, definition, blueprintRevision := newPublishedTeamPlanFixture(t)
-	before, err := CompileTeamPlanFromBlueprint(blueprintRevision, "Ship it")
-	require.NoError(t, err)
-
-	profile, err := store.GetTeamProfileByKey(ctx, "owner-a", "workspace-a", "engineering")
-	require.NoError(t, err)
-	require.NotNil(t, profile)
-	updatedProfileConfig := validTeamProfileConfig("engineering", "Engineering v2")
-	_, err = store.UpdateTeamProfile(ctx, TeamProfileUpdateRequest{
-		ID: profile.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a",
-		ExpectedVersion: profile.LatestVersion, CreatedBy: "owner-a",
-		Config: updatedProfileConfig,
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID: profile.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a",
-		ExpectedVersion: 2, Version: 2,
-	})
-	require.NoError(t, err)
-
-	workflow, err := store.GetTeamWorkflowByKey(ctx, "owner-a", "workspace-a", "feature-delivery")
-	require.NoError(t, err)
-	require.NotNil(t, workflow)
-	var workflowConfig TeamWorkflowConfig
-	require.NoError(t, json.Unmarshal(validTeamWorkflowConfig(), &workflowConfig))
-	workflowConfig.Name = "Feature Delivery v2"
-	workflowRaw, err := json.Marshal(workflowConfig)
-	require.NoError(t, err)
-	_, err = store.UpdateTeamWorkflow(ctx, TeamWorkflowUpdateRequest{
-		ID: workflow.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a",
-		ExpectedVersion: workflow.LatestVersion, CreatedBy: "owner-a",
-		Config: workflowRaw,
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamWorkflow(ctx, TeamWorkflowPublishRequest{
-		ID: workflow.ID, OwnerID: "owner-a", WorkspaceID: "workspace-a",
-		ExpectedVersion: 2, Version: 2,
-	})
-	require.NoError(t, err)
-
-	readBlueprint, err := store.GetTeamDefinitionVersion(ctx, "owner-a", "workspace-a", definition.ID, blueprintRevision.Version)
-	require.NoError(t, err)
-	after, err := CompileTeamPlanFromBlueprint(readBlueprint, "Ship it")
-	require.NoError(t, err)
-	assert.Equal(t, before.ContentHash, after.ContentHash)
-	assert.Equal(t, blueprintRevision.ResolvedWorkflow.Version, after.ResolvedWorkflow.Version)
-	assert.Equal(t, blueprintRevision.ResolvedProfiles[0].Version, after.ResolvedProfiles[0].Version)
-
-	_, compiledRevision, err := store.CompileTeamPlan(ctx, teamPlanCompileRequestFor(blueprintRevision, "plan-archived"))
-	require.NoError(t, err)
-	require.Len(t, compiledRevision.ResolvedProfiles, 2)
-	assert.Equal(t, int64(1), compiledRevision.ResolvedProfiles[0].Version)
-	require.NotNil(t, compiledRevision.ResolvedWorkflow)
-	assert.Equal(t, int64(1), compiledRevision.ResolvedWorkflow.Version)
-	assert.JSONEq(t, string(blueprintRevision.ResolvedWorkflow.Config), string(compiledRevision.ResolvedWorkflow.Config))
-	require.NoError(t, store.ArchiveTeamDefinition(ctx, "owner-a", "workspace-a", definition.ID))
-	archivedRequest := teamPlanCompileRequestFor(blueprintRevision, "plan-archived-new")
-	_, _, err = store.CompileTeamPlan(ctx, archivedRequest)
-	require.ErrorIs(t, err, ErrTeamPlanBlueprintArchived)
-
-	// A retry for a completed idempotency key remains stable after archival.
-	retryPlan, _, err := store.CompileTeamPlan(ctx, teamPlanCompileRequestFor(blueprintRevision, "plan-archived"))
-	require.NoError(t, err)
-	assert.NotEmpty(t, retryPlan.ID)
-}
-
-func TestSQLiteTeamPlanRegistryOptimisticRevisionConflict(t *testing.T) {
-	ctx := context.Background()
-	store, _, blueprintRevision := newPublishedTeamPlanFixture(t)
-	plan, _, err := store.CompileTeamPlan(ctx, teamPlanCompileRequestFor(blueprintRevision, "plan-cas-create"))
-	require.NoError(t, err)
-
-	request := teamPlanCompileRequestFor(blueprintRevision, "plan-cas-stale")
-	request.PlanID = plan.ID
-	request.ExpectedRevision = 0
-	_, _, err = store.CompileTeamPlan(ctx, request)
-	require.ErrorIs(t, err, ErrTeamPlanInvalid)
-
-	request.ExpectedRevision = 2
-	request.IdempotencyKey = "plan-cas-mismatch"
-	_, _, err = store.CompileTeamPlan(ctx, request)
-	require.ErrorIs(t, err, ErrTeamPlanVersionConflict)
 }

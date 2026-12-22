@@ -77,8 +77,8 @@ describe("useComposerTeamDirectory", () => {
     mocks.listRuntimeTeamDirectory.mockResolvedValue({
       teams: [
         {
-          definition_id: "tdef-1",
-          blueprint_key: "review-squad",
+          template_id: "tdef-1",
+          template_key: "review-squad",
           name: "Review Squad",
           capability: "Code review",
           goal_template: "Review {{user_goal}}",

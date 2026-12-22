@@ -1,17 +1,22 @@
 package team
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 )
 
 // composeTeamRunExecutionPrompt returns the shared snapshot composition for
-// Plan-derived Runs that have a stable frozen Profile mapping. Legacy Teams,
-// inline Runs, and older Plan snapshots without MemberKey retain the historical
-// task prompt unchanged.
-func composeTeamRunExecutionPrompt(team Team, mate Teammate, task Task) (string, bool, error) {
+// Plan-derived Runs that have an embedded member RoleSpec. Legacy Teams and
+// inline Runs without a Blueprint retain the historical task prompt unchanged.
+func (b *ContextBuilder) composeTeamRunExecutionPrompt(ctx context.Context, team Team, mate Teammate, task Task) (string, bool, error) {
 	if len(team.ExecutionPromptSnapshot) == 0 {
+		if _, isRun := teamRunProjectionRunID(team.ID); isRun {
+			return "", true, fmt.Errorf("%w: missing execution snapshot", ErrTeamRunSnapshotCorrupt)
+		}
 		return "", false, nil
 	}
 	if len(team.ExecutionPromptSnapshot) > maxTeamRunSnapshotBytes ||
@@ -26,13 +31,13 @@ func composeTeamRunExecutionPrompt(team Team, mate Teammate, task Task) (string,
 	if !isSupportedTeamRunSnapshotSchema(envelope.SchemaVersion) {
 		return "", true, fmt.Errorf("%w: unsupported execution snapshot schema", ErrTeamRunSnapshotCorrupt)
 	}
-	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamDefinitionConfigBytes); err != nil {
+	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamTemplateConfigBytes); err != nil {
 		return "", true, fmt.Errorf("%w: invalid execution snapshot config: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
 	if err := validateTeamRunPlanSnapshot(envelope); err != nil {
 		return "", true, err
 	}
-	if strings.TrimSpace(envelope.PlanID) == "" {
+	if len(envelope.PlanConfig) == 0 {
 		return "", false, nil
 	}
 
@@ -40,44 +45,106 @@ func composeTeamRunExecutionPrompt(team Team, mate Teammate, task Task) (string,
 	if err := json.Unmarshal(envelope.Config, &config); err != nil {
 		return "", true, fmt.Errorf("%w: decode execution snapshot config: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
-	memberID, found := teamRunProjectionMemberID(team.ID, mate.ID, teamRunMemberSpecs(config))
+	memberID, found := teamRunProjectionMemberID(team.ID, mate.ID, teamRunMemberSpecs(config, envelope))
 	if !found {
 		return "", true, fmt.Errorf("%w: projected teammate does not match the Run snapshot", ErrTeamRunSnapshotCorrupt)
 	}
-	profile, _, err := frozenTeamRunProfileForMember(envelope, memberID)
+	role, _, err := frozenTeamRunRoleForMember(envelope, memberID)
 	if err != nil {
 		return "", true, err
 	}
-	if profile == nil {
-		return "", false, nil
-	}
-
-	taskID, ok := teamRunProjectionTaskID(team.ID, task.ID, config.Tasks)
-	if !ok {
-		return "", true, fmt.Errorf("%w: projected task does not match the Run snapshot", ErrTeamRunSnapshotCorrupt)
-	}
-	promptTask, ok := teamRunPromptTask(config.Tasks, config.Dependencies, taskID)
-	if !ok {
-		return "", true, fmt.Errorf("%w: projected task is not executable in the Run snapshot", ErrTeamRunSnapshotCorrupt)
+	var promptTask TeamPromptTask
+	if taskID, projected := teamRunProjectionTaskID(team.ID, task.ID, config.Tasks); projected {
+		var ok bool
+		promptTask, ok = teamRunPromptTask(config.Tasks, config.Dependencies, taskID)
+		if !ok || promptTask.TaskType != task.TaskType || promptTask.TaskSubject != task.TaskSubject {
+			return "", true, fmt.Errorf("%w: projected task does not match the Run snapshot", ErrTeamRunSnapshotCorrupt)
+		}
+	} else {
+		promptTask, err = b.gateReworkPromptTask(ctx, team.ID, mate.ID, memberID, task, envelope, config)
+		if err != nil {
+			return "", true, err
+		}
 	}
 	if assignee := strings.TrimSpace(promptTask.Assignee); assignee != "" && assignee != memberID {
 		return "", true, fmt.Errorf("%w: projected task is assigned to a different member", ErrTeamRunSnapshotCorrupt)
+	}
+	var note string
+	if promptTask.TaskType == "review_gate" && envelope.SchemaVersion >= 4 {
+		note, err = b.gateUnverifiedNote(ctx, team.ID, promptTask.TaskSubject, envelope.PlanConfig, config.Tasks)
+		if err != nil {
+			return "", true, err
+		}
+	}
+	if role == nil {
+		return note, false, nil
 	}
 	composition, err := composeTeamRunPromptFromSnapshot(envelope, 0, memberID, promptTask)
 	if err != nil {
 		return "", true, err
 	}
 	if len(composition.Manifest.UnavailableSections) > 0 {
-		return "", false, nil
+		return note, false, nil
+	}
+	if note != "" {
+		return composition.EffectivePrompt + "\n\n" + note, true, nil
 	}
 	return composition.EffectivePrompt, true, nil
 }
 
-func teamRunMemberSpecs(config teamRunStartConfig) []teamRunMemberSpec {
-	members := make([]teamRunMemberSpec, 0, len(config.Members)+len(config.Teammates))
-	members = append(members, config.Members...)
-	members = append(members, config.Teammates...)
-	return members
+// A deterministic ID alone is not authorization: the persisted gate must
+// currently point at this exact pair and be at the corresponding step.
+func (b *ContextBuilder) gateReworkPromptTask(ctx context.Context, teamID, mateID, memberID string, task Task, envelope teamRunSnapshotEnvelope, config teamRunStartConfig) (TeamPromptTask, error) {
+	invalid := fmt.Errorf("%w: projected task does not match current gate rework", ErrTeamRunSnapshotCorrupt)
+	runID, ok := teamRunProjectionRunID(teamID)
+	if !ok || b == nil || task.TeamID != teamID || taskAssigneeID(task) != mateID ||
+		(task.TaskType != "gate_fix" && task.TaskType != "review_gate") {
+		return TeamPromptTask{}, invalid
+	}
+	reader, ok := b.Store.(TeamRunGateReader)
+	if !ok {
+		return TeamPromptTask{}, invalid
+	}
+	gates, err := reader.ListTeamRunGates(ctx, envelope.OwnerID, envelope.WorkspaceID, runID)
+	if err != nil {
+		return TeamPromptTask{}, err
+	}
+	var plan TeamPlanConfig
+	if err := json.Unmarshal(envelope.PlanConfig, &plan); err != nil {
+		return TeamPromptTask{}, invalid
+	}
+	for _, gate := range gates {
+		if gate.RunID != runID || gate.RunID != teamID || gate.GateKey != task.TaskSubject ||
+			gate.Verdict != "changes_requested" {
+			continue
+		}
+		fix, review, err := projectGateRework(gate, config, plan, time.Time{})
+		if err != nil {
+			return TeamPromptTask{}, err
+		}
+		want := fix
+		switch gate.Status {
+		case TeamRunGateStatusFixRequired:
+		case TeamRunGateStatusWaitingReview:
+			want = review
+		default:
+			return TeamPromptTask{}, invalid
+		}
+		if gate.ReviewTaskID != review.ID || task.ID != want.ID || task.TaskType != want.TaskType ||
+			taskAssigneeID(want) != mateID || task.Title != want.Title || task.Goal != want.Goal ||
+			task.BestEffort || task.ParentTaskID != nil || task.Priority != want.Priority ||
+			task.Difficulty != want.Difficulty || task.DifficultyRationale != want.DifficultyRationale ||
+			!slices.Equal(task.Inputs, want.Inputs) || !slices.Equal(task.ReadPaths, want.ReadPaths) ||
+			!slices.Equal(task.WritePaths, want.WritePaths) || !slices.Equal(task.Deliverables, want.Deliverables) {
+			return TeamPromptTask{}, invalid
+		}
+		return TeamPromptTask{
+			ID: want.ID, Title: want.Title, Goal: want.Goal, Assignee: memberID,
+			TaskType: want.TaskType, TaskSubject: want.TaskSubject, ReadPaths: want.ReadPaths,
+			WritePaths: want.WritePaths, Deliverables: want.Deliverables,
+		}, nil
+	}
+	return TeamPromptTask{}, invalid
 }
 
 func teamRunProjectionMemberID(teamID, projectedID string, members []teamRunMemberSpec) (string, bool) {
@@ -116,9 +183,11 @@ func teamRunProjectionTaskID(teamID, projectedID string, tasks []teamRunTaskSpec
 
 func teamRunProjectionRunID(teamID string) (string, bool) {
 	teamID = strings.TrimSpace(teamID)
-	const prefix = "teamrun_"
+	// Product Runs use their own trun_ ID as the runtime execution identity.
+	// Non-Run runtime Teams keep their own team_ IDs.
+	const prefix = "trun_"
 	if !strings.HasPrefix(teamID, prefix) || strings.TrimSpace(strings.TrimPrefix(teamID, prefix)) == "" {
 		return "", false
 	}
-	return strings.TrimPrefix(teamID, prefix), true
+	return teamID, true
 }

@@ -4,8 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createRuntimeTeamRunDraft: vi.fn(),
-  listRuntimeTeamPlanRevisions: vi.fn(),
-  listRuntimeTeamPlans: vi.fn(),
 }));
 
 vi.mock("@/lib/runtime-api", () => ({
@@ -33,9 +31,6 @@ import {
   findLabeledCheckbox,
   findLabeledInput,
   findLabeledSelect,
-  publishedPlan,
-  publishedRevisionOne,
-  publishedRevisionTwo,
   renderPanel,
   setCheckboxValue,
   setInputValue,
@@ -51,17 +46,6 @@ describe("TeamStudioPanel", () => {
     container = harness.container;
     root = harness.root;
     mocks.createRuntimeTeamRunDraft.mockReset();
-    mocks.listRuntimeTeamPlanRevisions.mockReset();
-    mocks.listRuntimeTeamPlans.mockReset();
-    mocks.listRuntimeTeamPlans.mockResolvedValue({
-      plans: [],
-      count: 0,
-    });
-    mocks.listRuntimeTeamPlanRevisions.mockResolvedValue({
-      plan_id: "",
-      revisions: [],
-      count: 0,
-    });
   });
 
   afterEach(() => {
@@ -230,7 +214,6 @@ describe("TeamStudioPanel", () => {
             id: "member-1",
             name: "Reviewer",
             role: "reviewer",
-            profile: "reviewer",
             capabilities: ["review", "documentation"],
             session_id: "",
             state: "idle",
@@ -239,7 +222,6 @@ describe("TeamStudioPanel", () => {
             id: "member-2",
             name: "Implementer",
             role: "implementer",
-            profile: "implementer",
             capabilities: [],
             session_id: "",
             state: "idle",
@@ -304,62 +286,6 @@ describe("TeamStudioPanel", () => {
       signal: expect.any(AbortSignal),
     });
     expect(onCreated).toHaveBeenCalledWith(createdRun);
-  });
-
-  it("adds only the selected immutable Plan binding to a draft request", async () => {
-    mocks.listRuntimeTeamPlans.mockResolvedValueOnce({
-      plans: [publishedPlan],
-      count: 1,
-    });
-    mocks.listRuntimeTeamPlanRevisions.mockResolvedValueOnce({
-      plan_id: publishedPlan.id,
-      revisions: [publishedRevisionTwo, publishedRevisionOne],
-      count: 2,
-    });
-    mocks.createRuntimeTeamRunDraft.mockResolvedValueOnce({ run: createdRun });
-    render();
-
-    const goalInput = container.querySelector("input");
-    expect(goalInput).toBeInstanceOf(HTMLInputElement);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    await act(async () => {
-      setInputValue(goalInput as HTMLInputElement, "Use a published Plan");
-      setSelectValue(
-        findLabeledSelect(
-          container,
-          "panels.teamsPanels.studio.planBindingPlan",
-        ),
-        publishedPlan.id,
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const revisionSelect = findLabeledSelect(
-      container,
-      "panels.teamsPanels.studio.planBindingRevision",
-    );
-    expect(revisionSelect.value).toBe("2");
-
-    await act(async () => {
-      setSelectValue(revisionSelect, "1");
-      createButton().dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-
-    expect(mocks.createRuntimeTeamRunDraft).toHaveBeenCalledTimes(1);
-    const [request] = mocks.createRuntimeTeamRunDraft.mock.calls[0];
-    expect(request).toMatchObject({
-      plan_id: publishedPlan.id,
-      plan_revision: 1,
-      goal: "Use a published Plan",
-    });
-    expect(request).not.toHaveProperty("definition_id");
-    expect(request).not.toHaveProperty("expected_definition_version");
   });
 
   it("keeps policy constraints distinct from editable Run preferences", async () => {

@@ -82,7 +82,7 @@ export function normalizeRuntimePromptImages(
 export type RuntimeSessionPromptOptions = {
   /** 已上传成功的服务端路径（来自 `POST /api/runtime/uploads`）。 */
   images?: readonly string[];
-  /** 本回合显式选择的已发布 Team Blueprint；服务端重新按可信身份校验。 */
+  /** 本回合显式选择的已发布 Team Template；服务端重新按可信身份校验。 */
   teamRef?: RuntimeTeamReference;
   signal?: AbortSignal;
 };
@@ -119,8 +119,8 @@ export async function submitRuntimeSessionPrompt(
         ...(options.teamRef
           ? {
               team_ref: {
-                definition_id: options.teamRef.definition_id,
-                blueprint_key: options.teamRef.blueprint_key,
+                template_id: options.teamRef.template_id,
+                template_key: options.teamRef.template_key,
                 version: options.teamRef.version,
               },
             }

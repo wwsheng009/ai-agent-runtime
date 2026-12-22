@@ -56,6 +56,34 @@ func TestResolveModelCapabilitySpecFallsBackToWildcard(t *testing.T) {
 	require.Equal(t, 128000, capability.MaxContextTokens)
 }
 
+func TestProviderWrapperResolvesDefaultCapabilityOnce(t *testing.T) {
+	cfg := &ProviderConfig{
+		DefaultModel:  "friendly",
+		ModelMappings: map[string]string{"friendly": "target", "target": "other", "*": "other"},
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"target": {MaxContextTokens: 32000},
+			"other":  {MaxContextTokens: 64000},
+		},
+	}
+	provider := &ProviderWrapper{config: cfg}
+	for _, requested := range []string{"", " friendly "} {
+		name, card, ok := provider.ResolveModelCapability(requested)
+		require.True(t, ok)
+		require.Equal(t, "target", name)
+		require.Equal(t, 32000, card.MaxContextTokens)
+	}
+	delete(cfg.ModelCapabilities, "target")
+	_, _, ok := provider.ResolveModelCapability("friendly")
+	require.False(t, ok, "a second mapping must not supply an unrelated card")
+	_, _, ok = provider.ResolveModelCapability("unlisted")
+	require.False(t, ok, "wire wildcard does not declare capabilities")
+	cfg.ModelCapabilities["*"] = agentconfig.ModelCapabilitySpec{MaxContextTokens: 8000}
+	name, card, ok := provider.ResolveModelCapability("target")
+	require.True(t, ok)
+	require.Equal(t, "target", name)
+	require.Equal(t, 8000, card.MaxContextTokens)
+}
+
 func TestResolveRuntimeModelCapabilityUsesResolvedProviderAlias(t *testing.T) {
 	runtime := NewLLMRuntime(&RuntimeConfig{
 		DefaultProvider: "provider-a",

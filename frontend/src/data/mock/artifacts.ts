@@ -37,10 +37,10 @@ export const routeContractArtifact = `{
   },
   "teams": {
     "method": "GET",
-    "path": "/api/runtime/teams",
+    "path": "/api/runtime/team-runs",
     "notes": [
-      "separate advanced workflow",
-      "not required for phase-one shell"
+      "run-scoped team execution",
+      "frontend uses the Team Template and Team Run APIs"
     ]
   }
 }`;

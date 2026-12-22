@@ -21,7 +21,7 @@ func setupFencedTask(t *testing.T, usePathClaims bool) (*SQLiteStore, string, st
 		ID:        "mate-a",
 		TeamID:    teamID,
 		Name:      "mate-a",
-		Profile:   "worker",
+		MemberKey: "worker",
 		SessionID: "session-a",
 		State:     TeammateStateIdle,
 	})
@@ -30,7 +30,7 @@ func setupFencedTask(t *testing.T, usePathClaims bool) (*SQLiteStore, string, st
 		ID:        "mate-b",
 		TeamID:    teamID,
 		Name:      "mate-b",
-		Profile:   "worker",
+		MemberKey: "worker",
 		SessionID: "session-b",
 		State:     TeammateStateIdle,
 	})
@@ -638,7 +638,7 @@ func TestFencedLifecycleRollsBackTaskWhenTeammateUpdateFails(t *testing.T) {
 			store, _, taskID, claim := setupFencedTask(t, false)
 			_, err := store.db.ExecContext(ctx, `
 				CREATE TRIGGER fail_teammate_state_update
-				BEFORE UPDATE OF state ON teammates
+				BEFORE UPDATE OF state ON team_run_workers
 				WHEN NEW.id = 'mate-a'
 				BEGIN
 					SELECT RAISE(ABORT, 'injected teammate state failure');

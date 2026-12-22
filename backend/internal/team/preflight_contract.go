@@ -66,7 +66,7 @@ type PreflightOptions struct {
 }
 
 // PreflightService builds reports from an existing legacy Team and Store.
-// It does not persist data and does not introduce a Team Definition or Run
+// It does not persist data and does not introduce a Team Template or Run
 // schema.
 type PreflightService struct {
 	Store         Store

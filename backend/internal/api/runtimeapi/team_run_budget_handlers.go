@@ -35,7 +35,7 @@ func (h *Handler) GetTeamRunBudget(w http.ResponseWriter, r *http.Request) {
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
 		"run_id":       runID,
 		"budget":       budget,
-		"capabilities": teamRunCapabilities(store),
+		"capabilities": h.teamRunCapabilitiesWithLLM(store),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }

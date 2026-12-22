@@ -102,3 +102,12 @@ func TestFixedDefectsStayPinned(t *testing.T) {
 			"%s 是 subagent_spawn_batch 的对照兄弟，三者必须同级", sibling)
 	}
 }
+
+func TestTeamRunPlanProposeRequiresAgentManagement(t *testing.T) {
+	resolver := DefaultCapabilityResolver{}
+	require.Equal(t,
+		[]Capability{CapReadOnly, CapAgentManagement},
+		resolver.Resolve(EvalRequest{ToolName: "team_run_plan_propose"}),
+		"Lead Plan proposal generation is a read-only Run operation but remains part of the agent_management gate",
+	)
+}

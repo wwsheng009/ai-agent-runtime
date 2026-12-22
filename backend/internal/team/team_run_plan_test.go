@@ -11,17 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTeamPlanRunTestFixture(t *testing.T) (*SQLiteStore, *TeamPlan, *TeamPlanRevision) {
+func newTeamPlanRunTestFixture(t *testing.T) (*SQLiteStore, *TeamTemplate, *TeamTemplateVersion) {
 	t.Helper()
-	store, _, blueprintRevision := newPublishedTeamPlanFixture(t)
-	plan, revision, err := store.CompileTeamPlan(
-		context.Background(),
-		teamPlanCompileRequestFor(blueprintRevision, "team-run-plan-fixture"),
-	)
-	require.NoError(t, err)
-	require.NotNil(t, plan)
-	require.NotNil(t, revision)
-	return store, plan, revision
+	return newPublishedTeamPlanFixture(t)
 }
 
 func teamRunPlanRuntimeConfig() json.RawMessage {
@@ -36,46 +28,50 @@ func teamRunPlanRuntimeConfig() json.RawMessage {
 	}`)
 }
 
-func TestSQLiteTeamRunDraftPinsPlanRevisionAndProjectsItThroughLegacyRuntime(t *testing.T) {
-	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
-	request := TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Ship the feature",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "team-run-from-pinned-plan",
-		RequestID:      "plan-run-request",
+func newWorkflowRunCreateRequest(definition *TeamTemplate, config json.RawMessage, key string) TeamRunCreateRequest {
+	return TeamRunCreateRequest{
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "Ship the feature",
+		Config:                  config,
+		IdempotencyKey:          key,
 	}
+}
+
+func TestSQLiteTeamRunDraftCompilesWorkflowPlanIntoSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store, definition, revision := newTeamPlanRunTestFixture(t)
+	request := newWorkflowRunCreateRequest(definition, teamRunPlanRuntimeConfig(), "team-run-from-workflow-blueprint")
+	request.RequestID = "workflow-run-request"
 
 	run, err := store.CreateTeamRunDraft(ctx, request)
 	require.NoError(t, err)
 	require.NotNil(t, run)
-	assert.Empty(t, run.DefinitionID)
-	assert.Equal(t, plan.ID, run.PlanID)
-	assert.Equal(t, revision.Revision, run.PlanRevision)
-	assert.Equal(t, revision.ID, run.PlanRevisionID)
-	assert.Equal(t, revision.ContentHash, run.PlanContentHash)
-	assert.Equal(t, revision.BlueprintDefinitionID, run.BlueprintDefinitionID)
-	assert.Equal(t, revision.BlueprintVersion, run.BlueprintVersion)
-	assert.Equal(t, revision.BlueprintRevisionID, run.BlueprintRevisionID)
-	assert.Equal(t, revision.BlueprintContentHash, run.BlueprintContentHash)
+	compilation, err := CompileTeamPlanFromTemplate(revision, "Ship the feature")
+	require.NoError(t, err)
+	assert.Equal(t, definition.ID, run.TemplateID)
+	assert.Equal(t, compilation.ContentHash, run.PlanContentHash)
+	require.NotNil(t, run.TemplateVersion)
+	assert.Equal(t, revision.Version, *run.TemplateVersion)
+	assert.Equal(t, revision.ID, run.TemplateRevisionID)
+	assert.Equal(t, revision.ContentHash, run.TemplateContentHash)
 
 	var envelope teamRunSnapshotEnvelope
 	require.NoError(t, json.Unmarshal(run.Snapshot, &envelope))
-	assert.Equal(t, plan.ID, envelope.PlanID)
-	assert.Equal(t, revision.Revision, envelope.PlanRevision)
-	assert.Equal(t, revision.ID, envelope.PlanRevisionID)
-	assert.Equal(t, revision.ContentHash, envelope.PlanContentHash)
-	assert.Equal(t, revision.BlueprintDefinitionID, envelope.BlueprintDefinitionID)
-	assert.Equal(t, revision.BlueprintVersion, envelope.BlueprintVersion)
-	assert.Equal(t, revision.BlueprintRevisionID, envelope.BlueprintRevisionID)
-	assert.Equal(t, revision.BlueprintContentHash, envelope.BlueprintContentHash)
-	assert.JSONEq(t, string(revision.Config), string(envelope.PlanConfig))
-	assert.Equal(t, revision.ResolvedProfiles, envelope.ResolvedProfiles)
-	assert.Equal(t, revision.ResolvedWorkflow, envelope.ResolvedWorkflow)
+	assert.Equal(t, TeamRunPlanSourceCompiled, envelope.PlanSource)
+	assert.Equal(t, compilation.ContentHash, envelope.PlanContentHash)
+	assert.Equal(t, definition.ID, envelope.TemplateID)
+	require.NotNil(t, envelope.TemplateVersion)
+	assert.Equal(t, revision.Version, *envelope.TemplateVersion)
+	assert.Equal(t, revision.ID, envelope.TemplateRevisionID)
+	assert.Equal(t, revision.ContentHash, envelope.TemplateContentHash)
+	assert.JSONEq(t, string(compilation.Canonical), string(envelope.PlanConfig))
+	var blueprint TeamTemplateConfig
+	require.NoError(t, json.Unmarshal(envelope.TemplateConfig, &blueprint))
+	require.NotNil(t, blueprint.Workflow)
+	assert.Equal(t, "feature-delivery", blueprint.Workflow.WorkflowKey)
 
 	var executableConfig teamRunStartConfig
 	require.NoError(t, json.Unmarshal(envelope.Config, &executableConfig))
@@ -99,115 +95,19 @@ func TestSQLiteTeamRunDraftPinsPlanRevisionAndProjectsItThroughLegacyRuntime(t *
 	require.NoError(t, err)
 	assert.Contains(t, preview.Composition.EffectivePrompt, "Define the scope for Ship the feature")
 
-	// A later compile may advance the Plan registry, but this Run remains
-	// pinned to revision 1 and its already-frozen executable task graph.
-	blueprintRevision, err := store.GetTeamDefinitionVersion(
-		ctx, "owner-a", "workspace-a", revision.BlueprintDefinitionID, revision.BlueprintVersion,
-	)
-	require.NoError(t, err)
-	require.NotNil(t, blueprintRevision)
-	appendRequest := teamPlanCompileRequestFor(blueprintRevision, "team-run-plan-revision-2")
-	appendRequest.PlanID = plan.ID
-	appendRequest.ExpectedRevision = revision.Revision
-	appendRequest.Goal = "Ship a changed feature"
-	_, revisionTwo, err := store.CompileTeamPlan(ctx, appendRequest)
-	require.NoError(t, err)
-	require.Equal(t, int64(2), revisionTwo.Revision)
-	require.NotEqual(t, revision.ContentHash, revisionTwo.ContentHash)
-
 	replayedDraft, err := store.CreateTeamRunDraft(ctx, request)
 	require.NoError(t, err)
 	require.NotNil(t, replayedDraft)
 	assert.Equal(t, run.ID, replayedDraft.ID)
 	assert.Equal(t, run.SnapshotChecksum, replayedDraft.SnapshotChecksum)
-
-	// Reloading the Run validates the persisted snapshot without consulting the
-	// current Plan revision.
-	reloaded, err := store.GetTeamRun(ctx, "owner-a", run.ID)
-	require.NoError(t, err)
-	require.NotNil(t, reloaded)
-	assert.Equal(t, revision.ID, reloaded.PlanRevisionID)
-	assert.Equal(t, revision.ContentHash, reloaded.PlanContentHash)
-
-	started, err := store.StartTeamRun(ctx, TeamRunStartRequest{
-		OwnerID:         "owner-a",
-		WorkspaceID:     "workspace-a",
-		RunID:           run.ID,
-		ExpectedVersion: run.Version,
-		IdempotencyKey:  "start-plan-derived-run",
-		RequestID:       "start-plan-run-request",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, started)
-	assert.Equal(t, plan.ID, started.PlanID)
-	assert.Equal(t, revision.Revision, started.PlanRevision)
-
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.LegacyTeamID})
-	require.NoError(t, err)
-	require.Len(t, tasks, 3)
-	tasksByTitle := make(map[string]Task, len(tasks))
-	for _, task := range tasks {
-		tasksByTitle[task.Title] = task
-	}
-	scopeTask, ok := tasksByTitle["scope"]
-	require.True(t, ok)
-	assert.Equal(t, "Define the scope for Ship the feature", scopeTask.Goal)
-	buildTask, ok := tasksByTitle["build"]
-	require.True(t, ok)
-	assert.Equal(t, "Implement the approved scope", buildTask.Goal)
-	require.NotNil(t, buildTask.Assignee)
-	backendMate, err := store.GetTeammate(ctx, *buildTask.Assignee)
-	require.NoError(t, err)
-	require.NotNil(t, backendMate)
-	assert.Equal(t, "Backend", backendMate.Name)
-
-	dependencies, err := store.ListTaskDependencyRecords(ctx, TaskDependencyFilter{TaskID: buildTask.ID})
-	require.NoError(t, err)
-	require.Len(t, dependencies, 1)
-	assert.Equal(t, scopeTask.ID, dependencies[0].DependsOnID)
-
-	gates, err := store.ListTeamRunGates(ctx, "owner-a", "workspace-a", run.ID)
-	require.NoError(t, err)
-	require.Len(t, gates, 1)
-	assert.Equal(t, "implementation-review", gates[0].GateKey)
-	assert.Equal(t, TeamRunGateStatusPending, gates[0].Status)
-	assert.Equal(t, "lead", gates[0].ReviewerMemberKey)
-	var reviewTaskID string
-	for _, task := range tasks {
-		if task.TaskType == "review_gate" {
-			reviewTaskID = task.ID
-			break
-		}
-	}
-	require.NotEmpty(t, reviewTaskID)
-	assert.Equal(t, reviewTaskID, gates[0].ReviewTaskID)
-
-	replayedStart, err := store.StartTeamRun(ctx, TeamRunStartRequest{
-		OwnerID:         "owner-a",
-		WorkspaceID:     "workspace-a",
-		RunID:           run.ID,
-		ExpectedVersion: run.Version,
-		IdempotencyKey:  "start-plan-derived-run",
-		RequestID:       "start-plan-run-replay",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, started.ID, replayedStart.ID)
-	assert.Equal(t, started.LegacyTeamID, replayedStart.LegacyTeamID)
-	assert.Equal(t, started.EventSeq, replayedStart.EventSeq)
 }
 
-func TestTeamRunPlanFrozenProfileFeedsPreviewAndTeammateExecution(t *testing.T) {
+func TestTeamRunPlanFrozenRoleFeedsPreviewAndTeammateExecution(t *testing.T) {
 	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
-	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Ship the feature",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "team-run-plan-frozen-profile",
-	})
+	store, definition, _ := newTeamPlanRunTestFixture(t)
+	run, err := store.CreateTeamRunDraft(ctx, newWorkflowRunCreateRequest(
+		definition, teamRunPlanRuntimeConfig(), "team-run-plan-frozen-profile",
+	))
 	require.NoError(t, err)
 
 	started, err := store.StartTeamRun(ctx, TeamRunStartRequest{
@@ -220,36 +120,14 @@ func TestTeamRunPlanFrozenProfileFeedsPreviewAndTeammateExecution(t *testing.T) 
 	require.NoError(t, err)
 	require.NotNil(t, started)
 
-	backendProfile, err := store.GetTeamProfileByKey(ctx, "owner-a", "workspace-a", "engineering")
-	require.NoError(t, err)
-	require.NotNil(t, backendProfile)
-	_, err = store.UpdateTeamProfile(ctx, TeamProfileUpdateRequest{
-		ID:              backendProfile.ID,
-		OwnerID:         backendProfile.OwnerID,
-		WorkspaceID:     backendProfile.WorkspaceID,
-		ExpectedVersion: backendProfile.LatestVersion,
-		CreatedBy:       "owner-a",
-		Config:          validTeamProfileConfig("engineering", "Mutable Engineering"),
-	})
-	require.NoError(t, err)
-	_, err = store.PublishTeamProfile(ctx, TeamProfilePublishRequest{
-		ID:              backendProfile.ID,
-		OwnerID:         backendProfile.OwnerID,
-		WorkspaceID:     backendProfile.WorkspaceID,
-		ExpectedVersion: backendProfile.LatestVersion + 1,
-		Version:         backendProfile.LatestVersion + 1,
-	})
-	require.NoError(t, err)
-
 	preview, err := PreviewTeamRunPrompt(*started, "backend", "implementation.build")
 	require.NoError(t, err)
 	require.NotNil(t, preview)
-	assert.Contains(t, preview.Composition.EffectivePrompt, "Engineering")
+	assert.Contains(t, preview.Composition.EffectivePrompt, "Backend Engineer")
 	assert.Contains(t, preview.Composition.EffectivePrompt, "Work as a focused member of the Team.")
-	assert.NotContains(t, preview.Composition.EffectivePrompt, "Mutable Engineering")
-	assert.True(t, preview.Composition.Manifest.ProfileVersionPinned)
+	assert.Empty(t, preview.Composition.Manifest.UnavailableSections)
 
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.LegacyTeamID})
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.ID})
 	require.NoError(t, err)
 	var buildTask Task
 	for _, candidate := range tasks {
@@ -272,12 +150,11 @@ func TestTeamRunPlanFrozenProfileFeedsPreviewAndTeammateExecution(t *testing.T) 
 	client := &capturingSessionClient{
 		result: &SessionResult{Success: true, Output: "summary: completed"},
 	}
-	result, err := (&TeammateRunner{Sessions: client}).StartTask(ctx, *mustGetTeam(t, store, started.LegacyTeamID), *backendMate, mutableTask)
+	result, err := (&TeammateRunner{Sessions: client}).StartTask(ctx, *mustGetTeam(t, store, started.ID), *backendMate, mutableTask)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Contains(t, client.prompt, "Engineering")
+	assert.Contains(t, client.prompt, "Backend Engineer")
 	assert.Contains(t, client.prompt, "Work as a focused member of the Team.")
-	assert.NotContains(t, client.prompt, "Mutable Engineering")
 	assert.NotContains(t, client.prompt, "Mutable task title must not override the Run snapshot")
 	assert.NotContains(t, client.prompt, "Mutable task goal must not override the Run snapshot")
 	assert.NotContains(t, client.prompt, "mutable/read")
@@ -286,6 +163,8 @@ func TestTeamRunPlanFrozenProfileFeedsPreviewAndTeammateExecution(t *testing.T) 
 	assert.Contains(t, client.prompt, "Implement the approved scope")
 	assert.Equal(t, 1, strings.Count(client.prompt, "Implement the approved scope"))
 	assert.Equal(t, 1, strings.Count(client.prompt, "Task specification"))
+	assert.Contains(t, client.prompt, "Plan task ID: implementation.build")
+	assert.Contains(t, client.prompt, "Never pass a Plan task ID")
 	assert.NotContains(t, client.prompt, "Current task:")
 	assert.Contains(t, client.prompt, "Treat the immutable Run snapshot task specification above as authoritative")
 	assert.Contains(t, client.prompt, "Prefer team_task_report for done/failed/blocked/handoff outcomes")
@@ -299,54 +178,45 @@ func mustGetTeam(t *testing.T, store *SQLiteStore, teamID string) *Team {
 	return team
 }
 
-func TestSQLiteTeamRunDraftPlanScopeRevisionAndRuntimeConfigValidation(t *testing.T) {
+func TestSQLiteTeamRunDraftWorkflowScopeAndRuntimeConfigValidation(t *testing.T) {
 	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
+	store, definition, revision := newTeamPlanRunTestFixture(t)
 
-	base := TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   1,
-		Goal:           "Ship the feature",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "team-run-plan-invalid-base",
-	}
+	base := newWorkflowRunCreateRequest(definition, teamRunPlanRuntimeConfig(), "team-run-plan-invalid-base")
 
 	foreignOwner := base
 	foreignOwner.OwnerID = "owner-b"
 	foreignOwner.IdempotencyKey = "team-run-plan-foreign-owner"
 	_, err := store.CreateTeamRunDraft(ctx, foreignOwner)
-	require.ErrorIs(t, err, ErrTeamPlanNotFound)
+	require.ErrorIs(t, err, ErrTeamTemplateNotFound)
 
 	foreignWorkspace := base
 	foreignWorkspace.WorkspaceID = "workspace-b"
 	foreignWorkspace.IdempotencyKey = "team-run-plan-foreign-workspace"
 	_, err = store.CreateTeamRunDraft(ctx, foreignWorkspace)
-	require.ErrorIs(t, err, ErrTeamPlanNotFound)
+	require.ErrorIs(t, err, ErrTeamTemplateNotFound)
 
-	missingPlan := base
-	missingPlan.PlanID = "missing-plan"
-	missingPlan.IdempotencyKey = "team-run-plan-missing-plan"
-	_, err = store.CreateTeamRunDraft(ctx, missingPlan)
-	require.ErrorIs(t, err, ErrTeamPlanNotFound)
-
-	missingRevision := base
-	missingRevision.PlanRevision = 99
-	missingRevision.IdempotencyKey = "team-run-plan-missing-revision"
-	_, err = store.CreateTeamRunDraft(ctx, missingRevision)
-	require.ErrorIs(t, err, ErrTeamPlanRevisionNotFound)
-
-	tamperedRevision := *revision
+	compilation, err := CompileTeamPlanFromTemplate(revision, "Ship the feature")
+	require.NoError(t, err)
 	var planConfig TeamPlanConfig
-	require.NoError(t, json.Unmarshal(tamperedRevision.Config, &planConfig))
+	require.NoError(t, json.Unmarshal(compilation.Canonical, &planConfig))
 	planConfig.Tasks[0].Goal = "Changed without changing the content hash"
 	tamperedConfig, err := json.Marshal(planConfig)
 	require.NoError(t, err)
 	canonicalTamperedConfig, _, findings := ValidateTeamPlanJSON(tamperedConfig)
-	tamperedRevision.Config = canonicalTamperedConfig
 	require.Empty(t, findings)
-	_, _, err = validateTeamPlanRevisionForRun(&tamperedRevision)
+	var blueprint TeamTemplateConfig
+	require.NoError(t, json.Unmarshal(revision.Config, &blueprint))
+	require.NotNil(t, blueprint.Workflow)
+	_, _, err = validateCompiledTeamPlanSnapshot(
+		revision.TemplateID,
+		revision.Version,
+		revision.ID,
+		revision.ContentHash,
+		compilation.ContentHash,
+		blueprint.Workflow,
+		canonicalTamperedConfig,
+	)
 	require.ErrorIs(t, err, ErrTeamPlanInvalid)
 
 	tests := []struct {
@@ -358,8 +228,6 @@ func TestSQLiteTeamRunDraftPlanScopeRevisionAndRuntimeConfigValidation(t *testin
 		{field: "gates", value: `[]`},
 		{field: "role_assignments", value: `[]`},
 		{field: "plan_config", value: `{}`},
-		{field: "plan_id", value: `"other-plan"`},
-		{field: "plan_revision", value: `99`},
 	}
 	for _, test := range tests {
 		t.Run("reject runtime "+test.field, func(t *testing.T) {
@@ -379,20 +247,49 @@ func TestSQLiteTeamRunDraftPlanScopeRevisionAndRuntimeConfigValidation(t *testin
 			assert.Equal(t, "config."+test.field, validationErr.Findings[0].Path)
 		})
 	}
+
+	unpublished, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
+		OwnerID:     "owner-a",
+		WorkspaceID: "workspace-a",
+		Name:        "Unpublished workflow team",
+		Config:      validTeamTemplateConfigConfigWithWorkflow("feature-delivery"),
+	})
+	require.NoError(t, err)
+	_, err = store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              unpublished.ID,
+		ExpectedTemplateVersion: unpublished.Version,
+		Goal:                    "Ship the feature",
+		IdempotencyKey:          "team-run-unpublished-workflow",
+	})
+	require.ErrorIs(t, err, ErrTeamResourceInvalid)
+
+	nonWorkflow, err := store.CreateTeamTemplate(ctx, TeamTemplateCreateRequest{
+		OwnerID:     "owner-a",
+		WorkspaceID: "workspace-a",
+		Name:        "Definition only team",
+		Config:      validTeamTemplateConfigConfig(),
+	})
+	require.NoError(t, err)
+	_, err = store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              nonWorkflow.ID,
+		ExpectedTemplateVersion: nonWorkflow.Version,
+		Goal:                    "Ship the feature",
+		Config:                  json.RawMessage(`{"routing_override":{"provider":"x"}}`),
+		IdempotencyKey:          "team-run-non-workflow-runtime-config",
+	})
+	require.ErrorIs(t, err, ErrTeamResourceInvalid)
 }
 
 func TestTeamRunPlanSnapshotRejectsExecutableTaskTampering(t *testing.T) {
 	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
-	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Ship the feature",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "team-run-plan-snapshot-integrity",
-	})
+	store, definition, _ := newTeamPlanRunTestFixture(t)
+	run, err := store.CreateTeamRunDraft(ctx, newWorkflowRunCreateRequest(
+		definition, teamRunPlanRuntimeConfig(), "team-run-plan-snapshot-integrity",
+	))
 	require.NoError(t, err)
 
 	var envelope teamRunSnapshotEnvelope
@@ -422,16 +319,10 @@ func TestTeamRunPlanSnapshotRejectsExecutableTaskTampering(t *testing.T) {
 
 func TestPreviewTeamRunPromptRejectsTaskAssigneeMismatch(t *testing.T) {
 	ctx := context.Background()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
-	run, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Ship the feature",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "team-run-plan-preview-assignee",
-	})
+	store, definition, _ := newTeamPlanRunTestFixture(t)
+	run, err := store.CreateTeamRunDraft(ctx, newWorkflowRunCreateRequest(
+		definition, teamRunPlanRuntimeConfig(), "team-run-plan-preview-assignee",
+	))
 	require.NoError(t, err)
 
 	_, err = PreviewTeamRunPrompt(*run, "lead", "implementation.build")

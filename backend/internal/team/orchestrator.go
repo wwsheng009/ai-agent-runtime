@@ -42,7 +42,7 @@ type Orchestrator struct {
 	// DefaultOrchestratorLeaseTTL.
 	OwnerLeaseTTL time.Duration
 
-	// Runtime owner lease state populated by RunWithWake.
+	// Only the loop-local copy in runWithWake holds a live owner lease.
 	ownerID    string
 	ownerToken string
 }
@@ -74,6 +74,12 @@ func (o *Orchestrator) RunWithWake(ctx context.Context, teamID string, wake <-ch
 	if teamID == "" {
 		return fmt.Errorf("team id is required")
 	}
+	return o.runWithWake(ctx, teamID, wake)
+}
+
+// Use a value receiver deliberately: a host can start multiple loops from the
+// same configuration. Each loop and its assignments must keep their own token.
+func (o Orchestrator) runWithWake(ctx context.Context, teamID string, wake <-chan struct{}) error {
 	interval := o.TickInterval
 	if interval <= 0 {
 		interval = 1 * time.Second
@@ -93,7 +99,6 @@ func (o *Orchestrator) RunWithWake(ctx context.Context, teamID string, wake <-ch
 		TeamID:        teamID,
 		OwnerID:       ownerID,
 		OwnerInstance: o.OwnerInstance,
-		FencingToken:  o.ownerToken,
 	}, leaseTTL)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -693,7 +698,6 @@ func (o *Orchestrator) tick(ctx context.Context, teamID string) error {
 			return err
 		}
 	}
-	o.ensureRunnerBudget()
 	budgetExhausted, err := o.enforceBudgetBeforeScheduling(ctx, teamID)
 	if err != nil {
 		return err
@@ -723,21 +727,12 @@ func (o *Orchestrator) tick(ctx context.Context, teamID string) error {
 	return o.checkTerminalState(ctx, teamID)
 }
 
-func (o *Orchestrator) ensureRunnerBudget() {
-	if o == nil || o.Runner == nil || o.Runner.Budget != nil {
-		return
-	}
-	if budget, ok := o.Store.(TeamRunBudgetReader); ok {
-		o.Runner.Budget = budget
-	}
-}
-
 func (o *Orchestrator) enforceBudgetBeforeScheduling(ctx context.Context, teamID string) (bool, error) {
 	store, ok := o.Store.(TeamRunBudgetStore)
 	if !ok || store == nil {
 		return false, nil
 	}
-	status, err := store.GetTeamRunBudgetByTeamID(ctx, teamID)
+	status, err := store.GetTeamRunBudgetForRun(ctx, teamID)
 	if err != nil {
 		return false, err
 	}
@@ -797,7 +792,6 @@ func budgetStatusPayload(status *TeamRunBudgetStatus) map[string]interface{} {
 	}
 	return map[string]interface{}{
 		"run_id":           status.RunID,
-		"legacy_team_id":   status.LegacyTeamID,
 		"configured":       status.Configured,
 		"limits":           status.Limits,
 		"used":             status.Used,
@@ -834,7 +828,12 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 	if o == nil || o.Runner == nil {
 		return
 	}
-	o.ensureRunnerBudget()
+	// Runner is host configuration shared across loops, not a place to
+	// install assignment defaults concurrently.
+	runner := *o.Runner
+	if runner.Budget == nil {
+		runner.Budget, _ = o.Store.(TeamRunBudgetReader)
+	}
 	runCtx := DetachedTaskExecutionContext(ctx)
 	team := o.loadTeam(runCtx, teamID)
 	o.publish("task.started", teamID, map[string]interface{}{
@@ -842,7 +841,7 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 		"assignee": assignment.Teammate.ID,
 	})
 	o.sendLeadProgress(runCtx, teamID, assignment, "progress", fmt.Sprintf("Started task: %s", summarizeTaskTitle(assignment.Task)), nil)
-	result, err := o.Runner.StartTask(runCtx, team, assignment.Teammate, assignment.Task)
+	result, err := runner.StartTask(runCtx, team, assignment.Teammate, assignment.Task)
 	o.recordTaskRunUsage(runCtx, teamID, assignment, result)
 	if result != nil && result.OutcomeApplied {
 		summary := strings.TrimSpace(firstNonEmptyString(result.Summary, summarizeRunSuccess(result), summarizeRunFailure(result, err)))

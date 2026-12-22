@@ -17,7 +17,6 @@ const (
 type TeamRunGate struct {
 	ID                string              `json:"id"`
 	RunID             string              `json:"run_id"`
-	LegacyTeamID      string              `json:"legacy_team_id"`
 	GateKey           string              `json:"gate_key"`
 	PhaseKey          string              `json:"phase_key"`
 	Condition         string              `json:"condition"`
@@ -36,7 +35,7 @@ type TeamRunGate struct {
 }
 
 type TeamReviewGateApplier interface {
-	ApplyReviewGateOutcome(ctx context.Context, legacyTeamID, reviewTaskID string, outcome TaskOutcomeContract) error
+	ApplyReviewGateOutcome(ctx context.Context, runID, reviewTaskID string, outcome TaskOutcomeContract) error
 }
 
 // TeamReviewGateFailureApplier closes a gate when its review task reaches a
@@ -44,7 +43,7 @@ type TeamReviewGateApplier interface {
 // failures are not reviewer verdicts and must not leave the Run waiting
 // forever for a review that can never arrive.
 type TeamReviewGateFailureApplier interface {
-	FailReviewGate(ctx context.Context, legacyTeamID, reviewTaskID, reason string) error
+	FailReviewGate(ctx context.Context, runID, reviewTaskID, reason string) error
 }
 
 type TeamRunGateReader interface {

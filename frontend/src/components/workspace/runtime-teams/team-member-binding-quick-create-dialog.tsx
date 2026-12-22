@@ -4,16 +4,16 @@ import { useTranslation } from "react-i18next";
 import { createRuntimeTeamMemberBinding } from "@/api/runtime/teams";
 import { Button } from "@/components/ui/button";
 
-import { TextField } from "./team-blueprint-editor-field-primitives";
+import { TextField } from "./team-template-editor-field-primitives";
 import { TeamFormDialog } from "./team-form-dialog";
 
 export function TeamMemberBindingQuickCreateDialog({
-  profileKey,
+  memberKey,
   minimumCapacity,
   onClose,
   onCreated,
 }: {
-  profileKey: string;
+  memberKey: string;
   minimumCapacity: number;
   onClose: () => void;
   onCreated: (bindingId: string) => void;
@@ -32,12 +32,12 @@ export function TeamMemberBindingQuickCreateDialog({
     capacity <= 128;
 
   async function submit() {
-    if (!profileKey || !userID.trim() || !validCapacity || busy) return;
+    if (!memberKey || !userID.trim() || !validCapacity || busy) return;
     setBusy(true);
     setError(null);
     try {
       const response = await createRuntimeTeamMemberBinding({
-        profile_key: profileKey,
+        member_key: memberKey,
         user_id: userID.trim(),
         display_name: displayName.trim() || userID.trim(),
         capacity,
@@ -76,9 +76,9 @@ export function TeamMemberBindingQuickCreateDialog({
         </p>
         <p className="rounded-control border border-border bg-surface-softer px-3 py-2 text-sm text-foreground">
           {translate(
-            "panels.teamsPanels.memberBindings.profile",
-            "Role",
-          )}: <span className="font-mono">{profileKey}</span>
+            "panels.teamsPanels.memberBindings.memberKey",
+            "Member key",
+          )}: <span className="font-mono">{memberKey}</span>
         </p>
         <TextField
           disabled={busy}
@@ -132,7 +132,7 @@ export function TeamMemberBindingQuickCreateDialog({
           <Button
             disabled={
               busy ||
-              !profileKey ||
+              !memberKey ||
               !userID.trim() ||
               !validCapacity
             }

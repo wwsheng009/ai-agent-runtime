@@ -49,7 +49,6 @@ const run: RuntimeTeamRun = {
 
 const budget: RuntimeTeamRunBudget = {
   run_id: run.id,
-  legacy_team_id: "teamrun-budget-1",
   active: true,
   configured: true,
   limits: {

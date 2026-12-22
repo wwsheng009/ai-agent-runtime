@@ -1,21 +1,20 @@
 import type { TFunction } from "i18next";
 
 import { Badge } from "@/components/ui/badge";
-import type {
-  RuntimeTeamPlanConfig,
-  RuntimeTeamRunPlanEdit,
-} from "@/lib/runtime-api";
+import type { RuntimeTeamPlanConfig } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
 const maxVisiblePlanTasks = 20;
 
 export function PlanFacts({
   plan,
-  planEdit,
+  planContentHash,
+  planSource,
   t,
 }: {
   plan: RuntimeTeamPlanConfig;
-  planEdit: RuntimeTeamRunPlanEdit | null;
+  planContentHash: string;
+  planSource: string;
   t: TFunction<"workspace">;
 }) {
   return (
@@ -40,8 +39,8 @@ export function PlanFacts({
       </div>
       <p className="text-xs leading-5 text-muted-foreground">
         {t("panels.teamsPanels.runs.planSource", {
-          source: planEdit?.source ?? "bound_revision",
-          hash: planEdit?.content_hash ?? "—",
+          source: planSource,
+          hash: planContentHash || "—",
         })}
       </p>
     </div>

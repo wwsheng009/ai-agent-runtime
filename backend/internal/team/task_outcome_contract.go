@@ -159,6 +159,8 @@ func TaskOutcomePromptLines(allowed ...TaskOutcomeStatus) []string {
 	statusDescription := joinTaskOutcomeStatuses(allowed...)
 	return []string{
 		"- Prefer calling team_task_report for terminal task state changes. If you do not call team_task_report or team_task_block, end your final response with a structured status block.",
+		"- Omit team_task_report.task_id in normal teammate reports: the runtime resolves the current projected task automatically. Never pass a Plan task ID such as review.implement as task_id.",
+		"- Once you have the deliverable, call team_task_report immediately; do not repeat team_task_spec or team_task_context reads.",
 		fmt.Sprintf("- Preferred format: ```json {\"task_status\":\"%s\",\"summary\":\"...\",\"blocker\":\"...\",\"handoff_to\":\"...\"} ```", statusSummary),
 		"- Fallback line format: TASK_STATUS:, TASK_SUMMARY:, TASK_BLOCKER:, TASK_HANDOFF:.",
 		fmt.Sprintf("- Allowed task_status values: %s.", statusDescription),

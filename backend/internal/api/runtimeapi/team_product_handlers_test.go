@@ -49,11 +49,11 @@ func TestTeamProductDefinitionAPIRequiresTrustedIdentityAndScopesResources(t *te
 		return recorder
 	}
 
-	unauthenticated := doRequest(http.MethodPost, "/api/runtime/team-definitions", "",
+	unauthenticated := doRequest(http.MethodPost, "/api/runtime/team-templates", "",
 		`{"name":"forged","config":{"mode":"guided"},"owner_id":"alice","workspace_id":"workspace-a"}`)
 	require.Equal(t, http.StatusUnauthorized, unauthenticated.Code)
 
-	callerChosenRequest := httptest.NewRequest(http.MethodPost, "/api/runtime/team-definitions?user_id=alice&workspace_id=workspace-a", nil)
+	callerChosenRequest := httptest.NewRequest(http.MethodPost, "/api/runtime/team-templates?user_id=alice&workspace_id=workspace-a", nil)
 	callerChosenRequest.Header.Set("X-User-ID", "alice")
 	callerChosenRequest.Header.Set("X-Workspace-ID", "workspace-a")
 	callerChosenRequest.Header.Set("Content-Type", "application/json")
@@ -61,29 +61,29 @@ func TestTeamProductDefinitionAPIRequiresTrustedIdentityAndScopesResources(t *te
 	router.ServeHTTP(callerChosen, callerChosenRequest)
 	require.Equal(t, http.StatusUnauthorized, callerChosen.Code)
 
-	forgedOwner := doRequest(http.MethodPost, "/api/runtime/team-definitions", "alice-workspace-a",
+	forgedOwner := doRequest(http.MethodPost, "/api/runtime/team-templates", "alice-workspace-a",
 		`{"name":"forged","config":{"mode":"guided"},"owner_id":"bob","workspace_id":"workspace-b"}`)
 	require.Equal(t, http.StatusBadRequest, forgedOwner.Code, "caller cannot select owner/workspace in JSON")
 
-	created := doRequest(http.MethodPost, "/api/runtime/team-definitions", "alice-workspace-a",
+	created := doRequest(http.MethodPost, "/api/runtime/team-templates", "alice-workspace-a",
 		`{"name":"Alice Team","description":"workspace-bound","config":{"mode":"guided"}}`)
 	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
 	var createPayload struct {
-		Definition   team.TeamDefinition `json:"definition"`
-		Capabilities map[string]string   `json:"capabilities"`
+		Template     team.TeamTemplate `json:"template"`
+		Capabilities map[string]string `json:"capabilities"`
 	}
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &createPayload))
-	require.Equal(t, "alice", createPayload.Definition.OwnerID)
-	require.Equal(t, "workspace-a", createPayload.Definition.WorkspaceID)
+	require.Equal(t, "alice", createPayload.Template.OwnerID)
+	require.Equal(t, "workspace-a", createPayload.Template.WorkspaceID)
 	require.Equal(t, "supported", createPayload.Capabilities["run_pause"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_resume"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_cancel"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_route_preview"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_event_cursor"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_history"])
-	require.Equal(t, "supported", createPayload.Capabilities["definition_validate"])
-	require.Equal(t, "supported", createPayload.Capabilities["definition_publish"])
-	require.Equal(t, "supported", createPayload.Capabilities["definition_version_read"])
+	require.Equal(t, "supported", createPayload.Capabilities["template_validate"])
+	require.Equal(t, "supported", createPayload.Capabilities["template_publish"])
+	require.Equal(t, "supported", createPayload.Capabilities["template_version_read"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_retry"])
 	require.Equal(t, "supported", createPayload.Capabilities["run_replan"])
 	require.Equal(t, "unsupported", createPayload.Capabilities["worker_session_liveness"])
@@ -92,7 +92,7 @@ func TestTeamProductDefinitionAPIRequiresTrustedIdentityAndScopesResources(t *te
 	require.Equal(t, "supported", createPayload.Capabilities["artifact_download"])
 	require.Equal(t, "supported", createPayload.Capabilities["artifact_retention"])
 	require.Equal(t, "supported", createPayload.Capabilities["attempt_lineage"])
-	definitionPath := "/api/runtime/team-definitions/" + createPayload.Definition.ID
+	definitionPath := "/api/runtime/team-templates/" + createPayload.Template.ID
 
 	ownRead := doRequest(http.MethodGet, definitionPath, "alice-workspace-a", "")
 	require.Equal(t, http.StatusOK, ownRead.Code)
@@ -108,16 +108,16 @@ func TestTeamProductDefinitionAPIRequiresTrustedIdentityAndScopesResources(t *te
 	versionConflict := doRequest(http.MethodPatch, definitionPath, "alice-workspace-a",
 		`{"expected_version":9,"name":"Renamed","description":"","config":{"mode":"advanced"}}`)
 	require.Equal(t, http.StatusConflict, versionConflict.Code)
-	require.Contains(t, versionConflict.Body.String(), "TEAM_DEFINITION_VERSION_CONFLICT")
+	require.Contains(t, versionConflict.Body.String(), "TEAM_TEMPLATE_VERSION_CONFLICT")
 
 	update := doRequest(http.MethodPatch, definitionPath, "alice-workspace-a",
 		`{"expected_version":1,"name":"Renamed","description":"","config":{"mode":"advanced"}}`)
 	require.Equal(t, http.StatusOK, update.Code, update.Body.String())
 	var updatePayload struct {
-		Definition team.TeamDefinition `json:"definition"`
+		Template team.TeamTemplate `json:"template"`
 	}
 	require.NoError(t, json.Unmarshal(update.Body.Bytes(), &updatePayload))
-	require.Equal(t, int64(2), updatePayload.Definition.Version)
+	require.Equal(t, int64(2), updatePayload.Template.Version)
 }
 
 func TestTeamProductRunDraftAPIIdempotencyAndLifecycleBoundary(t *testing.T) {
@@ -373,7 +373,7 @@ func TestEveryRegisteredTeamProductResourceRouteRequiresTrustedIdentity(t *testi
 	err = router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
 		template, templateErr := route.GetPathTemplate()
 		if templateErr != nil ||
-			(!strings.HasPrefix(template, "/api/runtime/team-definitions") &&
+			(!strings.HasPrefix(template, "/api/runtime/team-templates") &&
 				!strings.HasPrefix(template, "/api/runtime/team-runs")) {
 			return nil
 		}
@@ -466,8 +466,7 @@ func TestTeamProductRunStartAPIProjectsAndReplaysWithTrustedScope(t *testing.T) 
 	require.Equal(t, "supported", preflightPayload.Capabilities["run_event_cursor"])
 	require.Equal(t, "supported", preflightPayload.Capabilities["run_retry"])
 	require.Equal(t, "supported", preflightPayload.Capabilities["run_replan"])
-	require.Empty(t, preflightPayload.Preflight.LegacyTeamID)
-	require.Empty(t, preflightPayload.Run.LegacyTeamID)
+	require.NotContains(t, preflightRecorder.Body.String(), "legacy_team_id")
 	require.Equal(t, "supported", preflightPayload.Capabilities["run_route_preview"])
 	require.Equal(t, team.PreflightRouteCapabilityDisabled, preflightPayload.Preflight.RoutePreviewCapability)
 	require.Len(t, preflightPayload.Preflight.RoutePreviews, 1)
@@ -495,7 +494,7 @@ func TestTeamProductRunStartAPIProjectsAndReplaysWithTrustedScope(t *testing.T) 
 	require.NoError(t, json.Unmarshal(startedRecorder.Body.Bytes(), &startedPayload))
 	require.Equal(t, team.TeamRunStatusActive, startedPayload.Run.Status)
 	require.Equal(t, team.TeamRunPhaseRunning, startedPayload.Run.Phase)
-	require.NotEmpty(t, startedPayload.Run.LegacyTeamID)
+	require.NotEmpty(t, startedPayload.Run.ID)
 	require.Equal(t, "supported", startedPayload.Capabilities["run_start"])
 	require.NotEmpty(t, startedPayload.OperationID)
 	require.Equal(t, startedPayload.OperationID, startedPayload.Operation.ID)
@@ -507,7 +506,7 @@ func TestTeamProductRunStartAPIProjectsAndReplaysWithTrustedScope(t *testing.T) 
 
 	replayRecorder := doStart("api-start-1", "alice", "request-api-start-replay", `{"expected_version":1}`)
 	require.Equal(t, http.StatusOK, replayRecorder.Code, replayRecorder.Body.String())
-	require.Contains(t, replayRecorder.Body.String(), startedPayload.Run.LegacyTeamID)
+	require.Contains(t, replayRecorder.Body.String(), startedPayload.Run.ID)
 	var replayPayload struct {
 		OperationID string                      `json:"operation_id"`
 		Operation   teamRunOperationAPIResponse `json:"operation"`
@@ -612,7 +611,7 @@ func TestTeamProductPromptPreviewAPIIsSnapshotScopedAndReadOnly(t *testing.T) {
 	require.Contains(t, previewPayload.EffectivePrompt, "Use evidence from this snapshot only.")
 	require.Contains(t, previewPayload.EffectivePrompt, "Task type: verify")
 	require.Len(t, previewPayload.Manifest.UnavailableSections, 1)
-	require.Equal(t, "profile_role", previewPayload.Manifest.UnavailableSections[0].Key)
+	require.Equal(t, "role_spec", previewPayload.Manifest.UnavailableSections[0].Key)
 	require.NotContains(t, previewRecorder.Body.String(), "member-reviewer")
 	require.NotContains(t, previewRecorder.Body.String(), "mutable-profile-name")
 	require.NotContains(t, previewRecorder.Body.String(), "runtime-session-secret")
@@ -715,16 +714,16 @@ func TestTeamProductRunStartCapabilityDowngradesWithoutStarter(t *testing.T) {
 
 type teamProductNonStarterStore struct {
 	team.Store
-	team.TeamDefinitionRunStore
+	team.TeamTemplateRunStore
 }
 
-func (teamProductNonStarterStore) ListTeamDefinitions(
+func (teamProductNonStarterStore) ListTeamTemplates(
 	context.Context,
 	string,
 	string,
 	int,
-) ([]team.TeamDefinition, error) {
-	return []team.TeamDefinition{}, nil
+) ([]team.TeamTemplate, error) {
+	return []team.TeamTemplate{}, nil
 }
 
 func (teamProductNonStarterStore) ListTeamRuns(

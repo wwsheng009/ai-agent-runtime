@@ -6,8 +6,8 @@ import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
 import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
 import { cn } from "@/lib/utils";
 
-// 表单域弹层外壳：Team 侧所有「写操作表单」（Blueprint / Profile / Workflow /
-// Studio）统一走这里，页面本身只保留只读概览与入口按钮。
+// 表单域弹层外壳：Team 侧所有「写操作表单」（Template / Profile / Studio）
+// 统一走这里，页面本身只保留只读概览与入口按钮。
 // 刻意不使用 createPortal：保持弹层仍在父级 DOM 内，便于既有测试与容器查询。
 
 const sizeClassNames = {

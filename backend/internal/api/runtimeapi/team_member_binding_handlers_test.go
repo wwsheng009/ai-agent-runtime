@@ -55,7 +55,7 @@ func TestTeamMemberBindingAPIUsesTrustedWorkspaceAndVersionedCRUD(t *testing.T) 
 
 	created := do(http.MethodPost, "/api/runtime/team-member-bindings", "alice", `{
 		"user_id":"member-1",
-		"profile_key":"reviewer",
+		"member_key":"reviewer",
 		"display_name":"Reviewer",
 		"capacity":2,
 		"enabled":true
@@ -70,7 +70,7 @@ func TestTeamMemberBindingAPIUsesTrustedWorkspaceAndVersionedCRUD(t *testing.T) 
 	require.Equal(t, "member-1", createPayload.Binding.UserID)
 	require.Equal(t, int64(1), createPayload.Binding.Version)
 
-	listed := do(http.MethodGet, "/api/runtime/team-member-bindings?profile_key=reviewer", "alice", "")
+	listed := do(http.MethodGet, "/api/runtime/team-member-bindings?member_key=reviewer", "alice", "")
 	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
 	var listPayload struct {
 		Bindings []team.TeamMemberBinding `json:"bindings"`
@@ -89,7 +89,7 @@ func TestTeamMemberBindingAPIUsesTrustedWorkspaceAndVersionedCRUD(t *testing.T) 
 	staleUpdate := do(http.MethodPatch, bindingPath, "alice", `{
 		"expected_version":8,
 		"user_id":"member-1",
-		"profile_key":"reviewer",
+		"member_key":"reviewer",
 		"display_name":"Stale",
 		"capacity":2,
 		"enabled":true
@@ -99,7 +99,7 @@ func TestTeamMemberBindingAPIUsesTrustedWorkspaceAndVersionedCRUD(t *testing.T) 
 	updated := do(http.MethodPatch, bindingPath, "alice", `{
 		"expected_version":1,
 		"user_id":"member-1",
-		"profile_key":"reviewer",
+		"member_key":"reviewer",
 		"display_name":"Updated reviewer",
 		"capacity":3,
 		"enabled":true
@@ -146,11 +146,11 @@ func TestTeamMemberBindingAPIDeniesCrossUserWithoutAuthorizer(t *testing.T) {
 		return recorder
 	}
 
-	denied := do(`{"user_id":"victim","profile_key":"reviewer","capacity":1,"enabled":true}`)
+	denied := do(`{"user_id":"victim","member_key":"reviewer","capacity":1,"enabled":true}`)
 	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
 	require.Contains(t, denied.Body.String(), "TEAM_MEMBER_BINDING_FORBIDDEN")
 
-	allowed := do(`{"profile_key":"reviewer","display_name":"Self","capacity":1,"enabled":true}`)
+	allowed := do(`{"member_key":"reviewer","display_name":"Self","capacity":1,"enabled":true}`)
 	require.Equal(t, http.StatusCreated, allowed.Code, allowed.Body.String())
 	require.Contains(t, allowed.Body.String(), `"user_id":"alice"`)
 }

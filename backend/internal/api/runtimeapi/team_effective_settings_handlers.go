@@ -7,7 +7,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-func (h *Handler) teamRunEffectiveSettingsForLegacyTeam(ctx context.Context, legacyTeamID string) (*team.TeamRunEffectiveSettings, error) {
+func (h *Handler) teamRunEffectiveSettingsForRun(ctx context.Context, runID string) (*team.TeamRunEffectiveSettings, error) {
 	if h == nil {
 		return nil, nil
 	}
@@ -16,7 +16,7 @@ func (h *Handler) teamRunEffectiveSettingsForLegacyTeam(ctx context.Context, leg
 	if !ok || reader == nil {
 		return nil, nil
 	}
-	return reader.TeamRunEffectiveSettingsForLegacyTeam(ctx, strings.TrimSpace(legacyTeamID))
+	return reader.TeamRunEffectiveSettingsForRun(ctx, strings.TrimSpace(runID))
 }
 
 func teamPolicyRetryLimit(settings *team.TeamRunEffectiveSettings) (int, bool) {

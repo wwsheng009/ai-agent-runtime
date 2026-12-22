@@ -15,20 +15,11 @@ export type RuntimeTeamRun = {
   workspace_id: string;
   source_session_id?: string;
   requested_by?: string;
-  definition_id?: string;
-  definition_version?: number;
-  plan_id?: string;
-  plan_revision?: number;
-  plan_revision_id?: string;
+  template_id?: string;
+  template_version?: number;
   plan_content_hash?: string;
-  blueprint_definition_id?: string;
-  blueprint_version?: number;
-  blueprint_revision_id?: string;
-  blueprint_content_hash?: string;
-  plan_edit_revision?: number;
-  execution_snapshot_id?: string;
-  execution_snapshot_checksum?: string;
-  legacy_team_id?: string;
+  template_revision_id?: string;
+  template_content_hash?: string;
   goal: string;
   status: string;
   phase: string;
@@ -69,8 +60,7 @@ export type RuntimeTeamRunAttempt = {
   attempt_number: number;
   status: string;
   phase: string;
-  plan_edit_revision?: number;
-  execution_snapshot_checksum?: string;
+  snapshot_checksum?: string;
   created_at: string;
   started_at?: string | null;
   terminal_at?: string | null;
@@ -94,7 +84,6 @@ export type RuntimeTeamRunEventRecord = {
 
 export type RuntimeTeamRunEventsResponse = {
   run_id: string;
-  legacy_team_id?: string;
   events: RuntimeTeamRunEventRecord[];
   count: number;
   after_seq: number;
@@ -123,7 +112,6 @@ export type RuntimeTeamRunGateFinding = {
 export type RuntimeTeamRunGate = {
   id: string;
   run_id: string;
-  legacy_team_id: string;
   gate_key: string;
   phase_key: string;
   condition: string;
@@ -169,7 +157,6 @@ export type RuntimeTeamRunBudgetRemaining = {
 
 export type RuntimeTeamRunBudget = {
   run_id: string;
-  legacy_team_id?: string;
   active: boolean;
   configured: boolean;
   limits: RuntimeTeamRunBudgetLimits;
@@ -192,6 +179,10 @@ export type RuntimeTeamRunBudgetResponse = {
 
 export type RuntimeTeamRunResponse = {
   run: RuntimeTeamRun;
+  /** Terminal GET detail only. The evidence sequence is not a paging cursor. */
+  latest_summary?: string;
+  latest_summary_seq?: number;
+  latest_summary_fallback?: boolean;
   capabilities?: RuntimeTeamRunCapabilities;
   request_id?: string;
   operation_id?: string;
@@ -218,7 +209,6 @@ export type RuntimeTeamRunsResponse = {
 
 export type RuntimeTeamRunTasksResponse = {
   run_id: string;
-  legacy_team_id?: string;
   tasks: RuntimeTeamTask[];
   count: number;
   limit?: number;
@@ -236,7 +226,6 @@ export type RuntimeTeamRunTasksResponse = {
 
 export type RuntimeTeamRunTeammatesResponse = {
   run_id: string;
-  legacy_team_id?: string;
   teammates: RuntimeTeammateRecord[];
   count: number;
   limit?: number;
@@ -264,7 +253,6 @@ export type RuntimeTeamRunPreflightFinding = {
 
 export type RuntimeTeamRunPreflightReport = {
   run_id: string;
-  legacy_team_id?: string;
   version: number;
   status: string;
   phase: string;
@@ -324,7 +312,6 @@ export type RuntimeTeamRunPromptPreviewManifest = {
     preferred?: string[];
     required?: string[];
   };
-  profile_version_pinned: boolean;
   manifest_hash?: string;
 };
 
@@ -377,12 +364,15 @@ export type RuntimeTeamRunEventStreamHandlers = {
 };
 
 export type RuntimeCreateTeamRunDraftRequest = {
-  definition_id?: string;
-  expected_definition_version?: number;
-  plan_id?: string;
-  plan_revision?: number;
+  template_id?: string;
+  expected_template_version?: number;
   goal: string;
   config?: RuntimeTeamProductConfig;
+};
+
+export type RuntimeCreateTeamRunDraftOptions = {
+  idempotencyKey: string;
+  signal?: AbortSignal;
 };
 
 export type RuntimeStartTeamRunRequest = {

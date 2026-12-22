@@ -8,9 +8,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-// ListTeamRunTasks reads the execution task projection by Run identity.
-// Callers do not need to know the internal legacy Team id used by the
-// scheduler; the response exposes it only for diagnostics.
+// ListTeamRunTasks reads the execution tasks by Run identity. The Run ID is
+// also the runtime execution identity, so there is no second ID to expose.
 func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	identity, ok := h.requireTeamProductIdentity(w, r)
 	if !ok {
@@ -20,7 +19,7 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	projection, ok := store.(team.TeamRunProjectionReader)
+	projection, ok := store.(team.TeamRunExecutionReader)
 	if !ok {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_PROJECTION_UNAVAILABLE",
 			"Team Run task projection is unavailable", "unavailable", true)
@@ -56,7 +55,7 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	includeDependents := parseOptionalBool(r.URL.Query().Get("include_dependents"))
 	taskIDs := parseIDList(r.URL.Query().Get("task_ids"))
 
-	tasks, legacyTeamID, err := projection.ListTeamRunTasks(r.Context(), identity.OwnerID, identity.WorkspaceID, runID, team.TaskFilter{
+	tasks, err := projection.ListTeamRunTasks(r.Context(), identity.OwnerID, identity.WorkspaceID, runID, team.TaskFilter{
 		Status:       statuses,
 		Assignee:     assigneePtr,
 		ParentTaskID: parentTaskID,
@@ -81,7 +80,6 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]interface{}{
 		"run_id":               runID,
-		"legacy_team_id":       legacyTeamID,
 		"tasks":                tasks,
 		"count":                len(tasks),
 		"limit":                limit,
@@ -94,7 +92,7 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 		"capabilities":         teamRunProjectionCapabilities(store),
 		"request_id":           teamProductRequestID(w, r),
 	}
-	if store, ok := store.(team.Store); ok && legacyTeamID != "" && len(tasks) > 0 {
+	if store, ok := store.(team.Store); ok && len(tasks) > 0 {
 		if includeDeps {
 			depsByTask := make(map[string][]string, len(tasks))
 			for _, task := range tasks {
@@ -123,7 +121,7 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	writeTeamProductJSON(w, http.StatusOK, response)
 }
 
-// ListTeamRunTeammates reads the teammate projection by Run identity.
+// ListTeamRunTeammates reads the Run's worker records by Run identity.
 func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
 	identity, ok := h.requireTeamProductIdentity(w, r)
 	if !ok {
@@ -133,7 +131,7 @@ func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	projection, ok := store.(team.TeamRunProjectionReader)
+	projection, ok := store.(team.TeamRunExecutionReader)
 	if !ok {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_PROJECTION_UNAVAILABLE",
 			"Team Run teammate projection is unavailable", "unavailable", true)
@@ -157,7 +155,7 @@ func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
 		}
 		stateFilter = &parsed
 	}
-	teammates, legacyTeamID, err := projection.ListTeamRunTeammates(
+	teammates, err := projection.ListTeamRunTeammates(
 		r.Context(), identity.OwnerID, identity.WorkspaceID, runID,
 	)
 	if err != nil {
@@ -177,20 +175,19 @@ func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
 		teammates = teammates[:limit]
 	}
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
-		"run_id":         runID,
-		"legacy_team_id": legacyTeamID,
-		"teammates":      teammates,
-		"count":          len(teammates),
-		"limit":          limit,
-		"state":          stateFilter,
-		"capabilities":   teamRunProjectionCapabilities(store),
-		"request_id":     teamProductRequestID(w, r),
+		"run_id":       runID,
+		"teammates":    teammates,
+		"count":        len(teammates),
+		"limit":        limit,
+		"state":        stateFilter,
+		"capabilities": teamRunProjectionCapabilities(store),
+		"request_id":   teamProductRequestID(w, r),
 	})
 }
 
-func teamRunProjectionCapabilities(store team.TeamDefinitionRunStore) map[string]string {
+func teamRunProjectionCapabilities(store team.TeamTemplateRunStore) map[string]string {
 	read := "unsupported"
-	if _, ok := store.(team.TeamRunProjectionReader); ok {
+	if _, ok := store.(team.TeamRunExecutionReader); ok {
 		read = "supported"
 	}
 	return map[string]string{

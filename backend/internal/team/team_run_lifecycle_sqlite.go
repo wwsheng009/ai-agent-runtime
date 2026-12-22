@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 )
 
 func (s *SQLiteStore) PauseTeamRun(ctx context.Context, request TeamRunLifecycleRequest) (*TeamRun, *TeamRunOperation, error) {
@@ -41,8 +42,16 @@ func (s *SQLiteStore) controlTeamRunLifecycle(ctx context.Context, request TeamR
 	var (
 		run       *TeamRun
 		operation *TeamRunOperation
+		wake      agentcontrol.WakeEvent
 	)
 	err = s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
+		current, err := loadTeamRunTx(ctx, tx, ownerID, runID)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.WorkspaceID != workspaceID {
+			return ErrTeamRunNotFound
+		}
 		existing, err := loadTeamRunOperationTx(ctx, tx, runID, kind, keyHash)
 		if err != nil {
 			return err
@@ -51,114 +60,78 @@ func (s *SQLiteStore) controlTeamRunLifecycle(ctx context.Context, request TeamR
 			if existing.RequestDigest != requestDigest {
 				return ErrTeamRunOperationIdempotencyConflict
 			}
-			run, err = loadTeamRunTx(ctx, tx, ownerID, runID)
-			operation = existing
-			return err
+			run, operation = current, existing
+			return nil
 		}
 
-		current, err := loadTeamRunTx(ctx, tx, ownerID, runID)
-		if err != nil {
-			return err
-		}
-		if current == nil || current.WorkspaceID != workspaceID {
-			return ErrTeamRunNotFound
-		}
 		if current.Version != request.ExpectedVersion {
 			return fmt.Errorf("%w: expected %d, current %d", ErrTeamRunVersionConflict, request.ExpectedVersion, current.Version)
 		}
-		if strings.TrimSpace(current.LegacyTeamID) == "" {
+		if teamRunIsDraft(current) {
 			return ErrTeamRunInvalidTransition
 		}
 
 		now := time.Now().UTC()
 		operation = newTeamRunOperation(runID, ownerID, workspaceID, kind, keyHash, requestDigest, request.RequestID, now)
-		var eventSeq int64
-		var eventType string
+		var status TeamStatus
+		var phase, eventType string
+		var terminalAt sql.NullString
+		summaryState := current.SummaryState
 		switch kind {
 		case TeamRunOperationKindPause:
 			if current.Status != TeamRunStatusActive || current.Phase != TeamRunPhaseRunning {
 				return ErrTeamRunInvalidTransition
 			}
-			if err := setLegacyTeamStatusTx(ctx, tx, current.LegacyTeamID, TeamStatusPaused, now); err != nil {
-				return err
-			}
-			result, err := tx.ExecContext(ctx, `
-				UPDATE team_runs
-				SET status = ?, phase = ?, version = version + 1, last_operation_id = ?
-				WHERE owner_id = ? AND workspace_id = ? AND id = ? AND version = ?
-			`, "paused", "paused", operation.ID, ownerID, workspaceID, runID, request.ExpectedVersion)
-			if err != nil {
-				return fmt.Errorf("pause Team Run: %w", err)
-			}
-			if affected, _ := result.RowsAffected(); affected != 1 {
-				return ErrTeamRunVersionConflict
-			}
-			eventType = "team.run.paused"
+			status, phase, eventType = TeamStatusPaused, "paused", "team.run.paused"
 		case TeamRunOperationKindResume:
 			if current.Status != "paused" || current.Phase != "paused" {
 				return ErrTeamRunInvalidTransition
 			}
-			if err := setLegacyTeamStatusTx(ctx, tx, current.LegacyTeamID, TeamStatusActive, now); err != nil {
-				return err
-			}
-			result, err := tx.ExecContext(ctx, `
-				UPDATE team_runs
-				SET status = ?, phase = ?, version = version + 1, last_operation_id = ?
-				WHERE owner_id = ? AND workspace_id = ? AND id = ? AND version = ?
-			`, TeamRunStatusActive, TeamRunPhaseRunning, operation.ID, ownerID, workspaceID, runID, request.ExpectedVersion)
-			if err != nil {
-				return fmt.Errorf("resume Team Run: %w", err)
-			}
-			if affected, _ := result.RowsAffected(); affected != 1 {
-				return ErrTeamRunVersionConflict
-			}
-			eventType = "team.run.resumed"
+			status, phase, eventType = TeamStatusActive, TeamRunPhaseRunning, "team.run.resumed"
 		case TeamRunOperationKindCancel:
 			if current.Status != TeamRunStatusActive && current.Status != "paused" {
 				return ErrTeamRunInvalidTransition
 			}
-			if err := setLegacyTeamStatusTx(ctx, tx, current.LegacyTeamID, TeamStatusCanceled, now); err != nil {
-				return err
-			}
-			summary := strings.TrimSpace(request.Summary)
-			if summary == "" {
-				summary = "run canceled"
-			}
-			result, err := tx.ExecContext(ctx, `
-				UPDATE team_runs
-				SET status = ?, phase = ?, version = version + 1, last_operation_id = ?,
-					terminal_at = COALESCE(terminal_at, ?), summary_state = ?
-				WHERE owner_id = ? AND workspace_id = ? AND id = ? AND version = ?
-			`, string(TeamStatusCanceled), TeamRunPhaseTerminal, operation.ID, formatTime(now),
-				TeamRunSummaryPending, ownerID, workspaceID, runID, request.ExpectedVersion)
-			if err != nil {
-				return fmt.Errorf("cancel Team Run: %w", err)
-			}
-			if affected, _ := result.RowsAffected(); affected != 1 {
-				return ErrTeamRunVersionConflict
-			}
-			eventType = "team.run.canceled"
+			status, phase, eventType = TeamStatusCanceled, TeamRunPhaseTerminal, "team.run.canceled"
+			terminalAt = sql.NullString{String: formatTime(now), Valid: true}
+			summaryState = TeamRunSummaryNotApplicable
 		default:
 			return ErrTeamRunInvalidTransition
 		}
 
-		eventSeq, _, err = appendTeamRunEventTx(ctx, tx, TeamEvent{
+		if err := setTeamRunExecutionStatusTx(ctx, tx, current.ID, current.Status, status, now); err != nil {
+			return err
+		}
+		operation.EventSeq, wake, err = appendTeamRunEventTx(ctx, tx, TeamEvent{
 			Type:   eventType,
-			TeamID: current.LegacyTeamID,
+			TeamID: current.ID,
 			Payload: map[string]interface{}{
-				"run_id":         runID,
-				"legacy_team_id": current.LegacyTeamID,
-				"operation_id":   operation.ID,
-				"request_id":     strings.TrimSpace(request.RequestID),
-				"reason":         strings.TrimSpace(request.Reason),
-				"version":        current.Version + 1,
+				"run_id":       runID,
+				"operation_id": operation.ID,
+				"request_id":   strings.TrimSpace(request.RequestID),
+				"reason":       strings.TrimSpace(request.Reason),
+				"version":      current.Version + 1,
 			},
 			Timestamp: now,
 		})
 		if err != nil {
 			return err
 		}
-		operation.EventSeq = eventSeq
+		// Return a single CAS revision that already covers the committed event.
+		// A replay or mailbox write must not have to advance the Run again.
+		result, err := tx.ExecContext(ctx, `
+			UPDATE team_runs
+			SET status = ?, phase = ?, version = version + 1, last_operation_id = ?,
+				event_seq = ?, terminal_at = COALESCE(terminal_at, ?), summary_state = ?
+			WHERE owner_id = ? AND workspace_id = ? AND id = ? AND version = ?
+		`, string(status), phase, operation.ID, operation.EventSeq, terminalAt, summaryState,
+			ownerID, workspaceID, runID, request.ExpectedVersion)
+		if err != nil {
+			return fmt.Errorf("%s Team Run: %w", kind, err)
+		}
+		if affected, _ := result.RowsAffected(); affected != 1 {
+			return ErrTeamRunVersionConflict
+		}
 		operation.Status = TeamRunOperationStatusCompleted
 		operation.CompletedAt = &now
 		if err := insertTeamRunOperationTx(ctx, tx, operation); err != nil {
@@ -169,6 +142,9 @@ func (s *SQLiteStore) controlTeamRunLifecycle(ctx context.Context, request TeamR
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if wake.Seq > 0 {
+		s.notifyAgentControlWakeWatchers(wake)
 	}
 	return run, operation, nil
 }
@@ -201,6 +177,15 @@ func (s *SQLiteStore) createTeamRunAttempt(ctx context.Context, request TeamRunA
 		operation *TeamRunOperation
 	)
 	err = s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
+		// The operation key is stable across retries and does not encode
+		// workspace. Scope the source before checking even a replay's digest.
+		source, err := loadTeamRunTx(ctx, tx, ownerID, runID)
+		if err != nil {
+			return err
+		}
+		if source == nil || source.WorkspaceID != workspaceID {
+			return ErrTeamRunNotFound
+		}
 		existing, err := loadTeamRunOperationTx(ctx, tx, runID, kind, keyHash)
 		if err != nil {
 			return err
@@ -213,15 +198,14 @@ func (s *SQLiteStore) createTeamRunAttempt(ctx context.Context, request TeamRunA
 				return ErrTeamRunNotFound
 			}
 			child, err = loadTeamRunTx(ctx, tx, ownerID, existing.ResultRunID)
+			if err != nil {
+				return err
+			}
+			if child == nil || child.WorkspaceID != workspaceID || child.RetryOfRunID != source.ID {
+				return ErrTeamRunNotFound
+			}
 			operation = existing
-			return err
-		}
-		source, err := loadTeamRunTx(ctx, tx, ownerID, runID)
-		if err != nil {
-			return err
-		}
-		if source == nil || source.WorkspaceID != workspaceID {
-			return ErrTeamRunNotFound
+			return nil
 		}
 		if source.Version != request.ExpectedVersion {
 			return fmt.Errorf("%w: expected %d, current %d", ErrTeamRunVersionConflict, request.ExpectedVersion, source.Version)
@@ -237,15 +221,6 @@ func (s *SQLiteStore) createTeamRunAttempt(ctx context.Context, request TeamRunA
 			}
 		}
 		sourceSnapshot := source.Snapshot
-		if strings.TrimSpace(source.ExecutionSnapshotID) != "" {
-			snapshot, err := loadTeamRunExecutionSnapshotTx(ctx, tx, source.ID)
-			if err != nil {
-				return err
-			}
-			if snapshot != nil {
-				sourceSnapshot = snapshot.Snapshot
-			}
-		}
 		if len(sourceSnapshot) == 0 || digestTeamResource(sourceSnapshot) != source.SnapshotChecksum {
 			return ErrTeamRunSnapshotCorrupt
 		}
@@ -282,15 +257,15 @@ func (s *SQLiteStore) createTeamRunAttempt(ctx context.Context, request TeamRunA
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO team_runs (
 				id, owner_id, workspace_id, source_session_id, requested_by,
-				definition_id, definition_version, legacy_team_id,
-				goal, status, phase, compatibility_mode, snapshot_schema_version,
+				template_id, template_version,
+				goal, status, phase, snapshot_schema_version,
 				config_snapshot_json, snapshot_checksum, version, event_seq, summary_state,
 				idempotency_key_hash, request_digest, request_id, created_at, started_at, terminal_at,
 				retry_of_run_id, attempt_number, last_operation_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
 		`, childID, ownerID, workspaceID, nullString(sourceSessionID), requestedBy,
-			nullString(source.DefinitionID), nullInt64(source.DefinitionVersion),
-			childGoal, TeamRunStatusDraft, TeamRunPhaseDraft, TeamRunCompatibilityNone,
+			nullString(source.TemplateID), nullInt64(source.TemplateVersion),
+			childGoal, TeamRunStatusDraft, TeamRunPhaseDraft,
 			envelope.SchemaVersion, string(childSnapshot), digestTeamResource(childSnapshot),
 			TeamRunSummaryNotApplicable, idempotencyHash, requestDigest, nullString(requestID),
 			formatTime(now), source.ID, source.AttemptNumber+1, operation.ID); err != nil {
@@ -373,9 +348,8 @@ func (s *SQLiteStore) ListTeamRunAttempts(ctx context.Context, ownerID, workspac
 		}
 		attempts = append(attempts, TeamRunAttempt{
 			RunID: item.ID, RetryOfRunID: item.RetryOfRunID, AttemptNumber: item.AttemptNumber,
-			Status: item.Status, Phase: item.Phase, PlanEditRevision: item.PlanEditRevision,
-			ExecutionSnapshotChecksum: item.ExecutionSnapshotChecksum,
-			CreatedAt:                 item.CreatedAt, StartedAt: item.StartedAt, TerminalAt: item.TerminalAt,
+			Status: item.Status, Phase: item.Phase, SnapshotChecksum: item.SnapshotChecksum,
+			CreatedAt: item.CreatedAt, StartedAt: item.StartedAt, TerminalAt: item.TerminalAt,
 		})
 		for _, child := range runs {
 			if strings.TrimSpace(child.RetryOfRunID) == id {
@@ -445,12 +419,15 @@ func isTerminalProductRunStatus(status string) bool {
 	}
 }
 
-func setLegacyTeamStatusTx(ctx context.Context, tx *sql.Tx, teamID string, status TeamStatus, now time.Time) error {
+// The orchestrator can commit a terminal execution state before its Run view
+// catches up. A control request against the old Run version must not undo that
+// commit.
+func setTeamRunExecutionStatusTx(ctx context.Context, tx *sql.Tx, runID, expected string, status TeamStatus, now time.Time) error {
 	result, err := tx.ExecContext(ctx, `
-		UPDATE teams SET status = ?, updated_at = ? WHERE id = ?
-	`, string(status), formatTime(now), teamID)
+		UPDATE team_runs SET status = ?, updated_at = ? WHERE id = ? AND status = ?
+	`, string(status), formatTime(now), runID, expected)
 	if err != nil {
-		return fmt.Errorf("update legacy Team status: %w", err)
+		return fmt.Errorf("update Team Run execution status: %w", err)
 	}
 	if affected, _ := result.RowsAffected(); affected != 1 {
 		return ErrTeamRunInvalidTransition

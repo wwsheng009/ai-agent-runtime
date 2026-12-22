@@ -107,7 +107,9 @@ func TestProviderHeaderGuardTimeoutDisconnectsHungUpstream(t *testing.T) {
 				Messages: []types.Message{{Role: "user", Content: "hang please"}},
 			})
 			require.Error(t, err)
-			require.NotErrorIs(t, err, context.DeadlineExceeded,
+			// net/http's own response-header timeout also matches
+			// context.DeadlineExceeded. Check the caller's deadline directly.
+			require.NoError(t, ctx.Err(),
 				"guard must fail on its own, before the test context deadline")
 			require.Contains(t, err.Error(), "timeout awaiting response headers")
 

@@ -39,7 +39,7 @@ export const enWorkspacePanelsTeamsPanels = {
     navigationLabel: "runtime team views",
     stages: {
       define: "1. Define capabilities",
-      defineHint: "Roles first, then workflows, then a team template",
+      defineHint: "Roles first, then a team template with optional embedded workflow",
       plan: "2. Generate a plan",
       planHint: "Compile the template into a reviewable execution plan",
       run: "3. Create and run",
@@ -52,232 +52,11 @@ export const enWorkspacePanelsTeamsPanels = {
     teamsTab: "Teams (legacy)",
     runsTab: "Runs",
     dispatchTab: "Quick dispatch",
-    profilesTab: "Roles",
-    plansTab: "Execution plans",
-    workflowsTab: "Collaboration flows",
-    blueprintsTab: "Team templates",
+    templatesTab: "Team templates",
     runsBadge: "{{count}} runs",
     activeRunsBadge: "{{count}} active runs",
     loading: "Loading runtime teams...",
     empty: "No runtime teams available.",
-  },
-  profiles: {
-    eyebrow: "Role catalog",
-    title: "Roles",
-    description:
-      "Manage reusable role definitions separately from runs and session Agent roles.",
-    newProfile: "New role",
-    refresh: "Refresh roles",
-    customTitle: "Workspace roles",
-    builtInTitle: "Built-in templates",
-    builtInDescription:
-      "Built-ins are immutable templates. Clone one to create a workspace-owned draft.",
-    builtInBadge: "built-in",
-    cloneBuiltIn: "Clone to workspace",
-    empty: "No workspace roles yet. Create one or clone a built-in template.",
-    loading: "Loading roles…",
-    loadingDetails: "Loading role and immutable version history…",
-    loadFailed: "The role catalog could not be loaded.",
-    loadDetailsFailed: "The selected role could not be loaded.",
-    noSelection: "Select a role or create one",
-    noSelectionHint:
-      "Built-in templates are read-only. Clone a template before editing it.",
-    noProfileSelected: "Select a role before saving.",
-    versionsTitle: "Immutable version history",
-    versionsHint:
-      "Each saved revision is retained. Publishing marks a revision without mutating its content.",
-    inspectionHint:
-      "Select a version to inspect its immutable content and compare it with the previous revision without changing the editor.",
-    versionBadge: "version {{version}}",
-    publishedBadge: "published",
-    inspectVersion: "Inspect immutable role version {{version}}",
-    diffTitle: "Read-only revision comparison",
-    diffAgainst: "Changes from version {{version}}",
-    initialRevision:
-      "Initial revision; all configured fields are shown as added.",
-    loadingVersion: "Loading immutable revision…",
-    loadVersionFailed:
-      "This immutable revision could not be loaded. Try selecting it again.",
-    invalidVersionResponse:
-      "The service returned a different role revision than requested.",
-    clearVersionInspection: "Close revision comparison",
-    closeDiff: "Close comparison",
-    versionCreated: "Saved {{date}}",
-    contentHash: "Content hash {{hash}}",
-    noChanges: "No field-level changes in this revision.",
-    before: "Previous value",
-    after: "This revision",
-    changeKinds: {
-      added: "added",
-      changed: "changed",
-      removed: "removed",
-    },
-    saveSucceeded: "Role revision saved.",
-    saveFailed: "The role could not be saved.",
-    cloneSucceeded: "Role cloned as a workspace draft.",
-    cloneFailed: "The role could not be cloned.",
-    publishSucceeded: "Role version published.",
-    publishFailed: "The role version could not be published.",
-    archiveSucceeded: "Role archived.",
-    archiveFailed: "The role could not be archived.",
-    editor: {
-      eyebrow: "Role",
-      newTitle: "New role",
-      version: "version {{version}}",
-      unsaved: "unsaved changes",
-      description:
-        "Define a reusable professional role for Team composition. Published revisions remain immutable; edits create a new draft revision.",
-      immutability:
-        "Saving creates a new immutable revision. Tool policy can narrow the service/session tool set, but never grants additional authorization.",
-    },
-    actions: {
-      clone: "Clone",
-      cancel: "Cancel",
-      archive: "Archive",
-      publish: "Publish",
-      create: "Create role",
-      save: "Save Revision",
-      edit: "Edit role",
-    },
-    detailEyebrow: "Role",
-    summary: {
-      role: "Role prompt",
-      roleEmpty: "No role prompt yet",
-      responsibilities: "Responsibilities",
-      responsibilitiesEmpty: "No responsibilities declared",
-      model: "Model preference",
-      modelUnset: "Not set (resolved by the service)",
-      toolPolicy: "Allowed tools",
-      toolPolicyInherit: "Inherits Team and Session authorization",
-      listSeparator: ", ",
-      hint: "This is a summary only. Choose Edit role to change the config, publish or archive in a dialog.",
-    },
-    status: {
-      draft: "draft",
-      published: "published",
-      archived: "archived",
-    },
-    validation: {
-      profileKey:
-        "Role key must be lowercase kebab-case (up to 64 characters), for example backend-engineer.",
-      name: "Role name is required.",
-      toolOverlap:
-        "A tool cannot be present in both the allowlist and denylist.",
-      contextBudget:
-        "Context budget must be an integer between 1 and 1,000,000.",
-    },
-    sections: {
-      basicsBadge: "2 required",
-      optionalBadge: "optional",
-      basics: "Basics",
-      basicsDescription:
-        "Stable identity and human-readable metadata for this reusable role.",
-      prompt: "Role prompt and expertise",
-      promptDescription:
-        "Describe what the role should do, what it knows, and how it makes decisions.",
-      behavior: "Output and working style",
-      behaviorDescription:
-        "Shape the role's working style and the contract expected from its responses.",
-      guardrails: "Review and tool guardrails",
-      guardrailsDescription:
-        "Set review expectations and restriction-only tool policy for this role.",
-      routing: "Skills, model, and context",
-      routingDescription:
-        "Declare preferences that the service may resolve within its own authorization and availability boundaries.",
-      routingHint:
-        "Usually no change needed: leave it empty to inherit the runtime defaults. Expand only when necessary.",
-    },
-    fields: {
-      profileKey: "Role key",
-      profileKeyHint:
-        "Stable key used when composing a Team; it cannot change after creation.",
-      profileKeyPlaceholder: "backend-engineer",
-      name: "Name",
-      namePlaceholder: "Backend Engineer",
-      description: "Description",
-      rolePrompt: "Role prompt",
-      rolePromptPlaceholder:
-        "Explain the role's mission, boundaries, and expected reasoning.",
-      responsibilities: "Responsibilities",
-      expertise: "Expertise",
-      decisionPolicy: "Decision policy",
-      listHint: "One item per line; commas are also accepted.",
-      listPlaceholder: "Add one item per line",
-      approach: "Approach",
-      verbosity: "Verbosity",
-      autonomy: "Autonomy",
-      outputFormat: "Output format",
-      requiredSections: "Required output sections",
-      toolPolicyBoundary:
-        "Tool Policy is restriction-only: the service and Session authorization remains the upper bound.",
-      selfReview: "Require self-review",
-      selfReviewHint:
-        "Ask the role to review its own work before reporting completion.",
-      evidence: "Require evidence",
-      evidenceHint:
-        "Ask the role to include concrete evidence for its conclusions.",
-      allowedTools: "Allowed tools",
-      allowedToolsPlaceholder: "read_file",
-      deniedTools: "Denied tools",
-      deniedToolsPlaceholder: "shell",
-      inheritTeamPolicy: "Inherit Team tool policy",
-      inheritTeamPolicyHint:
-        "Keep the team-level restrictions in force in addition to this role.",
-      skillMode: "Skill resolution mode",
-      provider: "Preferred provider",
-      model: "Preferred model",
-      preferredSkills: "Preferred skills",
-      requiredSkills: "Required skills",
-      reasoningEffort: "Reasoning effort",
-      tokensHint: "Press Enter to add one, click × to remove.",
-      tokenPlaceholder: "Type then press Enter",
-      removeToken: "Remove",
-      approachHint: "For example: plan first, or verify as you go.",
-      providerHint: "Leave empty to inherit the runtime default provider.",
-      modelHint:
-        "Suggestions come from the runtime model catalog; free text still works.",
-      optionalPlaceholder: "Optional",
-      includeTaskContext: "Include task context",
-      includeTeamDigest: "Include Team digest",
-      includeDependencyOutcomes: "Include dependency outcomes",
-      contextBudget: "Maximum context budget",
-      contextBudgetHint:
-        "Optional positive integer; service may apply a lower effective limit.",
-    },
-    presets: {
-      approach: {
-        plan: "Plan first",
-        verify: "Verify as you go",
-        reproduce: "Reproduce before fixing",
-      },
-      verbosity: {
-        concise: "Concise",
-        normal: "Normal",
-        detailed: "Detailed",
-      },
-      autonomy: {
-        advise: "Advise only",
-        confirm: "Confirm before acting",
-        autonomous: "Act autonomously",
-      },
-      effort: {
-        minimal: "minimal (cheapest)",
-        low: "low",
-        medium: "medium",
-        high: "high",
-        max: "max (slowest, most thorough)",
-      },
-    },
-    formats: {
-      markdown: "Markdown",
-      json: "JSON",
-      text: "Plain text",
-    },
-    skillModes: {
-      auto: "Automatic",
-      preferred: "Preferred when available",
-      required: "Required",
-    },
   },
   plans: {
     eyebrow: "Execution plans",
@@ -295,13 +74,13 @@ export const enWorkspacePanelsTeamsPanels = {
     compileTitle: "Compile an execution plan from a team template",
     compileHint:
       "Pick a published team template, describe what this run should accomplish, and an immutable plan revision will be generated.",
-    compileBlueprintLabel: "Team template",
+    compileTemplateLabel: "Team template",
     compileGoalLabel: "What should this run accomplish",
     compileGoalPlaceholder:
       "For example: export user master data into an offline table and generate a field reference document",
     compileLoadingCatalog: "Loading published team templates…",
     compileCatalogFailed: "The team template catalog could not be loaded.",
-    compileNoBlueprint:
+    compileNoTemplate:
       "No published team template yet. Create and publish one on the Templates page first, then come back to compile a plan.",
     compileSelectRequired: "Select a team template.",
     compileGoalRequired: "Describe the goal for this run.",
@@ -316,7 +95,7 @@ export const enWorkspacePanelsTeamsPanels = {
       "Choose an execution plan to view its immutable revision metadata, task graph, assignments, and checkpoints.",
     detailEyebrow: "Immutable execution plan",
     planId: "Execution plan ID: {{id}}",
-    sourceBlueprint: "Source team template",
+    sourceTemplate: "Source team template",
     latestRevisionLabel: "Latest revision",
     createdAt: "Created",
     updatedAt: "Updated",
@@ -336,7 +115,7 @@ export const enWorkspacePanelsTeamsPanels = {
       "The service returned a different execution plan revision than requested.",
     revisionId: "Revision ID: {{id}}",
     contentHash: "Content hash: {{hash}}",
-    sourceBlueprintRevision: "Source team template revision",
+    sourceTemplateRevision: "Source team template revision",
     createdBy: "Created by",
     configSchema: "Config schema",
     gateRuntimeUnsupported:
@@ -360,156 +139,11 @@ export const enWorkspacePanelsTeamsPanels = {
       compiled: "compiled",
     },
   },
-  workflows: {
-    eyebrow: "Collaboration flows",
-    title: "Collaboration flows",
-    description:
-      "Inspect immutable collaboration flow versions, phases, task templates, dependencies, deliverables, and checkpoint declarations without implying runtime checkpoint execution.",
-    refresh: "Refresh collaboration flows",
-    loadFailed: "The collaboration flow catalog could not be loaded.",
-    loadDetailsFailed: "The selected collaboration flow could not be loaded.",
-    invalidDetailsResponse:
-      "The service returned collaboration flow details that do not match the selected collaboration flow.",
-    invalidVersionsResponse:
-      "The service returned collaboration flow versions that do not match the selected collaboration flow.",
-    invalidVersionResponse:
-      "The service returned a different collaboration flow version than requested.",
-    catalogTitle: "Collaboration flow catalog",
-    loading: "Loading collaboration flows…",
-    empty: "No collaboration flows are available.",
-    latestVersion: "latest version {{version}}",
-    loadingDetails: "Loading collaboration flow details and versions…",
-    noSelection: "Select a collaboration flow to inspect",
-    noSelectionHint:
-      "Choose a collaboration flow to view its immutable version metadata, phases, task templates, dependencies, deliverables, and checkpoints.",
-    detailEyebrow: "Immutable collaboration flow",
-    workflowId: "Collaboration flow ID: {{id}}",
-    workflowKey: "Collaboration flow key",
-    latestVersionLabel: "Latest version",
-    publishedVersion: "Published version",
-    updatedAt: "Updated",
-    readOnlyHint:
-      "collaboration flow registry content is read-only here. Phase and gate declarations are metadata; this surface does not execute collaboration flow checkpoints or change run behavior.",
-    clearSelection: "Clear selection",
-    versionsTitle: "Collaboration flow versions",
-    versionsHint:
-      "Select a version to inspect its immutable phase and task-template configuration.",
-    inspectVersion: "Inspect immutable collaboration flow version {{version}}",
-    versionBadge: "version {{version}}",
-    publishedBadge: "published",
-    loadingVersion: "Loading immutable version…",
-    loadVersionFailed:
-      "This immutable collaboration flow version could not be loaded. Try selecting it again.",
-    versionId: "Version ID: {{id}}",
-    contentHash: "Content hash",
-    createdBy: "Created by",
-    createdAt: "Created",
-    configSchema: "Config schema",
-    maxFixCycles: "Maximum fix cycles",
-    maxDynamicTasks: "Maximum dynamic tasks",
-    phasesTitle: "Phases and task templates",
-    phasesHint:
-      "Read-only phases show task-template roles, goal templates, dependencies, deliverables, requiredness, and declared checkpoints.",
-    noPhases: "This collaboration flow version contains no phases.",
-    dependencies: "Dependencies",
-    deliverables: "Deliverables",
-    gate: "checkpoint",
-    required: "required",
-    optional: "optional",
-    none: "None",
-    editor: {
-      eyebrow: "Collaboration flow editor",
-      createTitle: "Create collaboration flow",
-      editTitle: "Edit collaboration flow draft",
-      cloneTitle: "Clone collaboration flow",
-      createDescription:
-        "Create a validated draft. Publishing is a separate, compare-and-swap operation.",
-      editDescription:
-        "Update the current draft. Each successful update appends an immutable version.",
-      cloneDescription:
-        "Choose new metadata for a draft copied from an immutable collaboration flow version.",
-      createAction: "Create collaboration flow",
-      editAction: "Edit draft",
-      cloneAction: "Clone collaboration flow",
-      archiveAction: "Archive",
-      saveAction: "Save draft",
-      publishAction: "Publish",
-      cancel: "Cancel",
-      working: "Working…",
-      createFailed: "The collaboration flow draft could not be created.",
-      updateFailed: "The collaboration flow draft could not be saved.",
-      publishFailed: "The collaboration flow could not be published.",
-      archiveFailed: "The collaboration flow could not be archived.",
-      archiveConfirm:
-        "Archive this collaboration flow? It will remain readable but cannot be edited or published.",
-      cloneFailed: "The collaboration flow could not be cloned.",
-      createUnsupported:
-        "collaboration flow creation is not supported by this service; no local draft will be treated as persisted.",
-      updateUnsupported:
-        "collaboration flow draft updates are not supported by this service.",
-      draftOnlyHint:
-        "Published and archived collaboration flows are immutable here. Clone this collaboration flow to create a new editable draft.",
-      reloadLatest: "Reload latest version",
-      metadataTitle: "Collaboration flow metadata",
-      limitsTitle: "Execution limits",
-      phasesTitle: "Phases and task templates",
-      addPhase: "Add phase",
-      removePhase: "Remove phase",
-      addTask: "Add task template",
-      removeTask: "Remove task template",
-      phaseLabel: "Phase",
-      taskLabel: "Task template",
-      workflowKey: "Collaboration flow key",
-      workflowKeyStable:
-        "The collaboration flow key is stable after creation and cannot be changed by an update.",
-      name: "Name",
-      description: "Description",
-      phaseKey: "Phase key",
-      phaseName: "Phase name",
-      taskKey: "Task key",
-      role: "Role slot",
-      goalTemplate: "Goal template",
-      deliverables: "Deliverables",
-      dependencies: "Dependencies",
-      dependencyPlaceholder: "One phase-key.task-key reference per line",
-      required: "Required task",
-      maxFixCycles: "Maximum fix cycles",
-      maxDynamicTasks: "Maximum dynamic tasks",
-      enableGate: "Declare a review checkpoint for this phase",
-      gateKey: "checkpoint key",
-      gateCondition: "checkpoint condition",
-      reviewerRole: "Reviewer role",
-      gateFailurePolicy:
-        "On failure: bounded fix cycle (max fix cycles must be greater than zero).",
-      approved: "Review approved",
-      changesRequested: "Review changes requested",
-      blocked: "Review blocked",
-      cloneHint:
-        "Only metadata is editable during cloning. The selected immutable collaboration flow configuration is copied by the server.",
-      validation: {
-        dependency:
-          "Dependencies must reference existing tasks without cycles.",
-        duplicate: "This key or list value must be unique.",
-        gate: "Use a supported review gate condition and failure policy.",
-        key: "Use a lowercase kebab-case key.",
-        limit: "This limit is outside the supported range.",
-        phase_count: "Add between 1 and 32 phases.",
-        required: "This field is required.",
-        task_count:
-          "The collaboration flow exceeds the supported task or list limit.",
-      },
-    },
-    status: {
-      draft: "draft",
-      published: "published",
-      archived: "archived",
-    },
-  },
-  blueprints: {
+  templates: {
     eyebrow: "Team templates",
     title: "Team templates",
     description:
-      "Create and validate team template drafts. A template config is stored in the definition; publishing freezes its role and collaboration flow references.",
+      "Create and validate team template drafts. Team roles are embedded RoleSpecs; publishing freezes the config, roles, and embedded workflow.",
     refresh: "Refresh team templates",
     loadFailed: "The team template catalog could not be loaded.",
     loadDetailsFailed: "The selected team template could not be loaded.",
@@ -519,12 +153,12 @@ export const enWorkspacePanelsTeamsPanels = {
     catalogTitle: "Team template catalog",
     empty: "No team templates are available.",
     latestVersion: "version {{version}}",
-    loadingDetails: "Loading Definition details…",
-    noSelection: "Select a Definition to inspect",
+    loadingDetails: "Loading team template details…",
+    noSelection: "Select a team template to inspect",
     noSelectionHint:
-      "Choose a Definition to edit its team template v1 config, validate its references, or publish a frozen revision.",
+      "Choose a team template to edit its config, validate it, or publish a frozen revision.",
     detailEyebrow: "Team template",
-    definitionId: "Definition ID: {{id}}",
+    definitionId: "Team template ID: {{id}}",
     version: "version {{version}}",
     updatedAt: "Updated",
     configTitle: "Team template configuration",
@@ -536,8 +170,8 @@ export const enWorkspacePanelsTeamsPanels = {
     findingCode: "Code",
     findingMessage: "Message",
     findingSeverity: "Severity",
-    validationSucceeded: "The Definition passed server validation.",
-    validationFailed: "The Definition has validation findings.",
+    validationSucceeded: "The team template passed server validation.",
+    validationFailed: "The team template has validation findings.",
     saveSucceeded: "Team template draft saved.",
     saveFailed: "The team template draft could not be saved.",
     publishSucceeded: "Team template published as version {{version}}.",
@@ -547,43 +181,34 @@ export const enWorkspacePanelsTeamsPanels = {
     publishNextEyebrow: "Next step after publishing",
     publishNextTitle: "Published as version {{version}}",
     publishNextHint:
-      "Compile an execution plan from it next, then start a run on that plan — a template does not run by itself.",
-    publishNextAction: "Compile an execution plan from it",
-    publishNextCompiled:
-      "Plan {{plan}} created. Switched to the execution plans view.",
+      "Next, use it when creating a Run. Embedded workflow configurations compile directly into the Run snapshot — publishing never starts a run.",
     createUnsupported:
-      "Creating team templates is unavailable because this service did not advertise definition_create.",
+      "Creating team templates is unavailable because this service did not advertise template_create.",
     updateUnsupported:
-      "Definition updates are unavailable because this service did not advertise definition_update.",
+      "Team template updates are unavailable because this service did not advertise template_update.",
     validateUnsupported:
-      "Server validation is unavailable because this service did not advertise definition_validate. Publishing remains disabled.",
+      "Server validation is unavailable because this service did not advertise template_validate. Publishing remains disabled.",
     publishUnsupported:
-      "Publishing is unavailable because this service did not advertise definition_publish.",
+      "Publishing is unavailable because this service did not advertise template_publish.",
     archiveUnsupported:
-      "Archiving is unavailable because this service did not advertise definition_archive.",
+      "Archiving is unavailable because this service did not advertise template_archive.",
     versionConflict:
-      "The Definition changed on the server. Your action was not applied; reload the latest Definition before continuing.",
-    reloadLatest: "Reload latest Definition",
-    profileUnresolved:
-      "A referenced role could not be resolved. Check the selected Role key and version, then validate again.",
-    profileNotPublished:
-      "A referenced role version is not published. Publish that role version before validating this team template.",
-    workflowUnresolved:
-      "The referenced collaboration flow could not be resolved. Check the collaboration flow key and version, then validate again.",
-    workflowNotPublished:
-      "A referenced collaboration flow version is not published. Publish that flow version before validating this team template.",
+      "The team template changed on the server. Your action was not applied; reload the latest team template before continuing.",
+    reloadLatest: "Reload latest team template",
     archiveConfirm:
       "Archive this team template? It will remain readable but cannot be edited or published.",
     loadVersionFailed:
       "The team template version could not be loaded. Select another revision.",
     referenceCatalogFailed:
-      "The role or collaboration flow catalog could not be loaded; reference choices may be incomplete.",
-    reloaded: "Reloaded the latest Definition.",
+      "The role catalog could not be loaded; reference choices may be incomplete.",
+    reloaded: "Reloaded the latest team template.",
     validateFailed:
       "Team template validation failed. Fix the findings and try again.",
     publishedRevision: "Published version {{version}} · content hash {{hash}}",
     actions: {
       create: "New team template",
+      composeNew: "AI compose template",
+      compose: "AI refine template",
       edit: "Edit team template",
       save: "Save draft",
       cancel: "Cancel",
@@ -599,11 +224,11 @@ export const enWorkspacePanelsTeamsPanels = {
       leadEmpty: "No lead profile set",
       members: "Role slots",
       membersEmpty: "No role slots yet",
-      workflow: "Collaboration flow reference",
-      workflowNone: "No workflow bound",
+      workflow: "Embedded workflow",
+      workflowNone: "No embedded workflow",
       hint: "This is a summary only. Choose Edit team template to change the full config, validate and publish in a dialog.",
       legacyNotice:
-        "This definition still uses the legacy config (members and tasks only). It has been mapped to a team template v1 draft; complete the blueprint key, goal template and profile references before saving.",
+        "This team template still uses the legacy config (members and tasks only). It has been mapped to a team template v1 draft; complete the template key and goal template before saving.",
     },
     editor: {
       eyebrow: "Team template v1",
@@ -612,14 +237,100 @@ export const enWorkspacePanelsTeamsPanels = {
       version: "version {{version}}",
       unsaved: "unsaved changes",
       description:
-        "Edit a reusable team template. role and collaboration flow references resolve when the draft is published.",
+        "Edit a reusable team template. Team roles are embedded RoleSpecs; embedded workflow config is validated and frozen with the template.",
       immutability:
         "Publishing creates an immutable team template version; it never starts a run. Version compare-and-swap remains with the parent.",
       jsonHint:
         "Enter a JSON object or value; the original field is preserved until changed.",
       saveUnsupported:
-        "Saving is unavailable because the service has not advertised the required Definition capability.",
-      publishDraftOnly: "Only draft Definitions can be published.",
+        "Saving is unavailable because the service has not advertised the required template capability.",
+      publishDraftOnly: "Only draft team templates can be published.",
+    },
+    composer: {
+      eyebrow: "AI Team Composer",
+      newTitle: "Compose a team template with AI",
+      editTitle: "Refine a team template with AI",
+      newHint:
+        "Describe the goal, roles and collaboration style in natural language. AI drafts a reviewable team template using the published roles.",
+      editHint:
+        "Describe what to change in “{{name}}”. AI drafts a new revision from the current template and published role catalog; you still save it manually after applying.",
+      requestLabel: "Request",
+      requestPlaceholder:
+        "e.g. Create a backend review team with one lead and two reviewers focused on security and tests, delivering an actionable review checklist.",
+      requestDescription:
+        "Up to {{limit}} characters. The more specific the goal, role split, deliverables and constraints, the closer the proposal.",
+      requestCount: "{{count}} / {{limit}}",
+      generating: "Generating a proposal…",
+      resultAnnouncement: "The AI team template proposal is ready.",
+      appliedNotice:
+        "AI proposal applied but not saved yet. Review it and save the draft manually.",
+      validation: {
+        promptRequired: "Describe what the team template should do first.",
+        promptTooLong: "The request must be at most {{limit}} characters.",
+      },
+      errors: {
+        generationFailed:
+          "AI team template generation failed. Try again or adjust the model settings.",
+      },
+      actions: {
+        cancel: "Cancel",
+        generate: "Generate proposal",
+        regenerate: "Regenerate",
+        regenerating: "Regenerating…",
+        apply: "Apply to draft",
+      },
+      modelSettings: {
+        summary: "Model settings",
+        hint: "Optional; uses the current runtime config by default",
+        provider: "Provider",
+        providerDescription:
+          "Leave empty to use the runtime's default provider.",
+        providerPlaceholder: "e.g. mdkj",
+        model: "Model",
+        modelDescription:
+          "Leave empty to use the selected provider's default model.",
+        modelPlaceholder: "e.g. gpt-6.3-astra",
+        reasoning: "Reasoning effort",
+        reasoningDescription:
+          "Controls how deeply the model thinks before answering; leave empty to use the current chat setting.",
+        reasoningDefault: "Use default",
+        reasoningLow: "Low",
+        reasoningMedium: "Medium",
+        reasoningHigh: "High",
+        reasoningMax: "Max",
+      },
+      result: {
+        title: "AI proposal result",
+        aiBadge: "AI generated",
+        ready: "Ready to apply",
+        needsFix: "Needs fixes",
+        fallbackName: "Team template proposal",
+        model: "Generated by",
+        invalidApplyHint:
+          "This proposal did not pass validation and cannot be applied. Review the findings below and regenerate.",
+        templateKey: "Template key",
+        templateKeyEmpty: "No template key provided",
+        lead: "Lead role",
+        leadEmpty: "No lead role set",
+        workflow: "Embedded workflow",
+        workflowValue: "{{key}}",
+        workflowNone: "No embedded workflow",
+        limits: "Execution limits",
+        limitsValue:
+          "Max teammates {{teammates}} · Max tasks {{tasks}} · Max replan cycles {{replan}}",
+        members: "Role slots",
+        membersEmpty: "The proposal has no role slots yet",
+        memberMeta:
+          "{{memberKey}} · {{roleName}} · capacity {{capacity}}",
+        contentHash: "Proposal content hash",
+        suggestions: "Role suggestions",
+        suggestionRationale: "Rationale: {{rationale}}",
+        findings: "Validation findings",
+        risks: "Risks",
+        gaps: "Gaps",
+        advisoryNote:
+          "Role suggestions, risks and gaps are advisory and are not written into the template automatically. Review them in the editor after applying.",
+      },
     },
     validation: {
       title: "Validation findings",
@@ -629,21 +340,35 @@ export const enWorkspacePanelsTeamsPanels = {
       severityWarning: "Warning",
       severityInfo: "Info",
       finding: {
-        profile_unresolved:
-          "The referenced role is unavailable in this workspace. Use a published role or publish it first.",
-        profile_version_unpinned:
-          "The role version is not pinned. Pick a concrete version before publishing.",
-        profile_version_unpublished:
-          "The referenced role version is not published yet. Publish it first.",
-        profile_version_unresolved:
-          "The referenced role version does not exist. Check the role key and version.",
-        workflow_unresolved:
-          "The referenced collaboration flow is unavailable in this workspace. Check the flow key and version.",
-        workflow_version_unpublished:
-          "The referenced collaboration flow version is not published yet. Publish it first.",
-        workflow_version_unresolved:
-          "The referenced collaboration flow version does not exist. Check the flow key and version.",
+        invalid_role:
+          "The embedded RoleSpec is invalid. Fix the role fields and try again.",
+        invalid_role_name: "Each embedded role requires a name.",
       },
+    },
+    roles: {
+      embeddedTitle: "Embedded RoleSpec",
+      preset: "Role preset",
+      presetHint:
+        "Copies the preset RoleSpec into this template member; the preset is not referenced at runtime.",
+      applyPreset: "Apply role preset…",
+      agentDefinition: "Agent Definition",
+      agentDefinitionHint:
+        "Imports a file Agent Definition as a copy; subagent_spawn.agent_ref remains the only live file reference.",
+      applyAgentDefinition: "Import Agent Definition…",
+      agentDefinitionLoadFailed: "Could not load the Agent Definition.",
+      name: "Role name",
+      description: "Role summary",
+      rolePrompt: "Role prompt",
+      rolePromptHint:
+        "Instructions embedded into this member's projected role snapshot.",
+      provider: "Provider preference",
+      model: "Model preference",
+      reasoningEffort: "Reasoning effort",
+      permissionMode: "Permission mode",
+      sandbox: "Sandbox",
+      completionRequirement: "Completion requirement",
+      maxTurns: "Max turns",
+      readOnly: "Read-only role",
     },
     sections: {
       basics: "Team template identity",
@@ -651,13 +376,10 @@ export const enWorkspacePanelsTeamsPanels = {
         "Stable key and human-readable details for this reusable team template.",
       lead: "Lead role",
       leadDescription:
-        "Pin the Role key and optional immutable version used by the Team lead.",
+        "Embed the RoleSpec used by the Team lead. Presets and Agent Definitions are copied, never referenced.",
       members: "Member role slots",
       membersDescription:
-        "Each slot pins a role revision and declares capacity and task assignment behavior.",
-      workflow: "Collaboration flow reference",
-      workflowDescription:
-        "collaboration flow selection is optional. When present, the API requires a positive version.",
+        "Each slot embeds its RoleSpec and declares capacity and task assignment behavior.",
       limits: "Execution limits",
       limitsDescription:
         "Limits are checked by the server before a team template can be published.",
@@ -668,18 +390,10 @@ export const enWorkspacePanelsTeamsPanels = {
     },
     fields: {
       schemaVersion: "Schema version",
-      blueprintKey: "Team template key",
+      templateKey: "Team template key",
       name: "Name",
       description: "Description",
       goalTemplate: "Goal template",
-      profileKey: "Role key",
-      selectProfile: "Select a published role",
-      unresolvedReference: "Not in catalog",
-      versionZeroHint: "Zero leaves the role version unpinned.",
-      version: "Version",
-      workflowKey: "Collaboration flow key",
-      selectWorkflow: "Select a published collaboration flow",
-      workflowVersion: "Collaboration flow version",
       maxTeammates: "Max teammates",
       maxTasks: "Max tasks",
       maxReplanCycles: "Max replan cycles",
@@ -692,12 +406,10 @@ export const enWorkspacePanelsTeamsPanels = {
       memberTitle: "Role slot",
       memberKey: "Member key",
       displayName: "Display name",
-      memberProfileKey: "Role key",
       memberBinding: "Assigned workspace member",
       memberBindingHint:
         "Optional: attribute this role to a workspace user. Each Team Run still receives a fresh isolated Session.",
       unassignedMember: "Unassigned (system-created Session)",
-      profileVersion: "Role version",
       capacity: "Capacity",
       capacityHint: "Disabled slots may use zero; enabled slots require 1–128.",
       taskAssignmentMode: "Task assignment mode",
@@ -719,39 +431,13 @@ export const enWorkspacePanelsTeamsPanels = {
     dialogTitle: "Bind a workspace member",
     dialogHint:
       "A binding attributes a role to a user. Each Team Run still receives a fresh isolated Session.",
-    profile: "Role",
+    memberKey: "Member key",
     userId: "User ID",
     displayName: "Display name",
     capacity: "Capacity",
     creating: "Creating…",
     create: "Create binding",
     createFailed: "The member binding could not be created.",
-  },
-  quickCreate: {
-    profile: {
-      title: "New role",
-      hint: "Only a key and a name are required. It is saved and published as v1, then selected in the role dropdown above.",
-      key: "Role key",
-      keyInvalid: "Use lowercase letters, digits and hyphens only.",
-      name: "Name",
-      description: "Description (also used as the role prompt)",
-      submit: "Create and use",
-      submitting: "Creating…",
-      failed: "The role could not be created.",
-      trigger: "+ New role",
-    },
-    workflow: {
-      title: "New collaboration flow",
-      hint: "Only a key and a name are required. A basic single-phase flow is created and published as v1, then selected in the flow dropdown above.",
-      key: "Flow key",
-      keyInvalid: "Use lowercase letters, digits and hyphens only.",
-      name: "Name",
-      description: "Description",
-      submit: "Create and use",
-      submitting: "Creating…",
-      failed: "The collaboration flow could not be created.",
-      trigger: "+ New collaboration flow",
-    },
   },
   studio: {
     quickStartEyebrow: "Team workspace",
@@ -959,7 +645,6 @@ export const enWorkspacePanelsTeamsPanels = {
     id: "ID",
     name: "Name",
     role: "Role",
-    profile: "role",
     capabilities: "Capabilities",
     sessionId: "Worker session ID",
     state: "Snapshot state",
@@ -1141,7 +826,7 @@ export const enWorkspacePanelsTeamsPanels = {
     attentionHint:
       "review checkpoints and deliverables are expanded below so you can see the failing step and outputs directly; expand the event timeline if you need the full sequence.",
     lineageLabel: "Run lineage",
-    lineageBlueprint: "Template {{id}} v{{version}}",
+    lineageTemplate: "Template {{id}} v{{version}}",
     lineagePlan: "Execution plan {{id}} rev{{revision}}",
     lineageRun: "Run {{id}}",
     stale:
@@ -1230,7 +915,6 @@ export const enWorkspacePanelsTeamsPanels = {
     promptPreviewUnavailable: "Unavailable sections",
     promptPreviewUnavailableItem: "{{key}} — {{reason}}",
     promptPreviewTruncation: "Budget notes",
-    promptPreviewProfileVersion: "Frozen role version: {{value}}",
     promptPreviewYes: "yes",
     promptPreviewNo: "no",
     findingTask: "task: {{id}}",
@@ -1268,7 +952,7 @@ export const enWorkspacePanelsTeamsPanels = {
     timelineEyebrow: "Execution events",
     timelineTitle: "Run event timeline",
     timelineBoundary:
-      "Read-only projection of the Run's linked legacy Team events. SSE is preferred; cursor polling is the fallback when the stream or capability is unavailable. Events never mutate Run state.",
+      "This timeline shows history. See Run details for the current summary. Live updates use streaming or polling and stop when the Run ends. Refresh events to check for later entries.",
     timelineUnsupported:
       "The event timeline is unavailable because this service did not advertise run_event_cursor.",
     timelineError: "The event timeline could not be read: {{error}}",
@@ -1283,6 +967,8 @@ export const enWorkspacePanelsTeamsPanels = {
       loading: "connecting",
       error: "read failed",
       idle: "paused while hidden",
+      settled: "Caught up. Live updates stopped.",
+      more: "More events may be available. Refresh to continue.",
       unsupported: "unavailable",
     },
     gatesEyebrow: "Review checkpoints",
@@ -1336,8 +1022,7 @@ export const enWorkspacePanelsTeamsPanels = {
     attemptsEmpty: "No attempt history is available for this Run.",
     attemptNumber: "attempt {{number}}",
     attemptParent: "Source Run",
-    attemptPlanRevision: "execution plan edit revision",
-    attemptSnapshot: "Execution snapshot hash",
+    attemptSnapshot: "Run snapshot hash",
     attemptCreatedAt: "Created",
     attemptStartedAt: "Started",
     attemptTerminalAt: "Terminal",
@@ -1349,28 +1034,28 @@ export const enWorkspacePanelsTeamsPanels = {
     createdAt: "Created",
     startedAt: "Started",
     terminalAt: "Terminal",
-    planBindingTitle: "Pinned planning inputs",
+    planBindingTitle: "Run snapshot provenance",
     planBindingBoundary:
-      "This run is bound to an immutable execution plan revision. The team template reference, when present, identifies its source revision; later edits cannot change this snapshot.",
+      "This Run snapshot freezes its Plan content hash and, when present, the team template ID, version, and revision used at creation. Later edits cannot change this Run snapshot.",
     planId: "execution plan ID",
     planRevision: "execution plan revision",
     planRevisionId: "execution plan revision ID",
     planContentHash: "execution plan content hash",
-    blueprintDefinitionId: "team template ID",
-    blueprintVersion: "team template version",
-    blueprintRevisionId: "team template revision ID",
-    blueprintContentHash: "team template content hash",
+    templateId: "team template ID",
+    templateVersion: "team template version",
+    templateRevisionId: "team template revision ID",
+    templateContentHash: "team template content hash",
     planEyebrow: "Run-scoped Plan",
     planTitle: "Execution plan and task graph",
     planBoundary:
-      "Read-only display of an immutable execution plan or a Run-scoped manual edit. A draft may save a new revision when run_plan_edit is advertised; Start freezes the execution snapshot so no later edit can change execution.",
+      "Read-only display of the Plan embedded in the Run snapshot. A draft may save a new Plan when run_plan_edit is advertised; Start freezes the Run snapshot so no later edit can change execution.",
     planRefresh: "Refresh Plan",
     planUnsupported:
       "The Run-scoped execution plan cannot be read because this service did not advertise run_plan_read.",
     planEditUnsupported:
       "This service did not advertise run_plan_edit, so the execution plan is read-only.",
     planFrozen:
-      "This run has a frozen execution snapshot. Its execution plan is read-only and cannot be edited.",
+      "This Run snapshot is frozen after Start. Its execution plan is read-only and cannot be edited.",
     planError: "The execution plan could not be read: {{error}}",
     planBoundRevisionError:
       "The bound execution plan revision could not be loaded: {{error}}",
@@ -1380,12 +1065,11 @@ export const enWorkspacePanelsTeamsPanels = {
       "The bound execution plan revision does not match the run reference.",
     planLoading: "Loading the run Plan…",
     planEmpty:
-      "No execution plan content is available. This run may have no execution plan binding and no manual plan edit yet.",
+      "No execution plan content is available in this Run snapshot.",
     planInvalidResponse:
       "The service returned an execution plan for a different Run.",
     planLoadFailed: "The Run execution plan could not be loaded",
-    planEditBadge: "edit revision {{revision}}",
-    planBoundBadge: "bound execution plan · read-only",
+    planBoundBadge: "frozen plan · read-only",
     planOpenEditor: "Edit execution plan JSON",
     planCloseEditor: "Close editor",
     planTaskCount: "Tasks",
@@ -1410,6 +1094,68 @@ export const enWorkspacePanelsTeamsPanels = {
     planVersionConflict:
       "The run version changed and the execution plan was not saved. The latest Run state was requested; reopen the editor to retry.",
     planInvalidJson: "Enter a valid JSON object.",
+    planProposal: {
+      title: "AI plan proposal",
+      readOnlyBadge: "read-only proposal",
+      boundary:
+        "The Lead model drafts a reviewable task graph from the current goal and frozen team roles. A proposal is not saved, applied, or started automatically; applying it still requires manual confirmation.",
+      open: "Generate AI plan proposal",
+      close: "Close AI plan proposal",
+      instructionLabel: "Additional instructions (optional)",
+      instructionCount: "{{count}} / {{limit}}",
+      instructionHelp:
+        "Add priorities, task breakdown guidance, review requirements, or constraints. Leave empty to plan from the Run goal only.",
+      instructionTooLong:
+        "Additional instructions must be at most {{limit}} characters.",
+      modelSettings: "Model settings",
+      modelSettingsHint: "Optional; defaults to the current runtime configuration",
+      provider: "Provider",
+      providerDescription:
+        "Leave empty to use the runtime default provider.",
+      model: "Model",
+      modelDescription:
+        "Leave empty to use the selected provider's default model.",
+      reasoning: "Reasoning effort",
+      reasoningDescription:
+        "Controls how deeply the Lead thinks before proposing. Leave empty to use the current chat configuration.",
+      reasoningOptions: {
+        default: "Use default",
+        low: "Low",
+        medium: "Medium",
+        high: "High",
+        max: "Max",
+      },
+      generate: "Generate proposal",
+      regenerate: "Regenerate",
+      generating: "Generating proposal…",
+      generateFailed: "AI plan proposal generation failed: {{error}}",
+      missingCanonical:
+        "The proposal has no applicable canonical plan. Regenerate it.",
+      generatedAnnouncement:
+        "AI plan proposal generated. Review it before applying.",
+      appliedNotice:
+        "The AI proposal was applied to the current Run plan draft. Review the task graph and start the Run manually.",
+      resultTitle: "AI plan proposal result",
+      aiBadge: "AI generated",
+      ready: "ready to apply",
+      needsFix: "needs fixes",
+      stale: "stale",
+      staleHint:
+        "The Run version changed. This proposal was generated from an older version and cannot be applied directly; regenerate it.",
+      invalidApplyHint:
+        "This proposal did not pass server validation and cannot be applied directly. Review the findings and regenerate it.",
+      providerModel: "Generation model",
+      baseVersion: "Base Run version",
+      taskGraph: "Task graph",
+      taskCounts: "{{tasks}} task(s) · {{gates}} checkpoint(s) · {{roles}} role(s)",
+      contentHash: "Proposal content hash",
+      rationale: "Planning rationale",
+      questions: "Open questions",
+      findings: "Validation findings",
+      apply: "Apply to plan draft",
+      applying: "Applying…",
+      applyFailed: "The AI proposal could not be applied: {{error}}",
+    },
     budgetEyebrow: "Run budget",
     budgetTitle: "Budget Hard-Stop",
     budgetBoundary:
@@ -1497,8 +1243,10 @@ export const enWorkspacePanelsTeamsPanels = {
     artifactsDeleteFailed: "The artifact could not be deleted",
     summaryPending:
       "The final summary is not ready. run status remains authoritative; an observation timeout does not change it.",
-    summaryReady:
-      "service reports that the final summary is ready. The content is shown only by a linked Team summary endpoint when available.",
+    summaryReady: "The final summary is ready.",
+    summaryFallback: "Fallback summary",
+    summaryLoading: "Loading summary text…",
+    summaryUnavailable: "The Run details did not include summary text.",
     summaryFailed:
       "service reports that final summary generation failed. This does not change the Run's terminal status.",
     summaryNotApplicable: "No summary is applicable to this Run.",

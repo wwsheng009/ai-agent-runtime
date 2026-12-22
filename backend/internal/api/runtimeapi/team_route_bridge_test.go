@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -402,4 +403,107 @@ func TestSessionActorClientTriggerTaskAppliesTaskRouteOverride(t *testing.T) {
 	assert.Equal(t, "route-model", routeProvider.requests[0].Model)
 	assert.Equal(t, "high", routeProvider.requests[0].ReasoningEffort)
 	assert.Empty(t, baseProvider.requests)
+}
+
+func TestAPITeamTaskRouteResolverAppliesFrozenRunRoutingOverride(t *testing.T) {
+	ctx := context.Background()
+	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	store, err := team.NewSQLiteStore(&team.StoreConfig{DSN: "file:api-frozen-route?mode=memory&cache=shared"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	handler.SetTeamStore(store)
+	require.True(t, store.TeamRunRoutePreviewEnabled(), "first chat must not rely on visiting an HTTP endpoint")
+	sessions := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
+	t.Cleanup(sessions.Stop)
+	handler.SetSessionManager(sessions)
+	t.Cleanup(handler.CloseSessionHub)
+	session, err := sessions.Create(ctx, "owner")
+	require.NoError(t, err)
+
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
+		DefaultProvider: "base-provider",
+		DefaultModel:    "base-model",
+		MaxRetries:      0,
+	})
+	base := &teamRouteBridgeProvider{name: "base-provider", content: "base"}
+	override := &teamRouteBridgeProvider{name: "override-provider", content: "override"}
+	require.NoError(t, runtime.RegisterProvider(base.Name(), base))
+	require.NoError(t, runtime.RegisterProvider(override.Name(), override))
+	handler.SetLLMRuntime(runtime)
+	runtimeConfig := runtimecfg.DefaultRuntimeConfig()
+	runtimeConfig.Agent.DefaultProvider = "base-provider"
+	runtimeConfig.Agent.DefaultModel = "base-model"
+	handler.SetRuntimeConfig(runtimeConfig, "")
+
+	enabled := true
+	handler.SetAICLIConfig(&agentconfig.Config{
+		AICLI: &agentconfig.AICLIConfig{
+			Teams: &agentconfig.AICLITeamsConfig{
+				Routing: &agentconfig.AICLISubagentRoutingConfig{
+					Enabled:                        &enabled,
+					DefaultDifficulty:              "normal",
+					AllowExplicitProviderOverride:  true,
+					AllowExplicitModelOverride:     true,
+					AllowExplicitReasoningOverride: true,
+					Levels: map[string]agentconfig.AICLISubagentRouteProfile{
+						"hard": {Provider: "base-provider", Model: "base-model"},
+					},
+				},
+			},
+		},
+	})
+
+	draft, err := store.CreateTeamRunDraft(ctx, team.TeamRunCreateRequest{
+		OwnerID: "owner", WorkspaceID: "workspace", Goal: "route this task", IdempotencyKey: "create",
+		Config: json.RawMessage(`{
+			"members":[{"id":"worker","session_id":"` + session.ID + `"}],
+			"tasks":[{"id":"work","title":"Work","assignee":"worker","difficulty":"hard"}],
+			"routing_override":{"provider":"override-provider","model":"override-model","reasoning_effort":"high"}
+		}`),
+	})
+	require.NoError(t, err)
+	report, err := store.PreflightTeamRun(ctx, team.TeamRunPreflightRequest{
+		OwnerID: draft.OwnerID, WorkspaceID: draft.WorkspaceID, RunID: draft.ID,
+	})
+	require.NoError(t, err)
+	require.True(t, report.Ready, "%+v", report.Findings)
+	require.Len(t, report.RoutePreviews, 1)
+	preview := report.RoutePreviews[0]
+	require.Equal(t, team.PreflightRouteCapabilityResolved, preview.Capability)
+	started, err := store.StartTeamRun(ctx, team.TeamRunStartRequest{
+		OwnerID: draft.OwnerID, WorkspaceID: draft.WorkspaceID, RunID: draft.ID,
+		ExpectedVersion: draft.Version, IdempotencyKey: "start",
+	})
+	require.NoError(t, err)
+	record, err := store.GetTeam(ctx, started.ID)
+	require.NoError(t, err)
+	require.Equal(t, draft.SnapshotChecksum, record.ExecutionPromptChecksum)
+	task, err := store.GetTask(ctx, preview.TaskID)
+	require.NoError(t, err)
+	mate, err := store.GetTeammate(ctx, preview.TeammateID)
+	require.NoError(t, err)
+	resolution, err := handler.newTeamTaskRouteResolver().ResolveTaskRoute(ctx, team.TaskRouteRequest{
+		Team: *record, Task: *task, Teammate: *mate, SessionID: mate.SessionID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resolution)
+	require.NotNil(t, resolution.Route)
+	assert.Equal(t, "override-provider", resolution.Route.Provider)
+	assert.Equal(t, "override-model", resolution.Route.Model)
+	assert.Equal(t, "high", resolution.Route.ReasoningEffort)
+	assert.Equal(t, "explicit_override", resolution.Route.Source)
+	client := &sessionActorClient{
+		hub: handler.getSessionHub(), store: store,
+		eventStore: handler.getSessionEventStore(), eventBus: handler.getRuntimeEventBus(),
+	}
+	_, err = client.TriggerTask(ctx, team.TaskTriggerRequest{
+		SessionID: mate.SessionID, TeamID: record.ID, AgentID: mate.ID, TaskID: task.ID,
+		Route: resolution.Route, Prompt: "use the frozen route",
+	})
+	require.NoError(t, err)
+	require.Empty(t, base.requests)
+	require.Len(t, override.requests, 1)
+	assert.Equal(t, preview.Route.Provider, override.requests[0].Provider)
+	assert.Equal(t, preview.Route.Model, override.requests[0].Model)
+	assert.Equal(t, preview.Route.ReasoningEffort, override.requests[0].ReasoningEffort)
 }

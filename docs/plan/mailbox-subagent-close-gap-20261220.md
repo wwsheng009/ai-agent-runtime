@@ -1,7 +1,7 @@
 # Mailbox 子会话关闭缺口与修复方案：subagent_close 后父 turn 持续 waiting
 
 > 日期：2026-12-20
-> 状态：**主要路径已实现，仍需发布验收**（当前工作区）。§1–§7 保留现场记录与源码分析；§8–§10、§12–§13 作为协议约束与验收标准。当前实现已接通 durable close-intent 对账、direct terminal 仲裁、宿主 wake、relay 原文重投，以及 delete/purge admission；证据不足时仍保留 required 并升级 retry/attention。尚未证明所有宿主与历史数据路径在生产环境中完全收敛，故不能将本文件视为“全部缺口已关闭”。
+> 状态：**部分实施，仍有集成与验证缺口**（当前工作区），不是“只剩发布验收”。§0.1 是最新主子 agent 边界；§1–§7 保留现场记录与当时源码分析，后文旧方案均受 §0.1 约束，不要求照搬其中的多层关闭状态管理。定向测试通过不等于 T1–T24 或发布验收全部通过。
 > 范围：CLI / API 两个宿主中，已被父 turn 接受为 required 的 direct child（单次 `subagent_spawn`）如何在运行中、尚未运行或已停放时关闭，并把真实终态交给父模型。
 > 关联文档：
 > - [Agent 邮箱协作架构 v2](../architecture/agent-mailbox-coordination-v2.md)
@@ -15,7 +15,24 @@
 - **现场记录（CLI）**：`session_20261218193702_itIjnozO` 的 `turn_b593579f`、`turn_ea8130f0` 都在关闭运行中的 direct child 后进入 `waiting`。工具返回 `stopped/closed`，日志为 `actor_stop interrupted=false`；快照中未见两个 child 的 actor、lease、终态事件或对应 outbox / mailbox 结果。两条 required 记录仍在。
 - **源码推导**：`RetirePendingInteraction` 先清 `CurrentTurnID`，`StopAsync` 再取消 run。按此顺序，finalization 的 ownership 校验会返回 `errSessionRunSuperseded` 并抑制 `session_end`；这条路径也没有发出 `session_interrupted`。该错误是推导出的分支，**不是现场日志中的异常**。API 有同类顺序，未据此断言 API 已现场复现。
 - **阻塞机制**：没有终态事件，completion 订阅无法投影；close 又不直接结算。现场两轮分别只剩缺结果的 required task，Gate 判为 `pending_children`、`WakeSeq=0`，等待器没有可唤醒的结果，goal driver 持续 `defer mailbox_waiting`。若无外部介入，等待可无限持续。
-- **修复决策（待实施）**：A 让 active run 安全取消并收尾；B 为不能由 live finalization 收尾的已确认取消显式结算；C 对崩溃、投递失败与历史异常保守对账。三者都必须接入同一个终态仲裁与回执协议，不能靠删除 required、缩短等待或伪造成功解卡。
+- **修复方向**：父侧只投递关闭请求，由收件侧运行时取消并收尾，报告真实终态；崩溃与投递失败沿既有运行时恢复路径处理。不能靠父侧删除 required、缩短等待或伪造成功解卡，也不为此再造一套父侧关闭状态机。
+
+### 0.1 最新边界：可查询、可发消息，不直接改 child 状态
+
+主 agent 可以通过工具查询子 agent 的状态、事件和已有结果，也可以发送普通消息、任务或控制信号。**禁止的是父侧直接修改子 agent 状态或接管生命周期，不是查询本身。**
+
+```text
+只读查询：解析身份与权限 → 读取状态/事件投影 → 返回观察结果
+发送请求：解析身份与权限 → durable mailbox → 唤醒收件侧 → 返回 accepted/queued
+收件侧：  校验请求 → 自己处理运行/取消/关闭/恢复 → 回报真实结果
+```
+
+- 查询入口不能顺带 close、reconcile、revive、清理或回写 child 状态；正常只读查询继续保留。
+- 父侧投递失败不回退为直接操作 child actor。唤醒失败与持久化失败分开处理，不伪造收件侧执行成功。
+- `subagent_close/input/resume/approve/answer` 的模型工具回执仅表示请求受理；子侧负责运行权、交互校验及后续动作。
+- 当前派发集合对应的真实 terminal 报告全部交付并消费后，父 turn 可以结束，不要求逐个查询或关闭 child。旧 turn 或旧执行代次的结果不能满足新任务。
+- 父侧可维护自身派发集合与报告消费游标，但不维护 child 的镜像生命周期。人类/管理员的同步管理入口独立，不据此开放模型直接写状态。
+- 后文 A/B/C 是旧方案的故障分析分解，不是要求父侧新增三套编排。确需恢复、重试或清理时由收件侧运行时及既有存储机制负责，复用同一真实结果来源。
 
 ## 1. 现场与证据
 
@@ -380,7 +397,9 @@ if !a.sessionRunOwned(run) || state.SessionID != a.id ||
 
 区分登记与接受：建议在登记时持久化 `reserved`，在允许任务出队运行或向调用者确认创建前转 `accepted`，与 `rolled_back` 互斥。close 与 spawn 并发时用同一版本条件决定谁可继续；已被接受的执行不能再走创建失败回滚。旧记录缺少该标记时按 §9.6 核验，不能因没有 run 就撤销登记。
 
-## 9. 统一关闭与终态协议（A + B + C，均须实施）
+## 9. 历史关闭与终态方案（A + B + C，受 §0.1 边界约束）
+
+本节中的 owner、宿主恢复和清理职责均属于收件侧运行时或独立管理员路径，不由主 agent 的查询/消息工具同步编排。模型工具受理请求后即返回投递回执；不依照本节等待 `closed` 后才返回。
 
 ```text
 解析范围和任务来源 ── 非 direct → 原生产者（§7）
@@ -452,6 +471,8 @@ SQLite 事务只覆盖同库写入。runtime、EventStore、SessionStore、regis
 **父模型可见字段**：按 K 写 `parent_session_id`、`origin_turn_id`、`task_id`、`child_id`；父主动关闭时建议 `summary="父会话已关闭子任务（agent_session_closed）"`、`error_class="canceled"`。其他入口按实际触发者描述。`CopyChildCompletionFields` 当前不转发 `cancel_reason` / `cancel_cause`，需在 CLI/API 的共享映射中显式生成上述字段。部分产物按预算裁剪并标 `partial`，不是成功结果。
 
 ### 9.5 何时可以返回 `closed`
+
+以下为收件侧完成报告或独立管理员管理接口的证据要求，不是父模型 `subagent_close` 的同步回执契约。父模型工具返回 accepted / queued，随后通过只读查询观察状态、通过 mailbox 消费真实终态。
 
 ```text
 close intent → 原执行收尾或安全接管 → terminal_accepted
@@ -589,7 +610,9 @@ close intent → 原执行收尾或安全接管 → terminal_accepted
 
 不重写 Team task graph、batch coordinator 或 job 结果协议，不用 Web 重建历史，不为解除等待而伪造成功或缩短合法任务的执行期限。关闭等待上限、接管 grace、重试预算、每批扫描上限与保留期由实施时的故障注入和容量测试确定；调参不能改变 §8 的不变量。
 
-## 13. 实施顺序与完成判据（待实施）
+## 13. 实施顺序与完成判据（分阶段验收）
+
+下表保留原方案的验收范围，**不是已完成清单**。当前工作区已实施的边界和实际回归见 §14；定向测试只证明其覆盖的入口，不能据此把阶段 0–7、T1–T24 或发布检查标为完成。涉及父侧生命周期编排的旧设计，以 §0.1 的收件侧所有权边界为准。
 
 | 阶段 | 工作 | 完成判据 |
 |---|---|---|
@@ -602,7 +625,54 @@ close intent → 原执行收尾或安全接管 → terminal_accepted
 | 6 | 历史试算、迁移与安全回收 | T6、T10、T21、T23 覆盖跨代、重入与并发回收；试算和实际变更可逐项核对 |
 | 7 | 两宿主综合回归与发布检查 | T1–T24 及定向 `-race` 通过；逐项复核 G1–G20 和 I1–I10，附复现、故障注入、恢复与回收证据 |
 
+## 14. 当前工作区实施记录
+
+### 14.1 已实施的职责边界
+
+- **只读观察**：CLI / API 的模型查询使用 inspection / peek 路径，不能因读取而恢复 actor、清理 pending attention、修正 stale runtime state，或物化 batch / registry 生命周期。`LoadRuntimeStateForInspection` 不调用正常运行所需的过期与恢复逻辑。
+- **投递与执行分离**：消息、followup、interrupt、close、resume、approve、answer 先 durable 入箱，再尝试唤醒。追加失败直接失败，不退回同步操作 child；唤醒失败不撤销已持久化请求。审批与回答的待处理身份由 recipient 校验，回执不是“已批准 / 已回答 / 已恢复”。
+- **派发集合属于父 turn**：只有会产生执行的 direct 派发登记 required。普通 send 和控制决策不增加新执行；materialized batch worker 仍由 batch task / outbox 负责，不重复建立 direct generation 或 required。
+- **执行与可复用会话分离**：一轮执行 terminal 不自动关闭 child 或其后代。父 turn 收尾依赖真实报告及消费，不以逐个查询或 close 为前置条件。
+- **Team 内部清理也走请求协议**：从 durable terminal Team 的成员名单解析收件人，不复用普通 subagent 的模型 ancestry resolver；只排队 close，由接收 actor 完成真实关闭。缺少 durable inbox 时不直接关闭兜底。
+
+以上不改变人类 / 管理员入口的独立管理语义，也不授权父模型修改 child 的运行权或状态。
+
+### 14.2 多轮 completion 的执行归属
+
+`agentmailbox.ResolveDirectCompletionKey` 为 CLI / API 提供只读身份解析：优先使用真实 terminal 上的 origin turn 与内部 generation；legacy 事件只有在跨 turn 执行归属唯一且一致时才兼容。不能把最新 child 快照的 generation 填给旧事件。结果槽按执行键仲裁，而不是按状态或正文另开槽。
+
+收件 actor 将派发身份、有界 summary 和输出证据写入真实终态。历史投影优先使用事件产出；缺少明确证据时不借用 fork 历史或后续轮次的 assistant 输出。
+
+完成订阅跨轮保留，由宿主启动 / 恢复接线、替换和退出释放，查询不补接线。恢复扫描有界尾部中的所有真实 terminal，不能只取最后一个，也不能被较新的 `final=false` 或 runtime snapshot 吞掉旧结果。显示镜像不是 mailbox 的完成凭据。
+
+当前多轮测试针对同一 parent / sender。任意跨 sender 路由、任意长度历史全量修复、跨存储 admission 与消费标记的 exactly-once，均不在本轮完成声明内。
+
+### 14.3 验证记录与未闭环项
+
+以下记录对应本次工作区快照，不代表 §13 的 T1–T24 或发布验收全部通过。
+
+- batch 工具依赖的接口已收窄为 `RequestCancel` / `RequestTaskCancel`，只持久化请求。管理员 / owner 的 `Cancel` / `CancelTask` 仍保留独立管理语义；模型路径不能借用它们同步 claim、cancel owner 或结算 task。queued / parked / running 的请求隔离测试通过；跨 coordinator 的 active worker 测试验证了请求读取、取消与等待真实 unwind。
+- Team 清理测试曾因宿主与 recipient actor 使用不同 inbox / event store 而超时，现已修正共享 fixture。terminal mailbox、异步成员清理、重放与 caller clean completion 的组合回归通过，未降低零生命周期写入断言。
+- shared resolver 与 API completion 定向回归通过：turn-only partial 事件必须有唯一 durable binding，不能为未绑定事件补 generation 1；48 小时年龄限制只用于未绑定 legacy，明确执行身份的事件不因年龄直接丢弃。
+- 最新定向 `-race` 通过：`internal/agentmailbox`、`internal/agentcoord`、`internal/chat`、`internal/toolbroker`、`internal/api/runtimeapi`，覆盖 completion / generation、mailbox instructions、trigger admission、查询、派发绑定、审批决策与 materialized batch worker。
+- CLI 的 completion、mailbox、只读查询、Team terminal 清理与 caller clean completion 组合 `-race` 通过（`cmd/aicli/commands`，51.429 秒）。
+- batch 请求隔离及跨 coordinator 取消组合 `-race` 通过（`internal/agent`，8.971 秒；`BatchCancelRequests|CancelTaskAcrossCoordinators|CancelAcrossCoordinators`）。此结果只覆盖已有 owner 的消费和请求零越界，不覆盖下述 idle 消费缺口。
+- 相邻的 `internal/agentcontrol`、`internal/supervision`、`internal/subagentbatch` 三包完整回归通过（`go test -mod=readonly -p 1 ... -count=1 -timeout=5m`），分别为 5.544、3.901、0.971 秒。
+- 结果查询补充验证通过：`internal/runtimeserver` 的 result source / mailbox partial 定向 `-race`（5.362 秒）；API inspection 定向 `-race`（3.787 秒）同时覆盖读取上一轮结果不改变当前 running / waiting_approval 状态，以及未接线宿主不因结果查询初始化 runtime / batch store。
+- 核心五包 `internal/agent`、`internal/agentmailbox`、`internal/agentcoord`、`internal/chat`、`internal/toolbroker` 的 `go vet -mod=readonly -p 1` 通过。
+- 首次七包完整回归中，`internal/agent`、`internal/agentmailbox`、`internal/agentcoord`、`internal/chat`、`internal/toolbroker`、`cmd/aicli/commands` 通过，`internal/api/runtimeapi` 的 10 项 controller 测试失败。现已逐项迁移：close 验 durable 请求而非同步关闭；Team 显式宿主物化移至 arrange；消息补齐 trusted caller / origin，V1 / V2 均不在父侧判断 busy / approval / closed；真实 recipient 使用共享 inbox 并验证 closed rejection terminal。保留 scope、segment-safe、零生命周期写入及 durable 失败不 fallback，未删除或跳过覆盖。
+- API controller 迁移后的定向回归通过（`TestSessionAgentController(_|V1|V2)`，6.878 秒），补跑 mailbox / inspection 组合通过（0.877 秒）。完整 API 回归及迁移后定向 `-race` 尚在运行，不能以此宣称完整回归全绿。
+
+仍有以下实施 / 验证缺口：
+
+1. **idle batch 消费未闭环**：active worker 已有 durable cancellation relay；无 worker 的 queued / 历史 parked 尚无持续运行的宿主消费者。启动恢复和 terminal replay 不能替代它。不能在查询或父模型投递调用内恢复同步结算，也不能仅因无本地 worker 就断言 parked child 的逻辑 turn 已结束。task-only 取消必须保留兄弟任务。
+2. **supervised run 原子提交**：API completion 已校验 run / attempt / fence 身份，但 `CompleteRun` 的检查至提交仍非原子 CAS；并发替换窗口尚未消除。
+3. **有界恢复与重放**：completion 仅扫描 tail 400；不承诺窗口外全历史恢复、任意跨 sender 路由，或取消订阅后所有已复制 display / hook 回调的严格 exactly-once。
+4. **跨存储 admission**：派发执行与消费标记不在一个跨存储事务中，标记落库前崩溃仍可能重放。durable 消息去重不等于端到端 exactly-once。
+
 ## 附录 A：关键代码锚点
+
+以下为现场分析时的历史锚点，行号及部分分支已随实施变化；定位当前实现应使用函数名及 §14 的职责边界，不能把本附录视作当前源码逐行说明。
 
 ### CLI host（本次现场）
 

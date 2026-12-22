@@ -41,7 +41,7 @@ func newStartedTeamRunForLifecycleTest(t *testing.T, store *SQLiteStore) *TeamRu
 	})
 	require.NoError(t, err)
 	require.NotNil(t, started)
-	require.NotEmpty(t, started.LegacyTeamID)
+	require.NotEmpty(t, started.ID)
 	return started
 }
 
@@ -58,7 +58,7 @@ func appendLifecycleTeamCompleted(t *testing.T, store *SQLiteStore, teamID strin
 	return seq
 }
 
-func TestProjectTeamRunTerminalStateMapsTerminalStatusesAndReplaysIdempotently(t *testing.T) {
+func TestSyncTeamRunTerminalStateMapsTerminalStatusesAndReplaysIdempotently(t *testing.T) {
 	for _, status := range []TeamStatus{
 		TeamStatusDone,
 		TeamStatusFailed,
@@ -70,10 +70,10 @@ func TestProjectTeamRunTerminalStateMapsTerminalStatusesAndReplaysIdempotently(t
 			store := newTestStore(t)
 			run := newStartedTeamRunForLifecycleTest(t, store)
 
-			require.NoError(t, store.UpdateTeamStatus(ctx, run.LegacyTeamID, status))
-			eventSeq := appendLifecycleTeamCompleted(t, store, run.LegacyTeamID, status)
+			require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, status))
+			eventSeq := appendLifecycleTeamCompleted(t, store, run.ID, status)
 
-			require.NoError(t, store.ProjectTeamRunTerminalState(ctx, run.LegacyTeamID))
+			require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 			projected, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 			require.NoError(t, err)
 			require.NotNil(t, projected)
@@ -85,7 +85,7 @@ func TestProjectTeamRunTerminalStateMapsTerminalStatusesAndReplaysIdempotently(t
 			assert.False(t, projected.TerminalAt.IsZero())
 
 			version := projected.Version
-			require.NoError(t, store.ProjectTeamRunTerminalState(ctx, run.LegacyTeamID))
+			require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 			replayed, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 			require.NoError(t, err)
 			require.NotNil(t, replayed)
@@ -96,7 +96,7 @@ func TestProjectTeamRunTerminalStateMapsTerminalStatusesAndReplaysIdempotently(t
 	}
 }
 
-func TestProjectTeamRunTerminalStateMapsSummaryReadiness(t *testing.T) {
+func TestSyncTeamRunTerminalStateMapsSummaryReadiness(t *testing.T) {
 	tests := []struct {
 		name          string
 		summaryType   string
@@ -132,19 +132,19 @@ func TestProjectTeamRunTerminalStateMapsSummaryReadiness(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
 			run := newStartedTeamRunForLifecycleTest(t, store)
-			require.NoError(t, store.UpdateTeamStatus(ctx, run.LegacyTeamID, TeamStatusDone))
-			appendLifecycleTeamCompleted(t, store, run.LegacyTeamID, TeamStatusDone)
+			require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusDone))
+			appendLifecycleTeamCompleted(t, store, run.ID, TeamStatusDone)
 
 			if test.summaryType != "" {
 				_, err := store.AppendTeamEvent(ctx, TeamEvent{
-					TeamID:  run.LegacyTeamID,
+					TeamID:  run.ID,
 					Type:    test.summaryType,
 					Payload: test.payload,
 				})
 				require.NoError(t, err)
 			}
 
-			require.NoError(t, store.ProjectTeamRunTerminalState(ctx, run.LegacyTeamID))
+			require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 			projected, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 			require.NoError(t, err)
 			require.NotNil(t, projected)
@@ -153,20 +153,20 @@ func TestProjectTeamRunTerminalStateMapsSummaryReadiness(t *testing.T) {
 	}
 }
 
-func TestProjectTeamRunTerminalStateAdvancesForDelayedSummaryAndIsIdempotent(t *testing.T) {
+func TestSyncTeamRunTerminalStateAdvancesForDelayedSummaryAndIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 	run := newStartedTeamRunForLifecycleTest(t, store)
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.LegacyTeamID, TeamStatusDone))
-	appendLifecycleTeamCompleted(t, store, run.LegacyTeamID, TeamStatusDone)
+	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusDone))
+	appendLifecycleTeamCompleted(t, store, run.ID, TeamStatusDone)
 
 	_, err := store.AppendTeamEvent(ctx, TeamEvent{
-		TeamID:  run.LegacyTeamID,
+		TeamID:  run.ID,
 		Type:    "team.summary.failed",
 		Payload: map[string]interface{}{"error_type": "temporary_summary_failure"},
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.ProjectTeamRunTerminalState(ctx, run.LegacyTeamID))
+	require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 
 	failed, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 	require.NoError(t, err)
@@ -176,14 +176,14 @@ func TestProjectTeamRunTerminalStateAdvancesForDelayedSummaryAndIsIdempotent(t *
 	terminalAt := failed.TerminalAt
 
 	summarySeq, err := store.AppendTeamEvent(ctx, TeamEvent{
-		TeamID: run.LegacyTeamID,
+		TeamID: run.ID,
 		Type:   "team.summary",
 		Payload: map[string]interface{}{
 			"summary": "summary became available on retry",
 		},
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.ProjectTeamRunTerminalState(ctx, run.LegacyTeamID))
+	require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 
 	ready, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 	require.NoError(t, err)
@@ -193,7 +193,7 @@ func TestProjectTeamRunTerminalStateAdvancesForDelayedSummaryAndIsIdempotent(t *
 	assert.Equal(t, failedVersion+1, ready.Version)
 	assert.Equal(t, terminalAt, ready.TerminalAt, "summary projection must preserve the original terminal timestamp")
 
-	require.NoError(t, store.ProjectTeamRunTerminalState(ctx, run.LegacyTeamID))
+	require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 	replayed, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 	require.NoError(t, err)
 	require.NotNil(t, replayed)
@@ -201,7 +201,7 @@ func TestProjectTeamRunTerminalStateAdvancesForDelayedSummaryAndIsIdempotent(t *
 	assert.Equal(t, ready.SummaryState, replayed.SummaryState)
 }
 
-func TestProjectTeamRunTerminalStateIgnoresNonTerminalAndUnrelatedRuns(t *testing.T) {
+func TestSyncTeamRunTerminalStateIgnoresNonTerminalAndUnrelatedRuns(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 	terminalRun := newStartedTeamRunForLifecycleTest(t, store)
@@ -211,7 +211,7 @@ func TestProjectTeamRunTerminalStateIgnoresNonTerminalAndUnrelatedRuns(t *testin
 	require.NoError(t, err)
 	require.NotNil(t, before)
 
-	require.NoError(t, store.ProjectTeamRunTerminalState(ctx, activeRun.LegacyTeamID))
+	require.NoError(t, store.SyncTeamRunTerminalState(ctx, activeRun.ID))
 	unchanged, err := store.GetTeamRun(ctx, activeRun.OwnerID, activeRun.ID)
 	require.NoError(t, err)
 	require.NotNil(t, unchanged)
@@ -221,9 +221,9 @@ func TestProjectTeamRunTerminalStateIgnoresNonTerminalAndUnrelatedRuns(t *testin
 	assert.Equal(t, before.Version, unchanged.Version)
 	assert.Nil(t, unchanged.TerminalAt)
 
-	require.NoError(t, store.UpdateTeamStatus(ctx, terminalRun.LegacyTeamID, TeamStatusDone))
-	appendLifecycleTeamCompleted(t, store, terminalRun.LegacyTeamID, TeamStatusDone)
-	require.NoError(t, store.ProjectTeamRunTerminalState(ctx, terminalRun.LegacyTeamID))
+	require.NoError(t, store.UpdateTeamStatus(ctx, terminalRun.ID, TeamStatusDone))
+	appendLifecycleTeamCompleted(t, store, terminalRun.ID, TeamStatusDone)
+	require.NoError(t, store.SyncTeamRunTerminalState(ctx, terminalRun.ID))
 
 	projectedTerminal, err := store.GetTeamRun(ctx, terminalRun.OwnerID, terminalRun.ID)
 	require.NoError(t, err)
@@ -237,45 +237,4 @@ func TestProjectTeamRunTerminalStateIgnoresNonTerminalAndUnrelatedRuns(t *testin
 	assert.Equal(t, TeamRunStatusActive, other.Status)
 	assert.Equal(t, TeamRunPhaseRunning, other.Phase)
 	assert.Nil(t, other.TerminalAt)
-}
-
-func TestProjectTeamRunTerminalStateUpdatesOnlySelectedRunWhenLegacyLinkIsDuplicated(t *testing.T) {
-	ctx := context.Background()
-	store := newTestStore(t)
-	firstRun := newStartedTeamRunForLifecycleTest(t, store)
-	otherRun := newStartedTeamRunForLifecycleTest(t, store)
-
-	_, err := store.db.ExecContext(ctx, `
-		UPDATE team_runs SET legacy_team_id = ? WHERE id = ?
-	`, firstRun.LegacyTeamID, otherRun.ID)
-	require.NoError(t, err)
-
-	var selectedRunID string
-	require.NoError(t, store.db.QueryRowContext(ctx, `
-		SELECT id FROM team_runs
-		WHERE legacy_team_id = ?
-		ORDER BY created_at ASC, id ASC
-		LIMIT 1
-	`, firstRun.LegacyTeamID).Scan(&selectedRunID))
-	require.NoError(t, store.UpdateTeamStatus(ctx, firstRun.LegacyTeamID, TeamStatusDone))
-	appendLifecycleTeamCompleted(t, store, firstRun.LegacyTeamID, TeamStatusDone)
-
-	require.NoError(t, store.ProjectTeamRunTerminalState(ctx, firstRun.LegacyTeamID))
-
-	first, err := store.GetTeamRun(ctx, firstRun.OwnerID, firstRun.ID)
-	require.NoError(t, err)
-	require.NotNil(t, first)
-	other, err := store.GetTeamRun(ctx, otherRun.OwnerID, otherRun.ID)
-	require.NoError(t, err)
-	require.NotNil(t, other)
-
-	if selectedRunID == firstRun.ID {
-		assert.Equal(t, TeamRunPhaseTerminal, first.Phase)
-		assert.Equal(t, TeamRunPhaseRunning, other.Phase)
-		assert.Nil(t, other.TerminalAt)
-	} else {
-		assert.Equal(t, TeamRunPhaseRunning, first.Phase)
-		assert.Nil(t, first.TerminalAt)
-		assert.Equal(t, TeamRunPhaseTerminal, other.Phase)
-	}
 }

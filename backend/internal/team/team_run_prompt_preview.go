@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 )
 
 var (
@@ -13,8 +15,8 @@ var (
 )
 
 // TeamRunPromptPreview is a safe projection of one member/task composition.
-// It intentionally omits member identifiers, session identifiers, and profile
-// references; the caller supplies those only to select snapshot-local inputs.
+// It intentionally omits member identifiers and session identifiers; the
+// caller supplies those only to select snapshot-local inputs.
 type TeamRunPromptPreview struct {
 	RunID       string                `json:"run_id"`
 	Version     int64                 `json:"version"`
@@ -23,7 +25,7 @@ type TeamRunPromptPreview struct {
 }
 
 // PreviewTeamRunPrompt composes only values frozen in the Run snapshot. It
-// never resolves mutable Teammate Profile registry entries, runtime sessions,
+// never resolves mutable registries, runtime sessions,
 // system prompts, mailboxes, files, or live policy state.
 func PreviewTeamRunPrompt(run TeamRun, memberID, taskID string) (*TeamRunPromptPreview, error) {
 	memberID = strings.TrimSpace(memberID)
@@ -41,9 +43,10 @@ func PreviewTeamRunPrompt(run TeamRun, memberID, taskID string) (*TeamRunPromptP
 		return nil, fmt.Errorf("%w: snapshot config cannot be read", ErrTeamPromptPreviewUnavailable)
 	}
 
-	memberSpecs := make([]teamRunMemberSpec, 0, len(config.Members)+len(config.Teammates))
-	memberSpecs = append(memberSpecs, config.Members...)
-	memberSpecs = append(memberSpecs, config.Teammates...)
+	memberSpecs, _, err := teamRunPreviewMemberSpecs(config, envelope)
+	if err != nil {
+		return nil, err
+	}
 	if !teamRunPromptMemberExists(memberSpecs, memberID) {
 		return nil, fmt.Errorf("%w: selected member is not in the Run snapshot", ErrTeamPromptPreviewInvalid)
 	}
@@ -51,7 +54,8 @@ func PreviewTeamRunPrompt(run TeamRun, memberID, taskID string) (*TeamRunPromptP
 	if !ok {
 		return nil, fmt.Errorf("%w: selected task is not in the Run snapshot", ErrTeamPromptPreviewInvalid)
 	}
-	if strings.TrimSpace(envelope.PlanID) != "" {
+	// Compiled and manually edited Run-scoped Plans have no registry ID.
+	if len(envelope.PlanConfig) != 0 {
 		if assignee := strings.TrimSpace(task.Assignee); assignee != "" && assignee != memberID {
 			return nil, fmt.Errorf("%w: selected task is assigned to a different member", ErrTeamPromptPreviewInvalid)
 		}
@@ -97,40 +101,28 @@ func composeTeamRunPromptFromSnapshot(
 		preferences = &decoded
 	}
 
-	profile, profileReference, err := frozenTeamRunProfileForMember(envelope, memberID)
+	role, roleSource, err := frozenTeamRunRoleForMember(envelope, memberID)
 	if err != nil {
 		return nil, err
 	}
 	unavailableSections := make([]TeamPromptUnavailableSection, 0, 1)
-	if profile == nil {
-		reason := "teammate_profile_not_frozen_in_run_snapshot"
-		source := "team_run.snapshot.config.members[].profile"
-		if strings.TrimSpace(envelope.PlanID) != "" {
-			reason = "legacy_plan_profile_member_key_not_frozen_in_snapshot"
-			source = "team_run.snapshot.resolved_profiles"
-		}
+	if role == nil {
 		unavailableSections = append(unavailableSections, TeamPromptUnavailableSection{
-			Key:    "profile_role",
-			Source: source,
-			Reason: reason,
+			Key:    "role_spec",
+			Source: "team_run.snapshot.template_config",
+			Reason: "role_not_frozen_in_run_snapshot",
 		})
 	}
 
-	profileVersion := int64(0)
-	if profileReference != nil {
-		profileVersion = profileReference.Version
-	}
 	composition, err := ComposeTeamPrompt(TeamPromptCompositionInput{
 		Goal:                   envelope.Goal,
 		TeamInstructions:       config.Instructions,
 		TeamInstructionsSource: "team_run.snapshot.config.instructions",
 		Policy:                 policy,
 		Preferences:            preferences,
-		Profile:                profile,
-		ProfileSource:          "team_run.snapshot.resolved_profiles.config",
-		ProfileVersion:         profileVersion,
-		ProfileVersionPinned:   profileReference != nil,
-		DefinitionVersion:      optionalTeamRunDefinitionVersion(envelope.DefinitionVersion),
+		Role:                   role,
+		RoleSource:             roleSource,
+		TemplateVersion:        optionalTeamRunTemplateVersion(envelope.TemplateVersion),
 		RunVersion:             runVersion,
 		Task:                   task,
 		UnavailableSections:    unavailableSections,
@@ -141,55 +133,27 @@ func composeTeamRunPromptFromSnapshot(
 	return composition, nil
 }
 
-func frozenTeamRunProfileForMember(
+func frozenTeamRunRoleForMember(
 	envelope teamRunSnapshotEnvelope,
 	memberID string,
-) (*TeammateProfile, *TeamBlueprintResolvedProfileReference, error) {
-	if strings.TrimSpace(envelope.PlanID) == "" {
-		return nil, nil, nil
+) (*agentdef.RoleSpec, string, error) {
+	blueprint, err := templateConfigFromSnapshot(envelope.TemplateConfig)
+	if err != nil {
+		return nil, "", err
 	}
-	var match *TeamBlueprintResolvedProfileReference
-	memberKeyCount := 0
-	for index := range envelope.ResolvedProfiles {
-		reference := &envelope.ResolvedProfiles[index]
-		memberKey := strings.TrimSpace(reference.MemberKey)
-		if memberKey == "" {
-			continue
-		}
-		memberKeyCount++
-		if memberKey != memberID {
-			continue
-		}
-		if match != nil {
-			return nil, nil, fmt.Errorf("%w: more than one frozen Profile maps to member %q", ErrTeamRunSnapshotCorrupt, memberID)
-		}
-		match = reference
+	if blueprint == nil {
+		return nil, "", nil
 	}
-	if match == nil {
-		if memberKeyCount == 0 {
-			return nil, nil, nil
-		}
-		var planConfig TeamPlanConfig
-		if err := json.Unmarshal(envelope.PlanConfig, &planConfig); err != nil {
-			return nil, nil, fmt.Errorf("%w: pinned Plan config cannot be read", ErrTeamRunSnapshotCorrupt)
-		}
-		for _, assignment := range planConfig.RoleAssignments {
-			if strings.TrimSpace(assignment.MemberKey) == memberID {
-				return nil, nil, fmt.Errorf("%w: no frozen Profile maps to Plan member %q", ErrTeamRunSnapshotCorrupt, memberID)
-			}
-		}
-		return nil, nil, nil
+	role, path, ok := templateMemberRole(blueprint, memberID)
+	if !ok {
+		return nil, "", nil
 	}
-
-	canonical, err := NormalizeTeammateProfileJSON(match.Config)
-	if err != nil || digestTeamResource(canonical) != match.ContentHash {
-		return nil, nil, fmt.Errorf("%w: frozen Profile for member %q is invalid", ErrTeamRunSnapshotCorrupt, memberID)
+	source := "team_run.snapshot.template_config." + path
+	normalized, err := agentdef.NormalizeRoleSpec(role)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: frozen role for member %q is invalid", ErrTeamRunSnapshotCorrupt, memberID)
 	}
-	var profile TeammateProfile
-	if err := json.Unmarshal(canonical, &profile); err != nil {
-		return nil, nil, fmt.Errorf("%w: frozen Profile for member %q cannot be decoded", ErrTeamRunSnapshotCorrupt, memberID)
-	}
-	return &profile, match, nil
+	return &normalized, source, nil
 }
 
 func decodeTeamRunSnapshotForPromptPreview(run TeamRun) (teamRunSnapshotEnvelope, error) {
@@ -209,13 +173,13 @@ func decodeTeamRunSnapshotForPromptPreview(run TeamRun) (teamRunSnapshotEnvelope
 		envelope.SourceSessionID != run.SourceSessionID ||
 		envelope.RequestedBy != run.RequestedBy ||
 		envelope.Goal != run.Goal ||
-		envelope.DefinitionID != run.DefinitionID ||
-		!sameOptionalInt64(envelope.DefinitionVersion, run.DefinitionVersion) ||
+		envelope.TemplateID != run.TemplateID ||
+		!sameOptionalInt64(envelope.TemplateVersion, run.TemplateVersion) ||
 		envelope.IdempotencyHash != run.IdempotencyKeyHash ||
 		envelope.RequestID != run.RequestID {
 		return teamRunSnapshotEnvelope{}, fmt.Errorf("%w: snapshot metadata does not match Run", ErrTeamRunSnapshotCorrupt)
 	}
-	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamDefinitionConfigBytes); err != nil {
+	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamTemplateConfigBytes); err != nil {
 		return teamRunSnapshotEnvelope{}, fmt.Errorf("%w: snapshot config is invalid", ErrTeamRunSnapshotCorrupt)
 	}
 	if err := validateTeamRunPlanSnapshot(envelope); err != nil {
@@ -305,7 +269,7 @@ func teamRunConfigSection(config json.RawMessage, key string) json.RawMessage {
 	return object[key]
 }
 
-func optionalTeamRunDefinitionVersion(version *int64) int64 {
+func optionalTeamRunTemplateVersion(version *int64) int64 {
 	if version == nil {
 		return 0
 	}

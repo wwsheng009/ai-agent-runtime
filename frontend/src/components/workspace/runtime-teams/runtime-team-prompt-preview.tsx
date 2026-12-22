@@ -442,13 +442,6 @@ function PromptPreviewResult({
         </div>
       ) : null}
 
-      <p className="text-xs leading-5 text-muted-foreground">
-        {t("panels.teamsPanels.runs.promptPreviewProfileVersion", {
-          value: preview.manifest.profile_version_pinned
-            ? t("panels.teamsPanels.runs.promptPreviewYes")
-            : t("panels.teamsPanels.runs.promptPreviewNo"),
-        })}
-      </p>
     </div>
   );
 }

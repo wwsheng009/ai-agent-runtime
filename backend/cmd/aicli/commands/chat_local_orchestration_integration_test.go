@@ -277,6 +277,12 @@ func newLocalOrchestrationTestHost(t *testing.T, manager *runtimechat.SessionMan
 			StateStore:   runtimeStore,
 			EventStore:   runtimeStore,
 			EventBus:     host.EventBus,
+			// Match the host's v2 inbox wiring: the receiving actor, not the
+			// sender's tool call, admits followup work and owns its lifetime.
+			TriggerTurnDrain: true,
+			TriggerTurnRunMeta: func(_ context.Context, session *runtimechat.Session) *team.RunMeta {
+				return toolbroker.SpawnAgentRunMetaFromContext(session)
+			},
 		})
 	})
 	return host

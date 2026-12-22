@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  bindRuntimeTeamRunPlan,
   getRuntimeTeamRunPlan,
+  proposeRuntimeTeamRunPlan,
   updateRuntimeTeamRunPlan,
 } from "@/api/runtime/teams";
 
@@ -18,11 +18,6 @@ describe("Team Run Plan Runtime API", () => {
         return new Response(
           JSON.stringify({
             run: { id: "run/one", version: 2 },
-            plan_edit: {
-              revision: 1,
-              source: "manual",
-              plan_config: { schema_version: 1, tasks: [] },
-            },
           }),
           {
             status: 200,
@@ -48,31 +43,6 @@ describe("Team Run Plan Runtime API", () => {
     expect(calls[0].init?.signal).toBe(controller.signal);
   });
 
-  it("binds a plan revision with a trimmed idempotency key", async () => {
-    await bindRuntimeTeamRunPlan(
-      "run/one",
-      {
-        expected_version: 1,
-        source: "bound_revision",
-        plan_id: "plan/one",
-        plan_revision: 2,
-      },
-      { idempotencyKey: " bind-run-plan " },
-    );
-    expect(calls[0].init?.method).toBe("POST");
-    expect(calls[0].init?.headers).toEqual({
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "Idempotency-Key": "bind-run-plan",
-    });
-    expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({
-      expected_version: 1,
-      source: "bound_revision",
-      plan_id: "plan/one",
-      plan_revision: 2,
-    });
-  });
-
   it("updates a manually edited plan with CAS", async () => {
     await updateRuntimeTeamRunPlan("run/one", {
       expected_version: 2,
@@ -85,18 +55,44 @@ describe("Team Run Plan Runtime API", () => {
     });
   });
 
-  it("does not bind without an idempotency key", async () => {
-    await expect(
-      bindRuntimeTeamRunPlan(
-        "run/one",
-        {
-          expected_version: 1,
-          plan_id: "plan/one",
-          plan_revision: 1,
-        },
-        { idempotencyKey: "  " },
-      ),
-    ).rejects.toThrow("idempotencyKey is required");
-    expect(calls).toHaveLength(0);
+  it("forwards proposal_hash when applying a reviewed AI proposal", async () => {
+    await updateRuntimeTeamRunPlan("run/one", {
+      expected_version: 2,
+      plan: { schema_version: 1, tasks: [] } as never,
+      proposal_hash: " proposal-hash-1 ",
+    });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      expected_version: 2,
+      plan: { schema_version: 1, tasks: [] },
+      proposal_hash: "proposal-hash-1",
+    });
   });
+
+  it("requests a read-only Lead plan proposal with trimmed route options", async () => {
+    const controller = new AbortController();
+    await proposeRuntimeTeamRunPlan(
+      "run/one",
+      {
+        expected_version: 3,
+        instruction: " prioritize review ",
+        provider: " mdkj ",
+        model: " gpt-6 ",
+        reasoning_effort: " high ",
+      },
+      { signal: controller.signal },
+    );
+    expect(calls[0].url).toContain(
+      "/api/runtime/team-runs/run%2Fone/plan/propose",
+    );
+    expect(calls[0].init?.method).toBe("POST");
+    expect(calls[0].init?.signal).toBe(controller.signal);
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      expected_version: 3,
+      instruction: "prioritize review",
+      provider: "mdkj",
+      model: "gpt-6",
+      reasoning_effort: "high",
+    });
+  });
+
 });

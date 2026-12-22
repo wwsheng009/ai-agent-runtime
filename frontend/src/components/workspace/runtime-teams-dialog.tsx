@@ -35,7 +35,7 @@ export function RuntimeTeamsDialog({
 
   // 复用统一弹层生命周期：滚动锁 + 只在最上层响应 Esc。
   // 之前这里内联了一份无条件 onClose 的 Esc 监听，会导致
-  // 在“团队详情 → 编辑 Blueprint”双层弹层里一次 Esc 把整叠都关掉。
+  // 在“团队详情 → 编辑 Team Template”双层弹层里一次 Esc 把整叠都关掉。
   useDialogLifecycle(open, onClose);
 
   if (!open) {

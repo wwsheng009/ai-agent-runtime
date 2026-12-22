@@ -50,24 +50,28 @@ describe("TeamStageNav", () => {
   }
 
   it("marks exactly one stage as current", () => {
-    render("plans");
+    render("runs");
 
     const define = buttonByText("panels.teamsPanels.summary.stages.define");
-    const plan = buttonByText("panels.teamsPanels.summary.stages.plan");
     const run = buttonByText("panels.teamsPanels.summary.stages.run");
 
     expect(define?.getAttribute("aria-pressed")).toBe("false");
-    expect(plan?.getAttribute("aria-pressed")).toBe("true");
-    expect(run?.getAttribute("aria-pressed")).toBe("false");
+    expect(run?.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      buttonByText("panels.teamsPanels.summary.stages.plan"),
+    ).toBeUndefined();
   });
 
   it("shows the sub-views only for the current stage", () => {
-    render("blueprints");
+    render("templates");
 
     expect(container.textContent).toContain(
+      "panels.teamsPanels.summary.templatesTab",
+    );
+    expect(container.textContent).not.toContain(
       "panels.teamsPanels.summary.profilesTab",
     );
-    expect(container.textContent).toContain(
+    expect(container.textContent).not.toContain(
       "panels.teamsPanels.summary.workflowsTab",
     );
     const pressedChips = Array.from(
@@ -77,12 +81,12 @@ describe("TeamStageNav", () => {
   });
 
   it("jumps to the next stage from the current one", () => {
-    const setActiveView = render("blueprints");
+    const setActiveView = render("templates");
 
     const next = buttonByText("panels.teamsPanels.summary.stages.nextStep");
     act(() => next?.click());
 
-    expect(setActiveView).toHaveBeenCalledWith("plans");
+    expect(setActiveView).toHaveBeenCalledWith("runs");
   });
 
   it("does not expose legacy team or bulk dispatch entries", () => {

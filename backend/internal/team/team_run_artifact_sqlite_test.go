@@ -18,16 +18,16 @@ import (
 
 func newArtifactDraftRunFixture(t *testing.T) (*SQLiteStore, *TeamRun) {
 	t.Helper()
-	store, plan, revision := newTeamPlanRunTestFixture(t)
+	store, definition, _ := newTeamPlanRunTestFixture(t)
 	store.cfg.ArtifactRoot = filepath.Join(t.TempDir(), "artifact-root")
 	run, err := store.CreateTeamRunDraft(context.Background(), TeamRunCreateRequest{
-		OwnerID:        "owner-a",
-		WorkspaceID:    "workspace-a",
-		PlanID:         plan.ID,
-		PlanRevision:   revision.Revision,
-		Goal:           "Store evidence",
-		Config:         teamRunPlanRuntimeConfig(),
-		IdempotencyKey: "artifact-run-fixture",
+		OwnerID:                 "owner-a",
+		WorkspaceID:             "workspace-a",
+		TemplateID:              definition.ID,
+		ExpectedTemplateVersion: definition.Version,
+		Goal:                    "Store evidence",
+		Config:                  teamRunPlanRuntimeConfig(),
+		IdempotencyKey:          "artifact-run-fixture",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, run)

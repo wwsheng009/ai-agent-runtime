@@ -131,7 +131,7 @@ func TestListAgentControlAgentsProjectsSessionAgentsWithoutDurableStore(t *testi
 	require.Equal(t, agentcontrol.WorkflowSpawnAgent, payload.Agents[0].Workflow)
 }
 
-func TestListAgentControlAgentsMaterializesProjectionIntoDurableStore(t *testing.T) {
+func TestListAgentControlAgentsDoesNotMaterializeProjectionIntoDurableStore(t *testing.T) {
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
 	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
@@ -143,6 +143,8 @@ func TestListAgentControlAgentsMaterializesProjectionIntoDurableStore(t *testing
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	handler.SetAgentControlAgentStore(store)
+	// Isolate GET from the independent lifecycle producer.
+	handler.stopAgentControlReconciler()
 
 	root, err := sessionManager.Create(ctx, "user-agent-materialize")
 	require.NoError(t, err)
@@ -167,15 +169,16 @@ func TestListAgentControlAgentsMaterializesProjectionIntoDurableStore(t *testing
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
 	require.Equal(t, "agent_control_agents", payload.Source)
-	require.Len(t, payload.Agents, 1)
+	require.Empty(t, payload.Agents)
 
 	records, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
 		RootSessionID: root.ID,
 		PathPrefix:    "/root/materialized-child",
 	})
 	require.NoError(t, err)
-	require.Len(t, records, 1)
-	require.Equal(t, "materialized-child", records[0].SessionID)
+	require.Empty(t, records, "GET must not materialize durable identities")
+	require.Empty(t, handler.childCompletionSubscriptions, "GET must not install recovery subscriptions")
+	require.Empty(t, handler.childCompletionReplayChildren, "GET must not claim recovery")
 }
 
 func TestListAgentControlAgentsMaterializeDoesNotReopenClosedDurableRow(t *testing.T) {
@@ -237,7 +240,7 @@ func TestListAgentControlAgentsProjectsTeamTeammatesWithoutDurableStore(t *testi
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Reviewer",
-		Profile:   "reviewer",
+		MemberKey: "reviewer",
 		SessionID: "mate-session",
 		State:     team.TeammateStateIdle,
 	})
@@ -292,7 +295,7 @@ func TestListAgentControlAgentsMaterializesTeamSessionContextAsCanonicalTeammate
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Reviewer",
-		Profile:   "reviewer",
+		MemberKey: "reviewer",
 		SessionID: "team-session",
 		State:     team.TeammateStateIdle,
 	})
@@ -322,10 +325,9 @@ func TestListAgentControlAgentsMaterializesTeamSessionContextAsCanonicalTeammate
 }
 
 // G3: the API host must converge "session is gone" rows during the same
-// projection refresh the CLI host sweeps in, otherwise the same registry file
-// shows different active sets depending on which host reads it. A row whose
-// session exists must survive the sweep untouched.
-func TestListAgentControlAgentsSweepsMissingSessionRows(t *testing.T) {
+// host-owned projection refresh the CLI host sweeps in. GET only reads the
+// resulting identities; a live session must survive the lifecycle sweep.
+func TestMaterializeAgentControlAgentsSweepsMissingSessionRows(t *testing.T) {
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
 	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
@@ -337,6 +339,7 @@ func TestListAgentControlAgentsSweepsMissingSessionRows(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	handler.SetAgentControlAgentStore(store)
+	handler.stopAgentControlReconciler()
 
 	root, err := sessionManager.Create(ctx, "user-agent-sweep")
 	require.NoError(t, err)
@@ -361,6 +364,7 @@ func TestListAgentControlAgentsSweepsMissingSessionRows(t *testing.T) {
 		Status:        agentcontrol.AgentStatusActive,
 	})
 	require.NoError(t, err)
+	require.NoError(t, handler.materializeAgentControlAgentProjections(ctx, store, agentcontrol.AgentFilter{RootSessionID: root.ID}))
 
 	router := mux.NewRouter()
 	handler.RegisterRoutes(router)

@@ -187,8 +187,12 @@ func loadScheduleLastSeen(ctx context.Context, path string) (map[string]time.Tim
 
 func loadTeamLastSeen(ctx context.Context, path string) (map[string]time.Time, error) {
 	return loadMergedStringTimes(ctx, path, []string{
-		`SELECT session_id, MAX(updated_at) FROM teammates WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id`,
-		`SELECT lead_session_id AS session_id, MAX(updated_at) FROM teams WHERE lead_session_id IS NOT NULL AND lead_session_id <> '' GROUP BY lead_session_id`,
+		`SELECT session_id, MAX(updated_at) FROM team_run_workers WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id`,
+		`SELECT json_extract(config_snapshot_json, '$.config.lead_session_id') AS session_id, MAX(updated_at)
+		 FROM team_runs
+		 WHERE started_at IS NOT NULL AND json_valid(config_snapshot_json)
+		   AND COALESCE(json_extract(config_snapshot_json, '$.config.lead_session_id'), '') <> ''
+		 GROUP BY session_id`,
 	})
 }
 
@@ -427,8 +431,10 @@ func protectRecentActivity(ctx context.Context, paths Paths, candidates map[stri
 			queries []string
 			unix    bool
 		}{paths.Team, []string{
-			`SELECT session_id FROM teammates WHERE updated_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT lead_session_id FROM teams WHERE updated_at >= ? AND lead_session_id IN (SELECT value FROM json_each(?))`,
+			`SELECT session_id FROM team_run_workers WHERE updated_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
+			`SELECT json_extract(config_snapshot_json, '$.config.lead_session_id') FROM team_runs
+			 WHERE updated_at >= ? AND json_valid(config_snapshot_json)
+			   AND json_extract(config_snapshot_json, '$.config.lead_session_id') IN (SELECT value FROM json_each(?))`,
 		}, false})
 	}
 	for _, store := range stores {
@@ -481,8 +487,12 @@ func protectRecentSummaryIDs(ctx context.Context, paths Paths, cutoff time.Time,
 			queries []string
 			unix    bool
 		}{paths.Team, []string{
-			`SELECT session_id, MAX(updated_at) FROM teammates WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id`,
-			`SELECT lead_session_id AS session_id, MAX(updated_at) FROM teams WHERE lead_session_id IS NOT NULL AND lead_session_id <> '' GROUP BY lead_session_id`,
+			`SELECT session_id, MAX(updated_at) FROM team_run_workers WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id`,
+			`SELECT json_extract(config_snapshot_json, '$.config.lead_session_id') AS session_id, MAX(updated_at)
+			 FROM team_runs
+			 WHERE started_at IS NOT NULL AND json_valid(config_snapshot_json)
+			   AND COALESCE(json_extract(config_snapshot_json, '$.config.lead_session_id'), '') <> ''
+			 GROUP BY session_id`,
 		}, false})
 	} else if !os.IsNotExist(err) {
 		return err
@@ -805,8 +815,13 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if ok, _ := tableExists(ctx, db, "teams"); ok {
-		rows, err := db.QueryContext(ctx, `SELECT lead_session_id, status FROM teams WHERE lead_session_id IS NOT NULL AND lead_session_id <> ''`)
+	if ok, _ := tableExists(ctx, db, "team_runs"); ok {
+		rows, err := db.QueryContext(ctx, `
+			SELECT json_extract(config_snapshot_json, '$.config.lead_session_id'), status
+			FROM team_runs
+			WHERE started_at IS NOT NULL AND json_valid(config_snapshot_json)
+			  AND COALESCE(json_extract(config_snapshot_json, '$.config.lead_session_id'), '') <> ''
+		`)
 		if err != nil {
 			return err
 		}
@@ -824,12 +839,13 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 			return err
 		}
 	}
-	if ok, _ := tableExists(ctx, db, "orchestrator_owner_leases"); ok {
+	if ok, _ := tableExists(ctx, db, "team_run_owner_leases"); ok {
 		rows, err := db.QueryContext(ctx, `
-			SELECT t.lead_session_id, l.lease_until
-			FROM orchestrator_owner_leases l
-			JOIN teams t ON t.id = l.team_id
-			WHERE t.lead_session_id IS NOT NULL AND t.lead_session_id <> ''
+			SELECT json_extract(t.config_snapshot_json, '$.config.lead_session_id'), l.lease_until
+			FROM team_run_owner_leases l
+			JOIN team_runs t ON t.id = l.run_id
+			WHERE t.started_at IS NOT NULL AND json_valid(t.config_snapshot_json)
+			  AND COALESCE(json_extract(t.config_snapshot_json, '$.config.lead_session_id'), '') <> ''
 		`)
 		if err != nil {
 			return err
@@ -848,8 +864,8 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 			return err
 		}
 	}
-	if ok, _ := tableExists(ctx, db, "teammates"); ok {
-		rows, err := db.QueryContext(ctx, `SELECT session_id, state FROM teammates WHERE session_id IS NOT NULL AND session_id <> ''`)
+	if ok, _ := tableExists(ctx, db, "team_run_workers"); ok {
+		rows, err := db.QueryContext(ctx, `SELECT session_id, state FROM team_run_workers WHERE session_id IS NOT NULL AND session_id <> ''`)
 		if err != nil {
 			return err
 		}

@@ -3,8 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createRuntimeTeamRunDraft: vi.fn(),
-  listRuntimeTeamPlanRevisions: vi.fn(),
-  listRuntimeTeamPlans: vi.fn(),
 }));
 
 vi.mock("@/lib/runtime-api", () => ({
@@ -38,14 +36,6 @@ describe("TeamStudioPanel rendering and capability", () => {
     container = harness.container;
     root = harness.root;
     mocks.createRuntimeTeamRunDraft.mockReset();
-    mocks.listRuntimeTeamPlanRevisions.mockReset();
-    mocks.listRuntimeTeamPlans.mockReset();
-    mocks.listRuntimeTeamPlans.mockResolvedValue({ plans: [], count: 0 });
-    mocks.listRuntimeTeamPlanRevisions.mockResolvedValue({
-      plan_id: "",
-      revisions: [],
-      count: 0,
-    });
   });
 
   afterEach(() => cleanupTestHarness(root, container));
@@ -63,7 +53,7 @@ describe("TeamStudioPanel rendering and capability", () => {
     expect(mocks.createRuntimeTeamRunDraft).not.toHaveBeenCalled();
   });
 
-  it("keeps each member role and profile in the same two-column row", async () => {
+  it("renders the member role field inside the member role container", async () => {
     renderPanel(root);
     await act(async () => {
       await Promise.resolve();
@@ -76,20 +66,12 @@ describe("TeamStudioPanel rendering and capability", () => {
       container,
       "panels.teamsPanels.studio.role",
     );
-    const profileInput = findLabeledInput(
-      container,
-      "panels.teamsPanels.studio.profile",
-    );
-    const roleProfileRow = roleInput.closest(
-      '[data-testid^="team-studio-member-role-profile-"]',
+    const roleRow = roleInput.closest(
+      '[data-testid^="team-studio-member-role-"]',
     );
 
-    expect(roleProfileRow).toBeInstanceOf(HTMLDivElement);
-    expect(
-      profileInput.closest('[data-testid^="team-studio-member-role-profile-"]'),
-    ).toBe(roleProfileRow);
-    expect(roleProfileRow?.className).toContain("grid-cols-2");
-    expect(roleProfileRow?.className).not.toContain("sm:grid-cols-2");
+    expect(roleRow).toBeInstanceOf(HTMLDivElement);
+    expect(roleRow?.className).toContain("sm:grid-cols-2");
   });
 
 

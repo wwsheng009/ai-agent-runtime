@@ -36,8 +36,6 @@ function renderWizard(options: {
   onCreated?: (run: unknown) => void;
   onAdvanced?: (seed: unknown) => void;
   capabilities?: Record<string, string>;
-  initialPlanId?: string;
-  initialPlanRevision?: number | null;
 } = {}) {
   const onCreated = options.onCreated ?? (() => undefined);
   const onAdvanced = options.onAdvanced ?? (() => undefined);
@@ -47,8 +45,6 @@ function renderWizard(options: {
         capabilities={(options.capabilities ?? {
           run_draft_create: "supported",
         }) as never}
-        initialPlanId={options.initialPlanId}
-        initialPlanRevision={options.initialPlanRevision}
         onAdvanced={onAdvanced as never}
         onCancel={() => undefined}
         onCreated={onCreated as never}
@@ -184,24 +180,6 @@ describe("TeamWizardPanel", () => {
     expect(seed.goal).toBe("Review the migration");
     expect(seed.members).toHaveLength(2);
     expect(seed.tasks).toHaveLength(2);
-  });
-
-  it("passes the initial Plan binding into the draft request", async () => {
-    mocks.createRuntimeTeamRunDraft.mockResolvedValue({
-      run: { id: "run-with-plan" },
-    });
-    renderWizard({ initialPlanId: "plan-1", initialPlanRevision: 3 });
-    setGoal("Bind the plan");
-    click(buttonByText(NEXT));
-    click(buttonByText(NEXT));
-    await act(async () => {
-      buttonByText(CREATE).click();
-    });
-    const [request] = mocks.createRuntimeTeamRunDraft.mock.calls[0] as [
-      { plan_id?: string; plan_revision?: number },
-    ];
-    expect(request.plan_id).toBe("plan-1");
-    expect(request.plan_revision).toBe(3);
   });
 
   it("cleans up already-created sessions when a later session provision fails", async () => {

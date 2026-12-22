@@ -1,6 +1,6 @@
 # Agent 邮箱协作架构 v2
 
-> 状态：设计草案，2026-12-13。范围：父 agent、普通 child、batch、后台 job、Team 结果回传。本文定义新的模型可见契约和组件边界。Team 内部调度器与子 agent 权限模型不在本次重写范围。
+> 状态：设计草案，2026-12-13；2026-12-20 修订主子 agent 边界。范围：父 agent、普通 child、batch、后台 job、Team 结果回传。本文定义模型可见契约和组件边界，不代表全部实现或验收已完成。Team 内部调度器与子 agent 权限模型不在本次重写范围。
 
 关联文档
 
@@ -10,14 +10,19 @@
 
 ## 1. 结论
 
-主 agent 不应该读取子 agent 的状态机。主 agent 只应该读取邮箱消息。
+**主 agent 可以通过工具查询子 agent 状态，可以发送消息和控制请求，但不能直接修改子 agent 状态或接管其生命周期。**
+
+- 查询是只读观察，不隐式关闭、恢复、对账改写或创建执行者。
+- 发消息只登记投递事实。关闭、中断、恢复、审批和回答等请求由收件侧运行时校验并执行，投递成功不表示操作已生效。
+- 子 agent 的运行状态和真实执行结果由收件侧运行时负责。父侧不再维护一套镜像生命周期状态机。
+- 当前派发集合的 required 结果全部交付并消费后，父 turn 可以结束；不要求逐个查询或关闭 child。允许按需查询，不把查询当作完成凭据。
 
 邮箱消息同时携带两样东西。
 
 - 子任务状态，running、completed、failed、canceled、timed_out、needs_attention。
 - 子任务结果，完整正文、摘要或结果引用。
 
-邮箱是唯一模型可见通道。lease、epoch、version、attempt、wake reason、delivery receipt、batch 内部任务行、parked 分段都属于控制面，不进入父模型上下文。
+邮箱是任务报告和完成消费的权威通道，不是唯一允许的观察入口。状态和事件查询工具可以返回有界只读投影；投递工具可以返回 accepted / queued 回执。lease、epoch、内部版本、恢复次数和 parked 分段不作为模型需要维护的状态。
 
 执行等待和 turn 收尾必须拆开。
 
@@ -54,7 +59,7 @@ child 终态、batch 终态、mailbox 消息、supervision obligation、runtime 
 
 ## 3. 设计原则
 
-1. 邮箱是唯一模型可见子任务通道。UI 和调试接口不是模型通道。
+1. 父侧可查询、可发消息，不直接写 child 状态。报告消费走邮箱，查询不夹带生命周期写入，回执不冒充执行结果。
 2. 消息是事件，不是状态快照。消息写入后不可变。
 3. 终态消息必须同时携带状态和结果。不能只报“完成”，不给结果。
 4. 失败也是结果。completed、failed、canceled、timed_out 是终态。needs_attention 是可决策消息，不是成功，也不自动结束等待。
@@ -62,7 +67,7 @@ child 终态、batch 终态、mailbox 消息、supervision obligation、runtime 
 6. 步骤就绪和 turn 收尾分离。前者可以部分满足，后者必须严格。
 7. 主 agent 默认不因 child 存在而 park。只有没有可执行工作或被显式依赖阻塞时才等待。
 8. 没有无限等待。每个 wait 都有 deadline、watchdog 或明确的人工决策出口。
-9. 控制面隐藏。lease、epoch、version、attempt、receipt 只存在于内部。
+9. 控制面隐藏。lease、epoch、内部 version、attempt 只存在于内部；模型可见投递回执只表达受理事实。
 10. 低耦合。领域层不依赖具体 SQLite 表、CLI 或 Web UI。
 11. UI 只做投影。UI 不授权、不推进、不消费。
 12. 旧数据只读解释。新写入只走新协议。
@@ -83,7 +88,7 @@ child 终态、batch 终态、mailbox 消息、supervision obligation、runtime 
 | AttentionCase | 需要人决策的异常 | mailbox 和 runtime state |
 | Projection | UI 或 observe 的只读视图 | projection service |
 
-模型只能看到 ChildReport。其他概念都是内部或人类可见。
+模型可以看到 ChildReport、工具返回的状态/事件只读投影和投递回执。其他概念保留在内部；模型不负责推进子 agent 状态机。
 
 > 2026-12-14 implementation note: the model-facing result surface is
 > `subagent_inspect_task` only. It reads batch task capsules and mailbox-v2
@@ -110,7 +115,7 @@ attention   需要人或上层策略决策
 terminal    finalized、canceled、failed、failed_integrity 的统一外部投影
 ```
 
-`terminal` 的内部细分可以保留，但父模型只看到邮箱消息和原因，不参与状态机。
+`terminal` 的内部细分可以保留，父模型可以查询其只读投影，但不参与或直接推进子 agent 状态机。
 
 子任务只保留七个状态。
 
@@ -142,7 +147,7 @@ abandoned
 | 平面 | 内容 | 可见对象 |
 |---|---|---|
 | 数据面 | 状态、摘要、结果正文、失败原因 | 父模型、UI、调试 |
-| 控制面 | lease、epoch、version、attempt、receipt、park 分段、wake 预算 | 调度器、恢复器、存储层 |
+| 控制面 | lease、epoch、内部 version、attempt、park 分段、wake 预算 | 调度器、恢复器、存储层 |
 
 数据面必须稳定、窄、可版本化。控制面可以继续演进，但不能改变模型契约。
 
@@ -181,7 +186,7 @@ seq
 
 字段约束
 
-- `message_id` 是幂等键，由 task id、child id、内部执行版本、kind、status 和结果版本共同派生。内部执行版本只参与幂等，不进入父模型可见字段。
+- `message_id` 是生产者的稳定幂等键。Direct terminal 使用父 turn、child/task 和内部执行代次确定唯一结果槽位，不能因候选状态或结果正文不同而另开槽位。内部执行代次不进入父模型需要维护的状态。
 - `task_id` 是父 agent 派发时看到的唯一任务标识。父 agent 不需要 batch id。
 - `kind` 只使用 progress、attention、terminal。
 - `kind=terminal` 时 `status` 只能是 completed、failed、canceled、timed_out。`kind=attention` 时 `status` 只能是 needs_attention。
@@ -201,6 +206,12 @@ seq
 - 消息只有在进入父模型上下文或父历史后，游标才推进。
 - 崩溃可能导致至少一次重投。父上下文按 `message_id` 去重，不承诺端到端 exactly-once。
 - 旧 turn 的消息不会静默丢弃。父 turn 收尾策略决定它是 required、detached 还是 attention。
+
+Direct child 可以跨多个 turn 接受任务；执行结束不等于 child 会话关闭。父侧只为会产生执行的派发登记 required，普通 send、close、resume、approve、answer 不创建新执行；已 materialize 的 batch worker 继续由 batch 账本和 outbox 负责，不重复登记 direct required。
+
+收件侧接受派发后，将本次 origin turn 和内部 generation 回显到真实终态事件。实时投影和恢复均优先使用事件身份，不能用 child 的最新状态快照替旧事件归属；旧结果不能满足新代次。Legacy 事件只有在执行归属唯一且一致时才能兼容，歧义时保留缺口而不猜“最新执行”。每轮有界产出随终态保存，历史回放不能借用后续轮次的 assistant 输出。
+
+宿主的完成订阅跨轮保留，在宿主启动/恢复时接线，在替换或宿主退出时释放；只读查询不负责补接线或对账。恢复扫描有界尾部中的真实 terminal，`final=false` 或较新的 runtime state 都不能吞掉已发生的旧轮结果。显示镜像仅用于展示，不能阻止修复缺失的 mailbox 结果。此处不承诺任意长度历史的全量修复，也不承诺任务 admission 与消费标记跨存储 exactly-once。
 
 ### 5.4 Progress 合并
 
@@ -348,7 +359,7 @@ active
 
 ### 7.4 Prompt 结构
 
-父模型看到的子任务上下文只包含三块。
+自动注入父模型的子任务上下文包含三块。按需调用只读状态/事件查询工具仍然允许，其结果不会代替终态报告消费。
 
 ```text
 Unread child reports
@@ -361,7 +372,7 @@ Attention cases
   reason, allowed decisions
 ```
 
-父模型不看到 batch id、lease、epoch、attempt、obligation policy、delivery receipt、wake reason 或 recovery counter。
+自动注入不附带 lease、epoch、attempt、obligation policy、wake reason 或 recovery counter。工具可以返回寻址所需的 batch id、有界任务状态及 accepted / queued 投递回执，但不要求父模型据此管理 child 生命周期。
 
 ### 7.5 端到端例子
 
@@ -606,7 +617,7 @@ Batch 和 Team 的内部 task graph、lease、节点状态不进入父模型上�
 
 ### 10.1 TurnGate
 
-TurnGate 只检查 required 结果。
+TurnGate 只检查当前父 turn 派发集合的 required 结果。同一 child 被再次派发时，报告须匹配本次 origin turn 和执行代次，不能用上一轮终态满足本轮任务。
 
 - 所有 required task 都已产生终态消息。
 - 结果正文或结果引用已被父上下文消费。
@@ -614,7 +625,7 @@ TurnGate 只检查 required 结果。
 - 没有未决 attention case。
 - 没有未完成的 required wait。
 
-任何一项缺失都不能 finalized。
+任何一项缺失都不能 finalized。只读查询观察到 completed、closed 或 actor 缺失均不能替代报告交付和消费；required 报告已全部消费后，也不要求再逐个查询或关闭 child。
 
 ### 10.2 Finalization policy
 
@@ -642,7 +653,7 @@ TurnGate 只检查 required 结果。
 
 | 视图 | 数据源 | 用途 |
 |---|---|---|
-| Model view | 未读邮箱消息 | 父模型决策 |
+| Model view | 未读邮箱消息、工具返回的有界只读状态/事件投影与投递回执 | 父模型决策，不直接修改 child 状态 |
 | Human view | 邮箱聚合和任务投影 | 用户观察 |
 | Debug view | 完整内部状态 | 运维和故障诊断 |
 
@@ -650,7 +661,7 @@ TurnGate 只检查 required 结果。
 
 ### 11.2 Model view 禁止字段
 
-以下字段不得出现在父模型 prompt、工具结果或 resume 消息中。
+以下内部协调字段不应成为父模型 prompt、工具结果或 resume 消息中需要解释或维护的协议。
 
 ```text
 lease_owner
@@ -661,14 +672,13 @@ attempt
 wake_reason
 wake_failures
 next_retry_at
-delivery_receipt
 parked_at
 parked_episode
 obligation_policy
-batch_id
-batch_task_state
 sweep_seq
 ```
+
+这里不禁止工具返回业务状态、寻址用 batch id 或 accepted / queued 回执。查询工具只读取状态和事件，不夹带 reconcile、close、revive、清理或 child 状态回写。`subagent_wait` 的结果消费只推进父侧报告游标，不接管 child 的运行状态。
 
 ### 11.3 Human view
 
@@ -698,7 +708,7 @@ UI 不显示 lease、epoch 和 CAS 细节，除非进入 debug 面板。
 | attempt/wake failures | 内部 | 调度器预算 |
 | lease owner/until | 内部 | 并发 fencing |
 | epoch/version | 内部 | CAS |
-| batch/task rows | 内部 | 执行账本 |
+| batch/task rows | 内部执行账本 | 允许工具提供有界只读状态投影，不提供父侧状态写入口 |
 | AgentWaitResult obligations/counts | 删除 | 改为 mailbox messages |
 | dynamicStatusCompleted 等 UI bool | 派生 | 从 durable phase 和消息派生 |
 | 旧 terminal string 兼容 | 只读 | 不再扩展 |
@@ -714,7 +724,7 @@ UI 不显示 lease、epoch 和 CAS 细节，除非进入 debug 面板。
 
 ## 14. 架构决策
 
-1. 邮箱是模型可见唯一通道。
+1. 主 agent 可通过工具查询状态和发送消息；child 状态与生命周期仅由其运行时推进，任务报告与完成消费走邮箱。
 2. 消息不可变，状态和结果同消息。
 3. 步骤等待和 turn 收尾分离。
 4. 主流程不因 child 存在而默认阻塞。

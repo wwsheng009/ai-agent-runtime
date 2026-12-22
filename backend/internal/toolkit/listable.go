@@ -201,7 +201,7 @@ func isBuiltinCoreToolName(name string) bool {
 		"subagent_spawn_batch", "spawn_subagents", "subagent_spawn", "subagent_wait",
 		"subagent_send", "subagent_input", "subagent_followup", "subagent_close", "subagent_resume",
 		"subagent_approve", "subagent_apply_worktree", "subagent_discard_worktree",
-		"team_run_create", "team_run_start", "team_run_status",
+		"team_run_create", "team_run_start", "team_run_status", "team_run_plan_propose",
 		"team_wait", "team_send", "team_mailbox",
 		"team_task_spec", "team_task_context", "team_task_report", "team_task_block",
 		"get_goal", "read_goal", "update_goal",

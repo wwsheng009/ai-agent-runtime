@@ -102,7 +102,7 @@ func TestBrokerCanonicalFamiliesAreRegisteredInTaxonomy(t *testing.T) {
 		"subagent_input", "subagent_approve", "subagent_answer", "subagent_wait",
 		"subagent_close", "subagent_resume", "subagent_apply_worktree",
 		"subagent_discard_worktree",
-		"team_run_create", "team_run_start", "team_run_status", "team_wait", "team_send", "team_mailbox", "team_task_spec",
+		"team_run_create", "team_run_start", "team_run_status", "team_run_plan_propose", "team_wait", "team_send", "team_mailbox", "team_task_spec",
 		"team_task_context", "team_task_report", "team_task_block",
 		"schedule_create", "schedule_list", "schedule_update", "schedule_delete",
 		"todos", "artifact_read", "get_goal", "update_goal",

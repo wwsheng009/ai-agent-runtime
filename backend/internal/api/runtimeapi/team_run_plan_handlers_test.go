@@ -14,7 +14,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-func TestTeamRunPlanAPIUpdateFreezeAndRejectStartedMutation(t *testing.T) {
+func TestTeamRunPlanAPIUpdateCASAndStartFreeze(t *testing.T) {
 	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team-plan-api.db")})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
@@ -67,7 +67,7 @@ func TestTeamRunPlanAPIUpdateFreezeAndRejectStartedMutation(t *testing.T) {
 		"plan":{
 			"schema_version":1,
 			"goal":"Edited goal",
-			"blueprint_key":"edited-team",
+			"template_key":"edited-team",
 			"workflow_key":"manual",
 			"role_assignments":[{"role":"lead","member_key":"lead","capacity":1},{"role":"backend","member_key":"backend","capacity":1}],
 			"tasks":[
@@ -81,22 +81,26 @@ func TestTeamRunPlanAPIUpdateFreezeAndRejectStartedMutation(t *testing.T) {
 		"/api/runtime/team-runs/"+createPayload.Run.ID+"/plan", planBody, nil)
 	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
 	var updatePayload struct {
-		Run      team.TeamRun          `json:"run"`
-		PlanEdit *team.TeamRunPlanEdit `json:"plan_edit"`
+		Run team.TeamRun `json:"run"`
 	}
 	require.NoError(t, json.Unmarshal(updated.Body.Bytes(), &updatePayload))
-	require.Equal(t, int64(1), updatePayload.PlanEdit.Revision)
 	require.Greater(t, updatePayload.Run.Version, createPayload.Run.Version)
+	var rawUpdated map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(updated.Body.Bytes(), &rawUpdated))
+	require.NotContains(t, rawUpdated, "plan_edit")
+	require.NotContains(t, rawUpdated, "execution_snapshot")
+	var updatedEnvelope map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(updatePayload.Run.Snapshot, &updatedEnvelope))
+	require.JSONEq(t, `"manual"`, string(updatedEnvelope["plan_source"]))
 
 	read := doRequest(http.MethodGet,
 		"/api/runtime/team-runs/"+createPayload.Run.ID+"/plan", "", nil)
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 	var readPayload struct {
-		Run      team.TeamRun          `json:"run"`
-		PlanEdit *team.TeamRunPlanEdit `json:"plan_edit"`
+		Run team.TeamRun `json:"run"`
 	}
 	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &readPayload))
-	require.Equal(t, int64(1), readPayload.PlanEdit.Revision)
+	require.Equal(t, updatePayload.Run.Version, readPayload.Run.Version)
 
 	started := doRequest(http.MethodPost,
 		"/api/runtime/team-runs/"+createPayload.Run.ID+"/start",
@@ -106,8 +110,7 @@ func TestTeamRunPlanAPIUpdateFreezeAndRejectStartedMutation(t *testing.T) {
 		Run team.TeamRun `json:"run"`
 	}
 	require.NoError(t, json.Unmarshal(started.Body.Bytes(), &startPayload))
-	require.NotEmpty(t, startPayload.Run.ExecutionSnapshotID)
-	require.NotEmpty(t, startPayload.Run.ExecutionSnapshotChecksum)
+	require.Equal(t, updatePayload.Run.SnapshotChecksum, startPayload.Run.SnapshotChecksum)
 
 	afterStart := doRequest(http.MethodPut,
 		"/api/runtime/team-runs/"+createPayload.Run.ID+"/plan", planBody, nil)

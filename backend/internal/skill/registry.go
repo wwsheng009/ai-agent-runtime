@@ -80,6 +80,35 @@ func NewRegistry(mcpManager MCPManager) *Registry {
 	}
 }
 
+// FilteredCopy returns a new registry containing only the named skills. An
+// empty allowlist returns the receiver unchanged so callers can treat it as
+// "inherit all"; callers that mean "no skills" must not route here. The source
+// registry is never mutated.
+func (r *Registry) FilteredCopy(allowedNames []string) *Registry {
+	if r == nil {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(allowedNames))
+	for _, name := range allowedNames {
+		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+			allowed[name] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return r
+	}
+	filtered := NewRegistry(r.mcpManager)
+	for _, item := range r.List() {
+		if item == nil {
+			continue
+		}
+		if _, ok := allowed[strings.ToLower(strings.TrimSpace(item.Name))]; ok {
+			_ = filtered.Register(item)
+		}
+	}
+	return filtered
+}
+
 // Register 注册 Skill
 func (r *Registry) Register(s *Skill) error {
 	r.mu.Lock()

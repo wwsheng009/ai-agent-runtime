@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func (s *SQLiteStore) CreateTeamDefinition(ctx context.Context, request TeamDefinitionCreateRequest) (*TeamDefinition, error) {
+func (s *SQLiteStore) CreateTeamTemplate(ctx context.Context, request TeamTemplateCreateRequest) (*TeamTemplate, error) {
 	ownerID, err := validateTeamResourceOwner(request.OwnerID)
 	if err != nil {
 		return nil, err
@@ -23,15 +23,15 @@ func (s *SQLiteStore) CreateTeamDefinition(ctx context.Context, request TeamDefi
 	if err != nil {
 		return nil, err
 	}
-	name, err := validateTeamDefinitionName(request.Name)
+	name, err := validateTeamTemplateName(request.Name)
 	if err != nil {
 		return nil, err
 	}
-	description, err := validateTeamDefinitionDescription(request.Description)
+	description, err := validateTeamTemplateDescription(request.Description)
 	if err != nil {
 		return nil, err
 	}
-	config, err := NormalizeTeamProductConfigJSON(request.Config, maxTeamDefinitionConfigBytes)
+	config, err := NormalizeTeamProductConfigJSON(request.Config, maxTeamTemplateConfigBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -47,20 +47,20 @@ func (s *SQLiteStore) CreateTeamDefinition(ctx context.Context, request TeamDefi
 	}
 
 	now := time.Now().UTC()
-	definition := &TeamDefinition{
+	definition := &TeamTemplate{
 		ID:          "tdef_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
 		OwnerID:     ownerID,
 		WorkspaceID: workspaceID,
 		Name:        name,
 		Description: description,
 		Version:     1,
-		Status:      TeamDefinitionStatusDraft,
+		Status:      TeamTemplateStatusDraft,
 		Config:      config,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO team_definitions (
+		INSERT INTO team_templates (
 			id, owner_id, workspace_id, name, description, status, version,
 			published_version, config_json, archived_at, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)
@@ -68,19 +68,19 @@ func (s *SQLiteStore) CreateTeamDefinition(ctx context.Context, request TeamDefi
 		definition.Description, definition.Status, definition.Version, string(definition.Config),
 		formatTime(now), formatTime(now))
 	if err != nil {
-		return nil, fmt.Errorf("insert Team Definition: %w", err)
+		return nil, fmt.Errorf("insert Team Template: %w", err)
 	}
 	return definition, nil
 }
 
-func (s *SQLiteStore) GetTeamDefinition(ctx context.Context, ownerID, definitionID string) (*TeamDefinition, error) {
+func (s *SQLiteStore) GetTeamTemplate(ctx context.Context, ownerID, templateID string) (*TeamTemplate, error) {
 	ownerID, err := validateTeamResourceOwner(ownerID)
 	if err != nil {
 		return nil, err
 	}
-	definitionID = strings.TrimSpace(definitionID)
-	if definitionID == "" {
-		return nil, fmt.Errorf("%w: definition_id is required", ErrTeamResourceInvalid)
+	templateID = strings.TrimSpace(templateID)
+	if templateID == "" {
+		return nil, fmt.Errorf("%w: template_id is required", ErrTeamResourceInvalid)
 	}
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -94,10 +94,10 @@ func (s *SQLiteStore) GetTeamDefinition(ctx context.Context, ownerID, definition
 	if err != nil {
 		return nil, err
 	}
-	return loadTeamDefinition(ctx, db, ownerID, definitionID)
+	return loadTeamTemplate(ctx, db, ownerID, templateID)
 }
 
-func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error) {
+func (s *SQLiteStore) ListTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error) {
 	ownerID, err := validateTeamResourceOwner(ownerID)
 	if err != nil {
 		return nil, err
@@ -118,7 +118,7 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 	if skip, err := s.ensureForRead(); err != nil {
 		return nil, err
 	} else if skip {
-		return []TeamDefinition{}, nil
+		return []TeamTemplate{}, nil
 	}
 	db, err := s.dbHandle()
 	if err != nil {
@@ -128,7 +128,7 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 	query := `
 		SELECT id, owner_id, workspace_id, name, description, status, version,
 			published_version, config_json, archived_at, created_at, updated_at
-		FROM team_definitions
+		FROM team_templates
 		WHERE owner_id = ? AND workspace_id = ? AND archived_at IS NULL
 		ORDER BY updated_at DESC, id ASC
 	`
@@ -139,12 +139,12 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list Team Definitions: %w", err)
+		return nil, fmt.Errorf("list Team Templates: %w", err)
 	}
 	defer rows.Close()
-	definitions := make([]TeamDefinition, 0)
+	definitions := make([]TeamTemplate, 0)
 	for rows.Next() {
-		definition, err := scanTeamDefinition(rows)
+		definition, err := scanTeamTemplate(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func (s *SQLiteStore) ListTeamDefinitions(ctx context.Context, ownerID, workspac
 	return definitions, rows.Err()
 }
 
-func (s *SQLiteStore) ListPublishedTeamDefinitions(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamDefinition, error) {
+func (s *SQLiteStore) ListPublishedTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error) {
 	ownerID, err := validateTeamResourceOwner(ownerID)
 	if err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func (s *SQLiteStore) ListPublishedTeamDefinitions(ctx context.Context, ownerID,
 	if skip, err := s.ensureForRead(); err != nil {
 		return nil, err
 	} else if skip {
-		return []TeamDefinition{}, nil
+		return []TeamTemplate{}, nil
 	}
 	db, err := s.dbHandle()
 	if err != nil {
@@ -184,24 +184,24 @@ func (s *SQLiteStore) ListPublishedTeamDefinitions(ctx context.Context, ownerID,
 	query := `
 		SELECT id, owner_id, workspace_id, name, description, status, version,
 			published_version, config_json, archived_at, created_at, updated_at
-		FROM team_definitions
+		FROM team_templates
 		WHERE owner_id = ? AND workspace_id = ? AND status = ? AND published_version IS NOT NULL
 			AND archived_at IS NULL
 		ORDER BY updated_at DESC, id ASC
 	`
-	args := []interface{}{ownerID, workspaceID, TeamDefinitionStatusPublished}
+	args := []interface{}{ownerID, workspaceID, TeamTemplateStatusPublished}
 	if limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, limit)
 	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list published Team Definitions: %w", err)
+		return nil, fmt.Errorf("list published Team Templates: %w", err)
 	}
 	defer rows.Close()
-	definitions := make([]TeamDefinition, 0)
+	definitions := make([]TeamTemplate, 0)
 	for rows.Next() {
-		definition, err := scanTeamDefinition(rows)
+		definition, err := scanTeamTemplate(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -210,24 +210,24 @@ func (s *SQLiteStore) ListPublishedTeamDefinitions(ctx context.Context, ownerID,
 	return definitions, rows.Err()
 }
 
-func (s *SQLiteStore) UpdateTeamDefinition(ctx context.Context, request TeamDefinitionUpdateRequest) (*TeamDefinition, error) {
+func (s *SQLiteStore) UpdateTeamTemplate(ctx context.Context, request TeamTemplateUpdateRequest) (*TeamTemplate, error) {
 	ownerID, err := validateTeamResourceOwner(request.OwnerID)
 	if err != nil {
 		return nil, err
 	}
-	definitionID := strings.TrimSpace(request.ID)
-	if definitionID == "" || request.ExpectedVersion <= 0 {
-		return nil, fmt.Errorf("%w: definition_id and positive expected_version are required", ErrTeamResourceInvalid)
+	templateID := strings.TrimSpace(request.ID)
+	if templateID == "" || request.ExpectedVersion <= 0 {
+		return nil, fmt.Errorf("%w: template_id and positive expected_version are required", ErrTeamResourceInvalid)
 	}
-	name, err := validateTeamDefinitionName(request.Name)
+	name, err := validateTeamTemplateName(request.Name)
 	if err != nil {
 		return nil, err
 	}
-	description, err := validateTeamDefinitionDescription(request.Description)
+	description, err := validateTeamTemplateDescription(request.Description)
 	if err != nil {
 		return nil, err
 	}
-	config, err := NormalizeTeamProductConfigJSON(request.Config, maxTeamDefinitionConfigBytes)
+	config, err := NormalizeTeamProductConfigJSON(request.Config, maxTeamTemplateConfigBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -244,31 +244,31 @@ func (s *SQLiteStore) UpdateTeamDefinition(ctx context.Context, request TeamDefi
 
 	now := time.Now().UTC()
 	result, err := db.ExecContext(ctx, `
-		UPDATE team_definitions
+		UPDATE team_templates
 		SET name = ?, description = ?, config_json = ?, status = ?, version = version + 1, updated_at = ?
 		WHERE id = ? AND owner_id = ? AND version = ? AND archived_at IS NULL
-	`, name, description, string(config), TeamDefinitionStatusDraft, formatTime(now), definitionID, ownerID, request.ExpectedVersion)
+	`, name, description, string(config), TeamTemplateStatusDraft, formatTime(now), templateID, ownerID, request.ExpectedVersion)
 	if err != nil {
-		return nil, fmt.Errorf("update Team Definition: %w", err)
+		return nil, fmt.Errorf("update Team Template: %w", err)
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return nil, fmt.Errorf("count updated Team Definition rows: %w", err)
+		return nil, fmt.Errorf("count updated Team Template rows: %w", err)
 	}
 	if affected == 0 {
-		current, err := loadTeamDefinition(ctx, db, ownerID, definitionID)
+		current, err := loadTeamTemplate(ctx, db, ownerID, templateID)
 		if err != nil {
 			return nil, err
 		}
 		if current == nil {
-			return nil, ErrTeamDefinitionNotFound
+			return nil, ErrTeamTemplateNotFound
 		}
 		if current.ArchivedAt != nil {
-			return nil, ErrTeamDefinitionArchived
+			return nil, ErrTeamTemplateArchived
 		}
-		return nil, fmt.Errorf("%w: expected %d, current %d", ErrTeamDefinitionVersionConflict, request.ExpectedVersion, current.Version)
+		return nil, fmt.Errorf("%w: expected %d, current %d", ErrTeamTemplateVersionConflict, request.ExpectedVersion, current.Version)
 	}
-	return loadTeamDefinition(ctx, db, ownerID, definitionID)
+	return loadTeamTemplate(ctx, db, ownerID, templateID)
 }
 
 func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCreateRequest) (*TeamRun, error) {
@@ -303,45 +303,26 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 	if len(requestedBy) > maxTeamResourceOwnerIDLength {
 		return nil, fmt.Errorf("%w: requested_by must be at most %d bytes", ErrTeamResourceInvalid, maxTeamResourceOwnerIDLength)
 	}
-	definitionID := strings.TrimSpace(request.DefinitionID)
-	planID := strings.TrimSpace(request.PlanID)
-	if planID != "" && len(planID) > maxTeamResourceKeyLength {
-		return nil, fmt.Errorf("%w: plan_id must be at most %d bytes", ErrTeamPlanInvalid, maxTeamResourceKeyLength)
+	templateID := strings.TrimSpace(request.TemplateID)
+	if templateID == "" && request.ExpectedTemplateVersion != 0 {
+		return nil, fmt.Errorf("%w: expected_template_version requires template_id", ErrTeamResourceInvalid)
 	}
-	if planID != "" && request.PlanRevision <= 0 {
-		return nil, fmt.Errorf("%w: positive plan_revision is required with plan_id", ErrTeamPlanInvalid)
-	}
-	if planID == "" && request.PlanRevision != 0 {
-		return nil, fmt.Errorf("%w: plan_revision requires plan_id", ErrTeamResourceInvalid)
-	}
-	if planID != "" && (definitionID != "" || request.ExpectedDefinitionVersion != 0) {
-		return nil, fmt.Errorf("%w: supply either plan_id or definition_id, not both", ErrTeamResourceInvalid)
-	}
-	if definitionID == "" && request.ExpectedDefinitionVersion != 0 {
-		return nil, fmt.Errorf("%w: expected_definition_version requires definition_id", ErrTeamResourceInvalid)
-	}
-	if definitionID != "" && request.ExpectedDefinitionVersion <= 0 {
-		return nil, fmt.Errorf("%w: positive expected_definition_version is required with definition_id", ErrTeamResourceInvalid)
+	if templateID != "" && request.ExpectedTemplateVersion <= 0 {
+		return nil, fmt.Errorf("%w: positive expected_template_version is required with template_id", ErrTeamResourceInvalid)
 	}
 	var inlineConfig json.RawMessage
-	if planID != "" {
-		if len(bytesTrimSpace(request.Config)) == 0 {
-			inlineConfig = json.RawMessage(`{}`)
-		} else {
-			inlineConfig, err = NormalizeTeamProductConfigJSON(request.Config, maxTeamDefinitionConfigBytes)
-			if err != nil {
-				return nil, &TeamRunPlanValidationError{Findings: []TeamPlanFinding{
-					teamPlanFinding("config", "runtime_config_invalid", err.Error()),
-				}}
-			}
-		}
-	} else if definitionID == "" {
-		inlineConfig, err = NormalizeTeamProductConfigJSON(request.Config, maxTeamDefinitionConfigBytes)
+	if templateID == "" {
+		inlineConfig, err = NormalizeTeamProductConfigJSON(request.Config, maxTeamTemplateConfigBytes)
 		if err != nil {
 			return nil, err
 		}
 	} else if len(bytesTrimSpace(request.Config)) > 0 {
-		return nil, fmt.Errorf("%w: supply either definition_id or inline config, not both", ErrTeamResourceInvalid)
+		inlineConfig, err = NormalizeTeamProductConfigJSON(request.Config, maxTeamTemplateConfigBytes)
+		if err != nil {
+			return nil, &TeamRunPlanValidationError{Findings: []TeamPlanFinding{
+				teamPlanFinding("config", "runtime_config_invalid", err.Error()),
+			}}
+		}
 	}
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
@@ -352,29 +333,25 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 
 	keyHash := digestTeamResource([]byte("create_team_run_draft\x00" + idempotencyKey))
 	requestBody := struct {
-		Action            string          `json:"action"`
-		OwnerID           string          `json:"owner_id"`
-		WorkspaceID       string          `json:"workspace_id"`
-		SourceSessionID   string          `json:"source_session_id,omitempty"`
-		RequestedBy       string          `json:"requested_by"`
-		DefinitionID      string          `json:"definition_id,omitempty"`
-		DefinitionVersion int64           `json:"definition_version,omitempty"`
-		PlanID            string          `json:"plan_id,omitempty"`
-		PlanRevision      int64           `json:"plan_revision,omitempty"`
-		Goal              string          `json:"goal"`
-		Config            json.RawMessage `json:"config,omitempty"`
+		Action          string          `json:"action"`
+		OwnerID         string          `json:"owner_id"`
+		WorkspaceID     string          `json:"workspace_id"`
+		SourceSessionID string          `json:"source_session_id,omitempty"`
+		RequestedBy     string          `json:"requested_by"`
+		TemplateID      string          `json:"template_id,omitempty"`
+		TemplateVersion int64           `json:"template_version,omitempty"`
+		Goal            string          `json:"goal"`
+		Config          json.RawMessage `json:"config,omitempty"`
 	}{
-		Action:            "create_team_run_draft",
-		OwnerID:           ownerID,
-		WorkspaceID:       workspaceID,
-		SourceSessionID:   sourceSessionID,
-		RequestedBy:       requestedBy,
-		DefinitionID:      definitionID,
-		DefinitionVersion: request.ExpectedDefinitionVersion,
-		PlanID:            planID,
-		PlanRevision:      request.PlanRevision,
-		Goal:              goal,
-		Config:            inlineConfig,
+		Action:          "create_team_run_draft",
+		OwnerID:         ownerID,
+		WorkspaceID:     workspaceID,
+		SourceSessionID: sourceSessionID,
+		RequestedBy:     requestedBy,
+		TemplateID:      templateID,
+		TemplateVersion: request.ExpectedTemplateVersion,
+		Goal:            goal,
+		Config:          inlineConfig,
 	}
 	requestBytes, err := json.Marshal(requestBody)
 	if err != nil {
@@ -397,86 +374,83 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		}
 
 		config := inlineConfig
-		var definitionVersion *int64
-		var pinnedPlanRevision *TeamPlanRevision
+		var templateVersion *int64
 		var canonicalPlanConfig json.RawMessage
-		var resolvedProfiles []TeamBlueprintResolvedProfileReference
-		var blueprint *TeamBlueprint
-		var blueprintConfig json.RawMessage
+		var blueprint *TeamTemplateConfig
+		var templateConfig json.RawMessage
 		var resolvedMemberBindings []TeamRunResolvedMemberBinding
-		if planID != "" {
-			plan, err := loadTeamPlanTx(ctx, tx, ownerID, workspaceID, planID)
-			if err != nil {
-				return err
-			}
-			if plan == nil {
-				return ErrTeamPlanNotFound
-			}
-			pinnedPlanRevision, err = loadTeamPlanRevisionTx(
-				ctx, tx, ownerID, workspaceID, planID, request.PlanRevision,
-			)
-			if err != nil {
-				return err
-			}
-			if pinnedPlanRevision == nil {
-				return ErrTeamPlanRevisionNotFound
-			}
-			canonicalPlanConfig, _, err = validateTeamPlanRevisionForRun(pinnedPlanRevision)
-			if err != nil {
-				return err
-			}
-			config, err = teamPlanRevisionToRunConfig(*pinnedPlanRevision, inlineConfig)
-			if err != nil {
-				return err
-			}
-			resolvedProfiles = cloneTeamBlueprintResolvedProfiles(pinnedPlanRevision.ResolvedProfiles)
-			blueprintRevision, err := loadTeamDefinitionVersionTx(
-				ctx,
-				tx,
-				ownerID,
-				workspaceID,
-				pinnedPlanRevision.BlueprintDefinitionID,
-				pinnedPlanRevision.BlueprintVersion,
-			)
-			if err != nil {
-				return err
-			}
-			if blueprintRevision == nil {
-				return ErrTeamPlanBlueprintNotFound
-			}
-			blueprint, blueprintConfig, err = TeamBlueprintFromConfig(blueprintRevision.Config)
-			if err != nil {
-				return fmt.Errorf("decode pinned Blueprint for Run snapshot: %w", err)
-			}
-			resolvedMemberBindings, err = loadTeamBlueprintMemberBindingsTx(ctx, tx, workspaceID, blueprint)
-			if err != nil {
-				return err
-			}
-		} else if definitionID != "" {
-			definition, err := loadTeamDefinitionTx(ctx, tx, ownerID, definitionID)
+		var planSource string
+		var planContentHash string
+		var templateRevisionID string
+		var templateContentHash string
+		if templateID != "" {
+			definition, err := loadTeamTemplateTx(ctx, tx, ownerID, templateID)
 			if err != nil {
 				return err
 			}
 			if definition == nil {
-				return ErrTeamDefinitionNotFound
+				return ErrTeamTemplateNotFound
 			}
 			if definition.ArchivedAt != nil {
-				return ErrTeamDefinitionArchived
+				return ErrTeamTemplateArchived
 			}
 			if definition.WorkspaceID != workspaceID {
-				return ErrTeamDefinitionNotFound
+				return ErrTeamTemplateNotFound
 			}
-			if definition.Version != request.ExpectedDefinitionVersion {
-				return fmt.Errorf("%w: expected %d, current %d", ErrTeamDefinitionVersionConflict, request.ExpectedDefinitionVersion, definition.Version)
+			if definition.Version != request.ExpectedTemplateVersion {
+				return fmt.Errorf("%w: expected %d, current %d", ErrTeamTemplateVersionConflict, request.ExpectedTemplateVersion, definition.Version)
 			}
-			config = definition.Config
 			version := definition.Version
-			definitionVersion = &version
-			blueprint, blueprintConfig, err = TeamBlueprintFromConfig(definition.Config)
-			if err != nil {
-				return fmt.Errorf("decode Team Definition Blueprint for Run snapshot: %w", err)
+			templateVersion = &version
+			if blueprint, templateConfig, err = TeamTemplateConfigFromJSON(definition.Config); err != nil {
+				return fmt.Errorf("decode Team Template config for Run snapshot: %w", err)
 			}
-			resolvedMemberBindings, err = loadTeamBlueprintMemberBindingsTx(ctx, tx, workspaceID, blueprint)
+			if blueprint != nil && blueprint.Workflow != nil {
+				if definition.PublishedVersion <= 0 || definition.PublishedVersion != definition.Version {
+					return fmt.Errorf("%w: workflow-backed Team Template must be published before Run creation", ErrTeamResourceInvalid)
+				}
+				revision, err := loadTeamTemplateVersionTx(ctx, tx, ownerID, workspaceID, definition.ID, definition.PublishedVersion)
+				if err != nil {
+					return err
+				}
+				if revision == nil || !revision.Published {
+					return ErrTeamTemplateVersionNotFound
+				}
+				compilation, err := CompileTeamPlanFromTemplate(revision, goal)
+				if err != nil {
+					return err
+				}
+				runtimeConfig := inlineConfig
+				if len(bytesTrimSpace(runtimeConfig)) == 0 {
+					runtimeConfig = json.RawMessage(`{}`)
+				}
+				config, err = teamPlanConfigToRunConfig(compilation.Config, runtimeConfig)
+				if err != nil {
+					return err
+				}
+				canonicalPlanConfig = append(json.RawMessage(nil), compilation.Canonical...)
+				planSource = TeamRunPlanSourceCompiled
+				planContentHash = compilation.ContentHash
+				templateRevisionID = compilation.TemplateRevisionID
+				templateContentHash = compilation.TemplateContentHash
+				blueprint, templateConfig, err = TeamTemplateConfigFromJSON(revision.Config)
+				if err != nil {
+					return fmt.Errorf("decode published Team Template for Run snapshot: %w", err)
+				}
+			} else {
+				if len(bytesTrimSpace(inlineConfig)) > 0 {
+					return fmt.Errorf("%w: runtime config requires a Template with a Workflow", ErrTeamResourceInvalid)
+				}
+				if blueprint != nil {
+					// Template-backed goal-driven drafts keep the template
+					// in TemplateConfig and start with an empty runtime
+					// binding config. Session bindings are added separately.
+					config = json.RawMessage(`{}`)
+				} else {
+					config = definition.Config
+				}
+			}
+			resolvedMemberBindings, err = loadTeamTemplateMemberBindingsTx(ctx, tx, workspaceID, blueprint)
 			if err != nil {
 				return err
 			}
@@ -486,9 +460,8 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			return err
 		}
 		effectiveSettings, err := BuildTeamRunEffectiveSettings(TeamRunEffectiveSettingsInput{
-			Blueprint:        blueprint,
-			Config:           config,
-			ResolvedProfiles: resolvedProfiles,
+			Template: blueprint,
+			Config:   config,
 		})
 		if err != nil {
 			return fmt.Errorf("resolve effective Team settings for Run snapshot: %w", err)
@@ -502,28 +475,20 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			SourceSessionID:        sourceSessionID,
 			RequestedBy:            requestedBy,
 			Goal:                   goal,
-			DefinitionID:           definitionID,
-			DefinitionVersion:      definitionVersion,
+			TemplateID:             templateID,
+			TemplateVersion:        templateVersion,
+			PlanContentHash:        planContentHash,
+			PlanSource:             planSource,
+			TemplateRevisionID:     templateRevisionID,
+			TemplateContentHash:    templateContentHash,
 			PlanConfig:             canonicalPlanConfig,
 			ResolvedMemberBindings: resolvedMemberBindings,
-			BlueprintConfig:        blueprintConfig,
+			TemplateConfig:         templateConfig,
 			EffectiveSettings:      effectiveSettings,
 			EffectiveSettingsHash:  effectiveSettingsHash,
 			Config:                 config,
 			RequestID:              requestID,
 			IdempotencyHash:        keyHash,
-		}
-		if pinnedPlanRevision != nil {
-			snapshotEnvelope.PlanID = pinnedPlanRevision.PlanID
-			snapshotEnvelope.PlanRevision = pinnedPlanRevision.Revision
-			snapshotEnvelope.PlanRevisionID = pinnedPlanRevision.ID
-			snapshotEnvelope.PlanContentHash = pinnedPlanRevision.ContentHash
-			snapshotEnvelope.BlueprintDefinitionID = pinnedPlanRevision.BlueprintDefinitionID
-			snapshotEnvelope.BlueprintVersion = pinnedPlanRevision.BlueprintVersion
-			snapshotEnvelope.BlueprintRevisionID = pinnedPlanRevision.BlueprintRevisionID
-			snapshotEnvelope.BlueprintContentHash = pinnedPlanRevision.BlueprintContentHash
-			snapshotEnvelope.ResolvedProfiles = cloneTeamBlueprintResolvedProfiles(pinnedPlanRevision.ResolvedProfiles)
-			snapshotEnvelope.ResolvedWorkflow = cloneTeamWorkflowResolvedReference(pinnedPlanRevision.ResolvedWorkflow)
 		}
 		snapshot, err := json.Marshal(snapshotEnvelope)
 		if err != nil {
@@ -537,14 +502,14 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO team_runs (
 				id, owner_id, workspace_id, source_session_id, requested_by,
-				definition_id, definition_version, legacy_team_id,
-				goal, status, phase, compatibility_mode, snapshot_schema_version,
+				template_id, template_version,
+				goal, status, phase, snapshot_schema_version,
 				config_snapshot_json, snapshot_checksum, version, event_seq, summary_state,
 				idempotency_key_hash, request_digest, request_id, created_at, started_at, terminal_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, NULL, NULL)
 		`, runID, ownerID, workspaceID, nullString(sourceSessionID), requestedBy,
-			nullString(definitionID), nullInt64(definitionVersion),
-			goal, TeamRunStatusDraft, TeamRunPhaseDraft, TeamRunCompatibilityNone,
+			nullString(templateID), nullInt64(templateVersion),
+			goal, TeamRunStatusDraft, TeamRunPhaseDraft,
 			TeamRunSnapshotSchemaVersion, string(snapshot), digestTeamResource(snapshot),
 			TeamRunSummaryNotApplicable, keyHash, requestDigest, nullString(requestID), formatTime(now))
 		if err != nil {
@@ -679,17 +644,17 @@ func (s *SQLiteStore) listTeamRuns(
 	return runs, nil
 }
 
-type teamDefinitionRowScanner interface {
+type teamTemplateRowScanner interface {
 	Scan(dest ...any) error
 }
 
-func loadTeamDefinition(ctx context.Context, db *sql.DB, ownerID, definitionID string) (*TeamDefinition, error) {
+func loadTeamTemplate(ctx context.Context, db *sql.DB, ownerID, templateID string) (*TeamTemplate, error) {
 	row := db.QueryRowContext(ctx, `
 		SELECT id, owner_id, workspace_id, name, description, status, version,
 			published_version, config_json, archived_at, created_at, updated_at
-		FROM team_definitions WHERE owner_id = ? AND id = ?
-	`, ownerID, definitionID)
-	definition, err := scanTeamDefinition(row)
+		FROM team_templates WHERE owner_id = ? AND id = ?
+	`, ownerID, templateID)
+	definition, err := scanTeamTemplate(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -699,13 +664,13 @@ func loadTeamDefinition(ctx context.Context, db *sql.DB, ownerID, definitionID s
 	return &definition, nil
 }
 
-func loadTeamDefinitionTx(ctx context.Context, tx *sql.Tx, ownerID, definitionID string) (*TeamDefinition, error) {
+func loadTeamTemplateTx(ctx context.Context, tx *sql.Tx, ownerID, templateID string) (*TeamTemplate, error) {
 	row := tx.QueryRowContext(ctx, `
 		SELECT id, owner_id, workspace_id, name, description, status, version,
 			published_version, config_json, archived_at, created_at, updated_at
-		FROM team_definitions WHERE owner_id = ? AND id = ?
-	`, ownerID, definitionID)
-	definition, err := scanTeamDefinition(row)
+		FROM team_templates WHERE owner_id = ? AND id = ?
+	`, ownerID, templateID)
+	definition, err := scanTeamTemplate(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -715,9 +680,9 @@ func loadTeamDefinitionTx(ctx context.Context, tx *sql.Tx, ownerID, definitionID
 	return &definition, nil
 }
 
-func scanTeamDefinition(row teamDefinitionRowScanner) (TeamDefinition, error) {
+func scanTeamTemplate(row teamTemplateRowScanner) (TeamTemplate, error) {
 	var (
-		definition    TeamDefinition
+		definition    TeamTemplate
 		config        string
 		published     sql.NullInt64
 		archivedAtRaw sql.NullString
@@ -730,11 +695,11 @@ func scanTeamDefinition(row teamDefinitionRowScanner) (TeamDefinition, error) {
 		&published, &config,
 		&archivedAtRaw, &createdAtRaw, &updatedAtRaw,
 	); err != nil {
-		return TeamDefinition{}, fmt.Errorf("scan Team Definition: %w", err)
+		return TeamTemplate{}, fmt.Errorf("scan Team Template: %w", err)
 	}
 	definition.Config = json.RawMessage(config)
 	if strings.TrimSpace(definition.Status) == "" {
-		definition.Status = TeamDefinitionStatusDraft
+		definition.Status = TeamTemplateStatusDraft
 	}
 	if published.Valid {
 		definition.PublishedVersion = published.Int64
@@ -765,15 +730,14 @@ func loadTeamRunByIdempotencyTx(ctx context.Context, tx *sql.Tx, ownerID, keyHas
 func loadTeamRun(ctx context.Context, db *sql.DB, ownerID, runID string) (*TeamRun, error) {
 	return scanTeamRun(db.QueryRowContext(ctx, `
 		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
-			COALESCE(definition_id, ''), definition_version,
-			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
+			COALESCE(template_id, ''), template_version,
+			goal, status, phase,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,
 			COALESCE(request_id, ''), created_at, started_at, terminal_at,
 			COALESCE(start_idempotency_key_hash, ''), COALESCE(start_request_digest, ''),
 			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, ''),
-			COALESCE(plan_edit_revision, 0), COALESCE(execution_snapshot_id, ''),
-			COALESCE(execution_snapshot_checksum, ''), COALESCE(retry_of_run_id, ''),
+			COALESCE(retry_of_run_id, ''),
 			COALESCE(attempt_number, 1), COALESCE(last_operation_id, '')
 		FROM team_runs WHERE owner_id = ? AND id = ?
 	`, ownerID, runID))
@@ -782,15 +746,14 @@ func loadTeamRun(ctx context.Context, db *sql.DB, ownerID, runID string) (*TeamR
 func loadTeamRunTx(ctx context.Context, tx *sql.Tx, ownerID, runID string) (*TeamRun, error) {
 	return scanTeamRun(tx.QueryRowContext(ctx, `
 		SELECT id, owner_id, workspace_id, COALESCE(source_session_id, ''), COALESCE(requested_by, ''),
-			COALESCE(definition_id, ''), definition_version,
-			COALESCE(legacy_team_id, ''), goal, status, phase, compatibility_mode,
+			COALESCE(template_id, ''), template_version,
+			goal, status, phase,
 			snapshot_schema_version, config_snapshot_json, snapshot_checksum, version,
 			event_seq, summary_state, idempotency_key_hash, request_digest,
 			COALESCE(request_id, ''), created_at, started_at, terminal_at,
 			COALESCE(start_idempotency_key_hash, ''), COALESCE(start_request_digest, ''),
 			COALESCE(start_operation_id, ''), COALESCE(start_operation_request_id, ''),
-			COALESCE(plan_edit_revision, 0), COALESCE(execution_snapshot_id, ''),
-			COALESCE(execution_snapshot_checksum, ''), COALESCE(retry_of_run_id, ''),
+			COALESCE(retry_of_run_id, ''),
 			COALESCE(attempt_number, 1), COALESCE(last_operation_id, '')
 		FROM team_runs WHERE owner_id = ? AND id = ?
 	`, ownerID, runID))
@@ -805,9 +768,8 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		run                TeamRun
 		sourceSessionID    string
 		requestedBy        string
-		definitionID       sql.NullString
-		definitionVersion  sql.NullInt64
-		legacyTeamID       sql.NullString
+		templateID         sql.NullString
+		templateVersion    sql.NullInt64
 		snapshot           string
 		createdAtRaw       string
 		startedAtRaw       sql.NullString
@@ -819,13 +781,12 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 	)
 	err := row.Scan(
 		&run.ID, &run.OwnerID, &run.WorkspaceID, &sourceSessionID, &requestedBy,
-		&definitionID, &definitionVersion,
-		&legacyTeamID, &run.Goal, &run.Status, &run.Phase, &run.CompatibilityMode,
+		&templateID, &templateVersion,
+		&run.Goal, &run.Status, &run.Phase,
 		&run.SnapshotSchema, &snapshot, &run.SnapshotChecksum, &run.Version,
 		&run.EventSeq, &run.SummaryState, &run.IdempotencyKeyHash, &run.RequestDigest,
 		&run.RequestID, &createdAtRaw, &startedAtRaw, &terminalAtRaw,
 		&startKeyHash, &startRequestDigest, &startOperationID, &startOperationReq,
-		&run.PlanEditRevision, &run.ExecutionSnapshotID, &run.ExecutionSnapshotChecksum,
 		&run.RetryOfRunID, &run.AttemptNumber, &run.LastOperationID,
 	)
 	if err != nil {
@@ -834,14 +795,13 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		}
 		return nil, fmt.Errorf("scan Team Run: %w", err)
 	}
-	run.DefinitionID = definitionID.String
+	run.TemplateID = templateID.String
 	run.SourceSessionID = sourceSessionID
 	run.RequestedBy = requestedBy
-	if definitionVersion.Valid {
-		version := definitionVersion.Int64
-		run.DefinitionVersion = &version
+	if templateVersion.Valid {
+		version := templateVersion.Int64
+		run.TemplateVersion = &version
 	}
-	run.LegacyTeamID = legacyTeamID.String
 	run.StartIdempotencyKeyHash = startKeyHash
 	run.StartRequestDigest = startRequestDigest
 	run.StartOperationID = startOperationID
@@ -870,26 +830,21 @@ func scanTeamRun(row teamRunRowScanner) (*TeamRun, error) {
 		envelope.SourceSessionID != run.SourceSessionID ||
 		envelope.RequestedBy != run.RequestedBy ||
 		envelope.Goal != run.Goal ||
-		envelope.DefinitionID != run.DefinitionID ||
-		!sameOptionalInt64(envelope.DefinitionVersion, run.DefinitionVersion) ||
+		envelope.TemplateID != run.TemplateID ||
+		!sameOptionalInt64(envelope.TemplateVersion, run.TemplateVersion) ||
 		envelope.IdempotencyHash != run.IdempotencyKeyHash ||
 		envelope.RequestID != run.RequestID {
 		return nil, fmt.Errorf("%w: snapshot metadata does not match Run row", ErrTeamRunSnapshotCorrupt)
 	}
-	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamDefinitionConfigBytes); err != nil {
+	if _, err := NormalizeTeamProductConfigJSON(envelope.Config, maxTeamTemplateConfigBytes); err != nil {
 		return nil, fmt.Errorf("%w: invalid config in snapshot: %v", ErrTeamRunSnapshotCorrupt, err)
 	}
 	if err := validateTeamRunPlanSnapshot(envelope); err != nil {
 		return nil, err
 	}
-	run.PlanID = envelope.PlanID
-	run.PlanRevision = envelope.PlanRevision
-	run.PlanRevisionID = envelope.PlanRevisionID
 	run.PlanContentHash = envelope.PlanContentHash
-	run.BlueprintDefinitionID = envelope.BlueprintDefinitionID
-	run.BlueprintVersion = envelope.BlueprintVersion
-	run.BlueprintRevisionID = envelope.BlueprintRevisionID
-	run.BlueprintContentHash = envelope.BlueprintContentHash
+	run.TemplateRevisionID = envelope.TemplateRevisionID
+	run.TemplateContentHash = envelope.TemplateContentHash
 	return &run, nil
 }
 
@@ -923,4 +878,4 @@ func sameOptionalInt64(left, right *int64) bool {
 	return *left == *right
 }
 
-var _ TeamDefinitionRunStore = (*SQLiteStore)(nil)
+var _ TeamTemplateRunStore = (*SQLiteStore)(nil)

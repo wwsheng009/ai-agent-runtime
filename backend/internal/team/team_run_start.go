@@ -1,6 +1,7 @@
 package team
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,9 +15,9 @@ import (
 
 // The product snapshot intentionally accepts the fields already used by the
 // lead planner/task graph contracts. Unknown fields remain available for later
-// phases, but Start only projects the fields represented below into the legacy
-// runtime. That keeps the compatibility boundary explicit instead of silently
-// pretending that arbitrary Definition JSON is executable.
+// phases, but Start only materializes the fields represented below into the
+// runtime. That keeps the execution boundary explicit instead of silently
+// pretending that arbitrary Template JSON is executable.
 type teamRunStartConfig struct {
 	Strategy      string                  `json:"strategy,omitempty"`
 	LeadSessionID string                  `json:"lead_session_id,omitempty"`
@@ -27,13 +28,25 @@ type teamRunStartConfig struct {
 	Teammates     []teamRunMemberSpec     `json:"teammates,omitempty"`
 	Tasks         []teamRunTaskSpec       `json:"tasks,omitempty"`
 	Dependencies  []teamRunDependencySpec `json:"dependencies,omitempty"`
+	// RoutingOverride freezes an explicit provider/model/reasoning route chosen
+	// when the Run draft is created. Task route resolution reads it from this
+	// immutable snapshot; teammates cannot override it at execution time.
+	RoutingOverride *teamRunRoutingOverride `json:"routing_override,omitempty"`
+}
+
+// teamRunRoutingOverride carries the Run-scoped routing override frozen into
+// the snapshot. Empty fields leave the corresponding resolver input at its
+// configured default.
+type teamRunRoutingOverride struct {
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type teamRunMemberSpec struct {
 	ID           string   `json:"id,omitempty"`
 	Name         string   `json:"name,omitempty"`
 	Role         string   `json:"role,omitempty"`
-	Profile      string   `json:"profile,omitempty"`
 	SessionID    string   `json:"session_id,omitempty"`
 	State        string   `json:"state,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
@@ -79,10 +92,6 @@ type teamRunProjectionDependency struct {
 	DependsOnID string
 }
 
-func deterministicTeamRunID(runID string) string {
-	return "teamrun_" + strings.TrimSpace(runID)
-}
-
 func deterministicTeamRunProjectionID(prefix, runID, reference string, index int) string {
 	seed := fmt.Sprintf("team-run-projection\x00%s\x00%s\x00%d", strings.TrimSpace(runID), strings.TrimSpace(reference), index)
 	return prefix + digestTeamResource([]byte(seed))[:32]
@@ -104,8 +113,7 @@ func deterministicTeamRunStartOperationID(startKeyHash string) string {
 func recoverTeamRunStartOperationRequestIDTx(ctx context.Context, tx *sql.Tx, run *TeamRun) error {
 	if run == nil ||
 		strings.TrimSpace(run.StartOperationID) == "" ||
-		strings.TrimSpace(run.StartOperationRequestID) != "" ||
-		strings.TrimSpace(run.LegacyTeamID) == "" {
+		strings.TrimSpace(run.StartOperationRequestID) != "" {
 		return nil
 	}
 
@@ -113,7 +121,7 @@ func recoverTeamRunStartOperationRequestIDTx(ctx context.Context, tx *sql.Tx, ru
 	if err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM sqlite_master
-			WHERE type = 'table' AND name = 'team_events'
+			WHERE type = 'table' AND name = 'team_run_events'
 		)
 	`).Scan(&eventsTableExists); err != nil {
 		return fmt.Errorf("check Team Run Start event table: %w", err)
@@ -125,11 +133,11 @@ func recoverTeamRunStartOperationRequestIDTx(ctx context.Context, tx *sql.Tx, ru
 	var payloadJSON string
 	err := tx.QueryRowContext(ctx, `
 		SELECT payload_json
-		FROM team_events
-		WHERE team_id = ? AND type = 'team.run.started'
+		FROM team_run_events
+		WHERE run_id = ? AND type = 'team.run.started'
 		ORDER BY seq DESC
 		LIMIT 1
-	`, run.LegacyTeamID).Scan(&payloadJSON)
+	`, run.ID).Scan(&payloadJSON)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil
@@ -160,23 +168,40 @@ func recoverTeamRunStartOperationRequestIDTx(ctx context.Context, tx *sql.Tx, ru
 	return nil
 }
 
-func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now time.Time) (*teamRunProjection, error) {
+func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now time.Time, previewProvisioning bool) (*teamRunProjection, error) {
 	var config teamRunStartConfig
 	if err := json.Unmarshal(envelope.Config, &config); err != nil {
 		return nil, fmt.Errorf("%w: decode executable Team Run config: %v", ErrTeamResourceInvalid, err)
 	}
+	// Use only the verified Plan, never a runtime binding or legacy task field.
+	// The executable JSON stays byte-compatible with earlier snapshots.
+	var bestEffort map[string]bool
+	if envelope.SchemaVersion >= 4 && len(envelope.PlanConfig) > 0 {
+		var plan TeamPlanConfig
+		if err := json.Unmarshal(envelope.PlanConfig, &plan); err != nil {
+			return nil, fmt.Errorf("%w: decode task policy: %v", ErrTeamRunSnapshotCorrupt, err)
+		}
+		bestEffort = make(map[string]bool)
+		for _, task := range plan.Tasks {
+			if task.bestEffort() {
+				bestEffort[task.ID] = true
+			}
+		}
+	}
 
 	projection := &teamRunProjection{
 		Team: Team{
-			ID:            deterministicTeamRunID(run.ID),
-			WorkspaceID:   strings.TrimSpace(run.WorkspaceID),
-			LeadSessionID: strings.TrimSpace(config.LeadSessionID),
-			Status:        TeamStatusActive,
-			Strategy:      strings.TrimSpace(config.Strategy),
-			MaxTeammates:  config.MaxTeammates,
-			MaxWriters:    config.MaxWriters,
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			ID:                      strings.TrimSpace(run.ID),
+			WorkspaceID:             strings.TrimSpace(run.WorkspaceID),
+			LeadSessionID:           strings.TrimSpace(config.LeadSessionID),
+			Status:                  TeamStatusActive,
+			Strategy:                strings.TrimSpace(config.Strategy),
+			MaxTeammates:            config.MaxTeammates,
+			MaxWriters:              config.MaxWriters,
+			CreatedAt:               now,
+			UpdatedAt:               now,
+			ExecutionPromptSnapshot: append(json.RawMessage(nil), run.Snapshot...),
+			ExecutionPromptChecksum: run.SnapshotChecksum,
 		},
 		Teammates:    make([]Teammate, 0),
 		Tasks:        make([]Task, 0),
@@ -200,18 +225,15 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 		})
 	}
 
-	memberSpecs := make([]teamRunMemberSpec, 0, len(config.Members)+len(config.Teammates))
-	memberSpecs = append(memberSpecs, config.Members...)
-	memberSpecs = append(memberSpecs, config.Teammates...)
-	if teamRunNeedsLeadTeammate(memberSpecs, config) {
-		memberSpecs = append(memberSpecs, teamRunMemberSpec{
-			ID:        "lead",
-			Name:      "Lead",
-			Role:      "lead",
-			Profile:   teamRunLeadProfileKey(envelope),
-			SessionID: strings.TrimSpace(config.LeadSessionID),
-			State:     string(TeammateStateIdle),
-		})
+	var memberSpecs []teamRunMemberSpec
+	if previewProvisioning {
+		var err error
+		memberSpecs, _, err = teamRunPreviewMemberSpecs(config, envelope)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		memberSpecs = teamRunMemberSpecs(config, envelope)
 	}
 	if len(memberSpecs) == 0 {
 		add(PreflightFinding{
@@ -250,10 +272,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 		if name == "" {
 			name = rawID
 		}
-		profile := strings.TrimSpace(spec.Profile)
-		if profile == "" {
-			profile = strings.TrimSpace(spec.Role)
-		}
+		memberKey := rawID
 		state := TeammateState(strings.ToLower(strings.TrimSpace(spec.State)))
 		if state == "" {
 			state = TeammateStateIdle
@@ -287,7 +306,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			ID:           memberID,
 			TeamID:       projection.Team.ID,
 			Name:         name,
-			Profile:      profile,
+			MemberKey:    memberKey,
 			SessionID:    sessionID,
 			State:        state,
 			Capabilities: append([]string(nil), spec.Capabilities...),
@@ -298,17 +317,22 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 		memberRefs[rawID] = memberID
 		memberRefs[memberID] = memberID
 		memberByID[memberID] = mate
-		if sessionID != "" && state == TeammateStateIdle {
+		if (sessionID != "" || previewProvisioning) && state == TeammateStateIdle {
 			readyMembers++
 		} else if state == TeammateStateBusy || state == TeammateStateBlocked {
 			activeMembers++
-		} else if sessionID == "" {
+		}
+		if sessionID == "" {
+			remediation := "Bind the teammate to a valid runtime session before assigning work."
+			if previewProvisioning {
+				remediation = "Start will attempt to provision this session. Route preview uses the currently available defaults."
+			}
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
 				Code:        PreflightCodeTeammateSessionMissing,
 				TeammateID:  rawID,
 				Message:     "The snapshot teammate has no bound runtime session.",
-				Remediation: "Bind the teammate to a valid runtime session before assigning work.",
+				Remediation: remediation,
 			})
 		}
 	}
@@ -394,7 +418,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			} else {
 				assigneeID = &mapped
 				mate := memberByID[mapped]
-				if strings.TrimSpace(mate.SessionID) == "" {
+				if strings.TrimSpace(mate.SessionID) == "" && !previewProvisioning {
 					add(PreflightFinding{
 						Severity:    PreflightSeverityBlocker,
 						Code:        PreflightCodeTaskAssigneeSessionMissing,
@@ -452,6 +476,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			DifficultyRationale: strings.TrimSpace(spec.DifficultyRationale),
 			TaskType:            strings.TrimSpace(spec.TaskType),
 			TaskSubject:         strings.TrimSpace(spec.TaskSubject),
+			BestEffort:          bestEffort[rawID],
 			Inputs:              append([]string(nil), spec.Inputs...),
 			ReadPaths:           append([]string(nil), spec.ReadPaths...),
 			WritePaths:          append([]string(nil), spec.WritePaths...),
@@ -549,13 +574,75 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 	return projection, nil
 }
 
+// Preflight and Plan validation can consult pending slots without creating
+// sessions. A pending lead is a valid role even when it has no assigned task
+// and hence no projected teammate. Start rechecks the actual bound snapshot.
+func teamRunPreviewMemberSpecs(config teamRunStartConfig, envelope teamRunSnapshotEnvelope) ([]teamRunMemberSpec, bool, error) {
+	blueprint, err := templateConfigFromSnapshot(envelope.TemplateConfig)
+	if err != nil {
+		return nil, false, err
+	}
+	return teamRunPreviewMembersForTemplateConfig(config, envelope, blueprint)
+}
+
+func teamRunPreviewMembersForTemplateConfig(config teamRunStartConfig, envelope teamRunSnapshotEnvelope, blueprint *TeamTemplateConfig) ([]teamRunMemberSpec, bool, error) {
+	if blueprint == nil {
+		return teamRunMemberSpecs(config, envelope), false, nil
+	}
+	// Start only merges Blueprint defaults when a binding is written.
+	slots, err := teamRunSessionSlotsForTemplateConfig(envelope, blueprint)
+	if err != nil {
+		return nil, false, err
+	}
+	pending, pendingLead := false, false
+	for _, slot := range slots {
+		if strings.TrimSpace(slot.SessionID) == "" {
+			pending = true
+			if slot.Path == "lead_session_id" {
+				pendingLead = true
+			}
+		}
+	}
+	if !pending {
+		return teamRunMemberSpecs(config, envelope), false, nil
+	}
+	object, err := teamRunBindingConfig(envelope.Config, blueprint)
+	if err != nil {
+		return nil, false, err
+	}
+	if raw := object["members"]; len(raw) != 0 {
+		var members []teamRunMemberSpec
+		if err := json.Unmarshal(raw, &members); err != nil {
+			return nil, false, fmt.Errorf("%w: decode Team Template members: %v", ErrTeamRunSnapshotCorrupt, err)
+		}
+		config.Members = members
+	}
+	return teamRunMemberSpecsWithLead(config, envelope, pendingLead), pendingLead, nil
+}
+
+// The member index participates in projected IDs. Start, previews, dispatch
+// and gate rework must all append an implicit lead in the same position.
+func teamRunMemberSpecs(config teamRunStartConfig, envelope teamRunSnapshotEnvelope) []teamRunMemberSpec {
+	return teamRunMemberSpecsWithLead(config, envelope, false)
+}
+
+func teamRunMemberSpecsWithLead(config teamRunStartConfig, envelope teamRunSnapshotEnvelope, pendingLead bool) []teamRunMemberSpec {
+	members := make([]teamRunMemberSpec, 0, len(config.Members)+len(config.Teammates)+1)
+	members = append(members, config.Members...)
+	members = append(members, config.Teammates...)
+	if (pendingLead || strings.TrimSpace(config.LeadSessionID) != "") && teamRunNeedsLeadTeammate(members, config) {
+		members = append(members, teamRunMemberSpec{
+			ID: "lead", Name: "Lead", Role: "lead",
+			SessionID: strings.TrimSpace(config.LeadSessionID), State: string(TeammateStateIdle),
+		})
+	}
+	return members
+}
+
 // teamRunNeedsLeadTeammate reports whether the Run assigns work to the lead
 // role without an explicit lead member. The lead session lives in
 // lead_session_id, but task assignees still need a projected teammate.
 func teamRunNeedsLeadTeammate(memberSpecs []teamRunMemberSpec, config teamRunStartConfig) bool {
-	if strings.TrimSpace(config.LeadSessionID) == "" {
-		return false
-	}
 	for _, spec := range memberSpecs {
 		if strings.EqualFold(strings.TrimSpace(spec.ID), "lead") {
 			return false
@@ -567,22 +654,6 @@ func teamRunNeedsLeadTeammate(memberSpecs []teamRunMemberSpec, config teamRunSta
 		}
 	}
 	return false
-}
-
-func teamRunLeadProfileKey(envelope teamRunSnapshotEnvelope) string {
-	for _, profile := range envelope.ResolvedProfiles {
-		if strings.EqualFold(strings.TrimSpace(profile.MemberKey), "lead") {
-			if key := strings.TrimSpace(profile.ProfileKey); key != "" {
-				return key
-			}
-		}
-	}
-	if blueprint, err := blueprintFromSnapshot(envelope.BlueprintConfig); err == nil && blueprint != nil {
-		if key := strings.TrimSpace(blueprint.LeadProfileRef.ProfileKey); key != "" {
-			return key
-		}
-	}
-	return "lead"
 }
 
 func projectionTaskByRawID(tasks []Task, id string) *Task {
@@ -598,6 +669,27 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 	if s != nil {
 		s.teamRunSessionBindMu.Lock()
 		defer s.teamRunSessionBindMu.Unlock()
+	}
+	// Goal-driven drafts are inert until a reviewed Plan has been applied.
+	// Check this before provisioning Sessions so an invalid Start attempt has
+	// no execution-container side effects.
+	if s != nil {
+		if current, err := s.GetTeamRun(ctx, request.OwnerID, request.RunID); err == nil &&
+			teamRunIsDraft(current) {
+			if mode, modeErr := TeamRunPlanningMode(*current); modeErr == nil &&
+				mode == TeamTemplatePlanningModeGoalDriven {
+				var envelope teamRunSnapshotEnvelope
+				if json.Unmarshal(current.Snapshot, &envelope) == nil &&
+					len(bytes.TrimSpace(envelope.PlanConfig)) == 0 {
+					return nil, &TeamRunPreflightBlockedError{Findings: []PreflightFinding{{
+						Severity:    PreflightSeverityBlocker,
+						Code:        "team_plan_required",
+						Message:     "The goal-driven Run has no applied Lead Plan yet.",
+						Remediation: "Generate, review, and apply a Lead Plan before starting the Run.",
+					}}}
+				}
+			}
+		}
 	}
 	requestedVersion := request.ExpectedVersion
 	preparedVersion, prepareErr := s.prepareTeamRunSessionBindings(ctx, request)
@@ -693,26 +785,27 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			started = current
 			return nil
 		}
-		if current.Status != TeamRunStatusDraft || current.Phase != TeamRunPhaseDraft || current.LegacyTeamID != "" {
+		if !teamRunIsDraft(current) {
 			return ErrTeamRunInvalidTransition
 		}
 		if current.Version != request.ExpectedVersion {
 			return fmt.Errorf("%w: expected %d, current %d", ErrTeamRunVersionConflict, request.ExpectedVersion, current.Version)
 		}
 
-		executionSnapshot, err := freezeTeamRunExecutionSnapshotTx(ctx, tx, current, ownerID, requestID)
-		if err != nil {
-			return err
+		// Start freezes the Run by moving it out of draft. The Run snapshot is
+		// already the single authoritative configuration and Plan record.
+		if len(current.Snapshot) == 0 || digestTeamResource(current.Snapshot) != current.SnapshotChecksum {
+			return ErrTeamRunSnapshotCorrupt
 		}
 		var envelope teamRunSnapshotEnvelope
-		if err := json.Unmarshal(executionSnapshot.Snapshot, &envelope); err != nil {
+		if err := json.Unmarshal(current.Snapshot, &envelope); err != nil {
 			return fmt.Errorf("%w: decode snapshot for Start: %v", ErrTeamRunSnapshotCorrupt, err)
 		}
-		projection, err := buildTeamRunProjection(*current, envelope, time.Now().UTC())
+		projection, err := buildTeamRunProjection(*current, envelope, time.Now().UTC(), false)
 		if err != nil {
 			return err
 		}
-		if err := ensureTeamRunBudgetStateTx(ctx, tx, current.ID, projection.Team.ID, projection.Team.UpdatedAt); err != nil {
+		if err := ensureTeamRunBudgetStateTx(ctx, tx, current.ID, projection.Team.UpdatedAt); err != nil {
 			return err
 		}
 		// Verify bound sessions still exist before any write: otherwise Start
@@ -720,35 +813,6 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 		s.applySessionLivenessFindings(ctx, projection)
 		if blockers := teamRunProjectionBlockers(projection.Findings); len(blockers) > 0 {
 			return &TeamRunPreflightBlockedError{Findings: blockers}
-		}
-
-		var existingWorkspace string
-		existingTeamErr := tx.QueryRowContext(ctx, `SELECT workspace_id FROM teams WHERE id = ?`, projection.Team.ID).Scan(&existingWorkspace)
-		switch existingTeamErr {
-		case nil:
-			if strings.TrimSpace(existingWorkspace) != "" && strings.TrimSpace(existingWorkspace) != projection.Team.WorkspaceID {
-				return ErrTeamRunProjectionConflict
-			}
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE teams
-				SET workspace_id = ?, lead_session_id = ?, status = ?, strategy = ?, max_teammates = ?, max_concurrency = ?, max_writers = ?, updated_at = ?
-				WHERE id = ?
-			`, projection.Team.WorkspaceID, projection.Team.LeadSessionID, string(TeamStatusActive), projection.Team.Strategy,
-				projection.Team.MaxTeammates, projection.Team.MaxConcurrency, projection.Team.MaxWriters, formatTime(projection.Team.UpdatedAt), projection.Team.ID); err != nil {
-				return fmt.Errorf("activate existing legacy Team projection: %w", err)
-			}
-		case sql.ErrNoRows:
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO teams (
-					id, workspace_id, lead_session_id, status, strategy, max_teammates, max_concurrency, max_writers, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, projection.Team.ID, projection.Team.WorkspaceID, projection.Team.LeadSessionID, string(TeamStatusActive),
-				projection.Team.Strategy, projection.Team.MaxTeammates, projection.Team.MaxConcurrency, projection.Team.MaxWriters,
-				formatTime(projection.Team.CreatedAt), formatTime(projection.Team.UpdatedAt)); err != nil {
-				return fmt.Errorf("insert legacy Team projection: %w", err)
-			}
-		default:
-			return fmt.Errorf("check legacy Team projection: %w", existingTeamErr)
 		}
 
 		matesByID := make(map[string]Teammate, len(projection.Teammates))
@@ -767,7 +831,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 				}
 			}
 			record := AgentControlTaskRecord(task, mate)
-			if err := s.insertAgentControlTaskRecordTx(ctx, tx, task, record, true); err != nil {
+			if err := s.insertProjectedTaskRecordTx(ctx, tx, task, record, true); err != nil {
 				return err
 			}
 		}
@@ -812,7 +876,6 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			TeamID: projection.Team.ID,
 			Payload: map[string]interface{}{
 				"run_id":           current.ID,
-				"legacy_team_id":   projection.Team.ID,
 				"operation_id":     operationID,
 				"request_id":       requestID,
 				"previous_version": current.Version,
@@ -829,16 +892,14 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 
 		result, err := tx.ExecContext(ctx, `
 			UPDATE team_runs
-			SET legacy_team_id = ?, status = ?, phase = ?, compatibility_mode = ?, version = version + 1,
+			SET status = ?, phase = ?, version = version + 1,
 				event_seq = ?, summary_state = ?, start_idempotency_key_hash = ?, start_request_digest = ?,
 				start_operation_id = ?, start_operation_request_id = ?,
-				execution_snapshot_id = ?, execution_snapshot_checksum = ?,
-				started_at = ?
+				started_at = ?, updated_at = ?
 			WHERE id = ? AND owner_id = ? AND workspace_id = ? AND version = ?
-			`, projection.Team.ID, "active", "running", TeamRunCompatibilityNone, startSeq,
+			`, "active", "running", startSeq,
 			TeamRunSummaryPending, startKeyHash, requestDigest, operationID, requestID,
-			executionSnapshot.SnapshotID, executionSnapshot.Checksum,
-			formatTime(projection.Team.UpdatedAt),
+			formatTime(projection.Team.UpdatedAt), formatTime(projection.Team.UpdatedAt),
 			current.ID, ownerID, workspaceID, request.ExpectedVersion)
 		if err != nil {
 			return fmt.Errorf("update Team Run Start state: %w", err)
@@ -860,9 +921,9 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 }
 
 // PreflightTeamRun evaluates the immutable Run snapshot without mutating the
-// Run or creating its legacy Team projection. Start repeats the same
-// validation inside its write transaction; this method is an explanatory read
-// surface, not a client-controlled readiness override.
+// Run or creating execution state. Start repeats the same validation inside
+// its write transaction; this method is an explanatory read surface, not a
+// client-controlled readiness override.
 func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPreflightRequest) (*TeamRunPreflightReport, error) {
 	ownerID, err := validateTeamResourceOwner(request.OwnerID)
 	if err != nil {
@@ -899,7 +960,6 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 
 	report := &TeamRunPreflightReport{
 		RunID:                  run.ID,
-		LegacyTeamID:           run.LegacyTeamID,
 		Version:                run.Version,
 		Status:                 run.Status,
 		Phase:                  run.Phase,
@@ -907,15 +967,13 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 		RoutePreviewCapability: PreflightRouteCapabilityDisabled,
 	}
 	add := func(finding PreflightFinding) {
-		if finding.TeamID == "" && run.LegacyTeamID != "" {
-			finding.TeamID = run.LegacyTeamID
+		if finding.TeamID == "" {
+			finding.TeamID = run.ID
 		}
 		report.Findings = append(report.Findings, finding)
 	}
 
-	if run.Status != TeamRunStatusDraft ||
-		run.Phase != TeamRunPhaseDraft ||
-		strings.TrimSpace(run.LegacyTeamID) != "" {
+	if !teamRunIsDraft(run) {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
 			Code:        "team_run_not_draft",
@@ -932,18 +990,19 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 			Severity:    PreflightSeverityBlocker,
 			Code:        "team_run_snapshot_invalid",
 			Message:     "The Team Run snapshot cannot be decoded for Start.",
-			Remediation: "Create a new Run from a valid Definition/configuration.",
+			Remediation: "Create a new Run from a valid Team Template/configuration.",
 		})
 		finalizeTeamRunPreflightReport(report)
 		return report, nil
 	}
-	projection, err := buildTeamRunProjection(*run, envelope, time.Now().UTC())
+	previewProvisioning := s.teamRunSessionProvisioner() != nil
+	projection, err := buildTeamRunProjection(*run, envelope, time.Now().UTC(), previewProvisioning)
 	if err != nil {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
 			Code:        "team_run_snapshot_invalid",
 			Message:     "The Team Run snapshot cannot be projected into the Runtime.",
-			Remediation: "Repair the Definition/configuration and create a new Run draft.",
+			Remediation: "Repair the Team Template/configuration and create a new Run draft.",
 		})
 		finalizeTeamRunPreflightReport(report)
 		return report, nil
@@ -966,6 +1025,7 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 				projection.Team,
 				projection.Tasks,
 				teammatesByID,
+				previewProvisioning,
 				func(finding PreflightFinding) {
 					if strings.TrimSpace(finding.TeamID) == "" {
 						finding.TeamID = projection.Team.ID
@@ -1042,22 +1102,21 @@ func insertTeamRunTeammateTx(ctx context.Context, tx *sql.Tx, mate Teammate) err
 		mate.State = TeammateStateIdle
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO teammates (
-			id, team_id, name, profile, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
+		INSERT INTO team_run_workers (
+			id, run_id, name, member_key, session_id, state, last_heartbeat, capabilities_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			team_id = excluded.team_id,
 			name = excluded.name,
-			profile = excluded.profile,
+			member_key = excluded.member_key,
 			session_id = excluded.session_id,
 			state = excluded.state,
 			last_heartbeat = excluded.last_heartbeat,
 			capabilities_json = excluded.capabilities_json,
 			updated_at = excluded.updated_at
-	`, mate.ID, mate.TeamID, mate.Name, mate.Profile, mate.SessionID, string(mate.State),
+	`, mate.ID, mate.TeamID, mate.Name, mate.MemberKey, mate.SessionID, string(mate.State),
 		formatTime(mate.LastHeartbeat), capabilitiesJSON, formatTime(mate.CreatedAt), formatTime(mate.UpdatedAt))
 	if err != nil {
-		return fmt.Errorf("insert Team Run teammate projection: %w", err)
+		return fmt.Errorf("insert Team Run worker: %w", err)
 	}
 	return nil
 }
@@ -1078,12 +1137,12 @@ func appendTeamRunEventTx(ctx context.Context, tx *sql.Tx, event TeamEvent) (int
 	createdAt := formatTime(event.Timestamp)
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(seq), 0) + 1 FROM team_events WHERE team_id = ?
+		SELECT COALESCE(MAX(seq), 0) + 1 FROM team_run_events WHERE run_id = ?
 	`, teamID).Scan(&seq); err != nil {
 		return 0, agentcontrol.WakeEvent{}, fmt.Errorf("next Team Run event seq: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO team_events (team_id, seq, type, payload_json, created_at)
+		INSERT INTO team_run_events (run_id, seq, type, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?)
 	`, teamID, seq, eventType, payloadJSON, createdAt); err != nil {
 		return 0, agentcontrol.WakeEvent{}, fmt.Errorf("insert Team Run event: %w", err)

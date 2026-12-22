@@ -20,7 +20,7 @@ export type ComposerMenuItemAction =
   /** 命令专属候选：`name` 回查命令，`value` 作为参数派发。 */
   | { kind: "command-option"; name: string; value: string }
   | { kind: "reference"; text: string }
-  /** Published Team Blueprint selected through the `@team` directory. */
+  /** Published Team Template selected through the `@team` directory. */
   | { kind: "team"; team: RuntimeAvailableTeam }
   /** `$` 技能提及：在触发 token 处补全为 `$name `。 */
   | { kind: "skill"; name: string }

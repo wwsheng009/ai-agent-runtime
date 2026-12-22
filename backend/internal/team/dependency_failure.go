@@ -140,7 +140,7 @@ func resolveDependencyFailuresFromGraph(tasks []Task, dependencies map[string][]
 			sort.Strings(dependencyIDs)
 			for _, dependencyID := range dependencyIDs {
 				dependency, ok := tasksByID[strings.TrimSpace(dependencyID)]
-				if !ok || !failedDependencyStatus(dependency.Status) {
+				if !ok || !failedDependencyStatus(dependency.Status) || dependency.BestEffort {
 					continue
 				}
 				failure := newDependencyFailure(task, dependency)
