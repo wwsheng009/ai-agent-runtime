@@ -285,10 +285,10 @@ type localChatRuntimeHost struct {
 	subagentProgressMirrorOnce  sync.Once
 	subagentProgressMirrorValue *supervision.SubagentProgressMirror
 	// childEventUnsubsMu / childEventUnsubs 收敛 per-child 的事件订阅句柄：
-	// 子会话结束时立即释放；host.Close() 兜底释放，避免子会话未结束就关
-	// host 时在总线上残留订阅（订阅回调本身无 goroutine）。
-	childEventUnsubsMu sync.Mutex
-	childEventUnsubs   map[string]func()
+	// 跨 turn 保留，替换或 host.Close() 时释放（订阅回调本身无 goroutine）。
+	childEventUnsubsMu            sync.Mutex
+	childEventUnsubs              map[string]func()
+	childEventSubscriptionsClosed bool
 
 	// runtimeEventBridgeOnce / runtimeEventBridgeUnsub 缓存本地 A 通道桥
 	// （总线 → session_runtime.sqlite）的订阅句柄，host.Close() 时释放。
@@ -364,15 +364,14 @@ func (h *localChatRuntimeHost) Close() {
 		if h.SessionHub != nil {
 			h.SessionHub.StopAll()
 		}
+		// Actor finalizers publish before StopAll returns. Release their
+		// subscriptions before cleanup closes the stores used by callbacks.
+		h.releaseAllChildEventSubscriptions()
 		for i := len(h.cleanupFns) - 1; i >= 0; i-- {
 			if h.cleanupFns[i] != nil {
 				h.cleanupFns[i]()
 			}
 		}
-		// P0-1c 兜底：清理清理函数不会覆盖的 per-child 子会话事件订阅
-		// （正常情况下已随 actor 停止时的 session_end 释放，这里保证
-		// 子会话未结束就关闭 host 也不残留订阅）。
-		h.releaseAllChildEventSubscriptions()
 	})
 }
 
@@ -936,6 +935,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		ledgerEnabled:      cfg.SkillsRuntime != nil && cfg.SkillsRuntime.UsageLedgerEnabled,
 	}
 	attachLocalTeamRunSessionProvisioner(host.TeamStore, session.SessionManager)
+	teamRouteResolver := host.installTeamRunRouteResolver()
 	if err := host.initializeMemoryRuntime(session); err != nil {
 		logpkg.Warnf("initialize chat memory runtime failed: %v", err)
 	}
@@ -1069,7 +1069,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 			AgentControl:  host.ActorRegistry,
 			Mailbox:       mailbox,
 			Context:       team.NewContextBuilder(host.TeamStore),
-			RouteResolver: newLocalTeamTaskRouteResolver(host),
+			RouteResolver: teamRouteResolver,
 			RouteAudit:    newLocalTeamTaskRouteAuditSink(host),
 		}
 		host.Orchestrator.LeadPlanner = &team.LeadPlanner{
@@ -1392,7 +1392,16 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 	if !isBaseSession {
 		clearLocalChildAdmissionSnapshot(apiAgent)
 	}
-	if !isBaseSession && strings.TrimSpace(sessionCtx.ChildAgentType) != "" {
+	if !isBaseSession && sessionCtx.ChildRoleSnapshot != nil {
+		toolkitBasePath := ""
+		switch {
+		case runtimeConfig != nil:
+			toolkitBasePath = runtimeConfig.Workspace.Root
+		case h != nil && h.RuntimeConfig != nil:
+			toolkitBasePath = h.RuntimeConfig.Workspace.Root
+		}
+		applyLocalRoleSnapshot(apiAgent, sessionCtx, workspaceRoot, toolkitBasePath)
+	} else if !isBaseSession && strings.TrimSpace(sessionCtx.ChildAgentType) != "" {
 		toolkitBasePath := ""
 		switch {
 		case runtimeConfig != nil:
@@ -1539,6 +1548,7 @@ func applyLocalChildAgentdefToolPolicy(apiAgent *agent.Agent, agentType string, 
 		return
 	}
 	warnings, sandboxErr := runtimehost.ApplyChildAgentdefToolPolicy(apiAgent, binding, agentType, workspaceRoot, toolkitBasePath)
+	runtimehost.ApplyChildAgentdefSkillPolicy(apiAgent, binding)
 	if sandboxErr != nil {
 		logpkg.Warnf("child agentdef sandbox materialize failed for %s: %v", agentType, sandboxErr)
 	}
@@ -1859,13 +1869,18 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	if runtimeConfig != nil {
 		agentsConfig = runtimecfg.NormalizeAgentsConfig(runtimeConfig.Agents)
 	}
+	var childSessionExecutor agent.SubagentChildSessionExecutor
+	if host.ActorRegistry != nil {
+		childSessionExecutor = host.ActorRegistry
+	}
 	scheduler := agent.NewSubagentScheduler(apiAgent, agent.SubagentSchedulerConfig{
-		Routing:       localChatSubagentRoutingConfig(session),
-		MaxConcurrent: agentsConfig.MaxConcurrent,
-		WriterArbiter: host.subagentWriterArbiter(agentsConfig.SingleWriterEnforced()),
-		GlobalLimiter: host.subagentGlobalLimiter(agentsConfig.MaxThreads),
-		MaxQueueDepth: agentsConfig.MaxConcurrentQueueDepth,
-		QueueTimeout:  time.Duration(agentsConfig.MaxConcurrentQueueTimeoutMs) * time.Millisecond,
+		Routing:              localChatSubagentRoutingConfig(session),
+		MaxConcurrent:        agentsConfig.MaxConcurrent,
+		ChildSessionExecutor: childSessionExecutor,
+		WriterArbiter:        host.subagentWriterArbiter(agentsConfig.SingleWriterEnforced()),
+		GlobalLimiter:        host.subagentGlobalLimiter(agentsConfig.MaxThreads),
+		MaxQueueDepth:        agentsConfig.MaxConcurrentQueueDepth,
+		QueueTimeout:         time.Duration(agentsConfig.MaxConcurrentQueueTimeoutMs) * time.Millisecond,
 		// 能力位（P1-1'）：现状已支持的请求位默认开；新能力位由 agents
 		// 配置显式灰度（G4），未授予的请求在 spawn 准入即拒绝。
 		Capabilities:          localSubagentCapabilities(agentsConfig),
@@ -1950,8 +1965,10 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		broker.AgentSessions = host.ActorRegistry
 		broker.ExecutionSupervisor = host.getLocalExecutionSupervisor()
 		broker.TeamStore = host.TeamStore
+		broker.TeamTerminalReporter = host.reportTerminalTeamMailbox
 		broker.TeamClaims = host.TeamClaims
 		broker.TeamDispatcher = host.ActorRegistry
+		broker.TeamPlanProposer = &localTeamPlanProposer{host: host}
 		broker.TeamLifecycleChanged = host.syncTeamLifecycleLoops
 		// A Team Run started from this turn is a required task of that turn:
 		// the parent may not finalize until the Team's terminal mailbox report
@@ -3371,7 +3388,7 @@ func (h *localChatRuntimeHost) syncTeamLifecycleLoops() {
 }
 
 func (h *localChatRuntimeHost) bindTeamLifecycleEvents() {
-	if h == nil || h.Orchestrator == nil || h.EventBus == nil {
+	if h == nil || h.Orchestrator == nil {
 		return
 	}
 	events := h.Orchestrator.Events
@@ -3386,6 +3403,9 @@ func (h *localChatRuntimeHost) bindTeamLifecycleEvents() {
 }
 
 func (h *localChatRuntimeHost) publishTeamLifecycleEvent(event team.TeamEvent) {
+	if team.IsTeamRunTerminalProjectionEvent(event.Type) {
+		h.projectTeamRunTerminalState(event.TeamID)
+	}
 	h.dispatchTeamLifecycleEvent(event, true)
 }
 

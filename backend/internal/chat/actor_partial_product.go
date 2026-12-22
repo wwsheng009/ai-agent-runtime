@@ -134,6 +134,7 @@ func partialProductFromMessages(messages []runtimetypes.Message) (summary string
 func pendingBatchRecoveryPayload(turnID string, execErr error, status SessionStatus, session *Session) map[string]interface{} {
 	payload := map[string]interface{}{
 		"turn_id":  strings.TrimSpace(turnID),
+		"final":    true,
 		"resume":   true,
 		"success":  false,
 		"steps":    0,

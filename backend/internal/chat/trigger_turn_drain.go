@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
@@ -14,10 +15,11 @@ import (
 // supervision-parent-child-control-optimization-plan-20260917.md §3.3 改动 2）。
 //
 // 子会话 run 结束时 drain 自己的 mailbox：把 trigger_turn=true 且尚未消费的
-// 指令按投递顺序合并成一个 prompt，经 SubmitPromptAsync 提交一次新 turn。
+// 指令按投递顺序接纳，经 durable admission receipt 提交新 turn。
+// 带派发身份的工作分别执行，不把多个 generation 合成一份终态报告。
 // 消费标记写在 session events（agent.trigger_turn.consumed）里，drain 前先读
-// 最近一段事件恢复高水位，因此重复调用零副作用、崩溃重启不会重复触发；提交
-// 失败不写标记，下次 run 结束/resume 会重试。
+// 事件恢复高水位，已确认消费的消息不重复触发。admission 与消费标记不是
+// 跨存储事务；标记落库前的进程崩溃仍可能重放，不能宣称 exactly-once。
 const (
 	// EventTriggerTurnConsumed 记录一次 drain 已消费的 trigger_turn 消息；
 	// 它同时是幂等账本的持久化标记，父侧 subagent_events 可见。
@@ -79,8 +81,17 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 	if !a.triggerTurnDrainInFlight.CompareAndSwap(false, true) {
 		return
 	}
-	defer a.triggerTurnDrainInFlight.Store(false)
-	if a.IsStopped() {
+	admitted := false
+	defer func() {
+		a.triggerTurnDrainInFlight.Store(false)
+		if admitted {
+			// A very fast run may finish before this drain releases its slot.
+			// One coalesced notification after release prevents a lost wake,
+			// without polling an empty/busy inbox.
+			a.wakeInstructions()
+		}
+	}()
+	if a.IsStopped() || a.closeRequested.Load() {
 		return
 	}
 	// A successor run already owns the session: leave the messages for its run
@@ -89,18 +100,47 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 		return
 	}
 	ctx := context.Background()
+	if session, err := a.loadSession(ctx); err != nil {
+		return
+	} else if session.State == StateClosed {
+		// Waking an inbox is not permission to revive a closed session. The
+		// recipient rejects queued work with its original dispatch identity.
+		if a.rejectQueuedMailboxDispatches(ctx) == nil {
+			a.StopAsync()
+		}
+		return
+	}
 	consumedSeq, consumedIDs, err := a.triggerTurnConsumedLedger(ctx)
 	if err != nil {
 		return
 	}
-	messages, supported, err := a.listTriggerTurnMailboxMessages(ctx, consumedSeq)
-	if err != nil || !supported {
-		return
+	var pending []team.MailMessage
+	for after := consumedSeq; ; {
+		messages, supported, listErr := a.listTriggerTurnMailboxMessages(ctx, after)
+		if listErr != nil || !supported {
+			return
+		}
+		pending = selectTriggerTurnMessages(messages, consumedIDs, consumedSeq)
+		if len(pending) > 0 || len(messages) == 0 {
+			break
+		}
+		next := after
+		for _, message := range messages {
+			if message.SessionMailboxSeq > next {
+				next = message.SessionMailboxSeq
+			}
+		}
+		if next == after {
+			break
+		}
+		after = next
 	}
-	pending := selectTriggerTurnMessages(messages, consumedIDs, consumedSeq)
 	if len(pending) == 0 {
 		return
 	}
+	pending = triggerTurnDispatchGroup(pending)
+	explicitDispatch := agentcontrol.MetadataString(pending[0].Metadata, "origin_turn_id") != "" &&
+		payloadInt64Value(pending[0].Metadata["execution_generation"]) > 0
 	now := time.Now().UTC()
 	a.triggerTurnMu.Lock()
 	lastAutoAt := a.triggerTurnLastAutoAt
@@ -113,7 +153,7 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 	case !lastAutoAt.IsZero() && now.Sub(lastAutoAt) < TriggerTurnDrainMinInterval:
 		reason = "min_interval"
 	}
-	if reason != "" {
+	if reason != "" && !explicitDispatch {
 		a.publishTriggerTurnDropped(reason, pending, consecutive, now)
 		return
 	}
@@ -124,7 +164,11 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 			runMeta = a.triggerTurnRunMeta(ctx, session)
 		}
 	}
-	if err := a.SubmitPromptAsync(ctx, prompt, runMeta, SubmitPromptOption{TriggerTurnAuto: true}); err != nil {
+	// The inbox belongs to the recipient. The sender's short delivery context
+	// cannot own the run, and enqueueing alone is not a consumption receipt.
+	if _, err := a.SubmitBackgroundPromptWithReceipt(ctx, context.Background(), prompt, runMeta, SubmitPromptOption{
+		TriggerTurnAuto: !explicitDispatch, mailboxInstruction: &pending[0],
+	}); err != nil {
 		a.publishTriggerTurnDropped("submit_failed: "+err.Error(), pending, consecutive, now)
 		return
 	}
@@ -133,6 +177,7 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 	a.triggerTurnConsecutive = consecutive + 1
 	a.triggerTurnMu.Unlock()
 	a.publishTriggerTurnConsumed(pending, consecutive+1, len(prompt))
+	admitted = true
 }
 
 // listTriggerTurnMailboxMessages reads the child's durable mailbox rows in
@@ -166,39 +211,69 @@ func (a *SessionActor) listTriggerTurnMailboxMessages(ctx context.Context, consu
 // already consumed by earlier drains. Both are recovered from the durable
 // consumed events, so a restarted actor does not re-trigger an old instruction.
 func (a *SessionActor) triggerTurnConsumedLedger(ctx context.Context) (int64, map[string]struct{}, error) {
+	return a.instructionConsumedLedger(ctx, EventTriggerTurnConsumed)
+}
+
+// Recover the latest durable watermark, paging past long event histories.
+// Recent-page readers stop at the latest marker; other stores replay pages.
+func (a *SessionActor) instructionConsumedLedger(ctx context.Context, eventType string) (int64, map[string]struct{}, error) {
 	ids := map[string]struct{}{}
 	if a == nil || a.eventStore == nil {
 		return 0, ids, nil
 	}
-	var events []runtimeevents.Event
-	if reader, ok := a.eventStore.(eventsBeforeLister); ok {
-		recent, err := reader.ListEventsBefore(ctx, a.id, int64(^uint64(0)>>1), triggerTurnConsumedEventScanLimit)
-		if err != nil {
-			return 0, nil, err
-		}
-		events = recent
-	} else {
-		listed, err := a.eventStore.ListEvents(ctx, a.id, 0, triggerTurnConsumedEventScanLimit)
-		if err != nil {
-			return 0, nil, err
-		}
-		events = listed
+	reader, reverse := a.eventStore.(eventsBeforeLister)
+	cursor := int64(0)
+	if reverse {
+		cursor = int64(^uint64(0) >> 1)
 	}
 	highWater := int64(0)
-	for _, event := range events {
-		if event.Type != EventTriggerTurnConsumed || event.Payload == nil {
-			continue
+	for {
+		var events []runtimeevents.Event
+		var err error
+		if reverse {
+			events, err = reader.ListEventsBefore(ctx, a.id, cursor, triggerTurnConsumedEventScanLimit)
+		} else {
+			events, err = a.eventStore.ListEvents(ctx, a.id, cursor, triggerTurnConsumedEventScanLimit)
 		}
-		if seq := payloadInt64Value(event.Payload["mailbox_seq"]); seq > highWater {
-			highWater = seq
+		if err != nil {
+			return 0, nil, err
 		}
-		for _, id := range payloadStringList(event.Payload["message_ids"]) {
-			if id != "" {
+		next := cursor
+		for _, event := range events {
+			seq := payloadInt64Value(event.Payload["seq"])
+			if (reverse && seq > 0 && seq < next) || (!reverse && seq > next) {
+				next = seq
+			}
+			rejectedTrigger, _ := event.Payload["trigger_turn_rejected"].(bool)
+			if event.Type != eventType &&
+				!(eventType == EventTriggerTurnConsumed && event.Type == EventSessionEnd && rejectedTrigger) {
+				continue
+			}
+			if seq := payloadInt64Value(event.Payload["mailbox_seq"]); seq > highWater {
+				highWater = seq
+			}
+			for _, id := range payloadStringList(event.Payload["message_ids"]) {
 				ids[id] = struct{}{}
 			}
 		}
+		if (reverse && highWater > 0) || len(events) == 0 || next == cursor {
+			return highWater, ids, nil
+		}
+		cursor = next
 	}
-	return highWater, ids, nil
+}
+
+func triggerTurnDispatchGroup(messages []team.MailMessage) []team.MailMessage {
+	for index, message := range messages {
+		if agentcontrol.MetadataString(message.Metadata, "origin_turn_id") != "" ||
+			payloadInt64Value(message.Metadata["execution_generation"]) > 0 {
+			if index == 0 {
+				return messages[:1]
+			}
+			return messages[:index]
+		}
+	}
+	return messages
 }
 
 // selectTriggerTurnMessages keeps trigger_turn rows that are not already

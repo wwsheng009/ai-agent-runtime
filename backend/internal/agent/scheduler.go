@@ -211,6 +211,10 @@ type SubagentResult struct {
 type SubagentSchedulerConfig struct {
 	MaxConcurrent int `json:"maxConcurrent" yaml:"maxConcurrent"`
 	MaxDepth      int `json:"maxDepth" yaml:"maxDepth"`
+	// ChildSessionExecutor, when set, runs every prepared child through the
+	// host's normal Session/SessionActor runtime. Batch orchestration
+	// (dependencies, concurrency, retries, result contracts) stays here.
+	ChildSessionExecutor SubagentChildSessionExecutor `json:"-" yaml:"-"`
 	// WriterArbiter is the process-wide single-writer fence. Writers are
 	// already serialized inside one batch, so the real concurrency risk lives
 	// across batches: every scheduler a host builds shares the same arbiter and
@@ -291,6 +295,8 @@ const (
 type SubagentRunOptions struct {
 	TraceID          string
 	ParentSessionID  string
+	ParentTurnID     string
+	ParentEpisodeID  string
 	ParentToolCallID string
 	Depth            int
 	// ParentPromptCacheKey 是 spawn 时刻父会话的 prompt-cache key（§6.4：父/子
@@ -350,6 +356,7 @@ func (o SubagentRunOptions) notifyTaskBound(taskID, childSessionID string) {
 type SubagentScheduler struct {
 	parent                *Agent
 	config                SubagentSchedulerConfig
+	childSessionExecutor  SubagentChildSessionExecutor
 	expertSem             chan struct{}
 	delegationAllowed     bool
 	nestedDelegationOptIn bool
@@ -373,6 +380,7 @@ func NewSubagentScheduler(parent *Agent, config SubagentSchedulerConfig) *Subage
 	scheduler := &SubagentScheduler{
 		parent:                parent,
 		config:                config,
+		childSessionExecutor:  config.ChildSessionExecutor,
 		delegationAllowed:     delegationAllowed,
 		nestedDelegationOptIn: nestedOptIn,
 	}
@@ -1175,8 +1183,19 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 	task = spec.Task
 	childConfig := spec.Config
 	childAgent := spec.Agent
+	// The scheduler closes a prepared agent unless a host session executor
+	// claims it. Keeping this guard active across retry attempts avoids leaking
+	// the agent when materialization/build fails before an actor takes over,
+	// while still leaving a claimed actor-owned agent open for retries and
+	// follow-up turns.
+	agentClaimed := false
+	claimAgent := func() {
+		agentClaimed = true
+	}
 	defer func() {
-		_ = childAgent.Close()
+		if !agentClaimed {
+			_ = childAgent.Close()
+		}
 	}()
 	childSessionID := spec.SessionID
 	// A task owns one stable logical child turn/episode derived from the durable
@@ -1238,7 +1257,10 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 		"trace_id":            options.TraceID,
 	}, spec.Decision))
 
-	loop := NewReActLoop(childAgent, spec.Runtime, spec.LoopConfig)
+	var loop *ReActLoop
+	if s.childSessionExecutor == nil {
+		loop = NewReActLoop(childAgent, spec.Runtime, spec.LoopConfig)
+	}
 
 	// §6.2：只读任务的瞬时失败做有界重试（写任务永不自动重试）。
 	// 熔断语义保持：一次自动重试链条只以最终结果计入批次连续失败数
@@ -1273,7 +1295,8 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 		s.emitSubagentAttemptStarted(options, task, childSessionID, childConfig.Name, spec, attempt, maxAttempts,
 			captureSubagentAttemptTiming(attemptStartedAt, ctx, childCtx,
 				subagentRetryBackoff(attempt, defaultSubagentRetryBaseDelay, defaultSubagentRetryMaxDelay)))
-		result, runErr = loop.run(childCtx, task.Goal, loopRunOptions{
+		forkAudit := forkAuditSpecForTask(task, spec.ForkHistory, attempt)
+		runOptions := loopRunOptions{
 			TraceID:   options.TraceID,
 			SessionID: childSessionID,
 			// 父链归属（schema v9）：随 llm.request.* 载荷落库，父会话统计
@@ -1297,8 +1320,36 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 			ReportSchema: task.ReportSchema,
 			// Fork 前缀审计（P2-1' G3）：仅 fork 子级首次尝试启用（重试会
 			// 重新注入同一快照，重复审计无增量价值）。
-			ForkAudit: forkAuditSpecForTask(task, spec.ForkHistory, attempt),
-		})
+			ForkAudit: forkAudit,
+		}
+		if s.childSessionExecutor != nil {
+			result, runErr = s.childSessionExecutor.RunChildSession(childCtx, SubagentChildSessionRequest{
+				ParentSessionID: options.ParentSessionID,
+				ChildSessionID:  childSessionID,
+				Task:            task,
+				RunOptions:      options,
+				Agent:           childAgent,
+				LoopConfig:      spec.LoopConfig,
+				Prompt:          task.Goal,
+				Attempt:         attempt,
+				ForkHistory:     spec.ForkHistory,
+				SessionRunOptions: &SessionRunOptions{
+					TraceID:              options.TraceID,
+					ParentSessionID:      options.ParentSessionID,
+					SubagentID:           task.ID,
+					Depth:                options.Depth,
+					BudgetTokens:         task.BudgetTokens,
+					ToolWhitelist:        task.ToolsWhitelist,
+					ReportSchema:         task.ReportSchema,
+					ForkAudit:            forkAudit,
+					ParentPromptCacheKey: options.ParentPromptCacheKey,
+					TaskAttempt:          attempt,
+				},
+				claimAgent: claimAgent,
+			})
+		} else {
+			result, runErr = loop.run(childCtx, task.Goal, runOptions)
+		}
 		if result != nil {
 			lastResult = result
 			if result.Usage != nil {

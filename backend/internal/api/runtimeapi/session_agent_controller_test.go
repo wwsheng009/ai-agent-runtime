@@ -3,6 +3,7 @@ package runtimeapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
@@ -29,63 +31,108 @@ import (
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+// Keep controller-only tests offline: routing may try to construct the inbox,
+// but no recipient or host reconciler may obscure sender-side lifecycle writes.
+func preserveSessionAgentControllerSessions(t *testing.T, f *apiMailboxSignalFixture) func() {
+	t.Helper()
+	before, err := f.storage.ListAll(f.ctx, 100, 0)
+	require.NoError(t, err)
+	guard := &apiInspectionSessionGuard{SessionStorage: f.storage}
+	manager := chat.NewSessionManager(guard, nil)
+	t.Cleanup(manager.Stop)
+	f.handler.SetSessionManager(manager)
+	return func() {
+		t.Helper()
+		require.Zero(t, guard.writes, "controller must not write child session lifecycle or origin")
+		require.Zero(t, f.store.stateWrites.Load(), "controller must not write child runtime state")
+		after, err := f.storage.ListAll(f.ctx, 100, 0)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+		require.Empty(t, f.handler.sessionHub.ActiveSessionIDs(100))
+		require.Nil(t, f.handler.peekExecutionSupervisor())
+	}
+}
+
+type sessionAgentControllerRegistryGuard struct {
+	agentcontrol.AgentRegistryStore
+	writes int
+}
+
+func (s *sessionAgentControllerRegistryGuard) UpsertAgentControlAgent(context.Context, agentcontrol.AgentRecord) (agentcontrol.AgentRecord, error) {
+	s.writes++
+	return agentcontrol.AgentRecord{}, errors.New("controller must not materialize or change child registry state")
+}
+
+func (s *sessionAgentControllerRegistryGuard) CloseAgentControlAgentSubtree(context.Context, string, string, time.Time) (int64, error) {
+	s.writes++
+	return 0, errors.New("controller must not close child registry state")
+}
+
 func TestSessionAgentController_PathTargetsAndCloseSubtree(t *testing.T) {
-	ctx := context.Background()
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
-	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
-	defer sessionManager.Stop()
-	defer handler.getSessionHub().StopAll()
-	handler.SetSessionManager(sessionManager)
+	f := newAPIMailboxSignalFixture(t)
+	f.addSession(t, "signal-grandchild", "signal-child", "/root/child/grandchild", "signal-parent")
+	f.addSession(t, "signal-sibling", "signal-parent", "/root/childish", "signal-parent")
+	f.addSession(t, "foreign-child", "foreign-parent", "/root/foreign", "foreign-parent")
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 
-	cfg := runtimecfg.DefaultRuntimeConfig()
-	cfg.Agents.MaxDepth = 2
-	handler.SetRuntimeConfig(cfg, "")
-
-	rootSession, err := sessionManager.Create(ctx, "user-session-agent-controller-path")
-	require.NoError(t, err)
-
-	controller := handler.getAgentSessionController()
-	require.NotNil(t, controller)
-
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-path-parent"})
-	require.NoError(t, err)
-	_, err = controller.Spawn(ctx, "api-path-parent", toolbroker.SpawnAgentArgs{ID: "api-path-child"})
-	require.NoError(t, err)
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-path-sibling"})
-	require.NoError(t, err)
-
-	messageResult, err := controller.SendMessage(ctx, rootSession.ID, toolbroker.AgentMessageArgs{
-		Target:  "/root/api-path-parent/api-path-child",
+	messageResult, err := f.controller.SendMessage(f.ctx, "signal-parent", toolbroker.AgentMessageArgs{
+		Target:  "/root/child/grandchild",
 		Message: "hello by path",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "api-path-child", messageResult.TargetSessionID)
+	assert.Equal(t, "signal-grandchild", messageResult.TargetSessionID)
 
-	waitResult, err := controller.Wait(ctx, toolbroker.WaitAgentArgs{
-		ID:        "/root/api-path-parent/api-path-child",
+	waitResult, err := f.controller.Wait(f.ctx, toolbroker.WaitAgentArgs{
+		ID:        "/root/child/grandchild",
 		TimeoutMs: 100,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "api-path-child", waitResult.MatchedSessionID)
+	assert.Equal(t, "signal-grandchild", waitResult.MatchedSessionID)
 
-	result, err := controller.Close(toolctx.WithSessionID(ctx, rootSession.ID), "/root/api-path-parent")
+	result, err := f.controller.Close(f.ctx, "/root/child")
 	require.NoError(t, err)
-	assert.Equal(t, 2, result.ClosedCount)
-	assert.Equal(t, []string{"api-path-parent", "api-path-child"}, result.ClosedSessionIDs)
+	assert.True(t, result.Accepted)
+	assert.True(t, result.Queued)
+	assert.True(t, result.Delivered)
+	assert.False(t, result.Triggered)
+	assert.Equal(t, "signal_queued", result.Status)
+	assert.Equal(t, toolbroker.AgentMailboxSignalClose, result.Signal)
+	assert.Equal(t, []string{"signal-child", "signal-grandchild"}, result.SignalTargets)
+	assert.Zero(t, result.ClosedCount)
+	assert.Empty(t, result.ClosedSessionIDs)
+	assert.Contains(t, result.NextAction, "subagent_wait")
 
-	parent, err := sessionManager.Get(ctx, "api-path-parent")
-	require.NoError(t, err)
-	child, err := sessionManager.Get(ctx, "api-path-child")
-	require.NoError(t, err)
-	sibling, err := sessionManager.Get(ctx, "api-path-sibling")
-	require.NoError(t, err)
-	assert.Equal(t, chat.StateClosed, parent.State)
-	assert.Equal(t, chat.StateClosed, child.State)
-	assert.NotEqual(t, chat.StateClosed, sibling.State)
+	for _, id := range result.SignalTargets {
+		mail, err := f.store.ListAgentControlMailbox(f.ctx, id, 0, 10)
+		require.NoError(t, err)
+		require.NotEmpty(t, mail)
+		signal := mail[len(mail)-1]
+		assert.Equal(t, toolbroker.AgentMailboxSignalKind, signal.Kind)
+		assert.Equal(t, toolbroker.AgentMailboxSignalClose, signal.Metadata["signal"])
+		assert.Equal(t, "signal-parent", signal.FromAgent)
+		assert.Equal(t, id, signal.ToAgent)
+		assert.Equal(t, "sender-turn", signal.Metadata["origin_turn_id"])
+		assert.Equal(t, "sender-episode", signal.Metadata["origin_episode_id"])
+	}
+	for _, id := range []string{"signal-parent", "signal-sibling", "foreign-child"} {
+		mail, err := f.store.ListAgentControlMailbox(f.ctx, id, 0, 10)
+		require.NoError(t, err)
+		assert.Empty(t, mail, "close must stay within both scope and path segments")
+	}
+	_, err = f.controller.Close(f.ctx, "/root/foreign")
+	require.Error(t, err)
 
-	listResult, err := controller.List(ctx, rootSession.ID, toolbroker.ListAgentsArgs{IncludeClosed: true})
+	listResult, err := f.controller.List(f.ctx, "signal-parent", toolbroker.ListAgentsArgs{
+		IncludeClosed: true, PathPrefix: "/root/child",
+	})
 	require.NoError(t, err)
-	assert.Equal(t, 3, listResult.Count)
+	assert.Equal(t, 2, listResult.Count)
+	var listedIDs []string
+	for _, child := range listResult.Agents {
+		listedIDs = append(listedIDs, child.SessionID)
+	}
+	assert.ElementsMatch(t, []string{"signal-child", "signal-grandchild"}, listedIDs)
+	assert.Equal(t, []string{"signal-grandchild", "signal-child", "signal-grandchild"}, f.wakes)
 }
 
 // TestSessionAgentControllerListScopeIsHostDerived pins the same contract for
@@ -375,51 +422,52 @@ func TestSessionAgentController_WritesAndReadsAgentRegistry(t *testing.T) {
 }
 
 func TestSessionAgentController_RegistryCloseUsesSegmentSafePath(t *testing.T) {
-	ctx := context.Background()
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
-	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
-	defer sessionManager.Stop()
-	defer handler.getSessionHub().StopAll()
-	handler.SetSessionManager(sessionManager)
-	cfg := runtimecfg.DefaultRuntimeConfig()
-	cfg.Agents.MaxDepth = 2
-	handler.SetRuntimeConfig(cfg, "")
+	f := newAPIMailboxSignalFixture(t)
+	f.addSession(t, "signal-grandchild", "signal-child", "/root/child/grandchild", "signal-parent")
+	f.addSession(t, "signal-sibling", "signal-parent", "/root/childish", "signal-parent")
+	f.addSession(t, "foreign-child", "foreign-parent", "/root/child/foreign", "foreign-parent")
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 	store, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{
 		Path: t.TempDir() + "/agents.db",
 	})
 	require.NoError(t, err)
 	defer store.Close()
-	handler.SetAgentControlAgentStore(store)
+	for _, record := range []agentcontrol.AgentRecord{
+		{AgentID: "child-alias", SessionID: "signal-child", RootSessionID: "signal-parent", AgentPath: "/root/child"},
+		{AgentID: "grandchild-alias", SessionID: "signal-grandchild", RootSessionID: "signal-parent", AgentPath: "/root/child/grandchild"},
+		{AgentID: "sibling-alias", SessionID: "signal-sibling", RootSessionID: "signal-parent", AgentPath: "/root/childish"},
+		{AgentID: "foreign-alias", SessionID: "foreign-child", RootSessionID: "foreign-parent", AgentPath: "/root/child/foreign"},
+	} {
+		_, err = store.UpsertAgentControlAgent(f.ctx, record)
+		require.NoError(t, err)
+	}
+	before, err := store.ListAgentControlAgents(f.ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+	require.NoError(t, err)
+	guard := &sessionAgentControllerRegistryGuard{AgentRegistryStore: store}
+	f.handler.agentControlAgentStore = guard // No host reconciler in a sender-only test.
 
-	rootSession, err := sessionManager.Create(ctx, "user-session-agent-registry-close")
+	result, err := f.controller.Close(f.ctx, "/root/child")
 	require.NoError(t, err)
-	controller := handler.getAgentSessionController()
-	require.NotNil(t, controller)
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-close-a"})
-	require.NoError(t, err)
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-close-a2"})
-	require.NoError(t, err)
-	_, err = controller.Spawn(ctx, "api-close-a", toolbroker.SpawnAgentArgs{ID: "api-close-child"})
-	require.NoError(t, err)
-
-	result, err := controller.Close(toolctx.WithSessionID(ctx, rootSession.ID), "/root/api-close-a")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"api-close-a", "api-close-child"}, result.ClosedSessionIDs)
-
-	sibling, err := sessionManager.Get(ctx, "api-close-a2")
-	require.NoError(t, err)
-	assert.NotEqual(t, chat.StateClosed, sibling.State)
-	active, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{RootSessionID: rootSession.ID})
-	require.NoError(t, err)
-	var activeSessions []string
-	for _, record := range active {
-		if record.SessionID != "" {
-			activeSessions = append(activeSessions, record.SessionID)
+	assert.True(t, result.Accepted)
+	assert.Equal(t, []string{"signal-child", "signal-grandchild"}, result.SignalTargets)
+	assert.Zero(t, result.ClosedCount)
+	assert.Empty(t, result.ClosedSessionIDs)
+	assert.Equal(t, result.SignalTargets, f.wakes)
+	for _, id := range []string{"signal-child", "signal-grandchild", "signal-sibling", "foreign-child"} {
+		mail, err := f.store.ListAgentControlMailbox(f.ctx, id, 0, 10)
+		require.NoError(t, err)
+		if id == "signal-child" || id == "signal-grandchild" {
+			require.Len(t, mail, 1)
+			assert.Equal(t, toolbroker.AgentMailboxSignalClose, mail[0].Metadata["signal"])
+		} else {
+			assert.Empty(t, mail, "registry prefix must be scoped and segment-safe")
 		}
 	}
-	assert.Contains(t, activeSessions, "api-close-a2")
-	assert.NotContains(t, activeSessions, "api-close-a")
-	assert.NotContains(t, activeSessions, "api-close-child")
+	after, err := store.ListAgentControlAgents(f.ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "accepting close must not synchronously close registry rows")
+	assert.Zero(t, guard.writes)
+	assert.Zero(t, f.store.stateReads.Load())
 }
 
 func TestSessionAgentController_RegistrySpawnLimitUsesDurableStore(t *testing.T) {
@@ -453,19 +501,15 @@ func TestSessionAgentController_RegistrySpawnLimitUsesDurableStore(t *testing.T)
 }
 
 func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentList(t *testing.T) {
-	ctx := context.Background()
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
-	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
-	defer sessionManager.Stop()
-	defer handler.getSessionHub().StopAll()
-	handler.SetSessionManager(sessionManager)
+	f := newAPIMailboxSignalFixture(t)
+	ctx, handler, sessionManager := f.ctx, f.handler, f.handler.sessionManager
 
 	teamStore, err := team.NewSQLiteStore(&team.StoreConfig{Path: t.TempDir() + "/team.db"})
 	require.NoError(t, err)
 	defer teamStore.Close()
 	handler.teamStore = teamStore
 
-	rootSession, err := sessionManager.Create(ctx, "user-team-agent-projection")
+	rootSession, err := sessionManager.Get(ctx, "signal-parent")
 	require.NoError(t, err)
 	teamID, err := teamStore.CreateTeam(ctx, team.Team{
 		ID:            "team-alpha",
@@ -476,7 +520,7 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentList(t *testing.T)
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Documentation Reviewer",
-		Profile:   "documentation-reviewer",
+		MemberKey: "documentation-reviewer",
 		SessionID: "api-mate-session",
 		State:     team.TeammateStateIdle,
 	})
@@ -497,6 +541,20 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentList(t *testing.T)
 
 	controller := handler.getAgentSessionController()
 	require.NotNil(t, controller)
+	assertUnmaterializedReadOnly := preserveSessionAgentControllerSessions(t, f)
+	unmaterialized, err := controller.List(ctx, rootSession.ID, toolbroker.ListAgentsArgs{PathPrefix: "/root/teams/team-alpha"})
+	require.NoError(t, err)
+	require.Zero(t, unmaterialized.Count, "inspection must not initialize teammate context")
+	unchanged, err := f.storage.Load(ctx, mateSession.ID)
+	require.NoError(t, err)
+	require.Equal(t, mateSession, unchanged)
+	assertUnmaterializedReadOnly()
+
+	// Explicit host maintenance belongs to arrange, never to List.
+	handler.SetSessionManager(sessionManager)
+	_, err = controller.applyTeamTeammateAgentContexts(ctx, []*chat.Session{mateSession}, rootSession.ID)
+	require.NoError(t, err)
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 	listResult, err := controller.List(ctx, rootSession.ID, toolbroker.ListAgentsArgs{PathPrefix: "/root/teams/team-alpha"})
 	require.NoError(t, err)
 	require.Equal(t, 1, listResult.Count)
@@ -519,28 +577,25 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentList(t *testing.T)
 	path, ok := reloaded.GetContext(toolbroker.AgentSessionContextPath)
 	require.True(t, ok)
 	assert.Equal(t, "/root/teams/team-alpha/member-1", path)
+	assert.Empty(t, f.wakes, "inspection must not wake a recipient")
 }
 
 func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentRegistry(t *testing.T) {
-	ctx := context.Background()
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
-	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
-	defer sessionManager.Stop()
-	defer handler.getSessionHub().StopAll()
-	handler.SetSessionManager(sessionManager)
+	f := newAPIMailboxSignalFixture(t)
+	ctx, handler, sessionManager := f.ctx, f.handler, f.handler.sessionManager
 	store, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{
 		Path: t.TempDir() + "/agents.db",
 	})
 	require.NoError(t, err)
 	defer store.Close()
-	handler.SetAgentControlAgentStore(store)
+	handler.agentControlAgentStore = store // Host maintenance is explicit below, not a background loop.
 
 	teamStore, err := team.NewSQLiteStore(&team.StoreConfig{Path: t.TempDir() + "/team.db"})
 	require.NoError(t, err)
 	defer teamStore.Close()
 	handler.teamStore = teamStore
 
-	rootSession, err := sessionManager.Create(ctx, "user-team-agent-registry")
+	rootSession, err := sessionManager.Get(ctx, "signal-parent")
 	require.NoError(t, err)
 	teamID, err := teamStore.CreateTeam(ctx, team.Team{
 		ID:            "team-registry",
@@ -551,7 +606,7 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentRegistry(t *testin
 		ID:        "member-registry",
 		TeamID:    teamID,
 		Name:      "Registry Reviewer",
-		Profile:   "documentation-reviewer",
+		MemberKey: "documentation-reviewer",
 		SessionID: "api-mate-registry-session",
 		State:     team.TeammateStateIdle,
 	})
@@ -562,6 +617,30 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentRegistry(t *testin
 
 	controller := handler.getAgentSessionController()
 	require.NotNil(t, controller)
+	unmaterializedGuard := &sessionAgentControllerRegistryGuard{AgentRegistryStore: store}
+	handler.agentControlAgentStore = unmaterializedGuard
+	assertUnmaterializedReadOnly := preserveSessionAgentControllerSessions(t, f)
+	unmaterialized, err := controller.List(ctx, rootSession.ID, toolbroker.ListAgentsArgs{PathPrefix: "/root/teams/team-registry"})
+	require.NoError(t, err)
+	require.Zero(t, unmaterialized.Count)
+	unmaterializedRecords, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+	require.NoError(t, err)
+	require.Empty(t, unmaterializedRecords, "query must not materialize Team registry rows")
+	require.Zero(t, unmaterializedGuard.writes)
+	assertUnmaterializedReadOnly()
+
+	// Arrange canonical session bindings and durable identities through explicit
+	// host maintenance. The subsequent query may read them but cannot repair them.
+	handler.SetSessionManager(sessionManager)
+	handler.agentControlAgentStore = store
+	_, err = controller.applyTeamTeammateAgentContexts(ctx, []*chat.Session{mateSession}, rootSession.ID)
+	require.NoError(t, err)
+	require.NoError(t, handler.materializeAgentControlAgentProjections(ctx, store, agentcontrol.AgentFilter{RootSessionID: rootSession.ID}))
+	before, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+	require.NoError(t, err)
+	guard := &sessionAgentControllerRegistryGuard{AgentRegistryStore: store}
+	handler.agentControlAgentStore = guard
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 	listResult, err := controller.List(ctx, rootSession.ID, toolbroker.ListAgentsArgs{PathPrefix: "/root/teams/team-registry"})
 	require.NoError(t, err)
 	require.Equal(t, 1, listResult.Count)
@@ -578,40 +657,35 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentRegistry(t *testin
 	assert.Equal(t, "team-registry", record.TeamID)
 	assert.Equal(t, "member-registry", record.TeammateID)
 	assert.Equal(t, "/root/teams/team-registry/member-registry", record.AgentPath)
+	after, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Zero(t, guard.writes)
+	assert.Empty(t, f.wakes, "inspection must not wake a recipient")
 }
 
 func TestSessionAgentController_SendMessagePersistsMailboxWithoutTargetActor(t *testing.T) {
-	ctx := context.Background()
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
-	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
-	defer sessionManager.Stop()
-	defer handler.getSessionHub().StopAll()
-	handler.SetSessionManager(sessionManager)
-	handler.SetRuntimeConfig(runtimecfg.DefaultRuntimeConfig(), "")
+	f := newAPIMailboxSignalFixture(t)
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 
-	rootSession, err := sessionManager.Create(ctx, "user-session-agent-controller-mailbox")
-	require.NoError(t, err)
-	controller := handler.getAgentSessionController()
-	require.NotNil(t, controller)
-
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-mailbox-child"})
-	require.NoError(t, err)
-	handler.getSessionHub().Stop("api-mailbox-child")
-
-	result, err := controller.SendMessage(ctx, rootSession.ID, toolbroker.AgentMessageArgs{
-		Target:  "/root/api-mailbox-child",
+	result, err := f.controller.SendMessage(f.ctx, "route-fallback-must-not-win", toolbroker.AgentMessageArgs{
+		Target:  "/root/child",
 		Message: "durable api hello",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, "api-mailbox-child", result.TargetSessionID)
+	assert.Equal(t, "signal-child", result.TargetSessionID)
 	assert.True(t, result.Delivered)
+	assert.True(t, result.Queued)
 	assert.False(t, result.Triggered)
-	if _, ok := handler.getSessionHub().Get("api-mailbox-child"); ok {
-		t.Fatal("subagent_send should persist mailbox event without starting target actor")
-	}
+	assert.True(t, result.Status.Accepted)
+	assert.Contains(t, result.Status.NextAction, "mailbox_wake_pending")
+	// WakeMailbox may build an inbox actor; this offline recipient is unavailable.
+	// Its factory verifies persistence preceded routing, without running a command.
+	assert.Equal(t, []string{"signal-child"}, f.wakes)
+	assert.Zero(t, f.store.stateReads.Load())
 
-	events, err := handler.getSessionEventStore().ListEvents(ctx, "api-mailbox-child", 0, 10)
+	events, err := f.store.ListEvents(f.ctx, "signal-child", 0, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	event := events[0]
@@ -620,12 +694,35 @@ func TestSessionAgentController_SendMessagePersistsMailboxWithoutTargetActor(t *
 	assert.Equal(t, "durable api hello", event.Payload["body"])
 	metadata, ok := event.Payload["metadata"].(map[string]interface{})
 	require.True(t, ok)
-	assert.Equal(t, "api-mailbox-child", metadata["target_session_id"])
+	assert.Equal(t, "signal-child", metadata["target_session_id"])
 	assert.Equal(t, false, metadata["trigger_turn"])
 	assert.Equal(t, toolbroker.AgentMailboxMessageType, metadata["message_type"])
 	assert.Equal(t, toolbroker.AgentMailboxMessageAction, metadata["control_action"])
 	assert.Equal(t, toolbroker.AgentMailboxWorkflow, metadata["workflow"])
 	assert.Equal(t, toolbroker.AgentMailboxMessageKind, metadata["mailbox_kind"])
+	assert.Equal(t, "sender-turn", metadata["origin_turn_id"])
+	assert.Equal(t, "sender-episode", metadata["origin_episode_id"])
+	mail, err := f.store.ListAgentControlMailbox(f.ctx, "signal-child", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, mail, 1)
+	assert.Equal(t, "signal-parent", mail[0].FromAgent)
+	assert.Equal(t, "signal-child", mail[0].ToAgent)
+
+	t.Run("durable_failure_never_falls_back_to_actor", func(t *testing.T) {
+		f := newAPIMailboxSignalFixture(t)
+		t.Cleanup(preserveSessionAgentControllerSessions(t, f))
+		f.store.appendErr = errors.New("durable inbox unavailable")
+		result, err := f.controller.SendMessage(f.ctx, "signal-parent", toolbroker.AgentMessageArgs{
+			Target: "/root/child", Message: "must not reach an actor",
+		})
+		require.ErrorIs(t, err, f.store.appendErr)
+		require.Nil(t, result)
+		require.Empty(t, f.wakes)
+		require.Zero(t, f.store.stateReads.Load())
+		mail, err := f.store.ListAgentControlMailbox(f.ctx, "signal-child", 0, 10)
+		require.NoError(t, err)
+		require.Empty(t, mail)
+	})
 }
 
 func TestSessionAgentController_FollowupTaskPersistsMailboxWhenTargetBusy(t *testing.T) {
@@ -682,6 +779,11 @@ func TestSessionAgentController_FollowupTaskPersistsMailboxWhenTargetBusy(t *tes
 func TestSessionAgentController_WaitUsesRuntimeEventWakeup(t *testing.T) {
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	// The sender's durable inbox and the real actor must use the same stores.
+	store := chat.NewInMemoryRuntimeStore(128)
+	handler.sessionRuntimeStore = store
+	handler.sessionEventStore = store
+	handler.supervisionConfig = supervision.Config{MessageSemanticsV2: true}
 	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
 	defer sessionManager.Stop()
 	defer handler.getSessionHub().StopAll()
@@ -699,16 +801,29 @@ func TestSessionAgentController_WaitUsesRuntimeEventWakeup(t *testing.T) {
 
 	rootSession, err := sessionManager.Create(ctx, "user-session-agent-controller-event")
 	require.NoError(t, err)
+	callerCtx := agent.WithEpisodeID(
+		agent.WithTurnID(toolctx.WithSessionID(ctx, rootSession.ID), "event-origin-turn"),
+		"event-origin-episode",
+	)
 	controller := handler.getAgentSessionController()
 	require.NotNil(t, controller)
 
 	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-event-child"})
 	require.NoError(t, err)
-	_, err = controller.SendInput(ctx, toolbroker.SendAgentInputArgs{
+	receipt, err := controller.SendInput(callerCtx, toolbroker.SendAgentInputArgs{
 		ID:      "/root/api-event-child",
 		Message: "finish after release",
 	})
 	require.NoError(t, err)
+	require.True(t, receipt.Accepted)
+	require.True(t, receipt.Queued)
+	require.False(t, receipt.Triggered)
+	mail, err := store.ListAgentControlMailbox(ctx, "api-event-child", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, mail, 1)
+	assert.Equal(t, rootSession.ID, mail[0].FromAgent)
+	assert.Equal(t, "event-origin-turn", mail[0].Metadata["origin_turn_id"])
+	assert.Equal(t, "event-origin-episode", mail[0].Metadata["origin_episode_id"])
 
 	select {
 	case <-provider.entered:
@@ -719,7 +834,7 @@ func TestSessionAgentController_WaitUsesRuntimeEventWakeup(t *testing.T) {
 	resultCh := make(chan *toolbroker.AgentWaitResult, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		result, waitErr := controller.Wait(context.Background(), toolbroker.WaitAgentArgs{
+		result, waitErr := controller.Wait(callerCtx, toolbroker.WaitAgentArgs{
 			ID:        "/root/api-event-child",
 			TimeoutMs: 2000,
 		})
@@ -743,6 +858,10 @@ func TestSessionAgentController_WaitUsesRuntimeEventWakeup(t *testing.T) {
 	case <-time.After(450 * time.Millisecond):
 		t.Fatal("wait did not wake from runtime event")
 	}
+	terminal := apiDirectTerminalEvent(t, store, "api-event-child")
+	assert.Equal(t, true, terminal.Payload["success"])
+	assert.Equal(t, "event-origin-turn", terminal.Payload["origin_turn_id"])
+	assert.Equal(t, "event-origin-episode", terminal.Payload["origin_episode_id"])
 }
 
 func TestSessionAgentController_WaitUsesEventStoreWakeup(t *testing.T) {
@@ -1160,6 +1279,7 @@ func TestSessionAgentController_MirrorsChildCompletionToParentEvents(t *testing.
 		SessionID: "api-completion-child",
 		TraceID:   "trace-api-child-complete",
 		Payload: map[string]interface{}{
+			"final":              true,
 			"success":            true,
 			"output_present":     true,
 			"steps":              5,
@@ -1477,8 +1597,8 @@ func TestSessionAgentController_ReadEventsReportsPagination(t *testing.T) {
 	require.Zero(t, next.UnreadCount)
 }
 
-// P0-3a/M5 三态语义矩阵（ADR-3）：v2 默认关闭时保持现状；显式开启后
-// busy subagent_input 排队投递、终态返回 ErrAgentSessionClosed，并写投递审计。
+// MessageSemanticsV2 controls audit/drain wiring, not parent lifecycle authority:
+// both versions enqueue instructions; the recipient owns admission and terminal results.
 func newSessionAgentSemanticsV2Host(t *testing.T, v2 bool) (*Handler, *chat.SessionManager) {
 	t.Helper()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
@@ -1513,89 +1633,110 @@ func markSessionAgentBusy(t *testing.T, handler *Handler, sessionID string) {
 }
 
 func TestSessionAgentControllerV2SendInputBusyQueuesWithAudit(t *testing.T) {
-	ctx := context.Background()
-	handler, sessionManager := newSessionAgentSemanticsV2Host(t, true)
-	rootSession, err := sessionManager.Create(ctx, "user-v2-sendinput-busy")
-	require.NoError(t, err)
-	controller := handler.getAgentSessionController()
-	require.NotNil(t, controller)
+	f := newAPIMailboxSignalFixture(t)
+	f.handler.supervisionConfig = supervision.Config{MessageSemanticsV2: true}
+	state := &chat.RuntimeState{
+		SessionID: "signal-child", Status: chat.SessionRunning,
+		CurrentTurnID: "child-turn", CurrentEpisodeID: "child-episode",
+		UpdatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, f.store.InMemoryRuntimeStore.SaveState(f.ctx, state))
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-v2-sendinput-child"})
-	require.NoError(t, err)
-	markSessionAgentBusy(t, handler, "api-v2-sendinput-child")
-
-	result, err := controller.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "api-v2-sendinput-child",
+	result, err := f.controller.SendInput(f.ctx, toolbroker.SendAgentInputArgs{
+		ID:      "/root/child",
 		Message: "queue input while busy",
 	})
-	require.NoError(t, err, "v2 subagent_input(interrupt=false) on a busy child must queue instead of failing")
+	require.NoError(t, err)
 	require.NotNil(t, result)
+	assert.True(t, result.Accepted)
 	assert.True(t, result.Queued)
 	assert.True(t, result.Delivered)
 	assert.False(t, result.Triggered)
+	assert.Equal(t, "message_queued", result.Status)
+	assert.Empty(t, result.SessionState)
+	assert.Empty(t, result.ExecutionStatus)
+	assert.Contains(t, result.NextAction, "subagent_wait")
 
-	events, err := handler.getSessionEventStore().ListEvents(ctx, "api-v2-sendinput-child", 0, 10)
+	mail, err := f.store.ListAgentControlMailbox(f.ctx, "signal-child", 0, 10)
 	require.NoError(t, err)
-	var mailboxEvent *runtimeevents.Event
-	for index := range events {
-		if events[index].Type == chat.EventMailboxReceived {
-			mailboxEvent = &events[index]
-			break
-		}
-	}
-	require.NotNil(t, mailboxEvent, "busy subagent_input must deliver a durable mailbox row")
-	metadata, ok := mailboxEvent.Payload["metadata"].(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, true, metadata["trigger_turn"])
-	assert.Equal(t, chat.MailboxDeliveryStatusQueued, metadata["mailbox_delivery_status"])
+	require.Len(t, mail, 1)
+	assert.Equal(t, toolbroker.AgentMailboxFollowupKind, mail[0].Kind)
+	assert.Equal(t, "queue input while busy", mail[0].Body)
+	assert.Equal(t, "signal-parent", mail[0].FromAgent)
+	assert.Equal(t, "signal-child", mail[0].ToAgent)
+	assert.Equal(t, true, mail[0].Metadata["trigger_turn"])
+	assert.Equal(t, chat.MailboxDeliveryStatusQueued, mail[0].Metadata["mailbox_delivery_status"])
+	assert.Equal(t, "sender-turn", mail[0].Metadata["origin_turn_id"])
+	assert.Equal(t, "sender-episode", mail[0].Metadata["origin_episode_id"])
 
-	// subagent_input 无调用方身份，审计落在目标会话事件流。
-	targetEvents, err := handler.getSessionEventStore().ListEvents(ctx, "api-v2-sendinput-child", 0, 10)
+	// Delivery audit belongs to the trusted caller, not the recipient.
+	parentEvents, err := f.store.ListEvents(f.ctx, "signal-parent", 0, 10)
 	require.NoError(t, err)
-	foundAudit := false
-	for _, event := range targetEvents {
-		if event.Type != chat.EventMailboxDelivery {
-			continue
-		}
-		foundAudit = true
-		assert.Equal(t, chat.MailboxDeliveryStatusQueued, event.Payload["mailbox_delivery_status"])
-		assert.Equal(t, "api-v2-sendinput-child", event.Payload["target_session_id"])
-		assert.Equal(t, toolbroker.ToolSubagentInput, event.Payload["tool"])
-	}
-	assert.True(t, foundAudit, "target session must keep a readable delivery audit record")
+	require.Len(t, parentEvents, 1)
+	audit := parentEvents[0]
+	assert.Equal(t, chat.EventMailboxDelivery, audit.Type)
+	assert.Equal(t, chat.MailboxDeliveryStatusQueued, audit.Payload["mailbox_delivery_status"])
+	assert.Equal(t, "signal-child", audit.Payload["target_session_id"])
+	assert.Equal(t, toolbroker.ToolSubagentInput, audit.Payload["tool"])
+	assert.Equal(t, mail[0].ID, audit.Payload["message_id"])
+	targetEvents, err := f.store.ListEvents(f.ctx, "signal-child", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, targetEvents, 1)
+	assert.Equal(t, chat.EventMailboxReceived, targetEvents[0].Type)
+	assert.Equal(t, []string{"signal-child"}, f.wakes)
+	assert.Zero(t, f.store.stateReads.Load(), "sender must not inspect or stop the busy run")
+	afterState, err := f.store.InMemoryRuntimeStore.LoadState(f.ctx, "signal-child")
+	require.NoError(t, err)
+	assert.Equal(t, state, afterState)
 }
 
-func TestSessionAgentControllerV2SendInputApprovalFirstNextAction(t *testing.T) {
-	ctx := context.Background()
-	handler, sessionManager := newSessionAgentSemanticsV2Host(t, true)
-	rootSession, err := sessionManager.Create(ctx, "user-v2-sendinput-approval")
-	require.NoError(t, err)
-	controller := handler.getAgentSessionController()
-	require.NotNil(t, controller)
+func TestSessionAgentControllerV2SendInputApprovalKeepsRecipientDecision(t *testing.T) {
+	f := newAPIMailboxSignalFixture(t)
+	f.handler.supervisionConfig = supervision.Config{MessageSemanticsV2: true}
+	state := &chat.RuntimeState{
+		SessionID: "signal-child", Status: chat.SessionWaitingApproval,
+		CurrentTurnID: "child-turn", CurrentEpisodeID: "child-episode",
+		PendingApproval: &chat.ApprovalRequest{
+			ID: "apr-api-1", Reason: "write a file", ExpiresAt: time.Now().Add(-time.Hour),
+		},
+		UpdatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, f.store.InMemoryRuntimeStore.SaveState(f.ctx, state))
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-v2-approval-child"})
-	require.NoError(t, err)
-	markSessionAgentBusy(t, handler, "api-v2-approval-child")
-	actor, err := handler.getSessionHub().GetOrCreate("api-v2-approval-child")
-	require.NoError(t, err)
-	require.NoError(t, actor.UpdateStateForTest(ctx, func(state *chat.RuntimeState) error {
-		state.Status = chat.SessionWaitingApproval
-		state.PendingApproval = &chat.ApprovalRequest{ID: "apr-api-1", Reason: "rm -rf ./tmp"}
-		state.UpdatedAt = time.Now().UTC()
-		return nil
-	}))
-
-	result, err := controller.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "api-v2-approval-child",
+	result, err := f.controller.SendInput(f.ctx, toolbroker.SendAgentInputArgs{
+		ID:      "/root/child",
 		Message: "steer while blocked on approval",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.True(t, result.Queued, "AC-P2-7b: 审批阻塞时 steer 必须保持排队，不得绕过闸门")
-	assert.Contains(t, result.NextAction, "approval_first", "AC-P2-7b: 回执必须给出审批优先引导")
-	assert.Contains(t, result.NextAction, "apr-api-1", "引导必须点名待批的 approval id")
-	assert.Contains(t, result.NextAction, "subagent_approve",
-		"引导必须指向审批解决工具的注册表规范名（resolve_agent_approval 只是别名）")
+	assert.True(t, result.Accepted)
+	assert.True(t, result.Queued)
+	assert.True(t, result.Delivered)
+	assert.False(t, result.Triggered, "only the recipient may admit work across its approval gate")
+	assert.Equal(t, "message_queued", result.Status)
+	assert.Empty(t, result.PendingApprovalID)
+	assert.Empty(t, result.SessionState)
+	assert.Empty(t, result.ExecutionStatus)
+	assert.Contains(t, result.NextAction, "subagent_wait")
+	assert.NotContains(t, result.NextAction, "approval_first")
+	assert.NotContains(t, result.NextAction, "apr-api-1")
+
+	mail, err := f.store.ListAgentControlMailbox(f.ctx, "signal-child", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, mail, 1)
+	assert.Equal(t, toolbroker.AgentMailboxFollowupKind, mail[0].Kind)
+	assert.Equal(t, "signal-parent", mail[0].FromAgent)
+	assert.Equal(t, "signal-child", mail[0].ToAgent)
+	assert.Equal(t, true, mail[0].Metadata["trigger_turn"])
+	assert.Equal(t, "sender-turn", mail[0].Metadata["origin_turn_id"])
+	assert.Equal(t, "sender-episode", mail[0].Metadata["origin_episode_id"])
+	assert.Equal(t, []string{"signal-child"}, f.wakes)
+	assert.Zero(t, f.store.stateReads.Load(), "sender must not inspect or repair even an expired approval")
+	afterState, err := f.store.InMemoryRuntimeStore.LoadState(f.ctx, "signal-child")
+	require.NoError(t, err)
+	assert.Equal(t, state, afterState)
 }
 
 func TestSessionAgentControllerWaitEndsOnCallerSteerInterrupt(t *testing.T) {
@@ -1640,75 +1781,155 @@ func TestSessionAgentControllerWaitEndsOnCallerSteerInterrupt(t *testing.T) {
 	}
 }
 
-func TestSessionAgentControllerV1SendInputBusyKeepsLegacyError(t *testing.T) {
-	ctx := context.Background()
-	handler, sessionManager := newSessionAgentSemanticsV2Host(t, false)
-	rootSession, err := sessionManager.Create(ctx, "user-v1-sendinput-busy")
-	require.NoError(t, err)
-	controller := handler.getAgentSessionController()
-
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-v1-sendinput-child"})
-	require.NoError(t, err)
-	markSessionAgentBusy(t, handler, "api-v1-sendinput-child")
-
-	_, err = controller.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "api-v1-sendinput-child",
-		Message: "should still fail",
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "busy")
-
-	events, err := handler.getSessionEventStore().ListEvents(ctx, rootSession.ID, 0, 10)
-	require.NoError(t, err)
-	for _, event := range events {
-		assert.NotEqual(t, chat.EventMailboxDelivery, event.Type, "v1 must not write v2 audit events")
+func TestSessionAgentControllerV1SendInputBusyQueuesWithoutV2Audit(t *testing.T) {
+	f := newAPIMailboxSignalFixture(t)
+	require.False(t, f.handler.supervisionConfig.MessageSemanticsV2Enabled())
+	state := &chat.RuntimeState{
+		SessionID: "signal-child", Status: chat.SessionRunning,
+		CurrentTurnID: "child-turn", CurrentEpisodeID: "child-episode",
+		UpdatedAt: time.Now().UTC(),
 	}
-}
+	require.NoError(t, f.store.InMemoryRuntimeStore.SaveState(f.ctx, state))
+	t.Cleanup(preserveSessionAgentControllerSessions(t, f))
 
-func TestSessionAgentControllerV2TerminalTargetReturnsSessionClosed(t *testing.T) {
-	ctx := context.Background()
-	handler, sessionManager := newSessionAgentSemanticsV2Host(t, true)
-	rootSession, err := sessionManager.Create(ctx, "user-v2-terminal")
-	require.NoError(t, err)
-	controller := handler.getAgentSessionController()
-
-	_, err = controller.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{ID: "api-v2-terminal-child"})
-	require.NoError(t, err)
-	_, err = controller.Close(toolctx.WithSessionID(ctx, rootSession.ID), "api-v2-terminal-child")
-	require.NoError(t, err)
-
-	_, err = controller.SendMessage(ctx, rootSession.ID, toolbroker.AgentMessageArgs{
-		Target:  "api-v2-terminal-child",
-		Message: "late message",
+	result, err := f.controller.SendInput(f.ctx, toolbroker.SendAgentInputArgs{
+		ID:      "/root/child",
+		Message: "queue input with v2 audit disabled",
 	})
-	require.ErrorIs(t, err, toolbroker.ErrAgentSessionClosed)
+	require.NoError(t, err, "lifecycle ownership is not conditional on the v2 audit flag")
+	require.NotNil(t, result)
+	assert.True(t, result.Accepted)
+	assert.True(t, result.Delivered)
+	assert.True(t, result.Queued)
+	assert.False(t, result.Triggered)
+	assert.Equal(t, "message_queued", result.Status)
+	assert.Empty(t, result.SessionState)
+	assert.Empty(t, result.ExecutionStatus)
+	assert.Contains(t, result.NextAction, "subagent_wait")
 
-	_, err = controller.FollowupTask(ctx, rootSession.ID, toolbroker.AgentMessageArgs{
-		Target:  "api-v2-terminal-child",
-		Message: "late followup",
-	})
-	require.ErrorIs(t, err, toolbroker.ErrAgentSessionClosed)
-
-	_, err = controller.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "api-v2-terminal-child",
-		Message: "late input",
-	})
-	require.ErrorIs(t, err, toolbroker.ErrAgentSessionClosed)
-	assert.Contains(t, err.Error(), "next_action=inspect|finalize", "AC-P2-7d: 终态回执必须带 next_action")
-
-	// The rejected delivery is observable in the audit trail.
-	parentEvents, err := handler.getSessionEventStore().ListEvents(ctx, rootSession.ID, 0, 20)
+	mail, err := f.store.ListAgentControlMailbox(f.ctx, "signal-child", 0, 10)
 	require.NoError(t, err)
-	targetEvents, err := handler.getSessionEventStore().ListEvents(ctx, "api-v2-terminal-child", 0, 20)
-	require.NoError(t, err)
-	failures := 0
-	parentEvents = append(parentEvents, targetEvents...)
-	for _, event := range parentEvents {
-		if event.Type == chat.EventMailboxDelivery && event.Payload["mailbox_delivery_status"] == chat.MailboxDeliveryStatusFailed {
-			failures++
+	require.Len(t, mail, 1)
+	assert.Equal(t, toolbroker.AgentMailboxFollowupKind, mail[0].Kind)
+	assert.Equal(t, "signal-parent", mail[0].FromAgent)
+	assert.Equal(t, "signal-child", mail[0].ToAgent)
+	assert.Equal(t, true, mail[0].Metadata["trigger_turn"])
+	assert.Equal(t, "sender-turn", mail[0].Metadata["origin_turn_id"])
+	assert.Equal(t, "sender-episode", mail[0].Metadata["origin_episode_id"])
+	for _, id := range []string{"signal-parent", "signal-child"} {
+		events, err := f.store.ListEvents(f.ctx, id, 0, 10)
+		require.NoError(t, err)
+		for _, event := range events {
+			assert.NotEqual(t, chat.EventMailboxDelivery, event.Type, "v1 must not write v2 audit events")
 		}
 	}
-	assert.GreaterOrEqual(t, failures, 1, "terminal rejection must be audited")
+	assert.Equal(t, []string{"signal-child"}, f.wakes)
+	assert.Zero(t, f.store.stateReads.Load())
+	afterState, err := f.store.InMemoryRuntimeStore.LoadState(f.ctx, "signal-child")
+	require.NoError(t, err)
+	assert.Equal(t, state, afterState)
+}
+
+func TestSessionAgentControllerV2TerminalTargetQueuesBeforeRecipientRejection(t *testing.T) {
+	for _, operation := range apiMailboxSignalOperations() {
+		if operation.name != "send" && operation.name != "followup" && operation.name != "input-followup" {
+			continue
+		}
+		t.Run(operation.name, func(t *testing.T) {
+			f := newAPIMailboxSignalFixture(t)
+			f.handler.supervisionConfig = supervision.Config{MessageSemanticsV2: true}
+			child, err := f.storage.Load(f.ctx, "signal-child")
+			require.NoError(t, err)
+			child.State = chat.StateClosed
+			child.SetContext(toolbroker.AgentSessionContextParentTurnID, "original-child-turn")
+			child.SetContext(toolbroker.AgentSessionContextParentEpisodeID, "original-child-episode")
+			require.NoError(t, f.storage.Save(f.ctx, child))
+			state := &chat.RuntimeState{
+				SessionID: child.ID, Status: chat.SessionStopped, UpdatedAt: time.Now().UTC(),
+			}
+			require.NoError(t, f.store.InMemoryRuntimeStore.SaveState(f.ctx, state))
+			assertSenderUnchanged := preserveSessionAgentControllerSessions(t, f)
+
+			receipt, err := operation.call(f.ctx, f.controller, "/root/child")
+			require.NoError(t, err, "even a closed address must accept durable mail before recipient admission")
+			require.NotNil(t, receipt)
+			assert.True(t, receipt.Accepted)
+			assert.True(t, receipt.Delivered)
+			assert.True(t, receipt.Queued)
+			assert.False(t, receipt.Triggered)
+			assert.Equal(t, "message_queued", receipt.Status)
+			assert.Empty(t, receipt.SessionState)
+			assert.Empty(t, receipt.ExecutionStatus)
+			assert.Contains(t, receipt.NextAction, "subagent_wait")
+			mail, err := f.store.ListAgentControlMailbox(f.ctx, child.ID, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, mail, 1)
+			assert.Equal(t, operation.kind, mail[0].Kind)
+			assert.Equal(t, operation.trigger, mail[0].Metadata["trigger_turn"])
+			assert.Equal(t, "signal-parent", mail[0].FromAgent)
+			assert.Equal(t, child.ID, mail[0].ToAgent)
+			assert.Equal(t, "sender-turn", mail[0].Metadata["origin_turn_id"])
+			assert.Equal(t, "sender-episode", mail[0].Metadata["origin_episode_id"])
+			parentEvents, err := f.store.ListEvents(f.ctx, "signal-parent", 0, 10)
+			require.NoError(t, err)
+			require.Len(t, parentEvents, 1)
+			assert.Equal(t, chat.EventMailboxDelivery, parentEvents[0].Type)
+			assert.Equal(t, chat.MailboxDeliveryStatusQueued, parentEvents[0].Payload["mailbox_delivery_status"])
+			assert.Equal(t, []string{child.ID}, f.wakes)
+			assert.Zero(t, f.store.stateReads.Load())
+			afterState, err := f.store.InMemoryRuntimeStore.LoadState(f.ctx, child.ID)
+			require.NoError(t, err)
+			assert.Equal(t, state, afterState)
+			assertSenderUnchanged()
+
+			// Start the real recipient only after verifying sender-only effects.
+			// It shares the durable inbox and owns the admission/rejection decision.
+			recipientHub := chat.NewSessionHub(func(id string) (*chat.SessionActor, error) {
+				return chat.NewSessionActor(id, chat.SessionActorConfig{
+					Agent:            agent.NewAgent(&agent.Config{Name: "closed-recipient"}, nil),
+					SessionStore:     f.storage,
+					StateStore:       f.store,
+					EventStore:       f.store,
+					TriggerTurnDrain: true,
+				})
+			})
+			t.Cleanup(recipientHub.StopAll)
+			recipient, err := recipientHub.GetOrCreate(child.ID)
+			require.NoError(t, err)
+			require.NoError(t, recipientHub.WakeMailbox(child.ID))
+			require.Eventually(t, recipient.IsStopped, 3*time.Second, 10*time.Millisecond,
+				"closed recipient must finish consuming without reopening")
+			events, err := f.store.ListEvents(f.ctx, child.ID, 0, 20)
+			require.NoError(t, err)
+			var terminals []runtimeevents.Event
+			for _, event := range events {
+				assert.NotEqual(t, chat.EventSessionStart, event.Type, "closed recipient must never start a run")
+				if event.Type == chat.EventSessionEnd {
+					terminals = append(terminals, event)
+				}
+			}
+			if operation.trigger {
+				require.Len(t, terminals, 1, "required dispatch must have a real durable rejection")
+				terminal := terminals[0]
+				assert.Equal(t, "mailbox:"+mail[0].ID, terminal.Payload["turn_id"])
+				assert.Equal(t, []string{mail[0].ID}, terminal.Payload["message_ids"])
+				assert.Equal(t, false, terminal.Payload["success"])
+				assert.EqualValues(t, chat.SessionStopped, terminal.Payload["status"])
+				assert.Equal(t, "session closed before dispatch admission", terminal.Payload["error"])
+				assert.Equal(t, "agent_session_closed", terminal.Payload["cancel_reason"])
+				assert.Equal(t, true, terminal.Payload["trigger_turn_rejected"])
+				assert.Equal(t, "sender-turn", terminal.Payload["origin_turn_id"])
+				assert.Equal(t, "sender-episode", terminal.Payload["origin_episode_id"])
+			} else {
+				assert.Empty(t, terminals, "a plain note is not a required execution")
+			}
+			afterChild, err := f.storage.Load(f.ctx, child.ID)
+			require.NoError(t, err)
+			assert.Equal(t, chat.StateClosed, afterChild.State)
+			assert.Equal(t, "original-child-turn", runtimeSessionContextString(afterChild, toolbroker.AgentSessionContextParentTurnID))
+			assert.Equal(t, "original-child-episode", runtimeSessionContextString(afterChild, toolbroker.AgentSessionContextParentEpisodeID))
+		})
+	}
 }
 
 func TestSessionAgentControllerV2FollowupBusyReportsQueued(t *testing.T) {

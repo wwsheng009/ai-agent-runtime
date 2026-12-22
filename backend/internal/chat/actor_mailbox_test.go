@@ -38,10 +38,15 @@ func newMailboxTestActor(t *testing.T, storage SessionStorage) (*SessionActor, *
 
 func appendMailboxTestReport(t *testing.T, mailbox *agentmailbox.MemoryStore, sessionID, turnID, taskID string) {
 	t.Helper()
+	appendMailboxTestReportStatus(t, mailbox, sessionID, turnID, taskID, agentmailbox.StatusCompleted, "done "+taskID, "")
+}
+
+func appendMailboxTestReportStatus(t *testing.T, mailbox *agentmailbox.MemoryStore, sessionID, turnID, taskID string, status agentmailbox.Status, summary, errorClass string) {
+	t.Helper()
 	_, _, err := mailbox.Append(t.Context(), agentmailbox.Message{
 		ParentSessionID: sessionID, OriginTurnID: turnID, TaskID: taskID, ChildID: taskID,
-		MessageID: "report-" + taskID, Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted,
-		Summary: "done " + taskID, CreatedAt: time.Now().UTC(),
+		MessageID: "report-" + taskID, Kind: agentmailbox.KindTerminal, Status: status,
+		Summary: summary, ErrorClass: errorClass, CreatedAt: time.Now().UTC(),
 	})
 	require.NoError(t, err)
 }
@@ -225,6 +230,97 @@ func TestMailboxPassiveWakeWithStaggeredReports(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"waiting", "waiting", "finalized"}, phases)
+}
+
+func TestMailboxWaitingWaitsForRequiredChildrenWithoutWallClockTimeout(t *testing.T) {
+	store := newTestSQLiteSessionStorage(t, nil)
+	actor, mailbox, _ := newMailboxTestActor(t, store)
+	actor.agent.ParentCoordinator().Required = func(context.Context, string, string) ([]string, error) {
+		return []string{"child-a", "child-b"}, nil
+	}
+	result, err := actor.SubmitPrompt(t.Context(), "dispatch", nil)
+	require.NoError(t, err)
+	require.True(t, result.WaitingForMailbox)
+	require.Equal(t, ParentTurnPhaseWaiting, actor.State().TurnPhase)
+
+	// Simulate a turn that has been parked far beyond the old fixed timeout.
+	// Pending required children must keep the turn waiting based on mailbox
+	// state rather than elapsed wall-clock time.
+	backdateWaitingState := func() {
+		require.NoError(t, actor.updateState(t.Context(), func(state *RuntimeState) error {
+			state.UpdatedAt = time.Now().UTC().Add(-2 * time.Hour)
+			return nil
+		}))
+	}
+	backdateWaitingState()
+	require.Never(t, func() bool {
+		return actor.State().TurnPhase != ParentTurnPhaseWaiting
+	}, 800*time.Millisecond, 50*time.Millisecond)
+
+	// A failed child outcome is still a terminal mailbox report and must wake
+	// the parent to consume it; the other child keeps the turn waiting.
+	appendMailboxTestReportStatus(t, mailbox, actor.id, result.TurnID, "child-a",
+		agentmailbox.StatusFailed, "child-a failed", "child_failed")
+	actor.notifyMailboxWake(team.MailMessage{Kind: string(agentmailbox.KindTerminal)})
+	require.Eventually(t, func() bool {
+		cursor, err := mailbox.Cursor(t.Context(), actor.id, agentmailbox.ConsumerParent)
+		return err == nil && cursor == 1 && actor.activeRunTurnID() == "" &&
+			actor.State().TurnPhase == ParentTurnPhaseWaiting
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Empty(t, actor.State().FinalizedTurnID)
+
+	backdateWaitingState()
+	require.Never(t, func() bool {
+		return actor.State().TurnPhase == ParentTurnPhaseAttention
+	}, 600*time.Millisecond, 50*time.Millisecond)
+
+	// Canceled/timed-out children also deliver terminal reports; once the last
+	// required task reports, the parked turn resumes and finalizes.
+	appendMailboxTestReportStatus(t, mailbox, actor.id, result.TurnID, "child-b",
+		agentmailbox.StatusCanceled, "child-b canceled", "canceled")
+	actor.notifyMailboxWake(team.MailMessage{Kind: string(agentmailbox.KindTerminal)})
+	require.Eventually(t, func() bool {
+		state := actor.State()
+		return state.FinalizedTurnID == result.TurnID && state.TurnPhase == ParentTurnPhaseFinalized &&
+			actor.activeRunTurnID() == ""
+	}, 5*time.Second, 10*time.Millisecond)
+	cursor, err := mailbox.Cursor(t.Context(), actor.id, agentmailbox.ConsumerParent)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), cursor)
+}
+
+func TestMailboxWaitingEscalatesOnlyOnChildAttention(t *testing.T) {
+	store := newTestSQLiteSessionStorage(t, nil)
+	actor, mailbox, states := newMailboxTestActor(t, store)
+	actor.agent.ParentCoordinator().Required = func(context.Context, string, string) ([]string, error) {
+		return []string{"needs-user"}, nil
+	}
+	result, err := actor.SubmitPrompt(t.Context(), "dispatch", nil)
+	require.NoError(t, err)
+	require.True(t, result.WaitingForMailbox)
+
+	_, _, err = mailbox.Append(t.Context(), agentmailbox.Message{
+		ParentSessionID: actor.id, OriginTurnID: result.TurnID, TaskID: "needs-user", ChildID: "needs-user",
+		MessageID: "attention-needs-user", Kind: agentmailbox.KindAttention,
+		Status: agentmailbox.StatusNeedsAttention, Summary: "choose an option", CreatedAt: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return actor.State().TurnPhase == ParentTurnPhaseAttention
+	}, 5*time.Second, 20*time.Millisecond)
+	state := actor.State()
+	require.Equal(t, "child_attention_required", state.LastRunTerminalReason)
+
+	events, err := states.ListEvents(t.Context(), actor.id, 0, 64)
+	require.NoError(t, err)
+	found := false
+	for _, event := range events {
+		if event.Type == "parent.turn.attention_required" {
+			require.Equal(t, "child_attention_required", event.Payload["reason"])
+			found = true
+		}
+	}
+	require.True(t, found, "expected parent.turn.attention_required event")
 }
 
 func TestMailboxPassiveWakeThenNextPrompt(t *testing.T) {

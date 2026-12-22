@@ -2,6 +2,7 @@ package toolbroker
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -29,7 +30,58 @@ const (
 	SubagentCompletionMessageType    = agentcontrol.MessageTypeSubagentCompleted
 	SubagentCompletionAction         = agentcontrol.ActionAgentCompleted
 	SubagentCompletionMirrorSource   = "agent_control_mailbox"
+	AgentMailboxSignalKind           = "agent_signal"
+	AgentMailboxSignalClose          = "close"
+	AgentMailboxSignalInterrupt      = "interrupt"
+	AgentMailboxSignalResume         = "resume"
+	AgentMailboxSignalApprove        = "approve"
+	AgentMailboxSignalAnswer         = "answer"
 )
+
+// BuildAgentSignalMailboxMessage addresses a request to the receiving runtime.
+// Delivery is not evidence that its run stopped, resumed, or completed. Only the
+// receiver owns that transition and its eventual parent-mailbox report.
+func BuildAgentSignalMailboxMessage(fromSessionID, targetSessionID, signal, message string) team.MailMessage {
+	mail := BuildAgentMailboxMessage(fromSessionID, targetSessionID, message, false)
+	mail.Kind = AgentMailboxSignalKind
+	mail.Metadata = agentcontrol.ApplyEnvelope(mail.Metadata, agentcontrol.Envelope{
+		MessageType: "agent_control.signal", ControlAction: "agent.signal",
+		Workflow: AgentMailboxWorkflow, MailboxDelivery: AgentMailboxDeliverySessionStore,
+		MailboxKind: AgentMailboxSignalKind,
+	})
+	mail.Metadata["signal"] = strings.TrimSpace(signal)
+	return mail
+}
+
+// Decision signals carry an explicit attention identity. They are not new task
+// dispatches, and their acceptance never means the decision has been applied.
+func BuildAgentApprovalMailboxMessage(fromSessionID, targetSessionID, requestID string, allow bool, patchedArgs json.RawMessage) team.MailMessage {
+	mail := BuildAgentSignalMailboxMessage(fromSessionID, targetSessionID, AgentMailboxSignalApprove, "")
+	mail.Metadata["request_id"] = strings.TrimSpace(requestID)
+	mail.Metadata["allow"] = allow
+	if len(patchedArgs) > 0 {
+		mail.Metadata["patched_args"] = append(json.RawMessage(nil), patchedArgs...)
+	}
+	return mail
+}
+
+func BuildAgentAnswerMailboxMessage(fromSessionID, targetSessionID, questionID, answer string) team.MailMessage {
+	mail := BuildAgentSignalMailboxMessage(fromSessionID, targetSessionID, AgentMailboxSignalAnswer, answer)
+	mail.Metadata["question_id"] = strings.TrimSpace(questionID)
+	return mail
+}
+
+// AgentSignalReceipt deliberately contains no child runtime snapshot. It is an
+// acceptance receipt, never a lifecycle result or a parent-completion barrier.
+func AgentSignalReceipt(sessionID, signal string, duplicate bool) *AgentStatusResult {
+	sessionID = strings.TrimSpace(sessionID)
+	return &AgentStatusResult{
+		ID: sessionID, SessionID: sessionID, ExecutionID: sessionID,
+		Status: "signal_queued", Queued: true, Delivered: true, Duplicate: duplicate,
+		Accepted: true, Signal: strings.TrimSpace(signal),
+		NextAction: "signal accepted; consume subagent_wait mailbox reports for the child's actual status and result; do not infer completion from this receipt",
+	}
+}
 
 // BuildAgentMailboxMessage creates the mailbox envelope used by subagent_send
 // and subagent_followup when a child agent cannot or should not be interrupted.

@@ -15,6 +15,7 @@ func (h *Handler) CloseSupervisionRuntime() {
 	h.supervisionRuntimeCloseOnce.Do(func() {
 		logSupervisionShutdownError("direct close recovery", h.stopDirectCloseRecovery)
 		logSupervisionShutdownError("agent reconciler", h.stopAgentControlReconciler)
+		logSupervisionShutdownError("child completion subscriptions", h.stopAgentChildCompletionSubscriptions)
 		logSupervisionShutdownError("execution supervisor", h.stopExecutionSupervisor)
 	})
 }

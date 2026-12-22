@@ -480,6 +480,7 @@ func BuildReadResultPayload(record AgentResultRecord, args ReadResultArgs) ReadR
 	// successful read with no status and falls back to re-dispatching work that
 	// is already in flight.
 	if status == ReadResultStatusPendingBinding {
+		payload.FailureKind = ""
 		payload.ErrorCode = ReadResultStatusPendingBinding
 		payload.NextAction = "the task is still in flight and no durable result exists yet: " +
 			"call subagent_wait (or subagent_events) to observe it, then retry subagent_inspect_task after it settles; " +
@@ -669,6 +670,9 @@ func applyFailedWithResultGuidance(payload *ReadResultPayload, record AgentResul
 		return
 	}
 	if record.Success {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(record.Status), ReadResultStatusPendingBinding) {
 		return
 	}
 	// Landed changes count as work product too (§2.4-3): a run whose only

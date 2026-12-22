@@ -28,12 +28,19 @@ const (
 	// logical parent turn/episode that most recently delegated work to it. The
 	// completion projection uses the binding to route and de-duplicate the
 	// terminal notification without scanning the execution ledger by child id.
-	SessionContextParentTurnID        = "agent_parent_turn_id"
-	SessionContextParentEpisodeID     = "agent_parent_episode_id"
+	SessionContextParentTurnID    = "agent_parent_turn_id"
+	SessionContextParentEpisodeID = "agent_parent_episode_id"
 	// SessionContextExecutionGeneration fences one direct child execution from
 	// a later retry/re-materialization of the same parent turn and task.
 	SessionContextExecutionGeneration = "agent_execution_generation"
 	SessionContextRootSessionID       = "agent_root_session_id"
+	// SessionContextBatchID / SessionContextBatchTaskID mark a real child
+	// session materialized for one durable subagent_spawn_batch task. The
+	// batch ledger remains authoritative for scheduling/reporting; these keys
+	// let session-scoped projections keep batch workers out of ordinary child
+	// lists and resolve them back to their durable task row.
+	SessionContextBatchID             = "agent_batch_id"
+	SessionContextBatchTaskID         = "agent_batch_task_id"
 	SessionContextAgentType           = "agent_type"
 	SessionContextRequestedModel      = "agent_requested_model"
 	SessionContextDifficulty          = "agent_difficulty"
@@ -121,6 +128,15 @@ func ContextInt64(session ContextGetter, key string) int64 {
 	default:
 		return 0
 	}
+}
+
+// IsBatchWorkerSession reports whether a session row was materialized as the
+// real execution container of a durable subagent_spawn_batch task. Such rows
+// remain first-class Session/Actor sessions for execution and interaction, but
+// are excluded from ordinary child-session projections/counts because the
+// durable batch ledger is their authoritative inventory row.
+func IsBatchWorkerSession(session ContextGetter) bool {
+	return strings.TrimSpace(ContextString(session, SessionContextBatchID)) != ""
 }
 
 // SessionDepth returns the numeric depth stored on an agent session context.

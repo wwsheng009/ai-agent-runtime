@@ -1,6 +1,9 @@
 package toolbroker
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Argument kinds for the message tools that address an existing child session
 // (subagent_send, subagent_followup, subagent_input).
@@ -17,7 +20,7 @@ import "fmt"
 var agentMessageToolStringKeys = map[string][]string{
 	ToolSubagentSend:     {"id", "message", "session_id", "target"},
 	ToolSubagentFollowup: {"id", "message", "session_id", "target"},
-	ToolSubagentInput:    {"id", "message", "session_id"},
+	ToolSubagentInput:    {"id", "message", "session_id", "target"},
 }
 
 func validateAgentMessageArgTypes(toolName string, args map[string]interface{}) error {
@@ -42,4 +45,52 @@ func validateAgentMessageArgTypes(toolName string, args map[string]interface{}) 
 		}
 	}
 	return nil
+}
+
+// resolveAgentMessageTargetArg picks one target reference from the documented
+// aliases and rejects conflicting non-empty values instead of silently letting
+// one field win. Repeating the same value across aliases stays accepted.
+func resolveAgentMessageTargetArg(toolName string, args map[string]interface{}, allowTarget bool) (string, error) {
+	keys := []string{"id", "session_id"}
+	if allowTarget {
+		keys = []string{"target", "id", "session_id"}
+	}
+	return resolveAgentTargetFields(toolName, args, keys)
+}
+
+// resolveAgentTargetFields is the shared alias resolver for tools that accept
+// several spellings of one target. It rejects conflicting non-empty values
+// instead of silently letting one field win; repeating the same value stays
+// accepted. Keys are ordered from most specific to most generic so the error
+// message names the exact conflicting pair.
+func resolveAgentTargetFields(toolName string, args map[string]interface{}, keys []string) (string, error) {
+	var (
+		chosenKey   string
+		chosenValue string
+	)
+	for _, key := range keys {
+		raw, exists := args[key]
+		if !exists || raw == nil {
+			continue
+		}
+		value, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if chosenValue == "" {
+			chosenKey, chosenValue = key, value
+			continue
+		}
+		if value != chosenValue {
+			return "", fmt.Errorf(
+				"%s invalid arguments: conflicting target fields %q=%q and %q=%q; pass only one of %s",
+				toolName, chosenKey, chosenValue, key, value, strings.Join(keys, ", "),
+			)
+		}
+	}
+	return chosenValue, nil
 }

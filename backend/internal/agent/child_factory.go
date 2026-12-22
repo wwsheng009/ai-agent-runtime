@@ -157,6 +157,13 @@ func (f ChildAgentFactory) Build(ctx context.Context, req ChildBuildRequest) (Ch
 
 	childAgent := NewAgentWithLLM(&childConfig, parent.mcpManager, parent.llmRuntime)
 	childAgent.SetParentCoordinator(parent.ParentCoordinator())
+	// Broker-backed tools (subagent_*, team_*, jobs, schedules, ...) are
+	// service bindings, not per-agent state. Direct host-built children share
+	// the host broker service surface; scheduler-built batch children must see
+	// the same tool surface instead of silently losing every broker tool.
+	if broker := parent.GetToolBroker(); broker != nil {
+		childAgent.SetToolBroker(broker)
+	}
 	childSchedulerConfig := childSubagentSchedulerConfig(parent.GetSubagentScheduler(), req.Config)
 	childAgent.SetSubagentScheduler(NewSubagentScheduler(childAgent, childSchedulerConfig))
 	if parentCoordinator := parent.PeekSubagentBatchCoordinator(); parentCoordinator != nil {
@@ -259,6 +266,12 @@ func childSubagentSchedulerConfig(parentScheduler *SubagentScheduler, config Sub
 	// cross-batch writer race the arbiter exists to close.
 	if parentScheduler != nil && config.WriterArbiter == nil {
 		config.WriterArbiter = parentScheduler.config.WriterArbiter
+	}
+	// A nested batch task must execute through the same host SessionActor
+	// runtime as its parent; otherwise depth-N delegation would silently
+	// reintroduce the direct loop path.
+	if parentScheduler != nil && config.ChildSessionExecutor == nil {
+		config.ChildSessionExecutor = parentScheduler.childSessionExecutor
 	}
 	return config
 }

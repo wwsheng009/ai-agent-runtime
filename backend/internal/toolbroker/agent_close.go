@@ -18,9 +18,11 @@ type AgentBatchCloseTarget struct {
 	SessionIDs []string
 }
 
-type AgentBatchCanceler interface {
-	Cancel(context.Context, string, string) error
-	CancelTask(context.Context, string, string, string) error
+// AgentBatchCloseRequester deliberately excludes synchronous owner/admin
+// cancellation. A model tool may submit intent, never settle the execution.
+type AgentBatchCloseRequester interface {
+	RequestCancel(context.Context, string, string) error
+	RequestTaskCancel(context.Context, string, string, string) error
 }
 
 // ResolveAgentBatchCloseTarget shares the same trusted caller scope in both
@@ -262,13 +264,13 @@ func appendCloseSessionID(ids []string, id string) []string {
 	return append(ids, id)
 }
 
-func RequestAgentBatchClose(ctx context.Context, canceler AgentBatchCanceler, targets []AgentBatchCloseTarget) error {
+func RequestAgentBatchClose(ctx context.Context, requester AgentBatchCloseRequester, targets []AgentBatchCloseTarget) error {
 	for _, target := range targets {
 		var err error
 		if target.TaskID == "" {
-			err = canceler.Cancel(ctx, target.BatchID, "subagent_close")
+			err = requester.RequestCancel(ctx, target.BatchID, "subagent_close")
 		} else {
-			err = canceler.CancelTask(ctx, target.BatchID, target.TaskID, "subagent_close")
+			err = requester.RequestTaskCancel(ctx, target.BatchID, target.TaskID, "subagent_close")
 		}
 		if err != nil {
 			return err

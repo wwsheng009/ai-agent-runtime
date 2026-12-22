@@ -11,13 +11,14 @@ import (
 
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
-// P0-3a/M5 CLI 宿主三态语义矩阵（ADR-3）。与 API 宿主
-// (internal/api/runtimeapi/session_agent_controller_test.go) 成对断言同一契约。
+// Parent tools accept durable instructions, independently of the recipient's
+// execution state. Receiver admission/approval/lifecycle tests live in chat.
 
 func newLocalAgentSemanticsHost(t *testing.T, v2 bool) (*localChatRuntimeHost, string) {
 	t.Helper()
@@ -34,7 +35,9 @@ func newLocalAgentSemanticsHost(t *testing.T, v2 bool) (*localChatRuntimeHost, s
 	host.BaseSession = &ChatSession{
 		RuntimeSession: rootSession,
 		SessionUserID:  userID,
+		SessionManager: manager,
 	}
+	t.Cleanup(host.SessionHub.StopAll)
 	host.supervisionConfig = supervision.Config{MessageSemanticsV2: v2}
 	return host, rootSession.ID
 }
@@ -50,74 +53,131 @@ func markLocalAgentBusy(t *testing.T, host *localChatRuntimeHost, sessionID stri
 	}))
 }
 
-func TestLocalActorRegistryV2SendInputBusyQueuesInsteadOfError(t *testing.T) {
-	host, rootSessionID := newLocalAgentSemanticsHost(t, true)
-	ctx := context.Background()
-	registry := host.ActorRegistry
-	_, err := registry.Spawn(ctx, rootSessionID, toolbroker.SpawnAgentArgs{ID: "cli-v2-sendinput-child"})
-	require.NoError(t, err)
-	markLocalAgentBusy(t, host, "cli-v2-sendinput-child")
-
-	result, err := registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "cli-v2-sendinput-child",
-		Message: "queued cli input",
-	})
-	require.NoError(t, err, "v2 subagent_input(interrupt=false) on a busy child must queue instead of failing")
-	require.NotNil(t, result)
-	assert.True(t, result.Queued)
-	assert.True(t, result.Delivered)
-	assert.False(t, result.Triggered)
-
-	events, err := host.EventStore.ListEvents(ctx, "cli-v2-sendinput-child", 0, 10)
-	require.NoError(t, err)
-	mailboxDelivered := false
-	auditSeen := false
-	for _, event := range events {
-		switch event.Type {
-		case runtimechat.EventMailboxReceived:
-			mailboxDelivered = true
-			metadata, ok := event.Payload["metadata"].(map[string]interface{})
-			require.True(t, ok)
-			assert.Equal(t, true, metadata["trigger_turn"])
-			assert.Equal(t, runtimechat.MailboxDeliveryStatusQueued, metadata["mailbox_delivery_status"])
-		case runtimechat.EventMailboxDelivery:
-			auditSeen = true
-			assert.Equal(t, runtimechat.MailboxDeliveryStatusQueued, event.Payload["mailbox_delivery_status"])
-			assert.Equal(t, toolbroker.ToolSubagentInput, event.Payload["tool"])
-			assert.Equal(t, "cli-v2-sendinput-child", event.Payload["target_session_id"])
-		}
+// Isolate trywake from actual recipient execution. In particular, accepting an
+// instruction must neither inspect the runtime nor clear its approval/turn/lease.
+func newLocalQueuedSemanticsFixture(t *testing.T, v2 bool, status runtimechat.SessionStatus) *mailboxSignalFixture {
+	t.Helper()
+	f := newMailboxSignalFixture(t)
+	ctx := mailboxSignalContext()
+	f.registry.Host.supervisionConfig = supervision.Config{MessageSemanticsV2: v2}
+	before := &runtimechat.RuntimeState{
+		SessionID: mailboxSignalChild, Status: status, CurrentTurnID: "owned-turn",
+		CurrentEpisodeID: "owned-episode", UpdatedAt: time.Now().UTC().Add(-time.Minute),
 	}
-	assert.True(t, mailboxDelivered, "busy subagent_input must write the durable mailbox row")
-	assert.True(t, auditSeen, "busy subagent_input must write the delivery audit event")
+	if status == runtimechat.SessionWaitingApproval {
+		before.PendingApproval = &runtimechat.ApprovalRequest{ID: "apr-cli-1", Reason: "recipient-owned approval"}
+	}
+	require.NoError(t, f.events.SaveState(ctx, before))
+	lease, err := f.events.AcquireLease(ctx, runtimechat.LeaseRequest{
+		SessionID: mailboxSignalChild, OwnerID: "recipient-owner", TTL: time.Minute,
+	})
+	require.NoError(t, err)
+	store := newTestSubagentBatchStore(t)
+	f.registry.Host.SubagentBatches = store
+	_, err = store.CreateBatch(ctx, &subagentbatch.SubagentBatch{
+		BatchID: "semantics-batch", RootScopeID: mailboxSignalParent, ParentSessionID: mailboxSignalParent,
+		Status: subagentbatch.BatchRunning, TaskCount: 1, RunningCount: 1,
+	}, []subagentbatch.SubagentTaskRecord{{TaskID: "semantics-task", ChildSessionID: mailboxSignalChild, Status: subagentbatch.TaskRunning}})
+	require.NoError(t, err)
+	batch, err := store.GetBatch(ctx, "semantics-batch")
+	require.NoError(t, err)
+	tasks, err := store.ListTasks(ctx, "semantics-batch")
+	require.NoError(t, err)
+	child, err := f.sessions.Load(ctx, mailboxSignalChild)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		after, err := f.events.LoadState(ctx, mailboxSignalChild)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+		afterLease, err := f.events.GetLease(ctx, mailboxSignalChild)
+		require.NoError(t, err)
+		require.Equal(t, lease, afterLease)
+		afterBatch, err := store.GetBatch(ctx, "semantics-batch")
+		require.NoError(t, err)
+		require.Equal(t, batch, afterBatch)
+		afterTasks, err := store.ListTasks(ctx, "semantics-batch")
+		require.NoError(t, err)
+		require.Equal(t, tasks, afterTasks)
+		afterChild, err := f.sessions.Load(ctx, mailboxSignalChild)
+		require.NoError(t, err)
+		require.Equal(t, child, afterChild)
+		f.assertNoControllerStateAccess(t)
+	})
+	return f
 }
 
-func TestLocalActorRegistryV2SendInputApprovalFirstNextAction(t *testing.T) {
-	host, rootSessionID := newLocalAgentSemanticsHost(t, true)
-	ctx := context.Background()
-	registry := host.ActorRegistry
-	_, err := registry.Spawn(ctx, rootSessionID, toolbroker.SpawnAgentArgs{ID: "cli-v2-approval-child"})
+func requireLocalQueuedMailbox(t *testing.T, f *mailboxSignalFixture, bodies []string, triggers []bool) {
+	t.Helper()
+	messages, err := f.events.ListAgentControlMailbox(mailboxSignalContext(), mailboxSignalChild, 0, 128)
 	require.NoError(t, err)
-	markLocalAgentBusy(t, host, "cli-v2-approval-child")
-	actor, err := host.SessionHub.GetOrCreate("cli-v2-approval-child")
-	require.NoError(t, err)
-	require.NoError(t, actor.UpdateStateForTest(ctx, func(state *runtimechat.RuntimeState) error {
-		state.Status = runtimechat.SessionWaitingApproval
-		state.PendingApproval = &runtimechat.ApprovalRequest{ID: "apr-cli-1", Reason: "rm -rf ./tmp"}
-		state.UpdatedAt = time.Now().UTC()
-		return nil
-	}))
+	require.Len(t, messages, len(bodies))
+	require.Equal(t, len(bodies), f.wakes, "every durable instruction must attempt inbox routing")
+	for i, mail := range messages {
+		require.NotEmpty(t, mail.ID)
+		require.Equal(t, mailboxSignalParent, mail.FromAgent)
+		require.Equal(t, mailboxSignalChild, mail.ToAgent)
+		require.Equal(t, bodies[i], mail.Body)
+		require.Equal(t, mailboxSignalParent, mail.Metadata["from_session_id"])
+		require.Equal(t, mailboxSignalChild, mail.Metadata["target_session_id"])
+		require.Equal(t, "origin-turn", mail.Metadata["origin_turn_id"])
+		require.Equal(t, "origin-episode", mail.Metadata["origin_episode_id"])
+		require.Equal(t, triggers[i], mail.Metadata["trigger_turn"])
+		kind, messageType, action := toolbroker.AgentMailboxMessageKind, toolbroker.AgentMailboxMessageType, toolbroker.AgentMailboxMessageAction
+		if triggers[i] {
+			kind, messageType, action = toolbroker.AgentMailboxFollowupKind, toolbroker.AgentMailboxFollowupMessageType, toolbroker.AgentMailboxFollowupAction
+		}
+		require.Equal(t, kind, mail.Kind)
+		require.Equal(t, messageType, mail.Metadata["message_type"])
+		require.Equal(t, action, mail.Metadata["control_action"])
+		require.Equal(t, runtimechat.MailboxDeliveryStatusQueued, mail.Metadata["mailbox_delivery_status"])
+	}
+}
 
-	result, err := registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "cli-v2-approval-child",
+func TestLocalActorRegistryV2SendInputBusyQueuesInsteadOfError(t *testing.T) {
+	f := newLocalQueuedSemanticsFixture(t, true, runtimechat.SessionRunning)
+	ctx := mailboxSignalContext()
+	result, err := f.registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
+		ID:      mailboxSignalChild,
+		Message: "queued cli input",
+	})
+	require.NoError(t, err)
+	requireMailboxSignalReceipt(t, result, "")
+	require.Equal(t, mailboxSignalChild, result.SessionID)
+	require.Contains(t, result.NextAction, "mailbox_wake_pending")
+	requireLocalQueuedMailbox(t, f, []string{"queued cli input"}, []bool{true})
+
+	// Delivery audit belongs to the initiating parent; child events contain
+	// only the durable instruction, not a claim about child execution.
+	events, err := f.events.ListEvents(ctx, mailboxSignalParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	audit := events[0]
+	require.Equal(t, runtimechat.EventMailboxDelivery, audit.Type)
+	require.Equal(t, runtimechat.MailboxDeliveryStatusQueued, audit.Payload["mailbox_delivery_status"])
+	require.Equal(t, toolbroker.ToolSubagentInput, audit.Payload["tool"])
+	require.Equal(t, mailboxSignalChild, audit.Payload["target_session_id"])
+	childEvents, err := f.events.ListEvents(ctx, mailboxSignalChild, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, childEvents, 1)
+	require.Equal(t, runtimechat.EventMailboxReceived, childEvents[0].Type)
+	for _, event := range childEvents {
+		require.NotEqual(t, runtimechat.EventMailboxDelivery, event.Type)
+	}
+}
+
+func TestLocalActorRegistryV2SendInputApprovalWaitQueuesWithoutInspection(t *testing.T) {
+	f := newLocalQueuedSemanticsFixture(t, true, runtimechat.SessionWaitingApproval)
+	result, err := f.registry.SendInput(mailboxSignalContext(), toolbroker.SendAgentInputArgs{
+		ID:      mailboxSignalChild,
 		Message: "steer while blocked on approval",
 	})
 	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.True(t, result.Queued, "AC-P2-7b: 审批阻塞时 steer 必须保持排队，不得绕过闸门")
-	assert.Contains(t, result.NextAction, "approval_first", "AC-P2-7b: 回执必须给出审批优先引导")
-	assert.Contains(t, result.NextAction, "apr-cli-1", "引导必须点名待批的 approval id")
-	assert.Contains(t, result.NextAction, "subagent_approve",
-		"引导必须指向审批解决工具的注册表规范名（resolve_agent_approval 只是别名）")
+	requireMailboxSignalReceipt(t, result, "")
+	require.NotContains(t, result.NextAction, "approval_first")
+	require.NotContains(t, result.NextAction, "apr-cli-1", "a transport receipt must not inspect pending approval")
+	require.False(t, result.PendingApproval)
+	require.Empty(t, result.PendingApprovalID)
+	requireLocalQueuedMailbox(t, f, []string{"steer while blocked on approval"}, []bool{true})
 }
 
 func TestLocalActorRegistryWaitEndsOnCallerSteerInterrupt(t *testing.T) {
@@ -175,77 +235,61 @@ func TestLocalActorRegistryWaitEndsOnQueuedUserInput(t *testing.T) {
 	assert.Contains(t, result.NextAction, "steer_pending")
 }
 
-func TestLocalActorRegistryV1SendInputBusyKeepsLegacyError(t *testing.T) {
-	host, rootSessionID := newLocalAgentSemanticsHost(t, false)
-	ctx := context.Background()
-	registry := host.ActorRegistry
-	_, err := registry.Spawn(ctx, rootSessionID, toolbroker.SpawnAgentArgs{ID: "cli-v1-sendinput-child"})
-	require.NoError(t, err)
-	markLocalAgentBusy(t, host, "cli-v1-sendinput-child")
-
-	_, err = registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "cli-v1-sendinput-child",
-		Message: "should still fail",
+func TestLocalActorRegistryV1SendInputBusyQueuesWithoutLegacyStateAccess(t *testing.T) {
+	f := newLocalQueuedSemanticsFixture(t, false, runtimechat.SessionRunning)
+	ctx := mailboxSignalContext()
+	result, err := f.registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
+		ID:      mailboxSignalChild,
+		Message: "queued with v2 disabled",
 	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "busy")
-
-	events, err := host.EventStore.ListEvents(ctx, "cli-v1-sendinput-child", 0, 10)
 	require.NoError(t, err)
-	for _, event := range events {
-		assert.NotEqual(t, runtimechat.EventMailboxDelivery, event.Type, "v1 must not write v2 audit events")
-	}
+	requireMailboxSignalReceipt(t, result, "")
+	requireLocalQueuedMailbox(t, f, []string{"queued with v2 disabled"}, []bool{true})
+	events, err := f.events.ListEvents(ctx, mailboxSignalParent, 0, 10)
+	require.NoError(t, err)
+	require.Empty(t, events, "disabling v2 changes the optional parent audit, not durable acceptance")
 }
 
-func TestLocalActorRegistryV2TerminalTargetReturnsSessionClosed(t *testing.T) {
-	host, rootSessionID := newLocalAgentSemanticsHost(t, true)
-	ctx := context.Background()
-	registry := host.ActorRegistry
-	_, err := registry.Spawn(ctx, rootSessionID, toolbroker.SpawnAgentArgs{ID: "cli-v2-terminal-child"})
-	require.NoError(t, err)
-	_, err = registry.Close(ctx, "cli-v2-terminal-child")
-	require.NoError(t, err)
-
-	_, err = registry.SendMessage(ctx, rootSessionID, toolbroker.AgentMessageArgs{
-		Target:  "cli-v2-terminal-child",
+func TestLocalActorRegistryV2TerminalTargetQueuesForRecipientWithoutRevival(t *testing.T) {
+	// A genuinely terminal recipient, not a close-request receipt pretending
+	// that the child has already closed. Only its runtime may reject/accept work.
+	f := newLocalQueuedSemanticsFixture(t, true, runtimechat.SessionStopped)
+	ctx := mailboxSignalContext()
+	sent, err := f.registry.SendMessage(ctx, mailboxSignalParent, toolbroker.AgentMessageArgs{
+		Target:  mailboxSignalChild,
 		Message: "late message",
 	})
-	require.ErrorIs(t, err, toolbroker.ErrAgentSessionClosed)
-
-	_, err = registry.FollowupTask(ctx, rootSessionID, toolbroker.AgentMessageArgs{
-		Target:  "cli-v2-terminal-child",
+	require.NoError(t, err)
+	requireMailboxSignalReceipt(t, sent.Status, "")
+	followup, err := f.registry.FollowupTask(ctx, mailboxSignalParent, toolbroker.AgentMessageArgs{
+		Target:  mailboxSignalChild,
 		Message: "late followup",
 	})
-	require.ErrorIs(t, err, toolbroker.ErrAgentSessionClosed)
-
-	_, err = registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
-		ID:      "cli-v2-terminal-child",
+	require.NoError(t, err)
+	requireMailboxSignalReceipt(t, followup.Status, "")
+	input, err := f.registry.SendInput(ctx, toolbroker.SendAgentInputArgs{
+		ID:      mailboxSignalChild,
 		Message: "late input",
 	})
-	require.ErrorIs(t, err, toolbroker.ErrAgentSessionClosed)
-	assert.Contains(t, err.Error(), "next_action=inspect|finalize", "AC-P2-7d: 终态回执必须带 next_action")
-
-	events, err := host.EventStore.ListEvents(ctx, "cli-v2-terminal-child", 0, 20)
 	require.NoError(t, err)
-	failures := 0
-	for _, event := range events {
-		if event.Type == runtimechat.EventMailboxDelivery && event.Payload["mailbox_delivery_status"] == runtimechat.MailboxDeliveryStatusFailed {
-			failures++
-		}
+	requireMailboxSignalReceipt(t, input, "")
+	requireLocalQueuedMailbox(t, f, []string{"late message", "late followup", "late input"}, []bool{false, true, true})
+
+	events, err := f.events.ListEvents(ctx, mailboxSignalParent, 0, 20)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	for i, tool := range []string{toolbroker.ToolSubagentSend, toolbroker.ToolSubagentFollowup, toolbroker.ToolSubagentInput} {
+		require.Equal(t, runtimechat.EventMailboxDelivery, events[i].Type)
+		require.Equal(t, tool, events[i].Payload["tool"])
+		require.Equal(t, mailboxSignalChild, events[i].Payload["target_session_id"])
+		require.Equal(t, runtimechat.MailboxDeliveryStatusQueued, events[i].Payload["mailbox_delivery_status"])
 	}
-	assert.GreaterOrEqual(t, failures, 1, "terminal rejection must be audited")
 }
 
 func TestLocalActorRegistryV2FollowupBusyReportsQueued(t *testing.T) {
-	host, rootSessionID := newLocalAgentSemanticsHost(t, true)
-	ctx := context.Background()
-	registry := host.ActorRegistry
-	_, err := registry.Spawn(ctx, rootSessionID, toolbroker.SpawnAgentArgs{ID: "cli-v2-followup-child"})
-	require.NoError(t, err)
-	markLocalAgentBusy(t, host, "cli-v2-followup-child")
-
-	result, err := registry.FollowupTask(ctx, rootSessionID, toolbroker.AgentMessageArgs{
-		Target:  "cli-v2-followup-child",
+	f := newLocalQueuedSemanticsFixture(t, true, runtimechat.SessionRunning)
+	result, err := f.registry.FollowupTask(mailboxSignalContext(), mailboxSignalParent, toolbroker.AgentMessageArgs{
+		Target:  mailboxSignalChild,
 		Message: "queued cli followup",
 	})
 	require.NoError(t, err)
@@ -253,4 +297,7 @@ func TestLocalActorRegistryV2FollowupBusyReportsQueued(t *testing.T) {
 	assert.True(t, result.Delivered)
 	assert.True(t, result.Queued)
 	assert.False(t, result.Triggered)
+	require.Equal(t, mailboxSignalChild, result.TargetSessionID)
+	requireMailboxSignalReceipt(t, result.Status, "")
+	requireLocalQueuedMailbox(t, f, []string{"queued cli followup"}, []bool{true})
 }

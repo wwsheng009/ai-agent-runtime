@@ -119,28 +119,45 @@ func (c *SubagentBatchCoordinator) cancellationRelay(ctx context.Context, batchI
 	return r, func() { stop(); <-done }, nil
 }
 
-// CancelTask records intent for one task. The owning worker settles it only
-// after its execution unwinds; a remote coordinator must never fake that fact.
+// RequestTaskCancel records only durable intent for the scheduler owner. It
+// neither claims an idle batch nor writes a task's execution status/result.
+func (c *SubagentBatchCoordinator) RequestTaskCancel(ctx context.Context, batchID, taskID, reason string) error {
+	_, err := c.requestTaskCancellation(ctx, batchID, taskID, reason)
+	return err
+}
+
+// CancelTask preserves the owner/administrator's idle-settlement operation.
 func (c *SubagentBatchCoordinator) CancelTask(ctx context.Context, batchID, taskID, reason string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	requested, err := c.requestTaskCancellation(ctx, batchID, taskID, reason)
+	if err != nil || !requested {
+		return err
+	}
+	return c.settleIdleCancellation(ctx, strings.TrimSpace(batchID))
+}
+
+func (c *SubagentBatchCoordinator) requestTaskCancellation(ctx context.Context, batchID, taskID, reason string) (bool, error) {
 	if c == nil || c.store == nil {
-		return fmt.Errorf("subagent batch coordinator is not configured")
+		return false, fmt.Errorf("subagent batch coordinator is not configured")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	task, err := c.store.GetTask(ctx, batchID, taskID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if task == nil {
-		return fmt.Errorf("subagent task %q not found", taskID)
+		return false, fmt.Errorf("subagent task %q not found", taskID)
 	}
 	if task.Status.Terminal() {
-		return nil
+		return false, nil
 	}
 	store, ok := c.store.(subagentbatch.TaskCancellationStore)
 	if !ok {
-		return fmt.Errorf("subagent batch store does not support durable task cancellation")
+		return false, fmt.Errorf("subagent batch store does not support durable task cancellation")
 	}
 	if err := store.RequestTaskCancellation(ctx, batchID, taskID, reason); err != nil {
 		// Completion may win the request transaction. It is already converged,
@@ -149,12 +166,12 @@ func (c *SubagentBatchCoordinator) CancelTask(ctx context.Context, batchID, task
 		if errors.As(err, &conflict) {
 			latest, readErr := c.store.GetTask(ctx, batchID, taskID)
 			if readErr == nil && latest != nil && latest.Status.Terminal() {
-				return nil
+				return false, nil
 			}
 		}
-		return err
+		return false, err
 	}
-	return c.settleIdleCancellation(ctx, strings.TrimSpace(batchID))
+	return true, nil
 }
 
 // settleIdleCancellation claims only a provably idle queued/parked cohort. A
@@ -191,6 +208,18 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 	if counts.Running > 0 || (batch.CancelRequestedAt == nil && counts.Queued > 0) {
 		// A task-only stop must leave unstarted siblings to the worker.
 		return nil
+	}
+	if batch.CancelRequestedAt == nil {
+		// Do not take the cohort fence to settle a parked task while any sibling
+		// has no cancellation request. The owner must resume and settle the
+		// requested task without stranding the remaining parked work.
+		for _, record := range records {
+			if !record.Status.Terminal() {
+				if _, cancelRequested := requested[record.TaskID]; !cancelRequested {
+					return nil
+				}
+			}
+		}
 	}
 	owner := c.coordinatorOwnerID()
 	token := subagentbatch.NewID("fence")
@@ -236,7 +265,9 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 		cancel()
 	}
 	defer cancel()
-	c.finalizeBatchResults(finalizeCtx, batchID, batchSettlementFor(batch), tasks, reports, nil, true)
+	settlement := batchSettlementFor(batch)
+	settlement.claim = subagentbatch.ExecutionClaim{BatchID: batchID, OwnerID: owner, FencingToken: token}
+	c.finalizeBatchResults(finalizeCtx, batchID, settlement, tasks, reports, nil)
 	latest, err := c.store.GetBatch(ctx, batchID)
 	if err != nil {
 		return err

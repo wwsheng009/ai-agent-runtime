@@ -286,8 +286,8 @@ type SubagentBatch struct {
 func (b SubagentBatch) ExecutionID() string { return strings.TrimSpace(b.BatchID) }
 
 // CanClaimIdleCancellation checks only the batch fence. A queued batch needs
-// a batch-wide request; a parked batch may also settle individual task stops.
-// The caller must still rule out live task rows before claiming the version.
+// a batch-wide request; a parked batch may also settle task-only requests.
+// The caller must rule out live tasks and untouched non-terminal siblings.
 func (b *SubagentBatch) CanClaimIdleCancellation() bool {
 	return b != nil && b.OwnerID == "" && b.FencingToken == "" &&
 		(b.Status == BatchParked || (b.Status == BatchQueued && b.CancelRequestedAt != nil))

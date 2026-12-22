@@ -2,6 +2,7 @@ package agentcoord
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,159 @@ func TestParentCoordinatorSingleMailboxPath(t *testing.T) {
 	}
 	if !snapshot.Decision.Finalize || snapshot.Decision.Reason != "finalized" {
 		t.Fatalf("final snapshot = %+v", snapshot)
+	}
+}
+
+func TestParentCoordinatorFinalizesConsumedTerminalsWithoutChildActorsOrSessions(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			var store agentmailbox.Store = agentmailbox.NewMemoryStore()
+			if backend == "sqlite" {
+				durable, err := agentmailbox.OpenSQLiteStore(filepath.Join(t.TempDir(), "mailbox.sqlite"))
+				if err != nil {
+					t.Fatalf("open mailbox: %v", err)
+				}
+				t.Cleanup(func() { durable.Close() })
+				store = durable
+			}
+			// Only dispatched bindings and mailbox reports exist: no child
+			// actor, session registry or direct-terminal record is created.
+			statuses := []agentmailbox.Status{
+				agentmailbox.StatusCompleted, agentmailbox.StatusFailed,
+				agentmailbox.StatusCanceled, agentmailbox.StatusTimedOut,
+			}
+			bindings := store.(agentmailbox.DirectExecutionBindingStore)
+			keys := make([]agentmailbox.DirectExecutionKey, 0, len(statuses))
+			required := make([]string, 0, len(statuses))
+			for index := range statuses {
+				key, err := bindings.RegisterDirectRequiredTask(ctx, agentmailbox.DirectExecutionKey{
+					ParentSessionID: "parent", OriginTurnID: "turn-1",
+					TaskID: "absent-child-" + itoa(index), ExecutionGeneration: int64(index%2 + 1),
+				})
+				if err != nil {
+					t.Fatalf("register direct task: %v", err)
+				}
+				keys = append(keys, key)
+				required = append(required, key.TaskID)
+			}
+			coordinator := NewParentCoordinator(store)
+			coordinator.Required = store.(agentmailbox.RequiredTaskStore).ListRequiredTasks
+			var consumedSeq int64
+			coordinator.Consumed = func(context.Context, string, string) (int64, error) {
+				return consumedSeq, nil
+			}
+			decision, err := coordinator.TurnDecision(ctx, "parent", "turn-1")
+			if err != nil || decision.Finalize || decision.Reason != "pending_children" ||
+				len(decision.Pending) != len(required) {
+				t.Fatalf("dispatched tasks without terminals must remain pending: (%+v, %v)", decision, err)
+			}
+			var last agentmailbox.Message
+			for index, key := range keys {
+				message := mailboxMessage("done-"+key.TaskID, key.TaskID, agentmailbox.KindTerminal, statuses[index])
+				message.ChildID, message.ExecutionGeneration = key.TaskID, key.ExecutionGeneration
+				last, _, err = store.Append(ctx, message)
+				if err != nil {
+					t.Fatalf("append terminal: %v", err)
+				}
+				if index < len(keys)-1 {
+					consumedSeq = last.Seq
+				}
+			}
+			if err := coordinator.Ack(ctx, "parent", last.Seq); err != nil {
+				t.Fatalf("ack delivery: %v", err)
+			}
+			decision, err = coordinator.TurnDecision(ctx, "parent", "turn-1")
+			if err != nil || decision.Finalize || decision.Reason != "unconsumed_results" ||
+				len(decision.MissingResults) != 1 || decision.MissingResults[0] != last.TaskID {
+				t.Fatalf("delivery alone must not consume the last result: (%+v, %v)", decision, err)
+			}
+			consumedSeq = last.Seq
+			for _, key := range keys {
+				for _, kind := range []agentmailbox.Kind{agentmailbox.KindProgress, agentmailbox.KindAttention} {
+					status := agentmailbox.StatusRunning
+					if kind == agentmailbox.KindAttention {
+						status = agentmailbox.StatusNeedsAttention
+					}
+					late := mailboxMessage("late-"+string(kind)+"-"+key.TaskID, key.TaskID, kind, status)
+					late.ExecutionGeneration = key.ExecutionGeneration
+					if _, _, err := store.Append(ctx, late); err != nil {
+						t.Fatalf("append late report: %v", err)
+					}
+				}
+			}
+			snapshot, err := coordinator.Snapshot(ctx, "parent", "turn-1", required, WaitCondition{
+				TaskIDs: required, Mode: WaitAll,
+			})
+			if err != nil || !snapshot.Wait.Satisfied || len(snapshot.Wait.Messages) != len(required) ||
+				len(snapshot.Wait.Attention) != 0 || !snapshot.Decision.Finalize {
+				t.Fatalf("consumed terminals must satisfy snapshot despite late reports: (%+v, %v)", snapshot, err)
+			}
+			decision, err = coordinator.TurnDecision(ctx, "parent", "turn-1")
+			if err != nil || !decision.Finalize || decision.Reason != "finalized" ||
+				len(decision.Pending)+len(decision.MissingResults)+len(decision.Attention) != 0 {
+				t.Fatalf("consumed terminals alone must finalize: (%+v, %v)", decision, err)
+			}
+		})
+	}
+}
+
+func TestParentCoordinatorProgressAndQuestionAreNotTerminal(t *testing.T) {
+	for _, generation := range []int64{1, 2} {
+		t.Run("generation-"+itoa(int(generation)), func(t *testing.T) {
+			tests := []struct {
+				name   string
+				kind   agentmailbox.Kind
+				status agentmailbox.Status
+				reason string
+			}{
+				{name: "progress", kind: agentmailbox.KindProgress, status: agentmailbox.StatusRunning, reason: "pending_children"},
+				{name: "question", kind: agentmailbox.KindAttention, status: agentmailbox.StatusNeedsAttention, reason: "attention_required"},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					ctx := context.Background()
+					store := agentmailbox.NewMemoryStore()
+					for current := int64(1); current <= generation; current++ {
+						if _, err := store.RegisterDirectRequiredTask(ctx, agentmailbox.DirectExecutionKey{
+							ParentSessionID: "parent", OriginTurnID: "turn-1",
+							TaskID: "child", ExecutionGeneration: current,
+						}); err != nil {
+							t.Fatalf("register direct execution: %v", err)
+						}
+					}
+					if generation > 1 {
+						older := mailboxMessage("older-done", "child", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
+						older.ExecutionGeneration = generation - 1
+						appendMessage(t, store, older)
+					}
+					report := mailboxMessage(tt.name, "child", tt.kind, tt.status)
+					report.ExecutionGeneration = generation
+					if tt.kind == agentmailbox.KindAttention {
+						report.ErrorClass, report.ResultRef = "input_required", "attention:question-1"
+					}
+					stored := appendMessage(t, store, report)
+					coordinator := NewParentCoordinator(store)
+					coordinator.Required = store.ListRequiredTasks
+					if err := coordinator.Ack(ctx, "parent", stored.Seq); err != nil {
+						t.Fatalf("ack non-terminal: %v", err)
+					}
+					snapshot, err := coordinator.Snapshot(ctx, "parent", "turn-1", []string{"child"}, WaitCondition{
+						TaskIDs: []string{"child"}, Mode: WaitAll,
+					})
+					if err != nil || snapshot.Wait.Satisfied || len(snapshot.Wait.Messages) != 0 ||
+						len(snapshot.Wait.Pending) != 1 || snapshot.Decision.Finalize ||
+						snapshot.Decision.Reason != tt.reason {
+						t.Fatalf("consumed %s must not satisfy snapshot: (%+v, %v)", tt.name, snapshot, err)
+					}
+					decision, err := coordinator.TurnDecision(ctx, "parent", "turn-1")
+					if err != nil || decision.Finalize || decision.Reason != tt.reason ||
+						len(decision.Pending) != 1 || decision.Pending[0] != "child" || len(decision.MissingResults) != 0 {
+						t.Fatalf("consumed %s must not finalize turn: (%+v, %v)", tt.name, decision, err)
+					}
+				})
+			}
+		})
 	}
 }
 

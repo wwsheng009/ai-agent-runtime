@@ -598,6 +598,14 @@ func (loop *ReActLoop) Run(ctx context.Context, prompt string) (*Result, error) 
 
 // RunWithSession 使用 session 的历史作为热上下文，并在每轮后回写。
 func (loop *ReActLoop) RunWithSession(ctx context.Context, prompt string, session HistorySession) (*Result, error) {
+	return loop.RunWithSessionOptions(ctx, prompt, session, nil)
+}
+
+// RunWithSessionOptions is RunWithSession plus per-run overrides supplied by a
+// host adapter (for example a batch task executed through the normal
+// SessionActor runtime). Overrides carry task-scoped metadata and contracts;
+// session history, persistence and turn/episode identity stay actor-owned.
+func (loop *ReActLoop) RunWithSessionOptions(ctx context.Context, prompt string, session HistorySession, overrides *SessionRunOptions) (*Result, error) {
 	if session == nil {
 		return nil, errors.New(errors.ErrValidationFailed, "session is nil")
 	}
@@ -608,7 +616,7 @@ func (loop *ReActLoop) RunWithSession(ctx context.Context, prompt string, sessio
 	}
 
 	ctx = toolctx.WithGoalID(ctx, sessionGoalID(session))
-	return loop.run(ctx, prompt, loopRunOptions{
+	options := loopRunOptions{
 		TraceID:          "trace_" + uuid.NewString(),
 		SessionID:        session.SessionID(),
 		History:          session.GetMessages(),
@@ -625,17 +633,24 @@ func (loop *ReActLoop) RunWithSession(ctx context.Context, prompt string, sessio
 			setSessionPromptCacheEpoch(session, epoch)
 			return nil
 		},
-	})
+	}
+	applySessionRunOptions(&options, overrides)
+	return loop.run(ctx, prompt, options)
 }
 
 // ContinueWithSession resumes execution from the existing session history without appending a new user prompt.
 func (loop *ReActLoop) ContinueWithSession(ctx context.Context, session HistorySession) (*Result, error) {
+	return loop.ContinueWithSessionOptions(ctx, session, nil)
+}
+
+// ContinueWithSessionOptions is ContinueWithSession plus per-run overrides.
+func (loop *ReActLoop) ContinueWithSessionOptions(ctx context.Context, session HistorySession, overrides *SessionRunOptions) (*Result, error) {
 	if session == nil {
 		return nil, errors.New(errors.ErrValidationFailed, "session is nil")
 	}
 
 	ctx = toolctx.WithGoalID(ctx, sessionGoalID(session))
-	return loop.run(ctx, "", loopRunOptions{
+	options := loopRunOptions{
 		TraceID:          "trace_" + uuid.NewString(),
 		SessionID:        session.SessionID(),
 		History:          session.GetMessages(),
@@ -652,7 +667,34 @@ func (loop *ReActLoop) ContinueWithSession(ctx context.Context, session HistoryS
 			setSessionPromptCacheEpoch(session, epoch)
 			return nil
 		},
-	})
+	}
+	applySessionRunOptions(&options, overrides)
+	return loop.run(ctx, "", options)
+}
+
+func applySessionRunOptions(options *loopRunOptions, overrides *SessionRunOptions) {
+	if options == nil || overrides == nil {
+		return
+	}
+	if value := strings.TrimSpace(overrides.TraceID); value != "" {
+		options.TraceID = value
+	}
+	if value := strings.TrimSpace(overrides.ParentSessionID); value != "" {
+		options.ParentSessionID = value
+	}
+	if value := strings.TrimSpace(overrides.RootSessionID); value != "" {
+		options.RootSessionID = value
+	}
+	if value := strings.TrimSpace(overrides.SubagentID); value != "" {
+		options.SubagentID = value
+	}
+	options.Depth = overrides.Depth
+	options.BudgetTokens = overrides.BudgetTokens
+	options.ToolWhitelist = append([]string(nil), overrides.ToolWhitelist...)
+	options.ReportSchema = overrides.ReportSchema
+	options.ForkAudit = overrides.ForkAudit
+	options.ParentPromptCacheKey = strings.TrimSpace(overrides.ParentPromptCacheKey)
+	options.TaskAttempt = overrides.TaskAttempt
 }
 
 // notifyHistoryCheckpoint 把「durable 历史已提交」通知宿主，用于长 turn 的
@@ -4317,8 +4359,9 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 									var routeWarnings []string
 									for _, task := range tasks {
 										row := map[string]interface{}{
-											"task_id": strings.TrimSpace(task.TaskID),
-											"status":  string(task.Status),
+											"task_id":     strings.TrimSpace(task.TaskID),
+											"status":      string(task.Status),
+											"messageable": false,
 										}
 										if childSessionID := strings.TrimSpace(task.ChildSessionID); childSessionID != "" {
 											row["child_session_id"] = childSessionID
@@ -8649,7 +8692,7 @@ var decodedSubagentTopLevelArgTypes = []struct {
 func rejectRemovedSubagentTopLevelFields(args map[string]interface{}) error {
 	if _, present := args["wait_timeout_sec"]; present {
 		return fmt.Errorf(
-			"subagent_spawn_batch field %q is no longer accepted: it was a batch wall-clock deadline, not a wait window, and a short value killed child tasks before they could run. Background dispatch already returns immediately; omit it, use subagent_wait(timeout_ms=...) to wait, and subagent_close/subagent_cancel to converge",
+			"subagent_spawn_batch field %q is no longer accepted: it was a batch wall-clock deadline, not a wait window, and a short value killed child tasks before they could run. Background dispatch already returns immediately; omit it and use subagent_wait(timeout_ms=...) to consume recipient reports; all current required terminal reports consumed is sufficient for parent completion",
 			"wait_timeout_sec")
 	}
 	return nil
@@ -8725,8 +8768,8 @@ var decodedSubagentFieldTypes = []struct {
 
 // rejectRemovedSubagentFields turns fields that used to be accepted into an
 // actionable error instead of silently dropping them. The per-task wall-clock
-// timeout was removed because child sessions are long-lived and their lifetime
-// is owned by the parent (subagent_close / subagent_cancel); accepting the key
+// timeout was removed because recipient sessions own their execution lifecycle;
+// accepting the key
 // silently would make the caller believe a limit was applied.
 func rejectRemovedSubagentFields(index int, item map[string]interface{}) error {
 	for _, key := range []string{"timeout", "timeout_sec"} {
@@ -8734,7 +8777,7 @@ func rejectRemovedSubagentFields(index int, item map[string]interface{}) error {
 			continue
 		}
 		return fmt.Errorf(
-			"subagent_spawn_batch agent %d field %q is no longer accepted: child sessions have no model-set wall-clock limit; the parent controls lifetime with subagent_close/subagent_cancel (use progress_timeout_sec for stall detection), so omit %s",
+			"subagent_spawn_batch agent %d field %q is no longer accepted: child sessions have no model-set wall-clock limit; recipients own execution and lifecycle; use mailbox messages or signals and consume their reports (use progress_timeout_sec for stall detection), so omit %s",
 			index, key, key,
 		)
 	}
@@ -8960,7 +9003,7 @@ func (loop *ReActLoop) startBackgroundSubagentBatch(ctx context.Context, subtask
 	}
 	// Background batches have no model-set wall-clock deadline. The
 	// coordinator's operator-configured DefaultDeadline still applies when set;
-	// otherwise the parent owns convergence via subagent_close/subagent_cancel.
+	// otherwise recipients report completion through the parent mailbox.
 	batch, err := coordinator.StartBackground(ctx, BatchStartOptions{
 		TraceID:          traceID,
 		ParentSessionID:  sessionID,
@@ -9245,7 +9288,7 @@ func cloneOptionValue(value interface{}) interface{} {
 // spawnSubagentsToolDefinition builds the model-visible subagent_spawn_batch
 // definition. Dispatch is always asynchronous; delivery is owned by the mailbox.
 func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities) types.ToolDefinition {
-	description := "Spawn isolated subagents for parallel subtasks. Use only when tasks are independent or when hard/expert work benefits from isolated research, writing, or verification. Include difficulty, difficulty_rationale and task_type for every child task when known. Leave provider/model empty unless explicitly requested; runtime routing maps difficulty to local provider/model configuration. Dispatch is asynchronous: the call returns a batch handle immediately and each task's progress, attention and terminal report arrives in the parent mailbox. An idle parent with passive mailbox wake enabled resumes once to consume unread terminal reports; use subagent_wait(timeout_ms=...) for an explicit bounded read or when passive wake is unavailable. Use read_only to disable write tools. Set shell=false to disable shell. Child lifetime is parent-controlled: there is no per-task or per-batch model-set timeout field; use subagent_close/subagent_cancel to converge. " + runtimepolicy.SubagentWriterPolicyDescription
+	description := "Spawn isolated subagents for parallel subtasks. Use only when tasks are independent or when hard/expert work benefits from isolated research, writing, or verification. Include difficulty, difficulty_rationale and task_type for every child task when known. Leave provider/model empty unless explicitly requested; runtime routing maps difficulty to local provider/model configuration. Each agents[].id is a task id unique within this batch, not a child session id. The receipt returns batch_id and tasks[].task_id (plus child_session_id once bound); messageable is false at dispatch while the worker session is pending materialization. Batch workers execute as real child sessions: once child_session_id exists, use the same session tools (subagent_send/subagent_followup/subagent_input/subagent_approve/subagent_answer/subagent_events/subagent_inspect_task/subagent_resume) with target set to child_session_id or its task_id; do not pass batch_id (a group handle) to session tools. Unbound tasks are rejected until materialized without creating a fake session. Use subagent_wait to consume recipient reports. Once all current required terminal reports are consumed, the parent may finish without querying or closing each child. Dispatch is asynchronous: the call returns a batch handle immediately and each task's progress, attention and terminal report arrives in the parent mailbox. An idle parent with passive mailbox wake enabled resumes once to consume unread terminal reports; use subagent_wait(timeout_ms=...) for an explicit bounded read or when passive wake is unavailable. Use read_only to disable write tools. Set shell=false to disable shell. Recipients own execution and lifecycle; coordinate through mailbox messages and signals, never by mutating child execution state. There is no per-task or per-batch model-set timeout field. Delivery receipts, progress and attention are not terminal results. " + runtimepolicy.SubagentWriterPolicyDescription
 	if catalog := strings.TrimSpace(agentCatalog); catalog != "" {
 		description += "\n\nAvailable agent definitions (pass the name as agent_type to inherit its defaults):\n" + catalog
 	}
@@ -9264,7 +9307,7 @@ func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities
 					"items": map[string]interface{}{
 						"type": "object",
 						"properties": map[string]interface{}{
-							"id":   map[string]interface{}{"type": "string"},
+							"id":   map[string]interface{}{"type": "string", "description": "Required task id unique within this batch (for example archive, realtime). This is the task_id used by depends_on, subagent_events, subagent_inspect_task, and mailbox reports; it is not a child session id or an AgentControl agent id."},
 							"role": map[string]interface{}{"type": "string", "description": "Deprecated routing alias (kept one release); prefer task_type."},
 							"agent_type": map[string]interface{}{
 								"type":        "string",
@@ -9293,7 +9336,7 @@ func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities
 							"tools_whitelist": map[string]interface{}{
 								"type":        "array",
 								"items":       map[string]interface{}{"type": "string"},
-								"description": "Optional child tool allowlist. Tasks that must run commands (builds/tests/git/package managers) need shell present; omitting it hides the shell tool from the child. Set the sibling shell option to false to remove shell entirely. In read-only tasks, write-like entries are automatically filtered instead of rejecting the whole child batch.",
+								"description": "Optional child tool allowlist. Omit it to inherit the parent tool surface. When set, tasks that must run commands (builds/tests/git/package managers) need shell present; set the sibling shell option to false to remove shell entirely. In read-only tasks, write-like entries are automatically filtered instead of rejecting the whole child batch.",
 							},
 							"depends_on": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 							"write_paths": map[string]interface{}{
@@ -9334,7 +9377,7 @@ func spawnSubagentsToolDefinition(agentCatalog string, caps SubagentCapabilities
 								"description": runtimepolicy.ChildShellOptionDescription,
 							},
 						},
-						"required": []string{"goal"},
+						"required": []string{"id", "goal"},
 					},
 				},
 			},

@@ -54,18 +54,19 @@ func supervisionToolDefinitions() []types.ToolDefinition {
 	return []types.ToolDefinition{{
 		Name: ToolSubagentInspectTask,
 		Description: "Inspect one subagent or durable task inside this session's own scope (read-only): returns the bounded durable result (source/status/findings/changes/artifacts/errors/usage/truncated) from the batch task capsule or the mailbox-v2 terminal report. " +
+			"Do not pass a batch_id (batch_*): it identifies a group, not one task; pass target (child_session_id, agent path, or task id) or task_id instead. Either target or task_id is required. " +
 			"Output is byte-bounded by max_chars (default 4000, clamped to 256..20000); the summary defaults to that same budget and pages with offset/limit, and truncated=true plus next_offset/next_action reports exactly how to read on instead of losing the tail. " +
 			"A subject outside your scope, or a missing durable record, is reported as an observation (source=none + error_code=no_result_recorded + next_action), never as a tool failure; follow that next_action (subagent_wait) instead of retrying the same read.",
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"id": map[string]interface{}{
+				"target": map[string]interface{}{
 					"type":        "string",
-					"description": "Child session id, agent path, or batch task id. Aliases: session_id, target, agent, child_session_id. Either id or task_id is required.",
+					"description": "Child session id, agent path, or batch task id. Do not pass a batch_id (batch_*): it identifies a group, not one task. Either target or task_id is required.",
 				},
 				"task_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Batch task id; narrows the read to that durable task record. task_id alone is accepted because the parent-facing identity is the task id.",
+					"description": "Batch task id from subagent_spawn_batch tasks[].task_id (not batch_id); narrows the read to that durable task record. task_id alone is accepted because the parent-facing identity is the task id.",
 				},
 				"sections": map[string]interface{}{
 					"description": "Optional subset of summary | findings | changes | artifacts | errors | usage (default: all). Pass an array or a comma-separated string; an unknown section is rejected instead of widening the read.",
@@ -88,7 +89,7 @@ func supervisionToolDefinitions() []types.ToolDefinition {
 				},
 			},
 			"anyOf": []map[string]interface{}{
-				{"required": []string{"id"}},
+				{"required": []string{"target"}},
 				{"required": []string{"task_id"}},
 			},
 		},
@@ -98,19 +99,16 @@ func supervisionToolDefinitions() []types.ToolDefinition {
 func parseSubagentInspectTaskArgs(args map[string]interface{}) (SubagentInspectTaskArgs, error) {
 	parsed := SubagentInspectTaskArgs{}
 	readArgs := args
-	if supervisionArgValue(args, "id") == "" {
-		for _, key := range []string{"session_id", "target", "agent", "child_session_id"} {
-			value := supervisionArgValue(args, key)
-			if value == "" {
-				continue
-			}
-			readArgs = make(map[string]interface{}, len(args)+1)
-			for existingKey, existingValue := range args {
-				readArgs[existingKey] = existingValue
-			}
-			readArgs["id"] = value
-			break
+	target, err := resolveAgentTargetFields(ToolSubagentInspectTask, args, []string{"target", "id", "session_id", "child_session_id", "agent"})
+	if err != nil {
+		return parsed, err
+	}
+	if target != "" && supervisionArgValue(args, "id") != target {
+		readArgs = make(map[string]interface{}, len(args)+1)
+		for existingKey, existingValue := range args {
+			readArgs[existingKey] = existingValue
 		}
+		readArgs["id"] = target
 	}
 	read, err := parseReadAgentResultArgs(readArgs)
 	if err != nil {

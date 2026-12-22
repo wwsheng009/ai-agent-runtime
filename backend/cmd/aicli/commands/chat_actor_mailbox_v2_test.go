@@ -11,6 +11,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/shelljob"
@@ -27,7 +28,7 @@ func TestResolveLocalChatAgentMailboxStorePathCreatesRuntimeDirectory(t *testing
 	require.NoError(t, store.Close())
 }
 
-func TestAppendLocalChildMailboxReportIsIdempotent(t *testing.T) {
+func TestDirectChildReportIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	store := agentmailbox.NewMemoryStore()
 	event := runtimeevents.Event{
@@ -42,8 +43,9 @@ func TestAppendLocalChildMailboxReportIsIdempotent(t *testing.T) {
 		"partial":         true,
 	}
 	for i := 0; i < 2; i++ {
-		require.NoError(t, appendLocalChildMailboxReport(
+		require.NoError(t, agentmailboxadapter.DirectChildReport(
 			ctx, store, "parent-1", "child-1", "explore", "turn-1", "completed", event, payload, "mailbox-1",
+			1,
 		))
 	}
 	messages, err := store.ReadAfter(ctx, "parent-1", agentmailbox.ConsumerParent, 0, 10)
@@ -56,7 +58,7 @@ func TestAppendLocalChildMailboxReportIsIdempotent(t *testing.T) {
 	require.True(t, messages[0].Partial)
 }
 
-func TestAppendLocalChildMailboxReportMarksPartialSummaryAsPartial(t *testing.T) {
+func TestDirectChildReportMarksPartialSummaryAsPartial(t *testing.T) {
 	ctx := context.Background()
 	store := agentmailbox.NewMemoryStore()
 	event := runtimeevents.Event{
@@ -69,8 +71,9 @@ func TestAppendLocalChildMailboxReportMarksPartialSummaryAsPartial(t *testing.T)
 		"partial_summary": "work recovered before timeout",
 	}
 
-	require.NoError(t, appendLocalChildMailboxReport(
+	require.NoError(t, agentmailboxadapter.DirectChildReport(
 		ctx, store, "parent-1", "child-partial", "explore", "turn-1", "failed", event, payload, "",
+		1,
 	))
 	messages, err := store.ReadAfter(ctx, "parent-1", agentmailbox.ConsumerParent, 0, 10)
 	require.NoError(t, err)

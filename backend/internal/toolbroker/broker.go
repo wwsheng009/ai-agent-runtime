@@ -73,36 +73,24 @@ const (
 	// Team family (naming contract B2, tool-surface-inventory §4.3): team_* is
 	// the canonical wire spelling; the mixed spawn_team/wait_team/read_task_*
 	// spellings stay callable through normalizeToolName as aliases.
-	ToolTeamWait                  = "team_wait"
-	ToolTeamRunCreate             = "team_run_create"
-	ToolTeamRunStart              = "team_run_start"
-	ToolTeamRunStatus             = "team_run_status"
-	ToolTeamSend                  = "team_send"
-	ToolTeamMailbox               = "team_mailbox"
-	ToolTeamTaskSpec              = "team_task_spec"
-	ToolTeamTaskContext           = "team_task_context"
-	ToolTeamTaskReport            = "team_task_report"
-	ToolTeamTaskBlock             = "team_task_block"
-	ToolTeamProfileList           = "team_list_profiles"
-	ToolTeamProfileRead           = "team_read_profile"
-	ToolTeamProfileCreate         = "team_create_profile"
-	ToolTeamProfileUpdate         = "team_update_profile"
-	ToolTeamProfilePublish        = "team_publish_profile"
-	ToolTeamWorkflowList          = "team_list_workflows"
-	ToolTeamWorkflowRead          = "team_read_workflow"
-	ToolTeamWorkflowCreate        = "team_create_workflow"
-	ToolTeamWorkflowUpdate        = "team_update_workflow"
-	ToolTeamWorkflowPublish       = "team_publish_workflow"
-	ToolTeamDefinitionList        = "team_list_definitions"
-	ToolTeamDefinitionRead        = "team_read_definition"
-	ToolTeamDefinitionCreate      = "team_create_definition"
-	ToolTeamDefinitionUpdate      = "team_update_definition"
-	ToolTeamDefinitionValidate    = "team_validate_definition"
-	ToolTeamDefinitionPublish     = "team_publish_definition"
-	ToolTeamDefinitionReadVersion = "team_read_definition_version"
-	ToolTeamPlanList              = "team_list_plans"
-	ToolTeamPlanCompile           = "team_compile_plan"
-	ToolTeamPlanRead              = "team_read_plan"
+	ToolTeamWait                = "team_wait"
+	ToolTeamRunCreate           = "team_run_create"
+	ToolTeamRunStart            = "team_run_start"
+	ToolTeamRunStatus           = "team_run_status"
+	ToolTeamRunPlanPropose      = "team_run_plan_propose"
+	ToolTeamSend                = "team_send"
+	ToolTeamMailbox             = "team_mailbox"
+	ToolTeamTaskSpec            = "team_task_spec"
+	ToolTeamTaskContext         = "team_task_context"
+	ToolTeamTaskReport          = "team_task_report"
+	ToolTeamTaskBlock           = "team_task_block"
+	ToolTeamTemplateList        = "team_list_templates"
+	ToolTeamTemplateRead        = "team_read_template"
+	ToolTeamTemplateCreate      = "team_create_template"
+	ToolTeamTemplateUpdate      = "team_update_template"
+	ToolTeamTemplateValidate    = "team_validate_template"
+	ToolTeamTemplatePublish     = "team_publish_template"
+	ToolTeamTemplateReadVersion = "team_read_template_version"
 	// subagent_inspect_task is the only model-facing result read. It resolves
 	// batch task capsules and mailbox-v2 terminal reports; no lifecycle digest
 	// or notification store participates.
@@ -131,7 +119,11 @@ type Broker struct {
 	TeamPlanner          *team.LeadPlanner
 	TeamDispatcher       TeamMailboxDispatcher
 	TeamEvents           *team.TeamEventBus
+	TeamPlanProposer     TeamRunPlanProposer
 	TeamLifecycleChanged func()
+	// TeamTerminalReporter also covers a wait that recovers a missing summary
+	// after the original orchestrator stopped.
+	TeamTerminalReporter team.TerminalTeamReportFunc
 	// RequiredTaskRegistrar records a parent-turn task whose terminal mailbox
 	// message must be consumed before the turn can finalize. Optional: nil
 	// keeps Team Runs outside the parent turn's required set.
@@ -241,13 +233,10 @@ var brokerToolCanonicalNames = []string{
 	ToolSubagentWait, ToolSubagentEvents, ToolSubagentClose, ToolSubagentResume,
 	ToolSubagentInspectTask,
 	ToolSubagentApplyWorktree, ToolSubagentDiscardWorktree,
-	ToolTeamWait, ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus, ToolTeamSend, ToolTeamMailbox,
+	ToolTeamWait, ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus, ToolTeamRunPlanPropose, ToolTeamSend, ToolTeamMailbox,
 	ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock,
-	ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
-	ToolTeamWorkflowList, ToolTeamWorkflowRead, ToolTeamWorkflowCreate, ToolTeamWorkflowUpdate, ToolTeamWorkflowPublish,
-	ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
-	ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
-	ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead,
+	ToolTeamTemplateList, ToolTeamTemplateRead, ToolTeamTemplateCreate, ToolTeamTemplateUpdate,
+	ToolTeamTemplateValidate, ToolTeamTemplatePublish, ToolTeamTemplateReadVersion,
 }
 
 var brokerToolCanonicalSet = func() map[string]bool {
@@ -662,6 +651,9 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 	if b != nil && b.TeamStore != nil {
 		definitions = append(definitions, teamProductToolDefinitions(b.TeamStore)...)
 		definitions = append(definitions, teamRunToolDefinitions(b.TeamStore)...)
+		if b.TeamPlanProposer != nil {
+			definitions = append(definitions, teamRunPlanProposeToolDefinition())
+		}
 	}
 	if b != nil && b.AgentSessions != nil {
 		definitions = append(definitions, subagentSessionToolDefinitions()...)
@@ -777,7 +769,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"task_id": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional task id override; defaults to the current run task.",
+						"description": "Optional runtime task id override; defaults to the current projected task.",
 					},
 				},
 			},
@@ -795,7 +787,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"task_id": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional task id override; defaults to the current run task.",
+						"description": "Optional runtime task id override; defaults to the current projected task.",
 					},
 					"include_dependencies": map[string]interface{}{
 						"type":        "boolean",
@@ -836,7 +828,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"task_id": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional task id override; defaults to the current run task.",
+						"description": "Optional runtime task id override; defaults to the current projected task. Omit this in normal teammate reports and never pass a Plan task ID such as review.implement.",
 					},
 					"task_status":   reportOutcomeProperties["task_status"],
 					"summary":       reportOutcomeProperties["summary"],
@@ -875,7 +867,7 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"task_id": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional task id override; defaults to the current run task.",
+						"description": "Optional runtime task id override; defaults to the current projected task. Omit this in normal teammate reports and never pass a Plan task ID such as review.implement.",
 					},
 					"summary": map[string]interface{}{
 						"type":        "string",
@@ -929,6 +921,14 @@ func classifyBrokerExecutionError(toolName string, err error) error {
 	lower := strings.ToLower(strings.TrimSpace(err.Error()))
 	code := runtimeerrors.ErrToolBrokerFailure
 	switch {
+	case stderrors.Is(err, ErrAgentBatchTaskNotMessageable),
+		stderrors.Is(err, ErrAgentBatchIDNotSession):
+		// Syntactically valid JSON with a target from the wrong id family:
+		// raw batch ids identify a group and unbound batch tasks have no
+		// materialized child session yet. Keep
+		// this out of the generic broker-failure bucket and preserve the
+		// typed error's next_action below.
+		code = runtimeerrors.ErrToolInvalidArgs
 	case strings.Contains(lower, "session already exists"):
 		code = runtimeerrors.ErrAgentAlreadyExists
 	case strings.Contains(lower, "session is busy"):
@@ -1053,13 +1053,10 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		return nil, nil, err
 	}
 	switch normalizeToolName(toolName) {
-	case ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus:
+	case ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus, ToolTeamRunPlanPropose:
 		return b.executeTeamRunTool(ctx, sessionID, toolName, args, toolCallID)
-	case ToolTeamProfileList, ToolTeamProfileRead, ToolTeamProfileCreate, ToolTeamProfileUpdate, ToolTeamProfilePublish,
-		ToolTeamWorkflowList, ToolTeamWorkflowRead, ToolTeamWorkflowCreate, ToolTeamWorkflowUpdate, ToolTeamWorkflowPublish,
-		ToolTeamDefinitionList, ToolTeamDefinitionRead, ToolTeamDefinitionCreate, ToolTeamDefinitionUpdate,
-		ToolTeamDefinitionValidate, ToolTeamDefinitionPublish, ToolTeamDefinitionReadVersion,
-		ToolTeamPlanList, ToolTeamPlanCompile, ToolTeamPlanRead:
+	case ToolTeamTemplateList, ToolTeamTemplateRead, ToolTeamTemplateCreate, ToolTeamTemplateUpdate,
+		ToolTeamTemplateValidate, ToolTeamTemplatePublish, ToolTeamTemplateReadVersion:
 		return b.executeTeamProductTool(ctx, sessionID, toolName, args, toolCallID)
 
 	case ToolAskUserQuestion:
@@ -1776,6 +1773,11 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if value, ok := args["agent_type"].(string); ok {
 			request.AgentType = strings.TrimSpace(value)
 		}
+		agentRef, err := parseSpawnAgentAgentRef(args)
+		if err != nil {
+			return nil, nil, err
+		}
+		request.AgentRef = agentRef
 		if value, ok := args["difficulty"].(string); ok {
 			if strings.TrimSpace(value) != "" {
 				difficulty, ok := modelrouting.NormalizeDifficulty(value)
@@ -1864,6 +1866,18 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if runMeta, ok := team.GetRunMeta(ctx); ok && runMeta != nil {
 			parentPermissionMode = normalizeKnownSpawnAgentPermissionMode(runMeta.PermissionMode)
 		}
+		request.RequestedProvider = strings.TrimSpace(request.Provider)
+		request.RequestedModel = strings.TrimSpace(request.Model)
+		request.RequestedReasoningEffort = strings.TrimSpace(request.ReasoningEffort)
+		request.RequestedRouteCaptured = true
+		// Resolve an explicit agent_ref (fail-closed) or the legacy agent_type
+		// (unknown names keep the historical generic-role fallback) before
+		// completion and permission policy are finalized. The resolved role
+		// snapshot is persisted by the host so actor rebuilds apply the same
+		// prompt/tool/model configuration.
+		if err := b.resolveSpawnAgentRole(ctx, &request, permissionModeExplicit, readOnlyExplicit); err != nil {
+			return nil, nil, err
+		}
 		// completion_requirement belongs to the spawned child and must never be
 		// copied from the parent run's Team task contract.
 		if strings.TrimSpace(request.CompletionRequirement) == "" && strings.TrimSpace(request.AgentType) != "" {
@@ -1874,13 +1888,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			if requirement != "" {
 				request.CompletionRequirement = requirement
 			}
-		}
-		request.RequestedProvider = strings.TrimSpace(request.Provider)
-		request.RequestedModel = strings.TrimSpace(request.Model)
-		request.RequestedReasoningEffort = strings.TrimSpace(request.ReasoningEffort)
-		request.RequestedRouteCaptured = true
-		if strings.TrimSpace(request.AgentType) != "" {
-			applySpawnAgentAgentdefDefaults(&request, permissionModeExplicit, readOnlyExplicit)
 		}
 		// Resolve only after capturing the original request and applying agentdef
 		// defaults. Inheriting earlier would mask the plan agent's default; an
@@ -2074,20 +2081,17 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if err := validateAgentMessageArgTypes(toolName, args); err != nil {
 			return nil, nil, err
 		}
-		request := AgentMessageArgs{}
-		if value, ok := args["target"].(string); ok {
-			request.Target = strings.TrimSpace(value)
+		sessionRef, err := resolveAgentMessageTargetArg(toolName, args, true)
+		if err != nil {
+			return nil, nil, err
 		}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
+		if sessionRef == "" {
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
 		}
-		if value, ok := args["session_id"].(string); ok {
-			request.SessionID = strings.TrimSpace(value)
-		}
+		request := AgentMessageArgs{Target: sessionRef}
 		if value, ok := args["message"].(string); ok {
 			request.Message = strings.TrimSpace(value)
 		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.Target, request.ID, request.SessionID))
 		actualSessionID := sessionRef
 		if handleAliases != nil {
 			actualSessionID, _, err = handleAliases.Sessions.resolve(sessionRef, agentSessionAliasPrefix, "agent session")
@@ -2149,20 +2153,20 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if err := validateAgentMessageArgTypes(toolName, args); err != nil {
 			return nil, nil, err
 		}
+		sessionRef, err := resolveAgentMessageTargetArg(toolName, args, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if sessionRef == "" {
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
+		}
 		request := SendAgentInputArgs{}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
-		}
-		if value, ok := args["session_id"].(string); ok && strings.TrimSpace(request.ID) == "" {
-			request.SessionID = strings.TrimSpace(value)
-		}
 		if value, ok := args["message"].(string); ok {
 			request.Message = strings.TrimSpace(value)
 		}
 		if value, ok := args["interrupt"].(bool); ok {
 			request.Interrupt = &value
 		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.ID, request.SessionID))
 		actualSessionID := sessionRef
 		if handleAliases != nil {
 			actualSessionID, _, err = handleAliases.Sessions.resolve(sessionRef, agentSessionAliasPrefix, "agent session")
@@ -2170,11 +2174,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 				return nil, nil, err
 			}
 		}
-		if strings.TrimSpace(request.ID) != "" {
-			request.ID = actualSessionID
-		} else {
-			request.SessionID = actualSessionID
-		}
+		request.ID = actualSessionID
 		result, err := b.AgentSessions.SendInput(ctx, request)
 		if err != nil {
 			return nil, nil, err
@@ -2213,11 +2213,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
 		request := ResolveAgentApprovalArgs{}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
+		sessionRef, err := resolveAgentTargetFields(toolName, args, []string{"target", "id", "session_id"})
+		if err != nil {
+			return nil, nil, err
 		}
-		if value, ok := args["session_id"].(string); ok && strings.TrimSpace(request.ID) == "" {
-			request.SessionID = strings.TrimSpace(value)
+		if sessionRef == "" {
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
 		}
 		if value, ok := args["request_id"].(string); ok {
 			request.RequestID = strings.TrimSpace(value)
@@ -2234,10 +2235,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			}
 			request.PatchedArgs = raw
 		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.ID, request.SessionID))
-		if sessionRef == "" {
-			return nil, nil, fmt.Errorf("id is required")
-		}
 		if request.RequestID == "" {
 			return nil, nil, fmt.Errorf("request_id is required")
 		}
@@ -2251,11 +2248,8 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if err := b.rejectTeamTeammateAgentRefs(ctx, sessionID, ToolSubagentApprove, actualSessionID); err != nil {
 			return nil, nil, err
 		}
-		if strings.TrimSpace(request.ID) != "" {
-			request.ID = actualSessionID
-		} else {
-			request.SessionID = actualSessionID
-		}
+		request.ID = actualSessionID
+		request.SessionID = ""
 		result, err := b.AgentSessions.ResolveApproval(ctx, request)
 		if err != nil {
 			return nil, nil, err
@@ -2288,12 +2282,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if b.AgentSessions == nil {
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(
-			supervisionArgValue(args, "id"),
-			supervisionArgValue(args, "session_id"),
-		))
+		sessionRef, err := resolveAgentTargetFields(toolName, args, []string{"target", "id", "session_id"})
+		if err != nil {
+			return nil, nil, err
+		}
 		if sessionRef == "" {
-			return nil, nil, fmt.Errorf("id is required")
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
 		}
 		questionID := strings.TrimSpace(firstNonEmptyToolValue(
 			supervisionArgValue(args, "question_id"),
@@ -2320,16 +2314,17 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if err := b.AgentSessions.AnswerQuestion(ctx, actualSessionID, questionID, answer); err != nil {
 			return nil, nil, err
 		}
-		summary := map[string]interface{}{
-			"session_id":  actualSessionID,
-			"question_id": questionID,
-			"answered":    true,
+		receipt := AgentSignalReceipt(actualSessionID, AgentMailboxSignalAnswer, false)
+		result := map[string]interface{}{
+			"session_id": actualSessionID, "question_id": questionID,
+			"status": receipt.Status, "accepted": receipt.Accepted,
+			"queued": receipt.Queued, "signal": receipt.Signal,
+			"next_action": receipt.NextAction,
 		}
-		return map[string]interface{}{
-			"session_id":  actualSessionID,
-			"question_id": questionID,
-			"answered":    true,
-		}, attachCacheSafeSummary(summary, "answered child question "+questionID), nil
+		return result, attachCacheSafeSummary(map[string]interface{}{
+			"session_id": actualSessionID, "question_id": questionID,
+			"status": receipt.Status, "accepted": true, "queued": true,
+		}, "queued answer signal for child question "+questionID), nil
 
 	case ToolSubagentWait:
 		if b.AgentSessions == nil {
@@ -2386,11 +2381,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
 		request := ReadAgentEventsArgs{}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
-		}
-		if value, ok := args["session_id"].(string); ok && strings.TrimSpace(request.ID) == "" {
-			request.SessionID = strings.TrimSpace(value)
+		sessionRef, err := resolveAgentTargetFields(ToolSubagentEvents, args, []string{"target", "id", "session_id"})
+		if err != nil {
+			return nil, nil, err
 		}
 		if value, ok, err := toolArgInt64(ToolSubagentEvents, args, "after_seq"); err != nil {
 			return nil, nil, err
@@ -2410,11 +2403,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if value, ok := args["view"].(string); ok {
 			request.View = strings.TrimSpace(value)
 		}
-		noTarget := strings.TrimSpace(request.ID) == "" && strings.TrimSpace(request.SessionID) == ""
-		if noTarget {
+		if strings.TrimSpace(sessionRef) == "" {
 			return b.readParentMailboxEvents(ctx, sessionID, request)
 		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.ID, request.SessionID))
 		actualSessionID := sessionRef
 		if handleAliases != nil {
 			actualSessionID, _, err = handleAliases.Sessions.resolve(sessionRef, agentSessionAliasPrefix, "agent session")
@@ -2427,11 +2418,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 				return nil, nil, err
 			}
 		}
-		if strings.TrimSpace(request.ID) != "" {
-			request.ID = actualSessionID
-		} else {
-			request.SessionID = actualSessionID
-		}
+		request.ID = actualSessionID
 		if strings.TrimSpace(actualSessionID) == "" {
 			return nil, nil, fmt.Errorf("id is required")
 		}
@@ -2475,17 +2462,19 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if b.AgentSessions == nil {
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
-		sessionKey := agentSessionRefArgValue(args["id"])
-		if sessionKey == "" {
-			sessionKey = agentSessionRefArgValue(args["session_id"])
+		// F6: a subagent_spawn_batch batch id converges the whole batch — the
+		// host resolves it to every child session, so one call replaces N.
+		// All target aliases address the same field; conflicting values
+		// are rejected instead of silently preferring id over batch_id.
+		sessionKey, err := resolveAgentTargetFields(ToolSubagentClose, args, []string{"target", "id", "session_id", "batch_id"})
+		if err != nil {
+			return nil, nil, err
+		}
+		if isRenderedPlaceholderReference(sessionKey) {
+			sessionKey = ""
 		}
 		if sessionKey == "" {
-			// F6: a subagent_spawn_batch batch id converges the whole batch — the
-			// host resolves it to every child session, so one call replaces N.
-			sessionKey = agentSessionRefArgValue(args["batch_id"])
-		}
-		if sessionKey == "" {
-			return nil, nil, fmt.Errorf("id is required")
+			return nil, nil, fmt.Errorf("target or batch_id is required (pass target as child_session_id/task_id, or batch_id to close the whole batch)")
 		}
 		actualSessionID := sessionKey
 		if handleAliases != nil {
@@ -2516,12 +2505,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if b.AgentSessions == nil {
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
-		sessionKey := agentSessionRefArgValue(args["id"])
-		if sessionKey == "" {
-			sessionKey = agentSessionRefArgValue(args["session_id"])
+		sessionKey, err := resolveAgentTargetFields(toolName, args, []string{"target", "id", "session_id"})
+		if err != nil {
+			return nil, nil, err
 		}
 		if sessionKey == "" {
-			return nil, nil, fmt.Errorf("id is required")
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
 		}
 		actualSessionID := sessionKey
 		if handleAliases != nil {
@@ -2550,11 +2539,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
 		request := ApplyAgentWorktreeArgs{}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
+		sessionRef, err := resolveAgentTargetFields(toolName, args, []string{"target", "id", "session_id"})
+		if err != nil {
+			return nil, nil, err
 		}
-		if value, ok := args["session_id"].(string); ok && strings.TrimSpace(request.ID) == "" {
-			request.SessionID = strings.TrimSpace(value)
+		if sessionRef == "" {
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
 		}
 		request.Paths = coerceStringSlice(args["paths"])
 		if value, ok := args["keep"].(bool); ok {
@@ -2562,10 +2552,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		}
 		if value, ok := args["force"].(bool); ok {
 			request.Force = value
-		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.ID, request.SessionID))
-		if sessionRef == "" {
-			return nil, nil, fmt.Errorf("id is required")
 		}
 		actualSessionID := sessionRef
 		if handleAliases != nil {
@@ -2580,11 +2566,8 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if err := b.rejectSelfWorktreeOperation(sessionID, actualSessionID, ToolSubagentApplyWorktree); err != nil {
 			return nil, nil, err
 		}
-		if strings.TrimSpace(request.ID) != "" {
-			request.ID = actualSessionID
-		} else {
-			request.SessionID = actualSessionID
-		}
+		request.ID = actualSessionID
+		request.SessionID = ""
 		result, err := b.AgentSessions.ApplyWorktree(ctx, request)
 		if err != nil {
 			return nil, nil, err
@@ -2609,15 +2592,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			return nil, nil, fmt.Errorf("agent session controller is not configured")
 		}
 		request := DiscardAgentWorktreeArgs{}
-		if value, ok := args["id"].(string); ok {
-			request.ID = strings.TrimSpace(value)
+		sessionRef, err := resolveAgentTargetFields(toolName, args, []string{"target", "id", "session_id"})
+		if err != nil {
+			return nil, nil, err
 		}
-		if value, ok := args["session_id"].(string); ok && strings.TrimSpace(request.ID) == "" {
-			request.SessionID = strings.TrimSpace(value)
-		}
-		sessionRef := strings.TrimSpace(firstNonEmptyToolValue(request.ID, request.SessionID))
 		if sessionRef == "" {
-			return nil, nil, fmt.Errorf("id is required")
+			return nil, nil, fmt.Errorf("%s target is required (pass child_session_id, agent path, or materialized task_id)", toolName)
 		}
 		actualSessionID := sessionRef
 		if handleAliases != nil {
@@ -2632,11 +2612,8 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if err := b.rejectSelfWorktreeOperation(sessionID, actualSessionID, ToolSubagentDiscardWorktree); err != nil {
 			return nil, nil, err
 		}
-		if strings.TrimSpace(request.ID) != "" {
-			request.ID = actualSessionID
-		} else {
-			request.SessionID = actualSessionID
-		}
+		request.ID = actualSessionID
+		request.SessionID = ""
 		result, err := b.AgentSessions.DiscardWorktree(ctx, request)
 		if err != nil {
 			return nil, nil, err
@@ -3092,7 +3069,7 @@ func spawnAgentWorkspacePathSchema() map[string]interface{} {
 // which subagent_spawn does not implement).
 var spawnAgentToolArgKeys = []string{
 	"id", "session_id", "message", "goal", "task", "prompt",
-	"agent_type", "difficulty", "difficulty_rationale",
+	"agent_type", "agent_ref", "difficulty", "difficulty_rationale",
 	"task_type", "task_subject",
 	"provider", "model", "reasoning_effort", "thinking_effort",
 	"permission_mode", "completion_requirement", "completionRequirement",
@@ -3111,7 +3088,7 @@ func unsupportedSpawnAgentArgHint(key string) string {
 	case "objective", "task_goal", "goal_text":
 		return "did you mean message (alias goal)"
 	case "timeout_sec", "timeout", "deadline", "deadline_sec":
-		return "child sessions have no model-set wall-clock limit; the parent controls lifetime with subagent_close/subagent_cancel (use progress_timeout_sec for stall detection), so omit this key"
+		return "child sessions have no model-set wall-clock limit; recipients own execution and lifecycle; coordinate through mailbox messages and signals and consume reports via subagent_wait (use progress_timeout_sec for stall detection), so omit this key"
 	default:
 		return ""
 	}
@@ -3487,9 +3464,10 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 	}
 	b.notifyTeamLifecycleChanged()
 	if _, err := team.ReconcileTerminalTeamState(ctx, team.TerminalTeamServices{
-		Store:   b.TeamStore,
-		Planner: b.TeamPlanner,
-		Events:  b.TeamEvents,
+		Store:      b.TeamStore,
+		Planner:    b.TeamPlanner,
+		Events:     b.TeamEvents,
+		OnTerminal: b.TeamTerminalReporter,
 	}, teamID); err != nil {
 		return WaitTeamResult{}, err
 	}
@@ -3591,7 +3569,7 @@ func finalizeWaitTeamTimeout(result WaitTeamResult, resolution agentcontrol.Wait
 		result.NextAction = "team execution continues; wait timeout only ended this observation. Continue independent work or inspect current team status before waiting again"
 	} else if result.Terminal && result.SummaryState == "failed" {
 		result.NextAction = "team execution is terminal and final summary generation failed; inspect summary_payload for diagnostics; this tool does not expose a summary retry action"
-	} else if result.Terminal && !result.SummaryReady {
+	} else if result.Terminal && !waitTeamSummaryResolved(result) {
 		result.NextAction = "team execution is terminal but summary is not ready; this observation ended without changing Team state; wait again only if summary readiness is still required"
 	} else {
 		result.NextAction = "consume the terminal team result"
@@ -3600,7 +3578,8 @@ func finalizeWaitTeamTimeout(result WaitTeamResult, resolution agentcontrol.Wait
 }
 
 func waitTeamSummaryResolved(result WaitTeamResult) bool {
-	return result.SummaryReady || result.SummaryState == "failed"
+	return result.SummaryReady || result.SummaryState == "failed" ||
+		(result.Terminal && result.SummaryState == "not_applicable")
 }
 
 func (b *Broker) waitTeamRequiresSummary(request WaitTeamArgs) bool {
@@ -3648,41 +3627,27 @@ func (b *Broker) readWaitTeamSnapshot(ctx context.Context, teamID string, reques
 		if item.Seq > result.NextCursor {
 			result.NextCursor = item.Seq
 		}
-		if item.Type == "team.summary" {
-			result.SummaryReady = true
-			result.SummaryEventSeq = item.Seq
-			result.Summary = firstNonEmptyString(payloadString(item.Payload, "summary"), result.Summary)
-			result.SummarySource = firstNonEmptyString(payloadString(item.Payload, "summary_source"), result.SummarySource)
-			result.SummaryPayload = cloneAliasPayloadMap(item.Payload)
-		}
 	}
 	result.EventCount = len(result.Events)
-	summaryEvent, summaryErr := b.latestTeamSummaryStateEvent(ctx, teamID)
-	if summaryErr != nil {
-		return WaitTeamResult{}, summaryErr
+	// The current page may omit the cancellation or contain a late summary.
+	// Resolve the outcome separately, without advancing the caller's cursor.
+	summary, err := team.ReadTeamSummary(ctx, b.TeamStore, teamID, record.Status)
+	if err != nil {
+		return WaitTeamResult{}, err
 	}
-	if summaryEvent != nil {
-		result.SummaryEventSeq = summaryEvent.Seq
-		result.SummaryPayload = cloneAliasPayloadMap(summaryEvent.Payload)
-		if summaryEvent.Seq > result.LatestSeq {
-			result.LatestSeq = summaryEvent.Seq
+	result.SummaryState = summary.State
+	result.Summary = summary.Text
+	result.SummaryReady = summary.Text != ""
+	if event := summary.Event; event != nil {
+		if event.Seq > result.LatestSeq {
+			result.LatestSeq = event.Seq
 		}
-		if summaryEvent.Type == "team.summary.failed" {
-			result.SummaryReady = false
-			result.SummaryState = "failed"
-			result.Summary = ""
-			result.SummarySource = ""
-		} else {
-			result.SummaryReady = true
-			result.Summary = payloadString(summaryEvent.Payload, "summary")
-			result.SummarySource = payloadString(summaryEvent.Payload, "summary_source")
-			if strings.TrimSpace(payloadString(summaryEvent.Payload, "error_type")) != "" {
-				// A fallback summary can be usable while still reporting that
-				// primary summary generation failed; preserve both facts.
-				result.SummaryState = "failed"
-			} else {
-				result.SummaryState = "ready"
-			}
+		if !summary.ExplicitCancellation() {
+			result.SummaryEventSeq = event.Seq
+			result.SummaryPayload = cloneAliasPayloadMap(event.Payload)
+		}
+		if result.SummaryReady {
+			result.SummarySource = payloadString(event.Payload, "summary_source")
 		}
 	}
 	if sequenceStore, ok := b.TeamStore.(team.TeamEventSequenceStore); ok {
@@ -3694,35 +3659,7 @@ func (b *Broker) readWaitTeamSnapshot(ctx context.Context, teamID string, reques
 			result.LatestSeq = latestSeq
 		}
 	}
-	if summaryEvent == nil {
-		switch {
-		case result.Terminal:
-			result.SummaryState = "pending"
-		default:
-			result.SummaryState = "not_applicable"
-		}
-	}
 	return result, nil
-}
-
-func (b *Broker) latestTeamSummaryStateEvent(ctx context.Context, teamID string) (*team.TeamEventRecord, error) {
-	var latest *team.TeamEventRecord
-	for _, eventType := range []string{"team.summary", "team.summary.failed"} {
-		events, err := b.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
-			TeamID:    strings.TrimSpace(teamID),
-			EventType: eventType,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for index := range events {
-			if latest == nil || events[index].Seq > latest.Seq {
-				record := events[index]
-				latest = &record
-			}
-		}
-	}
-	return latest, nil
 }
 
 func firstNonEmptyString(values ...string) string {
@@ -3866,6 +3803,21 @@ func (b *Broker) loadScopedTask(ctx context.Context, sessionID, explicitTeamID, 
 	if err != nil {
 		return "", "", nil, err
 	}
+	if task == nil && explicitTaskID != "" && currentTaskID != "" && explicitTaskID != currentTaskID {
+		// Goal-driven Plan task IDs (for example "review.lead-conclusion") are
+		// visible in the immutable task specification, while the runtime
+		// projects each Plan task to a deterministic UUID-like task ID. Models
+		// sometimes pass the Plan ID as an optional override. Resolve it only
+		// to the current scoped task so an override can never redirect outcome
+		// reporting to another task.
+		current, currentErr := b.TeamStore.GetTask(ctx, currentTaskID)
+		if currentErr != nil {
+			return "", "", nil, currentErr
+		}
+		if current != nil && teamTaskIDMatchesPlanAlias(*current, explicitTaskID) {
+			task = current
+		}
+	}
 	if task == nil {
 		return "", "", nil, fmt.Errorf("task not found: %s", taskID)
 	}
@@ -3873,6 +3825,15 @@ func (b *Broker) loadScopedTask(ctx context.Context, sessionID, explicitTeamID, 
 		return "", "", nil, fmt.Errorf("task does not belong to team: %s", teamID)
 	}
 	return teamID, agentID, task, nil
+}
+
+func teamTaskIDMatchesPlanAlias(task team.Task, alias string) bool {
+	alias = strings.TrimSpace(alias)
+	title := strings.TrimSpace(task.Title)
+	if alias == "" || title == "" {
+		return false
+	}
+	return alias == title || strings.HasSuffix(alias, "."+title)
 }
 
 func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string, request ReportTaskOutcomeArgs, defaultStatus team.TaskOutcomeStatus, requireStructured bool, allowed ...team.TaskOutcomeStatus) (ReportTaskOutcomeResult, map[string]interface{}, error) {
@@ -3942,6 +3903,7 @@ func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string,
 			Mailbox:             team.NewMailboxService(b.TeamStore),
 			Events:              b.TeamEvents,
 			IgnoreBusyTeammates: true,
+			OnTerminal:          b.TeamTerminalReporter,
 		}, teamID); err != nil {
 			if !team.IsSQLiteLockError(err) {
 				return ReportTaskOutcomeResult{}, nil, err

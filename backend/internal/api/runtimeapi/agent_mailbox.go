@@ -22,12 +22,16 @@ func (h *Handler) SetAgentMailboxStore(store agentmailbox.Store) {
 	if h == nil {
 		return
 	}
+	h.resetAgentChildCompletionReplayClaims()
 	batchStore := h.peekSubagentBatchStore()
 	h.agentMailboxMu.Lock()
 	h.agentMailbox = store
 	h.parentCoordinator = h.buildAPIParentCoordinator(store, batchStore)
 	h.agentMailboxMu.Unlock()
 	h.reconcilePendingDirectCloseIntentsAsync(store)
+	// Dependency installation order must not defer completion recovery until a
+	// query (or the next periodic registry tick).
+	h.recoverAgentChildCompletions(context.Background(), h.getAgentControlAgentStore())
 	if teamStore := h.getTeamStore(); teamStore != nil {
 		go h.replayTerminalTeamReports(context.Background(), teamStore)
 	}

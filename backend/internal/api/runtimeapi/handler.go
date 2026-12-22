@@ -346,18 +346,18 @@ type Handler struct {
 	agentControlReconcilerStop  context.CancelFunc
 	agentControlReconcilerDone  chan struct{}
 
-	// 投影物化是一次 O(sessions) 的全量扫描，spawn 门控、列表刷新与周期对账
+	// 投影物化是一次 O(sessions) 的全量扫描，显式清理与周期对账
 	// 都会触发；单飞锁保证同一时刻只有一次扫描 + 写入在进行（见
 	// materializeAgentControlAgentProjections）。
 	agentControlMaterializeMu sync.Mutex
 
-	// childCompletionReplayMu / childCompletionReplayChildren 是 P0-A/P0-B
-	//（2026-09-30）的"每进程每子会话一次"重放闸门：轻量子会话的完成订阅是进程
-	// 内存态，重启后每个子会话只需补投影 + 重建订阅一次，之后由重建的订阅接管；
-	// 会话尚未落盘时释放名额，留给下一次物化重试
-	//（见 agent_child_completion_recovery.go）。
+	// The lifecycle replay gate is per child, not per terminal turn. Failed
+	// replay releases its claim; a retained subscription observes future turns.
+	// This lock also coordinates subscription replacement and shutdown admission.
 	childCompletionReplayMu       sync.Mutex
 	childCompletionReplayChildren map[string]struct{}
+	childCompletionSubscriptions  map[string]*apiChildCompletionSubscription
+	childCompletionHandlers       sync.WaitGroup
 
 	sessionRuntimeMu       sync.RWMutex
 	sessionHub             *chat.SessionHub
@@ -5946,6 +5946,7 @@ func (h *Handler) refreshSessionRuntimeStore(config *runtimecfg.RuntimeConfig, c
 	h.sessionRuntimeStoreKey = configKey
 	h.sessionHub = nil
 	h.sessionRuntimeMu.Unlock()
+	h.resetAgentChildCompletionReplayClaims()
 
 	if oldHub != nil {
 		oldHub.StopAll()

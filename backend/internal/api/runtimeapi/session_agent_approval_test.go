@@ -7,18 +7,20 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
-	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
 // TestAPIAgentApprovalSubscriptionProjectsAndResolves verifies the P0-2 host
 // bridge end to end: a child approval edge published by the runtime reaches
-// the durable parent inbox through the existing per-child subscription, and
-// the matching resolution edge clears it again.
+// the durable parent mailbox through the existing per-child subscription, and
+// the matching resolution edge records that the child is running again.
 func TestAPIAgentApprovalSubscriptionProjectsAndResolves(t *testing.T) {
 	ctx := context.Background()
-	handler, store, _ := newAPIWakeTestHandler(t, "api-approval-bridge")
+	handler, _, _ := newAPIWakeTestHandler(t, "api-approval-bridge")
+	mailbox := agentmailbox.NewMemoryStore()
+	handler.SetAgentMailboxStore(mailbox)
 	bus := handler.getRuntimeEventBus()
 	require.NotNil(t, bus)
 
@@ -46,25 +48,15 @@ func TestAPIAgentApprovalSubscriptionProjectsAndResolves(t *testing.T) {
 		Timestamp: time.Now().UTC(),
 	})
 
-	digest, err := supervision.BuildDigest(ctx, store, supervision.DigestRequest{
-		RootScopeID:           parent.ID,
-		TargetParentSessionID: parent.ID,
-	})
+	messages, err := mailbox.ReadAfter(ctx, parent.ID, agentmailbox.ConsumerParent, 0, 10)
 	require.NoError(t, err)
-	require.Equal(t, 1, digest.ActionRequired, "the parent must see the pending approval")
-	require.Contains(t, digest.Text, "request_id=req-bridge-1")
-	require.Contains(t, digest.Text, "tool=write_file")
-
-	// The bridge also drives the parent wake path; whether the durable row is
-	// still pending depends on the runnable check, so assert the wake-eligible
-	// severity instead of a transient row state.
-	notifications, err := store.ListNotifications(ctx, supervision.NotificationFilter{
-		RootScopeID: parent.ID,
-		SubjectID:   child.ID,
-	})
-	require.NoError(t, err)
-	require.Len(t, notifications, 1)
-	require.Equal(t, supervision.SeverityCritical, notifications[0].Severity)
+	require.Len(t, messages, 1)
+	require.Equal(t, agentmailbox.KindAttention, messages[0].Kind)
+	require.Equal(t, agentmailbox.StatusNeedsAttention, messages[0].Status)
+	require.Equal(t, child.ID, messages[0].TaskID)
+	require.Equal(t, "approval_required", messages[0].ErrorClass)
+	require.Equal(t, "attention:req-bridge-1", messages[0].ResultRef)
+	require.Contains(t, messages[0].Summary, "write_file")
 
 	bus.Publish(runtimeevents.Event{
 		Type:      chat.EventApprovalResolved,
@@ -76,13 +68,13 @@ func TestAPIAgentApprovalSubscriptionProjectsAndResolves(t *testing.T) {
 		Timestamp: time.Now().UTC(),
 	})
 
-	digest, err = supervision.BuildDigest(ctx, store, supervision.DigestRequest{
-		RootScopeID:           parent.ID,
-		TargetParentSessionID: parent.ID,
-	})
+	resolution, err := mailbox.ReadAfter(ctx, parent.ID, agentmailbox.ConsumerParent, messages[0].Seq, 10)
 	require.NoError(t, err)
-	require.Equal(t, 0, digest.ActionRequired, "a resolved approval must leave ordinary preflight")
-	require.Empty(t, digest.Items)
+	require.Len(t, resolution, 1)
+	require.Equal(t, agentmailbox.KindProgress, resolution[0].Kind)
+	require.Equal(t, agentmailbox.StatusRunning, resolution[0].Status)
+	require.Equal(t, child.ID, resolution[0].TaskID)
+	require.Contains(t, resolution[0].Summary, "resolved")
 }
 
 // TestAPIAgentQuestionSubscriptionProjectsDigestOnly verifies that a child

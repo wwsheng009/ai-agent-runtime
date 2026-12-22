@@ -8,8 +8,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 // newLocalAgentReviveFixture 组装 revival 收敛所需的最小宿主：durable agent
@@ -123,30 +126,78 @@ func TestReviveLiveLocalAgentRegistryRowsKeepsDeadSessionTerminal(t *testing.T) 
 	require.Equal(t, agentcontrol.AgentStatusStale, after[0].Status)
 }
 
-// TestResumeReactivatesTerminalAgentRow 钉住"恢复即复位"的即时路径：resume 让
-// 会话重新被持有后，账本行必须当场回到 active，而不是等下一次 materialize。
-func TestResumeReactivatesTerminalAgentRow(t *testing.T) {
-	ctx := context.Background()
+// A parent resume is an instruction, not maintenance revival or an operator's
+// synchronous resume API. The recipient owns reactivation (or rejection).
+func TestResumeQueuesWithoutReactivatingTerminalAgentRow(t *testing.T) {
+	ctx := agent.WithTurnID(toolctx.WithSessionID(context.Background(), "root-revive"), "resume-request-turn")
 	registry, agentStore, runtimeStore := newLocalAgentReviveFixture(t)
 	host := registry.Host
 	sessionStore := runtimechat.NewInMemoryStorage()
-	host.SessionStore = sessionStore
-	host.SessionHub = buildCleanupTestSessionHub(t, host, sessionStore)
-
 	const sessionID = "session-resumed"
+	parent := &runtimechat.Session{ID: "root-revive", UserID: "resume-user", State: runtimechat.StateActive}
+	child := &runtimechat.Session{ID: sessionID, UserID: parent.UserID, State: runtimechat.StateClosed}
+	child.SetContext(toolbroker.AgentSessionContextRootSessionID, parent.ID)
+	child.SetContext(toolbroker.AgentSessionContextParentSessionID, parent.ID)
+	child.SetContext(toolbroker.AgentSessionContextPath, "/root/"+sessionID)
+	require.NoError(t, sessionStore.Save(ctx, parent))
+	require.NoError(t, sessionStore.Save(ctx, child))
+	sessionGuard := &mailboxSignalSessionGuard{SessionStorage: sessionStore}
+	registryGuard := &mailboxSignalRegistryGuard{AgentRegistryStore: agentStore}
+	runtimeGuard := &mailboxSignalRuntimeGuard{}
+	events := runtimechat.NewInMemoryRuntimeStore(8)
+	host.BaseSession = &ChatSession{RuntimeSession: parent}
+	host.SessionStore, host.AgentRegistryStore = sessionGuard, registryGuard
+	host.RuntimeStore, host.EventStore = runtimeGuard, events
+	// Leave the recipient offline: trywake failure must not undo acceptance,
+	// and no receiver may legitimately revive the row during this observation.
+	host.SessionHub = nil
 	seedStaleAgentRow(t, ctx, agentStore, sessionID)
 	require.NoError(t, runtimeStore.SaveState(ctx, &runtimechat.RuntimeState{
-		SessionID: sessionID,
-		Status:    runtimechat.SessionStopped,
+		SessionID: sessionID, Status: runtimechat.SessionStopped, CurrentTurnID: "old-owned-turn",
 	}))
+	beforeState, err := runtimeStore.LoadState(ctx, sessionID)
+	require.NoError(t, err)
+	beforeRows, err := agentStore.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+	require.NoError(t, err)
+	require.Len(t, beforeRows, 1)
+	require.Equal(t, agentcontrol.AgentStatusStale, beforeRows[0].Status)
+	beforeChild, err := sessionStore.Load(ctx, sessionID)
+	require.NoError(t, err)
 
-	if _, err := registry.Resume(ctx, sessionID); err != nil {
-		t.Fatalf("Resume: %v", err)
-	}
+	receipt, err := registry.Resume(ctx, sessionID)
+	require.NoError(t, err)
+	requireMailboxSignalReceipt(t, receipt, toolbroker.AgentMailboxSignalResume)
+	require.Equal(t, sessionID, receipt.SessionID)
+	require.Equal(t, []string{sessionID}, receipt.SignalTargets)
+	require.Contains(t, receipt.NextAction, "mailbox_wake_pending")
+	messages, err := events.ListAgentControlMailbox(ctx, sessionID, 0, 8)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	mail := messages[0]
+	require.NotEmpty(t, mail.ID)
+	require.Equal(t, parent.ID, mail.FromAgent)
+	require.Equal(t, sessionID, mail.ToAgent)
+	require.Equal(t, toolbroker.AgentMailboxSignalKind, mail.Kind)
+	require.Equal(t, toolbroker.AgentMailboxSignalResume, mail.Metadata["signal"])
+	require.Equal(t, parent.ID, mail.Metadata["from_session_id"])
+	require.Equal(t, sessionID, mail.Metadata["target_session_id"])
+	require.Equal(t, "resume-request-turn", mail.Metadata["origin_turn_id"])
+	require.Equal(t, false, mail.Metadata["trigger_turn"])
+	require.Empty(t, mail.Body)
 
 	after, err := agentStore.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
 	require.NoError(t, err)
-	require.Len(t, after, 1)
-	require.Equal(t, agentcontrol.AgentStatusActive, after[0].Status)
-	require.Nil(t, after[0].ClosedAt)
+	require.Equal(t, beforeRows, after, "resume acceptance must not reactivate a terminal identity")
+	afterState, err := runtimeStore.LoadState(ctx, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, beforeState, afterState)
+	afterChild, err := sessionStore.Load(ctx, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, beforeChild, afterChild)
+	lease, err := runtimeStore.GetLease(ctx, sessionID)
+	require.NoError(t, err)
+	require.Nil(t, lease, "the sender must not acquire recipient execution ownership")
+	require.Zero(t, runtimeGuard.calls.Load())
+	require.Zero(t, sessionGuard.writes)
+	require.Zero(t, registryGuard.writes)
 }

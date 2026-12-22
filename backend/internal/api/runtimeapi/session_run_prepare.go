@@ -19,6 +19,16 @@ import (
 // turns, so session metadata changes (/add-dir, plan mode, permission mode,
 // frozen prompt) must be reflected without requiring an actor rebuild.
 func (h *Handler) prepareSessionAgentForRun(ctx context.Context, apiAgent *agent.Agent, profileState *profileRuntimeState, baseSession bool, session *chat.Session) error {
+	return h.prepareSessionAgentForRunPolicy(ctx, apiAgent, profileState, baseSession, session, true)
+}
+
+// prepareSessionAgentForRunPolicy is prepareSessionAgentForRun with an
+// explicit switch for live tool-policy allowlist syncing. Scheduler-prepared
+// batch child agents already carry their task-scoped allowlist (which may be
+// deliberately narrower than the live tool surface), so their host adapter
+// disables the widening sync while still applying frozen-prompt and plan-mode
+// state on every run.
+func (h *Handler) prepareSessionAgentForRunPolicy(ctx context.Context, apiAgent *agent.Agent, profileState *profileRuntimeState, baseSession bool, session *chat.Session, syncToolPolicy bool) error {
 	if apiAgent == nil || session == nil {
 		return nil
 	}
@@ -59,7 +69,12 @@ func (h *Handler) prepareSessionAgentForRun(ctx context.Context, apiAgent *agent
 		h.applyRuntimeServerGoalGuidance(apiAgent, session)
 	}
 	applySessionPlanModeToAgent(apiAgent, session)
-	if profileState == nil && !sessionCtx.DisableTools {
+	// Explicit role / Agent Definition allowlists are authoritative. Only the
+	// synthesized base-session policy may be reconciled with tools that appeared
+	// after it was built; widening a role-scoped child would silently undo the
+	// Profile's narrowing.
+	roleScoped := sessionCtx.ChildRoleSnapshot != nil || strings.TrimSpace(sessionCtx.ChildAgentType) != ""
+	if syncToolPolicy && profileState == nil && !roleScoped && !sessionCtx.DisableTools {
 		if added := syncAPISessionToolPolicyAllowlist(apiAgent); len(added) > 0 {
 			logger.Infof("API tool policy allowlist synced with live tool surface: +%d (%s)",
 				len(added), strings.Join(added, ", "))

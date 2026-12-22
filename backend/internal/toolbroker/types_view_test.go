@@ -14,9 +14,11 @@ func viewWindowEvents() []AgentEventItem {
 		{Seq: 1, Type: "assistant.reasoning"},
 		{Seq: 2, Type: "tool.progress", ToolName: "bash"},
 		{Seq: 3, Type: "tool.requested", ToolName: "rg"},
-		{Seq: 4, Type: "assistant.message"},
-		{Seq: 5, Type: "approval_requested"},
-		{Seq: 6, Type: "session_end"},
+		{Seq: 4, Type: "tool_started", ToolName: "shell"},
+		{Seq: 5, Type: "tool_finished", ToolName: "shell"},
+		{Seq: 6, Type: "assistant.message"},
+		{Seq: 7, Type: "approval_requested"},
+		{Seq: 8, Type: "session_end"},
 	}
 }
 
@@ -39,6 +41,9 @@ func TestKeepsAgentEventForView_ToolProgressRules(t *testing.T) {
 	assert.True(t, KeepsAgentEventForView("tool_progress", "tool.progress"))
 	assert.True(t, KeepsAgentEventForView("tool_progress", "tool.requested"))
 	assert.True(t, KeepsAgentEventForView("tool_progress", " TOOL.COMPLETED "))
+	assert.True(t, KeepsAgentEventForView("tool_progress", "tool_started"))
+	assert.True(t, KeepsAgentEventForView("tool_progress", "tool_finished"))
+	assert.True(t, KeepsAgentEventForView("tool_progress", "tool_receipt_recorded"))
 	assert.True(t, KeepsAgentEventForView("tool_progress", "session_end"))
 	assert.True(t, KeepsAgentEventForView("tool_progress", "agent.reclaimed"))
 	assert.True(t, KeepsAgentEventForView("tool_progress", "approval_resolved"))
@@ -48,32 +53,32 @@ func TestKeepsAgentEventForView_ToolProgressRules(t *testing.T) {
 }
 
 func TestApplyAgentEventsView_ToolProgressProjectsWindow(t *testing.T) {
-	result := &AgentEventsResult{SessionID: "child-1", Events: viewWindowEvents(), Count: 6}
+	result := &AgentEventsResult{SessionID: "child-1", Events: viewWindowEvents(), Count: 8}
 
 	got := ApplyAgentEventsView(result, "tool_progress")
 
 	require.NotNil(t, got)
 	assert.Equal(t, AgentEventsViewToolProgress, got.View)
-	assert.Equal(t, 4, got.Count)
+	assert.Equal(t, 6, got.Count)
 	assert.Equal(t, 2, got.Filtered)
 	types := make([]string, 0, len(got.Events))
 	for _, event := range got.Events {
 		types = append(types, event.Type)
 	}
-	assert.Equal(t, []string{"tool.progress", "tool.requested", "approval_requested", "session_end"}, types)
+	assert.Equal(t, []string{"tool.progress", "tool.requested", "tool_started", "tool_finished", "approval_requested", "session_end"}, types)
 }
 
 func TestApplyAgentEventsView_AllAndUnknownAreNoOps(t *testing.T) {
 	for _, view := range []string{"", "all", "typo"} {
-		result := &AgentEventsResult{SessionID: "child-1", Events: viewWindowEvents(), Count: 6}
+		result := &AgentEventsResult{SessionID: "child-1", Events: viewWindowEvents(), Count: 8}
 
 		got := ApplyAgentEventsView(result, view)
 
 		require.NotNil(t, got)
 		assert.Empty(t, got.View, "view %q must not stamp a projection", view)
 		assert.Zero(t, got.Filtered)
-		assert.Equal(t, 6, got.Count)
-		assert.Len(t, got.Events, 6)
+		assert.Equal(t, 8, got.Count)
+		assert.Len(t, got.Events, 8)
 	}
 }
 

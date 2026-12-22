@@ -3,24 +3,21 @@ package chat
 import (
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 )
 
 // IsFinalChildCompletionEvent distinguishes a real child completion from the
 // session_end marker emitted when a parent turn is parked waiting for mailbox.
-// Legacy events without a final flag remain terminal for compatibility.
+// New completion events must explicitly carry final=true. Non-final parked
+// session_end events and unmarked historical rows are not completion evidence.
 func IsFinalChildCompletionEvent(event runtimeevents.Event) bool {
 	typ := strings.TrimSpace(event.Type)
-	if typ == EventSessionInterrupted {
-		return true
-	}
-	if typ != EventSessionEnd {
+	if typ != EventSessionEnd && typ != EventSessionInterrupted {
 		return false
 	}
-	if final, ok := event.Payload["final"].(bool); ok {
-		return final
-	}
-	return true
+	final, ok := event.Payload["final"].(bool)
+	return ok && final
 }
 
 // ChildCompletionStatus classifies the same terminal event identically on the
@@ -51,7 +48,8 @@ func ChildCompletionStatus(event runtimeevents.Event) string {
 }
 
 // CopyChildCompletionFields forwards only actor-owned evidence. The host owns
-// parent/child identity, routing and the normalized status. Partial work is
+// parent/child identity and the normalized status. Dispatch routing is echoed
+// by the receiving actor, not inferred from a later child snapshot. Partial work is
 // bounded by the actor and is never a substitute for a final report.
 func CopyChildCompletionFields(target, payload map[string]interface{}) {
 	if target == nil || len(payload) == 0 {
@@ -59,6 +57,8 @@ func CopyChildCompletionFields(target, payload map[string]interface{}) {
 	}
 	for _, key := range []string{
 		"success", "error", "duration", "steps", "trace_id", "turn_id",
+		"origin_turn_id", "origin_episode_id", "execution_generation",
+		"summary", "output_present",
 		"partial_summary", "partial_source", "partial_steps",
 		"usage_prompt_tokens", "usage_completion_tokens", "usage_total_tokens",
 		"usage_cached_tokens", "usage_cache_read_tokens", "usage_cache_creation_tokens",
@@ -91,6 +91,29 @@ func ChildCompletionSummary(session *Session, terminalPayload map[string]interfa
 	}
 	if present, ok := terminalPayload["output_present"].(bool); ok && !present {
 		return ""
+	}
+	if summary, ok := terminalPayload["summary"].(string); ok && strings.TrimSpace(summary) != "" {
+		return clipPartialProduct(summary)
+	}
+	// Missing evidence is not proof that this run produced the transcript's
+	// last answer (which may be inherited fork history).
+	if success, _ := terminalPayload["success"].(bool); !success {
+		return ""
+	}
+	if present, _ := terminalPayload["output_present"].(bool); !present {
+		return ""
+	}
+	// A historical event may be replayed while this session already holds a
+	// later turn's product. Only the event's own snapshot may supply a legacy
+	// transcript fallback; new events carry their product above.
+	if turnID, _ := terminalPayload["origin_turn_id"].(string); strings.TrimSpace(turnID) != "" {
+		if session == nil || strings.TrimSpace(turnID) != agentcontrol.ContextString(session, agentcontrol.SessionContextParentTurnID) {
+			return ""
+		}
+		if generation := payloadInt64Value(terminalPayload["execution_generation"]); generation > 0 &&
+			generation != agentcontrol.ContextInt64(session, agentcontrol.SessionContextExecutionGeneration) {
+			return ""
+		}
 	}
 	return clipPartialProduct(lastAssistantMessage(session))
 }

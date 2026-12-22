@@ -101,6 +101,27 @@ func TestNoResultRecordedPayloadIsActionable(t *testing.T) {
 	require.Contains(t, string(raw), `"error_code":"no_result_recorded"`)
 }
 
+func TestBuildReadResultPayloadPendingBindingIsNotFailureGuidance(t *testing.T) {
+	record := AgentResultRecord{
+		Source:    ResultSourceTaskResult,
+		SessionID: "child-1",
+		TaskID:    "task-1",
+		Status:    ReadResultStatusPendingBinding,
+		Summary:   "task task-1 is running; its child session binding/result is not durable yet",
+	}
+
+	payload := BuildReadResultPayload(record, ReadResultArgs{})
+
+	require.Equal(t, ReadResultStatusPendingBinding, payload.Status)
+	require.Equal(t, ReadResultStatusPendingBinding, payload.ErrorCode)
+	require.Empty(t, payload.FailureKind)
+	require.Contains(t, payload.NextAction, "still in flight")
+	require.NotContains(t, payload.NextAction, "reported failure")
+	require.NotContains(t, payload.NextAction, "already produced a deliverable")
+	require.False(t, payload.ResultAvailable)
+	require.False(t, payload.DoNotRetry)
+}
+
 func TestResultBounds(t *testing.T) {
 	summary, truncated := BoundResultSummary(strings.Repeat("s", MaxSnapshotResultSummaryRunes+5), false)
 	require.True(t, truncated)

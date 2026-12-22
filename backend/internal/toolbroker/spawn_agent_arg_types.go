@@ -32,7 +32,7 @@ import (
 //     `approval_timeout_sec` and `cancel_grace_sec` were *always* ignored for
 //     real callers - and the "must be non-negative" check below them was
 //     unreachable for those calls. The wall-clock `timeout_sec` has since been
-//     removed from the model surface; child lifetime is parent-controlled.
+//     removed from the model surface; recipients own their execution lifecycle.
 //
 // Validating the kind keeps the existing leniency where it is intentional
 // (numbers are accepted in any JSON spelling, then coerced with
@@ -53,6 +53,7 @@ var spawnAgentFieldKinds = []struct {
 	{"id", toolArgFieldString},
 	{"session_id", toolArgFieldString},
 	{"agent_type", toolArgFieldString},
+	{"agent_ref", toolArgFieldObject},
 	{"difficulty", toolArgFieldString},
 	{"difficulty_rationale", toolArgFieldString},
 	{"task_type", toolArgFieldString},

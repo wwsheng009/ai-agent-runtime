@@ -12,7 +12,7 @@ const (
 	// WakeKindTask identifies task lifecycle scheduler wake events.
 	WakeKindTask = "task"
 	// WakeKindTeam identifies team lifecycle wake events (team.completed,
-	// team.summary, and other durable team_events rows). Consumed by
+	// team.summary, and other durable team_run_events rows). Consumed by
 	// event-driven team_wait and diagnostics instead of short polling.
 	WakeKindTeam = "team"
 )

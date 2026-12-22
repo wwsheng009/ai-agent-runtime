@@ -10,6 +10,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
@@ -20,11 +21,48 @@ import (
 // instruction is never silently dropped (P0-3a, plan §3.3).
 var ErrAgentSessionClosed = errors.New("agent session is closed")
 
-// ErrAgentBatchTaskNotMessageable marks an instruction aimed at a durable
-// subagent_spawn_batch batch worker: batch tasks run as in-process workers without a
-// mailbox or input channel, so subagent_send / subagent_followup / subagent_input can
-// never be delivered to them.
-var ErrAgentBatchTaskNotMessageable = errors.New("target is a durable subagent_spawn_batch batch worker and is not messageable")
+// ErrAgentBatchTaskNotMessageable marks a durable subagent_spawn_batch task
+// target that has no materialized child session yet (unbound or a pre-dispatch
+// failure). Batch workers now execute as real child sessions and become
+// messageable once that session exists; rejecting only the unmaterialized case
+// prevents fabricating a session or starting a duplicate run.
+var ErrAgentBatchTaskNotMessageable = errors.New("target is a durable subagent_spawn_batch task without a materialized child session yet")
+
+// ErrAgentBatchIDNotSession marks a target that is a durable
+// subagent_spawn_batch batch id (batch_*) rather than one child session id.
+// A batch id addresses a group and must never fall through to session creation.
+var ErrAgentBatchIDNotSession = errors.New("target is a durable subagent_spawn_batch batch id, not a child session")
+
+// agentTargetError carries the sentinel visible through errors.Is plus the
+// model-facing next_action that classifyBrokerExecutionError lifts into
+// RuntimeError context. Keeping both on one typed error prevents a semantic
+// target rejection from degrading into a generic TOOL_BROKER_FAILURE.
+type agentTargetError struct {
+	message    string
+	sentinel   error
+	nextAction string
+}
+
+func (e *agentTargetError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.message
+}
+
+func (e *agentTargetError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.sentinel
+}
+
+func (e *agentTargetError) NextAction() string {
+	if e == nil {
+		return ""
+	}
+	return e.nextAction
+}
 
 // AgentSessionClosedError builds the terminal-target rejection shared by both
 // hosts. It keeps the P0-3a contract (the wrapped ErrAgentSessionClosed stays
@@ -47,10 +85,30 @@ func AgentBatchTaskNotMessageableError(toolName, target, batchID, taskID string)
 	if tid := strings.TrimSpace(taskID); tid != "" {
 		detail = fmt.Sprintf("%s (batch %s task %s)", detail, strings.TrimSpace(batchID), tid)
 	}
-	return fmt.Errorf(
-		"%s target %s: %w; next_action=wait — batch workers have no mailbox or input channel, so this instruction was not delivered and no session was created; collect its terminal report with subagent_wait, or use subagent_spawn when you need a child you can steer mid-run",
-		strings.TrimSpace(toolName), detail, ErrAgentBatchTaskNotMessageable,
-	)
+	nextAction := "wait — this batch task has no materialized child session yet, so the instruction was not delivered and no fake session was created; wait for the worker session to be bound (subagent_wait), then retry with target=<child_session_id or task_id>"
+	return &agentTargetError{
+		message: fmt.Sprintf(
+			"%s target %s: %s; next_action=%s",
+			strings.TrimSpace(toolName), detail, ErrAgentBatchTaskNotMessageable.Error(), nextAction,
+		),
+		sentinel:   ErrAgentBatchTaskNotMessageable,
+		nextAction: nextAction,
+	}
+}
+
+// AgentBatchIDNotSessionError builds the rejection for a raw batch_* id passed
+// to a session-scoped tool. It keeps errors.Is(ErrAgentBatchIDNotSession)
+// visible and tells the caller which id family to use instead.
+func AgentBatchIDNotSessionError(target string) error {
+	nextAction := "use_task_or_child_id — batch_id identifies a batch, not one child session; pass target as a task_id or child_session_id from the dispatch receipt or subagent_list, or use subagent_close(batch_id=...) for a batch-wide close"
+	return &agentTargetError{
+		message: fmt.Sprintf(
+			"target %s: %s; next_action=%s",
+			strings.TrimSpace(target), ErrAgentBatchIDNotSession.Error(), nextAction,
+		),
+		sentinel:   ErrAgentBatchIDNotSession,
+		nextAction: nextAction,
+	}
 }
 
 // AgentSteerApprovalFirstNextAction is the C3-7 / AC-P2-7b receipt hint: a steer
@@ -433,19 +491,23 @@ type PlanReviewController interface {
 
 // SpawnAgentArgs describes a lightweight child-agent session request.
 type SpawnAgentArgs struct {
-	ID                  string `json:"id,omitempty"`
-	SessionID           string `json:"session_id,omitempty"`
-	Message             string `json:"message,omitempty"`
-	AgentType           string `json:"agent_type,omitempty"`
-	Difficulty          string `json:"difficulty,omitempty"`
-	DifficultyRationale string `json:"difficulty_rationale,omitempty"`
-	TaskType            string `json:"task_type,omitempty"`
-	TaskSubject         string `json:"task_subject,omitempty"`
-	Provider            string `json:"provider,omitempty"`
-	Model               string `json:"model,omitempty"`
-	ReasoningEffort     string `json:"reasoning_effort,omitempty"`
-	ThinkingEffort      string `json:"thinking_effort,omitempty"`
-	PermissionMode      string `json:"permission_mode,omitempty"`
+	ID        string `json:"id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Message   string `json:"message,omitempty"`
+	AgentType string `json:"agent_type,omitempty"`
+	// AgentRef explicitly selects a reusable role (portable Agent Definition
+	// or published Team Profile). It is mutually compatible with agent_type:
+	// explicit agent_ref wins and a resolution failure is an error.
+	AgentRef            *agentdef.RoleRef `json:"agent_ref,omitempty"`
+	Difficulty          string            `json:"difficulty,omitempty"`
+	DifficultyRationale string            `json:"difficulty_rationale,omitempty"`
+	TaskType            string            `json:"task_type,omitempty"`
+	TaskSubject         string            `json:"task_subject,omitempty"`
+	Provider            string            `json:"provider,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	ThinkingEffort      string            `json:"thinking_effort,omitempty"`
+	PermissionMode      string            `json:"permission_mode,omitempty"`
 	// CompletionRequirement is retained for wire compatibility, but ordinary
 	// subagent_spawn children only support none. Team workers receive complete_task
 	// from TeammateRunner RunMeta after a real task assignment is bound.
@@ -487,6 +549,47 @@ type SpawnAgentArgs struct {
 	RequestedPermissionMode string `json:"-"`
 	EffectivePermissionMode string `json:"-"`
 	RequestedRouteCaptured  bool   `json:"-"`
+	// RoleSnapshotJSON is populated by the broker after resolving agent_ref or
+	// a legacy agent_type. Hosts persist it in child-session metadata so actor
+	// rebuilds apply the same frozen role configuration.
+	RoleSnapshotJSON string `json:"-"`
+}
+
+// TeamRunPlanProposeRequest is the model-facing input for a read-only Lead
+// plan proposal. The host supplies trusted owner/workspace identity from the
+// turn context; the model cannot choose another scope.
+type TeamRunPlanProposeRequest struct {
+	RunID           string `json:"run_id"`
+	ExpectedVersion int64  `json:"expected_version"`
+	Instruction     string `json:"instruction,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	RequestID       string `json:"request_id,omitempty"`
+}
+
+// TeamRunPlanProposeResult is returned by the host proposer. It never applies
+// the proposal or starts the Run.
+type TeamRunPlanProposeResult struct {
+	Operation            string                  `json:"operation"`
+	RunID                string                  `json:"run_id"`
+	BaseRunVersion       int64                   `json:"base_run_version"`
+	BaseSnapshotChecksum string                  `json:"base_snapshot_checksum"`
+	Proposal             team.LeadPlanProposal   `json:"proposal"`
+	CanonicalProposal    json.RawMessage         `json:"canonical_proposal,omitempty"`
+	Valid                bool                    `json:"valid"`
+	Findings             []team.TeamPlanFinding  `json:"findings"`
+	Provenance           team.LeadPlanProvenance `json:"provenance"`
+	ProposalHash         string                  `json:"proposal_hash,omitempty"`
+	Planner              map[string]interface{}  `json:"planner"`
+	Capabilities         map[string]string       `json:"capabilities,omitempty"`
+	RequestID            string                  `json:"request_id,omitempty"`
+}
+
+// TeamRunPlanProposer is a host-supplied bridge to the tool-free Lead Plan
+// service. It must not mutate a Run or start execution.
+type TeamRunPlanProposer interface {
+	ProposeTeamRunPlan(ctx context.Context, request TeamRunPlanProposeRequest) (*TeamRunPlanProposeResult, error)
 }
 
 // SendAgentInputArgs describes a follow-up input for an existing child agent.
@@ -599,6 +702,11 @@ type AgentStatusResult struct {
 	Exists          bool   `json:"exists"`
 	Created         bool   `json:"created,omitempty"`
 	Queued          bool   `json:"queued,omitempty"`
+	// Accepted/Signal describe transport acceptance, not the receiving agent's
+	// lifecycle. Actual child state and results arrive through the mailbox.
+	Accepted      bool     `json:"accepted,omitempty"`
+	Signal        string   `json:"signal,omitempty"`
+	SignalTargets []string `json:"signal_targets,omitempty"`
 	// Delivered/Triggered/Duplicate mirror AgentMessageResult for subagent_input,
 	// whose v2 return type is this status result (P0-3a, plan §3.3). All three
 	// are omitted when false, so pre-v2 hosts serialize the same fields.
@@ -649,6 +757,10 @@ type AgentStatusResult struct {
 	ClosedSessionIDs   []string `json:"closed_session_ids,omitempty"`
 	// CloseTargets projects durable cancellation intent and current execution
 	// for every affected batch/task. ClosedSessionIDs only describes containers.
+	// Messageable reports whether a durable subagent_spawn_batch task row has
+	// a materialized real child session (true) or is still unbound (false).
+	// Nil means unspecified.
+	Messageable  *bool                    `json:"messageable,omitempty"`
 	BatchID      string                   `json:"batch_id,omitempty"`
 	BatchStatus  string                   `json:"batch_status,omitempty"`
 	CloseTargets []AgentCloseTargetStatus `json:"close_targets,omitempty"`
@@ -1105,7 +1217,7 @@ func KeepsAgentEventForView(view, eventType string) bool {
 	if normalized == "" {
 		return false
 	}
-	if strings.HasPrefix(normalized, "tool.") {
+	if strings.HasPrefix(normalized, "tool.") || strings.HasPrefix(normalized, "tool_") {
 		return true
 	}
 	return agentEventsToolProgressSticky[normalized]
@@ -1247,7 +1359,8 @@ type AgentWorktreeResult struct {
 	Status     *AgentStatusResult `json:"status,omitempty"`
 }
 
-// AgentSessionController provides lightweight child-agent lifecycle operations.
+// AgentSessionController provides child dispatch, mailbox signals, and read-only
+// observations. Model calls must not take ownership of recipient lifecycle.
 type AgentSessionController interface {
 	Spawn(ctx context.Context, parentSessionID string, args SpawnAgentArgs) (*AgentStatusResult, error)
 	List(ctx context.Context, parentSessionID string, args ListAgentsArgs) (*AgentListResult, error)
@@ -1255,9 +1368,9 @@ type AgentSessionController interface {
 	FollowupTask(ctx context.Context, fromSessionID string, args AgentMessageArgs) (*AgentMessageResult, error)
 	SendInput(ctx context.Context, args SendAgentInputArgs) (*AgentStatusResult, error)
 	ResolveApproval(ctx context.Context, args ResolveAgentApprovalArgs) (*AgentApprovalResult, error)
-	// AnswerQuestion resolves one pending child question and resumes the child
-	// run. It is the mailbox-v2 answer path for an attention message with
-	// error_class=input_required.
+	// AnswerQuestion enqueues a decision for input_required attention. For model
+	// callers, nil confirms durable acceptance only; the recipient validates the
+	// question and owns continuation. Human/admin adapters may resolve locally.
 	AnswerQuestion(ctx context.Context, target, questionID, answer string) error
 	Wait(ctx context.Context, args WaitAgentArgs) (*AgentWaitResult, error)
 	ReadEvents(ctx context.Context, args ReadAgentEventsArgs) (*AgentEventsResult, error)
@@ -1281,8 +1394,14 @@ const (
 	AgentSessionContextParentToolCallID      = agentcontrol.SessionContextParentToolCallID
 	AgentSessionContextParentTurnID          = agentcontrol.SessionContextParentTurnID
 	AgentSessionContextParentEpisodeID       = agentcontrol.SessionContextParentEpisodeID
+	AgentSessionContextExecutionGeneration   = agentcontrol.SessionContextExecutionGeneration
 	AgentSessionContextRootSessionID         = agentcontrol.SessionContextRootSessionID
+	AgentSessionContextBatchID               = agentcontrol.SessionContextBatchID
+	AgentSessionContextBatchTaskID           = agentcontrol.SessionContextBatchTaskID
 	AgentSessionContextAgentType             = agentcontrol.SessionContextAgentType
+	AgentSessionContextAgentRef              = "agent_ref"
+	AgentSessionContextRoleSnapshot          = "role_snapshot"
+	AgentSessionContextRolePromptExternal    = "role_prompt_external"
 	AgentSessionContextRequestedModel        = agentcontrol.SessionContextRequestedModel
 	AgentSessionContextDifficulty            = agentcontrol.SessionContextDifficulty
 	AgentSessionContextDifficultySource      = agentcontrol.SessionContextDifficultySource

@@ -41,6 +41,9 @@ type SubmitPrompt struct {
 	TurnIDSelected func(string)
 	// TriggerTurnAuto marks a prompt submitted by the P0-3b trigger_turn drain.
 	TriggerTurnAuto bool
+	// mailboxInstruction is accepted by the receiving actor itself. It carries
+	// reply routing, not caller authority over the recipient's runtime state.
+	mailboxInstruction *team.MailMessage
 	// Accepted is notified after the prompt has been appended to session history,
 	// persisted, and the run has claimed runtime state. It is a delivery receipt,
 	// not a turn-completion/finalization signal.
@@ -147,7 +150,12 @@ type ApproveTool struct {
 type RetirePendingInteraction struct {
 	Ctx    context.Context
 	Reason string
-	Reply  chan error
+	Reply  chan retirePendingInteractionResult
+}
+
+type retirePendingInteractionResult struct {
+	canceledTurn bool
+	err          error
 }
 
 // AnswerQuestion answers a pending user question request.

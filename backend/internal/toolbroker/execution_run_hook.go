@@ -34,8 +34,8 @@ func startSpawnExecutionRun(ctx context.Context, supervisor *supervision.Executi
 	}
 	executionTimeout := secondsToDuration(args.TimeoutSec)
 	if args.TimeoutSec == 0 {
-		// No model-facing wall-clock limit: the parent owns the child's
-		// lifetime (subagent_close/subagent_cancel). -1 is the supervisor's
+		// No model-facing wall-clock limit: recipients own their lifecycle
+		// and report through the mailbox. -1 is the supervisor's
 		// explicit-unbounded spelling; progress_timeout_sec still catches a
 		// genuinely stalled run.
 		executionTimeout = -1

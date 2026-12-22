@@ -36,7 +36,7 @@ func (r *localActorRegistry) stopLocalAgentForTerminalState(ctx context.Context,
 				if err := runtimechat.WaitForSessionRun(ctx, done); err != nil {
 					return false, fmt.Errorf("child run is still closing: %w", err)
 				}
-			} else if err := actor.RetirePendingInteraction(ctx, "agent_session_closed"); err != nil && !errors.Is(err, runtimechat.ErrSessionActorStopped) {
+			} else if _, err := actor.RetirePendingInteraction(ctx, "agent_session_closed"); err != nil && !errors.Is(err, runtimechat.ErrSessionActorStopped) {
 				logpkg.Warnf("local agent close: retire pending interaction %s: %v", sessionID, err)
 				return false, err
 			}

@@ -99,7 +99,16 @@ func (h *localChatRuntimeHost) aicliRuntimeDeps(
 	if !isBaseSession {
 		clearLocalChildAdmissionSnapshot(apiAgent)
 	}
-	if !isBaseSession && strings.TrimSpace(sessionCtx.ChildAgentType) != "" {
+	if !isBaseSession && sessionCtx.ChildRoleSnapshot != nil {
+		toolkitBasePath := ""
+		switch {
+		case runtimeConfig != nil:
+			toolkitBasePath = runtimeConfig.Workspace.Root
+		case h != nil && h.RuntimeConfig != nil:
+			toolkitBasePath = h.RuntimeConfig.Workspace.Root
+		}
+		applyLocalRoleSnapshot(apiAgent, sessionCtx, effectiveWorkspace, toolkitBasePath)
+	} else if !isBaseSession && strings.TrimSpace(sessionCtx.ChildAgentType) != "" {
 		toolkitBasePath := ""
 		switch {
 		case runtimeConfig != nil:

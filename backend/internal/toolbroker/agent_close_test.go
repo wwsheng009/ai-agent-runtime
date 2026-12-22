@@ -88,14 +88,22 @@ func TestExpandAgentBatchCloseSessionsIncludesNestedWorkersNotSiblings(t *testin
 
 type closeCancelerSpy struct{ commands []AgentBatchCloseTarget }
 
-func (s *closeCancelerSpy) Cancel(_ context.Context, batch, _ string) error {
+func (s *closeCancelerSpy) RequestCancel(_ context.Context, batch, _ string) error {
 	s.commands = append(s.commands, AgentBatchCloseTarget{BatchID: batch})
 	return nil
 }
 
-func (s *closeCancelerSpy) CancelTask(_ context.Context, batch, task, _ string) error {
+func (s *closeCancelerSpy) RequestTaskCancel(_ context.Context, batch, task, _ string) error {
 	s.commands = append(s.commands, AgentBatchCloseTarget{BatchID: batch, TaskID: task})
 	return nil
+}
+
+func (s *closeCancelerSpy) Cancel(context.Context, string, string) error {
+	return errors.New("model tool must not invoke owner/admin cancellation")
+}
+
+func (s *closeCancelerSpy) CancelTask(context.Context, string, string, string) error {
+	return errors.New("model tool must not invoke owner/admin task cancellation")
 }
 
 func TestRequestAgentBatchCloseUsesTaskLocalCommand(t *testing.T) {

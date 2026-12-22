@@ -156,7 +156,7 @@ func (h *Handler) stopSessionForTerminalStateWithOptions(parent context.Context,
 				if err := chat.WaitForSessionRun(ctx, done); err != nil {
 					return false, fmt.Errorf("session run is still closing: %w", err)
 				}
-			} else if err := actor.RetirePendingInteraction(ctx, reason); err != nil && !errors.Is(err, chat.ErrSessionActorStopped) {
+			} else if _, err := actor.RetirePendingInteraction(ctx, reason); err != nil && !errors.Is(err, chat.ErrSessionActorStopped) {
 				logger.Warnf("session close: retire pending interaction %s: %v", sessionID, err)
 				return false, err
 			}

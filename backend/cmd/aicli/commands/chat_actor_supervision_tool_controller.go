@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -63,7 +64,21 @@ func (c *localAgentResultReader) ReadAgentResult(ctx context.Context, parentSess
 	if rootScopeID == "" {
 		return supervision.ReadResultPayload{}, fmt.Errorf("subagent result scope is required")
 	}
-	if c == nil || c.host == nil || c.host.Supervision == nil || c.host.Supervision.Results == nil {
+	if c == nil || c.host == nil {
+		return supervision.NoResultRecordedPayload(args.SessionID, args.TaskID), nil
+	}
+	for _, candidate := range []string{args.SessionID, args.TaskID} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || !strings.HasPrefix(strings.ToLower(candidate), "batch") {
+			continue
+		}
+		if batch, ok, err := subagentbatch.FindBatchByIDInParentSession(ctx, c.host.SubagentBatches, parentSessionID, candidate); err != nil {
+			return supervision.ReadResultPayload{}, err
+		} else if ok {
+			return supervision.ReadResultPayload{}, toolbroker.AgentBatchIDNotSessionError(batch.BatchID)
+		}
+	}
+	if c.host.Supervision == nil || c.host.Supervision.Results == nil {
 		return supervision.NoResultRecordedPayload(args.SessionID, args.TaskID), nil
 	}
 	scope := supervision.Scope{RootSessionID: strings.TrimSpace(parentSessionID)}

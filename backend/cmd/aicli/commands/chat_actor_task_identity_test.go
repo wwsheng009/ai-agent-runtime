@@ -88,6 +88,22 @@ func TestLocalReadEventsReturnsPendingTaskAsNonError(t *testing.T) {
 	require.Contains(t, result.NextAction, "not a tool failure")
 }
 
+func TestLocalWaitBatchIDWithoutBoundTaskStaysPending(t *testing.T) {
+	registry := newLocalTaskIdentityRegistry(t, false)
+	batches, err := registry.Host.SubagentBatches.ListBatches(context.Background(), subagentbatch.BatchFilter{ParentSessionID: localTaskIdentityParent})
+	require.NoError(t, err)
+	require.Len(t, batches, 1)
+
+	result, err := registry.Wait(context.Background(), toolbroker.WaitAgentArgs{
+		ID:   batches[0].BatchID,
+		Peek: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 1, result.PendingCount)
+	require.Contains(t, result.PendingIDs, batches[0].BatchID)
+}
+
 // TestResolveLocalAgentTargetSessionIDKeepsPlainIDs 钉住不越权与既有语义：裸 id 原样
 // 返回（可能是会话 id），且父会话之外的 task id 不会被解析。
 func TestResolveLocalAgentTargetSessionIDKeepsPlainIDs(t *testing.T) {

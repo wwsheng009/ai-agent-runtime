@@ -1357,7 +1357,7 @@ func (s *ExecutionSupervisor) projectRestartOrphan(ctx context.Context, run *Exe
 	if s.DisableLifecycleNotifications {
 		return
 	}
-	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1523,7 +1523,7 @@ func (s *ExecutionSupervisor) projectDecision(ctx context.Context, run *Executio
 		state = SupervisionOrphaned
 		finalizationPolicy = "required"
 	}
-	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1576,7 +1576,7 @@ func (s *ExecutionSupervisor) projectTerminal(ctx context.Context, run *Executio
 	if errorCode != "" {
 		reason = "child run completed with error: " + errorCode
 	}
-	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,
@@ -1924,7 +1924,7 @@ func (s *ExecutionSupervisor) projectAutoExtension(ctx context.Context, run *Exe
 	reason := "deadline auto-extended (healthy: last progress " +
 		progressAge.Round(time.Second).String() + " ago; 已延长 ×" + strconv.Itoa(run.ExtensionCount) +
 		", +" + run.ExtendedTotal.String() + "): " + source
-	_, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
+	notification, err := ProjectLifecycleWithCriticalDelivery(ctx, s.StoreFull, LifecycleProjection{
 		RootScopeID:           run.RootSessionID,
 		TargetParentSessionID: run.ParentSessionID,
 		SubjectKind:           SubjectAgentRun,

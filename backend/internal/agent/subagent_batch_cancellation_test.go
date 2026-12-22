@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -13,6 +14,66 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
+
+func TestBatchCancelRequestsDoNotSettleOrSignalOwner(t *testing.T) {
+	for _, state := range []struct {
+		name  string
+		batch subagentbatch.BatchStatus
+		task  subagentbatch.TaskStatus
+	}{
+		{"queued", subagentbatch.BatchQueued, subagentbatch.TaskReady},
+		{"parked", subagentbatch.BatchParked, subagentbatch.TaskParked},
+		{"running", subagentbatch.BatchRunning, subagentbatch.TaskRunning},
+	} {
+		for _, taskOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/task_only=%t", state.name, taskOnly), func(t *testing.T) {
+				ctx := context.Background()
+				store := testStore(t)
+				now := subagentbatch.Now()
+				_, err := store.CreateBatch(ctx, &subagentbatch.SubagentBatch{
+					BatchID: "request-only", Status: state.batch, TaskCount: 1,
+					CreatedAt: now, UpdatedAt: now, Version: 1,
+				}, []subagentbatch.SubagentTaskRecord{{
+					TaskID: "a", Status: state.task, Version: 1, UpdatedAt: now,
+				}})
+				require.NoError(t, err)
+				before, err := store.GetBatch(ctx, "request-only")
+				require.NoError(t, err)
+				tasksBefore, err := store.ListTasks(ctx, "request-only")
+				require.NoError(t, err)
+				coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+				signaled := false
+				coordinator.cancels["request-only"] = func() { signaled = true }
+				if taskOnly {
+					require.NoError(t, coordinator.RequestTaskCancel(ctx, "request-only", "a", "request close"))
+				} else {
+					require.NoError(t, coordinator.RequestCancel(ctx, "request-only", "request close"))
+				}
+				require.False(t, signaled, "only the recipient relay may cancel its run owner")
+				after, err := store.GetBatch(ctx, "request-only")
+				require.NoError(t, err)
+				expected := *before
+				requests, err := store.(subagentbatch.TaskCancellationStore).ListTaskCancellationRequests(ctx, "request-only")
+				require.NoError(t, err)
+				if taskOnly {
+					require.Len(t, requests, 1)
+					require.Equal(t, "a", requests[0].TaskID)
+					require.Equal(t, "request close", requests[0].Reason)
+				} else {
+					require.Empty(t, requests)
+					require.NotNil(t, after.CancelRequestedAt)
+					require.Equal(t, "request close", after.CancelReason)
+					expected.CancelRequestedAt, expected.CancelReason = after.CancelRequestedAt, after.CancelReason
+					expected.UpdatedAt, expected.Version = after.UpdatedAt, after.Version
+				}
+				require.Equal(t, &expected, after, "intent must not change status, owner, fence, counts, or results")
+				tasksAfter, err := store.ListTasks(ctx, "request-only")
+				require.NoError(t, err)
+				require.Equal(t, tasksBefore, tasksAfter)
+			})
+		}
+	}
+}
 
 // Independent SQLite handles model different runtime processes: no cancel map,
 // coordinator pointer or in-memory task state is shared by requester and owner.
@@ -38,7 +99,7 @@ func TestCancelTaskAcrossCoordinatorsPreservesReaderSibling(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return provider.RequestCount() == 2 }, 5*time.Second, 10*time.Millisecond)
 	requester := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: remoteStore})
-	require.NoError(t, requester.CancelTask(context.Background(), batch.BatchID, "reader-0", "close only A"))
+	require.NoError(t, requester.RequestTaskCancel(context.Background(), batch.BatchID, "reader-0", "close only A"))
 	require.Eventually(t, func() bool {
 		provider.mu.Lock()
 		defer provider.mu.Unlock()
@@ -97,6 +158,41 @@ func TestCancelTaskBeforeAdmissionDoesNotRunChild(t *testing.T) {
 	require.Equal(t, []agentresult.Error{{Code: "task_canceled", Message: report.Error}}, report.Contract.Errors)
 	require.Contains(t, report.Error, "do not admit")
 	require.NoError(t, ctx.Err(), "the parent and siblings remain runnable")
+}
+
+func TestCancelParkedTaskDoesNotTakeFenceFromUntouchedSibling(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	now := subagentbatch.Now()
+	_, err := store.CreateBatch(ctx, &subagentbatch.SubagentBatch{
+		BatchID: "parked-task-cancel", ParentSessionID: "parent", Status: subagentbatch.BatchParked,
+		ExecutionMode: subagentbatch.ExecutionModeBackground, TaskCount: 2,
+		CreatedAt: now, UpdatedAt: now, Version: 1,
+	}, []subagentbatch.SubagentTaskRecord{
+		{TaskID: "cancel-me", Status: subagentbatch.TaskParked, Version: 1, UpdatedAt: now},
+		{TaskID: "leave-running", Status: subagentbatch.TaskParked, Version: 1, UpdatedAt: now},
+	})
+	require.NoError(t, err)
+
+	coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	require.NoError(t, coordinator.CancelTask(ctx, "parked-task-cancel", "cancel-me", "stop requested task"))
+
+	batch, err := store.GetBatch(ctx, "parked-task-cancel")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.BatchParked, batch.Status)
+	require.Empty(t, batch.OwnerID)
+	require.Empty(t, batch.FencingToken)
+	canceled, err := store.GetTask(ctx, "parked-task-cancel", "cancel-me")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.TaskParked, canceled.Status, "the requester records intent but does not settle owner work")
+
+	requests, err := store.(subagentbatch.TaskCancellationStore).ListTaskCancellationRequests(ctx, "parked-task-cancel")
+	require.NoError(t, err)
+	require.Len(t, requests, 1)
+	require.Equal(t, "cancel-me", requests[0].TaskID)
+	untouched, err := store.GetTask(ctx, "parked-task-cancel", "leave-running")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.TaskParked, untouched.Status)
 }
 
 func TestReaderWavePreservesSiblingAfterTaskContextFailure(t *testing.T) {
@@ -161,7 +257,7 @@ func TestCancelAcrossCoordinatorsWaitsForWorkerUnwind(t *testing.T) {
 		t.Fatal("worker did not start")
 	}
 	remote := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
-	require.NoError(t, remote.Cancel(context.Background(), batch.BatchID, "remote close"))
+	require.NoError(t, remote.RequestCancel(context.Background(), batch.BatchID, "remote close"))
 	select {
 	case <-cancelSeen:
 	case <-time.After(5 * time.Second):

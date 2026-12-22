@@ -20,6 +20,21 @@ func TestParseSubagentInspectTaskArgsAcceptsTaskOnly(t *testing.T) {
 	require.Contains(t, err.Error(), "id or task_id")
 }
 
+func TestParseSubagentInspectTaskArgsAcceptsTargetAliasesAndRejectsConflicts(t *testing.T) {
+	for _, key := range []string{"session_id", "target", "child_session_id", "agent"} {
+		args, err := parseSubagentInspectTaskArgs(map[string]interface{}{key: "child-1"})
+		require.NoError(t, err, "alias %s must be accepted", key)
+		require.Equal(t, "child-1", args.SessionID, "alias %s must resolve to SessionID", key)
+	}
+
+	_, err := parseSubagentInspectTaskArgs(map[string]interface{}{
+		"id":     "child-1",
+		"target": "child-2",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "conflicting target fields")
+}
+
 func TestParseSubagentInspectTaskArgsAcceptsCommaSeparatedSections(t *testing.T) {
 	args, err := parseSubagentInspectTaskArgs(map[string]interface{}{
 		"task_id":  "memory_arch",

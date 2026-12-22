@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"regexp"
@@ -52,18 +53,10 @@ type localActorRegistry struct {
 	// (spawn gate, projection sweep, periodic reconcile) observe the same pass.
 	reclaimReportMu   sync.Mutex
 	reclaimReportKeys map[string]time.Time
-	// materializeMu serializes projection refreshes: a pass scans every session,
-	// so the spawn gate, list reads and the periodic reconcile must not overlap
+	// materializeMu serializes owner-side projection refreshes: a pass scans
+	// every session, so the spawn gate and periodic reconcile must not overlap
 	// (see materializeLocalAgentRegistry).
 	materializeMu sync.Mutex
-}
-
-type localResumeLineageSessionStore struct {
-	runtimechat.SessionStorage
-}
-
-func (s localResumeLineageSessionStore) Get(ctx context.Context, sessionID string) (*runtimechat.Session, error) {
-	return s.Load(ctx, sessionID)
 }
 
 func newLocalActorRegistry(host *localChatRuntimeHost) *localActorRegistry {
@@ -72,6 +65,20 @@ func newLocalActorRegistry(host *localChatRuntimeHost) *localActorRegistry {
 
 func (r *localActorRegistry) SubmitPrompt(ctx context.Context, sessionID, prompt string, runMeta *team.RunMeta) (*team.SessionResult, error) {
 	return r.submitPrompt(ctx, sessionID, prompt, runMeta, nil)
+}
+
+// SubmitIndependentSummaryPrompt runs the lead's final summary prompt on a
+// short-lived session when the lead session is busy (for example while the
+// parent turn is waiting on team_wait). The temporary session is deleted after
+// the summary attempt so the happy path does not leave stray sessions behind.
+func (r *localActorRegistry) SubmitIndependentSummaryPrompt(ctx context.Context, leadSessionID, prompt string, _ *team.RunMeta) (*team.SessionResult, error) {
+	if r == nil || r.Host == nil || r.Host.BaseSession == nil {
+		return nil, fmt.Errorf("session manager is not configured")
+	}
+	return runtimehost.WithTeamSummarySession(ctx, r.Host.BaseSession.SessionManager, r.Host.SessionHub, leadSessionID,
+		func(id string, route *runtimechat.RunRouteOverride) (*team.SessionResult, error) {
+			return r.submitPrompt(ctx, id, prompt, team.NewFinalSummaryRunMeta(), route)
+		})
 }
 
 // SubmitPromptWithRoute 是 SubmitPrompt 的回合级路由覆盖变体（D6 连接器级
@@ -104,6 +111,12 @@ func (r *localActorRegistry) submitPrompt(ctx context.Context, sessionID, prompt
 	actor, err := r.Host.SessionHub.GetOrCreate(sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if team.WantsStreamingTransport(runMeta) {
+		// Team worker and final-summary turns are internal runs with no user
+		// stream toggle. Use streaming transport so providers that only accept
+		// streaming requests remain usable.
+		actor.EnableStreaming()
 	}
 	var result *agent.Result
 	if routeOverride != nil {
@@ -284,7 +297,7 @@ func (r *localActorRegistry) teamTeammateAgentRecordProjection(ctx context.Conte
 		SessionID:       sessionID,
 		AgentPath:       agentcontrol.TeamTeammatePath(teamID, mate.ID, mate.Name, sessionID),
 		Depth:           1,
-		AgentType:       firstNonEmptyChatValue(strings.TrimSpace(mate.Profile), agentcontrol.AgentTypeTeamTeammate),
+		AgentType:       firstNonEmptyChatValue(strings.TrimSpace(mate.MemberKey), agentcontrol.AgentTypeTeamTeammate),
 		Nickname:        strings.TrimSpace(mate.Name),
 		Workflow:        agentcontrol.WorkflowSpawnTeam,
 		TeamID:          teamID,
@@ -484,6 +497,14 @@ func newLocalTeamTaskRouteResolver(host *localChatRuntimeHost) *localTeamTaskRou
 	return &localTeamTaskRouteResolver{Host: host}
 }
 
+func (host *localChatRuntimeHost) installTeamRunRouteResolver() team.TaskRouteResolver {
+	resolver := newLocalTeamTaskRouteResolver(host)
+	if store, ok := host.TeamStore.(team.TeamRunRoutePreviewConfigurer); ok {
+		store.SetTeamRunRouteResolver(resolver)
+	}
+	return resolver
+}
+
 func localChatTeamExpertConcurrencyLimit(session *ChatSession) int {
 	routingConfig := localChatTeamRoutingConfig(session)
 	if !modelrouting.RoutingEnabled(routingConfig) || routingConfig.MaxExpertConcurrency <= 0 {
@@ -504,35 +525,11 @@ func (r *localTeamTaskRouteResolver) ResolveTaskRoute(ctx context.Context, reque
 	if r != nil && r.Host != nil {
 		routingConfig = localChatTeamRoutingConfig(r.Host.BaseSession)
 	}
-	disabled := !modelrouting.RoutingEnabled(routingConfig)
-	strict := !disabled && modelrouting.StrictCompatibilityMode(routingConfig)
-	resolution := &team.TaskRouteResolution{
-		Disabled: disabled,
-		Strict:   strict,
-	}
-	parent := modelrouting.ParentDefaults{}
-	if r != nil {
-		parent = r.parentDefaults(ctx, request)
-	}
-	task := modelrouting.TaskHint{
-		ID:                  strings.TrimSpace(request.Task.ID),
-		Role:                localTeamTaskRouteRole(request.Teammate, request.Task),
-		Goal:                firstNonEmptyChatValue(strings.TrimSpace(request.Task.Goal), strings.TrimSpace(request.Task.Title)),
-		Difficulty:          strings.TrimSpace(request.Task.Difficulty),
-		DifficultyRationale: strings.TrimSpace(request.Task.DifficultyRationale),
-		ReadOnly:            !localTeamTaskHasWritePaths(request.Task),
-	}
-	decision, err := (modelrouting.Resolver{
+	return team.ResolveTaskModelRoute(request, r.parentDefaults(ctx, request), modelrouting.Resolver{
 		Config:  routingConfig,
 		Catalog: r.providerCatalog(),
 		Health:  providerhealth.Default(),
-	}).Resolve(parent, task)
-	if err != nil {
-		resolution.Route = localTeamTaskFallbackRoute(parent, request.Task, request.Attempt, routingConfig, err)
-		return resolution, err
-	}
-	resolution.Route = localTeamTaskRouteFromDecision(decision, request.Task, request.Attempt)
-	return resolution, nil
+	})
 }
 
 func (s *localTeamTaskRouteAuditSink) RecordTaskRouteAudit(ctx context.Context, audit team.TaskRouteAudit) error {
@@ -589,85 +586,6 @@ func (r *localTeamTaskRouteResolver) providerCatalog() modelrouting.ProviderCata
 		return nil
 	}
 	return modelrouting.NewRuntimeCatalog(r.Host.Bootstrap.LLMRuntime())
-}
-
-func localTeamTaskRouteRole(mate team.Teammate, task team.Task) string {
-	if profile := strings.TrimSpace(mate.Profile); profile != "" {
-		return profile
-	}
-	if localTeamTaskHasWritePaths(task) {
-		return "writer"
-	}
-	return "researcher"
-}
-
-func localTeamTaskHasWritePaths(task team.Task) bool {
-	for _, path := range task.WritePaths {
-		if strings.TrimSpace(path) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func localTeamTaskRouteFromDecision(decision modelrouting.RouteDecision, task team.Task, attempt int) *team.TaskExecutionRoute {
-	route := localTeamTaskRouteFromTask(task, attempt)
-	route.Difficulty = strings.TrimSpace(decision.Difficulty)
-	route.DifficultySource = strings.TrimSpace(decision.DifficultySource)
-	route.DifficultyRationale = strings.TrimSpace(decision.DifficultyRationale)
-	route.Provider = strings.TrimSpace(decision.Provider)
-	route.Model = strings.TrimSpace(decision.Model)
-	route.ReasoningEffort = strings.TrimSpace(decision.ReasoningEffort)
-	route.Source = strings.TrimSpace(decision.Source)
-	route.Warnings = append([]string(nil), decision.Warnings...)
-	route.FallbackUsed = decision.FallbackUsed
-	route.FallbackReason = strings.TrimSpace(decision.FallbackReason)
-	return route
-}
-
-func localTeamTaskRouteFromTask(task team.Task, attempt int) *team.TaskExecutionRoute {
-	if attempt <= 0 {
-		attempt = task.RetryCount + 1
-	}
-	if attempt <= 0 {
-		attempt = 1
-	}
-	return &team.TaskExecutionRoute{
-		Difficulty:          strings.TrimSpace(task.Difficulty),
-		DifficultyRationale: strings.TrimSpace(task.DifficultyRationale),
-		ResolvedAt:          time.Now().UTC(),
-		Attempt:             attempt,
-	}
-}
-
-func localTeamTaskFallbackRoute(parent modelrouting.ParentDefaults, task team.Task, attempt int, routingConfig *agentconfig.AICLISubagentRoutingConfig, routeErr error) *team.TaskExecutionRoute {
-	route := localTeamTaskRouteFromTask(task, attempt)
-	if difficulty, ok := modelrouting.NormalizeDifficulty(task.Difficulty); ok && difficulty != "" {
-		route.Difficulty = difficulty
-		route.DifficultySource = "explicit"
-	} else {
-		route.Difficulty = modelrouting.DefaultDifficulty(routingConfig)
-		route.DifficultySource = "default"
-	}
-	route.Provider = strings.TrimSpace(parent.Provider)
-	route.Model = strings.TrimSpace(parent.Model)
-	route.ReasoningEffort = strings.TrimSpace(parent.ReasoningEffort)
-	route.Source = modelrouting.SourceFallback
-	route.Warnings = []string{"route_resolution_failed_fallback_parent"}
-	route.FallbackUsed = true
-	route.FallbackReason = "route_resolution_error"
-	if routeErr != nil {
-		route.Error = truncateLocalRouteLine(routeErr.Error(), 240)
-	}
-	return route
-}
-
-func truncateLocalRouteLine(value string, limit int) string {
-	value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
-	if limit <= 0 || len(value) <= limit {
-		return value
-	}
-	return value[:limit]
 }
 
 func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, args toolbroker.SpawnAgentArgs) (*toolbroker.AgentStatusResult, error) {
@@ -821,6 +739,9 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 	childSession.SetContext(toolbroker.AgentSessionContextDepth, childDepth)
 	if agentType := strings.TrimSpace(args.AgentType); agentType != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextAgentType, agentType)
+	}
+	if snapshot := strings.TrimSpace(args.RoleSnapshotJSON); snapshot != "" {
+		childSession.SetContext(toolbroker.AgentSessionContextRoleSnapshot, snapshot)
 	}
 	// FR-9/D8：与 API 侧同一机制——子会话快照父会话的 profile 绑定，使子会话在
 	// 独立加载（重启恢复/独立构建 actor）时仍能解析出父级 profile 并只收窄。
@@ -1159,6 +1080,9 @@ func (r *localActorRegistry) ApplyWorktree(ctx context.Context, args toolbroker.
 	if err != nil {
 		return nil, err
 	}
+	if err := r.rejectLocalBatchTaskMessageTarget(ctx, toolbroker.ToolSubagentApplyWorktree, sessionID); err != nil {
+		return nil, err
+	}
 	if r == nil || r.Host == nil || r.Host.SessionStore == nil {
 		return nil, fmt.Errorf("session store is not configured")
 	}
@@ -1252,6 +1176,9 @@ func (r *localActorRegistry) DiscardWorktree(ctx context.Context, args toolbroke
 	}
 	sessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionRef)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.rejectLocalBatchTaskMessageTarget(ctx, toolbroker.ToolSubagentDiscardWorktree, sessionID); err != nil {
 		return nil, err
 	}
 	if r == nil || r.Host == nil || r.Host.SessionStore == nil {
@@ -1365,9 +1292,8 @@ func (h *localChatRuntimeHost) subagentProgressMirror() *supervision.SubagentPro
 	return h.subagentProgressMirrorValue
 }
 
-// trackChildEventSubscription 登记一个 per-child 事件订阅句柄。登记本身不
-// 改变订阅语义：子会话结束走 releaseChildEventSubscription 立即释放，
-// host.Close() 用 releaseAllChildEventSubscriptions 兜底。
+// trackChildEventSubscription 登记一个 per-child 事件订阅句柄。一次 turn
+// 完成不等于会话关闭，订阅跨 turn 保留，在替换或 host.Close() 时释放。
 func (h *localChatRuntimeHost) trackChildEventSubscription(childSessionID string, unsubscribe func()) {
 	if h == nil || unsubscribe == nil {
 		return
@@ -1377,6 +1303,11 @@ func (h *localChatRuntimeHost) trackChildEventSubscription(childSessionID string
 		return
 	}
 	h.childEventUnsubsMu.Lock()
+	if h.childEventSubscriptionsClosed {
+		h.childEventUnsubsMu.Unlock()
+		unsubscribe()
+		return
+	}
 	if h.childEventUnsubs == nil {
 		h.childEventUnsubs = make(map[string]func())
 	}
@@ -1408,13 +1339,13 @@ func (h *localChatRuntimeHost) releaseChildEventSubscription(childSessionID stri
 	}
 }
 
-// releaseAllChildEventSubscriptions 是 host.Close() 的兜底收敛：释放所有
-// 尚未随 session_end 释放的子会话事件订阅。
+// releaseAllChildEventSubscriptions 在 host.Close() 时释放全部子会话事件订阅。
 func (h *localChatRuntimeHost) releaseAllChildEventSubscriptions() {
 	if h == nil {
 		return
 	}
 	h.childEventUnsubsMu.Lock()
+	h.childEventSubscriptionsClosed = true
 	pending := make([]func(), 0, len(h.childEventUnsubs))
 	for childSessionID, unsubscribe := range h.childEventUnsubs {
 		if unsubscribe != nil {
@@ -1465,7 +1396,6 @@ func (r *localActorRegistry) subscribeLocalAgentCompletion(parentSessionID strin
 		ParentToolCallID: parentToolCallID,
 	}
 
-	var unsubscribe func()
 	handler := func(event runtimeevents.Event) {
 		if !strings.EqualFold(strings.TrimSpace(event.SessionID), childSessionID) {
 			return
@@ -1499,12 +1429,11 @@ func (r *localActorRegistry) subscribeLocalAgentCompletion(parentSessionID strin
 		if !runtimechat.IsFinalChildCompletionEvent(event) {
 			return
 		}
-		// 子会话终态：丢弃该子会话的节流状态并释放 per-child 订阅。
+		// 仅丢弃该轮节流状态；同一 child 的后续 dispatch 仍由这个订阅报告。
 		r.Host.subagentProgressMirror().Forget(childSessionID)
-		r.Host.releaseChildEventSubscription(childSessionID)
 		r.handleLocalChildTerminal(context.Background(), parentSessionID, childSession, event, localChildEventMeta{path: childPath, depth: childDepth, kind: childType}, false)
 	}
-	unsubscribe = r.Host.EventBus.SubscribeCancelable("", handler)
+	unsubscribe := r.Host.EventBus.SubscribeCancelable("", handler)
 	r.Host.trackChildEventSubscription(childSessionID, unsubscribe)
 }
 
@@ -1536,13 +1465,12 @@ func localChildEventMetaFor(childSession *runtimechat.Session) localChildEventMe
 
 // handleLocalChildTerminal 是子会话终态的统一投影入口：实时订阅回调与启动期
 // 重放（replayLocalChildCompletions）共用同一条路径，载荷、幂等键与副作用保持
-// 一致。所有写入都设计为幂等——registry close 只动 active 行、completion 投影按
-// subject 版本 upsert、mailbox 以确定性 message id 去重——因此重放不会重复记账
-// （父侧 subagent.completed 镜像事件由调用方的"已投影"闸门保证不重复）。
+// 一致。mailbox 按执行身份和确定性 message id 去重；replay 在结果持久化后
+// 单独检查显示镜像，不能因显示已存在而漏掉真正的结果。
 //
-// 返回值表示控制面是否已收敛到「completion mailbox 已持久化 + lifecycle
-// projection/wake 已完成或被 durable deferred」。mailbox 写入失败时必须停止，
-// 不能让后续 projection/wake 把一个尚未可读的结果标记成已完成。
+// 返回值表示结果已由 mailbox adapter 接受（无 store 的旧 display-only 宿主
+// 除外）。它不是 child 生命周期完成、消息已交付或父模型已消费的证明。
+// mailbox 写入失败必须停止，不能先以显示镜像宣称完成。
 func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, parentSessionID string, childSession *runtimechat.Session, event runtimeevents.Event, meta localChildEventMeta, replay bool) bool {
 	if r == nil || r.Host == nil || childSession == nil {
 		return false
@@ -1622,7 +1550,7 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	if strings.TrimSpace(localChildPayloadString(payload, "batch_id")) == "" {
 		// Batch tasks are published once by subagent_child_report_outbox in the
 		// task terminal transaction. Only a lightweight spawn needs this adapter.
-		if err := appendLocalChildMailboxReport(
+		if err := agentmailboxadapter.DirectChildReport(
 			ctx,
 			r.Host.AgentMailbox,
 			parentSessionID,
@@ -1639,15 +1567,20 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 			return false
 		}
 	}
-	if store := r.localAgentRegistryStore(); store != nil && childPath != "" {
-		rootSessionID := localAgentRootSessionID(childSession, parentSessionID)
-		if _, closeErr := store.CloseAgentControlAgentSubtree(ctx, rootSessionID, childPath, time.Now().UTC()); closeErr != nil {
-			payload["lifecycle_close_error"] = closeErr.Error()
+	if replay {
+		if tail, ok := r.Host.EventStore.(localChildCompletionTailEventStore); ok {
+			projected, err := r.Host.localChildCompletionAlreadyProjected(ctx, tail, parentSessionID, childSessionID, event)
+			if err != nil {
+				return false
+			}
+			if projected {
+				return true
+			}
 		}
 	}
 	payload = toolbroker.AnnotateSubagentCompletionDisplayMirror(payload, completionMessage, nil)
-	// The registry close is only a lifecycle projection; the mailbox above is
-	// deliberately written first so a retry can always find the child result.
+	// A terminal settles this execution, not the child's lifecycle or subtree.
+	// Only the recipient owns those transitions.
 	// 启动重放只收敛 durable 账本：用户 hook 是 live 副作用，重放不得二次触发。
 	if !replay {
 		r.dispatchLocalAgentHook(runtimehooks.EventSubagentStop, cloneRuntimeEventPayload(payload))
@@ -1669,9 +1602,8 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 		}
 		mirrored.Payload["seq"] = seq
 	} else {
-		// The mailbox and lifecycle projection are already durable, so a
-		// display-mirror append failure must not roll back the safe completion
-		// or cause a second wake attempt on replay.
+		// A display failure cannot roll back an accepted mailbox result.
+		// Display mirrors do not settle required executions.
 		logpkg.Warnf("local child completion display mirror append failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
 	}
 	r.Host.EventBus.Publish(mirrored)
@@ -2656,6 +2588,12 @@ func (r *localActorRegistry) projectLocalSessionAgentRecords(ctx context.Context
 		if session == nil {
 			continue
 		}
+		if agentcontrol.IsBatchWorkerSession(session) {
+			// Materialized batch workers are projected by the durable batch
+			// ledger (listLocalBatchAgentItems), never duplicated as ordinary
+			// subagent_spawn children.
+			continue
+		}
 		if changed, applyErr := r.applyTeamTeammateAgentContext(ctx, session); applyErr != nil {
 			return nil, applyErr
 		} else if changed && r.Host != nil && r.Host.SessionStore != nil {
@@ -2786,7 +2724,7 @@ func (r *localActorRegistry) projectLocalTeamAgentRecords(ctx context.Context) (
 				SessionID:       sessionID,
 				AgentPath:       path,
 				Depth:           1,
-				AgentType:       firstNonEmptyChatValue(strings.TrimSpace(mate.Profile), agentcontrol.AgentTypeTeamTeammate),
+				AgentType:       firstNonEmptyChatValue(strings.TrimSpace(mate.MemberKey), agentcontrol.AgentTypeTeamTeammate),
 				Nickname:        strings.TrimSpace(mate.Name),
 				Workflow:        agentcontrol.WorkflowSpawnTeam,
 				TeamID:          teamID,
@@ -2848,11 +2786,10 @@ func (r *localActorRegistry) List(ctx context.Context, parentSessionID string, a
 	if err != nil {
 		return nil, err
 	}
-	// 统一观测面（2026-10-14）：subagent_spawn_batch 的子代理只写批任务账本、不落
-	// SessionStore/注册表，subagent_list 此前对该派发方式恒为空；与 /agents
-	// 选择器、subagent_wait 快照（batchTaskSnapshot）同一作用域纪律，把本会话的
-	// 批任务行并入列表。path_prefix 收窄到子树时批任务行（无 agent 路径）不
-	// 参与过滤命中，避免用合成路径误导 target 解析；终态行遵循 include_closed。
+	// 统一观测面：subagent_spawn_batch worker 现在是真实子会话（执行/交互走统一
+	// SessionActor），但清单/配额投影由批任务账本负责；普通会话投影会跳过带
+	// batch_id 的 worker 行，这里再并入本会话的账本行，避免重复。path_prefix 收窄
+	// 到子树时批任务账本行不参与过滤命中；终态行遵循 include_closed。
 	if toolbroker.PathPrefixCoversWholeAgentTree(args.PathPrefix) {
 		batchAgents, err := listLocalBatchAgentItems(ctx, r.Host, scopeSessionID, args.IncludeClosed)
 		if err != nil {
@@ -2868,9 +2805,6 @@ func (r *localActorRegistry) List(ctx context.Context, parentSessionID string, a
 // 去重与排序口径。
 func (r *localActorRegistry) listLocalAgentStatusItems(ctx context.Context, scopeSessionID string, args toolbroker.ListAgentsArgs) ([]toolbroker.AgentStatusResult, error) {
 	if store := r.localAgentRegistryStore(); store != nil {
-		if err := r.materializeLocalAgentRegistry(ctx); err != nil {
-			return nil, err
-		}
 		result, err := r.listLocalAgentsFromRegistry(ctx, scopeSessionID, args, store)
 		if err != nil {
 			return nil, err
@@ -2882,17 +2816,6 @@ func (r *localActorRegistry) listLocalAgentStatusItems(ctx context.Context, scop
 	sessions, err := r.listLocalAgentSessions(ctx)
 	if err != nil {
 		return nil, err
-	}
-	for _, session := range sessions {
-		changed, applyErr := r.applyTeamTeammateAgentContext(ctx, session)
-		if applyErr != nil {
-			return nil, applyErr
-		}
-		if changed {
-			if err := r.Host.SessionStore.Update(ctx, session); err != nil {
-				return nil, err
-			}
-		}
 	}
 	byID := make(map[string]*runtimechat.Session, len(sessions))
 	for _, session := range sessions {
@@ -2912,6 +2835,9 @@ func (r *localActorRegistry) listLocalAgentStatusItems(ctx context.Context, scop
 	agents := make([]toolbroker.AgentStatusResult, 0)
 	for _, session := range sessions {
 		if session == nil || !isLocalAgentSession(session) {
+			continue
+		}
+		if agentcontrol.IsBatchWorkerSession(session) {
 			continue
 		}
 		if !args.IncludeClosed && isClosedLocalAgentSession(session) {
@@ -2958,165 +2884,63 @@ func (r *localActorRegistry) deliverAgentMessage(ctx context.Context, fromSessio
 	if sessionID == "" {
 		return nil, fmt.Errorf("target is required")
 	}
-	resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	sessionID = resolvedSessionID
 	message := strings.TrimSpace(args.Message)
 	if message == "" {
 		return nil, fmt.Errorf("message is required")
 	}
-	// P0-3a/M5: v2 语义（默认关，关闭时本函数与灰度前逐字段一致）。
-	v2 := r.Host.supervisionConfig.MessageSemanticsV2Enabled()
 	toolName := toolbroker.ToolSubagentSend
 	if trigger {
 		toolName = toolbroker.ToolSubagentFollowup
 	}
-	if err := r.rejectLocalBatchTaskMessageTarget(ctx, toolName, sessionID); err != nil {
-		return nil, err
-	}
-	if v2 && r.localAgentSessionTerminal(ctx, sessionID) {
-		closedErr := toolbroker.AgentSessionClosedError(toolName, sessionID)
-		r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-			FromSessionID:   fromSessionID,
-			TargetSessionID: sessionID,
-			Tool:            toolName,
-			Status:          runtimechat.MailboxDeliveryStatusFailed,
-			Error:           closedErr.Error(),
-		})
-		return nil, closedErr
-	}
-	if err := r.ensureSession(ctx, sessionID); err != nil {
-		return nil, err
-	}
-	if trigger {
-		r.bindLocalChildParentTurn(ctx, sessionID)
-	}
-	delivered := false
-	triggered := false
-	queued := false
-	duplicate := false
-	if trigger && !r.localAgentSessionBusy(ctx, sessionID) {
-		if actor := r.localAgentActor(ctx, sessionID); actor != nil {
-			state, ok := actor.StateSummary()
-			if !ok || !state.Busy() {
-				// 触发型投递同样是对目标会话的委派：调用方回合干净收尾（含挂起）
-				// 不应取消目标会话刚启动的 run；显式中断/失败/deadline 仍传播。
-				if err := actor.SubmitChildPromptAsync(ctx, message, r.localAgentRunMeta(ctx, sessionID)); err != nil {
-					if v2 {
-						r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-							FromSessionID:   fromSessionID,
-							TargetSessionID: sessionID,
-							Tool:            toolName,
-							Status:          runtimechat.MailboxDeliveryStatusFailed,
-							Error:           err.Error(),
-						})
-					}
-					return nil, err
-				}
-				triggered = true
-			}
-		}
-	}
-	messageID := ""
-	if !triggered {
-		mail := toolbroker.BuildAgentMailboxMessage(fromSessionID, sessionID, message, trigger)
-		if v2 {
-			status := runtimechat.MailboxDeliveryStatusDelivered
-			if trigger {
-				status = runtimechat.MailboxDeliveryStatusQueued
-			}
-			runtimechat.AnnotateAgentMailboxDelivery(&mail, status, nil, false)
-		}
-		delivery, err := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
-		if err != nil {
-			if v2 {
-				r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-					FromSessionID:   fromSessionID,
-					TargetSessionID: sessionID,
-					Tool:            toolName,
-					Status:          runtimechat.MailboxDeliveryStatusFailed,
-					Error:           err.Error(),
-				})
-			}
-			return nil, err
-		}
-		delivered = true
-		duplicate = delivery.Duplicate
-		messageID = localAgentMailboxEventMessageID(delivery)
-		if v2 {
-			queued = !triggered
-		}
-	}
-	status, err := r.agentSnapshot(ctx, sessionID)
+	fromSessionID = firstNonEmptyChatValue(strings.TrimSpace(toolctx.SessionID(ctx)), strings.TrimSpace(fromSessionID), r.closeCallerSessionID(ctx))
+	sessionID, err := r.resolveLocalAgentMailboxTarget(ctx, fromSessionID, toolName, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if status != nil && triggered {
-		status.Queued = true
+	mail := toolbroker.BuildAgentMailboxMessage(fromSessionID, sessionID, message, trigger)
+	runtimechat.AnnotateAgentMailboxDelivery(&mail, runtimechat.MailboxDeliveryStatusQueued, nil, false)
+	delivery, err := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
+	if err != nil {
+		return nil, err
 	}
+	receipt := localAgentMessageReceipt(sessionID, delivery.Duplicate)
+	r.wakeLocalAgentMailbox(sessionID, receipt)
 	result := &toolbroker.AgentMessageResult{
 		TargetSessionID: sessionID,
-		Delivered:       delivered || triggered,
-		Triggered:       triggered,
-		Status:          status,
+		Delivered:       true,
+		Queued:          true,
+		Duplicate:       delivery.Duplicate,
+		Status:          receipt,
 	}
-	if v2 {
-		result.Queued = queued
-		result.Duplicate = duplicate
-		auditStatus := runtimechat.MailboxDeliveryStatusDelivered
-		if queued {
-			auditStatus = runtimechat.MailboxDeliveryStatusQueued
-		}
+	if r.Host.supervisionConfig.MessageSemanticsV2Enabled() {
 		r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
 			FromSessionID:   fromSessionID,
 			TargetSessionID: sessionID,
 			Tool:            toolName,
-			MessageID:       messageID,
-			Status:          auditStatus,
-			Delivered:       result.Delivered,
-			Queued:          result.Queued,
-			Triggered:       result.Triggered,
-			Duplicate:       result.Duplicate,
+			MessageID:       localAgentMailboxEventMessageID(delivery),
+			Status:          runtimechat.MailboxDeliveryStatusQueued,
+			Delivered:       true,
+			Queued:          true,
+			Duplicate:       delivery.Duplicate,
 		})
 	}
 	return result, nil
 }
 
-// bindLocalChildParentTurn snapshots the caller's logical turn/episode onto the
-// target child session before a triggered follow-up/input run starts. Completion
-// projection can then route the terminal notification back to the exact parked
-// episode instead of scanning every suspension by child id, and the terminal
-// notification identity stays unique across child-session reuse.
-func (r *localActorRegistry) bindLocalChildParentTurn(ctx context.Context, childSessionID string) {
-	if r == nil || r.Host == nil || r.Host.SessionStore == nil {
+// annotateLocalAgentMailboxOrigin carries caller identity in the instruction.
+// Only the receiving runtime may bind that instruction to a child execution.
+func annotateLocalAgentMailboxOrigin(ctx context.Context, mail *team.MailMessage) {
+	if ctx == nil || mail == nil {
 		return
 	}
-	turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx))
-	episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx))
-	if turnID == "" && episodeID == "" {
-		return
+	if mail.Metadata == nil {
+		mail.Metadata = map[string]interface{}{}
 	}
-	childSessionID = strings.TrimSpace(childSessionID)
-	if childSessionID == "" {
-		return
+	if turnID := strings.TrimSpace(agent.TurnIDFromContext(ctx)); turnID != "" {
+		mail.Metadata["origin_turn_id"] = turnID
 	}
-	session, err := r.loadLocalAgentSessionMetadata(ctx, childSessionID)
-	if err != nil || session == nil {
-		return
-	}
-	changed := false
-	if turnID != "" && strings.TrimSpace(localSessionContextString(session, toolbroker.AgentSessionContextParentTurnID)) != turnID {
-		session.SetContext(toolbroker.AgentSessionContextParentTurnID, turnID)
-		changed = true
-	}
-	if episodeID != "" && strings.TrimSpace(localSessionContextString(session, toolbroker.AgentSessionContextParentEpisodeID)) != episodeID {
-		session.SetContext(toolbroker.AgentSessionContextParentEpisodeID, episodeID)
-		changed = true
-	}
-	if changed {
-		_ = r.Host.SessionStore.Update(ctx, session)
+	if episodeID := strings.TrimSpace(agent.EpisodeIDFromContext(ctx)); episodeID != "" {
+		mail.Metadata["origin_episode_id"] = episodeID
 	}
 }
 
@@ -3132,13 +2956,71 @@ func localSessionContextString(session *runtimechat.Session, key string) string 
 	return strings.TrimSpace(text)
 }
 
-// deliverLocalAgentMailboxEventResult is deliverAgentMailboxEvent with the
-// durable idempotency result, so callers can report duplicate=true (P0-3a).
+// deliverLocalAgentMailboxEventResult accepts instructions only after a durable
+// mailbox write. A failed write must never fall back to a live actor command.
 func (r *localActorRegistry) deliverLocalAgentMailboxEventResult(ctx context.Context, sessionID string, mail team.MailMessage) (runtimechat.MailboxDeliveryResult, error) {
 	if r == nil || r.Host == nil {
 		return runtimechat.MailboxDeliveryResult{}, fmt.Errorf("runtime host not configured")
 	}
-	return runtimechat.DeliverMailboxEventFirstResult(ctx, r.Host.EventStore, r.Host.EventBus, r.deliverMailboxToActor, sessionID, mail)
+	annotateLocalAgentMailboxOrigin(ctx, &mail)
+	if r.Host.AgentMailbox != nil && toolbroker.AgentMailboxDispatchesTask(mail) {
+		session, err := r.loadLocalAgentSessionMetadata(ctx, sessionID)
+		if err != nil && !stderrors.Is(err, runtimechat.ErrSessionNotFound) {
+			return runtimechat.MailboxDeliveryResult{}, err
+		}
+		if session != nil {
+			if batchID := agentcontrol.ContextString(session, toolbroker.AgentSessionContextBatchID); batchID != "" {
+				mail.Metadata["batch_id"] = batchID
+			}
+		}
+	}
+	undo, err := toolbroker.BindAgentMailboxDispatch(ctx, r.Host.AgentMailbox, &mail)
+	if err != nil {
+		return runtimechat.MailboxDeliveryResult{}, err
+	}
+	delivery, err := runtimechat.DeliverMailboxEventFirstDurable(ctx, r.Host.EventStore, r.Host.EventBus, sessionID, mail)
+	if err != nil {
+		undo()
+	}
+	return delivery, err
+}
+
+func localAgentMessageReceipt(sessionID string, duplicate bool) *toolbroker.AgentStatusResult {
+	return &toolbroker.AgentStatusResult{
+		ID: sessionID, SessionID: sessionID, ExecutionID: sessionID,
+		Status: "message_queued", Accepted: true, Queued: true,
+		Delivered: true, Duplicate: duplicate,
+		NextAction: "message accepted in the durable mailbox; consume subagent_wait mailbox reports for the child's actual status and result",
+	}
+}
+
+// wakeLocalAgentMailbox only routes an inbox notification. A routing failure
+// does not undo acceptance: the recipient can still recover its durable inbox.
+func (r *localActorRegistry) wakeLocalAgentMailbox(sessionID string, receipt *toolbroker.AgentStatusResult) {
+	if receipt == nil {
+		return
+	}
+	var err error
+	if r == nil || r.Host == nil || r.Host.SessionHub == nil {
+		err = fmt.Errorf("session hub not configured")
+	} else {
+		err = r.Host.SessionHub.WakeMailbox(sessionID)
+	}
+	if err != nil {
+		receipt.NextAction = fmt.Sprintf("mailbox_wake_pending for %s: instruction is durably accepted, but inbox routing needs recovery (%v); %s", sessionID, err, receipt.NextAction)
+	}
+}
+
+func (r *localActorRegistry) queueLocalAgentSignal(ctx context.Context, fromSessionID, sessionID, signal, message string) (*toolbroker.AgentStatusResult, error) {
+	mail := toolbroker.BuildAgentSignalMailboxMessage(fromSessionID, sessionID, signal, message)
+	delivery, err := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
+	if err != nil {
+		return nil, err
+	}
+	receipt := toolbroker.AgentSignalReceipt(sessionID, signal, delivery.Duplicate)
+	receipt.SignalTargets = []string{sessionID}
+	r.wakeLocalAgentMailbox(sessionID, receipt)
+	return receipt, nil
 }
 
 // recordLocalAgentMailboxDeliveryAudit writes the best-effort parent-side
@@ -3147,8 +3029,8 @@ func (r *localActorRegistry) recordLocalAgentMailboxDeliveryAudit(ctx context.Co
 	if r == nil || r.Host == nil {
 		return
 	}
-	// subagent_input 没有调用方会话身份（控制器接口不带 from），审计落在目标会话
-	// 事件流；subagent_send/subagent_followup 落在发起方会话。
+	// Prefer the runtime-stamped caller identity. Only legacy/internal callers
+	// without that identity fall back to the recipient's event stream.
 	sessionID := strings.TrimSpace(audit.FromSessionID)
 	if sessionID == "" {
 		sessionID = audit.TargetSessionID
@@ -3157,32 +3039,13 @@ func (r *localActorRegistry) recordLocalAgentMailboxDeliveryAudit(ctx context.Co
 }
 
 // localAgentMailboxEventMessageID extracts the durable message id assigned by
-// the mailbox store (empty when the fallback live path was used).
+// the mailbox store.
 func localAgentMailboxEventMessageID(delivery runtimechat.MailboxDeliveryResult) string {
 	if delivery.Event.Payload == nil {
 		return ""
 	}
 	value, _ := delivery.Event.Payload["message_id"].(string)
 	return strings.TrimSpace(value)
-}
-
-// localAgentSessionTerminal reports whether the target child session is
-// terminal (closed/archived). Terminal targets must return an explicit error
-// instead of silently dropping the instruction (ADR-3).
-func (r *localActorRegistry) localAgentSessionTerminal(ctx context.Context, sessionID string) bool {
-	if r == nil || r.Host == nil {
-		return false
-	}
-	if r.Host.SessionStore != nil {
-		if session, err := r.loadLocalAgentSessionMetadata(ctx, sessionID); err == nil && session != nil {
-			return isClosedLocalAgentSession(session)
-		}
-	}
-	if snapshot, err := r.agentSnapshot(ctx, sessionID); err == nil && snapshot != nil {
-		state := strings.ToLower(strings.TrimSpace(snapshot.SessionState))
-		return state == string(runtimechat.StateClosed) || state == string(runtimechat.StateArchived)
-	}
-	return false
 }
 
 func (r *localActorRegistry) localAgentSessionBusy(ctx context.Context, sessionID string) bool {
@@ -3257,146 +3120,51 @@ func (r *localActorRegistry) deliverMailboxToActor(ctx context.Context, sessionI
 }
 
 func (r *localActorRegistry) SendInput(ctx context.Context, args toolbroker.SendAgentInputArgs) (*toolbroker.AgentStatusResult, error) {
-	if r == nil || r.Host == nil || r.Host.SessionHub == nil {
-		return nil, fmt.Errorf("session hub not configured")
+	if r == nil || r.Host == nil {
+		return nil, fmt.Errorf("runtime host not configured")
 	}
 	sessionID := firstNonEmptyChatValue(strings.TrimSpace(args.ID), strings.TrimSpace(args.SessionID))
 	if sessionID == "" {
 		return nil, fmt.Errorf("id is required")
 	}
-	resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	sessionID = resolvedSessionID
 	message := strings.TrimSpace(args.Message)
 	if message == "" {
 		return nil, fmt.Errorf("message is required")
 	}
-	if err := r.rejectLocalBatchTaskMessageTarget(ctx, toolbroker.ToolSubagentInput, sessionID); err != nil {
-		return nil, err
-	}
-	// P0-3a/M5: v2 语义（默认关）。关闭时保持灰度前的 busy 报错与立即提交行为。
-	v2 := r.Host.supervisionConfig.MessageSemanticsV2Enabled()
-	if v2 && r.localAgentSessionTerminal(ctx, sessionID) {
-		closedErr := toolbroker.AgentSessionClosedError(toolbroker.ToolSubagentInput, sessionID)
-		r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-			TargetSessionID: sessionID,
-			Tool:            toolbroker.ToolSubagentInput,
-			Status:          runtimechat.MailboxDeliveryStatusFailed,
-			Error:           closedErr.Error(),
-		})
-		return nil, closedErr
-	}
-	if err := r.ensureSession(ctx, sessionID); err != nil {
-		return nil, err
-	}
-	actor, err := r.Host.SessionHub.GetOrCreate(sessionID)
+	caller := r.closeCallerSessionID(ctx)
+	sessionID, err := r.resolveLocalAgentMailboxTarget(ctx, caller, toolbroker.ToolSubagentInput, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	busy := false
-	busyStatus := ""
-	if state, ok := actor.StateSummary(); ok {
-		busy = state.Busy()
-		busyStatus = string(state.Status)
+	if args.Interrupt != nil && *args.Interrupt {
+		return r.queueLocalAgentSignal(ctx, caller, sessionID, toolbroker.AgentMailboxSignalInterrupt, message)
 	}
-	// v2 的 busy 判定对齐 subagent_followup（hub 或 durable state 任一为 busy）。
-	if v2 && !busy {
-		busy = r.localAgentSessionBusy(ctx, sessionID)
-	}
-	if busy {
-		interrupt := args.Interrupt != nil && *args.Interrupt
-		if !interrupt {
-			if v2 {
-				// ADR-3: busy + interrupt=false 与 subagent_followup 同语义，
-				// 排队投递（trigger_turn=true）而不是直接报错。
-				mail := toolbroker.BuildAgentMailboxMessage("", sessionID, message, true)
-				runtimechat.AnnotateAgentMailboxDelivery(&mail, runtimechat.MailboxDeliveryStatusQueued, nil, false)
-				delivery, deliverErr := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
-				if deliverErr != nil {
-					r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-						TargetSessionID: sessionID,
-						Tool:            toolbroker.ToolSubagentInput,
-						Status:          runtimechat.MailboxDeliveryStatusFailed,
-						Error:           deliverErr.Error(),
-					})
-					return nil, deliverErr
-				}
-				result, snapshotErr := r.agentSnapshot(ctx, sessionID)
-				if snapshotErr != nil {
-					return nil, snapshotErr
-				}
-				if result != nil {
-					result.Queued = true
-					result.Delivered = true
-					result.Duplicate = delivery.Duplicate
-					// C3-7/AC-P2-7b：目标卡在审批上时 steer 不得绕过审批闸门——
-					// 消息保持排队（审批解决、当前 run 结束后才注入），回执指向审批。
-					if state, ok := actor.StateSummary(); ok && state.PendingApproval {
-						result.NextAction = toolbroker.AgentSteerApprovalFirstNextAction(state.PendingApprovalID, state.PendingApprovalReason)
-					}
-				}
-				r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-					TargetSessionID: sessionID,
-					Tool:            toolbroker.ToolSubagentInput,
-					MessageID:       localAgentMailboxEventMessageID(delivery),
-					Status:          runtimechat.MailboxDeliveryStatusQueued,
-					Delivered:       true,
-					Queued:          true,
-					Duplicate:       delivery.Duplicate,
-				})
-				return result, nil
-			}
-			return nil, fmt.Errorf("session is busy (%s)", busyStatus)
-		}
-		if err := actor.Interrupt(ctx); err != nil {
-			return nil, err
-		}
-		if v2 {
-			// 双宿主统一超时上限：等待旧 run 退出后再提交新 prompt。
-			waited, waitErr := r.Wait(ctx, toolbroker.WaitAgentArgs{SessionID: sessionID, TimeoutMs: 5000})
-			if waitErr != nil {
-				return nil, waitErr
-			}
-			if waited != nil && waited.Agent != nil && waited.Agent.Status == string(runtimechat.SessionRunning) {
-				return nil, fmt.Errorf("session is still running")
-			}
-		}
-	}
-	// 触发型 subagent_input/subagent_followup：目标会话的新 run 与调用方回合解耦，理由同上。
-	if err := actor.SubmitChildPromptAsync(ctx, message, r.localAgentRunMeta(ctx, sessionID)); err != nil {
-		if v2 {
-			r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
-				TargetSessionID: sessionID,
-				Tool:            toolbroker.ToolSubagentInput,
-				Status:          runtimechat.MailboxDeliveryStatusFailed,
-				Error:           err.Error(),
-			})
-		}
-		return nil, err
-	}
-	result, err := r.agentSnapshot(ctx, sessionID)
+	mail := toolbroker.BuildAgentMailboxMessage(caller, sessionID, message, true)
+	runtimechat.AnnotateAgentMailboxDelivery(&mail, runtimechat.MailboxDeliveryStatusQueued, nil, false)
+	delivery, err := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
 	if err != nil {
 		return nil, err
 	}
-	result.Queued = true
-	if v2 {
-		result.Delivered = true
-		result.Triggered = true
+	result := localAgentMessageReceipt(sessionID, delivery.Duplicate)
+	r.wakeLocalAgentMailbox(sessionID, result)
+	if r.Host.supervisionConfig.MessageSemanticsV2Enabled() {
 		r.recordLocalAgentMailboxDeliveryAudit(ctx, runtimechat.MailboxDeliveryAudit{
+			FromSessionID:   caller,
 			TargetSessionID: sessionID,
 			Tool:            toolbroker.ToolSubagentInput,
-			Status:          runtimechat.MailboxDeliveryStatusDelivered,
+			MessageID:       localAgentMailboxEventMessageID(delivery),
+			Status:          runtimechat.MailboxDeliveryStatusQueued,
 			Delivered:       true,
-			Triggered:       true,
+			Queued:          true,
+			Duplicate:       delivery.Duplicate,
 		})
 	}
 	return result, nil
 }
 
 func (r *localActorRegistry) ResolveApproval(ctx context.Context, args toolbroker.ResolveAgentApprovalArgs) (*toolbroker.AgentApprovalResult, error) {
-	if r == nil || r.Host == nil || r.Host.SessionHub == nil {
+	caller := strings.TrimSpace(toolctx.SessionID(ctx))
+	if r == nil || r.Host == nil || (caller == "" && r.Host.SessionHub == nil) {
 		return nil, fmt.Errorf("session hub not configured")
 	}
 	sessionID := firstNonEmptyChatValue(strings.TrimSpace(args.ID), strings.TrimSpace(args.SessionID))
@@ -3407,11 +3175,38 @@ func (r *localActorRegistry) ResolveApproval(ctx context.Context, args toolbroke
 	if requestID == "" {
 		return nil, fmt.Errorf("request_id is required")
 	}
+	if caller != "" {
+		sessionID, err := r.resolveLocalAgentMailboxTarget(ctx, caller, toolbroker.ToolSubagentApprove, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		// This decision belongs to an existing attention request, not a new
+		// required dispatch. Only the recipient may apply or report its outcome.
+		mail := toolbroker.BuildAgentApprovalMailboxMessage(caller, sessionID, requestID, args.Allow, args.PatchedArgs)
+		delivery, err := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
+		if err != nil {
+			return nil, err
+		}
+		status := toolbroker.AgentSignalReceipt(sessionID, "approve", delivery.Duplicate)
+		r.wakeLocalAgentMailbox(sessionID, status)
+		return &toolbroker.AgentApprovalResult{
+			SessionID:  sessionID,
+			RequestID:  requestID,
+			Resolution: "signal_queued",
+			Status:     status,
+			Resolved:   false,
+			Allowed:    false,
+			Resumed:    false,
+		}, nil
+	}
 	resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	sessionID = resolvedSessionID
+	if err := r.rejectLocalBatchTaskMessageTarget(ctx, toolbroker.ToolSubagentApprove, sessionID); err != nil {
+		return nil, err
+	}
 	if err := r.ensureSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
@@ -3451,11 +3246,12 @@ func (r *localActorRegistry) ResolveApproval(ctx context.Context, args toolbroke
 	}, nil
 }
 
-// AnswerQuestion resolves one pending child question through the same actor
-// entry as the TUI/Web/connector answer paths. It is the mailbox-v2 answer
-// control for an attention message with error_class=input_required.
+// AnswerQuestion queues model-originated decisions for the recipient's inbox.
+// Human/admin callers without a toolctx identity retain synchronous actor
+// answers, as used by the TUI/Web/connector paths.
 func (r *localActorRegistry) AnswerQuestion(ctx context.Context, target, questionID, answer string) error {
-	if r == nil || r.Host == nil || r.Host.SessionHub == nil {
+	caller := strings.TrimSpace(toolctx.SessionID(ctx))
+	if r == nil || r.Host == nil || (caller == "" && r.Host.SessionHub == nil) {
 		return stderrors.New("session hub not configured")
 	}
 	target = strings.TrimSpace(target)
@@ -3466,11 +3262,28 @@ func (r *localActorRegistry) AnswerQuestion(ctx context.Context, target, questio
 	if questionID == "" {
 		return stderrors.New("question id is required")
 	}
+	if caller != "" {
+		sessionID, err := r.resolveLocalAgentMailboxTarget(ctx, caller, toolbroker.ToolSubagentAnswer, target)
+		if err != nil {
+			return err
+		}
+		// Resolving attention must not create another required task.
+		mail := toolbroker.BuildAgentAnswerMailboxMessage(caller, sessionID, questionID, answer)
+		delivery, err := r.deliverLocalAgentMailboxEventResult(ctx, sessionID, mail)
+		if err != nil {
+			return err
+		}
+		r.wakeLocalAgentMailbox(sessionID, toolbroker.AgentSignalReceipt(sessionID, "answer", delivery.Duplicate))
+		return nil
+	}
 	resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, target)
 	if err != nil {
 		return err
 	}
 	sessionID := resolvedSessionID
+	if err := r.rejectLocalBatchTaskMessageTarget(ctx, toolbroker.ToolSubagentAnswer, sessionID); err != nil {
+		return err
+	}
 	if err := r.ensureSession(ctx, sessionID); err != nil {
 		return err
 	}
@@ -3515,7 +3328,10 @@ func (r *localActorRegistry) waitForLocalAgentObserved(ctx context.Context, args
 	for index, sessionID := range sessionIDs {
 		resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
 		if err != nil {
-			if isLocalTaskUnboundError(err) {
+			// A batch id whose tasks have no child_session_id yet is still a valid
+			// pending status-wait target; expandLocalBatchWaitTargets intentionally
+			// leaves it in place until binding completes.
+			if isLocalTaskUnboundError(err) || stderrors.Is(err, toolbroker.ErrAgentBatchIDNotSession) {
 				unresolved[index] = sessionID
 				continue
 			}
@@ -3554,7 +3370,7 @@ func (r *localActorRegistry) waitForLocalAgentObserved(ctx context.Context, args
 		for index, target := range unresolved {
 			resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(waitCtx, target)
 			if err != nil {
-				if isLocalTaskUnboundError(err) {
+				if isLocalTaskUnboundError(err) || stderrors.Is(err, toolbroker.ErrAgentBatchIDNotSession) {
 					continue
 				}
 				return nil, err
@@ -4099,6 +3915,32 @@ func (r *localActorRegistry) Close(ctx context.Context, sessionID string) (*tool
 	if err != nil {
 		return nil, err
 	}
+	// A task may have an allocated child_session_id before that session is
+	// materialized. Keep its scheduler request, but never wake a made-up actor.
+	// This is an address-existence check only; no session/runtime state is used.
+	sessionAddresses := make(map[string]bool, len(closeIDs))
+	mailboxIDs := make([]string, 0, len(closeIDs))
+	for _, closeID := range closeIDs {
+		closeID = strings.TrimSpace(closeID)
+		if closeID == "" || sessionAddresses[closeID] {
+			continue
+		}
+		session, loadErr := r.loadLocalAgentSessionMetadata(ctx, closeID)
+		if stderrors.Is(loadErr, runtimechat.ErrSessionNotFound) {
+			continue
+		}
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if session != nil {
+			sessionAddresses[closeID] = true
+			mailboxIDs = append(mailboxIDs, closeID)
+		}
+	}
+	closeIDs = mailboxIDs
+	if len(closeIDs) == 0 && len(batchTargets) == 0 {
+		return nil, fmt.Errorf("close target %q has no session or scheduler identity", target)
+	}
 	if len(batchTargets) > 0 {
 		coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{
 			Store: r.Host.SubagentBatches, Emitter: localSubagentBatchEmitter(r.Host),
@@ -4108,106 +3950,42 @@ func (r *localActorRegistry) Close(ctx context.Context, sessionID string) (*tool
 			return nil, err
 		}
 	}
-	closedIDs := make([]string, 0, len(closeIDs))
+	result := toolbroker.AgentSignalReceipt("", toolbroker.AgentMailboxSignalClose, false)
+	result.ID = target
+	if primary != nil {
+		result.BatchID = primary.BatchID
+		result.CurrentTaskID = primary.TaskID
+		if len(primary.SessionIDs) == 1 && sessionAddresses[primary.SessionIDs[0]] {
+			targetSessionID = primary.SessionIDs[0]
+		}
+	}
+	if sessionAddresses[targetSessionID] {
+		result.SessionID = targetSessionID
+		result.ExecutionID = targetSessionID
+	}
+	if len(batchTargets) > 0 {
+		result.NextAction = "scheduler cancellation request accepted; child mailbox recipients are listed in signal_targets; " + result.NextAction
+	}
 	for _, closeID := range closeIDs {
 		closeID = strings.TrimSpace(closeID)
 		if closeID == "" {
 			continue
 		}
-		var runtimeSession *runtimechat.Session
-		if r != nil && r.Host != nil && r.Host.SessionStore != nil {
-			session, loadErr := r.Host.SessionStore.Load(ctx, closeID)
-			if loadErr != nil && !stderrors.Is(loadErr, runtimechat.ErrSessionNotFound) {
-				// A failed durable read is not evidence that this accepted
-				// required execution is absent.  Do not stop/close a target
-				// whose execution identity cannot be reconstructed.
-				return nil, fmt.Errorf("load child session %s for close: %w", closeID, loadErr)
-			}
-			if loadErr == nil && session != nil {
-				runtimeSession = session
-			}
-		}
-		var directKey agentmailbox.DirectExecutionKey
-		directRequired := false
-		if runtimeSession != nil && r.Host.AgentMailbox != nil {
-			parentID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentSessionID)
-			parentTurnID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentTurnID)
-			if parentID != "" && parentTurnID != "" {
-				directKey = agentmailbox.DirectExecutionKey{
-					ParentSessionID:     parentID,
-					OriginTurnID:        parentTurnID,
-					TaskID:              closeID,
-					ExecutionGeneration: agentcontrol.ContextInt64(runtimeSession, toolbroker.AgentSessionContextExecutionGeneration),
-				}
-				intent, prepareErr := agentmailbox.PrepareRequiredDirectClose(ctx, r.Host.AgentMailbox, directKey, "agent_session_closed")
-				if prepareErr != nil {
-					return nil, fmt.Errorf("prepare required child close %s: %w", closeID, prepareErr)
-				}
-				directRequired = intent != nil
-			}
-		}
-		// Cancel through the current actor owner and wait for its terminal
-		// projection before removing the actor or mutating the session row.
-		cancellationEvidence, err := r.stopLocalAgentForTerminalState(ctx, closeID, runtimeSession)
+		receipt, err := r.queueLocalAgentSignal(ctx, caller, closeID, toolbroker.AgentMailboxSignalClose, "")
 		if err != nil {
-			return nil, fmt.Errorf("close child session %s: %w", closeID, err)
+			if len(result.SignalTargets) == 0 && len(batchTargets) == 0 {
+				return nil, fmt.Errorf("queue child close signal %s: %w", closeID, err)
+			}
+			// Preserve acceptance of earlier durable signals / scheduler requests,
+			// but never claim the failed recipient accepted its instruction.
+			result.Error = fmt.Sprintf("close signal for %s was not accepted: %v", closeID, err)
+			result.NextAction = "mailbox_delivery_pending: only signal_targets and the scheduler cancellation request were accepted; retry the remaining close targets; " + result.NextAction
+			return result, nil
 		}
-		if directRequired {
-			if cancellationEvidence {
-				if err := agentmailbox.ConfirmRequiredDirectCloseCancellation(ctx, r.Host.AgentMailbox, directKey); err != nil {
-					return nil, fmt.Errorf("confirm required child cancellation %s: %w", closeID, err)
-				}
-			}
-			if _, required, reconcileErr := agentmailbox.ReconcileDirectClose(ctx, r.Host.AgentMailbox, directKey, cancellationEvidence, "agent_session_closed"); reconcileErr != nil {
-				return nil, fmt.Errorf("required child terminal not durable for %s: %w", closeID, reconcileErr)
-			} else if !required {
-				return nil, fmt.Errorf("required child task disappeared during close %s", closeID)
-			}
+		result.SignalTargets = append(result.SignalTargets, closeID)
+		if strings.HasPrefix(receipt.NextAction, "mailbox_wake_pending") {
+			result.NextAction = receipt.NextAction + "; " + result.NextAction
 		}
-		if runtimeSession != nil {
-			if !directRequired {
-				parentID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentSessionID)
-				parentTurnID := localSessionContextString(runtimeSession, toolbroker.AgentSessionContextParentTurnID)
-				if parentID != "" && parentTurnID != "" {
-					if _, required, verifyErr := agentmailbox.VerifyRequiredDirectTerminal(ctx, r.Host.AgentMailbox, agentmailbox.DirectExecutionKey{
-						ParentSessionID: parentID, OriginTurnID: parentTurnID, TaskID: closeID,
-						ExecutionGeneration: agentcontrol.ContextInt64(runtimeSession, toolbroker.AgentSessionContextExecutionGeneration),
-					}); verifyErr != nil {
-						return nil, fmt.Errorf("required child terminal not durable for %s: %w", closeID, verifyErr)
-					} else if required && r.Host.AgentMailbox == nil {
-						return nil, fmt.Errorf("required child terminal store is unavailable for %s", closeID)
-					}
-				}
-			}
-			if err := r.cleanupLocalSpawnIsolation(ctx, runtimeSession); err != nil {
-				return nil, fmt.Errorf("cleanup child isolation %s: %w", closeID, err)
-			}
-			runtimeSession.UpdateState(runtimechat.StateClosed)
-			if err := r.Host.SessionStore.Update(ctx, runtimeSession); err != nil {
-				return nil, fmt.Errorf("persist closed child session %s: %w", closeID, err)
-			}
-		}
-		if directRequired {
-			if err := agentmailbox.CompleteRequiredDirectClose(ctx, r.Host.AgentMailbox, directKey); err != nil {
-				return nil, fmt.Errorf("complete required child close %s: %w", closeID, err)
-			}
-		}
-		closedIDs = append(closedIDs, closeID)
-	}
-	result := &toolbroker.AgentStatusResult{ID: target, Status: string(runtimechat.SessionStopped)}
-	if primary == nil {
-		result, err = r.agentSnapshot(ctx, targetSessionID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	result.ClosedCount = len(closedIDs)
-	result.ClosedSessionIDs = closedIDs
-	if err := toolbroker.ApplyAgentBatchCloseReceipt(ctx, r.Host.SubagentBatches, batchTargets, primary, result); err != nil {
-		return nil, err
-	}
-	if err := toolbroker.CloseScopedAgentSessionIdentities(ctx, r.localAgentRegistryStore(), root, closedIDs); err != nil {
-		return nil, err
 	}
 	return result, nil
 }
@@ -4231,7 +4009,7 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargets(ctx context.Context, 
 	var err error
 	userID := ""
 	if r.Host.SessionStore != nil {
-		caller, loadErr := r.Host.SessionStore.Load(ctx, r.closeCallerSessionID(ctx))
+		caller, loadErr := r.loadLocalAgentSessionMetadata(ctx, r.closeCallerSessionID(ctx))
 		if loadErr != nil && !stderrors.Is(loadErr, runtimechat.ErrSessionNotFound) {
 			return "", nil, loadErr
 		}
@@ -4246,17 +4024,6 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargets(ctx context.Context, 
 	}
 	if err != nil {
 		return "", nil, err
-	}
-	for _, session := range sessions {
-		changed, applyErr := r.applyTeamTeammateAgentContext(ctx, session)
-		if applyErr != nil {
-			return "", nil, applyErr
-		}
-		if changed {
-			if err := r.Host.SessionStore.Update(ctx, session); err != nil {
-				return "", nil, err
-			}
-		}
 	}
 	scoped := sessions[:0]
 	for _, session := range sessions {
@@ -4341,9 +4108,6 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromRegistry(ctx conte
 	if r == nil || r.Host == nil {
 		return "", nil, false, nil
 	}
-	if err := r.materializeLocalAgentRegistry(ctx); err != nil {
-		return "", nil, false, err
-	}
 	scope := r.localAgentScopeSessionID(ctx, r.closeCallerSessionID(ctx))
 	record, ok, err := toolbroker.ResolveScopedCloseAgentRecord(ctx, r.localAgentRegistryStore(), scope, target)
 	if err != nil || !ok {
@@ -4392,19 +4156,15 @@ func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromRegistry(ctx conte
 		seen[key] = struct{}{}
 		closeIDs = append(closeIDs, sessionID)
 	}
-	targetSessionID := firstNonEmptyChatValue(record.SessionID, record.AgentID, target)
-	if len(closeIDs) == 0 && targetSessionID != "" {
-		closeIDs = append(closeIDs, targetSessionID)
-	}
-	return targetSessionID, closeIDs, true, nil
+	return strings.TrimSpace(record.SessionID), closeIDs, true, nil
 }
 
 // resolveLocalAgentCloseTargetsFromBatch resolves a subagent_spawn_batch batch id
 // (the `batch_*` receipt) to every child session of that batch, so one
-// subagent_close call converges the whole batch instead of N calls (F6).
+// subagent_close call can address the whole batch instead of N calls (F6).
 //
 // Unknown ids fall through; store errors propagate. An unbound task/batch is
-// still a valid durable close target even when no session can be stopped yet.
+// still a valid scheduler request target without a child mailbox address.
 func (r *localActorRegistry) resolveLocalAgentCloseTargetsFromBatch(ctx context.Context, target string) (string, []string, bool, error) {
 	if r == nil || r.Host == nil || r.Host.SubagentBatches == nil {
 		return "", nil, false, nil
@@ -4427,6 +4187,83 @@ func (r *localActorRegistry) closeCallerSessionID(ctx context.Context) string {
 		return strings.TrimSpace(r.Host.baseRuntimeSessionID())
 	}
 	return ""
+}
+
+// resolveLocalAgentMailboxTarget resolves only durable addressing and scope.
+// Closed/archived registry rows remain valid addresses: the receiver, not this
+// controller, decides what an instruction means for its own lifecycle.
+func (r *localActorRegistry) resolveLocalAgentMailboxTarget(ctx context.Context, fromSessionID, toolName, target string) (string, error) {
+	if r == nil || r.Host == nil {
+		return "", fmt.Errorf("runtime host not configured")
+	}
+	caller := firstNonEmptyChatValue(strings.TrimSpace(toolctx.SessionID(ctx)), strings.TrimSpace(fromSessionID), r.closeCallerSessionID(ctx))
+	if caller == "" {
+		return "", fmt.Errorf("caller session is required for %s", toolName)
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", fmt.Errorf("target is required")
+	}
+	binding, err := toolbroker.ResolveAgentBatchCloseTarget(ctx, r.Host.SubagentBatches, caller, target)
+	if err != nil {
+		return "", err
+	}
+	if binding != nil {
+		if binding.TaskID == "" {
+			return "", toolbroker.AgentBatchIDNotSessionError(binding.BatchID)
+		}
+		if len(binding.SessionIDs) == 0 {
+			return "", toolbroker.AgentBatchTaskNotMessageableError(toolName, target, binding.BatchID, binding.TaskID)
+		}
+		sessionID := binding.SessionIDs[0]
+		materialized, err := r.localBatchTaskSessionMaterialized(ctx, sessionID)
+		if err != nil {
+			return "", err
+		}
+		if !materialized {
+			return "", toolbroker.AgentBatchTaskNotMessageableError(toolName, target, binding.BatchID, binding.TaskID)
+		}
+		return sessionID, nil
+	}
+	scope := r.localAgentScopeSessionID(ctx, caller)
+	if record, found, err := toolbroker.ResolveScopedCloseAgentRecord(ctx, r.localAgentRegistryStore(), scope, target); err != nil {
+		return "", err
+	} else if found {
+		if sessionID := strings.TrimSpace(record.SessionID); sessionID != "" {
+			return sessionID, nil
+		}
+		return "", fmt.Errorf("agent target %q has no session identity", target)
+	}
+	if !strings.HasPrefix(target, "/") {
+		session, err := r.loadLocalAgentSessionMetadata(ctx, target)
+		if err != nil && !stderrors.Is(err, runtimechat.ErrSessionNotFound) {
+			return "", err
+		}
+		if session != nil && localAgentRootSessionID(session, "") == scope {
+			return strings.TrimSpace(session.ID), nil
+		}
+		return "", fmt.Errorf("agent target %q is not in the caller's scope", target)
+	}
+	var sessions []*runtimechat.Session
+	callerSession, err := r.loadLocalAgentSessionMetadata(ctx, caller)
+	if err != nil && !stderrors.Is(err, runtimechat.ErrSessionNotFound) {
+		return "", err
+	}
+	if callerSession != nil && callerSession.UserID != "" {
+		sessions, err = r.Host.SessionStore.List(ctx, callerSession.UserID)
+	} else {
+		sessions, err = r.listLocalAgentSessions(ctx)
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, session := range sessions {
+		if session != nil && localAgentRootSessionID(session, "") == scope &&
+			strings.EqualFold(target, localAgentSessionPath(session)) && strings.TrimSpace(session.ID) != "" {
+			return strings.TrimSpace(session.ID), nil
+		}
+	}
+	return "", fmt.Errorf("agent target %q is not in the caller's scope", target)
 }
 
 func (r *localActorRegistry) resolveLocalAgentRecord(ctx context.Context, target string, includeClosed bool) (agentcontrol.AgentRecord, bool, error) {
@@ -4470,9 +4307,6 @@ func (r *localActorRegistry) resolveLocalAgentTargetSessionID(ctx context.Contex
 		return target, nil
 	}
 	if r.localAgentRegistryStore() != nil {
-		if err := r.materializeLocalAgentRegistry(ctx); err != nil {
-			return "", err
-		}
 		if record, ok, err := r.resolveLocalAgentRecord(ctx, target, false); err != nil || ok {
 			if err != nil {
 				return "", err
@@ -4491,23 +4325,24 @@ func (r *localActorRegistry) resolveLocalAgentTargetSessionID(ctx context.Contex
 		}
 		return childSessionID, nil
 	}
+	// batch_* 是批次句柄，不是单个会话。必须在 ensureSession / actor 创建前显式拒绝，
+	// 否则 session-only 工具会把 batch_* 当成未知 session 伪造一行记录。
+	if strings.HasPrefix(strings.ToLower(target), "batch") && r != nil && r.Host != nil && r.Host.SubagentBatches != nil {
+		parentSessionID := strings.TrimSpace(r.Host.baseRuntimeSessionID())
+		if parentSessionID != "" {
+			if batch, ok, err := subagentbatch.FindBatchByIDInParentSession(ctx, r.Host.SubagentBatches, parentSessionID, target); err != nil {
+				return "", err
+			} else if ok {
+				return "", toolbroker.AgentBatchIDNotSessionError(batch.BatchID)
+			}
+		}
+	}
 	if !strings.HasPrefix(target, "/") {
 		return target, nil
 	}
 	sessions, err := r.listLocalAgentSessions(ctx)
 	if err != nil {
 		return "", err
-	}
-	for _, session := range sessions {
-		changed, applyErr := r.applyTeamTeammateAgentContext(ctx, session)
-		if applyErr != nil {
-			return "", applyErr
-		}
-		if changed {
-			if err := r.Host.SessionStore.Update(ctx, session); err != nil {
-				return "", err
-			}
-		}
 	}
 	for _, session := range sessions {
 		if session == nil {
@@ -4624,10 +4459,12 @@ func (r *localActorRegistry) expandLocalBatchWaitTargets(ctx context.Context, id
 	return out, nil
 }
 
-// rejectLocalBatchTaskMessageTarget 拒绝把 send 类工具（subagent_send /
-// subagent_followup / subagent_input）对准 durable 批任务子会话：批任务 worker 没有
-// mailbox/输入通道，放行只会让 ensureSession 伪造会话行、或为 followup 起一次
-// 重复运行。作用域与 batchTaskSnapshot 一致：只扫本会话自己的批次，不跨会话取身份。
+// rejectLocalBatchTaskMessageTarget guards session-scoped tools against batch
+// task targets that have no materialized child session yet. Durable batch
+// workers now execute through real child sessions, so once the row exists the
+// normal session path is allowed; rejecting only the unmaterialized case keeps
+// ensureSession/GetOrCreate from fabricating a fake session or duplicate run.
+// Scope matches batchTaskSnapshot: only the caller's own batches are inspected.
 func (r *localActorRegistry) rejectLocalBatchTaskMessageTarget(ctx context.Context, toolName, target string) error {
 	if r == nil || r.Host == nil || r.Host.SubagentBatches == nil {
 		return nil
@@ -4641,18 +4478,57 @@ func (r *localActorRegistry) rejectLocalBatchTaskMessageTarget(ctx context.Conte
 		return nil
 	}
 	task, batchID, ok, err := subagentbatch.FindTaskByChildSessionIDInParentSession(ctx, r.Host.SubagentBatches, parentSessionID, target)
-	if err != nil || !ok {
+	if err != nil {
 		return err
 	}
-	return toolbroker.AgentBatchTaskNotMessageableError(toolName, target, batchID, task.TaskID)
+	if !ok {
+		// 未绑定的终态任务没有 child_session_id；只按 child_session_id 查会漏掉，
+		// 随后 ensureSession 会为 task id 伪造会话行。task id 也必须拒绝。
+		task, batchID, ok, err = subagentbatch.FindTaskByIDInParentSession(ctx, r.Host.SubagentBatches, parentSessionID, target)
+		if err != nil || !ok {
+			return err
+		}
+	}
+	childSessionID := strings.TrimSpace(task.ChildSessionID)
+	if childSessionID == "" {
+		return toolbroker.AgentBatchTaskNotMessageableError(toolName, target, batchID, task.TaskID)
+	}
+	// The target must be the real materialized child session. A task id that
+	// somehow bypassed target resolution must not fall through to ensureSession
+	// and mint a session under the task id.
+	if !strings.EqualFold(strings.TrimSpace(target), childSessionID) {
+		return toolbroker.AgentBatchTaskNotMessageableError(toolName, target, batchID, task.TaskID)
+	}
+	materialized, err := r.localBatchTaskSessionMaterialized(ctx, childSessionID)
+	if err != nil {
+		return err
+	}
+	if !materialized {
+		return toolbroker.AgentBatchTaskNotMessageableError(toolName, target, batchID, task.TaskID)
+	}
+	return nil
 }
 
-// batchTaskSnapshot 把「子代理会话 id」或「批任务 id」投影成可等待 / 可读的状态行
-// （2026-09-26 真机 E2E）：生产里子代理运行**不落 SessionStore**——身份
-// （child_session_id 早绑定）与结果只写在批任务行上，因此 subagent_wait(task_id)
-// 解析出的子会话 id 在会话库里永远是 missing。回退到账本行才是权威；派发前失败
-// （或无论何时都没有绑定）的任务没有 child_session_id，再按 task id 兜一次，
-// 让父代理拿到失败观测而不是 target_not_found。
+func (r *localActorRegistry) localBatchTaskSessionMaterialized(ctx context.Context, childSessionID string) (bool, error) {
+	childSessionID = strings.TrimSpace(childSessionID)
+	if childSessionID == "" || r == nil || r.Host == nil || r.Host.SessionStore == nil {
+		return false, nil
+	}
+	_, err := r.loadLocalAgentSessionMetadata(ctx, childSessionID)
+	if err == nil {
+		return true, nil
+	}
+	if stderrors.Is(err, runtimechat.ErrSessionNotFound) {
+		return false, nil
+	}
+	return false, err
+}
+
+// batchTaskSnapshot 把「子代理会话 id」或「批任务 id」投影成可等待 / 可读的账本行。
+// 旧/未物化任务在会话库中不存在，subagent_wait(task_id) 解析出的子会话 id 会
+// 落到这里；派发前失败（或无论何时都没有绑定）的任务没有 child_session_id，
+// 再按 task id 兜一次，让父代理拿到失败观测而不是 target_not_found。已物化的
+// worker 会话快照会在 enrichLocalBatchTaskProjection 中叠加同一账本字段。
 func (r *localActorRegistry) batchTaskSnapshot(ctx context.Context, id string) (*toolbroker.AgentStatusResult, bool, error) {
 	if r == nil || r.Host == nil || r.Host.SubagentBatches == nil {
 		return nil, false, nil
@@ -4671,7 +4547,13 @@ func (r *localActorRegistry) batchTaskSnapshot(ctx context.Context, id string) (
 			return nil, false, err
 		}
 	}
-	return localBatchTaskStatusResult(id, batchID, task), true, nil
+	item := localBatchTaskStatusResult(id, batchID, task)
+	materialized, err := r.localBatchTaskSessionMaterialized(ctx, task.ChildSessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	item.Messageable = &materialized
+	return item, true, nil
 }
 
 // localBatchTaskStatusResult 把账本行映射成 AgentStatusResult：终态任务映射到
@@ -4700,6 +4582,7 @@ func localBatchTaskStatusResult(childSessionID, batchID string, task subagentbat
 		CurrentTaskStatus: string(task.Status),
 		Attempt:           task.Attempt,
 		ReadOnly:          task.ReadOnly,
+		BatchID:           strings.TrimSpace(batchID),
 	}
 	if summary := strings.TrimSpace(string(task.ResultSummary)); summary != "" {
 		result.Output = summary
@@ -4722,46 +4605,12 @@ func (r *localActorRegistry) Resume(ctx context.Context, sessionID string) (*too
 	if sessionID == "" {
 		return nil, fmt.Errorf("id is required")
 	}
-	resolvedSessionID, err := r.resolveLocalAgentTargetSessionID(ctx, sessionID)
+	caller := r.closeCallerSessionID(ctx)
+	sessionID, err := r.resolveLocalAgentMailboxTarget(ctx, caller, toolbroker.ToolSubagentResume, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	sessionID = resolvedSessionID
-	if err := r.ensureSession(ctx, sessionID); err != nil {
-		return nil, err
-	}
-	if err := r.checkLocalDirectCloseAdmission(ctx, sessionID); err != nil {
-		return nil, err
-	}
-	// Resume from durable history carries the same prompt-cache lineage marker
-	// as the API controller. Empty/child sessions without stored history are a
-	// no-op inside the shared helper.
-	if r.Host != nil && r.Host.SessionStore != nil {
-		runtimehost.StampResumeCacheLineage(ctx, localResumeLineageSessionStore{SessionStorage: r.Host.SessionStore}, sessionID, func(err error) {
-			logpkg.Warnf("local agent resume: persist cache lineage resume stamp for %s failed: %v", sessionID, err)
-		})
-	}
-	if _, err := r.Host.SessionHub.GetOrCreate(sessionID); err != nil {
-		return nil, err
-	}
-	// 恢复即复位：会话重新被持有后，stale/closed 行必须回到 active，否则
-	// /agents 与父会话把运行中的子代理报成已结束。账本写入失败不回滚已经生效
-	// 的 resume；下一次 materialize 的 revival sweep 会再次收敛该行。
-	if store := r.localAgentRegistryStore(); store != nil {
-		if reactivator, ok := store.(agentcontrol.AgentReactivator); ok && reactivator != nil {
-			_, _, _ = reactivator.ReactivateAgentControlAgent(ctx, sessionID)
-		}
-	}
-	// 完成订阅是进程内存态、只在 spawn 时登记：重启后 resume 的子会话必须重建，
-	// 否则它再次结束时 mailbox/通知/wake 都不会产生（2026-09-30 现场缺口）。
-	if r.Host.SessionStore != nil {
-		if session, loadErr := r.loadLocalAgentSessionMetadata(ctx, sessionID); loadErr == nil && session != nil {
-			if parentSessionID := localChildParentSessionID(session); parentSessionID != "" {
-				r.subscribeLocalAgentCompletion(parentSessionID, session)
-			}
-		}
-	}
-	return r.agentSnapshot(ctx, sessionID)
+	return r.queueLocalAgentSignal(ctx, caller, sessionID, toolbroker.AgentMailboxSignalResume, "")
 }
 
 func (r *localActorRegistry) agentSnapshot(ctx context.Context, sessionID string) (*toolbroker.AgentStatusResult, error) {
@@ -4865,7 +4714,76 @@ func (r *localActorRegistry) agentSnapshotWithTerminalRead(ctx context.Context, 
 	// session.State=closed or idle fallback must never relabel a still-running
 	// actor; once runtime evidence exists it wins.
 	result.ExecutionID = firstNonEmptyChatValue(strings.TrimSpace(result.ExecutionID), sessionID)
+	if session != nil && agentcontrol.IsBatchWorkerSession(session) {
+		if err := r.enrichLocalBatchTaskProjection(ctx, session, result); err != nil {
+			return nil, err
+		}
+	}
 	return result, nil
+}
+
+// enrichLocalBatchTaskProjection overlays the durable batch-task ledger onto a
+// materialized worker session snapshot. The session/actor reports execution
+// state and history; the ledger remains authoritative for task identity,
+// terminal task outcome, result summary and messageability.
+func (r *localActorRegistry) enrichLocalBatchTaskProjection(ctx context.Context, session *runtimechat.Session, result *toolbroker.AgentStatusResult) error {
+	if r == nil || r.Host == nil || r.Host.SubagentBatches == nil || session == nil || result == nil {
+		return nil
+	}
+	parentSessionID := strings.TrimSpace(agentcontrol.ContextString(session, toolbroker.AgentSessionContextParentSessionID))
+	if parentSessionID == "" {
+		parentSessionID = strings.TrimSpace(r.Host.baseRuntimeSessionID())
+	}
+	if parentSessionID == "" {
+		return nil
+	}
+	task, batchID, ok, err := subagentbatch.FindTaskByChildSessionIDInParentSession(ctx, r.Host.SubagentBatches, parentSessionID, session.ID)
+	if err != nil || !ok {
+		return err
+	}
+	ledger := localBatchTaskStatusResult(strings.TrimSpace(session.ID), batchID, task)
+	materialized := true
+	ledger.Messageable = &materialized
+	applyLocalBatchLedgerProjection(result, ledger)
+	return nil
+}
+
+func applyLocalBatchLedgerProjection(dst, ledger *toolbroker.AgentStatusResult) {
+	if dst == nil || ledger == nil {
+		return
+	}
+	dst.BatchID = ledger.BatchID
+	dst.CurrentTaskID = ledger.CurrentTaskID
+	dst.CurrentTaskStatus = ledger.CurrentTaskStatus
+	dst.Attempt = ledger.Attempt
+	dst.TaskType = firstNonEmptyChatValue(ledger.TaskType, dst.TaskType)
+	dst.TaskSubject = firstNonEmptyChatValue(ledger.TaskSubject, dst.TaskSubject)
+	dst.ReadOnly = dst.ReadOnly || ledger.ReadOnly
+	dst.Messageable = ledger.Messageable
+	// A live actor turn (including an interactive follow-up on a finished
+	// worker) keeps its runtime status; otherwise the ledger is authoritative
+	// so non-terminal tasks remain pending and terminal tasks report their
+	// mapped idle/stopped outcome.
+	if !localBatchWorkerRuntimeActive(dst.Status) {
+		dst.Status = ledger.Status
+		dst.ExecutionStatus = ledger.ExecutionStatus
+	}
+	if strings.TrimSpace(ledger.Output) != "" {
+		dst.Output = ledger.Output
+	}
+	if strings.TrimSpace(ledger.Error) != "" {
+		dst.Error = ledger.Error
+	}
+}
+
+func localBatchWorkerRuntimeActive(status string) bool {
+	switch strings.TrimSpace(status) {
+	case string(runtimechat.SessionRunning), string(runtimechat.SessionWaitingApproval),
+		string(runtimechat.SessionWaitingInput), string(runtimechat.SessionRewinding):
+		return true
+	default:
+		return false
+	}
 }
 
 func applyLocalAgentRuntimeState(result *toolbroker.AgentStatusResult, state runtimechat.RuntimeStateSummary) {
@@ -5164,6 +5082,9 @@ func (r *localActorRegistry) countLocalAgentTree(ctx context.Context, rootSessio
 		if session == nil || !isLocalAgentSession(session) || isClosedLocalAgentSession(session) {
 			continue
 		}
+		if agentcontrol.IsBatchWorkerSession(session) {
+			continue
+		}
 		if rootSessionID == "" || localAgentRootSessionID(session, "") == rootSessionID || localAgentHasAncestor(session, rootSessionID, byID) {
 			count++
 		}
@@ -5277,9 +5198,22 @@ func (r *localActorRegistry) applyTeamTeammateAgentContext(ctx context.Context, 
 			path := agentcontrol.TeamTeammatePath(teamID, mate.ID, mate.Name, sessionID)
 			changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextPath, path) || changed
 			changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextDepth, 1) || changed
-			if profile := strings.TrimSpace(mate.Profile); profile != "" {
-				changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextAgentType, profile) || changed
-				changed = applyLocalTeammateAgentdefSessionDefaults(session, profile) || changed
+			if memberKey := strings.TrimSpace(mate.MemberKey); memberKey != "" {
+				changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextAgentType, memberKey) || changed
+				snapshot, snapshotErr := team.FrozenTeamRoleSnapshot(record, memberKey)
+				if snapshotErr != nil {
+					return false, snapshotErr
+				}
+				if snapshot != nil {
+					if encoded, encodeErr := json.Marshal(snapshot); encodeErr == nil {
+						changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextRoleSnapshot, string(encoded)) || changed
+						changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextRolePromptExternal, true) || changed
+					}
+				} else {
+					// Portable file-agent defaults are only a fallback for
+					// legacy Teams without an embedded RoleSpec snapshot.
+					changed = applyLocalTeammateAgentdefSessionDefaults(session, memberKey) || changed
+				}
 			}
 			if err := r.upsertTeamTeammateAgentRecord(ctx, record, mate, session, leadSessionID, path); err != nil {
 				return false, err
@@ -5367,7 +5301,7 @@ func (r *localActorRegistry) upsertTeamTeammateAgentRecord(ctx context.Context, 
 		SessionID:       sessionID,
 		AgentPath:       path,
 		Depth:           1,
-		AgentType:       firstNonEmptyChatValue(strings.TrimSpace(mate.Profile), agentcontrol.AgentTypeTeamTeammate),
+		AgentType:       firstNonEmptyChatValue(strings.TrimSpace(mate.MemberKey), agentcontrol.AgentTypeTeamTeammate),
 		Nickname:        strings.TrimSpace(mate.Name),
 		Workflow:        agentcontrol.WorkflowSpawnTeam,
 		TeamID:          teamID,

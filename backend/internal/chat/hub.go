@@ -153,6 +153,18 @@ func (h *SessionHub) InvalidateStableToolSurfaces(ctx context.Context) int {
 	return cleared
 }
 
+// WakeMailbox routes a durable inbox notification without inspecting or
+// controlling the recipient's run. The recipient consumes its own instructions.
+func (h *SessionHub) WakeMailbox(sessionID string) error {
+	actor, err := h.GetOrCreate(sessionID)
+	if err != nil {
+		return err
+	}
+	actor.Start()
+	actor.wakeInstructions()
+	return nil
+}
+
 // GetOrCreate returns an existing actor or creates a new one.
 func (h *SessionHub) GetOrCreate(sessionID string) (*SessionActor, error) {
 	if h == nil {
@@ -247,6 +259,51 @@ func sessionActorEvictable(actor *SessionActor) bool {
 	}
 	return !state.PendingTool && !state.PendingApproval && !state.PendingQuestion &&
 		state.CurrentTurnID == "" && state.ActiveJobCount == 0
+}
+
+// RegisterOrGet installs a host-built actor for sessionID when the hub has no
+// live actor for that session, or returns the already-registered actor. The
+// boolean reports whether the supplied actor was installed. A rejected
+// candidate remains owned by the caller, which must stop it so its resources
+// and agent are released.
+//
+// This is the registration seam used by host executors that materialize a
+// child SessionActor from a prepared agent/loop configuration (for example a
+// durable subagent batch task) while keeping SessionHub as the single actor
+// registry and lifecycle owner.
+func (h *SessionHub) RegisterOrGet(sessionID string, actor *SessionActor) (*SessionActor, bool) {
+	if h == nil || actor == nil {
+		return nil, false
+	}
+	sessionID = NormalizeSessionID(sessionID)
+	if sessionID == "" {
+		return nil, false
+	}
+	if actor.IsStopped() {
+		return nil, false
+	}
+	h.mu.Lock()
+	existing, ok := h.actors[sessionID]
+	if ok && existing != nil && !existing.IsStopped() {
+		h.lastAccess[sessionID] = time.Now()
+		h.mu.Unlock()
+		return existing, false
+	}
+	var stale *SessionActor
+	if ok {
+		stale = existing
+		delete(h.actors, sessionID)
+		delete(h.lastAccess, sessionID)
+	}
+	h.actors[sessionID] = actor
+	h.lastAccess[sessionID] = time.Now()
+	evicted := h.evictOverflowLocked(sessionID)
+	h.mu.Unlock()
+	if stale != nil {
+		stale.Stop()
+	}
+	stopActors(evicted)
+	return actor, true
 }
 
 func (h *SessionHub) sweepLoop(interval time.Duration) {

@@ -110,8 +110,8 @@ type SubagentBatchCoordinatorConfig struct {
 	TerminalSink       BatchTerminalSink
 	LifecycleProjector BatchLifecycleProjector
 	// DefaultDeadline is an optional operator wall-clock budget applied when a
-	// request carries no deadline. Zero (the default) means unbounded: the
-	// parent controls convergence via subagent_close/subagent_cancel.
+	// request carries no deadline. Zero (the default) means unbounded;
+	// recipient results are delivered through the parent mailbox.
 	DefaultDeadline         time.Duration
 	TerminalDeliveryTimeout time.Duration
 	// TerminalDeliveryAttempts bounds sink retries for one terminal
@@ -244,8 +244,8 @@ const (
 // NewSubagentBatchCoordinator constructs a coordinator from a config. The
 // store must be non-nil for StartBackground to work.
 func NewSubagentBatchCoordinator(cfg SubagentBatchCoordinatorConfig) *SubagentBatchCoordinator {
-	// Zero means "no wall-clock deadline": child sessions are long-lived and
-	// their lifetime belongs to the parent (subagent_close/subagent_cancel).
+	// Zero means "no wall-clock deadline": recipient sessions own their
+	// execution lifecycle and report completion through the mailbox.
 	// A configured positive value remains an explicit operator budget.
 	if cfg.DefaultDeadline < 0 {
 		cfg.DefaultDeadline = 0
@@ -791,12 +791,35 @@ func (c *SubagentBatchCoordinator) Get(ctx context.Context, batchID string) (*su
 	return c.store.GetBatch(ctx, batchID)
 }
 
-// Cancel persists intent, then signals a local worker as a latency optimization.
-// Other owners observe the same intent through their durable relay. Terminal
-// state is written only after task execution has unwound.
+// RequestCancel only records durable intent. Model-facing callers must not
+// claim an idle batch, cancel its run owner, or settle its execution inline.
+func (c *SubagentBatchCoordinator) RequestCancel(ctx context.Context, batchID, reason string) error {
+	_, err := c.requestBatchCancellation(ctx, batchID, reason)
+	return err
+}
+
+// Cancel is the owner/administrator operation. Unlike RequestCancel, it may
+// signal a local worker and claim a provably idle cohort for settlement.
 func (c *SubagentBatchCoordinator) Cancel(ctx context.Context, batchID, reason string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	updated, err := c.requestBatchCancellation(ctx, batchID, reason)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	cancel := c.cancels[batchID]
+	c.mu.Unlock()
+	if cancel != nil && updated != nil && updated.OwnerID != "" && !updated.Status.Terminal() {
+		cancel()
+	}
+	return c.settleIdleCancellation(ctx, batchID)
+}
+
+func (c *SubagentBatchCoordinator) requestBatchCancellation(ctx context.Context, batchID, reason string) (*subagentbatch.SubagentBatch, error) {
 	if c == nil || c.store == nil {
-		return fmt.Errorf("subagent batch coordinator is not configured")
+		return nil, fmt.Errorf("subagent batch coordinator is not configured")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -811,15 +834,9 @@ func (c *SubagentBatchCoordinator) Cancel(ctx context.Context, batchID, reason s
 		b.UpdatedAt = now
 	})
 	if err != nil {
-		return fmt.Errorf("subagent batch: cancel %s: %w", batchID, err)
+		return nil, fmt.Errorf("subagent batch: cancel %s: %w", batchID, err)
 	}
-	c.mu.Lock()
-	cancel := c.cancels[batchID]
-	c.mu.Unlock()
-	if cancel != nil && updated != nil && updated.OwnerID != "" && !updated.Status.Terminal() {
-		cancel()
-	}
-	return c.settleIdleCancellation(ctx, batchID)
+	return updated, nil
 }
 
 // Shutdown stops workers owned by this coordinator and waits for their durable
@@ -1083,6 +1100,18 @@ func (c *SubagentBatchCoordinator) RecoverStaleBatches(ctx context.Context, stal
 		batch := batches[i]
 		deadlineExpired := !batch.BatchDeadline.IsZero() && !batch.BatchDeadline.After(subagentbatch.Now())
 		if batch.Status == subagentbatch.BatchParked && !deadlineExpired {
+			// A whole-batch cancellation request is already an execution intent,
+			// not a stale-row heuristic. Let this existing restart/admission owner
+			// consume it even when the parked worker is gone. Task-only requests
+			// remain with the normal task owner so untouched siblings are preserved.
+			if batch.CancelRequestedAt != nil {
+				if err := c.settleIdleCancellation(ctx, batch.BatchID); err != nil {
+					return changed, err
+				}
+				if latest, getErr := c.store.GetBatch(ctx, batch.BatchID); getErr == nil && latest != nil && latest.Status.Terminal() {
+					changed++
+				}
+			}
 			// Deliberately idle: the absence of a heartbeat is not a failure.
 			continue
 		}
@@ -1177,7 +1206,7 @@ func (c *SubagentBatchCoordinator) runBatch(ctx context.Context, claim subagentb
 	// Stop refreshing before finalization: the settle path below force-writes
 	// its own stamps, and no throttled tick may race the terminal result CAS.
 	stopProgress()
-	c.finalizeBatchResults(ctx, batchID, settlement, tasks, reports, runErr, false)
+	c.finalizeBatchResults(ctx, batchID, settlement, tasks, reports, runErr)
 }
 
 // startHeartbeat renews the durable owner lease while the scheduler is
@@ -1416,6 +1445,8 @@ func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, opt
 	runOpts := SubagentRunOptions{
 		TraceID:          opts.TraceID,
 		ParentSessionID:  opts.ParentSessionID,
+		ParentTurnID:     opts.ParentTurnID,
+		ParentEpisodeID:  opts.ParentEpisodeID,
 		ParentToolCallID: opts.ParentToolCallID,
 		Depth:            opts.Depth,
 		BatchID:          batchID,
@@ -1739,9 +1770,8 @@ func batchTaskResult(taskID, role string, report SubagentResult, abortReason bat
 
 type batchSettlement struct {
 	BatchStartOptions
-	claim       subagentbatch.ExecutionClaim
-	idleVersion int64
-	committed   map[string]bool
+	claim     subagentbatch.ExecutionClaim
+	committed map[string]bool
 }
 
 func batchSettlementFor(batch *subagentbatch.SubagentBatch) batchSettlement {
@@ -1758,18 +1788,14 @@ func batchSettlementFor(batch *subagentbatch.SubagentBatch) batchSettlement {
 			RootScopeID:      batch.RootScopeID,
 			ExecutionMode:    batch.ExecutionMode,
 		},
-		idleVersion: batch.Version,
 	}
 }
 
 func (c *SubagentBatchCoordinator) finalizeBatch(ctx context.Context, claim subagentbatch.ExecutionClaim, opts BatchStartOptions, tasks []SubagentTask, reports []SubagentResult, runErr error) {
-	c.finalizeBatchResults(ctx, claim.BatchID, batchSettlement{BatchStartOptions: opts, claim: claim}, tasks, reports, runErr, false)
+	c.finalizeBatchResults(ctx, claim.BatchID, batchSettlement{BatchStartOptions: opts, claim: claim}, tasks, reports, runErr)
 }
 
-// preserveUntouched is used only by an idle cancellation claim. Its untouched
-// siblings did not execute: do not re-encode their partial capsules (which may
-// contain artifact/drain metadata beyond the scheduler report projection).
-func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, batchID string, settlement batchSettlement, tasks []SubagentTask, reports []SubagentResult, runErr error, preserveUntouched bool) {
+func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, batchID string, settlement batchSettlement, tasks []SubagentTask, reports []SubagentResult, runErr error) {
 	opts, claim := settlement.BatchStartOptions, settlement.claim
 	now := subagentbatch.Now()
 	if reports == nil {
@@ -1803,16 +1829,6 @@ func (c *SubagentBatchCoordinator) finalizeBatchResults(ctx context.Context, bat
 	unlockWrite()
 	if err != nil || admission == nil {
 		return
-	}
-	if preserveUntouched {
-		// settleIdleCancellation is a separate, synchronous management CAS.
-		// Its input is the pre-claim snapshot; only the immediate successor
-		// can be its claim. Never pick up a later worker, even of this owner.
-		if settlement.idleVersion <= 0 || admission.Version != settlement.idleVersion+1 ||
-			admission.Status != subagentbatch.BatchRunning || admission.OwnerID != c.coordinatorOwnerID() {
-			return
-		}
-		claim = subagentbatch.ExecutionClaim{BatchID: batchID, OwnerID: admission.OwnerID, FencingToken: admission.FencingToken}
 	}
 	if !claim.CanSettle(admission) {
 		return

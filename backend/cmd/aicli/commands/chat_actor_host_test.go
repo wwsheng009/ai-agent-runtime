@@ -137,6 +137,7 @@ func (p *capturingLocalChatProvider) Call(ctx context.Context, req *runtimellm.L
 			Provider:        req.Provider,
 			Model:           req.Model,
 			ReasoningEffort: req.ReasoningEffort,
+			Metadata:        req.Metadata,
 		})
 	}
 	if p.callCount >= len(p.responses) {
@@ -1051,6 +1052,59 @@ func TestApplyLocalChildDepthPolicyHidesUnavailableSpawnTools(t *testing.T) {
 	}
 }
 
+// Guard the controller's stores, not the recipient's independently wired actor
+// stores. Durable mailbox/event writes remain available; lifecycle writes do not.
+func guardLocalActorParentLifecycleWrites(t *testing.T, host *localChatRuntimeHost) func() {
+	t.Helper()
+	sessions, states, identities := host.SessionStore, host.RuntimeStore, host.AgentRegistryStore
+	stateStore, ok := states.(*runtimechat.InMemoryRuntimeStore)
+	if !ok {
+		t.Fatalf("expected in-memory orchestration runtime store, got %T", states)
+	}
+	sessionGuard := &mailboxSignalSessionGuard{SessionStorage: sessions}
+	stateGuard := &localInspectionRuntimeGuard{InMemoryRuntimeStore: stateStore}
+	identityGuard := &mailboxSignalRegistryGuard{AgentRegistryStore: identities}
+	host.SessionStore, host.RuntimeStore = sessionGuard, stateGuard
+	if identities != nil {
+		host.AgentRegistryStore = identityGuard
+	}
+	var once sync.Once
+	restore := func() {
+		t.Helper()
+		once.Do(func() {
+			host.SessionStore, host.RuntimeStore, host.AgentRegistryStore = sessions, states, identities
+			if sessionGuard.writes != 0 || stateGuard.writes != 0 || identityGuard.writes != 0 {
+				t.Errorf("parent attempted lifecycle writes: sessions=%d runtime=%d registry=%d",
+					sessionGuard.writes, stateGuard.writes, identityGuard.writes)
+			}
+		})
+	}
+	t.Cleanup(restore)
+	return restore
+}
+
+func requireLocalAgentCloseInstruction(t *testing.T, host *localChatRuntimeHost, parentID, childID string) {
+	t.Helper()
+	reader, ok := host.EventStore.(runtimechat.AgentControlMailboxReaderStore)
+	if !ok {
+		t.Fatalf("event store %T cannot read durable AgentControl mailbox", host.EventStore)
+	}
+	messages, err := reader.ListAgentControlMailbox(context.Background(), childID, 0, 10)
+	if err != nil {
+		t.Fatalf("read close instruction for %s: %v", childID, err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected one durable close instruction for %s, got %#v", childID, messages)
+	}
+	mail := messages[0]
+	if mail.ID == "" || mail.SessionMailboxSeq <= 0 || mail.FromAgent != parentID || mail.ToAgent != childID ||
+		mail.Kind != toolbroker.AgentMailboxSignalKind || mail.Body != "" ||
+		mail.Metadata["signal"] != toolbroker.AgentMailboxSignalClose ||
+		mail.Metadata["target_session_id"] != childID || mail.Metadata["trigger_turn"] != false {
+		t.Fatalf("unexpected durable close instruction for %s: %#v", childID, mail)
+	}
+}
+
 func TestLocalActorRegistry_EnforcesAgentLimitsAndListsChildren(t *testing.T) {
 	manager, userID, _, err := newChatSessionManager(t.TempDir())
 	if err != nil {
@@ -1071,6 +1125,7 @@ func TestLocalActorRegistry_EnforcesAgentLimitsAndListsChildren(t *testing.T) {
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
 	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
 	host.AgentMailbox = agentmailbox.NewMemoryStore()
+	defer host.SessionHub.StopAll()
 	host.RuntimeConfig = runtimecfg.DefaultRuntimeConfig()
 	host.RuntimeConfig.Agents.MaxThreads = 1
 	host.RuntimeConfig.Agents.MaxDepth = 1
@@ -1086,11 +1141,41 @@ func TestLocalActorRegistry_EnforcesAgentLimitsAndListsChildren(t *testing.T) {
 	if _, err := registry.Spawn(context.Background(), rootSession.ID, toolbroker.SpawnAgentArgs{ID: "child-2"}); err == nil || !strings.Contains(err.Error(), "thread limit") {
 		t.Fatalf("expected max thread error, got %v", err)
 	}
-	if _, err := registry.Close(context.Background(), "child-1"); err != nil {
-		t.Fatalf("close child-1: %v", err)
+	// Keep the recipient unavailable so acceptance cannot be confused with its
+	// eventual application of the close instruction.
+	hub := host.SessionHub
+	hub.Stop("child-1")
+	host.SessionHub = nil
+	restore := guardLocalActorParentLifecycleWrites(t, host)
+	receipt, err := registry.Close(context.Background(), "child-1")
+	if err != nil {
+		t.Fatalf("request close child-1: %v", err)
+	}
+	requireMailboxSignalReceipt(t, receipt, toolbroker.AgentMailboxSignalClose)
+	if receipt.SessionID != "child-1" || !reflect.DeepEqual(receipt.SignalTargets, []string{"child-1"}) ||
+		!strings.Contains(receipt.NextAction, "mailbox_wake_pending") {
+		t.Fatalf("unexpected close acceptance: %#v", receipt)
+	}
+	requireLocalAgentCloseInstruction(t, host, rootSession.ID, "child-1")
+	// Spawn requires a hub even for its quota pre-check. Restoring the hub
+	// does not wake the stopped child or apply its pending close instruction.
+	host.SessionHub = hub
+	if _, err := registry.Spawn(context.Background(), rootSession.ID, toolbroker.SpawnAgentArgs{ID: "child-2"}); err == nil || !strings.Contains(err.Error(), "thread limit") {
+		t.Fatalf("accepted close must not release the child quota, got %v", err)
+	}
+	child, err := manager.Get(context.Background(), "child-1")
+	if err != nil || child.State == runtimechat.StateClosed {
+		t.Fatalf("close receipt must leave child open: child=%#v err=%v", child, err)
+	}
+	restore()
+
+	// Quota release is a separate administrator operation, not a parent tool
+	// side effect or an inference from the accepted mailbox receipt.
+	if err := manager.Close(context.Background(), "child-1"); err != nil {
+		t.Fatalf("administrator close child-1: %v", err)
 	}
 	if _, err := registry.Spawn(context.Background(), rootSession.ID, toolbroker.SpawnAgentArgs{ID: "child-2"}); err != nil {
-		t.Fatalf("spawn after close failed: %v", err)
+		t.Fatalf("spawn after administrator close failed: %v", err)
 	}
 	if _, err := registry.Spawn(context.Background(), "child-2", toolbroker.SpawnAgentArgs{ID: "grandchild-1"}); err == nil ||
 		!strings.Contains(err.Error(), "depth limit") ||
@@ -1265,7 +1350,7 @@ func TestLocalActorRegistrySpawnPersistsDifficultyRouteContext(t *testing.T) {
 	}
 }
 
-func TestLocalActorRegistrySpawnWorktreeIsolationBindsAndCleansUp(t *testing.T) {
+func TestLocalActorRegistrySpawnWorktreeIsolationBindsAndPreservesWorktreesOnCloseRequest(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -1290,6 +1375,7 @@ func TestLocalActorRegistrySpawnWorktreeIsolationBindsAndCleansUp(t *testing.T) 
 
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
 	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	defer host.SessionHub.StopAll()
 	host.RuntimeConfig = runtimecfg.DefaultRuntimeConfig()
 	host.RuntimeConfig.Workspace.Root = repo
 	host.BaseSession = &ChatSession{
@@ -1347,23 +1433,6 @@ func TestLocalActorRegistrySpawnWorktreeIsolationBindsAndCleansUp(t *testing.T) 
 		t.Fatalf("main tree should not see isolated-only.txt, err=%v", err)
 	}
 
-	if _, err := host.ActorRegistry.Close(ctx, "wt-child"); err != nil {
-		t.Fatalf("Close worktree child: %v", err)
-	}
-	// §2.4-1 产物保全：close / 强杀路径不再静默销毁未提交产物——脏 worktree
-	// 保留给父代理显式 subagent_apply_worktree / subagent_discard_worktree。
-	if _, err := os.Stat(isolatedFile); err != nil {
-		t.Fatalf("dirty worktree must survive close for explicit apply/discard, err=%v path=%s", err, result.WorktreePath)
-	}
-	storedAfterClose, err := manager.Get(ctx, "wt-child")
-	if err != nil {
-		t.Fatalf("manager.Get after close: %v", err)
-	}
-	if got := agentcontrol.ContextString(storedAfterClose, toolbroker.AgentSessionContextWorktreeDisposition); got != toolbroker.WorktreeDispositionKeptUncommitted {
-		t.Fatalf("disposition after dirty close=%q want %q", got, toolbroker.WorktreeDispositionKeptUncommitted)
-	}
-
-	// 干净 worktree 照旧在 close 时移除：脏检查只在确有未提交改动时保留。
 	cleanResult, err := host.ActorRegistry.Spawn(ctx, rootSession.ID, toolbroker.SpawnAgentArgs{
 		ID:        "wt-clean-child",
 		Isolation: "worktree",
@@ -1371,12 +1440,48 @@ func TestLocalActorRegistrySpawnWorktreeIsolationBindsAndCleansUp(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Spawn clean worktree: %v", err)
 	}
-	if _, err := host.ActorRegistry.Close(ctx, "wt-clean-child"); err != nil {
-		t.Fatalf("Close clean worktree child: %v", err)
+	cleanStored, err := manager.Get(ctx, "wt-clean-child")
+	if err != nil {
+		t.Fatalf("load clean worktree child: %v", err)
 	}
-	if _, err := os.Stat(cleanResult.WorktreePath); !os.IsNotExist(err) {
-		t.Fatalf("clean worktree must be removed on close, err=%v path=%s", err, cleanResult.WorktreePath)
+
+	// Neither dirty nor clean worktrees are disposed by a transport receipt.
+	// Keep receivers offline to isolate the parent's effects from owner cleanup.
+	host.SessionHub.StopAll()
+	host.SessionHub = nil
+	restore := guardLocalActorParentLifecycleWrites(t, host)
+	for _, child := range []struct {
+		session *runtimechat.Session
+		path    string
+	}{
+		{stored, result.WorktreePath},
+		{cleanStored, cleanResult.WorktreePath},
+	} {
+		receipt, err := host.ActorRegistry.Close(ctx, child.session.ID)
+		if err != nil {
+			t.Fatalf("request close %s: %v", child.session.ID, err)
+		}
+		requireMailboxSignalReceipt(t, receipt, toolbroker.AgentMailboxSignalClose)
+		if receipt.SessionID != child.session.ID || !reflect.DeepEqual(receipt.SignalTargets, []string{child.session.ID}) ||
+			!strings.Contains(receipt.NextAction, "mailbox_wake_pending") {
+			t.Fatalf("unexpected worktree close acceptance: %#v", receipt)
+		}
+		requireLocalAgentCloseInstruction(t, host, rootSession.ID, child.session.ID)
+		after, err := manager.Get(ctx, child.session.ID)
+		if err != nil {
+			t.Fatalf("load %s after receipt: %v", child.session.ID, err)
+		}
+		if after.State != child.session.State || !reflect.DeepEqual(after.Metadata.Context, child.session.Metadata.Context) {
+			t.Fatalf("close receipt mutated worktree session: before=%#v after=%#v", child.session, after)
+		}
+		if _, err := os.Stat(child.path); err != nil {
+			t.Fatalf("worktree must survive close acceptance: path=%s err=%v", child.path, err)
+		}
 	}
+	if _, err := os.Stat(isolatedFile); err != nil {
+		t.Fatalf("close acceptance must preserve uncommitted artifacts: %v", err)
+	}
+	restore()
 }
 
 func TestLocalActorRegistryApplyAndDiscardWorktree(t *testing.T) {
@@ -1968,7 +2073,7 @@ func TestLocalActorRegistrySpawnKeepsLegacyModelOverrideWhenRoutingDisabled(t *t
 	}
 }
 
-func TestLocalActorRegistry_WritesAndClosesAgentRegistryStore(t *testing.T) {
+func TestLocalActorRegistry_WritesAgentRegistryAndCloseOnlyQueuesSignal(t *testing.T) {
 	manager, userID, _, err := newChatSessionManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("newChatSessionManager: %v", err)
@@ -1993,6 +2098,7 @@ func TestLocalActorRegistry_WritesAndClosesAgentRegistryStore(t *testing.T) {
 	defer agentStore.Close()
 
 	host := newLocalOrchestrationTestHost(t, manager, userID, runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{}), teamStore)
+	defer host.SessionHub.StopAll()
 	host.AgentRegistryStore = agentStore
 	host.RuntimeConfig = runtimecfg.DefaultRuntimeConfig()
 	host.BaseSession = &ChatSession{
@@ -2023,22 +2129,45 @@ func TestLocalActorRegistry_WritesAndClosesAgentRegistryStore(t *testing.T) {
 		t.Fatalf("expected durable child registry row, got %#v", records)
 	}
 
-	if _, err := host.ActorRegistry.Close(context.Background(), "/root/durable-child"); err != nil {
-		t.Fatalf("close durable child: %v", err)
+	before, err := manager.Get(context.Background(), "durable-child")
+	if err != nil {
+		t.Fatalf("load durable child: %v", err)
 	}
-	closed, err := agentStore.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{
-		SessionID:     "durable-child",
+	host.SessionHub.StopAll()
+	host.SessionHub = nil
+	restore := guardLocalActorParentLifecycleWrites(t, host)
+	receipt, err := host.ActorRegistry.Close(context.Background(), "/root/durable-child")
+	if err != nil {
+		t.Fatalf("request close durable child: %v", err)
+	}
+	requireMailboxSignalReceipt(t, receipt, toolbroker.AgentMailboxSignalClose)
+	if receipt.ID != "/root/durable-child" || receipt.SessionID != "durable-child" ||
+		!reflect.DeepEqual(receipt.SignalTargets, []string{"durable-child"}) ||
+		!strings.Contains(receipt.NextAction, "mailbox_wake_pending") {
+		t.Fatalf("unexpected durable close acceptance: %#v", receipt)
+	}
+	requireLocalAgentCloseInstruction(t, host, rootSession.ID, "durable-child")
+	afterRecords, err := agentStore.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{
+		RootSessionID: rootSession.ID,
 		IncludeClosed: true,
 	})
 	if err != nil {
-		t.Fatalf("ListAgentControlAgents closed: %v", err)
+		t.Fatalf("ListAgentControlAgents after receipt: %v", err)
 	}
-	if len(closed) != 1 || !closed[0].Closed() {
-		t.Fatalf("expected durable child row to be closed, got %#v", closed)
+	if !reflect.DeepEqual(afterRecords, records) {
+		t.Fatalf("close receipt mutated durable identities: before=%#v after=%#v", records, afterRecords)
 	}
+	after, err := manager.Get(context.Background(), "durable-child")
+	if err != nil {
+		t.Fatalf("load durable child after receipt: %v", err)
+	}
+	if after.State != before.State || !reflect.DeepEqual(after.Metadata.Context, before.Metadata.Context) {
+		t.Fatalf("close receipt mutated child session: before=%#v after=%#v", before, after)
+	}
+	restore()
 }
 
-func TestLocalActorRegistry_CompletionClosesDurableAgentRecord(t *testing.T) {
+func TestLocalActorRegistry_CompletionPreservesDurableAgentRecord(t *testing.T) {
 	manager, userID, _, err := newChatSessionManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("newChatSessionManager: %v", err)
@@ -2060,23 +2189,68 @@ func TestLocalActorRegistry_CompletionClosesDurableAgentRecord(t *testing.T) {
 	defer agentStore.Close()
 
 	host := newLocalOrchestrationTestHost(t, manager, userID, runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{}), teamStore)
+	defer host.SessionHub.StopAll()
 	host.AgentRegistryStore = agentStore
+	host.AgentMailbox = agentmailbox.NewMemoryStore()
+	host.BaseSession = &ChatSession{RuntimeSession: rootSession, SessionUserID: userID}
 	if _, err := host.ActorRegistry.Spawn(context.Background(), rootSession.ID, toolbroker.SpawnAgentArgs{ID: "completed-child"}); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
+	before, err := manager.Get(context.Background(), "completed-child")
+	if err != nil {
+		t.Fatalf("load completed child: %v", err)
+	}
+	recordsBefore, err := agentStore.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{SessionID: "completed-child", IncludeClosed: true})
+	if err != nil || len(recordsBefore) != 1 || recordsBefore[0].Closed() {
+		t.Fatalf("expected one open child identity before completion: records=%#v err=%v", recordsBefore, err)
+	}
+	actorBefore, ok := host.SessionHub.Get("completed-child")
+	if !ok {
+		t.Fatal("spawn must provision a reusable child actor")
+	}
+	restore := guardLocalActorParentLifecycleWrites(t, host)
 	host.EventBus.Publish(runtimeevents.Event{
 		Type:      runtimechat.EventSessionEnd,
 		SessionID: "completed-child",
-		Payload:   map[string]interface{}{"success": true},
+		TraceID:   "completed-child-execution",
+		Payload:   map[string]interface{}{"final": true, "success": true},
 	})
 
+	reports, err := host.AgentMailbox.ReadAfter(context.Background(), rootSession.ID, agentmailbox.ConsumerParent, 0, 10)
+	if err != nil {
+		t.Fatalf("read durable terminal report: %v", err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("expected one accepted execution terminal report, got %#v", reports)
+	}
+	report := reports[0]
+	if report.MessageID == "" || report.Seq <= 0 || report.ParentSessionID != rootSession.ID ||
+		report.ChildID != "completed-child" || report.TaskID != "completed-child" ||
+		report.Kind != agentmailbox.KindTerminal || report.Status != agentmailbox.StatusCompleted {
+		t.Fatalf("unexpected durable execution completion: %#v", report)
+	}
 	records, err := agentStore.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{SessionID: "completed-child", IncludeClosed: true})
 	if err != nil {
 		t.Fatalf("ListAgentControlAgents: %v", err)
 	}
-	if len(records) != 1 || !records[0].Closed() {
-		t.Fatalf("expected completion to close durable child record, got %#v", records)
+	if !reflect.DeepEqual(records, recordsBefore) {
+		t.Fatalf("execution completion changed reusable child identity: before=%#v after=%#v", recordsBefore, records)
 	}
+	after, err := manager.Get(context.Background(), "completed-child")
+	if err != nil {
+		t.Fatalf("load completed child after report: %v", err)
+	}
+	if after.State != before.State || !reflect.DeepEqual(after.Metadata.Context, before.Metadata.Context) {
+		t.Fatalf("execution completion mutated child lifecycle: before=%#v after=%#v", before, after)
+	}
+	if actorAfter, ok := host.SessionHub.Get("completed-child"); !ok || actorAfter != actorBefore || actorAfter.IsStopped() {
+		t.Fatal("execution terminal report must not stop or replace the reusable child actor")
+	}
+	list, err := host.ActorRegistry.List(context.Background(), rootSession.ID, toolbroker.ListAgentsArgs{})
+	if err != nil || list.Count != 1 || list.Agents[0].SessionID != "completed-child" || list.Agents[0].Path != "/root/completed-child" {
+		t.Fatalf("completed child must remain addressable without include_closed: list=%#v err=%v", list, err)
+	}
+	restore()
 }
 
 func TestLocalActorRegistry_ConcurrentSpawnAgentReservationsUseUniqueSessions(t *testing.T) {
@@ -2475,7 +2649,7 @@ func TestLocalActorRegistry_ListIncludesTeamTeammateSessions(t *testing.T) {
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Documentation Reviewer",
-		Profile:   "documentation-reviewer",
+		MemberKey: "documentation-reviewer",
 		SessionID: "mate-session",
 		State:     team.TeammateStateIdle,
 	}); err != nil {
@@ -2500,12 +2674,37 @@ func TestLocalActorRegistry_ListIncludesTeamTeammateSessions(t *testing.T) {
 
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
 	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	defer host.SessionHub.StopAll()
+	agentStore, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{
+		Path: filepath.Join(t.TempDir(), "team_agents.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("NewSQLiteGlobalAgentRegistryStore: %v", err)
+	}
+	defer agentStore.Close()
+	host.AgentRegistryStore = agentStore
 	host.BaseSession = &ChatSession{
 		RuntimeSession: rootSession,
 		SessionUserID:  userID,
 	}
 	registry := host.ActorRegistry
 
+	// Provisioning belongs to the owner/setup path, never to a parent's query.
+	if err := registry.ensureSession(context.Background(), mateSession.ID); err != nil {
+		t.Fatalf("provision teammate session identity: %v", err)
+	}
+	before, err := manager.Get(context.Background(), mateSession.ID)
+	if err != nil {
+		t.Fatalf("load provisioned teammate: %v", err)
+	}
+	if agentcontrol.ContextString(before, toolbroker.AgentSessionContextParentSessionID) != rootSession.ID {
+		t.Fatalf("fixture must bind the teammate before List: %#v", before.Metadata.Context)
+	}
+	recordsBefore, err := agentStore.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{RootSessionID: rootSession.ID, IncludeClosed: true})
+	if err != nil || len(recordsBefore) != 2 {
+		t.Fatalf("expected provisioned root and teammate identities: records=%#v err=%v", recordsBefore, err)
+	}
+	restore := guardLocalActorParentLifecycleWrites(t, host)
 	list, err := registry.List(context.Background(), rootSession.ID, toolbroker.ListAgentsArgs{})
 	if err != nil {
 		t.Fatalf("list agents: %v", err)
@@ -2536,9 +2735,20 @@ func TestLocalActorRegistry_ListIncludesTeamTeammateSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload mate session: %v", err)
 	}
-	if parent, ok := reloaded.GetContext(toolbroker.AgentSessionContextParentSessionID); !ok || parent != rootSession.ID {
-		t.Fatalf("expected persisted teammate parent context, got %#v", reloaded.Metadata.Context)
+	if reloaded.State != before.State || !reflect.DeepEqual(reloaded.Metadata.Context, before.Metadata.Context) {
+		t.Fatalf("List mutated teammate session: before=%#v after=%#v", before, reloaded)
 	}
+	recordsAfter, err := agentStore.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{RootSessionID: rootSession.ID, IncludeClosed: true})
+	if err != nil {
+		t.Fatalf("read identities after List: %v", err)
+	}
+	if !reflect.DeepEqual(recordsAfter, recordsBefore) {
+		t.Fatalf("List mutated teammate identities: before=%#v after=%#v", recordsBefore, recordsAfter)
+	}
+	if _, ok := host.SessionHub.Get(mateSession.ID); ok {
+		t.Fatal("read-only teammate queries must not create a child actor")
+	}
+	restore()
 }
 
 func TestLocalActorRegistry_SyncTeamTeammateAgentWritesRegistry(t *testing.T) {
@@ -2581,7 +2791,7 @@ func TestLocalActorRegistry_SyncTeamTeammateAgentWritesRegistry(t *testing.T) {
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Reviewer",
-		Profile:   "reviewer",
+		MemberKey: "reviewer",
 		SessionID: "mate-session",
 		State:     team.TeammateStateIdle,
 	}
@@ -2756,7 +2966,7 @@ func TestLocalActorRegistry_ForkedChildDropsParentCompleteTaskContext(t *testing
 	}
 }
 
-func TestLocalActorRegistry_CloseAgentPathClosesSubtree(t *testing.T) {
+func TestLocalActorRegistry_CloseAgentPathQueuesSubtreeSignals(t *testing.T) {
 	manager, userID, _, err := newChatSessionManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("newChatSessionManager: %v", err)
@@ -2775,6 +2985,7 @@ func TestLocalActorRegistry_CloseAgentPathClosesSubtree(t *testing.T) {
 
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
 	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	defer host.SessionHub.StopAll()
 	host.RuntimeConfig = runtimecfg.DefaultRuntimeConfig()
 	host.RuntimeConfig.Agents.MaxDepth = 2
 	host.BaseSession = &ChatSession{
@@ -2793,43 +3004,53 @@ func TestLocalActorRegistry_CloseAgentPathClosesSubtree(t *testing.T) {
 		t.Fatalf("spawn sibling: %v", err)
 	}
 
+	before := make(map[string]*runtimechat.Session)
+	for _, id := range []string{"close-parent", "close-child", "close-sibling"} {
+		before[id], err = manager.Get(context.Background(), id)
+		if err != nil {
+			t.Fatalf("load %s before close request: %v", id, err)
+		}
+	}
+	host.SessionHub.StopAll()
+	host.SessionHub = nil
+	restore := guardLocalActorParentLifecycleWrites(t, host)
 	result, err := registry.Close(context.Background(), "/root/close-parent")
 	if err != nil {
-		t.Fatalf("close path: %v", err)
+		t.Fatalf("request close path: %v", err)
 	}
-	if result.ClosedCount != 2 {
-		t.Fatalf("expected close subtree to close parent and child, got %#v", result)
+	requireMailboxSignalReceipt(t, result, toolbroker.AgentMailboxSignalClose)
+	if result.ID != "/root/close-parent" || result.SessionID != "close-parent" ||
+		!strings.Contains(result.NextAction, "mailbox_wake_pending") {
+		t.Fatalf("unexpected subtree close acceptance: %#v", result)
 	}
-	if !reflect.DeepEqual(result.ClosedSessionIDs, []string{"close-parent", "close-child"}) {
-		t.Fatalf("unexpected closed sessions: %#v", result.ClosedSessionIDs)
+	if !reflect.DeepEqual(result.SignalTargets, []string{"close-parent", "close-child"}) {
+		t.Fatalf("unexpected accepted close recipients: %#v", result.SignalTargets)
+	}
+	for _, id := range result.SignalTargets {
+		requireLocalAgentCloseInstruction(t, host, rootSession.ID, id)
+	}
+	siblingMail, err := host.EventStore.(runtimechat.AgentControlMailboxReaderStore).ListAgentControlMailbox(context.Background(), "close-sibling", 0, 10)
+	if err != nil || len(siblingMail) != 0 {
+		t.Fatalf("sibling must not receive a close instruction: messages=%#v err=%v", siblingMail, err)
+	}
+	for id, sessionBefore := range before {
+		after, err := manager.Get(context.Background(), id)
+		if err != nil {
+			t.Fatalf("load %s after close receipt: %v", id, err)
+		}
+		if after.State != sessionBefore.State || !reflect.DeepEqual(after.Metadata.Context, sessionBefore.Metadata.Context) {
+			t.Fatalf("close receipt mutated %s: before=%#v after=%#v", id, sessionBefore, after)
+		}
 	}
 
-	parent, err := manager.Get(context.Background(), "close-parent")
-	if err != nil {
-		t.Fatalf("load close-parent: %v", err)
-	}
-	child, err := manager.Get(context.Background(), "close-child")
-	if err != nil {
-		t.Fatalf("load close-child: %v", err)
-	}
-	sibling, err := manager.Get(context.Background(), "close-sibling")
-	if err != nil {
-		t.Fatalf("load close-sibling: %v", err)
-	}
-	if parent.State != runtimechat.StateClosed || child.State != runtimechat.StateClosed {
-		t.Fatalf("expected parent and child closed, got parent=%s child=%s", parent.State, child.State)
-	}
-	if sibling.State == runtimechat.StateClosed {
-		t.Fatalf("expected sibling to stay open, got %s", sibling.State)
-	}
-
-	list, err := registry.List(context.Background(), rootSession.ID, toolbroker.ListAgentsArgs{IncludeClosed: true})
+	list, err := registry.List(context.Background(), rootSession.ID, toolbroker.ListAgentsArgs{})
 	if err != nil {
 		t.Fatalf("list agents: %v", err)
 	}
 	if list.Count != 3 {
-		t.Fatalf("expected closed subtree plus open sibling in list, got %#v", list)
+		t.Fatalf("close acceptance must leave the subtree and sibling open, got %#v", list)
 	}
+	restore()
 }
 
 func TestLocalActorRegistry_AgentPathTargetsResolveToSession(t *testing.T) {
@@ -3242,7 +3463,70 @@ func TestLocalActorRegistry_ReadEventsWithoutTargetUsesCompletionMailboxWithoutD
 	}
 }
 
-func TestLocalActorRegistry_SendMessagePersistsMailboxWithoutTargetActor(t *testing.T) {
+type localMailboxNoPromptProvider struct {
+	*runtimellm.MockProvider
+	calls chan struct{}
+}
+
+func (p *localMailboxNoPromptProvider) Call(context.Context, *runtimellm.LLMRequest) (*runtimellm.LLMResponse, error) {
+	select {
+	case p.calls <- struct{}{}:
+	default:
+	}
+	return nil, errors.New("plain mailbox delivery must not execute an unprompted task")
+}
+
+func (p *localMailboxNoPromptProvider) Stream(ctx context.Context, req *runtimellm.LLMRequest) (<-chan runtimellm.StreamChunk, error) {
+	_, err := p.Call(ctx, req)
+	return nil, err
+}
+
+func requireLocalMailboxWakeWithoutRun(t *testing.T, host *localChatRuntimeHost, before *runtimechat.Session, provider *localMailboxNoPromptProvider) {
+	t.Helper()
+	actor, ok := host.SessionHub.Get(before.ID)
+	if !ok {
+		t.Fatal("successful mailbox try-wake should materialize the recipient in this fixture")
+	}
+	// Observe the live inbox watcher, not just the immediate return from send.
+	select {
+	case <-provider.calls:
+		t.Fatal("plain message started a provider call without a task prompt")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if summary, ok := actor.StateSummary(); actor.RunInFlight() ||
+		(ok && (summary.Busy() || summary.CurrentTurnID != "" || summary.CurrentEpisodeID != "")) {
+		t.Fatalf("mailbox notification started an unprompted run: %#v", summary)
+	}
+	// Administrative fixture teardown joins any run before the final checks; it
+	// is not a lifecycle operation performed by the parent's send tool.
+	host.SessionHub.Stop(before.ID)
+	select {
+	case <-provider.calls:
+		t.Fatal("mailbox wake executed a task before actor shutdown")
+	default:
+	}
+	state, err := host.RuntimeStore.LoadState(context.Background(), before.ID)
+	if err != nil {
+		t.Fatalf("load runtime state after mailbox wake: %v", err)
+	}
+	if state != nil && (state.CurrentTurnID != "" || state.CurrentEpisodeID != "" || state.CurrentRunMeta != nil) {
+		t.Fatalf("plain message admitted an execution: %#v", state)
+	}
+	after, err := host.SessionStore.Load(context.Background(), before.ID)
+	if err != nil {
+		t.Fatalf("load child after mailbox wake: %v", err)
+	}
+	if after.State != before.State || !reflect.DeepEqual(after.Metadata.Context, before.Metadata.Context) ||
+		!reflect.DeepEqual(after.GetMessages(), before.GetMessages()) {
+		t.Fatalf("plain message mutated child lifecycle or transcript: before=%#v after=%#v", before, after)
+	}
+	events, err := host.EventStore.ListEvents(context.Background(), before.ID, 0, 10)
+	if err != nil || len(events) != 1 || events[0].Type != runtimechat.EventMailboxReceived {
+		t.Fatalf("plain message must only persist its mailbox event, not run/task events: events=%#v err=%v", events, err)
+	}
+}
+
+func TestLocalActorRegistry_SendMessagePersistsMailboxAndWakesWithoutPrompt(t *testing.T) {
 	manager, userID, _, err := newChatSessionManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("newChatSessionManager: %v", err)
@@ -3259,13 +3543,24 @@ func TestLocalActorRegistry_SendMessagePersistsMailboxWithoutTargetActor(t *test
 	}
 	defer teamStore.Close()
 
-	host := newLocalOrchestrationTestHost(t, manager, userID, runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{}), teamStore)
+	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
+	provider := &localMailboxNoPromptProvider{MockProvider: runtimellm.NewMockProvider("test-provider", 0), calls: make(chan struct{}, 1)}
+	if err := llmRuntime.RegisterProvider(provider.Name(), provider); err != nil {
+		t.Fatalf("register mailbox test provider: %v", err)
+	}
+	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	defer host.SessionHub.StopAll()
 	host.BaseSession = &ChatSession{RuntimeSession: rootSession, SessionUserID: userID}
 	registry := host.ActorRegistry
 	if _, err := registry.Spawn(context.Background(), rootSession.ID, toolbroker.SpawnAgentArgs{ID: "mailbox-child"}); err != nil {
 		t.Fatalf("spawn mailbox child: %v", err)
 	}
 	host.SessionHub.Stop("mailbox-child")
+	before, err := manager.Get(context.Background(), "mailbox-child")
+	if err != nil {
+		t.Fatalf("load mailbox child before send: %v", err)
+	}
+	restore := guardLocalActorParentLifecycleWrites(t, host)
 
 	result, err := registry.SendMessage(context.Background(), rootSession.ID, toolbroker.AgentMessageArgs{
 		Target:  "/root/mailbox-child",
@@ -3274,13 +3569,24 @@ func TestLocalActorRegistry_SendMessagePersistsMailboxWithoutTargetActor(t *test
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	if result == nil || result.TargetSessionID != "mailbox-child" || !result.Delivered || result.Triggered {
+	if result == nil || result.TargetSessionID != "mailbox-child" || !result.Delivered || !result.Queued || result.Triggered || result.Duplicate {
 		t.Fatalf("unexpected send result: %#v", result)
 	}
-	if _, ok := host.SessionHub.Get("mailbox-child"); ok {
-		t.Fatal("subagent_send should persist mailbox event without starting target actor")
+	requireMailboxSignalReceipt(t, result.Status, "")
+	if result.Status.SessionID != "mailbox-child" || result.Status.ExecutionID != "mailbox-child" {
+		t.Fatalf("unexpected message acceptance identity: %#v", result.Status)
 	}
+	requireLocalMailboxWakeWithoutRun(t, host, before, provider)
 
+	messages, err := host.EventStore.(runtimechat.AgentControlMailboxReaderStore).ListAgentControlMailbox(context.Background(), "mailbox-child", 0, 10)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("read durable AgentControl message: messages=%#v err=%v", messages, err)
+	}
+	mail := messages[0]
+	if mail.ID == "" || mail.SessionMailboxSeq <= 0 || mail.FromAgent != rootSession.ID || mail.ToAgent != "mailbox-child" ||
+		mail.Kind != toolbroker.AgentMailboxMessageKind || mail.Body != "durable hello" {
+		t.Fatalf("unexpected durable message identity: %#v", mail)
+	}
 	events, err := host.EventStore.ListEvents(context.Background(), "mailbox-child", 0, 10)
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
@@ -3293,7 +3599,7 @@ func TestLocalActorRegistry_SendMessagePersistsMailboxWithoutTargetActor(t *test
 		t.Fatalf("unexpected mailbox event: %#v", event)
 	}
 	metadata, ok := event.Payload["metadata"].(map[string]interface{})
-	if !ok || metadata["target_session_id"] != "mailbox-child" || metadata["trigger_turn"] != false {
+	if !ok || metadata["from_session_id"] != rootSession.ID || metadata["target_session_id"] != "mailbox-child" || metadata["trigger_turn"] != false {
 		t.Fatalf("unexpected mailbox metadata: %#v", event.Payload)
 	}
 	if metadata["message_type"] != toolbroker.AgentMailboxMessageType ||
@@ -3302,6 +3608,7 @@ func TestLocalActorRegistry_SendMessagePersistsMailboxWithoutTargetActor(t *test
 		metadata["mailbox_kind"] != toolbroker.AgentMailboxMessageKind {
 		t.Fatalf("expected agent-control mailbox metadata, got %#v", metadata)
 	}
+	restore()
 }
 
 func TestHandleCommand_AgentsSendPersistsMailboxMessage(t *testing.T) {
@@ -3321,7 +3628,13 @@ func TestHandleCommand_AgentsSendPersistsMailboxMessage(t *testing.T) {
 	}
 	defer teamStore.Close()
 
-	host := newLocalOrchestrationTestHost(t, manager, userID, runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{}), teamStore)
+	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{})
+	provider := &localMailboxNoPromptProvider{MockProvider: runtimellm.NewMockProvider("test-provider", 0), calls: make(chan struct{}, 1)}
+	if err := llmRuntime.RegisterProvider(provider.Name(), provider); err != nil {
+		t.Fatalf("register mailbox test provider: %v", err)
+	}
+	host := newLocalOrchestrationTestHost(t, manager, userID, llmRuntime, teamStore)
+	defer host.SessionHub.StopAll()
 	session := &ChatSession{
 		RuntimeSession:   rootSession,
 		SessionUserID:    userID,
@@ -3332,6 +3645,11 @@ func TestHandleCommand_AgentsSendPersistsMailboxMessage(t *testing.T) {
 		t.Fatalf("spawn send child: %v", err)
 	}
 	host.SessionHub.Stop("send-child")
+	before, err := manager.Get(context.Background(), "send-child")
+	if err != nil {
+		t.Fatalf("load child before agents send: %v", err)
+	}
+	restore := guardLocalActorParentLifecycleWrites(t, host)
 
 	output := captureStdout(t, func() {
 		if quit := handleCommand(session, "/agents send /root/send-child please inspect docs", false); quit {
@@ -3341,16 +3659,26 @@ func TestHandleCommand_AgentsSendPersistsMailboxMessage(t *testing.T) {
 	if !strings.Contains(output, "Agent Message: sent target=send-child mode=delivered") {
 		t.Fatalf("unexpected agents send output:\n%s", output)
 	}
-	messages, err := host.EventStore.(runtimechat.MailboxReaderStore).ListMailbox(context.Background(), "send-child", 0, 10)
+	requireLocalMailboxWakeWithoutRun(t, host, before, provider)
+	messages, err := host.EventStore.(runtimechat.AgentControlMailboxReaderStore).ListAgentControlMailbox(context.Background(), "send-child", 0, 10)
 	if err != nil {
-		t.Fatalf("ListMailbox: %v", err)
+		t.Fatalf("ListAgentControlMailbox: %v", err)
 	}
-	if len(messages) != 1 || messages[0].Kind != "agent_message" || messages[0].Body != "please inspect docs" {
+	if len(messages) != 1 {
 		t.Fatalf("unexpected child mailbox messages: %#v", messages)
 	}
-	if _, ok := host.SessionHub.Get("send-child"); ok {
-		t.Fatal("agents send should persist mailbox without starting stopped target actor")
+	mail := messages[0]
+	if mail.ID == "" || mail.SessionMailboxSeq <= 0 || mail.FromAgent != rootSession.ID || mail.ToAgent != "send-child" ||
+		mail.Kind != toolbroker.AgentMailboxMessageKind || mail.Body != "please inspect docs" ||
+		mail.Metadata["from_session_id"] != rootSession.ID || mail.Metadata["target_session_id"] != "send-child" ||
+		mail.Metadata["trigger_turn"] != false ||
+		mail.Metadata["message_type"] != toolbroker.AgentMailboxMessageType ||
+		mail.Metadata["control_action"] != toolbroker.AgentMailboxMessageAction ||
+		mail.Metadata["workflow"] != toolbroker.AgentMailboxWorkflow ||
+		mail.Metadata["mailbox_kind"] != toolbroker.AgentMailboxMessageKind {
+		t.Fatalf("unexpected durable command message identity/envelope: %#v", mail)
 	}
+	restore()
 }
 
 func TestHandleCommand_AgentsTargetProvidesDefaultSendTarget(t *testing.T) {
@@ -3583,6 +3911,7 @@ func TestLocalActorRegistry_MirrorsChildCompletionToParentEvents(t *testing.T) {
 		SessionID: "completion-child",
 		TraceID:   "trace-child-complete",
 		Payload: map[string]interface{}{
+			"final":              true,
 			"success":            true,
 			"output_present":     true,
 			"steps":              3,
@@ -4502,6 +4831,19 @@ func TestLocalChatRuntimeHost_DelegatesToConfiguredTeamLifecycleService(t *testi
 
 func buildCleanupTestSessionHub(t *testing.T, host *localChatRuntimeHost, sessionStore runtimechat.SessionStorage) *runtimechat.SessionHub {
 	t.Helper()
+	// Cleanup actors must consume the same durable mailbox/event store used by
+	// the lifecycle route.  A per-actor in-memory store makes WakeMailbox look
+	// successful while hiding the queued close instruction from the actor.
+	if host.RuntimeStore == nil {
+		host.RuntimeStore = runtimechat.NewInMemoryRuntimeStore(16)
+	}
+	if host.EventStore == nil {
+		events, ok := host.RuntimeStore.(runtimechat.EventStore)
+		if !ok {
+			t.Fatal("cleanup fixture requires a shared runtime and event store")
+		}
+		host.EventStore = events
+	}
 
 	provider := runtimellm.NewMockProvider("mock", 0)
 	llmRuntime := runtimellm.NewLLMRuntime(&runtimellm.RuntimeConfig{
@@ -4515,8 +4857,7 @@ func buildCleanupTestSessionHub(t *testing.T, host *localChatRuntimeHost, sessio
 		t.Fatalf("RegisterProviderAlias: %v", err)
 	}
 
-	return runtimechat.NewSessionHub(func(sessionID string) (*runtimechat.SessionActor, error) {
-		runtimeStore := runtimechat.NewInMemoryRuntimeStore(16)
+	hub := runtimechat.NewSessionHub(func(sessionID string) (*runtimechat.SessionActor, error) {
 		apiAgent := agent.NewAgentWithLLM(&agent.Config{
 			Name:     "cleanup-test",
 			Provider: "mock",
@@ -4528,11 +4869,13 @@ func buildCleanupTestSessionHub(t *testing.T, host *localChatRuntimeHost, sessio
 			Agent:        apiAgent,
 			LLMRuntime:   llmRuntime,
 			SessionStore: sessionStore,
-			StateStore:   runtimeStore,
-			EventStore:   runtimeStore,
+			StateStore:   host.RuntimeStore,
+			EventStore:   host.EventStore,
 			EventBus:     host.EventBus,
 		})
 	})
+	t.Cleanup(hub.StopAll)
+	return hub
 }
 
 func sessionStateString(session *runtimechat.Session) string {

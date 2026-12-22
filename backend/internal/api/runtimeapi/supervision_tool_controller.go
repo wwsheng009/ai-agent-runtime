@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -78,6 +79,22 @@ func (c *handlerAgentResultReader) ReadAgentResult(ctx context.Context, parentSe
 	rootScopeID, targetTeamID := c.resolution(ctx, parentSessionID)
 	if rootScopeID == "" {
 		return supervision.ReadResultPayload{}, fmt.Errorf("subagent result scope is required")
+	}
+	if c == nil || c.handler == nil {
+		return supervision.ReadResultPayload{}, fmt.Errorf("subagent result scope is required")
+	}
+	if store := c.handler.peekSubagentBatchStore(); store != nil {
+		for _, candidate := range []string{args.SessionID, args.TaskID} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" || !strings.HasPrefix(strings.ToLower(candidate), "batch") {
+				continue
+			}
+			if batch, ok, err := subagentbatch.FindBatchByIDInParentSession(ctx, store, parentSessionID, candidate); err != nil {
+				return supervision.ReadResultPayload{}, err
+			} else if ok {
+				return supervision.ReadResultPayload{}, toolbroker.AgentBatchIDNotSessionError(batch.BatchID)
+			}
+		}
 	}
 	source, _ := c.handler.getSupervisionDescendantProvider().(supervision.ResultSource)
 	if source == nil {

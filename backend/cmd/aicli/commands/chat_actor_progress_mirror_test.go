@@ -147,21 +147,21 @@ func TestLocalProgressMirrorForgetsOnSessionEndAndHostClose(t *testing.T) {
 	bus.Publish(runtimeevents.Event{
 		Type:      runtimechat.EventSessionEnd,
 		SessionID: localMirrorTestChild,
-		Payload:   map[string]interface{}{"success": true},
+		Payload:   map[string]interface{}{"final": true, "success": true},
 	})
 	require.Zero(t, host.subagentProgressMirror().Pending(), "子会话完成必须 Forget 节流状态")
 
 	host.childEventUnsubsMu.Lock()
 	remaining := len(host.childEventUnsubs)
 	host.childEventUnsubsMu.Unlock()
-	require.Zero(t, remaining, "session_end 释放 per-child 订阅")
+	require.Equal(t, 1, remaining, "session_end 仅完成一轮，保留 per-child 订阅")
 
 	// host.Close() 兜底：一个从未收到 session_end 的子会话订阅也必须被释放。
 	registry.subscribeLocalAgentCompletion(localMirrorTestParent, newLocalMirrorTestChild(t, "child-mirror-open"))
 	host.childEventUnsubsMu.Lock()
 	tracked := len(host.childEventUnsubs)
 	host.childEventUnsubsMu.Unlock()
-	require.Equal(t, 1, tracked)
+	require.Equal(t, 2, tracked)
 
 	host.Close()
 	host.childEventUnsubsMu.Lock()
@@ -171,4 +171,11 @@ func TestLocalProgressMirrorForgetsOnSessionEndAndHostClose(t *testing.T) {
 
 	publishLocalMirrorProgress(bus, "child-mirror-open", "progress", "step 1")
 	require.Len(t, mirrors(), 1, "Close 之后不再有镜像投递（订阅已释放）")
+	registry.subscribeLocalAgentCompletion(localMirrorTestParent, newLocalMirrorTestChild(t, "child-after-close"))
+	publishLocalMirrorProgress(bus, "child-after-close", "progress", "step 1")
+	require.Len(t, mirrors(), 1, "Close 之后重绑定也不得残留订阅")
+	host.childEventUnsubsMu.Lock()
+	remaining = len(host.childEventUnsubs)
+	host.childEventUnsubsMu.Unlock()
+	require.Zero(t, remaining)
 }

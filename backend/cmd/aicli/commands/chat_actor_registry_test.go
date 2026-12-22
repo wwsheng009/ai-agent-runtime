@@ -2,11 +2,13 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
@@ -15,6 +17,7 @@ import (
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelrouting"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
@@ -36,7 +39,7 @@ func TestLocalActorRegistry_SubmitPromptUsesSessionHub(t *testing.T) {
 	}
 }
 
-func TestLocalActorRegistry_AgentSnapshotReconcilesStaleRunningState(t *testing.T) {
+func TestLocalActorRegistry_AgentSnapshotPreservesStaleRunningState(t *testing.T) {
 	ctx := context.Background()
 	sessionStore := runtimechat.NewInMemoryStorage()
 	session := runtimechat.NewSession("stale-agent-user")
@@ -62,21 +65,46 @@ func TestLocalActorRegistry_AgentSnapshotReconcilesStaleRunningState(t *testing.
 	}); err != nil {
 		t.Fatalf("save expired lease: %v", err)
 	}
+	before, err := runtimeStore.LoadState(ctx, session.ID)
+	require.NoError(t, err)
+	beforeLease, err := runtimeStore.GetLease(ctx, session.ID)
+	require.NoError(t, err)
+	beforeSession, err := sessionStore.Load(ctx, session.ID)
+	require.NoError(t, err)
+	stateGuard := &localInspectionRuntimeGuard{InMemoryRuntimeStore: runtimeStore}
+	sessionGuard := &mailboxSignalSessionGuard{SessionStorage: sessionStore}
+	wakes := 0
+	hub := runtimechat.NewSessionHub(func(string) (*runtimechat.SessionActor, error) {
+		wakes++
+		return nil, fmt.Errorf("inspection must not create an actor")
+	})
+	t.Cleanup(hub.StopAll)
 	registry := newLocalActorRegistry(&localChatRuntimeHost{
-		SessionStore: sessionStore,
-		RuntimeStore: runtimeStore,
+		SessionStore: sessionGuard,
+		RuntimeStore: stateGuard,
+		SessionHub:   hub,
 	})
 
 	result, err := registry.agentSnapshot(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("agentSnapshot failed: %v", err)
 	}
-	if result == nil || result.Status != string(runtimechat.SessionStopped) {
-		t.Fatalf("expected stale session to report stopped, got %#v", result)
-	}
-	if result.CurrentTurnID != "" {
-		t.Fatalf("expected stale turn id to be cleared, got %#v", result)
-	}
+	require.NotNil(t, result)
+	require.True(t, result.Exists)
+	require.Equal(t, string(runtimechat.SessionRunning), result.Status, "a passive query must preserve owner evidence, even with an expired lease")
+	require.Equal(t, "turn-stale", result.CurrentTurnID)
+	after, err := runtimeStore.LoadState(ctx, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "query must not reconcile or clear child runtime state")
+	afterLease, err := runtimeStore.GetLease(ctx, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, beforeLease, afterLease)
+	afterSession, err := sessionStore.Load(ctx, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, beforeSession, afterSession)
+	require.Zero(t, stateGuard.writes)
+	require.Zero(t, sessionGuard.writes)
+	require.Zero(t, wakes)
 }
 
 func TestLocalActorRegistry_TriggerTaskUsesSessionHub(t *testing.T) {
@@ -357,6 +385,88 @@ func TestLocalActorRegistry_TriggerTaskIgnoresDisabledRouteOverride(t *testing.T
 	}
 }
 
+func TestLocalTeamTaskRouteResolverFrozenRunToProvider(t *testing.T) {
+	ctx := context.Background()
+	registry, base, routed := buildRouteOverrideTestRegistry(t)
+	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	t.Cleanup(registry.Host.SessionHub.StopAll)
+	registry.Host.TeamStore = store
+	enabled := true
+	policy := &agentconfig.AICLISubagentRoutingConfig{
+		Enabled: &enabled, CompatibilityMode: modelrouting.CompatibilityStrict,
+		AllowExplicitProviderOverride: true, AllowExplicitModelOverride: true, AllowExplicitReasoningOverride: true,
+	}
+	registry.Host.BaseSession = &ChatSession{
+		ProviderName: "base-provider", Model: "base-model",
+		Config: &agentconfig.Config{AICLI: &agentconfig.AICLIConfig{
+			Teams: &agentconfig.AICLITeamsConfig{Routing: policy},
+		}},
+	}
+	resolver := registry.Host.installTeamRunRouteResolver()
+	require.True(t, store.TeamRunRoutePreviewEnabled())
+	draft, err := store.CreateTeamRunDraft(ctx, team.TeamRunCreateRequest{
+		OwnerID: "tester", WorkspaceID: "workspace", Goal: "route one task", IdempotencyKey: "create",
+		Config: json.RawMessage(`{
+			"members":[{"id":"worker","session_id":"session-1"}],
+			"tasks":[{"id":"work","title":"Work","assignee":"worker","task_type":"verify","task_subject":"coverage"}],
+			"routing_override":{"provider":"routed-provider","model":"routed-model","reasoning_effort":"high"}
+		}`),
+	})
+	require.NoError(t, err)
+	report, err := store.PreflightTeamRun(ctx, team.TeamRunPreflightRequest{
+		OwnerID: draft.OwnerID, WorkspaceID: draft.WorkspaceID, RunID: draft.ID,
+	})
+	require.NoError(t, err)
+	require.True(t, report.Ready, "%+v", report.Findings)
+	require.Len(t, report.RoutePreviews, 1)
+	preview := report.RoutePreviews[0]
+	require.Equal(t, team.PreflightRouteCapabilityResolved, preview.Capability)
+	require.Equal(t, "routed-provider", preview.Route.Provider)
+	require.Equal(t, "routed-model", preview.Route.Model)
+	require.Equal(t, "high", preview.Route.ReasoningEffort)
+	started, err := store.StartTeamRun(ctx, team.TeamRunStartRequest{
+		OwnerID: draft.OwnerID, WorkspaceID: draft.WorkspaceID, RunID: draft.ID,
+		ExpectedVersion: draft.Version, IdempotencyKey: "start",
+	})
+	require.NoError(t, err)
+	record, err := store.GetTeam(ctx, started.ID)
+	require.NoError(t, err)
+	task, err := store.GetTask(ctx, preview.TaskID)
+	require.NoError(t, err)
+	mate, err := store.GetTeammate(ctx, preview.TeammateID)
+	require.NoError(t, err)
+	req := team.TaskRouteRequest{Team: *record, Task: *task, Teammate: *mate, SessionID: mate.SessionID}
+	dispatch := func() {
+		t.Helper()
+		resolution, err := resolver.ResolveTaskRoute(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, !enabled, resolution.Disabled)
+		if enabled {
+			require.Equal(t, "verify", resolution.Route.TaskType)
+			require.Equal(t, "coverage", resolution.Route.TaskSubject)
+		}
+		_, err = registry.TriggerTask(ctx, team.TaskTriggerRequest{
+			SessionID: mate.SessionID, TeamID: record.ID, AgentID: mate.ID, TaskID: task.ID,
+			Route: resolution.Route, Prompt: "inspect",
+		})
+		require.NoError(t, err)
+	}
+	dispatch()
+	require.Empty(t, base.requests)
+	require.Len(t, routed.requests, 1)
+	require.Equal(t, preview.Route.Provider, routed.requests[0].Provider)
+	require.Equal(t, preview.Route.Model, routed.requests[0].Model)
+	require.Equal(t, preview.Route.ReasoningEffort, routed.requests[0].ReasoningEffort)
+	enabled = false
+	dispatch()
+	require.Len(t, routed.requests, 1)
+	require.Len(t, base.requests, 1)
+	require.Equal(t, "base-model", base.requests[0].Model)
+	require.Empty(t, base.requests[0].ReasoningEffort)
+}
+
 func TestLocalTeamTaskRouteResolverEnabledDisabledAndStrict(t *testing.T) {
 	enabled := true
 	host := &localChatRuntimeHost{
@@ -385,7 +495,7 @@ func TestLocalTeamTaskRouteResolverEnabledDisabledAndStrict(t *testing.T) {
 	}
 	resolver := newLocalTeamTaskRouteResolver(host)
 	resolution, err := resolver.ResolveTaskRoute(context.Background(), team.TaskRouteRequest{
-		Teammate: team.Teammate{ID: "mate-1", Profile: "writer", SessionID: "session-1"},
+		Teammate: team.Teammate{ID: "mate-1", MemberKey: "writer", SessionID: "session-1"},
 		Task: team.Task{
 			ID:         "task-hard",
 			Title:      "Implement routing",
@@ -753,6 +863,39 @@ func TestLocalActorRegistry_DispatchBlockedHandoffMailboxPersistsAgentControlRow
 		controlMessages[0].Metadata["handoff_to"] != "mate-2" {
 		t.Fatalf("unexpected handoff control mailbox row: %#v", controlMessages[0])
 	}
+}
+
+func TestLocalTeamSummaryUsesLeadRouteAndPurgesTemporaryActor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	registry, base, routed := buildRouteOverrideTestRegistry(t)
+	manager := runtimechat.NewSessionManager(registry.Host.SessionStore, nil)
+	t.Cleanup(manager.Stop)
+	t.Cleanup(registry.Host.SessionHub.StopAll)
+	registry.Host.BaseSession = &ChatSession{SessionManager: manager, ProviderName: base.name, Model: "base-model"}
+	registry.Host.SessionUser = "not-the-lead"
+	lead, err := manager.Get(ctx, "session-1")
+	require.NoError(t, err)
+	lead.SetContext(sessionmeta.ProviderName, routed.name)
+	lead.SetContext(sessionmeta.Model, "routed-model")
+	lead.SetContext(sessionmeta.ReasoningEffort, "high")
+	require.NoError(t, manager.Update(ctx, lead))
+	result, err := registry.SubmitIndependentSummaryPrompt(ctx, lead.ID, "summarize", &team.RunMeta{
+		PermissionMode: "bypass_permissions", Team: &team.TeamRunMeta{TeamID: "inactive"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "routed ok", result.Output)
+	require.Empty(t, base.requests)
+	require.Len(t, routed.requests, 1)
+	require.Equal(t, "routed-model", routed.requests[0].Model)
+	require.Equal(t, "high", routed.requests[0].ReasoningEffort)
+	require.Equal(t, true, routed.requests[0].Metadata[runtimellm.MetadataKeyDisableTools])
+	require.Equal(t, "none", routed.requests[0].Metadata["tool_choice"])
+	require.Empty(t, registry.Host.SessionHub.ActiveSessionIDs(10))
+	sessions, err := manager.List(ctx, lead.UserID)
+	require.NoError(t, err)
+	require.Len(t, sessions, 1)
+	require.Equal(t, lead.ID, sessions[0].ID)
 }
 
 func buildRouteOverrideTestRegistry(t *testing.T) (*localActorRegistry, *capturingLocalChatProvider, *capturingLocalChatProvider) {

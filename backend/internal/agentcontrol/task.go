@@ -53,6 +53,7 @@ type TaskRecord struct {
 	DifficultyRationale  string    `json:"difficulty_rationale,omitempty"`
 	TaskType             string    `json:"task_type,omitempty"`
 	TaskSubject          string    `json:"task_subject,omitempty"`
+	BestEffort           bool      `json:"best_effort,omitempty"`
 	RouteProvider        string    `json:"route_provider,omitempty"`
 	RouteModel           string    `json:"route_model,omitempty"`
 	RouteReasoningEffort string    `json:"route_reasoning_effort,omitempty"`

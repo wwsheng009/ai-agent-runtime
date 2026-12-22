@@ -290,6 +290,22 @@ func (a *Agent) GetSkillRouter() *skill.Router {
 	return a.skillRouter
 }
 
+// SetSkillRegistry replaces the agent's skill registry and router with a new
+// registry (for example a role-narrowed copy). The registry is owned by this
+// agent after the call; callers must pass a copy when narrowing a shared one.
+func (a *Agent) SetSkillRegistry(registry *skill.Registry) {
+	if a == nil || registry == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.skillRouter = a.skillRouter.CloneForRegistry(registry)
+	a.skillIndexGen++
+	if a.skillExec != nil {
+		a.skillExec.SetRegistry(registry)
+	}
+}
+
 // GetSkillExecutor 获取 Skill Executor
 func (a *Agent) GetSkillExecutor() *skill.Executor {
 	return a.skillExec

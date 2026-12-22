@@ -5388,6 +5388,29 @@ func TestReActLoop_GetAvailableTools_HidesTeamOnlyBrokerToolsUntilRunMetaActive(
 	assert.Contains(t, names, toolbroker.ToolTeamTaskSpec)
 	assert.Contains(t, names, toolbroker.ToolTeamTaskContext)
 	assert.Contains(t, names, toolbroker.ToolTeamSend)
+	assert.Contains(t, names, toolbroker.ToolTeamRunStatus,
+		"a lead context without a scoped task may still inspect the active Run")
+
+	// A task-scoped teammate executes one projected task. Run-level status and
+	// wait tools would either lack trusted product identity or deadlock the
+	// worker, so they must be removed while task tools stay available.
+	workerCtx := team.WithRunMeta(context.Background(), &team.RunMeta{
+		Team: &team.TeamRunMeta{
+			TeamID:        "team-1",
+			AgentID:       "mate-1",
+			CurrentTaskID: "task-1",
+		},
+	})
+	tools, err = loop.getAvailableTools(workerCtx, "finish the assigned task", nil)
+	require.NoError(t, err)
+	names = names[:0]
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	assert.NotContains(t, names, toolbroker.ToolTeamRunStatus)
+	assert.NotContains(t, names, toolbroker.ToolTeamWait)
+	assert.Contains(t, names, toolbroker.ToolTeamTaskReport)
+	assert.Contains(t, names, toolbroker.ToolTeamTaskSpec)
 }
 
 func TestReActLoop_Run_FreezesToolSurfaceWithinActiveTurnAfterTeamRunCreate(t *testing.T) {

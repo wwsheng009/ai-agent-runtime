@@ -95,6 +95,9 @@ func TestLocalActorRegistryListIncludesBatchLedgerRows(t *testing.T) {
 	require.Equal(t, root.ID, list.Agents[0].ParentSessionID)
 	require.Equal(t, "demo-explorer", list.Agents[0].CurrentTaskID)
 	require.Equal(t, string(subagentbatch.TaskRunning), list.Agents[0].CurrentTaskStatus)
+	require.Equal(t, batch.BatchID, list.Agents[0].BatchID)
+	require.NotNil(t, list.Agents[0].Messageable)
+	require.False(t, *list.Agents[0].Messageable)
 
 	// include_closed=true：终态行补齐；未绑定的失败任务以 task id 兜底可见。
 	list, err = host.ActorRegistry.List(ctx, root.ID, toolbroker.ListAgentsArgs{IncludeClosed: true})
@@ -108,6 +111,9 @@ func TestLocalActorRegistryListIncludesBatchLedgerRows(t *testing.T) {
 	require.Equal(t, "demo-implementer", byID["demo-implementer"].SessionID)
 	require.Equal(t, string(runtimechat.SessionStopped), byID["demo-implementer"].Status)
 	require.Contains(t, byID["demo-implementer"].Error, "single_writer")
+	require.Equal(t, batch.BatchID, byID["demo-implementer"].BatchID)
+	require.NotNil(t, byID["demo-implementer"].Messageable)
+	require.False(t, *byID["demo-implementer"].Messageable)
 
 	// path_prefix 收窄到子树时账本行不参与过滤命中（无 agent 路径，不合成）。
 	list, err = host.ActorRegistry.List(ctx, root.ID, toolbroker.ListAgentsArgs{PathPrefix: "/root/subagent_demo-explorer_abc"})
@@ -151,9 +157,10 @@ func TestLocalActorRegistryListPathPrefixHonorsBoundaries(t *testing.T) {
 }
 
 // TestLocalActorRegistryRejectsMessagingBatchTaskTargets 锁定 2026-10-14 缺口：
-// 批任务 worker 不是可对话会话——subagent_send / subagent_followup / subagent_input 必须
+// 批任务子会话尚未物化时，subagent_send / subagent_followup / subagent_input 必须
 // 给出可行动拒绝（而非 ensureSession 为批任务伪造会话行、或 followup 起一次重复
-// 运行）。子会话 id 与 task id 两种寻址都要命中。
+// 运行）。真实会话物化后则由统一会话路径放行（见 executor 集成测试）。
+// 未绑定子会话的 target、未绑定终态 task id 与原始 batch id 都必须命中拒绝。
 func TestLocalActorRegistryRejectsMessagingBatchTaskTargets(t *testing.T) {
 	ctx := context.Background()
 	root := runtimechat.NewSession("batch-msg-user")
@@ -167,6 +174,7 @@ func TestLocalActorRegistryRejectsMessagingBatchTaskTargets(t *testing.T) {
 	}
 	host.BaseSession = &ChatSession{RuntimeSession: root}
 	host.SubagentBatches = newTestSubagentBatchStore(t)
+	host.EventStore = runtimechat.NewInMemoryRuntimeStore(16)
 	host.ActorRegistry = newLocalActorRegistry(host)
 
 	const childSessionID = "subagent_guard-child_abc"
@@ -177,7 +185,7 @@ func TestLocalActorRegistryRejectsMessagingBatchTaskTargets(t *testing.T) {
 		ParentSessionID: root.ID,
 		ExecutionMode:   subagentbatch.ExecutionModeBackground,
 		Status:          subagentbatch.BatchRunning,
-		TaskCount:       1,
+		TaskCount:       2,
 		RunningCount:    1,
 		HeartbeatAt:     now,
 		CreatedAt:       now,
@@ -194,25 +202,59 @@ func TestLocalActorRegistryRejectsMessagingBatchTaskTargets(t *testing.T) {
 			ChildSessionID: childSessionID,
 			Status:         subagentbatch.TaskRunning,
 		},
+		{
+			TaskID:     "failed-unbound",
+			BatchID:    batch.BatchID,
+			OrderIndex: 2,
+			UpdatedAt:  now,
+			Version:    1,
+			Status:     subagentbatch.TaskFailed,
+			ErrorClass: "policy",
+			ErrorCode:  "single_writer",
+		},
 	})
 	require.NoError(t, err)
 	require.True(t, created)
 
-	for _, target := range []string{childSessionID, "guard-task"} {
+	for _, target := range []string{childSessionID, "guard-task", "failed-unbound"} {
 		_, sendErr := host.ActorRegistry.SendMessage(ctx, root.ID, toolbroker.AgentMessageArgs{Target: target, Message: "steer"})
 		require.ErrorIs(t, sendErr, toolbroker.ErrAgentBatchTaskNotMessageable, "target %q", target)
 		require.Contains(t, sendErr.Error(), "next_action=wait")
 	}
+	_, batchSendErr := host.ActorRegistry.SendMessage(ctx, root.ID, toolbroker.AgentMessageArgs{Target: batch.BatchID, Message: "steer"})
+	require.ErrorIs(t, batchSendErr, toolbroker.ErrAgentBatchIDNotSession)
+	require.Contains(t, batchSendErr.Error(), "use_task_or_child_id")
 	_, followupErr := host.ActorRegistry.FollowupTask(ctx, root.ID, toolbroker.AgentMessageArgs{Target: childSessionID, Message: "go"})
 	require.ErrorIs(t, followupErr, toolbroker.ErrAgentBatchTaskNotMessageable)
 	_, inputErr := host.ActorRegistry.SendInput(ctx, toolbroker.SendAgentInputArgs{ID: childSessionID, Message: "steer"})
 	require.ErrorIs(t, inputErr, toolbroker.ErrAgentBatchTaskNotMessageable)
+	_, batchInputErr := host.ActorRegistry.SendInput(ctx, toolbroker.SendAgentInputArgs{ID: batch.BatchID, Message: "steer"})
+	require.ErrorIs(t, batchInputErr, toolbroker.ErrAgentBatchIDNotSession)
+
+	// Session-only tools must reject batch workers before ensureSession/GetOrCreate
+	// can fabricate a session row or actor. Batch ids are rejected by the shared
+	// target resolver; task ids and child_session_id by the batch-ledger guard.
+	for _, target := range []string{childSessionID, "failed-unbound"} {
+		_, resumeErr := host.ActorRegistry.Resume(ctx, target)
+		require.ErrorIs(t, resumeErr, toolbroker.ErrAgentBatchTaskNotMessageable, "resume target %q", target)
+		_, approvalErr := host.ActorRegistry.ResolveApproval(ctx, toolbroker.ResolveAgentApprovalArgs{ID: target, RequestID: "req-1", Allow: true})
+		require.ErrorIs(t, approvalErr, toolbroker.ErrAgentBatchTaskNotMessageable, "approve target %q", target)
+		require.ErrorIs(t, host.ActorRegistry.AnswerQuestion(ctx, target, "q-1", "yes"), toolbroker.ErrAgentBatchTaskNotMessageable, "answer target %q", target)
+		_, applyErr := host.ActorRegistry.ApplyWorktree(ctx, toolbroker.ApplyAgentWorktreeArgs{ID: target})
+		require.ErrorIs(t, applyErr, toolbroker.ErrAgentBatchTaskNotMessageable, "apply target %q", target)
+		_, discardErr := host.ActorRegistry.DiscardWorktree(ctx, toolbroker.DiscardAgentWorktreeArgs{ID: target})
+		require.ErrorIs(t, discardErr, toolbroker.ErrAgentBatchTaskNotMessageable, "discard target %q", target)
+	}
+	_, eventsErr := host.ActorRegistry.ReadEvents(ctx, toolbroker.ReadAgentEventsArgs{ID: batch.BatchID})
+	require.ErrorIs(t, eventsErr, toolbroker.ErrAgentBatchIDNotSession)
 
 	// 拒绝必须先于任何副作用：不得为批任务伪造会话行，也不得为它建 actor。
-	if _, loadErr := host.SessionStore.Load(ctx, childSessionID); !errors.Is(loadErr, runtimechat.ErrSessionNotFound) {
-		t.Fatalf("batch worker must not get a fabricated session row, got load err=%v", loadErr)
-	}
-	if _, ok := host.SessionHub.Get(childSessionID); ok {
-		t.Fatalf("batch worker must not get an actor")
+	for _, id := range []string{childSessionID, "failed-unbound", batch.BatchID} {
+		if _, loadErr := host.SessionStore.Load(ctx, id); !errors.Is(loadErr, runtimechat.ErrSessionNotFound) {
+			t.Fatalf("target %q must not get a fabricated session row, got load err=%v", id, loadErr)
+		}
+		if _, ok := host.SessionHub.Get(id); ok {
+			t.Fatalf("target %q must not get an actor", id)
+		}
 	}
 }

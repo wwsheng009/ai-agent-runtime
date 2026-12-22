@@ -159,13 +159,9 @@ func (g *Gate) filterMessagesForTurn(ctx context.Context, parentSessionID, turnI
 	return g.filterStaleDirectGenerations(ctx, parentSessionID, turnID, current)
 }
 
-// filterStaleDirectGenerations prevents a terminal from an older execution
-// generation from satisfying the same task after a later direct execution has
-// been registered. The legacy required-task ledger is keyed by task id, so the
-// generation binding is the only durable signal that a retry has replaced the
-// previous execution. We only apply the filter for generations greater than
-// one; generation one remains compatible with generic/batch messages that
-// predate direct execution bindings.
+// filterStaleDirectGenerations requires reports for a bound direct task to
+// match its current turn and generation exactly, including generation one.
+// Unbound generic/batch tasks are unaffected by other tasks' direct bindings.
 func (g *Gate) filterStaleDirectGenerations(
 	ctx context.Context,
 	parentSessionID, turnID string,
@@ -181,9 +177,6 @@ func (g *Gate) filterStaleDirectGenerations(
 	}
 	latestGeneration := make(map[string]int64)
 	for _, execution := range executions {
-		if execution.ExecutionGeneration <= 1 {
-			continue
-		}
 		if execution.ExecutionGeneration > latestGeneration[execution.TaskID] {
 			latestGeneration[execution.TaskID] = execution.ExecutionGeneration
 		}
@@ -194,7 +187,9 @@ func (g *Gate) filterStaleDirectGenerations(
 	filtered := make([]agentmailbox.Message, 0, len(messages))
 	for _, message := range messages {
 		generation, ok := latestGeneration[message.TaskID]
-		if !ok || agentmailbox.ExecutionGenerationOf(message) >= generation {
+		// Compare the producer's explicit generation; a legacy generation-zero
+		// terminal is not evidence for a generation-one direct execution.
+		if !ok || (message.OriginTurnID == turnID && message.ExecutionGeneration == generation) {
 			filtered = append(filtered, message)
 		}
 	}

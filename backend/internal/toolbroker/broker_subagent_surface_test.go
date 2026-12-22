@@ -224,10 +224,16 @@ func TestSubagentAnswerDispatchesToController(t *testing.T) {
 	require.Equal(t, "child-1", stub.gotSessionID)
 	require.Equal(t, "question-1", stub.gotQuestionID)
 	require.Equal(t, "use staging", stub.gotAnswer)
-	require.Equal(t, true, metadata["answered"])
+	require.Equal(t, true, metadata["accepted"])
+	require.Equal(t, true, metadata["queued"])
+	require.NotContains(t, metadata, "answered")
 	payload, ok := result.(map[string]interface{})
 	require.True(t, ok)
 	require.Equal(t, "question-1", payload["question_id"])
+	require.Equal(t, "signal_queued", payload["status"])
+	require.Equal(t, AgentMailboxSignalAnswer, payload["signal"])
+	require.Contains(t, payload["next_action"], "subagent_wait")
+	require.NotContains(t, payload, "answered", "delivery must not claim the recipient applied the answer")
 }
 
 func TestSubagentWaitDefinitionIsMailboxOnly(t *testing.T) {
@@ -249,4 +255,48 @@ func TestSubagentWaitDefinitionIsMailboxOnly(t *testing.T) {
 	require.NotContains(t, properties, "ids")
 	require.NotContains(t, properties, "session_ids")
 	require.NotContains(t, wait.Description, "obligations")
+}
+
+// Only List is implemented: any attempt to close, resume, or otherwise manage a
+// child through the embedded nil controller fails this read-only routing test.
+type statusQuerySurfaceStub struct {
+	AgentSessionController
+	status      string
+	calls       int
+	gotParentID string
+	gotArgs     ListAgentsArgs
+}
+
+func (s *statusQuerySurfaceStub) List(_ context.Context, parentID string, args ListAgentsArgs) (*AgentListResult, error) {
+	s.calls++
+	s.gotParentID = parentID
+	s.gotArgs = args
+	return &AgentListResult{
+		Agents: []AgentStatusResult{{ID: "child-1", SessionID: "child-1", Status: s.status, Exists: true}},
+		Count:  1,
+	}, nil
+}
+
+func TestSubagentListQueriesStatusWithoutLifecycleCalls(t *testing.T) {
+	for _, status := range []string{"running", "waiting_approval", "completed", "closed"} {
+		t.Run(status, func(t *testing.T) {
+			stub := &statusQuerySurfaceStub{status: status}
+			broker := &Broker{AgentSessions: stub}
+			result, metadata, err := broker.ExecuteToolCall(context.Background(), "parent", types.ToolCall{
+				ID:   "call-status",
+				Name: ToolSubagentList,
+				Args: map[string]interface{}{"include_closed": true},
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, stub.calls)
+			require.Equal(t, "parent", stub.gotParentID)
+			require.True(t, stub.gotArgs.IncludeClosed)
+			payload, ok := result.(*AgentListResult)
+			require.True(t, ok)
+			require.Len(t, payload.Agents, 1)
+			require.Equal(t, status, payload.Agents[0].Status)
+			require.Equal(t, status, stub.status, "observing status must not change it")
+			require.NotContains(t, metadata, "mailbox_ack_seq", "status queries do not consume terminal reports")
+		})
+	}
 }

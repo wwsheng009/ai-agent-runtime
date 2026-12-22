@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
-	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
@@ -49,11 +48,17 @@ func TestSessionAgentControllerCloseDurableTargetsReportsIntent(t *testing.T) {
 			}
 			receipt, err := controller.Close(ctx, target)
 			require.NoError(t, err)
-			require.True(t, receipt.Exists)
-			require.Equal(t, "running", receipt.Status)
-			require.Equal(t, "wait_for_durable_terminal", receipt.NextAction)
-			require.NotEmpty(t, receipt.CloseTargets)
-			require.NotEmpty(t, receipt.CloseTargets[0].CancelRequestedAt)
+			require.True(t, receipt.Accepted)
+			require.True(t, receipt.Queued)
+			require.False(t, receipt.Exists, "acceptance must not claim a runtime observation")
+			require.Equal(t, "signal_queued", receipt.Status)
+			require.Contains(t, receipt.NextAction, "scheduler cancellation request accepted")
+			require.Contains(t, receipt.NextAction, "subagent_wait")
+			require.Empty(t, receipt.CloseTargets)
+			require.Empty(t, receipt.SignalTargets, "allocated identity is not a materialized mailbox recipient")
+			require.Empty(t, receipt.ExecutionStatus)
+			require.Empty(t, receipt.BatchStatus)
+			require.Zero(t, receipt.ClosedCount)
 			store := controller.handler.peekSubagentBatchStore()
 			batch, err := store.GetBatch(ctx, batchID)
 			require.NoError(t, err)
@@ -100,29 +105,40 @@ func TestSessionAgentControllerCloseQueuedBatchWithoutChild(t *testing.T) {
 	require.NoError(t, err)
 	receipt, err := controller.Close(ctx, "queued-close")
 	require.NoError(t, err)
-	require.True(t, receipt.Exists)
-	require.Equal(t, "canceled", receipt.ExecutionStatus)
-	require.Equal(t, "canceled", receipt.BatchStatus)
-	require.Equal(t, "stopped", receipt.Status)
+	require.True(t, receipt.Accepted)
+	require.True(t, receipt.Queued)
+	require.False(t, receipt.Exists)
+	require.Empty(t, receipt.ExecutionStatus)
+	require.Empty(t, receipt.BatchStatus)
+	require.Equal(t, "signal_queued", receipt.Status)
 	require.Zero(t, receipt.ClosedCount)
-	require.Empty(t, receipt.NextAction)
+	require.Contains(t, receipt.NextAction, "subagent_wait")
+	batch, err := controller.handler.peekSubagentBatchStore().GetBatch(ctx, "queued-close")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.BatchQueued, batch.Status)
+	require.NotNil(t, batch.CancelRequestedAt)
+	require.Empty(t, batch.OwnerID)
+	require.Empty(t, batch.FencingToken)
+	require.Nil(t, batch.FinishedAt)
+	task, err := controller.handler.peekSubagentBatchStore().GetTask(ctx, "queued-close", "queued")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.TaskReady, task.Status)
+	require.Empty(t, task.ResultSummary, "scheduler must produce the eventual terminal")
 }
 
 func TestSessionAgentControllerCloseMixedDescendantKeepsAncestorsAndSiblings(t *testing.T) {
 	for _, target := range []string{"/root/plain/child-n", "child-n", "nested-task"} {
 		t.Run(target, func(t *testing.T) {
-			controller, _ := newAPITaskIdentityFixture(t, false)
+			f := newAPIMailboxSignalFixture(t)
+			controller := f.controller
 			ctx := context.Background()
-			storage := chat.NewInMemoryStorage()
-			manager := chat.NewSessionManager(storage, nil)
-			t.Cleanup(manager.Stop)
-			controller.handler.SetSessionManager(manager)
+			controller.handler.SetSubagentBatchStore(newAPISupervisionBatchStore(t))
 			identities, err := agentcontrol.NewSQLiteGlobalAgentRegistryStore(&agentcontrol.GlobalAgentStoreConfig{Path: filepath.Join(t.TempDir(), "agents.db")})
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = identities.Close() })
-			controller.handler.SetAgentControlAgentStore(identities)
-			t.Cleanup(func() { controller.handler.SetAgentControlAgentStore(nil) })
-			t.Cleanup(controller.handler.getSessionHub().StopAll)
+			// Keep lifecycle reconciliation offline: this test observes only
+			// the tool's transport, not a concurrently running recipient.
+			controller.handler.agentControlAgentStore = identities
 			for _, node := range []struct{ id, parent, path string }{
 				{apiTaskIdentityParent, "", "/root"},
 				{"observer", apiTaskIdentityParent, "/root/observer"},
@@ -131,11 +147,7 @@ func TestSessionAgentControllerCloseMixedDescendantKeepsAncestorsAndSiblings(t *
 				{"middle", "child-n", "/root/plain/child-n/middle"},
 				{"sibling", "plain", "/root/plain/sibling"},
 			} {
-				session := &chat.Session{ID: node.id, UserID: "close-user", State: chat.StateActive}
-				session.SetContext(toolbroker.AgentSessionContextRootSessionID, apiTaskIdentityParent)
-				session.SetContext(toolbroker.AgentSessionContextParentSessionID, node.parent)
-				session.SetContext(toolbroker.AgentSessionContextPath, node.path)
-				require.NoError(t, storage.Save(ctx, session))
+				f.addSession(t, node.id, node.parent, node.path, apiTaskIdentityParent)
 				_, err := identities.UpsertAgentControlAgent(ctx, agentcontrol.AgentRecord{
 					AgentID: node.id, RootSessionID: apiTaskIdentityParent, SessionID: node.id,
 					ParentSessionID: node.parent, AgentPath: node.path,
@@ -155,16 +167,36 @@ func TestSessionAgentControllerCloseMixedDescendantKeepsAncestorsAndSiblings(t *
 				subagentbatch.SubagentTaskRecord{TaskID: "sibling-task", ChildSessionID: "sibling", Status: subagentbatch.TaskRunning})
 			seed("deep", "middle", "middle", subagentbatch.SubagentTaskRecord{TaskID: "unbound", Status: subagentbatch.TaskRunning})
 			seed("foreign", "other-root", "middle", subagentbatch.SubagentTaskRecord{TaskID: "foreign-task", ChildSessionID: "foreign-child"})
+			beforeSessions, err := f.storage.List(ctx, "signal-user")
+			require.NoError(t, err)
+			beforeRecords, err := identities.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
+			require.NoError(t, err)
+			beforeTasks := make(map[string][]subagentbatch.SubagentTaskRecord)
+			for _, id := range []string{"nested", "deep", "foreign"} {
+				beforeTasks[id], err = store.ListTasks(ctx, id)
+				require.NoError(t, err)
+			}
 			caller := "observer"
 			if target == "nested-task" {
 				caller = "plain"
 			}
 			receipt, err := controller.Close(toolctx.WithSessionID(ctx, caller), target)
 			require.NoError(t, err)
-			require.ElementsMatch(t, []string{"child-n", "middle"}, receipt.ClosedSessionIDs)
-			require.Equal(t, "running", receipt.ExecutionStatus)
-			require.Equal(t, "wait_for_durable_terminal", receipt.NextAction)
-			require.Len(t, receipt.CloseTargets, 2)
+			require.True(t, receipt.Accepted)
+			require.Equal(t, "signal_queued", receipt.Status)
+			require.ElementsMatch(t, []string{"child-n", "middle"}, receipt.SignalTargets)
+			require.Empty(t, receipt.ClosedSessionIDs)
+			require.Zero(t, receipt.ClosedCount)
+			require.Empty(t, receipt.ExecutionStatus)
+			require.Empty(t, receipt.CloseTargets)
+			require.Contains(t, receipt.NextAction, "subagent_wait")
+			for _, id := range receipt.SignalTargets {
+				mail, err := f.store.ListAgentControlMailbox(ctx, id, 0, 10)
+				require.NoError(t, err)
+				require.Len(t, mail, 1)
+				require.Equal(t, caller, mail[0].FromAgent)
+				require.Equal(t, toolbroker.AgentMailboxSignalClose, mail[0].Metadata["signal"])
+			}
 			requests, err := store.(subagentbatch.TaskCancellationStore).ListTaskCancellationRequests(ctx, "nested")
 			require.NoError(t, err)
 			require.Len(t, requests, 1)
@@ -177,16 +209,21 @@ func TestSessionAgentControllerCloseMixedDescendantKeepsAncestorsAndSiblings(t *
 			deep, err := store.GetBatch(ctx, "deep")
 			require.NoError(t, err)
 			require.NotNil(t, deep.CancelRequestedAt)
-			for _, id := range []string{apiTaskIdentityParent, "plain", "observer", "sibling"} {
-				session, err := manager.Get(ctx, id)
+			for _, before := range beforeSessions {
+				session, err := f.storage.Load(ctx, before.ID)
 				require.NoError(t, err)
-				require.Equal(t, chat.StateActive, session.State, id)
+				require.Equal(t, before, session, before.ID)
 			}
-			closed, err := identities.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{RootSessionID: apiTaskIdentityParent, IncludeClosed: true})
+			for id, before := range beforeTasks {
+				tasks, err := store.ListTasks(ctx, id)
+				require.NoError(t, err)
+				require.Equal(t, before, tasks, "only the scheduler may settle execution")
+			}
+			records, err := identities.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{IncludeClosed: true})
 			require.NoError(t, err)
-			for _, record := range closed {
-				require.Equal(t, record.SessionID == "child-n" || record.SessionID == "middle", record.Closed(), record.SessionID)
-			}
+			require.Equal(t, beforeRecords, records)
+			require.Zero(t, f.store.stateReads.Load())
+			require.Zero(t, f.store.stateWrites.Load())
 		})
 	}
 }

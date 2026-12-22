@@ -790,6 +790,39 @@ func TestRecoverStaleBatchMarksOrphanedAndDeliversTerminal(t *testing.T) {
 	}
 }
 
+func TestRecoverStaleBatchesSettlesParkedWholeBatchCancellation(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	now := subagentbatch.Now()
+	batch := &subagentbatch.SubagentBatch{
+		BatchID: "parked-whole-cancel", ParentSessionID: "parent-parked-cancel",
+		ExecutionMode: subagentbatch.ExecutionModeBackground, Status: subagentbatch.BatchParked,
+		TaskCount: 2, CreatedAt: now, UpdatedAt: now, HeartbeatAt: now, Version: 1,
+	}
+	created, err := store.CreateBatch(ctx, batch, []subagentbatch.SubagentTaskRecord{
+		{TaskID: "a", BatchID: batch.BatchID, Status: subagentbatch.TaskParked, Version: 1, UpdatedAt: now},
+		{TaskID: "b", BatchID: batch.BatchID, Status: subagentbatch.TaskParked, Version: 1, UpdatedAt: now},
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	require.NoError(t, coordinator.RequestCancel(ctx, batch.BatchID, "cancel parked batch"))
+	changed, err := coordinator.RecoverStaleBatches(ctx, 0, batch.ParentSessionID, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, changed)
+
+	got, err := store.GetBatch(ctx, batch.BatchID)
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.BatchCanceled, got.Status)
+	require.NotNil(t, got.FinishedAt)
+	for _, taskID := range []string{"a", "b"} {
+		task, getErr := store.GetTask(ctx, batch.BatchID, taskID)
+		require.NoError(t, getErr)
+		require.Equal(t, subagentbatch.TaskCanceled, task.Status)
+	}
+}
+
 func TestReplayTerminalDeliveryRetriesAfterSinkFailure(t *testing.T) {
 	store := testStore(t)
 	now := subagentbatch.Now()

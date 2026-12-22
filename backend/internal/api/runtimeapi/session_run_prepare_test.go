@@ -11,6 +11,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/planmode"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
+	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 func TestPrepareSessionAgentForRunRefreshesRootsPromptAndPlanMode(t *testing.T) {
@@ -40,4 +42,31 @@ func TestPrepareSessionAgentForRunRefreshesRootsPromptAndPlanMode(t *testing.T) 
 	session.SetContext(sessionmeta.SystemPromptFrozen, "anchored-head")
 	require.NoError(t, handler.prepareSessionAgentForRun(ctx, apiAgent, nil, true, session))
 	require.Equal(t, "anchored-head", apiAgent.GetConfig().SystemPrompt)
+}
+
+func TestPrepareSessionAgentForRunDoesNotWidenRoleToolAllowlist(t *testing.T) {
+	ctx := context.Background()
+	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "role-tool-policy.db")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	handler := NewHandler(nil, nil, nil)
+	session := chat.NewSession("role-worker-user")
+	session.SetContext(toolbroker.AgentSessionContextAgentType, "goal-live-verifier")
+	session.SetContext(toolbroker.AgentSessionContextRolePromptExternal, true)
+
+	apiAgent := agent.NewAgent(&agent.Config{
+		Name:  "role-worker",
+		Model: "test-model",
+	}, nil)
+	apiAgent.SetToolExecutionPolicy(agent.NewToolExecutionPolicy([]string{"team_task_report"}, false))
+	apiAgent.SetToolBroker(&toolbroker.Broker{TeamStore: store})
+
+	require.NoError(t, handler.prepareSessionAgentForRunPolicy(ctx, apiAgent, nil, false, session, true))
+	policy := apiAgent.GetToolExecutionPolicy()
+	require.NotNil(t, policy)
+	require.True(t, policy.AllowedTools["team_task_report"])
+	require.False(t, policy.AllowedTools[toolbroker.ToolTeamRunCreate],
+		"role-scoped tool policy must not be widened by the base-session sync")
+	require.False(t, policy.AllowedTools[toolbroker.ToolTeamRunPlanPropose])
 }

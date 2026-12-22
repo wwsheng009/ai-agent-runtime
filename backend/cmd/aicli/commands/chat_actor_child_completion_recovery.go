@@ -2,11 +2,13 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -20,23 +22,20 @@ import (
 // batch（subagent_spawn_batch）有启动重放（localSubagentBatchStartupReplay），轻量子会话
 // 没有 —— 本文件补上这两条收敛：
 //
-//  1. rebindLocalChildCompletionSubscriptions：宿主启动 + 子会话 resume 时为
-//     「属于本宿主根会话树、且未终态」的子会话重建进程内完成订阅（未来不再丢）。
-//  2. replayLocalChildCompletions：宿主启动时扫描子会话尾部事件，把「已有
-//     session_end/session_interrupted 但父会话尚无对应完成投影」的子会话补投影
-//     一次（过去/重启期间丢掉的终态不再依赖内存订阅；ProjectAgentCompletion 内部
-//     同时收敛子会话的 execution run 与 run 级告警，覆盖 P1）。
+//  1. rebindLocalChildCompletionSubscriptions：宿主启动时为本根会话树中的
+//     direct child 重建订阅，跨多个执行保留，不靠生命周期状态推断结果。
+//  2. replayLocalChildCompletions：按事件携带的执行身份，修复有界尾部中所有
+//     缺失的真实 terminal。已有显示镜像不能替代 mailbox 结果。
 //
-// 重放的安全性依赖三处既有幂等：registry close 只动 active 行、completion 投影按
-// subject 版本 upsert、mailbox 以确定性 message id 去重；父侧 subagent.completed
-// 镜像事件由本文件的「已投影」闸门保证不重复追加。
+// mailbox 按执行身份仲裁；父侧不因执行完成而关闭 child 或其子树。显示镜像只
+// 用于展示去重，不是 required 结算或结果消费的依据。
 
 const (
-	// localChildCompletionReplayWindow 限制重放窗口：重启/崩溃窗口以小时计，
-	// 超出窗口的历史终态不再补投影（避免启动期把陈年子代理全部翻出来）。
+	// 无执行绑定的 legacy 事件才受时间窗口限制；有明确执行身份的结果不能
+	// 仅因时间久而丢弃。扫描数量仍由下面的候选数和尾部深度限制。
 	localChildCompletionReplayWindow = 48 * time.Hour
-	// localChildCompletionReplayScan 是子会话尾部事件扫描深度：终态事件总是
-	// 会话的最后几条，400 条足以跨过一次 turn 的收尾写入。
+	// localChildCompletionReplayScan 是一次恢复的尾部事件预算，不是任意长度
+	// 历史已被完整修复的保证。
 	localChildCompletionReplayScan = 400
 	// localChildCompletionMirrorScan 是父会话尾部扫描深度，用于判定"该终态
 	// 是否已经投影过"（镜像事件带 agent_id + source_event_trace_id）。
@@ -50,7 +49,7 @@ const (
 
 // localChildCompletionTailEventStore 是 EventStore 的尾部读取扩展（内置的
 // InMemoryRuntimeStore 与 SQLiteRuntimeStore 都已实现，见 chat_agent_transcript.go
-// 的同名口径）：判定"最后一次终态"要的是最近一页事件，而不是会话开头的事件。
+// 的同名口径）：恢复读取最近一页事件，而不是会话开头的事件。
 type localChildCompletionTailEventStore interface {
 	ListEventsBefore(ctx context.Context, sessionID string, beforeSeq int64, limit int) ([]runtimeevents.Event, error)
 }
@@ -183,7 +182,7 @@ func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context) 
 	}
 	tail, _ := h.EventStore.(localChildCompletionTailEventStore)
 	if tail == nil {
-		// 无尾部读取能力的存储无法判定"最后一次终态"：宁缺勿错，不重放。
+		// 无尾部读取能力时不把会话开头的一页冒充最新结果；仍可独立重建订阅。
 		return 0
 	}
 	rootSessionID := h.localChildCompletionRootSessionID()
@@ -199,6 +198,9 @@ func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context) 
 		if err != nil || session == nil {
 			continue
 		}
+		if agentcontrol.IsBatchWorkerSession(session) {
+			continue
+		}
 		parentSessionID := localChildParentSessionID(session)
 		if parentSessionID == "" {
 			continue
@@ -207,74 +209,56 @@ func (h *localChatRuntimeHost) replayLocalChildCompletions(ctx context.Context) 
 		if !strings.EqualFold(rootScopeID, rootSessionID) {
 			continue
 		}
-		terminal, ok := localChildLastTerminalEvent(ctx, tail, childSessionID)
-		if !ok {
+		terminals, readErr := localChildTerminalEvents(ctx, tail, childSessionID)
+		if readErr != nil {
 			continue
 		}
-		if !terminal.Timestamp.IsZero() && now.Sub(terminal.Timestamp) > localChildCompletionReplayWindow {
-			continue
-		}
-		// 终态之后子会话又有新动作（例如已被 resume 并跑起新一轮）：该终态属于
-		// 历史，不重放——避免给正在运行的子代理补一条"已完成"。
-		if h.RuntimeStore != nil {
-			// 只读 UpdatedAt：标量投影足够，避免解码 70 KB 的工具面 JSON。
-			state, stateErr := h.loadRuntimeStatus(ctx, childSessionID)
-			if stateErr != nil {
-				// A failed durable read cannot prove that this terminal event
-				// is still the current child run. Do not project or wake on
-				// ambiguous state; the terminal event remains the retry source.
+		for _, terminal := range terminals {
+			key, identityErr := agentmailbox.ResolveDirectCompletionKey(ctx, h.AgentMailbox, agentmailbox.DirectExecutionKey{
+				ParentSessionID: parentSessionID, TaskID: childSessionID,
+				OriginTurnID:        localSessionContextString(session, toolbroker.AgentSessionContextParentTurnID),
+				ExecutionGeneration: agentcontrol.ContextInt64(session, toolbroker.AgentSessionContextExecutionGeneration),
+			}, terminal.Payload)
+			if identityErr != nil {
 				continue
 			}
-			if state != nil && !state.UpdatedAt.IsZero() && !terminal.Timestamp.IsZero() && state.UpdatedAt.After(terminal.Timestamp) {
+			// Explicit event identity remains valid even after a later run has
+			// updated the session. Only unbound legacy history is time-limited.
+			if key.OriginTurnID == "" && !terminal.Timestamp.IsZero() && now.Sub(terminal.Timestamp) > localChildCompletionReplayWindow {
 				continue
 			}
+			if results, ok := h.AgentMailbox.(agentmailbox.DirectTerminalStore); ok && key.OriginTurnID != "" {
+				if _, found, err := results.ReadDirectTerminal(ctx, key); err != nil || found {
+					continue
+				}
+			}
+			if h.ActorRegistry.handleLocalChildTerminal(ctx, parentSessionID, session, terminal, localChildEventMetaFor(session), true) {
+				replayed++
+			}
 		}
-		alreadyProjected, projectionReadErr := h.localChildCompletionAlreadyProjected(ctx, tail, parentSessionID, childSessionID, strings.TrimSpace(terminal.TraceID))
-		if projectionReadErr != nil {
-			// A parent transcript read failure is not evidence that the mirror
-			// is absent. Stop this candidate rather than append a duplicate
-			// display mirror after a partial completion projection.
-			continue
-		}
-		if alreadyProjected {
-			continue
-		}
-		if !h.ActorRegistry.handleLocalChildTerminal(ctx, parentSessionID, session, terminal, localChildEventMetaFor(session), true) {
-			// The terminal event remains the recovery source. Do not count a
-			// partial projection as replayed and do not drain a wake until the
-			// completion mailbox/control projection has converged.
-			continue
-		}
-		replayed++
 	}
 	return replayed
 }
 
-// localChildLastTerminalEvent 在子会话尾部事件里找最近一次终态（session_end /
-// session_interrupted）。返回的事件带 payload.seq（读取层注入），因此重放生成的
-// mailbox delivery key 与实时路径同源、可跨重启去重。
-func localChildLastTerminalEvent(ctx context.Context, tail localChildCompletionTailEventStore, childSessionID string) (runtimeevents.Event, bool) {
+// localChildTerminalEvents returns every final completion in the bounded tail,
+// including earlier executions followed by a new parked/non-final turn.
+func localChildTerminalEvents(ctx context.Context, tail localChildCompletionTailEventStore, childSessionID string) ([]runtimeevents.Event, error) {
 	events, err := tail.ListEventsBefore(ctx, childSessionID, math.MaxInt64, localChildCompletionReplayScan)
 	if err != nil {
-		return runtimeevents.Event{}, false
+		return nil, err
 	}
-	for index := len(events) - 1; index >= 0; index-- {
-		switch strings.TrimSpace(events[index].Type) {
-		case runtimechat.EventSessionEnd, runtimechat.EventSessionInterrupted:
-			if !runtimechat.IsFinalChildCompletionEvent(events[index]) {
-				return runtimeevents.Event{}, false
-			}
-			return events[index], true
+	terminals := make([]runtimeevents.Event, 0)
+	for _, event := range events {
+		if runtimechat.IsFinalChildCompletionEvent(event) {
+			terminals = append(terminals, event)
 		}
 	}
-	return runtimeevents.Event{}, false
+	return terminals, nil
 }
 
-// localChildCompletionAlreadyProjected 判定父会话是否已经收到过该终态的完成投影：
-// 完成投影的三个产物在同一处理器里写出，父侧 subagent.completed 镜像带
-// agent_id + source_event_trace_id，是最便宜且稳定的判据（避免重放重复追加镜像
-// 事件污染父会话 transcript）。
-func (h *localChatRuntimeHost) localChildCompletionAlreadyProjected(ctx context.Context, tail localChildCompletionTailEventStore, parentSessionID, childSessionID, traceID string) (bool, error) {
+// localChildCompletionAlreadyProjected deduplicates display mirrors only. It
+// must never stand in for a durable terminal in the parent's result mailbox.
+func (h *localChatRuntimeHost) localChildCompletionAlreadyProjected(ctx context.Context, tail localChildCompletionTailEventStore, parentSessionID, childSessionID string, terminal runtimeevents.Event) (bool, error) {
 	events, err := tail.ListEventsBefore(ctx, parentSessionID, math.MaxInt64, localChildCompletionMirrorScan)
 	if err != nil {
 		return false, err
@@ -287,7 +271,15 @@ func (h *localChatRuntimeHost) localChildCompletionAlreadyProjected(ctx context.
 		if !strings.EqualFold(localChildPayloadString(event.Payload, "agent_id"), childSessionID) {
 			continue
 		}
-		if traceID != "" && !strings.EqualFold(localChildPayloadString(event.Payload, "source_event_trace_id"), traceID) {
+		if terminal.TraceID != "" && localChildPayloadString(event.Payload, "source_event_trace_id") != strings.TrimSpace(terminal.TraceID) {
+			continue
+		}
+		if !terminal.Timestamp.IsZero() && localChildPayloadString(event.Payload, "source_event_timestamp") != terminal.Timestamp.UTC().Format(time.RFC3339Nano) {
+			continue
+		}
+		if turn := localChildPayloadString(terminal.Payload, "origin_turn_id"); turn != "" &&
+			(turn != localChildPayloadString(event.Payload, "origin_turn_id") ||
+				fmt.Sprint(terminal.Payload["execution_generation"]) != fmt.Sprint(event.Payload["execution_generation"])) {
 			continue
 		}
 		return true, nil

@@ -220,15 +220,30 @@ func TestGateWithDurableSQLiteMailbox(t *testing.T) {
 }
 
 func TestLatestMessagesByTaskKeepsTerminalAcrossLaterProgressAndAttention(t *testing.T) {
-	messages := []agentmailbox.Message{
-		mailboxMessageSeq("done", "a", agentmailbox.KindTerminal, agentmailbox.StatusCompleted, 1),
-		mailboxMessageSeq("late-progress", "a", agentmailbox.KindProgress, agentmailbox.StatusRunning, 2),
-		mailboxMessageSeq("late-attention", "a", agentmailbox.KindAttention, agentmailbox.StatusNeedsAttention, 3),
-	}
-	latest := latestMessagesByTask(messages, []string{"a"})
-	message, ok := latest["a"]
-	if !ok || message.MessageID != "done" || message.Kind != agentmailbox.KindTerminal {
-		t.Fatalf("terminal must remain authoritative after later non-terminal reports: %+v", message)
+	for _, generation := range []int64{0, 1, 2} {
+		t.Run("generation-"+itoa(int(generation)), func(t *testing.T) {
+			messages := []agentmailbox.Message{
+				mailboxMessageSeq("done", "a", agentmailbox.KindTerminal, agentmailbox.StatusCompleted, 1),
+				mailboxMessageSeq("late-progress", "a", agentmailbox.KindProgress, agentmailbox.StatusRunning, 2),
+				mailboxMessageSeq("late-attention", "a", agentmailbox.KindAttention, agentmailbox.StatusNeedsAttention, 3),
+			}
+			for index := range messages {
+				messages[index].ExecutionGeneration = generation
+				if generation == 0 {
+					messages[index].OriginTurnID = ""
+				}
+			}
+			for _, reports := range [][]agentmailbox.Message{
+				messages,
+				{messages[2], messages[1], messages[0]},
+			} {
+				latest := latestMessagesByTask(reports, []string{"a"})
+				message, ok := latest["a"]
+				if !ok || message.MessageID != "done" || message.Kind != agentmailbox.KindTerminal {
+					t.Fatalf("terminal must remain authoritative after later non-terminal reports: %+v", message)
+				}
+			}
+		})
 	}
 }
 
@@ -253,54 +268,100 @@ func TestLatestMessagesByTaskDoesNotLetLateOlderGenerationWin(t *testing.T) {
 	}
 }
 
-func TestTurnGateDoesNotLetOlderGenerationSatisfyNewDirectExecution(t *testing.T) {
+func TestGateRequiresExactCurrentDirectExecution(t *testing.T) {
+	for _, generation := range []int64{1, 2} {
+		t.Run("generation-"+itoa(int(generation)), func(t *testing.T) {
+			tests := []struct {
+				name       string
+				turn       string
+				generation int64
+			}{
+				{name: "legacy", turn: "", generation: 0},
+				{name: "missing-turn", turn: "", generation: generation},
+				{name: "missing-generation", turn: "turn-1", generation: 0},
+				{name: "previous-turn", turn: "turn-0", generation: generation},
+				{name: "older-generation", turn: "turn-1", generation: generation - 1},
+				{name: "future-generation", turn: "turn-1", generation: generation + 1},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					ctx := context.Background()
+					store := agentmailbox.NewMemoryStore()
+					for current := int64(1); current <= generation; current++ {
+						if _, err := store.RegisterDirectRequiredTask(ctx, agentmailbox.DirectExecutionKey{
+							ParentSessionID: "parent", OriginTurnID: "turn-1",
+							TaskID: "child", ExecutionGeneration: current,
+						}); err != nil {
+							t.Fatalf("register generation %d: %v", current, err)
+						}
+					}
+					stale := mailboxMessage("stale", "child", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
+					stale.OriginTurnID, stale.ExecutionGeneration = tt.turn, tt.generation
+					storedStale := appendMessage(t, store, stale)
+					gate := NewGate(store)
+					condition := WaitCondition{TaskIDs: []string{"child"}, Mode: WaitAll}
+					wait, err := gate.ready(ctx, "parent", "turn-1", condition)
+					if err != nil || wait.Satisfied || len(wait.Messages) != 0 ||
+						len(wait.Pending) != 1 || wait.Pending[0] != "child" {
+						t.Fatalf("mismatched terminal must not satisfy step gate: (%+v, %v)", wait, err)
+					}
+					decision, err := gate.decide(ctx, "parent", "turn-1", condition.TaskIDs, storedStale.Seq)
+					if err != nil || decision.Finalize || decision.Reason != "pending_children" ||
+						len(decision.Pending) != 1 || decision.Pending[0] != "child" {
+						t.Fatalf("consumed mismatched terminal must not finalize turn: (%+v, %v)", decision, err)
+					}
+
+					current := mailboxMessage("current", "child", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
+					current.ExecutionGeneration = generation
+					storedCurrent := appendMessage(t, store, current)
+					stale.MessageID = "late-stale"
+					appendMessage(t, store, stale)
+					wait, err = gate.ready(ctx, "parent", "turn-1", condition)
+					if err != nil || !wait.Satisfied || len(wait.Messages) != 1 ||
+						wait.Messages[0].MessageID != storedCurrent.MessageID {
+						t.Fatalf("only the exact current terminal may satisfy step gate: (%+v, %v)", wait, err)
+					}
+					decision, err = gate.decide(ctx, "parent", "turn-1", condition.TaskIDs, storedStale.Seq)
+					if err != nil || decision.Finalize || decision.Reason != "unconsumed_results" ||
+						len(decision.MissingResults) != 1 || decision.MissingResults[0] != "child" {
+						t.Fatalf("current terminal must require consumption: (%+v, %v)", decision, err)
+					}
+					decision, err = gate.decide(ctx, "parent", "turn-1", condition.TaskIDs, storedCurrent.Seq)
+					if err != nil || !decision.Finalize || decision.Reason != "finalized" {
+						t.Fatalf("consumed current terminal must finalize despite late mismatches: (%+v, %v)", decision, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestGateKeepsGenericAndBatchTasksIndependentOfUnrelatedDirectBindings(t *testing.T) {
 	ctx := context.Background()
 	store := agentmailbox.NewMemoryStore()
-	bindings := agentmailbox.DirectExecutionBindingStore(store)
-	first := agentmailbox.DirectExecutionKey{
-		ParentSessionID: "parent", OriginTurnID: "turn-1", TaskID: "child", ExecutionGeneration: 1,
+	for _, key := range []agentmailbox.DirectExecutionKey{
+		{ParentSessionID: "parent", OriginTurnID: "turn-1", TaskID: "other", ExecutionGeneration: 1},
+		{ParentSessionID: "parent", OriginTurnID: "turn-1", TaskID: "other", ExecutionGeneration: 2},
+		{ParentSessionID: "parent", OriginTurnID: "turn-0", TaskID: "generic", ExecutionGeneration: 3},
+		{ParentSessionID: "other-parent", OriginTurnID: "turn-1", TaskID: "batch-task", ExecutionGeneration: 3},
+	} {
+		if _, err := store.RegisterDirectRequiredTask(ctx, key); err != nil {
+			t.Fatalf("register unrelated execution %+v: %v", key, err)
+		}
 	}
-	second := first
-	second.ExecutionGeneration = 2
-	if _, err := bindings.RegisterDirectRequiredTask(ctx, first); err != nil {
-		t.Fatalf("register generation 1: %v", err)
-	}
-	if _, err := bindings.RegisterDirectRequiredTask(ctx, second); err != nil {
-		t.Fatalf("register generation 2: %v", err)
-	}
-	older := mailboxMessage("child-generation-1", "child", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
-	older.ExecutionGeneration = 1
-	storedOlder, _, err := store.Append(ctx, older)
-	if err != nil {
-		t.Fatalf("append generation 1: %v", err)
-	}
-
+	generic := mailboxMessage("generic-done", "generic", agentmailbox.KindTerminal, agentmailbox.StatusCompleted)
+	generic.OriginTurnID = ""
+	appendMessage(t, store, generic)
+	batch := appendMessage(t, store, mailboxMessage("batch-done", "batch-task", agentmailbox.KindTerminal, agentmailbox.StatusFailed))
 	gate := NewGate(store)
-	decision, err := gate.decide(ctx, "parent", "turn-1", []string{"child"}, storedOlder.Seq)
-	if err != nil {
-		t.Fatalf("decide before generation 2: %v", err)
+	condition := WaitCondition{TaskIDs: []string{"generic", "batch-task"}, Mode: WaitAll}
+	wait, err := gate.ready(ctx, "parent", "turn-1", condition)
+	if err != nil || !wait.Satisfied || len(wait.Messages) != 2 || len(wait.Pending) != 0 {
+		t.Fatalf("unrelated bindings must not affect generic/batch readiness: (%+v, %v)", wait, err)
 	}
-	if decision.Finalize || decision.Reason != "pending_children" || len(decision.Pending) != 1 {
-		t.Fatalf("older generation must not satisfy generation 2: %+v", decision)
-	}
-
-	newer := older
-	newer.MessageID = "child-generation-2"
-	newer.ExecutionGeneration = 2
-	storedNewer, _, err := store.Append(ctx, newer)
-	if err != nil {
-		t.Fatalf("append generation 2: %v", err)
-	}
-	decision, err = gate.decide(ctx, "parent", "turn-1", []string{"child"}, storedOlder.Seq)
-	if err != nil {
-		t.Fatalf("decide with unconsumed generation 2: %v", err)
-	}
-	if decision.Finalize || decision.Reason != "unconsumed_results" || len(decision.MissingResults) != 1 {
-		t.Fatalf("generation 2 terminal must require consumption: %+v", decision)
-	}
-	decision, err = gate.decide(ctx, "parent", "turn-1", []string{"child"}, storedNewer.Seq)
-	if err != nil || !decision.Finalize {
-		t.Fatalf("generation 2 terminal after consumption = (%+v, %v)", decision, err)
+	decision, err := gate.decide(ctx, "parent", "turn-1", condition.TaskIDs, batch.Seq)
+	if err != nil || !decision.Finalize || decision.Reason != "finalized" {
+		t.Fatalf("consumed generic/batch results must finalize: (%+v, %v)", decision, err)
 	}
 }
 
