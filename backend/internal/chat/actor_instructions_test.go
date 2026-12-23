@@ -94,6 +94,24 @@ func TestMailboxInstructionsFinalizingNaturalResultWins(t *testing.T) {
 	require.False(t, run.abandoned.Load())
 }
 
+func TestInterruptParkedTurnPublishesExactTurnIdentity(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	ctx := context.Background()
+	require.NoError(t, h.actor.updateState(ctx, func(state *RuntimeState) error {
+		state.Status = SessionIdle
+		state.CurrentTurnID, state.CurrentEpisodeID = "parked-interrupt-turn", "parked-interrupt-episode"
+		state.TurnPhase = ParentTurnPhaseWaiting
+		return nil
+	}))
+	reply := make(chan InterruptOutcome, 1)
+	h.actor.handleInterrupt(Interrupt{Ctx: ctx, TurnID: "parked-interrupt-turn", Reply: reply})
+	require.Equal(t, InterruptOutcome{ActiveRunCancelled: false}, <-reply)
+	event := findEventType(h.events(t), EventSessionInterrupted)
+	require.NotNil(t, event)
+	require.Equal(t, "parked-interrupt-turn", event.Payload["turn_id"])
+	require.Equal(t, true, event.Payload["final"])
+}
+
 func TestMailboxInstructionsCloseRetiresParkedTurnAndRejectsQueuedWork(t *testing.T) {
 	h := newTriggerDrainHarness(t)
 	ctx := context.Background()

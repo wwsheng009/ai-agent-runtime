@@ -25,6 +25,7 @@ func (h *Handler) SessionDeps(sessionID string) runtimehost.Deps {
 		EventStore:   h.getSessionEventStore(),
 		EventBus:     h.getRuntimeEventBus(),
 		LLMRuntime:   h.llmRuntime,
+		DirectClose:  apiDirectCloseHooks(h),
 	}
 	if rt := h.MemoryRuntime(); rt != nil && rt.Config.TurnDigestEnabled {
 		deps.TurnDigestSink = rt

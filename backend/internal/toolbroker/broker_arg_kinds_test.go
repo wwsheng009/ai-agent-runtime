@@ -27,7 +27,6 @@ func TestValidateBrokerToolArgKindsRejectsMismatchedKinds(t *testing.T) {
 		{"task context mark_read as string", ToolTeamTaskContext, "mark_read", "1", toolArgFieldBool},
 		{"list include_closed as string", ToolSubagentList, "include_closed", "true", toolArgFieldBool},
 		{"outcome notify_lead as string", ToolTeamTaskReport, "notify_lead", "true", toolArgFieldBool},
-		{"block auto_replan as number", ToolTeamTaskBlock, "auto_replan", 1, toolArgFieldBool},
 		{"wait team require_summary as string", ToolTeamWait, "require_summary", "yes", toolArgFieldBool},
 		{"ask required as string", ToolAskUserQuestion, "required", "false", toolArgFieldBool},
 		{"answer question id as number", ToolSubagentAnswer, "question_id", 42, toolArgFieldString},

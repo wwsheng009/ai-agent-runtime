@@ -39,7 +39,7 @@ func newLeadSummaryBusyFixture(t *testing.T) (*SQLiteStore, string) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{TeamID: teamID, Title: "Completed task", Goal: "ship the feature", Status: TaskStatusDone})
 	require.NoError(t, err)

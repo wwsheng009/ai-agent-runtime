@@ -7,11 +7,11 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 )
 
-func TestDefaultCapabilityResolverTreatsReportTaskOutcomeAsReadOnly(t *testing.T) {
+func TestDefaultCapabilityResolverTreatsTeamTaskReportAsReadOnly(t *testing.T) {
 	resolver := DefaultCapabilityResolver{}
 
 	caps := resolver.Resolve(EvalRequest{
-		ToolName: "report_task_outcome",
+		ToolName: "team_task_report",
 	})
 
 	assert.Equal(t, []Capability{CapReadOnly}, caps)
@@ -19,9 +19,8 @@ func TestDefaultCapabilityResolverTreatsReportTaskOutcomeAsReadOnly(t *testing.T
 
 // 规范名一律对齐**命名契约**（broker 暴露面口径 <domain>_<verb>）：legacy 拼写
 // 必须归一到契约名；policy 内部的旧口径（spawn_agent/list_agents/... ）已退役。
-func TestNormalizeToolNameMapsReportTaskOutcomeAliases(t *testing.T) {
-	assert.Equal(t, "team_task_report", normalizeToolName("reporttaskoutcome"))
-	assert.Equal(t, "team_task_report", normalizeToolName("report-task-outcome"))
+func TestNormalizeToolNameKeepsTeamTaskReportCanonical(t *testing.T) {
+	assert.Equal(t, "team_task_report", normalizeToolName("team_task_report"))
 	assert.Equal(t, "subagent_spawn", normalizeToolName("spawnagent"))
 	assert.Equal(t, "subagent_list", normalizeToolName("listagents"))
 	assert.Equal(t, "subagent_send", normalizeToolName("sendmessage"))

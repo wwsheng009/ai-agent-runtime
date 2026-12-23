@@ -12,25 +12,25 @@ func TestContextBuilderIncludesTeammateSummary(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     "mate-idle",
 		TeamID: teamID,
-		State:  TeammateStateIdle,
+		State:  RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     "mate-busy",
 		TeamID: teamID,
-		State:  TeammateStateBusy,
+		State:  RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     "mate-offline",
 		TeamID: teamID,
-		State:  TeammateStateOffline,
+		State:  RunWorkerStateOffline,
 	})
 	require.NoError(t, err)
 
@@ -46,7 +46,7 @@ func TestContextBuilderIncludesCurrentTaskInputs(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	taskID, err := store.CreateTask(ctx, Task{
@@ -69,7 +69,7 @@ func TestContextBuilderDoesNotPrefixTaskIDsWithHash(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	taskID, err := store.CreateTask(ctx, Task{

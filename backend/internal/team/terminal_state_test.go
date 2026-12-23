@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReconcileTerminalTeamStateDoesNotDuplicateSummarySideEffects(t *testing.T) {
+func TestReconcileTerminalRunStateDoesNotDuplicateSummarySideEffects(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status:        TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status:        RunStatusActive,
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func TestReconcileTerminalTeamStateDoesNotDuplicateSummarySideEffects(t *testing
 	}
 	mailbox := NewMailboxService(store)
 
-	first, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	first, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store:   store,
 		Planner: planner,
 		Mailbox: mailbox,
@@ -46,10 +46,10 @@ func TestReconcileTerminalTeamStateDoesNotDuplicateSummarySideEffects(t *testing
 	require.NoError(t, err)
 	require.NotNil(t, first)
 	assert.True(t, first.Terminal)
-	assert.Equal(t, TeamStatusDone, first.Status)
+	assert.Equal(t, RunStatusDone, first.Status)
 	assert.Equal(t, "final team summary", first.Summary)
 
-	second, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	second, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store:   store,
 		Planner: planner,
 		Mailbox: mailbox,
@@ -57,7 +57,7 @@ func TestReconcileTerminalTeamStateDoesNotDuplicateSummarySideEffects(t *testing
 	require.NoError(t, err)
 	require.NotNil(t, second)
 	assert.True(t, second.Terminal)
-	assert.Equal(t, TeamStatusDone, second.Status)
+	assert.Equal(t, RunStatusDone, second.Status)
 	assert.Equal(t, "final team summary", second.Summary)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
@@ -81,11 +81,11 @@ func TestReconcileTerminalTeamStateDoesNotDuplicateSummarySideEffects(t *testing
 	assert.Equal(t, "final team summary", messages[0].Body)
 }
 
-func TestReconcileTerminalTeamStateConcurrentCallsPublishOneSummary(t *testing.T) {
+func TestReconcileTerminalRunStateConcurrentCallsPublishOneSummary(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
 		ID:      "task-concurrent",
@@ -106,7 +106,7 @@ func TestReconcileTerminalTeamStateConcurrentCallsPublishOneSummary(t *testing.T
 		go func() {
 			defer waitGroup.Done()
 			<-start
-			_, reconcileErr := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+			_, reconcileErr := ReconcileTerminalRunState(ctx, TerminalRunServices{
 				Store:   store,
 				Mailbox: mailbox,
 			}, teamID)
@@ -135,20 +135,20 @@ func TestReconcileTerminalTeamStateConcurrentCallsPublishOneSummary(t *testing.T
 	assert.Contains(t, messages[0].Body, "finished once")
 }
 
-func TestReconcileTerminalTeamStatePreservesPartialResults(t *testing.T) {
+func TestReconcileTerminalRunStatePreservesPartialResults(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{ID: "task-ok", TeamID: teamID, Title: "successful task", Status: TaskStatusDone, Summary: "kept result"})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{ID: "task-failed", TeamID: teamID, Title: "failed task", Status: TaskStatusFailed, Summary: "retry this"})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{Store: store}, teamID)
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{Store: store}, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.Equal(t, TeamStatusPartiallyCompleted, result.Status)
+	assert.Equal(t, RunStatusPartiallyCompleted, result.Status)
 	assert.Contains(t, result.Summary, "kept result")
 	assert.Contains(t, result.Summary, "retry this")
 
@@ -161,17 +161,17 @@ func TestReconcileTerminalTeamStatePreservesPartialResults(t *testing.T) {
 	assert.Len(t, events[0].Payload["retryable_tasks"], 1)
 }
 
-func TestReconcileTerminalTeamStateFailedStillPublishesFallbackSummary(t *testing.T) {
+func TestReconcileTerminalRunStateFailedStillPublishesFallbackSummary(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{ID: "task-failed", TeamID: teamID, Status: TaskStatusFailed, Summary: "failure evidence"})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{Store: store}, teamID)
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{Store: store}, teamID)
 	require.NoError(t, err)
-	assert.Equal(t, TeamStatusFailed, result.Status)
+	assert.Equal(t, RunStatusFailed, result.Status)
 	assert.Equal(t, FinalSummarySourceFallback, result.SummarySource)
 	assert.Equal(t, FinalSummaryFallbackPlannerNotConfigured, result.SummaryFallbackReason)
 	assert.Contains(t, result.Summary, "failure evidence")
@@ -181,12 +181,12 @@ func TestReconcileTerminalTeamStateFailedStillPublishesFallbackSummary(t *testin
 	require.Len(t, events, 1)
 }
 
-func TestReconcileTerminalTeamStateDoesNotDowngradeTerminalDoneTeam(t *testing.T) {
+func TestReconcileTerminalRunStateDoesNotDowngradeTerminalDoneTeam(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status:        TeamStatusDone,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status:        RunStatusDone,
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
@@ -199,19 +199,19 @@ func TestReconcileTerminalTeamStateDoesNotDowngradeTerminalDoneTeam(t *testing.T
 	})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store: store,
 	}, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.True(t, result.Terminal)
 	assert.False(t, result.Transition)
-	assert.Equal(t, TeamStatusDone, result.Status)
+	assert.Equal(t, RunStatusDone, result.Status)
 
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	assert.Equal(t, TeamStatusDone, record.Status)
+	assert.Equal(t, RunStatusDone, record.Status)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
 	require.NoError(t, err)
@@ -220,12 +220,12 @@ func TestReconcileTerminalTeamStateDoesNotDowngradeTerminalDoneTeam(t *testing.T
 	assert.Equal(t, "done", events[0].Payload["status"])
 }
 
-func TestReconcileTerminalTeamStateDoesNotCompletePausedCancelledTeam(t *testing.T) {
+func TestReconcileTerminalRunStateDoesNotCompletePausedCancelledTeam(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status: TeamStatusPaused,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status: RunStatusPaused,
 	})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
@@ -237,35 +237,35 @@ func TestReconcileTerminalTeamStateDoesNotCompletePausedCancelledTeam(t *testing
 	})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store: store,
 	}, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Terminal)
 	assert.False(t, result.Transition)
-	assert.Equal(t, TeamStatusPaused, result.Status)
+	assert.Equal(t, RunStatusPaused, result.Status)
 
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	assert.Equal(t, TeamStatusPaused, record.Status)
+	assert.Equal(t, RunStatusPaused, record.Status)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
 	require.NoError(t, err)
 	assert.Empty(t, events)
 }
 
-func TestReconcileTerminalTeamStateDoesNotCompleteEmptyActiveTeam(t *testing.T) {
+func TestReconcileTerminalRunStateDoesNotCompleteEmptyActiveTeam(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status: TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status: RunStatusActive,
 	})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store: store,
 	}, teamID)
 	require.NoError(t, err)
@@ -273,20 +273,20 @@ func TestReconcileTerminalTeamStateDoesNotCompleteEmptyActiveTeam(t *testing.T) 
 	assert.False(t, result.Terminal)
 	assert.False(t, result.Transition)
 
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	assert.Equal(t, TeamStatusActive, record.Status)
+	assert.Equal(t, RunStatusActive, record.Status)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
 	require.NoError(t, err)
 	assert.Empty(t, events)
 }
 
-func TestReconcileTerminalTeamStateWaitsForReclaimPendingTask(t *testing.T) {
+func TestReconcileTerminalRunStateWaitsForReclaimPendingTask(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
 		ID:           "task-reclaim-pending",
@@ -296,29 +296,29 @@ func TestReconcileTerminalTeamStateWaitsForReclaimPendingTask(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{Store: store}, teamID)
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{Store: store}, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Terminal, "team must stay active during the reclaim grace window")
 
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	assert.Equal(t, TeamStatusActive, record.Status)
+	assert.Equal(t, RunStatusActive, record.Status)
 }
 
-func TestReconcileTerminalTeamStateWaitsForBusyTeammate(t *testing.T) {
+func TestReconcileTerminalRunStateWaitsForBusyTeammate(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status: TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status: RunStatusActive,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     "mate-busy",
 		TeamID: teamID,
-		State:  TeammateStateBusy,
+		State:  RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
@@ -330,29 +330,29 @@ func TestReconcileTerminalTeamStateWaitsForBusyTeammate(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store: store,
 	}, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Terminal)
 
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	assert.Equal(t, TeamStatusActive, record.Status)
+	assert.Equal(t, RunStatusActive, record.Status)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
 	require.NoError(t, err)
 	assert.Empty(t, events)
 }
 
-func TestReconcileTerminalTeamStatePublishesFallbackSummaryFailureMetadata(t *testing.T) {
+func TestReconcileTerminalRunStatePublishesFallbackSummaryFailureMetadata(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status:        TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status:        RunStatusActive,
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
@@ -383,7 +383,7 @@ func TestReconcileTerminalTeamStatePublishesFallbackSummaryFailureMetadata(t *te
 	}
 	mailbox := NewMailboxService(store)
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store:   store,
 		Planner: planner,
 		Mailbox: mailbox,
@@ -393,7 +393,7 @@ func TestReconcileTerminalTeamStatePublishesFallbackSummaryFailureMetadata(t *te
 
 	assert.True(t, result.Terminal)
 	assert.True(t, result.Transition)
-	assert.Equal(t, TeamStatusDone, result.Status)
+	assert.Equal(t, RunStatusDone, result.Status)
 	assert.Equal(t, FinalSummarySourceFallback, result.SummarySource)
 	assert.True(t, result.SummaryUsedFallback)
 	assert.Equal(t, FinalSummaryFallbackLeadSessionError, result.SummaryFallbackReason)

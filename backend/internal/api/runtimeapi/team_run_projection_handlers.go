@@ -19,12 +19,6 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	projection, ok := store.(team.TeamRunExecutionReader)
-	if !ok {
-		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_PROJECTION_UNAVAILABLE",
-			"Team Run task projection is unavailable", "unavailable", true)
-		return
-	}
 	runID := strings.TrimSpace(mux.Vars(r)["id"])
 	statuses, err := parseTaskStatuses(r.URL.Query().Get("status"))
 	if err != nil {
@@ -55,7 +49,7 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	includeDependents := parseOptionalBool(r.URL.Query().Get("include_dependents"))
 	taskIDs := parseIDList(r.URL.Query().Get("task_ids"))
 
-	tasks, err := projection.ListTeamRunTasks(r.Context(), identity.OwnerID, identity.WorkspaceID, runID, team.TaskFilter{
+	tasks, err := store.ListTeamRunTasks(r.Context(), identity.OwnerID, identity.WorkspaceID, runID, team.TaskFilter{
 		Status:       statuses,
 		Assignee:     assigneePtr,
 		ParentTaskID: parentTaskID,
@@ -89,10 +83,10 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 		"task_ids":             taskIDs,
 		"include_dependencies": includeDeps,
 		"include_dependents":   includeDependents,
-		"capabilities":         teamRunProjectionCapabilities(store),
+		"capabilities":         teamRunExecutionReadCapabilities(),
 		"request_id":           teamProductRequestID(w, r),
 	}
-	if store, ok := store.(team.Store); ok && len(tasks) > 0 {
+	if len(tasks) > 0 {
 		if includeDeps {
 			depsByTask := make(map[string][]string, len(tasks))
 			for _, task := range tasks {
@@ -121,8 +115,8 @@ func (h *Handler) ListTeamRunTasks(w http.ResponseWriter, r *http.Request) {
 	writeTeamProductJSON(w, http.StatusOK, response)
 }
 
-// ListTeamRunTeammates reads the Run's worker records by Run identity.
-func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
+// ListTeamRunWorkers reads the Run's worker records by Run identity.
+func (h *Handler) ListTeamRunWorkers(w http.ResponseWriter, r *http.Request) {
 	identity, ok := h.requireTeamProductIdentity(w, r)
 	if !ok {
 		return
@@ -131,31 +125,25 @@ func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	projection, ok := store.(team.TeamRunExecutionReader)
-	if !ok {
-		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_PROJECTION_UNAVAILABLE",
-			"Team Run teammate projection is unavailable", "unavailable", true)
-		return
-	}
 	runID := strings.TrimSpace(mux.Vars(r)["id"])
 	limit, err := parseOptionalLimit(r.URL.Query().Get("limit"))
 	if err != nil {
-		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_TEAMMATE_FILTER_INVALID",
+		writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_WORKER_FILTER_INVALID",
 			"invalid limit", "validation", false)
 		return
 	}
 	stateFilterRaw := strings.TrimSpace(r.URL.Query().Get("state"))
-	var stateFilter *team.TeammateState
+	var stateFilter *team.RunWorkerState
 	if stateFilterRaw != "" {
-		parsed, err := parseTeammateState(stateFilterRaw)
+		parsed, err := parseRunWorkerState(stateFilterRaw)
 		if err != nil {
-			writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_TEAMMATE_FILTER_INVALID",
+			writeTeamProductError(w, r, http.StatusBadRequest, "TEAM_RUN_WORKER_FILTER_INVALID",
 				err.Error(), "validation", false)
 			return
 		}
 		stateFilter = &parsed
 	}
-	teammates, err := projection.ListTeamRunTeammates(
+	workers, err := store.ListTeamRunWorkers(
 		r.Context(), identity.OwnerID, identity.WorkspaceID, runID,
 	)
 	if err != nil {
@@ -163,35 +151,31 @@ func (h *Handler) ListTeamRunTeammates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if stateFilter != nil {
-		filtered := make([]team.Teammate, 0, len(teammates))
-		for _, mate := range teammates {
-			if mate.State == *stateFilter {
-				filtered = append(filtered, mate)
+		filtered := make([]team.RunWorker, 0, len(workers))
+		for _, worker := range workers {
+			if worker.State == *stateFilter {
+				filtered = append(filtered, worker)
 			}
 		}
-		teammates = filtered
+		workers = filtered
 	}
-	if limit > 0 && len(teammates) > limit {
-		teammates = teammates[:limit]
+	if limit > 0 && len(workers) > limit {
+		workers = workers[:limit]
 	}
 	writeTeamProductJSON(w, http.StatusOK, map[string]interface{}{
 		"run_id":       runID,
-		"teammates":    teammates,
-		"count":        len(teammates),
+		"workers":      workers,
+		"count":        len(workers),
 		"limit":        limit,
 		"state":        stateFilter,
-		"capabilities": teamRunProjectionCapabilities(store),
+		"capabilities": teamRunExecutionReadCapabilities(),
 		"request_id":   teamProductRequestID(w, r),
 	})
 }
 
-func teamRunProjectionCapabilities(store team.TeamTemplateRunStore) map[string]string {
-	read := "unsupported"
-	if _, ok := store.(team.TeamRunExecutionReader); ok {
-		read = "supported"
-	}
+func teamRunExecutionReadCapabilities() map[string]string {
 	return map[string]string{
-		"run_tasks_read":     read,
-		"run_teammates_read": read,
+		"run_tasks_read":   "supported",
+		"run_workers_read": "supported",
 	}
 }

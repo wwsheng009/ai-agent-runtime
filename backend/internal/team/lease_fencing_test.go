@@ -15,24 +15,24 @@ func setupFencedTask(t *testing.T, usePathClaims bool) (*SQLiteStore, string, st
 	t.Helper()
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	mateID, err := store.UpsertTeammate(ctx, Teammate{
+	mateID, err := store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		Name:      "mate-a",
 		MemberKey: "worker",
 		SessionID: "session-a",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-b",
 		TeamID:    teamID,
 		Name:      "mate-b",
 		MemberKey: "worker",
 		SessionID: "session-b",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -398,15 +398,15 @@ func TestSQLiteFencedLifecycleScopesPathClaimsByTaskTeam(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
-			teamA, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+			teamA, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 			require.NoError(t, err)
-			teamB, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+			teamB, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 			require.NoError(t, err)
-			_, err = store.UpsertTeammate(ctx, Teammate{
+			_, err = store.UpsertRunWorker(ctx, RunWorker{
 				ID:        "scoped-mate",
 				TeamID:    teamA,
 				SessionID: "scoped-session",
-				State:     TeammateStateIdle,
+				State:     RunWorkerStateIdle,
 			})
 			require.NoError(t, err)
 
@@ -513,7 +513,7 @@ func TestHeartbeatLoopRenewsTaskLease(t *testing.T) {
 	require.NotNil(t, task)
 	require.Equal(t, first.FencingToken, task.FencingToken)
 
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Mailbox:           NewMailboxService(store),
 		HeartbeatInterval: 20 * time.Millisecond,
 		LeaseTTL:          time.Minute,
@@ -563,14 +563,14 @@ func TestReleaseRequiresCurrentTokenButCancellationCanRevoke(t *testing.T) {
 func TestFencedLifecycleDoesNotMutateAnotherTeamsTeammate(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	taskTeamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	taskTeamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	otherTeamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	otherTeamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     "foreign-mate",
 		TeamID: otherTeamID,
-		State:  TeammateStateBusy,
+		State:  RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
@@ -594,10 +594,10 @@ func TestFencedLifecycleDoesNotMutateAnotherTeamsTeammate(t *testing.T) {
 	}
 	assertForeignMateStillBusy := func() {
 		t.Helper()
-		mate, getErr := store.GetTeammate(ctx, "foreign-mate")
+		mate, getErr := store.GetRunWorker(ctx, "foreign-mate")
 		require.NoError(t, getErr)
 		require.NotNil(t, mate)
-		require.Equal(t, TeammateStateBusy, mate.State)
+		require.Equal(t, RunWorkerStateBusy, mate.State)
 	}
 
 	createClaimedTask("task-cross-team-release", "release-token")
@@ -672,10 +672,10 @@ func TestFencedLifecycleRollsBackTaskWhenTeammateUpdateFails(t *testing.T) {
 			require.Equal(t, TaskStatusRunning, task.Status, "task transition must roll back with the teammate update")
 			require.Equal(t, claim.FencingToken, task.FencingToken, "the active attempt must remain current")
 
-			mate, err := store.GetTeammate(ctx, "mate-a")
+			mate, err := store.GetRunWorker(ctx, "mate-a")
 			require.NoError(t, err)
 			require.NotNil(t, mate)
-			require.Equal(t, TeammateStateBusy, mate.State)
+			require.Equal(t, RunWorkerStateBusy, mate.State)
 		})
 	}
 }

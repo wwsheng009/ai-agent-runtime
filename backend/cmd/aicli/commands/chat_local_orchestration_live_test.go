@@ -186,7 +186,7 @@ func TestAICLIChatActorExecutor_LiveDocsPromptCreatesTeamAndUsesLocalReadFlow(t 
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	teamRecord, err := session.LocalRuntimeHost.TeamStore.GetTeam(context.Background(), session.ActiveTeam.TeamID)
+	teamRecord, err := session.LocalRuntimeHost.TeamStore.GetRun(context.Background(), session.ActiveTeam.TeamID)
 	if err != nil {
 		t.Fatalf("GetTeam: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestAICLIChatActorExecutor_LiveDocsPromptCreatesTeamAndUsesLocalReadFlow(t 
 		t.Fatalf("expected lead session %q, got %+v", session.RuntimeSession.ID, teamRecord)
 	}
 
-	teammates, err := session.LocalRuntimeHost.TeamStore.ListTeammates(context.Background(), session.ActiveTeam.TeamID)
+	teammates, err := session.LocalRuntimeHost.TeamStore.ListRunWorkers(context.Background(), session.ActiveTeam.TeamID)
 	if err != nil {
 		t.Fatalf("ListTeammates: %v", err)
 	}

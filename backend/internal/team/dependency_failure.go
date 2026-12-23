@@ -24,25 +24,25 @@ type DependencyFailure struct {
 }
 
 type dependencyFailureStore interface {
-	ReconcileFailedTaskDependencies(ctx context.Context, teamID string) ([]DependencyFailure, error)
+	ReconcileFailedTaskDependencies(ctx context.Context, runID string) ([]DependencyFailure, error)
 }
 
 // ReconcileFailedTaskDependencies recursively fails tasks whose dependencies
 // failed or were cancelled. SQLite uses an atomic implementation; the generic
 // path keeps alternate Store implementations behaviorally compatible.
-func ReconcileFailedTaskDependencies(ctx context.Context, store Store, teamID string) ([]DependencyFailure, error) {
+func ReconcileFailedTaskDependencies(ctx context.Context, store Store, runID string) ([]DependencyFailure, error) {
 	if store == nil {
 		return nil, fmt.Errorf("team store is not configured")
 	}
-	teamID = strings.TrimSpace(teamID)
-	if teamID == "" {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
 		return nil, fmt.Errorf("team id is required")
 	}
 	if reconciler, ok := store.(dependencyFailureStore); ok {
-		return reconciler.ReconcileFailedTaskDependencies(ctx, teamID)
+		return reconciler.ReconcileFailedTaskDependencies(ctx, runID)
 	}
 
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: teamID})
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: runID})
 	if err != nil {
 		return nil, err
 	}
@@ -59,17 +59,12 @@ func ReconcileFailedTaskDependencies(ctx context.Context, store Store, teamID st
 		if task == nil {
 			return nil, fmt.Errorf("dependency failure task not found: %s", failure.TaskID)
 		}
-		teammateID := strings.TrimSpace(failure.Assignee)
-		if teammateID == "" {
-			teammateID = taskAssigneeID(*task)
-		}
 		if _, err := registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
 			ID:           task.ID,
 			Workflow:     agentcontrol.WorkflowSpawnTeam,
-			TeamID:       teamID,
+			RunID:        runID,
 			Status:       string(TaskStatusFailed),
 			Summary:      failure.Summary,
-			TeammateID:   teammateID,
 			FencingToken: task.FencingToken,
 		}); err != nil {
 			return nil, err
@@ -77,15 +72,15 @@ func ReconcileFailedTaskDependencies(ctx context.Context, store Store, teamID st
 		if err := ReleaseTaskPathClaims(ctx, nil, store, failure.TaskID); err != nil {
 			return nil, err
 		}
-		if _, err := store.AppendTeamEvent(ctx, dependencyFailureEvent(teamID, failure, time.Now().UTC())); err != nil {
+		if _, err := store.AppendTeamEvent(ctx, dependencyFailureEvent(runID, failure, time.Now().UTC())); err != nil {
 			return nil, err
 		}
 	}
-	closeReviewGatesForDependencyFailures(ctx, store, teamID, failures)
+	closeReviewGatesForDependencyFailures(ctx, store, runID, failures)
 	return failures, nil
 }
 
-func closeReviewGatesForDependencyFailures(ctx context.Context, store Store, teamID string, failures []DependencyFailure) {
+func closeReviewGatesForDependencyFailures(ctx context.Context, store Store, runID string, failures []DependencyFailure) {
 	failer, ok := store.(TeamReviewGateFailureApplier)
 	if !ok || failer == nil {
 		return
@@ -95,10 +90,10 @@ func closeReviewGatesForDependencyFailures(ctx context.Context, store Store, tea
 		if err != nil || task == nil || !strings.EqualFold(strings.TrimSpace(task.TaskType), "review_gate") {
 			continue
 		}
-		if err := failer.FailReviewGate(ctx, teamID, task.ID, failure.Summary); err != nil {
+		if err := failer.FailReviewGate(ctx, runID, task.ID, failure.Summary); err != nil {
 			_, _ = store.AppendTeamEvent(ctx, TeamEvent{
 				Type:   "team.gate.apply_failed",
-				TeamID: teamID,
+				TeamID: runID,
 				Payload: map[string]interface{}{
 					"task_id": task.ID,
 					"error":   truncateLine(err.Error(), 240),
@@ -184,10 +179,10 @@ func newDependencyFailure(task, dependency Task) DependencyFailure {
 	}
 }
 
-func dependencyFailureEvent(teamID string, failure DependencyFailure, timestamp time.Time) TeamEvent {
+func dependencyFailureEvent(runID string, failure DependencyFailure, timestamp time.Time) TeamEvent {
 	return TeamEvent{
 		Type:      TaskDependencyFailedEvent,
-		TeamID:    strings.TrimSpace(teamID),
+		TeamID:    strings.TrimSpace(runID),
 		Timestamp: timestamp,
 		Payload: map[string]interface{}{
 			"task_id":            failure.TaskID,
@@ -200,12 +195,12 @@ func dependencyFailureEvent(teamID string, failure DependencyFailure, timestamp 
 	}
 }
 
-func publishDependencyFailureEvents(events *TeamEventBus, teamID string, failures []DependencyFailure) {
+func publishDependencyFailureEvents(events *TeamEventBus, runID string, failures []DependencyFailure) {
 	if events == nil {
 		return
 	}
 	now := time.Now().UTC()
 	for _, failure := range failures {
-		events.Publish(dependencyFailureEvent(teamID, failure, now))
+		events.Publish(dependencyFailureEvent(runID, failure, now))
 	}
 }

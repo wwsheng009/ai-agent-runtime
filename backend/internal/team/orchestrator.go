@@ -17,7 +17,7 @@ type Orchestrator struct {
 	Store        Store
 	Claims       *PathClaimManager
 	Scheduler    Scheduler
-	Runner       *TeammateRunner
+	Runner       *WorkerRunner
 	Dispatcher   MailboxDispatcher
 	LeaseManager *LeaseManager
 	LeadPlanner  *LeadPlanner
@@ -25,7 +25,7 @@ type Orchestrator struct {
 	Events       *TeamEventBus
 	// TerminalReporter receives the Team-level terminal outcome. Hosts wire
 	// it to the parent mailbox; it must be idempotent.
-	TerminalReporter       TerminalTeamReportFunc
+	TerminalReporter       TerminalRunReportFunc
 	MailboxWake            agentcontrol.MailboxWakeSource
 	TaskWake               agentcontrol.TaskWakeSource
 	LeaseDuration          time.Duration
@@ -183,7 +183,7 @@ func (o Orchestrator) runWithWake(ctx context.Context, teamID string, wake <-cha
 			}
 		}
 		locked := false
-		team, err := o.Store.GetTeam(ctx, teamID)
+		team, err := o.Store.GetRun(ctx, teamID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -192,7 +192,7 @@ func (o Orchestrator) runWithWake(ctx context.Context, teamID string, wake <-cha
 				return err
 			}
 			locked = true
-		} else if team == nil || team.Status != TeamStatusActive {
+		} else if team == nil || team.Status != RunStatusActive {
 			return nil
 		} else if err := o.tick(ctx, teamID); err != nil {
 			if errors.Is(err, agentcontrol.ErrOrchestratorOwnerMismatch) {
@@ -354,7 +354,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 	if teamID == "" {
 		return nil, fmt.Errorf("team id is required")
 	}
-	teamRecord, err := o.Store.GetTeam(ctx, teamID)
+	teamRecord, err := o.Store.GetRun(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +364,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 	// ClaimReadyTasks is also exposed through a Runtime API endpoint, so it
 	// must enforce the lifecycle state itself rather than relying on Run's
 	// polling loop to call it only for active Teams.
-	if teamRecord.Status != TeamStatusActive {
+	if teamRecord.Status != RunStatusActive {
 		return nil, nil
 	}
 	_, _ = o.markAgentControlTasksReady(ctx, teamID)
@@ -381,16 +381,16 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		return nil, nil
 	}
 
-	teammates, err := o.Store.ListTeammates(ctx, teamID)
+	teammates, err := o.Store.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
-	teammatesByID := make(map[string]Teammate, len(teammates))
+	teammatesByID := make(map[string]RunWorker, len(teammates))
 	busySessions := make(map[string]struct{}, len(teammates))
 	for _, mate := range teammates {
 		teammatesByID[strings.TrimSpace(mate.ID)] = mate
 		sessionKey := strings.ToLower(strings.TrimSpace(mate.SessionID))
-		if sessionKey != "" && mate.State == TeammateStateBusy {
+		if sessionKey != "" && mate.State == RunWorkerStateBusy {
 			busySessions[sessionKey] = struct{}{}
 		}
 	}
@@ -404,7 +404,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 			continue
 		}
 		mate, ok := teammatesByID[assignee]
-		if !ok || mate.State != TeammateStateIdle {
+		if !ok || mate.State != RunWorkerStateIdle {
 			continue
 		}
 		sessionKey := strings.ToLower(strings.TrimSpace(mate.SessionID))
@@ -418,7 +418,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 			pinnedSessionAssignees[sessionKey] = assignee
 		}
 	}
-	idle := make([]Teammate, 0, len(teammates))
+	idle := make([]RunWorker, 0, len(teammates))
 	seenSessions := make(map[string]struct{}, len(teammates))
 	activeCount := 0
 	for _, mate := range teammates {
@@ -426,7 +426,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		// idle. Without a bound session the runner cannot execute the claim and
 		// would turn otherwise valid queued work into a failed attempt.
 		sessionKey := strings.ToLower(strings.TrimSpace(mate.SessionID))
-		if mate.State == TeammateStateIdle && sessionKey != "" {
+		if mate.State == RunWorkerStateIdle && sessionKey != "" {
 			if _, busy := busySessions[sessionKey]; busy {
 				continue
 			}
@@ -440,7 +440,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 			idle = append(idle, mate)
 			continue
 		}
-		if mate.State == TeammateStateBusy || mate.State == TeammateStateBlocked {
+		if mate.State == RunWorkerStateBusy || mate.State == RunWorkerStateBlocked {
 			activeCount++
 		}
 	}
@@ -528,7 +528,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		leaseDuration = 10 * time.Minute
 	}
 
-	idleByID := make(map[string]Teammate, len(idle))
+	idleByID := make(map[string]RunWorker, len(idle))
 	for _, mate := range idle {
 		idleByID[mate.ID] = mate
 	}
@@ -566,7 +566,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		return expertSlots > 0
 	}
 
-	claimAssignment := func(task Task, mate Teammate) (bool, error) {
+	claimAssignment := func(task Task, mate RunWorker) (bool, error) {
 		leaseUntil := time.Now().UTC().Add(leaseDuration)
 		claimRequest := agentcontrol.TaskClaimRequest{
 			ID:              task.ID,
@@ -596,9 +596,9 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 			task.FencingToken = record.FencingToken
 		}
 		if !claimRequest.UsePathClaims {
-			_ = o.Store.UpdateTeammateState(ctx, mate.ID, TeammateStateBusy)
+			_ = o.Store.UpdateRunWorkerState(ctx, mate.ID, RunWorkerStateBusy)
 		}
-		assignments = append(assignments, Assignment{Task: task, Teammate: mate})
+		assignments = append(assignments, Assignment{Task: task, Worker: mate})
 		assignedTeammates[mate.ID] = true
 		if writerSlots > 0 && len(task.WritePaths) > 0 {
 			writerSlots--
@@ -635,7 +635,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		}
 	}
 
-	available := make([]Teammate, 0, len(idle))
+	available := make([]RunWorker, 0, len(idle))
 	for _, mate := range idle {
 		if !assignedTeammates[mate.ID] {
 			available = append(available, mate)
@@ -670,7 +670,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		if claimSlots >= 0 && len(assignments) >= claimSlots {
 			break
 		}
-		if assignedTeammates[assignment.Teammate.ID] {
+		if assignedTeammates[assignment.Worker.ID] {
 			continue
 		}
 		if !canAssignWriter(assignment.Task) {
@@ -679,7 +679,7 @@ func (o *Orchestrator) ClaimReadyTasks(ctx context.Context, teamID string, limit
 		if !canAssignExpert(assignment.Task) {
 			continue
 		}
-		if _, err := claimAssignment(assignment.Task, assignment.Teammate); err != nil {
+		if _, err := claimAssignment(assignment.Task, assignment.Worker); err != nil {
 			return nil, err
 		}
 	}
@@ -771,7 +771,7 @@ func (o *Orchestrator) recordTaskRunUsage(ctx context.Context, teamID string, as
 	tokens, toolCalls, elapsedMS := taskRunUsageTotals(result)
 	_, err := store.RecordTeamRunTaskUsage(ctx, teamID, TeamRunTaskUsageRecord{
 		TaskID:    assignment.Task.ID,
-		AgentID:   assignment.Teammate.ID,
+		AgentID:   assignment.Worker.ID,
 		Attempt:   assignment.Task.Attempt,
 		Tokens:    tokens,
 		ToolCalls: toolCalls,
@@ -838,19 +838,19 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 	team := o.loadTeam(runCtx, teamID)
 	o.publish("task.started", teamID, map[string]interface{}{
 		"task_id":  assignment.Task.ID,
-		"assignee": assignment.Teammate.ID,
+		"assignee": assignment.Worker.ID,
 	})
 	o.sendLeadProgress(runCtx, teamID, assignment, "progress", fmt.Sprintf("Started task: %s", summarizeTaskTitle(assignment.Task)), nil)
-	result, err := runner.StartTask(runCtx, team, assignment.Teammate, assignment.Task)
+	result, err := runner.StartTask(runCtx, team, assignment.Worker, assignment.Task)
 	o.recordTaskRunUsage(runCtx, teamID, assignment, result)
 	if result != nil && result.OutcomeApplied {
 		summary := strings.TrimSpace(firstNonEmptyString(result.Summary, summarizeRunSuccess(result), summarizeRunFailure(result, err)))
 		switch result.Outcome {
 		case TaskOutcomeBlocked, TaskOutcomeHandoff:
-			o.setTeammateState(runCtx, assignment.Teammate.ID, TeammateStateBlocked)
+			o.setRunWorkerState(runCtx, assignment.Worker.ID, RunWorkerStateBlocked)
 			payload := map[string]interface{}{
 				"task_id":    assignment.Task.ID,
-				"assignee":   assignment.Teammate.ID,
+				"assignee":   assignment.Worker.ID,
 				"summary":    summary,
 				"trace_id":   resultTraceID(result),
 				"handoff_to": result.HandoffTo,
@@ -859,7 +859,7 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 			o.publish("task.blocked", teamID, payload)
 			return
 		case TaskOutcomeFailed:
-			o.setTeammateState(runCtx, assignment.Teammate.ID, TeammateStateIdle)
+			o.setRunWorkerState(runCtx, assignment.Worker.ID, RunWorkerStateIdle)
 			o.sendLeadProgress(runCtx, teamID, assignment, "failed", summary, result.Route)
 			if termErr := o.checkTerminalState(context.Background(), teamID); termErr != nil {
 				logger.Debug("team orchestrator: terminal check failed",
@@ -870,7 +870,7 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 			}
 			return
 		default:
-			o.setTeammateState(runCtx, assignment.Teammate.ID, TeammateStateIdle)
+			o.setRunWorkerState(runCtx, assignment.Worker.ID, RunWorkerStateIdle)
 			o.sendLeadProgress(runCtx, teamID, assignment, "done", summary, result.Route)
 			if termErr := o.checkTerminalState(context.Background(), teamID); termErr != nil {
 				logger.Debug("team orchestrator: terminal check failed",
@@ -898,10 +898,10 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 	if result.Blocked {
 		summary := summarizeRunBlocked(result)
 		autoReplan := !strings.EqualFold(strings.TrimSpace(result.ErrorType), "task_route_resolution")
-		plannedTaskIDs, dependencyCount, blockErr := o.BlockTask(runCtx, team, assignment, summary, result.HandoffTo, result.Route, autoReplan)
+		plannedTaskIDs, dependencyCount, replanError, blockErr := o.BlockTask(runCtx, team, assignment, summary, result.HandoffTo, result.Route, autoReplan)
 		payload := map[string]interface{}{
 			"task_id":          assignment.Task.ID,
-			"assignee":         assignment.Teammate.ID,
+			"assignee":         assignment.Worker.ID,
 			"summary":          summary,
 			"trace_id":         resultTraceID(result),
 			"planned_task_ids": plannedTaskIDs,
@@ -909,6 +909,9 @@ func (o *Orchestrator) executeAssignment(ctx context.Context, teamID string, ass
 			"block_error":      errorString(blockErr),
 			"replanned":        len(plannedTaskIDs) > 0,
 			"handoff_to":       result.HandoffTo,
+		}
+		if replanError != "" {
+			payload["replan_error"] = replanError
 		}
 		appendTaskDispatchRoutePayload(payload, result.Route)
 		o.publish("task.blocked", teamID, payload)
@@ -940,7 +943,7 @@ func (o *Orchestrator) sendLeadProgress(ctx context.Context, teamID string, assi
 	}
 	message := MailMessage{
 		TeamID:    strings.TrimSpace(teamID),
-		FromAgent: strings.TrimSpace(assignment.Teammate.ID),
+		FromAgent: strings.TrimSpace(assignment.Worker.ID),
 		ToAgent:   "lead",
 		Kind:      kind,
 		Body:      summary,
@@ -965,19 +968,19 @@ func (o *Orchestrator) sendLeadProgress(ctx context.Context, teamID string, assi
 	}
 }
 
-func (o *Orchestrator) loadTeam(ctx context.Context, teamID string) Team {
+func (o *Orchestrator) loadTeam(ctx context.Context, teamID string) RunRecord {
 	if o == nil || o.Store == nil {
-		return Team{ID: teamID}
+		return RunRecord{ID: teamID}
 	}
-	team, err := o.Store.GetTeam(ctx, teamID)
+	team, err := o.Store.GetRun(ctx, teamID)
 	if err != nil || team == nil {
-		return Team{ID: teamID}
+		return RunRecord{ID: teamID}
 	}
 	return *team
 }
 
 func (o *Orchestrator) checkTerminalState(ctx context.Context, teamID string) error {
-	_, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
+	_, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
 		Store:      o.Store,
 		Planner:    o.LeadPlanner,
 		Mailbox:    o.Mailbox,
@@ -987,17 +990,18 @@ func (o *Orchestrator) checkTerminalState(ctx context.Context, teamID string) er
 	return err
 }
 
-func (o *Orchestrator) setTeammateState(ctx context.Context, teammateID string, state TeammateState) {
+func (o *Orchestrator) setRunWorkerState(ctx context.Context, teammateID string, state RunWorkerState) {
 	if o == nil || o.Store == nil || strings.TrimSpace(teammateID) == "" {
 		return
 	}
-	_ = o.Store.UpdateTeammateState(ctx, strings.TrimSpace(teammateID), state)
+	_ = o.Store.UpdateRunWorkerState(ctx, strings.TrimSpace(teammateID), state)
 }
 
-// BlockTask marks the task as blocked, releases claims, notifies a recipient, and optionally replans follow-up work.
-func (o *Orchestrator) BlockTask(ctx context.Context, team Team, assignment Assignment, summary, handoffTo string, route *TaskExecutionRoute, autoReplan bool) ([]string, int, error) {
+// BlockTask marks the task as blocked, releases claims, notifies a recipient,
+// and optionally replans follow-up work for internal runtime Runs.
+func (o *Orchestrator) BlockTask(ctx context.Context, team RunRecord, assignment Assignment, summary, handoffTo string, route *TaskExecutionRoute, autoReplan bool) ([]string, int, string, error) {
 	if o == nil || o.Store == nil {
-		return nil, 0, fmt.Errorf("orchestrator store is not configured")
+		return nil, 0, "", fmt.Errorf("orchestrator store is not configured")
 	}
 	result, err := ApplyBlockedTaskOutcome(ctx, TaskOutcomeApplyServices{
 		Store:   o.Store,
@@ -1005,9 +1009,9 @@ func (o *Orchestrator) BlockTask(ctx context.Context, team Team, assignment Assi
 		Mailbox: o.Mailbox,
 		Planner: o.LeadPlanner,
 	}, BlockedTaskOutcomeRequest{
-		Team:         team,
+		Run:          team,
 		Task:         assignment.Task,
-		TeammateID:   assignment.Teammate.ID,
+		ReporterID:   assignment.Worker.ID,
 		FencingToken: assignment.Task.FencingToken,
 		Outcome: TaskOutcomeContract{
 			Summary:   strings.TrimSpace(summary),
@@ -1017,19 +1021,26 @@ func (o *Orchestrator) BlockTask(ctx context.Context, team Team, assignment Assi
 		AutoReplan: &autoReplan,
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
-	if result == nil || result.PlanResult == nil {
-		return nil, 0, nil
+	if result == nil {
+		return nil, 0, "", nil
 	}
-	plannedTaskIDs := make([]string, 0, len(result.PlanResult.Tasks))
-	for _, task := range result.PlanResult.Tasks {
-		if strings.TrimSpace(task.ID) == "" {
-			continue
+	var (
+		plannedTaskIDs  []string
+		dependencyCount int
+	)
+	if result.PlanResult != nil {
+		plannedTaskIDs = make([]string, 0, len(result.PlanResult.Tasks))
+		for _, task := range result.PlanResult.Tasks {
+			if strings.TrimSpace(task.ID) == "" {
+				continue
+			}
+			plannedTaskIDs = append(plannedTaskIDs, task.ID)
 		}
-		plannedTaskIDs = append(plannedTaskIDs, task.ID)
+		dependencyCount = len(result.PlanResult.Dependencies)
 	}
-	return plannedTaskIDs, len(result.PlanResult.Dependencies), nil
+	return plannedTaskIDs, dependencyCount, result.ReplanError, nil
 }
 
 // ReclaimExpiredTasks reclaims tasks whose leases have expired.
@@ -1056,7 +1067,7 @@ func (o *Orchestrator) completeTaskWithRunResult(ctx context.Context, assignment
 		Events: o.Events,
 	}, TerminalTaskOutcomeRequest{
 		Task:          assignment.Task,
-		TeammateID:    assignment.Teammate.ID,
+		ReporterID:    assignment.Worker.ID,
 		FencingToken:  assignment.Task.FencingToken,
 		DefaultStatus: TaskOutcomeDone,
 		Outcome: TaskOutcomeContract{
@@ -1096,7 +1107,7 @@ func (o *Orchestrator) failTaskWithRunResult(ctx context.Context, assignment Ass
 		Events: o.Events,
 	}, TerminalTaskOutcomeRequest{
 		Task:          assignment.Task,
-		TeammateID:    assignment.Teammate.ID,
+		ReporterID:    assignment.Worker.ID,
 		FencingToken:  assignment.Task.FencingToken,
 		DefaultStatus: TaskOutcomeFailed,
 		Outcome: TaskOutcomeContract{

@@ -9,6 +9,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
 // P0-3b trigger_turn 消费闭环（docs/plan/
@@ -64,6 +65,131 @@ func MailboxMessageRequestsTriggerTurn(message team.MailMessage) bool {
 	}
 }
 
+func mailboxMessageIsInitialDispatch(message team.MailMessage) bool {
+	if message.Metadata == nil {
+		return false
+	}
+	switch value := message.Metadata["initial_dispatch"].(type) {
+	case bool:
+		return value
+	case string:
+		return strings.EqualFold(strings.TrimSpace(value), "true")
+	default:
+		return false
+	}
+}
+
+// mailboxMessageIsExplicitDispatch reports whether a trigger_turn mailbox row
+// belongs to an explicit work dispatch rather than an optional automatic
+// follow-up. Initial spawn work carries initial_dispatch; follow-up/input work
+// bound to a required task carries both the sender turn identity and the
+// durable execution generation assigned by BindAgentMailboxDispatch.
+func mailboxMessageIsExplicitDispatch(message team.MailMessage) bool {
+	if mailboxMessageIsInitialDispatch(message) {
+		return true
+	}
+	return agentcontrol.MetadataString(message.Metadata, "origin_turn_id") != "" &&
+		payloadInt64Value(message.Metadata["execution_generation"]) > 0
+}
+
+// HasPendingExplicitMailboxDispatch is a read-only recipient-inbox probe used
+// by host recovery to decide whether a child actor needs to be materialized.
+// It covers initial spawn dispatches and bound follow-up/input dispatches. It
+// does not acknowledge, consume, or run the message; the SessionActor stays the
+// sole admission owner.
+func HasPendingExplicitMailboxDispatch(ctx context.Context, sessionID string, stateStore RuntimeStateStore, eventStore EventStore) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sessionID = NormalizeSessionID(sessionID)
+	if sessionID == "" {
+		return false, nil
+	}
+	probe := &SessionActor{id: sessionID, stateStore: stateStore, eventStore: eventStore}
+	consumedSeq, consumedIDs, err := probe.triggerTurnConsumedLedger(ctx)
+	if err != nil {
+		return false, err
+	}
+	after := consumedSeq
+	for {
+		messages, supported, err := probe.listTriggerTurnMailboxMessages(ctx, after)
+		if err != nil || !supported {
+			return false, err
+		}
+		for _, message := range selectTriggerTurnMessages(messages, consumedIDs, consumedSeq) {
+			if mailboxMessageIsExplicitDispatch(message) {
+				return true, nil
+			}
+		}
+		next := after
+		for _, message := range messages {
+			if seq := mailboxPresentationSequence(message); seq > next {
+				next = seq
+			}
+		}
+		if len(messages) == 0 || next <= after {
+			break
+		}
+		after = next
+	}
+	// Interrupt instructions are signals, not trigger_turn rows, and keep
+	// their own consumed ledger. They are explicit work too: waking the
+	// recipient converts the signal into a trigger_turn follow-up carrying the
+	// same dispatch identity.
+	signalConsumedSeq, _, err := probe.instructionConsumedLedger(ctx, EventAgentSignalConsumed)
+	if err != nil {
+		return false, err
+	}
+	after = signalConsumedSeq
+	for {
+		messages, supported, err := probe.listTriggerTurnMailboxMessages(ctx, after)
+		if err != nil || !supported {
+			return false, nil
+		}
+		for _, message := range messages {
+			seq := mailboxPresentationSequence(message)
+			if seq <= signalConsumedSeq {
+				continue
+			}
+			if mailboxMessageIsExplicitInterrupt(message) {
+				return true, nil
+			}
+		}
+		next := after
+		for _, message := range messages {
+			if seq := mailboxPresentationSequence(message); seq > next {
+				next = seq
+			}
+		}
+		if len(messages) == 0 || next <= after {
+			return false, nil
+		}
+		after = next
+	}
+}
+
+func mailboxMessageIsExplicitInterrupt(message team.MailMessage) bool {
+	if mailboxSignal(message) != toolbroker.AgentMailboxSignalInterrupt || strings.TrimSpace(message.Body) == "" {
+		return false
+	}
+	return agentcontrol.MetadataString(message.Metadata, "origin_turn_id") != "" &&
+		payloadInt64Value(message.Metadata["execution_generation"]) > 0
+}
+
+// HasPendingInitialMailboxDispatch is kept for callers of the earlier,
+// narrower probe. Explicit follow-up/input recovery should use
+// HasPendingExplicitMailboxDispatch.
+func HasPendingInitialMailboxDispatch(ctx context.Context, sessionID string, stateStore RuntimeStateStore, eventStore EventStore) (bool, error) {
+	return HasPendingExplicitMailboxDispatch(ctx, sessionID, stateStore, eventStore)
+}
+
+func mailboxPresentationSequence(message team.MailMessage) int64 {
+	if message.SessionMailboxSeq > 0 {
+		return message.SessionMailboxSeq
+	}
+	return message.Seq
+}
+
 // eventsBeforeLister is the bounded recent-events reader implemented by
 // SQLiteRuntimeStore. The drain uses it to recover the most recent consumed
 // markers without replaying a whole session event log.
@@ -74,12 +200,12 @@ type eventsBeforeLister interface {
 // drainTriggerTurnMailbox consumes pending trigger_turn mailbox messages for
 // this session at most once per run end. It is best-effort: any failure leaves
 // the messages unconsumed so the next run end (or resume) retries.
-func (a *SessionActor) drainTriggerTurnMailbox() {
-	if a == nil || !a.triggerTurnDrain {
-		return
+func (a *SessionActor) drainTriggerTurnMailbox() error {
+	if a == nil {
+		return nil
 	}
 	if !a.triggerTurnDrainInFlight.CompareAndSwap(false, true) {
-		return
+		return nil
 	}
 	admitted := false
 	defer func() {
@@ -92,33 +218,40 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 		}
 	}()
 	if a.IsStopped() || a.closeRequested.Load() {
-		return
+		return nil
 	}
 	// A successor run already owns the session: leave the messages for its run
 	// end instead of racing it with a second turn.
 	if state, ok := a.StateSummary(); ok && state.Busy() {
-		return
+		return nil
 	}
 	ctx := context.Background()
-	if session, err := a.loadSession(ctx); err != nil {
-		return
-	} else if session.State == StateClosed {
+	session, err := a.loadSession(ctx)
+	if err != nil {
+		return err
+	}
+	if session.State == StateClosed {
 		// Waking an inbox is not permission to revive a closed session. The
 		// recipient rejects queued work with its original dispatch identity.
-		if a.rejectQueuedMailboxDispatches(ctx) == nil {
+		if err := a.rejectQueuedMailboxDispatches(ctx); err == nil {
 			a.StopAsync()
+		} else {
+			return err
 		}
-		return
+		return nil
 	}
 	consumedSeq, consumedIDs, err := a.triggerTurnConsumedLedger(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	var pending []team.MailMessage
 	for after := consumedSeq; ; {
 		messages, supported, listErr := a.listTriggerTurnMailboxMessages(ctx, after)
-		if listErr != nil || !supported {
-			return
+		if listErr != nil {
+			return listErr
+		}
+		if !supported {
+			return nil
 		}
 		pending = selectTriggerTurnMessages(messages, consumedIDs, consumedSeq)
 		if len(pending) > 0 || len(messages) == 0 {
@@ -136,11 +269,8 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 		after = next
 	}
 	if len(pending) == 0 {
-		return
+		return nil
 	}
-	pending = triggerTurnDispatchGroup(pending)
-	explicitDispatch := agentcontrol.MetadataString(pending[0].Metadata, "origin_turn_id") != "" &&
-		payloadInt64Value(pending[0].Metadata["execution_generation"]) > 0
 	now := time.Now().UTC()
 	a.triggerTurnMu.Lock()
 	lastAutoAt := a.triggerTurnLastAutoAt
@@ -153,31 +283,78 @@ func (a *SessionActor) drainTriggerTurnMailbox() {
 	case !lastAutoAt.IsZero() && now.Sub(lastAutoAt) < TriggerTurnDrainMinInterval:
 		reason = "min_interval"
 	}
-	if reason != "" && !explicitDispatch {
-		a.publishTriggerTurnDropped(reason, pending, consecutive, now)
-		return
+	firstExplicit := mailboxMessageIsExplicitDispatch(pending[0])
+	dispatch := pending
+	explicitDispatch := firstExplicit
+	outOfOrder := false
+	switch {
+	case firstExplicit:
+		dispatch = triggerTurnDispatchGroup(pending)
+	case !a.triggerTurnDrain:
+		// Automatic follow-ups stay queued while automatic drain is disabled,
+		// but they must not hide an explicit dispatch behind them.
+		dispatch = nil
+		for index, message := range pending {
+			if mailboxMessageIsExplicitDispatch(message) {
+				dispatch = pending[index : index+1]
+				explicitDispatch = true
+				outOfOrder = index > 0
+				break
+			}
+		}
+		if len(dispatch) == 0 {
+			return nil
+		}
+	default:
+		dispatch = triggerTurnDispatchGroup(pending)
+		if reason != "" {
+			// A throttled automatic prefix must not permanently block an
+			// explicit dispatch queued behind it.
+			dispatch = nil
+			for index, message := range pending {
+				if mailboxMessageIsExplicitDispatch(message) {
+					dispatch = pending[index : index+1]
+					explicitDispatch = true
+					outOfOrder = index > 0
+					break
+				}
+			}
+			if len(dispatch) == 0 {
+				a.publishTriggerTurnDropped(reason, triggerTurnDispatchGroup(pending), consecutive, now)
+				return nil
+			}
+		}
 	}
-	prompt := buildTriggerTurnPrompt(pending)
+	prompt := buildTriggerTurnPrompt(dispatch)
+	if mailboxMessageIsInitialDispatch(dispatch[0]) && len(dispatch) == 1 {
+		// Preserve spawn_agent's original prompt. Follow-up messages retain the
+		// annotated multi-sender wrapper.
+		prompt = strings.TrimSpace(dispatch[0].Body)
+	}
 	var runMeta *team.RunMeta
 	if a.triggerTurnRunMeta != nil {
-		if session, loadErr := a.loadSession(ctx); loadErr == nil {
-			runMeta = a.triggerTurnRunMeta(ctx, session)
-		}
+		runMeta = a.triggerTurnRunMeta(ctx, session)
+	} else {
+		runMeta = toolbroker.SpawnAgentRunMetaFromContext(session)
 	}
 	// The inbox belongs to the recipient. The sender's short delivery context
 	// cannot own the run, and enqueueing alone is not a consumption receipt.
 	if _, err := a.SubmitBackgroundPromptWithReceipt(ctx, context.Background(), prompt, runMeta, SubmitPromptOption{
-		TriggerTurnAuto: !explicitDispatch, mailboxInstruction: &pending[0],
+		TriggerTurnAuto: !explicitDispatch, mailboxInstruction: &dispatch[0],
 	}); err != nil {
-		a.publishTriggerTurnDropped("submit_failed: "+err.Error(), pending, consecutive, now)
-		return
+		a.publishTriggerTurnDropped("submit_failed: "+err.Error(), dispatch, consecutive, now)
+		if explicitDispatch {
+			return err
+		}
+		return nil
 	}
 	a.triggerTurnMu.Lock()
 	a.triggerTurnLastAutoAt = now
 	a.triggerTurnConsecutive = consecutive + 1
 	a.triggerTurnMu.Unlock()
-	a.publishTriggerTurnConsumed(pending, consecutive+1, len(prompt))
+	a.publishTriggerTurnConsumed(dispatch, consecutive+1, len(prompt), outOfOrder)
 	admitted = true
+	return nil
 }
 
 // listTriggerTurnMailboxMessages reads the child's durable mailbox rows in
@@ -265,7 +442,7 @@ func (a *SessionActor) instructionConsumedLedger(ctx context.Context, eventType 
 
 func triggerTurnDispatchGroup(messages []team.MailMessage) []team.MailMessage {
 	for index, message := range messages {
-		if agentcontrol.MetadataString(message.Metadata, "origin_turn_id") != "" ||
+		if mailboxMessageIsInitialDispatch(message) || agentcontrol.MetadataString(message.Metadata, "origin_turn_id") != "" ||
 			payloadInt64Value(message.Metadata["execution_generation"]) > 0 {
 			if index == 0 {
 				return messages[:1]
@@ -329,20 +506,30 @@ func buildTriggerTurnPrompt(messages []team.MailMessage) string {
 }
 
 // publishTriggerTurnConsumed writes the durable idempotency marker and the
-// collaboration event the parent can read via subagent_events.
-func (a *SessionActor) publishTriggerTurnConsumed(messages []team.MailMessage, consecutive, promptChars int) {
+// collaboration event the parent can read via subagent_events. When an
+// explicit dispatch is consumed ahead of an unconsumed automatic prefix, the
+// high-water mark cannot advance past that prefix: only message_ids records
+// the out-of-order consumption so the earlier rows remain retryable.
+func (a *SessionActor) publishTriggerTurnConsumed(messages []team.MailMessage, consecutive, promptChars int, outOfOrder bool) {
 	ids, highWater := triggerTurnMessageIdentity(messages)
+	if outOfOrder {
+		highWater = 0
+	}
+	payload := map[string]interface{}{
+		"message_ids":  ids,
+		"mailbox_seq":  highWater,
+		"count":        len(messages),
+		"prompt_chars": promptChars,
+		"consecutive":  consecutive,
+		"source":       "trigger_turn_drain",
+	}
+	if outOfOrder {
+		payload["out_of_order"] = true
+	}
 	a.publish(runtimeevents.Event{
 		Type:      EventTriggerTurnConsumed,
 		SessionID: a.id,
-		Payload: map[string]interface{}{
-			"message_ids":  ids,
-			"mailbox_seq":  highWater,
-			"count":        len(messages),
-			"prompt_chars": promptChars,
-			"consecutive":  consecutive,
-			"source":       "trigger_turn_drain",
-		},
+		Payload:   payload,
 	})
 }
 

@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
@@ -366,4 +368,105 @@ func TestAPIChildCompletionBatchContextStaysOwnedByOutbox(t *testing.T) {
 	messages, err := mailbox.ReadAfter(ctx, "completion-parent", agentmailbox.ConsumerParent, 0, 10)
 	require.NoError(t, err)
 	require.Empty(t, messages)
+}
+
+func TestAPIChildRecoveryWakesActorForUnconsumedInitialDispatch(t *testing.T) {
+	ctx := context.Background()
+	h, child, mailbox, events := newAPICompletionFixture(t)
+	_, err := mailbox.RegisterDirectRequiredTask(ctx, agentmailbox.DirectExecutionKey{
+		ParentSessionID: "completion-parent", OriginTurnID: "turn-two",
+		TaskID: child.ID, ExecutionGeneration: 2,
+	})
+	require.NoError(t, err)
+	registry := apiCompletionRegistry(t)
+	_, err = registry.UpsertAgentControlAgent(ctx, apiCompletionRecord(child.ID))
+	require.NoError(t, err)
+	h.agentControlAgentStore = registry
+
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "gpt-4", MaxRetries: 1})
+	childAgent := agent.NewAgentWithLLM(&agent.Config{Name: "api-initial-dispatch-recovery", Model: "gpt-4", MaxSteps: 1}, nil, runtime)
+	actor, err := chat.NewSessionActor(child.ID, chat.SessionActorConfig{
+		Agent: childAgent, LLMRuntime: runtime, SessionStore: h.sessionManager.GetStorage(),
+		StateStore: events, EventStore: events, EventBus: h.getRuntimeEventBus(),
+		TriggerTurnDrain: false,
+	})
+	require.NoError(t, err)
+	t.Cleanup(actor.Stop)
+	h.sessionHub = chat.NewSessionHub(func(sessionID string) (*chat.SessionActor, error) {
+		require.Equal(t, child.ID, sessionID)
+		return actor, nil
+	})
+	t.Cleanup(func() {
+		if h.sessionHub != nil {
+			h.sessionHub.StopAll()
+		}
+	})
+
+	mail := toolbroker.BuildSpawnAgentMailboxMessage("completion-parent", child.ID, "recover API initial dispatch", child)
+	_, _, err = events.AppendAgentControlMailbox(ctx, child.ID, mail)
+	require.NoError(t, err)
+	require.True(t, h.recoverAgentChildCompletion(ctx, h.getAgentSessionController(), events, apiCompletionRecord(child.ID)))
+	require.Eventually(t, func() bool {
+		rows, listErr := events.ListEvents(ctx, child.ID, 0, 100)
+		if listErr != nil {
+			return false
+		}
+		for _, row := range rows {
+			if row.Type == chat.EventTriggerTurnConsumed {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestAPIChildRecoveryWakesActorForBacklogBoundFollowup(t *testing.T) {
+	ctx := context.Background()
+	h, child, _, events := newAPICompletionFixture(t)
+	registry := apiCompletionRegistry(t)
+	_, err := registry.UpsertAgentControlAgent(ctx, apiCompletionRecord(child.ID))
+	require.NoError(t, err)
+	h.agentControlAgentStore = registry
+
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "gpt-4", MaxRetries: 1})
+	childAgent := agent.NewAgentWithLLM(&agent.Config{Name: "api-followup-dispatch-recovery", Model: "gpt-4", MaxSteps: 1}, nil, runtime)
+	actor, err := chat.NewSessionActor(child.ID, chat.SessionActorConfig{
+		Agent: childAgent, LLMRuntime: runtime, SessionStore: h.sessionManager.GetStorage(),
+		StateStore: events, EventStore: events, EventBus: h.getRuntimeEventBus(),
+		TriggerTurnDrain: false,
+	})
+	require.NoError(t, err)
+	t.Cleanup(actor.Stop)
+	h.sessionHub = chat.NewSessionHub(func(sessionID string) (*chat.SessionActor, error) {
+		require.Equal(t, child.ID, sessionID)
+		return actor, nil
+	})
+	t.Cleanup(func() {
+		if h.sessionHub != nil {
+			h.sessionHub.StopAll()
+		}
+	})
+	mail := toolbroker.BuildAgentMailboxMessage("completion-parent", child.ID, "recover API bound follow-up", true)
+	mail.ID = "api-followup-recovery-1"
+	mail.Metadata["origin_turn_id"] = "turn-two"
+	mail.Metadata["execution_generation"] = int64(2)
+	_, _, err = events.AppendAgentControlMailbox(ctx, child.ID, mail)
+	require.NoError(t, err)
+	require.True(t, h.recoverAgentChildCompletion(ctx, h.getAgentSessionController(), events, apiCompletionRecord(child.ID)))
+	require.Eventually(t, func() bool {
+		rows, listErr := events.ListEvents(ctx, child.ID, 0, 100)
+		if listErr != nil {
+			return false
+		}
+		for _, row := range rows {
+			if row.Type == chat.EventTriggerTurnConsumed {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		pending, probeErr := chat.HasPendingExplicitMailboxDispatch(ctx, child.ID, events, events)
+		return probeErr == nil && !pending
+	}, 5*time.Second, 20*time.Millisecond)
 }

@@ -22,7 +22,7 @@ type teamTemplateToolResult struct {
 
 func teamProductToolDefinitions(store team.Store) []types.ToolDefinition {
 	definitions := make([]types.ToolDefinition, 0, 15)
-	if _, ok := store.(team.TeamTemplateRunStore); ok {
+	if _, ok := store.(team.Store); ok {
 		definitions = append(definitions, teamTemplateToolDefinitions(store)...)
 	}
 	return definitions
@@ -187,7 +187,7 @@ func (b *Broker) executeTeamProductTool(
 func (b *Broker) executeTeamTemplateTool(
 	ctx context.Context, toolName string, args map[string]interface{}, identity team.ProductIdentity,
 ) (interface{}, map[string]interface{}, error) {
-	store, ok := b.TeamStore.(team.TeamTemplateRunStore)
+	store, ok := b.TeamStore.(team.Store)
 	if !ok || store == nil {
 		return nil, nil, fmt.Errorf("Team Template Registry is unavailable")
 	}

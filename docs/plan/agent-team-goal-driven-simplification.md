@@ -353,7 +353,7 @@ P3 的技术顺序：先实现并测试 draft 的规划状态与禁止空计划�
 仍未完成的部分：
 
 - Team Blueprint 的 `agent_ref` 半接入字段已按 [Team 架构减法优化方案](./team-architecture-subtractive-simplification-plan-20261219.md) P0/P1 删除：不再接受成员 `agent_ref`，也不保留序列化兼容分支或预留快照字段；Team 成员角色只由已发布 Team Profile 引用。
-- Team worker 的 tool/skill 收窄已通过 runtimehost 策略单测、API/CLI 角色装配定向测试（含 `role_prompt_external` 不重复注入 prompt）与真实 provider worker 请求工具面验证（仅见 `team_task_block/context/report/spec`）；本地聊天侧 `localTeamPlanProposer` 也已通过只读提案与不支持模型拒绝测试，路由校验与 API 同样经过 `RuntimeCatalog`。
+- 历史验证记录：当时 Team worker 的真实 provider 请求工具面仅见 `team_task_block/context/report/spec`；`team_task_block` 已从当前 broker 删除，当前只保留 `team_task_report/context/spec`。当时的 runtimehost 策略、API/CLI 角色装配、Lead Plan 提案与路由校验也通过了对应定向测试。
 - 未执行全量回归、生产部署或默认入口验证；现有真实 provider 验证只覆盖隔离 SQLite + API goal-driven harness，浏览器 E2E 使用 API mock，两者不能等同于生产完整用户闭环。
 - Chat 真实多步冒烟已通过（`budget-tokens=120000`、`permission_mode=dont_ask`）；默认 30,000 预算仍会在工具后的下一步被 prompt preflight 拒绝，生产默认预算/交互审批路径仍需单独验证，不能用该 harness 结果替代浏览器或生产闭环。
 

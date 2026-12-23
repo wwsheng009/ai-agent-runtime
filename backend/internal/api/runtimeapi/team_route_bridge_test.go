@@ -132,8 +132,8 @@ func TestAPITeamTaskRouteResolverResolvesWriterRoute(t *testing.T) {
 	lead, err := sessionManager.Create(ctx, "team-lead")
 	require.NoError(t, err)
 	resolution, err := (&apiTeamTaskRouteResolver{handler: handler}).ResolveTaskRoute(ctx, team.TaskRouteRequest{
-		Team:     team.Team{ID: "team-1", LeadSessionID: lead.ID},
-		Teammate: team.Teammate{ID: "mate-1", SessionID: "mate-session"},
+		Run:    team.RunRecord{ID: "team-1", LeadSessionID: lead.ID},
+		Worker: team.RunWorker{ID: "mate-1", SessionID: "mate-session"},
 		Task: team.Task{
 			ID:                  "task-1",
 			Title:               "Implement routing",
@@ -263,7 +263,7 @@ func TestGetTeamOrchestratorPreservesInjectedTeamTaskRouteResolver(t *testing.T)
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
 	handler.SetTeamStore(store)
 	handler.SetTeamOrchestrator(&team.Orchestrator{
-		Runner: &team.TeammateRunner{RouteResolver: custom},
+		Runner: &team.WorkerRunner{RouteResolver: custom},
 	})
 	t.Cleanup(func() { handler.getSessionHub().StopAll() })
 
@@ -281,7 +281,7 @@ func TestAPITeamTaskRouteAuditSinkPublishesRouteResolvedEvent(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-route-audit"})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{ID: "team-route-audit"})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, team.Task{
 		ID:     "task-route-audit",
@@ -334,7 +334,7 @@ func TestSessionActorClientTriggerTaskAppliesTaskRouteOverride(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	_, err = store.CreateTeam(ctx, team.Team{ID: "team-route"})
+	_, err = store.CreateRun(ctx, team.RunRecord{ID: "team-route"})
 	require.NoError(t, err)
 
 	sessionManager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
@@ -475,15 +475,15 @@ func TestAPITeamTaskRouteResolverAppliesFrozenRunRoutingOverride(t *testing.T) {
 		ExpectedVersion: draft.Version, IdempotencyKey: "start",
 	})
 	require.NoError(t, err)
-	record, err := store.GetTeam(ctx, started.ID)
+	record, err := store.GetRun(ctx, started.ID)
 	require.NoError(t, err)
 	require.Equal(t, draft.SnapshotChecksum, record.ExecutionPromptChecksum)
 	task, err := store.GetTask(ctx, preview.TaskID)
 	require.NoError(t, err)
-	mate, err := store.GetTeammate(ctx, preview.TeammateID)
+	mate, err := store.GetRunWorker(ctx, preview.WorkerID)
 	require.NoError(t, err)
 	resolution, err := handler.newTeamTaskRouteResolver().ResolveTaskRoute(ctx, team.TaskRouteRequest{
-		Team: *record, Task: *task, Teammate: *mate, SessionID: mate.SessionID,
+		Run: *record, Task: *task, Worker: *mate, SessionID: mate.SessionID,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, resolution)

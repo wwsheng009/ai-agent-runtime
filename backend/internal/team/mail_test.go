@@ -16,7 +16,7 @@ func TestSQLiteStoreListMailFilters(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	taskID := "task-1"
@@ -80,7 +80,7 @@ func TestSQLiteStoreInsertMailWritesGlobalRegistry(t *testing.T) {
 	t.Cleanup(func() { _ = globalStore.Close() })
 	store.SetGlobalMailboxWriter(globalStore)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	messageID, err := store.InsertMail(ctx, MailMessage{
 		TeamID:    teamID,
@@ -134,7 +134,7 @@ func TestSQLiteStoreListMailAfterSeqReturnsLaterMessages(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	firstID, err := store.InsertMail(ctx, MailMessage{
@@ -175,7 +175,7 @@ func TestSQLiteStoreListMailPrefersAgentControlMessages(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	messageID, err := store.InsertMail(ctx, MailMessage{
 		TeamID:    teamID,
@@ -238,7 +238,7 @@ func TestSQLiteStoreRecordMailReceiptDoesNotRequireMirrorRows(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	messageID, err := store.InsertMail(ctx, MailMessage{
 		TeamID:    teamID,
@@ -293,7 +293,7 @@ func TestMailboxServiceWaitUsesDurableSequenceAndWake(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	firstID, err := store.InsertMail(ctx, MailMessage{
@@ -356,7 +356,7 @@ func TestMailboxReceiptsArePerAgentAndIncludeBroadcast(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	broadcastID, err := store.InsertMail(ctx, MailMessage{

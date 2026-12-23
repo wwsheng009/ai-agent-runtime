@@ -122,6 +122,7 @@ func (h *Handler) materializeAgentControlAgentProjections(ctx context.Context, s
 	if err != nil {
 		return err
 	}
+	occupancy, _ := store.(agentcontrol.AgentExecutionOccupancyStore)
 	for _, record := range records {
 		record = record.Normalize()
 		if record.AgentID == "" || record.RootSessionID == "" || record.AgentPath == "" {
@@ -135,8 +136,116 @@ func (h *Handler) materializeAgentControlAgentProjections(ctx context.Context, s
 			return err
 		}
 		index.store(record)
+		if occupancy == nil || record.Closed() || record.AgentPath == "/root" ||
+			strings.EqualFold(record.AgentType, agentcontrol.AgentTypeRoot) {
+			continue
+		}
+		released, known := h.observeAgentControlAgentExecutionOccupancy(ctx, record)
+		if !known || (exists && existing.ExecutionReleased == released) {
+			continue
+		}
+		if _, err := occupancy.SetAgentControlAgentExecutionReleased(ctx, record.AgentID, released); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// syncAgentControlExecutionOccupancy refreshes the execution-occupancy bit of
+// open child identities from live container evidence for one root scope. Unlike
+// full materialization it never reads the team store or rewrites identity rows.
+func (h *Handler) syncAgentControlExecutionOccupancy(ctx context.Context, store agentcontrol.AgentRegistryStore, rootSessionID string) error {
+	if h == nil || store == nil {
+		return nil
+	}
+	occupancy, _ := store.(agentcontrol.AgentExecutionOccupancyStore)
+	if occupancy == nil {
+		return nil
+	}
+	records, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
+		RootSessionID: strings.TrimSpace(rootSessionID),
+	})
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		record = record.Normalize()
+		if record.Closed() || record.AgentID == "" || record.SessionID == "" ||
+			record.AgentPath == "/root" || strings.EqualFold(record.AgentType, agentcontrol.AgentTypeRoot) {
+			continue
+		}
+		released, known := h.observeAgentControlAgentExecutionOccupancy(ctx, record)
+		if !known || record.ExecutionReleased == released {
+			continue
+		}
+		if _, err := occupancy.SetAgentControlAgentExecutionReleased(ctx, record.AgentID, released); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// observeAgentControlAgentExecutionOccupancy projects the execution-slot bit
+// from live container evidence. known=false preserves the persisted bit so a
+// fresh or unreadable session never silently releases quota.
+func (h *Handler) observeAgentControlAgentExecutionOccupancy(ctx context.Context, record agentcontrol.AgentRecord) (released bool, known bool) {
+	if record.Closed() {
+		return true, true
+	}
+	if h == nil || h.sessionManager == nil || h.sessionManager.GetStorage() == nil {
+		return false, false
+	}
+	sessionID := strings.TrimSpace(record.SessionID)
+	if sessionID == "" {
+		return false, false
+	}
+	storage := h.sessionManager.GetStorage()
+	var (
+		session *chat.Session
+		err     error
+	)
+	if reader, ok := storage.(chat.SessionStorageMetadataReader); ok {
+		session, err = reader.LoadMetadata(ctx, sessionID)
+	} else {
+		session, err = storage.Load(ctx, sessionID)
+	}
+	if err != nil {
+		if err == chat.ErrSessionNotFound || strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return true, true
+		}
+		return false, false
+	}
+	if session == nil {
+		return true, true
+	}
+	if session.State == chat.StateClosed || session.State == chat.StateArchived {
+		return true, true
+	}
+	if hub := h.peekSessionHub(); hub != nil {
+		if actor, ok := hub.Get(sessionID); ok && actor != nil {
+			if actor.LeaseLost() {
+				return true, true
+			}
+			if summary, ok := actor.StateSummary(); ok &&
+				(summary.Busy() || summary.PendingTool || summary.PendingApproval ||
+					summary.PendingQuestion || summary.ActiveJobCount > 0) {
+				return false, true
+			}
+		}
+	}
+	h.sessionRuntimeMu.RLock()
+	runtimeStore := h.sessionRuntimeStore
+	h.sessionRuntimeMu.RUnlock()
+	if runtimeStore != nil {
+		if state, stateErr := chat.LoadRuntimeStateForInspection(ctx, runtimeStore, sessionID); stateErr == nil && state != nil {
+			if active, stateKnown := state.ExecutionOccupiesSlot(); stateKnown {
+				return !active, true
+			}
+		}
+	}
+	// Fresh or not-yet-observed containers have no runtime state yet; keep the
+	// persisted occupancy bit instead of releasing a queued spawn early.
+	return false, false
 }
 
 // agentControlRecordIndex answers "does this identity already exist?" from one
@@ -396,7 +505,7 @@ func (h *Handler) projectAgentControlTeamAgents(ctx context.Context, filter agen
 	if filter.TeamID != "" {
 		teamIDs = append(teamIDs, filter.TeamID)
 	} else {
-		ids, err := store.ListTeamIDs(ctx)
+		ids, err := store.ListRunIDs(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -408,7 +517,7 @@ func (h *Handler) projectAgentControlTeamAgents(ctx context.Context, filter agen
 		if teamID == "" {
 			continue
 		}
-		record, err := store.GetTeam(ctx, teamID)
+		record, err := store.GetRun(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -429,7 +538,7 @@ func (h *Handler) projectAgentControlTeamAgents(ctx context.Context, filter agen
 			AgentType:     agentcontrol.AgentTypeRoot,
 			Status:        agentcontrol.AgentStatusActive,
 		})
-		teammates, err := store.ListTeammates(ctx, teamID)
+		teammates, err := store.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}

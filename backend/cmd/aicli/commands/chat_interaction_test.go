@@ -961,9 +961,9 @@ func TestChatInteractionCoordinator_PrintPromptSuppressesWhileActiveTeamRunning(
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:     "team-prompt",
-		Status: team.TeamStatusActive,
+		Status: team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -983,7 +983,7 @@ func TestChatInteractionCoordinator_PrintPromptSuppressesWhileActiveTeamRunning(
 		t.Fatalf("expected no prompt while team is active, got %q", output.String())
 	}
 
-	if err := store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusDone); err != nil {
+	if err := store.UpdateRunStatus(context.Background(), teamID, team.RunStatusDone); err != nil {
 		t.Fatalf("UpdateTeamStatus: %v", err)
 	}
 	coord.PrintPrompt()
@@ -999,9 +999,9 @@ func TestChatInteractionCoordinator_PrintPromptUsesAmbientRuntimeTeamBinding(t *
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:     "team-ambient",
-		Status: team.TeamStatusActive,
+		Status: team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -1035,7 +1035,7 @@ func TestChatInteractionCoordinator_PrintPromptUsesAmbientRuntimeTeamBinding(t *
 		t.Fatalf("expected ambient runtime team binding to hydrate ActiveTeam, got %+v", session.ActiveTeam)
 	}
 
-	require.NoError(t, store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(context.Background(), teamID, team.RunStatusDone))
 	coord.PrintPrompt()
 	if !strings.Contains(output.String(), ui.UserPromptText(0)) {
 		t.Fatalf("expected prompt after ambient runtime team completion, got %q", output.String())
@@ -1049,10 +1049,10 @@ func TestChatInteractionCoordinator_PrintPromptUsesTeamStoreLeadBindingFallback(
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-store-fallback",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -1074,7 +1074,7 @@ func TestChatInteractionCoordinator_PrintPromptUsesTeamStoreLeadBindingFallback(
 		t.Fatalf("expected team-store fallback to hydrate ActiveTeam, got %+v", session.ActiveTeam)
 	}
 
-	require.NoError(t, store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(context.Background(), teamID, team.RunStatusDone))
 	coord.PrintPrompt()
 	if !strings.Contains(output.String(), ui.UserPromptText(0)) {
 		t.Fatalf("expected prompt after team-store fallback completion, got %q", output.String())
@@ -1211,9 +1211,9 @@ func TestPrepareInteractiveRead_PrefersQueuedInputAfterTeamSettles(t *testing.T)
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:     "team-wait",
-		Status: team.TeamStatusActive,
+		Status: team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -1258,7 +1258,7 @@ func TestPrepareInteractiveRead_PrefersQueuedInputAfterTeamSettles(t *testing.T)
 
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		_ = store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusDone)
+		_ = store.UpdateRunStatus(context.Background(), teamID, team.RunStatusDone)
 	}()
 
 	showPrompt, notice, err := prepareInteractiveRead(session)
@@ -1626,10 +1626,10 @@ func TestRunChatLoop_DrainsQueuedLinesAfterTeamSettlesBeforePrompt(t *testing.T)
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-runloop",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -1665,7 +1665,7 @@ func TestRunChatLoop_DrainsQueuedLinesAfterTeamSettlesBeforePrompt(t *testing.T)
 
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		_ = store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusDone)
+		_ = store.UpdateRunStatus(context.Background(), teamID, team.RunStatusDone)
 	}()
 
 	runChatLoop(session, false, "")

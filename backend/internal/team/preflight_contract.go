@@ -14,18 +14,18 @@ const (
 	PreflightSeverityInfo    PreflightSeverity = "info"
 )
 
-// PreflightFinding is a deterministic, actionable result of a team preflight.
+// PreflightFinding is a deterministic, actionable result of a Run preflight.
 // The identity fields make it possible for API consumers to link a finding to
-// the affected legacy Team, Teammate, Task, dependency, or path without
+// the affected Run, Worker, Task, dependency, or path without
 // parsing Message.
 type PreflightFinding struct {
 	Severity        PreflightSeverity `json:"severity"`
 	Code            string            `json:"code"`
 	Message         string            `json:"message"`
 	Remediation     string            `json:"remediation"`
-	TeamID          string            `json:"team_id,omitempty"`
-	TeammateID      string            `json:"teammate_id,omitempty"`
-	RelatedTeammate string            `json:"related_teammate_id,omitempty"`
+	RunID           string            `json:"run_id,omitempty"`
+	WorkerID        string            `json:"worker_id,omitempty"`
+	RelatedWorkerID string            `json:"related_worker_id,omitempty"`
 	TaskID          string            `json:"task_id,omitempty"`
 	RelatedTaskID   string            `json:"related_task_id,omitempty"`
 	DependsOnID     string            `json:"depends_on_id,omitempty"`
@@ -40,7 +40,7 @@ type PreflightFinding struct {
 // service deliberately never fills Provider or Model itself.
 type PreflightRoutePreview struct {
 	TaskID     string              `json:"task_id,omitempty"`
-	TeammateID string              `json:"teammate_id,omitempty"`
+	WorkerID   string              `json:"worker_id,omitempty"`
 	SessionID  string              `json:"session_id,omitempty"`
 	Capability string              `json:"capability"`
 	Route      *TaskExecutionRoute `json:"route,omitempty"`
@@ -65,7 +65,7 @@ type PreflightOptions struct {
 	Now           func() time.Time
 }
 
-// PreflightService builds reports from an existing legacy Team and Store.
+// PreflightService builds reports from an existing Run and Store.
 // It does not persist data and does not introduce a Team Template or Run
 // schema.
 type PreflightService struct {
@@ -75,17 +75,17 @@ type PreflightService struct {
 	Now           func() time.Time
 }
 
-// TeamPreflight is the narrow contract suitable for a handler, command, or
+// RunPreflight is the narrow contract suitable for a handler, command, or
 // other API adapter. The adapter is intentionally not part of this slice.
-type TeamPreflight interface {
-	Build(ctx context.Context, teamID string) (*PreflightReport, error)
+type RunPreflight interface {
+	Build(ctx context.Context, runID string) (*PreflightReport, error)
 }
 
-// PreflightReport is the stable result of validating one existing Team.
+// PreflightReport is the stable result of validating one existing Run.
 type PreflightReport struct {
-	TeamID                 string                  `json:"team_id"`
-	Team                   *Team                   `json:"team,omitempty"`
-	TeamExists             bool                    `json:"team_exists"`
+	RunID                  string                  `json:"run_id"`
+	Run                    *RunRecord              `json:"run,omitempty"`
+	RunExists              bool                    `json:"run_exists"`
 	Ready                  bool                    `json:"ready"`
 	BlockerCount           int                     `json:"blocker_count"`
 	WarningCount           int                     `json:"warning_count"`
@@ -99,40 +99,40 @@ type PreflightReport struct {
 }
 
 const (
-	PreflightCodeTeamNotFound                 = "team_not_found"
-	PreflightCodeTeamEmpty                    = "team_empty"
-	PreflightCodeTeamNotRunnable              = "team_not_runnable"
-	PreflightCodeTeamActiveTeammatesAtLimit   = "team_active_teammates_at_limit"
-	PreflightCodeTeamActiveTeammatesExceeded  = "team_active_teammates_limit_exceeded"
-	PreflightCodeTeamActiveWritersExceeded    = "team_active_writers_limit_exceeded"
-	PreflightCodeTeamWriterLimitWillSerialize = "team_writer_limit_will_serialize"
-	PreflightCodeTeamTeammatesEmpty           = "team_teammates_empty"
-	PreflightCodeTeamTasksEmpty               = "team_tasks_empty"
-	PreflightCodeTeammateIDMissing            = "teammate_id_missing"
-	PreflightCodeTeammateDuplicateID          = "teammate_duplicate_id"
-	PreflightCodeTeammateTeamMismatch         = "teammate_team_mismatch"
-	PreflightCodeTeammateSessionMissing       = "teammate_session_missing"
-	PreflightCodeTeammateDuplicateSession     = "teammate_duplicate_session"
-	PreflightCodeTeammateOffline              = "teammate_offline"
-	PreflightCodeTeammateBlocked              = "teammate_blocked"
-	PreflightCodeTeammateBusy                 = "teammate_busy"
-	PreflightCodeTeammateStateUnknown         = "teammate_state_unknown"
-	PreflightCodeTaskIDMissing                = "task_id_missing"
-	PreflightCodeTaskDuplicateID              = "task_duplicate_id"
-	PreflightCodeTaskTeamMismatch             = "task_team_mismatch"
-	PreflightCodeTaskUnassigned               = "task_unassigned"
-	PreflightCodeTaskAssigneeUnknown          = "task_assignee_unknown"
-	PreflightCodeTaskAssigneeSessionMissing   = "task_assignee_session_missing"
-	PreflightCodeTaskAssigneeOffline          = "task_assignee_offline"
-	PreflightCodeTaskAssigneeBlocked          = "task_assignee_blocked"
-	PreflightCodeTaskAssigneeBusy             = "task_assignee_busy"
-	PreflightCodeDependencySelf               = "dependency_self"
-	PreflightCodeDependencyTaskMissing        = "dependency_task_missing"
-	PreflightCodeDependencyCrossTeam          = "dependency_cross_team"
-	PreflightCodeDependencyCycle              = "dependency_cycle"
-	PreflightCodePathWriteConflict            = "path_write_conflict"
-	PreflightCodePathClaimConflict            = "path_claim_conflict"
-	PreflightCodeRoutePreviewUnavailable      = "route_preview_unavailable"
-	PreflightCodeRoutePreviewDisabled         = "route_preview_disabled"
-	PreflightCodeRoutePreviewError            = "route_preview_error"
+	PreflightCodeRunNotFound                 = "run_not_found"
+	PreflightCodeRunEmpty                    = "run_empty"
+	PreflightCodeRunNotRunnable              = "run_not_runnable"
+	PreflightCodeRunActiveWorkersAtLimit     = "run_active_workers_at_limit"
+	PreflightCodeRunActiveWorkersExceeded    = "run_active_workers_limit_exceeded"
+	PreflightCodeRunActiveWritersExceeded    = "run_active_writers_limit_exceeded"
+	PreflightCodeRunWriterLimitWillSerialize = "run_writer_limit_will_serialize"
+	PreflightCodeRunWorkersEmpty             = "run_workers_empty"
+	PreflightCodeRunTasksEmpty               = "run_tasks_empty"
+	PreflightCodeWorkerIDMissing             = "worker_id_missing"
+	PreflightCodeWorkerDuplicateID           = "worker_duplicate_id"
+	PreflightCodeWorkerRunMismatch           = "worker_run_mismatch"
+	PreflightCodeWorkerSessionMissing        = "worker_session_missing"
+	PreflightCodeWorkerDuplicateSession      = "worker_duplicate_session"
+	PreflightCodeWorkerOffline               = "worker_offline"
+	PreflightCodeWorkerBlocked               = "worker_blocked"
+	PreflightCodeWorkerBusy                  = "worker_busy"
+	PreflightCodeWorkerStateUnknown          = "worker_state_unknown"
+	PreflightCodeTaskIDMissing               = "task_id_missing"
+	PreflightCodeTaskDuplicateID             = "task_duplicate_id"
+	PreflightCodeTaskRunMismatch             = "task_run_mismatch"
+	PreflightCodeTaskUnassigned              = "task_unassigned"
+	PreflightCodeTaskAssigneeUnknown         = "task_assignee_unknown"
+	PreflightCodeTaskAssigneeSessionMissing  = "task_assignee_session_missing"
+	PreflightCodeTaskAssigneeOffline         = "task_assignee_offline"
+	PreflightCodeTaskAssigneeBlocked         = "task_assignee_blocked"
+	PreflightCodeTaskAssigneeBusy            = "task_assignee_busy"
+	PreflightCodeDependencySelf              = "dependency_self"
+	PreflightCodeDependencyTaskMissing       = "dependency_task_missing"
+	PreflightCodeDependencyCrossRun          = "dependency_cross_run"
+	PreflightCodeDependencyCycle             = "dependency_cycle"
+	PreflightCodePathWriteConflict           = "path_write_conflict"
+	PreflightCodePathClaimConflict           = "path_claim_conflict"
+	PreflightCodeRoutePreviewUnavailable     = "route_preview_unavailable"
+	PreflightCodeRoutePreviewDisabled        = "route_preview_disabled"
+	PreflightCodeRoutePreviewError           = "route_preview_error"
 )

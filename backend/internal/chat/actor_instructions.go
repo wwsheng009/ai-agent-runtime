@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
@@ -55,6 +56,15 @@ func (a *SessionActor) watchInstructions() {
 		defer unsubscribe()
 	}
 	wake := a.instructionWakeChannel()
+	// Retry failed inbox work in this same recipient-owned consumer. There is
+	// no second supervisor and no polling while the inbox is healthy/empty.
+	var retry <-chan time.Time
+	var retryTimer *time.Timer
+	defer func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+	}()
 	// Subscribe before catch-up; a notification is only a hint and may coalesce.
 	a.wakeInstructions()
 	for {
@@ -69,13 +79,28 @@ func (a *SessionActor) watchInstructions() {
 				continue
 			}
 		case <-wake:
+		case <-retry:
+			retry = nil
 		}
-		if err := a.consumeMailboxSignals(ctx); err != nil {
+		consumeErr := a.consumeMailboxSignals(ctx)
+		if consumeErr == nil {
+			consumeErr = a.drainTriggerTurnMailbox()
+		}
+		if consumeErr != nil {
 			// Do not acknowledge a failed operation or invent a terminal result.
-			// The durable row remains available for the next inbox notification.
+			// A recovered store does not itself emit a notification.
+			if retryTimer == nil {
+				retryTimer = time.NewTimer(time.Second)
+			} else {
+				retryTimer.Reset(time.Second)
+			}
+			retry = retryTimer.C
 			continue
 		}
-		a.drainTriggerTurnMailbox()
+		if retryTimer != nil {
+			retryTimer.Stop()
+			retry = nil
+		}
 	}
 }
 
@@ -161,33 +186,51 @@ func (a *SessionActor) consumeMailboxSignal(ctx context.Context, message team.Ma
 	if a.eventStore == nil {
 		return fmt.Errorf("signal consumer requires a durable event store")
 	}
+	closeSignal := signal == toolbroker.AgentMailboxSignalClose
+	var session *Session
 	if a.sessionStore != nil {
-		session, err := a.loadSession(ctx)
+		loaded, err := a.loadSession(ctx)
 		if err != nil {
 			return err
 		}
-		if session.State == StateClosed {
-			if signal == toolbroker.AgentMailboxSignalInterrupt && strings.TrimSpace(message.Body) != "" {
-				if err := a.rejectMailboxDispatch(ctx, message); err != nil {
-					return err
-				}
-			}
-			if err := a.rejectQueuedMailboxDispatches(ctx); err != nil {
-				return err
-			}
-			if err := a.recordSignalConsumed(ctx, message, signal, "session closed"); err != nil {
-				return err
-			}
-			a.StopAsync()
-			return nil
-		}
+		session = loaded
 	}
-	closeSignal := signal == toolbroker.AgentMailboxSignalClose
+	// Required direct children record the close intent before cancellation; the
+	// recipient owns cancellation and reports the real terminal result.
+	preparedClose := false
+	if closeSignal && session != nil {
+		prepared, err := a.prepareDirectClose(ctx, session, runCancelCauseAgentSessionClose)
+		if err != nil {
+			return err
+		}
+		preparedClose = prepared
+	}
+	if session != nil && session.State == StateClosed {
+		if signal == toolbroker.AgentMailboxSignalInterrupt && strings.TrimSpace(message.Body) != "" {
+			if err := a.rejectMailboxDispatch(ctx, message); err != nil {
+				return err
+			}
+		}
+		if err := a.rejectQueuedMailboxDispatches(ctx); err != nil {
+			return err
+		}
+		if closeSignal {
+			if err := a.settleDirectClose(ctx, session, preparedClose, a.closeCancellationEvidence(false), runCancelCauseAgentSessionClose); err != nil {
+				return err
+			}
+		}
+		if err := a.recordSignalConsumed(ctx, message, signal, "session closed"); err != nil {
+			return err
+		}
+		a.StopAsync()
+		return nil
+	}
+	closeCancelRequested := false
 	switch signal {
 	case toolbroker.AgentMailboxSignalClose, toolbroker.AgentMailboxSignalInterrupt:
 		var done <-chan struct{}
 		if closeSignal {
-			done, _ = a.CancelActiveRunForClose("agent_session_closed")
+			done, closeCancelRequested = a.CancelActiveRunForClose(runCancelCauseAgentSessionClose)
 		} else {
 			done = a.cancelRunFromInbox()
 		}
@@ -227,9 +270,12 @@ func (a *SessionActor) consumeMailboxSignal(ctx context.Context, message team.Ma
 		return a.recordSignalConsumed(ctx, message, signal, "unsupported signal")
 	}
 	if closeSignal && a.sessionStore != nil {
-		session, err := a.loadSession(ctx)
-		if err != nil {
-			return err
+		if session == nil {
+			loaded, err := a.loadSession(ctx)
+			if err != nil {
+				return err
+			}
+			session = loaded
 		}
 		session.State = StateClosed
 		if err := a.persistSession(ctx, session); err != nil {
@@ -238,6 +284,9 @@ func (a *SessionActor) consumeMailboxSignal(ctx context.Context, message team.Ma
 	}
 	if closeSignal {
 		if err := a.rejectQueuedMailboxDispatches(ctx); err != nil {
+			return err
+		}
+		if err := a.settleDirectClose(ctx, session, preparedClose, a.closeCancellationEvidence(closeCancelRequested), runCancelCauseAgentSessionClose); err != nil {
 			return err
 		}
 	}

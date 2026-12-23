@@ -61,6 +61,11 @@ type AgentRecord struct {
 	RequestedPermissionMode  string   `json:"requested_permission_mode,omitempty"`
 	EffectivePermissionMode  string   `json:"effective_permission_mode,omitempty"`
 	Status                   string   `json:"status,omitempty"`
+	// ExecutionReleased separates execution occupancy (agents.maxThreads quota)
+	// from the logical identity lifecycle. An open child session that finished
+	// its turn stays active for routing/follow-up but no longer occupies an
+	// execution slot until a new run is observed.
+	ExecutionReleased bool `json:"execution_released,omitempty"`
 	// WorkspacePath 是该 agent 绑定的工作目录（子代理创建时从父代理继承，
 	// isolation=worktree 时为 worktree 路径）。落到控制面后，subagent_list /
 	// 监督投影无需回读会话 metadata 即可回答「这个子代理在哪个目录工作」。
@@ -364,6 +369,15 @@ type AgentSpawnReservationStore interface {
 // unknown or already terminal row is a no-op so callers can retry safely.
 type AgentSpawnReservationReleaser interface {
 	ReleaseAgentControlAgentSpawn(ctx context.Context, agentID string, reason string) (AgentRecord, error)
+}
+
+// AgentExecutionOccupancyStore optionally separates execution occupancy from
+// the logical identity lifecycle. HoldsQuota counts an open identity only while
+// it still occupies an execution slot; releasing the slot leaves the row active
+// for routing, history and follow-up. The update intentionally does not emit a
+// wake event or refresh updated_at (idle age uses the original timestamp).
+type AgentExecutionOccupancyStore interface {
+	SetAgentControlAgentExecutionReleased(ctx context.Context, agentID string, released bool) (bool, error)
 }
 
 // AgentWakeWatcher exposes AgentControl identity graph wake notifications.

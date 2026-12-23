@@ -12,6 +12,9 @@ var (
 	// ErrTeamRunPlanInvalid means that a Run request cannot be converted into
 	// an executable snapshot without weakening the immutable Plan boundary.
 	ErrTeamRunPlanInvalid = errors.New("invalid Team Run Plan binding")
+	// ErrTeamRunPlanFrozen rejects task-graph replanning inside a product Run.
+	// Recovery revises a new draft attempt, never the started Run's snapshot.
+	ErrTeamRunPlanFrozen = errors.New("Team Run Plan is frozen; use Run-level replan from a paused or terminal Run to create a new draft attempt")
 )
 
 // TeamRunPlanValidationError preserves field-level validation details for a

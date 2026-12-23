@@ -13,7 +13,7 @@ func TestSQLiteStoreDeleteExpiredPathClaims(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	expired := time.Now().UTC().Add(-2 * time.Minute)
@@ -95,13 +95,13 @@ func TestSQLiteStoreClaimTaskWithPathClaimsSuccess(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		SessionID: "session-mate-a",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -133,22 +133,22 @@ func TestSQLiteStoreClaimTaskWithPathClaimsSuccess(t *testing.T) {
 	require.Equal(t, "workspace/src/file.txt", claims[0].Path)
 	require.Equal(t, PathClaimWrite, claims[0].Mode)
 
-	mate, err := store.GetTeammate(ctx, "mate-a")
+	mate, err := store.GetRunWorker(ctx, "mate-a")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateBusy, mate.State)
+	require.Equal(t, RunWorkerStateBusy, mate.State)
 }
 
 func TestSQLiteStorePathClaimsSerializeTasksSharingRuntimeSession(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	for _, mate := range []Teammate{
-		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
-		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+	for _, mate := range []RunWorker{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: RunWorkerStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: RunWorkerStateIdle},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	taskA, err := store.CreateTask(ctx, Task{
@@ -184,10 +184,10 @@ func TestSQLiteStorePathClaimsSerializeTasksSharingRuntimeSession(t *testing.T) 
 	require.NoError(t, err)
 	require.NotNil(t, queued)
 	require.Equal(t, TaskStatusReady, queued.Status)
-	mate, err := store.GetTeammate(ctx, "mate-b")
+	mate, err := store.GetRunWorker(ctx, "mate-b")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateIdle, mate.State)
+	require.Equal(t, RunWorkerStateIdle, mate.State)
 	claims, err := store.ListPathClaims(ctx, teamID)
 	require.NoError(t, err)
 	require.Len(t, claims, 1)
@@ -198,16 +198,16 @@ func TestSQLiteStoreClaimTaskWithPathClaimsConflictLeavesTaskReady(t *testing.T)
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		SessionID: "session-mate-a",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 
 	taskID, err := store.CreateTask(ctx, Task{
@@ -248,10 +248,10 @@ func TestSQLiteStoreClaimTaskWithPathClaimsConflictLeavesTaskReady(t *testing.T)
 	require.Len(t, claims, 1)
 	require.Equal(t, "task-existing", claims[0].TaskID)
 
-	mate, err := store.GetTeammate(ctx, "mate-a")
+	mate, err := store.GetRunWorker(ctx, "mate-a")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateIdle, mate.State)
+	require.Equal(t, RunWorkerStateIdle, mate.State)
 }
 
 func TestPathClaimManagerAcquireSuccessAndRelease(t *testing.T) {
@@ -259,7 +259,7 @@ func TestPathClaimManagerAcquireSuccessAndRelease(t *testing.T) {
 	store := newTestStore(t)
 	manager := NewPathClaimManager(store, "workspace")
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	claims, err := manager.Acquire(ctx, teamID, "task-1", "mate-a", []string{"docs"}, []string{"src/file.txt"}, time.Now().UTC().Add(5*time.Minute))
@@ -281,7 +281,7 @@ func TestPathClaimManagerAcquireConflict(t *testing.T) {
 	store := newTestStore(t)
 	manager := NewPathClaimManager(store, "workspace")
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	_, err = manager.Acquire(ctx, teamID, "task-existing", "mate-b", nil, []string{"src/file.txt"}, time.Now().UTC().Add(5*time.Minute))
@@ -304,7 +304,7 @@ func TestReleaseTaskPathClaimsPrefersManager(t *testing.T) {
 	store := newTestStore(t)
 	manager := NewPathClaimManager(store, "workspace")
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	_, err = manager.Acquire(ctx, teamID, "task-1", "mate-a", nil, []string{"a.txt"}, time.Now().UTC().Add(5*time.Minute))
@@ -328,9 +328,9 @@ func TestAgentControlTaskRegistryWithClaimsReleasesOnTerminal(t *testing.T) {
 	store := newTestStore(t)
 	manager := NewPathClaimManager(store, "workspace")
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		TeamID: teamID,
@@ -344,11 +344,11 @@ func TestAgentControlTaskRegistryWithClaimsReleasesOnTerminal(t *testing.T) {
 
 	registry := NewAgentControlTaskRegistry(store).WithClaims(manager)
 	_, err = registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
-		ID:         taskID,
-		Workflow:   agentcontrol.WorkflowSpawnTeam,
-		Status:     string(TaskStatusDone),
-		Summary:    "finished",
-		TeammateID: "mate-a",
+		ID:       taskID,
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		RunID:    teamID,
+		Status:   string(TaskStatusDone),
+		Summary:  "finished",
 	})
 	require.NoError(t, err)
 

@@ -40,21 +40,36 @@ type TeamEventSequenceStore interface {
 	LastTeamEventSeq(ctx context.Context, teamID string) (int64, error)
 }
 
-// Store defines persistence operations required by the team subsystem.
+// Store owns Template management and Run-owned runtime data. Product and
+// scheduling reads share this boundary; neither is an optional legacy surface.
+// Execution admission and host-dependent features have separate contracts.
 type Store interface {
 	Close() error
 
-	CreateTeam(ctx context.Context, team Team) (string, error)
-	GetTeam(ctx context.Context, id string) (*Team, error)
-	ListTeams(ctx context.Context, filter TeamFilter) ([]Team, error)
-	UpdateTeamStatus(ctx context.Context, id string, status TeamStatus) error
-	ListTeamIDs(ctx context.Context) ([]string, error)
+	CreateTeamTemplate(ctx context.Context, request TeamTemplateCreateRequest) (*TeamTemplate, error)
+	GetTeamTemplate(ctx context.Context, ownerID, templateID string) (*TeamTemplate, error)
+	ListTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error)
+	UpdateTeamTemplate(ctx context.Context, request TeamTemplateUpdateRequest) (*TeamTemplate, error)
+	CreateTeamRunDraft(ctx context.Context, request TeamRunCreateRequest) (*TeamRun, error)
+	GetTeamRun(ctx context.Context, ownerID, runID string) (*TeamRun, error)
+	ListTeamRuns(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamRun, error)
 
-	UpsertTeammate(ctx context.Context, teammate Teammate) (string, error)
-	GetTeammate(ctx context.Context, id string) (*Teammate, error)
-	ListTeammates(ctx context.Context, teamID string) ([]Teammate, error)
-	UpdateTeammateState(ctx context.Context, id string, state TeammateState) error
-	UpdateTeammateHeartbeat(ctx context.Context, id string, heartbeat time.Time) error
+	// Owner/workspace-scoped execution reads use the same Run ID and rows as
+	// the scheduler. A draft has no execution tasks or workers yet.
+	ListTeamRunTasks(ctx context.Context, ownerID, workspaceID, runID string, filter TaskFilter) ([]Task, error)
+	ListTeamRunWorkers(ctx context.Context, ownerID, workspaceID, runID string) ([]RunWorker, error)
+
+	CreateRun(ctx context.Context, team RunRecord) (string, error)
+	GetRun(ctx context.Context, id string) (*RunRecord, error)
+	ListRuns(ctx context.Context, filter RunFilter) ([]RunRecord, error)
+	UpdateRunStatus(ctx context.Context, id string, status RunStatus) error
+	ListRunIDs(ctx context.Context) ([]string, error)
+
+	UpsertRunWorker(ctx context.Context, teammate RunWorker) (string, error)
+	GetRunWorker(ctx context.Context, id string) (*RunWorker, error)
+	ListRunWorkers(ctx context.Context, teamID string) ([]RunWorker, error)
+	UpdateRunWorkerState(ctx context.Context, id string, state RunWorkerState) error
+	UpdateRunWorkerHeartbeat(ctx context.Context, id string, heartbeat time.Time) error
 
 	AcquireOrchestratorLease(ctx context.Context, lease OrchestratorLease, leaseTTL time.Duration) (*OrchestratorLease, bool, error)
 	RenewOrchestratorLease(ctx context.Context, teamID, ownerID, token string, leaseTTL time.Duration) (bool, error)
@@ -73,6 +88,10 @@ type Store interface {
 	ClaimTask(ctx context.Context, id string, assignee string, leaseUntil time.Time, expectedVersion int64) (bool, error)
 	ClaimTaskWithPathClaims(ctx context.Context, task Task, assignee string, leaseUntil time.Time, workspaceRoot string) (bool, error)
 	RenewTaskLease(ctx context.Context, id string, leaseUntil time.Time) error
+	// Reclaim transitions are required atomic Store operations; lease recovery
+	// must not degrade to separate status, lease, or path-claim writes.
+	MarkTaskReclaimPendingWithFencing(ctx context.Context, id string, reclaimAt time.Time, summary, fencingToken string) error
+	ReclaimExpiredPendingTaskWithFencing(ctx context.Context, id string, graceCutoff time.Time, expectedVersion int64, fencingToken string) error
 	ReleaseTask(ctx context.Context, id string, status TaskStatus) error
 	BlockTask(ctx context.Context, id string, summary string) error
 

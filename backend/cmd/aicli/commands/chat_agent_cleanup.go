@@ -125,7 +125,7 @@ func runChatAgentCleanupCommand(session *ChatSession, argument string) (string, 
 	if err != nil {
 		return "", err
 	}
-	children := agentcontrol.QuotaChildren(records)
+	children := agentcontrol.ActiveChildren(records)
 	now := time.Now().UTC()
 	observations := registry.observeLocalQuotaChildren(ctx, children)
 	policy := agentcontrol.ReclaimPolicy{IdleTimeout: opts.Idle, Now: now}
@@ -153,7 +153,7 @@ func runChatAgentCleanupCommand(session *ChatSession, argument string) (string, 
 		registry.recordLocalAgentReclaim(ctx, parentSessionID, rootSessionID, agentcontrol.ReclaimSourceManualCleanup, outcome)
 	}
 	if records, listErr := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{RootSessionID: rootSessionID}); listErr == nil {
-		report.RemainingQuotaChildren = len(agentcontrol.QuotaChildren(records))
+		report.RemainingQuotaChildren = len(agentcontrol.ActiveChildren(records))
 	}
 	return report.Render(), nil
 }

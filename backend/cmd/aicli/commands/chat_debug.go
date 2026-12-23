@@ -1515,7 +1515,40 @@ func chatAgentConsistencyTailLines(session *ChatSession) []string {
 	if session == nil || session.LocalRuntimeHost == nil {
 		return nil
 	}
-	return []string{"  " + session.LocalRuntimeHost.localAgentReclaimSummary()}
+	lines := []string{"  " + session.LocalRuntimeHost.localAgentReclaimSummary()}
+	if session.LocalRuntimeHost.ActorRegistry != nil {
+		lines = append(lines, "  "+session.LocalRuntimeHost.ActorRegistry.localAgentQuotaSummary())
+	}
+	return lines
+}
+
+// localAgentQuotaSummary exposes effective agents quota configuration next to
+// the durable occupancy split (execution occupants vs open identities whose
+// slot was released after finalization).
+func (r *localActorRegistry) localAgentQuotaSummary() string {
+	if r == nil || r.Host == nil {
+		return "quota=unavailable"
+	}
+	cfg := r.localAgentsConfig()
+	maxThreads := "unlimited"
+	if cfg.MaxThreads >= 0 {
+		maxThreads = fmt.Sprintf("%d", cfg.MaxThreads)
+	}
+	store := r.localAgentRegistryStore()
+	if store == nil {
+		return fmt.Sprintf("quota max_threads=%s reclaim_idle_ms=%d occupancy=unavailable", maxThreads, cfg.ReclaimIdleMs)
+	}
+	rootSessionID := strings.TrimSpace(r.Host.baseRuntimeSessionID())
+	records, err := store.ListAgentControlAgents(context.Background(), agentcontrol.AgentFilter{
+		RootSessionID: rootSessionID,
+	})
+	if err != nil {
+		return fmt.Sprintf("quota max_threads=%s reclaim_idle_ms=%d occupancy=<error: %s>", maxThreads, cfg.ReclaimIdleMs, err.Error())
+	}
+	occupants := len(agentcontrol.QuotaChildren(records))
+	active := len(agentcontrol.ActiveChildren(records))
+	return fmt.Sprintf("quota max_threads=%s reclaim_idle_ms=%d execution_occupants=%d active_identities=%d execution_released=%d",
+		maxThreads, cfg.ReclaimIdleMs, occupants, active, active-occupants)
 }
 
 func chatDebugAgentGraphLines(session *ChatSession) []string {

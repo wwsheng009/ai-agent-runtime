@@ -807,19 +807,19 @@ export const enWorkspacePanelsTeamsPanels = {
     selectedRunUnavailable: "the selected run could not be loaded",
     monitorEyebrow: "Independent run monitor",
     executionEyebrow: "Run execution projection",
-    executionTitle: "Teammates and tasks",
+    executionTitle: "Workers and tasks",
     executionBoundary:
-      "Both lists are read from this Run's own endpoints. The legacy Team id stays an internal scheduler detail.",
-    executionCounts: "{{teammates}} teammates · {{tasks}} tasks",
+      "Workers and tasks are read directly from this Run's scoped endpoints.",
+    executionCounts: "{{workers}} workers · {{tasks}} tasks",
     executionRefresh: "Refresh execution",
     executionUnsupported:
-      "This service does not expose Run-scoped teammates and tasks yet.",
+      "This service does not expose Run-scoped workers and tasks yet.",
     executionError: "Execution projection could not be loaded: {{error}}",
-    executionLoading: "Loading teammates and tasks…",
-    executionEmpty: "No teammates or tasks recorded for this Run yet.",
+    executionLoading: "Loading workers and tasks…",
+    executionEmpty: "No workers or tasks recorded for this Run yet.",
     executionEmptyDraft:
-      "This Run is still a draft. Start it to project teammates and tasks.",
-    executionTeammates: "Teammates",
+      "This Run is still a draft. Start it to project workers and tasks.",
+    executionWorkers: "Workers",
     executionTasks: "Tasks",
     executionLoadFailed: "the execution projection request failed",
     attentionTitle: "This run did not finish normally: {{status}} · {{phase}}",
@@ -877,7 +877,7 @@ export const enWorkspacePanelsTeamsPanels = {
     routePreviewCapability: "Route preview capability: {{capability}}.",
     routePreviews: "Route previews",
     routePreviewTask: "task: {{id}}",
-    routePreviewTeammate: "teammate: {{id}}",
+    routePreviewWorker: "worker: {{id}}",
     routePreviewSession: "session: {{id}}",
     routePreviewFallback: "Fallback: {{reason}}",
     routePreviewWarnings: "Warnings: {{warnings}}",
@@ -918,9 +918,8 @@ export const enWorkspacePanelsTeamsPanels = {
     promptPreviewYes: "yes",
     promptPreviewNo: "no",
     findingTask: "task: {{id}}",
-    findingTeammate: "teammate: {{id}}",
+    findingWorker: "worker: {{id}}",
     refresh: "Refresh Run",
-    openLegacyTeam: "Open linked Team details",
     readOnlyBoundary:
       "This monitor reads the independent run resource. Lifecycle controls, the event timeline, attempt history, and checkpoints are exposed only when the server advertises the matching capability; this surface never fabricates state or writes review verdicts.",
     controlsEyebrow: "Lifecycle controls",
@@ -1377,78 +1376,78 @@ export const enWorkspacePanelsTeamsPanels = {
         partial: "partially resolved",
       },
       codes: {
-        team_not_found: {
+        run_not_found: {
           message: "The team referenced by this run snapshot no longer exists.",
           remediation: "Select a valid team and generate the run draft again.",
         },
-        team_empty: {
+        run_empty: {
           message: "The team has no runnable teammate or task.",
           remediation: "Add at least one teammate and one task.",
         },
-        team_not_runnable: {
+        run_not_runnable: {
           message: "The team status does not allow starting.",
           remediation: "Move the team to a runnable status and retry.",
         },
-        team_active_teammates_at_limit: {
+        run_active_workers_at_limit: {
           message: "Active teammates reached the concurrency limit.",
           remediation:
             "Wait for an idle teammate to free a slot, or raise the teammate limit.",
         },
-        team_active_teammates_limit_exceeded: {
+        run_active_workers_limit_exceeded: {
           message: "Active teammates exceed the concurrency limit.",
           remediation: "Take teammates offline or raise the limit, then retry.",
         },
-        team_active_writers_limit_exceeded: {
+        run_active_writers_limit_exceeded: {
           message: "Concurrent writers exceed the writer limit.",
           remediation: "Reduce concurrent writers or raise the writer limit.",
         },
-        team_writer_limit_will_serialize: {
+        run_writer_limit_will_serialize: {
           message: "More writers than the limit, so write tasks run serially.",
           remediation:
             "Split the tasks or raise the writer limit to write in parallel.",
         },
-        team_teammates_empty: {
+        run_workers_empty: {
           message: "The team has no teammates.",
           remediation: "Add at least one teammate.",
         },
-        team_tasks_empty: {
+        run_tasks_empty: {
           message: "The team has no tasks.",
           remediation: "Add at least one task.",
         },
-        teammate_id_missing: {
+        worker_id_missing: {
           message: "A teammate is missing its ID.",
           remediation: "Give every teammate a unique ID.",
         },
-        teammate_duplicate_id: {
+        worker_duplicate_id: {
           message: "Two teammates share the same ID.",
           remediation: "Use distinct teammate IDs.",
         },
-        teammate_team_mismatch: {
+        worker_run_mismatch: {
           message: "This teammate belongs to another team.",
           remediation: "Remove the foreign teammate or use one from this team.",
         },
-        teammate_session_missing: {
+        worker_session_missing: {
           message: "This teammate has no bound runtime session.",
           remediation: "Bind the teammate to a valid runtime session.",
         },
-        teammate_duplicate_session: {
+        worker_duplicate_session: {
           message: "Several teammates share one runtime session.",
           remediation: "Give each teammate its own session.",
         },
-        teammate_offline: {
+        worker_offline: {
           message: "This teammate is offline.",
           remediation:
             "Bring the teammate session online, or set the teammate to idle.",
         },
-        teammate_blocked: {
+        worker_blocked: {
           message: "This teammate is blocked.",
           remediation: "Clear the blocker on this teammate first.",
         },
-        teammate_busy: {
+        worker_busy: {
           message: "This teammate is busy with no free concurrency.",
           remediation: "Wait for its current task, or add an idle teammate.",
         },
-        teammate_state_unknown: {
+        worker_state_unknown: {
           message: "This teammate state is not recognised.",
           remediation: "Reset the teammate state to idle.",
         },
@@ -1460,7 +1459,7 @@ export const enWorkspacePanelsTeamsPanels = {
           message: "Two tasks share the same ID.",
           remediation: "Use distinct task IDs.",
         },
-        task_team_mismatch: {
+        task_run_mismatch: {
           message: "This task belongs to another team.",
           remediation: "Remove the foreign task or use one from this team.",
         },
@@ -1499,7 +1498,7 @@ export const enWorkspacePanelsTeamsPanels = {
           remediation:
             "Point the dependency at an existing task, or delete it.",
         },
-        dependency_cross_team: {
+        dependency_cross_run: {
           message: "A dependency crosses the team boundary.",
           remediation: "Dependencies may only target tasks in this team.",
         },
@@ -1537,7 +1536,7 @@ export const enWorkspacePanelsTeamsPanels = {
           remediation:
             "Set the concurrency limit to an integer greater than zero.",
         },
-        team_run_no_ready_teammate: {
+        team_run_no_ready_worker: {
           message: "No idle teammate can take this work.",
           remediation:
             "Bind runtime sessions to teammates and free a concurrency slot, then retry.",

@@ -1099,21 +1099,42 @@ func (c *SubagentBatchCoordinator) RecoverStaleBatches(ctx context.Context, stal
 	for i := range batches {
 		batch := batches[i]
 		deadlineExpired := !batch.BatchDeadline.IsZero() && !batch.BatchDeadline.After(subagentbatch.Now())
-		if batch.Status == subagentbatch.BatchParked && !deadlineExpired {
-			// A whole-batch cancellation request is already an execution intent,
-			// not a stale-row heuristic. Let this existing restart/admission owner
-			// consume it even when the parked worker is gone. Task-only requests
-			// remain with the normal task owner so untouched siblings are preserved.
-			if batch.CancelRequestedAt != nil {
-				if err := c.settleIdleCancellation(ctx, batch.BatchID); err != nil {
-					return changed, err
-				}
-				if latest, getErr := c.store.GetBatch(ctx, batch.BatchID); getErr == nil && latest != nil && latest.Status.Terminal() {
-					changed++
+		if (batch.Status == subagentbatch.BatchQueued || batch.Status == subagentbatch.BatchParked) && !deadlineExpired {
+			// The existing recovery owner consumes cancellation intent only when
+			// the whole idle cohort is safe to settle. A task-only request that
+			// leaves siblings untouched keeps the batch eligible for its normal
+			// admission path instead of being converted to orphaned below.
+			if err := c.settleIdleCancellation(ctx, batch.BatchID); err != nil {
+				return changed, err
+			}
+			latest, getErr := c.store.GetBatch(ctx, batch.BatchID)
+			if getErr != nil {
+				return changed, getErr
+			}
+			if latest != nil && latest.Status.Terminal() {
+				changed++
+				continue
+			}
+			if batch.Status == subagentbatch.BatchParked {
+				// Deliberately idle: absence of a heartbeat is not a failure.
+				continue
+			}
+			hasCancellationIntent := batch.CancelRequestedAt != nil
+			if !hasCancellationIntent {
+				if cancellations, ok := c.store.(subagentbatch.TaskCancellationStore); ok {
+					requests, requestErr := cancellations.ListTaskCancellationRequests(ctx, batch.BatchID)
+					if requestErr != nil {
+						return changed, requestErr
+					}
+					hasCancellationIntent = len(requests) > 0
 				}
 			}
-			// Deliberately idle: the absence of a heartbeat is not a failure.
-			continue
+			if hasCancellationIntent {
+				// Keep unresolved durable intent visible. A task row that still says
+				// running is not proof of idleness; do not convert uncertainty to an
+				// orphan terminal or silently abandon the requested result.
+				continue
+			}
 		}
 		last := batch.HeartbeatAt
 		if last.IsZero() {

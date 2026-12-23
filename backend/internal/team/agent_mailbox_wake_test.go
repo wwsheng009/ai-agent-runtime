@@ -16,7 +16,7 @@ func TestAgentControlMailboxWakeWatchesTeamMailbox(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 
 	source := NewAgentControlMailboxWake(store)

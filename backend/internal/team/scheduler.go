@@ -1,27 +1,27 @@
 package team
 
-// Scheduler selects teammates for ready tasks.
+// Scheduler selects Run workers for ready tasks.
 type Scheduler interface {
-	Select(teammates []Teammate, tasks []Task) []Assignment
+	Select(workers []RunWorker, tasks []Task) []Assignment
 }
 
-// RoundRobinScheduler assigns tasks to teammates in round-robin order.
+// RoundRobinScheduler assigns tasks to workers in round-robin order.
 type RoundRobinScheduler struct {
 	next int
 }
 
 // Select returns assignments for the provided tasks.
-func (s *RoundRobinScheduler) Select(teammates []Teammate, tasks []Task) []Assignment {
-	if len(teammates) == 0 || len(tasks) == 0 {
+func (s *RoundRobinScheduler) Select(workers []RunWorker, tasks []Task) []Assignment {
+	if len(workers) == 0 || len(tasks) == 0 {
 		return nil
 	}
 	assignments := make([]Assignment, 0, len(tasks))
 	index := s.next
 	for _, task := range tasks {
-		teammate := teammates[index%len(teammates)]
-		assignments = append(assignments, Assignment{Task: task, Teammate: teammate})
+		worker := workers[index%len(workers)]
+		assignments = append(assignments, Assignment{Task: task, Worker: worker})
 		index++
 	}
-	s.next = index % len(teammates)
+	s.next = index % len(workers)
 	return assignments
 }

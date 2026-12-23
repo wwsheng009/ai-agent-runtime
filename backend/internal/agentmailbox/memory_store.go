@@ -15,6 +15,7 @@ type MemoryStore struct {
 	byID            map[string]Message
 	highWater       map[string]int64
 	required        map[string]map[string]struct{}
+	requiredWatch   map[string]RequiredTaskWatchState
 	directBindings  map[string]DirectExecutionKey
 	directTerminals map[DirectExecutionKey]Message
 	directCloses    map[DirectExecutionKey]DirectCloseIntent
@@ -36,6 +37,7 @@ func NewMemoryStore() *MemoryStore {
 		sessions:       make(map[string]*memorySession),
 		byID:           make(map[string]Message),
 		highWater:      make(map[string]int64),
+		requiredWatch:  make(map[string]RequiredTaskWatchState),
 		directBindings: make(map[string]DirectExecutionKey),
 		directCloses:   make(map[DirectExecutionKey]DirectCloseIntent),
 		purgedSessions: make(map[string]struct{}),

@@ -22,9 +22,9 @@ type TaskOutcomeApplyServices struct {
 
 // BlockedTaskOutcomeRequest describes a blocked or handoff task outcome application.
 type BlockedTaskOutcomeRequest struct {
-	Team            Team
+	Run             RunRecord
 	Task            Task
-	TeammateID      string
+	ReporterID      string
 	FencingToken    string
 	Outcome         TaskOutcomeContract
 	Route           *TaskExecutionRoute
@@ -60,7 +60,7 @@ func (r *BlockedTaskOutcomeResult) Replanned() bool {
 // TerminalTaskOutcomeRequest describes a done or failed task outcome application.
 type TerminalTaskOutcomeRequest struct {
 	Task            Task
-	TeammateID      string
+	ReporterID      string
 	FencingToken    string
 	Outcome         TaskOutcomeContract
 	ResultRef       *string
@@ -101,11 +101,11 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 	}
 	if suppliedTeamID := strings.TrimSpace(req.Task.TeamID); suppliedTeamID != "" &&
 		!strings.EqualFold(strings.TrimSpace(current.TeamID), suppliedTeamID) {
-		return nil, fmt.Errorf("task does not belong to team: %s", taskID)
+		return nil, fmt.Errorf("task does not belong to run: %s", taskID)
 	}
 	reportedTask := req.Task
-	// The supplied Task is a snapshot, and TeammateID is caller input. Use the
-	// persisted owner for attribution as well as for the registry transition.
+	// The supplied Task is a snapshot, and ReporterID is caller input. Use the
+	// persisted owner for state changes; reporter identity is audit metadata.
 	req.Task = *current
 
 	defaultStatus := req.DefaultStatus
@@ -114,7 +114,7 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 	}
 	normalized, structured, err := NormalizeTaskOutcomeContract(defaultStatus, req.Outcome)
 	if err != nil {
-		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "invalid_contract"); auditErr != nil {
+		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.ReporterID, req.RequestID, "invalid_contract"); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, err
@@ -124,26 +124,26 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 	if isReviewTask {
 		switch {
 		case normalized.Status == TaskOutcomeFailed && hasReviewFields:
-			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "review_verdict_not_allowed_on_failure"); auditErr != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.ReporterID, req.RequestID, "review_verdict_not_allowed_on_failure"); auditErr != nil {
 				return nil, auditErr
 			}
 			return nil, fmt.Errorf("review_gate task failure cannot include review fields")
 		case normalized.Status != TaskOutcomeFailed && normalized.ReviewVerdict == "":
-			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "missing_review_verdict"); auditErr != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.ReporterID, req.RequestID, "missing_review_verdict"); auditErr != nil {
 				return nil, auditErr
 			}
 			return nil, fmt.Errorf("review_gate task outcome requires review_verdict")
 		}
 	}
 	if !isReviewTask && hasReviewFields {
-		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.TeammateID, req.RequestID, "review_fields_not_allowed"); auditErr != nil {
+		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, req.Outcome, req.ReporterID, req.RequestID, "review_fields_not_allowed"); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, fmt.Errorf("review fields are only allowed for review_gate tasks")
 	}
 	if structured {
 		if err := ValidateAllowedTaskOutcomeStatus(normalized, defaultStatus); err != nil {
-			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, "status_not_allowed"); auditErr != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.ReporterID, req.RequestID, "status_not_allowed"); auditErr != nil {
 				return nil, auditErr
 			}
 			return nil, err
@@ -156,23 +156,22 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 	}
 	summary := strings.TrimSpace(firstNonEmptyString(normalized.Summary, normalized.Blocker))
 	resultRef := normalizeOptionalTaskResultRef(req.ResultRef)
-	teammateID := taskAssigneeID(req.Task)
-	if teammateID == "" {
-		// With no persisted owner there is no teammate state to mutate. Keep
+	workerID := taskAssigneeID(req.Task)
+	if workerID == "" {
+		// With no persisted owner there is no worker state to mutate. Keep
 		// the caller identity only as non-authoritative event attribution for
-		// legacy/unassigned task reports.
-		teammateID = strings.TrimSpace(req.TeammateID)
+		// unassigned task reports.
+		workerID = strings.TrimSpace(req.ReporterID)
 	}
 
 	taskWriter := NewAgentControlTaskRegistry(services.Store).WithClaims(services.Claims)
 	if _, err := taskWriter.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
 		ID:              taskID,
 		Workflow:        agentcontrol.WorkflowSpawnTeam,
-		TeamID:          req.Task.TeamID,
+		RunID:           current.TeamID,
 		Status:          string(status),
 		Summary:         summary,
 		ResultRef:       resultRef,
-		TeammateID:      teammateID,
 		SkipStateUpdate: req.SkipStateUpdate,
 		// The task snapshot is caller-supplied read data, not proof of
 		// ownership. Only an explicit token (or a trusted run-context token
@@ -180,7 +179,7 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 		FencingToken: strings.TrimSpace(req.FencingToken),
 	}); err != nil {
 		if reasonCode := taskOutcomeRejectionCode(err, *current, status); reasonCode != "" {
-			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, reasonCode); auditErr != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.ReporterID, req.RequestID, reasonCode); auditErr != nil {
 				return nil, auditErr
 			}
 		}
@@ -215,7 +214,7 @@ func ApplyTerminalTaskOutcome(ctx context.Context, services TaskOutcomeApplyServ
 			_, _ = binder.BindTeamRunArtifactResult(ctx, result.Task.TeamID, taskID, *resultRef)
 		}
 	}
-	emitTerminalTaskOutcomeEvent(ctx, services, result, teammateID, req)
+	emitTerminalTaskOutcomeEvent(ctx, services, result, workerID, req)
 	if isReviewTask {
 		if normalized.ReviewVerdict != "" {
 			if applier, ok := services.Store.(TeamReviewGateApplier); ok && applier != nil {
@@ -256,7 +255,7 @@ func emitGateApplyFailureEvent(ctx context.Context, services TaskOutcomeApplySer
 	}
 }
 
-func emitTerminalTaskOutcomeEvent(ctx context.Context, services TaskOutcomeApplyServices, result *TerminalTaskOutcomeResult, teammateID string, req TerminalTaskOutcomeRequest) {
+func emitTerminalTaskOutcomeEvent(ctx context.Context, services TaskOutcomeApplyServices, result *TerminalTaskOutcomeResult, workerID string, req TerminalTaskOutcomeRequest) {
 	if result == nil || services.Store == nil {
 		return
 	}
@@ -278,7 +277,7 @@ func emitTerminalTaskOutcomeEvent(ctx context.Context, services TaskOutcomeApply
 	payload := map[string]interface{}{
 		"task_id": taskID,
 	}
-	if assignee := strings.TrimSpace(teammateID); assignee != "" {
+	if assignee := strings.TrimSpace(workerID); assignee != "" {
 		payload["assignee"] = assignee
 	}
 	if summary := strings.TrimSpace(result.Summary); summary != "" {
@@ -403,10 +402,10 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 	}
 	if suppliedTeamID := strings.TrimSpace(req.Task.TeamID); suppliedTeamID != "" &&
 		!strings.EqualFold(strings.TrimSpace(current.TeamID), suppliedTeamID) {
-		return nil, fmt.Errorf("task does not belong to team: %s", taskID)
+		return nil, fmt.Errorf("task does not belong to run: %s", taskID)
 	}
 	reportedTask := req.Task
-	// Do not let caller-provided task or teammate identities leak into mailbox
+	// Do not let caller-provided task or worker identities leak into mailbox
 	// attribution, replanning, or the task transition.
 	req.Task = *current
 
@@ -419,14 +418,14 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 	}
 	normalized, structured, err := NormalizeTaskOutcomeContract(TaskOutcomeBlocked, outcome)
 	if err != nil {
-		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, outcome, req.TeammateID, req.RequestID, "invalid_contract"); auditErr != nil {
+		if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, outcome, req.ReporterID, req.RequestID, "invalid_contract"); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, err
 	}
 	if structured {
 		if err := ValidateAllowedTaskOutcomeStatus(normalized, TaskOutcomeBlocked, TaskOutcomeHandoff); err != nil {
-			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, "status_not_allowed"); auditErr != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.ReporterID, req.RequestID, "status_not_allowed"); auditErr != nil {
 				return nil, auditErr
 			}
 			return nil, err
@@ -438,17 +437,17 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 		summary = "task blocked"
 	}
 
-	teamRecord := req.Team
-	if strings.TrimSpace(teamRecord.ID) == "" {
-		teamRecord.ID = strings.TrimSpace(req.Task.TeamID)
-	} else if !strings.EqualFold(strings.TrimSpace(teamRecord.ID), strings.TrimSpace(req.Task.TeamID)) {
-		return nil, fmt.Errorf("task does not belong to team: %s", taskID)
+	runRecord := req.Run
+	if strings.TrimSpace(runRecord.ID) == "" {
+		runRecord.ID = strings.TrimSpace(req.Task.TeamID)
+	} else if !strings.EqualFold(strings.TrimSpace(runRecord.ID), strings.TrimSpace(req.Task.TeamID)) {
+		return nil, fmt.Errorf("task does not belong to run: %s", taskID)
 	}
-	teammateID := taskAssigneeID(req.Task)
-	if teammateID == "" {
+	workerID := taskAssigneeID(req.Task)
+	if workerID == "" {
 		// This is used for mailbox/event attribution only; the lifecycle
 		// writer never treats it as ownership when the task is unassigned.
-		teammateID = strings.TrimSpace(req.TeammateID)
+		workerID = strings.TrimSpace(req.ReporterID)
 	}
 	handoffTo := strings.TrimSpace(normalized.HandoffTo)
 
@@ -456,15 +455,15 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 	if _, err := taskWriter.BlockAgentControlTask(ctx, agentcontrol.TaskBlockRequest{
 		ID:              taskID,
 		Workflow:        agentcontrol.WorkflowSpawnTeam,
+		RunID:           runRecord.ID,
 		Summary:         summary,
-		TeammateID:      teammateID,
 		SkipStateUpdate: req.SkipStateUpdate,
 		// Do not derive authorization from req.Task.FencingToken: a caller can
 		// read that snapshot without owning the active attempt.
 		FencingToken: strings.TrimSpace(req.FencingToken),
 	}); err != nil {
 		if reasonCode := taskOutcomeRejectionCode(err, *current, TaskStatusBlocked); reasonCode != "" {
-			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.TeammateID, req.RequestID, reasonCode); auditErr != nil {
+			if auditErr := RecordRejectedTaskOutcome(ctx, services, *current, reportedTask, normalized, req.ReporterID, req.RequestID, reasonCode); auditErr != nil {
 				return nil, auditErr
 			}
 		}
@@ -483,7 +482,7 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 	}
 	if notifyRecipient && services.Mailbox != nil {
 		recipient := firstNonEmptyString(handoffTo, "lead")
-		message := buildBlockedTaskOutcomeMailboxMessage(teamRecord.ID, taskID, teammateID, recipient, summary, normalized, req.Route)
+		message := buildBlockedTaskOutcomeMailboxMessage(runRecord.ID, taskID, workerID, recipient, summary, normalized, req.Route)
 		messageID, err := services.Mailbox.Send(ctx, message)
 		if err != nil {
 			return nil, err
@@ -498,6 +497,13 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 	}
 	if handoffTo != "" && !strings.EqualFold(handoffTo, "lead") {
 		autoReplan = false
+	}
+	if _, productRun := teamRunProjectionRunID(runRecord.ID); productRun && autoReplan {
+		// A product Run's executable task graph is frozen at start. Replanning
+		// inside that Run would persist tasks the snapshot-based worker prompt
+		// cannot authorize. Product recovery creates a new Run attempt instead.
+		autoReplan = false
+		result.ReplanError = ErrTeamRunPlanFrozen.Error()
 	}
 	result.AutoReplan = autoReplan
 
@@ -514,7 +520,7 @@ func ApplyBlockedTaskOutcome(ctx context.Context, services TaskOutcomeApplyServi
 		planner.AutoPersist = true
 		planResult, err := planner.ReplanOnFailureWithVersion(
 			ctx,
-			teamRecord,
+			runRecord,
 			*blockedTask,
 			blockedTask.Version,
 		)
@@ -597,7 +603,7 @@ func RecordRejectedTaskOutcome(
 		payload["assignee"] = assignee
 	}
 	if reportedByClaim = strings.TrimSpace(reportedByClaim); reportedByClaim != "" {
-		// The outcome request may contain caller-controlled teammate_id. Keep
+		// The outcome request may contain caller-controlled worker_id. Keep
 		// it as a claim, not as an authenticated actor attribution.
 		payload["reported_by_claim"] = reportedByClaim
 	}
@@ -622,14 +628,14 @@ func RecordRejectedTaskOutcome(
 // BuildBlockedTaskOutcomeMailboxMessage creates a mailbox notification for
 // blocked/handoff task outcomes while carrying the AgentControl task lifecycle
 // envelope needed by session mailbox mirrors and future control substrates.
-func BuildBlockedTaskOutcomeMailboxMessage(teamID, taskID, teammateID, recipient, summary string, outcome TaskOutcomeContract) MailMessage {
-	return buildBlockedTaskOutcomeMailboxMessage(teamID, taskID, teammateID, recipient, summary, outcome, nil)
+func BuildBlockedTaskOutcomeMailboxMessage(teamID, taskID, workerID, recipient, summary string, outcome TaskOutcomeContract) MailMessage {
+	return buildBlockedTaskOutcomeMailboxMessage(teamID, taskID, workerID, recipient, summary, outcome, nil)
 }
 
-func buildBlockedTaskOutcomeMailboxMessage(teamID, taskID, teammateID, recipient, summary string, outcome TaskOutcomeContract, route *TaskExecutionRoute) MailMessage {
+func buildBlockedTaskOutcomeMailboxMessage(teamID, taskID, workerID, recipient, summary string, outcome TaskOutcomeContract, route *TaskExecutionRoute) MailMessage {
 	teamID = strings.TrimSpace(teamID)
 	taskID = strings.TrimSpace(taskID)
-	teammateID = strings.TrimSpace(teammateID)
+	workerID = strings.TrimSpace(workerID)
 	recipient = firstNonEmptyString(strings.TrimSpace(recipient), "lead")
 	summary = strings.TrimSpace(summary)
 	handoffTo := strings.TrimSpace(outcome.HandoffTo)
@@ -643,8 +649,8 @@ func buildBlockedTaskOutcomeMailboxMessage(teamID, taskID, teammateID, recipient
 		"event_type":  eventType,
 		"team_id":     teamID,
 		"task_id":     taskID,
-		"assignee":    teammateID,
-		"blocked_by":  teammateID,
+		"assignee":    workerID,
+		"blocked_by":  workerID,
 		"task_status": string(TaskStatusBlocked),
 		"outcome":     string(outcome.Status),
 	}, agentcontrol.Envelope{
@@ -671,7 +677,7 @@ func buildBlockedTaskOutcomeMailboxMessage(teamID, taskID, teammateID, recipient
 	}
 	return MailMessage{
 		TeamID:    teamID,
-		FromAgent: firstNonEmptyString(teammateID, "teammate"),
+		FromAgent: firstNonEmptyString(workerID, "teammate"),
 		ToAgent:   recipient,
 		TaskID:    taskIDPtr,
 		Kind:      kind,

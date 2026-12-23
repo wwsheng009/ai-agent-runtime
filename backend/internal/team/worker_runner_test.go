@@ -108,8 +108,8 @@ func (s *capturingTaskRouteAuditSink) RecordTaskRouteAudit(ctx context.Context, 
 	return nil
 }
 
-func TestTeammateRunnerMarksMissingStructuredOutcomeAsProtocolError(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerRejectsMissingStructuredOutcome(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -118,7 +118,7 @@ func TestTeammateRunnerMarksMissingStructuredOutcomeAsProtocolError(t *testing.T
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -137,7 +137,7 @@ func TestTeammateRunnerMarksMissingStructuredOutcomeAsProtocolError(t *testing.T
 	assert.False(t, result.Structured)
 }
 
-func TestTeammateRunnerPrefersAgentControlTriggerTask(t *testing.T) {
+func TestWorkerRunnerPrefersAgentControlTriggerTask(t *testing.T) {
 	fallback := &staticSessionClient{
 		result: &SessionResult{
 			Success: true,
@@ -150,12 +150,12 @@ func TestTeammateRunnerPrefersAgentControlTriggerTask(t *testing.T) {
 			Output:  "```json\n{\"task_status\":\"done\",\"summary\":\"triggered\"}\n```",
 		},
 	}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions:     fallback,
 		AgentControl: control,
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		Name:      "Mate",
 		SessionID: "session-1",
@@ -189,16 +189,16 @@ func TestTeammateRunnerPrefersAgentControlTriggerTask(t *testing.T) {
 	assert.Equal(t, "triggered", result.Summary)
 }
 
-func TestTeammateRunnerUsesAgentdefPermissionModeFromProfile(t *testing.T) {
+func TestWorkerRunnerUsesAgentdefPermissionModeFromProfile(t *testing.T) {
 	control := &capturingTaskTriggerClient{
 		result: &SessionResult{
 			Success: true,
 			Output:  "```json\n{\"task_status\":\"done\",\"summary\":\"explored\"}\n```",
 		},
 	}
-	runner := &TeammateRunner{AgentControl: control}
+	runner := &WorkerRunner{AgentControl: control}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-explore",
 		Name:      "Explorer",
 		SessionID: "session-explore",
@@ -217,7 +217,7 @@ func TestTeammateRunnerUsesAgentdefPermissionModeFromProfile(t *testing.T) {
 	assert.Equal(t, "complete_task", control.request.RunMeta.CompletionRequirement)
 }
 
-func TestTeammateRunPermissionModeDefaults(t *testing.T) {
+func TestRunWorkerPermissionModeDefaults(t *testing.T) {
 	assert.Equal(t, "bypass_permissions", teammateRunPermissionMode(""))
 	assert.Equal(t, "bypass_permissions", teammateRunPermissionMode("team_teammate"))
 	assert.Equal(t, "bypass_permissions", teammateRunPermissionMode("not-a-real-agent-xyz"))
@@ -225,7 +225,7 @@ func TestTeammateRunPermissionModeDefaults(t *testing.T) {
 	assert.Equal(t, "default", teammateRunPermissionMode("general"))
 }
 
-func TestTeammateRunnerPassesResolvedRouteIntoTriggerRunMetaAndPrompt(t *testing.T) {
+func TestWorkerRunnerPassesResolvedRouteIntoTriggerRunMetaAndPrompt(t *testing.T) {
 	control := &capturingTaskTriggerClient{
 		result: &SessionResult{
 			Success: true,
@@ -249,13 +249,13 @@ func TestTeammateRunnerPassesResolvedRouteIntoTriggerRunMetaAndPrompt(t *testing
 		},
 	}
 	audit := &capturingTaskRouteAuditSink{}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		AgentControl:  control,
 		RouteResolver: resolver,
 		RouteAudit:    audit,
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		Name:      "Mate",
 		SessionID: "session-1",
@@ -299,7 +299,7 @@ func TestTeammateRunnerPassesResolvedRouteIntoTriggerRunMetaAndPrompt(t *testing
 	assert.Equal(t, "task-1", audit.audits[0].TaskID)
 }
 
-func TestTeammateRunnerDisabledRouteKeepsLegacyRequest(t *testing.T) {
+func TestWorkerRunnerDisabledRouteKeepsLegacyRequest(t *testing.T) {
 	control := &capturingTaskTriggerClient{
 		result: &SessionResult{
 			Success: true,
@@ -315,12 +315,12 @@ func TestTeammateRunnerDisabledRouteKeepsLegacyRequest(t *testing.T) {
 			},
 		},
 	}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		AgentControl:  control,
 		RouteResolver: resolver,
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -339,14 +339,14 @@ func TestTeammateRunnerDisabledRouteKeepsLegacyRequest(t *testing.T) {
 	assert.Empty(t, control.request.RunMeta.Team.RouteProvider)
 }
 
-func TestTeammateRunnerSessionsFallbackRejectsRouteOverride(t *testing.T) {
+func TestWorkerRunnerSessionsFallbackRejectsRouteOverride(t *testing.T) {
 	session := &staticSessionClient{
 		result: &SessionResult{
 			Success: true,
 			Output:  "```json\n{\"task_status\":\"done\",\"summary\":\"should not run\"}\n```",
 		},
 	}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: session,
 		RouteResolver: &staticTaskRouteResolver{
 			resolution: &TaskRouteResolution{
@@ -360,7 +360,7 @@ func TestTeammateRunnerSessionsFallbackRejectsRouteOverride(t *testing.T) {
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -376,7 +376,7 @@ func TestTeammateRunnerSessionsFallbackRejectsRouteOverride(t *testing.T) {
 	assert.NotNil(t, result.Route)
 }
 
-func TestTeammateRunnerStrictRouteFailureBlocksWithoutTriggeringSession(t *testing.T) {
+func TestWorkerRunnerStrictRouteFailureBlocksWithoutTriggeringSession(t *testing.T) {
 	control := &capturingTaskTriggerClient{
 		result: &SessionResult{
 			Success: true,
@@ -393,12 +393,12 @@ func TestTeammateRunnerStrictRouteFailureBlocksWithoutTriggeringSession(t *testi
 		},
 		err: assert.AnError,
 	}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		AgentControl:  control,
 		RouteResolver: resolver,
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -421,8 +421,8 @@ func TestTeammateRunnerStrictRouteFailureBlocksWithoutTriggeringSession(t *testi
 	assert.Contains(t, result.Route.Error, assert.AnError.Error())
 }
 
-func TestTeammateRunnerParsesStructuredJSONOutcome(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerParsesStructuredJSONOutcome(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -431,7 +431,7 @@ func TestTeammateRunnerParsesStructuredJSONOutcome(t *testing.T) {
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -449,22 +449,22 @@ func TestTeammateRunnerParsesStructuredJSONOutcome(t *testing.T) {
 	assert.Equal(t, "mate-2", result.HandoffTo)
 }
 
-func TestTeammateRunnerRecoversStructuredBlockedWhenCompleteTaskMissing(t *testing.T) {
+func TestWorkerRunnerRecoversStructuredBlockedWhenCompleteTaskMissing(t *testing.T) {
 	// Worker harness marks Success=false when complete_task is unsatisfied, but
 	// the teammate prompt contract still accepts structured JSON as terminal
 	// fallback. Recovery must flip blocked runs back to Success so orchestrator
 	// takes BlockTask/replan instead of failTaskWithRunResult.
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: false,
-				Error:   "completion requirement complete_task was not satisfied: no successful team_task_report or team_task_block observation",
+				Error:   "completion requirement complete_task was not satisfied: no successful team_task_report observation",
 				Output:  "Scanned docs root and agents intro.\n\n```json\n{\"task_status\":\"blocked\",\"summary\":\"waiting on focused API guide summary\",\"blocker\":\"need a dedicated summary for docs/guides/getting-started.md\"}\n```",
 			},
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -485,18 +485,18 @@ func TestTeammateRunnerRecoversStructuredBlockedWhenCompleteTaskMissing(t *testi
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerRecoversStructuredDoneWhenCompleteTaskMissing(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerRecoversStructuredDoneWhenCompleteTaskMissing(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: false,
-				Error:   "completion requirement complete_task was not satisfied: no successful team_task_report or team_task_block observation",
+				Error:   "completion requirement complete_task was not satisfied: no successful team_task_report observation",
 				Output:  "Focused guide reviewed.\n\n```json\n{\"task_status\":\"done\",\"summary\":\"docs/guides/getting-started.md explains how to start using the docs toolkit\"}\n```",
 			},
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -516,10 +516,10 @@ func TestTeammateRunnerRecoversStructuredDoneWhenCompleteTaskMissing(t *testing.
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerKeepsSessionFailureWhenStructuredOutcomeMissing(t *testing.T) {
+func TestWorkerRunnerKeepsSessionFailureWhenStructuredOutcomeMissing(t *testing.T) {
 	// Non-contract failures must not be rewritten into protocol errors just
 	// because complete_task recovery also failed.
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success:   false,
@@ -530,7 +530,7 @@ func TestTeammateRunnerKeepsSessionFailureWhenStructuredOutcomeMissing(t *testin
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -548,8 +548,8 @@ func TestTeammateRunnerKeepsSessionFailureWhenStructuredOutcomeMissing(t *testin
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerPreservesStructuredSessionErrorMetadata(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerPreservesStructuredSessionErrorMetadata(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success:   false,
@@ -566,7 +566,7 @@ func TestTeammateRunnerPreservesStructuredSessionErrorMetadata(t *testing.T) {
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -593,12 +593,12 @@ func TestReliabilityEvalTeammateTimeoutPreservesStructuredFailure(t *testing.T) 
 	)
 	defer cancel()
 
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: &contextDeadlineSessionClient{requestedTimeout: requestedTimeout},
 	}
 
 	startedAt := time.Now()
-	result, err := runner.StartTask(ctx, Team{ID: "team-timeout"}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: "team-timeout"}, RunWorker{
 		ID: "mate-timeout", SessionID: "session-timeout",
 	}, Task{ID: "task-timeout", TeamID: "team-timeout", Title: "slow member task"})
 	elapsed := time.Since(startedAt)
@@ -624,7 +624,7 @@ func TestReliabilityEvalTeammateTimeoutPreservesStructuredFailure(t *testing.T) 
 	assert.Less(t, elapsed, 2*time.Second)
 }
 
-func TestTeammateRunnerMarksMailboxDigestReadWhenInjected(t *testing.T) {
+func TestWorkerRunnerMarksMailboxDigestReadWhenInjected(t *testing.T) {
 	store, err := NewSQLiteStore(&StoreConfig{
 		DSN: "file:teammate-runner-mailbox-test?mode=memory&cache=shared",
 	})
@@ -632,7 +632,7 @@ func TestTeammateRunnerMarksMailboxDigestReadWhenInjected(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	_, err = store.InsertMail(ctx, MailMessage{
 		TeamID:    teamID,
@@ -649,12 +649,12 @@ func TestTeammateRunnerMarksMailboxDigestReadWhenInjected(t *testing.T) {
 			Output:  "notes\n```json\n{\"task_status\":\"done\",\"summary\":\"task finished\"}\n```",
 		},
 	}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: client,
 		Mailbox:  NewMailboxService(store),
 	}
 
-	result, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 		Name:      "mate-1",
@@ -733,8 +733,8 @@ func TestTeammateRunnerMarksMailboxDigestReadWhenInjected(t *testing.T) {
 	assert.Contains(t, client.prompt, "-n/-H/-N/--no-filename/--color")
 	assert.Contains(t, client.prompt, "line_number/heading/no_heading/with_filename/no_filename/color")
 	assert.Contains(t, client.prompt, "Do not use background_task or shell commands for basic file listing or file reading")
-	assert.Contains(t, client.prompt, "Prefer team_task_report for done/failed/blocked/handoff outcomes")
-	assert.Contains(t, client.prompt, "If you do not call team_task_report or team_task_block, end your final response with a structured status block")
+	assert.Contains(t, client.prompt, "Use team_task_report for done/failed/blocked/handoff outcomes")
+	assert.Contains(t, client.prompt, "If you do not call it, end your final response with a structured status block")
 
 	remaining, err := store.ListMail(ctx, MailFilter{
 		TeamID:           teamID,
@@ -746,7 +746,7 @@ func TestTeammateRunnerMarksMailboxDigestReadWhenInjected(t *testing.T) {
 	require.Len(t, remaining, 0)
 }
 
-func TestTeammateRunnerInjectsTeamContextWhenStoreIsAvailable(t *testing.T) {
+func TestWorkerRunnerInjectsTeamContextWhenStoreIsAvailable(t *testing.T) {
 	store, err := NewSQLiteStore(&StoreConfig{
 		DSN: "file:teammate-runner-context-test?mode=memory&cache=shared",
 	})
@@ -754,20 +754,20 @@ func TestTeammateRunnerInjectsTeamContextWhenStoreIsAvailable(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-2",
 		TeamID:    teamID,
 		SessionID: "session-2",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -792,12 +792,12 @@ func TestTeammateRunnerInjectsTeamContextWhenStoreIsAvailable(t *testing.T) {
 			Output:  "```json\n{\"task_status\":\"done\",\"summary\":\"task finished\"}\n```",
 		},
 	}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: client,
 		Context:  NewContextBuilder(store),
 	}
 
-	result, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 		Name:      "mate-1",
@@ -816,7 +816,7 @@ func TestTeammateRunnerInjectsTeamContextWhenStoreIsAvailable(t *testing.T) {
 	assert.Contains(t, client.prompt, "Task ID:")
 }
 
-func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
+func TestWorkerRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 	store, err := NewSQLiteStore(&StoreConfig{
 		DSN: "file:teammate-runner-recover-outcome-test?mode=memory&cache=shared",
 	})
@@ -824,7 +824,7 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		ID:      "task-1",
@@ -834,11 +834,11 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 		Summary: "",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
@@ -847,7 +847,7 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 			_, applyErr := ApplyBlockedTaskOutcome(ctx, TaskOutcomeApplyServices{
 				Store: store,
 			}, BlockedTaskOutcomeRequest{
-				Team: Team{ID: teamID},
+				Run: RunRecord{ID: teamID},
 				Task: Task{
 					ID:       taskID,
 					TeamID:   teamID,
@@ -855,7 +855,7 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 					Status:   TaskStatusRunning,
 					Assignee: stringPtr("mate-1"),
 				},
-				TeammateID: "mate-1",
+				ReporterID: "mate-1",
 				Outcome: TaskOutcomeContract{
 					Status:  TaskOutcomeBlocked,
 					Summary: "blocked by prior tool call",
@@ -870,12 +870,12 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 		},
 	}
 
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: client,
 		Context:  NewContextBuilder(store),
 	}
 
-	result, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -893,12 +893,12 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStore(t *testing.T) {
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerDurableReportPrecedesStructuredText(t *testing.T) {
+func TestWorkerRunnerDurableReportPrecedesStructuredText(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "report.db")})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	id, err := store.CreateTask(ctx, Task{TeamID: teamID, Title: "report", Status: TaskStatusRunning})
 	require.NoError(t, err)
@@ -921,8 +921,8 @@ func TestTeammateRunnerDurableReportPrecedesStructuredText(t *testing.T) {
 	}
 	_, err = ParseTaskOutcomeContract(client.result.Output)
 	require.NoError(t, err)
-	runner := TeammateRunner{Sessions: client, Context: NewContextBuilder(store)}
-	run, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{ID: "worker", SessionID: "session"}, task)
+	runner := WorkerRunner{Sessions: client, Context: NewContextBuilder(store)}
+	run, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{ID: "worker", SessionID: "session"}, task)
 	require.NoError(t, err)
 	require.True(t, run.OutcomeApplied, "the orchestrator must clean up the worker rather than replaying a terminal transition")
 	require.True(t, run.Success)
@@ -931,7 +931,7 @@ func TestTeammateRunnerDurableReportPrecedesStructuredText(t *testing.T) {
 	require.Empty(t, run.Blocker)
 }
 
-func TestTeammateRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *testing.T) {
+func TestWorkerRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *testing.T) {
 	store, err := NewSQLiteStore(&StoreConfig{
 		DSN: "file:teammate-runner-recover-cancel-outcome-test?mode=memory&cache=shared",
 	})
@@ -939,7 +939,7 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *t
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		ID:      "task-1",
@@ -949,11 +949,11 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *t
 		Summary: "",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
@@ -969,7 +969,7 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *t
 					Status:   TaskStatusRunning,
 					Assignee: stringPtr("mate-1"),
 				},
-				TeammateID:    "mate-1",
+				ReporterID:    "mate-1",
 				DefaultStatus: TaskOutcomeDone,
 				Outcome: TaskOutcomeContract{
 					Status:  TaskOutcomeDone,
@@ -981,12 +981,12 @@ func TestTeammateRunnerRecoversStructuredOutcomeFromStoreAfterSessionCancel(t *t
 		err: context.Canceled,
 	}
 
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: client,
 		Context:  NewContextBuilder(store),
 	}
 
-	result, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1016,7 +1016,7 @@ func TestReliabilityEvalTeammateRuntimeRestartRecoversStructuredOutcome(t *testi
 		}
 	})
 
-	teamID, err := storeBeforeRestart.CreateTeam(ctx, Team{})
+	teamID, err := storeBeforeRestart.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := storeBeforeRestart.CreateTask(ctx, Task{
 		ID:      "task-runtime-restart",
@@ -1026,11 +1026,11 @@ func TestReliabilityEvalTeammateRuntimeRestartRecoversStructuredOutcome(t *testi
 		Summary: "",
 	})
 	require.NoError(t, err)
-	_, err = storeBeforeRestart.UpsertTeammate(ctx, Teammate{
+	_, err = storeBeforeRestart.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-runtime-restart",
 		TeamID:    teamID,
 		SessionID: "session-runtime-restart",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
@@ -1044,7 +1044,7 @@ func TestReliabilityEvalTeammateRuntimeRestartRecoversStructuredOutcome(t *testi
 			Status:   TaskStatusRunning,
 			Assignee: stringPtr("mate-runtime-restart"),
 		},
-		TeammateID:    "mate-runtime-restart",
+		ReporterID:    "mate-runtime-restart",
 		DefaultStatus: TaskOutcomeDone,
 		Outcome: TaskOutcomeContract{
 			Status:  TaskOutcomeDone,
@@ -1065,11 +1065,11 @@ func TestReliabilityEvalTeammateRuntimeRestartRecoversStructuredOutcome(t *testi
 	require.Equal(t, TaskStatusDone, persistedTask.Status)
 	require.Equal(t, "completed before runtime restart", persistedTask.Summary)
 
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{err: context.Canceled},
 		Context:  NewContextBuilder(storeAfterRestart),
 	}
-	result, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{
 		ID:        "mate-runtime-restart",
 		SessionID: "session-runtime-restart",
 	}, Task{
@@ -1088,8 +1088,8 @@ func TestReliabilityEvalTeammateRuntimeRestartRecoversStructuredOutcome(t *testi
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerUsesObservedReportTaskOutcomeAsCanonicalResult(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerUsesObservedReportTaskOutcomeAsCanonicalResult(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1109,7 +1109,7 @@ func TestTeammateRunnerUsesObservedReportTaskOutcomeAsCanonicalResult(t *testing
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1128,8 +1128,8 @@ func TestTeammateRunnerUsesObservedReportTaskOutcomeAsCanonicalResult(t *testing
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerUsesRenderedReportTaskOutcomeObservation(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerUsesRenderedReportTaskOutcomeObservation(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1146,7 +1146,7 @@ func TestTeammateRunnerUsesRenderedReportTaskOutcomeObservation(t *testing.T) {
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1166,15 +1166,15 @@ func TestTeammateRunnerUsesRenderedReportTaskOutcomeObservation(t *testing.T) {
 	assert.Empty(t, result.ProtocolError)
 }
 
-func TestTeammateRunnerUsesObservedBlockCurrentTaskAsCanonicalResult(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerUsesObservedTaskReportAsCanonicalResult(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
 				Output:  "handoff sent.",
 				Observations: []SessionObservation{
 					{
-						Tool:    "team_task_block",
+						Tool:    "team_task_report",
 						Success: true,
 						Output: map[string]interface{}{
 							"status":     "blocked",
@@ -1189,7 +1189,7 @@ func TestTeammateRunnerUsesObservedBlockCurrentTaskAsCanonicalResult(t *testing.
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1214,7 +1214,7 @@ func stringPtr(value string) *string {
 	return &value
 }
 
-func TestTeammateRunnerUpdatesHeartbeatDuringTaskExecution(t *testing.T) {
+func TestWorkerRunnerUpdatesHeartbeatDuringTaskExecution(t *testing.T) {
 	store, err := NewSQLiteStore(&StoreConfig{
 		DSN: "file:teammate-runner-heartbeat-test?mode=memory&cache=shared",
 	})
@@ -1222,17 +1222,17 @@ func TestTeammateRunnerUpdatesHeartbeatDuringTaskExecution(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: &delayedSessionClient{
 			delay: 35 * time.Millisecond,
 			result: &SessionResult{
@@ -1244,7 +1244,7 @@ func TestTeammateRunnerUpdatesHeartbeatDuringTaskExecution(t *testing.T) {
 		HeartbeatInterval: 10 * time.Millisecond,
 	}
 
-	result, err := runner.StartTask(ctx, Team{ID: teamID}, Teammate{
+	result, err := runner.StartTask(ctx, RunRecord{ID: teamID}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1256,14 +1256,14 @@ func TestTeammateRunnerUpdatesHeartbeatDuringTaskExecution(t *testing.T) {
 	require.NotNil(t, result)
 	require.True(t, result.Success)
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
 	assert.False(t, mate.LastHeartbeat.IsZero())
 }
 
-func TestTeammateRunnerParsesStructuredLineOutcome(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerParsesStructuredLineOutcome(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1272,7 +1272,7 @@ func TestTeammateRunnerParsesStructuredLineOutcome(t *testing.T) {
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1289,8 +1289,8 @@ func TestTeammateRunnerParsesStructuredLineOutcome(t *testing.T) {
 	assert.Equal(t, "nil token case", result.Blocker)
 }
 
-func TestTeammateRunnerMarksInvalidStructuredJSONOutcomeAsProtocolError(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerMarksInvalidStructuredJSONOutcomeAsProtocolError(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1299,7 +1299,7 @@ func TestTeammateRunnerMarksInvalidStructuredJSONOutcomeAsProtocolError(t *testi
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{
@@ -1316,8 +1316,8 @@ func TestTeammateRunnerMarksInvalidStructuredJSONOutcomeAsProtocolError(t *testi
 	assert.Contains(t, result.ProtocolError, "blocker is required")
 }
 
-func TestTeammateRunnerMarksInvalidStructuredLineOutcomeAsProtocolError(t *testing.T) {
-	runner := &TeammateRunner{
+func TestWorkerRunnerMarksInvalidStructuredLineOutcomeAsProtocolError(t *testing.T) {
+	runner := &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1326,7 +1326,7 @@ func TestTeammateRunnerMarksInvalidStructuredLineOutcomeAsProtocolError(t *testi
 		},
 	}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		SessionID: "session-1",
 	}, Task{

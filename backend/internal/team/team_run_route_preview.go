@@ -1,8 +1,8 @@
 package team
 
 // SetTeamRunRouteResolver installs the route resolver used by Product Run
-// preflight. The runtime API supplies the same resolver that is injected into
-// the legacy Team orchestrator; the Team store only owns the narrow interface.
+// preflight. The runtime API supplies the same resolver that the task runner
+// uses; the Team store only owns the narrow interface.
 func (s *SQLiteStore) SetTeamRunRouteResolver(resolver TaskRouteResolver) {
 	if s == nil {
 		return
@@ -24,7 +24,7 @@ func (s *SQLiteStore) teamRunRouteResolver() TaskRouteResolver {
 
 // TeamRunRoutePreviewEnabled reports whether Product Run preflight can resolve
 // routes for projected tasks. A nil resolver remains a deliberate disabled
-// capability for direct store users and compatibility stores.
+// capability for store instances not wired to a runtime host.
 func (s *SQLiteStore) TeamRunRoutePreviewEnabled() bool {
 	return s.teamRunRouteResolver() != nil
 }

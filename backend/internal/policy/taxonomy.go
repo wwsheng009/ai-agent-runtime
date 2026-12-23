@@ -82,7 +82,6 @@ var knownToolTaxonomy = map[string]ToolTaxonomy{
 	"team_task_spec":             {Name: "team_task_spec", Kind: types.ToolKindControl, ReadOnly: true},
 	"team_task_context":          {Name: "team_task_context", Kind: types.ToolKindControl, ReadOnly: true},
 	"team_task_report":           {Name: "team_task_report", Kind: types.ToolKindControl, ReadOnly: true},
-	"team_task_block":            {Name: "team_task_block", Kind: types.ToolKindControl, ReadOnly: true},
 	"team_list_templates":        {Name: "team_list_templates", Kind: types.ToolKindRead, ReadOnly: true},
 	"team_read_template":         {Name: "team_read_template", Kind: types.ToolKindRead, ReadOnly: true},
 	"team_create_template":       {Name: "team_create_template", Kind: types.ToolKindControl},

@@ -1,12 +1,15 @@
 package runtimeapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 )
 
@@ -74,5 +77,61 @@ func (h *Handler) GetSupervisionMetrics(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	h.writeJSON(w, http.StatusOK, snapshot)
+	response := struct {
+		supervision.MetricsSnapshot
+		AgentQuota map[string]interface{} `json:"agent_quota"`
+	}{
+		MetricsSnapshot: snapshot,
+		AgentQuota:      h.agentQuotaMetricsSnapshot(r.Context(), opts.RootSessionID),
+	}
+	h.writeJSON(w, http.StatusOK, response)
+}
+
+// agentQuotaMetricsSnapshot exposes the resolved agents quota configuration
+// and execution-occupancy split for the same root/store scope as the metrics
+// window. It is read-only; occupancy is synced by host materialization/gates.
+func (h *Handler) agentQuotaMetricsSnapshot(ctx context.Context, rootSessionID string) map[string]interface{} {
+	out := map[string]interface{}{
+		"root_session_id":       strings.TrimSpace(rootSessionID),
+		"occupancy_available":   false,
+		"max_threads_mode":      "default",
+		"max_threads_unlimited": false,
+	}
+	if h == nil {
+		return out
+	}
+	runtimeConfig := h.resolveRuntimeConfig(UsageScope{})
+	rawMax := 0
+	normalized := runtimecfg.NormalizeAgentsConfig(runtimecfg.AgentsConfig{})
+	if runtimeConfig != nil {
+		rawMax = runtimeConfig.Agents.MaxThreads
+		normalized = runtimecfg.NormalizeAgentsConfig(runtimeConfig.Agents)
+	}
+	limit, unlimited := agentcontrol.ResolveMaxThreads(normalized.MaxThreads, runtimecfg.DefaultRuntimeConfig().Agents.MaxThreads)
+	mode := "default"
+	if unlimited {
+		mode = "unlimited"
+	} else if rawMax != 0 {
+		mode = "configured"
+	}
+	out["max_threads"] = limit
+	out["max_threads_mode"] = mode
+	out["max_threads_unlimited"] = unlimited
+	out["reclaim_idle_ms"] = normalized.ReclaimIdleMs
+	store := h.getAgentControlAgentStore()
+	if store == nil {
+		return out
+	}
+	records, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{RootSessionID: strings.TrimSpace(rootSessionID)})
+	if err != nil {
+		out["occupancy_error"] = err.Error()
+		return out
+	}
+	occupants := len(agentcontrol.QuotaChildren(records))
+	active := len(agentcontrol.ActiveChildren(records))
+	out["occupancy_available"] = true
+	out["execution_occupants"] = occupants
+	out["active_identities"] = active
+	out["execution_released"] = active - occupants
+	return out
 }

@@ -35,16 +35,10 @@ func NewPreflightService(store Store, options ...PreflightOptions) *PreflightSer
 	return service
 }
 
-// NewTeamPreflightService is an explicit constructor alias for API adapters
-// that name the domain slice by its Team product surface.
-func NewTeamPreflightService(store Store, options ...PreflightOptions) *PreflightService {
-	return NewPreflightService(store, options...)
-}
-
-// Build returns a deterministic report for an existing legacy Team. Findings
-// are sorted independently of Store row order. Store failures are returned as
+// Build returns a deterministic report for an existing Run. Findings are
+// sorted independently of Store row order. Store failures are returned as
 // errors; validation failures are represented in the report.
-func (s *PreflightService) Build(ctx context.Context, teamID string) (*PreflightReport, error) {
+func (s *PreflightService) Build(ctx context.Context, runID string) (*PreflightReport, error) {
 	if s == nil || s.Store == nil {
 		return nil, fmt.Errorf("team preflight store is not configured")
 	}
@@ -52,59 +46,59 @@ func (s *PreflightService) Build(ctx context.Context, teamID string) (*Preflight
 		ctx = context.Background()
 	}
 
-	teamID = strings.TrimSpace(teamID)
+	runID = strings.TrimSpace(runID)
 	report := &PreflightReport{
-		TeamID:                 teamID,
+		RunID:                  runID,
 		RoutePreviewCapability: PreflightRouteCapabilityNotRequested,
 	}
 	findings := make([]PreflightFinding, 0)
 	add := func(finding PreflightFinding) {
-		finding.TeamID = firstNonEmptyString(finding.TeamID, teamID)
+		finding.RunID = firstNonEmptyString(finding.RunID, runID)
 		findings = append(findings, finding)
 	}
-	if teamID == "" {
+	if runID == "" {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamNotFound,
-			Message:     "A Team ID is required to build a preflight report.",
-			Remediation: "Provide the ID of an existing Team.",
+			Code:        PreflightCodeRunNotFound,
+			Message:     "A Run ID is required to build a preflight report.",
+			Remediation: "Provide the ID of an existing Run.",
 		})
 		finalizePreflightReport(report, findings)
 		return report, nil
 	}
 
-	teamRecord, err := s.Store.GetTeam(ctx, teamID)
+	teamRecord, err := s.Store.GetRun(ctx, runID)
 	if err != nil {
 		return nil, fmt.Errorf("load Team for preflight: %w", err)
 	}
 	if teamRecord == nil {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamNotFound,
-			Message:     "The requested Team does not exist.",
-			Remediation: "Create or select an existing Team before running preflight.",
+			Code:        PreflightCodeRunNotFound,
+			Message:     "The requested Run does not exist.",
+			Remediation: "Create or select an existing Run before running preflight.",
 		})
 		finalizePreflightReport(report, findings)
 		return report, nil
 	}
 	teamCopy := *teamRecord
-	report.Team = &teamCopy
-	report.TeamExists = true
+	report.Run = &teamCopy
+	report.RunExists = true
 
-	teammates, err := s.Store.ListTeammates(ctx, teamID)
+	workers, err := s.Store.ListRunWorkers(ctx, runID)
 	if err != nil {
-		return nil, fmt.Errorf("list Team teammates for preflight: %w", err)
+		return nil, fmt.Errorf("list Team workers for preflight: %w", err)
 	}
-	tasks, err := s.Store.ListTasks(ctx, TaskFilter{TeamID: teamID})
+	tasks, err := s.Store.ListTasks(ctx, TaskFilter{TeamID: runID})
 	if err != nil {
 		return nil, fmt.Errorf("list Team tasks for preflight: %w", err)
 	}
-	claims, err := s.Store.ListPathClaims(ctx, teamID)
+	claims, err := s.Store.ListPathClaims(ctx, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list Team path claims for preflight: %w", err)
 	}
 
-	sortPreflightTeammates(teammates)
+	sortPreflightWorkers(workers)
 	sortPreflightTasks(tasks)
 	sortPreflightClaims(claims, s.WorkspaceRoot)
 	asOf := time.Now().UTC()
@@ -112,84 +106,78 @@ func (s *PreflightService) Build(ctx context.Context, teamID string) (*Preflight
 		asOf = s.Now().UTC()
 	}
 
-	if IsTerminalTeamStatus(teamRecord.Status) {
+	if IsTerminalRunStatus(teamRecord.Status) {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamNotRunnable,
-			Message:     "The Team is in a terminal state and cannot schedule more work.",
-			Remediation: "Create a new Team for additional work.",
+			Code:        PreflightCodeRunNotRunnable,
+			Message:     "The Run is in a terminal state and cannot schedule more work.",
+			Remediation: "Create a new Run for additional work.",
 		})
-	} else if teamRecord.Status == TeamStatusPaused {
+	} else if teamRecord.Status == RunStatusPaused {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityWarning,
-			Code:        PreflightCodeTeamNotRunnable,
-			Message:     "The Team is paused; its current work is not expected to advance.",
-			Remediation: "Resume the Team when it is ready to continue.",
+			Code:        PreflightCodeRunNotRunnable,
+			Message:     "The Run is paused; its current work is not expected to advance.",
+			Remediation: "Resume the Run when it is ready to continue.",
 		})
 	}
 
 	switch {
-	case len(teammates) == 0 && len(tasks) == 0:
+	case len(workers) == 0 && len(tasks) == 0:
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamEmpty,
-			Message:     "The Team has no teammates and no tasks.",
+			Code:        PreflightCodeRunEmpty,
+			Message:     "The Run has no workers and no tasks.",
 			Remediation: preflightRemediationTeamCreateTasks,
 		})
-	case len(teammates) == 0:
+	case len(workers) == 0:
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamTeammatesEmpty,
-			Message:     "The Team has tasks but no teammates available to run them.",
+			Code:        PreflightCodeRunWorkersEmpty,
+			Message:     "The Run has tasks but no workers available to run them.",
 			Remediation: preflightRemediationTeamAddMate,
 		})
 	case len(tasks) == 0:
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamTasksEmpty,
-			Message:     "The Team has no tasks to execute.",
+			Code:        PreflightCodeRunTasksEmpty,
+			Message:     "The Run has no tasks to execute.",
 			Remediation: preflightRemediationTeamCreateTasks,
 		})
 	}
 
-	teammatesByID, activeTeammateCount, activeTasksByAssignee := indexPreflightTeammates(teamID, teammates, tasks, add)
-	checkPreflightTeammateBindings(teammates, activeTasksByAssignee, add)
-	checkPreflightTeamLimits(*teamRecord, activeTeammateCount, tasks, asOf, add)
-	dependencyGraph, err := checkPreflightTasks(ctx, s.Store, teamID, tasks, teammatesByID, add)
+	workersByID, activeWorkerCount, activeTasksByAssignee := indexPreflightWorkers(runID, workers, tasks, add)
+	checkPreflightWorkerBindings(workers, activeTasksByAssignee, add)
+	checkPreflightRunLimits(*teamRecord, activeWorkerCount, tasks, asOf, add)
+	dependencyGraph, err := checkPreflightTasks(ctx, s.Store, runID, tasks, workersByID, add)
 	if err != nil {
 		return nil, err
 	}
 	checkPreflightDependencyCycles(dependencyGraph, add)
 	checkPreflightPathConflicts(tasks, dependencyGraph, claims, s.WorkspaceRoot, asOf, add)
 
-	report.RoutePreviews, report.RoutePreviewCapability = s.previewTaskRoutes(ctx, *teamRecord, tasks, teammatesByID, false, add)
+	report.RoutePreviews, report.RoutePreviewCapability = s.previewTaskRoutes(ctx, *teamRecord, tasks, workersByID, false, add)
 	finalizePreflightReport(report, findings)
 	return report, nil
 }
 
-// BuildReport is a descriptive alias for callers that prefer the report
-// operation's full name.
-func (s *PreflightService) BuildReport(ctx context.Context, teamID string) (*PreflightReport, error) {
-	return s.Build(ctx, teamID)
-}
-
-func indexPreflightTeammates(
-	teamID string,
-	teammates []Teammate,
+func indexPreflightWorkers(
+	runID string,
+	workers []RunWorker,
 	tasks []Task,
 	add func(PreflightFinding),
-) (map[string]Teammate, int, map[string][]Task) {
-	teammatesByID := make(map[string]Teammate, len(teammates))
+) (map[string]RunWorker, int, map[string][]Task) {
+	workersByID := make(map[string]RunWorker, len(workers))
 	activeTasksByAssignee := make(map[string][]Task)
-	sessionOwners := make(map[string]string, len(teammates))
-	idCounts := make(map[string]int, len(teammates))
-	for _, mate := range teammates {
+	sessionOwners := make(map[string]string, len(workers))
+	idCounts := make(map[string]int, len(workers))
+	for _, mate := range workers {
 		id := strings.TrimSpace(mate.ID)
 		if id == "" {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeammateIDMissing,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerIDMissing,
+				WorkerID:    id,
 				Message:     "A teammate record has no ID.",
 				Remediation: "Repair the teammate record so tasks can reference it.",
 			})
@@ -199,19 +187,19 @@ func indexPreflightTeammates(
 		if idCounts[id] > 1 {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeammateDuplicateID,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerDuplicateID,
+				WorkerID:    id,
 				Message:     "More than one teammate record uses the same ID.",
 				Remediation: "Give each teammate in the Team a unique ID.",
 			})
 			continue
 		}
-		teammatesByID[id] = mate
-		if !teamIDsEqual(strings.TrimSpace(mate.TeamID), teamID) {
+		workersByID[id] = mate
+		if !runIDsEqual(strings.TrimSpace(mate.TeamID), runID) {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeammateTeamMismatch,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerRunMismatch,
+				WorkerID:    id,
 				Message:     "A listed teammate belongs to a different Team.",
 				Remediation: "Move the teammate into this Team or remove the inconsistent record.",
 			})
@@ -224,10 +212,10 @@ func indexPreflightTeammates(
 		if owner, exists := sessionOwners[sessionKey]; exists {
 			add(PreflightFinding{
 				Severity:        PreflightSeverityBlocker,
-				Code:            PreflightCodeTeammateDuplicateSession,
-				TeammateID:      id,
-				RelatedTeammate: owner,
-				Message:         "Two teammates are bound to the same runtime session.",
+				Code:            PreflightCodeWorkerDuplicateSession,
+				WorkerID:        id,
+				RelatedWorkerID: owner,
+				Message:         "Two workers are bound to the same runtime session.",
 				Remediation:     "Bind each teammate to its own runtime session.",
 			})
 			continue
@@ -235,10 +223,10 @@ func indexPreflightTeammates(
 		sessionOwners[sessionKey] = id
 	}
 
-	activeTeammateCount := 0
-	for _, mate := range teammates {
-		if mate.State == TeammateStateBusy || mate.State == TeammateStateBlocked {
-			activeTeammateCount++
+	activeWorkerCount := 0
+	for _, mate := range workers {
+		if mate.State == RunWorkerStateBusy || mate.State == RunWorkerStateBlocked {
+			activeWorkerCount++
 		}
 	}
 	for _, task := range tasks {
@@ -251,15 +239,15 @@ func indexPreflightTeammates(
 	for assignee := range activeTasksByAssignee {
 		sortPreflightTasks(activeTasksByAssignee[assignee])
 	}
-	return teammatesByID, activeTeammateCount, activeTasksByAssignee
+	return workersByID, activeWorkerCount, activeTasksByAssignee
 }
 
-func checkPreflightTeammateBindings(
-	teammates []Teammate,
+func checkPreflightWorkerBindings(
+	workers []RunWorker,
 	activeTasksByAssignee map[string][]Task,
 	add func(PreflightFinding),
 ) {
-	for _, mate := range teammates {
+	for _, mate := range workers {
 		id := strings.TrimSpace(mate.ID)
 		if id == "" {
 			continue
@@ -274,40 +262,40 @@ func checkPreflightTeammateBindings(
 		case strings.TrimSpace(mate.SessionID) == "":
 			add(PreflightFinding{
 				Severity:    sessionSeverity,
-				Code:        PreflightCodeTeammateSessionMissing,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerSessionMissing,
+				WorkerID:    id,
 				Message:     "The teammate has no bound runtime session.",
 				Remediation: preflightRemediationSession,
 			})
-		case mate.State == TeammateStateOffline:
+		case mate.State == RunWorkerStateOffline:
 			add(PreflightFinding{
 				Severity:    sessionSeverity,
-				Code:        PreflightCodeTeammateOffline,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerOffline,
+				WorkerID:    id,
 				Message:     "The teammate is offline.",
 				Remediation: "Bring the teammate online before assigning it new work.",
 			})
-		case mate.State == TeammateStateBlocked:
+		case mate.State == RunWorkerStateBlocked:
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
-				Code:        PreflightCodeTeammateBlocked,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerBlocked,
+				WorkerID:    id,
 				Message:     "The teammate is blocked.",
 				Remediation: "Resolve the teammate's blocker before assigning it new work.",
 			})
-		case mate.State == TeammateStateBusy:
+		case mate.State == RunWorkerStateBusy:
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
-				Code:        PreflightCodeTeammateBusy,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerBusy,
+				WorkerID:    id,
 				Message:     "The teammate is busy and is not available for new work.",
 				Remediation: "Wait for the teammate to become idle before assigning it new work.",
 			})
-		case !knownTeammateState(mate.State):
+		case !knownRunWorkerState(mate.State):
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
-				Code:        PreflightCodeTeammateStateUnknown,
-				TeammateID:  id,
+				Code:        PreflightCodeWorkerStateUnknown,
+				WorkerID:    id,
 				Message:     "The teammate has an unrecognized availability state.",
 				Remediation: "Set the teammate state to idle, busy, blocked, or offline.",
 			})
@@ -315,27 +303,27 @@ func checkPreflightTeammateBindings(
 	}
 }
 
-func checkPreflightTeamLimits(
-	team Team,
-	activeTeammateCount int,
+func checkPreflightRunLimits(
+	team RunRecord,
+	activeWorkerCount int,
 	tasks []Task,
 	asOf time.Time,
 	add func(PreflightFinding),
 ) {
 	if team.MaxTeammates > 0 {
 		switch {
-		case activeTeammateCount > team.MaxTeammates:
+		case activeWorkerCount > team.MaxTeammates:
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeamActiveTeammatesExceeded,
-				Message:     "The number of active teammates exceeds the configured Team limit.",
+				Code:        PreflightCodeRunActiveWorkersExceeded,
+				Message:     "The number of active workers exceeds the configured Team limit.",
 				Remediation: preflightRemediationTeamLimits,
 			})
-		case activeTeammateCount == team.MaxTeammates:
+		case activeWorkerCount == team.MaxTeammates:
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
-				Code:        PreflightCodeTeamActiveTeammatesAtLimit,
-				Message:     "The Team has reached its active teammate limit.",
+				Code:        PreflightCodeRunActiveWorkersAtLimit,
+				Message:     "The Run has reached its active worker limit.",
 				Remediation: preflightRemediationTeamLimits,
 			})
 		}
@@ -356,15 +344,15 @@ func checkPreflightTeamLimits(
 		case activeWriters > team.MaxWriters:
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeamActiveWritersExceeded,
+				Code:        PreflightCodeRunActiveWritersExceeded,
 				Message:     "The number of active writer tasks exceeds the configured Team limit.",
 				Remediation: preflightRemediationTeamLimits,
 			})
 		case activeWriters == team.MaxWriters:
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
-				Code:        PreflightCodeTeamWriterLimitWillSerialize,
-				Message:     "The Team has reached its active writer limit; additional writers will wait.",
+				Code:        PreflightCodeRunWriterLimitWillSerialize,
+				Message:     "The Run has reached its active writer limit; additional writers will wait.",
 				Remediation: "Allow an active writer to finish, or raise the configured writer limit if safe.",
 			})
 		}
@@ -374,9 +362,9 @@ func checkPreflightTeamLimits(
 func checkPreflightTasks(
 	ctx context.Context,
 	store Store,
-	teamID string,
+	runID string,
 	tasks []Task,
-	teammatesByID map[string]Teammate,
+	workersByID map[string]RunWorker,
 	add func(PreflightFinding),
 ) (map[string][]string, error) {
 	tasksByID := make(map[string]Task, len(tasks))
@@ -405,10 +393,10 @@ func checkPreflightTasks(
 			continue
 		}
 		tasksByID[id] = task
-		if !teamIDsEqual(strings.TrimSpace(task.TeamID), teamID) {
+		if !runIDsEqual(strings.TrimSpace(task.TeamID), runID) {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTaskTeamMismatch,
+				Code:        PreflightCodeTaskRunMismatch,
 				TaskID:      id,
 				Message:     "A listed task belongs to a different Team.",
 				Remediation: "Move the task into this Team or remove the inconsistent record.",
@@ -444,59 +432,59 @@ func checkPreflightTasks(
 				Message:     "The task has no explicit assignee and may be assigned by the existing scheduler.",
 				Remediation: "Assign a teammate explicitly, or leave this task unassigned for scheduler selection.",
 			})
-		} else if _, exists := teammatesByID[assignee]; !exists {
+		} else if _, exists := workersByID[assignee]; !exists {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
 				Code:        PreflightCodeTaskAssigneeUnknown,
 				TaskID:      taskID,
-				Message:     "The task assignee does not identify a teammate in this Team.",
+				Message:     "The task assignee does not identify a worker in this Run.",
 				Remediation: preflightRemediationAssignee,
 			})
 		} else if !IsTerminalTaskStatus(task.Status) {
-			mate := teammatesByID[assignee]
+			mate := workersByID[assignee]
 			sessionID := strings.TrimSpace(mate.SessionID)
 			switch {
 			case sessionID == "":
 				add(PreflightFinding{
 					Severity:    PreflightSeverityBlocker,
 					Code:        PreflightCodeTaskAssigneeSessionMissing,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					TaskID:      taskID,
 					Message:     "The assigned teammate has no bound runtime session.",
 					Remediation: preflightRemediationSession,
 				})
-			case mate.State == TeammateStateOffline:
+			case mate.State == RunWorkerStateOffline:
 				add(PreflightFinding{
 					Severity:    PreflightSeverityBlocker,
 					Code:        PreflightCodeTaskAssigneeOffline,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					TaskID:      taskID,
 					Message:     "The assigned teammate is offline.",
 					Remediation: "Bring the teammate online or assign the task to an available teammate.",
 				})
-			case mate.State == TeammateStateBlocked && (task.Status == TaskStatusPending || task.Status == TaskStatusReady || task.Status == TaskStatusReclaimPending):
+			case mate.State == RunWorkerStateBlocked && (task.Status == TaskStatusPending || task.Status == TaskStatusReady || task.Status == TaskStatusReclaimPending):
 				add(PreflightFinding{
 					Severity:    PreflightSeverityBlocker,
 					Code:        PreflightCodeTaskAssigneeBlocked,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					TaskID:      taskID,
 					Message:     "The task is assigned to a blocked teammate that cannot take new work.",
 					Remediation: "Unblock the teammate or assign the task to an available teammate.",
 				})
-			case mate.State == TeammateStateBusy && (task.Status == TaskStatusPending || task.Status == TaskStatusReady || task.Status == TaskStatusReclaimPending):
+			case mate.State == RunWorkerStateBusy && (task.Status == TaskStatusPending || task.Status == TaskStatusReady || task.Status == TaskStatusReclaimPending):
 				add(PreflightFinding{
 					Severity:    PreflightSeverityBlocker,
 					Code:        PreflightCodeTaskAssigneeBusy,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					TaskID:      taskID,
 					Message:     "The task is assigned to a busy teammate that cannot take new work.",
 					Remediation: "Wait for the teammate to become idle or assign the task to an available teammate.",
 				})
-			case !knownTeammateState(mate.State):
+			case !knownRunWorkerState(mate.State):
 				add(PreflightFinding{
 					Severity:    PreflightSeverityWarning,
-					Code:        PreflightCodeTeammateStateUnknown,
-					TeammateID:  assignee,
+					Code:        PreflightCodeWorkerStateUnknown,
+					WorkerID:    assignee,
 					TaskID:      taskID,
 					Message:     "The assigned teammate has an unrecognized availability state.",
 					Remediation: "Set the teammate state to idle, busy, blocked, or offline.",
@@ -542,10 +530,10 @@ func checkPreflightTasks(
 				dependency = &loadedCopy
 				knownDependencies[dependencyID] = dependency
 			}
-			if !teamIDsEqual(strings.TrimSpace(dependency.TeamID), teamID) {
+			if !runIDsEqual(strings.TrimSpace(dependency.TeamID), runID) {
 				add(PreflightFinding{
 					Severity:    PreflightSeverityBlocker,
-					Code:        PreflightCodeDependencyCrossTeam,
+					Code:        PreflightCodeDependencyCrossRun,
 					TaskID:      taskID,
 					DependsOnID: dependencyID,
 					Message:     "A task dependency crosses the Team boundary.",
@@ -752,9 +740,9 @@ func preflightTaskDependsOn(graph map[string][]string, taskID, dependsOnID strin
 
 func (s *PreflightService) previewTaskRoutes(
 	ctx context.Context,
-	team Team,
+	team RunRecord,
 	tasks []Task,
-	teammatesByID map[string]Teammate,
+	workersByID map[string]RunWorker,
 	previewProvisioning bool,
 	add func(PreflightFinding),
 ) ([]PreflightRoutePreview, string) {
@@ -763,7 +751,7 @@ func (s *PreflightService) previewTaskRoutes(
 		for _, task := range tasks {
 			previews = append(previews, PreflightRoutePreview{
 				TaskID:     strings.TrimSpace(task.ID),
-				TeammateID: taskAssigneeID(task),
+				WorkerID:   taskAssigneeID(task),
 				Capability: PreflightRouteCapabilityUnavailable,
 			})
 		}
@@ -783,11 +771,11 @@ func (s *PreflightService) previewTaskRoutes(
 	for _, task := range tasks {
 		taskID := strings.TrimSpace(task.ID)
 		assignee := taskAssigneeID(task)
-		mate, found := teammatesByID[assignee]
+		mate, found := workersByID[assignee]
 		if assignee == "" || !found || (strings.TrimSpace(mate.SessionID) == "" && !previewProvisioning) || IsTerminalTaskStatus(task.Status) {
 			previews = append(previews, PreflightRoutePreview{
 				TaskID:     taskID,
-				TeammateID: assignee,
+				WorkerID:   assignee,
 				Capability: PreflightRouteCapabilityNotRequested,
 			})
 			continue
@@ -800,15 +788,15 @@ func (s *PreflightService) previewTaskRoutes(
 		}
 		sessionID := strings.TrimSpace(mate.SessionID)
 		resolution, err := s.RouteResolver.ResolveTaskRoute(ctx, TaskRouteRequest{
-			Team:      team,
-			Teammate:  mate,
+			Run:       team,
+			Worker:    mate,
 			Task:      cloneTaskForPreflight(task),
 			Attempt:   attempt,
 			SessionID: sessionID,
 		})
 		preview := PreflightRoutePreview{
 			TaskID:     taskID,
-			TeammateID: assignee,
+			WorkerID:   assignee,
 			SessionID:  sessionID,
 			Capability: PreflightRouteCapabilityResolved,
 		}
@@ -823,7 +811,7 @@ func (s *PreflightService) previewTaskRoutes(
 					Severity:    PreflightSeverityInfo,
 					Code:        PreflightCodeRoutePreviewDisabled,
 					TaskID:      taskID,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					Message:     "The existing route resolver reports routing disabled for this task.",
 					Remediation: "No route change is required; execution will retain the resolver's existing disabled-routing behavior.",
 				})
@@ -834,7 +822,7 @@ func (s *PreflightService) previewTaskRoutes(
 					Severity:    PreflightSeverityInfo,
 					Code:        PreflightCodeRoutePreviewUnavailable,
 					TaskID:      taskID,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					Message:     "The route resolver did not provide a route preview for this task.",
 					Remediation: preflightRemediationRoute,
 				})
@@ -846,7 +834,7 @@ func (s *PreflightService) previewTaskRoutes(
 				Severity:    PreflightSeverityInfo,
 				Code:        PreflightCodeRoutePreviewUnavailable,
 				TaskID:      taskID,
-				TeammateID:  assignee,
+				WorkerID:    assignee,
 				Message:     "The route resolver did not provide a route preview for this task.",
 				Remediation: preflightRemediationRoute,
 			})
@@ -863,7 +851,7 @@ func (s *PreflightService) previewTaskRoutes(
 				Severity:    severity,
 				Code:        PreflightCodeRoutePreviewError,
 				TaskID:      taskID,
-				TeammateID:  assignee,
+				WorkerID:    assignee,
 				Message:     "The existing route resolver failed to preview this task.",
 				Remediation: preflightRemediationRouteFailure,
 			})
@@ -944,12 +932,12 @@ func finalizePreflightReport(report *PreflightReport, findings []PreflightFindin
 	report.BlockerCount = len(report.Blockers)
 	report.WarningCount = len(report.Warnings)
 	report.InfoCount = len(report.Infos)
-	report.Ready = report.TeamExists && report.BlockerCount == 0
+	report.Ready = report.RunExists && report.BlockerCount == 0
 	sort.Slice(report.RoutePreviews, func(i, j int) bool {
 		if report.RoutePreviews[i].TaskID != report.RoutePreviews[j].TaskID {
 			return report.RoutePreviews[i].TaskID < report.RoutePreviews[j].TaskID
 		}
-		return report.RoutePreviews[i].TeammateID < report.RoutePreviews[j].TeammateID
+		return report.RoutePreviews[i].WorkerID < report.RoutePreviews[j].WorkerID
 	})
 }
 
@@ -961,9 +949,9 @@ func preflightFindingLess(a, b PreflightFinding) bool {
 		return a.Code < b.Code
 	}
 	for _, pair := range [][2]string{
-		{a.TeamID, b.TeamID},
-		{a.TeammateID, b.TeammateID},
-		{a.RelatedTeammate, b.RelatedTeammate},
+		{a.RunID, b.RunID},
+		{a.WorkerID, b.WorkerID},
+		{a.RelatedWorkerID, b.RelatedWorkerID},
 		{a.TaskID, b.TaskID},
 		{a.RelatedTaskID, b.RelatedTaskID},
 		{a.DependsOnID, b.DependsOnID},
@@ -984,9 +972,9 @@ func preflightFindingKey(finding PreflightFinding) string {
 	return strings.Join([]string{
 		string(finding.Severity),
 		finding.Code,
-		finding.TeamID,
-		finding.TeammateID,
-		finding.RelatedTeammate,
+		finding.RunID,
+		finding.WorkerID,
+		finding.RelatedWorkerID,
 		finding.TaskID,
 		finding.RelatedTaskID,
 		finding.DependsOnID,
@@ -1012,15 +1000,15 @@ func preflightSeverityRank(severity PreflightSeverity) int {
 	}
 }
 
-func sortPreflightTeammates(teammates []Teammate) {
-	sort.Slice(teammates, func(i, j int) bool {
-		if teammates[i].ID != teammates[j].ID {
-			return teammates[i].ID < teammates[j].ID
+func sortPreflightWorkers(workers []RunWorker) {
+	sort.Slice(workers, func(i, j int) bool {
+		if workers[i].ID != workers[j].ID {
+			return workers[i].ID < workers[j].ID
 		}
-		if teammates[i].SessionID != teammates[j].SessionID {
-			return teammates[i].SessionID < teammates[j].SessionID
+		if workers[i].SessionID != workers[j].SessionID {
+			return workers[i].SessionID < workers[j].SessionID
 		}
-		return teammates[i].State < teammates[j].State
+		return workers[i].State < workers[j].State
 	})
 }
 
@@ -1077,15 +1065,15 @@ func uniqueTrimmedSorted(values []string) []string {
 	return result
 }
 
-func knownTeammateState(state TeammateState) bool {
-	switch TeammateState(strings.ToLower(strings.TrimSpace(string(state)))) {
-	case "", TeammateStateIdle, TeammateStateBusy, TeammateStateBlocked, TeammateStateOffline:
+func knownRunWorkerState(state RunWorkerState) bool {
+	switch RunWorkerState(strings.ToLower(strings.TrimSpace(string(state)))) {
+	case "", RunWorkerStateIdle, RunWorkerStateBusy, RunWorkerStateBlocked, RunWorkerStateOffline:
 		return true
 	default:
 		return false
 	}
 }
 
-func teamIDsEqual(left, right string) bool {
+func runIDsEqual(left, right string) bool {
 	return strings.EqualFold(strings.TrimSpace(left), strings.TrimSpace(right))
 }

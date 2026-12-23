@@ -90,11 +90,18 @@ func (h *Handler) subagentBatchCoordinator(scheduler *agent.SubagentScheduler) *
 		// subagent_spawn_batch: without this the batch path only had a concurrency
 		// window and could accumulate unbounded idle children. Mirrors the CLI
 		// host wiring in chat_actor_host.go.
-		LiveSlotGate: subagentquota.New(
+		LiveSlotGate: subagentquota.NewWithOccupancyRefresher(
 			h.getAgentControlAgentStore(),
 			store,
 			(&sessionAgentController{handler: h}).agentsConfig().MaxThreads,
 			runtimecfg.DefaultRuntimeConfig().Agents.MaxThreads,
+			func(ctx context.Context, rootSessionID string) error {
+				registry := h.getAgentControlAgentStore()
+				if registry == nil {
+					return nil
+				}
+				return h.syncAgentControlExecutionOccupancy(ctx, registry, rootSessionID)
+			},
 		),
 		// Fork 快照数据源（P2-1'）：与 CLI 宿主同形（chat_actor_host.go 的
 		// localSubagentParentHistory）；协调器只在批次确有 context=fork 任务时

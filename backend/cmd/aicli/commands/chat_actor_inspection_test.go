@@ -31,12 +31,12 @@ func (s *localInspectionRuntimeGuard) DeleteState(context.Context, string) error
 // session and registry. Read projections may discover it, but never persist it.
 type localInspectionTeamStore struct{ team.Store }
 
-func (localInspectionTeamStore) ListTeams(context.Context, team.TeamFilter) ([]team.Team, error) {
-	return []team.Team{{ID: "inspection-team", LeadSessionID: mailboxSignalParent}}, nil
+func (localInspectionTeamStore) ListRuns(context.Context, team.RunFilter) ([]team.RunRecord, error) {
+	return []team.RunRecord{{ID: "inspection-team", LeadSessionID: mailboxSignalParent}}, nil
 }
 
-func (localInspectionTeamStore) ListTeammates(context.Context, string) ([]team.Teammate, error) {
-	return []team.Teammate{{ID: "inspection-mate", TeamID: "inspection-team", SessionID: mailboxSignalChild}}, nil
+func (localInspectionTeamStore) ListRunWorkers(context.Context, string) ([]team.RunWorker, error) {
+	return []team.RunWorker{{ID: "inspection-mate", TeamID: "inspection-team", SessionID: mailboxSignalChild}}, nil
 }
 
 func TestLocalActorRegistryInspectionDoesNotMutateChild(t *testing.T) {

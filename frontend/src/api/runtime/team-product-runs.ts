@@ -9,7 +9,7 @@ import type {
   RuntimeTeamRunPromptPreviewResponse,
   RuntimeTeamRunResponse,
   RuntimeTeamRunTasksResponse,
-  RuntimeTeamRunTeammatesResponse,
+  RuntimeTeamRunWorkersResponse,
   RuntimeTeamRunsResponse,
 } from "@/types/runtime";
 
@@ -111,16 +111,16 @@ export async function listRuntimeTeamRunTasks(
   );
 }
 
-export async function listRuntimeTeamRunTeammates(
+export async function listRuntimeTeamRunWorkers(
   runId: string,
   query: {
     limit?: number;
     signal?: AbortSignal;
   } = {},
-): Promise<RuntimeTeamRunTeammatesResponse> {
-  return fetchRuntimeJson<RuntimeTeamRunTeammatesResponse>(
+): Promise<RuntimeTeamRunWorkersResponse> {
+  return fetchRuntimeJson<RuntimeTeamRunWorkersResponse>(
     buildRuntimeUrlWithQuery(
-      `/api/runtime/team-runs/${encodeURIComponent(runId)}/teammates`,
+      `/api/runtime/team-runs/${encodeURIComponent(runId)}/workers`,
       { limit: query.limit },
     ),
     {

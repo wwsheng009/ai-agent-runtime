@@ -342,8 +342,8 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 			if raw, ok := payload["trace_id"].(string); ok {
 				traceID = strings.TrimSpace(raw)
 			}
-			if team.IsTeamRunTerminalProjectionEvent(event.Type) {
-				h.projectTeamRunTerminalState(store, event.TeamID)
+			if team.IsTeamRunTerminalLifecycleEvent(event.Type) {
+				h.syncTeamRunTerminalState(store, event.TeamID)
 			}
 			h.deliverTeamLifecycleMailbox(context.Background(), event)
 			h.deliverTeamTaskLifecycleMailbox(context.Background(), event)
@@ -356,7 +356,7 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 			})
 			if strings.EqualFold(strings.TrimSpace(event.Type), "team.completed") {
 				if lifecycle := h.teamLifecycleService(); lifecycle != nil {
-					lifecycle.closeTerminalTeammatesAsync(event.TeamID)
+					lifecycle.closeTerminalWorkersAsync(event.TeamID)
 				}
 			}
 		})
@@ -380,7 +380,7 @@ func (h *Handler) getTeamOrchestrator() *team.Orchestrator {
 			handler:    h,
 		}
 		if orchestrator.Runner == nil {
-			orchestrator.Runner = &team.TeammateRunner{}
+			orchestrator.Runner = &team.WorkerRunner{}
 		}
 		orchestrator.Runner.Sessions = sessionClient
 		orchestrator.Runner.AgentControl = sessionClient
@@ -422,11 +422,10 @@ func (h *Handler) getTeamEvents() *team.TeamEventBus {
 	return orchestrator.Events
 }
 
-// projectTeamRunTerminalState keeps the independent TeamRun read model aligned
-// with the legacy Team execution authority during the compatibility migration.
-// The durable Team events remain authoritative; supervisor settlement replays
-// this projection if a transient write failure occurs here.
-func (h *Handler) projectTeamRunTerminalState(store team.Store, teamID string) {
+// syncTeamRunTerminalState advances the Run's terminal fields from durable
+// lifecycle events. Supervisor settlement can replay this update after a
+// transient write failure.
+func (h *Handler) syncTeamRunTerminalState(store team.Store, teamID string) {
 	if h == nil {
 		return
 	}
@@ -555,7 +554,7 @@ func (h *Handler) deliverTeamTaskLifecycleMailbox(ctx context.Context, event tea
 	if store == nil {
 		return
 	}
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	if err != nil || mate == nil || strings.TrimSpace(mate.SessionID) == "" {
 		return
 	}
@@ -616,7 +615,7 @@ func (h *Handler) teamLifecycleMailboxSessionID(ctx context.Context, teamID stri
 	if store == nil {
 		return ""
 	}
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	if err != nil || record == nil {
 		return ""
 	}
@@ -631,7 +630,7 @@ func (h *Handler) resolveTeamMailboxSessionTargets(ctx context.Context, store te
 	if teamID == "" {
 		return nil, nil
 	}
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -649,7 +648,7 @@ func (h *Handler) resolveTeamMailboxSessionTargets(ctx context.Context, store te
 		if record != nil {
 			addTarget(record.LeadSessionID)
 		}
-		teammates, err := store.ListTeammates(ctx, teamID)
+		teammates, err := store.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -661,7 +660,7 @@ func (h *Handler) resolveTeamMailboxSessionTargets(ctx context.Context, store te
 			addTarget(record.LeadSessionID)
 		}
 	default:
-		mate, err := store.GetTeammate(ctx, toAgent)
+		mate, err := store.GetRunWorker(ctx, toAgent)
 		if err != nil {
 			return nil, err
 		}
@@ -1030,7 +1029,7 @@ func (h *Handler) ClaimAgentControlTask(w http.ResponseWriter, r *http.Request) 
 		))
 		return
 	}
-	teamRecord, err := store.GetTeam(r.Context(), taskTeamID)
+	teamRecord, err := store.GetRun(r.Context(), taskTeamID)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
@@ -1039,21 +1038,21 @@ func (h *Handler) ClaimAgentControlTask(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, http.StatusNotFound, errors.New(errors.ErrValidationFailed, "team not found"))
 		return
 	}
-	if teamRecord.Status != team.TeamStatusActive {
+	if teamRecord.Status != team.RunStatusActive {
 		h.writeError(w, http.StatusConflict, errors.New(
 			errors.ErrValidationFailed,
 			"team is not active and cannot claim tasks",
 		))
 		return
 	}
-	mate, err := store.GetTeammate(r.Context(), strings.TrimSpace(req.Assignee))
+	mate, err := store.GetRunWorker(r.Context(), strings.TrimSpace(req.Assignee))
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	if mate == nil ||
 		strings.TrimSpace(mate.TeamID) != taskTeamID ||
-		mate.State != team.TeammateStateIdle ||
+		mate.State != team.RunWorkerStateIdle ||
 		strings.TrimSpace(mate.SessionID) == "" {
 		h.writeError(w, http.StatusConflict, errors.New(
 			errors.ErrValidationFailed,
@@ -1160,7 +1159,6 @@ func (h *Handler) ReleaseAgentControlTask(w http.ResponseWriter, r *http.Request
 		Workflow     string `json:"workflow,omitempty"`
 		Status       string `json:"status,omitempty"`
 		Summary      string `json:"summary,omitempty"`
-		TeammateID   string `json:"teammate_id,omitempty"`
 		FencingToken string `json:"fencing_token,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
@@ -1220,11 +1218,11 @@ func (h *Handler) UpdateAgentControlTaskTerminal(w http.ResponseWriter, r *http.
 	taskID := mux.Vars(r)["task_id"]
 	var req struct {
 		Workflow        string  `json:"workflow,omitempty"`
-		TeamID          string  `json:"team_id,omitempty"`
+		RunID           string  `json:"run_id,omitempty"`
 		Status          string  `json:"status,omitempty"`
 		Summary         string  `json:"summary,omitempty"`
 		ResultRef       *string `json:"result_ref,omitempty"`
-		TeammateID      string  `json:"teammate_id,omitempty"`
+		ReporterID      string  `json:"reporter_id,omitempty"`
 		SkipStateUpdate bool    `json:"skip_state_update,omitempty"`
 		FencingToken    string  `json:"fencing_token,omitempty"`
 	}
@@ -1249,11 +1247,10 @@ func (h *Handler) UpdateAgentControlTaskTerminal(w http.ResponseWriter, r *http.
 	record, err := registry.UpdateAgentControlTaskTerminal(r.Context(), agentcontrol.TaskTerminalUpdateRequest{
 		ID:              taskID,
 		Workflow:        firstNonEmptyString(strings.TrimSpace(req.Workflow), agentcontrol.WorkflowSpawnTeam),
-		TeamID:          req.TeamID,
+		RunID:           req.RunID,
 		Status:          string(status),
 		Summary:         req.Summary,
 		ResultRef:       normalizeOptionalString(req.ResultRef),
-		TeammateID:      req.TeammateID,
 		SkipStateUpdate: req.SkipStateUpdate,
 		FencingToken:    req.FencingToken,
 	})
@@ -1261,7 +1258,7 @@ func (h *Handler) UpdateAgentControlTaskTerminal(w http.ResponseWriter, r *http.
 		if stderrors.Is(err, agentcontrol.ErrTaskFencingMismatch) {
 			// Late result from a stale attempt: audit the rejection and refuse
 			// to mutate the task without failing the whole request path.
-			teamID := strings.TrimSpace(req.TeamID)
+			teamID := strings.TrimSpace(req.RunID)
 			if teamID == "" && current != nil {
 				teamID = current.TeamID
 			}
@@ -1273,7 +1270,7 @@ func (h *Handler) UpdateAgentControlTaskTerminal(w http.ResponseWriter, r *http.
 					*current,
 					team.Task{},
 					team.TaskOutcomeContract{Status: team.TaskOutcomeStatus(status)},
-					req.TeammateID,
+					req.ReporterID,
 					requestID,
 					"fencing_token_mismatch",
 				); auditErr != nil {
@@ -1314,8 +1311,9 @@ func (h *Handler) BlockAgentControlTask(w http.ResponseWriter, r *http.Request) 
 	taskID := mux.Vars(r)["task_id"]
 	var req struct {
 		Workflow        string `json:"workflow,omitempty"`
+		RunID           string `json:"run_id,omitempty"`
 		Summary         string `json:"summary,omitempty"`
-		TeammateID      string `json:"teammate_id,omitempty"`
+		ReporterID      string `json:"reporter_id,omitempty"`
 		SkipStateUpdate bool   `json:"skip_state_update,omitempty"`
 		FencingToken    string `json:"fencing_token,omitempty"`
 	}
@@ -1335,8 +1333,8 @@ func (h *Handler) BlockAgentControlTask(w http.ResponseWriter, r *http.Request) 
 	record, err := registry.BlockAgentControlTask(r.Context(), agentcontrol.TaskBlockRequest{
 		ID:              taskID,
 		Workflow:        firstNonEmptyString(strings.TrimSpace(req.Workflow), agentcontrol.WorkflowSpawnTeam),
+		RunID:           req.RunID,
 		Summary:         req.Summary,
-		TeammateID:      req.TeammateID,
 		SkipStateUpdate: req.SkipStateUpdate,
 		FencingToken:    req.FencingToken,
 	})
@@ -1350,7 +1348,7 @@ func (h *Handler) BlockAgentControlTask(w http.ResponseWriter, r *http.Request) 
 				*current,
 				team.Task{},
 				team.TaskOutcomeContract{Status: team.TaskOutcomeBlocked},
-				req.TeammateID,
+				req.ReporterID,
 				requestID,
 				"fencing_token_mismatch",
 			); auditErr != nil {
@@ -1625,16 +1623,16 @@ func parseTimeValue(raw string) (time.Time, error) {
 	return parsed, nil
 }
 
-func parseTeammateState(raw string) (team.TeammateState, error) {
+func parseRunWorkerState(raw string) (team.RunWorkerState, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
 		return "", nil
 	}
-	switch team.TeammateState(strings.ToLower(value)) {
-	case team.TeammateStateIdle, team.TeammateStateBusy, team.TeammateStateBlocked, team.TeammateStateOffline:
-		return team.TeammateState(strings.ToLower(value)), nil
+	switch team.RunWorkerState(strings.ToLower(value)) {
+	case team.RunWorkerStateIdle, team.RunWorkerStateBusy, team.RunWorkerStateBlocked, team.RunWorkerStateOffline:
+		return team.RunWorkerState(strings.ToLower(value)), nil
 	default:
-		return "", errors.New(errors.ErrValidationFailed, "invalid teammate state")
+		return "", errors.New(errors.ErrValidationFailed, "invalid worker state")
 	}
 }
 

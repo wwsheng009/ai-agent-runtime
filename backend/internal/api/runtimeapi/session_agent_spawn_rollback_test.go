@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,9 +10,19 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
+
+type failingSpawnPromptEventStore struct {
+	chat.EventStore
+	appendErr error
+}
+
+func (s *failingSpawnPromptEventStore) AppendEvent(context.Context, runtimeevents.Event) (int64, error) {
+	return 0, s.appendErr
+}
 
 // TestSessionAgentController_SpawnRollsBackReservationOnActorFailure 是 P2-10 的
 // “spawn 失败回滚”故障注入用例：配额预留成功之后，只要子会话 actor 创建失败，控制器必须
@@ -79,14 +90,10 @@ func TestSessionAgentController_SpawnRollsBackReservationOnActorFailure(t *testi
 	require.Equal(t, rootSession.ID, active[0].SessionID)
 }
 
-// TestSessionAgentController_SpawnRollsBackReservationWhenPromptQueueFails 覆盖 P0-3 的
-// 第二段补偿：durable 预约已成功，但子会话 actor 拒绝排队 prompt 时，控制器必须走同一
-// rollbackSpawnFailure，否则这笔行会留在 active 集合里形成配额僵尸（N1 同类），而且没有任何
-// run 会把它推向终态——`SubmitPromptAsync` 失败意味着子会话根本没开始跑。
-//
-// 注入方式：hub 工厂返回一个「创建后立即 Stop」的 actor。`GetOrCreate` 会把工厂返回值直接
-// 存下（hub.go:159-169，不再复查 IsStopped），`SubmitPromptAsync` 的 `send` 因此稳定返回
-// ErrSessionActorStopped。对照前两个用例：它们分别覆盖 GetOrCreate 失败与 snapshot 读回失败。
+// TestSessionAgentController_SpawnRollsBackReservationWhenPromptQueueFails covers
+// the durable dispatch boundary: a successfully reserved child must roll back if
+// its initial mailbox instruction cannot be persisted. An actor-queue receipt
+// is no longer the spawn acceptance boundary.
 func TestSessionAgentController_SpawnRollsBackReservationWhenPromptQueueFails(t *testing.T) {
 	ctx := context.Background()
 	const childID = "api-queue-fail-child"
@@ -96,6 +103,7 @@ func TestSessionAgentController_SpawnRollsBackReservationWhenPromptQueueFails(t 
 	defer sessionManager.Stop()
 
 	runtimeStore := chat.NewInMemoryRuntimeStore(64)
+	appendErr := errors.New("initial mailbox persistence failed")
 	apiAgent := runtimeagent.NewAgent(&runtimeagent.Config{
 		Name:  "spawn-queue-test",
 		Model: "test-model",
@@ -103,6 +111,10 @@ func TestSessionAgentController_SpawnRollsBackReservationWhenPromptQueueFails(t 
 
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
 	handler.SetSessionManager(sessionManager)
+	handler.sessionRuntimeMu.Lock()
+	handler.sessionRuntimeStore = runtimeStore
+	handler.sessionEventStore = &failingSpawnPromptEventStore{EventStore: runtimeStore, appendErr: appendErr}
+	handler.sessionRuntimeMu.Unlock()
 	cfg := runtimecfg.DefaultRuntimeConfig()
 	cfg.Agents.MaxThreads = 1
 	handler.SetRuntimeConfig(cfg, "")

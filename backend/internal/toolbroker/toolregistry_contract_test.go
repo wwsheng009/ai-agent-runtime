@@ -84,8 +84,6 @@ func TestRegistryKnowsEveryBrokerCanonical(t *testing.T) {
 func TestRegistryLegacyAliasesAreNotCanonical(t *testing.T) {
 	legacy := []string{
 		"background_task", "task_output", "task_kill", "task_monitor", "task_control", "write_stdin", "task_input",
-		"wait_team", "send_team_message", "read_mailbox_digest",
-		"read_task_spec", "read_task_context", "report_task_outcome", "block_current_task",
 		"spawn_agent", "send_message", "followup_task", "send_input",
 		"resolve_agent_approval", "wait_agent", "close_agent", "resume_agent",
 		"apply_agent_worktree", "discard_agent_worktree",
@@ -120,6 +118,24 @@ func TestRegistryResolvesEveryLegacySpelling(t *testing.T) {
 	if len(problems) > 0 {
 		t.Fatalf("toolregistry legacy resolution disagrees with the broker naming contract in %d place(s):\n  - %s",
 			len(problems), strings.Join(problems, "\n  - "))
+	}
+}
+
+func TestRemovedTeamToolAliasesAreNotRegisteredOrDispatched(t *testing.T) {
+	broker := &Broker{}
+	for _, name := range []string{
+		"team_task_block", "block_current_task", "report_task_outcome",
+		"wait_team", "send_team_message", "read_mailbox_digest", "read_task_spec", "read_task_context",
+	} {
+		if got := toolregistry.Canonical(name); got != name {
+			t.Fatalf("removed Team tool alias %q unexpectedly resolves to %q", name, got)
+		}
+		if _, ok := toolregistry.Lookup(name); ok {
+			t.Fatalf("removed Team tool alias %q is still registered", name)
+		}
+		if broker.IsBrokerTool(name) {
+			t.Fatalf("removed Team tool alias %q is still dispatched by the broker", name)
+		}
 	}
 }
 

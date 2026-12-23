@@ -43,11 +43,11 @@ func (s *apiInspectionSessionGuard) ListAll(ctx context.Context, limit, offset i
 
 type apiInspectionTeamStore struct{ team.Store }
 
-func (apiInspectionTeamStore) ListTeams(context.Context, team.TeamFilter) ([]team.Team, error) {
-	return []team.Team{{ID: "inspection-team", LeadSessionID: "signal-parent"}}, nil
+func (apiInspectionTeamStore) ListRuns(context.Context, team.RunFilter) ([]team.RunRecord, error) {
+	return []team.RunRecord{{ID: "inspection-team", LeadSessionID: "signal-parent"}}, nil
 }
-func (apiInspectionTeamStore) ListTeammates(context.Context, string) ([]team.Teammate, error) {
-	return []team.Teammate{{ID: "inspection-mate", TeamID: "inspection-team", SessionID: "signal-child"}}, nil
+func (apiInspectionTeamStore) ListRunWorkers(context.Context, string) ([]team.RunWorker, error) {
+	return []team.RunWorker{{ID: "inspection-mate", TeamID: "inspection-team", SessionID: "signal-child"}}, nil
 }
 
 func TestSessionAgentControllerInspectionDoesNotMutateChild(t *testing.T) {

@@ -89,12 +89,12 @@ func TestExecutionDiagnosticsSnapshotReadsReopenedSQLiteStores(t *testing.T) {
 	teamPath := filepath.Join(root, "team.sqlite")
 	teamSeed, err := team.NewSQLiteStore(&team.StoreConfig{Path: teamPath})
 	require.NoError(t, err)
-	for _, item := range []team.Team{
-		{ID: "team-active", Status: team.TeamStatusActive, Strategy: "team-secret-strategy"},
-		{ID: "team-partial", Status: team.TeamStatusPartiallyCompleted},
-		{ID: "team-future", Status: team.TeamStatus("future_team_status")},
+	for _, item := range []team.RunRecord{
+		{ID: "team-active", Status: team.RunStatusActive, Strategy: "team-secret-strategy"},
+		{ID: "team-partial", Status: team.RunStatusPartiallyCompleted},
+		{ID: "team-future", Status: team.RunStatus("future_team_status")},
 	} {
-		_, err = teamSeed.CreateTeam(ctx, item)
+		_, err = teamSeed.CreateRun(ctx, item)
 		require.NoError(t, err)
 	}
 	for _, task := range []team.Task{

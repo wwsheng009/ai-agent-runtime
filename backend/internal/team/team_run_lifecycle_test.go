@@ -45,7 +45,7 @@ func newStartedTeamRunForLifecycleTest(t *testing.T, store *SQLiteStore) *TeamRu
 	return started
 }
 
-func appendLifecycleTeamCompleted(t *testing.T, store *SQLiteStore, teamID string, status TeamStatus) int64 {
+func appendLifecycleTeamCompleted(t *testing.T, store *SQLiteStore, teamID string, status RunStatus) int64 {
 	t.Helper()
 	seq, err := store.AppendTeamEvent(context.Background(), TeamEvent{
 		TeamID: teamID,
@@ -59,18 +59,18 @@ func appendLifecycleTeamCompleted(t *testing.T, store *SQLiteStore, teamID strin
 }
 
 func TestSyncTeamRunTerminalStateMapsTerminalStatusesAndReplaysIdempotently(t *testing.T) {
-	for _, status := range []TeamStatus{
-		TeamStatusDone,
-		TeamStatusFailed,
-		TeamStatusPartiallyCompleted,
-		TeamStatusCanceled,
+	for _, status := range []RunStatus{
+		RunStatusDone,
+		RunStatusFailed,
+		RunStatusPartiallyCompleted,
+		RunStatusCanceled,
 	} {
 		t.Run(string(status), func(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
 			run := newStartedTeamRunForLifecycleTest(t, store)
 
-			require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, status))
+			require.NoError(t, store.UpdateRunStatus(ctx, run.ID, status))
 			eventSeq := appendLifecycleTeamCompleted(t, store, run.ID, status)
 
 			require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
@@ -132,8 +132,8 @@ func TestSyncTeamRunTerminalStateMapsSummaryReadiness(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
 			run := newStartedTeamRunForLifecycleTest(t, store)
-			require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusDone))
-			appendLifecycleTeamCompleted(t, store, run.ID, TeamStatusDone)
+			require.NoError(t, store.UpdateRunStatus(ctx, run.ID, RunStatusDone))
+			appendLifecycleTeamCompleted(t, store, run.ID, RunStatusDone)
 
 			if test.summaryType != "" {
 				_, err := store.AppendTeamEvent(ctx, TeamEvent{
@@ -157,8 +157,8 @@ func TestSyncTeamRunTerminalStateAdvancesForDelayedSummaryAndIsIdempotent(t *tes
 	ctx := context.Background()
 	store := newTestStore(t)
 	run := newStartedTeamRunForLifecycleTest(t, store)
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusDone))
-	appendLifecycleTeamCompleted(t, store, run.ID, TeamStatusDone)
+	require.NoError(t, store.UpdateRunStatus(ctx, run.ID, RunStatusDone))
+	appendLifecycleTeamCompleted(t, store, run.ID, RunStatusDone)
 
 	_, err := store.AppendTeamEvent(ctx, TeamEvent{
 		TeamID:  run.ID,
@@ -221,14 +221,14 @@ func TestSyncTeamRunTerminalStateIgnoresNonTerminalAndUnrelatedRuns(t *testing.T
 	assert.Equal(t, before.Version, unchanged.Version)
 	assert.Nil(t, unchanged.TerminalAt)
 
-	require.NoError(t, store.UpdateTeamStatus(ctx, terminalRun.ID, TeamStatusDone))
-	appendLifecycleTeamCompleted(t, store, terminalRun.ID, TeamStatusDone)
+	require.NoError(t, store.UpdateRunStatus(ctx, terminalRun.ID, RunStatusDone))
+	appendLifecycleTeamCompleted(t, store, terminalRun.ID, RunStatusDone)
 	require.NoError(t, store.SyncTeamRunTerminalState(ctx, terminalRun.ID))
 
 	projectedTerminal, err := store.GetTeamRun(ctx, terminalRun.OwnerID, terminalRun.ID)
 	require.NoError(t, err)
 	require.NotNil(t, projectedTerminal)
-	assert.Equal(t, string(TeamStatusDone), projectedTerminal.Status)
+	assert.Equal(t, string(RunStatusDone), projectedTerminal.Status)
 	assert.Equal(t, TeamRunPhaseTerminal, projectedTerminal.Phase)
 
 	other, err := store.GetTeamRun(ctx, activeRun.OwnerID, activeRun.ID)

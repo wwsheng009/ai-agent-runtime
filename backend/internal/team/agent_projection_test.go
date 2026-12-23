@@ -18,9 +18,9 @@ func TestAgentProjectionFindsTeammateAndActiveTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "member-1",
 		TeamID:    teamID,
 		SessionID: "session-1",
@@ -41,7 +41,7 @@ func TestAgentProjectionFindsTeammateAndActiveTask(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	record, teammate, err := FindTeammateBySession(ctx, store, "session-1")
+	record, teammate, err := FindRunWorkerBySession(ctx, store, "session-1")
 	require.NoError(t, err)
 	require.NotNil(t, record)
 	require.NotNil(t, teammate)
@@ -54,43 +54,34 @@ func TestAgentProjectionFindsTeammateAndActiveTask(t *testing.T) {
 	require.Equal(t, "task-running", task.ID)
 }
 
-func TestAgentControlTaskRecordsProjectTeamTasks(t *testing.T) {
+func TestAgentControlTaskRegistryReadsSharedTaskRecords(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
-		ID:        "member-1",
-		TeamID:    teamID,
-		Name:      "Member One",
-		SessionID: "session-1",
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
+		ID: "member-1", TeamID: teamID, Name: "Member One", SessionID: "session-1",
 	})
 	require.NoError(t, err)
-	parentTaskID := "task-parent"
-	assignee := "member-1"
+	parentTaskID, assignee := "task-parent", "member-1"
 	_, err = store.CreateTask(ctx, Task{
-		ID:                  "task-child",
-		TeamID:              teamID,
-		ParentTaskID:        &parentTaskID,
-		Title:               " Inspect docs ",
-		Difficulty:          TaskDifficultyHard,
-		DifficultyRationale: "needs shared context",
-		TaskType:            "implement",
-		TaskSubject:         "docs review",
-		Status:              TaskStatusRunning,
-		Priority:            9,
-		Assignee:            &assignee,
-		Summary:             " in progress ",
+		ID: "task-child", TeamID: teamID, ParentTaskID: &parentTaskID,
+		Title: " Inspect docs ", Difficulty: TaskDifficultyHard,
+		DifficultyRationale: "needs shared context", TaskType: "implement", TaskSubject: "docs review",
+		Status: TaskStatusRunning, Priority: 9, Assignee: &assignee, Summary: " in progress ",
 	})
 	require.NoError(t, err)
 
-	records, err := AgentControlTaskRecords(ctx, store, teamID)
+	// Read the shared AgentControl table directly. No Team-store fallback or
+	// second task projection is used for this product Run.
+	records, err := store.ListAgentControlTaskRecords(ctx, agentcontrol.TaskFilter{
+		Workflow: agentcontrol.WorkflowSpawnTeam, TeamID: teamID,
+	})
 	require.NoError(t, err)
 	require.Len(t, records, 1)
-
 	record := records[0]
 	require.Equal(t, "task-child", record.ID)
 	require.Equal(t, "spawn_team", record.Workflow)
@@ -123,11 +114,8 @@ func TestAgentControlTaskRecordsProjectTeamTasks(t *testing.T) {
 
 	registry := NewAgentControlTaskRegistry(store)
 	filtered, err := registry.ListAgentControlTasks(ctx, agentcontrol.TaskFilter{
-		Workflow:   agentcontrol.WorkflowSpawnTeam,
-		TeamID:     teamID,
-		Assignee:   "member-1",
-		Status:     []string{string(TaskStatusRunning)},
-		PathPrefix: "/root/teams/team-1",
+		Workflow: agentcontrol.WorkflowSpawnTeam, TeamID: teamID, Assignee: "member-1",
+		Status: []string{string(TaskStatusRunning)}, PathPrefix: "/root/teams/team-1",
 	})
 	require.NoError(t, err)
 	require.Len(t, filtered, 1)
@@ -148,7 +136,7 @@ func TestAgentControlTaskRegistryWatchesTaskWake(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 
 	registry := NewAgentControlTaskRegistry(store)
@@ -209,10 +197,10 @@ func TestAgentControlTaskRegistryCreatesTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Member One",
@@ -303,7 +291,7 @@ func TestAgentControlTaskRegistryUpdatesTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
 	taskID, err := store.CreateTask(ctx, Task{
@@ -377,7 +365,7 @@ func TestAgentControlTaskRegistryCreatesTaskWithRouteAudit(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	resolvedAt := time.Date(2026, 6, 22, 10, 0, 0, 0, time.UTC)
 
@@ -434,15 +422,15 @@ func TestAgentControlTaskRegistryUpdatesRouteAuditWithoutChangingExecutionState(
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Member One",
 		SessionID: "session-1",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -522,10 +510,10 @@ func TestAgentControlTaskRegistryUpdatesRouteAuditWithoutChangingExecutionState(
 	claimsAfter, err := store.ListPathClaims(ctx, teamID)
 	require.NoError(t, err)
 	require.Equal(t, claimsBefore, claimsAfter)
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateBusy, mate.State)
+	require.Equal(t, RunWorkerStateBusy, mate.State)
 
 	records, err := registry.ListAgentControlTasks(ctx, agentcontrol.TaskFilter{
 		Workflow: agentcontrol.WorkflowSpawnTeam,
@@ -587,7 +575,7 @@ func TestAgentControlTaskRegistryIgnoresStaleRouteAuditAttempt(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-route-attempt"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-route-attempt"})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		ID:     "task-route-attempt",
@@ -644,7 +632,7 @@ func TestAgentControlTaskRegistryRejectsInvalidDifficulty(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		ID:     "task-invalid-difficulty",
@@ -665,13 +653,52 @@ func TestAgentControlTaskRegistryRejectsInvalidDifficulty(t *testing.T) {
 	require.Contains(t, err.Error(), "unsupported task difficulty")
 }
 
+func TestAgentControlTaskWritersRejectProductRunGraphMutation(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "frozen-run-plan.db")})
+	require.NoError(t, err)
+	defer store.Close()
+	runID := "trun_registry-frozen-plan"
+	_, err = store.CreateRun(ctx, RunRecord{ID: runID})
+	require.NoError(t, err)
+	for _, task := range []Task{
+		{ID: "frozen-plan-a", TeamID: runID, Status: TaskStatusPending},
+		{ID: "frozen-plan-b", TeamID: runID, Status: TaskStatusPending},
+	} {
+		_, err := store.CreateTask(ctx, task)
+		require.NoError(t, err)
+	}
+	registry := NewAgentControlTaskRegistry(store)
+
+	_, err = registry.CreateAgentControlTask(ctx, agentcontrol.TaskCreateRequest{
+		ID: "frozen-plan-c", Workflow: agentcontrol.WorkflowSpawnTeam,
+		TeamID: runID, Title: "unprojected task", Goal: "must not enter a frozen Run",
+	})
+	require.ErrorIs(t, err, ErrTeamRunPlanFrozen)
+
+	for _, explicitRunID := range []string{runID, ""} {
+		err = registry.CreateAgentControlTaskDependency(ctx, agentcontrol.TaskDependencyCreateRequest{
+			Workflow: agentcontrol.WorkflowSpawnTeam, TeamID: explicitRunID,
+			TaskID: "frozen-plan-b", DependsOnID: "frozen-plan-a",
+		})
+		require.ErrorIs(t, err, ErrTeamRunPlanFrozen)
+	}
+
+	child, err := store.GetTask(ctx, "frozen-plan-c")
+	require.NoError(t, err)
+	require.Nil(t, child)
+	dependencies, err := store.ListTaskDependencyRecords(ctx, TaskDependencyFilter{TaskID: "frozen-plan-b"})
+	require.NoError(t, err)
+	require.Empty(t, dependencies)
+}
+
 func TestAgentControlTaskRegistryCreatesTaskDependency(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	dependencyID, err := store.CreateTask(ctx, Task{
 		ID:     "task-dependency",
@@ -708,7 +735,7 @@ func TestAgentControlTaskRegistryCreatesTaskDependency(t *testing.T) {
 	})
 	require.Error(t, err)
 
-	otherTeamID, err := store.CreateTeam(ctx, Team{ID: "team-2"})
+	otherTeamID, err := store.CreateRun(ctx, RunRecord{ID: "team-2"})
 	require.NoError(t, err)
 	otherTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "task-other-team",
@@ -732,7 +759,7 @@ func TestAgentControlTaskRegistryMarksReadyTasks(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	dependencyID, err := store.CreateTask(ctx, Task{
 		ID:     "task-ready-dependency",
@@ -780,7 +807,7 @@ func TestAgentControlTaskRegistryListsTaskDependencies(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	dependencyID, err := store.CreateTask(ctx, Task{
 		ID:     "task-dependency",
@@ -859,9 +886,9 @@ func TestAgentControlTaskRegistryListTaskGraphEventsUsesGlobalCursor(t *testing.
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID1, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID1, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
-	teamID2, err := store.CreateTeam(ctx, Team{ID: "team-2"})
+	teamID2, err := store.CreateRun(ctx, RunRecord{ID: "team-2"})
 	require.NoError(t, err)
 
 	createDependency := func(teamID, parentID, childID string) {
@@ -913,10 +940,10 @@ func TestAgentControlTaskRegistryUpdatesTaskStatus(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Member One",
@@ -972,7 +999,7 @@ func TestAgentControlTaskRegistryCancelledUpdatesReleaseLease(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
 	leaseUntil := time.Now().UTC().Add(time.Minute)
@@ -1041,7 +1068,7 @@ func TestAgentControlTaskRegistryTerminalStatusUpdatesReleaseLease(t *testing.T)
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
 	leaseUntil := time.Now().UTC().Add(time.Minute)
@@ -1093,11 +1120,11 @@ func TestAgentControlTaskRegistryTerminalStatusUpdatesReleaseLease(t *testing.T)
 
 	failed := string(TaskStatusFailed)
 	record, err = registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
-		ID:         updateTaskID,
-		Workflow:   agentcontrol.WorkflowSpawnTeam,
-		Status:     failed,
-		Summary:    "status failed",
-		TeammateID: assignee,
+		ID:       updateTaskID,
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		RunID:    teamID,
+		Status:   failed,
+		Summary:  "status failed",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, record)
@@ -1118,10 +1145,10 @@ func TestAgentControlTaskRegistryClaimsTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Member One",
@@ -1179,14 +1206,14 @@ func TestAgentControlTaskRegistryClaimsTaskWithPathClaims(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		SessionID: "session-1",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -1226,10 +1253,10 @@ func TestAgentControlTaskRegistryClaimsTaskWithPathClaims(t *testing.T) {
 	require.Equal(t, "workspace/src/file.txt", pathClaims[0].Path)
 	require.Equal(t, PathClaimWrite, pathClaims[0].Mode)
 
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateBusy, mate.State)
+	require.Equal(t, RunWorkerStateBusy, mate.State)
 }
 
 func TestAgentControlTaskRegistryUpdatesTerminalTask(t *testing.T) {
@@ -1238,13 +1265,13 @@ func TestAgentControlTaskRegistryUpdatesTerminalTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     assignee,
 		TeamID: teamID,
-		State:  TeammateStateBusy,
+		State:  RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	leaseUntil := time.Now().UTC().Add(5 * time.Minute)
@@ -1261,12 +1288,12 @@ func TestAgentControlTaskRegistryUpdatesTerminalTask(t *testing.T) {
 
 	registry := NewAgentControlTaskRegistry(store)
 	record, err := registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
-		ID:         taskID,
-		Workflow:   agentcontrol.WorkflowSpawnTeam,
-		Status:     string(TaskStatusDone),
-		Summary:    "finished through terminal seam",
-		ResultRef:  &resultRef,
-		TeammateID: assignee,
+		ID:        taskID,
+		Workflow:  agentcontrol.WorkflowSpawnTeam,
+		RunID:     teamID,
+		Status:    string(TaskStatusDone),
+		Summary:   "finished through terminal seam",
+		ResultRef: &resultRef,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, record)
@@ -1284,10 +1311,10 @@ func TestAgentControlTaskRegistryUpdatesTerminalTask(t *testing.T) {
 	require.Nil(t, updated.Assignee)
 	require.Nil(t, updated.LeaseUntil)
 
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateIdle, mate.State)
+	require.Equal(t, RunWorkerStateIdle, mate.State)
 
 	_, err = registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
 		ID:       taskID,
@@ -1303,13 +1330,13 @@ func TestAgentControlTaskRegistryBlocksTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:     assignee,
 		TeamID: teamID,
-		State:  TeammateStateBusy,
+		State:  RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	leaseUntil := time.Now().UTC().Add(5 * time.Minute)
@@ -1325,10 +1352,10 @@ func TestAgentControlTaskRegistryBlocksTask(t *testing.T) {
 
 	registry := NewAgentControlTaskRegistry(store)
 	record, err := registry.BlockAgentControlTask(ctx, agentcontrol.TaskBlockRequest{
-		ID:         taskID,
-		Workflow:   agentcontrol.WorkflowSpawnTeam,
-		Summary:    "waiting on review",
-		TeammateID: assignee,
+		ID:       taskID,
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		RunID:    teamID,
+		Summary:  "waiting on review",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, record)
@@ -1345,10 +1372,10 @@ func TestAgentControlTaskRegistryBlocksTask(t *testing.T) {
 	require.Equal(t, assignee, *updated.Assignee)
 	require.Nil(t, updated.LeaseUntil)
 
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateBlocked, mate.State)
+	require.Equal(t, RunWorkerStateBlocked, mate.State)
 
 	_, err = registry.BlockAgentControlTask(ctx, agentcontrol.TaskBlockRequest{
 		ID:       taskID,
@@ -1364,10 +1391,10 @@ func TestAgentControlTaskRegistryReleasesTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Member One",
@@ -1413,7 +1440,7 @@ func TestAgentControlTaskRegistryRetriesTask(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
 	leaseUntil := time.Now().UTC().Add(time.Minute)
@@ -1456,7 +1483,7 @@ func TestAgentControlTaskRegistryRetryUsesAtomicVersionFence(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-retry-version"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-retry-version"})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		ID:     "task-retry-version",
@@ -1521,10 +1548,10 @@ func TestAgentControlTaskRegistryRenewsTaskLease(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "member-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Member One",

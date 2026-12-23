@@ -53,7 +53,7 @@ type LeadPlanRouteResolver func(
 // proposal surfaces. It only reads the Run draft and returns a proposal; it
 // never applies a plan or starts execution.
 type LeadPlanProposalService struct {
-	Store           team.TeamTemplateRunStore
+	Store           team.Store
 	LLMRuntime      *llm.LLMRuntime
 	RouteResolver   LeadPlanRouteResolver
 	MaxOutputTokens int

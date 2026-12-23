@@ -82,7 +82,7 @@ func (h *Handler) controlTeamRunLifecycle(w http.ResponseWriter, r *http.Request
 		writeTeamProductStoreError(w, r, err)
 		return
 	}
-	if kind == team.TeamRunOperationKindCancel && run != nil && run.Status == string(team.TeamStatusCanceled) {
+	if kind == team.TeamRunOperationKindCancel && run != nil && run.Status == string(team.RunStatusCanceled) {
 		// A stale or rejected cancel must never stop a live loop. The controller
 		// has now committed the status, event and version in the Run's scope.
 		if lifecycle := h.teamLifecycleService(); lifecycle != nil {
@@ -90,8 +90,8 @@ func (h *Handler) controlTeamRunLifecycle(w http.ResponseWriter, r *http.Request
 		}
 		if run.SourceSessionID != "" {
 			report := h.teamTerminalReporter(controller)
-			report(r.Context(), run.ID, team.TerminalTeamResult{
-				Terminal: true, Status: team.TeamStatusCanceled,
+			report(r.Context(), run.ID, team.TerminalRunResult{
+				Terminal: true, Status: team.RunStatusCanceled,
 			})
 		}
 	} else if kind == team.TeamRunOperationKindPause || kind == team.TeamRunOperationKindResume {
@@ -256,7 +256,7 @@ func (h *Handler) teamRunController(w http.ResponseWriter, r *http.Request) (tea
 }
 
 func (h *Handler) teamProductStoreRun(r *http.Request, identity teamProductIdentity, runID string) (*team.TeamRun, error) {
-	store, ok := h.getTeamStore().(team.TeamTemplateRunStore)
+	store, ok := h.getTeamStore().(team.Store)
 	if !ok || store == nil {
 		return nil, team.ErrTeamRunNotFound
 	}
@@ -273,7 +273,7 @@ func (h *Handler) teamProductStoreRun(r *http.Request, identity teamProductIdent
 func (h *Handler) teamRunCapabilitiesMap() map[string]string {
 	store := h.getTeamStore()
 	h.configureTeamRunRoutePreview(store)
-	if productStore, ok := store.(team.TeamTemplateRunStore); ok {
+	if productStore, ok := store.(team.Store); ok {
 		return h.teamRunCapabilitiesWithLLM(productStore)
 	}
 	return map[string]string{}

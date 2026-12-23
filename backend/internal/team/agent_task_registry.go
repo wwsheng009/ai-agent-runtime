@@ -270,6 +270,9 @@ func (r AgentControlTaskRegistry) CreateAgentControlTask(ctx context.Context, re
 	if request.TeamID == "" {
 		return nil, fmt.Errorf("team id is required")
 	}
+	if _, productRun := teamRunProjectionRunID(request.TeamID); productRun {
+		return nil, ErrTeamRunPlanFrozen
+	}
 	status := TaskStatus(request.Status)
 	if status != "" && !isAgentControlWritableTaskStatus(status) {
 		return nil, fmt.Errorf("unsupported task status: %s", request.Status)
@@ -333,9 +336,9 @@ func (r AgentControlTaskRegistry) CreateAgentControlTask(ctx context.Context, re
 		task.ID = taskID
 		created = &task
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*created); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -488,9 +491,9 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTask(ctx context.Context, re
 	if updated == nil {
 		updated = task
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*updated); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -511,6 +514,19 @@ func (r AgentControlTaskRegistry) CreateAgentControlTaskDependency(ctx context.C
 	if request.TaskID == "" || request.DependsOnID == "" {
 		return fmt.Errorf("task dependency ids are required")
 	}
+	teamID := strings.TrimSpace(request.TeamID)
+	if teamID == "" {
+		task, err := r.Store.GetTask(ctx, request.TaskID)
+		if err != nil {
+			return err
+		}
+		if task != nil {
+			teamID = strings.TrimSpace(task.TeamID)
+		}
+	}
+	if _, productRun := teamRunProjectionRunID(teamID); productRun {
+		return ErrTeamRunPlanFrozen
+	}
 	if request.TeamID != "" {
 		task, err := r.Store.GetTask(ctx, request.TaskID)
 		if err != nil {
@@ -521,6 +537,9 @@ func (r AgentControlTaskRegistry) CreateAgentControlTaskDependency(ctx context.C
 		}
 		if !strings.EqualFold(strings.TrimSpace(task.TeamID), request.TeamID) {
 			return fmt.Errorf("task does not belong to team: %s", request.TaskID)
+		}
+		if _, productRun := teamRunProjectionRunID(task.TeamID); productRun {
+			return ErrTeamRunPlanFrozen
 		}
 		dependsOn, err := r.Store.GetTask(ctx, request.DependsOnID)
 		if err != nil {
@@ -873,11 +892,11 @@ func (r AgentControlTaskRegistry) ClaimAgentControlTask(ctx context.Context, req
 	if teamID == "" || (request.TeamID != "" && request.TeamID != teamID) {
 		return nil, false, nil
 	}
-	teamRecord, err := r.Store.GetTeam(ctx, teamID)
+	teamRecord, err := r.Store.GetRun(ctx, teamID)
 	if err != nil {
 		return nil, false, err
 	}
-	if teamRecord == nil || teamRecord.Status != TeamStatusActive {
+	if teamRecord == nil || teamRecord.Status != RunStatusActive {
 		return nil, false, nil
 	}
 	request.TeamID = teamID
@@ -897,13 +916,13 @@ func (r AgentControlTaskRegistry) ClaimAgentControlTask(ctx context.Context, req
 			return nil, false, agentcontrol.ErrOrchestratorOwnerMismatch
 		}
 	}
-	assigneeMate, err := r.Store.GetTeammate(ctx, request.Assignee)
+	assigneeMate, err := r.Store.GetRunWorker(ctx, request.Assignee)
 	if err != nil {
 		return nil, false, err
 	}
 	if assigneeMate == nil ||
 		strings.TrimSpace(assigneeMate.TeamID) != teamID ||
-		assigneeMate.State != TeammateStateIdle ||
+		assigneeMate.State != RunWorkerStateIdle ||
 		strings.TrimSpace(assigneeMate.SessionID) == "" {
 		return nil, false, nil
 	}
@@ -954,9 +973,9 @@ func (r AgentControlTaskRegistry) ClaimAgentControlTask(ctx context.Context, req
 	if task == nil {
 		return nil, true, fmt.Errorf("task not found after claim: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -995,13 +1014,12 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 	if current == nil {
 		return nil, fmt.Errorf("task not found: %s", request.ID)
 	}
-	if request.TeamID != "" && !strings.EqualFold(strings.TrimSpace(current.TeamID), request.TeamID) {
-		return nil, fmt.Errorf("task does not belong to team: %s", request.ID)
+	if request.RunID != "" && !strings.EqualFold(strings.TrimSpace(current.TeamID), request.RunID) {
+		return nil, fmt.Errorf("task does not belong to run: %s", request.ID)
 	}
-	// Only the task's persisted assignee may have its teammate state changed
-	// by a terminal transition. Never trust a caller-supplied teammate id as
-	// authority to idle an unrelated teammate.
-	request.TeammateID = taskAssigneeID(*current)
+	// The persisted task assignee is the only worker whose state may change
+	// during a terminal transition. Caller identity is audit metadata only.
+	workerID := taskAssigneeID(*current)
 	if IsTerminalTaskStatus(current.Status) {
 		if current.Status != status {
 			return nil, fmt.Errorf("terminal task status cannot be changed")
@@ -1011,11 +1029,7 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 		// remain on the task after terminal persistence clears it.
 		record := AgentControlTaskRecord(*current, nil)
 		if assignee := taskAssigneeID(*current); assignee != "" {
-			if mate, mateErr := r.Store.GetTeammate(ctx, assignee); mateErr == nil && mate != nil {
-				record = AgentControlTaskRecord(*current, mate)
-			}
-		} else if teammateID := strings.TrimSpace(request.TeammateID); teammateID != "" {
-			if mate, mateErr := r.Store.GetTeammate(ctx, teammateID); mateErr == nil && mate != nil {
+			if mate, mateErr := r.Store.GetRunWorker(ctx, assignee); mateErr == nil && mate != nil {
 				record = AgentControlTaskRecord(*current, mate)
 			}
 		}
@@ -1026,7 +1040,7 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 	}
 
 	if sqliteStore, ok := r.Store.(*SQLiteStore); ok {
-		if err := r.updateSQLiteTerminalTask(ctx, sqliteStore, request, status, resultRef); err != nil {
+		if err := r.updateSQLiteTerminalTask(ctx, sqliteStore, request, status, resultRef, workerID); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1043,8 +1057,8 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 		if err := r.Store.ReleaseTask(ctx, request.ID, status); err != nil {
 			return nil, err
 		}
-		if request.TeammateID != "" && !request.SkipStateUpdate {
-			if err := r.Store.UpdateTeammateState(ctx, request.TeammateID, TeammateStateIdle); err != nil {
+		if workerID != "" && !request.SkipStateUpdate {
+			if err := r.Store.UpdateRunWorkerState(ctx, workerID, RunWorkerStateIdle); err != nil {
 				return nil, err
 			}
 		}
@@ -1057,13 +1071,13 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 	if task == nil {
 		return nil, fmt.Errorf("task not found after terminal update: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
-	} else if teammateID := strings.TrimSpace(request.TeammateID); teammateID != "" {
-		if record, err := r.Store.GetTeammate(ctx, teammateID); err == nil && record != nil {
+	} else if workerID != "" {
+		if record, err := r.Store.GetRunWorker(ctx, workerID); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -1072,7 +1086,7 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskTerminal(ctx context.Con
 	return &record, nil
 }
 
-func (r AgentControlTaskRegistry) updateSQLiteTerminalTask(ctx context.Context, store *SQLiteStore, request agentcontrol.TaskTerminalUpdateRequest, status TaskStatus, resultRef *string) error {
+func (r AgentControlTaskRegistry) updateSQLiteTerminalTask(ctx context.Context, store *SQLiteStore, request agentcontrol.TaskTerminalUpdateRequest, status TaskStatus, resultRef *string, workerID string) error {
 	var err error
 	changed := false
 	fencingMismatch := false
@@ -1109,15 +1123,15 @@ func (r AgentControlTaskRegistry) updateSQLiteTerminalTask(ctx context.Context, 
 			`, request.ID, agentcontrol.WorkflowSpawnTeam, request.ID); err != nil {
 				return fmt.Errorf("release terminal task path claims: %w", err)
 			}
-			if request.TeammateID != "" && !request.SkipStateUpdate {
+			if workerID != "" && !request.SkipStateUpdate {
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE team_run_workers SET state = ?, updated_at = ?
 					WHERE id = ? AND run_id = (
 						SELECT team_id FROM agent_control_task_records
 						WHERE workflow = ? AND task_id = ?
 					)
-				`, string(TeammateStateIdle), formatTime(now), request.TeammateID, agentcontrol.WorkflowSpawnTeam, request.ID); err != nil {
-					return fmt.Errorf("update teammate state: %w", err)
+				`, string(RunWorkerStateIdle), formatTime(now), workerID, agentcontrol.WorkflowSpawnTeam, request.ID); err != nil {
+					return fmt.Errorf("update worker state: %w", err)
 				}
 			}
 			return nil
@@ -1188,6 +1202,9 @@ func (r AgentControlTaskRegistry) BlockAgentControlTask(ctx context.Context, req
 	if current == nil {
 		return nil, fmt.Errorf("task not found: %s", request.ID)
 	}
+	if request.RunID != "" && !strings.EqualFold(strings.TrimSpace(current.TeamID), request.RunID) {
+		return nil, fmt.Errorf("task does not belong to run: %s", request.ID)
+	}
 	if IsTerminalTaskStatus(current.Status) {
 		return nil, fmt.Errorf("terminal task status cannot be changed")
 	}
@@ -1200,9 +1217,9 @@ func (r AgentControlTaskRegistry) BlockAgentControlTask(ctx context.Context, req
 		return nil, agentcontrol.ErrTaskFencingMismatch
 	}
 	// The persisted assignee is authoritative. When the store supports it,
-	// update the task and teammate state in the same SQLite transaction so a
+	// update the task and worker state in the same SQLite transaction so a
 	// blocked task cannot commit while its owner remains busy.
-	teammateID := taskAssigneeID(*current)
+	workerID := taskAssigneeID(*current)
 	if atomicStore, ok := r.Store.(agentControlAtomicBlockTaskStore); ok {
 		if err := atomicStore.BlockTaskWithFencingAndState(
 			ctx, request.ID, request.Summary, token, request.SkipStateUpdate,
@@ -1213,8 +1230,8 @@ func (r AgentControlTaskRegistry) BlockAgentControlTask(ctx context.Context, req
 		if err := fencedStore.BlockTaskWithFencing(ctx, request.ID, request.Summary, token); err != nil {
 			return nil, err
 		}
-		if teammateID != "" && !request.SkipStateUpdate {
-			if err := r.Store.UpdateTeammateState(ctx, teammateID, TeammateStateBlocked); err != nil {
+		if workerID != "" && !request.SkipStateUpdate {
+			if err := r.Store.UpdateRunWorkerState(ctx, workerID, RunWorkerStateBlocked); err != nil {
 				return nil, err
 			}
 		}
@@ -1225,8 +1242,8 @@ func (r AgentControlTaskRegistry) BlockAgentControlTask(ctx context.Context, req
 		if err := r.Store.BlockTask(ctx, request.ID, request.Summary); err != nil {
 			return nil, err
 		}
-		if teammateID != "" && !request.SkipStateUpdate {
-			if err := r.Store.UpdateTeammateState(ctx, teammateID, TeammateStateBlocked); err != nil {
+		if workerID != "" && !request.SkipStateUpdate {
+			if err := r.Store.UpdateRunWorkerState(ctx, workerID, RunWorkerStateBlocked); err != nil {
 				return nil, err
 			}
 		}
@@ -1238,9 +1255,9 @@ func (r AgentControlTaskRegistry) BlockAgentControlTask(ctx context.Context, req
 	if task == nil {
 		return nil, fmt.Errorf("task not found after block: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -1327,9 +1344,9 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskStatus(ctx context.Conte
 	if task == nil {
 		return nil, fmt.Errorf("task not found: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -1399,7 +1416,7 @@ func (r AgentControlTaskRegistry) ReleaseAgentControlTask(ctx context.Context, r
 			return nil, err
 		}
 		if assignee != "" {
-			if err := r.Store.UpdateTeammateState(ctx, assignee, TeammateStateIdle); err != nil {
+			if err := r.Store.UpdateRunWorkerState(ctx, assignee, RunWorkerStateIdle); err != nil {
 				return nil, err
 			}
 		}
@@ -1416,9 +1433,9 @@ func (r AgentControlTaskRegistry) ReleaseAgentControlTask(ctx context.Context, r
 	if task == nil {
 		return nil, fmt.Errorf("task not found: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -1477,9 +1494,9 @@ func (r AgentControlTaskRegistry) RenewAgentControlTaskLease(ctx context.Context
 	if task == nil {
 		return nil, fmt.Errorf("task not found: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -1553,7 +1570,7 @@ func (r AgentControlTaskRegistry) RetryAgentControlTask(ctx context.Context, req
 			}
 		}
 		if assignee != "" {
-			if err := r.Store.UpdateTeammateState(ctx, assignee, TeammateStateIdle); err != nil {
+			if err := r.Store.UpdateRunWorkerState(ctx, assignee, RunWorkerStateIdle); err != nil {
 				return nil, err
 			}
 		}
@@ -1565,9 +1582,9 @@ func (r AgentControlTaskRegistry) RetryAgentControlTask(ctx context.Context, req
 	if task == nil {
 		return nil, fmt.Errorf("task not found after retry: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}
@@ -1622,9 +1639,9 @@ func (r AgentControlTaskRegistry) UpdateAgentControlTaskRouteAudit(ctx context.C
 	if request.TeamID != "" && !strings.EqualFold(strings.TrimSpace(task.TeamID), request.TeamID) {
 		return nil, fmt.Errorf("task does not belong to team: %s", request.ID)
 	}
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(*task); assignee != "" {
-		if record, err := r.Store.GetTeammate(ctx, assignee); err == nil && record != nil {
+		if record, err := r.Store.GetRunWorker(ctx, assignee); err == nil && record != nil {
 			mate = record
 		}
 	}

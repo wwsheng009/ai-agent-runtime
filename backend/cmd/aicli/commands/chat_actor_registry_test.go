@@ -113,7 +113,7 @@ func TestLocalActorRegistry_TriggerTaskUsesSessionHub(t *testing.T) {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	defer store.Close()
-	if _, err := store.CreateTeam(context.Background(), team.Team{ID: "team-1"}); err != nil {
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{ID: "team-1"}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
 
@@ -229,7 +229,7 @@ func TestLocalActorRegistry_TriggerTaskDetachesRunFromCallerCancel(t *testing.T)
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	defer store.Close()
-	if _, err := store.CreateTeam(context.Background(), team.Team{ID: "team-1"}); err != nil {
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{ID: "team-1"}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
 
@@ -279,7 +279,7 @@ func TestLocalActorRegistry_TriggerTaskAppliesRouteOverridePerRun(t *testing.T) 
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	defer store.Close()
-	if _, err := store.CreateTeam(context.Background(), team.Team{ID: "team-1"}); err != nil {
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{ID: "team-1"}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
 	registry.Host.TeamStore = store
@@ -431,13 +431,13 @@ func TestLocalTeamTaskRouteResolverFrozenRunToProvider(t *testing.T) {
 		ExpectedVersion: draft.Version, IdempotencyKey: "start",
 	})
 	require.NoError(t, err)
-	record, err := store.GetTeam(ctx, started.ID)
+	record, err := store.GetRun(ctx, started.ID)
 	require.NoError(t, err)
 	task, err := store.GetTask(ctx, preview.TaskID)
 	require.NoError(t, err)
-	mate, err := store.GetTeammate(ctx, preview.TeammateID)
+	mate, err := store.GetRunWorker(ctx, preview.WorkerID)
 	require.NoError(t, err)
-	req := team.TaskRouteRequest{Team: *record, Task: *task, Teammate: *mate, SessionID: mate.SessionID}
+	req := team.TaskRouteRequest{Run: *record, Task: *task, Worker: *mate, SessionID: mate.SessionID}
 	dispatch := func() {
 		t.Helper()
 		resolution, err := resolver.ResolveTaskRoute(ctx, req)
@@ -495,7 +495,7 @@ func TestLocalTeamTaskRouteResolverEnabledDisabledAndStrict(t *testing.T) {
 	}
 	resolver := newLocalTeamTaskRouteResolver(host)
 	resolution, err := resolver.ResolveTaskRoute(context.Background(), team.TaskRouteRequest{
-		Teammate: team.Teammate{ID: "mate-1", MemberKey: "writer", SessionID: "session-1"},
+		Worker: team.RunWorker{ID: "mate-1", MemberKey: "writer", SessionID: "session-1"},
 		Task: team.Task{
 			ID:         "task-hard",
 			Title:      "Implement routing",
@@ -549,7 +549,7 @@ func TestLocalTeamTaskRouteResolverEnabledDisabledAndStrict(t *testing.T) {
 		t.Fatal("expected strict invalid difficulty error")
 	}
 	if resolution == nil || !resolution.Strict {
-		t.Fatalf("strict failures must be marked for TeammateRunner blocking: %#v", resolution)
+		t.Fatalf("strict failures must be marked for WorkerRunner blocking: %#v", resolution)
 	}
 }
 
@@ -586,10 +586,10 @@ func TestLocalTeamTaskRouteAuditSinkPublishesTaskRouteResolvedToRuntimeBus(t *te
 	}
 	defer store.Close()
 
-	if _, err := store.CreateTeam(ctx, team.Team{
+	if _, err := store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-route",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -690,10 +690,10 @@ func TestLocalActorRegistry_DispatchTeamMailboxMessageRoutesToActor(t *testing.T
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "session-1",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -752,10 +752,10 @@ func TestLocalActorRegistry_DispatchTeamMailboxMessagePersistsWithoutActor(t *te
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "session-1",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -803,19 +803,19 @@ func TestLocalActorRegistry_DispatchBlockedHandoffMailboxPersistsAgentControlRow
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	_, err = store.UpsertTeammate(context.Background(), team.Teammate{
+	_, err = store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-2",
 		TeamID:    teamID,
 		SessionID: "mate-session-2",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	if err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)

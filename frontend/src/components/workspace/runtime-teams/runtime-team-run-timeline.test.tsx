@@ -58,14 +58,14 @@ const events: RuntimeTeamRunEventRecord[] = [
   {
     seq: 1,
     type: "task.started",
-    team_id: "teamrun-1",
+    run_id: "teamrun-1",
     payload: { task_id: "build", summary: "Build started" },
     timestamp: "2026-11-22T12:01:00Z",
   },
   {
     seq: 2,
     type: "task.completed",
-    team_id: "teamrun-1",
+    run_id: "teamrun-1",
     payload: { task_id: "build", summary: "Build completed" },
     timestamp: "2026-11-22T12:02:00Z",
   },
@@ -296,7 +296,7 @@ describe("RuntimeTeamRunTimeline", () => {
       streamHandlers?.onEvent?.({
         seq: 7,
         type: "gate.approved",
-        team_id: "teamrun-1",
+        run_id: "teamrun-1",
         payload: { gate_key: "review" },
         timestamp: "2026-11-22T12:03:00Z",
       });

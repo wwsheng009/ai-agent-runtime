@@ -1,4 +1,4 @@
-package teamsupervisor
+package runsupervisor
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool, message
 func TestSupervisorStartsMissingActiveLoopWithoutExternalReconcile(t *testing.T) {
 	started := make(chan struct{}, 1)
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) {
+		DesiredRuns: func(context.Context) ([]string, error) {
 			return []string{"team-active"}, nil
 		},
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
@@ -51,10 +51,10 @@ func TestSupervisorStartsMissingActiveLoopWithoutExternalReconcile(t *testing.T)
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("supervisor did not start the missing active team loop")
+		t.Fatal("supervisor did not start the missing active run loop")
 	}
 	if !supervisor.HasLoop("team-active") {
-		t.Fatal("expected active team loop to be registered")
+		t.Fatal("expected active run loop to be registered")
 	}
 }
 
@@ -67,7 +67,7 @@ func TestSupervisorRestartsUnexpectedExitWithBackoffAndNoDuplicateLoop(t *testin
 	secondStarted := make(chan struct{})
 
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) {
+		DesiredRuns: func(context.Context) ([]string, error) {
 			return []string{"team-restart"}, nil
 		},
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
@@ -140,7 +140,7 @@ func TestSupervisorStopsLoopWhenTeamIsNoLongerActive(t *testing.T) {
 	active.Store(true)
 	loopExited := make(chan struct{})
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) {
+		DesiredRuns: func(context.Context) ([]string, error) {
 			if active.Load() {
 				return []string{"team-paused"}, nil
 			}
@@ -155,20 +155,20 @@ func TestSupervisorStopsLoopWhenTeamIsNoLongerActive(t *testing.T) {
 	t.Cleanup(supervisor.Stop)
 
 	supervisor.Start()
-	waitFor(t, time.Second, func() bool { return supervisor.HasLoop("team-paused") }, "active team loop did not start")
+	waitFor(t, time.Second, func() bool { return supervisor.HasLoop("team-paused") }, "active run loop did not start")
 	active.Store(false)
 	supervisor.Wake()
 	select {
 	case <-loopExited:
 	case <-time.After(time.Second):
-		t.Fatal("paused team loop was not cancelled")
+		t.Fatal("paused run loop was not cancelled")
 	}
 	if supervisor.HasLoop("team-paused") {
-		t.Fatal("paused team loop remained registered")
+		t.Fatal("paused run loop remained registered")
 	}
 	time.Sleep(40 * time.Millisecond)
 	if supervisor.HasLoop("team-paused") {
-		t.Fatal("paused team loop was restarted")
+		t.Fatal("paused run loop was restarted")
 	}
 }
 
@@ -180,7 +180,7 @@ func TestSupervisorSettledLoopDoesNotScheduleRestart(t *testing.T) {
 	events := make([]Event, 0)
 	settled := make(chan struct{})
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) {
+		DesiredRuns: func(context.Context) ([]string, error) {
 			if active.Load() {
 				return []string{"team-settled"}, nil
 			}
@@ -206,7 +206,7 @@ func TestSupervisorSettledLoopDoesNotScheduleRestart(t *testing.T) {
 	select {
 	case <-settled:
 	case <-time.After(time.Second):
-		t.Fatal("team loop did not settle")
+		t.Fatal("run loop did not settle")
 	}
 	waitFor(t, time.Second, func() bool {
 		return !supervisor.HasLoop("team-settled")
@@ -230,7 +230,7 @@ func TestSupervisorSettledLoopDoesNotScheduleRestart(t *testing.T) {
 func TestSupervisorStopWaitsForTickerAndLoopShutdown(t *testing.T) {
 	loopExited := make(chan struct{})
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) { return []string{"team-stop"}, nil },
+		DesiredRuns: func(context.Context) ([]string, error) { return []string{"team-stop"}, nil },
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
 			<-ctx.Done()
 			close(loopExited)
@@ -238,7 +238,7 @@ func TestSupervisorStopWaitsForTickerAndLoopShutdown(t *testing.T) {
 		},
 	})
 	supervisor.Start()
-	waitFor(t, time.Second, func() bool { return supervisor.HasLoop("team-stop") }, "team loop did not start")
+	waitFor(t, time.Second, func() bool { return supervisor.HasLoop("team-stop") }, "run loop did not start")
 	supervisor.Stop()
 	select {
 	case <-loopExited:
@@ -254,7 +254,7 @@ func TestSupervisorConcurrentStopWaitsForCompleteLoopShutdown(t *testing.T) {
 	cancelObserved := make(chan struct{})
 	releaseLoop := make(chan struct{})
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) { return []string{"team-stop-concurrent"}, nil },
+		DesiredRuns: func(context.Context) ([]string, error) { return []string{"team-stop-concurrent"}, nil },
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
 			<-ctx.Done()
 			close(cancelObserved)
@@ -265,7 +265,7 @@ func TestSupervisorConcurrentStopWaitsForCompleteLoopShutdown(t *testing.T) {
 	supervisor.Start()
 	waitFor(t, time.Second, func() bool {
 		return supervisor.HasLoop("team-stop-concurrent")
-	}, "team loop did not start")
+	}, "run loop did not start")
 
 	firstStopped := make(chan struct{})
 	go func() {
@@ -306,7 +306,7 @@ func TestSupervisorCanRestartAfterStop(t *testing.T) {
 	var attempts atomic.Int32
 	started := make(chan int32, 2)
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) { return []string{"team-reload"}, nil },
+		DesiredRuns: func(context.Context) ([]string, error) { return []string{"team-reload"}, nil },
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
 			attempt := attempts.Add(1)
 			started <- attempt
@@ -350,7 +350,7 @@ func TestSupervisorStartDuringStopRestartsAfterShutdown(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	secondStarted := make(chan struct{})
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) { return []string{"team-restart-after-stop"}, nil },
+		DesiredRuns: func(context.Context) ([]string, error) { return []string{"team-restart-after-stop"}, nil },
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
 			switch attempts.Add(1) {
 			case 1:
@@ -371,7 +371,7 @@ func TestSupervisorStartDuringStopRestartsAfterShutdown(t *testing.T) {
 	supervisor.Start()
 	waitFor(t, time.Second, func() bool {
 		return supervisor.HasLoop("team-restart-after-stop")
-	}, "initial team loop did not start")
+	}, "initial run loop did not start")
 	stopped := make(chan struct{})
 	go func() {
 		supervisor.Stop()
@@ -408,7 +408,7 @@ func TestSupervisorConcurrentReconcileDoesNotStartDuplicateLoop(t *testing.T) {
 		MaxRestartBackoff: time.Second,
 		Jitter:            func(delay time.Duration) time.Duration { return delay },
 	}, Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) { return []string{"team-concurrent"}, nil },
+		DesiredRuns: func(context.Context) ([]string, error) { return []string{"team-concurrent"}, nil },
 		RunLoop: func(ctx context.Context, _ string, _ <-chan struct{}) error {
 			attempts.Add(1)
 			current := active.Add(1)
@@ -444,7 +444,7 @@ func TestSupervisorConcurrentReconcileDoesNotStartDuplicateLoop(t *testing.T) {
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("team loop did not start")
+		t.Fatal("run loop did not start")
 	}
 	time.Sleep(20 * time.Millisecond)
 	if got := attempts.Load(); got != 1 {
@@ -462,7 +462,7 @@ func TestSupervisorDesiredTeamScanFailureEmitsEventAndRecovers(t *testing.T) {
 	events := make([]Event, 0)
 	started := make(chan struct{})
 	supervisor := New(testConfig(), Hooks{
-		DesiredTeams: func(context.Context) ([]string, error) {
+		DesiredRuns: func(context.Context) ([]string, error) {
 			if failScan.Load() {
 				return nil, errors.New("injected scan failure")
 			}

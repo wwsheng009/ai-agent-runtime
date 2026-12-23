@@ -6,36 +6,36 @@ import (
 	"time"
 )
 
-// TeamStatus represents the lifecycle state of a team.
-type TeamStatus string
+// RunStatus is the scheduler's state of a Run, derived from team_runs.
+type RunStatus string
 
 const (
-	TeamStatusActive             TeamStatus = "active"
-	TeamStatusPaused             TeamStatus = "paused"
-	TeamStatusDone               TeamStatus = "done"
-	TeamStatusFailed             TeamStatus = "failed"
-	TeamStatusPartiallyCompleted TeamStatus = "partially_completed"
-	TeamStatusCanceled           TeamStatus = "canceled"
+	RunStatusActive             RunStatus = "active"
+	RunStatusPaused             RunStatus = "paused"
+	RunStatusDone               RunStatus = "done"
+	RunStatusFailed             RunStatus = "failed"
+	RunStatusPartiallyCompleted RunStatus = "partially_completed"
+	RunStatusCanceled           RunStatus = "canceled"
 )
 
-// IsTerminalTeamStatus reports whether a team can no longer schedule work.
-func IsTerminalTeamStatus(status TeamStatus) bool {
+// IsTerminalRunStatus reports whether a Run can no longer schedule work.
+func IsTerminalRunStatus(status RunStatus) bool {
 	switch status {
-	case TeamStatusDone, TeamStatusFailed, TeamStatusPartiallyCompleted, TeamStatusCanceled:
+	case RunStatusDone, RunStatusFailed, RunStatusPartiallyCompleted, RunStatusCanceled:
 		return true
 	default:
 		return false
 	}
 }
 
-// TeammateState represents the current availability of a teammate.
-type TeammateState string
+// RunWorkerState represents a Run worker's current availability.
+type RunWorkerState string
 
 const (
-	TeammateStateIdle    TeammateState = "idle"
-	TeammateStateBusy    TeammateState = "busy"
-	TeammateStateBlocked TeammateState = "blocked"
-	TeammateStateOffline TeammateState = "offline"
+	RunWorkerStateIdle    RunWorkerState = "idle"
+	RunWorkerStateBusy    RunWorkerState = "busy"
+	RunWorkerStateBlocked RunWorkerState = "blocked"
+	RunWorkerStateOffline RunWorkerState = "offline"
 )
 
 // TaskStatus represents the lifecycle state of a task.
@@ -55,7 +55,7 @@ const (
 )
 
 // IsTerminalTaskStatus reports whether a task can no longer transition. It is
-// the task-level counterpart of IsTerminalTeamStatus and is shared by the
+// the task-level counterpart of IsTerminalRunStatus and is shared by the
 // terminal-team reconciliation (terminal_state.go) and the team_wait
 // obligation ledger view (plan §C3-4 / AC-P2-4g).
 func IsTerminalTaskStatus(status TaskStatus) bool {
@@ -100,12 +100,13 @@ const (
 	PathClaimWrite PathClaimMode = "write"
 )
 
-// Team describes a collaborating group of agents.
-type Team struct {
+// RunRecord is the scheduler's runtime view of TeamRun. It is derived from the
+// same team_runs row and frozen snapshot, not a second resource or identity.
+type RunRecord struct {
 	ID                      string          `json:"id"`
 	WorkspaceID             string          `json:"workspace_id"`
 	LeadSessionID           string          `json:"lead_session_id"`
-	Status                  TeamStatus      `json:"status"`
+	Status                  RunStatus       `json:"status"`
 	Strategy                string          `json:"strategy"`
 	MaxTeammates            int             `json:"max_teammates"`
 	MaxConcurrency          int             `json:"max_concurrency"`
@@ -116,24 +117,25 @@ type Team struct {
 	ExecutionPromptChecksum string          `json:"-"`
 }
 
-// Teammate represents an individual agent session inside a team.
-type Teammate struct {
-	ID            string        `json:"id"`
-	TeamID        string        `json:"team_id"`
-	Name          string        `json:"name"`
-	MemberKey     string        `json:"member_key"`
-	SessionID     string        `json:"session_id"`
-	State         TeammateState `json:"state"`
-	LastHeartbeat time.Time     `json:"last_heartbeat"`
-	Capabilities  []string      `json:"capabilities"`
-	CreatedAt     time.Time     `json:"created_at"`
-	UpdatedAt     time.Time     `json:"updated_at"`
+// RunWorker is a logical worker owned by a Run. SessionID binds its execution
+// container; the worker and its Session do not have the same lifecycle.
+type RunWorker struct {
+	ID            string         `json:"id"`
+	TeamID        string         `json:"run_id"`
+	Name          string         `json:"name"`
+	MemberKey     string         `json:"member_key"`
+	SessionID     string         `json:"session_id"`
+	State         RunWorkerState `json:"state"`
+	LastHeartbeat time.Time      `json:"last_heartbeat"`
+	Capabilities  []string       `json:"capabilities"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
 }
 
-// Task represents a unit of work assigned to a teammate.
+// Task represents a unit of work assigned to a Run worker.
 type Task struct {
 	ID                  string     `json:"id"`
-	TeamID              string     `json:"team_id"`
+	TeamID              string     `json:"run_id"`
 	ParentTaskID        *string    `json:"parent_task_id,omitempty"`
 	Title               string     `json:"title"`
 	Goal                string     `json:"goal"`
@@ -281,10 +283,10 @@ type TaskGraphEventFilter struct {
 	Limit     int
 }
 
-// TeamFilter allows filtering teams in the store.
-type TeamFilter struct {
+// RunFilter selects scheduler runtime views from the Run store.
+type RunFilter struct {
 	WorkspaceID string
-	Status      TeamStatus
+	Status      RunStatus
 	Limit       int
 }
 
@@ -320,10 +322,10 @@ type Conflict struct {
 	ExistingMode   PathClaimMode `json:"existing_mode"`
 }
 
-// Assignment links a task with the teammate chosen to work on it.
+// Assignment links a task with the Run worker chosen to work on it.
 type Assignment struct {
-	Task     Task     `json:"task"`
-	Teammate Teammate `json:"teammate"`
+	Task   Task      `json:"task"`
+	Worker RunWorker `json:"worker"`
 }
 
 // LeaseReclaim describes a reclaimed task lease.

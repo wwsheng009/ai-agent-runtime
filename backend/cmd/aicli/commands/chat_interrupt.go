@@ -167,11 +167,11 @@ func (h *localChatRuntimeHost) interruptTargetTeamIDs(ctx context.Context, baseS
 		return sortedStringKeys(seen)
 	}
 	if activeTeamID = strings.TrimSpace(activeTeamID); activeTeamID != "" {
-		if record, err := h.TeamStore.GetTeam(ctx, activeTeamID); err == nil && record != nil && record.Status == team.TeamStatusActive {
+		if record, err := h.TeamStore.GetRun(ctx, activeTeamID); err == nil && record != nil && record.Status == team.RunStatusActive {
 			add(record.ID)
 		}
 	}
-	teams, err := h.TeamStore.ListTeams(ctx, team.TeamFilter{Status: team.TeamStatusActive})
+	teams, err := h.TeamStore.ListRuns(ctx, team.RunFilter{Status: team.RunStatusActive})
 	if err != nil {
 		return sortedStringKeys(seen)
 	}
@@ -191,12 +191,12 @@ func (h *localChatRuntimeHost) teamSessionIDs(ctx context.Context, teamID string
 		return nil
 	}
 	seen := map[string]struct{}{}
-	if record, err := h.TeamStore.GetTeam(ctx, strings.TrimSpace(teamID)); err == nil && record != nil {
+	if record, err := h.TeamStore.GetRun(ctx, strings.TrimSpace(teamID)); err == nil && record != nil {
 		if sessionID := strings.TrimSpace(record.LeadSessionID); sessionID != "" {
 			seen[sessionID] = struct{}{}
 		}
 	}
-	teammates, err := h.TeamStore.ListTeammates(ctx, strings.TrimSpace(teamID))
+	teammates, err := h.TeamStore.ListRunWorkers(ctx, strings.TrimSpace(teamID))
 	if err != nil {
 		return sortedStringKeys(seen)
 	}
@@ -351,13 +351,13 @@ func (h *localChatRuntimeHost) suspendAmbientTeam(ctx context.Context, teamID, r
 	h.stopTeamLifecycleLoop(teamID)
 	_ = h.cancelActiveTeamTasks(ctx, teamID, taskSummary)
 	_ = h.idleTeamMates(ctx, teamID)
-	_ = h.TeamStore.UpdateTeamStatus(ctx, teamID, team.TeamStatusPaused)
+	_ = h.TeamStore.UpdateRunStatus(ctx, teamID, team.RunStatusPaused)
 	h.dispatchTeamLifecycleEvent(team.TeamEvent{
 		Type:   "team.interrupted",
 		TeamID: teamID,
 		Payload: map[string]interface{}{
 			"reason": reason,
-			"status": string(team.TeamStatusPaused),
+			"status": string(team.RunStatusPaused),
 		},
 		Timestamp: time.Now().UTC(),
 	}, true)
@@ -433,15 +433,15 @@ func (h *localChatRuntimeHost) idleTeamMates(ctx context.Context, teamID string)
 	if h == nil || h.TeamStore == nil || strings.TrimSpace(teamID) == "" {
 		return nil
 	}
-	teammates, err := h.TeamStore.ListTeammates(ctx, strings.TrimSpace(teamID))
+	teammates, err := h.TeamStore.ListRunWorkers(ctx, strings.TrimSpace(teamID))
 	if err != nil {
 		return err
 	}
 	for _, mate := range teammates {
-		if mate.State == team.TeammateStateIdle {
+		if mate.State == team.RunWorkerStateIdle {
 			continue
 		}
-		if err := h.TeamStore.UpdateTeammateState(ctx, mate.ID, team.TeammateStateIdle); err != nil {
+		if err := h.TeamStore.UpdateRunWorkerState(ctx, mate.ID, team.RunWorkerStateIdle); err != nil {
 			return err
 		}
 	}

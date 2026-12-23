@@ -92,7 +92,7 @@ func (h *Handler) teamRunPlanEditor(w http.ResponseWriter, r *http.Request) (tea
 func (h *Handler) teamRunPlanCapabilities() map[string]string {
 	store := h.getTeamStore()
 	h.configureTeamRunRoutePreview(store)
-	if productStore, ok := store.(team.TeamTemplateRunStore); ok {
+	if productStore, ok := store.(team.Store); ok {
 		return h.teamRunCapabilitiesWithLLM(productStore)
 	}
 	return map[string]string{}

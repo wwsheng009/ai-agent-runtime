@@ -138,7 +138,7 @@ func TestTeamRunPlanFrozenRoleFeedsPreviewAndTeammateExecution(t *testing.T) {
 	}
 	require.NotEmpty(t, buildTask.ID)
 	require.NotNil(t, buildTask.Assignee)
-	backendMate, err := store.GetTeammate(ctx, *buildTask.Assignee)
+	backendMate, err := store.GetRunWorker(ctx, *buildTask.Assignee)
 	require.NoError(t, err)
 	require.NotNil(t, backendMate)
 
@@ -150,7 +150,7 @@ func TestTeamRunPlanFrozenRoleFeedsPreviewAndTeammateExecution(t *testing.T) {
 	client := &capturingSessionClient{
 		result: &SessionResult{Success: true, Output: "summary: completed"},
 	}
-	result, err := (&TeammateRunner{Sessions: client}).StartTask(ctx, *mustGetTeam(t, store, started.ID), *backendMate, mutableTask)
+	result, err := (&WorkerRunner{Sessions: client}).StartTask(ctx, *mustGetTeam(t, store, started.ID), *backendMate, mutableTask)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Contains(t, client.prompt, "Backend Engineer")
@@ -167,12 +167,13 @@ func TestTeamRunPlanFrozenRoleFeedsPreviewAndTeammateExecution(t *testing.T) {
 	assert.Contains(t, client.prompt, "Never pass a Plan task ID")
 	assert.NotContains(t, client.prompt, "Current task:")
 	assert.Contains(t, client.prompt, "Treat the immutable Run snapshot task specification above as authoritative")
-	assert.Contains(t, client.prompt, "Prefer team_task_report for done/failed/blocked/handoff outcomes")
+	assert.Contains(t, client.prompt, "Use team_task_report for done/failed/blocked/handoff outcomes")
+	assert.NotContains(t, client.prompt, "block_current_task")
 }
 
-func mustGetTeam(t *testing.T, store *SQLiteStore, teamID string) *Team {
+func mustGetTeam(t *testing.T, store *SQLiteStore, teamID string) *RunRecord {
 	t.Helper()
-	team, err := store.GetTeam(context.Background(), teamID)
+	team, err := store.GetRun(context.Background(), teamID)
 	require.NoError(t, err)
 	require.NotNil(t, team)
 	return team

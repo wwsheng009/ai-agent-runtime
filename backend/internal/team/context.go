@@ -101,7 +101,7 @@ func (b *ContextBuilder) Build(ctx context.Context, teamID, taskID string, budge
 		budget = 6
 	}
 
-	teammates, err := b.Store.ListTeammates(ctx, teamID)
+	teammates, err := b.Store.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -141,13 +141,13 @@ func (b *ContextBuilder) Build(ctx context.Context, teamID, taskID string, budge
 		offlineCount := 0
 		for _, mate := range teammates {
 			switch mate.State {
-			case TeammateStateIdle:
+			case RunWorkerStateIdle:
 				idleCount++
-			case TeammateStateBusy:
+			case RunWorkerStateBusy:
 				busyCount++
-			case TeammateStateBlocked:
+			case RunWorkerStateBlocked:
 				blockedCount++
-			case TeammateStateOffline:
+			case RunWorkerStateOffline:
 				offlineCount++
 			}
 		}

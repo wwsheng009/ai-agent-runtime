@@ -56,7 +56,7 @@ type teamRunStatusToolResult struct {
 }
 
 func teamRunToolDefinitions(store team.Store) []types.ToolDefinition {
-	productStore, ok := store.(team.TeamTemplateRunStore)
+	productStore, ok := store.(team.Store)
 	if !ok || productStore == nil {
 		return nil
 	}
@@ -172,7 +172,7 @@ func (b *Broker) executeTeamRunTool(
 	if hasActiveTeamRun(ctx) && normalizeToolName(toolName) != ToolTeamRunStatus {
 		return nil, nil, fmt.Errorf("%s is unavailable inside an active Team Run", normalizeToolName(toolName))
 	}
-	productStore, ok := b.TeamStore.(team.TeamTemplateRunStore)
+	productStore, ok := b.TeamStore.(team.Store)
 	if !ok || productStore == nil {
 		return nil, nil, fmt.Errorf("Team Template/Run resources are unavailable")
 	}
@@ -197,7 +197,7 @@ func (b *Broker) executeTeamRunCreate(
 	toolCallID string,
 	args map[string]interface{},
 	identity team.ProductIdentity,
-	store team.TeamTemplateRunStore,
+	store team.Store,
 ) (interface{}, map[string]interface{}, error) {
 	key, _ := args["template_key"].(string)
 	templateID, _ := args["template_id"].(string)
@@ -346,7 +346,7 @@ func (b *Broker) executeTeamRunStart(
 	toolCallID string,
 	args map[string]interface{},
 	identity team.ProductIdentity,
-	store team.TeamTemplateRunStore,
+	store team.Store,
 ) (interface{}, map[string]interface{}, error) {
 	if !team.ConsumeTeamRunStartApproval(ctx) {
 		return nil, nil, fmt.Errorf("explicit user approval is required before starting a Team Run")
@@ -445,7 +445,7 @@ func (b *Broker) executeTeamRunStatus(
 	ctx context.Context,
 	args map[string]interface{},
 	identity team.ProductIdentity,
-	store team.TeamTemplateRunStore,
+	store team.Store,
 ) (interface{}, map[string]interface{}, error) {
 	runID, _ := args["run_id"].(string)
 	runID = strings.TrimSpace(runID)
@@ -505,14 +505,14 @@ func (b *Broker) executeTeamRunStatus(
 		}
 	}
 	ref := team.TeamRunTerminalRef{RunID: run.ID, TeamID: run.ID}
-	status := team.TeamStatus(run.Status)
+	status := team.RunStatus(run.Status)
 	summary, err := ref.ReadSummary(ctx, b.TeamStore, status)
 	if err != nil {
 		return nil, nil, err
 	}
 	// Runtime state can lag the latest durable event. Update only this view,
 	// never the persisted Run, its CAS revision or the event page cursor.
-	if team.IsTerminalTeamStatus(status) || summary.Event != nil {
+	if team.IsTerminalRunStatus(status) || summary.Event != nil {
 		result.Run.SummaryState = summary.State
 	}
 	if summary.Text != "" {
@@ -532,7 +532,7 @@ func (b *Broker) executeTeamRunStatus(
 
 func resolvePublishedTeamTemplate(
 	ctx context.Context,
-	store team.TeamTemplateRunStore,
+	store team.Store,
 	blueprints team.TeamTemplateRevisionStore,
 	directoryStore team.TeamTemplateDirectoryStore,
 	identity team.ProductIdentity,

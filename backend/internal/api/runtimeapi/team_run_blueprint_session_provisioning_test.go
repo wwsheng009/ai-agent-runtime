@@ -95,8 +95,8 @@ func TestStartTeamRunProvisionsSessionsForPlanBackedBlueprint(t *testing.T) {
 	require.True(t, preview.Preflight.Ready, "Start can provision the unbound members: %+v", preview.Preflight.Findings)
 	require.Zero(t, preview.Preflight.BlockerCount)
 	require.Len(t, preview.Preflight.Warnings, 1)
-	require.Equal(t, team.PreflightCodeTeammateSessionMissing, preview.Preflight.Warnings[0].Code)
-	require.Equal(t, "backend", preview.Preflight.Warnings[0].TeammateID)
+	require.Equal(t, team.PreflightCodeWorkerSessionMissing, preview.Preflight.Warnings[0].Code)
+	require.Equal(t, "backend", preview.Preflight.Warnings[0].WorkerID)
 	require.Len(t, preview.Preflight.RoutePreviews, 1)
 	for _, userID := range []string{"alice", "workspace-member"} {
 		beforeStart, err := sessions.List(ctx, userID)
@@ -132,7 +132,7 @@ func TestStartTeamRunProvisionsSessionsForPlanBackedBlueprint(t *testing.T) {
 	boundRunID, _ := boundSessions[0].GetContext("team_run_id")
 	require.Equal(t, run.ID, boundRunID)
 
-	roster, err := store.ListTeammates(ctx, started.Run.ID)
+	roster, err := store.ListRunWorkers(ctx, started.Run.ID)
 	require.NoError(t, err)
 	require.Len(t, roster, 1)
 	require.NotEmpty(t, roster[0].SessionID)

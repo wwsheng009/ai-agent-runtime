@@ -235,7 +235,7 @@ type TeamMailboxDispatcher interface {
 // TeamTeammateAgentProjector optionally projects Team Run teammates into the
 // AgentControl identity graph immediately after team store writes.
 type TeamTeammateAgentProjector interface {
-	SyncTeamTeammateAgent(ctx context.Context, previous *team.Teammate, teammate team.Teammate) error
+	SyncTeamTeammateAgent(ctx context.Context, previous *team.RunWorker, teammate team.RunWorker) error
 }
 
 // SendTeamMessageArgs describes mailbox writes for a team run.
@@ -357,9 +357,6 @@ type ReportTaskOutcomeResult struct {
 	DependencyCount int      `json:"dependency_count,omitempty"`
 	ReplanError     string   `json:"replan_error,omitempty"`
 }
-
-// BlockCurrentTaskResult reports the blocked task outcome.
-type BlockCurrentTaskResult = ReportTaskOutcomeResult
 
 // UserInputHandler handles user input requests.
 type UserInputHandler interface {
@@ -510,7 +507,7 @@ type SpawnAgentArgs struct {
 	PermissionMode      string            `json:"permission_mode,omitempty"`
 	// CompletionRequirement is retained for wire compatibility, but ordinary
 	// subagent_spawn children only support none. Team workers receive complete_task
-	// from TeammateRunner RunMeta after a real task assignment is bound.
+	// from WorkerRunner RunMeta after a real task assignment is bound.
 	CompletionRequirement string `json:"completion_requirement,omitempty"`
 	// WorkspacePath requests an absolute directory. The host verifies and
 	// authorizes it. Omission preserves inheritance and worktree behavior.

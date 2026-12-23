@@ -878,4 +878,4 @@ func sameOptionalInt64(left, right *int64) bool {
 	return *left == *right
 }
 
-var _ TeamTemplateRunStore = (*SQLiteStore)(nil)
+var _ Store = (*SQLiteStore)(nil)

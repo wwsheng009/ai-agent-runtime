@@ -764,17 +764,16 @@ export const zhWorkspacePanelsTeamsPanels = {
     selectedRunUnavailable: "无法加载所选运行",
     monitorEyebrow: "独立运行监控",
     executionEyebrow: "运行执行投影",
-    executionTitle: "队友与任务",
-    executionBoundary:
-      "两个列表都直接读取本次运行自己的端点；旧版团队 ID 只作为内部调度细节保留。",
-    executionCounts: "{{teammates}} 名队友 · {{tasks}} 个任务",
+    executionTitle: "执行者与任务",
+    executionBoundary: "执行者和任务均直接读取本次运行作用域下的端点。",
+    executionCounts: "{{workers}} 个执行者 · {{tasks}} 个任务",
     executionRefresh: "刷新执行投影",
-    executionUnsupported: "此服务尚未提供运行作用域的队友与任务读取。",
+    executionUnsupported: "此服务尚未提供运行作用域的执行者与任务读取。",
     executionError: "执行投影加载失败：{{error}}",
-    executionLoading: "正在加载队友与任务…",
-    executionEmpty: "这次运行还没有记录队友或任务。",
-    executionEmptyDraft: "这次运行仍是草稿，启动后才会投影队友与任务。",
-    executionTeammates: "队友",
+    executionLoading: "正在加载执行者与任务…",
+    executionEmpty: "这次运行还没有记录执行者或任务。",
+    executionEmptyDraft: "这次运行仍是草稿，启动后才会投影执行者与任务。",
+    executionWorkers: "执行者",
     executionTasks: "任务",
     executionLoadFailed: "执行投影请求失败",
     attentionTitle: "这次运行没有正常结束：{{status}} · {{phase}}",
@@ -825,7 +824,7 @@ export const zhWorkspacePanelsTeamsPanels = {
     routePreviewCapability: "路由预览能力：{{capability}}。",
     routePreviews: "路由预览",
     routePreviewTask: "任务：{{id}}",
-    routePreviewTeammate: "队友：{{id}}",
+    routePreviewWorker: "执行者：{{id}}",
     routePreviewSession: "会话：{{id}}",
     routePreviewFallback: "回退：{{reason}}",
     routePreviewWarnings: "警告：{{warnings}}",
@@ -863,9 +862,8 @@ export const zhWorkspacePanelsTeamsPanels = {
     promptPreviewYes: "是",
     promptPreviewNo: "否",
     findingTask: "任务：{{id}}",
-    findingTeammate: "队友：{{id}}",
+    findingWorker: "执行者：{{id}}",
     refresh: "刷新运行",
-    openLegacyTeam: "打开关联团队详情",
     readOnlyBoundary:
       "此监控读取独立运行资源。生命周期、事件时间线、尝试和检查点面板仅按服务端能力开放；这里不会伪造状态或直接写入评审结论。",
     controlsEyebrow: "生命周期控制",
@@ -1292,75 +1290,75 @@ export const zhWorkspacePanelsTeamsPanels = {
         partial: "部分解析",
       },
       codes: {
-        team_not_found: {
+        run_not_found: {
           message: "运行快照引用的团队已不存在。",
           remediation: "重新选择一个有效团队，再生成运行草稿。",
         },
-        team_empty: {
+        run_empty: {
           message: "团队没有可执行的成员或任务。",
           remediation: "至少添加 1 名队友和 1 个任务。",
         },
-        team_not_runnable: {
+        run_not_runnable: {
           message: "团队当前状态不允许启动。",
           remediation: "把团队状态改为可运行后再试。",
         },
-        team_active_teammates_at_limit: {
+        run_active_workers_at_limit: {
           message: "在线队友数已达到并发上限。",
           remediation: "等待空闲队友释放名额，或调高队友并发上限。",
         },
-        team_active_teammates_limit_exceeded: {
+        run_active_workers_limit_exceeded: {
           message: "在线队友数超过并发上限。",
           remediation: "下线部分队友或调高上限后重试。",
         },
-        team_active_writers_limit_exceeded: {
+        run_active_writers_limit_exceeded: {
           message: "同时写入的队友数超过写入上限。",
           remediation: "减少并行写入方，或调高写入并发上限。",
         },
-        team_writer_limit_will_serialize: {
+        run_writer_limit_will_serialize: {
           message: "写入方多于写入上限，写入任务会被串行执行。",
           remediation: "如需并行写入，请拆分任务或调高写入上限。",
         },
-        team_teammates_empty: {
+        run_workers_empty: {
           message: "团队没有队友。",
           remediation: "至少添加 1 名队友。",
         },
-        team_tasks_empty: {
+        run_tasks_empty: {
           message: "团队没有任务。",
           remediation: "至少添加 1 个任务。",
         },
-        teammate_id_missing: {
+        worker_id_missing: {
           message: "有队友缺少 ID。",
           remediation: "为每名队友填写唯一 ID。",
         },
-        teammate_duplicate_id: {
+        worker_duplicate_id: {
           message: "有队友 ID 重复。",
           remediation: "改用互不相同的队友 ID。",
         },
-        teammate_team_mismatch: {
+        worker_run_mismatch: {
           message: "该队友属于其它团队。",
           remediation: "移除跨团队队友，或改用本团队的队友。",
         },
-        teammate_session_missing: {
+        worker_session_missing: {
           message: "该队友没有绑定运行时会话。",
           remediation: "为队友绑定一个有效的运行时会话。",
         },
-        teammate_duplicate_session: {
+        worker_duplicate_session: {
           message: "多个队友共用了同一个运行时会话。",
           remediation: "为每名队友分配各自独立的会话。",
         },
-        teammate_offline: {
+        worker_offline: {
           message: "该队友处于离线状态。",
           remediation: "确认队友会话在线，或把队友恢复为空闲。",
         },
-        teammate_blocked: {
+        worker_blocked: {
           message: "该队友被阻塞。",
           remediation: "先解除该队友的阻塞原因。",
         },
-        teammate_busy: {
+        worker_busy: {
           message: "该队友正忙，没有可用并发。",
           remediation: "等待其当前任务完成，或增加空闲队友。",
         },
-        teammate_state_unknown: {
+        worker_state_unknown: {
           message: "该队友的状态无法识别。",
           remediation: "把该队友状态重置为空闲（idle）。",
         },
@@ -1372,7 +1370,7 @@ export const zhWorkspacePanelsTeamsPanels = {
           message: "有任务 ID 重复。",
           remediation: "改用互不相同的任务 ID。",
         },
-        task_team_mismatch: {
+        task_run_mismatch: {
           message: "该任务属于其它团队。",
           remediation: "移除跨团队任务，或改用本团队的任务。",
         },
@@ -1409,7 +1407,7 @@ export const zhWorkspacePanelsTeamsPanels = {
           message: "依赖的任务不存在。",
           remediation: "把依赖指向存在的任务，或删除该依赖。",
         },
-        dependency_cross_team: {
+        dependency_cross_run: {
           message: "依赖跨越了团队边界。",
           remediation: "依赖只能指向本团队内的任务。",
         },
@@ -1442,7 +1440,7 @@ export const zhWorkspacePanelsTeamsPanels = {
           message: "运行的并发上限取值非法。",
           remediation: "把并发上限改为大于 0 的整数。",
         },
-        team_run_no_ready_teammate: {
+        team_run_no_ready_worker: {
           message: "没有可接单的空闲队友。",
           remediation: "为队友绑定运行时会话并释放并发名额后重试。",
         },

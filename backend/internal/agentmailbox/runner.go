@@ -21,6 +21,14 @@ type RelayRunner struct {
 	// Zero uses DefaultMailboxMaintenanceInterval; negative disables it.
 	MaintenanceInterval time.Duration
 	OnError             func(error)
+	// OnPass runs after each existing relay pass. It is intended for cheap
+	// durable-intent recovery that must not wait for the slower compaction
+	// cadence; it does not own a separate ticker or goroutine.
+	OnPass func(context.Context)
+	// OnMaintenance runs in the existing bounded relay maintenance cadence.
+	// Hosts may attach recovery that shares mailbox ownership without adding a
+	// second ticker or lifecycle goroutine.
+	OnMaintenance func(context.Context)
 
 	mu      sync.Mutex
 	running bool
@@ -70,13 +78,19 @@ func (r *RelayRunner) loop(ctx context.Context, done chan struct{}) {
 		if _, err := r.Relay.RunOnce(ctx); err != nil && ctx.Err() == nil && r.OnError != nil {
 			r.OnError(err)
 		}
+		if r.OnPass != nil && ctx.Err() == nil {
+			r.OnPass(ctx)
+		}
 		if maintenanceInterval > 0 && (lastMaintenance.IsZero() || time.Since(lastMaintenance) >= maintenanceInterval) {
 			if store, ok := r.Relay.Mailbox.(MaintenanceStore); ok && store != nil {
 				if _, err := store.Compact(ctx, DefaultRetentionPolicy()); err != nil && ctx.Err() == nil && r.OnError != nil {
 					r.OnError(err)
 				}
-				lastMaintenance = time.Now()
 			}
+			if r.OnMaintenance != nil && ctx.Err() == nil {
+				r.OnMaintenance(ctx)
+			}
+			lastMaintenance = time.Now()
 		}
 		select {
 		case <-ctx.Done():

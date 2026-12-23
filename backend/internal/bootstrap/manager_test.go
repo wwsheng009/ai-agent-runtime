@@ -749,7 +749,7 @@ func TestManager_NewManager_TeamStorePathIsLazyUntilFirstUse(t *testing.T) {
 	_, err = os.Stat(path)
 	require.True(t, os.IsNotExist(err), "bootstrap must not create team_store.sqlite early")
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{ID: "bootstrap-lazy"})
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{ID: "bootstrap-lazy"})
 	require.NoError(t, err)
 	require.Equal(t, "bootstrap-lazy", teamID)
 	require.True(t, store.Opened())

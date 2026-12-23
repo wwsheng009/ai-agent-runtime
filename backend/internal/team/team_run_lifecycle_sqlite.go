@@ -73,7 +73,7 @@ func (s *SQLiteStore) controlTeamRunLifecycle(ctx context.Context, request TeamR
 
 		now := time.Now().UTC()
 		operation = newTeamRunOperation(runID, ownerID, workspaceID, kind, keyHash, requestDigest, request.RequestID, now)
-		var status TeamStatus
+		var status RunStatus
 		var phase, eventType string
 		var terminalAt sql.NullString
 		summaryState := current.SummaryState
@@ -82,17 +82,17 @@ func (s *SQLiteStore) controlTeamRunLifecycle(ctx context.Context, request TeamR
 			if current.Status != TeamRunStatusActive || current.Phase != TeamRunPhaseRunning {
 				return ErrTeamRunInvalidTransition
 			}
-			status, phase, eventType = TeamStatusPaused, "paused", "team.run.paused"
+			status, phase, eventType = RunStatusPaused, "paused", "team.run.paused"
 		case TeamRunOperationKindResume:
 			if current.Status != "paused" || current.Phase != "paused" {
 				return ErrTeamRunInvalidTransition
 			}
-			status, phase, eventType = TeamStatusActive, TeamRunPhaseRunning, "team.run.resumed"
+			status, phase, eventType = RunStatusActive, TeamRunPhaseRunning, "team.run.resumed"
 		case TeamRunOperationKindCancel:
 			if current.Status != TeamRunStatusActive && current.Status != "paused" {
 				return ErrTeamRunInvalidTransition
 			}
-			status, phase, eventType = TeamStatusCanceled, TeamRunPhaseTerminal, "team.run.canceled"
+			status, phase, eventType = RunStatusCanceled, TeamRunPhaseTerminal, "team.run.canceled"
 			terminalAt = sql.NullString{String: formatTime(now), Valid: true}
 			summaryState = TeamRunSummaryNotApplicable
 		default:
@@ -412,7 +412,7 @@ func validateTeamRunOperationRequest(ownerID, workspaceID, runID string, expecte
 
 func isTerminalProductRunStatus(status string) bool {
 	switch strings.TrimSpace(status) {
-	case string(TeamStatusDone), string(TeamStatusFailed), string(TeamStatusPartiallyCompleted), string(TeamStatusCanceled):
+	case string(RunStatusDone), string(RunStatusFailed), string(RunStatusPartiallyCompleted), string(RunStatusCanceled):
 		return true
 	default:
 		return false
@@ -422,7 +422,7 @@ func isTerminalProductRunStatus(status string) bool {
 // The orchestrator can commit a terminal execution state before its Run view
 // catches up. A control request against the old Run version must not undo that
 // commit.
-func setTeamRunExecutionStatusTx(ctx context.Context, tx *sql.Tx, runID, expected string, status TeamStatus, now time.Time) error {
+func setTeamRunExecutionStatusTx(ctx context.Context, tx *sql.Tx, runID, expected string, status RunStatus, now time.Time) error {
 	result, err := tx.ExecContext(ctx, `
 		UPDATE team_runs SET status = ?, updated_at = ? WHERE id = ? AND status = ?
 	`, string(status), formatTime(now), runID, expected)

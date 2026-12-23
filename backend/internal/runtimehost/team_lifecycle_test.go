@@ -8,7 +8,7 @@ import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 )
 
-func TestBuildTeamSupervisorConfigUsesSharedRuntimeConfig(t *testing.T) {
+func TestBuildRunSupervisorConfigUsesSharedRuntimeConfig(t *testing.T) {
 	backoff := []time.Duration{time.Second, 3 * time.Second}
 	config := &runtimecfg.RuntimeConfig{
 		Team: runtimecfg.TeamConfig{
@@ -20,10 +20,10 @@ func TestBuildTeamSupervisorConfigUsesSharedRuntimeConfig(t *testing.T) {
 		},
 	}
 
-	got := BuildTeamSupervisorConfig(config)
+	got := BuildRunSupervisorConfig(config)
 	require.Equal(t, 7*time.Second, got.ScanInterval)
 	require.Equal(t, backoff, got.RestartBackoff)
 	require.Equal(t, 42*time.Second, got.MaxRestartBackoff)
 
-	require.Zero(t, BuildTeamSupervisorConfig(nil).ScanInterval)
+	require.Zero(t, BuildRunSupervisorConfig(nil).ScanInterval)
 }

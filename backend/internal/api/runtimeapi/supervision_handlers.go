@@ -173,7 +173,7 @@ func (h *Handler) supervisionSubjectPresence() supervision.SubjectPresenceFunc {
 			if teamStore == nil {
 				return false, false
 			}
-			record, err := teamStore.GetTeam(ctx, subjectID)
+			record, err := teamStore.GetRun(ctx, subjectID)
 			if err != nil {
 				return false, false
 			}

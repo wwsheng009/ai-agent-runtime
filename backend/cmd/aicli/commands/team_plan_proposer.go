@@ -26,7 +26,7 @@ func (p *localTeamPlanProposer) ProposeTeamRunPlan(
 	if !ok {
 		return nil, fmt.Errorf("trusted Team product identity is unavailable for this turn")
 	}
-	store, ok := p.host.TeamStore.(team.TeamTemplateRunStore)
+	store, ok := p.host.TeamStore.(team.Store)
 	if !ok || store == nil {
 		return nil, fmt.Errorf("Team Template/Run resources are unavailable")
 	}

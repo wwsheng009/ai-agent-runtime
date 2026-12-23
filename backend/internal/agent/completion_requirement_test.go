@@ -31,9 +31,6 @@ func TestHasSuccessfulTaskOutcomeObservation(t *testing.T) {
 		{Tool: "view", Success: true},
 		{Tool: toolbroker.ToolTeamTaskReport, Success: true},
 	}))
-	assert.True(t, HasSuccessfulTaskOutcomeObservation([]types.Observation{
-		{Tool: toolbroker.ToolTeamTaskBlock, Success: true},
-	}))
 }
 
 func TestReActLoop_CompleteTaskRecoversThenSucceeds(t *testing.T) {
@@ -177,7 +174,7 @@ func (m *completionOutcomeMCPManager) CallTool(ctx interface{}, mcpName, toolNam
 	_ = mcpName
 	_ = args
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case toolbroker.ToolTeamTaskReport, toolbroker.ToolTeamTaskBlock:
+	case toolbroker.ToolTeamTaskReport:
 		return map[string]interface{}{
 			"status":  "done",
 			"outcome": "done",
@@ -191,6 +188,5 @@ func (m *completionOutcomeMCPManager) CallTool(ctx interface{}, mcpName, toolNam
 func (m *completionOutcomeMCPManager) ListTools() []skill.ToolInfo {
 	return []skill.ToolInfo{
 		{Name: toolbroker.ToolTeamTaskReport, Description: "Report task outcome", Enabled: true, MCPName: "completion-mcp"},
-		{Name: toolbroker.ToolTeamTaskBlock, Description: "Block current task", Enabled: true, MCPName: "completion-mcp"},
 	}
 }

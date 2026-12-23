@@ -220,7 +220,7 @@ export async function streamRuntimeTeamEvents(
       if (
         typeof payload.seq !== "number" ||
         typeof payload.type !== "string" ||
-        typeof payload.team_id !== "string" ||
+        typeof payload.run_id !== "string" ||
         typeof payload.timestamp !== "string"
       ) {
         return;

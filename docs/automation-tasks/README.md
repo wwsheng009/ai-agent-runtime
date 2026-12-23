@@ -15,7 +15,7 @@
 |---|---|---|---|---|
 | **自动化任务 / Schedule** | `packages/schedule`（`schedule` 服务 + `tool-schedule` + `ui-schedule`） | **缺失**（本方案新增） | `schedule_*`（`id` 参数） | 到点后在**原会话**投递一条提醒/后续消息；支持一次性、固定速率、每日、每周、cron |
 | **后台作业 / Jobs** | `packages/jobs`（`jobs` / `jobs-local` / `tool-jobs`） | 已有：`backend/internal/background` | 现状 `background_task`/`task_*`；**建议 canonical 改 `job_*`**（`job_id` 参数），`task_*` 保留兼容别名 | 长时进程的托管：启动、排队、监控、取消、恢复；不绑定"到点触发"语义 |
-| **工作流 / Workflow** | `packages/workflow`（`workflow` / `tool-workflow` / `workflow-ptc`） | 已有：`internal/team` / `internal/teamsupervisor` / `internal/subagentbatch` | `spawn_team` / `read_task_spec` 等（`task_*` 归团队） | 多 Agent 编排、任务依赖、团队协作 |
+| **工作流 / Workflow** | `packages/workflow`（`workflow` / `tool-workflow` / `workflow-ptc`） | 已有：`internal/team` / `internal/runsupervisor` / `internal/subagentbatch` | `team_run_create` / `team_run_start` / `team_task_*` 等 | 多 Agent 编排、任务依赖、持久 Team Run 协作 |
 
 结论：**"自动化任务"在本项目（以及 dsh 源码/文档中）唯一指向 Schedule**，不应与后台作业或工作流混用同一命名空间。本方案采用独立的 `schedule_*` 工具族与独立存储/运行时。**注意 `task_*` 词根当前被三个域重载**（作业 / 团队 / 子代理），故建议后台作业改用 `job_*`、`task_*` 词根归还团队——详见 [`background-jobs-tool-surface-and-profile-governance.md`](./background-jobs-tool-surface-and-profile-governance.md) §2。
 

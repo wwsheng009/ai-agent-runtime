@@ -16,9 +16,9 @@ import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
-	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -28,11 +28,11 @@ type failFirstGetTeamStore struct {
 	remaining atomic.Int32
 }
 
-func (s *failFirstGetTeamStore) GetTeam(ctx context.Context, id string) (*team.Team, error) {
+func (s *failFirstGetTeamStore) GetRun(ctx context.Context, id string) (*team.RunRecord, error) {
 	if s != nil && s.remaining.Add(-1) >= 0 {
 		return nil, errors.New("injected orchestrator get team failure")
 	}
-	return s.Store.GetTeam(ctx, id)
+	return s.Store.GetRun(ctx, id)
 }
 
 type promptPreflightSummarySessionClient struct {
@@ -98,7 +98,7 @@ func TestSessionActorClientTriggerTaskPersistsDispatchEvents(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	_, err = store.CreateTeam(context.Background(), team.Team{ID: "team-1"})
+	_, err = store.CreateRun(context.Background(), team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 
 	eventStore := chat.NewInMemoryRuntimeStore(16)
@@ -171,10 +171,10 @@ func TestHandlerDeliverTeamLifecycleMailboxPersistsToLeadSession(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	_, err = store.CreateTeam(ctx, team.Team{
+	_, err = store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusDone,
+		Status:        team.RunStatusDone,
 	})
 	require.NoError(t, err)
 
@@ -216,17 +216,17 @@ func TestHandlerDeliverTeamTaskLifecycleMailboxPersistsToTeammateSession(t *test
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	_, err = store.CreateTeam(ctx, team.Team{
+	_, err = store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    "team-1",
 		SessionID: "mate-session",
-		State:     team.TeammateStateBusy,
+		State:     team.RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
@@ -270,7 +270,7 @@ func TestHandlerDispatchTeamMailboxMessageHandlesEmptyTargets(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{})
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{})
 	require.NoError(t, err)
 
 	handler := &Handler{
@@ -295,10 +295,10 @@ func TestHandlerDispatchTeamMailboxMessagePersistsWithoutActor(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(ctx, team.Team{
+	teamID, err := store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "session-1",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	require.NoError(t, err)
 
@@ -342,10 +342,10 @@ func TestHandlerDispatchTeamMailboxMessagePersistsWithoutSessionManager(t *testi
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(ctx, team.Team{
+	teamID, err := store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "session-1",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	require.NoError(t, err)
 
@@ -379,8 +379,8 @@ func TestSyncTeamLifecycleLoopsEnrichesInjectedOrchestratorBeforeStartingLoops(t
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
-		Status: team.TeamStatusActive,
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
+		Status: team.RunStatusActive,
 	})
 	require.NoError(t, err)
 
@@ -406,7 +406,7 @@ func TestSyncTeamLifecycleLoopsEnrichesInjectedOrchestratorBeforeStartingLoops(t
 	require.NotEmpty(t, startedEvents)
 	assert.Equal(t, "sync_missing_loop", startedEvents[0].Payload["start_reason"])
 
-	require.NoError(t, store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusPaused))
+	require.NoError(t, store.UpdateRunStatus(context.Background(), teamID, team.RunStatusPaused))
 	handler.teamLifecycleService().SyncLoops()
 	require.False(t, handler.teamLifecycleService().HasLoop(teamID))
 	stoppedEvents := handler.getRuntimeEventBus().Query(runtimeevents.QueryFilter{
@@ -426,21 +426,21 @@ func TestSyncTeamLifecycleLoopsSignalsExistingLoop(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, team.Team{
-		Status: team.TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, team.RunRecord{
+		Status: team.RunStatusActive,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		SessionID: "session-mate-a",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:     "mate-b",
 		TeamID: teamID,
-		State:  team.TeammateStateBusy,
+		State:  team.RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-b"
@@ -479,8 +479,8 @@ func TestSyncTeamLifecycleLoopsSignalsExistingLoop(t *testing.T) {
 		return loadErr == nil && task != nil && task.Status != team.TaskStatusReady
 	}, 2*time.Second, 20*time.Millisecond) {
 		task, _ := store.GetTask(ctx, wakeTaskID)
-		teamRecord, _ := store.GetTeam(ctx, teamID)
-		teammates, _ := store.ListTeammates(ctx, teamID)
+		teamRecord, _ := store.GetRun(ctx, teamID)
+		teammates, _ := store.ListRunWorkers(ctx, teamID)
 		t.Fatalf("wake task was not processed; loop=%v team=%+v task=%+v teammates=%+v",
 			handler.teamLifecycleService().HasLoop(teamID),
 			teamRecord,
@@ -497,14 +497,14 @@ func TestTeamLifecycleSupervisorRestartsFailedLoopWithoutExternalSync(t *testing
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
-		Status: team.TeamStatusActive,
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
+		Status: team.RunStatusActive,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(context.Background(), team.Teammate{
+	_, err = store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:     "restart-mate",
 		TeamID: teamID,
-		State:  team.TeammateStateBusy,
+		State:  team.RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "restart-mate"
@@ -526,15 +526,15 @@ func TestTeamLifecycleSupervisorRestartsFailedLoopWithoutExternalSync(t *testing
 	}
 	handler.SetSessionManager(chat.NewSessionManager(chat.NewInMemoryStorage(), nil))
 	lifecycle := newHandlerTeamLifecycleService(handler)
-	lifecycle.supervisor = teamsupervisor.New(teamsupervisor.Config{
+	lifecycle.supervisor = runsupervisor.New(runsupervisor.Config{
 		ScanInterval:      10 * time.Millisecond,
 		RestartBackoff:    []time.Duration{15 * time.Millisecond},
 		MaxRestartBackoff: 50 * time.Millisecond,
 		Jitter:            func(delay time.Duration) time.Duration { return delay },
-	}, teamsupervisor.Hooks{
-		DesiredTeams: lifecycle.desiredTeamIDs,
+	}, runsupervisor.Hooks{
+		DesiredRuns:  lifecycle.desiredRunIDs,
 		RunLoop:      lifecycle.runLoop,
-		OwnerAllowed: lifecycle.ownerAllowed,
+		OwnerAllowed: lifecycle.runOwnerAllowed,
 		OnEvent:      lifecycle.publishSupervisorEvent,
 		OnSettled:    lifecycle.ReplayStoredTerminalEvents,
 	})
@@ -572,8 +572,8 @@ func TestTerminalTeamSummaryFallbackPublishesStructuredRuntimeEvents(t *testing.
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, team.Team{
-		Status:        team.TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, team.RunRecord{
+		Status:        team.RunStatusActive,
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
@@ -611,7 +611,7 @@ func TestTerminalTeamSummaryFallbackPublishesStructuredRuntimeEvents(t *testing.
 		Store: store,
 	}
 
-	result, err := team.ReconcileTerminalTeamState(ctx, team.TerminalTeamServices{
+	result, err := team.ReconcileTerminalRunState(ctx, team.TerminalRunServices{
 		Store:   store,
 		Planner: planner,
 		Mailbox: orchestrator.Mailbox,
@@ -651,8 +651,8 @@ func TestGetTeamOrchestratorDoesNotStartLoopsAsSideEffect(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	_, err = store.CreateTeam(context.Background(), team.Team{
-		Status: team.TeamStatusActive,
+	_, err = store.CreateRun(context.Background(), team.RunRecord{
+		Status: team.RunStatusActive,
 	})
 	require.NoError(t, err)
 
@@ -720,15 +720,15 @@ func TestSyncTeamLifecycleLoopsCompletesTeamWhenTeammateReportsOutcomeViaBroker(
 	handler.SetTeamOrchestrator(team.NewOrchestrator(store, nil, nil))
 	handler.teamOrchestrator.TickInterval = 10 * time.Millisecond
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
-		Status: team.TeamStatusActive,
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
+		Status: team.RunStatusActive,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(context.Background(), team.Teammate{
+	_, err = store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: teammateSession.ID,
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(context.Background(), team.Task{
@@ -743,10 +743,10 @@ func TestSyncTeamLifecycleLoopsCompletesTeamWhenTeammateReportsOutcomeViaBroker(
 	t.Cleanup(func() { handler.teamLifecycleService().StopAllLoops() })
 
 	if !assert.Eventually(t, func() bool {
-		teamRecord, loadErr := store.GetTeam(context.Background(), teamID)
-		return loadErr == nil && teamRecord != nil && teamRecord.Status == team.TeamStatusDone
+		teamRecord, loadErr := store.GetRun(context.Background(), teamID)
+		return loadErr == nil && teamRecord != nil && teamRecord.Status == team.RunStatusDone
 	}, 5*time.Second, 20*time.Millisecond) {
-		teamRecord, _ := store.GetTeam(context.Background(), teamID)
+		teamRecord, _ := store.GetRun(context.Background(), teamID)
 		taskRecord, _ := store.GetTask(context.Background(), taskID)
 		sessionRecord, _ := sessionManager.Get(context.Background(), teammateSession.ID)
 		historyCount := 0
@@ -780,8 +780,8 @@ func TestSyncTeamLifecycleLoopsCompletesTeamWhenTeammateReportsOutcomeViaBroker(
 	require.NotNil(t, task)
 
 	assert.Eventually(t, func() bool {
-		mate, loadErr := store.GetTeammate(context.Background(), "mate-1")
-		return loadErr == nil && mate != nil && mate.State == team.TeammateStateIdle
+		mate, loadErr := store.GetRunWorker(context.Background(), "mate-1")
+		return loadErr == nil && mate != nil && mate.State == team.RunWorkerStateIdle
 	}, 5*time.Second, 20*time.Millisecond, "expected teammate to return to idle after orchestrator cleanup")
 
 	assert.Eventually(t, func() bool {

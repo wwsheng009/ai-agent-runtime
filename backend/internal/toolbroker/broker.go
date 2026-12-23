@@ -70,9 +70,8 @@ const (
 	ToolSubagentResume          = "subagent_resume"
 	ToolSubagentApplyWorktree   = "subagent_apply_worktree"
 	ToolSubagentDiscardWorktree = "subagent_discard_worktree"
-	// Team family (naming contract B2, tool-surface-inventory §4.3): team_* is
-	// the canonical wire spelling; the mixed spawn_team/wait_team/read_task_*
-	// spellings stay callable through normalizeToolName as aliases.
+	// Team family: team_* names are canonical. Retired pre-product aliases are
+	// deliberately not normalized or dispatched.
 	ToolTeamWait                = "team_wait"
 	ToolTeamRunCreate           = "team_run_create"
 	ToolTeamRunStart            = "team_run_start"
@@ -83,7 +82,6 @@ const (
 	ToolTeamTaskSpec            = "team_task_spec"
 	ToolTeamTaskContext         = "team_task_context"
 	ToolTeamTaskReport          = "team_task_report"
-	ToolTeamTaskBlock           = "team_task_block"
 	ToolTeamTemplateList        = "team_list_templates"
 	ToolTeamTemplateRead        = "team_read_template"
 	ToolTeamTemplateCreate      = "team_create_template"
@@ -123,7 +121,7 @@ type Broker struct {
 	TeamLifecycleChanged func()
 	// TeamTerminalReporter also covers a wait that recovers a missing summary
 	// after the original orchestrator stopped.
-	TeamTerminalReporter team.TerminalTeamReportFunc
+	TeamTerminalReporter team.TerminalRunReportFunc
 	// RequiredTaskRegistrar records a parent-turn task whose terminal mailbox
 	// message must be consumed before the turn can finalize. Optional: nil
 	// keeps Team Runs outside the parent turn's required set.
@@ -234,7 +232,7 @@ var brokerToolCanonicalNames = []string{
 	ToolSubagentInspectTask,
 	ToolSubagentApplyWorktree, ToolSubagentDiscardWorktree,
 	ToolTeamWait, ToolTeamRunCreate, ToolTeamRunStart, ToolTeamRunStatus, ToolTeamRunPlanPropose, ToolTeamSend, ToolTeamMailbox,
-	ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock,
+	ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport,
 	ToolTeamTemplateList, ToolTeamTemplateRead, ToolTeamTemplateCreate, ToolTeamTemplateUpdate,
 	ToolTeamTemplateValidate, ToolTeamTemplatePublish, ToolTeamTemplateReadVersion,
 }
@@ -663,8 +661,6 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 	}
 	reportOutcomeSchema := team.TaskOutcomeContractSchemaFor(team.TaskOutcomeDone, team.TaskOutcomeFailed, team.TaskOutcomeBlocked, team.TaskOutcomeHandoff)
 	reportOutcomeProperties, _ := reportOutcomeSchema["properties"].(map[string]interface{})
-	blockOutcomeSchema := team.TaskOutcomeContractSchemaFor(team.TaskOutcomeBlocked, team.TaskOutcomeHandoff)
-	blockOutcomeProperties, _ := blockOutcomeSchema["properties"].(map[string]interface{})
 	definitions = append(definitions,
 		types.ToolDefinition{
 			Name:        ToolTeamWait,
@@ -817,7 +813,6 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 			Description: describeRequiresActiveTeamRun("Report a structured done, failed, blocked, or handoff outcome for the current team task."),
 			Metadata: metadataRequiresActiveTeamRun(map[string]interface{}{
 				"canonical": true,
-				"replaces":  []string{ToolTeamTaskBlock},
 			}),
 			Parameters: map[string]interface{}{
 				"type": "object",
@@ -845,47 +840,10 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"auto_replan": map[string]interface{}{
 						"type":        "boolean",
-						"description": "Whether blocked outcomes should invoke the lead planner. Defaults to true unless handing off to a non-lead recipient.",
+						"description": "Whether blocked outcomes should invoke the Lead planner. Defaults to true unless handing off to a non-lead recipient. Product Team Runs freeze their Plan at start and will not append tasks; use the Run replan action to create a new attempt.",
 					},
 				},
 				"required": []string{"task_status", "summary"},
-			},
-		},
-		types.ToolDefinition{
-			Name:        ToolTeamTaskBlock,
-			Description: describeRequiresActiveTeamRun("Compatibility alias for team_task_report when reporting blocked or handoff outcomes."),
-			Metadata: metadataRequiresActiveTeamRun(map[string]interface{}{
-				"compatibility_alias": true,
-				"canonical_tool":      ToolTeamTaskReport,
-			}),
-			Parameters: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"team_id": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional team id override; must match the current run when present.",
-					},
-					"task_id": map[string]interface{}{
-						"type":        "string",
-						"description": "Optional runtime task id override; defaults to the current projected task. Omit this in normal teammate reports and never pass a Plan task ID such as review.implement.",
-					},
-					"summary": map[string]interface{}{
-						"type":        "string",
-						"description": "Outcome summary. Legacy shorthand when no structured status fields are provided.",
-					},
-					"task_status":   blockOutcomeProperties["task_status"],
-					"blocker":       blockOutcomeProperties["blocker"],
-					"handoff_to":    blockOutcomeProperties["handoff_to"],
-					"fencing_token": blockOutcomeProperties["fencing_token"],
-					"notify_lead": map[string]interface{}{
-						"type":        "boolean",
-						"description": "Whether to send a mailbox message to the lead or handoff target. Defaults to true.",
-					},
-					"auto_replan": map[string]interface{}{
-						"type":        "boolean",
-						"description": "Whether to invoke the lead planner for follow-up tasks. Defaults to true unless handing off to a non-lead recipient.",
-					},
-				},
 			},
 		},
 	)
@@ -2926,42 +2884,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"mailbox_marked_read": result.MarkedRead,
 		}, readTaskContextCacheSafeSummary(result)), nil
 
-	case ToolTeamTaskBlock:
-		request := ReportTaskOutcomeArgs{}
-		if value, ok := args["team_id"].(string); ok {
-			request.TeamID = strings.TrimSpace(value)
-		}
-		if value, ok := args["task_id"].(string); ok {
-			request.TaskID = strings.TrimSpace(value)
-		}
-		if value, ok := args["task_status"].(string); ok {
-			request.TaskStatus = strings.TrimSpace(value)
-		}
-		if value, ok := args["summary"].(string); ok {
-			request.Summary = strings.TrimSpace(value)
-		}
-		if value, ok := args["blocker"].(string); ok {
-			request.Blocker = strings.TrimSpace(value)
-		}
-		if value, ok := args["handoff_to"].(string); ok {
-			request.HandoffTo = strings.TrimSpace(value)
-		}
-		if value, ok := args["fencing_token"].(string); ok {
-			request.FencingToken = strings.TrimSpace(value)
-		}
-		if value, ok := args["notify_lead"].(bool); ok {
-			request.NotifyLead = &value
-		}
-		if value, ok := args["auto_replan"].(bool); ok {
-			request.AutoReplan = &value
-		}
-		// Team outcome execution always resolves through an active scoped task.
-		result, meta, err := b.executeReportTaskOutcome(ctx, sessionID, request, team.TaskOutcomeBlocked, false, team.TaskOutcomeBlocked, team.TaskOutcomeHandoff)
-		if err != nil {
-			return nil, nil, err
-		}
-		return BlockCurrentTaskResult(result), meta, nil
-
 	case ToolTeamTaskReport:
 		request := ReportTaskOutcomeArgs{}
 		if value, ok := args["team_id"].(string); ok {
@@ -3018,7 +2940,7 @@ func (b *Broker) nextAvailableTeamID(ctx context.Context, base string) string {
 	}
 	candidate := base
 	for index := 2; ; index++ {
-		record, err := b.TeamStore.GetTeam(ctx, candidate)
+		record, err := b.TeamStore.GetRun(ctx, candidate)
 		if err == nil && record == nil {
 			return candidate
 		}
@@ -3173,8 +3095,8 @@ func classifyWriteStdinError(err error) (code, nextAction string, actionable boo
 // 本函数此前是第二份逐字复制的 switch（~100 行），任何一次改名都要在两处同步，
 // 正是"多入口"要消灭的形态；现在只做转发。
 //
-// 旧拼写（task_output / spawn_agent / wait_team / enter_plan_mode …）仍然
-// 可调用，但它们**只存在于这一张表里**，不再作为独立名字出现在常量、
+// 仍支持的通用旧拼写（task_output / spawn_agent / enter_plan_mode …）
+// 只存在于这一张表里，不再作为独立名字出现在常量、
 // taxonomy、能力表或测试清单中。
 func normalizeToolName(name string) string {
 	return toolregistry.Normalize(name)
@@ -3198,39 +3120,39 @@ func waitResultStatus(result *AgentWaitResult) string {
 	return "missing"
 }
 
-func parseTeamStatus(raw string) (team.TeamStatus, error) {
+func parseTeamStatus(raw string) (team.RunStatus, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return team.TeamStatusActive, nil
-	case string(team.TeamStatusActive):
-		return team.TeamStatusActive, nil
-	case string(team.TeamStatusPaused):
-		return team.TeamStatusPaused, nil
-	case string(team.TeamStatusDone):
-		return team.TeamStatusDone, nil
-	case string(team.TeamStatusFailed):
-		return team.TeamStatusFailed, nil
-	case string(team.TeamStatusPartiallyCompleted):
-		return team.TeamStatusPartiallyCompleted, nil
-	case string(team.TeamStatusCanceled):
-		return team.TeamStatusCanceled, nil
+		return team.RunStatusActive, nil
+	case string(team.RunStatusActive):
+		return team.RunStatusActive, nil
+	case string(team.RunStatusPaused):
+		return team.RunStatusPaused, nil
+	case string(team.RunStatusDone):
+		return team.RunStatusDone, nil
+	case string(team.RunStatusFailed):
+		return team.RunStatusFailed, nil
+	case string(team.RunStatusPartiallyCompleted):
+		return team.RunStatusPartiallyCompleted, nil
+	case string(team.RunStatusCanceled):
+		return team.RunStatusCanceled, nil
 	default:
 		return "", fmt.Errorf("invalid team status: %s", raw)
 	}
 }
 
-func parseTeammateState(raw string) (team.TeammateState, error) {
+func parseTeammateState(raw string) (team.RunWorkerState, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return team.TeammateStateIdle, nil
-	case string(team.TeammateStateIdle):
-		return team.TeammateStateIdle, nil
-	case string(team.TeammateStateBusy):
-		return team.TeammateStateBusy, nil
-	case string(team.TeammateStateBlocked):
-		return team.TeammateStateBlocked, nil
-	case string(team.TeammateStateOffline):
-		return team.TeammateStateOffline, nil
+		return team.RunWorkerStateIdle, nil
+	case string(team.RunWorkerStateIdle):
+		return team.RunWorkerStateIdle, nil
+	case string(team.RunWorkerStateBusy):
+		return team.RunWorkerStateBusy, nil
+	case string(team.RunWorkerStateBlocked):
+		return team.RunWorkerStateBlocked, nil
+	case string(team.RunWorkerStateOffline):
+		return team.RunWorkerStateOffline, nil
 	default:
 		return "", fmt.Errorf("invalid teammate state: %s", raw)
 	}
@@ -3356,7 +3278,7 @@ func (b *Broker) resolveTeamScope(ctx context.Context, sessionID, explicitTeamID
 	runTeamID := strings.TrimSpace(runMeta.Team.TeamID)
 	if teamID != "" && runTeamID != "" && teamID != runTeamID {
 		if b != nil && b.TeamStore != nil {
-			existing, storeErr := b.TeamStore.GetTeam(ctx, teamID)
+			existing, storeErr := b.TeamStore.GetRun(ctx, teamID)
 			if storeErr != nil {
 				return "", "", "", storeErr
 			}
@@ -3397,11 +3319,11 @@ func (b *Broker) resolveWaitTeamID(ctx context.Context, sessionID, explicitTeamI
 	if sessionID == "" {
 		return "", fmt.Errorf("team_id is required")
 	}
-	teams, err := b.TeamStore.ListTeams(ctx, team.TeamFilter{Limit: 64})
+	teams, err := b.TeamStore.ListRuns(ctx, team.RunFilter{Limit: 64})
 	if err != nil {
 		return "", err
 	}
-	var matches []team.Team
+	var matches []team.RunRecord
 	for _, item := range teams {
 		if strings.EqualFold(strings.TrimSpace(item.LeadSessionID), sessionID) {
 			matches = append(matches, item)
@@ -3463,7 +3385,7 @@ func (b *Broker) executeWaitTeam(ctx context.Context, sessionID string, request 
 		}
 	}
 	b.notifyTeamLifecycleChanged()
-	if _, err := team.ReconcileTerminalTeamState(ctx, team.TerminalTeamServices{
+	if _, err := team.ReconcileTerminalRunState(ctx, team.TerminalRunServices{
 		Store:      b.TeamStore,
 		Planner:    b.TeamPlanner,
 		Events:     b.TeamEvents,
@@ -3590,7 +3512,7 @@ func (b *Broker) waitTeamRequiresSummary(request WaitTeamArgs) bool {
 }
 
 func (b *Broker) readWaitTeamSnapshot(ctx context.Context, teamID string, request WaitTeamArgs) (WaitTeamResult, error) {
-	record, err := b.TeamStore.GetTeam(ctx, teamID)
+	record, err := b.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return WaitTeamResult{}, err
 	}
@@ -3608,7 +3530,7 @@ func (b *Broker) readWaitTeamSnapshot(ctx context.Context, teamID string, reques
 	result := WaitTeamResult{
 		TeamID:     strings.TrimSpace(record.ID),
 		Status:     string(record.Status),
-		Terminal:   team.IsTerminalTeamStatus(record.Status),
+		Terminal:   team.IsTerminalRunStatus(record.Status),
 		Events:     make([]WaitTeamEventResult, 0, len(events)),
 		NextCursor: request.AfterSeq,
 	}
@@ -3687,7 +3609,7 @@ func normalizeSpawnAgentPermissionMode(raw string) (string, error) {
 
 // normalizeSpawnAgentCompletionRequirement validates the public subagent_spawn
 // contract. Ordinary children have no Team task identity, so complete_task can
-// only be introduced later by TeammateRunner for a bound Team assignment.
+// only be introduced later by WorkerRunner for a bound Team assignment.
 func normalizeSpawnAgentCompletionRequirement(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	switch strings.ToLower(trimmed) {
@@ -3884,7 +3806,7 @@ func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string,
 			Events: b.TeamEvents,
 		}, team.TerminalTaskOutcomeRequest{
 			Task:            *task,
-			TeammateID:      agentID,
+			ReporterID:      agentID,
 			FencingToken:    fencingToken,
 			Outcome:         applyOutcome,
 			ResultRef:       resultRef,
@@ -3897,13 +3819,13 @@ func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string,
 		}
 		if b.TeamLifecycleChanged != nil {
 			b.notifyTeamLifecycleChanged()
-		} else if _, err := team.ReconcileTerminalTeamState(ctx, team.TerminalTeamServices{
-			Store:               b.TeamStore,
-			Planner:             b.TeamPlanner,
-			Mailbox:             team.NewMailboxService(b.TeamStore),
-			Events:              b.TeamEvents,
-			IgnoreBusyTeammates: true,
-			OnTerminal:          b.TeamTerminalReporter,
+		} else if _, err := team.ReconcileTerminalRunState(ctx, team.TerminalRunServices{
+			Store:             b.TeamStore,
+			Planner:           b.TeamPlanner,
+			Mailbox:           team.NewMailboxService(b.TeamStore),
+			Events:            b.TeamEvents,
+			IgnoreBusyWorkers: true,
+			OnTerminal:        b.TeamTerminalReporter,
 		}, teamID); err != nil {
 			if !team.IsSQLiteLockError(err) {
 				return ReportTaskOutcomeResult{}, nil, err
@@ -3939,12 +3861,12 @@ func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string,
 		if !structured {
 			applyOutcome.Status = ""
 		}
-		teamRecord, loadErr := b.TeamStore.GetTeam(ctx, teamID)
+		teamRecord, loadErr := b.TeamStore.GetRun(ctx, teamID)
 		if loadErr != nil {
 			return ReportTaskOutcomeResult{}, nil, loadErr
 		}
 		if teamRecord == nil {
-			teamRecord = &team.Team{ID: teamID}
+			teamRecord = &team.RunRecord{ID: teamID}
 		}
 		result, err := team.ApplyBlockedTaskOutcome(ctx, team.TaskOutcomeApplyServices{
 			Store:   b.TeamStore,
@@ -3952,9 +3874,9 @@ func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string,
 			Mailbox: team.NewMailboxService(b.TeamStore),
 			Planner: b.TeamPlanner,
 		}, team.BlockedTaskOutcomeRequest{
-			Team:            *teamRecord,
+			Run:             *teamRecord,
 			Task:            *task,
-			TeammateID:      agentID,
+			ReporterID:      agentID,
 			FencingToken:    fencingToken,
 			Outcome:         applyOutcome,
 			Route:           route.Clone(),
@@ -4002,6 +3924,12 @@ func (b *Broker) executeReportTaskOutcome(ctx context.Context, sessionID string,
 			"handoff_to":   result.HandoffTo,
 			"replanned":    len(plannedTaskIDs) > 0,
 			"replan_error": replanError,
+		}
+		if result.ReplanErrorType != "" {
+			payload["replan_error_type"] = result.ReplanErrorType
+		}
+		for key, value := range result.ReplanErrorMetadata {
+			payload["replan_"+key] = value
 		}
 		resultPayload := ReportTaskOutcomeResult{
 			TaskID:          task.ID,
@@ -4057,7 +3985,7 @@ func (b *Broker) rejectTeamTeammateAgentRefs(ctx context.Context, parentSessionI
 		if _, ok := spawnAgentRefs[normalizeToolRefKey(ref)]; ok {
 			continue
 		}
-		teammate, err := b.TeamStore.GetTeammate(ctx, ref)
+		teammate, err := b.TeamStore.GetRunWorker(ctx, ref)
 		if err != nil {
 			return err
 		}

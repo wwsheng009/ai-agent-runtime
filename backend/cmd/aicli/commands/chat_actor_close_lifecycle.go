@@ -14,6 +14,73 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
+// localDirectCloseHooks gives the CLI recipient actor its durable close
+// intent adapter. The actor owns cancellation; the host only persists the
+// restriction, then verifies/complete it from the real terminal evidence.
+func localDirectCloseHooks(host *localChatRuntimeHost) *runtimechat.DirectCloseHooks {
+	return &runtimechat.DirectCloseHooks{
+		Prepare: func(ctx context.Context, session *runtimechat.Session, reason string) (bool, error) {
+			if host == nil || host.AgentMailbox == nil || session == nil {
+				return false, nil
+			}
+			key, ok := localSessionDirectExecutionKey(session)
+			if !ok {
+				return false, nil
+			}
+			intent, err := agentmailbox.PrepareRequiredDirectClose(ctx, host.AgentMailbox, key, reason)
+			if err != nil {
+				return false, err
+			}
+			return intent != nil, nil
+		},
+		Settle: func(ctx context.Context, session *runtimechat.Session, canceled bool, reason string) error {
+			if host == nil || host.AgentMailbox == nil || session == nil {
+				return nil
+			}
+			key, ok := localSessionDirectExecutionKey(session)
+			if !ok {
+				return nil
+			}
+			if canceled {
+				if err := agentmailbox.ConfirmRequiredDirectCloseCancellation(ctx, host.AgentMailbox, key); err != nil {
+					return err
+				}
+			}
+			_, required, err := agentmailbox.ReconcileDirectClose(ctx, host.AgentMailbox, key, canceled, reason)
+			if err != nil {
+				if errors.Is(err, agentmailbox.ErrDirectTerminalMissing) {
+					// The durable intent stays for the host recovery loop; a
+					// missing terminal is not turned into a fake success.
+					return nil
+				}
+				return err
+			}
+			if !required {
+				return nil
+			}
+			return agentmailbox.CompleteRequiredDirectClose(ctx, host.AgentMailbox, key)
+		},
+	}
+}
+
+func localSessionDirectExecutionKey(session *runtimechat.Session) (agentmailbox.DirectExecutionKey, bool) {
+	if session == nil {
+		return agentmailbox.DirectExecutionKey{}, false
+	}
+	parentID := localSessionContextString(session, toolbroker.AgentSessionContextParentSessionID)
+	turnID := localSessionContextString(session, toolbroker.AgentSessionContextParentTurnID)
+	taskID := strings.TrimSpace(session.ID)
+	if parentID == "" || turnID == "" || taskID == "" {
+		return agentmailbox.DirectExecutionKey{}, false
+	}
+	return agentmailbox.DirectExecutionKey{
+		ParentSessionID:     parentID,
+		OriginTurnID:        turnID,
+		TaskID:              taskID,
+		ExecutionGeneration: agentcontrol.ContextInt64(session, toolbroker.AgentSessionContextExecutionGeneration),
+	}, true
+}
+
 // stopLocalAgentForTerminalState is the CLI twin of the API host's close
 // cleanup: retire a parked interaction, stop the actor asynchronously, and
 // disarm supervision resources before the durable session is marked closed.

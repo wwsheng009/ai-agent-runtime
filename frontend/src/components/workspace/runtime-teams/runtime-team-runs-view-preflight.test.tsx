@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   listRuntimeTeamRunAttempts: vi.fn(),
   listRuntimeTeamRunEvents: vi.fn(),
   listRuntimeTeamRunTasks: vi.fn(),
-  listRuntimeTeamRunTeammates: vi.fn(),
+  listRuntimeTeamRunWorkers: vi.fn(),
   listRuntimeTeamRunGates: vi.fn(),
   previewRuntimeTeamPrompt: vi.fn(),
   startRuntimeTeamRun: vi.fn(),
@@ -79,7 +79,7 @@ describe("RuntimeTeamRunsView", () => {
         route_previews: [
           {
             task_id: "task-1",
-            teammate_id: "worker-1",
+            worker_id: "worker-1",
             session_id: "session-1",
             capability: "resolved",
             route: {

@@ -53,7 +53,7 @@ type terminalOutcomeSnapshot struct {
 	Retryable  []TerminalTaskOutcome
 }
 
-func terminalStatusForTasks(tasks []Task) TeamStatus {
+func terminalStatusForTasks(tasks []Task) RunStatus {
 	done, failed, canceled := 0, 0, 0
 	for _, task := range tasks {
 		switch task.Status {
@@ -68,18 +68,18 @@ func terminalStatusForTasks(tasks []Task) TeamStatus {
 	return terminalStatusFromCounts(done, failed, canceled, len(tasks))
 }
 
-func terminalStatusFromCounts(done, failed, canceled, total int) TeamStatus {
+func terminalStatusFromCounts(done, failed, canceled, total int) RunStatus {
 	switch {
 	case total > 0 && done == total:
-		return TeamStatusDone
+		return RunStatusDone
 	case done > 0:
-		return TeamStatusPartiallyCompleted
+		return RunStatusPartiallyCompleted
 	case failed > 0:
-		return TeamStatusFailed
+		return RunStatusFailed
 	case canceled > 0:
-		return TeamStatusCanceled
+		return RunStatusCanceled
 	default:
-		return TeamStatusFailed
+		return RunStatusFailed
 	}
 }
 
@@ -118,7 +118,7 @@ func buildTerminalOutcomeSnapshot(tasks []Task) terminalOutcomeSnapshot {
 	return snapshot
 }
 
-func appendTerminalOutcomePayload(payload map[string]interface{}, status TeamStatus, tasks []Task) {
+func appendTerminalOutcomePayload(payload map[string]interface{}, status RunStatus, tasks []Task) {
 	if payload == nil {
 		return
 	}

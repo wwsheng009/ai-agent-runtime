@@ -39,7 +39,7 @@ type executionDiagnosticsBackgroundReader interface {
 }
 
 type executionDiagnosticsTeamReader interface {
-	ListTeams(ctx context.Context, filter team.TeamFilter) ([]team.Team, error)
+	ListRuns(ctx context.Context, filter team.RunFilter) ([]team.RunRecord, error)
 	ListTasks(ctx context.Context, filter team.TaskFilter) ([]team.Task, error)
 }
 
@@ -461,7 +461,7 @@ func collectTeamExecutionDiagnostics(
 	reader executionDiagnosticsTeamReader,
 	result executionDiagnosticsTeamResult,
 ) executionDiagnosticsTeamResult {
-	teams, teamErr := reader.ListTeams(ctx, team.TeamFilter{})
+	teams, teamErr := reader.ListRuns(ctx, team.RunFilter{})
 	if teamErr == nil {
 		for _, item := range teams {
 			incrementExecutionDiagnosticsCount(result.teamCounts, string(item.Status), executionDiagnosticsTeamStatuses)
@@ -494,12 +494,12 @@ func collectTeamExecutionDiagnostics(
 }
 
 var executionDiagnosticsTeamStatuses = map[string]string{
-	string(team.TeamStatusActive):             "active",
-	string(team.TeamStatusPaused):             "paused",
-	string(team.TeamStatusDone):               "done",
-	string(team.TeamStatusFailed):             "failed",
-	string(team.TeamStatusPartiallyCompleted): "partially_completed",
-	string(team.TeamStatusCanceled):           "canceled",
+	string(team.RunStatusActive):             "active",
+	string(team.RunStatusPaused):             "paused",
+	string(team.RunStatusDone):               "done",
+	string(team.RunStatusFailed):             "failed",
+	string(team.RunStatusPartiallyCompleted): "partially_completed",
+	string(team.RunStatusCanceled):           "canceled",
 }
 
 var executionDiagnosticsTaskStatuses = map[string]string{

@@ -184,6 +184,37 @@ func (s RuntimeStateSummary) Busy() bool {
 	return s.statusBusy()
 }
 
+// ExecutionOccupiesSlot reports whether durable runtime state proves that a
+// session still holds an execution slot (agents.maxThreads), and whether the
+// state carried enough evidence to decide. Busy/parked runs and active jobs
+// occupy; a finalized/canceled/attention turn or an idle/stopped session with
+// no pending interaction releases the slot while its identity remains open.
+func (s *RuntimeState) ExecutionOccupiesSlot() (active bool, known bool) {
+	if s == nil {
+		return false, false
+	}
+	if s.Status == SessionRunning || s.Status == SessionWaitingApproval ||
+		s.Status == SessionWaitingInput || s.Status == SessionRewinding ||
+		s.PendingTool != nil || s.PendingApproval != nil || s.PendingQuestion != nil ||
+		len(s.ActiveJobIDs) > 0 {
+		return true, true
+	}
+	switch s.TurnPhase {
+	case ParentTurnPhaseRunning, ParentTurnPhaseWaiting, ParentTurnPhaseFinalizing:
+		return true, true
+	case ParentTurnPhaseFinalized, ParentTurnPhaseCanceled, ParentTurnPhaseAttention:
+		return false, true
+	}
+	switch s.Status {
+	case SessionStopped:
+		return false, true
+	default:
+		// Idle with an empty legacy phase has no finish evidence yet (a freshly
+		// queued child also sits idle before its first run). Preserve occupancy.
+		return false, false
+	}
+}
+
 // AcceptsResume reports whether the session can take a resume episode right
 // now (wake / steer / progress-check delivery). Resume is not a new turn: it
 // reuses the parked `turn_id`（§6.15），so a parked session accepts it even

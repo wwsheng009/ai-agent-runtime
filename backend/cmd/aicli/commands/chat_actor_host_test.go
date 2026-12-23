@@ -226,11 +226,11 @@ func TestLocalTeamLifecycleService_RunSettledWaitsForDoneSummaryEvent(t *testing
 	}
 	defer teamStore.Close()
 
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "summary-wait-team"})
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "summary-wait-team"})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if err := teamStore.UpdateTeamStatus(ctx, teamID, team.TeamStatusDone); err != nil {
+	if err := teamStore.UpdateRunStatus(ctx, teamID, team.RunStatusDone); err != nil {
 		t.Fatalf("UpdateTeamStatus: %v", err)
 	}
 
@@ -352,7 +352,7 @@ func TestConfigureLocalChatMailboxWriteThroughWritesRuntimeAndTeamRows(t *testin
 	}); err != nil {
 		t.Fatalf("AppendAgentControlMailbox: %v", err)
 	}
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "team-1"})
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -420,7 +420,7 @@ func TestConfigureLocalChatMailboxWriteThroughReconcilesExistingProjections(t *t
 	}); err != nil {
 		t.Fatalf("AppendAgentControlMailbox: %v", err)
 	}
-	localTeamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "local-team"})
+	localTeamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "local-team"})
 	if err != nil {
 		t.Fatalf("Create local team: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestConfigureLocalChatMailboxWriteThroughReconcilesExistingProjections(t *t
 	}); err != nil {
 		t.Fatalf("InsertMail local first: %v", err)
 	}
-	globalTeamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "global-team"})
+	globalTeamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "global-team"})
 	if err != nil {
 		t.Fatalf("Create global team: %v", err)
 	}
@@ -516,18 +516,18 @@ func TestLocalChatRuntimeHost_TaskLifecyclePersistsTeammateMailbox(t *testing.T)
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	defer store.Close()
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "root-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := store.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    "team-1",
 		SessionID: "mate-session",
-		State:     team.TeammateStateBusy,
+		State:     team.RunWorkerStateBusy,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -2637,21 +2637,21 @@ func TestLocalActorRegistry_ListIncludesTeamTeammateSessions(t *testing.T) {
 	}
 	defer teamStore.Close()
 
-	teamID, err := teamStore.CreateTeam(context.Background(), team.Team{
+	teamID, err := teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-alpha",
 		LeadSessionID: rootSession.ID,
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := teamStore.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := teamStore.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Documentation Reviewer",
 		MemberKey: "documentation-reviewer",
 		SessionID: "mate-session",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -2773,10 +2773,10 @@ func TestLocalActorRegistry_SyncTeamTeammateAgentWritesRegistry(t *testing.T) {
 		t.Fatalf("NewSQLiteGlobalAgentRegistryStore: %v", err)
 	}
 	defer agentStore.Close()
-	teamID, err := teamStore.CreateTeam(context.Background(), team.Team{
+	teamID, err := teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-sync",
 		LeadSessionID: rootSession.ID,
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -2787,13 +2787,13 @@ func TestLocalActorRegistry_SyncTeamTeammateAgentWritesRegistry(t *testing.T) {
 		RuntimeSession: rootSession,
 		SessionUserID:  userID,
 	}
-	mate := team.Teammate{
+	mate := team.RunWorker{
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Reviewer",
 		MemberKey: "reviewer",
 		SessionID: "mate-session",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}
 	if err := host.ActorRegistry.SyncTeamTeammateAgent(context.Background(), nil, mate); err != nil {
 		t.Fatalf("SyncTeamTeammateAgent: %v", err)
@@ -4209,17 +4209,17 @@ func TestLocalTeamLifecycleService_SyncLoopsFiltersToBaseLeadSession(t *testing.
 	}
 	defer store.Close()
 
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-current",
 		LeadSessionID: "current-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam current: %v", err)
 	}
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-old",
 		LeadSessionID: "old-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam old: %v", err)
 	}
@@ -4262,7 +4262,7 @@ func TestLocalTeamLifecycleService_SyncLoopsFiltersToBaseLeadSession(t *testing.
 		t.Fatalf("unexpected loop started payload: %+v", started.Payload)
 	}
 
-	if err := store.UpdateTeamStatus(context.Background(), "team-current", team.TeamStatusPaused); err != nil {
+	if err := store.UpdateRunStatus(context.Background(), "team-current", team.RunStatusPaused); err != nil {
 		t.Fatalf("UpdateTeamStatus paused: %v", err)
 	}
 	lifecycle.SyncLoops()
@@ -4292,10 +4292,10 @@ func TestLocalTeamLifecycleService_SyncLoopsRepairsActiveTeamWithoutTeammates(t 
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-repair",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 		MaxTeammates:  2,
 	})
 	if err != nil {
@@ -4328,7 +4328,7 @@ func TestLocalTeamLifecycleService_SyncLoopsRepairsActiveTeamWithoutTeammates(t 
 
 	lifecycle.SyncLoops()
 
-	teammates, err := store.ListTeammates(context.Background(), teamID)
+	teammates, err := store.ListRunWorkers(context.Background(), teamID)
 	if err != nil {
 		t.Fatalf("ListTeammates: %v", err)
 	}
@@ -4350,17 +4350,17 @@ func TestLocalChatRuntimeHost_DispatchTeamLifecycleEventUsesTeamLeadSession(t *t
 	}
 	defer store.Close()
 
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-old",
 		LeadSessionID: "old-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam old: %v", err)
 	}
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-current",
 		LeadSessionID: "current-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam current: %v", err)
 	}
@@ -4468,26 +4468,26 @@ func TestLocalChatRuntimeHost_TeamCompletedClosesNonLeadTeammateSessions(t *test
 		startedMateSessionID = "mate-started-session"
 		idleMateSessionID    = "mate-idle-session"
 	)
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: leadSessionID,
-		Status:        team.TeamStatusDone,
+		Status:        team.RunStatusDone,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := store.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-started",
 		TeamID:    teamID,
 		SessionID: startedMateSessionID,
-		State:     team.TeammateStateBusy,
+		State:     team.RunWorkerStateBusy,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate started: %v", err)
 	}
-	if _, err := store.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-idle",
 		TeamID:    teamID,
 		SessionID: idleMateSessionID,
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate idle: %v", err)
 	}
@@ -4527,14 +4527,14 @@ func TestLocalChatRuntimeHost_TeamCompletedClosesNonLeadTeammateSessions(t *test
 		Type:   "team.completed",
 		TeamID: teamID,
 		Payload: map[string]interface{}{
-			"status": string(team.TeamStatusDone),
+			"status": string(team.RunStatusDone),
 		},
 	})
 	host.publishTeamLifecycleEvent(team.TeamEvent{
 		Type:   "team.completed",
 		TeamID: teamID,
 		Payload: map[string]interface{}{
-			"status": string(team.TeamStatusDone),
+			"status": string(team.RunStatusDone),
 		},
 	})
 
@@ -4570,21 +4570,21 @@ func TestLocalChatRuntimeHost_TeamCompletedClosesNonLeadTeammateSessions(t *test
 		t.Fatalf("expected lead session to remain open, got state %s", leadSession.State)
 	}
 
-	teammates, err := store.ListTeammates(context.Background(), teamID)
+	teammates, err := store.ListRunWorkers(context.Background(), teamID)
 	if err != nil {
 		t.Fatalf("ListTeammates: %v", err)
 	}
 	if len(teammates) != 2 {
 		t.Fatalf("expected two teammates, got %+v", teammates)
 	}
-	states := map[string]team.TeammateState{}
+	states := map[string]team.RunWorkerState{}
 	for _, teammate := range teammates {
 		states[teammate.ID] = teammate.State
 	}
-	if states["mate-started"] != team.TeammateStateBusy {
+	if states["mate-started"] != team.RunWorkerStateBusy {
 		t.Fatalf("expected started teammate state to remain busy, got %+v", teammates)
 	}
-	if states["mate-idle"] != team.TeammateStateIdle {
+	if states["mate-idle"] != team.RunWorkerStateIdle {
 		t.Fatalf("expected idle teammate state to remain idle, got %+v", teammates)
 	}
 }
@@ -4601,18 +4601,18 @@ func TestLocalTeamLifecycleService_DelaysTeammateCleanupUntilRuntimeIdle(t *test
 		leadSessionID = "lead-session"
 		mateSessionID = "mate-session"
 	)
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: leadSessionID,
-		Status:        team.TeamStatusDone,
+		Status:        team.RunStatusDone,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := store.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: mateSessionID,
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -4649,7 +4649,7 @@ func TestLocalTeamLifecycleService_DelaysTeammateCleanupUntilRuntimeIdle(t *test
 		t.Fatalf("GetOrCreate mate: %v", err)
 	}
 
-	lifecycle.closeTerminalTeammatesAsync(teamID)
+	lifecycle.closeTerminalWorkersAsync(teamID)
 	time.Sleep(250 * time.Millisecond)
 
 	if _, exists := host.SessionHub.Get(mateSessionID); !exists {
@@ -4696,18 +4696,18 @@ func TestLocalChatRuntimeHost_ReplayedTerminalEventClosesNonLeadTeammateSessions
 		leadSessionID = "lead-session"
 		mateSessionID = "mate-session"
 	)
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: leadSessionID,
-		Status:        team.TeamStatusDone,
+		Status:        team.RunStatusDone,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := store.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := store.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: mateSessionID,
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -4715,7 +4715,7 @@ func TestLocalChatRuntimeHost_ReplayedTerminalEventClosesNonLeadTeammateSessions
 		Type:   "team.completed",
 		TeamID: teamID,
 		Payload: map[string]interface{}{
-			"status": string(team.TeamStatusDone),
+			"status": string(team.RunStatusDone),
 		},
 	}); err != nil {
 		t.Fatalf("AppendTeamEvent: %v", err)
@@ -4786,7 +4786,7 @@ func TestLocalChatRuntimeHost_DelegatesToConfiguredTeamLifecycleService(t *testi
 		Type:   "team.completed",
 		TeamID: "team-1",
 		Payload: map[string]interface{}{
-			"status": string(team.TeamStatusDone),
+			"status": string(team.RunStatusDone),
 		},
 	})
 	host.replayStoredTerminalTeamLifecycleEvents("team-2")

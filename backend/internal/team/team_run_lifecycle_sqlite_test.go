@@ -29,10 +29,10 @@ func TestSQLiteTeamRunPauseResumeCancelIdempotency(t *testing.T) {
 	assert.Equal(t, "paused", paused.Phase)
 	assert.Equal(t, TeamRunOperationStatusCompleted, pauseOp.Status)
 	assert.Equal(t, pauseOp.EventSeq, paused.EventSeq)
-	legacy, err := store.GetTeam(ctx, run.ID)
+	legacy, err := store.GetRun(ctx, run.ID)
 	require.NoError(t, err)
 	require.NotNil(t, legacy)
-	assert.Equal(t, TeamStatusPaused, legacy.Status)
+	assert.Equal(t, RunStatusPaused, legacy.Status)
 
 	replayed, replayedOp, err := store.PauseTeamRun(ctx, TeamRunLifecycleRequest{
 		OwnerID:         run.OwnerID,
@@ -72,14 +72,14 @@ func TestSQLiteTeamRunPauseResumeCancelIdempotency(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, canceled)
 	require.NotNil(t, cancelOp)
-	assert.Equal(t, string(TeamStatusCanceled), canceled.Status)
+	assert.Equal(t, string(RunStatusCanceled), canceled.Status)
 	assert.Equal(t, TeamRunPhaseTerminal, canceled.Phase)
 	assert.Equal(t, cancelOp.EventSeq, canceled.EventSeq)
 	assert.Equal(t, TeamRunSummaryNotApplicable, canceled.SummaryState)
-	legacy, err = store.GetTeam(ctx, run.ID)
+	legacy, err = store.GetRun(ctx, run.ID)
 	require.NoError(t, err)
 	require.NotNil(t, legacy)
-	assert.Equal(t, TeamStatusCanceled, legacy.Status)
+	assert.Equal(t, RunStatusCanceled, legacy.Status)
 	explicit, err := IsExplicitTeamRunCancellation(ctx, store, run.ID)
 	require.NoError(t, err)
 	require.True(t, explicit)
@@ -99,7 +99,7 @@ func TestSyncTeamRunTerminalStatePreservesExplicitCancel(t *testing.T) {
 		require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 		current, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 		require.NoError(t, err)
-		require.Equal(t, string(TeamStatusCanceled), current.Status)
+		require.Equal(t, string(RunStatusCanceled), current.Status)
 		assert.Equal(t, TeamRunSummaryNotApplicable, current.SummaryState)
 		assert.Equal(t, canceled.TerminalAt, current.TerminalAt)
 		return current
@@ -120,7 +120,7 @@ func TestSQLiteTeamRunCancellationRejectsForeignRunEvent(t *testing.T) {
 	ctx := t.Context()
 	store := newTestStore(t)
 	run := newStartedTeamRunForLifecycleTest(t, store)
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusCanceled))
+	require.NoError(t, store.UpdateRunStatus(ctx, run.ID, RunStatusCanceled))
 	_, err := store.AppendTeamEvent(ctx, TeamEvent{TeamID: run.ID,
 		Type: "team.run.canceled", Payload: map[string]any{"run_id": "other-run"}})
 	require.NoError(t, err)
@@ -129,8 +129,8 @@ func TestSQLiteTeamRunCancellationRejectsForeignRunEvent(t *testing.T) {
 	require.False(t, explicit)
 	require.ErrorContains(t, store.SyncTeamRunTerminalState(ctx, run.ID), "invalid cancellation event")
 	reported := false
-	_, err = ReconcileTerminalTeamState(ctx, TerminalTeamServices{
-		Store: store, OnTerminal: func(context.Context, string, TerminalTeamResult) { reported = true },
+	_, err = ReconcileTerminalRunState(ctx, TerminalRunServices{
+		Store: store, OnTerminal: func(context.Context, string, TerminalRunResult) { reported = true },
 	}, run.ID)
 	require.ErrorContains(t, err, "invalid cancellation event")
 	assert.False(t, reported)
@@ -143,8 +143,8 @@ func TestSQLiteTeamRunControlCannotOverwriteUnprojectedCompletion(t *testing.T) 
 	ctx := context.Background()
 	store := newTestStore(t)
 	run := newStartedTeamRunForLifecycleTest(t, store)
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusDone))
-	appendLifecycleTeamCompleted(t, store, run.ID, TeamStatusDone)
+	require.NoError(t, store.UpdateRunStatus(ctx, run.ID, RunStatusDone))
+	appendLifecycleTeamCompleted(t, store, run.ID, RunStatusDone)
 	// The Team has committed its outcome but the product projection is still active.
 	req := TeamRunLifecycleRequest{
 		OwnerID: run.OwnerID, WorkspaceID: run.WorkspaceID, RunID: run.ID,
@@ -157,7 +157,7 @@ func TestSQLiteTeamRunControlCannotOverwriteUnprojectedCompletion(t *testing.T) 
 	require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 	projected, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 	require.NoError(t, err)
-	require.Equal(t, string(TeamStatusDone), projected.Status)
+	require.Equal(t, string(RunStatusDone), projected.Status)
 	require.Equal(t, run.Version+1, projected.Version)
 }
 
@@ -208,12 +208,12 @@ func TestSQLiteTeamRunRetryAndReplanCreateAttemptLineage(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 	run := newStartedTeamRunForLifecycleTest(t, store)
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, TeamStatusFailed))
+	require.NoError(t, store.UpdateRunStatus(ctx, run.ID, RunStatusFailed))
 	require.NoError(t, store.SyncTeamRunTerminalState(ctx, run.ID))
 	failed, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 	require.NoError(t, err)
 	require.NotNil(t, failed)
-	require.Equal(t, string(TeamStatusFailed), failed.Status)
+	require.Equal(t, string(RunStatusFailed), failed.Status)
 
 	retry, retryOp, err := store.RetryTeamRun(ctx, TeamRunAttemptRequest{
 		OwnerID:         failed.OwnerID,

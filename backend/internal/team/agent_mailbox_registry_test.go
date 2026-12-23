@@ -12,7 +12,7 @@ func TestAgentControlMailboxRegistryReadsUnifiedMailboxRecords(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID := "task-1"
 	messageID, err := store.InsertMail(ctx, MailMessage{

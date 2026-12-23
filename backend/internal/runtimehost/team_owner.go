@@ -8,7 +8,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-// TeamOwnerAllowed reports whether a supervisor may start a team loop without
+// RunOwnerAllowed reports whether a supervisor may start a team loop without
 // first racing another durable owner. It is advisory for scheduling only: the
 // orchestrator still acquires and renews the authoritative lease in RunWithWake,
 // so a stale lease always fails closed there.
@@ -20,7 +20,7 @@ import (
 // loop here would silently hide an active Team until the next scan interval.
 // Let the loop attempt the authoritative acquire instead; RunWithWake still
 // fences every owner with the durable lease before it can schedule work.
-func TeamOwnerAllowed(ctx context.Context, store team.Store, teamID, ownerID string, now time.Time) bool {
+func RunOwnerAllowed(ctx context.Context, store team.Store, teamID, ownerID string, now time.Time) bool {
 	if store == nil {
 		return true
 	}

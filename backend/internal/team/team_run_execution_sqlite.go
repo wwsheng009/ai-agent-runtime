@@ -13,7 +13,7 @@ func (s *SQLiteStore) ListTeamRunTasks(
 	ownerID, workspaceID, runID string,
 	filter TaskFilter,
 ) ([]Task, error) {
-	run, err := s.teamRunForExecutionRead(ctx, ownerID, workspaceID, runID)
+	run, err := s.runForExecutionRead(ctx, ownerID, workspaceID, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -28,26 +28,26 @@ func (s *SQLiteStore) ListTeamRunTasks(
 	return tasks, nil
 }
 
-// ListTeamRunTeammates returns the worker records for a Run.
-func (s *SQLiteStore) ListTeamRunTeammates(
+// ListTeamRunWorkers returns the worker records for a Run.
+func (s *SQLiteStore) ListTeamRunWorkers(
 	ctx context.Context,
 	ownerID, workspaceID, runID string,
-) ([]Teammate, error) {
-	run, err := s.teamRunForExecutionRead(ctx, ownerID, workspaceID, runID)
+) ([]RunWorker, error) {
+	run, err := s.runForExecutionRead(ctx, ownerID, workspaceID, runID)
 	if err != nil {
 		return nil, err
 	}
 	if run == nil {
 		return nil, ErrTeamRunNotFound
 	}
-	teammates, err := s.ListTeammates(ctx, run.ID)
+	workers, err := s.ListRunWorkers(ctx, run.ID)
 	if err != nil {
 		return nil, err
 	}
-	return teammates, nil
+	return workers, nil
 }
 
-func (s *SQLiteStore) teamRunForExecutionRead(
+func (s *SQLiteStore) runForExecutionRead(
 	ctx context.Context,
 	ownerID, workspaceID, runID string,
 ) (*TeamRun, error) {
@@ -60,5 +60,3 @@ func (s *SQLiteStore) teamRunForExecutionRead(
 	}
 	return run, nil
 }
-
-var _ TeamRunExecutionReader = (*SQLiteStore)(nil)

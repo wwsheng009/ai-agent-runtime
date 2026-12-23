@@ -28,7 +28,7 @@ export function RunPreflightFindingGroup({
           const text = preflightFindingText(translate, finding);
           return (
             <li
-              key={`${finding.code}-${finding.task_id ?? finding.teammate_id ?? finding.path ?? index}`}
+              key={`${finding.code}-${finding.task_id ?? finding.worker_id ?? finding.path ?? index}`}
               className={cn(
                 "rounded-control border px-3 py-2 text-sm leading-6",
                 finding.severity === "blocker"
@@ -49,10 +49,10 @@ export function RunPreflightFindingGroup({
                     })}
                   </span>
                 ) : null}
-                {finding.teammate_id ? (
+                {finding.worker_id ? (
                   <span className="font-mono text-[11px] text-muted-foreground">
-                    {t("panels.teamsPanels.runs.findingTeammate", {
-                      id: finding.teammate_id,
+                    {t("panels.teamsPanels.runs.findingWorker", {
+                      id: finding.worker_id,
                     })}
                   </span>
                 ) : null}

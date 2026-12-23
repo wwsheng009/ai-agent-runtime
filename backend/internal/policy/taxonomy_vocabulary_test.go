@@ -67,10 +67,6 @@ func TestRetiredSpellingsValidateThroughTheSingleVocabulary(t *testing.T) {
 		"spawn_agent", "send_message", "followup_task",
 		"send_input", "wait_agent", "close_agent",
 		"resume_agent", "resolve_agent_approval",
-		// team 家族
-		"wait_team", "send_team_message", "read_mailbox_digest",
-		"read_task_spec", "read_task_context", "report_task_outcome",
-		"block_current_task",
 		// plan 家族
 		"enter_plan_mode", "exit_plan_mode",
 	}
@@ -103,7 +99,7 @@ func TestBrokerCanonicalFamiliesAreRegisteredInTaxonomy(t *testing.T) {
 		"subagent_close", "subagent_resume", "subagent_apply_worktree",
 		"subagent_discard_worktree",
 		"team_run_create", "team_run_start", "team_run_status", "team_run_plan_propose", "team_wait", "team_send", "team_mailbox", "team_task_spec",
-		"team_task_context", "team_task_report", "team_task_block",
+		"team_task_context", "team_task_report",
 		"schedule_create", "schedule_list", "schedule_update", "schedule_delete",
 		"todos", "artifact_read", "get_goal", "update_goal",
 	}

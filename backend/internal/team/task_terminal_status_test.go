@@ -33,10 +33,10 @@ func TestCancelledIsATerminalTaskStatus(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-cancel"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-cancel"})
 	require.NoError(t, err)
 	assignee := "member-cancel"
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: assignee, TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: assignee, TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 
 	leaseUntil := time.Now().UTC().Add(5 * time.Minute)
@@ -54,11 +54,11 @@ func TestCancelledIsATerminalTaskStatus(t *testing.T) {
 
 	// 1) cancelled 必须能作为终态目标提交。
 	record, err := registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{
-		ID:         taskID,
-		Workflow:   agentcontrol.WorkflowSpawnTeam,
-		Status:     string(TaskStatusCancelled),
-		Summary:    "cancelled by user",
-		TeammateID: assignee,
+		ID:       taskID,
+		Workflow: agentcontrol.WorkflowSpawnTeam,
+		RunID:    teamID,
+		Status:   string(TaskStatusCancelled),
+		Summary:  "cancelled by user",
 	})
 	require.NoError(t, err, "cancelled 必须被接受为终态目标")
 	require.NotNil(t, record)
@@ -70,10 +70,10 @@ func TestCancelledIsATerminalTaskStatus(t *testing.T) {
 	require.Equal(t, TaskStatusCancelled, persisted.Status)
 	require.Nil(t, persisted.Assignee, "进入终态必须释放 assignee")
 
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateIdle, mate.State, "进入终态必须让 teammate 回到 idle")
+	require.Equal(t, RunWorkerStateIdle, mate.State, "进入终态必须让 teammate 回到 idle")
 
 	// 2) 终态不可迁移到另一个终态。
 	_, err = registry.UpdateAgentControlTaskTerminal(ctx, agentcontrol.TaskTerminalUpdateRequest{

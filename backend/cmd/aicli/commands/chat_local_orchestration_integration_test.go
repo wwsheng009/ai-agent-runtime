@@ -35,10 +35,10 @@ func TestAwaitNoInteractiveLocalTeamDrainResolvesActiveTeamFromStore(t *testing.
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	defer teamStore.Close()
-	if _, err := teamStore.CreateTeam(context.Background(), team.Team{
+	if _, err := teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-drain",
 		LeadSessionID: runtimeSession.ID,
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -235,7 +235,7 @@ func newLocalOrchestrationTestHost(t *testing.T, manager *runtimechat.SessionMan
 		mailbox := team.NewMailboxService(host.TeamStore)
 		host.Orchestrator.Mailbox = mailbox
 		host.Orchestrator.Dispatcher = host.ActorRegistry
-		host.Orchestrator.Runner = &team.TeammateRunner{
+		host.Orchestrator.Runner = &team.WorkerRunner{
 			Sessions: host.ActorRegistry,
 			Mailbox:  mailbox,
 			Context:  team.NewContextBuilder(teamStore),

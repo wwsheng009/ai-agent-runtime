@@ -241,7 +241,7 @@ func validateAmbientTeamBinding(session *ChatSession, store team.Store) {
 	if binding == nil {
 		return
 	}
-	record, err := store.GetTeam(contextBackground(), binding.TeamID)
+	record, err := store.GetRun(contextBackground(), binding.TeamID)
 	if err != nil || record == nil {
 		fmt.Fprintf(os.Stderr, "Warning: 清理失效的 active team 绑定: %s\n", binding.TeamID)
 		session.runtimeCtxMu.Lock()
@@ -319,7 +319,7 @@ func inferAmbientTeamBinding(session *ChatSession, runtimeSession *runtimechat.S
 				session.ActiveTeam.PermissionMode = session.PermissionMode
 			}
 			return
-		case toolbroker.ToolTeamTaskSpec, toolbroker.ToolTeamTaskContext, toolbroker.ToolTeamTaskReport, toolbroker.ToolTeamTaskBlock:
+		case toolbroker.ToolTeamTaskSpec, toolbroker.ToolTeamTaskContext, toolbroker.ToolTeamTaskReport:
 			teamID := firstNonEmptyChatValue(payloadStringValue(payload["team_id"]), payloadNestedStringValue(payload, "spec", "team_id"))
 			taskID := firstNonEmptyChatValue(payloadStringValue(payload["task_id"]), payloadNestedStringValue(payload, "spec", "task_id"))
 			if teamID == "" && session.ActiveTeam == nil {
@@ -333,7 +333,7 @@ func inferAmbientTeamBinding(session *ChatSession, runtimeSession *runtimechat.S
 			}
 			if taskID != "" {
 				session.ActiveTeam.TaskID = taskID
-			} else if toolName == toolbroker.ToolTeamTaskReport || toolName == toolbroker.ToolTeamTaskBlock {
+			} else if toolName == toolbroker.ToolTeamTaskReport {
 				session.ActiveTeam.TaskID = ""
 			}
 			if session.ActiveTeam.AgentID == "" {

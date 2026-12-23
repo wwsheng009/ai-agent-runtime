@@ -50,7 +50,7 @@ func TestSQLiteTeamRunDraftStoresEffectiveSettingsAndProjectsLimits(t *testing.T
 	})
 	require.NoError(t, err)
 	require.NotNil(t, started)
-	legacy, err := store.GetTeam(ctx, started.ID)
+	legacy, err := store.GetRun(ctx, started.ID)
 	require.NoError(t, err)
 	require.NotNil(t, legacy)
 	assert.Equal(t, 0, legacy.MaxTeammates, "max_concurrency must not rewrite roster capacity")

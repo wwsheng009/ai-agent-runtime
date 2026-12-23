@@ -190,7 +190,7 @@ func controlPlaneToolCapabilities(normalizedToolName string) ([]Capability, bool
 		return []Capability{CapReadOnly, CapAgentManagement}, true
 	case "subagent_spawn", "subagent_send", "subagent_followup", "subagent_input", "subagent_close", "subagent_resume", "subagent_approve", "subagent_answer", "team_send":
 		return []Capability{CapReadOnly, CapAgentManagement}, true
-	case "subagent_wait", "team_wait", "team_mailbox", "team_task_spec", "team_task_context", "team_task_report", "team_task_block":
+	case "subagent_wait", "team_wait", "team_mailbox", "team_task_spec", "team_task_context", "team_task_report":
 		return []Capability{CapReadOnly}, true
 	case "team_run_create", "team_run_start":
 		// Team Run creation/start mutates the durable orchestration control

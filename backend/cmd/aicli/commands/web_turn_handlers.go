@@ -219,7 +219,8 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 			chatWebPayloadInt(event.Payload["steps"]), event.Payload)
 
 	case runtimechat.EventSessionInterrupted:
-		r.finish("", event.SessionID, "interrupted", "", 0, event.Payload)
+		turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
+		r.finish(turnID, event.SessionID, "interrupted", "", 0, event.Payload)
 
 	case runtimechat.EventAssistantMessage, "assistant.message":
 		// 记录本轮最后一条 assistant 消息的预览，供 /web/api/turn 直接给摘要
@@ -234,15 +235,24 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 	}
 }
 
-// finish 收尾指定 turn；turnID 为空时收尾该会话最近一条 running 记录。
+// finish 收尾指定 turn；turnID 为空时收尾该会话最近一条 running/waiting 记录。
 // payload 为终态事件载荷（可为 nil），优先从中取本轮 usage——actor 在结算时刻
 // 已把 result.Usage 写入载荷，这是无竞态的权威增量；会话计数器只是兜底。
 func (r *chatWebTurnRecorder) finish(turnID, sessionID, status, errText string, steps int, payload map[string]interface{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	record := r.records[turnID]
-	if turnID == "" || record == nil || record.Status != "running" {
-		record = r.latestRunningLocked(sessionID)
+	if turnID == "" {
+		// Only legacy, unidentified events may use the latest open turn. A
+		// delayed identified event must never finish a different, newer turn.
+		for i := len(r.order) - 1; i >= 0; i-- {
+			candidate := r.records[r.order[i]]
+			if candidate != nil && (candidate.Status == "running" || candidate.Status == "waiting") &&
+				(sessionID == "" || candidate.SessionID == "" || candidate.SessionID == sessionID) {
+				record = candidate
+				break
+			}
+		}
 	}
 	if record == nil && turnID != "" {
 		// 冷启动首回合兜底：能力面（含 EventBus）在 turn 进行中才懒装载，
@@ -261,7 +271,8 @@ func (r *chatWebTurnRecorder) finish(turnID, sessionID, status, errText string, 
 		r.order = append(r.order, turnID)
 		r.pruneLocked()
 	}
-	if record == nil || record.Status != "running" {
+	if record == nil || (record.Status != "running" && record.Status != "waiting") ||
+		(sessionID != "" && record.SessionID != "" && record.SessionID != sessionID) {
 		return
 	}
 	now := time.Now()

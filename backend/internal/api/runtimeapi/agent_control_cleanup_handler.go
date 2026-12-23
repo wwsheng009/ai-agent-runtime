@@ -69,7 +69,7 @@ func (h *Handler) AgentControlCleanup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	controller := &sessionAgentController{handler: h}
-	children := agentcontrol.QuotaChildren(records)
+	children := agentcontrol.ActiveChildren(records)
 	observations := controller.observeQuotaChildren(ctx, children)
 	idle := time.Duration(req.IdleMs) * time.Millisecond
 	now := time.Now().UTC()
@@ -107,8 +107,10 @@ func (h *Handler) AgentControlCleanup(w http.ResponseWriter, r *http.Request) {
 		controller.publishAgentReclaimEvent(rootSessionID, rootSessionID, agentcontrol.ReclaimSourceManualCleanup, outcome)
 	}
 	if remaining, listErr := store.ListAgentControlAgents(ctx, filter); listErr == nil {
-		report.RemainingQuotaChildren = len(agentcontrol.QuotaChildren(remaining))
+		report.RemainingQuotaChildren = len(agentcontrol.ActiveChildren(remaining))
 		response["remaining_quota_children"] = report.RemainingQuotaChildren
+		response["remaining_active_children"] = report.RemainingQuotaChildren
+		response["remaining_execution_occupants"] = len(agentcontrol.QuotaChildren(remaining))
 	}
 	response["reclaimed"] = outcome.Reclaimed()
 	response["failed"] = outcome.Failed

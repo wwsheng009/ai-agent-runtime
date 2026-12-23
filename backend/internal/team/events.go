@@ -2,14 +2,51 @@ package team
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 )
 
+const teamLifecycleReplayLimit = 16
+
+// IsReplayableTeamLifecycleEvent reports whether an event may be replayed as
+// a user-visible lifecycle update after its owning Run has settled.
+func IsReplayableTeamLifecycleEvent(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "task.completed", "task.failed", "team.completed":
+		return true
+	default:
+		return false
+	}
+}
+
+// ReadReplayableTeamLifecycleEvents loads the bounded durable event page used
+// by host lifecycle adapters and applies the shared replay policy.
+func ReadReplayableTeamLifecycleEvents(
+	ctx context.Context,
+	store Store,
+	teamID string,
+) ([]TeamEventRecord, error) {
+	if store == nil {
+		return nil, nil
+	}
+	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID, Limit: teamLifecycleReplayLimit})
+	if err != nil {
+		return nil, err
+	}
+	replayable := make([]TeamEventRecord, 0, len(events))
+	for _, event := range events {
+		if IsReplayableTeamLifecycleEvent(event.Type) {
+			replayable = append(replayable, event)
+		}
+	}
+	return replayable, nil
+}
+
 // TeamEvent describes a team-level lifecycle event.
 type TeamEvent struct {
 	Type      string                 `json:"type"`
-	TeamID    string                 `json:"team_id"`
+	TeamID    string                 `json:"run_id"`
 	Payload   map[string]interface{} `json:"payload,omitempty"`
 	Timestamp time.Time              `json:"timestamp"`
 }

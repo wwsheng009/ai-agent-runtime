@@ -198,7 +198,7 @@ func (r *localActorRegistry) DispatchTeamMailboxMessage(ctx context.Context, mes
 	return nil
 }
 
-func (r *localActorRegistry) SyncTeamTeammateAgent(ctx context.Context, previous *team.Teammate, mate team.Teammate) error {
+func (r *localActorRegistry) SyncTeamTeammateAgent(ctx context.Context, previous *team.RunWorker, mate team.RunWorker) error {
 	if r == nil || r.Host == nil || r.Host.TeamStore == nil {
 		return nil
 	}
@@ -210,14 +210,14 @@ func (r *localActorRegistry) SyncTeamTeammateAgent(ctx context.Context, previous
 	if teamID == "" || sessionID == "" {
 		return nil
 	}
-	record, err := r.Host.TeamStore.GetTeam(ctx, teamID)
+	record, err := r.Host.TeamStore.GetRun(ctx, teamID)
 	if err != nil || record == nil {
 		return err
 	}
 	return r.upsertTeamTeammateAgentRecordByProjection(ctx, mate)
 }
 
-func (r *localActorRegistry) closeStaleTeamTeammateAgentRecord(ctx context.Context, previous *team.Teammate, mate team.Teammate) error {
+func (r *localActorRegistry) closeStaleTeamTeammateAgentRecord(ctx context.Context, previous *team.RunWorker, mate team.RunWorker) error {
 	store := r.localAgentRegistryStore()
 	if store == nil || r == nil || r.Host == nil || r.Host.TeamStore == nil || previous == nil {
 		return nil
@@ -237,7 +237,7 @@ func (r *localActorRegistry) closeStaleTeamTeammateAgentRecord(ctx context.Conte
 	return err
 }
 
-func (r *localActorRegistry) upsertTeamTeammateAgentRecordByProjection(ctx context.Context, mate team.Teammate) error {
+func (r *localActorRegistry) upsertTeamTeammateAgentRecordByProjection(ctx context.Context, mate team.RunWorker) error {
 	store := r.localAgentRegistryStore()
 	if store == nil {
 		return nil
@@ -266,7 +266,7 @@ func (r *localActorRegistry) upsertTeamTeammateAgentRecordByProjection(ctx conte
 	return err
 }
 
-func (r *localActorRegistry) teamTeammateAgentRecordProjection(ctx context.Context, mate team.Teammate) (agentcontrol.AgentRecord, bool, error) {
+func (r *localActorRegistry) teamTeammateAgentRecordProjection(ctx context.Context, mate team.RunWorker) (agentcontrol.AgentRecord, bool, error) {
 	if r == nil || r.Host == nil || r.Host.TeamStore == nil {
 		return agentcontrol.AgentRecord{}, false, nil
 	}
@@ -275,7 +275,7 @@ func (r *localActorRegistry) teamTeammateAgentRecordProjection(ctx context.Conte
 	if teamID == "" || sessionID == "" {
 		return agentcontrol.AgentRecord{}, false, nil
 	}
-	record, err := r.Host.TeamStore.GetTeam(ctx, teamID)
+	record, err := r.Host.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return agentcontrol.AgentRecord{}, false, err
 	}
@@ -551,11 +551,11 @@ func (r *localTeamTaskRouteResolver) parentDefaults(ctx context.Context, request
 		ctx = context.Background()
 	}
 	var parentSession *runtimechat.Session
-	parentSessionID := strings.TrimSpace(request.Team.LeadSessionID)
+	parentSessionID := strings.TrimSpace(request.Run.LeadSessionID)
 	if parentSessionID == "" && r != nil && r.Host != nil && r.Host.TeamStore != nil {
-		teamID := firstNonEmptyChatValue(strings.TrimSpace(request.Team.ID), strings.TrimSpace(request.Task.TeamID))
+		teamID := firstNonEmptyChatValue(strings.TrimSpace(request.Run.ID), strings.TrimSpace(request.Task.TeamID))
 		if teamID != "" {
-			if record, err := r.Host.TeamStore.GetTeam(ctx, teamID); err == nil && record != nil {
+			if record, err := r.Host.TeamStore.GetRun(ctx, teamID); err == nil && record != nil {
 				parentSessionID = strings.TrimSpace(record.LeadSessionID)
 			}
 		}
@@ -858,13 +858,12 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 	}
 	queued := false
 	if message := strings.TrimSpace(args.Message); message != "" {
-		// Delegated spawn runs are independent of this turn's clean completion:
-		// otherwise a parent that finishes (or parks) while its child is still
-		// working cancels the child via the inherited run context. Explicit
-		// interrupts, failures and deadlines still propagate.
-		if err := actor.SubmitChildPromptAsync(ctx, message, toolbroker.SpawnAgentRunMetaFromContext(childSession)); err != nil {
+		mail := toolbroker.BuildSpawnAgentMailboxMessage(parentSessionID, sessionID, message, childSession)
+		if _, err := runtimechat.DeliverMailboxEventFirstDurable(ctx, r.Host.EventStore, r.Host.EventBus, sessionID, mail); err != nil {
 			return nil, rollbackSpawnFailure(fmt.Errorf("queue child prompt: %w", err))
 		}
+		// Delivery, not run execution, is the sender's acceptance boundary.
+		actor.Start()
 		queued = true
 	}
 	result, err := r.agentSnapshot(ctx, sessionID)
@@ -1550,19 +1549,22 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	if strings.TrimSpace(localChildPayloadString(payload, "batch_id")) == "" {
 		// Batch tasks are published once by subagent_child_report_outbox in the
 		// task terminal transaction. Only a lightweight spawn needs this adapter.
-		if err := agentmailboxadapter.DirectChildReport(
-			ctx,
-			r.Host.AgentMailbox,
-			parentSessionID,
-			childSessionID,
-			childType,
-			localSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID),
-			status,
-			event,
-			payload,
-			"",
-			agentcontrol.ContextInt64(childSession, toolbroker.AgentSessionContextExecutionGeneration),
-		); err != nil {
+		err := retryLocalDirectChildReport(ctx, func(reportCtx context.Context) error {
+			return agentmailboxadapter.DirectChildReport(
+				reportCtx,
+				r.Host.AgentMailbox,
+				parentSessionID,
+				childSessionID,
+				childType,
+				localSessionContextString(childSession, toolbroker.AgentSessionContextParentTurnID),
+				status,
+				event,
+				payload,
+				"",
+				agentcontrol.ContextInt64(childSession, toolbroker.AgentSessionContextExecutionGeneration),
+			)
+		})
+		if err != nil {
 			logpkg.Warnf("local child report mailbox persistence failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
 			return false
 		}
@@ -1608,6 +1610,36 @@ func (r *localActorRegistry) handleLocalChildTerminal(ctx context.Context, paren
 	}
 	r.Host.EventBus.Publish(mirrored)
 	return true
+}
+
+// retryLocalDirectChildReport is a bounded retry at the existing completion
+// owner. It covers transient SQLite/I/O failures without adding a second
+// completion queue or background reconciler; durable startup replay remains the
+// recovery path when the store stays unavailable.
+func retryLocalDirectChildReport(ctx context.Context, report func(context.Context) error) error {
+	if report == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := report(ctx); err == nil {
+			return nil
+		} else if attempt == 2 {
+			return err
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 50 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // projectLocalAgentApproval projects a child approval or question edge into
@@ -2104,6 +2136,7 @@ func (r *localActorRegistry) materializeLocalAgentRegistry(ctx context.Context) 
 	if err != nil {
 		return err
 	}
+	occupancy, _ := store.(agentcontrol.AgentExecutionOccupancyStore)
 	for _, record := range records {
 		record = record.Normalize()
 		if record.AgentID == "" || record.RootSessionID == "" || record.AgentPath == "" {
@@ -2120,8 +2153,101 @@ func (r *localActorRegistry) materializeLocalAgentRegistry(ctx context.Context) 
 			return err
 		}
 		index.store(record)
+		if occupancy == nil || record.Closed() || record.AgentPath == "/root" ||
+			strings.EqualFold(record.AgentType, agentcontrol.AgentTypeRoot) {
+			continue
+		}
+		released, known := r.observeLocalAgentExecutionOccupancy(ctx, record)
+		if !known || (exists && existing.ExecutionReleased == released) {
+			continue
+		}
+		if _, err := occupancy.SetAgentControlAgentExecutionReleased(ctx, record.AgentID, released); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// syncLocalExecutionOccupancyForRoot refreshes only the execution-occupancy
+// bit for open child identities in one root scope (no team/session rewrite).
+func (r *localActorRegistry) syncLocalExecutionOccupancyForRoot(ctx context.Context, store agentcontrol.AgentRegistryStore, rootSessionID string) error {
+	if r == nil || store == nil {
+		return nil
+	}
+	occupancy, _ := store.(agentcontrol.AgentExecutionOccupancyStore)
+	if occupancy == nil {
+		return nil
+	}
+	records, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
+		RootSessionID: strings.TrimSpace(rootSessionID),
+	})
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		record = record.Normalize()
+		if record.Closed() || record.AgentID == "" || record.SessionID == "" ||
+			record.AgentPath == "/root" || strings.EqualFold(record.AgentType, agentcontrol.AgentTypeRoot) {
+			continue
+		}
+		released, known := r.observeLocalAgentExecutionOccupancy(ctx, record)
+		if !known || record.ExecutionReleased == released {
+			continue
+		}
+		if _, err := occupancy.SetAgentControlAgentExecutionReleased(ctx, record.AgentID, released); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// observeLocalAgentExecutionOccupancy projects execution-slot occupancy from
+// the host's live container evidence. known=false preserves the persisted bit
+// (fresh/unreadable sessions must not silently release quota).
+func (r *localActorRegistry) observeLocalAgentExecutionOccupancy(ctx context.Context, record agentcontrol.AgentRecord) (released bool, known bool) {
+	if record.Closed() {
+		return true, true
+	}
+	if r == nil || r.Host == nil {
+		return false, false
+	}
+	sessionID := strings.TrimSpace(record.SessionID)
+	if sessionID == "" {
+		return false, false
+	}
+	session, err := r.loadLocalAgentSessionMetadata(ctx, sessionID)
+	if err != nil {
+		if stderrors.Is(err, runtimechat.ErrSessionNotFound) || strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return true, true
+		}
+		return false, false
+	}
+	if session == nil {
+		return true, true
+	}
+	if isClosedLocalAgentSession(session) {
+		return true, true
+	}
+	if hub := r.Host.SessionHub; hub != nil {
+		if actor, ok := hub.Get(sessionID); ok && actor != nil {
+			if actor.LeaseLost() {
+				return true, true
+			}
+			if summary, ok := actor.StateSummary(); ok &&
+				(summary.Busy() || summary.PendingTool || summary.PendingApproval ||
+					summary.PendingQuestion || summary.ActiveJobCount > 0) {
+				return false, true
+			}
+		}
+	}
+	if state, stateErr := r.Host.loadRuntimeStatus(ctx, sessionID); stateErr == nil && state != nil {
+		if active, stateKnown := state.ExecutionOccupiesSlot(); stateKnown {
+			return !active, true
+		}
+	}
+	// Fresh or not-yet-observed containers have no runtime state yet; keep the
+	// persisted occupancy bit instead of releasing a queued spawn early.
+	return false, false
 }
 
 // localAgentRecordIndex answers "does this identity already exist?" from one
@@ -2677,7 +2803,7 @@ func (r *localActorRegistry) projectLocalTeamAgentRecords(ctx context.Context) (
 	if r == nil || r.Host == nil || r.Host.TeamStore == nil {
 		return nil, nil
 	}
-	teams, err := r.Host.TeamStore.ListTeams(ctx, team.TeamFilter{})
+	teams, err := r.Host.TeamStore.ListRuns(ctx, team.RunFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -2705,7 +2831,7 @@ func (r *localActorRegistry) projectLocalTeamAgentRecords(ctx context.Context) (
 			AgentType:     agentcontrol.AgentTypeRoot,
 			Status:        agentcontrol.AgentStatusActive,
 		})
-		teammates, err := r.Host.TeamStore.ListTeammates(ctx, teamID)
+		teammates, err := r.Host.TeamStore.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -4840,7 +4966,7 @@ func (r *localActorRegistry) enrichAgentTeamProjection(ctx context.Context, sess
 		return nil
 	}
 	if result.TeamID == "" || result.TeammateID == "" {
-		record, teammate, err := team.FindTeammateBySession(ctx, r.Host.TeamStore, session.ID)
+		record, teammate, err := team.FindRunWorkerBySession(ctx, r.Host.TeamStore, session.ID)
 		if err != nil {
 			return err
 		}
@@ -5167,7 +5293,7 @@ func (r *localActorRegistry) applyTeamTeammateAgentContext(ctx context.Context, 
 	if sessionID == "" {
 		return false, nil
 	}
-	teams, err := r.Host.TeamStore.ListTeams(ctx, team.TeamFilter{})
+	teams, err := r.Host.TeamStore.ListRuns(ctx, team.RunFilter{})
 	if err != nil {
 		return false, err
 	}
@@ -5176,7 +5302,7 @@ func (r *localActorRegistry) applyTeamTeammateAgentContext(ctx context.Context, 
 		if teamID == "" {
 			continue
 		}
-		teammates, err := r.Host.TeamStore.ListTeammates(ctx, teamID)
+		teammates, err := r.Host.TeamStore.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return false, err
 		}
@@ -5209,10 +5335,6 @@ func (r *localActorRegistry) applyTeamTeammateAgentContext(ctx context.Context, 
 						changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextRoleSnapshot, string(encoded)) || changed
 						changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextRolePromptExternal, true) || changed
 					}
-				} else {
-					// Portable file-agent defaults are only a fallback for
-					// legacy Teams without an embedded RoleSpec snapshot.
-					changed = applyLocalTeammateAgentdefSessionDefaults(session, memberKey) || changed
 				}
 			}
 			if err := r.upsertTeamTeammateAgentRecord(ctx, record, mate, session, leadSessionID, path); err != nil {
@@ -5224,45 +5346,7 @@ func (r *localActorRegistry) applyTeamTeammateAgentContext(ctx context.Context, 
 	return false, nil
 }
 
-// applyLocalTeammateAgentdefSessionDefaults projects portable agentdef
-// permission_mode / read_only onto a teammate session when not already set.
-// Explicit session values win; task runs still force complete_task via RunMeta.
-func applyLocalTeammateAgentdefSessionDefaults(session *runtimechat.Session, profile string) bool {
-	if session == nil {
-		return false
-	}
-	profile = strings.TrimSpace(profile)
-	if !agentdef.IsPortableAgentName(profile) {
-		return false
-	}
-	workspaceRoot := ""
-	if path := agentcontrol.ContextString(session, toolbroker.AgentSessionContextWorktreePath); path != "" {
-		workspaceRoot = path
-	} else if path := agentcontrol.ContextString(session, sessionmeta.WorkspacePath); path != "" {
-		workspaceRoot = path
-	}
-	profileRoot := ""
-	// ChatSession-backed sessions may store ProfileRoot only on the host session;
-	// discovery still works from project/user/builtin roots.
-	defaults, ok := agentdef.PortableSessionDefaults(profile, agentdefDiscoverOptions(workspaceRoot, profileRoot, nil))
-	if !ok {
-		return false
-	}
-	changed := false
-	if defaults.PermissionMode != "" {
-		if existing := strings.TrimSpace(agentcontrol.ContextString(session, toolbroker.AgentSessionContextPermissionMode)); existing == "" {
-			changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextPermissionMode, defaults.PermissionMode) || changed
-		}
-	}
-	if defaults.HasReadOnly && defaults.ReadOnly {
-		if _, ok := runtimeSessionContextBool(session, toolbroker.AgentSessionContextReadOnly); !ok {
-			changed = setLocalAgentSessionContextIfChanged(session, toolbroker.AgentSessionContextReadOnly, true) || changed
-		}
-	}
-	return changed
-}
-
-func (r *localActorRegistry) upsertTeamTeammateAgentRecord(ctx context.Context, record team.Team, mate team.Teammate, session *runtimechat.Session, leadSessionID, path string) error {
+func (r *localActorRegistry) upsertTeamTeammateAgentRecord(ctx context.Context, record team.RunRecord, mate team.RunWorker, session *runtimechat.Session, leadSessionID, path string) error {
 	store := r.localAgentRegistryStore()
 	if store == nil || session == nil {
 		return nil
@@ -5592,7 +5676,7 @@ func (r *localActorRegistry) resolveMailboxSessionTargets(ctx context.Context, m
 	if teamID == "" {
 		return nil, nil
 	}
-	record, err := r.Host.TeamStore.GetTeam(ctx, teamID)
+	record, err := r.Host.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -5610,7 +5694,7 @@ func (r *localActorRegistry) resolveMailboxSessionTargets(ctx context.Context, m
 		if record != nil {
 			addTarget(record.LeadSessionID)
 		}
-		teammates, err := r.Host.TeamStore.ListTeammates(ctx, teamID)
+		teammates, err := r.Host.TeamStore.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -5622,7 +5706,7 @@ func (r *localActorRegistry) resolveMailboxSessionTargets(ctx context.Context, m
 			addTarget(record.LeadSessionID)
 		}
 	default:
-		mate, err := r.Host.TeamStore.GetTeammate(ctx, toAgent)
+		mate, err := r.Host.TeamStore.GetRunWorker(ctx, toAgent)
 		if err != nil {
 			return nil, err
 		}

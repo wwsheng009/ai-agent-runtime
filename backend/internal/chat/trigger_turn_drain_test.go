@@ -245,6 +245,174 @@ func TestTriggerTurnDrainWithoutPendingMessagesIsNoop(t *testing.T) {
 	require.False(t, historyContainsUserText(h.history(t), "no trigger here"))
 }
 
+func TestExplicitSpawnDispatchRunsWithAutomaticDrainDisabled(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	h.actor.triggerTurnDrain = false
+	mail := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "run the original spawn prompt", true)
+	mail.ID = "spawn:child:parent-turn:1"
+	mail.Metadata["initial_dispatch"] = true
+	mail.Metadata["origin_turn_id"] = "parent-turn"
+	mail.Metadata["execution_generation"] = int64(1)
+	_, _, err := h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, mail)
+	require.NoError(t, err)
+	h.actor.Start()
+
+	require.Eventually(t, func() bool {
+		return historyContainsUserText(h.history(t), "run the original spawn prompt") &&
+			countEventType(h.events(t), EventTriggerTurnConsumed) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	require.False(t, historyContainsUserText(h.history(t), "[trigger_turn]"), "initial spawn prompt keeps its original body")
+	terminal := findEventType(h.events(t), EventSessionEnd)
+	require.NotNil(t, terminal)
+	require.Equal(t, "parent-turn", terminal.Payload["origin_turn_id"])
+	require.EqualValues(t, 1, terminal.Payload["execution_generation"])
+}
+
+func TestPendingInitialDispatchProbeUsesRecipientConsumedLedger(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	mail := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "recover initial dispatch", true)
+	mail.ID = "spawn:child:turn-probe:1"
+	mail.Metadata["initial_dispatch"] = true
+	mail.Metadata["origin_turn_id"] = "turn-probe"
+	mail.Metadata["execution_generation"] = int64(1)
+	_, _, err := h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, mail)
+	require.NoError(t, err)
+
+	pending, err := HasPendingInitialMailboxDispatch(context.Background(), h.session.ID, h.store, h.store)
+	require.NoError(t, err)
+	require.True(t, pending)
+	// The probe is observational; only the recipient actor's ordinary drain
+	// writes the consumed ledger.
+	require.Equal(t, 0, countEventType(h.events(t), EventTriggerTurnConsumed))
+
+	h.actor.drainTriggerTurnMailbox()
+	require.Eventually(t, func() bool {
+		return countEventType(h.events(t), EventTriggerTurnConsumed) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	pending, err = HasPendingInitialMailboxDispatch(context.Background(), h.session.ID, h.store, h.store)
+	require.NoError(t, err)
+	require.False(t, pending)
+}
+
+func TestExplicitFollowupDispatchRunsWithAutomaticDrainDisabled(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	h.actor.triggerTurnDrain = false
+	mail := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "bound follow-up must run", true)
+	mail.ID = "followup:parent-turn:1"
+	mail.Metadata["origin_turn_id"] = "parent-turn"
+	mail.Metadata["execution_generation"] = int64(1)
+	_, _, err := h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, mail)
+	require.NoError(t, err)
+
+	pending, err := HasPendingExplicitMailboxDispatch(context.Background(), h.session.ID, h.store, h.store)
+	require.NoError(t, err)
+	require.True(t, pending)
+
+	h.actor.drainTriggerTurnMailbox()
+	require.Eventually(t, func() bool {
+		return countEventType(h.events(t), EventTriggerTurnConsumed) == 1 &&
+			historyContainsUserText(h.history(t), "bound follow-up must run")
+	}, 5*time.Second, 20*time.Millisecond)
+	pending, err = HasPendingExplicitMailboxDispatch(context.Background(), h.session.ID, h.store, h.store)
+	require.NoError(t, err)
+	require.False(t, pending, "a consumed binding must not look pending")
+}
+
+func TestExplicitInterruptInputRunsWithAutomaticDrainDisabled(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	h.actor.triggerTurnDrain = false
+	mail := toolbroker.BuildAgentSignalMailboxMessage("parent", h.session.ID, toolbroker.AgentMailboxSignalInterrupt, "steer the child now")
+	mail.ID = "interrupt:parent-turn:1"
+	mail.Metadata["origin_turn_id"] = "parent-turn"
+	mail.Metadata["execution_generation"] = int64(1)
+	_, _, err := h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, mail)
+	require.NoError(t, err)
+
+	pending, err := HasPendingExplicitMailboxDispatch(context.Background(), h.session.ID, h.store, h.store)
+	require.NoError(t, err)
+	require.True(t, pending, "an unconsumed explicit interrupt is dispatcher work")
+
+	h.actor.Start()
+	require.Eventually(t, func() bool {
+		return countEventType(h.events(t), EventTriggerTurnConsumed) == 1 &&
+			historyContainsUserText(h.history(t), "steer the child now")
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		pending, probeErr := HasPendingExplicitMailboxDispatch(context.Background(), h.session.ID, h.store, h.store)
+		return probeErr == nil && !pending
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestExplicitDispatchQueuedBehindAutomaticRowRunsWithoutConsumingPrefix(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	h.actor.triggerTurnDrain = false
+	automatic := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "automatic follow-up stays queued", true)
+	automatic.ID = "automatic-behind"
+	_, _, err := h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, automatic)
+	require.NoError(t, err)
+	explicit := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "explicit work must not be blocked", true)
+	explicit.ID = "explicit-behind"
+	explicit.Metadata["origin_turn_id"] = "parent-turn"
+	explicit.Metadata["execution_generation"] = int64(1)
+	_, _, err = h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, explicit)
+	require.NoError(t, err)
+
+	h.actor.drainTriggerTurnMailbox()
+	require.Eventually(t, func() bool {
+		return countEventType(h.events(t), EventTriggerTurnConsumed) == 1 &&
+			historyContainsUserText(h.history(t), "explicit work must not be blocked")
+	}, 5*time.Second, 20*time.Millisecond)
+	consumed := findEventType(h.events(t), EventTriggerTurnConsumed)
+	require.NotNil(t, consumed)
+	require.ElementsMatch(t, []string{"explicit-behind"}, payloadStringList(consumed.Payload["message_ids"]))
+	require.EqualValues(t, 0, consumed.Payload["mailbox_seq"], "out-of-order consumption must not advance the high-water mark past the prefix")
+	require.Equal(t, true, consumed.Payload["out_of_order"])
+	require.False(t, historyContainsUserText(h.history(t), "automatic follow-up stays queued"))
+
+	// Once automatic drain is enabled, the retained prefix is retried. Its
+	// high-water mark does not re-trigger the already-consumed explicit row.
+	h.actor.triggerTurnDrain = true
+	h.actor.triggerTurnMu.Lock()
+	h.actor.triggerTurnLastAutoAt = time.Time{}
+	h.actor.triggerTurnMu.Unlock()
+	h.actor.drainTriggerTurnMailbox()
+	require.Eventually(t, func() bool {
+		return countEventType(h.events(t), EventTriggerTurnConsumed) == 2 &&
+			historyContainsUserText(h.history(t), "automatic follow-up stays queued")
+	}, 5*time.Second, 20*time.Millisecond)
+	events := h.events(t)
+	require.Equal(t, 2, countEventType(events, EventTriggerTurnConsumed))
+	require.Equal(t, 0, countEventType(events, EventTriggerTurnDropped))
+}
+
+func TestExplicitDispatchBehindThrottledAutomaticPrefixRuns(t *testing.T) {
+	h := newTriggerDrainHarness(t)
+	automatic := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "throttled automatic prefix", true)
+	automatic.ID = "throttled-auto"
+	_, _, err := h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, automatic)
+	require.NoError(t, err)
+	explicit := toolbroker.BuildAgentMailboxMessage("parent", h.session.ID, "throttled explicit dispatch", true)
+	explicit.ID = "throttled-explicit"
+	explicit.Metadata["origin_turn_id"] = "parent-turn"
+	explicit.Metadata["execution_generation"] = int64(1)
+	_, _, err = h.store.AppendAgentControlMailbox(context.Background(), h.session.ID, explicit)
+	require.NoError(t, err)
+	h.actor.triggerTurnMu.Lock()
+	h.actor.triggerTurnLastAutoAt = time.Now().UTC()
+	h.actor.triggerTurnMu.Unlock()
+
+	h.actor.drainTriggerTurnMailbox()
+	require.Eventually(t, func() bool {
+		return countEventType(h.events(t), EventTriggerTurnConsumed) == 1 &&
+			historyContainsUserText(h.history(t), "throttled explicit dispatch")
+	}, 5*time.Second, 20*time.Millisecond)
+	consumed := findEventType(h.events(t), EventTriggerTurnConsumed)
+	require.NotNil(t, consumed)
+	require.ElementsMatch(t, []string{"throttled-explicit"}, payloadStringList(consumed.Payload["message_ids"]))
+	require.Equal(t, true, consumed.Payload["out_of_order"])
+	require.False(t, historyContainsUserText(h.history(t), "throttled automatic prefix"))
+}
+
 func TestMailboxMessageRequestsTriggerTurnAcceptsBoolAndString(t *testing.T) {
 	require.True(t, MailboxMessageRequestsTriggerTurn(team.MailMessage{Metadata: map[string]interface{}{"trigger_turn": true}}))
 	require.True(t, MailboxMessageRequestsTriggerTurn(team.MailMessage{Metadata: map[string]interface{}{"trigger_turn": "true"}}))

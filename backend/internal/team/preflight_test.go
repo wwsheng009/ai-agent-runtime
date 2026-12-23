@@ -11,13 +11,13 @@ import (
 func TestPreflightTwoMemberTwoTaskDependencyPassIsDeterministic(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-pass", Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-pass", Status: RunStatusActive})
 	require.NoError(t, err)
-	for _, mate := range []Teammate{
-		{ID: "member-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateIdle},
-		{ID: "member-b", TeamID: teamID, SessionID: "session-b", State: TeammateStateIdle},
+	for _, mate := range []RunWorker{
+		{ID: "member-a", TeamID: teamID, SessionID: "session-a", State: RunWorkerStateIdle},
+		{ID: "member-b", TeamID: teamID, SessionID: "session-b", State: RunWorkerStateIdle},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	taskA, err := store.CreateTask(ctx, Task{
@@ -55,7 +55,7 @@ func TestPreflightTwoMemberTwoTaskDependencyPassIsDeterministic(t *testing.T) {
 	second, err := service.Build(ctx, teamID)
 	require.NoError(t, err)
 
-	require.True(t, first.TeamExists)
+	require.True(t, first.RunExists)
 	require.True(t, first.Ready)
 	require.Empty(t, first.Blockers)
 	require.NotContains(t, preflightCodes(first), PreflightCodePathWriteConflict)
@@ -67,10 +67,10 @@ func TestPreflightTwoMemberTwoTaskDependencyPassIsDeterministic(t *testing.T) {
 func TestPreflightUnknownAssigneeBlocks(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-assignee"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-assignee"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
-		ID: "member-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateIdle,
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
+		ID: "member-a", TeamID: teamID, SessionID: "session-a", State: RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
@@ -92,11 +92,11 @@ func TestPreflightUnknownAssigneeBlocks(t *testing.T) {
 func TestPreflightDuplicateRuntimeSessionBlocks(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-duplicate-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-duplicate-session"})
 	require.NoError(t, err)
 	for _, mateID := range []string{"member-a", "member-b"} {
-		_, err = store.UpsertTeammate(ctx, Teammate{
-			ID: mateID, TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle,
+		_, err = store.UpsertRunWorker(ctx, RunWorker{
+			ID: mateID, TeamID: teamID, SessionID: "session-shared", State: RunWorkerStateIdle,
 		})
 		require.NoError(t, err)
 	}
@@ -108,9 +108,9 @@ func TestPreflightDuplicateRuntimeSessionBlocks(t *testing.T) {
 	report, err := NewPreflightService(store).Build(ctx, teamID)
 	require.NoError(t, err)
 	require.False(t, report.Ready)
-	requirePreflightFinding(t, report, PreflightCodeTeammateDuplicateSession, func(f PreflightFinding) {
-		require.Equal(t, "member-b", f.TeammateID)
-		require.Equal(t, "member-a", f.RelatedTeammate)
+	requirePreflightFinding(t, report, PreflightCodeWorkerDuplicateSession, func(f PreflightFinding) {
+		require.Equal(t, "member-b", f.WorkerID)
+		require.Equal(t, "member-a", f.RelatedWorkerID)
 		require.NotEmpty(t, f.Remediation)
 	})
 }
@@ -118,7 +118,7 @@ func TestPreflightDuplicateRuntimeSessionBlocks(t *testing.T) {
 func TestPreflightDetectsSelfDependencyAndCycle(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-cycle"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-cycle"})
 	require.NoError(t, err)
 	for _, taskID := range []string{"task-a", "task-b"} {
 		_, err = store.CreateTask(ctx, Task{ID: taskID, TeamID: teamID, Status: TaskStatusPending})
@@ -140,9 +140,9 @@ func TestPreflightDetectsSelfDependencyAndCycle(t *testing.T) {
 func TestPreflightDetectsMissingAndCrossTeamDependencies(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-dependency"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-dependency"})
 	require.NoError(t, err)
-	otherTeamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-other"})
+	otherTeamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-other"})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{ID: "task-current", TeamID: teamID, Status: TaskStatusReady})
 	require.NoError(t, err)
@@ -153,7 +153,7 @@ func TestPreflightDetectsMissingAndCrossTeamDependencies(t *testing.T) {
 
 	report, err := NewPreflightService(store).Build(ctx, teamID)
 	require.NoError(t, err)
-	requirePreflightHasCode(t, report, PreflightCodeDependencyCrossTeam)
+	requirePreflightHasCode(t, report, PreflightCodeDependencyCrossRun)
 	requirePreflightHasCode(t, report, PreflightCodeDependencyTaskMissing)
 }
 
@@ -161,34 +161,34 @@ func TestPreflightAssignedSessionStatesBlock(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string
 		sessionID string
-		state     TeammateState
+		state     RunWorkerState
 		expected  string
 	}{
 		{
 			name:      "missing session",
 			sessionID: "",
-			state:     TeammateStateIdle,
+			state:     RunWorkerStateIdle,
 			expected:  PreflightCodeTaskAssigneeSessionMissing,
 		},
 		{
 			name:      "offline session",
 			sessionID: "session-offline",
-			state:     TeammateStateOffline,
+			state:     RunWorkerStateOffline,
 			expected:  PreflightCodeTaskAssigneeOffline,
 		},
 		{
 			name:      "busy session",
 			sessionID: "session-busy",
-			state:     TeammateStateBusy,
+			state:     RunWorkerStateBusy,
 			expected:  PreflightCodeTaskAssigneeBusy,
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
-			teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-session"})
+			teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-session"})
 			require.NoError(t, err)
-			_, err = store.UpsertTeammate(ctx, Teammate{
+			_, err = store.UpsertRunWorker(ctx, RunWorker{
 				ID: "member-a", TeamID: teamID, SessionID: testCase.sessionID, State: testCase.state,
 			})
 			require.NoError(t, err)
@@ -208,10 +208,10 @@ func TestPreflightAssignedSessionStatesBlock(t *testing.T) {
 func TestPreflightReportsBusyUnassignedTeammateAsWarning(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-busy-warning"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-busy-warning"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
-		ID: "member-busy", TeamID: teamID, SessionID: "session-busy", State: TeammateStateBusy,
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
+		ID: "member-busy", TeamID: teamID, SessionID: "session-busy", State: RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
@@ -222,9 +222,9 @@ func TestPreflightReportsBusyUnassignedTeammateAsWarning(t *testing.T) {
 	report, err := NewPreflightService(store).Build(ctx, teamID)
 	require.NoError(t, err)
 	require.True(t, report.Ready, "busy unassigned teammates are advisory; an unassigned task can still be scheduler-selected")
-	requirePreflightFinding(t, report, PreflightCodeTeammateBusy, func(f PreflightFinding) {
+	requirePreflightFinding(t, report, PreflightCodeWorkerBusy, func(f PreflightFinding) {
 		require.Equal(t, PreflightSeverityWarning, f.Severity)
-		require.Equal(t, "member-busy", f.TeammateID)
+		require.Equal(t, "member-busy", f.WorkerID)
 		require.NotEmpty(t, f.Remediation)
 	})
 }
@@ -232,10 +232,10 @@ func TestPreflightReportsBusyUnassignedTeammateAsWarning(t *testing.T) {
 func TestPreflightDoesNotBlockRunningTaskAssignedToBusyTeammate(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-running-busy"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-running-busy"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
-		ID: "member-busy", TeamID: teamID, SessionID: "session-busy", State: TeammateStateBusy,
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
+		ID: "member-busy", TeamID: teamID, SessionID: "session-busy", State: RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
@@ -253,13 +253,13 @@ func TestPreflightDoesNotBlockRunningTaskAssignedToBusyTeammate(t *testing.T) {
 func TestPreflightDetectsCanonicalWriterConflicts(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-paths"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-paths"})
 	require.NoError(t, err)
-	for _, mate := range []Teammate{
-		{ID: "member-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateIdle},
-		{ID: "member-b", TeamID: teamID, SessionID: "session-b", State: TeammateStateIdle},
+	for _, mate := range []RunWorker{
+		{ID: "member-a", TeamID: teamID, SessionID: "session-a", State: RunWorkerStateIdle},
+		{ID: "member-b", TeamID: teamID, SessionID: "session-b", State: RunWorkerStateIdle},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	_, err = store.CreateTask(ctx, Task{
@@ -328,28 +328,28 @@ func TestPreflightDetectsCanonicalWriterConflicts(t *testing.T) {
 func TestPreflightEmptyTeamBlocks(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-empty"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-empty"})
 	require.NoError(t, err)
 
 	report, err := NewPreflightService(store).Build(ctx, teamID)
 	require.NoError(t, err)
-	require.True(t, report.TeamExists)
+	require.True(t, report.RunExists)
 	require.False(t, report.Ready)
-	requirePreflightHasCode(t, report, PreflightCodeTeamEmpty)
+	requirePreflightHasCode(t, report, PreflightCodeRunEmpty)
 }
 
 func TestPreflightChecksExistingTeamLimits(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		ID: "team-preflight-limits", MaxTeammates: 1, MaxWriters: 1,
 	})
 	require.NoError(t, err)
-	for _, mate := range []Teammate{
-		{ID: "member-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateBusy},
-		{ID: "member-b", TeamID: teamID, SessionID: "session-b", State: TeammateStateBusy},
+	for _, mate := range []RunWorker{
+		{ID: "member-a", TeamID: teamID, SessionID: "session-a", State: RunWorkerStateBusy},
+		{ID: "member-b", TeamID: teamID, SessionID: "session-b", State: RunWorkerStateBusy},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	for _, taskID := range []string{"task-a", "task-b"} {
@@ -362,17 +362,17 @@ func TestPreflightChecksExistingTeamLimits(t *testing.T) {
 
 	report, err := NewPreflightService(store).Build(ctx, teamID)
 	require.NoError(t, err)
-	requirePreflightHasCode(t, report, PreflightCodeTeamActiveTeammatesExceeded)
-	requirePreflightHasCode(t, report, PreflightCodeTeamActiveWritersExceeded)
+	requirePreflightHasCode(t, report, PreflightCodeRunActiveWorkersExceeded)
+	requirePreflightHasCode(t, report, PreflightCodeRunActiveWritersExceeded)
 }
 
 func TestPreflightUsesInjectedRouteResolverWithoutSynthesizingRoute(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{ID: "team-preflight-route"})
+	teamID, err := store.CreateRun(ctx, RunRecord{ID: "team-preflight-route"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
-		ID: "member-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateIdle,
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
+		ID: "member-a", TeamID: teamID, SessionID: "session-a", State: RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{

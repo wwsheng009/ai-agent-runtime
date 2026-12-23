@@ -60,7 +60,7 @@ func TestResolveTaskModelRouteFallsBackWhenVerifiedSupportedModelsExcludeLevelMo
 		ReasoningEffort: "max",
 	}
 	resolution, err := ResolveTaskModelRoute(TaskRouteRequest{
-		Team: Team{ID: "team-route-test"},
+		Run:  RunRecord{ID: "team-route-test"},
 		Task: Task{ID: "task-hard", Difficulty: modelrouting.DifficultyHard, Goal: "Review architecture"},
 	}, parent, resolver)
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestResolveTaskModelRouteKeepsVerifiedLevelModel(t *testing.T) {
 		Model:    "gpt-6.3-astra",
 	}
 	resolution, err := ResolveTaskModelRoute(TaskRouteRequest{
-		Team: Team{ID: "team-route-test"},
+		Run:  RunRecord{ID: "team-route-test"},
 		Task: Task{ID: "task-normal", Difficulty: modelrouting.DifficultyNormal, Goal: "Review tests"},
 	}, parent, resolver)
 	require.NoError(t, err)

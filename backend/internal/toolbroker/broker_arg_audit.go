@@ -58,10 +58,6 @@ var brokerToolArgKeys = map[string][]string{
 		"auto_replan", "blocker", "handoff_to", "notify_lead",
 		"fencing_token", "result_ref", "summary", "task_id", "task_status", "team_id",
 	},
-	ToolTeamTaskBlock: {
-		"auto_replan", "blocker", "handoff_to", "notify_lead",
-		"fencing_token", "summary", "task_id", "task_status", "team_id",
-	},
 	ToolTeamTemplateList:        {"limit"},
 	ToolTeamTemplateRead:        {"template_id"},
 	ToolTeamTemplateCreate:      {"config", "description", "name"},
@@ -95,7 +91,7 @@ func brokerIgnoredArgHint(toolName, key string) string {
 	case "job_id", "job_ref":
 		return "job_output addresses a background job by job_id"
 	case "task_id", "task_status":
-		return "task-scoped tools are team_task_spec, team_task_context, team_task_report, team_task_block and team_send"
+		return "task-scoped tools are team_task_spec, team_task_context, team_task_report and team_send"
 	case "team_id", "to_agent":
 		return "team-scoped tools are team_run_create, team_run_start, team_wait, team_send, team_mailbox, team_task_spec and team_task_context"
 	case "notification_id":

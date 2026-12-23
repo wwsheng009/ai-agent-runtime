@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// IsTeamRunTerminalProjectionEvent identifies durable events that can advance
-// the product Run, including summaries which arrive after the Team stopped.
-func IsTeamRunTerminalProjectionEvent(eventType string) bool {
+// IsTeamRunTerminalLifecycleEvent identifies durable events that can advance
+// Run terminal state, including summaries which arrive after execution stops.
+func IsTeamRunTerminalLifecycleEvent(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
 	case "team.completed", "team.summary", "team.summary.failed":
 		return true
@@ -61,7 +61,7 @@ func (s *SQLiteStore) SyncTeamRunTerminalState(ctx context.Context, runID string
 		if err != nil {
 			return fmt.Errorf("load Team Run for terminal projection: %w", err)
 		}
-		if !IsTerminalTeamStatus(TeamStatus(status)) {
+		if !IsTerminalRunStatus(RunStatus(status)) {
 			return nil
 		}
 		var eventSeq int64
@@ -71,7 +71,7 @@ func (s *SQLiteStore) SyncTeamRunTerminalState(ctx context.Context, runID string
 			return fmt.Errorf("load terminal Team event sequence: %w", err)
 		}
 		ref := TeamRunTerminalRef{RunID: currentRunID, TeamID: runID}
-		summaryState, err := ref.summaryStateTx(ctx, tx, TeamStatus(status))
+		summaryState, err := ref.summaryStateTx(ctx, tx, RunStatus(status))
 		if err != nil {
 			return err
 		}
@@ -102,8 +102,8 @@ func (s *SQLiteStore) SyncTeamRunTerminalState(ctx context.Context, runID string
 
 // Stay inside the projection transaction: a store-level lookup could block
 // on this writer or observe a different high-water mark.
-func (ref TeamRunTerminalRef) summaryStateTx(ctx context.Context, tx *sql.Tx, status TeamStatus) (string, error) {
-	if status == TeamStatusCanceled {
+func (ref TeamRunTerminalRef) summaryStateTx(ctx context.Context, tx *sql.Tx, status RunStatus) (string, error) {
+	if status == RunStatusCanceled {
 		event, err := scanTeamEventRecord(ref.TeamID, tx.QueryRowContext(ctx, `
 			SELECT seq, type, payload_json, created_at FROM team_run_events
 			WHERE run_id = ? AND type = 'team.run.canceled'

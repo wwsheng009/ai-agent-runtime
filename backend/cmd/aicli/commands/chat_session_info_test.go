@@ -1287,10 +1287,10 @@ func TestChatDebugMailboxLinesListsPendingTeamMessages(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "debug-mailbox-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "debug-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -1415,10 +1415,10 @@ func TestChatTimelineLinesListsActiveTeamEvents(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "timeline-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "timeline-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -1469,10 +1469,10 @@ func TestChatTimelineCommandLinesListsExplicitTeamEvents(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "timeline-explicit-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "timeline-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -1510,10 +1510,10 @@ func TestChatTimelineLinesShowsRecentEventsInSequenceOrder(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "timeline-recent-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "timeline-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -1554,10 +1554,10 @@ func TestChatTimelineLinesIncludesTaskDispatchDetails(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "timeline-dispatch-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "timeline-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -1613,10 +1613,10 @@ func TestChatTimelineLinesIncludesTaskRouteDetails(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "timeline-route-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "timeline-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
@@ -1676,10 +1676,10 @@ func TestChatTimelineCommandLinesFiltersEventRows(t *testing.T) {
 	defer store.Close()
 
 	const teamID = "timeline-filter-team"
-	if _, err := store.CreateTeam(context.Background(), team.Team{
+	if _, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: "timeline-root",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}

@@ -33,16 +33,16 @@ func (c *capturingSessionClient) SubmitPrompt(ctx context.Context, sessionID, pr
 	return &SessionResult{Success: true, Output: ""}, nil
 }
 
-func TestTeammateRunnerStartTaskIncludesRunMeta(t *testing.T) {
+func TestWorkerRunnerStartTaskIncludesRunMeta(t *testing.T) {
 	client := &capturingSessionClient{
 		result: &SessionResult{
 			Success: true,
 			Output:  "summary: completed",
 		},
 	}
-	runner := &TeammateRunner{Sessions: client}
+	runner := &WorkerRunner{Sessions: client}
 
-	result, err := runner.StartTask(context.Background(), Team{ID: "team-1"}, Teammate{
+	result, err := runner.StartTask(context.Background(), RunRecord{ID: "team-1"}, RunWorker{
 		ID:        "mate-1",
 		Name:      "Mate",
 		SessionID: "session-1",
@@ -130,7 +130,7 @@ func TestLeadPlannerInitialPlanIncludesTeamRunMeta(t *testing.T) {
 	}
 	planner := &LeadPlanner{Sessions: client}
 
-	result, err := planner.InitialPlan(context.Background(), Team{
+	result, err := planner.InitialPlan(context.Background(), RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
 	}, "Ship feature")
@@ -161,7 +161,7 @@ func TestLeadPlannerReplanOnFailureIncludesTaskRunMeta(t *testing.T) {
 	}
 	planner := &LeadPlanner{Sessions: client}
 
-	result, err := planner.ReplanOnFailure(context.Background(), Team{
+	result, err := planner.ReplanOnFailure(context.Background(), RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
 	}, Task{
@@ -184,6 +184,32 @@ func TestLeadPlannerReplanOnFailureIncludesTaskRunMeta(t *testing.T) {
 	assert.Equal(t, "bypass_permissions", client.lastRunMeta.PermissionMode)
 }
 
+func TestLeadPlannerRejectsProductRunPlanMutation(t *testing.T) {
+	client := &capturingSessionClient{result: &SessionResult{
+		Success: true,
+		Output:  `{"tasks":[{"id":"task-next","title":"Next","goal":"Continue work"}]}`,
+	}}
+	planner := &LeadPlanner{Sessions: client}
+	run := RunRecord{ID: "trun_product-plan", LeadSessionID: "lead-session"}
+
+	initial, err := planner.InitialPlan(context.Background(), run, "Ship feature")
+	require.ErrorIs(t, err, ErrTeamRunPlanFrozen)
+	require.Nil(t, initial)
+
+	replan, err := planner.ReplanOnFailure(context.Background(), run, Task{
+		ID: "failed-task", TeamID: run.ID, Title: "Failed task", Goal: "Recover it",
+	})
+	require.ErrorIs(t, err, ErrTeamRunPlanFrozen)
+	require.Nil(t, replan)
+
+	materialized, err := planner.materializePlan(context.Background(), run.ID, &planPayload{
+		Tasks: []planTask{{ID: "task-next", Title: "Next", Goal: "Continue work"}},
+	})
+	require.ErrorIs(t, err, ErrTeamRunPlanFrozen)
+	require.Nil(t, materialized)
+	assert.Empty(t, client.prompt, "frozen product Plan must be rejected before prompting the Lead")
+}
+
 func TestLeadPlannerInitialPlanRejectsInvalidDifficulty(t *testing.T) {
 	client := &capturingSessionClient{
 		result: &SessionResult{
@@ -193,7 +219,7 @@ func TestLeadPlannerInitialPlanRejectsInvalidDifficulty(t *testing.T) {
 	}
 	planner := &LeadPlanner{Sessions: client}
 
-	result, err := planner.InitialPlan(context.Background(), Team{
+	result, err := planner.InitialPlan(context.Background(), RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
 	}, "Ship feature")
@@ -218,7 +244,7 @@ func TestLeadPlannerInitialPlanWrapsPromptPreflightSessionExecutionError(t *test
 	}
 	planner := &LeadPlanner{Sessions: client}
 
-	result, err := planner.InitialPlan(context.Background(), Team{
+	result, err := planner.InitialPlan(context.Background(), RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
 	}, "Ship feature")
@@ -242,7 +268,7 @@ func TestLeadPlannerReplanOnFailureIncludesTeamContextInPrompt(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
@@ -272,7 +298,7 @@ func TestLeadPlannerReplanOnFailureIncludesTeamContextInPrompt(t *testing.T) {
 		Store:    store,
 	}
 
-	result, err := planner.ReplanOnFailure(ctx, Team{
+	result, err := planner.ReplanOnFailure(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, Task{
@@ -290,7 +316,7 @@ func TestLeadPlannerReplanOnFailureIncludesTeamContextInPrompt(t *testing.T) {
 func TestLeadPlannerAutoPersistDependencyFailureIsReturned(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "failed-replan-source",
@@ -325,7 +351,7 @@ func TestLeadPlannerAutoPersistDependencyFailureIsReturned(t *testing.T) {
 	}
 	planner := &LeadPlanner{Sessions: client, Store: store, AutoPersist: true}
 
-	result, err := planner.ReplanOnFailureWithVersion(ctx, Team{
+	result, err := planner.ReplanOnFailureWithVersion(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, *failedTask, failedTask.Version)
@@ -353,7 +379,7 @@ func TestLeadPlannerAutoPersistDependencyFailureIsReturned(t *testing.T) {
 func TestLeadPlannerVersionedReplanPersistsAtomicallyAndFencesReplay(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "versioned-replan-source",
@@ -378,7 +404,7 @@ func TestLeadPlannerVersionedReplanPersistsAtomicallyAndFencesReplay(t *testing.
 		},
 	}
 	planner := &LeadPlanner{Sessions: client, Store: store, AutoPersist: true}
-	result, err := planner.ReplanOnFailureWithVersion(ctx, Team{
+	result, err := planner.ReplanOnFailureWithVersion(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, *failedTask, failedTask.Version)
@@ -406,7 +432,7 @@ func TestLeadPlannerVersionedReplanPersistsAtomicallyAndFencesReplay(t *testing.
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 
-	_, err = planner.ReplanOnFailureWithVersion(ctx, Team{
+	_, err = planner.ReplanOnFailureWithVersion(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, *failedTask, failedTask.Version)
@@ -420,7 +446,7 @@ func TestLeadPlannerVersionedReplanPersistsAtomicallyAndFencesReplay(t *testing.
 func TestSQLiteStorePersistTaskPlanOwnsNewTaskExecutionState(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "execution-state-replan-source",
@@ -466,12 +492,39 @@ func TestSQLiteStorePersistTaskPlanOwnsNewTaskExecutionState(t *testing.T) {
 	assert.Nil(t, notPersisted)
 }
 
+func TestSQLiteStorePersistTaskPlanRejectsProductRun(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	runID := "trun_store-frozen-plan"
+	_, err := store.CreateRun(ctx, RunRecord{ID: runID, LeadSessionID: "lead-session"})
+	require.NoError(t, err)
+	failedTaskID, err := store.CreateTask(ctx, Task{
+		ID: "store-frozen-plan-source", TeamID: runID, Status: TaskStatusFailed,
+	})
+	require.NoError(t, err)
+	failedTask, err := store.GetTask(ctx, failedTaskID)
+	require.NoError(t, err)
+	require.NotNil(t, failedTask)
+
+	err = store.PersistTaskPlanWithVersion(ctx, failedTaskID, failedTask.Version, []Task{{
+		ID: "store-frozen-plan-child", TeamID: runID, Status: TaskStatusPending,
+	}}, nil)
+	require.ErrorIs(t, err, ErrTeamRunPlanFrozen)
+	child, err := store.GetTask(ctx, "store-frozen-plan-child")
+	require.NoError(t, err)
+	assert.Nil(t, child)
+	unchanged, err := store.GetTask(ctx, failedTaskID)
+	require.NoError(t, err)
+	require.NotNil(t, unchanged)
+	assert.Equal(t, failedTask.Version, unchanged.Version)
+}
+
 func TestSQLiteStorePersistTaskPlanRejectsForeignPlanTeam(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamA, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-a"})
+	teamA, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-a"})
 	require.NoError(t, err)
-	teamB, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-b"})
+	teamB, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-b"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "foreign-plan-source",
@@ -497,7 +550,7 @@ func TestSQLiteStorePersistTaskPlanRejectsForeignPlanTeam(t *testing.T) {
 func TestSQLiteStorePersistTaskPlanRejectsCyclesWithoutFencingSource(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "cyclic-replan-source",
@@ -541,15 +594,15 @@ func TestSQLiteStorePersistTaskPlanRejectsUnknownAndForeignAssignees(t *testing.
 		t.Run(testCase.name, func(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
-			teamA, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-a"})
+			teamA, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-a"})
 			require.NoError(t, err)
-			teamB, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-b"})
+			teamB, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-b"})
 			require.NoError(t, err)
 			if testCase.createForeign {
-				_, err = store.UpsertTeammate(ctx, Teammate{
+				_, err = store.UpsertRunWorker(ctx, RunWorker{
 					ID:     testCase.assignee,
 					TeamID: teamB,
-					State:  TeammateStateIdle,
+					State:  RunWorkerStateIdle,
 				})
 				require.NoError(t, err)
 			}
@@ -586,7 +639,7 @@ func TestSQLiteStorePersistTaskPlanRejectsUnknownAndForeignAssignees(t *testing.
 func TestLeadPlannerReplanRejectsDependencyOutsideGeneratedPlan(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "external-dependency-source",
@@ -606,7 +659,7 @@ func TestLeadPlannerReplanRejectsDependencyOutsideGeneratedPlan(t *testing.T) {
 		},
 	}
 	planner := &LeadPlanner{Sessions: client, Store: store, AutoPersist: true}
-	result, err := planner.ReplanOnFailureWithVersion(ctx, Team{
+	result, err := planner.ReplanOnFailureWithVersion(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, *failedTask, failedTask.Version)
@@ -628,7 +681,7 @@ func TestLeadPlannerReplanRejectsForeignFailedTaskBeforeCallingLead(t *testing.T
 	}
 	planner := &LeadPlanner{Sessions: client}
 
-	result, err := planner.ReplanOnFailure(context.Background(), Team{
+	result, err := planner.ReplanOnFailure(context.Background(), RunRecord{
 		ID:            "team-a",
 		LeadSessionID: "lead-session",
 	}, Task{ID: "foreign-task", TeamID: "team-b", Title: "foreign"})
@@ -641,7 +694,7 @@ func TestLeadPlannerReplanRejectsForeignFailedTaskBeforeCallingLead(t *testing.T
 func TestLeadPlannerReplanAutoPersistDuplicateTaskIDDoesNotOverwriteExistingTask(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "duplicate-replan-source",
@@ -669,7 +722,7 @@ func TestLeadPlannerReplanAutoPersistDuplicateTaskIDDoesNotOverwriteExistingTask
 	}
 	planner := &LeadPlanner{Sessions: client, Store: store, AutoPersist: true}
 
-	result, err := planner.ReplanOnFailureWithVersion(ctx, Team{
+	result, err := planner.ReplanOnFailureWithVersion(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, *failedTask, failedTask.Version)
@@ -688,7 +741,7 @@ func TestLeadPlannerReplanAutoPersistDuplicateTaskIDDoesNotOverwriteExistingTask
 func TestLeadPlannerReplanPlanIDMappingIsDeterministic(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{LeadSessionID: "lead-session"})
+	teamID, err := store.CreateRun(ctx, RunRecord{LeadSessionID: "lead-session"})
 	require.NoError(t, err)
 	failedTaskID, err := store.CreateTask(ctx, Task{
 		ID:     "stable-mapping-source",
@@ -713,7 +766,7 @@ func TestLeadPlannerReplanPlanIDMappingIsDeterministic(t *testing.T) {
 	}
 	planner := &LeadPlanner{Sessions: client, Store: store, AutoPersist: true}
 
-	result, err := planner.ReplanOnFailureWithVersion(ctx, Team{
+	result, err := planner.ReplanOnFailureWithVersion(ctx, RunRecord{
 		ID:            teamID,
 		LeadSessionID: "lead-session",
 	}, *failedTask, failedTask.Version)
@@ -747,7 +800,7 @@ func TestLeadPlannerFinalSummaryIncludesTeamContextInPrompt(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
@@ -792,7 +845,7 @@ func TestLeadPlannerFinalSummaryDetailedCapturesPromptPreflightFallbackMetadata(
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)

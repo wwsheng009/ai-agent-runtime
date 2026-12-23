@@ -11,6 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
@@ -40,7 +41,7 @@ const (
 	// localChildCompletionMirrorScan 是父会话尾部扫描深度，用于判定"该终态
 	// 是否已经投影过"（镜像事件带 agent_id + source_event_trace_id）。
 	localChildCompletionMirrorScan = 200
-	// localChildCompletionCandidateLimit 限制单次启动扫描的子行数量。
+	// localChildCompletionCandidateLimit 是 registry candidate 的分页大小。
 	localChildCompletionCandidateLimit = 200
 	// localSubagentCompletionMirrorEventType 是父侧完成镜像事件的稳定类型名
 	// （与 subscribeLocalAgentCompletion 的镜像一致）。
@@ -102,29 +103,80 @@ func (h *localChatRuntimeHost) localChildCompletionCandidates(ctx context.Contex
 	if rootSessionID == "" {
 		return nil
 	}
-	records, err := h.AgentRegistryStore.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
-		RootSessionID: rootSessionID,
-		IncludeClosed: true,
-		Limit:         localChildCompletionCandidateLimit,
-	})
-	if err != nil {
-		return nil
+	var candidates []agentcontrol.AgentRecord
+	var afterSeq int64
+	for {
+		records, err := h.AgentRegistryStore.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
+			RootSessionID: rootSessionID,
+			IncludeClosed: true,
+			AfterSeq:      afterSeq,
+			Limit:         localChildCompletionCandidateLimit,
+		})
+		if err != nil || len(records) == 0 {
+			return candidates
+		}
+		nextSeq := afterSeq
+		for _, record := range records {
+			record = record.Normalize()
+			if record.Seq > nextSeq {
+				nextSeq = record.Seq
+			}
+			if record.SessionID == "" || record.AgentPath == "" {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(record.SessionID), rootSessionID) {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(record.AgentID), "root:"+rootSessionID) {
+				continue
+			}
+			candidates = append(candidates, record)
+		}
+		if len(records) < localChildCompletionCandidateLimit || nextSeq <= afterSeq {
+			return candidates
+		}
+		afterSeq = nextSeq
 	}
-	candidates := make([]agentcontrol.AgentRecord, 0, len(records))
-	for _, record := range records {
-		record = record.Normalize()
-		if record.SessionID == "" || record.AgentPath == "" {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(record.SessionID), rootSessionID) {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(record.AgentID), "root:"+rootSessionID) {
-			continue
-		}
-		candidates = append(candidates, record)
+}
+
+// recoverLocalInitialDispatches materializes child actors whose recipient
+// inbox still contains an unconsumed explicit dispatch (initial spawn work,
+// bound follow-up/input, or an explicit interrupt). The actor itself remains
+// responsible for validation, admission, execution and rejection. The name is
+// retained for host startup callers and tests.
+func (h *localChatRuntimeHost) recoverLocalInitialDispatches(ctx context.Context) int {
+	if h == nil || h.SessionHub == nil || h.SessionStore == nil || h.EventStore == nil || h.RuntimeStore == nil {
+		return 0
 	}
-	return candidates
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rootSessionID := h.localChildCompletionRootSessionID()
+	if rootSessionID == "" {
+		return 0
+	}
+	woken := 0
+	for _, record := range h.localChildCompletionCandidates(ctx) {
+		childSessionID := strings.TrimSpace(record.SessionID)
+		session, err := h.loadSessionMetadata(ctx, childSessionID)
+		if err != nil || session == nil {
+			continue
+		}
+		parentSessionID := localChildParentSessionID(session)
+		if parentSessionID == "" || !strings.EqualFold(localChildRootSessionID(session, parentSessionID), rootSessionID) {
+			continue
+		}
+		pending, err := runtimechat.HasPendingExplicitMailboxDispatch(ctx, childSessionID, h.RuntimeStore, h.EventStore)
+		if err != nil || !pending {
+			continue
+		}
+		if err := h.SessionHub.WakeMailbox(childSessionID); err != nil {
+			logpkg.Warnf("wake child with pending explicit dispatch failed: session=%s err=%v", childSessionID, err)
+			continue
+		}
+		woken++
+	}
+	return woken
 }
 
 // rebindLocalChildCompletionSubscriptions 为属于本宿主根会话树的子会话重建完成

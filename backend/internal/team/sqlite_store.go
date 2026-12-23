@@ -360,11 +360,11 @@ func (s *SQLiteStore) WithImmediateTx(ctx context.Context, fn func(*sql.Tx) erro
 	return nil
 }
 
-// CreateTeam inserts a runtime Team Run row for stores and internal callers
+// CreateRun inserts a runtime Team Run row for stores and internal callers
 // that seed execution state directly. Product Runs use the Team Run resource
 // APIs; this helper writes the same authoritative team_runs row rather than a
 // separate Team execution record.
-func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error) {
+func (s *SQLiteStore) CreateRun(ctx context.Context, team RunRecord) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("team store is not initialized")
 	}
@@ -382,7 +382,7 @@ func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error)
 		team.UpdatedAt = now
 	}
 	if team.Status == "" {
-		team.Status = TeamStatusActive
+		team.Status = RunStatusActive
 	}
 	configJSON, err := json.Marshal(teamRunStartConfig{
 		Strategy:      strings.TrimSpace(team.Strategy),
@@ -421,12 +421,12 @@ func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error)
 	summaryState := TeamRunSummaryPending
 	var terminalAt interface{}
 	switch {
-	case team.Status == TeamStatusPaused:
+	case team.Status == RunStatusPaused:
 		phase = "paused"
-	case IsTerminalTeamStatus(team.Status):
+	case IsTerminalRunStatus(team.Status):
 		phase = TeamRunPhaseTerminal
 		terminalAt = formatTime(team.UpdatedAt)
-		if team.Status == TeamStatusCanceled {
+		if team.Status == RunStatusCanceled {
 			summaryState = TeamRunSummaryNotApplicable
 		}
 	}
@@ -451,8 +451,8 @@ func (s *SQLiteStore) CreateTeam(ctx context.Context, team Team) (string, error)
 	return team.ID, nil
 }
 
-// GetTeam loads the runtime view of a started Team Run.
-func (s *SQLiteStore) GetTeam(ctx context.Context, id string) (*Team, error) {
+// GetRun loads the runtime view of a started Team Run.
+func (s *SQLiteStore) GetRun(ctx context.Context, id string) (*RunRecord, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
 	}
@@ -492,11 +492,11 @@ func (s *SQLiteStore) GetTeam(ctx context.Context, id string) (*Team, error) {
 	return &team, nil
 }
 
-func teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checksum, createdAtRaw, updatedAtRaw string) (Team, error) {
-	team := Team{
+func teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checksum, createdAtRaw, updatedAtRaw string) (RunRecord, error) {
+	team := RunRecord{
 		ID:                      strings.TrimSpace(teamID),
 		WorkspaceID:             strings.TrimSpace(workspaceID),
-		Status:                  TeamStatus(strings.TrimSpace(status)),
+		Status:                  RunStatus(strings.TrimSpace(status)),
 		CreatedAt:               parseTime(createdAtRaw),
 		UpdatedAt:               parseTime(updatedAtRaw),
 		ExecutionPromptSnapshot: json.RawMessage(append([]byte(nil), snapshotJSON...)),
@@ -504,11 +504,11 @@ func teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checks
 	}
 	var envelope teamRunSnapshotEnvelope
 	if err := json.Unmarshal([]byte(snapshotJSON), &envelope); err != nil {
-		return Team{}, fmt.Errorf("decode Team Run runtime snapshot %s: %w", team.ID, err)
+		return RunRecord{}, fmt.Errorf("decode Team Run runtime snapshot %s: %w", team.ID, err)
 	}
 	config, err := decodeTeamRunStartConfig(envelope.Config)
 	if err != nil {
-		return Team{}, fmt.Errorf("decode Team Run runtime config %s: %w", team.ID, err)
+		return RunRecord{}, fmt.Errorf("decode Team Run runtime config %s: %w", team.ID, err)
 	}
 	team.LeadSessionID = strings.TrimSpace(config.LeadSessionID)
 	team.Strategy = strings.TrimSpace(config.Strategy)
@@ -521,8 +521,8 @@ func teamRuntimeFromRunColumns(teamID, workspaceID, status, snapshotJSON, checks
 	return team, nil
 }
 
-// ListTeams returns started Team Runs matching the runtime filter.
-func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team, error) {
+// ListRuns returns started Team Runs matching the runtime filter.
+func (s *SQLiteStore) ListRuns(ctx context.Context, filter RunFilter) ([]RunRecord, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
 	}
@@ -563,7 +563,7 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 	}
 	defer rows.Close()
 
-	teams := make([]Team, 0)
+	teams := make([]RunRecord, 0)
 	for rows.Next() {
 		var (
 			teamID       string
@@ -586,8 +586,8 @@ func (s *SQLiteStore) ListTeams(ctx context.Context, filter TeamFilter) ([]Team,
 	return teams, rows.Err()
 }
 
-// UpdateTeamStatus updates the execution status stored on the Team Run.
-func (s *SQLiteStore) UpdateTeamStatus(ctx context.Context, id string, status TeamStatus) error {
+// UpdateRunStatus updates the execution status stored on the Team Run.
+func (s *SQLiteStore) UpdateRunStatus(ctx context.Context, id string, status RunStatus) error {
 	if s == nil {
 		return fmt.Errorf("team store is not initialized")
 	}
@@ -610,8 +610,8 @@ func (s *SQLiteStore) UpdateTeamStatus(ctx context.Context, id string, status Te
 	return nil
 }
 
-// ListTeamIDs returns all started Team Run ids.
-func (s *SQLiteStore) ListTeamIDs(ctx context.Context) ([]string, error) {
+// ListRunIDs returns all started Team Run ids.
+func (s *SQLiteStore) ListRunIDs(ctx context.Context) ([]string, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
 	}
@@ -642,8 +642,8 @@ func (s *SQLiteStore) ListTeamIDs(ctx context.Context) ([]string, error) {
 	return ids, rows.Err()
 }
 
-// UpsertTeammate inserts or updates a teammate record.
-func (s *SQLiteStore) UpsertTeammate(ctx context.Context, teammate Teammate) (string, error) {
+// UpsertRunWorker inserts or updates a worker record.
+func (s *SQLiteStore) UpsertRunWorker(ctx context.Context, teammate RunWorker) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("team store is not initialized")
 	}
@@ -661,7 +661,7 @@ func (s *SQLiteStore) UpsertTeammate(ctx context.Context, teammate Teammate) (st
 		teammate.UpdatedAt = now
 	}
 	if teammate.State == "" {
-		teammate.State = TeammateStateIdle
+		teammate.State = RunWorkerStateIdle
 	}
 	capabilitiesJSON, err := encodeStringSlice(teammate.Capabilities)
 	if err != nil {
@@ -678,10 +678,10 @@ func (s *SQLiteStore) UpsertTeammate(ctx context.Context, teammate Teammate) (st
 	switch err := db.QueryRowContext(ctx, `SELECT run_id FROM team_run_workers WHERE id = ?`, teammate.ID).Scan(&existingRunID); {
 	case err == nil:
 		if existingRunID != teammate.TeamID {
-			return "", &TeammateConflictError{
-				TeammateID:      teammate.ID,
-				ExistingTeamID:  existingRunID,
-				RequestedTeamID: teammate.TeamID,
+			return "", &RunWorkerConflictError{
+				RunWorkerID:    teammate.ID,
+				ExistingRunID:  existingRunID,
+				RequestedRunID: teammate.TeamID,
 			}
 		}
 	case err == sql.ErrNoRows:
@@ -711,8 +711,8 @@ func (s *SQLiteStore) UpsertTeammate(ctx context.Context, teammate Teammate) (st
 	return teammate.ID, nil
 }
 
-// GetTeammate loads a teammate by id.
-func (s *SQLiteStore) GetTeammate(ctx context.Context, id string) (*Teammate, error) {
+// GetRunWorker loads a worker by id.
+func (s *SQLiteStore) GetRunWorker(ctx context.Context, id string) (*RunWorker, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
 	}
@@ -730,7 +730,7 @@ func (s *SQLiteStore) GetTeammate(ctx context.Context, id string) (*Teammate, er
 		FROM team_run_workers WHERE id = ?
 	`, id)
 	var (
-		teammate     Teammate
+		teammate     RunWorker
 		state        string
 		heartbeatRaw string
 		capabilities string
@@ -743,7 +743,7 @@ func (s *SQLiteStore) GetTeammate(ctx context.Context, id string) (*Teammate, er
 		}
 		return nil, fmt.Errorf("load teammate: %w", err)
 	}
-	teammate.State = TeammateState(state)
+	teammate.State = RunWorkerState(state)
 	teammate.LastHeartbeat = parseTime(heartbeatRaw)
 	teammate.Capabilities = decodeStringSlice(capabilities)
 	teammate.CreatedAt = parseTime(createdAtRaw)
@@ -751,8 +751,8 @@ func (s *SQLiteStore) GetTeammate(ctx context.Context, id string) (*Teammate, er
 	return &teammate, nil
 }
 
-// ListTeammates returns all teammates within a team.
-func (s *SQLiteStore) ListTeammates(ctx context.Context, teamID string) ([]Teammate, error) {
+// ListRunWorkers returns all workers within a Run.
+func (s *SQLiteStore) ListRunWorkers(ctx context.Context, teamID string) ([]RunWorker, error) {
 	if s == nil {
 		return nil, fmt.Errorf("team store is not initialized")
 	}
@@ -775,10 +775,10 @@ func (s *SQLiteStore) ListTeammates(ctx context.Context, teamID string) ([]Teamm
 	}
 	defer rows.Close()
 
-	teammates := make([]Teammate, 0)
+	teammates := make([]RunWorker, 0)
 	for rows.Next() {
 		var (
-			teammate     Teammate
+			teammate     RunWorker
 			state        string
 			heartbeatRaw string
 			capabilities string
@@ -788,7 +788,7 @@ func (s *SQLiteStore) ListTeammates(ctx context.Context, teamID string) ([]Teamm
 		if err := rows.Scan(&teammate.ID, &teammate.TeamID, &teammate.Name, &teammate.MemberKey, &teammate.SessionID, &state, &heartbeatRaw, &capabilities, &createdAtRaw, &updatedAtRaw); err != nil {
 			return nil, fmt.Errorf("scan teammate: %w", err)
 		}
-		teammate.State = TeammateState(state)
+		teammate.State = RunWorkerState(state)
 		teammate.LastHeartbeat = parseTime(heartbeatRaw)
 		teammate.Capabilities = decodeStringSlice(capabilities)
 		teammate.CreatedAt = parseTime(createdAtRaw)
@@ -798,8 +798,8 @@ func (s *SQLiteStore) ListTeammates(ctx context.Context, teamID string) ([]Teamm
 	return teammates, rows.Err()
 }
 
-// UpdateTeammateState updates the state for a teammate.
-func (s *SQLiteStore) UpdateTeammateState(ctx context.Context, id string, state TeammateState) error {
+// UpdateRunWorkerState updates the state for a worker.
+func (s *SQLiteStore) UpdateRunWorkerState(ctx context.Context, id string, state RunWorkerState) error {
 	if s == nil {
 		return fmt.Errorf("team store is not initialized")
 	}
@@ -819,8 +819,8 @@ func (s *SQLiteStore) UpdateTeammateState(ctx context.Context, id string, state 
 	return nil
 }
 
-// UpdateTeammateHeartbeat updates a teammate heartbeat timestamp.
-func (s *SQLiteStore) UpdateTeammateHeartbeat(ctx context.Context, id string, heartbeat time.Time) error {
+// UpdateRunWorkerHeartbeat updates a worker heartbeat timestamp.
+func (s *SQLiteStore) UpdateRunWorkerHeartbeat(ctx context.Context, id string, heartbeat time.Time) error {
 	if s == nil {
 		return fmt.Errorf("team store is not initialized")
 	}
@@ -1020,10 +1020,10 @@ func (s *SQLiteStore) PersistTaskPlanWithVersion(
 		if task.UpdatedAt.IsZero() {
 			task.UpdatedAt = now
 		}
-		var mate *Teammate
+		var mate *RunWorker
 		if assignee := taskAssigneeID(task); assignee != "" {
 			var err error
-			mate, err = s.GetTeammate(ctx, assignee)
+			mate, err = s.GetRunWorker(ctx, assignee)
 			if err != nil {
 				return err
 			}
@@ -1077,6 +1077,9 @@ func (s *SQLiteStore) PersistTaskPlanWithVersion(
 		}
 		if !strings.EqualFold(strings.TrimSpace(failedTeamID), teamID) {
 			return fmt.Errorf("failed task does not belong to team: %s", failedTaskID)
+		}
+		if _, productRun := teamRunProjectionRunID(teamID); productRun {
+			return ErrTeamRunPlanFrozen
 		}
 		if currentVersion != expectedVersion {
 			return fmt.Errorf("%w: expected %d, current %d", agentcontrol.ErrTaskVersionConflict, expectedVersion, currentVersion)
@@ -1652,7 +1655,7 @@ func (s *SQLiteStore) ReleaseTaskWithFencing(ctx context.Context, id string, sta
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			)
-		`, string(TeammateStateIdle), formatTime(now), strings.TrimSpace(assignee.String),
+		`, string(RunWorkerStateIdle), formatTime(now), strings.TrimSpace(assignee.String),
 			agentcontrol.WorkflowSpawnTeam, id); err != nil {
 			return fmt.Errorf("release fenced task teammate state: %w", err)
 		}
@@ -1754,7 +1757,7 @@ func (s *SQLiteStore) RetryTaskWithFencing(ctx context.Context, id string, statu
 				SELECT team_id FROM agent_control_task_records
 				WHERE workflow = ? AND task_id = ?
 			)
-		`, string(TeammateStateIdle), formatTime(now), strings.TrimSpace(assignee.String),
+		`, string(RunWorkerStateIdle), formatTime(now), strings.TrimSpace(assignee.String),
 			agentcontrol.WorkflowSpawnTeam, id); err != nil {
 			return fmt.Errorf("retry fenced task teammate state: %w", err)
 		}
@@ -1853,7 +1856,7 @@ func (s *SQLiteStore) ReclaimExpiredPendingTaskWithFencing(ctx context.Context, 
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE team_run_workers SET state = ?, updated_at = ?
 				WHERE id = ? AND run_id = ?
-			`, string(TeammateStateIdle), formatTime(now), strings.TrimSpace(assignee.String), teamID); err != nil {
+			`, string(RunWorkerStateIdle), formatTime(now), strings.TrimSpace(assignee.String), teamID); err != nil {
 				return fmt.Errorf("release reclaimed task teammate: %w", err)
 			}
 		}
@@ -1952,7 +1955,7 @@ func (s *SQLiteStore) BlockTaskWithFencingAndState(ctx context.Context, id, summ
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE team_run_workers SET state = ?, updated_at = ?
 			WHERE id = ? AND run_id = ?
-		`, string(TeammateStateBlocked), formatTime(now), strings.TrimSpace(assignee.String), teamID); err != nil {
+		`, string(RunWorkerStateBlocked), formatTime(now), strings.TrimSpace(assignee.String), teamID); err != nil {
 			return fmt.Errorf("block fenced task teammate state: %w", err)
 		}
 		return nil
@@ -2232,7 +2235,7 @@ func (s *SQLiteStore) claimTask(ctx context.Context, id string, assignee string,
 	if existing == nil {
 		return false, nil
 	}
-	mate, err := s.GetTeammate(ctx, assignee)
+	mate, err := s.GetRunWorker(ctx, assignee)
 	if err != nil {
 		return false, err
 	}
@@ -2271,9 +2274,9 @@ func (s *SQLiteStore) claimTask(ctx context.Context, id string, assignee string,
 		agentcontrol.WorkflowSpawnTeam,
 		id,
 		string(TaskStatusReady),
-		string(TeamStatusActive),
+		string(RunStatusActive),
 		assignee,
-		string(TeammateStateIdle),
+		string(RunWorkerStateIdle),
 		string(TaskStatusRunning),
 		string(TaskStatusReclaimPending),
 	}
@@ -2311,7 +2314,7 @@ func (s *SQLiteStore) claimTask(ctx context.Context, id string, assignee string,
 				WHERE workflow = ? AND task_id = ?
 			  )
 			  AND state = ? AND TRIM(session_id) <> ''
-		`, string(TeammateStateBusy), formatTime(now), assignee, agentcontrol.WorkflowSpawnTeam, id, string(TeammateStateIdle))
+		`, string(RunWorkerStateBusy), formatTime(now), assignee, agentcontrol.WorkflowSpawnTeam, id, string(RunWorkerStateIdle))
 		if err != nil {
 			return fmt.Errorf("mark claimed teammate busy: %w", err)
 		}
@@ -2359,7 +2362,7 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 	}
 	requestedReads := normalizePaths(workspaceRoot, task.ReadPaths)
 	requestedWrites := normalizePaths(workspaceRoot, task.WritePaths)
-	mate, err := s.GetTeammate(ctx, assignee)
+	mate, err := s.GetRunWorker(ctx, assignee)
 	if err != nil {
 		return false, err
 	}
@@ -2385,9 +2388,9 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 				WHERE task.workflow = ? AND task.task_id = ? AND task.team_id = ? AND task.status = ?
 		`
 		eligibilityArgs := []interface{}{
-			string(TeamStatusActive),
+			string(RunStatusActive),
 			assignee,
-			string(TeammateStateIdle),
+			string(RunWorkerStateIdle),
 			string(TaskStatusRunning),
 			string(TaskStatusReclaimPending),
 			agentcontrol.WorkflowSpawnTeam,
@@ -2485,7 +2488,7 @@ func (s *SQLiteStore) claimTaskWithPathClaims(ctx context.Context, task Task, as
 
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE team_run_workers SET state = ?, updated_at = ? WHERE id = ? AND run_id = ?
-		`, string(TeammateStateBusy), formatTime(now), assignee, teamID); err != nil {
+		`, string(RunWorkerStateBusy), formatTime(now), assignee, teamID); err != nil {
 			return fmt.Errorf("update teammate state: %w", err)
 		}
 
@@ -2649,9 +2652,9 @@ func (s *SQLiteStore) refreshAgentControlTaskAssigneeProjection(ctx context.Cont
 		if task == nil {
 			continue
 		}
-		var mate *Teammate
+		var mate *RunWorker
 		if assignee := taskAssigneeID(*task); assignee != "" {
-			if teammate, err := s.GetTeammate(ctx, assignee); err == nil && teammate != nil {
+			if teammate, err := s.GetRunWorker(ctx, assignee); err == nil && teammate != nil {
 				mate = teammate
 			} else if err != nil {
 				return err
@@ -2805,9 +2808,9 @@ func (s *SQLiteStore) insertProjectedTaskRecordTx(ctx context.Context, tx *sql.T
 }
 
 func (s *SQLiteStore) agentControlTaskRecordForTask(ctx context.Context, task Task) (agentcontrol.TaskRecord, error) {
-	var mate *Teammate
+	var mate *RunWorker
 	if assignee := taskAssigneeID(task); assignee != "" {
-		record, err := s.GetTeammate(ctx, assignee)
+		record, err := s.GetRunWorker(ctx, assignee)
 		if err != nil {
 			return agentcontrol.TaskRecord{}, err
 		}
@@ -2816,7 +2819,7 @@ func (s *SQLiteStore) agentControlTaskRecordForTask(ctx context.Context, task Ta
 	return AgentControlTaskRecord(task, mate), nil
 }
 
-func agentControlTaskAssigneeProjection(teamID, assignee string, teammate *Teammate) (string, string) {
+func agentControlTaskAssigneeProjection(teamID, assignee string, teammate *RunWorker) (string, string) {
 	teamID = strings.TrimSpace(teamID)
 	assignee = strings.TrimSpace(assignee)
 	if teammate != nil {

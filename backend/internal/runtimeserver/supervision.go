@@ -362,7 +362,7 @@ func (p *supervisionDescendantProvider) ListDescendants(ctx context.Context, sco
 				Reason:          "team edge " + e.EdgeID,
 			}
 			if p.teams != nil {
-				record, getErr := p.teams.GetTeam(ctx, e.ChildTeamID)
+				record, getErr := p.teams.GetRun(ctx, e.ChildTeamID)
 				if getErr != nil {
 					return nil, fmt.Errorf("supervision: get child team %s: %w", e.ChildTeamID, getErr)
 				}
@@ -476,15 +476,15 @@ func agentParentPath(record agentcontrol.AgentRecord) []string {
 	return append([]string(nil), parts[:len(parts)-1]...)
 }
 
-func supervisionStateForTeamStatus(status team.TeamStatus) supervision.SupervisionState {
+func supervisionStateForTeamStatus(status team.RunStatus) supervision.SupervisionState {
 	switch status {
-	case team.TeamStatusFailed:
+	case team.RunStatusFailed:
 		return supervision.SupervisionInvalid
-	case team.TeamStatusCanceled:
+	case team.RunStatusCanceled:
 		return supervision.SupervisionTerminated
-	case team.TeamStatusDone, team.TeamStatusPartiallyCompleted:
+	case team.RunStatusDone, team.RunStatusPartiallyCompleted:
 		return supervision.SupervisionTerminated
-	case team.TeamStatusPaused:
+	case team.RunStatusPaused:
 		return supervision.SupervisionBlocked
 	default:
 		return supervision.SupervisionRunning

@@ -30,21 +30,21 @@ func TestSignalHandlerFirstInterruptCancelsActiveTeamRuns(t *testing.T) {
 		EventStore:   runtimeStore,
 	}
 
-	teamID, err := store.CreateTeam(ctx, team.Team{
+	teamID, err := store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-signal-interrupt",
 		LeadSessionID: "parent-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
 	assignee := "mate-1"
 	leaseUntil := time.Now().UTC().Add(time.Minute)
-	if _, err := store.UpsertTeammate(ctx, team.Teammate{
+	if _, err := store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		SessionID: "child-session",
-		State:     team.TeammateStateBusy,
+		State:     team.RunWorkerStateBusy,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -127,7 +127,7 @@ func waitForSignalInterruptTaskCancelled(t *testing.T, store team.Store, runtime
 		if err != nil {
 			t.Fatalf("GetTask: %v", err)
 		}
-		teamRecord, err := store.GetTeam(context.Background(), teamID)
+		teamRecord, err := store.GetRun(context.Background(), teamID)
 		if err != nil {
 			t.Fatalf("GetTeam: %v", err)
 		}
@@ -144,7 +144,7 @@ func waitForSignalInterruptTaskCancelled(t *testing.T, store team.Store, runtime
 			taskRecord.Assignee == nil &&
 			taskRecord.LeaseUntil == nil &&
 			teamRecord != nil &&
-			teamRecord.Status == team.TeamStatusPaused &&
+			teamRecord.Status == team.RunStatusPaused &&
 			parentState != nil &&
 			parentState.Status == runtimechat.SessionStopped &&
 			childState != nil &&
@@ -173,19 +173,19 @@ func TestInterruptActiveRunsPausesTeamAndStopsRuntimeStates(t *testing.T) {
 		EventStore:   runtimeStore,
 	}
 
-	teamID, err := store.CreateTeam(ctx, team.Team{
+	teamID, err := store.CreateRun(ctx, team.RunRecord{
 		ID:            "team-interrupt",
 		LeadSessionID: "parent-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := store.UpsertTeammate(ctx, team.Teammate{
+	if _, err := store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "child-session",
-		State:     team.TeammateStateBusy,
+		State:     team.RunWorkerStateBusy,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -218,11 +218,11 @@ func TestInterruptActiveRunsPausesTeamAndStopsRuntimeStates(t *testing.T) {
 
 	host.interruptActiveRuns(ctx, "parent-session", "", "")
 
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	if err != nil {
 		t.Fatalf("GetTeam: %v", err)
 	}
-	if record.Status != team.TeamStatusPaused {
+	if record.Status != team.RunStatusPaused {
 		t.Fatalf("expected team paused, got %s", record.Status)
 	}
 	taskRecord, err := store.GetTask(ctx, "task-1")
@@ -235,11 +235,11 @@ func TestInterruptActiveRunsPausesTeamAndStopsRuntimeStates(t *testing.T) {
 	if taskRecord.Assignee != nil || taskRecord.LeaseUntil != nil {
 		t.Fatalf("expected task lease released, got assignee=%v lease=%v", taskRecord.Assignee, taskRecord.LeaseUntil)
 	}
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	if err != nil {
 		t.Fatalf("GetTeammate: %v", err)
 	}
-	if mate.State != team.TeammateStateIdle {
+	if mate.State != team.RunWorkerStateIdle {
 		t.Fatalf("expected teammate idle, got %s", mate.State)
 	}
 	for _, sessionID := range []string{"parent-session", "child-session"} {

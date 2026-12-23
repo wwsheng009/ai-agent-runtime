@@ -90,6 +90,7 @@ func newCLIDirectCloseFixture(t *testing.T, provider runtimellm.Provider) (*loca
 	require.NoError(t, llmRuntime.RegisterProvider("direct-close-test", provider))
 	require.NoError(t, llmRuntime.RegisterProviderAlias("direct-close-model", "direct-close-test"))
 
+	var host *localChatRuntimeHost
 	hub := runtimechat.NewSessionHub(func(sessionID string) (*runtimechat.SessionActor, error) {
 		a := agent.NewAgentWithLLM(&agent.Config{
 			Name:     "cli-direct-close-child",
@@ -105,6 +106,7 @@ func newCLIDirectCloseFixture(t *testing.T, provider runtimellm.Provider) (*loca
 			StateStore:   runtimeStore,
 			EventStore:   runtimeStore,
 			EventBus:     eventBus,
+			DirectClose:  localDirectCloseHooks(host),
 		})
 	})
 	t.Cleanup(hub.StopAll)
@@ -113,7 +115,7 @@ func newCLIDirectCloseFixture(t *testing.T, provider runtimellm.Provider) (*loca
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mailbox.Close() })
 
-	host := &localChatRuntimeHost{
+	host = &localChatRuntimeHost{
 		SessionHub:   hub,
 		RuntimeStore: runtimeStore,
 		EventStore:   runtimeStore,
@@ -210,6 +212,10 @@ func TestLocalActorRegistryDirectCloseRunningChildReportsThroughMailboxOnce(t *t
 	event := cliTerminalEvent(t, runtimeStore, childID)
 	require.Equal(t, "agent_session_closed", event.Payload["cancel_reason"])
 	require.Equal(t, "agent_session_closed", event.Payload["close_reason"])
+	require.Eventually(t, func() bool {
+		intent, found, err := mailbox.ReadDirectCloseIntent(context.Background(), key)
+		return err == nil && found && intent.Phase == agentmailbox.DirectClosePhaseClosed
+	}, 3*time.Second, 10*time.Millisecond, "recipient close must complete its durable close-intent audit row")
 
 	pending, err := mailbox.ListPendingMessages(context.Background(), time.Now().UTC().Add(time.Second), 32)
 	require.NoError(t, err)

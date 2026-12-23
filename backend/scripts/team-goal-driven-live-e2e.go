@@ -620,7 +620,7 @@ func runGoalDrivenLive(configPath, providerName, modelName, reasoning, goal, ins
 			}
 		}
 	}
-	if detail.Run.Status != string(team.TeamStatusDone) {
+	if detail.Run.Status != string(team.RunStatusDone) {
 		// A failed Run still surfaces its summary when available; report the
 		// concrete terminal status and task state instead of hiding the cause.
 		for _, task := range tasks {
@@ -852,7 +852,7 @@ func waitGoalRunTerminal(ctx context.Context, store *team.SQLiteStore, runID str
 		if run == nil {
 			return nil, errors.New("Team Run disappeared while waiting")
 		}
-		if team.IsTerminalTeamStatus(team.TeamStatus(run.Status)) &&
+		if team.IsTerminalRunStatus(team.RunStatus(run.Status)) &&
 			run.SummaryState != "" && run.SummaryState != team.TeamRunSummaryPending {
 			return run, nil
 		}
@@ -913,7 +913,6 @@ func seedGoalDrivenLiveTeam(ctx context.Context, store *team.SQLiteStore) (*team
 			ToolPolicy: &agentdef.RoleSpecToolPolicy{
 				Allowlist: []string{
 					"team_task_report",
-					"team_task_block",
 					"team_task_spec",
 					"team_task_context",
 				},

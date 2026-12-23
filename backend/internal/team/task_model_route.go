@@ -18,7 +18,7 @@ func ResolveTaskModelRoute(req TaskRouteRequest, parent modelrouting.ParentDefau
 	}
 	hint := taskRouteHint(req)
 	if !disabled {
-		override, err := frozenTaskRouteOverride(req.Team)
+		override, err := frozenTaskRouteOverride(req.Run)
 		if err != nil {
 			// Corrupt snapshots are never eligible for a policy fallback.
 			return &TaskRouteResolution{Strict: true}, err
@@ -77,7 +77,7 @@ func taskRouteHint(req TaskRouteRequest) modelrouting.TaskHint {
 	}
 	return modelrouting.TaskHint{
 		ID:                  strings.TrimSpace(task.ID),
-		Role:                firstNonEmptyString(req.Teammate.MemberKey, role),
+		Role:                firstNonEmptyString(req.Worker.MemberKey, role),
 		Goal:                firstNonEmptyString(task.Goal, task.Title),
 		Difficulty:          strings.TrimSpace(task.Difficulty),
 		DifficultyRationale: strings.TrimSpace(task.DifficultyRationale),
@@ -87,7 +87,7 @@ func taskRouteHint(req TaskRouteRequest) modelrouting.TaskHint {
 	}
 }
 
-func frozenTaskRouteOverride(record Team) (*teamRunRoutingOverride, error) {
+func frozenTaskRouteOverride(record RunRecord) (*teamRunRoutingOverride, error) {
 	raw := record.ExecutionPromptSnapshot
 	if len(raw) == 0 {
 		if _, projected := teamRunProjectionRunID(record.ID); !projected {

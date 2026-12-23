@@ -213,7 +213,7 @@ func TestFrozenTeamRoleSnapshotComesFromRunSnapshot(t *testing.T) {
 		IdempotencyKey: "frozen-role-run",
 	})
 	require.NoError(t, err)
-	snapshot, err := FrozenTeamRoleSnapshot(Team{
+	snapshot, err := FrozenTeamRoleSnapshot(RunRecord{
 		ExecutionPromptSnapshot: run.Snapshot,
 		ExecutionPromptChecksum: run.SnapshotChecksum,
 	}, "backend")
@@ -230,14 +230,14 @@ func TestFrozenTeamRoleSnapshotComesFromRunSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, binding.PromptText, "Work as a focused member")
 
-	missing, err := FrozenTeamRoleSnapshot(Team{
+	missing, err := FrozenTeamRoleSnapshot(RunRecord{
 		ExecutionPromptSnapshot: run.Snapshot,
 		ExecutionPromptChecksum: run.SnapshotChecksum,
 	}, "missing")
 	require.NoError(t, err)
 	require.Nil(t, missing)
 
-	corrupt := Team{ExecutionPromptSnapshot: run.Snapshot, ExecutionPromptChecksum: "bad"}
+	corrupt := RunRecord{ExecutionPromptSnapshot: run.Snapshot, ExecutionPromptChecksum: "bad"}
 	_, err = FrozenTeamRoleSnapshot(corrupt, "backend")
 	require.ErrorIs(t, err, ErrTeamRunSnapshotCorrupt)
 }

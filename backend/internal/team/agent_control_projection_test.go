@@ -13,9 +13,9 @@ func TestAgentControlMailboxRegistryUsesGlobalCursorAcrossTeams(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID1, err := store.CreateTeam(ctx, Team{ID: "team-mail-1"})
+	teamID1, err := store.CreateRun(ctx, RunRecord{ID: "team-mail-1"})
 	require.NoError(t, err)
-	teamID2, err := store.CreateTeam(ctx, Team{ID: "team-mail-2"})
+	teamID2, err := store.CreateRun(ctx, RunRecord{ID: "team-mail-2"})
 	require.NoError(t, err)
 
 	_, err = store.InsertMail(ctx, MailMessage{
@@ -63,9 +63,9 @@ func TestAgentControlTaskGraphUsesGlobalCursorAcrossTeams(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID1, err := store.CreateTeam(ctx, Team{ID: "team-graph-1"})
+	teamID1, err := store.CreateRun(ctx, RunRecord{ID: "team-graph-1"})
 	require.NoError(t, err)
-	teamID2, err := store.CreateTeam(ctx, Team{ID: "team-graph-2"})
+	teamID2, err := store.CreateRun(ctx, RunRecord{ID: "team-graph-2"})
 	require.NoError(t, err)
 
 	_, err = store.AppendTeamEvent(ctx, TeamEvent{

@@ -1454,7 +1454,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				return result, err
 			}
 
-			// Worker harness: require team_task_report / team_task_block.
+			// Worker harness: require team_task_report.
 			if RequiresCompleteTask(completionRequirement) {
 				if HasSuccessfulTaskOutcomeObservation(observations) {
 					completionSatisfied = true
@@ -1801,6 +1801,21 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 
 		// 2. Act: 执行工具调用
+		// Provider responses can reuse a call_id from earlier history (for
+		// example after context compaction or through upstream tool-call
+		// caches). The Responses input trace requires call_id uniqueness;
+		// repair collisions before persisting or executing so the next request
+		// does not fail with codex_tool_trace_invalid.
+		for _, repair := range repairDuplicateActionToolCallIDs(action, builder, promptBuilder, loop.turnID, step) {
+			loop.emitRuntimeEvent("tool.call_id_collision_repaired", sessionID, repair.ToolName, map[string]interface{}{
+				"trace_id":        traceID,
+				"step":            step,
+				"tool_name":       repair.ToolName,
+				"tool_call_id":    repair.NewID,
+				"old_call_id":     repair.OldID,
+				"collision_scope": repair.Scope,
+			})
+		}
 		normalizedCalls := builder.AppendAssistantAction(action.Content, action.ToolCalls, action.Reasoning, action.MessageMetadata)
 		promptBuilder.AppendAssistantAction(action.Content, normalizedCalls, action.Reasoning, action.MessageMetadata)
 		// A5：工具执行前先通知一次"durable 历史已变化"。工具可能长时间运行，

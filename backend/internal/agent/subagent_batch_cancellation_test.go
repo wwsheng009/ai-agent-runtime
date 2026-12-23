@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
@@ -193,6 +194,139 @@ func TestCancelParkedTaskDoesNotTakeFenceFromUntouchedSibling(t *testing.T) {
 	untouched, err := store.GetTask(ctx, "parked-task-cancel", "leave-running")
 	require.NoError(t, err)
 	require.Equal(t, subagentbatch.TaskParked, untouched.Status)
+}
+
+func TestReconcileIdleCancellationsSettlesOnlyWholeIdleCohort(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		batchState subagentbatch.BatchStatus
+		taskState  subagentbatch.TaskStatus
+		requests   []string
+		whole      bool
+		settled    bool
+	}{
+		{name: "queued whole-batch cancel", batchState: subagentbatch.BatchQueued, taskState: subagentbatch.TaskReady, whole: true, settled: true},
+		{name: "queued all task-only requests", batchState: subagentbatch.BatchQueued, taskState: subagentbatch.TaskPending, requests: []string{"a", "b"}, settled: true},
+		{name: "queued request preserves sibling", batchState: subagentbatch.BatchQueued, taskState: subagentbatch.TaskReady, requests: []string{"a"}},
+		{name: "queued running row is not idle", batchState: subagentbatch.BatchQueued, taskState: subagentbatch.TaskRunning, whole: true},
+		{name: "parked all task-only requests", batchState: subagentbatch.BatchParked, taskState: subagentbatch.TaskParked, requests: []string{"a", "b"}, settled: true},
+		{name: "parked request preserves sibling", batchState: subagentbatch.BatchParked, taskState: subagentbatch.TaskParked, requests: []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := testStore(t)
+			now := subagentbatch.Now()
+			batch := &subagentbatch.SubagentBatch{
+				BatchID: "idle-cancel", ParentSessionID: "parent-idle", Status: tc.batchState,
+				ExecutionMode: subagentbatch.ExecutionModeBackground, TaskCount: 2,
+				CreatedAt: now, UpdatedAt: now, HeartbeatAt: now, Version: 1,
+			}
+			_, err := store.CreateBatch(ctx, batch, []subagentbatch.SubagentTaskRecord{
+				{TaskID: "a", BatchID: batch.BatchID, Status: tc.taskState, Version: 1, UpdatedAt: now},
+				{TaskID: "b", BatchID: batch.BatchID, Status: tc.taskState, Version: 1, UpdatedAt: now},
+			})
+			require.NoError(t, err)
+			coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+			if tc.whole {
+				require.NoError(t, coordinator.RequestCancel(ctx, batch.BatchID, "cancel whole idle cohort"))
+			} else {
+				for _, taskID := range tc.requests {
+					require.NoError(t, coordinator.RequestTaskCancel(ctx, batch.BatchID, taskID, "cancel selected task"))
+				}
+			}
+			settled, err := coordinator.ReconcileIdleCancellations(ctx, batch.ParentSessionID, 10)
+			require.NoError(t, err)
+			if tc.settled {
+				require.Equal(t, 1, settled)
+				got, getErr := store.GetBatch(ctx, batch.BatchID)
+				require.NoError(t, getErr)
+				require.Equal(t, subagentbatch.BatchCanceled, got.Status)
+				for _, taskID := range []string{"a", "b"} {
+					task, getErr := store.GetTask(ctx, batch.BatchID, taskID)
+					require.NoError(t, getErr)
+					require.Equal(t, subagentbatch.TaskCanceled, task.Status)
+				}
+				return
+			}
+			require.Zero(t, settled)
+			got, getErr := store.GetBatch(ctx, batch.BatchID)
+			require.NoError(t, getErr)
+			require.Equal(t, tc.batchState, got.Status)
+			require.Empty(t, got.OwnerID)
+			require.Empty(t, got.FencingToken)
+			for _, taskID := range []string{"a", "b"} {
+				task, getErr := store.GetTask(ctx, batch.BatchID, taskID)
+				require.NoError(t, getErr)
+				require.Equal(t, tc.taskState, task.Status)
+			}
+		})
+	}
+}
+
+func TestRelayRunnerPassConsumesIdleBatchCancellationIntent(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	now := subagentbatch.Now()
+	batch := &subagentbatch.SubagentBatch{
+		BatchID: "relay-idle-cancel", ParentSessionID: "relay-parent",
+		ExecutionMode: subagentbatch.ExecutionModeBackground, Status: subagentbatch.BatchQueued,
+		TaskCount: 1, QueuedCount: 1, CreatedAt: now, UpdatedAt: now, HeartbeatAt: now, Version: 1,
+	}
+	_, err := store.CreateBatch(ctx, batch, []subagentbatch.SubagentTaskRecord{{
+		TaskID: "a", BatchID: batch.BatchID, Status: subagentbatch.TaskReady, Version: 1, UpdatedAt: now,
+	}})
+	require.NoError(t, err)
+	requester := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	require.NoError(t, requester.RequestCancel(ctx, batch.BatchID, "relay-driven idle cancel"))
+	recovery := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	runner := agentmailbox.NewRelayRunner(&agentmailbox.Relay{
+		Outbox: agentmailbox.NewMemoryOutbox(), Mailbox: agentmailbox.NewMemoryStore(),
+	})
+	runner.Interval = time.Millisecond
+	runner.MaintenanceInterval = -1
+	runner.OnPass = func(passCtx context.Context) {
+		_, _ = recovery.ReconcileIdleCancellations(passCtx, "", 16)
+	}
+	require.NoError(t, runner.Start(ctx))
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = runner.Stop(stopCtx)
+	})
+	require.Eventually(t, func() bool {
+		latest, getErr := store.GetBatch(ctx, batch.BatchID)
+		return getErr == nil && latest != nil && latest.Status == subagentbatch.BatchCanceled
+	}, time.Second, time.Millisecond, "existing relay pass should consume durable idle cancellation intent")
+}
+
+func TestRecoverStaleQueuedTaskCancellationKeepsUntouchedSiblingAdmissible(t *testing.T) {
+	ctx := context.Background()
+	store := testStore(t)
+	now := subagentbatch.Now().Add(-time.Hour)
+	batch := &subagentbatch.SubagentBatch{
+		BatchID: "queued-task-cancel", ParentSessionID: "parent-queued-cancel",
+		ExecutionMode: subagentbatch.ExecutionModeBackground, Status: subagentbatch.BatchQueued,
+		TaskCount: 2, QueuedCount: 2, CreatedAt: now, UpdatedAt: now, HeartbeatAt: now, Version: 1,
+	}
+	_, err := store.CreateBatch(ctx, batch, []subagentbatch.SubagentTaskRecord{
+		{TaskID: "cancel-me", BatchID: batch.BatchID, Status: subagentbatch.TaskReady, Version: 1, UpdatedAt: now},
+		{TaskID: "keep-me", BatchID: batch.BatchID, Status: subagentbatch.TaskReady, Version: 1, UpdatedAt: now},
+	})
+	require.NoError(t, err)
+	coordinator := NewSubagentBatchCoordinator(SubagentBatchCoordinatorConfig{Store: store})
+	require.NoError(t, coordinator.RequestTaskCancel(ctx, batch.BatchID, "cancel-me", "selective close"))
+	changed, err := coordinator.RecoverStaleBatches(ctx, 0, batch.ParentSessionID, 10)
+	require.NoError(t, err)
+	require.Zero(t, changed)
+	got, err := store.GetBatch(ctx, batch.BatchID)
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.BatchQueued, got.Status)
+	canceled, err := store.GetTask(ctx, batch.BatchID, "cancel-me")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.TaskReady, canceled.Status)
+	sibling, err := store.GetTask(ctx, batch.BatchID, "keep-me")
+	require.NoError(t, err)
+	require.Equal(t, subagentbatch.TaskReady, sibling.Status)
 }
 
 func TestReaderWavePreservesSiblingAfterTaskContextFailure(t *testing.T) {

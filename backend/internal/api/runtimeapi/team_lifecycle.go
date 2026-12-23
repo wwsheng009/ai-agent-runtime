@@ -10,15 +10,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
-	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 type handlerTeamLifecycleService struct {
 	handler           *Handler
-	supervisor        *teamsupervisor.Supervisor
+	supervisor        *runsupervisor.Supervisor
 	terminalCleanupMu sync.Mutex
 	terminalCleanup   map[string]struct{}
 }
@@ -30,14 +30,14 @@ func newHandlerTeamLifecycleService(handler *Handler) *handlerTeamLifecycleServi
 		return nil
 	}
 	service := &handlerTeamLifecycleService{handler: handler}
-	var supervisorConfig teamsupervisor.Config
+	var supervisorConfig runsupervisor.Config
 	if handler.runtimeConfig != nil {
-		supervisorConfig = runtimehost.BuildTeamSupervisorConfig(handler.runtimeConfig)
+		supervisorConfig = runtimehost.BuildRunSupervisorConfig(handler.runtimeConfig)
 	}
-	service.supervisor = teamsupervisor.New(supervisorConfig, teamsupervisor.Hooks{
-		DesiredTeams: service.desiredTeamIDs,
+	service.supervisor = runsupervisor.New(supervisorConfig, runsupervisor.Hooks{
+		DesiredRuns:  service.desiredRunIDs,
 		RunLoop:      service.runLoop,
-		OwnerAllowed: service.ownerAllowed,
+		OwnerAllowed: service.runOwnerAllowed,
 		OnEvent:      service.publishSupervisorEvent,
 		OnSettled:    service.ReplayStoredTerminalEvents,
 	})
@@ -57,7 +57,7 @@ func (h *Handler) teamLifecycleService() *handlerTeamLifecycleService {
 	return service
 }
 
-func (s *handlerTeamLifecycleService) desiredTeamIDs(ctx context.Context) ([]string, error) {
+func (s *handlerTeamLifecycleService) desiredRunIDs(ctx context.Context) ([]string, error) {
 	if s == nil || s.handler == nil {
 		return nil, nil
 	}
@@ -68,7 +68,7 @@ func (s *handlerTeamLifecycleService) desiredTeamIDs(ctx context.Context) ([]str
 	if s.handler.getTeamOrchestrator() == nil {
 		return nil, nil
 	}
-	teams, err := store.ListTeams(ctx, team.TeamFilter{Status: team.TeamStatusActive})
+	teams, err := store.ListRuns(ctx, team.RunFilter{Status: team.RunStatusActive})
 	if err != nil {
 		return nil, err
 	}
@@ -81,11 +81,11 @@ func (s *handlerTeamLifecycleService) desiredTeamIDs(ctx context.Context) ([]str
 	return teamIDs, nil
 }
 
-// ownerAllowed consults the durable orchestrator lease before starting a loop.
+// runOwnerAllowed consults the durable orchestrator lease before starting a loop.
 // The orchestrator still acquires/renews the authoritative lease in
 // RunWithWake; this hook only avoids needlessly starting a guaranteed-loser
 // loop while another live host owns the team.
-func (s *handlerTeamLifecycleService) ownerAllowed(ctx context.Context, teamID string) bool {
+func (s *handlerTeamLifecycleService) runOwnerAllowed(ctx context.Context, teamID string) bool {
 	if s == nil || s.handler == nil {
 		return false
 	}
@@ -94,7 +94,7 @@ func (s *handlerTeamLifecycleService) ownerAllowed(ctx context.Context, teamID s
 	if orchestrator != nil {
 		ownerID = strings.TrimSpace(orchestrator.OwnerID)
 	}
-	return runtimehost.TeamOwnerAllowed(ctx, s.handler.getTeamStore(), teamID, ownerID, time.Now().UTC())
+	return runtimehost.RunOwnerAllowed(ctx, s.handler.getTeamStore(), teamID, ownerID, time.Now().UTC())
 }
 
 func (s *handlerTeamLifecycleService) runLoop(ctx context.Context, teamID string, wake <-chan struct{}) error {
@@ -110,9 +110,9 @@ func (s *handlerTeamLifecycleService) runLoop(ctx context.Context, teamID string
 		// Another instance holds the durable owner lease. The loop is not
 		// broken: exit quietly and let the next reconcile attempt re-check,
 		// which is how a live backup instance takes over after a crash.
-		s.publishSupervisorEvent(teamsupervisor.Event{
+		s.publishSupervisorEvent(runsupervisor.Event{
 			Type:   "team.orchestrator.owner_lease_held",
-			TeamID: teamID,
+			RunID:  teamID,
 			Reason: "durable_owner_lease_held_by_another_instance",
 		})
 		return nil
@@ -142,12 +142,12 @@ func (h *Handler) ResumeTeamLoops() {
 	}()
 }
 
-func (s *handlerTeamLifecycleService) publishSupervisorEvent(event teamsupervisor.Event) {
+func (s *handlerTeamLifecycleService) publishSupervisorEvent(event runsupervisor.Event) {
 	if s == nil || s.handler == nil {
 		return
 	}
 	payload := map[string]interface{}{
-		"team_id":       strings.TrimSpace(event.TeamID),
+		"team_id":       strings.TrimSpace(event.RunID),
 		"generation":    event.Generation,
 		"restart_count": event.RestartCount,
 		"reason":        strings.TrimSpace(event.Reason),
@@ -178,11 +178,8 @@ func (s *handlerTeamLifecycleService) ReplayStoredTerminalEvents(teamID string) 
 	}
 	ctx := context.Background()
 	teamID = strings.TrimSpace(teamID)
-	s.handler.projectTeamRunTerminalState(store, teamID)
-	events, err := store.ListTeamEvents(ctx, team.TeamEventFilter{
-		TeamID: teamID,
-		Limit:  16,
-	})
+	s.handler.syncTeamRunTerminalState(store, teamID)
+	events, err := team.ReadReplayableTeamLifecycleEvents(ctx, store, teamID)
 	if err != nil {
 		return
 	}
@@ -202,18 +199,15 @@ func (s *handlerTeamLifecycleService) ReplayStoredTerminalEvents(teamID string) 
 		})
 	}
 	for _, event := range events {
-		if !isReplayableTeamLifecycleEvent(event.Type) {
-			continue
-		}
 		publish(event.TeamEvent)
 		if strings.EqualFold(strings.TrimSpace(event.Type), "team.completed") {
-			s.closeTerminalTeammatesAsync(teamID)
+			s.closeTerminalWorkersAsync(teamID)
 		}
 	}
 	// A settled loop may have lost its lease. Only replay a terminal Team's
 	// current body, never a superseded summary from the bounded history page.
-	record, err := store.GetTeam(ctx, teamID)
-	if err != nil || record == nil || !team.IsTerminalTeamStatus(record.Status) {
+	record, err := store.GetRun(ctx, teamID)
+	if err != nil || record == nil || !team.IsTerminalRunStatus(record.Status) {
 		return
 	}
 	summary, err := team.ReadTeamSummary(ctx, store, teamID, record.Status)
@@ -222,18 +216,18 @@ func (s *handlerTeamLifecycleService) ReplayStoredTerminalEvents(teamID string) 
 	}
 }
 
-// closeTerminalTeammatesAsync mirrors the CLI host's terminal-team cleanup:
+// closeTerminalWorkersAsync mirrors the CLI host's terminal-team cleanup:
 // after a team reaches terminal state, stop its non-lead child sessions. The
 // close path is idempotent and best-effort; a team whose status is still active
 // is never torn down.
 //
-// Do not call ReconcileTerminalTeamState here. team.completed is emitted by
+// Do not call ReconcileTerminalRunState here. team.completed is emitted by
 // finalizeTerminalTeamState before it generates and persists the terminal
 // summary; re-entering reconciliation from the event bus lets a second caller
 // win the summary lock and overwrite the original caller's structured summary
 // metadata (trace/error type/fallback details). The terminal event is
 // authoritative: wait for the sessions to settle and close the teammates.
-func (s *handlerTeamLifecycleService) closeTerminalTeammatesAsync(teamID string) {
+func (s *handlerTeamLifecycleService) closeTerminalWorkersAsync(teamID string) {
 	if s == nil || s.handler == nil {
 		return
 	}
@@ -260,7 +254,7 @@ func (s *handlerTeamLifecycleService) closeTerminalTeammatesAsync(teamID string)
 		ctx, cancel := context.WithTimeout(context.Background(), teamTerminalCleanupTimeout)
 		defer cancel()
 		s.waitForTeamSessionsSettled(ctx, teamID)
-		_ = s.closeTerminalTeammates(context.Background(), teamID)
+		_ = s.closeTerminalWorkers(context.Background(), teamID)
 	}()
 }
 
@@ -272,11 +266,11 @@ func (s *handlerTeamLifecycleService) waitForTeamSessionsSettled(ctx context.Con
 	if store == nil {
 		return
 	}
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	if err != nil || record == nil {
 		return
 	}
-	teammates, err := store.ListTeammates(ctx, teamID)
+	teammates, err := store.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return
 	}
@@ -315,7 +309,7 @@ func (s *handlerTeamLifecycleService) waitForTeamSessionsSettled(ctx context.Con
 	}
 }
 
-func (s *handlerTeamLifecycleService) closeTerminalTeammates(ctx context.Context, teamID string) error {
+func (s *handlerTeamLifecycleService) closeTerminalWorkers(ctx context.Context, teamID string) error {
 	if s == nil || s.handler == nil {
 		return nil
 	}
@@ -323,15 +317,15 @@ func (s *handlerTeamLifecycleService) closeTerminalTeammates(ctx context.Context
 	if store == nil {
 		return nil
 	}
-	record, err := store.GetTeam(ctx, teamID)
+	record, err := store.GetRun(ctx, teamID)
 	if err != nil {
 		return err
 	}
-	if record == nil || record.Status == team.TeamStatusActive {
+	if record == nil || record.Status == team.RunStatusActive {
 		return nil
 	}
 	leadSessionID := strings.TrimSpace(record.LeadSessionID)
-	teammates, err := store.ListTeammates(ctx, teamID)
+	teammates, err := store.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return err
 	}
@@ -370,15 +364,6 @@ func (s *handlerTeamLifecycleService) closeTerminalTeammates(ctx context.Context
 	return closeErr
 }
 
-func isReplayableTeamLifecycleEvent(eventType string) bool {
-	switch strings.TrimSpace(eventType) {
-	case "task.completed", "task.failed", "team.completed":
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *handlerTeamLifecycleService) StopLoop(teamID string) {
 	if s == nil || s.supervisor == nil {
 		return
@@ -404,9 +389,9 @@ func (s *handlerTeamLifecycleService) LoopCount() int {
 	return s.supervisor.LoopCount()
 }
 
-func (s *handlerTeamLifecycleService) SupervisorSnapshot() teamsupervisor.Snapshot {
+func (s *handlerTeamLifecycleService) SupervisorSnapshot() runsupervisor.Snapshot {
 	if s == nil || s.supervisor == nil {
-		return teamsupervisor.Snapshot{}
+		return runsupervisor.Snapshot{}
 	}
 	return s.supervisor.Snapshot()
 }

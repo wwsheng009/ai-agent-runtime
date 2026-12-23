@@ -356,11 +356,10 @@ type TaskClaimRequest struct {
 type TaskTerminalUpdateRequest struct {
 	ID              string
 	Workflow        string
-	TeamID          string
+	RunID           string
 	Status          string
 	Summary         string
 	ResultRef       *string
-	TeammateID      string
 	SkipStateUpdate bool
 	// FencingToken pins the terminal transition to the current claim attempt.
 	// When non-empty and mismatched, the transition is rejected.
@@ -372,8 +371,8 @@ type TaskTerminalUpdateRequest struct {
 type TaskBlockRequest struct {
 	ID              string
 	Workflow        string
+	RunID           string
 	Summary         string
-	TeammateID      string
 	SkipStateUpdate bool
 	// FencingToken pins the block transition to the current claim attempt.
 	// An empty token only matches a task which has no active claim token.
@@ -660,10 +659,9 @@ func (r TaskClaimRequest) Normalize() TaskClaimRequest {
 func (r TaskTerminalUpdateRequest) Normalize() TaskTerminalUpdateRequest {
 	r.ID = strings.TrimSpace(r.ID)
 	r.Workflow = strings.TrimSpace(r.Workflow)
-	r.TeamID = strings.TrimSpace(r.TeamID)
+	r.RunID = strings.TrimSpace(r.RunID)
 	r.Status = strings.TrimSpace(r.Status)
 	r.Summary = strings.TrimSpace(r.Summary)
-	r.TeammateID = strings.TrimSpace(r.TeammateID)
 	r.FencingToken = strings.TrimSpace(r.FencingToken)
 	return r
 }
@@ -672,8 +670,8 @@ func (r TaskTerminalUpdateRequest) Normalize() TaskTerminalUpdateRequest {
 func (r TaskBlockRequest) Normalize() TaskBlockRequest {
 	r.ID = strings.TrimSpace(r.ID)
 	r.Workflow = strings.TrimSpace(r.Workflow)
+	r.RunID = strings.TrimSpace(r.RunID)
 	r.Summary = strings.TrimSpace(r.Summary)
-	r.TeammateID = strings.TrimSpace(r.TeammateID)
 	r.FencingToken = strings.TrimSpace(r.FencingToken)
 	return r
 }

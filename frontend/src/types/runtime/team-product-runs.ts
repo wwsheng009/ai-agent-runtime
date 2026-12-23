@@ -4,9 +4,9 @@ import type {
   RuntimeTeamSummaryState,
 } from "./team-product-core";
 import type {
-  RuntimeTeamRoutePreview,
-  RuntimeTeamTask,
-  RuntimeTeammateRecord,
+  RuntimeTeamRunRoutePreview,
+  RuntimeTeamRunTask,
+  RuntimeTeamRunWorkerRecord,
 } from "./teams";
 
 export type RuntimeTeamRun = {
@@ -77,7 +77,7 @@ export type RuntimeTeamRunAttemptsResponse = {
 export type RuntimeTeamRunEventRecord = {
   seq: number;
   type: string;
-  team_id: string;
+  run_id: string;
   payload?: Record<string, unknown>;
   timestamp: string;
 };
@@ -209,7 +209,7 @@ export type RuntimeTeamRunsResponse = {
 
 export type RuntimeTeamRunTasksResponse = {
   run_id: string;
-  tasks: RuntimeTeamTask[];
+  tasks: RuntimeTeamRunTask[];
   count: number;
   limit?: number;
   status?: string[];
@@ -224,9 +224,9 @@ export type RuntimeTeamRunTasksResponse = {
   request_id?: string;
 };
 
-export type RuntimeTeamRunTeammatesResponse = {
+export type RuntimeTeamRunWorkersResponse = {
   run_id: string;
-  teammates: RuntimeTeammateRecord[];
+  workers: RuntimeTeamRunWorkerRecord[];
   count: number;
   limit?: number;
   state?: string | null;
@@ -239,9 +239,9 @@ export type RuntimeTeamRunPreflightFinding = {
   code: string;
   message: string;
   remediation?: string;
-  team_id?: string;
-  teammate_id?: string;
-  related_teammate_id?: string;
+  run_id?: string;
+  worker_id?: string;
+  related_worker_id?: string;
   task_id?: string;
   related_task_id?: string;
   depends_on_id?: string;
@@ -266,7 +266,7 @@ export type RuntimeTeamRunPreflightReport = {
   warnings?: RuntimeTeamRunPreflightFinding[];
   infos?: RuntimeTeamRunPreflightFinding[];
   route_preview_capability: string;
-  route_previews?: RuntimeTeamRoutePreview[];
+  route_previews?: RuntimeTeamRunRoutePreview[];
 };
 
 export type RuntimeTeamRunPreflightResponse = {

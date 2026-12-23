@@ -511,18 +511,18 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentList(t *testing.T)
 
 	rootSession, err := sessionManager.Get(ctx, "signal-parent")
 	require.NoError(t, err)
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{
 		ID:            "team-alpha",
 		LeadSessionID: rootSession.ID,
 	})
 	require.NoError(t, err)
-	_, err = teamStore.UpsertTeammate(ctx, team.Teammate{
+	_, err = teamStore.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Documentation Reviewer",
 		MemberKey: "documentation-reviewer",
 		SessionID: "api-mate-session",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	assignee := "member-1"
@@ -597,18 +597,18 @@ func TestSessionAgentController_ProjectsTeamTeammatesIntoAgentRegistry(t *testin
 
 	rootSession, err := sessionManager.Get(ctx, "signal-parent")
 	require.NoError(t, err)
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{
 		ID:            "team-registry",
 		LeadSessionID: rootSession.ID,
 	})
 	require.NoError(t, err)
-	_, err = teamStore.UpsertTeammate(ctx, team.Teammate{
+	_, err = teamStore.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "member-registry",
 		TeamID:    teamID,
 		Name:      "Registry Reviewer",
 		MemberKey: "documentation-reviewer",
 		SessionID: "api-mate-registry-session",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	mateSession := chat.NewSession(rootSession.UserID)

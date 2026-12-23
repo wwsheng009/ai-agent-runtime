@@ -288,12 +288,12 @@ func (e SupervisionRuntimeExecutor) cancelOneTeam(ctx context.Context, teamID st
 			results = append(results, result)
 		}
 	}
-	teammates, err := e.TeamStore.ListTeammates(ctx, teamID)
+	teammates, err := e.TeamStore.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		teamResult.Status = supervision.ActionFailed
 		teamResult.Result = "list teammates: " + err.Error()
 	} else {
-		record, readErr := e.TeamStore.GetTeam(ctx, teamID)
+		record, readErr := e.TeamStore.GetRun(ctx, teamID)
 		if readErr != nil || record == nil {
 			teamResult.Status = supervision.ActionFailed
 			teamResult.Result = fmt.Sprintf("resolve team close scope: team=%s err=%v", teamID, readErr)
@@ -313,7 +313,7 @@ func (e SupervisionRuntimeExecutor) cancelOneTeam(ctx context.Context, teamID st
 			results = append(results, result)
 		}
 	}
-	if err := e.TeamStore.UpdateTeamStatus(ctx, teamID, team.TeamStatusCanceled); err != nil {
+	if err := e.TeamStore.UpdateRunStatus(ctx, teamID, team.RunStatusCanceled); err != nil {
 		teamResult.Status = supervision.ActionFailed
 		teamResult.Result = err.Error()
 	}

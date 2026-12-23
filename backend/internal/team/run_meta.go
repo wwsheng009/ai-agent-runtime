@@ -84,7 +84,7 @@ func cloneRunMetaTime(value *time.Time) *time.Time {
 
 // EffectiveCompletionRequirement returns the harness completion mode for a run.
 // Only an explicit CompletionRequirement is authoritative. Team worker runs
-// must set complete_task at the runner boundary (see TeammateRunner); we do not
+// must set complete_task at the runner boundary (see WorkerRunner); we do not
 // infer complete_task from TeamID/AgentID alone so permission/route team metas
 // without an outcome contract stay on none.
 func EffectiveCompletionRequirement(runMeta *RunMeta) string {

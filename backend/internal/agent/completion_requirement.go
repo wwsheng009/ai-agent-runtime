@@ -11,7 +11,7 @@ import (
 const (
 	// CompletionRequirementNone does not require a terminal outcome tool.
 	CompletionRequirementNone = string(agentdef.CompletionNone)
-	// CompletionRequirementCompleteTask requires team_task_report (or team_task_block).
+	// CompletionRequirementCompleteTask requires team_task_report.
 	CompletionRequirementCompleteTask = string(agentdef.CompletionCompleteTask)
 
 	defaultCompletionRecoveryTurns = 1
@@ -48,7 +48,7 @@ func normalizeCompletionRecoveryTurns(maxTurns int, requirement string) int {
 }
 
 // HasSuccessfulTaskOutcomeObservation reports a successful team_task_report
-// or team_task_block observation (aligned with team.teammate_runner).
+// observation.
 func HasSuccessfulTaskOutcomeObservation(observations []types.Observation) bool {
 	for i := len(observations) - 1; i >= 0; i-- {
 		obs := observations[i]
@@ -56,7 +56,7 @@ func HasSuccessfulTaskOutcomeObservation(observations []types.Observation) bool 
 			continue
 		}
 		switch normalizeTaskOutcomeToolName(obs.Tool) {
-		case toolbroker.ToolTeamTaskReport, toolbroker.ToolTeamTaskBlock:
+		case toolbroker.ToolTeamTaskReport:
 			return true
 		}
 	}
@@ -79,7 +79,6 @@ func completionRequirementReminder(requirement string, attempt, maxTurns int) st
 	body := strings.TrimSpace(strings.Join([]string{
 		"This worker run requires a structured task completion.",
 		"Before finishing, call team_task_report with task_status done|failed|blocked|handoff and a short summary",
-		"(team_task_block remains a compatibility alias for blocked/handoff).",
 		"Do not end with text only; emit the completion tool call now.",
 		"This is recovery attempt " + itoaMin1(attempt) + " of " + itoaMin1(maxTurns) +
 			" (" + itoaMin1(remaining) + " remaining including this turn).",
@@ -137,7 +136,7 @@ func itoaMin1(n int) string {
 
 func missingCompletionRequirementMessage(requirement string) string {
 	_ = requirement
-	return "completion requirement complete_task was not satisfied: no successful team_task_report or team_task_block observation"
+	return "completion requirement complete_task was not satisfied: no successful team_task_report observation"
 }
 
 func applyCompletionResultFields(result *Result, requirement string, satisfied bool, recoveryTurns int) {

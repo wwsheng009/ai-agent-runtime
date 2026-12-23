@@ -2,172 +2,56 @@
 
 ## Scope
 
-This document describes the canonical Team task outcome API and the broker/tool compatibility surface.
+A running Team worker reports the terminal outcome of its current task with the broker tool `team_task_report`. It is the single Team outcome tool and accepts `done`, `failed`, `blocked`, and `handoff`.
 
-Canonical HTTP entrypoint:
+The tool is available only in an active Team Run context. A normal child session does not inherit a Team assignment or the outcome requirement.
 
-- `POST /api/runtime/teams/{id}/tasks/{task_id}/outcome`
+## Status fields
 
-Current HTTP surface:
+All structured outcomes require `summary`. `failed`, `blocked`, and `handoff` require `blocker`; `handoff` also requires `handoff_to`.
 
-- The current `runtime-server` route table registers `/outcome` as the HTTP entrypoint.
-- Older docs and tests may mention `/complete`, `/fail`, and `/block`; those are not current live HTTP routes in `backend/internal/api/skills/handler.go`.
-- The Go client methods `CompleteTask`, `FailTask`, and `BlockTask` are convenience wrappers that set `task_status` and still call the canonical `/outcome` endpoint.
+| Field | Rule |
+| --- | --- |
+| `task_status` | Required: `done`, `failed`, `blocked`, or `handoff` |
+| `summary` | Required for every status |
+| `blocker` | Required for `failed`, `blocked`, and `handoff` |
+| `handoff_to` | Required only for `handoff` |
+| `result_ref` | Optional result/artifact reference |
+| `review_verdict` | Review-gate task only: `approved`, `changes_requested`, or `blocked` |
+| `review_findings` | Required and actionable for `changes_requested` |
+| `review_evidence` | Optional evidence references |
 
-Canonical broker tool:
+The runtime resolves the worker's current task by its trusted task context. Normal reports should omit `task_id`; a Plan task ID is not a runtime task ID. A fencing token may be supplied when available; stale attempts are rejected.
 
-- `report_task_outcome`
-
-Compatibility broker alias:
-
-- `block_current_task`
-
-## Status Model
-
-Supported structured `task_status` values:
-
-- `done`
-- `failed`
-- `blocked`
-- `handoff`
-
-Shared contract rules:
-
-- `summary` is required for every structured outcome
-- `blocker` is required for `failed`, `blocked`, and `handoff`
-- `handoff_to` is required only for `handoff`
-- `result_ref` is optional and currently relevant for `done` / `failed`
-
-## Canonical HTTP Request
+Example:
 
 ```json
 {
   "task_status": "handoff",
-  "summary": "pass to reviewer",
-  "blocker": "need security review",
-  "handoff_to": "mate-2",
-  "result_ref": "artifact://optional",
-  "teammate_id": "mate-1",
-  "notify_lead": true,
-  "auto_replan": false
+  "summary": "Implementation is ready for review",
+  "blocker": "Needs an independent security review",
+  "handoff_to": "mate_2"
 }
 ```
 
-Fields:
+## Runtime surface
 
-- `task_status`: required on `/outcome`
-- `summary`: required for structured requests
-- `blocker`: required for `failed` / `blocked` / `handoff`
-- `handoff_to`: required for `handoff`
-- `result_ref`: optional artifact or result pointer
-- `teammate_id`: optional teammate identity for state transitions
-- `notify_lead`: optional; for blocked/handoff outcomes controls mailbox notification
-- `auto_replan`: optional; for blocked/handoff outcomes controls lead replanning
+- Canonical broker tool: `team_task_report`.
+- `report_task_outcome`, `team_task_block`, and `block_current_task` were removed as broker names. Use `team_task_report` with `task_status=blocked` or `handoff`.
+- There is no `/team-runs/{run_id}/tasks/{task_id}/outcome` product route. Product Run task HTTP reads are under `/team-runs/{id}/tasks`; task outcome is reported from the active worker context through the broker. Low-level AgentControl task endpoints are a separate control-plane surface, not the worker outcome contract.
 
-## HTTP Responses
+## Worker completion requirement
 
-### Done / Failed
+`complete_task` is injected at the Team worker assignment boundary together with the Run, worker, and task identity. The agent loop requires a successful `team_task_report` observation before considering the worker turn satisfied; it gives a bounded recovery reminder if the model ends a turn without one.
 
-```json
-{
-  "task": {
-    "id": "task-1",
-    "team_id": "team-1",
-    "status": "done",
-    "summary": "artifact published",
-    "result_ref": "artifact://build-1"
-  }
-}
-```
+Ordinary `spawn_agent` children use `completion_requirement=none`. They cannot opt into `complete_task` or inherit a parent's Team task identity. `spawn_subagents` task items may define their own completion requirement, but this does not create a Team identity.
 
-### Blocked / Handoff
+The worker runner can also parse a structured JSON or `TASK_*` status block from the session's final output. This is an execution-result parser, not a second broker tool or a second task write API. A successful broker outcome remains the canonical direct-report path.
 
-```json
-{
-  "task": {
-    "id": "task-1",
-    "team_id": "team-1",
-    "status": "blocked",
-    "summary": "pass to reviewer"
-  },
-  "message_id": "mail-1",
-  "auto_replan": false,
-  "replan_error": "",
-  "handoff_to": "mate-2"
-}
-```
+## Invariants
 
-Blocked responses may also include:
-
-- `planned_tasks`
-- `planned_dependencies`
-- `planned_summary`
-
-## Compatibility Notes
-
-`/complete`, `/fail`, and `/block` are historical HTTP aliases from earlier design notes.
-
-Current behavior:
-
-- server-side live route: `POST /api/runtime/teams/{id}/tasks/{task_id}/outcome`
-- typed client convenience wrappers: `CompleteTask`, `FailTask`, `BlockTask`
-- broker compatibility alias: `block_current_task`
-
-If HTTP alias compatibility is needed again, the route table must be updated first; documentation alone should not assume those paths exist.
-
-## Broker Tool Contract
-
-Canonical tool:
-
-```json
-{
-  "task_status": "done",
-  "summary": "task finished",
-  "result_ref": "artifact://done-task"
-}
-```
-
-`report_task_outcome` supports all four statuses.
-
-`block_current_task` is kept as a compatibility alias for `blocked` / `handoff`.
-
-## Worker `completionRequirement` harness
-
-Team task workers can require a structured task outcome before a run finishes cleanly. This harness aligns with the tools above; it does **not** invent a second completion API or expose Team outcome tools to an ordinary child session.
-
-Supported values (normalized):
-
-- `none` — default for ordinary chat / non-worker runs; no terminal tool is required
-- `complete_task` — the run must observe a successful `report_task_outcome` or `block_current_task` before finishing cleanly
-
-Aliases accepted on Team worker / agentdef input: `complete-task`, `completetask` → `complete_task`. Ordinary `spawn_agent` still parses both snake_case and camelCase fields so old callers get an actionable migration error instead of a silent ignore; unknown values are rejected at the spawn entry. The loop only activates `complete_task` for a per-run `RunMeta` containing both `TeamID` and `CurrentTaskID`.
-
-### Where it is set
-
-| Path | Default / behavior |
-| --- | --- |
-| Team teammate worker (`TeammateRunner`) | Injects `complete_task` together with `TeamID`, `AgentID`, and `CurrentTaskID` at the assignment boundary |
-| `spawn_agent` | Ordinary children are fixed to `none`. Explicit `complete_task` (snake/camel) or an agentdef that resolves to `complete_task` is rejected before session creation; callers should use `spawn_team` / Team assignment instead. Parent Team worker contracts and task identity are never inherited |
-| `spawn_subagents` task item | Optional per-task `completion_requirement` / `completionRequirement` → child loop config |
-| Spawn route context | Always persists `completion_requirement=none` for ordinary children, overriding any value copied by session fork |
-| Session actor loop | Treats profile/session/legacy `complete_task` as `none` unless the current per-run Team task identity is complete |
-| `cloneLoopConfigForRun` | Honors explicit `complete_task` only when the same `RunMeta` contains non-empty `TeamID` and `CurrentTaskID` |
-
-Session context key: `completion_requirement` (`toolbroker.AgentSessionContextCompletionRequirement`).
-
-### Loop behavior when `complete_task` is active
-
-1. While the model ends a turn without a successful outcome tool observation, the loop injects a **system reminder** and grants a limited recovery turn (default 1).
-2. Reminder text points at `report_task_outcome` (`task_status` `done|failed|blocked|handoff` + `summary`) and notes `block_current_task` as the blocked/handoff compatibility alias.
-3. If recovery is exhausted without a successful outcome observation, the result is marked unsatisfied (`CompletionSatisfied=false`) with a clear error message—same tool names as the team outcome contract, no dual write path.
-
-This keeps worker completion, broker tools, and HTTP `/outcome` on one semantic surface: structured task status + summary (+ blocker/handoff fields when required).
-
-Forking copies conversation history and session context, not ownership of the parent's Team assignment. Both the local CLI controller and the HTTP/API session controller normalize ordinary spawn args first, then apply the child spawn route context after cloning so the child requirement is always persisted as `none`. Follow-up, send-input, and resume rebuild `RunMeta` from the child session itself (`SpawnAgentRunMetaFromContext`) and cannot recover the parent's `complete_task` contract. Old snake_case/camelCase `complete_task` requests are rejected with a migration hint toward `spawn_team`, rather than accepted and later failed for missing outcome tools.
-
-## Notes
-
-- Non-structured teammate model output is still parsed separately by the teammate runner via the shared teammate outcome contract.
-- `report_task_outcome` and `block_current_task` remain hidden without an active Team run; ordinary `spawn_agent` children do not receive a synthetic Team identity or an agent-session-only outcome implementation.
-- The HTTP and broker entrypoints now share the same apply layer for task status changes, mailbox side effects, claim release, and replanning.
-- Worker harness recovery only requires that one of the outcome tools succeeded; it does not re-validate HTTP field rules already enforced by the broker/apply layer.
+- One worker task outcome tool handles all four terminal statuses.
+- Task status, mailbox notification, claim release, review-gate transition, and Run reconciliation use the shared outcome-apply path.
+- A `blocked` task is not by itself proof that a handoff was accepted; `handoff` records the requested recipient but does not prove that recipient completed the work.
+- A product Team Run's Plan is frozen at start: a blocked outcome cannot append tasks to that Run. The outcome remains recorded and returns a replan explanation; pause the Run and use the Run-level replan action to create a new attempt before editing and starting another Plan. Internal runtime Runs without a product Plan may still use their task-graph replan path.
+- A terminal Run and a ready final summary are separate states.

@@ -6,11 +6,11 @@ import { Badge } from "@/components/ui/badge";
 import {
   isRuntimeTeamProductCapabilitySupported,
   listRuntimeTeamRunTasks,
-  listRuntimeTeamRunTeammates,
+  listRuntimeTeamRunWorkers,
   type RuntimeTeamProductCapabilities,
   type RuntimeTeamRun,
-  type RuntimeTeamTask,
-  type RuntimeTeammateRecord,
+  type RuntimeTeamRunTask,
+  type RuntimeTeamRunWorkerRecord,
 } from "@/lib/runtime-api";
 
 import { useRuntimeTeamStatusLabels } from "./use-runtime-team-status-labels";
@@ -23,20 +23,20 @@ type RuntimeTeamRunExecutionPanelProps = {
 type ExecutionState = {
   error: string | null;
   isLoading: boolean;
-  tasks: RuntimeTeamTask[];
-  teammates: RuntimeTeammateRecord[];
+  tasks: RuntimeTeamRunTask[];
+  workers: RuntimeTeamRunWorkerRecord[];
 };
 
 const emptyExecutionState: ExecutionState = {
   error: null,
   isLoading: false,
   tasks: [],
-  teammates: [],
+  workers: [],
 };
 
 /**
- * Run-scoped execution projection: teammates and tasks are read from the
- * Run's own endpoints. The legacy Team id stays an internal scheduler detail.
+ * Run-scoped execution projection: workers and tasks are read from the
+ * Run's own endpoints. The Run ID is the only execution identity.
  */
 export function RuntimeTeamRunExecutionPanel({
   capabilities,
@@ -46,7 +46,7 @@ export function RuntimeTeamRunExecutionPanel({
   const { labelStatus } = useRuntimeTeamStatusLabels();
   const supported =
     isRuntimeTeamProductCapabilitySupported(capabilities, "run_tasks_read") ||
-    isRuntimeTeamProductCapabilitySupported(capabilities, "run_teammates_read");
+    isRuntimeTeamProductCapabilitySupported(capabilities, "run_workers_read");
   const [state, setState] = useState<ExecutionState>(emptyExecutionState);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const controllerRef = useRef<AbortController | null>(null);
@@ -68,12 +68,12 @@ export function RuntimeTeamRunExecutionPanel({
       isLoading: true,
     }));
     try {
-      const [tasksResult, teammatesResult] = await Promise.allSettled([
+      const [tasksResult, workersResult] = await Promise.allSettled([
         listRuntimeTeamRunTasks(requestedRunID, {
           limit: 50,
           signal: controller.signal,
         }),
-        listRuntimeTeamRunTeammates(requestedRunID, {
+        listRuntimeTeamRunWorkers(requestedRunID, {
           limit: 50,
           signal: controller.signal,
         }),
@@ -87,15 +87,15 @@ export function RuntimeTeamRunExecutionPanel({
       }
       const tasks =
         tasksResult.status === "fulfilled" ? tasksResult.value.tasks ?? [] : [];
-      const teammates =
-        teammatesResult.status === "fulfilled"
-          ? teammatesResult.value.teammates ?? []
+      const workers =
+        workersResult.status === "fulfilled"
+          ? workersResult.value.workers ?? []
           : [];
       const failure =
         tasksResult.status === "rejected"
           ? tasksResult.reason
-          : teammatesResult.status === "rejected"
-            ? teammatesResult.reason
+          : workersResult.status === "rejected"
+            ? workersResult.reason
             : null;
       setState({
         error:
@@ -106,7 +106,7 @@ export function RuntimeTeamRunExecutionPanel({
               : t("panels.teamsPanels.runs.executionLoadFailed"),
         isLoading: false,
         tasks,
-        teammates,
+        workers,
       });
     } finally {
       if (controllerRef.current === controller) {
@@ -146,7 +146,7 @@ export function RuntimeTeamRunExecutionPanel({
             {supported ? (
               <Badge>
                 {t("panels.teamsPanels.runs.executionCounts", {
-                  teammates: state.teammates.length,
+                  workers: state.workers.length,
                   tasks: state.tasks.length,
                 })}
               </Badge>
@@ -186,7 +186,7 @@ export function RuntimeTeamRunExecutionPanel({
         </p>
       ) : state.isLoading &&
         state.tasks.length === 0 &&
-        state.teammates.length === 0 ? (
+        state.workers.length === 0 ? (
         <p
           role="status"
           aria-live="polite"
@@ -194,7 +194,7 @@ export function RuntimeTeamRunExecutionPanel({
         >
           {t("panels.teamsPanels.runs.executionLoading")}
         </p>
-      ) : state.tasks.length === 0 && state.teammates.length === 0 ? (
+      ) : state.tasks.length === 0 && state.workers.length === 0 ? (
         <p className="mt-3 rounded-control border border-dashed border-border px-3 py-2 text-sm leading-6 text-muted-foreground">
           {run.status === "draft"
             ? t("panels.teamsPanels.runs.executionEmptyDraft")
@@ -204,27 +204,27 @@ export function RuntimeTeamRunExecutionPanel({
         <div className="mt-3 grid gap-3 lg:grid-cols-2">
           <div className="min-w-0 rounded-control border border-border bg-surface-solid p-2.5">
             <h5 className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">
-              {t("panels.teamsPanels.runs.executionTeammates")}
+              {t("panels.teamsPanels.runs.executionWorkers")}
             </h5>
             <ul className="mt-2 space-y-2">
-              {state.teammates.length === 0 ? (
+              {state.workers.length === 0 ? (
                 <li className="text-sm text-muted-foreground">
                   {t("panels.teamsPanels.runs.executionEmpty")}
                 </li>
               ) : (
-                state.teammates.map((mate) => (
+                state.workers.map((worker) => (
                   <li
-                    key={mate.id}
+                    key={worker.id}
                     className="rounded-control border border-border bg-surface-soft px-2.5 py-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium text-foreground">
-                        {mate.name || mate.id}
+                        {worker.name || worker.id}
                       </span>
-                      <Badge>{labelStatus(mate.state || "unknown")}</Badge>
+                      <Badge>{labelStatus(worker.state || "unknown")}</Badge>
                     </div>
                     <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
-                      {mate.member_key || "—"} · {mate.session_id || "—"}
+                      {worker.member_key || "—"} · {worker.session_id || "—"}
                     </div>
                   </li>
                 ))

@@ -231,18 +231,18 @@ func TestListAgentControlAgentsProjectsTeamTeammatesWithoutDurableStore(t *testi
 	require.NoError(t, err)
 	defer teamStore.Close()
 	handler.teamStore = teamStore
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{
 		ID:            "project-team",
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = teamStore.UpsertTeammate(ctx, team.Teammate{
+	_, err = teamStore.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Reviewer",
 		MemberKey: "reviewer",
 		SessionID: "mate-session",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 
@@ -286,18 +286,18 @@ func TestListAgentControlAgentsMaterializesTeamSessionContextAsCanonicalTeammate
 
 	root, err := sessionManager.Create(ctx, "user-team-context")
 	require.NoError(t, err)
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{
 		ID:            "team-context",
 		LeadSessionID: root.ID,
 	})
 	require.NoError(t, err)
-	_, err = teamStore.UpsertTeammate(ctx, team.Teammate{
+	_, err = teamStore.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "member-1",
 		TeamID:    teamID,
 		Name:      "Reviewer",
 		MemberKey: "reviewer",
 		SessionID: "team-session",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	child := chat.NewSession(root.UserID)

@@ -126,6 +126,7 @@ func BuildSessionActor(sessionID string, deps Deps) (*chat.SessionActor, error) 
 		TriggerTurnDrain:      deps.TriggerTurnDrain,
 		TriggerTurnRunMeta:    deps.TriggerTurnRunMeta,
 		TurnDigestSink:        deps.TurnDigestSink,
+		DirectClose:           deps.DirectClose,
 		PersistHook:           deps.PersistHook,
 		EnsureSession:         deps.EnsureSession,
 		CheckpointInterval:    deps.CheckpointInterval,

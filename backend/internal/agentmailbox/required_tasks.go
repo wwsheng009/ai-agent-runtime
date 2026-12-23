@@ -84,6 +84,8 @@ func (s *MemoryStore) RegisterDirectRequiredTask(ctx context.Context, requested 
 		s.required[requiredKey] = tasks
 	}
 	tasks[key.TaskID] = struct{}{}
+	// A new execution generation starts a fresh watchdog lifecycle.
+	delete(s.requiredWatch, requiredTaskWatchMapKey(key.ParentSessionID, key.OriginTurnID, key.TaskID))
 	if s.directBindings == nil {
 		s.directBindings = make(map[string]DirectExecutionKey)
 	}
@@ -187,6 +189,7 @@ func (s *MemoryStore) UnregisterDirectRequiredTask(ctx context.Context, requeste
 			delete(s.required, requiredKey)
 		}
 	}
+	delete(s.requiredWatch, requiredTaskWatchMapKey(key.ParentSessionID, key.OriginTurnID, key.TaskID))
 	return nil
 }
 
@@ -260,6 +263,7 @@ func (s *MemoryStore) UnregisterRequiredTask(ctx context.Context, parentSessionI
 				delete(s.directBindings, bindingKey)
 			}
 		}
+		delete(s.requiredWatch, requiredTaskWatchMapKey(parentSessionID, turnID, taskID))
 		return nil
 	}
 	delete(tasks, taskID)
@@ -271,6 +275,7 @@ func (s *MemoryStore) UnregisterRequiredTask(ctx context.Context, parentSessionI
 			delete(s.directBindings, bindingKey)
 		}
 	}
+	delete(s.requiredWatch, requiredTaskWatchMapKey(parentSessionID, turnID, taskID))
 	return nil
 }
 
@@ -377,6 +382,15 @@ ON CONFLICT(parent_session_id, origin_turn_id, task_id, execution_generation) DO
 		return DirectExecutionKey{}, rowsErr
 	} else if rows != 1 {
 		return DirectExecutionKey{}, ErrRequiredTaskConflict
+	}
+	// A new execution generation starts a fresh watchdog lifecycle.
+	if _, err := tx.ExecContext(ctx, `
+UPDATE agent_mailbox_required_tasks
+SET watch_phase = ?, watch_attempts = 0, watch_next_attempt_at = NULL,
+    watch_last_error = '', watch_liveness = '', watch_observed_at = NULL
+WHERE parent_session_id = ? AND turn_id = ? AND task_id = ?`,
+		RequiredTaskWatchPhasePending, key.ParentSessionID, key.OriginTurnID, key.TaskID); err != nil {
+		return DirectExecutionKey{}, fmt.Errorf("agentmailbox: reset required task watch: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return DirectExecutionKey{}, err

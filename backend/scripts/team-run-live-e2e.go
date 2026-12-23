@@ -430,7 +430,7 @@ func run(configPath, providerName, modelName, reasoning, goal string, budgetToke
 	}
 
 	switch {
-	case detail.Run.Status != string(team.TeamStatusDone):
+	case detail.Run.Status != string(team.RunStatusDone):
 		return finish("team_not_done", fmt.Errorf("Team Run terminal status %q (summary_state=%s, mailbox=%q)", detail.Run.Status, detail.Run.SummaryState, out.MailboxStatus))
 	case detail.Run.SummaryState != team.TeamRunSummaryReady:
 		return finish("summary_not_ready", fmt.Errorf("terminal Team Run summary_state=%q (fallback=%t)", detail.Run.SummaryState, detail.LatestSummaryFallback))
@@ -463,7 +463,7 @@ func waitTerminalRun(ctx context.Context, store *team.SQLiteStore, runID string)
 		if run == nil {
 			return nil, errors.New("Team Run disappeared while waiting")
 		}
-		if team.IsTerminalTeamStatus(team.TeamStatus(run.Status)) &&
+		if team.IsTerminalRunStatus(team.RunStatus(run.Status)) &&
 			run.SummaryState != "" && run.SummaryState != team.TeamRunSummaryPending {
 			return run, nil
 		}

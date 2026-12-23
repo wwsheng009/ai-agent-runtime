@@ -42,7 +42,7 @@ func TestSQLiteStoreBestEffortMigrationV42ToV43(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "team.db")
 	store := openTeamRunPolicyStore(t, path)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	id, err := store.CreateTask(ctx, Task{TeamID: teamID, Title: "legacy"})
 	require.NoError(t, err)

@@ -10,7 +10,7 @@
 
 | 层 | 是什么 | 典型路径 / 入口 | 用途 |
 | --- | --- | --- | --- |
-| **1. Runtime multi-agent** | 会话协作与编排 | `spawn_agent` / `spawn_team` / AgentControl | 子会话、团队任务图、mailbox、审批 |
+| **1. Runtime multi-agent** | 会话协作与编排 | `spawn_agent` / `team_run_create` / `team_run_start` / AgentControl | 子会话、持久 Team Run、任务图、mailbox、审批 |
 | **2. Profile 包 agent** | 项目/用户 profile 内角色包 | `profile.yaml` + `agents/<id>/agent.yaml` | 与 provider/model/skills 目录等一起打包的本地配置 |
 | **3. Portable AgentDefinition** | Grok 式可移植角色 def | `.agents/agents/*.md`、`~/.aicli/agents/*`、builtin `explore`/`plan`/`general` | tools / permission / prompt / sandbox / completion 的统一角色定义 |
 | （非角色层）Skill 元数据 | Codex skill 展示层 | skill 内 `agents/openai.yaml` | **不是**角色 def；只服务 skill UI/兼容元数据 |
@@ -20,7 +20,7 @@
 ```text
                     ┌─────────────────────────────┐
                     │  Runtime multi-agent        │
-                    │  spawn_agent / spawn_team   │
+                    │ spawn_agent / Team Run      │
                     └─────────────▲───────────────┘
                                   │ agent_type / defaults
           ┌───────────────────────┴───────────────────────┐
@@ -120,7 +120,7 @@ workspace root 尚未可知时会 **显式降级并告警**（stderr/log），�
 `general.md` 约定：
 
 - 交互/general chat 默认 `completionRequirement: none`
-- **team worker 不读 def 改 completion**：`TeammateRunner` 在 `RunMeta` 上强制 `complete_task`（`report_task_outcome` / `block_current_task`）
+- **Team worker 的 completion 由执行身份决定**：`WorkerRunner` 在绑定 Run、Worker、Task 的 `RunMeta` 上强制 `complete_task`，唯一 outcome 工具为 `team_task_report`
 
 ### 创建与校验：`aicli agents` 命令组
 
@@ -269,11 +269,11 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 - **声明建议**：能写文件的 shell 型任务请声明 `write_paths`（这也会让它被归类为 writer、纳入栅栏）；纯分析任务保持 `read_only=true`。多 writer 且未声明 `write_paths` 的批次会在派发回执里带 route_warning。
 - **关闭栅栏**：`agents.singleWriterMode: "off"`（默认 `enforce`）。
 
-`completion_requirement` 对普通 `spawn_agent` 固定为 `none`：schema 不再宣传 `complete_task`，显式 snake/camel 或 agentdef 解析出 `complete_task` 会在创建 child 前被拒绝，并提示改用 `spawn_team` / Team assignment。fork 会复制父上下文，但 route context 会覆盖为 `none`；真正的 teammate `complete_task` 只由 `TeammateRunner` 在绑定了 `TeamID` + `CurrentTaskID` 的 `RunMeta` 上注入。
+`completion_requirement` 对普通 `spawn_agent` 固定为 `none`：schema 不再宣传 `complete_task`，显式 snake/camel 或 agentdef 解析出 `complete_task` 会在创建 child 前被拒绝；需要持久团队协作时由根会话创建 `team_run_create` 草稿并显式调用 `team_run_start`。fork 会复制父上下文，但 route context 会覆盖为 `none`；真正的 Run worker `complete_task` 只由 `WorkerRunner` 在绑定了 Run、worker 与当前 task 的 `RunMeta` 上注入。
 
 子会话启动时还会按 def 叠加 tool allow/deny、read-only 与 **sandbox profile materialize**（local actor host；workspace 已知时写入 path bounds）。
 
-> Team teammate 的 `profile` 在可解析为 portable agentdef 时与 `spawn_agent` 对齐：投影 `agent_type`、默认 `permission_mode` / `read_only`，RunMeta 采用 def 权限（如 `explore` → `plan`），local/API actor 叠加 tool allow/deny 与 sandbox。未设置 profile 或仅合成 `team_teammate` 时仍默认 `bypass_permissions`（无人值守兼容）。任务 run 的 `complete_task` 仍由 runner 边界强制，不从 def 推断。
+> Team Run worker 使用已发布 Team Template 冻结的内嵌 `RoleSpec` / `RoleSnapshot`；执行时不再解析独立 TeamProfile registry。API/CLI actor 将快照投影到 worker session，再应用角色工具策略与 sandbox；任务 `complete_task` 由 `WorkerRunner` 在 Run assignment 边界注入，不从普通 AgentDefinition 推断。旧 profile-backed 快照只由一次性数据库迁移处理，不是运行时 fallback。
 
 ## 5. 与 skill `agents/openai.yaml` 的区别
 

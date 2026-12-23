@@ -80,7 +80,7 @@ func TestTeamRunStatusAndWaitReadSameSummaryOutsidePage(t *testing.T) {
 		ExpectedVersion: draft.Version, IdempotencyKey: "start",
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, team.TeamStatusCanceled))
+	require.NoError(t, store.UpdateRunStatus(ctx, run.ID, team.RunStatusCanceled))
 	b := &Broker{TeamStore: store}
 	identity := team.ProductIdentity{OwnerID: run.OwnerID, WorkspaceID: run.WorkspaceID}
 	add := func(kind string, payload map[string]any) int64 {

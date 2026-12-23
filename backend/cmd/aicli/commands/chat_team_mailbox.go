@@ -7,7 +7,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
-func (h *localChatRuntimeHost) reportTerminalTeamMailbox(ctx context.Context, teamID string, result team.TerminalTeamResult) {
+func (h *localChatRuntimeHost) reportTerminalTeamMailbox(ctx context.Context, teamID string, result team.TerminalRunResult) {
 	if h != nil {
 		runtimehost.ReportTerminalTeamMailbox(ctx, h.TeamStore, h.AgentMailbox, teamID, result)
 	}

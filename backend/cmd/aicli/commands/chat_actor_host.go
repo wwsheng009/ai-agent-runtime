@@ -940,10 +940,6 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		logpkg.Warnf("initialize chat memory runtime failed: %v", err)
 	}
 	host.lifecycleCtx, host.lifecycleCancel = context.WithCancel(context.Background())
-	if err := mailboxRelay.Start(host.lifecycleCtx); err != nil {
-		host.Close()
-		return nil, fmt.Errorf("start agent mailbox relay: %w", err)
-	}
 	host.asyncWG.Add(1)
 	go func() {
 		defer host.asyncWG.Done()
@@ -968,12 +964,6 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 			host.replayLocalTerminalTeamReports(host.lifecycleCtx)
 		}()
 	}
-	appendLocalChatHostCleanup(host, func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = mailboxRelay.Stop(stopCtx)
-		_ = mailboxStore.Close()
-	})
 	stopMemorySweep := host.startMemoryIdleSweep()
 	// Codex-compatible session-scoped SessionEnd: turn-level SessionEnd keeps
 	// scope=turn; this hook fires once when the session is closed.
@@ -1057,6 +1047,52 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	}
 	host.ActorRegistry = newLocalActorRegistry(host)
 	host.wireLocalSupervisionExecutor()
+	batchCancellationRecovery := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{Store: batchStore})
+	mailboxRelay.OnPass = func(ctx context.Context) {
+		passCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		settled, err := batchCancellationRecovery.ReconcileIdleCancellations(passCtx, "", 512)
+		if err != nil {
+			logpkg.Warnf("reconcile idle subagent batch cancellations failed: %v", err)
+		} else if settled > 0 {
+			logpkg.Infof("settled idle subagent batch cancellations: batches=%d", settled)
+		}
+		watchCtx, watchCancel := context.WithTimeout(ctx, 5*time.Second)
+		requiredResult, watchErr := host.reconcileLocalRequiredTasks(watchCtx)
+		watchCancel()
+		if watchErr != nil {
+			logpkg.Warnf("reconcile required tasks failed: %v", watchErr)
+		} else if requiredResult.Scanned > 0 {
+			logpkg.Infof("reconciled required tasks: scanned=%d alive=%d observed=%d woken=%d attention=%d settled=%d",
+				requiredResult.Scanned, requiredResult.Alive, requiredResult.Observed,
+				requiredResult.Woken, requiredResult.Attention, requiredResult.Settled)
+		}
+		if result, err := agentmailbox.ReconcilePendingDirectCloseIntents(ctx, mailboxStore, agentmailbox.DirectCloseReconcileOptions{}); err != nil {
+			logpkg.Warnf("reconcile direct close intents failed: %v", err)
+		} else if result.Scanned > 0 {
+			logpkg.Infof("reconciled direct close intents: scanned=%d completed=%d attention=%d",
+				result.Scanned, result.Completed, result.Attention)
+		}
+	}
+	mailboxRelay.OnMaintenance = func(ctx context.Context) {
+		if woke := host.recoverLocalInitialDispatches(ctx); woke > 0 {
+			logpkg.Infof("woke child actors with pending initial mailbox dispatches: count=%d", woke)
+		}
+		if host.ActorRegistry != nil {
+			host.replayLocalChildCompletions(ctx)
+		}
+		if result, err := agentmailbox.ReconcilePendingDirectCloseIntents(ctx, mailboxStore, agentmailbox.DirectCloseReconcileOptions{}); err != nil {
+			logpkg.Warnf("periodic direct close reconciliation failed: %v", err)
+		} else if result.Scanned > 0 {
+			logpkg.Infof("periodic direct close reconciliation: scanned=%d completed=%d attention=%d", result.Scanned, result.Completed, result.Attention)
+		}
+	}
+	appendLocalChatHostCleanup(host, func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = mailboxRelay.Stop(stopCtx)
+		_ = mailboxStore.Close()
+	})
 	// Phase 1 goal driver（docs/plan/aicli-goal-driver-unification-plan-20261018.md）：
 	// 订阅 run 终态事件统一评估续跑；AICLI_GOAL_DRIVER_DISABLED 设置时 no-op（零行为变化）。
 	host.wireLocalGoalDriver()
@@ -1064,7 +1100,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		mailbox := team.NewMailboxService(host.TeamStore)
 		host.Orchestrator.Mailbox = mailbox
 		host.Orchestrator.Dispatcher = host.ActorRegistry
-		host.Orchestrator.Runner = &team.TeammateRunner{
+		host.Orchestrator.Runner = &team.WorkerRunner{
 			Sessions:      host.ActorRegistry,
 			AgentControl:  host.ActorRegistry,
 			Mailbox:       mailbox,
@@ -1086,6 +1122,13 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 	host.SessionHub = runtimechat.NewBoundedSessionHub(func(sessionID string) (*runtimechat.SessionActor, error) {
 		return host.buildSessionActor(sessionID, session, sessionStore, runtimeConfig, workspaceRoot)
 	})
+	// Start mailbox relay only after actor materialization is ready: its first
+	// maintenance pass recovers durable, unconsumed spawn dispatches in addition
+	// to ordinary terminal and close-intent replay.
+	if err := mailboxRelay.Start(host.lifecycleCtx); err != nil {
+		host.Close()
+		return nil, fmt.Errorf("start agent mailbox relay: %w", err)
+	}
 	appendLocalChatHostCleanup(host,
 		func() {
 			_ = bootstrapManager.Stop()
@@ -1458,6 +1501,7 @@ func (h *localChatRuntimeHost) buildSessionActor(sessionID string, session *Chat
 			return toolbroker.SpawnAgentRunMetaFromContext(session)
 		},
 		TurnDigestSink:  turnDigestSink,
+		DirectClose:     localDirectCloseHooks(h),
 		PrepareRun:      localChatPrepareRunHook(apiAgent, session, workspaceRoot, isBaseSession, h.ToolSurface),
 		MailboxTurnGate: h.acquireActorTurnGate,
 		MailboxLease: func(ctx context.Context) error {
@@ -1906,11 +1950,17 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 			// subagent_spawn_batch: the batch path previously had only a concurrency
 			// window, so it could accumulate unbounded idle children. The gate
 			// counts registry children + non-terminal batch tasks.
-			LiveSlotGate: subagentquota.New(
+			LiveSlotGate: subagentquota.NewWithOccupancyRefresher(
 				host.AgentRegistryStore,
 				host.SubagentBatches,
 				agentsConfig.MaxThreads,
 				runtimecfg.DefaultRuntimeConfig().Agents.MaxThreads,
+				func(ctx context.Context, rootSessionID string) error {
+					if host == nil || host.ActorRegistry == nil {
+						return nil
+					}
+					return host.ActorRegistry.syncLocalExecutionOccupancyForRoot(ctx, host.AgentRegistryStore, rootSessionID)
+				},
 			),
 		})
 		if release, active := host.beginSubagentOperation(); active {
@@ -2294,7 +2344,7 @@ func buildLocalChatSystemPrompt(session *ChatSession, workspaceRoot string) stri
 			"Interpret \"当前目录\", \".\", and relative paths as relative to the current workspace root unless the user explicitly says otherwise.",
 			"If the user asks to inspect or search the current workspace, do that directly instead of asking which current directory they mean.",
 			"When planning file or directory work, only use paths that you directly confirmed from tool output in the current workspace. Do not invent sibling directories or extrapolate missing paths from naming patterns.",
-			"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, team_task_report, and team_task_block require an active Team Run. Ordinary subagent_spawn children only support completion_requirement=none; use team_run_create + team_run_start or a Team assignment when a structured complete_task outcome is required.",
+			"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, and team_task_report require an active Team Run. Ordinary subagent_spawn children only support completion_requirement=none; use team_run_create + team_run_start or a Team assignment when a structured complete_task outcome is required.",
 			"When calling team tools, leave teammate session_id unset unless you truly need a fixed explicit session. Never use session_id=\"current\" for teammates.",
 			"For simple single-command checks such as `git status`, inspect them directly in the parent session; do not spawn a child agent unless the user explicitly asks for subagents or the task benefits from parallel delegation.",
 			"When the user explicitly requests a trusted bounded child agent task that must run local tools, pass subagent_spawn permission_mode=\"bypass_permissions\" only if the task is safe and scoped; otherwise keep the default approval behavior and expect the child may wait for approval.",
@@ -3403,8 +3453,8 @@ func (h *localChatRuntimeHost) bindTeamLifecycleEvents() {
 }
 
 func (h *localChatRuntimeHost) publishTeamLifecycleEvent(event team.TeamEvent) {
-	if team.IsTeamRunTerminalProjectionEvent(event.Type) {
-		h.projectTeamRunTerminalState(event.TeamID)
+	if team.IsTeamRunTerminalLifecycleEvent(event.Type) {
+		h.syncTeamRunTerminalState(event.TeamID)
 	}
 	h.dispatchTeamLifecycleEvent(event, true)
 }
@@ -3486,7 +3536,7 @@ func (h *localChatRuntimeHost) deliverTeamTaskLifecycleMailbox(ctx context.Conte
 	if assignee == "" {
 		return
 	}
-	mate, err := h.TeamStore.GetTeammate(ctx, assignee)
+	mate, err := h.TeamStore.GetRunWorker(ctx, assignee)
 	if err != nil || mate == nil || strings.TrimSpace(mate.SessionID) == "" {
 		return
 	}
@@ -3503,7 +3553,7 @@ func (h *localChatRuntimeHost) baseRuntimeSessionID() string {
 func (h *localChatRuntimeHost) teamLifecycleEventSessionID(ctx context.Context, teamID string, fallback string) string {
 	teamID = strings.TrimSpace(teamID)
 	if h != nil && h.TeamStore != nil && teamID != "" {
-		if record, err := h.TeamStore.GetTeam(ctx, teamID); err == nil && record != nil {
+		if record, err := h.TeamStore.GetRun(ctx, teamID); err == nil && record != nil {
 			if leadSessionID := strings.TrimSpace(record.LeadSessionID); leadSessionID != "" {
 				return leadSessionID
 			}

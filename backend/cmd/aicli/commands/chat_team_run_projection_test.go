@@ -66,10 +66,10 @@ func TestLocalTeamRunProjectsTerminalEventsAndReplaysMissedSummary(t *testing.T)
 			host.Orchestrator.Events.Publish(event)
 		}
 	}
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusDone))
 	emit("team.completed", map[string]interface{}{"status": "done"}, true)
 	terminal := read()
-	require.Equal(t, string(team.TeamStatusDone), terminal.Status)
+	require.Equal(t, string(team.RunStatusDone), terminal.Status)
 	require.Equal(t, team.TeamRunPhaseTerminal, terminal.Phase)
 	require.NotNil(t, terminal.TerminalAt)
 	require.Equal(t, team.TeamRunSummaryPending, terminal.SummaryState)
@@ -109,7 +109,7 @@ func TestLocalTeamLifecycleReplayOnlyMirrorsCurrentSummary(t *testing.T) {
 		}
 		return summaries
 	}
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusDone))
 	appendEvent("team.summary", "obsolete")
 	appendEvent("team.summary.failed", "diagnostic")
 	assert.Empty(t, replay())
@@ -135,7 +135,7 @@ func TestLocalTeamRunMailboxReplayRequiresDurableSummary(t *testing.T) {
 		require.NoError(t, err)
 		return page
 	}
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusDone))
 	for _, kind := range []string{"team.completed", "team.summary.failed"} {
 		_, err := store.AppendTeamEvent(ctx, team.TeamEvent{TeamID: id, Type: kind})
 		require.NoError(t, err)
@@ -152,8 +152,8 @@ func TestLocalTeamRunMailboxReplayRequiresDurableSummary(t *testing.T) {
 	projected, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
 	require.NoError(t, err)
 	assert.Equal(t, team.TeamRunSummaryReady, projected.SummaryState)
-	host.reportTerminalTeamMailbox(ctx, id, team.TerminalTeamResult{
-		Terminal: true, Status: team.TeamStatusDone, Summary: "verified result", SummarySource: "lead",
+	host.reportTerminalTeamMailbox(ctx, id, team.TerminalRunResult{
+		Terminal: true, Status: team.RunStatusDone, Summary: "verified result", SummarySource: "lead",
 	})
 	assert.Equal(t, page, replay(), "live and replay must share the same message identity")
 	_, err = store.AppendTeamEvent(ctx, team.TeamEvent{TeamID: id, Type: "teammate.closed"})
@@ -173,15 +173,15 @@ func TestLocalTeamRunMailboxReplayRecoversStoredFallback(t *testing.T) {
 	ctx := context.Background()
 	store, run := startLocalProjectionTestRun(t)
 	id := run.ID
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusPartiallyCompleted))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusPartiallyCompleted))
 	_, err := store.AppendTeamEvent(ctx, team.TeamEvent{TeamID: id, Type: "team.summary", Payload: map[string]any{
 		"summary": "unverified findings", "summary_source": "fallback", "used_fallback": true, "error_type": "lead_session_error",
 	}})
 	require.NoError(t, err)
 	mailbox := agentmailbox.NewMemoryStore()
 	host := &localChatRuntimeHost{TeamStore: store, AgentMailbox: mailbox}
-	host.reportTerminalTeamMailbox(ctx, id, team.TerminalTeamResult{
-		Terminal: true, Status: team.TeamStatusPartiallyCompleted, Summary: "not committed", SummarySource: "lead",
+	host.reportTerminalTeamMailbox(ctx, id, team.TerminalRunResult{
+		Terminal: true, Status: team.RunStatusPartiallyCompleted, Summary: "not committed", SummarySource: "lead",
 	})
 	host.replayLocalTerminalTeamReports(ctx)
 	page, err := mailbox.ReadAfter(ctx, run.SourceSessionID, agentmailbox.ConsumerParent, 0, 10)
@@ -213,7 +213,7 @@ func TestLocalTeamWaitReportsRecoveredSummaryToParent(t *testing.T) {
 	ctx := t.Context()
 	store, run := startLocalProjectionTestRun(t)
 	id := run.ID
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusDone))
 	_, err := store.AppendTeamEvent(ctx, team.TeamEvent{TeamID: id, Type: "team.completed",
 		Payload: map[string]any{"status": "done"}})
 	require.NoError(t, err)
@@ -314,7 +314,7 @@ func TestLocalTeamSummarySettlementAndRecoveryUseLatestState(t *testing.T) {
 	ctx := t.Context()
 	store, run := startLocalProjectionTestRun(t)
 	id := run.ID
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusDone))
 	host := &localChatRuntimeHost{TeamStore: store, AgentMailbox: agentmailbox.NewMemoryStore(),
 		Orchestrator: &team.Orchestrator{LeadPlanner: &team.LeadPlanner{}}}
 	lifecycle := newLocalTeamLifecycleService(host)
@@ -355,7 +355,7 @@ func TestLocalTeamWaitNaturalCancellationStillNeedsSummary(t *testing.T) {
 	ctx := t.Context()
 	store, run := startLocalProjectionTestRun(t)
 	id := run.ID
-	require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusCanceled))
+	require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusCanceled))
 	_, err := store.AppendTeamEvent(ctx, team.TeamEvent{TeamID: id, Type: "team.completed",
 		Payload: map[string]any{"status": "canceled"}})
 	require.NoError(t, err)

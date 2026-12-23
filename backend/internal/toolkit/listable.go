@@ -203,7 +203,7 @@ func isBuiltinCoreToolName(name string) bool {
 		"subagent_approve", "subagent_apply_worktree", "subagent_discard_worktree",
 		"team_run_create", "team_run_start", "team_run_status", "team_run_plan_propose",
 		"team_wait", "team_send", "team_mailbox",
-		"team_task_spec", "team_task_context", "team_task_report", "team_task_block",
+		"team_task_spec", "team_task_context", "team_task_report",
 		"get_goal", "read_goal", "update_goal",
 		ToolSearchName:
 		return true

@@ -179,7 +179,7 @@ func EffectiveTeamRunSettingsHash(settings *TeamRunEffectiveSettings) string {
 // ApplyTeamRunEffectiveSettingsLimits applies the execution preferences that
 // the legacy scheduler already understands. Explicit Team limits remain hard
 // upper bounds; preferences can only make them stricter.
-func ApplyTeamRunEffectiveSettingsLimits(teamRecord *Team, settings *TeamRunEffectiveSettings) {
+func ApplyTeamRunEffectiveSettingsLimits(teamRecord *RunRecord, settings *TeamRunEffectiveSettings) {
 	if teamRecord == nil || settings == nil || settings.Team.Preferences.Execution == nil {
 		return
 	}

@@ -9776,11 +9776,11 @@ func (b *chatRuntimeEventBridge) isTerminalTeam(teamID string) bool {
 	if b == nil || b.session == nil || b.session.LocalRuntimeHost == nil || b.session.LocalRuntimeHost.TeamStore == nil {
 		return false
 	}
-	record, err := b.session.LocalRuntimeHost.TeamStore.GetTeam(context.Background(), strings.TrimSpace(teamID))
+	record, err := b.session.LocalRuntimeHost.TeamStore.GetRun(context.Background(), strings.TrimSpace(teamID))
 	if err != nil || record == nil {
 		return false
 	}
-	return team.IsTerminalTeamStatus(record.Status)
+	return team.IsTerminalRunStatus(record.Status)
 }
 
 // ensureTerminalTeamCompletedRendered closes a transport reordering gap: an
@@ -9795,8 +9795,8 @@ func (b *chatRuntimeEventBridge) ensureTerminalTeamCompletedRendered(teamID stri
 	if teamID == "" {
 		return
 	}
-	record, err := b.session.LocalRuntimeHost.TeamStore.GetTeam(context.Background(), teamID)
-	if err != nil || record == nil || !team.IsTerminalTeamStatus(record.Status) {
+	record, err := b.session.LocalRuntimeHost.TeamStore.GetRun(context.Background(), teamID)
+	if err != nil || record == nil || !team.IsTerminalRunStatus(record.Status) {
 		return
 	}
 	status := strings.TrimSpace(string(record.Status))
@@ -10334,6 +10334,10 @@ func renderChatRuntimeTimelineEvent(event runtimeevents.Event) chatRuntimeTimeli
 			}
 			if extras := runtimeContextSummaryLines(replanPayload, false); len(extras) > 0 {
 				details = append(details, extras...)
+			}
+		} else if action == "blocked" {
+			if replanError := strings.TrimSpace(payloadStringValue(event.Payload["replan_error"])); replanError != "" {
+				details = append(details, "  replan: "+truncateChatRuntimeText(replanError, 220))
 			}
 		}
 		eventStatus := cell.StatusSuccess

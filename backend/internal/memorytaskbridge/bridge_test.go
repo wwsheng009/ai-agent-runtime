@@ -54,12 +54,12 @@ func TestConsumeTeamTaskCompletionCreatesEpisode(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = teamStore.Close() })
 
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{
 		WorkspaceID: "workspace", LeadSessionID: "task-session",
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
-	_, err = teamStore.UpsertTeammate(ctx, team.Teammate{
+	_, err = teamStore.UpsertRunWorker(ctx, team.RunWorker{
 		ID: assignee, TeamID: teamID, Name: "worker", SessionID: "task-session",
 	})
 	require.NoError(t, err)

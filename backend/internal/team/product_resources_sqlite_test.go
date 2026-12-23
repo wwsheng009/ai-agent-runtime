@@ -446,14 +446,14 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.Equal(t, "op_"+started.StartIdempotencyKeyHash, started.StartOperationID)
 	require.Equal(t, "start-request-1", started.StartOperationRequestID)
 
-	legacyTeam, err := store.GetTeam(ctx, started.ID)
+	legacyTeam, err := store.GetRun(ctx, started.ID)
 	require.NoError(t, err)
 	require.NotNil(t, legacyTeam)
-	require.Equal(t, TeamStatusActive, legacyTeam.Status)
+	require.Equal(t, RunStatusActive, legacyTeam.Status)
 	require.Equal(t, "workspace-a", legacyTeam.WorkspaceID)
 	require.Equal(t, "lead-session", legacyTeam.LeadSessionID)
 
-	mates, err := store.ListTeammates(ctx, started.ID)
+	mates, err := store.ListRunWorkers(ctx, started.ID)
 	require.NoError(t, err)
 	require.Len(t, mates, 2)
 	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: started.ID})
@@ -502,7 +502,7 @@ func TestSQLiteTeamRunStartProjectsLegacyRuntimeAtomicallyAndReplays(t *testing.
 	require.Equal(t, started.StartOperationID, replayed.StartOperationID)
 	require.Equal(t, started.StartOperationRequestID, replayed.StartOperationRequestID)
 
-	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
+	teams, err := store.ListRuns(ctx, RunFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Len(t, teams, 1, "idempotent Start must not create a second legacy Team")
 
@@ -608,7 +608,7 @@ func TestSQLiteTeamRunStartRejectsPreflightBlockerWithoutProjection(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, TeamRunStatusDraft, unchanged.Status)
 	require.Equal(t, TeamRunPhaseDraft, unchanged.Phase)
-	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
+	teams, err := store.ListRuns(ctx, RunFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Empty(t, teams)
 }
@@ -635,7 +635,7 @@ func TestSQLiteTeamRunPreflightRejectsBusyAssigneeAndStartKeepsDraft(t *testing.
 	})
 	require.NoError(t, err)
 	require.False(t, report.Ready)
-	require.Contains(t, teamRunPreflightFindingCodes(report.Blockers), "team_run_no_ready_teammate")
+	require.Contains(t, teamRunPreflightFindingCodes(report.Blockers), "team_run_no_ready_worker")
 	require.Contains(t, teamRunPreflightFindingCodes(report.Blockers), PreflightCodeTaskAssigneeBusy)
 
 	_, err = store.StartTeamRun(ctx, TeamRunStartRequest{
@@ -653,7 +653,7 @@ func TestSQLiteTeamRunPreflightRejectsBusyAssigneeAndStartKeepsDraft(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, TeamRunStatusDraft, unchanged.Status)
 	require.Equal(t, TeamRunPhaseDraft, unchanged.Phase)
-	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
+	teams, err := store.ListRuns(ctx, RunFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Empty(t, teams, "a busy-only snapshot must not project an un-runnable Team")
 }
@@ -710,7 +710,7 @@ func TestSQLiteTeamRunPreflightRejectsWhenBusyMembersExhaustConcurrency(t *testi
 	})
 	require.NoError(t, err)
 	require.False(t, report.Ready)
-	require.Contains(t, teamRunPreflightFindingCodes(report.Blockers), "team_run_no_ready_teammate")
+	require.Contains(t, teamRunPreflightFindingCodes(report.Blockers), "team_run_no_ready_worker")
 }
 
 func TestSQLiteTeamRunPreflightReportsReadinessWithoutMutation(t *testing.T) {
@@ -750,7 +750,7 @@ func TestSQLiteTeamRunPreflightReportsReadinessWithoutMutation(t *testing.T) {
 	require.Equal(t, run.Version, persisted.Version)
 	require.Equal(t, run.Status, persisted.Status)
 	require.Equal(t, run.Phase, persisted.Phase)
-	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
+	teams, err := store.ListRuns(ctx, RunFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Empty(t, teams, "preflight must not create the legacy Team projection")
 
@@ -791,7 +791,7 @@ func TestSQLiteTeamRunPreflightReportsReadinessWithoutMutation(t *testing.T) {
 	blockedPersisted, err := store.GetTeamRun(ctx, "owner-a", blockedRun.ID)
 	require.NoError(t, err)
 	require.Equal(t, TeamRunStatusDraft, blockedPersisted.Status)
-	teams, err = store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
+	teams, err = store.ListRuns(ctx, RunFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Empty(t, teams, "blocked preflight must not create a legacy Team projection")
 }
@@ -891,7 +891,7 @@ func TestSQLiteTeamRunStartConcurrentCallsCreateOneProjection(t *testing.T) {
 		require.Equal(t, run.ID, result.run.ID)
 		require.Equal(t, int64(2), result.run.Version)
 	}
-	teams, err := store.ListTeams(ctx, TeamFilter{WorkspaceID: "workspace-a"})
+	teams, err := store.ListRuns(ctx, RunFilter{WorkspaceID: "workspace-a"})
 	require.NoError(t, err)
 	require.Len(t, teams, 1)
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teams[0].ID})

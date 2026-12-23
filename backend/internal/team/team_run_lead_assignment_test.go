@@ -60,7 +60,7 @@ func TestTeamRunPreflightAndStartAcceptLeadAssignedTasks(t *testing.T) {
 	require.Equal(t, TeamRunStatusActive, started.Status)
 	require.Equal(t, TeamRunPhaseRunning, started.Phase)
 
-	teammates, err := store.ListTeammates(ctx, started.ID)
+	teammates, err := store.ListRunWorkers(ctx, started.ID)
 	require.NoError(t, err)
 	require.Len(t, teammates, 2, "lead must be projected alongside the worker")
 

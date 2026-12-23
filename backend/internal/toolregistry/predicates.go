@@ -76,21 +76,6 @@ func Normalize(name string) string {
 		return "subagent_apply_worktree"
 	case "subagentdiscardworktree", "subagent_discard_worktree", "discardagentworktree", "discard_agent_worktree", "discardworktree", "discard_worktree":
 		return "subagent_discard_worktree"
-	// Team 家族（命名契约 B2）
-	case "waitteam", "wait_team":
-		return "team_wait"
-	case "sendteammessage", "send_team_message":
-		return "team_send"
-	case "readmailboxdigest", "read_mailbox_digest":
-		return "team_mailbox"
-	case "readtaskspec", "read_task_spec":
-		return "team_task_spec"
-	case "readtaskcontext", "read_task_context":
-		return "team_task_context"
-	case "reporttaskoutcome", "report_task_outcome":
-		return "team_task_report"
-	case "blockcurrenttask", "block_current_task":
-		return "team_task_block"
 	default:
 		return name
 	}

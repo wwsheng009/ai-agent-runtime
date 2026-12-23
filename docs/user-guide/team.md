@@ -1,7 +1,7 @@
 # 团队（Team）功能使用手册
 
 > 对应界面：Web 控制台 → 会话工作区 → 侧栏「运行时团队」
-> 对应后端：`/api/runtime/team-*`（草稿、运行、监控）与运行投影 `/team-runs/{id}/tasks|teammates`
+> 对应后端：`/api/runtime/team-*`（草稿、运行、监控）与运行投影 `/team-runs/{id}/tasks|workers`
 
 ---
 

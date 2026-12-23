@@ -2,14 +2,14 @@ package runtimehost
 
 import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
-	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runsupervisor"
 )
 
-// BuildTeamSupervisorConfig maps the shared runtime config to the shared team
-// reconciler config. Hosts still provide DesiredTeams/RunLoop/OwnerAllowed/
+// BuildRunSupervisorConfig maps the shared runtime config to the shared team
+// reconciler config. Hosts still provide DesiredRuns/RunLoop/OwnerAllowed/
 // event hooks; only timing and restart policy are centralized.
-func BuildTeamSupervisorConfig(config *runtimecfg.RuntimeConfig) teamsupervisor.Config {
-	supervisorConfig := teamsupervisor.Config{}
+func BuildRunSupervisorConfig(config *runtimecfg.RuntimeConfig) runsupervisor.Config {
+	supervisorConfig := runsupervisor.Config{}
 	if config == nil {
 		return supervisorConfig
 	}

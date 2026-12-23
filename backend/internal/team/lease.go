@@ -16,14 +16,6 @@ import (
 // its lease back instead of being immediately re-assigned.
 const DefaultReclaimGrace = 30 * time.Second
 
-type agentControlReclaimTransitionStore interface {
-	MarkTaskReclaimPendingWithFencing(ctx context.Context, id string, reclaimAt time.Time, summary, fencingToken string) error
-}
-
-type agentControlExpiredPendingReclaimer interface {
-	ReclaimExpiredPendingTaskWithFencing(ctx context.Context, id string, graceCutoff time.Time, expectedVersion int64, fencingToken string) error
-}
-
 // LeaseManager handles task lease renewal and reclamation.
 type LeaseManager struct {
 	Store   Store
@@ -60,8 +52,8 @@ func (m *LeaseManager) ReclaimExpired(ctx context.Context, teamID string) ([]Lea
 //  1. running tasks whose lease expired are marked reclaim_pending (not
 //     re-assigned immediately);
 //  2. reclaim_pending tasks that stayed past the reclaim grace window are
-//     returned to the ready queue via RetryAgentControlTask, which bumps the
-//     retry counter and clears the previous fencing token.
+//     atomically returned to the ready queue, bumping the retry counter and
+//     clearing the previous fencing token.
 func (m *LeaseManager) ReclaimExpiredTasks(ctx context.Context, teamID string, asOf time.Time, limit int, dryRun bool) ([]LeaseReclaim, error) {
 	if m == nil || m.Store == nil {
 		return nil, fmt.Errorf("lease manager store is not configured")
@@ -77,7 +69,6 @@ func (m *LeaseManager) ReclaimExpiredTasks(ctx context.Context, teamID string, a
 		now = m.Clock().UTC()
 	}
 	reclaimed := make([]LeaseReclaim, 0)
-	registry := NewAgentControlTaskRegistry(m.Store).WithClaims(m.Claims)
 
 	// Phase 1: expired running leases -> reclaim_pending.
 	tasks, err := m.Store.ListTasks(ctx, TaskFilter{
@@ -105,29 +96,7 @@ func (m *LeaseManager) ReclaimExpiredTasks(ctx context.Context, teamID string, a
 			})
 			continue
 		}
-		var transitionErr error
-		if reclaimStore, ok := m.Store.(agentControlReclaimTransitionStore); ok {
-			transitionErr = reclaimStore.MarkTaskReclaimPendingWithFencing(ctx, task.ID, now, "", task.FencingToken)
-		} else {
-			_, transitionErr = registry.UpdateAgentControlTaskStatus(ctx, agentcontrol.TaskStatusUpdateRequest{
-				ID:           task.ID,
-				Workflow:     agentcontrol.WorkflowSpawnTeam,
-				Status:       string(TaskStatusReclaimPending),
-				FencingToken: task.FencingToken,
-			})
-			if transitionErr == nil {
-				// Alternate stores do not expose the SQLite atomic transition.
-				// Preserve the historical two-step fallback so reclaim_pending
-				// carries the grace-window start time and its path claims are
-				// renewed alongside the task lease where supported.
-				_, transitionErr = registry.RenewAgentControlTaskLease(ctx, agentcontrol.TaskLeaseRenewRequest{
-					ID:           task.ID,
-					Workflow:     agentcontrol.WorkflowSpawnTeam,
-					LeaseUntil:   now,
-					FencingToken: task.FencingToken,
-				})
-			}
-		}
+		transitionErr := m.Store.MarkTaskReclaimPendingWithFencing(ctx, task.ID, now, "", task.FencingToken)
 		if transitionErr != nil {
 			if errors.Is(transitionErr, errTaskLeaseNotExpired) {
 				continue
@@ -186,20 +155,9 @@ func (m *LeaseManager) ReclaimExpiredTasks(ctx context.Context, teamID string, a
 			})
 			continue
 		}
-		var reclaimErr error
-		if reclaimer, ok := m.Store.(agentControlExpiredPendingReclaimer); ok {
-			reclaimErr = reclaimer.ReclaimExpiredPendingTaskWithFencing(
-				ctx, task.ID, graceCutoff, task.Version, task.FencingToken,
-			)
-		} else {
-			_, reclaimErr = registry.RetryAgentControlTask(ctx, agentcontrol.TaskRetryRequest{
-				ID:              task.ID,
-				Workflow:        agentcontrol.WorkflowSpawnTeam,
-				Status:          string(TaskStatusReady),
-				ExpectedVersion: task.Version,
-				FencingToken:    task.FencingToken,
-			})
-		}
+		reclaimErr := m.Store.ReclaimExpiredPendingTaskWithFencing(
+			ctx, task.ID, graceCutoff, task.Version, task.FencingToken,
+		)
 		if reclaimErr != nil {
 			if errors.Is(reclaimErr, errTaskLeaseNotExpired) {
 				continue

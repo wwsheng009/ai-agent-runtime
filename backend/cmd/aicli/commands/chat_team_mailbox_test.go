@@ -29,7 +29,7 @@ func TestReportTerminalTeamMailboxFeedsParentMailboxAndTurnGate(t *testing.T) {
 	require.NoError(t, teamStore.UpdateTaskStatus(ctx, tasks[0].ID, team.TaskStatusDone, "finished"))
 
 	host := &localChatRuntimeHost{TeamStore: teamStore, AgentMailbox: mailbox}
-	services := team.TerminalTeamServices{Store: teamStore, OnTerminal: host.reportTerminalTeamMailbox}
+	services := team.TerminalRunServices{Store: teamStore, OnTerminal: host.reportTerminalTeamMailbox}
 	taskID := agentmailboxadapter.TeamTaskID(teamID)
 
 	// Before the Team finishes, a required Team task keeps the parent turn open.
@@ -39,7 +39,7 @@ func TestReportTerminalTeamMailboxFeedsParentMailboxAndTurnGate(t *testing.T) {
 	assert.False(t, before.Finalize)
 	assert.Equal(t, []string{taskID}, before.Pending)
 
-	result, err := team.ReconcileTerminalTeamState(ctx, services, teamID)
+	result, err := team.ReconcileTerminalRunState(ctx, services, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Terminal)
@@ -67,7 +67,7 @@ func TestReportTerminalTeamMailboxFeedsParentMailboxAndTurnGate(t *testing.T) {
 	assert.Equal(t, "finalized", consumed.Reason)
 
 	// Reconciling the same terminal Team again must not append a second report.
-	_, err = team.ReconcileTerminalTeamState(ctx, services, teamID)
+	_, err = team.ReconcileTerminalRunState(ctx, services, teamID)
 	require.NoError(t, err)
 	page, err = mailbox.ReadAfter(ctx, parentID, agentmailbox.ConsumerParent, 0, 10)
 	require.NoError(t, err)
@@ -83,7 +83,7 @@ func TestTerminalTeamCleanupOnlyQueuesRecipientClose(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			teamStore, run := startLocalProjectionTestRun(t)
-			require.NoError(t, teamStore.UpdateTeamStatus(ctx, run.ID, team.TeamStatusDone))
+			require.NoError(t, teamStore.UpdateRunStatus(ctx, run.ID, team.RunStatusDone))
 			storage := runtimechat.NewInMemoryStorage()
 			// A Team member need not have the ordinary subagent ancestry.
 			member := &runtimechat.Session{ID: "session-1", UserID: "tester", State: runtimechat.StateActive}
@@ -98,7 +98,7 @@ func TestTerminalTeamCleanupOnlyQueuesRecipientClose(t *testing.T) {
 				host.EventStore = events
 			}
 			lifecycle := &localTeamLifecycleService{Host: host}
-			err = lifecycle.closeTerminalTeammates(ctx, run.ID)
+			err = lifecycle.closeTerminalWorkers(ctx, run.ID)
 			if durable {
 				require.NoError(t, err, "lack of a live actor must not undo durable acceptance")
 			} else {

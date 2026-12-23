@@ -171,14 +171,14 @@ func TestTeamRunGateApprovedAndBlockedOutcomes(t *testing.T) {
 		assert.Equal(t, TeamRunGateStatusFailed, gates[0].Status)
 		assert.Equal(t, "blocked", gates[0].Verdict)
 
-		result, err := ReconcileTerminalTeamState(context.Background(), TerminalTeamServices{
-			Store:               f.store,
-			IgnoreBusyTeammates: true,
+		result, err := ReconcileTerminalRunState(context.Background(), TerminalRunServices{
+			Store:             f.store,
+			IgnoreBusyWorkers: true,
 		}, f.teamID)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		assert.True(t, result.Terminal)
-		assert.Equal(t, TeamStatusPartiallyCompleted, result.Status,
+		assert.Equal(t, RunStatusPartiallyCompleted, result.Status,
 			"completed phase work plus a failed gate must not report the Team as fully done")
 	})
 

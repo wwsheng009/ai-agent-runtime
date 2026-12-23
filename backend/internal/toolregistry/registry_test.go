@@ -90,8 +90,6 @@ func TestCanonicalResolvesAliasesAndReplacedNames(t *testing.T) {
 		"list_agents":         "subagent_list",
 		"wait_agent":          "subagent_wait",
 		"send_message":        "subagent_send",
-		"wait_team":           "team_wait",
-		"report_task_outcome": "team_task_report",
 		"enter_plan_mode":     "plan_enter",
 		"exit_plan_mode":      "plan_exit",
 		// 退役名（文档化替代）

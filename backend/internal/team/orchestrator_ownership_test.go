@@ -53,7 +53,7 @@ func expireLease(t *testing.T, store *SQLiteStore, teamID string) {
 func TestOrchestratorOwnerLeaseSingleWinner(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 
 	o1 := newOwnerOrchestrator(store, "owner-a", 2*time.Second)
@@ -82,11 +82,11 @@ func TestOrchestratorOwnerSharedHostIsolatesTeamLoops(t *testing.T) {
 	store := newTestStore(t)
 	host := newOwnerOrchestrator(store, "shared-host", time.Minute)
 	host.TickInterval = time.Hour // only the initial tick and explicit wakes
-	host.Runner = &TeammateRunner{}
+	host.Runner = &WorkerRunner{}
 
 	start := func() (string, context.CancelFunc, chan struct{}, <-chan error, *OrchestratorLease) {
 		t.Helper()
-		id, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+		id, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 		require.NoError(t, err)
 		runCtx, stop := context.WithCancel(ctx)
 		wake := make(chan struct{}, 1)
@@ -133,7 +133,7 @@ func TestOrchestratorOwnerSharedHostIsolatesTeamLoops(t *testing.T) {
 func TestOrchestratorOwnerTakeoverAfterCrash(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 
 	o1 := newOwnerOrchestrator(store, "owner-a", 400*time.Millisecond)
@@ -176,22 +176,22 @@ func TestOrchestratorOwnerTakeoverAfterCrash(t *testing.T) {
 func TestOrchestratorStaleOwnerCannotClaim(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	mateID, err := store.UpsertTeammate(ctx, Teammate{
+	mateID, err := store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		Name:      "mate-a",
 		SessionID: "session-mate-a",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
-	alternateMateID, err := store.UpsertTeammate(ctx, Teammate{
+	alternateMateID, err := store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-b",
 		TeamID:    teamID,
 		Name:      "mate-b",
 		SessionID: "session-mate-b",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	createReady := func(title string) string {
@@ -281,13 +281,13 @@ func TestSQLiteOwnerFencedClaimChecksLeaseAtCommitBoundary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			store := newTestStore(t)
-			teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+			teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 			require.NoError(t, err)
-			_, err = store.UpsertTeammate(ctx, Teammate{
+			_, err = store.UpsertRunWorker(ctx, RunWorker{
 				ID:        "mate-a",
 				TeamID:    teamID,
 				SessionID: "session-a",
-				State:     TeammateStateIdle,
+				State:     RunWorkerStateIdle,
 			})
 			require.NoError(t, err)
 			taskID, err := store.CreateTask(ctx, Task{
@@ -326,10 +326,10 @@ func TestSQLiteOwnerFencedClaimChecksLeaseAtCommitBoundary(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, current)
 			require.Equal(t, TaskStatusReady, current.Status)
-			mate, err := store.GetTeammate(ctx, "mate-a")
+			mate, err := store.GetRunWorker(ctx, "mate-a")
 			require.NoError(t, err)
 			require.NotNil(t, mate)
-			require.Equal(t, TeammateStateIdle, mate.State)
+			require.Equal(t, RunWorkerStateIdle, mate.State)
 			claims, err := store.ListPathClaims(ctx, teamID)
 			require.NoError(t, err)
 			require.Empty(t, claims)
@@ -342,7 +342,7 @@ func TestSQLiteOwnerFencedClaimChecksLeaseAtCommitBoundary(t *testing.T) {
 func TestOrchestratorLeaseRenewExtends(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 
 	lease, acquired, err := store.AcquireOrchestratorLease(ctx, OrchestratorLease{
@@ -383,7 +383,7 @@ func TestOrchestratorLeaseRenewExtends(t *testing.T) {
 func TestOrchestratorReleaseAllowsReacquire(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
 
 	leaseA, acquired, err := store.AcquireOrchestratorLease(ctx, OrchestratorLease{
@@ -414,14 +414,14 @@ func TestOrchestratorReleaseAllowsReacquire(t *testing.T) {
 func TestOrchestratorRunWithWakeClaimAndReleaseOnExit(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		Name:      "mate-a",
 		SessionID: "session-mate-a",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -479,14 +479,14 @@ func TestOrchestratorRunWithWakeClaimAndReleaseOnExit(t *testing.T) {
 func TestOrchestratorNewOwnerResumesHealthReconcile(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	mateID, err := store.UpsertTeammate(ctx, Teammate{
+	mateID, err := store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-a",
 		TeamID:    teamID,
 		Name:      "mate-a",
 		SessionID: "session-mate-a",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{

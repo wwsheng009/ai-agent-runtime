@@ -149,8 +149,8 @@ type TeamTemplateRevisionRequest struct {
 	CreatedBy       string
 }
 
-// TeamTemplateRevisionStore is optional so older/compatibility stores do
-// not accidentally advertise template publish or immutable version support.
+// TeamTemplateRevisionStore marks stores that support publishing and reading
+// immutable Template revisions.
 type TeamTemplateRevisionStore interface {
 	ValidateTeamTemplate(ctx context.Context, request TeamTemplateRevisionRequest) (*TeamTemplateValidationReport, error)
 	PublishTeamTemplate(ctx context.Context, request TeamTemplateRevisionRequest) (*TeamTemplate, *TeamTemplateVersion, error)

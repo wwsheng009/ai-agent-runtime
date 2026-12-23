@@ -38,31 +38,39 @@ func ResolveMaxThreads(raw, defaultMax int) (limit int, unlimited bool) {
 	return raw, false
 }
 
-// HoldsQuota reports whether a durable identity row still counts against
-// maxThreads. Terminal rows (closed/stale, or explicitly closed) do not, which
-// matches the SQL filter used by ReserveAgentControlAgentSpawn.
-func (r AgentRecord) HoldsQuota() bool {
-	if r.ClosedAt != nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(r.Status)) {
-	case AgentStatusClosed, AgentStatusStale:
-		return false
-	default:
-		return true
-	}
+// ExecutionActive reports whether an open identity row currently occupies an
+// execution slot. Logical lifecycle (status/closed_at) is separate: a finished
+// child can stay active for routing/reuse while its slot is released.
+func (r AgentRecord) ExecutionActive() bool {
+	return !r.Closed() && !r.ExecutionReleased
 }
 
-// QuotaChildren filters a registry listing down to the rows that hold active
-// thread quota: every non-root identity that is not already terminal.
-//
-// Pre-allocation uses len(records)/4 instead of len(records) because the input
-// typically carries ~75% terminal/closed/root rows that are filtered out.
-// Allocating the full worst-case backing array here (sizeof(AgentRecord) is
-// several hundred bytes) doubles peak heap during the reclaim pass and has been
-// observed to tip an already-pressured process into OOM (see reclaim.go
-// QuotaChildren OOM). A quarter is a conservative lower bound for the active
-// child fraction; append grows the slice naturally if the real count is higher.
+// HoldsQuota reports whether a durable identity row still counts against
+// maxThreads. Terminal rows (closed/stale, or explicitly closed) and open rows
+// whose execution slot was released do not, matching the SQL filter used by
+// ReserveAgentControlAgentSpawn.
+func (r AgentRecord) HoldsQuota() bool {
+	return r.ExecutionActive()
+}
+
+// ActiveChildren filters a registry listing down to the open child identities
+// used by lifecycle reconciliation and cleanup. Unlike QuotaChildren it does
+// not require an execution slot: idle open rows remain addressable and are the
+// input for opt-in idle reclaim as well as terminal/missing cleanup.
+func ActiveChildren(records []AgentRecord) []AgentRecord {
+	children := make([]AgentRecord, 0, len(records)/4+1)
+	for _, record := range records {
+		if record.AgentPath == "/root" || strings.EqualFold(record.AgentType, AgentTypeRoot) {
+			continue
+		}
+		if record.Closed() {
+			continue
+		}
+		children = append(children, record)
+	}
+	return children
+}
+
 func QuotaChildren(records []AgentRecord) []AgentRecord {
 	children := make([]AgentRecord, 0, len(records)/4+1)
 	for _, record := range records {
@@ -263,7 +271,10 @@ func ThreadOccupants(observations []ReclaimObservation, now time.Time) []ThreadO
 		})
 	}
 	sort.SliceStable(occupants, func(i, j int) bool {
-		return occupants[i].IdleFor > occupants[j].IdleFor
+		if occupants[i].IdleFor != occupants[j].IdleFor {
+			return occupants[i].IdleFor > occupants[j].IdleFor
+		}
+		return occupants[i].AgentPath < occupants[j].AgentPath
 	})
 	return occupants
 }
@@ -580,7 +591,7 @@ type QuotaRoot struct {
 // stable root-id order (so a sweep reports the same reasons in the same
 // sequence on every host).
 func QuotaRoots(records []AgentRecord) []QuotaRoot {
-	children := QuotaChildren(records)
+	children := ActiveChildren(records)
 	byRoot := make(map[string][]AgentRecord, len(children)/4+1)
 	roots := make([]string, 0, len(children)/4+1)
 	for _, child := range children {

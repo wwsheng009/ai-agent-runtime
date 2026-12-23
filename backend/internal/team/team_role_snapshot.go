@@ -12,7 +12,7 @@ import (
 // Run snapshot frozen into the runtime execution state. It never consults a
 // mutable registry: the role prompt, tool policy, skills, model preference,
 // and runtime role fields are decoded from the Blueprint's embedded RoleSpec.
-func FrozenTeamRoleSnapshot(teamRecord Team, memberKey string) (*agentdef.RoleSnapshot, error) {
+func FrozenTeamRoleSnapshot(teamRecord RunRecord, memberKey string) (*agentdef.RoleSnapshot, error) {
 	memberKey = strings.TrimSpace(memberKey)
 	if memberKey == "" || len(teamRecord.ExecutionPromptSnapshot) == 0 {
 		return nil, nil

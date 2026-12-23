@@ -33,10 +33,10 @@ type TaskRouteAuditSink interface {
 	RecordTaskRouteAudit(ctx context.Context, audit TaskRouteAudit) error
 }
 
-// TaskRouteRequest contains the inputs needed to resolve a teammate task route.
+// TaskRouteRequest contains the Run-scoped inputs needed to resolve a worker task route.
 type TaskRouteRequest struct {
-	Team      Team
-	Teammate  Teammate
+	Run       RunRecord
+	Worker    RunWorker
 	Task      Task
 	Attempt   int
 	SessionID string
@@ -101,8 +101,8 @@ type TaskRunResult struct {
 	Duration       time.Duration
 }
 
-// TeammateRunner drives task execution through existing sessions.
-type TeammateRunner struct {
+// WorkerRunner executes Run tasks through their bound worker sessions.
+type WorkerRunner struct {
 	Sessions          SessionClient
 	AgentControl      TaskTriggerClient
 	Mailbox           *MailboxService
@@ -119,12 +119,12 @@ type TeammateRunner struct {
 	LeaseTTL time.Duration
 }
 
-const teammateAuxiliaryReadTimeout = 1500 * time.Millisecond
+const workerAuxiliaryReadTimeout = 1500 * time.Millisecond
 
 // StartTask submits a task prompt to the teammate's session and returns the result.
-func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate, task Task) (*TaskRunResult, error) {
+func (r *WorkerRunner) StartTask(ctx context.Context, team RunRecord, mate RunWorker, task Task) (*TaskRunResult, error) {
 	if r == nil || (r.Sessions == nil && r.AgentControl == nil) {
-		return nil, fmt.Errorf("teammate runner agent control is not configured")
+		return nil, fmt.Errorf("worker runner agent control is not configured")
 	}
 	teamID := strings.TrimSpace(team.ID)
 	if teamID == "" {
@@ -171,11 +171,11 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 		if limit <= 0 {
 			limit = 4
 		}
-		digestCtx, cancel := context.WithTimeout(ctx, teammateAuxiliaryReadTimeout)
+		digestCtx, cancel := context.WithTimeout(ctx, workerAuxiliaryReadTimeout)
 		if mailboxDigest, err := r.Mailbox.ReadDigest(digestCtx, teamID, mate.ID, limit, true); err == nil && mailboxDigest != nil {
 			digest = mailboxDigest.Digest
 		} else if err != nil {
-			logger.Debug("teammate runner: mailbox digest skipped",
+			logger.Debug("worker runner: mailbox digest skipped",
 				logger.String("task_id", strings.TrimSpace(task.ID)),
 				logger.String("error", err.Error()),
 			)
@@ -188,11 +188,11 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 		if budget <= 0 {
 			budget = 6
 		}
-		contextCtx, cancel := context.WithTimeout(ctx, teammateAuxiliaryReadTimeout)
+		contextCtx, cancel := context.WithTimeout(ctx, workerAuxiliaryReadTimeout)
 		if digest, err := contextBuilder.Build(contextCtx, teamID, strings.TrimSpace(task.ID), budget); err == nil && digest != nil {
 			teamContext = strings.TrimSpace(digest.Summary)
 		} else if err != nil {
-			logger.Debug("teammate runner: team context skipped",
+			logger.Debug("worker runner: team context skipped",
 				logger.String("task_id", strings.TrimSpace(task.ID)),
 				logger.String("error", err.Error()),
 			)
@@ -273,7 +273,7 @@ func (r *TeammateRunner) StartTask(ctx context.Context, team Team, mate Teammate
 	return run, nil
 }
 
-func (r *TeammateRunner) budgetForTeam(ctx context.Context, teamID string) (TeamTaskBudget, *TeamRunBudgetStatus, error) {
+func (r *WorkerRunner) budgetForTeam(ctx context.Context, teamID string) (TeamTaskBudget, *TeamRunBudgetStatus, error) {
 	if r == nil || r.Budget == nil {
 		return TeamTaskBudget{}, nil, nil
 	}
@@ -318,20 +318,20 @@ func budgetFailureResult(errorType string, err error, elapsed time.Duration) *Ta
 	}
 }
 
-func (r *TeammateRunner) triggerTask(ctx context.Context, request TaskTriggerRequest) (*SessionResult, error) {
+func (r *WorkerRunner) triggerTask(ctx context.Context, request TaskTriggerRequest) (*SessionResult, error) {
 	if r != nil && r.AgentControl != nil {
 		return r.AgentControl.TriggerTask(ctx, request)
 	}
 	if r == nil || r.Sessions == nil {
-		return nil, fmt.Errorf("teammate runner agent control is not configured")
+		return nil, fmt.Errorf("worker runner agent control is not configured")
 	}
 	if request.Route != nil {
-		return nil, fmt.Errorf("teammate runner route override requires agent control trigger support")
+		return nil, fmt.Errorf("worker runner route override requires agent control trigger support")
 	}
 	return r.Sessions.SubmitPrompt(ctx, request.SessionID, request.Prompt, request.RunMeta)
 }
 
-func (r *TeammateRunner) resolveTaskRoute(ctx context.Context, team Team, mate Teammate, task Task) (*TaskExecutionRoute, bool, error) {
+func (r *WorkerRunner) resolveTaskRoute(ctx context.Context, team RunRecord, mate RunWorker, task Task) (*TaskExecutionRoute, bool, error) {
 	if r == nil || r.RouteResolver == nil {
 		return nil, false, nil
 	}
@@ -340,8 +340,8 @@ func (r *TeammateRunner) resolveTaskRoute(ctx context.Context, team Team, mate T
 		attempt = 1
 	}
 	resolution, err := r.RouteResolver.ResolveTaskRoute(ctx, TaskRouteRequest{
-		Team:      team,
-		Teammate:  mate,
+		Run:       team,
+		Worker:    mate,
 		Task:      task,
 		Attempt:   attempt,
 		SessionID: strings.TrimSpace(mate.SessionID),
@@ -397,7 +397,7 @@ func normalizeTaskExecutionRoute(route *TaskExecutionRoute, task Task, attempt i
 	return clone
 }
 
-func (r *TeammateRunner) recordTaskRouteAudit(ctx context.Context, team Team, mate Teammate, task Task, route *TaskExecutionRoute, disabled, strict bool, routeErr error) {
+func (r *WorkerRunner) recordTaskRouteAudit(ctx context.Context, team RunRecord, mate RunWorker, task Task, route *TaskExecutionRoute, disabled, strict bool, routeErr error) {
 	if r == nil || r.RouteAudit == nil {
 		return
 	}
@@ -415,7 +415,7 @@ func (r *TeammateRunner) recordTaskRouteAudit(ctx context.Context, team Team, ma
 		audit.Error = truncateLine(sanitizeRouteAuditText(routeErr.Error()), 240)
 	}
 	if err := r.RouteAudit.RecordTaskRouteAudit(ctx, audit); err != nil {
-		logger.Debug("teammate runner: route audit skipped",
+		logger.Debug("worker runner: route audit skipped",
 			logger.String("task_id", strings.TrimSpace(task.ID)),
 			logger.String("error", err.Error()),
 		)
@@ -460,7 +460,7 @@ func buildStrictRouteFailureResult(route *TaskExecutionRoute, routeErr error) *T
 	}
 }
 
-func (r *TeammateRunner) startHeartbeatLoop(ctx context.Context, teammateID string, task Task) func() {
+func (r *WorkerRunner) startHeartbeatLoop(ctx context.Context, teammateID string, task Task) func() {
 	store := r.resolveStore()
 	teammateID = strings.TrimSpace(teammateID)
 	if store == nil || teammateID == "" {
@@ -468,7 +468,7 @@ func (r *TeammateRunner) startHeartbeatLoop(ctx context.Context, teammateID stri
 	}
 
 	touch := func() {
-		_ = store.UpdateTeammateHeartbeat(context.Background(), teammateID, time.Now().UTC())
+		_ = store.UpdateRunWorkerHeartbeat(context.Background(), teammateID, time.Now().UTC())
 		if strings.TrimSpace(task.ID) != "" {
 			leaseTTL := r.LeaseTTL
 			if leaseTTL <= 0 {
@@ -509,7 +509,7 @@ func (r *TeammateRunner) startHeartbeatLoop(ctx context.Context, teammateID stri
 	}
 }
 
-func (r *TeammateRunner) resolveStore() Store {
+func (r *WorkerRunner) resolveStore() Store {
 	if r == nil {
 		return nil
 	}
@@ -611,7 +611,7 @@ func buildTaskPromptWithSnapshotTask(
 	lines = append(lines, "- If you are unsure about the exact task boundary, allowed paths, deliverables, or team context, call team_task_spec or team_task_context before editing.")
 	lines = append(lines, "- Summarize decisions and blockers.")
 	lines = append(lines, "- If blocked, send a mailbox message to the lead.")
-	lines = append(lines, "- Prefer team_task_report for done/failed/blocked/handoff outcomes; team_task_block is a compatibility alias for blocked or handoff.")
+	lines = append(lines, "- Use team_task_report for done/failed/blocked/handoff outcomes.")
 	lines = append(lines, TaskOutcomePromptLines(TaskOutcomeDone, TaskOutcomeFailed, TaskOutcomeBlocked, TaskOutcomeHandoff)...)
 	if strings.EqualFold(strings.TrimSpace(task.TaskType), "review_gate") {
 		lines = append(lines, ReviewGateOutcomePromptLines()...)
@@ -651,7 +651,7 @@ func buildTaskPromptWithSnapshotTask(
 	return strings.Join(lines, "\n")
 }
 
-func (r *TeammateRunner) recoverStructuredTaskOutcome(ctx context.Context, dispatched Task, run *TaskRunResult) {
+func (r *WorkerRunner) recoverStructuredTaskOutcome(ctx context.Context, dispatched Task, run *TaskRunResult) {
 	taskID := strings.TrimSpace(dispatched.ID)
 	if r == nil || run == nil || run.OutcomeApplied || taskID == "" {
 		return
@@ -782,7 +782,7 @@ func applyStructuredTaskOutcome(run *TaskRunResult, output string) {
 		return
 	}
 	// Parse even when the session reported Success=false. Worker harness
-	// complete_task may fail for missing team_task_report / team_task_block
+	// complete_task may fail when team_task_report is missing
 	// while the assistant still emitted a valid structured status JSON fallback.
 	// That fallback is part of the teammate contract and must recover the run.
 	outcome, err := ParseTaskOutcomeContract(output)
@@ -854,10 +854,7 @@ func applyObservedTaskOutcome(run *TaskRunResult, observations []SessionObservat
 			continue
 		}
 		switch normalizeObservedTaskOutcomeTool(observation.Tool) {
-		// Observed-outcome tool names: the canonical team_task_report /
-		// team_task_block spellings (naming contract B2) plus their registered
-		// report_task_outcome / block_current_task aliases (registry Entry.Aliases).
-		case "team_task_report", "team_task_block", "report_task_outcome", "block_current_task":
+		case "team_task_report":
 		default:
 			continue
 		}
@@ -978,7 +975,7 @@ func decodeObservedTaskOutcomePayloadFromText(text string) (taskOutcomeObservati
 			}, true
 		}
 	}
-	// Cache-safe summary lines from team_task_report / team_task_block.
+	// Cache-safe summary lines from team_task_report.
 	if payload, ok := decodeObservedTaskOutcomePayloadFromCacheSafeSummary(text); ok {
 		return payload, true
 	}

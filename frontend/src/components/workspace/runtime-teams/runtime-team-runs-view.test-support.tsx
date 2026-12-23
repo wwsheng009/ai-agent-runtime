@@ -179,7 +179,7 @@ type RuntimeTeamRunsMocks = {
   listRuntimeTeamRunTasks: {
     mockReset: () => { mockResolvedValue: (value: unknown) => unknown };
   };
-  listRuntimeTeamRunTeammates: {
+  listRuntimeTeamRunWorkers: {
     mockReset: () => { mockResolvedValue: (value: unknown) => unknown };
   };
   listRuntimeTeamRunGates: { mockReset: () => unknown };
@@ -217,12 +217,12 @@ export function setupRuntimeTeamRunsTest(mocks: RuntimeTeamRunsMocks) {
     limit: 50,
     capabilities: { run_tasks_read: "supported" },
   });
-  mocks.listRuntimeTeamRunTeammates.mockReset().mockResolvedValue({
+  mocks.listRuntimeTeamRunWorkers.mockReset().mockResolvedValue({
     run_id: draftRun.id,
-    teammates: [],
+    workers: [],
     count: 0,
     limit: 50,
-    capabilities: { run_teammates_read: "supported" },
+    capabilities: { run_workers_read: "supported" },
   });
   mocks.listRuntimeTeamRunGates.mockReset();
   mocks.previewRuntimeTeamPrompt.mockReset();

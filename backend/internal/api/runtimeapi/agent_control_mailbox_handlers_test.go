@@ -53,7 +53,7 @@ func TestListAgentControlMailboxCombinesRuntimeAndTeamRegistries(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "team-1"})
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	_, err = teamStore.InsertMail(ctx, team.MailMessage{
 		ID:        "team-mail",
@@ -135,7 +135,7 @@ func TestListAgentControlMailboxUsesDurableGlobalRegistryWhenConfigured(t *testi
 	})
 	require.NoError(t, err)
 
-	teamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "team-1"})
+	teamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	_, err = teamStore.InsertMail(ctx, team.MailMessage{
 		ID:        "team-mail",
@@ -209,7 +209,7 @@ func TestSetAgentControlMailboxStoreReconcilesExistingProjections(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	localTeamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "api-local-team"})
+	localTeamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "api-local-team"})
 	require.NoError(t, err)
 	_, err = teamStore.InsertMail(ctx, team.MailMessage{
 		ID:        "api-team-before-global",
@@ -222,7 +222,7 @@ func TestSetAgentControlMailboxStoreReconcilesExistingProjections(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	globalTeamID, err := teamStore.CreateTeam(ctx, team.Team{ID: "api-global-team"})
+	globalTeamID, err := teamStore.CreateRun(ctx, team.RunRecord{ID: "api-global-team"})
 	require.NoError(t, err)
 	globalStore, err := agentcontrol.NewSQLiteGlobalMailboxRegistryStore(&agentcontrol.GlobalMailboxStoreConfig{
 		Path: filepath.Join(t.TempDir(), "agent_control_mailbox.sqlite"),

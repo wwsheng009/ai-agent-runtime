@@ -210,6 +210,9 @@ CREATE TABLE IF NOT EXISTS agent_mailbox_direct_execution_bindings (
 	if err := migrateSQLiteGenerationTables(ctx, s.db); err != nil {
 		return err
 	}
+	if err := ensureRequiredTaskWatchColumns(ctx, s.db); err != nil {
+		return err
+	}
 	return nil
 }
 

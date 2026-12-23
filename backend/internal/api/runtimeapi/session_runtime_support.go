@@ -446,7 +446,7 @@ func (r *apiTeamTaskRouteResolver) parentSession(ctx context.Context, request te
 		return nil
 	}
 	for _, sessionID := range []string{
-		strings.TrimSpace(request.Team.LeadSessionID),
+		strings.TrimSpace(request.Run.LeadSessionID),
 		strings.TrimSpace(request.SessionID),
 	} {
 		if sessionID == "" {
@@ -721,13 +721,11 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	}
 	queued := false
 	if message := strings.TrimSpace(args.Message); message != "" {
-		// Delegated spawn runs are independent of this turn's clean completion:
-		// otherwise a parent that finishes (or parks) while its child is still
-		// working cancels the child via the inherited run context. Explicit
-		// interrupts, failures and deadlines still propagate.
-		if err := actor.SubmitChildPromptAsync(ctx, message, toolbroker.SpawnAgentRunMetaFromContext(childSession)); err != nil {
+		mail := toolbroker.BuildSpawnAgentMailboxMessage(parentSessionID, sessionID, message, childSession)
+		if _, err := chat.DeliverMailboxEventFirstDurable(ctx, c.handler.getSessionEventStore(), c.handler.getRuntimeEventBus(), sessionID, mail); err != nil {
 			return nil, rollbackSpawnFailure(fmt.Errorf("queue child prompt: %w", err))
 		}
+		actor.Start()
 		queued = true
 	}
 	result, err := c.snapshot(ctx, sessionID)
@@ -4124,7 +4122,7 @@ func (c *sessionAgentController) enrichAgentTeamProjection(ctx context.Context, 
 		return nil
 	}
 	if result.TeamID == "" || result.TeammateID == "" {
-		record, teammate, err := team.FindTeammateBySession(ctx, c.handler.teamStore, session.ID)
+		record, teammate, err := team.FindRunWorkerBySession(ctx, c.handler.teamStore, session.ID)
 		if err != nil {
 			return err
 		}
@@ -4213,6 +4211,11 @@ func (c *sessionAgentController) enforceSpawnLimits(ctx context.Context, parentS
 	}
 	rootSessionID := apiAgentRootSessionID(parentSession, parentSessionID)
 	if store := c.handler.getAgentControlAgentStore(); store != nil {
+		// Refresh execution occupancy before counting: idle finished children
+		// release quota while staying active identities.
+		if err := c.handler.syncAgentControlExecutionOccupancy(ctx, store, rootSessionID); err != nil {
+			return err
+		}
 		records, err := store.ListAgentControlAgents(ctx, agentcontrol.AgentFilter{
 			RootSessionID: rootSessionID,
 		})
@@ -4442,7 +4445,7 @@ func (c *sessionAgentController) applyTeamTeammateAgentContext(ctx context.Conte
 	if sessionID == "" {
 		return false, nil
 	}
-	teams, err := c.handler.teamStore.ListTeams(ctx, team.TeamFilter{})
+	teams, err := c.handler.teamStore.ListRuns(ctx, team.RunFilter{})
 	if err != nil {
 		return false, err
 	}
@@ -4451,7 +4454,7 @@ func (c *sessionAgentController) applyTeamTeammateAgentContext(ctx context.Conte
 		if teamID == "" {
 			continue
 		}
-		teammates, err := c.handler.teamStore.ListTeammates(ctx, teamID)
+		teammates, err := c.handler.teamStore.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return false, err
 		}
@@ -4481,10 +4484,6 @@ func (c *sessionAgentController) applyTeamTeammateAgentContext(ctx context.Conte
 						changed = agentcontrol.SetContextIfChanged(session, toolbroker.AgentSessionContextRoleSnapshot, string(encoded)) || changed
 						changed = agentcontrol.SetContextIfChanged(session, toolbroker.AgentSessionContextRolePromptExternal, true) || changed
 					}
-				} else {
-					// Portable file-agent defaults are only a fallback for
-					// legacy Teams without an embedded RoleSpec snapshot.
-					changed = applyAPITeammateAgentdefSessionDefaults(session, memberKey) || changed
 				}
 			}
 			if err := c.upsertTeamTeammateAgentRecord(ctx, record, mate, session, leadSessionID, path); err != nil {
@@ -4496,46 +4495,7 @@ func (c *sessionAgentController) applyTeamTeammateAgentContext(ctx context.Conte
 	return false, nil
 }
 
-// applyAPITeammateAgentdefSessionDefaults projects portable agentdef
-// permission_mode / read_only onto a teammate session when not already set.
-// Explicit session values win; task runs still force complete_task via RunMeta.
-func applyAPITeammateAgentdefSessionDefaults(session *chat.Session, profile string) bool {
-	if session == nil {
-		return false
-	}
-	profile = strings.TrimSpace(profile)
-	if !agentdef.IsPortableAgentName(profile) {
-		return false
-	}
-	workspacePath := ""
-	if session.Metadata.Context != nil {
-		if path := sessionmeta.String(session.Metadata.Context, toolbroker.AgentSessionContextWorktreePath); path != "" {
-			workspacePath = path
-		} else if path := sessionmeta.String(session.Metadata.Context, sessionmeta.WorkspacePath); path != "" {
-			workspacePath = path
-		}
-	}
-	defaults, ok := agentdef.PortableSessionDefaults(profile, agentdef.DiscoverOptions{
-		ProjectRoot: strings.TrimSpace(workspacePath),
-	})
-	if !ok {
-		return false
-	}
-	changed := false
-	if defaults.PermissionMode != "" {
-		if existing := agentcontrol.ContextString(session, toolbroker.AgentSessionContextPermissionMode); strings.TrimSpace(existing) == "" {
-			changed = agentcontrol.SetContextIfChanged(session, toolbroker.AgentSessionContextPermissionMode, defaults.PermissionMode) || changed
-		}
-	}
-	if defaults.HasReadOnly && defaults.ReadOnly {
-		if _, ok := sessionmeta.Bool(session.Metadata.Context, toolbroker.AgentSessionContextReadOnly); !ok {
-			changed = agentcontrol.SetContextIfChanged(session, toolbroker.AgentSessionContextReadOnly, true) || changed
-		}
-	}
-	return changed
-}
-
-func (c *sessionAgentController) upsertTeamTeammateAgentRecord(ctx context.Context, record team.Team, mate team.Teammate, session *chat.Session, leadSessionID, path string) error {
+func (c *sessionAgentController) upsertTeamTeammateAgentRecord(ctx context.Context, record team.RunRecord, mate team.RunWorker, session *chat.Session, leadSessionID, path string) error {
 	if c == nil || c.handler == nil || session == nil {
 		return nil
 	}

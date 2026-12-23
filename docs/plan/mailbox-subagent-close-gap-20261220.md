@@ -660,14 +660,18 @@ close intent → 原执行收尾或安全接管 → terminal_accepted
 - 相邻的 `internal/agentcontrol`、`internal/supervision`、`internal/subagentbatch` 三包完整回归通过（`go test -mod=readonly -p 1 ... -count=1 -timeout=5m`），分别为 5.544、3.901、0.971 秒。
 - 结果查询补充验证通过：`internal/runtimeserver` 的 result source / mailbox partial 定向 `-race`（5.362 秒）；API inspection 定向 `-race`（3.787 秒）同时覆盖读取上一轮结果不改变当前 running / waiting_approval 状态，以及未接线宿主不因结果查询初始化 runtime / batch store。
 - 核心五包 `internal/agent`、`internal/agentmailbox`、`internal/agentcoord`、`internal/chat`、`internal/toolbroker` 的 `go vet -mod=readonly -p 1` 通过。
+- 本轮新增定向回归通过（Windows，`GOMAXPROCS=1`、`go test -p 1`）：`internal/chat` 的 explicit initial dispatch / consumed-ledger probe / mailbox retry / parked interrupt identity；`internal/agent` 的 idle cancellation claim、保留 sibling、queued stale recovery 及 RelayRunner pass 集成；`internal/agentmailbox` 的既有 RelayRunner pass / maintenance callback；API 的 child completion recovery、initial dispatch wake 和 spawn 回滚；CLI 的 pending initial dispatch wake、completion maintenance replay、direct close 与 Web identity。`internal/agent`、`internal/agentmailbox`、`internal/chat` 包级回归通过；API 包级回归在一次完整运行中通过（197.634 秒）。CLI 完整包未重跑，定向用例通过。
+- durable initial spawn dispatch 的恢复继续由 recipient actor 执行：CLI 在 SessionHub 就绪后启动既有 RelayRunner，其 maintenance pass 只探测尚未消费的 initial dispatch 并调用 `WakeMailbox`；API 复用已有 agent-registry completion recovery 入口。探测只读 mailbox 与 recipient consumed ledger，不消费、不运行、不改 child 状态；普通 follow-up 仍遵守自动 drain 开关。
+- idle batch cancellation 接入既有宿主恢复节奏：CLI 复用 RelayRunner pass，API 复用 mailbox close-intent recovery loop。请求入口仍只写意图；协调器通过 queued / parked idle claim 与 fencing 检查后才结算整批或所有未终结 task 都有 durable cancel intent 的 cohort；发现 running task、owner 或 CAS 竞争时不伪造结果。
+- CLI direct completion 投影在有限 live retry 耗尽后，可由现有 RelayRunner maintenance 再读有界 terminal tail 并重试；没有新增队列或独立恢复 goroutine。CLI registry candidate 改为按 durable seq 分页，避免固定首 200 条永久饿死后续 child。
 - 首次七包完整回归中，`internal/agent`、`internal/agentmailbox`、`internal/agentcoord`、`internal/chat`、`internal/toolbroker`、`cmd/aicli/commands` 通过，`internal/api/runtimeapi` 的 10 项 controller 测试失败。现已逐项迁移：close 验 durable 请求而非同步关闭；Team 显式宿主物化移至 arrange；消息补齐 trusted caller / origin，V1 / V2 均不在父侧判断 busy / approval / closed；真实 recipient 使用共享 inbox 并验证 closed rejection terminal。保留 scope、segment-safe、零生命周期写入及 durable 失败不 fallback，未删除或跳过覆盖。
-- API controller 迁移后的定向回归通过（`TestSessionAgentController(_|V1|V2)`，6.878 秒），补跑 mailbox / inspection 组合通过（0.877 秒）。完整 API 回归及迁移后定向 `-race` 尚在运行，不能以此宣称完整回归全绿。
+- API controller 迁移后的定向回归通过（`TestSessionAgentController(_|V1|V2)`，6.878 秒），补跑 mailbox / inspection 组合通过（0.877 秒）；随后完整 `internal/api/runtimeapi` 回归通过（197.634 秒）。本轮新增 API recovery 顺序调整后的 completion / initial-dispatch / spawn 定向回归也通过。该轮未重新运行迁移后 `-race`，不据此声明 race 验证全绿。
 
 仍有以下实施 / 验证缺口：
 
-1. **idle batch 消费未闭环**：active worker 已有 durable cancellation relay；无 worker 的 queued / 历史 parked 尚无持续运行的宿主消费者。启动恢复和 terminal replay 不能替代它。不能在查询或父模型投递调用内恢复同步结算，也不能仅因无本地 worker 就断言 parked child 的逻辑 turn 已结束。task-only 取消必须保留兄弟任务。
+1. **task-only idle batch 的部分取消仍未闭环**：whole-batch cancel，以及 parked / queued cohort 中每个未终结 task 都有 durable task-cancel intent 的情形，现由既有宿主恢复 pass 安全结算。若只有部分兄弟收到 task-only 请求且没有 worker，恢复会保留请求与 sibling，不抢 fence、不把兄弟取消；但本轮没有新增 queued/parked batch resumer，因此该 intent 仍要等既有 owner/admission 才能终结。
 2. **supervised run 原子提交**：API completion 已校验 run / attempt / fence 身份，但 `CompleteRun` 的检查至提交仍非原子 CAS；并发替换窗口尚未消除。
-3. **有界恢复与重放**：completion 仅扫描 tail 400；不承诺窗口外全历史恢复、任意跨 sender 路由，或取消订阅后所有已复制 display / hook 回调的严格 exactly-once。
+3. **有界恢复与重放**：direct completion 仍仅扫描 child event tail 400；不承诺窗口外全历史恢复、任意跨 sender 路由，或取消订阅后所有已复制 display / hook 回调的严格 exactly-once。API registry recovery 及 CLI registry candidate 现分页，事件 tail 仍有界。
 4. **跨存储 admission**：派发执行与消费标记不在一个跨存储事务中，标记落库前崩溃仍可能重放。durable 消息去重不等于端到端 exactly-once。
 
 ## 附录 A：关键代码锚点

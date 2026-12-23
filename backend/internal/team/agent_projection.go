@@ -7,10 +7,10 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 )
 
-// FindTeammateBySession locates the team teammate that owns a runtime session.
-// It is used by AgentControl registry projections without requiring a separate
-// teammate registry table.
-func FindTeammateBySession(ctx context.Context, store Store, sessionID string) (*Team, *Teammate, error) {
+// FindRunWorkerBySession locates the Run worker that owns a runtime session.
+// It is used by AgentControl registry reads without requiring a separate
+// worker registry table.
+func FindRunWorkerBySession(ctx context.Context, store Store, sessionID string) (*RunRecord, *RunWorker, error) {
 	if store == nil {
 		return nil, nil, nil
 	}
@@ -18,7 +18,7 @@ func FindTeammateBySession(ctx context.Context, store Store, sessionID string) (
 	if sessionID == "" {
 		return nil, nil, nil
 	}
-	teams, err := store.ListTeams(ctx, TeamFilter{})
+	teams, err := store.ListRuns(ctx, RunFilter{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -27,7 +27,7 @@ func FindTeammateBySession(ctx context.Context, store Store, sessionID string) (
 		if teamID == "" {
 			continue
 		}
-		teammates, err := store.ListTeammates(ctx, teamID)
+		teammates, err := store.ListRunWorkers(ctx, teamID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -77,57 +77,15 @@ func ActiveTaskForAssignee(ctx context.Context, store Store, teamID, assignee st
 	return selected, nil
 }
 
-// AgentControlTaskRecords projects team tasks into the shared AgentControl
-// task read model for legacy/non-SQLite stores. SQLite stores should read the
-// persisted AgentControl task graph directly.
-func AgentControlTaskRecords(ctx context.Context, store Store, teamID string) ([]agentcontrol.TaskRecord, error) {
-	if store == nil {
-		return nil, nil
-	}
-	teamID = strings.TrimSpace(teamID)
-	if teamID == "" {
-		return nil, nil
-	}
-	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: teamID})
-	if err != nil {
-		return nil, err
-	}
-	if len(tasks) == 0 {
-		return nil, nil
-	}
-	teammates, err := store.ListTeammates(ctx, teamID)
-	if err != nil {
-		return nil, err
-	}
-	teammatesByID := make(map[string]Teammate, len(teammates))
-	for _, mate := range teammates {
-		if id := strings.TrimSpace(mate.ID); id != "" {
-			teammatesByID[id] = mate
-		}
-	}
-	records := make([]agentcontrol.TaskRecord, 0, len(tasks))
-	for _, task := range tasks {
-		var mate *Teammate
-		if assignee := taskAssigneeID(task); assignee != "" {
-			if record, ok := teammatesByID[assignee]; ok {
-				mateCopy := record
-				mate = &mateCopy
-			}
-		}
-		records = append(records, AgentControlTaskRecord(task, mate))
-	}
-	return records, nil
-}
-
 // ActiveAgentControlTaskRecordForAssignee returns the current active task as a
 // shared AgentControl read-model record.
 func ActiveAgentControlTaskRecordForAssignee(ctx context.Context, store Store, teamID, assignee string) (*agentcontrol.TaskRecord, error) {
 	return NewAgentControlTaskRegistry(store).ActiveTaskForAssignee(ctx, teamID, assignee)
 }
 
-// AgentControlTaskRecord projects one native team task into the shared
-// AgentControl task read model.
-func AgentControlTaskRecord(task Task, teammate *Teammate) agentcontrol.TaskRecord {
+// AgentControlTaskRecord maps one native task into the shared AgentControl
+// task record during its transactional write.
+func AgentControlTaskRecord(task Task, teammate *RunWorker) agentcontrol.TaskRecord {
 	record := agentcontrol.TaskRecord{
 		ID:                  task.ID,
 		Workflow:            agentcontrol.WorkflowSpawnTeam,

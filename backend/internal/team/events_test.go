@@ -10,11 +10,39 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 )
 
+func TestIsReplayableTeamLifecycleEvent(t *testing.T) {
+	for _, eventType := range []string{"task.completed", " task.failed ", "team.completed"} {
+		require.True(t, IsReplayableTeamLifecycleEvent(eventType), eventType)
+	}
+	for _, eventType := range []string{"", "team.summary", "team.summary.failed", "teammate.closed"} {
+		require.False(t, IsReplayableTeamLifecycleEvent(eventType), eventType)
+	}
+}
+
+func TestReadReplayableTeamLifecycleEventsFiltersBoundedEventPage(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	teamID, err := store.CreateRun(ctx, RunRecord{})
+	require.NoError(t, err)
+
+	for _, eventType := range []string{"task.completed", "team.summary", "team.completed", "teammate.closed", "task.failed"} {
+		_, err := store.AppendTeamEvent(ctx, TeamEvent{TeamID: teamID, Type: eventType})
+		require.NoError(t, err)
+	}
+
+	events, err := ReadReplayableTeamLifecycleEvents(ctx, store, teamID)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	require.Equal(t, []string{"task.completed", "team.completed", "task.failed"}, []string{
+		events[0].Type, events[1].Type, events[2].Type,
+	})
+}
+
 func TestSQLiteStoreTeamEventsFilters(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	base := time.Now().UTC().Add(-2 * time.Hour)
@@ -94,7 +122,7 @@ func TestSQLiteStoreTeamEventsMirrorWakeRegistry(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	wakeCh, unwatch := store.WatchAgentControlWake(ctx, agentcontrol.WakeFilter{

@@ -277,9 +277,9 @@ func (h *Handler) CreateTeamRunDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 // StartTeamRun performs the only currently supported product lifecycle
-// mutation. The store atomically validates the immutable snapshot, projects
-// the legacy Team runtime, records a durable start event, and transitions the
-// Run. The existing supervisor/orchestrator remains the execution authority.
+// mutation. The store atomically validates the immutable snapshot, materializes
+// Run-owned workers/tasks, records a durable start event, and transitions the
+// Run. The supervisor/orchestrator remains the execution authority.
 func (h *Handler) StartTeamRun(w http.ResponseWriter, r *http.Request) {
 	identity, ok := h.requireTeamProductIdentity(w, r)
 	if !ok {
@@ -387,8 +387,8 @@ func (h *Handler) GetTeamRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// The terminal projection may lag a summary commit. Only enrich this
 	// authorized detail response, not the directory, CAS or event cursor.
-	status := team.TeamStatus(run.Status)
-	if team.IsTerminalTeamStatus(status) {
+	status := team.RunStatus(run.Status)
+	if team.IsTerminalRunStatus(status) {
 		ref := team.TeamRunTerminalRef{RunID: run.ID, TeamID: run.ID}
 		summary, err := ref.ReadSummary(r.Context(), store, status)
 		if err != nil {
@@ -406,8 +406,8 @@ func (h *Handler) GetTeamRun(w http.ResponseWriter, r *http.Request) {
 	writeTeamProductJSON(w, http.StatusOK, response)
 }
 
-// GetTeamRunPreflight evaluates the immutable Run snapshot without creating a
-// legacy Team or changing any lifecycle state. The Start handler repeats the
+// GetTeamRunPreflight evaluates the immutable Run snapshot without materializing
+// execution workers/tasks or changing lifecycle state. The Start handler repeats the
 // same checks inside its transaction, so this response is explanatory rather
 // than a client-supplied readiness assertion.
 func (h *Handler) GetTeamRunPreflight(w http.ResponseWriter, r *http.Request) {
@@ -500,7 +500,7 @@ func (h *Handler) PreviewTeamRunPrompt(w http.ResponseWriter, r *http.Request) {
 // that snapshot teammates point at live runtime sessions. Preflight and Start
 // enforce this as soon as a checker is installed, so advertising "unsupported"
 // unconditionally would contradict the observed behavior.
-func teamRunSessionLivenessCapability(store team.TeamTemplateRunStore) string {
+func teamRunSessionLivenessCapability(store team.Store) string {
 	reporter, ok := store.(team.TeamRunSessionLivenessReporter)
 	if !ok || !reporter.TeamRunSessionLivenessEnabled() {
 		return "unsupported"
@@ -508,7 +508,7 @@ func teamRunSessionLivenessCapability(store team.TeamTemplateRunStore) string {
 	return "supported"
 }
 
-func teamRunRoutePreviewCapability(store team.TeamTemplateRunStore) string {
+func teamRunRoutePreviewCapability(store team.Store) string {
 	reporter, ok := store.(team.TeamRunRoutePreviewReporter)
 	if !ok || !reporter.TeamRunRoutePreviewEnabled() {
 		return "unsupported"
@@ -516,14 +516,7 @@ func teamRunRoutePreviewCapability(store team.TeamTemplateRunStore) string {
 	return "supported"
 }
 
-func teamRunProjectionReadCapability(store team.TeamTemplateRunStore) string {
-	if _, ok := store.(team.TeamRunExecutionReader); ok {
-		return "supported"
-	}
-	return "unsupported"
-}
-
-func teamTemplateCapabilities(store team.TeamTemplateRunStore) map[string]string {
+func teamTemplateCapabilities(store team.Store) map[string]string {
 	runExecution := "unsupported"
 	if _, ok := store.(team.TeamRunStarter); ok {
 		runExecution = "supported"
@@ -578,10 +571,6 @@ func teamTemplateCapabilities(store team.TeamTemplateRunStore) map[string]string
 		blueprintPublish = "supported"
 		blueprintVersionRead = "supported"
 	}
-	definitionCompose := "unsupported"
-	if _, ok := store.(team.TeamTemplateRunStore); ok {
-		definitionCompose = "supported"
-	}
 	return map[string]string{
 		"template_read":           "supported",
 		"template_create":         "supported",
@@ -589,14 +578,14 @@ func teamTemplateCapabilities(store team.TeamTemplateRunStore) map[string]string
 		"template_archive":        definitionArchive,
 		"template_validate":       blueprintValidation,
 		"template_publish":        blueprintPublish,
-		"template_compose":        definitionCompose,
+		"template_compose":        "supported",
 		"template_version_read":   blueprintVersionRead,
 		"run_draft_create":        "supported",
 		"run_execution":           runExecution,
 		"run_preflight":           runPreflight,
 		"run_prompt_preview":      runPromptPreview,
-		"run_tasks_read":          teamRunProjectionReadCapability(store),
-		"run_teammates_read":      teamRunProjectionReadCapability(store),
+		"run_tasks_read":          "supported",
+		"run_workers_read":        "supported",
 		"run_plan_read":           runPlanRead,
 		"run_plan_edit":           runPlanEdit,
 		"planner_compile":         "unsupported",
@@ -625,7 +614,7 @@ func teamTemplateCapabilities(store team.TeamTemplateRunStore) map[string]string
 // teamTemplateCapabilities narrows store-level capabilities by the runtime
 // dependencies actually installed on this handler. Composer needs a configured
 // LLM runtime.
-func (h *Handler) teamTemplateCapabilities(store team.TeamTemplateRunStore) map[string]string {
+func (h *Handler) teamTemplateCapabilities(store team.Store) map[string]string {
 	capabilities := teamTemplateCapabilities(store)
 	if h == nil || h.llmRuntime == nil {
 		capabilities["template_compose"] = "unsupported"
@@ -633,7 +622,7 @@ func (h *Handler) teamTemplateCapabilities(store team.TeamTemplateRunStore) map[
 	return capabilities
 }
 
-func teamRunCapabilities(store team.TeamTemplateRunStore) map[string]string {
+func teamRunCapabilities(store team.Store) map[string]string {
 	runStart := "unsupported"
 	if _, ok := store.(team.TeamRunStarter); ok {
 		runStart = "supported"
@@ -682,8 +671,8 @@ func teamRunCapabilities(store team.TeamTemplateRunStore) map[string]string {
 		"run_draft_create":        "supported",
 		"run_preflight":           runPreflight,
 		"run_prompt_preview":      runPromptPreview,
-		"run_tasks_read":          teamRunProjectionReadCapability(store),
-		"run_teammates_read":      teamRunProjectionReadCapability(store),
+		"run_tasks_read":          "supported",
+		"run_workers_read":        "supported",
 		"run_plan_read":           runPlanRead,
 		"run_plan_edit":           runPlanEdit,
 		"planner_compile":         "unsupported",
@@ -713,7 +702,7 @@ func teamRunCapabilities(store team.TeamTemplateRunStore) map[string]string {
 // teamRunCapabilitiesWithLLM augments the store-only capability projection
 // with the handler's configured Lead Plan adapter. The standalone helper stays
 // conservative for callers that do not have an LLM runtime.
-func (h *Handler) teamRunCapabilitiesWithLLM(store team.TeamTemplateRunStore) map[string]string {
+func (h *Handler) teamRunCapabilitiesWithLLM(store team.Store) map[string]string {
 	capabilities := teamRunCapabilities(store)
 	if h != nil && h.llmRuntime != nil {
 		if _, ok := store.(team.TeamRunPlanEditor); ok {
@@ -723,7 +712,7 @@ func (h *Handler) teamRunCapabilitiesWithLLM(store team.TeamTemplateRunStore) ma
 	return capabilities
 }
 
-func teamRunArtifactCapabilities(store team.TeamTemplateRunStore) (download, retention string) {
+func teamRunArtifactCapabilities(store team.Store) (download, retention string) {
 	artifactStore, ok := store.(team.TeamRunArtifactStore)
 	if !ok || artifactStore == nil || !artifactStore.TeamRunArtifactStorageEnabled() {
 		return "unsupported", "unsupported"
@@ -735,8 +724,8 @@ func (h *Handler) requireTeamProductIdentity(w http.ResponseWriter, r *http.Requ
 	identity, ok := h.resolveTeamProductIdentity(r)
 	if !ok {
 		if h.localSingleUserTeamIdentityAllowed(r) {
-			// Same unconfigured-local-install fallback as the legacy Team
-			// routes: a host with no API-key binding and no JWT secret cannot
+			// In an unconfigured local install, a host with no API-key binding and
+			// no JWT secret cannot
 			// verify any identity, so demanding one would be a permanent
 			// lockout rather than a boundary.
 			return teamProductIdentity{
@@ -789,22 +778,16 @@ func teamProductIdentityRemediationHint(r *http.Request) string {
 		"and send it as X-API-Key, or enable JWT claims with jwt_claims_enabled + jwt_secret and send a signed bearer token"
 }
 
-// Keep the product read and any legacy Team reads on the same store across reloads.
-type teamProductResourceStore interface {
-	team.Store
-	team.TeamTemplateRunStore
-}
-
-func (h *Handler) teamProductStore(w http.ResponseWriter, r *http.Request) (teamProductResourceStore, bool) {
+// Capture one store for product and runtime reads across host reloads.
+func (h *Handler) teamProductStore(w http.ResponseWriter, r *http.Request) (team.Store, bool) {
 	store := h.getTeamStore()
-	productStore, ok := store.(teamProductResourceStore)
-	if !ok || productStore == nil {
+	if store == nil {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_PRODUCT_RESOURCES_UNAVAILABLE",
 			"Team Template/Run resources are unavailable", "unavailable", true)
 		return nil, false
 	}
 	h.configureTeamRunRoutePreview(store)
-	return productStore, true
+	return store, true
 }
 
 func (h *Handler) configureTeamRunRoutePreview(store team.Store) {

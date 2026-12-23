@@ -19,7 +19,7 @@
 | `agent_control.sqlite` | `~/.aicli/sessions/runtime/agent_control.sqlite` | agent 协调 | agent 注册表、wake change feed、全局邮箱投影 | **agent 身份权威** |
 | `background.sqlite` | `~/.aicli/sessions/runtime/background.sqlite` | 异步执行 | 后台 job、job 事件、runtime 实例心跳 | **job 状态权威** |
 | `artifacts.sqlite` | `~/.aicli/sessions/runtime/artifacts.sqlite` | 大对象/恢复 | artifacts、memory entries、checkpoints、blobs | **归档与恢复权威** |
-| `team_store.sqlite` | `~/.aicli/sessions/runtime/team_store.sqlite` | 团队编排 | teams、teammates、任务图、路径锁、团队邮箱 | **团队状态权威** |
+| `team_store.sqlite` | `~/.aicli/sessions/runtime/team_store.sqlite` | TeamRun 执行 | Team Templates、Runs、workers、任务图、Run-owned 事件/租约/路径锁与协作邮箱 | **TeamRun 状态权威** |
 | `schedule.sqlite` | `~/.aicli/data/schedule/schedule.sqlite` | 定时自动化 | 定时任务、pending 消息、投递账本、job run | **调度状态权威** |
 
 实际路径由 CLI-local `sessionruntime.ResolvePaths` 与 `aiclipaths` 默认值解析；显式配置 `storePath`/`storeDSN` 时以配置为准。
@@ -33,7 +33,7 @@
 - **agent_control**：有哪些 agent、它们的状态如何变化；
 - **background**：哪些进程在后台跑、输出是什么；
 - **artifacts**：大结果、记忆和 checkpoint 存在哪里；
-- **team**：多个 teammate 如何分任务、抢路径、发消息；
+- **team**：TeamRun 如何调度 workers、维护任务图、占用路径与交换协作消息；
 - **schedule**：什么时候把哪条 prompt 投给哪个会话。
 
 ### 1.2 观测快照（2026-11-06）
@@ -342,51 +342,57 @@
 - `blobs`/`checkpoint_files` 当前为空，但代码路径完整，属于“按需启用”的内容寻址层；
 - memory 的 `source_hash` 是去重键，不是内容主键；`memory_entries.kind` 与 `content_json.$.kind` 是两层语义。
 
-### 2.8 `team_store.sqlite`：团队编排与共享邮箱
+### 2.8 `team_store.sqlite`：TeamRun 执行与共享 AgentControl task graph
 
-**作用**：持久化 team/teammate、任务图、任务信号、路径锁、团队邮箱，以及 team 作用域的 agent-control 任务/唤醒表。它服务 team_spawn、team orchestrator、task dispatch 和 team 诊断。
+**作用**：持久化 Team Template、Run snapshot、Run workers，以及 Run-owned 事件、path claims、mailbox receipts、owner leases、gate/budget/artifact 状态；任务真相使用同一库中的共享 `agent_control_task_records`，不另建一套 Team task 表。它服务 TeamRun start、orchestrator、task dispatch、worker 执行和运行诊断。
 
 | 表 | 作用 | 关键约束 |
 |---|---|---|
-| `teams` | 团队主记录：workspace、lead session、status、strategy、max writers | `id` 主键 |
-| `teammates` | teammate 注册：team、name/profile、session、state、heartbeat | `id` 主键 |
-| `team_events` | 团队事件流 | `(team_id, seq)` 唯一 |
-| `team_task_signals` | 任务生命周期 wake 信号（不污染用户邮箱） | `(team_id, seq)` 唯一 |
-| `team_path_claims` | 任务路径读/写锁与 lease | `id` 主键；team/task/path |
-| `team_mailbox_receipts` | 团队邮箱 ack 回执 | `(team_id, message_id, agent_id)` 主键 |
-| `agent_control_task_records` | 团队任务当前状态：task/team/assignee/session/agent、inputs/read/write paths、lease、fencing、route | `(workflow, task_id)` 主键 |
-| `agent_control_task_dependencies` | 任务依赖边 | `(workflow, task_id, depends_on_id)` 主键 |
-| `agent_control_task_graph_events` | 任务图事件 | `(workflow, team_id, team_seq)` 唯一 |
-| `agent_control_wake_events` | team 作用域 wake（与 agent_control 的 agent wake 不同） | 自增 id |
-| `orchestrator_owner_leases` | orchestrator owner 租约/fencing | `team_id` 主键 |
-| `agent_control_mailbox_records` | team 作用域邮箱（与 runtime 同名表） | 自增 id；message_id 索引 |
+| `team_templates` / `team_template_versions` | Team Template 草稿与不可变发布版本（内嵌 RoleSpec / Workflow config） | template ID / revision version |
+| `team_runs` | Run snapshot、owner/workspace、状态和生命周期 | `id` 主键；同一 ID 是运行时执行身份 |
+| `team_run_workers` | Run worker：member key、session、state、heartbeat、capabilities | `id` 主键；`run_id` 归属 Run |
+| `team_run_events` | Run/task 生命周期事件与游标 | `(run_id, seq)` 唯一 |
+| `team_run_path_claims` | task 路径读/写占用与 lease | `run_id` / task / path scope |
+| `team_run_mailbox_receipts` | Run mailbox ack 回执 | `(run_id, message_id, agent_id)` |
+| `team_run_owner_leases` | orchestrator owner 租约与 fencing | `run_id` 主键 |
+| `team_run_operations` / `team_run_gates` | durable lifecycle operation 与 review gate 状态 | Run-scoped operation/gate ID |
+| `team_run_budget_state` / `team_run_usage` | Run 预算策略与 usage 账本 | Run-scoped |
+| `team_run_artifacts` | artifact metadata 与 Run/task lineage | artifact ID；Run/task scope |
+| `team_member_bindings` | workspace user 到模板 member slot 的绑定 | workspace/member/user scope；不是运行时 worker |
+| `agent_control_task_records` | 共享任务当前状态、assignee/session、paths、lease、fencing、route | `(workflow, task_id)`；Team workflow 中 `team_id` 值为 Run ID |
+| `agent_control_task_dependencies` | 共享任务依赖边 | `(workflow, task_id, depends_on_id)` |
+| `agent_control_task_graph_events` | 共享 task graph 事件 | `(workflow, team_id, team_seq)`；Team workflow 中 scope 值为 Run ID |
+| `agent_control_wake_events` | task/mailbox wake 的唯一持久化 change feed | 自增 id；Team workflow scope 值为 Run ID |
+| `agent_control_mailbox_records` | 协作邮箱记录 | 自增 id；message ID 索引 |
+
+`teams`、`teammates`、`team_task_signals`、`team_events`、`team_path_claims`、`team_mailbox_receipts` 和 `orchestrator_owner_leases` 不再是当前 schema 的活动表：legacy 主表由 migrations 50/52 删除，task signal mirror 由 51 删除，其余 Run-owned runtime 表由 53 改名并统一使用 `run_id`；migration 54 删除 `team_runs.compatibility_mode`。
 
 **写路径**：
 
-- `backend/internal/team/sqlite_store.go`、`agent_task_registry.go`、`mailbox.go`、`path_claims.go`、`owner_lease.go`；
-- `teammate_runner.go`/`orchestrator.go` 推进任务和 teammate 状态；
-- 邮件写入 team 本地表，并通过 global mailbox writer 投影到 `agent_control_global_mailbox_records`。
+- `backend/internal/team/sqlite_store.go`、`agent_task_registry.go`、`mailbox.go`、`path_claims.go`、`sqlite_owner_lease.go`；
+- `worker_runner.go` / `orchestrator.go` 推进 task 与 Run worker 状态；
+- 邮箱记录通过 global mailbox writer 投影到 `agent_control_global_mailbox_records`。
 
 **读路径**：
 
-- team orchestrator/调度、task dispatch、teammate 状态；
-- 路径冲突检查、任务依赖解析、fencing；
-- team 邮箱、ack、任务信号；
-- runtime API 的 execution diagnostics / team 诊断；
+- Run orchestrator/scheduler、task dispatch、worker session 状态；
+- path claim 冲突、task dependency、lease/fencing 与 reclaim；
+- Run mailbox、receipts、AgentControl wake feed；
+- runtime API execution diagnostics / TeamRun 诊断；
 - `sessionpurge --include-team`。
 
 **关系**：
 
-- `teams.lead_session_id`、`teammates.session_id`、`agent_control_task_records.session_id` 关联 history/runtime 会话；
-- `teammates.id`、task `assignee`/`agent_path` 与 agent_control 的 agent 身份相关；
-- `agent_control_mailbox_records.message_id/team_id` 是 global mailbox 的 team source；
-- `agent_control_task_records.team_id` 关联 `teams.id`；dependency/graph 表围绕 task_id。
+- `team_runs.id` 是唯一 Run 执行身份；`team_run_workers` / `team_run_*` 运行时表以 `run_id` 指向它；
+- `team_runs` 中的 lead session、`team_run_workers.session_id` 与共享 task record 的 `session_id` 关联 history/runtime 会话；
+- worker ID、task assignee / agent path 与 AgentControl agent 身份相关；
+- `agent_control_task_records.team_id`、`agent_control_task_graph_events.team_id` 和邮箱记录中的 `team_id` 是共享 AgentControl schema 中保留的 scope 字段，在 Team workflow 中其值等于 Run ID；dependency/graph 关系仍围绕 task ID。
 
 **注意**：
 
-- `team_store` 与 `session_runtime` 都有一张同名的 `agent_control_mailbox_records`；前者是 team-scope，后者是 session-scope，直接合并/复制会冲突；
-- `agent_control_global_mailbox_records` 已经是 session + team 的统一投影，排查“谁在读邮箱”时不要只看本地表；
-- 当前库里 team 数据很少（1 个 team、49 条邮箱），但 schema 已覆盖完整任务图；不要用当前行数判断功能重要性。
+- `team_store` 与 `session_runtime` 都有一张同名的 `agent_control_mailbox_records`；前者承载 TeamRun 协作 scope，后者承载 session scope，不能按同名表直接合并或互相覆盖；
+- `agent_control_global_mailbox_records` 是 session + TeamRun 的统一投影，排查邮箱路径时不要只看本地记录表；
+- 任务继续使用共享 `agent_control_task_records`，不要把它误记成已存在的 `team_run_tasks` 平行表。
 
 ### 2.9 `schedule.sqlite`：定时任务与投递账本
 

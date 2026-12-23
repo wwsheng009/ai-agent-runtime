@@ -330,6 +330,9 @@ type SessionActorConfig struct {
 	// TurnDigestSink records a bounded turn digest at the terminal
 	// assistant_message boundary. It must never run an LLM or block the turn.
 	TurnDigestSink TurnDigestSink
+	// DirectClose is the recipient-owned durable close intent hook used before
+	// cancelling a required direct child and after its terminal is verified.
+	DirectClose *DirectCloseHooks
 }
 
 // SessionActor serializes session commands and manages execution state.
@@ -399,6 +402,7 @@ type SessionActor struct {
 	checkpointInterval time.Duration
 	lastCheckpointAt   atomic.Int64
 	turnDigestSink     TurnDigestSink
+	directClose        *DirectCloseHooks
 
 	cmdCh chan Command
 	stop  chan struct{}
@@ -501,6 +505,7 @@ func NewSessionActor(sessionID string, cfg SessionActorConfig) (*SessionActor, e
 		mailboxWakeCh:      make(chan struct{}, 1),
 		onProgress:         cfg.OnProgress,
 		onBudgetProgress:   cfg.OnBudgetProgress,
+		directClose:        cfg.DirectClose,
 		checkpointInterval: resolveSessionCheckpointInterval(cfg.CheckpointInterval),
 		turnDigestSink:     cfg.TurnDigestSink,
 		cmdCh:              make(chan Command, 32),
@@ -2333,6 +2338,9 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	outcome := InterruptOutcome{ActiveRunCancelled: run != nil}
 	if run != nil && strings.TrimSpace(run.turnID) != "" {
 		payload["turn_id"] = run.turnID
+	} else if interruptedState != nil && strings.TrimSpace(interruptedState.CurrentTurnID) != "" {
+		// A parked logical turn has no live run, but still owns its identity.
+		payload["turn_id"] = interruptedState.CurrentTurnID
 	}
 	// A4：中断型终态同样尽力带出已产出的部分产物（fail-open、有硬性时间上限，
 	// 见 enrichSessionInterruptedPayload）；存储不可用时行为与原先完全一致。
@@ -3002,7 +3010,7 @@ func cloneLoopConfigForRun(base *agent.LoopReActConfig, routeOverride *RunRouteO
 	// may still contain the legacy value, but enforcing it without both TeamID
 	// and CurrentTaskID would require tools that are intentionally hidden outside
 	// an active Team task. Start from none, then accept an explicit per-run Team
-	// assignment injected by TeammateRunner.
+	// assignment injected by WorkerRunner.
 	cfg.CompletionRequirement = agent.CompletionRequirementNone
 	if runMeta != nil && strings.TrimSpace(runMeta.CompletionRequirement) != "" {
 		requirement := agent.NormalizeCompletionRequirement(team.EffectiveCompletionRequirement(runMeta))
@@ -4892,9 +4900,11 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		if publishTerminal && logicalTurnPhase == ParentTurnPhaseWaiting {
 			a.watchWaitingMailbox()
 		}
-		if a.triggerTurnDrain && publishTerminal {
+		if publishTerminal {
 			// The inbox consumer serializes signals and subsequent admissions.
-			// A run tail must not race an interrupt signal's own cleanup.
+			// A run tail must not race an interrupt signal's own cleanup. Explicit
+			// durable spawn dispatches also need this wake even when automatic
+			// follow-up draining is disabled.
 			a.wakeInstructions()
 		}
 	}()

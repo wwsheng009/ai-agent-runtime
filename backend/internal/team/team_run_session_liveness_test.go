@@ -57,11 +57,11 @@ func TestTeamRunPreflightBlocksMissingSession(t *testing.T) {
 	assert.Greater(t, report.BlockerCount, 0)
 	var found bool
 	for _, finding := range report.Findings {
-		if finding.Code == PreflightCodeTeammateSessionMissing && finding.Severity == PreflightSeverityBlocker {
+		if finding.Code == PreflightCodeWorkerSessionMissing && finding.Severity == PreflightSeverityBlocker {
 			found = true
 		}
 	}
-	assert.True(t, found, "expected a teammate_session_missing blocker, got %+v", report.Findings)
+	assert.True(t, found, "expected a worker_session_missing blocker, got %+v", report.Findings)
 }
 
 // Start must refuse the same dead binding instead of creating a terminal Run.

@@ -34,7 +34,7 @@ func TestValidateTaskOutcomeContractRejectsInvalidDonePayload(t *testing.T) {
 	assert.Contains(t, err.Error(), "blocker is only allowed")
 }
 
-func TestNormalizeTaskOutcomeContractUsesLegacySummaryCompatibility(t *testing.T) {
+func TestNormalizeTaskOutcomeContractUsesDefaultForInternalResult(t *testing.T) {
 	outcome, structured, err := NormalizeTaskOutcomeContract(TaskOutcomeBlocked, TaskOutcomeContract{
 		Summary: "waiting on review",
 	})

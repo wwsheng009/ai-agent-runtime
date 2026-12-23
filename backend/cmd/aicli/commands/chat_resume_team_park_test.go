@@ -25,10 +25,10 @@ func TestResumeInteractiveParksUnfinishedAmbientTeam(t *testing.T) {
 
 	restoreLocalRuntimeHostTeamState(session)
 
-	record, err := teamStore.GetTeam(context.Background(), teamID)
+	record, err := teamStore.GetRun(context.Background(), teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	require.Equal(t, team.TeamStatusPaused, record.Status, "resume must park the restored team instead of re-running it")
+	require.Equal(t, team.RunStatusPaused, record.Status, "resume must park the restored team instead of re-running it")
 	require.False(t, lifecycle.hasTeamLoop(teamID), "resume must not restart the parked team loop")
 	require.False(t, lifecycle.Pending(context.Background(), teamID), "parked team must not block the composer")
 	require.Nil(t, chatSessionActiveTeam(session), "parked team binding must be cleared")
@@ -61,10 +61,10 @@ func TestResumeHeadlessKeepsUnfinishedAmbientTeamActive(t *testing.T) {
 		t.Fatalf("headless resume must not park the restored team, parked=%q", parkedID)
 	}
 
-	record, err := teamStore.GetTeam(context.Background(), teamID)
+	record, err := teamStore.GetRun(context.Background(), teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	require.Equal(t, team.TeamStatusActive, record.Status)
+	require.Equal(t, team.RunStatusActive, record.Status)
 	require.True(t, lifecycle.Pending(context.Background(), teamID))
 }
 
@@ -75,10 +75,10 @@ func TestInSessionResumeParksUnfinishedAmbientTeam(t *testing.T) {
 
 	parkRestoredTeamAfterInteractiveResume(session)
 
-	record, err := teamStore.GetTeam(context.Background(), teamID)
+	record, err := teamStore.GetRun(context.Background(), teamID)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	require.Equal(t, team.TeamStatusPaused, record.Status)
+	require.Equal(t, team.RunStatusPaused, record.Status)
 
 	notice := chatResumeTeamNotice(session)
 	require.NotEmpty(t, notice, "in-session /resume must explain that the team was parked")
@@ -96,7 +96,7 @@ func TestInSessionResumeClearsStaleParkedTeamNotice(t *testing.T) {
 	teamStore, session, teamID := newResumeParkedTeamFixture(t, false)
 	setChatResumeTeamNotice(session, "stale parked-team notice")
 
-	require.NoError(t, teamStore.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusPaused))
+	require.NoError(t, teamStore.UpdateRunStatus(context.Background(), teamID, team.RunStatusPaused))
 	require.NoError(t, session.LocalRuntimeHost.RuntimeStore.SaveState(context.Background(), &runtimechat.RuntimeState{
 		SessionID: session.RuntimeSession.ID,
 		Status:    runtimechat.SessionIdle,
@@ -119,10 +119,10 @@ func newResumeParkedTeamFixture(t *testing.T, headless bool) (*team.SQLiteStore,
 		sessionID = "sess-unfinished-team"
 		teamID    = "team-unfinished"
 	)
-	_, err = teamStore.CreateTeam(context.Background(), team.Team{
+	_, err = teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: sessionID,
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 		CreatedAt:     time.Now().UTC(),
 		UpdatedAt:     time.Now().UTC(),
 	})

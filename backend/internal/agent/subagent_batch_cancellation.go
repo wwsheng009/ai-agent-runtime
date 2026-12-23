@@ -138,6 +138,48 @@ func (c *SubagentBatchCoordinator) CancelTask(ctx context.Context, batchID, task
 	return c.settleIdleCancellation(ctx, strings.TrimSpace(batchID))
 }
 
+// ReconcileIdleCancellations consumes durable cancellation intents for batches
+// that have no admitted worker. It is a host-owned recovery operation, not a
+// request-path shortcut: RequestCancel/RequestTaskCancel remain intent-only.
+// Empty parentSessionID is reserved for a host recovery loop that owns the
+// shared store; normal callers should pass their parent scope.
+func (c *SubagentBatchCoordinator) ReconcileIdleCancellations(ctx context.Context, parentSessionID string, limit int) (int, error) {
+	if c == nil || c.store == nil {
+		return 0, fmt.Errorf("subagent batch coordinator is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		limit = 256
+	}
+	batches, err := c.store.ListBatches(ctx, subagentbatch.BatchFilter{
+		ParentSessionID: strings.TrimSpace(parentSessionID),
+		Status:          []subagentbatch.BatchStatus{subagentbatch.BatchQueued, subagentbatch.BatchParked},
+		Limit:           limit,
+	})
+	if err != nil {
+		return 0, err
+	}
+	settled := 0
+	for _, candidate := range batches {
+		if err := ctx.Err(); err != nil {
+			return settled, err
+		}
+		if err := c.settleIdleCancellation(ctx, candidate.BatchID); err != nil {
+			return settled, fmt.Errorf("settle idle cancellation for batch %s: %w", candidate.BatchID, err)
+		}
+		latest, err := c.store.GetBatch(ctx, candidate.BatchID)
+		if err != nil {
+			return settled, err
+		}
+		if latest != nil && latest.Status.Terminal() && !candidate.Status.Terminal() {
+			settled++
+		}
+	}
+	return settled, nil
+}
+
 func (c *SubagentBatchCoordinator) requestTaskCancellation(ctx context.Context, batchID, taskID, reason string) (bool, error) {
 	if c == nil || c.store == nil {
 		return false, fmt.Errorf("subagent batch coordinator is not configured")
@@ -205,8 +247,9 @@ func (c *SubagentBatchCoordinator) settleIdleCancellation(ctx context.Context, b
 	// Never infer idleness from a missing owner alone when task rows still say
 	// running. Recovery must establish their outcome instead.
 	counts := subagentbatch.DeriveTaskCounts(records)
-	if counts.Running > 0 || (batch.CancelRequestedAt == nil && counts.Queued > 0) {
-		// A task-only stop must leave unstarted siblings to the worker.
+	if counts.Running > 0 {
+		// A row that still says running is not idle evidence, even if its owner
+		// fields are unexpectedly empty. Recovery must not forge its result.
 		return nil
 	}
 	if batch.CancelRequestedAt == nil {

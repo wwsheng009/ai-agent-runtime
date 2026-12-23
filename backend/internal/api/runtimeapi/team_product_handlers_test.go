@@ -675,6 +675,8 @@ func TestTeamProductRunStartCapabilityDowngradesWithoutStarter(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(listRecorder.Body.Bytes(), &listPayload))
 	require.Equal(t, "supported", listPayload.Capabilities["run_draft_create"])
+	require.Equal(t, "supported", listPayload.Capabilities["run_workers_read"])
+	require.NotContains(t, listPayload.Capabilities, "run_teammates_read")
 	require.Equal(t, "unsupported", listPayload.Capabilities["run_start"])
 	require.Equal(t, "unsupported", listPayload.Capabilities["run_preflight"])
 	require.Equal(t, "unsupported", listPayload.Capabilities["run_route_preview"])
@@ -714,7 +716,6 @@ func TestTeamProductRunStartCapabilityDowngradesWithoutStarter(t *testing.T) {
 
 type teamProductNonStarterStore struct {
 	team.Store
-	team.TeamTemplateRunStore
 }
 
 func (teamProductNonStarterStore) ListTeamTemplates(

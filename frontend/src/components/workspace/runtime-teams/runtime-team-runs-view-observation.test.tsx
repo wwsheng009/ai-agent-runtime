@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   listRuntimeTeamRunAttempts: vi.fn(),
   listRuntimeTeamRunEvents: vi.fn(),
   listRuntimeTeamRunTasks: vi.fn(),
-  listRuntimeTeamRunTeammates: vi.fn(),
+  listRuntimeTeamRunWorkers: vi.fn(),
   listRuntimeTeamRunGates: vi.fn(),
   previewRuntimeTeamPrompt: vi.fn(),
   startRuntimeTeamRun: vi.fn(),
@@ -87,7 +87,7 @@ describe("RuntimeTeamRunsView", () => {
         {
           seq: 4,
           type: "task.completed",
-          team_id: "teamrun-observe-1",
+          run_id: "teamrun-observe-1",
           payload: { task_id: "build", summary: "Build complete" },
           timestamp: "2026-11-22T12:02:00Z",
         },

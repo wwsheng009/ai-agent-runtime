@@ -199,12 +199,12 @@ func TestOrchestratorClaimReadyTasksHonorsMaxWriters(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{MaxWriters: 1})
+	teamID, err := store.CreateRun(ctx, RunRecord{MaxWriters: 1})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, SessionID: "session-mate-b", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, SessionID: "session-mate-b", State: RunWorkerStateIdle})
 	require.NoError(t, err)
 
 	_, err = store.CreateTask(ctx, Task{
@@ -238,14 +238,14 @@ func TestOrchestratorClaimReadyTasksHonorsMaxWriters(t *testing.T) {
 func TestOrchestratorSerializesTasksSharingRuntimeSession(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	for _, mate := range []Teammate{
-		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
-		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: TeammateStateIdle},
+	for _, mate := range []RunWorker{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-shared", State: RunWorkerStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-shared", State: RunWorkerStateIdle},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	mateB := "mate-b"
@@ -266,7 +266,7 @@ func TestOrchestratorSerializesTasksSharingRuntimeSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, first, 1)
 	require.Equal(t, taskB, first[0].Task.ID)
-	require.Equal(t, "mate-b", first[0].Teammate.ID)
+	require.Equal(t, "mate-b", first[0].Worker.ID)
 
 	ready, err := store.ListTasks(ctx, TaskFilter{TeamID: teamID, Status: []TaskStatus{TaskStatusReady}})
 	require.NoError(t, err)
@@ -276,21 +276,21 @@ func TestOrchestratorSerializesTasksSharingRuntimeSession(t *testing.T) {
 	second, err := orchestrator.ClaimReadyTasks(ctx, teamID, 0)
 	require.NoError(t, err)
 	require.Len(t, second, 1)
-	require.Equal(t, "mate-a", second[0].Teammate.ID)
+	require.Equal(t, "mate-a", second[0].Worker.ID)
 }
 
 func TestOrchestratorSerializesRuntimeSessionAcrossTeams(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamA, err := store.CreateTeam(ctx, Team{ID: "team-session-a"})
+	teamA, err := store.CreateRun(ctx, RunRecord{ID: "team-session-a"})
 	require.NoError(t, err)
-	teamB, err := store.CreateTeam(ctx, Team{ID: "team-session-b"})
+	teamB, err := store.CreateRun(ctx, RunRecord{ID: "team-session-b"})
 	require.NoError(t, err)
-	for _, mate := range []Teammate{
-		{ID: "mate-team-a", TeamID: teamA, SessionID: "session-shared", State: TeammateStateIdle},
-		{ID: "mate-team-b", TeamID: teamB, SessionID: "session-shared", State: TeammateStateIdle},
+	for _, mate := range []RunWorker{
+		{ID: "mate-team-a", TeamID: teamA, SessionID: "session-shared", State: RunWorkerStateIdle},
+		{ID: "mate-team-b", TeamID: teamB, SessionID: "session-shared", State: RunWorkerStateIdle},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	taskA, err := store.CreateTask(ctx, Task{ID: "task-team-a", TeamID: teamA, Status: TaskStatusReady})
@@ -323,13 +323,13 @@ func TestOrchestratorSerializesRuntimeSessionAcrossTeams(t *testing.T) {
 func TestOrchestratorKeepsDistinctRuntimeSessionsParallel(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	for _, mate := range []Teammate{
-		{ID: "mate-a", TeamID: teamID, SessionID: "session-a", State: TeammateStateIdle},
-		{ID: "mate-b", TeamID: teamID, SessionID: "session-b", State: TeammateStateIdle},
+	for _, mate := range []RunWorker{
+		{ID: "mate-a", TeamID: teamID, SessionID: "session-a", State: RunWorkerStateIdle},
+		{ID: "mate-b", TeamID: teamID, SessionID: "session-b", State: RunWorkerStateIdle},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	_, err = store.CreateTask(ctx, Task{ID: "task-a", TeamID: teamID, Status: TaskStatusReady})
@@ -340,13 +340,13 @@ func TestOrchestratorKeepsDistinctRuntimeSessionsParallel(t *testing.T) {
 	assignments, err := NewOrchestrator(store, nil, nil).ClaimReadyTasks(ctx, teamID, 0)
 	require.NoError(t, err)
 	require.Len(t, assignments, 2)
-	require.NotEqual(t, assignments[0].Teammate.SessionID, assignments[1].Teammate.SessionID)
+	require.NotEqual(t, assignments[0].Worker.SessionID, assignments[1].Worker.SessionID)
 }
 
 func TestOrchestratorExecuteAssignmentCompletesAfterCallerContextCanceled(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		ID:       "task-1",
@@ -356,17 +356,17 @@ func TestOrchestratorExecuteAssignmentCompletesAfterCallerContextCanceled(t *tes
 		Assignee: stringPtr("mate-1"),
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: &cancelAwareSessionClient{
 			cancel: cancel,
 			result: &SessionResult{
@@ -388,11 +388,11 @@ func TestOrchestratorExecuteAssignmentCompletesAfterCallerContextCanceled(t *tes
 			Status:   TaskStatusRunning,
 			Assignee: stringPtr("mate-1"),
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "session-1",
-			State:     TeammateStateBusy,
+			State:     RunWorkerStateBusy,
 		},
 	})
 
@@ -402,24 +402,24 @@ func TestOrchestratorExecuteAssignmentCompletesAfterCallerContextCanceled(t *tes
 	assert.Equal(t, TaskStatusDone, task.Status)
 	assert.Equal(t, "all done", task.Summary)
 
-	mate, err := store.GetTeammate(context.Background(), "mate-1")
+	mate, err := store.GetRunWorker(context.Background(), "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	assert.Equal(t, TeammateStateIdle, mate.State)
+	assert.Equal(t, RunWorkerStateIdle, mate.State)
 }
 
 func TestOrchestratorClaimReadyTasksHonorsExpertConcurrencyLimit(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-active", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-active", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, SessionID: "session-mate-b", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, SessionID: "session-mate-b", State: RunWorkerStateIdle})
 	require.NoError(t, err)
 
 	activeAssignee := "mate-active"
@@ -478,12 +478,12 @@ func TestOrchestratorClaimReadyTasksRespectsPinnedAssignee(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, SessionID: "session-mate-b", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, SessionID: "session-mate-b", State: RunWorkerStateIdle})
 	require.NoError(t, err)
 
 	assignee := "mate-b"
@@ -505,7 +505,7 @@ func TestOrchestratorClaimReadyTasksRespectsPinnedAssignee(t *testing.T) {
 	assignments, err := orchestrator.ClaimReadyTasks(ctx, teamID, 1)
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.Equal(t, assignee, assignments[0].Teammate.ID)
+	require.Equal(t, assignee, assignments[0].Worker.ID)
 }
 
 // A concurrency cap must limit how many teammates work at once, not which
@@ -515,12 +515,12 @@ func TestOrchestratorClaimReadyTasksClaimsPinnedTaskBeyondRosterCapacity(t *test
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{MaxTeammates: 1, MaxWriters: 1})
+	teamID, err := store.CreateRun(ctx, RunRecord{MaxTeammates: 1, MaxWriters: 1})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-first", TeamID: teamID, SessionID: "session-mate-first", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-first", TeamID: teamID, SessionID: "session-mate-first", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-second", TeamID: teamID, SessionID: "session-mate-second", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-second", TeamID: teamID, SessionID: "session-mate-second", State: RunWorkerStateIdle})
 	require.NoError(t, err)
 
 	assignee := "mate-second"
@@ -537,7 +537,7 @@ func TestOrchestratorClaimReadyTasksClaimsPinnedTaskBeyondRosterCapacity(t *test
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	require.Equal(t, secondTaskID, assignments[0].Task.ID)
-	require.Equal(t, assignee, assignments[0].Teammate.ID)
+	require.Equal(t, assignee, assignments[0].Worker.ID)
 
 	// The concurrency cap still applies: one teammate is busy, so the other
 	// ready task cannot start in the same window.
@@ -552,10 +552,10 @@ func TestOrchestratorClaimReadyTasksWithClaimsCreatesPathClaim(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
 
 	taskID, err := store.CreateTask(ctx, Task{
@@ -572,7 +572,7 @@ func TestOrchestratorClaimReadyTasksWithClaimsCreatesPathClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	require.Equal(t, taskID, assignments[0].Task.ID)
-	require.Equal(t, "mate-a", assignments[0].Teammate.ID)
+	require.Equal(t, "mate-a", assignments[0].Worker.ID)
 
 	pathClaims, err := store.ListPathClaims(ctx, teamID)
 	require.NoError(t, err)
@@ -591,8 +591,8 @@ func TestOrchestratorClaimReadyTasksWithClaimsCreatesPathClaim(t *testing.T) {
 func TestOrchestratorRunStopsWhenTeamNotActive(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status: TeamStatusDone,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status: RunStatusDone,
 	})
 	require.NoError(t, err)
 
@@ -607,13 +607,13 @@ func TestOrchestratorRunStopsWhenTeamNotActive(t *testing.T) {
 func TestOrchestratorClaimReadyTasksDoesNotClaimForInactiveTeam(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusPaused})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusPaused})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-paused",
 		TeamID:    teamID,
 		SessionID: "session-paused",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -631,19 +631,19 @@ func TestOrchestratorClaimReadyTasksDoesNotClaimForInactiveTeam(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, task)
 	require.Equal(t, TaskStatusPending, task.Status)
-	mate, err := store.GetTeammate(ctx, "mate-paused")
+	mate, err := store.GetRunWorker(ctx, "mate-paused")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, TeammateStateIdle, mate.State)
+	require.Equal(t, RunWorkerStateIdle, mate.State)
 }
 
 func TestOrchestratorRunTicksImmediately(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
 	_, err = store.CreateTask(ctx, Task{
 		TeamID: teamID,
@@ -683,12 +683,12 @@ func TestOrchestratorRunTicksImmediately(t *testing.T) {
 func TestOrchestratorRunWithWakeProcessesReadyTaskBeforeFallbackTick(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	assignee := "mate-b"
 	_, err = store.CreateTask(ctx, Task{
@@ -740,12 +740,12 @@ func TestOrchestratorRunWithWakeProcessesReadyTaskBeforeFallbackTick(t *testing.
 func TestOrchestratorRunWakesFromMailboxSequenceBeforeFallbackTick(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	assignee := "mate-b"
 	_, err = store.CreateTask(ctx, Task{
@@ -803,12 +803,12 @@ func TestOrchestratorRunWakesFromMailboxSequenceBeforeFallbackTick(t *testing.T)
 func TestOrchestratorRunUsesAgentControlMailboxWakeSourceBeforeFallbackTick(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	assignee := "mate-b"
 	_, err = store.CreateTask(ctx, Task{
@@ -868,12 +868,12 @@ func TestOrchestratorRunUsesGlobalMailboxWakeBeforeFallbackTick(t *testing.T) {
 	t.Cleanup(func() { _ = globalStore.Close() })
 	store.SetGlobalMailboxWriter(globalStore)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	assignee := "mate-b"
 	_, err = store.CreateTask(ctx, Task{
@@ -932,12 +932,12 @@ func TestOrchestratorRunUsesGlobalMailboxWakeBeforeFallbackTick(t *testing.T) {
 func TestOrchestratorRunWakesFromTaskSignalBeforeFallbackTick(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	assignee := "mate-b"
 	_, err = store.CreateTask(ctx, Task{
@@ -987,12 +987,12 @@ func TestOrchestratorRunWakesFromTaskSignalBeforeFallbackTick(t *testing.T) {
 func TestOrchestratorRunUsesAgentControlTaskWakeSourceBeforeFallbackTick(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: TeammateStateIdle})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-a", TeamID: teamID, SessionID: "session-mate-a", State: RunWorkerStateIdle})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{ID: "mate-b", TeamID: teamID, State: TeammateStateBusy})
+	_, err = store.UpsertRunWorker(ctx, RunWorker{ID: "mate-b", TeamID: teamID, State: RunWorkerStateBusy})
 	require.NoError(t, err)
 	assignee := "mate-b"
 	_, err = store.CreateTask(ctx, Task{
@@ -1046,15 +1046,15 @@ func TestOrchestratorExecuteAssignmentBlocksTaskAndReplans(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -1068,7 +1068,7 @@ func TestOrchestratorExecuteAssignmentBlocksTaskAndReplans(t *testing.T) {
 
 	orchestrator := NewOrchestrator(store, nil, nil)
 	orchestrator.Mailbox = NewMailboxService(store)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1092,7 +1092,7 @@ func TestOrchestratorExecuteAssignmentBlocksTaskAndReplans(t *testing.T) {
 			TeamID: teamID,
 			Title:  "blocked task",
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session",
@@ -1104,10 +1104,10 @@ func TestOrchestratorExecuteAssignmentBlocksTaskAndReplans(t *testing.T) {
 	require.NotNil(t, task)
 	assert.Equal(t, TaskStatusBlocked, task.Status)
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	assert.Equal(t, TeammateStateBlocked, mate.State)
+	assert.Equal(t, RunWorkerStateBlocked, mate.State)
 
 	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: teamID})
 	require.NoError(t, err)
@@ -1118,23 +1118,23 @@ func TestOrchestratorBlockedReplanFollowupClaimsDifferentIdleTeammate(t *testing
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-2",
 		TeamID:    teamID,
 		SessionID: "mate-session-2",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -1147,7 +1147,7 @@ func TestOrchestratorBlockedReplanFollowupClaimsDifferentIdleTeammate(t *testing
 
 	orchestrator := NewOrchestrator(store, nil, nil)
 	orchestrator.Mailbox = NewMailboxService(store)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1171,7 +1171,7 @@ func TestOrchestratorBlockedReplanFollowupClaimsDifferentIdleTeammate(t *testing
 			TeamID: teamID,
 			Title:  "blocked task",
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session-1",
@@ -1182,7 +1182,7 @@ func TestOrchestratorBlockedReplanFollowupClaimsDifferentIdleTeammate(t *testing
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	assert.Equal(t, "follow up", assignments[0].Task.Title)
-	assert.Equal(t, "mate-2", assignments[0].Teammate.ID)
+	assert.Equal(t, "mate-2", assignments[0].Worker.ID)
 
 	followupTasks, err := store.ListTasks(ctx, TaskFilter{TeamID: teamID})
 	require.NoError(t, err)
@@ -1198,28 +1198,28 @@ func TestOrchestratorBlockedReplanFollowupClaimsDifferentIdleTeammate(t *testing
 	require.NotNil(t, followupTask.Assignee)
 	assert.Equal(t, "mate-2", *followupTask.Assignee)
 
-	mate1, err := store.GetTeammate(ctx, "mate-1")
+	mate1, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate1)
-	assert.Equal(t, TeammateStateBlocked, mate1.State)
+	assert.Equal(t, RunWorkerStateBlocked, mate1.State)
 
-	mate2, err := store.GetTeammate(ctx, "mate-2")
+	mate2, err := store.GetRunWorker(ctx, "mate-2")
 	require.NoError(t, err)
 	require.NotNil(t, mate2)
-	assert.Equal(t, TeammateStateBusy, mate2.State)
+	assert.Equal(t, RunWorkerStateBusy, mate2.State)
 }
 
 func TestOrchestratorExecuteAssignmentFailsProtocolErrorOutput(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -1232,7 +1232,7 @@ func TestOrchestratorExecuteAssignmentFailsProtocolErrorOutput(t *testing.T) {
 	require.NoError(t, err)
 
 	orchestrator := NewOrchestrator(store, nil, nil)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1247,7 +1247,7 @@ func TestOrchestratorExecuteAssignmentFailsProtocolErrorOutput(t *testing.T) {
 			TeamID: teamID,
 			Title:  "protocol task",
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session",
@@ -1260,23 +1260,23 @@ func TestOrchestratorExecuteAssignmentFailsProtocolErrorOutput(t *testing.T) {
 	assert.Equal(t, TaskStatusFailed, task.Status)
 	assert.Contains(t, task.Summary, "protocol error")
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	assert.Equal(t, TeammateStateIdle, mate.State)
+	assert.Equal(t, RunWorkerStateIdle, mate.State)
 }
 
 func TestOrchestratorExecuteAssignmentBlocksStrictRouteFailure(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -1296,7 +1296,7 @@ func TestOrchestratorExecuteAssignmentBlocksStrictRouteFailure(t *testing.T) {
 		},
 	}
 	orchestrator := NewOrchestrator(store, nil, nil)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		AgentControl: control,
 		RouteResolver: &staticTaskRouteResolver{
 			resolution: &TaskRouteResolution{
@@ -1317,7 +1317,7 @@ func TestOrchestratorExecuteAssignmentBlocksStrictRouteFailure(t *testing.T) {
 			Title:      "strict route task",
 			Difficulty: TaskDifficultyExpert,
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session",
@@ -1334,10 +1334,10 @@ func TestOrchestratorExecuteAssignmentBlocksStrictRouteFailure(t *testing.T) {
 	assert.Equal(t, "mate-1", *task.Assignee)
 	assert.Nil(t, task.LeaseUntil)
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	assert.Equal(t, TeammateStateBlocked, mate.State)
+	assert.Equal(t, RunWorkerStateBlocked, mate.State)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
 	require.NoError(t, err)
@@ -1357,13 +1357,13 @@ func TestOrchestratorExecuteAssignmentPublishesPromptPreflightFailureMetadata(t 
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -1374,7 +1374,7 @@ func TestOrchestratorExecuteAssignmentPublishesPromptPreflightFailureMetadata(t 
 	require.NoError(t, err)
 
 	orchestrator := NewOrchestrator(store, nil, nil)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		RouteResolver: &staticTaskRouteResolver{
 			resolution: &TaskRouteResolution{
 				Route: &TaskExecutionRoute{
@@ -1417,7 +1417,7 @@ func TestOrchestratorExecuteAssignmentPublishesPromptPreflightFailureMetadata(t 
 			TeamID: teamID,
 			Title:  "preflight task",
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session",
@@ -1440,16 +1440,16 @@ func TestOrchestratorExecuteAssignmentMarksTeamDoneWhenLastTaskCompletes(t *test
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status:        TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status:        RunStatusActive,
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -1462,7 +1462,7 @@ func TestOrchestratorExecuteAssignmentMarksTeamDoneWhenLastTaskCompletes(t *test
 	require.NoError(t, err)
 
 	orchestrator := NewOrchestrator(store, nil, nil)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1486,7 +1486,7 @@ func TestOrchestratorExecuteAssignmentMarksTeamDoneWhenLastTaskCompletes(t *test
 			TeamID: teamID,
 			Title:  "final task",
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session",
@@ -1498,10 +1498,10 @@ func TestOrchestratorExecuteAssignmentMarksTeamDoneWhenLastTaskCompletes(t *test
 	require.NotNil(t, task)
 	assert.Equal(t, TaskStatusDone, task.Status)
 
-	teamRecord, err := store.GetTeam(ctx, teamID)
+	teamRecord, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, teamRecord)
-	assert.Equal(t, TeamStatusDone, teamRecord.Status)
+	assert.Equal(t, RunStatusDone, teamRecord.Status)
 
 	events, err := store.ListTeamEvents(ctx, TeamEventFilter{TeamID: teamID})
 	require.NoError(t, err)
@@ -1519,15 +1519,15 @@ func TestOrchestratorExecuteAssignmentSendsLeadProgressMailbox(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
-		Status: TeamStatusActive,
+	teamID, err := store.CreateRun(ctx, RunRecord{
+		Status: RunStatusActive,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -1541,7 +1541,7 @@ func TestOrchestratorExecuteAssignmentSendsLeadProgressMailbox(t *testing.T) {
 
 	orchestrator := NewOrchestrator(store, nil, nil)
 	orchestrator.Mailbox = NewMailboxService(store)
-	orchestrator.Runner = &TeammateRunner{
+	orchestrator.Runner = &WorkerRunner{
 		Sessions: &staticSessionClient{
 			result: &SessionResult{
 				Success: true,
@@ -1556,7 +1556,7 @@ func TestOrchestratorExecuteAssignmentSendsLeadProgressMailbox(t *testing.T) {
 			TeamID: teamID,
 			Title:  "final task",
 		},
-		Teammate: Teammate{
+		Worker: RunWorker{
 			ID:        "mate-1",
 			TeamID:    teamID,
 			SessionID: "mate-session",

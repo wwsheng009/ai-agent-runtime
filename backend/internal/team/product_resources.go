@@ -67,8 +67,7 @@ var (
 	ErrTeamRunResourceBindingConflict      = errors.New("team run session binding conflicts with an existing binding")
 )
 
-// TeamTemplate is reusable template configuration intent. It is deliberately
-// separate from the legacy Team execution record.
+// TeamTemplate is reusable configuration intent, separate from any one Team Run.
 type TeamTemplate struct {
 	ID               string          `json:"id"`
 	OwnerID          string          `json:"owner_id"`
@@ -244,38 +243,9 @@ type TeamRunCreateRequest struct {
 	RequestID               string
 }
 
-// TeamTemplateRunStore is the additive persistence contract for new
-// Template/Run resources. It is kept separate from Store so legacy Team
-// stores and callers remain source-compatible while the migration is staged.
-type TeamTemplateRunStore interface {
-	CreateTeamTemplate(ctx context.Context, request TeamTemplateCreateRequest) (*TeamTemplate, error)
-	GetTeamTemplate(ctx context.Context, ownerID, templateID string) (*TeamTemplate, error)
-	ListTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error)
-	UpdateTeamTemplate(ctx context.Context, request TeamTemplateUpdateRequest) (*TeamTemplate, error)
-	CreateTeamRunDraft(ctx context.Context, request TeamRunCreateRequest) (*TeamRun, error)
-	GetTeamRun(ctx context.Context, ownerID, runID string) (*TeamRun, error)
-	ListTeamRuns(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamRun, error)
-}
-
-// TeamRunExecutionReader exposes the execution state of a Run through
-// Run-scoped reads. A product Run uses its own ID as the runtime execution
-// identity, so callers never need a second execution identifier.
-type TeamRunExecutionReader interface {
-	ListTeamRunTasks(
-		ctx context.Context,
-		ownerID, workspaceID, runID string,
-		filter TaskFilter,
-	) ([]Task, error)
-	ListTeamRunTeammates(
-		ctx context.Context,
-		ownerID, workspaceID, runID string,
-	) ([]Teammate, error)
-}
-
 // TeamRunSourceListStore is an optional, owner/workspace-scoped read surface
-// for the chat "runs started in this session" view. It is separate from the
-// broad list contract so legacy/in-memory stores can remain source-compatible
-// and callers can explicitly report the capability when filtering is absent.
+// for the chat "runs started in this session" view. Callers must report an
+// unavailable filter rather than silently returning an unfiltered list.
 type TeamRunSourceListStore interface {
 	ListTeamRunsBySourceSession(
 		ctx context.Context,
@@ -291,10 +261,9 @@ type TeamTemplateDirectoryStore interface {
 	ListPublishedTeamTemplates(ctx context.Context, ownerID, workspaceID string, limit int) ([]TeamTemplate, error)
 }
 
-// TeamRunStarter is the execution contract for turning an immutable Team Run
-// snapshot into an active Run. It is intentionally separate from
-// TeamTemplateRunStore so callers that only provide the template/draft surface
-// do not accidentally claim to support execution.
+// TeamRunStarter admits a draft into execution and freezes its snapshot.
+// It is separate from Store: persistence alone does not provide the host's
+// session provisioning and execution admission dependencies.
 type TeamRunStarter interface {
 	StartTeamRun(ctx context.Context, request TeamRunStartRequest) (*TeamRun, error)
 }
@@ -431,9 +400,8 @@ type TeamRunController interface {
 	ListTeamRunAttempts(ctx context.Context, ownerID, workspaceID, runID string) ([]TeamRunAttempt, error)
 }
 
-// TeamRunEventHistoryReporter is a positive capability marker for stores that
-// can serve durable Run event cursors. Interface embedding alone is not enough:
-// compatibility stubs may embed Store without providing a usable event table.
+// TeamRunEventHistoryReporter marks stores that can serve durable Run event
+// cursors. Embedding Store alone does not guarantee durable event storage.
 type TeamRunEventHistoryReporter interface {
 	TeamRunEventsEnabled() bool
 }
@@ -470,15 +438,15 @@ type TeamRunPreflightReport struct {
 	RoutePreviews          []PreflightRoutePreview `json:"route_previews,omitempty"`
 }
 
-// TeamRunPreflighter is optional so a draft-only or compatibility store cannot
-// accidentally advertise a Start preflight surface it does not implement.
+// TeamRunPreflighter marks stores that implement the authoritative Start
+// preflight checks used by the product control surface.
 type TeamRunPreflighter interface {
 	PreflightTeamRun(ctx context.Context, request TeamRunPreflightRequest) (*TeamRunPreflightReport, error)
 }
 
-// TeamRunRoutePreviewConfigurer lets an API adapter install the same route
-// resolver used by the legacy Team execution path without making the product
-// store depend on the API package. The resolver is read-only during preflight.
+// TeamRunRoutePreviewConfigurer lets an API adapter install the route resolver
+// used by execution into preflight without making the product store depend on
+// the API package. The resolver is read-only during preflight.
 type TeamRunRoutePreviewConfigurer interface {
 	SetTeamRunRouteResolver(TaskRouteResolver)
 }

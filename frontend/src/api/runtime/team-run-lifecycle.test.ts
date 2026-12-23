@@ -150,12 +150,19 @@ describe("Team Run lifecycle Runtime API", () => {
                     `data: ${JSON.stringify({
                       seq: 7,
                       type: "task.completed",
-                      team_id: "teamrun-1",
+                      run_id: "teamrun-1",
                       payload: { task_id: "build" },
                       timestamp: "2026-11-22T12:02:00Z",
                     })}`,
                     "",
                     "data: {\"seq\":\"invalid\"}",
+                    "",
+                    `data: ${JSON.stringify({
+                      seq: 8,
+                      type: "task.completed",
+                      team_id: "legacy-team-1",
+                      timestamp: "2026-11-22T12:03:00Z",
+                    })}`,
                     "",
                   ].join("\n"),
                 ),
@@ -190,7 +197,7 @@ describe("Team Run lifecycle Runtime API", () => {
     expect(onEvent).toHaveBeenCalledWith({
       seq: 7,
       type: "task.completed",
-      team_id: "teamrun-1",
+      run_id: "teamrun-1",
       payload: { task_id: "build" },
       timestamp: "2026-11-22T12:02:00Z",
     });

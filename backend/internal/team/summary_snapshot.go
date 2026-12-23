@@ -20,9 +20,9 @@ func (s TeamSummarySnapshot) ExplicitCancellation() bool {
 }
 
 // ReadTeamSummary resolves a Team when the observer only has its legacy ID.
-func ReadTeamSummary(ctx context.Context, store Store, teamID string, status TeamStatus) (TeamSummarySnapshot, error) {
+func ReadTeamSummary(ctx context.Context, store Store, teamID string, status RunStatus) (TeamSummarySnapshot, error) {
 	ref := TeamRunTerminalRef{TeamID: teamID}
-	if status == TeamStatusCanceled {
+	if status == RunStatusCanceled {
 		if reader, ok := store.(TeamRunTerminalRefReader); ok {
 			run, err := reader.GetTeamRunTerminalRef(ctx, teamID)
 			if err != nil {
@@ -38,8 +38,8 @@ func ReadTeamSummary(ctx context.Context, store Store, teamID string, status Tea
 
 // ReadSummary uses the known Run binding rather than looking it up a second
 // time. The caller's Team status can be newer than the Run projection.
-func (ref TeamRunTerminalRef) ReadSummary(ctx context.Context, store Store, status TeamStatus) (TeamSummarySnapshot, error) {
-	if status == TeamStatusCanceled {
+func (ref TeamRunTerminalRef) ReadSummary(ctx context.Context, store Store, status RunStatus) (TeamSummarySnapshot, error) {
+	if status == RunStatusCanceled {
 		event, err := ref.CancellationEvent(ctx, store)
 		if err != nil {
 			return TeamSummarySnapshot{}, err
@@ -55,9 +55,9 @@ func (ref TeamRunTerminalRef) ReadSummary(ctx context.Context, store Store, stat
 	return summarySnapshot(status, event), nil
 }
 
-func summarySnapshot(status TeamStatus, event *TeamEventRecord) TeamSummarySnapshot {
+func summarySnapshot(status RunStatus, event *TeamEventRecord) TeamSummarySnapshot {
 	snapshot := TeamSummarySnapshot{State: TeamRunSummaryNotApplicable}
-	if IsTerminalTeamStatus(status) {
+	if IsTerminalRunStatus(status) {
 		snapshot.State = TeamRunSummaryPending
 	}
 	if event == nil {

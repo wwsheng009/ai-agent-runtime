@@ -15,15 +15,15 @@ func TestApplyBlockedTaskOutcomeBlocksAndReplans(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -51,12 +51,12 @@ func TestApplyBlockedTaskOutcomeBlocksAndReplans(t *testing.T) {
 			Store: store,
 		},
 	}, BlockedTaskOutcomeRequest{
-		Team: Team{
+		Run: RunRecord{
 			ID:            teamID,
 			LeadSessionID: "lead-session",
 		},
 		Task:       *task,
-		TeammateID: "mate-1",
+		ReporterID: "mate-1",
 		Outcome: TaskOutcomeContract{
 			Summary: "waiting on architecture review",
 		},
@@ -121,32 +121,82 @@ func TestApplyBlockedTaskOutcomeBlocksAndReplans(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{result.PlanResult.Dependencies[0].DependsOnID}, deps)
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	assert.Equal(t, TeammateStateBlocked, mate.State)
+	assert.Equal(t, RunWorkerStateBlocked, mate.State)
+}
+
+func TestApplyBlockedTaskOutcomeDoesNotExpandProductRunPlan(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	runID := "trun_product-replan"
+	_, err := store.CreateRun(ctx, RunRecord{
+		ID:            runID,
+		LeadSessionID: "lead-session",
+	})
+	require.NoError(t, err)
+	assignee := "mate-1"
+	taskID, err := store.CreateTask(ctx, Task{
+		TeamID:   runID,
+		Title:    "frozen plan task",
+		Status:   TaskStatusRunning,
+		Assignee: &assignee,
+	})
+	require.NoError(t, err)
+	task, err := store.GetTask(ctx, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+
+	plannerSession := &staticSessionClient{result: &SessionResult{
+		Success: true,
+		Output:  `{"tasks":[{"id":"follow-up","title":"follow up","goal":"recover blocked work"}]}`,
+	}}
+	result, err := ApplyBlockedTaskOutcome(ctx, TaskOutcomeApplyServices{
+		Store: store,
+		Planner: &LeadPlanner{
+			Sessions: plannerSession,
+			Store:    store,
+		},
+	}, BlockedTaskOutcomeRequest{
+		Run:        RunRecord{ID: runID, LeadSessionID: "lead-session"},
+		Task:       *task,
+		ReporterID: assignee,
+		Outcome:    TaskOutcomeContract{Summary: "waiting for required input"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, TaskStatusBlocked, result.Task.Status)
+	assert.False(t, result.AutoReplan)
+	assert.Nil(t, result.PlanResult)
+	assert.Contains(t, result.ReplanError, "Plan is frozen")
+	assert.Empty(t, plannerSession.prompt, "product Run block must not ask the Lead to expand the frozen task graph")
+
+	tasks, err := store.ListTasks(ctx, TaskFilter{TeamID: runID})
+	require.NoError(t, err)
+	require.Len(t, tasks, 1, "blocking a product Run task must not persist an unprojected follow-up task")
 }
 
 func TestApplyBlockedTaskOutcomeHandoffSkipsReplan(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session-1",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-2",
 		TeamID:    teamID,
 		SessionID: "mate-session-2",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -174,12 +224,12 @@ func TestApplyBlockedTaskOutcomeHandoffSkipsReplan(t *testing.T) {
 			Store: store,
 		},
 	}, BlockedTaskOutcomeRequest{
-		Team: Team{
+		Run: RunRecord{
 			ID:            teamID,
 			LeadSessionID: "lead-session",
 		},
 		Task:       *task,
-		TeammateID: "mate-1",
+		ReporterID: "mate-1",
 		Outcome: TaskOutcomeContract{
 			Status:    TaskOutcomeHandoff,
 			Summary:   "pass to reviewer",
@@ -210,15 +260,15 @@ func TestApplyBlockedTaskOutcomeCapturesStructuredReplanFailure(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{
+	teamID, err := store.CreateRun(ctx, RunRecord{
 		LeadSessionID: "lead-session",
 	})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -253,12 +303,12 @@ func TestApplyBlockedTaskOutcomeCapturesStructuredReplanFailure(t *testing.T) {
 			Store: store,
 		},
 	}, BlockedTaskOutcomeRequest{
-		Team: Team{
+		Run: RunRecord{
 			ID:            teamID,
 			LeadSessionID: "lead-session",
 		},
 		Task:       *task,
-		TeammateID: "mate-1",
+		ReporterID: "mate-1",
 		Outcome: TaskOutcomeContract{
 			Summary: "waiting on architecture review",
 		},
@@ -277,13 +327,13 @@ func TestApplyTerminalTaskOutcomeReleasesTaskAndSetsResultRef(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateBusy,
+		State:     RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -310,7 +360,7 @@ func TestApplyTerminalTaskOutcomeReleasesTaskAndSetsResultRef(t *testing.T) {
 		Store: store,
 	}, TerminalTaskOutcomeRequest{
 		Task:          *task,
-		TeammateID:    "mate-1",
+		ReporterID:    "mate-1",
 		ResultRef:     &resultRef,
 		DefaultStatus: TaskOutcomeDone,
 		Outcome: TaskOutcomeContract{
@@ -326,10 +376,10 @@ func TestApplyTerminalTaskOutcomeReleasesTaskAndSetsResultRef(t *testing.T) {
 	assert.Nil(t, result.Task.Assignee)
 	assert.Nil(t, result.Task.LeaseUntil)
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	assert.Equal(t, TeammateStateIdle, mate.State)
+	assert.Equal(t, RunWorkerStateIdle, mate.State)
 
 	seq, err := registry.LastAgentControlTaskWakeSeq(ctx, wakeFilter)
 	require.NoError(t, err)
@@ -349,13 +399,13 @@ func TestApplyTerminalTaskOutcomeRequiresAttemptTokenForClaimedTask(t *testing.T
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "mate-session",
-		State:     TeammateStateIdle,
+		State:     RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
@@ -386,7 +436,7 @@ func TestApplyTerminalTaskOutcomeRequiresAttemptTokenForClaimedTask(t *testing.T
 	require.NotNil(t, claimedTask)
 	_, err = ApplyTerminalTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, TerminalTaskOutcomeRequest{
 		Task:          *claimedTask,
-		TeammateID:    "mate-spoofed",
+		ReporterID:    "mate-spoofed",
 		DefaultStatus: TaskOutcomeDone,
 		Outcome:       TaskOutcomeContract{Summary: "unauthorized completion"},
 		RequestID:     "request-stale-terminal",
@@ -418,7 +468,7 @@ func TestApplyTerminalTaskOutcomeRequiresAttemptTokenForClaimedTask(t *testing.T
 func TestApplyBlockedTaskOutcomePersistsRejectedFencingEvent(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	assignee := "mate-1"
 	taskID, err := store.CreateTask(ctx, Task{
@@ -431,14 +481,14 @@ func TestApplyBlockedTaskOutcomePersistsRejectedFencingEvent(t *testing.T) {
 	task, err := store.GetTask(ctx, taskID)
 	require.NoError(t, err)
 	require.NotNil(t, task)
-	teamRecord, err := store.GetTeam(ctx, teamID)
+	teamRecord, err := store.GetRun(ctx, teamID)
 	require.NoError(t, err)
 	require.NotNil(t, teamRecord)
 
 	_, err = ApplyBlockedTaskOutcome(ctx, TaskOutcomeApplyServices{Store: store}, BlockedTaskOutcomeRequest{
-		Team:         *teamRecord,
+		Run:          *teamRecord,
 		Task:         *task,
-		TeammateID:   assignee,
+		ReporterID:   assignee,
 		FencingToken: "stale-attempt-token",
 		Outcome: TaskOutcomeContract{
 			Status:  TaskOutcomeBlocked,
@@ -470,7 +520,7 @@ func TestRejectedTaskOutcomeEventSurvivesSQLiteReopen(t *testing.T) {
 	store, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
 	require.NoError(t, err)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		TeamID: teamID,
@@ -530,7 +580,7 @@ func TestRejectedTaskOutcomeEventSurvivesSQLiteReopen(t *testing.T) {
 func TestApplyTerminalTaskOutcomeDistinguishesIdempotentReplayFromTerminalConflict(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		TeamID: teamID,
@@ -584,7 +634,7 @@ func TestApplyTerminalTaskOutcomePublishesRouteMetadata(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	assignee := "mate-1"
 	taskID, err := store.CreateTask(ctx, Task{
@@ -602,7 +652,7 @@ func TestApplyTerminalTaskOutcomePublishesRouteMetadata(t *testing.T) {
 		Store: store,
 	}, TerminalTaskOutcomeRequest{
 		Task:          *task,
-		TeammateID:    "mate-1",
+		ReporterID:    "mate-1",
 		DefaultStatus: TaskOutcomeDone,
 		Outcome: TaskOutcomeContract{
 			Summary: "routed result",
@@ -648,7 +698,7 @@ func TestApplyTerminalTaskOutcomePublishesTerminalTaskEventOnce(t *testing.T) {
 	store := newTestStore(t)
 	events := NewTeamEventBus()
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		TeamID: teamID,
@@ -670,7 +720,7 @@ func TestApplyTerminalTaskOutcomePublishesTerminalTaskEventOnce(t *testing.T) {
 		Events: events,
 	}, TerminalTaskOutcomeRequest{
 		Task:          *task,
-		TeammateID:    "mate-1",
+		ReporterID:    "mate-1",
 		DefaultStatus: TaskOutcomeFailed,
 		Outcome: TaskOutcomeContract{
 			Summary: "preflight failed",
@@ -692,7 +742,7 @@ func TestApplyTerminalTaskOutcomePublishesTerminalTaskEventOnce(t *testing.T) {
 		Events: events,
 	}, TerminalTaskOutcomeRequest{
 		Task:          *updated,
-		TeammateID:    "mate-1",
+		ReporterID:    "mate-1",
 		DefaultStatus: TaskOutcomeFailed,
 		Outcome: TaskOutcomeContract{
 			Summary: "duplicate failed",
@@ -718,7 +768,7 @@ func TestApplyTerminalTaskOutcomeConcurrentReplayPublishesEventOnce(t *testing.T
 	store := newTestStore(t)
 	events := NewTeamEventBus()
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, Task{
 		TeamID: teamID,

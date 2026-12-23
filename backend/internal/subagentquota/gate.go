@@ -45,9 +45,15 @@ type Gate struct {
 	registry   RegistryCounter
 	batches    subagentbatch.LiveTaskCounter
 	maxThreads int
+	refresh    OccupancyRefresher
 
 	mu sync.Mutex
 }
+
+// OccupancyRefresher lets the host synchronize execution occupancy from live
+// runtime evidence before the gate counts registry children. Without it the
+// gate still uses the durable bit last written by host projection/sync.
+type OccupancyRefresher func(ctx context.Context, rootSessionID string) error
 
 // New builds a gate from the host's stores and the configured agents.maxThreads.
 //
@@ -64,6 +70,16 @@ type Gate struct {
 func New(registry RegistryCounter, store subagentbatch.BatchStore, rawMaxThreads, defaultMax int) *Gate {
 	counter, _ := store.(subagentbatch.LiveTaskCounter)
 	return newWithCounter(registry, counter, rawMaxThreads, defaultMax)
+}
+
+// NewWithOccupancyRefresher is New plus a host callback that refreshes the
+// registry execution-occupancy bit from live containers before counting.
+func NewWithOccupancyRefresher(registry RegistryCounter, store subagentbatch.BatchStore, rawMaxThreads, defaultMax int, refresh OccupancyRefresher) *Gate {
+	gate := New(registry, store, rawMaxThreads, defaultMax)
+	if gate != nil {
+		gate.refresh = refresh
+	}
+	return gate
 }
 
 // newWithCounter is the injectable constructor used by tests.
@@ -104,6 +120,12 @@ func (g *Gate) AdmitSubagentBatch(ctx context.Context, parentSessionID, rootScop
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	if g.refresh != nil {
+		if err := g.refresh(ctx, scope); err != nil {
+			return fmt.Errorf("subagent live-slot gate: refresh execution occupancy for scope %q: %w", scope, err)
+		}
+	}
 
 	live := 0
 	if g.registry != nil {

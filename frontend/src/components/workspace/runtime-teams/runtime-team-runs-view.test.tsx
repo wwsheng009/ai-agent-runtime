@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   listRuntimeTeamRunAttempts: vi.fn(),
   listRuntimeTeamRunEvents: vi.fn(),
   listRuntimeTeamRunTasks: vi.fn(),
-  listRuntimeTeamRunTeammates: vi.fn(),
+  listRuntimeTeamRunWorkers: vi.fn(),
   listRuntimeTeamRunGates: vi.fn(),
   previewRuntimeTeamPrompt: vi.fn(),
   startRuntimeTeamRun: vi.fn(),

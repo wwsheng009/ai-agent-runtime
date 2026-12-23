@@ -1432,7 +1432,7 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/team-runs/{id}", h.DeleteTeamRun).Methods(http.MethodDelete)
 	runtimeRouter.HandleFunc("/team-runs/{id}/preflight", h.GetTeamRunPreflight).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/tasks", h.ListTeamRunTasks).Methods(http.MethodGet)
-	runtimeRouter.HandleFunc("/team-runs/{id}/teammates", h.ListTeamRunTeammates).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/team-runs/{id}/workers", h.ListTeamRunWorkers).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan/propose", h.ProposeTeamRunPlan).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.GetTeamRunPlan).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/team-runs/{id}/plan", h.UpdateTeamRunPlan).Methods(http.MethodPut)

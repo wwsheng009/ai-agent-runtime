@@ -72,7 +72,7 @@ func TestEngineEvaluatePreservesHookNotifyAndEnrichMetadata(t *testing.T) {
 	}
 
 	decision, err := engine.Evaluate(context.Background(), EvalRequest{
-		ToolName: "read_task_spec",
+		ToolName: "team_task_spec",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, DecisionAllow, decision.Type)

@@ -7,8 +7,8 @@ import (
 
 // TeamRunSessionLiveness reports whether a runtime session id still exists.
 //
-// Preflight and Start both project the Run snapshot into a legacy Team, and
-// both previously accepted any non-empty session_id. A snapshot pointing at a
+// Preflight and Start both validate the Run snapshot's worker session bindings;
+// they previously accepted any non-empty session_id. A snapshot pointing at a
 // deleted session therefore preflighted as ready and only failed after Start
 // consumed the Run (task summary "[SESSION_NOT_FOUND] ..."), leaving a
 // terminal Run for a mistake that was detectable up front.
@@ -50,8 +50,8 @@ func (s *SQLiteStore) applySessionLivenessFindings(ctx context.Context, projecti
 	if checker == nil {
 		return
 	}
-	reported := make(map[string]struct{}, len(projection.Teammates))
-	for _, mate := range projection.Teammates {
+	reported := make(map[string]struct{}, len(projection.Workers))
+	for _, mate := range projection.Workers {
 		sessionID := strings.TrimSpace(mate.SessionID)
 		if sessionID == "" {
 			continue
@@ -66,11 +66,11 @@ func (s *SQLiteStore) applySessionLivenessFindings(ctx context.Context, projecti
 		reported[key] = struct{}{}
 		projection.Findings = append(projection.Findings, PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeammateSessionMissing,
-			TeamID:      projection.Team.ID,
-			TeammateID:  mate.ID,
-			Message:     "The teammate is bound to a runtime session that does not exist: " + sessionID,
-			Remediation: "Bind the teammate to an existing runtime session before starting the Run.",
+			Code:        PreflightCodeWorkerSessionMissing,
+			RunID:       projection.Run.ID,
+			WorkerID:    mate.ID,
+			Message:     "The worker is bound to a runtime session that does not exist: " + sessionID,
+			Remediation: "Bind the worker to an existing runtime session before starting the Run.",
 		})
 	}
 }

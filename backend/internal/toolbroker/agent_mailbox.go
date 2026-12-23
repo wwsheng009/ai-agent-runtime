@@ -115,6 +115,27 @@ func BuildAgentMailboxMessage(fromSessionID, targetSessionID, message string, tr
 	}
 }
 
+// BuildSpawnAgentMailboxMessage uses the same recipient inbox as follow-ups.
+// The sender already registered this execution; do not bind it a second time.
+// Initial work is explicit dispatch, not an optional automatic follow-up turn.
+func BuildSpawnAgentMailboxMessage(fromSessionID, targetSessionID, prompt string, session agentcontrol.ContextGetter) team.MailMessage {
+	mail := BuildAgentMailboxMessage(fromSessionID, targetSessionID, prompt, true)
+	turn := agentcontrol.ContextString(session, AgentSessionContextParentTurnID)
+	generation := agentcontrol.ContextInt64(session, AgentSessionContextExecutionGeneration)
+	mail.ID = fmt.Sprintf("spawn:%s:%s:%d", targetSessionID, turn, generation)
+	mail.Metadata["initial_dispatch"] = true
+	if turn != "" {
+		mail.Metadata["origin_turn_id"] = turn
+	}
+	if episode := agentcontrol.ContextString(session, AgentSessionContextParentEpisodeID); episode != "" {
+		mail.Metadata["origin_episode_id"] = episode
+	}
+	if generation > 0 {
+		mail.Metadata["execution_generation"] = generation
+	}
+	return mail
+}
+
 // BuildSubagentCompletionMailboxMessage creates the display/debug envelope for
 // a child terminal event. The AgentControl mailbox is no longer its durable
 // model-facing delivery path; parent execution uses agentmailbox.

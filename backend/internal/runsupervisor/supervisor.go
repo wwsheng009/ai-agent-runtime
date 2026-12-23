@@ -1,4 +1,4 @@
-package teamsupervisor
+package runsupervisor
 
 import (
 	"context"
@@ -35,7 +35,7 @@ type Config struct {
 }
 
 type Hooks struct {
-	DesiredTeams func(context.Context) ([]string, error)
+	DesiredRuns  func(context.Context) ([]string, error)
 	RunLoop      func(context.Context, string, <-chan struct{}) error
 	OwnerAllowed func(context.Context, string) bool
 	// OnEvent and OnSettled run synchronously. They must not call Stop,
@@ -46,7 +46,7 @@ type Hooks struct {
 
 type Event struct {
 	Type          string
-	TeamID        string
+	RunID         string
 	Generation    uint64
 	RestartCount  int
 	Reason        string
@@ -56,7 +56,7 @@ type Event struct {
 }
 
 type LoopSnapshot struct {
-	TeamID        string
+	RunID         string
 	Generation    uint64
 	Running       bool
 	RestartCount  int
@@ -237,33 +237,33 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.hooks.DesiredTeams == nil || s.hooks.RunLoop == nil {
-		return errors.New("team loop supervisor hooks are not configured")
+	if s.hooks.DesiredRuns == nil || s.hooks.RunLoop == nil {
+		return errors.New("run loop supervisor hooks are not configured")
 	}
-	teamIDs, err := s.hooks.DesiredTeams(ctx)
+	runIDs, err := s.hooks.DesiredRuns(ctx)
 	if err != nil {
 		s.emit(Event{Type: "team.orchestrator.sync_failed", Reason: "desired_team_scan_failed", Error: err.Error()})
 		return err
 	}
-	desired := make(map[string]struct{}, len(teamIDs))
-	for _, teamID := range teamIDs {
-		teamID = strings.TrimSpace(teamID)
-		if teamID == "" {
+	desired := make(map[string]struct{}, len(runIDs))
+	for _, runID := range runIDs {
+		runID = strings.TrimSpace(runID)
+		if runID == "" {
 			continue
 		}
-		if s.hooks.OwnerAllowed != nil && !s.hooks.OwnerAllowed(ctx, teamID) {
+		if s.hooks.OwnerAllowed != nil && !s.hooks.OwnerAllowed(ctx, runID) {
 			continue
 		}
-		desired[teamID] = struct{}{}
+		desired[runID] = struct{}{}
 	}
 
 	type stopItem struct {
-		teamID     string
+		runID      string
 		generation uint64
 		cancel     context.CancelFunc
 	}
 	type startItem struct {
-		teamID       string
+		runID        string
 		generation   uint64
 		restartCount int
 		ctx          context.Context
@@ -278,17 +278,17 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 		s.mu.Unlock()
 		return context.Canceled
 	}
-	for teamID, entry := range s.loops {
-		if _, ok := desired[teamID]; ok {
+	for runID, entry := range s.loops {
+		if _, ok := desired[runID]; ok {
 			continue
 		}
 		if entry != nil && entry.running && entry.cancel != nil {
-			stops = append(stops, stopItem{teamID: teamID, generation: entry.generation, cancel: entry.cancel})
+			stops = append(stops, stopItem{runID: runID, generation: entry.generation, cancel: entry.cancel})
 		}
-		delete(s.loops, teamID)
+		delete(s.loops, runID)
 	}
-	for teamID := range desired {
-		entry := s.loops[teamID]
+	for runID := range desired {
+		entry := s.loops[runID]
 		if entry != nil && entry.running {
 			signal(entry.wake)
 			continue
@@ -298,7 +298,7 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 		}
 		if entry == nil {
 			entry = &loopEntry{}
-			s.loops[teamID] = entry
+			s.loops[runID] = entry
 		}
 		runCtx, cancel := context.WithCancel(context.Background())
 		wake := make(chan struct{}, 1)
@@ -310,7 +310,7 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 		entry.lastExitError = ""
 		entry.nextRestartAt = time.Time{}
 		starts = append(starts, startItem{
-			teamID:       teamID,
+			runID:        runID,
 			generation:   entry.generation,
 			restartCount: entry.restartCount,
 			ctx:          runCtx,
@@ -323,7 +323,7 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 		item.cancel()
 		s.emit(Event{
 			Type:       "team.orchestrator.loop.stopped",
-			TeamID:     item.teamID,
+			RunID:      item.runID,
 			Generation: item.generation,
 			Reason:     "team_not_active",
 		})
@@ -332,7 +332,7 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 		if item.restartCount > 0 {
 			s.emit(Event{
 				Type:         "team.orchestrator.restarted",
-				TeamID:       item.teamID,
+				RunID:        item.runID,
 				Generation:   item.generation,
 				RestartCount: item.restartCount,
 				Reason:       "restart_backoff_elapsed",
@@ -340,13 +340,13 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 		}
 		s.emit(Event{
 			Type:         "team.orchestrator.loop.started",
-			TeamID:       item.teamID,
+			RunID:        item.runID,
 			Generation:   item.generation,
 			RestartCount: item.restartCount,
 			Reason:       firstStartReason(item.restartCount),
 		})
 		s.runWG.Add(1)
-		go s.runLoop(item.ctx, item.teamID, item.generation, item.wake)
+		go s.runLoop(item.ctx, item.runID, item.generation, item.wake)
 	}
 	return nil
 }
@@ -358,15 +358,15 @@ func firstStartReason(restartCount int) string {
 	return "sync_missing_loop"
 }
 
-func (s *Supervisor) runLoop(ctx context.Context, teamID string, generation uint64, wake <-chan struct{}) {
+func (s *Supervisor) runLoop(ctx context.Context, runID string, generation uint64, wake <-chan struct{}) {
 	defer s.runWG.Done()
-	err := s.hooks.RunLoop(ctx, teamID, wake)
+	err := s.hooks.RunLoop(ctx, runID, wake)
 	settled := err == nil && ctx.Err() == nil
 	if settled && s.hooks.OnSettled != nil {
-		s.hooks.OnSettled(teamID)
+		s.hooks.OnSettled(runID)
 	}
 	s.mu.Lock()
-	entry := s.loops[teamID]
+	entry := s.loops[runID]
 	if entry == nil || entry.generation != generation || !entry.running {
 		s.mu.Unlock()
 		return
@@ -375,12 +375,12 @@ func (s *Supervisor) runLoop(ctx context.Context, teamID string, generation uint
 	entry.cancel = nil
 	entry.wake = nil
 	if settled {
-		delete(s.loops, teamID)
+		delete(s.loops, runID)
 		restartCount := entry.restartCount
 		s.mu.Unlock()
 		s.emit(Event{
 			Type:         "team.orchestrator.loop.stopped",
-			TeamID:       teamID,
+			RunID:        runID,
 			Generation:   generation,
 			RestartCount: restartCount,
 			Reason:       "loop_settled",
@@ -403,7 +403,7 @@ func (s *Supervisor) runLoop(ctx context.Context, teamID string, generation uint
 	if err != nil && ctx.Err() == nil {
 		s.emit(Event{
 			Type:          "team.orchestrator.loop.error",
-			TeamID:        teamID,
+			RunID:         runID,
 			Generation:    generation,
 			RestartCount:  restartCount,
 			Reason:        "orchestrator_error",
@@ -413,7 +413,7 @@ func (s *Supervisor) runLoop(ctx context.Context, teamID string, generation uint
 	} else {
 		s.emit(Event{
 			Type:          "team.orchestrator.loop.stopped",
-			TeamID:        teamID,
+			RunID:         runID,
 			Generation:    generation,
 			RestartCount:  restartCount,
 			Reason:        "loop_settled",
@@ -423,7 +423,7 @@ func (s *Supervisor) runLoop(ctx context.Context, teamID string, generation uint
 	}
 	s.emit(Event{
 		Type:          "team.orchestrator.restart_scheduled",
-		TeamID:        teamID,
+		RunID:         runID,
 		Generation:    generation,
 		RestartCount:  restartCount,
 		Reason:        "loop_exit",
@@ -474,13 +474,13 @@ func (s *Supervisor) Wake() {
 	}
 }
 
-func (s *Supervisor) Signal(teamID string) {
-	teamID = strings.TrimSpace(teamID)
-	if s == nil || teamID == "" {
+func (s *Supervisor) Signal(runID string) {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
 		return
 	}
 	s.mu.Lock()
-	entry := s.loops[teamID]
+	entry := s.loops[runID]
 	if entry != nil && entry.running {
 		signal(entry.wake)
 	}
@@ -497,22 +497,22 @@ func signal(wake chan struct{}) {
 	}
 }
 
-func (s *Supervisor) StopLoop(teamID, reason string) {
-	teamID = strings.TrimSpace(teamID)
-	if s == nil || teamID == "" {
+func (s *Supervisor) StopLoop(runID, reason string) {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
 		return
 	}
 	s.reconcileMu.Lock()
 	defer s.reconcileMu.Unlock()
 	s.mu.Lock()
-	entry := s.loops[teamID]
-	delete(s.loops, teamID)
+	entry := s.loops[runID]
+	delete(s.loops, runID)
 	s.mu.Unlock()
 	if entry != nil && entry.running && entry.cancel != nil {
 		entry.cancel()
 		s.emit(Event{
 			Type:         "team.orchestrator.loop.stopped",
-			TeamID:       teamID,
+			RunID:        runID,
 			Generation:   entry.generation,
 			RestartCount: entry.restartCount,
 			Reason:       strings.TrimSpace(reason),
@@ -557,14 +557,14 @@ func (s *Supervisor) Stop() {
 	s.mu.Unlock()
 	s.reconcileMu.Unlock()
 
-	for teamID, entry := range entries {
+	for runID, entry := range entries {
 		if entry == nil || !entry.running || entry.cancel == nil {
 			continue
 		}
 		entry.cancel()
 		s.emit(Event{
 			Type:         "team.orchestrator.loop.stopped",
-			TeamID:       teamID,
+			RunID:        runID,
 			Generation:   entry.generation,
 			RestartCount: entry.restartCount,
 			Reason:       "host_shutdown",
@@ -583,14 +583,14 @@ func (s *Supervisor) Stop() {
 	}
 }
 
-func (s *Supervisor) HasLoop(teamID string) bool {
-	teamID = strings.TrimSpace(teamID)
-	if s == nil || teamID == "" {
+func (s *Supervisor) HasLoop(runID string) bool {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry := s.loops[teamID]
+	entry := s.loops[runID]
 	return entry != nil && entry.running
 }
 
@@ -607,12 +607,12 @@ func (s *Supervisor) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 	result := Snapshot{Running: s.started}
 	result.Loops = make([]LoopSnapshot, 0, len(s.loops))
-	for teamID, entry := range s.loops {
+	for runID, entry := range s.loops {
 		if entry == nil {
 			continue
 		}
 		item := LoopSnapshot{
-			TeamID:        teamID,
+			RunID:         runID,
 			Generation:    entry.generation,
 			Running:       entry.running,
 			RestartCount:  entry.restartCount,
@@ -632,7 +632,7 @@ func (s *Supervisor) Snapshot() Snapshot {
 		}
 	}
 	sort.Slice(result.Loops, func(i, j int) bool {
-		return result.Loops[i].TeamID < result.Loops[j].TeamID
+		return result.Loops[i].RunID < result.Loops[j].RunID
 	})
 	return result
 }

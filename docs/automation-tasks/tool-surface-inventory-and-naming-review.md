@@ -14,8 +14,8 @@
 ### 1.2 计划任务（Schedule，本方案新增）
 `schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete`。✅ 自洽。
 
-### 1.3 团队任务（workflow / team）
-`spawn_team`、`wait_team`、`send_team_message`、`read_mailbox_digest`、`read_task_spec`、`read_task_context`、`report_task_outcome`、`block_current_task`。
+### 1.3 团队任务（历史盘点）
+下表保留最初的旧工具面作为命名方案的历史输入。当前产品入口是 `team_run_create` / `team_run_start` 与 `team_*` 工具；Task outcome 统一为 `team_task_report`，`team_task_block` / `block_current_task` 已删除。
 
 ### 1.4 子代理（subagent）
 `spawn_agent`、`list_agents`、`wait_agent`、`read_agent_events`、`close_agent`、`resume_agent`、`resolve_agent_approval`、`apply_agent_worktree`、`discard_agent_worktree`、`send_message`、`followup_task`、`send_input`、`subagent_status`、`subagent_inspect_task`、`subagent_ack_lifecycle`、`subagent_control`。
@@ -94,23 +94,23 @@
 
 ### 4.3 团队任务 → `team_*`
 
-| 现名 | canonical | 兼容别名 |
+| 历史名称 | 当前 canonical | 状态 |
 |---|---|---|
-| `spawn_team` | `team_spawn` | `spawn_team` |
-| `wait_team` | `team_wait` | `wait_team` |
-| `send_team_message` | `team_send` | `send_team_message` |
-| `read_mailbox_digest` | `team_mailbox` | `read_mailbox_digest` |
-| `read_task_spec` | `team_task_spec` | `read_task_spec` |
-| `read_task_context` | `team_task_context` | `read_task_context` |
-| `report_task_outcome` | `team_task_report` | `report_task_outcome` |
-| `block_current_task` | `team_task_block` | `block_current_task` |
+| `spawn_team` | `team_run_create` / `team_run_start` | 已删除；产品 Run 分为草稿创建与显式启动 |
+| `wait_team` | `team_wait` | 已删除 |
+| `send_team_message` | `team_send` | 已删除 |
+| `read_mailbox_digest` | `team_mailbox` | 已删除 |
+| `read_task_spec` | `team_task_spec` | 已删除 |
+| `read_task_context` | `team_task_context` | 已删除 |
+| `report_task_outcome` | `team_task_report` | 已删除 |
+| `block_current_task` | `team_task_block` | 已删除；blocked/handoff 由 `team_task_report` 的 `task_status` 表达 |
 
 Team product authoring tools use the same `<domain>_<verb>_<object>` order:
 `team_list_profiles`, `team_read_profile`, `team_create_profile`,
 `team_update_profile`, `team_publish_profile`; the corresponding
 `team_*_workflow`, `team_*_definition`, and `team_*_plan` tools follow the same
-verb-first form. Earlier object-first spellings remain callable aliases only;
-they are not advertised.
+verb-first form. Legacy Team spellings in the table above were removed from
+broker dispatch and `toolregistry`; callers must use the canonical `team_*` names.
 
 ### 4.4 子代理 → `subagent_*`
 

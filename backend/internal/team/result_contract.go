@@ -23,7 +23,7 @@ func ensureFinalSummaryContract(result *FinalSummaryResult) *agentresult.Result 
 	return contract
 }
 
-func buildTeamResultContract(status TeamStatus, tasks []Task, summary string) *agentresult.Result {
+func buildTeamResultContract(status RunStatus, tasks []Task, summary string) *agentresult.Result {
 	contract := &agentresult.Result{Status: teamContractStatus(status), Summary: strings.TrimSpace(summary)}
 	if contract.Summary == "" {
 		contract.Summary = "Team reached terminal state " + string(status) + "."
@@ -86,13 +86,13 @@ func ensureTaskOutcomeResultContract(outcome TaskOutcomeContract) *agentresult.R
 	return contract
 }
 
-func teamContractStatus(status TeamStatus) agentresult.Status {
+func teamContractStatus(status RunStatus) agentresult.Status {
 	switch status {
-	case TeamStatusDone:
+	case RunStatusDone:
 		return agentresult.StatusSucceeded
-	case TeamStatusPartiallyCompleted:
+	case RunStatusPartiallyCompleted:
 		return agentresult.StatusPartiallyCompleted
-	case TeamStatusCanceled:
+	case RunStatusCanceled:
 		return agentresult.StatusCanceled
 	default:
 		return agentresult.StatusFailed

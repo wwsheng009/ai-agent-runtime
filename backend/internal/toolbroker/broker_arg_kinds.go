@@ -20,7 +20,7 @@ import "fmt"
 //   - subagent_list include_closed: "true" hid the closed children the caller
 //     asked for.
 //   - subagent_inspect_task max_chars: "4000" silently used the default budget.
-//   - team_task_report/team_task_block notify_lead/auto_replan: "true"
+//   - team_task_report notify_lead/auto_replan: "true"
 //     silently skipped the lead notification or the replan.
 //   - team_wait require_summary: "false"
 //     fell back to the pointer default instead of the requested value.
@@ -242,17 +242,6 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"notify_lead":   toolArgFieldBool,
 		"fencing_token": toolArgFieldString,
 		"result_ref":    toolArgFieldString,
-		"summary":       toolArgFieldString,
-		"task_id":       toolArgFieldString,
-		"task_status":   toolArgFieldString,
-		"team_id":       toolArgFieldString,
-	},
-	ToolTeamTaskBlock: {
-		"auto_replan":   toolArgFieldBool,
-		"blocker":       toolArgFieldString,
-		"handoff_to":    toolArgFieldString,
-		"notify_lead":   toolArgFieldBool,
-		"fencing_token": toolArgFieldString,
 		"summary":       toolArgFieldString,
 		"task_id":       toolArgFieldString,
 		"task_status":   toolArgFieldString,

@@ -177,7 +177,7 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 		snapshot := lifecycle.SupervisorSnapshot()
 		return snapshot.LoopCount == 1 &&
 			len(snapshot.Loops) == 1 &&
-			snapshot.Loops[0].TeamID == startPayload.Run.ID &&
+			snapshot.Loops[0].RunID == startPayload.Run.ID &&
 			snapshot.Loops[0].Running
 	}, 2*time.Second, 10*time.Millisecond, "Start must create one running supervisor loop for its projected Team")
 	startSnapshot := lifecycle.SupervisorSnapshot()
@@ -216,8 +216,8 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 	require.NotNil(t, projectedTask)
 
 	require.Eventually(t, func() bool {
-		legacyTeam, loadErr := store.GetTeam(ctx, startPayload.Run.ID)
-		return loadErr == nil && legacyTeam != nil && legacyTeam.Status == team.TeamStatusDone
+		legacyTeam, loadErr := store.GetRun(ctx, startPayload.Run.ID)
+		return loadErr == nil && legacyTeam != nil && legacyTeam.Status == team.RunStatusDone
 	}, 5*time.Second, 20*time.Millisecond, "the orchestrator must reconcile the completed task to a terminal Team")
 
 	var (
@@ -238,7 +238,7 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 		for _, event := range events {
 			switch event.Type {
 			case "team.completed":
-				sawCompleted = event.Payload["status"] == string(team.TeamStatusDone)
+				sawCompleted = event.Payload["status"] == string(team.RunStatusDone)
 			case "team.summary":
 				sawSummary = event.Payload["summary"] != ""
 			}
@@ -256,7 +256,7 @@ func TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary(t *testi
 		Run team.TeamRun `json:"run"`
 	}
 	require.NoError(t, json.Unmarshal(runRecorder.Body.Bytes(), &finalRunPayload))
-	require.Equal(t, team.TeamStatusDone, team.TeamStatus(finalRunPayload.Run.Status),
+	require.Equal(t, team.RunStatusDone, team.RunStatus(finalRunPayload.Run.Status),
 		"the independent TeamRun resource must reflect the runtime's authoritative terminal outcome")
 	require.Equal(t, "terminal", finalRunPayload.Run.Phase)
 	require.NotNil(t, finalRunPayload.Run.TerminalAt)

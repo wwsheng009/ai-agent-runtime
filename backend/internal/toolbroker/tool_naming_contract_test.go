@@ -95,13 +95,6 @@ var legacyToolAliases = map[string]string{
 	"write_stdin":     ToolJobInput,
 	"task_input":      ToolJobInput,
 	// B2 team family.
-	"wait_team":           ToolTeamWait,
-	"send_team_message":   ToolTeamSend,
-	"read_mailbox_digest": ToolTeamMailbox,
-	"read_task_spec":      ToolTeamTaskSpec,
-	"read_task_context":   ToolTeamTaskContext,
-	"report_task_outcome": ToolTeamTaskReport,
-	"block_current_task":  ToolTeamTaskBlock,
 	// B3 subagent family.
 	"spawn_agent":            ToolSubagentSpawn,
 	"send_message":           ToolSubagentSend,
@@ -136,7 +129,7 @@ func TestAdvertisedSurfaceCarriesOnlyCanonicalNames(t *testing.T) {
 	legacyNames := []string{
 		"background_task", "task_output", "task_kill", "task_monitor", "task_control", "write_stdin", "task_input",
 		"wait_team", "send_team_message", "read_mailbox_digest",
-		"read_task_spec", "read_task_context", "report_task_outcome", "block_current_task",
+		"read_task_spec", "read_task_context", "report_task_outcome", "block_current_task", "team_task_block",
 		"team_profile_list", "team_profile_read", "team_profile_create", "team_profile_update", "team_profile_publish",
 		"team_workflow_list", "team_workflow_read", "team_workflow_create", "team_workflow_update", "team_workflow_publish",
 		"team_definition_list", "team_definition_read", "team_definition_create", "team_definition_update",
@@ -155,7 +148,7 @@ func TestAdvertisedSurfaceCarriesOnlyCanonicalNames(t *testing.T) {
 	}
 	for _, def := range broker.Definitions() {
 		if legacy[def.Name] {
-			t.Fatalf("legacy name %q must not be advertised; advertise the canonical job_*/team_*/subagent_*/plan_* spelling and keep the legacy spelling alias-only", def.Name)
+			t.Fatalf("retired name %q must not be advertised; use the canonical job_*/team_*/subagent_*/plan_* spelling", def.Name)
 		}
 	}
 }

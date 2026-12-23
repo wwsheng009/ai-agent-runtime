@@ -11,12 +11,12 @@ import (
 func TestReliabilityEvalTeamDependencyFailurePropagation(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	teamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	foreignTeamID, err := store.CreateTeam(ctx, Team{Status: TeamStatusActive})
+	foreignTeamID, err := store.CreateRun(ctx, RunRecord{Status: RunStatusActive})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, Teammate{
-		ID: "mate-blocked", TeamID: teamID, State: TeammateStateBlocked,
+	_, err = store.UpsertRunWorker(ctx, RunWorker{
+		ID: "mate-blocked", TeamID: teamID, State: RunWorkerStateBlocked,
 	})
 	require.NoError(t, err)
 
@@ -43,12 +43,12 @@ func TestReliabilityEvalTeamDependencyFailurePropagation(t *testing.T) {
 		Path: "src/foreign-runtime.go", Mode: PathClaimWrite, LeaseUntil: foreignLease,
 	}}))
 
-	result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{
-		Store: store, IgnoreBusyTeammates: true,
+	result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{
+		Store: store, IgnoreBusyWorkers: true,
 	}, teamID)
 	require.NoError(t, err)
 	require.True(t, result.Terminal)
-	require.Equal(t, TeamStatusPartiallyCompleted, result.Status)
+	require.Equal(t, RunStatusPartiallyCompleted, result.Status)
 	require.Contains(t, result.Summary, "preserved result")
 
 	child, err := store.GetTask(ctx, "task-child")
@@ -63,9 +63,9 @@ func TestReliabilityEvalTeamDependencyFailurePropagation(t *testing.T) {
 	require.Nil(t, grandchild.Assignee)
 	require.Nil(t, grandchild.LeaseUntil)
 
-	mate, err := store.GetTeammate(ctx, assignee)
+	mate, err := store.GetRunWorker(ctx, assignee)
 	require.NoError(t, err)
-	require.Equal(t, TeammateStateIdle, mate.State)
+	require.Equal(t, RunWorkerStateIdle, mate.State)
 	claims, err := store.ListPathClaims(ctx, teamID)
 	require.NoError(t, err)
 	require.Empty(t, claims)

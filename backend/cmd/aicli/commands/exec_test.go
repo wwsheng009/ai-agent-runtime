@@ -340,9 +340,9 @@ func TestExecuteExecRecoversTerminalTeamSummaryAfterTurnError(t *testing.T) {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	defer teamStore.Close()
-	if _, err := teamStore.CreateTeam(context.Background(), team.Team{
+	if _, err := teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:     "team-done",
-		Status: team.TeamStatusDone,
+		Status: team.RunStatusDone,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}

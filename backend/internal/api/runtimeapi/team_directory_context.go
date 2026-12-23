@@ -74,7 +74,7 @@ func (h *Handler) validateTeamReferenceForAgentChat(
 		return nil, team.ErrTeamResourceInvalid
 	}
 	store := h.getTeamStore()
-	definitions, definitionsOK := store.(team.TeamTemplateRunStore)
+	definitions, definitionsOK := store.(team.Store)
 	blueprints, blueprintsOK := store.(team.TeamTemplateRevisionStore)
 	if !definitionsOK || !blueprintsOK || definitions == nil || blueprints == nil {
 		return nil, team.ErrTeamDirectoryUnavailable

@@ -418,6 +418,10 @@ func (s *SQLiteGlobalAgentRegistryStore) UpsertAgentControlAgent(ctx context.Con
 	// 扫描在 spawn 回滚释放预约之前读到旧快照，就会把刚释放的 stale 行写回
 	// active，导致被释放的预约继续占用 agents.maxThreads。守卫必须在 SQL 内
 	// 判定，索引快照的 Go 侧判空挡不住并发窗口。重新绑定走预约事务，不受影响。
+	executionReleased := 0
+	if record.ExecutionReleased {
+		executionReleased = 1
+	}
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO agent_control_agents (
 			agent_id, root_session_id, parent_agent_id, parent_session_id, session_id, agent_path, depth,
@@ -425,8 +429,8 @@ func (s *SQLiteGlobalAgentRegistryStore) UpsertAgentControlAgent(ctx context.Con
 			difficulty, difficulty_source, difficulty_rationale, route_source, route_warnings_json,
 			fallback_used, fallback_reason, requested_provider, effective_provider, requested_model,
 			effective_model, requested_reasoning_effort, effective_reasoning_effort,
-			requested_permission_mode, effective_permission_mode, status, workspace_path, created_at, updated_at, closed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			requested_permission_mode, effective_permission_mode, status, execution_released, workspace_path, created_at, updated_at, closed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(agent_id) DO UPDATE SET
 			root_session_id = excluded.root_session_id,
 			parent_agent_id = excluded.parent_agent_id,
@@ -511,7 +515,7 @@ func (s *SQLiteGlobalAgentRegistryStore) UpsertAgentControlAgent(ctx context.Con
 		nullAgentString(record.RequestedModel), nullAgentString(record.EffectiveModel),
 		nullAgentString(record.RequestedReasoningEffort), nullAgentString(record.EffectiveReasoningEffort),
 		nullAgentString(record.RequestedPermissionMode), nullAgentString(record.EffectivePermissionMode),
-		record.Status, nullAgentString(record.WorkspacePath), formatAgentTime(record.CreatedAt), formatAgentTime(record.UpdatedAt),
+		record.Status, executionReleased, nullAgentString(record.WorkspacePath), formatAgentTime(record.CreatedAt), formatAgentTime(record.UpdatedAt),
 		nullableAgentTime(record.ClosedAt))
 	if err != nil {
 		return AgentRecord{}, fmt.Errorf("upsert agent control agent: %w", err)
@@ -588,6 +592,7 @@ func (s *SQLiteGlobalAgentRegistryStore) ReserveAgentControlAgentSpawn(ctx conte
 				AND agent_path <> '/root'
 				AND closed_at IS NULL
 				AND status NOT IN (?, ?)
+				AND execution_released = 0
 		`, root.RootSessionID, AgentStatusClosed, AgentStatusStale).Scan(&activeCount); err != nil {
 			return AgentRecord{}, fmt.Errorf("count active agent registry children: %w", err)
 		}
@@ -600,6 +605,11 @@ func (s *SQLiteGlobalAgentRegistryStore) ReserveAgentControlAgentSpawn(ctx conte
 	}
 	if _, err := upsertAgentControlAgentTx(ctx, tx, child); err != nil {
 		return AgentRecord{}, err
+	}
+	// A spawn reservation reacquires an execution slot even if the identity row
+	// previously released its quota when its last turn finalized.
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_control_agents SET execution_released = 0 WHERE agent_id = ?`, child.AgentID); err != nil {
+		return AgentRecord{}, fmt.Errorf("reserve agent execution slot: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return AgentRecord{}, fmt.Errorf("commit agent spawn reservation: %w", err)
@@ -614,6 +624,40 @@ func (s *SQLiteGlobalAgentRegistryStore) ReserveAgentControlAgentSpawn(ctx conte
 	}
 	s.notifyAgentWake(wake)
 	return stored, nil
+}
+
+// SetAgentControlAgentExecutionReleased updates only the execution-occupancy
+// bit of an open identity row. It never changes logical status/closed_at, wakes
+// watchers, or refreshes updated_at (reclaim idleness relies on that age).
+func (s *SQLiteGlobalAgentRegistryStore) SetAgentControlAgentExecutionReleased(ctx context.Context, agentID string, released bool) (bool, error) {
+	if s == nil {
+		return false, fmt.Errorf("agent control agent registry store is not initialized")
+	}
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return false, fmt.Errorf("agent id is required")
+	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return false, err
+	}
+	value := 0
+	if released {
+		value = 1
+	}
+	result, err := db.ExecContext(ctx, `
+		UPDATE agent_control_agents
+		SET execution_released = ?
+		WHERE agent_id = ? AND closed_at IS NULL AND execution_released <> ?
+	`, value, agentID, value)
+	if err != nil {
+		return false, fmt.Errorf("update agent execution occupancy %s: %w", agentID, err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read agent execution occupancy update count: %w", err)
+	}
+	return count > 0, nil
 }
 
 // ReleaseAgentControlAgentSpawn compensates a spawn reservation that never
@@ -696,7 +740,7 @@ func (s *SQLiteGlobalAgentRegistryStore) ListAgentControlAgents(ctx context.Cont
 			difficulty, difficulty_source, difficulty_rationale, route_source, route_warnings_json,
 			fallback_used, fallback_reason, requested_provider, effective_provider, requested_model,
 			effective_model, requested_reasoning_effort, effective_reasoning_effort,
-			requested_permission_mode, effective_permission_mode, status, workspace_path, created_at, updated_at, closed_at
+			requested_permission_mode, effective_permission_mode, status, execution_released, workspace_path, created_at, updated_at, closed_at
 		FROM agent_control_agents
 	`
 	if len(clauses) > 0 {
@@ -818,6 +862,10 @@ func upsertAgentControlAgentTx(ctx context.Context, tx *sql.Tx, record AgentReco
 		record.CreatedAt = now
 	}
 	record.UpdatedAt = now
+	executionReleased := 0
+	if record.ExecutionReleased {
+		executionReleased = 1
+	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO agent_control_agents (
 			agent_id, root_session_id, parent_agent_id, parent_session_id, session_id, agent_path, depth,
@@ -825,8 +873,8 @@ func upsertAgentControlAgentTx(ctx context.Context, tx *sql.Tx, record AgentReco
 			difficulty, difficulty_source, difficulty_rationale, route_source, route_warnings_json,
 			fallback_used, fallback_reason, requested_provider, effective_provider, requested_model,
 			effective_model, requested_reasoning_effort, effective_reasoning_effort,
-			requested_permission_mode, effective_permission_mode, status, workspace_path, created_at, updated_at, closed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			requested_permission_mode, effective_permission_mode, status, execution_released, workspace_path, created_at, updated_at, closed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(agent_id) DO UPDATE SET
 			root_session_id = excluded.root_session_id,
 			parent_agent_id = excluded.parent_agent_id,
@@ -905,7 +953,7 @@ func upsertAgentControlAgentTx(ctx context.Context, tx *sql.Tx, record AgentReco
 		nullAgentString(record.RequestedModel), nullAgentString(record.EffectiveModel),
 		nullAgentString(record.RequestedReasoningEffort), nullAgentString(record.EffectiveReasoningEffort),
 		nullAgentString(record.RequestedPermissionMode), nullAgentString(record.EffectivePermissionMode),
-		record.Status, nullAgentString(record.WorkspacePath), formatAgentTime(record.CreatedAt), formatAgentTime(record.UpdatedAt),
+		record.Status, executionReleased, nullAgentString(record.WorkspacePath), formatAgentTime(record.CreatedAt), formatAgentTime(record.UpdatedAt),
 		nullableAgentTime(record.ClosedAt))
 	if err != nil {
 		return AgentRecord{}, fmt.Errorf("upsert agent control agent: %w", err)
@@ -955,7 +1003,7 @@ func (s *SQLiteGlobalAgentRegistryStore) ReactivateAgentControlAgent(ctx context
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE agent_control_agents
-		SET status = ?, closed_at = NULL, updated_at = ?
+		SET status = ?, closed_at = NULL, updated_at = ?, execution_released = 1
 		WHERE agent_id = ?
 			AND (closed_at IS NOT NULL OR status IN (?, ?))
 	`, AgentStatusActive, formatAgentTime(time.Now().UTC()), agentID, AgentStatusClosed, AgentStatusStale)
@@ -1002,7 +1050,7 @@ func (s *SQLiteGlobalAgentRegistryStore) markAgentControlAgentSubtreeTerminal(ct
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE agent_control_agents
-		SET status = ?, closed_at = ?, updated_at = ?
+		SET status = ?, closed_at = ?, updated_at = ?, execution_released = 1
 		WHERE root_session_id = ?
 			AND (agent_path = ? OR agent_path LIKE ?)
 			AND closed_at IS NULL
@@ -1335,7 +1383,7 @@ func (s *SQLiteGlobalAgentRegistryStore) getAgentControlAgentByID(ctx context.Co
 			difficulty, difficulty_source, difficulty_rationale, route_source, route_warnings_json,
 			fallback_used, fallback_reason, requested_provider, effective_provider, requested_model,
 			effective_model, requested_reasoning_effort, effective_reasoning_effort,
-			requested_permission_mode, effective_permission_mode, status, workspace_path, created_at, updated_at, closed_at
+			requested_permission_mode, effective_permission_mode, status, execution_released, workspace_path, created_at, updated_at, closed_at
 		FROM agent_control_agents
 		WHERE agent_id = ?
 	`, strings.TrimSpace(agentID))
@@ -1714,6 +1762,7 @@ func (s *SQLiteGlobalAgentRegistryStore) init(ctx context.Context) error {
 			requested_permission_mode TEXT,
 			effective_permission_mode TEXT,
 			status TEXT NOT NULL,
+			execution_released INTEGER NOT NULL DEFAULT 0,
 			workspace_path TEXT,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
@@ -1822,6 +1871,7 @@ func (s *SQLiteGlobalAgentRegistryStore) ensureAgentControlAgentRouteColumns(ctx
 		{Name: "effective_reasoning_effort", SQL: "ALTER TABLE agent_control_agents ADD COLUMN effective_reasoning_effort TEXT"},
 		{Name: "requested_permission_mode", SQL: "ALTER TABLE agent_control_agents ADD COLUMN requested_permission_mode TEXT"},
 		{Name: "effective_permission_mode", SQL: "ALTER TABLE agent_control_agents ADD COLUMN effective_permission_mode TEXT"},
+		{Name: "execution_released", SQL: "ALTER TABLE agent_control_agents ADD COLUMN execution_released INTEGER NOT NULL DEFAULT 0"},
 		{Name: "workspace_path", SQL: "ALTER TABLE agent_control_agents ADD COLUMN workspace_path TEXT"},
 	}
 	for _, column := range columns {
@@ -1866,12 +1916,16 @@ func scanAgentRecord(scanner agentRecordScanner) (AgentRecord, error) {
 		effectiveModel           sql.NullString
 		requestedReasoningEffort sql.NullString
 		effectiveReasoningEffort sql.NullString
-		requestedPermissionMode  sql.NullString
-		effectivePermissionMode  sql.NullString
-		workspacePath            sql.NullString
-		createdRaw               string
-		updatedRaw               string
-		closedRaw                sql.NullString
+		// execution_released is scanned below so the quota count and
+		// ListAgentControlAgents share one persisted occupancy bit.
+		// requested_permission_mode is kept with the route columns above.
+		requestedPermissionMode sql.NullString
+		effectivePermissionMode sql.NullString
+		executionReleased       int
+		workspacePath           sql.NullString
+		createdRaw              string
+		updatedRaw              string
+		closedRaw               sql.NullString
 	)
 	if err := scanner.Scan(&record.Seq, &record.AgentID, &record.RootSessionID, &parentAgentID, &parentSessionID,
 		&sessionID, &record.AgentPath, &record.Depth, &agentType, &nickname, &workflow, &teamID,
@@ -1880,7 +1934,7 @@ func scanAgentRecord(scanner agentRecordScanner) (AgentRecord, error) {
 		&requestedProvider, &effectiveProvider, &requestedModel, &effectiveModel,
 		&requestedReasoningEffort, &effectiveReasoningEffort,
 		&requestedPermissionMode, &effectivePermissionMode,
-		&record.Status, &workspacePath, &createdRaw, &updatedRaw, &closedRaw); err != nil {
+		&record.Status, &executionReleased, &workspacePath, &createdRaw, &updatedRaw, &closedRaw); err != nil {
 		return AgentRecord{}, err
 	}
 	record.ParentAgentID = parentAgentID.String
@@ -1909,6 +1963,7 @@ func scanAgentRecord(scanner agentRecordScanner) (AgentRecord, error) {
 	record.EffectiveReasoningEffort = effectiveReasoningEffort.String
 	record.RequestedPermissionMode = requestedPermissionMode.String
 	record.EffectivePermissionMode = effectivePermissionMode.String
+	record.ExecutionReleased = executionReleased != 0
 	record.WorkspacePath = workspacePath.String
 	if createdRaw != "" {
 		record.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)

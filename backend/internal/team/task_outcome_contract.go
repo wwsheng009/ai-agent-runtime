@@ -158,7 +158,7 @@ func TaskOutcomePromptLines(allowed ...TaskOutcomeStatus) []string {
 	statusSummary := strings.Join(statuses, "|")
 	statusDescription := joinTaskOutcomeStatuses(allowed...)
 	return []string{
-		"- Prefer calling team_task_report for terminal task state changes. If you do not call team_task_report or team_task_block, end your final response with a structured status block.",
+		"- Call team_task_report for terminal task state changes. If you do not call it, end your final response with a structured status block.",
 		"- Omit team_task_report.task_id in normal teammate reports: the runtime resolves the current projected task automatically. Never pass a Plan task ID such as review.implement as task_id.",
 		"- Once you have the deliverable, call team_task_report immediately; do not repeat team_task_spec or team_task_context reads.",
 		fmt.Sprintf("- Preferred format: ```json {\"task_status\":\"%s\",\"summary\":\"...\",\"blocker\":\"...\",\"handoff_to\":\"...\"} ```", statusSummary),
@@ -264,7 +264,8 @@ func ValidateTaskOutcomeContract(outcome TaskOutcomeContract) (TaskOutcomeContra
 	return outcome, nil
 }
 
-// NormalizeTaskOutcomeContract applies legacy summary-only compatibility or validates an explicit structured contract.
+// NormalizeTaskOutcomeContract applies the caller's default status when an
+// internal result omits status fields, and validates explicit structured contracts.
 func NormalizeTaskOutcomeContract(defaultStatus TaskOutcomeStatus, outcome TaskOutcomeContract) (TaskOutcomeContract, bool, error) {
 	outcome.Status = TaskOutcomeStatus(strings.ToLower(strings.TrimSpace(string(outcome.Status))))
 	outcome.Summary = strings.TrimSpace(outcome.Summary)

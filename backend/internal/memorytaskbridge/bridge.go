@@ -83,7 +83,7 @@ func ConsumeTeamEvent(ctx context.Context, event team.TeamEvent, deps Dependenci
 	if task == nil {
 		return false, fmt.Errorf("memorytaskbridge: task %s not found", taskID)
 	}
-	record, err := deps.TeamStore.GetTeam(ctx, teamID)
+	record, err := deps.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return false, fmt.Errorf("memorytaskbridge: load team %s: %w", teamID, err)
 	}
@@ -155,14 +155,14 @@ func taskSessionID(
 	store team.Store,
 	payload map[string]interface{},
 	task *team.Task,
-	record *team.Team,
+	record *team.RunRecord,
 ) (string, error) {
 	assignee := payloadString(payload, "assignee")
 	if assignee == "" && task != nil && task.Assignee != nil {
 		assignee = strings.TrimSpace(*task.Assignee)
 	}
 	if assignee != "" {
-		teammate, err := store.GetTeammate(ctx, assignee)
+		teammate, err := store.GetRunWorker(ctx, assignee)
 		if err != nil {
 			return "", fmt.Errorf("memorytaskbridge: load teammate %s: %w", assignee, err)
 		}

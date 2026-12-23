@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
-import { type RuntimeTeamRoutePreview } from "@/lib/runtime-api";
+import { type RuntimeTeamRunRoutePreview } from "@/lib/runtime-api";
 
 function routePreviewString(
   route: Record<string, unknown> | undefined,
@@ -14,7 +14,7 @@ function routePreviewString(
 export function RunRoutePreviewList({
   previews,
 }: {
-  previews: RuntimeTeamRoutePreview[];
+  previews: RuntimeTeamRunRoutePreview[];
 }) {
   const { t } = useTranslation("workspace");
 
@@ -79,7 +79,7 @@ export function RunRoutePreviewList({
 
         return (
           <article
-            key={`${preview.task_id ?? "task"}-${preview.teammate_id ?? "member"}-${index}`}
+            key={`${preview.task_id ?? "task"}-${preview.worker_id ?? "worker"}-${index}`}
             className="rounded-control border border-border bg-surface-solid px-3 py-2"
           >
             <div className="flex flex-wrap items-center gap-1.5">
@@ -91,10 +91,10 @@ export function RunRoutePreviewList({
                   })}
                 </span>
               ) : null}
-              {preview.teammate_id ? (
+              {preview.worker_id ? (
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  {t("panels.teamsPanels.runs.routePreviewTeammate", {
-                    id: preview.teammate_id,
+                  {t("panels.teamsPanels.runs.routePreviewWorker", {
+                    id: preview.worker_id,
                   })}
                 </span>
               ) : null}

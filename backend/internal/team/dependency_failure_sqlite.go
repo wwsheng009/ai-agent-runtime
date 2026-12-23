@@ -63,7 +63,7 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE team_run_workers SET state = ?, updated_at = ?
 					WHERE id = ? AND run_id = ?
-				`, string(TeammateStateIdle), formatTime(now), failure.Assignee, teamID); err != nil {
+				`, string(RunWorkerStateIdle), formatTime(now), failure.Assignee, teamID); err != nil {
 					return fmt.Errorf("release dependency-blocked teammate: %w", err)
 				}
 			}

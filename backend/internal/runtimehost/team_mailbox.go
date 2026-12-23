@@ -13,7 +13,7 @@ import (
 
 // ReportTerminalTeamMailbox handles OnTerminal after the summary commit. Do
 // not tie delivery to the lifetime of the loop that just stopped.
-func ReportTerminalTeamMailbox(ctx context.Context, store team.Store, mailbox agentmailbox.Store, teamID string, result team.TerminalTeamResult) {
+func ReportTerminalTeamMailbox(ctx context.Context, store team.Store, mailbox agentmailbox.Store, teamID string, result team.TerminalRunResult) {
 	teamID = strings.TrimSpace(teamID)
 	if store == nil || mailbox == nil || teamID == "" || !result.Terminal {
 		return
@@ -35,10 +35,10 @@ func ReplayTerminalTeamReports(ctx context.Context, store team.Store, mailbox ag
 		ctx = context.Background()
 	}
 	cutoff := time.Now().Add(-48 * time.Hour)
-	for _, status := range []team.TeamStatus{
-		team.TeamStatusDone, team.TeamStatusFailed, team.TeamStatusPartiallyCompleted, team.TeamStatusCanceled,
+	for _, status := range []team.RunStatus{
+		team.RunStatusDone, team.RunStatusFailed, team.RunStatusPartiallyCompleted, team.RunStatusCanceled,
 	} {
-		records, err := store.ListTeams(ctx, team.TeamFilter{Status: status, Limit: 1000})
+		records, err := store.ListRuns(ctx, team.RunFilter{Status: status, Limit: 1000})
 		if err != nil {
 			continue
 		}
@@ -46,7 +46,7 @@ func ReplayTerminalTeamReports(ctx context.Context, store team.Store, mailbox ag
 			if ctx.Err() != nil {
 				return
 			}
-			result := team.TerminalTeamResult{Terminal: true, Status: status}
+			result := team.TerminalRunResult{Terminal: true, Status: status}
 			if err := deliverTerminalTeamReport(ctx, store, mailbox, record.ID, result, cutoff); err != nil {
 				logger.Warnf("team mailbox replay failed: team=%s: %v", record.ID, err)
 			}
@@ -54,7 +54,7 @@ func ReplayTerminalTeamReports(ctx context.Context, store team.Store, mailbox ag
 	}
 }
 
-func deliverTerminalTeamReport(ctx context.Context, store team.Store, mailbox agentmailbox.Store, teamID string, result team.TerminalTeamResult, cutoff time.Time) error {
+func deliverTerminalTeamReport(ctx context.Context, store team.Store, mailbox agentmailbox.Store, teamID string, result team.TerminalRunResult, cutoff time.Time) error {
 	ref, err := team.ReadTeamRunTerminalRef(ctx, store, teamID)
 	if err != nil || ref == nil || ref.SourceSessionID == "" {
 		return err

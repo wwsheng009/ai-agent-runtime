@@ -41,7 +41,7 @@ func TestAPITeamSummaryBusyLeadUsesIsolatedActor(t *testing.T) {
 	lead.SetContext(sessionmeta.Model, "summary-model")
 	lead.SetContext(sessionmeta.ReasoningEffort, "high")
 	require.NoError(t, manager.Update(ctx, lead))
-	teamID, err := store.CreateTeam(ctx, team.Team{LeadSessionID: lead.ID, Status: team.TeamStatusDone})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{LeadSessionID: lead.ID, Status: team.RunStatusDone})
 	require.NoError(t, err)
 
 	busy := newSessionAgentBlockingProvider("blocking-provider")

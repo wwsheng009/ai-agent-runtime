@@ -36,10 +36,10 @@ func TestResumeUnifiedPromptRenderedAfterStaleAmbientTeam(t *testing.T) {
 	t.Cleanup(func() { _ = teamStore.Close() })
 
 	const sessionID = "sess-stale-team"
-	_, err = teamStore.CreateTeam(context.Background(), team.Team{
+	_, err = teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-stale-1",
 		LeadSessionID: sessionID,
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 		CreatedAt:     time.Now().UTC(),
 		UpdatedAt:     time.Now().UTC(),
 	})
@@ -105,9 +105,9 @@ func TestResumeUnifiedPromptRenderedAfterStaleAmbientTeam(t *testing.T) {
 	awaitUnifiedPresenterIdle(t, coordinator)
 
 	// 团队必须被判定终止，且主循环第一轮不再阻塞等待其 terminal。
-	record, err := teamStore.GetTeam(context.Background(), "team-stale-1")
+	record, err := teamStore.GetRun(context.Background(), "team-stale-1")
 	require.NoError(t, err)
-	if record == nil || !team.IsTerminalTeamStatus(record.Status) {
+	if record == nil || !team.IsTerminalRunStatus(record.Status) {
 		t.Fatalf("stale active team not reconciled to terminal state, got %+v", record)
 	}
 	binding := resolvedInteractiveTeamBinding(session)
@@ -157,10 +157,10 @@ func TestResumeReconcilePausesEmptyActiveAmbientTeam(t *testing.T) {
 		sessionID = "sess-empty-team"
 		teamID    = "team-empty"
 	)
-	_, err = teamStore.CreateTeam(context.Background(), team.Team{
+	_, err = teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: sessionID,
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	require.NoError(t, err)
 
@@ -195,9 +195,9 @@ func TestResumeReconcilePausesEmptyActiveAmbientTeam(t *testing.T) {
 	}
 	restoreLocalRuntimeHostTeamState(session)
 
-	record, err := teamStore.GetTeam(context.Background(), teamID)
+	record, err := teamStore.GetRun(context.Background(), teamID)
 	require.NoError(t, err)
-	if record == nil || record.Status != team.TeamStatusPaused {
+	if record == nil || record.Status != team.RunStatusPaused {
 		t.Fatalf("empty recovered team status = %+v, want paused", record)
 	}
 	if lifecycle.Pending(context.Background(), teamID) {

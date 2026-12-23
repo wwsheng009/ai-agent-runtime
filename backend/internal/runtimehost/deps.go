@@ -106,6 +106,8 @@ type Deps struct {
 	// TurnDigestSink records bounded turn digests for the memory outbox.
 	// Nil disables the runtime write path without changing actor behavior.
 	TurnDigestSink chat.TurnDigestSink
+	// DirectClose is the recipient-owned durable close intent hook (optional).
+	DirectClose *chat.DirectCloseHooks
 	// Logf 是执行核日志（可空）。
 	Logf func(format string, args ...any)
 	// Cleanup releases host-owned resources created by PrepareAgent (for

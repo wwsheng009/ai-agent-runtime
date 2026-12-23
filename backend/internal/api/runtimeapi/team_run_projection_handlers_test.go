@@ -91,16 +91,16 @@ func TestTeamRunProjectionAPIReadsDraftAndStartedRuns(t *testing.T) {
 	assert.Zero(t, draftTaskPayload.Count)
 	assert.Equal(t, "supported", draftTaskPayload.Capabilities["run_tasks_read"])
 
-	draftMates := doRequest("/api/runtime/team-runs/"+runID+"/teammates", "alice-workspace-a")
-	require.Equal(t, http.StatusOK, draftMates.Code, draftMates.Body.String())
-	assert.NotContains(t, draftMates.Body.String(), "legacy_team_id")
-	var draftMatePayload struct {
-		Teammates    []team.Teammate   `json:"teammates"`
+	draftWorkers := doRequest("/api/runtime/team-runs/"+runID+"/workers", "alice-workspace-a")
+	require.Equal(t, http.StatusOK, draftWorkers.Code, draftWorkers.Body.String())
+	assert.NotContains(t, draftWorkers.Body.String(), "legacy_team_id")
+	var draftWorkerPayload struct {
+		Workers      []team.RunWorker  `json:"workers"`
 		Capabilities map[string]string `json:"capabilities"`
 	}
-	require.NoError(t, json.Unmarshal(draftMates.Body.Bytes(), &draftMatePayload))
-	assert.Empty(t, draftMatePayload.Teammates)
-	assert.Equal(t, "supported", draftMatePayload.Capabilities["run_teammates_read"])
+	require.NoError(t, json.Unmarshal(draftWorkers.Body.Bytes(), &draftWorkerPayload))
+	assert.Empty(t, draftWorkerPayload.Workers)
+	assert.Equal(t, "supported", draftWorkerPayload.Capabilities["run_workers_read"])
 
 	started, err := store.StartTeamRun(context.Background(), team.TeamRunStartRequest{
 		OwnerID:         "alice",
@@ -116,6 +116,8 @@ func TestTeamRunProjectionAPIReadsDraftAndStartedRuns(t *testing.T) {
 	startedTasks := doRequest("/api/runtime/team-runs/"+runID+"/tasks", "alice-workspace-a")
 	require.Equal(t, http.StatusOK, startedTasks.Code, startedTasks.Body.String())
 	assert.NotContains(t, startedTasks.Body.String(), "legacy_team_id")
+	assert.NotContains(t, startedTasks.Body.String(), `"team_id"`)
+	assert.Contains(t, startedTasks.Body.String(), `"run_id":"`+runID+`"`)
 	var startedTaskPayload struct {
 		Tasks        []team.Task         `json:"tasks"`
 		Count        int                 `json:"count"`
@@ -138,34 +140,36 @@ func TestTeamRunProjectionAPIReadsDraftAndStartedRuns(t *testing.T) {
 	require.Len(t, startedTaskPayload.Dependencies[reportID], 1)
 	assert.Equal(t, inspectID, startedTaskPayload.Dependencies[reportID][0])
 
-	startedMates := doRequest("/api/runtime/team-runs/"+runID+"/teammates", "alice-workspace-a")
-	require.Equal(t, http.StatusOK, startedMates.Code, startedMates.Body.String())
-	var startedMatePayload struct {
-		Teammates []team.Teammate `json:"teammates"`
-		Count     int             `json:"count"`
+	startedWorkers := doRequest("/api/runtime/team-runs/"+runID+"/workers", "alice-workspace-a")
+	require.Equal(t, http.StatusOK, startedWorkers.Code, startedWorkers.Body.String())
+	var startedWorkerPayload struct {
+		Workers []team.RunWorker `json:"workers"`
+		Count   int              `json:"count"`
 	}
-	require.NoError(t, json.Unmarshal(startedMates.Body.Bytes(), &startedMatePayload))
-	assert.Len(t, startedMatePayload.Teammates, 2)
-	for _, mate := range startedMatePayload.Teammates {
-		assert.Equal(t, runID, mate.TeamID)
+	require.NoError(t, json.Unmarshal(startedWorkers.Body.Bytes(), &startedWorkerPayload))
+	assert.Len(t, startedWorkerPayload.Workers, 2)
+	for _, worker := range startedWorkerPayload.Workers {
+		assert.Equal(t, runID, worker.TeamID)
 	}
-	assert.Equal(t, 2, startedMatePayload.Count)
+	assert.NotContains(t, startedWorkers.Body.String(), `"team_id"`)
+	assert.Contains(t, startedWorkers.Body.String(), `"run_id":"`+runID+`"`)
+	assert.Equal(t, 2, startedWorkerPayload.Count)
 
-	filtered := doRequest("/api/runtime/team-runs/"+runID+"/teammates?state=idle&limit=1", "alice-workspace-a")
+	filtered := doRequest("/api/runtime/team-runs/"+runID+"/workers?state=idle&limit=1", "alice-workspace-a")
 	require.Equal(t, http.StatusOK, filtered.Code, filtered.Body.String())
 	var filteredPayload struct {
-		Teammates []team.Teammate `json:"teammates"`
-		Count     int             `json:"count"`
+		Workers []team.RunWorker `json:"workers"`
+		Count   int              `json:"count"`
 	}
 	require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &filteredPayload))
-	assert.Len(t, filteredPayload.Teammates, 1)
+	assert.Len(t, filteredPayload.Workers, 1)
 
 	// Run identity is scoped by owner and workspace: neither a different
 	// workspace nor a different owner can read the projection.
 	for _, key := range []string{"alice-workspace-b", "bob-workspace-a"} {
 		response := doRequest("/api/runtime/team-runs/"+runID+"/tasks", key)
 		assert.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
-		response = doRequest("/api/runtime/team-runs/"+runID+"/teammates", key)
+		response = doRequest("/api/runtime/team-runs/"+runID+"/workers", key)
 		assert.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
 	}
 }

@@ -33,7 +33,7 @@ func (c *localAgentResultReader) resolution(ctx context.Context, parentSessionID
 	if c == nil || c.host == nil || c.host.TeamStore == nil {
 		return sessionID, ""
 	}
-	teams, err := c.host.TeamStore.ListTeams(ctx, team.TeamFilter{})
+	teams, err := c.host.TeamStore.ListRuns(ctx, team.RunFilter{})
 	if err != nil {
 		return sessionID, ""
 	}
@@ -46,7 +46,7 @@ func (c *localAgentResultReader) resolution(ctx context.Context, parentSessionID
 		if teamID == "" {
 			continue
 		}
-		if record.Status == team.TeamStatusActive {
+		if record.Status == team.RunStatusActive {
 			return teamID, teamID
 		}
 		if fallback == "" {

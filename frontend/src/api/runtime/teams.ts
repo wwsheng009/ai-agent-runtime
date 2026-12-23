@@ -31,7 +31,7 @@ export {
   listRuntimeTeamRunEvents,
   listRuntimeTeamRunGates,
   listRuntimeTeamRunTasks,
-  listRuntimeTeamRunTeammates,
+  listRuntimeTeamRunWorkers,
   pauseRuntimeTeamRun,
   previewRuntimeTeamPrompt,
   proposeRuntimeTeamRunPlan,

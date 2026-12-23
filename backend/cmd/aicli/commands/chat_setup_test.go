@@ -1814,18 +1814,18 @@ func TestRestoreLocalRuntimeHostTeamState_ReplaysTerminalTeamStateWithoutDuplica
 		teammateSessionID = "mate-session"
 		summaryText       = "restored lead summary"
 	)
-	if _, err := teamStore.CreateTeam(context.Background(), team.Team{
+	if _, err := teamStore.CreateRun(context.Background(), team.RunRecord{
 		ID:            teamID,
 		LeadSessionID: runtimeSession.ID,
-		Status:        team.TeamStatusDone,
+		Status:        team.RunStatusDone,
 	}); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
-	if _, err := teamStore.UpsertTeammate(context.Background(), team.Teammate{
+	if _, err := teamStore.UpsertRunWorker(context.Background(), team.RunWorker{
 		ID:        teammateID,
 		TeamID:    teamID,
 		SessionID: teammateSessionID,
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}); err != nil {
 		t.Fatalf("UpsertTeammate: %v", err)
 	}
@@ -1833,7 +1833,7 @@ func TestRestoreLocalRuntimeHostTeamState_ReplaysTerminalTeamStateWithoutDuplica
 		Type:   "team.completed",
 		TeamID: teamID,
 		Payload: map[string]interface{}{
-			"status": string(team.TeamStatusDone),
+			"status": string(team.RunStatusDone),
 		},
 	}); err != nil {
 		t.Fatalf("AppendTeamEvent completed: %v", err)
@@ -1966,7 +1966,7 @@ func TestComposeLocalChatSystemPrompt_IncludesWorkspaceGuidance(t *testing.T) {
 		`Interpret "当前目录", ".", and relative paths as relative to the current workspace root unless the user explicitly says otherwise.`,
 		"If the user asks to inspect or search the current workspace, do that directly instead of asking which current directory they mean.",
 		"When planning file or directory work, only use paths that you directly confirmed from tool output in the current workspace. Do not invent sibling directories or extrapolate missing paths from naming patterns.",
-		"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, team_task_report, and team_task_block require an active Team Run. Ordinary subagent_spawn children only support completion_requirement=none; use team_run_create + team_run_start or a Team assignment when a structured complete_task outcome is required.",
+		"Team collaboration tools such as team_task_spec, team_task_context, team_send, team_mailbox, and team_task_report require an active Team Run. Ordinary subagent_spawn children only support completion_requirement=none; use team_run_create + team_run_start or a Team assignment when a structured complete_task outcome is required.",
 		`When calling team tools, leave teammate session_id unset unless you truly need a fixed explicit session. Never use session_id="current" for teammates.`,
 		"team_run_create only creates an inert draft and returns preflight findings; it does not start work.",
 		"team_run_start requires explicit user approval and starts the Run from that draft.",

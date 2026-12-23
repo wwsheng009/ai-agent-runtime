@@ -77,14 +77,18 @@ type atomicTaskPlanStore interface {
 	) error
 }
 
-// InitialPlan asks the lead to produce an initial DAG plan.
-func (p *LeadPlanner) InitialPlan(ctx context.Context, team Team, goal string) (*PlanResult, error) {
+// InitialPlan asks the lead to produce an initial DAG for an internal runtime
+// Run. Product Runs use draft Plan proposals and freeze the Plan at start.
+func (p *LeadPlanner) InitialPlan(ctx context.Context, team RunRecord, goal string) (*PlanResult, error) {
 	if p == nil || p.Sessions == nil {
 		return nil, fmt.Errorf("lead planner sessions are not configured")
 	}
 	teamID := strings.TrimSpace(team.ID)
 	if teamID == "" {
 		return nil, fmt.Errorf("team id is required")
+	}
+	if _, productRun := teamRunProjectionRunID(teamID); productRun {
+		return nil, ErrTeamRunPlanFrozen
 	}
 	leadSession := strings.TrimSpace(team.LeadSessionID)
 	if leadSession == "" {
@@ -104,21 +108,21 @@ func (p *LeadPlanner) InitialPlan(ctx context.Context, team Team, goal string) (
 }
 
 // ReplanOnFailure asks the lead to generate additional tasks after a failure.
-func (p *LeadPlanner) ReplanOnFailure(ctx context.Context, team Team, failed Task) (*PlanResult, error) {
+func (p *LeadPlanner) ReplanOnFailure(ctx context.Context, team RunRecord, failed Task) (*PlanResult, error) {
 	return p.replanOnFailure(ctx, team, failed, 0)
 }
 
 // ReplanOnFailureWithVersion asks the lead to generate additional tasks after a
 // failure and atomically persists them only when the failed task still has the
 // caller's expected version.
-func (p *LeadPlanner) ReplanOnFailureWithVersion(ctx context.Context, team Team, failed Task, expectedVersion int64) (*PlanResult, error) {
+func (p *LeadPlanner) ReplanOnFailureWithVersion(ctx context.Context, team RunRecord, failed Task, expectedVersion int64) (*PlanResult, error) {
 	if expectedVersion <= 0 {
 		return nil, fmt.Errorf("expected task version is required for versioned replan")
 	}
 	return p.replanOnFailure(ctx, team, failed, expectedVersion)
 }
 
-func (p *LeadPlanner) replanOnFailure(ctx context.Context, team Team, failed Task, expectedVersion int64) (*PlanResult, error) {
+func (p *LeadPlanner) replanOnFailure(ctx context.Context, team RunRecord, failed Task, expectedVersion int64) (*PlanResult, error) {
 	if p == nil || p.Sessions == nil {
 		return nil, fmt.Errorf("lead planner sessions are not configured")
 	}
@@ -135,6 +139,9 @@ func (p *LeadPlanner) replanOnFailure(ctx context.Context, team Team, failed Tas
 	if failedTeamID := strings.TrimSpace(failed.TeamID); failedTeamID != "" &&
 		!strings.EqualFold(failedTeamID, teamID) {
 		return nil, fmt.Errorf("failed task does not belong to team: %s", strings.TrimSpace(failed.ID))
+	}
+	if _, productRun := teamRunProjectionRunID(teamID); productRun {
+		return nil, ErrTeamRunPlanFrozen
 	}
 	leadSession := strings.TrimSpace(team.LeadSessionID)
 	if leadSession == "" {
@@ -176,11 +183,11 @@ func (p *LeadPlanner) FinalSummaryDetailed(ctx context.Context, teamID string) (
 		return nil, fmt.Errorf("lead planner is nil")
 	}
 	var (
-		team  *Team
+		team  *RunRecord
 		tasks []Task
 	)
 	if p.Store != nil {
-		loaded, err := p.Store.GetTeam(ctx, teamID)
+		loaded, err := p.Store.GetRun(ctx, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -319,6 +326,9 @@ func (p *LeadPlanner) materializePlan(ctx context.Context, teamID string, payloa
 }
 
 func (p *LeadPlanner) materializePlanWithFence(ctx context.Context, teamID string, payload *planPayload, failedTaskID string, expectedVersion int64) (*PlanResult, error) {
+	if _, productRun := teamRunProjectionRunID(teamID); productRun {
+		return nil, ErrTeamRunPlanFrozen
+	}
 	if payload == nil || len(payload.Tasks) == 0 {
 		return nil, fmt.Errorf("plan payload is empty")
 	}

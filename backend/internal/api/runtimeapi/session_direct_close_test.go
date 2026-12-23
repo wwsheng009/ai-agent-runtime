@@ -115,6 +115,7 @@ func newAPIDirectCloseFixture(t *testing.T, provider runtimellm.Provider) (*Hand
 			StateStore:   runtimeStore,
 			EventStore:   runtimeStore,
 			EventBus:     bus,
+			DirectClose:  apiDirectCloseHooks(handler),
 		})
 	})
 	t.Cleanup(handler.sessionHub.StopAll)
@@ -215,6 +216,10 @@ func TestSessionAgentControllerDirectCloseRunningChildReportsCanceledThroughMail
 	event := apiDirectTerminalEvent(t, runtimeStore, childID)
 	require.Equal(t, "agent_session_closed", event.Payload["cancel_reason"])
 	require.Equal(t, "agent_session_closed", event.Payload["close_reason"])
+	require.Eventually(t, func() bool {
+		intent, found, err := mailbox.ReadDirectCloseIntent(context.Background(), key)
+		return err == nil && found && intent.Phase == agentmailbox.DirectClosePhaseClosed
+	}, 3*time.Second, 10*time.Millisecond, "API recipient close must complete its durable close-intent audit row")
 
 	pending, err := mailbox.ListPendingMessages(context.Background(), time.Now().UTC().Add(time.Second), 32)
 	require.NoError(t, err)

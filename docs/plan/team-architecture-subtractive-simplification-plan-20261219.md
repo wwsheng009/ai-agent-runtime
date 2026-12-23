@@ -1,6 +1,6 @@
 # Team 架构减法优化方案（功能保留、结构收敛）
 
-> 状态：部分实施（P2 已落地，P1 已收口；独立 Workflow/TeamProfile registry 已收敛，Blueprint 内嵌 RoleSpec，Agent Definition 与 Team 角色统一为共享 RoleSpec 冻结快照，TeamTemplate 命名已统一；P3 已将运行时执行身份统一为 Run ID，并通过 migrations 50~54 删除 `teams`/`teammates` 与 `team_runs.compatibility_mode`，将 runtime worker 收敛为 `team_run_workers`、删除 `team_task_signals` 双写并让 `team_runs` 直接拥有 runtime 状态/时间戳，同时将 events/path claims/mailbox receipts/owner leases 统一为 `team_run_*` + `run_id`，移除 AgentControl task/mailbox/wake 的旧 Store fallback；P4 已删除 legacy `/teams/*` HTTP 路由/失效 skillsapi client，将 Team 视图 URL 收敛为 `templates`，并完成前端 `team-blueprint-*` 组件、DOM id 与 `panels.teamsPanels.blueprints.*` i18n namespace 的模板命名清理；内部 `Team`/`Teammate` Go 适配视图、shared task/服务命名与 orchestrator/supervisor 服务收敛、P4 最终验收仍未完成，见 §11/§12）
+> 状态：部分实施（P2 已落地，P1 已收口；独立 Workflow/TeamProfile registry 已收敛，Blueprint 内嵌 RoleSpec，Agent Definition 与 Team 角色统一为共享 RoleSpec 冻结快照，TeamTemplate 命名已统一；P3 已将运行时执行身份统一为 Run ID，并通过 migrations 50~54 删除 `teams`/`teammates` 与 `team_runs.compatibility_mode`，将 runtime worker 收敛为 `team_run_workers`、删除 `team_task_signals` 双写并让 `team_runs` 直接拥有 runtime 状态/时间戳，同时将 events/path claims/mailbox receipts/owner leases 统一为 `team_run_*` + `run_id`，移除 AgentControl task/mailbox/wake 的旧 Store fallback；Store CRUD 已统一为 Run/Worker，运行时 Go 类型与 runner 已收敛为 `RunRecord` / `RunWorker` / `WorkerRunner`，终态 reconciliation 与 worker conflict/helper 命名同步收敛；Run 执行读取 API 已统一为 `/team-runs/{id}/tasks|workers`、`run_tasks_read` / `run_workers_read`，Task/Worker/Event 投影响应以 `run_id` 标识作用域，前端已删除失效的 legacy Team/Teammate 执行 DTO；API/CLI 共用的 bounded terminal-event replay 读取与类型筛选已收敛到 `team.ReadReplayableTeamLifecycleEvents`；P4 已删除 legacy `/teams/*` HTTP 路由/失效 skillsapi client，将 Team 视图 URL 收敛为 `templates`，并完成前端 `team-blueprint-*` 组件、DOM id 与 `panels.teamsPanels.blueprints.*` i18n namespace 的模板命名清理；API/CLI/Chat/supervisor 的共享服务边界，以及 AgentControl/shared task/tool/preflight/outcome 协议里剩余的 `team_id` / `TeammateID` 命名收敛与 P4 最终验收仍未完成，见 §11/§12）
 > 日期：2026-12-19
 > 范围：`backend/internal/team`、`backend/internal/runtimehost`、`backend/internal/api/runtimeapi`、`backend/internal/toolbroker`、`backend/cmd/aicli`、前端 `runtime-teams`、相关持久化与文档
 > 当前架构基线：[team-architecture.md](../architecture/team-architecture.md)
@@ -1008,7 +1008,7 @@ GOMAXPROCS=2 go test -p 1 ./internal/team \
 
 - migration 50 `team_run_owned_workers`：新增 `team_run_workers`（`id`、`run_id`、`name`、`member_key`、`session_id`、`state`、`last_heartbeat`、`capabilities_json`、时间戳）并迁移 `teammates` 行，随后删除 `teammates`；活跃读写（`sqlite_store.go`、`agent_task_registry.go`、`dependency_failure_sqlite.go`、`team_run_start.go`、`team_run_gate_sqlite.go`、`terminal_state.go`、`sessionpurge`）全部改用 `team_run_workers.run_id`，不再存在 `teammates` 物理表或活动 SQL；
 - migration 51 `drop_team_task_signal_mirror`：删除 `team_task_signals` 第二套 task signal 存储；`appendTaskSignal` 直接写 `agent_control_wake_events`，`team_seq` 从同一 wake 表按 workflow/kind/team 计算；删除 `AgentControlTaskRegistry` / `AgentControlMailboxRegistry` / `AgentControlMailboxWake` 中仅为旧非 SQLite Store 保留的 fallback 分支、旧 watcher 缓冲、`LastTaskSignalSeq` / `LastAgentControlTaskSignalSeq` / `LastAgentControlMailboxSignalSeq` 等兼容方法及 `agent_control_projection_cursor.go`；
-- migration 52 `team_run_owns_runtime_state`：为 `team_runs` 增加 `updated_at` 并从旧 `teams.updated_at`（或 terminal/started/created）回填，随后删除 `teams` 表；`GetTeam` / `ListTeams` / `ListTeamIDs` / `UpdateTeamStatus` 直接读取/更新同一条 `team_runs`（从 `config_snapshot_json` 派生 strategy/lead/limits，从 `status`/`updated_at` 取运行状态），`StartTeamRun` 不再插入 `teams`，`ProjectTeamRunTerminalState` 只投影同一行；`CreateTeam` 仅供内部 runtime 装配/测试构造，也改为写入合法的已启动 `team_runs` 行（含校验一致的 snapshot envelope），不再存在第二张 Team 执行表；
+- migration 52 `team_run_owns_runtime_state`：为 `team_runs` 增加 `updated_at` 并从旧 `teams.updated_at`（或 terminal/started/created）回填，随后删除 `teams` 表；`GetTeam` / `ListTeams` / `ListTeamIDs` / `UpdateTeamStatus` 直接读取/更新同一条 `team_runs`（从 `config_snapshot_json` 派生 strategy/lead/limits，从 `status`/`updated_at` 取运行状态），`StartTeamRun` 不再插入 `teams`，`SyncTeamRunTerminalState` 只同步同一行；`CreateTeam` 仅供内部 runtime 装配/测试构造，也改为写入合法的已启动 `team_runs` 行（含校验一致的 snapshot envelope），不再存在第二张 Team 执行表；
 - 删除不再可达的 `ErrTeamRunProjectionConflict` 及其 HTTP handler 分支；`ReadTeamRunTerminalRef` 只从 durable Run 读取，不再回退到旧 `teams` 记录；
 - `sessionpurge` 从 `team_runs.config_snapshot_json.config.lead_session_id` 与 `team_run_workers` 识别/保护会话；purge Team store 时删除 Run-owned workers、tasks、events、leases、gates/budget/usage/artifacts 等运行数据，并删除匹配的 `team_runs` 行，保护会话对应 Run 保持不变；
 - 测试迁移：migration 上限断言更新为 52，migration 47/49/50/51/52 联测显式重建旧 `teams`/`teammates` 布局并断言最终表已删除与 `team_runs.updated_at` 回填；删除非 SQLite fallback 测试夹具（`legacyProjectionStore` / `teamStoreOnly`），改写为在真实 SQLite 上验证统一全局 cursor 的 AgentControl projection 测试；sessionpurge fixture 改用 `team_runs` + `team_run_workers`；
@@ -1116,3 +1116,103 @@ GOMAXPROCS=2 go test -p 1 ./internal/team \
 - Run snapshot 迁移同时删除旧顶层 `resolved_workflow` 字段；
 - `team_role_migration_test` 增加旧 `workflow_ref` 与 `resolved_workflow` 数据，验证迁移后均被清理、模板版本可严格校验且 snapshot 可重开；
 - 验证：`GOMAXPROCS=2 go test -p 1 ./internal/team -count=1` 通过。
+
+
+### 2026-12-19：P3 宿主终态事件回放读取收敛
+
+已完成：
+
+- 将“读取最近一页终态生命周期事件 + 过滤可回放事件类型”的共享策略移入 `internal/team/events.go`：`ReadReplayableTeamLifecycleEvents` 固定使用 16 条有界窗口，并由同一 `IsReplayableTeamLifecycleEvent` 策略筛选；
+- Runtime API `handlerTeamLifecycleService.ReplayStoredTerminalEvents` 与本地 Chat `localTeamLifecycleService.PublishStoredTerminalEvents` 改为调用该 Team 层 helper，删除两份相同的分页查询/事件类型过滤代码；
+- API/CLI 的事件发布、active/terminal gating、当前摘要读取、session cleanup 与 mailbox 处理继续由各宿主负责，没有合并宿主特有副作用或改动 Run 状态机；同步入口统一使用 `syncTeamRunTerminalState`，终态事件分类改名为 `IsTeamRunTerminalLifecycleEvent`，移除已过时的 `projection` 命名。
+
+验证：
+
+- `GOMAXPROCS=2 go test -p 1 ./internal/team ./internal/api/runtimeapi ./cmd/aicli/commands -run 'Test(IsReplayableTeamLifecycleEvent|ReadReplayableTeamLifecycleEventsFiltersBoundedEventPage|SyncTeamRunTerminalState|TeamRunDetailAndLifecycleReplayUseCurrentSummary|LocalTeamRunProjectsTerminalEventsAndReplaysMissedSummary|LocalTeamLifecycleReplayOnlyMirrorsCurrentSummary)' -count=1`：通过；
+- 本切片未启动真实 Team Run、未调用真实 provider、未运行浏览器 E2E。
+
+仍未完成：API/CLI desired-run 选择、宿主 session cleanup 与 orchestrator/supervisor 适配仍按宿主能力分离；本切片没有完成 P3 整体收敛，也没有执行真实 provider 或浏览器 E2E。
+
+### 2026-12-19：删除 Team Store 到 AgentControl 的旧 task fallback
+
+已完成：
+
+- 删除未被生产调用的 `AgentControlTaskRecords`：该函数会从 Team Store 的 `Task`/`Teammate` 视图重新拼装 AgentControl task records，属于已删除的第二套 task 投影路径；
+- 保留 `AgentControlTaskRecord` 作为 SQLite 事务写入时的单向值映射，以及 `AgentControlTaskRegistry` 对共享 `agent_control_task_records` 的读写入口；没有新增 `team_run_tasks` 表或兼容 fallback；
+- 删除依赖旧 fallback 的结构测试，新增直接读取共享 AgentControl task records 的行为测试，确认任务、assignee、session、路径、路由字段和状态均来自共享表。
+
+验证：
+
+- `GOMAXPROCS=2 go test -p 1 ./internal/team ./internal/sessionpurge ./internal/toolbroker -count=1`：通过；
+- 本切片未启动真实 Team Run、未调用真实 provider、未运行浏览器 E2E。
+
+### 2026-12-19：Store runtime CRUD 命名收敛为 Run/Worker
+
+已完成：
+
+- `Store` 的运行时 CRUD 方法从 `CreateTeam` / `GetTeam` / `ListTeams` / `UpdateTeamStatus` / `ListTeamIDs` 收敛为 `CreateRun` / `GetRun` / `ListRuns` / `UpdateRunStatus` / `ListRunIDs`；
+- worker 方法从 `UpsertTeammate` / `GetTeammate` / `ListTeammates` / `UpdateTeammateState` / `UpdateTeammateHeartbeat` 收敛为 `UpsertRunWorker` / `GetRunWorker` / `ListRunWorkers` / `UpdateRunWorkerState` / `UpdateRunWorkerHeartbeat`；
+- 全部生产调用方和行为测试已迁移，没有保留旧方法别名或兼容包装；底层表仍使用已确定的 `team_runs` / `team_run_workers` 物理命名，避免把产品 Team Template 与运行时 Run 混为一谈。
+
+验证：
+
+- `GOMAXPROCS=2 go test -p 1 ./internal/team -count=1`：通过；
+- `GOMAXPROCS=2 go test -p 1 ./internal/api/runtimeapi ./cmd/aicli/commands -count=1`：通过；
+- `GOMAXPROCS=2 go test -p 1 ./internal/team ./internal/api/runtimeapi ./cmd/aicli/commands -run '^$'`：编译通过；
+- 本切片未启动真实 Team Run、未调用真实 provider、未运行浏览器 E2E。
+
+
+### 2026-12-19：P3 第八刀（Run/Worker 内部执行术语收敛）
+
+已完成：
+
+- `RunTerminalServices` 的残留调用点统一为 `TerminalRunServices`；终态服务字段 `IgnoreBusyTeammates` 改为 `IgnoreBusyWorkers`，busy-worker 查询 helper 改为 `hasBusyRunWorkers` / `countRunWorkersByStateTx`，没有保留旧别名；
+- `RunWorkerConflictError` / `ErrRunWorkerExists` 的实现文件及错误说明改为 Run/Worker 术语，文件名从 `teammate_conflict.go` 收敛为 `run_worker_conflict.go`，冲突语义明确为同一全局 worker ID 不可跨 Run 重新归属；对应行为测试同步改名，不改变 store 冲突行为；
+- `WorkerRunner` 实现与测试文件名已统一为 `worker_runner.go` / `worker_runner_test.go`；架构文档改用 `RunRecord` / `RunWorker` / `WorkerRunner` 描述当前运行时视图，不再把它们写成 `Team` / `Teammate` Go 类型；
+- 本切片未增加表、状态源、兼容别名或 fallback；shared AgentControl task contract 中的 `team_id` 仍按现有协议承载 Run ID，宿主共享服务边界未在本切片伪称完成。
+
+验证：
+
+- `GOMAXPROCS=2 go test -p 1 ./internal/team -count=1`：通过（56.691s）；
+- 本切片未启动真实 Team Run、未调用真实 provider、未运行浏览器 E2E；跨包回归仍需在最终验证阶段运行。
+
+仍未完成：API/CLI/Chat/supervisor 的共享 Run lifecycle 服务边界、shared task/tool 协议中剩余的 `team_id` 命名收敛、兼容登记表复核与 P4 全量行为验收（含真实 provider/浏览器 E2E）。
+
+
+### 2026-12-19：P3 第九刀（Run Supervisor 边界与命名收敛）
+
+已完成：
+
+- 将内部 supervisor 包从 `internal/teamsupervisor` 移至 `internal/runsupervisor`；Supervisor 的内部 scope 字段由 `TeamID` / `DesiredTeams` 收敛为 `RunID` / `DesiredRuns`，宿主配置入口由 `BuildTeamSupervisorConfig` 改为 `BuildRunSupervisorConfig`，owner lease advisory 由 `TeamOwnerAllowed` 改为 `RunOwnerAllowed`；不改变对外 Team lifecycle event 的 `team_id` 协议字段；
+- API 与本地 CLI lifecycle adapter 改用 Run supervisor，desired run、run loop、worker cleanup helper 的内部命名同步收敛；Run terminal cleanup 不再以 teammate 命名内部 helper；
+- `team_run_execution_sqlite.go` 的本地读取 helper 使用 `runForExecutionRead` / `workers` 命名，避免把 Run-owned worker 数据描述为 legacy teammate；
+- 本切片未增加 supervisor 状态源、宿主 fallback 或并行生命周期实现；对外 Team 路由/事件产品名仍保留，只有内部运行时身份和服务边界改为 Run/Worker 术语。
+
+验证：
+
+- `GOMAXPROCS=2 go test -p 1 ./internal/runsupervisor ./internal/runtimehost ./internal/api/runtimeapi ./cmd/aicli/commands -count=1`：通过；
+- `GOMAXPROCS=2 go test -p 1 ./internal/team ./internal/runsupervisor ./internal/runtimehost ./internal/api/runtimeapi ./internal/toolbroker ./cmd/aicli/commands -run '^$'`：通过；
+- 本切片未启动真实 Team Run、未调用真实 provider、未运行浏览器 E2E。
+
+仍未完成：shared task/tool/preflight/outcome contract 中的 `team_id` / `TeammateID` 对外协议是否进一步迁移、API/CLI/Chat lifecycle adapter 的更深服务合并、P4 全量行为验收（含真实 provider/浏览器 E2E）。
+
+
+### 2026-12-19：P3 第十刀（Run 执行读取协议与前端 DTO 收口）
+
+已完成：
+
+- Run worker 读取唯一使用 `GET /api/runtime/team-runs/{id}/workers`，移除能力表中的 `run_teammates_read`，统一为 `run_workers_read`；执行面板中英文文案相应改为 Worker/执行者，不再描述旧 Team 投影。
+- Run tasks、workers、events 的 JSON 作用域字段改为 `run_id`；Run workers 端点返回 `workers` 数组，不再输出 `team_id` 字段。对外 API 的 Task/Worker/Event JSON tag 与前端类型一致；前端 SSE decoder 也只接受 `run_id`，并有旧 `team_id` 事件拒收回归测试。
+- 前端 task、worker、route preview、event 类型收敛为 `RuntimeTeamRunTask`、`RuntimeTeamRunWorkerRecord`、`RuntimeTeamRunRoutePreview`、`RuntimeTeamRunEventRecord`；删除已无活动 API 消费者的 legacy Team/Teammate/Task/事件/mailbox/path-claim DTO 与查询类型，保留共享错误 envelope。
+- 清理架构文档与用户指南中仍指向 `/teammates` 的现状描述，并通过 API 测试验证 workers capability、响应数组以及 Run 作用域字段。
+- 保留当前持久化 worker ID 的既有不透明前缀，避免改名破坏现有 task assignee、gate 与 snapshot 间的确定性关联；外部字段与协议仍只使用 worker/run 术语。
+
+验证：
+
+- `GOMAXPROCS=2 go test -p 1 ./internal/team -count=1`：通过；
+- Runtime API 聚焦测试（Run tasks/workers projection、能力表、lifecycle event、frozen route、session provisioning）：通过；
+- `GOMAXPROCS=2 go test -p 1 ./internal/toolbroker ./internal/runtimehost ./internal/runsupervisor -run '^$'`：编译通过；
+- 前端 `npx tsc -b --pretty false`、`npm run lint:i18n`：通过；runtime-teams 全目录加 Run lifecycle SSE 测试共 31 个文件、152 项通过；
+- 本切片未启动真实 Run、未调用真实 provider、未运行浏览器 E2E。
+
+仍未完成：AgentControl/shared task、tool、preflight、outcome 与 mailbox 查询协议中的通用 `team_id` / `TeammateID` 命名是否全量改为 `run_id` / `worker_id`，以及 API/CLI/Chat lifecycle adapter 更深的共享服务边界与 P4 全量验收。该部分需连同外部 API/AgentControl 持久化字段和事件投影一起评估，不能用 Run 专属 DTO 改名掩盖底层共享协议。

@@ -12,9 +12,9 @@ import (
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
-	"github.com/wwsheng009/ai-agent-runtime/internal/teamsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
 
@@ -30,10 +30,10 @@ type teamLifecycleService interface {
 
 type localTeamLifecycleService struct {
 	Host       *localChatRuntimeHost
-	supervisor *teamsupervisor.Supervisor
+	supervisor *runsupervisor.Supervisor
 }
 
-const terminalTeammateCleanupWaitTimeout = 10 * time.Second
+const terminalWorkerCleanupWaitTimeout = 10 * time.Second
 
 func newLocalTeamLifecycleService(host *localChatRuntimeHost) *localTeamLifecycleService {
 	if host == nil {
@@ -41,14 +41,14 @@ func newLocalTeamLifecycleService(host *localChatRuntimeHost) *localTeamLifecycl
 	}
 	ensureLocalTeamOrchestratorOwner(host)
 	service := &localTeamLifecycleService{Host: host}
-	var supervisorConfig teamsupervisor.Config
+	var supervisorConfig runsupervisor.Config
 	if host.RuntimeConfig != nil {
-		supervisorConfig = runtimehost.BuildTeamSupervisorConfig(host.RuntimeConfig)
+		supervisorConfig = runtimehost.BuildRunSupervisorConfig(host.RuntimeConfig)
 	}
-	service.supervisor = teamsupervisor.New(supervisorConfig, teamsupervisor.Hooks{
-		DesiredTeams: service.desiredTeamIDs,
-		RunLoop:      service.runTeamLoop,
-		OwnerAllowed: service.ownerAllowed,
+	service.supervisor = runsupervisor.New(supervisorConfig, runsupervisor.Hooks{
+		DesiredRuns:  service.desiredRunIDs,
+		RunLoop:      service.runLoop,
+		OwnerAllowed: service.runOwnerAllowed,
 		OnEvent:      service.publishTeamSupervisorEvent,
 		OnSettled:    service.PublishStoredTerminalEvents,
 	})
@@ -57,7 +57,7 @@ func newLocalTeamLifecycleService(host *localChatRuntimeHost) *localTeamLifecycl
 
 // ensureLocalTeamOrchestratorOwner assigns a stable durable owner identity.
 // The lifecycle service can be constructed before the orchestrator is attached
-// (notably in tests and the bootstrap wiring), so ownerAllowed must call this
+// (notably in tests and the bootstrap wiring), so runOwnerAllowed must call this
 // again rather than relying solely on constructor-time state.
 func ensureLocalTeamOrchestratorOwner(host *localChatRuntimeHost) {
 	if host == nil {
@@ -82,11 +82,11 @@ func (c *localTeamLifecycleService) Apply(event runtimeevents.Event) {
 	case "team.summary":
 		c.Host.mirrorTeamSummaryToBaseSession(teamID, payloadStringValue(event.Payload["summary"]))
 	case "team.completed":
-		c.closeTerminalTeammatesAsync(teamID)
+		c.closeTerminalWorkersAsync(teamID)
 	}
 }
 
-func (h *localChatRuntimeHost) projectTeamRunTerminalState(teamID string) {
+func (h *localChatRuntimeHost) syncTeamRunTerminalState(teamID string) {
 	if h == nil || strings.TrimSpace(teamID) == "" {
 		return
 	}
@@ -105,44 +105,29 @@ func (c *localTeamLifecycleService) PublishStoredTerminalEvents(teamID string) {
 	}
 	ctx := context.Background()
 	teamID = strings.TrimSpace(teamID)
-	record, err := c.Host.TeamStore.GetTeam(ctx, teamID)
-	if err != nil || record == nil || record.Status == team.TeamStatusActive {
+	record, err := c.Host.TeamStore.GetRun(ctx, teamID)
+	if err != nil || record == nil || record.Status == team.RunStatusActive {
 		return
 	}
 	// Retry from the durable Team state even if the summary has fallen outside
 	// the bounded replay window or this process missed the live notifications.
-	if team.IsTerminalTeamStatus(record.Status) {
-		c.Host.projectTeamRunTerminalState(teamID)
+	if team.IsTerminalRunStatus(record.Status) {
+		c.Host.syncTeamRunTerminalState(teamID)
 	}
-	events, err := c.Host.TeamStore.ListTeamEvents(ctx, team.TeamEventFilter{
-		TeamID: teamID,
-		Limit:  16,
-	})
+	events, err := team.ReadReplayableTeamLifecycleEvents(ctx, c.Host.TeamStore, teamID)
 	if err != nil {
 		return
 	}
 	for _, event := range events {
-		if !isReplayableTeamLifecycleEvent(event.Type) {
-			continue
-		}
 		c.Host.dispatchTeamLifecycleEvent(event.TeamEvent, false)
 	}
 	// Mirroring a summary writes assistant history. A historical page can
 	// contain superseded text or omit the actual outcome entirely.
-	if team.IsTerminalTeamStatus(record.Status) {
+	if team.IsTerminalRunStatus(record.Status) {
 		summary, err := team.ReadTeamSummary(ctx, c.Host.TeamStore, teamID, record.Status)
 		if err == nil && summary.Event != nil && summary.Text != "" {
 			c.Host.dispatchTeamLifecycleEvent(summary.Event.TeamEvent, false)
 		}
-	}
-}
-
-func isReplayableTeamLifecycleEvent(eventType string) bool {
-	switch strings.TrimSpace(eventType) {
-	case "task.completed", "task.failed", "team.completed":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -194,11 +179,11 @@ func (c *localTeamLifecycleService) SyncLoops() {
 	_ = c.supervisor.Reconcile(context.Background())
 }
 
-func (c *localTeamLifecycleService) desiredTeamIDs(ctx context.Context) ([]string, error) {
+func (c *localTeamLifecycleService) desiredRunIDs(ctx context.Context) ([]string, error) {
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return nil, nil
 	}
-	teams, err := c.Host.TeamStore.ListTeams(ctx, team.TeamFilter{Status: team.TeamStatusActive})
+	teams, err := c.Host.TeamStore.ListRuns(ctx, team.RunFilter{Status: team.RunStatusActive})
 	if err != nil {
 		return nil, err
 	}
@@ -213,15 +198,15 @@ func (c *localTeamLifecycleService) desiredTeamIDs(ctx context.Context) ([]strin
 		if !teamBelongsToHostLead(item, leadSessionID, activeTeamID) {
 			continue
 		}
-		c.ensureRunnableTeam(ctx, item)
+		c.ensureRunnableRun(ctx, item)
 		desired = append(desired, teamID)
 	}
 	return desired, nil
 }
 
-// ownerAllowed consults the durable orchestrator lease before starting a loop.
+// runOwnerAllowed consults the durable orchestrator lease before starting a loop.
 // The authoritative acquire/renew fence remains inside RunWithWake.
-func (c *localTeamLifecycleService) ownerAllowed(ctx context.Context, teamID string) bool {
+func (c *localTeamLifecycleService) runOwnerAllowed(ctx context.Context, teamID string) bool {
 	if c == nil || c.Host == nil {
 		return false
 	}
@@ -230,7 +215,7 @@ func (c *localTeamLifecycleService) ownerAllowed(ctx context.Context, teamID str
 	if c.Host.Orchestrator != nil {
 		ownerID = strings.TrimSpace(c.Host.Orchestrator.OwnerID)
 	}
-	return runtimehost.TeamOwnerAllowed(ctx, c.Host.TeamStore, teamID, ownerID, time.Now().UTC())
+	return runtimehost.RunOwnerAllowed(ctx, c.Host.TeamStore, teamID, ownerID, time.Now().UTC())
 }
 
 func (c *localTeamLifecycleService) StopLoops() {
@@ -255,14 +240,14 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 	if teamID == "" {
 		return true, nil
 	}
-	record, err := c.Host.TeamStore.GetTeam(ctx, teamID)
+	record, err := c.Host.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return false, err
 	}
 	if record == nil {
 		return true, nil
 	}
-	if record.Status == team.TeamStatusActive {
+	if record.Status == team.RunStatusActive {
 		// Stale-active 团队（进程异常退出或团队结束时状态未持久化遗留）的
 		// 终止判定不在这里做：运行中进程可能正处于中断/暂停窗口（任务已
 		// cancelled 而团队尚未 pause），此时误 reconcile 会提前终结团队。
@@ -270,7 +255,7 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 		// 中的 one-shot 探测（新进程必无 live loop）。
 		return false, nil
 	}
-	if record.Status == team.TeamStatusPaused {
+	if record.Status == team.RunStatusPaused {
 		// Paused is a resumable control state, not foreground work. In
 		// particular, stale runtime-session rows from the previous process must
 		// not keep the composer blocked after startup has paused an orphaned
@@ -280,7 +265,7 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 	if c.hasTeamLoop(teamID) {
 		return false, nil
 	}
-	if team.IsTerminalTeamStatus(record.Status) {
+	if team.IsTerminalRunStatus(record.Status) {
 		settled, err := c.terminalSummarySettled(ctx, teamID, record.Status)
 		if err != nil || !settled {
 			return false, err
@@ -310,7 +295,7 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 	return true, nil
 }
 
-func (c *localTeamLifecycleService) terminalSummarySettled(ctx context.Context, teamID string, status team.TeamStatus) (bool, error) {
+func (c *localTeamLifecycleService) terminalSummarySettled(ctx context.Context, teamID string, status team.RunStatus) (bool, error) {
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return true, nil
 	}
@@ -330,7 +315,7 @@ func (c *localTeamLifecycleService) terminalSummarySettled(ctx context.Context, 
 		return false, nil
 	}
 
-	if _, err := team.ReconcileTerminalTeamState(ctx, c.terminalTeamServices(), strings.TrimSpace(teamID)); err != nil {
+	if _, err := team.ReconcileTerminalRunState(ctx, c.runTerminalServices(), strings.TrimSpace(teamID)); err != nil {
 		return false, err
 	}
 	summary, err = team.ReadTeamSummary(ctx, c.Host.TeamStore, teamID, status)
@@ -340,13 +325,13 @@ func (c *localTeamLifecycleService) terminalSummarySettled(ctx context.Context, 
 	return summary.State != team.TeamRunSummaryPending, nil
 }
 
-// terminalTeamServices builds the terminal-state reconciliation collaborators
+// runTerminalServices builds the terminal-state reconciliation collaborators
 // shared by startup recovery and terminalSummarySettled.
-func (c *localTeamLifecycleService) terminalTeamServices() team.TerminalTeamServices {
-	services := team.TerminalTeamServices{
-		Store:               c.Host.TeamStore,
-		IgnoreBusyTeammates: true,
-		OnTerminal:          c.Host.reportTerminalTeamMailbox,
+func (c *localTeamLifecycleService) runTerminalServices() team.TerminalRunServices {
+	services := team.TerminalRunServices{
+		Store:             c.Host.TeamStore,
+		IgnoreBusyWorkers: true,
+		OnTerminal:        c.Host.reportTerminalTeamMailbox,
 	}
 	if orchestrator := c.Host.Orchestrator; orchestrator != nil {
 		services.Planner = orchestrator.LeadPlanner
@@ -356,15 +341,15 @@ func (c *localTeamLifecycleService) terminalTeamServices() team.TerminalTeamServ
 	return services
 }
 
-func (c *localTeamLifecycleService) closeTerminalTeammatesAsync(teamID string) {
+func (c *localTeamLifecycleService) closeTerminalWorkersAsync(teamID string) {
 	if c == nil || c.Host == nil || strings.TrimSpace(teamID) == "" {
 		return
 	}
 	go func() {
-		waitCtx, cancel := context.WithTimeout(context.Background(), terminalTeammateCleanupWaitTimeout)
+		waitCtx, cancel := context.WithTimeout(context.Background(), terminalWorkerCleanupWaitTimeout)
 		_ = c.waitForTerminalCleanupReady(waitCtx, teamID)
 		cancel()
-		_ = c.closeTerminalTeammates(context.Background(), teamID)
+		_ = c.closeTerminalWorkers(context.Background(), teamID)
 	}()
 }
 
@@ -378,7 +363,7 @@ func (c *localTeamLifecycleService) closeTerminalTeammatesAsync(teamID string) {
 // prompt never renders.
 //
 // It is safe here (unlike in RunSettled) because a fresh process has no live
-// team loop yet: ReconcileTerminalTeamState only terminates teams whose tasks
+// team loop yet: ReconcileTerminalRunState only terminates teams whose tasks
 // are all terminal, so genuinely running teams stay active and are resumed by
 // the subsequent syncTeamLifecycleLoops.
 func reconcileStaleAmbientTeams(session *ChatSession) {
@@ -400,8 +385,8 @@ func reconcileStaleAmbientTeams(session *ChatSession) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chatInterruptCleanupTimeout)
 	defer cancel()
-	record, err := session.LocalRuntimeHost.TeamStore.GetTeam(ctx, teamID)
-	if err != nil || record == nil || record.Status != team.TeamStatusActive {
+	record, err := session.LocalRuntimeHost.TeamStore.GetRun(ctx, teamID)
+	if err != nil || record == nil || record.Status != team.RunStatusActive {
 		return
 	}
 	tasks, err := session.LocalRuntimeHost.TeamStore.ListTasks(ctx, team.TaskFilter{TeamID: teamID})
@@ -409,17 +394,17 @@ func reconcileStaleAmbientTeams(session *ChatSession) {
 		return
 	}
 	if len(tasks) == 0 {
-		// ReconcileTerminalTeamState deliberately keeps an empty active team
+		// ReconcileTerminalRunState deliberately keeps an empty active team
 		// non-terminal because an in-process caller may still add its first
 		// task. During fresh-process recovery there is no live loop and no work
 		// to resume, so keeping it active creates an unresolvable prompt wait.
 		// Pause rather than cancel it: the durable shell remains available for
 		// an explicit later resume, while Pending no longer hides the composer.
-		_ = session.LocalRuntimeHost.TeamStore.UpdateTeamStatus(ctx, teamID, team.TeamStatusPaused)
+		_ = session.LocalRuntimeHost.TeamStore.UpdateRunStatus(ctx, teamID, team.RunStatusPaused)
 		return
 	}
 	// Best-effort：探测失败不阻断启动，既有等待路径按原逻辑继续。
-	_, _ = team.ReconcileTerminalTeamState(ctx, lifecycle.terminalTeamServices(), teamID)
+	_, _ = team.ReconcileTerminalRunState(ctx, lifecycle.runTerminalServices(), teamID)
 }
 
 // suspendRestoredAmbientTeamForInteractiveResume parks a team that a previous
@@ -457,8 +442,8 @@ func suspendRestoredAmbientTeamForInteractiveResume(session *ChatSession) (strin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chatInterruptCleanupTimeout)
 	defer cancel()
-	record, err := session.LocalRuntimeHost.TeamStore.GetTeam(ctx, teamID)
-	if err != nil || record == nil || record.Status != team.TeamStatusActive {
+	record, err := session.LocalRuntimeHost.TeamStore.GetRun(ctx, teamID)
+	if err != nil || record == nil || record.Status != team.RunStatusActive {
 		return "", false
 	}
 	session.LocalRuntimeHost.suspendAmbientTeam(ctx, teamID, "resume_waiting_input",
@@ -528,7 +513,7 @@ func (c *localTeamLifecycleService) waitForTerminalCleanupReady(ctx context.Cont
 	}
 }
 
-func (c *localTeamLifecycleService) closeTerminalTeammates(ctx context.Context, teamID string) error {
+func (c *localTeamLifecycleService) closeTerminalWorkers(ctx context.Context, teamID string) error {
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return nil
 	}
@@ -536,15 +521,15 @@ func (c *localTeamLifecycleService) closeTerminalTeammates(ctx context.Context, 
 	if teamID == "" {
 		return nil
 	}
-	record, err := c.Host.TeamStore.GetTeam(ctx, teamID)
+	record, err := c.Host.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return err
 	}
-	if record == nil || record.Status == team.TeamStatusActive {
+	if record == nil || record.Status == team.RunStatusActive {
 		return nil
 	}
 	leadSessionID := strings.TrimSpace(record.LeadSessionID)
-	teammates, err := c.Host.TeamStore.ListTeammates(ctx, teamID)
+	teammates, err := c.Host.TeamStore.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return err
 	}
@@ -594,7 +579,7 @@ func (c *localTeamLifecycleService) teamSessionIDs(ctx context.Context, teamID s
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return nil, nil
 	}
-	record, err := c.Host.TeamStore.GetTeam(ctx, teamID)
+	record, err := c.Host.TeamStore.GetRun(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -603,7 +588,7 @@ func (c *localTeamLifecycleService) teamSessionIDs(ctx context.Context, teamID s
 	if record != nil && strings.TrimSpace(record.LeadSessionID) != "" {
 		sessionIDs[strings.TrimSpace(record.LeadSessionID)] = struct{}{}
 	}
-	teammates, err := c.Host.TeamStore.ListTeammates(ctx, teamID)
+	teammates, err := c.Host.TeamStore.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +623,7 @@ func (c *localTeamLifecycleService) hostActiveTeamID() string {
 	return strings.TrimSpace(activeTeam.TeamID)
 }
 
-func teamBelongsToHostLead(record team.Team, leadSessionID, activeTeamID string) bool {
+func teamBelongsToHostLead(record team.RunRecord, leadSessionID, activeTeamID string) bool {
 	teamID := strings.TrimSpace(record.ID)
 	leadSessionID = strings.TrimSpace(leadSessionID)
 	activeTeamID = strings.TrimSpace(activeTeamID)
@@ -655,7 +640,7 @@ func teamBelongsToHostLead(record team.Team, leadSessionID, activeTeamID string)
 	return recordLeadSessionID == "" && activeTeamID != "" && strings.EqualFold(teamID, activeTeamID)
 }
 
-func (c *localTeamLifecycleService) ensureRunnableTeam(ctx context.Context, record team.Team) {
+func (c *localTeamLifecycleService) ensureRunnableRun(ctx context.Context, record team.RunRecord) {
 	if c == nil || c.Host == nil || c.Host.TeamStore == nil {
 		return
 	}
@@ -663,7 +648,7 @@ func (c *localTeamLifecycleService) ensureRunnableTeam(ctx context.Context, reco
 	if teamID == "" {
 		return
 	}
-	teammates, err := c.Host.TeamStore.ListTeammates(ctx, teamID)
+	teammates, err := c.Host.TeamStore.ListRunWorkers(ctx, teamID)
 	if err != nil || len(teammates) > 0 {
 		return
 	}
@@ -674,14 +659,14 @@ func (c *localTeamLifecycleService) ensureRunnableTeam(ctx context.Context, reco
 	if err != nil || len(tasks) == 0 {
 		return
 	}
-	for _, teammate := range synthesizeLocalRunnableTeammates(teamID, tasks, record.MaxTeammates) {
-		_, _ = c.Host.TeamStore.UpsertTeammate(ctx, teammate)
+	for _, teammate := range synthesizeLocalRunWorkers(teamID, tasks, record.MaxTeammates) {
+		_, _ = c.Host.TeamStore.UpsertRunWorker(ctx, teammate)
 	}
 }
 
-func synthesizeLocalRunnableTeammates(teamID string, tasks []team.Task, maxTeammates int) []team.Teammate {
+func synthesizeLocalRunWorkers(teamID string, tasks []team.Task, maxTeammates int) []team.RunWorker {
 	seen := make(map[string]struct{}, len(tasks))
-	teammates := make([]team.Teammate, 0, len(tasks))
+	teammates := make([]team.RunWorker, 0, len(tasks))
 	for _, task := range tasks {
 		if task.Assignee == nil {
 			continue
@@ -695,7 +680,7 @@ func synthesizeLocalRunnableTeammates(teamID string, tasks []team.Task, maxTeamm
 			continue
 		}
 		seen[key] = struct{}{}
-		teammates = append(teammates, buildSyntheticLocalTeammate(teamID, assignee, assignee))
+		teammates = append(teammates, buildSyntheticRunWorker(teamID, assignee, assignee))
 	}
 	if len(teammates) > 0 {
 		return teammates
@@ -707,22 +692,22 @@ func synthesizeLocalRunnableTeammates(teamID string, tasks []team.Task, maxTeamm
 	}
 	for index := 0; index < count; index++ {
 		id := fmt.Sprintf("mate-%d", index+1)
-		teammates = append(teammates, buildSyntheticLocalTeammate(teamID, id, fmt.Sprintf("Teammate %d", index+1)))
+		teammates = append(teammates, buildSyntheticRunWorker(teamID, id, fmt.Sprintf("Teammate %d", index+1)))
 	}
 	return teammates
 }
 
-func buildSyntheticLocalTeammate(teamID, id, name string) team.Teammate {
+func buildSyntheticRunWorker(teamID, id, name string) team.RunWorker {
 	segment := normalizeLocalSessionSegment(firstNonEmptyChatValue(id, name))
 	if segment == "" {
 		segment = "mate"
 	}
-	return team.Teammate{
+	return team.RunWorker{
 		ID:        strings.TrimSpace(id),
 		TeamID:    strings.TrimSpace(teamID),
 		Name:      strings.TrimSpace(name),
 		SessionID: strings.TrimSpace(teamID) + "__" + segment,
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	}
 }
 
@@ -730,19 +715,19 @@ func (c *localTeamLifecycleService) hasTeamLoop(teamID string) bool {
 	return c != nil && c.supervisor != nil && c.supervisor.HasLoop(teamID)
 }
 
-func (c *localTeamLifecycleService) runTeamLoop(ctx context.Context, teamID string, wake <-chan struct{}) error {
+func (c *localTeamLifecycleService) runLoop(ctx context.Context, teamID string, wake <-chan struct{}) error {
 	if c == nil || c.Host == nil || c.Host.Orchestrator == nil {
 		return nil
 	}
 	return c.Host.Orchestrator.RunWithWake(ctx, teamID, wake)
 }
 
-func (c *localTeamLifecycleService) publishTeamSupervisorEvent(event teamsupervisor.Event) {
+func (c *localTeamLifecycleService) publishTeamSupervisorEvent(event runsupervisor.Event) {
 	if c == nil || c.Host == nil {
 		return
 	}
 	payload := map[string]interface{}{
-		"team_id":       strings.TrimSpace(event.TeamID),
+		"team_id":       strings.TrimSpace(event.RunID),
 		"generation":    event.Generation,
 		"restart_count": event.RestartCount,
 		"reason":        strings.TrimSpace(event.Reason),
@@ -762,15 +747,15 @@ func (c *localTeamLifecycleService) publishTeamSupervisorEvent(event teamsupervi
 	}
 	c.Host.dispatchTeamLifecycleEvent(team.TeamEvent{
 		Type:      strings.TrimSpace(event.Type),
-		TeamID:    strings.TrimSpace(event.TeamID),
+		TeamID:    strings.TrimSpace(event.RunID),
 		Payload:   payload,
 		Timestamp: event.Timestamp,
 	}, false)
 }
 
-func (c *localTeamLifecycleService) supervisorSnapshot() teamsupervisor.Snapshot {
+func (c *localTeamLifecycleService) supervisorSnapshot() runsupervisor.Snapshot {
 	if c == nil || c.supervisor == nil {
-		return teamsupervisor.Snapshot{}
+		return runsupervisor.Snapshot{}
 	}
 	return c.supervisor.Snapshot()
 }

@@ -38,7 +38,7 @@ type teamRunArtifactUploadForm struct {
 	RetentionClass string
 }
 
-func (h *Handler) teamRunArtifactStore(w http.ResponseWriter, r *http.Request, store team.TeamTemplateRunStore) (team.TeamRunArtifactStore, bool) {
+func (h *Handler) teamRunArtifactStore(w http.ResponseWriter, r *http.Request, store team.Store) (team.TeamRunArtifactStore, bool) {
 	artifactStore, ok := store.(team.TeamRunArtifactStore)
 	if !ok || artifactStore == nil || !artifactStore.TeamRunArtifactStorageEnabled() {
 		writeTeamProductError(w, r, http.StatusServiceUnavailable, "TEAM_RUN_ARTIFACTS_UNAVAILABLE",

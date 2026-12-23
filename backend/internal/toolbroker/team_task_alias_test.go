@@ -16,7 +16,7 @@ func TestLoadScopedTaskResolvesPlanTaskAliasOnlyToCurrentTask(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	teamID, err := store.CreateTeam(ctx, team.Team{})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{})
 	require.NoError(t, err)
 	currentTaskID, err := store.CreateTask(ctx, team.Task{
 		TeamID: teamID,

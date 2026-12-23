@@ -106,7 +106,7 @@ func TestBuildTaskAssignmentMailboxMessageIncludesRouteMetadataAndPermissionMode
 func TestAppendTaskDispatchRequestedIncludesDifficultyMetadata(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	seq, err := AppendTaskDispatchRequested(ctx, store, TaskTriggerRequest{
@@ -138,7 +138,7 @@ func TestAppendTaskDispatchRequestedIncludesDifficultyMetadata(t *testing.T) {
 func TestAppendTaskDispatchRequestedIncludesRouteMetadataAndPermissionMode(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	seq, err := AppendTaskDispatchRequested(ctx, store, TaskTriggerRequest{
@@ -184,7 +184,7 @@ func TestAppendTaskDispatchRequestedIncludesRouteMetadataAndPermissionMode(t *te
 func TestAppendTaskDispatchStartedIncludesRouteMetadataAndPermissionMode(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	seq, err := AppendTaskDispatchStarted(ctx, store, TaskTriggerRequest{
@@ -234,7 +234,7 @@ func TestAppendTaskDispatchStartedIncludesRouteMetadataAndPermissionMode(t *test
 func TestAppendTaskRouteResolvedRedactsSensitiveRouteError(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	_, err = AppendTaskRouteResolved(ctx, store, TaskRouteAudit{
@@ -268,7 +268,7 @@ func TestAppendTaskRouteResolvedRedactsSensitiveRouteError(t *testing.T) {
 func TestAppendTaskDispatchCompletedPreservesDifficultyMetadata(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	seq, err := AppendTaskDispatchCompleted(ctx, store, TaskTriggerRequest{

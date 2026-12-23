@@ -212,7 +212,7 @@ func (s *SQLiteStore) prepareTeamRunSessionBindings(
 			continue
 		}
 		roleSnapshotJSON := ""
-		if snapshot, snapshotErr := FrozenTeamRoleSnapshot(Team{
+		if snapshot, snapshotErr := FrozenTeamRoleSnapshot(RunRecord{
 			ExecutionPromptSnapshot: plan.Run.Snapshot,
 			ExecutionPromptChecksum: plan.Run.SnapshotChecksum,
 		}, slot.MemberKey); snapshotErr != nil {
@@ -469,7 +469,7 @@ func teamRunBindingConfig(raw json.RawMessage, blueprint *TeamTemplateConfig) (m
 					"id":    json.RawMessage(strconv.Quote(member.MemberKey)),
 					"name":  json.RawMessage(strconv.Quote(member.DisplayName)),
 					"role":  json.RawMessage(strconv.Quote(member.MemberKey)),
-					"state": json.RawMessage(strconv.Quote(string(TeammateStateIdle))),
+					"state": json.RawMessage(strconv.Quote(string(RunWorkerStateIdle))),
 				})
 			}
 			encoded, err := json.Marshal(members)
@@ -510,7 +510,7 @@ func teamRunBindingConfig(raw json.RawMessage, blueprint *TeamTemplateConfig) (m
 					entry["role"] = json.RawMessage(strconv.Quote(member.MemberKey))
 				}
 				if firstJSONText(entry, "state") == "" {
-					entry["state"] = json.RawMessage(strconv.Quote(string(TeammateStateIdle)))
+					entry["state"] = json.RawMessage(strconv.Quote(string(RunWorkerStateIdle)))
 				}
 			}
 			encoded, err := json.Marshal(members)
@@ -607,7 +607,7 @@ func bindTeamRunSessionSlots(envelope teamRunSnapshotEnvelope, bindings []TeamRu
 			entry["role"] = json.RawMessage(strconv.Quote(binding.Role))
 		}
 		if firstJSONText(entry, "state") == "" {
-			entry["state"] = json.RawMessage(strconv.Quote(string(TeammateStateIdle)))
+			entry["state"] = json.RawMessage(strconv.Quote(string(RunWorkerStateIdle)))
 		}
 		current := firstJSONText(entry, "session_id")
 		if current != "" && current != binding.SessionID {

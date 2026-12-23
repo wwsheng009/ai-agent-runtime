@@ -10,7 +10,7 @@ import (
 func TestTerminalTeamPayloadUsesSharedResultContractAndPreservesEvidence(t *testing.T) {
 	resultRef := "artifact:task-1"
 	payload := map[string]interface{}{"summary": "one task succeeded and one failed"}
-	appendTerminalOutcomePayload(payload, TeamStatusPartiallyCompleted, []Task{
+	appendTerminalOutcomePayload(payload, RunStatusPartiallyCompleted, []Task{
 		{ID: "done", Title: "inspect", Status: TaskStatusDone, Summary: "found the cause", ResultRef: &resultRef},
 		{ID: "failed", Title: "fix", Status: TaskStatusFailed, Summary: "build failed"},
 	})

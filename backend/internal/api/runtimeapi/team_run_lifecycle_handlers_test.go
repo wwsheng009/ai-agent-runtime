@@ -115,7 +115,7 @@ func TestTeamRunLifecycleAPIAndEventCursor(t *testing.T) {
 		Run team.TeamRun `json:"run"`
 	}
 	require.NoError(t, json.Unmarshal(canceled.Body.Bytes(), &cancelPayload))
-	require.Equal(t, string(team.TeamStatusCanceled), cancelPayload.Run.Status)
+	require.Equal(t, string(team.RunStatusCanceled), cancelPayload.Run.Status)
 
 	events := doRequest(http.MethodGet,
 		"/api/runtime/team-runs/"+createPayload.Run.ID+"/events?after_seq=0&limit=100", "", nil)
@@ -124,6 +124,8 @@ func TestTeamRunLifecycleAPIAndEventCursor(t *testing.T) {
 		Events     []team.TeamEventRecord `json:"events"`
 		NextCursor int64                  `json:"next_cursor"`
 	}
+	assert.NotContains(t, events.Body.String(), `"team_id"`)
+	assert.Contains(t, events.Body.String(), `"run_id":"`+createPayload.Run.ID+`"`)
 	require.NoError(t, json.Unmarshal(events.Body.Bytes(), &eventsPayload))
 	require.NotEmpty(t, eventsPayload.Events)
 	require.Greater(t, eventsPayload.NextCursor, int64(0))
@@ -209,7 +211,7 @@ func TestTeamRunDetailAndLifecycleReplayUseCurrentSummary(t *testing.T) {
 				})
 				require.NoError(t, err)
 			} else {
-				require.NoError(t, store.UpdateTeamStatus(ctx, id, team.TeamStatusDone))
+				require.NoError(t, store.UpdateRunStatus(ctx, id, team.RunStatusDone))
 			}
 			appendEvent("task.completed", map[string]any{"task_id": "work"})
 			appendEvent("team.summary", map[string]any{"summary": "obsolete"})
@@ -286,7 +288,7 @@ func TestTeamRunDetailAndLifecycleReplayUseCurrentSummary(t *testing.T) {
 func TestTeamWaitAPIReportsRecoveredOutcomeFromBrokerStore(t *testing.T) {
 	ctx := t.Context()
 	store, run := newChatTeamRunForLifecycleTest(t, filepath.Join(t.TempDir(), "wait.db"))
-	require.NoError(t, store.UpdateTeamStatus(ctx, run.ID, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(ctx, run.ID, team.RunStatusDone))
 	_, err := store.AppendTeamEvent(ctx, team.TeamEvent{TeamID: run.ID, Type: "team.completed",
 		Payload: map[string]any{"status": "done"}})
 	require.NoError(t, err)

@@ -10,9 +10,9 @@ import (
 )
 
 // composeTeamRunExecutionPrompt returns the shared snapshot composition for
-// Plan-derived Runs that have an embedded member RoleSpec. Legacy Teams and
-// inline Runs without a Blueprint retain the historical task prompt unchanged.
-func (b *ContextBuilder) composeTeamRunExecutionPrompt(ctx context.Context, team Team, mate Teammate, task Task) (string, bool, error) {
+// Plan-derived Runs that have an embedded member RoleSpec. Non-product runtime
+// Runs without a frozen Template snapshot retain the base task prompt.
+func (b *ContextBuilder) composeTeamRunExecutionPrompt(ctx context.Context, team RunRecord, mate RunWorker, task Task) (string, bool, error) {
 	if len(team.ExecutionPromptSnapshot) == 0 {
 		if _, isRun := teamRunProjectionRunID(team.ID); isRun {
 			return "", true, fmt.Errorf("%w: missing execution snapshot", ErrTeamRunSnapshotCorrupt)

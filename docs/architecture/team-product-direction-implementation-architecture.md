@@ -19,7 +19,7 @@
 
 **不重写 Team 执行内核；重构/补齐 Team 产品层。**
 
-保留现有 Team Store、Orchestrator、Scheduler、Task Graph、TeammateRunner、Mailbox、Task Outcome、Lease/Fencing、Events、Final Summary、Runtime API 与现有 UI 的运行监控能力。新增一层可复用的组织定义与计划编译能力，使 Team 和普通 Subagent 在产品体验及实际工作模式上有清晰区别。
+保留现有 Team Store、Orchestrator、Scheduler、Task Graph、WorkerRunner、Mailbox、Task Outcome、Lease/Fencing、Events、Final Summary、Runtime API 与现有 UI 的运行监控能力。新增一层可复用的组织定义与计划编译能力，使 Team 和普通 Subagent 在产品体验及实际工作模式上有清晰区别。
 
 ### 0.2 新定位
 
@@ -44,12 +44,12 @@ Team 的差异不以 Agent 数量衡量，而以组织定义、角色专业化�
 ---
 ## 1. 当前架构基线与范围
 
-现有执行内核已包含 Team / Team Run / Teammate / Task 等对象；Team Run 采用 Template → Run Snapshot → Start → 以 Run ID 写入内部运行时 Team/Teammate/Task/Event 的 staged migration 模式。内部 Team orchestrator 目前仍是执行权威，但不再存在单独的 legacy_team_id 投影身份。
+现有执行内核已包含 Team / Team Run / worker / Task 等对象；Team Run 采用 Template → Run Snapshot → Start → 以 Run ID 写入同一 Run 的 worker/task/event 状态。scheduler/orchestrator 使用 `RunRecord` / `RunWorker` 运行时视图，内部 orchestrator 目前仍是执行权威，但不再存在独立 legacy Team/Teammate 表或 `legacy_team_id` 投影身份。
 
 已有核心能力（以当前架构基线文档为准）：
 - Team domain model、SQLite Store 与 migrations
 - Orchestrator、Scheduler、ready/claim、依赖调度、task lease/reclaim
-- TeammateRunner 与 session binding
+- WorkerRunner 与 session binding
 - Team mailbox、message receipts、digest/wake
 - Task Outcome（done / failed / blocked / handoff）
 - Path claims、owner lease、fencing token
@@ -61,8 +61,8 @@ Team 的差异不以 Agent 数量衡量，而以组织定义、角色专业化�
 
 ### 1.1 现有执行内核保护原则
 
-- 不在本项目中重写 Orchestrator、Scheduler 或 TeammateRunner。
-- 新增产品层输出必须转换成现有 Team/Task/Teammate 可接受的执行输入。
+- 不在本项目中重写 Orchestrator、Scheduler 或 WorkerRunner。
+- 新增产品层输出必须转换成现有 Run/Task/Worker 可接受的执行输入。
 - Team Run Snapshot 启动后不可被 Blueprint/Profile 后续修改追溯影响。
 - 所有新增配置经过服务端校验和 preflight。
 - 保留现有 fail-closed executor probe、durable-store 检查、身份与 workspace scope。
@@ -86,8 +86,10 @@ Implementation Specification”的定位。判断依据是源码、路由、测�
 > `team_runs` / `team_run_gates` / `team_run_budget_state` / `team_run_usage` 的
 > `legacy_team_id` 列以及 API/工具/前端响应中的对应字段均已删除；
 > migrations 50 / 52 已删除旧 `teams` / `teammates` 物理表，worker 落 `team_run_workers`
-> （`run_id` 归属 Run），运行时状态/时间戳直接落同一条 `team_runs` 行；内部 `Team` /
-> `Teammate` Go 类型仅为 Run-owned 数据的 orchestrator 适配视图（命名与服务收口仍属 P3 后续项）。
+> （`run_id` 归属 Run），运行时状态/时间戳直接落同一条 `team_runs` 行；内部 scheduler
+> 视图已命名为 `RunRecord` / `RunWorker`，Store runtime CRUD 已使用 Run/Worker 命名，runner
+> 实现与文件已命名为 `WorkerRunner` / `worker_runner.go`；API/CLI/Chat/supervisor 的共享
+> Run lifecycle 服务边界仍属 P3 后续项。
 > legacy `/api/runtime/teams/*` HTTP 路由（含 `/teams/reload`）与 `pkg/skillsapi`
 > 中失效的 Team 控制面 client/types/tests 已删除；前端 Team 视图 URL 收敛为
 > `team_view=runs|templates`，`team_view=blueprints` 与 `teams`/`dispatch` 兼容别名已移除；
@@ -105,8 +107,8 @@ Implementation Specification”的定位。判断依据是源码、路由、测�
 | Plan compiler、role assignment、DAG | ✅ 已实现（确定性编译主路径） | `team_plan.go`、`team_plan_test.go`、`team_run_plan.go`；基于已发布 Team Template（可选内嵌 Workflow）做确定性编译、依赖/DAG 校验、role assignment；内嵌 Workflow 的 Team Template 创建 Run 时直接编译进 Run snapshot；`team_run_plan.go` 从 Run snapshot 的计划生成执行图，并拒绝 runtime config 覆盖 Plan-owned 字段 | 无独立 Workflow/TeamPlan registry、revision 表或 `/team-plans` 路由；这是确定性模板编译，不是 Team Composer |
 | Product Run plan 读取、CAS 编辑和 Start 冻结 | ✅ 已实现（后端/API/client/UI 主路径） | `team_run_plan_sqlite.go`、`team_run_plan_handlers.go`、migration 45：支持 GET/PUT `/team-runs/{id}/plan`，直接读写 Run snapshot 内嵌 Plan，以同一个 `TeamRun.version` 做 CAS；Plan 来源、更新者/时间与 proposal hash 作为 snapshot 审计元数据；不再有 `team_run_plan_edits`、`team_run_execution_snapshots` 表或独立快照字段；`runtime-team-run-plan-panel.tsx` 从 Run snapshot 读取 Plan 和来源/内容哈希，Start 后按 Run 状态只读；`team_run_plan_sqlite_test.go`、`team_run_plan_handlers_test.go`、`runtime-team-run-plan-panel.test.tsx`、Playwright E2E 覆盖 | UI 当前是 JSON editor，不是完整字段级表单或 graph editor；Start 冻结通过 Run 状态转换与 Run snapshot 实现，没有第二份 execution snapshot |
 | Lead Plan 提案、审核/应用 | 🟡 部分实现（goal-driven 提案切片） | `team_run_plan_proposal_handlers.go`、`runtimehost/lead_plan_service.go`、`team_plan_proposal.go`、`runtime-team-run-plan-proposal.tsx`；支持只读 Lead Plan 提案、工具/技能关闭的规划边界、按 Run version + `proposal_hash` 应用；`team_run_plan_proposal_handlers_test.go`、`runtime-team-run-plan-panel-proposal.test.tsx`、真实 provider 脚本和浏览器 E2E 覆盖 | 仍是 Lead Plan 提案切片，不是完整 Product AI Composer；提案本身不落盘，只以 read-only response 返回 |
-| Prompt Composition、manifest 和 snapshot Prompt Preview | 🟡 部分实现 | `team_prompt_composer.go`、`team_run_prompt_preview.go`、`team_run_execution_prompt.go`；Preview 与 Plan-derived execution 复用 snapshot composition，生成 aggregate `manifest_hash`、sections、来源/version/hash、budget 和 truncation；`team_run_prompt_preview.go` 拒绝 member/task assignee 不匹配；前端 `runtime-team-prompt-preview.tsx` 展示主要信息 | 执行时 `teammate_runner.go` 仍追加 mailbox digest、task context 和 route 信息，不进入 composer budget；Preview 不包含 sessions/system prompts/files/live policy；完整 manifest 仍未独立持久化到 Run snapshot；UI 未展示全部 source/hash 字段 |
-| Product Run draft snapshot、preflight、start 幂等和运行时执行状态 | ✅ 已实现（主执行路径） | `product_resources.go`、`product_resources_sqlite.go`、`team_run_start.go`、`team_run_plan_sqlite.go`；Run snapshot 是唯一配置与计划真相，草稿期 Plan 更新与 Session 绑定以 Run version/checksum 做 CAS；Start 事务检查幂等、版本和状态后把 Run 转为 active 从而冻结同一份 snapshot，并直接以 Run ID 更新 `team_runs` / `team_run_workers` / task / `team_run_events` 状态；`legacy_team_id` 持久化列与响应字段已由 migration 49 删除，旧 `teams` / `teammates` 表已由 migrations 50 / 52 删除，events/path claims/mailbox receipts/owner leases 由 migration 53 统一为 `team_run_*` + `run_id`；Draft/Preflight/Preview/Start 测试覆盖 | 内部 Team orchestrator 仍以 `Team` / `Teammate` 适配视图执行，task 仍共用 `agent_control_task_records`，Go 类型/Store 方法与共享服务命名仍待 P3 后续收口；snapshot 仍非独立 event/history 内核；没有 complete per-task prompt manifest/artifact manifest 持久化 |
+| Prompt Composition、manifest 和 snapshot Prompt Preview | 🟡 部分实现 | `team_prompt_composer.go`、`team_run_prompt_preview.go`、`team_run_execution_prompt.go`；Preview 与 Plan-derived execution 复用 snapshot composition，生成 aggregate `manifest_hash`、sections、来源/version/hash、budget 和 truncation；`team_run_prompt_preview.go` 拒绝 member/task assignee 不匹配；前端 `runtime-team-prompt-preview.tsx` 展示主要信息 | 执行时 `worker_runner.go` 仍追加 mailbox digest、task context 和 route 信息，不进入 composer budget；Preview 不包含 sessions/system prompts/files/live policy；完整 manifest 仍未独立持久化到 Run snapshot；UI 未展示全部 source/hash 字段 |
+| Product Run draft snapshot、preflight、start 幂等和运行时执行状态 | ✅ 已实现（主执行路径） | `product_resources.go`、`product_resources_sqlite.go`、`team_run_start.go`、`team_run_plan_sqlite.go`；Run snapshot 是唯一配置与计划真相，草稿期 Plan 更新与 Session 绑定以 Run version/checksum 做 CAS；Start 事务检查幂等、版本和状态后把 Run 转为 active 从而冻结同一份 snapshot，并直接以 Run ID 更新 `team_runs` / `team_run_workers` / task / `team_run_events` 状态；`legacy_team_id` 持久化列与响应字段已由 migration 49 删除，旧 `teams` / `teammates` 表已由 migrations 50 / 52 删除，events/path claims/mailbox receipts/owner leases 由 migration 53 统一为 `team_run_*` + `run_id`；Draft/Preflight/Preview/Start 测试覆盖 | 内部 orchestrator 仍由既有服务边界驱动，现用 `RunRecord` / `RunWorker` 与 Run/Worker Store 方法；task 仍共用 `agent_control_task_records`，API/CLI/Chat/supervisor 的共享 lifecycle/service 命名与职责仍待 P3 收口；snapshot 仍非独立 event/history 内核；没有 complete per-task prompt manifest/artifact manifest 持久化 |
 | Product Run start 的执行可用性 | ⚠️ 条件可用 | `teamRunCapabilities` 和 `TeamRunStarter` 明确区分 `run_start`；executor、durable store、session checker 等 wiring 会影响实际 readiness | session existence 检查依赖 checker 注入；不能把 legacy route resolver 或“有 start handler”写成无条件可运行 |
 | Product Run pause/resume/cancel/retry/replan、事件流和历史 | ✅ 已实现（后端/API/client/UI 主路径） | `team_run_lifecycle_sqlite.go`、`team_run_lifecycle_handlers.go`、`team_run_event_stream.go`、migration 36；支持 pause/resume/cancel/retry/replan、durable operations、event cursor、SSE stream、attempts lineage；前端 `team-run-controls.tsx` 和 `runtime-team-run-timeline.tsx` 按 capability 接入 controls、CAS 冲突刷新、幂等键、新 Draft attempt 跳转、SSE 优先/轮询降级；`team_run_lifecycle_sqlite_test.go`、`team_run_lifecycle_handlers_test.go`、组件测试覆盖 | retry/replan 创建新的 Draft attempt，不修改旧 Run snapshot；cancel 的任务清理由 handler 编排，store 直接调用只做状态投影；没有独立 `/history` 聚合端点，`run_history` 当前由 event cursor/attempt 读取提供；浏览器 E2E 未执行 |
 | Review Gate、verdict、bounded rework | 🟡 部分实现（后端/API/client/UI 主路径） | migration 37 `team_run_gates`；`team_plan.go` 为 gate 生成独立 `review_gate` task 并校验 reviewer role/assignee 独立性；`task_outcome_contract.go` 接收 `review_verdict/review_findings/review_evidence`；`team_run_gate_sqlite.go` 实现 approved/blocked/changes_requested、bounded fix/review rework、max-fix/dynamic-task 终止和 failed-gate 终态裁决；`GET /team-runs/{id}/gates`、前端 gate client/type 与 `runtime-team-run-gates-panel.tsx` 覆盖状态/verdict/findings/fix-cycle 只读展示 | 浏览器 E2E 未执行；reviewer 独立性由 Plan 编译/校验保证，但尚无独立 reviewer 身份认证层；Gate 只使用固定 verdict condition，不引入表达式引擎；panel 不提供 owner 伪造 verdict 的入口 |

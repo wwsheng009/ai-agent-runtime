@@ -65,7 +65,7 @@ func TestSessionAgentController_SpawnRollsBackReservationWhenSnapshotFails(t *te
 	// 先探测一次，避免注入失效时用例变成一个静默的空跑。
 	teamStore, err := team.NewSQLiteStore(&team.StoreConfig{Path: t.TempDir()})
 	require.NoError(t, err)
-	_, err = teamStore.ListTeams(ctx, team.TeamFilter{})
+	_, err = teamStore.ListRuns(ctx, team.RunFilter{})
 	require.Error(t, err, "team store must be unusable so the snapshot projection read fails")
 	handler.teamStore = teamStore
 

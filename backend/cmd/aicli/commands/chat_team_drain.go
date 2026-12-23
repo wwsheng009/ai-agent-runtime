@@ -50,8 +50,8 @@ func recoverNoInteractiveTerminalTeamSummary(session *ChatSession) (string, bool
 	teamID := strings.TrimSpace(binding.TeamID)
 	ctx := context.Background()
 	store := session.LocalRuntimeHost.TeamStore
-	record, err := store.GetTeam(ctx, teamID)
-	if err != nil || record == nil || !team.IsTerminalTeamStatus(record.Status) {
+	record, err := store.GetRun(ctx, teamID)
+	if err != nil || record == nil || !team.IsTerminalRunStatus(record.Status) {
 		return "", false
 	}
 	// An exec error may only be replaced by a ready result, not a failure
@@ -214,8 +214,8 @@ func teamStoreAmbientTeamBinding(session *ChatSession) *chatTeamBinding {
 	if sessionID == "" {
 		return nil
 	}
-	teams, err := session.LocalRuntimeHost.TeamStore.ListTeams(context.Background(), team.TeamFilter{
-		Status: team.TeamStatusActive,
+	teams, err := session.LocalRuntimeHost.TeamStore.ListRuns(context.Background(), team.RunFilter{
+		Status: team.RunStatusActive,
 		Limit:  32,
 	})
 	if err != nil {

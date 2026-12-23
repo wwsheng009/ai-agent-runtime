@@ -24,11 +24,86 @@ func (h *Handler) stopSessionForTerminalState(parent context.Context, sessionID,
 	return err
 }
 
+// directLifecycleClose is the host-prepared restriction for HTTP lifecycle
+// actions, separate from the recipient-owned subagent_close hook below.
 type directLifecycleClose struct {
 	store    agentmailbox.Store
 	key      agentmailbox.DirectExecutionKey
 	session  *chat.Session
 	required bool
+}
+
+// apiDirectCloseHooks gives API recipient actors the same durable close-intent
+// ordering as the CLI host: persist before cancellation, settle only from
+// verified terminal/cancellation evidence.
+func apiDirectCloseHooks(h *Handler) *chat.DirectCloseHooks {
+	return &chat.DirectCloseHooks{
+		Prepare: func(ctx context.Context, session *chat.Session, reason string) (bool, error) {
+			if h == nil || session == nil {
+				return false, nil
+			}
+			store := h.AgentMailboxStore()
+			if store == nil {
+				return false, nil
+			}
+			key, ok := apiSessionDirectExecutionKey(session)
+			if !ok {
+				return false, nil
+			}
+			intent, err := agentmailbox.PrepareRequiredDirectClose(ctx, store, key, reason)
+			if err != nil {
+				return false, err
+			}
+			return intent != nil, nil
+		},
+		Settle: func(ctx context.Context, session *chat.Session, canceled bool, reason string) error {
+			if h == nil || session == nil {
+				return nil
+			}
+			store := h.AgentMailboxStore()
+			if store == nil {
+				return nil
+			}
+			key, ok := apiSessionDirectExecutionKey(session)
+			if !ok {
+				return nil
+			}
+			if canceled {
+				if err := agentmailbox.ConfirmRequiredDirectCloseCancellation(ctx, store, key); err != nil {
+					return err
+				}
+			}
+			_, required, err := agentmailbox.ReconcileDirectClose(ctx, store, key, canceled, reason)
+			if err != nil {
+				if errors.Is(err, agentmailbox.ErrDirectTerminalMissing) {
+					return nil
+				}
+				return err
+			}
+			if !required {
+				return nil
+			}
+			return agentmailbox.CompleteRequiredDirectClose(ctx, store, key)
+		},
+	}
+}
+
+func apiSessionDirectExecutionKey(session *chat.Session) (agentmailbox.DirectExecutionKey, bool) {
+	if session == nil {
+		return agentmailbox.DirectExecutionKey{}, false
+	}
+	parentID := runtimeSessionContextString(session, toolbroker.AgentSessionContextParentSessionID)
+	turnID := runtimeSessionContextString(session, toolbroker.AgentSessionContextParentTurnID)
+	taskID := strings.TrimSpace(session.ID)
+	if parentID == "" || turnID == "" || taskID == "" {
+		return agentmailbox.DirectExecutionKey{}, false
+	}
+	return agentmailbox.DirectExecutionKey{
+		ParentSessionID:     parentID,
+		OriginTurnID:        turnID,
+		TaskID:              taskID,
+		ExecutionGeneration: agentcontrol.ContextInt64(session, toolbroker.AgentSessionContextExecutionGeneration),
+	}, true
 }
 
 // applyTerminalSessionAction is the HTTP lifecycle counterpart of the

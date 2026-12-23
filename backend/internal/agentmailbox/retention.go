@@ -195,12 +195,37 @@ func (s *MemoryStore) PurgeSession(ctx context.Context, parentSessionID string) 
 }
 
 func (s *MemoryStore) validatePurgeLocked(parentSessionID string) error {
+	bound := make(map[string]bool)
+	for _, key := range s.directBindings {
+		if key.ParentSessionID != parentSessionID {
+			continue
+		}
+		bound[key.OriginTurnID+"\x00"+key.TaskID] = true
+		message, found := s.directTerminals[key]
+		if !found {
+			if session := s.sessions[parentSessionID]; session != nil {
+				for _, candidate := range session.messages {
+					if candidate.OriginTurnID == key.OriginTurnID && candidate.TaskID == key.TaskID &&
+						candidate.Kind == KindTerminal && effectiveExecutionGeneration(candidate) == key.ExecutionGeneration {
+						message, found = candidate, true
+						break
+					}
+				}
+			}
+		}
+		if !found || message.Kind != KindTerminal {
+			return fmt.Errorf("%w: required execution %+v has no durable terminal", ErrPurgeBlocked, key)
+		}
+	}
 	prefix := parentSessionID + "\x00"
 	for key, tasks := range s.required {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
 		for taskID := range tasks {
+			if bound[strings.TrimPrefix(key, prefix)+"\x00"+taskID] {
+				continue // Every generation was checked above, not just this task ID.
+			}
 			if !s.hasTerminalLocked(parentSessionID, taskID) {
 				return fmt.Errorf("%w: required task %s has no durable terminal", ErrPurgeBlocked, taskID)
 			}
@@ -355,9 +380,34 @@ WHERE parent_session_id = ? AND published_at IS NULL`,
 	if pendingOutbox > 0 {
 		return fmt.Errorf("%w: %d outbox message(s) are not published", ErrPurgeBlocked, pendingOutbox)
 	}
+	// Bound direct executions use the same identity as Gate. A terminal from
+	// another turn or generation must never discharge an unfinished obligation.
+	var missingExecutions int
+	if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM agent_mailbox_direct_execution_bindings b
+WHERE b.parent_session_id = ?
+AND NOT EXISTS (
+ SELECT 1 FROM agent_mailbox_direct_terminals t
+ WHERE t.parent_session_id = b.parent_session_id AND t.origin_turn_id = b.origin_turn_id
+ AND t.task_id = b.task_id AND t.execution_generation = b.execution_generation
+)
+AND NOT EXISTS (
+ SELECT 1 FROM agent_mailbox_messages m
+ WHERE m.parent_session_id = b.parent_session_id AND m.origin_turn_id = b.origin_turn_id
+ AND m.task_id = b.task_id AND m.kind = ?
+ AND CASE WHEN m.execution_generation > 0 THEN m.execution_generation ELSE 1 END = b.execution_generation
+)`, parentSessionID, string(KindTerminal)).Scan(&missingExecutions); err != nil {
+		return err
+	}
+	if missingExecutions > 0 {
+		return fmt.Errorf("%w: %d required execution(s) have no durable terminal", ErrPurgeBlocked, missingExecutions)
+	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT task_id FROM agent_mailbox_required_tasks
-WHERE parent_session_id = ?`,
+SELECT task_id FROM agent_mailbox_required_tasks r
+WHERE parent_session_id = ? AND NOT EXISTS (
+ SELECT 1 FROM agent_mailbox_direct_execution_bindings b
+ WHERE b.parent_session_id = r.parent_session_id AND b.origin_turn_id = r.turn_id AND b.task_id = r.task_id
+)`,
 		parentSessionID)
 	if err != nil {
 		return err

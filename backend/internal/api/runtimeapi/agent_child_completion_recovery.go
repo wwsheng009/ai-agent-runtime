@@ -152,28 +152,41 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if err != nil || session == nil {
 		return false
 	}
-	if agentcontrol.IsBatchWorkerSession(session) {
-		// Batch workers are reported by the durable batch coordinator/outbox;
-		// this adapter is only for lightweight direct subagent_spawn children.
-		return true
-	}
+	// Batch workers are reported by the durable batch coordinator/outbox, but
+	// an explicit follow-up/input in their recipient inbox still needs its
+	// actor woke after a restart.
+	batchWorker := agentcontrol.IsBatchWorkerSession(session)
 	parentSessionID := apiChildParentSessionID(session)
 	if parentSessionID == "" {
+		if batchWorker {
+			return h.wakeAgentChildPendingExplicitDispatch(ctx, childSessionID)
+		}
 		return true
 	}
-	if batchStore := h.peekSubagentBatchStore(); batchStore != nil {
-		_, _, batch, err := subagentbatch.FindTaskByChildSessionIDInParentSession(ctx, batchStore, parentSessionID, childSessionID)
-		if err != nil {
-			return false
+	if !batchWorker {
+		if batchStore := h.peekSubagentBatchStore(); batchStore != nil {
+			_, _, batch, err := subagentbatch.FindTaskByChildSessionIDInParentSession(ctx, batchStore, parentSessionID, childSessionID)
+			if err != nil {
+				return false
+			}
+			batchWorker = batch
 		}
-		if batch {
-			return true
-		}
+	}
+	if batchWorker {
+		return h.wakeAgentChildPendingExplicitDispatch(ctx, childSessionID)
 	}
 	if !h.hasAgentChildCompletionSubscription(childSessionID) {
 		controller.subscribeAgentCompletion(parentSessionID, session)
 	}
 	if !h.hasAgentChildCompletionSubscription(childSessionID) || h.AgentMailboxStore() == nil {
+		return false
+	}
+	// A durable explicit dispatch can outlive the process that was supposed to
+	// wake its child. Rebuild the terminal subscription first, then materialize
+	// the recipient actor only when its own inbox still contains an unconsumed
+	// explicit dispatch (initial spawn, bound follow-up/input, or interrupt).
+	// The actor remains responsible for admission, rejection and execution.
+	if !h.wakeAgentChildPendingExplicitDispatch(ctx, childSessionID) {
 		return false
 	}
 	if tail == nil {
@@ -194,6 +207,30 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 		}
 	}
 	return converged
+}
+
+// wakeAgentChildPendingExplicitDispatch materializes a child actor when its
+// durable inbox still contains unconsumed explicit work. It returns false when
+// the probe or wake failed so the caller releases its recovery claim and
+// retries on the next lifecycle pass.
+func (h *Handler) wakeAgentChildPendingExplicitDispatch(ctx context.Context, childSessionID string) bool {
+	if h == nil || h.supervisionRuntimeClosed.Load() || h.AgentMailboxStore() == nil {
+		return false
+	}
+	pending, err := chat.HasPendingExplicitMailboxDispatch(
+		ctx, childSessionID, h.getSessionRuntimeStore(), h.getSessionEventStore(),
+	)
+	if err != nil {
+		return false
+	}
+	if !pending {
+		return true
+	}
+	hub := h.getSessionHub()
+	if hub == nil {
+		return false
+	}
+	return hub.WakeMailbox(childSessionID) == nil
 }
 
 func (h *Handler) replayAgentChildCompletion(ctx context.Context, controller *sessionAgentController, session *chat.Session, parentSessionID string, terminal runtimeevents.Event) bool {

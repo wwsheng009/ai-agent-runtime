@@ -128,7 +128,7 @@ runtime-server serve --pprof
 | `POST /api/agent/chat` | Agent 对话/任务（支持 SSE 流式） |
 | `/api/runtime/sessions` | 会话管理 |
 | `/api/runtime/skills` | 技能管理、搜索、用量 |
-| `/api/runtime/teams` | team 任务编排 |
+| `/api/runtime/team-templates`、`/api/runtime/team-runs` | Team 模板、Run 生命周期、任务与 worker 观察 |
 | `/api/runtime/agent-control` | 子 agent 控制（mailbox/tasks/events） |
 | `/api/runtime/logs` | 日志查询 |
 | `/api/runtime/background` | 后台任务 |

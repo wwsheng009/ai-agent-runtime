@@ -14,7 +14,7 @@ const activeTeamRunRequirementText = "Requires an active Team Run. If no Run exi
 // active team run rather than creating one.
 func RequiresActiveTeamRun(name string) bool {
 	switch normalizeToolName(name) {
-	case ToolTeamSend, ToolTeamMailbox, ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport, ToolTeamTaskBlock:
+	case ToolTeamSend, ToolTeamMailbox, ToolTeamTaskSpec, ToolTeamTaskContext, ToolTeamTaskReport:
 		return true
 	default:
 		return false

@@ -80,8 +80,8 @@ type teamRunDependencySpec struct {
 }
 
 type teamRunProjection struct {
-	Team         Team
-	Teammates    []Teammate
+	Run          RunRecord
+	Workers      []RunWorker
 	Tasks        []Task
 	Dependencies []teamRunProjectionDependency
 	Findings     []PreflightFinding
@@ -190,11 +190,11 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 	}
 
 	projection := &teamRunProjection{
-		Team: Team{
+		Run: RunRecord{
 			ID:                      strings.TrimSpace(run.ID),
 			WorkspaceID:             strings.TrimSpace(run.WorkspaceID),
 			LeadSessionID:           strings.TrimSpace(config.LeadSessionID),
-			Status:                  TeamStatusActive,
+			Status:                  RunStatusActive,
 			Strategy:                strings.TrimSpace(config.Strategy),
 			MaxTeammates:            config.MaxTeammates,
 			MaxWriters:              config.MaxWriters,
@@ -203,17 +203,17 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			ExecutionPromptSnapshot: append(json.RawMessage(nil), run.Snapshot...),
 			ExecutionPromptChecksum: run.SnapshotChecksum,
 		},
-		Teammates:    make([]Teammate, 0),
+		Workers:      make([]RunWorker, 0),
 		Tasks:        make([]Task, 0),
 		Dependencies: make([]teamRunProjectionDependency, 0),
 		Findings:     make([]PreflightFinding, 0),
 	}
-	if projection.Team.Strategy == "" {
-		projection.Team.Strategy = "manual"
+	if projection.Run.Strategy == "" {
+		projection.Run.Strategy = "manual"
 	}
-	ApplyTeamRunEffectiveSettingsLimits(&projection.Team, envelope.EffectiveSettings)
+	ApplyTeamRunEffectiveSettingsLimits(&projection.Run, envelope.EffectiveSettings)
 	add := func(finding PreflightFinding) {
-		finding.TeamID = projection.Team.ID
+		finding.RunID = projection.Run.ID
 		projection.Findings = append(projection.Findings, finding)
 	}
 	if config.MaxTeammates < 0 || config.MaxWriters < 0 {
@@ -238,14 +238,14 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 	if len(memberSpecs) == 0 {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamTeammatesEmpty,
-			Message:     "The Team Run snapshot contains no teammates.",
-			Remediation: "Add at least one teammate with a bound runtime session before starting the Run.",
+			Code:        PreflightCodeRunWorkersEmpty,
+			Message:     "The Run snapshot contains no workers.",
+			Remediation: "Add at least one worker with a bound runtime session before starting the Run.",
 		})
 	}
 
 	memberRefs := make(map[string]string, len(memberSpecs))
-	memberByID := make(map[string]Teammate, len(memberSpecs))
+	memberByID := make(map[string]RunWorker, len(memberSpecs))
 	sessionOwners := make(map[string]string, len(memberSpecs))
 	readyMembers := 0
 	activeMembers := 0
@@ -257,13 +257,15 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 		if _, exists := memberRefs[rawID]; exists {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeammateDuplicateID,
-				TeammateID:  rawID,
+				Code:        PreflightCodeWorkerDuplicateID,
+				WorkerID:    rawID,
 				Message:     "More than one snapshot member uses the same ID.",
 				Remediation: "Give each teammate in the Run snapshot a unique id.",
 			})
 			continue
 		}
+		// Keep the established opaque member ID prefix stable across the Run/Worker
+		// terminology migration; persisted task assignees and gate mappings use it.
 		memberID := deterministicTeamRunProjectionID("mate_", run.ID, rawID, index)
 		name := strings.TrimSpace(spec.Name)
 		if name == "" {
@@ -273,15 +275,15 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			name = rawID
 		}
 		memberKey := rawID
-		state := TeammateState(strings.ToLower(strings.TrimSpace(spec.State)))
+		state := RunWorkerState(strings.ToLower(strings.TrimSpace(spec.State)))
 		if state == "" {
-			state = TeammateStateIdle
+			state = RunWorkerStateIdle
 		}
-		if !knownTeammateState(state) {
+		if !knownRunWorkerState(state) {
 			add(PreflightFinding{
 				Severity:    PreflightSeverityBlocker,
-				Code:        PreflightCodeTeammateStateUnknown,
-				TeammateID:  rawID,
+				Code:        PreflightCodeWorkerStateUnknown,
+				WorkerID:    rawID,
 				Message:     "The snapshot member has an unrecognized availability state.",
 				Remediation: "Set state to idle, busy, blocked, or offline.",
 			})
@@ -292,19 +294,19 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			if owner, exists := sessionOwners[sessionKey]; exists {
 				add(PreflightFinding{
 					Severity:        PreflightSeverityBlocker,
-					Code:            PreflightCodeTeammateDuplicateSession,
-					TeammateID:      rawID,
-					RelatedTeammate: owner,
-					Message:         "Two snapshot teammates are bound to the same runtime session.",
-					Remediation:     "Bind each teammate to its own runtime session.",
+					Code:            PreflightCodeWorkerDuplicateSession,
+					WorkerID:        rawID,
+					RelatedWorkerID: owner,
+					Message:         "Two snapshot workers are bound to the same runtime session.",
+					Remediation:     "Bind each worker to its own runtime session.",
 				})
 			} else {
 				sessionOwners[sessionKey] = rawID
 			}
 		}
-		mate := Teammate{
+		mate := RunWorker{
 			ID:           memberID,
-			TeamID:       projection.Team.ID,
+			TeamID:       projection.Run.ID,
 			Name:         name,
 			MemberKey:    memberKey,
 			SessionID:    sessionID,
@@ -313,44 +315,44 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 			CreatedAt:    now,
 			UpdatedAt:    now,
 		}
-		projection.Teammates = append(projection.Teammates, mate)
+		projection.Workers = append(projection.Workers, mate)
 		memberRefs[rawID] = memberID
 		memberRefs[memberID] = memberID
 		memberByID[memberID] = mate
-		if (sessionID != "" || previewProvisioning) && state == TeammateStateIdle {
+		if (sessionID != "" || previewProvisioning) && state == RunWorkerStateIdle {
 			readyMembers++
-		} else if state == TeammateStateBusy || state == TeammateStateBlocked {
+		} else if state == RunWorkerStateBusy || state == RunWorkerStateBlocked {
 			activeMembers++
 		}
 		if sessionID == "" {
-			remediation := "Bind the teammate to a valid runtime session before assigning work."
+			remediation := "Bind the worker to a valid runtime session before assigning work."
 			if previewProvisioning {
 				remediation = "Start will attempt to provision this session. Route preview uses the currently available defaults."
 			}
 			add(PreflightFinding{
 				Severity:    PreflightSeverityWarning,
-				Code:        PreflightCodeTeammateSessionMissing,
-				TeammateID:  rawID,
-				Message:     "The snapshot teammate has no bound runtime session.",
+				Code:        PreflightCodeWorkerSessionMissing,
+				WorkerID:    rawID,
+				Message:     "The snapshot worker has no bound runtime session.",
 				Remediation: remediation,
 			})
 		}
 	}
 	hasReadyCapacity := readyMembers > 0 &&
-		(projection.Team.MaxTeammates <= 0 || activeMembers < projection.Team.MaxTeammates)
-	if len(projection.Teammates) > 0 && !hasReadyCapacity {
+		(projection.Run.MaxTeammates <= 0 || activeMembers < projection.Run.MaxTeammates)
+	if len(projection.Workers) > 0 && !hasReadyCapacity {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        "team_run_no_ready_teammate",
-			Message:     "The Team Run has no idle teammate with available concurrency to receive work.",
-			Remediation: "Bind an idle teammate with a runtime session and free an active teammate slot before starting the Run.",
+			Code:        "team_run_no_ready_worker",
+			Message:     "The Run has no idle worker with available concurrency to receive work.",
+			Remediation: "Bind an idle worker with a runtime session and free an active worker slot before starting the Run.",
 		})
 	}
 
 	if len(config.Tasks) == 0 {
 		add(PreflightFinding{
 			Severity:    PreflightSeverityBlocker,
-			Code:        PreflightCodeTeamTasksEmpty,
+			Code:        PreflightCodeRunTasksEmpty,
 			Message:     "The Team Run snapshot contains no tasks.",
 			Remediation: "Add at least one task before starting the Run.",
 		})
@@ -411,7 +413,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 					Severity:    PreflightSeverityBlocker,
 					Code:        PreflightCodeTaskAssigneeUnknown,
 					TaskID:      rawID,
-					TeammateID:  assignee,
+					WorkerID:    assignee,
 					Message:     "The snapshot task assignee does not identify a teammate.",
 					Remediation: "Assign the task to a member id in this Run snapshot.",
 				})
@@ -423,34 +425,34 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 						Severity:    PreflightSeverityBlocker,
 						Code:        PreflightCodeTaskAssigneeSessionMissing,
 						TaskID:      rawID,
-						TeammateID:  assignee,
+						WorkerID:    assignee,
 						Message:     "The assigned snapshot teammate has no runtime session.",
 						Remediation: "Bind the assigned teammate to a valid runtime session.",
 					})
-				} else if mate.State == TeammateStateOffline {
+				} else if mate.State == RunWorkerStateOffline {
 					add(PreflightFinding{
 						Severity:    PreflightSeverityBlocker,
 						Code:        PreflightCodeTaskAssigneeOffline,
 						TaskID:      rawID,
-						TeammateID:  assignee,
+						WorkerID:    assignee,
 						Message:     "The assigned snapshot teammate is offline.",
 						Remediation: "Bring the teammate online or assign another teammate.",
 					})
-				} else if mate.State == TeammateStateBlocked {
+				} else if mate.State == RunWorkerStateBlocked {
 					add(PreflightFinding{
 						Severity:    PreflightSeverityBlocker,
 						Code:        PreflightCodeTaskAssigneeBlocked,
 						TaskID:      rawID,
-						TeammateID:  assignee,
+						WorkerID:    assignee,
 						Message:     "The assigned snapshot teammate is blocked and cannot receive this task.",
 						Remediation: "Unblock the teammate or assign another teammate.",
 					})
-				} else if mate.State == TeammateStateBusy {
+				} else if mate.State == RunWorkerStateBusy {
 					add(PreflightFinding{
 						Severity:    PreflightSeverityBlocker,
 						Code:        PreflightCodeTaskAssigneeBusy,
 						TaskID:      rawID,
-						TeammateID:  assignee,
+						WorkerID:    assignee,
 						Message:     "The assigned snapshot teammate is already busy and cannot receive this task.",
 						Remediation: "Wait for the teammate to become idle or assign another teammate.",
 					})
@@ -469,7 +471,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 		}
 		task := Task{
 			ID:                  taskID,
-			TeamID:              projection.Team.ID,
+			TeamID:              projection.Run.ID,
 			Title:               title,
 			Goal:                goal,
 			Difficulty:          difficulty,
@@ -569,7 +571,7 @@ func buildTeamRunProjection(run TeamRun, envelope teamRunSnapshotEnvelope, now t
 		if left.TaskID != right.TaskID {
 			return left.TaskID < right.TaskID
 		}
-		return left.TeammateID < right.TeammateID
+		return left.WorkerID < right.WorkerID
 	})
 	return projection, nil
 }
@@ -633,7 +635,7 @@ func teamRunMemberSpecsWithLead(config teamRunStartConfig, envelope teamRunSnaps
 	if (pendingLead || strings.TrimSpace(config.LeadSessionID) != "") && teamRunNeedsLeadTeammate(members, config) {
 		members = append(members, teamRunMemberSpec{
 			ID: "lead", Name: "Lead", Role: "lead",
-			SessionID: strings.TrimSpace(config.LeadSessionID), State: string(TeammateStateIdle),
+			SessionID: strings.TrimSpace(config.LeadSessionID), State: string(RunWorkerStateIdle),
 		})
 	}
 	return members
@@ -805,7 +807,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 		if err != nil {
 			return err
 		}
-		if err := ensureTeamRunBudgetStateTx(ctx, tx, current.ID, projection.Team.UpdatedAt); err != nil {
+		if err := ensureTeamRunBudgetStateTx(ctx, tx, current.ID, projection.Run.UpdatedAt); err != nil {
 			return err
 		}
 		// Verify bound sessions still exist before any write: otherwise Start
@@ -815,15 +817,15 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			return &TeamRunPreflightBlockedError{Findings: blockers}
 		}
 
-		matesByID := make(map[string]Teammate, len(projection.Teammates))
-		for _, mate := range projection.Teammates {
-			if err := insertTeamRunTeammateTx(ctx, tx, mate); err != nil {
+		matesByID := make(map[string]RunWorker, len(projection.Workers))
+		for _, mate := range projection.Workers {
+			if err := insertTeamRunWorkerTx(ctx, tx, mate); err != nil {
 				return err
 			}
 			matesByID[mate.ID] = mate
 		}
 		for _, task := range projection.Tasks {
-			var mate *Teammate
+			var mate *RunWorker
 			if assignee := taskAssigneeID(task); assignee != "" {
 				candidate, exists := matesByID[assignee]
 				if exists {
@@ -842,7 +844,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 					workflow, dependency_id, team_id, task_id, depends_on_id, created_at
 				) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT(workflow, task_id, depends_on_id) DO NOTHING
-			`, agentcontrol.WorkflowSpawnTeam, dependencyID, projection.Team.ID, dependency.TaskID, dependency.DependsOnID, formatTime(projection.Team.UpdatedAt))
+			`, agentcontrol.WorkflowSpawnTeam, dependencyID, projection.Run.ID, dependency.TaskID, dependency.DependsOnID, formatTime(projection.Run.UpdatedAt))
 			if err != nil {
 				return fmt.Errorf("insert Team Run dependency projection: %w", err)
 			}
@@ -852,14 +854,14 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			}
 			seq, wake, err := appendTeamRunEventTx(ctx, tx, TeamEvent{
 				Type:   TaskDependencyCreatedEvent,
-				TeamID: projection.Team.ID,
+				TeamID: projection.Run.ID,
 				Payload: map[string]interface{}{
 					"dependency_id": dependencyID,
 					"task_id":       dependency.TaskID,
 					"depends_on_id": dependency.DependsOnID,
-					"team_id":       projection.Team.ID,
+					"team_id":       projection.Run.ID,
 				},
-				Timestamp: projection.Team.UpdatedAt,
+				Timestamp: projection.Run.UpdatedAt,
 			})
 			if err != nil {
 				return err
@@ -867,13 +869,13 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			_ = seq
 			wakeEvents = append(wakeEvents, wake)
 		}
-		if err := createTeamRunGatesTx(ctx, tx, *current, envelope, projection, projection.Team.UpdatedAt); err != nil {
+		if err := createTeamRunGatesTx(ctx, tx, *current, envelope, projection, projection.Run.UpdatedAt); err != nil {
 			return err
 		}
 
 		startSeq, wake, err := appendTeamRunEventTx(ctx, tx, TeamEvent{
 			Type:   "team.run.started",
-			TeamID: projection.Team.ID,
+			TeamID: projection.Run.ID,
 			Payload: map[string]interface{}{
 				"run_id":           current.ID,
 				"operation_id":     operationID,
@@ -883,7 +885,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 				"status":           "active",
 				"phase":            "running",
 			},
-			Timestamp: projection.Team.UpdatedAt,
+			Timestamp: projection.Run.UpdatedAt,
 		})
 		if err != nil {
 			return err
@@ -899,7 +901,7 @@ func (s *SQLiteStore) StartTeamRun(ctx context.Context, request TeamRunStartRequ
 			WHERE id = ? AND owner_id = ? AND workspace_id = ? AND version = ?
 			`, "active", "running", startSeq,
 			TeamRunSummaryPending, startKeyHash, requestDigest, operationID, requestID,
-			formatTime(projection.Team.UpdatedAt), formatTime(projection.Team.UpdatedAt),
+			formatTime(projection.Run.UpdatedAt), formatTime(projection.Run.UpdatedAt),
 			current.ID, ownerID, workspaceID, request.ExpectedVersion)
 		if err != nil {
 			return fmt.Errorf("update Team Run Start state: %w", err)
@@ -967,8 +969,8 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 		RoutePreviewCapability: PreflightRouteCapabilityDisabled,
 	}
 	add := func(finding PreflightFinding) {
-		if finding.TeamID == "" {
-			finding.TeamID = run.ID
+		if finding.RunID == "" {
+			finding.RunID = run.ID
 		}
 		report.Findings = append(report.Findings, finding)
 	}
@@ -1014,21 +1016,21 @@ func (s *SQLiteStore) PreflightTeamRun(ctx context.Context, request TeamRunPrefl
 		add(finding)
 	}
 	if resolver := s.teamRunRouteResolver(); resolver != nil {
-		teammatesByID := make(map[string]Teammate, len(projection.Teammates))
-		for _, mate := range projection.Teammates {
-			teammatesByID[mate.ID] = mate
+		workersByID := make(map[string]RunWorker, len(projection.Workers))
+		for _, mate := range projection.Workers {
+			workersByID[mate.ID] = mate
 		}
 		routePreviewService := PreflightService{RouteResolver: resolver}
 		report.RoutePreviews, report.RoutePreviewCapability =
 			routePreviewService.previewTaskRoutes(
 				ctx,
-				projection.Team,
+				projection.Run,
 				projection.Tasks,
-				teammatesByID,
+				workersByID,
 				previewProvisioning,
 				func(finding PreflightFinding) {
-					if strings.TrimSpace(finding.TeamID) == "" {
-						finding.TeamID = projection.Team.ID
+					if strings.TrimSpace(finding.RunID) == "" {
+						finding.RunID = projection.Run.ID
 					}
 					add(finding)
 				},
@@ -1087,7 +1089,7 @@ func teamRunProjectionBlockers(findings []PreflightFinding) []PreflightFinding {
 	return blockers
 }
 
-func insertTeamRunTeammateTx(ctx context.Context, tx *sql.Tx, mate Teammate) error {
+func insertTeamRunWorkerTx(ctx context.Context, tx *sql.Tx, mate RunWorker) error {
 	capabilitiesJSON, err := encodeStringSlice(mate.Capabilities)
 	if err != nil {
 		return err
@@ -1099,7 +1101,7 @@ func insertTeamRunTeammateTx(ctx context.Context, tx *sql.Tx, mate Teammate) err
 		mate.UpdatedAt = mate.CreatedAt
 	}
 	if mate.State == "" {
-		mate.State = TeammateStateIdle
+		mate.State = RunWorkerStateIdle
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO team_run_workers (

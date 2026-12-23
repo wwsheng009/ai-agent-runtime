@@ -49,7 +49,7 @@
 | 域 | 现有工具 | 关键参数 |
 |---|---|---|
 | **后台作业** | `background_task`, `task_output`, `task_kill`, `task_monitor`, `task_control`, `task_input`/`write_stdin` | `job_id`（**别名接受 `task_id`/`session_id`**） |
-| **团队任务** | `read_task_spec`, `read_task_context`, `report_task_outcome`, `block_current_task`, `send_team_message` | `task_id`, `task_status` |
+| **团队任务（历史盘点）** | `read_task_spec`, `read_task_context`, `report_task_outcome`, `block_current_task`, `send_team_message` | 当前 canonical 为 `team_task_spec/context/report`、`team_send`；`team_task_block` 已删除 |
 | **子代理任务** | `subagent_inspect_task`, `read_agent_result` | `task_id` |
 
 项目自己就不得不为此加注释区分：`broker_arg_audit.go:87-90` 用 `job_id` vs `task_id` 解释归属；`broker.go:1814` 写着 `job_id is required (task_id/session_id are accepted as aliases)`。
@@ -72,7 +72,7 @@
 | （新增） | **`job_search`** | — |
 
 - `schedule_*` 保持**独立家族**（自动化任务），不与作业共用任何词根。
-- 团队任务工具保持 `read_task_spec` 等（`task_*` 词根归团队）；后续可选统一为 `team_task_*`（不在本方案范围）。
+- Team 工具已统一使用 `team_*` canonical 名称（`team_task_spec/context/report`、`team_send` 等）；旧 `read_task_*` / `report_task_outcome` / `wait_team` 拼写不再是运行时别名。此方案只讨论作业与 Schedule 工具门控，不再把旧 Team 工具名列为后续迁移项。
 
 ### 2.3 描述规范（三族描述必须自证域）
 
@@ -128,7 +128,7 @@
 | `jobs.admin` | `job_control` | 关 |
 | `schedule.core` | `schedule_create`, `schedule_list`, `schedule_delete` | 按 profile |
 | `schedule.admin` | `schedule_update` | 按 profile |
-| `team` | `spawn_team`/`wait_team`/team 工具 | 开 |
+| `team` | `team_run_create` / `team_run_start` / `team_wait` / `team_task_*` / `team_send` / `team_mailbox` | 开 |
 
 ### 4.3 配置门控（对齐 `knowledge.code_tools`）
 

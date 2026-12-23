@@ -52,7 +52,7 @@ func (c *handlerAgentResultReader) leadTeamID(ctx context.Context, sessionID str
 	if store == nil {
 		return ""
 	}
-	teams, err := store.ListTeams(ctx, team.TeamFilter{})
+	teams, err := store.ListRuns(ctx, team.RunFilter{})
 	if err != nil {
 		return ""
 	}
@@ -65,7 +65,7 @@ func (c *handlerAgentResultReader) leadTeamID(ctx context.Context, sessionID str
 		if teamID == "" {
 			continue
 		}
-		if record.Status == team.TeamStatusActive {
+		if record.Status == team.RunStatusActive {
 			return teamID
 		}
 		if fallback == "" {

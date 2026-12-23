@@ -11,7 +11,7 @@ func TestSQLiteStoreListTaskDependents(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	parentID := "task-parent"
@@ -42,7 +42,7 @@ func TestSQLiteStoreListTaskDependencyRecords(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID, err := store.CreateTeam(ctx, Team{})
+	teamID, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
 	parentID := "task-parent"
@@ -105,9 +105,9 @@ func TestSQLiteStoreListTaskGraphEventsUsesGlobalCursor(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID1, err := store.CreateTeam(ctx, Team{ID: "team-1"})
+	teamID1, err := store.CreateRun(ctx, RunRecord{ID: "team-1"})
 	require.NoError(t, err)
-	teamID2, err := store.CreateTeam(ctx, Team{ID: "team-2"})
+	teamID2, err := store.CreateRun(ctx, RunRecord{ID: "team-2"})
 	require.NoError(t, err)
 
 	createDependency := func(teamID, parentID, childID string) {
@@ -171,12 +171,12 @@ func TestSQLiteStoreListTeamIDs(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 
-	teamID1, err := store.CreateTeam(ctx, Team{})
+	teamID1, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
-	teamID2, err := store.CreateTeam(ctx, Team{})
+	teamID2, err := store.CreateRun(ctx, RunRecord{})
 	require.NoError(t, err)
 
-	ids, err := store.ListTeamIDs(ctx)
+	ids, err := store.ListRunIDs(ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(ids), 2)
 	require.Contains(t, ids, teamID1)

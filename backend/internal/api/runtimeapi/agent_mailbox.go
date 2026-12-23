@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
@@ -47,7 +48,8 @@ func (h *Handler) reconcilePendingDirectCloseIntentsAsync(store agentmailbox.Sto
 	if h == nil {
 		return
 	}
-	recovery, ok := store.(agentmailbox.DirectCloseRecoveryStore)
+	recovery, closeOK := store.(agentmailbox.DirectCloseRecoveryStore)
+	_, watchOK := store.(agentmailbox.RequiredTaskWatchStore)
 
 	// SetAgentMailboxStore is also used for store replacement and test
 	// teardown.  Keep exactly one recovery loop attached to the current store;
@@ -60,7 +62,7 @@ func (h *Handler) reconcilePendingDirectCloseIntentsAsync(store agentmailbox.Sto
 		h.directCloseRecoveryCancel = nil
 		h.directCloseRecoveryWG.Wait()
 	}
-	if h.supervisionRuntimeClosed.Load() || !ok || recovery == nil {
+	if h.supervisionRuntimeClosed.Load() || !closeOK && !watchOK || closeOK && recovery == nil {
 		return
 	}
 
@@ -75,22 +77,40 @@ func (h *Handler) reconcilePendingDirectCloseIntentsAsync(store agentmailbox.Sto
 		reconcile := func() {
 			passCtx, passCancel := agentmailbox.CloseWaitContext(ctx)
 			defer passCancel()
-			result, err := agentmailbox.ReconcilePendingDirectCloseIntents(
-				passCtx, store, agentmailbox.DirectCloseReconcileOptions{},
-			)
-			if err != nil {
-				h.publishRuntimeEvent("agent_mailbox.direct_close_reconcile_failed", "", map[string]interface{}{
-					"error": err.Error(),
-				})
-				return
+			if closeOK {
+				result, err := agentmailbox.ReconcilePendingDirectCloseIntents(
+					passCtx, store, agentmailbox.DirectCloseReconcileOptions{},
+				)
+				if err != nil {
+					h.publishRuntimeEvent("agent_mailbox.direct_close_reconcile_failed", "", map[string]interface{}{
+						"error": err.Error(),
+					})
+				} else if result.Scanned > 0 {
+					h.publishRuntimeEvent("agent_mailbox.direct_close_reconciled", "", map[string]interface{}{
+						"scanned":   result.Scanned,
+						"completed": result.Completed,
+						"attention": result.Attention,
+					})
+				}
 			}
-			if result.Scanned > 0 {
-				h.publishRuntimeEvent("agent_mailbox.direct_close_reconciled", "", map[string]interface{}{
-					"scanned":   result.Scanned,
-					"completed": result.Completed,
-					"attention": result.Attention,
-				})
+			if watchOK {
+				requiredResult, requiredErr := h.reconcilePendingRequiredTasks(passCtx)
+				if requiredErr != nil {
+					h.publishRuntimeEvent("agent_mailbox.required_task_reconcile_failed", "", map[string]interface{}{
+						"error": requiredErr.Error(),
+					})
+				} else if requiredResult.Scanned > 0 {
+					h.publishRuntimeEvent("agent_mailbox.required_task_reconciled", "", map[string]interface{}{
+						"scanned":   requiredResult.Scanned,
+						"alive":     requiredResult.Alive,
+						"observed":  requiredResult.Observed,
+						"woken":     requiredResult.Woken,
+						"attention": requiredResult.Attention,
+						"settled":   requiredResult.Settled,
+					})
+				}
 			}
+			h.reconcileIdleSubagentBatchCancellations(passCtx)
 		}
 
 		// Recover immediately after install/restart, then keep retrying due
@@ -106,6 +126,31 @@ func (h *Handler) reconcilePendingDirectCloseIntentsAsync(store agentmailbox.Sto
 			}
 		}
 	}()
+}
+
+// reconcileIdleSubagentBatchCancellations shares the mailbox host's existing
+// recovery cadence. It only lets the batch coordinator consume already-durable
+// cancellation intent after proving the execution is idle and fenced; API
+// request handlers continue to write intent only.
+func (h *Handler) reconcileIdleSubagentBatchCancellations(ctx context.Context) {
+	if h == nil || h.supervisionRuntimeClosed.Load() {
+		return
+	}
+	store := h.peekSubagentBatchStore()
+	if store == nil {
+		return
+	}
+	coordinator := agent.NewSubagentBatchCoordinator(agent.SubagentBatchCoordinatorConfig{Store: store})
+	settled, err := coordinator.ReconcileIdleCancellations(ctx, "", 512)
+	if err != nil {
+		h.publishRuntimeEvent("subagent_batch.idle_cancel_reconcile_failed", "", map[string]interface{}{
+			"error": err.Error(),
+		})
+	} else if settled > 0 {
+		h.publishRuntimeEvent("subagent_batch.idle_cancel_reconciled", "", map[string]interface{}{
+			"settled": settled,
+		})
+	}
 }
 
 func (h *Handler) AgentMailboxStore() agentmailbox.Store {

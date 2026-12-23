@@ -621,7 +621,7 @@ func currentRunMetaForSession(session *ChatSession) *team.RunMeta {
 	// Ordinary interactive/child sessions never own a Team completion
 	// contract via session context alone. Force none so a forked or
 	// legacy complete_task value cannot re-enter RunMeta outside a bound
-	// Team assignment (which TeammateRunner injects directly).
+	// Team assignment (which WorkerRunner injects directly).
 	if requirement := chatRuntimeContextString(session, toolbroker.AgentSessionContextCompletionRequirement); strings.TrimSpace(requirement) != "" {
 		runMeta.CompletionRequirement = "none"
 	}
@@ -675,8 +675,8 @@ func shouldPropagateTeamRunMeta(session *ChatSession, binding *chatTeamBinding) 
 		return false
 	}
 	if session != nil && session.LocalRuntimeHost != nil && session.LocalRuntimeHost.TeamStore != nil {
-		record, err := session.LocalRuntimeHost.TeamStore.GetTeam(context.Background(), strings.TrimSpace(binding.TeamID))
-		if err == nil && record != nil && team.IsTerminalTeamStatus(record.Status) {
+		record, err := session.LocalRuntimeHost.TeamStore.GetRun(context.Background(), strings.TrimSpace(binding.TeamID))
+		if err == nil && record != nil && team.IsTerminalRunStatus(record.Status) {
 			return false
 		}
 	}

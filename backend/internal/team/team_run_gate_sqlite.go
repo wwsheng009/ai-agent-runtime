@@ -348,7 +348,7 @@ func (s *SQLiteStore) createGateReworkTx(
 		return "", err
 	}
 	for _, task := range []Task{fixTask, reviewTask} {
-		mate, err := loadTeamRunTeammateTx(ctx, tx, gate.RunID, taskAssigneeID(task))
+		mate, err := loadTeamRunWorkerTx(ctx, tx, gate.RunID, taskAssigneeID(task))
 		if err != nil {
 			return "", err
 		}
@@ -633,9 +633,9 @@ func teamRunProjectedMemberIDs(runID string, config teamRunStartConfig) map[stri
 	return result
 }
 
-func loadTeamRunTeammateTx(ctx context.Context, tx *sql.Tx, teamID, teammateID string) (*Teammate, error) {
+func loadTeamRunWorkerTx(ctx context.Context, tx *sql.Tx, teamID, teammateID string) (*RunWorker, error) {
 	var (
-		mate          Teammate
+		mate          RunWorker
 		state         string
 		lastHeartbeat string
 		capabilities  string
@@ -652,7 +652,7 @@ func loadTeamRunTeammateTx(ctx context.Context, tx *sql.Tx, teamID, teammateID s
 	if err != nil {
 		return nil, fmt.Errorf("load gate rework teammate: %w", err)
 	}
-	mate.State = TeammateState(state)
+	mate.State = RunWorkerState(state)
 	mate.LastHeartbeat = parseTime(lastHeartbeat)
 	mate.Capabilities = decodeStringSlice(capabilities)
 	mate.CreatedAt = parseTime(createdAt)

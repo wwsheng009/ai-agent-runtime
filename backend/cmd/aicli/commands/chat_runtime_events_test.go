@@ -2041,6 +2041,20 @@ func TestChatRuntimeEvents_RenderPlanningAndSubagentTimeline(t *testing.T) {
 		t.Fatalf("unexpected prompt preflight team.task.blocked render: %q", got)
 	}
 	if got := renderChatRuntimeEvent(runtimeevents.Event{
+		Type: "team.task.blocked",
+		Payload: map[string]interface{}{
+			"team_id":      "trun-1",
+			"task_id":      "task-42",
+			"summary":      "waiting for input",
+			"replan_error": "Team Run Plan is frozen; use Run-level replan from a paused or terminal Run to create a new draft attempt",
+		},
+	}); got != strings.Join([]string{
+		"[task] blocked task-42 waiting for input",
+		"  replan: Team Run Plan is frozen; use Run-level replan from a paused or terminal Run to create a new draft attempt",
+	}, "\n") {
+		t.Fatalf("unexpected frozen product Run Plan render: %q", got)
+	}
+	if got := renderChatRuntimeEvent(runtimeevents.Event{
 		Type: "team.plan.replan_failed",
 		Payload: map[string]interface{}{
 			"team_id":                           "team-1",
@@ -2696,9 +2710,9 @@ func TestChatRuntimeEvents_RendersAsyncAssistantSummaryWhenTeamAlreadyTerminalIn
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:     "team-1",
-		Status: team.TeamStatusDone,
+		Status: team.RunStatusDone,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
@@ -3124,9 +3138,9 @@ func TestChatRuntimeEvents_DoesNotRedrawPromptWhileTeamStillActiveAfterRun(t *te
 	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
 	require.NoError(t, err)
 	defer store.Close()
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:     "team-1",
-		Status: team.TeamStatusActive,
+		Status: team.RunStatusActive,
 	})
 	require.NoError(t, err)
 
@@ -3148,7 +3162,7 @@ func TestChatRuntimeEvents_DoesNotRedrawPromptWhileTeamStillActiveAfterRun(t *te
 		t.Fatalf("expected no prompt while team remains active, got %v", rendered)
 	}
 
-	require.NoError(t, store.UpdateTeamStatus(context.Background(), teamID, team.TeamStatusDone))
+	require.NoError(t, store.UpdateRunStatus(context.Background(), teamID, team.RunStatusDone))
 	bridge.writePromptIfIdle()
 	if !containsAllChatTimelineLines(rendered, "PROMPT") {
 		t.Fatalf("expected prompt after team completion, got %v", rendered)
@@ -3160,10 +3174,10 @@ func TestTeamRunSettled_IgnoresAmbientTeamRunningPlaceholderState(t *testing.T) 
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusFailed,
+		Status:        team.RunStatusFailed,
 	})
 	require.NoError(t, err)
 
@@ -3194,10 +3208,10 @@ func TestTeamRunSettled_DoesNotIgnoreAmbientTeamRunningSessionWhileStillRunning(
 	require.NoError(t, err)
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusDone,
+		Status:        team.RunStatusDone,
 	})
 	require.NoError(t, err)
 

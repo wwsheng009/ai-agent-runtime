@@ -199,7 +199,7 @@ func (h *Handler) ProposeTeamRunPlanForTool(
 	if h == nil || h.llmRuntime == nil {
 		return nil, fmt.Errorf("Lead planning requires a configured LLM runtime")
 	}
-	store, ok := h.getTeamStore().(team.TeamTemplateRunStore)
+	store, ok := h.getTeamStore().(team.Store)
 	if !ok || store == nil {
 		return nil, fmt.Errorf("Team Template/Run resources are unavailable")
 	}

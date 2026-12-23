@@ -176,10 +176,10 @@ func TestRestoreAmbientTeamBinding_ClearsMissingTeamAndStaleTask(t *testing.T) {
 	}
 	defer store.Close()
 
-	teamID, err := store.CreateTeam(context.Background(), team.Team{
+	teamID, err := store.CreateRun(context.Background(), team.RunRecord{
 		ID:            "team-1",
 		LeadSessionID: "lead-session",
-		Status:        team.TeamStatusActive,
+		Status:        team.RunStatusActive,
 	})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)

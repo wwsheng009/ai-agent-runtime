@@ -285,12 +285,12 @@ type SubagentBatch struct {
 // contract does not create a second row, key, or writer.
 func (b SubagentBatch) ExecutionID() string { return strings.TrimSpace(b.BatchID) }
 
-// CanClaimIdleCancellation checks only the batch fence. A queued batch needs
-// a batch-wide request; a parked batch may also settle task-only requests.
-// The caller must rule out live tasks and untouched non-terminal siblings.
+// CanClaimIdleCancellation checks only the batch fence. The caller must prove
+// that a durable cancellation request exists, no task is live, and a task-only
+// request covers every non-terminal sibling before taking this fence.
 func (b *SubagentBatch) CanClaimIdleCancellation() bool {
 	return b != nil && b.OwnerID == "" && b.FencingToken == "" &&
-		(b.Status == BatchParked || (b.Status == BatchQueued && b.CancelRequestedAt != nil))
+		(b.Status == BatchParked || b.Status == BatchQueued)
 }
 
 // HoldsRunningFence detects an admission that has not yet yielded its slot.

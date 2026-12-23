@@ -14,13 +14,13 @@ import (
 func (f gateRunFixture) submit(t *testing.T, task Task) string {
 	t.Helper()
 	ctx := context.Background()
-	team, err := f.store.GetTeam(ctx, f.teamID)
+	team, err := f.store.GetRun(ctx, f.teamID)
 	require.NoError(t, err)
 	require.NotNil(t, task.Assignee)
-	mate, err := f.store.GetTeammate(ctx, *task.Assignee)
+	mate, err := f.store.GetRunWorker(ctx, *task.Assignee)
 	require.NoError(t, err)
 	client := &capturingSessionClient{}
-	runner := TeammateRunner{Sessions: client, Context: NewContextBuilder(f.store)}
+	runner := WorkerRunner{Sessions: client, Context: NewContextBuilder(f.store)}
 	_, err = runner.StartTask(ctx, *team, *mate, task)
 	require.NoError(t, err)
 	require.Equal(t, mate.SessionID, client.sessionID)
@@ -59,9 +59,9 @@ func TestTeamRunGateReworkExecution(t *testing.T) {
 	fix := f.findTaskByType(t, "gate_fix")
 	require.Equal(t, TaskStatusReady, fix.Status)
 	require.Contains(t, f.submit(t, fix), "Cover empty inputs")
-	team, err := f.store.GetTeam(ctx, f.teamID)
+	team, err := f.store.GetRun(ctx, f.teamID)
 	require.NoError(t, err)
-	mate, err := f.store.GetTeammate(ctx, *fix.Assignee)
+	mate, err := f.store.GetRunWorker(ctx, *fix.Assignee)
 	require.NoError(t, err)
 	for _, change := range []func(*Task){
 		func(task *Task) { task.ID = "unknown-task" },
@@ -104,8 +104,8 @@ func TestTeamRunPreflightFrozenRoute(t *testing.T) {
 		AllowExplicitProviderOverride: true, AllowExplicitModelOverride: true, AllowExplicitReasoningOverride: true,
 	}}
 	store.SetTeamRunRouteResolver(preflightRouteResolverFunc(func(_ context.Context, req TaskRouteRequest) (*TaskRouteResolution, error) {
-		require.Equal(t, run.SnapshotChecksum, req.Team.ExecutionPromptChecksum)
-		require.Equal(t, run.Snapshot, req.Team.ExecutionPromptSnapshot)
+		require.Equal(t, run.SnapshotChecksum, req.Run.ExecutionPromptChecksum)
+		require.Equal(t, run.Snapshot, req.Run.ExecutionPromptSnapshot)
 		return ResolveTaskModelRoute(req, modelrouting.ParentDefaults{Provider: "base", Model: "base-model"}, resolver)
 	}))
 	report, err := store.PreflightTeamRun(ctx, TeamRunPreflightRequest{OwnerID: run.OwnerID, WorkspaceID: run.WorkspaceID, RunID: run.ID})
@@ -118,7 +118,7 @@ func TestTeamRunPreflightFrozenRoute(t *testing.T) {
 		require.Equal(t, "specific", preview.Route.Model)
 		require.Equal(t, "high", preview.Route.ReasoningEffort)
 	}
-	request := TaskRouteRequest{Team: Team{ExecutionPromptSnapshot: run.Snapshot, ExecutionPromptChecksum: "invalid"}}
+	request := TaskRouteRequest{Run: RunRecord{ExecutionPromptSnapshot: run.Snapshot, ExecutionPromptChecksum: "invalid"}}
 	blocked, err := ResolveTaskModelRoute(request, modelrouting.ParentDefaults{}, resolver)
 	require.ErrorIs(t, err, ErrTeamRunSnapshotCorrupt)
 	require.True(t, blocked.Strict)
@@ -142,15 +142,15 @@ func TestTeamRunPreflightProjectsBlueprintWithoutProvisioning(t *testing.T) {
 		require.False(t, report.Ready, "no provisioner: missing sessions must block")
 		provisioner := &cleanupRecordingProvisioner{}
 		store.SetTeamRunSessionProvisioner(provisioner)
-		previewed := make(map[string]Teammate)
+		previewed := make(map[string]RunWorker)
 		store.SetTeamRunRouteResolver(preflightRouteResolverFunc(func(_ context.Context, r TaskRouteRequest) (*TaskRouteResolution, error) {
-			previewed[r.Task.ID] = r.Teammate
+			previewed[r.Task.ID] = r.Worker
 			return &TaskRouteResolution{Route: &TaskExecutionRoute{Provider: "preview"}}, nil
 		}))
 		report, err = store.PreflightTeamRun(ctx, req)
 		require.NoError(t, err)
 		require.True(t, report.Ready, "%+v", report.Findings)
-		require.Contains(t, teamRunPreflightFindingCodes(report.Warnings), PreflightCodeTeammateSessionMissing)
+		require.Contains(t, teamRunPreflightFindingCodes(report.Warnings), PreflightCodeWorkerSessionMissing)
 		require.Len(t, previewed, 3)
 		require.Zero(t, provisioner.created)
 		persisted, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
@@ -166,7 +166,7 @@ func TestTeamRunPreflightProjectsBlueprintWithoutProvisioning(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, tasks, 3)
 		for _, task := range tasks {
-			mate, err := store.GetTeammate(ctx, *task.Assignee)
+			mate, err := store.GetRunWorker(ctx, *task.Assignee)
 			require.NoError(t, err)
 			require.NotEmpty(t, mate.SessionID)
 			before := previewed[task.ID]
@@ -229,9 +229,9 @@ func TestTeamRunBestEffortReviewer(t *testing.T) {
 			require.Contains(t, f.submit(t, f.review), "unverified")
 			f.completeReview(t, f.review.ID, TaskOutcomeContract{ReviewVerdict: "approved"})
 			require.Equal(t, TeamRunGateStatusApproved, f.listGates(t)[0].Status)
-			result, err := ReconcileTerminalTeamState(ctx, TerminalTeamServices{Store: f.store}, f.teamID)
+			result, err := ReconcileTerminalRunState(ctx, TerminalRunServices{Store: f.store}, f.teamID)
 			require.NoError(t, err)
-			require.Equal(t, TeamStatusPartiallyCompleted, result.Status)
+			require.Equal(t, RunStatusPartiallyCompleted, result.Status)
 			tasks, err = f.store.ListTasks(ctx, TaskFilter{TeamID: f.teamID})
 			require.NoError(t, err)
 			require.Contains(t, buildSummaryPrompt(f.teamID, tasks, ""), "unverified")

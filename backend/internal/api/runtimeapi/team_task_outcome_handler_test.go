@@ -27,7 +27,7 @@ func newLoopbackTeamTestRequest(method, target string, body io.Reader) *http.Req
 func TestUpdateAgentControlTaskEndpointUsesTaskUpdateWriter(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:agentcontrol-update-endpoint?mode=memory&cache=shared")
 
-	teamID, err := store.CreateTeam(ctx, team.Team{})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, team.Task{
 		TeamID: teamID,
@@ -68,7 +68,7 @@ func TestUpdateAgentControlTaskEndpointUsesTaskUpdateWriter(t *testing.T) {
 func TestUpdateAgentControlTaskEndpointRejectsInvalidDifficulty(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:agentcontrol-update-invalid-difficulty?mode=memory&cache=shared")
 
-	teamID, err := store.CreateTeam(ctx, team.Team{})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, team.Task{
 		TeamID: teamID,
@@ -95,7 +95,7 @@ func TestUpdateAgentControlTaskEndpointRejectsInvalidDifficulty(t *testing.T) {
 func TestUpdateTaskTerminalStatusesReleaseLease(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:task-terminal-update-release?mode=memory&cache=shared")
 
-	teamID, err := store.CreateTeam(ctx, team.Team{})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{})
 	require.NoError(t, err)
 	assignee := "mate-1"
 	leaseUntil := time.Now().UTC().Add(time.Minute)
@@ -159,13 +159,13 @@ func TestClaimAgentControlTaskRejectsInactiveTeam(t *testing.T) {
 		"file:team-agentcontrol-claim-inactive?mode=memory&cache=shared",
 	)
 
-	teamID, err := store.CreateTeam(ctx, team.Team{Status: team.TeamStatusPaused})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{Status: team.RunStatusPaused})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "mate-paused",
 		TeamID:    teamID,
 		SessionID: "session-paused",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 	taskID, err := store.CreateTask(ctx, team.Task{
@@ -189,10 +189,10 @@ func TestClaimAgentControlTaskRejectsInactiveTeam(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, task)
 	require.Equal(t, team.TaskStatusReady, task.Status)
-	mate, err := store.GetTeammate(ctx, "mate-paused")
+	mate, err := store.GetRunWorker(ctx, "mate-paused")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, team.TeammateStateIdle, mate.State)
+	require.Equal(t, team.RunWorkerStateIdle, mate.State)
 }
 
 func TestAgentControlTaskCancelledPersistsLifecycleMailbox(t *testing.T) {
@@ -208,14 +208,14 @@ func TestAgentControlTaskCancelledPersistsLifecycleMailbox(t *testing.T) {
 	router := mux.NewRouter()
 	handler.RegisterRoutes(router)
 
-	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-release-cancel"})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{ID: "team-release-cancel"})
 	require.NoError(t, err)
-	for _, mate := range []team.Teammate{
-		{ID: "mate-control", TeamID: teamID, SessionID: "control-session", State: team.TeammateStateBusy},
-		{ID: "mate-status", TeamID: teamID, SessionID: "status-session", State: team.TeammateStateBusy},
-		{ID: "mate-control-update", TeamID: teamID, SessionID: "control-update-session", State: team.TeammateStateBusy},
+	for _, mate := range []team.RunWorker{
+		{ID: "mate-control", TeamID: teamID, SessionID: "control-session", State: team.RunWorkerStateBusy},
+		{ID: "mate-status", TeamID: teamID, SessionID: "status-session", State: team.RunWorkerStateBusy},
+		{ID: "mate-control-update", TeamID: teamID, SessionID: "control-update-session", State: team.RunWorkerStateBusy},
 	} {
-		_, err = store.UpsertTeammate(ctx, mate)
+		_, err = store.UpsertRunWorker(ctx, mate)
 		require.NoError(t, err)
 	}
 	controlAssignee := "mate-control"
@@ -246,7 +246,7 @@ func TestAgentControlTaskCancelledPersistsLifecycleMailbox(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	controlReq := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/agent-control/tasks/"+controlTaskID+"/release", strings.NewReader(`{"workflow":"spawn_team","status":"cancelled","summary":"control cancelled","teammate_id":"mate-control"}`))
+	controlReq := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/agent-control/tasks/"+controlTaskID+"/release", strings.NewReader(`{"workflow":"spawn_team","status":"cancelled","summary":"control cancelled"}`))
 	controlReq.Header.Set("Content-Type", "application/json")
 	controlRec := httptest.NewRecorder()
 	router.ServeHTTP(controlRec, controlReq)
@@ -277,10 +277,10 @@ func TestAgentControlTaskCancelledPersistsLifecycleMailbox(t *testing.T) {
 func TestListAgentControlTasksHandlerProjectsTeamTasks(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:team-agentcontrol-tasks?mode=memory&cache=shared")
 
-	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 	assignee := "mate-1"
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        assignee,
 		TeamID:    teamID,
 		Name:      "Mate One",
@@ -334,7 +334,7 @@ func TestListAgentControlTasksHandlerProjectsTeamTasks(t *testing.T) {
 func TestCreateAgentControlTaskEndpointRejectsInvalidDifficulty(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:agentcontrol-create-invalid-difficulty?mode=memory&cache=shared")
 
-	_, err := store.CreateTeam(ctx, team.Team{ID: "team-1"})
+	_, err := store.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
 
 	req := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/agent-control/tasks", strings.NewReader(`{"id":"task-control-invalid","workflow":"spawn_team","team_id":"team-1","title":"bad difficulty","difficulty":"extreme"}`))
@@ -353,13 +353,13 @@ func TestCreateAgentControlTaskEndpointRejectsInvalidDifficulty(t *testing.T) {
 func TestAgentControlTaskWriteHandlersUseTaskRegistrySeams(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:team-agentcontrol-task-write-handlers?mode=memory&cache=shared")
 
-	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:        "mate-1",
 		TeamID:    teamID,
 		SessionID: "session-mate-1",
-		State:     team.TeammateStateIdle,
+		State:     team.RunWorkerStateIdle,
 	})
 	require.NoError(t, err)
 
@@ -497,11 +497,11 @@ func TestAgentControlTaskWriteHandlersUseTaskRegistrySeams(t *testing.T) {
 
 	terminalBody, err := json.Marshal(map[string]interface{}{
 		"workflow":      "spawn_team",
-		"team_id":       "team-1",
+		"run_id":        "team-1",
 		"status":        "done",
 		"summary":       "finished",
 		"result_ref":    "artifact://done",
-		"teammate_id":   "mate-1",
+		"reporter_id":   "worker-1",
 		"fencing_token": claimPayload.Task.FencingToken,
 	})
 	require.NoError(t, err)
@@ -533,21 +533,21 @@ func TestAgentControlTaskWriteHandlersUseTaskRegistrySeams(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, claims)
 
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, team.TeammateStateIdle, mate.State)
+	require.Equal(t, team.RunWorkerStateIdle, mate.State)
 }
 
 func TestAgentControlTaskBlockHandlerUsesTaskRegistrySeam(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:team-agentcontrol-task-block-handler?mode=memory&cache=shared")
 
-	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-1"})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{ID: "team-1"})
 	require.NoError(t, err)
-	_, err = store.UpsertTeammate(ctx, team.Teammate{
+	_, err = store.UpsertRunWorker(ctx, team.RunWorker{
 		ID:     "mate-1",
 		TeamID: teamID,
-		State:  team.TeammateStateBusy,
+		State:  team.RunWorkerStateBusy,
 	})
 	require.NoError(t, err)
 	assignee := "mate-1"
@@ -560,7 +560,7 @@ func TestAgentControlTaskBlockHandlerUsesTaskRegistrySeam(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/agent-control/tasks/"+taskID+"/block", strings.NewReader(`{"workflow":"spawn_team","summary":"waiting on dependency","teammate_id":"mate-1"}`))
+	req := newLoopbackTeamTestRequest(http.MethodPost, "/api/runtime/agent-control/tasks/"+taskID+"/block", strings.NewReader(`{"workflow":"spawn_team","run_id":"team-1","summary":"waiting on dependency","reporter_id":"worker-1"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -583,15 +583,15 @@ func TestAgentControlTaskBlockHandlerUsesTaskRegistrySeam(t *testing.T) {
 	require.NotNil(t, updated)
 	require.Equal(t, team.TaskStatusBlocked, updated.Status)
 	require.Equal(t, "waiting on dependency", updated.Summary)
-	mate, err := store.GetTeammate(ctx, "mate-1")
+	mate, err := store.GetRunWorker(ctx, "mate-1")
 	require.NoError(t, err)
 	require.NotNil(t, mate)
-	require.Equal(t, team.TeammateStateBlocked, mate.State)
+	require.Equal(t, team.RunWorkerStateBlocked, mate.State)
 }
 
 func TestAgentControlTaskOutcomeHandlersAuditRejectedStaleFencingToken(t *testing.T) {
 	ctx, store, router := newTeamTaskOutcomeTestRouter(t, "file:team-agentcontrol-stale-outcome-audit?mode=memory&cache=shared")
-	teamID, err := store.CreateTeam(ctx, team.Team{ID: "team-stale-outcome"})
+	teamID, err := store.CreateRun(ctx, team.RunRecord{ID: "team-stale-outcome"})
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -606,7 +606,7 @@ func TestAgentControlTaskOutcomeHandlersAuditRejectedStaleFencingToken(t *testin
 			name:      "terminal",
 			taskID:    "task-stale-terminal",
 			path:      "/terminal",
-			body:      `{"workflow":"spawn_team","team_id":"team-stale-outcome","status":"done","summary":"must not be applied","teammate_id":"untrusted-claim","fencing_token":"stale-token"}`,
+			body:      `{"workflow":"spawn_team","run_id":"team-stale-outcome","status":"done","summary":"must not be applied","reporter_id":"untrusted-claim","fencing_token":"stale-token"}`,
 			outcome:   "done",
 			requestID: "req-stale-terminal",
 		},
@@ -614,7 +614,7 @@ func TestAgentControlTaskOutcomeHandlersAuditRejectedStaleFencingToken(t *testin
 			name:      "blocked",
 			taskID:    "task-stale-blocked",
 			path:      "/block",
-			body:      `{"workflow":"spawn_team","summary":"must not be applied","teammate_id":"untrusted-claim","fencing_token":"stale-token"}`,
+			body:      `{"workflow":"spawn_team","run_id":"team-stale-outcome","summary":"must not be applied","reporter_id":"untrusted-claim","fencing_token":"stale-token"}`,
 			outcome:   "blocked",
 			requestID: "req-stale-blocked",
 		},

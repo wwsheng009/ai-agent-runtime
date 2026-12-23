@@ -226,8 +226,8 @@ func TestOrchestratorRecordsTaskRunUsage(t *testing.T) {
 	fixture := newBudgetRunFixture(t, `{"token_budget":100,"tool_call_budget":10}`)
 	orchestrator := NewOrchestrator(fixture.store, nil, nil)
 	orchestrator.recordTaskRunUsage(ctx, fixture.teamID, Assignment{
-		Task:     fixture.tasks[0],
-		Teammate: Teammate{ID: "mate-1"},
+		Task:   fixture.tasks[0],
+		Worker: RunWorker{ID: "mate-1"},
 	}, &TaskRunResult{
 		ToolCalls: 3,
 		Usage:     &types.TokenUsage{TotalTokens: 42},
@@ -280,7 +280,7 @@ func (c *capturingBudgetSessionClient) SubmitPrompt(_ context.Context, _ string,
 	return &SessionResult{Success: true, Output: "summary: done"}, nil
 }
 
-func TestTeammateRunnerAppliesBudgetWindowAndFailsClosed(t *testing.T) {
+func TestWorkerRunnerAppliesBudgetWindowAndFailsClosed(t *testing.T) {
 	tokens, calls, wallMS := int64(30), int64(4), int64(2_000)
 	startedAt := time.Now().Add(-10 * time.Second)
 	status := &TeamRunBudgetStatus{
@@ -294,11 +294,11 @@ func TestTeammateRunnerAppliesBudgetWindowAndFailsClosed(t *testing.T) {
 		StartedAt: &startedAt,
 	}
 	client := &capturingBudgetSessionClient{}
-	runner := &TeammateRunner{
+	runner := &WorkerRunner{
 		Sessions: client,
 		Budget:   &fakeTaskBudgetReader{status: status},
 	}
-	_, err := runner.StartTask(context.Background(), Team{ID: "team-budget"}, Teammate{
+	_, err := runner.StartTask(context.Background(), RunRecord{ID: "team-budget"}, RunWorker{
 		ID: "mate-1", Name: "Mate", SessionID: "session-1",
 	}, Task{ID: "task-1", TeamID: "team-budget", Title: "Build", Goal: "Build"})
 	require.NoError(t, err)
@@ -313,11 +313,11 @@ func TestTeammateRunnerAppliesBudgetWindowAndFailsClosed(t *testing.T) {
 	status.Exhausted = true
 	status.ExhaustedReason = TeamRunBudgetReasonTokens
 	exhaustedClient := &capturingBudgetSessionClient{}
-	exhaustedRunner := &TeammateRunner{
+	exhaustedRunner := &WorkerRunner{
 		Sessions: exhaustedClient,
 		Budget:   &fakeTaskBudgetReader{status: status},
 	}
-	result, err := exhaustedRunner.StartTask(context.Background(), Team{ID: "team-budget"}, Teammate{
+	result, err := exhaustedRunner.StartTask(context.Background(), RunRecord{ID: "team-budget"}, RunWorker{
 		ID: "mate-1", Name: "Mate", SessionID: "session-1",
 	}, Task{ID: "task-2", TeamID: "team-budget", Title: "Build", Goal: "Build"})
 	require.NoError(t, err)
@@ -343,10 +343,10 @@ func TestOrchestratorBudgetExhaustionTerminatesWithoutPlannerSummary(t *testing.
 	orchestrator.Events = events
 	require.NoError(t, orchestrator.tick(ctx, fixture.teamID))
 
-	teamRecord, err := fixture.store.GetTeam(ctx, fixture.teamID)
+	teamRecord, err := fixture.store.GetRun(ctx, fixture.teamID)
 	require.NoError(t, err)
 	require.NotNil(t, teamRecord)
-	assert.Equal(t, TeamStatusFailed, teamRecord.Status)
+	assert.Equal(t, RunStatusFailed, teamRecord.Status)
 
 	budgetEvents, err := fixture.store.ListTeamEvents(ctx, TeamEventFilter{
 		TeamID: fixture.teamID, EventType: TeamRunBudgetExhaustedEvent, Limit: 10,

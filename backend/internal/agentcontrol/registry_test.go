@@ -181,36 +181,34 @@ func TestTaskGraphEventAndFilterNormalizeTrimFields(t *testing.T) {
 
 func TestTaskTerminalUpdateRequestNormalizeTrimsFields(t *testing.T) {
 	request := TaskTerminalUpdateRequest{
-		ID:         " task-1 ",
-		Workflow:   " spawn_team ",
-		TeamID:     " team-1 ",
-		Status:     " done ",
-		Summary:    " Finished ",
-		TeammateID: " member-1 ",
+		ID:       " task-1 ",
+		Workflow: " spawn_team ",
+		RunID:    " run-1 ",
+		Status:   " done ",
+		Summary:  " Finished ",
 	}.Normalize()
 
 	if request.ID != "task-1" ||
 		request.Workflow != WorkflowSpawnTeam ||
-		request.TeamID != "team-1" ||
+		request.RunID != "run-1" ||
 		request.Status != "done" ||
-		request.Summary != "Finished" ||
-		request.TeammateID != "member-1" {
+		request.Summary != "Finished" {
 		t.Fatalf("unexpected normalized terminal task request: %#v", request)
 	}
 }
 
 func TestTaskBlockRequestNormalizeTrimsFields(t *testing.T) {
 	request := TaskBlockRequest{
-		ID:         " task-1 ",
-		Workflow:   " spawn_team ",
-		Summary:    " Waiting ",
-		TeammateID: " member-1 ",
+		ID:       " task-1 ",
+		Workflow: " spawn_team ",
+		RunID:    " run-1 ",
+		Summary:  " Waiting ",
 	}.Normalize()
 
 	if request.ID != "task-1" ||
 		request.Workflow != WorkflowSpawnTeam ||
-		request.Summary != "Waiting" ||
-		request.TeammateID != "member-1" {
+		request.RunID != "run-1" ||
+		request.Summary != "Waiting" {
 		t.Fatalf("unexpected normalized task block request: %#v", request)
 	}
 }

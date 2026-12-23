@@ -87,7 +87,7 @@ func TestApplyTeamRunEffectiveSettingsLimitsOnlyTightensLegacyLimits(t *testing.
 			},
 		},
 	}
-	teamRecord := &Team{MaxTeammates: 8, MaxWriters: 6}
+	teamRecord := &RunRecord{MaxTeammates: 8, MaxWriters: 6}
 	ApplyTeamRunEffectiveSettingsLimits(teamRecord, settings)
 	assert.Equal(t, 8, teamRecord.MaxTeammates, "roster capacity must not be rewritten by concurrency")
 	assert.Equal(t, 3, teamRecord.MaxConcurrency)

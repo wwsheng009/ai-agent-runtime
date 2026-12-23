@@ -11,31 +11,31 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 )
 
-// TerminalTeamServices groups collaborators used to reconcile team terminal state.
-type TerminalTeamServices struct {
-	Store               Store
-	Planner             *LeadPlanner
-	Mailbox             *MailboxService
-	Events              *TeamEventBus
-	IgnoreBusyTeammates bool
+// TerminalRunServices groups collaborators used to reconcile team terminal state.
+type TerminalRunServices struct {
+	Store             Store
+	Planner           *LeadPlanner
+	Mailbox           *MailboxService
+	Events            *TeamEventBus
+	IgnoreBusyWorkers bool
 	// OnTerminal is notified once the outcome and its summary (or explicit
 	// cancellation) are persisted. It runs outside the summary lock. The callback is
 	// required to be idempotent: a later reconciliation of an already
 	// terminal Team reports the same outcome again, and the host dedupes by
 	// its own stable message id instead of relying on this hook firing once.
-	OnTerminal TerminalTeamReportFunc
+	OnTerminal TerminalRunReportFunc
 }
 
-// TerminalTeamReportFunc receives the durable terminal outcome of one Team.
+// TerminalRunReportFunc receives the durable terminal outcome of one Team.
 // It carries the Team-level result only: internal tasks, leases and node state
 // stay inside the Team.
-type TerminalTeamReportFunc func(ctx context.Context, teamID string, result TerminalTeamResult)
+type TerminalRunReportFunc func(ctx context.Context, teamID string, result TerminalRunResult)
 
-// TerminalTeamResult captures the outcome of a terminal-state reconciliation.
-type TerminalTeamResult struct {
+// TerminalRunResult captures the outcome of a terminal-state reconciliation.
+type TerminalRunResult struct {
 	Terminal              bool
 	Transition            bool
-	Status                TeamStatus
+	Status                RunStatus
 	Summary               string
 	SummarySource         string
 	SummaryUsedFallback   bool
@@ -47,8 +47,8 @@ type TerminalTeamResult struct {
 
 var terminalSummaryLocks sync.Map
 
-// ReconcileTerminalTeamState updates a team to a terminal state once no active tasks remain.
-func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServices, teamID string) (*TerminalTeamResult, error) {
+// ReconcileTerminalRunState updates a team to a terminal state once no active tasks remain.
+func ReconcileTerminalRunState(ctx context.Context, services TerminalRunServices, teamID string) (*TerminalRunResult, error) {
 	if services.Store == nil {
 		return nil, fmt.Errorf("team store is not configured")
 	}
@@ -62,25 +62,25 @@ func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServic
 	}
 	publishDependencyFailureEvents(services.Events, teamID, dependencyFailures)
 	if sqliteStore, ok := services.Store.(*SQLiteStore); ok {
-		return reconcileTerminalTeamStateSQLite(ctx, sqliteStore, services, teamID)
+		return reconcileTerminalRunStateSQLite(ctx, sqliteStore, services, teamID)
 	}
 
-	current, err := services.Store.GetTeam(ctx, teamID)
+	current, err := services.Store.GetRun(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
-	if IsTerminalTeamStatus(currentTeamStatus(current)) {
-		return finalizeTerminalTeamState(ctx, services, teamID, &TerminalTeamResult{
+	if IsTerminalRunStatus(currentTeamStatus(current)) {
+		return finalizeTerminalRunState(ctx, services, teamID, &TerminalRunResult{
 			Terminal:   true,
 			Transition: false,
 			Status:     current.Status,
 		}, nil)
 	}
-	if currentTeamStatus(current) == TeamStatusPaused {
-		return &TerminalTeamResult{
+	if currentTeamStatus(current) == RunStatusPaused {
+		return &TerminalRunResult{
 			Terminal:   false,
 			Transition: false,
-			Status:     TeamStatusPaused,
+			Status:     RunStatusPaused,
 		}, nil
 	}
 
@@ -92,13 +92,13 @@ func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServic
 		return nil, err
 	}
 	if len(active) > 0 {
-		return &TerminalTeamResult{Terminal: false}, nil
+		return &TerminalRunResult{Terminal: false}, nil
 	}
-	if !services.IgnoreBusyTeammates {
-		if busy, err := hasBusyTeammates(ctx, services.Store, teamID); err != nil {
+	if !services.IgnoreBusyWorkers {
+		if busy, err := hasBusyRunWorkers(ctx, services.Store, teamID); err != nil {
 			return nil, err
 		} else if busy {
-			return &TerminalTeamResult{Terminal: false}, nil
+			return &TerminalRunResult{Terminal: false}, nil
 		}
 	}
 
@@ -107,20 +107,20 @@ func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServic
 		return nil, err
 	}
 	if len(allTasks) == 0 {
-		return &TerminalTeamResult{Terminal: false}, nil
+		return &TerminalRunResult{Terminal: false}, nil
 	}
 
 	status := terminalStatusForTasks(allTasks)
 
 	if current != nil && current.Status == status {
-		return &TerminalTeamResult{
+		return &TerminalRunResult{
 			Terminal:   true,
 			Transition: false,
 			Status:     status,
 		}, nil
 	}
 
-	if err := services.Store.UpdateTeamStatus(ctx, teamID, status); err != nil {
+	if err := services.Store.UpdateRunStatus(ctx, teamID, status); err != nil {
 		return nil, err
 	}
 	completed := terminalCompletionEvent(teamID, status)
@@ -129,15 +129,15 @@ func ReconcileTerminalTeamState(ctx context.Context, services TerminalTeamServic
 	}
 	services.Events.Publish(completed)
 
-	result := &TerminalTeamResult{
+	result := &TerminalRunResult{
 		Terminal:   true,
 		Transition: true,
 		Status:     status,
 	}
-	return finalizeTerminalTeamState(ctx, services, teamID, result, allTasks)
+	return finalizeTerminalRunState(ctx, services, teamID, result, allTasks)
 }
 
-func terminalCompletionEvent(teamID string, status TeamStatus) TeamEvent {
+func terminalCompletionEvent(teamID string, status RunStatus) TeamEvent {
 	return TeamEvent{
 		Type:      "team.completed",
 		TeamID:    teamID,
@@ -146,26 +146,26 @@ func terminalCompletionEvent(teamID string, status TeamStatus) TeamEvent {
 	}
 }
 
-func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, services TerminalTeamServices, teamID string) (*TerminalTeamResult, error) {
+func reconcileTerminalRunStateSQLite(ctx context.Context, store *SQLiteStore, services TerminalRunServices, teamID string) (*TerminalRunResult, error) {
 	var (
-		result    *TerminalTeamResult
+		result    *TerminalRunResult
 		completed TeamEvent
 		wake      agentcontrol.WakeEvent
 	)
 	err := retryTerminalWrite(ctx, func() error {
-		result = &TerminalTeamResult{}
+		result = &TerminalRunResult{}
 		return store.WithImmediateTx(ctx, func(tx *sql.Tx) error {
 			currentStatus, err := loadTeamStatusTx(ctx, tx, teamID)
 			if err != nil {
 				return err
 			}
-			if IsTerminalTeamStatus(currentStatus) {
+			if IsTerminalRunStatus(currentStatus) {
 				result.Terminal = true
 				result.Transition = false
 				result.Status = currentStatus
 				return nil
 			}
-			if currentStatus == TeamStatusPaused {
+			if currentStatus == RunStatusPaused {
 				result.Terminal = false
 				result.Transition = false
 				result.Status = currentStatus
@@ -180,8 +180,8 @@ func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, s
 				result.Terminal = false
 				return nil
 			}
-			if !services.IgnoreBusyTeammates {
-				busyCount, err := countTeammatesByStateTx(ctx, tx, teamID, TeammateStateBusy)
+			if !services.IgnoreBusyWorkers {
+				busyCount, err := countRunWorkersByStateTx(ctx, tx, teamID, RunWorkerStateBusy)
 				if err != nil {
 					return err
 				}
@@ -220,9 +220,9 @@ func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, s
 			}
 			if failedGates > 0 {
 				if doneCount > 0 {
-					status = TeamStatusPartiallyCompleted
+					status = RunStatusPartiallyCompleted
 				} else {
-					status = TeamStatusFailed
+					status = RunStatusFailed
 				}
 			}
 
@@ -255,7 +255,7 @@ func reconcileTerminalTeamStateSQLite(ctx context.Context, store *SQLiteStore, s
 		store.notifyAgentControlWakeWatchers(wake)
 		services.Events.Publish(completed)
 	}
-	return finalizeTerminalTeamState(ctx, services, teamID, result, nil)
+	return finalizeTerminalRunState(ctx, services, teamID, result, nil)
 }
 
 // Retry only short SQLite writes. In particular, never resubmit a lead
@@ -274,13 +274,13 @@ func retryTerminalWrite(ctx context.Context, write func() error) error {
 	}
 }
 
-func hasBusyTeammates(ctx context.Context, store Store, teamID string) (bool, error) {
-	teammates, err := store.ListTeammates(ctx, teamID)
+func hasBusyRunWorkers(ctx context.Context, store Store, teamID string) (bool, error) {
+	teammates, err := store.ListRunWorkers(ctx, teamID)
 	if err != nil {
 		return false, err
 	}
 	for _, teammate := range teammates {
-		if teammate.State == TeammateStateBusy {
+		if teammate.State == RunWorkerStateBusy {
 			return true, nil
 		}
 	}
@@ -323,7 +323,7 @@ func countTeamTasksTx(ctx context.Context, tx *sql.Tx, teamID string) (int, erro
 	return count, nil
 }
 
-func countTeammatesByStateTx(ctx context.Context, tx *sql.Tx, teamID string, states ...TeammateState) (int, error) {
+func countRunWorkersByStateTx(ctx context.Context, tx *sql.Tx, teamID string, states ...RunWorkerState) (int, error) {
 	if len(states) == 0 {
 		return 0, nil
 	}
@@ -346,7 +346,7 @@ func countTeammatesByStateTx(ctx context.Context, tx *sql.Tx, teamID string, sta
 	return count, nil
 }
 
-func loadTeamStatusTx(ctx context.Context, tx *sql.Tx, teamID string) (TeamStatus, error) {
+func loadTeamStatusTx(ctx context.Context, tx *sql.Tx, teamID string) (RunStatus, error) {
 	row := tx.QueryRowContext(ctx, `
 		SELECT status
 		FROM team_runs
@@ -359,17 +359,17 @@ func loadTeamStatusTx(ctx context.Context, tx *sql.Tx, teamID string) (TeamStatu
 		}
 		return "", fmt.Errorf("load team status: %w", err)
 	}
-	return TeamStatus(status), nil
+	return RunStatus(status), nil
 }
 
-func currentTeamStatus(record *Team) TeamStatus {
+func currentTeamStatus(record *RunRecord) RunStatus {
 	if record == nil {
 		return ""
 	}
 	return record.Status
 }
 
-func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult, tasks []Task) (_ *TerminalTeamResult, err error) {
+func finalizeTerminalRunState(ctx context.Context, services TerminalRunServices, teamID string, result *TerminalRunResult, tasks []Task) (_ *TerminalRunResult, err error) {
 	if result == nil || !result.Terminal {
 		return result, nil
 	}
@@ -379,10 +379,10 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 	var explicitCancel bool
 	defer func() {
 		if err == nil && (explicitCancel || result.Summary != "") {
-			notifyTerminalTeamReport(ctx, services, teamID, result)
+			notifyTerminalRunReport(ctx, services, teamID, result)
 		}
 	}()
-	unlock := lockTerminalTeamSummary(teamID)
+	unlock := lockTerminalRunSummary(teamID)
 	defer unlock()
 	summary, err := ReadTeamSummary(ctx, services.Store, teamID, result.Status)
 	if err != nil {
@@ -445,7 +445,7 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 			// A concurrent writer won. Its outcome is now in result.
 			return result, nil
 		}
-		applyTerminalTeamSummaryResult(result, summaryResult)
+		applyTerminalRunSummaryResult(result, summaryResult)
 		if services.Mailbox != nil {
 			_, _ = services.Mailbox.Send(ctx, MailMessage{
 				TeamID:    teamID,
@@ -460,14 +460,14 @@ func finalizeTerminalTeamState(ctx context.Context, services TerminalTeamService
 	return result, nil
 }
 
-func notifyTerminalTeamReport(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult) {
+func notifyTerminalRunReport(ctx context.Context, services TerminalRunServices, teamID string, result *TerminalRunResult) {
 	if services.OnTerminal == nil || result == nil || !result.Terminal {
 		return
 	}
 	services.OnTerminal(ctx, strings.TrimSpace(teamID), *result)
 }
 
-func lockTerminalTeamSummary(teamID string) func() {
+func lockTerminalRunSummary(teamID string) func() {
 	key := strings.TrimSpace(teamID)
 	value, _ := terminalSummaryLocks.LoadOrStore(key, &sync.Mutex{})
 	mutex := value.(*sync.Mutex)
@@ -486,7 +486,7 @@ func terminalFallbackSummary(teamID string, tasks []Task, reason string) *FinalS
 
 // A failure settles generation even without usable text. Never promote the
 // diagnostic's payload to a final summary or retry it merely by observing it.
-func adoptTerminalSummary(result *TerminalTeamResult, summary TeamSummarySnapshot) bool {
+func adoptTerminalSummary(result *TerminalRunResult, summary TeamSummarySnapshot) bool {
 	if summary.Event == nil || (summary.Text == "" && summary.State != TeamRunSummaryFailed) {
 		return false
 	}
@@ -504,7 +504,7 @@ func adoptTerminalSummary(result *TerminalTeamResult, summary TeamSummarySnapsho
 // diagnostic) before publishing either event. Only the winning writer sends
 // done mail. The host can stop the loop as soon as it observes team.completed,
 // so give the final write its own bounded lifetime.
-func persistTerminalSummary(ctx context.Context, services TerminalTeamServices, teamID string, result *TerminalTeamResult, failure, payload map[string]interface{}) (bool, error) {
+func persistTerminalSummary(ctx context.Context, services TerminalRunServices, teamID string, result *TerminalRunResult, failure, payload map[string]interface{}) (bool, error) {
 	ctx, cancel := context.WithTimeout(DetachedTaskExecutionContext(ctx), 5*time.Second)
 	defer cancel()
 	now := time.Now().UTC()
@@ -557,7 +557,7 @@ func persistTerminalSummary(ctx context.Context, services TerminalTeamServices, 
 	return true, nil
 }
 
-func applyTerminalTeamSummaryResult(target *TerminalTeamResult, summaryResult *FinalSummaryResult) {
+func applyTerminalRunSummaryResult(target *TerminalRunResult, summaryResult *FinalSummaryResult) {
 	if target == nil || summaryResult == nil {
 		return
 	}
