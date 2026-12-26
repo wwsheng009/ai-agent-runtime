@@ -24,6 +24,7 @@ export const zhLogs = {
   clearAll: "清除全部",
   showOnly: "只看",
   listTitle: "日志列表",
+  backToList: "返回日志列表",
   loading: "加载中",
   entries: "条",
   time: "时间",

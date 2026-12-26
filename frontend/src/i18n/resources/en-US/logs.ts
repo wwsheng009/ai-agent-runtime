@@ -26,6 +26,7 @@ export const enLogs = {
   clearAll: "Clear all",
   showOnly: "Show only",
   listTitle: "Log list",
+  backToList: "Back to log list",
   loading: "Loading",
   entries: "entries",
   time: "Time",

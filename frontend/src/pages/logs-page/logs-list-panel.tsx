@@ -1,6 +1,7 @@
 // 由 pages/logs-page.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
 import { TerminalSquareIcon } from "lucide-react";
+import type { Ref } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
@@ -23,11 +24,13 @@ import type { RuntimeLogEntry } from "@/types/runtime";
 type LogsListPanelProps = {
   entries: RuntimeLogEntry[];
   error: string | null;
+  hidden: boolean;
   level: RuntimeLogLevelFilter;
   levelStats: RuntimeLogLevelStat[];
   loading: boolean;
   onSelectCursor: (cursor: number) => void;
   onSelectLevel: (level: RuntimeLogLevelFilter) => void;
+  ref: Ref<HTMLElement>;
   resolvedLocale: "zh-CN" | "en-US";
   selectedCursor: number | null;
 };
@@ -35,11 +38,13 @@ type LogsListPanelProps = {
 export function LogsListPanel({
   entries,
   error,
+  hidden,
   level,
   levelStats,
   loading,
   onSelectCursor,
   onSelectLevel,
+  ref,
   resolvedLocale,
   selectedCursor,
 }: LogsListPanelProps) {
@@ -51,7 +56,13 @@ export function LogsListPanel({
   } as const;
 
   return (
-    <div className="surface-panel flex min-h-[22rem] flex-col overflow-hidden rounded-panel-lg lg:min-h-0">
+    <section
+      ref={ref}
+      aria-label={t("listTitle")}
+      hidden={hidden}
+      tabIndex={-1}
+      className="surface-panel flex min-h-[22rem] min-w-0 flex-col overflow-hidden rounded-panel-lg focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+    >
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <div>
           <div className="app-text-12 font-semibold tracking-[-0.02em]">
@@ -130,9 +141,10 @@ export function LogsListPanel({
                 <button
                   key={entry.cursor}
                   type="button"
+                  aria-current={active ? "true" : undefined}
                   onClick={() => onSelectCursor(entry.cursor)}
                   className={cn(
-                    "group grid w-full grid-cols-[4.1rem_2.15rem_minmax(0,1fr)] gap-2 rounded-control border border-transparent px-2 py-1.5 text-left transition",
+                    "group grid w-full grid-cols-[4.1rem_2.15rem_minmax(0,1fr)] gap-2 rounded-control border border-transparent px-2 py-1.5 text-left transition focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "border-accent-primary-border bg-accent-primary-soft shadow-[0_6px_16px_rgba(0,0,0,0.1)]"
                       : "bg-transparent hover:bg-surface-soft",
@@ -171,6 +183,6 @@ export function LogsListPanel({
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

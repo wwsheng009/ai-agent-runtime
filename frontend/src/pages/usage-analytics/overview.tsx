@@ -3,9 +3,8 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  getAnalyticsRuntimeSnapshot,
   getAnalyticsSubagents,
-  getToolEfficiencySnapshot,
-  getUsageAnalyticsHealth,
   listAnalyticsErrors,
 } from "@/api/runtime/analytics";
 import { getAnalyticsOverview, getAnalyticsSummary } from "@/lib/runtime-api";
@@ -20,7 +19,7 @@ import type {
   AnalyticsUsageHealth,
 } from "@/types/runtime";
 import { AlertTriangleIcon, RotateCcwIcon, SearchIcon, ShieldIcon } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -48,6 +47,31 @@ const ProviderModelAnalysis = lazy(() =>
   })),
 );
 
+// 每组请求独立管理。筛选提交时立即使旧请求失效，手动刷新也要取消尚未触发的定时器。
+function useOverviewRequest(load: (signal: AbortSignal) => Promise<void>, delayMs = 0) {
+  const request = useRef<AbortController | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+    request.current?.abort();
+  }, []);
+
+  const refresh = useCallback(() => {
+    cancel();
+    const controller = new AbortController();
+    request.current = controller;
+    void load(controller.signal);
+  }, [cancel, load]);
+
+  useLayoutEffect(() => {
+    if (delayMs) timer.current = window.setTimeout(refresh, delayMs);
+    else refresh();
+    return cancel;
+  }, [cancel, delayMs, refresh]);
+
+  return refresh;
+}
+
 export function UsageOverview() {
   const { t } = useTranslation("usageAnalytics");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -67,7 +91,9 @@ export function UsageOverview() {
   const [subagentSummary, setSubagentSummary] = useState<AnalyticsSubagentStatsSummary | null>(null);
   const [failurePatterns, setFailurePatterns] = useState<AnalyticsErrorPattern[]>([]);
   const [failureFilter, setFailureFilter] = useState<string | null>(null);
-  const [observabilityError, setObservabilityError] = useState<string | null>(null);
+  const [subagentError, setSubagentError] = useState<string | null>(null);
+  const [failureError, setFailureError] = useState<string | null>(null);
+  const observabilityError = [subagentError, failureError].filter(Boolean).join(" · ");
   const [observabilityLoading, setObservabilityLoading] = useState(true);
   const [health, setHealth] = useState<AnalyticsUsageHealth | null>(null);
   // F-4：Artifact Flow 观测快照（runtime.tool_efficiency，静默降级 null）。
@@ -133,48 +159,54 @@ export function UsageOverview() {
 
   // 观测区块（子代理 / 失败模式 / 采集健康）：不进首屏 Promise.all，
   // 由独立 effect 延迟加载（Phase 4 首屏瘦身）。
-  const loadObservability = useCallback(async () => {
-    setObservabilityError(null);
+  const loadObservability = useCallback(async (signal: AbortSignal) => {
+    setSubagentError(null);
     setObservabilityLoading(true);
-    const [subagents, usageHealth, toolEfficiency] = await Promise.all([
+    const [subagents, snapshot] = await Promise.allSettled([
       // 子代理摘要用于「子代理失败率」指标卡：summary 由后端按 limit 内记录聚合，
       // 取最大行数（200）保证全局口径，而不是只取 1 行的假摘要。
-      getAnalyticsSubagents({ adminToken, limit: 200 }).catch((caught) => {
-        setObservabilityError(caught instanceof Error ? caught.message : String(caught));
-        return null;
-      }),
-      getUsageAnalyticsHealth({ adminToken }),
-      getToolEfficiencySnapshot({ adminToken }),
+      getAnalyticsSubagents({ adminToken, limit: 200, signal }),
+      getAnalyticsRuntimeSnapshot({ adminToken, signal }),
     ]);
-    setSubagentSummary(subagents?.summary ?? null);
-    setHealth(usageHealth);
-    setToolEfficiency(toolEfficiency);
+    if (signal.aborted) return;
+    if (subagents.status === "rejected") {
+      const caught = subagents.reason;
+      setSubagentError(caught instanceof Error ? caught.message : String(caught));
+    }
+    setSubagentSummary(subagents.status === "fulfilled" ? subagents.value?.summary ?? null : null);
+    setHealth(snapshot.status === "fulfilled" ? snapshot.value.health : null);
+    setToolEfficiency(snapshot.status === "fulfilled" ? snapshot.value.toolEfficiency : null);
     setObservabilityLoading(false);
   }, [adminToken]);
 
   // 失败分类分布跟随页面筛选：与主查询共用同一份过滤参数（会话级口径，
   // 见 api/runtime/analytics.ts 的 listAnalyticsErrors）；筛选变化即重取，
   // 因此它不再是与页面无关的全局快照。子代理摘要/采集健康仍是全局观测。
-  const loadFailurePatterns = useCallback(async () => {
+  const loadFailurePatterns = useCallback(async (signal: AbortSignal) => {
+    setFailureError(null);
     try {
       const errors = await listAnalyticsErrors({
-        ...analyticsFilterParams(filterKey),
+        ...filters,
         top: 10,
         adminToken,
+        signal,
       });
+      if (signal.aborted) return;
       setFailurePatterns(errors?.patterns ?? []);
     } catch (caught) {
-      setObservabilityError(caught instanceof Error ? caught.message : String(caught));
+      if (signal.aborted) return;
+      setFailureError(caught instanceof Error ? caught.message : String(caught));
       setFailurePatterns([]);
     }
-  }, [adminToken, filterKey]);
+  }, [adminToken, filters]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
       // Phase 2：首屏主数据合并为 1 个引导请求（sessions + summary + dimensions）。
-      const overview = await getAnalyticsOverview({ ...query, group_by: groupBy, adminToken });
+      const overview = await getAnalyticsOverview({ ...query, group_by: groupBy, adminToken, signal });
+      if (signal.aborted) return;
       const list = overview.sessions;
       setSessions(list.sessions ?? []);
       setGroups(overview.summary?.groups ?? []);
@@ -188,32 +220,34 @@ export function UsageOverview() {
       // 批次 7.2：Provider & 模型分布延迟加载（不阻塞首屏）。
       // 这些数据独立渲染，在首屏数据就位后异步获取。
       void Promise.all([
-        getAnalyticsSummary({ ...query, group_by: "provider", adminToken }).catch(() => null),
-        getAnalyticsSummary({ ...query, group_by: "model", adminToken }).catch(() => null),
+        getAnalyticsSummary({ ...query, group_by: "provider", adminToken, signal }).catch(() => null),
+        getAnalyticsSummary({ ...query, group_by: "model", adminToken, signal }).catch(() => null),
       ]).then(([prov, mod]) => {
+        if (signal.aborted) return;
         setProviderGroups(prov?.groups ?? []);
         setModelGroups(mod?.groups ?? []);
       });
     } catch (caught) {
+      if (signal.aborted) return;
       const message = caught instanceof Error ? caught.message : String(caught);
       setError(/timeout|signal timed out|database is locked|database table is locked/i.test(message)
         ? t("loadTimeout")
         : message);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [adminToken, groupBy, query, t]);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => { void loadObservability(); }, 300);
-    return () => window.clearTimeout(timer);
-  }, [loadObservability]);
-  // 与观测块同策略延迟 300ms：输入框连续按键只发一次请求（筛选变化即重取）。
-  useEffect(() => {
-    const timer = window.setTimeout(() => { void loadFailurePatterns(); }, 300);
-    return () => window.clearTimeout(timer);
-  }, [loadFailurePatterns]);
+  const refreshOverview = useOverviewRequest(load);
+  const refreshObservability = useOverviewRequest(loadObservability, 300);
+  const refreshFailurePatterns = useOverviewRequest(loadFailurePatterns, 300);
+
+  function refreshAll() {
+    refreshOverview();
+    refreshObservability();
+    refreshFailurePatterns();
+  }
+
   useEffect(() => {
     if (adminToken.trim()) window.localStorage.setItem(adminTokenStorageKey, adminToken.trim());
     else window.localStorage.removeItem(adminTokenStorageKey);
@@ -237,7 +271,7 @@ export function UsageOverview() {
   return (
     <div className="min-h-screen min-w-0 overflow-x-hidden bg-[var(--workspace-shell-bg)] text-foreground">
       <div className="mx-auto flex min-h-screen w-full max-w-[1760px] flex-col gap-2 px-2.5 py-2.5 sm:px-3">
-        <AnalyticsHeader onRefresh={() => { void load(); void loadObservability(); void loadFailurePatterns(); }} refreshing={loading || observabilityLoading} />
+        <AnalyticsHeader onRefresh={refreshAll} refreshing={loading || observabilityLoading} />
         <main className="flex min-w-0 flex-1 flex-col gap-2">
           <form
             aria-label={t("filters.title")}
@@ -320,7 +354,7 @@ export function UsageOverview() {
                 variant="ghost"
                 size="sm"
                 className="h-7 shrink-0 text-xs"
-                onClick={() => { void load(); }}
+                onClick={refreshOverview}
               >
                 {t("actions.retry")}
               </Button>

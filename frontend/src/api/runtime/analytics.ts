@@ -38,6 +38,18 @@ type AnalyticsRequestOptions = {
   adminToken?: string;
 };
 
+type OverviewRequestOptions = AnalyticsRequestOptions & { signal?: AbortSignal };
+
+function overviewRequestInit({ adminToken, signal }: OverviewRequestOptions): RequestInit {
+  const headers = buildAnalyticsHeaders(adminToken);
+  if (!signal) return { headers };
+  // shared 按 URL 合并无 signal 的 GET。概览每轮独立取消，且仍保留分析查询的超时。
+  return {
+    headers,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(ANALYTICS_FETCH_TIMEOUT_MS)]),
+  };
+}
+
 function buildAnalyticsHeaders(adminToken?: string) {
   const token = adminToken?.trim();
   if (!token) {
@@ -72,7 +84,7 @@ export async function listAnalyticsSessions(
 }
 
 export async function getAnalyticsSummary(
-  options: AnalyticsSummaryQuery & AnalyticsRequestOptions = {},
+  options: AnalyticsSummaryQuery & OverviewRequestOptions = {},
 ): Promise<AnalyticsSummaryResponse> {
   return fetchAnalyticsJson<AnalyticsSummaryResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/summary", {
@@ -89,9 +101,7 @@ export async function getAnalyticsSummary(
       offset: options.offset,
       max_scan: options.max_scan,
     }),
-    {
-      headers: buildAnalyticsHeaders(options.adminToken),
-    },
+    overviewRequestInit(options),
   );
 }
 
@@ -136,7 +146,7 @@ export async function listAnalyticsRequests(
  * 前端首屏从 3 个主数据请求合并为 1 个；其余区块延迟加载。
  */
 export async function getAnalyticsOverview(
-  options: AnalyticsSummaryQuery & AnalyticsRequestOptions = {},
+  options: AnalyticsSummaryQuery & OverviewRequestOptions = {},
 ): Promise<AnalyticsOverviewResponse> {
   return fetchAnalyticsJson<AnalyticsOverviewResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/overview", {
@@ -153,9 +163,7 @@ export async function getAnalyticsOverview(
       offset: options.offset,
       max_scan: options.max_scan,
     }),
-    {
-      headers: buildAnalyticsHeaders(options.adminToken),
-    },
+    overviewRequestInit(options),
   );
 }
 
@@ -228,7 +236,7 @@ export async function listAnalyticsTools(
 }
 
 export async function getAnalyticsSubagents(
-  options: AnalyticsSubagentStatsQuery & AnalyticsRequestOptions = {},
+  options: AnalyticsSubagentStatsQuery & OverviewRequestOptions = {},
 ): Promise<AnalyticsSubagentStatsResponse> {
   return fetchAnalyticsJson<AnalyticsSubagentStatsResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/subagents", {
@@ -240,9 +248,7 @@ export async function getAnalyticsSubagents(
       to: options.to,
       limit: options.limit,
     }),
-    {
-      headers: buildAnalyticsHeaders(options.adminToken),
-    },
+    overviewRequestInit(options),
   );
 }
 
@@ -252,7 +258,7 @@ export async function getAnalyticsSubagents(
  * 供概览页「失败分类分布」跟随页面筛选。
  */
 export async function listAnalyticsErrors(
-  options: AnalyticsErrorPatternsQuery & AnalyticsRequestOptions = {},
+  options: AnalyticsErrorPatternsQuery & OverviewRequestOptions = {},
 ): Promise<AnalyticsErrorPatternsResponse> {
   return fetchAnalyticsJson<AnalyticsErrorPatternsResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/errors", {
@@ -268,32 +274,31 @@ export async function listAnalyticsErrors(
       project: options.project,
       status: options.status,
     }),
-    {
-      headers: buildAnalyticsHeaders(options.adminToken),
-    },
+    overviewRequestInit(options),
   );
 }
 
 /**
- * 读取采集健康块（批次 3.2 挂在 /api/runtime/status 的 `runtime.usage_analytics`）。
- *
- * 该块是**辅助信息**而非页面主数据：端点 403（未填 admin token）/网络失败/
- * 快照缺块时一律返回 null，由调用方静默降级（不显示横幅、不打断主数据渲染），
- * 绝不把「读不到健康块」伪造成 attached=false。
+ * 采集健康和工具效率来自同一份运行时快照。缺块时各自降级为 null，
+ * 403 / 网络失败时两者均不可用，不伪造 attached=false 或零计数。
  */
-export async function getUsageAnalyticsHealth(
-  options: AnalyticsRequestOptions = {},
-): Promise<AnalyticsUsageHealth | null> {
+export async function getAnalyticsRuntimeSnapshot(
+  options: OverviewRequestOptions = {},
+): Promise<{
+  health: AnalyticsUsageHealth | null;
+  toolEfficiency: AnalyticsToolEfficiencySnapshot | null;
+}> {
   try {
     const payload = await fetchAnalyticsJson<AnalyticsRuntimeStatusEnvelope>(
       buildRuntimeUrlWithQuery("/api/runtime/status", {}),
-      {
-        headers: buildAnalyticsHeaders(options.adminToken),
-      },
+      overviewRequestInit(options),
     );
-    return normalizeUsageAnalyticsHealth(payload?.runtime?.usage_analytics);
+    return {
+      health: normalizeUsageAnalyticsHealth(payload?.runtime?.usage_analytics),
+      toolEfficiency: normalizeToolEfficiencySnapshot(payload?.runtime?.tool_efficiency),
+    };
   } catch {
-    return null;
+    return { health: null, toolEfficiency: null };
   }
 }
 
@@ -320,31 +325,6 @@ export function normalizeUsageAnalyticsHealth(
 
 function readCount(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-// ============================================================================
-// F-4a：tool_efficiency 观测快照客户端（挂在 /api/runtime/status 的
-// `runtime.tool_efficiency`，后端 internal/api/skills/handler.go:9765）。
-//
-// 该块是**辅助观测信息**而非页面主数据：端点 403（未填 admin token）/网络失败/
-// 快照缺块时一律返回 null，由调用方静默降级（不显示横幅、不打断主数据渲染），
-// 绝不把「读不到观测快照」伪造成零计数。
-// ============================================================================
-
-export async function getToolEfficiencySnapshot(
-  options: AnalyticsRequestOptions = {},
-): Promise<AnalyticsToolEfficiencySnapshot | null> {
-  try {
-    const payload = await fetchAnalyticsJson<AnalyticsRuntimeStatusEnvelope>(
-      buildRuntimeUrlWithQuery("/api/runtime/status", {}),
-      {
-        headers: buildAnalyticsHeaders(options.adminToken),
-      },
-    );
-    return normalizeToolEfficiencySnapshot(payload?.runtime?.tool_efficiency);
-  } catch {
-    return null;
-  }
 }
 
 export function normalizeToolEfficiencySnapshot(

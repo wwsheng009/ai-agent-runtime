@@ -1,9 +1,11 @@
 // P0-2：原 893 行入口拆分后的容器，仅保留状态编排与组合，逻辑不变。
 
+import { ArrowLeftIcon } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
+import { buttonVariants } from "@/components/ui/button-variants";
 import { useAppSettings } from "@/core/settings";
 import { useRuntimeLogs } from "@/hooks/use-runtime-logs";
 import { LogsHeaderSection } from "@/pages/logs-page/logs-header";
@@ -15,6 +17,7 @@ import {
   levelTone,
 } from "@/pages/logs-page/format";
 import { LogsPageDetailPanelFallback } from "@/pages/logs-page/primitives";
+import { useLogsPanes } from "@/pages/logs-page/use-logs-panes";
 import type { LogsPageDetailLabels } from "@/pages/logs-page-detail-panel.i18n";
 import {
   buildRuntimeLogsActiveChips,
@@ -50,7 +53,7 @@ export function LogsPage() {
     logFileExists,
     refreshing,
     refresh,
-    selectedEntry,
+    selectedEntry: currentEntry,
     setAdminToken,
     streamError,
   } = useRuntimeLogs({
@@ -66,6 +69,13 @@ export function LogsPage() {
   const level = urlState.level;
   const query = urlState.query;
   const selectedCursor = urlState.cursor;
+  const { pane, listRef, detailRef, backRef, selectEntry, showList } = useLogsPanes(
+    entries,
+    !loading && !error && currentEntry?.cursor === selectedCursor ? selectedCursor : null,
+    setSelectedCursor,
+  );
+  // Skip formatting and serializing the hidden detail payload on live updates.
+  const selectedEntry = pane === "list" ? null : currentEntry;
   const detailLabels: LogsPageDetailLabels = {
     copied: tCommon("actions.copied"),
     summary: t("copiedLog"),
@@ -316,19 +326,42 @@ export function LogsPage() {
 
         <section className="grid min-h-0 flex-1 gap-2 lg:min-h-0 lg:flex-1 lg:grid-cols-[21rem_minmax(0,1fr)] 2xl:grid-cols-[22rem_minmax(0,1fr)]">
           <LogsListPanel
+            ref={listRef}
             entries={entries}
             error={error}
+            hidden={pane === "detail"}
             level={level}
             levelStats={levelStats}
             loading={loading}
-            onSelectCursor={setSelectedCursor}
+            onSelectCursor={selectEntry}
             onSelectLevel={setLevel}
             resolvedLocale={resolvedLocale}
             selectedCursor={selectedCursor}
           />
 
-          <div className="surface-panel flex min-h-[22rem] flex-col overflow-hidden rounded-panel-lg lg:min-h-0">
-            <div className="border-b border-border px-3.5 py-2">
+          <section
+            ref={detailRef}
+            aria-label={t("detailsTitle")}
+            hidden={pane === "list"}
+            tabIndex={-1}
+            className="surface-panel flex min-h-[22rem] min-w-0 flex-col overflow-hidden rounded-panel-lg focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
+          >
+            <div className="flex flex-wrap items-center gap-3 border-b border-border px-3.5 py-2">
+              {pane === "detail" && (
+                <button
+                  ref={backRef}
+                  type="button"
+                  className={buttonVariants({
+                    variant: "secondary",
+                    size: "sm",
+                    className: "min-h-11 scroll-mt-3",
+                  })}
+                  onClick={showList}
+                >
+                  <ArrowLeftIcon size={16} aria-hidden="true" />
+                  {t("backToList")}
+                </button>
+              )}
               <div className="app-text-13 font-semibold tracking-[-0.02em]">{t("detailsTitle")}</div>
             </div>
 
@@ -357,7 +390,7 @@ export function LogsPage() {
                 />
               </Suspense>
             )}
-          </div>
+          </section>
         </section>
       </div>
     </div>

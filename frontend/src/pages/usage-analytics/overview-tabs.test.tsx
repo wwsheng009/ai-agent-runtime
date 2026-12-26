@@ -5,22 +5,33 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { overviewMock, summaryMock, errorsMock } = vi.hoisted(() => ({
+const { overviewMock, summaryMock, errorsMock, snapshotMock, subagentsMock } = vi.hoisted(() => ({
   overviewMock: vi.fn(),
   summaryMock: vi.fn(),
   errorsMock: vi.fn(),
+  snapshotMock: vi.fn(),
+  subagentsMock: vi.fn(),
 }));
 vi.mock("@/lib/runtime-api", () => ({ getAnalyticsOverview: overviewMock, getAnalyticsSummary: summaryMock }));
 vi.mock("@/api/runtime/analytics", () => ({
-  getAnalyticsSubagents: vi.fn(async () => ({ summary: null })),
+  getAnalyticsSubagents: subagentsMock,
   listAnalyticsErrors: errorsMock,
-  getUsageAnalyticsHealth: vi.fn(async () => null),
-  getToolEfficiencySnapshot: vi.fn(async () => null),
+  getAnalyticsRuntimeSnapshot: snapshotMock,
 }));
-vi.mock("@/pages/usage-analytics-charts", () => ({ UsageAnalyticsCharts: () => <div data-testid="overview-chart" /> }));
+vi.mock("@/pages/usage-analytics-charts", () => ({
+  UsageAnalyticsCharts: ({ failurePatterns }: { failurePatterns: { failure_category: string }[] }) => (
+    <div data-testid="overview-chart">{failurePatterns.map((pattern) => pattern.failure_category).join(",")}</div>
+  ),
+}));
 vi.mock("./provider-model-analysis", () => ({
-  ProviderModelAnalysis: ({ onSelectProvider }: { onSelectProvider: (value: string) => void }) => (
-    <button data-testid="model-chart" onClick={() => onSelectProvider("selected-provider")}>select provider</button>
+  ProviderModelAnalysis: ({ onSelectProvider, providerGroups, modelGroups }: {
+    onSelectProvider: (value: string) => void;
+    providerGroups: { key: string }[];
+    modelGroups: { key: string }[];
+  }) => (
+    <button data-testid="model-chart" onClick={() => onSelectProvider("selected-provider")}>
+      select provider {providerGroups[0]?.key} / {modelGroups[0]?.key}
+    </button>
   ),
 }));
 vi.mock("./quota", () => ({ UsageQuotaPanel: () => <div data-testid="quota-panel" /> }));
@@ -32,6 +43,24 @@ import { UsageOverview } from "./overview";
 import { AnalyticsHeader } from "./primitives";
 import { emptyCoverage, emptyDimensions, emptyTotals } from "./defaults";
 import { overviewViews, resetOverviewFilters, resolveOverviewView, selectOverviewView } from "./overview-navigation";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function overviewResult(total: number) {
+  return {
+    sessions: { sessions: [], totals: emptyTotals, coverage: emptyCoverage, total, scanned: total },
+    summary: { groups: [], totals: emptyTotals, coverage: emptyCoverage },
+    dimensions: emptyDimensions,
+  };
+}
 
 function LocationProbe() {
   const location = useLocation();
@@ -49,13 +78,11 @@ describe("usage overview categories", () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     window.localStorage.clear();
-    overviewMock.mockResolvedValue({
-      sessions: { sessions: [], totals: emptyTotals, coverage: emptyCoverage, total: 120, scanned: 120 },
-      summary: { groups: [], totals: emptyTotals, coverage: emptyCoverage },
-      dimensions: emptyDimensions,
-    });
+    overviewMock.mockResolvedValue(overviewResult(120));
     summaryMock.mockResolvedValue({ groups: [] });
     errorsMock.mockResolvedValue({ patterns: [] });
+    subagentsMock.mockResolvedValue({ summary: null });
+    snapshotMock.mockResolvedValue({ health: null, toolEfficiency: null });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -66,6 +93,7 @@ describe("usage overview categories", () => {
     act(() => root.unmount());
     container.remove();
     Element.prototype.scrollIntoView = originalScrollIntoView;
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     delete (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
   });
@@ -81,6 +109,18 @@ describe("usage overview categories", () => {
     expect(element).not.toBeNull();
     await act(async () => { element?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   }
+
+  async function changeInput(value: string, type = "text") {
+    const input = container.querySelector<HTMLInputElement>(`form input[type="${type}"]`);
+    expect(input).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  const refresh = () => container.querySelector<HTMLButtonElement>('button[aria-label="刷新"]')!;
+  const patterns = () => container.querySelector('[data-testid="overview-chart"]')?.textContent;
 
   const params = () => new URLSearchParams(container.querySelector('[data-testid="location"]')?.textContent ?? "");
   const selected = () => container.querySelector('[role="tab"][aria-selected="true"]')?.id;
@@ -116,6 +156,9 @@ describe("usage overview categories", () => {
     // 分类变化不应成为主分析请求的依赖。
     expect(overviewMock).toHaveBeenCalledTimes(1);
     expect(summaryMock).toHaveBeenCalledTimes(2);
+    expect(snapshotMock).toHaveBeenCalledTimes(1);
+    expect(subagentsMock).toHaveBeenCalledTimes(1);
+    expect(errorsMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps every filter accessible in the compact grid, including grouped dates and the password field", async () => {
@@ -151,13 +194,193 @@ describe("usage overview categories", () => {
     }));
 
     // 改搜索词 → 失败分类分布必须按新筛选重取，而不是停留在首次快照。
-    const search = container.querySelector<HTMLInputElement>('form input[type="text"]');
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "updated");
-      search?.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await changeInput("updated");
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(errorsMock).toHaveBeenLastCalledWith(expect.objectContaining({ q: "updated", provider: "openai", from: "2026-09-01" }));
+  });
+
+  it("ignores stale main successes, errors and finally while the latest filter is loading", async () => {
+    const first = deferred<ReturnType<typeof overviewResult>>();
+    const second = deferred<ReturnType<typeof overviewResult>>();
+    const latest = deferred<ReturnType<typeof overviewResult>>();
+    overviewMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(latest.promise);
+    await mount();
+    await changeInput("intermediate");
+    await changeInput("latest");
+    expect(overviewMock).toHaveBeenCalledTimes(3);
+
+    await act(async () => { second.reject(new Error("stale failure")); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(refresh().disabled).toBe(true);
+    await act(async () => { first.resolve(overviewResult(91)); });
+    expect(container.textContent).not.toContain("匹配 91");
+    expect(summaryMock).not.toHaveBeenCalled();
+    expect(refresh().disabled).toBe(true);
+
+    await act(async () => { latest.resolve(overviewResult(37)); });
+    expect(container.textContent).toContain("匹配 37");
+    expect(summaryMock).toHaveBeenCalledTimes(2);
+    expect(refresh().disabled).toBe(false);
+  });
+
+  it("keeps the latest main error until a main-only retry succeeds", async () => {
+    const first = deferred<ReturnType<typeof overviewResult>>();
+    overviewMock.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error("database is locked"));
+    await mount();
+    await changeInput("new");
+    await act(async () => { first.reject(new Error("obsolete")); });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("分析查询超时");
+    await click(alert?.querySelector("button") ?? null);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain("匹配 120");
+    expect(overviewMock).toHaveBeenCalledTimes(3);
+    expect(errorsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps refreshed provider and model distributions when older summaries settle late", async () => {
+    const oldModel = deferred<{ groups: { key: string }[] }>();
+    summaryMock.mockResolvedValueOnce({ groups: [{ key: "old-provider" }] }).mockReturnValueOnce(oldModel.promise)
+      .mockResolvedValueOnce({ groups: [{ key: "new-provider" }] })
+      .mockResolvedValueOnce({ groups: [{ key: "new-model" }] });
+    await mount("/usage?view=models");
+    await click(refresh());
+    const chart = () => container.querySelector('[data-testid="model-chart"]')?.textContent;
+    expect(chart()).toContain("new-provider / new-model");
+    await act(async () => { oldModel.resolve({ groups: [{ key: "old-model" }] }); });
+    expect(chart()).toContain("new-provider / new-model");
+    expect(summaryMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("invalidates pending classification immediately and cancels the debounce on manual refresh", async () => {
+    const original = deferred<unknown>();
+    const filtered = deferred<unknown>();
+    errorsMock.mockReturnValueOnce(original.promise).mockReturnValueOnce(filtered.promise)
+      .mockResolvedValueOnce({ patterns: [{ failure_category: "current" }] });
+    await mount();
+    await changeInput("one");
+    await act(async () => { original.resolve({ patterns: [{ failure_category: "obsolete" }] }); });
+    expect(patterns()).toBe("");
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(errorsMock).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(errorsMock).toHaveBeenCalledTimes(2);
+    await changeInput("two");
+    await click(refresh());
+    expect(errorsMock).toHaveBeenCalledTimes(3);
+    expect(patterns()).toBe("current");
+    await act(async () => { filtered.reject(new Error("stale classification")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(errorsMock).toHaveBeenCalledTimes(3);
+    expect(patterns()).toBe("current");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("ignores old token errors and snapshots while the next observability request is pending", async () => {
+    const oldSubagents = deferred<unknown>();
+    const oldStatus = deferred<unknown>();
+    const currentStatus = deferred<unknown>();
+    subagentsMock.mockReturnValueOnce(oldSubagents.promise)
+      .mockResolvedValueOnce({ summary: { failed: 2, succeeded: 6, failure_rate: 0.25 } });
+    snapshotMock.mockReturnValueOnce(oldStatus.promise).mockReturnValueOnce(currentStatus.promise);
+    await mount();
+    await changeInput("synthetic", "password");
+    expect(snapshotMock.mock.calls[0][0].signal.aborted).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(snapshotMock).toHaveBeenCalledTimes(2);
+    expect(subagentsMock).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 200, adminToken: "synthetic" }));
+    await act(async () => {
+      oldSubagents.reject(new Error("old token error"));
+      oldStatus.resolve({ health: { attached: false }, toolEfficiency: null });
+    });
+    expect(refresh().disabled).toBe(true);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[data-testid="usage-analytics-health-banner"]')).toBeNull();
+    await click(container.querySelector("#usage-view-artifacts-tab"));
+    expect(container.querySelector('[data-testid="artifact-flow-loading"]')).not.toBeNull();
+    await act(async () => { currentStatus.resolve({ health: null, toolEfficiency: null }); });
+    expect(refresh().disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("暂时无法读取工件流快照");
+    await click(container.querySelector("#usage-view-overview-tab"));
+    expect(container.textContent).toContain("失败 2 / 已知结果 8");
+  });
+
+  it("uses one status GET per token and keeps both panels on the latest snapshot", async () => {
+    const { getAnalyticsRuntimeSnapshot } =
+      await vi.importActual<typeof import("@/api/runtime/analytics")>("@/api/runtime/analytics");
+    snapshotMock.mockImplementation(getAnalyticsRuntimeSnapshot);
+    const oldStatus = deferred<Response>();
+    const oldOverview = deferred<ReturnType<typeof overviewResult>>();
+    overviewMock.mockReturnValueOnce(oldOverview.promise);
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValueOnce(oldStatus.promise)
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        runtime: {
+          usage_analytics: { attached: false, db_path: "current-db" },
+          tool_efficiency: {
+            captured_at: "2026-09-19T00:00:00Z",
+            artifact_flow: { archives: { total: 17 } },
+          },
+        },
+      })));
+    vi.stubGlobal("fetch", fetchMock);
+    await mount();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await changeInput("synthetic", "password");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/runtime\/status$/);
+    expect(container.textContent).toContain("current-db");
+
+    // The transport can still resolve after cancellation.
+    await act(async () => {
+      oldStatus.resolve(new Response(JSON.stringify({ runtime: {} })));
+      oldOverview.resolve(overviewResult(91));
+    });
+    expect(container.textContent).toContain("current-db");
+    expect(container.textContent).toContain("匹配 120");
+    expect(summaryMock).toHaveBeenCalledTimes(2);
+    await click(container.querySelector("#usage-view-artifacts-tab"));
+    expect(container.querySelector('[data-testid="artifact-flow-archives"]')?.textContent).toContain("17");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers classification independently while keeping subagent errors and available status blocks", async () => {
+    subagentsMock.mockRejectedValueOnce(new Error("subagents unavailable"));
+    errorsMock.mockRejectedValueOnce(new Error("classification unavailable"))
+      .mockResolvedValueOnce({ patterns: [{ failure_category: "recovered" }] });
+    snapshotMock.mockResolvedValueOnce({ health: { attached: false }, toolEfficiency: null });
+    await mount();
+    expect(container.textContent).toContain("classification unavailable");
+    expect(container.textContent).toContain("subagents unavailable");
+    expect(container.querySelector('[data-testid="usage-analytics-health-banner"]')).not.toBeNull();
+    await changeInput("next");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(patterns()).toBe("recovered");
+    expect(container.textContent).not.toContain("classification unavailable");
+    expect(container.textContent).toContain("subagents unavailable");
+    expect(snapshotMock).toHaveBeenCalledTimes(1);
+    expect(subagentsMock).toHaveBeenCalledTimes(1);
+
+    snapshotMock.mockRejectedValueOnce(new Error("optional status unavailable"));
+    subagentsMock.mockResolvedValueOnce({ summary: { failed: 1, succeeded: 3, failure_rate: 0.25 } });
+    await click(refresh());
+    expect(snapshotMock).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="usage-analytics-health-banner"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain("失败 1 / 已知结果 4");
+    expect(refresh().disabled).toBe(false);
+  });
+
+  it("aborts all scopes on unmount and never starts summaries for a late overview", async () => {
+    const pending = deferred<ReturnType<typeof overviewResult>>();
+    overviewMock.mockReturnValueOnce(pending.promise);
+    await mount();
+    await act(async () => { root.render(null); });
+    for (const request of [overviewMock, subagentsMock, snapshotMock, errorsMock]) {
+      expect(request.mock.calls[0][0].signal.aborted).toBe(true);
+    }
+    await act(async () => { pending.resolve(overviewResult(100)); });
+    expect(summaryMock).not.toHaveBeenCalled();
   });
 
   it("preserves filters and pagination across tabs and resets filters without changing the category", async () => {

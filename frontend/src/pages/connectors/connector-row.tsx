@@ -1,9 +1,9 @@
 import { MoreHorizontalIcon } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { buttonVariants } from "@/components/ui/button-variants";
 import { cn } from "@/lib/utils";
 import type {
   ConnectorActionSpec,
@@ -15,6 +15,9 @@ import type {
 import { ConnectorBindingsList } from "./bindings-list";
 import { ConnectorRuntimeSummary } from "./runtime-summary";
 import { findProviderSchema } from "./shared";
+
+const actionClassName =
+  "block min-h-9 w-full cursor-pointer rounded-control px-2 py-1.5 text-left text-sm whitespace-normal wrap-anywhere hover:bg-surface-softer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 type ConnectorRowProps = {
   item: ConnectorView;
@@ -49,11 +52,60 @@ export function ConnectorRow({
   const providerActions = findProviderSchema(schema, item.provider)?.actions ?? [];
   const takeoverVisible =
     item.enabled && !item.owned_by_current_host && Boolean(item.active_owner);
+  const actionsId = useId();
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+
+  if (busy && trigger) {
+    setTrigger(null);
+  }
+
+  useEffect(() => {
+    if (!trigger) {
+      return;
+    }
+
+    const actions = actionsRef.current;
+    actions?.querySelector("button")?.focus();
+
+    // 等外部点击落到目标后再收起，避免行高变化让相邻行的按钮错过点击。
+    const handleClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        !trigger.contains(target) &&
+        !actions?.contains(target)
+      ) {
+        setTrigger(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setTrigger(null);
+        trigger.focus();
+      }
+    };
+    document.addEventListener("click", handleClick, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      document.removeEventListener("click", handleClick, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [trigger]);
+
+  function selectAction(run: (connector: ConnectorView) => void) {
+    setTrigger(null);
+    // 先回到触发器，让随后打开的弹窗接管焦点。
+    trigger?.focus();
+    run(item);
+  }
 
   return (
-    <li className="flex flex-col gap-2 rounded-card border border-border bg-surface-soft px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
+    <li className="@container grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-card border border-border bg-surface-soft px-3 py-2.5">
+      <div className="col-span-2 flex min-w-0 flex-col gap-1 @xl:col-span-1">
+        <div className="flex flex-wrap items-center gap-2 wrap-anywhere">
           <span className="truncate text-sm font-medium text-foreground">
             {item.name}
           </span>
@@ -86,26 +138,7 @@ export function ConnectorRow({
         <ConnectorBindingsList bindings={bindings} />
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {providerActions.map((action) => (
-          <Button
-            key={action.key}
-            variant="secondary"
-            size="sm"
-            disabled={busy || !item.enabled}
-            onClick={() => void onRunAction(item, action)}
-          >
-            {action.label}
-          </Button>
-        ))}
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onClick={() => onSetLogs(item)}
-        >
-          {t("page.logs")}
-        </Button>
+      <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 @xl:col-span-1">
         <Button
           variant="secondary"
           size="sm"
@@ -130,62 +163,77 @@ export function ConnectorRow({
         >
           {t("page.test")}
         </Button>
-        <details
-          className="relative"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.currentTarget.removeAttribute("open");
-            }
-          }}
+        <Button
+          id={`${actionsId}-trigger`}
+          variant="secondary"
+          size="sm"
+          aria-label={`${t("page.more")} · ${item.name}`}
+          aria-expanded={trigger !== null}
+          aria-controls={actionsId}
+          disabled={busy}
+          onClick={(event) => setTrigger(trigger ? null : event.currentTarget)}
         >
-          <summary
-            className={cn(
-              buttonVariants({ variant: "secondary", size: "sm" }),
-              "cursor-pointer list-none marker:hidden [&::-webkit-details-marker]:hidden",
-            )}
-            aria-disabled={busy}
+          <MoreHorizontalIcon size={14} aria-hidden="true" />
+          {t("page.more")}
+        </Button>
+      </div>
+
+      <div
+        id={actionsId}
+        ref={actionsRef}
+        role="group"
+        aria-labelledby={`${actionsId}-trigger`}
+        hidden={!trigger}
+        className="surface-panel col-span-2 max-h-[min(20rem,50dvh)] w-full min-w-0 max-w-xs overflow-y-auto overscroll-contain rounded-panel p-1 @xl:justify-self-end"
+      >
+        <button
+          type="button"
+          className={actionClassName}
+          disabled={busy}
+          onClick={() => selectAction(onSetLogs)}
+        >
+          {t("page.logs")}
+        </button>
+        {providerActions.map((action) => (
+          <button
+            key={action.key}
+            type="button"
+            className={actionClassName}
+            disabled={busy || !item.enabled}
+            onClick={() => selectAction((connector) => onRunAction(connector, action))}
           >
-            <MoreHorizontalIcon size={14} aria-hidden="true" />
-            {t("page.more")}
-          </summary>
-          <div className="surface-panel absolute right-0 top-full z-30 mt-1 w-44 rounded-panel p-1 shadow-[var(--elevation-panel)]">
-            {takeoverVisible ? (
-              <button
-                type="button"
-                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-sm hover:bg-surface-softer disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={busy}
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  void onTakeover(item);
-                }}
-              >
-                {t("page.takeover")}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-sm hover:bg-surface-softer disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={busy}
-              onClick={(event) => {
-                event.currentTarget.closest("details")?.removeAttribute("open");
-                void onReload(item);
-              }}
-            >
-              {t("page.reload")}
-            </button>
-            <button
-              type="button"
-              className="mt-1 flex w-full items-center rounded-control border-t border-border px-2 pb-1.5 pt-2 text-left text-sm text-accent-orange hover:bg-accent-orange/8 disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={busy}
-              onClick={(event) => {
-                event.currentTarget.closest("details")?.removeAttribute("open");
-                void onDelete(item);
-              }}
-            >
-              {t("page.remove")}
-            </button>
-          </div>
-        </details>
+            {action.label}
+          </button>
+        ))}
+        {takeoverVisible ? (
+          <button
+            type="button"
+            className={actionClassName}
+            disabled={busy}
+            onClick={() => selectAction(onTakeover)}
+          >
+            {t("page.takeover")}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={actionClassName}
+          disabled={busy}
+          onClick={() => selectAction(onReload)}
+        >
+          {t("page.reload")}
+        </button>
+        <button
+          type="button"
+          className={cn(
+            actionClassName,
+            "mt-1 border-t border-border text-accent-orange hover:bg-accent-orange/8",
+          )}
+          disabled={busy}
+          onClick={() => selectAction(onDelete)}
+        >
+          {t("page.remove")}
+        </button>
       </div>
     </li>
   );
