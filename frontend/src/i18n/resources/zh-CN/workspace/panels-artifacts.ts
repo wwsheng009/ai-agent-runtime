@@ -25,6 +25,18 @@ export const zhWorkspacePanelsArtifacts = {
     openRawFile: "打开原始文件",
     previewTitle: "渲染预览",
     sourceTitle: "源码阅读器",
+    metadata: {
+      category: "类别",
+      path: "路径",
+      language: "语言",
+      format: "格式",
+      readingMode: "阅读模式",
+      lines: "行数",
+      byteCount: "字节数",
+      revisedPrompt: "修订后的提示词",
+      mimeType: "MIME 类型",
+      sha256: "SHA-256",
+    },
   },
   tabs: {
     panelTitle: "文件产物",

@@ -28,10 +28,7 @@ import type {
 } from "@/types/runtime";
 
 import { AutomationListPanel } from "./automation/list-panel";
-import {
-  AUTOMATION_RUNS_ALL_TASKS,
-  AutomationRunsPanel,
-} from "./automation/runs-panel";
+import { AutomationRunsPanel } from "./automation/runs-panel";
 import { AutomationSummary } from "./automation/summary";
 import {
   buildAutomationTemplates,
@@ -50,6 +47,7 @@ import type {
   AutomationStatusFilter,
   AutomationTargetFilter,
 } from "./automation/types";
+import { useAutomationNavigation } from "./automation/use-automation-navigation";
 
 const views: Array<{
   id: AutomationView;
@@ -65,8 +63,8 @@ export function AutomationPage() {
   const { t } = useTranslation("workspace");
   const navigate = useNavigate();
   const controller = useScheduleTasks({ enabled: true, sessionId: "" });
-  const [view, setView] = useState<AutomationView>("list");
-  const [runsTaskId, setRunsTaskId] = useState(AUTOMATION_RUNS_ALL_TASKS);
+  const { view, runsTaskId, openView, selectRunsTask } =
+    useAutomationNavigation(controller.tasks);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] =
     useState<AutomationStatusFilter>("all");
@@ -264,27 +262,22 @@ export function AutomationPage() {
   const startCreate = useCallback(
     (preset: AutomationCreateRequest["preset"] = {}) => {
       requestSequence.current += 1;
-      setView("list");
+      openView("list");
       setCreateRequest({
         key: `automation-create-${requestSequence.current}`,
         preset,
       });
     },
-    [],
+    [openView],
   );
 
-  const openView = useCallback((nextView: AutomationView) => {
-    if (nextView === "runs") {
-      setRunsTaskId(AUTOMATION_RUNS_ALL_TASKS);
-    }
-    setView(nextView);
-  }, []);
-
-  const handleViewHistory = useCallback((task: RuntimeScheduleTask) => {
-    pendingHistoryFocus.current = true;
-    setRunsTaskId(task.id);
-    setView("runs");
-  }, []);
+  const handleViewHistory = useCallback(
+    (task: RuntimeScheduleTask) => {
+      pendingHistoryFocus.current = true;
+      selectRunsTask(task.id);
+    },
+    [selectRunsTask],
+  );
 
   const handleOpenSession = useCallback(
     (sessionId: string) => {
@@ -343,7 +336,11 @@ export function AutomationPage() {
               aria-label={t("panels.schedule.title")}
               className="flex flex-wrap items-center gap-2"
             >
-              <Button onClick={() => startCreate()} size="sm">
+              <Button
+                aria-haspopup="dialog"
+                onClick={() => startCreate()}
+                size="sm"
+              >
                 <PlusIcon aria-hidden="true" className="size-4" />
                 {t("panels.schedule.create")}
               </Button>
@@ -468,7 +465,7 @@ export function AutomationPage() {
             ) : null}
             {view === "runs" ? (
               <AutomationRunsPanel
-                onSelectedTaskIdChange={setRunsTaskId}
+                onSelectedTaskIdChange={selectRunsTask}
                 selectedTaskId={runsTaskId}
                 tasks={controller.tasks}
               />

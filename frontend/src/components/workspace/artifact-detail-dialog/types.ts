@@ -10,7 +10,19 @@ export type ArtifactDetailDialogProps = {
 
 export type ArtifactDetailView = "preview" | "source";
 
+export type ArtifactMetadataLabel =
+  | "category"
+  | "path"
+  | "language"
+  | "format"
+  | "readingMode"
+  | "lines"
+  | "byteCount"
+  | "revisedPrompt"
+  | "mimeType"
+  | "sha256";
+
 export type ArtifactMetaItem = {
-  label: string;
+  labelKey: ArtifactMetadataLabel;
   value: string;
 };

@@ -40,6 +40,8 @@ export type SchedulePanelProps = {
   workspacePath?: string;
   /** 全局页可向列表和汇总视图共享同一份目录数据。 */
   controller?: ScheduleTasksController;
+  /** 宿主已提供标题、计数和新建/刷新操作时可隐藏面板头部。 */
+  showHeader?: boolean;
   /** 全局页可用：只展示符合当前筛选器的任务。 */
   taskFilter?: (task: RuntimeScheduleTask) => boolean;
   emptyMessage?: string;
@@ -62,6 +64,7 @@ export function SchedulePanel({
   lastRuntimeEventType,
   runtimeEventCount,
   controller: suppliedController,
+  showHeader = true,
   taskFilter,
   emptyMessage,
   createRequest,
@@ -425,14 +428,16 @@ export function SchedulePanel({
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
-      <SchedulePanelHeader
-        createOpen={createForm !== null}
-        loading={loading}
-        onCreate={openCreate}
-        onRefresh={refresh}
-        showGlobalAutomationLink={showGlobalAutomationLink}
-        taskCount={visibleTasks.length}
-      />
+      {showHeader ? (
+        <SchedulePanelHeader
+          createOpen={createForm !== null}
+          loading={loading}
+          onCreate={openCreate}
+          onRefresh={refresh}
+          showGlobalAutomationLink={showGlobalAutomationLink}
+          taskCount={visibleTasks.length}
+        />
+      ) : null}
 
       <SchedulePanelNotices
         errorMessage={

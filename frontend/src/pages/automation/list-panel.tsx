@@ -123,6 +123,7 @@ export function AutomationListPanel({
           onOpenSession={onOpenSession}
           onViewHistory={onViewHistory}
           sessionId=""
+          showHeader={false}
           taskFilter={taskFilter}
         />
       </div>

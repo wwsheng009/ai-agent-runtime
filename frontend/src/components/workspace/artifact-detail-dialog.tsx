@@ -24,7 +24,10 @@ import {
 } from "./artifact-detail-dialog/dialog-helpers";
 import { ArtifactMetadataAside } from "./artifact-detail-dialog/metadata-aside";
 import { ArtifactReadingTabs } from "./artifact-detail-dialog/reading-tabs";
-import type { ArtifactDetailDialogProps } from "./artifact-detail-dialog/types";
+import type {
+  ArtifactDetailDialogProps,
+  ArtifactMetaItem,
+} from "./artifact-detail-dialog/types";
 
 export function ArtifactDetailDialog({
   artifact,
@@ -77,22 +80,22 @@ export function ArtifactDetailDialog({
   const isRenderableImage =
     isImageArtifact &&
     (!artifact.mimeType || artifact.mimeType.toLowerCase().startsWith("image/"));
-  const imageDetails = isImageArtifact
+  const imageDetails: ArtifactMetaItem[] = isImageArtifact
     ? [
         {
-          label: "Revised prompt",
+          labelKey: "revisedPrompt",
           value: artifact.revisedPrompt?.trim() || "—",
         },
         {
-          label: "MIME type",
+          labelKey: "mimeType",
           value: artifact.mimeType?.trim() || "image/png",
         },
         {
-          label: "SHA-256",
+          labelKey: "sha256",
           value: artifact.sha256?.trim() || "—",
         },
         {
-          label: "Byte count",
+          labelKey: "byteCount",
           value:
             artifact.byteCount != null ? formatBytes(artifact.byteCount) : "—",
         },

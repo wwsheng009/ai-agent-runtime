@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
 import { type Artifact } from "@/data/mock";
 
+import { translateArtifactMetadataLabel } from "./dialog-helpers";
 import type { ArtifactDetailView, ArtifactMetaItem } from "./types";
 
 type ImageArtifactPaneProps = {
@@ -37,11 +38,11 @@ export function ImageArtifactPane({
         <div className="mt-4 grid gap-2">
           {imageDetails.map((item) => (
             <div
-              key={`${artifact.id}-${item.label}`}
+              key={`${artifact.id}-${item.labelKey}`}
               className="rounded-card border border-border bg-surface-softer px-3 py-2.5"
             >
               <div className="app-text-10 uppercase tracking-[0.14em] text-muted-foreground">
-                {item.label}
+                {translateArtifactMetadataLabel(t, item.labelKey)}
               </div>
               <div className="mt-1.5 break-all text-sm text-foreground">
                 {item.value}

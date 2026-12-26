@@ -25,7 +25,7 @@ export function SkillsPage() {
   const market = useSkillsMarket();
 
   return (
-    <div className="min-h-screen [background:var(--workspace-shell-bg)] text-foreground lg:h-dvh lg:overflow-hidden">
+    <div className="min-h-screen [background:var(--workspace-shell-bg)] text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <div className="mx-auto flex min-h-screen w-full max-w-[1760px] flex-col gap-2 px-2.5 py-2.5 sm:px-3 lg:h-full lg:min-h-0">
         <header className="surface-panel relative overflow-hidden rounded-panel-lg px-3.5 py-3">
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(240,199,123,0.18),transparent_28%),radial-gradient(circle_at_right,rgba(103,215,230,0.12),transparent_22%)]" />
@@ -65,8 +65,8 @@ export function SkillsPage() {
           </div>
         </header>
 
-        <div className="grid min-h-0 gap-2 lg:flex-1 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:overflow-hidden">
-          <div className="min-h-0 lg:overflow-y-auto">
+        <div className="grid grid-cols-1 items-start gap-2 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:overflow-y-auto">
+          <div className="min-w-0">
             <SkillCatalogPanel
               catalog={market.catalog}
               catalogCount={market.catalogCount}
@@ -83,7 +83,7 @@ export function SkillsPage() {
               onRefresh={market.refreshCatalog}
             />
           </div>
-          <div className="min-h-0 space-y-2 lg:overflow-y-auto">
+          <div className="min-w-0 space-y-2">
             <SkillsStatsPanel
               stats={market.stats}
               status={market.statsStatus}

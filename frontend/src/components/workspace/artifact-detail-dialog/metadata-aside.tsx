@@ -3,6 +3,7 @@
 import { type Artifact } from "@/data/mock";
 import { useTranslation } from "react-i18next";
 
+import { translateArtifactMetadataLabel } from "./dialog-helpers";
 import type { ArtifactMetaItem } from "./types";
 
 type ArtifactMetadataAsideProps = {
@@ -33,11 +34,11 @@ export function ArtifactMetadataAside({
         <section className="grid gap-2">
           {metaItems.map((item) => (
             <div
-              key={`${artifact.id}-${item.label}`}
+              key={`${artifact.id}-${item.labelKey}`}
               className="rounded-card border border-border bg-surface-softer px-3 py-2.5"
             >
               <div className="app-text-10 uppercase tracking-[0.14em] text-muted-foreground">
-                {item.label}
+                {translateArtifactMetadataLabel(t, item.labelKey)}
               </div>
               <div className="mt-1.5 break-all text-sm text-foreground">
                 {item.value}

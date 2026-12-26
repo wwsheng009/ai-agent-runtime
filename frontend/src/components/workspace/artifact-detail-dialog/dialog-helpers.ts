@@ -1,12 +1,45 @@
 // 由 components/workspace/artifact-detail-dialog.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
 import { type Artifact } from "@/data/mock";
+import { type TFunction } from "i18next";
 import {
   classifyArtifactCategory,
   formatArtifactCategory,
 } from "@/lib/workspace-artifacts";
 
-import type { ArtifactDetailView, ArtifactMetaItem } from "./types";
+import type {
+  ArtifactDetailView,
+  ArtifactMetadataLabel,
+  ArtifactMetaItem,
+} from "./types";
+
+export function translateArtifactMetadataLabel(
+  t: TFunction<"workspace">,
+  labelKey: ArtifactMetadataLabel,
+): string {
+  switch (labelKey) {
+    case "category":
+      return t("panels.artifacts.detail.metadata.category");
+    case "path":
+      return t("panels.artifacts.detail.metadata.path");
+    case "language":
+      return t("panels.artifacts.detail.metadata.language");
+    case "format":
+      return t("panels.artifacts.detail.metadata.format");
+    case "readingMode":
+      return t("panels.artifacts.detail.metadata.readingMode");
+    case "lines":
+      return t("panels.artifacts.detail.metadata.lines");
+    case "byteCount":
+      return t("panels.artifacts.detail.metadata.byteCount");
+    case "revisedPrompt":
+      return t("panels.artifacts.detail.metadata.revisedPrompt");
+    case "mimeType":
+      return t("panels.artifacts.detail.metadata.mimeType");
+    case "sha256":
+      return t("panels.artifacts.detail.metadata.sha256");
+  }
+}
 
 export function buildMetaItems(
   artifact: Artifact,
@@ -22,13 +55,13 @@ export function buildMetaItems(
         : "Source";
 
   return [
-    { label: "Category", value: formatArtifactCategory(category) },
-    { label: "Path", value: artifact.path },
-    { label: "Language", value: artifact.language ?? "—" },
-    { label: "Format", value: artifact.kind },
-    { label: "Reading mode", value: readingMode },
+    { labelKey: "category", value: formatArtifactCategory(category) },
+    { labelKey: "path", value: artifact.path },
+    { labelKey: "language", value: artifact.language ?? "—" },
+    { labelKey: "format", value: artifact.kind },
+    { labelKey: "readingMode", value: readingMode },
     {
-      label: artifact.kind === "image" ? "Byte count" : "Lines",
+      labelKey: artifact.kind === "image" ? "byteCount" : "lines",
       value:
         artifact.kind === "image"
           ? artifact.byteCount != null

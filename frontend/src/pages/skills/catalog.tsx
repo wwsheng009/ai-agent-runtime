@@ -276,7 +276,7 @@ export function SkillCatalogPanel(props: SkillCatalogPanelProps) {
 
       {rows.length > 0 ? (
         <div className={cn("mt-3 grid min-w-0 gap-3", selectedSkill && "xl:grid-cols-[minmax(0,1fr)_minmax(20rem,0.85fr)]")}>
-          <ul className="max-h-[26rem] space-y-2 overflow-auto pr-1" data-testid="skills-list">
+          <ul className="min-w-0 space-y-2" data-testid="skills-list">
             {rows.map((skill) => (
               <SkillRow
                 key={skill.name}

@@ -17,7 +17,7 @@ export function SchedulePage() {
   const { t } = useTranslation("workspace");
 
   return (
-    <div className="min-h-screen [background:var(--workspace-shell-bg)] text-foreground lg:h-dvh lg:overflow-hidden">
+    <div className="min-h-screen [background:var(--workspace-shell-bg)] text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <div className="mx-auto flex min-h-screen w-full max-w-[1760px] flex-col gap-2 px-2.5 py-2.5 sm:px-3 lg:h-full lg:min-h-0">
         <header className="surface-panel relative overflow-hidden rounded-panel-lg px-3.5 py-3">
           <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(240,199,123,0.14),transparent_28%),radial-gradient(circle_at_right,rgba(103,215,230,0.10),transparent_22%)]" />
@@ -56,8 +56,8 @@ export function SchedulePage() {
           </div>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto rounded-panel-lg border border-border/60 bg-surface/30">
-          {/* 自包含面板（内部自取数据）；全局页即无会话上下文的目录视图。 */}
+        {/* 大屏只给面板分配剩余高度，由 SchedulePanel 滚动。窄屏随内容撑开。 */}
+        <main className="rounded-panel-lg border border-border/60 bg-surface/30 lg:min-h-0 lg:flex-1">
           <SchedulePanel lastRuntimeEventType={undefined} runtimeEventCount={undefined} sessionId="" />
         </main>
       </div>

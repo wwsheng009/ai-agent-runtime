@@ -29,6 +29,18 @@ export const enWorkspacePanelsArtifacts = {
     openRawFile: "Open raw file",
     previewTitle: "Rendered preview",
     sourceTitle: "Source reader",
+    metadata: {
+      category: "Category",
+      path: "Path",
+      language: "Language",
+      format: "Format",
+      readingMode: "Reading mode",
+      lines: "Lines",
+      byteCount: "Byte count",
+      revisedPrompt: "Revised prompt",
+      mimeType: "MIME type",
+      sha256: "SHA-256",
+    },
   },
   tabs: {
     panelTitle: "Artifacts",

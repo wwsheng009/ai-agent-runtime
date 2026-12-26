@@ -32,6 +32,9 @@ export function RuntimeConfigPage() {
                   {t("page.badge")}
                 </Badge>
               </nav>
+              <h1 className="mt-1 app-text-12 font-semibold tracking-[-0.03em]">
+                {t("page.title")}
+              </h1>
             </div>
 
             <nav className="flex flex-wrap items-center gap-2" aria-label={t("page.navigationLabel")}>

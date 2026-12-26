@@ -156,7 +156,7 @@ export function LogsHeaderSection({
               {t("runtime")}
             </Link>
             <Link
-              to="/"
+              to="/workspace/chats/new"
               className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}
             >
               {t("home")}
