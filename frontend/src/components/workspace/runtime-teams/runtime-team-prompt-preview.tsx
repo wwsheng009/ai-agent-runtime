@@ -7,7 +7,6 @@ import {
   isRuntimeTeamProductCapabilitySupported,
   previewRuntimeTeamPrompt,
   type RuntimeTeamProductCapabilities,
-  type RuntimeTeamProductConfig,
   type RuntimeTeamRun,
   type RuntimeTeamRunPromptPreviewResponse,
 } from "@/lib/runtime-api";
@@ -49,10 +48,14 @@ function promptPreviewOption(
   return { id, label };
 }
 
-function getPromptPreviewOptions(config: RuntimeTeamProductConfig): {
+function getPromptPreviewOptions(run: RuntimeTeamRun): {
   members: PromptPreviewOption[];
   tasks: PromptPreviewOption[];
 } {
+  const config = asSnapshotRecord(run.config_snapshot?.config);
+  if (run.snapshot_schema_version !== 6 || !config) {
+    return { members: [], tasks: [] };
+  }
   const memberValues = [
     ...(Array.isArray(config.members) ? config.members : []),
     ...(Array.isArray(config.teammates) ? config.teammates : []),
@@ -96,7 +99,7 @@ export function RunPromptPreview({
 }: RunPromptPreviewProps) {
   const { t } = useTranslation("workspace");
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const options = getPromptPreviewOptions(observedRun.config_snapshot);
+  const options = getPromptPreviewOptions(observedRun);
   const [memberId, setMemberId] = useState(options.members[0]?.id ?? "");
   const [taskId, setTaskId] = useState(options.tasks[0]?.id ?? "");
   const [preview, setPreview] =

@@ -62,7 +62,9 @@ func TestTeamProductStoreNormalizesPolicyPreferencesAndSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	assertSnapshotHasNormalizedTeamSettings(t, inlineRun.Snapshot)
 
-	definitionRun, err := store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
+	// A legacy config may still be saved or submitted inline, but is not
+	// a published template revision.
+	_, err = store.CreateTeamRunDraft(ctx, TeamRunCreateRequest{
 		OwnerID:                 "owner-a",
 		WorkspaceID:             "workspace-a",
 		TemplateID:              definition.ID,
@@ -70,8 +72,7 @@ func TestTeamProductStoreNormalizesPolicyPreferencesAndSnapshots(t *testing.T) {
 		Goal:                    "run from definition",
 		IdempotencyKey:          "policy-definition",
 	})
-	require.NoError(t, err)
-	assertSnapshotHasNormalizedTeamSettings(t, definitionRun.Snapshot)
+	require.ErrorIs(t, err, ErrTeamResourceInvalid)
 }
 
 func assertSnapshotHasNormalizedTeamSettings(t *testing.T, snapshotJSON json.RawMessage) {

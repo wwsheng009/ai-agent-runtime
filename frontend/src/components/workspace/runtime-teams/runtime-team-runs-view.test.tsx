@@ -190,6 +190,7 @@ describe("RuntimeTeamRunsView", () => {
     expect(mocks.createRuntimeTeamRunDraft).toHaveBeenCalledTimes(1);
     const params = container.querySelector('[data-testid="team-run-search"]')?.textContent;
     expect(params).toContain(`team_run_id=${created.id}`);
+    expect(params).toContain("team_scope=workspace");
     expect(container.textContent).not.toContain("studio.wizard.title");
   });
 });

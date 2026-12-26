@@ -13,6 +13,7 @@ import {
 
 import { RuntimeTeamRunList } from "./runtime-team-run-list";
 import { RuntimeTeamRunMonitor } from "./runtime-team-run-monitor";
+import { useTeamViewNavigation } from "./use-team-view-navigation";
 import { TeamStudioPanel } from "./team-studio/team-studio-panel";
 import {
   TeamWizardPanel,
@@ -41,6 +42,7 @@ export function RuntimeTeamRunsView({
   const { t } = useTranslation("workspace");
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedRunId = searchParams.get("team_run_id") ?? "";
+  const { openCreatedRun } = useTeamViewNavigation();
   const [requestedMode, setCreateMode] = useState<"closed" | "wizard" | "studio">(
     "closed",
   );
@@ -85,7 +87,7 @@ export function RuntimeTeamRunsView({
     setStudioSeed(null);
     if (created) {
       onRunUpdated(created);
-      selectRun(created.id);
+      openCreatedRun(created.id);
     }
   }
 
@@ -159,7 +161,16 @@ export function RuntimeTeamRunsView({
           onRetry={onRetry}
           onSelectRun={selectRun}
           runs={runs}
-          sourceSessionId={sourceSessionId}
+          workspaceScope={searchParams.get("team_scope") === "workspace"}
+          onScopeChange={sourceSessionId?.trim() ? (workspace) => {
+            setSearchParams((current) => {
+              const next = new URLSearchParams(current);
+              next.delete("team_run_id");
+              if (workspace) next.set("team_scope", "workspace");
+              else next.delete("team_scope");
+              return next;
+            });
+          } : undefined}
           selectedRunId={selectedRunId}
         />
 

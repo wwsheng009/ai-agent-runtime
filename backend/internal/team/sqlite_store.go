@@ -587,7 +587,11 @@ func (s *SQLiteStore) ListRuns(ctx context.Context, filter RunFilter) ([]RunReco
 }
 
 // UpdateRunStatus updates the execution status stored on the Team Run.
+// Product pauses require PauseTeamRun's scoped, versioned lifecycle operation.
 func (s *SQLiteStore) UpdateRunStatus(ctx context.Context, id string, status RunStatus) error {
+	if status == RunStatusPaused {
+		return s.PauseRuntimeOnlyRun(ctx, id)
+	}
 	if s == nil {
 		return fmt.Errorf("team store is not initialized")
 	}

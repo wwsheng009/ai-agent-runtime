@@ -17,6 +17,7 @@ import type {
   RuntimeTeamTemplate,
   RuntimeTeamTemplateVersion,
   RuntimeTeamProductConfig,
+  RuntimeTeamRun,
 } from "@/types/runtime";
 import { cn } from "@/lib/utils";
 
@@ -41,7 +42,13 @@ import { useTeamTemplateReferenceOptions } from "./use-team-template-reference-o
 
 type EditorMode = "create" | "edit" | null;
 
-export function TeamTemplatesPanel({ className }: { className?: string }) {
+export function TeamTemplatesPanel({
+  className,
+  onRunCreated,
+}: {
+  className?: string;
+  onRunCreated?: (run: RuntimeTeamRun) => void;
+}) {
   const { t } = useTranslation("workspace");
   const translate = useCallback((key: string) => String(t(key as never)), [t]);
   const [definitions, setDefinitions] = useState<RuntimeTeamTemplate[]>([]);
@@ -62,8 +69,6 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
   const [isComposerOpen, setIsComposerOpen] = useState(false);
   const [composerDefinition, setComposerDefinition] =
     useState<RuntimeTeamTemplate | null>(null);
-  /** 发布成功后的「下一步」上下文：只在当前模板上展示编译入口。 */
-  const [publishedNext, setPublishedNext] = useState<{ id: string; version: number } | null>(null);
   const catalogController = useRef<AbortController | null>(null);
   const detailsController = useRef<AbortController | null>(null);
   const sequence = useRef(0);
@@ -161,22 +166,7 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
   }, [selectedId, translate]);
 
 
-  function beginCreate() {
-    detailsController.current?.abort();
-    setSelectedId(null);
-    setDefinition(null);
-    setRevision(null);
-    setConfig(createTeamTemplateDraft());
-    setValidation(null);
-    setError(null);
-    setStatus(null);
-    setIsStale(false);
-    setMode("create");
-  }
-
-  // 列表只负责「选中并展示只读概览」；进入编辑态是用户显式的第二步动作。
-  function selectDefinition(id: string) {
-    if (id === selectedId) return;
+  function resetSelection(id: string | null) {
     detailsController.current?.abort();
     setSelectedId(id);
     setDefinition(null);
@@ -186,6 +176,17 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
     setStatus(null);
     setIsStale(false);
     setMode(null);
+  }
+
+  function beginCreate() {
+    resetSelection(null);
+    setConfig(createTeamTemplateDraft());
+    setMode("create");
+  }
+
+  // 列表只负责「选中并展示只读概览」；进入编辑态是用户显式的第二步动作。
+  function selectDefinition(id: string) {
+    if (id !== selectedId) resetSelection(id);
   }
 
   function openEditor() {
@@ -201,18 +202,6 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
     setMode(null);
     setError(null);
     setStatus(null);
-  }
-
-  function cancelEditor() {
-    detailsController.current?.abort();
-    setSelectedId(null);
-    setDefinition(null);
-    setRevision(null);
-    setValidation(null);
-    setError(null);
-    setStatus(null);
-    setIsStale(false);
-    setMode(null);
   }
 
   function openComposer(target: RuntimeTeamTemplate | null) {
@@ -238,14 +227,8 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
       setMode("edit");
       return;
     }
-    detailsController.current?.abort();
-    setSelectedId(null);
-    setDefinition(null);
-    setRevision(null);
+    resetSelection(null);
     setConfig(nextConfig);
-    setValidation(null);
-    setError(null);
-    setIsStale(false);
     setStatus(translate("panels.teamsPanels.templates.composer.appliedNotice"));
     setMode("create");
   }
@@ -366,7 +349,6 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
         "{{version}}",
         String(response.version),
       ));
-      setPublishedNext({ id: response.template.id, version: response.version });
       await refreshCatalog();
     } catch (publishError) {
       setError(localizeTeamTemplateError(publishError, translate("panels.teamsPanels.templates.publishFailed"), translate));
@@ -430,8 +412,12 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
           {referenceError}
         </p>
       ) : null}
-      {publishedNext && definition && publishedNext.id === definition.id ? (
-        <TeamTemplatesPublishNextStep version={publishedNext.version} />
+      {onRunCreated && definition && !isStale && !isBusy ? (
+        <TeamTemplatesPublishNextStep
+          key={`${definition.id}:${definition.version}`}
+          template={definition}
+          onCreated={onRunCreated}
+        />
       ) : null}
 
       <div className="grid gap-3 xl:grid-cols-[minmax(16rem,0.75fr)_minmax(0,1.7fr)]">
@@ -510,7 +496,7 @@ export function TeamTemplatesPanel({ className }: { className?: string }) {
           setValidation(null);
           setStatus(null);
         }}
-        onCreateClose={cancelEditor}
+        onCreateClose={() => resetSelection(null)}
         onEditClose={closeEditor}
         onPublish={() => void handlePublish()}
         onSave={(next) => void handleSave(next)}

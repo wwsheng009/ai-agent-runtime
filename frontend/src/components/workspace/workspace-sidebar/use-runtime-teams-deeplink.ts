@@ -36,6 +36,7 @@ export function useRuntimeTeamsDeepLink(
       const next = new URLSearchParams(searchParams);
       next.delete("team_view");
       next.delete("team_run_id");
+      next.delete("team_scope");
       setSearchParams(next, { replace: true });
       return;
     }

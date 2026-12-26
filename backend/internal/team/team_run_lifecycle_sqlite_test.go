@@ -9,6 +9,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSQLitePauseRuntimeOnlyRunGuardsLifecycle(t *testing.T) {
+	ctx := t.Context()
+	store := newTestStore(t)
+	id, err := store.CreateRun(ctx, RunRecord{})
+	require.NoError(t, err)
+	require.NoError(t, store.PauseRuntimeOnlyRun(ctx, id))
+	require.ErrorIs(t, store.PauseRuntimeOnlyRun(ctx, id), ErrTeamRunInvalidTransition)
+	paused, err := store.GetTeamRun(ctx, "runtime", id)
+	require.NoError(t, err)
+	require.NotNil(t, paused)
+	require.Equal(t, "paused", paused.Status)
+	require.Equal(t, "paused", paused.Phase)
+	require.Equal(t, int64(2), paused.Version)
+
+	done, err := store.CreateRun(ctx, RunRecord{Status: RunStatusDone})
+	require.NoError(t, err)
+	require.ErrorIs(t, store.PauseRuntimeOnlyRun(ctx, done), ErrTeamRunInvalidTransition)
+
+	run := newStartedTeamRunForLifecycleTest(t, store)
+	require.ErrorIs(t, store.PauseRuntimeOnlyRun(ctx, run.ID), ErrTeamRunInvalidTransition)
+	require.ErrorIs(t, store.UpdateRunStatus(ctx, run.ID, RunStatusPaused), ErrTeamRunInvalidTransition)
+	current, err := store.GetTeamRun(ctx, run.OwnerID, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, run, current)
+}
+
 func TestSQLiteTeamRunPauseResumeCancelIdempotency(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

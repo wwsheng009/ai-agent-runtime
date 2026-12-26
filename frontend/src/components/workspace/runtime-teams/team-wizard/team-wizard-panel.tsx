@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { RuntimeApiError } from "@/api/runtime/shared";
 import {
   createRuntimeTeamRunDraft,
   isRuntimeTeamProductCapabilitySupported,
@@ -10,9 +11,9 @@ import {
 import { cn } from "@/lib/utils";
 
 import { TeamFormDialog } from "../team-form-dialog";
+import { useTeamDraftKey } from "../use-team-draft-key";
 import { buildTeamStudioDraftRequest } from "../team-studio/team-studio-draft-request";
 import {
-  createIdempotencyKey,
   defaultPolicySettings,
   defaultPreferenceSettings,
   type StudioDependency,
@@ -20,7 +21,11 @@ import {
   type StudioTask,
 } from "../team-studio/team-studio-model";
 import { TeamWizardMemberCards } from "./team-wizard-member-cards";
-import { discardProvisionedSessions, provisionMemberSessions } from "./team-wizard-sessions";
+import {
+  discardProvisionedSessions,
+  provisionMemberSessions,
+  type ProvisionedSessions,
+} from "./team-wizard-sessions";
 import { TeamWizardTaskCards } from "./team-wizard-task-cards";
 import {
   buildSequentialDependencies,
@@ -87,6 +92,8 @@ export function TeamWizardPanel({
   );
   const [error, setError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const draftKey = useTeamDraftKey();
+  const pendingSessions = useRef(new Map<string, ProvisionedSessions>());
   const canCreate = isRuntimeTeamProductCapabilitySupported(
     capabilities,
     "run_draft_create",
@@ -237,15 +244,19 @@ export function TeamWizardPanel({
     }
     setError(null);
     setIsCreating(true);
-    let readyMembers = members;
-    let createdSessionIds: string[] = [];
+    const input = {
+      goal,
+      members,
+      tasks,
+      dependencies,
+      policySettings: defaultPolicySettings,
+      preferenceSettings: defaultPreferenceSettings,
+    };
+    // 用未绑定的草稿识别重试；只有完全相同的提交才可复用结果未知的会话。
+    const fingerprint = JSON.stringify(buildTeamStudioDraftRequest(input));
+    let sessions = pendingSessions.current.get(fingerprint);
     try {
-      const provisioning = await provisionMemberSessions(members, goal);
-      readyMembers = provisioning.members;
-      createdSessionIds = provisioning.createdSessionIds;
-      if (readyMembers !== members) {
-        setMembers(readyMembers);
-      }
+      sessions ??= await provisionMemberSessions(members, goal);
     } catch (sessionError) {
       setError(
         translate("panels.teamsPanels.studio.wizard.sessionProvisionFailed", {
@@ -259,27 +270,38 @@ export function TeamWizardPanel({
       return;
     }
     const request = buildTeamStudioDraftRequest({
-      goal,
-      members: readyMembers,
-      tasks,
-      dependencies,
-      policySettings: defaultPolicySettings,
-      preferenceSettings: defaultPreferenceSettings,
+      ...input,
+      members: sessions.members,
     });
+    let run: RuntimeTeamRun;
     try {
       const response = await createRuntimeTeamRunDraft(request, {
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: draftKey(request),
       });
-      onCreated(response.run);
+      run = response.run;
     } catch (createError) {
-      await discardProvisionedSessions(createdSessionIds);
+      // Only a definitive validation rejection can release this attempt's
+      // sessions. A lost response may already have bound them to a draft.
+      if (
+        createError instanceof RuntimeApiError &&
+        (createError.status === 400 || createError.status === 422)
+      ) {
+        pendingSessions.current.delete(fingerprint);
+        await discardProvisionedSessions(sessions.createdSessionIds);
+      } else {
+        pendingSessions.current.set(fingerprint, sessions);
+      }
       setError(
         createError instanceof Error
           ? createError.message
           : translate("panels.teamsPanels.studio.wizard.createFailed"),
       );
       setIsCreating(false);
+      return;
     }
+    pendingSessions.current.clear();
+    draftKey.clear();
+    onCreated(run);
   }
 
   function goNext() {
@@ -305,6 +327,7 @@ export function TeamWizardPanel({
           <button
             className="min-h-11 rounded-control border border-border px-3 py-2 text-left text-xs font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground"
             type="button"
+            disabled={isCreating}
             onClick={() => onAdvanced({ goal, members, tasks, dependencies })}
           >
             {translate("panels.teamsPanels.studio.wizard.advanced")}
@@ -312,7 +335,7 @@ export function TeamWizardPanel({
           <div className="flex flex-wrap items-center gap-2">
             <button
               className="min-h-11 rounded-control border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground disabled:opacity-50"
-              disabled={step === 0}
+              disabled={step === 0 || isCreating}
               type="button"
               onClick={() => {
                 setError(null);
@@ -344,7 +367,7 @@ export function TeamWizardPanel({
           </div>
         </div>
       }
-      onClose={onCancel}
+      onClose={() => { if (!isCreating) onCancel(); }}
     >
       <ol
         aria-label={translate("panels.teamsPanels.studio.wizard.stepperLabel")}

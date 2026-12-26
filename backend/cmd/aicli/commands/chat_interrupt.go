@@ -10,6 +10,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
@@ -43,7 +44,7 @@ func (h *localChatRuntimeHost) interruptActiveRuns(ctx context.Context, baseSess
 	userID = strings.TrimSpace(userID)
 	// Team bookkeeping first: cancel/pause tasks before any actor Stop waits on
 	// canceled runs, so interrupt is recorded as cancelled rather than failed.
-	teamSessionIDs := h.prepareTeamInterrupt(ctx, baseSessionID, activeTeamID)
+	teamSessionIDs, teamsPaused := h.prepareTeamInterrupt(ctx, baseSessionID, activeTeamID)
 	if baseSessionID != "" {
 		outcome.actors++
 		actorOutcome := h.interruptActorRun(ctx, baseSessionID)
@@ -66,19 +67,22 @@ func (h *localChatRuntimeHost) interruptActiveRuns(ctx context.Context, baseSess
 	attempted, failed := h.interruptChildAgentRuns(ctx, baseSessionID, userID, teamSessionIDs)
 	outcome.actors += attempted
 	outcome.failedActors += failed
-	outcome.stopped = outcome.failedActors == 0 && ctx.Err() == nil
+	outcome.stopped = teamsPaused && outcome.failedActors == 0 && ctx.Err() == nil
 	return outcome
 }
 
-func (h *localChatRuntimeHost) prepareTeamInterrupt(ctx context.Context, baseSessionID, activeTeamID string) map[string]struct{} {
+func (h *localChatRuntimeHost) prepareTeamInterrupt(ctx context.Context, baseSessionID, activeTeamID string) (map[string]struct{}, bool) {
 	sessionIDs := map[string]struct{}{}
 	if h == nil || h.TeamStore == nil {
-		return sessionIDs
+		return sessionIDs, true
 	}
+	paused := true
 	teamIDs := h.interruptTargetTeamIDs(ctx, baseSessionID, activeTeamID)
 	for _, teamID := range teamIDs {
-		h.stopTeamLifecycleLoop(teamID)
-		h.markTeamInterrupted(ctx, teamID)
+		if !h.suspendAmbientTeam(ctx, teamID, "user_interrupt", "cancelled by user interrupt") {
+			paused = false
+			continue
+		}
 		for _, sessionID := range h.teamSessionIDs(ctx, teamID) {
 			if sessionID == "" {
 				continue
@@ -86,7 +90,7 @@ func (h *localChatRuntimeHost) prepareTeamInterrupt(ctx context.Context, baseSes
 			sessionIDs[sessionID] = struct{}{}
 		}
 	}
-	return sessionIDs
+	return sessionIDs, paused
 }
 
 func (h *localChatRuntimeHost) interruptChildAgentRuns(
@@ -322,10 +326,6 @@ func (h *localChatRuntimeHost) markRuntimeSessionStopped(ctx context.Context, se
 	_ = h.RuntimeStore.SaveState(ctx, state)
 }
 
-func (h *localChatRuntimeHost) markTeamInterrupted(ctx context.Context, teamID string) {
-	h.suspendAmbientTeam(ctx, teamID, "user_interrupt", "cancelled by user interrupt")
-}
-
 // suspendAmbientTeam durably parks a team so it stops driving foreground
 // execution without destroying its durable shell: non-terminal tasks are
 // cancelled, busy teammate rows are idled, the team status becomes paused and
@@ -333,9 +333,9 @@ func (h *localChatRuntimeHost) markTeamInterrupted(ctx context.Context, teamID s
 // interactive (user interrupt, interactive resume) must use this instead of
 // cancelling the team, so the durable team remains available for an explicit
 // later resume.
-func (h *localChatRuntimeHost) suspendAmbientTeam(ctx context.Context, teamID, reason, taskSummary string) {
+func (h *localChatRuntimeHost) suspendAmbientTeam(ctx context.Context, teamID, reason, taskSummary string) bool {
 	if h == nil || h.TeamStore == nil || strings.TrimSpace(teamID) == "" {
-		return
+		return false
 	}
 	teamID = strings.TrimSpace(teamID)
 	reason = strings.TrimSpace(reason)
@@ -346,12 +346,15 @@ func (h *localChatRuntimeHost) suspendAmbientTeam(ctx context.Context, teamID, r
 	if taskSummary == "" {
 		taskSummary = "cancelled by team suspend"
 	}
-	// Stop the in-process loop first: a live loop would otherwise keep the
-	// paused team unsettled (RunSettled reports paused-with-loop as pending).
+	// Commit the pause before cancelling work. A stale or rejected request
+	// must not tear down a running team or announce a pause that never happened.
+	if err := h.pauseAmbientTeam(ctx, teamID, reason); err != nil {
+		logpkg.Warnf("team.run.pause.failed team_id=%s: %v", teamID, err)
+		return false
+	}
 	h.stopTeamLifecycleLoop(teamID)
 	_ = h.cancelActiveTeamTasks(ctx, teamID, taskSummary)
 	_ = h.idleTeamMates(ctx, teamID)
-	_ = h.TeamStore.UpdateRunStatus(ctx, teamID, team.RunStatusPaused)
 	h.dispatchTeamLifecycleEvent(team.TeamEvent{
 		Type:   "team.interrupted",
 		TeamID: teamID,
@@ -361,6 +364,7 @@ func (h *localChatRuntimeHost) suspendAmbientTeam(ctx context.Context, teamID, r
 		},
 		Timestamp: time.Now().UTC(),
 	}, true)
+	return true
 }
 
 func (h *localChatRuntimeHost) cancelActiveTeamTasks(ctx context.Context, teamID, summary string) error {

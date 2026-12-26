@@ -192,7 +192,12 @@ describe("RuntimeTeamRunsView", () => {
   it("does not request prompt preview when the snapshot has no valid selections", async () => {
     const emptySnapshotRun: RuntimeTeamRun = {
       ...draftRun,
-      config_snapshot: { roles: ["reviewer"] },
+      config_snapshot: {
+        schema_version: 6,
+        config: {},
+        members: [{ id: "wrong-level" }],
+        tasks: [{ id: "wrong-level" }],
+      },
       snapshot_checksum: "empty-snapshot-checksum",
     };
     await render(

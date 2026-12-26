@@ -185,11 +185,8 @@ func (c *localTeamLifecycleService) RunSettled(ctx context.Context, teamID strin
 		return true, nil
 	}
 	if record.Status == team.RunStatusActive {
-		// Stale-active 团队（进程异常退出或团队结束时状态未持久化遗留）的
-		// 终止判定不在这里做：运行中进程可能正处于中断/暂停窗口（任务已
-		// cancelled 而团队尚未 pause），此时误 reconcile 会提前终结团队。
-		// stale 探测只发生在启动早期 —— 见 restoreLocalRuntimeHostTeamState
-		// 中的 one-shot 探测（新进程必无 live loop）。
+		// Stale-active detection belongs to startup, before any loop is live.
+		// This observer must not race an in-flight lifecycle transition.
 		return false, nil
 	}
 	if record.Status == team.RunStatusPaused {
@@ -285,6 +282,37 @@ func (c *localTeamLifecycleService) closeTerminalWorkersAsync(teamID string) {
 	c.terminalCleanup.Start(teamID, c.waitForTerminalCleanupReady, c.closeTerminalWorkers)
 }
 
+// pauseAmbientTeam uses the same fixed principal as local team_run_* tools.
+// Interrupt and startup contexts are not derived from the original chat turn.
+func (h *localChatRuntimeHost) pauseAmbientTeam(ctx context.Context, teamID, reason string) error {
+	run, err := h.TeamStore.GetTeamRun(ctx, localChatTeamOwnerID, teamID)
+	if err != nil {
+		return err
+	}
+	if run == nil {
+		// Only internal CreateRun rows can be parked without product scope.
+		// A rejected product operation must never take this path.
+		if store, ok := h.TeamStore.(interface {
+			PauseRuntimeOnlyRun(context.Context, string) error
+		}); ok {
+			return store.PauseRuntimeOnlyRun(ctx, teamID)
+		}
+		return team.ErrTeamRunNotFound
+	}
+	if run.WorkspaceID != localChatTeamWorkspaceID {
+		return team.ErrTeamRunNotFound
+	}
+	controller, ok := h.TeamStore.(team.TeamRunController)
+	if !ok {
+		return fmt.Errorf("team run controller is not available")
+	}
+	_, _, err = controller.PauseTeamRun(ctx, team.TeamRunLifecycleRequest{
+		OwnerID: localChatTeamOwnerID, WorkspaceID: localChatTeamWorkspaceID, RunID: teamID,
+		ExpectedVersion: run.Version, IdempotencyKey: uuid.NewString(), Reason: reason,
+	})
+	return err
+}
+
 // reconcileStaleAmbientTeams performs a one-shot stale-active team detection
 // during startup (restoreLocalRuntimeHostTeamState, before team loops are
 // synced). A team record stuck at TeamStatusActive does not necessarily mean
@@ -332,7 +360,9 @@ func reconcileStaleAmbientTeams(session *ChatSession) {
 		// to resume, so keeping it active creates an unresolvable prompt wait.
 		// Pause rather than cancel it: the durable shell remains available for
 		// an explicit later resume, while Pending no longer hides the composer.
-		_ = session.LocalRuntimeHost.TeamStore.UpdateRunStatus(ctx, teamID, team.RunStatusPaused)
+		if err := session.LocalRuntimeHost.pauseAmbientTeam(ctx, teamID, "resume_empty_team"); err != nil {
+			logpkg.Warnf("team.run.pause.failed team_id=%s: %v", teamID, err)
+		}
 		return
 	}
 	// Best-effort：探测失败不阻断启动，既有等待路径按原逻辑继续。
@@ -378,8 +408,10 @@ func suspendRestoredAmbientTeamForInteractiveResume(session *ChatSession) (strin
 	if err != nil || record == nil || record.Status != team.RunStatusActive {
 		return "", false
 	}
-	session.LocalRuntimeHost.suspendAmbientTeam(ctx, teamID, "resume_waiting_input",
-		"cancelled by interactive resume (session parked in waiting-input state)")
+	if !session.LocalRuntimeHost.suspendAmbientTeam(ctx, teamID, "resume_waiting_input",
+		"cancelled by interactive resume (session parked in waiting-input state)") {
+		return "", false
+	}
 	if active := chatSessionActiveTeam(session); active != nil && strings.EqualFold(strings.TrimSpace(active.TeamID), teamID) {
 		setChatActiveTeam(session, nil)
 	}

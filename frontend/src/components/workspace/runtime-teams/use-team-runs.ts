@@ -62,6 +62,7 @@ export function mergeRuntimeTeamRunUpdate(
 
 export function useTeamRuns(sourceSessionId = "") {
   const [runs, setRuns] = useState<RuntimeTeamRun[]>([]);
+  const [loadedSource, setLoadedSource] = useState(sourceSessionId);
   const [capabilities, setCapabilities] =
     useState<RuntimeTeamProductCapabilities>({});
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +88,7 @@ export function useTeamRuns(sourceSessionId = "") {
         return;
       }
       setRuns((current) => mergeRuntimeTeamRunList(current, response.runs));
+      setLoadedSource(sourceSessionId);
       setCapabilities(response.capabilities ?? {});
     } catch (loadError) {
       if (
@@ -127,5 +129,7 @@ export function useTeamRuns(sourceSessionId = "") {
     [sourceSessionId],
   );
 
-  return { capabilities, error, isLoading, refresh, runs, updateRun };
+  // Never auto-select a Run left over from the previous list scope.
+  const visibleRuns = loadedSource === sourceSessionId ? runs : [];
+  return { capabilities, error, isLoading, refresh, runs: visibleRuns, updateRun };
 }

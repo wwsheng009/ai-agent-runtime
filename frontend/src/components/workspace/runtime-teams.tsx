@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
+import { isRuntimeTeamProductCapabilitySupported } from "@/lib/runtime-api";
 import { cn } from "@/lib/utils";
 
 import { RuntimeTeamRunsView } from "./runtime-teams/runtime-team-runs-view";
@@ -30,7 +31,8 @@ export function RuntimeTeams({
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedView = searchParams.get("team_view");
   const activeView = resolveRuntimeTeamsView(requestedView);
-  const { setActiveView } = useTeamViewNavigation();
+  const { setActiveView, openCreatedRun } = useTeamViewNavigation();
+  const workspaceScope = searchParams.get("team_scope") === "workspace";
   const {
     capabilities: teamRunCapabilities,
     error: teamRunsError,
@@ -38,7 +40,7 @@ export function RuntimeTeams({
     refresh: refreshTeamRuns,
     runs: teamRuns,
     updateRun: handleRunUpdated,
-  } = useTeamRuns(sourceSessionId);
+  } = useTeamRuns(workspaceScope ? undefined : sourceSessionId);
 
   const activeRunCount = teamRuns.filter(
     (run) => run.status.trim().toLowerCase() === "active",
@@ -85,7 +87,16 @@ export function RuntimeTeams({
       />
 
       {activeView === "templates" ? (
-        <TeamTemplatesPanel />
+        <TeamTemplatesPanel
+          onRunCreated={
+            isRuntimeTeamProductCapabilitySupported(teamRunCapabilities, "run_draft_create")
+              ? (run) => {
+                  handleRunUpdated(run);
+                  openCreatedRun(run.id);
+                }
+              : undefined
+          }
+        />
       ) : (
         <RuntimeTeamRunsView
           capabilities={teamRunCapabilities}

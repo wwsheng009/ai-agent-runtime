@@ -8,6 +8,7 @@ import type { RuntimeTeamsView } from "./types";
 export type TeamViewNavigation = {
   /** 切换团队子视图，保留其它查询参数。 */
   setActiveView: (view: RuntimeTeamsView) => void;
+  openCreatedRun: (id: string) => void;
 };
 
 export function useTeamViewNavigation(): TeamViewNavigation {
@@ -24,5 +25,17 @@ export function useTeamViewNavigation(): TeamViewNavigation {
     [setSearchParams],
   );
 
-  return { setActiveView };
+  // Web drafts have no chat origin. Change the list scope and selection in
+  // the same navigation so refresh/back never loses the new draft.
+  function openCreatedRun(id: string) {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("team_view", "runs");
+      next.set("team_scope", "workspace");
+      next.set("team_run_id", id);
+      return next;
+    });
+  }
+
+  return { setActiveView, openCreatedRun };
 }

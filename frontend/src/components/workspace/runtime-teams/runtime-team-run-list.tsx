@@ -14,7 +14,8 @@ type RuntimeTeamRunListProps = {
   onRetry: () => void;
   onSelectRun: (runId: string) => void;
   runs: RuntimeTeamRun[];
-  sourceSessionId?: string;
+  workspaceScope: boolean;
+  onScopeChange?: (workspace: boolean) => void;
   selectedRunId: string;
 };
 
@@ -25,7 +26,8 @@ export function RuntimeTeamRunList({
   onRetry,
   onSelectRun,
   runs,
-  sourceSessionId,
+  workspaceScope,
+  onScopeChange,
   selectedRunId,
 }: RuntimeTeamRunListProps) {
   const { t } = useTranslation("workspace");
@@ -42,14 +44,20 @@ export function RuntimeTeamRunList({
           <div className="mt-0.5 text-sm font-semibold text-foreground">
             {t("panels.teamsPanels.runs.selectRun")}
           </div>
-          {sourceSessionId?.trim() ? (
-            <div className="mt-1 text-xs text-muted-foreground">
-              {t("panels.teamsPanels.runs.currentSession")}
-            </div>
-          ) : null}
         </div>
         <Badge>{runs.length}</Badge>
       </div>
+      {onScopeChange ? (
+        <select
+          aria-label={t("panels.teamsPanels.runs.scope")}
+          className="mb-2.5 min-h-11 w-full rounded-control border border-border bg-surface-solid px-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-accent-teal"
+          value={workspaceScope ? "workspace" : "session"}
+          onChange={(event) => onScopeChange(event.target.value === "workspace")}
+        >
+          <option value="session">{t("panels.teamsPanels.runs.currentSession")}</option>
+          <option value="workspace">{t("panels.teamsPanels.runs.workspace")}</option>
+        </select>
+      ) : null}
 
       {error ? (
         <div className="mb-2 rounded-card border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-xs leading-5 text-muted-foreground">

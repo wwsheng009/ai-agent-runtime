@@ -16,6 +16,33 @@ func (s *SQLiteStore) PauseTeamRun(ctx context.Context, request TeamRunLifecycle
 	return s.controlTeamRunLifecycle(ctx, request, TeamRunOperationKindPause)
 }
 
+// PauseRuntimeOnlyRun parks an internal CreateRun row, which may have no
+// workspace. Never use a missing product lookup as authority to pause a
+// different owner's Run: only CreateRun rows can take this transition.
+func (s *SQLiteStore) PauseRuntimeOnlyRun(ctx context.Context, runID string) error {
+	if err := s.ensure(); err != nil {
+		return err
+	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return err
+	}
+	result, err := db.ExecContext(ctx, `
+		UPDATE team_runs SET status = ?, phase = ?, version = version + 1, updated_at = ?
+		WHERE id = ? AND owner_id = 'runtime' AND COALESCE(start_idempotency_key_hash, '') = ''
+			AND COALESCE(template_id, '') = '' AND started_at IS NOT NULL
+			AND status = ? AND phase = ?
+	`, RunStatusPaused, "paused", formatTime(time.Now().UTC()), strings.TrimSpace(runID),
+		RunStatusActive, TeamRunPhaseRunning)
+	if err != nil {
+		return fmt.Errorf("pause runtime-only Run: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected != 1 {
+		return ErrTeamRunInvalidTransition
+	}
+	return nil
+}
+
 func (s *SQLiteStore) ResumeTeamRun(ctx context.Context, request TeamRunLifecycleRequest) (*TeamRun, *TeamRunOperation, error) {
 	return s.controlTeamRunLifecycle(ctx, request, TeamRunOperationKindResume)
 }

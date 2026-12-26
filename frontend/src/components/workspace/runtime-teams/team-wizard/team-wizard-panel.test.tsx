@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RuntimeApiError } from "@/api/runtime/shared";
 
 const mocks = vi.hoisted(() => ({
   createRuntimeTeamRunDraft: vi.fn(),
@@ -202,8 +203,29 @@ describe("TeamWizardPanel", () => {
     );
   });
 
-  it("cleans up newly-created sessions when draft creation fails", async () => {
-    mocks.createRuntimeTeamRunDraft.mockRejectedValue(new Error("draft failed"));
+  it("reuses sessions and the draft key after a lost response", async () => {
+    mocks.createRuntimeTeamRunDraft
+      .mockRejectedValueOnce(new Error("response lost"))
+      .mockResolvedValueOnce({ run: { id: "replayed" } });
+    const onCreated = vi.fn();
+    renderWizard({ onCreated });
+    setGoal("Retry the draft");
+    click(buttonByText(NEXT));
+    click(buttonByText(NEXT));
+    await act(async () => buttonByText(CREATE).click());
+    expect(container.textContent).toContain("response lost");
+    await act(async () => buttonByText(CREATE).click());
+    expect(mocks.deleteRuntimeSession).not.toHaveBeenCalled();
+    expect(mocks.createRuntimeSession).toHaveBeenCalledTimes(2);
+    const calls = mocks.createRuntimeTeamRunDraft.mock.calls;
+    expect(calls[1]).toEqual(calls[0]);
+    expect(onCreated).toHaveBeenCalledWith({ id: "replayed" });
+  });
+
+  it("replaces rejected bindings after draft validation fails", async () => {
+    mocks.createRuntimeTeamRunDraft
+      .mockRejectedValueOnce(new RuntimeApiError(400, null))
+      .mockResolvedValueOnce({ run: { id: "corrected" } });
     renderWizard();
     setGoal("Fail the draft");
     click(buttonByText(NEXT));
@@ -213,8 +235,64 @@ describe("TeamWizardPanel", () => {
       await Promise.resolve();
     });
 
+    expect(mocks.deleteRuntimeSession.mock.calls).toEqual([
+      ["session-wizard-1"],
+      ["session-wizard-2"],
+    ]);
+    await act(async () => buttonByText(CREATE).click());
+    expect(mocks.createRuntimeSession).toHaveBeenCalledTimes(4);
+    const calls = mocks.createRuntimeTeamRunDraft.mock.calls;
+    expect(calls[1][1].idempotencyKey).not.toBe(calls[0][1].idempotencyKey);
+    expect(calls[1][0].config.members).toMatchObject([
+      { session_id: "session-wizard-3" },
+      { session_id: "session-wizard-4" },
+    ]);
+  });
+
+  it("keeps temporary bindings out of advanced mode while rollback completes", async () => {
+    let finishCleanup!: () => void;
+    mocks.deleteRuntimeSession.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishCleanup = resolve;
+      }),
+    );
+    mocks.createRuntimeTeamRunDraft.mockRejectedValueOnce(
+      new RuntimeApiError(422, null),
+    );
+    const onAdvanced = vi.fn();
+    renderWizard({ onAdvanced });
+    setGoal("Roll back before switching modes");
+    click(buttonByText(NEXT));
+    click(buttonByText(NEXT));
+    await act(async () => buttonByText(CREATE).click());
     expect(mocks.deleteRuntimeSession).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("draft failed");
+
+    expect(buttonByText(BACK).disabled).toBe(true);
+    expect(buttonByText("panels.teamsPanels.studio.wizard.advanced").disabled).toBe(true);
+    await act(async () => finishCleanup());
+    click(buttonByText("panels.teamsPanels.studio.wizard.advanced"));
+    expect(onAdvanced.mock.calls[0][0].members).toMatchObject([
+      { session_id: "" },
+      { session_id: "" },
+    ]);
+  });
+
+  it("isolates an edited draft from a submission whose outcome is unknown", async () => {
+    mocks.createRuntimeTeamRunDraft
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce({ run: { id: "changed" } });
+    renderWizard();
+    setGoal("Change the plan");
+    click(buttonByText(NEXT));
+    click(buttonByText(NEXT));
+    await act(async () => buttonByText(CREATE).click());
+    click(buttonByText("panels.teamsPanels.studio.wizard.addTask"));
+    await act(async () => buttonByText(CREATE).click());
+
+    const [first, changed] = mocks.createRuntimeTeamRunDraft.mock.calls;
+    expect(changed[1].idempotencyKey).not.toBe(first[1].idempotencyKey);
+    expect(mocks.createRuntimeSession).toHaveBeenCalledTimes(4);
+    expect(mocks.deleteRuntimeSession).not.toHaveBeenCalled();
   });
 
   it("adds and removes task cards, chaining dependencies by order", async () => {

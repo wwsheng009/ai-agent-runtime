@@ -13,8 +13,8 @@ import { TeamStudioDependenciesSection } from "./team-studio-dependencies-sectio
 import { TeamStudioMembersSection } from "./team-studio-members-section";
 import { TeamStudioSettingsSection } from "./team-studio-settings-section";
 import { TeamStudioTasksSection } from "./team-studio-tasks-section";
+import { useTeamDraftKey } from "../use-team-draft-key";
 import {
-  createIdempotencyKey,
   defaultDependencies,
   defaultMembers,
   defaultPreferenceSettings,
@@ -62,7 +62,7 @@ export function TeamStudioPanel({
   );
   const [error, setError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
-  const idempotencyKeysRef = useRef(new Map<string, string>());
+  const draftKey = useTeamDraftKey();
   const requestControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -248,22 +248,16 @@ export function TeamStudioPanel({
       policySettings,
       preferenceSettings,
     });
-    const fingerprint = JSON.stringify(request);
 
     requestControllerRef.current?.abort();
     const controller = new AbortController();
     requestControllerRef.current = controller;
     setIsCreating(true);
     setError(null);
-    let idempotencyKey = idempotencyKeysRef.current.get(fingerprint);
-    if (!idempotencyKey) {
-      idempotencyKey = createIdempotencyKey();
-      idempotencyKeysRef.current.set(fingerprint, idempotencyKey);
-    }
 
     try {
       const response = await createRuntimeTeamRunDraft(request, {
-        idempotencyKey,
+        idempotencyKey: draftKey(request),
         signal: controller.signal,
       });
       if (
@@ -272,7 +266,7 @@ export function TeamStudioPanel({
       ) {
         return;
       }
-      idempotencyKeysRef.current.clear();
+      draftKey.clear();
       onCreated(response.run);
     } catch (createError) {
       if (
@@ -304,7 +298,7 @@ export function TeamStudioPanel({
       size="full"
       title={t("panels.teamsPanels.studio.title")}
       titleId="team-studio-title"
-      onClose={onCancel}
+      onClose={() => { if (!isCreating) onCancel(); }}
     >
       {!canCreate ? (
         <p className="mt-3 rounded-control border border-accent-gold/25 bg-accent-gold/8 px-3 py-2 text-sm leading-6 text-muted-foreground">
@@ -353,6 +347,7 @@ export function TeamStudioPanel({
               <button
                 type="button"
                 onClick={onCancel}
+                disabled={isCreating}
                 className="min-h-11 rounded-control border border-border px-3 py-2 text-sm font-medium text-muted-foreground transition hover:border-border-strong hover:bg-surface-soft-hover hover:text-foreground"
               >
                 {t("panels.teamsPanels.studio.cancel")}

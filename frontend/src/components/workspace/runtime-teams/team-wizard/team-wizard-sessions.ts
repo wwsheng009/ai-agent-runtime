@@ -5,12 +5,16 @@ import {
 } from "@/lib/runtime-api";
 import type { StudioMember } from "../team-studio/team-studio-model";
 
-// 向导此前只产出成员与任务，队友没有绑定运行时会话，服务端预检必然阻塞启动。
-// 创建草稿前按成员补齐会话，让「创建团队运行」直接得到可启动的运行。
+// 会话绑定仅属于这次提交，不回写向导表单；回滚时只删除本次新建的会话。
+export type ProvisionedSessions = {
+  members: StudioMember[];
+  createdSessionIds: string[];
+};
+
 export async function provisionMemberSessions(
   current: StudioMember[],
   goalText: string,
-): Promise<{ members: StudioMember[]; createdSessionIds: string[] }> {
+): Promise<ProvisionedSessions> {
   const missing = current.filter((member) => !member.session_id.trim());
   if (missing.length === 0) {
     return { members: current, createdSessionIds: [] };

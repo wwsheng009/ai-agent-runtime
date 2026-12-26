@@ -325,7 +325,12 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 		OwnerID:     "owner-migrated",
 		WorkspaceID: "workspace-migrated",
 		Name:        "Migrated Template",
-		Config:      json.RawMessage(`{"roles":["builder"]}`),
+		Config:      validTeamTemplateConfigConfig(),
+	})
+	require.NoError(t, err)
+	published, revision, err := store.PublishTeamTemplate(ctx, TeamTemplateRevisionRequest{
+		OwnerID: definition.OwnerID, WorkspaceID: definition.WorkspaceID,
+		TemplateID: definition.ID, ExpectedVersion: definition.Version,
 	})
 	require.NoError(t, err)
 	runRequest := TeamRunCreateRequest{
@@ -357,10 +362,12 @@ func TestSQLiteStoreMigratesAgentControlTaskDifficultyMetadata(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, persistedDefinition)
 	assert.Equal(t, definition.Version, persistedDefinition.Version)
-	assert.JSONEq(t, `{"roles":["builder"]}`, string(persistedDefinition.Config))
+	assert.JSONEq(t, string(published.Config), string(persistedDefinition.Config))
 	persistedRun, err := reopened.GetTeamRun(ctx, "owner-migrated", run.ID)
 	require.NoError(t, err)
 	require.NotNil(t, persistedRun)
+	assert.Equal(t, revision.ID, persistedRun.TemplateRevisionID)
+	assert.Equal(t, revision.ContentHash, persistedRun.TemplateContentHash)
 	assert.Equal(t, run.SnapshotChecksum, persistedRun.SnapshotChecksum)
 	replayedRun, err := reopened.CreateTeamRunDraft(ctx, runRequest)
 	require.NoError(t, err)

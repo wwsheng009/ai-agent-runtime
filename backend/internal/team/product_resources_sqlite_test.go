@@ -74,7 +74,7 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 		OwnerID:     "owner-a",
 		WorkspaceID: "workspace-a",
 		Name:        "Builder",
-		Config:      json.RawMessage(`{"roles":["planner","builder"]}`),
+		Config:      validTeamTemplateConfigConfig(),
 	})
 	require.NoError(t, err)
 
@@ -87,6 +87,16 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 		IdempotencyKey:          "create-run-001",
 		RequestID:               "request-001",
 	}
+	_, err = store.CreateTeamRunDraft(ctx, request)
+	require.ErrorIs(t, err, ErrTeamResourceInvalid)
+	_, revision, err := store.PublishTeamTemplate(ctx, TeamTemplateRevisionRequest{
+		OwnerID: request.OwnerID, WorkspaceID: request.WorkspaceID,
+		TemplateID: definition.ID, ExpectedVersion: definition.Version,
+	})
+	require.NoError(t, err)
+	// Simulate a divergent mutable row; creation must use only the revision.
+	_, err = store.db.ExecContext(ctx, `UPDATE team_templates SET config_json = '{}' WHERE id = ?`, definition.ID)
+	require.NoError(t, err)
 	run, err := store.CreateTeamRunDraft(ctx, request)
 	require.NoError(t, err)
 	require.NotNil(t, run)
@@ -95,6 +105,8 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 	assert.Equal(t, definition.ID, run.TemplateID)
 	require.NotNil(t, run.TemplateVersion)
 	assert.Equal(t, definition.Version, *run.TemplateVersion)
+	assert.Equal(t, revision.ID, run.TemplateRevisionID)
+	assert.Equal(t, revision.ContentHash, run.TemplateContentHash)
 	assert.Equal(t, digestTeamResource(run.Snapshot), run.SnapshotChecksum)
 
 	replayed, err := store.CreateTeamRunDraft(ctx, request)
@@ -122,6 +134,13 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 	})
 	require.NoError(t, err)
 	assert.Equal(t, definition.Version+1, updated.Version)
+	fresh := request
+	fresh.IdempotencyKey = "new-request"
+	_, err = store.CreateTeamRunDraft(ctx, fresh)
+	require.ErrorIs(t, err, ErrTeamTemplateVersionConflict)
+	fresh.ExpectedTemplateVersion = updated.Version
+	_, err = store.CreateTeamRunDraft(ctx, fresh)
+	require.ErrorIs(t, err, ErrTeamResourceInvalid)
 
 	require.NoError(t, store.Close())
 	reopened, err := NewSQLiteStore(&StoreConfig{Path: dbPath})
@@ -148,7 +167,15 @@ func TestSQLiteTeamRunDraftSnapshotIsImmutableAcrossDefinitionUpdateAndReopen(t 
 
 	var snapshot teamRunSnapshotEnvelope
 	require.NoError(t, json.Unmarshal(persistedRun.Snapshot, &snapshot))
-	assert.JSONEq(t, `{"roles":["planner","builder"]}`, string(snapshot.Config))
+	assert.JSONEq(t, `{}`, string(snapshot.Config))
+	assert.JSONEq(t, string(revision.Config), string(snapshot.TemplateConfig))
+	assert.Empty(t, snapshot.PlanSource)
+	snapshot.TemplateContentHash = "mismatch"
+	require.ErrorIs(t, validateTeamRunPlanSnapshot(snapshot), ErrTeamRunSnapshotCorrupt)
+	snapshot.TemplateContentHash = ""
+	require.ErrorIs(t, validateTeamRunPlanSnapshot(snapshot), ErrTeamRunSnapshotCorrupt)
+	snapshot.TemplateRevisionID = ""
+	require.NoError(t, validateTeamRunPlanSnapshot(snapshot), "legacy goal-driven draft")
 
 	inaccessibleRun, err := reopened.GetTeamRun(ctx, "owner-b", run.ID)
 	require.NoError(t, err)

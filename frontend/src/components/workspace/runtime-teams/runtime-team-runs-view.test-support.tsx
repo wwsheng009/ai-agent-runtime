@@ -21,24 +21,26 @@ export const draftRun: RuntimeTeamRun = {
   goal: "Review the change",
   status: "draft",
   phase: "draft",
-  snapshot_schema_version: 1,
+  snapshot_schema_version: 6,
   config_snapshot: {
-    roles: ["reviewer"],
-    members: [
-      {
-        id: "member-1",
-        name: "Reviewer",
-        member_key: "reviewer",
-        session_id: "secret-session-must-not-render",
-      },
-    ],
-    tasks: [
-      {
-        id: "task-1",
-        title: "Review the change",
-        goal: "Check the immutable snapshot.",
-      },
-    ],
+    schema_version: 6,
+    config: {
+      members: [
+        {
+          id: "member-1",
+          name: "Reviewer",
+          member_key: "reviewer",
+          session_id: "secret-session-must-not-render",
+        },
+      ],
+      tasks: [
+        {
+          id: "task-1",
+          title: "Review the change",
+          goal: "Check the immutable snapshot.",
+        },
+      ],
+    },
   },
   snapshot_checksum: "snapshot-checksum",
   version: 7,
@@ -52,7 +54,7 @@ export const readyPreflight = {
   version: draftRun.version,
   status: "draft",
   phase: "draft",
-  snapshot_schema_version: 1,
+  snapshot_schema_version: 6,
   ready: true,
   blocker_count: 0,
   warning_count: 0,

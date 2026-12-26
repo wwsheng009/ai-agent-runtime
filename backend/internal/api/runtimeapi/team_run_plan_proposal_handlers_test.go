@@ -279,7 +279,12 @@ func TestLeadPlanAPIRejectsNonGoalDrivenRunAndBadProposal(t *testing.T) {
 	ctx := context.Background()
 	workflowDefinition, err := f.store.CreateTeamTemplate(ctx, team.TeamTemplateCreateRequest{
 		OwnerID: "alice", WorkspaceID: "workspace-a", Name: "Workflow Team",
-		Config: runtimeTemplateConfig(),
+		Config: runtimeTemplateConfigWithWorkflow("review-flow"),
+	})
+	require.NoError(t, err)
+	_, _, err = f.store.PublishTeamTemplate(ctx, team.TeamTemplateRevisionRequest{
+		OwnerID: "alice", WorkspaceID: "workspace-a", TemplateID: workflowDefinition.ID,
+		ExpectedVersion: workflowDefinition.Version, CreatedBy: "alice",
 	})
 	require.NoError(t, err)
 	workflowRun, err := f.store.CreateTeamRunDraft(ctx, team.TeamRunCreateRequest{

@@ -179,7 +179,13 @@ export const enWorkspacePanelsTeamsPanels = {
     archiveSucceeded: "Team template archived.",
     archiveFailed: "The team template could not be archived.",
     publishNextEyebrow: "Next step after publishing",
-    publishNextTitle: "Published as version {{version}}",
+    publishNextTitle: "{{name}} · Published version {{version}}",
+    createRunFromPublished: "Create a draft from this template",
+    runHint: "Save a draft in the workspace using this published version. You can review the plan before starting the run.",
+    runGoalLabel: "Run goal",
+    runGoalRequired: "Enter a goal for this run.",
+    runGoalPlaceholder: "Describe the task and expected result",
+    runCreateFailed: "Failed to create the run draft.",
     publishNextHint:
       "Next, use it when creating a Run. Embedded workflow configurations compile directly into the Run snapshot — publishing never starts a run.",
     createUnsupported:
@@ -782,7 +788,9 @@ export const enWorkspacePanelsTeamsPanels = {
       "The independent run view is unavailable: {{error}}. Legacy Team details remain separate.",
     retry: "Retry run list",
     untitled: "Untitled run",
+    scope: "Run scope",
     currentSession: "Runs from the selected chat session",
+    workspace: "All workspace runs",
     summaryShort: "summary {{state}}",
     statusLabels: {
       draft: "Draft",

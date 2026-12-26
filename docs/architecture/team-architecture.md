@@ -100,7 +100,7 @@ TeamTemplate
 
 1. **`TeamTemplate`** 是产品配置的 schema 来源。发布时，`TeamTemplateVersion` 将成员的稳定 `MemberKey`、内嵌 `RoleSpec`、内嵌可选 `workflow` 配置与 canonical hash 一起冻结；不存在独立 Profile/Workflow registry，之后的草稿修改不会改变 published revision。
 2. **Plan** 不再是独立 registry。内嵌 `workflow` 的已发布模板在创建 Run 时由纯编译器校验内嵌配置并生成任务图，连同 Template revision 元数据、内嵌 workflow 快照、canonical Plan config 和 content hash 一起写入 Run snapshot；未内嵌 workflow 时仍可走 goal-driven 路径。
-3. **创建 Run** 只需指定已发布模板（目录/工具用 `template_key` 或 `template_id` + version，API 用 `template_id` + `expected_template_version`）与 goal；内嵌 Workflow 的模板会在创建时直接编译计划。Plan 的任务、依赖、门禁及角色分配进入 Run 工作快照，会话绑定由运行侧负责。
+3. **从模板创建 Run**：目录/工具用 `template_key` 或 `template_id` + version，API 用 `template_id` + `expected_template_version`，另传 goal。当前版本必须已发布且未归档。两种规划模式都从不可变版本读取配置，校验内容哈希，冻结 `template_revision_id`、`template_content_hash` 和模板配置。Workflow 直接编译计划；`goal_driven` 先创建无计划的草稿，之后再应用计划。历史 goal-driven 草稿若两项版本标识都缺失，仍可读取。
 4. **编辑草稿**：`GET /team-runs/{id}/plan` 直接读取 Run snapshot 内的 Plan；`PUT` 以同一个 `TeamRun.version` 做 CAS，把新计划写回该 Run snapshot 并递增版本。计划来自 Run 内编译（`compiled`）或手工/Lead 提案应用（`manual`），不再有独立 `PlanEdit` 表或第二套计划版本，见 §4.2。
 5. **启动**：若需补齐会话绑定，先单独写回；随后启动事务检查幂等、版本和状态，把 Run 从 draft 转为 active 从而冻结同一份 Run snapshot，并在同一 Run ID 下构建校验 `team_run_workers` 和 task 状态。稳定 `MemberKey` 连接冻结的角色快照与 Run 成员；不存在第二份 `ExecutionSnapshot` 业务表或独立 Team 执行表。
 
@@ -312,18 +312,23 @@ Task：pending --依赖满足--> ready --claim--> running --outcome--> done / fa
 
 ### 4.2 产品 Run：Team Template → draft → preflight → start → 运行时执行
 
-产品路径是：
+从模板创建的产品路径是：
 
 ```text
 POST /team-templates
+  → 校验并发布当前版本
   → POST /team-runs（形成 working snapshot，状态 draft）
-  → GET/PUT /team-runs/{id}/plan（可选 plan review/edit，CAS）
+  → GET/PUT /team-runs/{id}/plan（Workflow 可选编辑；goal_driven 启动前必须具备计划；写入使用 CAS）
   → GET /team-runs/{id}/preflight（服务端权威 readiness）
   → POST /team-runs/{id}/start（幂等 + expected_version + freeze Run snapshot）
   → 以 Run ID 写入 team_runs / team_run_workers / tasks / events
   → 现有 orchestrator 执行
   → terminal 事件回写 TeamRun（status/phase/summary_state）
 ```
+
+Web 模板详情可从当前已发布版本创建草稿，不会自动启动。另有不引用服务端模板的手工入口：Studio 和三步向导提交 `goal + config`。向导为缺少绑定的成员预建 Session；同一弹窗内，响应丢失后原样重试会复用会话和幂等键，明确的 400/422 校验拒绝才回收本次预建的会话。Web 创建没有聊天来源，成功后通过 `team_scope=workspace` 和 `team_run_id` 切到工作区并选中新草稿，不伪造 `source_session_id`。Prompt Preview 从 schema 6 的 `config_snapshot.config` 读取成员和任务。
+
+CLI 中断、交互恢复及空团队恢复对产品 Run 使用 `PauseTeamRun`，按 owner、workspace 和版本提交暂停操作，保持 `status`、`phase` 与版本一致。暂停失败不会按成功路径清理任务。内部 `CreateRun` 行没有产品操作上下文，仅允许通过受限的 `PauseRuntimeOnlyRun` 从 `active/running` 转为 `paused/paused`。
 
 当前实现包含：
 
@@ -410,7 +415,7 @@ Team Template-backed Run 的 prompt 主体来自 Run snapshot：`PreviewTeamRunP
 - SQLite 在提交前复查最新状态，复用并发写入方已提交的有效结果。生成失败且有降级正文时，诊断和正文在同一事务提交后再发布。仅有失败诊断时结束等待，不自动重试，不发送最终报告。
 - Lead 会话确实拒绝准入且宿主支持独立总结时，最多尝试一次同 owner 临时会话，不根据任意 provider 错误中的 “busy” 重试。临时会话只带必要的租户、项目、工作区和路由信息，不继承对话历史、系统提示、Team 绑定、权限或外部目录授权。禁用工具与技能路由，使用 `team:summary`、`completion_requirement=none`；结束后先停 actor 再删会话。
 - `team_wait` 可协调已终止但缺少总结的 Team，补写成功后通过 `OnTerminal` 投递。API 生命周期回放仍按页处理任务和完成事件，但单独读取当前总结，不从历史页恢复旧正文。
-- API 与 CLI 将产品 Run 结果发到来源会话的父邮箱，这与 Team 内部 mailbox、事件总线和历史镜像不同。只投递已提交的正文，唯一无需正文的例外是匹配当前 Run 的显式取消。若多条旧 Run 关联同一 Team，投影与投递均按 `created_at ASC, id ASC LIMIT 1` 选择。
+- API 与 CLI 将产品 Run 结果发到来源会话的父邮箱，这与 Team 内部 mailbox、事件总线和历史镜像不同。只投递已提交的正文，唯一无需正文的例外是匹配当前 Run 的显式取消。投影和投递按 Run ID 精确查找，不按创建时间选择其他 Run。
 - 父邮箱回放按每种终态最多读取 1000 条 Team 记录，仅投递最近 48 小时终止的产品 Run。它不调用模型；证据已提交而 Run 投影滞后时，可先补投影并复核 Run、来源会话、状态和事件序号。
 - 实时与回放按同一证据事件序号生成 `event:` 消息键，不受 Run 版本或清理事件影响。旧版键基于版本、状态和来源，无法可靠还原事件序号；升级后的回放窗口内，旧结果可能重复一次。不能按文本或当前版本猜测去重，否则会吞掉真正的新总结。
 
@@ -490,7 +495,7 @@ Store 生命周期也属于一致性边界：path-backed SQLite store 构造时�
 | 用户可见主线 | 状态 | 唯一未闭环行为 / 归并范围 |
 | --- | --- | --- |
 | Team Template（内嵌 RoleSpec + 可选内嵌 Workflow）编辑、校验、发布 | 🟡 主路径已实现 | `team_template*` 与前端 Team Template editor 已覆盖 CRUD、CAS、内嵌 RoleSpec 校验、内嵌 workflow 编辑、publish/archive；独立 Profile/Workflow registry、API、工具与旧面板已删除。Team Template/TeamTemplateVersion 命名及 `template_id` / `template_key` 已收敛（migration 48）。没有 clone 路由是明确 API 边界；AI compose 提案路由见 AI Team Composer 行。浏览器 E2E 归证据项。 |
-| 确定性内嵌 Workflow → Run draft → Plan edit → Preflight / Prompt Preview → Start freeze | ✅ 主路径已实现 | 内嵌 Workflow 的 Team Template 在创建 Run 时直接编译计划进入 snapshot；草稿期支持 Lead 提案与手工 CAS 编辑，启动冻结独立提交（§4.2）。独立 Workflow registry 与 TeamPlan registry 已删除。JSON editor 不是字段级 graph editor，但不等于 Plan 功能缺失；Lead Plan 提案路径见 AI Team Composer / Product AI planner 行，确定性 compiler 本身仍不是 AI planner。 |
+| 确定性内嵌 Workflow → Run draft → Plan edit → Preflight / Prompt Preview → Start freeze | ✅ 主路径已实现 | 内嵌 Workflow 的 Team Template 在创建 Run 时直接编译计划进入 snapshot；草稿期支持手工 CAS 编辑，启动冻结独立提交（§4.2）。独立 Workflow registry 与 TeamPlan registry 已删除。JSON editor 不是字段级 graph editor。Lead Plan 提案仅适用于 `goal_driven` 草稿，见 AI Team Composer / Product AI planner 行。 |
 | Run 执行、控制、事件与尝试链 | ✅ API/domain/client/UI 主路径已实现 | 支持启动、暂停、恢复、取消、重试和重规划。操作事件与控制状态原子提交，尝试链和时间线可查询。当前总结从只读详情获取，不依赖历史页；父会话报告、恢复和升级限制见 §4.6。 |
 | Run 可执行性与并发正确性 | 🟡 条件能力；调度串行缺口已收敛 | Product Run `worker_session_liveness` 只有在可查询 SessionManager/storage 存在时才 supported；无依赖时明确 unsupported/unknown，读取错误 fail-closed。`run_route_preview` 依赖 resolver，预检和执行共用任务路由逻辑，但不预留模型。`run_execution` 表示可调用 Start，不代表 worker 已就绪。GAP-E 已由 orchestrator session-aware 选择与 SQLite 原子 claim guard 收敛：同 session 的任务在 `running` / `reclaim_pending` 期间保持串行，不同 session 仍可并行。 |
 | Review Gate、Budget、Artifact | 🟡 主路径已实现，边界待收敛 | Gate verdict/bounded rework、budget dispatch/runner 限制、artifact upload/download/prune 已有；reviewer 身份认证、并行预算短暂超调、后台 retention ticker/worker token 属边界扩展，不拆成多条重复功能缺口；E2E 归证据项。 |
@@ -543,6 +548,10 @@ Store 生命周期也属于一致性边界：path-backed SQLite store 构造时�
 同日使用 `scripts/team-run-live-e2e.go` 验证聊天入口。首次草稿已写入，聊天请求在 8 分钟时超时。诊断复跑发现模型只看到 JSON 键名和大小，随后尝试派子任务查找 Run ID。修复协作结果渲染后，模型可读取 Run 标识、版本和预检信息。脚本明确限定聊天只创建草稿，宿主独立检查预检结果并发起 Start。
 
 复验 Run `trun_d1398ff94c77476dbdbaed835828a9bc` 的聊天和 Start 均返回 HTTP 200，状态依次为 `draft → active → done`。三项任务全部完成，总结为 `ready`。来源会话 `session_20261226150614_6Yp1MHp4` 的父邮箱收到 1 条带摘要的 `completed` 终态报告，引用为 `team_run:trun_d1398ff94c77476dbdbaed835828a9bc`。全程 18.997 秒。此脚本保留本机四档路由配置，隔离运行时未注册配置中的 `mdkj`，三项均以 `provider_unresolved` 回退至父路由 `magpie/opencode-go/deepseek-v4.1-flash/high`。未改用户配置。
+
+同日最后一轮门禁中，`go vet -p 1 ./...`、严格架构门禁和 `go build -p 1 ./...` 均退出码 0。`go test -short -p 1 ./...` 的单次运行退出码为 1：223 个包通过、26 个包无用例；`runtimeapi` 与 `baselinesql` 受到 Windows 分页空间/内存限制影响。`baselinesql` 单包补验通过，`runtimeapi` 编译出的 1085 个顶层测试入口分批执行，失败批次随后按 10 个一组重跑并达到 60/60；这些分批结果不能替代全仓短测的单次退出码。
+
+前端最终定向复测 `fcheck6` 共 25 个文件、188 项全部通过。`fbuild6` 生产构建退出码 0，仅有既有 Vite 语言资源静态/动态导入和 chunk 体积警告。最后一轮完整 lint 进程 `flint6` 退出码 134，日志报告 Node `Zone Allocation failed` 的进程内存错误；独立串行 ESLint 分批已覆盖全部 1,831 个文件并通过，i18n、备份和消息 token 检查也通过，但 `verify:lines` 仍报告 `src/lib/parked-turn/events.ts` 有 566 个非空行，因此当前工作树的完整 `npm.cmd run lint` 不记为通过。
 
 **2026-12-19 后续验证：真实 provider、浏览器 E2E 与 AI Team Composer**
 

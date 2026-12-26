@@ -388,34 +388,35 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 			if err != nil {
 				return err
 			}
-			if definition == nil {
+			if definition == nil || definition.WorkspaceID != workspaceID {
 				return ErrTeamTemplateNotFound
 			}
-			if definition.ArchivedAt != nil {
+			if definition.ArchivedAt != nil || definition.Status == TeamTemplateStatusArchived {
 				return ErrTeamTemplateArchived
-			}
-			if definition.WorkspaceID != workspaceID {
-				return ErrTeamTemplateNotFound
 			}
 			if definition.Version != request.ExpectedTemplateVersion {
 				return fmt.Errorf("%w: expected %d, current %d", ErrTeamTemplateVersionConflict, request.ExpectedTemplateVersion, definition.Version)
 			}
-			version := definition.Version
-			templateVersion = &version
-			if blueprint, templateConfig, err = TeamTemplateConfigFromJSON(definition.Config); err != nil {
-				return fmt.Errorf("decode Team Template config for Run snapshot: %w", err)
+			// The mutable row gates access and CAS only. Both planning modes
+			// must freeze the same immutable, published revision.
+			if definition.Status != TeamTemplateStatusPublished || definition.PublishedVersion != definition.Version {
+				return fmt.Errorf("%w: Team Template must be published before Run creation", ErrTeamResourceInvalid)
 			}
-			if blueprint != nil && blueprint.Workflow != nil {
-				if definition.PublishedVersion <= 0 || definition.PublishedVersion != definition.Version {
-					return fmt.Errorf("%w: workflow-backed Team Template must be published before Run creation", ErrTeamResourceInvalid)
-				}
-				revision, err := loadTeamTemplateVersionTx(ctx, tx, ownerID, workspaceID, definition.ID, definition.PublishedVersion)
-				if err != nil {
-					return err
-				}
-				if revision == nil || !revision.Published {
-					return ErrTeamTemplateVersionNotFound
-				}
+			revision, err := loadTeamTemplateVersionTx(ctx, tx, ownerID, workspaceID, definition.ID, definition.PublishedVersion)
+			if err != nil {
+				return err
+			}
+			if revision == nil || !revision.Published || strings.TrimSpace(revision.ID) == "" {
+				return ErrTeamTemplateVersionNotFound
+			}
+			templateVersion = &revision.Version
+			templateRevisionID = revision.ID
+			templateContentHash = revision.ContentHash
+			blueprint, templateConfig, err = validateTeamPlanTemplateContent(revision.Config, revision.ContentHash)
+			if err != nil {
+				return fmt.Errorf("validate published Team Template for Run snapshot: %w", err)
+			}
+			if blueprint.Workflow != nil {
 				compilation, err := CompileTeamPlanFromTemplate(revision, goal)
 				if err != nil {
 					return err
@@ -431,24 +432,12 @@ func (s *SQLiteStore) CreateTeamRunDraft(ctx context.Context, request TeamRunCre
 				canonicalPlanConfig = append(json.RawMessage(nil), compilation.Canonical...)
 				planSource = TeamRunPlanSourceCompiled
 				planContentHash = compilation.ContentHash
-				templateRevisionID = compilation.TemplateRevisionID
-				templateContentHash = compilation.TemplateContentHash
-				blueprint, templateConfig, err = TeamTemplateConfigFromJSON(revision.Config)
-				if err != nil {
-					return fmt.Errorf("decode published Team Template for Run snapshot: %w", err)
-				}
 			} else {
 				if len(bytesTrimSpace(inlineConfig)) > 0 {
 					return fmt.Errorf("%w: runtime config requires a Template with a Workflow", ErrTeamResourceInvalid)
 				}
-				if blueprint != nil {
-					// Template-backed goal-driven drafts keep the template
-					// in TemplateConfig and start with an empty runtime
-					// binding config. Session bindings are added separately.
-					config = json.RawMessage(`{}`)
-				} else {
-					config = definition.Config
-				}
+				// The template is frozen separately from runtime Session bindings.
+				config = json.RawMessage(`{}`)
 			}
 			resolvedMemberBindings, err = loadTeamTemplateMemberBindingsTx(ctx, tx, workspaceID, blueprint)
 			if err != nil {

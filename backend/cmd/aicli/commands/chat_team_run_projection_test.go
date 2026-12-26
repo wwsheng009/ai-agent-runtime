@@ -19,12 +19,17 @@ import (
 
 func startLocalProjectionTestRun(t *testing.T) (*team.SQLiteStore, *team.TeamRun) {
 	t.Helper()
+	return startLocalProjectionTestRunInScope(t, "tester", "ws")
+}
+
+func startLocalProjectionTestRunInScope(t *testing.T, ownerID, workspaceID string) (*team.SQLiteStore, *team.TeamRun) {
+	t.Helper()
 	ctx := context.Background()
 	store, err := team.NewSQLiteStore(&team.StoreConfig{Path: filepath.Join(t.TempDir(), "team.db")})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	draft, err := store.CreateTeamRunDraft(ctx, team.TeamRunCreateRequest{
-		OwnerID: "tester", WorkspaceID: "ws", SourceSessionID: "parent", Goal: "verify", IdempotencyKey: "create",
+		OwnerID: ownerID, WorkspaceID: workspaceID, SourceSessionID: "parent", Goal: "verify", IdempotencyKey: "create",
 		Config: json.RawMessage(`{
 			"members":[{"id":"worker","session_id":"session-1"}],
 			"tasks":[{"id":"work","title":"Work","assignee":"worker"}]
@@ -37,6 +42,73 @@ func startLocalProjectionTestRun(t *testing.T) (*team.SQLiteStore, *team.TeamRun
 	})
 	require.NoError(t, err)
 	return store, started
+}
+
+func TestInterruptActiveRunsPausesProductRunAndAllowsResume(t *testing.T) {
+	ctx := t.Context()
+	store, started := startLocalProjectionTestRunInScope(t, localChatTeamOwnerID, localChatTeamWorkspaceID)
+	host := &localChatRuntimeHost{TeamStore: store, TeamLifecycle: &recordingTeamLifecycleService{}}
+	require.True(t, host.interruptActiveRuns(ctx, started.SourceSessionID, "", started.ID).stopped)
+
+	paused, err := store.GetTeamRun(ctx, started.OwnerID, started.ID)
+	require.NoError(t, err)
+	require.Equal(t, "paused", paused.Status)
+	require.Equal(t, "paused", paused.Phase)
+	require.Equal(t, started.Version+1, paused.Version)
+	require.NotEmpty(t, paused.LastOperationID)
+	events, err := store.ListTeamEvents(ctx, team.TeamEventFilter{TeamID: started.ID, EventType: "team.run.paused"})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, paused.EventSeq, events[0].Seq)
+	require.Equal(t, paused.LastOperationID, events[0].Payload["operation_id"])
+	require.Equal(t, "user_interrupt", events[0].Payload["reason"])
+
+	resumed, _, err := store.ResumeTeamRun(ctx, team.TeamRunLifecycleRequest{
+		OwnerID: started.OwnerID, WorkspaceID: started.WorkspaceID, RunID: started.ID,
+		ExpectedVersion: paused.Version, IdempotencyKey: "resume-after-interrupt",
+	})
+	require.NoError(t, err)
+	require.Equal(t, team.TeamRunStatusActive, resumed.Status)
+	require.Equal(t, team.TeamRunPhaseRunning, resumed.Phase)
+}
+
+type stalePauseVersionStore struct{ *team.SQLiteStore }
+
+func (s stalePauseVersionStore) GetTeamRun(ctx context.Context, ownerID, id string) (*team.TeamRun, error) {
+	run, err := s.SQLiteStore.GetTeamRun(ctx, ownerID, id)
+	if run != nil {
+		run.Version--
+	}
+	return run, err
+}
+
+func TestInterruptActiveRunsRejectedPausePreservesProductRun(t *testing.T) {
+	for _, tc := range []struct{ name, owner, workspace string }{
+		{"owner", "another-owner", localChatTeamWorkspaceID},
+		{"workspace", localChatTeamOwnerID, "another-workspace"},
+		{"stale", localChatTeamOwnerID, localChatTeamWorkspaceID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, started := startLocalProjectionTestRunInScope(t, tc.owner, tc.workspace)
+			recorder := &recordingTeamLifecycleService{}
+			host := &localChatRuntimeHost{TeamStore: store, TeamLifecycle: recorder}
+			if tc.name == "stale" {
+				host.TeamStore = stalePauseVersionStore{store}
+			}
+			require.False(t, host.interruptActiveRuns(ctx, started.SourceSessionID, "", started.ID).stopped)
+			current, err := store.GetTeamRun(ctx, started.OwnerID, started.ID)
+			require.NoError(t, err)
+			require.Equal(t, started.Version, current.Version)
+			require.Equal(t, team.TeamRunStatusActive, current.Status)
+			require.Equal(t, team.TeamRunPhaseRunning, current.Phase)
+			tasks, err := store.ListTasks(ctx, team.TaskFilter{TeamID: started.ID})
+			require.NoError(t, err)
+			require.Len(t, tasks, 1)
+			require.NotEqual(t, team.TaskStatusCancelled, tasks[0].Status)
+			require.Empty(t, recorder.applied)
+		})
+	}
 }
 
 func TestLocalTeamRunProjectsTerminalEventsAndReplaysMissedSummary(t *testing.T) {

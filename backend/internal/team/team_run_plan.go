@@ -224,6 +224,18 @@ func teamPlanConfigToRunConfig(planConfig TeamPlanConfig, runtimeConfig json.Raw
 // snapshot without consulting any mutable registry.
 func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
 	source := strings.ToLower(strings.TrimSpace(envelope.PlanSource))
+	// A goal-driven draft pins its Template before a Plan exists. Old
+	// snapshots without either pin remain readable, including manual Plans.
+	if source != TeamRunPlanSourceCompiled && (envelope.TemplateRevisionID != "" || envelope.TemplateContentHash != "") {
+		if strings.TrimSpace(envelope.TemplateID) == "" || optionalTeamRunTemplateVersion(envelope.TemplateVersion) <= 0 ||
+			strings.TrimSpace(envelope.TemplateRevisionID) == "" {
+			return fmt.Errorf("%w: incomplete Team Template revision", ErrTeamRunSnapshotCorrupt)
+		}
+		blueprint, _, err := validateTeamPlanTemplateContent(envelope.TemplateConfig, envelope.TemplateContentHash)
+		if err != nil || (source == "" && blueprint.Workflow != nil) {
+			return fmt.Errorf("%w: invalid pinned Team Template snapshot", ErrTeamRunSnapshotCorrupt)
+		}
+	}
 	switch source {
 	case TeamRunPlanSourceManual:
 		if len(bytes.TrimSpace(envelope.PlanConfig)) == 0 {
@@ -271,12 +283,8 @@ func validateTeamRunPlanSnapshot(envelope teamRunSnapshotEnvelope) error {
 		}
 		return validateTeamRunExecutableConfigAgainstPlan(envelope, planConfig)
 	case "":
-		if strings.TrimSpace(envelope.PlanContentHash) != "" ||
-			source != "" ||
-			strings.TrimSpace(envelope.TemplateRevisionID) != "" ||
-			strings.TrimSpace(envelope.TemplateContentHash) != "" ||
-			len(bytes.TrimSpace(envelope.PlanConfig)) > 0 {
-			return fmt.Errorf("%w: legacy snapshot contains Plan metadata", ErrTeamRunSnapshotCorrupt)
+		if strings.TrimSpace(envelope.PlanContentHash) != "" || len(bytes.TrimSpace(envelope.PlanConfig)) > 0 {
+			return fmt.Errorf("%w: snapshot without a Plan source contains Plan metadata", ErrTeamRunSnapshotCorrupt)
 		}
 		return nil
 	default:
