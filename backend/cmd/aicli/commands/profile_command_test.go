@@ -352,7 +352,10 @@ func TestRenderedReviewTemplateDeniesDelegationTools(t *testing.T) {
 // 其余内置模板都必须让 shell 工具通过执行策略。
 func TestRenderedBuiltinTemplatesAllowShell(t *testing.T) {
 	cfg := &config.Config{SkillsRuntime: &config.SkillsRuntimeConfig{}}
-	for _, template := range []string{"coding", "default", "docs", "full", "minimal", "review"} {
+	for _, template := range profilesys.TemplateNames() {
+		if template == "remote" {
+			continue
+		}
 		template := template
 		t.Run(template, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), template+"-x")

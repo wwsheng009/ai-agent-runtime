@@ -158,9 +158,13 @@ aicli profile show .\profiles\coding --agent explore --output json
 # 校验声明（error 级问题退出码为 1，可直接用于 CI 门禁）
 aicli profile validate coding
 
-# 从内置模板生成（coding | review | minimal | docs）
+# 从内置模板生成（完整列表见 aicli profile create --help）
 aicli profile create my-coding --template coding --use --set-default
 aicli profile create my-profile --dry-run
+
+# 只在当前项目创建单代理 profile，不改变默认选择
+aicli profile create solo --template solo --root .aicli/profiles/solo
+aicli chat --profile solo
 ```
 
 `create` 的目标目录：`--root` > `profiles.root/<name>` > `./profiles/<name>`；目标目录已存在
@@ -191,10 +195,11 @@ chat 启动摘要与前端只消费同一结果，不各自换算。
 ## 7. 参考样例与内置模板
 
 - 内置模板：`backend/internal/profile/templates/<name>/`（随二进制嵌入，`aicli profile create` 使用）。
+- `solo` 适合由当前代理独立完成任务。它沿用 `default` 的工具、技能和 MCP 配置，仅移除并显式拒绝 `subagent_*` 及其别名（包括 `spawn_subagents`），保留 `job_*` 后台任务。
 - 参考样例：`examples/profiles/coding/`（含 default + explore 两个 agent）。
 - 一致性由测试保证：`backend/internal/profile/consistency_test.go` 校验"每个模板渲染后
   可解析/可校验/可被两个消费者读取"，以及"每个样例与当前 schema 一致"。
-- 新装 `default` 模板不再在 `agents/default/agent.yaml` 顶层声明 `sandbox: workspace`，工作区外的访问改由会话目录准入决定。其余模板继续保留显式限制。
+- `default` 和 `solo` 模板不在 `agents/default/agent.yaml` 顶层声明 `sandbox: workspace`，工作区外的访问由会话目录准入决定。
 - 已有配置不会被自动重写。用只读预览查看当前 Profile 的 sandbox 声明来源与新旧模板差异：
 
 ```bash

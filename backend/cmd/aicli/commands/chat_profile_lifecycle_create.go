@@ -19,7 +19,7 @@ func chatProfileCreateLifecycleText(session *ChatSession, name, template, layer 
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", fmt.Errorf("用法: /profile create <name> [--template coding|default|full|review|minimal|docs] [--to user|project]")
+		return "", fmt.Errorf("用法: %s", chatProfileCreateUsage)
 	}
 	if err := validateProfileCreateName(name); err != nil {
 		return "", err
@@ -29,7 +29,7 @@ func chatProfileCreateLifecycleText(session *ChatSession, name, template, layer 
 		template = "coding"
 	}
 	if !chatProfileTemplateKnown(template) {
-		return "", fmt.Errorf("未知模板 %q（可用: %s）", template, strings.Join(profilesys.TemplateNames(), "|"))
+		return "", fmt.Errorf("未知模板 %q（可用: %s）", template, profileTemplateChoices)
 	}
 	layer = strings.TrimSpace(strings.ToLower(layer))
 	if layer == "" {

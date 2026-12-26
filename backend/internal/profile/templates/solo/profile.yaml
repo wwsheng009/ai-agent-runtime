@@ -1,0 +1,37 @@
+# {{name}} — 单代理模式：沿用 default 的常用工具、技能和 MCP，不委派子代理。
+profile:
+  name: {{name}}
+  description: {{description}}
+  default_agent: {{agent}}
+
+prompts:
+  mode: replace
+
+tools:
+  allowlist:
+    - view
+    - grep
+    - glob
+    - list_dir
+    - write
+    - edit
+    - multiedit
+    - apply_patch
+    - append_write
+    - shell
+    - aicli_exec
+    - fetch
+    - web_search
+    - download
+    - artifact_read
+    - ask_user_question
+    - todos
+    - plan_*
+    - get_goal
+    - read_goal
+    - update_goal
+    - job_*
+  # 即使以后扩大白名单，也拒绝子代理工具及其别名。
+  denylist:
+    - subagent_*
+  read_only: false

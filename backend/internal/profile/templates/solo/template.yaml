@@ -1,0 +1,3 @@
+name: solo
+description: Single-agent profile with the same everyday tools as default except for subagent tools
+default_agent: default
