@@ -5,7 +5,7 @@
 import { act, useState } from "react";
 import type { ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectorEventSubscriptionView } from "@/types/runtime";
 
@@ -30,7 +30,9 @@ function findInput(ariaLabel: string) {
 }
 
 function findSelect(ariaLabel: string) {
-  return document.querySelector<HTMLSelectElement>(`select[aria-label="${ariaLabel}"]`);
+  return document.querySelector<HTMLButtonElement>(
+    `button[aria-haspopup="listbox"][aria-label="${ariaLabel}"]`,
+  );
 }
 
 function findButton(label: string) {
@@ -53,12 +55,21 @@ function setInputValue(input: HTMLInputElement, value: string) {
   });
 }
 
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-  act(() => {
-    setter?.call(select, value);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+function openSelect(ariaLabel: string) {
+  const trigger = findSelect(ariaLabel);
+  expect(trigger).toBeInstanceOf(HTMLButtonElement);
+  act(() => trigger?.click());
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      `[role="listbox"][aria-label="${ariaLabel}"] [role="option"]`,
+    ),
+  );
+}
+
+function chooseOption(options: HTMLElement[], label: string) {
+  const option = options.find((item) => item.textContent?.trim() === label);
+  expect(option).toBeDefined();
+  act(() => option?.click());
 }
 
 function toggleCheckbox(input: HTMLInputElement) {
@@ -79,11 +90,13 @@ function sub(
 }
 
 describe("SubscriptionEditor", () => {
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
   const reactActEnvironment = globalThis as ReactActEnvironmentGlobal;
   let container: HTMLDivElement;
   let root: Root | null;
 
   beforeEach(() => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -91,6 +104,7 @@ describe("SubscriptionEditor", () => {
   });
 
   afterEach(() => {
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     act(() => {
       root?.unmount();
     });
@@ -131,16 +145,15 @@ describe("SubscriptionEditor", () => {
     expect((findInput("启用事件订阅（policy.events）") as HTMLInputElement).checked).toBe(false);
     // 默认 notice 过滤：content 组不可见，切换形态后出现。
     expect(checkbox("assistant_message")).toBeNull();
-    setSelectValue(findSelect("投递形态") as HTMLSelectElement, "content");
+    chooseOption(openSelect("投递形态"), "content（正文副本）");
     const typeBox = checkbox("assistant_message");
     expect(typeBox).not.toBeNull();
 
     toggleCheckbox(typeBox as HTMLInputElement);
 
-    const deliver = findSelect("投递形态") as HTMLSelectElement;
-    expect(deliver.value).toBe("content");
-    expect(deliver.disabled).toBe(true);
-    expect(deliver.options).toHaveLength(1);
+    const deliver = findSelect("投递形态");
+    expect(deliver?.textContent).toBe("content（正文副本）");
+    expect(deliver?.disabled).toBe(true);
     expect(document.body.textContent).toContain("由所选类型推导");
     expect((findInput("启用事件订阅（policy.events）") as HTMLInputElement).checked).toBe(true);
 
@@ -155,13 +168,16 @@ describe("SubscriptionEditor", () => {
       <Harness initial={{ enabled: true, subscriptions: [sub({ types: ["completion"] })] }} />,
     );
 
-    const deliver = findSelect("投递形态") as HTMLSelectElement;
-    expect(Array.from(deliver.options).map((option) => option.value)).toEqual(["notice", "digest"]);
-    expect(deliver.disabled).toBe(false);
+    expect(findSelect("投递形态")?.disabled).toBe(false);
+    const options = openSelect("投递形态");
+    expect(options.map((option) => option.textContent)).toEqual([
+      "notice（通知）",
+      "digest（聚合摘要）",
+    ]);
     expect(document.body.textContent).toContain("可选:notice/digest");
 
-    setSelectValue(deliver, "digest");
-    expect((findSelect("投递形态") as HTMLSelectElement).value).toBe("digest");
+    chooseOption(options, "digest（聚合摘要）");
+    expect(findSelect("投递形态")?.textContent).toBe("digest（聚合摘要）");
     expect(readModel().subscriptions[0].deliver).toBe("digest");
   });
 
@@ -216,7 +232,7 @@ describe("SubscriptionEditor", () => {
 
     expect(document.body.textContent).toContain("user_message 暂未接出站映射(不会投递)");
     expect(findButton("一键拆分为多条订阅")).toBeUndefined();
-    expect((findSelect("投递形态") as HTMLSelectElement).options).toHaveLength(4);
+    expect(openSelect("投递形态")).toHaveLength(4);
   });
 
   it("自定义/别名输入：差分合并进 types，删除即移除", async () => {
@@ -248,7 +264,7 @@ describe("SubscriptionEditor", () => {
     expect(ids.disabled).toBe(true);
     expect(ids.placeholder).toBe("(mode=ids 时生效)");
 
-    setSelectValue(findSelect("会话范围") as HTMLSelectElement, "ids");
+    chooseOption(openSelect("会话范围"), "指定会话");
 
     const idsAfter = findInput("会话 ID 列表") as HTMLInputElement;
     expect(idsAfter.disabled).toBe(false);
