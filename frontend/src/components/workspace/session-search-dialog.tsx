@@ -96,11 +96,11 @@ export function SessionSearchDialog({
     void run(appliedFilters ?? draftFilters);
   }, [appliedFilters, draftFilters, run]);
 
-  const clearFilters = useCallback(() => {
+  function clearFilters() {
     setUserId("");
     setState("");
     setTagsInput("");
-  }, []);
+  }
 
   if (!open) {
     return null;

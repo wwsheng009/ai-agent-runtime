@@ -222,6 +222,9 @@ func AttentionResolutionReport(
 		Summary:             summary,
 		CreatedAt:           now,
 	}
+	if requestID != "" {
+		message.ResultRef = "attention:" + requestID
+	}
 	normalized, err := message.Normalize()
 	if err != nil {
 		return agentmailbox.Message{}, false, err

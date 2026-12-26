@@ -1,6 +1,6 @@
 // P0-2：workspace-page.tsx 机械拆分「回合 / 交互 / 轨迹 / live」区块——仅搬迁不改逻辑。
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { usePendingInteractions } from "@/hooks/workspace/use-pending-interactions";
 import { useRuntimePlanMode } from "@/hooks/workspace/use-runtime-plan-mode";
@@ -44,14 +44,15 @@ export function useWorkspacePageTurn() {
   const [pendingPermissionModeConfirm, setPendingPermissionModeConfirm] =
     useState(false);
   const [pendingProfileRef, setPendingProfileRef] = useState("");
-  useEffect(() => {
-    if (selectedThread?.id === NEW_THREAD_ID) {
-      return;
+  const [previousThreadId, setPreviousThreadId] = useState(selectedThread?.id);
+  if (previousThreadId !== selectedThread?.id) {
+    setPreviousThreadId(selectedThread?.id);
+    if (selectedThread?.id !== NEW_THREAD_ID) {
+      setPendingPermissionMode("");
+      setPendingPermissionModeConfirm(false);
+      setPendingProfileRef("");
     }
-    setPendingPermissionMode("");
-    setPendingPermissionModeConfirm(false);
-    setPendingProfileRef("");
-  }, [selectedThread?.id]);
+  }
   const {
     activeSessionKeys,
     activeTurnId,

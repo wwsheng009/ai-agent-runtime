@@ -219,6 +219,7 @@ export const zhRuntimeConfigEditorProviders = {
         chipImageGeneration: "图像生成",
         chipImagesApi: "images API",
         sections: {
+          transport: "请求传输",
           reasoning: "Reasoning / 思考",
           inlineReasoning: "内联思考识别",
           context: "上下文与输出",
@@ -227,6 +228,13 @@ export const zhRuntimeConfigEditorProviders = {
           nativeTools: "原生工具",
         },
         fields: {
+          userAgent: "模型 User-Agent",
+          userAgentHint: "覆盖该模型请求的 User-Agent；留空继承 provider / 全局请求头。",
+          userAgentPlaceholder: "codex_cli_rs/0.112.0 (Windows; x86_64)",
+          preferWebsockets: "Codex WebSocket",
+          preferWebsocketsHint:
+            "仅对 Codex Responses 生效。启用后优先使用 response.create WebSocket，握手失败会回退 HTTP。",
+          preferWebsocketsToggle: "优先使用 WebSocket 协议",
           reasoningModel: "Reasoning 模型",
           reasoningModelHint:
             "显式声明该模型属于 reasoning / thinking 模型；运行时不再依据档位隐式推断。",

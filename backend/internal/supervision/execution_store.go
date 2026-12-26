@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
 // ErrRunNotFound is returned when an execution run row does not exist.
@@ -627,7 +629,7 @@ func (s *SQLiteSupervisionStore) CompleteRunWithIntent(ctx context.Context, runI
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return "", fmt.Errorf("begin completion transaction: %w", err)
 	}
@@ -746,7 +748,7 @@ func (s *SQLiteSupervisionStore) RepairMissingCompletionIntent(ctx context.Conte
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return false, fmt.Errorf("begin completion intent repair: %w", err)
 	}

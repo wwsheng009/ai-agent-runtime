@@ -1,6 +1,6 @@
 // P0-2：workspace-page.tsx（原 517 非空行）机械拆分「会话数据与选择」区块——仅搬迁不改逻辑。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { useRuntimeSessionsData } from "@/hooks/workspace/use-runtime-sessions-data";
@@ -89,24 +89,13 @@ export function useWorkspacePageSessionContext() {
       ) ?? null,
     [selectedWorkspaceDirectoryId, workspaceDirectories],
   );
-  useEffect(() => {
-    if (selectedThread?.id !== NEW_THREAD_ID) {
-      setSelectedWorkspaceDirectoryId(null);
-      return;
-    }
-    if (
-      !workspaceDirectoriesLoading &&
-      selectedWorkspaceDirectoryId &&
-      !selectedWorkspaceDirectory
-    ) {
-      setSelectedWorkspaceDirectoryId(null);
-    }
-  }, [
-    selectedThread?.id,
-    selectedWorkspaceDirectoryId,
-    selectedWorkspaceDirectory,
-    workspaceDirectoriesLoading,
-  ]);
+  if (
+    selectedWorkspaceDirectoryId &&
+    (selectedThread?.id !== NEW_THREAD_ID ||
+      (!workspaceDirectoriesLoading && !selectedWorkspaceDirectory))
+  ) {
+    setSelectedWorkspaceDirectoryId(null);
+  }
   const handleSelectWorkspaceDirectory = useCallback(
     (directoryId: string | null) => {
       if (selectedThread?.id !== NEW_THREAD_ID) {

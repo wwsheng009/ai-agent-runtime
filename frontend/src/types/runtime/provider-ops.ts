@@ -62,6 +62,8 @@ export type ProviderInlineReasoningConfig = {
  */
 export type ProviderModelCapabilitySpec = {
   input_modalities?: string[] | null;
+  user_agent?: string;
+  prefer_websockets?: boolean | null;
   native_tools?: {
     image_generation?: boolean;
     images_generations_api?: boolean;

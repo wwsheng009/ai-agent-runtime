@@ -3,7 +3,7 @@
 // 会话级 reasoning effort：以 selectedThread.reasoningEffort（会话 context 投影）为准，
 // 提交时乐观覆盖 pending 值，待会话刷新带回后再清空。
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { type Thread } from "@/data/mock";
 import { findRuntimeProviderRecord } from "@/hooks/workspace/use-runtime-model-catalog";
@@ -64,19 +64,14 @@ export function useChatTurnReasoningEffort(options: {
     reasoningEffortOptions,
   );
 
-  useEffect(() => {
-    if (!pendingReasoningEffort) {
-      return;
-    }
-    if (pendingReasoningEffort.sessionId !== activeSessionId) {
-      return;
-    }
-    // 会话记录已带回该档位：清空乐观覆盖，避免长期遮蔽服务端真值。
-    if (sessionReasoningEffort === pendingReasoningEffort.effort) {
-       
-      setPendingReasoningEffort(null);
-    }
-  }, [activeSessionId, pendingReasoningEffort, sessionReasoningEffort]);
+  // 服务端已确认当前档位时释放乐观覆盖。
+  if (
+    pendingReasoningEffort &&
+    pendingReasoningEffort.sessionId === activeSessionId &&
+    pendingReasoningEffort.effort === sessionReasoningEffort
+  ) {
+    setPendingReasoningEffort(null);
+  }
 
   async function setReasoningEffort(nextEffort: string) {
     const effort = normalizeReasoningEffort(nextEffort);

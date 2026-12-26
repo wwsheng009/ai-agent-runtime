@@ -501,6 +501,10 @@ export const enWorkspaceBase = {
     },
     // §6.8 hosted suspension (parked turn): persistent state while obligations settle.
     parkedTurn: {
+      waitingForResults: "Waiting for child results",
+      attention: "This turn needs attention. Check the session details.",
+      childAttention: "A child needs attention. Check its approvals or questions.",
+      wakeBlocked: "Auto-resume paused with unread results. Send a message to continue.",
       waiting: "Parked: waiting on {{count}} obligation(s)",
       // Counts come from the sub-agent identity roster, not the team_tasks ledger;
       // calling them "tasks" made ready-only teams read as "tasks running".

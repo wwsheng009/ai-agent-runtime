@@ -230,11 +230,11 @@ export function WorkspaceShell({
     };
   }, []);
 
-  useEffect(() => {
-    // P0-2 机械搬迁：保留原「autoOpenArtifacts 变化即同步刷新右侧栏开合」语义。
-
+  const [autoOpen, setAutoOpen] = useState(settings.workspace.autoOpenArtifacts);
+  if (autoOpen !== settings.workspace.autoOpenArtifacts) {
+    setAutoOpen(settings.workspace.autoOpenArtifacts);
     setRightRailManualOpen(settings.workspace.autoOpenArtifacts);
-  }, [settings.workspace.autoOpenArtifacts]);
+  }
 
   const messageListStyle: CSSProperties | undefined = isNewThread
     ? undefined

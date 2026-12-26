@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Exec Worker"
+  short_description: "Run scoped tasks through Codex CLI"
+  default_prompt: "Use $codex-exec-worker to delegate a bounded repository task to Codex."

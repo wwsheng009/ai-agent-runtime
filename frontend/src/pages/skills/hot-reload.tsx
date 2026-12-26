@@ -7,7 +7,7 @@
 // 统计只展示后端字段；`watching` 为准，不以本地状态臆测。
 
 import { RefreshCwIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
@@ -60,18 +60,12 @@ export function HotReloadPanel(props: HotReloadPanelProps) {
   } = props;
   const { t } = useTranslation("skills");
 
-  const [dirsDraft, setDirsDraft] = useState(() => suggestedDirs.join("\n"));
-  const dirsTouched = useRef(false);
+  const [customDirs, setDirsDraft] = useState<string | null>(null);
+  const dirsDraft = customDirs ?? suggestedDirs.join("\n");
   const [debounceDraft, setDebounceDraft] = useState("");
   const dirs = normalizeSkillDirs(dirsDraft);
   const busy = action !== null;
   const blocked = policyDisabled === true;
-
-  useEffect(() => {
-    if (!dirsTouched.current) {
-      setDirsDraft(suggestedDirs.join("\n"));
-    }
-  }, [suggestedDirs]);
 
   const submitStart = () => {
     if (dirs.length === 0 || busy || blocked) {
@@ -178,7 +172,6 @@ export function HotReloadPanel(props: HotReloadPanelProps) {
             surface="soft"
             value={dirsDraft}
             onChange={(event) => {
-              dirsTouched.current = true;
               setDirsDraft(event.target.value);
             }}
             placeholder={t("hotReload.startDirsPlaceholder")}

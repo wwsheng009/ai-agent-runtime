@@ -450,7 +450,8 @@ func isCollaborationResult(envelope *Envelope) bool {
 	case "subagent_wait", "subagent_spawn", "subagent_spawn_batch", "subagent_list",
 		"subagent_send", "subagent_followup", "subagent_input", "subagent_approve",
 		"subagent_answer", "subagent_events", "subagent_inspect_task", "subagent_close", "subagent_resume",
-		"subagent_apply_worktree", "subagent_discard_worktree":
+		"subagent_apply_worktree", "subagent_discard_worktree",
+		"team_run_create", "team_run_start", "team_run_status", "team_run_plan_propose":
 		return true
 	default:
 		return false

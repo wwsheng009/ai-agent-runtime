@@ -82,6 +82,7 @@ export type RuntimeParkedTurnSnapshot = {
   sessionId: string;
   turnId: string;
   episodeId?: string;
+  attentionReason?: string;
   obligationCount: number;
   resumeQueueCount: number;
   /** False while result-bearing obligations still owe the parent a packet. */

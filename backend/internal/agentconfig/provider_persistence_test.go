@@ -99,6 +99,8 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 		},
 		"gpt-5.4": {
 			MaxContextTokens: 270000,
+			UserAgent:        "gpt-model-agent/1",
+			PreferWebsockets: boolPtr(false),
 		},
 	}
 	updated, err := UpdateProviderConfig(path, ProviderConfigUpdate{
@@ -110,6 +112,9 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 	}
 	if len(updated.ModelCapabilities) != 2 || !updated.ModelCapabilities["*"].ReasoningModel {
 		t.Fatalf("unexpected model capabilities: %+v", updated.ModelCapabilities)
+	}
+	if updated.ModelCapabilities["gpt-5.4"].UserAgent != "gpt-model-agent/1" || updated.ModelCapabilities["gpt-5.4"].PreferWebsockets == nil || *updated.ModelCapabilities["gpt-5.4"].PreferWebsockets {
+		t.Fatalf("transport capabilities did not round-trip in memory: %+v", updated.ModelCapabilities["gpt-5.4"])
 	}
 
 	content, err := os.ReadFile(path)
@@ -126,6 +131,8 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 		"- xhigh",
 		"- none",
 		"max_context_tokens: 270000",
+	"user_agent: gpt-model-agent/1",
+	"prefer_websockets: false",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("expected %q in updated file:\n%s", expected, text)

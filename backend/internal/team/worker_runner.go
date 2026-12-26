@@ -533,10 +533,6 @@ func teammateRunPermissionMode(profile string) string {
 	return "bypass_permissions"
 }
 
-func buildTaskPrompt(teamID, teammateName string, task Task, mailboxDigest string, teamContext string, route *TaskExecutionRoute) string {
-	return buildTaskPromptWithSnapshotTask(teamID, teammateName, task, mailboxDigest, teamContext, route, false)
-}
-
 func buildTaskPromptWithSnapshotTask(
 	teamID,
 	teammateName string,

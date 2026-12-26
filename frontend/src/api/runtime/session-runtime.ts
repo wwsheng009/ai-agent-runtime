@@ -293,9 +293,29 @@ export function normalizeSessionRuntimeSnapshot(
   const activeTurn = normalizeSessionRuntimeActiveTurn(
     record.active_turn ?? record.activeTurn,
   );
-  const parkedTurn = normalizeRuntimeParkedTurn(
+  const runtime = asRecord(record.state ?? record);
+  const phase = runtime && pickString(runtime, "turn_phase", "turnPhase");
+  let parkedTurn = normalizeRuntimeParkedTurn(
     record.parked_turn ?? record.parkedTurn,
   );
+  if (runtime && phase && state) {
+    if (state.currentTurnId && (phase === "waiting" || phase === "attention_required")) {
+      parkedTurn = {
+        obligationCount: 0,
+        resumeQueueCount: 0,
+        ...(parkedTurn?.turnId === state.currentTurnId ? parkedTurn : {}),
+        sessionId: state.sessionId,
+        turnId: state.currentTurnId,
+        episodeId: pickString(runtime, "current_episode_id", "currentEpisodeId"),
+        parkedAt: pickString(runtime, "updated_at", "updatedAt"),
+        ...(phase === "attention_required" ? {
+          attentionReason: pickString(runtime, "last_run_terminal_reason", "lastRunTerminalReason") || phase,
+        } : {}),
+      };
+    } else {
+      parkedTurn = null;
+    }
+  }
   // 既无 durable state 又无在途回合 = 显式空态（旧后端只有这一种形态）；
   // 只有 active_turn 的响应（web 会话 + 在途回合）是有效快照，刷新续传依赖它。
   if (!state && !activeTurn && !parkedTurn) {

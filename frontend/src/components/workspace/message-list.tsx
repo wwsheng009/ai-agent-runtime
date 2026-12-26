@@ -133,26 +133,15 @@ export function MessageList({
     onLoadEarlier: earlierLoader?.onLoadEarlier,
   });
 
-  useEffect(() => {
-    if (!editingMessageId) {
-      return;
-    }
-    if (!renderedMessages.some((message) => message.id === editingMessageId)) {
-      // P0-2 机械搬迁：保留原「编辑目标不在列表时同步复位编辑态」语义。
-       
-      setEditingMessageId(null);
-      setInlineEditDraft("");
-    }
-  }, [editingMessageId, renderedMessages]);
-
-  useEffect(() => {
-    if ((isResponding || backtrackNavigationActive) && editingMessageId) {
-      // P0-2 机械搬迁：保留原「流式响应/回溯导航期间同步退出内联编辑」语义。
-       
-      setEditingMessageId(null);
-      setInlineEditDraft("");
-    }
-  }, [backtrackNavigationActive, editingMessageId, isResponding]);
+  if (
+    editingMessageId &&
+    (isResponding ||
+      backtrackNavigationActive ||
+      !renderedMessages.some((message) => message.id === editingMessageId))
+  ) {
+    setEditingMessageId(null);
+    setInlineEditDraft("");
+  }
 
   useEffect(() => {
     if (!backtrackNavigationActive || !backtrackSelectedMessageId) {

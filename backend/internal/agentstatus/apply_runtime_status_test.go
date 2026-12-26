@@ -18,10 +18,14 @@ func TestApplyRuntimeStateCarriesExecutionStatus(t *testing.T) {
 		runtimechat.SessionRewinding:       "running",
 		runtimechat.SessionIdle:            "pending",
 		runtimechat.SessionStopped:         "canceled",
+		"unknown":                          "",
 	}
 	for status, want := range cases {
-		result := &toolbroker.AgentStatusResult{}
+		result := &toolbroker.AgentStatusResult{ExecutionStatus: "succeeded"}
 		ApplyRuntimeState(result, runtimechat.RuntimeStateSummary{Status: status})
+		if result.Status != string(status) {
+			t.Fatalf("raw runtime status %q, want %q", result.Status, status)
+		}
 		if result.ExecutionStatus != want {
 			t.Fatalf("runtime %q -> execution %q, want %q", status, result.ExecutionStatus, want)
 		}

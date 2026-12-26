@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 )
 
 // reconcileLocalRequiredTasks runs one bounded required-task watchdog pass for
@@ -57,38 +57,15 @@ func (h *localChatRuntimeHost) requiredTaskLiveness(ctx context.Context, task ag
 		}
 	}
 
-	if h.RuntimeStore != nil {
-		state, err := h.loadRuntimeStatus(ctx, childSessionID)
-		if err != nil {
-			return "", "", err
-		}
-		if state != nil {
-			switch state.Status {
-			case runtimechat.SessionRunning, runtimechat.SessionWaitingApproval,
-				runtimechat.SessionWaitingInput, runtimechat.SessionRewinding:
-				leaseStore := h.LeaseStore
-				if leaseStore == nil {
-					if store, ok := h.RuntimeStore.(runtimechat.SessionLeaseStore); ok {
-						leaseStore = store
-					}
-				}
-				if leaseStore == nil {
-					return agentmailbox.RequiredTaskLivenessNoLease, "child runtime claims progress without an execution lease store", nil
-				}
-				lease, leaseErr := leaseStore.GetLease(ctx, childSessionID)
-				if leaseErr != nil {
-					return "", "", leaseErr
-				}
-				if lease == nil || !lease.ExpiresAt.After(time.Now().UTC()) {
-					return agentmailbox.RequiredTaskLivenessNoLease, "child runtime claims progress without a live lease", nil
-				}
-				return agentmailbox.RequiredTaskLivenessAlive, "", nil
-			case runtimechat.SessionStopped:
-				return agentmailbox.RequiredTaskLivenessIdle, "child session is stopped without a terminal report", nil
-			}
-		}
+	state, err := h.loadRuntimeStatus(ctx, childSessionID)
+	if err != nil {
+		return "", "", err
 	}
-	return agentmailbox.RequiredTaskLivenessIdle, "child session has no active execution", nil
+	leases := h.LeaseStore
+	if leases == nil {
+		leases, _ = h.RuntimeStore.(runtimechat.SessionLeaseStore)
+	}
+	return runtimehost.RequiredTaskLiveness(ctx, childSessionID, state, leases, h.ParentCoordinator, h.AgentMailbox)
 }
 
 func (h *localChatRuntimeHost) wakeStalledRequiredTask(ctx context.Context, task agentmailbox.RequiredTaskWatchState) error {

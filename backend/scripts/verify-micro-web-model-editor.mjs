@@ -50,6 +50,7 @@ window.HTMLElement.prototype.scrollIntoView = function () {};
 
 // ---- fetch 桩：返回固定配置快照 / 保存响应 ----
 const snapshot = {
+  codex_user_agent_context: { os: "windows", os_version: "10.0.26300", architecture: "x86_64", terminal: "WindowsTerminal" },
   config_path: "/tmp/config.yaml",
   default_provider: "alpha",
   chat: { default_provider: "alpha", default_model: "m-a", reasoning_effort: "" },
@@ -61,7 +62,8 @@ const snapshot = {
       supported_models: ["m-a", "m-b", "m-c"],
       models: [
         {
-          name: "m-a", reasoning_model: true, reasoning_efforts: ["low", "high"],
+          name: "m-a", user_agent: "saved-model-agent/1", prefer_websockets: true,
+          reasoning_model: true, reasoning_efforts: ["low", "high"],
           reasoning_effort_budgets: { high: 16000 }, default_reasoning_effort: "high",
           compact_reasoning_effort: "low", max_context_tokens: 200000, max_tokens: 32000,
           auto_compact_ratio: 0.85, auto_compact_token_limit: 150000, auto_compact_mode: "aggressive",
@@ -78,7 +80,7 @@ const snapshot = {
         { name: "m-b" },
         {
           name: "m-c", reasoning_model: true, reasoning_efforts: ["minimal"],
-          replay_reasoning_content: false, input_modalities: ["text"],
+          replay_reasoning_content: false, prefer_websockets: false, input_modalities: ["text"],
         },
       ],
     },
@@ -143,6 +145,10 @@ function field(model, name) {
   if (!item.classList.contains("active")) { item.click(); }
   return $("cfg-model-editor").querySelector(`[data-field="${name}"]`);
 }
+check("model User-Agent echoed", field("m-a", "user_agent").value === "saved-model-agent/1", field("m-a", "user_agent").value);
+check("Codex WebSocket enabled echoed", field("m-a", "prefer_websockets").value === "true", field("m-a", "prefer_websockets").value);
+check("Codex WebSocket false echoed", field("m-c", "prefer_websockets").value === "false", field("m-c", "prefer_websockets").value);
+check("Codex WebSocket unset echoed", field("m-b", "prefer_websockets").value === "", field("m-b", "prefer_websockets").value);
 check("context tokens echoed", field("m-a", "max_context_tokens").value === "200000", field("m-a", "max_context_tokens").value);
 check("max output echoed", field("m-a", "max_tokens").value === "32000", field("m-a", "max_tokens").value);
 check("auto compact ratio echoed", field("m-a", "auto_compact_ratio").value === "0.85", field("m-a", "auto_compact_ratio").value);
@@ -173,6 +179,8 @@ check("inline reasoning unset for m-b",
 // ---- 3. 编辑上下文大小并保存 ----
 const ctx = field("m-a", "max_context_tokens");
 ctx.value = "400000";
+field("m-a", "user_agent").value = "0.180.0";
+field("m-a", "prefer_websockets").value = "true";
 const out = field("m-a", "max_tokens");
 out.value = "64000";
 const replay = field("m-a", "replay_reasoning_content");
@@ -195,6 +203,10 @@ check("save issued", lastSaveBody !== null, "no POST");
 if (lastSaveBody) {
   const caps = lastSaveBody.model_capabilities;
   check("model_capabilities payload used", !!caps && !lastSaveBody.reasoning, Object.keys(lastSaveBody));
+  check("Codex version expands to complete host User-Agent", caps["m-a"].user_agent === "codex_cli_rs/0.180.0 (Windows 10.0.26300; x86_64; WindowsTerminal)", caps["m-a"].user_agent);
+  check("Codex WebSocket preference submitted", caps["m-a"].prefer_websockets === true, caps["m-a"].prefer_websockets);
+  check("explicit false WebSocket preference preserved", caps["m-c"].prefer_websockets === false, caps["m-c"].prefer_websockets);
+  check("unset WebSocket preference remains null", caps["m-b"].prefer_websockets === null, caps["m-b"].prefer_websockets);
   check("edited context tokens submitted", caps["m-a"].max_context_tokens === 400000, caps["m-a"].max_context_tokens);
   check("edited max tokens submitted", caps["m-a"].max_tokens === 64000, caps["m-a"].max_tokens);
   check("preserved reasoning fields submitted",

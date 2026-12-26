@@ -1498,7 +1498,7 @@ func (c *sessionAgentController) wakeSupervisedParent(ctx context.Context, rootS
 			// next natural turn or another wake edge.
 			return fmt.Errorf("supervision wake: parent session %s is busy (%s)", parentSessionID, state.Status)
 		}
-		if state.TurnPhase == chat.ParentTurnPhaseWaiting {
+		if state.TurnPhase.BlocksAutoContinuation() {
 			// A parked parent turn is owned by the mailbox turn gate. A
 			// supervision digest is not a child terminal report and must not
 			// bypass that gate by minting a successor turn.

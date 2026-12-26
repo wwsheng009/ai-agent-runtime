@@ -141,6 +141,28 @@ func TestRenderToolResultContentForModel_WaitAgentPreservesCompleteFinalOutput(t
 	}
 }
 
+func TestTeamRunResultsKeepRunIdentityAndPreflightForModel(t *testing.T) {
+	for _, name := range []string{"team_run_create", "team_run_start", "team_run_status", "team_run_plan_propose"} {
+		t.Run(name, func(t *testing.T) {
+			content := map[string]any{
+				"run":       map[string]any{"id": "trun_draft_123", "version": 7},
+				"preflight": map[string]any{"ready": false, "blockers": []string{"run_tasks_empty"}},
+			}
+			envelope := &Envelope{
+				ToolName: name,
+				Summary:  "Parsed JSON object with 2 keys.",
+				Metadata: map[string]any{toolresult.MetadataKey: toolresult.KindStructured},
+			}
+			got := RenderToolResultContentForModel(content, "", envelope)
+			for _, want := range []string{"trun_draft_123", "version", "run_tasks_empty"} {
+				if !strings.Contains(got, want) {
+					t.Fatalf("missing %q in model result %q", want, got)
+				}
+			}
+		})
+	}
+}
+
 func TestRenderToolResultContentForModel_SubagentResultToolsPreserveStructuredBody(t *testing.T) {
 	for _, toolName := range []string{
 		"subagent_inspect_task",

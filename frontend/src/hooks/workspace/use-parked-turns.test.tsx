@@ -150,6 +150,23 @@ describe("useParkedTurns", () => {
     expect(hook.current().parkedTurn?.obligationCount).toBe(4);
   });
 
+  it("同一轮快照可切换为待处理，迟到快照不能覆盖实时完成", () => {
+    const snapshot = {
+      sessionId: "sess-1", turnId: "turn-1", episodeId: "e", batchId: "",
+      obligationCount: 1, resumeQueueCount: 0, parkedAt: "",
+    };
+    renderHook("sess-1", snapshot);
+    const hook = renderHook("sess-1", { ...snapshot, attentionReason: "child_attention_required" });
+    expect(hook.current().parkedTurn?.attentionReason).toBe("child_attention_required");
+    act(() => {
+      hook.current().applyRuntimeEvent({
+        type: "parent.turn.finalized", session_id: "sess-1", timestamp: "",
+        payload: { turn_id: "turn-1", episode_id: "e" },
+      });
+    });
+    expect(renderHook("sess-1", snapshot).current().parkedTurn).toBeNull();
+  });
+
   it("收到同一会话的 turn.resumed 后清除", () => {
     const hook = renderHook("sess-1");
 

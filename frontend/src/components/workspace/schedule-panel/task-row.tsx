@@ -11,7 +11,7 @@ import {
   Trash2Icon,
   ZapIcon,
 } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
@@ -75,6 +75,11 @@ export function ScheduleTaskRow({
   toggleRuns,
 }: ScheduleTaskRowProps) {
   const { i18n, t } = useTranslation("workspace");
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const controlling = controllingId === task.id;
   const active = task.status === "active";
   const paused = task.status === "paused";
@@ -137,7 +142,7 @@ export function ScheduleTaskRow({
             {t("panels.schedule.nextRun")}:{" "}
             {formatScheduleTimestamp(task.scheduledAt)}
             <span className="ml-2 text-muted-foreground">
-              ({formatScheduleRelative(task.scheduledAt, Date.now(), i18n.language)})
+              ({formatScheduleRelative(task.scheduledAt, now, i18n.language)})
             </span>
           </div>
         ) : paused ? (
@@ -145,7 +150,7 @@ export function ScheduleTaskRow({
             {t("panels.schedule.pausedNextRun")}:{" "}
             {formatScheduleTimestamp(task.scheduledAt)}
             <span className="ml-2 text-muted-foreground">
-              ({formatScheduleRelative(task.scheduledAt, Date.now(), i18n.language)})
+              ({formatScheduleRelative(task.scheduledAt, now, i18n.language)})
             </span>
           </div>
         ) : blocked || failed ? (
@@ -153,7 +158,7 @@ export function ScheduleTaskRow({
             {t("panels.schedule.scheduledTarget")}:{" "}
             {formatScheduleTimestamp(task.scheduledAt)}
             <span className="ml-2 text-muted-foreground">
-              ({formatScheduleRelative(task.scheduledAt, Date.now(), i18n.language)})
+              ({formatScheduleRelative(task.scheduledAt, now, i18n.language)})
             </span>
           </div>
         ) : null}

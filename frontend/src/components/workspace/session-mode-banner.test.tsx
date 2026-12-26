@@ -172,6 +172,20 @@ describe("SessionModeBanner", () => {
     expect(container.querySelector('[data-testid="session-mode-hint"]')).toBeNull();
   });
 
+  it("待处理状态覆盖等待文案，并提示如何读取未消费结果", () => {
+    renderBanner({
+      plan: null,
+      sessionId: "session-1",
+      parkedTurn: {
+        ...parkedView(),
+        turn: { ...parked(), attentionReason: "mailbox_wake_blocked" },
+      },
+    });
+    expect(document.querySelector('[data-testid="session-parked-turn"]')).toBeNull();
+    expect(document.querySelector('[data-testid="session-turn-attention"]')?.textContent)
+      .toMatch(/发送消息|send a message/i);
+  });
+
   it("托管挂起：无任务投影时显示等待的义务数", () => {
     renderBanner({ parkedTurn: parkedView(), plan: plan(), sessionId: "session-1" });
 

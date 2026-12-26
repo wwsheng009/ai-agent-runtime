@@ -73,19 +73,25 @@ export function SessionModeBanner({
     : 0;
   // 设计文案（§6.8）：有任务投影时显示「N 个任务运行中（M 完成 / K 异常）」；
   // 目录未加载 / 投影为空时如实降级为挂起事件里的义务数，不编造计数。
-  const parkedLabel = parkedTurnSnapshot
-    ? parkedTaskCounts && taskTotal > 0
-      ? (t("composer.parkedTurn.tasks", {
-          // i18next 的静态键插值类型按字符串收口（与 formatAgentDuration 的
-          // Label.values 同口径），计数在这里显式转字符串。
-          running: String(parkedTaskCounts.running),
-          completed: String(parkedTaskCounts.completed),
-          failed: String(parkedTaskCounts.failed),
-        }) as string)
-      : (t("composer.parkedTurn.waiting", {
-          count: parkedTurnSnapshot.obligationCount,
-        }) as string)
-    : "";
+  const attention = parkedTurnSnapshot?.attentionReason;
+  let parkedLabel = "";
+  if (attention === "mailbox_wake_blocked" || attention === "mailbox_cursor_stalled") {
+    parkedLabel = t("composer.parkedTurn.wakeBlocked");
+  } else if (attention) {
+    parkedLabel = attention === "child_attention_required"
+      ? t("composer.parkedTurn.childAttention")
+      : t("composer.parkedTurn.attention");
+  } else if (parkedTaskCounts && taskTotal > 0) {
+    parkedLabel = t("composer.parkedTurn.tasks", {
+      running: String(parkedTaskCounts.running),
+      completed: String(parkedTaskCounts.completed),
+      failed: String(parkedTaskCounts.failed),
+    });
+  } else if (parkedTurnSnapshot) {
+    parkedLabel = parkedTurnSnapshot.obligationCount === 0
+      ? t("composer.parkedTurn.waitingForResults")
+      : t("composer.parkedTurn.waiting", { count: parkedTurnSnapshot.obligationCount });
+  }
   // 迟到唤醒提示：与「托管中」同一状态行但独立成段；trigger 缺失时走通用文案，
   // 不渲染空括号。turn_id / wake_reasons / 时间戳保留在归约数据里（诊断可见）。
   const resumedLabel = resumedNotice
@@ -160,10 +166,12 @@ export function SessionModeBanner({
       {parkedTurnSnapshot ? (
         <span
           className="inline-flex items-center gap-1 text-analytics-warning"
-          data-testid="session-parked-turn"
-          role="status"
+          data-testid={attention ? "session-turn-attention" : "session-parked-turn"}
+          role={attention ? "alert" : "status"}
         >
-          <HourglassIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          {attention
+            ? <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            : <HourglassIcon aria-hidden="true" className="size-3.5 shrink-0" />}
           {parkedLabel}
         </span>
       ) : null}

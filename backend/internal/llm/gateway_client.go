@@ -570,7 +570,7 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 		Model:       adapterRequest.Model,
 		RequestBody: requestBody,
 	}
-	headers := adpt.BuildHeaders(adaptConfig)
+	headers := applyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}
@@ -831,7 +831,7 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 		Model:       adapterRequest.Model,
 		RequestBody: requestBody,
 	}
-	headers := adpt.BuildHeaders(adaptConfig)
+	headers := applyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}
@@ -841,7 +841,7 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 		client = &http.Client{Timeout: 0}
 	}
 	startTime := time.Now()
-	httpResp, err := client.Do(httpReq)
+	httpResp, err := c.doStreamingRequest(client, httpReq, bodyBytes, adapterRequest.Model, selected)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:   "gateway_client",
@@ -1143,7 +1143,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 		Model:       adapterRequest.Model,
 		RequestBody: requestBody,
 	}
-	headers := adpt.BuildHeaders(adaptConfig)
+	headers := applyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}
@@ -1154,7 +1154,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 		client = &http.Client{}
 	}
 
-	httpResp, err := client.Do(httpReq)
+	httpResp, err := c.doStreamingRequest(client, httpReq, bodyBytes, adapterRequest.Model, selected)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:   "gateway_client",
@@ -1297,6 +1297,46 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 	}()
 
 	return ch, nil
+}
+
+// doStreamingRequest keeps GatewayClient's transport selection aligned with
+// ProviderWrapper. A model-level Codex preference tries the Responses
+// WebSocket first, while any handshake failure is deliberately treated as a
+// capability miss and falls back to the existing HTTP request.
+func (c *GatewayClient) doStreamingRequest(client *http.Client, req *http.Request, body []byte, model string, selected *SelectedResource) (*http.Response, error) {
+	if selected != nil && selected.Provider != nil && strings.EqualFold(strings.TrimSpace(selected.Provider.Type), "codex") && shouldUseCodexWebSocketForModel(model, selectedProviderModelCapabilities(selected)) {
+		proxy, timeout := selectedProviderWebSocketTransport(selected, c.defaultTimeout)
+		if response, err := openCodexWebSocketResponseWithTransport(req.Context(), req.URL.String(), body, req.Header, proxy, timeout); err == nil {
+			return response, nil
+		}
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Do(req)
+}
+
+func selectedProviderWebSocketTransport(selected *SelectedResource, fallbackTimeout time.Duration) (*agentconfig.ProxyConfig, time.Duration) {
+	timeout := fallbackTimeout
+	if selected == nil || selected.Provider == nil {
+		return nil, timeout
+	}
+	var proxy *agentconfig.ProxyConfig
+	switch cfg := selected.Provider.Config.(type) {
+	case *agentconfig.Provider:
+		if cfg != nil {
+			proxy = cfg.Proxy.Clone()
+			if cfg.Timeout > 0 {
+				timeout = cfg.Timeout
+			}
+		}
+	case agentconfig.Provider:
+		proxy = cfg.Proxy.Clone()
+		if cfg.Timeout > 0 {
+			timeout = cfg.Timeout
+		}
+	}
+	return proxy, timeout
 }
 
 // CountTokens 统计 Token 数

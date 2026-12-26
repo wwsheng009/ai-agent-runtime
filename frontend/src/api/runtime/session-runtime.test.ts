@@ -88,6 +88,16 @@ describe("normalizeSessionRuntimeState", () => {
 });
 
 describe("normalizeSessionRuntimeSnapshot", () => {
+  it("hydrates the current mailbox phase and ignores a stale parked projection", () => {
+    const state = { session_id: "s", status: "idle", current_turn_id: "t", current_episode_id: "e" };
+    const normalize = (phase: string) => normalizeSessionRuntimeSnapshot({
+      state: { ...state, turn_phase: phase, last_run_terminal_reason: "child_attention_required" },
+      parked_turn: { session_id: "s", turn_id: "old" },
+    })?.parkedTurn;
+    expect(normalize("waiting")).toMatchObject({ turnId: "t", episodeId: "e" });
+    expect(normalize("attention_required")?.attentionReason).toBe("child_attention_required");
+    expect(normalize("finalized")).toBeUndefined();
+  });
   it("顶层 state + execution_route 透传", () => {
     expect(normalizeSessionRuntimeSnapshot(SNAPSHOT)?.executionRoute).toEqual({
       provider: "deepseek",

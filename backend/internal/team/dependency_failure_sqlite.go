@@ -26,7 +26,7 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 
 	applied := make([]DependencyFailure, 0)
 	err := s.WithImmediateTx(ctx, func(tx *sql.Tx) error {
-		tasks, err := loadDependencyFailureTasksTx(ctx, tx, teamID)
+		tasks, err := loadRunTaskStatesTx(ctx, tx, teamID)
 		if err != nil {
 			return err
 		}
@@ -84,7 +84,7 @@ func (s *SQLiteStore) ReconcileFailedTaskDependencies(ctx context.Context, teamI
 	return applied, nil
 }
 
-func loadDependencyFailureTasksTx(ctx context.Context, tx *sql.Tx, teamID string) ([]Task, error) {
+func loadRunTaskStatesTx(ctx context.Context, tx *sql.Tx, teamID string) ([]Task, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT task_id, status, COALESCE(summary, ''), COALESCE(assignee, ''), best_effort
 		FROM agent_control_task_records
@@ -92,7 +92,7 @@ func loadDependencyFailureTasksTx(ctx context.Context, tx *sql.Tx, teamID string
 		ORDER BY task_id ASC
 	`, agentcontrol.WorkflowSpawnTeam, teamID)
 	if err != nil {
-		return nil, fmt.Errorf("load dependency failure tasks: %w", err)
+		return nil, fmt.Errorf("load Run task states: %w", err)
 	}
 	defer rows.Close()
 
@@ -101,7 +101,7 @@ func loadDependencyFailureTasksTx(ctx context.Context, tx *sql.Tx, teamID string
 		var task Task
 		var status, assignee string
 		if err := rows.Scan(&task.ID, &status, &task.Summary, &assignee, &task.BestEffort); err != nil {
-			return nil, fmt.Errorf("scan dependency failure task: %w", err)
+			return nil, fmt.Errorf("scan Run task state: %w", err)
 		}
 		task.Status = TaskStatus(status)
 		if assignee = strings.TrimSpace(assignee); assignee != "" {

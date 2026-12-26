@@ -4,7 +4,7 @@
 // bool→复选框、enum→下拉、number→数字框；未知类型降级为文本框并展示原始 key。
 // 表单状态与提交体构造在 ./shared.ts（含密钥「留空=不改 / __clear__=清除」单测）。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -67,8 +67,16 @@ interface ConnectorDialogProps {
   onClose: () => void;
 }
 
-export function ConnectorDialog({
-  open,
+export function ConnectorDialog(props: ConnectorDialogProps) {
+  if (!props.open) {
+    return null;
+  }
+  // Key the editor by identity so a schema refresh preserves in-progress QR login.
+  const key = props.existing ? `edit:${props.existing.id}` : "create";
+  return <ConnectorEditor key={key} {...props} />;
+}
+
+function ConnectorEditor({
   schema,
   existing,
   saving,
@@ -105,62 +113,25 @@ export function ConnectorDialog({
     defaultReasoningEffort?: string;
   }>({ providers: [] });
   /** D6 路由编辑值（编辑态从 existing.policy.route 回填）。 */
-  const [routeValue, setRouteValue] = useState({ provider: "", model: "", reasoningEffort: "" });
-  /** S2 事件订阅编辑值（编辑态从 existing.policy.events 回填）。 */
-  const [eventsValue, setEventsValue] = useState<SubscriptionEditorValue>({
-    enabled: false,
-    subscriptions: [],
-  });
-
-  /**
-   * 已初始化的 (open, existing) 组合。列表刷新重建 schema 对象不得重置
-   * 表单/扫码态（否则扫码过程中会被打断）。
-   */
-  const resetKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!open) {
-      resetKeyRef.current = null;
-      return;
-    }
-    const key = existing ? `edit:${existing.id}` : "create";
-    if (resetKeyRef.current === key) {
-      return;
-    }
-    resetKeyRef.current = key;
-    setForm(
-      existing
-        ? formFromConnector(existing, findProviderSchema(schema, existing.provider))
-        : ensureCreateId(createEmptyForm(schema), schema),
-    );
-    setErrors([]);
-    setQrConnector(null);
-    setQrCreating(false);
-    setQrError(null);
-    setQrBusy(false);
-    setQrConfirmed(false);
-    setRescanOpen(false);
-    const route = existing?.policy.route;
-    setRouteValue({
-      provider: route?.provider ?? "",
-      model: route?.model ?? "",
-      reasoningEffort: route?.reasoning_effort ?? "",
-    });
-    const events = existing?.policy.events;
-    setEventsValue({
-      enabled: events?.enabled ?? false,
-      subscriptions: (events?.subscriptions ?? []).map((item) => ({
-        ...item,
-        sessions: item.sessions
-          ? { ...item.sessions, ids: [...(item.sessions.ids ?? [])] }
-          : undefined,
-        types: [...(item.types ?? [])],
-      })),
-    });
-  }, [open, existing, schema]);
+  const route = existing?.policy.route;
+  const [routeValue, setRouteValue] = useState(() => ({
+    provider: route?.provider ?? "",
+    model: route?.model ?? "",
+    reasoningEffort: route?.reasoning_effort ?? "",
+  }));
+  const [eventsValue, setEventsValue] = useState<SubscriptionEditorValue>(() => ({
+    enabled: existing?.policy.events?.enabled ?? false,
+    subscriptions: (existing?.policy.events?.subscriptions ?? []).map((item) => ({
+      ...item,
+      sessions: item.sessions
+        ? { ...item.sessions, ids: [...(item.sessions.ids ?? [])] }
+        : undefined,
+      types: [...(item.types ?? [])],
+    })),
+  }));
 
   // D6 路由候选：打开对话框时拉 runtime 模型目录（失败静默——字段仍可手输）。
   useEffect(() => {
-    if (!open) { return; }
     let cancelled = false;
     void listRuntimeModels()
       .then((models) => {
@@ -175,12 +146,9 @@ export function ConnectorDialog({
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    if (!open) {
-      return;
-    }
     if (qrConnector || rescanOpen) {
       return; // 内嵌登录面板自行处理 Escape（回填中拦截）
     }
@@ -195,11 +163,7 @@ export function ConnectorDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, saving, qrBusy, qrConnector, rescanOpen, onClose]);
-
-  if (!open) {
-    return null;
-  }
+  }, [saving, qrBusy, qrConnector, rescanOpen, onClose]);
 
   const providerSchema = findProviderSchema(schema, form.provider);
   const modeFieldPresent = hasModeField(providerSchema);

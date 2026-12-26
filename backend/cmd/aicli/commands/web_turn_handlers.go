@@ -37,14 +37,17 @@ const (
 
 // chatWebTurnRecord 是单个 turn 的终态/进行态记录。
 type chatWebTurnRecord struct {
-	TurnID     string `json:"turn_id"`
-	SessionID  string `json:"session_id,omitempty"`
-	Status     string `json:"status"` // running | waiting | completed | failed | interrupted
-	StartedAt  string `json:"started_at,omitempty"`
-	FinishedAt string `json:"finished_at,omitempty"`
-	DurationMs int64  `json:"duration_ms,omitempty"`
-	Steps      int    `json:"steps,omitempty"`
-	Error      string `json:"error,omitempty"`
+	TurnID      string `json:"turn_id"`
+	SessionID   string `json:"session_id,omitempty"`
+	Status      string `json:"status"` // running | waiting | attention_required | completed | failed | interrupted
+	Reason      string `json:"reason,omitempty"`
+	episodeID   string
+	awaitingEnd bool
+	StartedAt   string `json:"started_at,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
+	DurationMs  int64  `json:"duration_ms,omitempty"`
+	Steps       int    `json:"steps,omitempty"`
+	Error       string `json:"error,omitempty"`
 	// 工具失败计数（与 session_end 载荷同名，见 internal/chat/actor.go 的
 	// appendSessionActorToolErrorPayload）。status=failed 而 Error 为空时，
 	// 消费方靠它们区分「工具失败但模型已恢复」（recovered 非零）与
@@ -163,25 +166,35 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 		}
 		r.mu.Lock()
 		if existing := r.records[turnID]; existing != nil {
+			if existing.SessionID != "" && event.SessionID != "" && existing.SessionID != event.SessionID {
+				r.mu.Unlock()
+				return
+			}
 			switch existing.Status {
 			case "running":
 				// 同一 turn_id 的重复 session_start（重试/自动续跑）不得覆盖记录：
 				// 覆盖会把 token 增量基线推到本轮中途，结算出 0 增量（历史上出现过）。
 				r.mu.Unlock()
 				return
-			case "waiting":
+			case "waiting", "attention_required":
 				// mailbox parked 的父 turn 会以同一 turn_id 被 continuation
 				// 重新打开。保留原始 token/耗时基线，避免把 continuation
 				// 误记成一条新的独立 turn。
 				existing.Status = "running"
+				existing.episodeID = payloadStringValue(event.Payload["episode_id"])
+				existing.Reason = ""
 				existing.FinishedAt = ""
 				existing.finishedAt = time.Time{}
+				r.mu.Unlock()
+				return
+			default:
 				r.mu.Unlock()
 				return
 			}
 		}
 		record := &chatWebTurnRecord{
 			TurnID:    turnID,
+			episodeID: payloadStringValue(event.Payload["episode_id"]),
 			SessionID: event.SessionID,
 			Status:    "running",
 			StartedAt: time.Now().UTC().Format(time.RFC3339),
@@ -198,6 +211,32 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 		r.pruneLocked()
 		r.mu.Unlock()
 
+	case "parent.turn.waiting", "parent.turn.attention_required", "parent.turn.canceled", "parent.turn.finalized":
+		turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
+		if turnID == "" {
+			return
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		record := r.records[turnID]
+		if record == nil || !record.acceptsEvent(event.SessionID, event.Payload) {
+			return
+		}
+		switch event.Type {
+		case "parent.turn.waiting", "parent.turn.attention_required":
+			record.Status = strings.TrimPrefix(event.Type, "parent.turn.")
+			record.Reason = payloadStringValue(event.Payload["reason"])
+		default:
+			record.Status = "completed"
+			if event.Type == "parent.turn.canceled" {
+				record.Status = "interrupted"
+			}
+			record.finishedAt = time.Now()
+			record.FinishedAt = record.finishedAt.UTC().Format(time.RFC3339)
+			record.Reason = payloadStringValue(event.Payload["reason"])
+			// session_end carries usage and success, after the logical edge.
+			record.awaitingEnd = true
+		}
 	case runtimechat.EventSessionEnd:
 		turnID := strings.TrimSpace(payloadStringValue(event.Payload["turn_id"]))
 		status := "completed"
@@ -211,8 +250,11 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 		// SessionActor emits session_end when the model request returns, even
 		// when TurnGate parks the logical parent turn for required mailbox
 		// results. That request boundary is not a completed user turn.
-		if strings.EqualFold(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"])), "waiting") {
-			status = "waiting"
+		switch phase := strings.ToLower(strings.TrimSpace(payloadStringValue(event.Payload["turn_phase"]))); phase {
+		case "waiting", "attention_required":
+			status = phase
+		case "canceled":
+			status = "interrupted"
 		}
 		r.finish(turnID, event.SessionID, status,
 			strings.TrimSpace(payloadStringValue(event.Payload["error"])),
@@ -235,6 +277,13 @@ func (r *chatWebTurnRecorder) observe(event runtimeevents.Event) {
 	}
 }
 
+func (r *chatWebTurnRecord) acceptsEvent(sessionID string, payload map[string]interface{}) bool {
+	episode := payloadStringValue(payload["episode_id"])
+	return (r.Status == "running" || r.Status == "waiting" || r.Status == "attention_required") &&
+		(r.SessionID == "" || sessionID == "" || r.SessionID == sessionID) &&
+		(r.episodeID == "" || episode == "" || r.episodeID == episode)
+}
+
 // finish 收尾指定 turn；turnID 为空时收尾该会话最近一条 running/waiting 记录。
 // payload 为终态事件载荷（可为 nil），优先从中取本轮 usage——actor 在结算时刻
 // 已把 result.Usage 写入载荷，这是无竞态的权威增量；会话计数器只是兜底。
@@ -247,8 +296,7 @@ func (r *chatWebTurnRecorder) finish(turnID, sessionID, status, errText string, 
 		// delayed identified event must never finish a different, newer turn.
 		for i := len(r.order) - 1; i >= 0; i-- {
 			candidate := r.records[r.order[i]]
-			if candidate != nil && (candidate.Status == "running" || candidate.Status == "waiting") &&
-				(sessionID == "" || candidate.SessionID == "" || candidate.SessionID == sessionID) {
+			if candidate != nil && candidate.acceptsEvent(sessionID, payload) {
 				record = candidate
 				break
 			}
@@ -271,13 +319,20 @@ func (r *chatWebTurnRecorder) finish(turnID, sessionID, status, errText string, 
 		r.order = append(r.order, turnID)
 		r.pruneLocked()
 	}
-	if record == nil || (record.Status != "running" && record.Status != "waiting") ||
-		(sessionID != "" && record.SessionID != "" && record.SessionID != sessionID) {
+	if record == nil {
+		return
+	}
+	if record.awaitingEnd && (status == "completed" || status == "failed" || status == "interrupted") {
+		if record.SessionID != sessionID || record.episodeID != payloadStringValue(payload["episode_id"]) {
+			return
+		}
+		record.awaitingEnd = false
+	} else if !record.acceptsEvent(sessionID, payload) {
 		return
 	}
 	now := time.Now()
 	record.Status = status
-	if status == "waiting" {
+	if status == "waiting" || status == "attention_required" {
 		// A parked parent remains logically open until a mailbox continuation
 		// consumes the required child result. Keep finished_at empty so API
 		// consumers cannot mistake this request boundary for completion.

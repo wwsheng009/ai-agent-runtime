@@ -188,13 +188,15 @@ export function useComposerFileReferences({
   // 端点能力是部署级属性：探测到不可用后在页面生命周期内粘住，避免每次输入都重复打一次 404。
   const [searchEndpointUnavailable, setSearchEndpointUnavailable] = useState(false);
 
-  // 会话切换：作废在途请求与结果（作用域属于上一个会话时不得复用），不清除缓存。
+  const [previousSession, setPreviousSession] = useState(sessionKey);
+  if (previousSession !== sessionKey) {
+    setPreviousSession(sessionKey);
+    setList(IDLE_LIST_STATE);
+    setRoots({ status: "loading", scope: null, error: null });
+  }
   useEffect(() => {
     listSeqRef.current += 1;
     listingLoadedScopeRef.current = null;
-     
-    setList(IDLE_LIST_STATE);
-    setRoots({ status: "loading", scope: null, error: null });
   }, [sessionKey]);
 
   // 作用域解析：菜单打开（enabled）才请求；关闭时保留上次结果并停止请求。
@@ -202,32 +204,34 @@ export function useComposerFileReferences({
     if (!enabled) {
       return;
     }
-    const cached = readCachedRoot(sessionKey);
-    if (cached) {
-       
-      setRoots({
-        status: cached.unavailable ? "unavailable" : "ready",
-        scope: cached.root?.scope ?? null,
-        error: null,
-      });
-      return;
-    }
-
     const controller = new AbortController();
     let active = true;
-    setRoots({ status: "loading", scope: null, error: null });
+    async function resolveRoot() {
+      const cached = readCachedRoot(sessionKey);
+      if (cached) {
+        return cached;
+      }
+      const result = await fetchFsRoots({
+        ...(sessionKey ? { sessionId: sessionKey } : {}),
+        signal: controller.signal,
+      });
+      const root = pickDefaultRoot(result.roots.filter((item) => item.exists));
+      const entry = { root, unavailable: false, at: Date.now() };
+      if (active) {
+        rootCache.set(sessionKey, entry);
+      }
+      return entry;
+    }
 
-    fetchFsRoots({
-      ...(sessionKey ? { sessionId: sessionKey } : {}),
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (!active) {
-          return;
+    void resolveRoot()
+      .then(({ root, unavailable }) => {
+        if (active) {
+          setRoots({
+            status: unavailable ? "unavailable" : "ready",
+            scope: root?.scope ?? null,
+            error: null,
+          });
         }
-        const root = pickDefaultRoot(result.roots.filter((item) => item.exists));
-        rootCache.set(sessionKey, { root, unavailable: false, at: Date.now() });
-        setRoots({ status: "ready", scope: root?.scope ?? null, error: null });
       })
       .catch((error) => {
         if (!active || isAbortError(error)) {
@@ -265,15 +269,20 @@ export function useComposerFileReferences({
     keepResultsWhenDisabled: true,
   });
 
-  useEffect(() => {
-    if (search.unavailable) {
-       
-      setSearchEndpointUnavailable(true);
-    }
-  }, [search.unavailable]);
+  if (search.unavailable && !searchEndpointUnavailable) {
+    setSearchEndpointUnavailable(true);
+  }
 
   // 远端搜索是否真正接管渲染：query 非空且端点未被判定为不可用。
   const remoteSearch = !firstScreen && !searchEndpointUnavailable;
+  const listingScope = enabled && !remoteSearch ? scope : null;
+  const [previousListing, setPreviousListing] = useState<string | null>(null);
+  if (listingScope !== previousListing) {
+    setPreviousListing(listingScope);
+    if (listingScope && (firstScreen || list.status === "idle")) {
+      setList({ ...list, status: "loading", error: null });
+    }
+  }
   useEffect(() => {
     if (!enabled || scope === null) {
       return;
@@ -285,9 +294,6 @@ export function useComposerFileReferences({
     const seq = listSeqRef.current + 1;
     listSeqRef.current = seq;
     const controller = new AbortController();
-
-     
-    setList((previous) => ({ ...previous, status: "loading", error: null }));
 
     fetchFsListing(
       {
@@ -301,7 +307,7 @@ export function useComposerFileReferences({
       { signal: controller.signal },
     )
       .then((result) => {
-        if (listSeqRef.current !== seq) {
+        if (controller.signal.aborted || listSeqRef.current !== seq) {
           return;
         }
         listingLoadedScopeRef.current = scope;
@@ -314,7 +320,7 @@ export function useComposerFileReferences({
         });
       })
       .catch((error) => {
-        if (listSeqRef.current !== seq || isAbortError(error)) {
+        if (controller.signal.aborted || listSeqRef.current !== seq || isAbortError(error)) {
           return;
         }
         setList((previous) => ({ ...previous, status: "error", error }));

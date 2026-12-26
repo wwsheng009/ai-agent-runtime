@@ -58,6 +58,10 @@ func CloneCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.Mode
 		supports := *input.SupportsSearchTool
 		input.SupportsSearchTool = &supports
 	}
+	if input.PreferWebsockets != nil {
+		prefer := *input.PreferWebsockets
+		input.PreferWebsockets = &prefer
+	}
 	return input
 }
 
@@ -91,6 +95,13 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 	if target.ReplayReasoningContent == nil && source.ReplayReasoningContent != nil {
 		value := *source.ReplayReasoningContent
 		target.ReplayReasoningContent = &value
+	}
+	if strings.TrimSpace(target.UserAgent) == "" && strings.TrimSpace(source.UserAgent) != "" {
+		target.UserAgent = strings.TrimSpace(source.UserAgent)
+	}
+	if target.PreferWebsockets == nil && source.PreferWebsockets != nil {
+		value := *source.PreferWebsockets
+		target.PreferWebsockets = &value
 	}
 	fillInlineReasoningConfigMissing(target, source.InlineReasoning)
 	if len(target.ReasoningEfforts) == 0 && len(source.ReasoningEfforts) > 0 {
@@ -196,6 +207,12 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if spec.ReplayReasoningContent != nil {
 		fields = append(fields, "replay_reasoning_content")
 	}
+	if strings.TrimSpace(spec.UserAgent) != "" {
+		fields = append(fields, "user_agent")
+	}
+	if spec.PreferWebsockets != nil {
+		fields = append(fields, "prefer_websockets")
+	}
 	if !agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) {
 		fields = append(fields, "inline_reasoning")
 	}
@@ -252,6 +269,10 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 		return false
 	}
 	if !boolPointersEqual(a.ReplayReasoningContent, b.ReplayReasoningContent) {
+		return false
+	}
+	if strings.TrimSpace(a.UserAgent) != strings.TrimSpace(b.UserAgent) ||
+		!boolPointersEqual(a.PreferWebsockets, b.PreferWebsockets) {
 		return false
 	}
 	if !inlineReasoningConfigsEqual(a.InlineReasoning, b.InlineReasoning) {
@@ -358,6 +379,8 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		effectiveNativeSearch.Protocol == "" &&
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
+		strings.TrimSpace(spec.UserAgent) == "" &&
+		spec.PreferWebsockets == nil &&
 		agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&

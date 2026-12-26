@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useState } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,7 +43,9 @@ function Harness({
   initialForm: AutomationTemplateForm;
 }) {
   const [form, setForm] = useState(initialForm);
-  latestForm = form;
+  useEffect(() => {
+    latestForm = form;
+  }, [form]);
   return (
     <TemplateEditorDialog
       busy={false}

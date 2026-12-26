@@ -122,6 +122,10 @@ func (o Orchestrator) runWithWake(ctx context.Context, teamID string, wake <-cha
 		}
 	}()
 
+	if err := o.Store.RecoverRunWorkers(ctx, *lease); err != nil {
+		return fmt.Errorf("recover Run workers: %w", err)
+	}
+
 	var (
 		mailboxWake     <-chan agentcontrol.MailboxWakeEvent
 		unwatchMailbox  func()

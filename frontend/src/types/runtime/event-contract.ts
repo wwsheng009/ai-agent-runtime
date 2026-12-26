@@ -82,6 +82,10 @@ export type RuntimeEventType =
   | "main_agent.route_prediction_invalid"
   | "main_agent.route_prediction_unresolvable"
   | "parent.finalization.stable_sequence_retry"
+  | "parent.turn.attention_required"
+  | "parent.turn.canceled"
+  | "parent.turn.finalized"
+  | "parent.turn.waiting"
   | "patch.applied"
   | "patch.decision"
   | "plan_archive_failed"
@@ -111,7 +115,6 @@ export type RuntimeEventType =
   | "subagent.batch.created"
   | "subagent.batch.failed"
   | "subagent.batch.orphaned"
-  | "subagent.batch.parked"
   | "subagent.batch.progress"
   | "subagent.batch.started"
   | "subagent.batch.timed_out"
@@ -121,10 +124,9 @@ export type RuntimeEventType =
   | "subagent.requires_write"
   | "subagent.route.resolved"
   | "subagent.started"
-  | "subagent.suspension.unavailable"
   | "subagent.task.completed"
-  | "subagent.task.parked"
   | "subagent.task.started"
+  | "tool.call_id_collision_repaired"
   | "tool.completed"
   | "tool.denied"
   | "tool.malformed_arguments.guardrail_hit"
@@ -141,10 +143,6 @@ export type RuntimeEventType =
   | "tool_receipt_recorded"
   | "tool_receipt_replayed"
   | "tool_started"
-  | "turn.results_receipt_missed"
-  | "turn.results_unconsumed"
-  | "turn.resumed"
-  | "turn.suspended"
 ;
 
 export const RUNTIME_EVENT_CHANNELS: Record<
@@ -210,6 +208,10 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "main_agent.route_prediction_invalid": ["session_store"],
   "main_agent.route_prediction_unresolvable": ["session_store"],
   "parent.finalization.stable_sequence_retry": ["session_store", "tail_only"],
+  "parent.turn.attention_required": ["session_store"],
+  "parent.turn.canceled": ["session_store"],
+  "parent.turn.finalized": ["session_store"],
+  "parent.turn.waiting": ["session_store"],
   "patch.applied": [],
   "patch.decision": [],
   "plan_archive_failed": [],
@@ -239,7 +241,6 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "subagent.batch.created": [],
   "subagent.batch.failed": ["session_store", "tail_only"],
   "subagent.batch.orphaned": ["session_store", "tail_only"],
-  "subagent.batch.parked": ["tail_only"],
   "subagent.batch.progress": ["live_only"],
   "subagent.batch.started": ["tail_only"],
   "subagent.batch.timed_out": ["session_store", "tail_only"],
@@ -249,10 +250,9 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "subagent.requires_write": [],
   "subagent.route.resolved": ["session_store", "tail_only"],
   "subagent.started": ["tail_only"],
-  "subagent.suspension.unavailable": ["session_store", "tail_only"],
   "subagent.task.completed": ["tail_only"],
-  "subagent.task.parked": ["tail_only"],
   "subagent.task.started": ["tail_only"],
+  "tool.call_id_collision_repaired": [],
   "tool.completed": ["session_store", "chat_bridge"],
   "tool.denied": [],
   "tool.malformed_arguments.guardrail_hit": [],
@@ -269,10 +269,6 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "tool_receipt_recorded": [],
   "tool_receipt_replayed": [],
   "tool_started": [],
-  "turn.results_receipt_missed": [],
-  "turn.results_unconsumed": ["session_store", "tail_only"],
-  "turn.resumed": ["session_store", "tail_only"],
-  "turn.suspended": ["session_store", "tail_only"],
 };
 
 export const RUNTIME_EVENT_PERSISTED_TYPES: readonly RuntimeEventType[] = [
@@ -298,6 +294,10 @@ export const RUNTIME_EVENT_PERSISTED_TYPES: readonly RuntimeEventType[] = [
   "main_agent.route_prediction_invalid",
   "main_agent.route_prediction_unresolvable",
   "parent.finalization.stable_sequence_retry",
+  "parent.turn.attention_required",
+  "parent.turn.canceled",
+  "parent.turn.finalized",
+  "parent.turn.waiting",
   "recall.performed",
   "session.routing_changed",
   "session_compact_completed",
@@ -315,12 +315,8 @@ export const RUNTIME_EVENT_PERSISTED_TYPES: readonly RuntimeEventType[] = [
   "subagent.batch.timed_out",
   "subagent.completed",
   "subagent.route.resolved",
-  "subagent.suspension.unavailable",
   "tool.completed",
   "tool.requested",
-  "turn.results_unconsumed",
-  "turn.resumed",
-  "turn.suspended",
 ];
 
 export const RUNTIME_EVENT_LIVE_ONLY_TYPES: readonly RuntimeEventType[] = [
@@ -347,19 +343,13 @@ export const RUNTIME_EVENT_TAIL_ONLY_TYPES: readonly RuntimeEventType[] = [
   "subagent.batch.completed",
   "subagent.batch.failed",
   "subagent.batch.orphaned",
-  "subagent.batch.parked",
   "subagent.batch.started",
   "subagent.batch.timed_out",
   "subagent.completed",
   "subagent.route.resolved",
   "subagent.started",
-  "subagent.suspension.unavailable",
   "subagent.task.completed",
-  "subagent.task.parked",
   "subagent.task.started",
-  "turn.results_unconsumed",
-  "turn.resumed",
-  "turn.suspended",
 ];
 
 export const RUNTIME_EVENT_PROVENANCE_TYPES: readonly RuntimeEventType[] = [

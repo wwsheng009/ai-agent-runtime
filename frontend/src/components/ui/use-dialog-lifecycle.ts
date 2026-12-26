@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 // P0-3：设置域对话框共享生命周期（body 滚动锁定 + Esc 关闭）。
 // 原先 settings-dialog 与 config-domain-dialog 各自重复两份同构 effect。
@@ -14,7 +14,9 @@ export function useDialogLifecycle(open: boolean, onClose: () => void) {
   // 把已经打开的子弹层挤下栈顶，Esc 就会误关父弹层。
   // 因此用 ref 持有最新回调，让入栈顺序严格等于真实打开顺序。
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open || typeof document === "undefined") {

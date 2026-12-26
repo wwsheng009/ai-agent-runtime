@@ -124,7 +124,7 @@ func (s *thresholdCaptureSource) list(materialized bool, sessionID string, gener
 
 func newThresholdCaptureRuntime(t *testing.T, pending int) (*Runtime, *thresholdCaptureSource, *fakeExtractor) {
 	t.Helper()
-	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	base := &fakeSource{sessions: []SessionRef{{
 		ID: "threshold-session", SessionGeneration: 1, WorkspacePath: "/workspace",
 		State: "active", LastActivityAt: now, CanonicalCount: pending * 2,
@@ -159,7 +159,7 @@ func newThresholdCaptureRuntime(t *testing.T, pending int) (*Runtime, *threshold
 	extractor := &fakeExtractor{}
 	runtime, _ := newRuntimeForTest(t, "shadow", base, extractor)
 	runtime.Source = source
-	runtime.Clock = func() time.Time { return time.Now().UTC().Add(time.Minute) }
+	runtime.Clock = func() time.Time { return now.Add(time.Minute) }
 	runtime.Config.GenerationTrigger = string(TriggerTurnThreshold)
 	runtime.Config.TurnDigestEnabled = true
 	runtime.Config.TurnDigestExtractEveryNTurns = 2

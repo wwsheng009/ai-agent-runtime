@@ -17,12 +17,16 @@ type ConsumedReader func(ctx context.Context, parentSessionID, turnID string) (i
 
 // Decision is the pure TurnGate result.
 type Decision struct {
-	WakeSeq        int64    `json:"-"`
-	Finalize       bool     `json:"finalize"`
-	Reason         string   `json:"reason,omitempty"`
-	Pending        []string `json:"pending_task_ids,omitempty"`
-	MissingResults []string `json:"missing_result_task_ids,omitempty"`
-	Attention      []string `json:"attention_task_ids,omitempty"`
+	// ResolvedInteraction is evidence from the same turn and execution that
+	// every previously observed child interaction has cleared. A generic
+	// progress update, a missing task or a watchdog alarm is not a resolution.
+	ResolvedInteraction bool     `json:"-"`
+	WakeSeq             int64    `json:"-"`
+	Finalize            bool     `json:"finalize"`
+	Reason              string   `json:"reason,omitempty"`
+	Pending             []string `json:"pending_task_ids,omitempty"`
+	MissingResults      []string `json:"missing_result_task_ids,omitempty"`
+	Attention           []string `json:"attention_task_ids,omitempty"`
 }
 
 // TurnInput is the snapshot used by the pure turn-finalization decision.
@@ -54,7 +58,7 @@ func (g *Gate) ready(ctx context.Context, parentSessionID, turnID string, condit
 	if len(normalized.TaskIDs) == 0 {
 		return WaitResult{Satisfied: true, Reason: "satisfied"}, nil
 	}
-	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, normalized.TaskIDs)
+	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, normalized.TaskIDs, nil)
 	if err != nil {
 		return WaitResult{}, err
 	}
@@ -121,24 +125,46 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 		return Decision{}, ErrMailboxNotConfigured
 	}
 	required := normalizeTaskIDs(requiredTaskIDs)
-	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, required)
+	alerts := make(map[string]agentmailbox.Message)
+	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, required, alerts)
 	if err != nil {
 		return Decision{}, err
 	}
 	terminal := terminalMessages(latest, required)
 	attention := attentionMessages(latest, required)
-	return DecideTurn(TurnInput{
+	decision := DecideTurn(TurnInput{
 		RequiredTaskIDs: required,
 		Terminal:        terminal,
 		Attention:       attention,
 		ConsumedSeq:     consumedSeq,
-	}), nil
+	})
+	decision.ResolvedInteraction = len(decision.Attention) == 0 && interactionsCleared(turnID, alerts, latest)
+	return decision, nil
+}
+
+func interactionsCleared(turn string, alerts, latest map[string]agentmailbox.Message) bool {
+	if turn == "" || len(alerts) == 0 {
+		return false
+	}
+	for task, alert := range alerts {
+		report := latest[task]
+		if (alert.ErrorClass != "approval_required" && alert.ErrorClass != "input_required") ||
+			alert.OriginTurnID != turn || report.OriginTurnID != turn ||
+			report.ExecutionGeneration != alert.ExecutionGeneration || report.Seq <= alert.Seq {
+			return false
+		}
+		if report.Kind != agentmailbox.KindTerminal &&
+			(report.Kind != agentmailbox.KindProgress || alert.ResultRef == "" || report.ResultRef != alert.ResultRef) {
+			return false
+		}
+	}
+	return true
 }
 
 // latestForTurn snapshots the expected identities once. Reduce each page
 // before fetching older history so that a noisy task cannot hide another
 // task's terminal or force the gate to retain every result body.
-func (g *Gate) latestForTurn(ctx context.Context, parent, turn string, tasks []string) (map[string]agentmailbox.Message, error) {
+func (g *Gate) latestForTurn(ctx context.Context, parent, turn string, tasks []string, alerts map[string]agentmailbox.Message) (map[string]agentmailbox.Message, error) {
 	if len(tasks) == 0 {
 		return nil, nil
 	}
@@ -167,6 +193,9 @@ func (g *Gate) latestForTurn(ctx context.Context, parent, turn string, tasks []s
 		// Bound direct children require both fields, even in generation one.
 		if gen > 0 && (msg.OriginTurnID != turn || msg.ExecutionGeneration != gen) {
 			return true
+		}
+		if alerts != nil && msg.Kind == agentmailbox.KindAttention {
+			keepLatest(alerts, msg)
 		}
 		keepLatest(latest, msg)
 		return true

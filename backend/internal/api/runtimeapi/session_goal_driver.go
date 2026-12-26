@@ -491,7 +491,7 @@ func (h *Handler) subscribeGoalDriver(bus *runtimeevents.Bus) {
 		return
 	}
 	bus.Subscribe(chat.EventSessionEnd, func(event runtimeevents.Event) {
-		if strings.TrimSpace(event.SessionID) == "" {
+		if strings.TrimSpace(event.SessionID) == "" || !chat.IsFinalSessionEnd(event.Payload) {
 			return
 		}
 		payload := event.Payload
@@ -911,7 +911,7 @@ func (h *Handler) goalDriverActorBusy(sessionID string) bool {
 	if state == nil {
 		return false
 	}
-	if state.HasPendingInteraction() {
+	if goalDriverStateHasPendingWork(state) {
 		return true
 	}
 	switch state.Status {
@@ -1120,7 +1120,7 @@ func (h *Handler) goalDriverHasPendingApproval(ctx context.Context, sessionID st
 }
 
 func goalDriverStateHasPendingWork(state *chat.RuntimeState) bool {
-	return state.HasPendingInteraction()
+	return state != nil && (state.HasPendingInteraction() || state.TurnPhase.BlocksAutoContinuation())
 }
 
 // getGoalDriverState 懒初始化驱动器状态（Handler 零值可用，与 activeTurns 同口径）。

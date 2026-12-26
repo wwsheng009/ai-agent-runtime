@@ -65,7 +65,6 @@ function useAsyncCatalog<T>(load: () => Promise<T>): AsyncCatalog<T> {
 
   useEffect(() => {
     let cancelled = false;
-    setState({ data: null, failed: false, loading: true });
     void load()
       .then((data) => {
         if (!cancelled) {

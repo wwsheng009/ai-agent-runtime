@@ -89,6 +89,20 @@ const (
 	ParentTurnPhaseCanceled   ParentTurnPhase = "canceled"
 )
 
+// BlocksAutoContinuation protects a logical turn even when no model call
+// is running. User prompts and a checked mailbox resume have separate admission.
+func (p ParentTurnPhase) BlocksAutoContinuation() bool {
+	return p == ParentTurnPhaseWaiting || p == ParentTurnPhaseAttention
+}
+
+// IsFinalSessionEnd keeps legacy unphased events eligible for Goal drivers.
+// An explicit non-final episode must never spend a logical turn's kick.
+func IsFinalSessionEnd(payload map[string]interface{}) bool {
+	phase, _ := payload["turn_phase"].(string)
+	final, explicit := payload["final"].(bool)
+	return (!explicit || final) && !ParentTurnPhase(phase).BlocksAutoContinuation()
+}
+
 // ApprovalRequest captures an interactive approval requirement for tool execution.
 type ApprovalRequest = runtimepolicy.ApprovalRequest
 

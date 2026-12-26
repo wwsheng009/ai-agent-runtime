@@ -302,8 +302,14 @@ func (s *SQLiteStore) ValidateOrchestratorOwner(ctx context.Context, teamID, own
 	if err != nil {
 		return false, err
 	}
+	return validateOrchestratorOwner(ctx, db, teamID, ownerID, token)
+}
+
+func validateOrchestratorOwner(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, teamID, ownerID, token string) (bool, error) {
 	var one int
-	err = db.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 		SELECT 1 FROM team_run_owner_leases
 		WHERE run_id = ? AND owner_id = ? AND fencing_token = ? AND lease_until >= ?
 	`, strings.TrimSpace(teamID), strings.TrimSpace(ownerID), strings.TrimSpace(token), formatTime(time.Now().UTC())).Scan(&one)

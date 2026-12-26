@@ -16,7 +16,7 @@ import {
 import { RuntimeApiError, readErrorEnvelope } from "@/api/runtime/shared";
 import { Button } from "@/components/ui/button";
 import { RefreshCwIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { formatNumber } from "./format";
@@ -67,37 +67,41 @@ export function LspObservabilityPanel({ adminToken }: { adminToken?: string }) {
   const { t } = useTranslation("usageAnalytics");
   const [events, setEvents] = useState<LspObserveEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [completed, setCompleted] = useState<{ adminToken?: string; refreshCount: number }>();
+  const loading = !completed || completed.adminToken !== adminToken || completed.refreshCount !== refreshCount;
   const [error, setError] = useState<string | null>(null);
   const [baseline, setBaseline] = useState<LspBaselineResponse | null>(null);
   const [baselineError, setBaselineError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setBaselineError(null);
-    // 两个数据面独立降级：事件流不可用时基线仍可展示，反之亦然（不互相冒充）。
-    const [feedResult, baselineResult] = await Promise.allSettled([
+  useEffect(() => {
+    let stale = false;
+    void Promise.allSettled([
       fetchLspObserveFeed({ limit: FEED_LIMIT, adminToken }),
       getLspBaseline({ adminToken }),
-    ]);
-    if (feedResult.status === "fulfilled") {
-      setEvents(feedResult.value.events);
-      setLoaded(true);
-    } else {
-      setError(describeLspError(feedResult.reason, t));
-    }
-    if (baselineResult.status === "fulfilled") {
-      setBaseline(baselineResult.value);
-    } else {
-      setBaselineError(describeLspError(baselineResult.reason, t));
-    }
-    setLoading(false);
-  }, [adminToken, t]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+    ]).then(([feedResult, baselineResult]) => {
+      if (stale) {
+        return;
+      }
+      if (feedResult.status === "fulfilled") {
+        setEvents(feedResult.value.events);
+        setLoaded(true);
+        setError(null);
+      } else {
+        setError(describeLspError(feedResult.reason, t));
+      }
+      if (baselineResult.status === "fulfilled") {
+        setBaseline(baselineResult.value);
+        setBaselineError(null);
+      } else {
+        setBaselineError(describeLspError(baselineResult.reason, t));
+      }
+      setCompleted({ adminToken, refreshCount });
+    });
+    return () => {
+      stale = true;
+    };
+  }, [adminToken, refreshCount, t]);
 
   const states = useMemo(() => latestServerStates(events), [events]);
   const outcomes = useMemo(() => requestOutcomeCounts(events), [events]);
@@ -116,7 +120,7 @@ export function LspObservabilityPanel({ adminToken }: { adminToken?: string }) {
           type="button"
           variant="secondary"
           size="sm"
-          onClick={() => void load()}
+          onClick={() => setRefreshCount((count) => count + 1)}
           disabled={loading}
         >
           <RefreshCwIcon size={14} aria-hidden="true" />

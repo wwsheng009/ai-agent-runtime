@@ -1,5 +1,5 @@
 import { RuntimeApiError } from "@/api/runtime/shared";
-import type { RuntimeTeamRun } from "@/lib/runtime-api";
+import type { RuntimeTeamRun, RuntimeTeamRunResponse } from "@/lib/runtime-api";
 
 const terminalStatuses = new Set([
   "done",
@@ -91,4 +91,25 @@ export function formatTimestamp(value: string | null | undefined): string {
     return value;
   }
   return date.toLocaleString();
+}
+
+export function canHaveSummary(run: RuntimeTeamRun) {
+  return (
+    isTerminal(run) &&
+    (run.summary_state === "ready" || run.summary_state === "failed")
+  );
+}
+
+export function matchesDetail(
+  detail: RuntimeTeamRunResponse | null,
+  run: RuntimeTeamRun,
+) {
+  const snapshot = detail?.run;
+  return (
+    snapshot?.id === run.id &&
+    snapshot.version === run.version &&
+    snapshot.event_seq === run.event_seq &&
+    snapshot.status === run.status &&
+    snapshot.summary_state === run.summary_state
+  );
 }

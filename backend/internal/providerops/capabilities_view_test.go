@@ -11,6 +11,7 @@ import (
 // 丢弃。新增 ModelCapabilitySpec 字段时必须同步补充本断言。
 func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 	replay := false
+	websockets := false
 	spec := config.ModelCapabilitySpec{
 		InputModalities:        []string{"text", "image"},
 		NativeTools:            config.NativeToolCapabilities{ImageGeneration: true, ImagesGenerationsAPI: true},
@@ -25,6 +26,8 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 		AutoCompactMode:        "aggressive",
 		SupportsRemoteCompact:  true,
 		ReplayReasoningContent: &replay,
+		UserAgent:              "model-agent/1",
+		PreferWebsockets:       &websockets,
 		InlineReasoning: &config.InlineReasoningConfig{
 			Mode:           config.InlineReasoningModeAuto,
 			Tags:           []string{"analysis", "thinking"},
@@ -36,6 +39,9 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 	view := ModelCapabilityView("  m-a  ", spec)
 	if view.Name != "m-a" {
 		t.Fatalf("name not trimmed: %q", view.Name)
+	}
+	if view.UserAgent != "model-agent/1" || view.PreferWebsockets == nil || *view.PreferWebsockets {
+		t.Fatalf("transport fields lost from model capability view: %+v", view)
 	}
 	if !view.ReasoningModel || len(view.ReasoningEfforts) != 2 ||
 		view.DefaultReasoningEffort != "high" || view.CompactReasoningEffort != "low" {
@@ -61,6 +67,16 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 	// 非正数预算等价于未声明，不进视图。
 	if len(view.ReasoningEffortBudgets) != 1 || view.ReasoningEffortBudgets["high"] != 4096 {
 		t.Fatalf("budgets must drop non-positive/blank keys: %+v", view.ReasoningEffortBudgets)
+	}
+}
+
+func TestModelCapabilityIsEmptyCoversTransportFields(t *testing.T) {
+	websockets := false
+	if ModelCapabilityIsEmpty(config.ModelCapabilitySpec{UserAgent: "agent/1"}) {
+		t.Fatal("spec declaring only user_agent must not be empty")
+	}
+	if ModelCapabilityIsEmpty(config.ModelCapabilitySpec{PreferWebsockets: &websockets}) {
+		t.Fatal("spec declaring only prefer_websockets=false must not be empty")
 	}
 }
 

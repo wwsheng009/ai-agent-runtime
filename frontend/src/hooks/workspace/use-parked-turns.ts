@@ -63,66 +63,50 @@ export function useParkedTurns({
 
   const applyRuntimeEvent = useCallback((event: SessionRuntimeEvent) => {
     setState((current) => applyParkedTurnEvent(current, event));
-  }, []);
+  }, [setState]);
 
-  const parkedTurn = useMemo(
-    () => selectParkedTurn(state, sessionId),
-    [sessionId, state],
-  );
+  const parkedTurn = selectParkedTurn(state, sessionId);
+  const resumedNotice = selectResumedTurnNotice(state, sessionId);
 
-  const resumedNotice = useMemo(
-    () => selectResumedTurnNotice(state, sessionId),
-    [sessionId, state],
-  );
-
-  const parkedTurnId = initialParkedTurn?.turnId ?? "";
-  const parkedTurnParkedAt = initialParkedTurn?.parkedAt ?? "";
-  const parkedTurnObligationCount = initialParkedTurn?.obligationCount ?? 0;
-  const parkedTurnResumeQueueCount =
-    initialParkedTurn?.resumeQueueCount ?? 0;
-
-  useEffect(() => {
-    const normalizedSessionId = sessionId?.trim() ?? "";
-    if (!normalizedSessionId || !initialParkedTurn || !parkedTurnId) {
-      return;
-    }
-    setState((current) => {
-      if (current.bySession[normalizedSessionId]) {
-        // A live suspension/update is more recent than the snapshot.
-        return current;
-      }
-      const notice = current.lastResumeBySession[normalizedSessionId];
-      if (notice && notice.turnId === parkedTurnId) {
-        // A resume edge already cleared this turn; do not resurrect it from a
-        // stale snapshot response.
-        return current;
-      }
-      const hydrated: ParkedTurnSnapshot = {
-        ...initialParkedTurn,
-        sessionId: normalizedSessionId,
-        turnId: parkedTurnId,
-        obligationCount: parkedTurnObligationCount,
-        resumeQueueCount: parkedTurnResumeQueueCount,
-        parkedAt: parkedTurnParkedAt || initialParkedTurn.parkedAt || "",
-      };
-      const nextNotices = { ...current.lastResumeBySession };
-      delete nextNotices[normalizedSessionId];
-      return {
-        bySession: {
-          ...current.bySession,
-          [normalizedSessionId]: hydrated,
-        },
-        lastResumeBySession: nextNotices,
-      };
-    });
-  }, [
-    initialParkedTurn,
-    parkedTurnId,
-    parkedTurnObligationCount,
-    parkedTurnParkedAt,
-    parkedTurnResumeQueueCount,
-    sessionId,
+  // Hydrate once per snapshot. A live suspension or resume takes precedence,
+  // including after the transient resume notice expires.
+  const normalizedSessionId = sessionId?.trim() ?? "";
+  const snapshotTurnId = initialParkedTurn?.turnId ?? "";
+  const snapshotKey = JSON.stringify([
+    normalizedSessionId, snapshotTurnId, initialParkedTurn?.episodeId,
+    initialParkedTurn?.attentionReason, initialParkedTurn?.parkedAt,
   ]);
+  const [hydrated, setHydrated] = useState("");
+  if (hydrated !== snapshotKey) {
+    setHydrated(snapshotKey);
+    const current = state.bySession[normalizedSessionId];
+    const live = state.mailboxBySession?.[normalizedSessionId];
+    if (
+      normalizedSessionId &&
+      snapshotTurnId &&
+      initialParkedTurn &&
+      (!current || (current.turnId === snapshotTurnId && !live)) &&
+      (!live || (live.turnId !== snapshotTurnId && (live.phase === "finalized" || live.phase === "canceled"))) &&
+      state.lastResumeBySession[normalizedSessionId]?.turnId !== snapshotTurnId
+    ) {
+      const notices = { ...state.lastResumeBySession };
+      delete notices[normalizedSessionId];
+      setState({
+        ...state,
+        bySession: {
+          ...state.bySession,
+          [normalizedSessionId]: {
+            ...initialParkedTurn,
+            sessionId: normalizedSessionId,
+            obligationCount: initialParkedTurn.obligationCount ?? 0,
+            resumeQueueCount: initialParkedTurn.resumeQueueCount ?? 0,
+            parkedAt: initialParkedTurn.parkedAt ?? "",
+          },
+        },
+        lastResumeBySession: notices,
+      });
+    }
+  }
 
   // 瞬时通知的自动消失：只有当前这条仍存活时才由归约器清除（引用比对，
   // 迟到的定时器不会误删新一轮通知）。

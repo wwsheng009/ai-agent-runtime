@@ -20,13 +20,11 @@ import type { CreateFormState } from "./form-state-types";
 export function useScheduleContextOptions(createForm: CreateFormState) {
   const { t } = useTranslation("workspace");
   const [sessions, setSessions] = useState<RuntimeSessionRecord[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsLoadFailed, setSessionsLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    setSessionsLoading(true);
-    setSessionsLoadFailed(false);
     void listRuntimeSessions()
       .then((response) => {
         if (!cancelled) {
@@ -50,13 +48,11 @@ export function useScheduleContextOptions(createForm: CreateFormState) {
 
   // 工作区目录：给「目标工作区」选择器供数。列表不可用时字段退回手输。
   const [workspaces, setWorkspaces] = useState<RuntimeWorkspaceDirectory[]>([]);
-  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const [workspacesLoading, setWorkspacesLoading] = useState(true);
   const [workspacesLoadFailed, setWorkspacesLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    setWorkspacesLoading(true);
-    setWorkspacesLoadFailed(false);
     void listWorkspaceDirectories()
       .then((response) => {
         if (!cancelled) {
@@ -81,15 +77,13 @@ export function useScheduleContextOptions(createForm: CreateFormState) {
   // Profile 清单：只在「无人值守 / 工作区」用到，仍统一加载一次，
   // 切换执行上下文时无需再等待。
   const [profiles, setProfiles] = useState<RuntimeProfileListEntry[]>([]);
-  const [profilesLoading, setProfilesLoading] = useState(false);
+  const [profilesLoading, setProfilesLoading] = useState(true);
   const [profilesLoadFailed, setProfilesLoadFailed] = useState(false);
   const [runtimeModels, setRuntimeModels] = useState<RuntimeModelsResponse | null>(null);
-  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    setProfilesLoading(true);
-    setProfilesLoadFailed(false);
     void listRuntimeProfiles()
       .then((response) => {
         if (!cancelled) {
@@ -113,7 +107,6 @@ export function useScheduleContextOptions(createForm: CreateFormState) {
 
   useEffect(() => {
     let cancelled = false;
-    setModelsLoading(true);
     void listRuntimeModels()
       .then((response) => {
         if (!cancelled) setRuntimeModels(response);

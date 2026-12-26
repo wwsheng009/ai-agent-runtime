@@ -17,8 +17,8 @@
 //
 // 收口纪律（对齐设计口径 §6.8）：
 //   * 状态按 `session_id` 隔离存放，呈现方按当前会话 select——会话切换不串台；
-//   * 只有 `turn.resumed` 清除挂起态；`agent.turn.finished` 只表示「本次 run
-//     结束」，**不得**据此清掉挂起表达；
+//   * Mailbox 按 parent.turn.* 与 session_start / session_end 中的轮次、阶段更新。
+//     agent.turn.finished 只表示单次执行结束。
 //   * `turn.results_unconsumed` 只能推进**已存在的同 turn 快照**，不能在缺少
 //     义务数时凭空造挂起条；
 //   * `session_interrupted` 只有在 `abandoned_turn_id` 与当前挂起 turn 精确
@@ -33,6 +33,8 @@
 export type ParkedTurnSnapshot = {
   sessionId: string;
   turnId: string;
+  episodeId?: string;
+  attentionReason?: string;
   batchId: string;
   /** 本 turn 的义务数（batch 行 + 任务行）。 */
   obligationCount: number;
@@ -71,6 +73,12 @@ export type ResumedTurnNotice = {
 /** 归约状态：按 session 存放；挂起同一会话至多一条（边沿触发）。 */
 export type ParkedTurnState = {
   bySession: Record<string, ParkedTurnSnapshot>;
+  mailboxBySession?: Record<string, {
+    turnId: string;
+    episodeId: string;
+    phase: string;
+    seq: number;
+  }>;
   /** 最近一次被监督恢复的通知，按 session 存放；新一轮挂起清除。 */
   lastResumeBySession: Record<string, ResumedTurnNotice>;
 };
@@ -263,6 +271,8 @@ function sameParkedTurnSnapshot(
   return (
     a.sessionId === b.sessionId &&
     a.turnId === b.turnId &&
+    a.episodeId === b.episodeId &&
+    a.attentionReason === b.attentionReason &&
     a.batchId === b.batchId &&
     a.obligationCount === b.obligationCount &&
     a.resumeQueueCount === b.resumeQueueCount &&
@@ -288,6 +298,67 @@ export function parkedTurnSessionId(
   );
 }
 
+function applyMailboxPhase(
+  state: ParkedTurnState,
+  event: { session_id?: string; payload?: Record<string, unknown>; timestamp?: string },
+  type: string,
+): ParkedTurnState {
+  const session = parkedTurnSessionId(event);
+  const turnId = readString(event.payload, "abandoned_turn_id", "abandonedTurnId", "turn_id", "turnId");
+  if (!session || !turnId) return state;
+  const episodeId = readString(event.payload, "episode_id", "episodeId");
+  const seq = readCount(event.payload, "seq");
+  const current = state.bySession[session];
+  const last = state.mailboxBySession?.[session];
+  const phase = type === "session_start" ? "running"
+    : type === "session_interrupted" ? "canceled"
+    : type === "session_end" ? readString(event.payload, "turn_phase", "turnPhase") ||
+      (event.payload?.final === true ? "finalized" : "")
+    : type.slice("parent.turn.".length);
+  const parked = phase === "waiting" || phase === "attention_required";
+  const terminal = phase === "finalized" || phase === "canceled";
+  if (!parked && !terminal && phase !== "running") return state;
+  if (seq && last?.seq && seq <= last.seq) return state;
+  const start = type === "session_start";
+  const resume = start && readBoolean(event.payload, "mailbox_resume", "mailboxResume");
+  const previousTurn = current?.turnId || last?.turnId;
+  if (previousTurn && previousTurn !== turnId && (!start || resume)) {
+    // A fresh wait may be the first event after reconnect. Never let a
+    // different turn's tail close or replace an open turn.
+    if (!parked || current || (last?.phase !== "finalized" && last?.phase !== "canceled")) return state;
+  }
+  if (last?.turnId === turnId) {
+    if (last.phase === "finalized" || last.phase === "canceled") return state;
+    if (!start && episodeId && last.episodeId && episodeId !== last.episodeId) return state;
+    if (type === "session_end" && parked && last.phase === "attention_required" && phase === "waiting") return state;
+  }
+  if (!start && current?.episodeId && episodeId && current.episodeId !== episodeId) return state;
+  const entry = { turnId, episodeId, phase, seq: seq || last?.seq || 0 };
+  const next: ParkedTurnState = {
+    ...state,
+    mailboxBySession: { ...state.mailboxBySession, [session]: entry },
+    lastResumeBySession: omitSession(state.lastResumeBySession, session),
+  };
+  if (!parked) {
+    next.bySession = omitSession(state.bySession, session);
+    return next;
+  }
+  const snapshot: ParkedTurnSnapshot = {
+    sessionId: session,
+    turnId,
+    episodeId,
+    batchId: current?.batchId ?? "",
+    obligationCount: current?.obligationCount ?? 0,
+    resumeQueueCount: current?.resumeQueueCount ?? 0,
+    parkedAt: current?.parkedAt || event.timestamp || "",
+    ...(phase === "attention_required" ? {
+      attentionReason: readString(event.payload, "reason") || current?.attentionReason || phase,
+    } : {}),
+  };
+  next.bySession = { ...state.bySession, [session]: snapshot };
+  return next;
+}
+
 /**
  * 单事件归约：
  *   * `turn.suspended` 建 / 覆盖挂起条，并清除同会话旧恢复通知（新生命周期）；
@@ -299,6 +370,11 @@ export function applyParkedTurnEvent(
   event: { type: string; session_id?: string; payload?: Record<string, unknown>; timestamp?: string },
 ): ParkedTurnState {
   const type = normalizeParkedTurnEventType(event.type);
+
+  if (type.startsWith("parent.turn.") || type === "session_start" ||
+      type === "session_end" || (type === "session_interrupted" && event.payload?.final === true)) {
+    return applyMailboxPhase(state, event, type);
+  }
 
   if (type === "turn.suspended") {
     const sessionId = parkedTurnSessionId(event);
@@ -358,6 +434,7 @@ export function applyParkedTurnEvent(
       return state;
     }
     return {
+      ...state,
       bySession: {
         ...state.bySession,
         [sessionId]: snapshot,
@@ -464,6 +541,7 @@ export function applyParkedTurnEvent(
       return state;
     }
     return {
+      ...state,
       bySession: omitSession(state.bySession, sessionId),
       lastResumeBySession: { ...state.lastResumeBySession, [sessionId]: notice },
     };

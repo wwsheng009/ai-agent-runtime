@@ -21,7 +21,16 @@ func ApplyRuntimeState(result *toolbroker.AgentStatusResult, state chat.RuntimeS
 		return
 	}
 	result.Status = string(state.Status)
-	result.ExecutionStatus = string(state.Status)
+	switch state.Status {
+	case chat.SessionIdle:
+		result.ExecutionStatus = "pending"
+	case chat.SessionRunning, chat.SessionWaitingApproval, chat.SessionWaitingInput, chat.SessionRewinding:
+		result.ExecutionStatus = "running"
+	case chat.SessionStopped:
+		result.ExecutionStatus = "canceled"
+	default:
+		result.ExecutionStatus = ""
+	}
 	result.PendingApproval = state.PendingApproval
 	if state.PendingApproval {
 		result.PendingApprovalID = strings.TrimSpace(state.PendingApprovalID)

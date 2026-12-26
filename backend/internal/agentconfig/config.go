@@ -248,7 +248,14 @@ type ModelCapabilitySpec struct {
 	ReasoningEfforts       []string               `yaml:"reasoning_efforts" mapstructure:"reasoning_efforts" json:"reasoning_efforts"`
 	ReasoningEffortBudgets map[string]int         `yaml:"reasoning_effort_budgets" mapstructure:"reasoning_effort_budgets" json:"reasoning_effort_budgets"`
 	// DefaultReasoningEffort 保留兼容字段；当前运行时不再依赖它做默认推断。
-	DefaultReasoningEffort string  `yaml:"default_reasoning_effort" mapstructure:"default_reasoning_effort" json:"default_reasoning_effort"`
+	DefaultReasoningEffort string `yaml:"default_reasoning_effort" mapstructure:"default_reasoning_effort" json:"default_reasoning_effort"`
+	// UserAgent overrides the outbound User-Agent for this model only. An empty
+	// value inherits the provider/global default headers.
+	UserAgent string `yaml:"user_agent,omitempty" mapstructure:"user_agent" json:"user_agent,omitempty"`
+	// PreferWebsockets enables the Codex Responses-over-WebSocket transport for
+	// this model. A pointer keeps an omitted value distinct from an explicit
+	// false so model-card fallbacks and provider overrides can be merged safely.
+	PreferWebsockets       *bool   `yaml:"prefer_websockets,omitempty" mapstructure:"prefer_websockets" json:"prefer_websockets,omitempty"`
 	MaxContextTokens       int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`
 	MaxTokens              int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
 	AutoCompactRatio       float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`

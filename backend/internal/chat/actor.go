@@ -518,7 +518,7 @@ func NewSessionActor(sessionID string, cfg SessionActorConfig) (*SessionActor, e
 		return nil, err
 	}
 	actor.configureRuntime()
-	if actor.state != nil && actor.state.TurnPhase == ParentTurnPhaseWaiting {
+	if actor.state.WatchingMailbox() {
 		actor.Start()
 	}
 	return actor, nil
@@ -1713,7 +1713,8 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		return
 	}
 	a.noteRunTriggerOrigin(cmd.TriggerTurnAuto)
-	// 挂起态（§6.12）收到 steer/新输入 ⇒ 起"同一 turn 的新 episode"（AC-P2-7a）。
+	// A submitted prompt starts a new logical turn. Only a mailbox wake
+	// may reuse a parked turn without another user message.
 	turnID, err := a.nextTurnIDChecked(ctx)
 	if err != nil {
 		acceptanceErr = err
@@ -1820,7 +1821,15 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		}
 	}
 
+	var replacedTurn map[string]interface{}
 	if err := a.updateState(ctx, func(state *RuntimeState) error {
+		if state.CurrentTurnID != "" && state.CurrentTurnID != turnID && state.TurnPhase.BlocksAutoContinuation() {
+			replacedTurn = map[string]interface{}{
+				"turn_id": state.CurrentTurnID, "reason": "superseded_by_new_prompt",
+				"replacement_turn_id": turnID, "phase": string(ParentTurnPhaseCanceled),
+			}
+			annotateLogicalTurnPayload(replacedTurn, state.CurrentEpisodeID, ParentTurnPhaseCanceled)
+		}
 		state.Status = SessionRunning
 		state.CurrentTurnID = turnID
 		state.CurrentEpisodeID = episodeID
@@ -1836,6 +1845,9 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		acceptanceErr = err
 		run.complete(SubmitResult{Err: err})
 		return
+	}
+	if replacedTurn != nil {
+		a.publish(runtimeevents.Event{Type: "parent.turn.canceled", SessionID: a.id, Payload: replacedTurn})
 	}
 	var injection *turnInjection
 	if len(cmd.TurnSystemMessages) > 0 || len(cmd.TurnPinnedTools) > 0 {
@@ -2151,7 +2163,7 @@ func (a *SessionActor) handleRetirePendingInteraction(cmd RetirePendingInteracti
 	}
 	canceledTurn := false
 	var session *Session
-	if state.CurrentTurnID != "" && (state.TurnPhase == ParentTurnPhaseWaiting || state.HasPendingInteraction()) {
+	if state.CurrentTurnID != "" && (state.WatchingMailbox() || state.HasPendingInteraction()) {
 		var err error
 		session, err = a.loadSession(ctx)
 		if err != nil {
@@ -2175,7 +2187,7 @@ func (a *SessionActor) handleRetirePendingInteraction(cmd RetirePendingInteracti
 	}
 	if err := a.updateState(ctx, func(runtimeState *RuntimeState) error {
 		canceledTurn = runtimeState.CurrentTurnID != "" &&
-			(runtimeState.TurnPhase == ParentTurnPhaseWaiting || runtimeState.HasPendingInteraction())
+			(runtimeState.WatchingMailbox() || runtimeState.HasPendingInteraction())
 		if canceledTurn {
 			runtimeState.TurnPhase = ParentTurnPhaseCanceled
 			runtimeState.CurrentEpisodeID = ""
@@ -2318,7 +2330,7 @@ func (a *SessionActor) handleInterrupt(cmd Interrupt) {
 	interruptedState := a.stateWithoutToolSurfaces()
 	run := a.interruptActiveSessionRunForTurn(targetTurnID)
 	_ = a.updateStateConvergent(context.Background(), func(state *RuntimeState) error {
-		if state.TurnPhase == ParentTurnPhaseWaiting {
+		if state.WatchingMailbox() {
 			state.TurnPhase = ParentTurnPhaseCanceled
 		}
 		state.Status = SessionStopped
@@ -4542,6 +4554,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			finalizedTurnID := ""
 			finalizedEpisodeID := ""
 			runEpisodeID := strings.TrimSpace(run.episodeID)
+			waiting, childAttention := false, false
 			if publishTerminal {
 				if !approvalDetached || terminalApproval {
 					// Persist FINALIZING before the tail check so a slow/retrying
@@ -4549,7 +4562,6 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					// the turn is already in its closing phase.
 					_ = a.markTurnFinalizing(finalizeCtx, turnID)
 				}
-				waiting := false
 				if errors.Is(execErr, errMailboxTranscriptCommit) && status == SessionIdle {
 					historyFailure = historyFailureReason(execErr)
 				} else if a.agent != nil && (!approvalDetached || terminalApproval) &&
@@ -4559,8 +4571,9 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					case gateErr != nil:
 						historyFailure = "parent_turn_gate_unavailable"
 						logpkg.Warnf("parent turn gate unavailable: session=%s turn=%s error=%v", a.id, turnID, gateErr)
-					case !decision.Finalize && len(decision.Attention) == 0 && execErr == nil && result != nil && (result.WaitingForMailbox || result.Success):
+					case !decision.Finalize && execErr == nil && result != nil && (result.WaitingForMailbox || result.Success):
 						waiting = true
+						childAttention = len(decision.Attention) != 0
 						result.WaitingForMailbox = true
 						result.Output = ""
 					case !decision.Finalize:
@@ -4568,7 +4581,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					}
 				}
 				switch {
-				case historyFailure != "":
+				case historyFailure != "" || childAttention:
 					turnPhase = ParentTurnPhaseAttention
 				case status == SessionStopped:
 					turnPhase = ParentTurnPhaseCanceled
@@ -4606,7 +4619,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 						return errSessionRunSuperseded
 					}
 					applied = true
-					if turnPhase == ParentTurnPhaseWaiting {
+					if waiting {
 						state.Status = SessionIdle
 						state.TurnPhase = turnPhase
 					} else if historyFailure != "" {
@@ -4623,7 +4636,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 						state.FinalizedTurnID = finalizedTurnID
 						state.FinalizedEpisodeID = finalizedEpisodeID
 					}
-					if turnPhase != ParentTurnPhaseWaiting {
+					if !waiting {
 						state.CurrentRunMeta = nil
 						resetFrozenTurnTools(state)
 					}
@@ -4635,6 +4648,8 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 						state.PendingApproval = nil
 					}
 					switch {
+					case childAttention:
+						state.LastRunTerminalReason = childAttentionReason
 					case historyFailure != "":
 						state.LastRunTerminalReason = historyFailure
 					case !a.terminalGuard:
@@ -4696,6 +4711,9 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				} else if turnPhase == ParentTurnPhaseAttention {
 					eventType = "parent.turn.attention_required"
 					payload["reason"] = historyFailure
+					if historyFailure == "" {
+						payload["reason"] = childAttentionReason
+					}
 				} else if turnPhase == ParentTurnPhaseCanceled {
 					eventType = "parent.turn.canceled"
 				}
@@ -4897,7 +4915,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		// instructions that arrived while it was busy. Detached from this run so
 		// a slow store read cannot delay the terminal reply; the drain itself is
 		// idempotent and reverts to the mailbox on failure.
-		if publishTerminal && logicalTurnPhase == ParentTurnPhaseWaiting {
+		if publishTerminal && logicalTurnPhase.BlocksAutoContinuation() {
 			a.watchWaitingMailbox()
 		}
 		if publishTerminal {

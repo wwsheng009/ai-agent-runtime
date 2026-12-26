@@ -120,7 +120,9 @@ function findInput(ariaLabel: string) {
 }
 
 function findSelect(ariaLabel: string) {
-  return document.querySelector<HTMLSelectElement>(`select[aria-label="${ariaLabel}"]`);
+  return document.querySelector<HTMLButtonElement>(
+    `button[aria-haspopup="listbox"][aria-label="${ariaLabel}"]`,
+  );
 }
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -134,15 +136,13 @@ function setInputValue(input: HTMLInputElement, value: string) {
   });
 }
 
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )?.set;
-  act(() => {
-    setter?.call(select, value);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+function chooseOption(trigger: HTMLButtonElement | null, label: string) {
+  expect(trigger).toBeInstanceOf(HTMLButtonElement);
+  act(() => trigger?.click());
+  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+    .find((item) => item.textContent?.trim() === label);
+  expect(option).toBeDefined();
+  act(() => option?.click());
 }
 
 function dispatchEscape() {
@@ -160,11 +160,13 @@ function toggleTypeCheckbox(name: string) {
 }
 
 describe("ConnectorDialog", () => {
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
   const reactActEnvironment = globalThis as ReactActEnvironmentGlobal;
   let container: HTMLDivElement;
   let root: Root | null;
 
   beforeEach(() => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -175,6 +177,7 @@ describe("ConnectorDialog", () => {
   });
 
   afterEach(() => {
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     act(() => {
       root?.unmount();
     });
@@ -272,9 +275,9 @@ describe("ConnectorDialog", () => {
     expect(findSelect("模式")).toBeNull();
     const modeSelect = findSelect("接入模式");
     expect(modeSelect).not.toBeNull();
-    expect(document.querySelectorAll("select")).toHaveLength(1);
+    expect(document.querySelectorAll('button[aria-label="接入模式"]')).toHaveLength(1);
 
-    setSelectValue(modeSelect as HTMLSelectElement, "webhook");
+    chooseOption(modeSelect, "Webhook");
 
     act(() => {
       findButton("保存")?.click();
@@ -295,8 +298,8 @@ describe("ConnectorDialog", () => {
 
     const topMode = findSelect("模式");
     expect(topMode).not.toBeNull();
-    expect(topMode?.value).toBe("gateway");
-    setSelectValue(topMode as HTMLSelectElement, "other");
+    expect(topMode?.textContent).toContain("gateway");
+    chooseOption(topMode, "other");
     setInputValue(findInput("ID") as HTMLInputElement, "qq-1");
 
     act(() => {
@@ -425,13 +428,13 @@ describe("ConnectorDialog", () => {
 
     // 类型面板按当前投递形态（默认 notice）过滤：先切换形态，再勾选 content 专属类型。
     expect(findInput("assistant_message")).toBeNull();
-    setSelectValue(findSelect("投递形态") as HTMLSelectElement, "content");
+    chooseOption(findSelect("投递形态"), "content（正文副本）");
     expect(findInput("assistant_message")).not.toBeNull();
     toggleTypeCheckbox("assistant_message");
 
     expect((findInput("启用事件订阅（policy.events）") as HTMLInputElement).checked).toBe(true);
     // 唯一形态：下拉锁定到推导结果（由所选类型推导）。
-    expect((findSelect("投递形态") as HTMLSelectElement).disabled).toBe(true);
+    expect(findSelect("投递形态")?.disabled).toBe(true);
 
     act(() => {
       findButton("保存")?.click();

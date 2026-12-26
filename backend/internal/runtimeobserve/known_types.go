@@ -119,8 +119,12 @@ func buildKnownEventTypes() map[string]bool {
 
 	// 来源 2：internal/chat/events.go 的会话事件常量（行号见注释）。
 	add(
-		"session_start",             // events.go:5
-		"session_end",               // :6
+		"session_start", // events.go:5
+		"session_end",   // :6
+		"parent.turn.waiting",
+		"parent.turn.attention_required",
+		"parent.turn.finalized",
+		"parent.turn.canceled",
 		"session_interrupted",       // :7
 		"assistant_delta",           // :8
 		"assistant_reasoning",       // :9
@@ -187,6 +191,7 @@ func buildKnownEventTypes() map[string]bool {
 		"tool.requested",                         // internal/agent/loop.go emitRuntimeEvent
 		"tool.reduced",                           // internal/events/bus.go:1088；agent emitRuntimeEvent
 		"tool.denied",                            // internal/agent/loop.go:2828
+		"tool.call_id_collision_repaired",        // internal/agent/loop.go
 		"tool.surface_mismatch",                  // internal/agent/loop.go：surface-mismatch 熔断升级诊断
 		"tool.malformed_arguments.guardrail_hit", // internal/agent/loop.go:1285
 		"tool.malformed_arguments.recovered",     // internal/agent/loop.go:1354

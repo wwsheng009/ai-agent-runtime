@@ -1,7 +1,7 @@
 # Team 功能架构与实施状态
 
 > 状态：当前架构基线（current baseline）
-> 核对日期：2026-12-20
+> 核对日期：2026-12-26
 > 范围：`backend/internal/team`、`backend/internal/runtimehost`、`backend/internal/api/runtimeapi`、`backend/internal/toolbroker`、`backend/cmd/aicli`、前端 Team 相关界面
 > 结论：Team 执行内核已落地；产品能力及限制见 §6.2，操作步骤见[用户指南](../user-guide/team.md)。
 
@@ -29,7 +29,7 @@ API、CLI、Tool Broker 和 Web 是入口、宿主或观察面，不另建一套
 | `TeamTemplate` → `TeamRun` | 保留 | 一个可复用定义、一次冻结执行；Plan 收在 Run snapshot，不另建 registry。 |
 | `Task` / `RunWorker` / Session | 保留 | Task 是调度状态，Worker 是 Run 内执行身份，Session 是宿主运行容器；三者不能合并成一个状态对象。 |
 | Supervisor / Orchestrator / WorkerRunner | 保留但不扩层 | 分别负责 Run loop 存活、任务 claim/调度、单任务 Session 执行；它们是机制边界，不是额外产品实体。 |
-| API / CLI 宿主 | 继续收敛重复接线 | 共用 Team 内核是对的；Session 创建、恢复与事件唤醒仍有宿主差异，重复编排应优先合并到共享适配函数，而非再造服务。 |
+| API / CLI 宿主 | 共用 Run 监督、恢复与清理 | `runtimehost` 装配 Supervisor 并回放终态，Orchestrator 持租约恢复 Worker。各宿主提供会话作用域、等待与投递能力。 |
 | AgentControl Task registry | 保留为协议适配 | 它读写同一份 Task 主数据；不要再加一套 Task 表或第二个调度器。 |
 
 因此答案是：**领域架构方向正确；执行真相已收敛到 Run。剩余复杂度应通过减少重复 host glue、退役无消费者旧入口和删除不安全回退来降低，而不是再增加抽象层。**
@@ -222,7 +222,7 @@ flowchart TB
 | --- | --- | --- |
 | 入口层 | `toolbroker`、`runtimeapi`、`aicli chat`、Web | 收集用户意图、暴露工具/API、消费状态；不实现调度真相 |
 | 产品控制面 | Template/Run store、Plan compiler/proposal、preflight、lifecycle commands | 决定配置、冻结输入、Run 控制意图；不是逐任务执行器 |
-| 循环监督 | `runsupervisor` + API/CLI lifecycle hooks | 决定哪些 Run loop 应存活及重启退避；不选择任务、不代替持久 owner lease |
+| 循环监督 | `runsupervisor` + `runtimehost.NewTeamSupervisor` | 扫描 active Run、预检 owner、唤醒与退避重启。Orchestrator 在领取任务前获取持久租约。 |
 | 执行面 | orchestrator、scheduler、lease、registry、runner | Orchestrator 负责 ready/claim/选择；Runner 通过宿主连接驱动 Session；registry 操作同一 Task 主数据 |
 | Session 执行 | Session actor / agent loop | 接受一次带 Run/Worker/Task 上下文的执行请求，实际调用模型与工具；不自行拥有整个 Team Run |
 | 协调面 | mailbox、events、outcome、summary | teammate 协作、事件游标、结构化结果、终态收敛 |
@@ -258,17 +258,21 @@ Runtime API 的产品资源端点当前实际按以下边界注册（`/api/runti
 
 `spawn_team` 别名与 `team_spawn` 工具已删除；Team 的唯一入口是 `team_run_create` + `team_run_start`，`team_wait` 仍作为运行观察面保留。
 
-### 3.3 API、CLI 与 runtimehost：共享内核，不是同一个宿主
+### 3.3 API、CLI 与 runtimehost 的职责
 
 | 边界 | 共同使用的内核 | 仍由各宿主负责 |
 | --- | --- | --- |
-| Runtime API | Team Store、Orchestrator、WorkerRunner、RunSupervisor、terminal/summary | 可信 owner/workspace、HTTP 入口、SessionHub 执行连接、active Run 扫描、事件投影/SSE、worker Session 清理 |
-| 本地 `aicli chat` | 同一套 Team domain/store、Orchestrator、WorkerRunner、RunSupervisor | 本地 actor 连接、当前会话/Run 绑定、适用 Run 选择、非交互 drain、历史镜像及清理 |
-| `internal/runtimehost` | supervisor 配置与 owner advisory check、角色/提案/总结/父报告等共享装配逻辑 | 不是新的 Team aggregate、Task owner 或全权 lifecycle manager；不替两宿主决定 desired runs、执行会话及事件发布策略 |
+| Runtime API | Team Store、Orchestrator、WorkerRunner、RunSupervisor、terminal/summary | 可信 owner/workspace、HTTP、SessionHub、事件投影/SSE、会话状态读取与关闭协议 |
+| 本地 `aicli chat` | 同一套 Team 内核与生命周期 | 本地 actor、按当前 Lead 会话和 Run 绑定过滤、交互恢复、非交互 drain、历史镜像与收件箱关闭信号 |
+| `internal/runtimehost` | 扫描 active Run、租约预检、启动循环、监督事件、终态回放与清理去重 | 宿主注入 Store、Orchestrator、作用域过滤、事件发布及会话操作 |
 | Tool Broker | 调用 Team 产品/Task/outcome 服务 | 按 trusted context 区分产品身份与成员 Task 身份；不是因工具名字带 team 就有权改任意 Run/Task |
 | Web | 通过 Run API 读取同一数据 | 展示、草稿编辑及显式控制请求、事件 cursor/SSE/轮询；没有独立任务调度状态机 |
 
-API 的 `handlerTeamLifecycleService` 与 CLI 的 `localTeamLifecycleService` 分别实现 `DesiredRuns`、`RunLoop`、`OwnerAllowed`、event/settled hooks，再交给共享 `runsupervisor`。`BuildRunSupervisorConfig` 只统一扫描/重启配置，`RunOwnerAllowed` 是避免无效抢占的预检查；真正的 owner acquire/renew 在 `Orchestrator.RunWithWake` 内。
+API 的 `handlerTeamLifecycleService` 与 CLI 的 `localTeamLifecycleService` 都通过 `runtimehost.NewTeamSupervisor` 配置循环。扫描只读，CLI 额外筛选本会话的 Run。`RunOwnerAllowed` 预检后若另一实例先获得租约，当前循环发布 `team.orchestrator.owner_lease_held` 并等待下次扫描。
+
+`Orchestrator.RunWithWake` 获得租约后调用 `RecoverRunWorkers`。SQLite 在同一写事务内核对 owner、fencing token、有效期和 active 状态。对仍有待执行或执行中任务的产品 Run，复用 Start 的冻结快照投影补回缺失的成员 ID、角色键、能力和会话绑定，保留已有行。仅对 `CreateRun` 创建且名册全空的内部 Run，根据任务 assignee 恢复旧绑定。无指派时按任务数和 `MaxTeammates` 生成成员，避免抢占其他 Run 的 ID。
+
+`ReplayTeamTerminalEvents` 从有限的历史页回放任务和完成事件，另读当前总结。`TerminalWorkerCleanup` 合并同一宿主上同一 Run 的并发清理，等待会话收敛最多 10 秒。`CloseTerminalWorkers` 在等待后复核终态，排除 Lead 和重复会话，交由宿主发送关闭请求。
 
 **Supervisor 监督循环，Orchestrator 调度任务，Session actor 执行一次请求。** 三者不能合并为一个“主 agent 管理所有 worker”的概念；模型 Lead 是规划/协作角色，不拥有 durable owner lease，也不是调度权威。
 
@@ -333,7 +337,7 @@ POST /team-templates
 - Pause/resume/cancel 在同一事务核对运行时执行状态（同一 Run ID）的预期状态，提交控制事件、事件序号和一次 Run CAS，不能覆盖已完成但尚未回写的状态。Retry/replan 创建新的草稿 attempt，不修改旧 Run snapshot；幂等重放也必须先校验原 Run 的 owner/workspace。
 - Product Run event cursor 读取同一 Run ID 的运行时 events；新增 SSE stream 和 attempt lineage API。
 - session liveness：在 product runtime wiring 为 store 安装 session existence checker 时，若 teammate 绑定的 session 已不存在，preflight/start 直接报 `teammate_session_missing`，避免先消耗 Run 再失败；未安装 checker 的兼容 store 不应宣称这一能力。
-- Start operation ID 的持久化与重放，便于丢响应后恢复同一操作。
+- Start 持久化 operation ID。若已有启动幂等键，`team_run_start` 将带原始 draft 版本的重试交给 Store 校验幂等键和请求摘要。相同请求返回原操作，首次启动仍检查版本。
 - 终态投影到 `team_runs`；summary state 独立于 terminal state。
 - Team Template 的 DELETE 语义是 archive；Run 只有未启动的 draft 可以删除，非 draft 由 store 拒绝。
 
@@ -528,9 +532,17 @@ Store 生命周期也属于一致性边界：path-backed SQLite store 构造时�
 | 本地回环 Team 身份回退 | ✅ | 当前工作树 `team_authorization.go` + `team_authorization_local_identity_test.go`；远程仍 fail-closed |
 | server 执行与恢复 | ⚠️ | 任务派发需要会话执行服务，重启恢复依赖各存储配置；换库后回放已提交的父会话报告（§5.2） |
 | 同一 session 并发执行多个 Team task | ✅ | Orchestrator 按 session 去重选择，SQLite 普通与 path-claim 两条 claim 路径均在事务中阻止跨 teammate/跨 Team 重复 claim；`running` 和可续租的 `reclaim_pending` 都占用 session，不同 session 保持并行。Roster 中多个 teammate 绑定同一 session 仍由 preflight blocker 明确报出。 |
-| Chat 与 runtime-server 两套 host lifecycle 适配 | 🟡 | 共享 supervisor/orchestrator，终态事件页与可回放类型筛选由 `team.ReadReplayableTeamLifecycleEvents` 统一；宿主的 desired-run 选择、session cleanup、事件/邮箱发布仍按各自能力适配 |
+| Chat 与 runtime-server 生命周期 | ✅ 共用监督和恢复 | `runtimehost/team_lifecycle.go`、`runtimehost/team_terminal.go`、`team/run_worker_recovery.go`。会话范围与关闭协议见 §3.3。 |
 
 ### 6.3 验证记录
+
+**2026-12-26 生命周期与真实 Provider 回归**
+
+在隔离 SQLite 上运行 `scripts/team-goal-driven-live-e2e.go`，模型为 `magpie/opencode-go/deepseek-v4.1-flash`，推理档位为 `high`。Run `trun_d42c1fa675d34a5ab322e3c55b446b57` 在计划应用前启动返回 409，Lead 提案保持草稿版本 1，过期 CAS 返回 409。应用后版本为 2，预检通过，显式 Start 返回 200。分析、独立验证、Lead 综合三项任务全部完成，3 个会话均有角色快照，终态为 `done`，总结为 `ready`，路由和总结回退次数均为 0，耗时 78.741 秒。
+
+同日使用 `scripts/team-run-live-e2e.go` 验证聊天入口。首次草稿已写入，聊天请求在 8 分钟时超时。诊断复跑发现模型只看到 JSON 键名和大小，随后尝试派子任务查找 Run ID。修复协作结果渲染后，模型可读取 Run 标识、版本和预检信息。脚本明确限定聊天只创建草稿，宿主独立检查预检结果并发起 Start。
+
+复验 Run `trun_d1398ff94c77476dbdbaed835828a9bc` 的聊天和 Start 均返回 HTTP 200，状态依次为 `draft → active → done`。三项任务全部完成，总结为 `ready`。来源会话 `session_20261226150614_6Yp1MHp4` 的父邮箱收到 1 条带摘要的 `completed` 终态报告，引用为 `team_run:trun_d1398ff94c77476dbdbaed835828a9bc`。全程 18.997 秒。此脚本保留本机四档路由配置，隔离运行时未注册配置中的 `mdkj`，三项均以 `provider_unresolved` 回退至父路由 `magpie/opencode-go/deepseek-v4.1-flash/high`。未改用户配置。
 
 **2026-12-19 后续验证：真实 provider、浏览器 E2E 与 AI Team Composer**
 
@@ -670,7 +682,7 @@ Store 生命周期也属于一致性边界：path-backed SQLite store 构造时�
 - `rg -i "blueprint" frontend/src frontend/e2e` → 0（Team Template 组件文件名、DOM id、i18n namespace 与视图参数均已收敛）；
 - `spawn_team` 仅作为内部 workflow/analytics 稳定键保留，不再对应任何工具或入口。
 
-未完成项：旧 `teams` / `teammates` 物理表与 `Team` / `Teammate` Go 领域类型、旧 Store CRUD 名称已删除/收敛为 Run/Worker；events/path claims/mailbox receipts/owner leases 已由 migration 53 收敛为 Run-owned 表；运行时仍由既有 orchestrator/宿主 lifecycle 适配层执行，API/CLI/Chat/supervisor 的共享服务边界与 shared task/tool/preflight/outcome 协议中的 `team_id` / `TeammateID` 命名仍待继续收口（P3）；`team_runs.compatibility_mode` 已由 migration 54 删除；`team-blueprint-*`/`blueprints` 命名已从前端组件、DOM id、i18n namespace 与视图参数中删除；浏览器 E2E 与真实 provider 端到端验收未在本轮执行。
+截至 2026-12-26，migrations 50～54 已将 Worker、事件、路径声明、邮箱回执和 owner lease 归入 Run，删除旧 `teams`、`teammates` 和 `team_runs.compatibility_mode`。API、CLI、Chat 的监督与终态处理见 §3.3。AgentControl 共享协议仍沿用部分 `team_id` / `TeammateID` 字段。真实 Provider 验收见 §6.3，浏览器覆盖范围沿用已有记录。
 
 此外，2026-11-26 的实测评审记录了以下端到端证据（本文未重新执行）：
 

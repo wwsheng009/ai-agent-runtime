@@ -64,6 +64,7 @@ type liveResult struct {
 	DraftStatus         string   `json:"draft_status,omitempty"`
 	DraftPreflightReady bool     `json:"draft_preflight_ready"`
 	StartHTTPStatus     int      `json:"start_http_status,omitempty"`
+	StartedStatus       string   `json:"started_status,omitempty"`
 	Status              string   `json:"status,omitempty"`
 	Phase               string   `json:"phase,omitempty"`
 	SummaryState        string   `json:"summary_state,omitempty"`
@@ -250,7 +251,8 @@ func run(configPath, providerName, modelName, reasoning, goal string, budgetToke
 			"content": "Use the published Team in available_teams (" + liveBlueprint + ") to create an inert Team Run draft " +
 				"for this goal: " + goal + " Call team_run_create exactly once with the directory's template_id and version only " +
 				"(do not also pass template_key). " +
-				"Do not call team_run_start. After the tool result, briefly report the run id and stop.",
+				"Do not call any other tools or delegate work. After the tool result, briefly report run.id and stop. " +
+				"The host will review the preflight and start the Run separately.",
 		}},
 		"provider":         providerName,
 		"model":            modelName,
@@ -329,7 +331,10 @@ func run(configPath, providerName, modelName, reasoning, goal string, budgetToke
 	if err := json.Unmarshal(startRecorder.Body.Bytes(), &startPayload); err != nil {
 		return finish("start_decode_failed", fmt.Errorf("decode start response: %w", err))
 	}
-	out.DraftStatus = startPayload.Run.Status
+	out.StartedStatus = startPayload.Run.Status
+	if startPayload.Run.ID != draft.ID || out.StartedStatus != team.TeamRunStatusActive {
+		return finish("unexpected_start", fmt.Errorf("expected active Run %s, got %s (%s)", draft.ID, startPayload.Run.ID, out.StartedStatus))
+	}
 
 	current, err := waitTerminalRun(ctx, store, draft.ID)
 	if err != nil {
@@ -415,18 +420,8 @@ func run(configPath, providerName, modelName, reasoning, goal string, budgetToke
 		}
 	}
 
-	mailboxMessages, err := mailbox.ReadAfter(ctx, draft.SourceSessionID, agentmailbox.ConsumerParent, 0, 20)
-	if err != nil {
-		return finish("mailbox_read_failed", fmt.Errorf("read parent mailbox: %w", err))
-	}
-	out.MailboxCount = len(mailboxMessages)
-	for _, message := range mailboxMessages {
-		if message.Kind == agentmailbox.KindTerminal && strings.Contains(message.ResultRef, draft.ID) {
-			out.MailboxStatus = string(message.Status)
-			out.MailboxResultRef = message.ResultRef
-			out.MailboxSummary = clipLiveText(message.Summary, 240)
-			break
-		}
+	if err := readParentReport(ctx, mailbox, &out); err != nil {
+		return finish("mailbox_read_failed", err)
 	}
 
 	switch {
@@ -438,8 +433,8 @@ func run(configPath, providerName, modelName, reasoning, goal string, budgetToke
 		return finish("summary_empty", errors.New("terminal Team Run has no summary text"))
 	case out.TasksDone != out.TaskCount || out.TaskCount == 0:
 		return finish("tasks_incomplete", fmt.Errorf("%d/%d tasks completed", out.TasksDone, out.TaskCount))
-	case out.MailboxStatus == "" || out.MailboxResultRef == "":
-		return finish("parent_mailbox_missing", errors.New("parent session mailbox did not receive the Team terminal report"))
+	case out.MailboxCount != 1 || out.MailboxStatus != string(agentmailbox.StatusCompleted) || out.MailboxSummary == "":
+		return finish("parent_mailbox_invalid", fmt.Errorf("expected one completed report with a summary for %s, got %d (%s)", draft.ID, out.MailboxCount, out.MailboxStatus))
 	case len(out.RouteModels) == 0:
 		return finish("route_audit_missing", errors.New("no task.route.resolved audit event was recorded"))
 	}
@@ -449,6 +444,37 @@ func run(configPath, providerName, modelName, reasoning, goal string, budgetToke
 		}
 	}
 	return finish("live_team_run_succeeded", nil)
+}
+
+// The summary is committed before the terminal reporter appends its message.
+// Allow the reporter to finish without advancing the parent's consumer cursor.
+func readParentReport(ctx context.Context, mailbox agentmailbox.Store, out *liveResult) error {
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		messages, err := mailbox.ReadAfter(ctx, out.SourceSessionID, agentmailbox.ConsumerParent, 0, 20)
+		if err != nil {
+			return fmt.Errorf("read parent mailbox: %w", err)
+		}
+		for _, msg := range messages {
+			if msg.Kind == agentmailbox.KindTerminal && msg.ResultRef == "team_run:"+out.RunID {
+				out.MailboxCount++
+				out.MailboxStatus = string(msg.Status)
+				out.MailboxResultRef = msg.ResultRef
+				out.MailboxSummary = clipLiveText(msg.Summary, 240)
+			}
+		}
+		if out.MailboxCount > 0 {
+			return nil
+		}
+		select {
+		case <-wait.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 }
 
 func waitTerminalRun(ctx context.Context, store *team.SQLiteStore, runID string) (*team.TeamRun, error) {

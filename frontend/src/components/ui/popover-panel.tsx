@@ -61,7 +61,6 @@ export function PopoverPanel({
 
   useLayoutEffect(() => {
     if (!open || !anchor) {
-      setPosition(null);
       return;
     }
     const place = () => {
@@ -123,7 +122,7 @@ export function PopoverPanel({
     };
   }, [anchor, onClose, open]);
 
-  if (!open || typeof document === "undefined") {
+  if (!open || !anchor || typeof document === "undefined") {
     return null;
   }
 

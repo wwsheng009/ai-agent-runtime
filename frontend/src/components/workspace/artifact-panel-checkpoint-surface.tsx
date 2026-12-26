@@ -1,6 +1,6 @@
 // 由 components/workspace/artifact-panel-checkpoint-surface.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import {
   isCheckpointDetailLoading,
@@ -42,16 +42,11 @@ export function ArtifactPanelCheckpointSurface({
   selectedCheckpointId,
   sessionId,
 }: ArtifactPanelCheckpointSurfaceProps) {
-  const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
-
-  useEffect(() => {
-    // P0-2 机械搬迁：保留原「审计条目变化即同步校正当前选中项」语义。
-     
-    setSelectedAuditId((current) =>
-      pickInitialBacktrackAuditId(backtrackAuditEntries, current),
-    );
-  }, [backtrackAuditEntries]);
-
+  const [auditId, setSelectedAuditId] = useState<string | null>(null);
+  const selectedAuditId = pickInitialBacktrackAuditId(backtrackAuditEntries, auditId);
+  if (auditId !== selectedAuditId) {
+    setSelectedAuditId(selectedAuditId);
+  }
 
   const checkpointFilesForSelection = resolveCheckpointFileEntries(
     checkpointPreviewFiles,

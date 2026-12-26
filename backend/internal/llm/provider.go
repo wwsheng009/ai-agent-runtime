@@ -298,6 +298,32 @@ func (p *ProviderWrapper) modelCapabilities() map[string]agentconfig.ModelCapabi
 	return providerModelCapabilitiesWithFallback(p.config.ModelCapabilities, "", p.config.Type, p.config.BaseURL)
 }
 
+// applyModelCapabilityHeaders applies request headers declared by the selected
+// model after adapter defaults and provider headers have been merged.
+func applyModelCapabilityHeaders(headers map[string]string, model string, capabilities map[string]agentconfig.ModelCapabilitySpec) map[string]string {
+	if len(headers) == 0 {
+		headers = make(map[string]string)
+	}
+	capability, ok := ResolveModelCapabilitySpec(model, capabilities)
+	if !ok {
+		return headers
+	}
+	if userAgent := strings.TrimSpace(capability.UserAgent); userAgent != "" {
+		setHeaderValueCaseInsensitive(headers, "User-Agent", userAgent)
+	}
+	return headers
+}
+
+func setHeaderValueCaseInsensitive(headers map[string]string, key, value string) {
+	for existing := range headers {
+		if strings.EqualFold(existing, key) {
+			headers[existing] = value
+			return
+		}
+	}
+	headers[key] = value
+}
+
 // ResolveModelCapability exposes provider/model capability metadata for runtime
 // features such as auto compaction.
 func (p *ProviderWrapper) ResolveModelCapability(requestedModel string) (string, agentconfig.ModelCapabilitySpec, bool) {
@@ -639,7 +665,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 		RequestBody: requestBody,
 		Headers:     p.config.Headers,
 	}
-	headers := p.adapter.BuildHeaders(adapterConfig)
+	headers := applyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
@@ -905,14 +931,14 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 		RequestBody: requestBody,
 		Headers:     p.config.Headers,
 	}
-	headers := p.adapter.BuildHeaders(adapterConfig)
+	headers := applyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
 
 	// 发送请求
 	client := p.providerHTTPClient(true)
-	resp, err := p.doRequest(client, req)
+	resp, err := p.doStreamingRequest(client, req, bodyBytes, adapterRequest.Model)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:   "provider_wrapper",
@@ -1491,7 +1517,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			RequestBody: requestBody,
 			Headers:     p.config.Headers,
 		}
-		return adapterRequest, requestBody, bodyBytes, p.adapter.BuildHeaders(adapterConfig), nil
+		return adapterRequest, requestBody, bodyBytes, applyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities()), nil
 	}
 
 	adapterRequest, requestBody, bodyBytes, headers, err := buildStreamingBody(request)
@@ -1537,7 +1563,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			httpReq.Header.Set(key, value)
 		}
 
-		resp, err := p.doRequest(client, httpReq)
+		resp, err := p.doStreamingRequest(client, httpReq, bodyBytes, adapterRequest.Model)
 		if err != nil {
 			reportHTTPDebug(attemptCtx, HTTPDebugEvent{
 				Source:   "provider_wrapper",

@@ -9,7 +9,7 @@ import type {
 import type { RuntimeAvailableTeam } from "@/types/runtime";
 
 type TeamDirectoryState = {
-  status: "idle" | "loading" | "ready" | "error";
+  status: "idle" | "ready" | "error";
   teams: RuntimeAvailableTeam[];
 };
 
@@ -18,6 +18,13 @@ const EMPTY_STATE: TeamDirectoryState = { status: "idle", teams: [] };
 export function useComposerTeamDirectory(enabled: boolean) {
   const { t } = useTranslation("workspace");
   const [state, setState] = useState<TeamDirectoryState>(EMPTY_STATE);
+  const [wasEnabled, setWasEnabled] = useState(enabled);
+  if (enabled !== wasEnabled) {
+    setWasEnabled(enabled);
+    if (enabled) {
+      setState(EMPTY_STATE);
+    }
+  }
 
   useEffect(() => {
     if (!enabled) {
@@ -25,7 +32,6 @@ export function useComposerTeamDirectory(enabled: boolean) {
     }
     const controller = new AbortController();
     let current = true;
-    setState({ status: "loading", teams: [] });
     void listRuntimeTeamDirectory({ limit: 100, signal: controller.signal })
       .then((response) => {
         if (current) {
@@ -44,6 +50,7 @@ export function useComposerTeamDirectory(enabled: boolean) {
     };
   }, [enabled]);
 
+  const status = state.status === "idle" ? "loading" : state.status;
   const group = useMemo<ComposerReferenceGroup>(() => {
     const items: ComposerReferenceItem[] = state.teams.map((team) => ({
       id: team.template_id,
@@ -63,9 +70,7 @@ export function useComposerTeamDirectory(enabled: boolean) {
       team,
     }));
     const effectiveStatus = enabled
-      ? state.status === "idle"
-        ? "loading"
-        : state.status
+      ? status
       : state.teams.length > 0
         ? "ready"
         : undefined;
@@ -86,7 +91,7 @@ export function useComposerTeamDirectory(enabled: boolean) {
           ? t("composer.references.teamsEmpty")
           : undefined,
     };
-  }, [enabled, state, t]);
+  }, [enabled, state.teams, status, t]);
 
-  return { group, teams: state.teams, status: state.status };
+  return { group, teams: state.teams, status: enabled ? status : state.status };
 }

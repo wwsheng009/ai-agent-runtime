@@ -474,6 +474,10 @@ export const zhWorkspaceBase = {
     },
     // §6.8 托管挂起（parked turn）：等待子 Agent / Team 义务终态期间的常驻状态表达。
     parkedTurn: {
+      waitingForResults: "正在等待子任务结果",
+      attention: "此轮需要处理，请查看会话详情",
+      childAttention: "子任务需要处理，请查看子代理的审批或提问",
+      wakeBlocked: "自动恢复已暂停，仍有未读结果。请发送消息继续读取。",
       waiting: "托管中：等待 {{count}} 个义务",
       // 口径说明：计数来自**子代理身份行目录**（active / waiting_* / closed|ended / stale），
       // 不是 team_tasks 账本。因此这里必须说「子代理」，不能说「任务」——

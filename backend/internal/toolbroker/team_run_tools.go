@@ -378,10 +378,14 @@ func (b *Broker) executeTeamRunStart(
 	if current == nil || current.WorkspaceID != identity.WorkspaceID {
 		return nil, nil, fmt.Errorf("Team Run not found")
 	}
-	if current.Version != expectedVersion {
+	idempotencyKey := teamRunToolIdempotencyKey("start", runID, toolCallID)
+	// StartTeamRun checks the durable idempotency key before the optimistic
+	// version. Keep that ordering here as well. A client can time out after a
+	// successful commit and replay the same tool call with the original draft
+	// version. Rejecting it here would turn a safe replay into a false conflict.
+	if current.Version != expectedVersion && current.StartIdempotencyKeyHash == "" {
 		return nil, nil, fmt.Errorf("expected_version %d does not match current Team Run version %d", expectedVersion, current.Version)
 	}
-	idempotencyKey := teamRunToolIdempotencyKey("start", runID, toolCallID)
 	run, err := starter.StartTeamRun(ctx, team.TeamRunStartRequest{
 		OwnerID:         identity.OwnerID,
 		WorkspaceID:     identity.WorkspaceID,

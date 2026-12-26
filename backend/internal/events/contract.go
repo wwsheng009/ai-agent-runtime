@@ -95,6 +95,10 @@ var runtimeEventContracts = []Contract{
 	{Type: "session_compact_failed", Channels: ChannelSessionStore},
 	{Type: "session_start", Channels: ChannelSessionStore, PersistCritical: true},
 	{Type: "session_end", Channels: ChannelSessionStore, PersistCritical: true},
+	{Type: "parent.turn.waiting", Channels: ChannelSessionStore, PersistCritical: true},
+	{Type: "parent.turn.attention_required", Channels: ChannelSessionStore, PersistCritical: true},
+	{Type: "parent.turn.finalized", Channels: ChannelSessionStore, PersistCritical: true},
+	{Type: "parent.turn.canceled", Channels: ChannelSessionStore, PersistCritical: true},
 	{Type: "session_interrupted", Channels: ChannelSessionStore, PersistCritical: true},
 	{Type: "context_reconciled", Channels: ChannelSessionStore},
 	// Goal driver evaluation audit: one row per decision, data-minimal
@@ -230,6 +234,7 @@ var runtimeEventContracts = []Contract{
 	{Type: "assistant.delta"},
 	{Type: "tool.reduced"},
 	{Type: "tool.denied"},
+	{Type: "tool.call_id_collision_repaired"},
 	// 子代理 surface-mismatch 熔断升级的一次性诊断事件：当前只在 agent loop
 	// 内消费，尚无 chat 侧消费者；登记为 0 通道，避免它被当成未知类型。
 	{Type: "tool.surface_mismatch"},

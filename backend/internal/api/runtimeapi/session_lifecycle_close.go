@@ -241,7 +241,7 @@ func (h *Handler) stopSessionForTerminalStateWithOptions(parent context.Context,
 				state.LastRunTerminalReason == strings.TrimSpace(reason)
 			if done == nil {
 				explicitlyCanceled = before != nil && before.CurrentTurnID != "" &&
-					(before.TurnPhase == chat.ParentTurnPhaseWaiting || before.HasPendingInteraction()) &&
+					(before.WatchingMailbox() || before.HasPendingInteraction()) &&
 					explicitlyCanceled
 			}
 			hub.StopAsync(sessionID)

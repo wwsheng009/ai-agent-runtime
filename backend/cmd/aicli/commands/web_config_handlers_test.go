@@ -137,6 +137,9 @@ func TestHandleChatWebAPIConfig_NoSession(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	snap := decodeConfigSnapshot(t, rec.Body.String())
+	if snap.CodexUserAgentContext.Architecture == "" || snap.CodexUserAgentContext.OS == "" {
+		t.Fatalf("codex_user_agent_context missing host details: %+v", snap.CodexUserAgentContext)
+	}
 	if len(snap.Providers) != 0 {
 		t.Fatalf("providers = %d, want 0", len(snap.Providers))
 	}

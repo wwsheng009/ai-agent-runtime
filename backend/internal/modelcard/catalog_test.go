@@ -107,6 +107,37 @@ func TestMergeCapabilityPreservesExistingFields(t *testing.T) {
 	}
 }
 
+func TestMergeCapabilityPreservesTransportPreferences(t *testing.T) {
+	explicitFalse := false
+	explicitTrue := true
+	existing := agentconfig.ModelCapabilitySpec{
+		UserAgent:        "model-agent/2",
+		PreferWebsockets: &explicitFalse,
+	}
+	remote := agentconfig.ModelCapabilitySpec{
+		UserAgent:        "remote-agent/1",
+		PreferWebsockets: &explicitTrue,
+	}
+	got := MergeCapability(existing, remote, agentconfig.ModelCapabilitySpec{}, agentconfig.ModelCapabilitySpec{})
+	if got.UserAgent != "model-agent/2" || got.PreferWebsockets == nil || *got.PreferWebsockets {
+		t.Fatalf("explicit local transport preferences must win: %+v", got)
+	}
+	clone := CloneCapabilitySpec(got)
+	*clone.PreferWebsockets = true
+	if *got.PreferWebsockets {
+		t.Fatal("CloneCapabilitySpec must deep-copy PreferWebsockets")
+	}
+	fields := CapabilityFieldNames(got)
+	if !containsString(fields, "user_agent") || !containsString(fields, "prefer_websockets") {
+		t.Fatalf("transport capability field names missing: %v", fields)
+	}
+	changed := got
+	changed.PreferWebsockets = &explicitTrue
+	if CapabilitySpecsEqual(got, changed) {
+		t.Fatal("explicit false and true transport preferences must differ")
+	}
+}
+
 func TestMergeCapabilityPreferCardOverwritesCardManagedFields(t *testing.T) {
 	existing := agentconfig.ModelCapabilitySpec{
 		InputModalities:        []string{"text"},

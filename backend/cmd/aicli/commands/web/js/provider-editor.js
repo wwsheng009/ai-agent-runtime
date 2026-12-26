@@ -365,6 +365,8 @@ function showConfigEditor(show) {
 // 转换为“显式清空”语义（0 / false / 空数组），即从 config.yaml 移除该字段。
 function emptyModelDraft() {
   return {
+    user_agent: "",
+    prefer_websockets: null,
     reasoning_model: false,
     reasoning_efforts: [],
     reasoning_effort_budgets: {},
@@ -386,6 +388,24 @@ function emptyModelDraft() {
     image_generation: false,
     images_generations_api: false
   };
+}
+
+// A bare Codex CLI version is expanded to its stable originator/version token.
+// Full User-Agent values remain untouched for callers that know the host details.
+function normalizeModelUserAgent(value) {
+  var input = String(value || "").trim();
+  if (/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(input)) {
+    var host = (configData && configData.codex_user_agent_context) || {};
+    var osName = String(host.os || "unknown");
+    if (osName === "windows") { osName = "Windows"; }
+    else if (osName === "darwin") { osName = "macOS"; }
+    else if (osName === "linux") { osName = "Linux"; }
+    var osVersion = String(host.os_version || "unknown");
+    var architecture = String(host.architecture || "unknown");
+    var terminal = String(host.terminal || "unknown");
+    return "codex_cli_rs/" + input + " (" + osName + " " + osVersion + "; " + architecture + "; " + terminal + ")";
+  }
+  return input;
 }
 
 // 输入模态词表（与 config.yaml 的 model_capabilities.<model>.input_modalities 对应）。
@@ -461,6 +481,10 @@ function providerModelDraft(provider, model) {
   (provider.models || []).forEach(function (m) {
     if (m && m.name === model) {
       var draft = emptyModelDraft();
+      draft.user_agent = m.user_agent || "";
+      draft.prefer_websockets = (m.prefer_websockets === true || m.prefer_websockets === false)
+        ? m.prefer_websockets
+        : null;
       draft.reasoning_model = !!m.reasoning_model;
       draft.reasoning_efforts = (m.reasoning_efforts || []).slice();
       draft.reasoning_effort_budgets = Object.assign({}, m.reasoning_effort_budgets || {});
@@ -491,6 +515,10 @@ function providerModelDraft(provider, model) {
 function modelDraftFromMetadata(meta) {
   var draft = emptyModelDraft();
   if (!meta) { return draft; }
+  draft.user_agent = meta.user_agent || "";
+  draft.prefer_websockets = (meta.prefer_websockets === true || meta.prefer_websockets === false)
+    ? meta.prefer_websockets
+    : null;
   draft.reasoning_model = !!meta.reasoning_model;
   draft.reasoning_efforts = (meta.reasoning_efforts || []).slice();
   draft.reasoning_effort_budgets = Object.assign({}, meta.reasoning_effort_budgets || {});
@@ -644,6 +672,7 @@ function uniqueModels(models) {
 // `model_capabilities: {model: {}}` 噪音节点。
 function modelDraftIsEmpty(d) {
   if (!d) { return true; }
+  if (String(d.user_agent || "").trim() || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
   if (d.reasoning_model || d.supports_remote_compact || d.image_generation || d.images_generations_api) { return false; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { return false; }
   if (effectiveInlineReasoningMode(d)) { return false; }
@@ -680,6 +709,9 @@ function modelSummaryChips(model, d) {
   if ((d.input_modalities || []).length) { add(d.input_modalities.join("/"), "modalities"); }
   if (d.image_generation) { add("图像生成", "tool"); }
   if (d.images_generations_api) { add("images API", "tool"); }
+  if (String(d.user_agent || "").trim()) { add("UA", "contract"); }
+  if (d.prefer_websockets === true) { add("WebSocket", "contract"); }
+  else if (d.prefer_websockets === false) { add("HTTP", "contract"); }
   if (!chips.length) {
     return '<span class="cfg-model-chip empty">未配置</span>';
   }
@@ -1001,6 +1033,19 @@ function renderModelEditorPanel() {
   // 再说「是/否」），而不是掉到下一段里去——否则 reasoning 的开关会看起来
   // 属于它下面的预算文本域。
   var body =
+    section("请求传输",
+      grid(
+        textField("user_agent", "User-Agent / Codex 版本", d.user_agent || "", "如 0.180.0，或填写完整 UA",
+          "只填版本号会按本机系统、架构和终端生成 Codex 风格完整 UA；填写完整值则原样发送") +
+        selectField("prefer_websockets", "Codex WebSocket", d.prefer_websockets === null || d.prefer_websockets === undefined
+          ? ""
+          : String(d.prefer_websockets), [
+          { value: "", label: "未声明（使用默认 HTTP）" },
+          { value: "true", label: "启用 WebSocket，失败时回退 HTTP" },
+          { value: "false", label: "使用 HTTP" }
+        ], "model_capabilities.<model>.prefer_websockets：仅 Codex Responses 流式请求生效")
+      )
+    ) +
     section("令牌预算", grid(
       numField("max_context_tokens", "上下文窗口", d.max_context_tokens, "如 200000",
         "model_capabilities.<model>.max_context_tokens：上下文窗口大小（tokens）") +
@@ -1076,6 +1121,8 @@ function renderModelEditorPanel() {
 function modelConfiguredCount(d) {
   if (!d) { return 0; }
   var n = 0;
+  if (String(d.user_agent || "").trim()) { n++; }
+  if (d.prefer_websockets === true || d.prefer_websockets === false) { n++; }
   if (d.reasoning_model) { n++; }
   if (d.reasoning_efforts && d.reasoning_efforts.length) { n++; }
   if (d.reasoning_effort_budgets && Object.keys(d.reasoning_effort_budgets).length) { n++; }
@@ -1106,7 +1153,7 @@ function collectModelDrafts() {
     var el = controls[i];
     var field = el.getAttribute("data-field");
     if (el.type === "checkbox") { d[field] = el.checked; }
-    else if (field === "replay_reasoning_content") {
+    else if (field === "replay_reasoning_content" || field === "prefer_websockets") {
       d[field] = el.value === "" ? null : el.value === "true";
     } else if (field === "reasoning_efforts" || field === "input_modalities") {
       d[field] = listFromText(el.value);
@@ -1163,6 +1210,10 @@ function saveProvider(ev) {
     var d = cfgModelDraft[model];
     if (!d) { return; }
     capabilities[model] = {
+      user_agent: normalizeModelUserAgent(d.user_agent),
+      prefer_websockets: (d.prefer_websockets === true || d.prefer_websockets === false)
+        ? d.prefer_websockets
+        : null,
       reasoning_model: !!d.reasoning_model,
       reasoning_efforts: (d.reasoning_efforts || []).slice(),
       reasoning_effort_budgets: Object.assign({}, d.reasoning_effort_budgets || {}),

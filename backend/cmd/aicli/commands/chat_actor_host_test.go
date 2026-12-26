@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
@@ -4328,6 +4329,11 @@ func TestLocalTeamLifecycleService_SyncLoopsRepairsActiveTeamWithoutTeammates(t 
 
 	lifecycle.SyncLoops()
 
+	// Repair runs inside the asynchronous loop, after lease acquisition.
+	require.Eventually(t, func() bool {
+		workers, err := store.ListRunWorkers(context.Background(), teamID)
+		return err == nil && len(workers) == 2
+	}, 3*time.Second, 10*time.Millisecond)
 	teammates, err := store.ListRunWorkers(context.Background(), teamID)
 	if err != nil {
 		t.Fatalf("ListTeammates: %v", err)

@@ -76,12 +76,64 @@ func (h *localChatRuntimeHost) wireLocalGoalDriver() {
 	writeSessionDebugInfo(session, "[goal] driver subscribed run terminal events (default-on; AICLI_GOAL_DRIVER_DISABLED to opt out)", false)
 }
 
+// observeMailboxPhase runs at event ingress, before asynchronous rendering.
+// A session_end can close an episode while its logical turn remains parked.
+func (s *ChatSession) observeMailboxPhase(event runtimeevents.Event) bool {
+	var parked bool
+	switch event.Type {
+	case runtimechat.EventSessionStart, runtimechat.EventSessionInterrupted, "parent.turn.finalized", "parent.turn.canceled":
+	case "parent.turn.waiting", "parent.turn.attention_required":
+		parked = true
+	case runtimechat.EventSessionEnd:
+		switch runtimechat.ParentTurnPhase(goalDriverPayloadString(event.Payload["turn_phase"])) {
+		case runtimechat.ParentTurnPhaseWaiting, runtimechat.ParentTurnPhaseAttention:
+			parked = true
+		case runtimechat.ParentTurnPhaseFinalized, runtimechat.ParentTurnPhaseCanceled:
+		default:
+			return true // Legacy, unphased run.
+		}
+	default:
+		return true
+	}
+	turn := goalDriverPayloadString(event.Payload["turn_id"])
+	episode := goalDriverPayloadString(event.Payload["episode_id"])
+	if turn == "" {
+		return true
+	}
+	s.goalDriverTerminalMu.Lock()
+	defer s.goalDriverTerminalMu.Unlock()
+	if event.Type == runtimechat.EventSessionStart && !payloadBoolValue(event.Payload, "mailbox_resume") {
+		s.mailboxTurnID, s.mailboxEpisodeID = turn, episode
+	} else if s.mailboxTurnID != "" && s.mailboxTurnID != turn {
+		return false
+	} else if event.Type != runtimechat.EventSessionStart && s.mailboxEpisodeID != "" && episode != "" && s.mailboxEpisodeID != episode {
+		return false
+	}
+	if parked {
+		if _, done := s.goalDriverSeenTurns[turn]; done {
+			return false
+		}
+	}
+	s.mailboxTurnID = turn
+	if episode != "" {
+		s.mailboxEpisodeID = episode
+	}
+	s.actorTurnWaitingForMailbox.Store(parked)
+	return true
+}
+
 // observeGoalDriverTerminal 是 driver 的单一评估入口：任何来源的 run 终态
 // （前台轮 / supervision wake 内部轮 / 远程提交 / 错误恢复轮）都经此重新评估。
 // 此处只读 atomics 与会话基本字段（不读 goal 元数据）；实际的目标态判定在 kick
 // 消费后的决策循环内完成——回调线程与主循环的并发接触面因此保持最小。
 func observeGoalDriverTerminal(session *ChatSession, event runtimeevents.Event) {
 	if session == nil || !session.goalDriverEnabled {
+		return
+	}
+	if !session.observeMailboxPhase(event) {
+		return
+	}
+	if !runtimechat.IsFinalSessionEnd(event.Payload) {
 		return
 	}
 	if key := goalDriverTerminalKey(event); key != "" && !session.markGoalDriverTerminalSeen(key) {

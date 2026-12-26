@@ -59,22 +59,15 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(
-    HTMLSelectElement.prototype,
-    "value",
-  )?.set;
-  setter?.call(select, value);
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
 describe("SessionSearchDialog", () => {
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
   let container: HTMLDivElement;
   let root: Root | null;
   const onClose = vi.fn();
   const onSelectSession = vi.fn();
 
   beforeEach(() => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -86,6 +79,7 @@ describe("SessionSearchDialog", () => {
   });
 
   afterEach(() => {
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     if (root) {
       act(() => root?.unmount());
     }
@@ -116,8 +110,8 @@ describe("SessionSearchDialog", () => {
 
   function stateSelect() {
     return document.body.querySelector(
-      'select[aria-label="状态"]',
-    ) as HTMLSelectElement | null;
+      'button[aria-haspopup="listbox"][aria-label="状态"]',
+    ) as HTMLButtonElement | null;
   }
 
   async function submitSearch() {
@@ -138,16 +132,17 @@ describe("SessionSearchDialog", () => {
     const input = tagInput();
     const select = stateSelect();
     expect(input).toBeInstanceOf(HTMLInputElement);
-    expect(select).toBeInstanceOf(HTMLSelectElement);
+    expect(select).toBeInstanceOf(HTMLButtonElement);
 
     await act(async () => {
       if (input) {
         setInputValue(input, "support, billing");
       }
-      if (select) {
-        setSelectValue(select, "archived");
-      }
+      select?.click();
     });
+    const archived = document.querySelector<HTMLElement>('[role="option"][title="已归档"]');
+    expect(archived).not.toBeNull();
+    act(() => archived?.click());
 
     await submitSearch();
 

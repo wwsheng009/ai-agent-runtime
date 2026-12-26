@@ -35,10 +35,7 @@ const sorted = (values: readonly string[]) => [...values].sort();
 // ChannelSessionStore | ChannelTailOnly，写侧由 ProducerPersistedEvent 去重）。
 // 除此之外，落盘类型与 live-only / tail-only 仍互斥。
 //
-// 口径 = 生成物里同时含 session_store 与 tail_only 的类型（当前 10 个：2026-09-26
-// §6.8 托管挂起新增 turn.suspended / turn.resumed；重试耗尽新增
-// turn.results_unconsumed）。注册表
-// 扩容新增双通道类型时本清单需同步，否则下面的互斥断言先失败（它正是这么用的）。
+// 这里仅列出当前注册表中同时含 session_store 与 tail_only 的类型。
 const DUAL_CHANNEL_TAIL_TYPES = new Set<string>([
   "parent.finalization.stable_sequence_retry",
   "subagent.attempt.finished",
@@ -49,10 +46,6 @@ const DUAL_CHANNEL_TAIL_TYPES = new Set<string>([
   "subagent.batch.timed_out",
   "subagent.completed",
   "subagent.route.resolved",
-  "subagent.suspension.unavailable",
-  "turn.results_unconsumed",
-  "turn.resumed",
-  "turn.suspended",
 ]);
 
 describe("runtime 事件契约（前端消费路径覆盖）", () => {
@@ -148,12 +141,7 @@ describe("runtime 事件契约（前端消费路径覆盖）", () => {
 
   it("前端派生名单回归锁（Batch 2 派生口径 + 注册表扩容同步）", () => {
     // 落盘生命周期行 = PERSISTED − 助手增量 − 工具帧桥 − provenance（派生口径见
-    // lib/trajectory/recovery.ts）。注册表扩容后需同步本清单：2026-09-22 `071f128e`
-    // 补齐 46 个已登记类型（main_agent.route_* / llm.* / subagent.batch.* 等）后，
-    // 本名单由 13 → 28 条——锁的语义是「每次扩容都被显式复核」，不是「永远等于
-    // Batch 2 当天的字面量」。2026-09-29 `559fd687`（LSP 观测域）登记
-    // `lsp.request.finished`（A 通道 session_store 事件，前端观测面板已消费）后
-    // 为 35 条（本轮补齐 goal.driver / parent.finalization / subagent.attempt）。
+    // lib/trajectory/recovery.ts）。注册表变更时需逐项复核本清单。
     expect(sorted([...RUNTIME_EVENT_TYPES])).toEqual([
       "agent.reclaimed",
       "approval_requested",
@@ -171,6 +159,10 @@ describe("runtime 事件契约（前端消费路径覆盖）", () => {
       "main_agent.route_prediction_invalid",
       "main_agent.route_prediction_unresolvable",
       "parent.finalization.stable_sequence_retry",
+      "parent.turn.attention_required",
+      "parent.turn.canceled",
+      "parent.turn.finalized",
+      "parent.turn.waiting",
       "session.routing_changed",
       "session_compact_completed",
       "session_compact_failed",
@@ -187,10 +179,6 @@ describe("runtime 事件契约（前端消费路径覆盖）", () => {
       "subagent.batch.timed_out",
       "subagent.completed",
       "subagent.route.resolved",
-      "subagent.suspension.unavailable",
-      "turn.results_unconsumed",
-      "turn.resumed",
-      "turn.suspended",
     ]);
     expect(sorted([...ASSISTANT_RUNTIME_EVENT_TYPES])).toEqual([
       "assistant.image_progress",

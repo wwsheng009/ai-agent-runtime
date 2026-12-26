@@ -39,19 +39,12 @@ export function ArtifactDetailDialog({
   const previewPanelId = useId();
   const sourcePanelId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [preferredView, setPreferredView] = useState<"preview" | "source">(
-    "preview",
-  );
-
-  useEffect(() => {
-    if (!artifact) {
-      return;
-    }
-
-    // P0-2 机械搬迁：保留原「artifact 切换时同步 reading mode」语义。
-     
-    setPreferredView(artifact.previewHtml ? "preview" : "source");
-  }, [artifact, artifact?.id, artifact?.previewHtml]);
+  const [viewArtifact, setViewArtifact] = useState(artifact);
+  const [preferredView, setPreferredView] = useState<"preview" | "source">("preview");
+  if (viewArtifact !== artifact) {
+    setViewArtifact(artifact);
+    setPreferredView("preview");
+  }
 
   useDialogLifecycle(open, onClose);
   useFocusTrap(panelRef, open);

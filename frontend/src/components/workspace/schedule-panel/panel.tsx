@@ -360,23 +360,20 @@ export function SchedulePanel({
     setCreateForm(emptyCreateForm(sessionId));
   }, [sessionId]);
 
-  useEffect(() => {
-    if (!createRequest?.key) {
-      return;
+  const [handledKey, setHandledKey] = useState<string>();
+  if (handledKey !== createRequest?.key) {
+    setHandledKey(createRequest?.key);
+    if (createRequest?.key) {
+      setCreateError(null);
+      setCreateFieldErrors({});
+      setCreateForm({ ...emptyCreateForm(sessionId), ...createRequest.preset });
     }
-    setCreateError(null);
-    setCreateFieldErrors({});
-    setCreateForm({
-      ...emptyCreateForm(sessionId),
-      ...createRequest.preset,
-    });
-    onCreateRequestHandled?.(createRequest.key);
-  }, [
-    createRequest?.key,
-    createRequest?.preset,
-    onCreateRequestHandled,
-    sessionId,
-  ]);
+  }
+  useEffect(() => {
+    if (handledKey) {
+      onCreateRequestHandled?.(handledKey);
+    }
+  }, [handledKey, onCreateRequestHandled]);
 
   const closeCreate = useCallback(() => {
     if (creating) {

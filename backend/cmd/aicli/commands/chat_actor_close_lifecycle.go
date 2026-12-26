@@ -113,7 +113,7 @@ func (r *localActorRegistry) stopLocalAgentForTerminalState(ctx context.Context,
 				state.LastRunTerminalReason == "agent_session_closed"
 			if done == nil {
 				explicitlyCanceled = before != nil && before.CurrentTurnID != "" &&
-					(before.TurnPhase == runtimechat.ParentTurnPhaseWaiting || before.HasPendingInteraction()) &&
+					(before.WatchingMailbox() || before.HasPendingInteraction()) &&
 					explicitlyCanceled
 			}
 			r.Host.SessionHub.StopAsync(sessionID)

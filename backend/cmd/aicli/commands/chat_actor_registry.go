@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -5642,15 +5641,4 @@ func (r *localActorRegistry) resolveMailboxSessionTargets(ctx context.Context, m
 	}
 	sort.Strings(resolved)
 	return resolved, nil
-}
-
-var localSessionSegmentPattern = regexp.MustCompile(`[^a-z0-9]+`)
-
-func normalizeLocalSessionSegment(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return ""
-	}
-	value = localSessionSegmentPattern.ReplaceAllString(value, "_")
-	return strings.Trim(value, "_")
 }

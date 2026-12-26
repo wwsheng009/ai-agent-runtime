@@ -1,0 +1,56 @@
+diff --git a/backend/internal/chat/actor_mailbox.go b/backend/internal/chat/actor_mailbox.go
+index 06a7dc72..1c2db88f 100644
+--- a/backend/internal/chat/actor_mailbox.go
++++ b/backend/internal/chat/actor_mailbox.go
+@@ -21,6 +21,8 @@ import (
+ const mailboxWaitPollInterval = 250 * time.Millisecond
+ const mailboxWakeLimit = 32
+ 
++var errMailboxWakeBlocked = errors.New("mailbox wake budget exhausted or cursor stalled")
++
+ type mailboxWake struct {
+ 	turnID string
+ 	seq    int64
+@@ -81,7 +83,9 @@ func (a *SessionActor) admitMailboxWake(ctx context.Context, wake *mailboxWake)
+ 	}
+ 	budget := &a.mailboxBudget
+ 	if !budget.admitted(wake) {
+-		return fail(errSessionRunSuperseded)
++		// This turn and seq are still current. Retrying the same wake cannot
++		// change the cursor or restore the turn's exhausted allowance.
++		return fail(errMailboxWakeBlocked)
+ 	}
+ 	if a.mailboxLease != nil {
+ 		if err := a.mailboxLease(ctx); err != nil {
+@@ -139,7 +143,17 @@ func (a *SessionActor) watchWaitingMailbox() {
+ 		return
+ 	}
+ 	go func() {
+-		defer a.mailboxBudget.watching.Store(false)
++		defer func() {
++			// Release before checking: a new parked run may have attempted to
++			// start its watcher while this one was processing a stale decision.
++			a.mailboxBudget.watching.Store(false)
++			if a.IsStopped() || a.LeaseLost() {
++				return
++			}
++			if current, ok := a.StateSummary(); ok && current.TurnPhase == ParentTurnPhaseWaiting {
++				a.watchWaitingMailbox()
++			}
++		}()
+ 		ticker := time.NewTicker(mailboxWaitPollInterval)
+ 		defer ticker.Stop()
+ 		wakeCh := a.mailboxWakeChannel()
+@@ -217,7 +231,11 @@ func (a *SessionActor) watchWaitingMailbox() {
+ 				case result := <-wake.reply:
+ 					if result.Err != nil && !errors.Is(result.Err, errSessionRunSuperseded) {
+ 						attentionCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+-						a.mailboxAttentionWithReason(attentionCtx, state.CurrentTurnID, "mailbox_resume_failed")
++						reason := "mailbox_resume_failed"
++						if errors.Is(result.Err, errMailboxWakeBlocked) {
++							reason = "mailbox_wake_blocked"
++						}
++						a.mailboxAttentionWithReason(attentionCtx, state.CurrentTurnID, reason)
+ 						done()
+ 					}
+ 				case <-a.stop:

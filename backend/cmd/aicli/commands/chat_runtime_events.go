@@ -1748,6 +1748,9 @@ func (b *chatRuntimeEventBridge) Handle(event runtimeevents.Event) {
 	if b == nil {
 		return
 	}
+	if b.session != nil && b.isPrimarySessionEvent(event) {
+		b.session.observeMailboxPhase(event)
+	}
 	if event.Type == runtimechat.EventToolFinished {
 		b.rememberTodoSnapshotFromEvent(event)
 	}

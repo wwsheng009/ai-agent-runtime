@@ -424,6 +424,10 @@ type ChatSession struct {
 	// actorTurnWaitingForMailbox marks a parent turn parked by the mailbox gate.
 	// The foreground teardown must not freeze that parked turn as completed.
 	actorTurnWaitingForMailbox atomic.Bool
+	// Protected by goalDriverTerminalMu. Reject late tails from earlier turns
+	// and earlier mailbox episodes of the same turn.
+	mailboxTurnID    string
+	mailboxEpisodeID string
 	// agentTranscriptFollow 是 /agent follow 的 popup live 订阅状态（G4）。
 	// 指针类型：互斥量随指针传递，避免 ChatSession 值拷贝复制锁；订阅只由
 	// start/stopChatAgentTranscriptFollow 与 clearChatAgentTranscriptPopup 收口。

@@ -228,6 +228,7 @@ export const enRuntimeConfigEditorProviders = {
         chipImageGeneration: "image generation",
         chipImagesApi: "images API",
         sections: {
+          transport: "Request transport",
           reasoning: "Reasoning",
           inlineReasoning: "Inline reasoning detection",
           context: "Context & output",
@@ -236,6 +237,14 @@ export const enRuntimeConfigEditorProviders = {
           nativeTools: "Native tools",
         },
         fields: {
+          userAgent: "Model User-Agent",
+          userAgentHint:
+            "Override User-Agent for this model. Leave empty to inherit provider or global headers.",
+          userAgentPlaceholder: "codex_cli_rs/0.112.0 (Windows; x86_64)",
+          preferWebsockets: "Codex WebSocket",
+          preferWebsocketsHint:
+            "Codex Responses only. Prefer response.create over WebSocket and fall back to HTTP when the handshake is rejected.",
+          preferWebsocketsToggle: "Prefer WebSocket transport",
           reasoningModel: "Reasoning model",
           reasoningModelHint:
             "Explicitly mark this model as a reasoning / thinking model; the runtime no longer infers it from effort levels.",

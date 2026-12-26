@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 )
 
 // reconcilePendingRequiredTasks runs one bounded required-task watchdog pass.
@@ -73,34 +73,11 @@ func (h *Handler) requiredTaskLiveness(ctx context.Context, task agentmailbox.Re
 		}
 	}
 
-	runtimeStore := h.getSessionRuntimeStore()
-	if runtimeStore != nil {
-		state, err := chat.LoadRuntimeStateForInspection(ctx, runtimeStore, childSessionID)
-		if err != nil {
-			return "", "", err
-		}
-		if state != nil {
-			switch state.Status {
-			case chat.SessionRunning, chat.SessionWaitingApproval,
-				chat.SessionWaitingInput, chat.SessionRewinding:
-				leaseStore := h.getSessionLeaseStore()
-				if leaseStore == nil {
-					return agentmailbox.RequiredTaskLivenessNoLease, "child runtime claims progress without an execution lease store", nil
-				}
-				lease, leaseErr := leaseStore.GetLease(ctx, childSessionID)
-				if leaseErr != nil {
-					return "", "", leaseErr
-				}
-				if lease == nil || !lease.ExpiresAt.After(time.Now().UTC()) {
-					return agentmailbox.RequiredTaskLivenessNoLease, "child runtime claims progress without a live lease", nil
-				}
-				return agentmailbox.RequiredTaskLivenessAlive, "", nil
-			case chat.SessionStopped:
-				return agentmailbox.RequiredTaskLivenessIdle, "child session is stopped without a terminal report", nil
-			}
-		}
+	state, err := chat.LoadRuntimeStateForInspection(ctx, h.getSessionRuntimeStore(), childSessionID)
+	if err != nil {
+		return "", "", err
 	}
-	return agentmailbox.RequiredTaskLivenessIdle, "child session has no active execution", nil
+	return runtimehost.RequiredTaskLiveness(ctx, childSessionID, state, h.getSessionLeaseStore(), h.ParentCoordinator(), h.AgentMailboxStore())
 }
 
 func (h *Handler) wakeStalledRequiredTask(ctx context.Context, task agentmailbox.RequiredTaskWatchState) error {

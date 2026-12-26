@@ -11,6 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 )
 
@@ -21,10 +22,26 @@ import (
 const mailboxWaitPollInterval = 250 * time.Millisecond
 const mailboxWakeLimit = 32
 
+const childAttentionReason = "child_attention_required"
+
+var (
+	errMailboxWakeLimit     = errors.New("mailbox wake budget exhausted")
+	errMailboxCursorStalled = errors.New("mailbox wake cursor did not advance")
+)
+
+// WatchingMailbox includes a parked turn temporarily blocked on a child
+// interaction. Infrastructure and budget failures require explicit input.
+func (s *RuntimeState) WatchingMailbox() bool {
+	return s != nil && s.CurrentTurnID != "" && s.CurrentTurnID != s.FinalizedTurnID &&
+		(s.TurnPhase == ParentTurnPhaseWaiting ||
+			(s.TurnPhase == ParentTurnPhaseAttention && s.LastRunTerminalReason == childAttentionReason))
+}
+
 type mailboxWake struct {
-	turnID string
-	seq    int64
-	reply  chan SubmitResult
+	turnID    string
+	episodeID string
+	seq       int64
+	reply     chan SubmitResult
 }
 
 type mailboxWakeBudget struct {
@@ -46,14 +63,27 @@ func (budget *mailboxWakeBudget) record(wake *mailboxWake) {
 }
 
 func (budget *mailboxWakeBudget) admitted(wake *mailboxWake) bool {
+	return budget.check(wake) == nil
+}
+
+func (budget *mailboxWakeBudget) check(wake *mailboxWake) error {
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
-	return budget.turnID != wake.turnID || (wake.seq > budget.seq && budget.count < mailboxWakeLimit)
+	if budget.turnID == wake.turnID {
+		if wake.seq <= budget.seq {
+			return errMailboxCursorStalled
+		}
+		if budget.count >= mailboxWakeLimit {
+			return errMailboxWakeLimit
+		}
+	}
+	return nil
 }
 
 func (wake *mailboxWake) matches(state *RuntimeState) bool {
 	return state != nil && state.Status == SessionIdle && state.TurnPhase == ParentTurnPhaseWaiting &&
-		state.CurrentTurnID == wake.turnID && state.FinalizedTurnID != wake.turnID && !state.HasPendingInteraction()
+		state.CurrentTurnID == wake.turnID && state.CurrentEpisodeID == wake.episodeID &&
+		state.FinalizedTurnID != wake.turnID && !state.HasPendingInteraction()
 }
 
 func (a *SessionActor) admitMailboxWake(ctx context.Context, wake *mailboxWake) bool {
@@ -79,9 +109,8 @@ func (a *SessionActor) admitMailboxWake(ctx context.Context, wake *mailboxWake) 
 	if decision.WakeSeq != wake.seq || decision.Finalize || len(decision.Attention) > 0 {
 		return fail(errSessionRunSuperseded)
 	}
-	budget := &a.mailboxBudget
-	if !budget.admitted(wake) {
-		return fail(errSessionRunSuperseded)
+	if err := a.mailboxBudget.check(wake); err != nil {
+		return fail(err)
 	}
 	if a.mailboxLease != nil {
 		if err := a.mailboxLease(ctx); err != nil {
@@ -135,14 +164,23 @@ func isTerminalMailboxMessage(message team.MailMessage) bool {
 }
 
 func (a *SessionActor) watchWaitingMailbox() {
-	if a == nil || a.agent == nil || a.agent.ParentCoordinator() == nil || !a.mailboxBudget.watching.CompareAndSwap(false, true) {
+	if a == nil || a.agent == nil || a.agent.ParentCoordinator() == nil ||
+		!a.stateWithoutToolSurfaces().WatchingMailbox() || !a.mailboxBudget.watching.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
-		defer a.mailboxBudget.watching.Store(false)
+		defer func() {
+			// Release first. A replacement run may have parked while this
+			// watcher still owned the flag and was finishing an older turn.
+			a.mailboxBudget.watching.Store(false)
+			if !a.IsStopped() && !a.LeaseLost() && a.stateWithoutToolSurfaces().WatchingMailbox() {
+				a.watchWaitingMailbox()
+			}
+		}()
 		ticker := time.NewTicker(mailboxWaitPollInterval)
 		defer ticker.Stop()
 		wakeCh := a.mailboxWakeChannel()
+		failures := 0
 		for {
 			select {
 			case <-a.stop:
@@ -151,104 +189,110 @@ func (a *SessionActor) watchWaitingMailbox() {
 			case <-ticker.C:
 			}
 			state := a.stateWithoutToolSurfaces()
-			if state == nil {
+			if !state.WatchingMailbox() {
 				return
-			}
-			switch state.TurnPhase {
-			case ParentTurnPhaseFinalized, ParentTurnPhaseCanceled, ParentTurnPhaseAttention:
-				return
-			case ParentTurnPhaseRunning, ParentTurnPhaseFinalizing:
-				// A terminal notification may arrive while the parent is still
-				// running. Never preempt that run. The ticker remains as a
-				// catch-up path after the run enters the waiting phase.
-				continue
-			case ParentTurnPhaseWaiting:
 			}
 			if state.Status != SessionIdle || a.activeRunTurnID() != "" || state.HasPendingInteraction() || a.LeaseLost() {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			decision, err := a.agent.ParentTurnDecision(ctx, a.id, state.CurrentTurnID)
-			if err != nil {
-				cancel()
-				continue
-			}
-			// The gate decision is authoritative. Required children that are
-			// still running keep the parent waiting with no fixed timeout: every
-			// terminal outcome (succeeded, failed, canceled, skipped, timed out)
-			// becomes a terminal mailbox message and advances WakeSeq. Only an
-			// explicit child attention report asks for user intervention.
-			// decision.Finalize here means the required-task ledger disappeared
-			// while the turn was parked; surface it instead of spinning forever.
-			if len(decision.Attention) > 0 {
-				a.mailboxAttentionWithReason(ctx, state.CurrentTurnID, "child_attention_required")
-				cancel()
-				return
-			}
-			if decision.Finalize {
-				a.mailboxAttentionWithReason(ctx, state.CurrentTurnID, "mailbox_no_pending_tasks")
-				cancel()
-				return
-			}
-			if decision.WakeSeq == 0 {
-				// Pending required children have not produced a terminal report
-				// yet. Keep waiting on mailbox state.
-				cancel()
-				continue
-			}
-			release := func() {}
-			if a.mailboxTurnGate != nil {
-				release, err = a.mailboxTurnGate(ctx, a.id)
-				if err != nil {
-					cancel()
-					continue
+			if err := a.checkWaitingMailbox(state); err != nil && !errors.Is(err, errSessionRunSuperseded) {
+				failures++
+				if failures == 1 || failures%12 == 0 {
+					logpkg.Warnf("mailbox check failed: session=%s turn=%s failures=%d error=%v", a.id, state.CurrentTurnID, failures, err)
 				}
-			}
-			wake := &mailboxWake{turnID: state.CurrentTurnID, seq: decision.WakeSeq, reply: make(chan SubmitResult, 1)}
-			// A passive continuation is a real model run. Its lifetime is bounded
-			// by the actor's stop/interrupt controls and the agent loop's own
-			// limits; any fixed wall-clock timeout here would abort legitimate
-			// long-running continuations (for example when they wait for more
-			// children).
-			err = a.ContinueAsync(context.Background(), state.CurrentRunMeta, ContinueOption{mailbox: wake})
-			cancel()
-			if err == nil {
 				select {
-				case result := <-wake.reply:
-					if result.Err != nil && !errors.Is(result.Err, errSessionRunSuperseded) {
-						attentionCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-						a.mailboxAttentionWithReason(attentionCtx, state.CurrentTurnID, "mailbox_resume_failed")
-						done()
-					}
 				case <-a.stop:
-					release()
 					return
+				case <-time.After(mailboxWaitPollInterval << min(failures-1, 4)):
 				}
+			} else {
+				failures = 0
 			}
-			release()
 		}
 	}()
 }
 
-func (a *SessionActor) mailboxAttention(ctx context.Context, turnID string) {
-	a.mailboxAttentionWithReason(ctx, turnID, "mailbox_resume_unavailable")
+func (a *SessionActor) checkWaitingMailbox(state *RuntimeState) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	decision, err := a.agent.ParentTurnDecision(ctx, a.id, state.CurrentTurnID)
+	if err != nil {
+		return err
+	}
+	if state.TurnPhase == ParentTurnPhaseAttention {
+		if !decision.ResolvedInteraction || decision.Finalize || len(decision.Attention) != 0 {
+			return nil
+		}
+		if a.mailboxLease != nil {
+			if err := a.mailboxLease(ctx); err != nil {
+				return err
+			}
+		}
+		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseWaiting, "")
+	}
+	if len(decision.Attention) > 0 {
+		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, childAttentionReason)
+	}
+	if decision.Finalize {
+		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_no_pending_tasks")
+	}
+	if decision.WakeSeq == 0 {
+		return nil // No deadline for children that are still running.
+	}
+	if a.mailboxTurnGate != nil {
+		release, err := a.mailboxTurnGate(ctx, a.id)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	wake := &mailboxWake{turnID: state.CurrentTurnID, episodeID: state.CurrentEpisodeID, seq: decision.WakeSeq, reply: make(chan SubmitResult, 1)}
+	// The continuation has the same lifetime as a user run and must
+	// survive a long child execution.
+	if err := a.ContinueAsync(context.Background(), state.CurrentRunMeta, ContinueOption{mailbox: wake}); err != nil {
+		return err
+	}
+	cancel()
+	select {
+	case result := <-wake.reply:
+		if result.Err == nil || errors.Is(result.Err, errSessionRunSuperseded) {
+			return nil
+		}
+		reason := "mailbox_resume_failed"
+		switch {
+		case errors.Is(result.Err, errMailboxWakeLimit):
+			reason = "mailbox_wake_blocked"
+		case errors.Is(result.Err, errMailboxCursorStalled):
+			reason = "mailbox_cursor_stalled"
+		}
+		attentionCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		return a.changeMailboxPhase(attentionCtx, state, ParentTurnPhaseAttention, reason)
+	case <-a.stop:
+		return nil
+	}
 }
 
-func (a *SessionActor) mailboxAttentionWithReason(ctx context.Context, turnID, reason string) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		reason = "mailbox_resume_unavailable"
+func (a *SessionActor) mailboxAttention(ctx context.Context, turnID string) {
+	state := a.stateWithoutToolSurfaces()
+	if state != nil && state.CurrentTurnID == turnID && state.TurnPhase == ParentTurnPhaseWaiting {
+		_ = a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_resume_unavailable")
 	}
+}
+
+func (a *SessionActor) changeMailboxPhase(ctx context.Context, before *RuntimeState, phase ParentTurnPhase, reason string) error {
 	var payload map[string]interface{}
 	err := a.updateState(ctx, func(state *RuntimeState) error {
-		if state.CurrentTurnID != turnID || state.TurnPhase != ParentTurnPhaseWaiting || state.HasPendingInteraction() {
+		if !state.WatchingMailbox() || state.Status != SessionIdle || state.HasPendingInteraction() ||
+			state.CurrentTurnID != before.CurrentTurnID || state.CurrentEpisodeID != before.CurrentEpisodeID ||
+			state.TurnPhase != before.TurnPhase || a.IsStopped() {
 			return errSessionRunSuperseded
 		}
-		state.TurnPhase = ParentTurnPhaseAttention
+		state.TurnPhase = phase
 		state.LastRunTerminalReason = reason
 		state.UpdatedAt = time.Now().UTC()
 		payload = map[string]interface{}{
-			"turn_id": turnID,
+			"turn_id": state.CurrentTurnID,
 			"phase":   string(state.TurnPhase),
 			"reason":  reason,
 		}
@@ -256,6 +300,7 @@ func (a *SessionActor) mailboxAttentionWithReason(ctx context.Context, turnID, r
 		return nil
 	})
 	if err == nil {
-		a.publish(runtimeevents.Event{Type: "parent.turn.attention_required", SessionID: a.id, Payload: payload})
+		a.publish(runtimeevents.Event{Type: "parent.turn." + string(phase), SessionID: a.id, Payload: payload})
 	}
+	return err
 }

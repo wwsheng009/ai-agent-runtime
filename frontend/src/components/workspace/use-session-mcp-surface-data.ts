@@ -52,41 +52,20 @@ export function useSessionMcpSurfaceData({
   const [status, setStatus] = useState<SessionMcpLoadStatus>("loading");
   const [error, setError] = useState("");
 
-  const refresh = useCallback(async () => {
+  const generation = useRef(0);
+  const load = useCallback(() => {
+    const request = ++generation.current;
     const normalizedSessionId = sessionId.trim();
     const normalizedWorkspacePath = workspacePath?.trim() ?? "";
-    setEntries([]);
-    setScope(null);
-    setStatus("loading");
-    setError("");
-
-    if (normalizedWorkspacePath && !normalizedSessionId) {
-      try {
-        const workspace = await listRuntimeWorkspaceMcps(normalizedWorkspacePath);
-        setDisabledNames([]);
-        setTempEnabledNames([]);
-        setEntries(workspace.mcps);
-        setScope(sessionScopeFromWorkspace(workspace));
-        setStatus("ready");
-      } catch (loadError) {
-        setDisabledNames([]);
-        setTempEnabledNames([]);
-        setError(formatMcpError(loadError));
-        setStatus("error");
+    return Promise.all([
+      normalizedWorkspacePath ? listRuntimeWorkspaceMcps(normalizedWorkspacePath) : null,
+      normalizedSessionId ? listRuntimeSessionMcps(normalizedSessionId) : null,
+    ]).then(async ([workspace, scoped]) => {
+      if (generation.current !== request) {
+        return;
       }
-      return;
-    }
-
-    if (normalizedWorkspacePath && normalizedSessionId) {
-      try {
-        const [workspace, scoped] = await Promise.all([
-          listRuntimeWorkspaceMcps(normalizedWorkspacePath),
-          listRuntimeSessionMcps(normalizedSessionId),
-        ]);
-        setDisabledNames(scoped.disabled);
-        setTempEnabledNames(scoped.enabled ?? []);
-        setScope(sessionScopeFromWorkspace(workspace));
-
+      let nextEntries: RuntimeSessionMcpEntry[] = [];
+      if (workspace && scoped) {
         const sessionEntries = scoped.mcps ?? [];
         const sessionEntriesByName = new Map(
           sessionEntries.map((entry) => [
@@ -116,47 +95,56 @@ export function useSessionMcpSurfaceData({
             entry.config?.name?.trim() || entry.status?.name?.trim() || "";
           return entry.source === "global" && !workspaceNames.has(name);
         });
-        setEntries([...workspaceEntries, ...globalFallbackEntries]);
-        setStatus("ready");
-      } catch (loadError) {
-        setDisabledNames([]);
-        setTempEnabledNames([]);
-        setError(formatMcpError(loadError));
-        setStatus("error");
+        nextEntries = [...workspaceEntries, ...globalFallbackEntries];
+      } else if (workspace) {
+        nextEntries = workspace.mcps;
+      } else if (scoped) {
+        // Older servers only return session overrides.
+        nextEntries = scoped.mcps ?? (await listRuntimeMcps()).mcps;
+        if (generation.current !== request) {
+          return;
+        }
       }
-      return;
-    }
-
-    if (!normalizedSessionId) {
+      setDisabledNames(scoped?.disabled ?? []);
+      setTempEnabledNames(scoped?.enabled ?? []);
+      setEntries(nextEntries);
+      setScope(workspace ? sessionScopeFromWorkspace(workspace) : scoped?.scope ?? null);
+      setError("");
+      setStatus("ready");
+    }).catch((loadError) => {
+      if (generation.current !== request) {
+        return;
+      }
       setDisabledNames([]);
       setTempEnabledNames([]);
-      setStatus("ready");
-      return;
-    }
-
-    try {
-      const scoped = await listRuntimeSessionMcps(normalizedSessionId);
-      setDisabledNames(scoped.disabled);
-      setTempEnabledNames(scoped.enabled ?? []);
-      setScope(scoped.scope ?? null);
-      if (scoped.mcps) {
-        // 新后端：条目即会话实际生效的配置面（工作区锚定）。
-        setEntries(scoped.mcps);
-      } else {
-        // 旧后端只返回覆盖清单：回退全局列表，行为与旧版一致。
-        const global = await listRuntimeMcps();
-        setEntries(global.mcps);
-      }
-      setStatus("ready");
-    } catch (loadError) {
       setError(formatMcpError(loadError));
       setStatus("error");
-    }
+    });
   }, [sessionId, workspacePath]);
 
+  const [source, setSource] = useState({ sessionId, workspacePath });
+  if (source.sessionId !== sessionId || source.workspacePath !== workspacePath) {
+    setSource({ sessionId, workspacePath });
+    setEntries([]);
+    setScope(null);
+    setDisabledNames([]);
+    setTempEnabledNames([]);
+    setStatus("loading");
+    setError("");
+  }
+
+  const refresh = useCallback(() => {
+    setStatus("loading");
+    setError("");
+    return load();
+  }, [load]);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void load();
+    return () => {
+      generation.current += 1;
+    };
+  }, [load]);
 
   // `mcp.*` 运行时事件 → 重载；首帧只记录基线，不额外触发一次请求。
   const lastEventRef = useRef<{ count?: number }>({
@@ -174,8 +162,8 @@ export function useSessionMcpSurfaceData({
     if (!(lastRuntimeEventType ?? "").startsWith("mcp")) {
       return;
     }
-    void refresh();
-  }, [lastRuntimeEventType, refresh, runtimeEventCount]);
+    void load();
+  }, [lastRuntimeEventType, load, runtimeEventCount]);
 
   return {
     entries,

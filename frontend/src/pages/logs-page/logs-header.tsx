@@ -9,7 +9,7 @@ import {
   ShieldIcon,
   TerminalSquareIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
@@ -80,14 +80,8 @@ export function LogsHeaderSection({
   // render reset the field between keystrokes ("headless" → "hes"). Keep a
   // local draft while the field is focused; adopt external URL changes (chip
   // clear / back-forward) whenever focus is elsewhere.
-  const [queryDraft, setQueryDraft] = useState(query);
-  const queryFocusedRef = useRef(false);
-
-  useEffect(() => {
-    if (!queryFocusedRef.current && query !== queryDraft) {
-      setQueryDraft(query);
-    }
-  }, [query, queryDraft]);
+  const [focusedDraft, setQueryDraft] = useState<string | null>(null);
+  const queryDraft = focusedDraft ?? query;
 
   const levelFilterOptions = [
     { value: "", label: t("allLevels") },
@@ -185,10 +179,10 @@ export function LogsHeaderSection({
                 onQueryChange(nextValue);
               }}
               onFocus={() => {
-                queryFocusedRef.current = true;
+                setQueryDraft(query);
               }}
               onBlur={() => {
-                queryFocusedRef.current = false;
+                setQueryDraft(null);
                 // Flush the final draft once focus leaves; otherwise a lagging
                 // transition could leave the visible field and the filter URL
                 // out of sync.

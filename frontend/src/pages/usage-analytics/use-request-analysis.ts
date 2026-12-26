@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { listAnalyticsRequests } from "@/api/runtime/analytics";
 import {
@@ -37,7 +37,6 @@ export function useRequestAnalysis({
   limit,
 }: UseRequestAnalysisOptions): UseRequestAnalysisResult {
   const [response, setResponse] = useState<AnalyticsRequestsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<UsageQuotaSectionError | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const token = adminToken?.trim() ?? "";
@@ -46,11 +45,9 @@ export function useRequestAnalysis({
     setRefreshToken((current) => current + 1);
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-
-    void listAnalyticsRequests({
+  const request = useMemo(() => ({
+    refreshToken,
+    query: {
       from,
       to,
       q,
@@ -67,30 +64,8 @@ export function useRequestAnalysis({
       cache_hit_ratio_gte,
       limit,
       adminToken: token,
-    })
-      .then((value) => {
-        if (!active) {
-          return;
-        }
-        setResponse(value);
-        setError(null);
-      })
-      .catch((caught: unknown) => {
-        if (!active) {
-          return;
-        }
-        setError(toUsageQuotaSectionError(caught));
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [
+    },
+  }), [
     cache_hit_ratio_gte,
     cache_hit_ratio_max,
     cache_hit_ratio_min,
@@ -109,6 +84,35 @@ export function useRequestAnalysis({
     to,
     token,
   ]);
+  const [completed, setCompleted] = useState<typeof request>();
+  const loading = completed !== request;
+
+  useEffect(() => {
+    let active = true;
+    void listAnalyticsRequests(request.query)
+      .then((value) => {
+        if (!active) {
+          return;
+        }
+        setResponse(value);
+        setError(null);
+      })
+      .catch((caught: unknown) => {
+        if (!active) {
+          return;
+        }
+        setError(toUsageQuotaSectionError(caught));
+      })
+      .finally(() => {
+        if (active) {
+          setCompleted(request);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [request]);
 
   return { response, loading, error, refresh };
 }

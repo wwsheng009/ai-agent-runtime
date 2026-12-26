@@ -34,6 +34,8 @@ type ChatWebConfigModel struct {
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
+	UserAgent              string                        `json:"user_agent,omitempty"`
+	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
 	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
 	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
@@ -56,6 +58,8 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
 		SupportsRemoteCompact:  spec.SupportsRemoteCompact,
 		ReplayReasoningContent: spec.ReplayReasoningContent,
+		UserAgent:              strings.TrimSpace(spec.UserAgent),
+		PreferWebsockets:       cloneOptionalBool(spec.PreferWebsockets),
 		InlineReasoning:        config.CloneInlineReasoningConfig(spec.InlineReasoning),
 		InputModalities:        append([]string(nil), spec.InputModalities...),
 		NativeTools:            spec.NativeTools,
@@ -73,6 +77,14 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		}
 	}
 	return view
+}
+
+func cloneOptionalBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }
 
 // chatWebConfigModel 是包内既有点名的内部别名（fetch-models 元数据投影）。
@@ -98,6 +110,8 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		!spec.SupportsRemoteCompact &&
 		spec.ReplayReasoningContent == nil &&
+		strings.TrimSpace(spec.UserAgent) == "" &&
+		spec.PreferWebsockets == nil &&
 		config.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""
 }

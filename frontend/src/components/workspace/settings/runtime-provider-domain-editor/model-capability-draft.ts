@@ -29,6 +29,8 @@ import {
 /** 单模型能力草稿：所有字段都允许为空（未声明）。 */
 export type ProviderModelDraft = {
   extraFields: Record<string, unknown>;
+  userAgent: string;
+  preferWebsockets: boolean | null;
   reasoningModel: boolean;
   /** 三态：null=未声明（回退启发式）；true=强制回传；false=禁止注入。 */
   replayReasoningContent: boolean | null;
@@ -58,6 +60,8 @@ const KNOWN_CAPABILITY_KEYS = new Set([
   "native_tools",
   "reasoning_model",
   "replay_reasoning_content",
+  "user_agent",
+  "prefer_websockets",
   "inline_reasoning",
   "reasoning_efforts",
   "reasoning_effort_budgets",
@@ -77,6 +81,8 @@ const NON_CAPABILITY_KEYS = new Set(["id", "name"]);
 export function emptyProviderModelDraft(): ProviderModelDraft {
   return {
     extraFields: {},
+    userAgent: "",
+    preferWebsockets: null,
     reasoningModel: false,
     replayReasoningContent: null,
     inlineReasoningMode: "",
@@ -205,6 +211,12 @@ export function providerModelDraftFromCapabilityFields(
   }
 
   draft.reasoningModel = fields.reasoning_model === true;
+  draft.userAgent = readText(fields.user_agent);
+  const preferWebsockets = fields.prefer_websockets;
+  draft.preferWebsockets =
+    preferWebsockets === true || preferWebsockets === false
+      ? preferWebsockets
+      : null;
   const replay = fields.replay_reasoning_content;
   draft.replayReasoningContent =
     replay === true || replay === false ? replay : null;
@@ -260,8 +272,8 @@ export function providerModelDraftsFromRecord(
   return drafts;
 }
 
-function isBlankDraftValue(value: string | string[]): boolean {
-  return Array.isArray(value) ? value.length === 0 : value.trim() === "";
+function mergeDraftText(base: string, incoming: string): string {
+  return incoming.trim() ? incoming : base;
 }
 
 /**
@@ -277,6 +289,11 @@ export function mergeProviderModelDraft(
       Object.keys(incoming.extraFields).length > 0
         ? { ...base.extraFields, ...incoming.extraFields }
         : base.extraFields,
+    userAgent: incoming.userAgent.trim() !== "" ? incoming.userAgent : base.userAgent,
+    preferWebsockets:
+      incoming.preferWebsockets !== null
+        ? incoming.preferWebsockets
+        : base.preferWebsockets,
     reasoningModel: base.reasoningModel || incoming.reasoningModel,
     replayReasoningContent:
       incoming.replayReasoningContent !== null
@@ -287,37 +304,15 @@ export function mergeProviderModelDraft(
       incoming.inputModalities.length > 0
         ? [...incoming.inputModalities]
         : base.inputModalities,
-    reasoningEffortsText: !isBlankDraftValue(incoming.reasoningEffortsText)
-      ? incoming.reasoningEffortsText
-      : base.reasoningEffortsText,
-    reasoningEffortBudgetsText: !isBlankDraftValue(
-      incoming.reasoningEffortBudgetsText,
-    )
-      ? incoming.reasoningEffortBudgetsText
-      : base.reasoningEffortBudgetsText,
-    defaultReasoningEffort: !isBlankDraftValue(incoming.defaultReasoningEffort)
-      ? incoming.defaultReasoningEffort
-      : base.defaultReasoningEffort,
-    compactReasoningEffort: !isBlankDraftValue(incoming.compactReasoningEffort)
-      ? incoming.compactReasoningEffort
-      : base.compactReasoningEffort,
-    maxContextTokensText: !isBlankDraftValue(incoming.maxContextTokensText)
-      ? incoming.maxContextTokensText
-      : base.maxContextTokensText,
-    maxTokensText: !isBlankDraftValue(incoming.maxTokensText)
-      ? incoming.maxTokensText
-      : base.maxTokensText,
-    autoCompactRatioText: !isBlankDraftValue(incoming.autoCompactRatioText)
-      ? incoming.autoCompactRatioText
-      : base.autoCompactRatioText,
-    autoCompactTokenLimitText: !isBlankDraftValue(
-      incoming.autoCompactTokenLimitText,
-    )
-      ? incoming.autoCompactTokenLimitText
-      : base.autoCompactTokenLimitText,
-    autoCompactMode: !isBlankDraftValue(incoming.autoCompactMode)
-      ? incoming.autoCompactMode
-      : base.autoCompactMode,
+    reasoningEffortsText: mergeDraftText(base.reasoningEffortsText, incoming.reasoningEffortsText),
+    reasoningEffortBudgetsText: mergeDraftText(base.reasoningEffortBudgetsText, incoming.reasoningEffortBudgetsText),
+    defaultReasoningEffort: mergeDraftText(base.defaultReasoningEffort, incoming.defaultReasoningEffort),
+    compactReasoningEffort: mergeDraftText(base.compactReasoningEffort, incoming.compactReasoningEffort),
+    maxContextTokensText: mergeDraftText(base.maxContextTokensText, incoming.maxContextTokensText),
+    maxTokensText: mergeDraftText(base.maxTokensText, incoming.maxTokensText),
+    autoCompactRatioText: mergeDraftText(base.autoCompactRatioText, incoming.autoCompactRatioText),
+    autoCompactTokenLimitText: mergeDraftText(base.autoCompactTokenLimitText, incoming.autoCompactTokenLimitText),
+    autoCompactMode: mergeDraftText(base.autoCompactMode, incoming.autoCompactMode),
     supportsRemoteCompact:
       base.supportsRemoteCompact || incoming.supportsRemoteCompact,
     imageGeneration: base.imageGeneration || incoming.imageGeneration,
@@ -393,6 +388,9 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
   if (Object.keys(draft.extraFields).length > 0) {
     return false;
   }
+  if (draft.userAgent.trim() !== "" || draft.preferWebsockets !== null) {
+    return false;
+  }
   if (
     draft.reasoningModel ||
     draft.supportsRemoteCompact ||
@@ -435,6 +433,12 @@ export function providerModelDraftToSpec(
     return null;
   }
   const spec: Record<string, unknown> = { ...draft.extraFields };
+  if (draft.userAgent.trim()) {
+    spec.user_agent = draft.userAgent.trim();
+  }
+  if (draft.preferWebsockets !== null) {
+    spec.prefer_websockets = draft.preferWebsockets;
+  }
   if (draft.reasoningModel) {
     spec.reasoning_model = true;
   }

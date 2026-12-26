@@ -14,11 +14,13 @@ import {
 } from "@/lib/runtime-api";
 
 import {
+  canHaveSummary,
   clearStartKey,
   getOrCreateStartKey,
   isDocumentHidden,
   isTerminal,
   isTemporaryRunReadFailure,
+  matchesDetail,
   maxTransientErrorPollDelayMs,
   maxRunPollDelayMs,
   minRunPollDelayMs,
@@ -32,27 +34,6 @@ type UseRuntimeTeamRunMonitorProps = {
   onRunUpdated: (run: RuntimeTeamRun) => void;
   run: RuntimeTeamRun;
 };
-
-function canHaveSummary(run: RuntimeTeamRun) {
-  return (
-    isTerminal(run) &&
-    (run.summary_state === "ready" || run.summary_state === "failed")
-  );
-}
-
-function matchesDetail(
-  detail: RuntimeTeamRunResponse | null,
-  run: RuntimeTeamRun,
-) {
-  const snapshot = detail?.run;
-  return (
-    snapshot?.id === run.id &&
-    snapshot.version === run.version &&
-    snapshot.event_seq === run.event_seq &&
-    snapshot.status === run.status &&
-    snapshot.summary_state === run.summary_state
-  );
-}
 
 export function useRuntimeTeamRunMonitor({
   capabilities,

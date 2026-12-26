@@ -59,17 +59,21 @@ export function CronAssist({ onPick, value }: CronAssistProps) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<PopoverPosition | null>(null);
-  const [builder, setBuilder] = useState<CronBuilderState>(DEFAULT_CRON_BUILDER);
+  const [lastValue, setLastValue] = useState(value);
+  const [builder, setBuilder] = useState<CronBuilderState>(
+    () => invertCron(value) ?? DEFAULT_CRON_BUILDER,
+  );
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   // 表达式能被反向解析时让构建器跟随它，避免面板内两处显示不一致。
-  useEffect(() => {
+  if (lastValue !== value) {
+    setLastValue(value);
     const inverted = invertCron(value);
     if (inverted) {
       setBuilder(inverted);
     }
-  }, [value]);
+  }
 
   const preview = useMemo(() => {
     const trimmed = value.trim();

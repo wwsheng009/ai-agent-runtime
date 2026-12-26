@@ -59,6 +59,44 @@ export function ProviderModelDetailPanel({
       <div className="space-y-3 p-3">
         <section className="space-y-2">
           <SectionTitle
+            text={t("editor.providers.models.editor.sections.transport")}
+          />
+          <div className="grid gap-2 md:grid-cols-2">
+            <ConfigFormField
+              label={t("editor.providers.models.editor.fields.userAgent")}
+              description={t(
+                "editor.providers.models.editor.fields.userAgentHint",
+              )}
+            >
+              <input
+                className={editorControlClassName}
+                value={draft.userAgent}
+                onChange={(event) => update({ userAgent: event.target.value })}
+                placeholder={t(
+                  "editor.providers.models.editor.fields.userAgentPlaceholder",
+                )}
+                spellCheck={false}
+              />
+            </ConfigFormField>
+            <ConfigFormField
+              label={t("editor.providers.models.editor.fields.preferWebsockets")}
+              description={t(
+                "editor.providers.models.editor.fields.preferWebsocketsHint",
+              )}
+            >
+              <BooleanToggle
+                checked={draft.preferWebsockets === true}
+                label={t(
+                  "editor.providers.models.editor.fields.preferWebsocketsToggle",
+                )}
+                onChange={(checked) => update({ preferWebsockets: checked })}
+              />
+            </ConfigFormField>
+          </div>
+        </section>
+
+        <section className="space-y-2">
+          <SectionTitle
             text={t("editor.providers.models.editor.sections.reasoning")}
           />
           <div className="grid gap-2 md:grid-cols-2">

@@ -50,14 +50,15 @@ const (
 // chatWebConfigSnapshot 是 GET /web/api/config 的响应体：本地配置文件里
 // provider 的完整状态（含禁用项）与 aicli.chat 默认偏好。
 type chatWebConfigSnapshot struct {
-	ConfigPath          string                  `json:"config_path"`
-	ProvidersConfigPath string                  `json:"providers_config_path,omitempty"`
-	ConfigLayers        []chatWebConfigLayer    `json:"config_layers,omitempty"`
-	DefaultProvider     string                  `json:"default_provider"`
-	Providers           []chatWebConfigProvider `json:"providers"`
-	Chat                chatWebConfigChat       `json:"chat"`
-	MemoryConfigPath    string                  `json:"memory_config_path,omitempty"`
-	Memory              memoryconfig.Settings   `json:"memory"`
+	ConfigPath            string                  `json:"config_path"`
+	ProvidersConfigPath   string                  `json:"providers_config_path,omitempty"`
+	ConfigLayers          []chatWebConfigLayer    `json:"config_layers,omitempty"`
+	DefaultProvider       string                  `json:"default_provider"`
+	Providers             []chatWebConfigProvider `json:"providers"`
+	Chat                  chatWebConfigChat       `json:"chat"`
+	MemoryConfigPath      string                  `json:"memory_config_path,omitempty"`
+	Memory                memoryconfig.Settings   `json:"memory"`
+	CodexUserAgentContext codexUserAgentContext   `json:"codex_user_agent_context"`
 }
 
 type chatWebConfigLayer struct {
@@ -654,8 +655,9 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := chatWebConfigSnapshot{
-		Providers: []chatWebConfigProvider{},
-		Chat:      chatWebConfigChat{},
+		Providers:             []chatWebConfigProvider{},
+		Chat:                  chatWebConfigChat{},
+		CodexUserAgentContext: currentCodexUserAgentContext(),
 	}
 
 	path, err := chatWebConfigPath()

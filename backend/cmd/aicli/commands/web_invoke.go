@@ -617,11 +617,12 @@ type chatWebInvokeSample struct {
 	// FreshAssistant 表示本轮已观察到新回复（assistant 消息条数超过 invoke
 	// 起点基线，或最后一条正文不同于基线）。冷启动晚订阅导致 llm 完成事件
 	// 丢失（Finishes 恒为 0）时，靠它兜底判定 turn 已结束。
-	FreshAssistant  bool
-	Interrupted     bool
-	PendingApproval bool
-	PendingQuestion bool
-	MailboxWaiting  bool
+	FreshAssistant   bool
+	Interrupted      bool
+	PendingApproval  bool
+	PendingQuestion  bool
+	MailboxWaiting   bool
+	MailboxAttention bool
 	// ExpectTurn 表示本次注入的输入预期产生一个 LLM turn（非斜杠命令文本）。
 	// 为 true 时禁用 settled 短路：settled 的判据是「消费后宽限期内没有观察到
 	// busy」，而冷启动首轮的工具面/MCP 装载发生在 turn 事件出现之前，会把
@@ -658,6 +659,9 @@ func chatWebInvokeDecide(s chatWebInvokeSample) (string, bool) {
 	}
 	if s.PendingQuestion && s.AttentionStable {
 		return "requires_answer", true
+	}
+	if s.MailboxAttention {
+		return "attention_required", true
 	}
 	if s.MailboxWaiting {
 		return "waiting", true
@@ -714,7 +718,7 @@ func chatWebInvokeWait(ctx context.Context, session *ChatSession, watch *chatWeb
 		watch.ensureSubscribed(current)
 		ensureChatWebTurnRecorder(current)
 		_, _, busy, approval, question := chatWebInvokeProbeFn(current)
-		mailboxWaiting := chatWebInvokeMailboxWaiting(current)
+		mailboxPhase := chatWebInvokeMailboxPhase(current)
 		pending := 0
 		if current.InputQueue != nil {
 			pending = current.InputQueue.queuedSubmissionCount()
@@ -743,7 +747,8 @@ func chatWebInvokeWait(ctx context.Context, session *ChatSession, watch *chatWeb
 			Interrupted:      ws.Interrupted,
 			PendingApproval:  approval != nil,
 			PendingQuestion:  question != nil,
-			MailboxWaiting:   mailboxWaiting,
+			MailboxWaiting:   mailboxPhase == runtimechat.ParentTurnPhaseWaiting,
+			MailboxAttention: mailboxPhase == runtimechat.ParentTurnPhaseAttention,
 			ExpectTurn:       expectTurn,
 			AttentionStable:  attentionTicks >= chatWebInvokeAttentionTicks,
 			Quiet:            chatWebInvokeQuietWindow,
@@ -781,7 +786,7 @@ func chatWebInvokeIdle(session *ChatSession) bool {
 	if busy || approval != nil || question != nil {
 		return false
 	}
-	if chatWebInvokeMailboxWaiting(session) {
+	if chatWebInvokeMailboxPhase(session) == runtimechat.ParentTurnPhaseWaiting {
 		return false
 	}
 	if session.InputQueue != nil && session.InputQueue.queuedSubmissionCount() > 0 {
@@ -790,16 +795,16 @@ func chatWebInvokeIdle(session *ChatSession) bool {
 	return true
 }
 
-// chatWebInvokeMailboxWaiting reports a parked logical parent turn. The actor
+// chatWebInvokeMailboxPhase reports the logical parent turn phase. The actor
 // may already be SessionIdle after the model request returns, so Summary.Busy
 // alone cannot distinguish a finalized turn from one waiting for mailbox data.
-func chatWebInvokeMailboxWaiting(session *ChatSession) bool {
+func chatWebInvokeMailboxPhase(session *ChatSession) runtimechat.ParentTurnPhase {
 	actor := chatWebSessionActor(session)
 	if actor == nil {
-		return false
+		return ""
 	}
-	state := actor.State()
-	return state != nil && state.TurnPhase == runtimechat.ParentTurnPhaseWaiting
+	state, _ := actor.StateSummary()
+	return state.TurnPhase
 }
 
 // chatWebInvokeProbe 解析当前会话的运行状态：session/turn 标识、是否忙碌、

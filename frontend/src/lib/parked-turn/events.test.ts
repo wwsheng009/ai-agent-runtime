@@ -20,6 +20,32 @@ type ParkedEvent = {
   timestamp?: string;
 };
 
+it("tracks mailbox phases independently of request endings and stale episodes", () => {
+  let state = emptyParkedTurnState();
+  const send = (type: string, phase: string, episode = "a", turn = "t", extra = {}) => {
+    state = applyParkedTurnEvent(state, {
+      session_id: "s", type,
+      payload: { turn_id: turn, episode_id: episode, turn_phase: phase, ...extra },
+    });
+    return selectParkedTurn(state, "s");
+  };
+  expect(send("parent.turn.waiting", "waiting")?.turnId).toBe("t");
+  expect(send("session_end", "waiting")?.turnId).toBe("t");
+  expect(send("parent.turn.attention_required", "attention_required", "a", "t",
+    { reason: "mailbox_wake_blocked" })?.attentionReason).toBe("mailbox_wake_blocked");
+  expect(send("parent.turn.finalized", "finalized", "a", "old")?.attentionReason).toBeTruthy();
+  expect(send("parent.turn.waiting", "waiting")?.attentionReason).toBeUndefined();
+  expect(send("session_start", "running", "b", "t", { mailbox_resume: true })).toBeNull();
+  expect(send("session_end", "waiting", "a")).toBeNull();
+  expect(send("session_end", "waiting", "b")?.turnId).toBe("t");
+  expect(send("parent.turn.finalized", "finalized", "b")).toBeNull();
+  expect(send("parent.turn.waiting", "waiting", "b")).toBeNull();
+  send("session_start", "running", "n", "new");
+  send("parent.turn.waiting", "waiting", "n", "new");
+  expect(send("parent.turn.canceled", "canceled", "a", "t")?.turnId).toBe("new");
+  expect(send("parent.turn.canceled", "canceled", "n", "new")).toBeNull();
+});
+
 function suspended(
   sessionId: string,
   options: { turnId?: string; obligationCount?: number; resumeQueueCount?: number } = {},

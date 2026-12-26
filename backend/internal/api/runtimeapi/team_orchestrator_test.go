@@ -16,7 +16,6 @@ import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
-	"github.com/wwsheng009/ai-agent-runtime/internal/runsupervisor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -525,19 +524,11 @@ func TestTeamLifecycleSupervisorRestartsFailedLoopWithoutExternalSync(t *testing
 		teamOrchestrator: team.NewOrchestrator(flakyStore, nil, nil),
 	}
 	handler.SetSessionManager(chat.NewSessionManager(chat.NewInMemoryStorage(), nil))
+	handler.runtimeConfig = &runtimecfg.RuntimeConfig{}
+	handler.runtimeConfig.Team.Orchestrator.ReconcileInterval = 10 * time.Millisecond
+	handler.runtimeConfig.Team.Orchestrator.RestartBackoff = []time.Duration{15 * time.Millisecond}
+	handler.runtimeConfig.Team.Orchestrator.MaxRestartBackoff = 50 * time.Millisecond
 	lifecycle := newHandlerTeamLifecycleService(handler)
-	lifecycle.supervisor = runsupervisor.New(runsupervisor.Config{
-		ScanInterval:      10 * time.Millisecond,
-		RestartBackoff:    []time.Duration{15 * time.Millisecond},
-		MaxRestartBackoff: 50 * time.Millisecond,
-		Jitter:            func(delay time.Duration) time.Duration { return delay },
-	}, runsupervisor.Hooks{
-		DesiredRuns:  lifecycle.desiredRunIDs,
-		RunLoop:      lifecycle.runLoop,
-		OwnerAllowed: lifecycle.runOwnerAllowed,
-		OnEvent:      lifecycle.publishSupervisorEvent,
-		OnSettled:    lifecycle.ReplayStoredTerminalEvents,
-	})
 	handler.teamLifecycle = lifecycle
 	t.Cleanup(lifecycle.StopAllLoops)
 

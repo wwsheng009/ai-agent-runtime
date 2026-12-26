@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && ignore
 
 // remote-task-conpty 驱动一个真实的 ConPTY 会话：在其中启动 `aicli chat`，
 // 让模型通过挂载的 remote MCP 目标（WSL2 上的 aicli-remote-tools）自主完成

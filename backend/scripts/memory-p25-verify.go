@@ -1,3 +1,5 @@
+//go:build ignore
+
 // Command memory-p25-verify opens a retained, isolated memory workspace and
 // runs a small, deterministic P2.5 lifecycle harness against a copied SQLite
 // database. It never opens the source database for writes: all mutations are

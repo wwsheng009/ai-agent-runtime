@@ -428,6 +428,7 @@ func TestKnownEventTypeCatalogCoversLocalLoopEmits(t *testing.T) {
 		"tool.requested",                         // internal/agent/loop.go:2143
 		"tool.completed",                         // internal/agent/loop.go:2295 等
 		"tool.denied",                            // internal/agent/loop.go:2828
+		"tool.call_id_collision_repaired",        // internal/agent/loop.go
 		"tool.reduced",                           // internal/agent/loop.go:2904
 		"tool.surface_mismatch",                  // internal/agent/loop.go：surface-mismatch 熔断升级诊断
 		"tool.malformed_arguments.guardrail_hit", // internal/agent/loop.go:1285

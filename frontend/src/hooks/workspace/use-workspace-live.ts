@@ -148,21 +148,24 @@ export function useWorkspaceLive({
   const normalizedSessionId = normalizeSessionId(sessionId ?? "");
   // 本地已收终态帧的回合：终态帧先于 `/runtime` 快照 release 可见时，阻断
   // 「同回合重新认领」（否则会把刚定稿的消息补回 streaming）。抑制集在快照
-  // 收敛（active_turn 变空 / 换回合）后自动清理，见下面的 prune effect。
+  // 收敛（active_turn 变空 / 换回合）后自动清理。
   const [locallyFinalizedTurns, setLocallyFinalizedTurns] =
     useState<LocallyFinalizedTurns>(null);
   const locallyFinalizedTurnIds = finalizedTurnIdsFor(
     locallyFinalizedTurns,
     normalizedSessionId,
   );
-  // 快照回合变化时收敛本会话的抑制集：key（会话 + 回合）变化才触发一次性修剪，
-  // 不写回 props，不产生级联（同 message-list / use-reasoning-effort 的既有先例）。
-  useEffect(() => {
-     
+  const snapshotTurnId = sessionActiveTurn?.turnId;
+  const [lastSnapshot, setLastSnapshot] = useState({
+    sessionId: normalizedSessionId,
+    turnId: snapshotTurnId,
+  });
+  if (lastSnapshot.sessionId !== normalizedSessionId || lastSnapshot.turnId !== snapshotTurnId) {
+    setLastSnapshot({ sessionId: normalizedSessionId, turnId: snapshotTurnId });
     setLocallyFinalizedTurns((current) =>
-      withSnapshotTurn(current, normalizedSessionId, sessionActiveTurn?.turnId),
+      withSnapshotTurn(current, normalizedSessionId, snapshotTurnId),
     );
-  }, [normalizedSessionId, sessionActiveTurn?.turnId]);
+  }
 
   const { resumedTurnId, resumedTurnActive } = useResumedSessionTurn({
     sessionId,
@@ -182,19 +185,15 @@ export function useWorkspaceLive({
         ? {
             sessionId: sessionParkedTurn.sessionId,
             turnId: sessionParkedTurn.turnId,
+            episodeId: sessionParkedTurn.episodeId,
+            attentionReason: sessionParkedTurn.attentionReason,
             batchId: "",
             obligationCount: sessionParkedTurn.obligationCount,
             resumeQueueCount: sessionParkedTurn.resumeQueueCount,
             parkedAt: sessionParkedTurn.parkedAt ?? "",
           }
         : null,
-    [
-      sessionParkedTurn?.obligationCount,
-      sessionParkedTurn?.parkedAt,
-      sessionParkedTurn?.resumeQueueCount,
-      sessionParkedTurn?.sessionId,
-      sessionParkedTurn?.turnId,
-    ],
+    [sessionParkedTurn],
   );
   const {
     applyRuntimeEvent: applyParkedTurnEvent,

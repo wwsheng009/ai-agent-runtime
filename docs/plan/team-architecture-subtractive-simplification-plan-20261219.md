@@ -1,6 +1,6 @@
 # Team 架构减法优化方案（功能保留、结构收敛）
 
-> 状态：部分实施（P2 已落地，P1 已收口；独立 Workflow/TeamProfile registry 已收敛，Blueprint 内嵌 RoleSpec，Agent Definition 与 Team 角色统一为共享 RoleSpec 冻结快照，TeamTemplate 命名已统一；P3 已将运行时执行身份统一为 Run ID，并通过 migrations 50~54 删除 `teams`/`teammates` 与 `team_runs.compatibility_mode`，将 runtime worker 收敛为 `team_run_workers`、删除 `team_task_signals` 双写并让 `team_runs` 直接拥有 runtime 状态/时间戳，同时将 events/path claims/mailbox receipts/owner leases 统一为 `team_run_*` + `run_id`，移除 AgentControl task/mailbox/wake 的旧 Store fallback；Store CRUD 已统一为 Run/Worker，运行时 Go 类型与 runner 已收敛为 `RunRecord` / `RunWorker` / `WorkerRunner`，终态 reconciliation 与 worker conflict/helper 命名同步收敛；Run 执行读取 API 已统一为 `/team-runs/{id}/tasks|workers`、`run_tasks_read` / `run_workers_read`，Task/Worker/Event 投影响应以 `run_id` 标识作用域，前端已删除失效的 legacy Team/Teammate 执行 DTO；API/CLI 共用的 bounded terminal-event replay 读取与类型筛选已收敛到 `team.ReadReplayableTeamLifecycleEvents`；P4 已删除 legacy `/teams/*` HTTP 路由/失效 skillsapi client，将 Team 视图 URL 收敛为 `templates`，并完成前端 `team-blueprint-*` 组件、DOM id 与 `panels.teamsPanels.blueprints.*` i18n namespace 的模板命名清理；API/CLI/Chat/supervisor 的共享服务边界，以及 AgentControl/shared task/tool/preflight/outcome 协议里剩余的 `team_id` / `TeammateID` 命名收敛与 P4 最终验收仍未完成，见 §11/§12）
+> 状态更新于 2026-12-26。P1、P2 已落地。P3 已统一 Run 执行身份、持久化、Worker 恢复及 API/CLI/Chat 生命周期接线。P4 已验证真实 Provider 目标驱动执行。共享协议命名、兼容登记复核和浏览器全量验收仍在跟踪，详见 §11 与 §12。
 > 日期：2026-12-19
 > 范围：`backend/internal/team`、`backend/internal/runtimehost`、`backend/internal/api/runtimeapi`、`backend/internal/toolbroker`、`backend/cmd/aicli`、前端 `runtime-teams`、相关持久化与文档
 > 当前架构基线：[team-architecture.md](../architecture/team-architecture.md)
@@ -674,10 +674,13 @@ Web UI ───┘（经 HTTP API）
 - [x] **P1** Agent Definition 预设导入 + `subagent_spawn.agent_ref` 共用 RoleSpec 快照
 - [x] **P2** `TeamRun.plan` 内聚、CAS、Lead Plan propose/apply、Start freeze
 - [x] **P2** 删除 TeamPlan/PlanRevision/PlanEdit/ExecutionSnapshot 独立层
-- [ ] **P3** Run 直接调度 tasks/workers/events，删除 legacy Team 投影真相
-- [ ] **P3** 合并 API/CLI/Chat 共享服务与 supervisor/lifecycle
+- [x] **P3** Run 直接调度 tasks/workers/events，删除 legacy Team 投影真相（migrations 50～54，任务复用 AgentControl）
+- [x] **P3** 合并 API/CLI/Chat 共享服务与 supervisor/lifecycle（2026-12-26，宿主保留会话与事件适配）
+- [ ] **P3** 评估 AgentControl 共享协议中的 `team_id` / `TeammateID` 外部兼容边界
 - [ ] **P4** 清理旧表、旧路由、旧 UI、旧类型、旧测试夹具
-- [ ] **P4** 全量行为验收 + 真实 provider E2E + 浏览器 E2E
+- [x] **P4** 真实 Provider 目标驱动 Team E2E（2026-12-26，3/3 任务完成，原生总结就绪）
+- [x] **P4** 真实聊天创建草稿、显式启动与父邮箱回报（2026-12-26，3/3 任务完成，父邮箱收到 1 条匹配 Run 的完成报告）
+- [ ] **P4** 全量行为验收与浏览器 E2E
 - [ ] **P4** 确认兼容登记表为空或仅剩到期只读归档项
 
 > 实施记录原则：每完成一个阶段，在本文件对应项记录提交/文件/测试证据与删除结果；未完成删除清单的阶段不得标记为完成。
@@ -1215,4 +1218,13 @@ GOMAXPROCS=2 go test -p 1 ./internal/team \
 - 前端 `npx tsc -b --pretty false`、`npm run lint:i18n`：通过；runtime-teams 全目录加 Run lifecycle SSE 测试共 31 个文件、152 项通过；
 - 本切片未启动真实 Run、未调用真实 provider、未运行浏览器 E2E。
 
-仍未完成：AgentControl/shared task、tool、preflight、outcome 与 mailbox 查询协议中的通用 `team_id` / `TeammateID` 命名是否全量改为 `run_id` / `worker_id`，以及 API/CLI/Chat lifecycle adapter 更深的共享服务边界与 P4 全量验收。该部分需连同外部 API/AgentControl 持久化字段和事件投影一起评估，不能用 Run 专属 DTO 改名掩盖底层共享协议。
+该阶段保留 AgentControl/shared task、tool、preflight、outcome 与 mailbox 查询协议中的通用 `team_id` / `TeammateID`。字段迁移需连同持久化、事件投影和外部 API 一起评估。
+
+### 2026-12-26 P3 宿主生命周期与 P4 真实模型验证
+
+- 修复 Team Run 工具结果在模型历史中丢失 Run ID、版本和预检详情的问题。聊天入口实测 Run `trun_d1398ff94c77476dbdbaed835828a9bc` 在 18.997 秒内完成三项任务，三项均回退到父模型。父邮箱收到 1 条携带摘要的 `completed` 报告。五包无缓存回归通过。
+
+- `backend/internal/runtimehost/team_lifecycle.go` 统一 active Run 扫描、owner 预检、循环启动、租约竞争及监督事件。`team_terminal.go` 统一回放当前总结、等待清理、排除 Lead 和会话去重。删除 API/CLI 两套重复实现。CLI 保留当前 Lead 的范围过滤与交互恢复策略。
+- 删除 CLI 扫描阶段的 `synthesizeLocalRunWorkers`。`backend/internal/team/orchestrator.go` 取得租约后调用 `run_worker_recovery.go`，在事务中复验 fencing token，按冻结快照恢复产品成员。旧内部 Run 仅在名册为空且仍有可执行或执行中任务时恢复。
+- `TestRecoverRunWorkersRestoresFrozenRosterOnlyForLeaseOwner`、`TestTeamLifecycleSupervisorRestartsFailedLoopWithoutExternalSync`、`TestTeamRunStartAPISupervisesProjectedTaskThroughOutcomeAndSummary` 和 CLI 恢复、延迟清理、总结回放测试通过。工具 Start 重试保留原始 draft 版本，由 Store 处理相同请求重放。
+- 严格架构门禁与 `go build -p 1 ./...` 通过。`team-goal-driven-live-e2e.go` 使用 `magpie/opencode-go/deepseek-v4.1-flash`、`high`，3 个任务全部完成，`summary_state=ready`，无路由或总结回退。运行证据见 [Team 架构 §6.3](../architecture/team-architecture.md)。

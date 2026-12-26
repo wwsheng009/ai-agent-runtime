@@ -1170,7 +1170,7 @@ func DefaultRuntimeConfig() *RuntimeConfig {
 			// the suspension path (zero goroutine / zero token).
 			MaxWaitTimeoutMs:                  int((2 * time.Minute).Milliseconds()),
 			WaitTimeoutMode:                   "clamp",
-			MaxConsecutiveWaitWithoutProgress: 0,
+			MaxConsecutiveWaitWithoutProgress: 6,
 			DefaultForkTurns:                  "none",
 			// P1-C: the built-in default stays "off" — closing a child session
 			// is a user-visible convergence decision, not a silent cleanup.

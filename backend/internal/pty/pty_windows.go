@@ -106,6 +106,22 @@ func openConPTYPipePair() (ptyIn, ptyOut, cmdIn, cmdOut windows.Handle) {
 	return ptyIn, ptyOut, cmdIn, cmdOut
 }
 
+var updateProcThreadAttribute = windows.NewLazySystemDLL("kernel32.dll").NewProc("UpdateProcThreadAttribute")
+
+// PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE takes the handle value in lpValue.
+// Passing &hpc breaks child startup. The generic attrs.Update wrapper stores
+// lpValue as a Go pointer, so use the native uintptr argument for this handle.
+func setPseudoConsoleAttribute(attrs *windows.ProcThreadAttributeListContainer, hpc windows.Handle) error {
+	ok, _, err := updateProcThreadAttribute.Call(
+		uintptr(unsafe.Pointer(attrs.List())), 0, windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+		uintptr(hpc), unsafe.Sizeof(hpc), 0, 0,
+	)
+	if ok == 0 {
+		return err
+	}
+	return nil
+}
+
 // Start launches executable+args attached to a fresh pseudoconsole.
 func Start(executable string, args []string, opts ...Option) (*PTY, error) {
 	if !platformSupported() {
@@ -141,28 +157,13 @@ func Start(executable string, args []string, opts ...Option) (*PTY, error) {
 	attrs, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
 		windows.ClosePseudoConsole(hpc)
-		closeHandles(cmdIn, cmdOut)
+		closeHandles(ptyIn, ptyOut, cmdIn, cmdOut)
 		return nil, fmt.Errorf("pty: NewProcThreadAttributeList: %w", err)
 	}
-	// Attribute payload: the pseudoconsole handle *value* itself.
-	//
-	// Empirically (Windows 11 26200, x/sys v0.48.0), only the handle-as-value
-	// spelling starts the child: passing &local makes cmd.exe die with
-	// STATUS_DLL_INIT_FAILED (0xC0000142). This matches go-pty's reference
-	// (unsafe.Pointer(p.handle)). UpdateProcThreadAttribute copies the payload
-	// bytes at call time and never dereferences lpValue afterwards; the handle
-	// stays alive for the PTY's lifetime in p.hpc.
-	//
-	// KNOWN vet exception: `go vet ./internal/pty` prints one
-	// "possible misuse of unsafe.Pointer" for this line. The conversion is the
-	// API-required spelling (the attribute value is an arbitrary 8-byte
-	// payload, not a Go pointer) — the same pattern ships inside x/sys and
-	// go-pty. Do not "fix" it to &local: that breaks ConPTY startup.
-	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-		unsafe.Pointer(hpc), unsafe.Sizeof(hpc)); err != nil {
+	if err := setPseudoConsoleAttribute(attrs, hpc); err != nil {
 		attrs.Delete()
 		windows.ClosePseudoConsole(hpc)
-		closeHandles(cmdIn, cmdOut)
+		closeHandles(ptyIn, ptyOut, cmdIn, cmdOut)
 		return nil, fmt.Errorf("pty: attribute update: %w", err)
 	}
 
@@ -192,7 +193,7 @@ func Start(executable string, args []string, opts ...Option) (*PTY, error) {
 	if err != nil {
 		attrs.Delete()
 		windows.ClosePseudoConsole(hpc)
-		closeHandles(cmdIn, cmdOut)
+		closeHandles(ptyIn, ptyOut, cmdIn, cmdOut)
 		return nil, fmt.Errorf("pty: command line: %w", err)
 	}
 	var currentDirectory *uint16
@@ -201,7 +202,7 @@ func Start(executable string, args []string, opts ...Option) (*PTY, error) {
 		if err != nil {
 			attrs.Delete()
 			windows.ClosePseudoConsole(hpc)
-			closeHandles(cmdIn, cmdOut)
+			closeHandles(ptyIn, ptyOut, cmdIn, cmdOut)
 			return nil, fmt.Errorf("pty: workdir: %w", err)
 		}
 	}
@@ -216,7 +217,7 @@ func Start(executable string, args []string, opts ...Option) (*PTY, error) {
 	if err != nil {
 		attrs.Delete()
 		windows.ClosePseudoConsole(hpc)
-		closeHandles(cmdIn, cmdOut)
+		closeHandles(ptyIn, ptyOut, cmdIn, cmdOut)
 		return nil, fmt.Errorf("pty: CreateProcess: %w", err)
 	}
 

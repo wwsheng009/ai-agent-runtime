@@ -72,6 +72,7 @@ type Store interface {
 	UpdateRunWorkerHeartbeat(ctx context.Context, id string, heartbeat time.Time) error
 
 	AcquireOrchestratorLease(ctx context.Context, lease OrchestratorLease, leaseTTL time.Duration) (*OrchestratorLease, bool, error)
+	RecoverRunWorkers(ctx context.Context, lease OrchestratorLease) error
 	RenewOrchestratorLease(ctx context.Context, teamID, ownerID, token string, leaseTTL time.Duration) (bool, error)
 	MarkOrchestratorTickSuccess(ctx context.Context, teamID, token string) error
 	ReleaseOrchestratorLease(ctx context.Context, teamID, ownerID, token string) error

@@ -1521,7 +1521,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					return result, gateErr
 				}
 				if !decision.Finalize {
-					if loop.config.PassiveMailbox && len(decision.Attention) == 0 {
+					if loop.config.PassiveMailbox {
 						result.WaitingForMailbox = true
 						result.Steps = step
 						result.Usage = totalUsage.Clone()

@@ -128,26 +128,23 @@ func TestGrepUnionParamsRenderPerProvider(t *testing.T) {
 // name → parameters.
 func protocolSchemaMaps(payload interface{}) map[string]map[string]interface{} {
 	out := map[string]map[string]interface{}{}
-	switch typed := payload.(type) {
-	case []map[string]interface{}:
-		for _, tool := range typed {
-			name, _ := tool["name"].(string)
-			if function, ok := tool["function"].(map[string]interface{}); ok {
-				if functionName, _ := function["name"].(string); functionName != "" {
-					name = functionName
-				}
-				if params, ok := function["parameters"].(map[string]interface{}); ok && name != "" {
-					out[name] = params
-				}
-				continue
+	for _, tool := range rawToolAdvertisements(payload) {
+		name, _ := tool["name"].(string)
+		if function, ok := tool["function"].(map[string]interface{}); ok {
+			if functionName, _ := function["name"].(string); functionName != "" {
+				name = functionName
 			}
-			params, _ := tool["parameters"].(map[string]interface{})
-			if params == nil {
-				params, _ = tool["input_schema"].(map[string]interface{})
-			}
-			if name != "" && params != nil {
+			if params, ok := function["parameters"].(map[string]interface{}); ok && name != "" {
 				out[name] = params
 			}
+			continue
+		}
+		params, _ := tool["parameters"].(map[string]interface{})
+		if params == nil {
+			params, _ = tool["input_schema"].(map[string]interface{})
+		}
+		if name != "" && params != nil {
+			out[name] = params
 		}
 	}
 	return out
@@ -158,7 +155,16 @@ func protocolSchemaMaps(payload interface{}) map[string]map[string]interface{} {
 // includeMeta appended its ads needs the un-deduped list.
 func rawToolAdvertisements(payload interface{}) []map[string]interface{} {
 	ads, _ := payload.([]map[string]interface{})
-	return ads
+	// Gemini groups the individual tools under functionDeclarations.
+	var tools []map[string]interface{}
+	for _, ad := range ads {
+		if declarations, ok := ad["functionDeclarations"].([]map[string]interface{}); ok {
+			tools = append(tools, declarations...)
+		} else {
+			tools = append(tools, ad)
+		}
+	}
+	return tools
 }
 
 // schemaNames returns the sorted tool names of a normalized schema map so
