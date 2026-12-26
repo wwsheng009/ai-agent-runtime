@@ -171,7 +171,7 @@ func codexOpaqueOutputItemMessage(item map[string]interface{}) *types.Message {
 		return nil
 	}
 	message.Metadata["context_stage"] = "compaction"
-	message.Metadata["compact_mode"] = "remote"
+	message.Metadata["compact_mode"] = agentconfig.CompactModeNative
 	types.SetReasoningBlock(message.Metadata, &types.ReasoningBlock{
 		Format:         "openai_responses",
 		Streamable:     true,

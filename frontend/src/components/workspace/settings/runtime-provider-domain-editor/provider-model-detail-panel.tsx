@@ -8,12 +8,14 @@
  *   * 未识别字段在草稿 extraFields 里原样保留。
  */
 
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { TFunction } from "i18next";
 
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
+import { COMPACT_MODES, resolveCompactMode } from "@/types/runtime";
 
 import { ConfigFormField } from "../config-form-field";
 import { editorControlClassName } from "../editor-control-class";
@@ -46,6 +48,13 @@ export function ProviderModelDetailPanel({
 
   const update = (patch: Partial<ProviderModelDraft>) =>
     onChange({ ...draft, ...patch });
+  const compactModeHintId = useId();
+  const modeKeys = { "": "Inherit", auto: "Auto", summary: "Summary", native: "Native" } as const;
+  const compactModeOptions = (["", ...COMPACT_MODES] as const).map((value) => ({
+    value,
+    label: t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}`),
+    description: t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}Description`),
+  }));
   const userAgentMode = effectiveProviderModelUserAgentMode(draft);
   const userAgentError = userAgentValidationMessage(
     validateProviderModelUserAgent(draft),
@@ -440,17 +449,26 @@ export function ProviderModelDetailPanel({
                 "editor.providers.models.editor.fields.autoCompactModeHint",
               )}
             >
-              <input
-                className={editorControlClassName}
-                value={draft.autoCompactMode}
-                onChange={(event) =>
-                  update({ autoCompactMode: event.target.value })
-                }
-                placeholder={t(
-                  "editor.providers.models.editor.fields.autoCompactModePlaceholder",
-                )}
-                spellCheck={false}
-              />
+              <div>
+                <Select
+                  ariaLabel={t("editor.providers.models.editor.fields.autoCompactMode")}
+                  ariaDescribedBy={compactModeHintId}
+                  value={draft.autoCompactMode}
+                  onChange={(value) =>
+                    update({ autoCompactMode: resolveCompactMode(value) })
+                  }
+                  options={compactModeOptions}
+                  className="w-full"
+                  triggerClassName={editorControlClassName}
+                  optionClassName="text-sm"
+                />
+                <p
+                  id={compactModeHintId}
+                  className="mt-1.5 text-xs leading-relaxed text-muted-foreground"
+                >
+                  {compactModeOptions.find((option) => option.value === draft.autoCompactMode)?.description}
+                </p>
+              </div>
             </ConfigFormField>
             <ConfigFormField
               label={t(

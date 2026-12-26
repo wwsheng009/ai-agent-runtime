@@ -153,7 +153,7 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
   if (summary.autoCompactMode) {
     chips.push({
       key: "compact-mode",
-      label: summary.autoCompactMode,
+      label: t(compactModeChipKeys[summary.autoCompactMode]),
     });
   }
   if (summary.supportsRemoteCompact) {
@@ -233,3 +233,9 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
     </>
   );
 }
+
+const compactModeChipKeys = {
+  auto: "editor.providers.models.editor.chipCompactModeAuto",
+  summary: "editor.providers.models.editor.chipCompactModeSummary",
+  native: "editor.providers.models.editor.chipCompactModeNative",
+} as const;

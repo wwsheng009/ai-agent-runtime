@@ -8,11 +8,12 @@ import {
   parseReasoningEffortsText,
   type ProviderModelDraft,
 } from "./model-capability-draft";
+import type { ProviderAutoCompactMode } from "@/types/runtime";
 import { effectiveInlineReasoningMode } from "./model-inline-reasoning";
 
 /** 列表行摘要（组件据此渲染 chip 文案）。 */
 export type ProviderModelDraftSummary = {
-  autoCompactMode: string;
+  autoCompactMode: ProviderAutoCompactMode | "";
   autoCompactRatio: number;
   autoCompactTokenLimit: number;
   compactReasoningEffort: string;
@@ -44,7 +45,7 @@ export function summarizeProviderModelDraft(
     maxTokens: Number(draft.maxTokensText) || 0,
     autoCompactRatio: Number(draft.autoCompactRatioText) || 0,
     autoCompactTokenLimit: Number(draft.autoCompactTokenLimitText) || 0,
-    autoCompactMode: draft.autoCompactMode.trim(),
+    autoCompactMode: draft.autoCompactMode,
     supportsRemoteCompact: draft.supportsRemoteCompact,
     replayReasoningContent: draft.replayReasoningContent,
     inlineReasoningMode: effectiveInlineReasoningMode(draft),

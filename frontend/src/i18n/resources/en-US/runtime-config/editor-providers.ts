@@ -220,8 +220,11 @@ export const enRuntimeConfigEditorProviders = {
           "Empty fields are removed from config.yaml on save; unrecognized hand-written fields are preserved as-is.",
          chipEfforts: "{{count}} levels",
          chipDefaultEffort: "default {{effort}}",
-         chipCompact: "compact {{tokens}}",
-         chipRemoteCompact: "remote compact",
+          chipCompact: "compact {{tokens}}",
+          chipCompactModeAuto: "auto",
+          chipCompactModeSummary: "model summary",
+          chipCompactModeNative: "native protocol",
+          chipRemoteCompact: "supports native compaction",
          chipUserAgentCodex: "Codex UA",
          chipUserAgentCustom: "custom UA",
         chipReplayOn: "replay reasoning",
@@ -302,12 +305,24 @@ export const enRuntimeConfigEditorProviders = {
           autoCompactTokenLimitHint:
             "auto_compact_token_limit: token count that triggers auto compact.",
           autoCompactMode: "Auto compact mode",
-          autoCompactModeHint: "auto_compact_mode, for example local / remote / off.",
-          autoCompactModePlaceholder: "local / remote / off",
-          supportsRemoteCompact: "Remote compact",
+          autoCompactModeHint:
+            "Choose how to compact context without changing when compaction starts.",
+          autoCompactModeInherit: "Inherit / clear",
+          autoCompactModeInheritDescription:
+            "Omit auto_compact_mode and use the model card or runtime default.",
+          autoCompactModeAuto: "Auto",
+          autoCompactModeAutoDescription:
+            "Prefer native compaction when supported. Otherwise, use a model summary.",
+          autoCompactModeSummary: "Model summary",
+          autoCompactModeSummaryDescription:
+            "Generate a summary through the standard model API, not offline.",
+          autoCompactModeNative: "Native protocol",
+          autoCompactModeNativeDescription:
+            "Try the provider's dedicated endpoint first. Fall back to a model summary if it fails.",
+          supportsRemoteCompact: "Native compaction capability",
           supportsRemoteCompactHint:
-            "supports_remote_compact: enable when the endpoint supports remote compact.",
-          supportsRemoteCompactToggle: "Supports remote compact",
+            "Enable only if the provider offers a dedicated endpoint such as /responses/compact for Codex.",
+          supportsRemoteCompactToggle: "Supports native protocol compaction",
           imageGeneration: "Native image generation",
           imagesGenerationsApi: "Images Generations API",
           inlineReasoningMode: "Detection mode",

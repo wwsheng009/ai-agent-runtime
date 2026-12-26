@@ -69,6 +69,11 @@ func UpdateProviderConfig(configPath string, update ProviderConfigUpdate) (*Prov
 	if update.Name == "" {
 		return nil, fmt.Errorf("provider name is required")
 	}
+	if update.ModelCapabilities != nil {
+		if err := validateAutoCompactModes(update.Name, *update.ModelCapabilities); err != nil {
+			return nil, err
+		}
+	}
 	// Layered configs: keep the edit in the layer that owns this provider so a
 	// project-level file cannot silently pin a user-level value (design §7).
 	configPath = routeConfigWritePath(configPath, providerUpdateWriteKeys(update.Name, update)...)
@@ -493,7 +498,7 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 		upsertYAMLMappingValue(node, "auto_compact_ratio", floatYAMLNode(spec.AutoCompactRatio))
 	}
 	upsertNonZeroIntYAMLValue(node, "auto_compact_token_limit", spec.AutoCompactTokenLimit)
-	upsertNonZeroStringYAMLValue(node, "auto_compact_mode", spec.AutoCompactMode)
+	upsertNonZeroStringYAMLValue(node, "auto_compact_mode", strings.ToLower(strings.TrimSpace(spec.AutoCompactMode)))
 	if spec.SupportsRemoteCompact {
 		upsertYAMLMappingValue(node, "supports_remote_compact", boolYAMLNode(true))
 	}

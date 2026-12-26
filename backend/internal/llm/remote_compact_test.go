@@ -70,7 +70,7 @@ func TestProviderWrapperRemoteCompactCodexUsesCompactEndpointAndBuildsReplayable
 	assert.Equal(t, "assistant", response.ReplacementHistory[1].Role)
 	assert.Equal(t, remoteCompactPlaceholder, response.ReplacementHistory[1].Content)
 	assert.Equal(t, "compaction", response.ReplacementHistory[1].Metadata["context_stage"])
-	assert.Equal(t, "remote", response.ReplacementHistory[1].Metadata["compact_mode"])
+	assert.Equal(t, "native", response.ReplacementHistory[1].Metadata["compact_mode"])
 
 	reasoning := types.GetReasoningBlock(response.ReplacementHistory[1].Metadata)
 	require.NotNil(t, reasoning)

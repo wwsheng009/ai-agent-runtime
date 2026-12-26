@@ -203,6 +203,9 @@ func (c *Catalog) Validate() error {
 		if capabilityIsEmpty(card.Capability) {
 			return fmt.Errorf("card %q capability is empty", id)
 		}
+		if _, ok := agentconfig.NormalizeAutoCompactMode(card.Capability.AutoCompactMode); !ok {
+			return fmt.Errorf("card %q capability.auto_compact_mode: expected auto, summary or native, got %q", id, card.Capability.AutoCompactMode)
+		}
 		if templateID := strings.TrimSpace(card.ProviderTemplate); templateID != "" {
 			if _, exists := templateIDs[strings.ToLower(templateID)]; !exists {
 				return fmt.Errorf("card %q references unknown provider_template %q", id, templateID)

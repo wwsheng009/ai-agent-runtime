@@ -508,6 +508,18 @@ function refreshModalityNote(panel, picked) {
   noteEl.innerHTML = modalityNote(list, !!(gen && gen.checked));
 }
 
+const compactModeOptions = [
+  { value: "", label: "继承 / 清空" },
+  { value: "auto", label: "自动选择" },
+  { value: "summary", label: "模型摘要压缩" },
+  { value: "native", label: "原生协议压缩" }
+];
+
+function compactModeOption(value) {
+  var mode = String(value || "").trim().toLowerCase();
+  return compactModeOptions.find(function (option) { return option.value === mode; }) || compactModeOptions[0];
+}
+
 // 已保存 provider 快照中该模型的完整 capability → 草稿（未保存过返回 null）。
 function providerModelDraft(provider, model) {
   if (!provider) { return null; }
@@ -528,7 +540,7 @@ function providerModelDraft(provider, model) {
       draft.max_tokens = Number(m.max_tokens) || 0;
       draft.auto_compact_ratio = Number(m.auto_compact_ratio) || 0;
       draft.auto_compact_token_limit = Number(m.auto_compact_token_limit) || 0;
-      draft.auto_compact_mode = m.auto_compact_mode || "";
+      draft.auto_compact_mode = compactModeOption(m.auto_compact_mode).value;
       draft.supports_remote_compact = !!m.supports_remote_compact;
       draft.replay_reasoning_content = (m.replay_reasoning_content === true || m.replay_reasoning_content === false)
         ? m.replay_reasoning_content
@@ -562,7 +574,7 @@ function modelDraftFromMetadata(meta) {
   draft.max_tokens = Number(meta.max_tokens) || 0;
   draft.auto_compact_ratio = Number(meta.auto_compact_ratio) || 0;
   draft.auto_compact_token_limit = Number(meta.auto_compact_token_limit) || 0;
-  draft.auto_compact_mode = meta.auto_compact_mode || "";
+  draft.auto_compact_mode = compactModeOption(meta.auto_compact_mode).value;
   draft.supports_remote_compact = !!meta.supports_remote_compact;
   draft.replay_reasoning_content = (meta.replay_reasoning_content === true || meta.replay_reasoning_content === false)
     ? meta.replay_reasoning_content
@@ -735,8 +747,8 @@ function modelSummaryChips(model, d) {
   if ((d.reasoning_efforts || []).length) { add((d.reasoning_efforts || []).length + " 档", "efforts"); }
   if (d.default_reasoning_effort) { add("默认 " + d.default_reasoning_effort); }
   if (d.auto_compact_token_limit > 0) { add("压缩 " + formatTokenCount(d.auto_compact_token_limit), "compact"); }
-  if (d.auto_compact_mode) { add(d.auto_compact_mode); }
-  if (d.supports_remote_compact) { add("远端压缩", "compact"); }
+  if (d.auto_compact_mode) { add(compactModeOption(d.auto_compact_mode).label, "compact"); }
+  if (d.supports_remote_compact) { add("支持原生协议压缩", "compact"); }
   if (d.replay_reasoning_content === true) { add("回传 reasoning", "contract"); }
   if (d.replay_reasoning_content === false) { add("禁注入 reasoning", "contract"); }
   if (effectiveInlineReasoningMode(d)) { add("内联思考", "reasoning"); }
@@ -1135,10 +1147,11 @@ function renderModelEditorPanel() {
         "auto_compact_ratio：达到上下文窗口该比例时触发压缩（0 = 不按比例）") +
       numField("auto_compact_token_limit", "压缩阈值", d.auto_compact_token_limit, "如 150000",
         "auto_compact_token_limit：超过该 token 数触发压缩（0 = 不限制）") +
-      textField("auto_compact_mode", "压缩模式", d.auto_compact_mode, "如 aggressive", "auto_compact_mode")
+      selectField("auto_compact_mode", "自动压缩模式", d.auto_compact_mode, compactModeOptions, "auto_compact_mode")
     ) +
-      toggles(toggle("supports_remote_compact", "支持远端压缩", d.supports_remote_compact,
-        "supports_remote_compact：允许调用网关的远端压缩接口"))
+      note("继承时不写入模式，自动选择时按能力判断。模型摘要使用普通模型接口，并非离线压缩；原生协议使用供应商专用接口。") +
+      toggles(toggle("supports_remote_compact", "支持原生协议压缩", d.supports_remote_compact,
+        "supports_remote_compact：仅在端点提供原生压缩接口时开启，例如 Codex 的 /responses/compact"))
     ) +
     section("能力与契约", grid(
       modalitiesField(d.input_modalities, d.image_generation) +
@@ -1937,6 +1950,14 @@ export function initProviderEditor() {
       // 文本+图像同时具备）。change 先于切换模型/保存触发，所以隐藏输入
       // 在 collectModelDrafts 读到的一定是最新值。
       modelPanel.addEventListener("change", function (e) {
+        if (e.target.matches('[data-field="auto_compact_mode"], [data-field="supports_remote_compact"]')) {
+          collectModelDrafts();
+          var draft = cfgModelDraft[cfgModelSelected];
+          var count = modelConfiguredCount(draft);
+          modelPanel.querySelector(".cfg-model-editor-sub").textContent = count ? "已配置 " + count + " 项" : "未配置";
+          renderModelList(currentModels());
+          return;
+        }
         if (e.target.matches('[data-field="user_agent_mode"]')) {
           cfgModelDraft[cfgModelSelected].user_agent_mode = e.target.value;
           refreshModelUserAgent(modelPanel, true);

@@ -2,12 +2,17 @@
 
 ## 目标
 
-参考 `E:\projects\ai\codex` 的 auto compact 机制，为 `ai-agent-runtime` 增加统一的压缩适配层，并先落地第一阶段的本地压缩能力。
+`ai-agent-runtime` 根据模型能力和会话历史决定何时压缩。配置、手动命令和会话 API 都使用以下模式：
 
-第一阶段目标已经收敛为：
+| 模式 | 名称 | 如何缩短上下文 |
+| --- | --- | --- |
+| `auto` | 自动选择 | 遵循模型配置和能力，在两种实现之间选择 |
+| `summary` | 模型摘要压缩 | 通过普通模型接口请求交接摘要，客户端重建历史；不代表离线运行 |
+| `native` | 原生协议压缩 | 调用供应商的专用接口（Codex 的 `/responses/compact`），回放返回的压缩状态 |
 
-- 增加统一的压缩适配层，保留本地压缩 / 远程压缩两种模式的扩展位。
-- 先实现本地压缩。
+升级时请将 `auto_compact_mode`、命令和 API 中的旧值 `local` 改为 `summary`，`remote` 改为 `native`。能力开关 `supports_remote_compact` 的名称不变。
+
+实现要点：
 - 先落地 `pre-turn auto compact`；`mid-turn compact` 现已在 ReAct 循环中可用。
 - 压缩结果会替换并持久化有界的 prompt projection；SQLite canonical transcript 采用追加写，不会因 compact 丢失压缩前原文。
 - 压缩阈值按 `provider -> model_capabilities -> model` 解析，不再使用全局固定 token limit。
@@ -21,7 +26,7 @@
 1. 触发层
    在真正发起下一次模型请求前判断是否需要压缩。
 2. 适配层
-   根据能力决定走本地压缩还是远程压缩。
+   根据能力决定使用模型摘要压缩还是原生协议压缩。
 3. 投影替换层
    产出 replacement history，并把 live prompt projection 替换成压缩后的历史。
 
@@ -35,7 +40,7 @@
 这个结构值得直接借鉴，因为：
 
 - 触发条件和实现方式解耦。
-- 本地压缩和远程压缩可以挂在同一入口。
+- 模型摘要压缩和原生协议压缩共用同一入口。
 - session 语义清晰：继续对话和普通恢复加载压缩后的有界投影，审计、分页和导出读取 canonical transcript。
 
 ## 当前仓库的基础能力
@@ -87,18 +92,20 @@ providers:
   items:
     openai-main:
       enabled: true
-      protocol: openai
+      protocol: codex
       default_model: gpt-5
       model_capabilities:
         gpt-5:
           max_context_tokens: 272000
           auto_compact_ratio: 0.9
           supports_remote_compact: true
-          auto_compact_mode: remote
+          auto_compact_mode: native
         gpt-5-mini:
+          auto_compact_mode: summary
           max_context_tokens: 128000
           auto_compact_token_limit: 100000
         "*":
+          auto_compact_mode: auto
           max_context_tokens: 128000
           auto_compact_ratio: 0.9
 ```
@@ -125,8 +132,8 @@ providers:
 当前实现里，普通 `contextmgr.Manager.Build()` 默认保留完整原始 history，不会因为 balanced profile 的 `MaxPromptTokens=12000`、`MaxMessages` 或 `KeepRecentMessages` 提前裁掉长会话目标。recent-window / ledger / summary 重组由 `BuildInput.EnablePromptCompaction` 显式打开；生产请求路径默认关闭这条 prompt-view compaction，避免在 session-level compact 前破坏 provider prompt cache 或导致 `ctx used` 从大到小抖动。
 
 压缩 replacement 不只保留模型生成的 handoff prose。`active_goal`、`todo_state`、`fact_ledger`、`team` 等 durable world-state 会按 stage 保留最新快照：
-- local compact：pre-turn 放在 summary 之后；mid-turn 放在真实 user request 与 tool replay 之间
-- remote compact：对 provider 返回的 replacement 再 merge 同一份 durable 快照
+- `summary`：pre-turn 放在 summary 之后；mid-turn 放在真实 user request 与 tool replay 之间
+- `native`：对 provider 返回的 replacement 再 merge 同一份 durable 快照
 
 若 mid-turn compact 后 active turn 中出现 compaction checkpoint 且仍缺少 `fact_ledger`，下一次 context build 允许 append-only rehydrate 权威 ledger；普通 ReAct tool replay 不会因此反复注入。workspace / recall 等瞬时投影仍不跨 compact 钉住，由下一轮按需重新构建。（ledger 自身的边界见下文「Fact ledger 的边界」。）
 
@@ -157,7 +164,7 @@ fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript�
   `saveSummaryCheckpoint` 在 checkpoint 落库成功后调用
   `contextmgr.Manager.PersistCompactionFacts`，把这段被销毁历史里的声明式内容交给账本。
   工具调用不再写入账本——工具执行属于过程产物：压缩前它原样在 tool result 里，
-  压缩后其结论由 summary 承载（local 摘要 prompt 已要求 decisions / constraints /
+  压缩后其结论由 summary 承载（模型摘要 prompt 已要求 decisions / constraints /
   critical references / pitfalls / remaining work），超大原文由 artifact 归档 +
   `artifact_read` 按需取回，重复读由工具层 file-read ledger 拦截。
 - **只存声明式 kind**：`constraint`、`decision`、`remaining_work`、`open_question`、
@@ -179,11 +186,11 @@ fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript�
 - **增量下发**：transcript 中仍存在的 `fact_ledger` 消息已宣告过的 fact id 会被跳过
   （`announcedFactIDs`），携带它的那条消息自身被压缩掉后才重新宣告。
 
-remote 与 local 两条路径都在边界写入声明式残留：
+两条压缩路径都在边界写入声明式残留：
 
-- local：`LocalAdapter.saveSummaryCheckpoint` 落库成功后，整段被替换的 history 交给
+- `summary`：`SummaryAdapter.saveSummaryCheckpoint` 落库成功后，整段被替换的 history 交给
   `PersistCompactionFacts`。
-- remote：provider 只回 projection，本地永远看不到那段 prose。`RemoteAdapter.Compact` 在
+- `native`：provider 只回 projection，客户端看不到摘要正文。`NativeAdapter.Compact` 在
   `mergeDurableWorldState` 之后按消息身份做差集（`droppedCompactionInput`），只把
   **provider 删掉且没有被 durable 重钉回来**的那些轮次交给 `PersistCompactionFacts`。
   provider 保留的轮次不记账（它仍然可见，记账就是重复）；同一边界重复触发也不会堆副本
@@ -210,26 +217,15 @@ remote 与 local 两条路径都在边界写入声明式残留：
 
 压缩模式也按 model capability 解析，但它和 token trigger line 是两件事。
 
-当前实现顺序是：
+1. 请求显式指定 `summary` 或 `native` 时，优先使用请求值。
+2. 请求省略模式或使用 `auto` 时，读取 `model_capabilities.<model>.auto_compact_mode`。未设置的字段可从模型卡补入，显式 `auto` 则保留自动选择。
+3. 模型模式仍为空或为 `auto` 时，`supports_remote_compact=true` 选择 `native`，否则选择 `summary`。
 
-1. 如果请求显式指定 `mode=local|remote`，优先使用请求值。
-2. 否则读取 `model_capabilities.<model>.auto_compact_mode`。
-3. 如果没有显式 mode，但 `supports_remote_compact=true`，自动选择 `remote`。
-4. 其他情况默认 `local`。
+自动压缩和 `/compact auto` 选中 `native` 后，如果供应商不支持专用接口或调用失败，会尝试 `summary`。回合前事件记录 `fallback_from_mode: native`，回合中回退事件记录 `from_mode: native` 和 `to_mode: summary`。手动 `/compact native` 不切换到 `summary`，不支持时上报 `remote_compact_unsupported`。
 
-这意味着：
+`summary` 会优先复用可用的摘要检查点，必要时调用普通模型接口。模型摘要不可用时，保留原有的本地规则摘要兜底；它不是独立模式。上下文超限恢复仍使用 `summary`。
 
-- 默认仍然是本地压缩。
-- 只有 model capability 明确声明远端能力时，才会切到 remote。
-- `context.compactionMode` 仍然只表示 context manager 的摘要/ledger 策略，不表示 auto compact 的 local/remote 模式。
-
-远端不可用时（provider 协议不是 codex，或远端调用失败）自动回退本地压缩：
-mid-turn 与 pre-turn 自动压缩都会改用 local 摘要，并在事件载荷里记
-`fallback_from_mode: remote` 与 `fallback_reason`；手动 `/compact remote` 是显式
-指定，不回退，按 `remote_compact_unsupported` 上报。
-
-也就是说，`supports_remote_compact` 只对实现了 `/responses/compact` 的 codex
-协议 provider 有意义；其他 provider 即使勾选，也会回退本地压缩而不是跳过。
+`context.compactionMode` 仅表示 context manager 的摘要/ledger 策略，不选择上述压缩方式。
 
 ### `context` 配置的职责
 
@@ -244,37 +240,27 @@ mid-turn 与 pre-turn 自动压缩都会改用 local 摘要，并在事件载荷
 
 当前正式语义里，`context.keepRecentMessages` 不会让普通请求自动丢弃旧 history；它只影响“压缩后保留多少近期原始消息”或显式开启 prompt compaction 时的 recent-window 大小。
 
-## 第一阶段落地架构
+## 压缩实现
 
-### 1. 新增 `compactruntime`
-
-新增包：
-
-`backend/internal/compactruntime`
-
-职责：
+### 1. `backend/internal/compactruntime`
 
 - 根据 provider/model capability 解析自动压缩阈值。
 - 判断当前 session 是否达到压缩线。
-- 调用本地压缩适配器生成 replacement history。
+- 调用 `SummaryAdapter` 或 `NativeAdapter` 生成 replacement history。
 - 输出压缩结果给调用方，由调用方决定何时安装到 session。
 
-这一层是后续增加 `RemoteAdapter` 的预留点。
-
-### 2. 本地压缩适配器
-
-第一阶段只实现 `LocalAdapter`，行为如下：
+### 2. 模型摘要压缩（`summary`）
 
 1. 保留所有 system 消息。
-2. 用 recent window 切出“近期原始消息”。
-3. 将较早历史发送给当前 provider/model 做一次内部 compact summary 请求。
+2. 优先复用已有 checkpoint，否则通过当前模型的普通接口请求摘要，失败时用规则摘要兜底。
+3. 根据剩余预算保留关键状态和近期原始消息。
 4. 构造 replacement history：
    - system 消息
    - 一条 compaction summary
    - 近期原始消息
 5. 成功后由调用方替换并持久化 session history。
 
-本地 summary 请求约束：
+模型摘要请求约束：
 
 - 若调用方提供了当前 turn 的冻结 tool surface，会保留同一套 `tools`，并设置 `tool_choice=none`，避免 compact 执行工具，同时尽量复用 chat 的 tools 前缀 cache。
 - 没有 tools 时仍禁用 tools。
@@ -298,30 +284,31 @@ mid-turn 与 pre-turn 自动压缩都会改用 local 摘要，并在事件载荷
 
 ### 3. checkpoint 复用
 
-第一阶段本地压缩会把 summary 落到现有 artifact checkpoint。
+模型摘要压缩会把 summary 落到现有 artifact checkpoint。
 
 当前实现复用了现有 summary checkpoint reason：
 
 - `history_window_summary_segment`
 
-并在相同历史片段再次压缩时优先复用已有 checkpoint summary，避免重复触发一次本地模型总结。
+相同历史片段再次压缩时优先复用已有 checkpoint summary，避免重复请求模型。
 
 ### 4. replacement history 形状
 
 当前项目使用原生 `types.Message`，不照搬 Codex 的内部 item 形状。
 
-replacement history 统一为：
+`summary` 在回合前生成的 replacement history 示意：
 
 ```text
 system prompt(s)
-assistant: Compacted context from earlier turns: ...
+user: Compacted context from earlier turns: ...
+durable context
 recent raw messages
 ```
 
 compaction message 的 metadata 包含：
 
 - `context_stage=compaction`
-- `compact_mode=local`
+- `compact_mode=summary`
 - `compact_phase=pre_turn`
 - `checkpoint_id`
 - `segment_start`
@@ -413,7 +400,7 @@ compaction message 的 metadata 包含：
 
 ### 1. 自动触发
 
-自动压缩发生在每次真正发起新一轮模型调用前，也就是 `pre-turn`。
+自动压缩可以发生在回合前（`pre-turn`）或 ReAct 回合中（`mid-turn`）。
 
 触发条件：
 
@@ -427,47 +414,26 @@ compaction message 的 metadata 包含：
 `aicli chat` 中已增加：
 
 ```text
-/compact [mode]
+/compact [auto|summary|native]
 ```
 
 支持：
 
-- `/compact`
+- `/compact` 或 `/compact auto`
   - 默认按 `auto` 模式解析，优先遵循模型 capability 的配置
-- `/compact local`
-  - 强制走本地压缩
-- `/compact remote`
-  - 强制走远端压缩
+- `/compact summary`
+  - 使用普通模型接口生成摘要，不要求供应商支持原生压缩
+- `/compact native`
+  - 只尝试原生协议压缩，不支持时报告原因
 
 手动触发会绕过“是否超过阈值”的判断，直接执行压缩；但仍然保留 provider/model capability 解析，以及 pending tool / approval / question 等安全跳过条件。
 
-## 当前实现状态
+会话 API 使用相同的模式，例如 `POST /api/runtime/sessions/{id}/runtime/commands`，请求体为 `{"type":"compact","mode":"summary"}`。省略 `mode` 等同于 `auto`，非法模式返回 HTTP 400。
 
-第一阶段已完成：
+## Codex 原生协议压缩（`native`）
 
-- model capability 扩展：
-  - `max_context_tokens`
-  - `auto_compact_ratio`
-  - `auto_compact_token_limit`
-- `llm` 侧共享 capability 解析
-- `compactruntime` 本地适配层
-- summary checkpoint 复用
-- `SessionActor` 接入
-- `agent_chat` session 路径接入
-- 本地 `aicli` actor host context 透传补齐
-- 单元 / 集成测试
-
-第二阶段已完成第一版远端压缩：
-
-- `compactruntime` 已支持 `local | remote` 模式选择
-- `ModelCapabilitySpec` 已扩展：
-  - `auto_compact_mode`
-  - `supports_remote_compact`
-- `llm.ProviderWrapper` 已实现 Codex 远端压缩
-- `llm.GatewayClient` 已实现 Codex 远端压缩
-- 真实远端协议已对接：
-  - `POST /v1/responses/compact`
-- 远端返回的 `compaction` item 已被持久化为可回放的 assistant message
+- `llm.ProviderWrapper` 和 `llm.GatewayClient` 都支持 `POST /v1/responses/compact`
+- 供应商返回的 `compaction` item 持久化为可回放的 assistant message，标记 `compact_mode=native`
 - 后续 Codex 请求会通过 `reasoning_details.metadata.response_output_items` 自动回放 opaque compaction state
 
 ## 已验证范围
@@ -487,12 +453,11 @@ compaction message 的 metadata 包含：
 - 显式 `EnablePromptCompaction` 时仍保留 ledger / summary / recent-window 能力，默认关闭时不会发出 `context.compact.*` 事件
 - `aicli` `ctx used` 普通 provider usage 更新单调递增，`session_compact_completed` / `/compact` 才允许降低为 compact 后的 `token_after`
 - `context.fallbackMaxPromptTokens` 只在无法解析 capability/provider context limit 时作为兜底预算
-- Codex remote compact endpoint 路径构造
+- Codex 原生压缩接口路径构造
 - 远端 `compaction` item 的持久化与回放
-- gateway 路径下的 remote compact
-- remote/local compact 请求都会携带与 chat 相同的 `session_id` / `prompt_cache_key`，避免 compact 请求切到另一条 cache 路由
-
-- local compact 在调用方提供冻结 tool surface 时会保留同一套 `tools`，并设置 `tool_choice=none`，避免 compact 执行工具，同时尽量复用 chat 的 tools 前缀 cache
+- gateway 路径下的原生协议压缩
+- `native` 和 `summary` 请求都会携带与 chat 相同的 `session_id` / `prompt_cache_key`，避免 compact 请求切到另一条 cache 路由
+- `summary` 在调用方提供冻结 tool surface 时会保留同一套 `tools`，并设置 `tool_choice=none`，避免 compact 执行工具，同时尽量复用 chat 的 tools 前缀 cache
 
 建议验证命令：
 
@@ -501,17 +466,7 @@ cd E:\projects\ai\ai-agent-runtime\backend
 go test ./internal/llm ./internal/compactruntime ./internal/chat ./internal/api/skills ./internal/runtimeserver ./internal/bootstrap ./cmd/aicli/commands
 ```
 
-## 第二阶段建议
-
-第二阶段当前状态：
-
-1. `compactruntime` 已增加 `RemoteAdapter` 和 mode 选择逻辑。
-2. Codex provider 已接入真实远端 compact endpoint。
-3. 当前 provider 若声明 `remote` 但没有实现远端压缩接口，会显式 skip，reason 为：
-   `remote_compact_unsupported`
-4. ReAct 已支持 `mid-turn compact`：保留真实 user request、durable world-state 与近期完整 tool replay，并在 active turn 中允许 append-only rehydrate `fact_ledger`。
-
-后续可以继续补：
+## 后续建议
 
 1. 其他 provider 的 `RemoteCompactor`
    沿用同一条 replacement history 安装链路接入真实 compact endpoint。
@@ -522,15 +477,9 @@ go test ./internal/llm ./internal/compactruntime ./internal/chat ./internal/api/
 
 ## 结论
 
-本项目的 auto compact 第一阶段已经从“context 里的全局 token limit 方案”调整为“provider/model capability 驱动”的实现。
-
-当前正式语义是：
-
 - 触发阈值按具体模型能力解析。
 - 默认阈值是 `max_context_tokens * 0.9`。
 - `context` 只负责保留窗口等上下文治理参数；普通 prompt Build 不会默认 recent-window 裁剪历史。
-- 当前已支持本地 `pre-turn` 压缩，以及 Codex 远端 `pre-turn` 压缩；压缩替换持久化 prompt projection，不覆盖 SQLite canonical transcript。
+- `summary` 和 `native` 都只替换持久化 prompt projection，不覆盖 SQLite canonical transcript。
 - prompt-only preflight 压缩只修改当次发送给模型的 prompt view；只有 session-level compact 成功后才替换并持久化 session history。
 - `aicli` `ctx used` 是最近一次 LLM API 响应确认的 active context 观察值，由 provider usage 的 `total_tokens` / input+output 口径确认。普通请求路径不提前显示本地预估，也不会因 provider 返回较小值而回落；本地预估只在请求失败或 usage 无法解析时作为兜底。
-
-这条链路已经为后续远程压缩预留好适配层，不需要再重做 session 语义。

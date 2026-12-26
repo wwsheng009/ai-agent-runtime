@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import {
   compactSessionContext,
   resolveSessionCompactMode,
+  SESSION_COMPACT_MODES,
   type SessionCompactMode,
   type SessionCompactOutcome,
 } from "@/api/runtime";
@@ -17,24 +18,12 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
-/** 手动压缩模式：auto = 交运行时按会话能力解析；local/remote 显式指定执行方。 */
-const COMPACT_MODE_OPTIONS: readonly SessionCompactMode[] = ["auto", "local", "remote"];
+const modeKeys = { auto: "Auto", summary: "Summary", native: "Native" } as const;
 
 type CompactNotice = {
   tone: "error" | "success" | "muted";
   text: string;
 };
-
-function compactModeLabelKey(mode: SessionCompactMode): string {
-  switch (mode) {
-    case "local":
-      return "composer.contextUsage.compact.modeLocal";
-    case "remote":
-      return "composer.contextUsage.compact.modeRemote";
-    default:
-      return "composer.contextUsage.compact.modeAuto";
-  }
-}
 
 export type ComposerContextCompactSectionProps = {
   /** 非 null = 当前不可压缩（会话未落地 / 响应中），文案直接展示给用户。 */
@@ -51,9 +40,6 @@ export function ComposerContextCompactSection({
   sessionId,
 }: ComposerContextCompactSectionProps) {
   const { t } = useTranslation("workspace");
-  // i18next 的类型收窄只认字面量键，模式键是按枚举拼出来的：沿用仓库既有的收口写法
-  // （见 composer-permission-mode-control / artifact-panel）。
-  const translate = (key: string) => t(key as never) as string;
   const [mode, setMode] = useState<SessionCompactMode>("auto");
   const [pending, setPending] = useState(false);
   const [outcome, setOutcome] = useState<SessionCompactOutcome | null>(null);
@@ -88,11 +74,11 @@ export function ComposerContextCompactSection({
     : outcome && !result
       ? {
           tone: "muted",
-          text: outcome.status.reason
-            ? t("composer.contextUsage.compact.skipped", {
-                reason: outcome.status.reason,
-              })
-            : t("composer.contextUsage.compact.skippedUnknown"),
+          text: outcome.status.reason === "remote_compact_unsupported"
+            ? t("composer.contextUsage.compact.nativeUnsupported")
+            : outcome.status.reason
+              ? t("composer.contextUsage.compact.skipped", { reason: outcome.status.reason })
+              : t("composer.contextUsage.compact.skippedUnknown"),
         }
       : result
         ? {
@@ -120,9 +106,10 @@ export function ComposerContextCompactSection({
           className="min-w-0 flex-1"
           disabled={disabled}
           onChange={(value) => setMode(resolveSessionCompactMode(value) || "auto")}
-          options={COMPACT_MODE_OPTIONS.map((option) => ({
-            label: translate(compactModeLabelKey(option)),
-            value: option,
+          options={SESSION_COMPACT_MODES.map((value) => ({
+            description: t(`composer.contextUsage.compact.mode${modeKeys[value]}Description`),
+            label: t(`composer.contextUsage.compact.mode${modeKeys[value]}`),
+            value,
           }))}
           side="top"
           value={mode}

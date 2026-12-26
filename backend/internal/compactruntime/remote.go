@@ -11,7 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
-type RemoteAdapter struct {
+type NativeAdapter struct {
 	llmRuntime *llm.LLMRuntime
 	// contextManager is the only route to the durable fact ledger. The provider
 	// owns the compaction summary; the declarative residue it drops has to be
@@ -19,9 +19,9 @@ type RemoteAdapter struct {
 	contextManager *contextmgr.Manager
 }
 
-func (a *RemoteAdapter) Compact(ctx context.Context, req Request, limit threshold, counter TokenCounter) (*Result, string, error) {
+func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshold, counter TokenCounter) (*Result, string, error) {
 	if a == nil || a.llmRuntime == nil {
-		return nil, "remote_adapter_unavailable", nil
+		return nil, "native_adapter_unavailable", nil
 	}
 
 	provider, err := a.llmRuntime.GetProvider(strings.TrimSpace(limit.ResolvedProvider))
@@ -49,7 +49,7 @@ func (a *RemoteAdapter) Compact(ctx context.Context, req Request, limit threshol
 		if errors.Is(err, llm.ErrRemoteCompactUnsupported) {
 			return nil, "remote_compact_unsupported", nil
 		}
-		return nil, "remote_compact_failed", fmt.Errorf("remote compact failed: %w", err)
+		return nil, "remote_compact_failed", fmt.Errorf("native compact failed: %w", err)
 	}
 	if response == nil || len(response.ReplacementHistory) == 0 {
 		return nil, "remote_compact_empty", nil
@@ -69,7 +69,7 @@ func (a *RemoteAdapter) Compact(ctx context.Context, req Request, limit threshol
 		usage = response.Usage.Clone()
 	}
 	return &Result{
-		Mode:               ModeRemote,
+		Mode:               ModeNative,
 		Phase:              normalizedPhase(req.Phase),
 		ResolvedProvider:   limit.ResolvedProvider,
 		ResolvedModel:      limit.ResolvedModel,
@@ -92,7 +92,7 @@ func (a *RemoteAdapter) Compact(ctx context.Context, req Request, limit threshol
 // keeps the record honest: only statements the model can no longer read are
 // persisted. A turn the provider kept, or one mergeDurableWorldState re-pinned,
 // is still visible and must not be duplicated as a "fact".
-func (a *RemoteAdapter) persistDeclarativeResidue(ctx context.Context, req Request, input, replacement []types.Message) {
+func (a *NativeAdapter) persistDeclarativeResidue(ctx context.Context, req Request, input, replacement []types.Message) {
 	if a == nil || a.contextManager == nil || strings.TrimSpace(req.SessionID) == "" {
 		return
 	}

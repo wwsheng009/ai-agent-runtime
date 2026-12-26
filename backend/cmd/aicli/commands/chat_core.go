@@ -722,7 +722,7 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 			TaskID:            sessionID,
 			Provider:          providerName,
 			Model:             model,
-			Mode:              compactruntime.ModeLocal,
+			Mode:              compactruntime.ModeSummary,
 			Force:             true,
 			History:           history,
 			Phase:             "mid_turn",
@@ -774,7 +774,7 @@ func buildSharedChatAutoCompactRuntime(session *ChatSession) (*runtimellm.LLMRun
 	}
 	maxRetries := runtimellm.ProviderMaxRetriesFromAgentConfig(session.Config)
 	// Auto-compact must not inherit "unlimited" retries (config nil / -1).
-	// Local compact already disables per-request retries and falls back to a
+	// Summary mode already disables per-request retries and falls back to a
 	// deterministic summary; keep the runtime/provider caps finite too.
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -926,7 +926,7 @@ func formatSharedChatAutoCompactApplied(result *compactruntime.Result) string {
 	}
 	return fmt.Sprintf(
 		"[context] shared auto-compact applied mode=%s token %d -> %d compacted_messages=%d history_messages=%d",
-		firstNonEmptyChatValue(strings.TrimSpace(result.Mode), compactruntime.ModeLocal),
+		firstNonEmptyChatValue(strings.TrimSpace(result.Mode), compactruntime.ModeSummary),
 		result.TokenBefore,
 		result.TokenAfter,
 		result.CompactedMessages,

@@ -756,6 +756,64 @@ func TestAgentChat_UsesLLMAndPersistsSession(t *testing.T) {
 	assert.Equal(t, "test-model", sessionmeta.String(session.Metadata.Context, sessionmeta.EffectiveModel))
 }
 
+func TestSessionCompactCommandModes(t *testing.T) {
+	handler, sessions, router := newSessionRoutingTestHandler(t)
+	t.Cleanup(func() { closeHandlerPersistenceStoresForTest(handler) })
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "provider-a", DefaultModel: "gpt-5"})
+	// Advertise native compaction without implementing the endpoint. Only
+	// automatic selection may fall back to the ordinary summary request.
+	provider := &testLLMProvider{
+		name: "provider-a", content: "handoff",
+		capabilities: map[string]agentconfig.ModelCapabilitySpec{"gpt-5": {SupportsRemoteCompact: true}},
+	}
+	require.NoError(t, runtime.RegisterProvider(provider.name, provider))
+	handler.SetLLMRuntime(runtime)
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Schedule.Enabled = false // No scheduler store needed for manual compaction.
+	cfg.Agent.DefaultProvider, cfg.Agent.DefaultModel = provider.name, "gpt-5"
+	handler.SetRuntimeConfig(cfg, "")
+
+	for _, mode := range []string{"local", "remote", "native", "summary", "auto", ""} {
+		t.Run(mode, func(t *testing.T) {
+			session, err := sessions.Create(context.Background(), "compact-user")
+			require.NoError(t, err)
+			session.ReplaceHistory([]types.Message{*types.NewUserMessage("request"), *types.NewAssistantMessage("response")})
+			require.NoError(t, sessions.Update(context.Background(), session))
+			body, err := json.Marshal(sessionRuntimeCommandRequest{Type: "compact", Mode: mode})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/runtime/sessions/"+session.ID+"/runtime/commands", bytes.NewReader(body))
+			addRuntimeAdminTestToken(req)
+			rec := httptest.NewRecorder()
+			before := len(provider.requests)
+			router.ServeHTTP(rec, req)
+			if mode == "local" || mode == "remote" {
+				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), "auto, summary or native")
+				require.Len(t, provider.requests, before)
+				return
+			}
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var response struct {
+				Status struct{ Mode, Reason string }
+				Result *struct{ Mode string }
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			if mode == "native" {
+				require.Equal(t, "native", response.Status.Mode)
+				require.Equal(t, "remote_compact_unsupported", response.Status.Reason)
+				require.Nil(t, response.Result)
+				require.Len(t, provider.requests, before)
+				return
+			}
+			require.NotNil(t, response.Result, rec.Body.String())
+			require.Equal(t, "summary", response.Result.Mode)
+			require.Equal(t, "summary", response.Status.Mode)
+			require.Len(t, provider.requests, before+1)
+			require.Equal(t, "summary", provider.requests[before].Metadata["compact_mode"])
+		})
+	}
+}
+
 func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
 	mcpManager := &testMCPManager{}
 	registry := skill.NewRegistry(mcpManager)

@@ -87,7 +87,7 @@ func TestMaybeCompactRemoteRecordsDeclarativeResidueOfDroppedTurns(t *testing.T)
 	result, status, err := compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-facts", remoteFactsHistory()))
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Equal(t, ModeRemote, status.Mode)
+	require.Equal(t, ModeNative, status.Mode)
 	require.Equal(t, 1, provider.remoteCallCount)
 
 	facts := listLedgerFacts(t, store, "session-remote-facts")
@@ -148,7 +148,7 @@ func TestMaybeCompactRemoteWithoutManagerStillCompacts(t *testing.T) {
 	result, status, err := compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-nostore", remoteFactsHistory()))
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Equal(t, ModeRemote, status.Mode)
+	require.Equal(t, ModeNative, status.Mode)
 	require.Equal(t, 1, provider.remoteCallCount)
 	require.NotEmpty(t, result.ReplacementHistory)
 }

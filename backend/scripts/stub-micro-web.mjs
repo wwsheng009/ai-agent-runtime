@@ -23,7 +23,7 @@ const providers = [
         reasoning_effort_budgets: { high: 64000, medium: 16000, low: 4000 },
         default_reasoning_effort: "medium", compact_reasoning_effort: "low",
         max_context_tokens: 400000, max_tokens: 128000, auto_compact_ratio: 0.85,
-        auto_compact_token_limit: 320000, auto_compact_mode: "aggressive",
+        auto_compact_token_limit: 320000, auto_compact_mode: "native",
         supports_remote_compact: true, replay_reasoning_content: true,
         input_modalities: ["text", "image"], native_tools: { image_generation: true, images_generations_api: false } },
       { name: "gpt-5-mini", reasoning_model: true, reasoning_efforts: ["low", "medium", "high"],

@@ -154,6 +154,7 @@ describe("runtime-provider-domain-editor", () => {
           "deepseek-chat": {
             ...emptyProviderModelDraft(),
             maxContextTokensText: "128000",
+            autoCompactMode: "native",
             inputModalities: ["text", "image"],
             replayReasoningContent: true,
           },
@@ -172,6 +173,7 @@ describe("runtime-provider-domain-editor", () => {
     expect(result.record?.model_capabilities).toEqual({
       "deepseek-chat": {
         max_context_tokens: 128000,
+        auto_compact_mode: "native",
         input_modalities: ["text", "image"],
         replay_reasoning_content: true,
       },

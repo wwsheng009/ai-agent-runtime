@@ -212,7 +212,10 @@ export const zhRuntimeConfigEditorProviders = {
         chipEfforts: "{{count}} 档",
         chipDefaultEffort: "默认 {{effort}}",
         chipCompact: "压缩 {{tokens}}",
-        chipRemoteCompact: "远端压缩",
+        chipCompactModeAuto: "自动选择",
+        chipCompactModeSummary: "模型摘要压缩",
+        chipCompactModeNative: "原生协议压缩",
+        chipRemoteCompact: "支持原生协议压缩",
         chipUserAgentCodex: "Codex UA",
         chipUserAgentCustom: "自定义 UA",
         chipReplayOn: "回传 reasoning",
@@ -288,12 +291,24 @@ export const zhRuntimeConfigEditorProviders = {
           autoCompactTokenLimitHint:
             "auto_compact_token_limit：触发自动压缩的 token 数。",
           autoCompactMode: "自动压缩模式",
-          autoCompactModeHint: "auto_compact_mode，例如 local / remote / off。",
-          autoCompactModePlaceholder: "local / remote / off",
-          supportsRemoteCompact: "远端压缩",
+          autoCompactModeHint:
+            "选择触发自动压缩后使用的方式，不影响触发阈值。",
+          autoCompactModeInherit: "继承 / 清空",
+          autoCompactModeInheritDescription:
+            "不写入 auto_compact_mode，沿用模型卡或运行时的默认设置。",
+          autoCompactModeAuto: "自动选择",
+          autoCompactModeAutoDescription:
+            "支持原生协议压缩时优先使用，否则使用模型摘要。",
+          autoCompactModeSummary: "模型摘要压缩",
+          autoCompactModeSummaryDescription:
+            "通过普通模型接口生成摘要，并非离线压缩。",
+          autoCompactModeNative: "原生协议压缩",
+          autoCompactModeNativeDescription:
+            "优先调用供应商专用压缩接口，失败时尝试模型摘要。",
+          supportsRemoteCompact: "原生压缩能力",
           supportsRemoteCompactHint:
-            "supports_remote_compact：端点支持远端 compact 时开启。",
-          supportsRemoteCompactToggle: "支持远端 compact",
+            "仅在供应商提供专用压缩接口时开启，例如 Codex 的 /responses/compact。",
+          supportsRemoteCompactToggle: "支持原生协议压缩",
           imageGeneration: "原生图像生成",
           imagesGenerationsApi: "Images Generations API",
           inlineReasoningMode: "思考识别模式",

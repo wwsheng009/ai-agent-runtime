@@ -176,6 +176,16 @@ model_capabilities:
 - **Codex 风格**：只保存版本号。发请求时按运行时主机生成，例如 `codex_cli_rs/0.180.0 (Windows 10.0.26300; x86_64; WindowsTerminal)`。主机不是打开页面的浏览器，无法获取的环境信息显示为 `unknown`。
 - **自定义**：按文本发送。即使填入 `0.180.0`，也不会自动展开。旧配置中单独的 `user_agent` 仍按自定义处理，包括已展开的 `codex_cli_rs/...`。如需随主机变化，请手动切换到 Codex 风格并确认版本号。
 
+### 模型级压缩方式
+
+`providers.items.<provider>.model_capabilities.<model>.auto_compact_mode` 决定**如何压缩**，与触发阈值分开设置。省略时可继承模型卡的偏好。
+
+- `auto`：自动选择。`supports_remote_compact: true` 时优先使用原生协议，否则使用模型摘要。
+- `summary`：模型摘要压缩。通过普通模型接口生成摘要，不是离线模式；摘要不可用时保留规则兜底。
+- `native`：原生协议压缩。使用供应商专用接口，例如 Codex 的 `/responses/compact`。自动压缩时若接口不可用，会尝试模型摘要。
+
+旧配置中的 `local`、`remote` 需分别改为 `summary`、`native`。`supports_remote_compact` 仍是能力声明，不是压缩模式。详见[上下文压缩](../compact/README.md)。
+
 ## 六、运行中切换：一条命令的三段式处理
 
 ### (1) 命令入口（chat_model_switch.go）

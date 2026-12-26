@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextreconcile"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
@@ -12,9 +13,9 @@ import (
 )
 
 const (
-	ModeLocal  = "local"
-	ModeRemote = "remote"
-	ModeAuto   = "auto"
+	ModeAuto    = agentconfig.CompactModeAuto
+	ModeSummary = agentconfig.CompactModeSummary
+	ModeNative  = agentconfig.CompactModeNative
 
 	PhasePreTurn = "pre_turn"
 	PhaseMidTurn = "mid_turn"
@@ -51,7 +52,7 @@ type Request struct {
 	ObservedTokens        int
 	HasObservedTokens     bool
 	// Tools optionally carries the caller's frozen chat tool surface. When set,
-	// local compact keeps that tools prefix and forces tool_choice=none so the
+	// summary mode keeps that tools prefix and forces tool_choice=none so the
 	// summary pass can reuse provider prompt cache without executing tools.
 	Tools []types.ToolDefinition
 	// InputBudget optionally carries the enforced provider input budget — the
@@ -112,8 +113,8 @@ type Adapter interface {
 type Runtime struct {
 	llmRuntime     *llm.LLMRuntime
 	contextManager *contextmgr.Manager
-	local          Adapter
-	remote         Adapter
+	summary        Adapter
+	native         Adapter
 }
 
 type threshold struct {
@@ -124,16 +125,16 @@ type threshold struct {
 	TriggerTokenLimit int
 }
 
-// New creates a compaction runtime with local and remote adapter slots.
+// New creates a compaction runtime with model-summary and native protocol adapters.
 func New(llmRuntime *llm.LLMRuntime, contextManager *contextmgr.Manager) *Runtime {
 	return &Runtime{
 		llmRuntime:     llmRuntime,
 		contextManager: contextManager,
-		local: &LocalAdapter{
+		summary: &SummaryAdapter{
 			llmRuntime:     llmRuntime,
 			contextManager: contextManager,
 		},
-		remote: &RemoteAdapter{
+		native: &NativeAdapter{
 			llmRuntime:     llmRuntime,
 			contextManager: contextManager,
 		},
@@ -142,12 +143,11 @@ func New(llmRuntime *llm.LLMRuntime, contextManager *contextmgr.Manager) *Runtim
 
 // MaybeCompact evaluates the current history and runs the selected auto compact mode when needed.
 func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Status, error) {
-	status := Status{
-		Mode:  normalizeMode(req.Mode),
-		Phase: normalizedPhase(req.Phase),
-	}
-	if status.Mode == "" {
-		status.Mode = ModeLocal
+	mode, ok := ParseMode(req.Mode)
+	status := Status{Mode: mode, Phase: normalizedPhase(req.Phase)}
+	if !ok {
+		status.Reason = "unsupported_compact_mode"
+		return nil, status, nil
 	}
 	if len(req.History) == 0 {
 		status.Reason = "history_empty"
@@ -163,10 +163,10 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 		return nil, status, nil
 	}
 
-	limit, ok := resolveAutoCompactThreshold(r.llmRuntime, req.Provider, req.Model, req.Mode)
+	limit, ok := resolveAutoCompactThreshold(r.llmRuntime, req.Provider, req.Model, mode)
 	if !ok {
-		if req.Force && normalizeMode(req.Mode) == ModeLocal {
-			limit = resolveForcedLocalThreshold(r.llmRuntime, req.Provider, req.Model)
+		if req.Force && mode == ModeSummary {
+			limit = resolveForcedSummaryThreshold(r.llmRuntime, req.Provider, req.Model)
 			ok = true
 		}
 	}
@@ -297,7 +297,7 @@ func resolveAutoCompactThreshold(runtime *llm.LLMRuntime, providerName, model, r
 	}
 	if limit.TriggerTokenLimit <= 0 {
 		fallback := defaultAutoCompactThreshold(resolvedProvider, resolvedModel, requestedMode)
-		fallback.Mode = resolveAutoCompactMode(requestedMode, capability.AutoCompactMode, capability.SupportsRemoteCompact)
+		fallback.Mode = limit.Mode
 		return fallback, true
 	}
 	return limit, true
@@ -335,12 +335,12 @@ func resolveProviderContextWindow(runtime *llm.LLMRuntime, providerName string) 
 	return capabilities.MaxContextTokens
 }
 
-func resolveForcedLocalThreshold(runtime *llm.LLMRuntime, providerName, model string) threshold {
+func resolveForcedSummaryThreshold(runtime *llm.LLMRuntime, providerName, model string) threshold {
 	resolvedProvider, resolvedModel := resolveRuntimeProviderModel(runtime, providerName, model)
 	return threshold{
 		ResolvedProvider: strings.TrimSpace(resolvedProvider),
 		ResolvedModel:    strings.TrimSpace(resolvedModel),
-		Mode:             ModeLocal,
+		Mode:             ModeSummary,
 	}
 }
 
@@ -370,46 +370,42 @@ func (r *Runtime) adapterForMode(mode string) (Adapter, string) {
 	if r == nil {
 		return nil, "compact_runtime_unavailable"
 	}
-	switch normalizeMode(mode) {
-	case "", ModeLocal:
-		if r.local == nil {
-			return nil, "local_adapter_unavailable"
+	switch mode {
+	case ModeSummary:
+		if r.summary == nil {
+			return nil, "summary_adapter_unavailable"
 		}
-		return r.local, ""
-	case ModeRemote:
-		if r.remote == nil {
-			return nil, "remote_adapter_unavailable"
+		return r.summary, ""
+	case ModeNative:
+		if r.native == nil {
+			return nil, "native_adapter_unavailable"
 		}
-		return r.remote, ""
+		return r.native, ""
 	default:
 		return nil, "unsupported_compact_mode"
 	}
 }
 
-func resolveAutoCompactMode(requestedMode, capabilityMode string, supportsRemote bool) string {
-	if mode := normalizeMode(requestedMode); mode != "" && mode != ModeAuto {
-		return mode
+func resolveAutoCompactMode(requestedMode, capabilityMode string, supportsNative bool) string {
+	for _, raw := range []string{requestedMode, capabilityMode} {
+		if mode, ok := ParseMode(raw); !ok || mode != ModeAuto {
+			return mode
+		}
 	}
-	if mode := normalizeMode(capabilityMode); mode != "" && mode != ModeAuto {
-		return mode
+	if supportsNative {
+		return ModeNative
 	}
-	if supportsRemote {
-		return ModeRemote
-	}
-	return ModeLocal
+	return ModeSummary
 }
 
-func normalizeMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case ModeLocal:
-		return ModeLocal
-	case ModeRemote:
-		return ModeRemote
-	case ModeAuto:
-		return ModeAuto
-	default:
-		return ""
+// ParseMode validates a compact command or model capability. Only an omitted
+// mode implies auto; unknown values must not silently select another adapter.
+func ParseMode(raw string) (string, bool) {
+	mode, ok := agentconfig.NormalizeAutoCompactMode(raw)
+	if ok && mode == "" {
+		return ModeAuto, true
 	}
+	return mode, ok
 }
 
 func normalizedPhase(phase string) string {

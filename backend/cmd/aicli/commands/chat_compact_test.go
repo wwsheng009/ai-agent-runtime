@@ -12,6 +12,30 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+func TestChatCompactModesAndCompletion(t *testing.T) {
+	for input, want := range map[string]string{"": "auto", "auto": "auto", " SUMMARY ": "summary", "native": "native"} {
+		if got, err := normalizeChatCompactMode(input); err != nil || got != want {
+			t.Fatalf("mode %q: got %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{"local", "remote", "deterministic"} {
+		if _, err := normalizeChatCompactMode(input); err == nil || !strings.Contains(err.Error(), "auto|summary|native") {
+			t.Fatalf("mode %q should show supported options, got %v", input, err)
+		}
+	}
+	candidates := newChatSlashArgumentCompletionProvider().CompleteSlashArgs(nil, "/compact", "", 0)
+	var tokens []string
+	for _, candidate := range candidates {
+		tokens = append(tokens, candidate.Command)
+	}
+	if strings.Join(tokens, "|") != "auto|summary|native" {
+		t.Fatalf("unexpected compact completions: %v", tokens)
+	}
+	if hint := formatCompactSkipReason(compactruntime.Status{Reason: "remote_compact_unsupported"}); !strings.Contains(hint, "/compact summary") {
+		t.Fatalf("unsupported native mode should suggest summary: %s", hint)
+	}
+}
+
 // TestExecuteStructuredCompactCommandShowsCompactingStatus 固化 /compact 的
 // 同步执行反馈：压缩在跑时动态状态行必须是 running 的 "Compacting context…"，
 // 完成后恢复 Ready，不能让用户面对一个无反馈的界面。
@@ -195,11 +219,11 @@ func TestCompactClearsStaleProviderAnchorFromContextStatus(t *testing.T) {
 	}
 
 	applyChatCompactContextUsage(session, &compactruntime.Result{
-		Mode:              compactruntime.ModeLocal,
+		Mode:              compactruntime.ModeSummary,
 		TokenBefore:       489144,
 		TokenAfter:        4399,
 		CompactedMessages: 597,
-	}, compactruntime.Status{Mode: compactruntime.ModeLocal, MaxContextTokens: 1000000}, false)
+	}, compactruntime.Status{Mode: compactruntime.ModeSummary, MaxContextTokens: 1000000}, false)
 
 	after, afterSource := resolveChatStatusContextUsedTokensWithSource(session)
 	if after != 4399 || afterSource != chatContextUsedSourceSnapshot {
@@ -216,9 +240,9 @@ func TestCompactClearsStaleProviderAnchorFromContextStatus(t *testing.T) {
 
 func TestFormatChatCompactReport_MissingModelCapabilityIncludesConfigHint(t *testing.T) {
 	report := &chatCompactReport{
-		RequestedMode: compactruntime.ModeLocal,
+		RequestedMode: compactruntime.ModeSummary,
 		Status: compactruntime.Status{
-			Mode:             compactruntime.ModeLocal,
+			Mode:             compactruntime.ModeSummary,
 			Reason:           "missing_model_capability",
 			ResolvedProvider: "codex_cli_gpt",
 			ResolvedModel:    "gpt-5.5",
@@ -233,7 +257,7 @@ func TestFormatChatCompactReport_MissingModelCapabilityIncludesConfigHint(t *tes
 	if !strings.Contains(output, "`providers.items.codex_cli_gpt.model_capabilities.gpt-5.5`") {
 		t.Fatalf("expected concrete model capability path hint, got %q", output)
 	}
-	if !strings.Contains(output, "`max_context_tokens` / `auto_compact_token_limit`") {
+	if !strings.Contains(output, "`max_context_tokens`") || !strings.Contains(output, "`auto_compact_token_limit`") {
 		t.Fatalf("expected compact config fields hint, got %q", output)
 	}
 	if !strings.Contains(output, "token_source="+compactTokenSourceObservedUsage) {
@@ -244,7 +268,7 @@ func TestFormatChatCompactReport_MissingModelCapabilityIncludesConfigHint(t *tes
 func TestFormatChatCompactReport_SuccessIncludesObservedUsageTokenSource(t *testing.T) {
 	report := &chatCompactReport{
 		Result: &compactruntime.Result{
-			Mode:               compactruntime.ModeLocal,
+			Mode:               compactruntime.ModeSummary,
 			TokenBefore:        900,
 			TokenAfter:         120,
 			CompactedMessages:  4,
@@ -261,7 +285,7 @@ func TestFormatChatCompactReport_SuccessIncludesObservedUsageTokenSource(t *test
 func TestFormatChatCompactReport_SuccessIncludesCompactLineage(t *testing.T) {
 	report := &chatCompactReport{
 		Result: &compactruntime.Result{
-			Mode:               compactruntime.ModeLocal,
+			Mode:               compactruntime.ModeSummary,
 			TokenBefore:        900,
 			TokenAfter:         120,
 			CompactedMessages:  4,

@@ -1,26 +1,27 @@
+import {
+  COMPACT_MODES,
+  resolveCompactMode,
+  type ProviderAutoCompactMode,
+} from "@/types/runtime/provider-ops";
 import { buildRuntimeUrl, fetchRuntimeJson } from "./shared";
 
 /**
- * 会话上下文压缩（手动 compact）的服务端一侧。
+ * 会话上下文压缩（手动 compact）客户端。
  *
  * 为什么需要它：自动压缩只在 token 触发阈值命中时发生（后端 compactruntime），
  * 但用户常常想「将满未满」时就主动收缩历史（省 token、避免后续回合被窗口截断）。
  * 后端 `POST /sessions/{id}/runtime/commands` 的 `compact` 命令复用同一条压缩管线
- * （Force=true，按 mode 选 local/remote），这里只负责投递命令并把响应归一化成
+ * （Force=true，按 mode 选 summary/native），这里只负责投递命令并把响应归一化成
  * 面板可消费的稳定形状。
  *
  * 归一化动机与其它 runtime 客户端一致：代理或旧后端可能返回 `200 {}`，
  * 面板不该因为缺字段而崩；缺什么就如实给空值/0，不伪造 token 数。
  */
 
-/** 压缩模式：auto 交运行时按能力解析，local/remote 显式指定压缩执行方。 */
-export type SessionCompactMode = "auto" | "local" | "remote";
-
-export const SESSION_COMPACT_MODES: readonly SessionCompactMode[] = [
-  "auto",
-  "local",
-  "remote",
-];
+/** 压缩模式：auto 交运行时按能力解析，summary/native 显式指定压缩执行方。 */
+export type SessionCompactMode = ProviderAutoCompactMode;
+export const SESSION_COMPACT_MODES = COMPACT_MODES;
+export const resolveSessionCompactMode = resolveCompactMode;
 
 export type SessionCompactStatus = {
   mode: SessionCompactMode | "";
@@ -75,18 +76,6 @@ function pickStringArray(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === "string");
 }
 
-/** 只认契约内的三种 mode；未知/缺失一律回落到空串（= 交运行时解析）。 */
-export function resolveSessionCompactMode(value: unknown): SessionCompactMode | "" {
-  if (typeof value !== "string") {
-    return "";
-  }
-
-  const normalized = value.trim().toLowerCase();
-  return SESSION_COMPACT_MODES.includes(normalized as SessionCompactMode)
-    ? (normalized as SessionCompactMode)
-    : "";
-}
-
 export function normalizeSessionCompactStatus(raw: unknown): SessionCompactStatus {
   const source = isRecord(raw) ? raw : {};
   return {
@@ -134,6 +123,10 @@ export async function compactSessionContext(
   options: CompactSessionOptions = {},
 ): Promise<SessionCompactOutcome> {
   const mode = resolveSessionCompactMode(options.mode);
+  // 读取响应可以容错，但显式传错模式不能省略字段后意外执行自动压缩。
+  if (options.mode && !mode) {
+    throw new TypeError(`Unsupported compact mode. Expected ${SESSION_COMPACT_MODES.join(", ")}.`);
+  }
   const raw = await fetchRuntimeJson<unknown>(
     buildRuntimeUrl(
       `/api/runtime/sessions/${encodeURIComponent(sessionId)}/runtime/commands`,

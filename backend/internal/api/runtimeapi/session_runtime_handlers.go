@@ -1355,9 +1355,9 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 	case "compact":
 		// 手动 compact 完全委托 actor.Compact（内部走 handleCompactSession）：
 		// 这里只做 mode 归一化与结果映射，skipped（result==nil 且无 err）也算成功。
-		mode, ok := normalizeSessionCompactMode(req.Mode)
+		mode, ok := compactruntime.ParseMode(req.Mode)
 		if !ok {
-			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unsupported compact mode"))
+			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unsupported compact mode: expected auto, summary or native"))
 			return
 		}
 		result, status, err := actor.Compact(r.Context(), mode)
@@ -1378,21 +1378,6 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok": true,
 	})
-}
-
-// normalizeSessionCompactMode 归一化手动 compact 的 mode 入参。
-//
-// 只放行 compactruntime 的显式模式与空串（空串交运行时按模型能力解析）；
-// 其余值直接拒绝而不是静默降级成 auto —— 静默降级会让调用方误以为
-// 强制指定的模式生效了。
-func normalizeSessionCompactMode(raw string) (string, bool) {
-	mode := strings.ToLower(strings.TrimSpace(raw))
-	switch mode {
-	case "", compactruntime.ModeAuto, compactruntime.ModeLocal, compactruntime.ModeRemote:
-		return mode, true
-	default:
-		return "", false
-	}
 }
 
 // compactCommandPayload 把 compact 的 Result/Status 映射成稳定的 snake_case

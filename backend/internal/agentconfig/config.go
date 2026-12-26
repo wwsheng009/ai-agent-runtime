@@ -265,7 +265,7 @@ type ModelCapabilitySpec struct {
 	MaxTokens              int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
 	AutoCompactRatio       float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`
 	AutoCompactTokenLimit  int     `yaml:"auto_compact_token_limit" mapstructure:"auto_compact_token_limit" json:"auto_compact_token_limit"`
-	AutoCompactMode        string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"`
+	AutoCompactMode        string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"` // auto, summary, native
 	SupportsRemoteCompact  bool    `yaml:"supports_remote_compact" mapstructure:"supports_remote_compact" json:"supports_remote_compact"`
 	CompactReasoningEffort string  `yaml:"compact_reasoning_effort" mapstructure:"compact_reasoning_effort" json:"compact_reasoning_effort"`
 	// SupportsSearchTool / WebSearchToolType are the legacy capability-level
@@ -1671,6 +1671,33 @@ func expandEnvVars(content string) string {
 	})
 }
 
+const (
+	CompactModeAuto    = "auto"
+	CompactModeSummary = "summary"
+	CompactModeNative  = "native"
+)
+
+// NormalizeAutoCompactMode keeps an unset override distinct from explicit auto
+// so that only an unset mode can inherit the model card's preference.
+func NormalizeAutoCompactMode(raw string) (string, bool) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", CompactModeAuto, CompactModeSummary, CompactModeNative:
+		return mode, true
+	default:
+		return "", false
+	}
+}
+
+func validateAutoCompactModes(provider string, capabilities map[string]ModelCapabilitySpec) error {
+	for model, spec := range capabilities {
+		if _, ok := NormalizeAutoCompactMode(spec.AutoCompactMode); !ok {
+			return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s.auto_compact_mode: expected auto, summary or native, got %q", provider, model, spec.AutoCompactMode)
+		}
+	}
+	return nil
+}
+
 func validateLoadedConfig(cfg *Config) error {
 	return ValidateConfig(cfg)
 }
@@ -1683,6 +1710,9 @@ func ValidateConfig(cfg *Config) error {
 	}
 	for name, provider := range cfg.Providers.Items {
 		if err := validateProviderCompatibilityConfig(name, provider); err != nil {
+			return err
+		}
+		if err := validateAutoCompactModes(name, provider.ModelCapabilities); err != nil {
 			return err
 		}
 		for model, spec := range provider.ModelCapabilities {

@@ -66,7 +66,7 @@ const snapshot = {
           reasoning_model: true, reasoning_efforts: ["low", "high"],
           reasoning_effort_budgets: { high: 16000 }, default_reasoning_effort: "high",
           compact_reasoning_effort: "low", max_context_tokens: 200000, max_tokens: 32000,
-          auto_compact_ratio: 0.85, auto_compact_token_limit: 150000, auto_compact_mode: "aggressive",
+          auto_compact_ratio: 0.85, auto_compact_token_limit: 150000, auto_compact_mode: "native",
           supports_remote_compact: true, replay_reasoning_content: true,
           inline_reasoning: {
             mode: "auto",
@@ -151,6 +151,11 @@ function selectUA(model, mode) {
   select.value = mode;
   select.dispatchEvent(new window.Event("change", { bubbles: true }));
 }
+function editCompact(model, name, value) {
+  const input = field(model, name);
+  input.value = value;
+  input.dispatchEvent(new window.Event("change", { bubbles: true }));
+}
 check("legacy UA is custom", field("m-a", "user_agent_mode").value === "custom");
 check("model User-Agent echoed", field("m-a", "user_agent").value === "saved-model-agent/1", field("m-a", "user_agent").value);
 check("unconfigured model inherits without editable UA",
@@ -165,7 +170,15 @@ check("context tokens echoed", field("m-a", "max_context_tokens").value === "200
 check("max output echoed", field("m-a", "max_tokens").value === "32000", field("m-a", "max_tokens").value);
 check("auto compact ratio echoed", field("m-a", "auto_compact_ratio").value === "0.85", field("m-a", "auto_compact_ratio").value);
 check("auto compact limit echoed", field("m-a", "auto_compact_token_limit").value === "150000", field("m-a", "auto_compact_token_limit").value);
-check("auto compact mode echoed", field("m-a", "auto_compact_mode").value === "aggressive", field("m-a", "auto_compact_mode").value);
+const modeSelect = field("m-a", "auto_compact_mode");
+check("compact mode has only inherit, auto, summary and native",
+  modeSelect.tagName === "SELECT" && modeSelect.value === "native" &&
+  Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native" &&
+  panel.textContent.includes("普通模型接口") && panel.textContent.includes("供应商专用接口"), modeSelect.outerHTML);
+editCompact("m-a", "auto_compact_mode", "summary");
+check("compact mode chip distinguishes summary from native capability",
+  listEl.querySelector('[data-model="m-a"]').textContent.includes("模型摘要压缩") &&
+  listEl.querySelector('[data-model="m-a"]').textContent.includes("支持原生协议压缩"));
 check("reasoning efforts echoed", field("m-a", "reasoning_efforts").value === "low, high", field("m-a", "reasoning_efforts").value);
 check("effort budgets echoed", field("m-a", "reasoning_effort_budgets").value === "high: 16000", field("m-a", "reasoning_effort_budgets").value);
 check("input modalities echoed", field("m-a", "input_modalities").value === "text, image", field("m-a", "input_modalities").value);
@@ -179,7 +192,7 @@ check("inline reasoning unclosed policy echoed",
   field("m-a", "inline_reasoning_unclosed_policy").value === "tool_calls", field("m-a", "inline_reasoning_unclosed_policy").value);
 check("native tool image_generation checked", field("m-a", "image_generation").checked === true, "unchecked");
 check("native tool images_api unchecked", field("m-a", "images_generations_api").checked === false, "checked");
-check("remote compact checked", field("m-a", "supports_remote_compact").checked === true, "unchecked");
+check("native capability stays checked", field("m-a", "supports_remote_compact").checked === true, "unchecked");
 
 // m-c 的 replay_reasoning_content=false 必须与“未声明”区分开。
 check("replay tri-state false selected", field("m-c", "replay_reasoning_content").value === "false", field("m-c", "replay_reasoning_content").value);
@@ -189,6 +202,7 @@ check("inline reasoning unset for m-b",
   field("m-b", "inline_reasoning_mode").value);
 
 // ---- 3. 编辑上下文大小并保存 ----
+editCompact("m-c", "auto_compact_mode", "auto");
 field("m-a", "user_agent").value = "codex_cli_rs/1.2.3 (old host)";
 selectUA("m-a", "codex");
 check("only explicit switch prefills old Codex version", field("m-a", "codex_version").value === "1.2.3");
@@ -248,7 +262,9 @@ if (lastSaveBody) {
     caps["m-a"].reasoning_effort_budgets.high === 16000, caps["m-a"].reasoning_effort_budgets);
   check("preserved auto compact submitted",
     caps["m-a"].auto_compact_ratio === 0.85 && caps["m-a"].auto_compact_token_limit === 150000 &&
-    caps["m-a"].auto_compact_mode === "aggressive" && caps["m-a"].supports_remote_compact === true, caps["m-a"]);
+    caps["m-a"].auto_compact_mode === "summary" && caps["m-a"].supports_remote_compact === true, caps["m-a"]);
+  check("explicit auto and unset mode stay distinct",
+    caps["m-c"].auto_compact_mode === "auto" && caps["m-b"].auto_compact_mode === "", caps);
   check("preserved native tools submitted",
     caps["m-a"].native_tools.image_generation === true && caps["m-a"].native_tools.images_generations_api === false, caps["m-a"].native_tools);
   check("preserved input modalities submitted",

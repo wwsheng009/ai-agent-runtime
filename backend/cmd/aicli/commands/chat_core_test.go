@@ -1317,7 +1317,7 @@ func TestHumanizeActorExecutorError_NoticesRecoveredPromptPreflightHistory(t *te
 func TestRenderSharedChatWarningEvent_ContextCategoryBypassesWarningPrefix(t *testing.T) {
 	event := runtimechatcore.ChatEvent{
 		Type:    runtimechatcore.EventWarning,
-		Content: "[context] shared auto-compact applied mode=local token 1200 -> 240 compacted_messages=6 history_messages=4",
+		Content: "[context] shared auto-compact applied mode=summary token 1200 -> 240 compacted_messages=6 history_messages=4",
 		Metadata: map[string]interface{}{
 			"category": "context",
 			"name":     "shared_auto_compact",
@@ -1331,13 +1331,13 @@ func TestRenderSharedChatWarningEvent_ContextCategoryBypassesWarningPrefix(t *te
 func TestSharedChatAutoCompactChatEvent_Applied(t *testing.T) {
 	event, ok := sharedChatAutoCompactChatEvent(&sharedChatAutoCompactReport{
 		Result: &compactruntime.Result{
-			Mode:               compactruntime.ModeLocal,
+			Mode:               compactruntime.ModeSummary,
 			TokenBefore:        1200,
 			TokenAfter:         240,
 			CompactedMessages:  6,
 			ReplacementHistory: []types.Message{*types.NewUserMessage("继续处理"), *types.NewUserMessage("Compacted context from earlier turns: ...")},
 		},
-		Status: compactruntime.Status{Mode: compactruntime.ModeLocal},
+		Status: compactruntime.Status{Mode: compactruntime.ModeSummary},
 	}, nil)
 	if !ok {
 		t.Fatal("expected auto compact event")
@@ -2499,7 +2499,7 @@ func TestAICLISharedChatExecutor_AppliesPromptPreflightRecoveryHistoryBeforeRetu
 
 	compacted := types.NewUserMessage("Compacted context from earlier turns:\n- earlier tool output summarized")
 	compacted.Metadata["context_stage"] = "compaction"
-	compacted.Metadata["compact_mode"] = "local"
+	compacted.Metadata["compact_mode"] = compactruntime.ModeSummary
 
 	replacementHistory := []types.Message{
 		*types.NewUserMessage("继续处理"),
@@ -2678,7 +2678,7 @@ func TestAICLISharedChatExecutor_AutoCompactsHistoryBeforeToolLoop(t *testing.T)
 		*types.NewUserMessage("Compacted context from earlier turns:\n- 关键结论 A\n- 关键结论 B"),
 	}
 	compactedHistory[1].Metadata["context_stage"] = "compaction"
-	compactedHistory[1].Metadata["compact_mode"] = compactruntime.ModeLocal
+	compactedHistory[1].Metadata["compact_mode"] = compactruntime.ModeSummary
 
 	autoCompactSharedChatHistory = func(ctx context.Context, session *ChatSession, history []types.Message) ([]types.Message, *sharedChatAutoCompactReport, error) {
 		if len(history) == 0 {
@@ -2686,14 +2686,14 @@ func TestAICLISharedChatExecutor_AutoCompactsHistoryBeforeToolLoop(t *testing.T)
 		}
 		return compactedHistory, &sharedChatAutoCompactReport{
 			Result: &compactruntime.Result{
-				Mode:               compactruntime.ModeLocal,
+				Mode:               compactruntime.ModeSummary,
 				TokenBefore:        1200,
 				TokenAfter:         240,
 				CompactedMessages:  6,
 				ReplacementHistory: compactedHistory,
 			},
 			Status: compactruntime.Status{
-				Mode:   compactruntime.ModeLocal,
+				Mode:   compactruntime.ModeSummary,
 				Reason: "above_limit",
 			},
 		}, nil
@@ -2753,7 +2753,7 @@ func TestAICLISharedChatExecutor_AutoCompactFailureDoesNotBlockRequest(t *testin
 	autoCompactSharedChatHistory = func(ctx context.Context, session *ChatSession, history []types.Message) ([]types.Message, *sharedChatAutoCompactReport, error) {
 		return history, &sharedChatAutoCompactReport{
 			Status: compactruntime.Status{
-				Mode:   compactruntime.ModeLocal,
+				Mode:   compactruntime.ModeSummary,
 				Reason: "summary_generation_failed",
 			},
 		}, fmt.Errorf("compact summary failed")

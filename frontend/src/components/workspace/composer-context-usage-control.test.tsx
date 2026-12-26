@@ -53,7 +53,7 @@ function useSteps(steps: AnalyticsStepUsage[]): void {
 
 const compactStatus = {
   maxContextTokens: 100_000,
-  mode: "local",
+  mode: "summary",
   model: "",
   phase: "pre_turn",
   provider: "",
@@ -221,6 +221,54 @@ describe("ComposerContextUsageControl", () => {
       "below_threshold",
     );
     expect(query("composer-context-usage-trigger")?.textContent).toBe("30%");
+  });
+
+  it("点击菜单选项不会关闭面板，原生接口不可用时可手动改选模型摘要", async () => {
+    useSteps([buildStep({ context_prompt_tokens: 30_000, context_window_tokens: 100_000 })]);
+    mockCompact.mockResolvedValue({
+      result: null,
+      status: { ...compactStatus, mode: "native", reason: "remote_compact_unsupported" },
+    });
+    renderControl();
+    click(query("composer-context-usage-trigger"));
+    const panel = query("composer-context-usage-panel")!;
+    const select = panel.querySelector('button[aria-label="压缩方式"]')!;
+    const choose = (label: string) => {
+      click(select);
+      const options = Array.from(document.querySelectorAll('[role="option"]'));
+      expect(options).toHaveLength(3);
+      const item = options.find((option) => option.textContent?.startsWith(label))!;
+      for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+        act(() => {
+          item.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+        });
+      }
+      expect(panel.isConnected).toBe(true);
+      expect(select.textContent).toBe(label);
+    };
+    const run = () => act(async () => {
+      query("composer-context-compact-action")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const scroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    try {
+      click(select);
+      const menu = document.querySelector('[role="listbox"]')!;
+      act(() => {
+        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(menu.isConnected).toBe(false);
+      expect(panel.isConnected).toBe(true);
+      choose("原生协议压缩");
+      await run();
+      expect(mockCompact).toHaveBeenCalledWith("session-1", { mode: "native" });
+      expect(panel.textContent).toContain("请选择「模型摘要压缩」");
+      choose("模型摘要压缩");
+      await run();
+      expect(mockCompact).toHaveBeenLastCalledWith("session-1", { mode: "summary" });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll;
+    }
   });
 
   it("新会话尚未落库时不显示读失败，且压缩按钮禁用", () => {

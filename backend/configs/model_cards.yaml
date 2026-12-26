@@ -45,6 +45,9 @@ provider_templates:
       - codex
     max_tokens_limit: 10000
 
+# 可选 capability.auto_compact_mode：auto（按能力选择）、summary（普通模型接口生成摘要）、
+# native（供应商原生压缩接口）。只有端点支持原生压缩时才声明 supports_remote_compact: true；
+# 使用 Codex 协议本身不代表端点提供 /responses/compact。
 cards:
   - id: fallback.codex.responses
     title: Codex Responses Fallback

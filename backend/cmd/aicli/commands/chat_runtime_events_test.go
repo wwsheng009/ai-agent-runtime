@@ -2086,7 +2086,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 		TraceID:   "trace-compact",
 		Payload: map[string]interface{}{
 			"phase":               "pre_turn",
-			"mode":                "local",
+			"mode":                "summary",
 			"token_before":        1200,
 			"trigger_token_limit": 900,
 			"max_context_tokens":  10000,
@@ -2094,7 +2094,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 			"model":               "codex-gpt-5.4",
 		},
 	}); got != strings.Join([]string{
-		"[context] session compact started mode=local phase=pre_turn token_before=1200 trigger_token_limit=900 max_context_tokens=10000 target=CODEX_LOCAL/codex-gpt-5.4",
+		"[context] session compact started mode=summary phase=pre_turn token_before=1200 trigger_token_limit=900 max_context_tokens=10000 target=CODEX_LOCAL/codex-gpt-5.4",
 		"  context: prompt=1200 budget=900 window=10000",
 	}, "\n") {
 		t.Fatalf("unexpected session compact started render: %q", got)
@@ -2106,7 +2106,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 		TraceID:   "trace-compact",
 		Payload: map[string]interface{}{
 			"phase":               "pre_turn",
-			"mode":                "local",
+			"mode":                "summary",
 			"token_before":        1200,
 			"token_after":         240,
 			"compacted_messages":  6,
@@ -2116,7 +2116,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 			"compact_root_title":  "检查登录流程为什么失败",
 		},
 	}); got != strings.Join([]string{
-		"[context] session compact completed mode=local phase=pre_turn token 1200 -> 240 compacted_messages=6 history_messages=4 checkpoint_id=cp-1 generation=2 root_title=检查登录流程为什么失败",
+		"[context] session compact completed mode=summary phase=pre_turn token 1200 -> 240 compacted_messages=6 history_messages=4 checkpoint_id=cp-1 generation=2 root_title=检查登录流程为什么失败",
 		"  context: prompt=240",
 	}, "\n") {
 		t.Fatalf("unexpected session compact completed render: %q", got)
@@ -2128,7 +2128,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 		TraceID:   "trace-compact-2",
 		Payload: map[string]interface{}{
 			"phase":                 "pre_turn",
-			"mode":                  "local",
+			"mode":                  "summary",
 			"token_before":          23099,
 			"prompt_budget":         200000,
 			"context_window_tokens": 270000,
@@ -2144,7 +2144,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 			},
 		},
 	}); got != strings.Join([]string{
-		"[context] session compact started mode=local phase=pre_turn token_before=23099 trigger_token_limit=200000 max_context_tokens=270000 target=CODEX_LOCAL/codex-gpt-5.4",
+		"[context] session compact started mode=summary phase=pre_turn token_before=23099 trigger_token_limit=200000 max_context_tokens=270000 target=CODEX_LOCAL/codex-gpt-5.4",
 		"  context: prompt=23099 budget=200000 window=270000",
 		"  budget : source=模型能力 auto-compact token limit",
 		"           detail    : provider/model capability auto-compact token limit",
@@ -2163,7 +2163,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 		TraceID:   "trace-compact-3",
 		Payload: map[string]interface{}{
 			"phase":                   "pre_turn",
-			"mode":                    "local",
+			"mode":                    "summary",
 			"token_before":            23099,
 			"token_after":             1892,
 			"compacted_messages":      33,
@@ -2185,7 +2185,7 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 			},
 		},
 	}); got != strings.Join([]string{
-		"[context] session compact completed mode=local phase=pre_turn token 23099 -> 1892 compacted_messages=33 history_messages=4 checkpoint_id=chk-usage-1",
+		"[context] session compact completed mode=summary phase=pre_turn token 23099 -> 1892 compacted_messages=33 history_messages=4 checkpoint_id=chk-usage-1",
 		"  context: prompt=1892",
 		"  usage  : in=23099 out=512 total=23611 cached=2048 cache_hit=8.9% reasoning=256 source=provider_reported",
 		"  budget : source=模型能力 auto-compact token limit",
@@ -2205,10 +2205,10 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 		TraceID:   "trace-compact",
 		Payload: map[string]interface{}{
 			"phase":  "pre_turn",
-			"mode":   "local",
+			"mode":   "summary",
 			"reason": "below_limit",
 		},
-	}); got != "[context] session compact skipped mode=local phase=pre_turn reason=below_limit" {
+	}); got != "[context] session compact skipped mode=summary phase=pre_turn reason=below_limit" {
 		t.Fatalf("unexpected session compact skipped render: %q", got)
 	}
 
@@ -2218,11 +2218,11 @@ func TestChatRuntimeEvents_RenderSessionCompactTimeline(t *testing.T) {
 		TraceID:   "trace-compact",
 		Payload: map[string]interface{}{
 			"phase":  "pre_turn",
-			"mode":   "local",
+			"mode":   "summary",
 			"reason": "summary_generation_failed",
 			"error":  "compact summary failed",
 		},
-	}); got != "[context] session compact failed mode=local phase=pre_turn reason=summary_generation_failed error=compact summary failed" {
+	}); got != "[context] session compact failed mode=summary phase=pre_turn reason=summary_generation_failed error=compact summary failed" {
 		t.Fatalf("unexpected session compact failed render: %q", got)
 	}
 }
@@ -2240,7 +2240,7 @@ func TestChatRuntimeEvents_DebugOnlyTimelineRequiresDebugMode(t *testing.T) {
 		TraceID: "trace-compact",
 		Payload: map[string]interface{}{
 			"phase":  "pre_turn",
-			"mode":   "local",
+			"mode":   "summary",
 			"reason": "below_limit",
 		},
 	}
@@ -2252,7 +2252,7 @@ func TestChatRuntimeEvents_DebugOnlyTimelineRequiresDebugMode(t *testing.T) {
 	session.DebugMode = true
 	bridge.BeginRun()
 	bridge.handleEvent(event)
-	require.Equal(t, []string{"[context] session compact skipped mode=local phase=pre_turn reason=below_limit"}, rendered)
+	require.Equal(t, []string{"[context] session compact skipped mode=summary phase=pre_turn reason=below_limit"}, rendered)
 }
 
 func TestChatRuntimeEvents_RenderBudgetPanelWrapsLongLines(t *testing.T) {

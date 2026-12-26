@@ -27,6 +27,7 @@ import {
 export type SelectOption = {
   value: string;
   label: string;
+  description?: string;
   disabled?: boolean;
 };
 
@@ -439,7 +440,14 @@ export function Select({
               <span className="flex size-4 shrink-0 items-center justify-center">
                 {selected ? <CheckIcon size={13} /> : null}
               </span>
-              <span className="truncate">{option.label}</span>
+              <span className="min-w-0">
+                <span className="block truncate">{option.label}</span>
+                {option.description ? (
+                  <span className="block text-xs leading-4 text-muted-foreground/80">
+                    {option.description}
+                  </span>
+                ) : null}
+              </span>
             </div>
           );
         })}

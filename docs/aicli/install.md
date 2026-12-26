@@ -800,7 +800,7 @@ aicli agent stdio --session-dir ~/.aicli/sessions
 | `/login [provider|--provider ...]` | 在 chat 内新增或更新 provider 登录凭证，并可刷新/切换当前模型 |
 | `/account [provider] [show\|detect] [--save] [--no-refresh] [--json] [--timeout 15s]` | 查看或刷新「当前（或指定）provider」的账户余额/订阅额度；`--save` 才写回 `config.yaml` |
 | `/accounts [refresh\|display] [--wait] [--enabled-only] [--no-refresh] [--json] [--timeout 15s]` | 全部 provider 的余额总览：默认提交后台刷新并立刻渲染缓存快照，`refresh` 只提交、`display` 只看缓存（零网络）、`--wait` 才是阻塞拉取；备用屏内按 `r` 刷新显示 |
-| `/compact [auto|local|remote]` | 手动触发会话压缩 |
+| `/compact [auto\|summary\|native]` | 手动压缩会话。默认自动选择；`summary` 通过普通模型接口生成摘要，`native` 只调用供应商原生压缩接口。 |
 | `/attach [path|clear]` | 查看、添加或清空待发送图片附件 |
 | `/image [prompt] [--provider <name>] [--model <name>] [--path auto\|api\|codex_native]` | 调用 `openai_image_generate` 生成图片，行为与 `aicli image` 对齐 |
 | `/queue [status|clear]` | 查看或清空排队输入 |

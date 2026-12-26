@@ -425,8 +425,16 @@ export const enWorkspaceBase = {
           "Fold older history into checkpoints to free the context window now.",
         mode: "Compact mode",
         modeAuto: "Auto",
-        modeLocal: "Local",
-        modeRemote: "Remote",
+        modeAutoDescription:
+          "Follow the model settings and capabilities. Try a summary if native compaction fails.",
+        modeSummary: "Model summary",
+        modeSummaryDescription:
+          "Generate a summary through the standard model API, not offline.",
+        modeNative: "Native protocol",
+        modeNativeDescription:
+          "Only use the provider's dedicated endpoint. Do not fall back to a model summary.",
+        nativeUnsupported:
+          "This provider does not support native compaction. Select Model summary and try again.",
         action: "Compact session",
         pending: "Compacting",
         disabledResponding:

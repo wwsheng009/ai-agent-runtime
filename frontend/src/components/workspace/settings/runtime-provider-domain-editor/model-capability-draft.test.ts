@@ -29,6 +29,16 @@ import {
 } from "./model-capability-summary";
 
 describe("providerModelDraftFromCapabilityFields", () => {
+  it("accepts only auto/summary/native without compatibility aliases", () => {
+    for (const mode of ["auto", "summary", "native"]) {
+      const draft = providerModelDraftFromCapabilityFields({ auto_compact_mode: mode });
+      expect(providerModelDraftToSpec(draft)).toEqual({ auto_compact_mode: mode });
+    }
+    for (const mode of ["local", "remote", "off"]) {
+      expect(providerModelDraftFromCapabilityFields({ auto_compact_mode: mode }).autoCompactMode).toBe("");
+    }
+  });
+
   it("maps a full capability spec into a draft", () => {
     const draft = providerModelDraftFromCapabilityFields({
       reasoning_model: true,
@@ -42,7 +52,7 @@ describe("providerModelDraftFromCapabilityFields", () => {
       max_tokens: 8192,
       auto_compact_ratio: 0.75,
       auto_compact_token_limit: 100000,
-      auto_compact_mode: "local",
+      auto_compact_mode: "summary",
       supports_remote_compact: true,
       inline_reasoning: {
         mode: "auto",
@@ -65,7 +75,7 @@ describe("providerModelDraftFromCapabilityFields", () => {
       maxTokensText: "8192",
       autoCompactRatioText: "0.75",
       autoCompactTokenLimitText: "100000",
-      autoCompactMode: "local",
+      autoCompactMode: "summary",
       supportsRemoteCompact: true,
       inlineReasoningMode: "auto",
       inlineReasoningTagsText: "analysis, thinking",

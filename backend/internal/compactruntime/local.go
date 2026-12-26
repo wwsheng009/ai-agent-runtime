@@ -54,7 +54,7 @@ Rules:
 - Be concise, structured, and continuation-ready.`
 )
 
-type LocalAdapter struct {
+type SummaryAdapter struct {
 	llmRuntime     *llm.LLMRuntime
 	contextManager *contextmgr.Manager
 }
@@ -63,7 +63,7 @@ type checkpointLister interface {
 	ListCheckpoints(ctx context.Context, sessionID string, limit, offset int) ([]artifact.Checkpoint, error)
 }
 
-func (a *LocalAdapter) Compact(ctx context.Context, req Request, threshold threshold, counter TokenCounter) (*Result, string, error) {
+func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold threshold, counter TokenCounter) (*Result, string, error) {
 	systemMessages, nonSystemMessages := splitMessages(req.History)
 	if len(nonSystemMessages) == 0 {
 		return nil, "no_non_system_history", nil
@@ -126,7 +126,7 @@ func (a *LocalAdapter) Compact(ctx context.Context, req Request, threshold thres
 	}
 
 	return &Result{
-		Mode:               ModeLocal,
+		Mode:               ModeSummary,
 		Phase:              normalizedPhase(req.Phase),
 		ResolvedProvider:   threshold.ResolvedProvider,
 		ResolvedModel:      threshold.ResolvedModel,
@@ -158,7 +158,7 @@ func localRecentTokenLimit(req Request, systemMessages []types.Message, summaryM
 	return limit
 }
 
-func (a *LocalAdapter) buildSummaryMessage(ctx context.Context, req Request, threshold threshold, systemMessages, history []types.Message, counter TokenCounter) (*types.Message, []string, *types.TokenUsage, string, error) {
+func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, threshold threshold, systemMessages, history []types.Message, counter TokenCounter) (*types.Message, []string, *types.TokenUsage, string, error) {
 	if message, checkpointID := a.findReusableSummaryCheckpoint(ctx, req.SessionID, req.Phase, history); message != nil {
 		if checkpointID == "" {
 			return message, nil, nil, "", nil
@@ -220,7 +220,7 @@ func (a *LocalAdapter) buildSummaryMessage(ctx context.Context, req Request, thr
 	return message, []string{checkpointID}, usage, usageSource, nil
 }
 
-func (a *LocalAdapter) streamSummaryResponse(ctx context.Context, request *llm.LLMRequest) (*llm.LLMResponse, error) {
+func (a *SummaryAdapter) streamSummaryResponse(ctx context.Context, request *llm.LLMRequest) (*llm.LLMResponse, error) {
 	if a == nil || a.llmRuntime == nil {
 		return nil, fmt.Errorf("llm runtime is not configured")
 	}
@@ -269,7 +269,7 @@ func (a *LocalAdapter) streamSummaryResponse(ctx context.Context, request *llm.L
 	return compactStreamResponse(request, text.String(), reasoning.String(), metadata), nil
 }
 
-func (a *LocalAdapter) buildDeterministicSummaryMessage(ctx context.Context, req Request, history []types.Message, reason string) (*types.Message, []string, *types.TokenUsage, string, error) {
+func (a *SummaryAdapter) buildDeterministicSummaryMessage(ctx context.Context, req Request, history []types.Message, reason string) (*types.Message, []string, *types.TokenUsage, string, error) {
 	summaryText := buildDeterministicCompactSummary(history, reason)
 	checkpointID := a.saveSummaryCheckpoint(ctx, req.SessionID, req.TaskID, history, summaryText)
 	message := buildCompactionMessage(summaryText, checkpointID, 0, len(history), req.Phase)
@@ -503,9 +503,9 @@ func buildLocalCompactionLLMRequest(req Request, systemMessages, history []types
 		// provider/runtime retries can hang mid-turn (and unit tests) when the
 		// stream fails or returns a non-SSE body.
 		llm.MetadataKeyDisableRetries: true,
-		"compact_mode":                ModeLocal,
+		"compact_mode":                ModeSummary,
 		"compact_phase":               normalizedPhase(req.Phase),
-		// Keep local compact on the same Codex/OpenAI cache route as chat
+		// Keep the summary request on the same Codex/OpenAI cache route as chat
 		// turns. session_id alone is usually enough for adapters, but set
 		// prompt_cache_key explicitly so other protocols/debug surfaces see it.
 		"session_id":       strings.TrimSpace(req.SessionID),
@@ -1617,7 +1617,7 @@ func buildCompactionMessage(summaryText, checkpointID string, segmentStart, segm
 	}
 	message := types.NewUserMessage(summaryText)
 	message.Metadata["context_stage"] = "compaction"
-	message.Metadata["compact_mode"] = ModeLocal
+	message.Metadata["compact_mode"] = ModeSummary
 	message.Metadata["compact_phase"] = normalizedPhase(phase)
 	message.Metadata[localSegmentStartKey] = segmentStart
 	message.Metadata[localSegmentEndKey] = segmentEnd
@@ -1650,7 +1650,7 @@ func annotateLocalReplacementTail(replacement []types.Message) {
 	}
 }
 
-func (a *LocalAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessionID, phase string, history []types.Message) (*types.Message, string) {
+func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessionID, phase string, history []types.Message) (*types.Message, string) {
 	store := summaryCheckpointStore(a.contextManager)
 	if store == nil || strings.TrimSpace(sessionID) == "" || len(history) == 0 {
 		return nil, ""
@@ -1691,7 +1691,7 @@ func (a *LocalAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessio
 	return nil, ""
 }
 
-func (a *LocalAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, taskID string, history []types.Message, summaryText string) string {
+func (a *SummaryAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, taskID string, history []types.Message, summaryText string) string {
 	store := summaryCheckpointStore(a.contextManager)
 	if store == nil || strings.TrimSpace(sessionID) == "" || len(history) == 0 {
 		return ""

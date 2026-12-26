@@ -33,6 +33,15 @@ export type ProviderProbeRequest = ProviderOpsRequest & {
   protocols?: string[];
 };
 
+/** 模型配置和手动压缩共用同一组协议值；表单用空值表示继承/清空。 */
+export const COMPACT_MODES = ["auto", "summary", "native"] as const;
+export type ProviderAutoCompactMode = (typeof COMPACT_MODES)[number];
+
+export function resolveCompactMode(value: unknown): ProviderAutoCompactMode | "" {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return COMPACT_MODES.find((mode) => mode === normalized) ?? "";
+}
+
 /** 单个模型的元数据匹配结果（fetch-models / auto-import 响应）。 */
 export type ProviderModelMetadata = {
   id: string;
@@ -46,6 +55,7 @@ export type ProviderModelMetadata = {
   compact_reasoning_effort?: string;
   max_context_tokens?: number;
   max_tokens?: number;
+  auto_compact_mode?: ProviderAutoCompactMode;
   inline_reasoning?: ProviderInlineReasoningConfig | null;
 };
 
@@ -83,7 +93,7 @@ export type ProviderModelCapabilitySpec = {
   max_tokens?: number;
   auto_compact_ratio?: number;
   auto_compact_token_limit?: number;
-  auto_compact_mode?: string;
+  auto_compact_mode?: ProviderAutoCompactMode;
   supports_remote_compact?: boolean;
   compact_reasoning_effort?: string;
   [key: string]: unknown;

@@ -208,7 +208,7 @@ func runManualCompactSafely(a *SessionActor, ctx context.Context, session *Sessi
 			err = &sessionRunPanicError{value: recovered}
 		}
 	}()
-	return a.runManualCompact(ctx, session, compactruntime.ModeLocal)
+	return a.runManualCompact(ctx, session, compactruntime.ModeSummary)
 }
 
 func executePendingBatchSafely(a *SessionActor, ctx context.Context, session *Session, pending *PendingToolInvocation) (err error) {
@@ -3462,7 +3462,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		"session_id": a.id,
 		"turn_id":    turnID,
 		"phase":      compactruntime.PhasePreTurn,
-		"mode":       compactruntime.ModeLocal,
+		"mode":       compactruntime.ModeAuto,
 	}
 	if resume {
 		payload["reason"] = "resume_run"
@@ -3551,17 +3551,17 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		Tools:                 tools,
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
-	// A model capability may resolve the mode to remote while the provider
+	// A model capability may resolve the mode to native while the provider
 	// protocol cannot serve it (only codex exposes /responses/compact; every
 	// other provider reports remote_compact_unsupported). Mirror the mid-turn
 	// fallback so pre-turn compaction keeps working instead of silently
 	// skipping and letting the history grow into the send gate.
-	if status.Mode == compactruntime.ModeRemote && ctx.Err() == nil && (err != nil || result == nil || len(result.ReplacementHistory) == 0) {
+	if status.Mode == compactruntime.ModeNative && ctx.Err() == nil && (err != nil || result == nil || len(result.ReplacementHistory) == 0) {
 		fallbackReason := firstNonEmpty(status.Reason, "remote_compaction_unavailable")
-		compactRequest.Mode = compactruntime.ModeLocal
+		compactRequest.Mode = compactruntime.ModeSummary
 		result, status, err = runtime.MaybeCompact(ctx, compactRequest)
 		if result != nil {
-			payload["fallback_from_mode"] = compactruntime.ModeRemote
+			payload["fallback_from_mode"] = compactruntime.ModeNative
 			payload["fallback_reason"] = fallbackReason
 		}
 	}
@@ -3792,16 +3792,16 @@ func (a *SessionActor) runManualCompact(
 		Tools:                 tools,
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
-	// Capability-resolved remote modes fall back to local when the provider
-	// cannot serve remote compaction; an explicitly requested mode=remote is
+	// Capability-resolved native modes fall back to summary when the provider
+	// cannot serve native compaction; an explicitly requested mode=native is
 	// honored and reported as unsupported instead.
 	autoResolvedMode := requestedMode == "" || strings.EqualFold(requestedMode, compactruntime.ModeAuto)
-	if autoResolvedMode && status.Mode == compactruntime.ModeRemote && ctx.Err() == nil && (err != nil || result == nil || len(result.ReplacementHistory) == 0) {
+	if autoResolvedMode && status.Mode == compactruntime.ModeNative && ctx.Err() == nil && (err != nil || result == nil || len(result.ReplacementHistory) == 0) {
 		fallbackReason := firstNonEmpty(status.Reason, "remote_compaction_unavailable")
-		compactRequest.Mode = compactruntime.ModeLocal
+		compactRequest.Mode = compactruntime.ModeSummary
 		result, status, err = runtime.MaybeCompact(ctx, compactRequest)
 		if result != nil {
-			payload["fallback_from_mode"] = compactruntime.ModeRemote
+			payload["fallback_from_mode"] = compactruntime.ModeNative
 			payload["fallback_reason"] = fallbackReason
 		}
 	}

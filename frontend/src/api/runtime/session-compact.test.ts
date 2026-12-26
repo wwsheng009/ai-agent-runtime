@@ -12,7 +12,7 @@ function buildFullResponse() {
   return {
     ok: true,
     status: {
-      mode: "local",
+      mode: "summary",
       phase: "pre_turn",
       reason: "",
       provider: "opencode.ai",
@@ -22,7 +22,7 @@ function buildFullResponse() {
       token_before: 80_000,
     },
     result: {
-      mode: "local",
+      mode: "summary",
       phase: "pre_turn",
       provider: "opencode.ai",
       model: "deepseek-v4.1-flash",
@@ -63,7 +63,7 @@ describe("compactSessionContext（手动 compact 契约）", () => {
   });
 
   it("把 compact 命令连同模式投递到 runtime/commands", async () => {
-    const outcome = await compactSessionContext("session/1", { mode: "remote" });
+    const outcome = await compactSessionContext("session/1", { mode: "native" });
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toContain(
@@ -75,7 +75,7 @@ describe("compactSessionContext（手动 compact 契约）", () => {
     });
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({
       type: "compact",
-      mode: "remote",
+      mode: "native",
     });
     expect(outcome.status.tokenBefore).toBe(80_000);
     expect(outcome.result).toMatchObject({
@@ -92,6 +92,14 @@ describe("compactSessionContext（手动 compact 契约）", () => {
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({ type: "compact" });
   });
 
+  it.each(["local", "remote"])("拒绝旧模式 %s，不静默发送自动压缩请求", async (mode) => {
+    // @ts-expect-error Simulate an untyped client using the old wire format.
+    await expect(compactSessionContext("session-1", { mode })).rejects.toThrow(
+      "auto, summary, native",
+    );
+    expect(calls).toHaveLength(0);
+  });
+
   it("非 2xx 会抛出后端错误信息", async () => {
     respondWith({ error: "session busy" }, 500);
 
@@ -104,7 +112,7 @@ describe("normalizeSessionCompactOutcome", () => {
     const outcome = normalizeSessionCompactOutcome(buildFullResponse());
 
     expect(outcome.status).toEqual({
-      mode: "local",
+      mode: "summary",
       phase: "pre_turn",
       reason: "",
       provider: "opencode.ai",
@@ -158,7 +166,9 @@ describe("normalizeSessionCompactOutcome", () => {
 
   it("未知 mode 一律回落到空串", () => {
     expect(resolveSessionCompactMode(" AUTO ")).toBe("auto");
-    expect(resolveSessionCompactMode("remote")).toBe("remote");
+    expect(resolveSessionCompactMode("native")).toBe("native");
+    expect(resolveSessionCompactMode("local")).toBe("");
+    expect(resolveSessionCompactMode("remote")).toBe("");
     expect(resolveSessionCompactMode("bogus")).toBe("");
     expect(resolveSessionCompactMode(undefined)).toBe("");
     expect(normalizeSessionCompactStatus({ mode: "bogus" }).mode).toBe("");

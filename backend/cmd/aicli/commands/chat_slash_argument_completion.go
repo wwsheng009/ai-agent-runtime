@@ -55,7 +55,8 @@ func (p *chatSlashArgumentCompletionProvider) CompleteSlashArgs(session *ChatSes
 	if command == "" {
 		return nil
 	}
-	if spec, ok := resolveSlashCommandSpecForToken(command); ok {
+	spec, ok := resolveSlashCommandSpecForToken(command)
+	if ok {
 		command = spec.Name
 	}
 
@@ -95,11 +96,13 @@ func (p *chatSlashArgumentCompletionProvider) CompleteSlashArgs(session *ChatSes
 	case "/reasoning_effort":
 		return completeReasoningEffortSlashArgs(session, argsText, cursor)
 	case "/compact":
-		return completeStaticSlashArgs(argsText, cursor, []chatSlashCompletionCandidate{
-			{Command: "auto", Summary: "自动模式", Group: string(chatSlashCommandGroupModel)},
-			{Command: "local", Summary: "本地压缩", Group: string(chatSlashCommandGroupModel)},
-			{Command: "remote", Summary: "远端压缩", Group: string(chatSlashCommandGroupModel)},
-		})
+		candidates := make([]chatSlashCompletionCandidate, 0, len(spec.Args))
+		for _, arg := range spec.Args {
+			candidates = append(candidates, chatSlashCompletionCandidate{
+				Command: arg.Token, Summary: arg.Summary, Group: spec.Group,
+			})
+		}
+		return completeStaticSlashArgs(argsText, cursor, candidates)
 	case "/backtrack", "/rewind":
 		return completeStaticSlashArgs(argsText, cursor, []chatSlashCompletionCandidate{
 			{Command: "list", Summary: "列出 user turns", Group: string(chatSlashCommandGroupSession)},

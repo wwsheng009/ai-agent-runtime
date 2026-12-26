@@ -107,6 +107,27 @@ func TestMergeCapabilityPreservesExistingFields(t *testing.T) {
 	}
 }
 
+func TestAutoCompactModeOverrideAndCardValidation(t *testing.T) {
+	empty := agentconfig.ModelCapabilitySpec{}
+	card := agentconfig.ModelCapabilitySpec{AutoCompactMode: "native"}
+	for override, want := range map[string]string{"": "native", "auto": "auto", "summary": "summary"} {
+		configured := agentconfig.ModelCapabilitySpec{AutoCompactMode: override}
+		if got := MergeCapability(configured, empty, card, empty).AutoCompactMode; got != want {
+			t.Errorf("override %q: got %q, want %q", override, got, want)
+		}
+	}
+	_, _, err := LoadSources([]Source{{Name: "invalid-mode.yaml", Data: []byte(`
+version: 1
+cards:
+  - id: invalid-mode
+    match: {model_ids: [model-a]}
+    capability: {auto_compact_mode: remote}
+`)}}, true)
+	if err == nil || !strings.Contains(err.Error(), "auto_compact_mode") {
+		t.Fatalf("expected an invalid compact mode error, got %v", err)
+	}
+}
+
 func TestMergeCapabilityPreservesTransportPreferences(t *testing.T) {
 	explicitFalse := false
 	explicitTrue := true

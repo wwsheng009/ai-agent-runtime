@@ -1673,7 +1673,7 @@ func TestHandleCommand_Compact(t *testing.T) {
 		return &chatCompactReport{
 			RequestedMode: requestedMode,
 			Result: &compactruntime.Result{
-				Mode:              compactruntime.ModeRemote,
+				Mode:              compactruntime.ModeNative,
 				ResolvedProvider:  "codex_ee",
 				ResolvedModel:     "gpt-5",
 				TokenBefore:       900,
@@ -1681,7 +1681,7 @@ func TestHandleCommand_Compact(t *testing.T) {
 				CompactedMessages: 4,
 			},
 			Status: compactruntime.Status{
-				Mode:             compactruntime.ModeRemote,
+				Mode:             compactruntime.ModeNative,
 				ResolvedProvider: "codex_ee",
 				ResolvedModel:    "gpt-5",
 			},
@@ -1690,11 +1690,11 @@ func TestHandleCommand_Compact(t *testing.T) {
 
 	session := &ChatSession{TokenCount: 5000, TurnContextTokenCount: 999}
 	output := captureStdout(t, func() {
-		if quit := handleCommand(session, "/compact remote", false); quit {
+		if quit := handleCommand(session, "/compact native", false); quit {
 			t.Fatal("expected compact command not to exit")
 		}
 	})
-	if !strings.Contains(output, "压缩完成") || !strings.Contains(output, "mode=remote") {
+	if !strings.Contains(output, "压缩完成") || !strings.Contains(output, "mode=native") {
 		t.Fatalf("expected compact command output, got %q", output)
 	}
 	if session.ContextTokenCount != 120 {

@@ -151,16 +151,11 @@ func attachChatCompactLineage(report *chatCompactReport, session *ChatSession) {
 }
 
 func normalizeChatCompactMode(value string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", compactruntime.ModeAuto:
-		return compactruntime.ModeAuto, nil
-	case compactruntime.ModeLocal:
-		return compactruntime.ModeLocal, nil
-	case compactruntime.ModeRemote:
-		return compactruntime.ModeRemote, nil
-	default:
-		return "", fmt.Errorf("无效的 compact mode: %s（可选值: auto|local|remote）", value)
+	mode, ok := compactruntime.ParseMode(value)
+	if !ok {
+		return "", fmt.Errorf("无效的压缩模式: %s（可选值: auto|summary|native）", value)
 	}
+	return mode, nil
 }
 
 func formatChatCompactReport(report *chatCompactReport) string {
@@ -242,6 +237,8 @@ func formatCompactSkipReason(status compactruntime.Status) string {
 	switch strings.TrimSpace(status.Reason) {
 	case "missing_model_capability":
 		return "reason=missing_model_capability; " + compactCapabilityHint(status)
+	case "remote_compact_unsupported":
+		return "reason=remote_compact_unsupported; 当前供应商不支持原生协议压缩，可用 `/compact summary` 生成模型摘要"
 	default:
 		return "reason=" + blankToDash(status.Reason)
 	}
@@ -262,9 +259,9 @@ func compactCapabilityHint(status compactruntime.Status) string {
 		wildcardPath = fmt.Sprintf("`providers.items.%s.model_capabilities.*`", provider)
 	}
 
-	hint := fmt.Sprintf("需要配置 %s 或 %s，至少补 `max_context_tokens` / `auto_compact_token_limit`（或 `auto_compact_ratio`，默认 0.8）", targetPath, wildcardPath)
-	if strings.EqualFold(strings.TrimSpace(status.Mode), compactruntime.ModeRemote) {
-		hint += "；如需远端压缩，再补 `supports_remote_compact: true` 或 `auto_compact_mode: remote`"
+	hint := fmt.Sprintf("请在 %s 或 %s 配置 `max_context_tokens` 或 `auto_compact_token_limit`", targetPath, wildcardPath)
+	if strings.EqualFold(strings.TrimSpace(status.Mode), compactruntime.ModeNative) {
+		hint += "；端点支持原生协议压缩时，可配置 `supports_remote_compact: true` 或 `auto_compact_mode: native`"
 	}
 	return hint
 }

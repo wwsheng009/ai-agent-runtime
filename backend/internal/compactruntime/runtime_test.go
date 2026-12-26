@@ -206,7 +206,7 @@ func TestMaybeCompactUsesModelSpecificLimit(t *testing.T) {
 	require.Equal(t, "user", result.ReplacementHistory[2].Role)
 	require.Equal(t, "assistant", result.ReplacementHistory[3].Role)
 	require.Equal(t, "compaction", result.ReplacementHistory[1].Metadata["context_stage"])
-	require.Equal(t, ModeLocal, result.ReplacementHistory[1].Metadata["compact_mode"])
+	require.Equal(t, ModeSummary, result.ReplacementHistory[1].Metadata["compact_mode"])
 	require.Equal(t, "Continue and summarize the root cause.", result.ReplacementHistory[2].Content)
 	require.Equal(t, "The latest logs point at a missing provider config.", result.ReplacementHistory[3].Content)
 	require.Equal(t, 2, result.CompactedMessages)
@@ -869,7 +869,7 @@ func TestBuildDeterministicCompactSummaryRetainsContinuationCriticalContext(t *t
 	toolResult.Metadata["tool_error"] = "go test failed: expected stable handoff context"
 
 	summary := buildDeterministicCompactSummary([]types.Message{
-		*types.NewUserMessage("Do not revert unrelated user changes. Optimize local compact now."),
+		*types.NewUserMessage("Do not revert unrelated user changes. Optimize summary compaction now."),
 		*goal,
 		*todos,
 		*team,
@@ -1381,7 +1381,29 @@ func TestMaybeCompactCheckpointInvalidatedByMemoryRevisionChange(t *testing.T) {
 	require.Equal(t, 2, provider.streamCount, "a new memory revision must invalidate the old summary checkpoint")
 }
 
-func TestMaybeCompactUsesRemoteAdapterWhenCapabilitySupportsIt(t *testing.T) {
+func TestCompactModeParsingAndSelection(t *testing.T) {
+	for raw, want := range map[string]string{
+		"": "auto", " AUTO ": "auto", " Summary ": "summary", "NATIVE": "native",
+	} {
+		got, ok := ParseMode(raw)
+		require.True(t, ok, raw)
+		require.Equal(t, want, got, raw)
+	}
+	for _, raw := range []string{"local", "remote", "deterministic", "aggressive"} {
+		_, ok := ParseMode(raw)
+		require.False(t, ok, raw)
+		require.Empty(t, resolveAutoCompactMode("auto", raw, true), raw)
+	}
+	// Explicit commands override model preferences, which override capabilities.
+	require.Equal(t, "summary", resolveAutoCompactMode("summary", "native", true))
+	require.Equal(t, "native", resolveAutoCompactMode("native", "summary", false))
+	require.Equal(t, "native", resolveAutoCompactMode("", "native", false))
+	require.Equal(t, "summary", resolveAutoCompactMode("auto", "summary", true))
+	require.Equal(t, "native", resolveAutoCompactMode("auto", "auto", true))
+	require.Equal(t, "summary", resolveAutoCompactMode("", "", false))
+}
+
+func TestMaybeCompactUsesNativeAdapterWhenCapabilitySupportsIt(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",
@@ -1423,8 +1445,8 @@ func TestMaybeCompactUsesRemoteAdapterWhenCapabilitySupportsIt(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Equal(t, ModeRemote, status.Mode)
-	require.Equal(t, ModeRemote, result.Mode)
+	require.Equal(t, ModeNative, status.Mode)
+	require.Equal(t, ModeNative, result.Mode)
 	require.Equal(t, 0, provider.callCount)
 	require.Equal(t, 1, provider.remoteCallCount)
 	require.Len(t, result.ReplacementHistory, 3)
@@ -1472,14 +1494,14 @@ func TestMaybeCompactRemotePinsDurableWorldStateFromSourceHistory(t *testing.T) 
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Equal(t, ModeRemote, status.Mode)
+	require.Equal(t, ModeNative, status.Mode)
 	require.Equal(t, "active_goal", result.ReplacementHistory[1].Metadata.GetString("context_stage", ""))
 	require.Equal(t, "fact_ledger", result.ReplacementHistory[2].Metadata.GetString("context_stage", ""))
 	require.Contains(t, result.ReplacementHistory[1].Content, "latest remote goal")
 	require.Contains(t, result.ReplacementHistory[2].Content, "remote facts")
 }
 
-func TestMaybeCompactSkipsWhenRemoteModeSelectedButProviderUnsupported(t *testing.T) {
+func TestMaybeCompactSkipsWhenNativeModeSelectedButProviderUnsupported(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",
@@ -1490,7 +1512,7 @@ func TestMaybeCompactSkipsWhenRemoteModeSelectedButProviderUnsupported(t *testin
 		capabilities: map[string]agentconfig.ModelCapabilitySpec{
 			"gpt-5": {
 				AutoCompactTokenLimit: 150,
-				AutoCompactMode:       ModeRemote,
+				AutoCompactMode:       ModeNative,
 			},
 		},
 	}
@@ -1510,7 +1532,7 @@ func TestMaybeCompactSkipsWhenRemoteModeSelectedButProviderUnsupported(t *testin
 	})
 	require.NoError(t, err)
 	require.Nil(t, result)
-	require.Equal(t, ModeRemote, status.Mode)
+	require.Equal(t, ModeNative, status.Mode)
 	require.Equal(t, "remote_compact_unsupported", status.Reason)
 	require.Equal(t, 0, provider.callCount)
 }
@@ -1698,7 +1720,7 @@ func TestMaybeCompactCapabilityWithoutContextLimitFallsBackToDefaultWindow(t *te
 	require.Equal(t, 1, provider.streamCount)
 }
 
-func TestMaybeCompactForceLocalDoesNotRequireModelCapability(t *testing.T) {
+func TestMaybeCompactForceSummaryDoesNotRequireModelCapability(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5.5",
@@ -1715,7 +1737,7 @@ func TestMaybeCompactForceLocalDoesNotRequireModelCapability(t *testing.T) {
 	result, status, err := compactor.MaybeCompact(context.Background(), Request{
 		SessionID:          "session-compact-force-local-no-capability",
 		Model:              "gpt-5.5",
-		Mode:               ModeLocal,
+		Mode:               ModeSummary,
 		Force:              true,
 		History:            compactTestHistory(),
 		KeepRecentMessages: 2,
@@ -1726,13 +1748,13 @@ func TestMaybeCompactForceLocalDoesNotRequireModelCapability(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Equal(t, ModeLocal, status.Mode)
+	require.Equal(t, ModeSummary, status.Mode)
 	require.Equal(t, "provider-a", status.ResolvedProvider)
 	require.Equal(t, "gpt-5.5", status.ResolvedModel)
 	require.Equal(t, 1, provider.streamCount)
 }
 
-func TestMaybeCompactLocalRequestUsesOriginalMessagesAndCompactPrompt(t *testing.T) {
+func TestMaybeCompactSummaryRequestUsesOriginalMessagesAndCompactPrompt(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",

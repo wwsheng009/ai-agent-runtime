@@ -1112,12 +1112,12 @@ func TestExecuteManualChatCompactRoutesToRuntimeServer(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"ok": true,
 				"status": map[string]interface{}{
-					"mode": "local", "phase": "pre_turn", "reason": "",
+					"mode": "summary", "phase": "pre_turn", "reason": "",
 					"provider": "openai", "model": "gpt-test",
 					"trigger_token_limit": 6800, "max_context_tokens": 8000, "token_before": 7000,
 				},
 				"result": map[string]interface{}{
-					"mode": "local", "phase": "pre_turn",
+					"mode": "summary", "phase": "pre_turn",
 					"provider": "openai", "model": "gpt-test",
 					"trigger_token_limit": 6800, "max_context_tokens": 8000,
 					"token_before": 7000, "token_after": 2100,
@@ -1146,11 +1146,11 @@ func TestExecuteManualChatCompactRoutesToRuntimeServer(t *testing.T) {
 		HTTPClient:     server.Client(),
 		ChatExecutor:   newAICLIRuntimeServerChatExecutor(server.URL),
 	}
-	report, err := executeManualChatCompact(session, "local")
+	report, err := executeManualChatCompact(session, "summary")
 	if err != nil {
 		t.Fatalf("server-mode compact failed: %v", err)
 	}
-	if got["type"] != "compact" || got["mode"] != "local" {
+	if got["type"] != "compact" || got["mode"] != "summary" {
 		t.Fatalf("expected compact command payload, got %#v", got)
 	}
 	if report == nil || report.Result == nil {
@@ -1164,7 +1164,7 @@ func TestExecuteManualChatCompactRoutesToRuntimeServer(t *testing.T) {
 		!report.Result.Reconciliation.CorrectionMade {
 		t.Fatalf("unexpected reconciliation mapping: %#v", report.Result.Reconciliation)
 	}
-	if report.Status.Mode != "local" || report.Status.MaxContextTokens != 8000 {
+	if report.Status.Mode != "summary" || report.Status.MaxContextTokens != 8000 {
 		t.Fatalf("unexpected status mapping: %#v", report.Status)
 	}
 	text := formatChatCompactReport(report)

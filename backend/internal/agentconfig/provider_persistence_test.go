@@ -140,6 +140,24 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 	}
 }
 
+func TestInvalidAutoCompactModeRejectedBeforeSaveAndOnLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, mode := range []string{"local", "remote", "aggressive"} {
+		caps := map[string]ModelCapabilitySpec{"m": {AutoCompactMode: mode}}
+		var cfg Config
+		cfg.Providers.Items = map[string]Provider{"p": {ModelCapabilities: caps}}
+		if err := ValidateConfig(&cfg); err == nil || !strings.Contains(err.Error(), "providers.items.p.model_capabilities.m.auto_compact_mode") {
+			t.Errorf("validation for %q: %v", mode, err)
+		}
+		if _, err := UpdateProviderConfig(path, ProviderConfigUpdate{Name: "p", ModelCapabilities: &caps}); err == nil {
+			t.Errorf("unexpectedly saved mode %q", mode)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("invalid update should not create config: %v", err)
+	}
+}
+
 func TestUpdateProviderConfig_WritesAndClearsHeaders(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

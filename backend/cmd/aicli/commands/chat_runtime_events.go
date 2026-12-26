@@ -10908,7 +10908,7 @@ func renderSessionCompactTimelineEvent(event runtimeevents.Event) chatRuntimeTim
 	if payload == nil {
 		return chatRuntimeTimelineEvent{}
 	}
-	mode := firstNonEmptyChatValue(payloadStringValue(payload["mode"]), compactruntime.ModeLocal)
+	mode := firstNonEmptyChatValue(payloadStringValue(payload["mode"]), compactruntime.ModeSummary)
 	phase := firstNonEmptyChatValue(payloadStringValue(payload["phase"]), compactruntime.PhasePreTurn)
 	traceID := firstNonEmptyChatValue(strings.TrimSpace(event.TraceID), payloadStringValue(payload["trace_id"]))
 	sessionID := firstNonEmptyChatValue(strings.TrimSpace(event.SessionID), payloadStringValue(payload["session_id"]))

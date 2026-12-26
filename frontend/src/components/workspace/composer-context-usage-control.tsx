@@ -129,6 +129,12 @@ export function ComposerContextUsageControl({
 
     function handlePointerDown(event: MouseEvent) {
       const target = event.target as Node | null;
+      // Select 把压缩菜单挂到 body。只把当前面板控制的菜单视为面板内部。
+      const listbox = target instanceof Element ? target.closest('[role="listbox"]') : null;
+      if (listbox?.id && panelRef.current?.querySelector('[aria-haspopup="listbox"]')
+        ?.getAttribute("aria-controls") === listbox.id) {
+        return;
+      }
       if (
         target &&
         !panelRef.current?.contains(target) &&
@@ -139,7 +145,7 @@ export function ComposerContextUsageControl({
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
         closePanel();
         triggerRef.current?.focus();

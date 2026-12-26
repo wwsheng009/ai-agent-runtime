@@ -717,7 +717,7 @@ func TestExecuteToolLoop_UsesWholeHistoryCompactorToContinueAfterPromptPreflight
 		*types.NewUserMessage("Compacted context from earlier turns:\n- 已完成多轮文件查看\n- 继续输出最终结论"),
 	}
 	compactedHistory[1].Metadata["context_stage"] = "compaction"
-	compactedHistory[1].Metadata["compact_mode"] = "local"
+	compactedHistory[1].Metadata["compact_mode"] = "summary"
 
 	compactCalls := 0
 	result, err := ExecuteToolLoop(context.Background(), ToolLoopRequest{

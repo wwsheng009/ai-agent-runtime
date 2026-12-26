@@ -301,14 +301,14 @@ func TestCompactCommandStaysOnUnifiedTerminalSession(t *testing.T) {
 	t.Cleanup(func() { runManualChatCompact = originalRunner })
 	runManualChatCompact = func(*ChatSession, string) (*chatCompactReport, error) {
 		return &chatCompactReport{
-			RequestedMode: compactruntime.ModeRemote,
+			RequestedMode: compactruntime.ModeNative,
 			Result: &compactruntime.Result{
-				Mode:              compactruntime.ModeRemote,
+				Mode:              compactruntime.ModeNative,
 				TokenBefore:       900,
 				TokenAfter:        120,
 				CompactedMessages: 4,
 			},
-			Status: compactruntime.Status{Mode: compactruntime.ModeRemote},
+			Status: compactruntime.Status{Mode: compactruntime.ModeNative},
 		}, nil
 	}
 
@@ -329,10 +329,10 @@ func TestCompactCommandStaysOnUnifiedTerminalSession(t *testing.T) {
 	awaitUnifiedPresenterIdle(t, interaction)
 	terminal.Reset()
 
-	if dispatchChatCommand(session, "/compact remote", false) {
+	if dispatchChatCommand(session, "/compact native", false) {
 		t.Fatal("/compact unexpectedly requested chat exit")
 	}
-	if handleCompactCommand(session, "/compact remote") {
+	if handleCompactCommand(session, "/compact native") {
 		t.Fatal("direct unified /compact unexpectedly requested chat exit")
 	}
 

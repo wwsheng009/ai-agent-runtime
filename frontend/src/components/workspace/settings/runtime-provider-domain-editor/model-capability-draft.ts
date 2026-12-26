@@ -13,9 +13,11 @@
  *     提供的（非空）字段，空值不抹平已有声明。
  */
 
-import type {
-  ProviderModelCapabilitySpec,
-  ProviderModelMetadata,
+import {
+  resolveCompactMode,
+  type ProviderAutoCompactMode,
+  type ProviderModelCapabilitySpec,
+  type ProviderModelMetadata,
 } from "@/types/runtime";
 
 import { isConfigRecord } from "../runtime-provider-config-utils";
@@ -62,7 +64,7 @@ export type ProviderModelDraft = {
   maxTokensText: string;
   autoCompactRatioText: string;
   autoCompactTokenLimitText: string;
-  autoCompactMode: string;
+  autoCompactMode: ProviderAutoCompactMode | "";
   supportsRemoteCompact: boolean;
   imageGeneration: boolean;
   imagesGenerationsApi: boolean;
@@ -339,7 +341,7 @@ export function providerModelDraftFromCapabilityFields(
   draft.autoCompactTokenLimitText = positiveIntText(
     fields.auto_compact_token_limit,
   );
-  draft.autoCompactMode = readText(fields.auto_compact_mode);
+  draft.autoCompactMode = resolveCompactMode(fields.auto_compact_mode);
   draft.supportsRemoteCompact = fields.supports_remote_compact === true;
 
   const nativeTools = isConfigRecord(fields.native_tools)
@@ -425,7 +427,7 @@ export function mergeProviderModelDraft(
     maxTokensText: mergeDraftText(base.maxTokensText, incoming.maxTokensText),
     autoCompactRatioText: mergeDraftText(base.autoCompactRatioText, incoming.autoCompactRatioText),
     autoCompactTokenLimitText: mergeDraftText(base.autoCompactTokenLimitText, incoming.autoCompactTokenLimitText),
-    autoCompactMode: mergeDraftText(base.autoCompactMode, incoming.autoCompactMode),
+    autoCompactMode: incoming.autoCompactMode || base.autoCompactMode,
     supportsRemoteCompact:
       base.supportsRemoteCompact || incoming.supportsRemoteCompact,
     imageGeneration: base.imageGeneration || incoming.imageGeneration,
@@ -614,8 +616,8 @@ export function providerModelDraftToSpec(
   if (Number.isFinite(compactLimit) && compactLimit > 0) {
     spec.auto_compact_token_limit = Math.floor(compactLimit);
   }
-  if (draft.autoCompactMode.trim()) {
-    spec.auto_compact_mode = draft.autoCompactMode.trim();
+  if (draft.autoCompactMode) {
+    spec.auto_compact_mode = draft.autoCompactMode;
   }
   if (draft.supportsRemoteCompact) {
     spec.supports_remote_compact = true;

@@ -573,14 +573,14 @@ func chatSlashCommandCatalog() []chatSlashCommandSpec {
 		},
 		{
 			Name:        "/compact",
-			Usage:       "/compact [auto|local|remote]",
+			Usage:       "/compact [auto|summary|native]",
 			Summary:     "手动触发会话压缩",
 			Group:       string(chatSlashCommandGroupModel),
 			AcceptsArgs: true,
 			Args: []chatSlashCommandArgSpec{
-				{Token: "auto", Summary: "自动模式"},
-				{Token: "local", Summary: "本地压缩"},
-				{Token: "remote", Summary: "远端压缩"},
+				{Token: "auto", Summary: "自动选择（遵循模型配置和能力）"},
+				{Token: "summary", Summary: "模型摘要压缩（调用普通模型接口）"},
+				{Token: "native", Summary: "原生协议压缩（仅调用供应商专用接口）"},
 			},
 		},
 		{

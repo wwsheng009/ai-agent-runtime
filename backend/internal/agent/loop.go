@@ -7685,7 +7685,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		"trace_id":      traceID,
 		"step":          step,
 		"phase":         compactruntime.PhasePreTurn,
-		"mode":          compactruntime.ModeLocal,
+		"mode":          compactruntime.ModeSummary,
 		"reason":        "prompt_preflight_recovery",
 		"provider":      provider,
 		"model":         model,
@@ -7724,7 +7724,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		TaskID:                sessionID,
 		Provider:              provider,
 		Model:                 model,
-		Mode:                  compactruntime.ModeLocal,
+		Mode:                  compactruntime.ModeSummary,
 		Force:                 true,
 		History:               cloneMessageHistory(history),
 		ReplacementTokenLimit: compactRecoveryMessageTokenLimit(budgetMetadata),
@@ -7910,16 +7910,16 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		Tools:             frozenTurnToolSurface(ctx),
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
-	if status.Mode == compactruntime.ModeRemote && (err != nil || result == nil || len(result.ReplacementHistory) == 0) && ctx.Err() == nil {
+	if status.Mode == compactruntime.ModeNative && (err != nil || result == nil || len(result.ReplacementHistory) == 0) && ctx.Err() == nil {
 		fallbackPayload := cloneInterfaceMap(startedPayload)
-		fallbackPayload["from_mode"] = compactruntime.ModeRemote
-		fallbackPayload["to_mode"] = compactruntime.ModeLocal
+		fallbackPayload["from_mode"] = compactruntime.ModeNative
+		fallbackPayload["to_mode"] = compactruntime.ModeSummary
 		fallbackPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "remote_compaction_unavailable")
 		if err != nil {
 			fallbackPayload["error"] = err.Error()
 		}
 		loop.emitRuntimeEvent(eventPrefix+".fallback", sessionID, "", fallbackPayload)
-		compactRequest.Mode = compactruntime.ModeLocal
+		compactRequest.Mode = compactruntime.ModeSummary
 		result, status, err = runtime.MaybeCompact(ctx, compactRequest)
 	}
 	if err != nil {
@@ -7988,8 +7988,8 @@ func midTurnCompactionSummarySource(result *compactruntime.Result) string {
 	if result == nil {
 		return "unknown"
 	}
-	if strings.EqualFold(strings.TrimSpace(result.Mode), compactruntime.ModeRemote) {
-		return "remote"
+	if strings.EqualFold(strings.TrimSpace(result.Mode), compactruntime.ModeNative) {
+		return compactruntime.ModeNative
 	}
 	for index := len(result.ReplacementHistory) - 1; index >= 0; index-- {
 		message := result.ReplacementHistory[index]

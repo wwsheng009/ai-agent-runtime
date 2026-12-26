@@ -5,12 +5,15 @@
 
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { i18n } from "@/i18n";
 
 import type { ProviderModelDraft } from "./model-capability-draft";
-import { emptyProviderModelDraft } from "./model-capability-draft";
+import {
+  emptyProviderModelDraft,
+  providerModelDraftFromCapabilityFields,
+} from "./model-capability-draft";
 import { ProviderModelEditor } from "./provider-model-editor";
 
 const t = i18n.getFixedT(null, "runtimeConfig") as unknown as (
@@ -232,6 +235,39 @@ describe("ProviderModelEditor", () => {
 
     const row = findModelRow(container, "o3");
     expect(row?.textContent).toContain("ctx 32K");
+  });
+
+  it("edits the compact mode and shows the matching hint and summary", () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const key = "editor.providers.models.editor";
+    const fields = `${key}.fields`;
+    const draft = providerModelDraftFromCapabilityFields({
+      auto_compact_mode: "native",
+    });
+    act(() => root?.render(<Harness models={["o3", "legacy"]} drafts={{ o3: draft }} />));
+    const compactMode = () =>
+      findButtonByAriaLabel(container, t(`${fields}.autoCompactMode`))!;
+    const nativeMode = t(`${fields}.autoCompactModeNative`);
+    const inheritMode = t(`${fields}.autoCompactModeInherit`);
+    function chooseCompactMode(option: string) {
+      act(() => compactMode().click());
+      const item = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((el) => el.textContent?.startsWith(option))!;
+      act(() => item.click());
+    }
+    act(() => findModelRow(container, "o3")!.click());
+    expect(compactMode().textContent).toBe(nativeMode);
+    expect(container.textContent).toContain(
+      t(`${fields}.autoCompactModeNativeDescription`),
+    );
+    expect(findModelRow(container, "o3")?.textContent).toContain(
+      t(`${key}.chipCompactModeNative`),
+    );
+    chooseCompactMode(inheritMode);
+    expect(compactMode().textContent).toBe(inheritMode);
+    expect(findModelRow(container, "o3")?.textContent).not.toContain(
+      t(`${key}.chipCompactModeNative`),
+    );
   });
 
   it("toggles a modality chip on the detail panel", () => {

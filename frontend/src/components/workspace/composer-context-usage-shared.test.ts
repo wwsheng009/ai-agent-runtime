@@ -193,7 +193,7 @@ describe("resolveContextUsageFromCompact", () => {
   it("压缩成功时用 token_after 覆盖显示", () => {
     const snapshot = resolveContextUsageFromCompact({
       status: {
-        mode: "local",
+        mode: "summary",
         phase: "pre_turn",
         reason: "",
         provider: "",
@@ -203,7 +203,7 @@ describe("resolveContextUsageFromCompact", () => {
         tokenBefore: 80_000,
       },
       result: {
-        mode: "local",
+        mode: "summary",
         phase: "pre_turn",
         reason: "",
         provider: "",
@@ -251,7 +251,7 @@ describe("resolveContextUsageFromCompact", () => {
   it("异常载荷（只有 result 没有 status）不崩，退化为窗口未知", () => {
     const outcome = {
       result: {
-        mode: "local",
+        mode: "summary",
         phase: "pre_turn",
         reason: "",
         provider: "",
