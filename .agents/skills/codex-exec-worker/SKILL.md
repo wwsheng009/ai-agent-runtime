@@ -14,6 +14,17 @@ Use the local Codex CLI as a task worker under a coordinating agent. Keep planni
 3. State the working directory, allowed scope, relevant constraints, expected artifacts, and exact completion evidence in each prompt. Include only task-local context. Avoid overlapping write scopes for concurrent workers. Use separate Git worktrees for independent code changes.
 4. Order dependent tasks. Delegate independent discovery or review tasks separately when useful, then integrate results and resolve conflicts in the coordinator.
 5. Size the overall plan for the session limits. Track tool/assistant turns and estimated context across the whole coordination session. Begin handoff preparation at 78 turns or when estimated input approaches 180K tokens. Stop starting new large tasks by 80 turns or 200K tokens, record completed work and evidence, then hand off. Treat these as limits, not targets.
+6. When a provider/model requires 15–100 assistant replies per session, assess and size each worker task for that inclusive interval using the guidance below. Do not substitute a fixed 15–20 reply target or a fixed phase count for workload estimation.
+7. Check the repository root for `LIMIT.md` (case-insensitive) and apply its constraints. The bundled runner automatically appends that file to the worker prompt when present; do not bypass or replace those constraints.
+
+## Size tasks for a 15–100 reply session
+
+- Estimate the complete session before dispatch: discovery, implementation, tool-result interpretation, relevant regression checks, integration review, possible repair, and closing. Base the estimate on scope, dependencies, uncertainty, and verification cost. Choose an expected reply range inside 15–100 with reserve for diagnosis and handoff; obey tighter host/context limits, including the existing 78/80-turn handoff policy.
+- If useful work is expected to take fewer than 15 replies, merge directly related work into one cohesive assignment before launch. Do not dispatch tiny search/edit chores as separate constrained sessions. If no sufficient related scope exists, report the mismatch and request a scope adjustment instead of knowingly launching an undersized worker.
+- If the estimate including reserve risks exceeding 100 replies or a tighter limit, split at independently deliverable behavior/subsystem boundaries. Reassess every resulting session against the interval, declare inputs, outputs, dependencies, write paths, and acceptance checks, and retain coordinator responsibility for integration.
+- Select phases from actual deliverables rather than a prescribed count. Include tool feedback and evidence-based decisions between stages; do not package all meaningful work into one giant command or fragment trivial actions to inflate replies.
+- Put these fields in the worker prompt: goal and exclusions; estimated assistant-reply range and its workload basis; phases and dependencies; required commands/artifacts as evidence; repair/closing reserve; and the handoff boundary if remaining work no longer fits.
+- Count only actual assistant replies in the same session according to the provider's measurement, including genuine tool-call messages. Do not sum separate sessions or equate task counts, command counts, JSONL event totals, or `turn.completed` events with assistant replies. Reassess remaining work during execution and report unknown counts as unknown.
 
 ## Protect credentials and evidence
 
@@ -21,6 +32,8 @@ Use the local Codex CLI as a task worker under a coordinating agent. Keep planni
 - Before invocation, inspect task text for likely credentials. Use `scripts/run_codex_task.py`, which rejects common credential patterns before starting Codex and redacts common patterns from returned text. If a credential is found, remove it and replace it with a placeholder before continuing.
 - Pass secrets only through the repository's established secure mechanism when the task truly needs them. Prefer mocks, placeholders, and existing local configuration references. Never ask the worker to print secret values.
 - Require actual command or tool evidence for implementation claims. Report commands and their real results. Do not invent tool calls, test output, assistant-turn counts, or successful verification to satisfy an external score.
+- Provider/model tool use must follow the provider's real protocol. A claimed tool call without an actual invocation and returned result is not evidence; report missing or failed calls honestly.
+- Never expose credentials in commands, logs, prompts, environment overrides, or final reports. Inspect output before presenting it and redact secrets; report a finding without reproducing its value.
 
 ## Invoke the worker
 
@@ -60,10 +73,13 @@ cat /tmp/codex-a.log /tmp/codex-b.log
 
 Each log contains that worker's Codex exit code, event counts, and final answer. The shell process status is also captured separately per worker. Treat any nonzero status, missing final answer, or incomplete evidence as a failed or partial task; do not infer one worker's success from another worker's result.
 
+When the task root contains `LIMIT.md` (filename match is case-insensitive), `run_codex_task.py` appends its contents to the supplied prompt before credential scanning and launch.
+
 ## Review and recover
 
 - Treat a nonzero exit code, timeout, malformed JSONL, missing final answer, or incomplete acceptance evidence as a failed or partial worker run.
 - Inspect changed files and diffs before integration. Verify that edits stay within the assigned scope and preserve pre-existing user changes.
 - Retry only after diagnosing the failure. Narrow or clarify the prompt, adjust a justified timeout, or resume the same task deliberately. Do not loop retries blindly.
 - On completion, report the worker command, scope, changed artifacts, checks and their real results, unresolved issues, and whether the result was integrated.
-- Keep task results useful but concise. Never pad a conversation to meet a requested reply-count range. Continue work only while a meaningful implementation, integration, or verification step remains.
+- Keep task results useful and concise. When the user requires a reply-count range, meet it through planned substantive stages, real tool calls, evidence interpretation, and integration decisions; never use repetitive status messages, fabricated results, or trivial task fragmentation to inflate the count.
+- Before declaring constrained-session acceptance, verify both the deliverable and actual 15–100 reply compliance. Complete any outstanding necessary work; if a constraint remains unmet or unverified, report it explicitly rather than inventing activity or claiming that a planned budget proves compliance.

@@ -49,6 +49,16 @@ def contains_secret(text: str) -> bool:
     return any(pattern.search(text) for pattern in SECRET_PATTERNS)
 
 
+def load_limit_prompt(cwd: Path) -> str | None:
+    """Load an optional root LIMIT.md (case-insensitive filename)."""
+    matches = [path for path in cwd.iterdir() if path.is_file() and path.name.casefold() == "limit.md"]
+    if len(matches) > 1:
+        raise RuntimeError("multiple case-insensitive LIMIT.md files found in task root")
+    if not matches:
+        return None
+    return matches[0].read_text(encoding="utf-8")
+
+
 def codex_command() -> list[str]:
     path = shutil.which("codex")
     if not path:
@@ -124,7 +134,10 @@ def self_test() -> int:
         localized = "验证中文".encode("mbcs")
         assert decode_cli_bytes(localized) == "验证中文"
     with tempfile.TemporaryDirectory() as directory:
-        fixture = Path(directory) / "events.jsonl"
+        root = Path(directory)
+        (root / "LiMiT.md").write_text("additional constraint", encoding="utf-8")
+        assert load_limit_prompt(root) == "additional constraint"
+        fixture = root / "events.jsonl"
         fixture.write_text(
             '{"type":"thread.started"}\n'
             '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
@@ -154,9 +167,15 @@ def main() -> int:
         return 2
     try:
         prompt = prompt_path.read_text(encoding="utf-8")
+        limit_prompt = load_limit_prompt(cwd)
     except OSError as error:
         print(f"error: cannot read prompt file ({error.__class__.__name__})", file=sys.stderr)
         return 2
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if limit_prompt:
+        prompt += "\n\n--- Repository LIMIT.md additional constraints ---\n" + limit_prompt
     if contains_secret(prompt):
         print("error: prompt appears to contain a credential; replace it with a placeholder", file=sys.stderr)
         return 2
