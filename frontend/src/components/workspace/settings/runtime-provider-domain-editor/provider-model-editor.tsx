@@ -394,6 +394,7 @@ export function ProviderModelEditor({
 function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
   return (
     draft.userAgent.trim() !== "" ||
+    Boolean(draft.userAgentMode) ||
     draft.preferWebsockets !== null ||
     draft.reasoningModel ||
     draft.replayReasoningContent !== null ||

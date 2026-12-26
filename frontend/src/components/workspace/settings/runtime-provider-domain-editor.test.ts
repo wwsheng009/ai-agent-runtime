@@ -182,4 +182,65 @@ describe("runtime-provider-domain-editor", () => {
       },
     });
   });
+
+  it("blocks saving incomplete or invalid User-Agent model settings", () => {
+    const incomplete = buildProviderRecordFromDraft(
+      createDraft({
+        modelCapabilityDrafts: {
+          "deepseek-chat": {
+            ...emptyProviderModelDraft(),
+            userAgentMode: "codex",
+            codexVersion: "0.112",
+          },
+        },
+      }),
+    );
+    expect(incomplete.record).toBeNull();
+    expect(incomplete.error).toContain("User-Agent");
+
+    const missingCustom = buildProviderRecordFromDraft(
+      createDraft({
+        modelCapabilityDrafts: {
+          "deepseek-chat": {
+            ...emptyProviderModelDraft(),
+            userAgentMode: "custom",
+          },
+        },
+      }),
+    );
+    expect(missingCustom.record).toBeNull();
+    expect(missingCustom.error).toContain("User-Agent");
+  });
+
+  it("writes explicit inherit and only the selected UA group", () => {
+    const result = buildProviderRecordFromDraft(
+      createDraft({
+        modelCapabilityDrafts: {
+          inherit: {
+            ...emptyProviderModelDraft(),
+            userAgentMode: "inherit",
+            userAgent: "stale",
+            codexVersion: "stale",
+          },
+          codex: {
+            ...emptyProviderModelDraft(),
+            userAgentMode: "codex",
+            codexVersion: " 0.112.0 ",
+          },
+          custom: {
+            ...emptyProviderModelDraft(),
+            userAgentMode: "custom",
+            userAgent: " 0.112.0 ",
+          },
+        },
+      }),
+    );
+
+    expect(result.error).toBeNull();
+    expect(result.record?.model_capabilities).toEqual({
+      inherit: { user_agent_mode: "inherit" },
+      codex: { user_agent_mode: "codex", codex_version: "0.112.0" },
+      custom: { user_agent_mode: "custom", user_agent: "0.112.0" },
+    });
+  });
 });

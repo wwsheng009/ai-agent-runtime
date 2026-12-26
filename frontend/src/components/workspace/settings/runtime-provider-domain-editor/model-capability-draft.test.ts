@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildProviderModelCapabilitiesRecord,
+  CODEX_VERSION_PATTERN,
   emptyProviderModelDraft,
+  extractCodexVersionFromUserAgent,
   formatProviderModelIDsText,
   formatReasoningEffortBudgetsText,
   mergeProviderModelDraft,
@@ -17,6 +19,7 @@ import {
   providerModelDraftToSpec,
   providerModelDraftsFromRecord,
   splitProviderModelIDInput,
+  validateProviderModelUserAgent,
 } from "./model-capability-draft";
 import { parseInlineReasoningTagsText } from "./model-inline-reasoning";
 import {
@@ -100,6 +103,71 @@ describe("providerModelDraftFromCapabilityFields", () => {
       }).replayReasoningContent,
     ).toBe(false);
   });
+
+  it("keeps legacy user_agent values as custom without inferring Codex", () => {
+    const completeCodexUA = providerModelDraftFromCapabilityFields({
+      user_agent: "codex_cli_rs/0.112.0 (Windows; x86_64)",
+    });
+    const plainVersion = providerModelDraftFromCapabilityFields({
+      user_agent: "0.112.0",
+    });
+
+    expect(completeCodexUA).toMatchObject({
+      userAgentMode: "custom",
+      userAgent: "codex_cli_rs/0.112.0 (Windows; x86_64)",
+      codexVersion: "",
+    });
+    expect(plainVersion).toMatchObject({
+      userAgentMode: "custom",
+      userAgent: "0.112.0",
+      codexVersion: "",
+    });
+  });
+
+  it("reads explicit UA modes as isolated groups", () => {
+    expect(
+      providerModelDraftFromCapabilityFields({
+        user_agent_mode: "inherit",
+        user_agent: "stale",
+        codex_version: "stale",
+      }),
+    ).toMatchObject({
+      userAgentMode: "inherit",
+      userAgent: "",
+      codexVersion: "",
+    });
+    expect(
+      providerModelDraftFromCapabilityFields({
+        user_agent_mode: "codex",
+        codex_version: " 0.112.0-beta.1+build.7 ",
+        user_agent: "stale",
+      }),
+    ).toMatchObject({
+      userAgentMode: "codex",
+      userAgent: "",
+      codexVersion: "0.112.0-beta.1+build.7",
+    });
+    expect(
+      providerModelDraftFromCapabilityFields({
+        user_agent_mode: "custom",
+        user_agent: "  AcmeClient/1.2.3  ",
+        codex_version: "stale",
+      }),
+    ).toMatchObject({
+      userAgentMode: "custom",
+      userAgent: "AcmeClient/1.2.3",
+      codexVersion: "",
+    });
+    expect(
+      providerModelDraftFromCapabilityFields({
+        codex_version: "0.112.0",
+      }),
+    ).toMatchObject({
+      userAgentMode: "",
+      userAgent: "",
+      codexVersion: "",
+    });
+  });
 });
 
 describe("providerModelDraftToSpec", () => {
@@ -163,6 +231,96 @@ describe("providerModelDraftToSpec", () => {
         inlineReasoningMode: "off",
       }),
     ).toBeNull();
+  });
+
+  it("serializes each explicit UA mode atomically", () => {
+    expect(
+      providerModelDraftToSpec({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "inherit",
+        userAgent: "stale",
+        codexVersion: "stale",
+      }),
+    ).toEqual({ user_agent_mode: "inherit" });
+    expect(
+      providerModelDraftToSpec({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "codex",
+        codexVersion: " 0.112.0 ",
+        userAgent: "stale",
+      }),
+    ).toEqual({
+      user_agent_mode: "codex",
+      codex_version: "0.112.0",
+    });
+    expect(
+      providerModelDraftToSpec({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "custom",
+        userAgent: " 0.112.0 ",
+        codexVersion: "stale",
+      }),
+    ).toEqual({
+      user_agent_mode: "custom",
+      user_agent: "0.112.0",
+    });
+  });
+});
+
+describe("User-Agent validation helpers", () => {
+  it("validates Codex versions using the runtime contract", () => {
+    expect(CODEX_VERSION_PATTERN.test("0.112.0")).toBe(true);
+    expect(CODEX_VERSION_PATTERN.test("0.112.0-beta.1+build.7")).toBe(true);
+    expect(CODEX_VERSION_PATTERN.test("0.112")).toBe(false);
+    expect(CODEX_VERSION_PATTERN.test("v0.112.0")).toBe(false);
+    expect(
+      validateProviderModelUserAgent({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "codex",
+        codexVersion: " 0.112.0 ",
+      }),
+    ).toBeNull();
+    expect(
+      validateProviderModelUserAgent({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "codex",
+        codexVersion: "0.112",
+      }),
+    ).toBe("codex_version_invalid");
+  });
+
+  it("requires values for custom and Codex modes but permits inherit", () => {
+    expect(
+      validateProviderModelUserAgent({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "custom",
+      }),
+    ).toBe("user_agent_required");
+    expect(
+      validateProviderModelUserAgent({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "codex",
+      }),
+    ).toBe("codex_version_required");
+    expect(
+      validateProviderModelUserAgent({
+        ...emptyProviderModelDraft(),
+        userAgentMode: "inherit",
+      }),
+    ).toBeNull();
+    expect(validateProviderModelUserAgent(emptyProviderModelDraft())).toBeNull();
+  });
+
+  it("extracts a Codex version only for manual legacy-mode switching", () => {
+    expect(
+      extractCodexVersionFromUserAgent(
+        " codex_cli_rs/0.112.0-beta.1+build.7 (Windows; x86_64) ",
+      ),
+    ).toBe("0.112.0-beta.1+build.7");
+    expect(extractCodexVersionFromUserAgent("0.112.0")).toBe("");
+    expect(
+      extractCodexVersionFromUserAgent("Acme/codex_cli_rs/0.112.0"),
+    ).toBe("");
   });
 });
 

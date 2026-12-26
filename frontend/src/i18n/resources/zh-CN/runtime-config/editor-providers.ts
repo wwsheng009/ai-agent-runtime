@@ -213,6 +213,8 @@ export const zhRuntimeConfigEditorProviders = {
         chipDefaultEffort: "默认 {{effort}}",
         chipCompact: "压缩 {{tokens}}",
         chipRemoteCompact: "远端压缩",
+        chipUserAgentCodex: "Codex UA",
+        chipUserAgentCustom: "自定义 UA",
         chipReplayOn: "回传 reasoning",
         chipReplayOff: "禁注入 reasoning",
         chipInlineReasoning: "内联思考",
@@ -231,6 +233,26 @@ export const zhRuntimeConfigEditorProviders = {
           userAgent: "模型 User-Agent",
           userAgentHint: "覆盖该模型请求的 User-Agent；留空继承 provider / 全局请求头。",
           userAgentPlaceholder: "codex_cli_rs/0.112.0 (Windows; x86_64)",
+          userAgentMode: "User-Agent 模式",
+          userAgentModeHint:
+            "选择继承、由运行时主机补齐的 Codex 风格，或原样发送的自定义 User-Agent。",
+          userAgentModeInherit: "继承 provider / 全局",
+          userAgentModeCodex: "Codex 风格",
+          userAgentModeCustom: "自定义 User-Agent",
+          codexVersion: "Codex CLI 版本",
+          codexVersionHint: "运行时主机会围绕此版本补齐平台与运行时后缀。",
+          codexVersionPlaceholder: "0.112.0",
+          codexExample:
+            "实时示例：codex_cli_rs/{{version}} (…)（后缀由运行时主机补齐）。",
+          customUserAgent: "自定义 User-Agent",
+          customUserAgentHint:
+            "输入内容 trim 后原样发送；纯版本号绝不会扩展为 Codex UA。",
+          customUserAgentPlaceholder: "AcmeClient/1.2.3",
+          userAgentRequired: "请输入 User-Agent。",
+          userAgentModeInvalid: "请选择有效的 User-Agent 模式。",
+          codexVersionRequired: "请输入 Codex CLI 版本。",
+          codexVersionInvalid:
+            "请输入 x.y.z 格式，可带 prerelease/build，例如 0.112.0 或 0.112.0-beta.1。",
           preferWebsockets: "Codex WebSocket",
           preferWebsocketsHint:
             "仅对 Codex Responses 生效。启用后优先使用 response.create WebSocket，握手失败会回退 HTTP。",

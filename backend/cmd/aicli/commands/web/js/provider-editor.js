@@ -365,7 +365,9 @@ function showConfigEditor(show) {
 // 转换为“显式清空”语义（0 / false / 空数组），即从 config.yaml 移除该字段。
 function emptyModelDraft() {
   return {
+    user_agent_mode: "",
     user_agent: "",
+    codex_version: "",
     prefer_websockets: null,
     reasoning_model: false,
     reasoning_efforts: [],
@@ -390,22 +392,54 @@ function emptyModelDraft() {
   };
 }
 
-// A bare Codex CLI version is expanded to its stable originator/version token.
-// Full User-Agent values remain untouched for callers that know the host details.
-function normalizeModelUserAgent(value) {
-  var input = String(value || "").trim();
-  if (/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(input)) {
-    var host = (configData && configData.codex_user_agent_context) || {};
-    var osName = String(host.os || "unknown");
-    if (osName === "windows") { osName = "Windows"; }
-    else if (osName === "darwin") { osName = "macOS"; }
-    else if (osName === "linux") { osName = "Linux"; }
-    var osVersion = String(host.os_version || "unknown");
-    var architecture = String(host.architecture || "unknown");
-    var terminal = String(host.terminal || "unknown");
-    return "codex_cli_rs/" + input + " (" + osName + " " + osVersion + "; " + architecture + "; " + terminal + ")";
+// 旧 user_agent 一律是字面值，不根据内容推断模式。未配置与显式继承分开保存。
+function readModelUserAgent(draft, source) {
+  var literal = String(source.user_agent || "").trim();
+  draft.user_agent_mode = source.user_agent_mode || (literal ? "custom" : "");
+  if (draft.user_agent_mode === "custom") { draft.user_agent = literal; }
+  if (draft.user_agent_mode === "codex") { draft.codex_version = source.codex_version || ""; }
+}
+
+var codexVersionPattern = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/;
+
+function modelUserAgentError(mode, value) {
+  value = String(value || "").trim();
+  if (mode === "codex" && !codexVersionPattern.test(value)) {
+    return "请输入 Codex CLI 版本号，例如 0.180.0。";
   }
-  return input;
+  if (mode === "custom" && !value) { return "请输入自定义 User-Agent，或选择继承。"; }
+  return "";
+}
+
+// 只预览，完整 UA 由后端在请求时生成，不写入配置。
+function codexUserAgentPreview(version) {
+  var host = (configData && configData.codex_user_agent_context) || {};
+  var osName = { windows: "Windows", darwin: "macOS", linux: "Linux" }[host.os] || host.os || "unknown";
+  return "codex_cli_rs/" + version + " (" + osName + " " + (host.os_version || "unknown") +
+    "; " + (host.architecture || "unknown") + "; " + (host.terminal || "unknown") + ")";
+}
+
+function refreshModelUserAgent(panel, modeChanged) {
+  var mode = panel.querySelector('[data-field="user_agent_mode"]').value;
+  var custom = panel.querySelector('[data-field="user_agent"]');
+  var version = panel.querySelector('[data-field="codex_version"]');
+  var note = panel.querySelector("#cfg-model-ua-note");
+  custom.closest("label").hidden = custom.disabled = mode !== "custom";
+  version.closest("label").hidden = version.disabled = mode !== "codex";
+  // 只有用户主动切换时才从旧的完整 Codex UA 中预填版本号。
+  if (modeChanged && mode === "codex" && !version.value) {
+    var token = /^codex_cli_rs\/([^\s(]+)/.exec(custom.value.trim());
+    if (token && codexVersionPattern.test(token[1])) { version.value = token[1]; }
+  }
+  var field = mode === "codex" ? version : custom;
+  var value = field.value.trim();
+  var error = modelUserAgentError(mode, value);
+  field.setAttribute("aria-describedby", note.id);
+  field.setAttribute("aria-invalid", String(!!error));
+  note.classList.toggle("err", !!error);
+  note.textContent = error || (mode === "codex" ? "运行时预览：" + codexUserAgentPreview(value)
+    : mode === "custom" ? "按原文发送，纯版本号也不会自动展开。"
+    : "使用提供商或全局的 User-Agent，不在模型上覆盖。");
 }
 
 // 输入模态词表（与 config.yaml 的 model_capabilities.<model>.input_modalities 对应）。
@@ -481,7 +515,7 @@ function providerModelDraft(provider, model) {
   (provider.models || []).forEach(function (m) {
     if (m && m.name === model) {
       var draft = emptyModelDraft();
-      draft.user_agent = m.user_agent || "";
+      readModelUserAgent(draft, m);
       draft.prefer_websockets = (m.prefer_websockets === true || m.prefer_websockets === false)
         ? m.prefer_websockets
         : null;
@@ -515,7 +549,7 @@ function providerModelDraft(provider, model) {
 function modelDraftFromMetadata(meta) {
   var draft = emptyModelDraft();
   if (!meta) { return draft; }
-  draft.user_agent = meta.user_agent || "";
+  readModelUserAgent(draft, meta);
   draft.prefer_websockets = (meta.prefer_websockets === true || meta.prefer_websockets === false)
     ? meta.prefer_websockets
     : null;
@@ -672,7 +706,7 @@ function uniqueModels(models) {
 // `model_capabilities: {model: {}}` 噪音节点。
 function modelDraftIsEmpty(d) {
   if (!d) { return true; }
-  if (String(d.user_agent || "").trim() || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
+  if (d.user_agent_mode || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
   if (d.reasoning_model || d.supports_remote_compact || d.image_generation || d.images_generations_api) { return false; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { return false; }
   if (effectiveInlineReasoningMode(d)) { return false; }
@@ -709,7 +743,9 @@ function modelSummaryChips(model, d) {
   if ((d.input_modalities || []).length) { add(d.input_modalities.join("/"), "modalities"); }
   if (d.image_generation) { add("图像生成", "tool"); }
   if (d.images_generations_api) { add("images API", "tool"); }
-  if (String(d.user_agent || "").trim()) { add("UA", "contract"); }
+  if (d.user_agent_mode === "codex") { add("Codex UA", "contract"); }
+  else if (d.user_agent_mode === "custom") { add("自定义 UA", "contract"); }
+  else if (d.user_agent_mode === "inherit") { add("继承 UA", "contract"); }
   if (d.prefer_websockets === true) { add("WebSocket", "contract"); }
   else if (d.prefer_websockets === false) { add("HTTP", "contract"); }
   if (!chips.length) {
@@ -771,6 +807,8 @@ function renderModelList(models) {
   var visible = models.filter(function (m) {
     return !cfgModelFilter || m.toLowerCase().indexOf(cfgModelFilter) >= 0;
   });
+  var count = configEl("cfg-model-count");
+  if (count) { count.textContent = (cfgModelFilter ? visible.length + " / " : "") + models.length + " 个模型"; }
   if (models.length === 0) {
     listEl.innerHTML = '<div class="config-empty">在上方填写支持模型后在此逐模型编辑</div>';
     return;
@@ -1035,8 +1073,13 @@ function renderModelEditorPanel() {
   var body =
     section("请求传输",
       grid(
-        textField("user_agent", "User-Agent / Codex 版本", d.user_agent || "", "如 0.180.0，或填写完整 UA",
-          "只填版本号会按本机系统、架构和终端生成 Codex 风格完整 UA；填写完整值则原样发送") +
+        selectField("user_agent_mode", "User-Agent 模式", d.user_agent_mode || "inherit", [
+          { value: "inherit", label: "继承提供商 / 全局" },
+          { value: "codex", label: "Codex 风格" },
+          { value: "custom", label: "自定义 User-Agent" }
+        ]) +
+        textField("codex_version", "Codex CLI 版本", d.codex_version, "如 0.180.0") +
+        textField("user_agent", "自定义 User-Agent", d.user_agent, "如 MyClient/1.0") +
         selectField("prefer_websockets", "Codex WebSocket", d.prefer_websockets === null || d.prefer_websockets === undefined
           ? ""
           : String(d.prefer_websockets), [
@@ -1044,7 +1087,7 @@ function renderModelEditorPanel() {
           { value: "true", label: "启用 WebSocket，失败时回退 HTTP" },
           { value: "false", label: "使用 HTTP" }
         ], "model_capabilities.<model>.prefer_websockets：仅 Codex Responses 流式请求生效")
-      )
+      ) + '<p class="cfg-model-note" id="cfg-model-ua-note" aria-live="polite"></p>'
     ) +
     section("令牌预算", grid(
       numField("max_context_tokens", "上下文窗口", d.max_context_tokens, "如 200000",
@@ -1115,13 +1158,14 @@ function renderModelEditorPanel() {
     );
 
   panel.innerHTML = head + '<div class="cfg-model-editor-body">' + body + "</div>";
+  refreshModelUserAgent(panel, false);
 }
 
 // 面板头显示的「已配置 N 项」：统计非空字段，让用户一眼看出该模型配了多少。
 function modelConfiguredCount(d) {
   if (!d) { return 0; }
   var n = 0;
-  if (String(d.user_agent || "").trim()) { n++; }
+  if (d.user_agent_mode) { n++; }
   if (d.prefer_websockets === true || d.prefer_websockets === false) { n++; }
   if (d.reasoning_model) { n++; }
   if (d.reasoning_efforts && d.reasoning_efforts.length) { n++; }
@@ -1152,6 +1196,8 @@ function collectModelDrafts() {
   for (var i = 0; i < controls.length; i++) {
     var el = controls[i];
     var field = el.getAttribute("data-field");
+    // 仅浏览未配置的模型时不写入 inherit，以免屏蔽模型卡的默认值。
+    if (field === "user_agent_mode" && !d.user_agent_mode && el.value === "inherit") { continue; }
     if (el.type === "checkbox") { d[field] = el.checked; }
     else if (field === "replay_reasoning_content" || field === "prefer_websockets") {
       d[field] = el.value === "" ? null : el.value === "true";
@@ -1206,11 +1252,25 @@ function saveProvider(ev) {
   // 某个已配置模型清空时，草稿变空正是“删除该 model_capabilities 条目”的
   // 意图；跳过它会让旧配置留在 config.yaml 里。没有草稿的模型才跳过。
   var capabilities = {};
+  for (var i = 0; i < models.length; i++) {
+    var draft = cfgModelDraft[models[i]];
+    if (!draft) { continue; }
+    var field = draft.user_agent_mode === "codex" ? "codex_version" : "user_agent";
+    var error = modelUserAgentError(draft.user_agent_mode, draft[field]);
+    if (error) {
+      if (cfgModelSelected !== models[i]) { toggleModelEditor(models[i]); }
+      setCfgStatus(statusEl, models[i] + "：" + error, "err");
+      configEl("cfg-model-editor").querySelector('[data-field="' + field + '"]').focus();
+      return;
+    }
+  }
   models.forEach(function (model) {
     var d = cfgModelDraft[model];
     if (!d) { return; }
     capabilities[model] = {
-      user_agent: normalizeModelUserAgent(d.user_agent),
+      user_agent_mode: d.user_agent_mode,
+      user_agent: d.user_agent_mode === "custom" ? d.user_agent : undefined,
+      codex_version: d.user_agent_mode === "codex" ? d.codex_version : undefined,
       prefer_websockets: (d.prefer_websockets === true || d.prefer_websockets === false)
         ? d.prefer_websockets
         : null,
@@ -1862,6 +1922,11 @@ export function initProviderEditor() {
     }
     var modelPanel = configEl("cfg-model-editor");
     if (modelPanel) {
+      modelPanel.addEventListener("input", function (e) {
+        if (e.target.matches('[data-field="codex_version"], [data-field="user_agent"]')) {
+          refreshModelUserAgent(modelPanel, false);
+        }
+      });
       modelPanel.addEventListener("click", function (e) {
         var btn = e.target && e.target.closest ? e.target.closest("[data-action]") : null;
         if (!btn) { return; }
@@ -1872,6 +1937,12 @@ export function initProviderEditor() {
       // 文本+图像同时具备）。change 先于切换模型/保存触发，所以隐藏输入
       // 在 collectModelDrafts 读到的一定是最新值。
       modelPanel.addEventListener("change", function (e) {
+        if (e.target.matches('[data-field="user_agent_mode"]')) {
+          cfgModelDraft[cfgModelSelected].user_agent_mode = e.target.value;
+          refreshModelUserAgent(modelPanel, true);
+          renderModelList(currentModels());
+          return;
+        }
         var mod = e.target && e.target.closest ? e.target.closest("[data-modality]") : null;
         if (mod) { syncModalitiesField(modelPanel); }
         refreshModalityNote(modelPanel);

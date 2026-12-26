@@ -80,6 +80,7 @@ const snapshot = {
         { name: "m-b" },
         {
           name: "m-c", reasoning_model: true, reasoning_efforts: ["minimal"],
+          user_agent_mode: "codex", codex_version: "0.170.0",
           replay_reasoning_content: false, prefer_websockets: false, input_modalities: ["text"],
         },
       ],
@@ -145,7 +146,18 @@ function field(model, name) {
   if (!item.classList.contains("active")) { item.click(); }
   return $("cfg-model-editor").querySelector(`[data-field="${name}"]`);
 }
+function selectUA(model, mode) {
+  const select = field(model, "user_agent_mode");
+  select.value = mode;
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+}
+check("legacy UA is custom", field("m-a", "user_agent_mode").value === "custom");
 check("model User-Agent echoed", field("m-a", "user_agent").value === "saved-model-agent/1", field("m-a", "user_agent").value);
+check("unconfigured model inherits without editable UA",
+  field("m-b", "user_agent_mode").value === "inherit" &&
+  field("m-b", "user_agent").disabled && field("m-b", "codex_version").disabled);
+check("Codex mode and version echoed", field("m-c", "user_agent_mode").value === "codex" &&
+  field("m-c", "codex_version").value === "0.170.0" && field("m-c", "user_agent").disabled);
 check("Codex WebSocket enabled echoed", field("m-a", "prefer_websockets").value === "true", field("m-a", "prefer_websockets").value);
 check("Codex WebSocket false echoed", field("m-c", "prefer_websockets").value === "false", field("m-c", "prefer_websockets").value);
 check("Codex WebSocket unset echoed", field("m-b", "prefer_websockets").value === "", field("m-b", "prefer_websockets").value);
@@ -177,9 +189,24 @@ check("inline reasoning unset for m-b",
   field("m-b", "inline_reasoning_mode").value);
 
 // ---- 3. 编辑上下文大小并保存 ----
+field("m-a", "user_agent").value = "codex_cli_rs/1.2.3 (old host)";
+selectUA("m-a", "codex");
+check("only explicit switch prefills old Codex version", field("m-a", "codex_version").value === "1.2.3");
+field("m-a", "codex_version").value = "invalid";
+field("m-c", "user_agent_mode");
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+check("invalid version blocks save and focuses affected model",
+  lastSaveBody === null && document.activeElement === panel.querySelector('[data-field="codex_version"]') &&
+  document.activeElement.getAttribute("aria-invalid") === "true");
+const version = field("m-a", "codex_version");
+version.value = "0.180.0";
+version.dispatchEvent(new window.Event("input", { bubbles: true }));
+check("preview reflects runtime host", $("cfg-model-ua-note").textContent.includes(
+  "codex_cli_rs/0.180.0 (Windows 10.0.26300; x86_64; WindowsTerminal)"), $("cfg-model-ua-note").textContent);
+selectUA("m-c", "custom");
+field("m-c", "user_agent").value = "0.180.0";
 const ctx = field("m-a", "max_context_tokens");
 ctx.value = "400000";
-field("m-a", "user_agent").value = "0.180.0";
 field("m-a", "prefer_websockets").value = "true";
 const out = field("m-a", "max_tokens");
 out.value = "64000";
@@ -203,7 +230,11 @@ check("save issued", lastSaveBody !== null, "no POST");
 if (lastSaveBody) {
   const caps = lastSaveBody.model_capabilities;
   check("model_capabilities payload used", !!caps && !lastSaveBody.reasoning, Object.keys(lastSaveBody));
-  check("Codex version expands to complete host User-Agent", caps["m-a"].user_agent === "codex_cli_rs/0.180.0 (Windows 10.0.26300; x86_64; WindowsTerminal)", caps["m-a"].user_agent);
+  check("Codex saves version without host or stale custom UA", caps["m-a"].user_agent_mode === "codex" &&
+    caps["m-a"].codex_version === "0.180.0" && !("user_agent" in caps["m-a"]), caps["m-a"]);
+  check("custom numeric UA stays literal", caps["m-c"].user_agent_mode === "custom" &&
+    caps["m-c"].user_agent === "0.180.0" && !("codex_version" in caps["m-c"]), caps["m-c"]);
+  check("unset UA remains unconfigured", !caps["m-b"].user_agent_mode && !caps["m-b"].user_agent, caps["m-b"]);
   check("Codex WebSocket preference submitted", caps["m-a"].prefer_websockets === true, caps["m-a"].prefer_websockets);
   check("explicit false WebSocket preference preserved", caps["m-c"].prefer_websockets === false, caps["m-c"].prefer_websockets);
   check("unset WebSocket preference remains null", caps["m-b"].prefer_websockets === null, caps["m-b"].prefer_websockets);
@@ -239,6 +270,14 @@ if (lastSaveBody) {
   check("supported models submitted",
     JSON.stringify(lastSaveBody.supported_models) === JSON.stringify(["m-a", "m-b", "m-c"]), lastSaveBody.supported_models);
 }
+
+mod.openProviderEditor("alpha");
+selectUA("m-c", "inherit");
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+await flush(30);
+const inherited = lastSaveBody.model_capabilities["m-c"];
+check("explicit inherit clears previous values", inherited.user_agent_mode === "inherit" &&
+  !("user_agent" in inherited) && !("codex_version" in inherited), inherited);
 
 // ---- 4. 过滤 + 从列表移除 + 设为默认模型 ----
 mod.openProviderEditor("alpha");

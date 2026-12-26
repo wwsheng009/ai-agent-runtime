@@ -2494,22 +2494,7 @@ func cloneProviderLoginModelCapabilities(input map[string]config.ModelCapability
 }
 
 func providerLoginModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
-	return len(spec.InputModalities) == 0 &&
-		!spec.NativeTools.ImageGeneration &&
-		!spec.NativeTools.ImagesGenerationsAPI &&
-		!spec.ReasoningModel &&
-		spec.ReplayReasoningContent == nil &&
-		config.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
-		len(spec.ReasoningEfforts) == 0 &&
-		len(spec.ReasoningEffortBudgets) == 0 &&
-		strings.TrimSpace(spec.DefaultReasoningEffort) == "" &&
-		spec.MaxContextTokens == 0 &&
-		spec.MaxTokens == 0 &&
-		spec.AutoCompactRatio == 0 &&
-		spec.AutoCompactTokenLimit == 0 &&
-		strings.TrimSpace(spec.AutoCompactMode) == "" &&
-		!spec.SupportsRemoteCompact &&
-		strings.TrimSpace(spec.CompactReasoningEffort) == ""
+	return providerops.ModelCapabilityIsEmpty(spec)
 }
 
 func applyProviderLoginConfigUpdate(cfg *config.Config, providerName string, provider config.Provider, setDefault bool) {

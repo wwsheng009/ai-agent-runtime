@@ -4,6 +4,7 @@
  */
 
 import {
+  effectiveProviderModelUserAgentMode,
   parseReasoningEffortsText,
   type ProviderModelDraft,
 } from "./model-capability-draft";
@@ -26,12 +27,14 @@ export type ProviderModelDraftSummary = {
   reasoningModel: boolean;
   replayReasoningContent: boolean | null;
   supportsRemoteCompact: boolean;
+  userAgentMode: "inherit" | "codex" | "custom";
 };
 
 export function summarizeProviderModelDraft(
   draft: ProviderModelDraft,
 ): ProviderModelDraftSummary {
   return {
+    userAgentMode: effectiveProviderModelUserAgentMode(draft),
     reasoningModel: draft.reasoningModel,
     reasoningEffortCount: parseReasoningEffortsText(draft.reasoningEffortsText)
       .length,

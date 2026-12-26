@@ -337,6 +337,7 @@ func sendContextRequest(cfg *config.Config, provider config.Provider, llmAdapter
 		Timeout: time.Duration(timeout) * time.Second,
 		Headers: config.EffectiveProviderHeaders(cfg.Providers.Headers, provider.Headers),
 	})
+	headers = runtimellm.ApplyModelCapabilityHeaders(headers, modelName, provider.ModelCapabilities)
 
 	attempts := retries + 1
 	if attempts <= 0 {

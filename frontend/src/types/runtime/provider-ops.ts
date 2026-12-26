@@ -38,6 +38,9 @@ export type ProviderModelMetadata = {
   id: string;
   name?: string;
   reasoning_model?: boolean;
+  user_agent_mode?: "inherit" | "codex" | "custom" | string;
+  user_agent?: string;
+  codex_version?: string;
   reasoning_efforts?: string[];
   default_reasoning_effort?: string;
   compact_reasoning_effort?: string;
@@ -62,7 +65,9 @@ export type ProviderInlineReasoningConfig = {
  */
 export type ProviderModelCapabilitySpec = {
   input_modalities?: string[] | null;
+  user_agent_mode?: "inherit" | "codex" | "custom" | string;
   user_agent?: string;
+  codex_version?: string;
   prefer_websockets?: boolean | null;
   native_tools?: {
     image_generation?: boolean;

@@ -50,7 +50,9 @@ type ModelMetadata struct {
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
+	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
 	UserAgent              string                        `json:"user_agent,omitempty"`
+	CodexVersion           string                        `json:"codex_version,omitempty"`
 	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
 	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
@@ -124,7 +126,9 @@ func MatchMetadata(req MetadataRequest) map[string]ModelMetadata {
 			AutoCompactMode:        view.AutoCompactMode,
 			SupportsRemoteCompact:  view.SupportsRemoteCompact,
 			ReplayReasoningContent: view.ReplayReasoningContent,
+			UserAgentMode:          view.UserAgentMode,
 			UserAgent:              view.UserAgent,
+			CodexVersion:           view.CodexVersion,
 			PreferWebsockets:       view.PreferWebsockets,
 			InlineReasoning:        config.CloneInlineReasoningConfig(view.InlineReasoning),
 			InputModalities:        view.InputModalities,

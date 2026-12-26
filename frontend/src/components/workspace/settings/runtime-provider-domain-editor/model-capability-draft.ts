@@ -27,9 +27,23 @@ import {
 } from "./model-inline-reasoning";
 
 /** 单模型能力草稿：所有字段都允许为空（未声明）。 */
+export type ProviderModelUserAgentMode = "" | "inherit" | "codex" | "custom";
+
+export type ProviderModelUserAgentValidationError =
+  | "invalid_mode"
+  | "codex_version_required"
+  | "codex_version_invalid"
+  | "user_agent_required";
+
 export type ProviderModelDraft = {
   extraFields: Record<string, unknown>;
+  /**
+   * 空串表示模型原本没有 UA 配置，保存时不创建 model_capabilities.<model>。
+   * 显式 inherit 则表示用户主动写入 user_agent_mode: inherit。
+   */
+  userAgentMode: ProviderModelUserAgentMode;
   userAgent: string;
+  codexVersion: string;
   preferWebsockets: boolean | null;
   reasoningModel: boolean;
   /** 三态：null=未声明（回退启发式）；true=强制回传；false=禁止注入。 */
@@ -60,7 +74,9 @@ const KNOWN_CAPABILITY_KEYS = new Set([
   "native_tools",
   "reasoning_model",
   "replay_reasoning_content",
+  "user_agent_mode",
   "user_agent",
+  "codex_version",
   "prefer_websockets",
   "inline_reasoning",
   "reasoning_efforts",
@@ -81,7 +97,9 @@ const NON_CAPABILITY_KEYS = new Set(["id", "name"]);
 export function emptyProviderModelDraft(): ProviderModelDraft {
   return {
     extraFields: {},
+    userAgentMode: "",
     userAgent: "",
+    codexVersion: "",
     preferWebsockets: null,
     reasoningModel: false,
     replayReasoningContent: null,
@@ -198,6 +216,69 @@ function readText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** Codex CLI 版本的严格 semver 子集，和运行时 user-agent 契约保持一致。 */
+export const CODEX_VERSION_PATTERN =
+  /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/;
+
+const CODEX_USER_AGENT_VERSION_PATTERN = new RegExp(
+  `^codex_cli_rs\\/(${CODEX_VERSION_PATTERN.source.slice(1, -1)})(?:\\s|\\(|$)`,
+);
+
+/**
+ * 从旧的完整 `codex_cli_rs/<version> (...)` UA 中提取版本。
+ * 仅由用户从「自定义 UA」手动切换到 Codex 模式时调用；解析旧配置时绝不
+ * 自动转换模式。
+ */
+export function extractCodexVersionFromUserAgent(userAgent: string): string {
+  return userAgent.trim().match(CODEX_USER_AGENT_VERSION_PATTERN)?.[1] ?? "";
+}
+
+/** 草稿显示模式：空草稿默认继承，但不把默认继承写入配置。 */
+export function effectiveProviderModelUserAgentMode(
+  draft: ProviderModelDraft,
+): Exclude<ProviderModelUserAgentMode, ""> {
+  if (
+    draft.userAgentMode === "inherit" ||
+    draft.userAgentMode === "codex" ||
+    draft.userAgentMode === "custom"
+  ) {
+    return draft.userAgentMode;
+  }
+  // 兼容调用方手工构造旧草稿：有 userAgent 时仍按自定义处理，但不从
+  // 纯 codexVersion 推断 Codex 模式。
+  return draft.userAgent.trim() ? "custom" : "inherit";
+}
+
+/** UA 模式校验错误码；空草稿 / 显式 inherit 均可保存。 */
+export function validateProviderModelUserAgent(
+  draft: ProviderModelDraft,
+): ProviderModelUserAgentValidationError | null {
+  const rawMode = draft.userAgentMode;
+  if (
+    rawMode !== undefined &&
+    rawMode !== "" &&
+    rawMode !== "inherit" &&
+    rawMode !== "codex" &&
+    rawMode !== "custom"
+  ) {
+    return "invalid_mode";
+  }
+  const mode = effectiveProviderModelUserAgentMode(draft);
+  if (mode === "codex") {
+    const version = draft.codexVersion.trim();
+    if (!version) {
+      return "codex_version_required";
+    }
+    if (!CODEX_VERSION_PATTERN.test(version)) {
+      return "codex_version_invalid";
+    }
+  }
+  if (mode === "custom" && !draft.userAgent.trim()) {
+    return "user_agent_required";
+  }
+  return null;
+}
+
 /**
  * 能力字段对象（config 里的 spec / fetch-models metadata / auto-import 返回的
  * `model_capabilities.<model>`）→ 草稿。未识别字段收进 `extraFields`。
@@ -211,7 +292,27 @@ export function providerModelDraftFromCapabilityFields(
   }
 
   draft.reasoningModel = fields.reasoning_model === true;
-  draft.userAgent = readText(fields.user_agent);
+  const rawUserAgentMode = fields.user_agent_mode;
+  const hasUserAgentMode =
+    rawUserAgentMode === "inherit" ||
+    rawUserAgentMode === "codex" ||
+    rawUserAgentMode === "custom";
+  const hasLegacyUserAgent = Object.prototype.hasOwnProperty.call(
+    fields,
+    "user_agent",
+  );
+  if (hasUserAgentMode) {
+    draft.userAgentMode = rawUserAgentMode;
+  } else if (hasLegacyUserAgent) {
+    // 只有 user_agent 的旧配置一律视为自定义；即便它恰好是完整
+    // codex_cli_rs/... 或纯版本号，也不能在读取时自动改写。
+    draft.userAgentMode = "custom";
+  }
+  if (draft.userAgentMode === "custom") {
+    draft.userAgent = readText(fields.user_agent);
+  } else if (draft.userAgentMode === "codex") {
+    draft.codexVersion = readText(fields.codex_version);
+  }
   const preferWebsockets = fields.prefer_websockets;
   draft.preferWebsockets =
     preferWebsockets === true || preferWebsockets === false
@@ -284,12 +385,24 @@ export function mergeProviderModelDraft(
   base: ProviderModelDraft,
   incoming: ProviderModelDraft,
 ): ProviderModelDraft {
+  const userAgentFields =
+    incoming.userAgentMode !== undefined && incoming.userAgentMode !== ""
+      ? {
+          userAgentMode: incoming.userAgentMode,
+          userAgent: incoming.userAgent,
+          codexVersion: incoming.codexVersion,
+        }
+      : {
+          userAgentMode: base.userAgentMode,
+          userAgent: base.userAgent,
+          codexVersion: base.codexVersion,
+        };
   return {
     extraFields:
       Object.keys(incoming.extraFields).length > 0
         ? { ...base.extraFields, ...incoming.extraFields }
         : base.extraFields,
-    userAgent: incoming.userAgent.trim() !== "" ? incoming.userAgent : base.userAgent,
+    ...userAgentFields,
     preferWebsockets:
       incoming.preferWebsockets !== null
         ? incoming.preferWebsockets
@@ -388,7 +501,11 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
   if (Object.keys(draft.extraFields).length > 0) {
     return false;
   }
-  if (draft.userAgent.trim() !== "" || draft.preferWebsockets !== null) {
+  if (
+    Boolean(draft.userAgentMode) ||
+    draft.userAgent.trim() !== "" ||
+    draft.preferWebsockets !== null
+  ) {
     return false;
   }
   if (
@@ -433,7 +550,19 @@ export function providerModelDraftToSpec(
     return null;
   }
   const spec: Record<string, unknown> = { ...draft.extraFields };
-  if (draft.userAgent.trim()) {
+  // UA 字段是一个原子组：即使旧调用方把已知 UA key 留在 extraFields，
+  // 也不能让它们跨模式串入最终配置。
+  delete spec.user_agent_mode;
+  delete spec.user_agent;
+  delete spec.codex_version;
+  const userAgentMode = effectiveProviderModelUserAgentMode(draft);
+  if (draft.userAgentMode === "inherit") {
+    spec.user_agent_mode = "inherit";
+  } else if (userAgentMode === "codex") {
+    spec.user_agent_mode = "codex";
+    spec.codex_version = draft.codexVersion.trim();
+  } else if (userAgentMode === "custom") {
+    spec.user_agent_mode = "custom";
     spec.user_agent = draft.userAgent.trim();
   }
   if (draft.preferWebsockets !== null) {

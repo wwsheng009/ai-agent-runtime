@@ -298,9 +298,9 @@ func (p *ProviderWrapper) modelCapabilities() map[string]agentconfig.ModelCapabi
 	return providerModelCapabilitiesWithFallback(p.config.ModelCapabilities, "", p.config.Type, p.config.BaseURL)
 }
 
-// applyModelCapabilityHeaders applies request headers declared by the selected
+// ApplyModelCapabilityHeaders applies request headers declared by the selected
 // model after adapter defaults and provider headers have been merged.
-func applyModelCapabilityHeaders(headers map[string]string, model string, capabilities map[string]agentconfig.ModelCapabilitySpec) map[string]string {
+func ApplyModelCapabilityHeaders(headers map[string]string, model string, capabilities map[string]agentconfig.ModelCapabilitySpec) map[string]string {
 	if len(headers) == 0 {
 		headers = make(map[string]string)
 	}
@@ -308,7 +308,7 @@ func applyModelCapabilityHeaders(headers map[string]string, model string, capabi
 	if !ok {
 		return headers
 	}
-	if userAgent := strings.TrimSpace(capability.UserAgent); userAgent != "" {
+	if userAgent := capability.ResolveUserAgent(); userAgent != "" {
 		setHeaderValueCaseInsensitive(headers, "User-Agent", userAgent)
 	}
 	return headers
@@ -397,6 +397,7 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 	})
 
 	headers := buildCodexRemoteCompactHeaders(p.config.APIKey, p.config.Timeout, requestBody, p.config.Headers)
+	headers = ApplyModelCapabilityHeaders(headers, model, p.modelCapabilities())
 	client := p.providerHTTPClient(false)
 	responseBody, statusCode, err := sendRemoteCompactRequest(ctx, client, url, headers, requestBody)
 	if err != nil {
@@ -665,7 +666,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 		RequestBody: requestBody,
 		Headers:     p.config.Headers,
 	}
-	headers := applyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
+	headers := ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
@@ -931,7 +932,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 		RequestBody: requestBody,
 		Headers:     p.config.Headers,
 	}
-	headers := applyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
+	headers := ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
@@ -1517,7 +1518,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			RequestBody: requestBody,
 			Headers:     p.config.Headers,
 		}
-		return adapterRequest, requestBody, bodyBytes, applyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities()), nil
+		return adapterRequest, requestBody, bodyBytes, ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities()), nil
 	}
 
 	adapterRequest, requestBody, bodyBytes, headers, err := buildStreamingBody(request)

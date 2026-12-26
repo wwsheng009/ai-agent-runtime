@@ -156,6 +156,26 @@ CLI flag > session 恢复上下文 > workspace 偏好 > 全局 aicli.chat > 交�
 5. `resolveChatModelChoice` 解析 model（当 provider 是交互新选时，不短路旧 provider 的 `aicli.chat.default_model`）
 6. 交互选择产生的新默认值回写 workspace 偏好（`persistChatPreferencesIfNeeded`，chat_preferences.go:282-311），保证"选一次、本目录记住"
 
+### 模型请求的 User-Agent
+
+在 micro web client 和 frontend 的模型编辑器中，先选择 User-Agent 模式，再填写该模式需要的值。配置位于 `providers.items.<provider>.model_capabilities`：
+
+```yaml
+model_capabilities:
+  model-a:
+    user_agent_mode: inherit
+  model-b:
+    user_agent_mode: codex
+    codex_version: "0.180.0"
+  model-c:
+    user_agent_mode: custom
+    user_agent: "MyClient/1.0"
+```
+
+- **继承**：不覆盖 provider / 全局请求头。未配置时默认继承；显式 `inherit` 还会阻止模型卡为此模型补入 UA。
+- **Codex 风格**：只保存版本号。发请求时按运行时主机生成，例如 `codex_cli_rs/0.180.0 (Windows 10.0.26300; x86_64; WindowsTerminal)`。主机不是打开页面的浏览器，无法获取的环境信息显示为 `unknown`。
+- **自定义**：按文本发送。即使填入 `0.180.0`，也不会自动展开。旧配置中单独的 `user_agent` 仍按自定义处理，包括已展开的 `codex_cli_rs/...`。如需随主机变化，请手动切换到 Codex 风格并确认版本号。
+
 ## 六、运行中切换：一条命令的三段式处理
 
 ### (1) 命令入口（chat_model_switch.go）

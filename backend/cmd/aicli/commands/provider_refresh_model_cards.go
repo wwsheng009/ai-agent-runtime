@@ -450,6 +450,15 @@ func diffModelCapabilityFields(before, after config.ModelCapabilitySpec) []strin
 		(before.ReplayReasoningContent != nil && after.ReplayReasoningContent != nil && *before.ReplayReasoningContent != *after.ReplayReasoningContent) {
 		fields = append(fields, "replay_reasoning_content")
 	}
+	if strings.TrimSpace(before.UserAgentMode) != strings.TrimSpace(after.UserAgentMode) {
+		fields = append(fields, "user_agent_mode")
+	}
+	if strings.TrimSpace(before.UserAgent) != strings.TrimSpace(after.UserAgent) {
+		fields = append(fields, "user_agent")
+	}
+	if strings.TrimSpace(before.CodexVersion) != strings.TrimSpace(after.CodexVersion) {
+		fields = append(fields, "codex_version")
+	}
 	if !inlineReasoningConfigsEqual(before.InlineReasoning, after.InlineReasoning) {
 		fields = append(fields, "inline_reasoning")
 	}

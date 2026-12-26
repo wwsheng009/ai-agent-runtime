@@ -11,10 +11,13 @@ import {
 type ConfigFormFieldProps = {
   children: ReactNode;
   description?: string;
+  error?: string;
   label: string;
 };
 
 type LabelableControlElement = ReactElement<{
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
   id?: string;
 }>;
 
@@ -40,6 +43,7 @@ function isLabelableControl(node: ReactNode): node is LabelableControlElement {
 export function ConfigFormField({
   children,
   description,
+  error,
   label,
 }: ConfigFormFieldProps) {
   const generatedFieldId = useId();
@@ -50,9 +54,21 @@ export function ConfigFormField({
       : labelableChild
         ? generatedFieldId
         : undefined;
+  const errorId = error ? `${fieldId ?? generatedFieldId}-error` : undefined;
+  const describedBy = [labelableChild?.props["aria-describedby"], errorId]
+    .filter(Boolean)
+    .join(" ");
   const renderedChildren =
     labelableChild && fieldId !== labelableChild.props.id
-      ? cloneElement(labelableChild, { id: fieldId })
+      ? cloneElement(labelableChild, {
+          id: fieldId,
+          ...(error
+            ? {
+                "aria-describedby": describedBy,
+                "aria-invalid": true,
+              }
+            : {}),
+        })
       : children;
 
   return (
@@ -75,6 +91,15 @@ export function ConfigFormField({
         ) : null}
       </div>
       <div className="mt-2">{renderedChildren}</div>
+      {error ? (
+        <p
+          id={errorId}
+          role="alert"
+          className="mt-1.5 text-xs text-analytics-warning"
+        >
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

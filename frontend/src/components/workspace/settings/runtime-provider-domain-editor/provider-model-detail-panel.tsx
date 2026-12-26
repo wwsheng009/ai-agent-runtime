@@ -10,12 +10,20 @@
 
 import { useTranslation } from "react-i18next";
 
+import type { TFunction } from "i18next";
+
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
 
 import { ConfigFormField } from "../config-form-field";
 import { editorControlClassName } from "../editor-control-class";
-import { type ProviderModelDraft } from "./model-capability-draft";
+import {
+  effectiveProviderModelUserAgentMode,
+  extractCodexVersionFromUserAgent,
+  type ProviderModelDraft,
+  type ProviderModelUserAgentMode,
+  validateProviderModelUserAgent,
+} from "./model-capability-draft";
 import { ProviderInlineReasoningSection } from "./provider-inline-reasoning-section";
 import {
   PROVIDER_MODALITY_VOCAB,
@@ -38,6 +46,32 @@ export function ProviderModelDetailPanel({
 
   const update = (patch: Partial<ProviderModelDraft>) =>
     onChange({ ...draft, ...patch });
+  const userAgentMode = effectiveProviderModelUserAgentMode(draft);
+  const userAgentError = userAgentValidationMessage(
+    validateProviderModelUserAgent(draft),
+    t,
+  );
+
+  function handleUserAgentModeChange(value: string) {
+    const mode = value as Exclude<ProviderModelUserAgentMode, "">;
+    if (mode === "codex") {
+      const version =
+        userAgentMode === "custom"
+          ? extractCodexVersionFromUserAgent(draft.userAgent)
+          : draft.codexVersion.trim();
+      update({
+        userAgentMode: "codex",
+        userAgent: "",
+        codexVersion: version,
+      });
+      return;
+    }
+    update({
+      userAgentMode: mode,
+      userAgent: "",
+      codexVersion: "",
+    });
+  }
 
   return (
     <div className="max-h-[30rem] overflow-y-auto rounded-card border border-border bg-surface-softer">
@@ -63,21 +97,105 @@ export function ProviderModelDetailPanel({
           />
           <div className="grid gap-2 md:grid-cols-2">
             <ConfigFormField
-              label={t("editor.providers.models.editor.fields.userAgent")}
+              label={t("editor.providers.models.editor.fields.userAgentMode")}
               description={t(
-                "editor.providers.models.editor.fields.userAgentHint",
+                "editor.providers.models.editor.fields.userAgentModeHint",
               )}
             >
-              <input
-                className={editorControlClassName}
-                value={draft.userAgent}
-                onChange={(event) => update({ userAgent: event.target.value })}
-                placeholder={t(
-                  "editor.providers.models.editor.fields.userAgentPlaceholder",
+              <Select
+                ariaLabel={t(
+                  "editor.providers.models.editor.fields.userAgentMode",
                 )}
-                spellCheck={false}
+                value={userAgentMode}
+                onChange={handleUserAgentModeChange}
+                options={[
+                  {
+                    value: "inherit",
+                    label: t(
+                      "editor.providers.models.editor.fields.userAgentModeInherit",
+                    ),
+                  },
+                  {
+                    value: "codex",
+                    label: t(
+                      "editor.providers.models.editor.fields.userAgentModeCodex",
+                    ),
+                  },
+                  {
+                    value: "custom",
+                    label: t(
+                      "editor.providers.models.editor.fields.userAgentModeCustom",
+                    ),
+                  },
+                ]}
+                className="w-full"
+                triggerClassName={editorControlClassName}
+                optionClassName="text-sm"
               />
             </ConfigFormField>
+            {userAgentMode === "codex" ? (
+              <>
+                <ConfigFormField
+                  label={t("editor.providers.models.editor.fields.codexVersion")}
+                  description={t(
+                    "editor.providers.models.editor.fields.codexVersionHint",
+                  )}
+                  error={userAgentError}
+                >
+                  <input
+                    className={editorControlClassName}
+                    value={draft.codexVersion}
+                    onChange={(event) =>
+                      update({
+                        userAgentMode: "codex",
+                        userAgent: "",
+                        codexVersion: event.target.value,
+                      })
+                    }
+                    placeholder={t(
+                      "editor.providers.models.editor.fields.codexVersionPlaceholder",
+                    )}
+                    spellCheck={false}
+                  />
+                </ConfigFormField>
+                <p
+                  className="self-end pb-3 text-xs text-muted-foreground"
+                  aria-live="polite"
+                >
+                  {t("editor.providers.models.editor.fields.codexExample", {
+                    version:
+                      draft.codexVersion.trim() ||
+                      t(
+                        "editor.providers.models.editor.fields.codexVersionPlaceholder",
+                      ),
+                  })}
+                </p>
+              </>
+            ) : userAgentMode === "custom" ? (
+              <ConfigFormField
+                label={t("editor.providers.models.editor.fields.customUserAgent")}
+                description={t(
+                  "editor.providers.models.editor.fields.customUserAgentHint",
+                )}
+                error={userAgentError}
+              >
+                <input
+                  className={editorControlClassName}
+                  value={draft.userAgent}
+                  onChange={(event) =>
+                    update({
+                      userAgentMode: "custom",
+                      userAgent: event.target.value,
+                      codexVersion: "",
+                    })
+                  }
+                  placeholder={t(
+                    "editor.providers.models.editor.fields.customUserAgentPlaceholder",
+                  )}
+                  spellCheck={false}
+                />
+              </ConfigFormField>
+            ) : null}
             <ConfigFormField
               label={t("editor.providers.models.editor.fields.preferWebsockets")}
               description={t(
@@ -398,6 +516,24 @@ export function ProviderModelDetailPanel({
       </div>
     </div>
   );
+}
+
+function userAgentValidationMessage(
+  error: ReturnType<typeof validateProviderModelUserAgent>,
+  t: TFunction<"runtimeConfig">,
+): string | undefined {
+  switch (error) {
+    case "codex_version_required":
+      return t("editor.providers.models.editor.fields.codexVersionRequired");
+    case "codex_version_invalid":
+      return t("editor.providers.models.editor.fields.codexVersionInvalid");
+    case "user_agent_required":
+      return t("editor.providers.models.editor.fields.userAgentRequired");
+    case "invalid_mode":
+      return t("editor.providers.models.editor.fields.userAgentModeInvalid");
+    default:
+      return undefined;
+  }
 }
 
 function SectionTitle({ text }: { text: string }) {

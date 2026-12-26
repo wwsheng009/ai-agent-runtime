@@ -6,6 +6,7 @@ import {
 } from "./runtime-provider-config-utils";
 import {
   buildProviderModelCapabilitiesRecord,
+  validateProviderModelUserAgent,
   type ProviderModelDraft,
 } from "./runtime-provider-domain-editor/model-capability-draft";
 import {
@@ -87,6 +88,18 @@ export function buildProviderRecordFromDraft(
   const siteTypeConfidence = draft.siteTypeConfidence.trim();
   const siteTypeDetectedAt = draft.siteTypeDetectedAt.trim();
   const accountAuthRef = draft.accountAuthRef.trim();
+  for (const [rawModel, modelDraft] of Object.entries(
+    draft.modelCapabilityDrafts,
+  )) {
+    const model = rawModel.trim();
+    const userAgentError = validateProviderModelUserAgent(modelDraft);
+    if (userAgentError) {
+      return {
+        error: `模型 ${model || rawModel} 的 User-Agent 配置无效（${userAgentError}）。`,
+        record: null,
+      };
+    }
+  }
   const modelCapabilities = buildProviderModelCapabilitiesRecord(
     draft.modelCapabilityDrafts,
   );

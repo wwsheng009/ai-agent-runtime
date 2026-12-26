@@ -263,6 +263,7 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 	})
 
 	headers := buildCodexRemoteCompactHeaders(selected.KeyValue, c.defaultTimeout, requestBody, nil)
+	headers = ApplyModelCapabilityHeaders(headers, resolvedModel, selectedProviderModelCapabilities(selected))
 	client := c.httpClient
 	if client == nil {
 		client = &http.Client{Timeout: c.defaultTimeout}
@@ -570,7 +571,7 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 		Model:       adapterRequest.Model,
 		RequestBody: requestBody,
 	}
-	headers := applyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
+	headers := ApplyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}
@@ -831,7 +832,7 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 		Model:       adapterRequest.Model,
 		RequestBody: requestBody,
 	}
-	headers := applyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
+	headers := ApplyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}
@@ -1143,7 +1144,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 		Model:       adapterRequest.Model,
 		RequestBody: requestBody,
 	}
-	headers := applyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
+	headers := ApplyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}

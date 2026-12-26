@@ -84,6 +84,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	httpReq = httpReq.WithContext(ctx)
 
 	headers := session.Adapter.BuildHeaders(adapterAdapterConfig(session))
+	headers = runtimellm.ApplyModelCapabilityHeaders(headers, config.Model, chatSessionModelCapabilities(session))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}

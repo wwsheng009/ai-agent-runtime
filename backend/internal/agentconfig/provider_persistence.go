@@ -456,7 +456,9 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	if spec.ReplayReasoningContent != nil {
 		upsertYAMLMappingValue(node, "replay_reasoning_content", boolYAMLNode(*spec.ReplayReasoningContent))
 	}
+	upsertNonZeroStringYAMLValue(node, "user_agent_mode", spec.UserAgentMode)
 	upsertNonZeroStringYAMLValue(node, "user_agent", spec.UserAgent)
+	upsertNonZeroStringYAMLValue(node, "codex_version", spec.CodexVersion)
 	if spec.PreferWebsockets != nil {
 		upsertYAMLMappingValue(node, "prefer_websockets", boolYAMLNode(*spec.PreferWebsockets))
 	}
@@ -510,7 +512,7 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		spec.NativeTools.WebSearch == nil &&
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
-		strings.TrimSpace(spec.UserAgent) == "" &&
+		!spec.HasUserAgentConfig() &&
 		spec.PreferWebsockets == nil &&
 		InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&

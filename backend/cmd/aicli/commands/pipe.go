@@ -276,6 +276,7 @@ func sendPipeRequest(session *PipeSession, message string, stream bool) (*pipeCo
 		Headers: session.Provider.Headers,
 	}
 	headers := session.Adapter.BuildHeaders(adapterConfig)
+	headers = runtimellm.ApplyModelCapabilityHeaders(headers, config.Model, session.Provider.ModelCapabilities)
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}

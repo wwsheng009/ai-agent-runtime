@@ -13,6 +13,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryconfig"
 	httpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerops"
+	"github.com/wwsheng009/ai-agent-runtime/internal/useragent"
 )
 
 // ---------------------------------------------------------------------------
@@ -50,15 +51,15 @@ const (
 // chatWebConfigSnapshot 是 GET /web/api/config 的响应体：本地配置文件里
 // provider 的完整状态（含禁用项）与 aicli.chat 默认偏好。
 type chatWebConfigSnapshot struct {
-	ConfigPath            string                  `json:"config_path"`
-	ProvidersConfigPath   string                  `json:"providers_config_path,omitempty"`
-	ConfigLayers          []chatWebConfigLayer    `json:"config_layers,omitempty"`
-	DefaultProvider       string                  `json:"default_provider"`
-	Providers             []chatWebConfigProvider `json:"providers"`
-	Chat                  chatWebConfigChat       `json:"chat"`
-	MemoryConfigPath      string                  `json:"memory_config_path,omitempty"`
-	Memory                memoryconfig.Settings   `json:"memory"`
-	CodexUserAgentContext codexUserAgentContext   `json:"codex_user_agent_context"`
+	ConfigPath            string                          `json:"config_path"`
+	ProvidersConfigPath   string                          `json:"providers_config_path,omitempty"`
+	ConfigLayers          []chatWebConfigLayer            `json:"config_layers,omitempty"`
+	DefaultProvider       string                          `json:"default_provider"`
+	Providers             []chatWebConfigProvider         `json:"providers"`
+	Chat                  chatWebConfigChat               `json:"chat"`
+	MemoryConfigPath      string                          `json:"memory_config_path,omitempty"`
+	Memory                memoryconfig.Settings           `json:"memory"`
+	CodexUserAgentContext useragent.CodexUserAgentContext `json:"codex_user_agent_context"`
 }
 
 type chatWebConfigLayer struct {
@@ -201,6 +202,9 @@ type chatWebModelCapabilityUpdate struct {
 	// ReplayReasoningContent 是三态端点契约：nil=未声明（回退名称启发式）、
 	// true=强制回传 reasoning_content、false=禁止注入。
 	ReplayReasoningContent *bool                              `json:"replay_reasoning_content"`
+	UserAgentMode          *string                            `json:"user_agent_mode"`
+	UserAgent              *string                            `json:"user_agent"`
+	CodexVersion           *string                            `json:"codex_version"`
 	InlineReasoning        *chatWebModelInlineReasoningUpdate `json:"inline_reasoning"`
 	InputModalities        *[]string                          `json:"input_modalities"`
 	NativeTools            *chatWebModelNativeToolsUpdate     `json:"native_tools"`
@@ -476,6 +480,7 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			value := *upd.ReplayReasoningContent
 			spec.ReplayReasoningContent = &value
 		}
+		upd.applyUserAgent(&spec)
 		if upd.InlineReasoning != nil {
 			spec.InlineReasoning = mergeInlineReasoningConfigUpdate(spec.InlineReasoning, upd.InlineReasoning)
 		}
@@ -493,6 +498,25 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 		merged[name] = spec
 	}
 	return merged
+}
+
+// Changing modes replaces the whole group. A legacy user_agent-only patch
+// always means a literal value, even if the previous mode was codex.
+func (upd chatWebModelCapabilityUpdate) applyUserAgent(spec *agentconfig.ModelCapabilitySpec) {
+	if upd.UserAgentMode != nil {
+		mode := strings.TrimSpace(*upd.UserAgentMode)
+		if mode != spec.UserAgentMode || mode == "" {
+			spec.UserAgentMode, spec.UserAgent, spec.CodexVersion = mode, "", ""
+		}
+	} else if upd.UserAgent != nil {
+		spec.UserAgentMode, spec.CodexVersion = "", ""
+	}
+	if upd.UserAgent != nil && (spec.UserAgentMode == "" || spec.UserAgentMode == agentconfig.UserAgentModeCustom) {
+		spec.UserAgent = strings.TrimSpace(*upd.UserAgent)
+	}
+	if upd.CodexVersion != nil && spec.UserAgentMode == agentconfig.UserAgentModeCodex {
+		spec.CodexVersion = strings.TrimSpace(*upd.CodexVersion)
+	}
 }
 
 func mergeInlineReasoningConfigUpdate(current *agentconfig.InlineReasoningConfig, update *chatWebModelInlineReasoningUpdate) *agentconfig.InlineReasoningConfig {
@@ -657,7 +681,7 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 	snap := chatWebConfigSnapshot{
 		Providers:             []chatWebConfigProvider{},
 		Chat:                  chatWebConfigChat{},
-		CodexUserAgentContext: currentCodexUserAgentContext(),
+		CodexUserAgentContext: useragent.CurrentCodexUserAgentContext(),
 	}
 
 	path, err := chatWebConfigPath()
@@ -796,6 +820,22 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	update := agentconfig.ProviderConfigUpdate{Name: req.Name}
+	// 在写入 Key Store 之前校验合并后的模型配置。旧 reasoning 字段先合并。
+	if len(req.Reasoning) > 0 || len(req.ModelCapabilities) > 0 {
+		var base map[string]agentconfig.ModelCapabilitySpec
+		if session := chatWebSession(); session != nil && session.Config != nil {
+			base = session.Config.Providers.Items[req.Name].ModelCapabilities
+		}
+		merged := mergeModelCapabilities(base, req.Reasoning)
+		merged = mergeModelCapabilityUpdates(merged, req.ModelCapabilities)
+		for model, spec := range merged {
+			if err := spec.ValidateUserAgent(); err != nil {
+				chatWebWriteError(w, http.StatusBadRequest, fmt.Errorf("model_capabilities.%s: %w", model, err))
+				return
+			}
+		}
+		update.ModelCapabilities = &merged
+	}
 	if req.Protocol != "" {
 		update.Protocol = webStringPtr(strings.TrimSpace(req.Protocol))
 	}
@@ -863,25 +903,6 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 		update.SupportedModels = &models
 	}
 	update.SetDefaultProvider = req.SetDefaultProvider
-	// 模型编辑器写回：reasoning（旧前端字段名）与 model_capabilities
-	// （完整字段）按 model 逐字段合并到同一份基底，model_capabilities 后应用
-	// 覆盖 reasoning 的同名字段。
-	if len(req.Reasoning) > 0 || len(req.ModelCapabilities) > 0 {
-		// 以当前 provider 的 capabilities 为基底做按模型合并。
-		base := map[string]agentconfig.ModelCapabilitySpec{}
-		session := chatWebSession()
-		if session != nil && session.Config != nil {
-			if current, ok := session.Config.Providers.Items[req.Name]; ok {
-				base = current.ModelCapabilities
-				if base == nil {
-					base = map[string]agentconfig.ModelCapabilitySpec{}
-				}
-			}
-		}
-		merged := mergeModelCapabilities(base, req.Reasoning)
-		merged = mergeModelCapabilityUpdates(merged, req.ModelCapabilities)
-		update.ModelCapabilities = &merged
-	}
 
 	if _, err := agentconfig.UpdateProviderConfig(path, update); err != nil {
 		chatWebWriteError(w, http.StatusInternalServerError, err)

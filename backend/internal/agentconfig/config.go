@@ -249,9 +249,14 @@ type ModelCapabilitySpec struct {
 	ReasoningEffortBudgets map[string]int         `yaml:"reasoning_effort_budgets" mapstructure:"reasoning_effort_budgets" json:"reasoning_effort_budgets"`
 	// DefaultReasoningEffort 保留兼容字段；当前运行时不再依赖它做默认推断。
 	DefaultReasoningEffort string `yaml:"default_reasoning_effort" mapstructure:"default_reasoning_effort" json:"default_reasoning_effort"`
-	// UserAgent overrides the outbound User-Agent for this model only. An empty
-	// value inherits the provider/global default headers.
+	// UserAgentMode selects the model User-Agent source:
+	// inherit uses provider/global headers, codex generates a Codex CLI value
+	// from CodexVersion, and custom sends UserAgent unchanged.
+	UserAgentMode string `yaml:"user_agent_mode,omitempty" mapstructure:"user_agent_mode" json:"user_agent_mode,omitempty"`
+	// UserAgent is literal in custom mode and in legacy configs without a mode.
 	UserAgent string `yaml:"user_agent,omitempty" mapstructure:"user_agent" json:"user_agent,omitempty"`
+	// CodexVersion is used when UserAgentMode is codex.
+	CodexVersion string `yaml:"codex_version,omitempty" mapstructure:"codex_version" json:"codex_version,omitempty"`
 	// PreferWebsockets enables the Codex Responses-over-WebSocket transport for
 	// this model. A pointer keeps an omitted value distinct from an explicit
 	// false so model-card fallbacks and provider overrides can be merged safely.
@@ -1679,6 +1684,11 @@ func ValidateConfig(cfg *Config) error {
 	for name, provider := range cfg.Providers.Items {
 		if err := validateProviderCompatibilityConfig(name, provider); err != nil {
 			return err
+		}
+		for model, spec := range provider.ModelCapabilities {
+			if err := spec.ValidateUserAgent(); err != nil {
+				return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s: %w", name, model, err)
+			}
 		}
 	}
 	if cfg.AICLI == nil {

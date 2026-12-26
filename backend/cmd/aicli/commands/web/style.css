@@ -2158,6 +2158,9 @@ body.sidebar-collapsed #sidebar {
       根本不生效（.cfg-key 于是作为 inline 顶破容器造成横向溢出）。
    2. 裸 .cfg-item / .cfg-label 是全局选择器，会漏改配置表单其它区块。 */
 .cfg-model-editor-panel .cfg-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cfg-model-editor-panel .cfg-item[hidden] { display: none; }
+#cfg-model-ua-note { overflow-wrap: anywhere; color: var(--fg2); font-size: 12px; }
+#cfg-model-ua-note.err { color: var(--red); }
 /* 标签竖排：中文名一行、config key 另起一行。横排时 3 列栅格装不下
    default_reasoning_effort 这类长 key，会被省略号截断。 */
 .cfg-model-editor-panel .cfg-label {

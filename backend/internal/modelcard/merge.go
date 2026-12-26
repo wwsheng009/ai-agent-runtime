@@ -96,8 +96,11 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 		value := *source.ReplayReasoningContent
 		target.ReplayReasoningContent = &value
 	}
-	if strings.TrimSpace(target.UserAgent) == "" && strings.TrimSpace(source.UserAgent) != "" {
+	// Don't pair a mode with a lower-priority source's literal UA or version.
+	if !target.HasUserAgentConfig() && source.HasUserAgentConfig() {
+		target.UserAgentMode = strings.TrimSpace(source.UserAgentMode)
 		target.UserAgent = strings.TrimSpace(source.UserAgent)
+		target.CodexVersion = strings.TrimSpace(source.CodexVersion)
 	}
 	if target.PreferWebsockets == nil && source.PreferWebsockets != nil {
 		value := *source.PreferWebsockets
@@ -207,8 +210,14 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if spec.ReplayReasoningContent != nil {
 		fields = append(fields, "replay_reasoning_content")
 	}
+	if strings.TrimSpace(spec.UserAgentMode) != "" {
+		fields = append(fields, "user_agent_mode")
+	}
 	if strings.TrimSpace(spec.UserAgent) != "" {
 		fields = append(fields, "user_agent")
+	}
+	if strings.TrimSpace(spec.CodexVersion) != "" {
+		fields = append(fields, "codex_version")
 	}
 	if spec.PreferWebsockets != nil {
 		fields = append(fields, "prefer_websockets")
@@ -271,7 +280,9 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	if !boolPointersEqual(a.ReplayReasoningContent, b.ReplayReasoningContent) {
 		return false
 	}
-	if strings.TrimSpace(a.UserAgent) != strings.TrimSpace(b.UserAgent) ||
+	if strings.TrimSpace(a.UserAgentMode) != strings.TrimSpace(b.UserAgentMode) ||
+		strings.TrimSpace(a.UserAgent) != strings.TrimSpace(b.UserAgent) ||
+		strings.TrimSpace(a.CodexVersion) != strings.TrimSpace(b.CodexVersion) ||
 		!boolPointersEqual(a.PreferWebsockets, b.PreferWebsockets) {
 		return false
 	}
@@ -379,7 +390,7 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		effectiveNativeSearch.Protocol == "" &&
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
-		strings.TrimSpace(spec.UserAgent) == "" &&
+		!spec.HasUserAgentConfig() &&
 		spec.PreferWebsockets == nil &&
 		agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&

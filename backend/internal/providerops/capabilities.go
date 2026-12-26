@@ -34,7 +34,9 @@ type ChatWebConfigModel struct {
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
+	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
 	UserAgent              string                        `json:"user_agent,omitempty"`
+	CodexVersion           string                        `json:"codex_version,omitempty"`
 	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
 	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
@@ -58,7 +60,9 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
 		SupportsRemoteCompact:  spec.SupportsRemoteCompact,
 		ReplayReasoningContent: spec.ReplayReasoningContent,
+		UserAgentMode:          strings.TrimSpace(spec.UserAgentMode),
 		UserAgent:              strings.TrimSpace(spec.UserAgent),
+		CodexVersion:           strings.TrimSpace(spec.CodexVersion),
 		PreferWebsockets:       cloneOptionalBool(spec.PreferWebsockets),
 		InlineReasoning:        config.CloneInlineReasoningConfig(spec.InlineReasoning),
 		InputModalities:        append([]string(nil), spec.InputModalities...),
@@ -110,7 +114,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		!spec.SupportsRemoteCompact &&
 		spec.ReplayReasoningContent == nil &&
-		strings.TrimSpace(spec.UserAgent) == "" &&
+		!spec.HasUserAgentConfig() &&
 		spec.PreferWebsockets == nil &&
 		config.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""

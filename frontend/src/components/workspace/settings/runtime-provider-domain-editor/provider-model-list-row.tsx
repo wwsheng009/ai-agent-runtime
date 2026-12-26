@@ -162,6 +162,19 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
       label: t("editor.providers.models.editor.chipRemoteCompact"),
     });
   }
+  if (summary.userAgentMode === "codex") {
+    chips.push({
+      key: "user-agent-codex",
+      label: t("editor.providers.models.editor.chipUserAgentCodex"),
+      highlight: true,
+    });
+  } else if (summary.userAgentMode === "custom") {
+    chips.push({
+      key: "user-agent-custom",
+      label: t("editor.providers.models.editor.chipUserAgentCustom"),
+      highlight: true,
+    });
+  }
   if (summary.replayReasoningContent === true) {
     chips.push({
       key: "replay-on",
