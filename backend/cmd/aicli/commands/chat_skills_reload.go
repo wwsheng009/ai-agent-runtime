@@ -89,7 +89,7 @@ func executeStructuredSkillReloadCommand(session *ChatSession, jsonOutput bool) 
 //  1. 有可用 HotReload 时走整表重载（同时更新 watcher 记账与事件）；
 //     热重载不可用（未启用/已停/没有扫描根）时退化为与 REST /skills/reload
 //     相同的语义：清空 registry → InvalidateAllHydratedSkills → 重新发现为 stub。
-//  2. 无论哪条路径，最后都调用 refreshSkillsRuntimeBinding 重建 skill__* 函数面，
+//  2. 无论哪条路径，最后都根据重载后的 registry 重建 skill__* 函数面，
 //     保证清单与模型工具面立刻反映磁盘现状。
 //
 // 报告 before/after 的差集（新增/移除），让“重载后到底变了什么”可见。
@@ -116,6 +116,7 @@ func runSkillReloadCommand(session *ChatSession) (*skillReloadReport, error) {
 	}
 
 	before := skillNameSetFromRegistry(registry)
+	loader.SetNameFilter(chatSkillNameFilter(cfg, session))
 	report := &skillReloadReport{Status: "success", Before: len(before)}
 
 	// 扫描面 = manager 已登记根 ∪ 会话当前可发现根：安装动作新建的标准目录在
@@ -123,7 +124,7 @@ func runSkillReloadCommand(session *ChatSession) (*skillReloadReport, error) {
 	report.Roots = normalizeReloadSkillDirs(manager.SkillDirs(), resolveChatSkillDirs(cfg, session, nil))
 
 	usedHotReload := false
-	if hotReload := manager.HotReload(); hotReload != nil && len(hotReload.SkillDirs()) > 0 {
+	if hotReload := manager.HotReload(); hotReload != nil {
 		// 启动后新增、尚未被事件链接管的扫描根（典型：启动时不存在的
 		// <cwd>/.agents/skills）不在热重载的启动快照里。先按当前解析结果
 		// 补挂监听并接管（已存在目录 watch+adopt，幂等），保证"报告显示的
@@ -155,7 +156,7 @@ func runSkillReloadCommand(session *ChatSession) (*skillReloadReport, error) {
 	report.Warnings = manager.TakeSkillLoadWarnings()
 	report.HotReload = usedHotReload
 
-	if err := refreshSkillsRuntimeBinding(session, cfg); err != nil {
+	if err := rebuildSkillsRuntimeBinding(session, cfg, false); err != nil {
 		return nil, err
 	}
 

@@ -284,7 +284,6 @@ func resolveSkillCallableReference(catalog *aicliFunctionCatalog, requestedName 
 		strings.HasSuffix(strings.ToLower(normalized), ".yml")
 
 	var pathMatches []string
-	var nameMatches []string
 	for _, descriptor := range catalog.Descriptors() {
 		if descriptor == nil || descriptor.Kind != "skill" {
 			continue
@@ -298,8 +297,8 @@ func resolveSkillCallableReference(catalog *aicliFunctionCatalog, requestedName 
 			pathMatches = append(pathMatches, callableName)
 			continue
 		}
-		if strings.EqualFold(descriptor.Name, normalized) {
-			nameMatches = append(nameMatches, callableName)
+		if strings.EqualFold(strings.TrimSpace(descriptor.Name), normalized) {
+			return callableName, true, nil
 		}
 	}
 
@@ -309,14 +308,6 @@ func resolveSkillCallableReference(catalog *aicliFunctionCatalog, requestedName 
 	}
 	if len(pathMatches) > 1 {
 		return "", false, fmt.Errorf("skill 路径 %q 不唯一，请使用唯一 function 名称", requestedName)
-	}
-
-	nameMatches = uniqueStrings(nameMatches)
-	if len(nameMatches) == 1 {
-		return nameMatches[0], true, nil
-	}
-	if len(nameMatches) > 1 {
-		return "", false, fmt.Errorf("skill 名称 %q 不唯一，请使用路径或唯一 function 名称", requestedName)
 	}
 
 	return "", false, nil
@@ -347,10 +338,7 @@ func descriptorSourcePathMatches(descriptor *capability.Descriptor, requestedNam
 	if strings.EqualFold(sourceSlash, requestedSlash) {
 		return true
 	}
-	if hasPathSuffix(sourceSlash, requestedSlash) || hasPathSuffix(requestedSlash, sourceSlash) {
-		return true
-	}
-	return false
+	return !filepath.IsAbs(requestedName) && hasPathSuffix(sourceSlash, requestedSlash)
 }
 
 func hasPathSuffix(path, suffix string) bool {

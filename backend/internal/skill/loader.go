@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/errors"
 )
@@ -18,6 +19,7 @@ type Loader struct {
 	filePatterns []string
 	// nameFilter optionally restricts which skill names may be registered.
 	// nil keeps the pre-profile behavior (every discovered skill is kept).
+	filterMu   sync.RWMutex
 	nameFilter func(string) bool
 }
 
@@ -60,7 +62,7 @@ func (l *Loader) Load(dir string) ([]*Skill, error) {
 	}
 	l.annotateSkillLayers(skills, dir, SkillSourceLayerSystem)
 
-	return skills, nil
+	return effectiveDefinitions(skills, skillDefinitionOf, nil), nil
 }
 
 // LoadAll 从多个目录加载所有 Skills
@@ -88,7 +90,7 @@ func (l *Loader) LoadAll(dirs []string) ([]*Skill, error) {
 		skills = append(skills, loaded...)
 	}
 
-	return dedupeSkillsByPath(skills), nil
+	return effectiveDefinitions(skills, skillDefinitionOf, nil), nil
 }
 
 // Discover 从目录发现轻量 Skills 摘要。
@@ -102,7 +104,7 @@ func (l *Loader) Discover(dir string) ([]*SkillSummary, error) {
 			fmt.Sprintf("failed to discover skills from directory: %s", dir), err)
 	}
 	l.annotateSummaryLayers(summaries, dir, SkillSourceLayerSystem)
-	return summaries, nil
+	return effectiveDefinitions(summaries, summaryDefinitionOf, nil), nil
 }
 
 // DiscoverAll 从多个目录发现轻量 Skills 摘要。
@@ -130,7 +132,7 @@ func (l *Loader) DiscoverAll(dirs []string) ([]*SkillSummary, error) {
 		summaries = append(summaries, discovered...)
 	}
 
-	return dedupeSkillSummariesByPath(summaries), nil
+	return effectiveDefinitions(summaries, summaryDefinitionOf, nil), nil
 }
 
 // LoadFile 加载单个 Skill 文件
@@ -177,45 +179,16 @@ func (l *Loader) LoadManifest(dir, filename string) (*Skill, error) {
 
 // LoadByName 从目录加载指定名称的 Skill
 func (l *Loader) LoadByName(dir, name string) (*Skill, error) {
-	// 尝试在目录中查找匹配的 skill 文件
-	var foundFile string
-
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
-		}
-
-		if !shouldParseSkillManifest(path) {
-			return nil
-		}
-
-		// 读取文件验证名称
-		skill, err := l.parser.ParseFile(path)
-		if err == nil && skill.Name == name {
-			foundFile = path
-			return filepath.SkipDir
-		}
-
-		// 检查是否在 name 目录下
-		parentDir := filepath.Dir(path)
-		if filepath.Base(parentDir) == name {
-			foundFile = path
-			return filepath.SkipDir
-		}
-
-		return nil
-	})
-
+	skills, err := l.Load(dir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to scan directory: %w", err)
+		return nil, err
 	}
-
-	if foundFile == "" {
-		return nil, errors.New(errors.ErrSkillNotFound,
-			fmt.Sprintf("skill not found: %s", name))
+	for _, s := range skills {
+		if skillNameKey(s.Name) == skillNameKey(name) && l.allowsName(s.Name) {
+			return s, nil
+		}
 	}
-
-	return l.LoadFile(foundFile)
+	return nil, errors.New(errors.ErrSkillNotFound, fmt.Sprintf("skill not found: %s", name))
 }
 
 // LoadWithRegistry 加载 Skills 并注册到 Registry
@@ -326,14 +299,19 @@ func (l *Loader) SetSkillDirs(dirs []string) {
 // and hot reload — so a profile skill selection cannot be bypassed by a later
 // file change (无假开关).
 func (l *Loader) SetNameFilter(filter func(string) bool) {
+	l.filterMu.Lock()
+	defer l.filterMu.Unlock()
 	l.nameFilter = filter
 }
 
 func (l *Loader) allowsName(name string) bool {
-	if l.nameFilter == nil {
+	l.filterMu.RLock()
+	filter := l.nameFilter
+	l.filterMu.RUnlock()
+	if filter == nil {
 		return true
 	}
-	return l.nameFilter(name)
+	return filter(name)
 }
 
 // GetSkillDir 获取技能目录
@@ -615,48 +593,4 @@ func (l *Loader) annotateSummaryLayers(summaries []*SkillSummary, dir, layer str
 			summary.Source.Layer = layer
 		}
 	}
-}
-
-func dedupeSkillsByPath(skills []*Skill) []*Skill {
-	seen := make(map[string]struct{})
-	deduped := make([]*Skill, 0, len(skills))
-
-	for _, skill := range skills {
-		if skill == nil {
-			continue
-		}
-		key := skillIdentityPath(skill)
-		if key == "" {
-			key = skill.Name
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		deduped = append(deduped, skill)
-	}
-
-	return deduped
-}
-
-func dedupeSkillSummariesByPath(summaries []*SkillSummary) []*SkillSummary {
-	seen := make(map[string]struct{})
-	deduped := make([]*SkillSummary, 0, len(summaries))
-
-	for _, summary := range summaries {
-		if summary == nil {
-			continue
-		}
-		key := skillSummaryIdentityPath(summary)
-		if key == "" {
-			key = summary.Name
-		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		deduped = append(deduped, summary)
-	}
-
-	return deduped
 }

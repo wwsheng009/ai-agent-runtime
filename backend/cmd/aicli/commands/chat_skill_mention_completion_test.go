@@ -123,8 +123,6 @@ func TestSkillMentionCompletionCandidatesTextOnlyAndOrdered(t *testing.T) {
 		mentionTestSkill("beta", "beta body", `C:\skills\beta\SKILL.md`),
 		mentionTestSkill("Alpha", "alpha body", `C:\skills\alpha\SKILL.md`),
 		mentionTestSkill("blocked", "nope", `C:\skills\blocked\SKILL.md`),
-		mentionTestSkill("dup", "dup one", `C:\skills\dup-a\SKILL.md`),
-		mentionTestSkill("dup", "dup two", `C:\skills\dup-b\SKILL.md`),
 		handler,
 		workflow,
 	)
@@ -208,7 +206,7 @@ func TestSkillMentionCompletionCandidatesLimit(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Apply
 
-func TestSkillMentionCompletionApplyUniqueBindsPath(t *testing.T) {
+func TestSkillMentionCompletionApplyUniqueUsesEffectivePath(t *testing.T) {
 	t.Parallel()
 
 	alphaPath := mentionTestPath(t, "skills", "alpha", "SKILL.md")
@@ -227,11 +225,8 @@ func TestSkillMentionCompletionApplyUniqueBindsPath(t *testing.T) {
 	if controller.state.Active {
 		t.Fatalf("accepted completion must clear popup state, got %+v", controller.state)
 	}
-	if got, want := session.skillMentionBoundPath("alpha"), mentionTestSlash(alphaPath); got != want {
-		t.Fatalf("bound path = %q, want %q", got, want)
-	}
 	if got, want := skillMentionKnownNames(session)["alpha"], mentionTestSlash(alphaPath); got != want {
-		t.Fatalf("skillMentionKnownNames[alpha] = %q, want bound path", got)
+		t.Fatalf("skillMentionKnownNames[alpha] = %q, want effective path %q", got, want)
 	}
 }
 
@@ -251,9 +246,6 @@ func TestSkillMentionCompletionApplyMultiCandidatePrefixThenAccept(t *testing.T)
 	if nextText != "$alp" || nextCursor != 4 {
 		t.Fatalf("prefix extension = %q/%d, want $alp /4", nextText, nextCursor)
 	}
-	if got := session.skillMentionBoundPath("alpha"); got != "" {
-		t.Fatalf("prefix extension must not bind a path, got %q", got)
-	}
 
 	nextText, nextCursor, ok = controller.ApplyCompletion("$alp", 4)
 	if !ok {
@@ -262,8 +254,8 @@ func TestSkillMentionCompletionApplyMultiCandidatePrefixThenAccept(t *testing.T)
 	if nextText != "$alpha " || nextCursor != len([]rune("$alpha ")) {
 		t.Fatalf("accept selected = %q/%d, want $alpha /7", nextText, nextCursor)
 	}
-	if got, want := session.skillMentionBoundPath("alpha"), mentionTestSlash(alphaPath); got != want {
-		t.Fatalf("bound path = %q, want %q", got, want)
+	if got, want := skillMentionKnownNames(session)["alpha"], mentionTestSlash(alphaPath); got != want {
+		t.Fatalf("effective path = %q, want %q", got, want)
 	}
 }
 
@@ -330,8 +322,8 @@ func TestSkillMentionCompletionApplySubmission(t *testing.T) {
 	if nextText != "$alpha " || nextCursor != len([]rune("$alpha ")) {
 		t.Fatalf("submission = %q/%d, want $alpha /7", nextText, nextCursor)
 	}
-	if got, want := session.skillMentionBoundPath("alpha"), mentionTestSlash(alphaPath); got != want {
-		t.Fatalf("submission must record the bound path %q, got %q", want, got)
+	if got, want := skillMentionKnownNames(session)["alpha"], mentionTestSlash(alphaPath); got != want {
+		t.Fatalf("submission must use the effective path %q, got %q", want, got)
 	}
 
 	controller.UpdateSnapshot(ui.LineEditorSnapshot{Text: "$zzz", Cursor: 4})

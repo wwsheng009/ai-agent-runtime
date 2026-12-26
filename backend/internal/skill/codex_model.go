@@ -126,9 +126,11 @@ type CodexSkillError struct {
 type CodexSkillLoadOutcome struct {
 	Skills []*CodexSkillMetadata `json:"skills,omitempty"`
 	Errors []CodexSkillError     `json:"errors,omitempty"`
-	// Warnings 是"仍可加载、但不符合 Agent Skills 标准或存在歧义"的诊断，
+	// Warnings 是"仍可加载、但不符合 Agent Skills 标准"的诊断，
 	// 例如 name 与目录名不一致、name 含非小写连字符字符集。
 	Warnings []CodexSkillError `json:"warnings,omitempty"`
+	// Shadowed is diagnostic-only and never part of a normal skill listing.
+	Shadowed []CodexSkillError `json:"-"`
 }
 
 // Clone returns a deep copy of the metadata.

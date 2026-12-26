@@ -29,6 +29,10 @@ func TestListCodexSkills_ReturnsGroupedSkillsAndErrors(t *testing.T) {
 	t.Setenv("USERPROFILE", homeRoot)
 
 	validSkillDir := filepath.Join(repoRoot, "skills", "alpha")
+	userRoot := filepath.Join(homeRoot, ".agents", "skills")
+	userDir := filepath.Join(userRoot, "alpha")
+	require.NoError(t, os.MkdirAll(userDir, 0755))
+	writeCodexSkillFixture(t, filepath.Join(userDir, "SKILL.md"), "ALPHA", "shadowed user skill")
 	invalidSkillDir := filepath.Join(repoRoot, "skills", "broken")
 	require.NoError(t, os.MkdirAll(validSkillDir, 0o755))
 	require.NoError(t, os.MkdirAll(invalidSkillDir, 0o755))
@@ -53,9 +57,23 @@ Alpha body.
 	assert.Equal(t, skill.CodexSkillScopeRepo, outcome.Skills[0].Scope)
 	assert.Equal(t, filepath.Clean(filepath.Join(validSkillDir, "SKILL.md")), outcome.Skills[0].PathToSkillsMD)
 
-	handler := NewHandler(skill.NewRegistry(nil), nil, nil)
+	registry := skill.NewRegistry(nil)
+	loader := skill.NewLoader(nil)
+	require.NoError(t, loader.DiscoverAllWithRegistry([]string{userRoot, filepath.Join(repoRoot, "skills")}, registry))
+	handler := NewHandler(registry, loader, nil)
 	router := mux.NewRouter()
 	handler.RegisterRoutes(router)
+
+	list := httptest.NewRecorder()
+	handler.ListSkills(list, httptest.NewRequest(http.MethodGet, "/api/runtime/skills", nil))
+	require.Equal(t, http.StatusOK, list.Code)
+	var effective struct {
+		Skills []skill.Skill `json:"skills"`
+	}
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &effective))
+	require.Len(t, effective.Skills, 1)
+	require.Equal(t, filepath.Join(validSkillDir, "SKILL.md"), effective.Skills[0].Source.Path)
+	require.Contains(t, effective.Skills[0].SystemPrompt, "Alpha body.")
 
 	reqBody := map[string]interface{}{
 		"cwds":         []string{repoRoot},
@@ -104,6 +122,7 @@ Alpha body.
 	skillItem := group.Skills[0]
 	assert.Equal(t, "alpha", skillItem["name"])
 	assert.Equal(t, skill.CodexSkillScopeRepo, skillItem["scope"])
+	assert.Equal(t, effective.Skills[0].Source.Path, skillItem["path_to_skills_md"])
 
 	errorItem := group.Errors[0]
 	assert.Contains(t, errorItem["path"].(string), filepath.Clean(filepath.Join(invalidSkillDir, "SKILL.md")))

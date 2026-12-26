@@ -85,7 +85,7 @@ func TestHotReload_RegisterDiscoveredSkill_RealValidationErrorStillReturns(t *te
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = hotReload.Stop() })
 
-	if _, err := hotReload.registerDiscoveredSkill(&Skill{Description: "missing name", Tools: []string{"fetch"}}); err == nil {
+	if err := hotReload.applyDiscoveredSkills([]*Skill{{Description: "missing name", Tools: []string{"fetch"}}}, ""); err == nil {
 		t.Fatalf("expected validation error for skill without name, got nil")
 	}
 }

@@ -104,7 +104,7 @@ triggers:
 	assert.Nil(t, entry)
 }
 
-func TestRegistry_RegisterAllowsCodexSkillsWithSameNameDifferentPaths(t *testing.T) {
+func TestRegistry_RegisterKeepsFirstDefinitionWithinScope(t *testing.T) {
 	registry := NewRegistry(nil)
 
 	firstPath := filepath.Join(t.TempDir(), "first", "SKILL.md")
@@ -120,7 +120,7 @@ func TestRegistry_RegisterAllowsCodexSkillsWithSameNameDifferentPaths(t *testing
 		},
 	}
 	second := &Skill{
-		Name:        "shared-codex",
+		Name:        "SHARED-CODEX",
 		Description: "second codex skill",
 		Source: &SkillSource{
 			Path:   secondPath,
@@ -132,22 +132,23 @@ func TestRegistry_RegisterAllowsCodexSkillsWithSameNameDifferentPaths(t *testing
 	require.NoError(t, registry.Register(first))
 	require.NoError(t, registry.Register(second))
 
-	require.Equal(t, 2, registry.Count())
+	require.Equal(t, 1, registry.Count())
 
 	gotFirst, ok := registry.GetByPath(firstPath)
 	require.True(t, ok)
 	require.Same(t, first, gotFirst)
 
-	gotSecond, ok := registry.GetByPath(secondPath)
-	require.True(t, ok)
-	require.Same(t, second, gotSecond)
+	_, ok = registry.GetByPath(secondPath)
+	require.False(t, ok)
+	_, ok = registry.GetSummaryByPath(secondPath)
+	require.False(t, ok)
 
-	gotByName, ok := registry.Get("shared-codex")
+	gotByName, ok := registry.Get(" SHARED-codex ")
 	require.True(t, ok)
 	require.Same(t, first, gotByName)
 
-	list := registry.List()
-	require.Len(t, list, 2)
+	require.Len(t, registry.List(), 1)
+	require.Len(t, registry.ListSummaries(), 1)
 }
 
 func TestRegistry_FilteredCopyNarrowsWithoutMutatingSource(t *testing.T) {

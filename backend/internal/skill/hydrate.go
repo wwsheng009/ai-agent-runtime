@@ -1,6 +1,7 @@
 package skill
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,19 @@ func HydrateSkill(item *Skill) (*Skill, error) {
 
 // HydrateSkillWithRegistry loads a full skill definition and prefers registry-level loaded cache when available.
 func HydrateSkillWithRegistry(item *Skill, registry *Registry) (*Skill, error) {
+	if registry != nil && item != nil && item.Source != nil && strings.TrimSpace(item.Source.Path) != "" {
+		// Executors can also receive a standalone workflow without a catalog
+		// entry. Never let it override an active or dependency-blocked name.
+		current, ok := registry.Get(item.Name)
+		if ok && skillIdentityPath(current) != skillIdentityPath(item) {
+			return nil, fmt.Errorf("skill %q is no longer registered at this path", item.Name)
+		}
+		if !ok {
+			if _, blocked := registry.LookupUnavailable(item.Name); blocked {
+				return nil, fmt.Errorf("skill %q is unavailable", item.Name)
+			}
+		}
+	}
 	if item == nil || item.Source == nil || !item.Source.DiscoveryOnly || strings.TrimSpace(item.Source.Path) == "" {
 		return item, nil
 	}

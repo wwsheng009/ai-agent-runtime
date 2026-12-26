@@ -77,7 +77,6 @@ type skillsRuntimeBinding struct {
 	catalog              *aicliFunctionCatalog
 	skillFunctions       map[string]*SkillFunction
 	skillFunctionsByPath map[string]*SkillFunction
-	skillNameCounts      map[string]int
 	// roots 是本次加载实际扫描的 skill 目录（按优先级顺序），供 /skills 清单
 	// 展示来源层：工作区 .agents/skills、用户 ~/.aicli/skills 等。清单必须能回答
 	// “我改的那个 skill 到底被扫到了没有”，所以这里存的是加载时的真实目录，
@@ -365,6 +364,7 @@ func (b *skillsRuntimeBinding) functionNameForSkill(skill *runtimeskill.Skill) s
 		if fn := b.skillFunctionByPath(sourcePath); fn != nil {
 			return fn.Name()
 		}
+		return ""
 	}
 
 	skillName := strings.TrimSpace(skill.Name)
@@ -402,27 +402,12 @@ func (b *skillsRuntimeBinding) skillFunctionByName(skillName string) *SkillFunct
 		return nil
 	}
 
-	skillFunctions := b.SkillFunctions()
-	var candidate *SkillFunction
-	for _, fn := range skillFunctions {
-		if fn == nil {
-			continue
+	for _, fn := range b.SkillFunctions() {
+		if strings.EqualFold(skillFunctionDisplayName(fn), skillName) {
+			return fn
 		}
-		currentName := ""
-		if fn.summary != nil {
-			currentName = strings.TrimSpace(fn.summary.Name)
-		} else if fn.skill != nil {
-			currentName = strings.TrimSpace(fn.skill.Name)
-		}
-		if !strings.EqualFold(currentName, skillName) {
-			continue
-		}
-		if candidate != nil {
-			return nil
-		}
-		candidate = fn
 	}
-	return candidate
+	return nil
 }
 
 func skillSourcePath(skill *runtimeskill.Skill) string {
@@ -1229,6 +1214,7 @@ func initSkillFunctionsWithManager(cfg *config.Config, session *ChatSession, too
 			SkillDir:        resolvedSkillDirs[0],
 			SkillDirs:       resolvedSkillDirs,
 			DiscoverOnly:    true,
+			SkillFilter:     chatSkillNameFilter(cfg, session),
 			MCPManager:      mcpRuntime,
 			ProviderConfigs: buildSkillsProviderConfigs(cfg),
 		})
@@ -1274,7 +1260,6 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 			reuse.count = 0
 			reuse.skillFunctions = map[string]*SkillFunction{}
 			reuse.skillFunctionsByPath = map[string]*SkillFunction{}
-			reuse.skillNameCounts = map[string]int{}
 			reuse.roots = append([]string(nil), manager.SkillDirs()...)
 			reuse.mu.Unlock()
 			catalog.PruneSkillFunctionsExcept(nil)
@@ -1298,7 +1283,6 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 			catalog:              catalog,
 			skillFunctions:       map[string]*SkillFunction{},
 			skillFunctionsByPath: map[string]*SkillFunction{},
-			skillNameCounts:      map[string]int{},
 			roots:                append([]string(nil), manager.SkillDirs()...),
 		}
 		catalog.PruneSkillFunctionsExcept(nil)
@@ -1307,17 +1291,6 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 	}
 
 	sort.Slice(summaries, func(i, j int) bool {
-		leftPath := ""
-		rightPath := ""
-		if summaries[i].Source != nil {
-			leftPath = strings.TrimSpace(summaries[i].Source.Path)
-		}
-		if summaries[j].Source != nil {
-			rightPath = strings.TrimSpace(summaries[j].Source.Path)
-		}
-		if summaries[i].Name == summaries[j].Name {
-			return leftPath < rightPath
-		}
 		return summaries[i].Name < summaries[j].Name
 	})
 
@@ -1330,13 +1303,6 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 	}
 	// SK-3：执行前刷新隐式调用判定索引，保证与当前技能面一致。
 	executor.RefreshImplicitInvocationIndex()
-	skillNameCounts := make(map[string]int, len(summaries))
-	for _, summaryItem := range summaries {
-		if summaryItem == nil {
-			continue
-		}
-		skillNameCounts[strings.ToLower(strings.TrimSpace(summaryItem.Name))]++
-	}
 	skillFunctions := make(map[string]*SkillFunction, len(summaries))
 	skillFunctionsByPath := make(map[string]*SkillFunction, len(summaries))
 	for _, summaryItem := range summaries {
@@ -1353,10 +1319,7 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 			continue
 		}
 		skillName := summaryRef.Name
-		sourcePath := ""
-		if summaryRef.Source != nil {
-			sourcePath = strings.TrimSpace(summaryRef.Source.Path)
-		}
+		sourcePath := skillSourcePath(skillRef)
 		var resolver func() (*runtimeskill.Skill, error)
 		if source := summaryRef.Source; source != nil && sourcePath != "" {
 			resolver = func() (*runtimeskill.Skill, error) {
@@ -1375,7 +1338,18 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 				).resolve
 			}
 		}
-		functionName := buildSkillFunctionNameForSummary(summaryRef, skillNameCounts)
+		// A caller can retain a function across a reload. Check its path before
+		// consulting the per-function cache, including for explicit invocation.
+		if resolve := resolver; resolve != nil {
+			resolver = func() (*runtimeskill.Skill, error) {
+				current, ok := manager.Registry().Get(skillName)
+				if !ok || skillSourcePath(current) != sourcePath {
+					return nil, fmt.Errorf("skill %q is no longer active at this path", skillName)
+				}
+				return resolve()
+			}
+		}
+		functionName := buildSkillFunctionName(skillName)
 		fn := &SkillFunction{
 			summary:         summaryRef,
 			functionName:    functionName,
@@ -1430,7 +1404,6 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 	binding.catalog = catalog
 	binding.skillFunctions = skillFunctions
 	binding.skillFunctionsByPath = skillFunctionsByPath
-	binding.skillNameCounts = skillNameCounts
 	binding.roots = append([]string(nil), manager.SkillDirs()...)
 	binding.mu.Unlock()
 	if reuse != nil {
@@ -1443,11 +1416,20 @@ func buildSkillsRuntimeBindingFromManager(cfg *config.Config, session *ChatSessi
 	return binding, nil
 }
 
-// refreshSkillsRuntimeBinding 按当前生效配置的 disabled_skills 重建会话 skill 面。
-//
-// 顺序不可交换：先让 loader 过滤器 + registry 重建（撤销/恢复注册），再用新的
-// summaries 重建函数面并撤销 stale 函数。配置落盘与内存更新由调用方负责。
+func chatSkillNameFilter(cfg *config.Config, session *ChatSession) func(string) bool {
+	return runtimeprofileinput.WithDisabledSkills(
+		runtimeprofileinput.BuildSkillFilter(session.ProfileSkillSelection),
+		disabledSkillNames(cfg),
+	)
+}
+
+// 启停命令先更新过滤器。文件事件和手工 reload 已更新 registry，直接重建函数面，
+// 避免再次按启动时的目录快照扫描，丢掉刚接管的项目覆盖。
 func refreshSkillsRuntimeBinding(session *ChatSession, cfg *config.Config) error {
+	return rebuildSkillsRuntimeBinding(session, cfg, true)
+}
+
+func rebuildSkillsRuntimeBinding(session *ChatSession, cfg *config.Config, updateFilter bool) error {
 	if session == nil || session.SkillsBinding == nil {
 		return fmt.Errorf("当前会话没有可刷新的 skills runtime")
 	}
@@ -1468,13 +1450,15 @@ func refreshSkillsRuntimeBinding(session *ChatSession, cfg *config.Config) error
 	if cfg == nil {
 		return fmt.Errorf("skills 配置不可用")
 	}
-	if err := manager.ApplySkillNameFilter(runtimeprofileinput.WithDisabledSkills(
-		runtimeprofileinput.BuildSkillFilter(session.ProfileSkillSelection),
-		disabledSkillNames(cfg),
-	)); err != nil {
-		return fmt.Errorf("应用 skills 启停名单失败: %w", err)
+	if updateFilter {
+		if err := manager.ApplySkillNameFilter(chatSkillNameFilter(cfg, session)); err != nil {
+			return fmt.Errorf("应用 skills 启停名单失败: %w", err)
+		}
 	}
-	_, err := buildSkillsRuntimeBindingFromManager(cfg, session, mcpRuntime, manager, false, exposureTopK, exposureMode, binding)
+	binding.mu.RLock()
+	ownsManager := binding.ownsManager
+	binding.mu.RUnlock()
+	_, err := buildSkillsRuntimeBindingFromManager(cfg, session, mcpRuntime, manager, ownsManager, exposureTopK, exposureMode, binding)
 	return err
 }
 
@@ -1500,7 +1484,8 @@ func (b *skillsRuntimeBinding) attachHotReloadRefresh(session *ChatSession) {
 		switch event.Type {
 		case runtimeskill.ReloadEventSkillAdded,
 			runtimeskill.ReloadEventSkillUpdated,
-			runtimeskill.ReloadEventSkillRemoved:
+			runtimeskill.ReloadEventSkillRemoved,
+			runtimeskill.ReloadEventReloadDone:
 			session.scheduleSkillsRuntimeRefresh()
 		case runtimeskill.ReloadEventError:
 			// 运行中的单文件失败（含非标准 skill 文件跳过）只告警：
@@ -1537,7 +1522,7 @@ func (s *ChatSession) scheduleSkillsRuntimeRefresh() {
 		if cfg == nil {
 			return
 		}
-		if err := refreshSkillsRuntimeBinding(s, cfg); err != nil {
+		if err := rebuildSkillsRuntimeBinding(s, cfg, false); err != nil {
 			logpkg.Warnf("skills hot reload refresh failed: %v", err)
 		}
 	})
@@ -1838,7 +1823,7 @@ func buildSkillFunctionName(skillName string) string {
 	}
 
 	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(skillName))
+	_, _ = hash.Write([]byte(sanitized))
 	suffix := fmt.Sprintf("_%08x", hash.Sum32())
 	baseLimit := maxSkillFunctionName - len(skillFunctionPrefix) - len(suffix)
 	if baseLimit < 1 {
@@ -1846,53 +1831,6 @@ func buildSkillFunctionName(skillName string) string {
 	}
 
 	return skillFunctionPrefix + name[:baseLimit] + suffix
-}
-
-func buildSkillFunctionNameForSummary(summary *runtimeskill.SkillSummary, nameCounts map[string]int) string {
-	if summary == nil {
-		return buildSkillFunctionName("")
-	}
-
-	skillName := strings.TrimSpace(summary.Name)
-	if skillName == "" {
-		return buildSkillFunctionName("")
-	}
-	countKey := strings.ToLower(skillName)
-	if nameCounts == nil || nameCounts[countKey] <= 1 {
-		return buildSkillFunctionName(skillName)
-	}
-
-	sourcePath := ""
-	if summary.Source != nil {
-		sourcePath = strings.TrimSpace(summary.Source.Path)
-	}
-	if sourcePath == "" {
-		return buildSkillFunctionName(skillName)
-	}
-
-	return buildSkillFunctionNameFromIdentity(skillName, sourcePath)
-}
-
-func buildSkillFunctionNameFromIdentity(skillName, identity string) string {
-	baseName := buildSkillFunctionName(skillName)
-	identity = strings.TrimSpace(identity)
-	if identity == "" {
-		return baseName
-	}
-
-	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(filepath.Clean(identity)))
-	suffix := fmt.Sprintf("_%08x", hash.Sum32())
-	baseLimit := maxSkillFunctionName - len(suffix)
-	if baseLimit < 1 {
-		baseLimit = 1
-	}
-
-	prefix := baseName
-	if len(prefix) > baseLimit {
-		prefix = prefix[:baseLimit]
-	}
-	return prefix + suffix
 }
 
 func resolveSkillPrompt(args map[string]interface{}) string {

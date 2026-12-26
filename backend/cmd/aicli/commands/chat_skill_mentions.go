@@ -20,7 +20,7 @@ import (
 // 本文件只做三件事并保持相互独立、可单测：
 //  1. collectSkillMentionNames —— 纯词法：$name、名称字符集、env 名单、代码块/行内代码豁免；
 //  2. resolveMentionedTextSkills —— 解析候选：await 能力面 → 直读 binding.skillFunctions
-//     （不走 SelectRequestFunctions / AnalyzeSkillExposure）→ 文本类过滤/禁用/歧义/上限；
+//     （不走 SelectRequestFunctions / AnalyzeSkillExposure）→ 文本类过滤/禁用/上限；
 //  3. buildSkillMentionFragments —— 读取正文（resolvedTurnSkill + SubstituteSkillText）、
 //     单技能/总量/回合预算三级降级，产出 canonical 指令消息。
 //
@@ -29,7 +29,6 @@ import (
 
 // 诊断 reason 口径（plan §4.10）。
 const (
-	skillMentionSkipAmbiguous = "ambiguous"
 	skillMentionSkipDisabled  = "disabled"
 	skillMentionSkipLimit     = "limit"
 	skillMentionSkipReadError = "read_error"
@@ -67,8 +66,7 @@ var skillMentionIgnoredNames = map[string]struct{}{
 	"pshome": {},
 }
 
-// skillMention 是一次词法命中的提及：Name 为已知集合中的规范名，Path 为可选的
-// composer 绑定路径（P0 恒空；P2 绑定优先用）。
+// skillMention 记录提取时的技能名和有效路径，避免解析期间误用已失效的路径。
 type skillMention struct {
 	Name string
 	Path string
@@ -260,16 +258,7 @@ func skillMentionKnownNames(session *ChatSession) map[string]string {
 			if name == "" {
 				continue
 			}
-			key := strings.ToLower(name)
-			path := normalizeSkillMentionPath(fn.sourcePath)
-			// P2 绑定优先：composer `$` 补全记录的 path 覆盖函数的默认 sourcePath，
-			// 同名多技能时用户的选择不被目录顺序覆盖（plan §4.2）。
-			if bound := session.skillMentionBoundPath(name); bound != "" {
-				path = bound
-			}
-			if current, exists := known[key]; !exists || (current == "" && path != "") {
-				known[key] = path
-			}
+			known[strings.ToLower(name)] = normalizeSkillMentionPath(fn.sourcePath)
 		}
 	}
 	for _, name := range disabledSkillNames(session.Config) {
@@ -343,7 +332,7 @@ type skillMentionSelection struct {
 // resolveMentionedTextSkills 解析提及候选（plan §4.4）：
 //   - 先 awaitChatCapabilitiesForTurn（与 09fc19b2 同语义），失败降级不注入；
 //   - 候选直读 binding.skillFunctions；仅文本类（Handler==nil && !HasWorkflow）；
-//   - 过滤 disabled_skills；歧义跳过并诊断；按 catalog 顺序排序；
+//   - 过滤 disabled_skills；按 catalog 顺序排序；
 //   - 超出 mention_multi_limit 截断并汇总提示；
 //   - excludedFunctions 是 `/skill` pin 的函数名集合，用于「pin 优先、不重复注入」。
 func resolveMentionedTextSkills(ctx context.Context, session *ChatSession, mentions []skillMention, excludedFunctions map[string]struct{}) (*skillMentionSelection, *skillMentionDiagnostics) {
@@ -377,7 +366,7 @@ func resolveMentionedTextSkills(ctx context.Context, session *ChatSession, menti
 	}
 
 	skillFunctions := binding.SkillFunctions()
-	byName := make(map[string][]skillMentionCandidate, len(skillFunctions))
+	byName := make(map[string]skillMentionCandidate, len(skillFunctions))
 	for _, fn := range skillFunctions {
 		name := skillFunctionDisplayName(fn)
 		if fn == nil || name == "" {
@@ -385,7 +374,7 @@ func resolveMentionedTextSkills(ctx context.Context, session *ChatSession, menti
 		}
 		candidate := skillMentionCandidate{fn: fn, name: name, path: normalizeSkillMentionPath(fn.sourcePath)}
 		key := strings.ToLower(name)
-		byName[key] = append(byName[key], candidate)
+		byName[key] = candidate
 	}
 	order := skillMentionCatalogOrder(binding)
 
@@ -401,8 +390,8 @@ func resolveMentionedTextSkills(ctx context.Context, session *ChatSession, menti
 			diag.addSkipped(name, skillMentionSkipDisabled, "skills_runtime.disabled_skills")
 			continue
 		}
-		candidates := byName[key]
-		if len(candidates) == 0 {
+		candidate, found := byName[key]
+		if !found {
 			if item, ok := unavailable[key]; ok {
 				tools := normalizeSkillMentionToolNames(item.MissingTools)
 				detail := strings.Join(tools, ", ")
@@ -417,28 +406,10 @@ func resolveMentionedTextSkills(ctx context.Context, session *ChatSession, menti
 			diag.addSkipped(name, skillMentionSkipReadError, "skill is not loaded")
 			continue
 		}
-		// P2 绑定优先：path 命中则唯一化；path 失败时阻断同名文本兜底（plan §4.2）。
-		if mention.Path != "" {
-			boundPath := normalizeSkillMentionPath(mention.Path)
-			var matched *skillMentionCandidate
-			for i := range candidates {
-				if candidates[i].path != "" && candidates[i].path == boundPath {
-					matched = &candidates[i]
-					break
-				}
-			}
-			if matched == nil {
-				diag.addSkipped(name, skillMentionSkipAmbiguous, "bound path is not available for this skill")
-				continue
-			}
-			candidates = []skillMentionCandidate{*matched}
-		}
-		unique := dedupeSkillMentionCandidatesByPath(candidates)
-		if len(unique) > 1 {
-			diag.addSkipped(name, skillMentionSkipAmbiguous, "multiple skills share this name")
+		if mention.Path != "" && normalizeSkillMentionPath(mention.Path) != candidate.path {
+			diag.addSkipped(name, skillMentionSkipReadError, "skill path is no longer active")
 			continue
 		}
-		candidate := unique[0]
 		if excludedFunctions != nil {
 			if _, pinned := excludedFunctions[candidate.fn.Name()]; pinned {
 				// pin 已提供该技能：静默去重，不重复注入正文。
@@ -532,31 +503,6 @@ func skillMentionCatalogOrder(binding *skillsRuntimeBinding) map[string]int {
 		}
 	}
 	return order
-}
-
-func dedupeSkillMentionCandidatesByPath(candidates []skillMentionCandidate) []skillMentionCandidate {
-	if len(candidates) <= 1 {
-		return candidates
-	}
-	unique := make([]skillMentionCandidate, 0, len(candidates))
-	seenPaths := make(map[string]struct{}, len(candidates))
-	emptyPathSeen := false
-	for _, candidate := range candidates {
-		if candidate.path == "" {
-			if emptyPathSeen {
-				continue
-			}
-			emptyPathSeen = true
-			unique = append(unique, candidate)
-			continue
-		}
-		if _, dup := seenPaths[candidate.path]; dup {
-			continue
-		}
-		seenPaths[candidate.path] = struct{}{}
-		unique = append(unique, candidate)
-	}
-	return unique
 }
 
 func sortSkillMentionCandidates(candidates []skillMentionCandidate, order map[string]int) {

@@ -519,6 +519,10 @@ func resolveChatSkillWatchDirs(cfg *config.Config, session *ChatSession) []strin
 	if projectRoot == "" {
 		return nil
 	}
+	if !sessionProjectScopeAllowed(session) {
+		// Pending watchers must respect the same project boundary as discovery.
+		return runtimeskill.DiscoverCodexCompatibleSkillWatchDirs("", "")
+	}
 	configFile := ""
 	if skillsCfg := skillRuntimeConfig(cfg); skillsCfg != nil {
 		configFile = resolveExistingPathValue(skillsCfg.ConfigFile, false)

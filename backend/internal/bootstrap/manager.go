@@ -741,9 +741,13 @@ func (m *Manager) ApplySkillNameFilter(filter func(string) bool) error {
 		return nil
 	}
 	m.loader.SetNameFilter(filter)
-	dirs := m.skillDirs
+	// An explicit reload can discover additional roots after startup.
+	dirs := m.loader.GetSkillDirs()
 	if m.hotReload != nil {
 		if live := m.hotReload.SkillDirs(); len(live) > 0 {
+			if m.hotReload.IsEnabled() {
+				return m.hotReload.Reload()
+			}
 			dirs = live
 		}
 	}
@@ -756,10 +760,10 @@ func (m *Manager) ApplySkillNameFilter(filter func(string) bool) error {
 			existing = append(existing, dir)
 		}
 	}
+	m.registry.Clear()
 	if len(existing) == 0 {
 		return nil
 	}
-	m.registry.Clear()
 	return m.loader.DiscoverAllWithRegistry(existing, m.registry)
 }
 

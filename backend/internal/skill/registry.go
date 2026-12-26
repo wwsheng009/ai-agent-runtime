@@ -113,55 +113,46 @@ func (r *Registry) FilteredCopy(allowedNames []string) *Registry {
 func (r *Registry) Register(s *Skill) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.registerLocked(s)
+}
 
-	// 验证 Skill
+func (r *Registry) registerLocked(s *Skill) error {
+	if s == nil || skillNameKey(s.Name) == "" {
+		return errors.New(errors.ErrValidationFailed, "skill name is required")
+	}
+	d := skillDefinitionOf(s)
+	var precedence skillPrecedence
+	existing := r.skills[d.name]
+	if existing != nil && skillIdentityPath(existing) != d.path && !precedence.prefers(d, skillDefinitionOf(existing)) {
+		return nil
+	}
+	if missing := r.unavailable[d.name]; missing != nil && missing.Path != d.path &&
+		precedence.prefers(skillDefinition{name: d.name, path: missing.Path, scope: missing.Scope}, d) {
+		return nil
+	}
+
 	if err := r.validate(s); err != nil {
-		// SK-4：工具缺失导致注册被跳过时，仍登记 unavailable 记录，让列表/
-		// 统计/点名路径可见并可诊断；调用方（loader 等）保持既有的软跳过语义。
 		if errors.Is(err, errors.ErrToolNotRegistered) {
+			if existing != nil {
+				r.removeSkillLocked(existing)
+			}
 			r.storeUnavailableLocked(unavailableSkillFromSkill(s, missingToolsFromError(err)))
 		}
 		return err
 	}
 
-	pathKey := skillIdentityPath(s)
-	if pathKey == "" {
-		pathKey = s.Name
+	if previous := r.skillsByPath[d.path]; previous != nil {
+		r.removeSkillLocked(previous)
 	}
-
-	incomingFormat := skillSourceFormat(s)
-
-	if existing, ok := r.skillsByPath[pathKey]; ok && existing != nil {
+	if existing != nil && skillIdentityPath(existing) != d.path {
 		r.removeSkillLocked(existing)
-	} else if existing, ok := r.skills[s.Name]; ok && existing != nil && skillIdentityPath(existing) != pathKey {
-		existingFormat := skillSourceFormat(existing)
-		if existingFormat != SkillSourceFormatCodex && incomingFormat != SkillSourceFormatCodex {
-			return nil
-		}
-		if existingFormat == SkillSourceFormatLegacy && incomingFormat == SkillSourceFormatCodex {
-			// Keep the legacy primary name mapping stable while allowing the Codex skill
-			// to coexist by path.
-		}
 	}
-
-	// 存储 Skill
-	r.skillsByPath[pathKey] = s
-	r.storeSummaryLocked(s)
-	// 技能已可注册：清理同名 unavailable 记录（例如工具在重载后被启用）。
-	r.clearUnavailableLocked(s.Name)
-
-	// 维护 name 索引的兼容语义。
-	if incomingFormat != SkillSourceFormatCodex {
-		r.skills[s.Name] = s
-		if summary := r.summariesByPath[pathKey]; summary != nil {
-			r.summaries[s.Name] = summary
-		}
-	} else if _, exists := r.skills[s.Name]; !exists {
-		r.skills[s.Name] = s
-		if summary := r.summariesByPath[pathKey]; summary != nil {
-			r.summaries[s.Name] = summary
-		}
-	}
+	r.skills[d.name] = s
+	r.skillsByPath[d.path] = s
+	summary := SummaryFromSkill(s)
+	r.summaries[d.name] = summary
+	r.summariesByPath[d.path] = summary
+	r.clearUnavailableLocked(d.name)
 
 	// 构建索引
 	r.buildIndex(s)
@@ -174,7 +165,7 @@ func (r *Registry) Unregister(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if s, ok := r.skills[name]; ok {
+	if s, ok := r.skills[skillNameKey(name)]; ok {
 		r.removeSkillLocked(s)
 	}
 }
@@ -194,7 +185,7 @@ func (r *Registry) Get(name string) (*Skill, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	s, ok := r.skills[name]
+	s, ok := r.skills[skillNameKey(name)]
 	return s, ok
 }
 
@@ -212,12 +203,8 @@ func (r *Registry) List() []*Skill {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	source := r.skillsByPath
-	if len(source) == 0 {
-		source = r.skills
-	}
-	skills := make([]*Skill, 0, len(source))
-	for _, s := range source {
+	skills := make([]*Skill, 0, len(r.skills))
+	for _, s := range r.skills {
 		skills = append(skills, s)
 	}
 	return skills
@@ -228,7 +215,7 @@ func (r *Registry) GetSummary(name string) (*SkillSummary, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	summary, ok := r.summaries[name]
+	summary, ok := r.summaries[skillNameKey(name)]
 	if !ok || summary == nil {
 		return nil, false
 	}
@@ -252,12 +239,8 @@ func (r *Registry) ListSummaries() []*SkillSummary {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	source := r.summariesByPath
-	if len(source) == 0 {
-		source = r.summaries
-	}
-	summaries := make([]*SkillSummary, 0, len(source))
-	for _, summary := range source {
+	summaries := make([]*SkillSummary, 0, len(r.summaries))
+	for _, summary := range r.summaries {
 		if summary == nil {
 			continue
 		}
@@ -344,7 +327,10 @@ func (r *Registry) RegisterBatch(skills []*Skill) []error {
 func (r *Registry) Clear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.clearLocked()
+}
 
+func (r *Registry) clearLocked() {
 	r.skills = make(map[string]*Skill)
 	r.skillsByPath = make(map[string]*Skill)
 	r.summaries = make(map[string]*SkillSummary)
@@ -360,9 +346,6 @@ func (r *Registry) Clear() {
 func (r *Registry) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if len(r.skillsByPath) > 0 {
-		return len(r.skillsByPath)
-	}
 	return len(r.skills)
 }
 
@@ -458,6 +441,8 @@ func (r *Registry) removeFromIndex(s *Skill) {
 
 // sortByWeight 按权重排序 Skills
 func (r *Registry) sortByWeight(skills []*Skill) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	// 使用简单的冒泡排序（实际项目中应该使用更高效的算法）
 	for i := 0; i < len(skills); i++ {
 		for j := i + 1; j < len(skills); j++ {
@@ -515,11 +500,7 @@ func (r *Registry) FindSkillsByTool(toolName string) []*Skill {
 	defer r.mu.RUnlock()
 
 	var results []*Skill
-	source := r.skillsByPath
-	if len(source) == 0 {
-		source = r.skills
-	}
-	for _, s := range source {
+	for _, s := range r.skills {
 		for _, tool := range s.Tools {
 			if tool == toolName {
 				results = append(results, s)
@@ -549,18 +530,6 @@ func (r *Registry) ClearLoadedCache() {
 	r.mu.Unlock()
 }
 
-func (r *Registry) storeSummaryLocked(item *Skill) {
-	summary := SummaryFromSkill(item)
-	if summary == nil {
-		return
-	}
-	pathKey := skillIdentityPath(item)
-	if pathKey == "" {
-		pathKey = item.Name
-	}
-	r.summariesByPath[pathKey] = summary
-}
-
 func (r *Registry) getLoadedSkill(key string, manifest hydratedSkillFileStamp, prompt hydratedSkillFileStamp) *Skill {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -580,6 +549,10 @@ func (r *Registry) putLoadedSkill(name string, manifest hydratedSkillFileStamp, 
 		return
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current := r.skills[skillNameKey(item.Name)]; current == nil || skillIdentityPath(current) != manifest.Path {
+		return
+	}
 	if r.loadedCache == nil {
 		r.loadedCache = make(map[string]*hydratedSkillCacheEntry)
 	}
@@ -588,94 +561,17 @@ func (r *Registry) putLoadedSkill(name string, manifest hydratedSkillFileStamp, 
 		prompt:   prompt,
 		skill:    cloneSkill(item),
 	}
-	r.mu.Unlock()
 }
 
 func (r *Registry) removeSkillLocked(item *Skill) {
-	if item == nil {
-		return
-	}
-
-	pathKey := skillIdentityPath(item)
-	if pathKey == "" {
-		pathKey = item.Name
-	}
-	nameKey := strings.TrimSpace(item.Name)
-
+	d := skillDefinitionOf(item)
 	r.removeFromIndex(item)
-	delete(r.skillsByPath, pathKey)
-	delete(r.loadedCache, pathKey)
-	if nameKey != "" && nameKey != pathKey {
-		delete(r.loadedCache, nameKey)
-	}
 	delete(r.weightIndex, item)
-
-	if current, ok := r.skills[item.Name]; ok && current == item {
-		delete(r.skills, item.Name)
-		r.refreshPrimarySkillForNameLocked(item.Name)
-	}
-
-	if summary, ok := r.summariesByPath[pathKey]; ok && summary != nil {
-		delete(r.summariesByPath, pathKey)
-		if current, ok := r.summaries[item.Name]; ok && current == summary {
-			delete(r.summaries, item.Name)
-			r.refreshPrimarySummaryForNameLocked(item.Name)
-		}
-	}
-}
-
-func (r *Registry) refreshPrimarySkillForNameLocked(name string) {
-	var legacyCandidate *Skill
-	var codexCandidate *Skill
-	for _, item := range r.skillsByPath {
-		if item == nil || item.Name != name {
-			continue
-		}
-		if skillSourceFormat(item) == SkillSourceFormatCodex {
-			if codexCandidate == nil {
-				codexCandidate = item
-			}
-			continue
-		}
-		if legacyCandidate == nil {
-			legacyCandidate = item
-		}
-	}
-
-	switch {
-	case legacyCandidate != nil:
-		r.skills[name] = legacyCandidate
-	case codexCandidate != nil:
-		r.skills[name] = codexCandidate
-	default:
-		delete(r.skills, name)
-	}
-}
-
-func (r *Registry) refreshPrimarySummaryForNameLocked(name string) {
-	var legacyCandidate *SkillSummary
-	var codexCandidate *SkillSummary
-	for _, item := range r.summariesByPath {
-		if item == nil || item.Name != name {
-			continue
-		}
-		if skillSummarySourceFormat(item) == SkillSourceFormatCodex {
-			if codexCandidate == nil {
-				codexCandidate = item
-			}
-			continue
-		}
-		if legacyCandidate == nil {
-			legacyCandidate = item
-		}
-	}
-
-	switch {
-	case legacyCandidate != nil:
-		r.summaries[name] = legacyCandidate
-	case codexCandidate != nil:
-		r.summaries[name] = codexCandidate
-	default:
-		delete(r.summaries, name)
-	}
+	delete(r.skillsByPath, d.path)
+	delete(r.summariesByPath, d.path)
+	delete(r.skills, d.name)
+	delete(r.summaries, d.name)
+	key := skillHydrationCacheKey(item)
+	delete(r.loadedCache, key)
+	InvalidateHydratedSkill(key)
 }

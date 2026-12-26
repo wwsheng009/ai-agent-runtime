@@ -55,14 +55,11 @@ func mentionTestSession(t *testing.T, cfg *config.SkillsRuntimeConfig, skills ..
 		skillFunctions:       map[string]*SkillFunction{},
 		skillFunctionsByPath: map[string]*SkillFunction{},
 	}
-	for index, item := range skills {
+	for _, item := range skills {
 		if item == nil {
 			continue
 		}
-		functionName := "skill__" + strings.ToLower(strings.ReplaceAll(item.Name, " ", "_"))
-		if _, exists := binding.skillFunctions[functionName]; exists {
-			functionName = functionName + "__" + string(rune('a'+index))
-		}
+		functionName := buildSkillFunctionName(item.Name)
 		fn := &SkillFunction{
 			summary:      runtimeskill.SummaryFromSkill(item),
 			functionName: functionName,
@@ -174,7 +171,7 @@ func TestResolveMentionedTextSkillsCatalogOrderWins(t *testing.T) {
 	}
 }
 
-func TestResolveMentionedTextSkillsSkipsAmbiguousDisabledAndNonText(t *testing.T) {
+func TestResolveMentionedTextSkillsSkipsDisabledAndNonText(t *testing.T) {
 	handlerSkill := mentionTestSkill("handler-skill", "handled", `C:\skills\handler\SKILL.md`)
 	handlerSkill.Handler = runtimeskill.SkillHandlerFunc(nil)
 	workflowSkill := mentionTestSkill("workflow-skill", "steps", `C:\skills\workflow\SKILL.md`)
@@ -182,14 +179,11 @@ func TestResolveMentionedTextSkillsSkipsAmbiguousDisabledAndNonText(t *testing.T
 	cfg := mentionTestRuntimeConfig()
 	cfg.DisabledSkills = []string{"Disabled-Skill"}
 	session, _ := mentionTestSession(t, cfg,
-		mentionTestSkill("alpha", "alpha body", `C:\skills\alpha-a\SKILL.md`),
-		mentionTestSkill("alpha", "alpha duplicate", `C:\skills\alpha-b\SKILL.md`),
 		mentionTestSkill("disabled-skill", "nope", `C:\skills\disabled\SKILL.md`),
 		handlerSkill,
 		workflowSkill,
 	)
 	_, diag := resolveMentionedTextSkills(context.Background(), session, []skillMention{
-		{Name: "alpha"},
 		{Name: "disabled-skill"},
 		{Name: "handler-skill"},
 		{Name: "workflow-skill"},
@@ -198,24 +192,11 @@ func TestResolveMentionedTextSkillsSkipsAmbiguousDisabledAndNonText(t *testing.T
 	for _, skipped := range diag.Skipped {
 		reasons[skipped.Name] = skipped.Reason
 	}
-	if reasons["alpha"] != skillMentionSkipAmbiguous {
-		t.Fatalf("alpha reason = %q, want ambiguous (%+v)", reasons["alpha"], diag.Skipped)
-	}
 	if reasons["disabled-skill"] != skillMentionSkipDisabled {
 		t.Fatalf("disabled reason = %q, want disabled (%+v)", reasons["disabled-skill"], diag.Skipped)
 	}
 	if reasons["handler-skill"] != skillMentionSkipDisabled || reasons["workflow-skill"] != skillMentionSkipDisabled {
 		t.Fatalf("non-text skills must be skipped as disabled: %+v", diag.Skipped)
-	}
-}
-
-func TestResolveMentionedTextSkillsDedupesSamePath(t *testing.T) {
-	first := mentionTestSkill("alpha", "alpha body", `C:\skills\alpha\SKILL.md`)
-	second := mentionTestSkill("alpha", "alpha body copy", `C:\skills\alpha\SKILL.md`)
-	session, _ := mentionTestSession(t, nil, first, second)
-	selection, diag := resolveMentionedTextSkills(context.Background(), session, []skillMention{{Name: "alpha"}}, nil)
-	if len(selection.skills) != 1 {
-		t.Fatalf("same-path duplicates must collapse, got %+v (skipped=%+v)", selection.skills, diag.Skipped)
 	}
 }
 
@@ -259,11 +240,9 @@ func TestResolveMentionedTextSkillsLimit(t *testing.T) {
 
 func TestResolveMentionedTextSkillsPathBoundAndMissing(t *testing.T) {
 	alphaPath := mentionTestPath(t, "skills", "alpha", "SKILL.md")
-	alphaOtherPath := mentionTestPath(t, "skills", "alpha-other", "SKILL.md")
 	missingPath := mentionTestPath(t, "skills", "missing", "SKILL.md")
 	session, _ := mentionTestSession(t, nil,
 		mentionTestSkill("alpha", "alpha body", alphaPath),
-		mentionTestSkill("alpha", "alpha other", alphaOtherPath),
 	)
 	selection, diag := resolveMentionedTextSkills(context.Background(), session, []skillMention{
 		{Name: "alpha", Path: alphaPath},
@@ -274,7 +253,7 @@ func TestResolveMentionedTextSkillsPathBoundAndMissing(t *testing.T) {
 	_, diag = resolveMentionedTextSkills(context.Background(), session, []skillMention{
 		{Name: "alpha", Path: missingPath},
 	}, nil)
-	if len(diag.Skipped) != 1 || diag.Skipped[0].Reason != skillMentionSkipAmbiguous {
+	if len(diag.Skipped) != 1 || diag.Skipped[0].Reason != skillMentionSkipReadError {
 		t.Fatalf("failed bound path must block plain fallback: %+v", diag.Skipped)
 	}
 	_, diag = resolveMentionedTextSkills(context.Background(), session, []skillMention{{Name: "ghost"}}, nil)

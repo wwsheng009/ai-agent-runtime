@@ -127,7 +127,7 @@ func (r *SemanticEmbeddingRouter) Route(ctx context.Context, prompt string) ([]*
 		if skillPath != "" {
 			skill, exists = r.registry.GetByPath(skillPath)
 		}
-		if !exists && skillName != "" {
+		if skillPath == "" && skillName != "" {
 			skill, exists = r.registry.Get(skillName)
 		}
 		if !exists {
@@ -275,7 +275,7 @@ func (r *SemanticEmbeddingRouter) buildSkillText(skill *Skill) string {
 
 // buildSkillID 构建 Skill ID
 func (r *SemanticEmbeddingRouter) buildSkillID(skill *Skill) string {
-	return embedding.GenerateID("skill", skillIdentityPath(skill))
+	return embedding.GenerateID("skill", skillNameKey(skill.Name))
 }
 
 func summarizeEmbeddingText(value string, limit int) string {

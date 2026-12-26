@@ -100,7 +100,7 @@ func TestDiscoverCodexCompatibleSkillRootSpecs_WorkdirOutranksUserHome(t *testin
 }
 
 // 同名 skill 同时存在于工作目录与 ~/.agents/skills 时，工作目录定义优先，
-// 用户目录定义必须被判为被遮蔽（诊断中 first defined 指向工作目录）。
+// 用户目录定义只出现在遮蔽诊断中。
 func TestDiscoverCodexSkillLoadOutcome_WorkdirShadowsUserHome(t *testing.T) {
 	baseRoot := isolatedSkillTestRoot(t)
 	homeRoot := filepath.Join(baseRoot, "home")
@@ -112,12 +112,11 @@ func TestDiscoverCodexSkillLoadOutcome_WorkdirShadowsUserHome(t *testing.T) {
 		"---\nname: dup\ndescription: user\n---\n\nbody\n")
 
 	outcome := discoverCodexSkillLoadOutcome(workRoot, "", homeRoot, nil)
-	if len(outcome.Skills) != 2 {
-		t.Fatalf("skills = %d, want 2", len(outcome.Skills))
-	}
+	require.Len(t, outcome.Skills, 1)
+	require.Equal(t, workSkill, outcome.Skills[0].PathToSkillsMD)
 
 	joined := ""
-	for _, warning := range outcome.Warnings {
+	for _, warning := range outcome.Shadowed {
 		joined += warning.Message + " | " + warning.Path + "\n"
 	}
 	if !strings.Contains(joined, workSkill) {

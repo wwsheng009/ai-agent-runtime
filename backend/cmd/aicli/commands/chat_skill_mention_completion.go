@@ -9,15 +9,13 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 )
 
-// P2：TUI `$` 技能补全（plan §5 P2 / §4.2 绑定优先）。
+// TUI `$` 技能补全。
 //
 // 本文件是 composer `$` 弹层的独立控制器：
 //   - token 解析只认同光标左侧的 `$name`（名称字符集、env 名单、纯数字、
 //     行内代码/围栏代码豁免），与 chat_skill_mentions.go 的词法口径一致；
-//   - 候选只列文本类技能（handler/workflow 与 disabled 不出现），同名多路径
-//     因无法唯一绑定而跳过，排序沿用 catalog 顺序 + 名称升序；
-//   - 唯一命中 Tab 直接插入 `$name ` 并把本次选择的 path 记到会话，
-//     skillMentionKnownNames 构造时用该绑定覆盖 fn.sourcePath（P0 解析路径零改动）。
+//   - 候选只列当前生效的文本类技能，排序沿用 catalog 顺序 + 名称升序；
+//   - 补全插入名称，提交时再从当前目录解析路径，以便跟随热加载。
 //
 // 弹层 owner 与 slash 补全独立，两者互不抢占：composer 依次驱动两个控制器，
 // 各自在无有效 token/非 `/` 文本时清理自己的弹层。
@@ -36,47 +34,6 @@ const (
 	// skillMentionCompletionMaxCandidates 是弹层候选上限（超出只显示前 10）。
 	skillMentionCompletionMaxCandidates = 10
 )
-
-// chatSkillMentionBindings 是会话级的 `$name` 补全绑定表（小写名 → 归一化 path）。
-// 由 composer 补全写入、回合注入读取；值类型嵌入 ChatSession，零值可用。
-type chatSkillMentionBindings struct {
-	mu    sync.Mutex
-	paths map[string]string
-}
-
-// setSkillMentionBoundPath 记录一次补全选择：name 对应的技能定义路径。
-// 空 name/path 视为无绑定（不覆盖既有值）。
-func (s *ChatSession) setSkillMentionBoundPath(name, path string) {
-	if s == nil {
-		return
-	}
-	key := strings.ToLower(strings.TrimSpace(name))
-	normalized := normalizeSkillMentionPath(path)
-	if key == "" || normalized == "" {
-		return
-	}
-	s.skillMentionBindings.mu.Lock()
-	defer s.skillMentionBindings.mu.Unlock()
-	if s.skillMentionBindings.paths == nil {
-		s.skillMentionBindings.paths = make(map[string]string)
-	}
-	s.skillMentionBindings.paths[key] = normalized
-}
-
-// skillMentionBoundPath 返回补全时为 name 绑定的技能路径（归一化）；
-// 无绑定返回空串。
-func (s *ChatSession) skillMentionBoundPath(name string) string {
-	if s == nil {
-		return ""
-	}
-	key := strings.ToLower(strings.TrimSpace(name))
-	if key == "" {
-		return ""
-	}
-	s.skillMentionBindings.mu.Lock()
-	defer s.skillMentionBindings.mu.Unlock()
-	return s.skillMentionBindings.paths[key]
-}
 
 // chatSkillMentionTokenContext 是光标处的 `$` token 词法结果；索引按 rune 计。
 type chatSkillMentionTokenContext struct {
@@ -382,7 +339,7 @@ func (c *chatSkillMentionCompletionController) Navigate(delta int) bool {
 
 // ApplyCompletion 处理 Tab（plan §5 P2 行为 3）：
 //   - 无有效 token → (text, cursor, false)，Tab 回落到 @/plan-mode；
-//   - 唯一候选 / 多候选且公共前缀不再加深 → 接受当前选中，插入 `$name ` 并记绑定；
+//   - 唯一候选 / 多候选且公共前缀不再加深 → 接受当前选中，插入 `$name `；
 //   - 多候选且 query 可加深到公共前缀 → 只延伸公共前缀（不插空格）；
 //   - 0 候选 → handled=true、文本不变（弹层显示未找到匹配技能）。
 func (c *chatSkillMentionCompletionController) ApplyCompletion(text string, cursor int) (string, int, bool) {
@@ -431,7 +388,7 @@ func (c *chatSkillMentionCompletionController) ApplySubmission(text string, curs
 }
 
 // acceptSelectedLocked 应用当前选中候选：替换 token 为 `$name `（含尾随空格）、
-// 记录绑定路径、清理弹层。
+// 清理弹层。
 func (c *chatSkillMentionCompletionController) acceptSelectedLocked(text string) (string, int, bool) {
 	selected := c.selectedCandidateLocked()
 	if selected == nil {
@@ -439,7 +396,6 @@ func (c *chatSkillMentionCompletionController) acceptSelectedLocked(text string)
 		return text, c.cursor, false
 	}
 	nextText, nextCursor := applySkillMentionTokenCompletion(text, c.state.TokenStart, c.state.TokenEnd, selected.Name, true)
-	c.session.setSkillMentionBoundPath(selected.Name, selected.Path)
 	c.applyTextUpdateLocked(nextText, nextCursor)
 	c.renderLocked()
 	return nextText, nextCursor, true
@@ -500,7 +456,7 @@ func (c *chatSkillMentionCompletionController) buildStateLocked(text string, cur
 }
 
 // collectCandidatesLocked 枚举文本类技能候选（plan §5 P2 行为 2）：
-// disabled 过滤、handler/workflow 过滤、同名多路径跳过、query 前缀过滤、
+// disabled 过滤、handler/workflow 过滤、query 前缀过滤、
 // catalog 顺序 + 名称升序排序、上限 10。
 func (c *chatSkillMentionCompletionController) collectCandidatesLocked(query string) []chatSkillMentionCompletionCandidate {
 	if c == nil || c.session == nil {
@@ -525,7 +481,8 @@ func (c *chatSkillMentionCompletionController) collectCandidatesLocked(query str
 	}
 
 	skillFunctions := binding.SkillFunctions()
-	byName := make(map[string][]skillMentionCandidate, len(skillFunctions))
+	query = strings.ToLower(strings.TrimSpace(query))
+	ordered := make([]skillMentionCandidate, 0, len(skillFunctions))
 	for _, fn := range skillFunctions {
 		if fn == nil {
 			continue
@@ -535,7 +492,7 @@ func (c *chatSkillMentionCompletionController) collectCandidatesLocked(query str
 			continue
 		}
 		key := strings.ToLower(name)
-		if _, isDisabled := disabled[key]; isDisabled {
+		if _, isDisabled := disabled[key]; isDisabled || !strings.HasPrefix(key, query) {
 			continue
 		}
 		// handler/workflow 技能不进入 `$` 补全（与 resolveMentionedTextSkills
@@ -543,25 +500,9 @@ func (c *chatSkillMentionCompletionController) collectCandidatesLocked(query str
 		if !skillUsesDefaultExecution(fn.resolvedTurnSkill()) {
 			continue
 		}
-		byName[key] = append(byName[key], skillMentionCandidate{
-			fn:   fn,
-			name: name,
-			path: normalizeSkillMentionPath(fn.sourcePath),
+		ordered = append(ordered, skillMentionCandidate{
+			fn: fn, name: name, path: normalizeSkillMentionPath(fn.sourcePath),
 		})
-	}
-
-	query = strings.ToLower(strings.TrimSpace(query))
-	ordered := make([]skillMentionCandidate, 0, len(byName))
-	for key, group := range byName {
-		if query != "" && !strings.HasPrefix(key, query) {
-			continue
-		}
-		unique := dedupeSkillMentionCandidatesByPath(group)
-		if len(unique) != 1 {
-			// 同名多路径（去重后 >1）无法唯一绑定：跳过。
-			continue
-		}
-		ordered = append(ordered, unique[0])
 	}
 	sortSkillMentionCandidates(ordered, skillMentionCatalogOrder(binding))
 	if len(ordered) > skillMentionCompletionMaxCandidates {

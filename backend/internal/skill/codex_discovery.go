@@ -42,7 +42,6 @@ func discoverCodexSkillLoadOutcome(anchor, configFile, homeDir string, extraRoot
 
 	seenRoots := make(map[string]struct{})
 	seenSkills := make(map[string]struct{})
-	seenNames := make(map[string]string)
 
 	addRoot := func(spec codexSkillRootSpec) {
 		spec.Path = canonicalizeSkillTreePath(spec.Path, true)
@@ -120,27 +119,6 @@ func discoverCodexSkillLoadOutcome(anchor, configFile, homeDir string, extraRoot
 			}
 			meta.Enabled = true
 			meta.Normalize()
-			// 同名遮蔽：标准要求 skill 名唯一。两者都保留（registry 以 path 索引
-			// 共存），但必须把"谁遮蔽了谁"作为可见诊断报出来，避免静默歧义。
-			nameKey := strings.ToLower(strings.TrimSpace(meta.Name))
-			if nameKey != "" {
-				if firstPath, exists := seenNames[nameKey]; exists && !strings.EqualFold(firstPath, skillPath) {
-					outcome.Warnings = append(outcome.Warnings, CodexSkillError{
-						Path: skillPath,
-						Message: fmt.Sprintf(
-							"duplicate skill name %q: first defined at %s, this definition is shadowed for name lookup",
-							meta.Name, firstPath),
-					})
-				} else if !exists {
-					seenNames[nameKey] = skillPath
-				}
-			}
-			for _, message := range codexSkillStandardWarnings(meta, skillPath) {
-				outcome.Warnings = append(outcome.Warnings, CodexSkillError{
-					Path:    skillPath,
-					Message: message,
-				})
-			}
 			outcome.Skills = append(outcome.Skills, meta)
 			return nil
 		})
@@ -166,6 +144,20 @@ func discoverCodexSkillLoadOutcome(anchor, configFile, homeDir string, extraRoot
 			Path:  root,
 			Scope: CodexSkillScopeUser,
 		})
+	}
+
+	outcome.Skills = effectiveDefinitions(outcome.Skills, func(meta *CodexSkillMetadata) skillDefinition {
+		return definitionOf(meta.Name, meta.PathToSkillsMD, nil, meta)
+	}, func(hidden, winner *CodexSkillMetadata) {
+		outcome.Shadowed = append(outcome.Shadowed, CodexSkillError{
+			Path:    hidden.PathToSkillsMD,
+			Message: fmt.Sprintf("duplicate skill name %q: shadowed by %s", hidden.Name, winner.PathToSkillsMD),
+		})
+	})
+	for _, meta := range outcome.Skills {
+		for _, message := range codexSkillStandardWarnings(meta, meta.PathToSkillsMD) {
+			outcome.Warnings = append(outcome.Warnings, CodexSkillError{Path: meta.PathToSkillsMD, Message: message})
+		}
 	}
 
 	sort.SliceStable(outcome.Skills, func(i, j int) bool {

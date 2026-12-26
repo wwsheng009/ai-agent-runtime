@@ -48,7 +48,6 @@ type HotReload struct {
 	callbacks   []ReloadCallback
 	eventBuffer chan *ReloadEvent
 	debounceMap map[string]time.Time
-	skillFiles  map[string]string
 	mu          sync.RWMutex
 	skillDir    string
 	skillDirs   []string
@@ -93,7 +92,6 @@ func NewHotReload(loader *Loader, registry *Registry) (*HotReload, error) {
 		callbacks:         make([]ReloadCallback, 0),
 		eventBuffer:       make(chan *ReloadEvent, 100),
 		debounceMap:       make(map[string]time.Time),
-		skillFiles:        make(map[string]string),
 		watchedDirs:       make(map[string]struct{}),
 		scheduledDirScans: make(map[string]struct{}),
 		pendingRoots:      make(map[string]struct{}),
@@ -327,6 +325,8 @@ func (h *HotReload) Stop() error {
 
 // IsEnabled 检查是否启用
 func (h *HotReload) IsEnabled() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	return h.enabled
 }
 
@@ -444,12 +444,12 @@ func (h *HotReload) handleEvent(event fsnotify.Event) {
 	}
 	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 && h.isWatchedDir(event.Name) {
 		h.unwatchDir(event.Name)
-		h.removeSkillsUnderDir(event.Name)
+		h.reloadSkill(event.Name)
 		return
 	}
 
-	manifestPath, kind := skillManifestPathForWatchedFile(event.Name)
-	if manifestPath == "" {
+	manifestPath, _ := skillManifestPathForWatchedFile(event.Name)
+	if manifestPath == "" || event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) == 0 {
 		return
 	}
 
@@ -468,7 +468,7 @@ func (h *HotReload) handleEvent(event fsnotify.Event) {
 
 	// 延迟后处理，确保文件写入完成
 	time.AfterFunc(debounceTime, func() {
-		h.processFile(manifestPath, kind, event.Op)
+		h.reloadSkill(manifestPath)
 	})
 }
 
@@ -572,9 +572,6 @@ func (h *HotReload) reloadSkillsUnderDir(dir string) {
 	if h == nil || h.registry == nil {
 		return
 	}
-	h.reloadMu.Lock()
-	defer h.reloadMu.Unlock()
-
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		// 目录已不存在（补齐扫描是异步调度的，执行时目录可能已被删除）。
 		return
@@ -583,59 +580,20 @@ func (h *HotReload) reloadSkillsUnderDir(dir string) {
 	// 被丢弃，pending 候选根会卡住不被接管。这里按当前磁盘现状补一次接管，
 	// 让"第一次安装"不依赖事件时序（2026-10-14 itsm 实例首装竞态）。
 	h.advancePendingRoots(dir)
-
-	seen := make(map[string]struct{})
-	_, err := walkSkillTree(dir, !isCodexSystemSkillRoot(dir), func(entry skillTreeEntry) error {
-		if entry.Info == nil || entry.Info.IsDir() || !shouldParseSkillManifest(entry.Path) {
-			return nil
-		}
-		path := filepath.Clean(entry.Path)
-		if _, exists := seen[path]; exists {
-			return nil
-		}
-		seen[path] = struct{}{}
-		h.reloadSkill(path)
-		return nil
-	})
-	if err != nil {
-		h.emitEvent(&ReloadEvent{
-			Type:      ReloadEventError,
-			FilePath:  dir,
-			Error:     fmt.Sprintf("failed to scan new skill directory: %v", err),
-			Timestamp: time.Now(),
-		})
+	// A standalone scan after StartEmpty may be the first explicit root.
+	h.mu.Lock()
+	if len(h.skillDirs) == 0 && len(h.pendingRoots) == 0 {
+		h.adoptSkillDirLocked(dir)
 	}
+	h.mu.Unlock()
+
+	h.reloadSkill(dir)
 	// 补齐扫描之后为子树补挂目录监听：目录创建事件与 watcher 注册存在竞态
 	//（批量 mkdir 的事件先于监听生效，可能整批丢失），晚到的清单文件写入会
 	// 没有事件可依。勾住扫描过的现状子树，让后续写入直接走文件事件路径，
 	// 消除"目录在但永远不生效"的死角（2026-10-14 itsm 实例：目录先建、
 	// SKILL.md 数分钟后才写）。
 	_ = h.addSubdirectories(dir)
-}
-
-// removeSkillsUnderDir 注销目录下已登记的 skill（目录被删除/重命名时）。
-func (h *HotReload) removeSkillsUnderDir(dir string) {
-	if h == nil || h.registry == nil {
-		return
-	}
-	dir = filepath.Clean(strings.TrimSpace(dir))
-	if dir == "" {
-		return
-	}
-	prefix := dir + string(os.PathSeparator)
-
-	h.mu.RLock()
-	paths := make([]string, 0, len(h.skillFiles))
-	for path := range h.skillFiles {
-		if skillWatchPathEqual(path, dir) || strings.HasPrefix(filepath.Clean(path), prefix) {
-			paths = append(paths, path)
-		}
-	}
-	h.mu.RUnlock()
-
-	for _, path := range paths {
-		h.removeSkillByManifest(path)
-	}
 }
 
 // skillWatchPathEqual 比较监听记账路径；Windows 文件系统大小写不敏感。
@@ -721,35 +679,6 @@ func locateLegacySkillManifest(path string) string {
 	return ""
 }
 
-// processFile 处理文件变更
-func (h *HotReload) processFile(manifestPath string, kind skillManifestKind, op fsnotify.Op) {
-	h.mu.Lock()
-	enabled := h.enabled
-	h.mu.Unlock()
-
-	if !enabled {
-		return
-	}
-
-	// 如果是删除事件
-	if op&fsnotify.Remove == fsnotify.Remove {
-		if kind == skillManifestKindManifest {
-			h.removeSkillByManifest(manifestPath)
-			return
-		}
-		h.reloadSkill(manifestPath)
-		return
-	}
-
-	// 其他事件（创建、写入、重命名）
-	if op&fsnotify.Create == fsnotify.Create ||
-		op&fsnotify.Write == fsnotify.Write ||
-		op&fsnotify.Rename == fsnotify.Rename {
-		// 重加载 skill
-		h.reloadSkill(manifestPath)
-	}
-}
-
 func (h *HotReload) discoverSkillStub(filePath string) (*Skill, error) {
 	if h == nil || h.loader == nil {
 		return nil, fmt.Errorf("hot reload loader is not configured")
@@ -776,116 +705,21 @@ func (h *HotReload) discoverSkillStub(filePath string) (*Skill, error) {
 	return stub, nil
 }
 
-// reloadSkill 重加载单个 skill
-func (h *HotReload) reloadSkill(filePath string) {
-	if h.registry == nil {
+// Re-evaluate the ordered roots on disk. Deletion, rename and creation can all
+// change the winning path, even if the file event was for a different root.
+func (h *HotReload) reloadSkill(path string) {
+	if h.registry == nil || !h.IsEnabled() || h.ctx.Err() != nil {
 		return
 	}
-	// discovery skill stub
-	skill, err := h.discoverSkillStub(filePath)
-	if err != nil {
-		h.emitEvent(&ReloadEvent{
-			Type:      ReloadEventError,
-			FilePath:  filePath,
-			Error:     fmt.Sprintf("failed to load skill: %v", err),
-			Timestamp: time.Now(),
-		})
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+	dirs := h.SkillDirs()
+	if len(dirs) == 0 {
 		return
 	}
-	InvalidateHydratedSkill(skillHydrationCacheKey(skill))
-	if h.registry != nil {
-		h.registry.InvalidateLoadedSkill(skillHydrationCacheKey(skill))
+	if err := h.rescan(dirs, path); err != nil {
+		h.emitEvent(&ReloadEvent{Type: ReloadEventError, FilePath: path, Error: err.Error(), Timestamp: time.Now()})
 	}
-
-	existing, exists := h.registry.GetByPath(filePath)
-	if !exists && skillSourceFormat(skill) != SkillSourceFormatCodex {
-		if existingByName, ok := h.registry.Get(skill.Name); ok {
-			if !h.shouldReplaceExistingSkill(existingByName, filePath) {
-				return
-			}
-			if existingByName != nil && existingByName.Source != nil {
-				h.registry.UnregisterByPath(skillIdentityPath(existingByName))
-			} else {
-				h.registry.Unregister(skill.Name)
-			}
-		}
-	} else if exists && existing != nil {
-		h.registry.UnregisterByPath(filePath)
-	}
-
-	registered, err := h.registerDiscoveredSkill(skill)
-	if err != nil {
-		h.emitEvent(&ReloadEvent{
-			Type:      ReloadEventError,
-			SkillName: skill.Name,
-			FilePath:  filePath,
-			Error:     fmt.Sprintf("failed to register skill: %v", err),
-			Timestamp: time.Now(),
-		})
-		return
-	}
-	if !registered {
-		// 工具在当前表面缺失：与 loader 的 discovery 路径一致，记录 unavailable
-		// 后跳过；清掉该路径的旧登记，避免后续删除事件按幽灵技能处理。
-		h.mu.Lock()
-		delete(h.skillFiles, filePath)
-		h.mu.Unlock()
-		return
-	}
-
-	h.mu.Lock()
-	h.skillFiles[filePath] = skill.Name
-	h.mu.Unlock()
-
-	eventType := ReloadEventSkillAdded
-	if exists {
-		eventType = ReloadEventSkillUpdated
-	}
-
-	h.emitEvent(&ReloadEvent{
-		Type:      eventType,
-		SkillName: skill.Name,
-		FilePath:  filePath,
-		Timestamp: time.Now(),
-	})
-}
-
-func (h *HotReload) removeSkillByManifest(filePath string) {
-	h.mu.Lock()
-	skillName, exists := h.skillFiles[filePath]
-	if exists {
-		delete(h.skillFiles, filePath)
-	}
-	h.mu.Unlock()
-
-	InvalidateHydratedSkill(filePath)
-	InvalidateHydratedSkill(skillName)
-
-	if !exists || skillName == "" {
-		if h.registry != nil {
-			if tracked, ok := h.registry.GetByPath(filePath); ok && tracked != nil {
-				skillName = tracked.Name
-				exists = true
-			} else {
-				return
-			}
-		} else {
-			return
-		}
-	}
-
-	if h.registry != nil {
-		h.registry.InvalidateLoadedSkill(filePath)
-		h.registry.InvalidateLoadedSkill(skillName)
-		h.registry.UnregisterByPath(filePath)
-		h.registry.Unregister(skillName)
-	}
-	h.emitEvent(&ReloadEvent{
-		Type:      ReloadEventSkillRemoved,
-		SkillName: skillName,
-		FilePath:  filePath,
-		Timestamp: time.Now(),
-	})
 }
 
 // reportLoadWarning 上报单文件跳过告警：经 loader 的解析告警出口收集
@@ -905,22 +739,18 @@ func (h *HotReload) reportLoadWarning(filePath string, cause error) {
 }
 
 func (h *HotReload) reloadAllSkills(skillDirs []string) error {
-	InvalidateAllHydratedSkills()
-	if h.registry != nil {
-		h.registry.ClearLoadedCache()
-	}
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+	return h.rescan(skillDirs, "")
+}
+
+func (h *HotReload) rescan(skillDirs []string, changed string) error {
 	normalized := normalizeSkillDirs(skillDirs)
 	if len(normalized) == 0 {
 		return fmt.Errorf("skill directory is empty")
 	}
 
-	type fileSkill struct {
-		filePath string
-		skill    *Skill
-	}
-
-	loaded := make([]fileSkill, 0)
-	seenSkillPaths := make(map[string]struct{})
+	loaded := make([]*Skill, 0)
 	for _, skillDir := range normalized {
 		if info, err := os.Stat(skillDir); err != nil || !info.IsDir() {
 			// 死路径（根目录已被删除，例如动态接管的目录事后被清理）不能中断
@@ -949,15 +779,7 @@ func (h *HotReload) reloadAllSkills(skillDirs []string) error {
 				}
 				return loadErr
 			}
-			pathKey := skillIdentityPath(skill)
-			if pathKey == "" {
-				pathKey = entry.Path
-			}
-			if _, exists := seenSkillPaths[pathKey]; exists {
-				return nil
-			}
-			seenSkillPaths[pathKey] = struct{}{}
-			loaded = append(loaded, fileSkill{filePath: entry.Path, skill: skill})
+			loaded = append(loaded, skill)
 			return nil
 		})
 		if err != nil {
@@ -968,50 +790,75 @@ func (h *HotReload) reloadAllSkills(skillDirs []string) error {
 	if h.registry == nil {
 		return fmt.Errorf("registry is not configured")
 	}
-	h.registry.Clear()
-	newSkillFiles := make(map[string]string, len(loaded))
-	for _, item := range loaded {
-		registered, err := h.registerDiscoveredSkill(item.skill)
-		if err != nil {
-			return err
+	return h.applyDiscoveredSkills(effectiveDefinitions(loaded, skillDefinitionOf, nil), changed)
+}
+
+// Reconcile only names affected by the event. Check both sides so removing
+// an override restores its predecessor, and changing a manifest's name
+// invalidates the old name too. Readers see one complete set of indexes.
+func (h *HotReload) applyDiscoveredSkills(winners []*Skill, changed string) error {
+	r := h.registry
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	affected := make(map[string]bool)
+	previous := make(map[string]string)
+	if changed == "" {
+		InvalidateAllHydratedSkills()
+		r.clearLocked()
+	} else {
+		for _, s := range winners {
+			if withinSkillRoot(changed, skillIdentityPath(s)) {
+				affected[skillNameKey(s.Name)] = true
+			}
 		}
-		if !registered {
-			continue
+		for key, s := range r.skills {
+			path := skillIdentityPath(s)
+			if affected[key] || withinSkillRoot(changed, path) {
+				affected[key] = true
+				previous[key] = path
+				r.removeSkillLocked(s)
+			}
 		}
-		if stored, ok := h.registry.GetByPath(item.filePath); !ok || stored != item.skill {
-			continue
+		for key, missing := range r.unavailable {
+			if affected[key] || withinSkillRoot(changed, missing.Path) {
+				affected[key] = true
+				previous[key] = missing.Path
+				delete(r.unavailable, key)
+			}
 		}
-		newSkillFiles[item.filePath] = item.skill.Name
 	}
 
-	h.mu.Lock()
-	h.skillFiles = newSkillFiles
-	h.mu.Unlock()
+	for _, s := range winners {
+		key := skillNameKey(s.Name)
+		if (changed != "" && !affected[key]) || !h.loader.allowsName(s.Name) {
+			continue
+		}
+		InvalidateHydratedSkill(skillHydrationCacheKey(s))
+		if err := r.registerLocked(s); err != nil && !runtimeerrors.Is(err, runtimeerrors.ErrToolNotRegistered) {
+			return err
+		}
+	}
+	for key := range affected {
+		oldPath := previous[key]
+		current := r.skills[key]
+		if oldPath != "" && (current == nil || skillIdentityPath(current) != oldPath) {
+			h.emitEvent(&ReloadEvent{Type: ReloadEventSkillRemoved, SkillName: key, FilePath: oldPath, Timestamp: time.Now()})
+		}
+		if current != nil {
+			eventType := ReloadEventSkillAdded
+			if oldPath == skillIdentityPath(current) {
+				eventType = ReloadEventSkillUpdated
+			}
+			h.emitEvent(&ReloadEvent{Type: eventType, SkillName: current.Name, FilePath: skillIdentityPath(current), Timestamp: time.Now()})
+		}
+	}
 	return nil
 }
 
-// registerDiscoveredSkill 注册 discovery stub，并把「依赖工具未在当前工具面
-// 注册」视为软失败：登记 unavailable 诊断后跳过该 skill，不阻断整次重载。
-//
-// 这与 loader 的 registerSummaryStubs 语义一致（SK-4）：chat/长期宿主启动时的
-// 全量扫描不应因为某个技能依赖的工具未暴露（例如未启用 images_generations
-// provider 时的 imagegen/openai_image_generate）而整体失败。返回 registered=false
-// 表示该 skill 因工具缺失被跳过、但调用方应继续。
-func (h *HotReload) registerDiscoveredSkill(skill *Skill) (bool, error) {
-	if h == nil || h.registry == nil {
-		return false, fmt.Errorf("registry is not configured")
-	}
-	if err := h.registry.Register(skill); err != nil {
-		if runtimeerrors.Is(err, runtimeerrors.ErrToolNotRegistered) {
-			h.registry.RecordUnavailable(unavailableSkillFromSkill(skill, missingToolsFromError(err)))
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
-}
-
 func (h *HotReload) sourceLayerForFile(path string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	normalizedPath := filepath.Clean(path)
 	for index, dir := range h.skillDirs {
 		normalizedDir := filepath.Clean(dir)
@@ -1026,31 +873,6 @@ func (h *HotReload) sourceLayerForFile(path string) string {
 		}
 	}
 	return SkillSourceLayerUnknown
-}
-
-func (h *HotReload) shouldReplaceExistingSkill(existing *Skill, incomingPath string) bool {
-	if existing == nil || existing.Source == nil || existing.Source.Path == "" {
-		return true
-	}
-
-	existingPath := filepath.Clean(existing.Source.Path)
-	incomingPath = filepath.Clean(incomingPath)
-	if existingPath == incomingPath {
-		return true
-	}
-
-	return h.sourceRankForPath(incomingPath) < h.sourceRankForPath(existingPath)
-}
-
-func (h *HotReload) sourceRankForPath(path string) int {
-	normalizedPath := filepath.Clean(path)
-	for index, dir := range h.skillDirs {
-		normalizedDir := filepath.Clean(dir)
-		if normalizedPath == normalizedDir || strings.HasPrefix(normalizedPath, normalizedDir+string(os.PathSeparator)) {
-			return index
-		}
-	}
-	return len(h.skillDirs) + 1
 }
 
 // processEvents 处理事件

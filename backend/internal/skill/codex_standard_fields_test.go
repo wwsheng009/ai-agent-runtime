@@ -203,14 +203,14 @@ func TestDiscoverCodexSkillLoadOutcome_DuplicateNameWarning(t *testing.T) {
 	writeStandardSkill(t, root, "second", "---\nname: dup\ndescription: second\n---\n\nbody\n")
 
 	outcome := discoverCodexSkillLoadOutcome(dir, "", "", nil)
-	if len(outcome.Skills) != 2 {
-		t.Fatalf("skills = %d, want 2", len(outcome.Skills))
+	if len(outcome.Skills) != 1 || outcome.Skills[0].Description != "first" {
+		t.Fatalf("expected only the first discovered definition, got %+v", outcome.Skills)
 	}
 	joined := ""
-	for _, warning := range outcome.Warnings {
+	for _, warning := range outcome.Shadowed {
 		joined += warning.Message + "\n"
 	}
 	if !strings.Contains(joined, "duplicate skill name \"dup\"") {
-		t.Fatalf("duplicate warning missing: %v", outcome.Warnings)
+		t.Fatalf("duplicate warning missing: %v", outcome.Shadowed)
 	}
 }

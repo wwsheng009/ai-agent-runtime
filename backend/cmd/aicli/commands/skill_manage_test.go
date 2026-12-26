@@ -30,7 +30,8 @@ func isolateSkillDiscoveryHome(t *testing.T) string {
 }
 
 func TestRunSkillListCommand_ReportsSkillsScopeAndDiagnostics(t *testing.T) {
-	isolateSkillDiscoveryHome(t)
+	home := isolateSkillDiscoveryHome(t)
+	userDir := writeManageTestSkill(t, filepath.Join(home, ".agents", "skills"), "demo-skill", "demo-skill")
 	workspace := t.TempDir()
 	writeManageTestSkill(t, filepath.Join(workspace, ".agents", "skills"), "demo-skill", "demo-skill")
 	brokenDir := filepath.Join(workspace, ".agents", "skills", "broken-skill")
@@ -47,6 +48,13 @@ func TestRunSkillListCommand_ReportsSkillsScopeAndDiagnostics(t *testing.T) {
 	assert.NotEmpty(t, result.Errors, "broken skill must be reported as a load error")
 	require.NotEmpty(t, result.Roots, "--debug must include discovery roots")
 	assert.Contains(t, result.Roots[0].Path, filepath.Join(".agents", "skills"))
+	require.Len(t, result.Warnings, 1)
+	require.Equal(t, filepath.Join(userDir, "SKILL.md"), result.Warnings[0].Path)
+	normal, _, err := runSkillListCommand(skillListOptions{Cwd: workspace})
+	require.NoError(t, err)
+	require.Empty(t, normal.Warnings)
+	require.Len(t, normal.Skills, 1)
+	require.Equal(t, result.Skills[0].Path, normal.Skills[0].Path)
 }
 
 func TestRunSkillListCommand_ReportsStandardWarnings(t *testing.T) {

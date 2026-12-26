@@ -115,6 +115,7 @@ func runSkillListCommand(opts skillListOptions) (skillListResult, map[string]int
 	result.Errors = outcome.Errors
 	result.Warnings = outcome.Warnings
 	if opts.Debug {
+		result.Warnings = append(result.Warnings, outcome.Shadowed...)
 		result.Roots = skill.DiscoverCodexCompatibleSkillRoots(anchor, strings.TrimSpace(opts.ConfigFile))
 	}
 
