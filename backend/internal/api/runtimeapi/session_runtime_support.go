@@ -13,7 +13,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
-	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
@@ -1388,20 +1387,8 @@ func (c *sessionAgentController) appendAPIAgentAttention(ctx context.Context, pa
 		return
 	}
 	taskID, displayName, parentTurnID := c.apiAgentMailboxIdentity(ctx, parentSessionID, childSessionID, childSession)
-	message, ok, err := agentmailboxadapter.AttentionReport(
-		parentSessionID,
-		taskID,
-		childSessionID,
-		displayName,
-		parentTurnID,
-		eventType,
-		payload,
-		time.Now().UTC(),
-	)
-	if err != nil || !ok {
-		return
-	}
-	if err := agentmailbox.EnqueueOrAppend(ctx, c.handler.AgentMailboxStore(), message); err != nil {
+	if err := agentmailboxadapter.PublishAttention(ctx, c.handler.AgentMailboxStore(), parentSessionID, taskID,
+		childSessionID, displayName, parentTurnID, eventType, payload, false); err != nil {
 		logger.Warnf("api child attention mailbox persistence failed: parent=%s child=%s path=%s: %v",
 			parentSessionID, childSessionID, childPath, err)
 	}
@@ -1450,20 +1437,8 @@ func (c *sessionAgentController) resolveAgentApproval(ctx context.Context, paren
 		childSession = session
 	}
 	taskID, displayName, parentTurnID := c.apiAgentMailboxIdentity(ctx, parentSessionID, childSessionID, childSession)
-	message, ok, err := agentmailboxadapter.AttentionResolutionReport(
-		parentSessionID,
-		taskID,
-		childSessionID,
-		displayName,
-		parentTurnID,
-		eventType,
-		payload,
-		time.Now().UTC(),
-	)
-	if err != nil || !ok {
-		return
-	}
-	if err := agentmailbox.EnqueueOrAppend(ctx, c.handler.AgentMailboxStore(), message); err != nil {
+	if err := agentmailboxadapter.PublishAttention(ctx, c.handler.AgentMailboxStore(), parentSessionID, taskID,
+		childSessionID, displayName, parentTurnID, eventType, payload, true); err != nil {
 		logger.Warnf("api child attention resolution mailbox persistence failed: parent=%s child=%s path=%s: %v",
 			parentSessionID, childSessionID, childPath, err)
 	}
@@ -2662,19 +2637,10 @@ func (c *sessionAgentController) peekMailboxEvent(ctx context.Context, args tool
 	if coordinator == nil {
 		return nil, fmt.Errorf("agent mailbox is not configured")
 	}
-	afterSeq, err := c.apiMailboxAfterSeq(ctx, coordinator, sessionID, args.AfterSeq)
+	result, err := toolbroker.ReadParentMailboxPage(ctx, coordinator, sessionID, args)
 	if err != nil {
 		return nil, err
 	}
-	wait, err := coordinator.ReadNew(ctx, sessionID, afterSeq, agentmailbox.DefaultWaitReadLimit)
-	if err != nil {
-		return nil, err
-	}
-	result, err := c.apiMailboxWaitResult(ctx, sessionID, wait)
-	if err != nil {
-		return nil, err
-	}
-	result.Peek = true
 	return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
 }
 
@@ -2702,56 +2668,11 @@ func (c *sessionAgentController) waitForMailboxEventResolved(ctx context.Context
 	// 与主等待段同锚点（见 waitForAgentStatus）：waited_ms 与窗口同一把尺。
 	waitCtx, cancel := context.WithDeadline(ctx, startedAt.Add(timeout))
 	defer cancel()
-	afterSeq, err := c.apiMailboxAfterSeq(ctx, coordinator, sessionID, args.AfterSeq)
-	if err != nil {
-		return nil, err
-	}
-	wait, err := coordinator.WaitNew(waitCtx, sessionID, afterSeq, agentmailbox.DefaultWaitReadLimit, 100*time.Millisecond)
-	if err != nil {
-		return nil, err
-	}
-	result, err := c.apiMailboxWaitResult(ctx, sessionID, wait)
+	result, err := toolbroker.ReadParentMailboxPage(waitCtx, coordinator, sessionID, args)
 	if err != nil {
 		return nil, err
 	}
 	return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
-}
-
-func (c *sessionAgentController) apiMailboxAfterSeq(ctx context.Context, coordinator *agentcoord.ParentCoordinator, sessionID string, afterSeq int64) (int64, error) {
-	if afterSeq > 0 {
-		return afterSeq, nil
-	}
-	return coordinator.Cursor(ctx, sessionID)
-}
-
-func (c *sessionAgentController) apiMailboxWaitResult(ctx context.Context, sessionID string, wait agentcoord.WaitResult) (*toolbroker.AgentWaitResult, error) {
-	result := &toolbroker.AgentWaitResult{
-		MatchedSessionID: sessionID,
-		TimedOut:         wait.TimedOut,
-		Mailbox:          &wait,
-	}
-	var latest int64
-	for _, msg := range wait.Messages {
-		if msg.Seq > latest {
-			latest = msg.Seq
-		}
-		result.ReadyIDs = append(result.ReadyIDs, msg.TaskID)
-	}
-	for _, msg := range wait.Attention {
-		if msg.Seq > latest {
-			latest = msg.Seq
-		}
-		result.PendingIDs = append(result.PendingIDs, msg.TaskID)
-	}
-	for _, msg := range wait.Progress {
-		if msg.Seq > latest {
-			latest = msg.Seq
-		}
-	}
-	result.LatestSeq = latest
-	result.ReadyCount = len(wait.Messages)
-	result.PendingCount = len(wait.Attention)
-	return result, nil
 }
 
 func (c *sessionAgentController) subscribeWaitEvents(ctx context.Context, sessionIDs []string) (<-chan struct{}, func()) {

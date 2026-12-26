@@ -11,7 +11,7 @@ import (
 // TeamTaskIDPrefix namespaces Team Run task ids in the parent mailbox. Batch
 // task ids and Team Run ids live in different ledgers, so a prefix keeps the
 // two namespaces from ever colliding in one parent turn.
-const TeamTaskIDPrefix = "team:"
+const TeamTaskIDPrefix = agentmailbox.TeamTaskIDPrefix
 
 // TeamTaskID builds the stable mailbox task id for one Team Run.
 func TeamTaskID(runID string) string {
@@ -27,7 +27,7 @@ func TeamTaskID(runID string) string {
 
 // IsTeamTaskID reports whether a mailbox task id names a Team Run.
 func IsTeamTaskID(taskID string) bool {
-	return strings.HasPrefix(strings.TrimSpace(taskID), TeamTaskIDPrefix)
+	return agentmailbox.IsTeamTaskID(taskID)
 }
 
 // TeamReportInput is the Team-level terminal evidence a host already holds.

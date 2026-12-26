@@ -15,7 +15,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
-	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
@@ -1663,20 +1662,8 @@ func (r *localActorRegistry) appendLocalAgentAttention(ctx context.Context, pare
 		return
 	}
 	taskID, displayName, parentTurnID := r.localAgentMailboxIdentity(ctx, parentSessionID, childSessionID, childSession)
-	message, ok, err := agentmailboxadapter.AttentionReport(
-		parentSessionID,
-		taskID,
-		childSessionID,
-		displayName,
-		parentTurnID,
-		eventType,
-		payload,
-		time.Now().UTC(),
-	)
-	if err != nil || !ok {
-		return
-	}
-	if err := agentmailbox.EnqueueOrAppend(ctx, r.Host.AgentMailbox, message); err != nil {
+	if err := agentmailboxadapter.PublishAttention(ctx, r.Host.AgentMailbox, parentSessionID, taskID,
+		childSessionID, displayName, parentTurnID, eventType, payload, false); err != nil {
 		logpkg.Warnf("local child attention mailbox persistence failed: parent=%s child=%s path=%s: %v",
 			parentSessionID, childSessionID, childPath, err)
 	}
@@ -1723,20 +1710,8 @@ func (r *localActorRegistry) resolveLocalAgentApproval(ctx context.Context, pare
 		}
 	}
 	taskID, displayName, parentTurnID := r.localAgentMailboxIdentity(ctx, parentSessionID, childSessionID, childSession)
-	message, ok, err := agentmailboxadapter.AttentionResolutionReport(
-		parentSessionID,
-		taskID,
-		childSessionID,
-		displayName,
-		parentTurnID,
-		eventType,
-		payload,
-		time.Now().UTC(),
-	)
-	if err != nil || !ok {
-		return
-	}
-	if err := agentmailbox.EnqueueOrAppend(ctx, r.Host.AgentMailbox, message); err != nil {
+	if err := agentmailboxadapter.PublishAttention(ctx, r.Host.AgentMailbox, parentSessionID, taskID,
+		childSessionID, displayName, parentTurnID, eventType, payload, true); err != nil {
 		logpkg.Warnf("local child attention resolution mailbox persistence failed: parent=%s child=%s path=%s: %v",
 			parentSessionID, childSessionID, childPath, err)
 	}
@@ -3623,19 +3598,10 @@ func (r *localActorRegistry) peekLocalAgentMailbox(ctx context.Context, args too
 		return nil, fmt.Errorf("session id is required")
 	}
 	startedAt := time.Now()
-	afterSeq, err := r.localMailboxAfterSeq(ctx, sessionID, args.AfterSeq)
+	result, err := toolbroker.ReadParentMailboxPage(ctx, r.Host.ParentCoordinator, sessionID, args)
 	if err != nil {
 		return nil, err
 	}
-	wait, err := r.Host.ParentCoordinator.ReadNew(ctx, sessionID, afterSeq, agentmailbox.DefaultWaitReadLimit)
-	if err != nil {
-		return nil, err
-	}
-	result, err := r.localMailboxWaitResult(ctx, sessionID, wait)
-	if err != nil {
-		return nil, err
-	}
-	result.Peek = true
 	return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
 }
 
@@ -3659,56 +3625,11 @@ func (r *localActorRegistry) waitForLocalAgentMailboxResolved(ctx context.Contex
 	// 与主等待段同锚点（见 waitForLocalAgentObserved）：waited_ms 与窗口同一把尺。
 	waitCtx, cancel := context.WithDeadline(ctx, startedAt.Add(timeout))
 	defer cancel()
-	afterSeq, err := r.localMailboxAfterSeq(ctx, sessionID, args.AfterSeq)
-	if err != nil {
-		return nil, err
-	}
-	wait, err := r.Host.ParentCoordinator.WaitNew(waitCtx, sessionID, afterSeq, agentmailbox.DefaultWaitReadLimit, 100*time.Millisecond)
-	if err != nil {
-		return nil, err
-	}
-	result, err := r.localMailboxWaitResult(ctx, sessionID, wait)
+	result, err := toolbroker.ReadParentMailboxPage(waitCtx, r.Host.ParentCoordinator, sessionID, args)
 	if err != nil {
 		return nil, err
 	}
 	return toolbroker.FinalizeAgentWaitResult(result, startedAt), nil
-}
-
-func (r *localActorRegistry) localMailboxAfterSeq(ctx context.Context, sessionID string, afterSeq int64) (int64, error) {
-	if afterSeq > 0 {
-		return afterSeq, nil
-	}
-	return r.Host.ParentCoordinator.Cursor(ctx, sessionID)
-}
-
-func (r *localActorRegistry) localMailboxWaitResult(ctx context.Context, sessionID string, wait agentcoord.WaitResult) (*toolbroker.AgentWaitResult, error) {
-	result := &toolbroker.AgentWaitResult{
-		MatchedSessionID: sessionID,
-		TimedOut:         wait.TimedOut,
-		Mailbox:          &wait,
-	}
-	var latest int64
-	for _, msg := range wait.Messages {
-		if msg.Seq > latest {
-			latest = msg.Seq
-		}
-		result.ReadyIDs = append(result.ReadyIDs, msg.TaskID)
-	}
-	for _, msg := range wait.Attention {
-		if msg.Seq > latest {
-			latest = msg.Seq
-		}
-		result.PendingIDs = append(result.PendingIDs, msg.TaskID)
-	}
-	for _, msg := range wait.Progress {
-		if msg.Seq > latest {
-			latest = msg.Seq
-		}
-	}
-	result.LatestSeq = latest
-	result.ReadyCount = len(wait.Messages)
-	result.PendingCount = len(wait.Attention)
-	return result, nil
 }
 
 func (r *localActorRegistry) subscribeLocalAgentWaitEvents(ctx context.Context, sessionIDs []string) (<-chan struct{}, func()) {

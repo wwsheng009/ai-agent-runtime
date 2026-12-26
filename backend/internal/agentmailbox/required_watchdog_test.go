@@ -6,7 +6,109 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestRequiredWatchdogResumesAfterApproval(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range requiredWatchdogTestStores(t) {
+		t.Run(testStoreName(s), func(t *testing.T) {
+			key := requiredWatchdogTestKey("child")
+			key.ExecutionGeneration = 2
+			_, err := s.(DirectExecutionBindingStore).RegisterDirectRequiredTask(ctx, key)
+			require.NoError(t, err)
+			msg := Message{MessageID: "ask", ParentSessionID: key.ParentSessionID, TaskID: key.TaskID, OriginTurnID: key.OriginTurnID,
+				ExecutionGeneration: 2, Kind: KindAttention, Status: StatusNeedsAttention, ErrorClass: "approval_required"}
+			_, _, err = s.Append(ctx, msg)
+			require.NoError(t, err)
+			probes := 0
+			options := RequiredTaskWatchOptions{Now: time.Now().UTC(), Probe: func(context.Context, RequiredTaskWatchState) (RequiredTaskLiveness, string, error) {
+				probes++
+				return RequiredTaskLivenessAlive, "", nil
+			}}
+			_, err = ReconcileRequiredTasks(ctx, s, options)
+			require.NoError(t, err)
+			require.Zero(t, probes)
+			msg.Kind, msg.Status, msg.ErrorClass = KindProgress, StatusRunning, ""
+			for _, id := range []string{"resolved", "stale"} {
+				msg.MessageID = id
+				if id == "stale" {
+					msg.ExecutionGeneration = 1
+				}
+				_, _, err = s.Append(ctx, msg)
+				require.NoError(t, err)
+			}
+			options.Now = options.Now.Add(time.Minute)
+			_, err = ReconcileRequiredTasks(ctx, s, options)
+			require.NoError(t, err)
+			require.Equal(t, 1, probes)
+		})
+	}
+}
+
+func TestRequiredWatchdogIsolatesTurns(t *testing.T) {
+	ctx := context.Background()
+	for _, store := range requiredWatchdogTestStores(t) {
+		t.Run(testStoreName(store), func(t *testing.T) {
+			bindings := store.(DirectExecutionBindingStore)
+			key := requiredWatchdogTestKey("same-child")
+			now := time.Now().UTC()
+			for _, turn := range []string{"first", "second"} {
+				key.OriginTurnID = turn
+				_, err := bindings.RegisterDirectRequiredTask(ctx, key)
+				require.NoError(t, err)
+				options := RequiredTaskWatchOptions{Now: now, MaxAttempts: 1, Probe: func(context.Context, RequiredTaskWatchState) (RequiredTaskLiveness, string, error) {
+					return RequiredTaskLivenessMissing, "missing", nil
+				}}
+				_, err = ReconcileRequiredTasks(ctx, store, options)
+				require.NoError(t, err)
+				options.Now = now.Add(time.Minute)
+				result, err := ReconcileRequiredTasks(ctx, store, options)
+				require.NoError(t, err)
+				require.Equal(t, 1, result.Attention)
+			}
+			if outbox := NewStoreOutbox(store); outbox != nil {
+				relay := Relay{Mailbox: store, Outbox: outbox, Now: func() time.Time { return now.Add(time.Hour) }}
+				_, err := relay.RunOnce(ctx)
+				require.NoError(t, err)
+			}
+			reports, err := store.ReadAfter(ctx, key.ParentSessionID, ConsumerParent, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, reports, 2)
+			require.NotEqual(t, reports[0].MessageID, reports[1].MessageID)
+			require.NotEqual(t, reports[0].OriginTurnID, reports[1].OriginTurnID)
+		})
+	}
+}
+
+func TestRequiredWatchdogIgnoresStaleWrites(t *testing.T) {
+	ctx := context.Background()
+	for _, store := range requiredWatchdogTestStores(t) {
+		t.Run(testStoreName(store), func(t *testing.T) {
+			bindings := store.(DirectExecutionBindingStore)
+			watch := store.(RequiredTaskWatchStore)
+			key := requiredWatchdogTestKey("same-child")
+			_, err := bindings.RegisterDirectRequiredTask(ctx, key)
+			require.NoError(t, err)
+			old, err := watch.ListPendingRequiredTasks(ctx, time.Now(), 10)
+			require.NoError(t, err)
+			require.Len(t, old, 1)
+			key.ExecutionGeneration++
+			_, err = bindings.RegisterDirectRequiredTask(ctx, key)
+			require.NoError(t, err)
+			_, err = watch.RecordRequiredTaskWatch(ctx, old[0], RequiredTaskWatchUpdate{Attempts: 2})
+			require.ErrorIs(t, err, ErrRequiredTaskWatchMissing)
+			require.ErrorIs(t, watch.MarkRequiredTaskAttention(ctx, old[0], "old"), ErrRequiredTaskWatchMissing)
+			require.ErrorIs(t, watch.SettleRequiredTaskWatch(ctx, old[0], "old"), ErrRequiredTaskWatchMissing)
+			current, err := watch.ListPendingRequiredTasks(ctx, time.Now(), 10)
+			require.NoError(t, err)
+			require.Len(t, current, 1)
+			require.Equal(t, key.ExecutionGeneration, current[0].ExecutionGeneration)
+			require.Zero(t, current[0].Attempts)
+		})
+	}
+}
 
 func requiredWatchdogTestStores(t *testing.T) []Store {
 	t.Helper()

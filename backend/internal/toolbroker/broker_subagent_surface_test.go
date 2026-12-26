@@ -182,6 +182,7 @@ func TestSubagentEventsWithoutTargetReadsAgentMailboxOnly(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, stub.got.MailboxOnly)
+	require.True(t, stub.got.MailboxPreview)
 	require.True(t, stub.got.Peek)
 	require.Nil(t, metadata["mailbox_ack_seq"], "events preview must not acknowledge the parent mailbox")
 	payload, ok := result.(*AgentEventsResult)

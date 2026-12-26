@@ -31,10 +31,12 @@ func TestReportTerminalTeamMailboxFeedsParentMailboxAndTurnGate(t *testing.T) {
 	host := &localChatRuntimeHost{TeamStore: teamStore, AgentMailbox: mailbox}
 	services := team.TerminalRunServices{Store: teamStore, OnTerminal: host.reportTerminalTeamMailbox}
 	taskID := agentmailboxadapter.TeamTaskID(teamID)
+	require.NoError(t, mailbox.RegisterRequiredTask(ctx, parentID, "turn", taskID))
+	coordinator := agentcoord.NewParentCoordinator(mailbox)
+	coordinator.Required = localMailboxRequiredTasks(mailbox, nil, nil)
 
 	// Before the Team finishes, a required Team task keeps the parent turn open.
-	gate := &agentcoord.Gate{Mailbox: mailbox}
-	before, err := gate.Decide(ctx, parentID, []string{taskID}, 0)
+	before, err := coordinator.TurnDecision(ctx, parentID, "turn")
 	require.NoError(t, err)
 	assert.False(t, before.Finalize)
 	assert.Equal(t, []string{taskID}, before.Pending)
@@ -54,14 +56,14 @@ func TestReportTerminalTeamMailboxFeedsParentMailboxAndTurnGate(t *testing.T) {
 	assert.Equal(t, agentmailbox.StatusCompleted, report.Status)
 	assert.Contains(t, report.Summary, "team_status: done")
 
-	after, err := gate.Decide(ctx, parentID, []string{taskID}, 0)
+	after, err := coordinator.TurnDecision(ctx, parentID, "turn")
 	require.NoError(t, err)
 	assert.False(t, after.Finalize, "the report still has to enter the parent context")
 	assert.Equal(t, "unconsumed_results", after.Reason)
 	assert.Equal(t, []string{taskID}, after.MissingResults)
 
 	require.NoError(t, mailbox.Ack(ctx, parentID, agentmailbox.ConsumerParent, report.Seq))
-	consumed, err := gate.Decide(ctx, parentID, []string{taskID}, report.Seq)
+	consumed, err := coordinator.TurnDecision(ctx, parentID, "turn")
 	require.NoError(t, err)
 	assert.True(t, consumed.Finalize)
 	assert.Equal(t, "finalized", consumed.Reason)

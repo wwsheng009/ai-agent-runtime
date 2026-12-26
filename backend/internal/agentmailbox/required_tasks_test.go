@@ -4,7 +4,31 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestTeamRequiredTaskDoesNotImplyDirectBinding(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenSQLiteStore(filepath.Join(t.TempDir(), "required.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+	for _, store := range []RequiredTaskStore{NewMemoryStore(), db} {
+		key := DirectExecutionKey{ParentSessionID: "p", OriginTurnID: "turn", TaskID: "team:run"}
+		require.NoError(t, store.RegisterRequiredTask(ctx, "p", "turn", key.TaskID))
+		require.NoError(t, store.RegisterRequiredTask(ctx, "p", "turn", "legacy-child"))
+		bindings := store.(DirectExecutionBindingStore)
+		_, found, err := bindings.ResolveDirectRequiredTask(ctx, key)
+		require.NoError(t, err)
+		require.False(t, found)
+		all, err := bindings.ListDirectRequiredExecutions(ctx, "p", "turn")
+		require.NoError(t, err)
+		require.Equal(t, []DirectExecutionKey{{ParentSessionID: "p", OriginTurnID: "turn", TaskID: "legacy-child", ExecutionGeneration: 1}}, all)
+		child, err := store.(DirectChildExecutionReader).ListDirectChildExecutions(ctx, "p", key.TaskID, 2)
+		require.NoError(t, err)
+		require.Empty(t, child)
+	}
+}
 
 func TestRequiredTaskStoreMemoryAndSQLite(t *testing.T) {
 	ctx := context.Background()

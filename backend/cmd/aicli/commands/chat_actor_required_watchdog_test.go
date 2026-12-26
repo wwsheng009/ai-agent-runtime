@@ -84,9 +84,10 @@ func primeLocalRequiredWatch(t *testing.T, store agentmailbox.Store, key agentma
 	now := time.Now().UTC()
 	_, err := store.(agentmailbox.RequiredTaskWatchStore).RecordRequiredTaskWatch(context.Background(),
 		agentmailbox.RequiredTaskWatchState{
-			ParentSessionID: key.ParentSessionID,
-			TurnID:          key.OriginTurnID,
-			TaskID:          key.TaskID,
+			ParentSessionID:     key.ParentSessionID,
+			TurnID:              key.OriginTurnID,
+			TaskID:              key.TaskID,
+			ExecutionGeneration: key.ExecutionGeneration,
 		},
 		agentmailbox.RequiredTaskWatchUpdate{
 			Liveness:      agentmailbox.RequiredTaskLivenessIdle,

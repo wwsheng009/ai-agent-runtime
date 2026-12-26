@@ -1,12 +1,70 @@
 package agentmailboxadapter
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 )
+
+func TestPublishAttentionRecoversOnlyUnambiguousDirectEvents(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	key := agentmailbox.DirectExecutionKey{ParentSessionID: "p", OriginTurnID: "turn", TaskID: "child"}
+	_, err := store.RegisterDirectRequiredTask(ctx, key)
+	require.NoError(t, err)
+	legacy := map[string]any{"question_id": "q"}
+	publish := func(payload map[string]any) error {
+		return PublishAttention(ctx, store, "p", "child", "child", "", "turn", "question_requested", payload, false)
+	}
+	require.NoError(t, publish(legacy))
+	require.NotContains(t, legacy, "execution_generation")
+	_, err = store.RegisterDirectRequiredTask(ctx, key)
+	require.NoError(t, err)
+	require.ErrorIs(t, publish(legacy), agentmailbox.ErrDirectExecutionMismatch)
+	require.NoError(t, publish(map[string]any{"question_id": "q", "origin_turn_id": "turn", "execution_generation": 2}))
+	page, err := store.ReadAfter(ctx, "p", agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	require.Equal(t, int64(1), page[0].ExecutionGeneration)
+	require.Equal(t, int64(2), page[1].ExecutionGeneration)
+}
+
+func TestDirectAttentionAndResolutionUseEventGeneration(t *testing.T) {
+	ctx := context.Background()
+	s := agentmailbox.NewMemoryStore()
+	p := agentcoord.NewParentCoordinator(s)
+	p.Required = s.ListRequiredTasks
+	for _, gen := range []int64{1, 2} {
+		_, err := s.RegisterDirectRequiredTask(ctx, agentmailbox.DirectExecutionKey{ParentSessionID: "parent", OriginTurnID: "turn", TaskID: "child", ExecutionGeneration: gen})
+		require.NoError(t, err)
+	}
+	payload := map[string]any{"request_id": "approval", "origin_turn_id": "turn", "execution_generation": float64(2)}
+	msg, ok, err := AttentionReport("parent", "child", "child", "", "old", "approval_requested", payload, time.Now())
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, _, err = s.Append(ctx, msg)
+	require.NoError(t, err)
+	d, err := p.TurnDecision(ctx, "parent", "turn")
+	require.NoError(t, err)
+	require.Equal(t, []string{"child"}, d.Attention)
+	for _, gen := range []int64{1, 2} {
+		payload["execution_generation"] = gen
+		resolved, ok, err := AttentionResolutionReport("parent", "child", "child", "", "old", "approval_resolved", payload, time.Now())
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, _, err = s.Append(ctx, resolved)
+		require.NoError(t, err)
+		d, err = p.TurnDecision(ctx, "parent", "turn")
+		require.NoError(t, err)
+		require.Equal(t, gen == 1, len(d.Attention) > 0)
+		require.False(t, d.Finalize)
+	}
+}
 
 func TestAttentionReportApprovalIsModelVisibleButNotTerminal(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)

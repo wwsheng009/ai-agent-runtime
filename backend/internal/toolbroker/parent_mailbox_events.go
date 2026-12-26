@@ -5,12 +5,61 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 )
 
 const parentMailboxEventType = "child_report"
+
+// ReadParentMailboxPage shares the delivery boundary across CLI and API. A
+// submitted after_seq is a pagination hint, never proof of prior consumption.
+// Start at the durable cursor for forward jumps. Older pages may be replayed
+// because ACK is monotone. ReadAfter also handles gaps from coalesced progress.
+func ReadParentMailboxPage(ctx context.Context, coordinator *agentcoord.ParentCoordinator, sessionID string, args WaitAgentArgs) (*AgentWaitResult, error) {
+	after := args.AfterSeq
+	if after <= 0 || !args.MailboxPreview {
+		cursor, err := coordinator.Cursor(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if after <= 0 || after > cursor {
+			after = cursor
+		}
+	}
+	var wait agentcoord.WaitResult
+	var err error
+	if args.Peek {
+		wait, err = coordinator.ReadNew(ctx, sessionID, after, agentmailbox.DefaultWaitReadLimit)
+	} else {
+		wait, err = coordinator.WaitNew(ctx, sessionID, after, agentmailbox.DefaultWaitReadLimit, 100*time.Millisecond)
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := NewMailboxWaitResult(sessionID, wait)
+	result.Peek = args.Peek
+	return result, nil
+}
+
+func NewMailboxWaitResult(sessionID string, wait agentcoord.WaitResult) *AgentWaitResult {
+	result := &AgentWaitResult{MatchedSessionID: sessionID, TimedOut: wait.TimedOut, Mailbox: &wait}
+	for _, msg := range wait.Messages {
+		result.LatestSeq = max(result.LatestSeq, msg.Seq)
+		result.ReadyIDs = append(result.ReadyIDs, msg.TaskID)
+	}
+	for _, msg := range wait.Attention {
+		result.LatestSeq = max(result.LatestSeq, msg.Seq)
+		result.PendingIDs = append(result.PendingIDs, msg.TaskID)
+	}
+	for _, msg := range wait.Progress {
+		result.LatestSeq = max(result.LatestSeq, msg.Seq)
+	}
+	result.ReadyCount = len(wait.Messages)
+	result.PendingCount = len(wait.Attention)
+	return result
+}
 
 // readParentMailboxEvents is the only no-target subagent_events path. It reads
 // agentmailbox v2 immutable reports through the same wait port as subagent_wait.
@@ -25,9 +74,10 @@ func (b *Broker) readParentMailboxEvents(ctx context.Context, parentSessionID st
 		return nil, nil, fmt.Errorf("parent session id is required")
 	}
 	waitArgs := WaitAgentArgs{
-		SessionID:   parentSessionID,
-		AfterSeq:    request.AfterSeq,
-		MailboxOnly: true,
+		SessionID:      parentSessionID,
+		AfterSeq:       request.AfterSeq,
+		MailboxOnly:    true,
+		MailboxPreview: true,
 	}
 	if request.WaitMs > 0 {
 		waitArgs.TimeoutMs = request.WaitMs

@@ -11,6 +11,15 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
+// Team runs use a reserved namespace in the generic required-task table.
+// Batch and background obligations live in their own ledgers. Only other
+// unbound rows in this table can be legacy first-generation direct children.
+const TeamTaskIDPrefix = "team:"
+
+func IsTeamTaskID(taskID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(taskID), TeamTaskIDPrefix)
+}
+
 // RequiredTaskStore persists the parent-turn task set independently from
 // mailbox messages. A lightweight child is registered here before its actor
 // starts, so TurnGate cannot finalize before that child produces a terminal
@@ -107,7 +116,7 @@ func (s *MemoryStore) ResolveDirectRequiredTask(ctx context.Context, requested D
 	if ok {
 		return binding, true, nil
 	}
-	if key.ExecutionGeneration == 1 {
+	if key.ExecutionGeneration == 1 && !IsTeamTaskID(key.TaskID) {
 		if tasks := s.required[key.ParentSessionID+"\x00"+key.OriginTurnID]; tasks != nil {
 			_, ok = tasks[key.TaskID]
 			if ok {
@@ -142,7 +151,7 @@ func (s *MemoryStore) ListDirectRequiredExecutions(ctx context.Context, parentSe
 		}
 	}
 	for taskID := range s.required[requiredKey] {
-		if len(byTask[taskID]) == 0 {
+		if len(byTask[taskID]) == 0 && !IsTeamTaskID(taskID) {
 			byTask[taskID] = []DirectExecutionKey{{
 				ParentSessionID:     parentSessionID,
 				OriginTurnID:        turnID,
@@ -412,6 +421,9 @@ func (s *SQLiteStore) ResolveDirectRequiredTask(ctx context.Context, requested D
 	WHERE parent_session_id = ? AND origin_turn_id = ? AND task_id = ? AND execution_generation = ?`,
 		key.ParentSessionID, key.OriginTurnID, key.TaskID, key.ExecutionGeneration).Scan(&generation)
 	if err == sql.ErrNoRows {
+		if IsTeamTaskID(key.TaskID) {
+			return key, false, nil
+		}
 		var exists bool
 		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM agent_mailbox_required_tasks
@@ -483,7 +495,7 @@ ORDER BY task_id ASC`, parentSessionID, turnID)
 		if err := requiredRows.Scan(&taskID); err != nil {
 			return nil, err
 		}
-		if _, ok := boundTasks[taskID]; ok {
+		if _, ok := boundTasks[taskID]; ok || IsTeamTaskID(taskID) {
 			continue
 		}
 		out = append(out, DirectExecutionKey{

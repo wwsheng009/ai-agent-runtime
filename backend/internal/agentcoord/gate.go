@@ -54,15 +54,10 @@ func (g *Gate) ready(ctx context.Context, parentSessionID, turnID string, condit
 	if len(normalized.TaskIDs) == 0 {
 		return WaitResult{Satisfied: true, Reason: "satisfied"}, nil
 	}
-	messages, err := g.readTaskMessages(ctx, parentSessionID, normalized.TaskIDs)
+	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, normalized.TaskIDs)
 	if err != nil {
 		return WaitResult{}, err
 	}
-	messages, err = g.filterMessagesForTurn(ctx, parentSessionID, turnID, messages)
-	if err != nil {
-		return WaitResult{}, err
-	}
-	latest := latestMessagesByTask(messages, normalized.TaskIDs)
 	terminalCount := 0
 	attention := make([]agentmailbox.Message, 0)
 	pending := make([]string, 0)
@@ -126,15 +121,10 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 		return Decision{}, ErrMailboxNotConfigured
 	}
 	required := normalizeTaskIDs(requiredTaskIDs)
-	messages, err := g.readTaskMessages(ctx, parentSessionID, required)
+	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, required)
 	if err != nil {
 		return Decision{}, err
 	}
-	messages, err = g.filterMessagesForTurn(ctx, parentSessionID, turnID, messages)
-	if err != nil {
-		return Decision{}, err
-	}
-	latest := latestMessagesByTask(messages, required)
 	terminal := terminalMessages(latest, required)
 	attention := attentionMessages(latest, required)
 	return DecideTurn(TurnInput{
@@ -145,55 +135,56 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 	}), nil
 }
 
-func (g *Gate) filterMessagesForTurn(ctx context.Context, parentSessionID, turnID string, messages []agentmailbox.Message) ([]agentmailbox.Message, error) {
-	turnID = strings.TrimSpace(turnID)
-	if turnID == "" {
-		return messages, nil
+// latestForTurn snapshots the expected identities once. Reduce each page
+// before fetching older history so that a noisy task cannot hide another
+// task's terminal or force the gate to retain every result body.
+func (g *Gate) latestForTurn(ctx context.Context, parent, turn string, tasks []string) (map[string]agentmailbox.Message, error) {
+	if len(tasks) == 0 {
+		return nil, nil
 	}
-	current := messages[:0]
-	for _, message := range messages {
-		if message.OriginTurnID == "" || message.OriginTurnID == turnID {
-			current = append(current, message)
+	turn = strings.TrimSpace(turn)
+	expected := make(map[string]int64, len(tasks))
+	for _, task := range tasks {
+		expected[task] = 0
+	}
+	if resolver, ok := g.Mailbox.(agentmailbox.DirectExecutionBindingStore); ok && turn != "" {
+		keys, err := resolver.ListDirectRequiredExecutions(ctx, parent, turn)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			if generation, wanted := expected[key.TaskID]; wanted && key.ExecutionGeneration > generation {
+				expected[key.TaskID] = key.ExecutionGeneration
+			}
 		}
 	}
-	return g.filterStaleDirectGenerations(ctx, parentSessionID, turnID, current)
-}
-
-// filterStaleDirectGenerations requires reports for a bound direct task to
-// match its current turn and generation exactly, including generation one.
-// Unbound generic/batch tasks are unaffected by other tasks' direct bindings.
-func (g *Gate) filterStaleDirectGenerations(
-	ctx context.Context,
-	parentSessionID, turnID string,
-	messages []agentmailbox.Message,
-) ([]agentmailbox.Message, error) {
-	resolver, ok := g.Mailbox.(agentmailbox.DirectExecutionBindingStore)
-	if !ok || resolver == nil {
-		return messages, nil
+	latest := make(map[string]agentmailbox.Message, len(tasks))
+	consume := func(msg agentmailbox.Message) bool {
+		gen, wanted := expected[msg.TaskID]
+		if !wanted || (turn != "" && msg.OriginTurnID != "" && msg.OriginTurnID != turn) {
+			return true
+		}
+		// Bound direct children require both fields, even in generation one.
+		if gen > 0 && (msg.OriginTurnID != turn || msg.ExecutionGeneration != gen) {
+			return true
+		}
+		keepLatest(latest, msg)
+		return true
 	}
-	executions, err := resolver.ListDirectRequiredExecutions(ctx, parentSessionID, turnID)
-	if err != nil {
-		return nil, err
-	}
-	latestGeneration := make(map[string]int64)
-	for _, execution := range executions {
-		if execution.ExecutionGeneration > latestGeneration[execution.TaskID] {
-			latestGeneration[execution.TaskID] = execution.ExecutionGeneration
+	if reader, ok := g.Mailbox.(agentmailbox.TaskMessagePager); ok {
+		if err := agentmailbox.VisitTaskMessages(ctx, reader, parent, tasks, consume); err != nil {
+			return nil, err
+		}
+	} else {
+		messages, err := g.readAll(ctx, parent)
+		if err != nil {
+			return nil, err
+		}
+		for _, msg := range messages {
+			consume(msg)
 		}
 	}
-	if len(latestGeneration) == 0 {
-		return messages, nil
-	}
-	filtered := make([]agentmailbox.Message, 0, len(messages))
-	for _, message := range messages {
-		generation, ok := latestGeneration[message.TaskID]
-		// Compare the producer's explicit generation; a legacy generation-zero
-		// terminal is not evidence for a generation-one direct execution.
-		if !ok || (message.OriginTurnID == turnID && message.ExecutionGeneration == generation) {
-			filtered = append(filtered, message)
-		}
-	}
-	return filtered, nil
+	return latest, nil
 }
 
 // DecideTurn is the pure finalization rule. A terminal message that arrived
@@ -294,58 +285,23 @@ func (g *Gate) readAll(ctx context.Context, parentSessionID string) ([]agentmail
 	return out, nil
 }
 
-// readTaskMessages prefers the task-scoped store port. The turn gate only needs
-// the latest message for the required task ids, so scanning every unrelated
-// row in a long-lived parent session is both unnecessary and a failure mode:
-// unrelated history could exceed MaxMessages and block finalization forever.
-func (g *Gate) readTaskMessages(ctx context.Context, parentSessionID string, taskIDs []string) ([]agentmailbox.Message, error) {
-	taskIDs = normalizeTaskIDs(taskIDs)
-	if len(taskIDs) == 0 {
-		return nil, nil
-	}
-	if reader, ok := g.Mailbox.(agentmailbox.TaskMessageReader); ok && reader != nil {
-		messages, err := reader.ReadTaskMessages(ctx, parentSessionID, taskIDs, g.maxMessages())
-		if err != nil {
-			return nil, err
+// Pages are scanned newest first. Within a generation a terminal wins over
+// any later non-terminal update, and ties are broken by sequence.
+func keepLatest(latest map[string]agentmailbox.Message, msg agentmailbox.Message) {
+	old, ok := latest[msg.TaskID]
+	if ok {
+		gen, previous := agentmailbox.ExecutionGenerationOf(msg), agentmailbox.ExecutionGenerationOf(old)
+		if gen < previous {
+			return
 		}
-		if len(messages) > g.maxMessages() {
-			return nil, fmt.Errorf("%w: read=%d max=%d", ErrHistoryTooLarge, len(messages), g.maxMessages())
-		}
-		return messages, nil
-	}
-	return g.readAll(ctx, parentSessionID)
-}
-
-func latestMessagesByTask(messages []agentmailbox.Message, taskIDs []string) map[string]agentmailbox.Message {
-	wanted := make(map[string]bool, len(taskIDs))
-	for _, taskID := range taskIDs {
-		wanted[taskID] = true
-	}
-	latest := make(map[string]agentmailbox.Message, len(taskIDs))
-	for _, msg := range messages {
-		if !wanted[msg.TaskID] {
-			continue
-		}
-		existing, ok := latest[msg.TaskID]
-		if !ok {
-			latest[msg.TaskID] = msg
-			continue
-		}
-		if agentmailbox.ExecutionGenerationOf(msg) < agentmailbox.ExecutionGenerationOf(existing) {
-			continue
-		}
-		if agentmailbox.ExecutionGenerationOf(msg) > agentmailbox.ExecutionGenerationOf(existing) {
-			latest[msg.TaskID] = msg
-			continue
-		}
-		if existing.Kind == agentmailbox.KindTerminal && msg.Kind != agentmailbox.KindTerminal {
-			continue
-		}
-		if msg.Kind == agentmailbox.KindTerminal || msg.Seq > existing.Seq {
-			latest[msg.TaskID] = msg
+		if gen == previous {
+			terminal, oldTerminal := msg.Kind == agentmailbox.KindTerminal, old.Kind == agentmailbox.KindTerminal
+			if oldTerminal && !terminal || terminal == oldTerminal && msg.Seq <= old.Seq {
+				return
+			}
 		}
 	}
-	return latest
+	latest[msg.TaskID] = msg
 }
 
 func newerExecutionMessage(existing, candidate agentmailbox.Message) bool {

@@ -3,6 +3,7 @@ package agentmailbox
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -77,7 +78,8 @@ func (s *MemoryStore) appendLocked(normalized Message) (Message, bool, error) {
 		existingProgress := false
 		filtered := session.messages[:0]
 		for _, message := range session.messages {
-			if message.Kind == KindProgress && message.TaskID == normalized.TaskID {
+			if message.Kind == KindProgress && message.TaskID == normalized.TaskID &&
+				message.OriginTurnID == normalized.OriginTurnID && message.ExecutionGeneration == normalized.ExecutionGeneration {
 				existingProgress = true
 				delete(s.byID, mailboxMessageKey(message.ParentSessionID, message.MessageID))
 				continue
@@ -132,6 +134,10 @@ func (s *MemoryStore) ReadAfter(ctx context.Context, parentSessionID, consumer s
 }
 
 func (s *MemoryStore) ReadTaskMessages(ctx context.Context, parentSessionID string, taskIDs []string, limit int) ([]Message, error) {
+	return s.ReadTaskMessagesBefore(ctx, parentSessionID, taskIDs, 0, limit)
+}
+
+func (s *MemoryStore) ReadTaskMessagesBefore(ctx context.Context, parentSessionID string, taskIDs []string, beforeSeq int64, limit int) ([]Message, error) {
 	if err := contextErr(ctx); err != nil {
 		return nil, err
 	}
@@ -156,7 +162,11 @@ func (s *MemoryStore) ReadTaskMessages(ctx context.Context, parentSessionID stri
 		return nil, nil
 	}
 	out := make([]Message, 0, limit)
-	for index := len(session.messages) - 1; index >= 0; index-- {
+	end := len(session.messages)
+	if beforeSeq > 0 {
+		end = sort.Search(end, func(i int) bool { return session.messages[i].Seq >= beforeSeq })
+	}
+	for index := end - 1; index >= 0; index-- {
 		message := session.messages[index]
 		if _, ok := wanted[message.TaskID]; !ok {
 			continue

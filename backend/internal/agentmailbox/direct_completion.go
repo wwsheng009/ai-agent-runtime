@@ -16,6 +16,20 @@ type DirectChildExecutionReader interface {
 	ListDirectChildExecutions(context.Context, string, string, int) ([]DirectExecutionKey, error)
 }
 
+// EventExecutionGeneration accepts both actor-native numbers and JSON replay
+// numbers, rejecting malformed, non-integral or non-positive generations.
+func EventExecutionGeneration(raw any) (int64, error) {
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return 0, ErrDirectExecutionMismatch
+	}
+	generation, err := strconv.ParseInt(string(encoded), 10, 64)
+	if err != nil || generation <= 0 {
+		return 0, ErrDirectExecutionMismatch
+	}
+	return generation, nil
+}
+
 // ResolveDirectCompletionKey gives actor-owned event identity priority over a
 // possibly stale (or newer) session snapshot. Never combine an event's turn with
 // the snapshot's generation. An ambiguous legacy terminal stays uncommitted so
@@ -66,17 +80,11 @@ func ResolveDirectCompletionKey(ctx context.Context, store Store, fallback Direc
 			}
 			return match, nil
 		}
-		if hasGeneration {
-			encoded, err := json.Marshal(rawGeneration)
-			if err != nil {
-				return DirectExecutionKey{}, ErrDirectExecutionMismatch
-			}
-			generation, err := strconv.ParseInt(string(encoded), 10, 64)
-			if err != nil || generation <= 0 {
-				return DirectExecutionKey{}, ErrDirectExecutionMismatch
-			}
-			eventKey.ExecutionGeneration = generation
+		generation, err := EventExecutionGeneration(rawGeneration)
+		if err != nil {
+			return DirectExecutionKey{}, err
 		}
+		eventKey.ExecutionGeneration = generation
 		return resolveDirectExecutionKey(ctx, store, eventKey)
 	}
 	if hasGeneration {
@@ -135,7 +143,7 @@ func (s *MemoryStore) ListDirectChildExecutions(ctx context.Context, parentSessi
 			continue
 		}
 		turn := strings.TrimPrefix(scope, prefix)
-		if _, found := tasks[taskID]; found && !boundTurns[turn] {
+		if _, found := tasks[taskID]; found && !boundTurns[turn] && !IsTeamTaskID(taskID) {
 			keys = append(keys, DirectExecutionKey{
 				ParentSessionID: parentSessionID, OriginTurnID: turn,
 				TaskID: taskID, ExecutionGeneration: 1,
@@ -162,13 +170,13 @@ FROM agent_mailbox_direct_execution_bindings
 WHERE parent_session_id = ? AND task_id = ?
 UNION ALL
 SELECT turn_id, 1 FROM agent_mailbox_required_tasks r
-WHERE parent_session_id = ? AND task_id = ?
+WHERE parent_session_id = ? AND task_id = ? AND ?
   AND NOT EXISTS (
     SELECT 1 FROM agent_mailbox_direct_execution_bindings b
     WHERE b.parent_session_id = r.parent_session_id AND b.origin_turn_id = r.turn_id AND b.task_id = r.task_id
   )
 ORDER BY 1, 2 LIMIT ?`,
-		parentSessionID, taskID, parentSessionID, taskID, NormalizeReadLimit(limit))
+		parentSessionID, taskID, parentSessionID, taskID, !IsTeamTaskID(taskID), NormalizeReadLimit(limit))
 	if err != nil {
 		return nil, err
 	}

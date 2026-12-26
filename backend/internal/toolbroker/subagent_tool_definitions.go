@@ -149,7 +149,7 @@ func subagentSessionToolDefinitions() []types.ToolDefinition {
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"after_seq":  map[string]interface{}{"type": "integer", "description": "Wait only for parent-mailbox reports after this mailbox sequence (use the latest_seq from the previous wait)."},
+					"after_seq":  map[string]interface{}{"type": "integer", "description": "Continue from the previous wait's latest_seq. A forward jump resumes at the first unacknowledged report."},
 					"timeout_ms": map[string]interface{}{"type": "integer", "description": agentguidance.WaitTimeoutArgText(agentcontrol.DefaultWaitTimeoutMs, agentcontrol.MinWaitTimeoutMs, agentcontrol.MaxWaitTimeoutMs)},
 					"peek":       map[string]interface{}{"type": "boolean", "description": "Return one non-blocking snapshot immediately without opening a wait window or consuming the active-wait budget. Use peek only for a cheap readiness check; omit it when you intend to block for completion."},
 				},

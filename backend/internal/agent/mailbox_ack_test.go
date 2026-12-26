@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -71,10 +72,17 @@ func TestFlushPendingMailboxAcksRequiresDurableTranscriptCommit(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	committed := 0
+	commitErr := errors.New("transcript write failed")
+	attempts := 0
 	loop := &ReActLoop{
-		agent:  &Agent{parentCoordinator: agentcoord.NewParentCoordinator(store)},
-		config: &LoopReActConfig{CommitDurableTranscript: func(context.Context, []types.Message) error { committed++; return nil }},
+		agent: &Agent{parentCoordinator: agentcoord.NewParentCoordinator(store)},
+		config: &LoopReActConfig{CommitDurableTranscript: func(context.Context, []types.Message) error {
+			attempts++
+			if attempts == 1 {
+				return commitErr
+			}
+			return nil
+		}},
 		pendingMailboxAcks: []mailboxAck{{
 			sessionID: "parent-1",
 			seq:       1,
@@ -83,9 +91,15 @@ func TestFlushPendingMailboxAcksRequiresDurableTranscriptCommit(t *testing.T) {
 	builder := NewMessageBuilder(nil)
 	builder.Add(*types.NewUserMessage("parent history"))
 
-	require.NoError(t, loop.flushPendingMailboxAcks(ctx, builder, nil, "parent-1"))
-	require.Equal(t, 1, committed)
+	require.ErrorIs(t, loop.flushPendingMailboxAcks(ctx, builder, nil, "parent-1"), commitErr)
 	cursor, err := store.Cursor(ctx, "parent-1", agentmailbox.ConsumerParent)
+	require.NoError(t, err)
+	require.Zero(t, cursor)
+	require.Len(t, loop.pendingMailboxAcks, 1)
+
+	require.NoError(t, loop.flushPendingMailboxAcks(ctx, builder, nil, "parent-1"))
+	require.Equal(t, 2, attempts)
+	cursor, err = store.Cursor(ctx, "parent-1", agentmailbox.ConsumerParent)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), cursor)
 	require.Empty(t, loop.pendingMailboxAcks)

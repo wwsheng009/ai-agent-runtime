@@ -136,6 +136,8 @@ func TestRelayEmitsAttentionAfterMaxAttempts(t *testing.T) {
 		failures:    map[string]int{"m1": 100},
 	}
 	msg := testMessage("m1", "s", "t1", KindTerminal, StatusCompleted)
+	msg.ExecutionGeneration = 2
+	msg.OriginTurnID = "turn"
 	if _, _, err := outbox.Add(ctx, msg); err != nil {
 		t.Fatalf("add outbox: %v", err)
 	}
@@ -164,6 +166,7 @@ func TestRelayEmitsAttentionAfterMaxAttempts(t *testing.T) {
 		t.Fatalf("mailbox messages = (%+v, %v)", messages, err)
 	}
 	if messages[0].Kind != KindAttention || messages[0].Status != StatusNeedsAttention ||
+		messages[0].ExecutionGeneration != msg.ExecutionGeneration || messages[0].OriginTurnID != msg.OriginTurnID ||
 		messages[0].ErrorClass != "delivery_failed" {
 		t.Fatalf("delivery failure attention = %+v", messages[0])
 	}

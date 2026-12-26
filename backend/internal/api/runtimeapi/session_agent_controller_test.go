@@ -987,6 +987,30 @@ func TestSessionAgentController_ReadEventsUsesEventStoreWakeup(t *testing.T) {
 	}
 }
 
+func TestAPIMailboxPreviewAndWaitUseDifferentCursors(t *testing.T) {
+	ctx := context.Background()
+	h := NewHandler(skill.NewRegistry(nil), nil, nil)
+	s := agentmailbox.NewMemoryStore()
+	h.SetAgentMailboxStore(s)
+	defer h.SetAgentMailboxStore(nil)
+	c := &sessionAgentController{handler: h}
+	for _, id := range []string{"first", "second"} {
+		_, _, err := s.Append(ctx, agentmailbox.Message{MessageID: id, ParentSessionID: "parent", TaskID: id, Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted, Summary: id})
+		require.NoError(t, err)
+	}
+	args := toolbroker.WaitAgentArgs{SessionID: "parent", MailboxOnly: true, Peek: true, AfterSeq: 1, MailboxPreview: true}
+	preview, err := c.Wait(ctx, args)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), preview.LatestSeq)
+	args.MailboxPreview = false
+	for _, peek := range []bool{true, false} {
+		args.Peek = peek
+		page, err := c.Wait(ctx, args)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), page.LatestSeq)
+	}
+}
+
 func TestSessionAgentController_WaitWithoutTargetUsesParentMailbox(t *testing.T) {
 	ctx := context.Background()
 	handler := NewHandler(skill.NewRegistry(nil), nil, nil)

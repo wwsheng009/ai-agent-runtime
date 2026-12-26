@@ -616,6 +616,9 @@ type WaitAgentArgs struct {
 	AfterSeq    int64    `json:"after_seq,omitempty"`
 	TimeoutMs   int      `json:"timeout_ms,omitempty"`
 	MailboxOnly bool     `json:"mailbox_only,omitempty"`
+	// MailboxPreview permits arbitrary read-only pagination for subagent_events.
+	// Consuming waits, including peek, must start from a safe ACK boundary.
+	MailboxPreview bool `json:"-"`
 	// Peek requests one non-blocking status/mailbox snapshot. It bypasses the
 	// active-wait window and budget entirely; callers that intend to wait must
 	// omit it and use timeout_ms.

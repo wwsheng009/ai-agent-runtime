@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 )
 
@@ -61,6 +63,37 @@ func TestGateReadyModes(t *testing.T) {
 	quorum, err = gate.Ready(ctx, "parent", WaitCondition{TaskIDs: []string{"a", "b"}, Mode: WaitQuorum, Quorum: 2})
 	if err != nil || !quorum.Satisfied {
 		t.Fatalf("quorum after b = (%+v, %v)", quorum, err)
+	}
+}
+
+func TestGateReadsBeyondSharedTaskPage(t *testing.T) {
+	ctx := context.Background()
+	db, err := agentmailbox.OpenSQLiteStore(":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	for _, store := range []agentmailbox.Store{agentmailbox.NewMemoryStore(), db} {
+		coord := NewParentCoordinator(store)
+		tasks := []string{"quiet", "busy"}
+		coord.Required = func(context.Context, string, string) ([]string, error) { return tasks, nil }
+		var last int64
+		for i := 0; i <= agentmailbox.MaxReadLimit; i++ {
+			msg := mailboxMessage("report-"+itoa(i), "busy", agentmailbox.KindAttention, agentmailbox.StatusNeedsAttention)
+			if i == 0 {
+				msg.TaskID = "quiet"
+			}
+			if i == 0 || i == agentmailbox.MaxReadLimit {
+				msg.Kind = agentmailbox.KindTerminal
+				msg.Status = agentmailbox.StatusCompleted
+			}
+			stored, _, err := store.Append(ctx, msg)
+			require.NoError(t, err)
+			last = stored.Seq
+		}
+		require.NoError(t, coord.Ack(ctx, "parent", last))
+		snapshot, err := coord.Snapshot(ctx, "parent", "turn-1", tasks, WaitCondition{TaskIDs: tasks, Mode: WaitAll})
+		require.NoError(t, err)
+		require.True(t, snapshot.Wait.Satisfied)
+		require.True(t, snapshot.Decision.Finalize)
 	}
 }
 
@@ -237,7 +270,10 @@ func TestLatestMessagesByTaskKeepsTerminalAcrossLaterProgressAndAttention(t *tes
 				messages,
 				{messages[2], messages[1], messages[0]},
 			} {
-				latest := latestMessagesByTask(reports, []string{"a"})
+				latest := make(map[string]agentmailbox.Message)
+				for _, report := range reports {
+					keepLatest(latest, report)
+				}
 				message, ok := latest["a"]
 				if !ok || message.MessageID != "done" || message.Kind != agentmailbox.KindTerminal {
 					t.Fatalf("terminal must remain authoritative after later non-terminal reports: %+v", message)
@@ -252,7 +288,9 @@ func TestLatestMessagesByTaskDoesNotLetLateOlderGenerationWin(t *testing.T) {
 	older.ExecutionGeneration = 1
 	newer := mailboxMessageSeq("generation-2", "a", agentmailbox.KindTerminal, agentmailbox.StatusCompleted, 2)
 	newer.ExecutionGeneration = 2
-	latest := latestMessagesByTask([]agentmailbox.Message{newer, older}, []string{"a"})
+	latest := make(map[string]agentmailbox.Message)
+	keepLatest(latest, newer)
+	keepLatest(latest, older)
 	message, ok := latest["a"]
 	if !ok || message.MessageID != newer.MessageID || message.ExecutionGeneration != 2 {
 		t.Fatalf("late generation one must not replace generation two: %+v", message)

@@ -25,9 +25,8 @@ const (
 	RequiredTaskWatchPhaseSettled   = "settled"
 )
 
-// ErrRequiredTaskWatchMissing reports that the required-task row disappeared
-// between listing and updating (for example the child unregistered on
-// completion). Watchdog callers treat this as convergence, not failure.
+// ErrRequiredTaskWatchMissing means this generation is no longer pending
+// (removed, superseded, or already handled by another watchdog).
 var ErrRequiredTaskWatchMissing = errors.New("agentmailbox: required task watch row is missing")
 
 // RequiredTaskLiveness is the host-injected observation for one required child
@@ -178,12 +177,23 @@ func ReconcileRequiredTasks(ctx context.Context, store Store, options RequiredTa
 		}
 		result.Scanned++
 
-		settled, settledErr := requiredTaskMailboxSettled(ctx, store, task)
+		report, settledErr := requiredTaskMailboxState(ctx, store, task)
 		if settledErr != nil {
 			errs = append(errs, fmt.Errorf("read required task mailbox %s: %w", task.TaskID, settledErr))
 			continue
 		}
-		if settled {
+		if report == KindAttention {
+			// A request can be resolved by a later progress message. Suspend
+			// probing until then without retiring this generation's watch.
+			_, err := watch.RecordRequiredTaskWatch(ctx, task, RequiredTaskWatchUpdate{
+				NextAttemptAt: options.Now.Add(options.PollInterval),
+			})
+			if err != nil && !errors.Is(err, ErrRequiredTaskWatchMissing) {
+				errs = append(errs, fmt.Errorf("defer required task %s: %w", task.TaskID, err))
+			}
+			continue
+		}
+		if report == KindTerminal {
 			if err := watch.SettleRequiredTaskWatch(ctx, task, "mailbox report already recorded"); err != nil && !errors.Is(err, ErrRequiredTaskWatchMissing) {
 				errs = append(errs, fmt.Errorf("settle required task %s: %w", task.TaskID, err))
 				continue
@@ -307,28 +317,22 @@ func requiredTaskWatchBackoff(attempts int, base, max time.Duration) time.Durati
 	return delay
 }
 
-func requiredTaskMailboxSettled(ctx context.Context, store Store, task RequiredTaskWatchState) (bool, error) {
-	reader, ok := store.(TaskMessageReader)
+func requiredTaskMailboxState(ctx context.Context, store Store, task RequiredTaskWatchState) (Kind, error) {
+	reader, ok := store.(TaskMessagePager)
 	if !ok || reader == nil {
-		return false, nil
+		return "", nil
 	}
-	messages, err := reader.ReadTaskMessages(ctx, task.ParentSessionID, []string{task.TaskID}, DefaultReadLimit)
-	if err != nil {
-		return false, err
-	}
-	for index := len(messages) - 1; index >= 0; index-- {
-		message := messages[index]
-		if turnID := strings.TrimSpace(message.OriginTurnID); turnID != "" && turnID != task.TurnID {
-			continue
+	var latest Kind
+	err := VisitTaskMessages(ctx, reader, task.ParentSessionID, []string{task.TaskID}, func(message Message) bool {
+		if message.OriginTurnID != task.TurnID || message.ExecutionGeneration != task.ExecutionGeneration {
+			return true
 		}
-		if task.ExecutionGeneration > 0 && message.ExecutionGeneration != task.ExecutionGeneration {
-			continue
+		if latest == "" || message.Kind == KindTerminal {
+			latest = message.Kind
 		}
-		if message.Kind == KindTerminal || message.Kind == KindAttention {
-			return true, nil
-		}
-	}
-	return false, nil
+		return latest != KindTerminal
+	})
+	return latest, err
 }
 
 func newRequiredTaskAttention(task RequiredTaskWatchState, cause string, now time.Time) Message {
@@ -340,7 +344,7 @@ func newRequiredTaskAttention(task RequiredTaskWatchState, cause string, now tim
 	if detail := truncateDirectCloseError(errors.New(cause)); detail != "" {
 		summary += ": " + detail
 	}
-	messageID := StableMessageID(task.TaskID, task.ParentSessionID, generation, KindAttention, StatusNeedsAttention, "required-watch:stalled")
+	messageID := StableMessageID(task.TaskID, task.ParentSessionID, generation, KindAttention, StatusNeedsAttention, "required-watch:stalled\x00"+task.TurnID)
 	message, err := (Message{
 		MessageID:           messageID,
 		ParentSessionID:     task.ParentSessionID,
@@ -458,17 +462,16 @@ func (s *MemoryStore) RecordRequiredTaskWatch(ctx context.Context, state Require
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	requiredKey := parentSessionID + "\x00" + turnID
-	if _, ok := s.required[requiredKey][taskID]; !ok {
+	if _, ok := s.required[requiredKey][taskID]; !ok || !s.currentWatchGenerationLocked(state, parentSessionID, turnID, taskID) {
 		return RequiredTaskWatchState{}, ErrRequiredTaskWatchMissing
 	}
 	key := requiredTaskWatchMapKey(parentSessionID, turnID, taskID)
 	current, ok := s.requiredWatch[key]
 	if ok && current.Phase != "" && current.Phase != RequiredTaskWatchPhasePending {
-		return RequiredTaskWatchState{}, fmt.Errorf("agentmailbox: required task watch is not pending (phase=%s)", current.Phase)
+		return RequiredTaskWatchState{}, ErrRequiredTaskWatchMissing
 	}
 	updated := state
 	updated.ParentSessionID, updated.TurnID, updated.TaskID = parentSessionID, turnID, taskID
-	updated.ExecutionGeneration = s.latestDirectGenerationLocked(parentSessionID, turnID, taskID)
 	updated.Phase = RequiredTaskWatchPhasePending
 	updated.Liveness = update.Liveness
 	updated.Attempts = update.Attempts
@@ -493,13 +496,16 @@ func (s *MemoryStore) MarkRequiredTaskAttention(ctx context.Context, state Requi
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	requiredKey := parentSessionID + "\x00" + turnID
-	if _, ok := s.required[requiredKey][taskID]; !ok {
+	if _, ok := s.required[requiredKey][taskID]; !ok || !s.currentWatchGenerationLocked(state, parentSessionID, turnID, taskID) {
 		return ErrRequiredTaskWatchMissing
 	}
 	key := requiredTaskWatchMapKey(parentSessionID, turnID, taskID)
 	current := s.requiredWatch[key]
+	if current.Phase != "" && current.Phase != RequiredTaskWatchPhasePending {
+		return ErrRequiredTaskWatchMissing
+	}
 	current.ParentSessionID, current.TurnID, current.TaskID = parentSessionID, turnID, taskID
-	current.ExecutionGeneration = s.latestDirectGenerationLocked(parentSessionID, turnID, taskID)
+	current.ExecutionGeneration = state.ExecutionGeneration
 	current.Phase = RequiredTaskWatchPhaseAttention
 	current.NextAttemptAt = time.Time{}
 	current.LastError = truncateDirectCloseError(errors.New(reason))
@@ -513,6 +519,10 @@ func (s *MemoryStore) MarkRequiredTaskAttention(ctx context.Context, state Requi
 	return nil
 }
 
+func (s *MemoryStore) currentWatchGenerationLocked(state RequiredTaskWatchState, parent, turn, task string) bool {
+	return state.ExecutionGeneration > 0 && state.ExecutionGeneration == s.latestDirectGenerationLocked(parent, turn, task)
+}
+
 func (s *MemoryStore) SettleRequiredTaskWatch(ctx context.Context, state RequiredTaskWatchState, reason string) error {
 	if err := contextErr(ctx); err != nil {
 		return err
@@ -523,12 +533,16 @@ func (s *MemoryStore) SettleRequiredTaskWatch(ctx context.Context, state Require
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.currentWatchGenerationLocked(state, parentSessionID, turnID, taskID) {
+		return ErrRequiredTaskWatchMissing
+	}
 	key := requiredTaskWatchMapKey(parentSessionID, turnID, taskID)
 	current := s.requiredWatch[key]
-	current.ParentSessionID, current.TurnID, current.TaskID = parentSessionID, turnID, taskID
-	if current.ExecutionGeneration <= 0 {
-		current.ExecutionGeneration = state.ExecutionGeneration
+	if current.Phase != "" && current.Phase != RequiredTaskWatchPhasePending {
+		return ErrRequiredTaskWatchMissing
 	}
+	current.ParentSessionID, current.TurnID, current.TaskID = parentSessionID, turnID, taskID
+	current.ExecutionGeneration = state.ExecutionGeneration
 	current.Phase = RequiredTaskWatchPhaseSettled
 	current.NextAttemptAt = time.Time{}
 	current.LastError = truncateDirectCloseError(errors.New(reason))
@@ -643,6 +657,29 @@ func parseMailboxNullTime(value sql.NullString) (time.Time, error) {
 	return parsed.UTC(), nil
 }
 
+// Recheck ownership in the UPDATE itself. A follow-up can reset the same
+// required row while the probe or wake is outside the database.
+const pendingWatchWhere = `
+WHERE parent_session_id = ? AND turn_id = ? AND task_id = ? AND watch_phase = ?
+ AND ? = (SELECT MAX(b.execution_generation) FROM agent_mailbox_direct_execution_bindings b
+          WHERE b.parent_session_id = agent_mailbox_required_tasks.parent_session_id
+            AND b.origin_turn_id = agent_mailbox_required_tasks.turn_id
+            AND b.task_id = agent_mailbox_required_tasks.task_id)`
+
+func checkWatchUpdate(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrRequiredTaskWatchMissing
+	}
+	return nil
+}
+
 func (s *SQLiteStore) RecordRequiredTaskWatch(ctx context.Context, state RequiredTaskWatchState, update RequiredTaskWatchUpdate) (RequiredTaskWatchState, error) {
 	if s == nil || s.db == nil {
 		return RequiredTaskWatchState{}, fmt.Errorf("agentmailbox: durable store unavailable")
@@ -665,31 +702,12 @@ func (s *SQLiteStore) RecordRequiredTaskWatch(ctx context.Context, state Require
 	result, err := s.db.ExecContext(ctx, `
 UPDATE agent_mailbox_required_tasks
 SET watch_liveness = ?, watch_attempts = ?, watch_next_attempt_at = ?,
-    watch_last_error = ?, watch_observed_at = ?
-WHERE parent_session_id = ? AND turn_id = ? AND task_id = ?
-  AND watch_phase = ?`,
+    watch_last_error = ?, watch_observed_at = ?`+pendingWatchWhere,
 		string(update.Liveness), update.Attempts, next,
 		truncateDirectCloseError(errors.New(update.Reason)), observed,
-		parentSessionID, turnID, taskID, RequiredTaskWatchPhasePending)
-	if err != nil {
+		parentSessionID, turnID, taskID, RequiredTaskWatchPhasePending, state.ExecutionGeneration)
+	if err := checkWatchUpdate(result, err); err != nil {
 		return RequiredTaskWatchState{}, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return RequiredTaskWatchState{}, err
-	}
-	if count == 0 {
-		var exists bool
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM agent_mailbox_required_tasks
- WHERE parent_session_id = ? AND turn_id = ? AND task_id = ?)`,
-			parentSessionID, turnID, taskID).Scan(&exists); err != nil {
-			return RequiredTaskWatchState{}, err
-		}
-		if !exists {
-			return RequiredTaskWatchState{}, ErrRequiredTaskWatchMissing
-		}
-		return RequiredTaskWatchState{}, fmt.Errorf("agentmailbox: required task watch is not pending")
 	}
 	updated := state
 	updated.ParentSessionID, updated.TurnID, updated.TaskID = parentSessionID, turnID, taskID
@@ -720,33 +738,11 @@ func (s *SQLiteStore) MarkRequiredTaskAttention(ctx context.Context, state Requi
 	result, err := s.db.ExecContext(ctx, `
 UPDATE agent_mailbox_required_tasks
 SET watch_phase = ?, watch_next_attempt_at = NULL, watch_last_error = ?,
-    watch_liveness = ?, watch_attempts = ?, watch_observed_at = ?
-WHERE parent_session_id = ? AND turn_id = ? AND task_id = ?
-  AND watch_phase = ?`,
+    watch_liveness = ?, watch_attempts = ?, watch_observed_at = ?`+pendingWatchWhere,
 		RequiredTaskWatchPhaseAttention, truncateDirectCloseError(errors.New(reason)),
 		string(state.Liveness), state.Attempts, formatMailboxTime(observed),
-		parentSessionID, turnID, taskID, RequiredTaskWatchPhasePending)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-	var exists bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM agent_mailbox_required_tasks
- WHERE parent_session_id = ? AND turn_id = ? AND task_id = ?)`,
-		parentSessionID, turnID, taskID).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return ErrRequiredTaskWatchMissing
-	}
-	return fmt.Errorf("agentmailbox: required task watch is not pending")
+		parentSessionID, turnID, taskID, RequiredTaskWatchPhasePending, state.ExecutionGeneration)
+	return checkWatchUpdate(result, err)
 }
 
 func (s *SQLiteStore) SettleRequiredTaskWatch(ctx context.Context, state RequiredTaskWatchState, reason string) error {
@@ -760,15 +756,11 @@ func (s *SQLiteStore) SettleRequiredTaskWatch(ctx context.Context, state Require
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `
+	result, err := s.db.ExecContext(ctx, `
 UPDATE agent_mailbox_required_tasks
-SET watch_phase = ?, watch_next_attempt_at = NULL, watch_last_error = ?, watch_observed_at = ?
-WHERE parent_session_id = ? AND turn_id = ? AND task_id = ?`,
+SET watch_phase = ?, watch_next_attempt_at = NULL, watch_last_error = ?, watch_observed_at = ?`+pendingWatchWhere,
 		RequiredTaskWatchPhaseSettled, truncateDirectCloseError(errors.New(reason)),
 		formatMailboxTime(time.Now().UTC()),
-		parentSessionID, turnID, taskID)
-	if err != nil {
-		return err
-	}
-	return nil
+		parentSessionID, turnID, taskID, RequiredTaskWatchPhasePending, state.ExecutionGeneration)
+	return checkWatchUpdate(result, err)
 }

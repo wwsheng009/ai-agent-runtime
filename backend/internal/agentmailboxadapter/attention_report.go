@@ -1,12 +1,69 @@
 package agentmailboxadapter
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 )
+
+// PublishAttention uses the actor's original dispatch identity for both
+// edges. Only a unique binding can recover an untagged direct event. Batch
+// tasks retain their own task identity and do not adopt a direct binding.
+func PublishAttention(ctx context.Context, store agentmailbox.Store, parent, task, child, display, turn, event string, payload map[string]any, resolved bool) error {
+	if task == child {
+		key, err := agentmailbox.ResolveDirectCompletionKey(ctx, store, agentmailbox.DirectExecutionKey{
+			ParentSessionID: parent, OriginTurnID: turn, TaskID: task,
+		}, payload)
+		if err != nil {
+			return err
+		}
+		turn = key.OriginTurnID
+		if _, tagged := payload["execution_generation"]; !tagged && key.ExecutionGeneration > 0 {
+			// Event payloads can be shared with other subscribers.
+			copyPayload := make(map[string]any, len(payload)+1)
+			for k, v := range payload {
+				copyPayload[k] = v
+			}
+			copyPayload["execution_generation"] = key.ExecutionGeneration
+			payload = copyPayload
+		}
+	}
+	build := AttentionReport
+	if resolved {
+		build = AttentionResolutionReport
+	}
+	msg, ok, err := build(parent, task, child, display, turn, event, payload, time.Now().UTC())
+	if err != nil || !ok {
+		return err
+	}
+	return agentmailbox.EnqueueOrAppend(ctx, store, msg)
+}
+
+func attentionIdentity(turn string, payload map[string]any) (string, int64, error) {
+	if raw, ok := payload["origin_turn_id"]; ok {
+		eventTurn, _ := raw.(string)
+		if strings.TrimSpace(eventTurn) == "" {
+			return "", 0, agentmailbox.ErrDirectExecutionMismatch
+		}
+		turn = eventTurn
+	}
+	turn = strings.TrimSpace(turn)
+	if raw, ok := payload["execution_generation"]; ok {
+		gen, err := agentmailbox.EventExecutionGeneration(raw)
+		return turn, gen, err
+	}
+	return turn, 0, nil
+}
+
+func attentionVersion(turn string, generation int64, version string) string {
+	if generation == 0 {
+		return version
+	}
+	return fmt.Sprintf("%s\x00%s\x00%d", version, turn, generation)
+}
 
 // AttentionReport builds the model-visible attention item for a child blocked
 // on approval or input. It is intentionally not a terminal status.
@@ -55,7 +112,11 @@ func AttentionReport(
 		errorClass = "approval_required"
 	}
 	summary = clipMailboxSummary(oneLine(summary))
-	resultVersion := eventType + ":" + requestID
+	turn, generation, err := attentionIdentity(parentTurnID, payload)
+	if err != nil {
+		return agentmailbox.Message{}, false, err
+	}
+	resultVersion := attentionVersion(turn, generation, eventType+":"+requestID)
 	executionVersion := now.UnixNano()
 	if requestID != "" {
 		executionVersion = 0
@@ -74,18 +135,19 @@ func AttentionReport(
 		resultRef = "attention:" + requestID
 	}
 	message := agentmailbox.Message{
-		MessageID:       messageID,
-		ParentSessionID: parentSessionID,
-		OriginTurnID:    strings.TrimSpace(parentTurnID),
-		TaskID:          taskID,
-		ChildID:         childID,
-		DisplayName:     strings.TrimSpace(displayName),
-		Kind:            agentmailbox.KindAttention,
-		Status:          agentmailbox.StatusNeedsAttention,
-		Summary:         summary,
-		ResultRef:       resultRef,
-		ErrorClass:      errorClass,
-		CreatedAt:       now,
+		MessageID:           messageID,
+		ParentSessionID:     parentSessionID,
+		OriginTurnID:        turn,
+		ExecutionGeneration: generation,
+		TaskID:              taskID,
+		ChildID:             childID,
+		DisplayName:         strings.TrimSpace(displayName),
+		Kind:                agentmailbox.KindAttention,
+		Status:              agentmailbox.StatusNeedsAttention,
+		Summary:             summary,
+		ResultRef:           resultRef,
+		ErrorClass:          errorClass,
+		CreatedAt:           now,
 	}
 	normalized, err := message.Normalize()
 	if err != nil {
@@ -131,6 +193,10 @@ func AttentionResolutionReport(
 		summary += ": " + oneLine(text)
 	}
 	summary = clipMailboxSummary(summary)
+	turn, generation, err := attentionIdentity(parentTurnID, payload)
+	if err != nil {
+		return agentmailbox.Message{}, false, err
+	}
 	executionVersion := now.UnixNano()
 	if requestID != "" {
 		executionVersion = 0
@@ -141,19 +207,20 @@ func AttentionResolutionReport(
 		executionVersion,
 		agentmailbox.KindProgress,
 		agentmailbox.StatusRunning,
-		eventType+":"+requestID,
+		attentionVersion(turn, generation, eventType+":"+requestID),
 	)
 	message := agentmailbox.Message{
-		MessageID:       messageID,
-		ParentSessionID: parentSessionID,
-		OriginTurnID:    strings.TrimSpace(parentTurnID),
-		TaskID:          taskID,
-		ChildID:         childID,
-		DisplayName:     firstNonEmptyAttention(displayName, childID),
-		Kind:            agentmailbox.KindProgress,
-		Status:          agentmailbox.StatusRunning,
-		Summary:         summary,
-		CreatedAt:       now,
+		MessageID:           messageID,
+		ParentSessionID:     parentSessionID,
+		OriginTurnID:        turn,
+		ExecutionGeneration: generation,
+		TaskID:              taskID,
+		ChildID:             childID,
+		DisplayName:         firstNonEmptyAttention(displayName, childID),
+		Kind:                agentmailbox.KindProgress,
+		Status:              agentmailbox.StatusRunning,
+		Summary:             summary,
+		CreatedAt:           now,
 	}
 	normalized, err := message.Normalize()
 	if err != nil {

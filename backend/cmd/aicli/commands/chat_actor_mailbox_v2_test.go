@@ -15,8 +15,32 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/shelljob"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestLocalMailboxWaitCannotSkipUnconsumedTerminal(t *testing.T) {
+	ctx := context.Background()
+	store := agentmailbox.NewMemoryStore()
+	coord := agentcoord.NewParentCoordinator(store)
+	registry := &localActorRegistry{Host: &localChatRuntimeHost{AgentMailbox: store, ParentCoordinator: coord}}
+	broker := &toolbroker.Broker{AgentSessions: registry}
+	for _, id := range []string{"first", "second"} {
+		_, _, err := store.Append(ctx, agentmailbox.Message{MessageID: id, ParentSessionID: "parent", TaskID: id,
+			Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted, Summary: id})
+		require.NoError(t, err)
+	}
+	for _, peek := range []bool{true, false} {
+		_, metadata, err := broker.ExecuteToolCall(ctx, "parent", types.ToolCall{ID: "wait", Name: toolbroker.ToolSubagentWait, Args: map[string]any{"after_seq": 1, "peek": peek}})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), metadata["mailbox_ack_seq"])
+	}
+	require.NoError(t, coord.Ack(ctx, "parent", 1))
+	page, err := registry.Wait(ctx, toolbroker.WaitAgentArgs{SessionID: "parent", AfterSeq: 1, MailboxOnly: true, Peek: true})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), page.LatestSeq)
+}
 
 func TestResolveLocalChatAgentMailboxStorePathCreatesRuntimeDirectory(t *testing.T) {
 	session := &ChatSession{SessionDir: filepath.Join(t.TempDir(), "sessions")}
@@ -137,8 +161,7 @@ func TestLocalMailboxRequiredTasksIncludesRegisteredLightweightChild(t *testing.
 }
 
 func TestLocalMailboxWaitResultAcksProgressPage(t *testing.T) {
-	registry := &localActorRegistry{}
-	result, err := registry.localMailboxWaitResult(context.Background(), "parent-1", agentcoord.WaitResult{
+	result := toolbroker.NewMailboxWaitResult("parent-1", agentcoord.WaitResult{
 		Progress: []agentmailbox.Message{{
 			MessageID:       "progress-1",
 			ParentSessionID: "parent-1",
@@ -148,7 +171,6 @@ func TestLocalMailboxWaitResultAcksProgressPage(t *testing.T) {
 			Seq:             9,
 		}},
 	})
-	require.NoError(t, err)
 	require.Equal(t, int64(9), result.LatestSeq)
 }
 

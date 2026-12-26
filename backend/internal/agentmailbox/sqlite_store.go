@@ -496,8 +496,8 @@ func (s *SQLiteStore) Append(ctx context.Context, msg Message) (Message, bool, e
 		var progressCount int
 		if err := tx.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM agent_mailbox_messages
-WHERE parent_session_id = ? AND task_id = ? AND kind = ?`,
-			normalized.ParentSessionID, normalized.TaskID, string(KindProgress)).Scan(&progressCount); err != nil {
+WHERE parent_session_id = ? AND task_id = ? AND kind = ? AND origin_turn_id = ? AND execution_generation = ?`,
+			normalized.ParentSessionID, normalized.TaskID, string(KindProgress), normalized.OriginTurnID, normalized.ExecutionGeneration).Scan(&progressCount); err != nil {
 			return Message{}, false, fmt.Errorf("agentmailbox: count progress: %w", err)
 		}
 		if progressCount == 0 {
@@ -520,8 +520,8 @@ SELECT COUNT(*) FROM agent_mailbox_messages WHERE parent_session_id = ?`,
 	if normalized.Kind == KindProgress {
 		if _, err := tx.ExecContext(ctx, `
 DELETE FROM agent_mailbox_messages
-WHERE parent_session_id = ? AND task_id = ? AND kind = ? AND seq < ?`,
-			normalized.ParentSessionID, normalized.TaskID, string(KindProgress), normalized.Seq); err != nil {
+WHERE parent_session_id = ? AND task_id = ? AND kind = ? AND seq < ? AND origin_turn_id = ? AND execution_generation = ?`,
+			normalized.ParentSessionID, normalized.TaskID, string(KindProgress), normalized.Seq, normalized.OriginTurnID, normalized.ExecutionGeneration); err != nil {
 			return Message{}, false, fmt.Errorf("agentmailbox: coalesce progress: %w", err)
 		}
 	}
@@ -623,6 +623,10 @@ ORDER BY seq ASC LIMIT ?`, parentSessionID, afterSeq, limit)
 }
 
 func (s *SQLiteStore) ReadTaskMessages(ctx context.Context, parentSessionID string, taskIDs []string, limit int) ([]Message, error) {
+	return s.ReadTaskMessagesBefore(ctx, parentSessionID, taskIDs, 0, limit)
+}
+
+func (s *SQLiteStore) ReadTaskMessagesBefore(ctx context.Context, parentSessionID string, taskIDs []string, beforeSeq int64, limit int) ([]Message, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("agentmailbox: sqlite store is not initialized")
 	}
@@ -651,6 +655,10 @@ func (s *SQLiteStore) ReadTaskMessages(ctx context.Context, parentSessionID stri
 	}
 	limit = NormalizeReadLimit(limit)
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(normalizedIDs)), ",")
+	beforeClause := ""
+	if beforeSeq > 0 {
+		beforeClause = " AND seq < ?"
+	}
 	query := `
 	SELECT parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 	kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at
@@ -658,7 +666,7 @@ func (s *SQLiteStore) ReadTaskMessages(ctx context.Context, parentSessionID stri
 	SELECT parent_session_id, seq, message_id, origin_turn_id, execution_generation, task_id, child_id, display_name,
 		kind, status, summary, result_ref, result_body, partial, error_class, retryable, created_at
 	FROM agent_mailbox_messages
-	WHERE parent_session_id = ? AND task_id IN (` + placeholders + `)
+	WHERE parent_session_id = ? AND task_id IN (` + placeholders + `)` + beforeClause + `
 	ORDER BY seq DESC LIMIT ?
 )
 ORDER BY seq ASC`
@@ -666,6 +674,9 @@ ORDER BY seq ASC`
 	args = append(args, parentSessionID)
 	for _, taskID := range normalizedIDs {
 		args = append(args, taskID)
+	}
+	if beforeSeq > 0 {
+		args = append(args, beforeSeq)
 	}
 	args = append(args, limit)
 

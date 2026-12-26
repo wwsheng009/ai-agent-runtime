@@ -135,19 +135,20 @@ func relayDeliveryFailureAttention(msg Message, attempts int, cause error, now t
 		}
 	}
 	attention := Message{
-		MessageID:       StableMessageID(taskID, msg.ChildID, ExecutionGenerationOf(msg), KindAttention, StatusNeedsAttention, "delivery_failed:"+msg.MessageID),
-		ParentSessionID: strings.TrimSpace(msg.ParentSessionID),
-		OriginTurnID:    strings.TrimSpace(msg.OriginTurnID),
-		TaskID:          taskID,
-		ChildID:         strings.TrimSpace(msg.ChildID),
-		DisplayName:     strings.TrimSpace(msg.DisplayName),
-		Kind:            KindAttention,
-		Status:          StatusNeedsAttention,
-		Summary:         summary,
-		ResultRef:       "delivery_failed:" + strings.TrimSpace(msg.MessageID),
-		ErrorClass:      "delivery_failed",
-		Retryable:       true,
-		CreatedAt:       now.UTC(),
+		MessageID:           StableMessageID(taskID, msg.ChildID, ExecutionGenerationOf(msg), KindAttention, StatusNeedsAttention, "delivery_failed:"+msg.MessageID),
+		ParentSessionID:     strings.TrimSpace(msg.ParentSessionID),
+		OriginTurnID:        strings.TrimSpace(msg.OriginTurnID),
+		ExecutionGeneration: msg.ExecutionGeneration,
+		TaskID:              taskID,
+		ChildID:             strings.TrimSpace(msg.ChildID),
+		DisplayName:         strings.TrimSpace(msg.DisplayName),
+		Kind:                KindAttention,
+		Status:              StatusNeedsAttention,
+		Summary:             summary,
+		ResultRef:           "delivery_failed:" + strings.TrimSpace(msg.MessageID),
+		ErrorClass:          "delivery_failed",
+		Retryable:           true,
+		CreatedAt:           now.UTC(),
 	}
 	normalized, err := attention.Normalize()
 	if err != nil {
