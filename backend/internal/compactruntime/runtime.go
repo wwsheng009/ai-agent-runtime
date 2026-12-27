@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	ModeAuto    = agentconfig.CompactModeAuto
-	ModeSummary = agentconfig.CompactModeSummary
-	ModeNative  = agentconfig.CompactModeNative
+	ModeAuto          = agentconfig.CompactModeAuto
+	ModeSummary       = agentconfig.CompactModeSummary
+	ModeNative        = agentconfig.CompactModeNative
+	ModeDeterministic = agentconfig.CompactModeDeterministic
+	ModeHandoff       = "handoff" // manual, read-only; never a model preference
 
 	PhasePreTurn = "pre_turn"
 	PhaseMidTurn = "mid_turn"
@@ -98,11 +100,13 @@ type Status struct {
 	Phase                string
 	Reason               string
 	NativeFallbackReason string
-	ResolvedProvider     string
-	ResolvedModel        string
-	TriggerTokenLimit    int
-	MaxContextTokens     int
-	TokenBefore          int
+	// HandoffText is a manual response only. Never copy it into events or errors.
+	HandoffText       string `json:"-"`
+	ResolvedProvider  string
+	ResolvedModel     string
+	TriggerTokenLimit int
+	MaxContextTokens  int
+	TokenBefore       int
 }
 
 // Adapter performs one concrete compaction mode.
@@ -238,7 +242,7 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	if result.Mode == "" {
 		result.Mode = limit.Mode
 	}
-	if r.contextManager != nil {
+	if r.contextManager != nil && limit.Mode != ModeDeterministic {
 		phase := normalizedPhase(req.Phase)
 		refresh, _ := r.contextManager.RefreshMemoryAfterCompaction(ctx, contextmgr.MemoryRefreshRequest{
 			SessionID: req.SessionID,
@@ -401,7 +405,7 @@ func (r *Runtime) adapterForMode(mode string) (Adapter, string) {
 		return nil, "compact_runtime_unavailable"
 	}
 	switch mode {
-	case ModeSummary:
+	case ModeSummary, ModeDeterministic:
 		if r.summary == nil {
 			return nil, "summary_adapter_unavailable"
 		}
@@ -431,7 +435,15 @@ func resolveAutoCompactMode(requestedMode, capabilityMode string, supportsNative
 	return ModeSummary
 }
 
-// ParseMode validates a compact command or model capability. Only an omitted
+// ParseCommandMode additionally admits read-only handoff previews.
+func ParseCommandMode(raw string) (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(raw), ModeHandoff) {
+		return ModeHandoff, true
+	}
+	return ParseMode(raw)
+}
+
+// ParseMode validates a compaction strategy. Only an omitted
 // mode implies auto; unknown values must not silently select another adapter.
 func ParseMode(raw string) (string, bool) {
 	mode, ok := agentconfig.NormalizeAutoCompactMode(raw)

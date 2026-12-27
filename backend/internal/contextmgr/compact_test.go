@@ -44,7 +44,8 @@ func TestCompactMessagesRetainsLatestAndCriticalHandoffInfo(t *testing.T) {
 	content := message.Content
 
 	require.Contains(t, content, "user request 16")
-	require.NotContains(t, content, "\n- user request 1 ")
+	require.Contains(t, content, "Original objective:\n- user request 1 ")
+	require.NotContains(t, content, "\n- user request 2 ")
 	require.Contains(t, content, "Durable session context:")
 	require.Contains(t, content, "keep compact handoff usable")
 	require.Contains(t, content, "Preserve path references")

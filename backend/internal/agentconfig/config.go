@@ -1677,9 +1677,10 @@ func expandEnvVars(content string) string {
 }
 
 const (
-	CompactModeAuto    = "auto"
-	CompactModeSummary = "summary"
-	CompactModeNative  = "native"
+	CompactModeAuto          = "auto"
+	CompactModeSummary       = "summary"
+	CompactModeNative        = "native"
+	CompactModeDeterministic = "deterministic"
 )
 
 // NormalizeAutoCompactMode keeps an unset override distinct from explicit auto
@@ -1687,7 +1688,7 @@ const (
 func NormalizeAutoCompactMode(raw string) (string, bool) {
 	mode := strings.ToLower(strings.TrimSpace(raw))
 	switch mode {
-	case "", CompactModeAuto, CompactModeSummary, CompactModeNative:
+	case "", CompactModeAuto, CompactModeSummary, CompactModeNative, CompactModeDeterministic:
 		return mode, true
 	default:
 		return "", false
@@ -1697,7 +1698,7 @@ func NormalizeAutoCompactMode(raw string) (string, bool) {
 func validateAutoCompactModes(provider string, capabilities map[string]ModelCapabilitySpec) error {
 	for model, spec := range capabilities {
 		if _, ok := NormalizeAutoCompactMode(spec.AutoCompactMode); !ok {
-			return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s.auto_compact_mode: expected auto, summary or native, got %q", provider, model, spec.AutoCompactMode)
+			return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s.auto_compact_mode: expected auto, summary, native or deterministic, got %q", provider, model, spec.AutoCompactMode)
 		}
 	}
 	return nil

@@ -1311,7 +1311,9 @@ func (m *Manager) matchSummaryCheckpoints(ctx context.Context, sessionID string,
 		bestIndex := -1
 		bestLength := 0
 		for index, checkpoint := range checkpoints {
-			if strings.TrimSpace(checkpoint.Reason) != summaryCheckpointSegmentReason {
+			if strings.TrimSpace(checkpoint.Reason) != summaryCheckpointSegmentReason ||
+				checkpoint.Metadata["summary_version"] != SummaryVersion || checkpoint.Metadata["summary_scope"] != "window" ||
+				checkpoint.Metadata["summary_source"] != "deterministic" {
 				continue
 			}
 			start, end, ok := ledgerCheckpointRange(checkpoint)
@@ -1322,7 +1324,7 @@ func (m *Manager) matchSummaryCheckpoints(ctx context.Context, sessionID string,
 			if segmentLength <= 0 {
 				continue
 			}
-			if checkpoint.HistoryHash != hashHistory(older[start:end]) {
+			if checkpoint.HistoryHash == "" || checkpoint.HistoryHash != SummaryHistoryHash(older[start:end]) {
 				continue
 			}
 			if strings.TrimSpace(summaryTextFromCheckpoint(checkpoint)) == "" {
@@ -1384,11 +1386,14 @@ func (m *Manager) saveSummaryCheckpointSegment(ctx context.Context, sessionID, t
 		SessionID:    sessionID,
 		TaskID:       normalizedTaskID,
 		Reason:       summaryCheckpointSegmentReason,
-		HistoryHash:  hashHistory(segment),
+		HistoryHash:  SummaryHistoryHash(segment),
 		MessageCount: len(segment),
 		Metadata: map[string]interface{}{
 			"source_messages":               len(segment),
 			compactionSummaryTextKey:        summaryText,
+			"summary_version":               SummaryVersion,
+			"summary_source":                "deterministic",
+			"summary_scope":                 "window",
 			ledgerCheckpointSegmentStartKey: segmentStart,
 			ledgerCheckpointSegmentEndKey:   segmentStart + len(segment),
 		},
@@ -1549,6 +1554,8 @@ func compactionPromptMessage(summaryText, checkpointID string, segmentStart, seg
 	}
 	message := types.NewAssistantMessage(summaryText)
 	message.Metadata["context_stage"] = "compaction"
+	message.Metadata["summary_source"] = "deterministic"
+	message.Metadata["summary_version"] = SummaryVersion
 	if strings.TrimSpace(checkpointID) != "" {
 		message.Metadata["checkpoint_id"] = strings.TrimSpace(checkpointID)
 	}

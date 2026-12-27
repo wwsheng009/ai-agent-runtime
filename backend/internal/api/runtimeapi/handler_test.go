@@ -773,7 +773,7 @@ func TestSessionCompactCommandModes(t *testing.T) {
 	cfg.Agent.DefaultProvider, cfg.Agent.DefaultModel = provider.name, "gpt-5"
 	handler.SetRuntimeConfig(cfg, "")
 
-	for _, mode := range []string{"local", "remote", "native", "summary", "auto", ""} {
+	for _, mode := range []string{"local", "remote", "native", "summary", "auto", "", "deterministic", "handoff"} {
 		t.Run(mode, func(t *testing.T) {
 			session, err := sessions.Create(context.Background(), "compact-user")
 			require.NoError(t, err)
@@ -788,16 +788,31 @@ func TestSessionCompactCommandModes(t *testing.T) {
 			router.ServeHTTP(rec, req)
 			if mode == "local" || mode == "remote" {
 				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-				require.Contains(t, rec.Body.String(), "auto, summary or native")
+				require.Contains(t, rec.Body.String(), "auto, summary, native, deterministic or handoff")
 				require.Len(t, provider.requests, before)
 				return
 			}
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			var response struct {
-				Status struct{ Mode, Reason string }
-				Result *struct{ Mode string }
+				Status  struct{ Mode, Reason string }
+				Result  *struct{ Mode string }
+				Handoff string `json:"handoff_text"`
 			}
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			if mode == "handoff" {
+				require.Nil(t, response.Result)
+				require.Contains(t, response.Handoff, "request")
+				require.Contains(t, response.Handoff, "response")
+				require.Len(t, provider.requests, before)
+				return
+			}
+			require.Empty(t, response.Handoff)
+			if mode == "deterministic" {
+				require.NotNil(t, response.Result)
+				require.Equal(t, mode, response.Result.Mode)
+				require.Len(t, provider.requests, before)
+				return
+			}
 			if mode == "native" {
 				require.Equal(t, "native", response.Status.Mode)
 				require.Equal(t, "remote_compact_unsupported", response.Status.Reason)
@@ -812,6 +827,36 @@ func TestSessionCompactCommandModes(t *testing.T) {
 			require.Equal(t, "summary", provider.requests[before].Metadata["compact_mode"])
 		})
 	}
+
+	t.Run("rejected_history_returns_read_only_handoff", func(t *testing.T) {
+		ctx := context.Background()
+		session, err := sessions.Create(ctx, "compact-user")
+		require.NoError(t, err)
+		session.ReplaceHistory([]types.Message{*types.NewUserMessage("latest goal"), *types.NewAssistantMessage("visible progress")})
+		require.NoError(t, sessions.Update(ctx, session))
+		history := session.GetMessages()
+		provider.streamErr = fmt.Errorf(`HTTP 400: {"error":{"code":"invalid_vault_reference","message":"private provider detail"}}`)
+		before := len(provider.requests)
+		req := httptest.NewRequest(http.MethodPost, "/api/runtime/sessions/"+session.ID+"/runtime/commands", strings.NewReader(`{"type":"compact"}`))
+		addRuntimeAdminTestToken(req)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var response struct {
+			Status  struct{ Reason string }
+			Result  any
+			Handoff string `json:"handoff_text"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.Nil(t, response.Result)
+		require.Equal(t, "upstream_history_reference_invalid", response.Status.Reason)
+		require.Contains(t, response.Handoff, "latest goal")
+		require.NotContains(t, rec.Body.String(), "private provider detail")
+		require.Len(t, provider.requests, before+1)
+		reloaded, err := sessions.GetSession(ctx, session.ID)
+		require.NoError(t, err)
+		require.Equal(t, history, reloaded.GetMessages())
+	})
 }
 
 func newAgentChatCompactFixture(t *testing.T) (*mux.Router, *testLLMProvider, *chat.SessionManager, *chat.Session) {

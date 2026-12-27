@@ -7947,6 +7947,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	}
 
 	completedPayload := cloneInterfaceMap(startedPayload)
+	completedPayload["trigger_reason"] = reason
 	completedPayload["mode"] = firstNonEmptyTrimmed(result.Mode, status.Mode)
 	completedPayload["token_after"] = result.TokenAfter
 	completedPayload["message_count_after"] = len(result.ReplacementHistory)
@@ -7954,8 +7955,11 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	completedPayload["usage_source"] = result.UsageSource
 	summarySource := midTurnCompactionSummarySource(result)
 	completedPayload["summary_source"] = summarySource
-	completedPayload["semantic_checkpoint"] = summarySource != "deterministic_fallback"
-	if summarySource == "deterministic_fallback" {
+	local := summarySource == "deterministic_fallback" || summarySource == compactruntime.ModeDeterministic
+	completedPayload["semantic_checkpoint"] = !local
+	if summarySource == compactruntime.ModeDeterministic {
+		completedPayload["reason"] = "deterministic_checkpoint_installed"
+	} else if local {
 		completedPayload["reason"] = "deterministic_checkpoint_fallback_installed"
 	} else {
 		completedPayload["reason"] = "semantic_checkpoint_installed"

@@ -1355,9 +1355,9 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 	case "compact":
 		// 手动 compact 完全委托 actor.Compact（内部走 handleCompactSession）：
 		// 这里只做 mode 归一化与结果映射，skipped（result==nil 且无 err）也算成功。
-		mode, ok := compactruntime.ParseMode(req.Mode)
+		mode, ok := compactruntime.ParseCommandMode(req.Mode)
 		if !ok {
-			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unsupported compact mode: expected auto, summary or native"))
+			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unsupported compact mode: expected auto, summary, native, deterministic or handoff"))
 			return
 		}
 		result, status, err := actor.Compact(r.Context(), mode)
@@ -1398,6 +1398,9 @@ func compactCommandPayload(result *compactruntime.Result, status compactruntime.
 		"result": nil,
 	}
 	if result == nil {
+		if status.HandoffText != "" {
+			payload["handoff_text"] = status.HandoffText
+		}
 		return payload
 	}
 
@@ -1412,19 +1415,20 @@ func compactCommandPayload(result *compactruntime.Result, status compactruntime.
 		usage = result.Usage
 	}
 	payload["result"] = map[string]interface{}{
-		"mode":                result.Mode,
-		"phase":               result.Phase,
-		"reason":              "",
-		"provider":            result.ResolvedProvider,
-		"model":               result.ResolvedModel,
-		"trigger_token_limit": result.TriggerTokenLimit,
-		"max_context_tokens":  result.MaxContextTokens,
-		"token_before":        result.TokenBefore,
-		"token_after":         result.TokenAfter,
-		"compacted_messages":  result.CompactedMessages,
-		"checkpoint_ids":      checkpointIDs,
-		"usage_source":        result.UsageSource,
-		"usage":               usage,
+		"mode":                   result.Mode,
+		"phase":                  result.Phase,
+		"reason":                 "",
+		"provider":               result.ResolvedProvider,
+		"model":                  result.ResolvedModel,
+		"trigger_token_limit":    result.TriggerTokenLimit,
+		"max_context_tokens":     result.MaxContextTokens,
+		"token_before":           result.TokenBefore,
+		"token_after":            result.TokenAfter,
+		"compacted_messages":     result.CompactedMessages,
+		"checkpoint_ids":         checkpointIDs,
+		"usage_source":           result.UsageSource,
+		"native_fallback_reason": status.NativeFallbackReason,
+		"usage":                  usage,
 		// 2026-10-14：CLI（aicli chat --runtime-server）在 server 模式执行
 		// /compact 时用这两个字段还原展示信息（替换历史条数 / 漂移与修正），
 		// 附加字段向后兼容，Web 端不消费。

@@ -22,180 +22,14 @@ func compactMessagesWithContinuation(messages []types.Message, continued bool) *
 		return nil
 	}
 
-	const (
-		userBudget         = 1400
-		assistantBudget    = 1600
-		toolBudget         = 2200
-		failureBudget      = 1200
-		constraintBudget   = 1000
-		referenceBudget    = 1200
-		remainingBudget    = 1000
-		durableBudget      = 1400
-		priorSummaryBudget = 2400
-		knowledgeBudget    = 400
-	)
-
-	userItems := make([]string, 0, 12)
-	assistantItems := make([]string, 0, 16)
-	decisionItems := make([]string, 0, 8)
-	toolItems := make([]string, 0, 20)
-	failureItems := make([]string, 0, 10)
-	constraintItems := make([]string, 0, 10)
-	referenceItems := make([]string, 0, 12)
-	remainingItems := make([]string, 0, 10)
-	durableItems := make([]string, 0, 8)
-	priorSummaryItems := make([]string, 0, 4)
-	knowledgeItems := make([]string, 0, 4)
-
-	for _, message := range messages {
-		content := strings.TrimSpace(message.Content)
-		stage := strings.ToLower(strings.TrimSpace(message.Metadata.GetString("context_stage", "")))
-		if stage == "compaction" {
-			if content != "" {
-				priorSummaryItems = appendWithinBudgetLatest(priorSummaryItems, summarizeLine(content, 900), 3, priorSummaryBudget)
-			}
-			continue
-		}
-		if isDurablePromptStage(stage) {
-			if content != "" {
-				durableItems = appendWithinBudgetLatest(durableItems, durablePromptStageLabel(stage)+": "+summarizeLine(content, 280), 6, durableBudget)
-				constraintItems = appendManyWithinBudgetLatest(constraintItems, extractConstraintHints(content), 8, constraintBudget)
-				remainingItems = appendManyWithinBudgetLatest(remainingItems, extractRemainingHints(content), 8, remainingBudget)
-			}
-			continue
-		}
-		if stage == knowledgeStage {
-			// Phase 6 切片 6：knowledge 块**不进摘要正文**（正文按知识版本逐轮
-			// 重生成；把旧正文带进摘要会在版本漂移后变成 stale 注入，破坏
-			// stale_item_injected=0）。只留一行有界审计痕迹。
-			if trace := knowledgeCompactionTrace(message.Metadata); trace != "" {
-				knowledgeItems = appendWithinBudgetLatest(knowledgeItems, trace, 2, knowledgeBudget)
-			}
-			continue
-		}
-		if stage != "" {
-			continue
-		}
-		switch message.Role {
-		case "user", "developer":
-			if content != "" {
-				userItems = appendWithinBudgetLatest(userItems, summarizeLine(content, 240), 10, userBudget)
-				constraintItems = appendManyWithinBudgetLatest(constraintItems, extractConstraintHints(content), 8, constraintBudget)
-				remainingItems = appendManyWithinBudgetLatest(remainingItems, extractRemainingHints(content), 8, remainingBudget)
-				referenceItems = appendManyWithinBudgetLatest(referenceItems, extractReferenceHints(content), 10, referenceBudget)
-			}
-		case "assistant":
-			if len(message.ToolCalls) > 0 {
-				names := make([]string, 0, len(message.ToolCalls))
-				for _, call := range message.ToolCalls {
-					if call.Name != "" {
-						names = append(names, call.Name)
-					}
-					referenceItems = appendManyWithinBudgetLatest(referenceItems, extractToolCallReferences(call), 10, referenceBudget)
-				}
-				if len(names) > 0 {
-					toolItems = appendWithinBudgetLatest(toolItems, "assistant requested tools: "+strings.Join(names, ", "), 12, toolBudget)
-				}
-			}
-			if content != "" {
-				summary := summarizeLine(content, 220)
-				if looksLikeDecision(strings.ToLower(content)) {
-					decisionItems = appendWithinBudgetLatest(decisionItems, summary, 8, assistantBudget)
-				} else {
-					assistantItems = appendWithinBudgetLatest(assistantItems, summary, 12, assistantBudget)
-				}
-				constraintItems = appendManyWithinBudgetLatest(constraintItems, extractConstraintHints(content), 8, constraintBudget)
-				remainingItems = appendManyWithinBudgetLatest(remainingItems, extractRemainingHints(content), 8, remainingBudget)
-				referenceItems = appendManyWithinBudgetLatest(referenceItems, extractReferenceHints(content), 10, referenceBudget)
-				if looksLikeFailure(strings.ToLower(content)) {
-					failureItems = appendWithinBudgetLatest(failureItems, summary, 8, failureBudget)
-				}
-			}
-		case "tool":
-			if content != "" {
-				toolItems = appendWithinBudgetLatest(toolItems, summarizeLine(content, 260), 16, toolBudget)
-				referenceItems = appendManyWithinBudgetLatest(referenceItems, extractReferenceHints(content), 10, referenceBudget)
-			}
-			toolErr := strings.TrimSpace(message.Metadata.GetString("tool_error", ""))
-			if toolErr == "" && looksLikeFailure(strings.ToLower(content)) {
-				toolErr = content
-			}
-			if toolErr != "" {
-				failureItems = appendWithinBudgetLatest(failureItems, summarizeLine(toolErr, 260), 8, failureBudget)
-			}
-		}
+	text := BuildRuleSummary(messages, RuleSummaryOptions{window: true, continued: continued})
+	if text == "" {
+		return nil
 	}
-
-	lines := []string{compactionHeading(continued)}
-	if len(priorSummaryItems) > 0 {
-		lines = append(lines, "Prior compacted context:")
-		for _, item := range priorSummaryItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(userItems) > 0 {
-		lines = append(lines, "Current goal / recent user requests:")
-		for _, item := range userItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(durableItems) > 0 {
-		lines = append(lines, "Durable session context:")
-		for _, item := range durableItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(knowledgeItems) > 0 {
-		lines = append(lines, "Knowledge injections (re-derived each turn; body not carried):")
-		for _, item := range knowledgeItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(constraintItems) > 0 {
-		lines = append(lines, "Constraints and preferences:")
-		for _, item := range constraintItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(decisionItems) > 0 {
-		lines = append(lines, "Key decisions:")
-		for _, item := range decisionItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(assistantItems) > 0 {
-		lines = append(lines, "Assistant progress:")
-		for _, item := range assistantItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(toolItems) > 0 {
-		lines = append(lines, "Tool outcomes:")
-		for _, item := range toolItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(referenceItems) > 0 {
-		lines = append(lines, "Critical references:")
-		for _, item := range referenceItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(failureItems) > 0 {
-		lines = append(lines, "Failures to account for:")
-		for _, item := range failureItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(remainingItems) > 0 {
-		lines = append(lines, "Remaining work:")
-		for _, item := range remainingItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-
-	message := types.NewAssistantMessage(strings.Join(lines, "\n"))
+	message := types.NewAssistantMessage(text)
 	message.Metadata["context_stage"] = "compaction"
+	message.Metadata["summary_source"] = "deterministic"
+	message.Metadata["summary_version"] = SummaryVersion
 	message.Metadata["source_messages"] = len(messages)
 	return message
 }
@@ -323,13 +157,6 @@ func selectObservationsForMode(mem *memory.Memory, observations []types.Observat
 	}
 }
 
-func appendLimited(items []string, item string, limit int) []string {
-	if strings.TrimSpace(item) == "" || len(items) >= limit {
-		return items
-	}
-	return append(items, item)
-}
-
 func appendWithinBudgetLatest(items []string, item string, maxItems, maxRunes int) []string {
 	item = strings.TrimSpace(item)
 	if item == "" || maxItems <= 0 || maxRunes <= 0 {
@@ -352,14 +179,7 @@ func appendWithinBudgetLatest(items []string, item string, maxItems, maxRunes in
 	return append([]string(nil), items[start:]...)
 }
 
-func appendManyWithinBudgetLatest(items []string, more []string, maxItems, maxRunes int) []string {
-	for _, item := range more {
-		items = appendWithinBudgetLatest(items, item, maxItems, maxRunes)
-	}
-	return items
-}
-
-func isDurablePromptStage(stage string) bool {
+func IsDurablePromptStage(stage string) bool {
 	// 注意：**不得**把 "knowledge" 加进本集合。knowledge 块按知识版本逐轮重生成；
 	// 当作 durable 跨压缩携带会让旧正文在版本漂移后留在 prompt 里，成为
 	// stale 注入向量（Phase 6 硬门槛 stale_item_injected=0）。摘要只保留
@@ -446,6 +266,11 @@ func extractConstraintHints(text string) []string {
 			strings.Contains(lower, "preference") ||
 			strings.Contains(lower, "require") ||
 			strings.Contains(lower, "必须") ||
+			strings.Contains(lower, "不得") ||
+			strings.Contains(lower, "不允许") ||
+			strings.Contains(lower, "避免") ||
+			strings.Contains(lower, "仅限") ||
+			strings.Contains(lower, "优先") ||
 			strings.Contains(lower, "不要") ||
 			strings.Contains(lower, "禁止") ||
 			strings.Contains(lower, "只能") {
@@ -459,7 +284,12 @@ func extractRemainingHints(text string) []string {
 	out := make([]string, 0, 4)
 	for _, line := range splitPromptLines(text) {
 		lower := strings.ToLower(line)
-		if strings.Contains(lower, "todo") ||
+		if strings.HasPrefix(lower, "- [x]") || strings.HasPrefix(lower, "* [x]") ||
+			strings.HasPrefix(lower, "已完成") || strings.HasPrefix(lower, "已取消") ||
+			strings.HasSuffix(lower, "todos:") || strings.HasPrefix(lower, "no remaining") {
+			continue
+		}
+		if strings.HasPrefix(lower, "todo:") ||
 			strings.Contains(lower, "next step") ||
 			strings.Contains(lower, "remaining") ||
 			strings.Contains(lower, "still need") ||
@@ -482,7 +312,8 @@ func extractToolCallReferences(call types.ToolCall) []string {
 	keys := []string{
 		"path", "file_path", "filepath", "file", "cwd", "workdir",
 		"command", "cmd", "url", "query", "pattern", "target",
-		"session_id", "team_id", "goal_id", "id",
+		"session_id", "team_id", "goal_id", "id", "job_id", "task_id",
+		"turn_id", "artifact_id", "checkpoint_id", "paths", "file_paths",
 	}
 	out := make([]string, 0, len(keys))
 	name := strings.TrimSpace(call.Name)
@@ -511,7 +342,7 @@ func extractReferenceHints(text string) []string {
 	}
 	candidates := make([]string, 0, 8)
 	for _, token := range strings.Fields(text) {
-		token = strings.Trim(token, "`,\"'()[]{}<>")
+		token = strings.Trim(token, "`,\"'()[]{}<>。，；;")
 		if token == "" {
 			continue
 		}
@@ -544,8 +375,16 @@ func looksLikeReferenceToken(token string) bool {
 	if strings.ContainsAny(token, `/\`) && len(token) >= 3 {
 		return true
 	}
-	if strings.HasPrefix(token, "evt_") || strings.HasPrefix(token, "goal_") || strings.HasPrefix(token, "session-") || strings.HasPrefix(token, "team-") {
-		return true
+	for _, prefix := range []string{"evt_", "goal_", "session-", "team-", "session_", "team_", "job_", "turn_", "task_", "art_", "checkpoint_"} {
+		if strings.HasPrefix(token, prefix) {
+			return true
+		}
+	}
+	if _, ext, ok := strings.Cut(token, "."); ok {
+		switch strings.ToLower(ext) {
+		case "go", "md", "py", "rs", "js", "ts", "tsx", "json", "yaml", "yml", "sql", "toml", "sh", "txt", "mod", "sum":
+			return true
+		}
 	}
 	return false
 }

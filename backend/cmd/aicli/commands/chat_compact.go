@@ -71,7 +71,7 @@ func executeManualChatCompact(session *ChatSession, requestedMode string) (*chat
 	}
 
 	result, status, err := actor.Compact(ctx, requestedMode)
-	if err != nil {
+	if err != nil || status.HandoffText != "" || status.Mode == compactruntime.ModeHandoff {
 		return &chatCompactReport{
 			RequestedMode: requestedMode,
 			Result:        result,
@@ -151,9 +151,9 @@ func attachChatCompactLineage(report *chatCompactReport, session *ChatSession) {
 }
 
 func normalizeChatCompactMode(value string) (string, error) {
-	mode, ok := compactruntime.ParseMode(value)
+	mode, ok := compactruntime.ParseCommandMode(value)
 	if !ok {
-		return "", fmt.Errorf("无效的压缩模式: %s（可选值: auto|summary|native）", value)
+		return "", fmt.Errorf("无效的压缩模式: %s（可选值: auto|summary|native|deterministic|handoff）", value)
 	}
 	return mode, nil
 }
@@ -171,6 +171,13 @@ func formatChatCompactReport(report *chatCompactReport) string {
 	}
 
 	if report.Result == nil {
+		if text := report.Status.HandoffText; text != "" {
+			hint := "本地交接摘要（原会话未修改）。请检查后复制到新会话："
+			if reason := report.Status.Reason; reason != "" {
+				hint = "压缩未执行: " + reason + "\n" + hint
+			}
+			return hint + "\n" + text
+		}
 		parts := []string{
 			fmt.Sprintf("压缩未执行: %s", formatCompactSkipReason(report.Status)),
 			fmt.Sprintf("mode=%s", mode),
@@ -194,6 +201,12 @@ func formatChatCompactReport(report *chatCompactReport) string {
 	parts := []string{
 		"压缩完成",
 		fmt.Sprintf("mode=%s", report.Result.Mode),
+	}
+	if report.Status.NativeFallbackReason != "" {
+		parts = append(parts, "native → summary: "+report.Status.NativeFallbackReason)
+	}
+	if report.Result.UsageSource == "deterministic_fallback" {
+		parts = append(parts, "模型摘要不可用，已使用本地规则摘要")
 	}
 	if report.Result.ResolvedProvider != "" {
 		parts = append(parts, "provider="+report.Result.ResolvedProvider)
@@ -239,6 +252,10 @@ func formatCompactSkipReason(status compactruntime.Status) string {
 		return "reason=missing_model_capability; " + compactCapabilityHint(status)
 	case "remote_compact_unsupported":
 		return "reason=remote_compact_unsupported; 当前供应商不支持原生协议压缩，可用 `/compact summary` 生成模型摘要"
+	case "remote_compact_disabled":
+		return "当前模型已关闭原生压缩，可用 `/compact summary` 或 `/compact deterministic`"
+	case "no_readable_history":
+		return "没有可用于交接的对话文本"
 	default:
 		return "reason=" + blankToDash(status.Reason)
 	}

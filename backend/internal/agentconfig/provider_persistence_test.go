@@ -101,6 +101,7 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 			MaxContextTokens:      270000,
 			UserAgent:             "gpt-model-agent/1",
 			PreferWebsockets:      boolPtr(false),
+			AutoCompactMode:       CompactModeDeterministic,
 			SupportsRemoteCompact: new(false),
 			NativeTools: NativeToolCapabilities{WebSearch: &NativeWebSearchCapability{
 				Supported: true, Enabled: boolPtr(false), Protocol: "responses",
@@ -141,6 +142,7 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 		"user_agent: gpt-model-agent/1",
 		"prefer_websockets: false",
 		"supports_remote_compact: false",
+		"auto_compact_mode: deterministic",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("expected %q in updated file:\n%s", expected, text)
@@ -150,7 +152,7 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 
 func TestInvalidAutoCompactModeRejectedBeforeSaveAndOnLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	for _, mode := range []string{"local", "remote", "aggressive"} {
+	for _, mode := range []string{"local", "remote", "aggressive", "handoff"} {
 		caps := map[string]ModelCapabilitySpec{"m": {AutoCompactMode: mode}}
 		var cfg Config
 		cfg.Providers.Items = map[string]Provider{"p": {ModelCapabilities: caps}}

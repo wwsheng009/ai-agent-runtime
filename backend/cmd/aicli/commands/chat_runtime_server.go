@@ -652,6 +652,7 @@ type runtimeServerCompactResultView struct {
 	CompactedMessages     int                         `json:"compacted_messages"`
 	CheckpointIDs         []string                    `json:"checkpoint_ids"`
 	UsageSource           string                      `json:"usage_source"`
+	NativeFallbackReason  string                      `json:"native_fallback_reason"`
 	Usage                 *runtimetypes.TokenUsage    `json:"usage"`
 	ReplacementHistoryLen int                         `json:"replacement_history_len"`
 	Reconciliation        *runtimeServerReconcileView `json:"reconciliation"`
@@ -680,8 +681,9 @@ func (e *aicliRuntimeServerChatExecutor) CompactSession(ctx context.Context, ses
 		ctx = context.Background()
 	}
 	var decoded struct {
-		Status runtimeServerCompactStatusView  `json:"status"`
-		Result *runtimeServerCompactResultView `json:"result"`
+		Status      runtimeServerCompactStatusView  `json:"status"`
+		Result      *runtimeServerCompactResultView `json:"result"`
+		HandoffText string                          `json:"handoff_text"`
 	}
 	_, err := e.doRuntimeServerJSON(ctx, session, http.MethodPost, runtimeServerCommandPath(sessionID), "", map[string]interface{}{
 		"type": "compact",
@@ -701,7 +703,12 @@ func (e *aicliRuntimeServerChatExecutor) CompactSession(ctx context.Context, ses
 		TokenBefore:       decoded.Status.TokenBefore,
 	}
 	report := &chatCompactReport{RequestedMode: requestedMode, Status: status}
+	if decoded.Result == nil && (decoded.HandoffText != "" || status.Mode == compactruntime.ModeHandoff) {
+		report.Status.HandoffText = decoded.HandoffText
+		return report, nil
+	}
 	if decoded.Result != nil {
+		report.Status.NativeFallbackReason = decoded.Result.NativeFallbackReason
 		var reconciliation *contextreconcile.Report
 		if decoded.Result.Reconciliation != nil {
 			reconciliation = &contextreconcile.Report{

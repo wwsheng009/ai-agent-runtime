@@ -13,12 +13,12 @@ import (
 )
 
 func TestChatCompactModesAndCompletion(t *testing.T) {
-	for input, want := range map[string]string{"": "auto", "auto": "auto", " SUMMARY ": "summary", "native": "native"} {
+	for input, want := range map[string]string{"": "auto", "auto": "auto", " SUMMARY ": "summary", "native": "native", "deterministic": "deterministic", " HANDOFF ": "handoff"} {
 		if got, err := normalizeChatCompactMode(input); err != nil || got != want {
 			t.Fatalf("mode %q: got %q, %v; want %q", input, got, err, want)
 		}
 	}
-	for _, input := range []string{"local", "remote", "deterministic"} {
+	for _, input := range []string{"local", "remote", "other"} {
 		if _, err := normalizeChatCompactMode(input); err == nil || !strings.Contains(err.Error(), "auto|summary|native") {
 			t.Fatalf("mode %q should show supported options, got %v", input, err)
 		}
@@ -28,11 +28,15 @@ func TestChatCompactModesAndCompletion(t *testing.T) {
 	for _, candidate := range candidates {
 		tokens = append(tokens, candidate.Command)
 	}
-	if strings.Join(tokens, "|") != "auto|summary|native" {
+	if strings.Join(tokens, "|") != "auto|summary|native|deterministic|handoff" {
 		t.Fatalf("unexpected compact completions: %v", tokens)
 	}
 	if hint := formatCompactSkipReason(compactruntime.Status{Reason: "remote_compact_unsupported"}); !strings.Contains(hint, "/compact summary") {
 		t.Fatalf("unsupported native mode should suggest summary: %s", hint)
+	}
+	report := formatChatCompactReport(&chatCompactReport{Status: compactruntime.Status{HandoffText: "visible summary", Reason: "upstream_compaction_denied"}})
+	if !strings.Contains(report, "visible summary") || !strings.Contains(report, "原会话未修改") || strings.Contains(report, "压缩完成") {
+		t.Fatalf("misleading handoff: %s", report)
 	}
 }
 

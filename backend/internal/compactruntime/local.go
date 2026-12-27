@@ -2,7 +2,6 @@ package compactruntime
 
 import (
 	"context"
-	"crypto/sha1"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -21,23 +20,13 @@ const (
 	// localReplacementTailKey 记录替换历史中最后一条带 message_id 的消息。
 	// 恢复时的 compact 后视图据此切出 checkpoint 之后新增的展示消息：热上下文
 	// 会为保留最近消息而带回被摘要覆盖的旧消息，仅凭数组顺序无法区分。
-	localReplacementTailKey        = "replacement_tail_message_id"
-	localSummaryTextKey            = "summary_text"
-	localSummaryMemoryRevisionKey  = "memory_revision"
-	localSummaryHeading            = "Compacted context from earlier turns:"
-	localRetainedRecentMaxTokens   = 20000
-	localCompactMaxRequestBytes    = 1024 * 1024
-	localFallbackUserRunes         = 2200
-	localFallbackAssistantRunes    = 2200
-	localFallbackToolRequestRunes  = 1400
-	localFallbackToolRunes         = 3600
-	localFallbackFailureRunes      = 1800
-	localFallbackConstraintRunes   = 1400
-	localFallbackReferenceRunes    = 1800
-	localFallbackRemainingRunes    = 1400
-	localFallbackDurableRunes      = 2200
-	localFallbackPriorSummaryRunes = 3600
-	localCompactionPrompt          = `Write a brief progress note in the user's language based only on the discussion above. Return just the note. Do not use tools or continue the task.
+	localReplacementTailKey       = "replacement_tail_message_id"
+	localSummaryTextKey           = "summary_text"
+	localSummaryMemoryRevisionKey = "memory_revision"
+	localSummaryHeading           = "Compacted context from earlier turns:"
+	localRetainedRecentMaxTokens  = 20000
+	localCompactMaxRequestBytes   = 1024 * 1024
+	localCompactionPrompt         = `Write a brief progress note in the user's language based only on the discussion above. Return just the note. Do not use tools or continue the task.
 
 Use short bullets for the points that apply:
 - The user's latest goal, requirements, constraints, and preferences.
@@ -71,56 +60,104 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 		return nil, "summary_generation_empty", nil
 	}
 
-	recentTokenLimit := localRecentTokenLimit(req, systemMessages, *summaryMessage, counter)
-	retainedDurable := selectCompactionDurableContext(nonSystemMessages, counter, recentTokenLimit)
-	recentHistoryTokenLimit := recentTokenLimit
-	if counter != nil {
-		recentHistoryTokenLimit -= counter(retainedDurable)
-		if recentHistoryTokenLimit <= 0 {
-			recentHistoryTokenLimit = 1
+	source := summaryMessage.Metadata.GetString("summary_source", "")
+	local := source == ModeDeterministic || source == "deterministic_fallback"
+	if local && !req.Force {
+		// Token-triggered recovery must shrink. Explicit and round-triggered
+		// checkpoints may grow, but never beyond the send budget.
+		if before := counter(req.History); before > 0 {
+			target := before - 1
+			if target <= 0 {
+				return nil, "replacement_did_not_reduce_context", nil
+			}
+			if req.ReplacementTokenLimit <= 0 || target < req.ReplacementTokenLimit {
+				req.ReplacementTokenLimit = target
+			}
 		}
 	}
-	retainedRecent := selectCompactionRecentMessages(
-		nonSystemMessages,
-		req.KeepRecentMessages,
-		counter,
-		recentHistoryTokenLimit,
-	)
-	retainedRecent = stripDurableContextMessages(retainedRecent)
-	replacement := buildLocalReplacementHistory(systemMessages, retainedRecent, retainedDurable, *summaryMessage)
+	var pinned []types.Message
+	for i := len(nonSystemMessages) - 1; i >= 0; i-- {
+		if isRealCompactionUserMessage(nonSystemMessages[i]) {
+			pinned = []types.Message{*compactUserMessageForPrompt(nonSystemMessages[i])}
+			break
+		}
+	}
+	minimum := func() []types.Message {
+		if req.Phase == PhaseMidTurn {
+			return buildMidTurnReplacementHistory(systemMessages, pinned, nil, nil, *summaryMessage)
+		}
+		return buildLocalReplacementHistory(systemMessages, pinned, nil, *summaryMessage)
+	}
+	if local && req.ReplacementTokenLimit > 0 && counter(minimum()) > req.ReplacementTokenLimit {
+		summaryMessage.Content = contextmgr.BuildRuleSummary(nonSystemMessages, contextmgr.RuleSummaryOptions{
+			Fallback: source == "deterministic_fallback",
+			Fits: func(text string) bool {
+				summaryMessage.Content = text
+				return counter(minimum()) <= req.ReplacementTokenLimit
+			},
+		})
+		if summaryMessage.Content == "" {
+			return nil, "replacement_budget_exceeded", nil
+		}
+	}
+	recentTokenLimit := localRecentTokenLimit(req, systemMessages, *summaryMessage, counter)
+	retentionHistory := nonSystemMessages
+	if local {
+		retentionHistory = contextmgr.WithoutSupersededTodoState(nonSystemMessages)
+	}
+	var replacement []types.Message
 	if normalizedPhase(req.Phase) == PhaseMidTurn {
-		retainedUsers := selectCompactionUserMessages(nonSystemMessages, counter, recentTokenLimit)
-		durableTokenLimit := recentTokenLimit
-		if counter != nil {
-			durableTokenLimit -= counter(retainedUsers)
-		}
-		retainedDurable := selectCompactionDurableContext(nonSystemMessages, counter, durableTokenLimit)
-		replayTokenLimit := durableTokenLimit
-		if counter != nil {
-			replayTokenLimit -= counter(retainedDurable)
-		}
+		retainedUsers := selectCompactionUserMessages(retentionHistory, counter, recentTokenLimit)
+		durableTokenLimit := recentTokenLimit - counter(retainedUsers)
+		retainedDurable := selectCompactionDurableContext(retentionHistory, counter, durableTokenLimit)
+		replayTokenLimit := durableTokenLimit - counter(retainedDurable)
 		retainedReplay := selectCompactionRecentToolReplay(
-			nonSystemMessages,
+			retentionHistory,
 			req.KeepRecentMessages,
 			counter,
 			replayTokenLimit,
 		)
 		replacement = buildMidTurnReplacementHistory(systemMessages, retainedUsers, retainedDurable, retainedReplay, *summaryMessage)
-		retainedRecent = append(cloneMessages(retainedUsers), cloneMessages(retainedDurable)...)
-		retainedRecent = append(retainedRecent, cloneMessages(retainedReplay)...)
+	} else {
+		retainedDurable := selectCompactionDurableContext(retentionHistory, counter, recentTokenLimit-counter(pinned))
+		recentHistoryTokenLimit := max(1, recentTokenLimit-counter(retainedDurable))
+		retainedRecent := selectCompactionRecentMessages(retentionHistory, req.KeepRecentMessages, counter, recentHistoryTokenLimit)
+		replacement = buildLocalReplacementHistory(systemMessages, stripDurableContextMessages(retainedRecent), retainedDurable, *summaryMessage)
 	}
 
+	if local && req.ReplacementTokenLimit > 0 && counter(replacement) > req.ReplacementTokenLimit {
+		// Counters need not be additive. Never split a tool request/result batch.
+		replacement = minimum()
+		if counter(replacement) > req.ReplacementTokenLimit {
+			return nil, "replacement_budget_exceeded", nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "summary_generation_failed", err
+	}
+	// Persist the accepted text, never an oversized draft or a failed fit.
+	if len(checkpointIDs) == 0 {
+		if id := a.saveSummaryCheckpoint(ctx, req.SessionID, req.TaskID, nonSystemMessages, summaryMessage.Content, source); id != "" {
+			checkpointIDs = []string{id}
+			for i := range replacement {
+				if isCompactionMessage(replacement[i]) {
+					replacement[i].Metadata["checkpoint_id"] = id
+					break
+				}
+			}
+		}
+	}
 	// 在替换历史（而非构建前的摘要指针）上记录尾部锚点：替换会对摘要做深拷贝，
 	// 之后这份 replacement 才是被持久化的新热上下文。
 	annotateLocalReplacementTail(replacement)
 
-	compactedMessages := len(nonSystemMessages) - len(retainedRecent)
+	compactedMessages := len(req.History) - (len(replacement) - 1)
 	if compactedMessages < 0 {
 		compactedMessages = 0
 	}
 
 	return &Result{
-		Mode:               ModeSummary,
+		Mode:               summaryMessage.Metadata.GetString("compact_mode", ModeSummary),
 		Phase:              normalizedPhase(req.Phase),
 		ResolvedProvider:   threshold.ResolvedProvider,
 		ResolvedModel:      threshold.ResolvedModel,
@@ -153,6 +190,9 @@ func localRecentTokenLimit(req Request, systemMessages []types.Message, summaryM
 }
 
 func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, threshold threshold, systemMessages, history []types.Message, counter TokenCounter) (*types.Message, []string, *types.TokenUsage, string, error) {
+	if req.Mode == ModeDeterministic {
+		return a.buildDeterministicSummaryMessage(ctx, req, history, "")
+	}
 	if message, checkpointID := a.findReusableSummaryCheckpoint(ctx, req.SessionID, req.Phase, history); message != nil {
 		if checkpointID == "" {
 			return message, nil, nil, "", nil
@@ -199,8 +239,7 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 		return a.buildDeterministicSummaryMessage(ctx, req, history, "compact summary response is empty")
 	}
 
-	checkpointID := a.saveSummaryCheckpoint(ctx, req.SessionID, req.TaskID, history, summaryText)
-	message := buildCompactionMessage(summaryText, checkpointID, 0, len(history), req.Phase)
+	message := buildCompactionMessage(summaryText, "", 0, len(history), req.Phase)
 	if message == nil {
 		return nil, nil, nil, "", fmt.Errorf("failed to build compaction message")
 	}
@@ -213,10 +252,7 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 	if response != nil && response.Metadata != nil {
 		usageSource = strings.TrimSpace(fmt.Sprintf("%v", response.Metadata["usage_source"]))
 	}
-	if checkpointID == "" {
-		return message, nil, usage, usageSource, nil
-	}
-	return message, []string{checkpointID}, usage, usageSource, nil
+	return message, nil, usage, usageSource, nil
 }
 
 func (a *SummaryAdapter) streamSummaryResponse(ctx context.Context, request *llm.LLMRequest) (*llm.LLMResponse, error) {
@@ -270,211 +306,30 @@ func (a *SummaryAdapter) streamSummaryResponse(ctx context.Context, request *llm
 
 func (a *SummaryAdapter) buildDeterministicSummaryMessage(ctx context.Context, req Request, history []types.Message, reason string) (*types.Message, []string, *types.TokenUsage, string, error) {
 	summaryText := buildDeterministicCompactSummary(history, reason)
-	checkpointID := a.saveSummaryCheckpoint(ctx, req.SessionID, req.TaskID, history, summaryText)
-	message := buildCompactionMessage(summaryText, checkpointID, 0, len(history), req.Phase)
+	message := buildCompactionMessage(summaryText, "", 0, len(history), req.Phase)
 	if message == nil {
-		return nil, nil, nil, "", fmt.Errorf("failed to build deterministic compaction message")
+		return nil, nil, nil, "", nil
 	}
-	message.Metadata["summary_source"] = "deterministic_fallback"
+	source := "deterministic_fallback"
+	if req.Mode == ModeDeterministic {
+		source = ModeDeterministic
+		message.Metadata["compact_mode"] = ModeDeterministic
+	}
+	message.Metadata["summary_source"] = source
 	if strings.TrimSpace(reason) != "" {
 		message.Metadata["summary_fallback_reason"] = summarizeCompactLine(reason, 240)
 	}
-	if checkpointID == "" {
-		return message, nil, nil, "deterministic_fallback", nil
-	}
-	return message, []string{checkpointID}, nil, "deterministic_fallback", nil
+	return message, nil, nil, source, nil
+}
+
+// TextHandoff projects dialogue text without protocol metadata or tool rows.
+// It never writes checkpoints, refreshes memory or calls the provider.
+func TextHandoff(history []types.Message) string {
+	return contextmgr.BuildRuleSummary(history, contextmgr.RuleSummaryOptions{Handoff: true})
 }
 
 func buildDeterministicCompactSummary(history []types.Message, reason string) string {
-	lines := []string{
-		"Fallback summary generated locally because provider compact summary was unavailable.",
-	}
-	if trimmed := strings.TrimSpace(reason); trimmed != "" {
-		lines = append(lines, "Fallback reason: "+summarizeCompactLine(trimmed, 240))
-	}
-
-	userItems := make([]string, 0, 16)
-	priorSummaryItems := make([]string, 0, 4)
-	durableItems := make([]string, 0, 8)
-	decisionItems := make([]string, 0, 16)
-	progressItems := make([]string, 0, 24)
-	constraintItems := make([]string, 0, 12)
-	referenceItems := make([]string, 0, 20)
-	remainingItems := make([]string, 0, 12)
-	toolRequestItems := make([]string, 0, 16)
-	toolItems := make([]string, 0, 32)
-	failureItems := make([]string, 0, 16)
-	toolNames := toolCallNamesByID(history)
-	for _, message := range history {
-		content := strings.TrimSpace(message.Content)
-		stage := strings.ToLower(strings.TrimSpace(message.Metadata.GetString("context_stage", "")))
-		if stage == "compaction" {
-			if content != "" {
-				priorSummaryItems = appendWithinRuneBudget(priorSummaryItems, summarizeCompactLine(content, 1200), 4, localFallbackPriorSummaryRunes)
-			}
-			continue
-		}
-		if isDurableCompactStage(stage) {
-			if content != "" {
-				label := durableCompactStageLabel(stage)
-				durableItems = appendWithinRuneBudget(durableItems, label+": "+summarizeCompactLine(content, 420), 8, localFallbackDurableRunes)
-				for _, item := range extractCompactConstraintLines(content) {
-					constraintItems = appendWithinRuneBudget(constraintItems, item, 12, localFallbackConstraintRunes)
-				}
-				for _, item := range extractCompactRemainingLines(content) {
-					remainingItems = appendWithinRuneBudget(remainingItems, item, 12, localFallbackRemainingRunes)
-				}
-			}
-			continue
-		}
-		if stage != "" {
-			// Skip transient projections (workspace/recall/etc.); they are
-			// re-injected by context build after compact.
-			continue
-		}
-		switch message.Role {
-		case "user", "developer":
-			if content != "" {
-				userItems = appendWithinRuneBudget(userItems, summarizeCompactLine(content, 360), 16, localFallbackUserRunes)
-				for _, item := range extractCompactConstraintLines(content) {
-					constraintItems = appendWithinRuneBudget(constraintItems, item, 12, localFallbackConstraintRunes)
-				}
-				for _, item := range extractCompactRemainingLines(content) {
-					remainingItems = appendWithinRuneBudget(remainingItems, item, 12, localFallbackRemainingRunes)
-				}
-				for _, item := range extractCompactReferenceLinesFromText(content) {
-					referenceItems = appendWithinRuneBudget(referenceItems, item, 16, localFallbackReferenceRunes)
-				}
-			}
-		case "assistant":
-			if content != "" {
-				summary := summarizeCompactLine(content, 320)
-				if looksLikeCompactDecision(content) {
-					decisionItems = appendWithinRuneBudget(decisionItems, summary, 12, localFallbackAssistantRunes)
-				} else {
-					progressItems = appendWithinRuneBudget(progressItems, summary, 20, localFallbackAssistantRunes)
-				}
-				for _, item := range extractCompactConstraintLines(content) {
-					constraintItems = appendWithinRuneBudget(constraintItems, item, 12, localFallbackConstraintRunes)
-				}
-				for _, item := range extractCompactRemainingLines(content) {
-					remainingItems = appendWithinRuneBudget(remainingItems, item, 12, localFallbackRemainingRunes)
-				}
-				for _, item := range extractCompactReferenceLinesFromText(content) {
-					referenceItems = appendWithinRuneBudget(referenceItems, item, 16, localFallbackReferenceRunes)
-				}
-				if looksLikeCompactFailure(content) {
-					failureItems = appendWithinRuneBudget(failureItems, summary, 12, localFallbackFailureRunes)
-				}
-			}
-			if len(message.ToolCalls) > 0 {
-				names := make([]string, 0, len(message.ToolCalls))
-				for _, call := range message.ToolCalls {
-					if name := strings.TrimSpace(call.Name); name != "" {
-						names = append(names, name)
-					}
-					for _, item := range extractCompactReferenceLinesFromToolCall(call) {
-						referenceItems = appendWithinRuneBudget(referenceItems, item, 16, localFallbackReferenceRunes)
-					}
-				}
-				if len(names) > 0 {
-					toolRequestItems = appendWithinRuneBudget(toolRequestItems, strings.Join(names, ", "), 12, localFallbackToolRequestRunes)
-				}
-			}
-		case "tool":
-			if content != "" {
-				item := summarizeCompactLine(content, 360)
-				if name := toolNames[strings.TrimSpace(message.ToolCallID)]; name != "" {
-					item = name + ": " + item
-				}
-				toolItems = appendWithinRuneBudget(toolItems, item, 32, localFallbackToolRunes)
-				for _, itemRef := range extractCompactReferenceLinesFromText(content) {
-					referenceItems = appendWithinRuneBudget(referenceItems, itemRef, 16, localFallbackReferenceRunes)
-				}
-			}
-			toolErr := strings.TrimSpace(message.Metadata.GetString("tool_error", ""))
-			if toolErr == "" && looksLikeCompactFailure(content) {
-				toolErr = content
-			}
-			if toolErr != "" {
-				failure := summarizeCompactLine(toolErr, 360)
-				if name := toolNames[strings.TrimSpace(message.ToolCallID)]; name != "" {
-					failure = name + ": " + failure
-				}
-				failureItems = appendWithinRuneBudget(failureItems, failure, 12, localFallbackFailureRunes)
-			}
-		}
-	}
-
-	if len(priorSummaryItems) > 0 {
-		lines = append(lines, "Prior compacted context:")
-		for _, item := range priorSummaryItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(userItems) > 0 {
-		lines = append(lines, "Current goal / recent user requests:")
-		for _, item := range userItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(durableItems) > 0 {
-		lines = append(lines, "Durable session context:")
-		for _, item := range durableItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(constraintItems) > 0 {
-		lines = append(lines, "Constraints and preferences:")
-		for _, item := range constraintItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(decisionItems) > 0 {
-		lines = append(lines, "Key decisions:")
-		for _, item := range decisionItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(progressItems) > 0 {
-		lines = append(lines, "Assistant progress:")
-		for _, item := range progressItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(toolRequestItems) > 0 {
-		lines = append(lines, "Recent tool requests:")
-		for _, item := range toolRequestItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(toolItems) > 0 {
-		lines = append(lines, "Tool outcomes:")
-		for _, item := range toolItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(referenceItems) > 0 {
-		lines = append(lines, "Critical references:")
-		for _, item := range referenceItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(failureItems) > 0 {
-		lines = append(lines, "Recent tool failures to account for:")
-		for _, item := range failureItems {
-			lines = append(lines, "- "+item)
-		}
-	}
-	if len(remainingItems) > 0 {
-		lines = append(lines, "Remaining work:")
-		for _, item := range remainingItems {
-			lines = append(lines, "- "+item)
-		}
-	} else {
-		lines = append(lines, "Next step: continue from the retained latest user request and use checkpoints or artifacts for full raw outputs when needed.")
-	}
-	return ensureSummaryHeading(strings.Join(lines, "\n"))
+	return contextmgr.BuildRuleSummary(history, contextmgr.RuleSummaryOptions{Fallback: strings.TrimSpace(reason) != ""})
 }
 
 func extractCompactSummaryText(response *llm.LLMResponse) string {
@@ -649,13 +504,10 @@ func leadingCompactionAnchorUserMessage(history []types.Message, start int) *typ
 	}
 	for index := 0; index < limit; index++ {
 		message := &history[index]
-		if !strings.EqualFold(strings.TrimSpace(message.Role), "user") {
+		if !isRealCompactionUserMessage(*message) {
 			continue
 		}
-		if strings.TrimSpace(message.Metadata.GetString("context_stage", "")) != "" {
-			continue
-		}
-		return message.Clone()
+		return compactUserMessageForPrompt(*message)
 	}
 	return nil
 }
@@ -888,6 +740,10 @@ func buildLocalRetentionUnits(messages []types.Message) []localRetentionUnit {
 			// A pinned user turn carries no tool pairing, so inline image
 			// bytes can be degraded here without breaking replay structure.
 			if role == "user" {
+				if !isRealCompactionUserMessage(message) {
+					index++
+					continue
+				}
 				message = *compactUserMessageForPrompt(message)
 			}
 			units = append(units, localRetentionUnit{message})
@@ -1062,6 +918,9 @@ func selectCompactionUserMessages(messages []types.Message, counter TokenCounter
 // the image. Messages without images are cloned unchanged.
 func compactUserMessageForPrompt(message types.Message) *types.Message {
 	cloned := message.Clone()
+	if strings.Contains(cloned.Content, "<system-reminder") {
+		cloned.Content = contextmgr.SummaryDialogueText(message)
+	}
 	if len(cloned.ContentParts) == 0 {
 		return cloned
 	}
@@ -1069,6 +928,9 @@ func compactUserMessageForPrompt(message types.Message) *types.Message {
 	replaced := 0
 	for _, part := range cloned.ContentParts {
 		if part.Type != types.ContentPartImage {
+			if part.Type == types.ContentPartText && strings.Contains(part.Text, "<system-reminder") {
+				part.Text = contextmgr.SummaryDialogueText(types.Message{Content: part.Text})
+			}
 			parts = append(parts, part)
 			continue
 		}
@@ -1082,10 +944,10 @@ func compactUserMessageForPrompt(message types.Message) *types.Message {
 		})
 		replaced++
 	}
+	cloned.ContentParts = parts
 	if replaced == 0 {
 		return cloned
 	}
-	cloned.ContentParts = parts
 	if cloned.Metadata == nil {
 		cloned.Metadata = types.NewMetadata()
 	}
@@ -1100,7 +962,14 @@ func isRealCompactionUserMessage(message types.Message) bool {
 	if !strings.EqualFold(strings.TrimSpace(message.Role), "user") {
 		return false
 	}
-	return strings.TrimSpace(message.Metadata.GetString("context_stage", "")) == ""
+	if strings.TrimSpace(message.Metadata.GetString("context_stage", "")) != "" {
+		return false
+	}
+	return contextmgr.SummaryDialogueText(message) != "" ||
+		(strings.TrimSpace(message.Content) == "" && len(message.ImageContentParts()) > 0 &&
+			!message.Metadata.GetBool(types.MetadataKeyTransientPrompt, false) &&
+			!message.Metadata.GetBool("system_reminder", false) &&
+			!message.Metadata.GetBool("ephemeral_instruction", false))
 }
 
 // selectCompactionDurableContext keeps the newest authoritative projection for
@@ -1284,239 +1153,8 @@ func ensureSummaryHeading(summary string) string {
 	return localSummaryHeading + "\n" + summary
 }
 
-func toolCallNamesByID(history []types.Message) map[string]string {
-	names := make(map[string]string)
-	for _, message := range history {
-		for _, call := range message.ToolCalls {
-			id := strings.TrimSpace(call.ID)
-			name := strings.TrimSpace(call.Name)
-			if id != "" && name != "" {
-				names[id] = name
-			}
-		}
-	}
-	return names
-}
-
 func isDurableCompactStage(stage string) bool {
-	// 注意：**不得**把 "knowledge" 加进本集合。knowledge 块按知识版本逐轮重生成；
-	// 当作 durable 跨压缩携带会让旧正文在版本漂移后留在 prompt 里，成为 stale
-	// 注入向量（Phase 6 硬门槛 stale_item_injected=0）。压缩摘要只保留
-	// contextmgr 侧生成的计数/版本痕迹（contextmgr/knowledgeCompactionTrace）。
-	switch strings.ToLower(strings.TrimSpace(stage)) {
-	case "active_goal", "todo_state", "team", "fact_ledger", "observation":
-		return true
-	default:
-		return false
-	}
-}
-
-func durableCompactStageLabel(stage string) string {
-	switch strings.ToLower(strings.TrimSpace(stage)) {
-	case "active_goal":
-		return "active goal"
-	case "todo_state":
-		return "todos"
-	case "team":
-		return "team"
-	case "fact_ledger":
-		return "fact ledger"
-	case "observation":
-		return "observations"
-	default:
-		return strings.TrimSpace(stage)
-	}
-}
-
-func looksLikeCompactDecision(text string) bool {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	return strings.Contains(lower, "decision:") ||
-		strings.Contains(lower, "conclusion:") ||
-		strings.Contains(lower, "most likely") ||
-		strings.Contains(lower, "we should") ||
-		strings.Contains(lower, "decided") ||
-		strings.Contains(lower, "root cause") ||
-		strings.Contains(lower, "结论") ||
-		strings.Contains(lower, "决定")
-}
-
-func looksLikeCompactFailure(text string) bool {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	return strings.Contains(lower, "failed") ||
-		strings.Contains(lower, "failure") ||
-		strings.Contains(lower, "error") ||
-		strings.Contains(lower, "denied") ||
-		strings.Contains(lower, "panic") ||
-		strings.Contains(lower, "timeout") ||
-		strings.Contains(lower, "traceback") ||
-		strings.Contains(lower, "exit code") ||
-		strings.Contains(lower, "失败") ||
-		strings.Contains(lower, "错误")
-}
-
-func extractCompactConstraintLines(text string) []string {
-	lines := splitCompactContentLines(text)
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		lower := strings.ToLower(line)
-		if strings.Contains(lower, "must ") ||
-			strings.Contains(lower, "must not") ||
-			strings.Contains(lower, "do not") ||
-			strings.Contains(lower, "don't") ||
-			strings.Contains(lower, "never ") ||
-			strings.Contains(lower, "only ") ||
-			strings.Contains(lower, "constraint") ||
-			strings.Contains(lower, "preference") ||
-			strings.Contains(lower, "require") ||
-			strings.Contains(lower, "必须") ||
-			strings.Contains(lower, "不要") ||
-			strings.Contains(lower, "禁止") ||
-			strings.Contains(lower, "只能") {
-			out = append(out, summarizeCompactLine(line, 280))
-		}
-	}
-	return out
-}
-
-func extractCompactRemainingLines(text string) []string {
-	lines := splitCompactContentLines(text)
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		lower := strings.ToLower(line)
-		if strings.Contains(lower, "todo") ||
-			strings.Contains(lower, "next step") ||
-			strings.Contains(lower, "remaining") ||
-			strings.Contains(lower, "still need") ||
-			strings.Contains(lower, "follow up") ||
-			strings.Contains(lower, "待办") ||
-			strings.Contains(lower, "下一步") ||
-			strings.Contains(lower, "剩余") ||
-			strings.HasPrefix(lower, "- [ ]") ||
-			strings.HasPrefix(lower, "* [ ]") {
-			out = append(out, summarizeCompactLine(line, 280))
-		}
-	}
-	return out
-}
-
-func extractCompactReferenceLinesFromToolCall(call types.ToolCall) []string {
-	name := strings.TrimSpace(call.Name)
-	if len(call.Args) == 0 {
-		return nil
-	}
-	keys := []string{
-		"path", "file_path", "filepath", "file", "cwd", "workdir",
-		"command", "cmd", "url", "query", "pattern", "target",
-		"session_id", "team_id", "goal_id", "id",
-	}
-	out := make([]string, 0, len(keys))
-	for _, key := range keys {
-		value, ok := call.Args[key]
-		if !ok || value == nil {
-			continue
-		}
-		text := strings.TrimSpace(fmt.Sprintf("%v", value))
-		if text == "" {
-			continue
-		}
-		item := key + "=" + summarizeCompactLine(text, 220)
-		if name != "" {
-			item = name + ": " + item
-		}
-		out = append(out, item)
-	}
-	return out
-}
-
-func extractCompactReferenceLinesFromText(text string) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	candidates := make([]string, 0, 8)
-	for _, token := range strings.Fields(text) {
-		token = strings.Trim(token, "`,\"'()[]{}<>")
-		if token == "" {
-			continue
-		}
-		if looksLikeCompactReferenceToken(token) {
-			candidates = append(candidates, summarizeCompactLine(token, 220))
-		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	// Keep a small unique set so noise from long dumps does not dominate.
-	seen := make(map[string]struct{}, len(candidates))
-	out := make([]string, 0, 8)
-	for _, item := range candidates {
-		if _, ok := seen[item]; ok {
-			continue
-		}
-		seen[item] = struct{}{}
-		out = append(out, item)
-		if len(out) >= 8 {
-			break
-		}
-	}
-	return out
-}
-
-func looksLikeCompactReferenceToken(token string) bool {
-	if strings.Contains(token, "://") {
-		return true
-	}
-	if strings.ContainsAny(token, `/\`) && (strings.Contains(token, ".") || strings.Contains(token, "/") || strings.Contains(token, `\`)) {
-		// Paths and path-like identifiers.
-		if len(token) >= 3 {
-			return true
-		}
-	}
-	if strings.HasPrefix(token, "evt_") || strings.HasPrefix(token, "goal_") || strings.HasPrefix(token, "session-") || strings.HasPrefix(token, "team-") {
-		return true
-	}
-	return false
-}
-
-func splitCompactContentLines(text string) []string {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	raw := strings.Split(text, "\n")
-	out := make([]string, 0, len(raw))
-	for _, line := range raw {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		out = append(out, line)
-	}
-	if len(out) == 0 {
-		if trimmed := strings.TrimSpace(text); trimmed != "" {
-			return []string{trimmed}
-		}
-	}
-	return out
-}
-
-func appendWithinRuneBudget(items []string, item string, maxItems, maxRunes int) []string {
-	item = strings.TrimSpace(item)
-	if item == "" || maxItems <= 0 || maxRunes <= 0 {
-		return items
-	}
-	items = append(items, item)
-	usedRunes := 0
-	start := len(items)
-	for index := len(items) - 1; index >= 0 && len(items)-index <= maxItems; index-- {
-		itemRunes := len([]rune(items[index]))
-		if usedRunes+itemRunes > maxRunes {
-			break
-		}
-		usedRunes += itemRunes
-		start = index
-	}
-	if start == len(items) {
-		return []string{summarizeCompactLine(item, maxRunes)}
-	}
-	return append([]string(nil), items[start:]...)
+	return contextmgr.IsDurablePromptStage(stage)
 }
 
 func summarizeCompactLine(text string, limit int) string {
@@ -1587,8 +1225,8 @@ func fitLocalCompactSummaryMaxTokens(
 
 	reserved := cloneMessages(systemMessages)
 	for index := len(history) - 1; index >= 0; index-- {
-		if strings.EqualFold(strings.TrimSpace(history[index].Role), "user") && !isCompactionMessage(history[index]) {
-			reserved = append(reserved, *history[index].Clone())
+		if isRealCompactionUserMessage(history[index]) {
+			reserved = append(reserved, *compactUserMessageForPrompt(history[index]))
 			break
 		}
 	}
@@ -1617,6 +1255,7 @@ func buildCompactionMessage(summaryText, checkpointID string, segmentStart, segm
 	message := types.NewUserMessage(summaryText)
 	message.Metadata["context_stage"] = "compaction"
 	message.Metadata["compact_mode"] = ModeSummary
+	message.Metadata["summary_version"] = contextmgr.SummaryVersion
 	message.Metadata["compact_phase"] = normalizedPhase(phase)
 	message.Metadata[localSegmentStartKey] = segmentStart
 	message.Metadata[localSegmentEndKey] = segmentEnd
@@ -1659,10 +1298,13 @@ func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sess
 	if len(checkpoints) == 0 {
 		return nil, ""
 	}
-	expectedHash := hashHistory(history)
-	currentMemoryRevision := int64(0)
-	if a != nil && a.contextManager != nil {
-		currentMemoryRevision = a.contextManager.ProjectMemoryRevision(ctx)
+	expectedHash := contextmgr.SummaryHistoryHash(history)
+	if expectedHash == "" {
+		return nil, ""
+	}
+	currentMemoryRevision := a.contextManager.ProjectMemoryRevision(ctx)
+	if currentMemoryRevision < 0 {
+		return nil, ""
 	}
 	for _, checkpoint := range checkpoints {
 		if strings.TrimSpace(checkpoint.Reason) != localSummaryCheckpointReason {
@@ -1672,25 +1314,28 @@ func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sess
 		if !ok || start != 0 || end != len(history) {
 			continue
 		}
-		if checkpoint.HistoryHash != expectedHash {
+		// A local fallback isn't a successful model summary. Retry the model
+		// when available instead of misreporting a local checkpoint as provider.
+		if checkpoint.HistoryHash != expectedHash || checkpoint.Metadata["summary_version"] != contextmgr.SummaryVersion ||
+			checkpoint.Metadata["summary_scope"] != "runtime" || checkpoint.Metadata["summary_source"] != "provider" {
 			continue
 		}
-		if currentMemoryRevision > 0 {
-			storedRevision, ok := intValue(checkpoint.Metadata, localSummaryMemoryRevisionKey)
-			if !ok || int64(storedRevision) != currentMemoryRevision {
-				continue
-			}
+		storedRevision, ok := intValue(checkpoint.Metadata, localSummaryMemoryRevisionKey)
+		if !ok || int64(storedRevision) != currentMemoryRevision {
+			continue
 		}
 		summaryText := strings.TrimSpace(summaryTextFromCheckpoint(checkpoint))
 		if summaryText == "" {
 			continue
 		}
-		return buildCompactionMessage(summaryText, checkpoint.ID, start, end, phase), strings.TrimSpace(checkpoint.ID)
+		message := buildCompactionMessage(summaryText, checkpoint.ID, start, end, phase)
+		message.Metadata["summary_source"] = "provider"
+		return message, strings.TrimSpace(checkpoint.ID)
 	}
 	return nil, ""
 }
 
-func (a *SummaryAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, taskID string, history []types.Message, summaryText string) string {
+func (a *SummaryAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, taskID string, history []types.Message, summaryText, source string) string {
 	store := summaryCheckpointStore(a.contextManager)
 	if store == nil || strings.TrimSpace(sessionID) == "" || len(history) == 0 {
 		return ""
@@ -1700,20 +1345,21 @@ func (a *SummaryAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, t
 		SessionID:    strings.TrimSpace(sessionID),
 		TaskID:       firstNonEmpty(strings.TrimSpace(taskID), strings.TrimSpace(sessionID)),
 		Reason:       localSummaryCheckpointReason,
-		HistoryHash:  hashHistory(history),
+		HistoryHash:  contextmgr.SummaryHistoryHash(history),
 		MessageCount: len(history),
 		Metadata: map[string]interface{}{
 			"source_messages":    len(history),
 			localSummaryTextKey:  summaryText,
+			"summary_source":     source,
+			"summary_version":    contextmgr.SummaryVersion,
+			"summary_scope":      "runtime",
 			localSegmentStartKey: 0,
 			localSegmentEndKey:   len(history),
 		},
 	}
-	if a != nil && a.contextManager != nil {
-		if revision := a.contextManager.ProjectMemoryRevision(ctx); revision > 0 {
-			checkpoint.Metadata[localSummaryMemoryRevisionKey] = revision
-		}
-	}
+	// Explicit zero is a known empty state; an unstamped legacy checkpoint
+	// cannot establish that its input excluded managed project memory.
+	checkpoint.Metadata[localSummaryMemoryRevisionKey] = a.contextManager.ProjectMemoryRevision(ctx)
 	checkpointID, err := store.SaveCheckpoint(ctx, checkpoint)
 	if err != nil {
 		return ""
@@ -1850,16 +1496,6 @@ func cloneToolDefinitions(tools []types.ToolDefinition) []types.ToolDefinition {
 		}
 	}
 	return cloned
-}
-
-func hashHistory(messages []types.Message) string {
-	parts := make([]string, 0, len(messages)*2)
-	for _, message := range messages {
-		parts = append(parts, message.Role)
-		parts = append(parts, strings.TrimSpace(message.Content))
-	}
-	sum := sha1.Sum([]byte(strings.Join(parts, "\n")))
-	return fmt.Sprintf("%x", sum[:])
 }
 
 func firstNonEmpty(values ...string) string {

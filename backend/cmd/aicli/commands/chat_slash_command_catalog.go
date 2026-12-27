@@ -585,7 +585,7 @@ func chatSlashCommandCatalog() []chatSlashCommandSpec {
 		},
 		{
 			Name:        "/compact",
-			Usage:       "/compact [auto|summary|native]",
+			Usage:       "/compact [auto|summary|native|deterministic|handoff]",
 			Summary:     "手动触发会话压缩",
 			Group:       string(chatSlashCommandGroupModel),
 			AcceptsArgs: true,
@@ -593,6 +593,8 @@ func chatSlashCommandCatalog() []chatSlashCommandSpec {
 				{Token: "auto", Summary: "自动选择（遵循模型配置和能力）"},
 				{Token: "summary", Summary: "模型摘要压缩（调用普通模型接口）"},
 				{Token: "native", Summary: "原生协议压缩（仅调用供应商专用接口）"},
+				{Token: "deterministic", Summary: "本地规则摘要（不请求模型，替换当前历史）"},
+				{Token: "handoff", Summary: "生成新会话交接文本（不请求模型，不修改历史）"},
 			},
 		},
 		{

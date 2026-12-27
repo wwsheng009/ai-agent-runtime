@@ -2693,7 +2693,26 @@ func (a *SessionActor) handleCompactSession(cmd CompactSession) {
 		return
 	}
 
+	// A handoff is a read-only manual response, never a checkpoint or an
+	// automatic recovery. Keep it out of the compact event stream.
+	if strings.EqualFold(strings.TrimSpace(cmd.Mode), compactruntime.ModeHandoff) {
+		status := compactruntime.Status{Mode: compactruntime.ModeHandoff, Phase: compactruntime.PhasePreTurn}
+		status.HandoffText = compactruntime.TextHandoff(session.GetMessages())
+		if status.HandoffText == "" {
+			status.Reason = "no_readable_history"
+		}
+		cmd.Reply <- CompactResult{Status: status}
+		return
+	}
 	result, status, err := a.runManualCompact(ctx, session, strings.TrimSpace(cmd.Mode))
+	if llm.IsHistoryRejection(err) && ctx.Err() == nil {
+		status.HandoffText = compactruntime.TextHandoff(session.GetMessages())
+		if status.HandoffText != "" {
+			// Report a skipped rewrite with the original rejection reason.
+			// Automatic callers still receive the terminal error.
+			err = nil
+		}
+	}
 	cmd.Reply <- CompactResult{Result: result, Status: status, Err: err}
 }
 

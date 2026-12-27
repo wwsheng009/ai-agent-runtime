@@ -521,6 +521,7 @@ func TestMaybeCompactFallsBackToDeterministicSummaryWhenProviderErrors(t *testin
 	summary := requireCompactionMessage(t, result.ReplacementHistory)
 	require.Equal(t, "deterministic_fallback", summary.Metadata.GetString("summary_source", ""))
 	require.Contains(t, summary.Metadata.GetString("summary_fallback_reason", ""), "upstream compact failed")
+	require.NotContains(t, summary.Content, "upstream compact failed")
 }
 
 func TestMaybeCompactExplicitDenialKeepsHistory(t *testing.T) {
@@ -622,6 +623,8 @@ func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
 		{"strict_disabled", "", ModeNative, new(false), 0, 0, ModeNative, "remote_compact_disabled"},
 		{"summary", ModeSummary, ModeAuto, new(true), 0, 1, ModeSummary, ""},
 		{"summary_opt_out", ModeSummary, ModeAuto, new(false), 0, 1, ModeSummary, ""},
+		{"local", ModeDeterministic, ModeAuto, new(true), 0, 0, ModeDeterministic, ""},
+		{"manual_local", ModeNative, ModeDeterministic, new(true), 0, 0, ModeDeterministic, ""},
 		{"second_failure", ModeAuto, ModeAuto, new(true), 1, 1, ModeSummary, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -680,11 +683,52 @@ func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
 			switch {
 			case tc.name == "second_failure":
 				require.Equal(t, "deterministic_fallback", result.UsageSource)
+			case tc.wantMode == ModeDeterministic:
+				require.Equal(t, ModeDeterministic, msg.Metadata["summary_source"])
+				require.NotContains(t, msg.Content, "Fallback reason:")
 			default:
 				require.Contains(t, msg.Content, "wire summary")
 			}
 		})
 	}
+}
+
+func TestCompactTextHandoffOnlyUsesVisibleDialogue(t *testing.T) {
+	history := []types.Message{
+		*types.NewSystemMessage("secret prompt"),
+		*types.NewUserMessage("goal"),
+		*types.NewAssistantMessage("progress"),
+		{Role: "tool", Content: "secret tool output"},
+		{Role: "assistant", Content: "secret placeholder", Metadata: types.Metadata{"context_stage": "compaction", "compact_mode": ModeNative}},
+		*types.NewUserMessage(`<system-reminder kind="child_mailbox">secret job</system-reminder>`),
+	}
+	history[2].Metadata["response_output_items"] = []any{map[string]any{"encrypted_content": "secret token"}}
+	history[2].Metadata["reasoning_content"] = "secret reasoning"
+	text := TextHandoff(history)
+	require.Contains(t, text, "goal")
+	require.Contains(t, text, "progress")
+	require.NotContains(t, text, "secret")
+	require.Empty(t, TextHandoff(history[3:]))
+}
+
+func TestCompactTextHandoffFromPreviousFallback(t *testing.T) {
+	previous := buildCompactionMessage(`Compacted context from earlier turns:
+Fallback summary generated locally because provider compact summary was unavailable.
+Fallback reason: HTTP 400: secret error
+Prior compacted context:
+- Compacted context from earlier turns: secret previous error
+Current goal / recent user requests:
+- <system-reminder kind="child_mailbox">secret task</system-reminder>
+- inspect the current model
+Assistant progress:
+- identified the provider
+Tool outcomes:
+- secret output`, "", 0, 3, PhasePreTurn)
+	text := TextHandoff([]types.Message{*previous, *types.NewUserMessage("continue")})
+	require.Contains(t, text, "inspect the current model")
+	require.Contains(t, text, "identified the provider")
+	require.Contains(t, text, "- continue")
+	require.NotContains(t, text, "secret")
 }
 
 func TestMaybeCompactReducesOversizedInputBeforeProviderCompaction(t *testing.T) {
@@ -973,7 +1017,8 @@ func TestBuildDeterministicCompactSummaryRetainsLatestItems(t *testing.T) {
 	}
 
 	summary := buildDeterministicCompactSummary(history, "provider unavailable")
-	require.NotContains(t, summary, "\n- user request 1 ")
+	require.Contains(t, summary, "Original objective:\n- user request 1 ")
+	require.NotContains(t, summary, "\n- user request 2 ")
 	require.Contains(t, summary, "user request 20")
 	require.NotContains(t, summary, "\n- assistant progress 1 ")
 	require.Contains(t, summary, "assistant progress 24")
@@ -1554,13 +1599,13 @@ func TestMaybeCompactCheckpointInvalidatedByMemoryRevisionChange(t *testing.T) {
 
 func TestCompactModeParsingAndSelection(t *testing.T) {
 	for raw, want := range map[string]string{
-		"": "auto", " AUTO ": "auto", " Summary ": "summary", "NATIVE": "native",
+		"": "auto", " AUTO ": "auto", " Summary ": "summary", "NATIVE": "native", " Deterministic ": ModeDeterministic,
 	} {
 		got, ok := ParseMode(raw)
 		require.True(t, ok, raw)
 		require.Equal(t, want, got, raw)
 	}
-	for _, raw := range []string{"local", "remote", "deterministic", "aggressive"} {
+	for _, raw := range []string{"local", "remote", "handoff", "aggressive"} {
 		_, ok := ParseMode(raw)
 		require.False(t, ok, raw)
 		require.Empty(t, resolveAutoCompactMode("auto", raw, new(true)), raw)
