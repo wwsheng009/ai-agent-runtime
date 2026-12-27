@@ -119,3 +119,33 @@ func TestRuleSummaryLegacyTaskHintsAndInvalidSnapshots(t *testing.T) {
 	require.NotContains(t, s, "Next step: test")
 	require.NotContains(t, s, "Remaining work:")
 }
+
+func TestRuleSummaryImportsLegacyCompactionWithoutMetadata(t *testing.T) {
+	legacy := types.Message{
+		Role:    "user",
+		Content: types.CompactionSummaryHeading + "\nCurrent goal / recent user requests:\n- inspect the provider\nAssistant progress:\n- found the request path",
+	}
+	require.True(t, transcriptHasCompactionBoundary([]types.Message{legacy}))
+	require.False(t, ledgerHarvestableMessage(legacy))
+	quote := *types.NewUserMessage("Explain this marker: " + types.CompactionSummaryHeading)
+	require.False(t, transcriptHasCompactionBoundary([]types.Message{quote}))
+	require.True(t, ledgerHarvestableMessage(quote))
+	summary := BuildRuleSummary([]types.Message{legacy, *types.NewUserMessage("continue the investigation")}, RuleSummaryOptions{})
+	require.Contains(t, summary, "Original objective:\n- inspect the provider")
+	require.Contains(t, summary, "Assistant progress:\n- found the request path")
+	require.Contains(t, summary, "continue the investigation")
+	require.Equal(t, 1, strings.Count(summary, types.CompactionSummaryHeading))
+}
+
+func TestRuleSummaryImportsContinuedLegacyCompactionAndBoundsLongInput(t *testing.T) {
+	legacy := types.Message{
+		Role:    "assistant",
+		Content: strings.ToUpper(types.CompactionSummaryContinuedHeading) + "\nCurrent goal / recent user requests:\n- inspect the continued handoff\nPrior compacted context:\n- " + strings.Repeat("x", 100000),
+	}
+	summary := BuildRuleSummary([]types.Message{legacy, *types.NewUserMessage("continue from the handoff")}, RuleSummaryOptions{})
+	require.Contains(t, summary, "Original objective:\n- inspect the continued handoff")
+	require.Contains(t, summary, "Prior compacted context:\n- xxx")
+	require.Contains(t, summary, "continue from the handoff")
+	require.Less(t, len(summary), 12000, "legacy input must be bounded before it is re-rendered")
+	require.NotContains(t, summary, strings.Repeat("x", 1000))
+}

@@ -1143,8 +1143,7 @@ func isContextManagementArtifact(msg types.Message) bool {
 	if stage := strings.TrimSpace(msg.Metadata.GetString("context_stage", "")); stage != "" {
 		return true
 	}
-	content := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(msg.Content)), " "))
-	return strings.HasPrefix(content, "compacted context from earlier turns:")
+	return types.IsLegacyCompactionSummaryText(msg.Content)
 }
 
 // needsLegacyTitleRepair reports whether a persisted title requires the lazy

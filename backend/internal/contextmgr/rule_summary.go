@@ -136,8 +136,8 @@ func BuildRuleSummary(history []types.Message, opts RuleSummaryOptions) string {
 	// beginning. Import them before applying current state in either case.
 	for i, m := range history {
 		stage := strings.ToLower(strings.TrimSpace(m.Metadata.GetString("context_stage", "")))
-		if stage == "compaction" && m.Metadata.GetString("compact_mode", "") != "native" {
-			if !opts.Handoff || m.Role == "user" {
+		if types.IsCompactionMessage(m) {
+			if !strings.EqualFold(strings.TrimSpace(m.Metadata.GetString("compact_mode", "")), "native") && (!opts.Handoff || m.Role == "user") {
 				d.importSummary(m.Content)
 			}
 		} else if IsDurablePromptStage(stage) {
@@ -147,6 +147,9 @@ func BuildRuleSummary(history []types.Message, opts RuleSummaryOptions) string {
 	calls := make(map[string]types.ToolCall)
 	for i, m := range history {
 		stage := strings.ToLower(strings.TrimSpace(m.Metadata.GetString("context_stage", "")))
+		if types.IsCompactionMessage(m) {
+			continue
+		}
 		if stage != "" {
 			if !opts.Handoff {
 				if index, ok := latest[stage]; ok && index == i && stage != "todo_state" {
@@ -201,7 +204,7 @@ func sectionForTitle(title string) section {
 }
 
 func (d *ruleDigest) importSummary(text string) {
-	body := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(text), compactionHeading(false)), compactionHeading(true)))
+	body, _ := types.CutCompactionSummaryHeading(text)
 	// The window manager's older checkpoints start directly with a heading.
 	// An inline "Original objective: do X" is prose, not a section header.
 	first, _, _ := strings.Cut(body, "\n")
@@ -209,20 +212,22 @@ func (d *ruleDigest) importSummary(text string) {
 	if !known {
 		// An unstructured provider checkpoint is not a local digest. Preserve
 		// its readable body as a single bounded reference, never its envelope.
-		if !strings.HasPrefix(body, "Fallback reason:") && !strings.HasPrefix(body, compactionHeading(false)) {
+		if !strings.HasPrefix(body, "Fallback reason:") && !types.IsLegacyCompactionSummaryText(body) {
 			d.add(prior, SummaryDialogueText(types.Message{Content: body}))
 		}
 		return
 	}
 	key := section(-1)
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
 		item, bullet := strings.CutPrefix(line, "- ")
 		if !bullet {
 			key = sectionForTitle(line)
 			continue
 		}
-		if key < 0 || key == outcomes || key == toolRequests || key == knowledgeTrace || strings.Contains(item, compactionHeading(false)) || strings.Contains(item, "Fallback reason:") {
+		if key < 0 || key == outcomes || key == toolRequests || key == knowledgeTrace ||
+			strings.Contains(item, types.CompactionSummaryHeading) || strings.Contains(item, types.CompactionSummaryContinuedHeading) ||
+			types.IsLegacyCompactionSummaryText(item) || strings.Contains(item, "Fallback reason:") {
 			continue
 		}
 		// In old local checkpoints only these sections came from dialogue.

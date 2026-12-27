@@ -23,7 +23,7 @@ const (
 	localReplacementTailKey       = "replacement_tail_message_id"
 	localSummaryTextKey           = "summary_text"
 	localSummaryMemoryRevisionKey = "memory_revision"
-	localSummaryHeading           = "Compacted context from earlier turns:"
+	localSummaryHeading           = types.CompactionSummaryHeading
 	localRetainedRecentMaxTokens  = 20000
 	localCompactMaxRequestBytes   = 1024 * 1024
 	localCompactionPrompt         = `Write a brief progress note in the user's language based only on the discussion above. Return just the note. Do not use tools or continue the task.
@@ -140,7 +140,7 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 		if id := a.saveSummaryCheckpoint(ctx, req.SessionID, req.TaskID, nonSystemMessages, summaryMessage.Content, source); id != "" {
 			checkpointIDs = []string{id}
 			for i := range replacement {
-				if isCompactionMessage(replacement[i]) {
+				if replacement[i].Metadata.GetString(types.MetadataKeyContextStage, "") == "compaction" {
 					replacement[i].Metadata["checkpoint_id"] = id
 					break
 				}
@@ -782,7 +782,7 @@ func buildLocalRetentionUnits(messages []types.Message) []localRetentionUnit {
 }
 
 func isCompactionMessage(message types.Message) bool {
-	return strings.EqualFold(strings.TrimSpace(message.Metadata.GetString("context_stage", "")), "compaction")
+	return types.IsCompactionMessage(message)
 }
 
 // isTransientCompactStage 报告 stage 是否是“逐轮重生成”的瞬态注入：既不是
@@ -962,7 +962,7 @@ func isRealCompactionUserMessage(message types.Message) bool {
 	if !strings.EqualFold(strings.TrimSpace(message.Role), "user") {
 		return false
 	}
-	if strings.TrimSpace(message.Metadata.GetString("context_stage", "")) != "" {
+	if strings.TrimSpace(message.Metadata.GetString("context_stage", "")) != "" || isCompactionMessage(message) {
 		return false
 	}
 	return contextmgr.SummaryDialogueText(message) != "" ||
@@ -1147,7 +1147,7 @@ func ensureSummaryHeading(summary string) string {
 	if summary == "" {
 		return ""
 	}
-	if strings.HasPrefix(strings.ToLower(summary), strings.ToLower(localSummaryHeading)) {
+	if types.IsLegacyCompactionSummaryText(summary) {
 		return summary
 	}
 	return localSummaryHeading + "\n" + summary
@@ -1281,7 +1281,7 @@ func annotateLocalReplacementTail(replacement []types.Message) {
 		return
 	}
 	for index := range replacement {
-		if isCompactionMessage(replacement[index]) {
+		if replacement[index].Metadata.GetString(types.MetadataKeyContextStage, "") == "compaction" {
 			replacement[index].Metadata[localReplacementTailKey] = tailID
 			return
 		}

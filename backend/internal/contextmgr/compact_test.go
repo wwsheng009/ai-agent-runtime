@@ -99,3 +99,13 @@ func TestCompactMessagesDropsRevisionedProjectMemoryBody(t *testing.T) {
 	require.NotContains(t, message.Content, "stale project memory revision 3 body")
 	require.NotContains(t, message.Content, "Durable session context:")
 }
+
+func TestCompactMessagesWithContinuationUsesLegacyHeading(t *testing.T) {
+	message := compactMessagesWithContinuation([]types.Message{
+		*types.NewUserMessage("continue after the previous compact"),
+	}, true)
+	require.NotNil(t, message)
+	require.True(t, types.IsLegacyCompactionSummaryText(message.Content))
+	require.True(t, strings.HasPrefix(message.Content, types.CompactionSummaryContinuedHeading))
+	require.Equal(t, "compaction", message.Metadata.GetString("context_stage", ""))
+}

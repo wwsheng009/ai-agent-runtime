@@ -288,7 +288,7 @@ func ledgerHarvestableMessage(message types.Message) bool {
 	}
 	// A user row carrying a context_stage is an injected layer (goal stamp, todo
 	// state, a prior ledger block, the compaction checkpoint), not an assertion.
-	if strings.TrimSpace(message.Metadata.GetString(metaContextStage, "")) != "" {
+	if strings.TrimSpace(message.Metadata.GetString(metaContextStage, "")) != "" || types.IsCompactionMessage(message) {
 		return false
 	}
 	// Host control-plane prompts (supervision digest, auto-wake, resume) ride in
@@ -329,7 +329,7 @@ func selfIngestedFactValue(value string) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(trimmed, "Compacted context from earlier turns")
+	return types.IsLegacyCompactionSummaryText(trimmed)
 }
 
 // announcedFactIDs returns the fact ids an earlier fact_ledger layer in the same

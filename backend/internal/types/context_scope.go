@@ -17,6 +17,11 @@ const (
 	// (goal/completion audit re-prompts). Callers must not persist it as a user
 	// turn.
 	MetadataKeyTransientPrompt = "transient_prompt"
+
+	// These headings are kept for reading pre-metadata sessions. New summaries
+	// should rely on MetadataKeyContextStage instead of parsing their prose.
+	CompactionSummaryHeading          = "Compacted context from earlier turns:"
+	CompactionSummaryContinuedHeading = "Compacted context from earlier turns (continued):"
 )
 
 // Host-authored control-plane prompts ride into the transcript as ordinary user
@@ -41,6 +46,49 @@ var controlPlanePromptMarkers = []string{
 	SupervisionDigestPromptHeader,
 	SupervisionPreflightPromptHeader,
 	SupervisionPromptTag,
+}
+
+// CutCompactionSummaryHeading recognizes both historical headings without
+// lowercasing or copying the entire transcript entry.
+func CutCompactionSummaryHeading(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	for _, heading := range [...]string{CompactionSummaryHeading, CompactionSummaryContinuedHeading} {
+		if len(text) >= len(heading) && strings.EqualFold(text[:len(heading)], heading) {
+			return strings.TrimSpace(text[len(heading):]), true
+		}
+	}
+	return text, false
+}
+
+// IsLegacyCompactionSummaryText checks text without message metadata.
+func IsLegacyCompactionSummaryText(text string) bool {
+	_, found := CutCompactionSummaryHeading(text)
+	return found
+}
+
+// IsCompactionMessage classifies prompt history, not permission to replace
+// stored history. An explicit stage wins. For older sessions, only plain
+// user/assistant rows can be checkpoints: tools may quote a summary verbatim.
+func IsCompactionMessage(message Message) bool {
+	if stage := strings.TrimSpace(message.Metadata.GetString(MetadataKeyContextStage, "")); stage != "" {
+		return strings.EqualFold(stage, "compaction")
+	}
+	role := strings.TrimSpace(message.Role)
+	if !strings.EqualFold(role, "user") && !strings.EqualFold(role, "assistant") {
+		return false
+	}
+	if message.HasToolCalls() || message.ToolCallID != "" || message.HasContentParts() || IsRequestScopedContextMessage(message) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(message.Metadata.GetString("compact_mode", ""))) {
+	case "summary", "deterministic", "native":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(message.Metadata.GetString("summary_source", ""))) {
+	case "provider", "deterministic", "deterministic_fallback", "deterministic_prefix_map":
+		return true
+	}
+	return IsLegacyCompactionSummaryText(message.Content)
 }
 
 // IsControlPlanePromptText reports whether a message body begins with a

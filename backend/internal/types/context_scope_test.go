@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -60,4 +61,39 @@ func TestMarkRequestScopedContext(t *testing.T) {
 	require.False(t, staged, "an empty stage must not be written")
 
 	MarkRequestScopedContext(nil, "workspace")
+}
+
+func TestIsCompactionMessagePrefersMetadataAndReadsLegacyHeading(t *testing.T) {
+	require.True(t, IsCompactionMessage(Message{Role: "user", Content: "  COMPACTED CONTEXT FROM EARLIER TURNS:\nsummary"}))
+	require.True(t, IsCompactionMessage(Message{Metadata: Metadata{MetadataKeyContextStage: " compaction "}}))
+	require.False(t, IsCompactionMessage(Message{
+		Role:     "assistant",
+		Content:  CompactionSummaryHeading + "\nquoted text",
+		Metadata: Metadata{MetadataKeyContextStage: "project_memory", "summary_source": "provider"},
+	}))
+	require.False(t, IsCompactionMessage(Message{Role: "user", Content: "ordinary dialogue"}))
+	require.True(t, IsLegacyCompactionSummaryText(CompactionSummaryContinuedHeading+"\nsummary"))
+	require.True(t, IsLegacyCompactionSummaryText("  "+strings.ToUpper(CompactionSummaryContinuedHeading)+"\nsummary"))
+	require.False(t, IsLegacyCompactionSummaryText("Compacted context from earlier turns (continued-ish):\nsummary"))
+	require.True(t, IsLegacyCompactionSummaryText(CompactionSummaryHeading+strings.Repeat("x", 64*1024)))
+}
+
+func TestIsCompactionMessageWithPartialMetadata(t *testing.T) {
+	for _, meta := range []Metadata{
+		{"compact_mode": " SUMMARY "}, {"compact_mode": "native"}, {"compact_mode": "deterministic"},
+		{"summary_source": "provider"}, {"summary_source": "deterministic"},
+		{"summary_source": "deterministic_fallback"}, {"summary_source": "deterministic_prefix_map"},
+	} {
+		require.True(t, IsCompactionMessage(Message{Role: "user", Metadata: meta, Content: "进展记录"}), meta)
+	}
+	for _, msg := range []Message{
+		{Role: "user", Metadata: Metadata{"compact_mode": "auto", "summary_source": "unknown"}},
+		{Role: "system", Content: CompactionSummaryHeading},
+		{Role: "user", Content: CompactionSummaryHeading, Metadata: Metadata{MetadataKeyTransientPrompt: true}},
+		{Role: "user", Content: CompactionSummaryHeading, ContentParts: []ContentPart{{Type: ContentPartImage}}},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "a"}}, Metadata: Metadata{"compact_mode": "summary"}},
+		{Role: "tool", ToolCallID: "a", Content: CompactionSummaryHeading},
+	} {
+		require.False(t, IsCompactionMessage(msg), msg)
+	}
 }

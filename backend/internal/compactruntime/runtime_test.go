@@ -693,6 +693,73 @@ func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
 	}
 }
 
+func TestDeterministicCompactReimportsLegacyWithoutReplayingIt(t *testing.T) {
+	legacy := types.Message{Role: "user", Content: types.CompactionSummaryContinuedHeading +
+		"\nOriginal objective:\n- inspect the provider\nTool outcomes:\n- secret output"}
+	require.Equal(t, legacy.Content, ensureSummaryHeading(legacy.Content))
+	history := []types.Message{legacy, *types.NewUserMessage("continue")}
+	anchor := leadingCompactionAnchorUserMessage(history, len(history))
+	require.NotNil(t, anchor)
+	require.Equal(t, "continue", anchor.Content)
+	require.NotContains(t, TextHandoff(history), "secret output")
+
+	counter := func(messages []types.Message) int { return len(messages) * 10 }
+	for _, phase := range []string{PhaseMidTurn, PhasePreTurn, PhaseMidTurn} {
+		result, reason, err := (&SummaryAdapter{}).Compact(context.Background(), Request{
+			Mode: ModeDeterministic, Phase: phase, Force: true, KeepRecentMessages: 8, History: history,
+		}, threshold{}, counter)
+		require.NoError(t, err)
+		require.NotNil(t, result, reason)
+		history = result.ReplacementHistory
+		require.Len(t, history, 2)
+		summary := requireCompactionMessage(t, history)
+		require.Contains(t, summary.Content, "Original objective:\n- inspect the provider")
+		require.Equal(t, 1, strings.Count(summary.Content, "Compacted context from earlier turns"))
+		for i := range history {
+			if history[i].Metadata.GetString("context_stage", "") == "compaction" {
+				history[i].Metadata = nil // Simulate a legacy session reload.
+			} else {
+				require.Equal(t, "continue", history[i].Content)
+			}
+		}
+	}
+}
+
+func TestCompactPartialMetadataSeparatesDialogueFromCheckpoints(t *testing.T) {
+	history := []types.Message{
+		{Role: "user", Content: "已定位请求路径", Metadata: types.Metadata{"summary_source": "provider"}},
+		{Role: "assistant", Content: "opaque placeholder", Metadata: types.Metadata{"compact_mode": " NATIVE "}},
+		*types.NewUserMessage("检查错误处理"),
+	}
+	text := buildDeterministicCompactSummary(history, "")
+	require.Contains(t, text, "Prior compacted context:\n- 已定位请求路径")
+	require.Contains(t, text, "Original objective:\n- 检查错误处理")
+	require.NotContains(t, text, "opaque placeholder")
+	require.Equal(t, history[2:], selectCompactionRecentMessages(history, 3, nil, 0))
+}
+
+func TestCompactTailOnlyAnnotatesExplicitCheckpoint(t *testing.T) {
+	history := []types.Message{
+		{Role: "user", Content: types.CompactionSummaryHeading + "\nlegacy"},
+		*buildCompactionMessage("new checkpoint", "", 0, 1, PhaseMidTurn),
+	}
+	history[1].Metadata["message_id"] = "tail"
+	annotateLocalReplacementTail(history)
+	require.Nil(t, history[0].Metadata)
+	require.Equal(t, "tail", history[1].Metadata[localReplacementTailKey])
+}
+
+func TestCompactKeepsToolBatchQuotingLegacyHeading(t *testing.T) {
+	quoted := types.CompactionSummaryHeading + "\nexample"
+	history := []types.Message{
+		{Role: "assistant", Content: quoted, ToolCalls: []types.ToolCall{{ID: "read", Name: "view"}}},
+		*types.NewToolMessage("read", quoted),
+	}
+	retained := selectCompactionRecentMessages(history, 2, nil, 0)
+	require.Len(t, retained, 2)
+	require.Equal(t, "read", retained[1].ToolCallID)
+}
+
 func TestCompactTextHandoffOnlyUsesVisibleDialogue(t *testing.T) {
 	history := []types.Message{
 		*types.NewSystemMessage("secret prompt"),

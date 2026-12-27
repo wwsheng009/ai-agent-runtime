@@ -44,9 +44,9 @@ func compactMessageText(messages []types.Message, continued bool) string {
 
 func compactionHeading(continued bool) string {
 	if continued {
-		return "Compacted context from earlier turns (continued):"
+		return types.CompactionSummaryContinuedHeading
 	}
-	return "Compacted context from earlier turns:"
+	return types.CompactionSummaryHeading
 }
 
 func deriveMemoryEntries(sessionID, taskID, reason string, messages []types.Message, extraSourceRefs []string) []artifact.MemoryEntry {
@@ -203,7 +203,7 @@ func IsDurablePromptStage(stage string) bool {
 func transcriptHasCompactionBoundary(messages []types.Message) bool {
 	for index := range messages {
 		stage := strings.ToLower(strings.TrimSpace(messages[index].Metadata.GetString(metaContextStage, "")))
-		if stage == "compaction" || stage == "ledger" {
+		if types.IsCompactionMessage(messages[index]) || stage == "ledger" {
 			return true
 		}
 	}
