@@ -51,8 +51,10 @@ type Request struct {
 	ReplacementTokenLimit int
 	Phase                 string
 	CountTokens           TokenCounter
-	ObservedTokens        int
-	HasObservedTokens     bool
+	// ObservedTokens is the full prompt projection, including tool schemas.
+	// When absent, CountTokens measures only the messages in History.
+	ObservedTokens    int
+	HasObservedTokens bool
 	// Tools optionally carries the caller's frozen chat tool surface. When set,
 	// summary mode keeps that tools prefix and forces tool_choice=none so the
 	// summary pass can reuse provider prompt cache without executing tools.
@@ -62,13 +64,8 @@ type Request struct {
 	// min(prompt budget, context window − reserved output tokens). When > 0 and
 	// lower than the capability-derived trigger, the trigger is lowered to it.
 	InputBudget int
-	// ToolSchemaTokens optionally carries the frozen tool surface's token
-	// estimate. The preflight gate measures messages + tool schemas while this
-	// trigger measures messages only, so the trigger is lowered by this amount
-	// to keep both layers comparable. Without it a session can read
-	// "below_limit" and still be rejected before the provider request is sent
-	// (2026-09-28 incident: messages 98152 < trigger 108800, prompt 116025 >
-	// gate 96000).
+	// ToolSchemaTokens reserves the frozen tool surface's share of the input
+	// budget only for the message-only fallback.
 	ToolSchemaTokens int
 }
 
@@ -186,7 +183,7 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	status.Mode = limit.Mode
 	status.ResolvedProvider = limit.ResolvedProvider
 	status.ResolvedModel = limit.ResolvedModel
-	limit.TriggerTokenLimit = alignTriggerWithInputBudget(limit.TriggerTokenLimit, req.InputBudget, req.ToolSchemaTokens)
+	limit.TriggerTokenLimit = req.alignTriggerWithInputBudget(limit.TriggerTokenLimit)
 	status.TriggerTokenLimit = limit.TriggerTokenLimit
 	status.MaxContextTokens = limit.MaxContextTokens
 	status.TokenBefore = resolveObservedTokenCount(req, counter)
@@ -294,28 +291,19 @@ func resolveObservedTokenCount(req Request, counter TokenCounter) int {
 	return counter(req.History)
 }
 
-// alignTriggerWithInputBudget keeps the message-only compaction trigger inside
-// the provider send gate. The gate admits a request when
+// alignTriggerWithInputBudget compares like quantities at the provider gate:
 //
 //	messages + tool schemas <= min(prompt budget, context window − reserved output)
 //
-// while the capability-derived trigger compares messages only against
-// window × ratio. The two disagree by the reserved output tokens and the tool
-// schema size, so a history can read "below_limit" and still be rejected by the
-// gate (2026-09-28 incident: trigger 108800, gate 96000, prompt 116025).
-//
-// The aligned trigger is min(trigger, inputBudget) − toolSchemaTokens. A
-// non-positive remainder (the schema alone exhausts the gate) keeps the
-// original trigger: compaction cannot help that request, and the gate reports
-// tool_schema_exceeds_budget itself.
-func alignTriggerWithInputBudget(trigger, inputBudget, toolSchemaTokens int) int {
-	if inputBudget > 0 && (trigger <= 0 || inputBudget < trigger) {
-		trigger = inputBudget
+// A projected prompt already includes tools. Only a message count needs a
+// smaller ceiling. If tools alone exhaust the gate, leave the ceiling intact
+// for preflight to report tool_schema_exceeds_budget.
+func (req Request) alignTriggerWithInputBudget(trigger int) int {
+	if req.InputBudget > 0 && (trigger <= 0 || req.InputBudget < trigger) {
+		trigger = req.InputBudget
 	}
-	if toolSchemaTokens > 0 {
-		if aligned := trigger - toolSchemaTokens; aligned > 0 && (trigger <= 0 || aligned < trigger) {
-			trigger = aligned
-		}
+	if !req.HasObservedTokens && req.ToolSchemaTokens > 0 && req.ToolSchemaTokens < trigger {
+		trigger -= req.ToolSchemaTokens
 	}
 	return trigger
 }

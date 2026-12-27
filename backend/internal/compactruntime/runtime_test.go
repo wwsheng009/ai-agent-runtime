@@ -1350,6 +1350,31 @@ func TestMaybeCompactTriggerAlignsWithInputBudget(t *testing.T) {
 	require.NotNil(t, result)
 	require.NotEmpty(t, result.ReplacementHistory)
 	require.Equal(t, 1, provider.streamCount)
+
+	// The actor's projected prompt already includes the tool schema. Compare
+	// it to the full send budget, not the message-only ceiling of 78127.
+	for _, prompt := range []int{90000, 96000, 96001} {
+		t.Run(fmt.Sprintf("projected_%d", prompt), func(t *testing.T) {
+			runtime, provider := newRuntime()
+			result, status, err := New(runtime, nil).MaybeCompact(context.Background(), Request{
+				Provider: "provider-a", Model: "gpt-5", History: history, Phase: PhasePreTurn,
+				InputBudget: 96000, ToolSchemaTokens: 17873, ReplacementTokenLimit: 78127,
+				HasObservedTokens: true, ObservedTokens: prompt,
+			})
+			require.NoError(t, err)
+			require.Equal(t, prompt, status.TokenBefore)
+			require.Equal(t, 96000, status.TriggerTokenLimit)
+			if prompt <= 96000 {
+				require.Equal(t, "below_limit", status.Reason)
+				require.Nil(t, result)
+				require.Zero(t, provider.streamCount)
+				return
+			}
+			require.NotNil(t, result)
+			require.Equal(t, status.TriggerTokenLimit, result.TriggerTokenLimit)
+			require.Equal(t, 1, provider.streamCount)
+		})
+	}
 }
 
 // TestMaybeCompactReplacementFitsReplacementTokenLimit pins the contract the

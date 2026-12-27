@@ -208,7 +208,7 @@ func runManualCompactSafely(a *SessionActor, ctx context.Context, session *Sessi
 			err = &sessionRunPanicError{value: recovered}
 		}
 	}()
-	return a.runManualCompact(ctx, session, compactruntime.ModeAuto)
+	return a.runCompactWithTriggerReason(ctx, session, compactruntime.ModeAuto, "prompt_preflight_recovery")
 }
 
 func executePendingBatchSafely(a *SessionActor, ctx context.Context, session *Session, pending *PendingToolInvocation) (err error) {
@@ -3564,6 +3564,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		a.llmRuntime, session, history, toolSchemaTokens,
 		agent.ToolDefinitionsFingerprint(tools), compactProvider, compactModel,
 	)
+	payload["effective_input_budget"] = inputBudget
+	payload["tool_schema_tokens"] = toolSchemaTokens
+	payload["token_before_includes_tools"] = hasObservedTokens && toolSchemaTokens > 0
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	compactRequest := compactruntime.Request{
 		SessionID:             a.id,
@@ -3731,6 +3734,15 @@ func (a *SessionActor) runManualCompact(
 	session *Session,
 	requestedMode string,
 ) (*compactruntime.Result, compactruntime.Status, error) {
+	return a.runCompactWithTriggerReason(ctx, session, requestedMode, "manual")
+}
+
+func (a *SessionActor) runCompactWithTriggerReason(
+	ctx context.Context,
+	session *Session,
+	requestedMode string,
+	triggerReason string,
+) (*compactruntime.Result, compactruntime.Status, error) {
 	status := compactruntime.Status{
 		Mode:  strings.TrimSpace(requestedMode),
 		Phase: compactruntime.PhasePreTurn,
@@ -3744,18 +3756,19 @@ func (a *SessionActor) runManualCompact(
 		return nil, status, fmt.Errorf("llm runtime is not configured")
 	}
 
+	triggerReason = firstNonEmpty(triggerReason, "manual")
 	payload := map[string]interface{}{
 		"session_id": a.id,
 		"phase":      compactruntime.PhasePreTurn,
 		"mode":       strings.TrimSpace(requestedMode),
-		"manual":     true,
+		"manual":     triggerReason == "manual",
 		"forced":     true,
 	}
 	if payload["mode"] == "" {
 		payload["mode"] = compactruntime.ModeAuto
 	}
 	payload["requested_mode"] = payload["mode"]
-	payload["trigger_reason"] = "manual"
+	payload["trigger_reason"] = triggerReason
 
 	state, _ := a.StateSummary()
 	switch {
@@ -3816,8 +3829,6 @@ func (a *SessionActor) runManualCompact(
 		KeepRecentMessages:    keepRecent,
 		Phase:                 compactruntime.PhasePreTurn,
 		CountTokens:           a.llmRuntime.CountMessagesTokens,
-		ObservedTokens:        countRuntimeChatContextTokens(a.llmRuntime, session.GetMessages()),
-		HasObservedTokens:     true,
 		ReplacementTokenLimit: compactReplacementTokenLimit(inputBudget, toolSchemaTokens),
 		InputBudget:           inputBudget,
 		ToolSchemaTokens:      toolSchemaTokens,
