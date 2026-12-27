@@ -814,7 +814,8 @@ func TestSessionCompactCommandModes(t *testing.T) {
 	}
 }
 
-func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
+func newAgentChatCompactFixture(t *testing.T) (*mux.Router, *testLLMProvider, *chat.SessionManager, *chat.Session) {
+	t.Helper()
 	mcpManager := &testMCPManager{}
 	registry := skill.NewRegistry(mcpManager)
 	handler := NewHandler(registry, nil, mcpManager)
@@ -848,6 +849,7 @@ func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
 		IdleTimeout:     time.Hour,
 	})
 	handler.SetSessionManager(sessionManager)
+	t.Cleanup(sessionManager.Stop)
 
 	session, err := sessionManager.CreateSession(context.Background(), "user-compact")
 	require.NoError(t, err)
@@ -862,7 +864,11 @@ func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
 
 	router := mux.NewRouter()
 	handler.RegisterRoutes(router)
+	return router, provider, sessionManager, session
+}
 
+func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
+	router, provider, sessionManager, session := newAgentChatCompactFixture(t)
 	body := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":"continue from here"}],"session_id":"%s","user_id":"user-compact"}`, session.ID))
 	req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
@@ -881,6 +887,54 @@ func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
 	require.Contains(t, updated.GetMessages()[2].Content, "recent user context")
 	require.Equal(t, "continue from here", updated.GetMessages()[3].Content)
 	require.Equal(t, "assistant", updated.GetMessages()[4].Role)
+}
+
+func TestAgentChat_CompactRejectionStopsDirectTurn(t *testing.T) {
+	for _, tc := range []struct {
+		stream bool
+		body   string
+		code   string
+	}{
+		{false, `{"error":{"code":"invalid_request_error","message":"本站不支持上下文压缩，请直接新开一个会话继续"}}`, "UPSTREAM_COMPACTION_DENIED"},
+		{true, `{"error":{"code":"invalid_vault_reference"}}`, "UPSTREAM_HISTORY_REFERENCE_INVALID"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			router, provider, manager, session := newAgentChatCompactFixture(t)
+			before := session.GetMessages()
+			provider.streamErr = fmt.Errorf("HTTP 400: %s", tc.body)
+			body := fmt.Sprintf(`{"messages":[{"role":"user","content":"continue"}],"session_id":"%s","user_id":"user-compact","stream":%t}`, session.ID, tc.stream)
+			req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Len(t, provider.requests, 1, "must not send the original turn after a rejection")
+			require.Equal(t, "compact", provider.requests[0].Metadata["internal_operation"])
+			updated, err := manager.GetSession(context.Background(), session.ID)
+			require.NoError(t, err)
+			// The request preamble refreshes system instructions before compact.
+			// All stored conversation rows, including their IDs, must be unchanged.
+			after := updated.GetMessages()
+			require.Len(t, after, len(before))
+			require.Equal(t, "system", after[0].Role)
+			require.Equal(t, before[1:], after[1:])
+
+			var payload map[string]interface{}
+			if tc.stream {
+				frames := parseSSETestFrames(t, rec.Body.String())
+				require.Len(t, frames, 1)
+				require.Equal(t, "error", frames[0].event)
+				payload = frames[0].data
+			} else {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+			}
+			require.Equal(t, tc.code, payload["code"])
+			details, ok := payload["context"].(map[string]interface{})
+			require.True(t, ok)
+			require.Equal(t, false, details["retryable"])
+			require.Contains(t, details["suggested_action"], "new session")
+		})
+	}
 }
 
 func TestAgentChat_ErrorResponseIncludesRequestID(t *testing.T) {

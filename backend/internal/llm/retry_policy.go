@@ -1019,6 +1019,9 @@ func classifyLLMFailureCode(err error, decision retryDecision) string {
 	if stderrs.Is(err, context.Canceled) {
 		return "USER_CANCELLED"
 	}
+	if code := historyRejectionCode(err); code != "" {
+		return code
+	}
 	if IsContextWindowError(err) {
 		return "CONTEXT_BUDGET_EXCEEDED"
 	}
@@ -1083,6 +1086,63 @@ func classifyLLMFailureCode(err error, decision retryDecision) string {
 	return "UPSTREAM_ERROR"
 }
 
+// An invalid history reference is not invalid_encrypted_content: dropping
+// reasoning or retrying with a different account is not a documented repair.
+// A missing /compact endpoint alone is NOT a policy against local summaries.
+func historyRejectionCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := err.Error()
+	if !containsAny(strings.ToLower(message), "invalid_vault_reference", "不支持上下文压缩", `\u`) {
+		return ""
+	}
+	code, message := historyErrorFields(err, message)
+	if strings.EqualFold(code, "invalid_vault_reference") {
+		return "UPSTREAM_HISTORY_REFERENCE_INVALID"
+	}
+	if strings.Contains(message, "不支持上下文压缩") && strings.Contains(message, "新开一个会话") {
+		// A Responses error event arrives after the HTTP stream has opened.
+		// In that case only the protocol error code survives the stream bridge.
+		status, ok := providerCallHTTPStatus(err)
+		if status == http.StatusBadRequest || (!ok && strings.EqualFold(code, "invalid_request_error")) {
+			return "UPSTREAM_COMPACTION_DENIED"
+		}
+	}
+	return ""
+}
+
+// HTTP errors may be wrapped and the JSON message may use Unicode escapes.
+// Inspect the provider's error fields, not unrelated echoed request fields.
+func historyErrorFields(err error, message string) (string, string) {
+	start := strings.IndexByte(message, '{')
+	var body struct {
+		Code    any // a gateway may put its numeric HTTP status here
+		Message string
+		Error   struct{ Code, Type, Message string }
+	}
+	if start < 0 || json.NewDecoder(strings.NewReader(message[start:])).Decode(&body) != nil {
+		return extractRetryErrorCode(err), message
+	}
+	code, _ := body.Code.(string)
+	if body.Error.Code != "" && !strings.EqualFold(code, "invalid_vault_reference") {
+		code = body.Error.Code
+	}
+	if code == "" {
+		code = body.Error.Type
+	}
+	if body.Error.Message != "" {
+		return code, body.Error.Message
+	}
+	return code, body.Message
+}
+
+// IsHistoryRejection reports a terminal rejection of the supplied history.
+// Do not rewrite the transcript as a fallback for this class of error.
+func IsHistoryRejection(err error) bool {
+	return historyRejectionCode(err) != ""
+}
+
 func isQuotaExhaustionError(err error) bool {
 	if err == nil {
 		return false
@@ -1125,6 +1185,10 @@ func llmFailureNextAction(code string, decision retryDecision) string {
 		return "Verify provider credentials and model access before retrying."
 	case "CONTEXT_BUDGET_EXCEEDED":
 		return "Compact or reduce the prompt and tool history, then retry with a smaller request."
+	case "UPSTREAM_HISTORY_REFERENCE_INVALID":
+		return "The provider rejected a history reference. Use /compact handoff for a local text summary and start a new session; do not replay the same history."
+	case "UPSTREAM_COMPACTION_DENIED":
+		return "The provider disallows context compaction. Use /compact handoff for a local text summary and start a new session."
 	case "UPSTREAM_INVALID_REQUEST":
 		return "Correct the provider request or unsupported parameters before retrying."
 	case "UPSTREAM_RATE_LIMITED":
@@ -1175,6 +1239,9 @@ func classifyRetryableLLMErrorWithRules(err error, rules []RetryRule) retryDecis
 
 	if stderrs.Is(err, context.Canceled) {
 		return retryDecision{Retryable: false, Reason: "context_canceled"}
+	}
+	if IsHistoryRejection(err) {
+		return retryDecision{Retryable: false, Reason: "history_rejected"}
 	}
 
 	// A replayed tool call without its matching output is a deterministic
@@ -1975,8 +2042,19 @@ func validateStreamingAggregateResponse(protocol string, responseBody []byte, as
 		return fmt.Errorf("content_inspection_failed: %s", detail)
 	}
 
+	// Gateways can replace the entire event stream with a JSON failure
+	// envelope. Do not downgrade a rejection to a retryable disconnect.
+	codex := strings.EqualFold(strings.TrimSpace(protocol), "codex")
+	if codex && strings.HasPrefix(body, "{") {
+		var payload map[string]interface{}
+		if json.Unmarshal(responseBody, &payload) == nil {
+			if err := adapter.CodexResponseFailure(payload); err != nil {
+				return err
+			}
+		}
+	}
 	if streamBodyLooksIncomplete(protocol, body) {
-		if strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		if codex {
 			return fmt.Errorf("stream_interrupted: stream closed before response.completed")
 		}
 		return fmt.Errorf("stream_interrupted: stream disconnected before completion")

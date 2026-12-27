@@ -94,14 +94,15 @@ type Result struct {
 
 // Status captures skip/failure context for observability.
 type Status struct {
-	Mode              string
-	Phase             string
-	Reason            string
-	ResolvedProvider  string
-	ResolvedModel     string
-	TriggerTokenLimit int
-	MaxContextTokens  int
-	TokenBefore       int
+	Mode                 string
+	Phase                string
+	Reason               string
+	NativeFallbackReason string
+	ResolvedProvider     string
+	ResolvedModel        string
+	TriggerTokenLimit    int
+	MaxContextTokens     int
+	TokenBefore          int
 }
 
 // Adapter performs one concrete compaction mode.
@@ -214,6 +215,20 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	}
 
 	result, reason, err := adapter.Compact(ctx, req, limit, counter)
+	// Resolve the chain once for all callers, including standalone CLI and
+	// direct HTTP turns. An explicit /compact native is a strict protocol probe.
+	if mode == ModeAuto && status.ShouldFallbackToSummary(ctx, result, err) && r.summary != nil {
+		status.NativeFallbackReason = reason
+		if reason == "" {
+			status.NativeFallbackReason = "remote_compaction_unavailable"
+		}
+		status.Mode, limit.Mode, req.Mode = ModeSummary, ModeSummary, ModeSummary
+		result, reason, err = r.summary.Compact(ctx, req, limit, counter)
+	}
+	if llm.IsHistoryRejection(err) {
+		status.Reason = strings.ToLower(llm.ClassifyFailureCode(err))
+		return nil, status, err
+	}
 	if reason != "" {
 		status.Reason = reason
 	}
@@ -233,6 +248,13 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 		result.MemoryRefresh = &refresh
 	}
 	return result, status, err
+}
+
+// ShouldFallbackToSummary distinguishes an unavailable native endpoint from
+// an explicit rejection of the history. Only the former permits a rewrite.
+func (s Status) ShouldFallbackToSummary(ctx context.Context, result *Result, err error) bool {
+	return s.Mode == ModeNative && ctx.Err() == nil && !llm.IsHistoryRejection(err) &&
+		(err != nil || result == nil || len(result.ReplacementHistory) == 0)
 }
 
 func resolveObservedTokenCount(req Request, counter TokenCounter) int {

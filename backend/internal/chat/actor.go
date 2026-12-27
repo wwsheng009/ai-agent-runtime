@@ -208,7 +208,7 @@ func runManualCompactSafely(a *SessionActor, ctx context.Context, session *Sessi
 			err = &sessionRunPanicError{value: recovered}
 		}
 	}()
-	return a.runManualCompact(ctx, session, compactruntime.ModeSummary)
+	return a.runManualCompact(ctx, session, compactruntime.ModeAuto)
 }
 
 func executePendingBatchSafely(a *SessionActor, ctx context.Context, session *Session, pending *PendingToolInvocation) (err error) {
@@ -3453,9 +3453,11 @@ func runtimeContextIntValue(value interface{}) int {
 	return 0
 }
 
-func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Session, turnID string, runMeta *team.RunMeta, resume bool) {
+// Pre-turn compaction is best effort unless the provider explicitly rejected
+// this history. Return that error to the normal run finalizer, not a second call.
+func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Session, turnID string, runMeta *team.RunMeta, resume bool) error {
 	if a == nil || session == nil || a.llmRuntime == nil || a.agent == nil {
-		return
+		return nil
 	}
 
 	payload := map[string]interface{}{
@@ -3472,7 +3474,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		return
+		return nil
 	}
 
 	state, _ := a.StateSummary()
@@ -3491,7 +3493,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		return
+		return nil
 	}
 
 	history := session.GetMessages()
@@ -3518,7 +3520,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		return
+		return nil
 	}
 
 	// The compaction trigger must measure the same quantity as the prompt
@@ -3551,19 +3553,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		Tools:                 tools,
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
-	// A model capability may resolve the mode to native while the provider
-	// protocol cannot serve it (only codex exposes /responses/compact; every
-	// other provider reports remote_compact_unsupported). Mirror the mid-turn
-	// fallback so pre-turn compaction keeps working instead of silently
-	// skipping and letting the history grow into the send gate.
-	if status.Mode == compactruntime.ModeNative && ctx.Err() == nil && (err != nil || result == nil || len(result.ReplacementHistory) == 0) {
-		fallbackReason := firstNonEmpty(status.Reason, "remote_compaction_unavailable")
-		compactRequest.Mode = compactruntime.ModeSummary
-		result, status, err = runtime.MaybeCompact(ctx, compactRequest)
-		if result != nil {
-			payload["fallback_from_mode"] = compactruntime.ModeNative
-			payload["fallback_reason"] = fallbackReason
-		}
+	if status.NativeFallbackReason != "" {
+		payload["fallback_from_mode"] = compactruntime.ModeNative
+		payload["fallback_reason"] = status.NativeFallbackReason
 	}
 	payload["reason"] = status.Reason
 	payload["mode"] = status.Mode
@@ -3590,7 +3582,10 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		return
+		if llm.IsHistoryRejection(err) {
+			return err
+		}
+		return nil
 	}
 	if result == nil {
 		a.publish(runtimeevents.Event{
@@ -3599,7 +3594,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		return
+		return nil
 	}
 
 	a.reconcileCompactResult(ctx, session, result)
@@ -3630,7 +3625,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		return
+		return nil
 	}
 
 	payload["token_after"] = result.TokenAfter
@@ -3667,6 +3662,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	}
 	a.dispatchPostCompactHook(ctx, payload)
 	a.publishCompactReconciliation(turnID, result)
+	return nil
 }
 
 // compactReplacementTokenLimit fits a compaction replacement to the provider
@@ -3792,18 +3788,9 @@ func (a *SessionActor) runManualCompact(
 		Tools:                 tools,
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
-	// Capability-resolved native modes fall back to summary when the provider
-	// cannot serve native compaction; an explicitly requested mode=native is
-	// honored and reported as unsupported instead.
-	autoResolvedMode := requestedMode == "" || strings.EqualFold(requestedMode, compactruntime.ModeAuto)
-	if autoResolvedMode && status.Mode == compactruntime.ModeNative && ctx.Err() == nil && (err != nil || result == nil || len(result.ReplacementHistory) == 0) {
-		fallbackReason := firstNonEmpty(status.Reason, "remote_compaction_unavailable")
-		compactRequest.Mode = compactruntime.ModeSummary
-		result, status, err = runtime.MaybeCompact(ctx, compactRequest)
-		if result != nil {
-			payload["fallback_from_mode"] = compactruntime.ModeNative
-			payload["fallback_reason"] = fallbackReason
-		}
+	if status.NativeFallbackReason != "" {
+		payload["fallback_from_mode"] = compactruntime.ModeNative
+		payload["fallback_reason"] = status.NativeFallbackReason
 	}
 	payload["reason"] = status.Reason
 	payload["mode"] = status.Mode
@@ -4396,7 +4383,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		Payload:   startPayload,
 	})
 
-	a.maybeAutoCompactSession(runCtx, session, turnID, runMeta, resume)
+	historyErr := a.maybeAutoCompactSession(runCtx, session, turnID, runMeta, resume)
 	a.runLifecycleMu.Lock()
 	if runCtx.Err() != nil || !a.sessionRunOwnsRunningState(run) {
 		a.runLifecycleMu.Unlock()
@@ -4420,7 +4407,9 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			result  *agent.Result
 			execErr error
 		)
-		if resume {
+		if historyErr != nil {
+			execErr = historyErr
+		} else if resume {
 			result, execErr = runSessionExecutionSafely(func() (*agent.Result, error) {
 				return a.continueLoop(runCtx, session, routeOverride)
 			})
@@ -4434,7 +4423,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 					result, execErr = runSessionExecutionSafely(func() (*agent.Result, error) {
 						return a.runLoop(runCtx, prompt, session, routeOverride)
 					})
-				} else if sessionRunPanicked(compactErr) {
+				} else if sessionRunPanicked(compactErr) || llm.IsHistoryRejection(compactErr) {
 					execErr = compactErr
 				}
 			}
@@ -4444,6 +4433,15 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			stopStallWatchdog()
 			a.finishSessionRunAfterPanic(session, turnID, run, execErr)
 			return
+		}
+		// A rejected pre-turn or recovery compaction can bypass the model
+		// loop's diagnostic or supersede its original budget error.
+		if llm.IsHistoryRejection(execErr) {
+			if result == nil {
+				result = &agent.Result{}
+			}
+			diagnostic := llm.DiagnoseFailure(execErr)
+			result.Error, result.Failure = execErr.Error(), &diagnostic
 		}
 		if result != nil {
 			// The actor owns the durable turn identity. Stamp it here as the

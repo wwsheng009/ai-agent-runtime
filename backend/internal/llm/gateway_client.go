@@ -384,6 +384,9 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 				0,
 			)
 
+			if IsHistoryRejection(err) {
+				return nil, err
+			}
 			lastError = err
 			// Consecutive-handoff guard: when a nested provider keeps
 			// fast-failing and handing its transient error back to this

@@ -162,7 +162,9 @@ func IsContextWindowError(err error) bool {
 		"is longer than the model",
 	} {
 		if strings.Contains(lower, needle) {
-			return true
+			// A rejected history must not enter context-window recovery even
+			// when the provider also describes the size of the prior prompt.
+			return !IsHistoryRejection(err)
 		}
 	}
 	return false

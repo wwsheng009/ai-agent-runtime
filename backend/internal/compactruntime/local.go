@@ -175,7 +175,7 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 	}
 
 	response, err := a.streamSummaryResponse(ctx, request)
-	if err != nil && maxTokens > 0 && compactMaxTokensUnsupported(err) {
+	if err != nil && !llm.IsHistoryRejection(err) && maxTokens > 0 && compactMaxTokensUnsupported(err) {
 		// Some OpenAI-compatible models reject max_tokens/max_output_tokens
 		// entirely. Retry the one internal summary call without that field
 		// instead of turning a usable model into a deterministic-only fallback.
@@ -185,6 +185,11 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, nil, "", ctxErr
+		}
+		if llm.IsHistoryRejection(err) {
+			// A deterministic summary would replace history and retain opaque
+			// references even though the provider requires a fresh session.
+			return nil, nil, nil, "", err
 		}
 		return a.buildDeterministicSummaryMessage(ctx, req, history, err.Error())
 	}

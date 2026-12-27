@@ -263,6 +263,9 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		if compactedHistory, compactReport, compactErr := autoCompactSharedChatHistory(ctx, session, history); compactErr != nil {
 			emitSharedChatAutoCompactEvent(renderer, compactReport, compactErr)
 			writeSessionDebugInfo(session, formatSharedChatAutoCompactDebug(compactReport, compactErr), true)
+			if runtimellm.IsHistoryRejection(compactErr) {
+				return "", compactErr
+			}
 		} else {
 			history = compactedHistory
 			if compactReport != nil && compactReport.Result != nil {
@@ -722,7 +725,7 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 			TaskID:            sessionID,
 			Provider:          providerName,
 			Model:             model,
-			Mode:              compactruntime.ModeSummary,
+			Mode:              compactruntime.ModeAuto,
 			Force:             true,
 			History:           history,
 			Phase:             "mid_turn",

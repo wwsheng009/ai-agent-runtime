@@ -1239,6 +1239,9 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 			// enclosing runtime retry loop instead of making it terminal.
 			return nil, markRetryExhaustedForNextLayer("provider call failed after retries", attempt, err)
 		}
+		if IsHistoryRejection(err) {
+			return nil, err
+		}
 		// A replayed reasoning item whose encrypted_content the upstream cannot
 		// verify fails the whole request deterministically. When the recovery is
 		// configured, rebuild once without replayed reasoning items instead of
@@ -1664,6 +1667,9 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 				Error:               fmt.Sprintf("HTTP %d", resp.StatusCode),
 			})
 			lastErr = newProviderHTTPError(resp.StatusCode, string(responseBody), resp.Header)
+			if IsHistoryRejection(lastErr) {
+				return nil, lastErr
+			}
 			// A replayed reasoning item whose encrypted_content the upstream
 			// cannot verify fails the whole request deterministically. When the
 			// recovery is configured, rebuild once without replayed reasoning
@@ -1822,6 +1828,9 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			// 失败）这一次尝试已经真实消耗了 token，但响应体带着 provider 上报的
 			// usage。记入 ctx 账本，由 agent 层计入 run 用量与预算。
 			RecordDiscardedAttemptUsage(attemptCtx, responseBody)
+			if IsHistoryRejection(lastErr) {
+				return nil, lastErr
+			}
 			// Partial-output replay policy: transient failures (SSE EOF,
 			// connection reset, idle timeout, 5xx/429, stream interruption)
 			// keep retrying even when partial text was already emitted — the

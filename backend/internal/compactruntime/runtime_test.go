@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -517,6 +521,170 @@ func TestMaybeCompactFallsBackToDeterministicSummaryWhenProviderErrors(t *testin
 	summary := requireCompactionMessage(t, result.ReplacementHistory)
 	require.Equal(t, "deterministic_fallback", summary.Metadata.GetString("summary_source", ""))
 	require.Contains(t, summary.Metadata.GetString("summary_fallback_reason", ""), "upstream compact failed")
+}
+
+func TestMaybeCompactExplicitDenialKeepsHistory(t *testing.T) {
+	ctx := context.Background()
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "provider-a", DefaultModel: "gpt-5"})
+	provider := &compactTestProvider{
+		name:        "provider-a",
+		responseErr: errors.New(`HTTP 400: {"error":{"code":"invalid_request_error","message":"本站不支持上下文压缩，请直接新开一个会话继续"}}`),
+		capabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"gpt-5": {MaxContextTokens: 272000, AutoCompactTokenLimit: 200},
+		},
+	}
+	require.NoError(t, runtime.RegisterProvider("provider-a", provider))
+	history := compactTestHistory()
+	result, status, err := New(runtime, nil).MaybeCompact(ctx, Request{
+		Provider: "provider-a", Model: "gpt-5", Mode: ModeSummary, Force: true,
+		History: history, Phase: PhaseMidTurn, CountTokens: func(messages []types.Message) int {
+			return len(messages) * 60
+		},
+	})
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Equal(t, compactTestHistory(), history)
+	require.Equal(t, 1, provider.streamCount)
+	require.Equal(t, "upstream_compaction_denied", status.Reason)
+	diagnostic := llm.DiagnoseFailure(err)
+	require.False(t, diagnostic.Retryable)
+	require.Contains(t, diagnostic.NextAction, "new session")
+	native := Status{Mode: ModeNative}
+	require.False(t, native.ShouldFallbackToSummary(ctx, nil, err))
+	require.True(t, native.ShouldFallbackToSummary(ctx, nil, llm.ErrRemoteCompactUnsupported))
+}
+
+func TestMaybeCompactCodexHistoryRejectionOnWire(t *testing.T) {
+	const denial = `{"code":"invalid_request_error","message":"pirten: 本站不支持上下文压缩，请直接新开一个会话继续"}`
+	const escaped = `{"error":{"code":"invalid_request_error","message":"\u4e0d\u652f\u6301\u4e0a\u4e0b\u6587\u538b\u7f29，请直接新开一个会话继续"}}`
+	for _, tc := range []struct {
+		name, mode string
+		status     int
+		body, want string
+	}{
+		{"http", ModeSummary, 400, `{"error":` + denial + `}`, "upstream_compaction_denied"},
+		{"escaped", ModeSummary, 400, escaped, "upstream_compaction_denied"},
+		{"sse", ModeSummary, 200, `data: {"type":"response.failed","response":{"error":` + denial + `}}` + "\n\n", "upstream_compaction_denied"},
+		{"json_instead_of_sse", ModeSummary, 200, `{"error":` + denial + `}`, "upstream_compaction_denied"},
+		{"native", ModeNative, 200, `{"error":` + denial + `}`, "upstream_compaction_denied"},
+		{"auto_denied", ModeAuto, 200, `{"error":` + denial + `}`, "upstream_compaction_denied"},
+		{"auto_invalid", ModeAuto, 200, `{"error":{"code":"invalid_vault_reference"}}`, "upstream_history_reference_invalid"},
+		{"native_failed", ModeNative, 200, `{"status":"failed","error":{"code":"invalid_vault_reference"},"output":[{"type":"compaction","encrypted_content":"ignore"}]}`, "upstream_history_reference_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if strings.HasPrefix(tc.body, "data:") {
+					w.Header().Set("Content-Type", "text/event-stream")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			provider, err := llm.NewProvider(&llm.ProviderConfig{
+				Name: "test", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
+					"m": {MaxContextTokens: 128000, AutoCompactTokenLimit: 200, SupportsRemoteCompact: new(true)},
+				},
+			})
+			require.NoError(t, err)
+			rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "test", DefaultModel: "m", MaxRetries: 3})
+			require.NoError(t, rt.RegisterProvider("test", provider))
+			ctx := context.Background()
+			history := compactTestHistory()
+			result, status, err := New(rt, nil).MaybeCompact(ctx, Request{
+				Provider: "test", Model: "m", Mode: tc.mode, Force: true, Phase: PhaseMidTurn,
+				History: history, KeepRecentMessages: 2,
+			})
+			require.EqualValues(t, 1, calls.Load())
+			require.Equal(t, tc.want, status.Reason, "err=%v", err)
+			require.True(t, llm.IsHistoryRejection(err))
+			require.False(t, status.ShouldFallbackToSummary(ctx, result, err))
+			require.Nil(t, result)
+			require.Equal(t, compactTestHistory(), history)
+		})
+	}
+}
+
+func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
+	for _, tc := range []struct {
+		name, preference, command string
+		enabled                   *bool
+		nativeCalls, summaryCalls int32
+		wantMode, wantReason      string
+	}{
+		{"auto", "", ModeAuto, new(true), 1, 1, ModeSummary, ""},
+		{"legacy", ModeNative, "", nil, 1, 1, ModeSummary, ""},
+		{"opt_out", ModeNative, ModeAuto, new(false), 0, 1, ModeSummary, ""},
+		{"strict_disabled", "", ModeNative, new(false), 0, 0, ModeNative, "remote_compact_disabled"},
+		{"summary", ModeSummary, ModeAuto, new(true), 0, 1, ModeSummary, ""},
+		{"summary_opt_out", ModeSummary, ModeAuto, new(false), 0, 1, ModeSummary, ""},
+		{"second_failure", ModeAuto, ModeAuto, new(true), 1, 1, ModeSummary, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var native, summary atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/responses/compact") {
+					native.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"error":{"code":"invalid_request_error","message":"不支持上下文压缩"}}`)
+					return
+				}
+				summary.Add(1)
+				if !strings.HasSuffix(r.URL.Path, "/responses") {
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Contains(t, string(body), "progress note")
+				assert.NotContains(t, string(body), "CONTEXT CHECKPOINT COMPACTION")
+				assert.NotContains(t, string(body), "handoff summary for another LLM")
+				if tc.name == "second_failure" {
+					http.Error(w, `{"error":{"message":"unavailable"}}`, 503)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"wire summary\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+			}))
+			defer server.Close()
+			provider, err := llm.NewProvider(&llm.ProviderConfig{
+				Name: "test", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
+					"m": {AutoCompactMode: tc.preference, SupportsRemoteCompact: tc.enabled},
+				},
+			})
+			require.NoError(t, err)
+			rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "test", DefaultModel: "m", MaxRetries: 3})
+			require.NoError(t, rt.RegisterProvider("test", provider))
+			result, status, err := New(rt, nil).MaybeCompact(context.Background(), Request{
+				Provider: "test", Model: "m", Mode: tc.command, Force: true, History: compactTestHistory(),
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.nativeCalls, native.Load())
+			require.Equal(t, tc.summaryCalls, summary.Load())
+			require.Equal(t, tc.wantMode, status.Mode)
+			require.Equal(t, tc.wantReason, status.Reason)
+			if tc.wantReason != "" {
+				require.Nil(t, result)
+				return
+			}
+			require.NotNil(t, result)
+			require.Equal(t, tc.wantMode, result.Mode)
+			msg := requireCompactionMessage(t, result.ReplacementHistory)
+			if tc.nativeCalls > 0 {
+				require.Equal(t, "remote_compact_failed", status.NativeFallbackReason)
+			}
+			switch {
+			case tc.name == "second_failure":
+				require.Equal(t, "deterministic_fallback", result.UsageSource)
+			default:
+				require.Contains(t, msg.Content, "wire summary")
+			}
+		})
+	}
 }
 
 func TestMaybeCompactReducesOversizedInputBeforeProviderCompaction(t *testing.T) {
@@ -1505,7 +1673,7 @@ func TestMaybeCompactRemotePinsDurableWorldStateFromSourceHistory(t *testing.T) 
 	require.Contains(t, result.ReplacementHistory[2].Content, "remote facts")
 }
 
-func TestMaybeCompactSkipsWhenNativeModeSelectedButProviderUnsupported(t *testing.T) {
+func TestMaybeCompactFallsBackWhenModelPrefersUnsupportedNative(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",
@@ -1535,10 +1703,10 @@ func TestMaybeCompactSkipsWhenNativeModeSelectedButProviderUnsupported(t *testin
 		},
 	})
 	require.NoError(t, err)
-	require.Nil(t, result)
-	require.Equal(t, ModeNative, status.Mode)
-	require.Equal(t, "remote_compact_unsupported", status.Reason)
-	require.Equal(t, 0, provider.callCount)
+	require.NotNil(t, result)
+	require.Equal(t, ModeSummary, status.Mode)
+	require.Equal(t, "remote_compact_unsupported", status.NativeFallbackReason)
+	require.Equal(t, 1, provider.streamCount)
 }
 
 func TestMaybeCompactForceBypassesBelowLimit(t *testing.T) {

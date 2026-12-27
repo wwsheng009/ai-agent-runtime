@@ -120,6 +120,14 @@ func decodeCodexRemoteCompactResponse(history []types.Message, body []byte) (*Re
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("failed to decode remote compact response: %w", err)
 	}
+	if err := adapter.CodexResponseFailure(payload); err != nil {
+		return nil, err
+	}
+	// A partial response can echo user messages without the final checkpoint.
+	// Do not install those as a successful replacement for the entire history.
+	if status, _ := payload["status"].(string); status != "" && !strings.EqualFold(status, "completed") {
+		return nil, fmt.Errorf("remote compact response not completed: %s", status)
+	}
 
 	output := canonicalizeCodexOutputItems(payload["output"])
 	if len(output) == 0 {

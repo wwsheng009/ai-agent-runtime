@@ -1171,6 +1171,15 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}))
 	}
 
+	// Ordinary compaction failures are best-effort. When the provider has
+	// rejected the history, stop before another model step or tool execution.
+	failHistory := func(err error) (*Result, error) {
+		result.Error = err.Error()
+		setLLMFailureDiagnostic(result, err)
+		result.Usage = totalUsage.Clone()
+		result.State = loop.agent.GetState()
+		return result, err
+	}
 	// ReAct 循环：Think - Act - Observe
 	for step := 1; !stepExceedsLimit(loop.config.MaxSteps, step); step++ {
 		loop.agent.state.CurrentStep = step
@@ -1260,6 +1269,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			if compactErr != nil {
 				if ctxErr := currentCtx.Err(); ctxErr != nil {
 					return result, ctxErr
+				}
+				if llm.IsHistoryRejection(compactErr) {
+					return failHistory(compactErr)
 				}
 			} else if compacted {
 				promptBuilder = NewMessageBuilder(compactedHistory)
@@ -1361,6 +1373,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				recoveredHistory, recovered, recoveryErr := loop.trySessionCompactionRecovery(currentCtx, sessionID, traceID, step, recoveryHistory, recoveryMetadata, promptCacheEpoch)
 				if recoveryErr != nil {
 					loop.agent.AddError(fmt.Sprintf("session compaction recovery failed after %s error: %v", recoveryKind, recoveryErr))
+					if llm.IsHistoryRejection(recoveryErr) {
+						return failHistory(recoveryErr)
+					}
 				} else if recovered && compactionRecoveryMadeProgress(loop.llmRuntime, recoveryHistory, recoveredHistory) {
 					nextPromptCacheEpoch := promptCacheEpoch + 1
 					// Persist the new generation before the rewritten history.
@@ -1398,11 +1413,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				}
 			}
 			loop.agent.AddError(fmt.Sprintf("think failed: %v", err))
-			result.Error = err.Error()
-			setLLMFailureDiagnostic(result, err)
-			result.Usage = totalUsage.Clone()
-			result.State = loop.agent.GetState()
-			return result, err
+			return failHistory(err)
 		}
 		// 成功产出实质输出（正文或工具调用）即清零连续退化计数：与 malformed
 		// 恢复的收敛规则一致，避免跨步骤的历史累计提前耗尽恢复预算。
@@ -2023,6 +2034,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		if compactErr != nil {
 			if ctxErr := currentCtx.Err(); ctxErr != nil {
 				return result, ctxErr
+			}
+			if llm.IsHistoryRejection(compactErr) {
+				return failHistory(compactErr)
 			}
 		} else if compacted {
 			promptBuilder = NewMessageBuilder(compactedHistory)
@@ -7686,7 +7700,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		"trace_id":      traceID,
 		"step":          step,
 		"phase":         compactruntime.PhasePreTurn,
-		"mode":          compactruntime.ModeSummary,
+		"mode":          compactruntime.ModeAuto,
 		"reason":        "prompt_preflight_recovery",
 		"provider":      provider,
 		"model":         model,
@@ -7725,7 +7739,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		TaskID:                sessionID,
 		Provider:              provider,
 		Model:                 model,
-		Mode:                  compactruntime.ModeSummary,
+		Mode:                  compactruntime.ModeAuto,
 		Force:                 true,
 		History:               cloneMessageHistory(history),
 		ReplacementTokenLimit: compactRecoveryMessageTokenLimit(budgetMetadata),
@@ -7911,17 +7925,12 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		Tools:             frozenTurnToolSurface(ctx),
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
-	if status.Mode == compactruntime.ModeNative && (err != nil || result == nil || len(result.ReplacementHistory) == 0) && ctx.Err() == nil {
+	if status.NativeFallbackReason != "" {
 		fallbackPayload := cloneInterfaceMap(startedPayload)
 		fallbackPayload["from_mode"] = compactruntime.ModeNative
 		fallbackPayload["to_mode"] = compactruntime.ModeSummary
-		fallbackPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "remote_compaction_unavailable")
-		if err != nil {
-			fallbackPayload["error"] = err.Error()
-		}
+		fallbackPayload["reason"] = status.NativeFallbackReason
 		loop.emitRuntimeEvent(eventPrefix+".fallback", sessionID, "", fallbackPayload)
-		compactRequest.Mode = compactruntime.ModeSummary
-		result, status, err = runtime.MaybeCompact(ctx, compactRequest)
 	}
 	if err != nil {
 		failedPayload := cloneInterfaceMap(startedPayload)

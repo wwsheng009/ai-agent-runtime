@@ -3,6 +3,7 @@ package chatcore
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -564,6 +565,23 @@ func TestExecuteToolLoop_UsesPromptOnlyActiveTurnCompactionWhenTokenBudgetExceed
 	}
 	if !foundCompaction {
 		t.Fatalf("expected third provider request to include prompt-only active turn compaction, got %#v", provider.requests[2].Messages)
+	}
+}
+
+func TestExecuteToolLoop_CompactHistoryRejectionStopsPreflight(t *testing.T) {
+	provider := &fakeProviderTurnExecutor{}
+	denied := errors.New(`HTTP 400: {"error":{"code":"invalid_vault_reference"}}`)
+	_, err := ExecuteToolLoop(context.Background(), ToolLoopRequest{
+		Prompt:              "continue",
+		Provider:            provider,
+		ActiveTurnMaxTokens: 40,
+		CountTokens:         func([]types.Message) int { return 100 },
+		HistoryCompactor: func(context.Context, []types.Message) ([]types.Message, bool, error) {
+			return nil, false, denied
+		},
+	})
+	if !errors.Is(err, denied) || len(provider.requests) != 0 {
+		t.Fatalf("must surface rejection before local rewriting or provider call: err=%v requests=%d", err, len(provider.requests))
 	}
 }
 

@@ -2590,7 +2590,10 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	}
 	usesSessionHistory := session != nil && (len(req.Messages) == 0 || (len(req.Messages) == 1 && strings.EqualFold(strings.TrimSpace(req.Messages[0]["role"]), "user")))
 	if usesSessionHistory {
-		h.maybeAutoCompactSessionHistory(ctx, session, a, agentProvider, agentModel, requestTraceID, req.TaskID)
+		if err := h.maybeAutoCompactSessionHistory(ctx, session, a, agentProvider, agentModel, requestTraceID, req.TaskID); err != nil {
+			h.writeAgentChatExecutionError(ctx, w, http.StatusBadRequest, err, session, requestTraceID)
+			return
+		}
 		chatMessages, lastMessage = h.buildChatMessages(req.Messages, session)
 		chatMessages = injectInstructionMessages(chatMessages, instructionMessages)
 	}
@@ -4750,9 +4753,11 @@ func (h *Handler) applyProfileSessionContext(session *chat.Session, state *profi
 	return changed
 }
 
-func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *chat.Session, apiAgent *agent.Agent, provider, model, traceID, taskID string) {
+// Direct turns normally continue with the original history on compact failure.
+// An explicit rejection forbids sending that history again, even without an actor.
+func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *chat.Session, apiAgent *agent.Agent, provider, model, traceID, taskID string) error {
 	if h == nil || session == nil || apiAgent == nil || h.llmRuntime == nil {
-		return
+		return nil
 	}
 
 	manager := apiAgent.GetContextManager()
@@ -4799,11 +4804,18 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	if err != nil {
 		payload["error"] = err.Error()
 		h.publishSessionRuntimeEvent(chat.EventSessionCompactFailed, traceID, session.ID, payload)
-		return
+		if llm.IsHistoryRejection(err) {
+			diagnostic := llm.DiagnoseFailure(err)
+			return errors.WrapWithContext(errors.ErrorCode(diagnostic.ErrorCode), diagnostic.NextAction, err, map[string]interface{}{
+				"retryable":        diagnostic.Retryable,
+				"suggested_action": diagnostic.NextAction,
+			})
+		}
+		return nil
 	}
 	if result == nil {
 		h.publishSessionRuntimeEvent(chat.EventSessionCompactSkipped, traceID, session.ID, payload)
-		return
+		return nil
 	}
 
 	originalHistory := session.GetMessages()
@@ -4813,7 +4825,7 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 			session.ReplaceHistory(originalHistory)
 			payload["error"] = updateErr.Error()
 			h.publishSessionRuntimeEvent(chat.EventSessionCompactFailed, traceID, session.ID, payload)
-			return
+			return nil
 		}
 	}
 
@@ -4826,6 +4838,7 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		payload["checkpoint_id"] = result.CheckpointIDs[len(result.CheckpointIDs)-1]
 	}
 	h.publishSessionRuntimeEvent(chat.EventSessionCompactCompleted, traceID, session.ID, payload)
+	return nil
 }
 
 func injectSystemPrompt(messages []types.Message, prompt string) []types.Message {

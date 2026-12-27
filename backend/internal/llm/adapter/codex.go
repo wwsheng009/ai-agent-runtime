@@ -2652,21 +2652,31 @@ func clampFloat64(value, min, max float64) float64 {
 	return value
 }
 
+// CodexResponseFailure checks the JSON envelope before accepting output from
+// /responses or /responses/compact. Some gateways return errors with HTTP 200.
+func CodexResponseFailure(resp map[string]interface{}) error {
+	if !strings.EqualFold(strings.TrimSpace(asCodexString(resp["status"])), "failed") && !codexEventHasErrorPayload(resp) {
+		return nil
+	}
+	code, message := codexErrorFromEvent(resp)
+	if message == "" {
+		message = "unknown codex response failure"
+	}
+	return &codexResponseError{kind: "codex response failed", code: code, message: message}
+}
+
 // handleCodexNonStreamResponse 处理非流式响应
 func (a *CodexAdapter) handleCodexNonStreamResponse(respBody io.Reader, callbacks StreamCallbacks) (map[string]interface{}, error) {
 	var resp map[string]interface{}
 	if err := json.NewDecoder(respBody).Decode(&resp); err != nil {
 		return nil, fmt.Errorf("解析响应失败: %w", err)
 	}
+	if err := CodexResponseFailure(resp); err != nil {
+		return nil, err
+	}
 	status := strings.ToLower(strings.TrimSpace(asCodexString(resp["status"])))
 	incompleteFinishReason := ""
 	switch status {
-	case "failed":
-		code, message := codexErrorFromEvent(resp)
-		if message == "" {
-			message = "unknown codex response failure"
-		}
-		return nil, &codexResponseError{kind: "codex response failed", code: code, message: message}
 	case "incomplete":
 		if reason := codexIncompleteReason(resp); isCodexMaxOutputStop(reason) {
 			incompleteFinishReason = reason
@@ -3129,28 +3139,23 @@ func codexErrorFromEvent(event map[string]interface{}) (string, string) {
 		return "", ""
 	}
 	code := strings.TrimSpace(asCodexString(event["code"]))
-	if nested, ok := event["error"].(map[string]interface{}); ok {
-		if code == "" {
-			code = strings.TrimSpace(asCodexString(nested["code"]))
+	response, _ := event["response"].(map[string]interface{})
+	for _, raw := range []interface{}{event["error"], response["error"]} {
+		nested, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		// Gateways may put the HTTP status or a generic request category at
+		// the top level. Preserve the actual Responses error code underneath.
+		inner := strings.TrimSpace(asCodexString(nested["code"]))
+		if inner != "" && (code == "" || code == "400" || code == "invalid_request_error") {
+			code = inner
 		}
 		if code == "" {
 			code = strings.TrimSpace(asCodexString(nested["type"]))
 		}
 		if message := strings.TrimSpace(asCodexString(nested["message"])); message != "" {
 			return code, message
-		}
-	}
-	if response, ok := event["response"].(map[string]interface{}); ok {
-		if nested, ok := response["error"].(map[string]interface{}); ok {
-			if code == "" {
-				code = strings.TrimSpace(asCodexString(nested["code"]))
-			}
-			if code == "" {
-				code = strings.TrimSpace(asCodexString(nested["type"]))
-			}
-			if message := strings.TrimSpace(asCodexString(nested["message"])); message != "" {
-				return code, message
-			}
 		}
 	}
 	return code, strings.TrimSpace(asCodexString(event["message"]))

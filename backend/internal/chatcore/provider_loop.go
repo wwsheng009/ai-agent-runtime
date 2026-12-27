@@ -276,6 +276,8 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 				compacted,
 				compacted,
 			)
+		} else if llm.IsHistoryRejection(err) {
+			return result, err
 		}
 	}
 

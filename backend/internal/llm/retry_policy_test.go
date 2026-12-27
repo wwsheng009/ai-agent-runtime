@@ -56,6 +56,27 @@ func TestClassifyFailureCodeUsesVendorNeutralTaxonomy(t *testing.T) {
 	assert.Equal(t, "UPSTREAM_RATE_LIMITED", ClassifyFailureCode(newProviderHTTPError(429, "rate limit exceeded", nil)))
 }
 
+func TestDiagnoseFailureHistoryRejectionBoundaries(t *testing.T) {
+	const denial = `本站不支持上下文压缩，请直接新开一个会话继续`
+	for _, message := range []string{
+		`HTTP 404: {"error":{"message":"missing /compact endpoint"}}`,
+		`HTTP 400: {"error":{"message":"不支持上下文压缩"}}`,
+		`HTTP 400: {"error":{"message":"unknown parameter"},"input":"` + denial + `"}`,
+		`HTTP 400: {"error":{"message":"unknown parameter"},"input":{"code":"invalid_vault_reference"}}`,
+		`HTTP 503: {"error":{"code":"invalid_request_error","message":"` + denial + `"}}`,
+		`codex response failed (code=server_error): ` + denial,
+		`codex response failed (code=invalid_request_error): unsupported tool`,
+	} {
+		assert.False(t, IsHistoryRejection(fmt.Errorf("%s", message)), message)
+	}
+
+	err := fmt.Errorf(`wrapped: HTTP 400: {"code":400,"error":{"code":"invalid_vault_reference","message":"input exceeds the context window"}}`)
+	diagnostic := DiagnoseFailure(err)
+	assert.Equal(t, "UPSTREAM_HISTORY_REFERENCE_INVALID", diagnostic.ErrorCode)
+	assert.False(t, diagnostic.Retryable)
+	assert.False(t, IsContextWindowError(err), "a rejected reference cannot be recovered by compacting it")
+}
+
 func TestDiagnoseFailureRetainsCauseCodeWhenRetriesExhausted(t *testing.T) {
 	// 模拟上游挂死：请求已发出，但等不到响应头。
 	cause := &url.Error{

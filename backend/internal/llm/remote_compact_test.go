@@ -112,6 +112,15 @@ func TestBuildCodexRemoteCompactRequestOmitsEmptyPromptCacheKey(t *testing.T) {
 	assert.False(t, hasKey)
 }
 
+func TestCodexRemoteCompactRejectsPartialHistory(t *testing.T) {
+	result, err := decodeCodexRemoteCompactResponse(remoteCompactTestHistory(), []byte(`{
+		"status":"incomplete",
+		"output":[{"type":"message","role":"user","content":[{"type":"input_text","text":"partial"}]}]
+	}`))
+	require.ErrorContains(t, err, "not completed")
+	require.Nil(t, result)
+}
+
 func TestCodexRemoteCompactRespectsSelectedModelOptOut(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected native request %s", r.URL.Path)
