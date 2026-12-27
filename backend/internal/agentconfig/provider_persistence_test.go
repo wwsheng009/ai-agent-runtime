@@ -101,6 +101,9 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 			MaxContextTokens: 270000,
 			UserAgent:        "gpt-model-agent/1",
 			PreferWebsockets: boolPtr(false),
+			NativeTools: NativeToolCapabilities{WebSearch: &NativeWebSearchCapability{
+				Supported: true, Enabled: boolPtr(false), Protocol: "responses",
+			}},
 		},
 	}
 	updated, err := UpdateProviderConfig(path, ProviderConfigUpdate{
@@ -124,6 +127,9 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 	text := string(content)
 	for _, expected := range []string{
 		"model_capabilities:",
+		"web_search:",
+		"enabled: false",
+		"protocol: responses",
 		"reasoning_model: true",
 		"reasoning_efforts:",
 		"reasoning_effort_budgets:",
@@ -131,8 +137,8 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 		"- xhigh",
 		"- none",
 		"max_context_tokens: 270000",
-	"user_agent: gpt-model-agent/1",
-	"prefer_websockets: false",
+		"user_agent: gpt-model-agent/1",
+		"prefer_websockets: false",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("expected %q in updated file:\n%s", expected, text)

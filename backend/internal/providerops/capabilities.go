@@ -103,6 +103,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 	return len(spec.InputModalities) == 0 &&
 		!spec.NativeTools.ImageGeneration &&
 		!spec.NativeTools.ImagesGenerationsAPI &&
+		spec.NativeTools.WebSearch == nil && spec.SupportsSearchTool == nil && spec.WebSearchToolType == "" &&
 		!spec.ReasoningModel &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&
@@ -322,6 +323,10 @@ func mergeProviderLoginModelCapabilitySpec(base, update config.ModelCapabilitySp
 	}
 	if update.NativeTools.ImagesGenerationsAPI {
 		base.NativeTools.ImagesGenerationsAPI = true
+	}
+	if update.NativeTools.WebSearch != nil && base.NativeTools.WebSearch == nil {
+		search := *update.NativeTools.WebSearch
+		base.NativeTools.WebSearch = &search
 	}
 	if update.ReasoningModel {
 		base.ReasoningModel = true

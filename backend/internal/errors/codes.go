@@ -9,11 +9,12 @@ const (
 	ErrNetworkUnavailable ErrorCode = "NETWORK_UNAVAILABLE"
 
 	// API 错误
-	ErrAPIRateLimit    ErrorCode = "API_RATE_LIMIT"
-	ErrAPIUnauthorized ErrorCode = "API_UNAUTHORIZED"
-	ErrAPINotFound     ErrorCode = "API_NOT_FOUND"
-	ErrAPIBadRequest   ErrorCode = "API_BAD_REQUEST"
-	ErrAPIServerError  ErrorCode = "API_SERVER_ERROR"
+	ErrAPIRateLimit       ErrorCode = "API_RATE_LIMIT"
+	ErrAPIUnauthorized    ErrorCode = "API_UNAUTHORIZED"
+	ErrAPIPaymentRequired ErrorCode = "API_PAYMENT_REQUIRED"
+	ErrAPINotFound        ErrorCode = "API_NOT_FOUND"
+	ErrAPIBadRequest      ErrorCode = "API_BAD_REQUEST"
+	ErrAPIServerError     ErrorCode = "API_SERVER_ERROR"
 
 	// 工具错误
 	ErrToolNotFound         ErrorCode = "TOOL_NOT_FOUND"

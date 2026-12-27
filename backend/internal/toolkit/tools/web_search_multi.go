@@ -27,7 +27,9 @@ type webSearchChainRun struct {
 // caller owns the chain budget (P1-2) and passes its deadline through ctx.
 func (w *WebSearchTool) runChain(ctx context.Context, query string, count int, filter webSearchDomainFilter, options webSearchOptions) webSearchChainRun {
 	run := webSearchChainRun{query: query}
-	diagnostics := webSearchDiagnosticsFromContext(ctx)
+	// Each query runs concurrently; only the deadline is shared.
+	diagnostics := &webSearchRunDiagnostics{}
+	ctx = withWebSearchDiagnostics(ctx, diagnostics)
 	lastProvider := ""
 	bestIndex := -1
 	for _, provider := range w.providers {
@@ -41,20 +43,17 @@ func (w *WebSearchTool) runChain(ctx context.Context, query string, count int, f
 			break
 		}
 		lastProvider = provider.Name()
-		if diagnostics != nil {
-			diagnostics.finalHost = ""
-		}
-		providerResult, err := provider.Search(ctx, WebSearchRequest{Query: query, Count: count, TimeRange: options.timeRange, Language: options.language})
+		diagnostics.finalHost = ""
+		providerResult, err := provider.Search(ctx, WebSearchRequest{
+			Query: query, Count: count, TimeRange: options.timeRange, Language: options.language,
+			AllowedDomains: filter.allowed, BlockedDomains: filter.blocked,
+		})
 		if err != nil {
 			run.failures = append(run.failures, providerFailure{name: provider.Name(), err: err})
 			continue
 		}
 		source, results := providerResult.Source, providerResult.Results
 		kept, dropped := filter.apply(results)
-		finalHost := ""
-		if diagnostics != nil {
-			finalHost = diagnostics.finalHost
-		}
 		attempt := webSearchAttempt{
 			name:        provider.Name(),
 			source:      source,
@@ -62,7 +61,7 @@ func (w *WebSearchTool) runChain(ctx context.Context, query string, count int, f
 			rawCount:    len(results),
 			quality:     assessWebSearchQuality(query, kept),
 			filteredOut: dropped,
-			finalHost:   finalHost,
+			finalHost:   diagnostics.finalHost,
 			answer:      strings.TrimSpace(providerResult.Answer),
 		}
 		run.attempts = append(run.attempts, attempt)

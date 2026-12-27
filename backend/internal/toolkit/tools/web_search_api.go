@@ -7,10 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/searchconfig"
 )
 
 // ---------------------------------------------------------------------------
@@ -41,7 +41,8 @@ func (c webSearchAPIProviderConfig) available() bool {
 		return false
 	}
 	parsed, err := url.Parse(c.baseURL)
-	return err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https")
+	return err == nil && parsed.Hostname() != "" && parsed.User == nil &&
+		!strings.ContainsAny(c.baseURL, "?#") && (parsed.Scheme == "http" || parsed.Scheme == "https")
 }
 
 // effectiveCount applies the backend's per-request cap.
@@ -60,31 +61,21 @@ func webSearchAPIConfigFromRuntime(cfg *runtimecfg.RuntimeConfig) runtimecfg.Web
 	return cfg.WebSearch.API
 }
 
-// resolveWebSearchAPIProviderConfig resolves one API provider's settings:
-// literal apiKey > env(apiKeyEnv or the provider default) ; baseURL override >
-// provider default endpoint; 0 maxResults keeps the provider default.
-func resolveWebSearchAPIProviderConfig(
-	name string,
-	spec runtimecfg.WebSearchAPIProviderConfig,
-	defaultBaseURL string,
-	defaultKeyEnv string,
-	maxResultsFallback int,
-) webSearchAPIProviderConfig {
-	apiKey := strings.TrimSpace(spec.APIKey)
-	if apiKey == "" {
-		envName := strings.TrimSpace(spec.APIKeyEnv)
-		if envName == "" {
-			envName = defaultKeyEnv
-		}
-		apiKey = strings.TrimSpace(os.Getenv(envName))
+// Resolve defaults and credentials from the same catalog used by both UIs.
+func resolveWebSearchAPIProviderConfig(name string, settings *runtimecfg.WebSearchAPIConfig) webSearchAPIProviderConfig {
+	adapter, ok := searchconfig.Lookup(name)
+	if !ok || adapter.Spec == nil {
+		return webSearchAPIProviderConfig{name: name}
 	}
+	spec := *adapter.Spec(settings)
+	apiKey, _ := searchconfig.Key(spec, adapter.KeyEnv)
 	baseURL := strings.TrimSpace(spec.BaseURL)
 	if baseURL == "" {
-		baseURL = defaultBaseURL
+		baseURL = adapter.DefaultURL
 	}
 	maxResults := spec.MaxResults
 	if maxResults <= 0 {
-		maxResults = maxResultsFallback
+		maxResults = 10
 	}
 	return webSearchAPIProviderConfig{name: name, apiKey: apiKey, baseURL: baseURL, maxResults: maxResults}
 }
@@ -127,13 +118,23 @@ func (w *WebSearchTool) fetchWebSearchAPI(ctx context.Context, method, endpoint,
 	defer resp.Body.Close()
 	recordWebSearchFinalHost(ctx, resp)
 
-	payload, err := io.ReadAll(resp.Body)
+	return readSearchResponse(resp, label)
+}
+
+func readSearchResponse(resp *http.Response, label string) ([]byte, error) {
+	// Never put upstream error bodies (which may echo credentials) into
+	// tool output, provider_errors, histories or replay events.
+	if resp.StatusCode != http.StatusOK {
+		return nil, webSearchHTTPStatusError(resp.StatusCode, resp.Header,
+			fmt.Sprintf("%s 错误 (状态码 %d)", label, resp.StatusCode))
+	}
+	const maxBytes = 4 << 20
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, webSearchHTTPStatusError(resp.StatusCode, resp.Header,
-			fmt.Sprintf("%s 错误 (状态码 %d): %s", label, resp.StatusCode, strings.TrimSpace(string(payload))))
+	if len(payload) > maxBytes {
+		return nil, fmt.Errorf("%s 响应超过 4 MiB", label)
 	}
 	return payload, nil
 }

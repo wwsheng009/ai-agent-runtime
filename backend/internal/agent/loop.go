@@ -3942,6 +3942,7 @@ func answerExposureEnabled(options map[string]interface{}) bool {
 
 // act 行动阶段：执行工具调用
 func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step int, depth int, historySnapshot []types.Message, toolCalls []types.ToolCall, toolWhitelist []string) ([]toolExecutionResult, error) {
+	ctx = toolctx.WithSearchRoute(ctx, loop.requestProvider(), loop.requestModel())
 	for index := range toolCalls {
 		toolCalls[index] = loop.bindFreeformToolCall(ctx, toolCalls[index])
 	}

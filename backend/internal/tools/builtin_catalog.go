@@ -156,7 +156,7 @@ var builtinToolkitRegistrations = []builtinToolkitRegistration{
 	{Canonical: "todos", New: func(*runtimecfg.RuntimeConfig) toolkit.Tool { return tools.NewTodosTool() }},
 	{Canonical: "artifact_read", New: func(*runtimecfg.RuntimeConfig) toolkit.Tool { return tools.NewArtifactReadTool() }},
 	{Canonical: "sourcegraph", New: func(*runtimecfg.RuntimeConfig) toolkit.Tool { return tools.NewSourcegraphTool() }},
-	{Canonical: "web_search", New: func(cfg *runtimecfg.RuntimeConfig) toolkit.Tool { return tools.NewWebSearchToolWithConfig(cfg) }},
+	{Canonical: "web_search", New: func(cfg *runtimecfg.RuntimeConfig) toolkit.Tool { return tools.NewRuntimeWebSearchTool(cfg) }},
 	// Image generation is registered only when a provider is configured.
 	{
 		Canonical: "openai_image_generate",

@@ -222,8 +222,9 @@ type chatWebModelInlineReasoningUpdate struct {
 
 // chatWebModelNativeToolsUpdate 是 provider 原生工具能力的按字段更新。
 type chatWebModelNativeToolsUpdate struct {
-	ImageGeneration      *bool `json:"image_generation"`
-	ImagesGenerationsAPI *bool `json:"images_generations_api"`
+	WebSearch            *agentconfig.NativeWebSearchCapability `json:"web_search"`
+	ImageGeneration      *bool                                  `json:"image_generation"`
+	ImagesGenerationsAPI *bool                                  `json:"images_generations_api"`
 }
 
 type chatWebProviderDeleteRequest struct {
@@ -488,6 +489,10 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			spec.InputModalities = chatWebTrimNames(*upd.InputModalities)
 		}
 		if upd.NativeTools != nil {
+			if search := upd.NativeTools.WebSearch; search != nil {
+				value := *search
+				spec.NativeTools.WebSearch = &value
+			}
 			if upd.NativeTools.ImageGeneration != nil {
 				spec.NativeTools.ImageGeneration = *upd.NativeTools.ImageGeneration
 			}

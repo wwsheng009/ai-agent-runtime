@@ -449,6 +449,9 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 		if spec.NativeTools.WebSearch != nil {
 			webSearch := &yaml.Node{Kind: yaml.MappingNode}
 			upsertYAMLMappingValue(webSearch, "supported", boolYAMLNode(spec.NativeTools.WebSearch.Supported))
+			if enabled := spec.NativeTools.WebSearch.Enabled; enabled != nil {
+				upsertYAMLMappingValue(webSearch, "enabled", boolYAMLNode(*enabled))
+			}
 			upsertNonZeroStringYAMLValue(webSearch, "tool_type", spec.NativeTools.WebSearch.ToolType)
 			upsertNonZeroStringYAMLValue(webSearch, "protocol", spec.NativeTools.WebSearch.Protocol)
 			upsertYAMLMappingValue(tools, "web_search", webSearch)

@@ -1,11 +1,9 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,26 +12,20 @@ import (
 
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/searchconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 // ---------------------------------------------------------------------------
 // Provider/model-native web search (P2-5b/c).
 //
-// The "native" chain member routes one search slot through a provider/model
-// that declares the native web search capability bit (P2-5a) and speaks an
-// Anthropic-compatible Messages API with the server-side web_search_20250305
-// tool. DeepSeek's Anthropic-compatible endpoint is the first fixture; any
-// provider whose protocol is anthropic can be pinned instead via
-// webSearch.native.provider/baseURL. The member joins the chain only when
-// webSearch.native.mode enables it; the default ("off") leaves the chain
-// untouched.
+// The native chain member uses a separate Messages or Responses request.
+// A model preference overrides the default unless adapters_only is enforced.
+// Advertising support alone does not opt an unconfigured user into paid search.
 // ---------------------------------------------------------------------------
 
 const (
-	webSearchNativeName       = "native"
-	webSearchNativeModeOff    = "off"
-	webSearchNativeModePrefer = "prefer"
-	webSearchNativeModeForce  = "force"
+	webSearchNativeName = "native"
 
 	defaultNativeMaxUses    = 5
 	defaultNativeAPIKeyEnv  = "DEEPSEEK_API_KEY"
@@ -60,7 +52,7 @@ type webSearchNativeConfig struct {
 
 // enabled reports whether the native member may participate in the chain at all.
 func (c webSearchNativeConfig) enabled() bool {
-	return c.mode == webSearchNativeModePrefer || c.mode == webSearchNativeModeForce
+	return c.mode == searchconfig.NativeModePrefer || c.mode == searchconfig.NativeModeForce
 }
 
 // resolveWebSearchNativeConfig resolves the native-search configuration. An
@@ -68,7 +60,7 @@ func (c webSearchNativeConfig) enabled() bool {
 // routing.
 func resolveWebSearchNativeConfig(cfg *runtimecfg.RuntimeConfig) webSearchNativeConfig {
 	resolved := webSearchNativeConfig{
-		mode:       webSearchNativeModeOff,
+		mode:       searchconfig.NativeModeOff,
 		apiKeyEnv:  defaultNativeAPIKeyEnv,
 		apiVersion: defaultNativeAPIVersion,
 		maxUses:    defaultNativeMaxUses,
@@ -78,14 +70,7 @@ func resolveWebSearchNativeConfig(cfg *runtimecfg.RuntimeConfig) webSearchNative
 		return resolved
 	}
 	native := cfg.WebSearch.Native
-	switch strings.ToLower(strings.TrimSpace(native.Mode)) {
-	case webSearchNativeModePrefer:
-		resolved.mode = webSearchNativeModePrefer
-	case webSearchNativeModeForce:
-		resolved.mode = webSearchNativeModeForce
-	case "", webSearchNativeModeOff:
-		resolved.mode = webSearchNativeModeOff
-	}
+	resolved.mode = searchconfig.NormalizeNativeMode(native.Mode)
 	for _, pattern := range native.Allow {
 		if trimmed := strings.TrimSpace(pattern); trimmed != "" {
 			resolved.allow = append(resolved.allow, trimmed)
@@ -121,10 +106,11 @@ func webSearchProvidersFromConfig(cfg *runtimecfg.RuntimeConfig) string {
 
 // nativeSearchTarget is the resolved, validated native-search target.
 type nativeSearchTarget struct {
-	provider string
-	model    string
-	endpoint string
-	apiKey   string
+	responses bool
+	provider  string
+	model     string
+	endpoint  string
+	apiKey    string
 }
 
 // searchProviderUnavailableError marks a native-routing configuration failure
@@ -132,17 +118,77 @@ type nativeSearchTarget struct {
 type searchProviderUnavailableError struct{ reason string }
 
 func (e *searchProviderUnavailableError) Error() string {
-	return "原生搜索不可用: " + e.reason
+	return "搜索后端不可用: " + e.reason
+}
+
+// Resolve the current turn, not the process default. Rebuild on a private
+// copy: one tool instance can serve different models at the same time.
+func (w *WebSearchTool) forSearchRoute(ctx context.Context) *WebSearchTool {
+	// buildProviders already removed native, even from WEB_SEARCH_PROVIDERS.
+	// Do not consult model preferences or credentials under the global lock.
+	if w.native.mode == searchconfig.NativeModeAdaptersOnly || w.providerConfig == nil {
+		return w
+	}
+	route := toolctx.CurrentSearchRoute(ctx)
+	global := w.providerConfig()
+	if route.Provider == "" && global != nil {
+		if global.AICLI != nil && global.AICLI.Chat != nil {
+			route.Provider = global.AICLI.Chat.DefaultProvider
+			if route.Model == "" {
+				route.Model = global.AICLI.Chat.DefaultModel
+			}
+		}
+		if route.Provider == "" {
+			route.Provider = global.Providers.DefaultProvider
+		}
+	}
+	if route.Provider == "" {
+		return w
+	}
+	next := *w
+	next.providerConfig = func() *agentconfig.Config { return global }
+	var enabled *bool
+	if p := lookupAgentProvider(global, route.Provider); p != nil {
+		if route.Model == "" {
+			route.Model = p.DefaultModel
+		}
+		spec, _ := agentconfig.ResolveModelCapabilitySpec(route.Model, p.ModelCapabilities)
+		enabled = spec.EffectiveNativeWebSearch().Enabled
+	}
+	switch {
+	case enabled != nil && *enabled:
+		next.native.mode = searchconfig.NativeModePrefer
+		next.native.provider, next.native.model = route.Provider, route.Model
+		// A model opt-in uses that model's endpoint/key, never a pinned
+		// auxiliary search account or a different provider's environment.
+		next.native.baseURL, next.native.apiKey, next.native.apiKeyEnv = "", "", ""
+	case enabled != nil:
+		next.native.mode = searchconfig.NativeModeOff
+	case !w.native.enabled() || w.native.provider != "" || w.native.model != "" ||
+		w.native.baseURL != "" || w.native.apiKey != "" || w.native.apiKeyEnv != defaultNativeAPIKeyEnv:
+		// A legacy auxiliary account must not follow a change of session origin.
+		return w
+	default:
+		next.native.provider, next.native.model = route.Provider, route.Model
+	}
+	if target, err := next.resolveNativeSearchTarget(); err == nil {
+		next.nativeTarget = &target
+	}
+	next.providers = next.buildProviders()
+	return &next
 }
 
 // resolveNativeSearchTarget resolves the target provider/model, validates the
 // capability bit (P2-5a), the allowlist, the endpoint, and the credential. It
 // performs local checks only (no network I/O).
 func (w *WebSearchTool) resolveNativeSearchTarget() (nativeSearchTarget, error) {
+	if w.nativeTarget != nil {
+		return *w.nativeTarget, nil
+	}
 	target := nativeSearchTarget{}
 	cfg := w.native
 	if !cfg.enabled() {
-		return target, fmt.Errorf("webSearch.native.mode 为 off")
+		return target, fmt.Errorf("webSearch.native.mode 为 %s", cfg.mode)
 	}
 
 	providerName := cfg.provider
@@ -179,26 +225,47 @@ func (w *WebSearchTool) resolveNativeSearchTarget() (nativeSearchTarget, error) 
 	}
 
 	capability, ok := agentconfig.ResolveModelCapabilitySpec(modelName, provider.ModelCapabilities)
-	if !ok || !capability.EffectiveNativeWebSearch().Supported {
+	search := capability.EffectiveNativeWebSearch()
+	if !ok || !search.Supported || (search.Enabled != nil && !*search.Enabled) {
 		return target, fmt.Errorf("模型 %q 未声明原生搜索能力（model capability native_tools.web_search / supports_search_tool）", modelName)
 	}
 
-	endpoint := cfg.baseURL
-	if endpoint == "" && strings.EqualFold(strings.TrimSpace(provider.Protocol), "anthropic") {
-		endpoint = strings.TrimSpace(provider.BaseURL)
-	}
+	protocol := strings.ToLower(search.Protocol)
+	target.responses = protocol == "responses" || protocol == "openai_responses"
+	endpoint := strings.TrimRight(cfg.baseURL, "/")
 	if endpoint == "" {
-		endpoint = defaultNativeBaseURL
+		base := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+		if base == "" && strings.EqualFold(providerName, "deepseek") {
+			base = "https://api.deepseek.com"
+		}
+		if protocol == "" {
+			protocol = provider.GetProtocol()
+		}
+		switch {
+		case !target.responses && (base == "https://api.deepseek.com" || base == "https://api.deepseek.com/v1"):
+			endpoint = defaultNativeBaseURL
+		case protocol == "anthropic" || protocol == "anthropic_server_tool":
+			endpoint = agentconfig.JoinBaseURLAndPath(base, "/v1")
+		case protocol == "codex" || protocol == "responses" || protocol == "openai" || protocol == "openai_responses":
+			endpoint = agentconfig.JoinBaseURLAndPath(base, "/v1")
+			target.responses = true
+		default:
+			return target, fmt.Errorf("未支持的模型搜索协议 %q", protocol)
+		}
 	}
-	if parsed, err := url.Parse(endpoint); err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return target, fmt.Errorf("原生搜索端点无效: %q", endpoint)
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Host == "" || parsed.Scheme != "https" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return target, fmt.Errorf("原生搜索端点无效")
 	}
 
 	apiKey := cfg.apiKey
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(provider.APIKey)
+	if apiKey == "" && !strings.EqualFold(strings.TrimSpace(provider.AuthMode), agentconfig.AuthKeyTypeOAuth) {
+		origin, _ := url.Parse(provider.BaseURL)
+		if cfg.baseURL == "" || (origin != nil && origin.Scheme == parsed.Scheme && origin.Host == parsed.Host) {
+			apiKey = strings.TrimSpace(provider.GetAPIKey())
+		}
 	}
-	if apiKey == "" && cfg.apiKeyEnv != "" {
+	if apiKey == "" && cfg.apiKeyEnv != "" && (cfg.apiKeyEnv != defaultNativeAPIKeyEnv || parsed.Host == "api.deepseek.com") {
 		apiKey = strings.TrimSpace(os.Getenv(cfg.apiKeyEnv))
 	}
 	if apiKey == "" {
@@ -274,7 +341,9 @@ func nativeAllowMatches(allow []string, provider, model string) bool {
 		}
 	}
 	return false
-} // searchNativeProvider runs one search through the native target. Unavailable
+}
+
+// searchNativeProvider runs one search through the native target. Unavailable
 // configuration surfaces as searchProviderUnavailableError so the chain can
 // classify it as SEARCH_PROVIDER_UNAVAILABLE.
 func (w *WebSearchTool) searchNativeProvider(ctx context.Context, query string, count int) (string, []DuckDuckGoResult, error) {
@@ -293,14 +362,13 @@ func (w *WebSearchTool) searchNativeProvider(ctx context.Context, query string, 
 // server-side web_search tool. Redirects are rejected: a 3xx response is an
 // error instead of shipping the credential to a different origin.
 func (w *WebSearchTool) callNativeSearch(ctx context.Context, target nativeSearchTarget, query string, count int) ([]DuckDuckGoResult, error) {
+	if target.responses {
+		return w.searchResponses(ctx, target, query, count)
+	}
 	if count < 1 {
 		count = defaultNativeMaxUses
 	}
 	endpoint := strings.TrimRight(target.endpoint, "/") + "/messages"
-	if err := w.checkURL(endpoint); err != nil {
-		return nil, err
-	}
-
 	body, err := json.Marshal(nativeAnthropicRequest{
 		Model:     target.model,
 		MaxTokens: w.native.maxTokens,
@@ -321,35 +389,15 @@ func (w *WebSearchTool) callNativeSearch(ctx context.Context, target nativeSearc
 		return nil, fmt.Errorf("原生搜索请求编码失败: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
 	// Official DeepSeek expects x-api-key; an Anthropic-compatible proxy may
 	// expect Authorization: Bearer — send both so either resolves.
-	req.Header.Set("x-api-key", target.apiKey)
-	req.Header.Set("authorization", "Bearer "+target.apiKey)
-	req.Header.Set("anthropic-version", w.native.apiVersion)
-	req.Header.Set("content-type", "application/json")
-	req.Header.Set("accept", "application/json")
-	req.Header.Set("user-agent", "ai-agent-runtime/"+webSearchNativeName)
-
-	client := *w.httpClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+	payload, err := w.fetchWebSearchAPI(ctx, http.MethodPost, endpoint, "原生搜索", map[string]string{
+		"x-api-key": target.apiKey, "authorization": "Bearer " + target.apiKey,
+		"anthropic-version": w.native.apiVersion, "user-agent": "ai-agent-runtime/" + webSearchNativeName,
+		"content-type": "application/json", "accept": "application/json",
+	}, body)
 	if err != nil {
 		return nil, err
-	}
-	defer resp.Body.Close()
-	recordWebSearchFinalHost(ctx, resp)
-
-	payload, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, webSearchHTTPStatusError(resp.StatusCode, resp.Header,
-			fmt.Sprintf("原生搜索错误 (状态码 %d): %s", resp.StatusCode, strings.TrimSpace(string(payload))))
 	}
 
 	var parsed nativeAnthropicResponse

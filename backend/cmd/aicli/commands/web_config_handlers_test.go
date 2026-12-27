@@ -462,6 +462,44 @@ func TestHandleChatWebAPIConfigProviders_UpsertMergePreservesOthers(t *testing.T
 	}
 }
 
+func TestHandleChatWebAPIConfigProviders_NativeSearchPreference(t *testing.T) {
+	withWebConfigTestSession(t, webConfigTestYAML)
+	for _, enabled := range []any{true, false, nil} {
+		search := map[string]any{"supported": true, "protocol": "responses"}
+		if enabled != nil {
+			search["enabled"] = enabled
+		}
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "alpha", "model_capabilities": map[string]any{
+				"gpt-4o": map[string]any{"native_tools": map[string]any{"web_search": search}},
+			},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save preference %v: status %d", enabled, rec.Code)
+		}
+		rec = httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, "/web/api/config", nil))
+		snap := decodeConfigSnapshot(t, rec.Body.String())
+		var found bool
+		for _, model := range configProviderByName(t, snap, "alpha").Models {
+			if model.Name != "gpt-4o" {
+				continue
+			}
+			found = true
+			got := model.NativeTools.WebSearch
+			if got == nil || !got.Supported || got.Protocol != "responses" || !model.ReasoningModel {
+				t.Fatal("model capabilities lost on search preference update")
+			}
+			if (got.Enabled == nil) != (enabled == nil) || (got.Enabled != nil && *got.Enabled != enabled) {
+				t.Fatalf("search preference %v did not round-trip", enabled)
+			}
+		}
+		if !found {
+			t.Fatal("missing updated model")
+		}
+	}
+}
+
 // TestHandleChatWebAPIConfigProviders_UpsertAPIKeyProxy 验证纯内联 provider
 // （无 api_key_ref）写 api_key / forward_url / proxy：快照只回传
 // api_key_set（不泄露明文），YAML 落盘。带 api_key_ref 的 provider 更新

@@ -18,10 +18,7 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	exaProviderName      = "exa"
-	exaDefaultBaseURL    = "https://api.exa.ai"
-	exaDefaultKeyEnv     = "EXA_API_KEY"
-	exaDefaultMaxResults = 10
+	exaProviderName = "exa"
 	// exaTextMaxCharacters bounds contents.text so the response stays small.
 	exaTextMaxCharacters = 1000
 )

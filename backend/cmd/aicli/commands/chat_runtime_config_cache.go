@@ -11,6 +11,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/searchconfig"
 )
 
 // Process-local cache for runtime YAML/JSON loads during a single aicli
@@ -89,6 +90,12 @@ func loadMergedChatRuntimeConfig() (*runtimecfg.RuntimeConfig, string, error) {
 		return nil, sourcePath, err
 	}
 	config := manager.Get()
+	// Never pair a repository-supplied search endpoint with a user credential.
+	// Explicit single-file selections do not pass through this layered loader.
+	config.WebSearch, err = searchconfig.Snapshot(runtimecfg.WebSearchConfig{})
+	if err != nil {
+		return nil, sourcePath, err
+	}
 	if loadedPath := strings.TrimSpace(manager.GetFilePath()); loadedPath != "" {
 		sourcePath = loadedPath
 	}

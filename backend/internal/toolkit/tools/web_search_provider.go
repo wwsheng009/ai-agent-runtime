@@ -16,10 +16,12 @@ import "context"
 // on the request; the func adapter re-injects them into ctx so the existing
 // scraper implementations (which read them from context) stay untouched.
 type WebSearchRequest struct {
-	Query     string
-	Count     int
-	TimeRange string
-	Language  string
+	Query          string
+	Count          int
+	TimeRange      string
+	Language       string
+	AllowedDomains []string
+	BlockedDomains []string
 }
 
 // WebSearchProviderResult carries one provider attempt: the source tag recorded
@@ -110,6 +112,9 @@ func (p webSearchAnswerProviderFunc) Search(ctx context.Context, req WebSearchRe
 // webSearchProviderRegistry is the built-in construction table (P2-1). Adding a
 // backend is one entry here; the chain loop, gating, and Execute stay untouched.
 var webSearchProviderRegistry = map[string]func(tool *WebSearchTool) WebSearchProvider{
+	deepseekProviderName: func(tool *WebSearchTool) WebSearchProvider {
+		return deepseekSearchProvider{tool: tool}
+	},
 	"bing": func(tool *WebSearchTool) WebSearchProvider {
 		return newWebSearchProvider("bing", tool.searchBingProvider, nil)
 	},

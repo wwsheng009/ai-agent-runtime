@@ -7,7 +7,22 @@ import (
 	"time"
 
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/searchconfig"
 )
+
+// Runtime hosts keep tools alive across turns. Resolve the user settings once
+// per invocation; a config/key rotation never mutates an in-flight chain.
+func NewRuntimeWebSearchTool(cfg *runtimecfg.RuntimeConfig) *WebSearchTool {
+	tool := NewWebSearchToolWithConfig(cfg)
+	var fallback runtimecfg.WebSearchConfig
+	if cfg != nil {
+		fallback = cfg.WebSearch
+	}
+	tool.snapshot = func() (runtimecfg.WebSearchConfig, error) {
+		return searchconfig.Snapshot(fallback)
+	}
+	return tool
+}
 
 // resolveWebSearchTimeout resolves one of the two timeout budgets (P1-2):
 // env override (milliseconds) > runtime config (milliseconds) > built-in

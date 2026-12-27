@@ -998,8 +998,9 @@ type WebSearchConfig struct {
 	// Providers is the fallback chain order (comma separated). The legacy
 	// WEB_SEARCH_PROVIDERS env var still wins when set. Empty = built-in
 	// default chain ("bing,duckduckgo,bing_cn").
-	Providers string                `yaml:"providers,omitempty" json:"providers,omitempty"`
-	Native    NativeWebSearchConfig `yaml:"native" json:"native"`
+	Providers    string                `yaml:"providers,omitempty" json:"providers,omitempty"`
+	DefaultCount int                   `yaml:"defaultCount,omitempty" json:"defaultCount,omitempty"`
+	Native       NativeWebSearchConfig `yaml:"native" json:"native"`
 	// ChainTimeoutMs caps the whole fallback chain (P1-2). 0 = built-in
 	// default (60000); values above 120000 are clamped. The
 	// WEB_SEARCH_CHAIN_TIMEOUT_MS env var still wins when set.
@@ -1021,6 +1022,7 @@ type WebSearchConfig struct {
 // API search backends. Empty sections fall back to each provider's default
 // endpoint and credential environment variable.
 type WebSearchAPIConfig struct {
+	DeepSeek   WebSearchAPIProviderConfig `yaml:"deepseek,omitempty" json:"deepseek,omitempty"`
 	Brave      WebSearchAPIProviderConfig `yaml:"brave,omitempty" json:"brave,omitempty"`
 	Tavily     WebSearchAPIProviderConfig `yaml:"tavily,omitempty" json:"tavily,omitempty"`
 	Exa        WebSearchAPIProviderConfig `yaml:"exa,omitempty" json:"exa,omitempty"`
@@ -1029,6 +1031,9 @@ type WebSearchAPIConfig struct {
 
 // WebSearchAPIProviderConfig is one API provider's resolved-input settings.
 type WebSearchAPIProviderConfig struct {
+	APIKeyRef string `yaml:"apiKeyRef,omitempty" json:"apiKeyRef,omitempty"`
+	// SummaryLimit limits DeepSeek long summaries in the model's text output.
+	SummaryLimit int `yaml:"summaryLimit,omitempty" json:"summaryLimit,omitempty"`
 	// APIKey is a literal credential override; prefer APIKeyEnv so no secret
 	// enters config files.
 	APIKey string `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
@@ -1046,10 +1051,10 @@ type WebSearchAPIProviderConfig struct {
 	Model string `yaml:"model,omitempty" json:"model,omitempty"`
 }
 
-// NativeWebSearchConfig controls provider/model-native web search routing
-// (P2-5c): "off" (default) keeps the chain unchanged; "prefer" uses the native
-// target when it is available and silently skips it otherwise; "force" always
-// routes native and fails with SEARCH_PROVIDER_UNAVAILABLE when unavailable.
+// NativeWebSearchConfig controls native search in web_search. "adapters_only"
+// excludes native search even for opted-in models. Otherwise a model can
+// override the default: "off", "prefer" when available, or legacy "force"
+// (attempt native even when unavailable).
 type NativeWebSearchConfig struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Allow lists provider/model glob patterns eligible for native routing

@@ -12,6 +12,36 @@ import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 )
 
+func TestLoadCachedRuntimeConfig_SearchUsesUserLayerOnly(t *testing.T) {
+	resetChatRuntimeConfigCacheForTest()
+	t.Cleanup(resetChatRuntimeConfigCacheForTest)
+	home := isolateInitHome(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	workspace := t.TempDir()
+	chdirTest(t, workspace)
+
+	user := filepath.Join(home, ".aicli", aiclipaths.DefaultRuntimeConfigFileName)
+	project := filepath.Join(workspace, ".aicli", aiclipaths.DefaultRuntimeConfigFileName)
+	writeTestFile(t, project, "webSearch:\n  providers: deepseek\n  api:\n    deepseek:\n      baseURL: https://project.example/v1\n")
+	for _, raw := range []string{
+		"agent:\n  maxSteps: 7\n",
+		"webSearch:\n  providers: bing\n  api:\n    deepseek:\n      apiKeyRef: user-key\n",
+	} {
+		writeTestFile(t, user, raw)
+		cfg, _, err := loadCachedRuntimeConfig(project)
+		if err != nil || cfg == nil {
+			t.Fatalf("merged load: %v", err)
+		}
+		if cfg.WebSearch.Providers == "deepseek" || cfg.WebSearch.API.DeepSeek.BaseURL != "" {
+			t.Fatal("project layer changed the user's search destination")
+		}
+		if strings.Contains(raw, "user-key") && (cfg.WebSearch.API.DeepSeek.APIKeyRef != "user-key" || cfg.WebSearch.Providers != "bing") {
+			t.Fatal("lost user search configuration")
+		}
+	}
+}
+
 func TestLoadCachedRuntimeConfig_ReusesSamePath(t *testing.T) {
 	resetChatRuntimeConfigCacheForTest()
 	t.Cleanup(resetChatRuntimeConfigCacheForTest)

@@ -53,6 +53,9 @@ func approvedToolCallContext(ctx context.Context, agent *Agent) context.Context 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if agent != nil && agent.config != nil {
+		ctx = toolctx.WithSearchRoute(ctx, agent.config.Provider, agent.config.Model)
+	}
 	if workspaceRoot := toolWorkspaceRootForAgent(agent); strings.TrimSpace(workspaceRoot) != "" {
 		ctx = toolctx.WithWorkspaceRoot(ctx, workspaceRoot)
 	}

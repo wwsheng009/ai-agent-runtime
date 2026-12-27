@@ -212,6 +212,8 @@ type HTTPTimeout struct {
 // serialized provider snapshots byte-stable for models that never opted in
 // (same presence discipline as ReplayReasoningContent).
 type NativeWebSearchCapability struct {
+	// Enabled is a per-model user preference; nil inherits the runtime policy.
+	Enabled   *bool  `yaml:"enabled,omitempty" mapstructure:"enabled" json:"enabled,omitempty"`
 	Supported bool   `yaml:"supported" mapstructure:"supported" json:"supported"`
 	ToolType  string `yaml:"tool_type,omitempty" mapstructure:"tool_type" json:"tool_type,omitempty"`
 	Protocol  string `yaml:"protocol,omitempty" mapstructure:"protocol" json:"protocol,omitempty"`

@@ -52,6 +52,10 @@ func CloneCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.Mode
 	}
 	if input.NativeTools.WebSearch != nil {
 		webSearch := *input.NativeTools.WebSearch
+		if webSearch.Enabled != nil {
+			enabled := *webSearch.Enabled
+			webSearch.Enabled = &enabled
+		}
 		input.NativeTools.WebSearch = &webSearch
 	}
 	if input.SupportsSearchTool != nil {
@@ -200,7 +204,7 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if spec.NativeTools.ImagesGenerationsAPI {
 		fields = append(fields, "native_tools.images_generations_api")
 	}
-	if nativeSearch := spec.EffectiveNativeWebSearch(); nativeSearch.Supported ||
+	if nativeSearch := spec.EffectiveNativeWebSearch(); nativeSearch.Enabled != nil || nativeSearch.Supported ||
 		nativeSearch.ToolType != "" || nativeSearch.Protocol != "" {
 		fields = append(fields, "native_tools.web_search")
 	}
@@ -269,7 +273,8 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	}
 	aNativeSearch := a.EffectiveNativeWebSearch()
 	bNativeSearch := b.EffectiveNativeWebSearch()
-	if aNativeSearch.Supported != bNativeSearch.Supported ||
+	if !boolPointersEqual(aNativeSearch.Enabled, bNativeSearch.Enabled) ||
+		aNativeSearch.Supported != bNativeSearch.Supported ||
 		aNativeSearch.ToolType != bNativeSearch.ToolType ||
 		aNativeSearch.Protocol != bNativeSearch.Protocol {
 		return false
@@ -385,7 +390,7 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 	return len(spec.InputModalities) == 0 &&
 		!spec.NativeTools.ImageGeneration &&
 		!spec.NativeTools.ImagesGenerationsAPI &&
-		!effectiveNativeSearch.Supported &&
+		effectiveNativeSearch.Enabled == nil && !effectiveNativeSearch.Supported &&
 		effectiveNativeSearch.ToolType == "" &&
 		effectiveNativeSearch.Protocol == "" &&
 		!spec.ReasoningModel &&

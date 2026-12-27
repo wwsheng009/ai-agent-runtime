@@ -18,10 +18,7 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	tavilyProviderName      = "tavily"
-	tavilyDefaultBaseURL    = "https://api.tavily.com"
-	tavilyDefaultKeyEnv     = "TAVILY_API_KEY"
-	tavilyDefaultMaxResults = 10
+	tavilyProviderName = "tavily"
 )
 
 type tavilySearchResponse struct {

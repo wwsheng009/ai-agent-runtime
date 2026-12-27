@@ -18,11 +18,8 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	perplexityProviderName      = "perplexity"
-	perplexityDefaultBaseURL    = "https://api.perplexity.ai"
-	perplexityDefaultKeyEnv     = "PERPLEXITY_API_KEY"
-	perplexityDefaultModel      = "sonar"
-	perplexityDefaultMaxResults = 10
+	perplexityProviderName = "perplexity"
+	perplexityDefaultModel = "sonar"
 )
 
 type perplexityChatResponse struct {

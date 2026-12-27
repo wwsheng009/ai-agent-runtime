@@ -113,6 +113,15 @@ func assessWebSearchQuality(query string, results []DuckDuckGoResult) webSearchQ
 		"domain_diversity": diversity,
 		"snippet_presence": snippetRatio,
 	}
+	// DeepSeek calls scores >= 1.5/3 high-quality. Preserve lexical
+	// matches and let semantic hits survive a translation or paraphrase.
+	// Only rows that passed the local domain filter are scored here.
+	for _, row := range results {
+		if rank := row.RerankScore; rank != nil && *rank >= 1.5 && *rank <= 3 {
+			signals["rerank"] = max(signals["rerank"], *rank/3)
+			score = max(score, signals["rerank"])
+		}
+	}
 	tier := "low"
 	if score >= webSearchQualityThreshold() {
 		tier = "ok"

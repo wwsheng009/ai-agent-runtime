@@ -59,6 +59,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/runtimeobserve"
 	"github.com/wwsheng009/ai-agent-runtime/internal/schedule"
 	"github.com/wwsheng009/ai-agent-runtime/internal/schedulehost"
+	"github.com/wwsheng009/ai-agent-runtime/internal/searchconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
@@ -1105,6 +1106,7 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/config/shell/probe", h.ProbeShellSettings).Methods(http.MethodPost)
 	runtimeRouter.HandleFunc("/config/memory", h.GetMemorySettings).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/config/memory", h.UpdateMemorySettings).Methods(http.MethodPut)
+	runtimeRouter.HandleFunc("/config/web-search", searchconfig.Handler(http.MethodPut)).Methods(http.MethodGet, http.MethodPut)
 	// 网关连接控制面（docs/gateway/12-connection-control.md）：状态 / 手动连接 / 断开 / 重连 / 配置。
 	runtimeRouter.HandleFunc("/gateway/status", h.GetGatewayStatus).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/gateway/connect", h.ConnectGateway).Methods(http.MethodPost)

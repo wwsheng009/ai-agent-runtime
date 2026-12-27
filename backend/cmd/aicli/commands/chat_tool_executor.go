@@ -12,6 +12,7 @@ import (
 	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -52,6 +53,7 @@ func (e *aicliToolExecutor) ExecuteTool(ctx context.Context, call runtimetypes.T
 	writeSessionDebugInfo(session, formatToolExecutionStartDebug(toolCallFromRuntime(call)), true)
 
 	ctx = generatedImageToolContext(ctx, session)
+	ctx = toolctx.WithSearchRoute(ctx, session.ProviderName, session.Model)
 	ctx = withLiveChatToolOutput(ctx, session, call.ID, call.Name)
 	// 参数截断预检已经通过，工具即将真正执行（可能产生副作用）：先记账，turn 级
 	// 自动重跑据此拒绝重放「本轮已执行过工具」的失败轮，避免重复副作用。

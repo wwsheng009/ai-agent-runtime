@@ -13,10 +13,13 @@ package tools
 // Title/Snippet/PublishedAt stay empty when the backend did not provide them
 // (never invent data).
 type WebSearchSource struct {
-	Title       string `json:"title,omitempty"`
-	URL         string `json:"url"`
-	Snippet     string `json:"snippet,omitempty"`
-	PublishedAt string `json:"published_at,omitempty"`
+	SiteName    string   `json:"site_name,omitempty"`
+	Authority   *int     `json:"authority,omitempty"`
+	RerankScore *float64 `json:"rerank_score,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	URL         string   `json:"url"`
+	Snippet     string   `json:"snippet,omitempty"`
+	PublishedAt string   `json:"published_at,omitempty"`
 }
 
 // WebSearchResult is the normalized search outcome. Answer carries
@@ -33,6 +36,7 @@ func webSearchSourcesFromResults(results []DuckDuckGoResult) []WebSearchSource {
 	sources := make([]WebSearchSource, 0, len(results))
 	for _, result := range results {
 		sources = append(sources, WebSearchSource{
+			SiteName: result.SiteName, Authority: result.Authority, RerankScore: result.RerankScore,
 			Title:       result.Title,
 			URL:         result.URL,
 			Snippet:     result.Snippet,
@@ -59,6 +63,15 @@ func webSearchSourcesMetadata(sources []WebSearchSource) []map[string]interface{
 	out := make([]map[string]interface{}, 0, len(sources))
 	for _, source := range sources {
 		entry := map[string]interface{}{"url": source.URL}
+		if source.SiteName != "" {
+			entry["site_name"] = source.SiteName
+		}
+		if source.Authority != nil {
+			entry["authority"] = *source.Authority
+		}
+		if source.RerankScore != nil {
+			entry["rerank_score"] = *source.RerankScore
+		}
 		if source.Title != "" {
 			entry["title"] = source.Title
 		}

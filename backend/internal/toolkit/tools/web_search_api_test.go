@@ -12,11 +12,22 @@ import (
 	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
 )
 
+// Expected public defaults are independent of the adapter catalog under test.
+const (
+	braveDefaultBaseURL     = "https://api.search.brave.com"
+	braveDefaultKeyEnv      = "BRAVE_API_KEY"
+	braveDefaultMaxResults  = 10
+	tavilyDefaultKeyEnv     = "TAVILY_API_KEY"
+	exaDefaultKeyEnv        = "EXA_API_KEY"
+	perplexityDefaultKeyEnv = "PERPLEXITY_API_KEY"
+)
+
 // newAPITestTool builds a tool whose chain is exactly `chain`, with the API
 // credential environment cleared so each test controls resolution explicitly.
 func newAPITestTool(t *testing.T, chain string, env map[string]string, mutate func(*runtimecfg.RuntimeConfig)) *WebSearchTool {
 	t.Helper()
 	t.Setenv(webSearchProvidersEnv, chain)
+	t.Setenv("DEEPSEEK_SEARCH_API_KEY", "")
 	t.Setenv(braveDefaultKeyEnv, "")
 	t.Setenv(tavilyDefaultKeyEnv, "")
 	t.Setenv(exaDefaultKeyEnv, "")

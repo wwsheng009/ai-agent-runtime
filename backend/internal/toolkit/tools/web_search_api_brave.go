@@ -20,10 +20,7 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	braveProviderName      = "brave"
-	braveDefaultBaseURL    = "https://api.search.brave.com"
-	braveDefaultKeyEnv     = "BRAVE_API_KEY"
-	braveDefaultMaxResults = 10
+	braveProviderName = "brave"
 )
 
 type braveSearchResponse struct {
