@@ -864,14 +864,30 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 	}
 
 	var projectMemoryRecall *types.Message
-	projectMemoryGroupPresent := stagePresent("project_memory") || stagePresent("project_memory_recall") || activeTurnHasReplay
-	if projectMemoryGroupPresent {
-		if metrics, ok := layerMetrics["project_memory"].(map[string]interface{}); ok {
-			metrics["suppressed_for_active_turn"] = true
+	memoryMetrics := layerMetrics["project_memory"].(map[string]interface{})
+	if stagePresent("project_memory") || stagePresent("project_memory_recall") || activeTurnHasReplay {
+		memoryMetrics["suppressed_for_active_turn"] = true
+	} else if m.ProjectMemory == nil {
+		memoryMetrics["skip_reason"] = "not_configured"
+	} else {
+		memoryBudget := budget
+		if input.CountTokens != nil && memoryBudget.ProjectMemoryTokens > 0 {
+			available := max(0, budget.MaxPromptTokens-input.CountTokens(managed))
+			memoryBudget.ProjectMemoryTokens = min(memoryBudget.ProjectMemoryTokens, available)
 		}
-	} else if m.ProjectMemory != nil {
-		plan := m.planProjectMemory(input, budget)
+		if metrics, ok := layerMetrics["project_memory"].(map[string]interface{}); ok {
+			metrics["available_tokens"] = memoryBudget.ProjectMemoryTokens
+			if memoryBudget.ProjectMemoryTokens <= 0 {
+				metrics["skip_reason"] = "no_token_budget"
+			}
+		}
+		plan := m.planProjectMemory(ctx, input, memoryBudget)
+		memoryMetrics["selected_ids"] = plan.IDs
+		if plan.Stable == nil && plan.Recall == nil && memoryBudget.ProjectMemoryTokens > 0 {
+			memoryMetrics["skip_reason"] = "no_eligible_match"
+		}
 		if plan.Err != nil {
+			memoryMetrics["skip_reason"] = "selection_failed"
 			result.Metadata["project_memory_error"] = plan.Err.Error()
 			m.emitEvent("context.project_memory.failed", input.TraceID, input.SessionID, map[string]interface{}{
 				"task_id": input.TaskID,

@@ -1,6 +1,7 @@
 package contextmgr
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -17,15 +18,21 @@ type projectMemoryPlan struct {
 	Err    error
 }
 
-func (m *Manager) planProjectMemory(input BuildInput, budget Budget) projectMemoryPlan {
-	if m == nil || m.ProjectMemory == nil {
+func (m *Manager) planProjectMemory(ctx context.Context, input BuildInput, budget Budget) projectMemoryPlan {
+	// The store treats a nonpositive option as "use default". Here we have
+	// already resolved the profile budget, so zero means no space remains.
+	if m == nil || m.ProjectMemory == nil || budget.ProjectMemoryTokens <= 0 {
 		return projectMemoryPlan{}
 	}
 	query := buildMemoryRecallQuery(input)
 	turnID := buildTurnID(input)
 	if selector, ok := m.ProjectMemory.(ProjectMemoryV2Store); ok && selector.V2InjectionEnabled() {
+		scope, _ := memorystore.MemoryScopeFromContext(ctx)
 		selection, err := selector.SelectForInjectV2(memorystore.InjectOptions{
+			Scope:       scope,
 			Query:       query,
+			CurrentGoal: memoryQueryPart(memoryRecallText(input.Goal)),
+			TaskID:      input.TaskID,
 			Limit:       budget.MaxProjectMemory,
 			TokenBudget: budget.ProjectMemoryTokens,
 			SessionID:   input.SessionID,
@@ -95,6 +102,14 @@ func memoryRecallText(text string) string {
 	return text
 }
 
+func memoryQueryPart(text string) string {
+	text = strings.TrimSpace(text)
+	if runes := []rune(text); len(runes) > 600 {
+		return string(runes[:597]) + "..."
+	}
+	return text
+}
+
 // buildMemoryRecallQuery keeps the current goal authoritative but adds the
 // most recent user turns so follow-up requests such as "继续处理" still carry
 // the topic that was established a turn or two earlier. Tool output and
@@ -103,12 +118,9 @@ func buildMemoryRecallQuery(input BuildInput) string {
 	parts := make([]string, 0, 3)
 	seen := make(map[string]struct{})
 	add := func(text string) {
-		text = strings.TrimSpace(text)
+		text = memoryQueryPart(text)
 		if text == "" {
 			return
-		}
-		if runes := []rune(text); len(runes) > 600 {
-			text = string(runes[:597]) + "..."
 		}
 		key := strings.ToLower(text)
 		if _, ok := seen[key]; ok {
@@ -128,7 +140,9 @@ func buildMemoryRecallQuery(input BuildInput) string {
 		if content == "" {
 			continue
 		}
-		if len(parts) > 0 && (strings.Contains(parts[0], content) || strings.Contains(content, parts[0])) {
+		// A longer prior goal can contain the entire follow-up ("继续")
+		// and still be the only evidence for which topic to resume.
+		if len(parts) > 0 && strings.Contains(parts[0], content) {
 			continue
 		}
 		before := len(parts)
@@ -224,6 +238,9 @@ func buildRecallMemoryMessage(selection memorystore.Selection) *types.Message {
 
 func formatMemoryRecord(record memorystore.Record) string {
 	kind := strings.TrimSpace(record.Kind)
+	if record.IsHandoff() {
+		kind = "recent handoff; verify progress"
+	}
 	if kind == "" {
 		kind = "memory"
 	}

@@ -442,21 +442,31 @@ SELECT memory_id FROM memory_summary_items WHERE summary_id = ? ORDER BY memory_
 	if len(itemIDs) == 0 {
 		return false, nil
 	}
+	// This is also the request path. Probe only the linked IDs, not the
+	// background candidate lanes, and prepare the indexed lookup once. Legacy
+	// mixed briefs cannot safely be split by parsing their generated prose.
+	where, args := s.projectSummarySource(now)
+	source, err := db.PrepareContext(ctx, `
+SELECT status, freshness_status, content_hash, revision, COALESCE(valid_until, ''),
+       COALESCE(deleted_at, ''), pinned, source_kind, sensitivity, COALESCE(revalidate_after, ''),
+       COALESCE(valid_from, '')
+FROM memory_entries m WHERE `+where+` AND `+excludeHandoffSQL+` AND m.id=?`)
+	if err != nil {
+		return false, err
+	}
+	defer source.Close()
 	states := make([]summaryItemState, 0, len(itemIDs))
 	for _, id := range itemIDs {
 		var (
 			status, freshness, contentHash, validUntil, deletedAt string
-			sourceKind, sensitivity, revalidateAfter              string
+			sourceKind, sensitivity, revalidateAfter, validFrom   string
 			revision                                              int64
 			pinned                                                int
 		)
-		err := db.QueryRowContext(ctx, `
-SELECT status, freshness_status, content_hash, revision, COALESCE(valid_until, ''),
-       COALESCE(deleted_at, ''), pinned, source_kind, sensitivity, COALESCE(revalidate_after, '')
-FROM memory_entries WHERE id = ?
-`, id).Scan(&status, &freshness, &contentHash, &revision, &validUntil, &deletedAt, &pinned, &sourceKind, &sensitivity, &revalidateAfter)
+		err := source.QueryRowContext(ctx, append(args, id)...).Scan(&status, &freshness, &contentHash, &revision,
+			&validUntil, &deletedAt, &pinned, &sourceKind, &sensitivity, &revalidateAfter, &validFrom)
 		if errorsIsNoRows(err) {
-			_ = s.invalidateSummary(ctx, db, summary, "item_missing")
+			_ = s.invalidateSummary(ctx, db, summary, "item_missing_or_excluded")
 			return false, nil
 		}
 		if err != nil {
@@ -468,7 +478,7 @@ FROM memory_entries WHERE id = ?
 		}
 		// Keep a time-based read gate side-effect free. The sweep owns the
 		// persisted transition and its audit event, even for warn-mode reads.
-		if s.RevalidationDue(parseTime(revalidateAfter), now) {
+		if parseTime(validFrom).After(now) || s.RevalidationDue(parseTime(revalidateAfter), now) {
 			return false, nil
 		}
 		// Pinned/manual records have their own stable budget and rendering. A

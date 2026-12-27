@@ -23,6 +23,22 @@ import (
 // is superseded in the same transaction. Markdown files are materialized
 // views and can be regenerated from the DB.
 func (s *Store) CompileSummary(ctx context.Context, summary Summary, itemIDs []string) (Summary, error) {
+	return s.compileSummary(ctx, summary, itemIDs, nil)
+}
+
+// CompilePreparedSummary binds generated text to exactly the revisions seen
+// before generation. No database transaction is held across a model call.
+func (s *Store) CompilePreparedSummary(ctx context.Context, summary Summary, items []Record) (Summary, error) {
+	ids := make([]string, 0, len(items))
+	expected := make(map[string]Record, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+		expected[item.ID] = item
+	}
+	return s.compileSummary(ctx, summary, ids, expected)
+}
+
+func (s *Store) compileSummary(ctx context.Context, summary Summary, itemIDs []string, expected map[string]Record) (Summary, error) {
 	db, err := s.ensureV2()
 	if err != nil {
 		return Summary{}, err
@@ -31,8 +47,34 @@ func (s *Store) CompileSummary(ctx context.Context, summary Summary, itemIDs []s
 	if len(itemIDs) == 0 {
 		return Summary{}, fmt.Errorf("memorystore: summary requires at least one item")
 	}
+	if summary.ProjectKey == "" {
+		summary.ProjectKey = s.cfg.ProjectKey
+	}
+	if summary.ProjectKey != s.cfg.ProjectKey || (summary.Scope != "" && summary.Scope != ScopeProject) {
+		return Summary{}, fmt.Errorf("memorystore: project summary scope mismatch")
+	}
+	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
+	if err != nil {
+		return Summary{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := validateMaintenanceLeaseTx(ctx, tx, summary.ProjectKey); err != nil {
+		return Summary{}, err
+	}
 	states := make([]summaryItemState, 0, len(itemIDs))
 	checkedAt := time.Now().UTC()
+	where, args, err := s.consolidationPredicate(ctx, checkedAt)
+	if err != nil {
+		return Summary{}, err
+	}
+	source, err := tx.PrepareContext(ctx, `
+SELECT status, freshness_status, content_hash, revision, pinned, source_kind, sensitivity,
+       COALESCE(valid_until, ''), COALESCE(deleted_at, ''), COALESCE(revalidate_after, '')
+FROM memory_entries m WHERE `+where+` AND `+excludeHandoffSQL+` AND id=? AND (valid_from IS NULL OR valid_from='' OR valid_from<=?)`)
+	if err != nil {
+		return Summary{}, err
+	}
+	defer source.Close()
 	for _, id := range itemIDs {
 		var (
 			status, freshness, contentHash         string
@@ -42,12 +84,13 @@ func (s *Store) CompileSummary(ctx context.Context, summary Summary, itemIDs []s
 			pinned                                 int
 			sourceKind                             string
 		)
-		if err := db.QueryRowContext(ctx, `
-SELECT status, freshness_status, content_hash, revision, pinned, source_kind, sensitivity,
-       COALESCE(valid_until, ''), COALESCE(deleted_at, ''), COALESCE(revalidate_after, '')
-FROM memory_entries WHERE id = ?
-`, id).Scan(&status, &freshness, &contentHash, &revision, &pinned, &sourceKind, &sensitivity, &validUntil, &deletedAt, &revalidateAfter); err != nil {
+		if err := source.QueryRowContext(ctx, append(args, id, checkedAt.Format(time.RFC3339Nano))...).Scan(
+			&status, &freshness, &contentHash, &revision, &pinned, &sourceKind, &sensitivity, &validUntil, &deletedAt, &revalidateAfter,
+		); err != nil {
 			return Summary{}, err
+		}
+		if item := expected[id]; expected != nil && (item.Revision != revision || item.ContentHash != contentHash) {
+			return Summary{}, fmt.Errorf("memorystore: summary item %s changed during generation", id)
 		}
 		if status != string(StatusActive) || freshness != string(FreshnessFresh) || deletedAt != "" ||
 			s.RevalidationDue(parseTime(revalidateAfter), checkedAt) {
@@ -67,9 +110,6 @@ FROM memory_entries WHERE id = ?
 	if summary.Scope == "" {
 		summary.Scope = ScopeProject
 	}
-	if summary.ProjectKey == "" {
-		summary.ProjectKey = s.cfg.ProjectKey
-	}
 	summaryScopeKind := ScopeProject
 	summaryScopeKey := summary.ProjectKey
 	tenantID := s.tenantID()
@@ -82,7 +122,7 @@ FROM memory_entries WHERE id = ?
 		// UNIQUE(scope, project_key, summary_kind, revision). Reads and writes
 		// below remain tenant-scoped; a shared revision counter is not a data
 		// visibility boundary.
-		if err := db.QueryRowContext(ctx, `
+		if err := tx.QueryRowContext(ctx, `
 SELECT COALESCE(MAX(revision), 0) + 1 FROM memory_summaries
 WHERE scope = ? AND project_key = ? AND summary_kind = ?
 `, string(summary.Scope), summary.ProjectKey, summary.SummaryKind).Scan(&revision); err != nil {
@@ -113,14 +153,6 @@ WHERE scope = ? AND project_key = ? AND summary_kind = ?
 	summary.ContentHash = hex.EncodeToString(sum[:])
 	recordIDs, _ := json.Marshal(itemIDs)
 	metadata, _ := json.Marshal(summary.Metadata)
-	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
-	if err != nil {
-		return Summary{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := validateMaintenanceLeaseTx(ctx, tx, summary.ProjectKey); err != nil {
-		return Summary{}, err
-	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE memory_summaries SET status = 'superseded'
 WHERE tenant_id = ? AND project_key = ? AND scope_kind = ? AND scope_key = ? AND summary_kind = ? AND status = 'active'

@@ -7,6 +7,16 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 )
 
+func TestMemoryContextBudgetDistinguishesExplicitZero(t *testing.T) {
+	require.Positive(t, newDefaultContextManager(&Config{}, nil).Budget.ProjectMemoryTokens)
+	for _, value := range []any{0, int32(0), int64(0), float64(0)} {
+		cfg := &Config{Options: map[string]any{"context_project_memory_tokens": value}}
+		require.Zero(t, newDefaultContextManager(cfg, nil).Budget.ProjectMemoryTokens)
+	}
+	cfg := &Config{Options: map[string]any{"context_project_memory_tokens": 250}}
+	require.Equal(t, 250, newDefaultContextManager(cfg, nil).Budget.ProjectMemoryTokens)
+}
+
 func TestMemoryConfigFromOptionsCarriesReadPolicy(t *testing.T) {
 	cfg := memoryConfigFromOptions(map[string]interface{}{
 		"memory_stale_behavior":    "warn",

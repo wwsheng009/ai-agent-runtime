@@ -462,6 +462,9 @@ func mergeMemoryRunResult(dst *memoryruntime.RunResult, src memoryruntime.RunRes
 }
 
 func mergeMemoryConsolidationResult(dst *memoryruntime.ConsolidationResult, src memoryruntime.ConsolidationResult) {
+	dst.CandidateScanned += src.CandidateScanned
+	dst.CandidateMore = dst.CandidateMore || src.CandidateMore
+	dst.ActiveScanned += src.ActiveScanned
 	dst.Promoted += src.Promoted
 	dst.Superseded += src.Superseded
 	dst.TokenCount += src.TokenCount

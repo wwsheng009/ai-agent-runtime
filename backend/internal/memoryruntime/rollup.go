@@ -374,6 +374,16 @@ func (r *Runtime) ensureTurnWindowCandidate(ctx context.Context, session Session
 	}
 	now := r.now()
 	sourceWindow := memorystore.TurnWindowSourceWindowGeneration(session.SessionGeneration, window.StartDigestSeq, window.EndDigestSeq)
+	// A delayed rollup must not make old progress look like today's work.
+	sourceTime := window.ProcessedAt
+	if len(digests) > 0 {
+		last := digests[len(digests)-1]
+		if !last.EnqueuedAt.IsZero() {
+			sourceTime = last.EnqueuedAt
+		} else if !last.CreatedAt.IsZero() {
+			sourceTime = last.CreatedAt
+		}
+	}
 	_, err := r.Store.InsertCandidate(ctx, memorystore.Candidate{
 		SessionID:         session.ID,
 		SessionGeneration: session.SessionGeneration,
@@ -388,7 +398,7 @@ func (r *Runtime) ensureTurnWindowCandidate(ctx context.Context, session Session
 		Sensitivity:       "internal",
 		SourceHash:        window.SourceHash,
 		SourceRevision:    window.SourceRevision,
-		SourceUpdatedAt:   window.ProcessedAt,
+		SourceUpdatedAt:   sourceTime,
 		SourceMessageIDs:  messageIDs,
 		RetentionClass:    r.retentionClassForKind("reference"),
 		RevalidateAfter:   r.revalidateAfterForKind("reference", now),

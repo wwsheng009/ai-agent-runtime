@@ -51,7 +51,8 @@ Return ONLY Markdown. Use these sections when applicable:
 ## Facts
 Rules:
 - Merge duplicate or redundant records.
-- Preserve contradictions under Open questions; do not silently choose one.
+- Reserve Open questions for conflicting durable claims; do not silently choose one.
+- Omit session progress, unfinished steps, task status, and temporary handoffs.
 - Include the source record id in each bullet as (id=<id>).
 - Prefer concise, actionable statements.
 - Do not invent facts, preferences, paths, versions, or commands.

@@ -8,6 +8,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSelectForInjectV2HandoffSharesRemainingBudgetWithRecall(t *testing.T) {
+	ctx := context.Background()
+	store, err := New(Config{Root: t.TempDir(), Mode: "on", InjectionMode: "notes"})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	source := seedActiveDerivedMemory(t, store, "Approved deployment policy.", "decision")
+	core, err := store.CreateCoreCandidate(ctx, CoreMemoryCandidateOptions{
+		Content: strings.Repeat("Preserve compatibility. ", 12), SourceIDs: []string{source.ID},
+	})
+	require.NoError(t, err)
+	_, err = store.ActivateCore(ctx, core.ID, "reviewer")
+	require.NoError(t, err)
+	progress := seedActiveDerivedMemory(t, store, "Atlas rollout pending.", "task")
+	decision := seedActiveDerivedMemory(t, store, "Atlas uses staging.", "decision")
+	opts := InjectOptions{Query: "继续\nAtlas", CurrentGoal: "继续", Limit: 2, TokenBudget: 1000}
+	full, err := store.SelectForInjectV2(opts)
+	require.NoError(t, err)
+	require.NotNil(t, full.Core)
+	require.Len(t, full.Recall, 2)
+	require.Equal(t, progress.ID, full.Recall[0].ID)
+	require.Equal(t, decision.ID, full.Recall[1].ID)
+
+	// Both rows fit separately after Core, but the pair is one token over.
+	opts.TokenBudget = full.TokenEstimate - 1
+	tight, err := store.SelectForInjectV2(opts)
+	require.NoError(t, err)
+	require.NotNil(t, tight.Core)
+	require.LessOrEqual(t, tight.TokenEstimate, opts.TokenBudget)
+	require.Len(t, tight.Recall, 1)
+	require.Equal(t, progress.ID, tight.Recall[0].ID)
+	require.Contains(t, tight.Dropped, DroppedRecord{ID: decision.ID, Reason: "memory_budget"})
+}
+
 func TestSelectForInjectV2CategoryBudgetsHaveHardCapsAndKeepCoreFirst(t *testing.T) {
 	store, err := New(Config{
 		Root: t.TempDir(), Mode: "on", ProjectKey: "category-budget",
@@ -43,11 +76,11 @@ func TestSelectForInjectV2CategoryBudgetsHaveHardCapsAndKeepCoreFirst(t *testing
 		{"decision", strings.Repeat("retrieved decision ", 20)},
 		{"fact", strings.Repeat("retrieved fact ", 20)},
 	} {
-		seedActiveDerivedMemory(t, store, fixture.text, fixture.kind)
+		seedActiveDerivedMemory(t, store, "release "+fixture.text, fixture.kind)
 	}
 
 	selection, err := store.SelectForInjectV2(InjectOptions{
-		Limit: 20, TokenBudget: 200,
+		Query: "release", Limit: 20, TokenBudget: 200,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, selection.Core, "reviewed Core must be selected before ordinary recall")
@@ -110,10 +143,10 @@ func TestSelectForInjectV2CategoryBudgetsRespectMaxItemsAndTotalBudget(t *testin
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 
 	task := seedActiveDerivedMemory(t, store, "task deadline release gate", "task")
-	reference := seedActiveDerivedMemory(t, store, "reference note API behavior", "reference")
-	seedActiveDerivedMemory(t, store, "retrieved decision project rationale", "decision")
+	reference := seedActiveDerivedMemory(t, store, "release reference note API behavior", "reference")
+	seedActiveDerivedMemory(t, store, "release retrieved decision project rationale", "decision")
 
-	selection, err := store.SelectForInjectV2(InjectOptions{Limit: 1, TokenBudget: 400})
+	selection, err := store.SelectForInjectV2(InjectOptions{Query: "release", Limit: 1, TokenBudget: 400})
 	require.NoError(t, err)
 	require.Len(t, selection.Recall, 1, "max-items must remain a hard item count")
 	require.Equal(t, task.ID, selection.Recall[0].ID,
@@ -147,10 +180,10 @@ func TestSelectForInjectV2ExplicitZeroCategoryBudgetBlocksMatchingCandidate(t *t
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 
 	seedActiveDerivedMemory(t, store, "task: preserve the release gate", "task")
-	seedActiveDerivedMemory(t, store, "retrieved: project design rationale", "decision")
-	reference := seedActiveDerivedMemory(t, store, "reference: archived API behavior", "reference")
+	seedActiveDerivedMemory(t, store, "retrieved: release design rationale", "decision")
+	reference := seedActiveDerivedMemory(t, store, "reference: archived release API behavior", "reference")
 
-	selection, err := store.SelectForInjectV2(InjectOptions{Limit: 10, TokenBudget: 200})
+	selection, err := store.SelectForInjectV2(InjectOptions{Query: "release", Limit: 10, TokenBudget: 200})
 	require.NoError(t, err)
 	require.Zero(t, selection.CategoryBudget[InjectionCategoryReference],
 		"an explicit zero must stay a hard cap when the category has eligible candidates")

@@ -455,7 +455,11 @@ func (s *Store) searchLegacy(opts SearchOptions) ([]SearchHit, error) {
 
 // InjectOptions configures context injection selection.
 type InjectOptions struct {
-	Query       string
+	Query string
+	// CurrentGoal is the current user text before adding previous topics to
+	// Query. TaskID is a ranking hint only; neither changes visibility.
+	CurrentGoal string
+	TaskID      string
 	Limit       int
 	TokenBudget int
 	SessionID   string
@@ -487,7 +491,9 @@ func (s *Store) selectForInjectLegacy(opts InjectOptions) ([]Note, error) {
 		budget = DefaultTokenBudget
 	}
 
-	hits, err := s.Search(SearchOptions{Query: opts.Query, Limit: limit * 3})
+	// This path is also used with V2 disabled or unavailable. Search would
+	// route back to V2 and bypass its injection and source-visibility gates.
+	hits, err := s.searchLegacy(SearchOptions{Query: opts.Query, Limit: limit * 3})
 	if err != nil {
 		return nil, err
 	}

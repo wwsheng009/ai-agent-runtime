@@ -718,6 +718,9 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	topic, resume := recallTopic(opts)
+	opts.Query = topic
+	opts.TaskID = strings.TrimSpace(opts.TaskID)
 	var (
 		records           []Record
 		diagnosticRecords []Record
@@ -735,7 +738,7 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 		}
 	} else {
 		var retrievalScores map[string]float64
-		records, retrievalScores, err = s.loadInjectableCandidates(ctx, db, opts, now)
+		records, retrievalScores, err = s.loadInjectableCandidates(ctx, db, opts, resume, now)
 		if err != nil {
 			return Selection{}, err
 		}
@@ -807,6 +810,9 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 	pinnedUsed := 0
 	stableIDs := map[string]struct{}{}
 	for _, record := range records {
+		if record.IsHandoff() {
+			continue
+		}
 		if !record.Pinned && strings.ToLower(record.SourceKind) != "manual" {
 			continue
 		}
@@ -855,7 +861,7 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 	}
 	summaryUsed := 0
 	if supportsSummary {
-		if summary, err := s.loadGatedActiveSummary(context.Background(), db, now); err == nil && summary != nil {
+		if summary, err := s.loadGatedActiveSummary(ctx, db, now); err == nil && summary != nil {
 			summary.TokenEstimate = EstimateTokens(summary.Text)
 			summaryCost := summary.TokenEstimate
 			summaryCap := budget - coreUsed - pinnedUsed
@@ -899,14 +905,42 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 	}
 	candidates := make([]recallCandidate, 0, len(records))
 	queryTokens := tokenize(opts.Query)
+	handoff := -1
+	if supportsRecall {
+		// Core is a reviewed synthesis, not a replacement for the user's
+		// pinned/manual originals. Include their evidence in the handoff
+		// exclusion set without changing which records were actually rendered.
+		evidence := make([]string, 0, len(stableIDs))
+		for id := range stableIDs {
+			evidence = append(evidence, id)
+		}
+		if selection.Core != nil {
+			evidence = append(evidence, selection.Core.SourceIDs...)
+		}
+		handoff, err = s.selectHandoff(ctx, db, opts, resume, records, evidence, now)
+		if err != nil {
+			return Selection{}, err
+		}
+	}
 	for recordIndex, record := range records {
 		if _, exists := stableIDs[record.ID]; exists {
+			continue
+		}
+		if record.IsHandoff() {
+			if recordIndex == handoff {
+				candidates = append(candidates, recallCandidate{recordIndex: recordIndex, score: 1})
+			} else if diagnostic {
+				selection.Dropped = append(selection.Dropped, DroppedRecord{ID: record.ID, Reason: "handoff_not_selected"})
+			}
+			continue
+		}
+		if topic == "" {
 			continue
 		}
 		score := scoreRecordForRecallWithRetrieval(
 			record, queryTokens, opts.Query, now, recallScores[record.ID],
 		)
-		if opts.Query != "" && score <= 0 {
+		if score <= 0 {
 			continue
 		}
 		candidates = append(candidates, recallCandidate{recordIndex: recordIndex, score: score})
@@ -942,7 +976,7 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 		selection.IDs = appendCoreSelectionID(selection.IDs, selection.Core)
 		selection.IDs = appendSelectionIDs(selection.IDs, selection.Stable, selection.Summary)
 		if !diagnostic {
-			if err := s.hydrateSelectionRecords(context.Background(), db, &selection); err != nil {
+			if err := s.hydrateSelectionRecords(ctx, db, &selection); err != nil {
 				return Selection{}, err
 			}
 		}
@@ -956,6 +990,11 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 		return selection, nil
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
+		if resume || (handoff >= 0 && opts.TaskID != "" && opts.TaskID == records[handoff].TaskID) {
+			if candidates[i].recordIndex == handoff || candidates[j].recordIndex == handoff {
+				return candidates[i].recordIndex == handoff && candidates[j].recordIndex != handoff
+			}
+		}
 		if candidates[i].score == candidates[j].score {
 			return records[candidates[i].recordIndex].CreatedAt.After(
 				records[candidates[j].recordIndex].CreatedAt)
@@ -966,14 +1005,12 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 	if categoryBudgetsEnabled {
 		candidates = prioritizeRecallCandidates(candidates, records)
 	}
-	remaining := budget - coreUsed - summaryUsed - pinnedUsed
-	if remaining < 0 {
-		remaining = 0
-	}
 	recallCap := budget * 80 / 100
 	if mode == "hybrid" {
 		recallCap = budget * 30 / 100
 	}
+	// Handoff and ordinary recall spend the same remainder after stable items.
+	recallCap = min(recallCap, max(0, budget-coreUsed-summaryUsed-pinnedUsed))
 	recallUsed := 0
 	seenDuplicates := make(map[string]struct{}, len(candidates))
 	for _, hit := range candidates {
@@ -998,11 +1035,7 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 		}
 		category := injectionCategoryForRecord(record)
 		cost := EstimateTokens(record.Text) + memoryRecordTokenOverhead
-		perRecordCap := remaining
-		recallRemaining := recallCap - recallUsed
-		if recallRemaining < perRecordCap {
-			perRecordCap = recallRemaining
-		}
+		perRecordCap := recallCap - recallUsed
 		categoryLimited := false
 		if categoryBudgetsEnabled {
 			categoryCap := categoryRemaining(category)
@@ -1057,7 +1090,7 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 		appendWhyNotNoMatch(&selection, diagnosticRecords, opts.Query)
 	}
 	if !diagnostic {
-		if err := s.hydrateSelectionRecords(context.Background(), db, &selection); err != nil {
+		if err := s.hydrateSelectionRecords(ctx, db, &selection); err != nil {
 			return Selection{}, err
 		}
 	}
@@ -1138,6 +1171,8 @@ func (s *Store) classifyInjectableRecords(ctx context.Context, db *sql.DB, recor
 			reason = "deleted"
 		case record.Status != StatusActive:
 			reason = "status_" + strings.ToLower(string(record.Status))
+		case record.ValidFrom.After(now):
+			reason = "not_yet_valid"
 		case !record.ValidUntil.IsZero() && !record.ValidUntil.After(now):
 			reason = "expired"
 		case strings.EqualFold(record.Sensitivity, "private"):
@@ -1282,17 +1317,16 @@ ORDER BY pinned DESC, CASE WHEN freshness_status = 'stale' THEN 1 ELSE 0 END,
 const (
 	// Injection remains bounded even when the project has thousands of active
 	// records. Pinned/manual items are loaded first as a stable-prefix floor;
-	// query recall is then served by the FTS index (or a bounded recent list
-	// when the query is empty).
+	// query recall uses the search index. Only a task or continuation can
+	// request a non-lexical handoff.
 	maxInjectablePinnedCandidates = 100
 	maxInjectableManualCandidates = 100
 	maxInjectableRecallCandidates = 200
 )
 
 func (s *Store) loadInjectableCandidates(
-	ctx context.Context, db *sql.DB, opts InjectOptions, now time.Time,
+	ctx context.Context, db *sql.DB, opts InjectOptions, resume bool, now time.Time,
 ) ([]Record, map[string]float64, error) {
-	_ = db // ListRecords resolves the same bounded, project-scoped database.
 	pinned, err := s.ListRecords(ctx, RecordFilter{
 		Status: StatusActive, PinnedOnly: true, Limit: maxInjectablePinnedCandidates,
 	})
@@ -1315,14 +1349,6 @@ func (s *Store) loadInjectableCandidates(
 		if searchErr != nil {
 			return nil, nil, searchErr
 		}
-	} else {
-		recall, listErr := s.ListRecords(ctx, RecordFilter{
-			Status: StatusActive, Limit: maxInjectableRecallCandidates,
-		})
-		if listErr != nil {
-			return nil, nil, listErr
-		}
-		recallItems = recall.Items
 	}
 
 	merged := make([]Record, 0, len(pinned.Items)+len(manual.Items)+len(recallItems))
@@ -1355,6 +1381,13 @@ func (s *Store) loadInjectableCandidates(
 	appendRecords(pinned.Items)
 	appendRecords(manual.Items)
 	appendRecords(recallItems)
+	if (resume || opts.TaskID != "") && s.cfg.InjectionMode != "summary" {
+		items, err := s.resumeCandidates(ctx, db, opts, resume, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		appendRecords(items)
+	}
 
 	eligible, _, err := s.classifyInjectableRecords(ctx, db, merged, now)
 	if err != nil {
@@ -1422,12 +1455,34 @@ func (s *Store) hydrateSelectionRecords(
 		seen[record.ID] = struct{}{}
 		ids = append(ids, record.ID)
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	scopePredicate, scopeArgs, err := s.memoryScopeVisibility(ctx, "", ScopePermissionRead, time.Now().UTC())
+	fullByID, err := s.visibleRecordsByID(ctx, db, ids, time.Now().UTC())
 	if err != nil {
 		return err
+	}
+	for _, records := range [][]Record{selection.Stable, selection.Recall} {
+		for index, selected := range records {
+			full, ok := fullByID[selected.ID]
+			// Do not pair text selected before an edit with the new revision.
+			if !ok || full.Revision != selected.Revision {
+				return fmt.Errorf("memorystore: source changed during selection")
+			}
+			full.Text = selected.Text
+			if selected.Freshness == FreshnessStale && full.Freshness == FreshnessFresh {
+				full.Freshness, full.StaleReason = selected.Freshness, selected.StaleReason
+			}
+			records[index] = full
+		}
+	}
+	return nil
+}
+
+func (s *Store) visibleRecordsByID(ctx context.Context, db *sql.DB, ids []string, now time.Time) (map[string]Record, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	scopePredicate, scopeArgs, err := s.memoryScopeVisibility(ctx, "", ScopePermissionRead, now)
+	if err != nil {
+		return nil, err
 	}
 	placeholders := make([]string, len(ids))
 	args := make([]interface{}, 0, len(ids)+len(scopeArgs))
@@ -1450,37 +1505,18 @@ SELECT id, scope, project_key, kind, status, text, normalized_text, tags_json,
 WHERE `+scopePredicate+` AND id IN (`+strings.Join(placeholders, ", ")+`)
 `, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	fullByID := make(map[string]Record, len(ids))
 	for rows.Next() {
 		record, scanErr := scanRecord(rows)
 		if scanErr != nil {
-			return scanErr
+			return nil, scanErr
 		}
 		fullByID[record.ID] = record
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	hydrate := func(records []Record) {
-		for index, selected := range records {
-			full, ok := fullByID[selected.ID]
-			if !ok {
-				continue
-			}
-			// Keep the fitted text and the warning computed at selection time.
-			full.Text = selected.Text
-			if selected.Freshness == FreshnessStale && full.Freshness == FreshnessFresh {
-				full.Freshness, full.StaleReason = selected.Freshness, selected.StaleReason
-			}
-			records[index] = full
-		}
-	}
-	hydrate(selection.Stable)
-	hydrate(selection.Recall)
-	return nil
+	return fullByID, rows.Err()
 }
 
 // warnInjectableKind is the staleBehavior=warn allowlist. High-risk kinds

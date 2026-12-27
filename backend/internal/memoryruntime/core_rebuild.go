@@ -448,7 +448,7 @@ func coreRebuildSummaryPoints(text string, limit int) []string {
 }
 
 func (r *CoreRebuilder) coreRebuildRecordEligible(record memorystore.Record, now time.Time, requirePinned bool) bool {
-	if record.Status != memorystore.StatusActive || (requirePinned && !record.Pinned) || record.Archived ||
+	if record.IsHandoff() || record.Status != memorystore.StatusActive || (requirePinned && !record.Pinned) || record.Archived ||
 		!record.DeletedAt.IsZero() || record.Freshness != memorystore.FreshnessFresh ||
 		strings.EqualFold(strings.TrimSpace(record.Sensitivity), "private") {
 		return false

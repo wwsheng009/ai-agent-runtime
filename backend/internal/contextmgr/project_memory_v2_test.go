@@ -15,11 +15,13 @@ import (
 type fakeProjectMemoryV2Store struct {
 	selection         memorystore.Selection
 	calls             int
+	legacyCalls       int
 	disableStageSplit bool
 	lastOptions       memorystore.InjectOptions
 }
 
 func (f *fakeProjectMemoryV2Store) SelectForInject(memorystore.InjectOptions) ([]memorystore.Note, error) {
+	f.legacyCalls++
 	return nil, nil
 }
 
@@ -31,6 +33,30 @@ func (f *fakeProjectMemoryV2Store) SelectForInjectV2(options memorystore.InjectO
 
 func (f *fakeProjectMemoryV2Store) V2InjectionEnabled() bool      { return true }
 func (f *fakeProjectMemoryV2Store) MemoryStageSplitEnabled() bool { return !f.disableStageSplit }
+
+func TestProjectMemorySkipsSelectorWhenResolvedBudgetIsExhausted(t *testing.T) {
+	store := &fakeProjectMemoryV2Store{}
+	manager := NewManager(DefaultBudget(), nil)
+	manager.ProjectMemory = store
+	input := BuildInput{
+		Goal: "continue", TaskID: "task", PromptBudget: 100,
+		History:     []types.Message{*types.NewUserMessage("continue")},
+		CountTokens: func([]types.Message) int { return 100 },
+	}
+	manager.Build(context.Background(), input)
+	require.Zero(t, store.calls)
+	input.PromptBudget = 150
+	manager.Budget.ProjectMemoryTokens = 0
+	manager.Build(context.Background(), input)
+	require.Zero(t, store.calls)
+	require.Zero(t, store.legacyCalls)
+	manager.Budget.ProjectMemoryTokens = 200
+	manager.Build(context.Background(), input)
+	require.Equal(t, 1, store.calls)
+	require.Equal(t, 50, store.lastOptions.TokenBudget)
+	require.Equal(t, "task", store.lastOptions.TaskID)
+	require.Equal(t, "continue", store.lastOptions.CurrentGoal)
+}
 
 func TestMemoryRecallQueryExcludesHostPromptsAndPreservesUserText(t *testing.T) {
 	reminder := `<system-reminder kind="child_mailbox">` + "\n[Child mailbox]\n" + strings.Repeat("private", 100) + "</system-reminder>"

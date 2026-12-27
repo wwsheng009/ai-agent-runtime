@@ -179,15 +179,17 @@ func truncateCoreToBudget(text string, budget int) string {
 }
 
 func (s *Store) validateCoreSourcesTx(ctx context.Context, tx *sql.Tx, sourceIDs []string, now time.Time) error {
+	where, args := s.projectSummarySource(now)
 	for _, sourceID := range sourceIDs {
 		var status, sensitivity, text, freshness string
 		var archived int
 		var validUntil, deletedAt, revalidateAfter sql.NullString
 		err := tx.QueryRowContext(ctx, `
 SELECT status, sensitivity, text, archived, freshness_status, valid_until, deleted_at, revalidate_after
-FROM memory_entries
-WHERE id = ? AND tenant_id = ? AND project_key = ? AND scope = ?
-`, sourceID, s.tenantID(), s.cfg.ProjectKey, string(ScopeProject)).Scan(
+FROM memory_entries m
+WHERE `+where+` AND `+excludeHandoffSQL+` AND m.id=?
+ AND (valid_from IS NULL OR valid_from='' OR valid_from<=?)
+`, append(args, sourceID, now.UTC().Format(time.RFC3339Nano))...).Scan(
 			&status, &sensitivity, &text, &archived, &freshness, &validUntil, &deletedAt, &revalidateAfter,
 		)
 		if err == sql.ErrNoRows {
@@ -396,6 +398,9 @@ func (s *Store) getActiveCoreAt(ctx context.Context, scopeKind Scope, scopeKey s
 	core, err := s.getCore(ctx, scopeKind, scopeKey, CoreStatusActive)
 	if err != nil {
 		return CoreMemory{}, err
+	}
+	if strings.TrimSpace(core.ApprovedBy) == "" {
+		return CoreMemory{}, ErrCoreSourceIneligible
 	}
 	db, err := s.ensureV2()
 	if err != nil {

@@ -551,6 +551,10 @@ WHERE id = ?
 // CompleteJobForWorker only lets the worker that currently owns the running
 // lease complete it. A stale worker that lost its lease gets a conflict.
 func (s *Store) CompleteJobForWorker(ctx context.Context, id, workerID, watermark string) error {
+	return s.completeJobForWorker(ctx, id, workerID, watermark, 0, "")
+}
+
+func (s *Store) completeJobForWorker(ctx context.Context, id, workerID, watermark string, attempt int, checkpoint string) error {
 	db, err := s.ensureV2()
 	if err != nil {
 		return err
@@ -570,10 +574,12 @@ func (s *Store) CompleteJobForWorker(ctx context.Context, id, workerID, watermar
 	res, err := tx.ExecContext(ctx, `
 UPDATE memory_jobs SET status = 'succeeded', worker_id = NULL, lease_until = NULL,
     deadline_at = NULL, heartbeat_at = NULL,
-    finished_at = ?, last_success_watermark = ?, updated_at = ?
+    finished_at = ?, last_success_watermark = ?, updated_at = ?,
+    input_watermark = COALESCE(?,input_watermark)
 WHERE id = ? AND tenant_id = ? AND project_key = ? AND status = 'running' AND worker_id = ?
+  AND (? = 0 OR (attempt = ? AND kind = 'phase2_consolidate'))
 `, now.Format(time.RFC3339Nano), nullableString(watermark), now.Format(time.RFC3339Nano),
-		id, s.tenantID(), s.cfg.ProjectKey, strings.TrimSpace(workerID))
+		nullableString(checkpoint), id, s.tenantID(), s.cfg.ProjectKey, strings.TrimSpace(workerID), attempt, attempt)
 	if err != nil {
 		return err
 	}
@@ -872,6 +878,12 @@ func (s *Store) InsertCandidate(ctx context.Context, candidate Candidate) (Recor
 // It is deliberately separate from the manual UpdateRecord path so audit
 // events retain actor=consolidation instead of being mislabeled as user edits.
 func (s *Store) PromoteCandidate(ctx context.Context, id string) (Record, error) {
+	return s.PromoteCandidateRevision(ctx, id, 0)
+}
+
+// PromoteCandidateRevision prevents promoting a replacement that did not
+// pass the worker's confidence and sensitivity checks.
+func (s *Store) PromoteCandidateRevision(ctx context.Context, id string, expected int64) (Record, error) {
 	record, err := s.GetRecord(ctx, id)
 	if err != nil {
 		return Record{}, err
@@ -889,7 +901,6 @@ func (s *Store) PromoteCandidate(ctx context.Context, id string) (Record, error)
 	if err != nil {
 		return Record{}, err
 	}
-	now := time.Now().UTC()
 	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
 		return Record{}, err
@@ -901,13 +912,27 @@ func (s *Store) PromoteCandidate(ctx context.Context, id string) (Record, error)
 	if err := checkRecordSessionPurgeFenceTx(ctx, tx, record); err != nil {
 		return Record{}, err
 	}
+	now := time.Now().UTC()
+	where := `id = ? AND tenant_id = ? AND project_key = ? AND revision = ? AND status = 'candidate'`
+	args := []any{now.Format(time.RFC3339Nano), expected, now.Format(time.RFC3339Nano),
+		record.ID, s.tenantID(), s.cfg.ProjectKey, record.Revision}
+	if expected != 0 {
+		if expected != record.Revision || !s.ConsolidationEligible(record, now) {
+			return Record{}, fmt.Errorf("memorystore: candidate %s changed or became ineligible", id)
+		}
+		// Suppressions can change without a revision bump on the candidate.
+		eligible, params, err := s.consolidationPredicate(ctx, now)
+		if err != nil {
+			return Record{}, err
+		}
+		where += ` AND ` + eligible
+		args = append(args, params...)
+	}
 	res, err := tx.ExecContext(ctx, `
-UPDATE memory_entries
-SET status = 'active', valid_from = ?, valid_until = NULL,
+UPDATE memory_entries AS m
+SET status = 'active', valid_from = ?, valid_until = CASE WHEN ?=0 THEN NULL ELSE valid_until END,
     revision = revision + 1, updated_at = ?
-WHERE id = ? AND tenant_id = ? AND project_key = ? AND revision = ? AND status = 'candidate'
-`, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
-		record.ID, s.tenantID(), s.cfg.ProjectKey, record.Revision)
+WHERE `+where, args...)
 	if err != nil {
 		return Record{}, err
 	}

@@ -1286,11 +1286,21 @@ func newDefaultContextManager(cfg *Config, store *artifact.Store) *contextmgr.Ma
 		if value, ok := contextOptionInt(cfg.Options, "context_max_project_memory"); ok {
 			overrides.MaxProjectMemory = value
 		}
-		if value, ok := contextOptionInt(cfg.Options, "context_project_memory_tokens"); ok {
-			overrides.ProjectMemoryTokens = value
-		}
 	}
 	budget := contextmgr.ResolveBudget(profile, overrides)
+	// Unlike an unset profile override, an explicitly exhausted allocation
+	// must not turn back into the preset during budget resolution.
+	if cfg != nil {
+		const key = "context_project_memory_tokens"
+		if value, ok := contextOptionInt(cfg.Options, key); ok {
+			budget.ProjectMemoryTokens = value
+		} else {
+			switch cfg.Options[key] {
+			case 0, int32(0), int64(0), float64(0):
+				budget.ProjectMemoryTokens = 0
+			}
+		}
+	}
 	manager := contextmgr.NewManagerWithProfile(profile, budget, store)
 	if manager != nil {
 		manager.Strategy = contextmgr.ResolveStrategy(profile, strategy)

@@ -84,7 +84,11 @@ func TestBuildFromRuntimeConfigWiresSharedMemoryRuntime(t *testing.T) {
 			memorystore.RecordPatch{Status: &active})
 		require.NoError(t, err)
 	}
-	selection, err := rt.Store.SelectForInjectV2(memorystore.InjectOptions{TokenBudget: 100})
+	empty, err := rt.Store.SelectForInjectV2(memorystore.InjectOptions{TokenBudget: 100})
+	require.NoError(t, err)
+	require.Empty(t, empty.Recall, "an empty goal must not fill category budgets with recent records")
+	require.Equal(t, 100, empty.CategoryBudget[memorystore.InjectionCategoryRetrieved])
+	selection, err := rt.Store.SelectForInjectV2(memorystore.InjectOptions{Query: "candidate", TokenBudget: 100})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int{
 		memorystore.InjectionCategoryCore:      0,

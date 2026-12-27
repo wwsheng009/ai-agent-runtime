@@ -134,7 +134,8 @@ func TestE2ESQLiteCanonicalRestartRecovery(t *testing.T) {
 	consolidated, err := consolidator.Run(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, consolidated.SummaryID)
-	require.Contains(t, consolidated.SummaryText, "E2E window summary")
+	require.Contains(t, consolidated.SummaryText, "E2E extracted memory")
+	require.NotContains(t, consolidated.SummaryText, "E2E window summary")
 
 	active, err := store.ListRecords(ctx, memorystore.RecordFilter{Status: memorystore.StatusActive, Limit: 50})
 	require.NoError(t, err)
@@ -466,7 +467,8 @@ func assertE2ESQLiteCrashRecovery(t *testing.T, workspace string, marker e2eCras
 	consolidated, err := NewConsolidator(store, runtime.Config).Run(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, consolidated.SummaryID)
-	require.Contains(t, consolidated.SummaryText, "E2E window summary")
+	require.Contains(t, consolidated.SummaryText, "E2E extracted memory")
+	require.NotContains(t, consolidated.SummaryText, "E2E window summary")
 }
 
 func assertE2ESQLiteActiveCaptureRecovery(t *testing.T, workspace string, marker e2eCrashMarker) {

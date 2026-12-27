@@ -458,16 +458,19 @@ type RollupResult struct {
 }
 
 type ConsolidationResult struct {
-	Promoted      int
-	Superseded    int
-	SummaryID     string
-	Revision      int64
-	SummaryText   string
-	SummaryModel  string
-	TokenCount    int
-	Rebuilt       int
-	RebuildJobs   int
-	OpenQuestions int
+	CandidateScanned int
+	CandidateMore    bool
+	ActiveScanned    int
+	Promoted         int
+	Superseded       int
+	SummaryID        string
+	Revision         int64
+	SummaryText      string
+	SummaryModel     string
+	TokenCount       int
+	Rebuilt          int
+	RebuildJobs      int
+	OpenQuestions    int
 	// Status is succeeded, skipped, dead_letter, or pending for diagnostics.
 	// A skipped result always carries SkippedReason and the stable JobKey.
 	Status        string

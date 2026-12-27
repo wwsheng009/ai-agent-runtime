@@ -323,6 +323,44 @@ func TestConsolidatorSummaryReuseDeterministicAndGeneratorTransition(t *testing.
 	require.Equal(t, 1, generator.calls)
 }
 
+func TestConsolidatorSummaryReuseAfterUsageReordersSources(t *testing.T) {
+	ctx := context.Background()
+	c, store, generator := newSummaryReuseConsolidator(t, "hybrid")
+	insertSummaryReuseCandidate(t, store, "Use a separate staging database.")
+	insertSummaryReuseCandidate(t, store, "Build clients with the stable compiler.")
+	first, err := c.RunForcedForSession(ctx, "session_end", "A")
+	require.NoError(t, err)
+	require.Len(t, generator.inputs, 1)
+	original := generator.inputs[0].Records
+	require.Len(t, original, 2)
+
+	usage, err := store.RecordExposure(ctx, memorystore.Exposure{
+		MemoryIDs: []string{original[1].ID}, SessionID: "B", TurnID: "read", UseKind: memorystore.UsageRead,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, usage.UseCounted)
+	active, err := c.activeFreshRecords(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{original[1].ID, original[0].ID}, c.prepareSummary(c.summaryInputs(active)).ids)
+	// A forced end with no new candidates skips the job entirely. Use a
+	// scheduled cycle to exercise the persisted fingerprint comparison.
+	advanceSummaryReuseCycle(c)
+	second, err := c.Run(ctx)
+	require.NoError(t, err)
+	require.Equal(t, first.SummaryID, second.SummaryID)
+	require.Equal(t, first.Revision, second.Revision)
+	require.Equal(t, 1, generator.calls)
+
+	// Reordering cannot mask a real input change or constrain the new prompt.
+	c.Config.SummaryTokenBudget++
+	advanceSummaryReuseCycle(c)
+	third, err := c.Run(ctx)
+	require.NoError(t, err)
+	require.Greater(t, third.Revision, first.Revision)
+	require.Len(t, generator.inputs, 2)
+	require.Equal(t, original[1].ID, generator.inputs[1].Records[0].ID)
+}
+
 func TestConsolidatorSummaryReuseChangesSelectedSources(t *testing.T) {
 	for _, mutation := range []string{"new_source", "revision_only", "tags", "expired", "source_stale"} {
 		t.Run(mutation, func(t *testing.T) {

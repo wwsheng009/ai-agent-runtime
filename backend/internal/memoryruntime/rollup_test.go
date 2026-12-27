@@ -131,7 +131,12 @@ func TestRunSessionEndRollsUpL1AndL2(t *testing.T) {
 	consolidated, err := consolidator.Run(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, consolidated.SummaryID)
-	require.Contains(t, consolidated.SummaryText, "Window summary")
+	require.Contains(t, consolidated.SummaryText, "use append-only memory writes")
+	require.NotContains(t, consolidated.SummaryText, "Window summary")
+	activeWindow, err := store.GetRecord(ctx, windowRecord.ID)
+	require.NoError(t, err)
+	require.Equal(t, memorystore.StatusActive, activeWindow.Status)
+	require.True(t, activeWindow.IsHandoff())
 
 	pruned, err := store.PruneTurnDigests(ctx, time.Now().UTC().Add(24*time.Hour))
 	require.NoError(t, err)

@@ -2017,7 +2017,9 @@ func (h *Handler) ConsolidateMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"workspace_path": workspace, "promoted": result.Promoted,
-		"superseded": result.Superseded, "rebuilt": result.Rebuilt,
+		"candidate_scanned": result.CandidateScanned, "candidate_more": result.CandidateMore,
+		"active_scanned": result.ActiveScanned,
+		"superseded":     result.Superseded, "rebuilt": result.Rebuilt,
 		"rebuild_jobs": result.RebuildJobs, "open_questions": result.OpenQuestions,
 		"summary_id": result.SummaryID,
 		"revision":   result.Revision, "token_count": result.TokenCount,

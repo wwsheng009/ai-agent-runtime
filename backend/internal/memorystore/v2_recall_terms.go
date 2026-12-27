@@ -57,10 +57,9 @@ func (s *Store) searchRecallCandidates(ctx context.Context, query string, limit 
 		if err != nil {
 			return nil, nil, err
 		}
+		// Recent rows are candidates, not hits. A positive retrieval score
+		// would bypass the lexical gate even on a completely unrelated query.
 		records = append(records, fallback.Items...)
-		for _, record := range records {
-			scores[record.ID] = 0.001
-		}
 	}
 	sort.SliceStable(records, func(i, j int) bool {
 		if scores[records[i].ID] != scores[records[j].ID] {

@@ -19,7 +19,7 @@ const (
 	// Bump this when the project-summary prompt, deterministic renderer,
 	// selection rules or output validation contract changes. Job buckets and
 	// rebuild reasons are deliberately not part of the generation identity.
-	projectSummaryTemplateVersion = "project_summary_v1"
+	projectSummaryTemplateVersion = "project_summary_v3"
 )
 
 // Preparation is shared by the reuse check and generation: the fingerprint
@@ -47,7 +47,7 @@ func (c *Consolidator) prepareSummaryForSession(records []memorystore.Record, fo
 		input.budget = 800
 	}
 	input.focusSessionID = strings.TrimSpace(focusSessionID)
-	input.text, input.ids, input.tokens = deterministicSummaryForSession(records, input.budget, input.focusSessionID)
+	input.text, input.ids, input.tokens = deterministicSummary(records, input.budget)
 	input.records = filterRecordsByIDs(records, input.ids)
 	if input.focusSessionID != "" {
 		for _, record := range records {
@@ -181,16 +181,29 @@ func (c *Consolidator) reusableSummary(ctx context.Context, input preparedProjec
 	}
 	// ActiveSummary alone is insufficient: freshness can lag source expiry,
 	// and the source links/watermark may no longer satisfy the injection gate.
-	summary, err := c.Store.GatedActiveSummary(ctx, c.now())
+	summary, err := c.Store.GatedActiveSummary(ctx, c.selectionTime())
 	if err != nil || summary == nil {
 		return nil, err
 	}
-	fingerprint, _ := summary.Metadata[summaryInputFingerprintKey].(string)
-	if fingerprint != input.fingerprint || summary.ID == "" ||
+	if summary.ID == "" ||
 		summary.Status != "active" || summary.Freshness != memorystore.FreshnessFresh ||
 		summary.Scope != memorystore.ScopeProject || summary.ProjectKey != c.Store.ProjectKey() ||
 		summary.SummaryKind != "long_term" || summary.InputWatermark == "" ||
-		summary.SourceCount != len(input.ids) || !slices.Equal(summary.RecordIDs, input.ids) {
+		summary.SourceCount != len(input.ids) || len(summary.RecordIDs) != len(input.ids) {
+		return nil, nil
+	}
+	// Usage can reorder the same selected sources. Compare against the order
+	// actually sent last time, without ignoring any content/revision/settings
+	// changes or reordering a genuinely new generation.
+	if !slices.Equal(summary.RecordIDs, input.ids) {
+		input.records = filterRecordsByIDs(input.records, summary.RecordIDs)
+		if len(input.records) != len(input.ids) {
+			return nil, nil
+		}
+		input.fingerprint = c.summaryInputFingerprint(input)
+	}
+	fingerprint, _ := summary.Metadata[summaryInputFingerprintKey].(string)
+	if fingerprint == "" || fingerprint != input.fingerprint {
 		return nil, nil
 	}
 	if strings.TrimSpace(summary.Text) == "" || projectSummaryValidationError(summary.Text) != "" ||

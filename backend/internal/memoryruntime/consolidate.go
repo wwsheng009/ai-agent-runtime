@@ -55,9 +55,8 @@ func (c *Consolidator) RunForced(ctx context.Context, reason string) (Consolidat
 	return c.run(ctx, ConsolidationRunOptions{Force: true, Reason: reason})
 }
 
-// RunForcedForSession is RunForced with a focus session. The focus only
-// reserves a bounded number of summary bullets; it never changes canonical
-// record scope or bypasses confidence/safety filters.
+// RunForcedForSession keeps the triggering session for job identity and
+// diagnostics. It never reserves space in the project-wide brief.
 func (c *Consolidator) RunForcedForSession(ctx context.Context, reason, sessionID string) (ConsolidationResult, error) {
 	return c.run(ctx, ConsolidationRunOptions{Force: true, Reason: reason, SessionID: sessionID})
 }
@@ -82,6 +81,7 @@ func (c *Consolidator) run(ctx context.Context, options ConsolidationRunOptions)
 	}
 	result.Rebuilt = rebuilt.Rebuilt
 	result.RebuildJobs = rebuilt.RebuildJobs
+	result.ActiveScanned += rebuilt.ActiveScanned
 	if result.SummaryID == "" && rebuilt.SummaryID != "" {
 		result.SummaryID = rebuilt.SummaryID
 		result.Revision = rebuilt.Revision
@@ -184,38 +184,26 @@ func (c *Consolidator) runPhase2(ctx context.Context, options ConsolidationRunOp
 		}
 		return result, err
 	}
+	progress := state.Cursor
 	completeJob := func(watermark string) error {
 		commitCtx, cancel := memoryJobCommitContext(ctx)
 		defer cancel()
-		completeErr := c.Store.CompleteJobForWorker(commitCtx, claimed[0].ID, claimed[0].WorkerID, watermark)
+		completeErr := c.Store.CompleteConsolidation(commitCtx, claimed[0], watermark, progress)
 		if completeErr == nil {
 			result.Status = "succeeded"
 		}
 		return completeErr
 	}
 
-	page, err := c.Store.ListRecords(ctx, memorystore.RecordFilter{
-		Status: memorystore.StatusCandidate, Limit: c.Config.MaxConsolidationRecords,
-	})
+	err = c.promoteBatch(ctx, &progress)
+	result.CandidateScanned, result.Promoted = progress.Scanned, progress.Promoted
+	result.CandidateMore = progress.ID != ""
 	if err != nil {
 		return fail(err)
 	}
-	for _, record := range page.Items {
-		if record.Freshness != memorystore.FreshnessFresh || !record.DeletedAt.IsZero() ||
-			c.Store.RevalidationDue(record.RevalidateAfter, now) ||
-			record.Sensitivity == "private" || secretBlocksMemory(c.Config, record.Text) {
-			continue
-		}
-		if record.Confidence < c.Config.MinCandidateConfidence {
-			continue
-		}
-		if _, err := c.Store.PromoteCandidate(ctx, record.ID); err != nil {
-			return fail(err)
-		}
-		result.Promoted++
-	}
 
 	active, err := c.activeFreshRecords(ctx)
+	result.ActiveScanned = len(active)
 	if err != nil {
 		return fail(err)
 	}
@@ -247,6 +235,16 @@ func (c *Consolidator) runPhase2(ctx context.Context, options ConsolidationRunOp
 		}
 	}
 	result.Superseded = len(supersessions)
+	if result.Superseded > 0 {
+		// SupersedeRecord can also link and bump the winner. Take a fresh
+		// bounded snapshot before generation; never relax the commit fence.
+		active, err = c.activeFreshRecords(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		result.ActiveScanned += len(active)
+		active, _, conflicts = resolveConflictsDetailed(active)
+	}
 	if len(conflicts) > 0 {
 		pairs := make([]memorystore.ConflictReviewPair, 0, len(conflicts))
 		for _, conflict := range conflicts {
@@ -266,7 +264,7 @@ func (c *Consolidator) runPhase2(ctx context.Context, options ConsolidationRunOp
 		}
 		return result, nil
 	}
-	summaryRecords := summaryEligible(active)
+	summaryRecords := c.summaryInputs(active)
 	input := c.prepareSummaryForSession(summaryRecords, options.SessionID)
 	summary, err := c.reusableSummary(ctx, input)
 	if err != nil {
@@ -294,9 +292,9 @@ func (c *Consolidator) runPhase2(ctx context.Context, options ConsolidationRunOp
 			return result, nil
 		}
 		commitCtx, cancel := memoryJobCommitContext(ctx)
-		compiled, err := c.Store.CompileSummary(commitCtx, memorystore.Summary{
+		compiled, err := c.Store.CompilePreparedSummary(commitCtx, memorystore.Summary{
 			Text: text, TokenEstimate: tokens, Model: model, Metadata: metadata,
-		}, ids)
+		}, input.records)
 		cancel()
 		if err != nil {
 			return fail(err)
@@ -429,7 +427,9 @@ func (c *Consolidator) RebuildStaleSummaries(ctx context.Context) (Consolidation
 		if err != nil {
 			return fail(err)
 		}
-		summaryRecords := summaryEligible(records)
+		result.ActiveScanned += len(records)
+		records, _, _ = resolveConflictsDetailed(records)
+		summaryRecords := c.summaryInputs(records)
 		if len(summaryRecords) == 0 {
 			commitCtx, cancel := memoryJobCommitContext(ctx)
 			_, retireErr := c.Store.RetireActiveSummary(commitCtx)
@@ -448,10 +448,11 @@ func (c *Consolidator) RebuildStaleSummaries(ctx context.Context) (Consolidation
 		var tokens int
 		var model string
 		var metadata map[string]interface{}
+		input := c.prepareSummary(summaryRecords)
 		heartbeatErr := withJobLeaseHeartbeat(ctx, c.Store, c.Config.Lease, job,
 			func(heartbeatCtx context.Context) error {
-				text, ids, tokens, model, metadata = c.buildSummary(
-					heartbeatCtx, summaryRecords, reasonSummaryRebuild)
+				text, ids, tokens, model, metadata = c.buildPreparedSummary(
+					heartbeatCtx, input, reasonSummaryRebuild)
 				return nil
 			})
 		if heartbeatErr != nil {
@@ -465,9 +466,9 @@ func (c *Consolidator) RebuildStaleSummaries(ctx context.Context) (Consolidation
 			continue
 		}
 		commitCtx, cancel := memoryJobCommitContext(ctx)
-		rebuilt, err := c.Store.CompileSummary(commitCtx, memorystore.Summary{
+		rebuilt, err := c.Store.CompilePreparedSummary(commitCtx, memorystore.Summary{
 			Text: text, TokenEstimate: tokens, Model: model, Metadata: metadata,
-		}, ids)
+		}, input.records)
 		cancel()
 		if err != nil {
 			if rebuilt.ID == "" {
@@ -488,32 +489,17 @@ func (c *Consolidator) RebuildStaleSummaries(ctx context.Context) (Consolidation
 }
 
 func (c *Consolidator) activeFreshRecords(ctx context.Context) ([]memorystore.Record, error) {
-	page, err := c.Store.ListRecords(ctx, memorystore.RecordFilter{
-		Status: memorystore.StatusActive, Limit: c.Config.MaxConsolidationRecords,
-	})
+	now := c.selectionTime()
+	cutoff := now.Add(-time.Duration(c.Config.MaxConsolidationUnusedDays) * 24 * time.Hour)
+	items, err := c.Store.ConsolidationInputs(ctx, now, cutoff, "", c.Config.MaxConsolidationRecords)
 	if err != nil {
 		return nil, err
 	}
-	cutoff := c.now().Add(-time.Duration(c.Config.MaxConsolidationUnusedDays) * 24 * time.Hour)
-	now := c.now()
-	records := make([]memorystore.Record, 0, len(page.Items))
-	for _, record := range page.Items {
-		if record.Freshness != memorystore.FreshnessFresh || !record.DeletedAt.IsZero() ||
-			c.Store.RevalidationDue(record.RevalidateAfter, now) ||
-			record.Sensitivity == "private" || secretBlocksMemory(c.Config, record.Text) {
-			continue
+	records := items[:0]
+	for _, record := range items {
+		if !secretBlocksMemory(c.Config, record.Text) {
+			records = append(records, record)
 		}
-		if !record.ValidUntil.IsZero() && !record.ValidUntil.After(now) {
-			continue
-		}
-		lastTouched := record.UpdatedAt
-		if !record.LastUsedAt.IsZero() {
-			lastTouched = record.LastUsedAt
-		}
-		if !lastTouched.IsZero() && lastTouched.Before(cutoff) {
-			continue
-		}
-		records = append(records, record)
 	}
 	return records, nil
 }
@@ -658,10 +644,6 @@ func truncateSummaryToTokenBudget(text string, maxTokens int) string {
 }
 
 func deterministicSummary(records []memorystore.Record, tokenBudget int) (string, []string, int) {
-	return deterministicSummaryForSession(records, tokenBudget, "")
-}
-
-func deterministicSummaryForSession(records []memorystore.Record, tokenBudget int, focusSessionID string) (string, []string, int) {
 	if tokenBudget <= 0 {
 		tokenBudget = 800
 	}
@@ -677,7 +659,6 @@ func deterministicSummaryForSession(records []memorystore.Record, tokenBudget in
 		{"workflow", "Workflows"},
 		{"pitfall", "Pitfalls and corrections"},
 		{"correction", "Corrections"},
-		{"open_question", "Open questions"},
 		{"reference", "References"},
 		{"fact", "Facts"},
 	}
@@ -688,19 +669,7 @@ func deterministicSummaryForSession(records []memorystore.Record, tokenBudget in
 		if leftKind, rightKind := kindOrder(left.Kind), kindOrder(right.Kind); leftKind != rightKind {
 			return leftKind < rightKind
 		}
-		if left.Confidence != right.Confidence {
-			return left.Confidence > right.Confidence
-		}
-		if left.UseCount != right.UseCount {
-			return left.UseCount > right.UseCount
-		}
-		if !left.LastUsedAt.Equal(right.LastUsedAt) {
-			return left.LastUsedAt.After(right.LastUsedAt)
-		}
-		if !left.UpdatedAt.Equal(right.UpdatedAt) {
-			return left.UpdatedAt.After(right.UpdatedAt)
-		}
-		return left.ID < right.ID
+		return summaryPreferred(left, right)
 	})
 	seen := make(map[string]struct{}, len(eligible))
 	for _, record := range eligible {
@@ -720,7 +689,6 @@ func deterministicSummaryForSession(records []memorystore.Record, tokenBudget in
 		header   bool
 	}
 	buckets := make([]*bucket, 0, len(headings))
-	bucketByKind := make(map[string]*bucket, len(headings))
 	for _, heading := range headings {
 		items := byKind[heading.kind]
 		if len(items) == 0 {
@@ -728,13 +696,11 @@ func deterministicSummaryForSession(records []memorystore.Record, tokenBudget in
 		}
 		next := &bucket{title: heading.title, items: items}
 		buckets = append(buckets, next)
-		bucketByKind[heading.kind] = next
 	}
 	if len(buckets) == 0 {
 		return "", nil, 0
 	}
 	used := memorystore.EstimateTokens("v1\n")
-	selected := make(map[string]struct{}, len(eligible))
 	// First pass: every kind with a fitting bullet gets one, so a high-priority
 	// kind cannot starve the rest of the summary.
 	for _, bucket := range buckets {
@@ -749,66 +715,7 @@ func deterministicSummaryForSession(records []memorystore.Record, tokenBudget in
 		}
 		bucket.header = true
 		bucket.selected = append(bucket.selected, bucket.items[0])
-		selected[bucket.items[0].ID] = struct{}{}
 		used += cost
-	}
-
-	// A session-end/compact refresh protects a small number of bullets from
-	// the focused session. Without this pass a large global active corpus can
-	// spend the entire summary budget on older high-confidence records and
-	// make the session's newly learned facts permanently invisible.
-	if focusSessionID = strings.TrimSpace(focusSessionID); focusSessionID != "" {
-		focus := make([]memorystore.Record, 0, 4)
-		for _, record := range eligible {
-			if strings.TrimSpace(record.SourceSessionID) == focusSessionID {
-				if _, ok := selected[record.ID]; !ok {
-					focus = append(focus, record)
-				}
-			}
-		}
-		sort.SliceStable(focus, func(i, j int) bool {
-			if focus[i].Confidence != focus[j].Confidence {
-				return focus[i].Confidence > focus[j].Confidence
-			}
-			if focus[i].UseCount != focus[j].UseCount {
-				return focus[i].UseCount > focus[j].UseCount
-			}
-			if !focus[i].LastUsedAt.Equal(focus[j].LastUsedAt) {
-				return focus[i].LastUsedAt.After(focus[j].LastUsedAt)
-			}
-			if !focus[i].UpdatedAt.Equal(focus[j].UpdatedAt) {
-				return focus[i].UpdatedAt.After(focus[j].UpdatedAt)
-			}
-			return focus[i].ID < focus[j].ID
-		})
-		const maxFocusBullets = 2
-		added := 0
-		for _, record := range focus {
-			if added >= maxFocusBullets {
-				break
-			}
-			bucket := bucketByKind[record.Kind]
-			if bucket == nil {
-				continue
-			}
-			line := "- " + summarizeRecord(record) + "\n"
-			cost := memorystore.EstimateTokens(line)
-			headerCost := 0
-			if !bucket.header {
-				headerCost = memorystore.EstimateTokens("## " + bucket.title + "\n")
-			}
-			if used+headerCost+cost > tokenBudget {
-				continue
-			}
-			if !bucket.header {
-				bucket.header = true
-				used += headerCost
-			}
-			bucket.selected = append(bucket.selected, record)
-			used += cost
-			selected[record.ID] = struct{}{}
-			added++
-		}
 	}
 
 	// Second pass: spend the remaining budget in priority order.
@@ -817,16 +724,12 @@ func deterministicSummaryForSession(records []memorystore.Record, tokenBudget in
 			continue
 		}
 		for _, record := range bucket.items[1:] {
-			if _, already := selected[record.ID]; already {
-				continue
-			}
 			line := "- " + summarizeRecord(record) + "\n"
 			cost := memorystore.EstimateTokens(line)
 			if used+cost > tokenBudget {
 				break
 			}
 			bucket.selected = append(bucket.selected, record)
-			selected[record.ID] = struct{}{}
 			used += cost
 		}
 	}
@@ -1092,7 +995,7 @@ func summaryEligible(records []memorystore.Record) []memorystore.Record {
 		if record.Sensitivity == "private" || memoryredact.DetectSecret(record.Text) != "" {
 			continue
 		}
-		if record.Pinned || strings.EqualFold(record.SourceKind, "manual") {
+		if record.IsHandoff() || record.Pinned || strings.EqualFold(record.SourceKind, "manual") {
 			continue
 		}
 		out = append(out, record)

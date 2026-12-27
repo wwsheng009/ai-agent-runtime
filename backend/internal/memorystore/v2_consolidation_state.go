@@ -12,6 +12,7 @@ import (
 // consolidation. It intentionally contains only aggregate state: callers use
 // it for idempotency and diagnostics, never as an authorization decision.
 type ConsolidationState struct {
+	Cursor                ConsolidationProgress
 	CandidateCount        int
 	CandidateMaxUpdatedAt string
 	ActiveCount           int
@@ -30,6 +31,9 @@ func (s ConsolidationState) Fingerprint() string {
 		s.ActiveCount, s.ActiveMaxUpdatedAt,
 		s.SummaryRevision, s.SummaryInputWatermark, s.SummaryFreshness,
 	)
+	if s.Cursor.ID != "" {
+		raw += ":after:" + s.Cursor.After + ":" + s.Cursor.ID
+	}
 	sum := sha1.Sum([]byte(raw))
 	return hex.EncodeToString(sum[:8])
 }
@@ -50,13 +54,19 @@ SELECT
   COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0),
   COALESCE(MAX(CASE WHEN status = 'active' THEN updated_at END), '')
 FROM memory_entries
-WHERE tenant_id = ? AND project_key = ?
-`, s.tenantID(), s.cfg.ProjectKey).Scan(
+WHERE tenant_id = ? AND project_key = ? AND scope_kind='project' AND scope_key=?
+`, s.tenantID(), s.cfg.ProjectKey, s.cfg.ProjectKey).Scan(
 		&state.CandidateCount, &state.CandidateMaxUpdatedAt,
 		&state.ActiveCount, &state.ActiveMaxUpdatedAt,
 	)
 	if err != nil {
 		return state, fmt.Errorf("memorystore: read consolidation state: %w", err)
+	}
+	if state.CandidateCount > 0 {
+		state.Cursor, err = s.consolidationCursor(ctx, db)
+		if err != nil {
+			return state, err
+		}
 	}
 	summary, err := s.ActiveSummary(ctx)
 	if err != nil {

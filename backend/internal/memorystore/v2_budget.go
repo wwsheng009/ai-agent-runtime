@@ -71,9 +71,10 @@ func (b InjectionCategoryBudgets) allocation(total int) map[string]int {
 }
 
 func injectionCategoryForRecord(record Record) string {
-	switch strings.ToLower(strings.TrimSpace(record.Kind)) {
-	case "task", "task_trace", "task_state", "task_outcome":
+	if record.IsHandoff() {
 		return InjectionCategoryTask
+	}
+	switch strings.ToLower(strings.TrimSpace(record.Kind)) {
 	case "procedure":
 		return InjectionCategoryProcedure
 	case "reference":
