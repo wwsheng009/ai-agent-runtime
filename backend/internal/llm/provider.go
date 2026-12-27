@@ -336,7 +336,11 @@ func (p *ProviderWrapper) ResolveModelCapability(requestedModel string) (string,
 	if model == "" {
 		model = p.DefaultModelName()
 	}
-	if name, card, ok := ResolveMappedModelCapability(model, p.config.ModelMappings, p.modelCapabilities()); ok {
+	cards := p.modelCapabilities()
+	if name, card, ok := ResolveMappedModelCapability(model, p.config.ModelMappings, cards); ok {
+		if nativeCompactDisabled(cards, model, p.resolveModel(model)) {
+			card.SupportsRemoteCompact = new(false)
+		}
 		return name, card, true
 	}
 	return requestedModel, agentconfig.ModelCapabilitySpec{}, false
@@ -373,7 +377,14 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 		return nil, ErrRemoteCompactUnsupported
 	}
 
-	model := strings.TrimSpace(p.resolveModel(req.Model))
+	requested := strings.TrimSpace(req.Model)
+	if requested == "" {
+		requested = p.config.DefaultModel
+	}
+	model := strings.TrimSpace(p.resolveModel(requested))
+	if nativeCompactDisabled(p.modelCapabilities(), requested, model) {
+		return nil, ErrRemoteCompactUnsupported
+	}
 	if err := validateCodexRemoteCompactHistory(model, req.History, req.SessionID); err != nil {
 		return nil, err
 	}

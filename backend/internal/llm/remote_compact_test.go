@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -109,6 +110,41 @@ func TestBuildCodexRemoteCompactRequestOmitsEmptyPromptCacheKey(t *testing.T) {
 	request := buildCodexRemoteCompactRequest("gpt-5.4", remoteCompactTestHistory(), "  ")
 	_, hasKey := request["prompt_cache_key"]
 	assert.False(t, hasKey)
+}
+
+func TestCodexRemoteCompactRespectsSelectedModelOptOut(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected native request %s", r.URL.Path)
+	}))
+	defer server.Close()
+	cards := map[string]agentconfig.ModelCapabilitySpec{
+		"alias":  {SupportsRemoteCompact: new(true)},
+		"target": {SupportsRemoteCompact: new(false)},
+	}
+	provider := &ProviderWrapper{config: &ProviderConfig{
+		Type: "codex", BaseURL: server.URL, ModelCapabilities: cards,
+		ModelMappings: map[string]string{"alias": "target"},
+	}, adapter: &adapter.CodexAdapter{}}
+	gateway := NewGatewayClient(&gatewayTestResourceManager{selected: &SelectedResource{
+		Provider: &ProviderResource{Type: "codex", BaseURL: server.URL, ModelCapabilities: cards},
+		Model:    "target",
+	}}, "alias")
+	req := RemoteCompactRequest{Model: "alias", History: remoteCompactTestHistory()}
+	_, err := provider.RemoteCompact(context.Background(), req)
+	require.ErrorIs(t, err, ErrRemoteCompactUnsupported)
+	_, err = gateway.RemoteCompact(context.Background(), req)
+	require.ErrorIs(t, err, ErrRemoteCompactUnsupported)
+	_, card, ok := provider.ResolveModelCapability("alias")
+	require.True(t, ok)
+	require.Equal(t, new(false), card.SupportsRemoteCompact)
+
+	// Gateway resolution prefers the wire model; it must not drop a denial
+	// on the requested name when returning the wire model to the runtime.
+	cards["alias"], cards["target"] = cards["target"], cards["alias"]
+	resolved, card, ok := gateway.ResolveModelCapability("alias")
+	require.True(t, ok)
+	require.Equal(t, "target", resolved)
+	require.Equal(t, new(false), card.SupportsRemoteCompact)
 }
 
 func TestGatewayClientRemoteCompactCodexUsesSelectedProviderCompactEndpoint(t *testing.T) {

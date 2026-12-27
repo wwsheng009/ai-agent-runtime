@@ -98,9 +98,10 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 			},
 		},
 		"gpt-5.4": {
-			MaxContextTokens: 270000,
-			UserAgent:        "gpt-model-agent/1",
-			PreferWebsockets: boolPtr(false),
+			MaxContextTokens:      270000,
+			UserAgent:             "gpt-model-agent/1",
+			PreferWebsockets:      boolPtr(false),
+			SupportsRemoteCompact: new(false),
 			NativeTools: NativeToolCapabilities{WebSearch: &NativeWebSearchCapability{
 				Supported: true, Enabled: boolPtr(false), Protocol: "responses",
 			}},
@@ -139,6 +140,7 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 		"max_context_tokens: 270000",
 		"user_agent: gpt-model-agent/1",
 		"prefer_websockets: false",
+		"supports_remote_compact: false",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("expected %q in updated file:\n%s", expected, text)

@@ -92,7 +92,7 @@ func TestMergeCapabilityPreservesExistingFields(t *testing.T) {
 	}
 	card := agentconfig.ModelCapabilitySpec{
 		MaxTokens:             4096,
-		SupportsRemoteCompact: true,
+		SupportsRemoteCompact: new(true),
 	}
 
 	got := MergeCapability(existing, remote, card, agentconfig.ModelCapabilitySpec{})
@@ -102,8 +102,23 @@ func TestMergeCapabilityPreservesExistingFields(t *testing.T) {
 	if strings.Join(got.ReasoningEfforts, ",") != "low" || got.MaxContextTokens != 100 || got.AutoCompactTokenLimit != 80 {
 		t.Fatalf("existing fields overwritten: %+v", got)
 	}
-	if !got.NativeTools.ImageGeneration || got.MaxTokens != 4096 || !got.SupportsRemoteCompact {
+	if !got.NativeTools.ImageGeneration || got.MaxTokens != 4096 || got.SupportsRemoteCompact == nil || !*got.SupportsRemoteCompact {
 		t.Fatalf("missing fill fields: %+v", got)
+	}
+}
+
+func TestMergeCapabilityNativeCompactOptOutSurvivesRefresh(t *testing.T) {
+	local := agentconfig.ModelCapabilitySpec{SupportsRemoteCompact: new(false)}
+	remote := agentconfig.ModelCapabilitySpec{SupportsRemoteCompact: new(true)}
+	empty := agentconfig.ModelCapabilitySpec{}
+	for _, got := range []agentconfig.ModelCapabilitySpec{
+		MergeCapability(local, remote, remote, empty),
+		MergeCapabilityPreferRemote(remote, local),
+		MergeCapabilityPreferCard(remote, local),
+	} {
+		if !CapabilitySpecsEqual(got, local) || CapabilitySpecsEqual(got, empty) || got.SupportsRemoteCompact == local.SupportsRemoteCompact {
+			t.Fatalf("lost native compact opt-out: %+v", got)
+		}
 	}
 }
 

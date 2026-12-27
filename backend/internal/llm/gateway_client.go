@@ -182,12 +182,18 @@ func (c *GatewayClient) ResolveModelCapability(requestedModel string) (string, a
 	}
 
 	resolvedModel := resolveGatewaySelectedModel(selected, model)
-	capability, ok := ResolveModelCapabilitySpec(resolvedModel, selectedProviderModelCapabilities(selected))
+	cards := selectedProviderModelCapabilities(selected)
+	capability, ok := ResolveModelCapabilitySpec(resolvedModel, cards)
 	if !ok && resolvedModel != model {
-		capability, ok = ResolveModelCapabilitySpec(model, selectedProviderModelCapabilities(selected))
+		capability, ok = ResolveModelCapabilitySpec(model, cards)
 		if ok {
 			resolvedModel = model
 		}
+	}
+	// The compact runtime passes the resolved name to RemoteCompact, so carry
+	// an explicit opt-out on the original alias across that boundary.
+	if nativeCompactDisabled(cards, model, resolvedModel) {
+		capability.SupportsRemoteCompact = new(false)
 	}
 	if !ok {
 		if fallback := c.GetCapabilities(); fallback != nil && fallback.MaxContextTokens > 0 {
@@ -239,6 +245,9 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 	}
 
 	resolvedModel := resolveGatewaySelectedModel(selected, model)
+	if nativeCompactDisabled(selectedProviderModelCapabilities(selected), model, resolvedModel) {
+		return nil, ErrRemoteCompactUnsupported
+	}
 	if err := validateCodexRemoteCompactHistory(resolvedModel, req.History, req.SessionID); err != nil {
 		return nil, err
 	}

@@ -262,14 +262,15 @@ type ModelCapabilitySpec struct {
 	// PreferWebsockets enables the Codex Responses-over-WebSocket transport for
 	// this model. A pointer keeps an omitted value distinct from an explicit
 	// false so model-card fallbacks and provider overrides can be merged safely.
-	PreferWebsockets       *bool   `yaml:"prefer_websockets,omitempty" mapstructure:"prefer_websockets" json:"prefer_websockets,omitempty"`
-	MaxContextTokens       int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`
-	MaxTokens              int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
-	AutoCompactRatio       float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`
-	AutoCompactTokenLimit  int     `yaml:"auto_compact_token_limit" mapstructure:"auto_compact_token_limit" json:"auto_compact_token_limit"`
-	AutoCompactMode        string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"` // auto, summary, native
-	SupportsRemoteCompact  bool    `yaml:"supports_remote_compact" mapstructure:"supports_remote_compact" json:"supports_remote_compact"`
-	CompactReasoningEffort string  `yaml:"compact_reasoning_effort" mapstructure:"compact_reasoning_effort" json:"compact_reasoning_effort"`
+	PreferWebsockets      *bool   `yaml:"prefer_websockets,omitempty" mapstructure:"prefer_websockets" json:"prefer_websockets,omitempty"`
+	MaxContextTokens      int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`
+	MaxTokens             int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
+	AutoCompactRatio      float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`
+	AutoCompactTokenLimit int     `yaml:"auto_compact_token_limit" mapstructure:"auto_compact_token_limit" json:"auto_compact_token_limit"`
+	AutoCompactMode       string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"`
+	// nil inherits capability discovery; explicit false also blocks manual native requests.
+	SupportsRemoteCompact  *bool  `yaml:"supports_remote_compact,omitempty" mapstructure:"supports_remote_compact" json:"supports_remote_compact,omitempty"`
+	CompactReasoningEffort string `yaml:"compact_reasoning_effort" mapstructure:"compact_reasoning_effort" json:"compact_reasoning_effort"`
 	// SupportsSearchTool / WebSearchToolType are the legacy capability-level
 	// declaration keys (capability.supports_search_tool /
 	// capability.web_search_tool_type) kept for model-card compatibility.

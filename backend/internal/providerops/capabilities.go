@@ -32,7 +32,7 @@ type ChatWebConfigModel struct {
 	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
 	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
-	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
+	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
 	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
 	UserAgent              string                        `json:"user_agent,omitempty"`
@@ -58,7 +58,7 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		AutoCompactRatio:       spec.AutoCompactRatio,
 		AutoCompactTokenLimit:  spec.AutoCompactTokenLimit,
 		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
-		SupportsRemoteCompact:  spec.SupportsRemoteCompact,
+		SupportsRemoteCompact:  cloneOptionalBool(spec.SupportsRemoteCompact),
 		ReplayReasoningContent: spec.ReplayReasoningContent,
 		UserAgentMode:          strings.TrimSpace(spec.UserAgentMode),
 		UserAgent:              strings.TrimSpace(spec.UserAgent),
@@ -113,7 +113,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
-		!spec.SupportsRemoteCompact &&
+		spec.SupportsRemoteCompact == nil &&
 		spec.ReplayReasoningContent == nil &&
 		!spec.HasUserAgentConfig() &&
 		spec.PreferWebsockets == nil &&
@@ -150,7 +150,7 @@ func providerLoginModelCapabilitySpec(model ModelInfo) config.ModelCapabilitySpe
 		spec.MaxTokens = model.MaxTokens
 	}
 	if model.SupportsRemoteCodex {
-		spec.SupportsRemoteCompact = true
+		spec.SupportsRemoteCompact = new(true)
 	}
 	return spec
 }
@@ -343,8 +343,8 @@ func mergeProviderLoginModelCapabilitySpec(base, update config.ModelCapabilitySp
 	if update.MaxTokens > 0 {
 		base.MaxTokens = update.MaxTokens
 	}
-	if update.SupportsRemoteCompact {
-		base.SupportsRemoteCompact = true
+	if base.SupportsRemoteCompact == nil && update.SupportsRemoteCompact != nil {
+		base.SupportsRemoteCompact = cloneOptionalBool(update.SupportsRemoteCompact)
 	}
 	return base
 }

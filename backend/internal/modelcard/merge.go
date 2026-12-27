@@ -18,6 +18,10 @@ func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilityS
 // MergeCapabilityPreferCard makes card-managed fields authoritative, then keeps
 // any remaining provider-local fields that the card does not set.
 func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
+	// Refresh may discover support, but must not undo a local opt-out.
+	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
+		card.SupportsRemoteCompact = nil
+	}
 	return MergeCapability(card, existing, agentconfig.ModelCapabilitySpec{}, agentconfig.ModelCapabilitySpec{})
 }
 
@@ -33,6 +37,9 @@ func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) a
 // 与 login 语义（MergeCapability 的 existing 优先）相反：login 期间不动用户
 // 已保存的显式配置，刷新命令才做覆盖。
 func MergeCapabilityPreferRemote(remote, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
+	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
+		remote.SupportsRemoteCompact = nil
+	}
 	return MergeCapability(remote, existing, agentconfig.ModelCapabilitySpec{}, agentconfig.ModelCapabilitySpec{})
 }
 
@@ -65,6 +72,9 @@ func CloneCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.Mode
 	if input.PreferWebsockets != nil {
 		prefer := *input.PreferWebsockets
 		input.PreferWebsockets = &prefer
+	}
+	if input.SupportsRemoteCompact != nil {
+		input.SupportsRemoteCompact = new(*input.SupportsRemoteCompact)
 	}
 	return input
 }
@@ -138,8 +148,8 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 	if strings.TrimSpace(target.AutoCompactMode) == "" && strings.TrimSpace(source.AutoCompactMode) != "" {
 		target.AutoCompactMode = strings.TrimSpace(source.AutoCompactMode)
 	}
-	if !target.SupportsRemoteCompact && source.SupportsRemoteCompact {
-		target.SupportsRemoteCompact = true
+	if target.SupportsRemoteCompact == nil && source.SupportsRemoteCompact != nil {
+		target.SupportsRemoteCompact = new(*source.SupportsRemoteCompact)
 	}
 	if strings.TrimSpace(target.CompactReasoningEffort) == "" && strings.TrimSpace(source.CompactReasoningEffort) != "" {
 		target.CompactReasoningEffort = strings.TrimSpace(source.CompactReasoningEffort)
@@ -253,7 +263,7 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if strings.TrimSpace(spec.AutoCompactMode) != "" {
 		fields = append(fields, "auto_compact_mode")
 	}
-	if spec.SupportsRemoteCompact {
+	if spec.SupportsRemoteCompact != nil {
 		fields = append(fields, "supports_remote_compact")
 	}
 	if strings.TrimSpace(spec.CompactReasoningEffort) != "" {
@@ -307,7 +317,7 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 		a.MaxTokens != b.MaxTokens ||
 		a.AutoCompactRatio != b.AutoCompactRatio ||
 		a.AutoCompactTokenLimit != b.AutoCompactTokenLimit ||
-		a.SupportsRemoteCompact != b.SupportsRemoteCompact {
+		!boolPointersEqual(a.SupportsRemoteCompact, b.SupportsRemoteCompact) {
 		return false
 	}
 	if strings.TrimSpace(a.AutoCompactMode) != strings.TrimSpace(b.AutoCompactMode) {
@@ -406,6 +416,6 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
-		!spec.SupportsRemoteCompact &&
+		spec.SupportsRemoteCompact == nil &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""
 }

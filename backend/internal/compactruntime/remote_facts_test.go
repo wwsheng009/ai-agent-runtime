@@ -26,7 +26,7 @@ func remoteFactsRuntime(t *testing.T, response *llm.RemoteCompactResponse) (*llm
 		compactTestProvider: &compactTestProvider{
 			name: "provider-a",
 			capabilities: map[string]agentconfig.ModelCapabilitySpec{
-				"gpt-5": {AutoCompactTokenLimit: 150, SupportsRemoteCompact: true},
+				"gpt-5": {AutoCompactTokenLimit: 150, SupportsRemoteCompact: new(true)},
 			},
 		},
 		response: response,

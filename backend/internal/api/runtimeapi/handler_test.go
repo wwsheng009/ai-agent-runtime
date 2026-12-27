@@ -764,7 +764,7 @@ func TestSessionCompactCommandModes(t *testing.T) {
 	// automatic selection may fall back to the ordinary summary request.
 	provider := &testLLMProvider{
 		name: "provider-a", content: "handoff",
-		capabilities: map[string]agentconfig.ModelCapabilitySpec{"gpt-5": {SupportsRemoteCompact: true}},
+		capabilities: map[string]agentconfig.ModelCapabilitySpec{"gpt-5": {SupportsRemoteCompact: new(true)}},
 	}
 	require.NoError(t, runtime.RegisterProvider(provider.name, provider))
 	handler.SetLLMRuntime(runtime)

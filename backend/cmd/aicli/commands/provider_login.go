@@ -2287,7 +2287,7 @@ func providerLoginModelCapabilitySpec(model providerModelInfo) config.ModelCapab
 		spec.MaxTokens = model.MaxTokens
 	}
 	if model.SupportsRemoteCodex {
-		spec.SupportsRemoteCompact = true
+		spec.SupportsRemoteCompact = new(true)
 	}
 	return spec
 }
@@ -2457,8 +2457,8 @@ func mergeProviderLoginModelCapabilitySpec(base, update config.ModelCapabilitySp
 	if update.MaxTokens > 0 {
 		base.MaxTokens = update.MaxTokens
 	}
-	if update.SupportsRemoteCompact {
-		base.SupportsRemoteCompact = true
+	if base.SupportsRemoteCompact == nil && update.SupportsRemoteCompact != nil {
+		base.SupportsRemoteCompact = new(*update.SupportsRemoteCompact)
 	}
 	return base
 }

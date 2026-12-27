@@ -486,7 +486,7 @@ func diffModelCapabilityFields(before, after config.ModelCapabilitySpec) []strin
 	if strings.TrimSpace(before.AutoCompactMode) != strings.TrimSpace(after.AutoCompactMode) {
 		fields = append(fields, "auto_compact_mode")
 	}
-	if before.SupportsRemoteCompact != after.SupportsRemoteCompact {
+	if a, b := before.SupportsRemoteCompact, after.SupportsRemoteCompact; (a == nil) != (b == nil) || (a != nil && *a != *b) {
 		fields = append(fields, "supports_remote_compact")
 	}
 	if strings.TrimSpace(before.CompactReasoningEffort) != strings.TrimSpace(after.CompactReasoningEffort) {

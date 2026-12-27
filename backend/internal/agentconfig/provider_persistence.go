@@ -502,8 +502,8 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	}
 	upsertNonZeroIntYAMLValue(node, "auto_compact_token_limit", spec.AutoCompactTokenLimit)
 	upsertNonZeroStringYAMLValue(node, "auto_compact_mode", strings.ToLower(strings.TrimSpace(spec.AutoCompactMode)))
-	if spec.SupportsRemoteCompact {
-		upsertYAMLMappingValue(node, "supports_remote_compact", boolYAMLNode(true))
+	if spec.SupportsRemoteCompact != nil {
+		upsertYAMLMappingValue(node, "supports_remote_compact", boolYAMLNode(*spec.SupportsRemoteCompact))
 	}
 	upsertNonZeroStringYAMLValue(node, "compact_reasoning_effort", spec.CompactReasoningEffort)
 	if spec.SupportsSearchTool != nil {
@@ -531,7 +531,7 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
-		!spec.SupportsRemoteCompact &&
+		spec.SupportsRemoteCompact == nil &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == "" &&
 		spec.SupportsSearchTool == nil &&
 		strings.TrimSpace(spec.WebSearchToolType) == ""

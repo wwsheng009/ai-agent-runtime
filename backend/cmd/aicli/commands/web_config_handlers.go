@@ -196,9 +196,10 @@ type chatWebModelCapabilityUpdate struct {
 	MaxTokens        *int     `json:"max_tokens"`
 	AutoCompactRatio *float64 `json:"auto_compact_ratio"`
 	// AutoCompactTokenLimit 是自动压缩触发阈值（tokens，0=不限制）。
-	AutoCompactTokenLimit *int    `json:"auto_compact_token_limit"`
-	AutoCompactMode       *string `json:"auto_compact_mode"`
-	SupportsRemoteCompact *bool   `json:"supports_remote_compact"`
+	AutoCompactTokenLimit      *int    `json:"auto_compact_token_limit"`
+	AutoCompactMode            *string `json:"auto_compact_mode"`
+	SupportsRemoteCompact      *bool   `json:"supports_remote_compact"`
+	ClearSupportsRemoteCompact bool    `json:"clear_supports_remote_compact"`
 	// ReplayReasoningContent 是三态端点契约：nil=未声明（回退名称启发式）、
 	// true=强制回传 reasoning_content、false=禁止注入。
 	ReplayReasoningContent *bool                              `json:"replay_reasoning_content"`
@@ -475,7 +476,9 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			spec.AutoCompactMode = strings.TrimSpace(*upd.AutoCompactMode)
 		}
 		if upd.SupportsRemoteCompact != nil {
-			spec.SupportsRemoteCompact = *upd.SupportsRemoteCompact
+			spec.SupportsRemoteCompact = new(*upd.SupportsRemoteCompact)
+		} else if upd.ClearSupportsRemoteCompact {
+			spec.SupportsRemoteCompact = nil
 		}
 		if upd.ReplayReasoningContent != nil {
 			value := *upd.ReplayReasoningContent

@@ -18,6 +18,23 @@ import (
 
 var ErrRemoteCompactUnsupported = errors.New("remote compact unsupported")
 
+// Recheck the actual route at send time: a gateway can select a different
+// resource from the one that supplied the runtime's capability snapshot.
+// Neither an alias nor its target may override the other's explicit opt-out.
+func nativeCompactDisabled(cards map[string]agentconfig.ModelCapabilitySpec, requested, resolved string) bool {
+	exact := false
+	for _, name := range []string{requested, resolved} {
+		if card, ok := cards[strings.TrimSpace(name)]; ok {
+			exact = true
+			if enabled := card.SupportsRemoteCompact; enabled != nil && !*enabled {
+				return true
+			}
+		}
+	}
+	enabled := cards["*"].SupportsRemoteCompact
+	return !exact && enabled != nil && !*enabled
+}
+
 type RemoteCompactRequest struct {
 	SessionID          string
 	TaskID             string

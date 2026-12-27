@@ -48,7 +48,7 @@ type ModelMetadata struct {
 	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
 	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
-	SupportsRemoteCompact  bool                          `json:"supports_remote_compact,omitempty"`
+	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
 	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
 	UserAgent              string                        `json:"user_agent,omitempty"`

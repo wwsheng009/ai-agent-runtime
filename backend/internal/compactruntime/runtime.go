@@ -121,6 +121,7 @@ type threshold struct {
 	ResolvedProvider  string
 	ResolvedModel     string
 	Mode              string
+	NativeDisabled    bool
 	MaxContextTokens  int
 	TriggerTokenLimit int
 }
@@ -186,6 +187,13 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	if !req.Force && status.TokenBefore <= limit.TriggerTokenLimit {
 		status.Reason = "below_limit"
 		return nil, status, nil
+	}
+	if limit.Mode == ModeNative && limit.NativeDisabled {
+		status.Reason = "remote_compact_disabled"
+		return nil, status, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, status, err
 	}
 
 	if req.KeepRecentMessages <= 0 {
@@ -277,6 +285,7 @@ func resolveAutoCompactThreshold(runtime *llm.LLMRuntime, providerName, model, r
 		ResolvedProvider: resolvedProvider,
 		ResolvedModel:    resolvedModel,
 		Mode:             resolveAutoCompactMode(requestedMode, capability.AutoCompactMode, capability.SupportsRemoteCompact),
+		NativeDisabled:   capability.SupportsRemoteCompact != nil && !*capability.SupportsRemoteCompact,
 		MaxContextTokens: capability.MaxContextTokens,
 	}
 	if limit.MaxContextTokens <= 0 {
@@ -296,9 +305,8 @@ func resolveAutoCompactThreshold(runtime *llm.LLMRuntime, providerName, model, r
 		limit.TriggerTokenLimit = capability.MaxContextTokens
 	}
 	if limit.TriggerTokenLimit <= 0 {
-		fallback := defaultAutoCompactThreshold(resolvedProvider, resolvedModel, requestedMode)
-		fallback.Mode = limit.Mode
-		return fallback, true
+		fallback := autoCompactThresholdForWindow(resolvedProvider, resolvedModel, requestedMode, limit.MaxContextTokens)
+		limit.MaxContextTokens, limit.TriggerTokenLimit = fallback.MaxContextTokens, fallback.TriggerTokenLimit
 	}
 	return limit, true
 }
@@ -314,7 +322,7 @@ func autoCompactThresholdForWindow(providerName, model, requestedMode string, co
 	return threshold{
 		ResolvedProvider:  strings.TrimSpace(providerName),
 		ResolvedModel:     strings.TrimSpace(model),
-		Mode:              resolveAutoCompactMode(requestedMode, "", false),
+		Mode:              resolveAutoCompactMode(requestedMode, "", nil),
 		MaxContextTokens:  contextWindow,
 		TriggerTokenLimit: int(math.Floor(float64(contextWindow) * defaultAutoCompactRatio)),
 	}
@@ -386,13 +394,16 @@ func (r *Runtime) adapterForMode(mode string) (Adapter, string) {
 	}
 }
 
-func resolveAutoCompactMode(requestedMode, capabilityMode string, supportsNative bool) string {
-	for _, raw := range []string{requestedMode, capabilityMode} {
-		if mode, ok := ParseMode(raw); !ok || mode != ModeAuto {
-			return mode
-		}
+func resolveAutoCompactMode(requestedMode, capabilityMode string, supportsNative *bool) string {
+	if mode, ok := ParseMode(requestedMode); !ok || mode != ModeAuto {
+		return mode // explicit native is checked against NativeDisabled before dispatch
 	}
-	if supportsNative {
+	mode, ok := ParseMode(capabilityMode)
+	if !ok || (mode != ModeAuto && mode != ModeNative) {
+		return mode
+	}
+	// Preserve legacy native-only cards, but an explicit opt-out always wins.
+	if (supportsNative == nil && mode == ModeNative) || (supportsNative != nil && *supportsNative) {
 		return ModeNative
 	}
 	return ModeSummary

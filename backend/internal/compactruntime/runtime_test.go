@@ -1395,15 +1395,16 @@ func TestCompactModeParsingAndSelection(t *testing.T) {
 	for _, raw := range []string{"local", "remote", "deterministic", "aggressive"} {
 		_, ok := ParseMode(raw)
 		require.False(t, ok, raw)
-		require.Empty(t, resolveAutoCompactMode("auto", raw, true), raw)
+		require.Empty(t, resolveAutoCompactMode("auto", raw, new(true)), raw)
 	}
 	// Explicit commands override model preferences, which override capabilities.
-	require.Equal(t, "summary", resolveAutoCompactMode("summary", "native", true))
-	require.Equal(t, "native", resolveAutoCompactMode("native", "summary", false))
-	require.Equal(t, "native", resolveAutoCompactMode("", "native", false))
-	require.Equal(t, "summary", resolveAutoCompactMode("auto", "summary", true))
-	require.Equal(t, "native", resolveAutoCompactMode("auto", "auto", true))
-	require.Equal(t, "summary", resolveAutoCompactMode("", "", false))
+	require.Equal(t, "summary", resolveAutoCompactMode("summary", "native", new(true)))
+	require.Equal(t, "native", resolveAutoCompactMode("native", "summary", nil))
+	require.Equal(t, "native", resolveAutoCompactMode("", "native", nil))
+	require.Equal(t, "summary", resolveAutoCompactMode("", "native", new(false)))
+	require.Equal(t, "summary", resolveAutoCompactMode("auto", "summary", new(true)))
+	require.Equal(t, "native", resolveAutoCompactMode("auto", "auto", new(true)))
+	require.Equal(t, "summary", resolveAutoCompactMode("", "", nil))
 }
 
 func TestMaybeCompactUsesNativeAdapterWhenCapabilitySupportsIt(t *testing.T) {
@@ -1418,7 +1419,7 @@ func TestMaybeCompactUsesNativeAdapterWhenCapabilitySupportsIt(t *testing.T) {
 			capabilities: map[string]agentconfig.ModelCapabilitySpec{
 				"gpt-5": {
 					AutoCompactTokenLimit: 150,
-					SupportsRemoteCompact: true,
+					SupportsRemoteCompact: new(true),
 				},
 			},
 		},
@@ -1470,7 +1471,7 @@ func TestMaybeCompactRemotePinsDurableWorldStateFromSourceHistory(t *testing.T) 
 		compactTestProvider: &compactTestProvider{
 			name: "provider-a",
 			capabilities: map[string]agentconfig.ModelCapabilitySpec{
-				"gpt-5": {AutoCompactTokenLimit: 150, SupportsRemoteCompact: true},
+				"gpt-5": {AutoCompactTokenLimit: 150, SupportsRemoteCompact: new(true)},
 			},
 		},
 		response: &llm.RemoteCompactResponse{

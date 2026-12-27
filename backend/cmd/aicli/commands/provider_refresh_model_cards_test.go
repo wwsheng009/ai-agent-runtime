@@ -117,7 +117,7 @@ providers:
 		t.Fatalf("expected card max_tokens 128000, got %d", got.MaxTokens)
 	}
 	// card-unmanaged local field should remain
-	if !got.SupportsRemoteCompact {
+	if got.SupportsRemoteCompact == nil || !*got.SupportsRemoteCompact {
 		t.Fatalf("expected local supports_remote_compact preserved, got %+v", got)
 	}
 	// unmatched model should stay untouched

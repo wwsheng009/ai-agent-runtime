@@ -24,7 +24,7 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 		AutoCompactRatio:       0.85,
 		AutoCompactTokenLimit:  150000,
 		AutoCompactMode:        "summary",
-		SupportsRemoteCompact:  true,
+		SupportsRemoteCompact:  new(true),
 		ReplayReasoningContent: &replay,
 		UserAgent:              "model-agent/1",
 		PreferWebsockets:       &websockets,
@@ -51,7 +51,7 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 		t.Fatalf("context/output tokens lost: %+v", view)
 	}
 	if view.AutoCompactRatio != 0.85 || view.AutoCompactTokenLimit != 150000 ||
-		view.AutoCompactMode != "summary" || !view.SupportsRemoteCompact {
+		view.AutoCompactMode != "summary" || view.SupportsRemoteCompact == nil || !*view.SupportsRemoteCompact {
 		t.Fatalf("auto compact fields lost: %+v", view)
 	}
 	if view.ReplayReasoningContent == nil || *view.ReplayReasoningContent {

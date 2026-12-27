@@ -40,7 +40,7 @@ func TestMergeModelCapabilityUpdatesContextFields(t *testing.T) {
 	if a.MaxContextTokens != 200000 || a.MaxTokens != 32000 {
 		t.Fatalf("context/output tokens not applied: %+v", a)
 	}
-	if a.AutoCompactRatio != 0.9 || a.AutoCompactTokenLimit != 180000 || a.AutoCompactMode != "aggressive" || !a.SupportsRemoteCompact {
+	if a.AutoCompactRatio != 0.9 || a.AutoCompactTokenLimit != 180000 || a.AutoCompactMode != "aggressive" || a.SupportsRemoteCompact == nil || !*a.SupportsRemoteCompact {
 		t.Fatalf("auto compact fields not applied: %+v", a)
 	}
 	// 未提交的模型必须原样保留（不得因全量写回丢失其它模型的能力声明）。
@@ -91,7 +91,7 @@ func TestMergeModelCapabilityUpdatesExplicitClear(t *testing.T) {
 	a := merged["m-a"]
 	if a.ReasoningModel || a.MaxContextTokens != 0 || a.MaxTokens != 0 ||
 		a.DefaultReasoningEffort != "" || a.CompactReasoningEffort != "" ||
-		a.AutoCompactMode != "" || a.SupportsRemoteCompact ||
+		a.AutoCompactMode != "" || a.SupportsRemoteCompact == nil || *a.SupportsRemoteCompact ||
 		len(a.ReasoningEfforts) != 0 || len(a.ReasoningEffortBudgets) != 0 ||
 		len(a.InputModalities) != 0 || a.NativeTools.ImageGeneration {
 		t.Fatalf("explicit clear not honoured: %+v", a)
@@ -99,6 +99,25 @@ func TestMergeModelCapabilityUpdatesExplicitClear(t *testing.T) {
 	// 三态契约：显式 false 必须落成非 nil 的 false（不是「未声明」）。
 	if a.ReplayReasoningContent == nil || *a.ReplayReasoningContent {
 		t.Fatalf("replay_reasoning_content tri-state lost: %+v", a.ReplayReasoningContent)
+	}
+}
+
+func TestMergeModelCapabilityUpdatesNativeCompactTriState(t *testing.T) {
+	caps := map[string]agentconfig.ModelCapabilitySpec{
+		"m": {SupportsRemoteCompact: new(true)},
+	}
+	update := func(patch chatWebModelCapabilityUpdate) *bool {
+		caps = mergeModelCapabilityUpdates(caps, map[string]chatWebModelCapabilityUpdate{"m": patch})
+		return caps["m"].SupportsRemoteCompact
+	}
+	if v := update(chatWebModelCapabilityUpdate{SupportsRemoteCompact: new(false)}); v == nil || *v {
+		t.Fatal("native opt-out must replace the existing true value")
+	}
+	if v := update(chatWebModelCapabilityUpdate{MaxContextTokens: new(1024)}); v == nil || *v {
+		t.Fatal("an unrelated edit must preserve the native opt-out")
+	}
+	if v := update(chatWebModelCapabilityUpdate{ClearSupportsRemoteCompact: true}); v != nil {
+		t.Fatal("inherit must clear the native override")
 	}
 }
 
