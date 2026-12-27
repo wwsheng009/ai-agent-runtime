@@ -79,6 +79,7 @@ describe("ProviderModelEditor", () => {
   let root: Root | null;
 
   beforeEach(() => {
+    vi.stubGlobal("fetch", async () => Response.json({ nativeMode: "off" }));
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -92,9 +93,68 @@ describe("ProviderModelEditor", () => {
       act(() => root?.unmount());
     }
     container.remove();
+    vi.unstubAllGlobals();
     delete (
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("ignores a late policy response after a focus refresh locks native search", async () => {
+    let finishInitial!: (response: Response) => void;
+    const initial = new Promise<Response>((resolve) => { finishInitial = resolve; });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockReturnValueOnce(initial)
+      .mockResolvedValueOnce(Response.json({ nativeMode: "adapters_only" })));
+    act(() => root?.render(<Harness models={["sample"]} />));
+    await act(async () => { findModelRow(container, "sample")!.click(); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    const locked = t("editor.providers.models.editor.fields.searchLocked");
+    expect(container.textContent).toContain(locked);
+    await act(async () => { finishInitial(Response.json({ nativeMode: "prefer" })); });
+    expect(container.textContent).toContain(locked);
+  });
+
+  it("shows the inherited policy and preserves the model override while locked", async () => {
+    let nativeMode = "prefer";
+    vi.stubGlobal("fetch", async () => nativeMode === "error"
+      ? Response.json({ message: "offline" }, { status: 500 })
+      : Response.json({ nativeMode }));
+    const fields = "editor.providers.models.editor.fields";
+    const search = i18n.getFixedT(null, "settings");
+    async function refresh(mode: string) {
+      nativeMode = mode;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+    }
+    act(() => root?.render(<Harness models={["sample"]} />));
+    await act(async () => { findModelRow(container, "sample")!.click(); });
+    const select = Array.from(container.querySelectorAll("select")).find(
+      (el) => el.options[1]?.text === t(`${fields}.searchPrefer`),
+    )!;
+    const hint = document.getElementById(select.getAttribute("aria-describedby")!)!;
+    expect(select.value).toBe("");
+    expect(select.options[0].text).toContain(search("webSearch.policy.prefer.label"));
+    expect(hint.textContent).toBe(t(`${fields}.searchInheritHint`));
+    act(() => {
+      select.value = "true";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(hint.textContent).toBe(t(`${fields}.searchPreferHint`));
+    await refresh("adapters_only");
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("true");
+    expect(hint.textContent).toBe(t(`${fields}.searchLocked`));
+    await refresh("error");
+    expect(select.disabled).toBe(true);
+    expect(hint.textContent).toBe(t(`${fields}.searchUnavailable`));
+    await refresh("off");
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe("true");
+    expect(select.options[0].text).toContain(search("webSearch.policy.off.label"));
+    act(() => {
+      select.value = "false";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(hint.textContent).toBe(t(`${fields}.searchExternalHint`));
   });
 
   it("renders summary chips and pins the default model", () => {
@@ -134,7 +194,7 @@ describe("ProviderModelEditor", () => {
     ).toBeUndefined();
   });
 
-  it("adds multiple models from one paste and reports duplicates", () => {
+  it("adds multiple models from one paste and reports duplicates", async () => {
     act(() => root?.render(<Harness models={["gpt-4o"]} />));
 
     const addInput = Array.from(container.querySelectorAll("input")).find(
@@ -149,7 +209,7 @@ describe("ProviderModelEditor", () => {
       container,
       t("editor.providers.models.editor.add"),
     );
-    act(() => addButton?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await act(async () => { addButton?.click(); });
 
     const rows = Array.from(
       container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
@@ -219,14 +279,10 @@ describe("ProviderModelEditor", () => {
     expect(restoredRow?.textContent).toContain("ctx 128K");
   });
 
-  it("edits a per-model field from the detail panel", () => {
+  it("edits a per-model field from the detail panel", async () => {
     act(() => root?.render(<Harness models={["o3"]} />));
 
-    act(() =>
-      findModelRow(container, "o3")?.dispatchEvent(
-        new MouseEvent("click", { bubbles: true }),
-      ),
-    );
+    await act(async () => { findModelRow(container, "o3")?.click(); });
     const contextInput = Array.from(container.querySelectorAll("input")).find(
       (input) => input.getAttribute("placeholder") === "128000",
     ) as HTMLInputElement;
@@ -237,7 +293,7 @@ describe("ProviderModelEditor", () => {
     expect(row?.textContent).toContain("ctx 32K");
   });
 
-  it("edits the compact mode and shows the matching hint and summary", () => {
+  it("edits the compact mode and shows the matching hint and summary", async () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     const key = "editor.providers.models.editor";
     const fields = `${key}.fields`;
@@ -255,7 +311,7 @@ describe("ProviderModelEditor", () => {
         .find((el) => el.textContent?.startsWith(option))!;
       act(() => item.click());
     }
-    act(() => findModelRow(container, "o3")!.click());
+    await act(async () => { findModelRow(container, "o3")!.click(); });
     expect(compactMode().textContent).toBe(nativeMode);
     expect(container.textContent).toContain(
       t(`${fields}.autoCompactModeNativeDescription`),
@@ -270,14 +326,10 @@ describe("ProviderModelEditor", () => {
     );
   });
 
-  it("toggles a modality chip on the detail panel", () => {
+  it("toggles a modality chip on the detail panel", async () => {
     act(() => root?.render(<Harness models={["o3"]} />));
 
-    act(() =>
-      findModelRow(container, "o3")?.dispatchEvent(
-        new MouseEvent("click", { bubbles: true }),
-      ),
-    );
+    await act(async () => { findModelRow(container, "o3")?.click(); });
     const imageChip = Array.from(
       container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
     ).find((button) => button.textContent?.trim() === "image" && !button.hasAttribute("aria-label"));
@@ -289,7 +341,7 @@ describe("ProviderModelEditor", () => {
     expect(findModelRow(container, "o3")?.textContent).toContain("image");
   });
 
-  it("navigates model rows with arrow keys and opens with Enter", () => {
+  it("navigates model rows with arrow keys and opens with Enter", async () => {
     act(() => root?.render(<Harness models={["gpt-4o", "o3", "claude"]} />));
 
     // roving tabindex：只有当前行在 Tab 顺序里。
@@ -314,11 +366,11 @@ describe("ProviderModelEditor", () => {
     const afterEnd = document.activeElement as HTMLElement | null;
     expect(afterEnd?.textContent).toContain("claude");
 
-    act(() =>
+    await act(async () => {
       afterEnd?.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      ),
-    );
+      );
+    });
     // Enter 打开详情面板：面板头显示该模型对应的配置路径。
     expect(container.textContent).toContain(
       t("editor.providers.models.editor.panelHint", {

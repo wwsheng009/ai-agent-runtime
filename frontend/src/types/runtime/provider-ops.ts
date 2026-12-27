@@ -80,6 +80,12 @@ export type ProviderModelCapabilitySpec = {
   codex_version?: string;
   prefer_websockets?: boolean | null;
   native_tools?: {
+    web_search?: {
+      supported?: boolean;
+      enabled?: boolean;
+      protocol?: string;
+      tool_type?: string;
+    };
     image_generation?: boolean;
     images_generations_api?: boolean;
   } | null;

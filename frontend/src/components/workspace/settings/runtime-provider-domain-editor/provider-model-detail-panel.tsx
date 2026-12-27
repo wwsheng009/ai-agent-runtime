@@ -26,6 +26,7 @@ import {
   type ProviderModelUserAgentMode,
   validateProviderModelUserAgent,
 } from "./model-capability-draft";
+import { ModelSearchField } from "./model-search-field";
 import { ProviderInlineReasoningSection } from "./provider-inline-reasoning-section";
 import {
   PROVIDER_MODALITY_VOCAB,
@@ -504,6 +505,10 @@ export function ProviderModelDetailPanel({
         <section className="space-y-2">
           <SectionTitle
             text={t("editor.providers.models.editor.sections.nativeTools")}
+          />
+          <ModelSearchField
+            preference={draft.webSearch}
+            onChange={(webSearch) => update({ webSearch })}
           />
           <div className="flex flex-wrap gap-3 rounded-card border border-border bg-surface p-3">
             <BooleanToggle

@@ -1,6 +1,55 @@
 // 由 src/i18n/resources/zh-CN.ts 机械拆分而来（P0-6），仅搬迁不改语义。
 
 export const zhSettings = {
+  webSearch: {
+    title: "联网搜索",
+    description: "两个客户端共用此设置。保存后，从下一次调用 web_search 起生效，不影响正在进行的搜索。",
+    nativeMode: "默认搜索策略",
+    policy: {
+      off: {
+        label: "默认使用独立适配器",
+        hint: "默认按下方顺序尝试适配器。在「模型配置 → 原生工具」中单独开启原生搜索的模型，仍会先用原生搜索。",
+      },
+      prefer: {
+        label: "优先使用模型原生搜索",
+        hint: "支持搜索的模型会先用原生工具，可能额外计费。不可用或失败时按顺序尝试适配器。可为单个模型关闭原生搜索。",
+      },
+      adapters_only: {
+        label: "强制仅使用独立适配器",
+        hint: "所有模型都只能使用独立适配器。即使适配器全部失败，也不会调用原生搜索。模型设置暂时锁定，解除强制后恢复生效。",
+      },
+      force: {
+        label: "强制尝试原生搜索（旧版 force）",
+        hint: "旧版策略会先尝试原生搜索，可能额外计费，模型设置仍可覆盖。切换并保存后，无法在此页面重新选择旧版策略。",
+      },
+    },
+    override: "服务进程的环境变量正在覆盖搜索顺序或超时设置。",
+    primary: "主适配器",
+    count: "默认返回数量（1–10）",
+    noKey: "此适配器无需 API Key。",
+    baseURL: "API Base URL",
+    apiKey: "API Key",
+    keepKey: "已配置，留空保留",
+    newKey: "更换地址需重新输入密钥",
+    maxResults: "此适配器返回上限（1–10）",
+    summaryLimit: "长摘要字数（-1 关闭，0 默认，最多 800）",
+    model: "搜索模型",
+    secretHint: "密钥写入本机凭据库，不回显。也可以设置环境变量 {{env}}。切换前请先保存当前适配器。",
+    reset: "清除已保存的密钥并恢复默认地址和环境变量",
+    fallback: "备用适配器",
+    order: "按勾选顺序尝试，可取消后重新排序。带密钥的搜索可能计费。请先将未配置的适配器选为主适配器并保存。",
+    missing: "（未配置）",
+    advanced: "超时与多查询",
+    requestTimeout: "单次请求超时（毫秒）",
+    chainTimeout: "整条搜索链超时（毫秒）",
+    strict: "多查询使用严格模式",
+    save: "保存搜索设置",
+    loading: "正在加载…",
+    saving: "正在保存…",
+    saved: "设置已保存，下次搜索生效。",
+    failed: "搜索设置保存失败。",
+    retry: "重试",
+  },
   dialog: {
     title: "设置",
     backendConfig: "后端配置页",

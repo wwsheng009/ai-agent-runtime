@@ -400,6 +400,7 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
     draft.replayReasoningContent !== null ||
     effectiveInlineReasoningMode(draft) !== "" ||
     draft.inputModalities.length > 0 ||
+    Boolean(draft.webSearch) ||
     draft.imageGeneration ||
     draft.imagesGenerationsApi ||
     draft.supportsRemoteCompact ||

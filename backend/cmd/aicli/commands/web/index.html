@@ -47,6 +47,7 @@
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-files">文件页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-git">GIT 页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-mcp">MCP 页签</button>
+        <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-search">联网搜索</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-schedule">任务页签</button>
         <button class="menu-item" type="button" role="menuitem" data-menu-action="tab-log">日志页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-config">配置页签</button>
@@ -189,6 +190,7 @@
       <button class="tab-btn" id="tab-files-btn" type="button" title="当前会话工作目录的文件管理器（/web/api/fs/*，与 runtime-server 文件浏览器同源）">文件</button>
       <button class="tab-btn" id="tab-git-btn" type="button" title="当前会话工作目录的 git 状态 / diff / 提交（/web/api/git/*，与 runtime-server git 查看器同源）">GIT</button>
       <button class="tab-btn" id="tab-mcp-btn" type="button" title="MCP Server 管理：列表 / 新增 / 编辑 / 启停 / 热重载（与 /web/api/mcps 同源）">MCP</button>
+      <button class="tab-btn" id="tab-search-btn" type="button">联网搜索</button>
       <button class="tab-btn" id="tab-schedule-btn" type="button" title="自动化任务：跨会话定时提醒目录（/web/api/schedule/*，与 frontend 面板、TUI /schedule 同源）">任务</button>
       <button class="tab-btn" id="tab-log-btn" type="button">日志</button>
       <button class="tab-btn" id="tab-config-btn" type="button" title="provider / model / reasoning effort 配置管理">配置</button>
@@ -568,6 +570,46 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div id="tab-search" class="tab-panel">
+      <div class="skills-toolbar">
+        <h2 class="skills-title">联网搜索</h2>
+        <button id="search-refresh" type="button">刷新</button>
+      </div>
+      <form id="search-settings" autocomplete="off" hidden>
+        <p>两个客户端共用此设置。保存后，从下一次调用 web_search 起生效，不影响正在进行的搜索。</p>
+        <p id="search-override" hidden>服务进程的环境变量正在覆盖搜索顺序或超时设置。</p>
+        <fieldset>
+          <legend>搜索策略与主适配器</legend>
+          <div class="search-grid">
+            <label>默认搜索策略
+              <select name="nativeMode" aria-describedby="search-policy-hint"></select>
+            </label>
+          </div>
+          <p id="search-policy-hint" aria-live="polite"></p>
+          <div class="search-grid">
+            <label>搜索服务<select name="primary"></select></label>
+            <label>默认返回数量（1–10）<input name="defaultCount" type="number" min="1" max="10" required></label>
+          </div>
+          <div id="search-options"></div>
+        </fieldset>
+        <fieldset>
+          <legend>备用适配器</legend>
+          <p>按勾选顺序尝试，取消后可重新排序。带密钥的搜索可能计费。请先将未配置的适配器选为主适配器并保存。</p>
+          <div id="search-fallbacks"></div>
+        </fieldset>
+        <details>
+          <summary>超时与多查询</summary>
+          <div class="search-grid">
+            <label>单次请求超时（毫秒）<input name="requestTimeoutMs" type="number" min="1" max="120000" required></label>
+            <label>整条搜索链超时（毫秒）<input name="chainTimeoutMs" type="number" min="1" max="120000" required></label>
+          </div>
+          <label class="cfg-switch"><input name="strictMultiQuery" type="checkbox">多查询使用严格模式</label>
+        </details>
+        <button type="submit" class="primary-btn">保存搜索设置</button>
+      </form>
+      <p id="search-status" role="status"></p>
     </div>
 
     <div id="tab-mcp" class="tab-panel">

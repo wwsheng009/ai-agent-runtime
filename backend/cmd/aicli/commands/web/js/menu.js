@@ -145,6 +145,7 @@ function handleAction(action) {
     case "tab-files":
     case "tab-git":
     case "tab-mcp":
+    case "tab-search":
     case "tab-schedule":
     case "tab-log":
     case "tab-config":

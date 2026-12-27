@@ -29,6 +29,16 @@ import {
 } from "./model-capability-summary";
 
 describe("providerModelDraftFromCapabilityFields", () => {
+  it("preserves explicit native search opt-out and protocol during metadata refresh", () => {
+    const spec = { native_tools: { web_search: {
+      supported: true, enabled: false, protocol: "responses", tool_type: "text",
+    } } };
+    const draft = providerModelDraftFromCapabilityFields(spec);
+    expect(providerModelDraftIsEmpty(draft)).toBe(false);
+    const refreshed = mergeProviderModelDraft(draft, emptyProviderModelDraft());
+    expect(providerModelDraftToSpec(refreshed)).toEqual(spec);
+  });
+
   it("accepts only auto/summary/native without compatibility aliases", () => {
     for (const mode of ["auto", "summary", "native"]) {
       const draft = providerModelDraftFromCapabilityFields({ auto_compact_mode: mode });

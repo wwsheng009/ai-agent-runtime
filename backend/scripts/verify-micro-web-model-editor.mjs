@@ -75,7 +75,8 @@ const snapshot = {
             unclosed_policy: "tool_calls",
           },
           input_modalities: ["text", "image"],
-          native_tools: { image_generation: true, images_generations_api: false },
+          native_tools: { image_generation: true, images_generations_api: false,
+            web_search: { supported: true, enabled: false, protocol: "responses" } },
         },
         { name: "m-b" },
         {
@@ -89,7 +90,11 @@ const snapshot = {
 };
 
 let lastSaveBody = null;
+let nativeMode = "prefer";
 globalThis.fetch = (url, opts) => {
+  if (String(url).endsWith("/web/api/config/web-search")) {
+    return Promise.resolve({ ok: nativeMode !== "error", json: async () => ({ nativeMode }) });
+  }
   if (String(url).endsWith("/web/api/config") && !(opts && opts.method === "POST")) {
     return Promise.resolve({ json: () => Promise.resolve(snapshot) });
   }
@@ -113,6 +118,7 @@ mod.initProviderEditor();
 await cfgAdmin.loadConfigAdmin();
 await flush();
 mod.openProviderEditor("alpha");
+await flush();
 
 // ---- 1. 模型列表渲染 ----
 const listEl = $("cfg-model-list");
@@ -191,6 +197,26 @@ check("inline reasoning answer tags echoed",
 check("inline reasoning unclosed policy echoed",
   field("m-a", "inline_reasoning_unclosed_policy").value === "tool_calls", field("m-a", "inline_reasoning_unclosed_policy").value);
 check("native tool image_generation checked", field("m-a", "image_generation").checked === true, "unchecked");
+const searchField = field("m-a", "web_search");
+const searchHint = $(searchField.getAttribute("aria-describedby"));
+check("native search explicitly off", searchField.value === "false" && searchHint.textContent.includes("不会调用原生工具"));
+check("inherit label shows global policy", searchField.options[0].text.includes("当前：优先使用模型原生搜索"));
+searchField.value = "true";
+searchField.dispatchEvent(new window.Event("change", { bubbles: true }));
+check("native opt-in explains fees", searchHint.textContent.includes("额外计费"));
+async function refreshPolicy(mode) {
+  nativeMode = mode;
+  window.dispatchEvent(new window.Event("focus"));
+  await flush();
+}
+await refreshPolicy("adapters_only");
+check("adapter lock preserves override", searchField.disabled && searchField.value === "true" &&
+  searchHint.textContent.includes("解除强制") && listEl.textContent.includes("原生搜索优先（已暂停）"));
+await refreshPolicy("error");
+check("policy error does not imply off", searchField.disabled && searchHint.textContent.includes("无法读取"));
+await refreshPolicy("off");
+check("unlock restores model override", !searchField.disabled && searchField.value === "true" &&
+  searchField.options[0].text.includes("当前：默认使用独立适配器"));
 check("native tool images_api unchecked", field("m-a", "images_generations_api").checked === false, "checked");
 check("native capability stays checked", field("m-a", "supports_remote_compact").checked === true, "unchecked");
 
@@ -237,12 +263,17 @@ inlineAnswerTags.value = "final answer";
 const inlineUnclosed = field("m-a", "inline_reasoning_unclosed_policy");
 inlineUnclosed.value = "keep";
 inlineUnclosed.dispatchEvent(new window.Event("change", { bubbles: true }));
+await refreshPolicy("adapters_only");
+check("search stays locked during unrelated edits", field("m-a", "web_search").disabled);
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
 await flush(30);
+nativeMode = "off";
 
 check("save issued", lastSaveBody !== null, "no POST");
 if (lastSaveBody) {
   const caps = lastSaveBody.model_capabilities;
+  const search = caps["m-a"].native_tools.web_search;
+  check("native search enabled and protocol preserved", search.enabled && search.supported && search.protocol === "responses", search);
   check("model_capabilities payload used", !!caps && !lastSaveBody.reasoning, Object.keys(lastSaveBody));
   check("Codex saves version without host or stale custom UA", caps["m-a"].user_agent_mode === "codex" &&
     caps["m-a"].codex_version === "0.180.0" && !("user_agent" in caps["m-a"]), caps["m-a"]);

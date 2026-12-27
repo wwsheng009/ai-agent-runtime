@@ -66,6 +66,7 @@ export type ProviderModelDraft = {
   autoCompactTokenLimitText: string;
   autoCompactMode: ProviderAutoCompactMode | "";
   supportsRemoteCompact: boolean;
+  webSearch?: NonNullable<ProviderModelCapabilitySpec["native_tools"]>["web_search"];
   imageGeneration: boolean;
   imagesGenerationsApi: boolean;
 };
@@ -349,6 +350,9 @@ export function providerModelDraftFromCapabilityFields(
     : {};
   draft.imageGeneration = nativeTools.image_generation === true;
   draft.imagesGenerationsApi = nativeTools.images_generations_api === true;
+  if (isConfigRecord(nativeTools.web_search)) {
+    draft.webSearch = { ...nativeTools.web_search };
+  }
 
   for (const [key, value] of Object.entries(fields)) {
     if (!KNOWN_CAPABILITY_KEYS.has(key) && !NON_CAPABILITY_KEYS.has(key)) {
@@ -430,6 +434,7 @@ export function mergeProviderModelDraft(
     autoCompactMode: incoming.autoCompactMode || base.autoCompactMode,
     supportsRemoteCompact:
       base.supportsRemoteCompact || incoming.supportsRemoteCompact,
+    webSearch: base.webSearch ?? incoming.webSearch,
     imageGeneration: base.imageGeneration || incoming.imageGeneration,
     imagesGenerationsApi:
       base.imagesGenerationsApi || incoming.imagesGenerationsApi,
@@ -513,6 +518,7 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
   if (
     draft.reasoningModel ||
     draft.supportsRemoteCompact ||
+    draft.webSearch ||
     draft.imageGeneration ||
     draft.imagesGenerationsApi
   ) {
@@ -623,6 +629,9 @@ export function providerModelDraftToSpec(
     spec.supports_remote_compact = true;
   }
   const nativeTools: Record<string, unknown> = {};
+  if (draft.webSearch) {
+    nativeTools.web_search = { ...draft.webSearch };
+  }
   if (draft.imageGeneration) {
     nativeTools.image_generation = true;
   }

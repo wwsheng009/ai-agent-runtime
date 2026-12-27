@@ -2161,6 +2161,10 @@ body.sidebar-collapsed #sidebar {
 .cfg-model-editor-panel .cfg-item[hidden] { display: none; }
 #cfg-model-ua-note { overflow-wrap: anywhere; color: var(--fg2); font-size: 12px; }
 #cfg-model-ua-note.err { color: var(--red); }
+#cfg-model-search-note { overflow-wrap: anywhere; color: var(--fg2); font-size: 12px; line-height: 1.5; }
+.cfg-model-editor-panel select[data-field="web_search"] { min-height: 32px; font-size: 12px; }
+.cfg-model-editor-panel select[data-field="web_search"]:disabled { opacity: .65; cursor: not-allowed; }
+.cfg-model-editor-panel select[data-field="web_search"]:focus-visible { outline: 2px solid var(--accent); }
 /* 标签竖排：中文名一行、config key 另起一行。横排时 3 列栅格装不下
    default_reasoning_effort 这类长 key，会被省略号截断。 */
 .cfg-model-editor-panel .cfg-label {
@@ -2989,6 +2993,29 @@ body.sidebar-collapsed #sidebar {
 /* ---- MCP 页签：列表 / 新增编辑表单 / 启停与热重载 ----
    工具条、列表、空态复用 skills-* 与 config-* 现有类；这里只补按钮基样式、
    连接状态徽标与表单区微调（与 #tab-skills / #tab-config 保持同一视觉）。 */
+#tab-search { overflow: auto; padding: 10px 14px; font-size: 13px; }
+#search-settings { width: min(820px, 100%); }
+#search-settings fieldset, #search-settings details {
+  margin: 14px 0; min-width: 0; padding: 12px; border: 1px solid var(--border2); border-radius: 10px;
+}
+#search-settings legend, #search-settings summary { font-weight: 600; }
+#search-settings summary { cursor: pointer; }
+#search-settings p { color: var(--fg3); line-height: 1.6; overflow-wrap: anywhere; }
+#search-settings #search-override, #search-status.error { color: var(--red); }
+#tab-search button, #search-settings .search-grid :is(input, select) {
+  font: inherit; background: var(--bg3); color: var(--fg); border: 1px solid var(--border2);
+  border-radius: 6px; padding: 8px 10px; min-width: 0;
+}
+#tab-search button { cursor: pointer; }
+#tab-search .primary-btn { background: var(--accent); color: var(--userMsgFg, #fff); }
+#tab-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#search-settings .search-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr));
+  gap: 12px; margin: 10px 0;
+}
+#search-settings .search-grid label { display: grid; min-width: 0; gap: 5px; }
+#search-fallbacks { display: flex; flex-wrap: wrap; gap: 8px; }
+#search-fallbacks label:has(input:disabled) { opacity: 0.65; }
 #tab-mcp { padding-top: 8px; overflow: auto; }
 #tab-mcp button {
   cursor: pointer; font-family: inherit; font-size: 12px; padding: 4px 10px;

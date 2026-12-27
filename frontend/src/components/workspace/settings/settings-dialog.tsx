@@ -3,6 +3,7 @@ import {
   InfoIcon,
   NetworkIcon,
   PaletteIcon,
+  SearchIcon,
   Settings2Icon,
   ShieldIcon,
   SlidersHorizontalIcon,
@@ -30,12 +31,14 @@ import { GatewaySettingsPage } from "./gateway-settings-page";
 import { HarnessSettingsPage } from "./harness-settings-page";
 import { LocalizationSettings } from "./localization-settings";
 import { NotificationSettingsPage } from "./notification-settings-page";
+import { WebSearchSettingsPage } from "./web-search-settings-page";
 import { WorkspaceSettingsPage } from "./workspace-settings-page";
 
 export type SettingsSectionId =
   | "appearance"
   | "workspace"
   | "chat"
+  | "webSearch"
   | "notifications"
   | "harness"
   | "gateway"
@@ -132,6 +135,11 @@ export function SettingsDialog({
         id: "chat",
         label: t("sections.chat.label"),
         icon: SlidersHorizontalIcon,
+      },
+      {
+        id: "webSearch",
+        label: t("webSearch.title"),
+        icon: SearchIcon,
       },
       {
         id: "notifications",
@@ -265,6 +273,7 @@ export function SettingsDialog({
               <HarnessSettingsPage runtimeClient={runtimeClient} />
             ) : null}
             {activeSection === "gateway" ? <GatewaySettingsPage /> : null}
+            {activeSection === "webSearch" ? <WebSearchSettingsPage /> : null}
             {activeSection === "about" ? (
               <AboutSettingsPage
                 providerOptions={providerOptions}

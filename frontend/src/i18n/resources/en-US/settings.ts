@@ -3,6 +3,55 @@ import type { DeepStringShape } from "../shape";
 import type { zhSettings } from "../zh-CN/settings";
 
 export const enSettings = {
+  webSearch: {
+    title: "Web search",
+    description: "Both clients share these settings. Changes take effect on the next web_search call. Searches in progress are not affected.",
+    nativeMode: "Default search policy",
+    policy: {
+      off: {
+        label: "Use independent adapters by default",
+        hint: "Try the adapters below in order. Models with native search enabled under Model settings → Native tools still try native search first.",
+      },
+      prefer: {
+        label: "Prefer native model search",
+        hint: "Supported models try native search first. Extra charges may apply. If native search is unavailable or fails, adapters run in order. You can opt out per model.",
+      },
+      adapters_only: {
+        label: "Enforce independent adapters only",
+        hint: "No model can use native search, even if all adapters fail. Per-model search settings are locked and take effect again when you lift this restriction.",
+      },
+      force: {
+        label: "Force a native search attempt (legacy force)",
+        hint: "Try native search first unless overridden by the model. Extra charges may apply. Once you save another policy, you cannot reselect this legacy mode here.",
+      },
+    },
+    override: "Server environment variables override the search order or timeouts.",
+    primary: "Primary adapter",
+    count: "Default result count (1–10)",
+    noKey: "This adapter needs no API key.",
+    baseURL: "API base URL",
+    apiKey: "API key",
+    keepKey: "Configured, leave blank to keep",
+    newKey: "Enter a new key for this URL",
+    maxResults: "Adapter result limit (1–10)",
+    summaryLimit: "Summary characters (-1 off, 0 default, up to 800)",
+    model: "Search model",
+    secretHint: "Keys are saved in the local credential store and never shown. Alternatively set {{env}}. Save before switching adapters.",
+    reset: "Remove the saved key and restore the default URL and environment variable",
+    fallback: "Fallback adapters",
+    order: "Tried in selection order. Uncheck and select again to reorder. API charges may apply. Configure missing keys by saving each adapter as primary first.",
+    missing: " (not configured)",
+    advanced: "Timeouts and multiple queries",
+    requestTimeout: "Request timeout (ms)",
+    chainTimeout: "Chain timeout (ms)",
+    strict: "Strict multi-query mode",
+    save: "Save search settings",
+    loading: "Loading…",
+    saving: "Saving…",
+    saved: "Saved. Changes apply to the next search.",
+    failed: "Could not save search settings.",
+    retry: "Retry",
+  },
   dialog: {
     title: "Settings",
     backendConfig: "Backend config",

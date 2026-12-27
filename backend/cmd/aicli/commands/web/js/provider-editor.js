@@ -3,6 +3,7 @@
 
 import { configData, loadConfigAdmin, providerByName, setCfgStatus } from "./config-admin.js";
 import { configEl, esc, showToast } from "./util.js";
+import { loadSearchMode, searchPolicies } from "./web-search.js";
 
 // cfgModelDraft: model -> 完整 model_capabilities 草稿（面板内所有可编辑字段）。
 // 草稿是「未保存」的唯一真相：模型列表文本域改动、fetch-models 覆盖、面板编辑
@@ -10,6 +11,8 @@ import { configEl, esc, showToast } from "./util.js";
 var cfgModelDraft = {};
 var cfgModelSelected = "";    // 模型编辑器当前打开的模型
 var cfgModelFilter = "";      // 模型列表过滤词（小写）
+let cfgSearchMode;
+let searchModeRequest = 0;
 var cfgEditorSize = null;   // 弹窗用户调整过的尺寸 {w, h}，会话内记忆
 var cfgApiKeySaved = false;        // 当前编辑的 provider 是否已配置凭据
 var cfgApiKeySource = "";         // 凭据来源：inline / pool / key_store / oauth
@@ -120,6 +123,7 @@ export function openProviderEditor(name) {
   cfgModelDraft = {};
   cfgModelSelected = "";
   cfgModelFilter = "";
+  cfgSearchMode = undefined;
   fetchedModelMetadata = {};
   closeProtocolPopup();
   renderAssumedFetchedModels(null);
@@ -340,7 +344,11 @@ function showConfigEditor(show) {
   if (show) {
     positionConfigEditor();
     overlay.classList.add("active");
+    refreshSearchMode();
+    window.addEventListener("focus", refreshSearchMode);
   } else {
+    window.removeEventListener("focus", refreshSearchMode);
+    searchModeRequest++;
     closeProtocolPopup();
     // 收起模型编辑器：关闭时把面板里的输入收进草稿并清空选中项，避免下次
     // 打开（openProviderEditor 会重置草稿）时选中项与面板内容不一致。
@@ -348,6 +356,38 @@ function showConfigEditor(show) {
     cfgModelSelected = "";
     overlay.classList.remove("active");
   }
+}
+
+// 另一个客户端可能已改动策略。只更新搜索控件和说明，不重建当前模型草稿。
+async function refreshSearchMode() {
+  const request = ++searchModeRequest;
+  const mode = await loadSearchMode().catch(() => "error");
+  if (request !== searchModeRequest) return;
+  cfgSearchMode = mode;
+  updateModelSearchField();
+  for (const chip of document.querySelectorAll("#cfg-model-list .search-pref")) {
+    chip.textContent = searchPreferenceLabel();
+  }
+}
+
+function searchPreferenceLabel() {
+  return cfgSearchMode === "adapters_only" ? "原生搜索优先（已暂停）" : "原生搜索优先";
+}
+
+function updateModelSearchField() {
+  const field = configEl("cfg-model-editor")?.querySelector('[data-field="web_search"]');
+  if (!field) return;
+  const policy = searchPolicies[cfgSearchMode];
+  field.setAttribute("aria-describedby", "cfg-model-search-note");
+  field.options[0].textContent = policy ? `继承全局策略（当前：${policy.label}）` : "继承全局策略";
+  field.disabled = !policy || cfgSearchMode === "adapters_only";
+  const note = configEl("cfg-model-search-note");
+  if (!cfgSearchMode) note.textContent = "正在读取全局搜索策略…";
+  else if (!policy) note.textContent = "无法读取全局搜索策略，暂不能修改此项。请重新打开模型编辑器重试。";
+  else if (field.disabled) note.textContent = "「联网搜索」已设为「强制仅使用独立适配器」。此处显示的模型设置已保留，解除强制后恢复生效。";
+  else if (field.value === "true") note.textContent = "覆盖默认策略。请确认模型支持搜索：将使用此模型的 API Key，可能额外计费。不可用或失败时回退到独立适配器。";
+  else if (field.value === "false") note.textContent = "此模型只使用「联网搜索」页的适配器，即使全局优先使用原生搜索也不会调用原生工具。";
+  else note.textContent = "跟随「联网搜索」页的策略。只有模型支持且凭据可用时，才会调用原生工具。";
 }
 
 // ---------------------------------------------------------------------------
@@ -548,6 +588,7 @@ function providerModelDraft(provider, model) {
       readInlineReasoningDraft(draft, m.inline_reasoning);
       draft.input_modalities = (m.input_modalities || []).slice();
       var tools = m.native_tools || {};
+      draft.web_search = tools.web_search && { ...tools.web_search };
       draft.image_generation = !!tools.image_generation;
       draft.images_generations_api = !!tools.images_generations_api;
       found = draft;
@@ -582,6 +623,7 @@ function modelDraftFromMetadata(meta) {
   readInlineReasoningDraft(draft, meta.inline_reasoning);
   draft.input_modalities = (meta.input_modalities || []).slice();
   var tools = meta.native_tools || {};
+  draft.web_search = tools.web_search && { ...tools.web_search };
   draft.image_generation = !!tools.image_generation;
   draft.images_generations_api = !!tools.images_generations_api;
   return draft;
@@ -719,7 +761,7 @@ function uniqueModels(models) {
 function modelDraftIsEmpty(d) {
   if (!d) { return true; }
   if (d.user_agent_mode || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
-  if (d.reasoning_model || d.supports_remote_compact || d.image_generation || d.images_generations_api) { return false; }
+  if (d.reasoning_model || d.supports_remote_compact || d.web_search || d.image_generation || d.images_generations_api) { return false; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { return false; }
   if (effectiveInlineReasoningMode(d)) { return false; }
   if ((d.reasoning_efforts || []).length) { return false; }
@@ -754,6 +796,7 @@ function modelSummaryChips(model, d) {
   if (effectiveInlineReasoningMode(d)) { add("内联思考", "reasoning"); }
   if ((d.input_modalities || []).length) { add(d.input_modalities.join("/"), "modalities"); }
   if (d.image_generation) { add("图像生成", "tool"); }
+  if (d.web_search?.enabled) { add(searchPreferenceLabel(), "tool search-pref"); }
   if (d.images_generations_api) { add("images API", "tool"); }
   if (d.user_agent_mode === "codex") { add("Codex UA", "contract"); }
   else if (d.user_agent_mode === "custom") { add("自定义 UA", "contract"); }
@@ -1155,6 +1198,13 @@ function renderModelEditorPanel() {
     ) +
     section("能力与契约", grid(
       modalitiesField(d.input_modalities, d.image_generation) +
+      '<div class="cfg-item-wide">' +
+      selectField("web_search", "联网搜索", String(d.web_search?.enabled ?? ""), [
+        { value: "", label: "继承全局策略" },
+        { value: "true", label: "此模型支持搜索，优先使用原生工具" },
+        { value: "false", label: "仅使用独立适配器" }
+      ]) +
+      '<p class="cfg-model-note" id="cfg-model-search-note" aria-live="polite"></p></div>' +
       '<label class="cfg-item cfg-item-wide">' + labelOf("端点契约", "replay_reasoning_content") +
       '<select data-field="replay_reasoning_content">' +
       '<option value=""' + (d.replay_reasoning_content === null ? " selected" : "") + ">未声明（按名称启发式）</option>" +
@@ -1172,6 +1222,7 @@ function renderModelEditorPanel() {
 
   panel.innerHTML = head + '<div class="cfg-model-editor-body">' + body + "</div>";
   refreshModelUserAgent(panel, false);
+  updateModelSearchField();
 }
 
 // 面板头显示的「已配置 N 项」：统计非空字段，让用户一眼看出该模型配了多少。
@@ -1195,6 +1246,7 @@ function modelConfiguredCount(d) {
   if (effectiveInlineReasoningMode(d)) { n++; }
   if (d.input_modalities && d.input_modalities.length) { n++; }
   if (d.image_generation) { n++; }
+  if (d.web_search) { n++; }
   if (d.images_generations_api) { n++; }
   return n;
 }
@@ -1212,6 +1264,15 @@ function collectModelDrafts() {
     // 仅浏览未配置的模型时不写入 inherit，以免屏蔽模型卡的默认值。
     if (field === "user_agent_mode" && !d.user_agent_mode && el.value === "inherit") { continue; }
     if (el.type === "checkbox") { d[field] = el.checked; }
+    else if (field === "web_search") {
+      if (el.disabled) continue; // A policy lock must not rewrite the model preference.
+      if (el.value === "") {
+        if (d.web_search) delete d.web_search.enabled;
+      } else {
+        d.web_search = { ...d.web_search, enabled: el.value === "true" };
+        if (d.web_search.enabled) d.web_search.supported = true;
+      }
+    }
     else if (field === "replay_reasoning_content" || field === "prefer_websockets") {
       d[field] = el.value === "" ? null : el.value === "true";
     } else if (field === "reasoning_efforts" || field === "input_modalities") {
@@ -1304,6 +1365,7 @@ function saveProvider(ev) {
       inline_reasoning: inlineReasoningPayload(d),
       input_modalities: (d.input_modalities || []).slice(),
       native_tools: {
+        web_search: d.web_search,
         image_generation: !!d.image_generation,
         images_generations_api: !!d.images_generations_api
       }
@@ -1950,9 +2012,10 @@ export function initProviderEditor() {
       // 文本+图像同时具备）。change 先于切换模型/保存触发，所以隐藏输入
       // 在 collectModelDrafts 读到的一定是最新值。
       modelPanel.addEventListener("change", function (e) {
-        if (e.target.matches('[data-field="auto_compact_mode"], [data-field="supports_remote_compact"]')) {
+        if (e.target.matches('[data-field="web_search"], [data-field="auto_compact_mode"], [data-field="supports_remote_compact"]')) {
           collectModelDrafts();
           var draft = cfgModelDraft[cfgModelSelected];
+          if (e.target.dataset.field === "web_search") updateModelSearchField();
           var count = modelConfiguredCount(draft);
           modelPanel.querySelector(".cfg-model-editor-sub").textContent = count ? "已配置 " + count + " 项" : "未配置";
           renderModelList(currentModels());
