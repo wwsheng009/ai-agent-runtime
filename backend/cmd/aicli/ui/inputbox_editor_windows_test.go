@@ -111,50 +111,108 @@ func TestConsoleKeyEventCanProduceInputAcceptsCtrlVClipboardShortcut(t *testing.
 	}
 }
 
-func TestConsoleKeyEventRecognizesShiftEnterAsNewline(t *testing.T) {
-	shiftEnter := &consoleKeyEventRecord{
-		KeyDown:         1,
-		VirtualKeyCode:  windowsVKReturn,
-		UnicodeChar:     '\r',
-		ControlKeyState: windowsShiftPressed,
-	}
-	if !consoleKeyEventIsModifiedEnterDown(shiftEnter) {
-		t.Fatal("expected Shift+Enter console event to insert a newline")
-	}
-	plainEnter := *shiftEnter
-	plainEnter.ControlKeyState = 0
-	if consoleKeyEventIsModifiedEnterDown(&plainEnter) {
-		t.Fatal("expected plain Enter to retain submit behavior")
+func TestConsoleKeyEventModifiedEnter(t *testing.T) {
+	for _, tc := range []struct {
+		state uint32
+		want  editorKeyKind
+	}{
+		{0, editorKeyEnter},
+		{windowsShiftPressed, editorKeyInsertNewline},
+		{windowsLeftCtrlPressed, editorKeyInsertNewline},
+		{windowsLeftCtrlPressed | windowsShiftPressed, editorKeyInsertNewline},
+		{windowsLeftCtrlPressed | windowsLeftAltPressed | windowsShiftPressed, editorKeyInsertNewline},
+		{windowsLeftAltPressed, editorKeyIgnore},
+		{windowsRightAltPressed, editorKeyIgnore},
+		{windowsLeftCtrlPressed | windowsLeftAltPressed, editorKeyIgnore},
+		{windowsRightCtrlPressed | windowsRightAltPressed, editorKeyIgnore},
+		{windowsShiftPressed | windowsLeftAltPressed, editorKeyIgnore},
+		{windowsShiftPressed | windowsRightAltPressed, editorKeyIgnore},
+	} {
+		enter := consoleKeyRecord(true, windowsVKReturn, '\r')
+		consoleRecordKey(&enter).ControlKeyState = tc.state
+		key, n, ok := specialConsoleKey([]consoleInputRecord{enter, consoleKeyRecord(true, 0, 'x')})
+		if tc.want == editorKeyEnter {
+			if ok || n != 0 {
+				t.Fatal("plain Enter must remain available to the byte reader")
+			}
+		} else if !ok || n != 1 || key.kind != tc.want {
+			t.Fatalf("modifier %#x: key=%+v count=%d ok=%v want kind=%v", tc.state, key, n, ok, tc.want)
+		}
 	}
 }
 
-func TestConsoleKeyEventRecognizesCtrlAltEnterWithoutStealingAltEnter(t *testing.T) {
-	key := &consoleKeyEventRecord{KeyDown: 1, VirtualKeyCode: windowsVKReturn, UnicodeChar: '\r',
-		ControlKeyState: windowsLeftCtrlPressed | windowsLeftAltPressed}
-	if !consoleKeyEventIsCtrlAltEnterDown(key) {
-		t.Fatal("Ctrl+Alt+Enter must be recognized as steer")
+func TestSpecialConsoleKeyAcrossConPTYPolls(t *testing.T) {
+	ctrlAlt := uint32(windowsLeftCtrlPressed | windowsLeftAltPressed)
+	shiftAlt := uint32(windowsShiftPressed | windowsLeftAltPressed)
+	modified := func(down bool, vk, char uint16, state uint32) consoleInputRecord {
+		record := consoleKeyRecord(down, vk, char)
+		consoleRecordKey(&record).ControlKeyState = state
+		return record
 	}
-	key.ControlKeyState = windowsRightCtrlPressed | windowsRightAltPressed
-	if !consoleKeyEventIsCtrlAltEnterDown(key) {
-		t.Fatal("right Ctrl+Alt+Enter must also be recognized")
-	}
-	for _, modifier := range []uint32{
-		0,
-		windowsLeftAltPressed,
-		windowsShiftPressed,
-		windowsLeftCtrlPressed,
-		windowsLeftCtrlPressed | windowsShiftPressed,
-		windowsLeftCtrlPressed | windowsLeftAltPressed | windowsShiftPressed,
+	alt := modified(true, windowsVKMenu, 0, shiftAlt)
+	esc := consoleKeyRecord(true, 0, '\x1b')
+	cr := consoleKeyRecord(true, 0, '\r')
+	lf := consoleKeyRecord(true, 0, '\n')
+	text := consoleKeyRecord(true, 0, 'a')
+	for _, tc := range []struct {
+		name    string
+		records []consoleInputRecord
+		consume int
+		ok      bool
+		kind    editorKeyKind
+	}{
+		{"native alt without unicode", []consoleInputRecord{modified(true, windowsVKReturn, 0, windowsLeftAltPressed), text}, 1, true, editorKeyIgnore},
+		{"keep held modifiers", []consoleInputRecord{modified(true, windowsVKShift, 0, windowsShiftPressed), alt}, 1, false, editorKeyIgnore},
+		{"shift lf", []consoleInputRecord{modified(true, windowsVKShift, 0, windowsShiftPressed), lf, text}, 2, true, editorKeyInsertNewline},
+		{"shift alt esc cr", []consoleInputRecord{alt, esc, cr, text}, 3, true, editorKeyIgnore},
+		{"ctrl alt lf", []consoleInputRecord{modified(true, windowsVKMenu, 0, ctrlAlt), lf, text}, 2, true, editorKeyIgnore},
+		{"adjacent release", []consoleInputRecord{lf, modified(false, windowsVKReturn, '\n', ctrlAlt)}, 1, true, editorKeyIgnore},
+		{"release alone", []consoleInputRecord{modified(false, windowsVKReturn, '\r', shiftAlt)}, 1, false, editorKeyIgnore},
+		{"released modifier", []consoleInputRecord{alt, consoleKeyRecord(false, windowsVKMenu, 0), cr}, 2, false, editorKeyIgnore},
+		{"esc cr", []consoleInputRecord{esc, cr, text}, 2, true, editorKeyIgnore},
+		{"esc lf", []consoleInputRecord{esc, lf, text}, 2, true, editorKeyIgnore},
+		{"esc crlf", []consoleInputRecord{esc, cr, lf, text}, 3, true, editorKeyIgnore},
+		{"plain lf", []consoleInputRecord{lf}, 0, false, editorKeyIgnore},
+		{"unrelated escape", []consoleInputRecord{alt, esc, text}, 1, false, editorKeyIgnore},
+		{"ordinary text first", []consoleInputRecord{text, alt, esc, cr}, 0, false, editorKeyIgnore},
+		{"ctrl g", []consoleInputRecord{modified(true, windowsVKG, 0x07, windowsLeftCtrlPressed)}, 1, true, editorKeySteer},
+		{"ctrl g without unicode", []consoleInputRecord{modified(true, windowsVKG, 0, windowsRightCtrlPressed)}, 1, true, editorKeySteer},
 	} {
-		key.ControlKeyState = modifier
-		if consoleKeyEventIsCtrlAltEnterDown(key) {
-			t.Fatalf("unexpected Ctrl+Alt+Enter for modifier %#x", modifier)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			key, count, ok := specialConsoleKey(tc.records)
+			if ok != tc.ok || count != tc.consume || (ok && key.kind != tc.kind) {
+				t.Fatalf("specialConsoleKey: key=%+v count=%d ok=%v", key, count, ok)
+			}
+		})
 	}
-	// Alt-only must remain available to Windows / the terminal (fullscreen).
-	key.ControlKeyState = windowsLeftAltPressed
-	if consoleKeyEventIsCtrlAltEnterDown(key) {
-		t.Fatal("Alt+Enter must not be captured by the steer shortcut")
+}
+
+func TestConsoleRuneBeforeModifiedKeyPreservesDraft(t *testing.T) {
+	enter := consoleKeyRecord(true, windowsVKReturn, '\r')
+	consoleRecordKey(&enter).ControlKeyState = windowsLeftAltPressed | windowsShiftPressed
+	text := consoleKeyRecord(true, 0, '你')
+	if r, n := consoleRuneBeforeModifiedKey([]consoleInputRecord{text, enter}); r != '你' || n != 1 {
+		t.Fatalf("text before modified Enter = %q, count=%d", r, n)
+	}
+	alt := consoleKeyRecord(true, windowsVKMenu, 0)
+	consoleRecordKey(&alt).ControlKeyState = windowsLeftAltPressed | windowsLeftCtrlPressed
+	flattened := []consoleInputRecord{text, text, alt, consoleKeyRecord(true, 0, '\n')}
+	if r, n := consoleRuneBeforeModifiedKey(flattened); r != '你' || n != 1 {
+		t.Fatalf("text before ConPTY modified Enter = %q, count=%d", r, n)
+	}
+	pair := []consoleInputRecord{consoleKeyRecord(true, 0, 0xD83D), consoleKeyRecord(true, 0, 0xDE00), enter}
+	if r, n := consoleRuneBeforeModifiedKey(pair); r != '😀' || n != 2 {
+		t.Fatalf("surrogate pair before modified Enter = %q, count=%d", r, n)
+	}
+	ctrlG := consoleKeyRecord(true, windowsVKG, 0x07)
+	consoleRecordKey(&ctrlG).ControlKeyState = windowsLeftCtrlPressed
+	if r, n := consoleRuneBeforeModifiedKey([]consoleInputRecord{text, ctrlG}); r != '你' || n != 1 {
+		t.Fatalf("text before Ctrl+G = %q, count=%d", r, n)
+	}
+	for _, records := range [][]consoleInputRecord{{text, text}, {text, alt}, {consoleKeyRecord(true, 0, '\x1b'), text, enter}} {
+		if _, n := consoleRuneBeforeModifiedKey(records); n != 0 {
+			t.Fatal("ordinary input and escape sequences must stay with the byte reader")
+		}
 	}
 }
 

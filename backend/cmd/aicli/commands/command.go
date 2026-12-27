@@ -380,6 +380,10 @@ func handleCommand(session *ChatSession, command string, noInteractive bool) boo
 	if commandMatches(cmdLower, "/hotkeys") {
 		return handleHotkeysCommand(session, command)
 	}
+	if commandMatches(cmdLower, "/keytest") {
+		_ = renderChatCommandResult(session, executeStructuredKeytestCommand(session, command), noInteractive)
+		return false
+	}
 	if commandMatches(cmdLower, "/trust") {
 		return handleTrustCommand(session, command)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -17,7 +18,11 @@ const (
 	maxSpecialConsoleInputScan  = 64
 	windowsClipboardUnicodeText = 13
 	windowsVKV                  = 0x56
+	windowsVKG                  = 0x47
 	windowsVKReturn             = 0x0D
+	windowsVKShift              = 0x10
+	windowsVKControl            = 0x11
+	windowsVKMenu               = 0x12
 	windowsShiftPressed         = 0x0010
 	windowsLeftAltPressed       = 0x0002
 	windowsRightAltPressed      = 0x0001
@@ -172,7 +177,7 @@ func consoleKeyEventCanProduceInput(key *consoleKeyEventRecord) bool {
 	if key.UnicodeChar != 0 {
 		return true
 	}
-	if key.VirtualKeyCode == windowsVKV && key.ControlKeyState&(windowsLeftCtrlPressed|windowsRightCtrlPressed) != 0 {
+	if consoleKeyEventIsCtrlVDown(key) || consoleKeyEventIsCtrlGDown(key) {
 		return true
 	}
 	switch key.VirtualKeyCode {
@@ -205,72 +210,145 @@ func platformConsumeSpecialInteractiveKey(fd int) (editorKey, bool, error) {
 	if err != nil || len(records) == 0 {
 		return editorKey{}, false, err
 	}
-	noiseRecords := 0
-	for i := range records {
-		if records[i].EventType == consoleKeyEventType {
-			key := (*consoleKeyEventRecord)(unsafe.Pointer(&records[i].Event[0]))
-			if consoleKeyEventIsCtrlAltEnterDown(key) {
-				for consumed := 0; consumed <= i; consumed++ {
-					if err := readConsoleInputRecord(handle); err != nil {
-						return editorKey{}, false, err
-					}
-				}
-				return editorKey{kind: editorKeySteer}, true, nil
-			}
-			if consoleKeyEventIsModifiedEnterDown(key) {
-				for consumed := 0; consumed <= i; consumed++ {
-					if err := readConsoleInputRecord(handle); err != nil {
-						return editorKey{}, false, err
-					}
-				}
-				return editorKey{kind: editorKeyInsertNewline}, true, nil
-			}
-			if consoleKeyEventIsCtrlVDown(key) {
-				for consumed := 0; consumed <= i; consumed++ {
-					if err := readConsoleInputRecord(handle); err != nil {
-						return editorKey{}, false, err
-					}
-				}
-				return editorKey{kind: editorKeyPasteClipboard, fromConsoleCtrlV: true}, true, nil
-			}
+	key, count, ok := specialConsoleKey(records)
+	if !ok && count < len(records) {
+		if r, n := consoleRuneBeforeModifiedKey(records[count:]); n > 0 {
+			key, count, ok = editorKey{kind: editorKeyRune, r: r}, count+n, true
 		}
-		if consoleInputRecordCanProduceInput(records[i]) {
-			if err := consumeConsoleInputRecords(handle, noiseRecords); err != nil {
-				return editorKey{}, false, err
-			}
-			return editorKey{}, false, nil
-		}
-		noiseRecords++
 	}
-	if err := consumeConsoleInputRecords(handle, noiseRecords); err != nil {
+	if err := consumeConsoleInputRecords(handle, count); err != nil {
 		return editorKey{}, false, err
 	}
-	return editorKey{}, false, nil
+	return key, ok, nil
 }
 
-func consoleKeyEventIsModifiedEnterDown(key *consoleKeyEventRecord) bool {
-	return key != nil &&
-		key.KeyDown != 0 &&
-		key.VirtualKeyCode == windowsVKReturn &&
-		key.ControlKeyState&windowsShiftPressed != 0
-}
-
-func consoleKeyEventIsCtrlAltEnterDown(key *consoleKeyEventRecord) bool {
-	if key == nil || key.KeyDown == 0 || key.VirtualKeyCode != windowsVKReturn {
-		return false
-	}
-	ctrl := key.ControlKeyState&(windowsLeftCtrlPressed|windowsRightCtrlPressed) != 0
-	alt := key.ControlKeyState&(windowsLeftAltPressed|windowsRightAltPressed) != 0
-	shift := key.ControlKeyState&windowsShiftPressed != 0
-	return ctrl && alt && !shift
-}
-
-func consoleInputRecordCanProduceInput(record consoleInputRecord) bool {
+func consoleRecordKey(record *consoleInputRecord) *consoleKeyEventRecord {
 	if record.EventType != consoleKeyEventType {
-		return false
+		return nil
 	}
-	key := (*consoleKeyEventRecord)(unsafe.Pointer(&record.Event[0]))
-	return consoleKeyEventCanProduceInput(key)
+	return (*consoleKeyEventRecord)(unsafe.Pointer(&record.Event[0]))
+}
+
+// ReadConsole can coalesce the end of a draft with Ctrl+G or modified Enter.
+// In that case consume one printable rune, leaving the modifier records in
+// the console for the next poll. Don't split escape sequences or repeats.
+func consoleRuneBeforeModifiedKey(records []consoleInputRecord) (rune, int) {
+	if len(records) < 2 {
+		return 0, 0
+	}
+	first := consoleRecordKey(&records[0])
+	if first == nil || first.KeyDown == 0 || first.RepeatCount > 1 || first.UnicodeChar < ' ' || first.UnicodeChar == 127 {
+		return 0, 0
+	}
+	for i := 1; i < len(records); i++ {
+		// Use the same decoder for native and flattened ConPTY events.
+		key, skipped, ok := specialConsoleKey(records[i:])
+		if !ok {
+			i += skipped
+			continue
+		}
+		// Even an ignored modified Enter would become plain Enter in ReadConsole.
+		if key.kind != editorKeySteer && key.kind != editorKeyInsertNewline && key.kind != editorKeyIgnore {
+			continue
+		}
+		r := rune(first.UnicodeChar)
+		if !utf16.IsSurrogate(r) {
+			return r, 1
+		}
+		next := consoleRecordKey(&records[1])
+		if next != nil && next.KeyDown != 0 && next.RepeatCount <= 1 {
+			if pair := utf16.DecodeRune(r, rune(next.UnicodeChar)); pair != '\uFFFD' {
+				return pair, 2
+			}
+		}
+		return 0, 0
+	}
+	return 0, 0
+}
+
+// Only inspect the first input-producing key. Leave unrelated input to Read.
+func specialConsoleKey(records []consoleInputRecord) (editorKey, int, bool) {
+	modifier := -1
+	for i := range records {
+		key := consoleRecordKey(&records[i])
+		if key == nil {
+			continue
+		}
+		if !consoleKeyEventCanProduceInput(key) {
+			modifier = -1
+			switch key.VirtualKeyCode {
+			case windowsVKShift, windowsVKControl, windowsVKMenu:
+				if key.KeyDown != 0 {
+					modifier = i
+				}
+			}
+			continue
+		}
+		if consoleKeyEventIsCtrlVDown(key) {
+			return editorKey{kind: editorKeyPasteClipboard, fromConsoleCtrlV: true}, i + 1, true
+		}
+		if consoleKeyEventIsCtrlGDown(key) {
+			return editorKey{kind: editorKeySteer, chord: "ctrl+g"}, i + 1, true
+		}
+		end := i
+		state := key.ControlKeyState
+		if key.VirtualKeyCode == 0 {
+			// ConPTY with VT input flattens VK_RETURN down to LF or ESC CR
+			// with no modifiers. Recover only from this console's key events.
+			if key.UnicodeChar == '\x1b' && i+1 < len(records) {
+				end++
+				key = consoleRecordKey(&records[end])
+			}
+			if key == nil || key.KeyDown == 0 || key.VirtualKeyCode != 0 || (key.UnicodeChar != '\r' && key.UnicodeChar != '\n') {
+				return editorKey{}, i, false
+			}
+			if end != i {
+				// The ESC prefix itself encodes Alt, even without a modifier record.
+				state |= windowsLeftAltPressed
+			}
+			state |= key.ControlKeyState
+			if modifier >= 0 {
+				state |= consoleRecordKey(&records[modifier]).ControlKeyState
+			} else if end+1 < len(records) {
+				up := consoleRecordKey(&records[end+1])
+				if up != nil && up.KeyDown == 0 && up.VirtualKeyCode == windowsVKReturn {
+					state |= up.ControlKeyState
+				}
+			}
+		} else if key.VirtualKeyCode != windowsVKReturn {
+			return editorKey{}, i, false
+		}
+		kind := consoleEnterKind(state)
+		if kind == editorKeyEnter {
+			return editorKey{}, i, false
+		}
+		if kind == editorKeyIgnore && key.VirtualKeyCode == 0 && key.UnicodeChar == '\r' && end+1 < len(records) {
+			if next := consoleRecordKey(&records[end+1]); next != nil && next.KeyDown != 0 && next.VirtualKeyCode == 0 && next.UnicodeChar == '\n' {
+				end++
+			}
+		}
+		return editorKey{kind: kind}, end + 1, true
+	}
+	// A user can hold the modifiers across multiple readiness polls. Keep
+	// the latest state until a key arrives, without filling the peek window.
+	if modifier >= 0 && len(records)-modifier < maxSpecialConsoleInputScan {
+		return editorKey{}, modifier, false
+	}
+	return editorKey{}, len(records), false
+}
+
+func consoleEnterKind(state uint32) editorKeyKind {
+	shift := state&windowsShiftPressed != 0
+	ctrl := state&(windowsLeftCtrlPressed|windowsRightCtrlPressed) != 0
+	alt := state&(windowsLeftAltPressed|windowsRightAltPressed) != 0
+	// Leave the existing Ctrl+Shift chord unchanged, with or without Alt.
+	if alt && !(ctrl && shift) {
+		return editorKeyIgnore
+	}
+	if shift || ctrl {
+		return editorKeyInsertNewline
+	}
+	return editorKeyEnter
 }
 
 func consoleKeyEventIsCtrlVDown(key *consoleKeyEventRecord) bool {
@@ -279,6 +357,14 @@ func consoleKeyEventIsCtrlVDown(key *consoleKeyEventRecord) bool {
 		key.UnicodeChar == 0 &&
 		key.VirtualKeyCode == windowsVKV &&
 		key.ControlKeyState&(windowsLeftCtrlPressed|windowsRightCtrlPressed) != 0
+}
+
+func consoleKeyEventIsCtrlGDown(key *consoleKeyEventRecord) bool {
+	return key != nil &&
+		key.KeyDown != 0 &&
+		key.VirtualKeyCode == windowsVKG &&
+		key.ControlKeyState&(windowsLeftCtrlPressed|windowsRightCtrlPressed) != 0 &&
+		(key.UnicodeChar == 0 || key.UnicodeChar == 0x07)
 }
 
 func readConsoleInputRecord(handle windows.Handle) error {

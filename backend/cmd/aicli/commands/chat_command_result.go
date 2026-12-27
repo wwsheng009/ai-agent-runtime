@@ -363,6 +363,9 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 	if commandMatches(cmdLower, "/hotkeys") {
 		return executeStructuredHotkeysCommand(session, command), true, nil
 	}
+	if commandMatches(cmdLower, "/keytest") {
+		return executeStructuredKeytestCommand(session, command), true, nil
+	}
 	// /shell and /cmd are fully migrated: the command runs captured and the
 	// result is rendered as one unified command cell, then the output is
 	// shared with the AI through the post-commit send effect. They must be

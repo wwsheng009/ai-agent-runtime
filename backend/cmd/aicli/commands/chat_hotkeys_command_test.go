@@ -82,12 +82,19 @@ func TestHotkeysCommandListsEffectiveBindingsAndUserOverride(t *testing.T) {
 		"[用户覆盖]",
 		"app.transcript.pager",
 		"固定快捷键",
+		"ctrl+g",
+		"shift+enter / ctrl+enter",
 		"keybindings.json",
 		"本终端:",
 		"剪贴板图片",
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("/hotkeys 输出缺少 %q:\n%s", want, output)
+		}
+	}
+	for _, removed := range []string{"alt+enter", "ctrl+o"} {
+		if strings.Contains(strings.ToLower(output), removed) {
+			t.Fatalf("/hotkeys 仍列出已移除的 %q", removed)
 		}
 	}
 }

@@ -56,24 +56,24 @@ func Detect(getenv func(string) string, goos string, stdoutIsTTY bool) Capabilit
 	switch kind {
 	case KindLegacyConsole:
 		caps.ShiftTab = Support{false, "传统 conhost 常吞掉 CSI Z；请用 alt+m 或 /permission-mode"}
-		caps.ModifiedEnter = Support{false, "conhost 不上报 CSI 13;2u；请用 ctrl+j / ctrl+o 换行"}
+		caps.ModifiedEnter = Support{false, "conhost 不上报 CSI 13;2u，换行依赖原生按键事件"}
 		caps.BracketedPaste = Support{false, "conhost 不识别 2004 序列，粘贴按普通输入插入"}
 	case KindVSCode:
 		caps.ShiftTab = Support{true, "CSI Z 可用；IDE 可能抢占该组合键，失效时请用 alt+m"}
-		caps.ModifiedEnter = Support{true, "支持 CSI 13;2u 的 IDE 终端；ctrl+j / ctrl+o 始终可用"}
+		caps.ModifiedEnter = Support{true, "依赖 IDE 将 shift+enter 传给终端"}
 		caps.BracketedPaste = Support{true, "已启用 bracketed paste"}
 	case KindMintty:
 		caps.ShiftTab = Support{true, "CSI Z 可用"}
 		caps.AltM = Support{true, "ESC+m；若终端把 Alt 设为 Meta 前缀仍可识别"}
-		caps.ModifiedEnter = Support{true, "依赖终端对 CSI 13;2u 的透传；ctrl+j / ctrl+o 始终可用"}
+		caps.ModifiedEnter = Support{true, "依赖终端对 CSI 13;2u 的透传"}
 		caps.BracketedPaste = Support{true, "已启用 bracketed paste"}
 	case KindWindowsTerminal, KindWSL, KindWezTerm, KindConEmu, KindITerm2, KindAppleTerminal, KindXterm:
 		caps.ShiftTab = Support{true, "CSI Z 可用"}
-		caps.ModifiedEnter = Support{true, "支持 modified-enter；ctrl+j / ctrl+o 始终可用"}
+		caps.ModifiedEnter = Support{true, "终端传递修饰键时可用 shift+enter 换行"}
 		caps.BracketedPaste = Support{true, "已启用 bracketed paste"}
 	default:
 		caps.ShiftTab = Support{false, "未识别的终端：默认不承诺 shift+tab，请用 alt+m 或 /permission-mode"}
-		caps.ModifiedEnter = Support{true, "按 modified-enter 处理；ctrl+j / ctrl+o 始终可用"}
+		caps.ModifiedEnter = Support{true, "未识别的终端：可用 /keytest 检查 shift+enter"}
 		caps.BracketedPaste = Support{true, "已启用 bracketed paste"}
 	}
 

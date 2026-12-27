@@ -61,12 +61,14 @@ func TestDecodeInteractiveKeyMarksLoneCarriageReturnEnter(t *testing.T) {
 	}
 }
 
-func TestDecodeInteractiveKey_ModifiedEnterAndCtrlOInsertNewline(t *testing.T) {
+func TestDecodeInteractiveKey_ModifiedEnterInsertsNewline(t *testing.T) {
 	sequences := [][]byte{
 		[]byte("\x1b[13;2u"),
+		[]byte("\x1b[13;2:1u"),
+		[]byte("\x1b[13;2~"),
 		[]byte("\x1b[27;2;13~"),
-		{0x1b, '\r'},
-		{15},
+		[]byte("\x1b[13;5u"),
+		[]byte("\x1b[27;5;13~"),
 	}
 	for _, sequence := range sequences {
 		decoded, ok := decodeInteractiveKey(sequence)
@@ -76,38 +78,70 @@ func TestDecodeInteractiveKey_ModifiedEnterAndCtrlOInsertNewline(t *testing.T) {
 	}
 }
 
-func TestReadInteractiveLine_CtrlAltEnterSteersOnlyWhenBusyCaptureOptsIn(t *testing.T) {
-	for _, sequence := range []string{"\x1b[13;7u", "\x1b[13;7:1u", "\x1b[27;7;13~"} {
-		var output bytes.Buffer
-		line, err := readInteractiveLineWithHooks(strings.NewReader("follow-up"+sequence), &output, UserPromptText(0), nil, nil,
-			&LineEditorHooks{SteerOnCtrlAltEnter: true}, false, false)
-		if !errors.Is(err, ErrInteractiveInputSteerRequested) || line != "follow-up" {
-			t.Fatalf("%q: line=%q, err=%v", sequence, line, err)
+func TestDecodeInteractiveKey_IgnoresCtrlOAndAltEnterChords(t *testing.T) {
+	for _, sequence := range []string{
+		"\x0f", "\x1b[111;5u", "\x1b[27;5;111~",
+		"\x1b\r", "\x1b\n", "\x1b\r\n",
+		"\x1b[13;3u", "\x1b[13;3:1u", "\x1b[13;3~", "\x1b[27;3;13~",
+		"\x1b[13;4u", "\x1b[13;4:1u", "\x1b[13;4~", "\x1b[27;4;13~",
+		"\x1b[13;7u", "\x1b[13;7:1u", "\x1b[13;7~", "\x1b[27;7;13~",
+	} {
+		decoded, ok := decodeInteractiveKey([]byte(sequence + "x"))
+		if !ok || decoded.key.kind != editorKeyIgnore || decoded.key.chord != "" || decoded.consumed != len(sequence) {
+			t.Fatalf("expected to ignore exactly %q, got %+v ok=%t", sequence, decoded, ok)
 		}
-		line, err = readInteractiveLineWithHooks(strings.NewReader("first"+sequence+"second\n"), &output, UserPromptText(0), nil, nil,
-			&LineEditorHooks{}, false, false)
-		if err != nil || line != "first\nsecond" {
-			t.Fatalf("non-busy %q: line=%q, err=%v", sequence, line, err)
-		}
-	}
-	var output bytes.Buffer
-	line, err := readInteractiveLineWithHooks(strings.NewReader("first\x1b[13;2:1usecond\n"), &output, UserPromptText(0), nil, nil,
-		&LineEditorHooks{SteerOnCtrlAltEnter: true}, false, false)
-	if err != nil || line != "first\nsecond" {
-		t.Fatalf("Shift+Enter event-type sequence must remain newline: line=%q err=%v", line, err)
-	}
-	line, err = readInteractiveLineWithHooks(strings.NewReader("first\x1b[13;3usecond\n"), &output, UserPromptText(0), nil, nil,
-		&LineEditorHooks{SteerOnCtrlAltEnter: true}, false, false)
-	if err != nil || line != "first\nsecond" {
-		t.Fatalf("Alt+Enter must remain newline and not steer: line=%q err=%v", line, err)
 	}
 }
 
-func TestReadInteractiveLine_PastedCtrlAltEnterDoesNotSteer(t *testing.T) {
-	var output bytes.Buffer
-	line, err := readInteractiveLineWithHooks(strings.NewReader("\x1b[200~first\x1b[13;7usecond\x1b[201~\n"), &output, UserPromptText(0), nil, nil,
-		&LineEditorHooks{SteerOnCtrlAltEnter: true}, false, false)
+func TestDecodeInteractiveKey_CtrlGSteers(t *testing.T) {
+	decoded, ok := decodeInteractiveKey([]byte{7})
+	if !ok || decoded.key.kind != editorKeySteer || decoded.key.chord != "ctrl+g" {
+		t.Fatalf("expected Ctrl+G steer, got key=%#v ok=%t", decoded.key, ok)
+	}
+}
+
+func TestReadInteractiveLine_CtrlGSteersOnlyWhenBusyCaptureOptsIn(t *testing.T) {
+	line, err := readInteractiveLineWithHooks(strings.NewReader("follow-up\x07"), io.Discard, UserPromptText(0), nil, nil,
+		&LineEditorHooks{SteerOnShortcut: true}, false, false)
+	if !errors.Is(err, ErrInteractiveInputSteerRequested) || line != "follow-up" {
+		t.Fatalf("busy chat: line=%q, err=%v", line, err)
+	}
+	// Text in the same read after a submit key is treated as a plain paste.
+	ready := io.MultiReader(strings.NewReader("ready\x07"), strings.NewReader("second\n"))
+	line, err = readInteractiveLineWithHooks(ready, io.Discard, UserPromptText(0), nil, nil,
+		&LineEditorHooks{SubmitOnSteer: true}, false, false)
+	if err != nil || line != "ready" {
+		t.Fatalf("ready chat: line=%q, err=%v", line, err)
+	}
+	line, err = readInteractiveLineWithHooks(strings.NewReader("first\x07second\n"), io.Discard, UserPromptText(0), nil, nil,
+		&LineEditorHooks{}, false, false)
 	if err != nil || line != "first\nsecond" {
+		t.Fatalf("non-chat: line=%q, err=%v", line, err)
+	}
+}
+
+func TestReadInteractiveLine_CtrlOAndAltEnterChordsLeaveDraftUnchanged(t *testing.T) {
+	for _, hooks := range []*LineEditorHooks{{SubmitOnSteer: true}, {SteerOnShortcut: true}} {
+		for _, sequence := range []string{
+			"\x0f", "\x1b[200~\x0f\x1b[201~",
+			"\x1b\r", "\x1b\n", "\x1b\r\n", "\x1b[13;3u",
+			"\x1b[13;4u", "\x1b[27;4;13~", "\x1b[13;4:1u\x1b[13;4:2u\x1b[13;4:3u",
+			"\x1b[13;7u", "\x1b[27;7;13~", "\x1b[13;7:1u\x1b[13;7:2u\x1b[13;7:3u",
+		} {
+			input := io.MultiReader(strings.NewReader("first"+sequence), strings.NewReader("second\n"))
+			line, err := readInteractiveLineWithHooks(input, io.Discard, UserPromptText(0), nil, nil, hooks, false, false)
+			if err != nil || line != "firstsecond" {
+				t.Fatalf("busy=%t sequence=%q: line=%q err=%v", hooks.SteerOnShortcut, sequence, line, err)
+			}
+		}
+	}
+}
+
+func TestReadInteractiveLine_PasteAndKeyReleaseDoNotSteer(t *testing.T) {
+	var output bytes.Buffer
+	line, err := readInteractiveLineWithHooks(strings.NewReader("\x1b[200~a\x07b\x1b[13;4uc\x1b[201~\x1b[13;4:2u\x1b[13;7:3u\n"), &output, UserPromptText(0), nil, nil,
+		&LineEditorHooks{SteerOnShortcut: true}, false, false)
+	if err != nil || line != "a\nbc" {
 		t.Fatalf("pasted modified Enter: line=%q, err=%v", line, err)
 	}
 }

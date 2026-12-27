@@ -59,6 +59,18 @@ func chatSlashCommandCatalog() []chatSlashCommandSpec {
 			AcceptsArgs: true,
 		},
 		{
+			Name:    "/keytest",
+			Usage:   "/keytest [on|off|clear]",
+			Summary: "记录终端实际传入并由编辑器识别的按键事件",
+			Group:   string(chatSlashCommandGroupHelp),
+			Args: []chatSlashCommandArgSpec{
+				{Token: "on", Summary: "开启按键诊断"},
+				{Token: "off", Summary: "关闭按键诊断"},
+				{Token: "clear", Summary: "清空诊断日志并重新开启"},
+			},
+			AcceptsArgs: true,
+		},
+		{
 			Name:        "/gateway",
 			Usage:       "/gateway [status|connect|disconnect|reconnect|url|config|help]",
 			Summary:     "外网会话网关：查看状态 / 手动连接 / 断开 / 重连 / 持久化配置（见 docs/gateway/12-connection-control.md）",

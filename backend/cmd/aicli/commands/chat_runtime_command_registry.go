@@ -486,6 +486,14 @@ var runtimeCommandRegistry = map[string]runtimeCommandEntry{
 		Bare:     rtBare(rtSpec("/hotkeys", categoryDiagnostics, runtimeModeScreen, runtimeEffectRead, rtNotice("备用屏不可用时降级为内联文档"), rtOutput(chatOutputScreenDocument))),
 		Variants: map[string]runtimeCommandSpec{"reload": rtSpec("/hotkeys", categoryDiagnostics, runtimeModePrompt, runtimeEffectNextTurn, rtConfirm(), rtNotice("写 keymap 配置，下一回合生效"))},
 	},
+	"/keytest": {
+		Bare: rtBare(rtSpec("/keytest", categoryDiagnostics, runtimeModeInline, runtimeEffectLive)),
+		Variants: map[string]runtimeCommandSpec{
+			"on":    rtSpec("/keytest", categoryDiagnostics, runtimeModeInline, runtimeEffectLive),
+			"off":   rtSpec("/keytest", categoryDiagnostics, runtimeModeInline, runtimeEffectLive),
+			"clear": rtSpec("/keytest", categoryDiagnostics, runtimeModeInline, runtimeEffectLive),
+		},
+	},
 	"/status": {Bare: rtBare(rtSpec("/status", categoryDiagnostics, runtimeModeScreen, runtimeEffectRead, rtNotice("备用屏不可用时降级为内联文档"), rtOutput(chatOutputScreenDocument)))},
 	"/tools":  {Bare: rtBare(rtSpec("/tools", categoryDiagnostics, runtimeModeScreen, runtimeEffectRead, rtNotice("备用屏不可用时降级为内联文档"), rtOutput(chatOutputScreenDocument)))},
 	"/usage":  {Bare: rtBare(rtSpec("/usage", categoryDiagnostics, runtimeModeScreen, runtimeEffectRead, rtNotice("备用屏不可用时降级为内联文档"), rtOutput(chatOutputScreenDocument)))},

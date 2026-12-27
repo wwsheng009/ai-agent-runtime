@@ -18,6 +18,9 @@ func TestChatComposerControllerBuildsCoreHooksWithoutCompletion(t *testing.T) {
 	composer := newChatComposerController(session)
 	hooks := composer.hooks()
 
+	if !hooks.SubmitOnSteer || hooks.SteerOnShortcut {
+		t.Fatal("main composer must submit steer shortcuts as ordinary Enter")
+	}
 	if hooks.InitialText != "draft" || hooks.InitialCursor != len([]rune("draft")) {
 		t.Fatalf("expected composer to seed draft snapshot, got text=%q cursor=%d", hooks.InitialText, hooks.InitialCursor)
 	}
@@ -282,8 +285,8 @@ func TestChatBusyComposerCaptureTracksAndClearsNonPriorityPrompt(t *testing.T) {
 	session.Interaction = coord
 	capture := newChatBusyComposerCapture(session, "> ", false, false)
 	hooks := capture.hooks()
-	if !hooks.SteerOnCtrlAltEnter {
-		t.Fatal("ordinary busy composer must enable Ctrl+Alt+Enter steer")
+	if !hooks.SteerOnShortcut || hooks.SubmitOnSteer {
+		t.Fatal("ordinary busy composer must steer rather than submit to the queue")
 	}
 	if hooks.ResolveMaxVisibleRows == nil {
 		t.Fatal("expected busy composer viewport budget to be resolved dynamically")
@@ -311,8 +314,8 @@ func TestChatBusyComposerCaptureTracksAndClearsNonPriorityPrompt(t *testing.T) {
 func TestChatBusyComposerCaptureDoesNotSteerPriorityAnswer(t *testing.T) {
 	for _, merged := range []bool{false, true} {
 		capture := newChatBusyComposerCapture(&ChatSession{}, "> ", true, merged)
-		if capture.hooks().SteerOnCtrlAltEnter {
-			t.Fatalf("priority answer merged=%v must not steer", merged)
+		if hooks := capture.hooks(); hooks.SteerOnShortcut || hooks.SubmitOnSteer {
+			t.Fatalf("priority answer merged=%v must not steer or submit", merged)
 		}
 	}
 }

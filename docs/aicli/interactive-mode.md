@@ -8,11 +8,19 @@
 
 | 层 | 内容 | 是否可重映射 |
 |---|---|---|
-| 固定键 | `enter` 提交、`esc` 中断/回退、`ctrl+c` 中断、`ctrl+d` 退出、`ctrl+j`/`ctrl+o` 换行、`tab`（slash 补全 / `@` 路径补全 / `$` 技能补全 / plan 模式）、方向键导航 | 否 |
+| 固定键 | `enter` 提交、`ctrl+g` 立即发送/转发、`esc` 中断/回退、`ctrl+c` 中断、`ctrl+d` 退出、`shift+enter`/`ctrl+enter` 换行（需终端支持）、`tab`（slash 补全 / `@` 路径补全 / `$` 技能补全 / plan 模式）、方向键导航 | 否 |
 | 动作键 | `app.permission.cycle`（默认 `shift+tab`、`alt+m`）、`app.transcript.pager`（默认 `ctrl+t`）、`app.attach.clipboard_image`（默认 `alt+v`） | 是 |
 | 行编辑器内部键 | Emacs 风格移动/删除（`ctrl+a`、`ctrl+e`、`ctrl+w`、`ctrl+k`、`ctrl+t` 未认领时的 transpose 等） | 否 |
 
 固定键保持固定的原因：其中一部分是终端差异键（例如 Windows 控制台把 `shift+enter` 送成普通回车），重映射会制造"看起来生效、实际不通"的假象。当前生效表用 `/hotkeys` 查看。
+
+**运行中追加消息**：在普通聊天输入框中，空闲时 `Ctrl+G` 和 `Enter` 都提交当前草稿。本地 Agent 运行时，`Enter` 只排队，只有 `Ctrl+G` 会提交草稿并将队首连续的普通消息按顺序转发到当前回合。空草稿也能转发已有队列。审批、提问和括号粘贴不触发快捷发送；反向搜索时 `Ctrl+G` 取消搜索。
+
+如果终端拦截了 `Ctrl+G`，先按 `Enter` 把消息排队，再单独输入 `/queue steer` 并按 `Enter`。用 `/queue status` 检查已经转发的消息。转发不会中断正在生成的回复，消息会在**下一次模型请求前**加入；遇到斜杠或 Shell 命令时停止，不越过命令转发。若提示配置未启用，请检查 `AICLI_CHAT_BUSY_COMMAND`（默认开启）和 `AICLI_CHAT_RUNTIME_INTERACTION`（默认 `auto`）及其分类、命令级覆盖。
+
+**换行**：在支持的终端中按 `Shift+Enter` 或 `Ctrl+Enter`。编辑器会忽略可识别的 `Alt+Enter`、`Ctrl+Alt+Enter` 和 `Shift+Alt+Enter`，不修改草稿，也不提交或转发消息。如果终端只传入普通回车，编辑器无法区分，仍按 `Enter` 处理。
+
+要检查按键，可执行 `/keytest clear`，按下待测按键后执行 `/keytest off`。当前工作目录的 `aicli-keytest.log` 中，`Steer` 表示识别到 `Ctrl+G`，`InsertNewline` 表示换行，`Ignore` 表示忽略。诊断期间会记录输入字符，请勿输入敏感信息。
 
 ### 1.1 覆盖快捷键
 
@@ -32,7 +40,7 @@
 - 同一 chord 绑定多个动作时按声明顺序生效，并在 `/hotkeys` 输出冲突告警。
 - 修改后执行 `/hotkeys reload` 生效（注册表是进程级缓存）。
 
-可重映射范围目前限于解码器能产出的 chord：`shift+tab`、`alt+m`、`ctrl+t`、`ctrl+o`、`tab`、`enter`、`backspace`。把动作绑到其它 chord（例如 `f2`）不会生效——终端不上报该序列，`/hotkeys` 会如实显示"不可用"。
+可重映射范围目前限于解码器能产出的 chord：`shift+tab`、`alt+m`、`ctrl+t`、`alt+v`、`tab`、`enter`、`backspace`。把动作绑到其它 chord（例如 `f2`）不会生效——终端不上报该序列，`/hotkeys` 会如实显示"不可用"。
 
 ## 2. 本终端能力矩阵
 
@@ -44,7 +52,7 @@
 | VS Code 集成终端 | 可用（IDE 可能抢占） | 可用 | 可用 | 同上 | 同上 |
 | WezTerm / ConEmu / iTerm2 / Apple Terminal / xterm | 可用 | 可用 | 可用 | Windows 可用 / 其它不可用 | 按平台（见下） |
 | mintty / Git Bash | 可用 | 可用 | 可用 | 可用 | 按平台（见下） |
-| Windows 传统控制台 (conhost) | **不承诺**（用 `alt+m`） | **不可用**（用 `ctrl+j`/`ctrl+o`） | **不识别 bracketed paste** | 可用 | 按平台（见下） |
+| Windows 传统控制台 (conhost) | **不承诺**（用 `alt+m`） | 依赖原生按键事件 | **不识别 bracketed paste** | 可用 | 按平台（见下） |
 | 未识别终端 | 不承诺（保守） | 按可用处理 | 按可用处理 | 按平台 | 按平台（见下） |
 
 说明：

@@ -1061,11 +1061,14 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			flushPasteBurstBeforeModifiedInput()
 			return "", readErr
 		}
-		if !ok || key.kind == editorKeyIgnore {
+		if !ok {
 			emptyReadTicks++
 			continue
 		}
 		emptyReadTicks = 0
+		if key.kind == editorKeyIgnore {
+			continue
+		}
 		if key.kind == editorKeyFocusGained {
 			SetTerminalFocused(true)
 			continue
@@ -1155,6 +1158,15 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			continue
 		}
 
+		if key.kind == editorKeySteer && key.chord == "ctrl+g" && reverseSearchActive {
+			flushPasteBurstBeforeModifiedInput()
+			abortReverseSearch()
+			continue
+		}
+		if key.kind == editorKeySteer && hooks != nil && hooks.SubmitOnSteer {
+			// Reuse Enter's completion, echo and history handling in the main chat.
+			key.kind = editorKeyEnter
+		}
 		// keymap 动作路由：命中已注册动作且被宿主认领时吞掉该键；未注册或
 		// 宿主返回 false 时回落到编辑器原有语义（例如 ctrl+t 仍是 transpose）。
 		if key.chord != "" && hooks != nil && hooks.ActionForChord != nil && hooks.OnActionKey != nil {
@@ -1245,7 +1257,7 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		case editorKeySteer:
 			flushPasteBurstBeforeModifiedInput()
 			clearReverseSearchState()
-			if hooks != nil && hooks.SteerOnCtrlAltEnter {
+			if hooks != nil && hooks.SteerOnShortcut {
 				if onChange != nil {
 					onChange("")
 				}
@@ -2032,6 +2044,14 @@ func nextInteractiveKey(ctx context.Context, reader io.Reader, pending *[]byte, 
 			if !ready {
 				continue
 			}
+			// A key may have arrived during the wait. Read would flatten the
+			// Windows console records and lose modified Enter's key state.
+			if runtime.GOOS == "windows" && len(*pending) == 0 {
+				if key, ok, _ := consumeSpecialInteractiveKey(int(stdinFile.Fd())); ok {
+					interactiveInputDebugKey(key, nil)
+					return key, true, nil
+				}
+			}
 		}
 
 		if stdinFile != nil && !interactiveStdinNeedsPolledReadiness() {
@@ -2155,11 +2175,10 @@ func decodeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 		}
 		return decodedInteractiveKey{key: editorKey{kind: editorKeyEnter, fromCarriageReturn: true, chord: "enter"}, consumed: 1}, true
 	case '\n':
-		return decodedInteractiveKey{key: editorKey{kind: editorKeyEnter, chord: "enter"}, consumed: 1}, true
-	case 15:
-		// Ctrl+O is the portable control-key fallback for inserting a newline.
 		// Ctrl+J is indistinguishable from a terminal LF/Enter submission.
-		return decodedInteractiveKey{key: editorKey{kind: editorKeyInsertNewline, chord: "ctrl+o"}, consumed: 1}, true
+		return decodedInteractiveKey{key: editorKey{kind: editorKeyEnter, chord: "enter"}, consumed: 1}, true
+	case 15: // Ctrl+O is unbound; don't pass its control byte into the draft.
+		return decodedInteractiveKey{key: editorKey{kind: editorKeyIgnore}, consumed: 1}, true
 	case '\t':
 		return decodedInteractiveKey{key: editorKey{kind: editorKeyComplete, chord: "tab"}, consumed: 1}, true
 	case '\b', 127:
@@ -2197,7 +2216,8 @@ func decodeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 	case 22:
 		return decodedInteractiveKey{key: editorKey{kind: editorKeyPasteClipboard}, consumed: 1}, true
 	case 7:
-		return decodedInteractiveKey{key: editorKey{kind: editorKeyAbortSearch}, consumed: 1}, true
+		// Ctrl+G submits or steers in chat, but cancels an active reverse search.
+		return decodedInteractiveKey{key: editorKey{kind: editorKeySteer, chord: "ctrl+g"}, consumed: 1}, true
 	case 27:
 		return decodeEscapeInteractiveKey(pending)
 	}
@@ -2219,7 +2239,12 @@ func decodeEscapeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 	if pending[1] != '[' && pending[1] != 'O' {
 		switch pending[1] {
 		case '\r', '\n':
-			return decodedInteractiveKey{key: editorKey{kind: editorKeyInsertNewline}, consumed: 2}, true
+			// Consume the entire Alt+Enter sequence so no bare Enter can submit.
+			n := 2
+			if pending[1] == '\r' && len(pending) > 2 && pending[2] == '\n' {
+				n++
+			}
+			return decodedInteractiveKey{key: editorKey{kind: editorKeyIgnore}, consumed: n}, true
 		case 'b', 'B':
 			return decodedInteractiveKey{key: editorKey{kind: editorKeyBackwardWord}, consumed: 2}, true
 		case 'f', 'F':
@@ -2249,10 +2274,7 @@ func decodeEscapeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 		case '[':
 			switch b {
 			case 'u':
-				if isCtrlAltEnterSequence(string(pending[2:i])) {
-					return decodedInteractiveKey{key: editorKey{kind: editorKeySteer}, consumed: i + 1}, true
-				}
-				if isModifiedEnterSequence(string(pending[2:i])) {
+				if isNewlineEnterSequence(string(pending[2:i])) {
 					return decodedInteractiveKey{key: editorKey{kind: editorKeyInsertNewline}, consumed: i + 1}, true
 				}
 				return decodedInteractiveKey{key: editorKey{kind: editorKeyIgnore}, consumed: i + 1}, true
@@ -2283,11 +2305,8 @@ func decodeEscapeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 			case 'O':
 				return decodedInteractiveKey{key: editorKey{kind: editorKeyFocusLost}, consumed: i + 1}, true
 			case '~':
-				if isCtrlAltEnterSequence(string(pending[2:i])) {
-					return decodedInteractiveKey{key: editorKey{kind: editorKeySteer}, consumed: i + 1}, true
-				}
 				switch string(pending[2:i]) {
-				case "13;2", "13;3", "27;2;13", "27;3;13", "27;5;13":
+				case "13;2", "27;2;13", "27;5;13":
 					return decodedInteractiveKey{key: editorKey{kind: editorKeyInsertNewline}, consumed: i + 1}, true
 				case "1", "7":
 					return decodedInteractiveKey{key: editorKey{kind: editorKeyHome}, consumed: i + 1}, true
@@ -2332,31 +2351,17 @@ func decodeEscapeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 	return decodedInteractiveKey{}, false
 }
 
-func isModifiedEnterSequence(params string) bool {
-	parts := strings.Split(params, ";")
+func isNewlineEnterSequence(params string) bool {
+	parts := strings.SplitN(params, ";", 3)
 	if len(parts) < 2 || parts[0] != "13" {
 		return false
 	}
-	modifier := parts[1]
-	if index := strings.IndexByte(modifier, ':'); index >= 0 {
-		modifier = modifier[:index]
-	}
-	return modifier == "2" || modifier == "3" || modifier == "5"
-}
-
-func isCtrlAltEnterSequence(params string) bool {
-	parts := strings.Split(params, ";")
-	if len(parts) < 2 {
+	// CSI-u may also report repeats (:2) and releases (:3) for one press.
+	modifier, event, explicit := strings.Cut(parts[1], ":")
+	if explicit && event != "1" {
 		return false
 	}
-	modifier := parts[1]
-	if index := strings.IndexByte(modifier, ':'); index >= 0 {
-		modifier = modifier[:index]
-	}
-	if parts[0] == "13" {
-		return modifier == "7"
-	}
-	return parts[0] == "27" && modifier == "7" && len(parts) >= 3 && parts[2] == "13"
+	return modifier == "2" || modifier == "5" // Shift or Ctrl, without Alt.
 }
 
 func isWordMovementModifierSequence(params []byte) bool {
