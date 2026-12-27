@@ -206,6 +206,9 @@ func (m *Manager) ListTools() []ToolDescriptor {
 	if m.toolkit != nil {
 		for _, tool := range m.toolkit.List() {
 			name := tool.Name()
+			if memoryToolDisabled(m.runtimeConfig, name) {
+				continue
+			}
 			if _, exists := seen[name]; exists {
 				continue
 			}
@@ -539,6 +542,9 @@ func (m *Manager) executeWithMeta(ctx context.Context, name string, args map[str
 	}
 
 	lookupName := canonicalManagedToolName(name)
+	if m.toolkit != nil && memoryToolDisabled(m.runtimeConfig, lookupName) {
+		return "", nil, fmt.Errorf("tool '%s' is disabled by memory configuration", name)
+	}
 	// ADR-0004 §4.1：不在当前档位（未注册）的 code.* 直接拒绝；工具自身的
 	// 运行时守卫是第二道防线（注册决策与执行之间陈旧度可能漂移）。
 	if m.codeGate != nil && m.codeGate.isCodeTool(lookupName) && !m.codeGate.toolVisible(lookupName) {

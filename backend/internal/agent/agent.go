@@ -73,6 +73,7 @@ type Agent struct {
 	skillIndexGen           uint64
 	promptBuild             *PromptBuilder
 	toolPolicy              *ToolExecutionPolicy
+	lastMemoryToolRequest   *MemoryToolRequest
 	toolHooks               ToolHooks
 	permEngine              *PermissionEngine
 	toolBroker              *ToolBroker

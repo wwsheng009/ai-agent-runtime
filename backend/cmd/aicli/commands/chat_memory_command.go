@@ -38,6 +38,9 @@ func handleMemoryCommand(session *ChatSession, command string) bool {
 
 	if arg == "" || strings.EqualFold(firstToken(arg), "status") {
 		printProjectMemoryStatus(store)
+		for _, line := range chatMemoryToolStatusLines(session) {
+			fmt.Println(line)
+		}
 		if store.Mode() != "off" {
 			report, _ := chatMemoryDiagnosticRuntime(session, store).PreviewJobBacklog(context.Background(), 100)
 			fmt.Println(strings.Join(memoryCaptureLines(report), "\n"))

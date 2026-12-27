@@ -2,9 +2,62 @@ package llm
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestSerializedToolObserverWithoutHTTPDebug(t *testing.T) {
+	var observed []string
+	ctx := WithSerializedToolObserver(context.Background(), func(names []string) { observed = names })
+	for _, protocol := range []string{"openai", "codex", "anthropic", "gemini"} {
+		observed = nil
+		body := map[string]any{"tools": buildToolDefinitionsForProtocol([]map[string]any{
+			{"name": "memory_read", "description": "private schema"},
+			{"name": "view"},
+		}, protocol, false)}
+		raw, err := marshalProtocolRequestBody(ctx, protocol, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plain, err := MarshalProtocolRequestBody(protocol, body); err != nil || !bytes.Equal(plain, raw) {
+			t.Fatalf("%s: observer changed the wire request: %v", protocol, err)
+		}
+		if metadata := buildHTTPDebugRequestMetadataActiveWithBody(ctx, nil, protocol, "", body, raw); metadata != nil {
+			t.Fatal("tool observation must not turn on HTTP debug logging")
+		}
+		if !slices.Equal(observed, []string{"memory_read", "view"}) {
+			t.Fatalf("%s: %v", protocol, observed)
+		}
+	}
+	// Raw JSON is deliberately not a Go tool slice. Inspect the encoded field
+	// only, ignoring nested message text and trailing buffer reallocations.
+	_, err := marshalProtocolRequestBody(ctx, "openai", map[string]any{
+		"messages":  []any{map[string]any{"tools": []string{"memory_search"}}},
+		"functions": json.RawMessage(`[{"name":"memory_read"}]`),
+		"tail":      string(bytes.Repeat([]byte("x"), 8192)),
+	})
+	if err != nil || !slices.Equal(observed, []string{"memory_read"}) {
+		t.Fatalf("serialized functions: %v, %v", observed, err)
+	}
+	if _, err := marshalProtocolRequestBody(ctx, "openai", map[string]any{"tools": []any{}, "tail": make(chan int)}); err == nil || !slices.Equal(observed, []string{"memory_read"}) {
+		t.Fatal("a failed marshal must not publish a partial observation")
+	}
+	if _, err := marshalProtocolRequestBody(ctx, "openai", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if observed == nil || len(observed) != 0 {
+		t.Fatal("missing tools should report an empty catalog")
+	}
+	if _, err := marshalProtocolRequestBody(ctx, "openai", map[string]any{"tools": []any{"unsupported"}}); err != nil {
+		t.Fatal(err)
+	}
+	if observed != nil {
+		t.Fatal("unrecognized retry must not reuse an earlier observation")
+	}
+}
 
 func TestBoundHTTPDebugRawBodyRetainsEndsWithinFixedLimit(t *testing.T) {
 	body := append(bytes.Repeat([]byte("h"), maxHTTPDebugRawBodyBytes), bytes.Repeat([]byte("t"), 4096)...)

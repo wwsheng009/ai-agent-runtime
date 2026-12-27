@@ -1418,6 +1418,15 @@ func (a *SessionActor) StableToolSurfaceForInspection() []runtimetypes.ToolDefin
 	return cloneRuntimeToolDefinitions(a.state.StableToolSurface)
 }
 
+// MemoryToolStatus reports only this live actor's observations, never a
+// restored tool prefix masquerading as an actual serialized request.
+func (a *SessionActor) MemoryToolStatus() agent.MemoryToolStatus {
+	a.mu.RLock()
+	apiAgent := a.agent
+	a.mu.RUnlock()
+	return apiAgent.MemoryToolStatus(a.id)
+}
+
 // ToolCatalogForInspection returns the pre-freeze candidate catalog for the
 // actor's next request. It is the read-only observation counterpart to the
 // frozen StableToolSurface and includes every source the request assembly
@@ -3712,7 +3721,9 @@ func (a *SessionActor) compactToolSurface(ctx context.Context, turnID string) []
 	if err != nil || !cached || len(tools) == 0 {
 		return nil
 	}
-	return cloneRuntimeToolDefinitions(tools)
+	// The raw snapshot can predate a Profile switch or memory revocation.
+	current, _ := a.agent.RevalidateToolSurface(tools, nil)
+	return current
 }
 
 func (a *SessionActor) runManualCompact(

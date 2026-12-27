@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -690,7 +691,8 @@ func applySessionRunOptions(options *loopRunOptions, overrides *SessionRunOption
 	}
 	options.Depth = overrides.Depth
 	options.BudgetTokens = overrides.BudgetTokens
-	options.ToolWhitelist = append([]string(nil), overrides.ToolWhitelist...)
+	// nil inherits; an explicitly empty list allows no tools, including on resume.
+	options.ToolWhitelist = slices.Clone(overrides.ToolWhitelist)
 	options.ReportSchema = overrides.ReportSchema
 	options.ForkAudit = overrides.ForkAudit
 	options.ParentPromptCacheKey = strings.TrimSpace(overrides.ParentPromptCacheKey)
@@ -1265,6 +1267,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				promptCacheEpoch,
 				compactruntime.PhasePreTurn,
 				"active_turn_start_context_limit",
+				options.ToolWhitelist,
 			)
 			if compactErr != nil {
 				if ctxErr := currentCtx.Err(); ctxErr != nil {
@@ -1370,7 +1373,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				}
 			}
 			if recoveryKind != "" && markSessionCompactionRecoveryInput(sessionCompactionRecoveryInputs, recoveryFingerprint) {
-				recoveredHistory, recovered, recoveryErr := loop.trySessionCompactionRecovery(currentCtx, sessionID, traceID, step, recoveryHistory, recoveryMetadata, promptCacheEpoch)
+				recoveredHistory, recovered, recoveryErr := loop.trySessionCompactionRecovery(currentCtx, sessionID, traceID, step, recoveryHistory, recoveryMetadata, promptCacheEpoch, options.ToolWhitelist)
 				if recoveryErr != nil {
 					loop.agent.AddError(fmt.Sprintf("session compaction recovery failed after %s error: %v", recoveryKind, recoveryErr))
 					if llm.IsHistoryRejection(recoveryErr) {
@@ -2030,6 +2033,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			promptCacheEpoch,
 			compactruntime.PhaseMidTurn,
 			"context_limit",
+			options.ToolWhitelist,
 		)
 		if compactErr != nil {
 			if ctxErr := currentCtx.Err(); ctxErr != nil {
@@ -2754,13 +2758,13 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	}
 	var availableTools []types.ToolDefinition
 	var surfaceFilteredTools []string
+	var toolsFrozen bool
 	if loop.config.EnableToolCalls {
 		// Freeze the tool surface once for the active turn. Re-compacting on later
 		// steps would rewrite the tools prefix mid-session and break provider
 		// prompt caching / tool-call continuity. Use the fixed turn prompt budget
 		// (not step remainingBudget / first-step message size) so the frozen
 		// surface remains budget-safe as active-turn history grows.
-		var toolsFrozen bool
 		availableTools, toolsFrozen, surfaceFilteredTools, err = loop.resolveAvailableTools(ctx, goal, toolWhitelist)
 		if err != nil {
 			return "", nil, nil, err
@@ -2798,7 +2802,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		}
 		// 回合级工具 pin（如 /skill 注入的 skill 函数与声明的程序）在稳定工具面
 		// 冻结/落盘之后叠加：既不写回会话级快照，又能进入本回合的请求与 preflight。
-		availableTools = overlayTurnPinnedTools(availableTools, turnPinnedToolsFromContext(ctx))
+		pins, removed := loop.agent.RevalidateToolSurface(turnPinnedToolsFromContext(ctx), toolWhitelist)
+		surfaceFilteredTools = append(surfaceFilteredTools, removed...)
+		availableTools = overlayTurnPinnedTools(availableTools, pins)
 		// §5.4：难度上报工具在稳定工具面冻结之后叠加。它是 meta 工具，必须与真实
 		// 工具并存（R3），因此不参与白名单裁剪；schema 由排序后的档位生成，turn 内
 		// 逐字节稳定（INV-2）。
@@ -2870,15 +2876,13 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		},
 	}
 	if len(surfaceFilteredTools) > 0 {
-		// Names the execution policy removed from the catalog. The provider only
-		// receives the filtered surface, so this preserves the auditable record of
-		// what was withheld (and feeds effective_tool_surface.blocked below).
+		// Includes stale snapshot entries rejected by live registration/whitelist.
 		req.Metadata["surface_filtered_tools"] = append([]string(nil), surfaceFilteredTools...)
 	}
 	// 账本（§12.4）：simple-goal 投影命中时把投影事实随请求 metadata 暴露——
 	// llm.request.started / http 捕获自动携带，观测面可解释"这次请求为什么只有
 	// 两三个工具"。与 surface_filtered_tools 同一套审计口径。
-	if projected, ok := loop.lastToolSurfaceProjection.Load().(string); ok && projected != "" {
+	if projected, ok := loop.lastToolSurfaceProjection.Load().(string); ok && !toolsFrozen && projected != "" {
 		req.Metadata["tool_surface_projected"] = projected
 	}
 	// 来源账本汇总（§15.4 修订）：按目录名册给每个工具打 surface_source，落
@@ -3284,6 +3288,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			}
 		}
 	}
+	req.Metadata["tool_surface_from_snapshot"] = toolsFrozen
+	requestPayload["tool_surface_from_snapshot"] = toolsFrozen
+	callCtx = loop.agent.observeMemoryToolRequest(callCtx, req, toolsFrozen)
 	loop.emitRuntimeEvent("llm.request.started", sessionID, "", requestPayload)
 	// 每次真正发起调用前重置首字计时起点：降级/预算升级重试是新的尝试，
 	// 上一轮的增量不应计入本轮 TTFT。
@@ -3961,8 +3968,15 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 		toolCalls[index] = loop.bindFreeformToolCall(ctx, toolCalls[index])
 	}
 	results := make([]toolExecutionResult, len(toolCalls))
-	planCtx := toolCallContext(ctx, toolCalls, "", nil, loop.agent, sessionID, depth)
-	if plan := loop.buildParallelToolBatchPlan(planCtx, toolCalls, toolWhitelist); plan != nil {
+	// tool_choice=none is a provider hint, not an execution boundary. A host
+	// can retain a permissive Profile while disabling calls for this run.
+	disabled := loop.disableToolsRequested()
+	var plan *parallelToolBatchPlan
+	if !disabled {
+		planCtx := toolCallContext(ctx, toolCalls, "", nil, loop.agent, sessionID, depth)
+		plan = loop.buildParallelToolBatchPlan(planCtx, toolCalls, toolWhitelist)
+	}
+	if plan != nil {
 		parallelResults := loop.runParallelToolBatch(ctx, traceID, sessionID, step, depth, toolCalls, plan)
 		loop.resetMalformedToolCallRecoveriesOnSuccess(toolCalls, parallelResults)
 		for i := range parallelResults {
@@ -3993,6 +4007,12 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 		callCtx := promoteTeamRunContext(toolCallContext(ctx, toolCalls, tc.ID, results[:i], loop.agent, sessionID, depth), results[:i])
 		callCtx = loop.agent.withToolProgressReporter(callCtx, sessionID, traceID, tc)
 		loop.emitRuntimeEvent("tool.requested", sessionID, tc.Name, toolRequestedEventPayload(tc, step, traceID, toolRequestedEventSourcePayload(loop.agent, tc.Name)))
+		if disabled && tc.Name != SubmitReportToolName {
+			result.Error = disabledToolReason + tc.Name
+			loop.emitToolDenied(sessionID, tc, step, traceID, "disable_tools", result.Error, nil)
+			results[i] = loop.finalizeDeniedToolResult(ctx, gateway, sessionID, tc, step, traceID, result, metadata, nil)
+			continue
+		}
 		if err := loop.agent.runPreToolUseHooks(ctx, sessionID, tc); err != nil {
 			result.Error = err.Error()
 			loop.emitToolDenied(sessionID, tc, step, traceID, "hook", result.Error, nil)
@@ -5220,16 +5240,22 @@ func (loop *ReActLoop) resolveAvailableTools(ctx context.Context, goal string, t
 		}
 		if cached {
 			stable, refreshable := sessionStableToolSurfaceState(snapshot)
-			if stable && refreshable && len(toolWhitelist) == 0 && loop.shouldRefreshStableToolSurface(tools) {
-				expanded, _, expandErr := loop.computeAvailableTools(ctx, goal, toolWhitelist, false)
+			current, removed := loop.agent.RevalidateToolSurface(tools, toolWhitelist)
+			// Only replace the durable prefix at a turn boundary. Resumes and
+			// continuations still ship the narrowed projection, never the stale grant.
+			if stable && refreshable && toolWhitelist == nil && !loop.disableToolsRequested() &&
+				(len(removed) > 0 || loop.shouldRefreshStableToolSurface(current)) {
+				expanded, filtered, expandErr := loop.computeAvailableTools(ctx, goal, toolWhitelist, false)
 				if expandErr != nil {
 					return nil, false, nil, expandErr
 				}
-				if toolSurfaceAddsCapabilities(tools, expanded) {
-					return expanded, false, nil, nil
+				if len(removed) > 0 || toolSurfaceAddsCapabilities(current, expanded) {
+					filtered = append(filtered, removed...)
+					sort.Strings(filtered)
+					return expanded, false, slices.Compact(filtered), nil
 				}
 			}
-			return cloneToolDefinitions(tools), true, nil, nil
+			return cloneToolDefinitions(current), true, removed, nil
 		}
 
 		stable, _ := sessionStableToolSurfaceState(snapshot)
@@ -5243,16 +5269,28 @@ func (loop *ReActLoop) resolveAvailableTools(ctx context.Context, goal string, t
 func (loop *ReActLoop) computeAvailableTools(ctx context.Context, goal string, toolWhitelist []string, allowSimpleGoalProjection bool) ([]types.ToolDefinition, []string, error) {
 	tools := make([]types.ToolDefinition, 0, 8)
 	seen := make(map[string]bool)
+	var surfaceFilteredTools []string
+	policy := loop.agent.GetToolExecutionPolicy()
+	if loop.disableToolsRequested() {
+		policy = nil
+	}
 
 	if loop.agent.mcpManager != nil {
 		for _, mt := range loop.agent.mcpManager.ListTools() {
 			if !whitelistAdmits(toolWhitelist, mt.Name) {
+				if toolregistry.IsMemoryTool(mt.Name) {
+					surfaceFilteredTools = append(surfaceFilteredTools, mt.Name)
+				}
 				continue
 			}
 			if seen[mt.Name] {
 				continue
 			}
 			seen[mt.Name] = true
+			if policy != nil && policy.AllowToolInfo(mt) != nil {
+				surfaceFilteredTools = append(surfaceFilteredTools, mt.Name)
+				continue
+			}
 			definition := types.ToolDefinition{
 				Name:        mt.Name,
 				Description: mt.Description,
@@ -5315,13 +5353,9 @@ func (loop *ReActLoop) computeAvailableTools(ctx context.Context, goal string, t
 	// boundary it cannot cross.
 	// disable_tools 是例外：它只关闭执行与工具选择（metadata + tool_choice=none），
 	// 请求目录必须保持冻结，否则空 allowlist 会把 prompt cache 前缀清空。执行侧
-	// 仍由同一份策略拦截，不受这里影响。
-	var surfaceFilteredTools []string
-	if loop.disableToolsRequested() {
-		surfaceFilteredTools = nil
-	} else {
-		tools, surfaceFilteredTools = filterPolicyBlockedToolDefinitions(tools, loop.agent.GetToolExecutionPolicy())
-	}
+	// 由 act 在调度前独立拦截，不依赖 Provider 遵守 tool_choice。
+	tools, blocked := filterPolicyBlockedToolDefinitions(tools, policy)
+	surfaceFilteredTools = append(surfaceFilteredTools, blocked...)
 
 	listCtx := listToolsContextForAgent(ctx, loop.agent, len(tools))
 	tools = filterToolDefinitionsByShouldList(tools, listCtx)
@@ -5652,10 +5686,7 @@ func optimizeModelToolSurface(tools []types.ToolDefinition) []types.ToolDefiniti
 // disableToolsRequested 报告当前 agent 是否用 metadata 关闭了工具执行。
 // 该开关只影响执行与工具选择，不参与请求工具面的裁剪。
 func (loop *ReActLoop) disableToolsRequested() bool {
-	if loop == nil || loop.agent == nil || loop.agent.config == nil {
-		return false
-	}
-	return boolValue(optionValue(loop.agent.config.Options, llm.MetadataKeyDisableTools))
+	return loop != nil && loop.agent.disableToolsRequested()
 }
 
 // filterPolicyBlockedToolDefinitions drops definitions the execution policy
@@ -7681,7 +7712,7 @@ func (loop *ReActLoop) enforcePromptPreflightWithTools(traceID, sessionID string
 	return nil, preflightMetadata, failureErr
 }
 
-func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, sessionID, traceID string, step int, history []types.Message, budgetMetadata map[string]interface{}, promptCacheEpoch int) ([]types.Message, bool, error) {
+func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, sessionID, traceID string, step int, history []types.Message, budgetMetadata map[string]interface{}, promptCacheEpoch int, toolWhitelist []string) ([]types.Message, bool, error) {
 	if loop == nil || loop.agent == nil || loop.llmRuntime == nil || len(history) == 0 {
 		return nil, false, nil
 	}
@@ -7692,7 +7723,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	provider = loop.requestProvider()
 	model = loop.requestModel()
 
-	recoveryTools := frozenTurnToolSurface(ctx)
+	recoveryTools, _ := loop.agent.RevalidateToolSurface(frozenTurnToolSurface(ctx), toolWhitelist)
 	messageTokens := loop.llmRuntime.CountMessagesTokens(history)
 	projectedTokens, projection := loop.projectPromptTokens(history, messageTokens, estimateToolDefinitionTokens(loop.llmRuntime, recoveryTools), ToolDefinitionsFingerprint(recoveryTools), promptCacheEpoch)
 	startedPayload := map[string]interface{}{
@@ -7749,7 +7780,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		CountTokens: func(messages []types.Message) int {
 			return estimatePromptMessageTokens(loop.llmRuntime, messages)
 		},
-		Tools: frozenTurnToolSurface(ctx),
+		Tools: recoveryTools,
 	})
 	if err != nil {
 		failedPayload := cloneInterfaceMap(startedPayload)
@@ -7830,7 +7861,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	return cloneMessageHistory(result.ReplacementHistory), true, nil
 }
 
-func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sessionID, traceID string, step int, history []types.Message, toolSchemaTokens int, toolFingerprint string, observedUsage *types.TokenUsage, promptCacheEpoch int, phase, reason string) ([]types.Message, *types.TokenUsage, bool, error) {
+func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sessionID, traceID string, step int, history []types.Message, toolSchemaTokens int, toolFingerprint string, observedUsage *types.TokenUsage, promptCacheEpoch int, phase, reason string, toolWhitelist []string) ([]types.Message, *types.TokenUsage, bool, error) {
 	if loop == nil || loop.agent == nil || loop.llmRuntime == nil || len(history) == 0 {
 		return nil, nil, false, nil
 	}
@@ -7907,6 +7938,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		taskID = firstNonEmptyTrimmed(optionString(loop.agent.config.Options, "task_id"), taskID)
 	}
 	runtime := compactruntime.New(loop.llmRuntime, loop.agent.GetContextManager())
+	compactTools, _ := loop.agent.RevalidateToolSurface(frozenTurnToolSurface(ctx), toolWhitelist)
 	compactRequest := compactruntime.Request{
 		SessionID:             sessionID,
 		TaskID:                taskID,
@@ -7924,7 +7956,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		HasObservedTokens: true,
 		InputBudget:       budget.enforcedInputBudget(),
 		ToolSchemaTokens:  maxIntValue(0, toolSchemaTokens),
-		Tools:             frozenTurnToolSurface(ctx),
+		Tools:             compactTools,
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
 	if status.NativeFallbackReason != "" {
@@ -9487,8 +9519,12 @@ func (loop *ReActLoop) summarizeEffectiveToolSurface(tools []types.ToolDefinitio
 		return nil
 	}
 	policy := loop.agent.GetToolExecutionPolicy()
+	disabled := loop.disableToolsRequested()
 	if policy == nil {
-		return nil
+		if !disabled {
+			return nil
+		}
+		policy = &ToolExecutionPolicy{}
 	}
 	allowed := make([]string, 0, len(tools))
 	// The provider surface no longer contains policy-denied tools, so the blocked
@@ -9509,7 +9545,7 @@ func (loop *ReActLoop) summarizeEffectiveToolSurface(tools []types.ToolDefinitio
 		if name == "" {
 			continue
 		}
-		if policy.AllowsDefinition(name) {
+		if !disabled && policy.AllowsDefinition(name) {
 			allowed = append(allowed, name)
 		} else if !seenBlocked[name] {
 			seenBlocked[name] = true
@@ -9517,7 +9553,7 @@ func (loop *ReActLoop) summarizeEffectiveToolSurface(tools []types.ToolDefinitio
 		}
 	}
 	summary := map[string]interface{}{
-		"catalog_count":  len(tools) + len(blocked),
+		"catalog_count":  len(allowed) + len(blocked),
 		"count":          len(allowed),
 		"names":          allowed,
 		"read_only":      policy.ReadOnly,
@@ -9525,6 +9561,9 @@ func (loop *ReActLoop) summarizeEffectiveToolSurface(tools []types.ToolDefinitio
 	}
 	if len(blocked) > 0 {
 		summary["blocked"] = blocked
+	}
+	if disabled {
+		summary["disable_tools"] = true
 	}
 	if policy.ReadOnly {
 		summary["policy_source"] = loop.readOnlyPolicySource()

@@ -8,8 +8,64 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+// disableToolsRequested is a run-level restriction independent of the Profile.
+func (a *Agent) disableToolsRequested() bool {
+	return a != nil && a.config != nil && boolValue(optionValue(a.config.Options, llm.MetadataKeyDisableTools))
+}
+
+const disabledToolReason = "tool blocked by execution policy (disable_tools): "
+
+// RevalidateToolSurface projects snapshots and turn pins without mutating their
+// owner. A cached definition is not a grant. Memory registration can also be
+// revoked independently of the Profile, including while tools are disabled.
+func (a *Agent) RevalidateToolSurface(tools []types.ToolDefinition, whitelist []string) ([]types.ToolDefinition, []string) {
+	if len(tools) == 0 || a == nil {
+		return tools, nil
+	}
+	policy := a.GetToolExecutionPolicy()
+	if a.disableToolsRequested() {
+		// Retain the prefix; act enforces disable_tools before tool dispatch.
+		policy = nil
+	}
+	var live map[string]skill.ToolInfo
+	kept := make([]types.ToolDefinition, 0, len(tools))
+	var removed []string
+	for _, def := range tools {
+		name := strings.TrimSpace(def.Name)
+		allowed := whitelistAdmits(whitelist, name) && policy.AllowsDefinition(name)
+		if allowed && toolregistry.IsMemoryTool(name) {
+			if live == nil {
+				live = liveMemoryTools(a.GetMCPManager())
+			}
+			info, ok := live[name]
+			allowed = ok && policy.AllowToolInfo(info) == nil
+		}
+		if !allowed {
+			removed = append(removed, name)
+			continue
+		}
+		kept = append(kept, def)
+	}
+	return kept, removed
+}
+
+func liveMemoryTools(manager skill.MCPManager) map[string]skill.ToolInfo {
+	live := make(map[string]skill.ToolInfo)
+	if manager != nil {
+		for _, info := range manager.ListTools() {
+			if toolregistry.IsMemoryTool(info.Name) {
+				live[info.Name] = info
+			}
+		}
+	}
+	return live
+}
 
 // ToolDefinitionsFingerprint returns a stable content hash for a tool schema
 // surface. Order is significant so prompt-cache / HTTP tool order changes are

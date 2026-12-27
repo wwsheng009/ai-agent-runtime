@@ -252,6 +252,12 @@ func IsDelegation(name string) bool {
 	return false
 }
 
+// IsMemoryTool excludes unrelated third-party tools with a memory_ prefix.
+func IsMemoryTool(name string) bool {
+	entry, ok := Lookup(name)
+	return ok && entry.ToolkitBuiltin && strings.HasPrefix(entry.Name, "memory_")
+}
+
 // IsPlanWrite 报告该工具是否通过可被 plan allowlist 检查的路径改写文件内容。
 func IsPlanWrite(name string) bool {
 	if entry, ok := lookupLive(name); ok {

@@ -100,13 +100,22 @@ func ShouldRegisterOpenAIImageGenerateTool(runtimeConfig *runtimecfg.RuntimeConf
 }
 
 func ShouldRegisterMemoryTools(runtimeConfig *runtimecfg.RuntimeConfig) bool {
-	if runtimeConfig == nil || !runtimeConfig.Memory.Tools.Enabled {
-		return false
+	return MemoryToolRegistrationReason(runtimeConfig) == "enabled"
+}
+
+// MemoryToolRegistrationReason describes configuration only, not whether a
+// running manager registered the tools or a session policy allows them.
+func MemoryToolRegistrationReason(cfg *runtimecfg.RuntimeConfig) string {
+	switch {
+	case cfg == nil:
+		return "unknown"
+	case !strings.EqualFold(strings.TrimSpace(cfg.Memory.Mode), "on"):
+		return "requires_mode_on"
+	case !cfg.Memory.Tools.Enabled:
+		return "tools_disabled"
+	default:
+		return "enabled"
 	}
-	// shadow 只生成/记录数据，不进入 prompt，也不向模型暴露 v2 记忆工具。
-	// 只有 on 才允许工具面出现；tools.enabled 仍是第二道显式开关。
-	mode := strings.ToLower(strings.TrimSpace(runtimeConfig.Memory.Mode))
-	return mode == "on"
 }
 
 func ShouldRegisterMemoryForgetTool(runtimeConfig *runtimecfg.RuntimeConfig) bool {
@@ -123,6 +132,20 @@ func ShouldRegisterMemoryRollbackTool(runtimeConfig *runtimecfg.RuntimeConfig) b
 
 func ShouldRegisterMemoryAddTool(runtimeConfig *runtimecfg.RuntimeConfig) bool {
 	return ShouldRegisterMemoryTools(runtimeConfig) && runtimeConfig.Memory.Manual.Enabled
+}
+
+// A manager can outlive a config change. Recheck the original registration
+// predicate before listing or dispatching a previously installed memory tool.
+func memoryToolDisabled(cfg *runtimecfg.RuntimeConfig, name string) bool {
+	if !strings.HasPrefix(name, "memory_") {
+		return false
+	}
+	for _, row := range builtinToolkitRegistrations {
+		if row.Canonical == name {
+			return row.Condition != nil && !row.Condition(cfg)
+		}
+	}
+	return false
 }
 
 // builtinToolkitRegistrations is the process-wide construction table. It is

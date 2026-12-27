@@ -71,12 +71,10 @@ func (s *runtimeTurnToolSurfaceSnapshot) LoadTurnToolSurface(ctx context.Context
 	tools := cloneRuntimeToolDefinitions(state.StableToolSurface)
 	s.actor.mu.RUnlock()
 
-	// Session-stable tool schemas are immutable for a prompt-cache lane.
-	// Permission / policy / MCP changes are enforced at execution time; compact
-	// keeps the same surface and disables calls via tool_choice rather than
-	// starting a tool-schema epoch. The agent loop may replace a legacy
-	// goal-projected surface once at a new-turn boundary; other capability changes
-	// still require a new session or an explicitly-created cache generation.
+	// This is the stored prefix, not an authorization decision. The agent
+	// revalidates it for each request, including compact and resume, and may
+	// replace the stored surface at a new-turn boundary. A narrower projection
+	// must never overwrite an already frozen turn.
 	return tools, true, nil
 }
 

@@ -11,9 +11,11 @@ import (
 	"unicode"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryredact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+	runtimetools "github.com/wwsheng009/ai-agent-runtime/internal/tools"
 )
 
 // This file owns the renderer-neutral documents for the structured /memory
@@ -23,6 +25,7 @@ import (
 // legacy path so the error message remains visible in every mode.
 
 type chatMemoryRuntimeStatus struct {
+	ToolLines  []string
 	Backlog    memoryruntime.MemoryBacklogReport
 	Ready      bool
 	Trigger    string
@@ -35,8 +38,9 @@ type chatMemoryRuntimeStatus struct {
 
 func chatMemoryRuntimeStatusForSession(session *ChatSession) chatMemoryRuntimeStatus {
 	host := localChatRuntimeHostOf(session)
+	tools := chatMemoryToolStatusLines(session)
 	if host == nil || host.MemoryRuntime == nil || host.RuntimeConfig == nil {
-		return chatMemoryRuntimeStatus{}
+		return chatMemoryRuntimeStatus{ToolLines: tools}
 	}
 	generation := host.RuntimeConfig.Memory.Generation
 	provider := strings.TrimSpace(host.MemoryRuntime.Config.ExtractionProvider)
@@ -48,6 +52,7 @@ func chatMemoryRuntimeStatusForSession(session *ChatSession) chatMemoryRuntimeSt
 		model = "auto"
 	}
 	return chatMemoryRuntimeStatus{
+		ToolLines:  tools,
 		Ready:      true,
 		Trigger:    generation.Trigger,
 		Generation: generation.Enabled,
@@ -56,6 +61,70 @@ func chatMemoryRuntimeStatusForSession(session *ChatSession) chatMemoryRuntimeSt
 		Model:      model,
 		Digest:     host.MemoryRuntime.DigestStats(),
 	}
+}
+
+func chatMemoryToolStatusLines(session *ChatSession) []string {
+	if session == nil {
+		return nil
+	}
+	reason := runtimetools.MemoryToolRegistrationReason(loadRuntimeToolConfig(session.Config, session))
+	var status agent.MemoryToolStatus
+	if host := localChatRuntimeHostOf(session); host != nil {
+		if actor, ok := host.SessionHub.Peek(currentRuntimeSessionID(session)); ok {
+			status = actor.MemoryToolStatus()
+		} else {
+			status.Registered = agent.RegisteredMemoryTools(host.ToolSurface)
+		}
+	}
+	return memoryToolStatusLines(reason, status)
+}
+
+func memoryToolStatusLines(reason string, status agent.MemoryToolStatus) []string {
+	names := func(values []string) string {
+		if values == nil {
+			return "unknown"
+		}
+		if len(values) == 0 {
+			return "none"
+		}
+		return strings.Join(values, ",")
+	}
+	lines := []string{
+		"memory_tools: config=" + reason + "（unknown=未观测，none=已确认没有）",
+		"  registered=" + names(status.Registered),
+		"  policy_allowed=" + names(status.PolicyAllowed),
+	}
+	if reason == "enabled" && status.Registered != nil && len(status.Registered) == 0 {
+		lines = append(lines, "  配置已启用，但当前实例未注册记忆工具。请检查实例是否已加载最新配置。")
+	}
+	// Group repeated allowlist denials instead of printing one line per tool.
+	blocked := map[string][]string{}
+	var reasons []string
+	for name, why := range status.Blocked {
+		why = strings.TrimSuffix(why, ": "+name)
+		if blocked[why] == nil {
+			reasons = append(reasons, why)
+		}
+		blocked[why] = append(blocked[why], name)
+	}
+	sort.Strings(reasons)
+	for _, why := range reasons {
+		sort.Strings(blocked[why])
+		lines = append(lines, "  blocked="+names(blocked[why])+" ("+why+")")
+	}
+	last := status.LastRequest
+	if last == nil {
+		return append(lines, "  last_request=unknown（当前实例尚无本会话请求记录，发送消息后可再查看）")
+	}
+	lines = append(lines, fmt.Sprintf("  last_request=%s from_snapshot=%t disable_tools=%t",
+		last.ID, last.FromSnapshot, last.DisableTools))
+	if last.DisableTools {
+		lines = append(lines, "  该请求禁用了工具选择和执行，仍可保留工具定义。")
+	}
+	if last.Projection != "" || len(last.Filtered) > 0 {
+		lines = append(lines, "  projection="+valueOr(last.Projection, "none")+" filtered="+names(last.Filtered))
+	}
+	return append(lines, "  prepared="+names(last.Prepared), "  serialized="+names(last.Serialized))
 }
 
 // buildChatMemoryStatusDocument renders the /memory status view. It returns
@@ -117,6 +186,7 @@ func buildChatMemoryStatusDocument(store *memorystore.Store, runtimeStatus chatM
 		}
 		lines = append(lines, memoryCaptureLines(runtimeStatus.Backlog)...)
 	}
+	lines = append(lines, runtimeStatus.ToolLines...)
 	if report, statusErr := store.Status(context.Background()); statusErr == nil {
 		lines = append(lines, memoryStoreStatusLines(report)...)
 	}

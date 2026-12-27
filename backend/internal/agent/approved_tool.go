@@ -165,6 +165,11 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 		return message
 	}
 
+	// Approval can predate a resume with tools disabled.
+	if a.disableToolsRequested() {
+		result.Error = disabledToolReason + call.Name
+		return finalize(), nil
+	}
 	if err := a.runPreToolUseHooks(ctx, sessionID, call); err != nil {
 		result.Error = err.Error()
 		return finalize(), nil

@@ -17,11 +17,13 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
+	runtimetools "github.com/wwsheng009/ai-agent-runtime/internal/tools"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -36,6 +38,64 @@ func newMemoryTestRouter(t *testing.T, workspace string) (*Handler, *mux.Router)
 	handler.SetAdminAuthRequired(true)
 	handler.SetAdminToken("memory-admin")
 	return handler, router
+}
+
+func TestMemoryAPIStatusScopesLiveToolEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	h, router := newMemoryTestRouter(t, workspace)
+	h.runtimeConfig.Memory.Tools.Enabled = true
+	h.mcpManager = runtimetools.NewAgentAdapter(runtimetools.NewDefaultManagerWithRuntimeConfig(nil, h.runtimeConfig))
+	storage := chat.NewInMemoryStorage()
+	h.sessionManager = chat.NewSessionManager(storage, nil)
+	defer h.sessionManager.Stop()
+	session := chat.NewSession("user")
+	session.SetContext(sessionmeta.WorkspacePath, workspace)
+	session.AddMessage(*types.NewUserMessage("not for diagnostics"))
+	require.NoError(t, storage.Save(context.Background(), session))
+	read := func(query string, admin bool) memoryStatusResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/runtime/memory/status?"+query, nil)
+		if admin {
+			req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "not for diagnostics")
+		var status memoryStatusResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
+		require.True(t, status.MemoryToolsEnabled)
+		return status
+	}
+	query := "session_id=" + session.ID
+	hub := h.peekSessionHub()
+	if hub == nil {
+		hub = chat.NewSessionHub(nil)
+		h.sessionHub = hub
+	}
+	defer hub.StopAll()
+	host := read("", true).MemoryToolSurface
+	require.NotNil(t, host)
+	require.Contains(t, host.Registered, "memory_search")
+	require.Nil(t, host.PolicyAllowed)
+	require.Nil(t, read(query, true).MemoryToolSurface)
+	require.Same(t, hub, h.peekSessionHub())
+	_, exists := hub.Peek(session.ID)
+	require.False(t, exists)
+
+	a := agent.NewAgent(&agent.Config{Name: "status"}, h.mcpManager)
+	a.SetToolExecutionPolicy(agent.NewToolExecutionPolicy([]string{"memory_read"}, false))
+	actor, err := chat.NewSessionActor(session.ID, chat.SessionActorConfig{Agent: a, SessionStore: storage})
+	require.NoError(t, err)
+	_, added := hub.RegisterOrGet(session.ID, actor)
+	require.True(t, added)
+	require.Nil(t, read(query, false).MemoryToolSurface)
+	require.Nil(t, read(query+"&workspace_path="+url.QueryEscape(t.TempDir()), true).MemoryToolSurface)
+	live := read(query, true).MemoryToolSurface
+	require.NotNil(t, live)
+	require.Equal(t, []string{"memory_read"}, live.PolicyAllowed)
+	require.Contains(t, live.Blocked["memory_search"], "not allowed")
+	require.Nil(t, live.LastRequest)
 }
 
 func TestMemoryAPIDiagnosticsDoNotInitializeStore(t *testing.T) {

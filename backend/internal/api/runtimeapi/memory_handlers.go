@@ -19,11 +19,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	errors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorypolicy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryredact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+	runtimetools "github.com/wwsheng009/ai-agent-runtime/internal/tools"
 )
 
 type memoryStatusResponse struct {
@@ -51,6 +54,7 @@ type memoryStatusResponse struct {
 	TurnDigestEnabled             bool                        `json:"turn_digest_enabled"`
 	MemoryToolsEnabled            bool                        `json:"memory_tools_enabled"`
 	MemoryToolsReason             string                      `json:"memory_tools_reason,omitempty"`
+	MemoryToolSurface             *agent.MemoryToolStatus     `json:"memory_tool_surface,omitempty"`
 	CaptureExtractionEnabled      bool                        `json:"capture_extraction_enabled"`
 	JobDeadlineRepairEnabled      bool                        `json:"job_deadline_repair_enabled"`
 	Jobs                          map[string]int              `json:"jobs,omitempty"`
@@ -410,6 +414,7 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		response.FallbackReason = ""
 	} else {
 		response.MemoryRuntimeError = runtimeErr
+		response.MemoryToolSurface = h.memoryToolSurfaceForStatus(r.Context(), workspace, strings.TrimSpace(r.URL.Query().Get("session_id")))
 		if h.memoryV2Enabled() {
 			diagnostic := runtime
 			if diagnostic == nil {
@@ -427,15 +432,8 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		response.ConsolidationEnabled = h.runtimeConfig.Memory.Consolidation.Enabled
 		response.ManualEnabled = h.runtimeConfig.Memory.Manual.Enabled
 		response.TurnDigestEnabled = h.runtimeConfig.Memory.Generation.TurnDigest.Enabled
-		response.MemoryToolsEnabled = configuredMode == "on" && h.runtimeConfig.Memory.Tools.Enabled
-		switch {
-		case configuredMode != "on":
-			response.MemoryToolsReason = "requires_mode_on"
-		case !h.runtimeConfig.Memory.Tools.Enabled:
-			response.MemoryToolsReason = "tools_disabled"
-		default:
-			response.MemoryToolsReason = "enabled"
-		}
+		response.MemoryToolsEnabled = runtimetools.ShouldRegisterMemoryTools(h.runtimeConfig)
+		response.MemoryToolsReason = runtimetools.MemoryToolRegistrationReason(h.runtimeConfig)
 		response.CaptureExtractionEnabled = h.runtimeConfig.Memory.Maintenance.CaptureExtraction.Enabled
 		response.JobDeadlineRepairEnabled = h.runtimeConfig.Memory.Maintenance.JobDeadlineRepair.Enabled
 	}
@@ -461,6 +459,40 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.writeJSON(w, http.StatusOK, response)
+}
+
+// Never create an actor, resolve a Profile, or substitute another session's
+// last request for an inactive session. A workspace alone has no session policy.
+func (h *Handler) memoryToolSurfaceForStatus(ctx context.Context, workspace, sessionID string) *agent.MemoryToolStatus {
+	if sessionID == "" {
+		if sameWorkspacePath(workspace, h.configuredMemoryWorkspace()) {
+			return &agent.MemoryToolStatus{Registered: agent.RegisteredMemoryTools(h.mcpManager)}
+		}
+		return nil
+	}
+	actor, ok := h.peekSessionHub().Peek(sessionID)
+	if !ok || h.sessionManager == nil {
+		return nil
+	}
+	// GetMetadata reaps expired rows. A status probe must not do that.
+	storage := h.sessionManager.GetStorage()
+	if storage == nil {
+		return nil
+	}
+	load := storage.Load
+	if reader, ok := storage.(chat.SessionStorageMetadataReader); ok {
+		load = reader.LoadMetadata
+	}
+	session, err := load(ctx, sessionID)
+	if err != nil || session == nil || session.ID != sessionID || session.IsExpired() {
+		return nil
+	}
+	root := firstNonEmpty(apiSessionWorkspacePath(session), h.configuredMemoryWorkspace())
+	if root == "" || !sameWorkspacePath(workspace, canonicalMemoryWorkspacePath(root)) {
+		return nil
+	}
+	status := actor.MemoryToolStatus()
+	return &status
 }
 
 func sanitizeMemoryJobDiagnostics(jobs []memorystore.JobDiagnostic) []memorystore.JobDiagnostic {

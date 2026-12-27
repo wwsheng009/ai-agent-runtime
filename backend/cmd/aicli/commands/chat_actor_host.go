@@ -2112,8 +2112,10 @@ func localChatPrepareRunHook(apiAgent *agent.Agent, session *ChatSession, worksp
 		// turn 边界：合成 allowlist 是 agent 构建期的工具面快照，MCP 服务器
 		// （客户端下发 / 本地配置链）总在会话引导之后才握手完成，迟到的工具
 		// 会被 AllowToolInfo 拒绝，从而既进不了模型工具面、也无法触发冻结面
-		// 重建。这里在每次 run 开始前把新工具补进同一份策略（§4.7 R1 / §4.10）。
-		if added := syncLocalChatToolPolicyAllowlist(session, surface, apiAgent.GetToolBroker(), apiAgent.GetToolExecutionPolicy()); len(added) > 0 {
+		// 重建。在副本上同步再发布，避免与 /memory status 并发读写同一张表。
+		policy := apiAgent.GetToolExecutionPolicy().Clone()
+		if added := syncLocalChatToolPolicyAllowlist(session, surface, apiAgent.GetToolBroker(), policy); len(added) > 0 {
+			apiAgent.SetToolExecutionPolicy(policy)
 			logpkg.Infof("AICLI tool policy allowlist synced with live tool surface: +%d (%s)",
 				len(added), strings.Join(added, ", "))
 		}

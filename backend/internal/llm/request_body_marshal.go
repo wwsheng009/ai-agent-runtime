@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -36,19 +37,33 @@ var requestBodyStablePrefixKeys = []string{
 	"functions",
 }
 
-// MarshalProviderRequestBody 以「前缀缓存友好」的字段序序列化上游请求体：
-// 先输出 requestBodyStablePrefixKeys 中存在的字段（保持声明顺序），再按
-// 字典序输出其余字段。除字段顺序外与 json.Marshal 语义一致（同样的 HTML
-// 转义、数值格式与错误传播）。provider / gateway 以及 cmd 侧的对话请求体
-// 都经由它序列化，保证重试只改变易变参数、不破坏可复用的内容前缀。
+// MarshalProtocolRequestBody encodes a protocol request without collecting request-scoped evidence.
+func MarshalProtocolRequestBody(protocol string, body map[string]interface{}) ([]byte, error) {
+	return marshalProtocolRequestBody(context.Background(), protocol, body)
+}
+
+func marshalProtocolRequestBody(ctx context.Context, protocol string, body map[string]interface{}) ([]byte, error) {
+	prefix := requestBodyStablePrefixKeys
+	var observe func([]string)
+	if ctx != nil {
+		observe, _ = ctx.Value(serializedToolsKey{}).(func([]string))
+	}
+	return marshalOrderedRequestBody(body, prefix, observe)
+}
+
+// MarshalProviderRequestBody retains the content-first order for generic callers.
 func MarshalProviderRequestBody(body map[string]interface{}) ([]byte, error) {
-	if len(body) == 0 {
+	return marshalOrderedRequestBody(body, requestBodyStablePrefixKeys, nil)
+}
+
+func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string, observe func([]string)) ([]byte, error) {
+	if body == nil {
 		return json.Marshal(body)
 	}
 
 	ordered := make([]string, 0, len(body))
 	seen := make(map[string]bool, len(body))
-	for _, key := range requestBodyStablePrefixKeys {
+	for _, key := range prefixKeys {
 		if _, ok := body[key]; !ok || seen[key] {
 			continue
 		}
@@ -67,6 +82,9 @@ func MarshalProviderRequestBody(body map[string]interface{}) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteByte('{')
 	encoder := json.NewEncoder(&buf)
+	// Keep offsets, not slices: later writes can reallocate the buffer. Never
+	// rescan or decode the (potentially multi-MB) history for tool diagnostics.
+	var toolsStart, toolsEnd int
 	for i, key := range ordered {
 		if i > 0 {
 			buf.WriteByte(',')
@@ -77,6 +95,7 @@ func MarshalProviderRequestBody(body map[string]interface{}) ([]byte, error) {
 		}
 		buf.Write(encodedKey)
 		buf.WriteByte(':')
+		start := buf.Len()
 		// 直接把值编码进最终 buffer。旧实现先 json.Marshal 出一份完整
 		// []byte 再 Write 复制一次：长会话的 messages 字段可达数十 MB，
 		// 每次请求都会制造一份同尺寸的临时缓冲。json.Encoder 的默认
@@ -89,7 +108,58 @@ func MarshalProviderRequestBody(body map[string]interface{}) ([]byte, error) {
 			return nil, fmt.Errorf("json encoder did not terminate value for key %q", key)
 		}
 		buf.Truncate(buf.Len() - 1)
+		if key == "tools" || (key == "functions" && toolsStart == 0) {
+			toolsStart, toolsEnd = start, buf.Len()
+		}
 	}
 	buf.WriteByte('}')
+	if observe != nil {
+		observe(serializedToolNames(buf.Bytes()[toolsStart:toolsEnd]))
+	}
 	return buf.Bytes(), nil
+}
+
+type serializedToolsKey struct{}
+
+// WithSerializedToolObserver observes successfully encoded adapter requests.
+// Only names leave the serializer; nil means unknown, [] means measured empty.
+func WithSerializedToolObserver(ctx context.Context, observe func([]string)) context.Context {
+	return context.WithValue(ctx, serializedToolsKey{}, observe)
+}
+
+func serializedToolNames(raw []byte) []string {
+	type named struct {
+		Name string `json:"name"`
+	}
+	var tools []struct {
+		named
+		Type                 string  `json:"type"`
+		Function             *named  `json:"function"`
+		FunctionDeclarations []named `json:"functionDeclarations"`
+	}
+	if len(raw) != 0 && json.Unmarshal(raw, &tools) != nil {
+		return nil
+	}
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		switch {
+		case tool.FunctionDeclarations != nil: // Gemini
+			for _, fn := range tool.FunctionDeclarations {
+				if fn.Name == "" {
+					return nil
+				}
+				names = append(names, fn.Name)
+			}
+		case tool.Function != nil && tool.Function.Name != "": // Chat Completions
+			names = append(names, tool.Function.Name)
+		case tool.Name != "": // Responses, Anthropic, legacy functions
+			names = append(names, tool.Name)
+		case tool.Type != "" && tool.Type != "function":
+			// Native tools such as web_search may have a type but no function name.
+			continue
+		default:
+			return nil
+		}
+	}
+	return names
 }

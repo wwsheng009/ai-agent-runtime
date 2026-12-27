@@ -2,6 +2,18 @@ package profileinput
 
 import profilesys "github.com/wwsheng009/ai-agent-runtime/internal/profile"
 
+// AdaptToolPolicy keeps the API and CLI projections of the resolved gates identical.
+func AdaptToolPolicy(p profilesys.ResolvedToolPolicy) ResolvedToolPolicy {
+	return ResolvedToolPolicy{
+		Allowlist:            append([]string(nil), p.Allowlist...),
+		Denylist:             append([]string(nil), p.Denylist...),
+		DisabledCapabilities: append([]string(nil), p.DisabledCapabilities...),
+		ReadOnly:             p.ReadOnly,
+		Sandbox:              p.Sandbox,
+		Sources:              append([]string(nil), p.Sources...),
+	}
+}
+
 // AdaptFromProfile converts a *profile.ResolvedAgent to *profileinput.ResolvedAgent.
 func AdaptFromProfile(p *profilesys.ResolvedAgent) *ResolvedAgent {
 	if p == nil {
@@ -31,13 +43,7 @@ func AdaptFromProfile(p *profilesys.ResolvedAgent) *ResolvedAgent {
 			Tools:  p.Prompts.Tools,
 		},
 		PromptMode: p.PromptMode,
-		ToolPolicy: ResolvedToolPolicy{
-			Allowlist: append([]string(nil), p.ToolPolicy.Allowlist...),
-			Denylist:  append([]string(nil), p.ToolPolicy.Denylist...),
-			ReadOnly:  p.ToolPolicy.ReadOnly,
-			Sandbox:   p.ToolPolicy.Sandbox,
-			Sources:   append([]string(nil), p.ToolPolicy.Sources...),
-		},
+		ToolPolicy: AdaptToolPolicy(p.ToolPolicy),
 		Paths: ResolvedPaths{
 			ProfileRoot:         p.Paths.ProfileRoot,
 			ProfileFile:         p.Paths.ProfileFile,

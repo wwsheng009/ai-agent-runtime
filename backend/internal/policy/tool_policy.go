@@ -371,10 +371,9 @@ func listNameMatches(list map[string]bool, toolName string) bool {
 // allowToolCall, and explicit deny, read-only, capability scope, and the
 // sandbox boundary are checked either before or after this gate.
 func (p *ToolExecutionPolicy) planWriteAllowlistExempt(normalizedToolName string) bool {
-	if p == nil || !p.PlanModeActive {
-		return false
-	}
-	if !isPlanWriteToolName(normalizedToolName) {
+	// Memory edits are write-like for plan restrictions, but never target
+	// a plan file. A plan path must not opt them into a narrow Profile.
+	if p == nil || toolregistry.IsMemoryTool(normalizedToolName) || !p.PlanModeActive || !isPlanWriteToolName(normalizedToolName) {
 		return false
 	}
 	return hasPlanAllowEntries(p.PlanWriteAllowPaths) || hasPlanAllowEntries(p.PlanWriteAllowPathsResolved)

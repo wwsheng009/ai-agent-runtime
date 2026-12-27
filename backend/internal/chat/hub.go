@@ -73,6 +73,21 @@ func newSessionHub(factory SessionActorFactory, options SessionHubOptions) *Sess
 	return hub
 }
 
+// Peek is for diagnostics. Unlike Get, polling it never prolongs an actor's
+// lifetime, starts a new actor, or triggers cleanup.
+func (h *SessionHub) Peek(sessionID string) (*SessionActor, bool) {
+	if h == nil {
+		return nil, false
+	}
+	h.mu.RLock()
+	actor := h.actors[NormalizeSessionID(sessionID)]
+	h.mu.RUnlock()
+	if actor == nil || actor.IsStopped() {
+		return nil, false
+	}
+	return actor, true
+}
+
 // Get returns an actor if it exists and refreshes its idle age.
 func (h *SessionHub) Get(sessionID string) (*SessionActor, bool) {
 	if h == nil {

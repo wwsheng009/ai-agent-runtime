@@ -342,6 +342,14 @@ func TestToolExecutionPolicy_PlanWriteExemptionUnderNarrowAllowlist(t *testing.T
 		}))
 	})
 
+	t.Run("memory tools cannot inherit a plan path grant", func(t *testing.T) {
+		policy := narrowPlanPolicy()
+		for _, name := range []string{"memory_add", "memory_pin", "memory_feedback", "memory_correct", "memory_forget", "memory_rollback"} {
+			require.False(t, policy.AllowsDefinition(name), name)
+			require.Error(t, policy.AllowToolCallWithContext(ctx, skill.ToolInfo{Name: name}, map[string]any{"file_path": "plan.md"}), name)
+		}
+	})
+
 	t.Run("non-plan target is denied", func(t *testing.T) {
 		policy := narrowPlanPolicy()
 		err := policy.AllowToolCallWithContext(ctx, writeInfo, map[string]interface{}{

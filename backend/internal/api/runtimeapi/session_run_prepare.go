@@ -142,6 +142,10 @@ func syncAPISessionToolPolicyAllowlist(apiAgent *agent.Agent) []string {
 		if policy.AllowedTools[name] || policy.DeniedTools[name] {
 			continue
 		}
+		if len(added) == 0 {
+			// Diagnostics can be reading the current policy during turn setup.
+			policy = policy.Clone()
+		}
 		if policy.AllowedTools == nil {
 			policy.AllowedTools = make(map[string]bool)
 		}
@@ -151,6 +155,7 @@ func syncAPISessionToolPolicyAllowlist(apiAgent *agent.Agent) []string {
 	if len(added) == 0 {
 		return nil
 	}
+	apiAgent.SetToolExecutionPolicy(policy)
 	sort.Strings(added)
 	return added
 }

@@ -29,12 +29,9 @@ import (
 // profile.ResolvedToolPolicy → profileinput.ResolvedToolPolicy → policy）。
 func toRuntimeExecutionPolicy(t *testing.T, resolved profile.ResolvedToolPolicy) *runtimepolicy.ToolExecutionPolicy {
 	t.Helper()
-	input := profileinput.ResolvedToolPolicy{
-		Allowlist:            append([]string(nil), resolved.Allowlist...),
-		Denylist:             append([]string(nil), resolved.Denylist...),
-		ReadOnly:             resolved.ReadOnly,
-		DisabledCapabilities: append([]string(nil), resolved.DisabledCapabilities...),
-	}
+	source := &profile.ResolvedAgent{ToolPolicy: resolved}
+	input := toProfileInputResolvedAgent(source).ToolPolicy
+	require.Equal(t, profileinput.AdaptFromProfile(source).ToolPolicy, input)
 	policy, err := profileinput.BuildToolExecutionPolicy(input)
 	require.NoError(t, err)
 	require.NotNil(t, policy, "simple spec must yield a policy")

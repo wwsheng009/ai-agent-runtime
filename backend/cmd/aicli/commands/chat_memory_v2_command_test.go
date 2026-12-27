@@ -10,10 +10,43 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 )
+
+func TestMemoryToolStatusLinesSeparateUnknownFromEmpty(t *testing.T) {
+	var status agent.MemoryToolStatus
+	report := strings.Join(memoryToolStatusLines("enabled", status), "\n")
+	if !strings.Contains(report, "registered=unknown") || strings.Contains(report, "当前实例未注册") {
+		t.Fatal(report)
+	}
+	status.Registered = []string{}
+	report = strings.Join(memoryToolStatusLines("enabled", status), "\n")
+	if !strings.Contains(report, "registered=none") || !strings.Contains(report, "当前实例未注册") {
+		t.Fatal(report)
+	}
+	status.Registered = []string{"memory_read", "memory_search"}
+	report = strings.Join(memoryToolStatusLines("enabled", status), "\n")
+	if !strings.Contains(report, "policy_allowed=unknown") || !strings.Contains(report, "last_request=unknown") {
+		t.Fatal(report)
+	}
+	status.PolicyAllowed = []string{}
+	status.Blocked = map[string]string{"memory_search": "denied: memory_search", "memory_read": "denied: memory_read"}
+	status.LastRequest = &agent.MemoryToolRequest{ID: "req", FromSnapshot: true, DisableTools: true, Prepared: status.Registered}
+	report = strings.Join(memoryToolStatusLines("enabled", status), "\n")
+	for _, want := range []string{"config=enabled", "registered=memory_read,memory_search", "policy_allowed=none",
+		"blocked=memory_read,memory_search (denied)", "from_snapshot=true disable_tools=true", "serialized=unknown"} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("missing %s: %s", want, report)
+		}
+	}
+	status.LastRequest.Serialized = []string{}
+	if !strings.Contains(strings.Join(memoryToolStatusLines("enabled", status), "\n"), "serialized=none") {
+		t.Fatal("measured empty catalog must not be reported as unknown")
+	}
+}
 
 func TestStructuredMemoryV2Commands(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")

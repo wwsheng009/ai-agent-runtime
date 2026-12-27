@@ -417,6 +417,8 @@ func toProfileInputResolvedAgent(resolved *profilesys.ResolvedAgent) *runtimepro
 		return nil
 	}
 
+	toolPolicy := runtimeprofileinput.AdaptToolPolicy(resolved.ToolPolicy)
+	toolPolicy.Sandbox = cloneProfileContextValues(resolved.ToolPolicy.Sandbox)
 	return &runtimeprofileinput.ResolvedAgent{
 		ProfileName:     resolved.ProfileName,
 		ProfileRoot:     resolved.ProfileRoot,
@@ -435,13 +437,7 @@ func toProfileInputResolvedAgent(resolved *profilesys.ResolvedAgent) *runtimepro
 			Role:   resolved.Prompts.Role,
 			Tools:  resolved.Prompts.Tools,
 		},
-		ToolPolicy: runtimeprofileinput.ResolvedToolPolicy{
-			Allowlist: append([]string(nil), resolved.ToolPolicy.Allowlist...),
-			Denylist:  append([]string(nil), resolved.ToolPolicy.Denylist...),
-			ReadOnly:  resolved.ToolPolicy.ReadOnly,
-			Sandbox:   cloneProfileContextValues(resolved.ToolPolicy.Sandbox),
-			Sources:   append([]string(nil), resolved.ToolPolicy.Sources...),
-		},
+		ToolPolicy: toolPolicy,
 		Paths: runtimeprofileinput.ResolvedPaths{
 			ProfileRoot:         resolved.Paths.ProfileRoot,
 			ProfileFile:         resolved.Paths.ProfileFile,
