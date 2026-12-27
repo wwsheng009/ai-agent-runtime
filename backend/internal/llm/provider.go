@@ -1171,6 +1171,7 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 	if err := p.limiter.Wait(ctx); err != nil {
 		return nil, fmt.Errorf("rate limit wait cancelled: %w", err)
 	}
+	revalidateProjectMemory(ctx, req)
 	if req.Stream {
 		return p.callStreamingAggregate(ctx, req)
 	}
@@ -1198,6 +1199,9 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 
 	for attempt := 1; retryAttemptAllowed(policy.MaxAttempts, attempt) && transportAttemptAllowed(policy.MaxTransportAttempts, transportAttempts); attempt++ {
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
+		if attempt > 1 && revalidateProjectMemory(attemptCtx, req) {
+			chatReq.Messages = p.toChatRequest(req).Messages
+		}
 		chatResp, err := p.Chat(attemptCtx, chatReq)
 		if err == nil {
 			if chatResp == nil {
@@ -1557,6 +1561,13 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 
 	for attempt := 1; retryAttemptAllowed(policy.MaxAttempts, attempt) && transportAttemptAllowed(policy.MaxTransportAttempts, transportAttempts); attempt++ {
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
+		if attempt > 1 && revalidateProjectMemory(attemptCtx, req) {
+			request.Messages = p.toChatRequest(req).Messages
+			adapterRequest, requestBody, bodyBytes, headers, err = buildStreamingBody(request)
+			if err != nil {
+				return nil, err
+			}
+		}
 		reportHTTPDebug(attemptCtx, HTTPDebugEvent{
 			Source:           "provider_wrapper",
 			Phase:            "request",

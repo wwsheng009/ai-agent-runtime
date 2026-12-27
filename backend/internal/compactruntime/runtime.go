@@ -155,6 +155,7 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 		status.Reason = "unsupported_compact_mode"
 		return nil, status, nil
 	}
+	req.History = types.WithoutProjectMemory(req.History)
 	if len(req.History) == 0 {
 		status.Reason = "history_empty"
 		return nil, status, nil

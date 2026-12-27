@@ -367,6 +367,7 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 		}
 
 		// 构建请求
+		revalidateProjectMemory(attemptCtx, req)
 		response, err := c.callProvider(attemptCtx, selected, model, req)
 		if err != nil {
 			statusCode := gatewayProviderErrorStatusCode(err)

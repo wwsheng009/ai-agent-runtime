@@ -33,20 +33,21 @@ func TestCoreContextIDIsNotAddedToOrdinaryMemoryIDs(t *testing.T) {
 
 func TestContextMemoryIDsAccumulateAcrossSteps(t *testing.T) {
 	loop := &ReActLoop{}
-	loop.resetContextMemoryIDs()
-	loop.recordContextMemoryIDs(
-		[]string{"mem_a", "mem_b"},
-		[]string{"core_a"},
-	)
-	loop.recordContextMemoryIDs(
-		[]string{"mem_b", "mem_c"},
-		[]string{"core_b"},
-	)
-
-	require.Equal(t, []string{"mem_a", "mem_b", "mem_c"}, loop.contextMemoryIDsSnapshot())
-	require.Equal(t, []string{"core_a", "core_b"}, loop.contextCoreIDsSnapshot())
-
-	loop.resetContextMemoryIDs()
-	require.Empty(t, loop.contextMemoryIDsSnapshot())
-	require.Empty(t, loop.contextCoreIDsSnapshot())
+	messages := []types.Message{*types.NewUserMessage("mem_a")}
+	for _, id := range []string{"a", "b", "omitted"} {
+		msg := types.NewAssistantMessage("body " + id)
+		msg.Metadata["context_stage"] = "project_memory"
+		msg.Metadata["memory_version"] = 2
+		msg.Metadata["memory_ids"] = []string{"mem_" + id}
+		msg.Metadata["project_core_id"] = "core_" + id
+		messages = append(messages, *msg)
+	}
+	require.Empty(t, loop.rememberSentBlocks(messages, nil))
+	require.Empty(t, loop.sentMemoryBlocks)
+	for range 20 {
+		require.Equal(t, []string{"mem_a", "core_a"}, loop.rememberSentBlocks(messages, []bool{true, false, false}))
+	}
+	require.Equal(t, []string{"mem_b", "core_b"}, loop.rememberSentBlocks(messages, []bool{false, true, false}))
+	require.Len(t, loop.sentMemoryBlocks, 2)
+	require.NotContains(t, loop.sentMemoryBlocks, "body omitted")
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -348,4 +349,93 @@ func TestMemoryToolSwitchDoesNotControlAutomaticInjection(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "cerulean")
 	require.Equal(t, []string{}, a.MemoryToolStatus("injection").LastRequest.Serialized)
+}
+
+func TestProjectMemoryWireDoesNotAccumulateAcrossContinuationsOrTurns(t *testing.T) {
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Workspace.Root = t.TempDir()
+	cfg.Memory.Mode = "on"
+	cfg.Memory.Tools.Enabled = true
+	store, err := memorystore.New(memorystore.Config{
+		ProjectRoot:   cfg.Workspace.Root,
+		Mode:          "on",
+		InjectionMode: "hybrid",
+	})
+	require.NoError(t, err)
+	defer store.Close()
+	_, err = store.Append(memorystore.AppendNoteOptions{
+		Text: "wire-stable memory must appear once per final request",
+		Kind: "decision",
+	})
+	require.NoError(t, err)
+
+	wire := make(chan memoryWireRequest, 32)
+	var callCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request memoryWireRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		wire <- request
+		call := callCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if call <= 20 {
+			fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+				{"id":"wire-%d","type":"function","function":{"name":"memory_search","arguments":"{\"query\":\"wire-stable-%d\"}"}}
+			]}}]}`, call, call)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	provider, err := llm.NewProvider(&llm.ProviderConfig{Type: "openai", BaseURL: server.URL, MaxRetries: 0})
+	require.NoError(t, err)
+	runtime := llm.NewLLMRuntime(nil)
+	require.NoError(t, runtime.RegisterProvider("local", provider))
+	manager := runtimetools.NewAgentAdapter(runtimetools.NewDefaultManagerWithRuntimeConfig(nil, cfg))
+	a := NewAgentWithLLM(&Config{
+		Name: "wire-memory", Provider: "local", Model: "gpt-4o-mini",
+		Options: map[string]any{
+			"tool_base_path": cfg.Workspace.Root, "context_project_memory": false, "stream": false,
+		},
+	}, manager, runtime)
+	defer a.Close()
+	a.GetContextManager().ProjectMemory = store
+	a.SetToolExecutionPolicy(NewToolExecutionPolicy([]string{"memory_search"}, false))
+	loop := NewReActLoop(a, runtime, &LoopReActConfig{
+		MaxSteps: 24, EnableToolCalls: true,
+	})
+	session := newTestHistorySession("wire-memory")
+	_, err = loop.RunWithSession(context.Background(), "Continue with the wire-stable memory task.", session)
+	require.NoError(t, err)
+	require.Len(t, wire, 21, "twenty tool continuations plus the terminal request")
+
+	requests := make([]memoryWireRequest, 0, len(wire))
+	for len(wire) > 0 {
+		requests = append(requests, <-wire)
+	}
+	for index, request := range requests {
+		require.Equal(t, 1, wireMemoryProjectionCount(request),
+			"request %d must contain exactly one stable memory block", index+1)
+	}
+	for _, message := range session.GetMessages() {
+		require.False(t, types.IsProjectMemoryProjection(message),
+			"request projections must not become canonical session history")
+	}
+
+	_, err = loop.RunWithSession(context.Background(), "Start a separate follow-up turn.", session)
+	require.NoError(t, err)
+	require.Len(t, wire, 1, "the new turn should produce one terminal request")
+	require.Equal(t, 1, wireMemoryProjectionCount(<-wire),
+		"the new turn must rebuild one current block, not append the previous block")
+}
+
+func wireMemoryProjectionCount(request memoryWireRequest) int {
+	count := 0
+	for _, message := range request.Messages {
+		var content string
+		if json.Unmarshal(message.Content, &content) == nil &&
+			strings.Contains(content, "Project durable memory") {
+			count++
+		}
+	}
+	return count
 }

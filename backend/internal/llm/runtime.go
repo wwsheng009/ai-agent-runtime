@@ -652,6 +652,16 @@ func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, e
 
 	for attempt := 1; retryAttemptAllowed(policy.MaxAttempts, attempt); attempt++ {
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
+		if guard, _ := ctx.Value(projectMemoryKey{}).(*ProjectMemoryAttempt); guard != nil {
+			guard.sent = nil
+			// Built-in clients validate after rate limiting and on each inner
+			// retry. Other providers only have this outer attempt boundary.
+			switch provider.(type) {
+			case *ProviderWrapper, *GatewayClient:
+			default:
+				revalidateProjectMemory(attemptCtx, req)
+			}
+		}
 		response, err := provider.Call(attemptCtx, req)
 		if err == nil {
 			return response, nil

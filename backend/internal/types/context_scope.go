@@ -61,22 +61,56 @@ func IsControlPlanePromptText(text string) bool {
 // requestScopedContextStages lists the injected layers that are rebuilt per
 // request. Values mirror contextmgr's stage names.
 var requestScopedContextStages = map[string]bool{
-	"active_execution": true,
-	"active_goal":      true,
-	"correction":       true,
-	"environment":      true,
-	"fact_ledger":      true,
-	"ledger":           true,
-	"observation":      true,
-	"profile":          true,
-	"project_memory":   true,
-	"recall":           true,
-	"request_prefix":   true,
-	"runtime_notice":   true,
-	"team":             true,
-	"todo_state":       true,
-	"warm_memory":      true,
-	"workspace":        true,
+	"active_execution":      true,
+	"active_goal":           true,
+	"correction":            true,
+	"environment":           true,
+	"fact_ledger":           true,
+	"ledger":                true,
+	"observation":           true,
+	"profile":               true,
+	"project_memory":        true,
+	"project_memory_recall": true,
+	"recall":                true,
+	"request_prefix":        true,
+	"runtime_notice":        true,
+	"team":                  true,
+	"todo_state":            true,
+	"warm_memory":           true,
+	"workspace":             true,
+}
+
+// IsProjectMemoryProjection identifies host-authored layers, never a quotation
+// of their text or an assistant/tool exchange.
+func IsProjectMemoryProjection(msg Message) bool {
+	if (msg.Role != "assistant" && msg.Role != "system") || msg.HasToolCalls() || msg.ToolCallID != "" {
+		return false
+	}
+	switch strings.TrimSpace(msg.Metadata.GetString(MetadataKeyContextStage, "")) {
+	case "project_memory", "project_memory_recall":
+		return true
+	}
+	return false
+}
+
+// WithoutProjectMemory returns a prompt view. Never compact the derived blocks
+// into unversioned prose, or edit the caller's canonical transcript in place.
+func WithoutProjectMemory(messages []Message) []Message {
+	var out []Message
+	for i, msg := range messages {
+		if IsProjectMemoryProjection(msg) {
+			if out == nil {
+				out = make([]Message, i, len(messages))
+				copy(out, messages[:i])
+			}
+		} else if out != nil {
+			out = append(out, msg)
+		}
+	}
+	if out == nil {
+		return messages
+	}
+	return out
 }
 
 // IsRequestScopedContextMessage reports whether a message exists only for the

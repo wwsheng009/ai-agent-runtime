@@ -34,7 +34,6 @@ import (
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	llmadapter "github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
-	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelrouting"
 	"github.com/wwsheng009/ai-agent-runtime/internal/observability"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
@@ -196,13 +195,9 @@ type ReActLoop struct {
 	// allowlist even when the record was not injected into the prompt.
 	memoryReadMu  sync.Mutex
 	memoryReadIDs map[string]struct{}
-	// memoryContextMu guards the memory ids that were injected at any step of
-	// this run. The final answer step may not rebuild the project-memory stage
-	// (active-turn replay suppression), so exposure/citation must use the
-	// run-scoped union rather than only the last step's context metadata.
-	memoryContextMu              sync.Mutex
-	memoryContextIDs             map[string]struct{}
-	memoryCoreContextIDs         map[string]struct{}
+	// Only the synchronous think path writes this turn-local wire evidence.
+	// Keep source versions, not just IDs: correction can retain an ID.
+	sentMemoryBlocks             map[string]types.Message
 	toolExecMemory               *toolexec.Memory
 	parallelToolCallsUnsupported atomic.Bool
 	reasoningEffortUnsupported   atomic.Bool
@@ -836,7 +831,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.turnID = TurnIDFromContext(ctx)
 	loop.episodeID = EpisodeIDFromContext(ctx)
 	loop.resetMemoryReadIDs()
-	loop.resetContextMemoryIDs()
+	loop.sentMemoryBlocks = nil
 	// 结构化回执契约（P1-2'）：run-scoped 状态入口重置——同一 loop 的重试
 	// attempt 不得继承上一 attempt 已接受的回执。
 	loop.reportSchema = options.ReportSchema
@@ -2696,9 +2691,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	action = &AgentAction{}
 	managedHistory := history
 	promptPrefixRewritten := false
-	contextMemoryIDs := []string{}
-	contextCoreIDs := []string{}
-	var projectMemoryStore *memorystore.Store
+	var memoryMetrics map[string]interface{}
 	countTokens := func(messages []types.Message) int {
 		if loop == nil || loop.llmRuntime == nil {
 			return 0
@@ -2706,10 +2699,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		return loop.llmRuntime.CountMessagesTokens(messages)
 	}
 	manager := loop.agent.GetContextManager()
-	if manager != nil {
-		if store, ok := manager.ProjectMemory.(*memorystore.Store); ok {
-			projectMemoryStore = store
-		}
+	if manager == nil {
+		managedHistory = types.WithoutProjectMemory(history)
+	} else {
 		taskID := sessionID
 		teamID := ""
 		var profileContext map[string]interface{}
@@ -2748,9 +2740,8 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			KnowledgeWrite: loop.knowledgeWriteIntent(goal),
 		})
 		managedHistory = built.Messages
-		contextMemoryIDs = memoryIDsFromContextMetadata(built.Metadata)
-		contextCoreIDs = coreIDsFromContextMetadata(built.Metadata)
-		loop.recordContextMemoryIDs(contextMemoryIDs, contextCoreIDs)
+		layers, _ := built.Metadata["context_layer_metrics"].(map[string]interface{})
+		memoryMetrics, _ = layers["project_memory"].(map[string]interface{})
 		promptPrefixRewritten = promptHistoryPrefixChanged(history, managedHistory)
 		action.Metadata = map[string]interface{}{
 			"context": built.Metadata,
@@ -2820,6 +2811,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	}
 	var preflightMetadata map[string]interface{}
 	managedHistory, preflightMetadata, err = loop.enforcePromptPreflightWithTools(traceID, sessionID, step, managedHistory, availableTools, remainingBudget, promptCacheEpoch)
+	if reason := preflightMetadata["memory_skip_reason"]; reason != nil && memoryMetrics != nil {
+		memoryMetrics["skip_reason"] = reason
+	}
 	if err != nil {
 		if boolValue(preflightMetadata["prompt_cache_epoch_break"]) {
 			if action.Metadata == nil {
@@ -3291,6 +3285,8 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	req.Metadata["tool_surface_from_snapshot"] = toolsFrozen
 	requestPayload["tool_surface_from_snapshot"] = toolsFrozen
 	callCtx = loop.agent.observeMemoryToolRequest(callCtx, req, toolsFrozen)
+	memoryTurn := firstNonEmptyTrimmed(turnID, traceID)
+	callCtx, memoryAttempt := guardMemoryRequest(callCtx, loop.agent, req.Messages, sessionID, memoryTurn)
 	loop.emitRuntimeEvent("llm.request.started", sessionID, "", requestPayload)
 	// 每次真正发起调用前重置首字计时起点：降级/预算升级重试是新的尝试，
 	// 上一轮的增量不应计入本轮 TTFT。
@@ -3521,34 +3517,14 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
 		return "", nil, discarded, err
 	}
-	// 成功即恢复：该指纹的连续失败计数清零，历史抖动不会累积成熔断。
-	if response != nil && strings.TrimSpace(response.Content) != "" {
-		readMemoryIDs := loop.memoryReadIDsSnapshot()
-		injectedMemoryIDs := loop.contextMemoryIDsSnapshot()
-		injectedCoreIDs := loop.contextCoreIDsSnapshot()
-		citationAllowedIDs := append(append([]string(nil), injectedMemoryIDs...), readMemoryIDs...)
-		citationAllowedIDs = append(citationAllowedIDs, injectedCoreIDs...)
-		if len(response.ToolCalls) == 0 && projectMemoryStore != nil && projectMemoryStore.V2InjectionEnabled() &&
-			(len(injectedMemoryIDs) > 0 || len(readMemoryIDs) > 0 || len(injectedCoreIDs) > 0) &&
-			answerExposureEnabled(loop.agent.config.Options) {
-			exposure, exposureErr := projectMemoryStore.RecordAnswerExposure(ctx, memorystore.AnswerExposureInput{
-				Answer: response.Content, SessionID: sessionID,
-				TurnID: firstNonEmptyTrimmed(TurnIDFromContext(ctx), traceID), MessageID: llmRequestID,
-				InjectedIDs:       injectedMemoryIDs,
-				CoreInjectedIDs:   injectedCoreIDs,
-				ReadIDs:           readMemoryIDs,
-				ReadUsageRecorded: true,
-			})
-			if exposureErr == nil {
-				response.Content = exposure.CleanText
-			} else {
-				// Exposure is best-effort and must never block the answer.
-				response.Content = memorystore.ParseMemoryCitations(response.Content, citationAllowedIDs).CleanText
-			}
-		} else {
-			response.Content = memorystore.ParseMemoryCitations(response.Content, citationAllowedIDs).CleanText
-		}
+	if memoryAttempt.Revoked() {
+		action.promptHistory = types.WithoutProjectMemory(action.promptHistory)
+		requestCacheEpoch++
+		action.Metadata["prompt_cache_epoch"] = requestCacheEpoch
+		action.Metadata["prompt_cache_key"] = promptCacheKeyForEpoch(sessionID, requestCacheEpoch)
+		action.Metadata["prompt_fingerprint"] = promptMessageFingerprint(req.Messages)
 	}
+	memoryEvidence := loop.finishMemoryRequest(ctx, sessionID, memoryTurn, llmRequestID, memoryMetrics, managedHistory, memoryAttempt, response, toolWhitelist)
 	cacheBreaker.ObserveSuccess(promptFingerprintFromRequest(req))
 	// 同一时刻恢复 provider 健康。成功只在半开探测期才真正闭合电路（见
 	// providerhealth 的状态机），所以这里无条件上报是安全的：故障期的零星成功
@@ -3566,6 +3542,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		// 成功响应必然观测到终结信号（finish_reason / 完成事件），与失败路径
 		// 的 terminal_seen 组成同一列证据（P0-2）。
 		"terminal_seen": true,
+	}
+	if memoryEvidence != nil {
+		finishedPayload["project_memory"] = memoryEvidence
 	}
 	if streamID := strings.TrimSpace(stringValue(req.Metadata["stream_id"])); streamID != "" {
 		finishedPayload["stream_id"] = streamID
@@ -3869,65 +3848,6 @@ func (loop *ReActLoop) memoryReadIDsSnapshot() []string {
 	}
 	sort.Strings(ids)
 	return ids
-}
-
-func (loop *ReActLoop) resetContextMemoryIDs() {
-	if loop == nil {
-		return
-	}
-	loop.memoryContextMu.Lock()
-	loop.memoryContextIDs = nil
-	loop.memoryCoreContextIDs = nil
-	loop.memoryContextMu.Unlock()
-}
-
-// recordContextMemoryIDs stores the projection from any step of the run.
-// Later steps can suppress the stable project-memory stage, so using only the
-// final step's context metadata would lose the ids that were actually shown.
-func (loop *ReActLoop) recordContextMemoryIDs(memoryIDs, coreIDs []string) {
-	if loop == nil {
-		return
-	}
-	loop.memoryContextMu.Lock()
-	defer loop.memoryContextMu.Unlock()
-	if len(memoryIDs) > 0 {
-		if loop.memoryContextIDs == nil {
-			loop.memoryContextIDs = make(map[string]struct{})
-		}
-		for _, id := range memoryIDs {
-			if id = strings.TrimSpace(id); id != "" {
-				loop.memoryContextIDs[id] = struct{}{}
-			}
-		}
-	}
-	if len(coreIDs) > 0 {
-		if loop.memoryCoreContextIDs == nil {
-			loop.memoryCoreContextIDs = make(map[string]struct{})
-		}
-		for _, id := range coreIDs {
-			if id = strings.TrimSpace(id); id != "" {
-				loop.memoryCoreContextIDs[id] = struct{}{}
-			}
-		}
-	}
-}
-
-func (loop *ReActLoop) contextMemoryIDsSnapshot() []string {
-	if loop == nil {
-		return nil
-	}
-	loop.memoryContextMu.Lock()
-	defer loop.memoryContextMu.Unlock()
-	return sortedStringSet(loop.memoryContextIDs)
-}
-
-func (loop *ReActLoop) contextCoreIDsSnapshot() []string {
-	if loop == nil {
-		return nil
-	}
-	loop.memoryContextMu.Lock()
-	defer loop.memoryContextMu.Unlock()
-	return sortedStringSet(loop.memoryCoreContextIDs)
 }
 
 func sortedStringSet(values map[string]struct{}) []string {
@@ -6775,7 +6695,9 @@ func appendMissingContextSnapshots(builder *MessageBuilder, managed []types.Mess
 
 	changed := false
 	for _, message := range managed {
-		if !message.Metadata.GetBool("context_snapshot", false) {
+		// Project memory belongs only to promptBuilder. Existing canonical
+		// rows remain untouched; never mirror a new projection into them.
+		if types.IsProjectMemoryProjection(message) || !message.Metadata.GetBool("context_snapshot", false) {
 			continue
 		}
 		stage := strings.TrimSpace(message.Metadata.GetString("context_stage", ""))
@@ -7541,6 +7463,16 @@ func (loop *ReActLoop) enforcePromptPreflightWithTools(traceID, sessionID string
 	// overhead), so a request passed a 235,929 budget and still overflowed the
 	// 262,144 window.
 	promptTokensBefore, projection := loop.projectPromptTokens(messages, messageTokensBefore, toolSchemaTokens, ToolDefinitionsFingerprint(tools), promptCacheEpoch)
+	if promptTokensBefore > budget.enforcedInputBudget() {
+		// Prefer losing optional memory to compacting a user/tool exchange.
+		if clean := types.WithoutProjectMemory(messages); len(clean) < len(messages) {
+			fitted, meta, err := loop.enforcePromptPreflightWithTools(traceID, sessionID, step, clean, tools, remainingBudget, promptCacheEpoch)
+			if meta != nil {
+				meta["memory_skip_reason"] = "preflight_budget"
+			}
+			return fitted, meta, err
+		}
+	}
 	preflightMetadata := budget.Metadata()
 	if preflightMetadata == nil {
 		preflightMetadata = map[string]interface{}{}

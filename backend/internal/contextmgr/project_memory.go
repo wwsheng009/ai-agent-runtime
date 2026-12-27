@@ -52,6 +52,7 @@ func (m *Manager) planProjectMemory(ctx context.Context, input BuildInput, budge
 			})
 			if legacyErr == nil {
 				message, ids := buildProjectMemoryMessage(notes, budget.ProjectMemoryTokens)
+				m.stampMemoryBlock(input, budget, message, nil, nil, nil)
 				return projectMemoryPlan{Stable: message, IDs: ids, Err: err}
 			}
 			return projectMemoryPlan{V2: true, Err: err}
@@ -60,12 +61,15 @@ func (m *Manager) planProjectMemory(ctx context.Context, input BuildInput, budge
 			selection.Stable = append(selection.Stable, selection.Recall...)
 			selection.Recall = nil
 		}
-		return projectMemoryPlan{
+		plan := projectMemoryPlan{
 			Stable: buildStableMemoryMessage(selection),
 			Recall: buildRecallMemoryMessage(selection),
 			IDs:    append([]string(nil), selection.IDs...),
 			V2:     true,
 		}
+		m.stampMemoryBlock(input, budget, plan.Stable, selection.Stable, selection.Summary, selection.Core)
+		m.stampMemoryBlock(input, budget, plan.Recall, selection.Recall, nil, nil)
+		return plan
 	}
 	notes, err := m.ProjectMemory.SelectForInject(memorystore.InjectOptions{
 		Query:       query,
@@ -78,6 +82,7 @@ func (m *Manager) planProjectMemory(ctx context.Context, input BuildInput, budge
 		return projectMemoryPlan{Err: err}
 	}
 	message, ids := buildProjectMemoryMessage(notes, budget.ProjectMemoryTokens)
+	m.stampMemoryBlock(input, budget, message, nil, nil, nil)
 	return projectMemoryPlan{Stable: message, IDs: ids}
 }
 
@@ -195,12 +200,14 @@ func buildStableMemoryMessage(selection memorystore.Selection) *types.Message {
 			message.Metadata["memory_summary_truncated"] = true
 			message.Metadata["memory_summary_original_tokens"] = selection.SummaryOriginalTokens
 		}
-		if len(selection.Summary.RecordIDs) > 0 {
-			message.Metadata["project_memory_ids"] = append([]string(nil), selection.Summary.RecordIDs...)
-		}
 	}
 	ids := make([]string, 0, len(selection.Stable))
 	if selection.Summary != nil {
+		// A summary is itself sent in the stable block. Its source records are
+		// therefore injected evidence even when the fitted summary text does
+		// not retain every inline "(id=...)" marker. The source list is kept
+		// separate from the synthetic core identity so exposure/citation
+		// accounting never treats the core as an ordinary memory entry.
 		ids = append(ids, selection.Summary.RecordIDs...)
 	}
 	for _, record := range selection.Stable {

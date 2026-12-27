@@ -140,6 +140,22 @@ func TestDurableMessagesForPersist_DropsNonDurableStandaloneAndStripsTool(t *tes
 	assert.False(t, IsSystemReminder(persisted[2]))
 }
 
+func TestDurableMessagesForPersist_DropsProjectMemoryProjection(t *testing.T) {
+	memory := types.NewAssistantMessage("Project durable memory:\n- [decision] stale projection (id=mem_old)")
+	memory.Metadata["context_stage"] = "project_memory"
+	memory.Metadata["context_snapshot"] = true
+	memory.Metadata["memory_version"] = 2
+
+	persisted := DurableMessagesForPersist([]types.Message{
+		*types.NewUserMessage("continue"),
+		*memory,
+		*types.NewAssistantMessage("ordinary answer"),
+	})
+	require.Len(t, persisted, 2)
+	assert.Equal(t, "continue", persisted[0].Content)
+	assert.Equal(t, "ordinary answer", persisted[1].Content)
+}
+
 func TestStripTrailingSystemReminderEnvelope(t *testing.T) {
 	wrapped := "output body\n\n" + FormatSystemReminder(ReminderKindExplorationStall, "inspect less")
 	assert.Equal(t, "output body", StripTrailingSystemReminderEnvelope(wrapped))

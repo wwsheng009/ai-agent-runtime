@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 )
 
 // MemoryRefreshRequest describes one post-compact memory barrier. The compact
@@ -46,11 +49,24 @@ type ProjectMemoryRevisionStore interface {
 	ActiveSummaryRevision(context.Context) (int64, error)
 }
 
-// ProjectMemoryRevision returns the current stable-summary revision, or 0 when
-// the configured project-memory backend cannot report one.
+// ProjectMemoryRevision distinguishes no injectable summary (0) from a failed
+// read (-1). An active DB row alone is insufficient after a source expires.
 func (m *Manager) ProjectMemoryRevision(ctx context.Context) int64 {
 	if m == nil || m.ProjectMemory == nil {
 		return 0
+	}
+	if store, ok := m.ProjectMemory.(*memorystore.Store); ok {
+		if !store.V2InjectionEnabled() {
+			return 0
+		}
+		summary, err := store.GatedActiveSummary(ctx, time.Now().UTC())
+		if err != nil {
+			return -1
+		}
+		if summary == nil {
+			return 0
+		}
+		return summary.Revision
 	}
 	reader, ok := m.ProjectMemory.(ProjectMemoryRevisionStore)
 	if !ok {
@@ -58,7 +74,7 @@ func (m *Manager) ProjectMemoryRevision(ctx context.Context) int64 {
 	}
 	revision, err := reader.ActiveSummaryRevision(ctx)
 	if err != nil {
-		return 0
+		return -1
 	}
 	return revision
 }

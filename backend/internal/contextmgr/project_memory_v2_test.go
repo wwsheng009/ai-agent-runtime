@@ -2,6 +2,7 @@ package contextmgr
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,6 +34,9 @@ func (f *fakeProjectMemoryV2Store) SelectForInjectV2(options memorystore.InjectO
 
 func (f *fakeProjectMemoryV2Store) V2InjectionEnabled() bool      { return true }
 func (f *fakeProjectMemoryV2Store) MemoryStageSplitEnabled() bool { return !f.disableStageSplit }
+func (f *fakeProjectMemoryV2Store) ProjectionCurrent(_ context.Context, src memorystore.ProjectionSources) bool {
+	return src.SummaryRevision == 0 || src.SummaryRevision == f.selection.Revision
+}
 
 func TestProjectMemorySkipsSelectorWhenResolvedBudgetIsExhausted(t *testing.T) {
 	store := &fakeProjectMemoryV2Store{}
@@ -250,6 +254,74 @@ func TestBuildProjectMemoryGroupInjectedOncePerTurn(t *testing.T) {
 	})
 	require.Equal(t, 1, store.calls, "same turn must reuse the first memory plan")
 	require.Len(t, second.Messages, len(first.Messages), "no second memory group should be appended")
+}
+
+func TestBuildProjectMemoryRebuildsAcrossTurnsAndResume(t *testing.T) {
+	store := &fakeProjectMemoryV2Store{selection: memorystore.Selection{
+		Stable: []memorystore.Record{{ID: "mem_old", Kind: "decision", Text: "old turn projection"}},
+		IDs:    []string{"mem_old"},
+	}}
+	manager := NewManager(DefaultBudget(), nil)
+	manager.ProjectMemory = store
+	base := []types.Message{
+		*types.NewSystemMessage("system"),
+		*types.NewUserMessage("continue the project"),
+	}
+
+	first := manager.Build(context.Background(), BuildInput{
+		TurnID: "turn-old", SessionID: "session-rebuild", Goal: "continue the project",
+		History: base, CountTokens: func(messages []types.Message) int { return len(messages) * 20 },
+	})
+	require.Equal(t, 1, store.calls)
+	require.Contains(t, projectMemoryStageContents(first.Messages), "old turn projection")
+
+	store.selection = memorystore.Selection{
+		Stable: []memorystore.Record{{ID: "mem_new", Kind: "decision", Text: "new turn projection"}},
+		IDs:    []string{"mem_new"},
+	}
+	next := manager.Build(context.Background(), BuildInput{
+		TurnID: "turn-new", SessionID: "session-rebuild", Goal: "continue the project",
+		History: first.Messages, CountTokens: func(messages []types.Message) int { return len(messages) * 20 },
+	})
+	require.Equal(t, 2, store.calls, "a new logical turn must select a fresh projection")
+	require.NotContains(t, projectMemoryStageContents(next.Messages), "old turn projection")
+	require.Equal(t, 1, countProjectMemoryProjections(next.Messages))
+
+	// A JSON-restored history cannot carry the in-process source proof. Resume
+	// must rebuild rather than trusting a serialized memory_sources map.
+	raw, err := json.Marshal(first.Messages)
+	require.NoError(t, err)
+	var restored []types.Message
+	require.NoError(t, json.Unmarshal(raw, &restored))
+	resumed := manager.Build(context.Background(), BuildInput{
+		TurnID: "turn-old", SessionID: "session-rebuild", Goal: "continue the project",
+		History: restored, CountTokens: func(messages []types.Message) int { return len(messages) * 20 },
+	})
+	require.Equal(t, 3, store.calls, "resume must revalidate and rebuild the projection")
+	require.NotContains(t, projectMemoryStageContents(resumed.Messages), "old turn projection")
+	require.Contains(t, projectMemoryStageContents(resumed.Messages), "new turn projection")
+	require.Equal(t, 1, countProjectMemoryProjections(resumed.Messages))
+}
+
+func projectMemoryStageContents(messages []types.Message) string {
+	var out strings.Builder
+	for _, message := range messages {
+		if types.IsProjectMemoryProjection(message) {
+			out.WriteString(message.Content)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
+func countProjectMemoryProjections(messages []types.Message) int {
+	count := 0
+	for _, message := range messages {
+		if types.IsProjectMemoryProjection(message) {
+			count++
+		}
+	}
+	return count
 }
 
 func TestBuildProjectMemoryWithoutStageSplitMergesRecall(t *testing.T) {

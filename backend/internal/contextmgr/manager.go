@@ -462,7 +462,7 @@ func NewManagerWithProfile(profile string, budget Budget, artifactSearcher Artif
 // Build 组装可发送给模型的受控上下文。
 func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 	if m == nil {
-		return BuildResult{Messages: cloneMessages(input.History)}
+		return BuildResult{Messages: cloneMessages(types.WithoutProjectMemory(input.History))}
 	}
 
 	budget := m.Budget
@@ -483,7 +483,10 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 	// but filtering goal-tagged messages here deletes or edits an already-sent
 	// provider prefix when the active goal changes. Keep the full history and add
 	// any new goal guidance as a frozen append-only context snapshot instead.
-	scopedHistory := cloneMessages(input.History)
+	// Only project-memory projections have revocable sources. Exclude stale
+	// ones before pressure, checkpoint hashing and history partitioning.
+	history, memoryReused := m.memoryHistory(ctx, input, budget)
+	scopedHistory := cloneMessages(history)
 	goalScopeStats := goalScopeFilterStats{}
 	systemMessages, nonSystemMessages := splitMessages(scopedHistory)
 	knowledgeMode := normalizeKnowledgeMode(m.Strategy.KnowledgeMode)
@@ -555,7 +558,7 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 	// Never regenerate a context_stage that is already present in the active turn:
 	// re-appending it after assistant/tool traffic would relocate the item and break
 	// the provider prompt-cache prefix. Missing stages may still be appended at the
-	// end (append-only). Volatile projections (observations/workspace/project memory)
+	// end (append-only). Volatile projections (observations/workspace)
 	// are additionally suppressed once the active turn already has assistant/tool
 	// replay. Authoritative fact_ledger follows the same freeze rule during ordinary
 	// replay, but after a mid-turn compaction checkpoint appears in the active turn
@@ -865,8 +868,10 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 
 	var projectMemoryRecall *types.Message
 	memoryMetrics := layerMetrics["project_memory"].(map[string]interface{})
-	if stagePresent("project_memory") || stagePresent("project_memory_recall") || activeTurnHasReplay {
+	memoryMetrics["removed_blocks"] = len(input.History) - len(history)
+	if memoryReused {
 		memoryMetrics["suppressed_for_active_turn"] = true
+		memoryMetrics["snapshot_reused"] = true
 	} else if m.ProjectMemory == nil {
 		memoryMetrics["skip_reason"] = "not_configured"
 	} else {
@@ -1097,6 +1102,12 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 		})
 	}
 
+	beforeMemoryFit := len(managed)
+	managed = fitMemoryBlocks(managed, budget, input.CountTokens, compactionPressure)
+	if len(managed) < beforeMemoryFit {
+		memoryMetrics["skip_reason"] = "rendered_budget"
+		memoryMetrics["dropped_blocks"] = beforeMemoryFit - len(managed)
+	}
 	// Final message/token trims are self-limiting (MaxMessages / MaxPromptTokens).
 	// Only the keepRecent hot-window drop is budget-gated above.
 	if compactionPressure {

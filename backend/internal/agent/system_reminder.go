@@ -400,6 +400,13 @@ func DurableMessagesForPersist(messages []types.Message) []types.Message {
 	}
 	out := make([]types.Message, 0, len(messages))
 	for _, msg := range messages {
+		// Project-memory blocks are request projections, not canonical
+		// transcript rows. Removing them here is important for a new logical
+		// turn: the next request must rebuild from the current selector rather
+		// than carrying a stale block through Resume/compaction persistence.
+		if types.IsProjectMemoryProjection(msg) {
+			continue
+		}
 		if IsSystemReminder(msg) && msg.Role != "tool" && !IsSystemReminderDurable(msg) {
 			continue
 		}

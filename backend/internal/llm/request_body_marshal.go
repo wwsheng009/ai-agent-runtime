@@ -45,18 +45,20 @@ func MarshalProtocolRequestBody(protocol string, body map[string]interface{}) ([
 func marshalProtocolRequestBody(ctx context.Context, protocol string, body map[string]interface{}) ([]byte, error) {
 	prefix := requestBodyStablePrefixKeys
 	var observe func([]string)
+	var memory *ProjectMemoryAttempt
 	if ctx != nil {
 		observe, _ = ctx.Value(serializedToolsKey{}).(func([]string))
+		memory, _ = ctx.Value(projectMemoryKey{}).(*ProjectMemoryAttempt)
 	}
-	return marshalOrderedRequestBody(body, prefix, observe)
+	return marshalOrderedRequestBody(body, prefix, observe, memory)
 }
 
 // MarshalProviderRequestBody retains the content-first order for generic callers.
 func MarshalProviderRequestBody(body map[string]interface{}) ([]byte, error) {
-	return marshalOrderedRequestBody(body, requestBodyStablePrefixKeys, nil)
+	return marshalOrderedRequestBody(body, requestBodyStablePrefixKeys, nil, nil)
 }
 
-func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string, observe func([]string)) ([]byte, error) {
+func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string, observe func([]string), memory *ProjectMemoryAttempt) ([]byte, error) {
 	if body == nil {
 		return json.Marshal(body)
 	}
@@ -85,6 +87,7 @@ func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string,
 	// Keep offsets, not slices: later writes can reallocate the buffer. Never
 	// rescan or decode the (potentially multi-MB) history for tool diagnostics.
 	var toolsStart, toolsEnd int
+	var messagesStart, messagesEnd int
 	for i, key := range ordered {
 		if i > 0 {
 			buf.WriteByte(',')
@@ -111,10 +114,16 @@ func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string,
 		if key == "tools" || (key == "functions" && toolsStart == 0) {
 			toolsStart, toolsEnd = start, buf.Len()
 		}
+		if memory != nil && messagesStart == 0 && (key == "messages" || key == "input" || key == "contents") {
+			messagesStart, messagesEnd = start, buf.Len()
+		}
 	}
 	buf.WriteByte('}')
 	if observe != nil {
 		observe(serializedToolNames(buf.Bytes()[toolsStart:toolsEnd]))
+	}
+	if memory != nil {
+		memory.observe(buf.Bytes()[messagesStart:messagesEnd])
 	}
 	return buf.Bytes(), nil
 }
