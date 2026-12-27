@@ -21,6 +21,52 @@ func withWorkspaceCwdForTest(t *testing.T, cwd string) {
 
 func stringPtrForTest(v string) *string { return &v }
 
+func TestWorkspaceProfileMigratesOnLocalUpdate(t *testing.T) {
+	home := t.TempDir()
+	prevHome := userHomeDir
+	t.Cleanup(func() { userHomeDir = prevHome })
+	userHomeDir = func() (string, error) { return home, nil }
+	parent := t.TempDir()
+	child := filepath.Join(parent, "child")
+	if err := SaveWorkspaceChatPreferencesForPath(parent, AICLIChatPreferenceUpdate{
+		DefaultProfile: stringPtrForTest(" parent "), DefaultProvider: stringPtrForTest("inherited"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := WorkspacePrefsPathForPath(child)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ doc, want string }{
+		{"profiles:\n  default_profile: solo\n", "solo"},
+		{"profiles: {default_profile: solo}\naicli: {chat: {stream: false}}\n", "solo"},
+		{"profiles: {default_profile: old}\naicli: {chat: {default_profile: new}}\n", "new"},
+		{"profiles: {default_profile: old}\ndefault_profile: flat\n", "flat"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadWorkspaceChatPreferencesForPath(child)
+		if err != nil || got == nil || got.DefaultProfile != tc.want || got.DefaultProvider != "inherited" {
+			t.Fatalf("merged %q: %+v, %v", tc.doc, got, err)
+		}
+		if err := SaveWorkspaceChatPreferencesForPath(child, AICLIChatPreferenceUpdate{FastMode: boolPtrPtrForTest(true)}); err != nil {
+			t.Fatal(err)
+		}
+		local, err := loadWorkspaceChatPreferencesAt(path)
+		if err != nil || local == nil || local.DefaultProfile != tc.want || local.DefaultProvider != "" {
+			t.Fatalf("local after unrelated write: %+v, %v", local, err)
+		}
+		if err := SaveWorkspaceChatPreferencesForPath(child, AICLIChatPreferenceUpdate{DefaultProfile: stringPtrForTest("")}); err != nil {
+			t.Fatal(err)
+		}
+		got, err = LoadWorkspaceChatPreferencesForPath(child)
+		if err != nil || got == nil || got.DefaultProfile != "parent" || got.FastMode == nil || !*got.FastMode {
+			t.Fatalf("clear should restore inheritance and preserve fast mode: %+v, %v", got, err)
+		}
+	}
+}
+
 func boolPtrForTest(v bool) *bool { return &v }
 
 func boolPtrPtrForTest(v bool) **bool {

@@ -699,6 +699,8 @@ type AICLIThemeConfig struct {
 
 // AICLIChatConfig holds aicli chat preference defaults.
 type AICLIChatConfig struct {
+	// DefaultProfile 仅用于工作区 chat-prefs.yaml；全局默认仍由 profiles.default_profile 提供。
+	DefaultProfile  string `yaml:"default_profile,omitempty" mapstructure:"default_profile"`
 	DefaultProvider string `yaml:"default_provider,omitempty" mapstructure:"default_provider"`
 	DefaultModel    string `yaml:"default_model,omitempty" mapstructure:"default_model"`
 	ReasoningEffort string `yaml:"reasoning_effort,omitempty" mapstructure:"reasoning_effort"`

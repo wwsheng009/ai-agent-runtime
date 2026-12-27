@@ -13,6 +13,7 @@ import (
 
 // AICLIChatPreferenceUpdate describes a partial update to the persisted chat defaults.
 type AICLIChatPreferenceUpdate struct {
+	DefaultProfile  *string // nil leaves the workspace selection alone; empty clears it.
 	DefaultProvider *string
 	DefaultModel    *string
 	ReasoningEffort *string
@@ -71,6 +72,9 @@ func UpdateAICLIChatPreferences(configPath string, update AICLIChatPreferenceUpd
 func applyAICLIChatPreferenceUpdate(current *AICLIChatConfig, update AICLIChatPreferenceUpdate) {
 	if current == nil {
 		return
+	}
+	if update.DefaultProfile != nil {
+		current.DefaultProfile = strings.TrimSpace(*update.DefaultProfile)
 	}
 	if update.DefaultProvider != nil {
 		current.DefaultProvider = strings.TrimSpace(*update.DefaultProvider)

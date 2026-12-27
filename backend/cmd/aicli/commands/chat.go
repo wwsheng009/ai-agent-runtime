@@ -967,7 +967,13 @@ func HandleChat(cmd *cobra.Command, cfg *config.Config) {
 	// system-prompt freeze is usually a memory/disk hit instead of a cold probe.
 	runtimeprompt.WarmEnvironmentCapabilitiesAsync()
 
-	profileState, err := resolveChatProfileState(cfg, opts)
+	// Reuse the workspace resolved before profile discovery. --cwd=false
+	// disables only the history filter, not workspace preferences.
+	opts.workspacePath = opts.SessionFilter.Workspace
+	if opts.workspacePath == "" {
+		opts.workspacePath = resolveLocalWorkspacePath(loadRuntimeToolConfig(cfg, nil), nil)
+	}
+	profileState, err := resolveChatStartupProfileState(cfg, opts)
 	if err != nil {
 		exitCommandError("chat", opts.OutputFormat, err, nil)
 	}

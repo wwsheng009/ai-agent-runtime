@@ -485,7 +485,7 @@ func persistModelCommandPreferences(session *ChatSession) error {
 	if session == nil || session.Config == nil {
 		return nil
 	}
-	if err := persistChatPreferences(session.Config, session.ProviderName, session.Model, session.ReasoningEffort); err != nil {
+	if err := persistChatPreferences(session); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: 保存 /model 偏好失败: %v\n", err)
 	}
 	return nil

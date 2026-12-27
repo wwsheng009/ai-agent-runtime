@@ -164,9 +164,8 @@ func saveStreamCommandPreference(session *ChatSession) error {
 		return nil
 	}
 	value := session.Stream
-	innerPtr := &value
-	if err := config.SaveWorkspaceChatPreferences(config.AICLIChatPreferenceUpdate{
-		Stream: &innerPtr,
+	if err := saveSessionChatPreferences(session, config.AICLIChatPreferenceUpdate{
+		Stream: boolValuePtr(value),
 	}); err != nil {
 		return fmt.Errorf("保存 /stream 偏好失败: %w", err)
 	}

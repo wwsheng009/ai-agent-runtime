@@ -27,8 +27,18 @@
         └── workspace/workspace.yaml  # 可选：workspace 级 provider/model/tools 覆盖
 ```
 
-选择优先级：`--profile` flag > `config profiles.default_profile`（可经 `DEFAULT_PROFILE`
-环境变量提供）> 无 profile（全量，行为与未引入 profile 时逐字节一致）。
+新聊天的选择优先级：`--profile` > 工作区上次选择 > `profiles.default_profile`（可经
+`DEFAULT_PROFILE` 环境变量提供）> 无 profile。
+
+例如在项目 A 运行一次 `aicli --profile solo`，以后在 A 直接运行 `aicli` 就会使用
+`solo`。TUI 中 `/profile use <名称>` 或 `/profile pick` 成功后也会记住选择，不必再
+`/profile save --to workspace`。`/profile off` 解除当前绑定并清除本目录的选择；
+下次新建聊天会重新继承父目录偏好或配置默认值。
+
+选择保存在 `~/.aicli/workspace/<hash>/chat-prefs.yaml` 的 `aicli.chat.default_profile`，
+不改项目文件或全局配置。工作区记录失效时会告警并回退；显式指定无效名称仍会报错。
+恢复旧会话、单独指定 `--agent`、`exec` 和 `agent stdio` 不套用聊天工作区的 profile。
+`--profile auto` 不会替换已记住的选择。
 
 `--profile auto`（保留引用，不区分大小写）：按**首轮提示词**自动路由到具体 profile，
 路由结果即会话绑定（`/profile status` 显示 `路由: auto → <profile>`）。路由表来自

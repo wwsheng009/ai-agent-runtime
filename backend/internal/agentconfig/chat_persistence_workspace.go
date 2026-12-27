@@ -20,7 +20,7 @@ import (
 // AICLIChatPreferenceUpdate shape under
 // $HOME/.aicli/workspace/<hash>/chat-prefs.yaml where <hash> is derived from
 // the current working directory (see HeaderTemplateProjectID's hashing), so
-// each workspace remembers its own provider/model/reasoning/stream defaults
+// each workspace remembers its own profile/provider/model/reasoning/stream defaults
 // and the interactive startup selectors stop firing once saved.
 //
 // Inheritance: reads walk the workspace's ancestor directories (from the
@@ -223,19 +223,12 @@ func loadWorkspaceChatPreferencesMerged(workspacePath string) (*AICLIChatConfig,
 	if !found {
 		return nil, nil
 	}
-	raw, err := yaml.Marshal(map[string]interface{}{
-		"aicli": map[string]interface{}{"chat": merged},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode merged workspace chat preferences: %w", err)
-	}
-	return currentAICLIChatConfigFromYAML(raw)
+	return decodeWorkspaceChatSection(merged)
 }
 
-// chatSectionMapFromYAML decodes an aicli.chat-shaped YAML document into a
-// plain map, accepting both the top-level chat shape written by
-// writeWorkspacePrefsYAML and the nested aicli.chat shape, mirroring
-// currentAICLIChatConfigFromYAML.
+// Normalize each file before merging ancestors or applying a local patch.
+// Older `/profile save --to workspace` wrote profiles.default_profile alongside
+// aicli.chat (or a flat chat section). A new-style key in the same file wins.
 func chatSectionMapFromYAML(raw []byte) (map[string]interface{}, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return nil, nil
@@ -244,14 +237,30 @@ func chatSectionMapFromYAML(raw []byte) (map[string]interface{}, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("decode workspace chat preferences: %w", err)
 	}
-	if doc == nil {
-		return nil, nil
+	chat := doc
+	if doc["aicli"] != nil {
+		aicli, ok := doc["aicli"].(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("workspace aicli must be a mapping")
+		}
+		chat, ok = aicli["chat"].(map[string]interface{})
+		if !ok && aicli["chat"] != nil {
+			return nil, fmt.Errorf("workspace aicli.chat must be a mapping")
+		}
 	}
-	if aicli, ok := doc["aicli"].(map[string]interface{}); ok {
-		chat, _ := aicli["chat"].(map[string]interface{})
-		return chat, nil
+	if _, present := chat["default_profile"]; !present && doc["profiles"] != nil {
+		legacy, ok := doc["profiles"].(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("workspace profiles must be a mapping")
+		}
+		if ref, ok := legacy["default_profile"]; ok {
+			if chat == nil {
+				chat = make(map[string]interface{})
+			}
+			chat["default_profile"] = ref
+		}
 	}
-	return doc, nil
+	return chat, nil
 }
 
 // mergeStringMap deep-merges src into dst: nested mappings merge recursively
@@ -301,17 +310,12 @@ func saveWorkspaceChatPreferencesAt(path string, update AICLIChatPreferenceUpdat
 // 的写入是「读-改-写」，UpdateWorkspaceRoutingSection 需要先读旧值再合并补丁，
 // 整段在同一把锁内完成，落盘因此不能再次取锁（Go 互斥锁不重入）。
 func saveWorkspaceChatPreferencesAtLocked(path string, update AICLIChatPreferenceUpdate) error {
-	current := &AICLIChatConfig{}
-	if raw, err := os.ReadFile(path); err == nil {
-		loaded, parseErr := currentAICLIChatConfigFromYAML(raw)
-		if parseErr != nil {
-			return fmt.Errorf("parse workspace chat preferences %s: %w", path, parseErr)
-		}
-		if loaded != nil {
-			current = loaded
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("read workspace chat preferences %s: %w", path, err)
+	current, err := loadWorkspaceChatPreferencesAt(path)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		current = &AICLIChatConfig{}
 	}
 
 	applyAICLIChatPreferenceUpdate(current, update)
@@ -319,10 +323,7 @@ func saveWorkspaceChatPreferencesAtLocked(path string, update AICLIChatPreferenc
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create workspace preferences directory: %w", err)
 	}
-	if err := writeWorkspacePrefsYAML(path, current); err != nil {
-		return err
-	}
-	return nil
+	return writeWorkspacePrefsYAML(path, current)
 }
 
 // ClearWorkspaceChatPreferences removes the workspace preference file for the
@@ -357,25 +358,23 @@ func projectIDForPath(cleanedPath string) string {
 // currentAICLIChatConfigFromYAML decodes an aicli.chat-shaped YAML document
 // (same shape the global config's aicli.chat section uses).
 func currentAICLIChatConfigFromYAML(raw []byte) (*AICLIChatConfig, error) {
+	section, err := chatSectionMapFromYAML(raw)
+	if err != nil {
+		return nil, err
+	}
+	return decodeWorkspaceChatSection(section)
+}
+
+func decodeWorkspaceChatSection(section map[string]interface{}) (*AICLIChatConfig, error) {
 	current := &AICLIChatConfig{}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if len(section) == 0 {
 		return current, nil
 	}
-	// The workspace file stores the chat section at the top level, but accept a
-	// full-document shape (aicli.chat nested) as well so hand-edited files and
-	// copies from the global config both work.
-	probe := &struct {
-		AICLI *struct {
-			Chat *AICLIChatConfig `yaml:"chat"`
-		} `yaml:"aicli"`
-	}{}
-	if err := yaml.Unmarshal(raw, probe); err != nil {
-		return nil, fmt.Errorf("decode workspace chat preferences: %w", err)
+	var node yaml.Node
+	if err := node.Encode(section); err != nil {
+		return nil, fmt.Errorf("encode workspace chat preferences: %w", err)
 	}
-	if probe.AICLI != nil && probe.AICLI.Chat != nil {
-		return probe.AICLI.Chat, nil
-	}
-	if err := yaml.Unmarshal(raw, current); err != nil {
+	if err := node.Decode(current); err != nil {
 		return nil, fmt.Errorf("decode workspace chat preferences: %w", err)
 	}
 	return current, nil

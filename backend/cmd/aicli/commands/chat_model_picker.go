@@ -673,7 +673,7 @@ func applyUnifiedModelCommandSelection(session *ChatSession, providerCtx *provid
 		session.Interaction.RefreshStatus("")
 	}
 	if session.Config != nil {
-		if err := persistChatPreferences(session.Config, session.ProviderName, session.Model, session.ReasoningEffort); err != nil {
+		if err := persistChatPreferences(session); err != nil {
 			warnings = append(warnings, fmt.Errorf("保存 /model 偏好失败: %w", err))
 		}
 	}

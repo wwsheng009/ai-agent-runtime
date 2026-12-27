@@ -37,7 +37,8 @@ profiles:
 | 键 | 类型 | 说明 |
 | --- | --- | --- |
 | `profiles.root` | string | default root：`<root>/<name>/` 下含 `profile.yaml` 即被 `profile list` 发现 |
-| `profiles.default_profile` | string | 无 `--profile`、无会话绑定时的默认选择；等价 env `DEFAULT_PROFILE` |
+| `profiles.default_profile` | string | 配置默认值（env `DEFAULT_PROFILE`）；新聊天优先采用 `--profile` 和工作区上次选择 |
+| `aicli.chat.default_profile` | string | 仅在 `~/.aicli/workspace/<hash>/chat-prefs.yaml` 中生效，记录用户在此工作区选择的 profile |
 | `profiles.items.<name>.root` | string | 注册项（优先级最高）；`create --use` 会写这里 |
 | `profiles.auto.fallback` | string | auto 路由未命中的兜底 profile |
 | `profiles.auto.rules[]` | `{profile, keywords[]}` | 首轮提示词命中 keywords 即路由到 profile；非空即整体替换内置映射 |

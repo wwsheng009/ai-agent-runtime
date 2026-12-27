@@ -75,7 +75,6 @@ func (h *acpSessionHost) emitACPConfigOptionCommand(ctx context.Context, session
 		h.emitACPMessage(sessionID, hostSess, emit, fmt.Sprintf("命令 /%s 失败: %v", name, err))
 		return
 	}
-	persistACPConfigOptionPreferences(hostSess.chat)
 	if strings.EqualFold(configID, acpModeConfigOptionID) {
 		// The mode channel refreshes both the config option and the legacy modes
 		// selector itself.

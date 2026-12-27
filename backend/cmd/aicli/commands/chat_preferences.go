@@ -31,28 +31,41 @@ const (
 // unconfigured workspaces fall back to the global defaults and then the
 // interactive selectors. Load errors only warn — preference storage must never
 // block startup.
-func resolveWorkspaceChatPreferences() *config.AICLIChatConfig {
-	prefs, err := config.LoadWorkspaceChatPreferences()
+func resolveWorkspaceChatPreferences(opts *chatCommandOptions, loaded *runtimechat.Session) *config.AICLIChatConfig {
+	path := runtimeSessionWorkspacePath(loaded)
+	if opts != nil {
+		if path == "" {
+			path = opts.workspacePath
+		}
+		if opts.workspacePrefs != nil && path == opts.workspacePath {
+			return opts.workspacePrefs
+		}
+	}
+	var prefs *config.AICLIChatConfig
+	var err error
+	if path != "" {
+		prefs, err = config.LoadWorkspaceChatPreferencesForPath(path)
+	} else {
+		prefs, err = config.LoadWorkspaceChatPreferences()
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: 读取 workspace 偏好失败: %v\n", err)
-		return nil
+		warnChatPreference("读取 workspace 偏好失败: %v", err)
+	}
+	// Cache a miss as well: don't walk all ancestors (or warn) once per field.
+	if prefs == nil {
+		prefs = &config.AICLIChatConfig{}
+	}
+	if opts != nil {
+		opts.workspacePath, opts.workspacePrefs = path, prefs
 	}
 	return prefs
 }
 
-func workspacePreferenceString(prefs *config.AICLIChatConfig, value string) (string, bool) {
-	if prefs == nil {
-		return "", false
+func warnChatPreference(format string, args ...any) {
+	message := "Warning: " + fmt.Sprintf(format, args...)
+	if !NotifyChatDiagnostic(message) {
+		fmt.Fprintln(os.Stderr, message)
 	}
-	trimmed := strings.TrimSpace(value)
-	return trimmed, trimmed != ""
-}
-
-func workspacePreferenceBool(prefs *config.AICLIChatConfig, value *bool) (bool, bool) {
-	if prefs == nil || value == nil {
-		return false, false
-	}
-	return *value, true
 }
 
 // modelBelongsToProvider checks whether a saved preference model is still
@@ -112,11 +125,9 @@ func resolveChatProviderChoice(cfg *config.Config, opts *chatCommandOptions, loa
 
 	// Workspace-scoped preference (D5): beats the global aicli.chat default but
 	// is still validated against the enabled provider set.
-	if prefs := resolveWorkspaceChatPreferences(); prefs != nil {
-		if preferred, ok := workspacePreferenceString(prefs, prefs.DefaultProvider); ok {
-			if cfg == nil || isEnabledProvider(cfg, preferred) {
-				return preferred, chatPreferenceSourceWorkspace
-			}
+	if preferred := strings.TrimSpace(resolveWorkspaceChatPreferences(opts, loadedRuntimeSession).DefaultProvider); preferred != "" {
+		if cfg == nil || isEnabledProvider(cfg, preferred) {
+			return preferred, chatPreferenceSourceWorkspace
 		}
 	}
 
@@ -164,12 +175,9 @@ func resolveChatModelChoice(cfg *config.Config, provider config.Provider, provid
 	// was NOT freshly chosen interactively and the saved model still belongs to
 	// the resolved provider — same guard the global aicli.chat default gets.
 	if providerSource != chatPreferenceSourceInteractive {
-		if prefs := resolveWorkspaceChatPreferences(); prefs != nil {
-			if preferred, ok := workspacePreferenceString(prefs, prefs.DefaultModel); ok {
-				if modelBelongsToProvider(provider, preferred) {
-					return preferred, chatPreferenceSourceWorkspace
-				}
-			}
+		preferred := strings.TrimSpace(resolveWorkspaceChatPreferences(opts, loadedRuntimeSession).DefaultModel)
+		if modelBelongsToProvider(provider, preferred) {
+			return preferred, chatPreferenceSourceWorkspace
 		}
 	}
 
@@ -199,20 +207,16 @@ func resolveChatReasoningChoice(cfg *config.Config, provider config.Provider, mo
 	}
 	raw := ""
 	source := chatPreferenceSourceDefault
-	workspaceReasoning := ""
-	if prefs := resolveWorkspaceChatPreferences(); prefs != nil {
-		workspaceReasoning = strings.TrimSpace(prefs.ReasoningEffort)
-	}
+	storedReasoning := runtimetypes.NormalizeReasoningEffort(runtimeSessionContextString(loadedRuntimeSession, chatRuntimeContextReasoningEffort))
+	workspaceReasoning := strings.TrimSpace(resolveWorkspaceChatPreferences(opts, loadedRuntimeSession).ReasoningEffort)
 
 	switch {
 	case opts != nil && opts.ReasoningEffortChanged:
 		raw = runtimetypes.NormalizeReasoningEffort(opts.ReasoningEffortFlag)
 		source = chatPreferenceSourceFlag
-	case loadedRuntimeSession != nil:
-		raw = runtimetypes.NormalizeReasoningEffort(runtimeSessionContextString(loadedRuntimeSession, chatRuntimeContextReasoningEffort))
-		if raw != "" {
-			source = chatPreferenceSourceSession
-		}
+	case storedReasoning != "":
+		raw = storedReasoning
+		source = chatPreferenceSourceSession
 	case workspaceReasoning != "":
 		// Workspace-scoped preference (D5).
 		raw = runtimetypes.NormalizeReasoningEffort(workspaceReasoning)
@@ -254,83 +258,60 @@ func resolveChatReasoningChoice(cfg *config.Config, provider config.Provider, mo
 	return reasoningEffort, raw, source, warningMessage, nil
 }
 
-func shouldPersistChatStartupPreferences(cfg *config.Config, opts *chatCommandOptions, loadedRuntimeSession *runtimechat.Session, providerSource, modelSource, reasoningSource, streamSource chatPreferenceSource) bool {
-	if cfg == nil || opts == nil || loadedRuntimeSession != nil || opts.NoInteractive {
-		return false
+// A restored session or another ACP client may have a different cwd.
+func chatPreferenceWorkspacePath(session *ChatSession) string {
+	if session != nil && strings.TrimSpace(session.WorkspaceAnchor) != "" {
+		return strings.TrimSpace(session.WorkspaceAnchor)
 	}
-	if opts.ProviderChanged || opts.ModelChanged || opts.ReasoningEffortChanged {
-		return false
-	}
-	return providerSource == chatPreferenceSourceInteractive ||
-		modelSource == chatPreferenceSourceInteractive ||
-		reasoningSource == chatPreferenceSourceInteractive ||
-		streamSource == chatPreferenceSourceInteractive
+	return strings.TrimSpace(chatSessionRoutingWorkspacePath(session))
 }
 
-// persistChatPreferences persists the provider/model/reasoning defaults from
-// explicit session commands (/model, runtime pickers) into the workspace-scoped
-// preference file (decision D5) instead of the global aicli.chat section, so a
-// per-session switch stops the startup selectors from re-firing only in this
-// working directory. cfg is kept for signature stability; the workspace path is
-// resolved from $HOME plus the process working directory.
-func persistChatPreferences(cfg *config.Config, providerName, modelName, reasoningEffort string) error {
-	_ = cfg
-	return config.SaveWorkspaceChatPreferences(config.AICLIChatPreferenceUpdate{
-		DefaultProvider: stringValuePtr(strings.TrimSpace(providerName)),
-		DefaultModel:    stringValuePtr(strings.TrimSpace(modelName)),
-		ReasoningEffort: stringValuePtr(runtimetypes.NormalizeReasoningEffort(reasoningEffort)),
+func saveChatPreferencesAt(path string, update config.AICLIChatPreferenceUpdate) error {
+	if path != "" {
+		return config.SaveWorkspaceChatPreferencesForPath(path, update)
+	}
+	return config.SaveWorkspaceChatPreferences(update)
+}
+
+func saveSessionChatPreferences(session *ChatSession, update config.AICLIChatPreferenceUpdate) error {
+	return saveChatPreferencesAt(chatPreferenceWorkspacePath(session), update)
+}
+
+func persistChatPreferences(session *ChatSession) error {
+	return saveSessionChatPreferences(session, config.AICLIChatPreferenceUpdate{
+		DefaultProvider: stringValuePtr(session.ProviderName),
+		DefaultModel:    stringValuePtr(session.Model),
+		ReasoningEffort: stringValuePtr(runtimetypes.NormalizeReasoningEffort(session.ReasoningEffort)),
 	})
 }
 
-func persistChatPreferencesIfNeeded(cfg *config.Config, opts *chatCommandOptions, loadedRuntimeSession *runtimechat.Session, providerSource, modelSource, reasoningSource, streamSource chatPreferenceSource, reasoningWarning string, providerName, modelName, reasoningEffort string, shouldStream bool) {
-	if !shouldPersistChatStartupPreferences(cfg, opts, loadedRuntimeSession, providerSource, modelSource, reasoningSource, streamSource) {
+// Only called after a successful chat bootstrap. An explicit profile is sticky,
+// but provider/model flags are one-shot and must not suppress unrelated picks.
+func persistChatStartupPreferences(cfg *config.Config, opts *chatCommandOptions, loaded *runtimechat.Session, state *chatRuntimeState) {
+	if cfg == nil || !opts.isNewChatRequest() || state == nil || loaded != nil {
 		return
 	}
-	update := config.AICLIChatPreferenceUpdate{}
-	if providerSource == chatPreferenceSourceInteractive {
-		update.DefaultProvider = stringValuePtr(providerName)
+	update := config.AICLIChatPreferenceUpdate{DefaultProfile: explicitChatProfilePreference(opts.ProfileFlag)}
+	if !opts.NoInteractive && !opts.Headless {
+		if state.providerSource == chatPreferenceSourceInteractive {
+			update.DefaultProvider = stringValuePtr(state.providerName)
+		}
+		if state.modelSource == chatPreferenceSourceInteractive {
+			update.DefaultModel = stringValuePtr(state.modelName)
+		}
+		if state.reasoningSource == chatPreferenceSourceInteractive {
+			update.ReasoningEffort = stringValuePtr(state.reasoningEffort)
+		}
+		if state.streamSource == chatPreferenceSourceInteractive {
+			update.Stream = boolValuePtr(state.shouldStream)
+		}
 	}
-	if modelSource == chatPreferenceSourceInteractive {
-		update.DefaultModel = stringValuePtr(modelName)
-	}
-	if reasoningSource == chatPreferenceSourceInteractive || (reasoningSource == chatPreferenceSourceConfig && strings.TrimSpace(reasoningWarning) != "") {
-		update.ReasoningEffort = stringValuePtr(reasoningEffort)
-	}
-	if streamSource == chatPreferenceSourceInteractive {
-		update.Stream = boolValuePtr(shouldStream)
-	}
-	if update.DefaultProvider == nil && update.DefaultModel == nil && update.ReasoningEffort == nil && update.Stream == nil {
+	if update == (config.AICLIChatPreferenceUpdate{}) {
 		return
 	}
-
-	// Workspace-scoped persistence (D5): interactive startup choices land in
-	// $HOME/.aicli/workspace/<hash>/chat-prefs.yaml so they only apply to the
-	// current working directory and stop the selectors from re-firing here,
-	// while other workspaces keep their own defaults. The global aicli.chat
-	// section is no longer written from the chat startup path.
-	if err := config.SaveWorkspaceChatPreferences(update); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: 保存 workspace aicli.chat 偏好失败: %v\n", err)
+	if err := saveChatPreferencesAt(opts.workspacePath, update); err != nil {
+		warnChatPreference("保存 workspace aicli.chat 偏好失败: %v", err)
 	}
-}
-
-func persistChatStartupPreferences(cfg *config.Config, opts *chatCommandOptions, loadedRuntimeSession *runtimechat.Session, runtimeState *chatRuntimeState) {
-	if runtimeState == nil {
-		return
-	}
-	persistChatPreferencesIfNeeded(
-		cfg,
-		opts,
-		loadedRuntimeSession,
-		runtimeState.providerSource,
-		runtimeState.modelSource,
-		runtimeState.reasoningSource,
-		runtimeState.streamSource,
-		runtimeState.reasoningWarning,
-		runtimeState.providerName,
-		runtimeState.modelName,
-		runtimeState.reasoningEffort,
-		runtimeState.shouldStream,
-	)
 }
 
 func isEnabledProvider(cfg *config.Config, providerName string) bool {

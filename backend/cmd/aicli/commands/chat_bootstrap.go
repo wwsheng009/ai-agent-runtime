@@ -60,6 +60,11 @@ func prepareChatPersistence(cfg *config.Config, opts *chatCommandOptions, profil
 	}
 
 	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg, profileState)
+	if opts.ACPHost && runtimeConfig != nil {
+		// ACP skips HandleChat. Read defaults from the same workspace.root
+		// that will anchor subsequent session/set_config_option writes.
+		opts.workspacePath = resolveLocalWorkspacePath(runtimeConfig, nil)
+	}
 	if runtimeConfig != nil && runtimeConfig.Goal.MaxConsecutiveContinuations > 0 {
 		state.goalMaxContinuations = runtimeConfig.Goal.MaxConsecutiveContinuations
 	}

@@ -387,6 +387,41 @@ func TestACPConfigOptionsForChat_ProviderOptionHiddenWithoutChoice(t *testing.T)
 	}
 }
 
+func TestACPHostConfigOptionOnlyPersistsSelectedWorkspaceFields(t *testing.T) {
+	isolateWorkspacePrefsForTest(t)
+	host, chat := newProviderConfigOptionTestHost("sess", "alpha", "alpha-model")
+	chat.WorkspaceAnchor = t.TempDir()
+	chat.ReasoningEffort = "low"
+	if err := config.SaveWorkspaceChatPreferencesForPath(chat.WorkspaceAnchor, config.AICLIChatPreferenceUpdate{
+		DefaultProvider: stringValuePtr("saved-provider"), DefaultModel: stringValuePtr("saved-model"),
+		ReasoningEffort: stringValuePtr("medium"), DefaultProfile: stringValuePtr("solo"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, value, provider, model, effort string }{
+		{acpModeConfigOptionID, `"default"`, "saved-provider", "saved-model", "medium"},
+		{acpProviderConfigOptionID, `"alpha"`, "saved-provider", "saved-model", "medium"},
+		{acpThoughtLevelConfigOptionID, `"high"`, "saved-provider", "saved-model", "high"},
+		{acpModelConfigOptionID, `"alpha-mini"`, "saved-provider", "alpha-mini", "high"},
+		{acpProviderConfigOptionID, `"beta"`, "beta", "beta-model", "high"},
+	} {
+		_, err := host.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{
+			SessionID: "sess", ConfigID: tc.id, Value: configOptionTestValue(t, tc.value),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.id, err)
+		}
+		prefs, err := config.LoadWorkspaceChatPreferencesForPath(chat.WorkspaceAnchor)
+		if err != nil || prefs == nil || prefs.DefaultProvider != tc.provider || prefs.DefaultModel != tc.model ||
+			prefs.ReasoningEffort != tc.effort || prefs.DefaultProfile != "solo" {
+			t.Fatalf("%s: preferences = %+v, %v", tc.id, prefs, err)
+		}
+	}
+	if got := loadWorkspaceChatPrefsForTest(t); got != nil {
+		t.Fatalf("ACP preferences leaked to process cwd: %+v", got)
+	}
+}
+
 func TestACPHostSetSessionConfigOption_SwitchesProvider(t *testing.T) {
 	host, chat := newProviderConfigOptionTestHost("sess-1", "alpha", "alpha-model")
 	resp, err := host.SetSessionConfigOption(context.Background(), acp.SetSessionConfigOptionRequest{

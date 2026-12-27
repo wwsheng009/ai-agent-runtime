@@ -16,6 +16,7 @@ import (
 )
 
 func TestTTY_LiveLoop_ProfileUseSwitchesNextTurnSurface(t *testing.T) {
+	isolateWorkspacePrefsForTest(t)
 	profilesRoot := t.TempDir()
 	writeProfileSwitchFixture(t, profilesRoot, "dev", `profile:
   name: dev

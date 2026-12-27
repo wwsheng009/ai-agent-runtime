@@ -35,8 +35,8 @@ func NewProfileCommand(getConfig func() *config.Config) *cobra.Command {
   export    导出 profile 为 zip 包（分享/分发；只读，不写 profile/配置/会话）
   import    导入目录或 zip 包为新 profile（先 validate、绝不自动激活、不覆盖同名）
 
-优先级：--profile flag > config profiles.default_profile（可经 DEFAULT_PROFILE
-env 提供）> 无 profile（全量，零变化）。
+新聊天优先级：--profile > 工作区上次选择 > profiles.default_profile（可经 DEFAULT_PROFILE
+env 提供）> 无 profile。/profile use 或 /profile pick 会记住选择；/profile off 清除本工作区的选择。
 --profile auto：按首轮提示词自动路由到具体 profile（--prompt/--message，
 exec 也可用 stdin；规则见 config profiles.auto，未配置时为内置启发式）。
 启动期无提示词（纯交互式 chat / agent stdio）时显式报错，不猜、不静默降级。`,

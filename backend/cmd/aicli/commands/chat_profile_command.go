@@ -31,10 +31,10 @@ func chatProfileUsageText() string {
 		"  /profile show <name>                               只读预览：该 profile 将带来什么（不切换）",
 		"  /profile diff [<name>]                             与当前对比：tools/skills/mcp/prompt 变化",
 		"  /profile migration-preview [<profile-root>]         只读预览 sandbox 模板迁移差异",
-		"  /profile use <name>                                热切换（下一 turn 生效；含 cache_notice）",
-		"  /profile pick                                      交互选择 profile",
+		"  /profile use <name>                                热切换（下一 turn 生效），记为本工作区默认",
+		"  /profile pick                                      交互选择并记为本工作区默认",
 		"  /profile reload                                    重新解析当前 profile（磁盘编辑后）",
-		"  /profile off                                       回到无 profile 基线（完整失效）",
+		"  /profile off                                       回到无 profile 基线，清除本工作区的选择",
 		"  /profile save [--to session|workspace|config] [--yes]   持久化默认 profile",
 		"  /profile seed [--force]                            补齐缺失的内置 profile（full 等；不覆盖已有）",
 		"  " + chatProfileCreateUsage,
@@ -620,7 +620,23 @@ func chatProfileUseResult(session *ChatSession, ref string) CommandResult {
 	if err != nil {
 		return commandErrorResult(err)
 	}
-	return commandTextResult(chatProfileSwitchReportText(report))
+	return commandTextResult(chatProfileSwitchReportText(report) + rememberChatProfileSelection(session))
+}
+
+// A failed preference write must not turn a successful switch into a failed
+// command. Keep the warning inside the same command cell as the switch report.
+func rememberChatProfileSelection(session *ChatSession) string {
+	if chatRoutingSessionIsChildAgent(session) {
+		return ""
+	}
+	ref := explicitChatProfilePreference(session.ProfileReference)
+	if ref == nil {
+		ref = stringValuePtr("") // /profile off: remove only the local override
+	}
+	if err := saveSessionChatPreferences(session, agentconfig.AICLIChatPreferenceUpdate{DefaultProfile: ref}); err != nil {
+		return fmt.Sprintf("\n  ! 保存工作区 profile 偏好失败: %v", err)
+	}
+	return ""
 }
 
 // chatProfileReloadResult 重新解析当前 profile_ref（§17.2）：失败时保留旧状态
@@ -703,21 +719,21 @@ func chatProfileOffResult(session *ChatSession) CommandResult {
 		return commandErrorResult(fmt.Errorf("当前没有活动会话"))
 	}
 	if strings.TrimSpace(session.ProfileReference) == "" && strings.TrimSpace(session.ProfileName) == "" {
-		return commandTextResult("当前会话未绑定 profile，已处于无 profile 基线")
+		return commandTextResult("当前会话未绑定 profile，已处于无 profile 基线" + rememberChatProfileSelection(session))
 	}
 	report, err := applyRuntimeProfileDetach(session)
 	if err != nil {
 		return commandErrorResult(err)
 	}
 	text := chatProfileSwitchReportText(report)
-	return commandTextResult("已回到无 profile 基线（等价启动时不带 --profile）\n" + text)
+	return commandTextResult("已回到无 profile 基线\n" + text + rememberChatProfileSelection(session))
 }
 
 // chatProfileSaveText 执行 `/profile save [--to session|workspace|config] [--yes]`
 // （D22；层语义与 `/routing save` 对齐，见 V17 结论）。
 //
 //   - session：会话层绑定随 sessionmeta 持久化（⑩，resume 沿用），无需额外保存；
-//   - workspace：把 `profiles.default_profile` 写入工作区偏好文件；
+//   - workspace：把 `aicli.chat.default_profile` 写入工作区偏好文件；
 //   - config：写入可写配置层（影响所有会话，需 --yes 二次确认）。
 func chatProfileSaveText(session *ChatSession, layer string, confirm bool) (string, error) {
 	if session == nil {
@@ -739,7 +755,7 @@ func chatProfileSaveText(session *ChatSession, layer string, confirm bool) (stri
 		return fmt.Sprintf("会话层绑定随会话持久化（sessionmeta ⑩，resume 沿用），无需额外保存\n当前: %s",
 			firstNonEmptyChatValue(session.ProfileName, ref)), nil
 	case chatRoutingLayerWorkspace:
-		workspacePath := strings.TrimSpace(chatSessionRoutingWorkspacePath(session))
+		workspacePath := chatPreferenceWorkspacePath(session)
 		if workspacePath == "" {
 			return "", fmt.Errorf("当前会话未绑定工作区，无法写入 workspace 层")
 		}
@@ -747,14 +763,11 @@ func chatProfileSaveText(session *ChatSession, layer string, confirm bool) (stri
 		if target == "" {
 			return "", fmt.Errorf("无法解析工作区偏好文件路径（%s）", workspacePath)
 		}
-		if err := agentconfig.UpdateProfilesConfig(target, agentconfig.ProfilesConfigUpdate{DefaultProfile: ref}); err != nil {
+		update := agentconfig.AICLIChatPreferenceUpdate{DefaultProfile: explicitChatProfilePreference(ref)}
+		if err := agentconfig.SaveWorkspaceChatPreferencesForPath(workspacePath, update); err != nil {
 			return "", err
 		}
-		note := ""
-		if !chatProfileFileDeclaresDefaultProfile(target, ref) {
-			note = "\n说明: 配置分层把 profiles 段路由到了归属层，本次写入未落在上述路径；用 `aicli config path` 确认实际文件"
-		}
-		return fmt.Sprintf("已保存默认 profile 到工作区层（目标: %s，本工作区新会话生效，需 --yes 之外的显式调用方可覆盖）%s", target, note), nil
+		return fmt.Sprintf("已保存默认 profile 到工作区层（目标: %s，本工作区新会话生效）", target), nil
 	case chatRoutingLayerConfig:
 		configPath, err := ensureWritableAICLIConfigPath(session.Config, "")
 		if err != nil {

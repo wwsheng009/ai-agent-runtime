@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/acp"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -460,7 +461,6 @@ func (h *acpSessionHost) SetSessionConfigOption(ctx context.Context, req acp.Set
 		}
 	}
 	resp.ConfigOptions = acpConfigOptionsForChat(hostSess.chat)
-	persistACPConfigOptionPreferences(hostSess.chat)
 	return resp, nil
 }
 
@@ -468,7 +468,8 @@ func (h *acpSessionHost) SetSessionConfigOption(ctx context.Context, req acp.Set
 // runtime switch. It deliberately does not gate on an in-flight prompt: callers
 // own that decision (session/set_config_option rejects mid-turn model/provider
 // switches, while an ACP slash command is itself the running turn). Callers also
-// own the post-change broadcasts and preference persistence.
+// own the post-change broadcasts. Persist only the selected fields here so
+// both entry points write the same patch while still holding the session lock.
 func applyACPConfigOptionSwitch(chat *ChatSession, configID, valueID string) error {
 	if chat == nil {
 		return fmt.Errorf("no active session")
@@ -484,13 +485,21 @@ func applyACPConfigOptionSwitch(chat *ChatSession, configID, valueID string) err
 		if !acpModelOptionAllowed(chat, valueID) {
 			return acp.InvalidParams(fmt.Errorf("model %q is not available for this session", valueID))
 		}
+		before := snapshotChatRuntimeSelection(chat)
 		_, err := applyRuntimeModelSwitch(chat, valueID, false)
+		if err == nil && before.changed(chat) {
+			persistACPConfigOptionPreferences(chat, agentconfig.AICLIChatPreferenceUpdate{DefaultModel: stringValuePtr(chat.Model)})
+		}
 		return err
 	case strings.EqualFold(configID, acpThoughtLevelConfigOptionID):
 		if !acpThoughtLevelOptionAllowed(chat, valueID) {
 			return acp.InvalidParams(fmt.Errorf("reasoning effort %q is not available for this session", valueID))
 		}
-		_, err := applyRuntimeReasoningEffortSwitch(chat, valueID)
+		before := snapshotChatRuntimeSelection(chat)
+		effort, err := applyRuntimeReasoningEffortSwitch(chat, valueID)
+		if err == nil && before.changed(chat) {
+			persistACPConfigOptionPreferences(chat, agentconfig.AICLIChatPreferenceUpdate{ReasoningEffort: &effort})
+		}
 		return err
 	case strings.EqualFold(configID, acpProviderConfigOptionID):
 		if !acpProviderOptionAllowed(chat, valueID) {
@@ -501,7 +510,14 @@ func applyACPConfigOptionSwitch(chat *ChatSession, configID, valueID string) err
 		if strings.EqualFold(acpCurrentProvider(chat), valueID) {
 			return nil
 		}
-		_, err := applyRuntimeProviderSwitch(chat, valueID)
+		changed, err := applyRuntimeProviderSwitch(chat, valueID)
+		if err == nil && changed {
+			// A provider switch also selects that provider's default model.
+			persistACPConfigOptionPreferences(chat, agentconfig.AICLIChatPreferenceUpdate{
+				DefaultProvider: stringValuePtr(chat.ProviderName),
+				DefaultModel:    stringValuePtr(chat.Model),
+			})
+		}
 		return err
 	case strings.EqualFold(configID, acpKnowledgeLSPModeConfigOptionID):
 		// ADR-0002 §4.2：select 值域 off|self，未启用知识层的会话拒绝切换
@@ -520,11 +536,11 @@ func applyACPConfigOptionSwitch(chat *ChatSession, configID, valueID string) err
 // Without this the switch only mutates the in-memory ChatSession, so the very
 // next session (new session/new request, same cwd) is built from the unchanged
 // persisted defaults and clients such as Zed show the selector reset.
-func persistACPConfigOptionPreferences(session *ChatSession) {
+func persistACPConfigOptionPreferences(session *ChatSession, update agentconfig.AICLIChatPreferenceUpdate) {
 	if session == nil || session.Config == nil {
 		return
 	}
-	if err := persistChatPreferences(session.Config, session.ProviderName, session.Model, session.ReasoningEffort); err != nil {
+	if err := saveSessionChatPreferences(session, update); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: 保存 ACP 配置选项偏好失败: %v\n", err)
 	}
 }

@@ -46,20 +46,13 @@ const (
 // agent_type / depth>0 / read_only 任一命中即为子会话——这类会话可能被
 // `aicli chat --session <id>`、`/load`、`/resume` 或 ACP 载入到 TUI。
 func chatRoutingSessionIsChildAgent(session *ChatSession) bool {
-	if session == nil || session.RuntimeSession == nil {
-		return false
-	}
-	runtimeSession := session.RuntimeSession
-	if agentType := strings.TrimSpace(agentcontrol.ContextString(runtimeSession, toolbroker.AgentSessionContextAgentType)); agentType != "" {
-		return true
-	}
-	if localAgentSessionDepth(runtimeSession) > 0 {
-		return true
-	}
-	if readOnly, ok := runtimeSessionContextBool(runtimeSession, toolbroker.AgentSessionContextReadOnly); ok && readOnly {
-		return true
-	}
-	return false
+	var child bool
+	withChatRuntimeSessionRead(session, func(runtimeSession *runtimechat.Session) {
+		readOnly, _ := runtimeSessionContextBool(runtimeSession, toolbroker.AgentSessionContextReadOnly)
+		child = readOnly || localAgentSessionDepth(runtimeSession) > 0 ||
+			strings.TrimSpace(agentcontrol.ContextString(runtimeSession, toolbroker.AgentSessionContextAgentType)) != ""
+	})
+	return child
 }
 
 // tryExecuteStructuredRoutingCommand 是 `/routing` 的结构化命令入口（§5.2）。

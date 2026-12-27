@@ -250,7 +250,7 @@ func saveReasoningEffortCommandPreference(session *ChatSession) error {
 		return nil
 	}
 	value := runtimetypes.NormalizeReasoningEffort(session.ReasoningEffort)
-	if err := config.SaveWorkspaceChatPreferences(config.AICLIChatPreferenceUpdate{
+	if err := saveSessionChatPreferences(session, config.AICLIChatPreferenceUpdate{
 		ReasoningEffort: stringValuePtr(value),
 	}); err != nil {
 		return fmt.Errorf("保存 /reasoning_effort 偏好失败: %w", err)

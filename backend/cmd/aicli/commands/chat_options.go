@@ -14,6 +14,10 @@ import (
 )
 
 type chatCommandOptions struct {
+	// One snapshot per startup; all selectors must see the same workspace defaults.
+	workspacePath  string
+	workspacePrefs *config.AICLIChatConfig
+
 	ProfileFlag   string
 	AgentFlag     string
 	ProviderFlag  string
@@ -412,10 +416,8 @@ func resolveChatFastModeChoice(cfg *config.Config, opts *chatCommandOptions, loa
 	}
 	// Workspace-scoped preference (D5): /fast persists here, so it must be
 	// restored here too or the write side is dead.
-	if prefs := resolveWorkspaceChatPreferences(); prefs != nil {
-		if saved, ok := workspacePreferenceBool(prefs, prefs.FastMode); ok {
-			return saved
-		}
+	if saved := resolveWorkspaceChatPreferences(opts, loadedRuntimeSession).FastMode; saved != nil {
+		return *saved
 	}
 	if cfg != nil && cfg.AICLI != nil && cfg.AICLI.Chat != nil && cfg.AICLI.Chat.FastMode != nil {
 		return *cfg.AICLI.Chat.FastMode
@@ -440,10 +442,8 @@ func resolveChatStreamChoice(cfg *config.Config, opts *chatCommandOptions, loade
 
 	// Workspace-scoped preference (D5): a saved stream choice stops the
 	// interactive mode prompt from re-firing in this working directory.
-	if prefs := resolveWorkspaceChatPreferences(); prefs != nil {
-		if saved, ok := workspacePreferenceBool(prefs, prefs.Stream); ok {
-			return saved, chatPreferenceSourceWorkspace
-		}
+	if saved := resolveWorkspaceChatPreferences(opts, loadedRuntimeSession).Stream; saved != nil {
+		return *saved, chatPreferenceSourceWorkspace
 	}
 
 	if cfg != nil && cfg.AICLI != nil && cfg.AICLI.Chat != nil && cfg.AICLI.Chat.Stream != nil {

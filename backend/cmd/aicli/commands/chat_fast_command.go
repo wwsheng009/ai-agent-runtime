@@ -142,9 +142,8 @@ func saveFastCommandPreference(session *ChatSession) error {
 		return nil
 	}
 	value := session.FastMode
-	innerPtr := &value
-	if err := config.SaveWorkspaceChatPreferences(config.AICLIChatPreferenceUpdate{
-		FastMode: &innerPtr,
+	if err := saveSessionChatPreferences(session, config.AICLIChatPreferenceUpdate{
+		FastMode: boolValuePtr(value),
 	}); err != nil {
 		return fmt.Errorf("保存 /fast 偏好失败: %w", err)
 	}

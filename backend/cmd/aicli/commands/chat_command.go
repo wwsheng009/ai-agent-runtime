@@ -82,7 +82,7 @@ func registerChatFlags(cmd *cobra.Command) {
 		return
 	}
 	defaultChatLogDir := ResolveDefaultChatLogDir()
-	cmd.Flags().String("profile", "", "profile 名称或目录路径（按 profiles 配置或显式路径解析）")
+	cmd.Flags().String("profile", "", "profile 名称或目录路径（新聊天启动成功后按工作区记住选择，auto 除外）")
 	cmd.Flags().String("agent", "", "agent 标识：有 profile 时为 profile 内 agent；无 profile 时加载 portable agentdef（builtin/项目 .agents/agents）")
 	cmd.Flags().StringP("provider", "p", "", "指定 provider 名称")
 	cmd.Flags().StringP("model", "m", "", "指定模型名称")

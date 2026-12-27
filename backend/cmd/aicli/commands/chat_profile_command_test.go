@@ -125,7 +125,7 @@ func TestProfileCommandShowIsReadOnly(t *testing.T) {
 // "0 个允许"——AllowedToolNames 在 AllowlistEnabled=false 时返回 nil，
 // 那表示不受 allowlist 限制，不是空工具面。
 func TestProfileCommandShowFullToolBaselineIsNotReportedAsZero(t *testing.T) {
-	t.Parallel()
+	isolateWorkspacePrefsForTest(t)
 	profilesRoot := t.TempDir()
 	writeProfileCommandFixture(t, profilesRoot, "baseline", "Baseline prompt.", "read_only: false\n")
 	session, cleanup := newProfileSwitchTestSession(t, profilesRoot)
@@ -199,7 +199,7 @@ func TestProfileCommandDiffReportsToolDelta(t *testing.T) {
 }
 
 func TestProfileCommandUseSwitchesSession(t *testing.T) {
-	t.Parallel()
+	isolateWorkspacePrefsForTest(t)
 	profilesRoot := t.TempDir()
 	writeProfileCommandFixtures(t, profilesRoot)
 	session, cleanup := newProfileSwitchTestSession(t, profilesRoot)
@@ -272,7 +272,7 @@ func TestProfileCommandReloadFailureKeepsOldState(t *testing.T) {
 
 // off：回到无 profile 基线（等价启动时不带 --profile）。
 func TestProfileCommandOffRestoresBaseline(t *testing.T) {
-	t.Parallel()
+	isolateWorkspacePrefsForTest(t)
 	profilesRoot := t.TempDir()
 	writeProfileCommandFixtures(t, profilesRoot)
 	session, cleanup := newProfileSwitchTestSession(t, profilesRoot)
@@ -395,6 +395,10 @@ func TestProfileCommandSaveWorkspaceLayerWritesPrefs(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "default_profile: coding") {
 		t.Fatalf("workspace 层应记录默认 profile，got: %s", string(raw))
+	}
+	prefs, err := agentconfig.LoadWorkspaceChatPreferencesForPath(workspace)
+	if err != nil || prefs == nil || prefs.DefaultProfile != "coding" || strings.Contains(string(raw), "profiles:") {
+		t.Fatalf("workspace save must use the chat schema: %s, %v", raw, err)
 	}
 	if session.ProfileReference != "coding" {
 		t.Fatalf("save 不得改动会话绑定，got ref=%q", session.ProfileReference)

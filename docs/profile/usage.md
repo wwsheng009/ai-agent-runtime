@@ -25,10 +25,13 @@
 | 高 | CLI `--profile` | `aicli chat --profile coding` |
 | | 会话内显式切换 | TUI `/profile use coding` / composer `/profile coding` |
 | | 项目绑定（**显式应用**） | 同上两条命令，只是 ref 来自 `.aicli/profile` |
+| | 新聊天的工作区偏好 | 上次成功的 `aicli --profile solo`、`/profile use solo` 或 `/profile pick` |
 | 低 | `profiles.default_profile`（env `DEFAULT_PROFILE`） | 配置文件或环境变量 |
 | 兜底 | 无 profile | 全量行为（与未引入 profile 时一致） |
 
-- `--profile auto`：按**首轮提示词**路由（`write/implement/fix/...` → `executor`、`plan/design/...` → `planner`、
+- 工作区选择只用于新聊天，不替代恢复会话的绑定，也不影响 `exec`、`agent stdio` 或单独的 `--agent`。
+  子目录按键继承最近的父目录偏好。工作区记录失效时会告警并回退到配置默认值。
+- `--profile auto`：按**首轮提示词**路由，不覆盖工作区选择（`write/implement/fix/...` → `executor`、`plan/design/...` → `planner`、
   `search/inspect/...` → `explore`，未命中 → `executor`；可用 config `profiles.auto` 整体替换）。仅启动期解析，
   适合 `chat --prompt/--message` 与 `exec`；纯交互式 `chat`、`agent stdio` 没有首轮提示词，启动即报错并给出替代。
 - `--agent <id>`：有 profile 时选 profile 内 agent；无 profile 时加载 portable agentdef（builtin / 项目 `.agents/agents`）。
@@ -88,10 +91,10 @@ aicli profile import .\incoming\coding --name coding --dry-run
 /profile list                                      可用 profile 列表
 /profile show <name>                               只读预览：该 profile 将带来什么（不切换）
 /profile diff [<name>]                             与当前对比：tools/skills/mcp/prompt 变化
-/profile use <name>                                热切换（下一轮生效；含 cache_notice）
-/profile pick                                      交互选择
+/profile use <name>                                热切换（下一轮生效），记为本工作区默认
+/profile pick                                      交互选择并记为本工作区默认
 /profile reload                                    重新解析当前 profile（磁盘编辑后）
-/profile off                                       回到无 profile 基线（完整失效）
+/profile off                                       回到无 profile 基线，清除本工作区的选择
 /profile save [--to session|workspace|config] [--yes]   持久化默认 profile
 /profile create <name> [--template coding|review|minimal|docs] [--to user|project] [--force]
 /profile duplicate <ref> <name> [--to user|project]     复制（不覆盖同名）
@@ -141,7 +144,7 @@ aicli profile show coding                                    # 4. 只读预览�
 aicli profile create coding --template coding --set-default  # 5.（可选）设为默认，新会话生效
 ```
 
-### B. 会话内临时切换 / 看差异 / 回基线
+### B. 会话内切换 / 看差异 / 回基线
 
 ```
 /profile status            # 现在是谁、来源、生效摘要
@@ -150,7 +153,8 @@ aicli profile create coding --template coding --set-default  # 5.（可选）设
 /profile off               # 回到无 profile 基线
 ```
 
-Web composer 里第 3 步写作 `/profile review`。切换不会改 `profiles.default_profile`，也不影响别的会话。
+Web composer 里第 3 步写作 `/profile review`。TUI 切换会更新本工作区新聊天的默认值，
+不会改 `profiles.default_profile` 或其他正在运行的会话。`/profile off` 后新聊天重新使用父目录偏好或配置默认值。
 
 ### C. 从当前会话固化一个 profile（save-as）
 

@@ -234,15 +234,17 @@ model_capabilities:
 
 随后 `SessionManager.Update`（不存在则 `Save` 兜底，chat_session.go:789-797）落库。**注意：这只在恢复该会话时生效，不构成跨会话默认值。**
 
-**第二层：workspace 偏好（跨会话默认值，D5）** — `persistModelCommandPreferences`（chat_model_command.go:434）→ `persistChatPreferences`（chat_preferences.go:273）：
+**第二层：workspace 偏好（跨会话默认值，D5）** — `persistModelCommandPreferences` → `persistChatPreferences` → `saveSessionChatPreferences`：
 
 ```go
-config.SaveWorkspaceChatPreferences(config.AICLIChatPreferenceUpdate{
+saveSessionChatPreferences(session, config.AICLIChatPreferenceUpdate{
     DefaultProvider: ..., DefaultModel: ..., ReasoningEffort: ...,
 })
 ```
 
-写入 `~/.aicli/workspace/<hash>/chat-prefs.yaml`。**故意不写全局 `aicli.chat`**（:267-271 注释明确）——`/model` 切换只应改变当前工作目录的默认值。picker 路径同样持久化（chat_model_picker.go:403），失败只降级为 warning。
+写入 `~/.aicli/workspace/<hash>/chat-prefs.yaml`，不写全局 `aicli.chat`。优先按会话工作区锚点或持久化的 `workspace_path` 定位，仅无绑定时回退到 cwd。读取时逐键继承父目录，写入时只更新本目录，失败只告警。
+
+新聊天的 `--profile <ref>`（`auto` 除外）和 TUI `/profile use`、`/profile pick` 成功后自动保存 `aicli.chat.default_profile`。旧版 `/profile save --to workspace` 写入的 `profiles.default_profile` 可兼容读取，下次写入时迁移。`/profile off` 只清除本目录的 profile 选择。
 
 ### 其他配置命令对照
 

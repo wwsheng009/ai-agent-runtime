@@ -160,6 +160,47 @@ func profilesConfigOrNil(cfg *config.Config) *config.ProfilesConfig {
 	return cfg.Profiles
 }
 
+// A resume without a matching session can fall back to an empty shell. It
+// still isn't a request to change the workspace's startup preferences.
+func (opts *chatCommandOptions) isNewChatRequest() bool {
+	return opts != nil && !opts.ResumeFlag && strings.TrimSpace(opts.SessionIDFlag) == "" && !opts.ListSessionsFlag
+}
+
+// Only new chats inherit the last user choice. The lower-level resolver is
+// also used by exec, ACP, previews and resume, which must not pick up a
+// different tool policy merely because the user switched a TUI profile.
+func resolveChatStartupProfileState(cfg *config.Config, opts *chatCommandOptions) (*chatProfileState, error) {
+	if opts.isNewChatRequest() && strings.TrimSpace(opts.ProfileFlag) == "" && strings.TrimSpace(opts.AgentFlag) == "" {
+		ref := strings.TrimSpace(resolveWorkspaceChatPreferences(opts, nil).DefaultProfile)
+		if ref != "" && !profilesys.IsAutoProfileRef(ref) {
+			// Keep the original flag empty: an inherited choice must not be
+			// materialized in the child directory by startup persistence.
+			candidate := *opts
+			candidate.ProfileFlag = ref
+			state, err := resolveChatProfileState(cfg, &candidate)
+			if err == nil {
+				return state, nil
+			}
+			warnChatPreference("工作区 profile %q 不可用，回退到配置默认值: %v", ref, err)
+		}
+	}
+	return resolveChatProfileState(cfg, opts)
+}
+
+func explicitChatProfilePreference(ref string) *string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || profilesys.IsAutoProfileRef(ref) {
+		return nil
+	}
+	// Relative roots must still resolve when a subdirectory inherits the choice.
+	if strings.ContainsAny(ref, `/\`) && !filepath.IsAbs(ref) {
+		if absolute, err := filepath.Abs(ref); err == nil {
+			ref = absolute
+		}
+	}
+	return &ref
+}
+
 func resolveChatProfileState(cfg *config.Config, opts *chatCommandOptions) (*chatProfileState, error) {
 	if opts == nil {
 		return nil, nil
