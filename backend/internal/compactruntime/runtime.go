@@ -261,6 +261,28 @@ func (s Status) ShouldFallbackToSummary(ctx context.Context, result *Result, err
 		(err != nil || result == nil || len(result.ReplacementHistory) == 0)
 }
 
+// AddFailureFields records the resolved adapter and failure separately from
+// the caller's requested_mode and trigger_reason. Never publish HandoffText.
+func (s Status) AddFailureFields(payload map[string]any, err error, fallbackReason string) {
+	if s.Mode != "" {
+		payload["mode"] = s.Mode
+	}
+	if s.NativeFallbackReason != "" {
+		payload["fallback_from_mode"] = ModeNative
+		payload["fallback_reason"] = s.NativeFallbackReason
+	}
+	if s.Reason != "" {
+		fallbackReason = s.Reason
+	}
+	diagnostic := llm.DiagnoseFailure(err)
+	payload["reason"] = fallbackReason
+	payload["error"] = err.Error()
+	payload["error_code"] = diagnostic.ErrorCode
+	payload["retryable"] = diagnostic.Retryable
+	payload["trigger_token_limit"] = s.TriggerTokenLimit
+	payload["max_context_tokens"] = s.MaxContextTokens
+}
+
 func resolveObservedTokenCount(req Request, counter TokenCounter) int {
 	if req.HasObservedTokens {
 		return req.ObservedTokens

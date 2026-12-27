@@ -3480,10 +3480,11 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	}
 
 	payload := map[string]interface{}{
-		"session_id": a.id,
-		"turn_id":    turnID,
-		"phase":      compactruntime.PhasePreTurn,
-		"mode":       compactruntime.ModeAuto,
+		"session_id":     a.id,
+		"turn_id":        turnID,
+		"phase":          compactruntime.PhasePreTurn,
+		"mode":           compactruntime.ModeAuto,
+		"requested_mode": compactruntime.ModeAuto,
 	}
 	if resume {
 		payload["reason"] = "resume_run"
@@ -3585,6 +3586,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	payload["model"] = status.ResolvedModel
 
 	if status.TriggerTokenLimit > 0 && status.TokenBefore > status.TriggerTokenLimit {
+		if payload["trigger_reason"] == nil {
+			payload["trigger_reason"] = "context_limit"
+		}
 		a.publish(runtimeevents.Event{
 			Type:      EventSessionCompactStarted,
 			SessionID: a.id,
@@ -3594,7 +3598,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	}
 
 	if err != nil {
-		payload["error"] = err.Error()
+		status.AddFailureFields(payload, err, "session_compaction_failed")
 		a.publish(runtimeevents.Event{
 			Type:      EventSessionCompactFailed,
 			SessionID: a.id,
@@ -3739,6 +3743,8 @@ func (a *SessionActor) runManualCompact(
 	if payload["mode"] == "" {
 		payload["mode"] = compactruntime.ModeAuto
 	}
+	payload["requested_mode"] = payload["mode"]
+	payload["trigger_reason"] = "manual"
 
 	state, _ := a.StateSummary()
 	switch {
@@ -3827,7 +3833,7 @@ func (a *SessionActor) runManualCompact(
 	})
 
 	if err != nil {
-		payload["error"] = err.Error()
+		status.AddFailureFields(payload, err, "session_compaction_failed")
 		a.publish(runtimeevents.Event{
 			Type:      EventSessionCompactFailed,
 			SessionID: a.id,

@@ -7714,6 +7714,8 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		}
 		startedPayload[key] = value
 	}
+	startedPayload["requested_mode"] = compactruntime.ModeAuto
+	startedPayload["trigger_reason"] = startedPayload["reason"]
 	if window := firstPositiveBudgetMetadataInt(
 		budgetMetadata["context_window_tokens"],
 		budgetMetadata["max_context_tokens"],
@@ -7751,15 +7753,13 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	})
 	if err != nil {
 		failedPayload := cloneInterfaceMap(startedPayload)
-		failedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "session_compaction_failed")
-		failedPayload["error"] = err.Error()
-		failedPayload["trigger_token_limit"] = status.TriggerTokenLimit
-		failedPayload["max_context_tokens"] = status.MaxContextTokens
+		status.AddFailureFields(failedPayload, err, "session_compaction_failed")
 		loop.emitRuntimeEvent("session_compact_failed", sessionID, "", failedPayload)
 		return nil, false, err
 	}
 	if result == nil || len(result.ReplacementHistory) == 0 {
 		skippedPayload := cloneInterfaceMap(startedPayload)
+		skippedPayload["mode"] = status.Mode
 		skippedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "no_replacement_history")
 		skippedPayload["trigger_token_limit"] = status.TriggerTokenLimit
 		skippedPayload["max_context_tokens"] = status.MaxContextTokens
@@ -7876,7 +7876,9 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	startedPayload["trace_id"] = traceID
 	startedPayload["step"] = step
 	startedPayload["phase"] = phase
+	startedPayload["requested_mode"] = compactruntime.ModeAuto
 	startedPayload["mode"] = compactruntime.ModeAuto
+	startedPayload["trigger_reason"] = reason
 	startedPayload["reason"] = reason
 	startedPayload["provider"] = provider
 	startedPayload["model"] = model
@@ -7927,6 +7929,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
 	if status.NativeFallbackReason != "" {
 		fallbackPayload := cloneInterfaceMap(startedPayload)
+		fallbackPayload["mode"] = status.Mode
 		fallbackPayload["from_mode"] = compactruntime.ModeNative
 		fallbackPayload["to_mode"] = compactruntime.ModeSummary
 		fallbackPayload["reason"] = status.NativeFallbackReason
@@ -7934,20 +7937,19 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	}
 	if err != nil {
 		failedPayload := cloneInterfaceMap(startedPayload)
-		failedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "semantic_compaction_failed")
-		failedPayload["error"] = err.Error()
+		status.AddFailureFields(failedPayload, err, "semantic_compaction_failed")
 		loop.emitRuntimeEvent(eventPrefix+".failed", sessionID, "", failedPayload)
 		return nil, nil, false, err
 	}
 	if result == nil || len(result.ReplacementHistory) == 0 || !compactionRecoveryMadeProgress(loop.llmRuntime, history, result.ReplacementHistory) {
 		skippedPayload := cloneInterfaceMap(startedPayload)
+		skippedPayload["mode"] = status.Mode
 		skippedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "replacement_did_not_reduce_context")
 		loop.emitRuntimeEvent(eventPrefix+".skipped", sessionID, "", skippedPayload)
 		return nil, nil, false, nil
 	}
 
 	completedPayload := cloneInterfaceMap(startedPayload)
-	completedPayload["trigger_reason"] = reason
 	completedPayload["mode"] = firstNonEmptyTrimmed(result.Mode, status.Mode)
 	completedPayload["token_after"] = result.TokenAfter
 	completedPayload["message_count_after"] = len(result.ReplacementHistory)

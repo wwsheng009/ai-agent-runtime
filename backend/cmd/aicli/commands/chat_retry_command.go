@@ -73,8 +73,15 @@ func renderChatTurnRecoveryHintForError(session *ChatSession, turnErr error) {
 	// 因此恢复提示必须先看工具执行计数：已执行过工具就必须提醒用户检查副作用，
 	// 不能再用"工具未执行、无副作用"的措辞。
 	var malformed *llmadapter.MalformedToolCallError
+	toolsRan := chatTurnToolExecutions(session) > 0
 	switch {
-	case chatTurnToolExecutions(session) > 0:
+	case llm.IsHistoryRejection(turnErr):
+		message = "恢复建议: 供应商拒绝了当前会话历史。用 /compact handoff 在本地生成交接文本，检查并复制后用 /new 新建会话，粘贴交接文本继续。"
+		if toolsRan || recovery.Interrupted {
+			message += "请先检查本轮工具执行结果，避免重复操作。"
+		}
+		message += "如需原消息，请在切换会话前用 /retry 恢复草稿，不会自动发送。"
+	case toolsRan:
 		message = "恢复建议: 本轮已执行过工具，为避免重复副作用系统未做自动重跑。请检查执行结果后重新发送，或输入 /retry 将上一条消息恢复到输入区（该命令不会自动执行）。"
 	case errors.As(turnErr, &malformed):
 		// 工具参数非法（invalid_tool_arguments）是可重试的退化采样：本轮没有任何

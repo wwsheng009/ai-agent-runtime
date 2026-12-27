@@ -124,6 +124,38 @@ func TestRenderChatTurnRecoveryHintExplainsSafeInterruptedRecovery(t *testing.T)
 	}
 }
 
+func TestRenderChatTurnRecoveryHintPrioritizesHandoffOnHistoryRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		toolsRan   bool
+	}{
+		{"denied_after_tool", `{"error":{"message":"本站不支持上下文压缩，请直接新开一个会话继续"}}`, true},
+		{"invalid_reference", `{"error":{"code":"invalid_vault_reference"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &ChatSession{}
+			coord := newTestChatInteractionCoordinator(t, session)
+			var output bytes.Buffer
+			coord.SetWriter(&output)
+			session.Interaction = coord
+			rememberChatTurnRecovery(session, "继续处理", false)
+			if tc.toolsRan {
+				recordChatTurnToolExecution(session)
+			}
+			renderChatTurnRecoveryHintForError(session, fmt.Errorf("wrapped: HTTP 400: %s", tc.body))
+			got := output.String()
+			handoff, fresh, retry := strings.Index(got, "/compact handoff"), strings.Index(got, "/new"), strings.Index(got, "/retry")
+			if handoff < 0 || fresh <= handoff || retry <= fresh || strings.Contains(got, "重新发送") ||
+				!strings.Contains(got, "不会自动发送") || strings.Contains(got, "工具执行结果") != tc.toolsRan {
+				t.Fatalf("unexpected recovery hint: %q", got)
+			}
+			if draft := executeStructuredRetryCommand(session, "/retry").RestoreComposerDraft; draft != "继续处理" {
+				t.Fatalf("draft lost: %q", draft)
+			}
+		})
+	}
+}
+
 func TestRenderChatTurnRecoveryHintExplainsLiveSessionLeaseConflict(t *testing.T) {
 	session := &ChatSession{}
 	coord := newTestChatInteractionCoordinator(t, session)
