@@ -16,15 +16,22 @@ func newRuntimeHTTPDebugReporter(session *ChatSession) runtimellm.HTTPDebugRepor
 		return nil
 	}
 	return func(event runtimellm.HTTPDebugEvent) {
-		event.RequestMetadata = withRuntimeHTTPRouteMetadata(event.RequestMetadata, session)
-		if session.runtimeHTTPCapture != nil {
-			session.runtimeHTTPCapture.SetArtifactDir(currentRuntimeHTTPArtifactDir(session))
-			session.runtimeHTTPCapture.Record(event)
+		transport := event.Phase == "transport"
+		if transport {
+			// A rejected upgrade is not the final request error: the HTTP
+			// fallback can still succeed. Keep it out of the response snapshot.
+			event.Provider = firstNonEmptyChatValue(event.Provider, session.EffectiveProvider, session.ProviderName)
+		} else {
+			event.RequestMetadata = withRuntimeHTTPRouteMetadata(event.RequestMetadata, session)
+			if session.runtimeHTTPCapture != nil {
+				session.runtimeHTTPCapture.SetArtifactDir(currentRuntimeHTTPArtifactDir(session))
+				session.runtimeHTTPCapture.Record(event)
+			}
 		}
 		if _, err := writeRuntimeHTTPArtifact(session, event); err != nil {
 			fmt.Fprintf(os.Stderr, "[runtime HTTP artifact 写入失败] %v\n", err)
 		}
-		if session.HTTPDebug && session.Logger != nil && session.Logger.logDir != "" {
+		if (transport || session.HTTPDebug) && session.Logger != nil && session.Logger.logDir != "" {
 			if err := session.Logger.WriteDebugInfo(session.Logger.logDir, formatRuntimeHTTPDebugEvent(event)); err != nil {
 				fmt.Fprintf(os.Stderr, "[调试日志写入失败] %v\n", err)
 			}
@@ -73,6 +80,15 @@ func formatRuntimeHTTPDebugEvent(event runtimellm.HTTPDebugEvent) string {
 	if value := strings.TrimSpace(event.Phase); value != "" {
 		meta = append(meta, "phase="+value)
 	}
+	if value := strings.TrimSpace(event.Transport); value != "" {
+		meta = append(meta, "transport="+value)
+	}
+	if value := strings.TrimSpace(event.TransportEvent); value != "" {
+		meta = append(meta, "transport_event="+value)
+	}
+	if value := strings.TrimSpace(event.TransportEventName); value != "" {
+		meta = append(meta, "transport_event_name="+value)
+	}
 	if value := strings.TrimSpace(event.Provider); value != "" {
 		meta = append(meta, "provider="+value)
 	}
@@ -84,6 +100,30 @@ func formatRuntimeHTTPDebugEvent(event runtimellm.HTTPDebugEvent) string {
 	}
 	if attempt := formatRuntimeHTTPAttemptLabel(event); attempt != "" {
 		meta = append(meta, "attempt="+attempt)
+	}
+	if event.Phase == "transport" {
+		// One searchable line per milestone even without --debug-http.
+		// Never include request metadata or body previews in this path.
+		if id := firstNonEmptyChatValue(event.ProviderRequestID, event.LLMRequestID, event.StreamID); id != "" {
+			meta = append(meta, "request_id="+id)
+		}
+		if event.Method != "" {
+			meta = append(meta, "method="+event.Method, "url="+event.URL)
+		}
+		if event.ResponseStatusCode > 0 {
+			meta = append(meta, fmt.Sprintf("response_status=%d", event.ResponseStatusCode))
+		}
+		if event.TransportFrameType != "" {
+			meta = append(meta, "transport_frame_type="+event.TransportFrameType, fmt.Sprintf("transport_frame_bytes=%d", event.TransportFrameBytes))
+		}
+		if event.TransportFrameCount > 0 {
+			meta = append(meta, fmt.Sprintf("transport_frame_count=%d transport_read_bytes=%d", event.TransportFrameCount, event.TransportReadBytes))
+		}
+		if event.Error != "" {
+			meta = append(meta, fmt.Sprintf("error=%q", event.Error))
+		}
+		meta = append(meta, fmt.Sprintf("transport_verified=%t", event.TransportVerified))
+		return "[http-debug/runtime] " + strings.Join(meta, " ")
 	}
 	if len(meta) > 0 {
 		lines = append(lines, "[http-debug/runtime] "+strings.Join(meta, " "))

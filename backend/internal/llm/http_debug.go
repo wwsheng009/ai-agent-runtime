@@ -16,8 +16,22 @@ import (
 
 // HTTPDebugEvent captures a low-level HTTP request/response snapshot emitted by runtime LLM providers.
 type HTTPDebugEvent struct {
-	Source              string                 `json:"source,omitempty"`
-	Phase               string                 `json:"phase,omitempty"`
+	Source string `json:"source,omitempty"`
+	Phase  string `json:"phase,omitempty"`
+	// Transport identifies the wire transport used by the attempt. It is
+	// intentionally separate from Protocol: a Codex request can use either
+	// HTTP/SSE or the Responses WebSocket transport.
+	Transport string `json:"transport,omitempty"`
+	// TransportEvent is a bounded lifecycle name such as attempt,
+	// handshake_succeeded, write_succeeded, read, verified, completed or
+	// fallback. It never contains provider payload data.
+	TransportEvent      string                 `json:"transport_event,omitempty"`
+	TransportEventName  string                 `json:"transport_event_name,omitempty"`
+	TransportFrameType  string                 `json:"transport_frame_type,omitempty"`
+	TransportFrameBytes int                    `json:"transport_frame_bytes,omitempty"`
+	TransportFrameCount int                    `json:"transport_frame_count,omitempty"`
+	TransportReadBytes  int                    `json:"transport_read_bytes,omitempty"`
+	TransportVerified   bool                   `json:"transport_verified,omitempty"`
 	Provider            string                 `json:"provider,omitempty"`
 	Protocol            string                 `json:"protocol,omitempty"`
 	Model               string                 `json:"model,omitempty"`

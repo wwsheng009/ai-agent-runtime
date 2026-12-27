@@ -177,6 +177,33 @@ aicli --logfile ./aicli.log chat
 
 或在配置中设置 `aicli.log.file_path`。
 
+### 怎样确认 Codex 流式请求实际走了 WebSocket？
+
+在 `protocol: codex` 的 provider 下，为目标模型设置
+`model_capabilities.<模型名>.prefer_websockets: true`。这是优先尝试，不保证握手成功。
+用 `exec --stream` 验证，不用直接发送 HTTP 的 `aicli test --stream`：
+
+```bash
+aicli exec --runtime-mode local --provider mdkj --model gpt-6.1-sol --stream --disable-tools --fail-fast --timeout 75s --log-dir ./ws-logs "Reply with exactly PONG."
+rg --no-ignore -g debug.log 'phase=transport' ./ws-logs
+```
+
+查看 `--log-dir`（默认 `~/.aicli/chat-logs`）下的
+`YYYY/MM/DD/<会话ID>/debug/debug.log` 和同一会话的 `http/*_transport_*.json`，
+无需开启 `--debug-http`。按同一次请求的 `request_id`（JSON 中通常为
+`provider_request_id`）对照 `transport_event`：
+
+- `attempt` → `handshake_succeeded`（101）→ `write_succeeded`（`response.create`）
+  → `read`（如 `response.created`）→ `verified`：已通过 WebSocket 收发有效响应。
+  单独的 101 只证明握手成功。
+- 文本响应通常还能看到 `read`（`response.output_text.delta`）和
+  `completed`（`response.completed`）。重复的同类事件只记录首次读取，累计接收条数和
+  字节数见 `transport_frame_count`、`transport_read_bytes`。`verified` 只表示传输已验证，
+  后续仍可能 `failed` 或 `closed`。
+- `fallback`（如 HTTP 426）→ `transport=http transport_event=selected`：已选择
+  HTTP 回退。仅收到 `PONG`、看到响应状态 200 或 SSE 文本无法判断传输方式；
+  WebSocket 消息也会在客户端转换为 SSE 交给解析器。
+
 ## 8. 仓库里的示例配置为什么读不到
 
 `./configs/config.yaml` 是相对**当前工作目录**解析的。仓库示例实际位于 `backend/configs/config.yaml`：

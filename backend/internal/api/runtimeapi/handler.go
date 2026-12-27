@@ -11078,6 +11078,36 @@ func runtimeHTTPDebugReporter(ctx context.Context) llm.HTTPDebugReporter {
 		if value := strings.TrimSpace(event.Phase); value != "" {
 			fields = append(fields, logger.String("http_debug_phase", value))
 		}
+		if value := strings.TrimSpace(event.Transport); value != "" {
+			fields = append(fields, logger.String("transport", value))
+			if event.ProviderRequestID != "" {
+				fields = append(fields, logger.String("provider_request_id", event.ProviderRequestID))
+			}
+			if event.LLMRequestID != "" {
+				fields = append(fields, logger.String("llm_request_id", event.LLMRequestID))
+			}
+		}
+		if value := strings.TrimSpace(event.TransportEvent); value != "" {
+			fields = append(fields, logger.String("transport_event", value))
+		}
+		if value := strings.TrimSpace(event.TransportEventName); value != "" {
+			fields = append(fields, logger.String("transport_event_name", value))
+		}
+		if value := strings.TrimSpace(event.TransportFrameType); value != "" {
+			fields = append(fields, logger.String("transport_frame_type", value))
+		}
+		if event.TransportFrameBytes > 0 {
+			fields = append(fields, logger.Int("transport_frame_bytes", event.TransportFrameBytes))
+		}
+		if event.TransportFrameCount > 0 {
+			fields = append(fields, logger.Int("transport_frame_count", event.TransportFrameCount))
+		}
+		if event.TransportReadBytes > 0 {
+			fields = append(fields, logger.Int("transport_read_bytes", event.TransportReadBytes))
+		}
+		if event.TransportVerified {
+			fields = append(fields, logger.Bool("transport_verified", true))
+		}
 		if value := strings.TrimSpace(event.Provider); value != "" {
 			fields = append(fields, logger.String("upstream_provider", value))
 		}
@@ -11147,11 +11177,21 @@ func runtimeHTTPDebugReporter(ctx context.Context) llm.HTTPDebugReporter {
 		}
 
 		switch {
+		case event.Transport == "websocket" && event.TransportEvent == "fallback":
+			logger.CtxWarn(ctx, "LLM WebSocket transport fallback to HTTP", fields...)
+		case event.Transport == "websocket" && (event.TransportEvent == "failed" || event.TransportEvent == "closed"):
+			logger.CtxWarn(ctx, "LLM WebSocket stream ended without completion", fields...)
+		case event.Transport == "websocket" && event.TransportVerified && event.TransportEvent == "verified":
+			logger.CtxInfo(ctx, "LLM WebSocket transport verified", fields...)
+		case event.Transport == "websocket" && event.TransportVerified && event.TransportEvent == "completed":
+			logger.CtxInfo(ctx, "LLM WebSocket response completed", fields...)
 		case strings.TrimSpace(event.Error) != "" || event.ResponseStatusCode >= http.StatusBadRequest:
 			logger.CtxError(ctx, "LLM upstream request failed", fields...)
 		case logger.L().Core().Enabled(zapcore.DebugLevel):
 			message := "LLM upstream response"
-			if strings.EqualFold(strings.TrimSpace(event.Phase), "request") {
+			if event.Phase == "transport" {
+				message = "LLM upstream transport"
+			} else if strings.EqualFold(strings.TrimSpace(event.Phase), "request") {
 				message = "LLM upstream request"
 			}
 			logger.CtxDebug(ctx, message, fields...)

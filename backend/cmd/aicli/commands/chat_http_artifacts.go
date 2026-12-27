@@ -26,6 +26,14 @@ type runtimeHTTPArtifactEnvelope struct {
 	CapturedAt               string                 `json:"captured_at"`
 	Source                   string                 `json:"source,omitempty"`
 	Phase                    string                 `json:"phase,omitempty"`
+	Transport                string                 `json:"transport,omitempty"`
+	TransportEvent           string                 `json:"transport_event,omitempty"`
+	TransportEventName       string                 `json:"transport_event_name,omitempty"`
+	TransportFrameType       string                 `json:"transport_frame_type,omitempty"`
+	TransportFrameBytes      int                    `json:"transport_frame_bytes,omitempty"`
+	TransportFrameCount      int                    `json:"transport_frame_count,omitempty"`
+	TransportReadBytes       int                    `json:"transport_read_bytes,omitempty"`
+	TransportVerified        bool                   `json:"transport_verified,omitempty"`
 	Provider                 string                 `json:"provider,omitempty"`
 	Protocol                 string                 `json:"protocol,omitempty"`
 	Model                    string                 `json:"model,omitempty"`
@@ -98,28 +106,36 @@ func writeRuntimeHTTPArtifact(session *ChatSession, event runtimellm.HTTPDebugEv
 
 func buildRuntimeHTTPArtifactEnvelope(sequence int, event runtimellm.HTTPDebugEvent) runtimeHTTPArtifactEnvelope {
 	envelope := runtimeHTTPArtifactEnvelope{
-		Sequence:           sequence,
-		CapturedAt:         time.Now().Format(time.RFC3339Nano),
-		Source:             strings.TrimSpace(event.Source),
-		Phase:              strings.TrimSpace(event.Phase),
-		Provider:           strings.TrimSpace(event.Provider),
-		Protocol:           strings.TrimSpace(event.Protocol),
-		Model:              strings.TrimSpace(event.Model),
-		Attempt:            event.Attempt,
-		MaxAttempts:        event.MaxAttempts,
-		Method:             strings.TrimSpace(event.Method),
-		URL:                strings.TrimSpace(event.URL),
-		RequestMetadata:    cloneRuntimeHTTPArtifactMetadata(event.RequestMetadata),
-		ResponseStatusCode: event.ResponseStatusCode,
-		Error:              strings.TrimSpace(event.Error),
-		RetryReason:        strings.TrimSpace(event.RetryReason),
-		ErrorCode:          strings.TrimSpace(event.ErrorCode),
-		RetryDelayMS:       event.RetryDelayMS,
-		LogicalTurnID:      strings.TrimSpace(event.LogicalTurnID),
-		LLMRequestID:       strings.TrimSpace(event.LLMRequestID),
-		RetryAttemptID:     strings.TrimSpace(event.RetryAttemptID),
-		ProviderRequestID:  strings.TrimSpace(event.ProviderRequestID),
-		StreamID:           strings.TrimSpace(event.StreamID),
+		Sequence:            sequence,
+		CapturedAt:          time.Now().Format(time.RFC3339Nano),
+		Source:              strings.TrimSpace(event.Source),
+		Phase:               strings.TrimSpace(event.Phase),
+		Transport:           strings.TrimSpace(event.Transport),
+		TransportEvent:      strings.TrimSpace(event.TransportEvent),
+		TransportEventName:  strings.TrimSpace(event.TransportEventName),
+		TransportFrameType:  strings.TrimSpace(event.TransportFrameType),
+		TransportFrameBytes: event.TransportFrameBytes,
+		TransportFrameCount: event.TransportFrameCount,
+		TransportReadBytes:  event.TransportReadBytes,
+		TransportVerified:   event.TransportVerified,
+		Provider:            strings.TrimSpace(event.Provider),
+		Protocol:            strings.TrimSpace(event.Protocol),
+		Model:               strings.TrimSpace(event.Model),
+		Attempt:             event.Attempt,
+		MaxAttempts:         event.MaxAttempts,
+		Method:              strings.TrimSpace(event.Method),
+		URL:                 strings.TrimSpace(event.URL),
+		RequestMetadata:     cloneRuntimeHTTPArtifactMetadata(event.RequestMetadata),
+		ResponseStatusCode:  event.ResponseStatusCode,
+		Error:               strings.TrimSpace(event.Error),
+		RetryReason:         strings.TrimSpace(event.RetryReason),
+		ErrorCode:           strings.TrimSpace(event.ErrorCode),
+		RetryDelayMS:        event.RetryDelayMS,
+		LogicalTurnID:       strings.TrimSpace(event.LogicalTurnID),
+		LLMRequestID:        strings.TrimSpace(event.LLMRequestID),
+		RetryAttemptID:      strings.TrimSpace(event.RetryAttemptID),
+		ProviderRequestID:   strings.TrimSpace(event.ProviderRequestID),
+		StreamID:            strings.TrimSpace(event.StreamID),
 	}
 	if route := runtimeHTTPArtifactRouteMetadata(event.RequestMetadata); route != nil {
 		envelope.RequestedProvider = route.RequestedProvider

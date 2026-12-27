@@ -200,6 +200,31 @@ func TestBuildRuntimeHTTPArtifactEnvelopeMarksBoundedBody(t *testing.T) {
 	}
 }
 
+func TestBuildRuntimeHTTPArtifactEnvelopePersistsWebSocketLifecycle(t *testing.T) {
+	envelope := buildRuntimeHTTPArtifactEnvelope(2, runtimellm.HTTPDebugEvent{
+		Source:              "provider_wrapper",
+		Phase:               "transport",
+		Transport:           "websocket",
+		TransportEvent:      "completed",
+		TransportEventName:  "response.completed",
+		TransportFrameType:  "text",
+		TransportFrameBytes: 64,
+		TransportFrameCount: 3,
+		TransportReadBytes:  256,
+		TransportVerified:   true,
+	})
+	if envelope.Transport != "websocket" ||
+		envelope.TransportEvent != "completed" ||
+		envelope.TransportEventName != "response.completed" ||
+		envelope.TransportFrameType != "text" ||
+		envelope.TransportFrameBytes != 64 ||
+		envelope.TransportFrameCount != 3 ||
+		envelope.TransportReadBytes != 256 ||
+		!envelope.TransportVerified {
+		t.Fatalf("unexpected WebSocket artifact metadata: %+v", envelope)
+	}
+}
+
 func TestBuildRuntimeHTTPArtifactEnvelopePersistsRequestedAndEffectiveRoute(t *testing.T) {
 	envelope := buildRuntimeHTTPArtifactEnvelope(1, runtimellm.HTTPDebugEvent{
 		RequestMetadata: map[string]interface{}{

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -175,6 +176,10 @@ func TestGatewayStreamingRequestFallsBackToHTTPAfterWebSocketRejection(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	var events []HTTPDebugEvent
+	req = req.WithContext(WithHTTPDebugReporter(req.Context(), func(event HTTPDebugEvent) {
+		events = append(events, event)
+	}))
 	response, err := gateway.doStreamingRequest(&http.Client{Timeout: time.Second}, req, []byte(`{"model":"gpt-test","stream":true}`), "gpt-test", selected)
 	if err != nil {
 		t.Fatalf("doStreamingRequest fallback: %v", err)
@@ -190,6 +195,12 @@ func TestGatewayStreamingRequestFallsBackToHTTPAfterWebSocketRejection(t *testin
 	if !strings.Contains(string(body), "[DONE]") {
 		t.Fatalf("fallback body = %q", body)
 	}
+	require.Len(t, events, 3)
+	require.Equal(t, "gateway_client", events[1].Source)
+	require.Equal(t, "fallback", events[1].TransportEvent)
+	require.Equal(t, http.StatusUpgradeRequired, events[1].ResponseStatusCode)
+	require.Equal(t, "http", events[2].Transport)
+	require.Equal(t, "selected", events[2].TransportEvent)
 }
 
 func TestGatewayStreamUsesWebSocketForSelectedCodexModel(t *testing.T) {
@@ -238,5 +249,198 @@ func TestGatewayStreamUsesWebSocketForSelectedCodexModel(t *testing.T) {
 	}
 	if !strings.Contains(content.String(), "gateway websocket") {
 		t.Fatalf("stream content = %q", content.String())
+	}
+}
+
+func collectWebSocketTransportEvents(t *testing.T, frames ...string) []HTTPDebugEvent {
+	t.Helper()
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		defer conn.Close()
+		var request struct{ Type string }
+		if err := conn.ReadJSON(&request); err != nil || request.Type != "response.create" {
+			t.Errorf("read request: %v, type=%q", err, request.Type)
+			return
+		}
+		for _, frame := range frames {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				t.Errorf("write: %v", err)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	prefer := true
+	provider, err := NewProvider(&ProviderConfig{
+		Name:    "mdkj",
+		Type:    "codex",
+		BaseURL: server.URL,
+		APIKey:  "test-key",
+		Timeout: time.Second,
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"gpt-6.1-sol": {PreferWebsockets: &prefer},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+
+	var events []HTTPDebugEvent
+	ctx := WithHTTPDebugReporter(context.Background(), func(event HTTPDebugEvent) {
+		events = append(events, event)
+	})
+	ctx = withHTTPDebugRetryAttempt(ctx, 1, 2)
+	const body = `{"model":"gpt-6.1-sol","stream":true,"input":"private-prompt"}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses?key=private-token", strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer private-key")
+	response, err := provider.(*ProviderWrapper).doStreamingRequest(server.Client(), req, []byte(body), "gpt-6.1-sol")
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, response.Body)
+	require.NoError(t, response.Body.Close())
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	require.NotEmpty(t, events[0].ProviderRequestID)
+	encoded, err := json.Marshal(events)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "private-")
+	for _, event := range events {
+		require.Equal(t, "websocket", event.Transport)
+		require.Equal(t, "transport", event.Phase)
+		require.Equal(t, "provider_wrapper", event.Source)
+		require.Equal(t, "mdkj", event.Provider)
+		require.Equal(t, "gpt-6.1-sol", event.Model)
+		require.Equal(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", event.URL)
+		require.Equal(t, events[0].ProviderRequestID, event.ProviderRequestID)
+		require.Empty(t, event.RequestBodyRaw)
+		require.Empty(t, event.ResponseBodyRaw)
+	}
+	return events
+}
+
+func TestProviderWebSocketReportsVerifiedTransportLifecycle(t *testing.T) {
+	const created = `{"type":"response.created"}`
+	const delta = `{"type":"response.output_text.delta","delta":"private-output"}`
+	const completed = `{"type":"response.completed"}`
+	events := collectWebSocketTransportEvents(t, created, delta, delta, completed)
+	var sequence []string
+	for _, event := range events {
+		sequence = append(sequence, event.TransportEvent+":"+event.TransportEventName)
+	}
+	require.Equal(t, []string{
+		"attempt:", "handshake_succeeded:", "write_succeeded:response.create",
+		"read:response.created", "verified:response.created", "read:response.output_text.delta",
+		"read:response.completed", "completed:response.completed",
+	}, sequence)
+	require.Equal(t, http.MethodGet, events[0].Method)
+	require.Equal(t, http.StatusSwitchingProtocols, events[1].ResponseStatusCode)
+	require.Equal(t, "text", events[2].TransportFrameType)
+	require.Positive(t, events[2].TransportFrameBytes)
+	require.True(t, events[4].TransportVerified)
+	require.Equal(t, 1, events[4].TransportFrameCount)
+	last := events[len(events)-1]
+	require.True(t, last.TransportVerified)
+	require.Equal(t, 4, last.TransportFrameCount)
+	require.Equal(t, len(created)+2*len(delta)+len(completed), last.TransportReadBytes)
+}
+
+func TestProviderWebSocketReportsNoFalseSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		frames   []string
+		end      string
+		verified bool
+	}{
+		{"no reply", nil, "closed", false},
+		{"unknown", []string{`not-json`, `{"type":"private-name"}`, `{"type":"response.metadata"}`}, "closed", false},
+		{"error only", []string{`{"type":"error","message":"private-error"}`}, "failed", false},
+		{"failed after creation", []string{`{"type":"response.created"}`, `{"type":"response.failed"}`}, "failed", true},
+		{"incomplete", []string{`{"type":"response.incomplete"}`}, "failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := collectWebSocketTransportEvents(t, tc.frames...)
+			require.Equal(t, tc.end, events[len(events)-1].TransportEvent)
+			require.Equal(t, tc.verified, events[len(events)-1].TransportVerified)
+			for _, event := range events {
+				require.NotEqual(t, "completed", event.TransportEvent)
+				if !tc.verified {
+					require.False(t, event.TransportVerified)
+					require.NotEqual(t, "verified", event.TransportEvent)
+				}
+			}
+		})
+	}
+}
+
+func TestProviderWebSocketReportsFallbackAfterUpgradeRejection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			w.WriteHeader(http.StatusUpgradeRequired)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	prefer := true
+	provider, err := NewProvider(&ProviderConfig{
+		Name:    "mdkj",
+		Type:    "codex",
+		BaseURL: server.URL,
+		Timeout: time.Second,
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"gpt-6.1-sol": {PreferWebsockets: &prefer},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+
+	var events []HTTPDebugEvent
+	ctx := WithHTTPDebugReporter(context.Background(), func(event HTTPDebugEvent) {
+		events = append(events, event)
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-6.1-sol","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := provider.(*ProviderWrapper).doStreamingRequest(
+		&http.Client{Timeout: time.Second},
+		req,
+		[]byte(`{"model":"gpt-6.1-sol","stream":true}`),
+		"gpt-6.1-sol",
+	)
+	if err != nil {
+		t.Fatalf("doStreamingRequest fallback: %v", err)
+	}
+	defer response.Body.Close()
+	if _, err := io.ReadAll(response.Body); err != nil {
+		t.Fatalf("read fallback response: %v", err)
+	}
+
+	var sawFallback, sawHTTPSelected, sawVerified bool
+	for _, event := range events {
+		switch {
+		case event.Transport == "websocket" && event.TransportEvent == "fallback":
+			sawFallback = event.ResponseStatusCode == http.StatusUpgradeRequired &&
+				strings.Contains(event.Error, "426")
+		case event.Transport == "http" && event.TransportEvent == "selected":
+			sawHTTPSelected = true
+		case event.Transport == "websocket" && event.TransportVerified:
+			sawVerified = true
+		}
+	}
+	if !sawFallback || !sawHTTPSelected {
+		t.Fatalf("missing fallback evidence: fallback=%t http_selected=%t events=%+v", sawFallback, sawHTTPSelected, events)
+	}
+	if sawVerified {
+		t.Fatalf("HTTP fallback was incorrectly marked as verified WebSocket: %+v", events)
 	}
 }

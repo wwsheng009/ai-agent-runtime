@@ -1319,8 +1319,9 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 // capability miss and falls back to the existing HTTP request.
 func (c *GatewayClient) doStreamingRequest(client *http.Client, req *http.Request, body []byte, model string, selected *SelectedResource) (*http.Response, error) {
 	if selected != nil && selected.Provider != nil && strings.EqualFold(strings.TrimSpace(selected.Provider.Type), "codex") && shouldUseCodexWebSocketForModel(model, selectedProviderModelCapabilities(selected)) {
+		route := codexWebSocketRoute{source: "gateway_client", provider: selected.Provider.Name, model: model}
 		proxy, timeout := selectedProviderWebSocketTransport(selected, c.defaultTimeout)
-		if response, err := openCodexWebSocketResponseWithTransport(req.Context(), req.URL.String(), body, req.Header, proxy, timeout); err == nil {
+		if response := route.tryWebSocket(req, body, proxy, timeout); response != nil {
 			return response, nil
 		}
 	}
