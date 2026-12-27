@@ -502,6 +502,18 @@ func (h *grepHandler) Execute(ctx context.Context, call *toolcore.Call) (*toolco
 		return toolcore.Error(toolcore.ErrInvalidArgument,
 			"fix the ignore_file path or pass no_messages to skip unreadable ones", err), nil
 	}
+	// The walker is the only engine that can apply an explicit glob and the
+	// discovered ignore rules as one rule set. A request that also requires a
+	// ripgrep-only feature cannot be answered correctly by either engine:
+	// ripgrep may re-admit ignored paths, while the walker cannot implement the
+	// requested feature. Ask the caller to choose the explicit no-ignore escape
+	// hatch or remove the ripgrep-only option instead of silently changing the
+	// result set or regex semantics.
+	if options.RequiresIgnoreAwareWalker() && options.RequiresRipgrep() {
+		return toolcore.Error(toolcore.ErrInvalidArgument,
+			"remove glob or ripgrep-only options, or pass no_ignore=true",
+			fmt.Errorf("glob with default ignore requires the ignore-aware walker, but this request requires ripgrep")), nil
+	}
 	// ripgrep answers first whenever it is bound. It is the authoritative
 	// engine on this host, and running the walker ahead of it would traverse
 	// and read the whole tree only to throw that work away the moment
@@ -513,7 +525,11 @@ func (h *grepHandler) Execute(ctx context.Context, call *toolcore.Call) (*toolco
 	var result GrepResult
 	var grepErr error
 	usedEngine := false
-	if searcher, ok := call.Runtime.(Searcher); ok {
+	// A caller-supplied glob is applied by the walker when ignore handling is
+	// enabled. Passing it to ripgrep as --glob can re-admit paths hidden by
+	// .gitignore, so correctness takes precedence over the faster engine for
+	// this combination. no_ignore remains an explicit escape hatch.
+	if searcher, ok := call.Runtime.(Searcher); ok && !options.RequiresIgnoreAwareWalker() {
 		if rgResult, used, rgErr := searcher.Grep(ctx, options); used && rgErr == nil {
 			result, grepErr, engine, usedEngine = rgResult, nil, "ripgrep", true
 		}
@@ -664,10 +680,11 @@ func (h *grepHandler) Execute(ctx context.Context, call *toolcore.Call) (*toolco
 		"next_offset":          options.Offset + pageEntries,
 		// The walker's own search budget. Reported so a partial page reads as
 		// one: the matches are real, the answer is just not complete.
-		"timed_out":   result.TimedOut,
-		"has_more":    result.Truncated,
-		"engine":      engine,
-		"engine_name": engine,
+		"timed_out":         result.TimedOut,
+		"has_more":          result.Truncated,
+		"engine":            engine,
+		"engine_name":       engine,
+		"ignore_aware_glob": options.RequiresIgnoreAwareWalker(),
 		// Published by the handler because the handler is what decides: one of the
 		// flags below was set, or a non-default engine was requested.
 		"requires_ripgrep": options.RequiresRipgrep(),

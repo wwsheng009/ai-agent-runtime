@@ -241,6 +241,31 @@ type GrepOptions struct {
 	Access toolcore.Access
 }
 
+// RequiresIgnoreAwareWalker reports whether a positive or negative `glob`
+// spelling must be evaluated by the shared walker while ignore handling is
+// enabled. ripgrep's --glob rules can re-admit paths that a .gitignore rule
+// excluded, so passing the same glob to ripgrep would make the result depend on
+// the selected engine. The walker already evaluates the glob and ignore rules
+// together, which is the only safe default.
+//
+// no_ignore (and unrestricted_level >= 1, which is its equivalent) is the
+// explicit opt-out: callers asking for ignored content may use ripgrep's
+// native glob implementation.
+func (o GrepOptions) RequiresIgnoreAwareWalker() bool {
+	if o.NoIgnore || o.Unrestricted >= 1 {
+		return false
+	}
+	if strings.TrimSpace(o.Glob) != "" {
+		return true
+	}
+	for _, glob := range o.Globs {
+		if strings.TrimSpace(glob) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // RequiresRipgrep reports whether this request needs the ripgrep engine rather
 // than the pure-Go walker. The distinction decides the dispatch order, not just
 // the args: Go's regexp rejects patterns ripgrep accepts (lookaround,

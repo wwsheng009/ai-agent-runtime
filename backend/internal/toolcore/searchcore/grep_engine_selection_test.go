@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore"
@@ -198,5 +199,100 @@ func TestGrepRequiresRipgrepIsDerivedFromTheFlags(t *testing.T) {
 				t.Fatalf("RequiresRipgrep() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestGrepGlobWithDefaultIgnoreUsesTheWalker pins the correctness boundary:
+// ripgrep's --glob can re-admit a path hidden by .gitignore, so an explicit glob
+// must not take the ripgrep fast path while ignore handling is enabled.
+func TestGrepGlobWithDefaultIgnoreUsesTheWalker(t *testing.T) {
+	root := t.TempDir()
+	for path, content := range map[string]string{
+		".gitignore":    "ignored.txt\nignored/\n",
+		"kept.txt":      "needle kept\n",
+		"ignored.txt":   "needle ignored\n",
+		"ignored/x.txt": "needle nested ignored\n",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	searcher := &fakeSearcher{available: true}
+	result := runGrepWithSearcher(t, root, searcher, map[string]any{
+		"pattern": "needle",
+		"path":    ".",
+		"glob":    "*",
+	})
+	if len(searcher.calls) != 0 {
+		t.Fatalf("an ignore-aware glob must not call ripgrep, got %d calls", len(searcher.calls))
+	}
+	if result.Metadata["engine"] != "walker" {
+		t.Fatalf("engine metadata = %v, want walker", result.Metadata["engine"])
+	}
+	if result.Metadata["ignore_aware_glob"] != true {
+		t.Fatalf("ignore_aware_glob = %#v, want true", result.Metadata["ignore_aware_glob"])
+	}
+	if !strings.Contains(result.Content, "kept.txt") ||
+		strings.Contains(result.Content, "ignored.txt") ||
+		strings.Contains(result.Content, "ignored/x.txt") {
+		t.Fatalf("glob search did not preserve .gitignore filtering:\n%s", result.Content)
+	}
+}
+
+// TestGrepGlobWithNoIgnoreKeepsTheRipgrepEscapeHatch pins the opt-out: callers
+// that explicitly request ignored content may use ripgrep's native --glob
+// semantics and keep ripgrep-only capabilities available.
+func TestGrepGlobWithNoIgnoreKeepsTheRipgrepEscapeHatch(t *testing.T) {
+	root := t.TempDir()
+	searcher := &fakeSearcher{available: true}
+	result := runGrepWithSearcher(t, root, searcher, map[string]any{
+		"pattern":   "needle",
+		"path":      ".",
+		"glob":      "*",
+		"no_ignore": true,
+	})
+	if len(searcher.calls) != 1 {
+		t.Fatalf("no_ignore must keep the ripgrep path, got %d calls", len(searcher.calls))
+	}
+	if result.Metadata["engine"] != "ripgrep" {
+		t.Fatalf("engine metadata = %v, want ripgrep", result.Metadata["engine"])
+	}
+	if result.Metadata["ignore_aware_glob"] != false {
+		t.Fatalf("ignore_aware_glob = %#v, want false", result.Metadata["ignore_aware_glob"])
+	}
+}
+
+func TestGrepGlobAndRipgrepOnlyOptionsAreRejected(t *testing.T) {
+	root := t.TempDir()
+	searcher := &fakeSearcher{available: true}
+	handler := NewGrepHandler(toolcore.Definition{Name: "grep", Version: "1.0.0"})
+	result, err := handler.Execute(context.Background(), &toolcore.Call{
+		Args: map[string]any{
+			"pattern": "foo(?!bar)",
+			"path":    ".",
+			"glob":    "*.txt",
+			"pcre2":   true,
+		},
+		Runtime: searcherRuntime{
+			presentationRuntime: presentationRuntime{paths: presentationPaths{root: root}},
+			searcher:            searcher,
+		},
+	})
+	if err != nil || result == nil {
+		t.Fatalf("grep returned err=%v result=%+v", err, result)
+	}
+	if result.Success {
+		t.Fatalf("conflicting glob/pcre2 request must fail, got:\n%s", result.Content)
+	}
+	if result.ErrorCode != toolcore.NormalizeErrorCode(toolcore.ErrInvalidArgument) {
+		t.Fatalf("error code = %q, want invalid argument", result.ErrorCode)
+	}
+	if len(searcher.calls) != 0 {
+		t.Fatalf("rejected request must not call ripgrep, got %d calls", len(searcher.calls))
 	}
 }
