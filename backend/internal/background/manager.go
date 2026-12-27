@@ -504,20 +504,31 @@ func (m *Manager) SubmitShell(ctx context.Context, sessionID string, req Backgro
 	return managed.snapshot(), nil
 }
 
+// ErrOutputUnavailable identifies a job whose output source could not be read.
+// It is deliberately distinct from an empty successful output: a silent
+// command is valid, while an unreadable log must be retried or replayed.
+var ErrOutputUnavailable = errors.New("background: output unavailable")
+
 // ReadOutputTail returns at most limit bytes from the end of the job's output.
 // It exists for supervision projections that need the business payload (what
 // the command actually printed) without asking the model to make a tool call.
-// Best-effort: unknown jobs and unreadable logs return ok=false.
-func (m *Manager) ReadOutputTail(ctx context.Context, jobID string, limit int) (string, bool) {
+//
+// available is true for a successfully-read empty output. A false value with a
+// non-nil error means the source was unavailable; callers must not turn that
+// condition into a successful silent result.
+func (m *Manager) ReadOutputTail(ctx context.Context, jobID string, limit int) (string, bool, error) {
 	if m == nil {
-		return "", false
+		return "", false, ErrOutputUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return "", false
+		return "", false, err
 	}
 	jobID = strings.TrimSpace(jobID)
 	if jobID == "" {
-		return "", false
+		return "", false, fmt.Errorf("%w: job id is empty", ErrOutputUnavailable)
 	}
 	if limit <= 0 {
 		limit = defaultOutputTailBytes
@@ -543,37 +554,87 @@ func (m *Manager) ReadOutputTail(ctx context.Context, jobID string, limit int) (
 			// base offset is clamped by the buffer itself.
 			output, _ := buffer.Read(start, limit)
 			tail := trimToRuneBoundary(output, start > base)
-			return tail, strings.TrimSpace(tail) != ""
+			return tail, true, nil
 		}
 		if logPath != "" {
-			tail := readTailFromLogFile(logPath, limit)
-			return tail, strings.TrimSpace(tail) != ""
+			tail, err := readTailFromLogFile(logPath, limit)
+			if err != nil {
+				return "", false, fmt.Errorf("%w: %v", ErrOutputUnavailable, err)
+			}
+			return tail, true, nil
 		}
+		return "", false, fmt.Errorf("%w: job %s has no output source", ErrOutputUnavailable, jobID)
 	}
 	// A recovered job only carries its log path.
 	job, err := m.GetJob(ctx, jobID)
 	if err != nil || job == nil || strings.TrimSpace(job.LogPath) == "" {
-		return "", false
+		if err != nil {
+			return "", false, err
+		}
+		return "", false, fmt.Errorf("%w: job %s has no log path", ErrOutputUnavailable, jobID)
 	}
-	tail := readTailFromLogFile(job.LogPath, limit)
-	return tail, strings.TrimSpace(tail) != ""
+	tail, err := readTailFromLogFile(job.LogPath, limit)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %v", ErrOutputUnavailable, err)
+	}
+	return tail, true, nil
+}
+
+// ReadOutputTailWithRetry retries transient output-source failures before a
+// terminal report is projected. The caller can still use the existing replay
+// pass when all attempts fail, so a short log-file race does not become a
+// durable empty result.
+func (m *Manager) ReadOutputTailWithRetry(ctx context.Context, jobID string, limit, attempts int, delay time.Duration) (string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if attempts <= 0 {
+		attempts = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		output, available, err := m.ReadOutputTail(ctx, jobID, limit)
+		if err == nil && available {
+			return output, true, nil
+		}
+		lastErr = err
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		if attempt+1 >= attempts || delay <= 0 {
+			continue
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return "", false, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if lastErr == nil {
+		lastErr = ErrOutputUnavailable
+	}
+	return "", false, lastErr
 }
 
 // readTailFromLogFile returns the last limit bytes of a job log, decoding on a
 // rune boundary so the parent never receives a mangled tail.
-func readTailFromLogFile(path string, limit int) string {
+func readTailFromLogFile(path string, limit int) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return ""
+		return "", fmt.Errorf("log path is empty")
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	size := info.Size()
 	start := size - int64(limit)
@@ -581,11 +642,14 @@ func readTailFromLogFile(path string, limit int) string {
 		start = 0
 	}
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return ""
+		return "", err
 	}
 	buf := make([]byte, size-start)
-	n, _ := io.ReadFull(file, buf)
-	return trimToRuneBoundary(string(buf[:n]), start > 0)
+	n, err := io.ReadFull(file, buf)
+	if err != nil {
+		return "", err
+	}
+	return trimToRuneBoundary(string(buf[:n]), start > 0), nil
 }
 
 // trimToRuneBoundary drops a partial leading rune when the read started in the

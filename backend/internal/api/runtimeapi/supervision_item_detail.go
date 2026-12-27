@@ -43,8 +43,8 @@ func (h *Handler) supervisionItemDetail(sessionID, rootScopeID string) supervisi
 			if backgroundManager == nil {
 				return ""
 			}
-			tail, ok := backgroundManager.ReadOutputTail(ctx, subjectID, 0)
-			if !ok {
+			tail, available, err := backgroundManager.ReadOutputTail(ctx, subjectID, 0)
+			if err != nil || !available || strings.TrimSpace(tail) == "" {
 				return ""
 			}
 			return "输出末尾：\n" + tail

@@ -1,6 +1,7 @@
 package agentmailboxadapter
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -46,4 +47,43 @@ func TestBackgroundJobReportSkipsNonTerminalJob(t *testing.T) {
 	_, ok, err := BackgroundJobReport(background.Job{ID: "job-1", Status: background.StatusRunning}, "")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestBackgroundJobReportMarksTailAsPartial(t *testing.T) {
+	exit := 0
+	job := background.Job{
+		ID:        "job-tail",
+		SessionID: "session-1",
+		Status:    background.StatusCompleted,
+		ExitCode:  &exit,
+		Metadata: map[string]interface{}{
+			"output_drain": map[string]interface{}{
+				"absorbed_bytes": float64(agentmailbox.DefaultMaxResultBodyBytes + 100),
+			},
+		},
+	}
+
+	message, ok, err := BackgroundJobReport(job, strings.Repeat("x", agentmailbox.DefaultMaxResultBodyBytes))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, message.Partial, "a bounded output tail must be marked partial")
+}
+
+func TestBackgroundJobReportExposesNonZeroProcessExit(t *testing.T) {
+	exit := 2
+	job := background.Job{
+		ID:        "job-exit",
+		SessionID: "session-1",
+		Command:   "go test ./...",
+		Status:    background.StatusCompleted,
+		ExitCode:  &exit,
+	}
+
+	message, ok, err := BackgroundJobReport(job, "failure output")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, agentmailbox.StatusCompleted, message.Status,
+		"process termination remains a completed job lifecycle state")
+	require.Equal(t, "non_zero_exit", message.ErrorClass)
+	require.Contains(t, message.Summary, "exit_code: 2")
 }

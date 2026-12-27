@@ -2,6 +2,7 @@ package agentmailboxadapter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -63,7 +64,7 @@ func BackgroundJobReport(job background.Job, output string) (agentmailbox.Messag
 	}
 	summary := clipMailboxSummary(strings.Join(summaryParts, "; "))
 	body := clipMailboxBody(output)
-	errorClass := backgroundJobErrorClass(job.Status)
+	errorClass := backgroundJobErrorClass(job)
 
 	msg := agentmailbox.Message{
 		MessageID:       messageID,
@@ -76,6 +77,7 @@ func BackgroundJobReport(job background.Job, output string) (agentmailbox.Messag
 		Summary:         summary,
 		ResultRef:       "background_job:" + jobID,
 		ResultBody:      body,
+		Partial:         backgroundJobOutputPartial(job, output),
 		ErrorClass:      errorClass,
 		CreatedAt:       finishedAt,
 	}
@@ -148,9 +150,16 @@ func backgroundJobMessageStatus(status background.JobStatus) (agentmailbox.Kind,
 	}
 }
 
-func backgroundJobErrorClass(status background.JobStatus) string {
-	switch status {
+func backgroundJobErrorClass(job background.Job) string {
+	switch job.Status {
 	case background.StatusCompleted:
+		if job.ExitCode != nil && *job.ExitCode != 0 {
+			// A non-zero process exit is deliberately still a completed
+			// background job, but it is not a successful command result. Keep
+			// the lifecycle status stable for TurnGate and expose the outcome
+			// explicitly to the model.
+			return "non_zero_exit"
+		}
 		return ""
 	case background.StatusFailed:
 		return "background_job_failed"
@@ -164,6 +173,59 @@ func backgroundJobErrorClass(status background.JobStatus) string {
 		return "expired"
 	default:
 		return "background_job_error"
+	}
+}
+
+// backgroundJobOutputPartial marks a result body as partial when the mailbox
+// contains only the bounded output tail. ReadOutputTail intentionally returns
+// the tail without a second metadata channel, so the durable output-drain
+// ledger is the authoritative way to distinguish a short command from a
+// clipped one. The size threshold is a conservative fallback for legacy rows
+// that predate output_drain.
+func backgroundJobOutputPartial(job background.Job, output string) bool {
+	absorbed, ok := backgroundOutputDrainAbsorbedBytes(job.Metadata)
+	if ok && absorbed > int64(len(output)) {
+		return true
+	}
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return ok && absorbed > 0
+	}
+	return len(trimmed) >= agentmailbox.DefaultMaxResultBodyBytes ||
+		len([]rune(trimmed)) >= agentmailbox.DefaultMaxResultBodyRunes
+}
+
+func backgroundOutputDrainAbsorbedBytes(metadata map[string]interface{}) (int64, bool) {
+	if len(metadata) == 0 {
+		return 0, false
+	}
+	drain, ok := metadata["output_drain"].(map[string]interface{})
+	if !ok || drain == nil {
+		return 0, false
+	}
+	value, ok := drain["absorbed_bytes"]
+	if !ok {
+		return 0, false
+	}
+	switch typed := value.(type) {
+	case int:
+		return int64(typed), true
+	case int32:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	case float64:
+		return int64(typed), true
+	case float32:
+		return int64(typed), true
+	case json.Number:
+		parsed, err := typed.Int64()
+		return parsed, err == nil
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		return parsed, err == nil
+	default:
+		return 0, false
 	}
 }
 

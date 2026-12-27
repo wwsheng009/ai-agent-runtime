@@ -14,6 +14,8 @@ import (
 // so a slow store can never delay job terminal bookkeeping.
 const backgroundJobTerminalProjectionTimeout = 5 * time.Second
 const backgroundJobReportReplayWindow = 48 * time.Hour
+const backgroundOutputReadAttempts = 3
+const backgroundOutputReadDelay = 50 * time.Millisecond
 
 // isTerminalBackgroundJobEventType reports whether an event type is a terminal
 // job transition. The disposition is still derived from the persisted job row.
@@ -57,7 +59,14 @@ func (h *Handler) projectBackgroundJobTerminal(parent context.Context, event bac
 	if !apiBackgroundJobRequiresParentTurn(origin) {
 		return
 	}
-	output, _ := manager.ReadOutputTail(ctx, jobID, 16*1024)
+	output, available, outputErr := manager.ReadOutputTailWithRetry(
+		ctx, jobID, 16*1024, backgroundOutputReadAttempts, backgroundOutputReadDelay,
+	)
+	if outputErr != nil || !available {
+		// Do not publish a terminal report with an indistinguishable empty
+		// result. The replay pass will retry this job on the next host startup.
+		return
+	}
 	message, terminal, err := agentmailboxadapter.BackgroundJobReport(*job, output)
 	if err != nil || !terminal {
 		return
@@ -92,7 +101,14 @@ func (h *Handler) replayRequiredBackgroundReports(ctx context.Context, manager *
 			if job.FinishedAt == nil || job.FinishedAt.Before(cutoff) {
 				continue
 			}
-			output, _ := manager.ReadOutputTail(ctx, job.ID, 16*1024)
+			output, available, outputErr := manager.ReadOutputTailWithRetry(
+				ctx, job.ID, 16*1024, backgroundOutputReadAttempts, backgroundOutputReadDelay,
+			)
+			if outputErr != nil || !available {
+				// Keep the durable report pending for a later replay rather than
+				// converting a read failure into a successful-looking empty body.
+				continue
+			}
 			message, terminal, err := agentmailboxadapter.BackgroundJobReport(job, output)
 			if err != nil || !terminal {
 				continue
