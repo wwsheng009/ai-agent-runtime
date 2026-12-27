@@ -2,13 +2,15 @@
 
 ## 目标
 
-`ai-agent-runtime` 根据模型能力和会话历史决定何时压缩。配置、手动命令和会话 API 都使用以下模式：
+`ai-agent-runtime` 根据模型能力和会话历史决定何时压缩。前四种模式可配置到模型，`handoff` 仅用于手动命令和会话 API。
 
 | 模式 | 名称 | 如何缩短上下文 |
 | --- | --- | --- |
-| `auto` | 自动选择 | 遵循模型配置和能力，在两种实现之间选择 |
-| `summary` | 模型摘要压缩 | 通过普通模型接口请求交接摘要，客户端重建历史；不代表离线运行 |
+| `auto` | 自动选择 | 遵循模型配置和能力，原生接口不可用时尝试模型摘要 |
+| `summary` | 模型摘要压缩 | 通过普通模型接口（Codex 的 `/responses`）请求摘要，客户端重建历史；不是离线运行 |
 | `native` | 原生协议压缩 | 调用供应商的专用接口（Codex 的 `/responses/compact`），回放返回的压缩状态 |
+| `deterministic` | 本地规则摘要 | 不请求模型，按规则提取要点并替换当前上下文 |
+| `handoff` | 新会话交接文本 | 从可读对话生成纯文本，不请求模型、不替换历史、不新建会话 |
 
 升级时请将 `auto_compact_mode`、命令和 API 中的旧值 `local` 改为 `summary`，`remote` 改为 `native`。能力开关 `supports_remote_compact` 的名称不变。
 
@@ -217,13 +219,22 @@ fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript�
 
 压缩模式也按 model capability 解析，但它和 token trigger line 是两件事。
 
-1. 请求显式指定 `summary` 或 `native` 时，优先使用请求值。
-2. 请求省略模式或使用 `auto` 时，读取 `model_capabilities.<model>.auto_compact_mode`。未设置的字段可从模型卡补入，显式 `auto` 则保留自动选择。
-3. 模型模式仍为空或为 `auto` 时，`supports_remote_compact=true` 选择 `native`，否则选择 `summary`。
+Codex 协议不代表站点支持 `/responses/compact`。在 `providers.items.<provider>.model_capabilities.<model>` 下配置 `supports_remote_compact`：
 
-自动压缩和 `/compact auto` 选中 `native` 后，如果供应商不支持专用接口或调用失败，会尝试 `summary`。回合前事件记录 `fallback_from_mode: native`，回合中回退事件记录 `from_mode: native` 和 `to_mode: summary`。手动 `/compact native` 不切换到 `summary`，不支持时上报 `remote_compact_unsupported`。
+| 开关 | 自动选择 | 手动 `/compact native` |
+| --- | --- | --- |
+| 省略（继承） | 可从模型卡补入；没有能力声明时默认 `summary`，已有 `auto_compact_mode: native` 仍可尝试原生接口 | 可尝试 |
+| `true`（启用） | 模型策略为 `auto` 时优先尝试 `native` | 可尝试 |
+| `false`（关闭） | 跳过原生接口，即使模型策略是 `native` 也改用 `summary`；刷新模型卡保留关闭设置 | 不发请求，返回 `remote_compact_disabled` |
 
-`summary` 会优先复用可用的摘要检查点，必要时调用普通模型接口。模型摘要不可用时，保留原有的本地规则摘要兜底；它不是独立模式。上下文超限恢复仍使用 `summary`。
+`auto_compact_mode` 选择策略，`supports_remote_compact` 控制能否使用原生接口。自动触发或 `/compact auto` 时，模型策略指定 `summary` 或 `deterministic` 就直接采用该策略，不因开关开启而改用原生接口。显式 `/compact native` 只测试原生路径，不自动降级。
+
+### 失败时如何继续
+
+- 自动选择了 `native`，但接口不支持、请求失败，或 HTTP 200 正文包含普通错误、没有可回放结果：改用 `summary`。回合前事件记录 `fallback_from_mode: native`，回合中回退事件记录 `from_mode: native` 和 `to_mode: summary`。
+- `summary` 先尝试复用摘要检查点，必要时请求普通模型接口。普通失败、空摘要或摘要被截断时，使用本地规则摘要，`usage_source` 为 `deterministic_fallback`。取消操作不会触发下一次请求。
+- 上游明确要求新开会话，或返回 `invalid_vault_reference`：停止回放这段历史，不执行替换。自动流程返回错误；手动压缩有可读对话时返回交接文本。仅提示“不支持上下文压缩”而未要求新会话，不属于这一类。
+- `deterministic` 会保留部分近期原始消息，不能用来修复失效的历史引用。需要新会话时用 `handoff`，检查文本后再复制。
 
 `context.compactionMode` 仅表示 context manager 的摘要/ledger 策略，不选择上述压缩方式。
 
@@ -271,26 +282,21 @@ fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript�
 - 与 chat 使用相同的 `session_id` / `prompt_cache_key`。
 - 这次请求不会写成用户可见会话回合。
 
-当 provider summary 不可用时，会走 deterministic fallback handoff，而不是只保留最早几条粗摘要。fallback 优先保留：
+#### 本地规则摘要（`deterministic`）
 
-- 当前 goal / 最近 user 请求
-- 约束与偏好
-- durable session context（active goal / todos / team / fact ledger）
-- 关键决策与进展
-- 关键路径、命令、ID 等 references
-- 失败与 pitfalls
-- remaining work / next steps
-- 上一轮 compacted context（如有）
+显式选择 `deterministic`、模型摘要失败后的本地兜底和 context manager 的历史窗口摘要都使用 `contextmgr.BuildRuleSummary`。前两者生成可替换的历史；`handoff` 只生成交接文本，不回放工具或写检查点。
+
+- **目标与约束**：单独保留最早的实质请求，去重近期请求。`继续` 等简短确认不会成为初始目标。后台邮箱、监督提醒和瞬时注入不算用户请求；提醒前后的用户正文仍可保留。
+- **任务与决定**：优先采用最近一次有效的工具 `todos` 快照（包括显式空列表），其次使用最新 `todo_state`，再参考对话中的下一步。区分进行中、待处理、阻塞和已完成，不再回放已被结构化快照取代的 `todo_state`。
+- **执行证据**：区分文件引用和实际修改。命令按退出码、执行错误和任务状态分类；后台任务的 `completed` 本身不代表退出码为零，等待超时转后台也不等于执行失败。相同命令或任务的新结果会更新验证与失败列表。
+- **连续压缩**：按栏目合并已有规则摘要，保留目标、决定、任务、修改文件和验证结果，不递归嵌套旧摘要头、报错和工具输出。无固定结构的模型摘要只保留有长度限制的文本片段。规则只能识别明确的标记和文字，不能恢复旧摘要已经丢失的内容。
+- **预算**：提供 `ReplacementTokenLimit` 时，用调用方的 token 计数器核对完整替换历史。优先保留系统消息和最新真实用户请求，分档缩短摘要，工具调用及结果整组取舍。仍放不下则返回 `replacement_budget_exceeded`，不替换历史、不写入超预算检查点。非强制的 token 触发还要求本地替换比原历史更短。
 
 ### 3. checkpoint 复用
 
-模型摘要压缩会把 summary 落到现有 artifact checkpoint。
+继续使用 artifact checkpoint 的 `history_window_summary_segment`，通过 `summary_version`、`summary_scope` 和包含工具参数及元数据的历史指纹判断是否可复用。旧版本摘要仍可作为历史文本读取，但不作为新版缓存命中。
 
-当前实现复用了现有 summary checkpoint reason：
-
-- `history_window_summary_segment`
-
-相同历史片段再次压缩时优先复用已有 checkpoint summary，避免重复请求模型。
+`runtime` 和 `window` 的检查点分开使用。模型摘要只复用来源为 `provider`、历史范围和项目记忆版本均匹配的运行时检查点。本地规则结果不会阻止下一次模型摘要尝试。
 
 ### 4. replacement history 形状
 
@@ -309,6 +315,8 @@ compaction message 的 metadata 包含：
 
 - `context_stage=compaction`
 - `compact_mode=summary`
+- `summary_source=provider`（模型摘要）、`deterministic_fallback`（本地兜底）或 `deterministic`（显式本地模式，此时 `compact_mode=deterministic`）
+- `summary_version=rules-v2`
 - `compact_phase=pre_turn`
 - `checkpoint_id`
 - `segment_start`
@@ -414,7 +422,7 @@ compaction message 的 metadata 包含：
 `aicli chat` 中已增加：
 
 ```text
-/compact [auto|summary|native]
+/compact [auto|summary|native|deterministic|handoff]
 ```
 
 支持：
@@ -425,10 +433,14 @@ compaction message 的 metadata 包含：
   - 使用普通模型接口生成摘要，不要求供应商支持原生压缩
 - `/compact native`
   - 只尝试原生协议压缩，不支持时报告原因
+- `/compact deterministic`
+  - 使用本地规则摘要替换当前上下文，不调用模型
+- `/compact handoff`
+  - 只生成供新会话使用的纯文本，不改变当前会话历史
 
 手动触发会绕过“是否超过阈值”的判断，直接执行压缩；但仍然保留 provider/model capability 解析，以及 pending tool / approval / question 等安全跳过条件。
 
-会话 API 使用相同的模式，例如 `POST /api/runtime/sessions/{id}/runtime/commands`，请求体为 `{"type":"compact","mode":"summary"}`。省略 `mode` 等同于 `auto`，非法模式返回 HTTP 400。
+会话 API 使用相同的模式，例如 `POST /api/runtime/sessions/{id}/runtime/commands`，请求体为 `{"type":"compact","mode":"summary"}`。省略 `mode` 等同于 `auto`，非法模式返回 HTTP 400。交接文本在响应顶层的 `handoff_text` 中，此时 `result` 为 `null`，表示没有替换历史。没有可读对话时，显式 `handoff` 返回 `status.reason: no_readable_history`。
 
 ## Codex 原生协议压缩（`native`）
 
