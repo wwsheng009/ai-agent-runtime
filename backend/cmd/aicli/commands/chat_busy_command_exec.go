@@ -39,7 +39,7 @@ func notifyBusyCommandDegraded(session *ChatSession, line, reason string) {
 
 // runBusyInlineCommand 是 inline 模式的执行原语（P2-3 起由 runtimeCommandHost
 // 复用）：不含策略判定，只做执行前的门禁与忙时安全断言。返回 true 表示命令已被
-// 本通道占有并完成渲染；false 表示未占有（调用方必须回退入队）。
+// 本通道占有并完成渲染；false 表示未占有（普通命令回退入队，steer 不重放）。
 //
 // 门禁（全部 fail-closed）：
 //  1. 统一渲染面（INV-2/M2）：legacy stdout 直写会话一律降级；
@@ -59,7 +59,9 @@ func runBusyInlineCommand(session *ChatSession, line string) bool {
 		return false
 	}
 	if !session.commandMu.TryLock() {
-		session.Interaction.RenderLocalSupplement("[input] 命令通道正忙，该命令已排队，将在当前回合结束后执行。")
+		if !isQueueSteerCommand(line) {
+			session.Interaction.RenderLocalSupplement("[input] 命令通道正忙，该命令已排队，将在当前回合结束后执行。")
+		}
 		return false
 	}
 
@@ -74,9 +76,11 @@ func runBusyInlineCommand(session *ChatSession, line string) bool {
 	}
 	if unsafe := chatBusyCommandUnsafeEffect(result); unsafe != "" {
 		session.commandMu.Unlock()
-		session.Interaction.RenderLocalSupplement(fmt.Sprintf(
-			"[input] 忙时命令 %q 带有未预期的 %s 效应，已排队到当前回合结束后执行。",
-			strings.TrimSpace(line), unsafe))
+		if !isQueueSteerCommand(line) {
+			session.Interaction.RenderLocalSupplement(fmt.Sprintf(
+				"[input] 忙时命令 %q 带有未预期的 %s 效应，已排队到当前回合结束后执行。",
+				strings.TrimSpace(line), unsafe))
+		}
 		return false
 	}
 	renderErr := renderChatCommandResult(session, result, false)

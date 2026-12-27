@@ -82,6 +82,11 @@ func deferBusySlashCommandFromMainLoop(session *ChatSession, text string) bool {
 	if chatInputCommandBusyPolicy(session, text) != chatBusyPolicyDeferred {
 		return false
 	}
+	if isQueueSteerCommand(text) {
+		// Steering a future turn would target a different set of messages.
+		renderBusyInputRouteFeedback(session, text, chatInputRouteResult{Disposition: chatInputRouteRejectedCommand})
+		return true
+	}
 	if !session.enqueueDeferredSlashCommand(text) {
 		return false
 	}
@@ -303,7 +308,7 @@ func startBusyQueuedInputCapture(session *ChatSession) func() {
 
 // submitBusyCapturedInput is the normal Enter path for busy-capture input:
 // ordinary chat submissions keep their FIFO position, and command submissions
-// still go through the busy command gate. Ctrl+Alt+Enter uses the steer path below.
+// still go through the busy command gate.
 func submitBusyCapturedInput(session *ChatSession, queue *chatInputQueue, line string) chatInputRouteResult {
 	if queue == nil {
 		return chatInputRouteResult{Disposition: chatInputRouteQueued}
@@ -311,6 +316,9 @@ func submitBusyCapturedInput(session *ChatSession, queue *chatInputQueue, line s
 	line = strings.TrimSpace(normalizeQueuedInputLine(line))
 	if line == "" {
 		return chatInputRouteResult{Disposition: chatInputRouteQueued}
+	}
+	if isQueueSteerCommand(line) && !queue.isPriorityMode() {
+		return dispatchBusyQueueSteer(queue)
 	}
 	result := queue.routeInputText(line)
 	if result.rejected() {
@@ -352,7 +360,7 @@ func steerBusyCapturedInput(session *ChatSession, queue *chatInputQueue, line st
 		return
 	}
 	line = strings.TrimSpace(normalizeQueuedInputLine(line))
-	if line != "" {
+	if line != "" && !isQueueSteerCommand(line) {
 		// Always use the ordinary FIFO: a steer draft must never become an
 		// approval/question answer, and a slash command stays behind the
 		// /queue steer barrier instead of being executed by the shortcut.
@@ -364,13 +372,34 @@ func steerBusyCapturedInput(session *ChatSession, queue *chatInputQueue, line st
 			session.setQueuedInputEchoed(true)
 		}
 	}
-	if queue.isPriorityMode() {
-		return
+	if !queue.isPriorityMode() {
+		dispatchBusyQueueSteer(queue)
 	}
+}
+
+func isQueueSteerCommand(line string) bool {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "/") || strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	name, args, ok := chatBusyCommandNameAndArgs(line)
+	return ok && name == "/queue" && len(args) == 1 && strings.EqualFold(args[0], "steer")
+}
+
+// The typed command and the steer shortcut are one-shot local controls. Keep
+// the busy policy and runtime host gates, but never put a failed control
+// in front of the messages it should forward (or replay a partial effect).
+func dispatchBusyQueueSteer(queue *chatInputQueue) chatInputRouteResult {
 	command := chatQueuedInput{Text: "/queue steer", Source: chatInputSourceStdin, EnqueuedAt: time.Now().UTC()}
-	// A failed immediate command can have performed a partial side effect; do
-	// not replay it later. The draft stays in the ordinary queue for retry.
-	queue.consumeBusyCommand(command)
+	queue.mu.RLock()
+	resolve := queue.commandPolicy
+	queue.mu.RUnlock()
+	if (resolve == nil || resolve(command.Text) == chatBusyPolicyImmediate) && queue.consumeBusyCommand(command) {
+		return chatInputRouteResult{Disposition: chatInputRouteImmediate}
+	}
+	result := chatInputRouteResult{Disposition: chatInputRouteRejectedCommand}
+	queue.notifyRouteFeedback(command.Text, result)
+	return result
 }
 
 func renderBusyInputRouteFeedback(session *ChatSession, input string, result chatInputRouteResult) {
@@ -378,6 +407,17 @@ func renderBusyInputRouteFeedback(session *ChatSession, input string, result cha
 		return
 	}
 	command := strings.TrimSpace(normalizeQueuedInputLine(input))
+	if isQueueSteerCommand(command) {
+		if session.InputQueue != nil && session.InputQueue.isPriorityMode() {
+			return
+		}
+		if chatSlashCommandBusyPolicyFor(command) != chatBusyPolicyImmediate {
+			session.Interaction.RenderLocalSupplement("[input] 当前配置未启用即时转发，/queue steer 未入队，消息仍按原顺序等待。请检查 AICLI_CHAT_BUSY_COMMAND 和 AICLI_CHAT_RUNTIME_INTERACTION 设置。")
+		} else {
+			session.Interaction.RenderLocalSupplement("[input] 未能确认即时转发，/queue steer 未入队。请用 /queue status 查看消息状态后再重试。")
+		}
+		return
+	}
 	fields := strings.Fields(command)
 	if len(fields) == 2 && strings.EqualFold(fields[0], "/queue") && strings.EqualFold(fields[1], "clear") {
 		session.Interaction.RenderLocalSupplement("[input] Agent 正在运行，无法执行 /queue clear；现有队列保持不变。请等待状态回到 Ready 后再次执行。")

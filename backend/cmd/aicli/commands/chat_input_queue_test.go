@@ -194,6 +194,107 @@ func TestQueueSteerWithoutRunningActorLeavesInputQueued(t *testing.T) {
 	}
 }
 
+func TestBusyQueueSteerReachesActiveActorWithoutQueuingControlText(t *testing.T) {
+	t.Setenv(chatBusyCommandEnv, "on")
+	t.Setenv(runtimeInteractionEnv, "auto")
+	t.Setenv(runtimeInteractionCategoriesEnv, "")
+	t.Setenv(runtimeInteractionCommandsEnv, "")
+	session, _, _, _ := newRuntimeHostTestSession(t)
+	provider := &gatedRuntimeRefreshProvider{release: make(chan struct{})}
+	hub := buildTestSessionHubWithProvider(t, provider)
+	defer hub.StopAll()
+	session.LocalRuntimeHost.SessionHub = hub
+	session.RuntimeSession.ID = "session-1"
+	actor, err := hub.GetOrCreate("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := actor.SubmitPrompt(context.Background(), "hold", nil)
+		done <- err
+	}()
+	defer func() {
+		close(provider.release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	waitForTestActorBusy(t, actor)
+
+	queue := ensureChatBufferedInputQueue(session)
+	beginConsoleForegroundInputCapture(queue)
+	defer queue.setExternalInputCaptureActive(false)
+	defer beginChatInputShadowLevel(session, chatInputOwnerBusyCapture)()
+	submitBusyCapturedInput(session, queue, "earlier")
+	if result := submitBusyCapturedInput(session, queue, "/queue steer"); !result.immediate() {
+		t.Fatalf("steer was not dispatched immediately: %+v", result)
+	}
+	if queue.pendingCount() != 0 || actor.LiveUserInputCount() != 1 {
+		t.Fatalf("Enter: queued=%v live=%d", queue.queuedPreviewLines(5), actor.LiveUserInputCount())
+	}
+	steerBusyCapturedInput(session, queue, "draft")
+	submitBusyCapturedInput(session, queue, "another")
+	steerBusyCapturedInput(session, queue, " /QUEUE  steer ")
+	if queue.pendingCount() != 0 || actor.LiveUserInputCount() != 3 {
+		t.Fatalf("shortcut: queued=%v live=%d", queue.queuedPreviewLines(5), actor.LiveUserInputCount())
+	}
+}
+
+func TestBusyQueueSteerNeverReplaysAfterFailedDispatch(t *testing.T) {
+	queue := newChatInputQueue(nil)
+	queue.setCommandPolicyResolver(func(string) chatBusyCommandPolicy { return chatBusyPolicyImmediate })
+	queue.setBusyCommandExecutor(func(chatQueuedInput) bool { return false })
+	queue.enqueueOrdinaryLine(chatQueuedInput{Text: "earlier"})
+	result := submitBusyCapturedInput(&ChatSession{InputQueue: queue}, queue, "/queue steer")
+	if !result.rejected() || queue.pendingCount() != 1 {
+		t.Fatalf("failed control must not block later steering: result=%+v queue=%v", result, queue.queuedPreviewLines(5))
+	}
+	if got := queue.takeLiveUserInputItems(); len(got) != 1 || got[0].Text != "earlier" {
+		t.Fatalf("retry lost queued input: %+v", got)
+	}
+}
+
+func TestBusyQueueSteerDisabledKeepsMessagesNotControls(t *testing.T) {
+	t.Setenv(chatBusyCommandEnv, "on")
+	t.Setenv(runtimeInteractionEnv, "readonly")
+	t.Setenv(runtimeInteractionCategoriesEnv, "")
+	t.Setenv(runtimeInteractionCommandsEnv, "")
+	session := &ChatSession{}
+	session.Interaction = newTestChatInteractionCoordinator(t, session)
+	var output strings.Builder
+	session.Interaction.SetWriter(&output)
+	queue := ensureChatBufferedInputQueue(session)
+	beginConsoleForegroundInputCapture(queue)
+	defer queue.setExternalInputCaptureActive(false)
+	queue.setBusyCommandExecutor(func(chatQueuedInput) bool {
+		t.Fatal("disabled steer must not run")
+		return true
+	})
+	steerBusyCapturedInput(session, queue, "draft")
+	result := submitBusyCapturedInput(session, queue, "/queue steer")
+	if !result.rejected() || queue.pendingCount() != 1 || !strings.Contains(output.String(), "/queue steer 未入队") {
+		t.Fatalf("result=%+v pending=%v feedback=%q", result, queue.queuedPreviewLines(5), output.String())
+	}
+	if !deferBusySlashCommandFromMainLoop(session, "/queue steer") || len(deferredSlashCommandSnapshot(session)) != 0 {
+		t.Fatal("suspended session must not replay a steer on Ready")
+	}
+}
+
+func TestBusyQueueSteerRespectsPriorityAnswer(t *testing.T) {
+	queue := newChatInputQueue(nil)
+	queue.setPriorityCapture(true, "answer: ")
+	defer queue.setPriorityCapture(false, "")
+	queue.setBusyCommandExecutor(func(chatQueuedInput) bool {
+		t.Fatal("a priority answer must not steer")
+		return true
+	})
+	result := submitBusyCapturedInput(&ChatSession{InputQueue: queue}, queue, "/queue steer")
+	if result.Disposition != chatInputRoutePriority || len(queue.priorityLines) != 1 || (<-queue.priorityLines).Text != "/queue steer" {
+		t.Fatalf("expected the literal answer in the priority channel, got %+v", result)
+	}
+}
+
 func TestSteerBusyCapturedInputRetainsDraftWhenCommandUnavailable(t *testing.T) {
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
 	queue.routeLine(chatQueuedInput{Text: "earlier", Source: chatInputSourceStdin})

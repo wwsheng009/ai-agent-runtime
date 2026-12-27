@@ -803,7 +803,7 @@ aicli agent stdio --session-dir ~/.aicli/sessions
 | `/compact [auto\|summary\|native]` | 手动压缩会话。默认自动选择；`summary` 通过普通模型接口生成摘要，`native` 只调用供应商原生压缩接口。 |
 | `/attach [path|clear]` | 查看、添加或清空待发送图片附件 |
 | `/image [prompt] [--provider <name>] [--model <name>] [--path auto\|api\|codex_native]` | 调用 `openai_image_generate` 生成图片，行为与 `aicli image` 对齐 |
-| `/queue [status|clear]` | 查看或清空排队输入 |
+| `/queue [status\|clear\|steer]` | 查看或清空排队输入；`steer` 将队首普通消息转发给运行中的本地 Agent，在下一次模型请求前追加 |
 | `/permission-mode [default|accept_edits|plan|bypass_permissions|dont_ask]`、`/mode` | 查看或切换权限模式（`dont_ask` 为 fail-closed 无人值守模式：不弹审批，仅运行已允许的调用） |
 | `/approval-reuse [off|session_readonly_shell|team_readonly_shell]` | 查看或切换审批复用策略 |
 | `/grants [list\|status\|revoke <tool> [pattern]]` | 查看或撤销 durable remembered grants（`<project>/.aicli/grants.json`）：展示每条授权的 tool/pattern/scope，`revoke` 只收窄权限、无需二次确认；与进程内 10 分钟 TTL 的 `/approval-reuse` 是两条轨道 |
