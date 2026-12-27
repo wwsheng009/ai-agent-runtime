@@ -201,6 +201,7 @@ func (h *Handler) EnableMemoryRuntimeForWorkspace(workspace string) (*memoryrunt
 		RuntimeConfig:  runtimeCfg,
 		Workspace:      workspace,
 		SessionManager: h.sessionManager,
+		UserID:         h.resolveServerSessionUserID(""),
 		LLMRuntime:     h.llmRuntime,
 		WorkerID:       fmt.Sprintf("runtime-server-%d", os.Getpid()),
 	})

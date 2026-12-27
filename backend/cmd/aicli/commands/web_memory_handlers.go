@@ -100,25 +100,21 @@ func HandleChatWebAPIMemory(w http.ResponseWriter, r *http.Request) {
 	var (
 		store    *memorystore.Store
 		runtime  *memoryruntime.Runtime
-		closeFn  func()
 		storeErr error
 	)
 	if host != nil && host.MemoryRuntime != nil && host.MemoryRuntime.Store != nil {
 		runtime = host.MemoryRuntime
-		store = runtime.Store
+		store, storeErr = runtime.Store.DiagnosticView(ctx)
 	} else {
-		store, storeErr = openChatProjectMemoryStore(session)
-		if storeErr != nil {
-			writeWebAPIJSON(w, http.StatusServiceUnavailable, chatWebMemoryError(
-				"memory_store_unavailable", "memory store unavailable"))
-			return
-		}
-		closeFn = func() { _ = store.Close() }
+		store, storeErr = chatMemoryStore(session, true)
 		runtime = &memoryruntime.Runtime{Store: store}
 	}
-	if closeFn != nil {
-		defer closeFn()
+	if storeErr != nil {
+		writeWebAPIJSON(w, http.StatusServiceUnavailable, chatWebMemoryError(
+			"memory_store_unavailable", "memory store unavailable"))
+		return
 	}
+	defer store.Close()
 	projectKey := store.ProjectKey()
 
 	if subPath == "records" {
@@ -159,8 +155,8 @@ func HandleChatWebAPIMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	recall, err := memoryRecallView(ctx, store, sessionID)
-	if err != nil {
+	recall, recallErr := memoryRecallView(ctx, store, sessionID)
+	if recallErr != nil && subPath == "recall" {
 		writeWebAPIJSON(w, http.StatusServiceUnavailable, chatWebMemoryError(
 			"memory_recall_unavailable", "memory recall traces unavailable"))
 		return
@@ -174,7 +170,12 @@ func HandleChatWebAPIMemory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	report, err := store.Status(ctx)
-	if err != nil {
+	if recallErr != nil && !report.Fallback {
+		writeWebAPIJSON(w, http.StatusServiceUnavailable, chatWebMemoryError(
+			"memory_recall_unavailable", "memory recall traces unavailable"))
+		return
+	}
+	if err != nil && !report.Fallback {
 		writeWebAPIJSON(w, http.StatusServiceUnavailable, chatWebMemoryError(
 			"memory_status_unavailable", "memory status unavailable"))
 		return

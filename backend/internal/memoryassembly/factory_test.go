@@ -23,6 +23,21 @@ func TestBuildFromRuntimeConfigDisabledCreatesNothing(t *testing.T) {
 	require.Nil(t, rt)
 }
 
+func TestMemoryRuntimeRequiresAbsoluteWorkspace(t *testing.T) {
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Memory.Mode = "on"
+	manager := runtimechat.NewSessionManager(runtimechat.NewInMemoryStorage(), nil)
+	defer manager.Stop()
+	for _, path := range []string{"", "."} {
+		rt, err := BuildFromRuntimeConfig(BuildOptions{
+			RuntimeConfig: cfg, Workspace: path, SessionManager: manager, UserID: "owner",
+			LLMRuntime: llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "test-model"}),
+		})
+		require.ErrorContains(t, err, "absolute workspace")
+		require.Nil(t, rt)
+	}
+}
+
 func TestBuildFromRuntimeConfigWiresSharedMemoryRuntime(t *testing.T) {
 	cfg := runtimecfg.DefaultRuntimeConfig()
 	cfg.Memory.Mode = "on"

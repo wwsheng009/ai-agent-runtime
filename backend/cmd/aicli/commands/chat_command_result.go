@@ -794,14 +794,18 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 		if session == nil {
 			return CommandResult{}, false, nil
 		}
-		store, err := openChatProjectMemoryStore(session)
+		arg := strings.TrimSpace(extractCommandArgument(command))
+		store, err := openChatMemoryCommandStore(session, arg)
 		if err != nil {
 			return CommandResult{}, false, nil
 		}
 		defer store.Close()
-		arg := strings.TrimSpace(extractCommandArgument(command))
 		if arg == "" || strings.EqualFold(firstToken(arg), "status") {
-			doc, ready := buildChatMemoryStatusDocument(store, chatMemoryRuntimeStatusForSession(session))
+			status := chatMemoryRuntimeStatusForSession(session)
+			if store.Mode() != "off" {
+				status.Backlog, _ = chatMemoryDiagnosticRuntime(session, store).PreviewJobBacklog(context.Background(), 100)
+			}
+			doc, ready := buildChatMemoryStatusDocument(store, status)
 			if !ready {
 				return CommandResult{}, false, nil
 			}
@@ -1124,7 +1128,7 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 				}
 				runtime := &memoryruntime.Runtime{Store: store}
 				if options.mode == "" {
-					report, reportErr := runtime.PreviewJobBacklog(context.Background(), options.limit)
+					report, reportErr := chatMemoryDiagnosticRuntime(session, store).PreviewJobBacklog(context.Background(), options.limit)
 					if reportErr != nil {
 						return commandTextResult("错误: memory backlog 分类不可用（内部诊断已隐藏）"), true, nil
 					}

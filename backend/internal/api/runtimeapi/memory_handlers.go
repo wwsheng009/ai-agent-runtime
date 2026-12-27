@@ -27,6 +27,8 @@ import (
 )
 
 type memoryStatusResponse struct {
+	Backlog *memoryruntime.MemoryBacklogReport `json:"backlog,omitempty"`
+
 	WorkspacePath                 string                      `json:"workspace_path"`
 	Mode                          string                      `json:"mode"`
 	Scope                         string                      `json:"scope"`
@@ -334,7 +336,7 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
 		return
 	}
-	store, err := h.openMemoryStore(workspace)
+	store, err := memorystore.NewDiagnostics(r.Context(), h.memoryStoreConfig(workspace))
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
@@ -408,6 +410,15 @@ func (h *Handler) GetMemoryStatus(w http.ResponseWriter, r *http.Request) {
 		response.FallbackReason = ""
 	} else {
 		response.MemoryRuntimeError = runtimeErr
+		if h.memoryV2Enabled() {
+			diagnostic := runtime
+			if diagnostic == nil {
+				diagnostic = &memoryruntime.Runtime{Store: store}
+			}
+			if backlog, err := diagnostic.PreviewJobBacklog(r.Context(), 100); err == nil {
+				response.Backlog = &backlog
+			}
+		}
 	}
 	if h.runtimeConfig != nil {
 		response.PinnedBudgetRatio = h.runtimeConfig.Memory.Injection.PinnedBudgetRatio
@@ -1619,12 +1630,14 @@ func (h *Handler) PreviewMemoryJobBacklog(w http.ResponseWriter, r *http.Request
 	}
 	rt := h.MemoryRuntimeForWorkspace(workspace)
 	if rt == nil {
-		rt, err = h.EnableMemoryRuntimeForWorkspace(workspace)
-		if err != nil || rt == nil || rt.Store == nil {
+		store, err := memorystore.NewDiagnostics(r.Context(), h.memoryStoreConfig(workspace))
+		if err != nil {
 			h.writeError(w, http.StatusServiceUnavailable,
 				errors.New(errors.ErrValidationFailed, "memory runtime unavailable"))
 			return
 		}
+		defer store.Close()
+		rt = &memoryruntime.Runtime{Store: store}
 	}
 	report, err := rt.PreviewJobBacklog(r.Context(), limit)
 	if err != nil {
@@ -2551,6 +2564,10 @@ func workspacePathsEqual(left, right string) bool {
 }
 
 func (h *Handler) openMemoryStore(workspace string) (*memorystore.Store, error) {
+	return memorystore.New(h.memoryStoreConfig(workspace))
+}
+
+func (h *Handler) memoryStoreConfig(workspace string) memorystore.Config {
 	cfg := memorystore.Config{ProjectRoot: workspace}
 	if h != nil && h.runtimeConfig != nil {
 		cfg.Mode = h.runtimeConfig.Memory.Mode
@@ -2576,7 +2593,7 @@ func (h *Handler) openMemoryStore(workspace string) (*memorystore.Store, error) 
 		cfg.DisableSecretFilter = memorypolicy.DisableSecretFilter(h.runtimeConfig.Memory)
 		cfg.TurnDigestBatchSize = h.runtimeConfig.Memory.Generation.TurnDigest.MaxTurnsPerBatch
 	}
-	return memorystore.New(cfg)
+	return cfg
 }
 
 func (h *Handler) authorizeMemoryAdmin(r *http.Request) error {

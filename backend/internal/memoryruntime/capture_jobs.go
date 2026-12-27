@@ -95,7 +95,7 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 			result.Errors = append(result.Errors, receipt.ID+": "+safeMemoryErrorText(safeMemoryError(sessionErr)))
 			continue
 		}
-		if session.SessionGeneration != receipt.SessionGeneration {
+		if !r.ownsCapture(session, receipt) {
 			result.Skipped++
 			continue
 		}

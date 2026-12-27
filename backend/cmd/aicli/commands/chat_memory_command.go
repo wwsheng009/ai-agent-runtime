@@ -28,16 +28,20 @@ func handleMemoryCommand(session *ChatSession, command string) bool {
 		return false
 	}
 
-	store, err := openChatProjectMemoryStore(session)
+	arg := strings.TrimSpace(extractCommandArgument(command))
+	store, err := openChatMemoryCommandStore(session, arg)
 	if err != nil {
 		fmt.Printf("错误: 无法打开项目记忆: %v\n", err)
 		return false
 	}
 	defer store.Close()
 
-	arg := strings.TrimSpace(extractCommandArgument(command))
 	if arg == "" || strings.EqualFold(firstToken(arg), "status") {
 		printProjectMemoryStatus(store)
+		if store.Mode() != "off" {
+			report, _ := chatMemoryDiagnosticRuntime(session, store).PreviewJobBacklog(context.Background(), 100)
+			fmt.Println(strings.Join(memoryCaptureLines(report), "\n"))
+		}
 		return false
 	}
 
@@ -399,6 +403,16 @@ func printProjectMemoryStatus(store *memorystore.Store) {
 }
 
 func openChatProjectMemoryStore(session *ChatSession) (*memorystore.Store, error) {
+	return chatMemoryStore(session, false)
+}
+
+func openChatMemoryCommandStore(session *ChatSession, arg string) (*memorystore.Store, error) {
+	verb, rest := splitFirstToken(arg)
+	preview := strings.EqualFold(verb, "jobs") && strings.EqualFold(firstToken(rest), "backlog") && !hasExactCommandFlag(rest, "--apply")
+	return chatMemoryStore(session, arg == "" || strings.EqualFold(verb, "status") || preview)
+}
+
+func chatMemoryStore(session *ChatSession, diagnostics bool) (*memorystore.Store, error) {
 	root := resolveChatProjectMemoryRoot(session)
 	if root == "" {
 		return nil, fmt.Errorf("无法解析项目根目录")
@@ -427,6 +441,9 @@ func openChatProjectMemoryStore(session *ChatSession) (*memorystore.Store, error
 		cfg.FreshnessDisabled = !runtimeConfig.Memory.Freshness.Enabled
 		cfg.DisableSecretFilter = memorypolicy.DisableSecretFilter(runtimeConfig.Memory)
 		cfg.TurnDigestBatchSize = runtimeConfig.Memory.Generation.TurnDigest.MaxTurnsPerBatch
+	}
+	if diagnostics {
+		return memorystore.NewDiagnostics(context.Background(), cfg)
 	}
 	return memorystore.New(cfg)
 }

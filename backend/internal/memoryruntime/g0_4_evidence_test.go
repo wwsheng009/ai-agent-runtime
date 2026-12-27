@@ -80,8 +80,8 @@ func TestG0CrashRecoveryAfterCaptureReceipt(t *testing.T) {
 	materialized, err := restarted.MaterializeTurnCaptureReceipts(ctx, 10)
 	require.NoError(t, err)
 	require.Zero(t, materialized)
-	require.Equal(t, "deferred", source.receipt.State)
-	require.Contains(t, source.receipt.LastError, "session_generation_mismatch")
+	require.Equal(t, "captured", source.receipt.State)
+	require.Empty(t, source.receipt.LastError)
 }
 
 // TestG0StatusExplainsBacklog checks that a pending extraction is visible in

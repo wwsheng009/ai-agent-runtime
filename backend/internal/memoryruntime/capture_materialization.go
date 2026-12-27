@@ -16,8 +16,6 @@ var (
 	errCaptureReceiptIneligible         = errors.New("memoryruntime: capture receipt is not eligible for materialization")
 )
 
-const captureIneligibleRetryDelay = time.Hour
-
 // MaterializeTurnCaptureReceipts drains the canonical capture outbox without
 // invoking the extractor. Each receipt is acknowledged only after the memory
 // transaction containing both digest and phase-1 job commits.
@@ -34,6 +32,9 @@ func (r *Runtime) MaterializeTurnCaptureReceipts(ctx context.Context, limit int)
 	}
 	if limit <= 0 {
 		limit = 100
+	}
+	if routed, ok := source.(chat.CaptureRouteStore); ok {
+		return r.materializeRouted(ctx, source, routed, chat.CaptureRouteQuery{Limit: limit})
 	}
 	receipts, err := source.ListTurnCaptureReceipts(ctx, limit)
 	if err != nil {
@@ -57,6 +58,53 @@ func (r *Runtime) MaterializeTurnCaptureReceipts(ctx context.Context, limit int)
 		}
 	}
 	return materialized, nil
+}
+
+// Re-evaluate exclusions on each sweep without writing a retry to the shared
+// outbox. Advance past exclusions with a keyset, not an offset into a queue
+// that shrinks as acknowledgements commit.
+func (r *Runtime) materializeRouted(ctx context.Context, source TurnCaptureReceiptSource, routed chat.CaptureRouteStore, q chat.CaptureRouteQuery) (int, error) {
+	if !r.captureStoreMatches() {
+		return 0, fmt.Errorf("%w: runtime_store_mismatch", errCaptureReceiptIneligible)
+	}
+	q.Workspace, q.Now = r.Config.Workspace, r.now()
+	budget := q.Limit
+	if q.Limit < 32 {
+		q.Limit = 32
+	}
+	written := 0
+	for {
+		page, err := routed.ListRoutedCaptures(ctx, q)
+		if err != nil {
+			return written, err
+		}
+		for _, row := range page {
+			if err := ctx.Err(); err != nil {
+				return written, err
+			}
+			if row.Subagent && !r.Config.IncludeSubagents || row.Ephemeral || row.LastError == "canonical_review" {
+				continue
+			}
+			done, err := r.materializeTurnCaptureReceipt(ctx, source, row.TurnCaptureReceipt)
+			if errors.Is(err, errCaptureReceiptGenerationMismatch) || errors.Is(err, errCaptureReceiptIneligible) {
+				continue
+			}
+			if err != nil {
+				return written, err
+			}
+			if done {
+				written++
+			}
+			budget--
+			if budget == 0 {
+				return written, nil
+			}
+		}
+		if len(page) < q.Limit {
+			return written, nil
+		}
+		q.After = &page[len(page)-1].TurnCaptureReceipt
+	}
 }
 
 // MaterializeTurnCaptureReceiptsForSession is the bounded session-end flush.
@@ -93,6 +141,16 @@ func (r *Runtime) materializeTurnCaptureReceiptsForSession(
 	}
 	if limit <= 0 {
 		limit = 100
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return 0, fmt.Errorf("memoryruntime: capture session required")
+	}
+	if routed, ok := source.(chat.CaptureRouteStore); ok {
+		q := chat.CaptureRouteQuery{SessionID: strings.TrimSpace(sessionID), Limit: limit}
+		if generation != nil {
+			q.Generation = *generation
+		}
+		return r.materializeRouted(ctx, source, routed, q)
 	}
 	var receipts []chat.TurnCaptureReceipt
 	if generation != nil {
@@ -173,45 +231,43 @@ func (r *Runtime) materializeTurnCaptureReceipt(
 	if receipt.State == "materialized" {
 		return false, nil
 	}
+	if receipt.LastError == "canonical_review" {
+		return false, fmt.Errorf("%w: canonical_review", errCaptureReceiptIneligible)
+	}
 	if receipt.SessionGeneration <= 0 {
-		if err := r.deferCaptureReceipt(ctx, source, receipt, "missing_session_generation"); err != nil {
-			return false, err
-		}
 		return false, fmt.Errorf("%w: missing_session_generation", errCaptureReceiptIneligible)
 	}
 	session, err := r.findSession(ctx, receipt.SessionID)
 	if err != nil {
-		if errors.Is(err, errSessionUserMismatch) {
-			reason := "capture_session_user_mismatch"
-			r.recordDigestSkipped(reason)
-			if deferErr := r.deferCaptureReceipt(ctx, source, receipt, reason); deferErr != nil {
-				return false, fmt.Errorf("memoryruntime: defer foreign-user capture receipt %s: %w", receipt.ID, deferErr)
-			}
-			return false, fmt.Errorf("%w: session_user_mismatch", errCaptureReceiptIneligible)
+		if errors.Is(err, errSessionUserMismatch) || errors.Is(err, chat.ErrSessionNotFound) {
+			return false, fmt.Errorf("%w: session_owner_unavailable", errCaptureReceiptIneligible)
 		}
 		return false, fmt.Errorf("memoryruntime: read current session generation for capture receipt %s: %w", receipt.ID, err)
 	}
 	if session.SessionGeneration <= 0 || session.SessionGeneration != receipt.SessionGeneration {
-		if err := r.deferCaptureReceipt(ctx, source, receipt,
-			fmt.Sprintf("session_generation_mismatch receipt=%d canonical=%d",
-				receipt.SessionGeneration, session.SessionGeneration)); err != nil {
-			return false, err
-		}
 		return false, fmt.Errorf("%w: session_generation_mismatch", errCaptureReceiptGenerationMismatch)
+	}
+	if !r.ownsCapture(session, receipt) {
+		r.recordDigestSkipped("capture_owner_mismatch")
+		return false, fmt.Errorf("%w: capture_owner_mismatch", errCaptureReceiptIneligible)
 	}
 	if ok, reason := r.eligible(ctx, session, TriggerSessionEnd); !ok {
 		if reason == "session_mode_error" {
-			err := fmt.Errorf("memoryruntime: capture receipt %s session mode is unavailable", receipt.ID)
-			r.recordDigestFailed(err)
-			return false, err
+			return false, source.DeferTurnCaptureReceipt(ctx, receipt.ID, reason, r.now().Add(captureRetryDelay(receipt.AttemptCount)))
 		}
 		r.recordDigestSkipped("capture_" + reason)
-		if err := r.deferCaptureReceipt(ctx, source, receipt, "capture_"+reason); err != nil {
-			return false, err
-		}
 		return false, fmt.Errorf("%w: %s", errCaptureReceiptIneligible, reason)
 	}
 	if err := source.ValidateTurnCaptureReceipt(ctx, receipt); err != nil {
+		if errors.Is(err, chat.ErrCaptureIdentity) {
+			return false, errCaptureReceiptGenerationMismatch
+		}
+		if errors.Is(err, chat.ErrCaptureRangeInvalid) {
+			if err := source.DeferTurnCaptureReceipt(ctx, receipt.ID, "canonical_review", time.Time{}); err != nil {
+				return false, err
+			}
+			return false, fmt.Errorf("%w: canonical_review", errCaptureReceiptIneligible)
+		}
 		retryAt := r.now().Add(captureRetryDelay(receipt.AttemptCount))
 		if deferErr := source.DeferTurnCaptureReceipt(ctx, receipt.ID, "canonical validation: "+err.Error(), retryAt); deferErr != nil {
 			return false, fmt.Errorf("memoryruntime: defer invalid capture receipt %s: %w", receipt.ID, deferErr)
@@ -240,6 +296,9 @@ func (r *Runtime) materializeTurnCaptureReceipt(
 		UsageJSON:          receipt.UsageJSON,
 		CreatedAt:          receipt.CreatedAt,
 	})
+	if errors.Is(err, memorystore.ErrSessionPurgeGenerationMismatch) {
+		return false, errCaptureReceiptGenerationMismatch
+	}
 	if err != nil {
 		retryAt := r.now().Add(captureRetryDelay(receipt.AttemptCount))
 		if deferErr := source.DeferTurnCaptureReceipt(ctx, receipt.ID, err.Error(), retryAt); deferErr != nil {
@@ -255,17 +314,23 @@ func (r *Runtime) materializeTurnCaptureReceipt(
 	return true, nil
 }
 
-func (r *Runtime) deferCaptureReceipt(
-	ctx context.Context,
-	source TurnCaptureReceiptSource,
-	receipt chat.TurnCaptureReceipt,
-	reason string,
-) error {
-	retryAt := r.now().Add(captureIneligibleRetryDelay)
-	if err := source.DeferTurnCaptureReceipt(ctx, receipt.ID, reason, retryAt); err != nil {
-		return fmt.Errorf("memoryruntime: defer capture receipt %s: %w", receipt.ID, err)
+func (r *Runtime) captureStoreMatches() bool {
+	root := r.Store.ProjectRoot()
+	return (r.Config.ProjectKey == "" || r.Config.ProjectKey == r.Store.ProjectKey()) &&
+		(root == "" || sameWorkspace(root, r.Config.Workspace))
+}
+
+func (r *Runtime) ownsCapture(session SessionRef, receipt chat.TurnCaptureReceipt) bool {
+	if session.ID != receipt.SessionID || receipt.SessionGeneration <= 0 || session.SessionGeneration != receipt.SessionGeneration ||
+		strings.TrimSpace(r.Config.Workspace) == "" || strings.TrimSpace(session.WorkspacePath) == "" ||
+		receipt.ProjectKey != "" && receipt.ProjectKey != r.Store.ProjectKey() ||
+		!r.captureStoreMatches() {
+		return false
 	}
-	return nil
+	if owner, ok := r.Source.(interface{ ownsCapture(string, SessionRef) bool }); ok {
+		return owner.ownsCapture(r.Config.Workspace, session)
+	}
+	return sameWorkspace(r.Config.Workspace, session.WorkspacePath)
 }
 
 func captureRetryDelay(attempt int) time.Duration {

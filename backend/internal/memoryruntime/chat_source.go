@@ -38,6 +38,25 @@ func (s *ChatSessionSource) receiptStore() (chat.SessionStorageTurnCaptureReceip
 	return store, nil
 }
 
+func (s *ChatSessionSource) ListRoutedCaptures(ctx context.Context, q chat.CaptureRouteQuery) ([]chat.RoutedCapture, error) {
+	store, err := s.receiptStore()
+	if err != nil {
+		return nil, err
+	}
+	routed, ok := store.(chat.CaptureRouteStore)
+	if !ok {
+		return nil, fmt.Errorf("memoryruntime: scoped capture routing unavailable")
+	}
+	q.UserID = s.UserID
+	return routed.ListRoutedCaptures(ctx, q)
+}
+
+func (s *ChatSessionSource) ownsCapture(workspace string, session SessionRef) bool {
+	key := chat.CaptureWorkspaceKey(workspace)
+	return key != "" && strings.TrimSpace(s.UserID) != "" && strings.TrimSpace(s.UserID) == session.UserID &&
+		chat.CaptureWorkspaceKey(session.WorkspacePath) == key
+}
+
 func (s *ChatSessionSource) ListTurnCaptureReceipts(ctx context.Context, limit int) ([]chat.TurnCaptureReceipt, error) {
 	store, err := s.receiptStore()
 	if err != nil {

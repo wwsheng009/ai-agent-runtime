@@ -23,6 +23,7 @@ import (
 // legacy path so the error message remains visible in every mode.
 
 type chatMemoryRuntimeStatus struct {
+	Backlog    memoryruntime.MemoryBacklogReport
 	Ready      bool
 	Trigger    string
 	Generation bool
@@ -114,6 +115,7 @@ func buildChatMemoryStatusDocument(store *memorystore.Store, runtimeStatus chatM
 		} else {
 			lines = append(lines, "runtime=not_initialized (自动抽取未挂载)")
 		}
+		lines = append(lines, memoryCaptureLines(runtimeStatus.Backlog)...)
 	}
 	if report, statusErr := store.Status(context.Background()); statusErr == nil {
 		lines = append(lines, memoryStoreStatusLines(report)...)
@@ -581,8 +583,53 @@ func buildChatMemoryJobsSummaryDocument(jobs []memorystore.MemoryJob, summary *m
 	return textLinesDocument(lines)
 }
 
+func chatMemoryDiagnosticRuntime(session *ChatSession, store *memorystore.Store) *memoryruntime.Runtime {
+	if host := localChatRuntimeHostOf(session); host != nil && host.MemoryRuntime != nil {
+		rt := host.MemoryRuntime
+		if rt.Store != nil && rt.Store.ProjectKey() == store.ProjectKey() && rt.Store.DBPath() == store.DBPath() {
+			return rt
+		}
+	}
+	return &memoryruntime.Runtime{Store: store}
+}
+
+func memoryCaptureLines(report memoryruntime.MemoryBacklogReport) []string {
+	lines := []string{}
+	if b := report.Receipts; b != nil {
+		lines = append(lines, fmt.Sprintf("回执（最老待处理优先，再取最新已物化）: scanned=%d limit=%d complete=%t states=%v", b.Scanned, b.Limit, b.Complete, b.ByState))
+		if b.OutcomesAvailable {
+			lines = append(lines,
+				fmt.Sprintf("物化前: due=%d not_due=%d oldest=%ds no_job=%d deferred_no_job=%d ack_pending=%d excluded=%d review=%d", b.Due, b.Waiting, b.OldestSeconds, b.NoJob, b.DeferredNoJob, b.AckPending, b.Excluded, b.Review),
+				fmt.Sprintf("同窗口抽取: failed=%d zero_candidates=%d with_candidates=%d missing_output=%d", b.Failed, b.ZeroCandidates, b.WithCandidates, b.MissingOutput))
+		} else {
+			lines = append(lines, "回执与项目任务关联不可用")
+		}
+		if len(b.DeferredReasons) > 0 {
+			lines = append(lines, fmt.Sprintf("回执延期原因: %v", b.DeferredReasons))
+		}
+		if b.LatencyP95MS != nil {
+			lines = append(lines, fmt.Sprintf("物化延迟 p95=%dms", *b.LatencyP95MS))
+		}
+	} else {
+		lines = append(lines, "回执数据不可用（需绑定本工作区会话库）")
+	}
+	if report.Promoted != nil {
+		lines = append(lines, fmt.Sprintf("项目留存晋升记录=%d", *report.Promoted))
+	}
+	if report.SummaryRevision != nil {
+		lines = append(lines, fmt.Sprintf("当前摘要 revision=%d", *report.SummaryRevision))
+	}
+	if !report.JobsAvailable {
+		return append(lines, "Job 数据不可用")
+	}
+	return append(lines, fmt.Sprintf("Job（按状态取最新，不与回执相加）: %s complete=%t", report.SummaryLine(), report.JobsComplete))
+}
+
 func buildChatMemoryBacklogDocument(report memoryruntime.MemoryBacklogReport) render.Document {
-	lines := []string{report.SummaryLine()}
+	lines := memoryCaptureLines(report)
+	if !report.JobsAvailable {
+		return textLinesDocument(lines)
+	}
 	appendBacklogCounts := func(label string, counts map[string]int) {
 		keys := make([]string, 0, len(counts))
 		for key := range counts {

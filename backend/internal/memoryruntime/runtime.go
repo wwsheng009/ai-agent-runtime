@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 )
 
@@ -946,6 +947,9 @@ func firstNonEmpty(values ...string) string {
 }
 
 func sameWorkspace(left, right string) bool {
+	if filepath.IsAbs(left) && filepath.IsAbs(right) {
+		return chat.CaptureWorkspaceKey(left) == chat.CaptureWorkspaceKey(right)
+	}
 	leftAbs, leftErr := filepath.Abs(strings.TrimSpace(left))
 	rightAbs, rightErr := filepath.Abs(strings.TrimSpace(right))
 	if leftErr != nil || rightErr != nil {

@@ -3,6 +3,7 @@ package memoryassembly
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,10 +44,8 @@ func BuildFromRuntimeConfig(opts BuildOptions) (*memoryruntime.Runtime, error) {
 		return nil, fmt.Errorf("memoryruntime: LLM runtime is not configured")
 	}
 	workspace := strings.TrimSpace(opts.Workspace)
-	if workspace == "" {
-		if cwd, err := os.Getwd(); err == nil {
-			workspace = cwd
-		}
+	if !filepath.IsAbs(workspace) {
+		return nil, fmt.Errorf("memoryruntime: absolute workspace required")
 	}
 	memoryCfg := opts.RuntimeConfig.Memory
 	store, err := memorystore.New(memorystore.Config{

@@ -53,14 +53,21 @@ type MemoryBacklogItem struct {
 // MemoryBacklogReport is a bounded classification report. It deliberately
 // omits job keys, session identities, raw error text, and provider diagnostics.
 type MemoryBacklogReport struct {
-	Limit       int                 `json:"limit"`
-	Scanned     int                 `json:"scanned"`
-	ByClass     map[string]int      `json:"by_class"`
-	ByStatus    map[string]int      `json:"by_status"`
-	ByKind      map[string]int      `json:"by_kind"`
-	Retryable   int                 `json:"retryable"`
-	DeadLetters int                 `json:"dead_letters"`
-	Items       []MemoryBacklogItem `json:"items"`
+	Receipts        *CaptureBacklog     `json:"receipts"`
+	JobWindow       string              `json:"job_window"`
+	JobsComplete    bool                `json:"jobs_complete"`
+	JobsAvailable   bool                `json:"jobs_available"`
+	ProjectWindow   string              `json:"project_window"`
+	Promoted        *int                `json:"promoted"`
+	SummaryRevision *int64              `json:"summary_revision"`
+	Limit           int                 `json:"limit"`
+	Scanned         int                 `json:"scanned"`
+	ByClass         map[string]int      `json:"by_class"`
+	ByStatus        map[string]int      `json:"by_status"`
+	ByKind          map[string]int      `json:"by_kind"`
+	Retryable       int                 `json:"retryable"`
+	DeadLetters     int                 `json:"dead_letters"`
+	Items           []MemoryBacklogItem `json:"items"`
 }
 
 type BacklogRecoveryMode string
@@ -104,22 +111,47 @@ func (r *Runtime) PreviewJobBacklog(ctx context.Context, limit int) (MemoryBackl
 	if r == nil || r.Store == nil {
 		return report, nil
 	}
+	if r.Config.Workspace != "" && !r.captureStoreMatches() {
+		return report, fmt.Errorf("memoryruntime: diagnostic workspace does not match project store")
+	}
 	if report.Limit <= 0 {
 		report.Limit = 100
 	}
 	if report.Limit > 500 {
 		report.Limit = 500
 	}
+	store, err := r.Store.DiagnosticView(ctx)
+	if err != nil {
+		return report, err
+	}
+	defer store.Close()
+	report.JobWindow = "newest_per_status"
+	report.ProjectWindow = "retained_project_events_and_current_summary"
+	report.Receipts = r.captureBacklog(ctx, store, report.Limit)
+	if revision, err := store.ActiveSummaryRevision(ctx); err == nil {
+		report.SummaryRevision = &revision
+	}
+	if n, err := store.ProjectPromotionCount(ctx); err == nil {
+		report.Promoted = &n
+	}
+	report.JobsComplete = true
 	for _, status := range []memorystore.JobStatus{
 		memorystore.JobStatusFailed,
 		memorystore.JobStatusPending,
 		memorystore.JobStatusDeadLetter,
 	} {
-		jobs, err := r.Store.ListJobDiagnostics(ctx, memorystore.JobDiagnosticFilter{
+		jobs, more, err := store.JobDiagnosticPage(ctx, memorystore.JobDiagnosticFilter{
 			Status: string(status), Limit: report.Limit,
 		})
 		if err != nil {
+			report.JobsComplete = false
+			if report.SummaryRevision == nil && ctx.Err() == nil {
+				return report, nil
+			}
 			return report, err
+		}
+		if more {
+			report.JobsComplete = false
 		}
 		for _, job := range jobs {
 			if !backlogKind(job.Kind) {
@@ -141,6 +173,7 @@ func (r *Runtime) PreviewJobBacklog(ctx context.Context, limit int) (MemoryBackl
 			}
 		}
 	}
+	report.JobsAvailable = true
 	sort.SliceStable(report.Items, func(i, j int) bool {
 		if report.Items[i].DeadLetter != report.Items[j].DeadLetter {
 			return report.Items[i].DeadLetter

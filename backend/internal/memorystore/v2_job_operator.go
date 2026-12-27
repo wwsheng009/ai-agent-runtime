@@ -164,9 +164,16 @@ func boundJobSummaryGroupKey(key string) string {
 }
 
 func (s *Store) ListJobDiagnostics(ctx context.Context, f JobDiagnosticFilter) ([]JobDiagnostic, error) {
+	jobs, _, err := s.JobDiagnosticPage(ctx, f)
+	return jobs, err
+}
+
+// JobDiagnosticPage reports whether a further row exists. Probe one extra
+// row even at the public limit, without exposing it or counting it twice.
+func (s *Store) JobDiagnosticPage(ctx context.Context, f JobDiagnosticFilter) ([]JobDiagnostic, bool, error) {
 	db, err := s.ensureV2()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	where := []string{"tenant_id = ?", "project_key = ?"}
 	args := []interface{}{s.tenantID(), s.cfg.ProjectKey}
@@ -187,25 +194,28 @@ func (s *Store) ListJobDiagnostics(ctx context.Context, f JobDiagnosticFilter) (
 	if limit > 500 {
 		limit = 500
 	}
-	args = append(args, limit)
+	args = append(args, limit+1)
 	rows, err := db.QueryContext(ctx, `SELECT kind,id,job_key,COALESCE(session_id,''),status,priority,attempt,max_attempts,
  COALESCE(created_at,''),COALESCE(available_at,''),COALESCE(lease_until,''),COALESCE(deadline_at,''),
  COALESCE(dead_letter_at,''),COALESCE(dead_letter_reason,''),COALESCE(last_error,'')
- FROM memory_jobs WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
+ FROM memory_jobs WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC,id DESC LIMIT ?`, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	out := make([]JobDiagnostic, 0)
 	for rows.Next() {
+		if len(out) == limit {
+			return out, true, nil
+		}
 		var d JobDiagnostic
 		if err := rows.Scan(&d.Kind, &d.ID, &d.JobKey, &d.SessionID, &d.Status, &d.Priority, &d.Attempt, &d.MaxAttempts,
 			&d.CreatedAt, &d.AvailableAt, &d.LeaseUntil, &d.TimeoutAt, &d.DeadLetterAt, &d.DeadLetterReason, &d.LastError); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	return out, false, rows.Err()
 }
 
 func (s *Store) RequeueJob(ctx context.Context, id, reason string) error {

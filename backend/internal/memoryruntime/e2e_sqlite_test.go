@@ -424,7 +424,7 @@ func assertE2ESQLiteCrashRecovery(t *testing.T, workspace string, marker e2eCras
 	require.EqualValues(t, 12, recoveredSession.CanonicalMessageCount)
 
 	manager := chat.NewSessionManager(storage, nil)
-	source := &ChatSessionSource{Manager: manager}
+	source := &ChatSessionSource{Manager: manager, UserID: "e2e-crash-user"}
 	memoryCfg := memorystore.Config{
 		ProjectRoot: workspace, Root: filepath.Join(workspace, ".aicli", "memory"), Mode: "on",
 	}
@@ -507,7 +507,7 @@ func assertE2ESQLiteActiveCaptureRecovery(t *testing.T, workspace string, marker
 
 	manager := chat.NewSessionManager(storage, nil)
 	t.Cleanup(manager.Stop)
-	source := &ChatSessionSource{Manager: manager}
+	source := &ChatSessionSource{Manager: manager, UserID: "e2e-active-crash-user"}
 	memoryCfg := memorystore.Config{
 		ProjectRoot: workspace, Root: filepath.Join(workspace, ".aicli", "memory"), Mode: "on",
 	}
@@ -597,13 +597,21 @@ func assertE2ESQLiteMaterializationAckRecovery(t *testing.T, workspace string, m
 
 	manager := chat.NewSessionManager(storage, nil)
 	t.Cleanup(manager.Stop)
-	source := &ChatSessionSource{Manager: manager}
+	source := &ChatSessionSource{Manager: manager, UserID: "e2e-materialization-crash-user"}
 	extractor := &e2eTranscriptExtractor{}
 	runtime := New(store, source, extractor, fakeModes{}, Config{
 		Mode: "shadow", Workspace: workspace, ProjectKey: store.ProjectKey(),
 		MaxSourceMessages: 8, MaxCandidatesPerSession: 10, MaxCandidateTextRunes: 4000,
 		TurnDigestEnabled: true, TurnDigestStoreText: true,
 	})
+	preview, err := runtime.PreviewJobBacklog(ctx, 10)
+	require.NoError(t, err)
+	require.NotNil(t, preview.Receipts)
+	require.True(t, preview.Receipts.OutcomesAvailable)
+	require.Equal(t, 1, preview.Receipts.AckPending)
+	require.Zero(t, preview.Receipts.NoJob)
+	require.Equal(t, 1, preview.Scanned)
+	require.Zero(t, extractor.calls)
 	materialized, err := runtime.MaterializeTurnCaptureReceiptsForSessionGeneration(
 		ctx, session.ID, session.SessionGeneration, 10)
 	require.NoError(t, err)
@@ -640,6 +648,12 @@ func assertE2ESQLiteMaterializationAckRecovery(t *testing.T, workspace string, m
 	require.Empty(t, replayed.Errors)
 	require.Zero(t, replayed.Processed)
 	require.Equal(t, 1, extractor.calls, "completed output must not be extracted twice")
+	preview, err = runtime.PreviewJobBacklog(ctx, 10)
+	require.NoError(t, err)
+	require.NotNil(t, preview.Receipts)
+	require.Equal(t, 1, preview.Receipts.WithCandidates)
+	require.Zero(t, preview.Receipts.AckPending)
+	require.Zero(t, preview.Scanned)
 	status, err = store.Status(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, status.ByStatus[string(memorystore.StatusCandidate)])
@@ -722,7 +736,7 @@ func assertE2ESQLiteCaptureWorkerRecovery(t *testing.T, workspace string, marker
 	manager := chat.NewSessionManager(storage, nil)
 	t.Cleanup(manager.Stop)
 	extractor := &e2eTranscriptExtractor{}
-	runtime := New(store, &ChatSessionSource{Manager: manager}, extractor, fakeModes{}, Config{
+	runtime := New(store, &ChatSessionSource{Manager: manager, UserID: "e2e-capture-worker-crash-user"}, extractor, fakeModes{}, Config{
 		Mode: "shadow", Workspace: workspace, ProjectKey: store.ProjectKey(),
 		MaxSourceMessages: 8, MaxCandidatesPerSession: 10, MaxCandidateTextRunes: 4000,
 		TurnDigestEnabled: true, TurnDigestStoreText: true,
@@ -1237,7 +1251,7 @@ func runE2ECaptureWorkerCrashChild(t *testing.T, ctx context.Context, workspace,
 		}
 	} else {
 		manager := chat.NewSessionManager(storage, nil)
-		runtime := New(store, &ChatSessionSource{Manager: manager}, &e2eTranscriptExtractor{}, fakeModes{}, Config{
+		runtime := New(store, &ChatSessionSource{Manager: manager, UserID: session.UserID}, &e2eTranscriptExtractor{}, fakeModes{}, Config{
 			Mode: "shadow", Workspace: workspace, ProjectKey: store.ProjectKey(),
 			MaxSourceMessages: 8, MaxCandidatesPerSession: 10, MaxCandidateTextRunes: 4000,
 			TurnDigestEnabled: true, TurnDigestStoreText: true,

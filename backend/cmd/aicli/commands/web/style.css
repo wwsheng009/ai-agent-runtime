@@ -2487,6 +2487,10 @@ body.sidebar-collapsed #sidebar {
 }
 .memory-card-value { font-size: 16px; color: var(--fg); }
 .memory-card-label { font-size: 11px; color: var(--fg4); }
+.memory-diagnostics {
+  flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere;
+  color: var(--fg); line-height: 1.6;
+}
 .memory-top-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 10px;

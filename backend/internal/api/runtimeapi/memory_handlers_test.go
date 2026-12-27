@@ -17,9 +17,12 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func newMemoryTestRouter(t *testing.T, workspace string) (*Handler, *mux.Router) {
@@ -35,9 +38,102 @@ func newMemoryTestRouter(t *testing.T, workspace string) (*Handler, *mux.Router)
 	return handler, router
 }
 
+func TestMemoryAPIDiagnosticsDoNotInitializeStore(t *testing.T) {
+	workspace := t.TempDir()
+	h, router := newMemoryTestRouter(t, workspace)
+	store, err := memorystore.NewDiagnostics(context.Background(), h.memoryStoreConfig(workspace))
+	require.NoError(t, err)
+	defer store.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/runtime/memory/status", nil)
+	req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var status memoryStatusResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
+	require.False(t, status.MemoryRuntimePresent)
+	require.NotNil(t, status.Backlog)
+	require.Nil(t, status.Backlog.Receipts)
+	require.False(t, status.Backlog.JobsAvailable)
+	req = httptest.NewRequest(http.MethodGet, "/api/runtime/memory/jobs/backlog", nil)
+	req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Nil(t, h.MemoryRuntimeForWorkspace(workspace))
+	require.NoFileExists(t, store.DBPath())
+}
+
+func TestMemoryAPIBacklogScopedReadOnlySession(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	h, router := newMemoryTestRouter(t, workspace)
+	store, err := h.openMemoryStore(workspace)
+	require.NoError(t, err)
+	defer store.Close()
+	_, err = store.SchemaVersion()
+	require.NoError(t, err)
+	cfg := chat.DefaultPersistentSessionStorageConfig(t.TempDir())
+	cfg.Path = filepath.Join(cfg.Dir, "session.db")
+	cfg.ImportLegacyJSON = false
+	storage, err := chat.OpenPersistentSessionStorage(cfg)
+	require.NoError(t, err)
+	manager := chat.NewSessionManager(storage, nil)
+	defer manager.Stop()
+	source := &memoryruntime.ChatSessionSource{Manager: manager, UserID: h.resolveServerSessionUserID("")}
+	h.SetMemoryRuntime(memoryruntime.New(store, source, nil, store, memoryruntime.Config{Mode: "on", Workspace: workspace}))
+	get := func(path string) memoryruntime.MemoryBacklogReport {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/runtime/memory/"+path, nil)
+		req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "not for diagnostics")
+		if path == "status" {
+			var status memoryStatusResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
+			require.NotNil(t, status.Backlog)
+			return *status.Backlog
+		}
+		var backlog memoryruntime.MemoryBacklogReport
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &backlog))
+		return backlog
+	}
+	require.Nil(t, get("jobs/backlog").Receipts)
+	require.NoFileExists(t, cfg.Path)
+	writer, err := chat.NewSQLiteSessionStorage(cfg)
+	require.NoError(t, err)
+	defer writer.CloseStorage()
+	for _, root := range []string{workspace, t.TempDir()} {
+		s := chat.NewSession(source.UserID)
+		s.SetContext(sessionmeta.WorkspacePath, root)
+		msg := types.NewUserMessage("not for diagnostics")
+		msg.Metadata.Set(types.MetadataKeyTurnID, "turn")
+		s.AddMessage(*msg)
+		r, err := writer.SaveWithTurnCapture(ctx, s, chat.TurnCaptureReceipt{SessionID: s.ID, TurnID: "turn"})
+		require.NoError(t, err)
+		require.NoError(t, writer.DeferTurnCaptureReceipt(ctx, r.ID, "not for diagnostics", time.Now().Add(time.Hour)))
+	}
+	for _, path := range []string{"status", "jobs/backlog"} {
+		report := get(path)
+		require.NotNil(t, report.Receipts)
+		require.Equal(t, 1, report.Receipts.Scanned)
+		require.Equal(t, 1, report.Receipts.DeferredNoJob)
+		require.Equal(t, 1, report.Receipts.DeferredReasons["other"])
+		require.Zero(t, report.Scanned)
+	}
+}
+
 func TestMemoryAPIRecordsLifecycleAndStatus(t *testing.T) {
 	workspace := t.TempDir()
-	_, router := newMemoryTestRouter(t, workspace)
+	h, router := newMemoryTestRouter(t, workspace)
+	// A GET is not a migration boundary. Initialize the schema explicitly.
+	store, err := h.openMemoryStore(workspace)
+	require.NoError(t, err)
+	_, err = store.SchemaVersion()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
 
 	statusReq := httptest.NewRequest(http.MethodGet, "/api/runtime/memory/status", nil)
 	statusRec := httptest.NewRecorder()
@@ -47,6 +143,7 @@ func TestMemoryAPIRecordsLifecycleAndStatus(t *testing.T) {
 	require.NoError(t, json.NewDecoder(statusRec.Body).Decode(&status))
 	require.Equal(t, "on", status.Mode)
 	require.False(t, status.Fallback)
+	require.Nil(t, status.Backlog)
 	require.True(t, status.GenerationEnabled)
 	require.Equal(t, "both", status.GenerationTrigger)
 	require.True(t, status.ConsolidationEnabled)

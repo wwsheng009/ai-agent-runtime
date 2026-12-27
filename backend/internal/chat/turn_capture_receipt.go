@@ -20,6 +20,7 @@ var (
 	ErrCanonicalSequenceGap  = errors.New("chat: canonical turn range has a sequence gap")
 	ErrCanonicalRangeMissing = errors.New("chat: canonical turn range is unavailable")
 	ErrCaptureIdentity       = errors.New("chat: capture receipt session or turn identity mismatch")
+	ErrCaptureRangeInvalid   = errors.New("chat: invalid canonical capture range")
 )
 
 type canonicalCaptureRow struct {
@@ -196,17 +197,18 @@ ORDER BY seq ASC
 	return start, end, out, nil
 }
 
-func scanTurnCaptureReceipt(scanner interface{ Scan(...interface{}) error }) (TurnCaptureReceipt, error) {
+func scanTurnCaptureReceipt(scanner interface{ Scan(...interface{}) error }, extra ...any) (TurnCaptureReceipt, error) {
 	var receipt TurnCaptureReceipt
 	var created, materialized, retry string
-	if err := scanner.Scan(
+	fields := []any{
 		&receipt.ID, &receipt.SessionID, &receipt.SessionGeneration, &receipt.TurnID,
 		&receipt.MessageSeqStart, &receipt.MessageSeqEnd, &receipt.CanonicalRevision,
 		&receipt.RangeHash, &receipt.TraceID, &receipt.UserMessageID,
 		&receipt.AssistantMessageID, &receipt.Outcome, &receipt.Steps, &receipt.UsageJSON,
 		&receipt.State, &created, &materialized, &receipt.LastError,
 		&receipt.AttemptCount, &retry,
-	); err != nil {
+	}
+	if err := scanner.Scan(append(fields, extra...)...); err != nil {
 		return TurnCaptureReceipt{}, err
 	}
 	receipt.CreatedAt = parseCaptureTime(created)
@@ -550,13 +552,17 @@ func (s *SQLiteSessionStorage) ValidateTurnCaptureReceipt(ctx context.Context, r
 	}
 	var revision int64
 	if err := s.db.QueryRowContext(ctx, `
-SELECT revision FROM session_canonical_revisions WHERE session_id = ?
-`, strings.TrimSpace(receipt.SessionID)).Scan(&revision); err != nil {
+SELECT c.revision FROM session_canonical_revisions c JOIN sessions s ON s.id=c.session_id
+WHERE c.session_id = ? AND s.purge_state='active' AND s.session_generation=? AND s.session_generation>0
+`, strings.TrimSpace(receipt.SessionID), receipt.SessionGeneration).Scan(&revision); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrCaptureIdentity
+		}
 		return fmt.Errorf("chat: read canonical revision: %w", err)
 	}
 	if revision != receipt.CanonicalRevision {
-		return fmt.Errorf("chat: capture receipt %s invalidated by canonical revision %d (expected %d)",
-			receipt.ID, revision, receipt.CanonicalRevision)
+		return fmt.Errorf("%w: capture receipt %s invalidated by canonical revision %d (expected %d)",
+			ErrCaptureRangeInvalid, receipt.ID, revision, receipt.CanonicalRevision)
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT seq, sha256, turn_id
@@ -577,7 +583,7 @@ ORDER BY seq ASC
 			return err
 		}
 		if strings.TrimSpace(turnID) != strings.TrimSpace(receipt.TurnID) {
-			return fmt.Errorf("chat: capture receipt %s range contains a different turn", receipt.ID)
+			return fmt.Errorf("%w: capture receipt %s range contains a different turn", ErrCaptureRangeInvalid, receipt.ID)
 		}
 		_, _ = fmt.Fprintf(hash, "%d\x00%s\x00", seq, digest)
 		count++
@@ -586,21 +592,28 @@ ORDER BY seq ASC
 		return err
 	}
 	if count != receipt.MessageSeqEnd-receipt.MessageSeqStart+1 {
-		return fmt.Errorf("chat: capture receipt %s canonical range is incomplete", receipt.ID)
+		return fmt.Errorf("%w: capture receipt %s canonical range is incomplete", ErrCaptureRangeInvalid, receipt.ID)
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != receipt.RangeHash {
-		return fmt.Errorf("chat: capture receipt %s canonical range hash mismatch", receipt.ID)
+		return fmt.Errorf("%w: capture receipt %s canonical range hash mismatch", ErrCaptureRangeInvalid, receipt.ID)
 	}
 	return nil
 }
+
+// A purge or another worker can win between validation and acknowledgement.
+// Never alter a retired incarnation or reopen a completed receipt.
+const pendingCaptureGuard = `
+WHERE id = ? AND state IN ('captured', 'materializing', 'deferred')
+ AND session_generation>0 AND EXISTS (
+  SELECT 1 FROM sessions s WHERE s.id=session_turn_capture_receipts.session_id
+    AND s.purge_state='active' AND s.session_generation=session_turn_capture_receipts.session_generation)`
 
 func (s *SQLiteSessionStorage) MarkTurnCaptureReceiptMaterialized(ctx context.Context, id string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx, `
 UPDATE session_turn_capture_receipts
 SET state = 'materialized', materialized_at = ?, last_error = NULL, retry_at = NULL
-WHERE id = ? AND state IN ('captured', 'materializing', 'deferred')
-`, now, strings.TrimSpace(id))
+`+pendingCaptureGuard, now, strings.TrimSpace(id))
 	if err != nil {
 		return err
 	}
@@ -609,6 +622,9 @@ WHERE id = ? AND state IN ('captured', 'materializing', 'deferred')
 		return err
 	}
 	if affected != 1 {
+		if current, err := s.GetTurnCaptureReceipt(ctx, id); err == nil && current.State == "materialized" {
+			return nil
+		}
 		return fmt.Errorf("chat: capture receipt %s was not materialized", strings.TrimSpace(id))
 	}
 	return nil
@@ -618,8 +634,7 @@ func (s *SQLiteSessionStorage) DeferTurnCaptureReceipt(ctx context.Context, id, 
 	res, err := s.db.ExecContext(ctx, `
 UPDATE session_turn_capture_receipts
 SET state = 'deferred', last_error = ?, retry_at = ?, attempt_count = attempt_count + 1
-WHERE id = ? AND state IN ('captured', 'materializing', 'deferred')
-`, strings.TrimSpace(reason), nullableCaptureTime(retryAt), strings.TrimSpace(id))
+`+pendingCaptureGuard, strings.TrimSpace(reason), nullableCaptureTime(retryAt), strings.TrimSpace(id))
 	if err != nil {
 		return err
 	}
@@ -628,6 +643,9 @@ WHERE id = ? AND state IN ('captured', 'materializing', 'deferred')
 		return err
 	}
 	if affected != 1 {
+		if current, err := s.GetTurnCaptureReceipt(ctx, id); err == nil && current.State == "materialized" {
+			return nil
+		}
 		return fmt.Errorf("chat: capture receipt %s was not deferred", strings.TrimSpace(id))
 	}
 	return nil
@@ -687,11 +705,16 @@ func (s *InMemoryStorage) commitInMemoryTurnCapture(ctx context.Context, session
 	if old, ok := s.receiptForTurnLocked(session.ID, receipt.TurnID); ok {
 		return old, nil
 	}
+	if stored.SessionGeneration <= 0 {
+		stored.SessionGeneration = 1
+	}
+	receipt.SessionGeneration = stored.SessionGeneration
 	committed, err := captureReceiptFromSession(stored, receipt, len(s.receiptsForSessionLocked(session.ID))+1)
 	if err != nil {
 		return TurnCaptureReceipt{}, err
 	}
 	s.sessions[stored.ID] = stored
+	session.SessionGeneration = stored.SessionGeneration
 	s.updateTagIndex(stored)
 	s.receipts[committed.ID] = committed
 	return committed, nil
@@ -1004,21 +1027,24 @@ func (s *InMemoryStorage) ValidateTurnCaptureReceipt(ctx context.Context, receip
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	session := s.sessions[strings.TrimSpace(receipt.SessionID)]
-	if session == nil {
-		return fmt.Errorf("chat: capture receipt session is missing")
+	if session == nil || receipt.SessionGeneration <= 0 || receipt.SessionGeneration != session.SessionGeneration {
+		return ErrCaptureIdentity
 	}
 	current, ok := s.receipts[strings.TrimSpace(receipt.ID)]
-	if !ok || current.CanonicalRevision != receipt.CanonicalRevision ||
+	if !ok || current.SessionID != receipt.SessionID || current.SessionGeneration != receipt.SessionGeneration {
+		return ErrCaptureIdentity
+	}
+	if current.CanonicalRevision != receipt.CanonicalRevision ||
 		current.RangeHash != receipt.RangeHash || current.TurnID != receipt.TurnID {
-		return fmt.Errorf("chat: capture receipt is invalid or changed")
+		return fmt.Errorf("%w: capture receipt is invalid or changed", ErrCaptureRangeInvalid)
 	}
 	computed, err := captureReceiptFromSession(session, current, int(current.CanonicalRevision))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrCaptureRangeInvalid, err)
 	}
 	if computed.MessageSeqStart != receipt.MessageSeqStart ||
 		computed.MessageSeqEnd != receipt.MessageSeqEnd || computed.RangeHash != receipt.RangeHash {
-		return fmt.Errorf("chat: capture receipt canonical range mismatch")
+		return fmt.Errorf("%w: capture receipt canonical range mismatch", ErrCaptureRangeInvalid)
 	}
 	return nil
 }
@@ -1032,6 +1058,9 @@ func (s *InMemoryStorage) MarkTurnCaptureReceiptMaterialized(ctx context.Context
 	receipt, ok := s.receipts[strings.TrimSpace(id)]
 	if !ok {
 		return sql.ErrNoRows
+	}
+	if receipt.State == "materialized" {
+		return nil
 	}
 	receipt.State = "materialized"
 	receipt.MaterializedAt = time.Now().UTC()
@@ -1050,6 +1079,9 @@ func (s *InMemoryStorage) DeferTurnCaptureReceipt(ctx context.Context, id, reaso
 	receipt, ok := s.receipts[strings.TrimSpace(id)]
 	if !ok {
 		return sql.ErrNoRows
+	}
+	if receipt.State == "materialized" {
+		return nil
 	}
 	receipt.State = "deferred"
 	receipt.LastError = strings.TrimSpace(reason)

@@ -200,7 +200,20 @@ func (r *Runtime) runPendingTurnCaptureReceiptsGeneration(
 	for {
 		var receipts []chat.TurnCaptureReceipt
 		var err error
-		if generation != nil {
+		if routed, ok := receiptSource.(chat.CaptureRouteStore); ok {
+			q := chat.CaptureRouteQuery{Workspace: r.Config.Workspace, SessionID: onlySession,
+				Materialized: true, After: after, Limit: pageLimit}
+			if generation != nil {
+				q.Generation = *generation
+			}
+			rows, listErr := routed.ListRoutedCaptures(ctx, q)
+			if listErr != nil {
+				return result, listErr
+			}
+			for _, row := range rows {
+				receipts = append(receipts, row.TurnCaptureReceipt)
+			}
+		} else if generation != nil {
 			receipts, err = generationPageSource.ListMaterializedTurnCaptureReceiptsForSessionGenerationPage(
 				ctx, onlySession, *generation, after, pageLimit,
 			)
@@ -261,7 +274,7 @@ func (r *Runtime) runPendingTurnCaptureReceiptsGeneration(
 				result.Errors = append(result.Errors, receipt.ID+": "+err.Error())
 				continue
 			}
-			if session.SessionGeneration != receipt.SessionGeneration {
+			if !r.ownsCapture(session, receipt) {
 				// The ID now names another canonical incarnation. Leave the old
 				// receipt quarantined; it must never read the new transcript.
 				result.Skipped++

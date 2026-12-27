@@ -158,6 +158,10 @@ func ResolveRoot(projectRoot, profileMemoryDir string) string {
 
 // New creates a store rooted at cfg.Root or a resolved default path.
 func New(cfg Config) (*Store, error) {
+	return newStore(cfg, false)
+}
+
+func newStore(cfg Config, diagnostics bool) (*Store, error) {
 	cfg = normalizeConfig(cfg)
 	root := strings.TrimSpace(cfg.Root)
 	if root == "" {
@@ -167,8 +171,10 @@ func New(cfg Config) (*Store, error) {
 	if root == "" || root == "." {
 		return nil, fmt.Errorf("memorystore: empty root")
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return nil, fmt.Errorf("memorystore: create root %s: %w", root, err)
+	if !diagnostics {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return nil, fmt.Errorf("memorystore: create root %s: %w", root, err)
+		}
 	}
 	return &Store{
 		root:   root,
@@ -184,6 +190,12 @@ func (s *Store) Root() string {
 		return ""
 	}
 	return s.root
+}
+
+// ProjectRoot is the configured workspace, not the database's storage path.
+// It may be empty for a standalone store without a workspace binding.
+func (s *Store) ProjectRoot() string {
+	return s.cfg.ProjectRoot
 }
 
 // Path returns the notes.jsonl path.

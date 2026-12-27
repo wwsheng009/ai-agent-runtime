@@ -8,14 +8,97 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestLocalWebMemoryAndCLIExposeSameDeferredReceipt(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	configPath := filepath.Join(root, "runtime.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("memory:\n  mode: on\n"), 0o600))
+	store, err := memorystore.New(memorystore.Config{ProjectRoot: root, Mode: "on"})
+	require.NoError(t, err)
+	defer store.Close()
+	storage := runtimechat.NewInMemoryStorage()
+	manager := runtimechat.NewSessionManager(storage, nil)
+	defer manager.Stop()
+	s := runtimechat.NewSession("owner")
+	s.SetContext(sessionmeta.WorkspacePath, root)
+	msg := types.NewUserMessage("not for diagnostics")
+	msg.Metadata.Set(types.MetadataKeyTurnID, "turn")
+	s.AddMessage(*msg)
+	receipt, err := storage.SaveWithTurnCapture(ctx, s, runtimechat.TurnCaptureReceipt{SessionID: s.ID, TurnID: "turn"})
+	require.NoError(t, err)
+	require.NoError(t, storage.DeferTurnCaptureReceipt(ctx, receipt.ID, "capture_workspace_mismatch", time.Now().Add(time.Hour)))
+	before, err := storage.GetTurnCaptureReceipt(ctx, receipt.ID)
+	require.NoError(t, err)
+	rt := memoryruntime.New(store, &memoryruntime.ChatSessionSource{Manager: manager, UserID: s.UserID}, nil, store,
+		memoryruntime.Config{Mode: "on", ProjectKey: store.ProjectKey(), Workspace: root})
+	session := &ChatSession{RuntimeSession: s, WorkspaceAnchor: root, RuntimeConfigPath: configPath,
+		LocalRuntimeHost: &localChatRuntimeHost{MemoryRuntime: rt}}
+	previous := chatDebugDisplaySessionProvider
+	RegisterChatDebugDisplayProvider(func() *ChatSession { return session })
+	t.Cleanup(func() { chatDebugDisplaySessionProvider = previous })
+	preview := func(path string) memoryruntime.MemoryBacklogReport {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		HandleChatWebAPIMemory(rec, httptest.NewRequest(http.MethodGet, ChatWebAPIMemoryPath+path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var payload struct {
+			Backlog memoryruntime.MemoryBacklogReport
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+		require.NotNil(t, payload.Backlog.Receipts)
+		return payload.Backlog
+	}
+	commands := []string{"/memory status", "/memory jobs backlog"}
+	render := func(cmd string) string {
+		t.Helper()
+		result, handled, err := tryExecuteStructuredChatCommand(session, cmd)
+		require.NoError(t, err)
+		require.True(t, handled)
+		text := ui.RenderDocumentPlain(result.Document())
+		require.Contains(t, text, "capture_workspace_mismatch:1")
+		require.NotContains(t, text, "not for diagnostics")
+		return text
+	}
+	// The project database is absent. Only session-side counters are known.
+	partial := preview("")
+	require.False(t, partial.JobsAvailable)
+	require.False(t, partial.Receipts.OutcomesAvailable)
+	require.Equal(t, 1, partial.Receipts.ByState["deferred"])
+	for _, cmd := range commands {
+		text := render(cmd)
+		require.Contains(t, text, "回执与项目任务关联不可用")
+		require.Contains(t, text, "Job 数据不可用")
+		require.NotContains(t, text, "no_job=")
+	}
+	require.NoFileExists(t, store.DBPath())
+	_, err = store.SchemaVersion()
+	require.NoError(t, err)
+	for _, path := range []string{"", "/backlog"} {
+		report := preview(path)
+		require.True(t, report.JobsAvailable)
+		require.Equal(t, 1, report.Receipts.DeferredNoJob)
+		require.Zero(t, report.Scanned)
+	}
+	for _, cmd := range commands {
+		require.Contains(t, render(cmd), "deferred_no_job=1")
+	}
+	after, err := storage.GetTurnCaptureReceipt(ctx, receipt.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
 
 func TestLocalWebMemoryStatusAndRecallTrace(t *testing.T) {
 	ctx := context.Background()
@@ -59,6 +142,11 @@ func TestLocalWebMemoryStatusAndRecallTrace(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
 	require.Equal(t, true, payload["available"])
 	require.Equal(t, "on", payload["mode"])
+	backlog := payload["backlog"].(map[string]interface{})
+	require.Nil(t, backlog["receipts"])
+	require.Equal(t, true, backlog["jobs_available"])
+	require.Equal(t, float64(1), backlog["promoted"])
+	require.Contains(t, memoryCaptureLines(memoryruntime.MemoryBacklogReport{}), "回执数据不可用（需绑定本工作区会话库）")
 	status, ok := payload["status"].(map[string]interface{})
 	require.True(t, ok)
 	require.Equal(t, float64(1), status["total"])

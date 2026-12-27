@@ -135,6 +135,11 @@ function renderMemoryOverviewError(err) {
   if (statusEl) { statusEl.textContent = "记忆概览加载失败: " + memoryErrorText(err); }
   var modeEl = memoryEl("memory-mode");
   if (modeEl) { modeEl.textContent = "不可用"; modeEl.className = "memory-chip memory-chip-off"; }
+  // A refresh may follow a session switch. Do not retain the last snapshot.
+  var cards = memoryEl("memory-cards");
+  if (cards) { cards.textContent = ""; }
+  renderMemorySummary({ text: "项目摘要不可用" });
+  renderMemoryRecall(null, true);
 }
 
 function renderMemoryOverview(payload) {
@@ -187,15 +192,17 @@ function renderMemoryOverview(payload) {
     }
   }
 
-  renderMemoryCards(payload);
-  renderMemorySummary(summary);
+  var projectUnavailable = available && (!payload.status || status.fallback);
+  renderMemoryCards(payload, projectUnavailable);
+  renderMemorySummary(projectUnavailable ? { text: "项目摘要不可用" } : summary);
   renderMemoryConfig(payload.config || {}, payload.memory_config_path || "");
-  renderMemoryRecall(payload.recall_traces || [], available);
+  renderMemoryRecall(projectUnavailable ? null : (payload.recall_traces || []), available);
 }
 
-function renderMemoryCards(payload) {
+function renderMemoryCards(payload, projectUnavailable) {
   var el = memoryEl("memory-cards");
   if (!el) { return; }
+  if (payload.available === false) { el.textContent = ""; return; }
   var status = payload.status || {};
   var byStatus = status.by_status || {};
   var byFreshness = status.by_freshness || {};
@@ -213,10 +220,46 @@ function renderMemoryCards(payload) {
     { label: "任务阻塞", value: jobs.blocked_jobs || 0 },
     { label: "摘要修订", value: summary.revision || 0 }
   ];
-  el.innerHTML = cards.map(function (card) {
+  el.innerHTML = projectUnavailable ? "" : cards.map(function (card) {
     return '<div class="memory-card"><div class="memory-card-value">' + esc(String(card.value)) +
       '</div><div class="memory-card-label">' + esc(card.label) + "</div></div>";
   }).join("");
+  var backlog = payload.backlog || {};
+  var receipts = backlog.receipts;
+  var lines = [];
+  if (projectUnavailable) {
+    lines.push("项目记忆库不可用。请检查本工作区的存储配置和读取权限。");
+  }
+  if (!receipts) {
+    lines.push("回执数据不可用。请检查本工作区的会话库是否已挂载。");
+  } else {
+    lines.push("回执 " + receipts.scanned + " 份（" + (receipts.complete ? "全量" : "部分") +
+      "，上限 " + receipts.limit + "，先取最老待处理，再取最新已物化）");
+    var states = receipts.by_state || {};
+    lines.push("已捕获 " + (states.captured || 0) + " · 物化中 " + (states.materializing || 0) +
+      " · 已延期 " + (states.deferred || 0) + " · 已物化 " + (states.materialized || 0));
+    if (receipts.outcomes_available) {
+      lines.push("到期 " + receipts.due + " · 未到期 " + receipts.not_due + " · 最长等待 " +
+        receipts.oldest_wait_seconds + " 秒 · 策略排除 " + receipts.policy_excluded + " · 待核验 " + receipts.manual_review);
+      lines.push("尚未建 Job " + receipts.no_job + "（延期 " + receipts.deferred_no_job +
+        "） · 已建待确认 " + receipts.ack_pending + " · 抽取失败 " + receipts.failed +
+        " · 零候选 " + receipts.zero_candidates + " · 有候选 " + receipts.with_candidates +
+        " · 缺少输出回执 " + receipts.missing_output);
+      if (receipts.materialization_p95_ms != null) {
+        lines.push("物化延迟 p95：" + receipts.materialization_p95_ms + " 毫秒");
+      }
+    } else {
+      lines.push("回执与项目任务关联不可用");
+    }
+    Object.keys(receipts.deferred_reasons || {}).forEach(function (key) {
+      lines.push("延期原因：" + key + " × " + receipts.deferred_reasons[key]);
+    });
+  }
+  if (backlog.promoted != null) { lines.push("项目留存晋升记录 " + backlog.promoted); }
+  lines.push(backlog.jobs_available ? "Job 积压 " + backlog.scanned + "（按状态取最新，每种状态上限 " +
+    backlog.limit + "，" + (backlog.jobs_complete ? "全量" : "部分") + "，不与回执相加）" : "Job 数据不可用");
+  el.insertAdjacentHTML("beforeend", '<section class="memory-card memory-diagnostics" aria-label="记忆写入诊断">' +
+    lines.map(function (line) { return "<div>" + esc(line) + "</div>"; }).join("") + "</section>");
 }
 
 function renderMemorySummary(summary) {
@@ -280,6 +323,11 @@ function renderMemoryRecall(traces, available) {
   var countEl = memoryEl("memory-recall-count");
   var listEl = memoryEl("memory-recall-list");
   if (!listEl) { return; }
+  if (traces === null) {
+    if (countEl) { countEl.textContent = "不可用"; }
+    listEl.innerHTML = '<div class="memory-empty">召回记录不可用，请检查项目记忆库后刷新。</div>';
+    return;
+  }
   if (!available) {
     if (countEl) { countEl.textContent = "未启用"; }
     listEl.innerHTML = '<div class="memory-empty">memory.mode=off 时不记录召回轨迹。</div>';

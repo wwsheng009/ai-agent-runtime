@@ -290,6 +290,13 @@ func (s *InMemoryStorage) Delete(ctx context.Context, sessionID string) error {
 	s.removeFromTagIndex(session)
 
 	delete(s.sessions, sessionID)
+	// A new session may reuse this ID. Its first turn must never resolve
+	// to the deleted session's outbox, even when the turn ID also matches.
+	for id, receipt := range s.receipts {
+		if receipt.SessionID == sessionID {
+			delete(s.receipts, id)
+		}
+	}
 
 	return nil
 }
