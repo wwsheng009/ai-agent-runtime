@@ -2338,7 +2338,8 @@ func TestReActLoop_MidTurnSemanticCompactionContinuesWithoutReplacingDurableHist
 	require.NotEmpty(t, provider.requests[1].Tools, "semantic compaction should retain the frozen tools prefix for prompt cache")
 	require.Equal(t, false, provider.requests[1].Metadata[llm.MetadataKeyDisableTools])
 	require.Equal(t, "none", provider.requests[1].Metadata["tool_choice"])
-	require.Contains(t, provider.requests[1].Messages[len(provider.requests[1].Messages)-1].Content, "CONTEXT CHECKPOINT COMPACTION")
+	require.Equal(t, compactruntime.ModeSummary, provider.requests[1].Metadata["compact_mode"])
+	require.Equal(t, compactruntime.PhaseMidTurn, provider.requests[1].Metadata["compact_phase"])
 
 	continuationPrompt := provider.requests[2].Messages
 	require.Contains(t, joinedMessageContents(continuationPrompt), "Find and fix the build failure.")
@@ -2511,7 +2512,8 @@ func TestReActLoop_PreTurnSemanticCompactionRunsBeforeFirstModelDecision(t *test
 	require.True(t, result.Success)
 	require.Equal(t, "Completed from the pre-turn semantic checkpoint.", result.Output)
 	require.Len(t, provider.requests, 2)
-	require.Contains(t, provider.requests[0].Messages[len(provider.requests[0].Messages)-1].Content, "CONTEXT CHECKPOINT COMPACTION")
+	require.Equal(t, compactruntime.ModeSummary, provider.requests[0].Metadata["compact_mode"])
+	require.Equal(t, compactruntime.PhasePreTurn, provider.requests[0].Metadata["compact_phase"])
 	require.Contains(t, joinedMessageContents(provider.requests[1].Messages), "Finish the original long-running task")
 	require.Contains(t, joinedMessageContents(provider.requests[1].Messages), "Pre-turn semantic checkpoint")
 	require.Len(t, completedEvents, 1)

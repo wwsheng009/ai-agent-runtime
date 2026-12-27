@@ -688,6 +688,7 @@ func TestBuildFittedLocalCompactionRequestPreservesLeadingUserAnchor(t *testing.
 	require.Equal(t, "compaction", fitted.Messages[2].Metadata.GetString("context_stage", ""), "summary follows the anchor")
 	require.Equal(t, "user", fitted.Messages[3].Role, "trailing user survives the fitted suffix")
 	require.Equal(t, "Latest user request: wrap up.", fitted.Messages[3].Content)
+	require.Equal(t, localCompactionPrompt, fitted.Messages[len(fitted.Messages)-1].Content)
 }
 
 func TestSelectCompactionRecentMessagesHonorsCountAndKeepsAssistantProgress(t *testing.T) {
@@ -909,12 +910,14 @@ func TestSelectCompactionDurableContextDropsRevisionedProjectMemory(t *testing.T
 }
 
 func TestLocalCompactionPromptRequiresContinuationReadyHandoff(t *testing.T) {
-	require.Contains(t, localCompactionPrompt, "Current goal / latest user objective")
-	require.Contains(t, localCompactionPrompt, "Constraints, preferences, and hard requirements")
-	require.Contains(t, localCompactionPrompt, "Critical references")
-	require.Contains(t, localCompactionPrompt, "Failures and pitfalls")
-	require.Contains(t, localCompactionPrompt, "Remaining work")
-	require.Contains(t, localCompactionPrompt, "Do not invent work")
+	for _, item := range []string{
+		"user's language", "latest goal", "requirements", "constraints", "preferences",
+		"decisions", "evidence", "paths, commands, identifiers, and error text",
+		"Failed attempts", "Remaining work", "next concrete step",
+		"Do not invent", "Do not use tools",
+	} {
+		require.Contains(t, localCompactionPrompt, item)
+	}
 }
 
 func TestMaybeCompactFallsBackToDeterministicSummaryWhenStreamRequestsToolCall(t *testing.T) {

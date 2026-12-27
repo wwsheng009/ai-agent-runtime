@@ -37,21 +37,15 @@ const (
 	localFallbackRemainingRunes    = 1400
 	localFallbackDurableRunes      = 2200
 	localFallbackPriorSummaryRunes = 3600
-	localCompactionPrompt          = `You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
+	localCompactionPrompt          = `Write a brief progress note in the user's language based only on the discussion above. Return just the note. Do not use tools or continue the task.
 
-Use this structure when the information exists:
-1. Current goal / latest user objective
-2. Constraints, preferences, and hard requirements
-3. Key decisions and progress so far
-4. Critical references (paths, commands, IDs, evidence)
-5. Failures and pitfalls to avoid repeating
-6. Remaining work and concrete next steps
+Use short bullets for the points that apply:
+- The user's latest goal, requirements, constraints, and preferences.
+- Key decisions, changes made, and evidence for verified results.
+- Failed attempts to avoid repeating, current blockers, and open questions.
+- Remaining work and the next concrete step.
 
-Rules:
-- Prefer durable facts over transient chatter.
-- Preserve exact paths, commands, identifiers, error text, and decisions when present.
-- Do not invent work that was not already in the history.
-- Be concise, structured, and continuation-ready.`
+Keep relevant paths, commands, identifiers, and error text exact. Distinguish completed work from plans. Do not invent details.`
 )
 
 type SummaryAdapter struct {

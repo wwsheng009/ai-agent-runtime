@@ -157,7 +157,7 @@ func TestReActLoop_PreCompactHookBlockSkipsCompaction(t *testing.T) {
 	require.Equal(t, "pre_compact_hook_blocked", skippedEvents[0].Payload["reason"])
 	require.Equal(t, "keep full history", skippedEvents[0].Payload["hook_message"])
 	require.Empty(t, completedEvents)
-	require.NotContains(t, joinedMessageContents(provider.requests[0].Messages), "CONTEXT CHECKPOINT COMPACTION")
+	require.NotEqual(t, "compact", provider.requests[0].Metadata[llm.MetadataKeyInternalOperation])
 }
 
 func TestReActLoop_StopHookContinueFalseTerminates(t *testing.T) {
