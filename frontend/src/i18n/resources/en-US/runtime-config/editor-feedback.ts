@@ -33,6 +33,8 @@ export const enRuntimeConfigEditorFeedback = {
     inactive: "{{count}} changes do not affect runtime-server yet",
   },
   status: {
+    loading: "Loading config...",
+    loadFailed: "Config unavailable",
     switchingMode: "Syncing draft and switching mode...",
   },
   scopes: {

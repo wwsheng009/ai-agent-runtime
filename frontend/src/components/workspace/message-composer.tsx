@@ -376,11 +376,12 @@ function MessageComposerSurface({
                 handleSubmit();
               }
             }}
-            placeholder={placeholder}
+            aria-label={placeholder}
+            placeholder={isNewThread ? undefined : placeholder}
             className={cn(
               "app-chat-input block w-full min-w-0 max-w-none resize-none bg-transparent text-foreground outline-none",
               isNewThread
-                ? "min-h-[7rem] px-3.5 py-3.5 placeholder:text-transparent"
+                ? "min-h-[7rem] px-3.5 py-3.5"
                 : isCompact
                   ? "min-h-[4.25rem] px-3 py-2.5"
                   : "min-h-[5rem] px-3.5 py-3",
@@ -390,7 +391,7 @@ function MessageComposerSurface({
             <span
               aria-hidden="true"
               data-composer-centered-placeholder
-              className="app-chat-input pointer-events-none absolute inset-0 flex items-center px-3.5 py-3.5 text-muted-foreground"
+              className="app-chat-copy pointer-events-none absolute inset-0 flex items-center px-3.5 py-3.5 text-muted-foreground"
             >
               {placeholder}
             </span>
@@ -398,12 +399,12 @@ function MessageComposerSurface({
         </div>
         <div
           className={cn(
-            "flex flex-wrap items-center justify-between gap-2 border-t border-border px-3",
+            "flex flex-col gap-2 border-t border-border px-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between",
             isCompact ? "py-1.5" : "py-2",
           )}
           data-composer-toolbar
         >
-          <div className="min-w-0 flex flex-[1_1_32rem] flex-wrap items-center gap-2 app-text-9 uppercase tracking-[0.12em] text-muted-foreground">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 app-text-9 uppercase tracking-[0.12em] text-muted-foreground sm:flex-[1_1_32rem]">
             <div
               className="relative shrink-0"
               data-composer-menu-anchor
@@ -423,7 +424,7 @@ function MessageComposerSurface({
                   menuSurface.openSelf();
                   menu.openFromButton();
                 }}
-                className="inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-field border border-border bg-surface-soft px-2 py-0 text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground active:scale-[0.98] active:bg-surface-soft-hover"
+                className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center rounded-field border border-border bg-surface-soft px-2 py-0 text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground active:scale-[0.98] active:bg-surface-soft-hover sm:h-8 sm:min-w-8"
               >
                 <PlusIcon size={14} aria-hidden="true" />
                 <span className="sr-only">{t("composer.menu.trigger")}</span>

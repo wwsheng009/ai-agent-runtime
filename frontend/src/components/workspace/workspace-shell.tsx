@@ -164,12 +164,6 @@ export function WorkspaceShell({
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>("chat");
   const [settingsSection, setSettingsSection] =
     useState<SettingsSectionId>("appearance");
-  const [rightRailManualOpen, setRightRailManualOpen] = useState(
-    Boolean(settings.workspace.autoOpenArtifacts),
-  );
-  // 右侧栏是「条目 / 计划 / 还原 / 会话用量」合并后的单一可折叠面板。
-  const rightRailOpen = rightRailManualOpen;
-  const rightRailVisible = rightRailOpen;
   // P0-2：右栏宽度状态源（模式 + 视口重算 + 提交持久化）；宽度算术只在 lib/layout/rail-width.ts。
   const [railSurface, setRailSurface] =
     useState<WorkspacePanelSurfaceId | null>(null);
@@ -177,8 +171,21 @@ export function WorkspaceShell({
     surface: railSurface,
     viewportWidth: shellViewportWidth,
   });
+  // 桌面常驻栏与窄屏抽屉独立，缩小窗口不应自动遮住输入区。
+  const [desktopRailOpen, setDesktopRailOpen] = useState(settings.workspace.autoOpenArtifacts);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [autoOpen, setAutoOpen] = useState(settings.workspace.autoOpenArtifacts);
+  if (autoOpen !== settings.workspace.autoOpenArtifacts) {
+    setAutoOpen(settings.workspace.autoOpenArtifacts);
+    setDesktopRailOpen(settings.workspace.autoOpenArtifacts);
+  }
+  if (!railWidth.overlay && drawerOpen) {
+    setDrawerOpen(false);
+  }
+  const rightRailOpen = railWidth.overlay ? drawerOpen : desktopRailOpen;
+  const setRightRailOpen = railWidth.overlay ? setDrawerOpen : setDesktopRailOpen;
   const reservedRightRailWidth =
-    rightRailVisible && !railWidth.overlay ? railWidth.widthPx : 0;
+    rightRailOpen && !railWidth.overlay ? railWidth.widthPx : 0;
   const sidebarWidthMaxPx = resolveWorkspaceSidebarWidthMax(
     shellViewportWidth,
     reservedRightRailWidth,
@@ -230,12 +237,6 @@ export function WorkspaceShell({
     };
   }, []);
 
-  const [autoOpen, setAutoOpen] = useState(settings.workspace.autoOpenArtifacts);
-  if (autoOpen !== settings.workspace.autoOpenArtifacts) {
-    setAutoOpen(settings.workspace.autoOpenArtifacts);
-    setRightRailManualOpen(settings.workspace.autoOpenArtifacts);
-  }
-
   const messageListStyle: CSSProperties | undefined = isNewThread
     ? undefined
     : {
@@ -259,7 +260,7 @@ export function WorkspaceShell({
     "--workspace-sidebar-width": sidebarCollapsed
       ? WORKSPACE_SIDEBAR_COLLAPSED_WIDTH
       : `${sidebarWidthPx}px`,
-    ...(rightRailVisible
+    ...(rightRailOpen
       ? { "--right-rail-width": `${railWidth.widthPx}px` }
       : {}),
   } as CSSProperties;
@@ -272,7 +273,7 @@ export function WorkspaceShell({
       <div
         className={cn(
           "relative grid h-full min-h-0 grid-cols-1 gap-0",
-          rightRailVisible
+          rightRailOpen
             ? "xl:grid-cols-[var(--workspace-sidebar-width,16rem)_minmax(0,1fr)_var(--right-rail-width,18rem)]"
             : "xl:grid-cols-[var(--workspace-sidebar-width,16rem)_minmax(0,1fr)]",
         )}
@@ -393,9 +394,7 @@ export function WorkspaceShell({
           }
           onStopResponding={onStopResponding}
           onSubmit={onSubmit}
-          onToggleRightRail={() =>
-            setRightRailManualOpen((current) => !current)
-          }
+          onToggleRightRail={() => setRightRailOpen((current) => !current)}
           openSettings={openSettings}
           pendingInteraction={pendingInteraction}
           parkedTurn={parkedTurn}
@@ -436,7 +435,7 @@ export function WorkspaceShell({
           handleOpenArtifact={handleOpenArtifact}
           isResponding={isResponding}
           onActiveSurfaceChange={setRailSurface}
-          onCloseRightRail={() => setRightRailManualOpen(false)}
+          onCloseRightRail={() => setDrawerOpen(false)}
           railWidth={railWidth}
           rightRailOpen={rightRailOpen}
           selectedArtifactId={selectedArtifactId}

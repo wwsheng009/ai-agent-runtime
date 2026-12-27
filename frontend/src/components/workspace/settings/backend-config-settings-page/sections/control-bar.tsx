@@ -8,6 +8,7 @@ import { type ConfigEditorCore } from "../use-config-core";
 
 export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
   const {
+    configUnavailable,
     enabledProviderCount,
     error,
     generatePreview,
@@ -18,6 +19,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
     isPreviewLoading,
     isRestarting,
     isSaving,
+    loadError,
     mode,
     previewDiff,
     previewDocument,
@@ -26,19 +28,31 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
     restartService,
     saveDocument,
     savedRequiresRestart,
+    serviceError,
     statusMessage,
     t,
     tCommon,
   } = core;
+  const message = loadError ?? error;
 
   return (
     <div className="sticky top-2 z-20 mt-2.5 rounded-panel-lg border border-border bg-surface-softer p-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge>
-            {hasUnsavedChanges
-              ? tCommon("states.unsynced")
-              : tCommon("states.synced")}
+          <Badge
+            className={
+              configUnavailable && !isLoading
+                ? "border-analytics-danger-border bg-analytics-danger-soft text-analytics-danger"
+                : undefined
+            }
+          >
+            {isLoading
+              ? t("editor.status.loading")
+              : configUnavailable
+                ? t("editor.status.loadFailed")
+                : hasUnsavedChanges
+                  ? tCommon("states.unsynced")
+                  : tCommon("states.synced")}
           </Badge>
           <Badge>
             {mode === "source" ? t("editor.sourceFocus") : t("editor.structuredFocus")}
@@ -70,7 +84,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
             variant="ghost"
             size="sm"
             onClick={() => void reloadDocument()}
-            disabled={isLoading || isModeSwitching}
+            disabled={isLoading || isModeSwitching || isSaving || isRestarting || isPreviewLoading}
           >
             {isLoading ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -83,7 +97,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
             variant="secondary"
             size="sm"
             onClick={() => void generatePreview()}
-            disabled={isPreviewLoading || isModeSwitching}
+            disabled={configUnavailable || isPreviewLoading || isModeSwitching}
           >
             {isPreviewLoading ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -95,7 +109,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
           <Button
             size="sm"
             onClick={() => void saveDocument()}
-            disabled={isSaving || isModeSwitching}
+            disabled={configUnavailable || isSaving || isModeSwitching}
           >
             {isSaving ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -112,7 +126,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
             }
             size="sm"
             onClick={() => void restartService()}
-            disabled={isRestarting || isModeSwitching}
+            disabled={configUnavailable || isRestarting || isModeSwitching}
           >
             {isRestarting ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -125,7 +139,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
           </Button>
         </div>
       </div>
-      {statusMessage ? (
+      {statusMessage && !configUnavailable && !message && !serviceError ? (
         <div
           role="status"
           className="mt-2.5 rounded-[0.75rem] border border-analytics-success-border bg-analytics-success-soft px-3 py-2.5 text-sm text-analytics-success"
@@ -133,12 +147,20 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
           {statusMessage}
         </div>
       ) : null}
-      {error ? (
+      {message ? (
         <div
           role="alert"
           className="mt-2.5 rounded-[0.75rem] border border-analytics-danger-border bg-analytics-danger-soft px-3 py-2.5 text-sm text-analytics-danger"
         >
-          {error}
+          {message}
+        </div>
+      ) : null}
+      {serviceError ? (
+        <div
+          role="alert"
+          className="mt-2.5 rounded-[0.75rem] border border-analytics-warning-border bg-analytics-warning-soft px-3 py-2.5 text-sm text-analytics-warning"
+        >
+          {serviceError}
         </div>
       ) : null}
     </div>

@@ -32,10 +32,12 @@ export function ComposerTrailingActions({
 }: ComposerTrailingActionsProps) {
   return (
     <div
-      className="flex min-w-0 shrink-0 flex-nowrap items-center justify-end gap-2"
+      className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 max-sm:w-full"
       data-composer-trailing-actions
     >
-      {profileControl ? <div className="shrink-0">{profileControl}</div> : null}
+      {profileControl ? (
+        <div className="min-w-0 max-w-full">{profileControl}</div>
+      ) : null}
       {contextUsageControl ? (
         <div className="min-w-0 flex-[0_1_auto]">{contextUsageControl}</div>
       ) : null}
@@ -47,16 +49,16 @@ export function ComposerTrailingActions({
         title={submitButtonTitle}
         className={
           isResponding
-            ? "size-8 shrink-0 border-accent-secondary-border bg-accent-secondary-soft p-0 text-foreground shadow-none hover:border-accent-secondary-border hover:bg-accent-secondary-soft"
-            : "size-8 shrink-0 border-border bg-surface-soft p-0 text-foreground shadow-none hover:border-border-strong hover:bg-surface-soft-hover disabled:border-2 disabled:border-dashed disabled:border-border-strong disabled:bg-surface-soft-hover disabled:text-foreground disabled:opacity-100"
+            ? "size-11 shrink-0 border-accent-secondary-border bg-accent-secondary-soft p-0 text-foreground shadow-none hover:border-accent-secondary-border hover:bg-accent-secondary-soft sm:size-8"
+            : "size-11 shrink-0 border-border bg-surface-soft p-0 text-foreground shadow-none hover:border-border-strong hover:bg-surface-soft-hover disabled:border-2 disabled:border-dashed disabled:border-border-strong disabled:bg-surface-soft-hover disabled:text-foreground disabled:opacity-100 sm:size-8"
         }
         onClick={isResponding ? onStop : onSubmit}
         disabled={submitDisabled}
       >
         {isResponding ? (
-          <SquareIcon size={14} />
+          <SquareIcon aria-hidden="true" size={14} />
         ) : (
-          <ArrowUpIcon size={16} strokeWidth={2.5} />
+          <ArrowUpIcon aria-hidden="true" size={16} strokeWidth={2.5} />
         )}
         <span className="sr-only">{submitButtonLabel}</span>
       </Button>

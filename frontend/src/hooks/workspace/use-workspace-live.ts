@@ -169,6 +169,7 @@ export function useWorkspaceLive({
 
   const { resumedTurnId, resumedTurnActive } = useResumedSessionTurn({
     sessionId,
+    selectedThread,
     activeTurn: sessionActiveTurn,
     locallyFinalizedTurnIds,
     localTurnId,

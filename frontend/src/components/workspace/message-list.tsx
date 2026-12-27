@@ -12,6 +12,7 @@ import { resolveBranchAnchors } from "@/lib/chat-view/branch-availability";
 import { useLiveThread } from "@/lib/thread-state/thread-store";
 import { isArtifactEvidence } from "@/lib/workspace-artifacts";
 import { cn } from "@/lib/utils";
+import type { ChatStreamPhase } from "@/types/runtime";
 import { MessageRow } from "./message-list/message-row";
 import { NoticeRow } from "./message-list/notice-row";
 import { LoadEarlierRow } from "./message-list/load-earlier-row";
@@ -19,6 +20,15 @@ import type { MessageListProps } from "./message-list/types";
 import { useMessageListEarlierEntry } from "./message-list/use-message-list-earlier-entry";
 
 export type { MessageBacktrackOptions } from "./message-list/types";
+
+const phaseLabelKeys = {
+  connecting: "panels.messages.messageList.phaseLabels.connecting",
+  "first-token": "panels.messages.messageList.phaseLabels.firstToken",
+  streaming: "panels.messages.messageList.phaseLabels.streaming",
+  tool: "panels.messages.messageList.phaseLabels.tool",
+  finalizing: "panels.messages.messageList.phaseLabels.finalizing",
+  active: "panels.messages.messageList.phaseLabels.active",
+} as const satisfies Record<ChatStreamPhase | "active", string>;
 
 export function MessageList({
   artifacts,
@@ -43,6 +53,7 @@ export function MessageList({
   onRetryConnection,
   onSelectBacktrackNavigationMessage,
   onSelectArtifact,
+  phase = null,
   scrollMemoryKey = null,
   streamStalled = false,
   style,
@@ -87,6 +98,7 @@ export function MessageList({
   const lastMessage = renderedMessages[renderedMessages.length - 1];
   const streamingMessageId =
     isResponding && lastMessage?.role === "assistant" ? lastMessage.id : null;
+  const streamPhase = phase ?? "active";
   // 批次 2（§5.4）：分支锚点在**整段历史**上求一次（O(n)）：每个已完成轮次的末条消息
   // 各自成锚点（对齐后端 `ListUserTurns` 的轮边界）；只有锚点会拿到 `onBranch`，
   // 非锚点（含只有推理的消息）不渲染按钮。
@@ -254,10 +266,10 @@ export function MessageList({
           <div
             aria-atomic="true"
             aria-live="polite"
-            className="inline-flex flex-wrap items-center gap-2 app-text-10 uppercase tracking-[0.14em] text-muted-foreground"
+            className="inline-flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
             role="status"
           >
-            <span className="size-2 rounded-full bg-destructive" />
+            <span aria-hidden="true" className="size-2 rounded-full bg-destructive" />
             {t("panels.messages.messageList.streamStalledNotice")}
             {onRetryConnection ? (
               <button
@@ -282,6 +294,22 @@ export function MessageList({
           </div>
         ) : null}
       </div>
+      {/* 生成期间 log 标为 aria-busy，阶段播报需要独立于该区域。 */}
+      {isResponding ? (
+        <div
+          aria-atomic="true"
+          aria-live="polite"
+          className="app-chat-scope mx-auto mt-3 flex min-h-6 w-full max-w-[var(--app-chat-content-width)] items-center gap-2 text-sm text-muted-foreground"
+          data-stream-phase={streamPhase}
+          role="status"
+        >
+          <span
+            aria-hidden="true"
+            className="size-2 shrink-0 rounded-full bg-accent-teal motion-safe:animate-pulse"
+          />
+          {t(phaseLabelKeys[streamPhase])}
+        </div>
+      ) : null}
     </div>
   );
 }

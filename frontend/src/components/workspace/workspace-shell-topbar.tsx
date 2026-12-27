@@ -104,6 +104,11 @@ type WorkspaceShellTopbarProps = {
   threadSubtitle: string;
 };
 
+function visibleMenuItems(menu: HTMLElement | null) {
+  return Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
+    .filter((item) => getComputedStyle(item).display !== "none");
+}
+
 export function WorkspaceShellTopbar({
   agentBreadcrumb,
   agentDescendantCount = 0,
@@ -129,6 +134,8 @@ export function WorkspaceShellTopbar({
   const isCompact = density === "compact";
   const { t } = useTranslation("workspace");
   const { labels: connectionLabels, retryLabel } = useConnectionStatusLabels();
+  const RailIcon = rightRailOpen ? PanelRightCloseIcon : PanelRightOpenIcon;
+  const railLabel = rightRailOpen ? t("topbar.hideRail") : t("topbar.showRail");
   const [moreOpen, setMoreOpen] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
@@ -164,9 +171,7 @@ export function WorkspaceShellTopbar({
       return;
     }
 
-    moreMenuRef.current
-      ?.querySelector<HTMLElement>('[role="menuitem"]')
-      ?.focus();
+    visibleMenuItems(moreMenuRef.current)[0]?.focus();
 
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
@@ -362,7 +367,7 @@ export function WorkspaceShellTopbar({
             aria-label={t("topbar.more")}
             data-testid="topbar-more-trigger"
             title={t("topbar.more")}
-            className={buttonVariants({ variant: "ghost", size: "sm" })}
+            className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "max-md:size-11")}
             onClick={() => setMoreOpen((current) => !current)}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
@@ -389,25 +394,29 @@ export function WorkspaceShellTopbar({
                   return;
                 }
                 event.preventDefault();
-                const items = Array.from(
-                  moreMenuRef.current?.querySelectorAll<HTMLElement>(
-                    '[role="menuitem"]',
-                  ) ?? [],
-                );
-                const current = items.findIndex(
-                  (item) => item === document.activeElement,
-                );
+                const items = visibleMenuItems(moreMenuRef.current);
+                if (!items.length) return;
+                const current = items.findIndex((item) => item === document.activeElement);
                 const step = event.key === "ArrowDown" ? 1 : -1;
-                const next =
-                  items.length > 0
-                    ? (current + step + items.length) % items.length
-                    : -1;
-                if (next >= 0) {
-                  items[next]?.focus();
-                }
+                items[(current + step + items.length) % items.length]?.focus();
               }}
               className="absolute right-0 top-full z-50 mt-1 w-max min-w-[13rem] rounded-card-lg border border-border bg-surface-overlay p-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.24)]"
             >
+              <button
+                type="button"
+                role="menuitem"
+                className="flex min-h-11 w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-surface-soft hover:text-foreground md:hidden"
+                data-testid="topbar-more-toggle-right-rail"
+                onClick={() => {
+                  // The menu item unmounts; restore to the persistent trigger instead.
+                  moreTriggerRef.current?.focus();
+                  setMoreOpen(false);
+                  onToggleRightRail();
+                }}
+              >
+                <RailIcon aria-hidden="true" size={14} />
+                <span className="min-w-0 flex-1">{railLabel}</span>
+              </button>
               {onOpenJobs && !isNewThread ? (
                 <button
                   type="button"
@@ -483,14 +492,10 @@ export function WorkspaceShellTopbar({
           aria-pressed={rightRailOpen}
           data-testid="topbar-toggle-right-rail"
           onClick={onToggleRightRail}
-          aria-label={rightRailOpen ? t("topbar.hideRail") : t("topbar.showRail")}
-          title={rightRailOpen ? t("topbar.hideRail") : t("topbar.showRail")}
+          aria-label={railLabel}
+          title={railLabel}
         >
-          {rightRailOpen ? (
-            <PanelRightCloseIcon aria-hidden="true" size={16} />
-          ) : (
-            <PanelRightOpenIcon aria-hidden="true" size={16} />
-          )}
+          <RailIcon aria-hidden="true" size={16} />
         </Button>
       </div>
     </header>

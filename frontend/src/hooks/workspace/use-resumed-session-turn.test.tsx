@@ -53,6 +53,7 @@ function activeTurn(turnId = "turn-9"): RuntimeSessionActiveTurn {
 
 type HarnessState = {
   threads: Thread[];
+  setThreads: (threads: Thread[]) => void;
   result: UseResumedSessionTurnResult;
 };
 
@@ -69,6 +70,7 @@ function Harness(props: {
   const [threads, setThreads] = useState<Thread[]>(props.threads);
   const result = useResumedSessionTurn({
     sessionId: props.sessionId,
+    selectedThread: threads.find((thread) => thread.sessionId === props.sessionId),
     activeTurn: props.activeTurn,
     localTurnId: props.localTurnId ?? null,
     localResponding: props.localResponding ?? false,
@@ -76,7 +78,7 @@ function Harness(props: {
     setThreads,
     refreshRuntimeState: props.refreshRuntimeState,
   });
-  props.onState({ threads, result });
+  props.onState({ threads, setThreads, result });
   return null;
 }
 
@@ -147,6 +149,27 @@ describe("useResumedSessionTurn", () => {
     expect(tailMessage().segments).toEqual([
       { type: "text", content: "前半截答案" },
     ]);
+  });
+
+  it("在途快照先于历史返回时，在历史到达后认领同一条半截答复", () => {
+    const history = refreshedThread();
+    render({
+      threads: [{ ...history, messages: [] }],
+      sessionId: "session-1",
+      activeTurn: activeTurn(),
+    });
+    expect(current().result.resumedTurnId).toBe("turn-9");
+
+    act(() => current().setThreads([history]));
+    expect(tailMessage()).toMatchObject({
+      id: "msg-assistant-1",
+      runtimeTurnId: "turn-9",
+      streaming: true,
+    });
+    expect(tailMessage().segments).toEqual(history.messages[1].segments);
+
+    render({ threads: [history], sessionId: "session-1", activeTurn: null });
+    expect(tailMessage().streaming).toBe(false);
   });
 
   it("本地直连回合在跑时不抢（续传身份让位本地 POST）", () => {

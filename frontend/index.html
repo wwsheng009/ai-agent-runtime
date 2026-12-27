@@ -2,12 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- The preload scanner needs a static base for ./assets on deep links.
+         The gateway's earlier base, when present, takes precedence. -->
+    <base href="/" id="entry-base" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AI Agent Runtime Console</title>
     <!--theme-boot-script-->
   </head>
   <body>
+    <script>
+      // Pin the icon before restoring route-relative #fragment navigation.
+      const icon = document.querySelector('link[rel="icon"]');
+      icon.setAttribute("href", icon.href);
+      document.getElementById("entry-base").remove();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -293,13 +293,16 @@ describe("ComposerProfileControl", () => {
       profileRef: "",
     });
 
+    const prefix = trigger()?.querySelector("[data-select-trigger-prefix]");
     const visibleValue = trigger()?.querySelector<HTMLElement>("span.flex-1");
     const catalogError = container.querySelector(
       "[data-composer-profile-error]",
     );
 
     expect(visibleValue?.textContent).toBe("默认");
-    expect(visibleValue?.className).toContain("min-w-[3.5rem]");
+    expect(visibleValue?.classList.contains("min-w-0")).toBe(true);
+    expect(prefix?.classList.contains("max-sm:hidden")).toBe(true);
+    expect(trigger()?.getAttribute("aria-label")).toBe(prefix?.textContent);
     expect(trigger()?.title).toContain("默认");
     expect(trigger()?.title).toContain("profile 目录不可用");
     expect(catalogError?.getAttribute("aria-label")).toContain(

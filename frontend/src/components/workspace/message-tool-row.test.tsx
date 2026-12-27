@@ -90,9 +90,9 @@ describe("MessageToolRow", () => {
 
     act(() => toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(
-      container.querySelector<HTMLElement>('[data-tool-row-detail-panel="true"]')?.hidden,
-    ).toBe(false);
+    expect(panel?.hidden).toBe(false);
+    expect(toggle?.getAttribute("aria-controls")).toBe(panel?.id);
+    expect(container.querySelectorAll(`[id="${panel?.id}"]`)).toHaveLength(1);
 
     const output = container.querySelector('[data-tool-row-output="result"] pre');
     expect(output?.textContent).toBe(longOutput);

@@ -39,6 +39,8 @@ export function useConfigEditorState() {
     useState<RuntimeServiceStatus | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // Only a failed read invalidates the document. Preview/validation errors are retryable.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const {
@@ -293,7 +295,10 @@ export function useConfigEditorState() {
   useEffect(() => {
     async function load() {
       setIsLoading(true);
+      setLoadError(null);
       setError(null);
+      setServiceError(null);
+      setStatusMessage(null);
       try {
         const [nextDocument, nextService] = await Promise.all([
           getRuntimeConfigDocument(),
@@ -311,10 +316,10 @@ export function useConfigEditorState() {
         setDraftRaw(nextDocument.raw);
         setPreviewDocument(null);
         setServiceStatus(nextService);
-      } catch (loadError) {
-        setError(
-          loadError instanceof Error
-            ? loadError.message
+      } catch (reason) {
+        setLoadError(
+          reason instanceof Error
+            ? reason.message
             : t("editor.messages.loadBackendConfigFailed"),
         );
       } finally {
@@ -343,6 +348,9 @@ export function useConfigEditorState() {
     workspacePath,
     document,
     setDocument,
+    configUnavailable: isLoading || !document || loadError !== null,
+    loadError,
+    setLoadError,
     draftParsed,
     setDraftParsed,
     draftRaw,

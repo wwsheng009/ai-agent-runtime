@@ -206,8 +206,9 @@ export function ComposerProfileControl({
         size="sm"
         title={controlTitle}
         triggerPrefix={t("composer.profile.controlLabel")}
-        triggerValueClassName="min-w-[3.5rem]"
-        triggerClassName="h-8 w-[clamp(9rem,12vw,10rem)] min-w-[9rem] max-w-full rounded-field px-1.5 py-0 text-sm leading-none normal-case tracking-normal disabled:opacity-80"
+        triggerValueClassName="min-w-0"
+        triggerPrefixClassName="max-sm:hidden"
+        triggerClassName="h-11 w-[6.25rem] min-w-0 max-w-full rounded-field px-1.5 py-0 text-sm leading-none normal-case tracking-normal disabled:opacity-80 sm:h-8 sm:w-[clamp(9rem,12vw,10rem)] sm:min-w-[9rem]"
         menuClassName="max-w-[16rem]"
         optionClassName="text-base"
       />
@@ -250,7 +251,7 @@ export function ComposerProfileControl({
       {!busy && !error && !catalogError && catalog !== null && !switchSupported ? (
         <span
           data-composer-profile-unsupported
-          className="min-w-0 truncate whitespace-nowrap text-muted-foreground"
+          className="min-w-0 truncate whitespace-nowrap text-muted-foreground max-sm:sr-only"
         >
           {t("composer.profile.unsupported")}
         </span>

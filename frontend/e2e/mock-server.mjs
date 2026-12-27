@@ -630,6 +630,17 @@ function pickScript(rawBody) {
   collectStrings(rawBody, strings);
   const haystack = strings.join("\n").toLowerCase();
 
+  // 与 reasoning-hold 同理：仅 G2 需要逐态读取徽标、展开结果后再结束回合。
+  if (haystack.includes("tool hold")) {
+    return {
+      name: "tool-hold",
+      script: toolScript.map((step) =>
+        ["tool_call", "tool_end", "chunk"].includes(step.event)
+          ? { ...step, delay: 1800 }
+          : step,
+      ),
+    };
+  }
   if (haystack.includes("tool")) return { name: "tool", script: toolScript };
   if (haystack.includes("read-file-rel"))
     return { name: "read-file-relative", script: readFileRelativeScript };

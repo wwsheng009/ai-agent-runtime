@@ -9,6 +9,14 @@ export const enWorkspacePanelsMessages = {
     loadingEarlier: "Loading earlier messages…",
     streamStalledNotice:
       "Server turn may still be running — this page stopped receiving data.",
+    phaseLabels: {
+      connecting: "Connecting to runtime…",
+      firstToken: "Waiting for first output…",
+      streaming: "Streaming output…",
+      tool: "Calling tools…",
+      finalizing: "Finalizing turn…",
+      active: "Runtime stream active",
+    },
   },
   userBubble: {
     editAriaLabel: "Edit this user turn before backtrack",

@@ -177,6 +177,13 @@ describe("resolveToolRowPresentation", () => {
     ).toEqual([{ type: "url", url: "example.com" }]);
   });
 
+  it("网页搜索无 URL 时用查询作摘要，不把结果提前展示到折叠行", () => {
+    const row = resolveToolRowPresentation(
+      toolSegment({ name: "web_search", argsSummary: "query=capital of France", resultSummary: "Paris" }),
+    );
+    expect(row.summary.parts).toEqual([{ type: "text", text: "capital of France" }]);
+  });
+
   it("实时帧只有入参预览文本时也能给出命令/查询摘要（不只剩工具名）", () => {
     // SSE live 帧不带结构化 arguments，只有后端 `arg_preview` 键值文本；
     // 摘要行必须还原成与历史行一致的「命令 / 查询 / 路径」，而不是退化成 0 个 part。

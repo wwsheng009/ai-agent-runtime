@@ -9,6 +9,14 @@ export const zhWorkspacePanelsMessages = {
     loadEarlier: "加载更早的消息",
     loadingEarlier: "正在加载更早的消息…",
     streamStalledNotice: "服务端回合可能仍在运行 — 本页已停止接收数据。",
+    phaseLabels: {
+      connecting: "正在连接运行时…",
+      firstToken: "等待首个输出…",
+      streaming: "正在流式输出…",
+      tool: "正在调用工具…",
+      finalizing: "正在收束回合…",
+      active: "运行时流已连接",
+    },
   },
   userBubble: {
     editAriaLabel: "在回溯前编辑该用户轮次",

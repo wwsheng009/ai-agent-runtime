@@ -120,9 +120,9 @@ export function LogsListPanel({
             {t("readingLogs")}
           </div>
         ) : error ? (
-          <div className="mx-2 rounded-panel border border-red-500/20 bg-red-500/8 p-4 text-sm text-red-100">
+          <div className="mx-2 rounded-panel border border-analytics-danger-border bg-analytics-danger-soft p-4 text-sm text-analytics-danger">
             <div className="font-medium">{t("logLoadFailed")}</div>
-            <div className="mt-2 break-words text-red-100/80">{error}</div>
+            <div className="mt-2 break-words text-analytics-danger">{error}</div>
           </div>
         ) : entries.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center text-sm text-muted-foreground">

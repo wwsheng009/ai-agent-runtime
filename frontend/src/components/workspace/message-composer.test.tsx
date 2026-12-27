@@ -64,6 +64,11 @@ describe("MessageComposer", () => {
 
     expect(textarea?.className).toContain("min-h-[7rem]");
     expect(textarea?.className).toContain("max-w-none");
+    expect(container.querySelectorAll(".app-chat-input")).toHaveLength(1);
+    const hint = container.querySelector("[data-composer-centered-placeholder]");
+    expect(hint?.textContent).toBeTruthy();
+    expect(textarea?.getAttribute("aria-label")).toBe(hint?.textContent);
+    expect(textarea?.hasAttribute("placeholder")).toBe(false);
     expect(textarea?.className).not.toContain("caret-transparent");
     expect(toolbar?.className).toContain("flex-wrap");
     expect(toolbar?.className).not.toContain("xl:flex-nowrap");

@@ -6,23 +6,24 @@
 //   `lib/layout/rail-width.ts`），本组件只把它写成 CSS 变量 + 挂手柄，不做任何宽度算术。
 // - 激活面上抛：`ArtifactPanel` 的 `onActiveSurfaceChange` 回调把当前面报给 shell，shell 据此
 //   按 `widthClass` 重算 auto 宽度；未接线时按内容型面兜底（288px），UI 照常工作不白屏。
-// - `<xl`（或主区放不下最小右栏）且当前面是宽内容面（files/git）→ 覆盖层抽屉 + 遮罩 + Esc 关闭；
-//   其它面在 `<xl` 仍沿用既有「不渲染右栏列」策略。
+// - `<xl` 下所有面都使用按需打开的覆盖层抽屉，支持按钮、遮罩、Esc 关闭。
 //
 // 回归红线：① 关闭右栏不渲染（不占位）；② 无会话时仍可用全局面；
 // ③ 面板抛错时容器仍在；
 // ④ auto + 内容型面 = 288px（由 rail-width 保证，本组件不覆盖）。
 
 import { type TFunction } from "i18next";
+import { XIcon } from "lucide-react";
 import {
   Suspense,
   useCallback,
-  useEffect,
   useRef,
   type CSSProperties,
 } from "react";
 
 import { PanelErrorBoundary } from "@/components/errors/boundaries";
+import { Button } from "@/components/ui/button";
+import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
 import {
   type WorkspacePanelSurfaceId,
   type WorkspacePanelThreadRelation,
@@ -31,6 +32,7 @@ import {
   getThreadRelationKind,
   getThreadTransportKind,
 } from "@/components/workspace/workspace-shell-shared";
+import { useDialogFocus } from "@/hooks/workspace/use-dialog-focus";
 import {
   type RightRailWidthController,
 } from "@/hooks/workspace/use-right-rail-width";
@@ -53,7 +55,7 @@ type WorkspaceRightRailSectionProps = Pick<
   railWidth?: RightRailWidthController;
   /** 当前激活面上抛给 shell（驱动 auto 宽度按面重算）。 */
   onActiveSurfaceChange?: (surface: WorkspacePanelSurfaceId) => void;
-  /** 覆盖层抽屉的关闭入口（Esc / 遮罩点击）；缺省时不注册 Esc。 */
+  /** 覆盖层抽屉的关闭入口（按钮 / Esc / 遮罩点击）。 */
   onCloseRightRail?: () => void;
   /** 当前 workspace 目录；draft MCP 面板据此在无 session 时工作。 */
   workspacePath?: string;
@@ -86,13 +88,15 @@ export function WorkspaceRightRailSection({
   workspacePath,
 }: WorkspaceRightRailSectionProps) {
   const widthController = railWidth ?? FALLBACK_RAIL_WIDTH;
-  const railRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   const visible = rightRailOpen;
   // 窄视口统一改用覆盖层抽屉：任何面都能通过顶栏开关打开，避免出现
   // “按钮已切换为打开、但内容型面不渲染”的空操作。
   const overlayVisible = visible && widthController.overlay;
+  const closeOverlay = onCloseRightRail ?? noop;
+  useDialogLifecycle(overlayVisible, closeOverlay);
+  const railRef = useDialogFocus(overlayVisible);
 
   const handleActiveSurfaceChange = useCallback(
     (surface: WorkspacePanelSurfaceId) => {
@@ -100,37 +104,6 @@ export function WorkspaceRightRailSection({
     },
     [onActiveSurfaceChange],
   );
-
-  // P0-1：覆盖层关闭后把焦点还给顶栏「展开右侧栏」开关。
-  const closeOverlay = useCallback(() => {
-    onCloseRightRail?.();
-    if (typeof requestAnimationFrame !== "function") {
-      return;
-    }
-    requestAnimationFrame(() => {
-      document
-        .querySelector<HTMLElement>('[data-testid="topbar-toggle-right-rail"]')
-        ?.focus();
-    });
-  }, [onCloseRightRail]);
-
-  useEffect(() => {
-    if (!overlayVisible) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeOverlay();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [closeOverlay, overlayVisible]);
 
   if (!visible) {
     return null;
@@ -204,7 +177,17 @@ export function WorkspaceRightRailSection({
           ref={railRef}
           role="dialog"
           style={railStyle}
+          tabIndex={-1}
         >
+          <Button
+            variant="ghost"
+            className="min-h-11 shrink-0 self-end"
+            data-dialog-close
+            onClick={closeOverlay}
+          >
+            <XIcon aria-hidden="true" size={16} />
+            {t("topbar.hideRail")}
+          </Button>
           {railBody}
         </div>
       </>

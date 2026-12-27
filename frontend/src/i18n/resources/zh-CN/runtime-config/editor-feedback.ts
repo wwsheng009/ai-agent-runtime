@@ -31,6 +31,8 @@ export const zhRuntimeConfigEditorFeedback = {
     inactive: "{{count}} 处改动当前不会影响 runtime-server",
   },
   status: {
+    loading: "正在读取配置…",
+    loadFailed: "配置不可用",
     switchingMode: "正在同步草稿并切换模式...",
   },
   scopes: {

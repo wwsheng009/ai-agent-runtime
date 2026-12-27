@@ -131,47 +131,54 @@ test("G1: reasoning renders live before the answer chunk, then completes", async
 test("G2: tool card walks Started -> Running -> Finished；折叠态单行，展开后可见结果", async ({
   page,
 }) => {
-  await sendPrompt(page, "use the tool to look it up");
+  await sendPrompt(page, "use the tool to look it up (tool hold)");
 
-  // phase strip reports the tool phase
-  await expect(page.getByText("Calling tools…")).toBeVisible({ timeout: 15_000 });
+  // 只检查当前工具行的徽标，避免把侧栏的会话 Running 误判为工具状态。
+  const tool = page.locator('[data-tool-row-name="web_search"]');
+  const toolRow = tool.locator('[data-chat-flow-kind="tool-call"]');
+  await expect(toolRow.getByText("Started", { exact: true })).toBeVisible();
+  const phase = page.locator('[data-stream-phase="tool"]');
+  await expect(phase).toBeVisible();
+  await expect(phase).toHaveText("Calling tools…");
 
   // E1（§8.4）：工具行可用 flow 锚点定位；
   // tool identity is shown (exact match: the sr-only status live region also contains the name)
-  const toolRow = page.locator('[data-chat-flow-kind="tool-call"]').first();
-  await expect(toolRow).toBeVisible({ timeout: 15_000 });
   await expect(toolRow.getByText("web_search", { exact: true })).toBeVisible();
-
-  // badge lifecycle
-  const startedBadge = page.getByText("Started", { exact: true }).first();
-  await expect(startedBadge).toBeVisible({ timeout: 10_000 });
-  const runningBadge = page.getByText("Running", { exact: true }).first();
-  await expect(runningBadge).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("Finished", { exact: true }).first()).toBeVisible({
-    timeout: 10_000,
-  });
+  await expect(toolRow.getByText("Running", { exact: true })).toBeVisible();
+  await expect(toolRow.getByText("Finished", { exact: true })).toBeVisible();
 
   // B4（§5.5）：折叠态只有 24px 单行摘要（参数/目标可见），结果收进展开面板
-  await expect(page.getByText(/capital of France/).first()).toBeVisible();
-  const resultText = page.getByText("Paris", { exact: true }).first();
+  await expect(toolRow).toHaveAttribute("data-chat-row-state", "closed");
+  const summary = toolRow.locator('[data-tool-row-summary="true"]');
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveText("capital of France");
+  const panel = tool.locator('[data-tool-row-detail-panel="true"]');
+  const resultText = panel.getByText("Paris", { exact: true });
   await expect(resultText).toBeHidden();
 
   // 展开入口有两个（前导图标 / 右侧 chevron）；这里走键盘可达的那个。
-  await toolRow.locator('[data-chat-row-toggle="chevron"]').click();
+  const toggle = toolRow.locator('[data-chat-row-toggle="chevron"]');
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(panel).toHaveId((await toggle.getAttribute("aria-controls"))!);
   await expect(resultText).toBeVisible();
 
   // P3-1：展开面板读取 tool_end metadata.sources，渲染结构化来源卡片。
-  const sourcesCard = toolRow.locator('[data-tool-row-web-sources="true"]');
+  const sourcesCard = panel.locator('[data-tool-row-web-sources="true"]');
   await expect(sourcesCard).toBeVisible();
   await expect(sourcesCard).toContainText("en.wikipedia.org");
 
-  // final assistant text arrives
-  await expect(page.getByText("Paris is the capital of France.")).toBeVisible({
-    timeout: 15_000,
-  });
+  // 来源摘要也有第二句，必须等助手正文的完整答复。
+  await expect(
+    page.getByText("Searching the web gave us the answer: Paris is the capital of France."),
+  ).toBeVisible();
 
   // P1-1: 完整 Turn token 用量在完成后显示（输入 1234 + 输出 567 = 合计 1801）
-  await expect(page.getByText("1,801")).toBeVisible({ timeout: 5_000 });
+  const tail = page.locator('[data-chat-flow-kind="turn-tail"]');
+  await tail.hover();
+  const usage = tail.locator('[data-chat-turn-stats="true"]');
+  await expect(usage).toBeVisible();
+  await expect(usage).toContainText("1,801");
 });
 
 test("G5: list auto-follows the stream, pauses while scrolled up, resumes at bottom", async ({
@@ -302,18 +309,22 @@ test("P1-3c: bottom ownership holds while a tool card streams in", async ({ page
 });
 
 test("G6: phase strip reflects the stream lifecycle", async ({ page }) => {
-  await sendPrompt(page, "capital of france (phase strip)");
+  await sendPrompt(page, "capital of france (phase strip hold)");
 
   // an explicit phase label appears while the turn is active
-  await expect(page.getByText(/Waiting for first output|Streaming output|Calling tools|Finalizing turn|Connecting to runtime/)).toBeVisible({
-    timeout: 15_000,
-  });
+  const strip = page.locator("[data-stream-phase]");
+  await expect(strip).toBeVisible();
+  await expect(strip).toHaveRole("status");
+  await expect(strip).toHaveAttribute("aria-live", "polite");
+  await expect(strip).toHaveText(
+    /Waiting for first output|Streaming output|Calling tools|Finalizing turn|Connecting to runtime/,
+  );
 
   // the strip disappears once the turn completes
   await expect(page.getByText("The capital of France is Paris.")).toBeVisible({
     timeout: 15_000,
   });
-  await expect(page.getByText("Streaming output…")).not.toBeVisible({ timeout: 15_000 });
+  await expect(strip).toHaveCount(0);
 });
 
 test("G8a: server-side interruption surfaces a stopped marker", async ({ page }) => {
@@ -434,10 +445,13 @@ test("G8c: 刷新后的续传回合仍能停止（无本地请求可 abort → �
   );
 
   await page.goto("/workspace/chats/e2e-session-1");
+  await waitForPromptVisible(page);
+  await expect(page.getByText("前半截答案")).toBeVisible();
 
   // 半截答复被认领为在途回合 → composer 出现停止按钮（本地 isResponding 为 false）。
   const stop = page.getByRole("button", { name: "Stop response" });
   await expect(stop).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-stream-phase="active"]')).toBeVisible();
 
   await stop.click();
 
@@ -448,4 +462,6 @@ test("G8c: 刷新后的续传回合仍能停止（无本地请求可 abort → �
 
   // 快照收敛后按钮回到发送态（停止不是一次性假动作）。
   await expect(stop).toBeHidden({ timeout: 15_000 });
+  await expect(page.locator("[data-stream-phase]")).toHaveCount(0);
+  await expect(page.getByText("前半截答案")).toBeVisible();
 });

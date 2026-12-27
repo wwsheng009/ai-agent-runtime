@@ -71,7 +71,7 @@ export function BackendConfigSettingsPage() {
     <div className="space-y-6">
       <ConfigEditorHeaderSection core={core} />
 
-      <ConfigImpactSection core={core} />
+      {!core.configUnavailable ? <ConfigImpactSection core={core} /> : null}
 
       <section className="space-y-3">
         <div className="grid gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[17rem_minmax(0,1fr)]">
@@ -138,9 +138,9 @@ export function BackendConfigSettingsPage() {
         </div>
       </section>
 
-      <ConfigPreviewSection core={core} />
+      {!core.configUnavailable ? <ConfigPreviewSection core={core} /> : null}
 
-      <ConfigUnsavedBar core={core} />
+      {!core.configUnavailable ? <ConfigUnsavedBar core={core} /> : null}
     </div>
   );
 }

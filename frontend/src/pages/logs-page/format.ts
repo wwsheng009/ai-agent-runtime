@@ -36,13 +36,13 @@ export function formatDetailValue(value: unknown, noneLabel: string) {
 export function levelTone(level?: string) {
   switch ((level ?? "").toLowerCase()) {
     case "error":
-      return "border-red-500/30 bg-red-500/10 text-red-200";
+      return "border-analytics-danger-border bg-analytics-danger-soft text-analytics-danger";
     case "warn":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-200";
+      return "border-analytics-warning-border bg-analytics-warning-soft text-analytics-warning";
     case "debug":
-      return "border-sky-500/30 bg-sky-500/10 text-sky-200";
+      return "border-analytics-info-border bg-analytics-info-soft text-analytics-info";
     case "info":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-200";
+      return "border-analytics-success-border bg-analytics-success-soft text-analytics-success";
     default:
       return "border-border bg-surface-soft text-muted-foreground";
   }
@@ -65,7 +65,7 @@ export function levelShortLabel(level?: string) {
 
 export function levelStatTone(level: RuntimeLogLevelKey) {
   if (level === "other") {
-    return "border-border bg-black/10 text-muted-foreground";
+    return "border-border bg-surface-soft text-muted-foreground";
   }
   return levelTone(level);
 }

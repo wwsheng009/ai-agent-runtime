@@ -3,7 +3,7 @@
 //
 // P0-3：9 个页签在 320px 宽下折成 4 行 → 改为「3 个一等公民 + 更多」。
 // - 条目 / 文件 / Git 变更常驻；
-// - 产物类 / 会话类 / 运维类收进更多菜单，单行横向滚动，禁止 flex-wrap；
+// - 按右栏实际宽度收起辅助图标和计数，保留单行主入口和更多菜单；
 // - 当前激活面若在更多里，触发按钮直接显示该面的图标与名称，避免"打开了却找不到"。
 
 import {
@@ -28,11 +28,11 @@ import {
 import { cn } from "@/lib/utils";
 
 const TAB_BASE =
-  "inline-flex shrink-0 items-center gap-2 rounded-control border px-2.5 py-1 text-base transition focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--workspace-sidebar-bg)]";
+  "inline-flex min-h-8 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-control border px-2.5 py-1 text-base transition focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--workspace-sidebar-bg)] max-md:min-h-11 @max-[26rem]:gap-1 @max-[26rem]:px-1.5 @max-[26rem]:text-sm";
 const TAB_IDLE =
   "border-white/10 bg-white/4 text-muted-foreground hover:border-white/16 hover:bg-white/8";
 const TAB_DISABLED =
-  "inline-flex shrink-0 items-center gap-2 rounded-control border border-white/8 bg-white/4 px-2.5 py-1 text-base text-muted-foreground opacity-60";
+  "border-white/8 bg-white/4 text-muted-foreground opacity-60";
 
 /** tone 只影响激活配色；没有专属 token 的面复用 `artifact`。 */
 const TONE_ACTIVE_CLASS: Record<WorkspacePanelSurfaceTone, string> = {
@@ -56,7 +56,7 @@ function surfaceTabClass(
   disabled: boolean,
 ) {
   if (disabled) {
-    return TAB_DISABLED;
+    return cn(TAB_BASE, TAB_DISABLED);
   }
   return cn(TAB_BASE, TAB_IDLE, active && TONE_ACTIVE_CLASS[spec.tone]);
 }
@@ -244,15 +244,15 @@ export function ArtifactPanelSurfaceTabs({
   }
 
   return (
-    <div className="border-b border-white/8 px-3 py-2.5">
-      <div className="flex min-w-0 items-center justify-between gap-3">
+    <div className="@container border-b border-white/8 px-3 py-2.5">
+      <div className="flex min-w-0 items-center justify-between gap-1 @min-[26rem]:gap-3">
         <div className="sr-only" id={titleId}>
           {t(activeSpec.labelKey as never) as string}
         </div>
         <div
           aria-label={tabListLabel ?? t("panels.artifacts.tabs.tabListLabel")}
           aria-orientation="horizontal"
-          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]"
+          className="flex min-w-0 flex-1 items-center gap-1 @min-[26rem]:gap-1.5"
           role="tablist"
         >
           {primarySpecs.map((spec, index) => {
@@ -273,7 +273,7 @@ export function ArtifactPanelSurfaceTabs({
                 }}
                 role="tab"
                 tabIndex={index === rovingPrimaryIndex ? 0 : -1}
-                title={disabledReason}
+                title={disabledReason ?? (t(spec.labelKey as never) as string)}
                 type="button"
                 onClick={() => {
                   if (!disabledReason) {
@@ -294,9 +294,11 @@ export function ArtifactPanelSurfaceTabs({
                   })
                 }
               >
-                <Icon size={14} />
-                {t(spec.labelKey as never) as string}
-                {badges?.[spec.id]}
+                <Icon aria-hidden="true" size={14} className="shrink-0 @max-[26rem]:hidden" />
+                <span className="truncate">{t(spec.labelKey as never) as string}</span>
+                {badges?.[spec.id] ? (
+                  <span className="@max-[26rem]:sr-only">{badges[spec.id]}</span>
+                ) : null}
               </button>
             );
           })}
@@ -328,17 +330,18 @@ export function ArtifactPanelSurfaceTabs({
               }}
               className={cn(
                 TAB_BASE,
+                "max-w-[9rem] @max-[26rem]:w-11",
                 activeSecondarySpec
                   ? TONE_ACTIVE_CLASS[activeSecondarySpec.tone]
                   : TAB_IDLE,
               )}
             >
               {ActiveSecondaryIcon ? (
-                <ActiveSecondaryIcon size={14} />
+                <ActiveSecondaryIcon aria-hidden="true" className="shrink-0" size={14} />
               ) : (
-                <MoreHorizontalIcon size={14} />
+                <MoreHorizontalIcon aria-hidden="true" className="shrink-0" size={14} />
               )}
-              <span>
+              <span className="truncate @max-[26rem]:sr-only">
                 {activeSecondarySpec
                   ? (t(activeSecondarySpec.labelKey as never) as string)
                   : (t("panels.artifacts.tabs.more") as string)}

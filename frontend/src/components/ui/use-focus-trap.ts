@@ -24,12 +24,14 @@ export function useFocusTrap<T extends HTMLElement>(
         ),
       ).filter(
         (element) =>
-          !element.closest("[hidden]") &&
-          element.getAttribute("aria-hidden") !== "true",
+          element.tabIndex >= 0 &&
+          !element.matches(':disabled, input[type="hidden"]') &&
+          !element.closest('[hidden], [inert], [aria-hidden="true"]') &&
+          (element.checkVisibility?.({ visibilityProperty: true }) ?? true),
       );
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") {
+      if (event.key !== "Tab" || event.defaultPrevented) {
         return;
       }
       const items = focusables();

@@ -163,6 +163,8 @@ function summaryForKind(
   if (kind === "web") {
     if (details.url) {
       parts.push({ type: "url", url: details.url });
+    } else if (details.query) {
+      parts.push({ type: "text", text: details.query });
     }
     return parts;
   }

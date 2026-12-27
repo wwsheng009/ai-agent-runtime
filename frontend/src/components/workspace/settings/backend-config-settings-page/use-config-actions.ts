@@ -23,6 +23,7 @@ import { type ConfigEditorState } from "./use-config-state";
 
 export function createConfigEditorActions(state: ConfigEditorState) {
   const {
+    configUnavailable,
     document,
     draftErrorCount,
     draftParsed,
@@ -41,6 +42,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
     setIsPreviewLoading,
     setIsRestarting,
     setIsSaving,
+    setLoadError,
     setMode,
     setPreviewDocument,
     setServiceError,
@@ -62,6 +64,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
       setMode(nextMode);
       return;
     }
+    if (configUnavailable) return;
 
     setIsModeSwitching(true);
     setError(null);
@@ -103,6 +106,8 @@ export function createConfigEditorActions(state: ConfigEditorState) {
       return;
     }
     setIsLoading(true);
+    setLoadError(null);
+    setStatusMessage(null);
     setError(null);
     try {
       const nextDocument = await getRuntimeConfigDocument();
@@ -112,7 +117,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
       setPreviewDocument(null);
       setStatusMessage(t("editor.messages.reloadedFromDisk"));
     } catch (loadError) {
-      setError(
+      setLoadError(
         loadError instanceof Error
           ? loadError.message
           : t("editor.messages.reloadFailed"),
@@ -123,6 +128,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
   }
 
   async function saveDocument(options?: { suppressStatusMessage?: boolean }) {
+    if (configUnavailable) return null;
     if (hasDraftErrors) {
       setError(t("editor.draftValidation.blocked", { count: draftErrorCount }));
       return null;
@@ -204,6 +210,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
   }
 
   async function generatePreview() {
+    if (configUnavailable) return;
     if (hasDraftErrors) {
       setError(t("editor.draftValidation.blocked", { count: draftErrorCount }));
       return;
@@ -237,6 +244,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
     skipConfirm?: boolean;
     refreshDocument?: boolean;
   }) {
+    if (configUnavailable) return false;
     if (
       !options?.skipConfirm &&
       !window.confirm(t("editor.messages.restartConfirm"))
@@ -260,8 +268,10 @@ export function createConfigEditorActions(state: ConfigEditorState) {
                 setDraftParsed(nextDocument.parsed);
                 setDraftRaw(nextDocument.raw);
                 setPreviewDocument(null);
-              } catch {
-                // ignore document refresh failures after restart
+              } catch (reason) {
+                setLoadError(
+                  reason instanceof Error ? reason.message : t("editor.messages.reloadFailed"),
+                );
               }
             }
             notifyRuntimeModelCatalogChanged();
@@ -287,6 +297,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
   }
 
   async function saveAndRestartDocument() {
+    if (configUnavailable) return;
     if (hasDraftErrors) {
       setError(t("editor.draftValidation.blocked", { count: draftErrorCount }));
       return;

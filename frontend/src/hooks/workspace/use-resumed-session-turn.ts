@@ -6,6 +6,7 @@ import { normalizeSessionId } from "@/lib/session-id";
 import {
   adoptResumedTurnInThread,
   releaseResumedTurnInThread,
+  threadHoldsResumedTurn,
 } from "@/lib/thread-state/resumed-turn";
 
 /**
@@ -23,6 +24,7 @@ export const RESUMED_TURN_HEARTBEAT_MS = 5_000;
 export type UseResumedSessionTurnOptions = {
   /** 当前选中的会话 id（路由 / 线程）。空串 = 无会话（草稿会话）。 */
   sessionId?: string;
+  selectedThread: Thread | undefined;
   /** `GET /runtime` 快照里的在途回合（见 use-session-runtime-state）。 */
   activeTurn: RuntimeSessionActiveTurn | null;
   /** 本地直连回合身份：非空说明本地 POST 拥有本回合，续传不得抢。 */
@@ -99,6 +101,7 @@ function updateSessionThread(
  */
 export function useResumedSessionTurn({
   sessionId,
+  selectedThread,
   activeTurn,
   localTurnId,
   localResponding,
@@ -123,6 +126,10 @@ export function useResumedSessionTurn({
   // 线程」的去重判定，不参与渲染；渲染侧的续传身份由 adoptable 直接派生，避免
   // 服务端快照收敛与本地状态之间出现第二份真相。
   const mountedRef = useRef<{ sessionId: string; turnId: string } | null>(null);
+  // 快照可能先于历史到达。只观察待认领的末条消息身份，不随流式正文逐帧重跑。
+  const tail = selectedThread?.messages.at(-1);
+  const unclaimedTailId =
+    tail?.role === "assistant" && !tail.runtimeTurnId ? tail.id : null;
 
   // 挂载 / 撤销是同一条状态机（挂载过谁 → 现在该挂谁），合并成一个 effect：
   // 分两条写时「服务端回合换了 id」这种转换会在旧回合撤销与新回合挂载之间留下
@@ -146,7 +153,7 @@ export function useResumedSessionTurn({
       );
       return;
     }
-    if (alreadyMounted) {
+    if (alreadyMounted && !unclaimedTailId) {
       return;
     }
     mountedRef.current = {
@@ -156,16 +163,18 @@ export function useResumedSessionTurn({
     setThreads((current) => {
       // 先撤销上一个（可能属于别的会话）的挂载，再挂新的：两条转换在同一个
       // setState 里完成，避免中间态渲染出「旧回合仍在 streaming」。
-      const released = mounted
+      const released = mounted && !alreadyMounted
         ? updateSessionThread(current, mounted.sessionId, (thread) =>
             releaseResumedTurnInThread(thread, mounted.turnId),
           )
         : current;
       return updateSessionThread(released, normalizedSessionId, (thread) =>
-        adoptResumedTurnInThread(thread, serverTurnId),
+        alreadyMounted && threadHoldsResumedTurn(thread, serverTurnId)
+          ? thread
+          : adoptResumedTurnInThread(thread, serverTurnId),
       );
     });
-  }, [adoptable, normalizedSessionId, serverTurnId, setThreads]);
+  }, [adoptable, normalizedSessionId, serverTurnId, setThreads, unclaimedTailId]);
 
   const resumedTurnId = adoptable ? serverTurnId : null;
 

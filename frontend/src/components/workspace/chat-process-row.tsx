@@ -200,7 +200,8 @@ export function ChatProcessRow({
           {content}
         </button>
       )}
-      {expandable && expanded ? (
+      {/* 工具行自带详情面板；不要让空容器抢占 aria-controls 指向的 id。 */}
+      {expandable && expanded && children != null ? (
         <div data-chat-row-panel={rowKind} id={panelId}>
           {children}
         </div>

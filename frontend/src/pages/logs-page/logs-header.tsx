@@ -116,8 +116,8 @@ export function LogsHeaderSection({
               <LogHeaderBadge
                 className={cn(
                   logFileExists
-                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-200"
-                    : "border-amber-500/25 bg-amber-500/10 text-amber-200",
+                    ? "border-analytics-success-border bg-analytics-success-soft text-analytics-success"
+                    : "border-analytics-warning-border bg-analytics-warning-soft text-analytics-warning",
                 )}
               >
               {logFileExists
@@ -264,9 +264,13 @@ export function LogsHeaderSection({
             {filePath || t("fileFallback")}
           </span>
           {streamError ? (
-            <span className="text-amber-200">{t("streamHint")} {streamError}</span>
+            <span className="text-analytics-warning">{t("streamHint")} {streamError}</span>
           ) : null}
-          {error ? <span className="text-red-200">{t("loadError")} {error}</span> : null}
+          {error ? (
+            <span className="text-analytics-danger">
+              {t("loadError")} {error}
+            </span>
+          ) : null}
         </div>
 
         {activeChips.length > 0 ? (

@@ -10,7 +10,7 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { buttonVariants } from "@/components/ui/button-variants";
 import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
 import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
 import { useAppSettings } from "@/core/settings";
+import { useDialogFocus } from "@/hooks/workspace/use-dialog-focus";
 import { type RuntimeSessionsSummary } from "@/hooks/workspace/use-runtime-sessions-data";
 import { type RuntimeClientIdentity } from "@/lib/runtime-client";
 import { type RuntimeTeamRun } from "@/lib/runtime-api";
@@ -90,6 +91,7 @@ export function SettingsDialog({
   const [activeSection, setActiveSection] =
     useState<SettingsSectionId>(defaultSection);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const titleId = useId();
 
   useEffect(() => {
     if (!open) {
@@ -110,6 +112,7 @@ export function SettingsDialog({
   }, [defaultSection, open]);
 
   useDialogLifecycle(open, onClose);
+  const panelRef = useDialogFocus(open);
 
   function handleResetDefaults() {
     if (!window.confirm(t("dialog.resetFrontendDefaultsConfirm"))) {
@@ -171,10 +174,20 @@ export function SettingsDialog({
 
   return (
     <DialogOverlay className="z-[120] backdrop-blur-sm" onDismiss={onClose}>
-      <DialogPanel className="max-w-6xl">
+      <DialogPanel
+        ref={panelRef}
+        aria-labelledby={titleId}
+        aria-modal="true"
+        className="max-w-6xl"
+        role="dialog"
+        tabIndex={-1}
+      >
         <div className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-3 sm:px-4">
           <div>
-            <h2 className="text-lg font-semibold tracking-[-0.03em] text-foreground">
+            <h2
+              className="text-lg font-semibold tracking-[-0.03em] text-foreground"
+              id={titleId}
+            >
               {t("dialog.title")}
             </h2>
             {resetNotice ? (
@@ -202,6 +215,7 @@ export function SettingsDialog({
             <Button
               variant="ghost"
               size="icon"
+              data-dialog-close
               onClick={onClose}
               aria-label={t("dialog.close")}
               title={t("dialog.close")}
