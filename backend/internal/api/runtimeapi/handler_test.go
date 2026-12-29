@@ -1422,10 +1422,7 @@ func TestAgentChat_EnableReAct_IncludesWorkspaceContextInModelRequest(t *testing
 	var sawWorkspaceSummary bool
 	var sawRuntimeSummary bool
 	for _, message := range request.Messages {
-		if message.Role != "system" {
-			continue
-		}
-		if strings.Contains(message.Content, "Environment context:") &&
+		if message.Role == "user" && types.IsRequestScopedContextMessage(message) &&
 			strings.Contains(message.Content, "<environment_context>") &&
 			strings.Contains(message.Content, "<cwd>"+tmpDir+"</cwd>") &&
 			strings.Contains(message.Content, "<shell>") &&
@@ -1433,6 +1430,10 @@ func TestAgentChat_EnableReAct_IncludesWorkspaceContextInModelRequest(t *testing
 			strings.Contains(message.Content, "<timezone>") {
 			sawEnvironmentContext = true
 		}
+		if message.Role != "system" {
+			continue
+		}
+		assert.NotContains(t, message.Content, "<environment_context>")
 		if strings.Contains(message.Content, "Shell guidance:") &&
 			strings.Contains(message.Content, "Detected user shell:") {
 			shellGuidance = message.Content
@@ -2744,7 +2745,7 @@ agents:
 	messages := provider.requests[0].Messages
 	foundSystem := false
 	foundDeveloper := false
-	foundUser := false
+	var users []types.Message
 	for _, message := range messages {
 		if message.Role == "system" && strings.Contains(message.Content, "Profile system prompt.") {
 			foundSystem = true
@@ -2754,18 +2755,27 @@ agents:
 			foundDeveloper = true
 			assert.Equal(t, "developer", message.Metadata["prompt_layer"])
 		}
-		if message.Role == "developer" && strings.Contains(message.Content, "Stay within the workspace boundary.") {
-			foundUser = true
-			assert.Equal(t, "user", message.Metadata["prompt_layer"])
+		if message.Role == "user" {
+			users = append(users, message)
+		} else {
+			assert.NotContains(t, message.Content, "Stay within the workspace boundary.")
+			assert.NotContains(t, message.Content, "<environment_context>")
 		}
 	}
 	assert.True(t, foundSystem, "expected structured system instruction message")
 	assert.True(t, foundDeveloper, "expected structured developer instruction message")
-	assert.True(t, foundUser, "expected structured user instruction message")
+	require.Len(t, users, 2)
+	assert.True(t, types.IsRequestScopedContextMessage(users[0]))
+	assert.Equal(t, "user", users[0].Metadata["prompt_layer"])
+	require.Len(t, users[0].ContentParts, 2)
+	assert.Contains(t, users[0].ContentParts[0].Text, "Stay within the workspace boundary.")
+	assert.Contains(t, users[0].ContentParts[1].Text, "<environment_context>")
+	assert.Equal(t, "hi", users[1].Content)
+	assert.False(t, types.IsRequestScopedContextMessage(users[1]))
 	layout, _ := provider.requests[0].Metadata["prompt_layout"].(string)
 	assert.Contains(t, layout, "[base/system]")
 	assert.Contains(t, layout, "[developer/developer]")
-	assert.Contains(t, layout, "[user/developer]")
+	assert.Contains(t, layout, "[user/user]")
 }
 
 func TestAgentChat_ProfileSetsSessionContext(t *testing.T) {
@@ -5282,7 +5292,9 @@ agents:
 	layout, _ := payload["prompt_layout"].(string)
 	assert.Contains(t, layout, "[base/system]")
 	assert.Contains(t, layout, "[developer/developer]")
-	assert.Contains(t, layout, "[user/developer]")
+	assert.Contains(t, layout, "[user/user]")
+	assert.Equal(t, 1, strings.Count(layout, "Stay within the workspace boundary."))
+	assert.Equal(t, 1, strings.Count(layout, "<environment_context>"))
 
 	fragments, ok := payload["fragments"].([]interface{})
 	require.True(t, ok)
@@ -5291,6 +5303,7 @@ agents:
 	instructionMessages, ok := payload["instruction_messages"].([]interface{})
 	require.True(t, ok)
 	require.Len(t, instructionMessages, 3)
+	assert.Equal(t, "user", instructionMessages[2].(map[string]interface{})["role"])
 }
 
 func TestReindexSearchIndex_CooldownReturnsRateLimit(t *testing.T) {

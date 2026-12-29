@@ -12,7 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -50,6 +52,53 @@ func (f *fakeToolExecutor) ExecuteTool(ctx context.Context, call types.ToolCall)
 		return result
 	}
 	return ToolResult{Error: "missing fake tool result"}
+}
+
+func TestToolLoopSessionUserContextIsRequestOnly(t *testing.T) {
+	prefix := prompt.SessionUserContext{Workspace: "rules", Environment: "environment"}
+	call := types.ToolCall{ID: "call_1", Name: "read_file"}
+	provider := &fakeProviderTurnExecutor{responses: []*ProviderTurnResponse{
+		{Message: &types.Message{Role: "assistant", ToolCalls: []types.ToolCall{call}}},
+		{Message: types.NewAssistantMessage("done")},
+		{Message: types.NewAssistantMessage("second answer")},
+	}}
+	var priced []int
+	req := ToolLoopRequest{
+		History:             prefix.Inject([]types.Message{*types.NewSystemMessage("base")}),
+		UserContext:         prefix,
+		Prompt:              "read",
+		Provider:            provider,
+		ToolExecutor:        &fakeToolExecutor{results: map[string]ToolResult{"read_file": {Content: "data"}}},
+		ActiveTurnMaxTokens: 100,
+		CountTokens: func(messages []types.Message) int {
+			priced = append(priced, len(messages))
+			require.Equal(t, *prefix.Message(), messages[1])
+			return len(messages)
+		},
+	}
+	first, err := ExecuteToolLoop(t.Context(), req)
+	require.NoError(t, err)
+	require.Len(t, first.History, 5)
+	require.Equal(t, "read", first.History[1].Content)
+	req.History, req.Prompt = first.History, "follow-up"
+	second, err := ExecuteToolLoop(t.Context(), req)
+	require.NoError(t, err)
+	require.Len(t, second.History, 7)
+	require.Equal(t, second.History, prompt.WithoutSessionUserContext(second.History))
+	require.Equal(t, []int{3, 5, 7}, priced)
+	require.Len(t, provider.requests, 3)
+	for i, request := range provider.requests {
+		msgs := request.Messages
+		require.Len(t, msgs, priced[i])
+		require.Equal(t, *prefix.Message(), msgs[1])
+		require.Equal(t, "read", msgs[2].Content)
+		require.Len(t, prompt.WithoutSessionUserContext(msgs), len(msgs)-1)
+		require.Equal(t, []int{1, 1, 2}[i], historyguard.CountUserTurnsSinceCompaction(msgs))
+		if i > 0 {
+			require.Equal(t, call.ID, msgs[3].ToolCalls[0].ID)
+			require.Equal(t, call.ID, msgs[4].ToolCallID)
+		}
+	}
 }
 
 func TestToolLoopProjectionIsolatesTypedToolData(t *testing.T) {

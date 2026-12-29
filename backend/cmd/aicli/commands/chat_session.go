@@ -27,6 +27,7 @@ import (
 	runtimeprofileinput "github.com/wwsheng009/ai-agent-runtime/internal/profileinput"
 	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/prompt/toolguidance"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
@@ -2998,15 +2999,12 @@ func composeDurableChatSystemPromptWithGuidanceForCWD(session *ChatSession, cwd 
 	lines := make([]string, 0, 7)
 	// FR-7 prompt 组合模式：replace（默认）保持既有顺序（profile 文本在
 	// 内置基础提示之前，逐字节不变）；append 把 profile 文本叠加在内置基础
-	// 提示（环境上下文 + agentguidance 等）之后。模式判定统一走
+	// 提示（agentguidance 等）之后。模式判定统一走
 	// profileinput，避免 CLI 自造第二套方言。
 	profilePrompt := strings.TrimSpace(session.SystemPromptText)
 	appendProfilePrompt := runtimeprofileinput.ProfilePromptModeIsAppend(session.ProfilePromptMode)
 	if profilePrompt != "" && !appendProfilePrompt {
 		lines = append(lines, profilePrompt)
-	}
-	if context := strings.TrimSpace(snapshot.ContextBlock); context != "" {
-		lines = append(lines, "Environment context:\n"+context)
 	}
 	guidanceFacts := chatSessionToolGuidanceFacts(session)
 	if guidance := strings.TrimSpace(runtimeprompt.RenderShellExecutionGuidanceFacts(guidanceFacts, snapshot.CapabilityGuidance)); guidance != "" {
@@ -3027,69 +3025,50 @@ func composeDurableChatSystemPromptWithGuidanceForCWD(session *ChatSession, cwd 
 	if guidance := strings.TrimSpace(runtimeprompt.RenderMultiAgentCollaborationGuidanceFacts(guidanceFacts)); guidance != "" {
 		lines = append(lines, guidance)
 	}
-	if instructions := renderLocalChatWorkspaceInstructions(cwd); instructions != "" {
-		lines = append(lines, instructions)
-	}
 	if profilePrompt != "" && appendProfilePrompt {
 		lines = append(lines, profilePrompt)
 	}
 	return strings.Join(lines, "\n\n")
 }
 
-// composeDurableChatSystemPromptHeadForCWD is the surface-independent part of
-// the durable prompt: profile text plus environment context, without any tool
-// guidance. Child agents inherit this head and render guidance from their own
-// resolved tool policy.
-func composeDurableChatSystemPromptHeadForCWD(session *ChatSession, cwd string) string {
+// Children inherit the profile without the parent's tool guidance. The
+// workspace and environment travel separately as user-level context.
+func composeChatSystemPromptHeadForCWD(session *ChatSession, _ string) string {
 	if session == nil {
 		return ""
 	}
-	snapshot := ensureSessionEnvironmentSnapshot(session, cwd)
-	lines := make([]string, 0, 3)
-	profilePrompt := strings.TrimSpace(session.SystemPromptText)
-	appendProfilePrompt := runtimeprofileinput.ProfilePromptModeIsAppend(session.ProfilePromptMode)
-	if profilePrompt != "" && !appendProfilePrompt {
-		lines = append(lines, profilePrompt)
-	}
-	if context := strings.TrimSpace(snapshot.ContextBlock); context != "" {
-		lines = append(lines, "Environment context:\n"+context)
-	}
-	if instructions := renderLocalChatWorkspaceInstructions(cwd); instructions != "" {
-		lines = append(lines, instructions)
-	}
-	if profilePrompt != "" && appendProfilePrompt {
-		lines = append(lines, profilePrompt)
-	}
-	return strings.Join(lines, "\n\n")
+	return strings.TrimSpace(session.SystemPromptText)
 }
 
-func composeChatSystemPromptHeadForCWD(session *ChatSession, cwd string) string {
-	return composeDurableChatSystemPromptHeadForCWD(session, cwd)
-}
-
-func renderLocalChatWorkspaceInstructions(workspacePath string) string {
-	layers, err := runtimeprompt.LoadWorkspaceInstructions(workspacePath, 0)
-	if err != nil || layers == nil || !layers.HasAny() {
-		return ""
+func localChatUserContext(session *ChatSession, workspace string) runtimeprompt.SessionUserContext {
+	if session == nil {
+		return runtimeprompt.SessionUserContext{}
 	}
-
-	parts := make([]string, 0, len(layers.Fragments))
-	for _, fragment := range layers.Fragments {
-		body := strings.TrimSpace(fragment.Body)
-		if body == "" {
-			continue
-		}
-		title := strings.TrimSpace(fragment.Title)
-		if title == "" {
-			parts = append(parts, body)
-			continue
-		}
-		parts = append(parts, title+":\n"+body)
+	if workspace = strings.TrimSpace(workspace); workspace == "" {
+		workspace = strings.TrimSpace(session.WorkspaceAnchor)
 	}
-	if len(parts) == 0 {
-		return ""
+	if workspace == "" {
+		workspace, _ = os.Getwd()
 	}
-	return "Agent instructions:\n\n" + strings.Join(parts, "\n\n")
+	env := ensureSessionEnvironmentSnapshot(session, workspace)
+	// Load files outside the shared session lock. Publish only the first
+	// snapshot, including a workspace that initially had no AGENTS.md.
+	ctx := chatRuntimeContextMapSnapshot(session)
+	if ctx == nil {
+		ctx = make(map[string]interface{})
+	}
+	_, frozen := ctx[sessionmeta.WorkspaceInstructions]
+	userContext := runtimehost.SessionUserContext(ctx, workspace, env.ContextBlock)
+	if _, loaded := ctx[sessionmeta.WorkspaceInstructions]; loaded && !frozen {
+		withRuntimeContextWrite(session, func(live map[string]interface{}) {
+			if existing, ok := live[sessionmeta.WorkspaceInstructions].(string); ok {
+				userContext.Workspace = existing
+			} else {
+				sessionmeta.Set(live, sessionmeta.WorkspaceInstructions, userContext.Workspace)
+			}
+		})
+	}
+	return userContext
 }
 
 // chatSessionToolGuidanceFacts derives tool-visibility facts from the session's

@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/profile"
@@ -406,6 +407,12 @@ func TestProjectMemoryWireDoesNotAccumulateAcrossContinuationsOrTurns(t *testing
 	defer a.Close()
 	a.GetContextManager().ProjectMemory = store
 	a.SetToolExecutionPolicy(NewToolExecutionPolicy([]string{"memory_search"}, false))
+	bus := events.NewBus()
+	a.SetEventBus(bus)
+	var finished []map[string]any
+	bus.Subscribe("llm.request.finished", func(e events.Event) {
+		finished = append(finished, e.Payload)
+	})
 	loop := NewReActLoop(a, runtime, &LoopReActConfig{
 		MaxSteps: 24, EnableToolCalls: true,
 	})
@@ -413,6 +420,8 @@ func TestProjectMemoryWireDoesNotAccumulateAcrossContinuationsOrTurns(t *testing
 	_, err = loop.RunWithSession(context.Background(), "Continue with the wire-stable memory task.", session)
 	require.NoError(t, err)
 	require.Len(t, wire, 21, "twenty tool continuations plus the terminal request")
+	require.Len(t, finished, 21)
+	require.Equal(t, "cold", finished[0]["prefix_reason"])
 
 	requests := make([]memoryWireRequest, 0, len(wire))
 	for len(wire) > 0 {
@@ -421,6 +430,10 @@ func TestProjectMemoryWireDoesNotAccumulateAcrossContinuationsOrTurns(t *testing
 	for index, request := range requests {
 		require.Equal(t, 1, wireMemoryProjectionCount(request),
 			"request %d must contain exactly one stable memory block", index+1)
+		if index > 0 {
+			require.Equal(t, "prefix_preserved", finished[index]["prefix_reason"], "step %d", index)
+			require.Equal(t, len(requests[index-1].Messages), finished[index]["prefix_items"])
+		}
 	}
 	for _, message := range session.GetMessages() {
 		require.False(t, types.IsProjectMemoryProjection(message),
@@ -432,6 +445,9 @@ func TestProjectMemoryWireDoesNotAccumulateAcrossContinuationsOrTurns(t *testing
 	require.Len(t, wire, 1, "the new turn should produce one terminal request")
 	require.Equal(t, 1, wireMemoryProjectionCount(<-wire),
 		"the new turn must rebuild one current block, not append the previous block")
+	require.Len(t, finished, 22)
+	require.Equal(t, "prefix_preserved", finished[21]["prefix_reason"])
+	require.Equal(t, len(requests[20].Messages), finished[21]["prefix_items"])
 }
 
 func wireMemoryProjectionCount(request memoryWireRequest) int {

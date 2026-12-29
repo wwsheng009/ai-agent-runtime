@@ -82,8 +82,15 @@ func (h *Handler) PreviewPromptLayout(w http.ResponseWriter, r *http.Request) {
 		model = resolveAgentModel(profileState, selectedConfig, h.llmRuntime)
 	}
 
-	layers := buildRuntimeInstructionLayers(profileState, workspacePath)
-	instructionMessages := buildRuntimeInstructionMessages(profileState, workspacePath, provider)
+	layers := buildRuntimeInstructionLayers(profileState)
+	instructionMessages := buildRuntimeInstructionMessages(profileState, provider)
+	workspaceLayers, _ := runtimeprompt.LoadWorkspaceInstructions(workspacePath, 0)
+	layers.Append(workspaceLayers)
+	userContext := runtimeprompt.SessionUserContext{
+		Workspace:   runtimeprompt.RenderWorkspaceInstructions(workspaceLayers),
+		Environment: runtimeprompt.RenderEnvironmentContextBlock(workspacePath),
+	}
+	instructionMessages = userContext.Inject(instructionMessages)
 	resp := promptLayoutPreviewResponse{
 		Provider:      provider,
 		Model:         model,

@@ -221,7 +221,7 @@ func (a *Agent) Orchestrate(ctx context.Context, req *OrchestrationRequest) (*Or
 			}
 		}
 
-		agentResult, err := a.runWithPreparedRoutes(ctx, a.buildRequest(req.Prompt, req.History, false, req.Context, req.ReasoningEffort, req.Thinking), result.RouteCandidates)
+		agentResult, err := a.runWithPreparedRoutes(ctx, a.buildRequest(req.Prompt, req.History, req.Context, req.ReasoningEffort, req.Thinking), result.RouteCandidates)
 		if err != nil {
 			return nil, err
 		}
@@ -715,6 +715,7 @@ func (a *Agent) callLLM(ctx context.Context, req *OrchestrationRequest) (*llm.LL
 	if req.DirectMessages == nil {
 		messages = append(messages, *types.NewUserMessage(req.Prompt))
 	}
+	messages = a.config.UserContext.Inject(messages)
 
 	metadata := types.NewMetadata()
 	populatePromptCacheMetadata(metadata, req.Context)

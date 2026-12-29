@@ -7,6 +7,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/planmode"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
@@ -38,6 +39,11 @@ func (h *Handler) prepareSessionAgentForRunPolicy(ctx context.Context, apiAgent 
 		if cfg.Options == nil {
 			cfg.Options = make(map[string]interface{})
 		}
+		// Actor submissions may bypass the HTTP prelude (resume, scheduled
+		// tasks). Use the same session snapshot in either case.
+		shellRuntime, _ := cfg.Options["shell_runtime"].(*runtimeexecutor.ShellRuntime)
+		env := ensureSessionEnvironmentSnapshot(session, sessionCtx.WorkspacePath, shellRuntime)
+		cfg.UserContext = sessionUserContext(session, sessionCtx.WorkspacePath, env.ContextBlock)
 		// The frozen prompt is the provider cache prefix. Reapply it on every
 		// turn; if this is the first run, anchor the composed prompt now.
 		frozenPrompt := strings.TrimSpace(sessionCtx.FrozenSystemPrompt)

@@ -11,6 +11,7 @@ import (
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/prompt/toolguidance"
+	"github.com/wwsheng009/ai-agent-runtime/internal/runtimehost"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 	"github.com/wwsheng009/ai-agent-runtime/internal/workspace"
@@ -25,9 +26,6 @@ const agentContextToolPolicyKey = "tool_guidance_policy"
 func buildAgentContextMessages(contextValues map[string]interface{}, workspaceCtx *workspace.WorkspaceContext) []types.Message {
 	guidanceFacts := agentContextToolGuidanceFacts(contextValues)
 	messages := make([]types.Message, 0, 5)
-	if environment := buildAgentEnvironmentContextMessage(contextValues); environment != nil {
-		messages = append(messages, *environment)
-	}
 	if directory := availableTeamsPromptMessage(contextValues); directory != "" {
 		messages = append(messages, *types.NewSystemMessage(directory))
 	}
@@ -64,13 +62,12 @@ func agentContextToolGuidanceFacts(contextValues map[string]interface{}) *runtim
 	return toolguidance.FactsFromPolicy(policy)
 }
 
-func buildAgentEnvironmentContextMessage(contextValues map[string]interface{}) *types.Message {
-	workspacePath := agentContextWorkspacePath(contextValues)
-	block := strings.TrimSpace(agentContextEnvironmentBlock(contextValues, workspacePath))
-	if block == "" {
-		return nil
+func sessionUserContext(session *chat.Session, workspacePath, environment string) runtimeprompt.SessionUserContext {
+	var ctx map[string]interface{}
+	if session != nil {
+		ctx = session.Metadata.Context
 	}
-	return types.NewSystemMessage("Environment context:\n" + block)
+	return runtimehost.SessionUserContext(ctx, workspacePath, environment)
 }
 
 func buildAgentShellGuidanceMessage(contextValues map[string]interface{}, facts *runtimeprompt.ToolGuidanceFacts) *types.Message {
@@ -105,27 +102,6 @@ func buildAgentTodosGuidanceMessage(facts *runtimeprompt.ToolGuidanceFacts) *typ
 		return nil
 	}
 	return types.NewSystemMessage(guidance)
-}
-
-func agentContextWorkspacePath(contextValues map[string]interface{}) string {
-	if len(contextValues) == 0 {
-		return ""
-	}
-	if value, ok := contextValues["workspace_path"].(string); ok {
-		return strings.TrimSpace(value)
-	}
-	return ""
-}
-
-func agentContextEnvironmentBlock(contextValues map[string]interface{}, workspacePath string) string {
-	if len(contextValues) > 0 {
-		if value, ok := contextValues[sessionmeta.EnvironmentContextBlock].(string); ok {
-			if block := strings.TrimSpace(value); block != "" {
-				return block
-			}
-		}
-	}
-	return strings.TrimSpace(runtimeprompt.RenderEnvironmentContextBlock(workspacePath))
 }
 
 // ensureSessionEnvironmentSnapshot freezes measured environment facts onto the

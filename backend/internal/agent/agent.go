@@ -20,6 +20,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/memory"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
+	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -41,15 +42,16 @@ type Config struct {
 	MaxRepeatedPollCalls int `yaml:"maxRepeatedPollCalls" json:"maxRepeatedPollCalls"`
 	DefaultMaxTokens     int `yaml:"defaultMaxTokens" json:"defaultMaxTokens"`
 	// A model-derived reservation is used for preflight, not an explicit wire cap.
-	InferredMaxTokens int                    `yaml:"-" json:"-"`
-	Temperature       float64                `yaml:"temperature" json:"temperature"`
-	SystemPrompt      string                 `yaml:"systemPrompt" json:"systemPrompt"`
-	EnableMemory      bool                   `yaml:"enableMemory" json:"enableMemory"`
-	EnablePlanning    bool                   `yaml:"enablePlanning" json:"enablePlanning"`
-	EnableSelfReflect bool                   `yaml:"enableSelfReflect" json:"enableSelfReflect"`
-	MemoryMaxSize     int                    `yaml:"memoryMaxSize" json:"memoryMaxSize"`
-	ArtifactStorePath string                 `yaml:"artifactStorePath" json:"artifactStorePath"`
-	Options           map[string]interface{} `yaml:"options" json:"options"`
+	InferredMaxTokens int                              `yaml:"-" json:"-"`
+	Temperature       float64                          `yaml:"temperature" json:"temperature"`
+	SystemPrompt      string                           `yaml:"systemPrompt" json:"systemPrompt"`
+	UserContext       runtimeprompt.SessionUserContext `yaml:"-" json:"-"`
+	EnableMemory      bool                             `yaml:"enableMemory" json:"enableMemory"`
+	EnablePlanning    bool                             `yaml:"enablePlanning" json:"enablePlanning"`
+	EnableSelfReflect bool                             `yaml:"enableSelfReflect" json:"enableSelfReflect"`
+	MemoryMaxSize     int                              `yaml:"memoryMaxSize" json:"memoryMaxSize"`
+	ArtifactStorePath string                           `yaml:"artifactStorePath" json:"artifactStorePath"`
+	Options           map[string]interface{}           `yaml:"options" json:"options"`
 }
 
 // Agent AI Agent
@@ -76,6 +78,7 @@ type Agent struct {
 	promptBuild             *PromptBuilder
 	toolPolicy              *ToolExecutionPolicy
 	lastMemoryToolRequest   *MemoryToolRequest
+	requestPrefix           requestPrefixState
 	toolHooks               ToolHooks
 	permEngine              *PermissionEngine
 	toolBroker              *ToolBroker
@@ -953,11 +956,8 @@ func (a *Agent) ListSkills() []*skill.Skill {
 	return skills
 }
 
-func (a *Agent) buildRequest(prompt string, history []types.Message, includePromptInHistory bool, contextValues map[string]interface{}, reasoningEffort string, thinking *types.ThinkingConfig) *types.Request {
+func (a *Agent) buildRequest(prompt string, history []types.Message, contextValues map[string]interface{}, reasoningEffort string, thinking *types.ThinkingConfig) *types.Request {
 	req := types.NewRequest(prompt)
-	if len(history) > 0 {
-		req.History = append(req.History, history...)
-	}
 	req.ReasoningEffort = types.ResolveReasoningEffort(reasoningEffort, contextValues, a.requestOptionsMetadata())
 	req.Thinking = types.CloneThinkingConfig(thinking)
 	for key, value := range contextValues {
@@ -970,10 +970,9 @@ func (a *Agent) buildRequest(prompt string, history []types.Message, includeProm
 		})
 	}
 	populatePromptCacheMetadata(req.Metadata, contextValues)
-	req.History = mergeConfiguredSystemPrompt(req.History, a.config.SystemPrompt)
-	if includePromptInHistory {
-		req.AddToHistory(*types.NewUserMessage(prompt))
-	}
+	// The skill executor appends the current prompt. It is not prior history,
+	// even when Run is called without a session.
+	req.History = a.config.UserContext.Inject(mergeConfiguredSystemPrompt(history, a.config.SystemPrompt))
 	return req
 }
 
@@ -1017,16 +1016,7 @@ func (a *Agent) runWithPreparedRoutes(ctx context.Context, req *types.Request, r
 
 // Run 执行 Agent（主要入口）
 func (a *Agent) Run(ctx context.Context, prompt string) (*Result, error) {
-	a.SetRunning(true)
-	defer a.SetRunning(false)
-
-	a.ClearErrors()
-	a.state.CurrentStep = 0
-
-	req := a.buildRequest(prompt, nil, true, nil, "", nil)
-
-	routes := a.skillRouter.RouteDirect(ctx, prompt)
-	return a.runWithPreparedRoutes(ctx, req, routes)
+	return a.RunWithHistory(ctx, prompt, nil)
 }
 
 // RunWithHistory 带历史记录执行
@@ -1037,7 +1027,7 @@ func (a *Agent) RunWithHistory(ctx context.Context, prompt string, history []typ
 	a.ClearErrors()
 	a.state.CurrentStep = 0
 
-	req := a.buildRequest(prompt, history, false, nil, "", nil)
+	req := a.buildRequest(prompt, history, nil, "", nil)
 
 	routes := a.skillRouter.RouteDirect(ctx, prompt)
 	return a.runWithPreparedRoutes(ctx, req, routes)
@@ -1051,7 +1041,7 @@ func (a *Agent) RunWithHistoryAndContext(ctx context.Context, prompt string, his
 	a.ClearErrors()
 	a.state.CurrentStep = 0
 
-	req := a.buildRequest(prompt, history, false, contextValues, "", nil)
+	req := a.buildRequest(prompt, history, contextValues, "", nil)
 
 	routes := a.skillRouter.RouteDirect(ctx, prompt)
 	return a.runWithPreparedRoutes(ctx, req, routes)

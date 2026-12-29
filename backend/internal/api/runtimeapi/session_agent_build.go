@@ -74,8 +74,8 @@ func (h *Handler) buildSessionAgentForContext(
 		Model:         agentModel,
 		RuntimeConfig: selectedConfig,
 	})
-	instructionMessages := buildRuntimeInstructionMessages(profileState, workspacePath, agentProvider)
-	instructionHeadMessages := buildRuntimeInstructionHeadMessages(profileState, workspacePath, agentProvider)
+	instructionMessages := buildRuntimeInstructionMessages(profileState, agentProvider)
+	instructionHeadMessages := buildRuntimeInstructionHeadMessages(profileState, agentProvider)
 	if rolePrompt != "" {
 		instructionMessages = runtimehost.MergeRolePromptIntoMessages(instructionMessages, rolePrompt)
 		instructionHeadMessages = runtimehost.MergeRolePromptIntoMessages(instructionHeadMessages, rolePrompt)

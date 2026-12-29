@@ -33,7 +33,7 @@ func TestEnsureSessionEnvironmentSnapshot_FreezeOnce(t *testing.T) {
 	}
 }
 
-func TestBuildAgentContextMessages_UsesFrozenEnvironmentBlock(t *testing.T) {
+func TestBuildAgentContextMessages_LeavesEnvironmentToUserPrefix(t *testing.T) {
 	contextValues := map[string]interface{}{
 		"workspace_path":                          `E:\projects\demo`,
 		sessionmeta.EnvironmentContextBlock:       "<environment_context>\n  <cwd>frozen</cwd>\n</environment_context>",
@@ -47,11 +47,10 @@ func TestBuildAgentContextMessages_UsesFrozenEnvironmentBlock(t *testing.T) {
 	if len(messages) == 0 {
 		t.Fatal("expected context messages")
 	}
-	foundEnv := false
 	foundShell := false
 	for _, message := range messages {
-		if strings.Contains(message.Content, "Environment context:") && strings.Contains(message.Content, "frozen") {
-			foundEnv = true
+		if strings.Contains(message.Content, "<environment_context>") {
+			t.Fatalf("environment duplicated into turn guidance: %s", message.Content)
 		}
 		if strings.Contains(message.Content, "Shell guidance:") && strings.Contains(message.Content, "Measured capability guidance (frozen).") {
 			foundShell = true
@@ -67,9 +66,6 @@ func TestBuildAgentContextMessages_UsesFrozenEnvironmentBlock(t *testing.T) {
 				t.Fatalf("runtime summary must not leak environment fact keys: %s", message.Content)
 			}
 		}
-	}
-	if !foundEnv {
-		t.Fatalf("expected frozen environment context message, got %#v", messages)
 	}
 	if !foundShell {
 		t.Fatalf("expected shell guidance with frozen capability, got %#v", messages)

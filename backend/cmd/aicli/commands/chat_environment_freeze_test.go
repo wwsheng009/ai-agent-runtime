@@ -47,8 +47,8 @@ func TestSessionEnvironmentSnapshot_FreezeOnceAndReuse(t *testing.T) {
 	if prompt1 != prompt2 {
 		t.Fatalf("durable prompt must be stable across compose calls\nfirst:\n%s\nsecond:\n%s", prompt1, prompt2)
 	}
-	if !strings.Contains(prompt1, "frozen-cwd") {
-		t.Fatalf("expected durable prompt to use frozen context, got:\n%s", prompt1)
+	if strings.Contains(prompt1, "frozen-cwd") || localChatUserContext(session, "").Environment != frozen {
+		t.Fatal("frozen environment must be in the user prefix only")
 	}
 	if !strings.Contains(prompt1, "frozen capability") {
 		t.Fatalf("expected durable prompt to use frozen capability guidance, got:\n%s", prompt1)
@@ -128,7 +128,7 @@ func TestComposeChatSystemPrompt_GoalDoesNotRewriteOutboundInstructions(t *testi
 	}
 }
 
-func TestBuildLocalChatSystemPrompt_LoadsWorkspaceAgentsAndIgnoresOverride(t *testing.T) {
+func TestLocalChatUserContext_LoadsWorkspaceAgentsAndIgnoresOverride(t *testing.T) {
 	homeDir := t.TempDir()
 	projectDir := t.TempDir()
 	workspace := filepath.Join(projectDir, "workspace")
@@ -154,12 +154,29 @@ func TestBuildLocalChatSystemPrompt_LoadsWorkspaceAgentsAndIgnoresOverride(t *te
 		SystemPromptText: "Profile instruction marker.",
 		RuntimeSession:   runtimechat.NewSession("tester"),
 	}
+	first := localChatUserContext(session, workspace)
+	if err := os.WriteFile(filepath.Join(workspace, "AGENTS.md"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := localChatUserContext(session, workspace); got != first {
+		t.Fatal("workspace edits changed the frozen session prefix")
+	}
 	for name, build := range map[string]func(*ChatSession, string) string{
 		"full": buildLocalChatSystemPrompt,
 		"head": buildLocalChatSystemPromptHead,
 	} {
 		t.Run(name, func(t *testing.T) {
-			prompt := build(session, workspace)
+			system := build(session, workspace)
+			if strings.Contains(system, "<environment_context>") || strings.Contains(system, "Agent instructions:") {
+				t.Fatal("workspace or environment leaked into system guidance")
+			}
+			messages := first.Inject([]runtimetypes.Message{
+				*runtimetypes.NewSystemMessage(system), *runtimetypes.NewUserMessage("ask"),
+			})
+			if len(messages) != 3 || !runtimeprompt.IsSessionUserContext(messages[1]) || messages[2].Content != "ask" {
+				t.Fatal("expected system, context user, real user")
+			}
+			prompt := system + "\n\n" + messages[1].Content
 			last := -1
 			for _, marker := range []string{
 				"Profile instruction marker.", "User instruction marker.",

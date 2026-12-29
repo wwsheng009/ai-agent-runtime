@@ -10,6 +10,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -85,7 +86,8 @@ type ToolResult struct {
 
 // ToolLoopRequest describes the prepared inputs required to replay provider tool calls.
 type ToolLoopRequest struct {
-	Session                              llm.SessionContext `json:"-"`
+	Session                              llm.SessionContext        `json:"-"`
+	UserContext                          prompt.SessionUserContext `json:"-"`
 	Prompt                               string
 	SubmittedMessage                     *types.Message // optional identified input, not duplicated in History
 	ExplicitImagePaths                   []string
@@ -131,7 +133,14 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		return nil, fmt.Errorf("provider is required")
 	}
 
-	history := cloneMessages(req.History)
+	history := cloneMessages(prompt.WithoutSessionUserContext(req.History))
+	// Price the model view, but keep the synthetic user out of turn counts,
+	// history compaction and the caller's canonical ToolLoopResult.
+	if count := req.CountTokens; count != nil && req.UserContext != (prompt.SessionUserContext{}) {
+		req.CountTokens = func(messages []types.Message) int {
+			return count(req.UserContext.Inject(messages))
+		}
+	}
 	if req.SubmittedMessage != nil || req.Prompt != "" {
 		msg := req.SubmittedMessage.Clone()
 		if msg == nil {
@@ -209,7 +218,7 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		binding := req.RequestProgress.BindRequest(req.ResolvedProvider, req.ResolvedModel, promptHistory)
 		turn, err := req.Provider.Complete(providerCtx, ProviderTurnRequest{
 			Session:   req.Session,
-			Messages:  cloneMessages(promptHistory),
+			Messages:  req.UserContext.Inject(cloneMessages(promptHistory)),
 			Tools:     cloneToolDefinitions(req.Tools),
 			Stream:    req.Stream,
 			Metadata:  cloneInterfaceMap(req.Metadata),

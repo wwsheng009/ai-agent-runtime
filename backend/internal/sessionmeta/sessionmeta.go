@@ -58,6 +58,9 @@ const (
 	// block. It is captured once (session create / first ensure) and reused so
 	// multi-turn history is not rewritten when host PATH/date facts change.
 	EnvironmentContextBlock = "environment_context_block"
+	// WorkspaceInstructions freezes the AGENTS.md portion of the user prefix.
+	// An empty string means the initial workspace had no instructions.
+	WorkspaceInstructions = "workspace_instructions"
 	// EnvironmentCapabilityGuidance is the session-frozen measured capability
 	// guidance text embedded in shell guidance.
 	EnvironmentCapabilityGuidance = "environment_capability_guidance"
@@ -80,7 +83,7 @@ const (
 	SystemPromptContractVersion = "system_prompt_contract_version"
 	// CurrentSystemPromptContractVersion must be bumped whenever the frozen
 	// instruction head can no longer be interpreted by the current runtime.
-	CurrentSystemPromptContractVersion = "mailbox-v2-20261214"
+	CurrentSystemPromptContractVersion = "session-user-context-v1"
 
 	// LaunchArgs 是本次启动进程传入的「可重放」旗标 token（已剔除会话目标、
 	// 一次性输入与敏感值）。会话列表要能在另一个终端里以同样的启动参数重新

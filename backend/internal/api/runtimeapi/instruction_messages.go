@@ -9,12 +9,12 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
-func buildRuntimeInstructionMessages(profileState *profileRuntimeState, workspacePath, provider string) []types.Message {
-	layers := buildRuntimeInstructionLayers(profileState, workspacePath)
+func buildRuntimeInstructionMessages(profileState *profileRuntimeState, provider string) []types.Message {
+	layers := buildRuntimeInstructionLayers(profileState)
 	compiled := layers.CompileInstructionMessages(provider)
 	// FR-7 prompt 组合模式：replace（默认）保持既有顺序（profile 组合在前，
 	// 内置基础指令追加其后）；append 把内置基础指令提到最前，profile 组合
-	// （system→role→tools）与 workspace 指令依次叠加在后。
+	// （system→role→tools）叠加在后。AGENTS.md 单独进入会话 user 上下文。
 	if profilePromptModeIsAppend(profileState) {
 		return withAppendModeGuidanceOrder(compiled)
 	}
@@ -24,8 +24,8 @@ func buildRuntimeInstructionMessages(profileState *profileRuntimeState, workspac
 // buildRuntimeInstructionHeadMessages compiles only the surface-independent
 // profile layers: no task-difficulty or multi-agent collaboration guidance.
 // Child agents inherit this head and render guidance from their own tool policy.
-func buildRuntimeInstructionHeadMessages(profileState *profileRuntimeState, workspacePath, provider string) []types.Message {
-	layers := buildRuntimeInstructionLayers(profileState, workspacePath)
+func buildRuntimeInstructionHeadMessages(profileState *profileRuntimeState, provider string) []types.Message {
+	layers := buildRuntimeInstructionLayers(profileState)
 	return layers.CompileInstructionMessages(provider)
 }
 
@@ -36,18 +36,13 @@ func profilePromptModeIsAppend(profileState *profileRuntimeState) bool {
 	return runtimeprofileinput.ProfilePromptModeIsAppend(profileState.Resolved.PromptMode)
 }
 
-func buildRuntimeInstructionLayers(profileState *profileRuntimeState, workspacePath string) *runtimeprompt.Layers {
+func buildRuntimeInstructionLayers(profileState *profileRuntimeState) *runtimeprompt.Layers {
 	layers := runtimeprompt.NewLayers()
 	if profileState != nil {
 		layers.Append(profileState.PromptLayers)
-		// Preserve text-only profiles before appending AGENTS layers; otherwise
-		// those layers would suppress the legacy PromptText fallback.
 		if !layers.HasAny() {
 			layers.AddLayer(runtimeprompt.LayerBase, "", profileState.PromptText, "")
 		}
-	}
-	if workspaceLayers, err := runtimeprompt.LoadWorkspaceInstructions(workspacePath, 0); err == nil && workspaceLayers != nil {
-		layers.Append(workspaceLayers)
 	}
 	return layers
 }
@@ -152,7 +147,7 @@ func withDelegationGuidance(messages []types.Message) []types.Message {
 
 // withAppendModeGuidanceOrder 实现 FR-7 append 模式：内置基础指令
 // （difficulty + collaboration guidance）置于最前，profile 组合
-// （system→role→tools）与 workspace 指令依次叠加在后。
+// （system→role→tools）叠加在后。
 //
 // 首条 system 片段与内置基础合并为同一条 system 消息（消息结构不变，仅顺序
 // 调整），其余片段（developer/user 层）保持原有相对顺序。

@@ -8,9 +8,23 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 )
+
+// SessionUserContext freezes even an empty AGENTS.md set. The environment
+// comes from the host's existing session snapshot, never a separate probe.
+func SessionUserContext(ctx map[string]interface{}, path, environment string) prompt.SessionUserContext {
+	workspace, frozen := ctx[sessionmeta.WorkspaceInstructions].(string)
+	if !frozen {
+		if layers, err := prompt.LoadWorkspaceInstructions(path, 0); err == nil {
+			workspace = prompt.RenderWorkspaceInstructions(layers)
+			sessionmeta.Set(ctx, sessionmeta.WorkspaceInstructions, workspace)
+		}
+	}
+	return prompt.SessionUserContext{Workspace: workspace, Environment: environment}
+}
 
 // SessionContext 是 actor 构建期从会话元数据派生的执行上下文（纯数据）。
 //

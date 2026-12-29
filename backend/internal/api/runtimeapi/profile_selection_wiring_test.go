@@ -53,7 +53,7 @@ func newPromptModeTestState(mode string) *profileRuntimeState {
 // FR-7 append：内置基础指令在前，profile 组合叠加在后，且 profile 文本仍必须
 // 出现在首条 system 指令中（否则 agentConfig.SystemPrompt 会丢 profile）。
 func TestBuildRuntimeInstructionMessages_AppendPlacesGuidanceBeforeProfile(t *testing.T) {
-	messages := buildRuntimeInstructionMessages(newPromptModeTestState(profilesys.PromptModeAppend), "", "openai")
+	messages := buildRuntimeInstructionMessages(newPromptModeTestState(profilesys.PromptModeAppend), "openai")
 	if len(messages) == 0 {
 		t.Fatal("expected instruction messages")
 	}
@@ -70,7 +70,7 @@ func TestBuildRuntimeInstructionMessages_AppendPlacesGuidanceBeforeProfile(t *te
 
 // FR-7 replace（默认）：保持既有顺序（profile 在前，内置基础指令追加其后）。
 func TestBuildRuntimeInstructionMessages_ReplaceKeepsProfileBeforeGuidance(t *testing.T) {
-	messages := buildRuntimeInstructionMessages(newPromptModeTestState(""), "", "openai")
+	messages := buildRuntimeInstructionMessages(newPromptModeTestState(""), "openai")
 	if len(messages) == 0 {
 		t.Fatal("expected instruction messages")
 	}
@@ -84,8 +84,8 @@ func TestBuildRuntimeInstructionMessages_ReplaceKeepsProfileBeforeGuidance(t *te
 
 // 未声明模式时与显式 replace 逐字节一致（NFR-1 零变化）。
 func TestBuildRuntimeInstructionMessages_UnknownModeBehavesAsReplace(t *testing.T) {
-	implicit := buildRuntimeInstructionMessages(newPromptModeTestState(""), "", "openai")
-	explicit := buildRuntimeInstructionMessages(newPromptModeTestState(profilesys.PromptModeReplace), "", "openai")
+	implicit := buildRuntimeInstructionMessages(newPromptModeTestState(""), "openai")
+	explicit := buildRuntimeInstructionMessages(newPromptModeTestState(profilesys.PromptModeReplace), "openai")
 	if len(implicit) != len(explicit) {
 		t.Fatalf("mode-less and replace mode must agree: %d vs %d messages", len(implicit), len(explicit))
 	}
@@ -98,7 +98,7 @@ func TestBuildRuntimeInstructionMessages_UnknownModeBehavesAsReplace(t *testing.
 
 // 无 profile 的纯内置路径不受影响（零变化）。
 func TestBuildRuntimeInstructionMessages_WithoutProfileKeepsGuidanceOnly(t *testing.T) {
-	messages := buildRuntimeInstructionMessages(nil, "", "openai")
+	messages := buildRuntimeInstructionMessages(nil, "openai")
 	if len(messages) == 0 {
 		t.Fatal("expected built-in guidance message")
 	}

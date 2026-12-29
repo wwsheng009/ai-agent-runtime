@@ -2834,7 +2834,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			Observations:             observations,
 			CountTokens:              countTokens,
 			ActiveGoalGuidance:       optionString(loop.agent.config.Options, "active_goal_guidance"),
-			PromptBudget:             contextBudget.PromptBudget,
+			PromptBudget:             loop.agent.config.UserContext.HistoryBudget(contextBudget.PromptBudget, countTokens),
 			PromptBudgetSource:       contextBudget.BudgetSource,
 			PromptBudgetSourceDetail: contextBudget.BudgetSourceDetail,
 			// Allow Build-time keepRecent/trim/summary only under prompt pressure.
@@ -2916,6 +2916,10 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		}
 	}
 	var preflightMetadata map[string]interface{}
+	// Project the stable user prefix only after history management so it can
+	// neither start a turn nor be summarized as user intent. Preflight and the
+	// provider must see (and budget for) exactly the same messages.
+	managedHistory = loop.agent.config.UserContext.Inject(managedHistory)
 	managedHistory, preflightMetadata, err = loop.enforcePromptPreflightWithTools(traceID, sessionID, step, managedHistory, availableTools, remainingBudget, promptCacheEpoch)
 	if reason := preflightMetadata["memory_skip_reason"]; reason != nil && memoryMetrics != nil {
 		memoryMetrics["skip_reason"] = reason
@@ -2924,10 +2928,11 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		// No projection was sent. Recovery must compact the source epoch.
 		return "", action, nil, err
 	}
-	if boolValue(preflightMetadata["prompt_cache_epoch_break"]) || promptHistoryPrefixChanged(history, managedHistory) {
+	replayHistory := runtimeprompt.WithoutSessionUserContext(managedHistory)
+	if boolValue(preflightMetadata["prompt_cache_epoch_break"]) || promptHistoryPrefixChanged(history, replayHistory) {
 		promptPrefixRewritten = true
 	}
-	action.promptHistory = reusablePromptHistory(history, managedHistory)
+	action.promptHistory = reusablePromptHistory(history, replayHistory)
 	action.toolSchemaTokens = estimateToolDefinitionTokens(loop.llmRuntime, availableTools)
 	// The fingerprint of the exact tool surface sent with this request (frozen
 	// surface + turn-pinned/routing overlays). The mid-turn context projection
@@ -2947,6 +2952,14 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	logicalTurnID := traceID
 	llmRequestID := "llm_req_" + uuid.NewString()
 	turnID := TurnIDFromContext(ctx)
+	previousPrefix := loop.agent.beginRequestPrefix(requestPrefixWindow{
+		session: sessionID, provider: requestProvider, model: requestModel,
+		window: loop.requestProgress.WindowID,
+	})
+	var recallAnchor recallPosition
+	if loop.forkAudit == nil && manager != nil && manager.ProjectMemory != nil {
+		managedHistory, recallAnchor = positionProjectMemory(managedHistory, previousPrefix.recall)
+	}
 
 	// 构建请求
 	req := &llm.LLMRequest{
@@ -3405,6 +3418,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	callCtx = loop.agent.observeMemoryToolRequest(callCtx, req, toolsFrozen)
 	memoryTurn := firstNonEmptyTrimmed(turnID, traceID)
 	callCtx, memoryAttempt := guardMemoryRequest(callCtx, loop.agent, req.Messages, sessionID, memoryTurn)
+	callCtx, prefixAttempt := llm.WithRequestPrefixAttempt(callCtx, previousPrefix.wire, previousPrefix.requestID)
 	loop.emitRuntimeEvent("llm.request.started", sessionID, "", requestPayload)
 	// 每次真正发起调用前重置首字计时起点：降级/预算升级重试是新的尝试，
 	// 上一轮的增量不应计入本轮 TTFT。
@@ -3638,6 +3652,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 				finishedPayload["terminal_finish_reason"] = finishReason
 			}
 		}
+		prefixAttempt.AddDiagnostics(finishedPayload)
 		loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
 		return "", nil, discarded, err
 	}
@@ -3645,6 +3660,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		emitChunk(llm.StreamChunk{Type: llm.EventTypeText, Content: tail})
 	}
 	if memoryAttempt.Revoked() {
+		recallAnchor = recallPosition{}
 		action.promptHistory = types.WithoutProjectMemory(action.promptHistory)
 		requestCacheEpoch++
 		action.Metadata["prompt_cache_epoch"] = requestCacheEpoch
@@ -3807,6 +3823,8 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	}
 	// Exactly one success per logical llm_request_id, independent of tool
 	// count, transport retries, or whether the provider returned token usage.
+	prefixAttempt.AddDiagnostics(finishedPayload)
+	loop.agent.commitRequestPrefix(previousPrefix, llmRequestID, prefixAttempt.Snapshot(), recallAnchor)
 	loop.publishRequestProgress(loop.requestProgress.CommitRequest(binding))
 	if loop.roundLimit > 0 {
 		loop.requestProgress.AddEventSnapshot(finishedPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
@@ -7863,8 +7881,9 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	model = loop.requestModel()
 
 	recoveryTools, _ := loop.agent.RevalidateToolSurface(frozenTurnToolSurface(ctx), toolWhitelist)
-	messageTokens := loop.llmRuntime.CountMessagesTokens(history)
-	projectedTokens, projection := loop.projectPromptTokens(history, messageTokens, estimateToolDefinitionTokens(loop.llmRuntime, recoveryTools), ToolDefinitionsFingerprint(recoveryTools), promptCacheEpoch)
+	projectedHistory := loop.agent.config.UserContext.Inject(history)
+	messageTokens := loop.llmRuntime.CountMessagesTokens(projectedHistory)
+	projectedTokens, projection := loop.projectPromptTokens(projectedHistory, messageTokens, estimateToolDefinitionTokens(loop.llmRuntime, recoveryTools), ToolDefinitionsFingerprint(recoveryTools), promptCacheEpoch)
 	startedPayload := map[string]interface{}{
 		"session_id":    sessionID,
 		"trace_id":      traceID,
@@ -7918,7 +7937,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		Mode:                  compactruntime.ModeAuto,
 		Force:                 true,
 		History:               cloneMessageHistory(history),
-		ReplacementTokenLimit: compactRecoveryMessageTokenLimit(budgetMetadata),
+		ReplacementTokenLimit: loop.agent.config.UserContext.HistoryBudget(compactRecoveryMessageTokenLimit(budgetMetadata), loop.llmRuntime.CountMessagesTokens),
 		Phase:                 compactruntime.PhasePreTurn,
 		CountTokens: func(messages []types.Message) int {
 			return estimatePromptMessageTokens(loop.llmRuntime, messages)
@@ -8033,11 +8052,12 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	if inputBudget <= 0 {
 		inputBudget = budget.PromptBudget
 	}
-	messageTokens := estimatePromptMessageTokens(loop.llmRuntime, history)
+	projectedHistory := loop.agent.config.UserContext.Inject(history)
+	messageTokens := estimatePromptMessageTokens(loop.llmRuntime, projectedHistory)
 	// Trigger on the anchored projection (provider anchor + estimated delta).
 	// The observed usage parameter is only an eligibility input; the raw
 	// estimate is not allowed to gate the trigger (2026-10-11 incident).
-	promptTokens, projection := loop.projectPromptTokens(history, messageTokens, toolSchemaTokens, toolFingerprint, promptCacheEpoch)
+	promptTokens, projection := loop.projectPromptTokens(projectedHistory, messageTokens, toolSchemaTokens, toolFingerprint, promptCacheEpoch)
 	turnLimitReached := reason != "context_limit" &&
 		!historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) &&
 		loop.requestProgress.LimitReached(history, loop.requestTarget, "turn", budget.ModelCapabilityAutoCompactRoundLimit)
@@ -8050,6 +8070,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	if replacementTokenLimit <= 0 {
 		replacementTokenLimit = 1
 	}
+	replacementTokenLimit = loop.agent.config.UserContext.HistoryBudget(replacementTokenLimit, loop.llmRuntime.CountMessagesTokens)
 	provider := loop.requestProvider()
 	model := loop.requestModel()
 	phase = firstNonEmptyTrimmed(phase, compactruntime.PhaseMidTurn)

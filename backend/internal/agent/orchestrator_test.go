@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 	"github.com/wwsheng009/ai-agent-runtime/internal/workspace"
@@ -216,6 +218,29 @@ func TestAgent_Orchestrate_UsesWorkspaceSummaryInLLMMode(t *testing.T) {
 	}
 }
 
+func TestAgentRunSessionUserContextWithSkill(t *testing.T) {
+	provider := &SequenceLLMProvider{name: "mock", responses: []*llm.LLMResponse{{Content: "done"}}}
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "mock", DefaultProvider: "mock"})
+	require.NoError(t, runtime.RegisterProvider("mock", provider))
+	prefix := prompt.SessionUserContext{Workspace: "workspace instructions", Environment: "frozen environment"}
+	a := NewAgentWithLLM(&Config{Name: "test", Model: "mock", UserContext: prefix}, nil, runtime)
+	defer a.Close()
+	require.NoError(t, a.RegisterSkill(&skill.Skill{
+		Name: "search_docs", Description: "Search docs", SystemPrompt: "Use the docs.",
+		Triggers: []skill.Trigger{{Type: "keyword", Values: []string{"search"}, Weight: 1}},
+	}))
+	_, err := a.Run(t.Context(), "search docs")
+	require.NoError(t, err)
+	require.Len(t, provider.requests, 1)
+	var users []string
+	for _, message := range provider.requests[0].Messages {
+		if message.Role == "user" {
+			users = append(users, message.Content)
+		}
+	}
+	require.Equal(t, []string{prefix.Message().Content, "search docs"}, users)
+}
+
 func TestAgent_buildRequest_PopulatesPromptCacheMetadata(t *testing.T) {
 	agent := NewAgent(&Config{
 		Name:             "test-agent",
@@ -223,7 +248,7 @@ func TestAgent_buildRequest_PopulatesPromptCacheMetadata(t *testing.T) {
 		DefaultMaxTokens: 256,
 	}, nil)
 
-	req := agent.buildRequest("hello", nil, false, map[string]interface{}{
+	req := agent.buildRequest("hello", nil, map[string]interface{}{
 		"session_id":       "session-123",
 		"conversation_id":  "conversation-456",
 		"prompt_cache_key": "custom-cache-key",

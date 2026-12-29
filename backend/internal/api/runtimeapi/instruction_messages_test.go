@@ -10,7 +10,7 @@ import (
 )
 
 func TestBuildRuntimeInstructionMessages_IncludesTaskDifficultyGuidanceWithoutProfile(t *testing.T) {
-	messages := buildRuntimeInstructionMessages(nil, "", "codex")
+	messages := buildRuntimeInstructionMessages(nil, "codex")
 	if len(messages) == 0 {
 		t.Fatal("expected runtime instruction message")
 	}
@@ -26,7 +26,7 @@ func TestBuildRuntimeInstructionMessages_IncludesTaskDifficultyGuidanceWithoutPr
 func TestBuildRuntimeInstructionMessages_PreservesPromptTextAndAddsTaskDifficultyGuidance(t *testing.T) {
 	messages := buildRuntimeInstructionMessages(&profileRuntimeState{
 		PromptText: "Profile system prompt.",
-	}, "", "codex")
+	}, "codex")
 	content := primarySystemInstructionContent(messages)
 	if !strings.Contains(content, "Profile system prompt.") {
 		t.Fatalf("expected profile prompt text, got:\n%s", content)
@@ -43,7 +43,7 @@ func TestBuildRuntimeInstructionMessages_AddsTaskDifficultyGuidanceToStructuredL
 
 	messages := buildRuntimeInstructionMessages(&profileRuntimeState{
 		PromptLayers: layers,
-	}, "", "codex")
+	}, "codex")
 	content := primarySystemInstructionContent(messages)
 	if !strings.Contains(content, "Profile system prompt.") {
 		t.Fatalf("expected structured profile prompt, got:\n%s", content)
@@ -59,7 +59,7 @@ func TestBuildRuntimeInstructionMessages_AddsTaskDifficultyGuidanceToStructuredL
 func TestBuildRuntimeInstructionMessages_IncludesMultiAgentCollaborationGuidanceOnce(t *testing.T) {
 	messages := buildRuntimeInstructionMessages(&profileRuntimeState{
 		PromptText: "Profile system prompt.",
-	}, "", "codex")
+	}, "codex")
 	content := primarySystemInstructionContent(messages)
 	if !strings.Contains(content, "Multi-agent collaboration guidance:") {
 		t.Fatalf("expected collaboration guidance, got:\n%s", content)
@@ -113,12 +113,16 @@ func TestBuildRuntimeInstructionMessages_LoadsAgentsAfterProfile(t *testing.T) {
 						path = workspace
 					}
 					for _, head := range []bool{false, true} {
-						messages := buildRuntimeInstructionMessages(state, path, provider)
+						messages := buildRuntimeInstructionMessages(state, provider)
 						if head {
-							messages = buildRuntimeInstructionHeadMessages(state, path, provider)
+							messages = buildRuntimeInstructionHeadMessages(state, provider)
 						}
+						messages = sessionUserContext(nil, path, "env").Inject(messages)
 						var parts []string
 						for _, message := range messages {
+							if strings.Contains(message.Content, "User instruction marker.") && !runtimeprompt.IsSessionUserContext(message) {
+								t.Fatalf("workspace instructions elevated to %s", message.Role)
+							}
 							parts = append(parts, message.Content)
 						}
 						content := strings.Join(parts, "\n\n")

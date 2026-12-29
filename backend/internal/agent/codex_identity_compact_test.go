@@ -40,6 +40,7 @@ func TestCodexWebSocketAutoCompactWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rt.RegisterProvider("p", provider))
 	cfg := &Config{Name: "tester", Provider: "p", Model: "m", MaxSteps: 3, Options: map[string]any{"stream": true}}
+	cfg.UserContext.Environment = "workspace prefix"
 	worker := NewAgentWithLLM(cfg, &MockSequenceMCPManager{output: "log evidence"}, rt)
 	defer worker.Close()
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("thread")}
@@ -62,8 +63,8 @@ func TestCodexWebSocketAutoCompactWindow(t *testing.T) {
 	require.NotEmpty(t, history)
 	require.True(t, types.IsCompactionMessage(history[0]))
 	input := frames[1].Body["input"].([]any)
-	require.GreaterOrEqual(t, len(input), 2)
-	for i, text := range []string{history[0].Content, "investigate"} {
+	require.GreaterOrEqual(t, len(input), 3)
+	for i, text := range []string{"workspace prefix", history[0].Content, "investigate"} {
 		item := input[i].(map[string]any)
 		require.Equal(t, "user", item["role"])
 		require.Contains(t, fmt.Sprint(item["content"]), text)
@@ -143,6 +144,7 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		return request
 	}
 	if scenario == "mid_turn" {
+		worker.config.UserContext.Environment = "stable workspace context"
 		session.messages = []types.Message{*types.NewUserMessage("first task"), *types.NewAssistantMessage("old raw answer")}
 	}
 	run("first-turn", "Investigate the logs")
@@ -172,7 +174,8 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 				}
 			}
 			require.GreaterOrEqual(t, len(users), 2)
-			require.Contains(t, users[0], "Log checkpoint recorded.")
+			require.Contains(t, users[0], "stable workspace context")
+			require.Contains(t, users[1], "Log checkpoint recorded.")
 			require.Equal(t, 1, strings.Count(string(request.Input), "Log checkpoint recorded."))
 			require.NotContains(t, string(request.Input), "old raw answer")
 		}

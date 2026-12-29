@@ -1946,14 +1946,14 @@ func TestRestoreLocalRuntimeHostTeamState_ReplaysTerminalTeamStateWithoutDuplica
 func TestComposeLocalChatSystemPrompt_IncludesWorkspaceGuidance(t *testing.T) {
 	session := &ChatSession{SystemPromptText: "Base prompt."}
 	got := composeLocalChatSystemPrompt(session, nil, `E:\projects\ai\ai-gateway`)
+	require.NotContains(t, got, "<environment_context>")
+	env := localChatUserContext(session, `E:\projects\ai\ai-gateway`).Environment
+	require.Contains(t, env, `<cwd>E:\projects\ai\ai-gateway</cwd>`)
+	require.Contains(t, env, "<current_date>")
+	require.Contains(t, env, "<timezone>")
 
 	for _, want := range []string{
 		"Base prompt.",
-		"Environment context:",
-		"<environment_context>",
-		"<cwd>E:\\projects\\ai\\ai-gateway</cwd>",
-		"<current_date>",
-		"<timezone>",
 		"Shell guidance:",
 		"Detected user shell:",
 		"File editing guidance:",

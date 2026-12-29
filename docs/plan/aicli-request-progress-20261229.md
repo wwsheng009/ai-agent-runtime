@@ -135,6 +135,10 @@ type ConversationWindow struct {
 
 [CLI 切换预检](../../backend/cmd/aicli/commands/chat_model_switch.go) 在修改选择前对目标路由运行本地 `Project()`，失败保留原选择。它不发请求，也不保证实际目标的预算或服务端能力。[前缀比较](../../backend/internal/llm/request_prefix.go) 在方言与隐私策略生效后、WS 增量化前进行，比较完整出站项及静态字段的摘要。旧窗口、已淘汰条目和较早尝试的迟到回执不能覆盖新基线。
 
+**如何读 Actor 的相邻请求比较**：[Actor 路径](../../backend/internal/agent/request_prefix.go)只保留上一次成功请求的摘要，不使用 CLI 的多路由缓存。失败请求可以比较，但不覆盖基线。撤回未消费的输入可推进 `prompt_cache_epoch`，重试仍比对上次成功请求；回退历史或提交压缩换窗后从 `cold` 开始。每轮重新选择记忆，只有本轮再次选中且正文相同的动态召回才沿用原来的用户消息位置。
+
+在 HTTP 调试信息 `_request_debug` 或 `llm.request.finished` 中，先用 `prefix_previous_request_id` 确认比较对象，再读 `prefix_items / previous_items`（匹配的完整出站项数 / 上次总项数）。`layout_changed` 表示指令、工具等布局变化；`input_changed` 时，`prefix_first_changed_index` 和可选的 `prefix_first_changed_part` 从 0 计数。例如 Gemini 的 `0/3`、索引 `0`、part `4` 表示前四个 part 仍相同，但第一个 `contents` 项已不完整匹配。它不表示缓存读取为零；缓存用量只看上游回报。见[流式及非流式回归](../../backend/internal/chat/actor_request_prefix_test.go)。
+
 ### 4.2 身份与失效条件
 
 ```text

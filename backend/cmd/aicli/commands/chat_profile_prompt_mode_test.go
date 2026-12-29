@@ -23,7 +23,7 @@ func newProfilePromptTestSession(mode string) *ChatSession {
 	return session
 }
 
-// FR-7 默认 replace：profile 文本保持既有位置（内置环境上下文之前），
+// FR-7 默认 replace：profile 文本保持既有位置（内置工具指导之前），
 // 且「未设置模式」与「显式 replace」必须逐字节一致（NFR-1 零变化）。
 func TestComposeDurablePrompt_ProfileReplaceKeepsLegacyOrder(t *testing.T) {
 	legacy := newProfilePromptTestSession("")
@@ -36,8 +36,8 @@ func TestComposeDurablePrompt_ProfileReplaceKeepsLegacyOrder(t *testing.T) {
 		t.Fatalf("empty mode must be byte-identical to explicit replace mode\nempty:\n%s\nexplicit:\n%s", legacyPrompt, explicitPrompt)
 	}
 	profileAt := strings.Index(legacyPrompt, profilePromptMarker)
-	envAt := strings.Index(legacyPrompt, "Environment context:")
-	if profileAt < 0 || envAt < 0 || profileAt > envAt {
+	guidanceAt := strings.Index(legacyPrompt, "Shell guidance:")
+	if profileAt < 0 || guidanceAt < 0 || profileAt > guidanceAt {
 		t.Fatalf("replace mode must keep profile prompt before built-in guidance, got:\n%s", legacyPrompt)
 	}
 }
@@ -48,8 +48,8 @@ func TestComposeDurablePrompt_ProfileAppendRunsAfterBuiltInGuidance(t *testing.T
 	appendPrompt := composeDurableChatSystemPromptWithGuidanceForCWD(newProfilePromptTestSession("append"), `E:\projects\demo`)
 
 	profileAt := strings.Index(appendPrompt, profilePromptMarker)
-	envAt := strings.Index(appendPrompt, "Environment context:")
-	if envAt < 0 || profileAt < 0 || profileAt < envAt {
+	guidanceAt := strings.Index(appendPrompt, "Shell guidance:")
+	if guidanceAt < 0 || profileAt < 0 || profileAt < guidanceAt {
 		t.Fatalf("append mode must place profile prompt after built-in guidance, got:\n%s", appendPrompt)
 	}
 	if !strings.HasSuffix(appendPrompt, profilePromptMarker) {

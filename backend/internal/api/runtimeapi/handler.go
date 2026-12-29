@@ -2254,8 +2254,8 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	if instructionProvider == "" {
 		instructionProvider = resolveAgentProvider(profileState, selectedConfig, h.llmRuntime)
 	}
-	instructionMessages := buildRuntimeInstructionMessages(profileState, workspacePath, instructionProvider)
-	instructionHeadMessages := buildRuntimeInstructionHeadMessages(profileState, workspacePath, instructionProvider)
+	instructionMessages := buildRuntimeInstructionMessages(profileState, instructionProvider)
+	instructionHeadMessages := buildRuntimeInstructionHeadMessages(profileState, instructionProvider)
 
 	profileContextChanged := false
 	if session != nil {
@@ -2360,6 +2360,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	// Freeze measured environment facts once per durable session and reuse them
 	// for multi-turn request assembly. Do not re-probe every agent chat turn.
 	envSnap := ensureSessionEnvironmentSnapshot(session, workspacePath, sessionShellRuntime)
+	userContext := sessionUserContext(session, workspacePath, envSnap.ContextBlock)
 	applyEnvironmentSnapshotToAgentContext(agentContext, envSnap)
 	if availableTeams, ok := h.availableTeamDirectoryForAgentChat(ctx, r); ok {
 		agentContext[agentContextAvailableTeamsKey] = availableTeams
@@ -2376,7 +2377,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	if profilePolicy := profileStateToolPolicy(profileState); profilePolicy != nil {
 		agentContext[agentContextToolPolicyKey] = profilePolicy
 	}
-	estimatedPromptTokens := h.estimateMessagesTokens(chatMessages)
+	estimatedPromptTokens := h.estimateMessagesTokens(userContext.Inject(chatMessages))
 	if err := h.enforceUsageQuota(usageScope, estimatedPromptTokens, "agent_chat"); err != nil {
 		h.writeError(w, http.StatusTooManyRequests, err)
 		return
@@ -2493,6 +2494,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		MaxSteps:      req.MaxSteps,
 		RuntimeConfig: selectedConfig,
 	})
+	agentConfig.UserContext = userContext
 	if systemPrompt := primarySystemInstructionContent(instructionMessages); systemPrompt != "" {
 		agentConfig.SystemPrompt = systemPrompt
 	} else if profileState != nil && strings.TrimSpace(profileState.PromptText) != "" {
@@ -3118,7 +3120,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		if routeAttempted {
 			fallbackReason = "no_matching_skill"
 		}
-		if err := h.streamLLMChat(ctx, w, session, a.GetConfig().Name, requestedProvider, agentModel, directPrompt, chatMessages, effectiveReasoningEffort, types.ResolveThinkingConfig(req.Thinking), routeAttempted, routeCandidates, fallbackReason, usageScope, estimatedPromptTokens, requestTraceID, planningPayload, chatRoute); err != nil {
+		if err := h.streamLLMChat(ctx, w, session, a.GetConfig().Name, requestedProvider, agentModel, directPrompt, userContext.Inject(chatMessages), effectiveReasoningEffort, types.ResolveThinkingConfig(req.Thinking), routeAttempted, routeCandidates, fallbackReason, usageScope, estimatedPromptTokens, requestTraceID, planningPayload, chatRoute); err != nil {
 			return
 		}
 		return
@@ -4796,11 +4798,12 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	// it as part of a checkpoint. It will be appended by the business turn.
 	inputBudget, _ := agent.CompactTriggerBudget(h.llmRuntime, apiAgent, nil)
 	history := session.GetMessages()
+	userContext := apiAgent.GetConfig().UserContext
 	count := h.llmRuntime.CountMessagesTokens
-	observed := count(sendHistory)
-	ceiling := inputBudget
+	observed := count(userContext.Inject(sendHistory))
+	ceiling := userContext.HistoryBudget(inputBudget, count)
 	if ceiling > 0 {
-		ceiling = max(1, ceiling-max(0, observed-count(history)))
+		ceiling = max(1, ceiling-max(0, observed-count(userContext.Inject(history))))
 	}
 	runtime := compactruntime.New(h.llmRuntime, manager)
 	request := compactruntime.Request{

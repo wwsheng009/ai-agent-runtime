@@ -300,6 +300,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		history = append(history, *resident)
 	}
 	promptBudget := resolveSharedChatPromptBudget(session)
+	userContext := localChatUserContext(session, session.WorkspaceAnchor)
 	// P0 mention 注入（§4.4 共享 chatcore 注入点）：放在 auto-compact 之后追加，
 	// 保证注入永远不参与历史压缩决策；追加前用 active-turn 预算做本地裁决
 	// （§4.11），超限只降级注入本身（截断→丢弃→全弃）。
@@ -309,7 +310,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 			Interactive:     chatSkillMentionInteractiveTurn(session),
 			SystemGenerated: isGoalContinuation,
 			Pin:             skillPin,
-			UsedTokens:      countSharedChatMessagesTokensForSession(session, history) + estimateSharedChatTokenCount(prompt) + 4,
+			UsedTokens:      countSharedChatMessagesTokensForSession(session, userContext.Inject(history)) + estimateSharedChatTokenCount(prompt) + 4,
 			BudgetTokens:    promptBudget.ActiveTurnMaxTokens,
 		}); len(mentionFragments) > 0 {
 			history = append(history, mentionFragments...)
@@ -336,6 +337,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 
 	loopResult, err := executeToolLoop(ctx, runtimechatcore.ToolLoopRequest{
 		Session:                              sharedRequestSession(ctx, session),
+		UserContext:                          userContext,
 		Prompt:                               prompt,
 		SubmittedMessage:                     submitted,
 		ExplicitImagePaths:                   session.ImagePaths,

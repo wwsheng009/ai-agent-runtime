@@ -1814,6 +1814,7 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		SystemPrompt:  composeLocalChatSystemPrompt(session, nil, workspaceRoot),
 		RuntimeConfig: runtimeConfig,
 	})
+	agentConfig.UserContext = localChatUserContext(session, workspaceRoot)
 	if session != nil {
 		// Keep the resolved budget for local accounting even when Responses
 		// Lite omits the reservation from the wire request.
@@ -2135,6 +2136,19 @@ func localChatPrepareRunHook(apiAgent *agent.Agent, session *ChatSession, worksp
 			// turn-context form (e.g. active_goal_guidance below), never in the
 			// frozen instruction head.
 			cfg.SystemPrompt = composeLocalChatSystemPrompt(session, runtimeSession, workspaceRoot)
+			if runtimeSession != nil {
+				ctx := frozenChatSystemPromptContext(runtimeSession, session)
+				if frozen, ok := ctx[sessionmeta.WorkspaceInstructions].(string); ok {
+					cfg.UserContext.Workspace = frozen
+				} else {
+					sessionmeta.Set(ctx, sessionmeta.WorkspaceInstructions, cfg.UserContext.Workspace)
+				}
+				if block := sessionmeta.String(ctx, sessionmeta.EnvironmentContextBlock); block != "" {
+					cfg.UserContext.Environment = block
+				} else {
+					sessionmeta.Set(ctx, sessionmeta.EnvironmentContextBlock, cfg.UserContext.Environment)
+				}
+			}
 			if cfg.Options == nil {
 				cfg.Options = make(map[string]interface{})
 			}
@@ -2365,7 +2379,7 @@ func buildLocalChatSystemPrompt(session *ChatSession, workspaceRoot string) stri
 }
 
 // buildLocalChatSystemPromptHead returns the subset a child may inherit:
-// profile + environment + workspace identity. Team/subagent collaboration
+// profile + workspace identity. Team/subagent collaboration
 // lines and every guidance section are intentionally excluded because they
 // describe the parent's surface.
 func buildLocalChatSystemPromptHead(session *ChatSession, workspaceRoot string) string {
