@@ -5206,6 +5206,14 @@ func (a *SessionActor) persistPreparedSession(ctx context.Context, session *Sess
 	// StripMetadataKeys. A continuation prompt that reaches the store becomes a
 	// user turn the workspace shows next to the real one.
 	keys = normalizedMetadataKeys(append(append([]string{}, keys...), runtimetypes.MetadataKeyTransientPrompt))
+	if session.compactionTranscript != nil {
+		// The unflushed tail is subject to the same request-only filters as
+		// an ordinary checkpoint, independent of what the summary retained.
+		before := &Session{History: session.compactionTranscript}
+		stripMessagesWithMetadataKeys(before, keys)
+		before.PruneRequestScopedHistory()
+		session.compactionTranscript = before.History
+	}
 	if len(keys) > 0 {
 		stripMessagesWithMetadataKeys(session, keys)
 	}
@@ -5254,6 +5262,12 @@ func (a *SessionActor) persistPreparedSession(ctx context.Context, session *Sess
 			return
 		}
 		if session != liveSession {
+			// The persist hook may have handed the store a metadata clone.
+			// Consume the one-shot transcript on its owner as well.
+			if liveSession.HistoryReplaced {
+				liveSession.CanonicalMessageCount = session.CanonicalMessageCount
+				liveSession.ClearHistoryReplaced()
+			}
 			if roots, ok := session.GetContext(AllowedRootsContextKey); ok {
 				liveSession.SetContext(AllowedRootsContextKey, normalizeSessionAllowedRoots(roots))
 			}
@@ -5471,6 +5485,17 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 		return cfg
 	}
 	cfg.PassiveMailbox = true
+	if a.sessionStore != nil {
+		cfg.CommitCompaction = func(ctx context.Context, checkpoint agent.CompactionCheckpoint) error {
+			snapshot := session.CompactionSnapshot(checkpoint)
+			if err := a.persistSession(ctx, snapshot); err != nil {
+				return err
+			}
+			session.CanonicalMessageCount = snapshot.CanonicalMessageCount
+			session.HeadOffset = 0
+			return nil
+		}
+	}
 	// The only durable transcript proof: persistSession returns an error when
 	// the session store write fails. This is separate from the best-effort
 	// checkpoint observer below and is used solely to attest child-result

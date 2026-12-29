@@ -14,9 +14,70 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/llmtest"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+// Check the actual upgrade headers, not just the cache key in response.create:
+// an already open WebSocket cannot change its Session-Id mid-connection.
+func TestCodexWebSocketAutoCompactWindow(t *testing.T) {
+	server := llmtest.NewResponses(t, llmtest.ToolThenText)
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+	defer rt.Responses.Close()
+	provider, err := llm.NewProvider(&llm.ProviderConfig{
+		Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+		Codex: agentconfig.CodexConfig{
+			IdentityMode: "full", SupportsWebsockets: new(true),
+			Websocket: agentconfig.CodexWebSocketConfig{Reuse: new(true), Incremental: new(true), Startup: "off"},
+		},
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{"m": {
+			AutoCompactMode: agentconfig.CompactModeDeterministic, AutoCompactRoundMode: "request", AutoCompactRoundLimit: 80,
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, rt.RegisterProvider("p", provider))
+	cfg := &Config{Name: "tester", Provider: "p", Model: "m", MaxSteps: 3, Options: map[string]any{"stream": true}}
+	worker := NewAgentWithLLM(cfg, &MockSequenceMCPManager{output: "log evidence"}, rt)
+	defer worker.Close()
+	session := &testContextHistorySession{testHistorySession: newTestHistorySession("thread")}
+	progress := historyguard.RequestProgress{SessionID: session.SessionID()}
+	session.SetContext(historyguard.RequestProgressKey, progress.With(historyguard.RequestCount{Provider: "p", Model: "m", Count: 79}))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, turn := range []string{"investigate", "continue"} {
+		loop := NewReActLoop(worker, rt, &LoopReActConfig{MaxSteps: 3, EnableToolCalls: true})
+		result, err := loop.RunWithSession(WithTurnID(ctx, turn), turn, session)
+		require.NoError(t, err)
+		require.True(t, result.Success)
+		require.Equal(t, 1, sessionPromptCacheEpoch(session))
+	}
+	frames := server.Frames()
+	require.Len(t, frames, 3)
+	require.NotEqual(t, frames[0].Connection, frames[1].Connection)
+	require.NotContains(t, frames[1].Body, "previous_response_id")
+	history := session.GetMessages()
+	require.NotEmpty(t, history)
+	require.True(t, types.IsCompactionMessage(history[0]))
+	input := frames[1].Body["input"].([]any)
+	require.GreaterOrEqual(t, len(input), 2)
+	for i, text := range []string{history[0].Content, "investigate"} {
+		item := input[i].(map[string]any)
+		require.Equal(t, "user", item["role"])
+		require.Contains(t, fmt.Sprint(item["content"]), text)
+	}
+	for i, frame := range frames {
+		key := "thread"
+		if i > 0 {
+			key += "#prompt-cache-epoch-1"
+		}
+		require.Equal(t, key, frame.Body["prompt_cache_key"])
+		require.Equal(t, key, frame.Header.Get("Session-Id"))
+		require.Equal(t, "thread", frame.Header.Get("Thread-Id"))
+	}
+}
 
 type compactStepWire struct {
 	Header http.Header       `json:"-"`
@@ -73,6 +134,9 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		require.Equal(t, window, request.Client["x-codex-window-id"])
 		return request
 	}
+	if scenario == "mid_turn" {
+		session.messages = []types.Message{*types.NewUserMessage("first task"), *types.NewAssistantMessage("old raw answer")}
+	}
 	run("first-turn", "Investigate the logs")
 	check(4, "first-turn", "")
 	check(4, "first-turn", "")
@@ -83,10 +147,27 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 	continuation := check(5, "first-turn", "")
 	require.Empty(t, wire)
 	if scenario == "mid_turn" {
-		require.Contains(t, string(continuation.Input), "Log checkpoint recorded.")
 		run("next-turn", "Continue")
 		require.Len(t, wire, 1)
-		check(5, "next-turn", "")
+		next := check(5, "next-turn", "")
+		for _, request := range []compactStepWire{continuation, next} {
+			var input []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			}
+			require.NoError(t, json.Unmarshal(request.Input, &input))
+			var users []string
+			for _, item := range input {
+				if item.Role == "user" {
+					users = append(users, string(item.Content))
+				}
+			}
+			require.GreaterOrEqual(t, len(users), 2)
+			require.Contains(t, users[0], "Log checkpoint recorded.")
+			require.Equal(t, 1, strings.Count(string(request.Input), "Log checkpoint recorded."))
+			require.NotContains(t, string(request.Input), "old raw answer")
+		}
+		require.Contains(t, string(next.Input), "Continue")
 	}
 }
 

@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/planmode"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
@@ -1056,6 +1058,20 @@ func (s *SQLiteSessionStorage) update(ctx context.Context, session *Session, rec
 	return *receipt, nil
 }
 
+// A semantic checkpoint has two inputs for one transaction. Align the
+// unabridged transcript against the *previous* projection, then install the
+// replacement independently. The summary is not a canonical user turn.
+func canonicalWriteSource(session *Session) *Session {
+	if session.compactionTranscript == nil {
+		return session
+	}
+	source := *session
+	source.History = session.compactionTranscript
+	source.compactionTranscript = nil
+	source.HistoryReplaced = false
+	return &source
+}
+
 func (s *SQLiteSessionStorage) createSessionTx(ctx context.Context, tx *sql.Tx, session *Session, storedProjection *[]types.Message) error {
 	if err := s.upsertSessionMetadataTx(ctx, tx, session, 0); err != nil {
 		return err
@@ -1063,12 +1079,13 @@ func (s *SQLiteSessionStorage) createSessionTx(ctx context.Context, tx *sql.Tx, 
 	if err := ensureCanonicalRevisionTx(ctx, tx, session.ID); err != nil {
 		return err
 	}
-	for index := range session.History {
-		if err := s.insertCanonicalMessageTx(ctx, tx, session.ID, index+1, session.History[index]); err != nil {
+	transcript := canonicalWriteSource(session).History
+	for index := range transcript {
+		if err := s.insertCanonicalMessageTx(ctx, tx, session.ID, index+1, transcript[index]); err != nil {
 			return err
 		}
 	}
-	count := len(session.History)
+	count := len(transcript)
 	session.CanonicalMessageCount = count
 	session.HistoryLoaded = true
 	session.Metadata.TotalTurns = count
@@ -1123,18 +1140,24 @@ WHERE session_id = ?
 			}
 			*storedProjection = encodedMessages(projection)
 		} else {
-			promptRows, prefixMatches, err := loadMatchingPromptRowsTx(ctx, tx, session.ID, session.History, promptEncoder)
+			transcript := canonicalWriteSource(session)
+			promptRows, prefixMatches, err := loadMatchingPromptRowsTx(ctx, tx, session.ID, transcript.History, promptEncoder)
 			if err != nil {
 				return err
 			}
+			appendFrom, err := s.canonicalAppendStartTx(ctx, tx, transcript, promptRows, prefixMatches, count)
+			if err != nil {
+				return err
+			}
+			// A compacted prefix may contain only a summary and rewritten
+			// references (no exact canonical anchor). None of that already
+			// stored projection is a new transcript row.
 			currentPromptCount := len(promptRows)
-			appendOnly := prefixMatches && len(session.History) > currentPromptCount
-			appendFrom, err := s.canonicalAppendStartTx(ctx, tx, session, promptRows, prefixMatches, count)
-			if err != nil {
-				return err
+			if prefixMatches && appendFrom < currentPromptCount && types.IsCompactionMessage(transcript.History[0]) {
+				appendFrom = currentPromptCount
 			}
-			if appendFrom < len(session.History) {
-				incoming, err := encodeMessages(session.History[appendFrom:])
+			if appendFrom < len(transcript.History) {
+				incoming, err := encodeMessages(transcript.History[appendFrom:])
 				if err != nil {
 					return err
 				}
@@ -1145,8 +1168,11 @@ WHERE session_id = ?
 					}
 				}
 			}
+			// A match against the pre-compaction window proves nothing about
+			// the prefix of the new prompt.
+			prefixMatches = prefixMatches && !session.HistoryReplaced
 			switch {
-			case appendOnly:
+			case prefixMatches && len(session.History) > currentPromptCount:
 				// The projection grows from its own end: prefixMatches already proved
 				// that promptRows is the stored prefix of the caller's history.
 				for index := currentPromptCount; index < len(session.History); index++ {
@@ -1194,8 +1220,11 @@ WHERE session_id = ?
 					// 到达最新行，但它是给人看的、没有压缩边界。直接采用就会用全量历史
 					// 覆盖 48 行的「摘要 + 尾巴」，压缩摘要随即消失（canonical 里没有
 					// 摘要行），模型丢失压缩前上下文并对整段原始历史重复压缩。
-					bounded, boundedApplied := s.rebuildProjectionFromStoredBaseTx(ctx, tx, session)
+					bounded, boundedApplied := s.rebuildProjectionFromStoredBaseTx(ctx, tx, session, transcript.History[appendFrom:])
 					if boundedApplied {
+						if err := preserveCompactionWindowTx(ctx, tx, session, bounded); err != nil {
+							return err
+						}
 						source = bounded
 						s.canonicalBoundedRebuilds.Add(1)
 					} else {
@@ -1256,9 +1285,18 @@ WHERE session_id = ?
 	if !session.PreserveUpdatedAt {
 		session.UpdatedAt = time.Now()
 	}
-	if err := s.upsertSessionMetadataTx(ctx, tx, session, count); err != nil {
+	// Mirror the boundary of the selected projection, not a stale display
+	// transcript. A deliberate rewind owns its own (possibly absent)
+	// boundary even if the canonical cutoff could not be proven.
+	metadataView := *session
+	if !session.HistoryTruncated {
+		metadataView.History = *storedProjection
+	}
+	if err := s.upsertSessionMetadataTx(ctx, tx, &metadataView, count); err != nil {
 		return err
 	}
+	session.Metadata = metadataView.Metadata
+	session.UpdatedAt = metadataView.UpdatedAt
 	// The rewind has been persisted: keep the flag one-shot so a later write of
 	// the same in-memory session (e.g. an exit sync holding a stale window) can
 	// never truncate canonical rows again.
@@ -1266,10 +1304,49 @@ WHERE session_id = ?
 	session.HistoryTruncateAnchor = nil
 	session.HistoryTruncateKeepAnchor = false
 	session.HistoryTruncateSearchLimit = 0
-	// The compaction replacement (if any) has landed in the prompt projection:
-	// consume the one-shot flag so a later ordinary sync cannot keep
-	// re-asserting the replacement over newer persisted state.
-	session.HistoryReplaced = false
+	return nil
+}
+
+// A stale full-history sync must not restore the old provider window or
+// request counts while the model is still using the newer checkpoint.
+func preserveCompactionWindowTx(ctx context.Context, tx *sql.Tx, session *Session, projection []types.Message) error {
+	if session.HistoryTruncated {
+		return nil
+	}
+	selected, ok := latestCompactBoundaryContext(projection)
+	incoming, _ := latestCompactBoundaryContext(session.History)
+	if !ok || selected == incoming {
+		return nil
+	}
+	stored, err := loadSQLiteSessionMetadataTx(ctx, tx, session.ID)
+	if err != nil {
+		return err
+	}
+	const epoch = agent.PromptCacheEpochSessionContextKey
+	storedEpoch := contextIntValue(stored.Metadata.Context, epoch)
+	incomingEpoch := contextIntValue(session.Metadata.Context, epoch)
+	if storedEpoch > incomingEpoch {
+		session.SetContext(epoch, stored.Metadata.Context[epoch])
+		if progress, ok := stored.GetContext(historyguard.RequestProgressKey); ok {
+			session.SetContext(historyguard.RequestProgressKey, progress)
+		}
+		session.HeadOffset = stored.HeadOffset
+	} else if storedEpoch == incomingEpoch {
+		// A UI snapshot may have observed the checkpoint but missed later
+		// replies. Counters advance independently per provider/model; never
+		// add overlapping snapshots or erase a newer count on another model.
+		progress := session.RequestProgress()
+		for _, saved := range stored.RequestProgress().Models {
+			current := progress.Get(saved.Provider, saved.Model)
+			if saved.Generation > current.Generation ||
+				(saved.Generation == current.Generation && saved.Count > current.Count) {
+				progress = progress.With(saved)
+			}
+		}
+		if len(progress.Models) > 0 {
+			session.SetContext(historyguard.RequestProgressKey, progress)
+		}
+	}
 	return nil
 }
 
@@ -1652,13 +1729,12 @@ func (s *SQLiteSessionStorage) canonicalAppendStartFastTx(ctx context.Context, t
 // canonical is provable: the tail must cover the entire canonical transcript
 // (otherwise "no anchor" could mean a match older than the bounded tail) and the
 // incoming window must open at a user turn (a dialogue continuation).
-// Deliberate replacements (compaction summaries, rewinds) either anchor on a
-// retained prefix or do not open at a user turn, so they keep the legacy path.
+// A compaction summary has the user role but is not a new user turn.
 func unanchoredContinuationAppendStart(history, tail []types.Message, canonicalCount, legacyStart int) (int, bool) {
 	if canonicalCount <= 0 || len(tail) < canonicalCount {
 		return 0, false
 	}
-	if len(history) == 0 || !isUserTurnMessage(history[0]) {
+	if len(history) == 0 || !isUserTurnMessage(history[0]) || types.IsCompactionMessage(history[0]) {
 		return 0, false
 	}
 	if legacyStart <= 0 {
@@ -2561,6 +2637,7 @@ func (s *SQLiteSessionStorage) rebuildProjectionFromStoredBaseTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	session *Session,
+	appendedRows []types.Message,
 ) ([]types.Message, bool) {
 	if session == nil {
 		return nil, false
@@ -2576,15 +2653,22 @@ func (s *SQLiteSessionStorage) rebuildProjectionFromStoredBaseTx(
 	// 只在投影**携带压缩边界**时接管。没有 compaction 行的投影是普通的增长型
 	// 投影，整段重建不会丢失任何语义，交回原有路径（proven / 全量）以免改变
 	// 它们已锁定的行为。
-	hasCompactionBoundary := false
-	for index := range base {
+	checkpoint := -1
+	for index := len(base) - 1; index >= 0; index-- {
 		if strings.EqualFold(strings.TrimSpace(base[index].Metadata.GetString("context_stage", "")), "compaction") {
-			hasCompactionBoundary = true
+			checkpoint = index
 			break
 		}
 	}
-	if !hasCompactionBoundary {
+	if checkpoint < 0 {
 		return nil, false
+	}
+	// If no row has been appended since compaction, the last retained
+	// request may PRECEDE an entire batch of omitted tools. It is not a
+	// canonical cursor. Only rows inserted by this transaction are new.
+	tailID := base[checkpoint].Metadata.GetString("replacement_tail_message_id", "")
+	if checkpoint == len(base)-1 || (tailID != "" && tailID == types.MessageID(base[len(base)-1])) {
+		return append(base, appendedRows...), true
 	}
 	// Load heals in memory. Reapply the same proof to the persisted base
 	// before appending, or the next ordinary update would undo the repair.
@@ -2783,7 +2867,12 @@ func promptRowMessages(rows []promptProjectionRow) []types.Message {
 }
 
 func applyStoredPromptProjection(session *Session, projection []types.Message) {
-	if session == nil || !session.HistoryLoaded {
+	if session == nil {
+		return
+	}
+	// Consume the one-shot replacement only after the transaction commits.
+	session.ClearHistoryReplaced()
+	if !session.HistoryLoaded {
 		return
 	}
 	session.History = projection

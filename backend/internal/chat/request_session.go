@@ -5,20 +5,40 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+// CompactionSnapshot stages a model window and the metadata that describes
+// it without changing the live session until the store accepts the write.
+func (s *Session) CompactionSnapshot(checkpoint agent.CompactionCheckpoint) *Session {
+	snapshot := s.CloneWithoutHistory()
+	snapshot.HeadOffset = 0
+	snapshot.ReplaceHistory(checkpoint.History)
+	snapshot.MarkHistoryReplaced()
+	snapshot.compactionTranscript = checkpoint.Before
+	snapshot.SetContext(agent.PromptCacheEpochSessionContextKey, checkpoint.Epoch)
+	snapshot.SetContext(historyguard.RequestProgressKey, checkpoint.Progress)
+	return snapshot
+}
+
 func (s *Session) ApplyCompactHistory(messages []types.Message) func() {
 	history, offset, count := s.History, s.HeadOffset, s.CanonicalMessageCount
 	replaced, loaded := s.HistoryReplaced, s.HistoryLoaded
+	transcript := s.compactionTranscript
 	epoch, present := s.GetContext(agent.PromptCacheEpochSessionContextKey)
+	// Pre-turn and explicit compaction also write two different views. A
+	// detached metadata-only candidate has no pending transcript to append.
+	s.compactionTranscript = append([]types.Message{}, s.visibleHistory()...)
+	s.HeadOffset = 0
 	replaceSessionHistoryAndAdvancePromptCacheEpoch(s, messages)
 	s.MarkHistoryReplaced()
 	return func() {
 		s.History, s.HeadOffset, s.CanonicalMessageCount = history, offset, count
 		s.HistoryReplaced, s.HistoryLoaded = replaced, loaded
+		s.compactionTranscript = transcript
 		s.refreshDerivedMetadata()
 		if present {
 			s.SetContext(agent.PromptCacheEpochSessionContextKey, epoch)

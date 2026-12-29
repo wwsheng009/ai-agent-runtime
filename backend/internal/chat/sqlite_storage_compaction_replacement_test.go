@@ -2,12 +2,173 @@ package chat
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestCompactionCheckpointNextInputAfterLongToolTurn(t *testing.T) {
+	ctx := t.Context()
+	store := newTestSQLiteSessionStorage(t, nil)
+	s := NewSession("long tool turn")
+	s.AddMessage(*types.NewUserMessage("investigate"))
+	batch := func(i int, parallel bool) {
+		ids := []string{fmt.Sprintf("call-%d", i)}
+		if parallel {
+			ids = append(ids, ids[0]+"-extra")
+		}
+		s.AddMessage(projectionCalls(ids...))
+		for _, id := range ids {
+			s.AddMessage(*types.NewToolMessage(id, "same result"))
+		}
+	}
+	progress := s.RequestProgress()
+	for i := 1; i <= 80; i++ {
+		batch(i, i%10 == 0)
+		progress = progress.Record("test", "model")
+	}
+	require.Len(t, s.History, 169)
+	require.NoError(t, store.Save(ctx, s))
+	summary := types.NewUserMessage("progress so far")
+	summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+	summary.Metadata.Set("replacement_tail_message_id", types.MessageID(*s.LastMessage()))
+	progress = progress.Reset("test", "model")
+	s = s.CompactionSnapshot(agent.CompactionCheckpoint{
+		Before: s.GetMessages(), Epoch: 1, Progress: progress,
+		History: append([]types.Message{*summary, s.History[0]}, s.History[len(s.History)-11:]...),
+	})
+	require.NoError(t, store.Update(ctx, s))
+	require.Len(t, s.History, 13)
+
+	// A display sync can know the new cache epoch but still have the
+	// counters from the checkpoint, before the remaining tool requests.
+	display := s.CloneWithoutHistory()
+	display.SetContext(historyguard.RequestProgressKey, progress.Record("test", "other"))
+	for i := 81; i <= 96; i++ {
+		batch(i, i%4 == 0)
+		progress = progress.Record("test", "model")
+	}
+	s.AddMessage(*types.NewAssistantMessage("findings"))
+	s.SetContext(historyguard.RequestProgressKey, progress.Record("test", "model"))
+	require.NoError(t, store.Update(ctx, s))
+	full, err := store.loadCanonicalMessagesReadOnly(ctx, s.ID)
+	require.NoError(t, err)
+	display.ReplaceHistory(full)
+	display.AddMessage(*types.NewUserMessage("continue"))
+	require.Len(t, display.History, 207)
+	require.NoError(t, store.Update(ctx, display))
+
+	next, err := store.Load(ctx, s.ID)
+	require.NoError(t, err)
+	require.Len(t, next.History, 51)
+	require.Equal(t, s.History, next.History[:50])
+	require.Equal(t, "continue", next.LastMessage().Content)
+	require.Equal(t, 207, canonicalRowCount(t, store, s.ID))
+	require.Equal(t, s.RequestProgress().Record("test", "other"), next.RequestProgress())
+}
+
+func TestCompactionCheckpointDoesNotAppendRewrittenReplayToTranscript(t *testing.T) {
+	ctx := t.Context()
+	store := newTestSQLiteSessionStorage(t, nil)
+	s := NewSession("checkpoint")
+	s.AddMessage(*types.NewUserMessage("original attachment"))
+	s.AddMessage(*types.NewAssistantMessage("raw evidence"))
+	require.NoError(t, store.Save(ctx, s))
+	summary := types.NewUserMessage("summary")
+	summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+	// A retained request can be rewritten, e.g. after an inline image
+	// becomes a text reference. No projection row matches canonical text.
+	replay := *s.History[0].Clone()
+	replay.Content = "attachment reference"
+	cp := s.CompactionSnapshot(agent.CompactionCheckpoint{
+		Before: s.GetMessages(), History: []types.Message{*summary, replay}, Epoch: 1,
+	})
+	require.NoError(t, store.Update(ctx, cp))
+	require.Nil(t, cp.compactionTranscript)
+	cp.AddMessage(*types.NewAssistantMessage("new answer"))
+	require.NoError(t, store.Update(ctx, cp))
+	require.Equal(t, []string{"user:original attachment", "assistant:raw evidence", "assistant:new answer"},
+		rawCanonicalContents(t, store, s.ID))
+}
+
+func TestApplyCompactHistoryFlushesPendingTurnWithoutAppendingProjection(t *testing.T) {
+	ctx := t.Context()
+	store := newTestSQLiteSessionStorage(t, nil)
+	s := NewSession("pre-turn")
+	s.AddMessage(*types.NewUserMessage("task"))
+	s.AddMessage(*types.NewAssistantMessage("prior answer"))
+	require.NoError(t, store.Save(ctx, s))
+	s.AddMessage(*types.NewUserMessage("unflushed request"))
+	summary := types.NewUserMessage("summary")
+	summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+	replacement := []types.Message{*summary, s.History[0], *types.NewUserMessage("projected task state")}
+	undo := s.ApplyCompactHistory(replacement)
+	undo()
+	require.Nil(t, s.compactionTranscript)
+	require.Equal(t, "unflushed request", s.LastMessage().Content)
+
+	s.ApplyCompactHistory(replacement)
+	a := &SessionActor{sessionStore: store, persistHook: func(_ context.Context, session *Session) (*Session, error) {
+		return session.CloneForMetadataUpdate(), nil
+	}}
+	require.NoError(t, a.persistSession(ctx, s))
+	require.Equal(t, []string{"user:task", "assistant:prior answer", "user:unflushed request"}, rawCanonicalContents(t, store, s.ID))
+	require.False(t, s.HistoryReplaced)
+	require.Nil(t, s.compactionTranscript)
+	s.AddMessage(*types.NewAssistantMessage("next answer"))
+	require.NoError(t, a.persistSession(ctx, s))
+	require.Equal(t, []string{"user:task", "assistant:prior answer", "user:unflushed request", "assistant:next answer"}, rawCanonicalContents(t, store, s.ID))
+}
+
+func TestCompactionCheckpointFullSyncDoesNotReplayOmittedToolBatches(t *testing.T) {
+	for _, retained := range []bool{true, false} {
+		name := "summary only"
+		if retained {
+			name = "task retained but tools omitted"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			store := newTestSQLiteSessionStorage(t, nil)
+			session := NewSession("checkpoint")
+			rows := projectionToolHistory()
+			session.ReplaceHistory(rows)
+			require.NoError(t, store.Save(ctx, session))
+			summary := types.NewUserMessage("checkpoint")
+			summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+			window := []types.Message{*summary}
+			if retained {
+				summary.Metadata.Set("replacement_tail_message_id", types.MessageID(rows[1]))
+				window = append(window, rows[1])
+			}
+			snapshot := session.CompactionSnapshot(agent.CompactionCheckpoint{
+				Before: session.GetMessages(), History: window, Epoch: 1,
+				Progress: session.RequestProgress().Reset("provider", "model"),
+			})
+			require.NoError(t, store.Update(ctx, snapshot))
+
+			// A sync can carry the display transcript plus new input. The
+			// retained task predates every tool batch covered by the summary.
+			session.AddMessage(*types.NewUserMessage("next task"))
+			require.NoError(t, store.Update(ctx, session))
+			loaded, err := store.Load(ctx, session.ID)
+			require.NoError(t, err)
+			require.Equal(t, len(window)+1, len(loaded.History))
+			require.Equal(t, "checkpoint", loaded.History[0].Content)
+			require.Equal(t, "next task", loaded.LastMessage().Content)
+			require.Equal(t, len(rows)+1, canonicalRowCount(t, store, session.ID))
+			require.Equal(t, 1, contextIntValue(loaded.Metadata.Context, agent.PromptCacheEpochSessionContextKey))
+			require.Equal(t, 1, loaded.RequestProgress().Get("provider", "model").Generation)
+			boundary, ok := DecodeCompactBoundaryValue(loaded.Metadata.Context[ContextCompactBoundary])
+			require.True(t, ok)
+			require.Equal(t, types.MessageID(loaded.History[0]), boundary.MessageID)
+		})
+	}
+}
 
 // TestUpdateWithCompactionReplacementKeepsReplacementProjection 复现 2026-10-13
 // 事故：压缩替换（摘要 + 保留尾巴）被存储层当作"过期窗口"，从 append-only 的

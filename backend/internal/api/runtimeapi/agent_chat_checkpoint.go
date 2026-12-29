@@ -10,7 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -144,10 +146,10 @@ type agentChatHistoryCheckpointer struct {
 	turnID          string
 	traceID         string
 	window          *chat.CheckpointWindow
-	// history 返回当前已提交的 durable 历史；为 nil 时用 latest 快照。
-	history func() []types.Message
-	mu      sync.Mutex
-	latest  []types.Message
+	// 非流式入口拿不到运行中的会话，改用 latest 快照。
+	execSession *chat.Session
+	mu          sync.Mutex
+	latest      []types.Message
 }
 
 // newAgentChatHistoryCheckpointer 构造中途落库器。execSession 可为 nil——非流式
@@ -160,18 +162,23 @@ func newAgentChatHistoryCheckpointer(
 	contextMessages []types.Message,
 	turnID string,
 ) *agentChatHistoryCheckpointer {
-	checkpointer := &agentChatHistoryCheckpointer{
+	return &agentChatHistoryCheckpointer{
 		handler:         handler,
 		request:         r,
 		session:         session,
+		execSession:     execSession,
 		contextMessages: contextMessages,
 		turnID:          turnID,
 		window:          chat.NewCheckpointWindow(chat.DefaultSessionCheckpointInterval),
 	}
-	if execSession != nil {
-		checkpointer.history = execSession.GetMessages
+}
+
+func (c *agentChatHistoryCheckpointer) bind(cfg *agent.LoopReActConfig) {
+	cfg.OnHistoryCheckpoint = c.OnCheckpoint
+	cfg.CommitDurableTranscript = c.CommitDurableTranscript
+	if c.session != nil && c.handler != nil && c.handler.sessionManager != nil {
+		cfg.CommitCompaction = c.CommitCompaction
 	}
-	return checkpointer
 }
 
 // enabled 报告中途落库是否可用：没有持久化目标（无 session / 无存储管理器）时，
@@ -192,8 +199,8 @@ func (c *agentChatHistoryCheckpointer) currentHistory() []types.Message {
 	if c == nil {
 		return nil
 	}
-	if c.history != nil {
-		return c.history()
+	if c.execSession != nil {
+		return c.execSession.GetMessages()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -203,7 +210,7 @@ func (c *agentChatHistoryCheckpointer) currentHistory() []types.Message {
 // rememberSnapshot 在拿不到 execSession 句柄时记录提交点快照。循环约定回调不得
 // 长期持有 messages，这里按消息深拷贝一份只读副本。
 func (c *agentChatHistoryCheckpointer) rememberSnapshot(messages []types.Message) {
-	if c == nil || c.history != nil || len(messages) == 0 {
+	if c == nil || c.execSession != nil || len(messages) == 0 {
 		return
 	}
 	snapshot := make([]types.Message, len(messages))
@@ -213,6 +220,41 @@ func (c *agentChatHistoryCheckpointer) rememberSnapshot(messages []types.Message
 	c.mu.Lock()
 	c.latest = snapshot
 	c.mu.Unlock()
+}
+
+// Execution uses a clone. Keep the request session's counters current when
+// further calls succeed after the checkpoint, including at turn finalization.
+func (c *agentChatHistoryCheckpointer) syncProgress(from *chat.Session) {
+	if from == nil || c.session == nil {
+		return
+	}
+	for _, key := range []string{agent.PromptCacheEpochSessionContextKey, historyguard.RequestProgressKey} {
+		if value, ok := from.GetContext(key); ok {
+			c.session.SetContext(key, value)
+		}
+	}
+}
+
+// CommitCompaction bypasses the ordinary checkpoint throttle. Only publish
+// the replacement after both the transcript and the model window land.
+func (c *agentChatHistoryCheckpointer) CommitCompaction(_ context.Context, checkpoint agent.CompactionCheckpoint) error {
+	checkpoint.Before = stripLeadingContextMessages(checkpoint.Before, c.contextMessages)
+	checkpoint.History = stripLeadingContextMessages(checkpoint.History, c.contextMessages)
+	if len(checkpoint.History) == 0 {
+		return errors.New("agent chat: empty compacted history")
+	}
+	snapshot := c.session.CompactionSnapshot(checkpoint)
+	ctx, cancel := sessionStoreWriteContext(c.request)
+	defer cancel()
+	if err := c.handler.writeAgentChatHistory(ctx, snapshot); err != nil {
+		return err
+	}
+	c.session.HeadOffset = 0
+	c.session.CanonicalMessageCount = snapshot.CanonicalMessageCount
+	c.session.ReplaceHistory(snapshot.History)
+	c.syncProgress(snapshot)
+	c.rememberSnapshot(snapshot.History)
+	return nil
 }
 
 // OnCheckpoint 是 agent.LoopReActConfig.OnHistoryCheckpoint 的落点：每个 durable
@@ -226,6 +268,7 @@ func (c *agentChatHistoryCheckpointer) OnCheckpoint(_ context.Context, messages 
 	if !ok {
 		return
 	}
+	c.syncProgress(c.execSession)
 	if err := c.handler.persistAgentChatTurnHistory(
 		c.request, c.session, c.currentHistory(), c.contextMessages, false,
 	); err != nil {
@@ -266,6 +309,7 @@ func (c *agentChatHistoryCheckpointer) PersistFinal() error {
 	if c.handler.sessionManager == nil {
 		return nil
 	}
+	c.syncProgress(c.execSession)
 	return c.handler.persistAgentChatTurnHistory(
 		c.request, c.session, c.currentHistory(), c.contextMessages, true,
 	)

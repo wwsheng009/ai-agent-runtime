@@ -2237,7 +2237,7 @@ func TestMaybeCompactKeepsTrailingActiveUserAfterSummary(t *testing.T) {
 	require.Equal(t, "Continue from the latest findings.", result.ReplacementHistory[2].Content)
 }
 
-func TestMaybeCompactMidTurnKeepsRealUsersAndLatestToolReplayBeforeSummary(t *testing.T) {
+func TestMaybeCompactMidTurnKeepsRealUsersAndLatestToolReplayAfterSummary(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",
@@ -2294,14 +2294,16 @@ func TestMaybeCompactMidTurnKeepsRealUsersAndLatestToolReplayBeforeSummary(t *te
 	require.Equal(t, PhaseMidTurn, result.Phase)
 	require.Len(t, result.ReplacementHistory, 6)
 	require.Equal(t, "current canonical instructions", result.ReplacementHistory[0].Content)
-	require.Equal(t, "Fix the original build failure.", result.ReplacementHistory[1].Content)
-	require.Equal(t, "Preserve compatibility while fixing it.", result.ReplacementHistory[2].Content)
-	require.Equal(t, "call-2", result.ReplacementHistory[3].ToolCalls[0].ID)
-	require.Equal(t, "call-2", result.ReplacementHistory[4].ToolCallID)
-	require.Equal(t, "compaction", result.ReplacementHistory[5].Metadata.GetString("context_stage", ""))
-	require.Equal(t, PhaseMidTurn, result.ReplacementHistory[5].Metadata.GetString("compact_phase", ""))
-	require.Equal(t, "provider", result.ReplacementHistory[5].Metadata.GetString("summary_source", ""))
-	require.Contains(t, result.ReplacementHistory[5].Content, "Root cause confirmed")
+	checkpoint := result.ReplacementHistory[1]
+	require.Equal(t, "user", checkpoint.Role)
+	require.Equal(t, "compaction", checkpoint.Metadata.GetString("context_stage", ""))
+	require.Equal(t, PhaseMidTurn, checkpoint.Metadata.GetString("compact_phase", ""))
+	require.Equal(t, "provider", checkpoint.Metadata.GetString("summary_source", ""))
+	require.Contains(t, checkpoint.Content, "Root cause confirmed")
+	require.Equal(t, "Fix the original build failure.", result.ReplacementHistory[2].Content)
+	require.Equal(t, "Preserve compatibility while fixing it.", result.ReplacementHistory[3].Content)
+	require.Equal(t, "call-2", result.ReplacementHistory[4].ToolCalls[0].ID)
+	require.Equal(t, "call-2", result.ReplacementHistory[5].ToolCallID)
 	require.NotNil(t, provider.lastRequest)
 	for _, message := range provider.lastRequest.Messages {
 		require.NotEqual(t, "stale workspace wrapper", message.Content)
@@ -2381,8 +2383,9 @@ func TestMaybeCompactMidTurnPinsLatestDurableWorldState(t *testing.T) {
 	require.NotContains(t, stages, "workspace")
 	require.Contains(t, joined, "latest goal")
 	require.NotContains(t, joined, "old goal")
-	require.Less(t, indexOfContextStage(result.ReplacementHistory, "active_goal"), indexOfContextStage(result.ReplacementHistory, "compaction"))
-	require.Less(t, indexOfContextStage(result.ReplacementHistory, "fact_ledger"), indexOfContextStage(result.ReplacementHistory, "compaction"))
+	require.Equal(t, 1, indexOfContextStage(result.ReplacementHistory, "compaction"))
+	require.Greater(t, indexOfContextStage(result.ReplacementHistory, "active_goal"), 1)
+	require.Greater(t, indexOfContextStage(result.ReplacementHistory, "fact_ledger"), 1)
 }
 
 func TestMaybeCompactRepeatedMidTurnReplacesPriorSummaryInsteadOfStacking(t *testing.T) {
@@ -2442,7 +2445,7 @@ func TestMaybeCompactRepeatedMidTurnReplacesPriorSummaryInsteadOfStacking(t *tes
 	}
 	require.Equal(t, 1, compactionCount)
 	require.Equal(t, 1, userGoalCount)
-	require.Contains(t, second.ReplacementHistory[len(second.ReplacementHistory)-1].Content, "second semantic checkpoint")
+	require.Contains(t, second.ReplacementHistory[1].Content, "second semantic checkpoint")
 }
 
 func TestMaybeCompactReplacementShrinksAndDoesNotAccumulateSummaries(t *testing.T) {

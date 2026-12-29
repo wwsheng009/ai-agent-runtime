@@ -227,6 +227,7 @@ func (s *InMemoryStorage) Save(ctx context.Context, session *Session) error {
 		return ErrInvalidSession
 	}
 	stored.PreserveUpdatedAt = false
+	stored.ClearHistoryReplaced()
 	if existing := s.sessions[stored.ID]; existing != nil {
 		preserveStoredTitle(&stored.Metadata, existing.Metadata)
 	}
@@ -234,6 +235,7 @@ func (s *InMemoryStorage) Save(ctx context.Context, session *Session) error {
 
 	// 更新标签索引
 	s.updateTagIndex(stored)
+	session.ClearHistoryReplaced()
 
 	return nil
 }
@@ -401,10 +403,12 @@ func (s *InMemoryStorage) Update(ctx context.Context, session *Session) error {
 		return ErrInvalidSession
 	}
 	stored.PreserveUpdatedAt = false
+	stored.ClearHistoryReplaced()
 	preserveStoredTitle(&stored.Metadata, s.sessions[stored.ID].Metadata)
 	s.sessions[stored.ID] = stored
 
 	s.updateTagIndex(stored)
+	session.ClearHistoryReplaced()
 
 	return nil
 }

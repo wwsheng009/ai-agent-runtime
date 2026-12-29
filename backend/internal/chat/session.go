@@ -114,6 +114,11 @@ type Session struct {
 	// restore. One-shot: cleared after the next successful Update.
 	HistoryReplaced bool `json:"-" yaml:"-"`
 
+	// compactionTranscript is the immutable pre-replacement window for one
+	// storage write. It includes any rows skipped by checkpoint throttling.
+	// Only the compacted History is a prompt, never this slice.
+	compactionTranscript []types.Message
+
 	// HistoryTruncateAnchor identifies the visible-history message at which a
 	// deliberate rewind cuts the canonical transcript. It is only meaningful
 	// together with HistoryTruncated. A compacted prompt projection starts with
@@ -395,6 +400,7 @@ func (s *Session) ClearHistoryReplaced() {
 		return
 	}
 	s.HistoryReplaced = false
+	s.compactionTranscript = nil
 }
 
 // EnsureMessageIdentities backfills stable message_id / turn_id on loaded history.
@@ -910,6 +916,7 @@ func (s *Session) Clone() *Session {
 	}
 	clone := s.CloneWithoutHistory()
 	clone.History = make([]types.Message, len(s.History))
+	clone.compactionTranscript = s.compactionTranscript
 	clone.HistoryLoaded = s.HistoryLoaded
 
 	for i, msg := range s.History {
@@ -930,6 +937,7 @@ func (s *Session) CloneForMetadataUpdate() *Session {
 	}
 	clone := s.CloneWithoutHistory()
 	clone.History = append(clone.History, s.History...)
+	clone.compactionTranscript = s.compactionTranscript
 	clone.HistoryLoaded = s.HistoryLoaded
 	clone.refreshDerivedMetadata()
 	return clone

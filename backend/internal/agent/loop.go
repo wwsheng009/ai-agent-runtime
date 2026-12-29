@@ -143,6 +143,9 @@ type LoopReActConfig struct {
 	// 计入 step 尾部，实现必须自带节流；失败不得冒泡为 turn 失败，由实现方
 	// 自行记录/上报。
 	OnHistoryCheckpoint func(ctx context.Context, messages []types.Message) `yaml:"-"`
+	// Unlike ordinary checkpoints a compaction must publish the shortened
+	// model history and generation together, even inside a throttle window.
+	CommitCompaction func(context.Context, CompactionCheckpoint) error `yaml:"-"`
 	// CommitDurableTranscript is the error-returning durable transcript commit.
 	// It is orthogonal to OnHistoryCheckpoint: the observer remains best-effort
 	// and untrusted, while this port alone can attest child-result consumption.
@@ -1105,9 +1108,8 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			promptHistory = append(promptHistory, *reminder)
 		}
 	}
-	// Keep a compact prompt view separate from the full durable audit history.
-	// Once preflight compacts a long active turn, later model calls build on that
-	// view instead of reprocessing the same raw replay on every step.
+	// Request-only reductions stay separate. A semantic checkpoint rebases
+	// both builders; the store retains the original transcript for audit.
 	promptBuilder := NewMessageBuilder(promptHistory)
 	// Bound each inline image attachment to a fraction of the turn prompt
 	// budget. Without this, one large screenshot can exceed the send gate on
@@ -1333,6 +1335,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			}
 			compactedHistory, compactUsage, compacted, compactErr := loop.tryActiveTurnSemanticCompaction(
 				currentCtx,
+				options.ProgressSession,
 				sessionID,
 				traceID,
 				step,
@@ -1350,13 +1353,16 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				if ctxErr := currentCtx.Err(); ctxErr != nil {
 					return result, ctxErr
 				}
+				if stderrors.Is(compactErr, errCommitCompaction) {
+					return result, compactErr
+				}
 				if llm.IsHistoryRejection(compactErr) {
 					return failHistory(compactErr)
 				}
 			} else if compacted {
-				promptBuilder = NewMessageBuilder(compactedHistory)
+				builder.history = cloneMessageHistory(compactedHistory)
+				promptBuilder.history = compactedHistory
 				promptCacheEpoch++
-				persistPromptCacheEpoch(promptCacheEpoch)
 				totalUsage.Add(compactUsage)
 				result.Usage = totalUsage.Clone()
 				if options.BudgetTokens > 0 && compactUsage != nil {
@@ -1450,45 +1456,19 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				}
 			}
 			if !llm.ReplayBlocked(err) && recoveryKind != "" && markSessionCompactionRecoveryInput(sessionCompactionRecoveryInputs, recoveryFingerprint) {
-				recoveredHistory, recovered, recoveryErr := loop.trySessionCompactionRecovery(currentCtx, sessionID, traceID, step, recoveryHistory, recoveryMetadata, promptCacheEpoch, options.ToolWhitelist)
+				recoveredHistory, recovered, recoveryErr := loop.trySessionCompactionRecovery(currentCtx, options.ProgressSession, sessionID, traceID, step, recoveryHistory, recoveryMetadata, promptCacheEpoch, options.ToolWhitelist)
 				if recoveryErr != nil {
 					loop.agent.AddError(fmt.Sprintf("session compaction recovery failed after %s error: %v", recoveryKind, recoveryErr))
+					if stderrors.Is(recoveryErr, errCommitCompaction) {
+						return failHistory(recoveryErr)
+					}
 					if llm.IsHistoryRejection(recoveryErr) {
 						return failHistory(recoveryErr)
 					}
-				} else if recovered && compactionRecoveryMadeProgress(loop.llmRuntime, recoveryHistory, recoveredHistory) {
-					nextPromptCacheEpoch := promptCacheEpoch + 1
-					// Persist the new generation before the rewritten history.
-					// If history persistence subsequently fails, an unnecessary
-					// cache miss is safe; persisting rewritten history under the
-					// old generation is not.
-					if options.PersistPromptCacheEpoch != nil {
-						if persistErr := options.PersistPromptCacheEpoch(nextPromptCacheEpoch); persistErr != nil {
-							loop.agent.AddError(fmt.Sprintf("persist prompt cache epoch after %s error failed: %v", recoveryKind, persistErr))
-							result.Error = err.Error()
-							setLLMFailureDiagnostic(result, err)
-							result.Usage = totalUsage.Clone()
-							result.State = loop.agent.GetState()
-							return result, fmt.Errorf("%w: persisted prompt cache epoch failed: %v", err, persistErr)
-						}
-					}
-					if options.PersistHistory != nil {
-						if persistErr := options.PersistHistory(recoveredHistory); persistErr != nil {
-							loop.agent.AddError(fmt.Sprintf("persist compacted history after %s error failed: %v", recoveryKind, persistErr))
-							result.Error = err.Error()
-							setLLMFailureDiagnostic(result, err)
-							result.Usage = totalUsage.Clone()
-							result.State = loop.agent.GetState()
-							return result, fmt.Errorf("%w: persisted compacted history failed: %v", err, persistErr)
-						}
-					}
-					builder = NewMessageBuilderWithIdentity(recoveredHistory, identity)
-					promptBuilder = NewMessageBuilder(interruptedToolPromptHistory(pendingQuestionPromptHistory(recoveredHistory), ""))
-					loop.updateRequestProgress(true)
-					// Session compaction replaces already-sent history just like the
-					// active-turn/preflight compaction paths above.  Do not reuse the
-					// old provider cache generation for the rewritten prefix.
-					promptCacheEpoch = nextPromptCacheEpoch
+				} else if recovered {
+					builder.history = cloneMessageHistory(recoveredHistory)
+					promptBuilder.history = interruptedToolPromptHistory(pendingQuestionPromptHistory(recoveredHistory), "")
+					promptCacheEpoch++
 					step--
 					continue
 				}
@@ -2121,6 +2101,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 
 		compactedHistory, compactUsage, compacted, compactErr := loop.tryActiveTurnSemanticCompaction(
 			currentCtx,
+			options.ProgressSession,
 			sessionID,
 			traceID,
 			step,
@@ -2138,13 +2119,16 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			if ctxErr := currentCtx.Err(); ctxErr != nil {
 				return result, ctxErr
 			}
+			if stderrors.Is(compactErr, errCommitCompaction) {
+				return result, compactErr
+			}
 			if llm.IsHistoryRejection(compactErr) {
 				return failHistory(compactErr)
 			}
 		} else if compacted {
-			promptBuilder = NewMessageBuilder(compactedHistory)
+			builder.history = cloneMessageHistory(compactedHistory)
+			promptBuilder.history = compactedHistory
 			promptCacheEpoch++
-			persistPromptCacheEpoch(promptCacheEpoch)
 			totalUsage.Add(compactUsage)
 			result.Usage = totalUsage.Clone()
 			if options.BudgetTokens > 0 && compactUsage != nil {
@@ -7843,7 +7827,7 @@ func (loop *ReActLoop) enforcePromptPreflightWithTools(traceID, sessionID string
 	return nil, preflightMetadata, failureErr
 }
 
-func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, sessionID, traceID string, step int, history []types.Message, budgetMetadata map[string]interface{}, promptCacheEpoch int, toolWhitelist []string) ([]types.Message, bool, error) {
+func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session HistorySession, sessionID, traceID string, step int, history []types.Message, budgetMetadata map[string]interface{}, promptCacheEpoch int, toolWhitelist []string) ([]types.Message, bool, error) {
 	if loop == nil || loop.agent == nil || loop.llmRuntime == nil || len(history) == 0 {
 		return nil, false, nil
 	}
@@ -7921,10 +7905,13 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		loop.emitRuntimeEvent("session_compact_failed", sessionID, "", failedPayload)
 		return nil, false, err
 	}
-	if result == nil || len(result.ReplacementHistory) == 0 {
+	if result == nil || !compactionRecoveryMadeProgress(loop.llmRuntime, history, result.ReplacementHistory) {
 		skippedPayload := cloneInterfaceMap(startedPayload)
 		skippedPayload["mode"] = status.Mode
 		skippedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "no_replacement_history")
+		if result != nil && len(result.ReplacementHistory) > 0 {
+			skippedPayload["reason"] = "replacement_did_not_reduce_context"
+		}
 		skippedPayload["trigger_token_limit"] = status.TriggerTokenLimit
 		skippedPayload["max_context_tokens"] = status.MaxContextTokens
 		loop.emitRuntimeEvent("session_compact_skipped", sessionID, "", skippedPayload)
@@ -7987,14 +7974,20 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		completedPayload["memory_refresh"] = result.MemoryRefresh
 		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
+	if err := loop.installCompaction(ctx, session, result.ReplacementHistory, promptCacheEpoch+1, completedPayload); err != nil {
+		failed := cloneInterfaceMap(startedPayload)
+		failed["reason"] = "checkpoint_persist_failed"
+		failed["mode"] = result.Mode
+		loop.emitRuntimeEvent("session_compact_failed", sessionID, "", failed)
+		return nil, false, err
+	}
 	loop.emitRuntimeEvent("session_compact_completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
-	loop.clearContextLedger()
 
 	return cloneMessageHistory(result.ReplacementHistory), true, nil
 }
 
-func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sessionID, traceID string, step int, history []types.Message, toolSchemaTokens int, toolFingerprint string, observedUsage *types.TokenUsage, promptCacheEpoch int, phase, reason string, requestLimitReached bool, toolWhitelist []string) ([]types.Message, *types.TokenUsage, bool, error) {
+func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, session HistorySession, sessionID, traceID string, step int, history []types.Message, toolSchemaTokens int, toolFingerprint string, observedUsage *types.TokenUsage, promptCacheEpoch int, phase, reason string, requestLimitReached bool, toolWhitelist []string) ([]types.Message, *types.TokenUsage, bool, error) {
 	if loop == nil || loop.agent == nil || loop.llmRuntime == nil || len(history) == 0 {
 		return nil, nil, false, nil
 	}
@@ -8061,7 +8054,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	startedPayload["prompt_tokens"] = promptTokens
 	addContextProjectionMetadata(startedPayload, projection)
 	startedPayload["replacement_token_limit"] = replacementTokenLimit
-	startedPayload["prompt_only"] = true
+	startedPayload["prompt_only"] = session == nil
 	startedPayload["durable_history_replaced"] = false
 	loop.emitRuntimeEvent(eventPrefix+".started", sessionID, "", startedPayload)
 
@@ -8169,12 +8162,15 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		completedPayload["memory_refresh"] = result.MemoryRefresh
 		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
-	loop.updateRequestProgress(true)
+	if err := loop.installCompaction(ctx, session, result.ReplacementHistory, promptCacheEpoch+1, completedPayload); err != nil {
+		failed := cloneInterfaceMap(startedPayload)
+		failed["reason"] = "checkpoint_persist_failed"
+		failed["mode"] = result.Mode
+		loop.emitRuntimeEvent(eventPrefix+".failed", sessionID, "", failed)
+		return nil, nil, false, err
+	}
 	loop.emitRuntimeEvent(eventPrefix+".completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
-	// The replacement history rewrote the prompt prefix; the old anchor no
-	// longer describes the next request. The next provider response re-anchors.
-	loop.clearContextLedger()
 	return cloneMessageHistory(result.ReplacementHistory), result.Usage, true, nil
 }
 

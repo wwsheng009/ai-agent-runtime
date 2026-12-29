@@ -2804,8 +2804,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 
 			loopConfig := buildAgentChatLoopConfig(agentConfig, selectedConfig, req.ReasoningEffort, req.Thinking, req.BudgetTokens)
 			loopConfig.StreamSink = streamSink
-			loopConfig.OnHistoryCheckpoint = historyCheckpointer.OnCheckpoint
-			loopConfig.CommitDurableTranscript = historyCheckpointer.CommitDurableTranscript
+			historyCheckpointer.bind(loopConfig)
 			reactResult, reactErr := a.RunReActWithSession(runCtx, h.llmRuntime, lastMessage, execSession, loopConfig)
 			if reactErr != nil {
 				// 失败/中断（含客户端断开导致的 ctx 取消）也要落库：否则本轮已产生
@@ -3154,8 +3153,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		)
 		defer releaseActiveTurn()
 		loopConfig := buildAgentChatLoopConfig(agentConfig, selectedConfig, req.ReasoningEffort, req.Thinking, req.BudgetTokens)
-		loopConfig.OnHistoryCheckpoint = historyCheckpointer.OnCheckpoint
-		loopConfig.CommitDurableTranscript = historyCheckpointer.CommitDurableTranscript
+		historyCheckpointer.bind(loopConfig)
 		execResult, reactErr := runtimechatcore.ExecuteNonStream(runCtx, runtimechatcore.ExecuteRequest{
 			Agent:           a,
 			LLMRuntime:      h.llmRuntime,
@@ -3190,6 +3188,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		reactResult := execResult.ReactResult
 
 		if session != nil && execResult.UpdatedSession != nil {
+			historyCheckpointer.syncProgress(execResult.UpdatedSession)
 			// 与流式入口共用同一条写路径：剥离请求级上下文前缀、增量追加，并
 			// 使用不随客户端断开取消的写 ctx。
 			if persistErr := h.persistAgentChatTurnHistory(

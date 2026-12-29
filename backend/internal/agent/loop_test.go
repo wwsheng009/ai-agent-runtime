@@ -2274,7 +2274,7 @@ func TestReActLoop_RunWithSession_PersistsPromptCacheEpochAdvance(t *testing.T) 
 	)
 }
 
-func TestReActLoop_MidTurnSemanticCompactionContinuesWithoutReplacingDurableHistory(t *testing.T) {
+func TestReActLoop_MidTurnSemanticCompactionReplacesPromptAndCheckpointsTranscript(t *testing.T) {
 	largeResult := "ROOT_CAUSE_CONFIRMED\n" + strings.Repeat("verified tool evidence line\n", 500)
 	llmRuntime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "test-provider",
@@ -2328,7 +2328,14 @@ func TestReActLoop_MidTurnSemanticCompactionContinuesWithoutReplacingDurableHist
 	})
 	agent.SetEventBus(bus)
 
-	loop := NewReActLoop(agent, llmRuntime, &LoopReActConfig{MaxSteps: 0, EnableToolCalls: true})
+	var saved CompactionCheckpoint
+	loop := NewReActLoop(agent, llmRuntime, &LoopReActConfig{
+		EnableToolCalls: true,
+		CommitCompaction: func(_ context.Context, checkpoint CompactionCheckpoint) error {
+			saved = checkpoint
+			return nil
+		},
+	})
 	session := newTestHistorySession("session-mid-turn-semantic")
 	result, err := loop.RunWithSession(context.Background(), "Find and fix the build failure.", session)
 	require.NoError(t, err)
@@ -2347,16 +2354,23 @@ func TestReActLoop_MidTurnSemanticCompactionContinuesWithoutReplacingDurableHist
 	require.Len(t, startedEvents, 1)
 	require.Len(t, completedEvents, 1)
 	require.Equal(t, compactruntime.PhaseMidTurn, completedEvents[0].Payload["phase"])
-	require.Equal(t, false, completedEvents[0].Payload["durable_history_replaced"])
+	require.Equal(t, true, completedEvents[0].Payload["durable_history_replaced"])
+	require.Equal(t, false, completedEvents[0].Payload["prompt_only"])
 	require.Equal(t, "provider", completedEvents[0].Payload["summary_source"])
 	require.Equal(t, true, completedEvents[0].Payload["semantic_checkpoint"])
 
-	durable := session.GetMessages()
-	require.Contains(t, joinedMessageContents(durable), "ROOT_CAUSE_CONFIRMED")
-	require.Contains(t, joinedMessageContents(durable), "Fix completed after the semantic checkpoint.")
-	for _, message := range durable {
-		require.NotEqual(t, "compaction", message.Metadata.GetString("context_stage", ""))
-	}
+	require.Contains(t, joinedMessageContents(saved.Before), "ROOT_CAUSE_CONFIRMED")
+	require.Equal(t, 1, saved.Epoch)
+	require.Equal(t, 1, saved.Progress.Get("test-provider", "test-model").Generation)
+	window := session.GetMessages()
+	require.NotEmpty(t, saved.History)
+	require.Greater(t, len(window), len(saved.History))
+	require.Equal(t, saved.History, window[:len(saved.History)])
+	require.NotContains(t, joinedMessageContents(window), largeResult)
+	require.Equal(t, "user", window[0].Role)
+	require.True(t, types.IsCompactionMessage(window[0]))
+	require.Contains(t, window[0].Content, "Semantic checkpoint: the root cause is confirmed")
+	require.Equal(t, result.Output, window[len(window)-1].Content)
 }
 
 // TestReActLoop_MidTurnCompactionAnchorsOnProviderUsage pins the 2026-10-11
@@ -2518,10 +2532,11 @@ func TestReActLoop_PreTurnSemanticCompactionRunsBeforeFirstModelDecision(t *test
 	require.Contains(t, joinedMessageContents(provider.requests[1].Messages), "Pre-turn semantic checkpoint")
 	require.Len(t, completedEvents, 1)
 	require.Equal(t, compactruntime.PhasePreTurn, completedEvents[0].Payload["phase"])
-	require.Len(t, session.GetMessages(), durableBefore+1)
-	for _, message := range session.GetMessages() {
-		require.NotEqual(t, "compaction", message.Metadata.GetString("context_stage", ""))
-	}
+	window := session.GetMessages()
+	require.Less(t, len(window), durableBefore)
+	require.True(t, types.IsCompactionMessage(window[0]))
+	require.Equal(t, result.Output, window[len(window)-1].Content)
+	require.Equal(t, types.MessageID(window[len(window)-2]), window[0].Metadata.GetString("replacement_tail_message_id", ""))
 }
 
 func joinedMessageContents(messages []types.Message) string {
@@ -2863,6 +2878,11 @@ func TestPromptPreflightReportsImageAttachmentPressure(t *testing.T) {
 }
 
 func TestReActLoop_RunWithSession_AutoCompactionRecoveryContinuesAfterPromptPreflightFailure(t *testing.T) {
+	t.Run("committed", func(t *testing.T) { checkPreflightRecovery(t, nil) })
+	t.Run("rejected", func(t *testing.T) { checkPreflightRecovery(t, fmt.Errorf("checkpoint rejected")) })
+}
+
+func checkPreflightRecovery(t *testing.T, commitErr error) {
 	large := strings.Repeat("abcdefghijklmnopqrstuvwxyz0123456789", 400)
 	llmRuntime := llm.NewLLMRuntime(nil)
 	provider := &SequenceLLMProvider{
@@ -2932,18 +2952,45 @@ func TestReActLoop_RunWithSession_AutoCompactionRecoveryContinuesAfterPromptPref
 	bus.Subscribe("session_compact_completed", func(event runtimeevents.Event) {
 		compactionEvents = append(compactionEvents, event)
 	})
+	bus.Subscribe("session_compact_failed", func(event runtimeevents.Event) {
+		compactionEvents = append(compactionEvents, event)
+	})
 	agent.SetEventBus(bus)
 
+	session := &testContextHistorySession{testHistorySession: newTestHistorySession("session-preflight-recovery")}
+	var checkpoint CompactionCheckpoint
+	var oldEpoch int
 	loop := NewReActLoop(agent, llmRuntime, &LoopReActConfig{
 		MaxSteps:        4,
 		EnableThought:   true,
 		EnableToolCalls: true,
+		CommitCompaction: func(_ context.Context, cp CompactionCheckpoint) error {
+			require.Len(t, compactionEvents, 1, "don't publish completion before the write")
+			oldEpoch = sessionPromptCacheEpoch(session)
+			checkpoint = cp
+			return commitErr
+		},
 	})
-	session := newTestHistorySession("session-preflight-recovery")
 
 	result, err := loop.RunWithSession(context.Background(), "继续处理", session)
 	require.NotNil(t, result)
+	require.NotEmpty(t, checkpoint.Before)
+	require.Equal(t, "tool", checkpoint.Before[len(checkpoint.Before)-1].Role)
+	require.NotEmpty(t, checkpoint.History)
+	require.True(t, types.IsCompactionMessage(checkpoint.History[0]))
+	require.Equal(t, oldEpoch+1, checkpoint.Epoch)
+	if commitErr != nil {
+		require.ErrorIs(t, err, commitErr)
+		require.Len(t, provider.requests, 3)
+		require.Len(t, compactionEvents, 2)
+		require.Equal(t, "session_compact_failed", compactionEvents[1].Type)
+		require.Equal(t, oldEpoch, sessionPromptCacheEpoch(session))
+		require.Equal(t, checkpoint.Before, session.GetMessages())
+		return
+	}
 	require.NoError(t, err)
+	require.Equal(t, checkpoint.Epoch, sessionPromptCacheEpoch(session))
+	require.Equal(t, types.MessageID(checkpoint.History[0]), types.MessageID(session.GetMessages()[0]))
 	require.True(t, result.Success)
 	require.Equal(t, "恢复后的最终回答。", result.Output)
 	require.Len(t, provider.requests, 4)

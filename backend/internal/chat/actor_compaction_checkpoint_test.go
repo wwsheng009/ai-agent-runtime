@@ -1,0 +1,158 @@
+package chat
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
+)
+
+type compactCheckpointProvider struct {
+	runMetaSequenceProvider
+	requests [][]types.Message
+}
+
+func (p *compactCheckpointProvider) ResolveModelCapability(model string) (string, agentconfig.ModelCapabilitySpec, bool) {
+	return model, agentconfig.ModelCapabilitySpec{AutoCompactRoundMode: "request", AutoCompactRoundLimit: 2}, true
+}
+
+func (p *compactCheckpointProvider) Call(ctx context.Context, req *llm.LLMRequest) (*llm.LLMResponse, error) {
+	p.requests = append(p.requests, req.Messages)
+	return p.runMetaSequenceProvider.Call(ctx, req)
+}
+
+func (p *compactCheckpointProvider) Stream(ctx context.Context, req *llm.LLMRequest) (<-chan llm.StreamChunk, error) {
+	res, err := p.Call(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan llm.StreamChunk, 2)
+	out <- llm.StreamChunk{Type: llm.EventTypeText, Content: res.Content}
+	out <- llm.StreamChunk{Type: llm.EventTypeDone, Done: true}
+	close(out)
+	return out, nil
+}
+
+type checkpointEcho struct{ runMetaCapturingMCPManager }
+
+func (*checkpointEcho) CallTool(any, string, string, map[string]any) (any, error) {
+	return "same evidence", nil
+}
+
+func newCompactionRun(t *testing.T) (*SessionActor, *compactCheckpointProvider, *Session, *SQLiteSessionStorage) {
+	t.Helper()
+	store := newTestSQLiteSessionStorage(t, nil)
+	session := NewSession("checkpoint")
+	session.AddMessage(*types.NewUserMessage("initial task"))
+	session.AddMessage(*types.NewAssistantMessage("raw answer not for replay"))
+	session.SetContext(historyguard.RequestProgressKey, session.RequestProgress().Record("test", "m"))
+	require.NoError(t, store.Save(t.Context(), session))
+
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "test", DefaultModel: "m"})
+	p := &compactCheckpointProvider{runMetaSequenceProvider: runMetaSequenceProvider{name: "test"}}
+	for i := 1; i <= 2; i++ {
+		p.responses = append(p.responses,
+			&llm.LLMResponse{Model: "m", Content: "inspect", ToolCalls: []types.ToolCall{
+				{ID: fmt.Sprintf("echo-%d", i), Name: "team_echo", Args: map[string]any{"n": i}},
+			}},
+			&llm.LLMResponse{Model: "m", Content: fmt.Sprintf("Checkpoint number %d.", i)},
+			&llm.LLMResponse{Model: "m", Content: fmt.Sprintf("answer %d", i)},
+		)
+	}
+	require.NoError(t, rt.RegisterProvider("test", p))
+	worker := agent.NewAgentWithLLM(&agent.Config{Name: "test", Provider: "test", Model: "m", DefaultMaxTokens: 256}, &checkpointEcho{}, rt)
+	actor := &SessionActor{
+		id: session.ID, sessionStore: store, agent: worker, llmRuntime: rt,
+		loopConfig: &agent.LoopReActConfig{EnableToolCalls: true},
+		// No best-effort checkpoints: the semantic commit must also flush
+		// the submitted user message and all outstanding tool rows.
+		checkpointInterval: -1,
+		persistHook: func(_ context.Context, s *Session) (*Session, error) {
+			return s.CloneForMetadataUpdate(), nil
+		},
+	}
+	return actor, p, session, store
+}
+
+func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {
+	a, p, session, store := newCompactionRun(t)
+	ctx := t.Context()
+	want := []string{"user:initial task", "assistant:raw answer not for replay"}
+	for i := 1; i <= 2; i++ {
+		cfg := a.historyCheckpointLoopConfig(nil, nil, session)
+		result, err := agent.NewReActLoop(a.agent, a.llmRuntime, cfg).RunWithSession(ctx, "Continue", session)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("answer %d", i), result.Output)
+		require.Len(t, p.requests, 3*i)
+		if i > 1 {
+			// First model call of a fresh loop, after a real store reload.
+			require.Contains(t, fmt.Sprint(p.requests[3]), "Checkpoint number 1.")
+			require.NotContains(t, fmt.Sprint(p.requests[3]), "raw answer not for replay")
+		}
+		want = append(want, "user:Continue", "assistant:inspect", "tool:same evidence")
+		require.Equal(t, want, rawCanonicalContents(t, store, session.ID))
+		saved, err := store.Load(ctx, session.ID)
+		require.NoError(t, err)
+		require.Equal(t, i, contextIntValue(saved.Metadata.Context, agent.PromptCacheEpochSessionContextKey))
+		count := saved.RequestProgress().Get("test", "m")
+		require.Equal(t, i, count.Generation)
+		require.Zero(t, count.Count)
+		require.True(t, types.IsCompactionMessage(saved.History[0]))
+		require.Equal(t, "user", saved.History[0].Role)
+		require.Contains(t, saved.History[0].Content, fmt.Sprintf("Checkpoint number %d.", i))
+		require.Equal(t, fmt.Sprintf("echo-%d", i), saved.LastMessage().ToolCallID)
+		require.Equal(t, types.MessageID(*saved.LastMessage()), saved.History[0].Metadata.GetString("replacement_tail_message_id", ""))
+		var canonicalIDs, retainedIDs []string
+		collect := func(ids *[]string, msg types.Message) {
+			if msg.Content == "Continue" || msg.Role == "tool" {
+				*ids = append(*ids, types.MessageID(msg))
+			}
+		}
+		require.NoError(t, store.StreamMessages(ctx, session.ID, func(_ int, msg types.Message) error {
+			collect(&canonicalIDs, msg)
+			return nil
+		}))
+		for _, msg := range saved.History {
+			collect(&retainedIDs, msg)
+		}
+		require.ElementsMatch(t, canonicalIDs, retainedIDs, "repeated input and identical outputs need distinct IDs")
+
+		require.NoError(t, a.persistSession(ctx, session))
+		session, err = store.Load(ctx, session.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, session.RequestProgress().Get("test", "m").Count)
+		require.Equal(t, 1, strings.Count(fmt.Sprint(session.History), "Checkpoint number"))
+		require.Equal(t, result.Output, session.LastMessage().Content)
+		want = append(want, "assistant:"+result.Output)
+		require.Equal(t, want, rawCanonicalContents(t, store, session.ID))
+		requireNoDuplicateCanonicalIdentities(t, store, session.ID)
+	}
+}
+
+func TestActorCompactionCheckpointRollsBackOnProjectionFailure(t *testing.T) {
+	a, p, session, store := newCompactionRun(t)
+	_, err := store.db.Exec(`CREATE TRIGGER reject_compact BEFORE INSERT ON session_prompt_messages
+		BEGIN SELECT RAISE(ABORT, 'projection rejected'); END`)
+	require.NoError(t, err)
+	cfg := a.historyCheckpointLoopConfig(nil, nil, session)
+	_, err = agent.NewReActLoop(a.agent, a.llmRuntime, cfg).RunWithSession(t.Context(), "Continue", session)
+	require.ErrorContains(t, err, "projection rejected")
+	require.Len(t, p.requests, 2, "never request a continuation on a failed checkpoint")
+	require.Equal(t, 2, session.RequestProgress().Get("test", "m").Count)
+	require.Zero(t, session.RequestProgress().Get("test", "m").Generation)
+	require.Zero(t, contextIntValue(session.Metadata.Context, agent.PromptCacheEpochSessionContextKey))
+	require.Equal(t, "initial task", session.History[0].Content)
+	require.Equal(t, "tool", session.LastMessage().Role)
+	loaded, err := store.Load(t.Context(), session.ID)
+	require.NoError(t, err)
+	require.Len(t, loaded.History, 2)
+	require.Equal(t, 1, loaded.RequestProgress().Get("test", "m").Count)
+	require.Equal(t, []string{"user:initial task", "assistant:raw answer not for replay"}, rawCanonicalContents(t, store, session.ID))
+}

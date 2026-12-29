@@ -870,19 +870,16 @@ func buildLocalReplacementHistory(systemMessages, retainedRecent, retainedDurabl
 	return replacement
 }
 
-// Mid-turn replacement follows Codex's context-window shape: canonical
-// instructions, independently retained real user requests, the latest durable
-// world-state snapshot, recent complete tool replay, and one latest semantic
-// checkpoint as the final item. Durable context remains between the user request
-// and its replay so the next context build can reuse it instead of reconstructing
-// authoritative state from compacted prose.
+// Like pre-turn compaction, start the dialogue with the checkpoint. The
+// request-only session context is injected before it at send time. Retain
+// the actual task and complete tool pairs after it, in replay order.
 func buildMidTurnReplacementHistory(systemMessages, retainedUsers, retainedDurable, retainedReplay []types.Message, summaryMessage types.Message) []types.Message {
 	replacement := make([]types.Message, 0, len(systemMessages)+len(retainedUsers)+len(retainedDurable)+len(retainedReplay)+1)
 	replacement = append(replacement, cloneMessages(systemMessages)...)
+	replacement = append(replacement, *summaryMessage.Clone())
 	replacement = append(replacement, cloneMessages(retainedUsers)...)
 	replacement = append(replacement, cloneMessages(retainedDurable)...)
 	replacement = append(replacement, cloneMessages(retainedReplay)...)
-	replacement = append(replacement, *summaryMessage.Clone())
 	return replacement
 }
 
@@ -1264,8 +1261,8 @@ func buildCompactionMessage(summaryText, checkpointID string, segmentStart, segm
 }
 
 // annotateLocalReplacementTail 在替换历史的摘要消息上记录尾部锚点：compact 覆盖
-// 段的最后一条消息 id（pre-turn 替换的尾部是保留的最近消息/durable，mid-turn 的
-// 尾部是摘要本身）。恢复路径在 checkpoint 之后找到该 id 时，其后继消息即 compact
+// 段的最后一条消息 id（包括摘要后保留的用户消息、状态及工具回放）。
+// 恢复路径在 checkpoint 之后找到该 id 时，其后继消息即 compact
 // 后视图；找不到（锚点被热投影裁剪）时消费者退回 segment_end 计数近似。
 func annotateLocalReplacementTail(replacement []types.Message) {
 	tailID := ""

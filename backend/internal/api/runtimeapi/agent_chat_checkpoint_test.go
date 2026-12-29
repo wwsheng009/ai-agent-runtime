@@ -9,7 +9,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -91,6 +93,68 @@ func (h *agentChatCheckpointHarness) storedMessages(t *testing.T) []types.Messag
 	stored, err := h.sessionManager.Get(h.ctx, h.session.ID)
 	require.NoError(t, err)
 	return stored.GetMessages()
+}
+
+func TestAgentChatHistoryCompactionSurvivesFinalWrite(t *testing.T) {
+	for _, mode := range []string{"stream", "snapshot"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newAgentChatCheckpointHarness(t)
+			exec, prefix := h.seedTurn(t)
+			live := exec
+			if mode == "snapshot" {
+				live = nil
+			}
+			c := newAgentChatHistoryCheckpointer(h.handler, nil, h.session, live, prefix, "turn-1")
+			cfg := agent.DefaultLoopReActConfig()
+			c.bind(cfg)
+			cfg.OnHistoryCheckpoint(h.ctx, exec.GetMessages())
+			exec.AddMessage(*types.NewUserMessage("third"))
+			exec.AddMessage(*types.NewAssistantMessage("fourth"))
+			summary := types.NewUserMessage("condensed")
+			summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+			cp := agent.CompactionCheckpoint{
+				Before: exec.GetMessages(), History: []types.Message{prefix[0], *summary, *exec.LastMessage()},
+				Epoch: 2, Progress: exec.RequestProgress().Reset("p", "m"),
+			}
+			h.storage.failUpdates = 1
+			require.ErrorContains(t, cfg.CommitCompaction(h.ctx, cp), "storage unavailable")
+			require.Empty(t, h.session.RequestProgress().Models)
+			require.Equal(t, "first", h.storedMessages(t)[0].Content)
+			require.Equal(t, "first", h.session.History[0].Content)
+			require.NoError(t, cfg.CommitCompaction(h.ctx, cp))
+			stored := h.storedMessages(t)
+			require.Len(t, stored, 2)
+			require.Equal(t, "condensed", stored[0].Content)
+			require.Equal(t, "fourth", stored[1].Content)
+			if live != nil {
+				// The loop publishes only after its commit callback succeeds.
+				exec.ReplaceHistory(stored)
+				exec.SetContext(agent.PromptCacheEpochSessionContextKey, cp.Epoch)
+				exec.SetContext(historyguard.RequestProgressKey, cp.Progress.Record("p", "m"))
+				exec.AddMessage(*types.NewAssistantMessage("continuation"))
+			}
+			// In snapshot mode, simulate interruption before another callback.
+			require.NoError(t, c.PersistFinal())
+			reloaded, err := h.sessionManager.Get(h.ctx, h.session.ID)
+			require.NoError(t, err)
+			require.Equal(t, "condensed", reloaded.History[0].Content)
+			require.Equal(t, 1, reloaded.RequestProgress().Get("p", "m").Generation)
+			epoch, ok := reloaded.GetContext(agent.PromptCacheEpochSessionContextKey)
+			require.True(t, ok)
+			require.EqualValues(t, 2, epoch)
+			want := []string{"first", "second", "third", "fourth"}
+			if live != nil {
+				require.Equal(t, 1, reloaded.RequestProgress().Get("p", "m").Count)
+				want = append(want, "continuation")
+			}
+			var got []string
+			require.NoError(t, h.storage.StreamMessages(h.ctx, h.session.ID, func(_ int, msg types.Message) error {
+				got = append(got, msg.Content)
+				return nil
+			}))
+			require.Equal(t, want, got)
+		})
+	}
 }
 
 func TestAgentChatHistoryCheckpointerPersistsDurableTranscriptMidTurn(t *testing.T) {
