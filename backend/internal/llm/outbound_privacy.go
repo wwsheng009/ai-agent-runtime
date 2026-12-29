@@ -18,6 +18,19 @@ func MarshalOutboundRequest(ctx context.Context, protocol string, body map[strin
 	return marshalProtocolRequestBody(ctx, protocol, body)
 }
 
+func (p *ProviderWrapper) marshalChatRequest(ctx context.Context, requested, model string, body map[string]any) ([]byte, error) {
+	c := p.config
+	protocol := p.adapter.Name()
+	ctx = withPrefixRoute(ctx, protocol, c.Name, model, c.BaseURL, c.APIPath, c.CompatibilityProfile, c.APIKey, c.Headers)
+	return MarshalOutboundRequest(ctx, protocol, body, p.messagePrivacy(requested, model))
+}
+
+func marshalGatewayChatRequest(ctx context.Context, selected *SelectedResource, protocol, requested, model string, body map[string]any) ([]byte, error) {
+	ctx = withPrefixRoute(ctx, protocol, providerNameFromSelected(selected), model, baseURLFromSelected(selected),
+		apiPathFromSelected(selected), compatibilityProfileFromSelected(selected), selected.KeyValue)
+	return MarshalOutboundRequest(ctx, protocol, body, gatewayMessagePrivacy(selected, requested, model))
+}
+
 // A card with unrelated fields does not suppress the wildcard privacy switch.
 func resolvePrivacy(cfg privacy.Config, requested, resolved string, sources ...map[string]agentconfig.ModelCapabilitySpec) privacy.Config {
 	for _, name := range []string{requested, resolved, "*"} {

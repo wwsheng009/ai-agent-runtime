@@ -173,6 +173,15 @@ type CacheRequestRecord struct {
 	CacheEpoch          int         `json:"cache_epoch,omitempty"`
 	PromptCacheKey      string      `json:"prompt_cache_key,omitempty"`
 	PromptFingerprint   string      `json:"prompt_fingerprint,omitempty"`
+	// Local comparison of complete serialized inputs against the previous
+	// successful request. Zero is a measurement; nil means not observed.
+	// These fields never participate in cache status or usage classification.
+	PrefixReason            string `json:"prefix_reason,omitempty"`
+	PrefixPreviousRequestID string `json:"prefix_previous_request_id,omitempty"`
+	PrefixItems             *int   `json:"prefix_items,omitempty"`
+	PreviousItems           *int   `json:"previous_items,omitempty"`
+	PrefixFirstChangedIndex *int   `json:"prefix_first_changed_index,omitempty"`
+	PrefixFirstChangedPart  *int   `json:"prefix_first_changed_part,omitempty"`
 	// ForkPrefixPreserved / ForkSnapshotMessages / ForkSnapshotTokens /
 	// ForkPrefixKeptMessages：fork 子级首请求的继承前缀审计（P2-1' G3，
 	// additive 字段）。ForkPrefixPreserved 为 nil = 非 fork 首请求（未观测）；

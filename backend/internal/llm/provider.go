@@ -676,7 +676,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	requestBody := p.adapter.BuildRequest(adapterRequest)
 	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, request.Metadata, p.config.Type)
-	bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(request.Model, adapterRequest.Model))
+	bodyBytes, err := p.marshalChatRequest(ctx, request.Model, adapterRequest.Model, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
@@ -948,7 +948,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	requestBody := p.adapter.BuildRequest(adapterRequest)
 	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, request.Metadata, p.config.Type)
-	bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(request.Model, adapterRequest.Model))
+	bodyBytes, err := p.marshalChatRequest(ctx, request.Model, adapterRequest.Model, requestBody)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request body: %w", err)
 	}
@@ -1567,7 +1567,7 @@ func (p *ProviderWrapper) buildStreamingBody(ctx context.Context, chatReq ChatRe
 	requestBody := p.adapter.BuildRequest(adapterRequest)
 	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, chatReq.Metadata, p.config.Type)
-	bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(chatReq.Model, adapterRequest.Model))
+	bodyBytes, err := p.marshalChatRequest(ctx, chatReq.Model, adapterRequest.Model, requestBody)
 	if err != nil {
 		return adapter.RequestConfig{}, nil, nil, nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}

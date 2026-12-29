@@ -116,6 +116,12 @@ func BuildTerminalRecord(in TerminalRecordInput) CacheRequestRecord {
 	record.ContextPromptTokens = payloadInt(payload, "context_prompt_tokens")
 	record.ContextWindowTokens = payloadInt(payload, "context_window_tokens")
 	record.PromptBudget = payloadInt(payload, "prompt_budget")
+	record.PrefixReason = payloadString(payload, "prefix_reason")
+	record.PrefixPreviousRequestID = payloadString(payload, "prefix_previous_request_id")
+	record.PrefixItems = optionalPrefixCount(payload, "prefix_items")
+	record.PreviousItems = optionalPrefixCount(payload, "previous_items")
+	record.PrefixFirstChangedIndex = optionalPrefixCount(payload, "prefix_first_changed_index")
+	record.PrefixFirstChangedPart = optionalPrefixCount(payload, "prefix_first_changed_part")
 	// 首字时间与上下文事实同层：失败请求（首字后中断/超时）同样保留该观测。
 	record.FirstTokenMS = payloadInt64OrZero(payload, "first_token_ms")
 	// P0-2 证据列：终结信号、参数错误分类与取消归因来自 llm.request.finished 载荷；
@@ -171,4 +177,13 @@ func BuildTerminalRecord(in TerminalRecordInput) CacheRequestRecord {
 		record.CacheWriteRatio = &ratio
 	}
 	return record
+}
+
+func optionalPrefixCount(payload map[string]any, key string) *int {
+	value, ok := payloadInt64(payload, key)
+	if !ok || value < 0 {
+		return nil
+	}
+	n := int(value)
+	return &n
 }

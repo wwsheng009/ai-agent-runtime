@@ -62,19 +62,21 @@ func marshalProtocolRequestBody(ctx context.Context, protocol string, body map[s
 	}
 	var observe func([]string)
 	var memory *ProjectMemoryAttempt
+	var observePrefix func(RequestPrefix)
 	if ctx != nil {
 		observe, _ = ctx.Value(serializedToolsKey{}).(func([]string))
 		memory, _ = ctx.Value(projectMemoryKey{}).(*ProjectMemoryAttempt)
+		observePrefix, _ = ctx.Value(requestPrefixKey{}).(func(RequestPrefix))
 	}
-	return marshalOrderedRequestBody(body, prefix, observe, memory)
+	return marshalOrderedRequestBody(body, prefix, observe, memory, observePrefix)
 }
 
 // MarshalProviderRequestBody retains the content-first order for generic callers.
 func MarshalProviderRequestBody(body map[string]interface{}) ([]byte, error) {
-	return marshalOrderedRequestBody(body, requestBodyStablePrefixKeys, nil, nil)
+	return marshalOrderedRequestBody(body, requestBodyStablePrefixKeys, nil, nil, nil)
 }
 
-func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string, observe func([]string), memory *ProjectMemoryAttempt) ([]byte, error) {
+func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string, observe func([]string), memory *ProjectMemoryAttempt, observePrefix func(RequestPrefix)) ([]byte, error) {
 	if body == nil {
 		return json.Marshal(body)
 	}
@@ -104,6 +106,7 @@ func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string,
 	// rescan or decode the (potentially multi-MB) history for tool diagnostics.
 	var toolsStart, toolsEnd int
 	var messagesStart, messagesEnd int
+	var prefix RequestPrefix
 	for i, key := range ordered {
 		if i > 0 {
 			buf.WriteByte(',')
@@ -127,6 +130,9 @@ func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string,
 			return nil, fmt.Errorf("json encoder did not terminate value for key %q", key)
 		}
 		buf.Truncate(buf.Len() - 1)
+		if observePrefix != nil {
+			prefix.add(key, buf.Bytes()[start:buf.Len()])
+		}
 		if key == "tools" || (key == "functions" && toolsStart == 0) {
 			toolsStart, toolsEnd = start, buf.Len()
 		}
@@ -140,6 +146,9 @@ func marshalOrderedRequestBody(body map[string]interface{}, prefixKeys []string,
 	}
 	if memory != nil {
 		memory.observe(buf.Bytes()[messagesStart:messagesEnd])
+	}
+	if observePrefix != nil {
+		observePrefix(prefix)
 	}
 	return buf.Bytes(), nil
 }

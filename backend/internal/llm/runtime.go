@@ -658,6 +658,9 @@ func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, e
 
 	for attempt := 1; retryAttemptAllowed(policy.MaxAttempts, attempt); attempt++ {
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
+		if prefix, _ := ctx.Value(prefixAttemptKey{}).(*RequestPrefixAttempt); prefix != nil {
+			prefix.current = RequestPrefix{}
+		}
 		if guard, _ := ctx.Value(projectMemoryKey{}).(*ProjectMemoryAttempt); guard != nil {
 			guard.sent = nil
 			// Built-in clients validate after rate limiting and on each inner

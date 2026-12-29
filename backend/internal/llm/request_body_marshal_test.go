@@ -8,7 +8,81 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 )
+
+func TestRequestPrefixAttemptReencodeAndRouteIsolation(t *testing.T) {
+	ctx, attempt := WithRequestPrefixAttempt(t.Context(), RequestPrefix{}, "")
+	measure := func(account string, parts ...string) map[string]any {
+		t.Helper()
+		route := withPrefixRoute(ctx, "gemini", "local", "model", "http://localhost", "", "", account)
+		body := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": parts}}}
+		_, err := MarshalOutboundRequest(route, "gemini", body, privacy.Config{})
+		require.NoError(t, err)
+		got := map[string]any{}
+		attempt.AddDiagnostics(got)
+		return got
+	}
+	cold := map[string]any{"prefix_reason": "cold", "prefix_items": 0, "previous_items": 0}
+	require.Equal(t, cold, measure("a", "q", "memory"))
+	ctx, attempt = WithRequestPrefixAttempt(t.Context(), attempt.Snapshot(), "previous")
+	unobserved := map[string]any{}
+	attempt.AddDiagnostics(unobserved)
+	require.Equal(t, "unavailable", unobserved["prefix_reason"])
+	require.Equal(t, "prefix_preserved", measure("a", "q", "memory")["prefix_reason"])
+	// Re-encoding without the revoked part must replace the first measurement.
+	require.Equal(t, map[string]any{
+		"prefix_reason": "input_changed", "prefix_items": 0, "previous_items": 1,
+		"prefix_first_changed_index": 0, "prefix_first_changed_part": 1,
+		"prefix_previous_request_id": "previous",
+	}, measure("a", "q"))
+	// A fallback to another account must not even expose the previous ID.
+	require.Equal(t, cold, measure("b", "q", "memory"))
+}
+
+func TestRequestPrefixMeasuresSerializedItems(t *testing.T) {
+	for _, tc := range []struct{ protocol, field, instructions string }{
+		{"openai", "messages", ""}, {"codex", "input", "instructions"},
+		{"anthropic", "messages", "system"}, {"gemini", "contents", "systemInstruction"},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			body := map[string]any{"tools": []any{"a", "b"}, "max_tokens": 1}
+			if tc.instructions != "" {
+				body[tc.instructions] = "fixed"
+			}
+			measure := func(inputs ...string) RequestPrefix {
+				body[tc.field] = inputs
+				var got RequestPrefix
+				ctx := WithRequestPrefixObserver(t.Context(), func(p RequestPrefix) { got = p })
+				encoded, err := MarshalOutboundRequest(ctx, tc.protocol, body, privacy.Config{})
+				require.NoError(t, err)
+				want, err := MarshalProtocolRequestBody(tc.protocol, body)
+				require.NoError(t, err)
+				require.Equal(t, want, encoded)
+				return got
+			}
+			base := measure("<one>", "two")
+			check := func(p RequestPrefix, n int, why string) {
+				t.Helper()
+				matched, prior, reason := p.Compare(base)
+				require.Equal(t, 2, prior)
+				require.Equal(t, n, matched)
+				require.Equal(t, why, reason)
+			}
+			body["max_tokens"] = 1024
+			check(measure("<one>", "two", "more"), 2, "prefix_preserved")
+			check(measure("<one>", "two + merged"), 1, "input_changed")
+			check(measure("<one>"), 1, "input_changed")
+			body["tools"] = []any{"b", "a"}
+			check(measure("<one>", "two"), 0, "layout_changed")
+			if tc.instructions != "" {
+				body["tools"] = []any{"a", "b"}
+				body[tc.instructions] = "changed"
+				check(measure("<one>", "two"), 0, "layout_changed")
+			}
+		})
+	}
+}
 
 func TestMarshalProtocolRequestBodyCodexRoutingPrefix(t *testing.T) {
 	body := map[string]interface{}{

@@ -148,7 +148,11 @@ func buildHTTPDebugRequestMetadataActiveWithBody(ctx context.Context, metadata m
 	if !httpDebugActive(ctx) {
 		return nil
 	}
-	return buildHTTPDebugRequestMetadataWithBody(metadata, protocol, profile, requestBody, bodyBytes)
+	out := buildHTTPDebugRequestMetadataWithBody(metadata, protocol, profile, requestBody, bodyBytes)
+	attempt, _ := ctx.Value(prefixAttemptKey{}).(*RequestPrefixAttempt)
+	diagnostics, _ := out[httpDebugRequestDiagnosticsKey].(map[string]any)
+	attempt.AddDiagnostics(diagnostics)
+	return out
 }
 
 func reportHTTPDebug(ctx context.Context, event HTTPDebugEvent) {
@@ -402,6 +406,17 @@ func buildHTTPDebugRequestDiagnosticsWithDigest(protocol, profile string, reques
 		diagnostics["input_count"] = httpDebugSliceLen(value)
 		surface = append(surface, httpDebugSurfaceEntry{name: "input", digest: digest})
 	}
+	if value, ok := requestBody["contents"]; ok {
+		digest := valueDigest("contents", value)
+		diagnostics["contents_sha256"] = digest
+		diagnostics["contents_count"] = httpDebugSliceLen(value)
+		surface = append(surface, httpDebugSurfaceEntry{name: "contents", digest: digest})
+	}
+	if value, ok := requestBody["systemInstruction"]; ok {
+		digest := valueDigest("systemInstruction", value)
+		diagnostics["systemInstruction_sha256"] = digest
+		surface = append(surface, httpDebugSurfaceEntry{name: "systemInstruction", digest: digest})
+	}
 	if value, ok := requestBody["tools"]; ok {
 		digest := valueDigest("tools", value)
 		diagnostics["tools_sha256"] = digest
@@ -484,6 +499,8 @@ type httpDebugSurfaceEntry struct {
 var httpDebugRawFieldNames = []string{
 	"messages",
 	"input",
+	"contents",
+	"systemInstruction",
 	"tools",
 	"instructions",
 	"prompt_cache_key",

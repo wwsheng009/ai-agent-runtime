@@ -268,7 +268,9 @@ func (route codexWebSocketRoute) send(ctx context.Context, shared *codexSharedCo
 		}
 		payload["client_metadata"] = metadata
 	}
-	frame, err := marshalProtocolRequestBody(ctx, "codex", payload)
+	// The full projection has already been observed. A response.create
+	// transport delta (or prewarm) must not replace that measurement.
+	frame, err := marshalProtocolRequestBody(WithRequestPrefixObserver(ctx, nil), "codex", payload)
 	if err != nil || ctx.Err() != nil {
 		conn.Close()
 		return nil, outcome.failure(ctx, "invalid_request", err)
