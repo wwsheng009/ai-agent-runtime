@@ -11,12 +11,7 @@ import (
 
 func buildRuntimeInstructionMessages(profileState *profileRuntimeState, workspacePath, provider string) []types.Message {
 	layers := buildRuntimeInstructionLayers(profileState, workspacePath)
-	var compiled []types.Message
-	if layers.HasAny() {
-		compiled = layers.CompileInstructionMessages(provider)
-	} else if profileState != nil && strings.TrimSpace(profileState.PromptText) != "" {
-		compiled = []types.Message{*types.NewSystemMessage(strings.TrimSpace(profileState.PromptText))}
-	}
+	compiled := layers.CompileInstructionMessages(provider)
 	// FR-7 prompt 组合模式：replace（默认）保持既有顺序（profile 组合在前，
 	// 内置基础指令追加其后）；append 把内置基础指令提到最前，profile 组合
 	// （system→role→tools）与 workspace 指令依次叠加在后。
@@ -31,13 +26,7 @@ func buildRuntimeInstructionMessages(profileState *profileRuntimeState, workspac
 // Child agents inherit this head and render guidance from their own tool policy.
 func buildRuntimeInstructionHeadMessages(profileState *profileRuntimeState, workspacePath, provider string) []types.Message {
 	layers := buildRuntimeInstructionLayers(profileState, workspacePath)
-	if layers.HasAny() {
-		return layers.CompileInstructionMessages(provider)
-	}
-	if profileState != nil && strings.TrimSpace(profileState.PromptText) != "" {
-		return []types.Message{*types.NewSystemMessage(strings.TrimSpace(profileState.PromptText))}
-	}
-	return nil
+	return layers.CompileInstructionMessages(provider)
 }
 
 func profilePromptModeIsAppend(profileState *profileRuntimeState) bool {
@@ -49,8 +38,13 @@ func profilePromptModeIsAppend(profileState *profileRuntimeState) bool {
 
 func buildRuntimeInstructionLayers(profileState *profileRuntimeState, workspacePath string) *runtimeprompt.Layers {
 	layers := runtimeprompt.NewLayers()
-	if profileState != nil && profileState.PromptLayers != nil {
+	if profileState != nil {
 		layers.Append(profileState.PromptLayers)
+		// Preserve text-only profiles before appending AGENTS layers; otherwise
+		// those layers would suppress the legacy PromptText fallback.
+		if !layers.HasAny() {
+			layers.AddLayer(runtimeprompt.LayerBase, "", profileState.PromptText, "")
+		}
 	}
 	if workspaceLayers, err := runtimeprompt.LoadWorkspaceInstructions(workspacePath, 0); err == nil && workspaceLayers != nil {
 		layers.Append(workspaceLayers)

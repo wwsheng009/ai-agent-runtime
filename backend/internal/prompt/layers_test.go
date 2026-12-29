@@ -3,7 +3,10 @@ package prompt
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -128,31 +131,145 @@ func TestSummarizeInstructionMessages_ExtractsLayersAndSources(t *testing.T) {
 	}
 }
 
-func TestLoadWorkspaceInstructions_PrefersOverrideAndWalksAncestors(t *testing.T) {
+func TestLoadWorkspaceInstructions_LoadsUserInstructionsBeforeWorkspaceInstructions(t *testing.T) {
 	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
 	projectDir := filepath.Join(root, "repo")
 	workDir := filepath.Join(projectDir, "pkg", "feature")
+	if err := os.MkdirAll(filepath.Join(homeDir, ".aicli"), 0o755); err != nil {
+		t.Fatalf("mkdir user config dir: %v", err)
+	}
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		t.Fatalf("mkdir work dir: %v", err)
 	}
 
+	userInstructionPath := filepath.Join(homeDir, ".aicli", "AGENTS.md")
+	writePromptFile(t, userInstructionPath, "User instructions")
 	writePromptFile(t, filepath.Join(projectDir, "AGENTS.md"), "Root instructions")
-	writePromptFile(t, filepath.Join(workDir, "AGENTS.override.md"), "Feature override")
+	writePromptFile(t, filepath.Join(workDir, "AGENTS.md"), "Feature instructions")
+	writePromptFile(t, filepath.Join(workDir, "AGENTS.override.md"), "Override must not load")
 
-	layers, err := LoadWorkspaceInstructions(workDir, 4096)
+	layers, err := loadWorkspaceInstructions(workDir, 4096, homeDir)
 	if err != nil {
-		t.Fatalf("LoadWorkspaceInstructions: %v", err)
+		t.Fatalf("loadWorkspaceInstructions: %v", err)
 	}
-	if layers == nil || len(layers.Fragments) != 2 {
-		t.Fatalf("expected 2 workspace instruction fragments, got %#v", layers)
+	if layers == nil || len(layers.Fragments) != 3 {
+		t.Fatalf("expected 3 instruction fragments, got %#v", layers)
 	}
-	if layers.Fragments[0].Layer != LayerUser || layers.Fragments[1].Layer != LayerUser {
-		t.Fatalf("expected workspace instructions to use user layer, got %#v", layers.Fragments)
+	for index, fragment := range layers.Fragments {
+		if fragment.Layer != LayerUser {
+			t.Fatalf("expected instruction fragment %d to use user layer, got %#v", index, fragment)
+		}
 	}
-	if layers.Fragments[0].Source != filepath.Join(projectDir, "AGENTS.md") {
-		t.Fatalf("expected root AGENTS first, got %#v", layers.Fragments[0])
+
+	if layers.Fragments[0].Source != userInstructionPath {
+		t.Fatalf("expected user AGENTS first, got %#v", layers.Fragments[0])
 	}
-	if layers.Fragments[1].Source != filepath.Join(workDir, "AGENTS.override.md") {
-		t.Fatalf("expected override file to win in leaf dir, got %#v", layers.Fragments[1])
+	if layers.Fragments[1].Source != filepath.Join(projectDir, "AGENTS.md") {
+		t.Fatalf("expected root AGENTS second, got %#v", layers.Fragments[1])
+	}
+	if layers.Fragments[2].Source != filepath.Join(workDir, "AGENTS.md") {
+		t.Fatalf("expected leaf AGENTS third, got %#v", layers.Fragments[2])
+	}
+	for _, fragment := range layers.Fragments {
+		if fragment.Body == "Override must not load" {
+			t.Fatal("AGENTS.override.md must not be loaded")
+		}
+	}
+}
+
+func TestLoadWorkspaceInstructions_LoadsUserInstructionsWithoutWorkspacePath(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	if err := os.MkdirAll(filepath.Join(homeDir, ".aicli"), 0o755); err != nil {
+		t.Fatalf("mkdir user config dir: %v", err)
+	}
+	userInstructionPath := filepath.Join(homeDir, ".aicli", "AGENTS.md")
+	writePromptFile(t, userInstructionPath, "User-only instructions")
+
+	layers, err := loadWorkspaceInstructions("", 4096, homeDir)
+	if err != nil {
+		t.Fatalf("loadWorkspaceInstructions: %v", err)
+	}
+	if layers == nil || len(layers.Fragments) != 1 {
+		t.Fatalf("expected one user instruction fragment, got %#v", layers)
+	}
+	if layers.Fragments[0].Source != userInstructionPath || layers.Fragments[0].Body != "User-only instructions" {
+		t.Fatalf("unexpected user instruction fragment: %#v", layers.Fragments[0])
+	}
+}
+
+func TestLoadWorkspaceInstructions_DeduplicatesUserFileInWorkspaceAncestors(t *testing.T) {
+	homeDir := t.TempDir()
+	workDir := filepath.Join(homeDir, ".aicli", "workspace")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	userPath := filepath.Join(homeDir, ".aicli", "AGENTS.md")
+	writePromptFile(t, userPath, "User instructions")
+	writePromptFile(t, filepath.Join(workDir, "AGENTS.md"), "Workspace instructions")
+
+	layers, err := loadWorkspaceInstructions(workDir, 4096, homeDir)
+	if err != nil {
+		t.Fatalf("loadWorkspaceInstructions: %v", err)
+	}
+	if len(layers.Fragments) != 2 || layers.Fragments[0].Source != userPath {
+		t.Fatalf("expected user instructions exactly once before workspace, got %#v", layers.Fragments)
+	}
+}
+
+func TestLoadWorkspaceInstructions_IgnoresOverrideOnlyDirectory(t *testing.T) {
+	workDir := t.TempDir()
+	writePromptFile(t, filepath.Join(workDir, "AGENTS.override.md"), "Must not load")
+
+	layers, err := loadWorkspaceInstructions(workDir, 4096, "")
+	if err != nil {
+		t.Fatalf("loadWorkspaceInstructions: %v", err)
+	}
+	if layers.HasAny() {
+		t.Fatalf("expected no instructions from override-only directory, got %#v", layers.Fragments)
+	}
+}
+
+func TestLoadWorkspaceInstructions_EnforcesUTF8ByteBudget(t *testing.T) {
+	homeDir := t.TempDir()
+	workDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(homeDir, ".aicli"), 0o755); err != nil {
+		t.Fatalf("mkdir user config: %v", err)
+	}
+	writePromptFile(t, filepath.Join(homeDir, ".aicli", "AGENTS.md"), "用户级")
+	writePromptFile(t, filepath.Join(workDir, "AGENTS.md"), strings.Repeat("工作区🙂", 100))
+
+	for _, budget := range []int{1, 2, 3, 8, 9, 10, 64, 128} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			layers, err := loadWorkspaceInstructions(workDir, budget, homeDir)
+			if err != nil {
+				t.Fatalf("loadWorkspaceInstructions: %v", err)
+			}
+			total := 0
+			for _, fragment := range layers.Fragments {
+				if !utf8.ValidString(fragment.Body) {
+					t.Fatalf("instruction body must remain valid UTF-8: %q", fragment.Body)
+				}
+				total += len(fragment.Body)
+			}
+			if total > budget {
+				t.Fatalf("instruction bodies exceed byte budget: got %d, limit %d", total, budget)
+			}
+		})
+	}
+}
+
+func TestResolveWorkspaceInstructionDir_NormalizesRelativePaths(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get cwd: %v", err)
+	}
+	got, err := resolveWorkspaceInstructionDir(".")
+	if err != nil {
+		t.Fatalf("resolveWorkspaceInstructionDir: %v", err)
+	}
+	if got != filepath.Clean(cwd) {
+		t.Fatalf("expected absolute workspace path %q, got %q", cwd, got)
 	}
 }

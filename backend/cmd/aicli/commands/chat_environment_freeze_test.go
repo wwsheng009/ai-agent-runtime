@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -123,5 +125,55 @@ func TestComposeChatSystemPrompt_GoalDoesNotRewriteOutboundInstructions(t *testi
 	}
 	if len(session.Messages) == 0 || session.Messages[0].Content != durable {
 		t.Fatalf("stored history must use durable prompt without goal")
+	}
+}
+
+func TestBuildLocalChatSystemPrompt_LoadsWorkspaceAgentsAndIgnoresOverride(t *testing.T) {
+	homeDir := t.TempDir()
+	projectDir := t.TempDir()
+	workspace := filepath.Join(projectDir, "workspace")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	for _, dir := range []string{filepath.Join(homeDir, ".aicli"), workspace} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	for path, body := range map[string]string{
+		filepath.Join(homeDir, ".aicli", "AGENTS.md"):  "User instruction marker.",
+		filepath.Join(projectDir, "AGENTS.md"):         "Parent instruction marker.",
+		filepath.Join(workspace, "AGENTS.md"):          "Workspace instruction marker.",
+		filepath.Join(workspace, "AGENTS.override.md"): "Override instruction must not appear.",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	session := &ChatSession{
+		SystemPromptText: "Profile instruction marker.",
+		RuntimeSession:   runtimechat.NewSession("tester"),
+	}
+	for name, build := range map[string]func(*ChatSession, string) string{
+		"full": buildLocalChatSystemPrompt,
+		"head": buildLocalChatSystemPromptHead,
+	} {
+		t.Run(name, func(t *testing.T) {
+			prompt := build(session, workspace)
+			last := -1
+			for _, marker := range []string{
+				"Profile instruction marker.", "User instruction marker.",
+				"Parent instruction marker.", "Workspace instruction marker.",
+			} {
+				index := strings.Index(prompt, marker)
+				if strings.Count(prompt, marker) != 1 || index <= last {
+					t.Fatalf("expected %q once in load order, got:\n%s", marker, prompt)
+				}
+				last = index
+			}
+			if strings.Contains(prompt, "Override instruction must not appear.") {
+				t.Fatalf("AGENTS.override.md content must not appear in local prompt:\n%s", prompt)
+			}
+		})
 	}
 }

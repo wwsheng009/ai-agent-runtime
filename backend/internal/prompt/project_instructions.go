@@ -5,61 +5,68 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
-var workspaceInstructionCandidates = []string{
-	"AGENTS.override.md",
-	"AGENTS.md",
+const (
+	defaultWorkspaceInstructionBudget = 12 * 1024
+	workspaceInstructionFileName      = "AGENTS.md"
+)
+
+// LoadWorkspaceInstructions loads user-level instructions first, then discovers
+// workspace-level instruction files from the workspace root toward the current
+// directory and appends them as layered prompt fragments.
+func LoadWorkspaceInstructions(path string, budgetBytes int) (*Layers, error) {
+	homeDir, _ := os.UserHomeDir()
+	return loadWorkspaceInstructions(path, budgetBytes, homeDir)
 }
 
-const defaultWorkspaceInstructionBudget = 12 * 1024
-
-// LoadWorkspaceInstructions discovers workspace-level instruction files from
-// the workspace root toward the current directory and returns them as layered
-// prompt fragments.
-func LoadWorkspaceInstructions(path string, budgetBytes int) (*Layers, error) {
+func loadWorkspaceInstructions(path string, budgetBytes int, homeDir string) (*Layers, error) {
 	path = strings.TrimSpace(path)
+	if budgetBytes <= 0 {
+		budgetBytes = defaultWorkspaceInstructionBudget
+	}
+
+	layers := NewLayers()
+	remaining := budgetBytes
+	seen := make(map[string]struct{})
+
+	if homeDir = strings.TrimSpace(homeDir); homeDir != "" {
+		userInstructionPath := filepath.Join(homeDir, ".aicli", workspaceInstructionFileName)
+		var err error
+		remaining, err = appendWorkspaceInstruction(
+			layers,
+			userInstructionPath,
+			"User Instructions",
+			remaining,
+			seen,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if path == "" {
-		return NewLayers(), nil
+		return layers, nil
 	}
 	start, err := resolveWorkspaceInstructionDir(path)
 	if err != nil {
 		return nil, err
 	}
-	if budgetBytes <= 0 {
-		budgetBytes = defaultWorkspaceInstructionBudget
-	}
 
-	dirs := workspaceAncestorDirs(start)
-	layers := NewLayers()
-	remaining := budgetBytes
-	for _, dir := range dirs {
-		filePath, ok := firstExistingInstructionFile(dir)
-		if !ok {
-			continue
-		}
-		content, err := loadPromptFile(filePath)
+	for _, dir := range workspaceAncestorDirs(start) {
+		filePath := filepath.Join(dir, workspaceInstructionFileName)
+		var err error
+		remaining, err = appendWorkspaceInstruction(
+			layers,
+			filePath,
+			workspaceInstructionTitle(start, dir),
+			remaining,
+			seen,
+		)
 		if err != nil {
-			return nil, fmt.Errorf("read workspace instruction file %s: %w", filePath, err)
+			return nil, err
 		}
-		content = strings.TrimSpace(content)
-		if content == "" || remaining <= 0 {
-			continue
-		}
-
-		truncated := false
-		if len(content) > remaining {
-			content = truncateWorkspaceInstruction(content, remaining)
-			truncated = true
-		}
-		if strings.TrimSpace(content) == "" {
-			continue
-		}
-		if truncated {
-			content = strings.TrimSpace(content) + "\n\nNote: content truncated for prompt budget."
-		}
-		layers.AddLayer(LayerUser, workspaceInstructionTitle(start, dir), content, filePath)
-		remaining -= len(content)
 		if remaining <= 0 {
 			break
 		}
@@ -68,7 +75,58 @@ func LoadWorkspaceInstructions(path string, budgetBytes int) (*Layers, error) {
 	return layers, nil
 }
 
+func appendWorkspaceInstruction(
+	layers *Layers,
+	filePath, title string,
+	remaining int,
+	seen map[string]struct{},
+) (int, error) {
+	info, err := os.Stat(filePath)
+	if err != nil || info.IsDir() || remaining <= 0 {
+		return remaining, nil
+	}
+
+	key := instructionPathKey(filePath)
+	if _, ok := seen[key]; ok {
+		return remaining, nil
+	}
+	seen[key] = struct{}{}
+
+	content, err := loadPromptFile(filePath)
+	if err != nil {
+		return remaining, fmt.Errorf("read workspace instruction file %s: %w", filePath, err)
+	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return remaining, nil
+	}
+
+	if len(content) > remaining {
+		content = truncateWorkspaceInstruction(content, remaining)
+	}
+	if strings.TrimSpace(content) == "" {
+		return remaining, nil
+	}
+	layers.AddLayer(LayerUser, title, content, filePath)
+	return remaining - len(content), nil
+}
+
+func instructionPathKey(path string) string {
+	cleaned := filepath.Clean(path)
+	if absolute, err := filepath.Abs(cleaned); err == nil {
+		cleaned = absolute
+	}
+	if os.PathSeparator == '\\' {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
 func resolveWorkspaceInstructionDir(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
@@ -99,17 +157,6 @@ func workspaceAncestorDirs(start string) []string {
 	return parts
 }
 
-func firstExistingInstructionFile(dir string) (string, bool) {
-	for _, name := range workspaceInstructionCandidates {
-		candidate := filepath.Join(dir, name)
-		info, err := os.Stat(candidate)
-		if err == nil && !info.IsDir() {
-			return candidate, true
-		}
-	}
-	return "", false
-}
-
 func workspaceInstructionTitle(startDir, ownerDir string) string {
 	startDir = filepath.Clean(startDir)
 	ownerDir = filepath.Clean(ownerDir)
@@ -131,12 +178,20 @@ func truncateWorkspaceInstruction(content string, limit int) string {
 	if limit <= 0 {
 		return ""
 	}
-	runes := []rune(strings.TrimSpace(content))
-	if len(runes) <= limit {
-		return string(runes)
+	content = strings.TrimSpace(content)
+	if len(content) <= limit {
+		return content
 	}
-	if limit <= 3 {
-		return string(runes[:limit])
+	suffix := "\n\nNote: content truncated for prompt budget."
+	if len(suffix) > limit {
+		suffix = ""
+		if limit >= 3 {
+			suffix = "..."
+		}
 	}
-	return string(runes[:limit-3]) + "..."
+	end := limit - len(suffix)
+	for end > 0 && !utf8.RuneStart(content[end]) {
+		end--
+	}
+	return strings.TrimSpace(content[:end]) + suffix
 }

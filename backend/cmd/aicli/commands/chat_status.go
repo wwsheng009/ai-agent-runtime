@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 )
 
 const (
@@ -417,11 +417,11 @@ func buildChatStatusPermissionsValue(session *ChatSession) string {
 }
 
 func buildChatStatusAgentsMarkdownValue(session *ChatSession) string {
-	path := resolveChatStatusAgentsMarkdownPath(session)
-	if path == "" {
+	paths := resolveChatStatusAgentsMarkdownPaths(session)
+	if len(paths) == 0 {
 		return "<none>"
 	}
-	return path
+	return strings.Join(paths, ", ")
 }
 
 func buildChatStatusCollaborationModeValue(session *ChatSession) string {
@@ -866,31 +866,18 @@ func resolveChatStatusBoxContentWidth() int {
 	return contentWidth
 }
 
-func resolveChatStatusAgentsMarkdownPath(session *ChatSession) string {
-	startDir := resolveChatStatusCurrentDirectory(session)
-	if startDir == "" {
-		return ""
+func resolveChatStatusAgentsMarkdownPaths(session *ChatSession) []string {
+	layers, err := runtimeprompt.LoadWorkspaceInstructions(resolveChatStatusCurrentDirectory(session), 0)
+	if err != nil || layers == nil {
+		return nil
 	}
-
-	dir := resolveAbsoluteChatPath(startDir)
-	if dir == "" {
-		return ""
-	}
-	for {
-		for _, name := range []string{"AGENTS.override.md", "AGENTS.md"} {
-			candidate := filepath.Join(dir, name)
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return resolveAbsoluteChatPath(candidate)
-			}
+	paths := make([]string, 0, len(layers.Fragments))
+	for _, fragment := range layers.Fragments {
+		if path := resolveAbsoluteChatPath(fragment.Source); path != "" {
+			paths = append(paths, path)
 		}
-
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
 	}
-	return ""
+	return paths
 }
 
 func buildChatStatusCollaborationModeFromContext(ctx map[string]interface{}) string {

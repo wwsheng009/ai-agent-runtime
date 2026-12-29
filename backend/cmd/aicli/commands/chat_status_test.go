@@ -125,6 +125,47 @@ func TestHandleCommand_StatusPrintsSessionSummaryAndDoesNotEnterChatFlow(t *test
 	}
 }
 
+func TestBuildChatStatusAgentsMarkdownValue_ListsLayersInLoadOrder(t *testing.T) {
+	homeDir := t.TempDir()
+	projectDir := t.TempDir()
+	workspace := filepath.Join(projectDir, "workspace")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	for _, dir := range []string{filepath.Join(homeDir, ".aicli"), workspace} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	paths := []string{
+		filepath.Join(homeDir, ".aicli", "AGENTS.md"),
+		filepath.Join(projectDir, "AGENTS.md"),
+		filepath.Join(workspace, "AGENTS.md"),
+	}
+	for _, path := range append(append([]string{}, paths...), filepath.Join(workspace, "AGENTS.override.md")) {
+		if err := os.WriteFile(path, []byte("Instructions."), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	got := buildChatStatusAgentsMarkdownValue(&ChatSession{WorkspaceAnchor: workspace})
+	if want := strings.Join(paths, ", "); got != want {
+		t.Fatalf("expected all AGENTS sources in load order %q, got %q", want, got)
+	}
+}
+
+func TestBuildChatStatusAgentsMarkdownValue_IgnoresOverrideOnly(t *testing.T) {
+	homeDir := t.TempDir()
+	workspace := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	if err := os.WriteFile(filepath.Join(workspace, "AGENTS.override.md"), []byte("Ignored."), 0o644); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	if got := buildChatStatusAgentsMarkdownValue(&ChatSession{WorkspaceAnchor: workspace}); got != "<none>" {
+		t.Fatalf("expected no AGENTS sources for override-only directory, got %q", got)
+	}
+}
+
 func TestBuildChatStatusTokenCountValue_FormatsCumulativeCount(t *testing.T) {
 	session := &ChatSession{TokenCount: 2137949}
 

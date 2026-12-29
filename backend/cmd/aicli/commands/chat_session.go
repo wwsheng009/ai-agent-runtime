@@ -3027,6 +3027,9 @@ func composeDurableChatSystemPromptWithGuidanceForCWD(session *ChatSession, cwd 
 	if guidance := strings.TrimSpace(runtimeprompt.RenderMultiAgentCollaborationGuidanceFacts(guidanceFacts)); guidance != "" {
 		lines = append(lines, guidance)
 	}
+	if instructions := renderLocalChatWorkspaceInstructions(cwd); instructions != "" {
+		lines = append(lines, instructions)
+	}
 	if profilePrompt != "" && appendProfilePrompt {
 		lines = append(lines, profilePrompt)
 	}
@@ -3051,6 +3054,9 @@ func composeDurableChatSystemPromptHeadForCWD(session *ChatSession, cwd string) 
 	if context := strings.TrimSpace(snapshot.ContextBlock); context != "" {
 		lines = append(lines, "Environment context:\n"+context)
 	}
+	if instructions := renderLocalChatWorkspaceInstructions(cwd); instructions != "" {
+		lines = append(lines, instructions)
+	}
 	if profilePrompt != "" && appendProfilePrompt {
 		lines = append(lines, profilePrompt)
 	}
@@ -3059,6 +3065,31 @@ func composeDurableChatSystemPromptHeadForCWD(session *ChatSession, cwd string) 
 
 func composeChatSystemPromptHeadForCWD(session *ChatSession, cwd string) string {
 	return composeDurableChatSystemPromptHeadForCWD(session, cwd)
+}
+
+func renderLocalChatWorkspaceInstructions(workspacePath string) string {
+	layers, err := runtimeprompt.LoadWorkspaceInstructions(workspacePath, 0)
+	if err != nil || layers == nil || !layers.HasAny() {
+		return ""
+	}
+
+	parts := make([]string, 0, len(layers.Fragments))
+	for _, fragment := range layers.Fragments {
+		body := strings.TrimSpace(fragment.Body)
+		if body == "" {
+			continue
+		}
+		title := strings.TrimSpace(fragment.Title)
+		if title == "" {
+			parts = append(parts, body)
+			continue
+		}
+		parts = append(parts, title+":\n"+body)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Agent instructions:\n\n" + strings.Join(parts, "\n\n")
 }
 
 // chatSessionToolGuidanceFacts derives tool-visibility facts from the session's
