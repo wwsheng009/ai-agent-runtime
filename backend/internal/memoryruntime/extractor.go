@@ -211,7 +211,7 @@ func decodeExtractionObject(raw map[string]json.RawMessage) (extractionDocument,
 }
 
 func (e *LLMExtractor) call(ctx context.Context, request *llm.LLMRequest) (*llm.LLMResponse, error) {
-	response, err := e.Runtime.Call(ctx, request)
+	response, err := e.Runtime.Call(llm.InternalCallContext(ctx), request)
 	if err != nil {
 		return nil, newMemoryStageError(
 			"extraction", e.Config.ExtractionProvider, request.Provider,

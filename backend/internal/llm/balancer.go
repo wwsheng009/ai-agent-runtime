@@ -35,6 +35,7 @@ type KeyResource struct {
 // ProviderResource Provider 资源信息
 type ProviderResource struct {
 	Privacy                 privacy.Config
+	Codex                   agentconfig.CodexConfig
 	GroupName               string
 	Name                    string
 	Type                    string

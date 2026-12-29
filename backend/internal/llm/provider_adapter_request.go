@@ -11,6 +11,10 @@ import (
 )
 
 type providerAdapterRequestInput struct {
+	Session                 SessionContext
+	Codex                   agentconfig.CodexConfig
+	Templates               map[string]string
+	HeaderContext           agentconfig.HeaderTemplateContext
 	ProviderName            string
 	Protocol                string
 	BaseURL                 string
@@ -95,7 +99,13 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		}
 	}
 	var tools interface{}
-	if len(input.Tools) > 0 || CodexImageGenerationEnabled(input.Protocol, input.Model, modelCapabilities) {
+	isTitle := metadata[MetadataKeyInternalOperation] == titleOperation
+	if isTitle {
+		// Never import the chat surface or synthesize native tools (e.g. images).
+		if protocol == "codex" && input.Session.ThreadSource == titleOperation && len(input.Tools) == 1 && input.Tools[0].Name == titleTool {
+			tools = BuildToolDefinitionsForRequest(input.Tools, protocol, input.Model, nil, false)
+		}
+	} else if len(input.Tools) > 0 || CodexImageGenerationEnabled(input.Protocol, input.Model, modelCapabilities) {
 		tools = BuildToolDefinitionsForRequestWithImageOptions(
 			input.Tools,
 			input.Protocol,
@@ -132,7 +142,15 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		}
 	}
 
+	var identity adapter.CodexIdentityMetadata
+	if protocol == "codex" && isTitle {
+		identity = adapter.NewCodexTitleIdentity(input.Session, input.Codex, input.Templates, input.ProviderName, input.Model)
+	} else if protocol == "codex" {
+		input.HeaderContext.Provider, input.HeaderContext.Model = input.ProviderName, input.Model
+		identity = adapter.NewCodexIdentity(input.Session, input.Codex, input.Templates, input.HeaderContext)
+	}
 	return adapter.RequestConfig{
+		Identity:               identity,
 		Model:                  input.Model,
 		Messages:               messages,
 		Stream:                 input.Stream,

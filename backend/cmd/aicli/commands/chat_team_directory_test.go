@@ -10,6 +10,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentdef"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func TestBuildLocalAvailableTeamsTurnMessageUsesLocalProductScope(t *testing.T) {
@@ -64,4 +65,17 @@ func TestBuildLocalAvailableTeamsTurnMessageUsesLocalProductScope(t *testing.T) 
 	require.Contains(t, message.Content, "<available_teams>")
 	require.Contains(t, message.Content, `"template_key": "review-team"`)
 	require.Contains(t, message.Content, `"template_id": "`+definition.ID+`"`)
+	require.Empty(t, types.InstructionScopeOf(*message))
+	enabled := true
+	session.Provider.Protocol = "codex"
+	require.Empty(t, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))
+	session.Provider.Codex.SupportsWebsockets = &enabled
+	stable := buildLocalAvailableTeamsTurnMessage(ctx, session)
+	require.NotNil(t, stable)
+	require.Equal(t, message.Content, stable.Content)
+	require.Equal(t, types.InstructionScopeSession, types.InstructionScopeOf(*stable))
+	require.Equal(t, "team_directory", types.InstructionSourceOf(*stable))
+	disabled := false
+	session.Provider.Codex.Websocket.Reuse = &disabled
+	require.Empty(t, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))
 }

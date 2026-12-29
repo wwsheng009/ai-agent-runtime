@@ -36,6 +36,8 @@ func nativeCompactDisabled(cards map[string]agentconfig.ModelCapabilitySpec, req
 }
 
 type RemoteCompactRequest struct {
+	Session            SessionContext `json:"-"`
+	PromptCacheKey     string
 	SessionID          string
 	TaskID             string
 	Provider           string
@@ -65,8 +67,11 @@ const remoteCompactPlaceholder = "Compacted context stored remotely."
 // promptCacheKey should be the same stable session/conversation key used by
 // ordinary chat turns so the compact request can stay on the same cache route.
 func buildCodexRemoteCompactRequest(model string, history []types.Message, promptCacheKey string) map[string]interface{} {
+	return compactBody(codexRemoteCompactAdapterRequest(model, history, promptCacheKey))
+}
+
+func compactBody(config adapter.RequestConfig) map[string]interface{} {
 	codexAdapter := &adapter.CodexAdapter{}
-	config := codexRemoteCompactAdapterRequest(model, history, promptCacheKey)
 	built := codexAdapter.BuildRequest(config)
 
 	request := map[string]interface{}{
@@ -95,11 +100,23 @@ func buildCodexRemoteCompactRequest(model string, history []types.Message, promp
 	if text, ok := built["text"]; ok && text != nil {
 		request["text"] = text
 	}
+	if client, ok := built["client_metadata"]; ok {
+		request["client_metadata"] = client
+	}
 	return request
 }
 
-func validateCodexRemoteCompactHistory(model string, history []types.Message, promptCacheKey string) error {
-	return (&adapter.CodexAdapter{}).ValidateRequest(codexRemoteCompactAdapterRequest(model, history, promptCacheKey))
+func (req RemoteCompactRequest) buildBody(model string, identity adapter.CodexIdentityMetadata) (map[string]any, error) {
+	key := strings.TrimSpace(req.PromptCacheKey)
+	if key == "" {
+		key = req.SessionID
+	}
+	config := codexRemoteCompactAdapterRequest(model, req.History, key)
+	config.Identity = identity
+	if err := (&adapter.CodexAdapter{}).ValidateRequest(config); err != nil {
+		return nil, err
+	}
+	return compactBody(config), nil
 }
 
 func codexRemoteCompactAdapterRequest(model string, history []types.Message, promptCacheKey string) adapter.RequestConfig {
@@ -168,7 +185,11 @@ func codexRemoteOutputItemToMessage(item map[string]interface{}) *types.Message 
 	switch strings.ToLower(strings.TrimSpace(itemType)) {
 	case "message":
 		return codexRemoteMessageItemToMessage(item)
-	case "compaction":
+	case "compaction", "context_compaction":
+		// A marker without a checkpoint must not replace the entire history.
+		if encrypted, _ := item["encrypted_content"].(string); strings.TrimSpace(encrypted) == "" {
+			return nil
+		}
 		return codexOpaqueOutputItemMessage(item)
 	default:
 		return nil
@@ -180,7 +201,11 @@ func codexRemoteMessageItemToMessage(item map[string]interface{}) *types.Message
 	content := codexOutputText(item["content"])
 	switch role {
 	case "assistant":
-		return types.NewAssistantMessage(content)
+		message := types.NewAssistantMessage(content)
+		if message != nil && item["id"] != nil {
+			types.SetReasoningBlock(message.Metadata, reasoningBlockFromCodexOutputItems([]map[string]interface{}{item}))
+		}
+		return message
 	case "user":
 		return types.NewUserMessage(content)
 	case "developer", "system":
@@ -286,13 +311,8 @@ func sendRemoteCompactRequest(
 	client *http.Client,
 	url string,
 	headers map[string]string,
-	requestBody map[string]interface{},
+	bodyBytes []byte,
 ) ([]byte, int, error) {
-	bodyBytes, err := json.Marshal(requestBody)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to marshal remote compact request body: %w", err)
-	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to create remote compact request: %w", err)
@@ -317,9 +337,10 @@ func sendRemoteCompactRequest(
 	return responseBody, resp.StatusCode, nil
 }
 
-func buildCodexRemoteCompactHeaders(apiKey string, timeout time.Duration, requestBody map[string]interface{}, headers map[string]string) map[string]string {
+func buildCodexRemoteCompactHeaders(apiKey string, timeout time.Duration, requestBody map[string]interface{}, headers map[string]string, identity adapter.CodexIdentityMetadata) map[string]string {
 	codexAdapter := &adapter.CodexAdapter{}
 	return codexAdapter.BuildHeaders(adapter.AdapterConfig{
+		Identity:    identity,
 		Type:        "codex",
 		APIKey:      apiKey,
 		Timeout:     timeout,

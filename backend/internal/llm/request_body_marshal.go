@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // requestBodyStablePrefixKeys 是上游请求体里「内容主体」字段的稳定前缀序。
@@ -22,7 +23,7 @@ import (
 //   - openai:    messages, tools
 //   - anthropic: messages, system, tools
 //   - gemini:    contents, systemInstruction, tools
-//   - codex:     input, instructions, tools
+//   - codex:     另见 codexRequestPrefixKeys，路由字段优先
 //
 // 这些字段在一次会话内只追加不改写；其余字段（含易变的预算参数与
 // prompt_cache_key 等标量）随后按字典序输出，不落在可复用的缓存前缀内。
@@ -37,13 +38,28 @@ var requestBodyStablePrefixKeys = []string{
 	"functions",
 }
 
-// MarshalProtocolRequestBody encodes a protocol request without collecting request-scoped evidence.
+// Match codex-rs ResponsesApiRequest: gateways can route before reading input.
+// Keep compatible extensions (instructions, max_output_tokens, etc.) rather
+// than round-tripping through a fixed schema that would discard them.
+var codexRequestPrefixKeys = []string{
+	"type", // WebSocket response.create envelope
+	"model", "stream", "service_tier", "previous_response_id", "input", "instructions", "tools",
+	"tool_choice", "parallel_tool_calls", "reasoning", "store", "stream_options",
+	"include", "prompt_cache_key", "prompt_cache_options", "text", "generate", "client_metadata",
+	"access_programs", "request_country",
+}
+
+// MarshalProtocolRequestBody selects the wire order by destination protocol,
+// never by model name or the presence of an extension named "input".
 func MarshalProtocolRequestBody(protocol string, body map[string]interface{}) ([]byte, error) {
 	return marshalProtocolRequestBody(context.Background(), protocol, body)
 }
 
 func marshalProtocolRequestBody(ctx context.Context, protocol string, body map[string]interface{}) ([]byte, error) {
 	prefix := requestBodyStablePrefixKeys
+	if strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		prefix = codexRequestPrefixKeys
+	}
 	var observe func([]string)
 	var memory *ProjectMemoryAttempt
 	if ctx != nil {

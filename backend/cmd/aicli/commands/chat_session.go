@@ -1814,6 +1814,12 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 		runtimeSession.PreserveUpdatedAt = true
 	}
 	runtimeSession.ReplaceHistory(session.Messages)
+	return persistChatProjection(context.Background(), session, runtimeSession, planMutated, nil)
+}
+
+// Write a detached projection. Publish neither the new messages nor their
+// cache generation until the store accepts the entire candidate.
+func persistChatProjection(writeCtx context.Context, session *ChatSession, runtimeSession *runtimechat.Session, planMutated bool, compact *sharedChatAutoCompactReport) error {
 	runtimeSession.MarkActive()
 	runtimeSession.Metadata.LastModel = session.Model
 	if runtimeSession.Metadata.Context == nil {
@@ -1852,8 +1858,7 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 	sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.FastMode, session.FastMode, chatRuntimeContextFastMode)
 	sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.DisableTools, session.DisableTools, chatRuntimeContextDisableTools)
 	sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.DebugMode, ctx.DebugMode, chatRuntimeContextDebugMode)
-	sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.MessageCount, len(session.Messages), chatRuntimeContextMessageCount)
-	session.StatusMessageCount = countChatStatusMessages(session.Messages)
+	sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.MessageCount, len(runtimeSession.History), chatRuntimeContextMessageCount)
 	if session.TokenCount > 0 {
 		sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.TokenCount, session.TokenCount, chatRuntimeContextTokenCount)
 	} else {
@@ -1876,9 +1881,17 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 	// (24,523) with the display total (24,559), and a session without provider
 	// usage would replace it with an estimate. Legacy sessions without a
 	// structured anchor keep the historical write-back.
+	contextTokens, windowTokens, turnTokens := session.ContextTokenCount, session.ContextWindowTokenCount, session.TurnContextTokenCount
+	if compact != nil {
+		delete(runtimeSession.Metadata.Context, runtimechat.RuntimeContextAnchorFingerprintKey)
+		contextTokens, turnTokens = compact.Result.TokenAfter, 0
+		if compact.Status.MaxContextTokens > 0 {
+			windowTokens = compact.Status.MaxContextTokens
+		}
+	}
 	if !runtimechat.HasRuntimeSessionContextAnchor(runtimeSession) {
-		if session.ContextTokenCount > 0 {
-			sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.ContextTokenCount, session.ContextTokenCount, chatRuntimeContextContextTokenCount)
+		if contextTokens > 0 {
+			sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.ContextTokenCount, contextTokens, chatRuntimeContextContextTokenCount)
 		} else {
 			sessionmeta.Delete(runtimeSession.Metadata.Context, sessionmeta.ContextTokenCount, chatRuntimeContextContextTokenCount)
 		}
@@ -1889,13 +1902,13 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 		// 任何解析顺序都得到同一真值。
 		sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.ContextTokenCount, anchor, chatRuntimeContextContextTokenCount)
 	}
-	if session.ContextWindowTokenCount > 0 {
-		sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.ContextWindowCount, session.ContextWindowTokenCount, chatRuntimeContextContextWindowTokenCount)
+	if windowTokens > 0 {
+		sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.ContextWindowCount, windowTokens, chatRuntimeContextContextWindowTokenCount)
 	} else {
 		sessionmeta.Delete(runtimeSession.Metadata.Context, sessionmeta.ContextWindowCount, chatRuntimeContextContextWindowTokenCount)
 	}
-	if session.TurnContextTokenCount > 0 {
-		sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.TurnContextCount, session.TurnContextTokenCount, chatRuntimeContextTurnContextTokenCount)
+	if turnTokens > 0 {
+		sessionmeta.Set(runtimeSession.Metadata.Context, sessionmeta.TurnContextCount, turnTokens, chatRuntimeContextTurnContextTokenCount)
 	} else {
 		sessionmeta.Delete(runtimeSession.Metadata.Context, sessionmeta.TurnContextCount, chatRuntimeContextTurnContextTokenCount)
 	}
@@ -1926,7 +1939,7 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 	// active+pending_exit_request state, and the update kept plan mode active
 	// while the command still archived the approve round).
 	if !session.runtimeSessionUnpersisted {
-		if stored, loadErr := session.SessionManager.GetStorage().Load(context.Background(), runtimeSession.ID); loadErr == nil && stored != nil {
+		if stored, loadErr := session.SessionManager.GetStorage().Load(writeCtx, runtimeSession.ID); loadErr == nil && stored != nil {
 			if !planMutated {
 				if value, ok := stored.GetContext(planmode.ContextKey); ok {
 					runtimeSession.SetContext(planmode.ContextKey, value)
@@ -1958,14 +1971,17 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 	// Save 会返回服务端分配的会话 ID 并回填，Deferred 存储（lazy SQLite）
 	// 延迟到首个真实内容时落库。ErrSessionNotFound 仅保留为已持久化会话
 	// 被外部删除（TTL 过期/手动清理）时的罕见竞态恢复路径。
+	if err := writeCtx.Err(); err != nil {
+		return err
+	}
 	if session.runtimeSessionUnpersisted {
-		if err := session.SessionManager.GetStorage().Save(context.Background(), runtimeSession); err != nil {
+		if err := session.SessionManager.GetStorage().Save(writeCtx, runtimeSession); err != nil {
 			return err
 		}
 	} else {
-		if err := session.SessionManager.Update(context.Background(), runtimeSession); err != nil {
+		if err := session.SessionManager.Update(writeCtx, runtimeSession); err != nil {
 			if errors.Is(err, runtimechat.ErrSessionNotFound) {
-				if saveErr := session.SessionManager.GetStorage().Save(context.Background(), runtimeSession); saveErr != nil {
+				if saveErr := session.SessionManager.GetStorage().Save(writeCtx, runtimeSession); saveErr != nil {
 					return saveErr
 				}
 			} else {
@@ -1974,6 +1990,9 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 		}
 	}
 	session.runtimeSessionUnpersisted = false
+	if compact != nil {
+		runtimeSession.ClearHistoryReplaced()
+	}
 	// SQLite replaces History with the bounded prompt projection after the
 	// canonical append commits. Keep the live CLI history on that projection as
 	// well so a long-running process does not retain every previous turn.

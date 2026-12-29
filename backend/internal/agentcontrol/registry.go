@@ -30,6 +30,8 @@ const (
 	// terminal notification without scanning the execution ledger by child id.
 	SessionContextParentTurnID    = "agent_parent_turn_id"
 	SessionContextParentEpisodeID = "agent_parent_episode_id"
+	// Request-only lineage for a nested spawn awaiting its initial dispatch.
+	SessionContextPendingSpawnRootTurnID = "agent_pending_spawn_root_turn_id"
 	// SessionContextExecutionGeneration fences one direct child execution from
 	// a later retry/re-materialization of the same parent turn and task.
 	SessionContextExecutionGeneration = "agent_execution_generation"
@@ -39,8 +41,12 @@ const (
 	// batch ledger remains authoritative for scheduling/reporting; these keys
 	// let session-scoped projections keep batch workers out of ordinary child
 	// lists and resolve them back to their durable task row.
-	SessionContextBatchID             = "agent_batch_id"
-	SessionContextBatchTaskID         = "agent_batch_task_id"
+	SessionContextBatchID     = "agent_batch_id"
+	SessionContextBatchTaskID = "agent_batch_task_id"
+	// Unlike ParentTurnID (updated by mailbox deliveries), these belong to
+	// the original batch task only. Never use them for completion routing.
+	SessionContextBatchParentTurnID   = "agent_batch_parent_turn_id"
+	SessionContextBatchRootTurnID     = "agent_batch_root_turn_id"
 	SessionContextAgentType           = "agent_type"
 	SessionContextRequestedModel      = "agent_requested_model"
 	SessionContextDifficulty          = "agent_difficulty"

@@ -304,7 +304,9 @@ func collectWebSocketTransportEvents(t *testing.T, frames ...string) []HTTPDebug
 	require.NoError(t, err)
 	_, err = io.Copy(io.Discard, response.Body)
 	require.NoError(t, response.Body.Close())
-	require.NoError(t, err)
+	if err != nil {
+		require.True(t, ReplayBlocked(err), "%v", err)
+	}
 	require.NotEmpty(t, events)
 	require.NotEmpty(t, events[0].ProviderRequestID)
 	encoded, err := json.Marshal(events)
@@ -350,6 +352,18 @@ func TestProviderWebSocketReportsVerifiedTransportLifecycle(t *testing.T) {
 	require.Equal(t, len(created)+2*len(delta)+len(completed), last.TransportReadBytes)
 }
 
+func TestProviderWebSocketRedactsCodexResponseID(t *testing.T) {
+	completed := `{"type":"response.completed","response":{"id":"private-response","status":"completed","output":[]}}`
+	events := collectWebSocketTransportEvents(t, completed)
+
+	last := events[len(events)-1]
+	require.Equal(t, "completed", last.TransportEvent)
+	require.True(t, last.HasResponseID)
+	encoded, err := json.Marshal(events)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), `"provider_response_id"`)
+}
+
 func TestProviderWebSocketReportsNoFalseSuccess(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -358,7 +372,8 @@ func TestProviderWebSocketReportsNoFalseSuccess(t *testing.T) {
 		verified bool
 	}{
 		{"no reply", nil, "closed", false},
-		{"unknown", []string{`not-json`, `{"type":"private-name"}`, `{"type":"response.metadata"}`}, "closed", false},
+		{"malformed", []string{`not-json`}, "closed", false},
+		{"unknown", []string{`{"type":"private-name"}`, `{"type":"response.metadata"}`}, "closed", false},
 		{"error only", []string{`{"type":"error","message":"private-error"}`}, "failed", false},
 		{"failed after creation", []string{`{"type":"response.created"}`, `{"type":"response.failed"}`}, "failed", true},
 		{"incomplete", []string{`{"type":"response.incomplete"}`}, "failed", false},

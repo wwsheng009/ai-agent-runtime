@@ -10,6 +10,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -125,6 +126,16 @@ func EnsureSubagentChildSession(ctx context.Context, store chat.SessionStorage, 
 	}
 	if taskID != "" {
 		child.SetContext(toolbroker.AgentSessionContextBatchTaskID, taskID)
+	}
+	if batchID != "" && taskID != "" && req.SessionRunOptions != nil {
+		// Bind only the verified turns that the first dispatch can actually
+		// project, including a first-level task whose parent is the root.
+		d := llm.SessionForTurn(childSessionID, agent.TurnIDFromContext(ctx), child, req.SessionRunOptions.Delegation)
+		if d.ParentThreadID == parentSessionID && d.RootID != "" && d.RootID == rootSessionID &&
+			d.ParentTurnID != "" && d.RootTurnID != "" && d.ParentTurnID == req.RunOptions.ParentTurnID {
+			child.SetContext(agentcontrol.SessionContextBatchParentTurnID, d.ParentTurnID)
+			child.SetContext(agentcontrol.SessionContextBatchRootTurnID, d.RootTurnID)
+		}
 	}
 	if agentType := strings.TrimSpace(task.AgentType); agentType != "" {
 		child.SetContext(toolbroker.AgentSessionContextAgentType, agentType)
@@ -282,13 +293,40 @@ func SubmitSubagentChildPrompt(ctx context.Context, actor *chat.SessionActor, ch
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runCtx := agent.WithSessionRunOptions(ctx, req.SessionRunOptions)
+	runCtx := agent.WithSessionRunOptions(ctx, batchChildRunOptions(ctx, childSession, req))
 	runMeta := toolbroker.SpawnAgentRunMetaFromContext(childSession)
 	return actor.SubmitPrompt(runCtx, req.Prompt, runMeta, chat.SubmitPromptOption{
 		// Preserve the scheduler's deterministic task turn id from ctx when
 		// supplied; ordinary follow-up turns keep actor-allocated identities.
 		TurnIDSelected: func(string) {},
 	})
+}
+
+// Only a scheduler dispatch for the same durable task can recover its turn
+// chain. A later mailbox instruction can change agent_parent_turn_id; neither
+// it nor an ordinary follow-up is evidence for replaying this delegation.
+func batchChildRunOptions(ctx context.Context, child *chat.Session, req agent.SubagentChildSessionRequest) *agent.SessionRunOptions {
+	opts := req.SessionRunOptions
+	if child == nil || opts == nil || opts.Delegation.RootTurnID != "" {
+		return opts
+	}
+	d := opts.Delegation
+	get := func(key string) string { return agentcontrol.ContextString(child, key) }
+	parentTurn, rootTurn := get(agentcontrol.SessionContextBatchParentTurnID), get(agentcontrol.SessionContextBatchRootTurnID)
+	root := get(agentcontrol.SessionContextRootSessionID)
+	if parentTurn == "" || rootTurn == "" || root == "" ||
+		d.ThreadID != child.ID || d.TurnID == "" || d.TurnID != agent.TurnIDFromContext(ctx) ||
+		d.ParentThreadID == "" || d.ParentThreadID != get(agentcontrol.SessionContextParentSessionID) ||
+		(d.RootID != "" && d.RootID != root) || (d.ParentTurnID != "" && d.ParentTurnID != parentTurn) ||
+		req.RunOptions.BatchID == "" || req.RunOptions.BatchID != get(agentcontrol.SessionContextBatchID) ||
+		req.Task.ID == "" || req.Task.ID != get(agentcontrol.SessionContextBatchTaskID) {
+		return opts
+	}
+	restored := *opts
+	restored.Delegation.RootID = root
+	restored.Delegation.ParentTurnID = parentTurn
+	restored.Delegation.RootTurnID = rootTurn
+	return &restored
 }
 
 func subagentAgentOptionString(apiAgent *agent.Agent, key string) string {

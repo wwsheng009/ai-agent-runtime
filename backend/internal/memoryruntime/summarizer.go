@@ -74,7 +74,7 @@ Rules:
 			"project_key":            input.ProjectKey,
 		},
 	}
-	response, err := s.Runtime.Call(ctx, request)
+	response, err := s.Runtime.Call(llm.InternalCallContext(ctx), request)
 	if err != nil {
 		return ProjectSummaryOutput{}, newMemoryStageError(
 			"project_summary",

@@ -109,6 +109,14 @@ func TestAPIBatchWorkerRunsThroughRealSessionActor(t *testing.T) {
 	require.NotEmpty(t, childSessionID)
 	require.Len(t, provider.requests, 1)
 	require.Contains(t, provider.requests[0].Messages[len(provider.requests[0].Messages)-1].Content, "do api child work")
+	identity := provider.requests[0].Session
+	require.Equal(t, childSessionID, identity.ThreadID)
+	require.Equal(t, root.ID, identity.RootID)
+	require.Equal(t, root.ID, identity.ParentThreadID)
+	require.Equal(t, "thread_spawn", identity.SubagentKind)
+	require.Equal(t, "turn_child_api-worker-1", identity.TurnID)
+	require.Equal(t, "turn-api-parent", identity.ParentTurnID)
+	require.Equal(t, identity.ParentTurnID, identity.RootTurnID)
 
 	child, err := storage.Load(ctx, childSessionID)
 	require.NoError(t, err)

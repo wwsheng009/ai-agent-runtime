@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestCodexHeadersUseWireAffinityAndRespectOverrides(t *testing.T) {
+	a := &CodexAdapter{}
+	cfg := AdapterConfig{Headers: map[string]string{"thread-id": "thread"}, RequestBody: map[string]interface{}{"prompt_cache_key": "cache"}}
+	got := a.BuildHeaders(cfg)
+	if got["Session-Id"] != "cache" || got["X-Client-Request-Id"] != "thread" {
+		t.Fatalf("missing Codex affinity: %#v", got)
+	}
+	cfg.Headers["session-id"] = "explicit"
+	cfg.Headers["x-client-request-id"] = "request"
+	if got := a.BuildHeaders(cfg); got["Session-Id"] != "explicit" || got["X-Client-Request-Id"] != "request" {
+		t.Fatalf("ignored explicit headers: %#v", got)
+	}
+	cfg.Headers = nil
+	cfg.RequestBody["prompt_cache_key"] = "value\r\nother: 1"
+	if got := a.BuildHeaders(cfg); got["Session-Id"] != "" || got["X-Client-Request-Id"] != "" {
+		t.Fatal("unexpected derived headers")
+	}
+}
+
 func TestCodexBuildRequest_AddsToolChoice(t *testing.T) {
 	a := &CodexAdapter{}
 	req := a.BuildRequest(RequestConfig{
@@ -723,6 +742,29 @@ func TestCodexHandleResponse_StreamMultiReasoningCompactedFinalDoesNotCorruptToo
 	}
 	if fn1["arguments"] != `{"pattern":"TODO"}` {
 		t.Fatalf("grep arguments corrupted: %#v", toolCalls[1]["function"])
+	}
+}
+
+func TestCodexShiftedCompletedSnapshotKeepsLiveItemsAndReferences(t *testing.T) {
+	const stream = `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_a","summary":[],"encrypted_content":"ref-a"}}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_b","call_id":"call_b","name":"view","arguments":"{}"}}
+
+data: {"type":"response.output_item.done","output_index":2,"item":{"type":"message","id":"msg_c","role":"assistant","phase":"commentary","content":[]}}
+
+data: {"type":"response.output_item.done","output_index":3,"item":{"type":"reasoning","id":"rs_d","summary":[],"encrypted_content":"ref-d"}}
+
+data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","id":"fc_b","call_id":"call_b","name":"view","arguments":"{}"},{"type":"message","id":"msg_c","role":"assistant","content":[]},{"type":"reasoning","id":"rs_d","summary":[]}]}}
+
+`
+	msg, err := (&CodexAdapter{}).HandleResponse(true, strings.NewReader(stream), StreamCallbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := decodeSliceOfMaps(msg[codexResponseOutputItemsKey])
+	if len(output) != 4 || output[0]["encrypted_content"] != "ref-a" || output[1]["id"] != "fc_b" ||
+		output[2]["phase"] != "commentary" || output[3]["encrypted_content"] != "ref-d" {
+		t.Fatalf("invalid replay after snapshot: %#v", output)
 	}
 }
 
@@ -1522,8 +1564,8 @@ func TestCodexBuildRequest_FollowUpToolCallUsesOutputItems(t *testing.T) {
 	if input[2]["type"] != "function_call_output" || input[2]["call_id"] != "call_1" {
 		t.Fatalf("unexpected function_call_output item: %#v", input[2])
 	}
-	if id, _ := input[2]["id"].(string); id != "fc_1" {
-		t.Fatalf("expected function_call_output item to carry id=fc_1, got %#v", input[2])
+	if id, _ := input[2]["id"].(string); id != "fco_1" {
+		t.Fatalf("expected function_call_output item to carry id=fco_1, got %#v", input[2])
 	}
 }
 
@@ -1611,9 +1653,9 @@ func TestCodexBuildAssistantMessage_PreservesReasoningDetails(t *testing.T) {
 }
 
 // TestCodexBuildRequest_ReplaysCanonicalizedOutputItemsWithIDs locks the
-// Console Go wire contract: function_call / function_call_output items that
+// legacy history contract: function_call / function_call_output items that
 // were canonicalized (id/status/phase dropped) must be replayed with a
-// mandatory fc_-prefixed id so the upstream does not reject the request with
+// type-specific id so the upstream does not reject the request with
 // "messages[N]: missing field `id`" or "Invalid 'input[N].id'" (HTTP 400).
 func TestCodexBuildRequest_ReplaysCanonicalizedOutputItemsWithIDs(t *testing.T) {
 	a := &CodexAdapter{}
@@ -1669,8 +1711,8 @@ func TestCodexBuildRequest_ReplaysCanonicalizedOutputItemsWithIDs(t *testing.T) 
 	if id, _ := input[2]["id"].(string); id != "fc_1" {
 		t.Fatalf("expected replayed function_call item to carry id=fc_1, got %#v", input[2])
 	}
-	if id, _ := input[3]["id"].(string); id != "fc_1" {
-		t.Fatalf("expected replayed function_call_output item to carry id=fc_1, got %#v", input[3])
+	if id, _ := input[3]["id"].(string); id != "fco_1" {
+		t.Fatalf("expected replayed function_call_output item to carry id=fco_1, got %#v", input[3])
 	}
 
 	// Stability: rebuilding the same history twice must produce identical ids
@@ -2450,7 +2492,7 @@ func TestCodexEnsureInputItemID_NormalizesToolCallIDPrefix(t *testing.T) {
 		wantPrefix string
 	}{
 		{"function_call", "function_call", "call_1", "fc_"},
-		{"function_call_output", "function_call_output", "call_1", "fc_"},
+		{"function_call_output", "function_call_output", "call_1", "fco_"},
 		{"function_call realistic", "function_call", "call_P4QjA9D8eJJwmXp9ImxEMtRg", "fc_"},
 		{"custom_tool_call", "custom_tool_call", "call_patch_1", "ctc_"},
 		{"custom_tool_call_output", "custom_tool_call_output", "call_patch_1", "ctco_"},
@@ -2848,10 +2890,8 @@ func TestCodexInput_AssistantContentPartsPreserved(t *testing.T) {
 	}
 }
 
-func TestCodexInput_FunctionCallOutputPairsAdjacent(t *testing.T) {
+func TestCodexInput_ParallelCallsKeepAssistantAndResultOrder(t *testing.T) {
 	a := &CodexAdapter{}
-	// 官方 Responses 要求 function_call 与对应 function_call_output 成对相邻:
-	// 交错为 fc_1, fco_1, fc_2, fco_2,而不是 fc_1, fc_2, fco_1, fco_2。
 	input := a.convertMessagesToCodexInput([]map[string]interface{}{
 		{"role": "user", "content": "并行执行两个命令"},
 		{
@@ -2875,16 +2915,15 @@ func TestCodexInput_FunctionCallOutputPairsAdjacent(t *testing.T) {
 				},
 			},
 		},
-		{"role": "tool", "tool_call_id": "call_a", "content": "M codex.go"},
 		{"role": "tool", "tool_call_id": "call_b", "content": "package main"},
+		{"role": "tool", "tool_call_id": "call_a", "content": "M codex.go"},
 	})
 	if len(input) != 5 {
 		t.Fatalf("expected 5 input items, got %d: %#v", len(input), input)
 	}
-	// 期望交错顺序: user, fc_a, fco_a, fc_b, fco_b
 	wantSequence := []string{
-		"user", "function_call", "function_call_output",
-		"function_call", "function_call_output",
+		"user", "function_call", "function_call",
+		"function_call_output", "function_call_output",
 	}
 	for i, want := range wantSequence {
 		item := input[i]
@@ -2898,17 +2937,13 @@ func TestCodexInput_FunctionCallOutputPairsAdjacent(t *testing.T) {
 			t.Fatalf("item %d: expected type %q, got %#v", i, want, item)
 		}
 	}
-	if callID := input[1]["call_id"]; callID != "call_a" {
-		t.Fatalf("expected fc_a first, got %#v", input[1])
+	for i, want := range []string{"call_a", "call_b", "call_b", "call_a"} {
+		if input[i+1]["call_id"] != want {
+			t.Fatalf("expected %s at %d, got %#v", want, i+1, input[i+1])
+		}
 	}
-	if callID := input[2]["call_id"]; callID != "call_a" {
-		t.Fatalf("expected fco_a adjacent to fc_a, got %#v", input[2])
-	}
-	if callID := input[3]["call_id"]; callID != "call_b" {
-		t.Fatalf("expected fc_b second, got %#v", input[3])
-	}
-	if callID := input[4]["call_id"]; callID != "call_b" {
-		t.Fatalf("expected fco_b adjacent to fc_b, got %#v", input[4])
+	if err := ValidateCodexToolCallTrace(input); err != nil {
+		t.Fatal(err)
 	}
 }
 

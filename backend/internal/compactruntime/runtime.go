@@ -2,6 +2,7 @@ package compactruntime
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 
@@ -38,6 +39,9 @@ type TokenCounter func([]types.Message) int
 
 // Request describes one auto compact evaluation.
 type Request struct {
+	Session            llm.SessionContext `json:"-"`
+	TriggerReason      string
+	PromptCacheKey     string
 	SessionID          string
 	TaskID             string
 	Provider           string
@@ -67,6 +71,32 @@ type Request struct {
 	// ToolSchemaTokens reserves the frozen tool surface's share of the input
 	// budget only for the message-only fallback.
 	ToolSchemaTokens int
+}
+
+func (r Request) cacheKey() string {
+	if key := strings.TrimSpace(r.PromptCacheKey); key != "" {
+		return key
+	}
+	return strings.TrimSpace(r.SessionID)
+}
+
+// Native -> summary fallback rebuilds only the branch description. The
+// triggering window belongs to the history owner, never to the transport.
+func (r Request) modelSession(implementation string) llm.SessionContext {
+	s := r.Session
+	if s.ThreadID == "" || s.ThreadID != strings.TrimSpace(r.SessionID) {
+		return llm.SessionContext{}
+	}
+	c := llm.CompactionContext{Trigger: "automatic", Reason: r.TriggerReason, Phase: normalizedPhase(r.Phase), Implementation: implementation}
+	switch c.Reason {
+	case "manual":
+		c.Trigger = "manual"
+		s.TurnID, s.ParentTurnID, s.RootTurnID = "", "", ""
+	case "":
+		c.Reason = "context_limit"
+	}
+	s.Compaction = c
+	return s
 }
 
 // Result captures a successful history replacement.
@@ -234,6 +264,9 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	if reason != "" {
 		status.Reason = reason
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, status, ctxErr
+	}
 	if result == nil {
 		return nil, status, err
 	}
@@ -248,6 +281,9 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 			Reason:    "compact_" + phase,
 		})
 		result.MemoryRefresh = &refresh
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, status, ctxErr
+		}
 	}
 	return result, status, err
 }
@@ -255,8 +291,12 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 // ShouldFallbackToSummary distinguishes an unavailable native endpoint from
 // an explicit rejection of the history. Only the former permits a rewrite.
 func (s Status) ShouldFallbackToSummary(ctx context.Context, result *Result, err error) bool {
-	return s.Mode == ModeNative && ctx.Err() == nil && !llm.IsHistoryRejection(err) &&
+	return s.Mode == ModeNative && canRetryCompaction(ctx, err) &&
 		(err != nil || result == nil || len(result.ReplacementHistory) == 0)
+}
+
+func canRetryCompaction(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, context.Canceled) && !llm.IsHistoryRejection(err)
 }
 
 // AddFailureFields records the resolved adapter and failure separately from

@@ -352,6 +352,9 @@ func (h *localChatRuntimeHost) Close() {
 		if h.lifecycleCancel != nil {
 			h.lifecycleCancel()
 		}
+		if h.Bootstrap != nil && h.Bootstrap.LLMRuntime() != nil {
+			h.Bootstrap.LLMRuntime().Responses.Close()
+		}
 		h.waitForWarmup()
 		h.asyncWG.Wait()
 		if waitForSubagentOps && subagentIdle != nil {
@@ -2881,11 +2884,15 @@ func ensureLocalRuntimeProvider(runtime *runtimellm.LLMRuntime, session *ChatSes
 		provider, buildErr := runtimellm.NewProvider(&runtimellm.ProviderConfig{
 			SessionTitle:          session.Provider.SessionTitle,
 			Privacy:               session.Provider.Privacy.Effective(session.Provider.GlobalPrivacy),
+			Name:                  runtimellm.CodexRouteName(session.Provider.GetType(), providerName),
 			Type:                  session.Provider.GetType(),
 			APIKey:                session.Provider.GetAPIKey(),
 			BaseURL:               session.Provider.BaseURL,
 			APIPath:               session.Provider.APIPath,
 			CompatibilityProfile:  session.Provider.Compatibility.Profile,
+			Codex:                 session.Provider.Codex,
+			CodexHeaderTemplates:  rawChatProviderHeaders(session),
+			HeaderContext:         headerTemplateContext(session),
 			Timeout:               session.Provider.Timeout,
 			MaxRetries:            maxRetries,
 			MaxTransportRetries:   runtimellm.ProviderMaxTransportRetriesFromAgentConfig(session.Config),

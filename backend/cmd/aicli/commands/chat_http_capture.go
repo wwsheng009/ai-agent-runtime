@@ -63,7 +63,8 @@ func (c *chatRuntimeHTTPCapture) setArtifactDirLocked(dir string) {
 	c.pendingArtifactSeq = 0
 }
 
-// maxRuntimeHTTPArtifactSequence 返回 artifact 目录内已有 "NNN_*.json" 的最大序号。
+// %03d sets a minimum width. A long WebSocket session can emit thousands
+// of transport events, even when only the last 256 files are retained.
 func maxRuntimeHTTPArtifactSequence(dir string) int {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -75,10 +76,11 @@ func maxRuntimeHTTPArtifactSequence(dir string) int {
 			continue
 		}
 		name := entry.Name()
-		if len(name) < 4 || name[3] != '_' {
+		prefix, _, ok := strings.Cut(name, "_")
+		if !ok || len(prefix) < 3 || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		seq, err := strconv.Atoi(name[:3])
+		seq, err := strconv.Atoi(prefix)
 		if err != nil || seq <= maxSeq {
 			continue
 		}

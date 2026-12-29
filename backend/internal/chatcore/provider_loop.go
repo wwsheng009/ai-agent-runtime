@@ -2,6 +2,7 @@ package chatcore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 
 // ProviderTurnRequest describes the normalized provider request for one assistant turn.
 type ProviderTurnRequest struct {
+	Session   llm.SessionContext     `json:"-"`
 	Messages  []types.Message        `json:"messages,omitempty"`
 	Tools     []types.ToolDefinition `json:"tools,omitempty"`
 	Stream    bool                   `json:"stream,omitempty"`
@@ -42,6 +44,17 @@ type ToolExecutor interface {
 // compact continuation-friendly history before the next provider request.
 type HistoryCompactor func(ctx context.Context, history []types.Message) ([]types.Message, bool, error)
 
+type compactReasonKey struct{}
+
+// HistoryCompactionReason reports the trigger selected by the current
+// preflight. Do not infer it later from the already-reset request count.
+func HistoryCompactionReason(ctx context.Context) string {
+	if reason, ok := ctx.Value(compactReasonKey{}).(string); ok {
+		return reason
+	}
+	return "prompt_preflight_recovery"
+}
+
 // ToolResult captures the normalized output of one tool invocation.
 type ToolResult struct {
 	Content  string                 `json:"content,omitempty"`
@@ -51,6 +64,7 @@ type ToolResult struct {
 
 // ToolLoopRequest describes the prepared inputs required to replay provider tool calls.
 type ToolLoopRequest struct {
+	Session                              llm.SessionContext `json:"-"`
 	Prompt                               string
 	ExplicitImagePaths                   []string
 	ImageArtifactDir                     string // session-local directory for persisting image copies
@@ -65,6 +79,8 @@ type ToolLoopRequest struct {
 	ModelCapabilityMaxContextTokens      int
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
+	ModelCapabilityAutoCompactRoundLimit int
+	ModelCapabilityAutoCompactRoundMode  string
 	RequestProgress                      historyguard.RequestProgress
 	OnRequestProgress                    func(historyguard.RequestProgress)
 	HistoryCompactor                     HistoryCompactor
@@ -131,6 +147,8 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		}
 	}
 
+	var codexTurn llm.CodexTurnState
+	providerCtx := codexTurn.WithContext(ctx)
 	for {
 		preflightHistory, preflightErr := enforceToolLoopPromptPreflight(ctx, history, req)
 		if preflightErr != nil {
@@ -145,7 +163,8 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			saveProgress(req.RequestProgress.Reset(req.ResolvedProvider, req.ResolvedModel))
 		}
 
-		turn, err := req.Provider.Complete(ctx, ProviderTurnRequest{
+		turn, err := req.Provider.Complete(providerCtx, ProviderTurnRequest{
+			Session:   req.Session,
 			Messages:  cloneMessages(promptHistory),
 			Tools:     cloneToolDefinitions(req.Tools),
 			Stream:    req.Stream,
@@ -262,6 +281,32 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 	result := promptPreflightHistory{
 		PromptHistory: cloneMessages(history),
 	}
+	limit := req.ModelCapabilityAutoCompactRoundLimit
+	roundLimitReached := false
+	if limit > 0 && req.HistoryCompactor != nil {
+		if historyguard.CountsRequests(req.ModelCapabilityAutoCompactRoundMode) {
+			roundLimitReached = req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel).Count >= limit
+		} else {
+			roundLimitReached = historyguard.CountUserTurnsSinceCompaction(history) >= limit
+		}
+	}
+	if roundLimitReached {
+		reason := "user_turn_limit"
+		if historyguard.CountsRequests(req.ModelCapabilityAutoCompactRoundMode) {
+			reason = "request_round_limit"
+		}
+		compactCtx := context.WithValue(ctx, compactReasonKey{}, reason)
+		if compacted, changed, err := req.HistoryCompactor(compactCtx, history); err == nil && changed && len(compacted) > 0 {
+			if req.CountTokens != nil && req.ActiveTurnMaxTokens > 0 {
+				if tokens := req.CountTokens(compacted); tokens > req.ActiveTurnMaxTokens {
+					return result, newToolLoopPromptPreflightError(req, "prompt_still_exceeds_budget_after_compaction", tokens, false, compacted, compacted)
+				}
+			}
+			return promptPreflightHistory{PromptHistory: cloneMessages(compacted), CanonicalHistory: cloneMessages(compacted)}, nil
+		} else if err != nil {
+			return result, err
+		}
+	}
 	if req.CountTokens == nil || req.ActiveTurnMaxTokens <= 0 {
 		if compacted, changed := compactToolLoopActiveTurnReplay(history, req); changed {
 			return promptPreflightHistory{
@@ -293,7 +338,9 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 				compacted,
 				compacted,
 			)
-		} else if llm.IsHistoryRejection(err) {
+		} else if ctx.Err() != nil {
+			return result, ctx.Err()
+		} else if errors.Is(err, context.Canceled) || llm.IsHistoryRejection(err) {
 			return result, err
 		}
 	}

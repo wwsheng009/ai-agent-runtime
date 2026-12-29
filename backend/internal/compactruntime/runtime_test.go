@@ -51,6 +51,7 @@ type compactRejectMaxTokensProvider struct {
 type compactMemoryRefreshRecorder struct {
 	calls   int
 	request contextmgr.MemoryRefreshRequest
+	cancel  context.CancelFunc
 }
 
 type compactRevisionProjectMemory struct {
@@ -70,6 +71,9 @@ func (p *compactRevisionProjectMemory) ActiveSummaryRevision(context.Context) (i
 func (r *compactMemoryRefreshRecorder) RefreshAfterCompact(_ context.Context, request contextmgr.MemoryRefreshRequest) (contextmgr.MemoryRefreshResult, error) {
 	r.calls++
 	r.request = request
+	if r.cancel != nil {
+		r.cancel()
+	}
 	return contextmgr.MemoryRefreshResult{Status: "refreshed", SummaryID: "summary-refreshed", Revision: 7}, nil
 }
 
@@ -257,6 +261,37 @@ func TestMaybeCompactTriggersMemoryRefreshBarrier(t *testing.T) {
 	require.Equal(t, "compact_pre_turn", refresher.request.Reason)
 	require.Equal(t, "refreshed", result.MemoryRefresh.Status)
 	require.Equal(t, int64(7), result.MemoryRefresh.Revision)
+}
+
+func TestMaybeCompactCancellation(t *testing.T) {
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "chosen", DefaultModel: "shared"})
+	provider := &compactRemoteProvider{
+		compactTestProvider: &compactTestProvider{name: "chosen", capabilities: map[string]agentconfig.ModelCapabilitySpec{
+			"shared": {SupportsRemoteCompact: new(true)},
+		}},
+		response: &llm.RemoteCompactResponse{ReplacementHistory: []types.Message{*types.NewAssistantMessage("checkpoint")}},
+	}
+	require.NoError(t, runtime.RegisterProvider("chosen", provider))
+	request := Request{SessionID: "cancel-test", Provider: "chosen", Model: "shared", Force: true, History: compactTestHistory()}
+	t.Run("during_refresh", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		refresh := &compactMemoryRefreshRecorder{cancel: cancel}
+		result, status, err := New(runtime, &contextmgr.Manager{MemoryRefresh: refresh}).MaybeCompact(ctx, request)
+		require.Equal(t, 1, refresh.calls)
+		require.Equal(t, ModeNative, status.Mode)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, result)
+	})
+	t.Run("provider_canceled", func(t *testing.T) {
+		canceled := fmt.Errorf("provider stopped: %w", context.Canceled)
+		require.False(t, (Status{Mode: ModeNative}).ShouldFallbackToSummary(t.Context(), nil, canceled))
+		provider.streamErr = canceled
+		request.Mode = ModeSummary
+		result, _, err := New(runtime, nil).MaybeCompact(t.Context(), request)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, result)
+	})
 }
 
 func TestMaybeCompactUsesModelSpecificCompactSettings(t *testing.T) {
@@ -1831,6 +1866,8 @@ func TestMaybeCompactFallsBackWhenModelPrefersUnsupportedNative(t *testing.T) {
 	compactor := New(runtime, nil)
 	result, status, err := compactor.MaybeCompact(context.Background(), Request{
 		SessionID:          "session-compact-remote-skip",
+		Session:            llm.SessionForTurn("session-compact-remote-skip", "turn-n", nil, llm.SessionContext{}).AtEpoch(4),
+		TriggerReason:      "request_round_limit",
 		Model:              "gpt-5",
 		History:            compactTestHistory(),
 		KeepRecentMessages: 2,
@@ -1844,6 +1881,10 @@ func TestMaybeCompactFallsBackWhenModelPrefersUnsupportedNative(t *testing.T) {
 	require.Equal(t, ModeSummary, status.Mode)
 	require.Equal(t, "remote_compact_unsupported", status.NativeFallbackReason)
 	require.Equal(t, 1, provider.streamCount)
+	require.Equal(t, 4, provider.lastRequest.Session.Epoch)
+	require.Equal(t, "turn-n", provider.lastRequest.Session.TurnID)
+	require.Equal(t, "session-compact-remote-skip", provider.lastRequest.Metadata["prompt_cache_key"])
+	require.Equal(t, llm.CompactionContext{Trigger: "automatic", Reason: "request_round_limit", Phase: PhasePreTurn, Implementation: ModeSummary}, provider.lastRequest.Session.Compaction)
 }
 
 func TestMaybeCompactForceBypassesBelowLimit(t *testing.T) {

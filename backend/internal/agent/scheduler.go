@@ -293,6 +293,7 @@ const (
 
 // SubagentRunOptions 描述一次 parent -> child 协同批次的上下文。
 type SubagentRunOptions struct {
+	ParentIdentity   llm.SessionContext `json:"-"`
 	TraceID          string
 	ParentSessionID  string
 	ParentTurnID     string
@@ -1202,6 +1203,7 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 	// task id, so restarts and mailbox reports keep the same identity without
 	// any new session-actor state.
 	childTurnID := childTaskTurnID(task.ID)
+	delegation := llm.DelegatedSession(childSessionID, childTurnID, options.ParentSessionID, options.ParentTurnID, options.ParentIdentity)
 	childEpisodeID := childTaskEpisodeID(task.ID)
 	if childTurnID != "" {
 		childCtx = WithTurnID(childCtx, childTurnID)
@@ -1297,8 +1299,9 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 				subagentRetryBackoff(attempt, defaultSubagentRetryBaseDelay, defaultSubagentRetryMaxDelay)))
 		forkAudit := forkAuditSpecForTask(task, spec.ForkHistory, attempt)
 		runOptions := loopRunOptions{
-			TraceID:   options.TraceID,
-			SessionID: childSessionID,
+			Delegation: delegation,
+			TraceID:    options.TraceID,
+			SessionID:  childSessionID,
 			// 父链归属（schema v9）：随 llm.request.* 载荷落库，父会话统计
 			// 据此把子代理请求归集到 root；root 由采集侧按父链回溯兜底。
 			ParentSessionID: options.ParentSessionID,
@@ -1334,6 +1337,7 @@ func (s *SubagentScheduler) runChildUncontracted(ctx context.Context, options Su
 				Attempt:         attempt,
 				ForkHistory:     spec.ForkHistory,
 				SessionRunOptions: &SessionRunOptions{
+					Delegation:           delegation,
 					TraceID:              options.TraceID,
 					ParentSessionID:      options.ParentSessionID,
 					SubagentID:           task.ID,

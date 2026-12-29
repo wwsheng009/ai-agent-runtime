@@ -955,6 +955,9 @@ func (h *Handler) installSessionCloseHook(config *runtimecfg.RuntimeConfig) {
 		if session == nil {
 			return
 		}
+		if h.llmRuntime != nil {
+			h.llmRuntime.Responses.CloseThread(session.ID)
+		}
 		h.TriggerMemorySessionEnd(session.ID)
 		var base []runtimehooks.HookConfig
 		if config != nil {
@@ -2908,7 +2911,8 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 				orchestrationMode = agent.OrchestrationLLMOnly
 			}
 
-			orchResult, orchErr := a.Orchestrate(ctx, &agent.OrchestrationRequest{
+			businessCtx := llm.WithBusinessSession(ctx, chat.RequestSession(ctx, session))
+			orchResult, orchErr := a.Orchestrate(businessCtx, &agent.OrchestrationRequest{
 				Prompt:                     lastMessage,
 				History:                    historyForAgent,
 				Mode:                       orchestrationMode,
@@ -3103,7 +3107,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		if routeAttempted {
 			fallbackReason = "no_matching_skill"
 		}
-		if err := h.streamLLMChat(ctx, w, session, a.GetConfig().Name, agentModel, lastMessage, chatMessages, effectiveReasoningEffort, types.ResolveThinkingConfig(req.Thinking), routeAttempted, routeCandidates, fallbackReason, usageScope, estimatedPromptTokens, requestTraceID, planningPayload, chatRoute); err != nil {
+		if err := h.streamLLMChat(ctx, w, session, a.GetConfig().Name, requestedProvider, agentModel, lastMessage, chatMessages, effectiveReasoningEffort, types.ResolveThinkingConfig(req.Thinking), routeAttempted, routeCandidates, fallbackReason, usageScope, estimatedPromptTokens, requestTraceID, planningPayload, chatRoute); err != nil {
 			return
 		}
 		return
@@ -4774,6 +4778,7 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	inputBudget, _ := agent.CompactTriggerBudget(h.llmRuntime, apiAgent, nil)
 	runtime := compactruntime.New(h.llmRuntime, manager)
 	result, status, err := runtime.MaybeCompact(ctx, compactruntime.Request{
+		Session:               chat.RequestSession(ctx, session),
 		SessionID:             session.ID,
 		TaskID:                firstNonEmptyString(taskID, session.ID),
 		Provider:              provider,
@@ -4818,11 +4823,10 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		return nil
 	}
 
-	originalHistory := session.GetMessages()
-	session.ReplaceHistory(result.ReplacementHistory)
+	undoHistory := session.ApplyCompactHistory(result.ReplacementHistory)
 	if h.sessionManager != nil {
 		if updateErr := h.sessionManager.Update(ctx, session); updateErr != nil {
-			session.ReplaceHistory(originalHistory)
+			undoHistory()
 			payload["error"] = updateErr.Error()
 			h.publishSessionRuntimeEvent(chat.EventSessionCompactFailed, traceID, session.ID, payload)
 			return nil
@@ -9594,7 +9598,7 @@ func (h *Handler) runtimeSkillsConfig() *agentconfig.SkillsRuntimeConfig {
 	return ac.SkillsRuntime
 }
 
-func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, session *chat.Session, agentID, modelName, userPrompt string, messages []types.Message, reasoningEffort string, thinking *types.ThinkingConfig, routeAttempted bool, routeCandidates []*skill.RouteResult, fallback string, usageScope UsageScope, estimatedPromptTokens int, traceID string, planningPayload map[string]interface{}, routeAudit ...executionRouteTransparency) error {
+func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, session *chat.Session, agentID, requestedProvider, modelName, userPrompt string, messages []types.Message, reasoningEffort string, thinking *types.ThinkingConfig, routeAttempted bool, routeCandidates []*skill.RouteResult, fallback string, usageScope UsageScope, estimatedPromptTokens int, traceID string, planningPayload map[string]interface{}, routeAudit ...executionRouteTransparency) error {
 	model := strings.TrimSpace(modelName)
 	if model == "" {
 		model = defaultAgentModel(h.llmRuntime)
@@ -9663,7 +9667,13 @@ func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, sess
 	turnID := agent.TurnIDFromContext(ctx)
 	ctx = llm.WithRetryEventReporter(ctx, h.runtimeRetryEventReporter(traceID, sessionID(session)))
 	h.publishSessionRuntimeEvent("llm.request.started", traceID, sessionID(session), requestPayload)
-	stream, err := h.llmRuntime.Stream(ctx, &llm.LLMRequest{
+	// Stream may reopen the upstream before returning a terminal chunk. Keep
+	// its Codex state local to this turn, and leave model-only routing to the
+	// runtime rather than pinning the implicit default from the audit payload.
+	var codexTurn llm.CodexTurnState
+	stream, err := h.llmRuntime.Stream(codexTurn.WithContext(ctx), &llm.LLMRequest{
+		Session:         chat.RequestSession(ctx, session),
+		Provider:        requestedProvider,
 		Model:           model,
 		Messages:        messages,
 		MaxTokens:       4096,
@@ -11105,8 +11115,19 @@ func runtimeHTTPDebugReporter(ctx context.Context) llm.HTTPDebugReporter {
 		if event.TransportReadBytes > 0 {
 			fields = append(fields, logger.Int("transport_read_bytes", event.TransportReadBytes))
 		}
+		if event.TransportReason != "" {
+			fields = append(fields, logger.String("transport_reason", event.TransportReason))
+		}
+		if q := event.TransportQueue; q != nil {
+			fields = append(fields, logger.String("queue_limit", q.Limit), logger.Int("queue_depth", q.Depth),
+				logger.Int64("queue_bytes", q.Bytes), logger.Int("queue_pending_bytes", q.PendingBytes),
+				logger.Int64("queue_wait_ms", q.WaitMS))
+		}
 		if event.TransportVerified {
 			fields = append(fields, logger.Bool("transport_verified", true))
+		}
+		if event.TransportPrewarm {
+			fields = append(fields, logger.Bool("transport_prewarm", true))
 		}
 		if value := strings.TrimSpace(event.Provider); value != "" {
 			fields = append(fields, logger.String("upstream_provider", value))
@@ -11177,6 +11198,10 @@ func runtimeHTTPDebugReporter(ctx context.Context) llm.HTTPDebugReporter {
 		}
 
 		switch {
+		case event.TransportPrewarm && event.TransportEvent == "completed":
+			logger.CtxInfo(ctx, "LLM WebSocket prewarm completed", fields...)
+		case event.TransportPrewarm && event.TransportEvent == "verified":
+			logger.CtxDebug(ctx, "LLM WebSocket prewarm verified", fields...)
 		case event.Transport == "websocket" && event.TransportEvent == "fallback":
 			logger.CtxWarn(ctx, "LLM WebSocket transport fallback to HTTP", fields...)
 		case event.Transport == "websocket" && (event.TransportEvent == "failed" || event.TransportEvent == "closed"):

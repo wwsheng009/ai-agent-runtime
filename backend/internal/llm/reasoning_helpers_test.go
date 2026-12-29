@@ -426,11 +426,8 @@ func TestRuntimeMessagesToProtocolMessages_CodexStripsVolatileReplayFields(t *te
 		t.Fatalf("expected encrypted_content to be preserved, got %#v", outputItems[0]["encrypted_content"])
 	}
 
-	if _, exists := outputItems[1]["id"]; exists {
-		t.Fatalf("did not expect message item id after canonicalization: %#v", outputItems[1])
-	}
-	if _, exists := outputItems[1]["phase"]; exists {
-		t.Fatalf("did not expect message item phase after canonicalization: %#v", outputItems[1])
+	if outputItems[1]["id"] != "msg_123" || outputItems[1]["phase"] != "final_answer" || outputItems[1]["status"] != "completed" {
+		t.Fatalf("lost native message identity or phase: %#v", outputItems[1])
 	}
 	content, ok := outputItems[1]["content"].([]map[string]interface{})
 	if !ok || len(content) != 1 {
@@ -439,8 +436,8 @@ func TestRuntimeMessagesToProtocolMessages_CodexStripsVolatileReplayFields(t *te
 	if _, exists := content[0]["logprobs"]; exists {
 		t.Fatalf("did not expect logprobs after canonicalization: %#v", content[0])
 	}
-	if _, exists := content[0]["annotations"]; exists {
-		t.Fatalf("did not expect empty annotations after canonicalization: %#v", content[0])
+	if annotations, ok := content[0]["annotations"].([]map[string]interface{}); !ok || annotations == nil || len(annotations) != 0 {
+		t.Fatalf("lost native empty annotations during replay: %#v", content[0])
 	}
 
 	if outputItems[2]["call_id"] != "call_123" {

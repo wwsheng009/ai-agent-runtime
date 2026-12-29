@@ -115,7 +115,7 @@ func (s *LLMLeadPlanSession) Generate(
 		// runtime aggregates the streamed response for this raw planning call.
 		Stream: true,
 	}
-	response, err := s.Runtime.Call(ctx, llmRequest)
+	response, err := s.Runtime.Call(llm.InternalCallContext(ctx), llmRequest)
 	if err != nil {
 		return nil, fmt.Errorf("Lead Plan model generation failed: %w", err)
 	}

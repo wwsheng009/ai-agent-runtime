@@ -21,6 +21,7 @@ import (
 	runtimebootstrap "github.com/wwsheng009/ai-agent-runtime/internal/bootstrap"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeexecution "github.com/wwsheng009/ai-agent-runtime/internal/execution"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	mcpmanager "github.com/wwsheng009/ai-agent-runtime/internal/mcp/manager"
 	httpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
@@ -817,6 +818,20 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 		return func() {}, cleanupSession
 	}
 
+	// Snapshot the route before the input loop can change it. Scripted and
+	// one-shot calls already have input and use the normal first-turn policy.
+	var startup llm.SessionContext
+	provider, model := strings.TrimSpace(session.ProviderName), strings.TrimSpace(session.Model)
+	if opts != nil && !opts.NoInteractive && opts.Message == "" && len(opts.ScriptLines) == 0 &&
+		session.Stream && session.Provider.GetProtocol() == "codex" {
+		// A resumed session may already have a non-zero prompt-cache epoch.
+		startup = sharedRequestSession(context.Background(), session)
+	}
+	startupCtx, cancelStartup := context.WithCancel(context.Background())
+	if startup.ThreadID != "" {
+		startupCtx = llm.WithHTTPDebugReporter(startupCtx, newCodexStartupReporter(session))
+	}
+
 	// 能力面清理要挂在会话收尾上，但只有装载成功之后才有 cleanup 可调。装载
 	// goroutine 写、退出路径读，两条路径都可能先到：互斥量取出后立即置 nil，
 	// 因此重复调用是幂等的（真正释放只发生一次），无需额外 Once 配对。
@@ -840,6 +855,7 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 	var cleanupAllOnce sync.Once
 	cleanupAll := func() {
 		cleanupAllOnce.Do(func() {
+			cancelStartup()
 			// S5：调度者只在本地 actor host 挂载后启动；这里无条件停止，覆盖
 			// 挂载成功后的正常退出与异常清理两条路径（幂等，见 chat_schedule_driver.go）。
 			stopChatScheduleDriver()
@@ -863,7 +879,14 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 	// ensureChatExecutor 看不到 handle，会绕过 await 直接报 "not initialized"。
 	// 安装与「是否已开始装载」是两件事，因此这里先 install、start 时再 complete。
 	installChatCapabilitiesGate(session, func() (*chatCapabilityDiscovery, error) {
-		return discoverChatCapabilities(cfg, opts, session)
+		discovery, err := discoverChatCapabilities(cfg, opts, session)
+		if err == nil && discovery != nil && startup.ThreadID != "" {
+			if runtime := aicliHostLLMRuntime(discovery.localRuntimeHost); runtime != nil {
+				cacheKey := sharedChatPromptCacheKeyForEpoch(startup.ThreadID, startup.Epoch)
+				runtime.StartCodexPrewarm(startupCtx, provider, model, startup, cacheKey)
+			}
+		}
+		return discovery, err
 	}, func(discovery *chatCapabilityDiscovery) (func(), error) {
 		// 挂载阶段写 session，只能在主 goroutine 上跑（await 之后）。
 		_, cleanup, err := attachChatCapabilities(cfg, opts, session, discovery)

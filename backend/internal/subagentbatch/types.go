@@ -174,6 +174,10 @@ type HandoffSpec struct {
 type TaskSpec struct {
 	ID   string `json:"id,omitempty"`
 	Role string `json:"role,omitempty"`
+	// Logical request lineage for queued replay. The batch row owns the
+	// immediate parent IDs; RootScopeID is not a session-tree identity.
+	RequestRootID     string `json:"request_root_id,omitempty"`
+	RequestRootTurnID string `json:"request_root_turn_id,omitempty"`
 	// TaskType/TaskSubject are the optional v4 routing fields (plan §6.4 B-1):
 	// TaskType is the closed-enum routing category, TaskSubject is audit-only.
 	// Role stays the orchestration axis; both fields are omitempty so specs

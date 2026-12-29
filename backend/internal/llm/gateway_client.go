@@ -248,10 +248,14 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 	if nativeCompactDisabled(selectedProviderModelCapabilities(selected), model, resolvedModel) {
 		return nil, ErrRemoteCompactUnsupported
 	}
-	if err := validateCodexRemoteCompactHistory(resolvedModel, req.History, req.SessionID); err != nil {
+	identity := adapter.NewCodexIdentity(req.Session, codexFromSelected(selected), nil, agentconfig.HeaderTemplateContext{})
+	requestBody, err := req.buildBody(resolvedModel, identity)
+	if err != nil {
 		return nil, err
 	}
-	requestBody := buildCodexRemoteCompactRequest(resolvedModel, req.History, req.SessionID)
+	// The Codex adapter derives Session-Id from the wire key. Apply the
+	// gateway's normal provider scope before deriving headers or logging.
+	scopeGatewayPromptCacheKey(requestBody, selected, protocol, resolvedModel)
 	url := resolveCompactURL(selected.Provider.BaseURL, selected.Provider.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
 	bodyBytes, marshalErr := MarshalOutboundRequest(ctx, protocol, requestBody, gatewayMessagePrivacy(selected, model, resolvedModel))
 	if marshalErr != nil {
@@ -271,7 +275,7 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 		RequestBodyRaw:   boundHTTPDebugRawBody(bodyBytes),
 	})
 
-	headers := buildCodexRemoteCompactHeaders(selected.KeyValue, c.defaultTimeout, requestBody, nil)
+	headers := buildCodexRemoteCompactHeaders(selected.KeyValue, c.defaultTimeout, requestBody, nil, identity)
 	headers = ApplyModelCapabilityHeaders(headers, resolvedModel, selectedProviderModelCapabilities(selected))
 	client := c.httpClient
 	if client == nil {
@@ -279,7 +283,7 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 	}
 
 	startTime := time.Now()
-	responseBody, statusCode, err := sendRemoteCompactRequest(ctx, client, url, headers, requestBody)
+	responseBody, statusCode, err := sendRemoteCompactRequest(ctx, client, url, headers, bodyBytes)
 	latencyMs := time.Since(startTime).Milliseconds()
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
@@ -341,6 +345,7 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 	// 选择 Provider
 	policy := newProviderRetryPolicy(c.maxRetries, 0, c.retryTuning, c.retryRules)
 	policy = applyRequestRetryPolicy(policy, req.Metadata)
+	ctx = withStandaloneCodexSample(ctx, req.Session, policy)
 	startedAt := time.Now()
 	activeMaxAttempts := policy.initialMaxAttempts()
 	retryInfo := RetryInfo{
@@ -369,7 +374,15 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 		// 构建请求
 		revalidateProjectMemory(attemptCtx, req)
 		response, err := c.callProvider(attemptCtx, selected, model, req)
+		if replacement := c.codexCredentialReplacement(attemptCtx, selected, retryInfo, err); replacement != nil {
+			selected = replacement
+			response, err = c.callProvider(attemptCtx, selected, model, req)
+		}
 		if err != nil {
+			var outcome *AttemptOutcome
+			if errors.As(err, &outcome) && outcome.Stage == "queue" {
+				return nil, err
+			}
 			statusCode := gatewayProviderErrorStatusCode(err)
 			// 记录失败
 			c.resourceManager.RecordResult(
@@ -385,7 +398,7 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 				0,
 			)
 
-			if IsHistoryRejection(err) {
+			if ReplayBlocked(err) || IsHistoryRejection(err) {
 				return nil, err
 			}
 			lastError = err
@@ -579,6 +592,7 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 
 	// 设置请求头
 	adaptConfig := adapter.AdapterConfig{
+		Identity:    adapterRequest.Identity,
 		Type:        protocol,
 		APIKey:      selected.KeyValue,
 		Timeout:     c.defaultTimeout,
@@ -597,6 +611,8 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 	}
 
 	startTime := time.Now()
+	httpReq = httpReq.WithContext(context.WithValue(httpReq.Context(), codexKeyID{}, selected.KeyID))
+	client = CodexTurnHTTPClient(client, httpReq, adpt.Name(), selected.Provider.Name, adapterRequest.Model)
 	httpResp, err := client.Do(httpReq)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
@@ -840,6 +856,7 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 	}
 
 	adaptConfig := adapter.AdapterConfig{
+		Identity:    adapterRequest.Identity,
 		Type:        protocol,
 		APIKey:      selected.KeyValue,
 		Timeout:     0,
@@ -857,6 +874,7 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 	}
 	startTime := time.Now()
 	httpResp, err := c.doStreamingRequest(client, httpReq, bodyBytes, adapterRequest.Model, selected)
+	defer AbortCodexResponse(httpResp)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:   "gateway_client",
@@ -971,6 +989,10 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 	if err == nil {
 		assistantMsg = normalizeGatewayAssistantMessage(selected, protocol, adapterRequest.Model, assistantMsg)
 		err = validateStreamingAggregateResponse(protocol, responseBody, assistantMsg)
+	}
+	err = finishCodexAttempt(httpResp, err)
+	if ReplayBlocked(err) {
+		return nil, err
 	}
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:              "gateway_client",
@@ -1093,7 +1115,34 @@ func (c *GatewayClient) Stream(ctx context.Context, req *LLMRequest) (<-chan Str
 		return nil, fmt.Errorf("failed to select provider: %w", err)
 	}
 
-	return c.streamProvider(ctx, selected, model, req)
+	policy := newProviderRetryPolicy(c.maxRetries, 0, c.retryTuning, c.retryRules)
+	ctx = withStandaloneCodexSample(ctx, req.Session, applyRequestRetryPolicy(policy, req.Metadata))
+	stream, err := c.streamProvider(ctx, selected, model, req)
+	if replacement := c.codexCredentialReplacement(ctx, selected, retryInfo, err); replacement != nil {
+		return c.streamProvider(ctx, replacement, model, req)
+	}
+	return stream, err
+}
+
+func (c *GatewayClient) codexCredentialReplacement(ctx context.Context, selected *SelectedResource, info RetryInfo, err error) *SelectedResource {
+	var outcome *AttemptOutcome
+	if !errors.As(err, &outcome) || outcome.Stage != "handshake" || outcome.Status != http.StatusUnauthorized || ctx.Err() != nil {
+		return nil
+	}
+	sample, _ := ctx.Value(codexSampleKey{}).(*codexSample)
+	if sample == nil || sample.reselected || !retryAttemptAllowed(sample.policy.initialMaxAttempts(), sample.attempts+1) {
+		return nil
+	}
+	sample.reselected = true
+	info.Attempt = sample.attempts + 1
+	info.MaxAttempts = sample.policy.initialMaxAttempts()
+	info.TriedAPIKeys = map[string][]string{selected.Provider.Name: {selected.KeyID}}
+	replacement, selectErr := c.resourceManager.SelectResource(info)
+	if selectErr != nil || replacement == nil || replacement.Provider == nil || !strings.EqualFold(replacement.Provider.Type, "codex") || replacement.KeyValue == "" || replacement.KeyValue == selected.KeyValue {
+		return nil
+	}
+	c.resourceManager.RecordResult(selected, false, err, http.StatusUnauthorized, 0)
+	return replacement
 }
 
 // streamProvider 流式调用指定的 Provider
@@ -1152,6 +1201,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 
 	// 设置请求头
 	adaptConfig := adapter.AdapterConfig{
+		Identity:    adapterRequest.Identity,
 		Type:        protocol,
 		APIKey:      selected.KeyValue,
 		Timeout:     0, // 流式请求不设超时，由 Context 控制
@@ -1206,18 +1256,20 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 	}
 
 	// 创建流式响应通道
+	httpResp.Body = wrapStreamIdleTimeout(httpResp.Body, c.streamReadTimeout)
 	ch := make(chan StreamChunk, 100)
 
 	// 启动 goroutine 处理流式响应
 	go func() {
 		defer httpResp.Body.Close()
+		defer AbortCodexResponse(httpResp)
 		defer close(ch)
 		var responseBuffer bytes.Buffer
 
 		callbacks := adapter.StreamCallbacks{
 			OnText: func(content string) {
 				if content != "" {
-					ch <- StreamChunk{
+					sendStreamChunk(ctx, ch, StreamChunk{
 						Type:    EventTypeText,
 						Content: content,
 						Metadata: map[string]interface{}{
@@ -1225,12 +1277,12 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 							"protocol": protocol,
 							"model":    adapterRequest.Model,
 						},
-					}
+					})
 				}
 			},
 			OnReasoning: func(reasoning string) {
 				if reasoning != "" {
-					ch <- StreamChunk{
+					sendStreamChunk(ctx, ch, StreamChunk{
 						Type:    EventTypeReasoning,
 						Content: reasoning,
 						Metadata: map[string]interface{}{
@@ -1238,7 +1290,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 							"protocol": protocol,
 							"model":    adapterRequest.Model,
 						},
-					}
+					})
 				}
 			},
 			OnImage: func(metadata map[string]interface{}) {
@@ -1253,20 +1305,20 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 				for key, value := range metadata {
 					chunkMetadata[key] = value
 				}
-				ch <- StreamChunk{
+				sendStreamChunk(ctx, ch, StreamChunk{
 					Type:     EventTypeImage,
 					Metadata: chunkMetadata,
-				}
+				})
 			},
 			OnToolCall: func() {
-				ch <- StreamChunk{
+				sendStreamChunk(ctx, ch, StreamChunk{
 					Type: EventTypeToolCall,
 					Metadata: map[string]interface{}{
 						"provider": selected.Provider.Name,
 						"protocol": protocol,
 						"model":    adapterRequest.Model,
 					},
-				}
+				})
 			},
 		}
 
@@ -1280,6 +1332,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 			assistantMsg = normalizeGatewayAssistantMessage(selected, protocol, adapterRequest.Model, assistantMsg)
 			err = validateStreamingAggregateResponse(protocol, responseBody, assistantMsg)
 		}
+		err = finishCodexAttempt(httpResp, err)
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:              "gateway_client",
 			Phase:               "response",
@@ -1295,41 +1348,50 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 			Error:               errorString(err),
 		})
 		if err != nil {
-			ch <- StreamChunk{
+			sendStreamChunk(ctx, ch, StreamChunk{
 				Type:  EventTypeError,
+				Cause: err,
 				Error: err.Error(),
 				Done:  true,
-			}
+			})
 			return
 		}
 
 		finishReason := assistantMessageFinishReason(assistantMsg)
-		ch <- StreamChunk{
+		sendStreamChunk(ctx, ch, StreamChunk{
 			Type:     EventTypeDone,
 			Done:     true,
 			Metadata: map[string]interface{}{"finish_reason": finishReason},
-		}
+		})
 	}()
 
 	return ch, nil
 }
 
-// doStreamingRequest keeps GatewayClient's transport selection aligned with
-// ProviderWrapper. A model-level Codex preference tries the Responses
-// WebSocket first, while any handshake failure is deliberately treated as a
-// capability miss and falls back to the existing HTTP request.
 func (c *GatewayClient) doStreamingRequest(client *http.Client, req *http.Request, body []byte, model string, selected *SelectedResource) (*http.Response, error) {
-	if selected != nil && selected.Provider != nil && strings.EqualFold(strings.TrimSpace(selected.Provider.Type), "codex") && shouldUseCodexWebSocketForModel(model, selectedProviderModelCapabilities(selected)) {
-		route := codexWebSocketRoute{source: "gateway_client", provider: selected.Provider.Name, model: model}
+	var turn codexTurnRoute
+	if selected != nil && selected.Provider != nil {
+		req = req.WithContext(context.WithValue(req.Context(), codexKeyID{}, selected.KeyID))
+		turn = codexRouteFor(req, selected.Provider.Type, selected.Provider.Name, model)
+	}
+	config := codexFromSelected(selected)
+	if selected != nil && selected.Provider != nil && strings.EqualFold(strings.TrimSpace(selected.Provider.Type), "codex") && CodexWebSocketEnabled(config, model, selectedProviderModelCapabilities(selected), false) {
+		route := codexWebSocketRoute{source: "gateway_client", provider: selected.Provider.Name, model: model, client: client, idle: c.streamReadTimeout, keyID: selected.KeyID}
+		route.codexTurnRoute = turn
 		proxy, timeout := selectedProviderWebSocketTransport(selected, c.defaultTimeout)
-		if response := route.tryWebSocket(req, body, proxy, timeout); response != nil {
-			return response, nil
+		if response, err := route.tryWebSocket(req, body, config, proxy, timeout); response != nil || err != nil {
+			return response, err
 		}
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return client.Do(req)
+	if sample, _ := req.Context().Value(codexSampleKey{}).(*codexSample); sample != nil && sample.httpOnly {
+		response, err := (*ProviderWrapper)(nil).doRequest(turn.client(client, req), req)
+		return CodexHTTPResult(req.Context(), response, err)
+	}
+	RetireCodexSocket(req.Context())
+	return turn.client(client, req).Do(req)
 }
 
 func selectedProviderWebSocketTransport(selected *SelectedResource, fallbackTimeout time.Duration) (*agentconfig.ProxyConfig, time.Duration) {
@@ -1498,6 +1560,8 @@ func (c *GatewayClient) buildAdapterRequest(model string, req *LLMRequest, selec
 	}
 
 	return buildProviderAdapterRequest(providerAdapterRequestInput{
+		Session:                 req.Session,
+		Codex:                   codexFromSelected(selected),
 		ProviderName:            providerNameFromSelected(selected),
 		Protocol:                protocol,
 		BaseURL:                 baseURLFromSelected(selected),
@@ -1625,6 +1689,9 @@ func resolveGatewaySelectedModel(selected *SelectedResource, requestedModel stri
 		if selected.Provider != nil {
 			switch cfg := selected.Provider.Config.(type) {
 			case *agentconfig.Provider:
+				if cfg == nil {
+					break
+				}
 				if resolved := strings.TrimSpace(agentconfig.ApplyModelMapping(cfg, requestedModel)); resolved != "" {
 					return resolved
 				}
@@ -1648,6 +1715,9 @@ func selectedProviderModelCapabilities(selected *SelectedResource) map[string]ag
 	modelCapabilities := selected.Provider.ModelCapabilities
 	switch cfg := selected.Provider.Config.(type) {
 	case *agentconfig.Provider:
+		if cfg == nil {
+			break
+		}
 		if protocol == "" {
 			protocol = cfg.GetProtocol()
 		}
@@ -1702,6 +1772,9 @@ func selectedProviderBaseURL(selected *SelectedResource) string {
 	}
 	switch cfg := selected.Provider.Config.(type) {
 	case *agentconfig.Provider:
+		if cfg == nil {
+			return ""
+		}
 		return strings.TrimSpace(cfg.BaseURL)
 	case agentconfig.Provider:
 		return strings.TrimSpace(cfg.BaseURL)
@@ -1719,6 +1792,9 @@ func apiPathFromSelected(selected *SelectedResource) string {
 	}
 	switch cfg := selected.Provider.Config.(type) {
 	case *agentconfig.Provider:
+		if cfg == nil {
+			return ""
+		}
 		return strings.TrimSpace(cfg.APIPath)
 	case agentconfig.Provider:
 		return strings.TrimSpace(cfg.APIPath)
@@ -1736,6 +1812,9 @@ func compatibilityProfileFromSelected(selected *SelectedResource) string {
 	}
 	switch cfg := selected.Provider.Config.(type) {
 	case *agentconfig.Provider:
+		if cfg == nil {
+			return ""
+		}
 		return strings.TrimSpace(cfg.Compatibility.Profile)
 	case agentconfig.Provider:
 		return strings.TrimSpace(cfg.Compatibility.Profile)
@@ -1749,6 +1828,9 @@ func responseMarkerRulesFromSelected(selected *SelectedResource) []agentconfig.R
 	}
 	switch cfg := selected.Provider.Config.(type) {
 	case *agentconfig.Provider:
+		if cfg == nil {
+			return nil
+		}
 		return cfg.ResponseMarkerRules
 	case agentconfig.Provider:
 		return cfg.ResponseMarkerRules
@@ -1787,6 +1869,10 @@ func newGatewayResponseError(prefix string, err error, rules []RetryRule) error 
 }
 
 func gatewayProviderErrorStatusCode(err error) int {
+	var outcome *AttemptOutcome
+	if errors.As(err, &outcome) {
+		return outcome.Status
+	}
 	var providerErr *gatewayProviderError
 	if errors.As(err, &providerErr) {
 		return providerErr.statusCode

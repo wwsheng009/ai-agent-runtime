@@ -3,17 +3,22 @@ package llm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	runtimehttpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 )
 
@@ -24,7 +29,7 @@ func (p *ProviderWrapper) shouldUseCodexWebSocket(model string) bool {
 	if p == nil || p.config == nil || !strings.EqualFold(strings.TrimSpace(p.config.Type), "codex") {
 		return false
 	}
-	return shouldUseCodexWebSocketForModel(model, p.modelCapabilities())
+	return CodexWebSocketEnabled(p.config.Codex, model, p.modelCapabilities(), false)
 }
 
 func shouldUseCodexWebSocketForModel(model string, capabilities map[string]agentconfig.ModelCapabilitySpec) bool {
@@ -34,29 +39,54 @@ func shouldUseCodexWebSocketForModel(model string, capabilities map[string]agent
 
 type codexWebSocketRoute struct {
 	source, provider, model, endpoint string
+	reuse                             bool
+	config                            agentconfig.CodexWebSocketConfig
+	idle                              time.Duration
+	prewarm                           bool
+	client                            *http.Client
+	keyID                             string
+	lease                             *codexLease
+	epoch                             int
+	candidate                         *CodexContinuationSnapshot
+	explicit, incremental             bool
+	continuationReason, dialReason    string
+	codexTurnRoute
 }
 
-// doStreamingRequest tries a Codex Responses WebSocket when the selected model
-// asks for it. A rejected handshake is treated as capability discovery and
-// transparently falls back to the regular HTTP streaming request.
+func CodexWebSocketEnabled(config agentconfig.CodexConfig, model string, capabilities map[string]agentconfig.ModelCapabilitySpec, cli bool) bool {
+	spec, _ := ResolveModelCapabilitySpec(model, capabilities)
+	if config.SupportsWebsockets == nil {
+		return !cli && shouldUseCodexWebSocketForModel(model, capabilities)
+	}
+	return *config.SupportsWebsockets && (spec.PreferWebsockets == nil || *spec.PreferWebsockets)
+}
+
 func (p *ProviderWrapper) doStreamingRequest(client *http.Client, req *http.Request, body []byte, model string) (*http.Response, error) {
+	turn := codexRouteFor(req, p.config.Type, p.config.Name, model)
 	if p.shouldUseCodexWebSocket(model) {
-		route := codexWebSocketRoute{source: "provider_wrapper", provider: p.config.Name, model: model}
-		if response := route.tryWebSocket(req, body, p.config.Proxy, p.config.Timeout); response != nil {
-			return response, nil
+		route := codexWebSocketRoute{source: "provider_wrapper", provider: p.config.Name, model: model, client: client, idle: p.streamReadTimeout(), codexTurnRoute: turn}
+		if response, err := route.tryWebSocket(req, body, p.config.Codex, p.config.Proxy, p.config.Timeout); response != nil || err != nil {
+			return response, err
 		}
+	} else {
+		RetireCodexSocket(req.Context())
 	}
-	return p.doRequest(client, req)
+	response, err := p.doRequest(turn.client(client, req), req)
+	return CodexHTTPResult(req.Context(), response, err)
 }
 
-func (route codexWebSocketRoute) tryWebSocket(req *http.Request, body []byte, proxy *agentconfig.ProxyConfig, timeout time.Duration) *http.Response {
-	route.endpoint = req.URL.String()
-	response, err := route.openWebSocket(req.Context(), body, req.Header, proxy, timeout)
-	if err != nil {
-		route.reportTransport(req.Context(), "selected", HTTPDebugEvent{Transport: "http", Method: req.Method})
-		return nil
-	}
-	return response
+func OpenChatCodexResponse(client *http.Client, req *http.Request, body []byte, name, model string, provider agentconfig.Provider) (*http.Response, error) {
+	route := codexWebSocketRoute{source: "aicli", provider: name, model: model, client: client, codexTurnRoute: codexRouteFor(req, "codex", name, model)}
+	return route.tryWebSocket(req, body, provider.Codex, provider.Proxy, provider.Timeout)
+}
+
+type codexDialKey struct{}
+
+var codexWriteBuffers sync.Pool
+
+func (route codexWebSocketRoute) tryWebSocket(req *http.Request, body []byte, config agentconfig.CodexConfig, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*http.Response, error) {
+	route.endpoint, route.config = req.URL.String(), config.Websocket
+	return route.execute(req, body, config, proxy, timeout)
 }
 
 func (p *ProviderWrapper) openCodexWebSocketResponse(ctx context.Context, rawURL string, body []byte, headers http.Header) (*http.Response, error) {
@@ -71,33 +101,83 @@ func (p *ProviderWrapper) openCodexWebSocketResponse(ctx context.Context, rawURL
 }
 
 func (route codexWebSocketRoute) openWebSocket(ctx context.Context, body []byte, headers http.Header, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*http.Response, error) {
-	route.reportTransport(ctx, "attempt", HTTPDebugEvent{Method: http.MethodGet})
+	shared, status, err := route.borrow(ctx, headers, proxy, timeout)
+	if err != nil {
+		return nil, err
+	}
+	response, err := route.send(ctx, shared, status, body)
+	if err != nil {
+		shared.retire()
+	}
+	return response, err
+}
+
+func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*websocket.Conn, *http.Response, error) {
+	outcome := AttemptOutcome{Stage: "handshake", Safety: ReplayTerminal}
+	route.reportTransport(ctx, "attempt", HTTPDebugEvent{Method: http.MethodGet, TransportReason: route.dialReason})
 	wsURL, err := websocketURL(route.endpoint)
 	if err != nil {
 		route.reportTransport(ctx, "fallback", HTTPDebugEvent{Error: "invalid WebSocket URL"})
-		return nil, err
+		return nil, nil, outcome.failure(ctx, "invalid_url", err)
 	}
-	dialConfig := &agentconfig.Config{}
-	if proxy != nil {
-		dialConfig.Providers.Proxy = *proxy
+	connect := route.config.ConnectTimeout
+	if connect <= 0 {
+		connect = 15 * time.Second
+		if timeout > 0 {
+			connect = min(timeout, connect)
+		}
 	}
-	if timeout > 0 {
-		dialConfig.Providers.HTTPTimeout.ResponseHeaderTimeout = timeout
+	dialer, err := runtimehttpclient.ProviderWebSocketDialer(route.client, proxy, connect)
+	if err != nil {
+		return nil, nil, outcome.failure(ctx, "network_policy", err)
 	}
-	dialer := runtimehttpclient.GetWebSocketDialerWithProvider(dialConfig, nil)
+	if dial, ok := ctx.Value(codexDialKey{}).(func(context.Context, string, string) (net.Conn, error)); ok {
+		dialer.NetDialContext = dial
+	}
+	dialer.EnableCompression = route.config.Compression != nil && *route.config.Compression
+	dialer.WriteBufferSize = 1 << 20
+	dialer.WriteBufferPool = &codexWriteBuffers
 	handshakeHeaders := cloneHTTPHeaders(headers)
+	if token := route.token(); token != "" && !route.reuse {
+		handshakeHeaders.Set(codexTurnHeader, token)
+	}
 	delete(handshakeHeaders, "Content-Length")
 	delete(handshakeHeaders, "Content-Type")
 	// Responses WebSocket v2 requires the beta protocol marker during the
 	// upgrade. Keep this scoped to the handshake so ordinary HTTP requests do
 	// not unexpectedly inherit an experimental header.
 	handshakeHeaders.Set("OpenAI-Beta", "responses_websockets=2026-02-06")
+	// Gorilla sets a deadline but does not interrupt a blocked Upgrade read
+	// on early cancellation. Keep the provider dialer (including proxy policy)
+	// and watch the outer context only while the handshake owns the socket.
+	var stopClose func() bool
+	if route.prewarm {
+		dial := dialer.NetDialContext
+		if dial == nil {
+			dial = new(net.Dialer).DialContext
+		}
+		dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			raw, err := dial(dialCtx, network, addr)
+			if err == nil {
+				stopClose = context.AfterFunc(ctx, func() { _ = raw.Close() })
+			}
+			return raw, err
+		}
+	}
 	conn, response, err := dialer.DialContext(ctx, wsURL, handshakeHeaders)
+	if stopClose != nil {
+		stopClose()
+	}
 	if err != nil {
 		// Do not log raw dial errors, status text from the peer or response
 		// bodies: they can contain credentials, query strings or other data.
 		event := HTTPDebugEvent{Method: http.MethodGet, Error: "WebSocket handshake failed"}
 		if response != nil {
+			outcome.Status = response.StatusCode
+			now := route.now()
+			if delay, ok := parseRetryAfterHeaderValue(response.Header.Get("Retry-After"), now); ok {
+				outcome.RetryAfter = now.Add(delay)
+			}
 			event.ResponseStatusCode = response.StatusCode
 			event.Error = fmt.Sprintf("WebSocket handshake returned HTTP %d %s", response.StatusCode, http.StatusText(response.StatusCode))
 			if response.Body != nil {
@@ -106,38 +186,116 @@ func (route codexWebSocketRoute) openWebSocket(ctx context.Context, body []byte,
 		} else if ctx.Err() != nil {
 			event.Error += ": " + ctx.Err().Error()
 		}
-		route.reportTransport(ctx, "fallback", event)
-		return nil, fmt.Errorf("codex %s: %w", event.Error, err)
+		lifecycle := "failed"
+		if outcome.Status == http.StatusUpgradeRequired {
+			lifecycle = "fallback"
+		}
+		route.reportTransport(ctx, lifecycle, event)
+		var verification *tls.CertificateVerificationError
+		if errors.As(err, &verification) {
+			return nil, nil, outcome.failure(ctx, "tls_verification_failed", err)
+		}
+		if outcome.Status == http.StatusUpgradeRequired || retryableCodexUpgrade(outcome.Status) {
+			outcome.Safety = ReplayAllowed
+		}
+		if outcome.Status == http.StatusUpgradeRequired {
+			outcome.NextTransport = "http"
+		}
+		return nil, nil, outcome.failure(ctx, "upgrade_rejected", err)
 	}
 	// Gorilla returns a validated 101 response on a successful dial. Record
 	// its real status before the SSE bridge maps it to 200 for the adapter.
 	handshakeStatus := response.StatusCode
 	route.reportTransport(ctx, "handshake_succeeded", HTTPDebugEvent{Method: http.MethodGet, ResponseStatusCode: handshakeStatus})
-	response.StatusCode = http.StatusOK
+	// The first response.create frame can already use the token returned
+	// by the upgrade, even when the handshake request had no token yet.
+	if !route.prewarm {
+		route.captureToken(response.Header.Get(codexTurnHeader))
+	}
+	conn.SetReadLimit(maxCodexFrameBytes)
+	return conn, response, nil
+}
+
+func (route codexWebSocketRoute) send(ctx context.Context, shared *codexSharedConnection, handshakeStatus int, body []byte) (*http.Response, error) {
+	conn := shared.conn
+	outcome := AttemptOutcome{Stage: "encode", Safety: ReplayTerminal}
 
 	payload := make(map[string]interface{})
-	if err := json.Unmarshal(body, &payload); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&payload); err != nil || payload == nil {
 		_ = conn.Close()
 		route.reportTransport(ctx, "fallback", HTTPDebugEvent{ResponseStatusCode: handshakeStatus, Error: "decode WebSocket request failed"})
-		return nil, fmt.Errorf("decode codex websocket request: %w", err)
+		return nil, outcome.failure(ctx, "invalid_request", err)
+	}
+	_, route.explicit = payload["previous_response_id"]
+	route.explicit = route.explicit || route.prewarm
+	if route.prewarm {
+		route.continuationReason = "prewarm"
+		route.candidate = buildCodexPrewarmSnapshot(body, route, shared)
+	} else if !route.explicit {
+		route.candidate = route.prepareContinuation(shared, payload)
+		_, route.incremental = payload["previous_response_id"]
+	} else {
+		route.continuationReason = "explicit"
+	}
+	previousResponseID, _ := payload["previous_response_id"].(string)
+	hasPreviousID := strings.TrimSpace(previousResponseID) != ""
+	if route.incremental {
+		route.reportTransport(ctx, "incremental", HTTPDebugEvent{HasPreviousID: hasPreviousID})
 	}
 	payload["type"] = "response.create"
-	// Keep WriteJSON's encoding, including its newline, and measure the
-	// actual message sent rather than the original HTTP request body.
-	var frame bytes.Buffer
-	err = json.NewEncoder(&frame).Encode(payload)
-	if err == nil {
-		err = conn.WriteMessage(websocket.TextMessage, frame.Bytes())
+	if !route.prewarm {
+		if token := route.token(); token != "" {
+			metadata, _ := payload["client_metadata"].(map[string]interface{})
+			if metadata == nil {
+				metadata = make(map[string]interface{})
+			}
+			if token != "" {
+				metadata["x-codex-turn-state"] = token
+			}
+			payload["client_metadata"] = metadata
+		}
 	}
+	frame, err := marshalProtocolRequestBody(ctx, "codex", payload)
+	if err != nil || ctx.Err() != nil {
+		conn.Close()
+		return nil, outcome.failure(ctx, "invalid_request", err)
+	}
+	if limit, parseErr := strconv.ParseUint(shared.limit, 10, 64); parseErr == nil && uint64(len(frame)) > limit {
+		conn.Close()
+		outcome.Safety = ReplayAllowed
+		outcome.NextTransport = "http"
+		return nil, outcome.failure(ctx, "message_too_large", nil)
+	}
+	if route.config.StreamIdleTimeout > 0 {
+		route.idle = route.config.StreamIdleTimeout
+	}
+	if route.idle <= 0 {
+		route.idle = 300 * time.Second
+	}
+	if err := route.lease.beginWrite(ctx, shared, route.prewarm); err != nil {
+		return nil, err
+	}
+	inbox := shared.attach(route.idle)
+	if inbox == nil {
+		return nil, outcome.failure(ctx, "closed_before_write", nil)
+	}
+	stop := context.AfterFunc(ctx, shared.retire)
+	conn.SetWriteDeadline(time.Now().Add(route.idle))
+	err = conn.WriteMessage(websocket.TextMessage, frame)
+	stop()
 	if err != nil {
 		_ = conn.Close()
-		route.reportTransport(ctx, "fallback", HTTPDebugEvent{ResponseStatusCode: handshakeStatus, Error: "send response.create failed"})
-		return nil, fmt.Errorf("send codex websocket request: %w", err)
+		route.reportTransport(ctx, "failed", HTTPDebugEvent{ResponseStatusCode: handshakeStatus, Error: "send response.create failed"})
+		return nil, (AttemptOutcome{Stage: "write"}).failure(ctx, "create_write_unknown", err)
 	}
 	route.reportTransport(ctx, "write_succeeded", HTTPDebugEvent{
-		TransportEventName: "response.create", TransportFrameType: "text", TransportFrameBytes: frame.Len(),
+		TransportEventName: "response.create", TransportFrameType: "text", TransportFrameBytes: len(frame),
+		HasPreviousID: hasPreviousID, TransportReason: route.continuationReason,
 	})
-	response.Body = newCodexWebSocketStream(ctx, conn, route, handshakeStatus)
+	response := &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: make(http.Header)}
+	response.Body = newCodexWebSocketStream(ctx, shared, inbox, route, handshakeStatus)
 	return response, nil
 }
 
@@ -153,6 +311,7 @@ func (route codexWebSocketRoute) reportTransport(ctx context.Context, lifecycle 
 	event.Provider = route.provider
 	event.Model = route.model
 	event.TransportEvent = lifecycle
+	event.TransportPrewarm = route.prewarm
 	endpoint := route.endpoint
 	if event.Transport == "" {
 		event.Transport = "websocket"
@@ -189,62 +348,107 @@ func cloneHTTPHeaders(headers http.Header) http.Header {
 }
 
 type codexWebSocketStream struct {
-	reader    *io.PipeReader
-	conn      *websocket.Conn
-	done      chan struct{}
-	closeOnce sync.Once
+	reader     *io.PipeReader
+	shared     *codexSharedConnection
+	inbox      *codexInbox
+	lease      *codexLease
+	stop       chan struct{}
+	ready      chan struct{}
+	drained    bool
+	reuse      bool
+	first      sync.Once
+	done       chan struct{}
+	closeOnce  sync.Once
+	finalize   sync.Once
+	ctx        context.Context
+	outcome    AttemptOutcome
+	err        error
+	usage      []byte
+	responseID string
+	created    bool
+	candidate  *CodexContinuationSnapshot
+	explicit   bool
+	prewarm    bool
 }
 
-func newCodexWebSocketStream(ctx context.Context, conn *websocket.Conn, route codexWebSocketRoute, handshakeStatus int) *codexWebSocketStream {
-	reader, writer := io.Pipe()
-	stream := &codexWebSocketStream{reader: reader, conn: conn, done: make(chan struct{})}
-	go stream.pump(ctx, writer, route, handshakeStatus)
+func newCodexWebSocketStream(ctx context.Context, shared *codexSharedConnection, inbox *codexInbox, route codexWebSocketRoute, handshakeStatus int) *codexWebSocketStream {
+	stream := &codexWebSocketStream{reader: inbox.reader, shared: shared, inbox: inbox, lease: route.lease, stop: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{}), ctx: ctx}
+	stream.reuse = route.reuse
+	stream.candidate, stream.explicit, stream.prewarm = route.candidate, route.explicit, route.prewarm
+	go stream.pump(ctx, inbox.writer, route, handshakeStatus)
 	return stream
 }
 
 func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, route codexWebSocketRoute, handshakeStatus int) {
+	defer s.signalReady()
 	defer close(s.done)
 	defer writer.Close()
-	defer s.finish()
-	go func() {
-		select {
-		case <-ctx.Done():
-			s.finish()
-		case <-s.done:
-		}
-	}()
+	if !s.reuse {
+		defer s.shared.retire()
+	}
+	stop := context.AfterFunc(ctx, func() { s.reader.CloseWithError(ctx.Err()) })
+	defer stop()
+	if s.lease != nil {
+		stopHost := context.AfterFunc(s.lease.thread.ctx, func() { s.reader.CloseWithError(context.Canceled) })
+		defer stopHost()
+	}
+	timer := time.NewTimer(route.idle)
+	defer timer.Stop()
 	// Each reported event can produce a file. Count every message, but only
 	// report the first read of each known kind, never a file per token.
 	seen := make(map[string]bool)
+	var evidence adapter.CodexOutputEvidence
 	stats := HTTPDebugEvent{ResponseStatusCode: handshakeStatus}
 	for {
-		messageType, payload, err := s.conn.ReadMessage()
+		payload, err := s.next(timer.C)
+		if payload == nil && (ctx.Err() != nil || err == context.Canceled) {
+			s.cancel(route)
+			return
+		}
 		if err != nil {
+			s.outcome.Stage = "read"
 			stats.Error = "WebSocket closed before terminal event"
 			if ctx.Err() != nil {
 				stats.Error = ctx.Err().Error()
 			} else if closeErr, ok := err.(*websocket.CloseError); ok {
+				s.outcome.CloseCode = closeErr.Code
 				// The peer-supplied close text may contain sensitive data.
 				stats.Error += fmt.Sprintf(" (code %d)", closeErr.Code)
 			}
 			route.reportTransport(ctx, "closed", stats)
+			s.outcome = *s.outcome.failure(ctx, "closed_before_terminal", err)
+			if s.outcome.CloseCode == websocket.CloseMessageTooBig && !s.outcome.TextReceived && ctx.Err() == nil && (!s.explicit || s.prewarm) {
+				s.outcome.Safety = ReplayNotStartedOnly
+				s.outcome.Code = "message_too_large"
+				s.outcome.NextTransport = "http"
+			}
+			writer.CloseWithError(&s.outcome)
 			return
 		}
-		if messageType != websocket.TextMessage && messageType != websocket.BinaryMessage {
-			continue
+		frame, kind := route.webSocketEventFrame(payload)
+		if kind == "" || !s.acceptEvent(payload, kind) {
+			s.outcome.Stage = "protocol"
+			s.outcome = *s.outcome.failure(ctx, "invalid_event", nil)
+			stats.Error = "invalid WebSocket event"
+			route.reportTransport(ctx, "closed", stats)
+			writer.CloseWithError(&s.outcome)
+			return
 		}
 		stats.TransportFrameCount++
+		if next := s.candidate; next != nil {
+			next.ServerOutputItems, next.outputs = evidence.Observe(kind, payload, codexContinuationMaxBytes-next.Bytes)
+		}
+		if kind == "response.usage.updated" || bytes.Contains(payload, []byte(`"usage"`)) && adapter.CodexTerminalEvent(kind) {
+			s.usage = []byte(frame)
+		}
 		stats.TransportReadBytes += len(payload)
-		frame, kind := codexWebSocketEventFrame(payload)
 		name, terminal := codexWebSocketDiagnosticEvent(kind)
 		if !seen[name] {
 			seen[name] = true
 			event := stats
 			event.TransportEventName = name
+			event.HasResponseID = s.responseID != ""
 			event.TransportFrameType = "text"
-			if messageType == websocket.BinaryMessage {
-				event.TransportFrameType = "binary"
-			}
 			event.TransportFrameBytes = len(payload)
 			route.reportTransport(ctx, "read", event)
 			// The pump starts only after response.create was sent. Neither
@@ -255,62 +459,88 @@ func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, 
 				route.reportTransport(ctx, "verified", event)
 			}
 			if terminal != "" {
+				s.outcome.Stage = "terminal"
+				s.outcome.Terminal = kind
+				event.TransportQueue = s.shared.queueStats(s.inbox)
+				if kind == "response.completed" && s.candidate != nil && s.candidate.ServerOutputItems == nil {
+					event.TransportReason = evidence.RejectionReason()
+				}
 				route.reportTransport(ctx, terminal, event)
 			}
 		}
+		recoverable := s.outcome.Code == "websocket_connection_limit_reached" || route.incremental && s.outcome.Code == "previous_response_not_found"
+		if stats.TransportFrameCount == 1 && recoverable && !s.explicit && s.responseID == "" && s.outcome.Status != 401 && s.outcome.Status != 403 && s.outcome.Status != 429 {
+			s.outcome.Safety = ReplayNotStartedOnly
+			s.outcome.NextTransport = "websocket"
+			writer.CloseWithError(&s.outcome)
+			return
+		}
+		s.signalReady()
 		if _, err := io.WriteString(writer, frame); err != nil {
+			if errors.Is(s.shared.readError(), errCodexQueueOverflow) {
+				s.outcome.Stage = "read"
+				s.outcome = *s.outcome.failure(ctx, "queue_overflow", errCodexQueueOverflow)
+				stats.TransportReason = "queue_overflow"
+				stats.TransportQueue = s.shared.queueStats(s.inbox)
+				stats.Error = "WebSocket receive queue remained full"
+				route.reportTransport(ctx, "closed", stats)
+				return
+			}
 			if terminal == "" {
 				stats.Error = "WebSocket stream reader closed"
 				route.reportTransport(ctx, "closed", stats)
+				s.cancel(route)
 			}
 			return
 		}
 		if terminal != "" {
 			return
 		}
+		timer.Reset(route.idle)
 	}
 }
 
 // Keep the set of logged names bounded and independent of arbitrary peer text.
 // Unknown events still go through the SSE bridge unchanged.
 func codexWebSocketDiagnosticEvent(kind string) (name, terminal string) {
+	if adapter.CodexTerminalEvent(kind) {
+		if kind == "done" || kind == "response.done" || kind == "response.completed" {
+			return kind, "completed"
+		}
+		return kind, "failed"
+	}
 	switch kind {
 	case "response.created", "response.in_progress", "response.output_item.added",
 		"response.output_text.delta", "response.function_call_arguments.delta",
 		"response.reasoning_summary_text.delta":
 		return kind, ""
-	case "response.completed":
-		return kind, "completed"
-	case "response.failed", "response.incomplete", "error":
-		return kind, "failed"
 	default:
 		return "other", ""
 	}
 }
 
-func codexWebSocketEventFrame(payload []byte) (string, string) {
+func (route codexTurnRoute) webSocketEventFrame(payload []byte) (string, string) {
 	var envelope struct {
 		Type string `json:"type"`
 	}
-	if json.Unmarshal(payload, &envelope) != nil || strings.TrimSpace(envelope.Type) == "" {
-		return fmt.Sprintf("data: %s\n\n", payload), ""
+	if json.Unmarshal(payload, &envelope) != nil || strings.TrimSpace(envelope.Type) == "" || strings.ContainsAny(envelope.Type, "\r\n\x00") {
+		return "", ""
 	}
 	kind := strings.ToLower(strings.TrimSpace(envelope.Type))
-	return fmt.Sprintf("event: %s\ndata: %s\n\n", envelope.Type, payload), kind
+	payload = route.filterMetadata(kind, payload)
+	var compact bytes.Buffer
+	if json.Compact(&compact, payload) != nil {
+		return "", ""
+	}
+	return fmt.Sprintf("event: %s\ndata: %s\n\n", kind, compact.Bytes()), kind
 }
 
 func (s *codexWebSocketStream) Read(p []byte) (int, error) { return s.reader.Read(p) }
 
 func (s *codexWebSocketStream) Close() error {
-	s.finish()
+	s.closeOnce.Do(func() { close(s.stop) })
 	_ = s.reader.CloseWithError(io.EOF)
 	// Do not race the caller's response reporter or the next attempt.
 	<-s.done
 	return nil
-}
-
-func (s *codexWebSocketStream) finish() {
-	s.closeOnce.Do(func() {
-		_ = s.conn.Close()
-	})
 }

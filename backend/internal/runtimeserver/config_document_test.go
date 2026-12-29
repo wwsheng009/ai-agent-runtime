@@ -73,6 +73,92 @@ func TestLocalConfigDocumentServiceSaveStructured(t *testing.T) {
 	require.Equal(t, resolveAbsolutePath(configPath), document.Path)
 }
 
+func TestLocalConfigDocumentServiceCodexWebSocket(t *testing.T) {
+	for _, field := range []string{"codex.supports_websockets", "codex.websocket.reuse", "model_capabilities.sample.prefer_websockets"} {
+		require.Equal(t, runtimeConfigPathHotReload, classifyConfigDocumentPath("providers.items.test."+field))
+	}
+	for _, preserveOtherFields := range []bool{false, true} {
+		name := "transport_only"
+		if preserveOtherFields {
+			name = "with_other_capabilities"
+		}
+		t.Run(name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			initial := "server:\n  host: 127.0.0.1\nproviders:\n  default_provider: test\n"
+			require.NoError(t, os.WriteFile(configPath, []byte(initial), 0o644))
+			service := NewLocalConfigDocumentService(configPath)
+			provider := map[string]any{"protocol": "codex", "default_model": "sample", "enabled": true}
+			root := map[string]any{
+				"server": map[string]any{"host": "127.0.0.1"},
+				"providers": map[string]any{
+					"default_provider": "test", "items": map[string]any{"test": provider},
+				},
+			}
+			model := map[string]any{}
+			caps := map[string]any{}
+			if preserveOtherFields {
+				model["max_tokens"] = 4096
+				caps["other"] = map[string]any{"prefer_websockets": false}
+			}
+			for _, prefer := range []any{true, false, nil, true} {
+				if prefer == nil {
+					delete(provider, "codex")
+				} else {
+					provider["codex"] = map[string]any{
+						"supports_websockets": prefer,
+						"websocket":           map[string]any{"reuse": true, "incremental": false, "startup": "off", "compression": false},
+					}
+				}
+				model["prefer_websockets"] = prefer
+				if prefer == nil {
+					delete(model, "prefer_websockets")
+				}
+				caps["sample"] = model
+				if len(model) == 0 {
+					delete(caps, "sample")
+				}
+				provider["model_capabilities"] = caps
+				if len(caps) == 0 {
+					delete(provider, "model_capabilities")
+				}
+				req := runtimeapi.ConfigDocumentSaveRequest{
+					Mode: "structured", ChangedBy: "workspace_frontend", Parsed: root,
+				}
+				before, err := os.ReadFile(configPath)
+				require.NoError(t, err)
+				preview, err := service.PreviewDocument(req)
+				require.NoError(t, err)
+				require.Equal(t, root, preview.Parsed)
+				afterPreview, err := os.ReadFile(configPath)
+				require.NoError(t, err)
+				require.Equal(t, before, afterPreview, "preview must not persist")
+				saved, err := service.SaveDocument(req)
+				require.NoError(t, err)
+				require.Equal(t, root, saved.Parsed)
+				reopened, err := NewLocalConfigDocumentService(configPath).LoadDocument()
+				require.NoError(t, err)
+				require.Equal(t, root, reopened.Parsed, "preference %v must survive reopening", prefer)
+				data, err := os.ReadFile(configPath)
+				require.NoError(t, err)
+				cfg, err := decodeConfigDocumentAgentConfig(data, "yaml")
+				require.NoError(t, err)
+				active := BuildRuntimeProviderConfigs(cfg)["test"]
+				require.NotNil(t, active)
+				if prefer == nil {
+					require.Nil(t, active.Codex.SupportsWebsockets)
+					require.Nil(t, active.Codex.Websocket.Reuse)
+					require.Nil(t, active.ModelCapabilities["sample"].PreferWebsockets)
+				} else {
+					require.Equal(t, prefer, *active.Codex.SupportsWebsockets)
+					require.True(t, *active.Codex.Websocket.Reuse)
+					require.False(t, *active.Codex.Websocket.Incremental)
+					require.Equal(t, prefer, *active.ModelCapabilities["sample"].PreferWebsockets)
+				}
+			}
+		})
+	}
+}
+
 func TestLocalConfigDocumentServiceSaveStructuredMergesSparseParsedPayload(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	initial := `

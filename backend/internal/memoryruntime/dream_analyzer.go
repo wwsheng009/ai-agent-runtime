@@ -66,7 +66,7 @@ Rules:
 			"memory_dreaming": true,
 		},
 	}
-	response, err := a.Runtime.Call(ctx, request)
+	response, err := a.Runtime.Call(llm.InternalCallContext(ctx), request)
 	if err != nil {
 		return memorystore.DreamAnalysis{}, newMemoryStageError(
 			"dreaming", request.Provider, request.Provider, request.Model, request.Model, err)

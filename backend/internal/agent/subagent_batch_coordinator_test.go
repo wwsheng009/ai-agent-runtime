@@ -1112,6 +1112,29 @@ func containsEvent(values []string, want string) bool {
 	return false
 }
 
+func TestSessionIdentityDurableBatchLineage(t *testing.T) {
+	batch := &subagentbatch.SubagentBatch{BatchID: "b", ParentSessionID: "p", ParentTurnID: "pt", RootScopeID: "not-root"}
+	first := subagentbatch.SubagentTaskRecord{BatchID: "b", TaskID: "t1", Spec: []byte(`{"request_root_id":"root","request_root_turn_id":"rt"}`)}
+	second := first
+	second.TaskID = "t2"
+	_, parent, err := decodeDurableTasks(batch, []subagentbatch.SubagentTaskRecord{first, second})
+	require.NoError(t, err)
+	require.Equal(t, "root", parent.RootID)
+	require.Equal(t, "rt", parent.RootTurnID)
+	require.Equal(t, "p", parent.ThreadID)
+	require.Equal(t, "pt", parent.TurnID)
+
+	for _, raw := range []string{`{}`, `{"request_root_id":"root","request_root_turn_id":"other"}`, `{"request_root_id":"other","request_root_turn_id":"rt"}`} {
+		second.Spec = []byte(raw)
+		for _, rows := range [][]subagentbatch.SubagentTaskRecord{{first, second}, {second, first}} {
+			tasks, parent, err := decodeDurableTasks(batch, rows)
+			require.NoError(t, err)
+			require.Len(t, tasks, 2)
+			require.Empty(t, parent)
+		}
+	}
+}
+
 // TestBatchTaskSpecRoundTripPreservesForkContext 锁定 §8.3：fork（含 last:N
 // 窗口）必须穿过 durable spec 的序列化往返——幂等 admission replay 走
 // taskToBatchSpec → spec JSON → subagentTaskFromBatchSpec 重建任务，字段在

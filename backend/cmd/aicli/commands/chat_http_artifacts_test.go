@@ -172,6 +172,32 @@ func TestWriteRuntimeHTTPArtifactUsesSessionHTTPDirAndKeepsOrderAcrossRestart(t 
 	}
 }
 
+func TestRuntimeHTTPArtifactResumeAfterLongWebSocketSession(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"999_request_provider_wrapper.json",
+		"1430_response_provider_wrapper.json",
+		"1563_transport_provider_wrapper.json",
+		"1564_transport_provider_wrapper.json.bak",
+		"0000-not-an-artifact.json",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capture := new(chatRuntimeHTTPCapture)
+	capture.SetArtifactDir(dir)
+	for _, event := range []struct {
+		phase string
+		want  int
+	}{{"request", 1564}, {"transport", 1565}, {"response", 1564}} {
+		path, seq := capture.NextArtifactPath(dir, event.phase, "provider_wrapper")
+		if seq != event.want || filepath.Base(path) != fmt.Sprintf("%d_%s_provider_wrapper.json", event.want, event.phase) {
+			t.Fatalf("resumed %s at %d (%s), want %d", event.phase, seq, path, event.want)
+		}
+	}
+}
+
 func TestBuildRuntimeHTTPArtifactEnvelopeMarksBoundedBody(t *testing.T) {
 	envelope := buildRuntimeHTTPArtifactEnvelope(1, runtimellm.HTTPDebugEvent{
 		Phase:             "request",
@@ -201,28 +227,62 @@ func TestBuildRuntimeHTTPArtifactEnvelopeMarksBoundedBody(t *testing.T) {
 }
 
 func TestBuildRuntimeHTTPArtifactEnvelopePersistsWebSocketLifecycle(t *testing.T) {
+	queue := runtimellm.TransportQueueStats{Limit: "bytes", Depth: 2, Bytes: 32 << 20, PendingBytes: 64, WaitMS: 52}
 	envelope := buildRuntimeHTTPArtifactEnvelope(2, runtimellm.HTTPDebugEvent{
 		Source:              "provider_wrapper",
 		Phase:               "transport",
 		Transport:           "websocket",
 		TransportEvent:      "completed",
 		TransportEventName:  "response.completed",
+		TransportReason:     "output_conflict",
+		HasPreviousID:       true,
 		TransportFrameType:  "text",
 		TransportFrameBytes: 64,
 		TransportFrameCount: 3,
 		TransportReadBytes:  256,
+		TransportQueue:      &queue,
 		TransportVerified:   true,
 		TransportPrewarm:    true,
 	})
 	if envelope.Transport != "websocket" ||
 		envelope.TransportEvent != "completed" ||
 		envelope.TransportEventName != "response.completed" ||
+		envelope.TransportReason != "output_conflict" || envelope.HasPreviousID == nil || !*envelope.HasPreviousID ||
 		envelope.TransportFrameType != "text" ||
 		envelope.TransportFrameBytes != 64 ||
 		envelope.TransportFrameCount != 3 ||
 		envelope.TransportReadBytes != 256 ||
+		envelope.TransportQueue == nil || *envelope.TransportQueue != queue ||
 		!envelope.TransportVerified || !envelope.TransportPrewarm {
 		t.Fatalf("unexpected WebSocket artifact metadata: %+v", envelope)
+	}
+}
+
+func TestRuntimeHTTPArtifactPreviousIDPresence(t *testing.T) {
+	for _, tc := range []struct {
+		event   string
+		hasID   bool
+		present bool
+	}{
+		{"attempt", false, false},
+		{"write_succeeded", false, true},
+		{"write_succeeded", true, true},
+		{"incremental", true, true},
+	} {
+		data, err := json.Marshal(buildRuntimeHTTPArtifactEnvelope(1, runtimellm.HTTPDebugEvent{
+			Phase: "transport", Transport: "websocket", TransportEvent: tc.event, HasPreviousID: tc.hasID,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		value, present := fields["has_previous_id"]
+		if present != tc.present || present && value != tc.hasID {
+			t.Fatalf("%s has_previous_id = %v (present %t)", tc.event, value, present)
+		}
 	}
 }
 

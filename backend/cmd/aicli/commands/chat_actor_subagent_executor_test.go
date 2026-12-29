@@ -47,7 +47,8 @@ func (p *batchWorkerRecordingProvider) GetCapabilities() *runtimellm.ModelCapabi
 
 func (p *batchWorkerRecordingProvider) CheckHealth(context.Context) error { return nil }
 
-func TestLocalBatchWorkerRunsThroughRealSessionActorAndIsMessageable(t *testing.T) {
+func newCLIBatchWorkerHost(t *testing.T, provider runtimellm.Provider) (*localChatRuntimeHost, *agent.SubagentScheduler) {
+	t.Helper()
 	ctx := context.Background()
 	store := runtimechat.NewInMemoryStorage()
 	root := runtimechat.NewSession("batch-exec-user")
@@ -59,7 +60,6 @@ func TestLocalBatchWorkerRunsThroughRealSessionActorAndIsMessageable(t *testing.
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bootstrapManager.Stop() })
-	provider := &batchWorkerRecordingProvider{name: "mock"}
 	llmRuntime := bootstrapManager.LLMRuntime()
 	require.NoError(t, llmRuntime.RegisterProvider("mock", provider))
 	require.NoError(t, llmRuntime.RegisterProviderAlias("mock-model", "mock"))
@@ -90,12 +90,20 @@ func TestLocalBatchWorkerRunsThroughRealSessionActorAndIsMessageable(t *testing.
 		Provider: "mock",
 		Model:    "mock-model",
 	}, nil, llmRuntime)
+	t.Cleanup(func() { _ = parent.Close() })
 	scheduler := agent.NewSubagentScheduler(parent, agent.SubagentSchedulerConfig{
 		MaxConcurrent:        1,
 		MaxDepth:             2,
 		ChildSessionExecutor: host.ActorRegistry,
 	})
+	return host, scheduler
+}
 
+func TestLocalBatchWorkerRunsThroughRealSessionActorAndIsMessageable(t *testing.T) {
+	ctx := context.Background()
+	provider := &batchWorkerRecordingProvider{name: "mock"}
+	host, scheduler := newCLIBatchWorkerHost(t, provider)
+	root := host.BaseSession.RuntimeSession
 	const batchID = "batch_real_worker_1"
 	results, err := scheduler.RunChildren(ctx, agent.SubagentRunOptions{
 		ParentSessionID:  root.ID,
@@ -116,11 +124,19 @@ func TestLocalBatchWorkerRunsThroughRealSessionActorAndIsMessageable(t *testing.
 	require.NotEmpty(t, childSessionID)
 	require.Len(t, provider.requests, 1)
 	require.Contains(t, provider.requests[0].Messages[len(provider.requests[0].Messages)-1].Content, "do child work")
+	identity := provider.requests[0].Session
+	require.Equal(t, childSessionID, identity.ThreadID)
+	require.Equal(t, root.ID, identity.RootID)
+	require.Equal(t, root.ID, identity.ParentThreadID)
+	require.Equal(t, "thread_spawn", identity.SubagentKind)
+	require.Equal(t, "turn_child_worker-1", identity.TurnID)
+	require.Equal(t, "turn-parent-batch", identity.ParentTurnID)
+	require.Equal(t, identity.ParentTurnID, identity.RootTurnID)
 
 	// The batch worker is a real durable session row carrying its batch/task
 	// identity and parent chain, and its actor is the single live execution
 	// object registered in SessionHub.
-	child, err := store.Load(ctx, childSessionID)
+	child, err := host.SessionStore.Load(ctx, childSessionID)
 	require.NoError(t, err)
 	require.Equal(t, batchID, agentcontrol.ContextString(child, toolbroker.AgentSessionContextBatchID))
 	require.Equal(t, "worker-1", agentcontrol.ContextString(child, toolbroker.AgentSessionContextBatchTaskID))
@@ -128,7 +144,7 @@ func TestLocalBatchWorkerRunsThroughRealSessionActorAndIsMessageable(t *testing.
 	require.Equal(t, root.ID, agentcontrol.ContextString(child, toolbroker.AgentSessionContextRootSessionID))
 	require.Equal(t, "turn-parent-batch", agentcontrol.ContextString(child, toolbroker.AgentSessionContextParentTurnID))
 	require.Equal(t, "episode-parent-batch", agentcontrol.ContextString(child, toolbroker.AgentSessionContextParentEpisodeID))
-	actor, ok := hub.Get(childSessionID)
+	actor, ok := host.SessionHub.Get(childSessionID)
 	require.True(t, ok, "batch worker actor must be registered in SessionHub")
 	require.NotNil(t, actor)
 

@@ -647,6 +647,9 @@ func (a *SessionActor) runStopHook() {
 		return
 	}
 	a.onStopOnce.Do(func() {
+		if a.llmRuntime != nil {
+			a.llmRuntime.Responses.CloseThread(a.id)
+		}
 		if a.agent != nil {
 			_ = a.agent.Close()
 		}
@@ -1766,6 +1769,7 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		run.complete(SubmitResult{Err: acceptanceErr})
 		return
 	}
+	delegation := takeMailboxDelegation(session, turnID, cmd.mailboxInstruction)
 	acceptMailboxDispatch(session, cmd.mailboxInstruction)
 	historyReplaced := false
 	if len(cmd.ReplaceHistory) > 0 {
@@ -1871,6 +1875,13 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	if cmd.RunCtx != nil {
 		runCtx = withSessionRunControl(cmd.RunCtx, run)
 	}
+	// Only this admitted dispatch proves the parent turn. A later ordinary
+	// message must not borrow a previous agent_parent_turn_id from storage.
+	if delegation.ThreadID != "" && agent.SessionRunOptionsFromContext(runCtx) == nil {
+		runCtx = agent.WithSessionRunOptions(runCtx, &agent.SessionRunOptions{Delegation: delegation})
+	}
+	// Arm only; no request is made until the submit hooks and first main
+	// model call succeed. A continuation never enters this path.
 	runCtx = a.withSessionTitle(runCtx, session, cmd, turnID, prompt)
 	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendedPrompt, run)
 }
@@ -3126,7 +3137,7 @@ func (a *SessionActor) tryRouteSkill(ctx context.Context, prompt string, session
 	req := runtimetypes.NewRequest(prompt)
 	req.History = routeHistoryForSkillPrompt(session, prompt)
 	req.Metadata.Set("permissions", []string{"*"})
-	skillResult, err := executor.Execute(ctx, routes[0].Skill, req)
+	skillResult, err := executor.Execute(llm.WithBusinessSession(ctx, RequestSession(ctx, session)), routes[0].Skill, req)
 	if err != nil {
 		return &agent.Result{
 			Success:  false,
@@ -3570,6 +3581,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	payload["token_before_includes_tools"] = hasObservedTokens && toolSchemaTokens > 0
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	compactRequest := compactruntime.Request{
+		Session:               RequestSession(ctx, session),
 		SessionID:             a.id,
 		TaskID:                taskID,
 		Provider:              compactProvider,
@@ -3634,17 +3646,15 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	}
 
 	a.reconcileCompactResult(ctx, session, result)
-	originalHistory := history
 	// Capture root title before history rewrite for diagnostic lineage;
 	// ReplaceHistory keeps the sticky derived/manual title unchanged.
 	rootTitleHint := session.CompactRootTitleCandidate()
 	titleSnapshot := snapshotSessionTitleState(session)
-	previousPromptCacheEpoch := replaceSessionHistoryAndAdvancePromptCacheEpoch(session, result.ReplacementHistory)
 	// The replacement must land in the durable prompt projection verbatim:
 	// without the flag the store may treat it as a stale window and rebuild
 	// the projection from the append-only canonical transcript, resurrecting
 	// pre-compaction messages on the next Load (2026-10-13 incident).
-	session.MarkHistoryReplaced()
+	undoHistory := session.ApplyCompactHistory(result.ReplacementHistory)
 	// Explicit session compaction rewrites an already-cacheable prefix outside
 	// ReActLoop. Advance the same durable generation that RunWithSession reads
 	// before the replacement history can be persisted.
@@ -3654,7 +3664,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	undoProgress := session.ResetRequestProgress(status.ResolvedProvider, status.ResolvedModel)
 	if persistErr := a.persistSession(ctx, session); persistErr != nil {
 		undoProgress()
-		restoreSessionHistoryAndPromptCacheEpoch(session, originalHistory, previousPromptCacheEpoch)
+		undoHistory()
 		restoreSessionTitleState(session, titleSnapshot)
 		payload["error"] = persistErr.Error()
 		a.publish(runtimeevents.Event{
@@ -3822,6 +3832,8 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	requestedMode = strings.TrimSpace(requestedMode)
 	compactRequest := compactruntime.Request{
+		Session:               RequestSession(ctx, session),
+		TriggerReason:         triggerReason,
 		SessionID:             a.id,
 		TaskID:                taskID,
 		Provider:              firstNonEmpty(chatActorConfigValue(cfg, "provider"), a.llmRuntime.DefaultProvider()),
@@ -3878,14 +3890,12 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	}
 
 	a.reconcileCompactResult(ctx, session, result)
-	originalHistory := session.GetMessages()
 	// Capture root title before history rewrite for diagnostic lineage;
 	// ReplaceHistory keeps the sticky derived/manual title unchanged.
 	rootTitleHint := session.CompactRootTitleCandidate()
 	titleSnapshot := snapshotSessionTitleState(session)
-	previousPromptCacheEpoch := replaceSessionHistoryAndAdvancePromptCacheEpoch(session, result.ReplacementHistory)
 	// See the auto-compaction path above: persist the replacement verbatim.
-	session.MarkHistoryReplaced()
+	undoHistory := session.ApplyCompactHistory(result.ReplacementHistory)
 	// Keep explicit actor-side compaction on the same durable cache-generation
 	// lane as automatic ReAct session recovery.
 	// Compact rewrites history in place; record parent/root lineage + generation
@@ -3894,7 +3904,7 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	undoProgress := session.ResetRequestProgress(status.ResolvedProvider, status.ResolvedModel)
 	if persistErr := a.persistSession(ctx, session); persistErr != nil {
 		undoProgress()
-		restoreSessionHistoryAndPromptCacheEpoch(session, originalHistory, previousPromptCacheEpoch)
+		undoHistory()
 		restoreSessionTitleState(session, titleSnapshot)
 		payload["error"] = persistErr.Error()
 		a.publish(runtimeevents.Event{
@@ -4056,25 +4066,13 @@ func stripMessagesWithMetadataKeys(session *Session, keys []string) {
 // for intentional history rewrites. Append-only AddMessage paths retain their
 // current generation; restore, rollback, compaction, and transient-message
 // removal move to a new one before the replacement can be persisted.
-func replaceSessionHistoryAndAdvancePromptCacheEpoch(session *Session, messages []runtimetypes.Message) int {
+func replaceSessionHistoryAndAdvancePromptCacheEpoch(session *Session, messages []runtimetypes.Message) {
 	if session == nil {
-		return 0
+		return
 	}
 	previous := contextIntValue(session.Metadata.Context, agent.PromptCacheEpochSessionContextKey)
 	session.ReplaceHistory(messages)
 	session.SetContext(agent.PromptCacheEpochSessionContextKey, previous+1)
-	return previous
-}
-
-func restoreSessionHistoryAndPromptCacheEpoch(session *Session, messages []runtimetypes.Message, epoch int) {
-	if session == nil {
-		return
-	}
-	session.ReplaceHistory(messages)
-	if epoch < 0 {
-		epoch = 0
-	}
-	session.SetContext(agent.PromptCacheEpochSessionContextKey, epoch)
 }
 
 func messageHasAnyMetadataKey(message runtimetypes.Message, keys []string) bool {

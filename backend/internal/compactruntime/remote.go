@@ -35,6 +35,8 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 	}
 
 	response, err := compactor.RemoteCompact(ctx, llm.RemoteCompactRequest{
+		Session:            req.modelSession(ModeNative),
+		PromptCacheKey:     req.cacheKey(),
 		SessionID:          strings.TrimSpace(req.SessionID),
 		TaskID:             strings.TrimSpace(req.TaskID),
 		Provider:           strings.TrimSpace(limit.ResolvedProvider),

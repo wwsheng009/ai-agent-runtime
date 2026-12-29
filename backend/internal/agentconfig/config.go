@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/buildinfo"
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
@@ -323,6 +324,7 @@ type Provider struct {
 	Type               string                         `yaml:"type" mapstructure:"type" json:"type"`
 	Protocol           string                         `yaml:"protocol" mapstructure:"protocol" json:"protocol"`
 	Compatibility      CompatibilityConfig            `yaml:"compatibility,omitempty" mapstructure:"compatibility" json:"compatibility,omitempty"`
+	Codex              CodexConfig                    `yaml:"codex,omitempty" mapstructure:"codex" json:"codex,omitempty"`
 	BaseURL            string                         `yaml:"base_url" mapstructure:"base_url" json:"base_url"`
 	APIPath            string                         `yaml:"api_path" mapstructure:"api_path" json:"api_path"`
 	ForwardURL         string                         `yaml:"forward_url" mapstructure:"forward_url" json:"forward_url"`
@@ -379,6 +381,123 @@ type SessionTitleConfig struct {
 type ResponseMarkerRule struct {
 	Models  []string `yaml:"models" mapstructure:"models" json:"models"`
 	Markers []string `yaml:"markers" mapstructure:"markers" json:"markers"`
+}
+
+// CodexConfig is opt-in per selected provider. Neither routing affinity nor
+// cache inheritance is configurable: Session-Id follows the final wire key.
+type CodexConfig struct {
+	IdentityMode       string               `yaml:"identity_mode,omitempty" mapstructure:"identity_mode" json:"identity_mode,omitempty"`
+	SupportsWebsockets *bool                `yaml:"supports_websockets,omitempty" mapstructure:"supports_websockets" json:"supports_websockets,omitempty"`
+	Websocket          CodexWebSocketConfig `yaml:"websocket,omitempty" mapstructure:"websocket" json:"websocket,omitempty"`
+}
+
+// CodexWebSocketConfig applies after WebSocket selection. Keep overrides
+// sparse so saving an unrelated change never pins an inherited default.
+type CodexWebSocketConfig struct {
+	Reuse             *bool         `yaml:"reuse,omitempty" mapstructure:"reuse" json:"reuse,omitempty"`
+	Incremental       *bool         `yaml:"incremental,omitempty" mapstructure:"incremental" json:"incremental,omitempty"`
+	Startup           string        `yaml:"startup,omitempty" mapstructure:"startup" json:"startup,omitempty"`
+	ConnectTimeout    time.Duration `yaml:"connect_timeout,omitempty" mapstructure:"connect_timeout" json:"connect_timeout,omitempty"`
+	StreamIdleTimeout time.Duration `yaml:"stream_idle_timeout,omitempty" mapstructure:"stream_idle_timeout" json:"stream_idle_timeout,omitempty"`
+	Compression       *bool         `yaml:"compression,omitempty" mapstructure:"compression" json:"compression,omitempty"`
+}
+
+func (c CodexWebSocketConfig) ReuseEnabled() bool {
+	return c.Reuse == nil || *c.Reuse
+}
+
+func (c CodexWebSocketConfig) IncrementalEnabled() bool {
+	return c.ReuseEnabled() && (c.Incremental == nil || *c.Incremental)
+}
+
+func (c CodexWebSocketConfig) StartupMode() string {
+	if !c.ReuseEnabled() {
+		return "off"
+	}
+	if mode := strings.ToLower(strings.TrimSpace(c.Startup)); mode != "" {
+		return mode
+	}
+	return "prewarm"
+}
+
+// Validate checks explicit settings before the runtime applies defaults.
+func (c CodexWebSocketConfig) Validate() error {
+	if c.ConnectTimeout < 0 || c.StreamIdleTimeout < 0 {
+		return fmt.Errorf("codex websocket timeouts cannot be negative")
+	}
+	startup := strings.ToLower(strings.TrimSpace(c.Startup))
+	if startup != "" && startup != "off" && startup != "connect" && startup != "prewarm" {
+		return fmt.Errorf("invalid codex.websocket.startup %q (want off, connect or prewarm)", c.Startup)
+	}
+	if !c.ReuseEnabled() {
+		if c.Incremental != nil && *c.Incremental {
+			return fmt.Errorf("codex.websocket.incremental requires reuse=true")
+		}
+		if startup != "" && startup != "off" {
+			return fmt.Errorf("codex.websocket.startup requires reuse=true")
+		}
+	}
+	return nil
+}
+
+// ProjectsHeader identifies headers controlled by the logical identity, not
+// the independently overridable Session-Id, Thread-Id and X-Client-Request-Id.
+func (c CodexConfig) ProjectsHeader(key string) bool {
+	if c.IdentityMode != "full" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "originator", "x-codex-window-id", "x-codex-turn-metadata", "x-codex-parent-thread-id", "x-openai-subagent":
+		return true
+	}
+	return false
+}
+
+func (c CodexConfig) Validate(protocol string, layers ...map[string]string) error {
+	if (c.SupportsWebsockets != nil || c.Websocket != (CodexWebSocketConfig{})) && !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		return fmt.Errorf("codex websocket options require codex protocol")
+	}
+	if err := c.Websocket.Validate(); err != nil {
+		return err
+	}
+	switch c.IdentityMode {
+	case "", "legacy":
+		return nil
+	case "headers", "full":
+	default:
+		return fmt.Errorf("invalid codex.identity_mode %q (want legacy, headers or full)", c.IdentityMode)
+	}
+	if !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		return fmt.Errorf("codex.identity_mode requires codex protocol")
+	}
+	// Check duplicates per layer, but only validate the effective value:
+	// provider headers take precedence over global headers.
+	projected := make(map[string]string)
+	for _, headers := range layers {
+		seen := make(map[string]string)
+		for key, value := range headers {
+			name := strings.ToLower(strings.TrimSpace(key))
+			if previous, exists := seen[name]; exists && previous != value {
+				return fmt.Errorf("conflicting values for header %q", name)
+			}
+			seen[name] = value
+			if c.ProjectsHeader(name) {
+				projected[name] = value
+			}
+		}
+	}
+	for name, value := range projected {
+		// Only exact aliases are safe for every thread and turn. A static
+		// window or subagent value could match one request and break the next.
+		if name == "originator" && (value == HeaderTemplateClient || value == buildinfo.Originator()) {
+			continue
+		}
+		if name == "x-codex-parent-thread-id" && value == HeaderTemplateParentSessionID {
+			continue
+		}
+		return fmt.Errorf("configured %s conflicts with codex.identity_mode=full", name)
+	}
+	return nil
 }
 
 // CompatibilityConfig selects a versioned, built-in wire dialect profile for a
@@ -1743,6 +1862,9 @@ func ValidateConfig(cfg *Config) error {
 			cfg.Providers.Items[name] = provider
 		}
 		if err := provider.Privacy.Validate(); err != nil {
+			return fmt.Errorf("providers.items.%s: %w", name, err)
+		}
+		if err := provider.Codex.Validate(provider.GetProtocol(), cfg.Providers.Headers, provider.Headers); err != nil {
 			return fmt.Errorf("providers.items.%s: %w", name, err)
 		}
 		if err := validateProviderCompatibilityConfig(name, provider); err != nil {

@@ -88,7 +88,7 @@ Do not invent facts, do not copy secrets, and do not include transient commands 
 			"window_id":          input.WindowID,
 		},
 	}
-	response, err := s.Runtime.Call(ctx, request)
+	response, err := s.Runtime.Call(llm.InternalCallContext(ctx), request)
 	if err != nil {
 		return WindowSummary{}, newMemoryStageError(
 			"turn_window_summary", s.Config.ExtractionProvider, request.Provider,

@@ -377,6 +377,9 @@ func (p retryPolicy) decisionForError(err error) retryDecision {
 // decisionForError and therefore still reports an exhausted error as
 // non-retryable after all layers finish.
 func (p retryPolicy) decisionForRetry(err error) retryDecision {
+	if ReplayBlocked(err) {
+		return retryDecision{Reason: "replay_blocked"}
+	}
 	decision := p.decisionForError(err)
 	if decision.Reason != "retry_exhausted" {
 		return decision
@@ -1019,6 +1022,10 @@ func classifyLLMFailureCode(err error, decision retryDecision) string {
 	if stderrs.Is(err, context.Canceled) {
 		return "USER_CANCELLED"
 	}
+	var attempt *AttemptOutcome
+	if stderrs.As(err, &attempt) && attempt.Code == "queue_overflow" {
+		return "LOCAL_STREAM_QUEUE_OVERFLOW"
+	}
 	if code := historyRejectionCode(err); code != "" {
 		return code
 	}
@@ -1179,6 +1186,8 @@ func isCredentialExpiredError(err error) bool {
 
 func llmFailureNextAction(code string, decision retryDecision) string {
 	switch strings.TrimSpace(code) {
+	case "LOCAL_STREAM_QUEUE_OVERFLOW":
+		return "The local WebSocket receive queue stayed full. Check the stream consumer or switch to HTTP/SSE. Review partial output and completed tools before retrying."
 	case "UPSTREAM_QUOTA_EXHAUSTED":
 		return "Increase provider quota or switch to an available provider/model; do not retry unchanged."
 	case "PERMISSION_DENIED":
@@ -1224,6 +1233,9 @@ func llmFailureNextAction(code string, decision retryDecision) string {
 }
 
 func classifyRetryableLLMErrorWithRules(err error, rules []RetryRule) retryDecision {
+	if ReplayBlocked(err) {
+		return retryDecision{Reason: "replay_blocked"}
+	}
 	if err == nil {
 		return retryDecision{}
 	}
@@ -2210,12 +2222,7 @@ func codexStreamBodyHasCompletion(body string) bool {
 }
 
 func isCodexTerminalStreamEvent(eventType string) bool {
-	switch strings.ToLower(strings.TrimSpace(eventType)) {
-	case "done", "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
-		return true
-	default:
-		return false
-	}
+	return adapter.CodexTerminalEvent(eventType)
 }
 
 func openAIStreamBodyHasCompletion(body string) bool {

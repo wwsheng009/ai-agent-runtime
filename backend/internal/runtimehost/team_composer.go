@@ -123,7 +123,7 @@ func (s *LLMComposerSession) Generate(ctx context.Context, request team.Composer
 		// delta events; the runtime aggregates the streamed response.
 		Stream: true,
 	}
-	response, err := s.Runtime.Call(ctx, llmRequest)
+	response, err := s.Runtime.Call(llm.InternalCallContext(ctx), llmRequest)
 	if err != nil {
 		return nil, fmt.Errorf("Team Composer model generation failed: %w", err)
 	}

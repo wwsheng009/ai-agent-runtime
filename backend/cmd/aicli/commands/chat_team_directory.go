@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -40,6 +42,14 @@ func buildLocalAvailableTeamsTurnMessage(ctx context.Context, session *ChatSessi
 	content := strings.TrimSpace(team.RenderAvailableTeamsPrompt(available))
 	if content == "" {
 		return nil
+	}
+	codex := session.Provider.Codex
+	if session.Provider.GetProtocol() == "codex" && codex.Websocket.IncrementalEnabled() &&
+		llm.CodexWebSocketEnabled(codex, session.Model, chatSessionModelCapabilities(session), false) {
+		// Rebuild on every turn, but place the directory with the other
+		// prompt-only instructions. A changed directory invalidates the
+		// continuation through the normal instructions comparison.
+		return prompt.NewInstructionMessage(runtimetypes.InstructionScopeSession, "team_directory", content)
 	}
 	return runtimetypes.NewSystemMessage(content)
 }

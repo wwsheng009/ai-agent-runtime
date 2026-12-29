@@ -29,6 +29,8 @@ type runtimeHTTPArtifactEnvelope struct {
 	Transport                string                 `json:"transport,omitempty"`
 	TransportEvent           string                 `json:"transport_event,omitempty"`
 	TransportEventName       string                 `json:"transport_event_name,omitempty"`
+	TransportReason          string                 `json:"transport_reason,omitempty"`
+	HasPreviousID            *bool                  `json:"has_previous_id,omitempty"`
 	TransportFrameType       string                 `json:"transport_frame_type,omitempty"`
 	TransportFrameBytes      int                    `json:"transport_frame_bytes,omitempty"`
 	TransportFrameCount      int                    `json:"transport_frame_count,omitempty"`
@@ -71,6 +73,8 @@ type runtimeHTTPArtifactEnvelope struct {
 	BodyPreview              string                 `json:"body_preview,omitempty"`
 	BodyJSON                 json.RawMessage        `json:"body_json,omitempty"`
 	BodyText                 string                 `json:"body_text,omitempty"`
+
+	TransportQueue *runtimellm.TransportQueueStats `json:"transport_queue,omitempty"`
 }
 
 func writeRuntimeHTTPArtifact(session *ChatSession, event runtimellm.HTTPDebugEvent) (string, error) {
@@ -118,10 +122,12 @@ func buildRuntimeHTTPArtifactEnvelope(sequence int, event runtimellm.HTTPDebugEv
 		Transport:           strings.TrimSpace(event.Transport),
 		TransportEvent:      strings.TrimSpace(event.TransportEvent),
 		TransportEventName:  strings.TrimSpace(event.TransportEventName),
+		TransportReason:     event.TransportReason,
 		TransportFrameType:  strings.TrimSpace(event.TransportFrameType),
 		TransportFrameBytes: event.TransportFrameBytes,
 		TransportFrameCount: event.TransportFrameCount,
 		TransportReadBytes:  event.TransportReadBytes,
+		TransportQueue:      event.TransportQueue,
 		TransportVerified:   event.TransportVerified,
 		TransportPrewarm:    event.TransportPrewarm,
 		Provider:            strings.TrimSpace(event.Provider),
@@ -142,6 +148,12 @@ func buildRuntimeHTTPArtifactEnvelope(sequence int, event runtimellm.HTTPDebugEv
 		RetryAttemptID:      strings.TrimSpace(event.RetryAttemptID),
 		ProviderRequestID:   strings.TrimSpace(event.ProviderRequestID),
 		StreamID:            strings.TrimSpace(event.StreamID),
+	}
+	// A confirmed full write must be distinguishable from older captures
+	// that didn't report whether response.create carried a previous ID.
+	if event.HasPreviousID || envelope.TransportEvent == "write_succeeded" {
+		hasPreviousID := event.HasPreviousID
+		envelope.HasPreviousID = &hasPreviousID
 	}
 	if route := runtimeHTTPArtifactRouteMetadata(event.RequestMetadata); route != nil {
 		envelope.RequestedProvider = route.RequestedProvider

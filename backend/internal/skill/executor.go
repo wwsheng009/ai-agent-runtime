@@ -456,7 +456,9 @@ func (e *Executor) executeDefault(ctx context.Context, skill *Skill, req *types.
 	}
 
 	// 调用 LLM
+	callCtx, session := llm.BusinessCallContext(ctx)
 	llmRequest := &llm.LLMRequest{
+		Session:         session,
 		Model:           e.defaultModel,
 		Messages:        messages,
 		Tools:           tools,
@@ -471,7 +473,7 @@ func (e *Executor) executeDefault(ctx context.Context, skill *Skill, req *types.
 	lastContent := ""
 	implicit := make([]ImplicitInvocation, 0, 4)
 	for step := 0; step < maxSteps; step++ {
-		response, callErr := e.callSkillLLM(ctx, llmRequest)
+		response, callErr := e.callSkillLLM(callCtx, llmRequest)
 		if callErr != nil {
 			return e.attachImplicitInvocations(&ExecuteResult{
 				SkillName:    skill.Name,

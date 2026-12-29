@@ -543,7 +543,7 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	}
 
 	if forkMode != apiAgentForkNone && parentSession != nil {
-		childSession = parentSession.Clone()
+		childSession = parentSession.CloneForAgentFork()
 		if forkMode == apiAgentForkLastN {
 			childSession.ReplaceHistory(parentSession.GetRecentMessages(forkTurns))
 		}
@@ -606,6 +606,9 @@ func (c *sessionAgentController) Spawn(ctx context.Context, parentSessionID stri
 	childSession.SetContext(toolbroker.AgentSessionContextRootSessionID, apiAgentRootSessionID(parentSession, parentSessionID))
 	childSession.SetContext(toolbroker.AgentSessionContextPath, apiAgentChildPath(parentSession, sessionID))
 	childSession.SetContext(toolbroker.AgentSessionContextDepth, childDepth)
+	if strings.TrimSpace(args.Message) != "" {
+		childSession.BindSpawnRootTurn(ctx, parentSession)
+	}
 	if agentType := strings.TrimSpace(args.AgentType); agentType != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextAgentType, agentType)
 	}

@@ -658,7 +658,7 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 	userID := firstNonEmptyChatValue(strings.TrimSpace(r.Host.SessionUser), "agent")
 	var childSession *runtimechat.Session
 	if forkMode != localAgentForkNone && parentSession != nil {
-		childSession = parentSession.Clone()
+		childSession = parentSession.CloneForAgentFork()
 		if forkMode == localAgentForkLastN {
 			childSession.ReplaceHistory(parentSession.GetRecentMessages(forkTurns))
 		}
@@ -735,6 +735,9 @@ func (r *localActorRegistry) Spawn(ctx context.Context, parentSessionID string, 
 	childSession.SetContext(toolbroker.AgentSessionContextRootSessionID, localAgentRootSessionID(parentSession, parentSessionID))
 	childSession.SetContext(toolbroker.AgentSessionContextPath, localAgentChildPath(parentSession, sessionID))
 	childSession.SetContext(toolbroker.AgentSessionContextDepth, childDepth)
+	if strings.TrimSpace(args.Message) != "" {
+		childSession.BindSpawnRootTurn(ctx, parentSession)
+	}
 	if agentType := strings.TrimSpace(args.AgentType); agentType != "" {
 		childSession.SetContext(toolbroker.AgentSessionContextAgentType, agentType)
 	}

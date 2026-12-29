@@ -19,10 +19,26 @@ import (
 )
 
 type aicliProviderTurnExecutor struct {
+	route          *ChatSession
 	session        *ChatSession
 	exposureReport *aicliFunctionExposureReport
 	exposureLogged bool
 	nextScope      func() aicliLogScope
+}
+
+// Freeze routing fields only. Never copy session locks, actor state or history.
+func freezeChatRoute(s *ChatSession) *ChatSession {
+	if s.Adapter == nil || s.Adapter.Name() != "codex" {
+		return s
+	}
+	provider := s.Provider
+	provider.Headers = rawChatProviderHeaders(s)
+	provider.ModelCapabilities = chatSessionModelCapabilities(s)
+	return &ChatSession{Provider: provider, ProviderName: s.ProviderName, Model: s.Model, BaseURL: s.BaseURL,
+		RequestedModel: s.RequestedModel,
+		Adapter:        s.Adapter, HTTPClient: s.HTTPClient, RetryConfig: s.RetryConfig, ReasoningEffort: s.ReasoningEffort,
+		FastMode: s.FastMode, DisableTools: s.DisableTools, SessionUserID: s.SessionUserID, Logger: s.Logger,
+		RuntimeSession: chatRuntimeSessionSnapshot(s)}
 }
 
 func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimechatcore.ProviderTurnRequest) (*runtimechatcore.ProviderTurnResponse, error) {
@@ -30,6 +46,10 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		return nil, fmt.Errorf("chat session is not configured")
 	}
 	session := e.session
+	if e.route == nil {
+		e.route = freezeChatRoute(session)
+	}
+	route := e.route
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -42,23 +62,32 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		logScope = e.nextScope()
 	}
 
-	protocolMessages := runtimellm.RuntimeMessagesToProtocolMessages(req.Messages, session.Provider.GetProtocol(), session.ProviderName, session.Model)
-	config := adapterRequestConfig(session, protocolMessages, req)
-	requestBody := session.Adapter.BuildRequest(config)
-	requestBody = prepareChatSessionRequestBody(session, requestBody)
+	current := sharedRequestSession(ctx, session)
+	if req.Session.ThreadID == "" {
+		req.Session = current
+	} else if current.ThreadID == req.Session.ThreadID {
+		req.Session = req.Session.AtEpoch(current.Epoch)
+	}
+	protocolMessages := runtimellm.RuntimeMessagesToProtocolMessages(req.Messages, route.Provider.GetProtocol(), route.ProviderName, route.Model)
+	config := adapterRequestConfig(route, protocolMessages, req)
+	if err := config.Identity.Validate(config.Metadata); err != nil {
+		return nil, err
+	}
+	requestBody := route.Adapter.BuildRequest(config)
+	requestBody = prepareChatSessionRequestBody(route, requestBody)
 	requestContextTokens := countChatContextTokensForMessages(session, req.Messages)
 
-	policy := runtimellm.ProviderMessagePrivacy(&session.Provider, session.RequestedModel, session.Model)
-	bodyBytes, err := runtimellm.MarshalOutboundRequest(ctx, session.Adapter.Name(), requestBody, policy)
+	policy := runtimellm.ProviderMessagePrivacy(&route.Provider, route.RequestedModel, route.Model)
+	bodyBytes, err := runtimellm.MarshalOutboundRequest(ctx, route.Adapter.Name(), requestBody, policy)
 	if err != nil {
 		return nil, fmt.Errorf("序列化请求失败: %w", err)
 	}
 
 	logpkg.Info("AICLI chat request",
-		logpkg.String("provider", session.ProviderName),
-		logpkg.String("protocol", session.Provider.GetProtocol()),
-		logpkg.String("model", session.Model),
-		logpkg.URL(session.BaseURL),
+		logpkg.String("provider", route.ProviderName),
+		logpkg.String("protocol", route.Provider.GetProtocol()),
+		logpkg.String("model", route.Model),
+		logpkg.URL(route.BaseURL),
 		logpkg.Bool("stream", req.Stream),
 		logpkg.Int("messages", len(protocolMessages)),
 		logpkg.Int("body_bytes", len(bodyBytes)),
@@ -71,28 +100,33 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		} else if exposureReport != nil {
 			e.exposureLogged = true
 		}
-		logContent := buildRequestLogContent(session.BaseURL, requestBody, exposureReport)
+		logContent := buildRequestLogContent(route.BaseURL, requestBody, exposureReport)
 		if len(bodyBytes) > chatLogContentMaxBytes {
 			logContent["body"] = summarizeRequestLogBody(requestBody, len(bodyBytes))
 		}
 		session.Logger.LogRequest(logScope, logContent)
 	}
 
-	httpReq, err := http.NewRequest(http.MethodPost, session.BaseURL, bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequest(http.MethodPost, route.BaseURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
 	httpReq = httpReq.WithContext(ctx)
 
-	headers := session.Adapter.BuildHeaders(adapterAdapterConfig(session))
-	headers = runtimellm.ApplyModelCapabilityHeaders(headers, config.Model, chatSessionModelCapabilities(session))
+	headerConfig := adapterAdapterConfig(route)
+	if route.Adapter.Name() == "codex" {
+		headerConfig.Identity = config.Identity
+		headerConfig.RequestBody = requestBody
+	}
+	headers := route.Adapter.BuildHeaders(headerConfig)
+	headers = runtimellm.ApplyModelCapabilityHeaders(headers, config.Model, chatSessionModelCapabilities(route))
 	for key, value := range headers {
 		httpReq.Header.Set(key, value)
 	}
 
 	startTime := time.Now()
 
-	retryCfg := session.RetryConfig
+	retryCfg := route.RetryConfig
 	if req.Stream {
 		retryCfg.Streaming = true
 	}
@@ -103,19 +137,43 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		}
 	}
 
-	resp, responseBody, httpReport, err := sendHTTPRequest(session.HTTPClient, httpReq, retryCfg, func(_ int) {
+	if req.Stream && route.Adapter.Name() == "codex" {
+		host := &session.codexResponses
+		if local := session.LocalRuntimeHost; local != nil && local.Bootstrap != nil && local.Bootstrap.LLMRuntime() != nil {
+			host = &local.Bootstrap.LLMRuntime().Responses
+		}
+		httpReq = httpReq.WithContext(host.ChatContext(httpReq.Context(), req.Session, retryCfg.DisableRetries))
+	}
+	onAttempt := func(_ int) {
 		if requestContextTokens <= 0 {
 			return
 		}
 		applyChatTurnContextTokens(session, requestContextTokens, 0, false)
-	})
+	}
+	var resp *http.Response
+	var responseBody []byte
+	var httpReport *httpRequestReport
+	if req.Stream && route.Adapter.Name() == "codex" && runtimellm.CodexWebSocketEnabled(route.Provider.Codex, config.Model, chatSessionModelCapabilities(route), true) {
+		onAttempt(1)
+		resp, err = runtimellm.OpenChatCodexResponse(route.HTTPClient, httpReq, bodyBytes, route.ProviderName, config.Model, route.Provider)
+		defer runtimellm.AbortCodexResponse(resp)
+		retryCfg.DisableRetries = true
+		onAttempt = nil
+	} else if req.Stream && route.Adapter.Name() == "codex" {
+		runtimellm.RetireCodexSocket(httpReq.Context())
+	}
+	if err == nil && resp == nil {
+		client := runtimellm.CodexTurnHTTPClient(route.HTTPClient, httpReq, route.Adapter.Name(), route.ProviderName, config.Model)
+		resp, responseBody, httpReport, err = sendHTTPRequest(client, httpReq, retryCfg, onAttempt)
+		resp, err = runtimellm.CodexHTTPResult(httpReq.Context(), resp, err)
+	}
 	if err != nil {
 		durationMs := time.Since(startTime).Milliseconds()
 		logpkg.Error("AICLI chat request failed",
-			logpkg.String("provider", session.ProviderName),
-			logpkg.String("protocol", session.Provider.GetProtocol()),
-			logpkg.String("model", session.Model),
-			logpkg.URL(session.BaseURL),
+			logpkg.String("provider", route.ProviderName),
+			logpkg.String("protocol", route.Provider.GetProtocol()),
+			logpkg.String("model", route.Model),
+			logpkg.URL(route.BaseURL),
 			logpkg.Err(err),
 		)
 		if session.HTTPDebug && session.Logger != nil && session.Logger.logDir != "" {
@@ -149,10 +207,10 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	needStreamBody := req.Stream && responseBody == nil && resp.Body != nil
 
 	logpkg.Info("AICLI chat response received",
-		logpkg.String("provider", session.ProviderName),
-		logpkg.String("protocol", session.Provider.GetProtocol()),
-		logpkg.String("model", session.Model),
-		logpkg.URL(session.BaseURL),
+		logpkg.String("provider", route.ProviderName),
+		logpkg.String("protocol", route.Provider.GetProtocol()),
+		logpkg.String("model", route.Model),
+		logpkg.URL(route.BaseURL),
 		logpkg.Status(resp.StatusCode),
 		logpkg.Latency(time.Since(startTime).Milliseconds()),
 		logpkg.Int("response_bytes", responseBytes),
@@ -161,10 +219,10 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	if resp.StatusCode != http.StatusOK {
 		durationMs := time.Since(startTime).Milliseconds()
 		logpkg.Warn("AICLI chat response non-200",
-			logpkg.String("provider", session.ProviderName),
-			logpkg.String("protocol", session.Provider.GetProtocol()),
-			logpkg.String("model", session.Model),
-			logpkg.URL(session.BaseURL),
+			logpkg.String("provider", route.ProviderName),
+			logpkg.String("protocol", route.Provider.GetProtocol()),
+			logpkg.String("model", route.Model),
+			logpkg.URL(route.BaseURL),
 			logpkg.Status(resp.StatusCode),
 		)
 		if session.Logger != nil && session.Logger.logDir != "" {
@@ -204,12 +262,12 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	var respReader io.Reader
 	streamCapture := newTailCaptureBuffer(chatStreamCaptureMaxBytes)
 	if needStreamBody {
-		respReader = normalizeChatSessionStreamReader(session, io.TeeReader(resp.Body, streamCapture))
+		respReader = normalizeChatSessionStreamReader(route, io.TeeReader(resp.Body, streamCapture))
 	} else {
 		respReader = bytes.NewReader(responseBody)
 	}
 
-	assistantMsg, err := session.Adapter.HandleResponse(req.Stream, io.NopCloser(respReader), callbacks)
+	assistantMsg, err := route.Adapter.HandleResponse(req.Stream, io.NopCloser(respReader), callbacks)
 
 	if needStreamBody {
 		resp.Body.Close()
@@ -218,6 +276,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	if session.IsInterrupted() {
 		return nil, userInterruptError()
 	}
+	err = runtimellm.FinishCodexResponse(resp, assistantMsg, streamCapture.Bytes(), err)
 	if err != nil {
 		if session.Logger != nil && session.Logger.logDir != "" {
 			capturedBody := responseBody
@@ -228,13 +287,13 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		}
 		return nil, fmt.Errorf("响应处理失败: %w", err)
 	}
-	assistantMsg = normalizeChatSessionAssistantMessage(session, assistantMsg)
+	assistantMsg = normalizeChatSessionAssistantMessage(route, assistantMsg)
 
 	if needStreamBody {
 		responseBody = streamCapture.Bytes()
 	}
 
-	if strings.EqualFold(strings.TrimSpace(session.Provider.GetProtocol()), "codex") {
+	if strings.EqualFold(strings.TrimSpace(route.Provider.GetProtocol()), "codex") {
 		_, imageErr := runtimellm.ProcessCodexAssistantImageGeneration(
 			assistantMsg,
 			currentGeneratedImageArtifactDir(session),
@@ -264,8 +323,8 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 			})
 		}
 		logpkg.Warn("AICLI response truncated by token limit",
-			logpkg.String("provider", session.ProviderName),
-			logpkg.String("model", session.Model),
+			logpkg.String("provider", route.ProviderName),
+			logpkg.String("model", route.Model),
 			logpkg.String("finish_reason", finishReason),
 		)
 	}
@@ -308,9 +367,9 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	if strings.EqualFold(strings.TrimSpace(runtimeMessage.Role), "assistant") {
 		runtimellm.RecordOpenAIReasoningReplayDecisionWithCapabilities(
 			runtimeMessage.Metadata,
-			session.ProviderName,
-			acpChatResolvedModel(session),
-			chatSessionModelCapabilities(session),
+			route.ProviderName,
+			acpChatResolvedModel(route),
+			chatSessionModelCapabilities(route),
 		)
 	}
 
@@ -425,14 +484,20 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 	if requestReasoningEffort != "" {
 		config.Metadata["reasoning_effort"] = requestReasoningEffort
 	}
-	if session.RuntimeSession != nil && strings.TrimSpace(session.RuntimeSession.ID) != "" {
-		sessionID := strings.TrimSpace(session.RuntimeSession.ID)
+	snapshot := req.Session
+	if snapshot.ThreadID == "" {
+		snapshot = sharedRequestSession(context.Background(), session)
+	}
+	if sessionID := snapshot.ThreadID; sessionID != "" {
+		if session.Provider.GetProtocol() == "codex" {
+			config.Identity = adapter.NewCodexIdentity(snapshot, session.Provider.Codex, rawChatProviderHeaders(session), headerTemplateContext(session))
+		}
 		// Derive the cache key from the durable prompt-cache generation the
 		// session maintains: append-only turns keep the bare session key, any
 		// history rewrite (compact / restore / rollback) moves the request to
 		// the next "sessionID#prompt-cache-epoch-N" generation so the provider
 		// never associates a rewritten prefix with the previous cache.
-		config.Metadata["prompt_cache_key"] = sharedChatPromptCacheKeyForEpoch(sessionID, chatSessionPromptCacheEpoch(session))
+		config.Metadata["prompt_cache_key"] = sharedChatPromptCacheKeyForEpoch(sessionID, snapshot.Epoch)
 		config.Metadata["session_id"] = sessionID
 	}
 	if outputDir := currentGeneratedImageArtifactDir(session); strings.TrimSpace(outputDir) != "" {

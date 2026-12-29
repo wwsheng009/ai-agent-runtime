@@ -14,6 +14,15 @@ import (
 	"github.com/google/uuid"
 )
 
+// TransportQueueStats describes one wait for capacity. It contains no frame data.
+type TransportQueueStats struct {
+	Limit        string `json:"limit"` // events or bytes
+	Depth        int    `json:"depth"`
+	Bytes        int64  `json:"bytes"`
+	PendingBytes int    `json:"pending_bytes"`
+	WaitMS       int64  `json:"wait_ms"`
+}
+
 // HTTPDebugEvent captures a low-level HTTP request/response snapshot emitted by runtime LLM providers.
 type HTTPDebugEvent struct {
 	Source string `json:"source,omitempty"`
@@ -27,12 +36,16 @@ type HTTPDebugEvent struct {
 	// fallback. It never contains provider payload data.
 	TransportEvent      string                 `json:"transport_event,omitempty"`
 	TransportEventName  string                 `json:"transport_event_name,omitempty"`
+	TransportReason     string                 `json:"transport_reason,omitempty"` // local reason code, never peer text
 	TransportFrameType  string                 `json:"transport_frame_type,omitempty"`
 	TransportFrameBytes int                    `json:"transport_frame_bytes,omitempty"`
 	TransportFrameCount int                    `json:"transport_frame_count,omitempty"`
 	TransportReadBytes  int                    `json:"transport_read_bytes,omitempty"`
+	TransportQueue      *TransportQueueStats   `json:"transport_queue,omitempty"`
 	TransportVerified   bool                   `json:"transport_verified,omitempty"`
 	TransportPrewarm    bool                   `json:"transport_prewarm,omitempty"`
+	HasResponseID       bool                   `json:"has_response_id,omitempty"`
+	HasPreviousID       bool                   `json:"has_previous_id,omitempty"`
 	Provider            string                 `json:"provider,omitempty"`
 	Protocol            string                 `json:"protocol,omitempty"`
 	Model               string                 `json:"model,omitempty"`
@@ -402,6 +415,13 @@ func buildHTTPDebugRequestDiagnosticsWithDigest(protocol, profile string, reques
 			diagnostics["instructions_length"] = len(text)
 		}
 		surface = append(surface, httpDebugSurfaceEntry{name: "instructions", digest: digest})
+	}
+	// Logical IDs are diagnostics, not dimensions of the cache fingerprint.
+	if client, ok := requestBody["client_metadata"].(map[string]string); ok && strings.EqualFold(protocol, "codex") {
+		if thread := client["thread_id"]; thread != "" {
+			diagnostics["codex_thread_id"] = thread
+			diagnostics["codex_logical_session_id"] = client["session_id"]
+		}
 	}
 	if value, ok := requestBody["prompt_cache_key"]; ok {
 		if text := strings.TrimSpace(fmt.Sprint(value)); text != "" && text != "<nil>" {

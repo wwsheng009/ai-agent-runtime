@@ -46,6 +46,7 @@ type LegacyChatProvider interface {
 
 // ChatRequest 聊天请求
 type ChatRequest struct {
+	Session                SessionContext         `json:"-"`
 	Model                  string                 `json:"model"`
 	Messages               []Message              `json:"messages"`
 	MaxTokens              int                    `json:"max_tokens,omitempty"`
@@ -165,6 +166,10 @@ type ChoiceChunk struct {
 type ProviderConfig struct {
 	SessionTitle agentconfig.SessionTitleConfig `json:"-"`
 	Privacy      privacy.Config                 `json:"-"`
+	Codex        agentconfig.CodexConfig        `json:"codex,omitempty"`
+	// Preserve raw CLI templates separately from legacy registration-time headers.
+	CodexHeaderTemplates map[string]string                 `json:"-"`
+	HeaderContext        agentconfig.HeaderTemplateContext `json:"-"`
 	// Name is the stable configured provider identity. It is distinct from Type,
 	// which identifies the protocol adapter.
 	Name                    string                                     `json:"name,omitempty"`
@@ -388,10 +393,13 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 	if nativeCompactDisabled(p.modelCapabilities(), requested, model) {
 		return nil, ErrRemoteCompactUnsupported
 	}
-	if err := validateCodexRemoteCompactHistory(model, req.History, req.SessionID); err != nil {
+	headerCtx := p.config.HeaderContext
+	headerCtx.Provider, headerCtx.Model = p.config.Name, model
+	identity := adapter.NewCodexIdentity(req.Session, p.config.Codex, p.config.identityTemplates(), headerCtx)
+	requestBody, err := req.buildBody(model, identity)
+	if err != nil {
 		return nil, err
 	}
-	requestBody := buildCodexRemoteCompactRequest(model, req.History, req.SessionID)
 	url := resolveCompactURL(p.config.BaseURL, p.config.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
 	bodyBytes, marshalErr := MarshalOutboundRequest(ctx, "codex", requestBody, p.messagePrivacy(requested, model))
 	if marshalErr != nil {
@@ -410,10 +418,10 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 		RequestBodyRaw:   boundHTTPDebugRawBody(bodyBytes),
 	})
 
-	headers := buildCodexRemoteCompactHeaders(p.config.APIKey, p.config.Timeout, requestBody, p.config.Headers)
+	headers := buildCodexRemoteCompactHeaders(p.config.APIKey, p.config.Timeout, requestBody, p.config.Headers, identity)
 	headers = ApplyModelCapabilityHeaders(headers, model, p.modelCapabilities())
 	client := p.providerHTTPClient(false)
-	responseBody, statusCode, err := sendRemoteCompactRequest(ctx, client, url, headers, requestBody)
+	responseBody, statusCode, err := sendRemoteCompactRequest(ctx, client, url, headers, bodyBytes)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:              "provider_wrapper",
@@ -455,6 +463,9 @@ func NewProvider(config *ProviderConfig) (LegacyChatProvider, error) {
 		return nil, fmt.Errorf("invalid provider compatibility profile: %w", err)
 	}
 	if err := config.Privacy.Validate(); err != nil {
+		return nil, err
+	}
+	if err := config.Codex.Validate(config.Type, config.Headers, config.CodexHeaderTemplates); err != nil {
 		return nil, err
 	}
 
@@ -676,6 +687,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 
 	// 设置请求头
 	adapterConfig := adapter.AdapterConfig{
+		Identity:    adapterRequest.Identity,
 		Type:        p.config.Type,
 		APIKey:      p.config.APIKey,
 		Timeout:     p.config.Timeout,
@@ -689,7 +701,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	}
 
 	// 发送请求
-	client := p.providerHTTPClient(false)
+	client := CodexTurnHTTPClient(p.providerHTTPClient(false), req, p.adapter.Name(), p.config.Name, adapterRequest.Model)
 	resp, err := p.doRequest(client, req)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
@@ -903,6 +915,10 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 
 // ChatStream 执行流式聊天请求
 func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, onResponse func(ChatChunk)) error {
+	if p.shouldUseCodexWebSocket(request.Model) {
+		policy := newProviderRetryPolicy(p.config.MaxRetries, p.config.MaxTransportRetries, p.config.RetryTuning, p.config.RetryRules)
+		ctx = withStandaloneCodexSample(ctx, request.Session, applyRequestRetryPolicy(policy, request.Metadata))
+	}
 	// 转换为 Adapter 请求
 	adapterRequest := p.convertRequest(request)
 	adapterRequest.Stream = true
@@ -942,6 +958,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 
 	// 设置请求头
 	adapterConfig := adapter.AdapterConfig{
+		Identity:    adapterRequest.Identity,
 		Type:        p.config.Type,
 		APIKey:      p.config.APIKey,
 		Timeout:     p.config.Timeout,
@@ -957,6 +974,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	// 发送请求
 	client := p.providerHTTPClient(true)
 	resp, err := p.doStreamingRequest(client, req, bodyBytes, adapterRequest.Model)
+	defer AbortCodexResponse(resp)
 	if err != nil {
 		reportHTTPDebug(ctx, HTTPDebugEvent{
 			Source:   "provider_wrapper",
@@ -1040,6 +1058,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 		assistantMsg = p.normalizeAssistantMessage(adapterRequest.Model, assistantMsg)
 		err = validateStreamingAggregateResponse(p.config.Type, responseBody, assistantMsg)
 	}
+	err = finishCodexAttempt(resp, err)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:              "provider_wrapper",
 		Phase:               "response",
@@ -1520,37 +1539,38 @@ func reasoningOnlyUsageForensics(usage Usage) string {
 	return strings.Join(parts, " ")
 }
 
+func (p *ProviderWrapper) buildStreamingBody(ctx context.Context, chatReq ChatRequest) (adapter.RequestConfig, map[string]interface{}, []byte, map[string]string, error) {
+	adapterRequest := p.convertRequest(chatReq)
+	adapterRequest.Stream = true
+	if err := validateCodexRequest(p.adapter, adapterRequest); err != nil {
+		return adapter.RequestConfig{}, nil, nil, nil, err
+	}
+	requestBody := p.adapter.BuildRequest(adapterRequest)
+	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
+	propagatePromptCacheKey(requestBody, chatReq.Metadata, p.config.Type)
+	bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(chatReq.Model, adapterRequest.Model))
+	if err != nil {
+		return adapter.RequestConfig{}, nil, nil, nil, fmt.Errorf("failed to marshal request body: %w", err)
+	}
+	adapterConfig := adapter.AdapterConfig{
+		Identity:    adapterRequest.Identity,
+		Type:        p.config.Type,
+		APIKey:      p.config.APIKey,
+		Timeout:     p.config.Timeout,
+		Model:       adapterRequest.Model,
+		RequestBody: requestBody,
+		Headers:     p.config.Headers,
+	}
+	return adapterRequest, requestBody, bodyBytes, ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities()), nil
+}
+
 func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
 	if req == nil {
 		return nil, fmt.Errorf("request is required")
 	}
 
 	request := p.toChatRequest(req)
-	buildStreamingBody := func(chatReq ChatRequest) (adapter.RequestConfig, map[string]interface{}, []byte, map[string]string, error) {
-		adapterRequest := p.convertRequest(chatReq)
-		adapterRequest.Stream = true
-		if err := validateCodexRequest(p.adapter, adapterRequest); err != nil {
-			return adapter.RequestConfig{}, nil, nil, nil, err
-		}
-		requestBody := p.adapter.BuildRequest(adapterRequest)
-		requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
-		propagatePromptCacheKey(requestBody, chatReq.Metadata, p.config.Type)
-		bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(chatReq.Model, adapterRequest.Model))
-		if err != nil {
-			return adapter.RequestConfig{}, nil, nil, nil, fmt.Errorf("failed to marshal request body: %w", err)
-		}
-		adapterConfig := adapter.AdapterConfig{
-			Type:        p.config.Type,
-			APIKey:      p.config.APIKey,
-			Timeout:     p.config.Timeout,
-			Model:       adapterRequest.Model,
-			RequestBody: requestBody,
-			Headers:     p.config.Headers,
-		}
-		return adapterRequest, requestBody, bodyBytes, ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities()), nil
-	}
-
-	adapterRequest, requestBody, bodyBytes, headers, err := buildStreamingBody(request)
+	adapterRequest, requestBody, bodyBytes, headers, err := p.buildStreamingBody(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -1559,6 +1579,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 	client := p.providerHTTPClient(true)
 	policy := newProviderRetryPolicy(p.config.MaxRetries, p.config.MaxTransportRetries, p.config.RetryTuning, p.config.RetryRules)
 	policy = applyRequestRetryPolicy(policy, req.Metadata)
+	ctx = withStandaloneCodexSample(ctx, req.Session, policy)
 	var lastErr error
 	startedAt := time.Now()
 	activeMaxAttempts := policy.initialMaxAttempts()
@@ -1574,7 +1595,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
 		if attempt > 1 && revalidateProjectMemory(attemptCtx, req) {
 			request.Messages = p.toChatRequest(req).Messages
-			adapterRequest, requestBody, bodyBytes, headers, err = buildStreamingBody(request)
+			adapterRequest, requestBody, bodyBytes, headers, err = p.buildStreamingBody(ctx, request)
 			if err != nil {
 				return nil, err
 			}
@@ -1601,6 +1622,10 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		}
 
 		resp, err := p.doStreamingRequest(client, httpReq, bodyBytes, adapterRequest.Model)
+		if ReplayBlocked(err) {
+			return nil, err
+		}
+		defer AbortCodexResponse(resp)
 		if err != nil {
 			reportHTTPDebug(attemptCtx, HTTPDebugEvent{
 				Source:   "provider_wrapper",
@@ -1698,7 +1723,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			// items instead of resending the same unverifiable ciphertext.
 			if applyInvalidEncryptedContentRecovery(&clientStateStripped, policy.StripClientStateOnInvalidEncryptedContent, lastErr) {
 				request.Metadata = withStrippedReasoningClientState(request.Metadata)
-				rebuiltAdapterRequest, rebuiltBody, rebuiltBytes, rebuiltHeaders, rebuildErr := buildStreamingBody(request)
+				rebuiltAdapterRequest, rebuiltBody, rebuiltBytes, rebuiltHeaders, rebuildErr := p.buildStreamingBody(ctx, request)
 				if rebuildErr != nil {
 					return nil, rebuildErr
 				}
@@ -1726,7 +1751,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 				continue
 			}
 			if !maxTokensRecovered && applyMaxTokensLimitRecovery(&request.MaxTokens, lastErr) {
-				rebuiltAdapterRequest, rebuiltBody, rebuiltBytes, rebuiltHeaders, rebuildErr := buildStreamingBody(request)
+				rebuiltAdapterRequest, rebuiltBody, rebuiltBytes, rebuiltHeaders, rebuildErr := p.buildStreamingBody(ctx, request)
 				if rebuildErr != nil {
 					return nil, rebuildErr
 				}
@@ -1830,6 +1855,10 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			assistantMsg = p.normalizeAssistantMessage(adapterRequest.Model, assistantMsg)
 			handleErr = validateStreamingAggregateResponse(p.config.Type, responseBody, assistantMsg)
 		}
+		handleErr = finishCodexAttempt(resp, handleErr)
+		if ReplayBlocked(handleErr) {
+			return nil, handleErr
+		}
 		reportHTTPDebug(attemptCtx, HTTPDebugEvent{
 			Source:              "provider_wrapper",
 			Phase:               "response",
@@ -1884,7 +1913,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 			// widening the budget requires rebuilding it for the next attempt.
 			if escalateOutputBudgetForDegenerateReply(&request.MaxTokens, outputBudgetEscalations, lastErr) {
 				outputBudgetEscalations++
-				rebuiltAdapterRequest, rebuiltBody, rebuiltBytes, rebuiltHeaders, rebuildErr := buildStreamingBody(request)
+				rebuiltAdapterRequest, rebuiltBody, rebuiltBytes, rebuiltHeaders, rebuildErr := p.buildStreamingBody(ctx, request)
 				if rebuildErr != nil {
 					return nil, rebuildErr
 				}
@@ -2065,14 +2094,14 @@ func (p *ProviderWrapper) Stream(ctx context.Context, req *LLMRequest) (<-chan S
 		err := p.ChatStream(ctx, p.toChatRequest(req), func(chunk ChatChunk) {
 			for _, choice := range chunk.Choices {
 				if choice.Delta.Content != "" {
-					ch <- StreamChunk{Type: EventTypeText, Content: choice.Delta.Content}
+					sendStreamChunk(ctx, ch, StreamChunk{Type: EventTypeText, Content: choice.Delta.Content})
 				}
 				if choice.Delta.Reasoning != "" {
-					ch <- StreamChunk{Type: EventTypeReasoning, Content: choice.Delta.Reasoning}
+					sendStreamChunk(ctx, ch, StreamChunk{Type: EventTypeReasoning, Content: choice.Delta.Reasoning})
 				}
 				if choice.FinishReason != "" {
 					sawDone = true
-					ch <- StreamChunk{Type: EventTypeDone, Done: true, Metadata: map[string]interface{}{"finish_reason": choice.FinishReason}}
+					sendStreamChunk(ctx, ch, StreamChunk{Type: EventTypeDone, Done: true, Metadata: map[string]interface{}{"finish_reason": choice.FinishReason}})
 				}
 			}
 		})
@@ -2080,7 +2109,7 @@ func (p *ProviderWrapper) Stream(ctx context.Context, req *LLMRequest) (<-chan S
 			select {
 			case <-ctx.Done():
 				return
-			case ch <- StreamChunk{Type: EventTypeError, Error: err.Error(), Done: true}:
+			case ch <- StreamChunk{Type: EventTypeError, Error: err.Error(), Cause: err, Done: true}:
 			}
 			return
 		}
@@ -2237,6 +2266,7 @@ func (p *ProviderWrapper) toChatRequest(req *LLMRequest) ChatRequest {
 	}
 
 	return ChatRequest{
+		Session:                req.Session,
 		Model:                  req.Model,
 		Messages:               messages,
 		MaxTokens:              req.MaxTokens,
@@ -2386,6 +2416,10 @@ func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestCon
 	}
 
 	return buildProviderAdapterRequest(providerAdapterRequestInput{
+		Session:                 request.Session,
+		Codex:                   p.config.Codex,
+		Templates:               p.config.identityTemplates(),
+		HeaderContext:           p.config.HeaderContext,
 		ProviderName:            p.config.Name,
 		Protocol:                p.config.Type,
 		BaseURL:                 p.config.BaseURL,

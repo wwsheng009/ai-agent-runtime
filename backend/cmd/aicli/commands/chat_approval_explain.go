@@ -449,7 +449,7 @@ func explainApprovalLocally(ctx context.Context, session *ChatSession, requestID
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	callCtx, cancel := context.WithTimeout(ctx, approvalexplain.Timeout)
+	callCtx, cancel := context.WithTimeout(runtimellm.InternalCallContext(ctx), approvalexplain.Timeout)
 	defer cancel()
 	sessionID := currentRuntimeSessionID(session)
 	llmRequestID := fmt.Sprintf("approval-explain-%s-%d", sessionID, time.Now().UnixNano())

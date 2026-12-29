@@ -567,6 +567,7 @@ func cloneProviderConfig(input *llm.ProviderConfig) *llm.ProviderConfig {
 		cloned.Headers = cloneStringMap(input.Headers)
 	}
 	cloned.Privacy = input.Privacy.Clone()
+	cloned.CodexHeaderTemplates = cloneStringMap(input.CodexHeaderTemplates)
 	if len(input.HeaderMappings) > 0 {
 		cloned.HeaderMappings = cloneStringMap(input.HeaderMappings)
 	}
@@ -690,6 +691,9 @@ func (m *Manager) Stop() error {
 		return nil
 	}
 	m.stopOnce.Do(func() {
+		if m.llmRuntime != nil {
+			m.llmRuntime.Responses.Close()
+		}
 		if m.hotReload != nil {
 			if err := m.hotReload.Stop(); err != nil {
 				m.stopErr = err

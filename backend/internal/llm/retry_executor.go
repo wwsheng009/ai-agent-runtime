@@ -24,6 +24,9 @@ type retryExecutionResult struct {
 
 func prepareRetry(ctx context.Context, policy retryPolicy, startedAt time.Time, attempt int, err error, meta retryExecutionMeta) (retryExecutionResult, error) {
 	result := retryExecutionResult{}
+	if ReplayBlocked(err) {
+		return result, err
+	}
 	if err == nil {
 		return result, nil
 	}

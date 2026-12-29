@@ -25,7 +25,7 @@ type providerExecutionContext struct {
 	ModelMapped    bool
 }
 
-func effectiveChatProviderHeaders(session *ChatSession) map[string]string {
+func rawChatProviderHeaders(session *ChatSession) map[string]string {
 	if session == nil {
 		return nil
 	}
@@ -33,7 +33,11 @@ func effectiveChatProviderHeaders(session *ChatSession) map[string]string {
 	if session.Config != nil {
 		globalHeaders = session.Config.Providers.Headers
 	}
-	merged := config.EffectiveProviderHeaders(globalHeaders, session.Provider.Headers)
+	return config.EffectiveProviderHeaders(globalHeaders, session.Provider.Headers)
+}
+
+func effectiveChatProviderHeaders(session *ChatSession) map[string]string {
+	merged := rawChatProviderHeaders(session)
 	if len(merged) == 0 {
 		return merged
 	}

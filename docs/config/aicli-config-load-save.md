@@ -98,7 +98,13 @@ session_title:
 
 所有协议（包括 Codex）都遵循同一规则。`session_title.model` 省略或留空时，标题请求跟随首个成功主请求实际使用的模型，包括模型别名映射和网关路由结果。只有显式填写该字段才会指定标题模型，且仍使用同一 Provider。清空已填写的模型名即可恢复默认行为。
 
-标题请求只使用标题指令和首条消息文本（最多 2000 字符），不携带历史、工具或记忆。生成结果限制为单行、最多 36 字符。超时、请求失败或标题无效时不重试，保留临时标题。手动改名优先；已有会话不批量补生成。子会话、团队任务及非 ReAct 的兼容直连路径不触发。
+标题请求只使用标题指令和首条消息文本（按出站隐私配置处理后最多 2000 字符），不继承主会话的历史、记忆或工具。生成结果限制为单行、最多 36 字符。超时、请求失败或标题无效时不重试，保留临时标题。手动改名优先；已有会话不批量补生成。子会话、团队任务及非 ReAct 的兼容直连路径不触发。
+
+**Codex** 使用独立的临时线程、回合和缓存键，标记 `thread_source: thread_title`。唯一可用的工具是 `submit_title`，只能提交一个标题字符串；也接受结构化 JSON 回复。二者不能混用。工具提交直接结束任务，不进入主会话的工具执行器，不开放 Shell、文件、MCP 或图片生成权限。其他协议仍使用无工具的 JSON 请求。
+
+标题请求保留 Provider 的鉴权和路由设置，但不会复用主会话的 `Session-Id`、`Thread-Id`、`X-Client-Request-Id` 或 `X-Codex-Turn-State`。`{session_id}` 按临时线程解析，不填入主会话的父会话、用户或项目标识。
+
+`codex.identity_mode` 的缺省值按请求用途区分。普通聊天沿用 `legacy`；只有独立的自动标题任务缺省按 `full` 发送临时身份，不会改写 Provider 配置。显式设为 `legacy`、`headers` 或 `full` 时两者均遵守该模式。`legacy` 不自动增加线程路由头，`headers` 增加 `Thread-Id` 和 `X-Client-Request-Id`，`full` 再投影逻辑身份、窗口和轮次。前两种模式的标题请求体仍保留 `thread_source: thread_title` 操作标记，不含完整会话身份。上游连该标记也不接受时，可关闭 `session_title.enabled`。
 
 ### 模型卡片目录 `model_cards.yaml`（provider 元数据）
 
@@ -171,6 +177,48 @@ CLI flag > session 恢复上下文 > workspace 偏好 > 全局 aicli.chat > 交�
 4. `resolveProviderExecutionContext` 确定协议/adapter/baseURL
 5. `resolveChatModelChoice` 解析 model（当 provider 是交互新选时，不短路旧 provider 的 `aicli.chat.default_model`）
 6. 交互选择产生的新默认值回写 workspace 偏好（`persistChatPreferencesIfNeeded`，chat_preferences.go:282-311），保证"选一次、本目录记住"
+
+### Codex 会话标识
+
+在 Provider 条目下通过 `codex.identity_mode` 控制 Codex 请求的会话标识投影，缺省为 `legacy`：
+
+| 模式 | 行为 |
+| --- | --- |
+| `legacy` | 保持旧行为，不自动增加线程路由头 |
+| `headers` | 增加 `Thread-Id` 和 `X-Client-Request-Id` |
+| `full` | 再投影逻辑身份、窗口、轮次与 `client_metadata` |
+
+```yaml
+protocol: codex
+codex:
+  identity_mode: headers
+```
+
+普通聊天缺省为 `legacy`；独立的自动标题任务缺省为 `full`，使用临时线程身份且不修改 Provider 配置。显式设置对两条路径都生效。`Session-Id` 跟随最终 wire 的 `prompt_cache_key`，不是稳定会话号；子代理使用独立缓存键。`full` 下会校验与身份投影冲突的静态自定义头（如 `Originator`、`X-Codex-Window-Id`、`X-Codex-Turn-Metadata`、`X-Codex-Parent-Thread-Id`、`X-OpenAI-Subagent`），冲突时拒绝保存或加载。合法的路由覆盖（`Thread-Id`、`Session-Id`、`X-Client-Request-Id` 等）不改变请求体中的逻辑 ID。
+
+### Codex WebSocket
+
+对 Codex Responses 流式请求，供应商设为「优先使用 WebSocket」即可让未指定传输方式的模型使用 WebSocket。模型选择 HTTP 或供应商强制 HTTP 都会禁用 WebSocket。供应商未声明时，运行时直连与网关按模型偏好（含模型卡）决定，两者都未声明时使用 HTTP。独立 CLI 直连执行器要求供应商显式启用。
+
+以下是供应商条目中的最小启用示例，省略的选项由运行时计算，保存时无需写入默认值。
+
+```yaml
+protocol: codex
+codex:
+  supports_websockets: true
+```
+
+| `codex.websocket` 下的字段 | 未设置时 | 可选行为 |
+| --- | --- | --- |
+| `reuse` | 同一会话内复用连接 | `false` 每次请求新建连接，同时关闭隐式增量和预热 |
+| `incremental` | 开启。仅在同一连接上确认历史前缀和请求属性匹配时发送新增输入 | `false` 每轮发送完整历史，继续复用连接 |
+| `startup` | `prewarm`，尝试一次空输入预热 | `connect` 只预连接，不发空请求；`"off"` 等首轮才连接，不预热 |
+
+交互式 `aicli chat` 启用流式输出、使用本地运行时且直连路由已确定时，首屏显示后会在后台尝试建立连接。**即使尚未输入消息，服务端也可能收到带认证的握手和预热请求**。如需避免提前连接 Responses 端点，请将 `codex.websocket.startup` 设为 `"off"`。已有初始消息、脚本执行或需要网关动态选路时，不提前选账号，等首轮确定路由后再按配置处理。
+
+预热帧使用 `generate: false` 和空 `input`，不上传对话历史、动态指令、工具定义或授权内容。它不创建业务轮次，也不保证上游免费。用户输入先到时，已就绪的连接直接交给首轮；首轮等待后台预热的宽限期最多为 100 毫秒，超时就取消预热，正常请求另计。连接断开或缓存代次变化后，下一轮发完整历史。没有可靠会话和轮次标识的业务请求只用单次连接。调试日志中的 `transport_prewarm=true` 标记预热事件，不能将其计为业务请求。
+
+手写 YAML 时，`reuse: false` 不能与 `incremental: true`、`startup: connect` 或 `startup: prewarm` 同时使用。中转服务无法正确续接历史时，先尝试只关闭增量。若服务不接受空预热请求，再把启动方式设为 `"off"`。
 
 ### 模型请求的 User-Agent
 

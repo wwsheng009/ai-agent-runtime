@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,44 @@ import (
 )
 
 const defaultWebSocketHandshakeTimeout = 30 * time.Second
+
+func ProviderWebSocketDialer(client *http.Client, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*gorillaws.Dialer, error) {
+	dialer := &gorillaws.Dialer{HandshakeTimeout: timeout, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10}
+	resolveProxy := ProxyFunc(proxy)
+	if client != nil && client.Transport != nil {
+		base := client.Transport
+		if wrapped, ok := base.(*defaultUserAgentRoundTripper); ok {
+			base = wrapped.base
+		}
+		transport, ok := base.(*http.Transport)
+		if !ok || transport.DialTLS != nil || transport.DialTLSContext != nil || transport.Dial != nil || transport.GetProxyConnectHeader != nil || len(transport.ProxyConnectHeader) > 0 || transport.OnProxyConnectResponse != nil {
+			return nil, errors.New("unsupported websocket network policy")
+		}
+		if transport.TLSClientConfig != nil {
+			dialer.TLSClientConfig = transport.TLSClientConfig.Clone()
+			dialer.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		if proxy == nil {
+			resolveProxy = transport.Proxy
+		}
+		if GetProxyType(proxy) != ProxyTypeSOCKS5 {
+			dialer.NetDialContext = transport.DialContext
+		}
+	}
+	if resolveProxy != nil {
+		dialer.Proxy = func(req *http.Request) (*url.URL, error) {
+			clone := req.Clone(req.Context())
+			switch clone.URL.Scheme {
+			case "ws":
+				clone.URL.Scheme = "http"
+			case "wss":
+				clone.URL.Scheme = "https"
+			}
+			return resolveProxy(clone)
+		}
+	}
+	return dialer, nil
+}
 
 // IsWebSocketUpgradeRequest 检测请求是否为 WebSocket 升级请求。
 func IsWebSocketUpgradeRequest(req *http.Request) bool {

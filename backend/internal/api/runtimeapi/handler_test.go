@@ -382,6 +382,7 @@ func cloneLLMRequest(req *llm.LLMRequest) *llm.LLMRequest {
 		return nil
 	}
 	cloned := &llm.LLMRequest{
+		Session:         req.Session,
 		Provider:        req.Provider,
 		Model:           req.Model,
 		MaxTokens:       req.MaxTokens,
@@ -2734,12 +2735,14 @@ func TestStreamLLMChat_AttachesSessionMetadataForPromptCaching(t *testing.T) {
 	handler.SetLLMRuntime(runtime)
 
 	session := chat.NewSession("user-1")
+	session.SetContext(agent.PromptCacheEpochSessionContextKey, 3)
 	recorder := httptest.NewRecorder()
 	err := handler.streamLLMChat(
-		context.Background(),
+		agent.WithTurnID(context.Background(), "turn-api"),
 		recorder,
 		session,
 		"agent-1",
+		"test-model",
 		"test-model",
 		"hello",
 		[]types.Message{{Role: "user", Content: "hello"}},
@@ -2750,7 +2753,7 @@ func TestStreamLLMChat_AttachesSessionMetadataForPromptCaching(t *testing.T) {
 		"",
 		UsageScope{},
 		0,
-		"",
+		"trace-api",
 		nil,
 		executionRouteTransparency{
 			RequestedProvider: "configured-alias",
@@ -2763,6 +2766,7 @@ func TestStreamLLMChat_AttachesSessionMetadataForPromptCaching(t *testing.T) {
 	require.NotEmpty(t, provider.requests)
 	require.NotNil(t, provider.requests[0].Metadata)
 	assert.Equal(t, session.ID, provider.requests[0].Metadata["session_id"])
+	assert.Equal(t, llm.SessionContext{ThreadID: session.ID, RootID: session.ID, TurnID: "turn-api", Epoch: 3}, provider.requests[0].Session)
 	route, ok := provider.requests[0].Metadata["route"].(map[string]interface{})
 	require.True(t, ok)
 	assert.Equal(t, "configured-alias", route["requested_provider"])
@@ -2783,6 +2787,7 @@ func TestStreamLLMChat_PublishesPromptLayoutRuntimeEvents(t *testing.T) {
 		recorder,
 		session,
 		"agent-1",
+		"",
 		"test-model",
 		"hello",
 		[]types.Message{

@@ -10,6 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMarshalProtocolRequestBodyCodexRoutingPrefix(t *testing.T) {
+	body := map[string]interface{}{
+		"input": []string{"<text>"}, "model": "m", "stream": true, "service_tier": "priority",
+		"tools": []string{}, "store": false, "instructions": "system", "extension": 42,
+	}
+	got, err := MarshalProtocolRequestBody("codex", body)
+	require.NoError(t, err)
+	require.Equal(t, `{"model":"m","stream":true,"service_tier":"priority","input":["\u003ctext\u003e"],"instructions":"system","tools":[],"store":false,"extension":42}`, string(got))
+	legacy, err := MarshalProviderRequestBody(body)
+	require.NoError(t, err)
+	require.JSONEq(t, string(legacy), string(got))
+	for _, protocol := range []string{"openai", "anthropic", "gemini", ""} {
+		other, err := MarshalProtocolRequestBody(protocol, body)
+		require.NoError(t, err)
+		require.Equal(t, legacy, other, protocol)
+	}
+}
+
 func commonPrefixLen(a, b []byte) int {
 	n := min(len(a), len(b))
 	for i := 0; i < n; i++ {

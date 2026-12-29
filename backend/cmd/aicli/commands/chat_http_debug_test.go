@@ -77,9 +77,11 @@ func TestFormatRuntimeHTTPDebugEvent_IncludesWebSocketVerification(t *testing.T)
 		Transport:           "websocket",
 		TransportEvent:      "completed",
 		TransportEventName:  "response.completed",
+		TransportReason:     "output_conflict",
 		TransportFrameType:  "text",
 		TransportFrameCount: 3,
 		TransportReadBytes:  512,
+		TransportQueue:      &runtimellm.TransportQueueStats{Limit: "events", Depth: 1600, Bytes: 78400, PendingBytes: 49, WaitMS: 23},
 		TransportVerified:   true,
 		TransportPrewarm:    true,
 		Protocol:            "codex",
@@ -90,8 +92,10 @@ func TestFormatRuntimeHTTPDebugEvent_IncludesWebSocketVerification(t *testing.T)
 		"transport=websocket",
 		"transport_event=completed",
 		"transport_event_name=response.completed",
+		"transport_reason=output_conflict",
 		"transport_frame_count=3",
 		"transport_read_bytes=512",
+		"queue_limit=events queue_depth=1600 queue_bytes=78400 queue_pending_bytes=49 queue_wait_ms=23",
 		"transport_verified=true",
 		"transport_prewarm=true",
 	} {
@@ -149,7 +153,7 @@ func TestRuntimeHTTPStartupReporterIsBoundToOriginalSession(t *testing.T) {
 	report := newCodexStartupReporter(session)
 	event := runtimellm.HTTPDebugEvent{
 		Phase: "transport", Transport: "websocket", TransportPrewarm: true,
-		TransportEvent: "attempt",
+		TransportEvent: "attempt", TransportReason: "initial",
 	}
 	report(runtimellm.HTTPDebugEvent{Phase: "request", RequestBody: "private-prompt"})
 	report(event)

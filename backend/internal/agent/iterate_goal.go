@@ -358,6 +358,8 @@ func (loop *ReActLoop) executeIterateGoal(ctx context.Context, sessionID, traceI
 		return iterateGoalToolOutput{err: "iterate_goal requires a subagent scheduler, which is not configured for this agent"}
 	}
 	options := SubagentRunOptions{
+		ParentIdentity:  loop.requestSession,
+		ParentTurnID:    loop.turnID,
 		TraceID:         traceID,
 		ParentSessionID: sessionID,
 		Depth:           1,

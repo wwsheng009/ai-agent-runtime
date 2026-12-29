@@ -215,7 +215,7 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 	}
 
 	response, err := a.streamSummaryResponse(ctx, request)
-	if err != nil && !llm.IsHistoryRejection(err) && maxTokens > 0 && compactMaxTokensUnsupported(err) {
+	if err != nil && maxTokens > 0 && canRetryCompaction(ctx, err) && compactMaxTokensUnsupported(err) {
 		// Some OpenAI-compatible models reject max_tokens/max_output_tokens
 		// entirely. Retry the one internal summary call without that field
 		// instead of turning a usable model into a deterministic-only fallback.
@@ -223,10 +223,7 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 		response, err = a.streamSummaryResponse(ctx, request)
 	}
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, nil, nil, "", ctxErr
-		}
-		if llm.IsHistoryRejection(err) {
+		if !canRetryCompaction(ctx, err) {
 			// A deterministic summary would replace history and retain opaque
 			// references even though the provider requires a fresh session.
 			return nil, nil, nil, "", err
@@ -363,7 +360,7 @@ func buildLocalCompactionLLMRequest(req Request, systemMessages, history []types
 		// turns. session_id alone is usually enough for adapters, but set
 		// prompt_cache_key explicitly so other protocols/debug surfaces see it.
 		"session_id":       strings.TrimSpace(req.SessionID),
-		"prompt_cache_key": strings.TrimSpace(req.SessionID),
+		"prompt_cache_key": req.cacheKey(),
 	}
 	if maxTokens <= 0 {
 		// No explicit capability budget: leave max_tokens absent and let the
@@ -384,6 +381,7 @@ func buildLocalCompactionLLMRequest(req Request, systemMessages, history []types
 		metadata[llm.MetadataKeyDisableMetaTools] = true
 	}
 	return &llm.LLMRequest{
+		Session:         req.modelSession(ModeSummary),
 		Provider:        strings.TrimSpace(req.Provider),
 		Model:           strings.TrimSpace(req.Model),
 		Messages:        buildLocalCompactionRequest(systemMessages, history),

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -30,6 +31,7 @@ import (
 
 // BatchStartOptions describes the durable metadata of one background batch.
 type BatchStartOptions struct {
+	ParentIdentity   llm.SessionContext `json:"-"`
 	TraceID          string
 	ParentSessionID  string
 	ParentTurnID     string
@@ -583,7 +585,12 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 			// write fail with "task not found".
 			tasks[i].ID = taskID
 		}
-		specBytes, err := json.Marshal(taskToBatchSpec(task, taskID))
+		spec := taskToBatchSpec(task, taskID)
+		if p := opts.ParentIdentity; p.ThreadID != "" && p.ThreadID == batch.ParentSessionID &&
+			p.TurnID != "" && p.TurnID == batch.ParentTurnID && p.RootID != "" {
+			spec.RequestRootID, spec.RequestRootTurnID = p.RootID, p.RootTurnID
+		}
+		specBytes, err := json.Marshal(spec)
 		if err != nil {
 			return nil, fmt.Errorf("subagent batch: encode task spec: %w", err)
 		}
@@ -635,14 +642,16 @@ func (c *SubagentBatchCoordinator) StartBackground(parentCtx context.Context, op
 		// the durable CreateBatch committed but before worker admission. Loading
 		// the task specs and metadata from the existing row makes the idempotency
 		// key a true replay boundary rather than merely a duplicate-batch guard.
-		durableTasks, loadErr := c.loadDurableTasks(parentCtx, batch.BatchID)
+		durableTasks, parentIdentity, loadErr := c.loadDurableTasks(parentCtx, batch)
 		if loadErr != nil {
 			return batch, fmt.Errorf("subagent batch: load existing tasks: %w", loadErr)
 		}
 		durableOpts := opts
+		durableOpts.ParentIdentity = parentIdentity
 		durableOpts.TraceID = batch.TraceID
 		durableOpts.ParentSessionID = batch.ParentSessionID
 		durableOpts.ParentTurnID = batch.ParentTurnID
+		durableOpts.ParentEpisodeID = batch.ParentEpisodeID
 		durableOpts.ParentToolCallID = batch.ParentToolCallID
 		durableOpts.RootScopeID = batch.RootScopeID
 		durableOpts.ExecutionMode = batch.ExecutionMode
@@ -754,33 +763,40 @@ func (c *SubagentBatchCoordinator) admitExistingBatch(parentCtx context.Context,
 // persisted task specs. It is used only for idempotent admission replay; a
 // retry must not execute a caller-supplied task definition that differs from
 // the already committed batch.
-func (c *SubagentBatchCoordinator) loadDurableTasks(ctx context.Context, batchID string) ([]SubagentTask, error) {
-	if c == nil || c.store == nil {
-		return nil, fmt.Errorf("subagent batch coordinator is not configured")
-	}
-	records, err := c.store.ListTasks(ctx, batchID)
+func (c *SubagentBatchCoordinator) loadDurableTasks(ctx context.Context, batch *subagentbatch.SubagentBatch) ([]SubagentTask, llm.SessionContext, error) {
+	records, err := c.store.ListTasks(ctx, batch.BatchID)
 	if err != nil {
-		return nil, err
+		return nil, llm.SessionContext{}, err
 	}
-	return decodeDurableTasks(batchID, records)
+	return decodeDurableTasks(batch, records)
 }
 
-func decodeDurableTasks(batchID string, records []subagentbatch.SubagentTaskRecord) ([]SubagentTask, error) {
+func decodeDurableTasks(batch *subagentbatch.SubagentBatch, records []subagentbatch.SubagentTaskRecord) ([]SubagentTask, llm.SessionContext, error) {
 	if len(records) == 0 {
-		return nil, fmt.Errorf("batch %s has no durable tasks", batchID)
+		return nil, llm.SessionContext{}, fmt.Errorf("batch %s has no durable tasks", batch.BatchID)
 	}
+	var parent llm.SessionContext
 	tasks := make([]SubagentTask, 0, len(records))
-	for _, record := range records {
+	for i, record := range records {
 		var spec subagentbatch.TaskSpec
 		if len(record.Spec) == 0 {
-			return nil, fmt.Errorf("task %s has no durable spec", record.TaskID)
+			return nil, llm.SessionContext{}, fmt.Errorf("task %s has no durable spec", record.TaskID)
 		}
 		if err := json.Unmarshal(record.Spec, &spec); err != nil {
-			return nil, fmt.Errorf("decode task %s spec: %w", record.TaskID, err)
+			return nil, llm.SessionContext{}, fmt.Errorf("decode task %s spec: %w", record.TaskID, err)
+		}
+		// All specs are committed together. Old or conflicting snapshots must
+		// not pick up a root from another task or from the replaying caller.
+		if i == 0 && spec.RequestRootID != "" && batch.ParentSessionID != "" && batch.ParentTurnID != "" {
+			parent = llm.SessionContext{ThreadID: batch.ParentSessionID, TurnID: batch.ParentTurnID,
+				RootID: spec.RequestRootID, RootTurnID: spec.RequestRootTurnID}
+		}
+		if record.BatchID != batch.BatchID || parent.RootID != spec.RequestRootID || parent.RootTurnID != spec.RequestRootTurnID {
+			parent = llm.SessionContext{}
 		}
 		tasks = append(tasks, subagentTaskFromBatchSpec(record, spec))
 	}
-	return tasks, nil
+	return tasks, parent, nil
 }
 
 // Get returns a batch by id from the durable store.
@@ -1464,6 +1480,7 @@ func (c *SubagentBatchCoordinator) runTasksWithProgress(ctx context.Context, opt
 	}
 	defer stopRelay()
 	runOpts := SubagentRunOptions{
+		ParentIdentity:   opts.ParentIdentity,
 		TraceID:          opts.TraceID,
 		ParentSessionID:  opts.ParentSessionID,
 		ParentTurnID:     opts.ParentTurnID,

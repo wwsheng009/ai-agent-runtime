@@ -10,6 +10,7 @@ import (
 
 // RequestConfig 请求配置
 type RequestConfig struct {
+	Identity               CodexIdentityMetadata `json:"-"`
 	Model                  string
 	Messages               []map[string]interface{} // 支持复杂消息格式（Function Call 等）
 	Stream                 bool
@@ -28,6 +29,7 @@ type RequestConfig struct {
 
 // AdapterConfig 适配器配置
 type AdapterConfig struct {
+	Identity    CodexIdentityMetadata  `json:"-"`
 	Type        string                 // provider 类型
 	APIKey      string                 // API key
 	Timeout     time.Duration          // 请求超时

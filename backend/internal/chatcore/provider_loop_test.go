@@ -568,6 +568,25 @@ func TestExecuteToolLoop_UsesPromptOnlyActiveTurnCompactionWhenTokenBudgetExceed
 	}
 }
 
+func TestExecuteToolLoop_CompactCancellationStopsPreflight(t *testing.T) {
+	provider := &fakeProviderTurnExecutor{}
+	_, err := ExecuteToolLoop(t.Context(), ToolLoopRequest{
+		Prompt:              "continue",
+		Provider:            provider,
+		ActiveTurnMaxTokens: 40,
+		CountTokens:         func([]types.Message) int { return 100 },
+		HistoryCompactor: func(ctx context.Context, _ []types.Message) ([]types.Message, bool, error) {
+			if reason := HistoryCompactionReason(ctx); reason != "prompt_preflight_recovery" {
+				t.Fatalf("unexpected preflight reason: %s", reason)
+			}
+			return nil, false, errors.Join(errors.New("compaction canceled"), context.Canceled)
+		},
+	})
+	if !errors.Is(err, context.Canceled) || len(provider.requests) != 0 {
+		t.Fatalf("cancellation lost in preflight: err=%v requests=%d", err, len(provider.requests))
+	}
+}
+
 func TestExecuteToolLoop_CompactHistoryRejectionStopsPreflight(t *testing.T) {
 	provider := &fakeProviderTurnExecutor{}
 	denied := errors.New(`HTTP 400: {"error":{"code":"invalid_vault_reference"}}`)

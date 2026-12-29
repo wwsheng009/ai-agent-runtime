@@ -268,7 +268,14 @@ func (a *Agent) executePlannedSubagents(ctx context.Context, req *OrchestrationR
 		}
 	}
 
+	identity := llm.BusinessSession(ctx)
+	if identity.ThreadID != parentSessionID {
+		// A request snapshot must not change the execution/authorization parent.
+		identity = llm.SessionContext{}
+	}
 	reports, err := scheduler.RunChildren(ctx, SubagentRunOptions{
+		ParentIdentity:  identity,
+		ParentTurnID:    identity.TurnID,
 		TraceID:         traceID,
 		ParentSessionID: parentSessionID,
 		Depth:           1,
@@ -713,7 +720,9 @@ func (a *Agent) callLLM(ctx context.Context, req *OrchestrationRequest) (*llm.LL
 		llmMetadata["prompt_layout"] = layout
 	}
 
-	return a.llmRuntime.Call(ctx, &llm.LLMRequest{
+	callCtx, session := llm.BusinessCallContext(ctx)
+	return a.llmRuntime.Call(callCtx, &llm.LLMRequest{
+		Session:         session,
 		Provider:        provider,
 		Model:           model,
 		Messages:        messages,

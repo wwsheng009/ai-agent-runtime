@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -11,6 +12,7 @@ import (
 // concurrency, retries and result parsing; the host executes the prepared
 // child through the same Session/Actor runtime as subagent_spawn.
 type SessionRunOptions struct {
+	Delegation           llm.SessionContext `json:"-"`
 	TraceID              string
 	ParentSessionID      string
 	RootSessionID        string

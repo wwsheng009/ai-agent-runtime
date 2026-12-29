@@ -126,6 +126,12 @@ func formatRuntimeHTTPDebugEvent(event runtimellm.HTTPDebugEvent) string {
 		meta = append(meta, "attempt="+attempt)
 	}
 	if event.Phase == "transport" {
+		if event.TransportReason != "" {
+			meta = append(meta, "transport_reason="+event.TransportReason)
+		}
+		if event.TransportEvent == "write_succeeded" {
+			meta = append(meta, fmt.Sprintf("has_previous_id=%t", event.HasPreviousID))
+		}
 		if event.TransportPrewarm {
 			meta = append(meta, "transport_prewarm=true")
 		}
@@ -145,6 +151,10 @@ func formatRuntimeHTTPDebugEvent(event runtimellm.HTTPDebugEvent) string {
 		}
 		if event.TransportFrameCount > 0 {
 			meta = append(meta, fmt.Sprintf("transport_frame_count=%d transport_read_bytes=%d", event.TransportFrameCount, event.TransportReadBytes))
+		}
+		if q := event.TransportQueue; q != nil {
+			meta = append(meta, fmt.Sprintf("queue_limit=%s queue_depth=%d queue_bytes=%d queue_pending_bytes=%d queue_wait_ms=%d",
+				q.Limit, q.Depth, q.Bytes, q.PendingBytes, q.WaitMS))
 		}
 		if event.Error != "" {
 			meta = append(meta, fmt.Sprintf("error=%q", event.Error))

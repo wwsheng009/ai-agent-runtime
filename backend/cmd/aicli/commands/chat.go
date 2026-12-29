@@ -28,6 +28,7 @@ import (
 	gatewayagent "github.com/wwsheng009/ai-agent-runtime/internal/gateway/agent"
 	runtimegoal "github.com/wwsheng009/ai-agent-runtime/internal/goal"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
+	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
@@ -51,6 +52,7 @@ type chatGoalReconcileFingerprint struct {
 }
 
 type ChatSession struct {
+	codexResponses  runtimellm.CodexResponsesTransport
 	ProviderName    string
 	Provider        config.Provider
 	Adapter         adapter.ProtocolAdapter
@@ -1048,6 +1050,7 @@ func HandleChat(cmd *cobra.Command, cfg *config.Config) {
 	// 进程收尾兜底：退出清理先于 finalCleanup 释放全部接入（含未挂到会话上的）。
 	registerExitCleanup(releaseAllChatKnowledge)
 	defer runExitCleanup()
+	defer session.codexResponses.Close()
 
 	// 注册渲染/显示状态 HTTP provider：/debug/chat/status 端点回调此函数
 	// 获取当前会话快照，实现 --debug/--pprof 模式下在线连续采样渲染状态。

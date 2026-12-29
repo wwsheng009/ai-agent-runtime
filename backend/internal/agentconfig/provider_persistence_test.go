@@ -5,7 +5,90 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/buildinfo"
 )
+
+func TestCodexWebSocketValidation(test *testing.T) {
+	enabled, disabled := true, false
+	for _, setting := range []CodexWebSocketConfig{
+		{Reuse: &disabled, Startup: "connect"}, {Reuse: &disabled, Startup: "prewarm"},
+		{Startup: "wrong"}, {Reuse: &disabled, Incremental: &enabled},
+		{ConnectTimeout: -time.Second}, {StreamIdleTimeout: -time.Second},
+	} {
+		require.Error(test, (CodexConfig{Websocket: setting}).Validate("codex"))
+	}
+	for _, tc := range []struct {
+		config             CodexWebSocketConfig
+		reuse, incremental bool
+		startup            string
+	}{
+		{CodexWebSocketConfig{}, true, true, "prewarm"},
+		{CodexWebSocketConfig{Reuse: &disabled}, false, false, "off"},
+		{CodexWebSocketConfig{Incremental: &disabled}, true, false, "prewarm"},
+		{CodexWebSocketConfig{Startup: "off"}, true, true, "off"},
+		{CodexWebSocketConfig{Startup: " CONNECT ", Incremental: &enabled}, true, true, "connect"},
+	} {
+		require.NoError(test, (CodexConfig{Websocket: tc.config}).Validate("codex"))
+		require.Equal(test, tc.reuse, tc.config.ReuseEnabled())
+		require.Equal(test, tc.incremental, tc.config.IncrementalEnabled())
+		require.Equal(test, tc.startup, tc.config.StartupMode())
+	}
+	require.Error(test, (CodexConfig{Websocket: CodexWebSocketConfig{Reuse: &enabled}}).Validate("openai"))
+	path := filepath.Join(test.TempDir(), "config.yaml")
+	require.NoError(test, os.WriteFile(path, []byte("providers:\n  items:\n    p:\n      protocol: codex\n      codex:\n        identity_mode: headers\n"), 0600))
+	settings := CodexWebSocketConfig{Reuse: &enabled, ConnectTimeout: time.Second, StreamIdleTimeout: time.Minute, Startup: "off"}
+	saved, err := UpdateProviderConfig(path, ProviderConfigUpdate{Name: "p", CodexWebsocket: &settings})
+	require.NoError(test, err)
+	require.Equal(test, settings, saved.Codex.Websocket)
+	require.Equal(test, "headers", saved.Codex.IdentityMode)
+	settings = CodexWebSocketConfig{Incremental: &disabled}
+	saved, err = UpdateProviderConfig(path, ProviderConfigUpdate{Name: "p", CodexWebsocket: &settings})
+	require.NoError(test, err)
+	require.Equal(test, settings, saved.Codex.Websocket)
+	raw, err := os.ReadFile(path)
+	require.NoError(test, err)
+	require.NotContains(test, string(raw), "reuse:")
+	require.NotContains(test, string(raw), "startup:")
+	require.Contains(test, string(raw), "incremental: false")
+}
+
+func TestCodexIdentityEffectiveHeaders(t *testing.T) {
+	t.Setenv(buildinfo.OriginatorOverrideEnv, "test-client")
+	full := CodexConfig{IdentityMode: "full"}
+	for _, name := range []string{"Originator", " X-Codex-Parent-Thread-Id ", "X-Codex-Window-Id", "x-codex-turn-metadata", "X-OpenAI-Subagent"} {
+		headers := map[string]string{name: "not-the-projection"}
+		err := full.Validate("codex", headers)
+		require.ErrorContains(t, err, strings.TrimSpace(strings.ToLower(name)))
+		require.NotContains(t, err.Error(), "not-the-projection")
+		for _, mode := range []string{"", "legacy", "headers"} {
+			require.NoError(t, (CodexConfig{IdentityMode: mode}).Validate("codex", headers))
+		}
+	}
+	global := map[string]string{"Originator": "different-client"}
+	for _, client := range []string{"test-client", HeaderTemplateClient} {
+		require.NoError(t, full.Validate("codex", global, map[string]string{
+			"ORIGINATOR": client, "X-Codex-Parent-Thread-Id": HeaderTemplateParentSessionID,
+			"Thread-Id": "route", "Session-Id": "key", "X-Client-Request-Id": "request",
+		}))
+	}
+	require.Error(t, full.Validate("codex", map[string]string{"Originator": "{provider}"}))
+	require.Error(t, full.Validate("codex", map[string]string{"X-Codex-Window-Id": "{session_id}:0"}))
+}
+
+func TestCodexIdentityProviderUpdateChecksGlobalHeaders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	before := []byte("providers:\n  headers:\n    X-Codex-Window-Id: fixed\n  items:\n    p:\n      protocol: codex\n")
+	require.NoError(t, os.WriteFile(path, before, 0600))
+	mode := "full"
+	_, err := UpdateProviderConfig(path, ProviderConfigUpdate{Name: "p", CodexIdentityMode: &mode})
+	require.ErrorContains(t, err, "x-codex-window-id")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
 
 func TestUpdateProviderConfig_CreatesProviderAndPreservesSections(t *testing.T) {
 	dir := t.TempDir()

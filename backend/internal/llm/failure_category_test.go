@@ -15,11 +15,12 @@ func TestFailureCategoryFromErrorCode_StaleContextIsNotContextOverflow(t *testin
 		"CONTEXT_BUDGET_EXCEEDED": FailureCategoryContextOverflow,
 		"CONTEXT_OVERFLOW":        FailureCategoryContextOverflow,
 		// 超时/取消/上游分类不受影响。
-		"TOOL_TIMEOUT":              FailureCategoryTimeout,
-		"USER_CANCELLED":            FailureCategoryCancelled,
-		"UPSTREAM_INVALID_RESPONSE": FailureCategoryProviderError,
-		"STREAM_INTERRUPTED":        FailureCategoryInterrupted,
-		"TOOL_INVALID_ARGS":         FailureCategoryToolError,
+		"TOOL_TIMEOUT":                FailureCategoryTimeout,
+		"USER_CANCELLED":              FailureCategoryCancelled,
+		"UPSTREAM_INVALID_RESPONSE":   FailureCategoryProviderError,
+		"STREAM_INTERRUPTED":          FailureCategoryInterrupted,
+		"LOCAL_STREAM_QUEUE_OVERFLOW": FailureCategoryInterrupted,
+		"TOOL_INVALID_ARGS":           FailureCategoryToolError,
 		// 未知码不猜测。
 		"SOMETHING_NEW": FailureCategoryUnknown,
 	}

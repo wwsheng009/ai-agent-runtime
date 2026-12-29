@@ -130,7 +130,7 @@ func (h *Handler) summarizeApproval(ctx context.Context, sessionID string, pendi
 		return "", "", fmt.Errorf("llm runtime has no default model")
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, approvalExplainTimeout)
+	callCtx, cancel := context.WithTimeout(llm.InternalCallContext(ctx), approvalExplainTimeout)
 	defer cancel()
 	requestID := fmt.Sprintf("approval-explain-%s-%d", sessionID, time.Now().UnixNano())
 	resp, err := h.llmRuntime.Call(callCtx, &llm.LLMRequest{

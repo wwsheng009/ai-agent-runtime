@@ -106,6 +106,45 @@ func TestRemoteCompactReplayFeedsCompactionItemBackIntoCodexInput(t *testing.T) 
 	assert.Equal(t, "session-remote-compact-2", request["prompt_cache_key"])
 }
 
+func TestCodexRemoteCompactPreservesNativeCheckpointOnlyForResponses(t *testing.T) {
+	for _, kind := range []string{"compaction", "compaction_summary", "context_compaction"} {
+		t.Run(kind, func(t *testing.T) {
+			body := fmt.Sprintf(`{"output":[
+				{"type":"%s","id":"cmp_original","encrypted_content":"opaque-checkpoint","internal_chat_message_metadata_passthrough":{"turn_id":"native-turn","content_token_count":100}},
+				{"type":"message","id":"msg_original","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"visible"}]}
+			]}`, kind)
+			response, err := decodeCodexRemoteCompactResponse(remoteCompactTestHistory(), []byte(body))
+			require.NoError(t, err)
+			history := response.ReplacementHistory
+			input := decodeSliceOfMaps(buildCodexRemoteCompactRequest("gpt-test", history, "session")["input"])
+			require.Len(t, input, 2)
+			want := kind
+			if kind == "compaction_summary" {
+				want = "compaction"
+			}
+			assert.Equal(t, want, input[0]["type"])
+			assert.Equal(t, "cmp_original", input[0]["id"])
+			assert.Equal(t, "opaque-checkpoint", input[0]["encrypted_content"])
+			assert.Equal(t, map[string]interface{}{"turn_id": "native-turn"}, input[0]["internal_chat_message_metadata_passthrough"])
+			assert.Equal(t, "msg_original", input[1]["id"])
+			assert.Equal(t, "commentary", input[1]["phase"])
+			// Switch protocols on a new user request, not an assistant prefill
+			// (Anthropic deliberately removes the latter).
+			history = append(history, *types.NewUserMessage("continue"))
+			for _, protocol := range []string{"openai", "anthropic", "gemini"} {
+				wire, err := json.Marshal(RuntimeMessagesToProtocolMessages(history, protocol))
+				require.NoError(t, err)
+				assert.Contains(t, string(wire), "visible", protocol)
+				for _, native := range []string{"cmp_original", "msg_original", "opaque-checkpoint", "native-turn"} {
+					assert.NotContains(t, string(wire), native, protocol)
+				}
+			}
+		})
+	}
+	_, err := decodeCodexRemoteCompactResponse(remoteCompactTestHistory(), []byte(`{"output":[{"type":"context_compaction","id":"cmp_empty"}]}`))
+	require.ErrorContains(t, err, "no replayable messages")
+}
+
 func TestBuildCodexRemoteCompactRequestOmitsEmptyPromptCacheKey(t *testing.T) {
 	request := buildCodexRemoteCompactRequest("gpt-5.4", remoteCompactTestHistory(), "  ")
 	_, hasKey := request["prompt_cache_key"]
@@ -158,10 +197,12 @@ func TestCodexRemoteCompactRespectsSelectedModelOptOut(t *testing.T) {
 
 func TestGatewayClientRemoteCompactCodexUsesSelectedProviderCompactEndpoint(t *testing.T) {
 	var capturedPath string
+	var capturedSession string
 	var capturedBody map[string]interface{}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedPath = r.URL.Path
+		capturedSession = r.Header.Get("Session-Id")
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&capturedBody))
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{
@@ -204,13 +245,46 @@ func TestGatewayClientRemoteCompactCodexUsesSelectedProviderCompactEndpoint(t *t
 
 	assert.Equal(t, "/custom/responses/compact", capturedPath)
 	assert.Equal(t, "gpt-5.4-mini", capturedBody["model"])
-	assert.Equal(t, "session-gateway-remote-compact", capturedBody["prompt_cache_key"])
+	assert.Regexp(t, `^gw_[0-9a-f]{60}$`, capturedSession)
+	assert.Equal(t, capturedSession, capturedBody["prompt_cache_key"])
 	require.Len(t, response.ReplacementHistory, 2)
 	reasoning := types.GetReasoningBlock(response.ReplacementHistory[1].Metadata)
 	require.NotNil(t, reasoning)
 	outputItems := canonicalizeCodexOutputItems(reasoning.Metadata[reasoningMetadataCodexOutputItemsKey])
 	require.Len(t, outputItems, 1)
 	assert.Equal(t, "opaque-token-3", outputItems[0]["encrypted_content"])
+}
+
+func TestGatewayRemoteCompactFailureSingleSelection(t *testing.T) {
+	requests := make(chan identityWire, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		assert.Equal(t, "/selected/responses/compact", req.URL.Path)
+		request := identityWire{Header: req.Header.Clone()}
+		assert.NoError(t, json.NewDecoder(req.Body).Decode(&request))
+		requests <- request
+		http.Error(writer, `{"error":{"message":"temporarily unavailable"}}`, http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	resources := &gatewayTestResourceManager{selected: &SelectedResource{Model: "target", Provider: &ProviderResource{
+		Name: "chosen", Type: "codex", BaseURL: server.URL, APIPath: "/selected/responses",
+		Config: &agentconfig.Provider{Codex: agentconfig.CodexConfig{IdentityMode: "full"}},
+	}}}
+	session := SessionForTurn("thread", "turn", nil, SessionContext{}).AtEpoch(4)
+	session.Compaction = CompactionContext{Trigger: "automatic", Implementation: "native", Phase: "mid_turn", Reason: "context_limit"}
+	_, err := NewGatewayClient(resources, "alias").RemoteCompact(t.Context(), RemoteCompactRequest{
+		SessionID: "thread", Session: session, Model: "alias", History: remoteCompactTestHistory(),
+	})
+	require.Error(t, err)
+	require.Equal(t, 1, resources.selectCalls)
+	require.Len(t, resources.results, 1)
+	require.Equal(t, http.StatusServiceUnavailable, resources.results[0].statusCode)
+	require.Len(t, requests, 1)
+	request := <-requests
+	require.Regexp(t, `^gw_[0-9a-f]{60}$`, request.Key)
+	require.Equal(t, request.Key, request.Header.Get("Session-Id"))
+	require.Equal(t, "thread:4", request.Header.Get("X-Codex-Window-Id"))
+	require.Equal(t, "turn", request.Client["turn_id"])
+	require.JSONEq(t, request.Client["x-codex-turn-metadata"], request.Header.Get("X-Codex-Turn-Metadata"))
 }
 
 func remoteCompactTestHistory() []types.Message {

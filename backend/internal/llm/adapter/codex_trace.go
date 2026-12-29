@@ -10,6 +10,9 @@ import (
 // keeps its historical, error-free interface; request boundaries should call
 // this method before building or sending a Codex request.
 func (a *CodexAdapter) ValidateRequest(config RequestConfig) error {
+	if err := config.Identity.Validate(config.Metadata); err != nil {
+		return err
+	}
 	stripReasoningItems, _ := requestMetadataBool(config.Metadata, codexStripReasoningClientStateMetadataKey)
 	_, input := a.buildCodexInstructionsAndInput(config.Messages, stripReasoningItems)
 	return ValidateCodexToolCallTrace(input)

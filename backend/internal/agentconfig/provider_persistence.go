@@ -13,20 +13,24 @@ import (
 // ProviderConfigUpdate describes a partial update to providers.items.<name>.
 // Nil fields are not touched, allowing callers to preserve unrelated provider keys.
 type ProviderConfigUpdate struct {
-	SessionTitle         *SessionTitleConfig
-	Privacy              *privacy.ProviderConfig
-	Name                 string
-	SetDefaultProvider   bool
-	Enabled              *bool
-	Protocol             *string
-	CompatibilityProfile *string
-	BaseURL              *string
-	APIPath              *string
-	ForwardURL           *string
-	APIKey               *string
-	APIKeyRef            *string
-	AuthMode             *string
-	AuthRef              *string
+	SessionTitle                 *SessionTitleConfig
+	Privacy                      *privacy.ProviderConfig
+	Name                         string
+	SetDefaultProvider           bool
+	Enabled                      *bool
+	Protocol                     *string
+	CompatibilityProfile         *string
+	CodexIdentityMode            *string
+	CodexSupportsWebsockets      *bool
+	ClearCodexSupportsWebsockets bool
+	CodexWebsocket               *CodexWebSocketConfig
+	BaseURL                      *string
+	APIPath                      *string
+	ForwardURL                   *string
+	APIKey                       *string
+	APIKeyRef                    *string
+	AuthMode                     *string
+	AuthRef                      *string
 	// APIKeys writes the api_keys pool. Nil leaves the pool untouched;
 	// a non-nil empty slice removes it.
 	APIKeys *[]string
@@ -106,6 +110,15 @@ func UpdateProviderConfig(configPath string, update ProviderConfigUpdate) (*Prov
 		if err := decodeYAMLNode(providerNode, decoded); err != nil {
 			return fmt.Errorf("decode updated provider %s: %w", update.Name, err)
 		}
+		var globalHeaders map[string]string
+		if mode := decoded.Codex.IdentityMode; mode == "full" || mode == "headers" {
+			if err := decodeYAMLNode(mappingValue(providersNode, "headers"), &globalHeaders); err != nil {
+				return fmt.Errorf("decode providers.headers: %w", err)
+			}
+		}
+		if err := decoded.Codex.Validate(decoded.GetProtocol(), globalHeaders, decoded.Headers); err != nil {
+			return fmt.Errorf("providers.items.%s: %w", update.Name, err)
+		}
 		updated = decoded
 		return nil
 	})
@@ -147,6 +160,40 @@ func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate)
 				return err
 			}
 			upsertYAMLMappingValue(node, "privacy", &encoded)
+		}
+	}
+	if update.CodexSupportsWebsockets != nil || update.ClearCodexSupportsWebsockets || update.CodexWebsocket != nil {
+		codex := ensureChildMapping(node, "codex")
+		if update.ClearCodexSupportsWebsockets {
+			removeYAMLMappingValue(codex, "supports_websockets")
+		} else if supports := update.CodexSupportsWebsockets; supports != nil {
+			upsertYAMLMappingValue(codex, "supports_websockets", boolYAMLNode(*supports))
+		}
+		if settings := update.CodexWebsocket; settings != nil {
+			if *settings == (CodexWebSocketConfig{}) {
+				removeYAMLMappingValue(codex, "websocket")
+			} else {
+				var encoded yaml.Node
+				if err := encoded.Encode(settings); err != nil {
+					return err
+				}
+				upsertYAMLMappingValue(codex, "websocket", &encoded)
+			}
+		}
+		if len(codex.Content) == 0 {
+			removeYAMLMappingValue(node, "codex")
+		}
+	}
+	if mode := update.CodexIdentityMode; mode != nil {
+		if *mode == "" {
+			if codex := mappingValue(node, "codex"); codex != nil {
+				removeYAMLMappingValue(codex, "identity_mode")
+				if len(codex.Content) == 0 {
+					removeYAMLMappingValue(node, "codex")
+				}
+			}
+		} else {
+			upsertYAMLMappingValue(ensureChildMapping(node, "codex"), "identity_mode", stringYAMLNode(*mode))
 		}
 	}
 	if update.Enabled != nil {

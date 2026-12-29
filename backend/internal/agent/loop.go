@@ -188,6 +188,7 @@ type ReActLoop struct {
 	requestTarget     historyguard.RequestCount
 	requestSource     historyguard.RequestSource
 	roundLimit        int
+	roundByRequest    bool
 	agent             *Agent
 	llmRuntime        *llm.LLMRuntime
 	config            *LoopReActConfig
@@ -248,7 +249,8 @@ type ReActLoop struct {
 	surfaceMismatchCount          int
 	// runLineage 是本 run 的父链归属（子代理运行由调度器注入）：随
 	// llm.request.* 载荷落库，供父会话统计按 root 归集。生命周期等于一次 run()。
-	runLineage runLineage
+	runLineage     runLineage
+	requestSession llm.SessionContext
 	// reportSchema / reportSubmitted 是结构化回执契约（P1-2'）的 run 作用域
 	// 状态：reportSchema 非 nil 时 think() 注入 submit_report 工具，act() 在
 	// whitelist/权限门之前处理其调用；接受的回执由 run() 收尾写回 Output。
@@ -331,8 +333,9 @@ type toolSourceResolver interface {
 }
 
 type loopRunOptions struct {
-	TraceID   string
-	SessionID string
+	Delegation llm.SessionContext
+	TraceID    string
+	SessionID  string
 	// ParentSessionID / RootSessionID / SubagentID 是子代理运行的父链归属
 	// （schema v9）：非空时随 llm.request.* 载荷落库。RootSessionID 为空且
 	// 有父会话时，采集侧按父链回溯兜底（不在此猜测）。
@@ -703,6 +706,10 @@ func applySessionRunOptions(options *loopRunOptions, overrides *SessionRunOption
 	options.ForkAudit = overrides.ForkAudit
 	options.ParentPromptCacheKey = strings.TrimSpace(overrides.ParentPromptCacheKey)
 	options.TaskAttempt = overrides.TaskAttempt
+	options.Delegation = overrides.Delegation
+	if options.Delegation.ThreadID == "" && overrides.ParentSessionID != "" {
+		options.Delegation = llm.SessionContext{ThreadID: options.SessionID, ParentThreadID: overrides.ParentSessionID, RootID: overrides.RootSessionID}
+	}
 }
 
 // notifyHistoryCheckpoint 把「durable 历史已提交」通知宿主，用于长 turn 的
@@ -839,6 +846,7 @@ func (loop *ReActLoop) initRequestProgress(session HistorySession) {
 	budget := resolveContextBuildPromptBudget(loop.llmRuntime, loop.agent, loop.config)
 	loop.requestTarget = loop.requestProgress.Get(budget.ResolvedProvider, budget.ResolvedModel)
 	loop.roundLimit = budget.ModelCapabilityAutoCompactRoundLimit
+	loop.roundByRequest = historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode)
 }
 
 func (loop *ReActLoop) updateRequestProgress(compacted bool) {
@@ -878,6 +886,13 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	}
 	defer func() { loop.progressWriter = nil }()
 	loop.episodeID = EpisodeIDFromContext(ctx)
+	if loop.turnID == "" && options.SessionID != "" {
+		loop.turnID = "turn_" + uuid.NewString()
+		ctx = WithTurnID(ctx, loop.turnID)
+	}
+	stored, _ := options.ProgressSession.(historySessionContextReader)
+	loop.requestSession = llm.SessionForTurn(options.SessionID, loop.turnID, stored, options.Delegation)
+	defer func() { loop.requestSession = llm.SessionContext{} }()
 	loop.resetMemoryReadIDs()
 	loop.sentMemoryBlocks = nil
 	// 结构化回执契约（P1-2'）：run-scoped 状态入口重置——同一 loop 的重试
@@ -1230,6 +1245,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		result.State = loop.agent.GetState()
 		return result, err
 	}
+	// Only model steps share turn routing. Tool execution and compaction
+	// receive the original context, not the provider's sticky route.
+	var codexTurn llm.CodexTurnState
 	// ReAct 循环：Think - Act - Observe
 	for step := 1; !stepExceedsLimit(loop.config.MaxSteps, step); step++ {
 		loop.agent.state.CurrentStep = step
@@ -1302,7 +1320,14 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		if loop.config.Verbose {
 			fmt.Printf("[Step %d] Starting ReAct iteration\n", step)
 		}
-		if step == 1 {
+		// Check at the next logical request, including continuations that skip
+		// the post-tool token check (mailbox, hooks, recovery, etc.).
+		requestLimitReached := loop.roundByRequest && loop.roundLimit > 0 && loop.requestTarget.Count >= loop.roundLimit
+		if step == 1 || requestLimitReached {
+			phase := compactruntime.PhasePreTurn
+			if step > 1 {
+				phase = compactruntime.PhaseMidTurn
+			}
 			compactedHistory, compactUsage, compacted, compactErr := loop.tryActiveTurnSemanticCompaction(
 				currentCtx,
 				sessionID,
@@ -1313,8 +1338,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				"",
 				nil,
 				promptCacheEpoch,
-				compactruntime.PhasePreTurn,
+				phase,
 				"active_turn_start_context_limit",
+				requestLimitReached,
 				options.ToolWhitelist,
 			)
 			if compactErr != nil {
@@ -1366,7 +1392,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 
 		// 1. Think: LLM 推理决定下一步行动
-		thought, action, usage, err := loop.think(currentCtx, traceID, sessionID, step, prompt, promptBuilder.Messages(), observations, options.ToolWhitelist, remainingBudget, promptCacheEpoch)
+		thought, action, usage, err := loop.think(codexTurn.WithContext(currentCtx), traceID, sessionID, step, prompt, promptBuilder.Messages(), observations, options.ToolWhitelist, remainingBudget, promptCacheEpoch)
 		if nextEpoch, ok := promptCacheEpochFromAction(action); ok && nextEpoch > promptCacheEpoch {
 			promptCacheEpoch = nextEpoch
 			persistPromptCacheEpoch(promptCacheEpoch)
@@ -1384,13 +1410,13 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			}
 			// 模型工具参数非法（invalid_tool_arguments）：不终止 turn，降级为
 			// 工具执行反馈回注（附 schema），让模型按 schema 重新输出参数。
-			if loop.tryRecoverMalformedToolCall(currentCtx, traceID, sessionID, step, prompt, builder, promptBuilder, options, err) {
+			if !llm.ReplayBlocked(err) && loop.tryRecoverMalformedToolCall(currentCtx, traceID, sessionID, step, prompt, builder, promptBuilder, options, err) {
 				continue
 			}
 			// 模型只输出思维链（reasoning-only）：正文为空、工具调用为 0，用户看不到
 			// 任何实质输出。provider 内层对 stop 型已不再做同 prompt 重采样，这里用
 			// 反馈回注改写 prompt 后再请求（与 malformed 恢复同构、有界）。
-			if loop.tryRecoverReasoningOnlyReply(traceID, sessionID, step, builder, promptBuilder, options, err) {
+			if !llm.ReplayBlocked(err) && loop.tryRecoverReasoningOnlyReply(traceID, sessionID, step, builder, promptBuilder, options, err) {
 				continue
 			}
 			recoveryHistory := builder.Messages()
@@ -1420,7 +1446,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					delete(sessionCompactionRecoveryInputs, key)
 				}
 			}
-			if recoveryKind != "" && markSessionCompactionRecoveryInput(sessionCompactionRecoveryInputs, recoveryFingerprint) {
+			if !llm.ReplayBlocked(err) && recoveryKind != "" && markSessionCompactionRecoveryInput(sessionCompactionRecoveryInputs, recoveryFingerprint) {
 				recoveredHistory, recovered, recoveryErr := loop.trySessionCompactionRecovery(currentCtx, sessionID, traceID, step, recoveryHistory, recoveryMetadata, promptCacheEpoch, options.ToolWhitelist)
 				if recoveryErr != nil {
 					loop.agent.AddError(fmt.Sprintf("session compaction recovery failed after %s error: %v", recoveryKind, recoveryErr))
@@ -2090,6 +2116,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			promptCacheEpoch,
 			compactruntime.PhaseMidTurn,
 			"context_limit",
+			false,
 			options.ToolWhitelist,
 		)
 		if compactErr != nil {
@@ -2916,6 +2943,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 
 	// 构建请求
 	req := &llm.LLMRequest{
+		Session:         loop.requestSession.AtEpoch(requestCacheEpoch),
 		Provider:        requestProvider,
 		Model:           requestModel,
 		Messages:        managedHistory,
@@ -3370,7 +3398,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		return loop.llmRuntime.Call(callCtx, req)
 	}
 	response, err := callModel()
-	for err != nil {
+	for err != nil && !llm.ReplayBlocked(err) {
 		parameter := loop.downgradeUnsupportedProviderRequest(req, err)
 		if parameter == "" {
 			break
@@ -3391,7 +3419,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// 响应没有返回，finish_reason 只存在于错误对象里。同预算重采样必然再次截断，
 	// 所以这里复用同一套一次性 escalate，把 8k 槽位预留抬到 64k 后重试；只有这次
 	// 仍然截断才会回到 re-prompt / 错误路径。
-	if err != nil && shouldEscalateTruncatedToolCallBudget(req, err) {
+	if err != nil && !llm.ReplayBlocked(err) && shouldEscalateTruncatedToolCallBudget(req, err) {
 		escalated := llm.EscalatedRequestMaxTokens(req.MaxTokens, 0)
 		if escalated > req.MaxTokens {
 			previous := req.MaxTokens
@@ -7371,6 +7399,7 @@ type promptPreflightBudget struct {
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
 	ModelCapabilityAutoCompactRoundLimit int
+	ModelCapabilityAutoCompactRoundMode  string
 	ReservedOutputTokens                 int
 }
 
@@ -7415,6 +7444,12 @@ func (budget promptPreflightBudget) Metadata() map[string]interface{} {
 	}
 	if budget.ModelCapabilityAutoCompactTokenLimit > 0 {
 		metadata["model_capability_auto_compact_token_limit"] = budget.ModelCapabilityAutoCompactTokenLimit
+	}
+	if budget.ModelCapabilityAutoCompactRoundLimit > 0 {
+		metadata["model_capability_auto_compact_round_limit"] = budget.ModelCapabilityAutoCompactRoundLimit
+		if historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) {
+			metadata["model_capability_auto_compact_round_mode"] = "request"
+		}
 	}
 	if budget.ReservedOutputTokens > 0 {
 		metadata["reserved_output_tokens"] = budget.ReservedOutputTokens
@@ -7792,6 +7827,8 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	}
 
 	result, status, err := runtime.MaybeCompact(ctx, compactruntime.Request{
+		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
+		TriggerReason:         "prompt_preflight_recovery",
 		SessionID:             sessionID,
 		TaskID:                sessionID,
 		Provider:              provider,
@@ -7885,7 +7922,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	return cloneMessageHistory(result.ReplacementHistory), true, nil
 }
 
-func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sessionID, traceID string, step int, history []types.Message, toolSchemaTokens int, toolFingerprint string, observedUsage *types.TokenUsage, promptCacheEpoch int, phase, reason string, toolWhitelist []string) ([]types.Message, *types.TokenUsage, bool, error) {
+func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sessionID, traceID string, step int, history []types.Message, toolSchemaTokens int, toolFingerprint string, observedUsage *types.TokenUsage, promptCacheEpoch int, phase, reason string, requestLimitReached bool, toolWhitelist []string) ([]types.Message, *types.TokenUsage, bool, error) {
 	if loop == nil || loop.agent == nil || loop.llmRuntime == nil || len(history) == 0 {
 		return nil, nil, false, nil
 	}
@@ -7907,7 +7944,11 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	// The observed usage parameter is only an eligibility input; the raw
 	// estimate is not allowed to gate the trigger (2026-10-11 incident).
 	promptTokens, projection := loop.projectPromptTokens(history, messageTokens, toolSchemaTokens, toolFingerprint, promptCacheEpoch)
-	if promptTokens <= inputBudget || !activeTurnSemanticCompactionEligible(budget, observedUsage) {
+	turnLimitReached := phase == compactruntime.PhasePreTurn && budget.ModelCapabilityAutoCompactRoundLimit > 0 &&
+		!historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) &&
+		historyguard.CountUserTurnsSinceCompaction(history) >= budget.ModelCapabilityAutoCompactRoundLimit
+	roundLimitReached := turnLimitReached || requestLimitReached
+	if (!roundLimitReached && promptTokens <= inputBudget) || !activeTurnSemanticCompactionEligible(budget, observedUsage) {
 		return nil, nil, false, nil
 	}
 
@@ -7919,6 +7960,11 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	model := loop.requestModel()
 	phase = firstNonEmptyTrimmed(phase, compactruntime.PhaseMidTurn)
 	reason = firstNonEmptyTrimmed(reason, "context_limit")
+	if requestLimitReached {
+		reason = "request_round_limit"
+	} else if turnLimitReached {
+		reason = "user_turn_limit"
+	}
 	eventPrefix := "context.mid_turn_compact"
 	if phase == compactruntime.PhasePreTurn {
 		eventPrefix = "context.pre_turn_compact"
@@ -7964,6 +8010,8 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	runtime := compactruntime.New(loop.llmRuntime, loop.agent.GetContextManager())
 	compactTools, _ := loop.agent.RevalidateToolSurface(frozenTurnToolSurface(ctx), toolWhitelist)
 	compactRequest := compactruntime.Request{
+		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
+		TriggerReason:         reason,
 		SessionID:             sessionID,
 		TaskID:                taskID,
 		Provider:              provider,
@@ -7997,7 +8045,15 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		loop.emitRuntimeEvent(eventPrefix+".failed", sessionID, "", failedPayload)
 		return nil, nil, false, err
 	}
-	if result == nil || len(result.ReplacementHistory) == 0 || !compactionRecoveryMadeProgress(loop.llmRuntime, history, result.ReplacementHistory) {
+	// A short conversation can hit the request limit long before the token
+	// limit. Its checkpoint plus replay tail can be larger than the original.
+	// Accept a changed, in-budget replacement in this case only; token
+	// recovery must still shrink the prompt and no-op results never reset it.
+	roundCheckpoint := roundLimitReached && promptTokens <= inputBudget && result != nil &&
+		result.TokenAfter <= replacementTokenLimit &&
+		promptMessageFingerprint(history) != promptMessageFingerprint(result.ReplacementHistory)
+	if result == nil || len(result.ReplacementHistory) == 0 ||
+		(!roundCheckpoint && !compactionRecoveryMadeProgress(loop.llmRuntime, history, result.ReplacementHistory)) {
 		skippedPayload := cloneInterfaceMap(startedPayload)
 		skippedPayload["mode"] = status.Mode
 		skippedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "replacement_did_not_reduce_context")
@@ -8051,7 +8107,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 }
 
 func activeTurnSemanticCompactionEligible(budget promptPreflightBudget, observedUsage *types.TokenUsage) bool {
-	if budget.ModelCapabilityAutoCompactTokenLimit > 0 || budget.ModelCapabilityMaxContextTokens > 0 {
+	if budget.ModelCapabilityAutoCompactRoundLimit > 0 || budget.ModelCapabilityAutoCompactTokenLimit > 0 || budget.ModelCapabilityMaxContextTokens > 0 {
 		return true
 	}
 	return observedUsage != nil && observedUsage.PromptTokens > 0 && budget.ProviderContextLimit > 0
@@ -8222,6 +8278,7 @@ func resolvePromptPreflightBudget(runtime *llm.LLMRuntime, agent *Agent, loopCon
 			budget.ModelCapabilityMaxContextTokens = capability.MaxContextTokens
 			budget.ModelCapabilityAutoCompactTokenLimit = capability.AutoCompactTokenLimit
 			budget.ModelCapabilityAutoCompactRoundLimit = capability.AutoCompactRoundLimit
+			budget.ModelCapabilityAutoCompactRoundMode = capability.AutoCompactRoundMode
 			if capability.AutoCompactTokenLimit > 0 {
 				value := capability.AutoCompactTokenLimit
 				if capability.MaxContextTokens > 0 && value > capability.MaxContextTokens {
@@ -9094,6 +9151,7 @@ func (loop *ReActLoop) startBackgroundSubagentBatch(ctx context.Context, subtask
 	// coordinator's operator-configured DefaultDeadline still applies when set;
 	// otherwise recipients report completion through the parent mailbox.
 	batch, err := coordinator.StartBackground(ctx, BatchStartOptions{
+		ParentIdentity:   loop.requestSession,
 		TraceID:          traceID,
 		ParentSessionID:  sessionID,
 		ParentTurnID:     strings.TrimSpace(loop.turnID),

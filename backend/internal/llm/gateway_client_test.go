@@ -144,12 +144,18 @@ func TestGatewayClientCall_FallbackScopesCacheKeyToFinalWireToolGeneration(t *te
 		var body map[string]interface{}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		bodies = append(bodies, body)
+		assert.Equal(t, "thread-a", r.Header.Get("Thread-Id"))
+		assert.Equal(t, body["prompt_cache_key"], r.Header.Get("Session-Id"))
 		if len(bodies) == 1 {
+			assert.NotEmpty(t, r.Header.Get("X-Codex-Turn-Metadata"))
+			w.Header().Set(codexTurnHeader, "route-one")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `{"error":{"message":"temporary native-image route failure"}}`)
 			return
 		}
+		assert.Empty(t, r.Header.Get(codexTurnHeader))
+		assert.Empty(t, r.Header.Get("X-Codex-Turn-Metadata"))
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, strings.Join([]string{
 			"event: response.created",
@@ -180,6 +186,7 @@ func TestGatewayClientCall_FallbackScopesCacheKeyToFinalWireToolGeneration(t *te
 		{
 			Provider: &ProviderResource{
 				Name:              "codex-native-image",
+				Config:            agentconfig.Provider{Codex: agentconfig.CodexConfig{IdentityMode: "full"}},
 				Type:              "codex",
 				BaseURL:           server.URL,
 				ModelCapabilities: nativeCapability,
@@ -190,6 +197,7 @@ func TestGatewayClientCall_FallbackScopesCacheKeyToFinalWireToolGeneration(t *te
 		{
 			Provider: &ProviderResource{
 				Name:    "codex-local-image-tool",
+				Codex:   agentconfig.CodexConfig{IdentityMode: "headers"},
 				Type:    "codex",
 				BaseURL: server.URL,
 				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
@@ -205,9 +213,11 @@ func TestGatewayClientCall_FallbackScopesCacheKeyToFinalWireToolGeneration(t *te
 	client := NewGatewayClient(rm, "gpt-5.4")
 	client.SetMaxRetries(2)
 
-	response, err := client.Call(context.Background(), &LLMRequest{
-		Model:  "gpt-5.4",
-		Stream: true,
+	var turn CodexTurnState
+	response, err := client.Call(turn.WithContext(context.Background()), &LLMRequest{
+		Session: SessionForTurn("thread-a", "turn-a", nil, SessionContext{}),
+		Model:   "gpt-5.4",
+		Stream:  true,
 		Messages: []types.Message{{
 			Role:    "user",
 			Content: "generate an image",
@@ -221,6 +231,8 @@ func TestGatewayClientCall_FallbackScopesCacheKeyToFinalWireToolGeneration(t *te
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	require.Len(t, bodies, 2)
+	require.Contains(t, bodies[0], "client_metadata")
+	require.NotContains(t, bodies[1], "client_metadata")
 
 	firstKey, _ := bodies[0]["prompt_cache_key"].(string)
 	secondKey, _ := bodies[1]["prompt_cache_key"].(string)

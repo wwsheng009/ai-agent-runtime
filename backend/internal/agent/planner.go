@@ -110,7 +110,7 @@ func (p *Planner) CreatePlanWithLLM(ctx context.Context, goal string, availableT
 		llmRequest.Metadata = map[string]interface{}{"prompt_layout": layout}
 	}
 
-	response, err := p.llmRuntime.Call(ctx, llmRequest)
+	response, err := p.llmRuntime.Call(llm.InternalCallContext(ctx), llmRequest)
 	if err != nil {
 		return nil, fmt.Errorf("LLM call failed: %w", err)
 	}

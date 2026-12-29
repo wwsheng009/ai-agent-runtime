@@ -153,24 +153,82 @@ func canonicalizeCodexOutputItem(item map[string]interface{}) map[string]interfa
 	}
 
 	itemType, _ := item["type"].(string)
+	var out map[string]interface{}
+	var prefix string
 	switch strings.ToLower(strings.TrimSpace(itemType)) {
 	case "reasoning":
-		return canonicalizeCodexReasoningOutputItem(item)
+		out, prefix = canonicalizeCodexReasoningOutputItem(item), "rs_"
+	case "compaction", "compaction_summary", "context_compaction":
+		// codex-rs accepts compaction_summary as an alias for compaction.
+		// Older providers return just the opaque content, with no item ID.
+		kind := "compaction"
+		if strings.EqualFold(strings.TrimSpace(itemType), "context_compaction") {
+			kind = "context_compaction"
+		}
+		out, prefix = map[string]interface{}{"type": kind}, "cmp_"
+		if encrypted, _ := item["encrypted_content"].(string); encrypted != "" {
+			out["encrypted_content"] = encrypted
+		}
 	case "message":
-		return canonicalizeCodexMessageOutputItem(item)
+		out, prefix = canonicalizeCodexMessageOutputItem(item), "msg_"
+		if phase, _ := item["phase"].(string); phase == "commentary" || phase == "final_answer" {
+			out["phase"] = phase
+		}
 	case "image_generation_call":
 		return canonicalizeCodexImageGenerationOutputItem(item)
 	case "function_call":
-		return canonicalizeCodexFunctionCallOutputItem(item)
+		out, prefix = canonicalizeCodexFunctionCallOutputItem(item), "fc_"
+		if namespace, _ := item["namespace"].(string); namespace != "" {
+			out["namespace"] = namespace
+		}
 	case "function_call_output":
-		return canonicalizeCodexFunctionCallResultOutputItem(item)
+		out, prefix = canonicalizeCodexFunctionCallResultOutputItem(item), "fco_"
 	case "custom_tool_call":
-		return canonicalizeCodexCustomToolCallOutputItem(item)
+		out, prefix = canonicalizeCodexCustomToolCallOutputItem(item), "ctc_"
 	case "custom_tool_call_output":
-		return canonicalizeCodexCustomToolCallResultOutputItem(item)
+		out, prefix = canonicalizeCodexCustomToolCallResultOutputItem(item), "ctco_"
 	default:
 		return cloneCodexOutputMapDroppingKeys(item, "id", "status", "phase")
 	}
+
+	// Responses item identity is distinct from call_id. Preserve native fields
+	// only on matching item types; a Chat tool_calls[].id is a pairing key,
+	// not proof that the server issued a Responses item with that ID.
+	id, _ := item["id"].(string)
+	if !strings.HasPrefix(id, prefix) || len(id) == len(prefix) {
+		return out
+	}
+	if prefix != "rs_" {
+		out["id"] = id
+	}
+	if prefix == "msg_" || prefix == "fc_" || prefix == "ctc_" {
+		if status, _ := item["status"].(string); status == "completed" || status == "incomplete" || status == "in_progress" {
+			out["status"] = status
+		}
+		if encrypted, _ := item["encrypted_content"].(string); encrypted != "" {
+			out["encrypted_content"] = encrypted
+		}
+	}
+	if prefix == "fc_" && item["encrypted_function_args"] != nil {
+		out["encrypted_function_args"] = item["encrypted_function_args"]
+	}
+	// Mirror the native turn attribution, not arbitrary gateway metadata or
+	// response-only telemetry such as content_token_count.
+	const passthrough = "internal_chat_message_metadata_passthrough"
+	if metadata := decodeMapAny(item[passthrough]); metadata != nil {
+		fields := make(map[string]interface{})
+		if turnID, _ := metadata["turn_id"].(string); turnID != "" {
+			fields["turn_id"] = turnID
+		}
+		switch v := metadata["create_time"].(type) {
+		case float64, json.Number, int, int64:
+			fields["create_time"] = v
+		}
+		if len(fields) > 0 {
+			out[passthrough] = fields
+		}
+	}
+	return out
 }
 
 func canonicalizeCodexReasoningOutputItem(item map[string]interface{}) map[string]interface{} {
@@ -185,9 +243,8 @@ func canonicalizeCodexReasoningOutputItem(item map[string]interface{}) map[strin
 	if encrypted, _ := item["encrypted_content"].(string); strings.TrimSpace(encrypted) != "" {
 		// The upstream binds encrypted_content to the reasoning item id it was
 		// issued for and rejects a replayed blob whose id does not match with
-		// HTTP 400 invalid_encrypted_content. Preserve the id together with the
-		// blob; without an id the blob can never be verified, so drop it and
-		// replay the summary only (the wire layer derives a stable rs_ id).
+		// HTTP 400 invalid_encrypted_content. Without the original ID retain
+		// only the display summary; the stateless wire layer omits that item.
 		if id, _ := item["id"].(string); strings.TrimSpace(id) != "" {
 			out["id"] = strings.TrimSpace(id)
 			out["encrypted_content"] = encrypted
@@ -368,8 +425,21 @@ func canonicalizeCodexMessageContentParts(raw interface{}) []map[string]interfac
 		if _, exists := canonical["type"]; !exists {
 			continue
 		}
-		if annotations := decodeSliceOfMaps(canonical["annotations"]); len(annotations) == 0 {
-			delete(canonical, "annotations")
+		// An explicit empty array is part of the server's output snapshot.
+		// Keep absence, null and malformed annotations distinct from [].
+		if raw, present := canonical["annotations"]; present && len(decodeSliceOfMaps(raw)) == 0 {
+			switch a := raw.(type) {
+			case []any:
+				if a == nil || len(a) != 0 {
+					delete(canonical, "annotations")
+				}
+			case []map[string]any:
+				if a == nil || len(a) != 0 {
+					delete(canonical, "annotations")
+				}
+			default:
+				delete(canonical, "annotations")
+			}
 		}
 		out = append(out, canonical)
 	}

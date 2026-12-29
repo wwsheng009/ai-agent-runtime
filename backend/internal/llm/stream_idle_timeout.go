@@ -61,6 +61,9 @@ type idleTimeoutReadCloser struct {
 // wrapStreamIdleTimeout wraps rc with an idle timeout. A non-positive timeout
 // returns rc unchanged.
 func wrapStreamIdleTimeout(rc io.ReadCloser, timeout time.Duration) io.ReadCloser {
+	if _, ok := rc.(*codexWebSocketStream); ok {
+		return rc
+	}
 	if rc == nil || timeout <= 0 {
 		return rc
 	}

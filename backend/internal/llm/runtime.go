@@ -32,6 +32,7 @@ type RuntimeConfig struct {
 
 // LLMRuntime LLM 运行时
 type LLMRuntime struct {
+	Responses       CodexResponsesTransport `json:"-" yaml:"-"`
 	providers       map[string]Provider
 	aliases         map[string]string
 	providerAliases map[string]map[string]struct{}
@@ -57,6 +58,7 @@ type ModelCapabilities struct {
 
 // LLMRequest LLM 请求
 type LLMRequest struct {
+	Session         SessionContext         `json:"-"`
 	Provider        string                 `json:"provider,omitempty" yaml:"provider,omitempty"`
 	Model           string                 `json:"model" yaml:"model"`
 	Messages        []types.Message        `json:"messages" yaml:"messages"`
@@ -84,6 +86,7 @@ type LLMResponse struct {
 
 // StreamChunk 流式响应块
 type StreamChunk struct {
+	Cause    error                  `json:"-" yaml:"-"`
 	Type     StreamEventType        `json:"type" yaml:"type"`
 	Content  string                 `json:"content,omitempty" yaml:"content,omitempty"`
 	ToolCall *types.ToolCall        `json:"toolCall,omitempty" yaml:"toolCall,omitempty"`
@@ -181,6 +184,7 @@ func (r *LLMRuntime) ReplaceProviderRegistration(name string, provider Provider,
 		return errors.New(errors.ErrValidationFailed, "provider cannot be nil")
 	}
 
+	r.Responses.invalidate(name)
 	r.providers[name] = provider
 	r.aliases[name] = name
 	r.providerAliases[name] = map[string]struct{}{name: {}}
@@ -268,6 +272,7 @@ func (r *LLMRuntime) UnregisterProvider(name string) {
 	defer r.mu.Unlock()
 
 	delete(r.providers, name)
+	r.Responses.invalidate(name)
 	delete(r.providerAliases, name)
 	if r.health != nil {
 		r.health.RemoveProvider(name)
@@ -644,6 +649,7 @@ func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, e
 	maxRetries, retryTuning, retryRules := r.RetryConfigSnapshot()
 	policy := newRuntimeRetryPolicy(maxRetries, 0, retryTuning, retryRules)
 	policy = applyRequestRetryPolicy(policy, req.Metadata)
+	ctx = r.Responses.sample(ctx, req.Session, policy)
 	var lastError error
 	startedAt := time.Now()
 	activeMaxAttempts := policy.initialMaxAttempts()
@@ -663,6 +669,9 @@ func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, e
 			}
 		}
 		response, err := provider.Call(attemptCtx, req)
+		if ReplayBlocked(err) {
+			return nil, err
+		}
 		if err == nil {
 			return response, nil
 		}
@@ -749,6 +758,7 @@ func (r *LLMRuntime) Stream(ctx context.Context, req *LLMRequest) (<-chan Stream
 	maxRetries, retryTuning, retryRules := r.RetryConfigSnapshot()
 	policy := newRuntimeRetryPolicy(maxRetries, 0, retryTuning, retryRules)
 	policy = applyRequestRetryPolicy(policy, req.Metadata)
+	ctx = r.Responses.sample(ctx, req.Session, policy)
 	startedAt := time.Now()
 	meta := retryExecutionMeta{
 		Source:   "llm_runtime",
@@ -785,6 +795,9 @@ func openStreamWithRetry(ctx context.Context, provider Provider, policy retryPol
 		lastAttempt = attempt
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
 		stream, err := provider.Stream(attemptCtx, req)
+		if ReplayBlocked(err) {
+			return nil, attempt, err
+		}
 		if err == nil && stream != nil {
 			return stream, attempt, nil
 		}
@@ -842,6 +855,10 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 		retrying := false
 
 		for chunk := range stream {
+			if ReplayBlocked(chunk.Cause) {
+				sendStreamChunk(ctx, out, chunk)
+				return
+			}
 			markRuntimeStreamEmission(emissionState, chunk)
 			// Partial-output replay policy: transient stream errors keep
 			// retrying even when partial text was already emitted (duplicated
@@ -850,7 +867,10 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 			// are forwarded to the consumer unchanged.
 			if chunk.Type == EventTypeError && strings.TrimSpace(chunk.Error) != "" &&
 				(!emissionState.emittedAnything() || !mustSuppressRetryAfterEmission(fmt.Errorf("%s", chunk.Error))) {
-				err := fmt.Errorf("%s", chunk.Error)
+				err := chunk.Cause
+				if err == nil {
+					err = fmt.Errorf("%s", chunk.Error)
+				}
 				// Mid-stream degenerate failures (reasoning-only / empty reply,
 				// malformed tool arguments) get the same bound as the open loop:
 				// repeated resampling must not burn the whole attempt budget.
@@ -874,7 +894,7 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 				if retryResult.Retry {
 					nextStream, nextAttempt, openErr := openStreamWithRetry(ctx, provider, policy, startedAt, attempt+1, retryResult.MaxAttempts, req, meta)
 					if openErr != nil {
-						sendStreamChunk(ctx, out, StreamChunk{Type: EventTypeError, Error: openErr.Error(), Done: true})
+						sendStreamChunk(ctx, out, StreamChunk{Type: EventTypeError, Error: openErr.Error(), Cause: openErr, Done: true})
 						return
 					}
 					stream = nextStream

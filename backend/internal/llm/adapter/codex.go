@@ -229,7 +229,9 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 	applyCodexUser(request, config)
 	applyCodexTruncation(request, config)
 	applyCodexExtraBody(request, config)
-	applyCodexResponseMetadata(request, config)
+	if !config.Identity.full {
+		applyCodexResponseMetadata(request, config)
+	}
 
 	return request
 }
@@ -386,8 +388,14 @@ func applyCodexTruncation(request map[string]interface{}, config RequestConfig) 
 // applyCodexExtraBody 合并 metadata 中的 extra_body 到请求顶层,与 OpenAI 层
 // 行为一致:不覆盖已存在的键,便于调用方透传官方 SDK 未建模的扩展字段。
 func applyCodexExtraBody(request map[string]interface{}, config RequestConfig) {
-	extraBody, ok := openAICompatibleMetadataObject(config.Metadata, "extra_body")
-	if !ok {
+	extraBody, _ := openAICompatibleMetadataObject(config.Metadata, "extra_body")
+	if config.Identity.full {
+		config.Identity.applyBody(request, extraBody, config.Metadata[codexResponseMetadataKey])
+		for key, value := range extraBody {
+			if _, exists := request[key]; !exists && key != "metadata" && key != "client_metadata" {
+				request[key] = value
+			}
+		}
 		return
 	}
 	mergeOpenAICompatibleExtraBody(request, extraBody)
@@ -649,14 +657,9 @@ type codexInputOptions struct {
 func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[string]interface{}, options codexInputOptions) []map[string]interface{} {
 	input := make([]map[string]interface{}, 0, len(messages))
 	toolCallKinds := make(map[string]string)
-	pendingCalls := make([]map[string]interface{}, 0)
 
 	for _, msg := range messages {
 		if outputItems := decodeSliceOfMaps(msg[codexResponseOutputItemsKey]); len(outputItems) > 0 {
-			// 非 tool 消息出现时,先 flush 尚未配对的 function_call,保持
-			// assistant(tool_calls) 之后的相对顺序不被推迟。
-			input = append(input, pendingCalls...)
-			pendingCalls = pendingCalls[:0]
 			registerCodexToolKindsFromOutputItems(toolCallKinds, outputItems)
 			for _, item := range outputItems {
 				if options.StripReasoningItems &&
@@ -682,10 +685,6 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 
 		switch role {
 		case "user", "assistant", "developer", "system":
-			// 非 tool 消息:先 flush 未配对的 function_call,避免其顺序
-			// 漂移到后续消息之后。
-			input = append(input, pendingCalls...)
-			pendingCalls = pendingCalls[:0]
 			content := extractCodexMessageText(msg)
 			name := strings.TrimSpace(asCodexString(msg["name"]))
 			if role == "assistant" {
@@ -750,13 +749,14 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 				input = append(input, inputItem)
 			}
 
-			// 处理 assistant 消息中的 tool_calls，展开为独立的 function_call input item
+			// Keep converted parallel calls in assistant order, just like native
+			// output items. Results are linked by call_id, not by adjacency.
 			if role == "assistant" {
 				if toolCallsRaw := decodeSliceOfMaps(msg["tool_calls"]); len(toolCallsRaw) > 0 {
 					for _, tc := range toolCallsRaw {
 						if item := buildCodexFunctionCallItem(tc); item != nil {
 							registerCodexToolKind(toolCallKinds, item)
-							pendingCalls = append(pendingCalls, item)
+							input = append(input, item)
 						}
 					}
 				}
@@ -781,20 +781,9 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 					item["name"] = name
 				}
 			}
-			// 官方 Responses 要求 function_call 与其 function_call_output 成对
-			// 相邻(fc 后紧跟 fco)。把 fco 插到对应 fc 之后,而不是堆在末尾。
-			if idx := findPendingCodexCall(pendingCalls, toolCallID); idx >= 0 {
-				input = append(input, pendingCalls[idx], item)
-				pendingCalls = append(pendingCalls[:idx], pendingCalls[idx+1:]...)
-			} else {
-				input = append(input, item)
-			}
+			input = append(input, item)
 		}
 	}
-
-	// 消息中剩余的未配对 function_call(如工具结果缺失的历史)追加到末尾,
-	// 避免整条调用被丢弃。
-	input = append(input, pendingCalls...)
 
 	return deduplicateExactCodexToolTrace(input)
 }
@@ -852,21 +841,6 @@ func deduplicateExactCodexToolTrace(input []map[string]interface{}) []map[string
 		return input
 	}
 	return filtered
-}
-
-// findPendingCodexCall 返回 pendingCalls 中第一个 call_id 与 target 匹配的
-// item 索引;未找到返回 -1。
-func findPendingCodexCall(pending []map[string]interface{}, target string) int {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return -1
-	}
-	for i, item := range pending {
-		if strings.TrimSpace(asCodexString(item["call_id"])) == target {
-			return i
-		}
-	}
-	return -1
 }
 
 // codexToolMessageContentString 将 tool 消息的 content 规范为官方
@@ -944,10 +918,34 @@ func codexToolNameForCallID(kinds map[string]string, callID string) string {
 
 // BuildHeaders 构建请求头
 func (a *CodexAdapter) BuildHeaders(cfg AdapterConfig) map[string]string {
-	return mergeHeaderMaps(map[string]string{
+	headers := map[string]string{
 		"Content-Type":  "application/json",
 		"Authorization": "Bearer " + cfg.APIKey,
-	}, cfg.Headers)
+	}
+	// Match Responses session affinity using the final wire key. In gateway
+	// mode this is already scoped; never substitute the raw runtime session ID.
+	if key, _ := cfg.RequestBody["prompt_cache_key"].(string); validCodexHeaderID(key) {
+		headers["Session-Id"] = key
+	}
+	if cfg.Identity.thread != "" || cfg.Identity.headers != nil {
+		return cfg.Identity.buildHeaders(headers)
+	}
+	if thread := getHeaderValueCaseInsensitive(cfg.Headers, "Thread-Id"); validCodexHeaderID(thread) {
+		headers["X-Client-Request-Id"] = thread
+	}
+	return mergeHeaderMaps(headers, cfg.Headers)
+}
+
+func validCodexHeaderID(value string) bool {
+	if value == "" || len(value) > 256 {
+		return false
+	}
+	for _, ch := range value {
+		if ch < '!' || ch > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // GetAPIPath 获取默认 API 路径
@@ -1202,7 +1200,7 @@ func (a *CodexAdapter) handleCodexStreamResponse(respBody io.Reader, callbacks S
 
 		eventType := resolveCodexEventType(frame.Event, event)
 		a.processCodexEvent(state, eventType, event, callbacks)
-		return true, nil
+		return eventType == "error" || !CodexTerminalEvent(eventType), nil
 	}); err != nil {
 		return state.ToMap(), err
 	}
@@ -1213,6 +1211,14 @@ func (a *CodexAdapter) handleCodexStreamResponse(respBody io.Reader, callbacks S
 
 	// 转换为最终结果
 	return state.ToMap(), nil
+}
+
+func CodexTerminalEvent(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "done", "response.done", "response.completed", "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error":
+		return true
+	}
+	return false
 }
 
 // processCodexEvent 处理单个 Codex 事件
@@ -2306,8 +2312,37 @@ func (a *CodexAdapter) recoverCodexFinalOutput(state *CodexStreamState, output [
 	var content strings.Builder
 	var refusal strings.Builder
 	var reasoning strings.Builder
+	// completed.output can omit earlier reasoning items. Match live items by
+	// identity first; a shifted message must not overwrite a tool or its
+	// reasoning reference. With no live events the array decides the order.
+	liveSlots := make(map[string]int, len(state.OutputItems))
+	for slot, live := range state.OutputItems {
+		if id, _ := live["id"].(string); id != "" {
+			liveSlots[id] = slot
+		}
+	}
 	for index, item := range output {
 		itemType := strings.ToLower(strings.TrimSpace(asCodexString(item["type"])))
+		id, _ := item["id"].(string)
+		if slot, ok := liveSlots[id]; ok && state.OutputItems[slot]["type"] == itemType {
+			index = slot
+			// Some snapshots omit fields delivered with output_item.done.
+			// Never transplant an opaque value between different IDs.
+			cloned := false
+			for _, key := range []string{"encrypted_content", "encrypted_function_args", "internal_chat_message_metadata_passthrough", "phase", "namespace"} {
+				if value := state.OutputItems[slot][key]; value != nil && item[key] == nil {
+					if !cloned {
+						item = cloneInterfaceMap(item)
+						cloned = true
+					}
+					item[key] = value
+				}
+			}
+		} else if live := state.OutputItems[index]; live != nil &&
+			(live["type"] != itemType || (live["id"] != nil && id != "" && live["id"] != id)) {
+			index = state.NextSyntheticIndex
+			state.NextSyntheticIndex++
+		}
 		switch itemType {
 		case "message":
 			state.OutputItems[index] = cloneInterfaceMap(item)
@@ -2351,12 +2386,6 @@ func (a *CodexAdapter) recoverCodexFinalOutput(state *CodexStreamState, output [
 					reasoning.WriteString(text)
 				}
 			}
-		case "function_call", "custom_tool_call":
-			// Do not pass the compacted array position as output_index. Stream
-			// events already keyed tool calls by live output_index; reusing the
-			// final array offset collides when earlier reasoning/message items
-			// were dropped or merged in the completed snapshot.
-			a.handleOutputItemDone(state, map[string]interface{}{"item": item}, callbacks)
 		default:
 			event := map[string]interface{}{"output_index": float64(index), "item": item}
 			a.handleOutputItemDone(state, event, callbacks)
@@ -4600,18 +4629,12 @@ func codexToolCallItemID(itemType, callID string) string {
 	return prefix + callID
 }
 
-// codexToolCallItemIDPrefix returns the Responses input item id prefix the
-// upstream validates per item type, mirroring codex-rs
-// ResponseItem::id_prefix (codex-rs/protocol/src/models.rs): function_call and
-// function_call_output use fc_, custom_tool_call uses ctc_, and
-// custom_tool_call_output uses ctco_. cnsai.cn enforces the custom-output
-// prefix: replaying a custom_tool_call_output under the paired ctc_ id fails
-// with HTTP 400 "Invalid 'input[102].id': 'ctc_...'. Expected an ID that begins
-// with 'ctco'". function_call_output keeps the paired fc_ id, which the same
-// gateway accepts (24 fc_-prefixed outputs passed validation in the failing
-// request before it stopped at the custom output item).
+// Match codex-rs ResponseItem::id_prefix. Only call_id is shared between
+// call and output. Gateways requiring legacy IDs adapt them in providercompat.
 func codexToolCallItemIDPrefix(itemType string) string {
 	switch strings.TrimSpace(itemType) {
+	case "function_call_output":
+		return "fco_"
 	case "custom_tool_call":
 		return "ctc_"
 	case "custom_tool_call_output":
@@ -4693,25 +4716,7 @@ func buildCodexFunctionCallItem(raw map[string]interface{}) map[string]interface
 	}
 }
 
-// ensureCodexInputItemID attaches a stable id for wire-mandated item kinds and
-// normalizes tool-call item ids to the prefix the gateway validates.
-// The Console Go gateway deserializes Responses input items with a mandatory
-// id field and rejects function_call / function_call_output / reasoning items
-// that lack one with HTTP 400. Canonicalized history (which intentionally
-// drops id/status/phase) is replayed through this helper so the wire format
-// always satisfies the upstream contract. Tool-call items derive an fc_/ctc_
-// item id from call_id; reasoning items derive (or normalize to) an rs_-prefixed
-// content-stable id so prompt-cache prefixes stay byte-identical across steps.
-// Reasoning items carrying encrypted_content are the exception: the upstream
-// binds the blob to the reasoning item id it was issued for, so an id that is
-// already rs_-prefixed is replayed verbatim and a blob without such an id is
-// dropped (it could never verify).
-//
-// Whether a reasoning item may appear in input at all is decided by
-// isReplayableCodexReasoningItem: because the runtime always sends store=false,
-// the upstream rejects any reasoning item id it never persisted ("Item with id
-// 'rs_...' not found. Items are not persisted when `store` is set to false"), so
-// only the exact upstream-issued id/encrypted_content pair is replayable.
+// Only replay the original reasoning ID and encrypted content together.
 func isReplayableCodexReasoningItem(item map[string]interface{}) bool {
 	if len(item) == 0 {
 		return false
@@ -4725,6 +4730,8 @@ func isReplayableCodexReasoningItem(item map[string]interface{}) bool {
 	return strings.HasPrefix(strings.TrimSpace(asCodexString(item["id"])), "rs_")
 }
 
+// Preserve server-issued IDs. Only converted or legacy tool history needs
+// deterministic IDs derived from call_id; never rename an opaque reference.
 func ensureCodexInputItemID(item map[string]interface{}) map[string]interface{} {
 	if len(item) == 0 {
 		return item
@@ -4739,12 +4746,17 @@ func ensureCodexInputItemID(item map[string]interface{}) map[string]interface{} 
 		if callID == "" {
 			return item
 		}
-		wantID := codexToolCallItemID(itemType, callID)
-		if strings.TrimSpace(asCodexString(item["id"])) == wantID {
+		id := strings.TrimSpace(asCodexString(item["id"]))
+		prefix := codexToolCallItemIDPrefix(itemType)
+		validID := strings.HasPrefix(id, prefix) && len(id) > len(prefix)
+		if validID && item["call_id"] == callID {
 			return item
 		}
 		cloned := cloneInterfaceMap(item)
-		cloned["id"] = wantID
+		cloned["call_id"] = callID
+		if !validID {
+			cloned["id"] = codexToolCallItemID(itemType, callID)
+		}
 		return cloned
 	case "reasoning":
 		id := strings.TrimSpace(asCodexString(item["id"]))
