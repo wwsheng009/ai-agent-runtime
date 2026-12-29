@@ -94,7 +94,10 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 	}
 
 	history := cloneMessages(req.History)
+	// Goal continuations have instructions in history but no submitted prompt.
+	source := historyguard.RequestFromAssistant
 	if req.Prompt != "" {
+		source = historyguard.RequestFromUser
 		msg, err := llm.NewUserPromptMessageWithImages(req.Prompt, req.ExplicitImagePaths)
 		if err != nil {
 			return nil, fmt.Errorf("resolving image attachments: %w", err)
@@ -155,7 +158,9 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		if turn == nil || turn.Message == nil {
 			return nil, fmt.Errorf("provider returned no message")
 		}
-		saveProgress(req.RequestProgress.Record(req.ResolvedProvider, req.ResolvedModel))
+		item := req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel)
+		saveProgress(req.RequestProgress.With(item.Next(source)))
+		source = historyguard.RequestFromAssistant
 
 		assistantMessage := cloneMessage(turn.Message)
 		history = append(history, *assistantMessage)

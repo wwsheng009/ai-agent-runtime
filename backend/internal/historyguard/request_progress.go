@@ -20,10 +20,42 @@ type RequestProgress struct {
 }
 
 type RequestCount struct {
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	Count      int    `json:"request_count"`
-	Generation int    `json:"compact_generation"`
+	Provider          string `json:"provider"`
+	Model             string `json:"model"`
+	Count             int    `json:"request_count"`
+	Generation        int    `json:"compact_generation"`
+	UserRequests      int    `json:"user_requests,omitempty"`
+	AssistantRequests int    `json:"assistant_requests,omitempty"`
+}
+
+type RequestSource string
+
+const (
+	RequestFromUser      RequestSource = "user"
+	RequestFromAssistant RequestSource = "assistant"
+)
+
+// Next returns a new snapshot. A pending request can be projected with the
+// same rules as a success without mutating the durable counters.
+func (item RequestCount) Next(source RequestSource) RequestCount {
+	item.Count++
+	switch source {
+	case RequestFromUser:
+		item.UserRequests++
+	case RequestFromAssistant:
+		item.AssistantRequests++
+	}
+	return item
+}
+
+// Legacy snapshots and analytics backfills may only know the total.
+func (item RequestCount) HasBreakdown() bool {
+	return item.UserRequests >= 0 && item.AssistantRequests >= 0 &&
+		item.UserRequests+item.AssistantRequests == item.Count
+}
+
+func (item RequestCount) Reset() RequestCount {
+	return RequestCount{Provider: item.Provider, Model: item.Model, Generation: item.Generation + 1}
 }
 
 func DecodeRequestProgress(sessionID string, raw any) RequestProgress {
@@ -68,14 +100,9 @@ func (p RequestProgress) With(item RequestCount) RequestProgress {
 }
 
 func (p RequestProgress) Record(provider, model string) RequestProgress {
-	item := p.Get(provider, model)
-	item.Count++
-	return p.With(item)
+	return p.With(p.Get(provider, model).Next(""))
 }
 
 func (p RequestProgress) Reset(provider, model string) RequestProgress {
-	item := p.Get(provider, model)
-	item.Count = 0
-	item.Generation++
-	return p.With(item)
+	return p.With(p.Get(provider, model).Reset())
 }

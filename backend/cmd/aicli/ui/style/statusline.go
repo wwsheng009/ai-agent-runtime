@@ -48,12 +48,13 @@ const (
 
 // StatusSegment is one foldable piece of the status line.
 type StatusSegment struct {
-	Kind     StatusSegmentKind
-	Text     string
-	Priority int
-	MinWidth int
-	Link     string
-	Role     Role
+	Kind        StatusSegmentKind
+	Text        string
+	MutedPrefix string // Optional leading part of Text, including its trailing space.
+	Priority    int
+	MinWidth    int
+	Link        string
+	Role        Role
 }
 
 // StatusLineModel is the structured status line input.
@@ -106,6 +107,13 @@ func StatusLineDocument(model StatusLineModel, width int) render.Document {
 				Text:  sep,
 				Style: render.Style{Role: string(RoleTextMuted)},
 			})
+		}
+		if seg.MutedPrefix != "" && strings.HasPrefix(seg.Text, seg.MutedPrefix) {
+			spans = append(spans, render.Span{
+				Text:  seg.MutedPrefix,
+				Style: render.Style{Role: string(RoleTextMuted)},
+			})
+			seg.Text = strings.TrimPrefix(seg.Text, seg.MutedPrefix)
 		}
 		spans = append(spans, render.Span{
 			Text:  seg.Text,
@@ -224,11 +232,27 @@ func foldSegments(stateText string, segments []StatusSegment, sep string, width 
 	remaining := append([]StatusSegment(nil), segments...)
 	for len(remaining) > 0 {
 		w := render.Width(stateText)
-		for _, seg := range remaining {
-			w += render.Width(sep) + render.Width(seg.Text)
+		for i, seg := range remaining {
+			if i > 0 || stateText != "" {
+				w += render.Width(sep)
+			}
+			w += render.Width(seg.Text)
 		}
 		if w <= width {
 			return remaining
+		}
+		// The terminal can shrink between model construction and painting.
+		// Drop optional detail before losing the segment it describes.
+		for i := len(remaining) - 1; i >= 0; i-- {
+			seg := &remaining[i]
+			if seg.MutedPrefix != "" && strings.HasPrefix(seg.Text, seg.MutedPrefix) {
+				seg.Text = strings.TrimPrefix(seg.Text, seg.MutedPrefix)
+				w -= render.Width(seg.MutedPrefix)
+				seg.MutedPrefix = ""
+				if w <= width {
+					return remaining
+				}
+			}
 		}
 		if len(remaining) == 1 {
 			if strings.TrimSpace(stateText) != "" {

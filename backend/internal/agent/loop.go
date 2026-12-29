@@ -186,6 +186,7 @@ type ReActLoop struct {
 	requestProgress   historyguard.RequestProgress
 	progressWriter    historySessionContextWriter
 	requestTarget     historyguard.RequestCount
+	requestSource     historyguard.RequestSource
 	roundLimit        int
 	agent             *Agent
 	llmRuntime        *llm.LLMRuntime
@@ -340,6 +341,7 @@ type loopRunOptions struct {
 	SubagentID              string
 	History                 []types.Message
 	IncludePrompt           bool
+	SubmittedPrompt         bool // A pre-written user prompt is submitted but not appended again.
 	Depth                   int
 	BudgetTokens            int
 	ToolWhitelist           []string
@@ -592,8 +594,9 @@ func (loop *ReActLoop) requestModel() string {
 // Run 执行 ReAct 循环
 func (loop *ReActLoop) Run(ctx context.Context, prompt string) (*Result, error) {
 	return loop.run(ctx, prompt, loopRunOptions{
-		TraceID:       "trace_" + uuid.NewString(),
-		IncludePrompt: true,
+		TraceID:         "trace_" + uuid.NewString(),
+		IncludePrompt:   true,
+		SubmittedPrompt: true,
 	})
 }
 
@@ -622,6 +625,7 @@ func (loop *ReActLoop) RunWithSessionOptions(ctx context.Context, prompt string,
 		SessionID:        session.SessionID(),
 		History:          session.GetMessages(),
 		IncludePrompt:    includePrompt,
+		SubmittedPrompt:  true,
 		ProgressSession:  session,
 		PromptCacheEpoch: sessionPromptCacheEpoch(session),
 		CacheLineageMode: sessionCacheLineageMode(session),
@@ -839,10 +843,12 @@ func (loop *ReActLoop) initRequestProgress(session HistorySession) {
 
 func (loop *ReActLoop) updateRequestProgress(compacted bool) {
 	if compacted {
-		loop.requestTarget.Generation++
-		loop.requestTarget.Count = 0
+		loop.requestTarget = loop.requestTarget.Reset()
 	} else {
-		loop.requestTarget.Count++
+		loop.requestTarget = loop.requestTarget.Next(loop.requestSource)
+		// Retries before the first success keep their source. Neither a tool
+		// continuation nor a mid-turn checkpoint starts another user request.
+		loop.requestSource = historyguard.RequestFromAssistant
 	}
 	if loop.progressWriter != nil {
 		loop.requestProgress = loop.requestProgress.With(loop.requestTarget)
@@ -866,6 +872,10 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	}
 	loop.turnID = TurnIDFromContext(ctx)
 	loop.initRequestProgress(options.ProgressSession)
+	loop.requestSource = historyguard.RequestFromAssistant
+	if options.SubmittedPrompt {
+		loop.requestSource = historyguard.RequestFromUser
+	}
 	defer func() { loop.progressWriter = nil }()
 	loop.episodeID = EpisodeIDFromContext(ctx)
 	loop.resetMemoryReadIDs()
@@ -3326,6 +3336,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	if loop.roundLimit > 0 {
 		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
 		requestPayload["compact_request_generation"] = loop.requestTarget.Generation
+		requestPayload["compact_request_source"] = string(loop.requestSource)
+		requestPayload["compact_user_requests"] = loop.requestTarget.UserRequests
+		requestPayload["compact_assistant_requests"] = loop.requestTarget.AssistantRequests
 	}
 	req.Metadata["tool_surface_from_snapshot"] = toolsFrozen
 	requestPayload["tool_surface_from_snapshot"] = toolsFrozen
@@ -3729,6 +3742,8 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	if loop.roundLimit > 0 {
 		finishedPayload["compact_request_count"] = loop.requestTarget.Count
 		finishedPayload["compact_request_generation"] = loop.requestTarget.Generation
+		finishedPayload["compact_user_requests"] = loop.requestTarget.UserRequests
+		finishedPayload["compact_assistant_requests"] = loop.requestTarget.AssistantRequests
 	}
 	loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
 

@@ -3204,10 +3204,11 @@ func (c *chatInteractionCoordinator) currentSurfaceStateLocked() chatSurfaceStat
 const chatSurfaceStatusSeparator = " · "
 
 type chatStatusSegment struct {
-	full    string
-	compact string
-	kind    style.StatusSegmentKind
-	role    style.Role
+	full        string
+	compact     string
+	mutedPrefix string
+	kind        style.StatusSegmentKind
+	role        style.Role
 }
 
 type fittedChatStatusSegment struct {
@@ -3238,10 +3239,11 @@ func buildChatSurfaceStatusModelForWidthAndInputMode(session *ChatSession, s cha
 			role = style.RoleTextMuted
 		}
 		model.Segments = append(model.Segments, style.StatusSegment{
-			Kind:     segment.kind,
-			Text:     segment.text,
-			Priority: i,
-			Role:     role,
+			Kind:        segment.kind,
+			Text:        segment.text,
+			MutedPrefix: segment.mutedPrefix,
+			Priority:    i,
+			Role:        role,
 		})
 	}
 	return model
@@ -3557,10 +3559,18 @@ func fitChatSurfaceStatusSegments(segments []chatStatusSegment, width int) []fit
 		if parts[i] == "" {
 			parts[i] = segment.full
 		}
+		// At normal terminal widths prefer the request breakdown to trailing
+		// diagnostics. Keep just the total when even this prefix won't fit.
+		if segment.mutedPrefix != "" && width >= 80 {
+			parts[i] = segment.full
+			if ui.DisplayWidth(strings.Join(parts[:i+1], chatSurfaceStatusSeparator)) > width {
+				parts[i] = segment.compact
+			}
+		}
 	}
 	// Prefer full forms from the front when width allows.
 	for i, segment := range segments {
-		if segment.full == "" || segment.full == parts[i] {
+		if segment.full == "" || segment.full == parts[i] || segment.mutedPrefix != "" {
 			continue
 		}
 		candidate := append([]string(nil), parts...)
@@ -4082,19 +4092,21 @@ func chatSurfaceCompactTurnsStatusSegment(session *ChatSession) chatStatusSegmen
 	if limit <= 0 {
 		return chatStatusSegment{}
 	}
-	// Use the model-visible prompt, not the complete transcript or tool request count.
+	requests := chatDisplayRequestCount(session, budget.ResolvedProvider, budget.ResolvedModel)
+	if historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) {
+		total := fmt.Sprintf("%d/%d req", requests.Count, limit)
+		if !requests.HasBreakdown() {
+			return chatStatusSegment{full: total}
+		}
+		prefix := fmt.Sprintf("[%d+%d] ", requests.UserRequests, requests.AssistantRequests)
+		return chatStatusSegment{full: prefix + total, compact: total, mutedPrefix: prefix}
+	}
+	// Turn mode measures user messages, not the origin of model requests.
 	session.promptMessagesMu.RLock()
 	turns := historyguard.CountUserTurnsSinceCompaction(session.Messages)
 	session.promptMessagesMu.RUnlock()
-	count, pending := chatDisplayRequestCount(session, budget.ResolvedProvider, budget.ResolvedModel)
-	if historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) {
-		return chatStatusSegment{full: fmt.Sprintf("%d/%d/%d req", turns, count, limit)}
-	}
-	if count > 0 || pending {
-		return chatStatusSegment{
-			full:    fmt.Sprintf("%d/%d turn · %d req", turns, limit, count),
-			compact: fmt.Sprintf("%d/%d turn · %d req", turns, limit, count),
-		}
+	if requests.Count > 0 {
+		return chatStatusSegment{full: fmt.Sprintf("%d/%d turn · %d req", turns, limit, requests.Count)}
 	}
 	return chatStatusSegment{full: fmt.Sprintf("%d/%d turn", turns, limit)}
 }
